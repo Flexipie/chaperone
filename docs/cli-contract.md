@@ -874,8 +874,7 @@ Both are writes, so `DAISY_CLI_READONLY=1` refuses them as any other.
 `reviews record` reads `daisy-cli reviews get <job>`. That is the CLI's only call into
 daisy. With `--none <why>` (#349) it calls nothing: it appends one `check.finished` `pr_review`
 `skipped` with no job and `reason` the why (one line, as `--reason`), on the head of the lane's
-worktree, keyed `review:<work>:none:<head>`, so the same why again replays and another on that
-head is a `conflict`. It changes no `daisy_review.state`. The reviewer's tokens are daisy's:
+worktree, keyed `review:<work>:none:<head>`, so a second record on that head replays the first. It changes no `daisy_review.state`. The reviewer's tokens are daisy's:
 no lane count (`usage`, `stats`, the PR body's Tokens) includes them. A job that is not done (`data.done` false, status `queued` or `running`) appends
 `check.requested`. A done job with status `reviewed` or `posted` appends `check.finished`
 `ran` with `producer {kind: daisy_worker, job}`. A done job with status `failed` or

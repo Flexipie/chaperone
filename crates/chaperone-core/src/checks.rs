@@ -1257,8 +1257,8 @@ impl Ledger {
     }
 
     /// Why lane `work` has no daisy PR review of `head` (#349): one jobless
-    /// `check.finished` `pr_review` `skipped` with `reason`. The same
-    /// reason again replays; another on the same head conflicts.
+    /// `check.finished` `pr_review` `skipped` with `reason`. A second on
+    /// the same head replays the first.
     pub fn review_none(
         &self,
         actor: &Actor,
