@@ -229,6 +229,7 @@ fn gates_on_tests(pipeline: &Pipeline) -> bool {
 /// counts them. One result: each step, and where and why it stopped.
 pub fn verify(ledger: &Ledger, db: &Path, work: i64, actor: &Actor) -> Result<Outcome, CliError> {
     let _lock = ledger::lock_lane(db, work)??;
+    let round = Instant::now();
     let _ = sweep(ledger, db);
     let (mut steps, mut stopped, mut from) = (Vec::new(), Value::Null, None::<String>);
     let item = ledger.work_get(work, &ledger.now()?)??;
@@ -248,6 +249,7 @@ pub fn verify(ledger: &Ledger, db: &Path, work: i64, actor: &Actor) -> Result<Ou
                 break;
             }
         }
+        let step = Instant::now();
         let ran = match check {
             "diff" => run_diff(ledger, db, work, actor),
             "tests" => run_tests(ledger, db, work, actor, check),
@@ -281,13 +283,25 @@ pub fn verify(ledger: &Ledger, db: &Path, work: i64, actor: &Actor) -> Result<Ou
             "verdict" if p["decision"] != "yes" => "the verdict is not yes".into(),
             _ => String::new(),
         };
-        steps.push(step_row(check, head, &recorded, why.is_empty()));
+        let mut row = step_row(check, head, &recorded, why.is_empty());
+        // A replay's stored time is its first run's, not this round's.
+        if recorded["replayed"] == true {
+            row["elapsed_ms"] = json!(step.elapsed().as_millis() as u64);
+        } else {
+            for k in ["elapsed_ms", "checkout_ms"] {
+                if let Some(v) = p.get(k) {
+                    row[k] = v.clone();
+                }
+            }
+        }
+        steps.push(row);
         if !why.is_empty() {
             stopped = json!({"check": check, "why": why});
             break;
         }
     }
-    one(json!({"work_id": work, "steps": steps, "stopped": stopped}))
+    let elapsed_ms = round.elapsed().as_millis() as u64;
+    one(json!({"work_id": work, "steps": steps, "stopped": stopped, "elapsed_ms": elapsed_ms}))
 }
 
 /// What verify adds to a review that leaves findings blocking when the lane
@@ -842,6 +856,7 @@ fn start_run(ledger: &Ledger, work: i64, check: &str) -> Result<Run, CliError> {
             "" => env!("CARGO_PKG_VERSION").into(),
             sha => format!("{}+{sha}", env!("CARGO_PKG_VERSION")),
         },
+        started: Some(Instant::now()),
         ..RunInput::default()
     };
     Ok(Run { wt, item, input })
@@ -1136,6 +1151,7 @@ fn run_tests(
     let db = std::path::absolute(db).map_err(LedgerError::from)?;
     let home = db.parent().unwrap_or(Path::new("/"));
     let checkout = lane_checkout(&db, &wt, work, &input.head, deadline)?;
+    input.checkout_ms = Some(checkout.ms);
     let mut env: Vec<_> = tests
         .target_dir
         .as_ref()
@@ -1243,6 +1259,7 @@ fn run_review(ledger: &Ledger, db: &Path, work: i64, actor: &Actor) -> Result<Ou
         let disputed = review::disputes(ledger, work, &plan)?;
         if !disputed.is_empty() {
             let (checkout, facts) = change(ledger, db, &wt, &item, &input.head)?;
+            input.checkout_ms = Some(checkout.ms);
             let started = agents(plan.sessions(facts.code_lines))?;
             let agents = Agents::of(&started);
             let (dir, store) = (&checkout.dir, Evidence::beside(db));
@@ -1254,6 +1271,7 @@ fn run_review(ledger: &Ledger, db: &Path, work: i64, actor: &Actor) -> Result<Ou
         return one(stored);
     }
     let (checkout, mut facts) = change(ledger, db, &wt, &item, &input.head)?;
+    input.checkout_ms = Some(checkout.ms);
     let commits = (facts.base.as_str(), input.head.as_str());
     facts.since = since(ledger, &checkout.dir, &plan, work, commits)?;
     let started = agents(plan.sessions(facts.code_lines))?;
@@ -1380,6 +1398,7 @@ fn run_verdict(ledger: &Ledger, db: &Path, work: i64, actor: &Actor) -> Result<O
     }
     let started = agents([&planned])?;
     let (checkout, facts) = change(ledger, db, &wt, &item, &head)?;
+    input.checkout_ms = Some(checkout.ms);
     let agents = Agents::of(&started);
     one(verdict::record(
         ledger,
@@ -1435,6 +1454,7 @@ fn run_plan(
     let started = agents([&planned])?;
     let base = merge_base(&wt, &base, &head)?;
     let checkout = lane_checkout(db, &wt, work, &head, Instant::now() + CHECKOUT_TIMEOUT)?;
+    input.checkout_ms = Some(checkout.ms);
     let agents = Agents::of(&started);
     let given = plan::Given {
         goal: &review::goal(ledger, &item)?,
@@ -1778,6 +1798,8 @@ fn sweep(ledger: &Ledger, db: &Path) -> Result<Value, CliError> {
 /// one a user's `init.templateDir` copied in).
 pub(crate) struct Checkout {
     pub(crate) dir: PathBuf,
+    /// How long [`Checkout::fresh`] took.
+    pub(crate) ms: u64,
 }
 
 impl Checkout {
@@ -1787,6 +1809,7 @@ impl Checkout {
         head: &str,
         deadline: Instant,
     ) -> Result<Checkout, CliError> {
+        let started = Instant::now();
         // What a killed run left, first; one that cannot go refuses.
         match std::fs::remove_dir_all(&dir) {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
@@ -1797,7 +1820,7 @@ impl Checkout {
         let mut owner_only = DirBuilder::new();
         owner_only.recursive(true).mode(0o700);
         owner_only.create(&dir).map_err(LedgerError::from)?;
-        let checkout = Checkout { dir };
+        let mut checkout = Checkout { dir, ms: 0 };
         let lane = lane.to_string_lossy();
         for args in [
             &["init", "-q"][..],
@@ -1807,6 +1830,7 @@ impl Checkout {
         ] {
             harness_git(&checkout.dir, args, deadline)?;
         }
+        checkout.ms = started.elapsed().as_millis() as u64;
         Ok(checkout)
     }
 }
