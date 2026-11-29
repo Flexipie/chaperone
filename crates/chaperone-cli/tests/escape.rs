@@ -137,14 +137,16 @@ fn the_scan_records_each_revert_once() {
         json!([{"fix": "bbbbbbb2", "revert": true, "reached_prod": false}])
     );
     assert_eq!(std::fs::read_to_string(&log).unwrap(), CALL.repeat(2));
+    // The note is the subject, a line separator read as a space.
+    assert_eq!(notes(&db, 1), ["Revert \"t u\""]);
     // Without the scan, reverts are not known.
     let plain = run(&db, &bin, &["stats", "--work", "1"]);
     assert_eq!(plain["cohort"]["reverts"], Value::Null);
 }
 
 /// `pipeline history --repo o/r --scan-reverts` scans only that repo's
-/// merges and prints the version's reverts; a revert recorded by hand with
-/// `--reached-prod` is not recorded again by the scan.
+/// merges and prints the version's reverts; a merge already holding a
+/// revert recorded by hand, under another fix, is not recorded again.
 #[test]
 fn pipeline_history_scans_its_repo() {
     let dir = tempfile::tempdir().unwrap();
@@ -155,7 +157,7 @@ fn pipeline_history_scans_its_repo() {
         "--pr",
         "o/r#2",
         "--fix",
-        "bbbbbbb2",
+        "o/r#5",
         "--note",
         "reverted, it reached users",
         "--reached-prod",
@@ -184,4 +186,15 @@ fn pipeline_history_scans_its_repo() {
     let reverts = json!({"count": 2, "per_merged_pr": 1.0, "reached_prod": 1, "lanes": [1, 2]});
     assert_eq!(row["cohort"]["reverts"], reverts);
     assert_eq!(std::fs::read_to_string(&log).unwrap(), CALL);
+    assert_eq!(notes(&db, 2), ["reverted, it reached users"]);
+}
+
+/// The notes of `lane`'s `escape.recorded`, in log order.
+fn notes(db: &Path, lane: i64) -> Vec<String> {
+    let conn = rusqlite::Connection::open(db).unwrap();
+    let sql = "SELECT json_extract(payload_json, '$.note') FROM events
+        WHERE kind = 'escape.recorded' AND lane_id = ?1 ORDER BY id";
+    let mut stmt = conn.prepare(sql).unwrap();
+    let rows = stmt.query_map([lane], |r| r.get(0)).unwrap();
+    rows.map(Result::unwrap).collect()
 }
