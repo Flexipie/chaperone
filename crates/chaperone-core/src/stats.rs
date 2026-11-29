@@ -29,6 +29,9 @@ pub const TOO_FEW_LANES: usize = 25;
 /// A first diff past this many times the plan's estimate counts in
 /// `lanes_over_estimate`.
 pub const OVER_ESTIMATE: f64 = 1.5;
+/// R11's `escape_days`: a merged lane's escapes are known once its last
+/// merge is this many days old.
+pub const ESCAPE_DAYS: f64 = 14.0;
 /// R11's `lanes_peak_over_500k`.
 pub const PEAK_OVER: i64 = 500_000;
 /// What a review number needs when the cohort has no recorded review.
@@ -745,7 +748,7 @@ impl Ledger {
                 id,
             }));
         }
-        Ok(Ok(summarize(&lanes)))
+        Ok(Ok(summarize(&lanes, today(conn)?)))
     }
 
     /// Every lane `filter` (a statement over `?1`) selects, folded from its
@@ -828,8 +831,21 @@ impl Ledger {
     }
 }
 
-fn summarize(lanes: &[Lane]) -> Value {
+/// The julian day now, as `day` is read.
+fn today(conn: &rusqlite::Connection) -> Result<f64, LedgerError> {
+    Ok(conn.query_row("SELECT julianday('now')", [], |r| r.get(0))?)
+}
+
+fn summarize(lanes: &[Lane], today: f64) -> Value {
     let rows: Vec<Row> = lanes.iter().map(Lane::row).collect();
+    // Each merged lane's age in days since its last merge.
+    let ages: Vec<f64> = lanes
+        .iter()
+        .zip(&rows)
+        .filter(|(_, r)| r.merged)
+        .filter_map(|(l, _)| l.merged.values().map(|m| m.2).reduce(f64::max))
+        .map(|last| today - last)
+        .collect();
     let reviews_known = lanes.iter().any(|l| !l.reviews.is_empty());
     let usage_known = rows.iter().any(|r| r.context_tokens.is_some());
     let known = |v: Value| if reviews_known { v } else { Value::Null };
@@ -932,6 +948,8 @@ fn summarize(lanes: &[Lane]) -> Value {
         "with_pr": count(&|_, r| r.with_pr),
         "merged": count(&|_, r| r.merged),
         "too_few_lanes": lanes.len() < TOO_FEW_LANES,
+        "days_since_merge": ages.iter().copied().reduce(f64::min).map(|d| (d * 100.0).round() / 100.0),
+        "lanes_too_young": ages.iter().filter(|d| **d < ESCAPE_DAYS).count(),
         "claim_to_merge_h_median": median(rows.iter().filter_map(|r| r.claim_to_merge_h).collect()),
         "ready_to_merge_h_median": median(rows.iter().filter_map(|r| r.ready_to_merge_h).collect()),
         "questions_open_at_merge": rows.iter().filter_map(|r| r.questions_at_merge).sum::<usize>(),
@@ -1089,6 +1107,7 @@ impl Ledger {
     pub fn pipeline_history(&self, versions: &[Version], repo: Option<&str>) -> Checked<Value> {
         let tx = Transaction::new_unchecked(self.conn(), TransactionBehavior::Deferred)?;
         check_schema(&tx)?;
+        let today = today(&tx)?;
         for v in versions {
             if !canonical_at(self.conn(), &v.at)? {
                 return Ok(Err(Refusal::InvalidInput(format!(
@@ -1138,7 +1157,7 @@ impl Ledger {
                 "version_from": { "stamp": stamped, "claim": lanes.len() - stamped },
                 "lanes_review_rounds": reviewed.len(),
                 "review_rounds_median": median(reviewed),
-                "cohort": summarize(&lanes)["cohort"],
+                "cohort": summarize(&lanes, today)["cohort"],
             })
         };
         let mut out: Vec<Value> = versions

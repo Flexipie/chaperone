@@ -917,3 +917,22 @@ fn what_a_commit_message_reverts() {
         assert_eq!(reverts("o/r", none), [], "{none}");
     }
 }
+
+/// A merged lane is too young for its escapes to be known until its last
+/// merge is 14 days old; the cohort says how many are and how old the
+/// newest merge is.
+#[test]
+fn the_cohort_says_how_young_it_is() {
+    let (_dir, _path, ledger) = common::ledger();
+    let (old, young, open) = (lane(&ledger), lane(&ledger), lane(&ledger));
+    merged(&ledger, old, "2026-01-01T00:00:00.000Z");
+    merged(&ledger, young, &ledger.now().unwrap());
+    let cohort = &stats(&ledger, Cohort::Work(vec![old, young, open]))["cohort"];
+    assert_eq!(cohort["lanes_too_young"], 1);
+    assert!(
+        cohort["days_since_merge"].as_f64().unwrap() < 1.0,
+        "{cohort}"
+    );
+    let cohort = &stats(&ledger, Cohort::Work(vec![open]))["cohort"];
+    assert_eq!(cohort["days_since_merge"], Value::Null);
+}
