@@ -51,8 +51,9 @@ Starting a phase:
 4. Record what it proposes (`finding accept|dispute|answer`), after weighing each as
    `judgement.md` says; ask the owner what it returns as a question (Needs you).
 
-A small lane stays in one session: when the issue is docs-only or names one file, plan in
-this session, and when that plan estimates 50 added code lines or fewer, do every step here.
+A small lane stays in one session: a docs-only lane does every step here; one whose issue
+names one file plans here, and when that plan estimates 50 added code lines or fewer, does
+every step here.
 Each phase pays its own start (these rules, the handover, the code read again), which a lane
 that small never grows past. Past the line, start phases from build on.
 
@@ -74,7 +75,7 @@ the plan check, intent lens, verdict and PR body read `brief.goal` from the newe
 
 Every handoff is `chaperone work handoff $2 "$G/handoff.json"`. Each one replaces the last:
 always write `summary`, `status`, `next_action` and the whole `brief`. Here: `status`
-`active`, `next_action` `plan check`, `brief` `{goal, decisions}`.
+`active`, `next_action` `phase plan: running (fresh subagent)` (`plan check` when this session plans), `brief` `{goal, decisions}`.
 
 ## 3. Plan, before any code commit
 

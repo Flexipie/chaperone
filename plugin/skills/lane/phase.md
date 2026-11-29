@@ -4,6 +4,8 @@ You are one phase of a lane (plan, build, prove or fix), started fresh by the la
 conductor. Your whole brief is this file and `<G>/lane-state.md`, the handover, whose path
 the conductor gave you: read it first, then `judgement.md` beside this file. Its `Next` is
 your job; SKILL.md beside this file has the step it names, which you follow as written.
+There, fill in from `Task`: `$0` is the task key, `$2` the work id, `$G` the git dir, and
+`${CLAUDE_SKILL_DIR}` the directory of this file.
 
 ## Rules
 
@@ -25,8 +27,9 @@ your job; SKILL.md beside this file has the step it names, which you follow as w
 
 ## Before you return
 
-Rewrite `Done`, `Next` and `Decisions` in `lane-state.md` (the rest is the conductor's):
-what you did, what the next phase does, each decision you made and why. A session that
+In `lane-state.md` add to `Done` and `Decisions` and rewrite `Next` (the rest is the
+conductor's; never remove a line already there): what you did, each decision you made and
+why, what the next phase does. A session that
 has seen nothing else must be able to start from it.
 
 Then return at most 15 lines, never your transcript:
@@ -37,6 +40,7 @@ commits: <short sha and subject, each>
 checks: <command: outcome, each you ran (diff, smoke, blast-radius)>
 propose: <finding accept|dispute|answer <event> <key> --reason "...">, each>
 could not: <what is left undone, and why>
+blockers: <a slot wait of 10 minutes or more, and what it holds up>
 questions: <question (blocks: <part>)>
 ```
 
@@ -50,7 +54,7 @@ the phase writes the three parts above. Its sections:
 - `Goal`: the goal and done-when, as in the handoff's `brief.goal`.
 - `Plan`: `<G>/plan.md`, once written.
 - `Decisions`: each with its reason, and each owner answer.
-- `Done`: steps and phases finished, with commits.
+- `Done`: steps and phases finished, with commits, and step 7's fix-round count.
 - `Next`: the coming phase's job, named by its SKILL.md step.
 - `Findings`: for a fix phase, each to work: `check_event_id`, `finding_key`, severity,
   title, body, `path:line`.
