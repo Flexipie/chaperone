@@ -4,7 +4,7 @@
 //! worktree, and runs tests and the review's and the verdict's sessions in
 //! a checkout of its commit, before its write, under the lane's run lock.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::{OsStr, OsString};
 use std::fs::{DirBuilder, File};
 use std::io::Read;
@@ -14,8 +14,8 @@ use std::process::Command;
 use std::time::{Duration, Instant};
 
 use chaperone_core::checks::{
-    Attached, AttentionInput, CheckInput, FindingMove, LaneFinding, ROUNDS_WAIVER, RunInput,
-    SIZE_WAIVER, evidence_ok,
+    Attached, AttentionInput, CheckInput, EscapeInput, FindingMove, LaneFinding, NOTE_CHARS,
+    ROUNDS_WAIVER, RunInput, SIZE_WAIVER, evidence_ok,
 };
 use chaperone_core::child;
 use chaperone_core::git::{self, ChangedFile};
@@ -25,7 +25,7 @@ use chaperone_core::pipeline::{self, Cli, Fact, Pipeline};
 use chaperone_core::plan;
 use chaperone_core::review::{self, Agents, Facts, Planned};
 use chaperone_core::runner::{Agent, session_var};
-use chaperone_core::stats::Cohort;
+use chaperone_core::stats::{Cohort, Merge, Reverted, reverts};
 use chaperone_core::usage::Roots;
 use chaperone_core::verdict;
 use chaperone_core::work::{UpdateInput, WorkItem, is_terminal};
@@ -33,8 +33,8 @@ use chaperone_graph::{Companion, Required, code_globs, commands_in, declares, gl
 use serde_json::{Map, Value, json};
 
 use crate::cli::{
-    AttentionCmd, CheckCmd, FindingCmd, JobsCmd, LabelArgs, OverturnKind, ReviewsCmd, RunKind,
-    UsageCmd, WaiveKind,
+    AttentionCmd, CheckCmd, EscapeCmd, FindingCmd, JobsCmd, LabelArgs, OverturnKind, ReviewsCmd,
+    RunKind, UsageCmd, WaiveKind,
 };
 use crate::output::{CliError, ErrorBody, Meta, Outcome};
 use crate::work::{items, observed_head, one};
@@ -747,7 +747,7 @@ fn pr_body(
     if !resolved.is_empty() {
         open += &format!("\nResolved without the owner:\n{resolved}");
     }
-    let stats = ledger.stats(&Cohort::Work(vec![item.id]))??;
+    let stats = ledger.stats(&Cohort::Work(vec![item.id]), false)??;
     let total = &stats["lanes"][0]["tokens"]["total"];
     let n = |k: &str| {
         total[k]
@@ -2002,6 +2002,85 @@ pub fn attention(ledger: &Ledger, cmd: AttentionCmd) -> Result<Outcome, CliError
             one(ledger.attention_record(&actor.resolve(), &input)??)
         }
     }
+}
+
+pub fn escape(ledger: &Ledger, cmd: EscapeCmd) -> Result<Outcome, CliError> {
+    let EscapeCmd::Record {
+        pr,
+        fix,
+        note,
+        reached_prod,
+        actor,
+    } = cmd;
+    let input = EscapeInput {
+        pr,
+        fix,
+        note,
+        reached_prod,
+        revert: false,
+    };
+    one(ledger.escape_record(&actor.resolve(), &input)??)
+}
+
+/// Records, as `escape.recorded` with `revert`, each commit on a merged
+/// PR's repo's default branch since its repo's oldest merge that reverts
+/// one of `merges` not yet recorded as reverted (`stats::reverts`). Read
+/// through `gh api`; a repeat of the scan replays.
+pub fn scan_reverts(ledger: &Ledger, actor: &Actor, merges: Vec<Merge>) -> Result<(), CliError> {
+    let mut by_repo: BTreeMap<String, Vec<Merge>> = BTreeMap::new();
+    for m in merges {
+        if let Some((repo, _)) = m.pr.rsplit_once('#') {
+            by_repo.entry(repo.to_lowercase()).or_default().push(m);
+        }
+    }
+    for (repo, mut merges) in by_repo {
+        let since = merges.iter().map(|m| m.merged_at.as_str()).min();
+        let path = format!(
+            "repos/{repo}/commits?since={}&per_page=100",
+            since.unwrap_or_default()
+        );
+        let jq = ".[] | [.sha, .commit.message] | @json";
+        let args = ["api", "--paginate", &path, "--jq", jq];
+        let out = child::cli("gh", OsStr::new("gh"), &args, FORGE_TIMEOUT, "")
+            .map_err(CliError::Internal)?;
+        for line in out.lines().filter(|l| !l.trim().is_empty()) {
+            let commit: (String, String) = serde_json::from_str(line)
+                .map_err(|e| CliError::Internal(format!("gh api commits: {e}")))?;
+            let (sha, message) = commit;
+            for reverted in reverts(&repo, &message) {
+                let hit = merges.iter_mut().find(|m| {
+                    !m.reverted
+                        && !pipeline::sha_prefix_eq(&sha, &m.merge_sha, 7..=40, true)
+                        && match &reverted {
+                            Reverted::Sha(s) => {
+                                pipeline::sha_prefix_eq(s, &m.merge_sha, 7..=40, true)
+                            }
+                            Reverted::Pr(pr) => *pr == m.pr.to_lowercase(),
+                        }
+                });
+                let Some(m) = hit else { continue };
+                m.reverted = true;
+                let subject = message.lines().next().unwrap_or_default();
+                let subject: String = subject
+                    .chars()
+                    .filter(|c| !c.is_control())
+                    .take(NOTE_CHARS)
+                    .collect();
+                let input = EscapeInput {
+                    pr: m.pr.clone(),
+                    fix: sha.clone(),
+                    note: Some(subject.trim())
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or("revert")
+                        .into(),
+                    reached_prod: false,
+                    revert: true,
+                };
+                ledger.escape_record(actor, &input)??;
+            }
+        }
+    }
+    Ok(())
 }
 
 pub fn finding(ledger: &Ledger, cmd: FindingCmd, meta: &mut Meta) -> Result<Outcome, CliError> {

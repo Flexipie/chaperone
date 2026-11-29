@@ -168,6 +168,17 @@ pub struct MergedInput {
     pub patch_id: Option<String>,
 }
 
+/// `escape record`'s input: a later fix of the merged PR `pr` caused.
+/// `revert` is the revert scan's, never a flag.
+#[derive(Clone, Debug, Default)]
+pub struct EscapeInput {
+    pub pr: String,
+    pub fix: String,
+    pub note: String,
+    pub reached_prod: bool,
+    pub revert: bool,
+}
+
 /// What `check record` wrote, or the event a retry replayed.
 #[derive(Clone, Debug, Serialize)]
 pub struct Recorded {
@@ -975,6 +986,62 @@ impl Ledger {
             |_, _, _| Ok(()),
         )?;
         Ok(recorded(applied, Some(work)))
+    }
+
+    /// One `escape.recorded` on the lane that merged `input.pr`: `fix` (a
+    /// PR or a commit) fixed what it broke. Keyed `escape:<pr>:<fix>`, so a
+    /// repeat replays. Refused for a PR no lane merged.
+    pub fn escape_record(&self, actor: &Actor, input: &EscapeInput) -> Checked<Recorded> {
+        let (pr, fix) = (input.pr.trim(), input.fix.trim().to_lowercase());
+        if !crate::work::pr_ref_ok(pr) {
+            return invalid(format!("--pr must be owner/repo#N, got {pr}"));
+        }
+        if !crate::work::pr_ref_ok(&fix) && !sha_ok(&fix) {
+            return invalid(format!("--fix must be owner/repo#N or a commit, got {fix}"));
+        }
+        if !one_line(&input.note) {
+            return invalid(format!(
+                "--note is one non-blank line of at most {NOTE_CHARS} characters"
+            ));
+        }
+        let key = format!("escape:{}:{fix}", pr.to_lowercase());
+        let mut found = None;
+        let (applied, _) = self.apply_planned(
+            actor,
+            Some(&key),
+            None,
+            false,
+            |conn, _| {
+                // `work_merged` refuses a PR merged on two lanes, so one at most.
+                let merged: Option<(i64, String)> = conn
+                    .query_row(
+                        "SELECT lane_id, json_extract(payload_json, '$.pr') FROM events
+                         WHERE kind = 'pr.merged'
+                           AND lower(json_extract(payload_json, '$.pr')) = ?1 LIMIT 1",
+                        [pr.to_lowercase()],
+                        |r| Ok((r.get(0)?, r.get(1)?)),
+                    )
+                    .optional()?;
+                let Some((lane, held)) = merged else {
+                    return invalid(format!("{pr} is no lane's merged PR"));
+                };
+                found = Some(lane);
+                let mut payload = Payload::default();
+                let fields = [
+                    ("pr", json!(held)),
+                    ("fix", json!(fix)),
+                    ("note", json!(input.note)),
+                    ("reached_prod", json!(input.reached_prod)),
+                    ("revert", json!(input.revert)),
+                ];
+                for (k, v) in fields {
+                    payload.rest.insert(k.into(), v);
+                }
+                Ok(Ok(check_event(EventKind::EscapeRecorded, lane, payload)))
+            },
+            |_, _, _| Ok(()),
+        )?;
+        Ok(recorded(applied, found))
     }
 
     /// One `attention.recorded`: an intervention on lane `input.work` by the

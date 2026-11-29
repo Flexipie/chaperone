@@ -61,6 +61,8 @@ pub enum Cmd {
     #[command(subcommand)]
     Attention(AttentionCmd),
     #[command(subcommand)]
+    Escape(EscapeCmd),
+    #[command(subcommand)]
     Finding(FindingCmd),
     #[command(subcommand)]
     Evidence(EvidenceCmd),
@@ -77,6 +79,12 @@ pub enum Cmd {
         /// These work items (repeat the flag for more)
         #[arg(long, group = "cohort")]
         work: Vec<i64>,
+        /// First record each revert of a merged lane's PR on its repo's
+        /// default branch (gh api), so `reverts` is known
+        #[arg(long)]
+        scan_reverts: bool,
+        #[command(flatten)]
+        actor: ActorArgs,
     },
     /// Run `check run` diff, tests, review and verdict on the lane's commit
     /// in that order, under one hold of the lane's run lock (a second run is
@@ -215,6 +223,12 @@ pub enum PipelineCmd {
         /// Only lanes in this repo (owner/repo, any case)
         #[arg(long)]
         repo: Option<String>,
+        /// First record each revert of a merged lane's PR, as `stats
+        /// --scan-reverts`
+        #[arg(long)]
+        scan_reverts: bool,
+        #[command(flatten)]
+        actor: ActorArgs,
     },
 }
 
@@ -258,6 +272,13 @@ impl Cmd {
             Cmd::Usage(UsageCmd::Report { .. }) => Some("usage report"),
             Cmd::Usage(UsageCmd::Get { .. }) => None,
             Cmd::Attention(AttentionCmd::Record { .. }) => Some("attention record"),
+            Cmd::Escape(EscapeCmd::Record { .. }) => Some("escape record"),
+            Cmd::Stats {
+                scan_reverts: true, ..
+            } => Some("stats --scan-reverts"),
+            Cmd::Pipeline(PipelineCmd::History {
+                scan_reverts: true, ..
+            }) => Some("pipeline history --scan-reverts"),
             Cmd::Finding(FindingCmd::Dispute(_)) => Some("finding dispute"),
             Cmd::Finding(FindingCmd::Waive(_)) => Some("finding waive"),
             Cmd::Finding(FindingCmd::Accept(_)) => Some("finding accept"),
@@ -1010,6 +1031,29 @@ pub enum AttentionCmd {
         note: Option<String>,
         #[arg(long)]
         idempotency_key: Option<String>,
+        #[command(flatten)]
+        actor: ActorArgs,
+    },
+}
+
+/// Later fixes of what a merged lane's PR broke
+#[derive(Subcommand, Debug)]
+pub enum EscapeCmd {
+    /// Record that a later fix (a PR or a commit) fixed what a merged PR
+    /// broke, on the lane that merged it. The same PR and fix again replays
+    Record {
+        /// The merged PR that caused it, owner/repo#N
+        #[arg(long)]
+        pr: String,
+        /// The fix: owner/repo#N or a commit
+        #[arg(long)]
+        fix: String,
+        /// One line, at most 500 characters. Redacted at write
+        #[arg(long)]
+        note: String,
+        /// The fault reached production
+        #[arg(long)]
+        reached_prod: bool,
         #[command(flatten)]
         actor: ActorArgs,
     },

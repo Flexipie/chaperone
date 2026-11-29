@@ -52,6 +52,7 @@ pub(crate) const MIGRATIONS: &[Migration] = &[
         include_str!("../../migrations/0006_events_merged.sql"),
         None,
     ),
+    (include_str!("../../migrations/0007_escapes.sql"), None),
 ];
 
 pub const SCHEMA_VERSION: i64 = MIGRATIONS.len() as i64;

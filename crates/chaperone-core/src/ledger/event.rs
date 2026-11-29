@@ -59,6 +59,7 @@ kinds! {
     PrOpened => "pr.opened",
     UsageReported => "usage.reported",
     PrMerged => "pr.merged",
+    EscapeRecorded => "escape.recorded",
     AttentionRecorded => "attention.recorded",
     DossierNoted => "dossier.noted",
     BacklogPrioritised => "backlog.prioritised",
@@ -86,6 +87,7 @@ impl EventKind {
                 | EventKind::LaneReadyOverridden
                 | EventKind::UsageReported
                 | EventKind::PrMerged
+                | EventKind::EscapeRecorded
                 | EventKind::AttentionRecorded
         )
     }

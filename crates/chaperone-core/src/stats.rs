@@ -150,6 +150,9 @@ struct Lane {
     /// newest `pr.merged`.
     questions: usize,
     questions_at_merge: Option<usize>,
+    /// Each `escape.recorded`: its fix, whether it reverts, whether it
+    /// reached production.
+    escapes: Vec<(String, bool, bool)>,
     reviews: Vec<Review>,
     settled: BTreeMap<(i64, String), Settled>,
 }
@@ -434,6 +437,9 @@ impl Lane {
             "claim_to_merge_h": row.claim_to_merge_h,
             "ready_to_merge_h": row.ready_to_merge_h,
             "questions_open_at_merge": row.questions_at_merge,
+            "escapes": self.escapes.iter().map(|(fix, revert, prod)| {
+                json!({ "fix": fix, "revert": revert, "reached_prod": prod })
+            }).collect::<Vec<_>>(),
             "with_pr": row.with_pr,
             "merged": row.merged,
             "tokens": spent_json(&self.steps),
@@ -525,6 +531,12 @@ impl Lane {
                     add(&mut self.context, e.input_total);
                     self.peak = self.peak.max(e.input_total);
                 }
+            }
+            "escape.recorded" => {
+                let flag = |k: &str| p.get(k) == Some(&Value::Bool(true));
+                let fix = text("fix").unwrap_or_default().to_string();
+                self.escapes
+                    .push((fix, flag("revert"), flag("reached_prod")));
             }
             "attention.recorded" => {
                 if let Some(kind) = text("type") {
@@ -720,7 +732,9 @@ impl Ledger {
     /// R11's per-lane numbers and the cohort summary over `cohort`, from
     /// one read of the cohort's events. A number whose event nothing
     /// records yet is null, and `missing` names what it needs.
-    pub fn stats(&self, cohort: &Cohort) -> Checked<Value> {
+    /// `scanned`: this call scanned the cohort's repos for reverts, so a
+    /// revert count of zero means none.
+    pub fn stats(&self, cohort: &Cohort, scanned: bool) -> Checked<Value> {
         let conn = self.conn();
         let (filter, arg) = match cohort {
             Cohort::MergedSince(since) => {
@@ -748,7 +762,7 @@ impl Ledger {
                 id,
             }));
         }
-        Ok(Ok(summarize(&lanes, today(conn)?)))
+        Ok(Ok(summarize(&lanes, today(conn)?, scanned)))
     }
 
     /// Every lane `filter` (a statement over `?1`) selects, folded from its
@@ -836,16 +850,38 @@ fn today(conn: &rusqlite::Connection) -> Result<f64, LedgerError> {
     Ok(conn.query_row("SELECT julianday('now')", [], |r| r.get(0))?)
 }
 
-fn summarize(lanes: &[Lane], today: f64) -> Value {
+fn summarize(lanes: &[Lane], today: f64, scanned: bool) -> Value {
     let rows: Vec<Row> = lanes.iter().map(Lane::row).collect();
-    // Each merged lane's age in days since its last merge.
-    let ages: Vec<f64> = lanes
+    // Each merged lane and its age in days since its last merge.
+    let aged: Vec<(&Lane, f64)> = lanes
         .iter()
         .zip(&rows)
         .filter(|(_, r)| r.merged)
-        .filter_map(|(l, _)| l.merged.values().map(|m| m.2).reduce(f64::max))
-        .map(|last| today - last)
+        .filter_map(|(l, _)| Some((l, today - l.merged.values().map(|m| m.2).reduce(f64::max)?)))
         .collect();
+    let ages: Vec<f64> = aged.iter().map(|a| a.1).collect();
+    // Escapes and reverts over the lanes old enough to know them, so a
+    // young lane never pushes a rate down.
+    let old: Vec<&Lane> = aged
+        .iter()
+        .filter(|a| a.1 >= ESCAPE_DAYS)
+        .map(|a| a.0)
+        .collect();
+    let prs: usize = old.iter().map(|l| l.merged.len()).sum();
+    let escapes = |revert: bool| {
+        if old.is_empty() || revert && !scanned {
+            return Value::Null;
+        }
+        let of = |l: &Lane| l.escapes.iter().filter(|e| e.1 == revert).count();
+        let count: usize = old.iter().map(|l| of(l)).sum();
+        let prod: usize = old
+            .iter()
+            .map(|l| l.escapes.iter().filter(|e| e.1 == revert && e.2).count())
+            .sum();
+        let lanes: Vec<i64> = old.iter().filter(|l| of(l) > 0).map(|l| l.id).collect();
+        let per = (count as f64 / prs as f64 * 100.0).round() / 100.0;
+        json!({ "count": count, "per_merged_pr": per, "reached_prod": prod, "lanes": lanes })
+    };
     let reviews_known = lanes.iter().any(|l| !l.reviews.is_empty());
     let usage_known = rows.iter().any(|r| r.context_tokens.is_some());
     let known = |v: Value| if reviews_known { v } else { Value::Null };
@@ -932,6 +968,19 @@ fn summarize(lanes: &[Lane], today: f64) -> Value {
             missing.insert(field.into(), NO_USAGE.into());
         }
     }
+    if old.is_empty() {
+        let why = match ages.iter().copied().reduce(f64::max) {
+            Some(oldest) => format!(
+                "a merged lane {ESCAPE_DAYS} days old; the oldest merge is {:.2} days old",
+                oldest
+            ),
+            None => "pr.merged".into(),
+        };
+        missing.insert("escapes".into(), why.clone().into());
+        missing.insert("reverts".into(), why.into());
+    } else if !scanned {
+        missing.insert("reverts".into(), "--scan-reverts in the same call".into());
+    }
     if !reviews_known {
         for field in [
             "lanes_head_reviewed",
@@ -943,7 +992,7 @@ fn summarize(lanes: &[Lane], today: f64) -> Value {
             missing.insert(field.into(), NO_REVIEW.into());
         }
     }
-    let cohort = json!({
+    let mut cohort = json!({
         "lanes": lanes.len(),
         "with_pr": count(&|_, r| r.with_pr),
         "merged": count(&|_, r| r.merged),
@@ -986,6 +1035,8 @@ fn summarize(lanes: &[Lane], today: f64) -> Value {
         "missing": missing,
         "sources": { "reviews": review_sources, "ready_point": ready_points },
     });
+    cohort["escapes"] = escapes(false);
+    cohort["reverts"] = escapes(true);
     let lanes: Vec<Value> = lanes
         .iter()
         .zip(&rows)
@@ -1104,7 +1155,12 @@ impl Ledger {
     /// nor stamped ran no pipeline and is left out. Every changelog
     /// version is listed, newest first, then stamped versions the
     /// changelog lacks, then `manual`. One read snapshot, schema checked.
-    pub fn pipeline_history(&self, versions: &[Version], repo: Option<&str>) -> Checked<Value> {
+    pub fn pipeline_history(
+        &self,
+        versions: &[Version],
+        repo: Option<&str>,
+        scanned: bool,
+    ) -> Checked<Value> {
         let tx = Transaction::new_unchecked(self.conn(), TransactionBehavior::Deferred)?;
         check_schema(&tx)?;
         let today = today(&tx)?;
@@ -1157,7 +1213,7 @@ impl Ledger {
                 "version_from": { "stamp": stamped, "claim": lanes.len() - stamped },
                 "lanes_review_rounds": reviewed.len(),
                 "review_rounds_median": median(reviewed),
-                "cohort": summarize(&lanes, today)["cohort"],
+                "cohort": summarize(&lanes, today, scanned)["cohort"],
             })
         };
         let mut out: Vec<Value> = versions
@@ -1225,4 +1281,40 @@ pub fn reverts(repo: &str, message: &str) -> Vec<Reverted> {
     }
     out.dedup();
     out
+}
+
+/// One `pr.merged`, as the revert scan matches it.
+pub struct Merge {
+    pub pr: String,
+    pub merge_sha: String,
+    pub merged_at: String,
+    /// A revert of it is recorded already.
+    pub reverted: bool,
+}
+
+impl Ledger {
+    /// Every `pr.merged` of `lanes`, of every lane when `None`.
+    pub fn merges(&self, lanes: Option<&[i64]>) -> Result<Vec<Merge>, LedgerError> {
+        let mut stmt = self.conn().prepare(
+            "SELECT json_extract(e.payload_json, '$.pr'), json_extract(e.payload_json, '$.merge_sha'),
+                    json_extract(e.payload_json, '$.merged_at'),
+                    EXISTS (SELECT 1 FROM events x WHERE x.kind = 'escape.recorded'
+                              AND x.lane_id = e.lane_id
+                              AND json_extract(x.payload_json, '$.revert') = 1
+                              AND lower(json_extract(x.payload_json, '$.pr'))
+                                  = lower(json_extract(e.payload_json, '$.pr')))
+             FROM events e WHERE e.kind = 'pr.merged'
+               AND (?1 IS NULL OR e.lane_id IN (SELECT value FROM json_each(?1)))",
+        )?;
+        let ids = lanes.map(|l| json!(l).to_string());
+        let rows = stmt.query_map([ids], |r| {
+            Ok(Merge {
+                pr: r.get(0)?,
+                merge_sha: r.get(1)?,
+                merged_at: r.get(2)?,
+                reverted: r.get(3)?,
+            })
+        })?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
 }
