@@ -13,7 +13,9 @@ use rusqlite::{Connection, OptionalExtension, Row, ToSql};
 use serde::Serialize;
 use serde_json::{Value, json};
 
-pub use self::handoff::{Brief, Handoff, HandoffInput, LookAt, Smoke, Verification, WorkEvent};
+pub use self::handoff::{
+    BRIEF_ITEMS, Brief, Handoff, HandoffInput, LookAt, Smoke, Verification, WorkEvent,
+};
 pub use self::lane_page::{GateRow, Gates, LanePage};
 use crate::cursor::{self, Cursor, Page};
 use crate::engine;

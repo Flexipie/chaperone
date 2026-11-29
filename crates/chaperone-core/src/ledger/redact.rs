@@ -38,10 +38,12 @@ const PROSE: &[&str] = &[
     "shows",
     "summary",
     "title",
+    "to_owner",
     "verdict",
     "what",
     "where",
     "why",
+    "would_meet",
 ];
 
 /// Prefix, minimum length after it, the characters it takes, kind.

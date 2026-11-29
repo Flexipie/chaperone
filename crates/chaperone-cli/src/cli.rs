@@ -84,8 +84,10 @@ pub enum Cmd {
     /// in that order, under one hold of the lane's run lock (a second run is
     /// a conflict, exit 4), stopping at the first step refused or not
     /// passed; the verdict runs only after a complete review that leaves no
-    /// finding blocking. Prints each step and where and why it stopped. Plan
-    /// and smoke are not steps
+    /// finding blocking. On a pipeline with send_backs, then `cases`: a plan
+    /// case no smoke showed, or what the verdict says a user would meet,
+    /// sends the lane back once. Prints each step and where and why it
+    /// stopped. Plan and smoke are not steps
     Verify {
         #[arg(long)]
         work: i64,

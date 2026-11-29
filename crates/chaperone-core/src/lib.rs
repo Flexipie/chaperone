@@ -2,6 +2,7 @@
 //! (git, daisy-cli) the CLI uses. No CLI, no terminal I/O, no
 //! home directory.
 
+pub mod cases;
 pub mod checks;
 pub mod child;
 pub mod cursor;

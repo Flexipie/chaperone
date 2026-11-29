@@ -13,6 +13,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant};
 
+use chaperone_core::cases;
 use chaperone_core::checks::{
     Attached, AttentionInput, CheckInput, FindingMove, LaneFinding, ROUNDS_WAIVER, RunInput,
     SIZE_WAIVER, evidence_ok,
@@ -228,16 +229,21 @@ fn gates_on_tests(pipeline: &Pipeline) -> bool {
 /// commit under one hold of its run lock, until a step is refused or does
 /// not pass, or the lane moves off the diff's commit; the verdict runs only
 /// after a complete review that leaves no finding blocking, as the gate
-/// counts them. One result: each step, and where and why it stopped.
+/// counts them. Then, on a pipeline with `send_backs`, `cases`
+/// ([`cases::record`]), a step only when it writes one. One result: each
+/// step, and where and why it stopped.
 pub fn verify(ledger: &Ledger, db: &Path, work: i64, actor: &Actor) -> Result<Outcome, CliError> {
     let _lock = ledger::lock_lane(db, work)??;
     let round = Instant::now();
     let _ = sweep(ledger, db);
     let (mut steps, mut stopped, mut from) = (Vec::new(), Value::Null, None::<String>);
     let item = ledger.work_get(work, &ledger.now()?)??;
-    let local_tests = gates_on_tests(lane_pipeline(&item)?);
-    for check in ["diff", "tests", "review", "verdict"] {
-        if check == "tests" && !local_tests {
+    let pipeline = lane_pipeline(&item)?;
+    let local_tests = gates_on_tests(pipeline);
+    let send_backs = pipeline.limits.get(cases::SEND_BACKS).copied();
+    let mut would_meet = Vec::new();
+    for check in ["diff", "tests", "review", "verdict", "cases"] {
+        if check == "tests" && !local_tests || check == "cases" && send_backs.is_none() {
             continue;
         }
         if let Some(from) = &from {
@@ -256,7 +262,14 @@ pub fn verify(ledger: &Ledger, db: &Path, work: i64, actor: &Actor) -> Result<Ou
             "diff" => run_diff(ledger, db, work, actor),
             "tests" => run_tests(ledger, db, work, actor, check),
             "review" => run_review(ledger, db, work, actor),
-            _ => run_verdict(ledger, db, work, actor),
+            "verdict" => run_verdict(ledger, db, work, actor),
+            _ => {
+                let n = send_backs.unwrap_or_default();
+                match run_cases(ledger, db, work, actor, n, &would_meet).transpose() {
+                    Some(ran) => ran,
+                    None => break,
+                }
+            }
         };
         let recorded = match ran {
             Ok(Outcome::One(recorded)) => recorded,
@@ -269,6 +282,9 @@ pub fn verify(ledger: &Ledger, db: &Path, work: i64, actor: &Actor) -> Result<Ou
         let p = &recorded["payload"];
         let head = p["head_sha"].as_str().unwrap_or_default();
         from.get_or_insert_with(|| head.into());
+        if check == "verdict" {
+            would_meet = serde_json::from_value(p["would_meet"].clone()).unwrap_or_default();
+        }
         let why = match check {
             "tests" if p["result"] != "pass" => "tests failed".into(),
             // The gate's own count: complete harness reviews' findings only.
@@ -283,6 +299,7 @@ pub fn verify(ledger: &Ledger, db: &Path, work: i64, actor: &Actor) -> Result<Ou
                 _ => "review not complete".into(),
             },
             "verdict" if p["decision"] != "yes" => "the verdict is not yes".into(),
+            "cases" if p["sent_back"] == true => sent_back(p, head),
             _ => String::new(),
         };
         let mut row = step_row(check, head, &recorded, why.is_empty());
@@ -326,10 +343,56 @@ fn at_cap(ledger: &Ledger, item: &WorkItem, work: i64) -> Result<String, CliErro
     })
 }
 
+/// `verify`'s last step: [`cases::record`] on the lane's commit with the
+/// verdict's `would_meet`; none when it writes nothing.
+fn run_cases(
+    ledger: &Ledger,
+    db: &Path,
+    work: i64,
+    actor: &Actor,
+    send_backs: i64,
+    would_meet: &[String],
+) -> Result<Option<Outcome>, CliError> {
+    let Run { input, .. } = start_run(ledger, work, cases::CHECK)?;
+    let shown = cases::shown(ledger, &Evidence::beside(db), work, &input.head)?;
+    let recorded = cases::record(ledger, actor, input, send_backs, shown, would_meet)??;
+    recorded.map(one).transpose()
+}
+
+/// Why `verify` stops at a `cases` `p` that sent the lane back on `head`.
+fn sent_back(p: &Value, head: &str) -> String {
+    let list = |k: &str| p[k].as_array().cloned().unwrap_or_default();
+    let missing: Vec<_> = list("cases")
+        .into_iter()
+        .filter(|c| c["shown"] == "missing")
+        .filter_map(|c| c["id"].as_str().map(String::from))
+        .collect();
+    let meet: Vec<_> = list("would_meet")
+        .into_iter()
+        .filter_map(|i| i.as_str().map(String::from))
+        .collect();
+    let mut why = "sent back once:".to_string();
+    if !missing.is_empty() {
+        why += &format!(
+            " {} have no line that is just `case <id>` in a smoke on {head};",
+            missing.join(", ")
+        );
+    }
+    if !meet.is_empty() {
+        why += &format!(
+            " not proven and the verdict says a user or production would meet them: {};",
+            meet.join("; ")
+        );
+    }
+    why + " run them and record each smoke claim with --run (only a --run claim's output \
+           proves a case, and every such claim on the commit counts; no commit needed), then \
+           verify; what is still not shown then goes to the owner"
+}
+
 fn step_row(check: &str, head: &str, rec: &Value, passed: bool) -> Value {
     let mut row = json!({"check": check, "head": head, "event_id": rec["event_id"],
         "replayed": rec["replayed"], "passed": passed});
-    for k in ["carried_from", "carried_by"] {
+    for k in ["carried_from", "carried_by", "to_owner"] {
         if let Some(v) = rec["payload"].get(k) {
             row[k] = v.clone();
         }
@@ -656,6 +719,16 @@ fn pr_body(
         (Fact::Str(outcome), _) => outcome.clone(),
         _ => "none".into(),
     };
+    let mut hand = String::new();
+    if let Some(c) = cases::on_head(ledger, item.id, head)? {
+        let items = c.rest.get("to_owner").and_then(Value::as_array);
+        for i in items.into_iter().flatten() {
+            hand += &format!("- {}\n", i.as_str().unwrap_or_default());
+        }
+        if !hand.is_empty() {
+            hand = format!("\nCheck by hand:\n{hand}");
+        }
+    }
     let smoke = verdict::smoke(ledger, &Evidence::beside(db), item.id, head)?;
     let mut smokes = Vec::new();
     if let Some(result) = smoke["harness"]["result"].as_str() {
@@ -787,7 +860,7 @@ fn pr_body(
     });
     body += &format!(
         "- Size: {} code lines added{removed} and {} test lines in {} files{assets}{over}\n\
-         - Tests: {tests}\n- Plan check: {plan}\n- Smoke: {}\n- Tokens: {tokens}\n{open}\n\
+         - Tests: {tests}\n- Plan check: {plan}\n- Smoke: {}\n- Tokens: {tokens}\n{hand}{open}\n\
          Made by `chaperone pr open` from the ledger.\n",
         diff["code_lines"],
         diff["test_lines"],
@@ -1385,7 +1458,7 @@ fn run_verdict(ledger: &Ledger, db: &Path, work: i64, actor: &Actor) -> Result<O
     let smoke = declares(Path::new("git"), &wt, "smoke", Instant::now() + RUN_TIMEOUT)?;
     let gated = gates_on_tests(pipeline);
     let harness = verdict::harness(ledger, &store, work, &head, &lenses.hash, smoke, gated)?;
-    let harness = harness.map_err(|lacks| {
+    let mut harness = harness.map_err(|lacks| {
         refuse(format!(
             "commit {head} has no harness {lacks}; a verdict runs only on a clean commit: a \
              `check run diff`, `tests` that pass where the pipeline gates on them, a complete \
@@ -1396,6 +1469,9 @@ fn run_verdict(ledger: &Ledger, db: &Path, work: i64, actor: &Actor) -> Result<O
     insert_patch_id(&wt, &base, &mut input)?;
     if let Some(stored) = verdict::replay(ledger, actor, &mut input, key, &harness)?? {
         return one(stored);
+    }
+    if pipeline.limits.contains_key(cases::SEND_BACKS) {
+        harness.shown["cases"] = json!(cases::shown(ledger, &store, work, &head)?);
     }
     let started = agents([&planned])?;
     let (checkout, facts) = change(ledger, db, &wt, &item, &head)?;

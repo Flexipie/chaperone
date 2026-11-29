@@ -86,8 +86,8 @@ line `Estimated added code lines: N` (the harness reads it; past `code_lines` on
 check asks split, naming the slices, or keep whole, as a finding you answer), and for a bug the root cause as `file:line`.
 It lists its cases, one line per state or input the change must survive (a record deleted or
 never started, a value that moves mid-run, a failed read, an input at a rule's edge), each
-`case <id> (test)`, `case <id> (run)` (the smoke prints `case <id>`) or `case <id> (hand: <why
-neither can show it>)`; the plan check is shown the ones the harness read and the base
+`case <id> (test)`, `case <id> (run)` (the smoke prints a line that is just `case <id>`) or
+`case <id> (hand: <why neither can show it>)`; the plan check is shown the ones the harness read and the base
 profile's `[cases] catalogue`. A docs-only change has none.
 
 The conductor runs `chaperone check run plan --work $2 --file "$G/plan.md"`, in the background (a model session,
@@ -174,6 +174,10 @@ needs a commit is one fix phase, with what stopped it in `Next`.
 - `review`, "N finding(s) still block" or "review not complete"; `verdict`, "the verdict is
   not yes": read `${CLAUDE_SKILL_DIR}/findings.md`.
 - "the lane moved": you committed meanwhile. Back to 5.
+- `cases`, "sent back once" (v21, once per lane): no commit. Run the cases it names, have the
+  smoke print a line that is just `case <id>` for each (`case <id>: FAILED` shows nothing),
+  record it with `--run` (step 5's claim; every such claim on the commit counts), then verify
+  again. What is still not shown then goes to the owner.
 - A `why` that names `review_rounds` and ends "needs you" (the lane's fresh reviews are used
   up): Needs you, with the findings that still block; never a commit to try another round.
   One that says the lane "has one more by itself" (its last round settled the round before's
@@ -248,6 +252,9 @@ On the commit verify passed (`git rev-parse HEAD` is its `head`):
   "decisions": ["<decision>"], "look_at": [{"path": "<path>", "line": 1, "why": "<why>"}],
   "check_by_hand": ["<what only a person can check>"]}}
 ```
+
+The harness adds each case verify could not see shown to `check_by_hand` and says so in
+`next_action`; never repeat them yourself.
 
 A `gate_denied` names the first gate that fails. `smoke_or_no_code`: step 5.
 `plan_or_no_code`: Needs you. `code_lines_at_most` (v20 only): step 4. Any other: verify has not passed
