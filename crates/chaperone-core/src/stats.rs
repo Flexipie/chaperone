@@ -85,6 +85,10 @@ const OUTCOMES: [&str; 5] = [
     "unlabelled",
 ];
 
+/// What a lane's `cases` counts (#360): its cases by how each was shown,
+/// then the items it left for the owner.
+const CASES: [&str; 5] = ["test", "run", "hand", "missing", "to_owner"];
+
 /// A finding's newest `finding.updated`: status, waiver kind and the
 /// lane's label (#326).
 type Settled = (String, Option<String>, Option<String>);
@@ -133,6 +137,10 @@ struct Lane {
     diffed: bool,
     /// The newest owner size waiver: its raised limit and commit.
     size_waiver: Value,
+    /// The newest `cases`, counted as [`CASES`], and whether any `cases`
+    /// sent the lane back.
+    cases: Option<[i64; 5]>,
+    sent_back: bool,
     /// Verdicts that ran, in log order: head and whether it said yes.
     verdicts: Vec<(String, bool)>,
     /// Handoffs in log order: `at` and whether it is a real one (its
@@ -435,6 +443,12 @@ impl Lane {
                 json!({ "decision": if *yes { "yes" } else { "no" }, "head_sha": head })
             }),
             "verdict_on_head": row.verdict_on_head,
+            "cases": self.cases.map(|counts| {
+                let mut by: Map<String, Value> =
+                    CASES.iter().zip(counts).map(|(k, n)| (k.to_string(), n.into())).collect();
+                by.insert("sent_back".into(), self.sent_back.into());
+                by
+            }),
             "head_reviewed": known(json!(row.head_reviewed)),
             "flat_rounds": known(json!(row.flat_rounds)),
             "reraised_findings": known(json!(row.reraised)),
@@ -598,6 +612,14 @@ impl Lane {
             }
             Some("size_waiver") if text("reason") == Some("overturned") => {
                 self.size_waiver = Value::Null;
+            }
+            Some("cases") => {
+                self.sent_back |= p.get("sent_back") == Some(&Value::Bool(true));
+                let list = |k: &str| p.get(k).and_then(Value::as_array).cloned();
+                let cases = list("cases").unwrap_or_default();
+                let n = |how: &str| cases.iter().filter(|c| c["shown"] == how).count() as i64;
+                let owner = list("to_owner").map_or(0, |l| l.len() as i64);
+                self.cases = Some([n("test"), n("run"), n("hand"), n("missing"), owner]);
             }
             Some("merge_verdict") if ran => {
                 let harness =
@@ -833,6 +855,17 @@ fn summarize(lanes: &[Lane]) -> Value {
     for kind in ATTENTION_TYPES {
         attention.entry(kind).or_default();
     }
+    let mut cases = [0; 5];
+    for counts in lanes.iter().filter_map(|l| l.cases) {
+        for (sum, n) in cases.iter_mut().zip(counts) {
+            *sum += n;
+        }
+    }
+    let cases: Map<String, Value> = CASES
+        .iter()
+        .zip(cases)
+        .map(|(k, n)| (k.to_string(), n.into()))
+        .collect();
     let mut outcomes: BTreeMap<String, [i64; 5]> = BTreeMap::new();
     for (l, _) in lanes.iter().zip(&rows).filter(|(_, r)| r.merged) {
         for (lens, counts) in l.outcomes() {
@@ -926,6 +959,8 @@ fn summarize(lanes: &[Lane]) -> Value {
             l.size_estimate.is_some_and(|(e, m)| m as f64 > e as f64 * OVER_ESTIMATE)
         }),
         "lanes_verdict_on_head": count(&|_, r| r.with_pr && r.verdict_on_head == Some(true)),
+        "cases": cases,
+        "lanes_sent_back": count(&|l, _| l.sent_back),
         "missing": missing,
         "sources": { "reviews": review_sources, "ready_point": ready_points },
     });

@@ -46,6 +46,12 @@
 #   plan (`case <id> (test|run|hand: <why>)` lines) and the base profile's `[cases] catalogue`,
 #   and asks which catalogue cases apply and are missing (`plan.v21.md`). The bugs that escaped
 #   merged lanes were states and inputs nobody ran the code against.
+# - Each case is shown before ready (#360): after a yes verdict `verify` writes a harness `cases`
+#   with how each plan case was shown (a `run` case by a `case <id>` line in a smoke on the
+#   commit). A missing one, or an unproven item the verdict says a user or production would meet
+#   (`would_meet`, `verdict.v21.md`), sends the lane back once (`send_backs`); what is still not
+#   shown goes to the owner under check by hand, and ready is never refused for it. Lanes said
+#   ready with cases nobody ran.
 #
 # From v21 on, v20 is not edited (but #337), and v21 is the id edited in place (#244's rule, moved from
 # v20): a lane stamped with an older v21 hash still loads this document by id. v21 names
@@ -71,6 +77,7 @@ dispute_attempts = 2
 review_rounds = 3
 verdict_attempts = 2
 plan_attempts = 2
+send_backs = 1
 lens_tokens = 2_100_000
 lens_timeout = 900
 codex_min_code_lines = 200
@@ -145,7 +152,7 @@ prompt = "review_verifier.v21.md"
 
 [checks.verdict]
 runner = "verdict"
-prompt = "verdict.md"
+prompt = "verdict.v21.md"
 
 [checks.plan]
 runner = "plan"

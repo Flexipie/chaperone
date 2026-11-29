@@ -1,0 +1,188 @@
+//! The plan's cases at `verify` (#360): how each was shown on the lane's
+//! commit, and the harness `cases` check that sends the lane back once to
+//! show what is missing, then lists what is still not shown for the owner.
+//! It never refuses ready.
+
+use std::io;
+
+use rusqlite::{OptionalExtension, params};
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+
+use crate::checks::{NOTE_CHARS, Recorded, RunInput};
+use crate::ledger::{Actor, Checked, Evidence, Ledger, LedgerError, Payload};
+use crate::pipeline::canonical_string;
+use crate::review::cut;
+use crate::verdict;
+use crate::work::BRIEF_ITEMS;
+
+/// The harness check `verify` writes after a yes verdict.
+pub const CHECK: &str = "cases";
+/// The pipeline limit that turns the step on and caps a lane's send-backs.
+pub const SEND_BACKS: &str = "send_backs";
+
+/// The cases of lane `work`'s newest plan check, each `{id, how, why?,
+/// shown}`: `shown` is `how` for `test` and `hand`; for `run`, `run` when
+/// a smoke on `head` printed a line `case <id>` ([`names`]), else
+/// `missing`. Read: the newest harness smoke's output, and each session
+/// smoke claim on `head` whose `--run` exited 0, its output after the last
+/// line naming its own argv, so the script's text stored before it never
+/// shows a case. An evidence file the store cannot read is an error, never
+/// "no line".
+pub fn shown(
+    ledger: &Ledger,
+    store: &Evidence,
+    work: i64,
+    head: &str,
+) -> Result<Vec<Value>, LedgerError> {
+    let cases: Option<Option<String>> = ledger
+        .conn()
+        .query_row(
+            "SELECT json_extract(payload_json, '$.cases') FROM events
+             WHERE lane_id = ?1 AND kind = 'check.finished'
+               AND json_extract(payload_json, '$.check') = 'plan_check'
+             ORDER BY id DESC LIMIT 1",
+            [work],
+            |r| r.get(0),
+        )
+        .optional()?;
+    let Some(cases) = cases.flatten() else {
+        return Ok(Vec::new());
+    };
+    let cases: Vec<Value> = serde_json::from_str(&cases).map_err(io::Error::other)?;
+    let out = match cases.iter().any(|c| c["how"] == "run") {
+        true => outputs(ledger, store, work, head)?,
+        false => String::new(),
+    };
+    Ok(cases
+        .into_iter()
+        .map(|mut c| {
+            let id = c["id"].as_str().unwrap_or_default();
+            let shown = match c["how"].as_str().unwrap_or_default() {
+                "run" if !names(&out, id) => "missing",
+                how => how,
+            };
+            c["shown"] = json!(shown);
+            c
+        })
+        .collect())
+}
+
+/// The smoke output on lane `work`'s commit `head` that can show a case.
+fn outputs(
+    ledger: &Ledger,
+    store: &Evidence,
+    work: i64,
+    head: &str,
+) -> Result<String, LedgerError> {
+    let mut text = String::new();
+    if let Some((_, p)) = verdict::newest(ledger, work, "smoke", head)?
+        && let Some(at) = &p.evidence_ref
+    {
+        text += &store.get(at)?;
+    }
+    let mut claims = ledger.conn().prepare(
+        "SELECT payload_json FROM events WHERE lane_id = ?1 AND kind = 'check.finished'
+           AND json_extract(payload_json, '$.check') = 'smoke'
+           AND json_extract(payload_json, '$.producer.kind') = 'session'
+           AND json_extract(payload_json, '$.run.exit') = 0
+           AND substr(?2, 1, length(json_extract(payload_json, '$.head_sha')))
+             = json_extract(payload_json, '$.head_sha')",
+    )?;
+    for p in claims.query_map(params![work, head], |r| r.get::<_, String>(0))? {
+        let p: Payload = serde_json::from_str(&p?).map_err(io::Error::other)?;
+        let argv = p.rest.get("run").map(|r| r["argv"].clone());
+        let argv: Vec<String> = argv
+            .and_then(|a| serde_json::from_value(a).ok())
+            .unwrap_or_default();
+        let file = p
+            .rest
+            .get("evidence_files")
+            .and_then(|f| f[0]["sha256"].as_str());
+        let Some(file) = file else { continue };
+        let ran = store.get(file)?;
+        let mark = format!("\n$ {argv:?}\n");
+        if let Some(at) = ran.rfind(&mark) {
+            text += &ran[at + mark.len()..];
+        }
+    }
+    Ok(text)
+}
+
+/// Whether `out` has a line that, trimmed and lowercased, is `case <id>`
+/// or starts `case <id>:` or `case <id> `.
+fn names(out: &str, id: &str) -> bool {
+    let named = format!("case {id}");
+    out.lines().any(|l| {
+        let l = l.trim().to_lowercase();
+        let rest = l.strip_prefix(&named);
+        rest.is_some_and(|r| r.is_empty() || r.starts_with([':', ' ']))
+    })
+}
+
+/// The newest harness `cases` on lane `work`'s commit `head`.
+pub fn on_head(ledger: &Ledger, work: i64, head: &str) -> Result<Option<Payload>, LedgerError> {
+    Ok(verdict::newest(ledger, work, CHECK, head)?.map(|(_, p)| p))
+}
+
+/// `verify`'s step after a yes verdict on a pipeline with [`SEND_BACKS`]:
+/// nothing when the lane has no `cases` ([`shown`]) and the verdict's
+/// `would_meet` is empty. Else one harness `cases`: `cases`, `would_meet`,
+/// `to_owner` (each `hand` case with its why, each `missing` one and each
+/// `would_meet` item, at most 20, each cut to 500 characters), `sent_back`
+/// (something is missing or would be met, and fewer than `send_backs`
+/// earlier `cases` sent the lane back) and `result` `fail` when sent back,
+/// else `pass`. Keyed by the run key and a digest of those fields, so the
+/// same reads replay and a new smoke appends.
+pub fn record(
+    ledger: &Ledger,
+    actor: &Actor,
+    mut input: RunInput,
+    send_backs: i64,
+    cases: Vec<Value>,
+    would_meet: &[String],
+) -> Checked<Option<Recorded>> {
+    if cases.is_empty() && would_meet.is_empty() {
+        return Ok(Ok(None));
+    }
+    let mut to_owner = Vec::new();
+    let mut missing = false;
+    for c in &cases {
+        let id = c["id"].as_str().unwrap_or_default();
+        match (c["shown"].as_str(), c["why"].as_str()) {
+            (Some("hand"), Some(why)) => to_owner.push(format!("{id} (hand: {why})")),
+            (Some("missing"), _) => {
+                missing = true;
+                to_owner.push(format!("{id} (run): no case line in the smoke"));
+            }
+            _ => {}
+        }
+    }
+    to_owner.extend(would_meet.iter().cloned());
+    let earlier: i64 = ledger.conn().query_row(
+        "SELECT count(*) FROM events WHERE lane_id = ?1 AND kind = 'check.finished'
+           AND json_extract(payload_json, '$.check') = ?2
+           AND json_extract(payload_json, '$.sent_back') = 1",
+        params![input.work, CHECK],
+        |r| r.get(0),
+    )?;
+    let sent_back = (missing || !would_meet.is_empty()) && earlier < send_backs;
+    let to_owner: Vec<_> = to_owner
+        .iter()
+        .take(BRIEF_ITEMS)
+        .map(|i| cut(i, NOTE_CHARS))
+        .collect();
+    input.fields.extend([
+        ("cases".into(), json!(cases)),
+        ("would_meet".into(), json!(would_meet)),
+        ("to_owner".into(), json!(to_owner)),
+        ("sent_back".into(), json!(sent_back)),
+        (
+            "result".into(),
+            json!(if sent_back { "fail" } else { "pass" }),
+        ),
+    ]);
+    let digest = Sha256::digest(canonical_string(&json!(input.fields)));
+    let key = format!("{}:{digest:x}", ledger.run_key(&input)?);
+    Ok(ledger.finish_run(actor, &input, true, &key)?.map(Some))
+}

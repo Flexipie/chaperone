@@ -223,21 +223,41 @@ struct Cases {
 }
 
 /// The `[cases] catalogue` of the base branch's [`REPO_PROFILE`] for the
-/// repo `dir` is in, never the worktree's copy; empty when there is no
-/// profile or no `[cases]`. A profile that is not TOML or a `[cases]` that
-/// does not load refuses. Only `check run plan` reads it, so a bad one
-/// refuses nothing else.
-pub fn case_catalogue(bin: &Path, dir: &Path, deadline: Instant) -> Result<Vec<String>, Error> {
-    let Some(found) = base_profile(bin, dir, deadline)? else {
+/// repo `dir` is in, never the worktree's copy; else, when the base has
+/// none, of the owner's file `user` (`CHAPERONE_PROFILE`, only `[cases]`
+/// read), so the repo's wins; empty when neither has one. A profile that
+/// is not TOML, a `[cases]` that does not load, or a `user` file read for
+/// it that cannot be read refuses. Only `check run plan` reads it, so a
+/// bad one refuses nothing else.
+pub fn case_catalogue(
+    bin: &Path,
+    dir: &Path,
+    deadline: Instant,
+    user: Option<&Path>,
+) -> Result<Vec<String>, Error> {
+    if let Some(found) = base_profile(bin, dir, deadline)?
+        && let Some(cases) = cases_in(&found.text, &found.at())?
+    {
+        return Ok(cases);
+    }
+    let Some(user) = user else {
         return Ok(Vec::new());
     };
+    let at = format!("{} (CHAPERONE_PROFILE)", user.display());
+    let text = std::fs::read_to_string(user).map_err(|e| Error::Invalid(format!("{at}: {e}")))?;
+    Ok(cases_in(&text, &at)?.unwrap_or_default())
+}
+
+/// The `[cases] catalogue` of the profile `text` read from `at`, none
+/// without a `[cases]`.
+fn cases_in(text: &str, at: &str) -> Result<Option<Vec<String>>, Error> {
     let bad = |table: &str, e: toml::de::Error| {
-        Error::Invalid(format!("profile {}: {table}{}", found.at(), e.message()))
+        Error::Invalid(format!("profile {at}: {table}{}", e.message()))
     };
-    let mut profile: toml::Table = toml::from_str(&found.text).map_err(|e| bad("", e))?;
+    let mut profile: toml::Table = toml::from_str(text).map_err(|e| bad("", e))?;
     let cases = profile.remove("cases").map(toml::Value::try_into::<Cases>);
     let cases = cases.transpose().map_err(|e| bad("[cases] ", e))?;
-    Ok(cases.map_or_else(Vec::new, |c| c.catalogue))
+    Ok(cases.map(|c| c.catalogue))
 }
 
 #[derive(Deserialize)]
