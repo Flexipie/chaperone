@@ -37,7 +37,7 @@ Then return at most 15 lines, never your transcript:
 ```
 changed: <files, one line each>
 commits: <short sha and subject, each>
-checks: <command: outcome, each you ran (diff, smoke, blast-radius)>
+checks: <command: outcome, each you ran (diff, smoke)>
 propose: <finding accept|dispute|answer <event> <key> --reason "...">, each>
 could not: <what is left undone, and why>
 blockers: <a slot wait of 10 minutes or more, and what it holds up>
