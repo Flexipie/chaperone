@@ -13,6 +13,7 @@ pub mod pipeline;
 pub mod plan;
 pub mod review;
 pub mod runner;
+pub mod slot;
 pub mod spec;
 pub mod stats;
 pub mod usage;

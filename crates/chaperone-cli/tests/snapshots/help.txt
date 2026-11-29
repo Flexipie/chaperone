@@ -13,6 +13,7 @@ Commands:
   attention  Interventions on a lane by the orchestrator or the owner
   finding    A lane's review and plan check findings: list them, the lane disputes or accepts one, the owner waives one
   evidence   The evidence store beside the ledger: text a check or a harness session stored, named by its sha256
+  slot       The machine's heavy-job slots, shared by every repo and ledger: in $CHAPERONE_SLOT_DIR, else chaperone/slots in the user data dir, at most the number in its `limit` file (default 2). Never reads the ledger
   stats      R11's lane and cohort numbers, read from the ledger: claim to merge, tokens, peak context, attention, checks and the verdict on the merged head. A number nothing records yet is null, and `missing` names what it needs
   verify     Run `check run` diff, tests, review and verdict on the lane's commit in that order, under one hold of the lane's run lock (a second run is a conflict, exit 4), stopping at the first step refused or not passed; the verdict runs only after a complete review that leaves no finding blocking. Prints each step and where and why it stopped. Plan and smoke are not steps
   pr         The lane's pull request

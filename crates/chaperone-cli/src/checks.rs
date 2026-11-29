@@ -25,6 +25,7 @@ use chaperone_core::pipeline::{self, Cli, Fact, Pipeline};
 use chaperone_core::plan;
 use chaperone_core::review::{self, Agents, Facts, Planned};
 use chaperone_core::runner::{Agent, session_var};
+use chaperone_core::slot::{Entry, Held};
 use chaperone_core::stats::Cohort;
 use chaperone_core::usage::Roots;
 use chaperone_core::verdict;
@@ -37,6 +38,7 @@ use crate::cli::{
     UsageCmd, WaiveKind,
 };
 use crate::output::{CliError, ErrorBody, Meta, Outcome};
+use crate::slot;
 use crate::work::{items, observed_head, one};
 
 /// Where spawn and the skills call daisy (R15); `CHAPERONE_DAISY_CLI`
@@ -1123,7 +1125,7 @@ fn run_tests(
         return one(stored);
     }
     let slot = (check == "tests")
-        .then(|| test_slot(db, work))
+        .then(|| test_slot(actor, work))
         .transpose()?;
     let tests = &base.tests;
     let timeout = tests
@@ -1133,11 +1135,20 @@ fn run_tests(
     let db = std::path::absolute(db).map_err(LedgerError::from)?;
     let home = db.parent().unwrap_or(Path::new("/"));
     let checkout = lane_checkout(&db, &wt, work, &input.head, deadline)?;
-    let target = tests.target_dir.as_ref().map(|var| {
-        let lane_target = home.join("targets").join(format!("lane-{work}"));
-        (OsString::from(var), lane_target.into_os_string())
-    });
-    let ran = run_commands(&tests.commands, &checkout.dir, target, deadline)?;
+    let mut env: Vec<_> = tests
+        .target_dir
+        .as_ref()
+        .map(|var| {
+            let lane_target = home.join("targets").join(format!("lane-{work}"));
+            (OsString::from(var), lane_target.into_os_string())
+        })
+        .into_iter()
+        .collect();
+    env.extend(
+        slot.as_ref()
+            .map(|(n, _, _)| ("CHAPERONE_SLOT".into(), n.into())),
+    );
+    let ran = run_commands(&tests.commands, &checkout.dir, env, deadline)?;
     let mut after = Map::from_iter(
         ["dirty", "head_moved", "ignored_files", "status_cut"].map(|k| (k.into(), Value::Null)),
     );
@@ -1156,7 +1167,7 @@ fn run_tests(
         text = found.listing;
     }
     drop(checkout);
-    let slot = slot.map(|(_, fields)| fields);
+    let slot = slot.map(|(_, _, fields)| fields);
     text += &ran.text;
     let stored = Evidence::beside(&db)
         .put(&text)
@@ -1182,27 +1193,23 @@ fn run_tests(
     one(ledger.check_run(actor, &input)??)
 }
 
-/// One of the ledger's `CHAPERONE_SLOTS` (default 2) test slots for lane
-/// `work`, saying on stderr when it waits, and the event's `slot`.
-fn test_slot(db: &Path, work: i64) -> Result<(File, Value), CliError> {
-    let slots = match std::env::var("CHAPERONE_SLOTS") {
-        Err(_) => std::num::NonZeroU32::new(2).unwrap_or(std::num::NonZeroU32::MIN),
-        Ok(n) => n.parse().map_err(|_| {
-            refuse(format!(
-                "CHAPERONE_SLOTS must be a whole number of 1 or more, not {n:?}"
-            ))
-        })?,
-    };
+/// One of the machine's heavy slots for lane `work` (none inside a slot
+/// already), the slot number its commands run inside, and the event's
+/// `slot`.
+fn test_slot(actor: &Actor, work: i64) -> Result<(String, Option<Held>, Value), CliError> {
+    if let Some(n) = slot::inherited() {
+        let fields = json!({"slots": slot::limit()?, "wait_ms": 0, "inherited": n});
+        return Ok((n, None, fields));
+    }
     let started = Instant::now();
-    let slot = ledger::lock_slot(db, slots, work, |held| {
-        eprintln!(
-            "chaperone: lane {work} waits for a test slot ({} held, by lanes {})",
-            held.len(),
-            held.join(", ")
-        );
-    })?;
+    let command = format!("check run tests --work {work}");
+    let held = slot::take(&Entry::new(
+        actor.agent.clone().unwrap_or_else(|| "-".into()),
+        command,
+    ))?;
     let wait_ms = started.elapsed().as_millis() as u64;
-    Ok((slot, json!({"slots": slots, "wait_ms": wait_ms})))
+    let fields = json!({"slots": held.limit, "wait_ms": wait_ms});
+    Ok((held.n.to_string(), Some(held), fields))
 }
 
 /// `check run review`: the lane's pipeline's lenses and verifier
@@ -1530,7 +1537,7 @@ fn run_script(
 ) -> Result<((Attached, Kept), Value), CliError> {
     let dir = Path::new(wt.unwrap_or_default());
     let deadline = Instant::now() + TESTS_TIMEOUT;
-    let ran = run_commands(std::slice::from_ref(&argv), dir, None, deadline)?;
+    let ran = run_commands(std::slice::from_ref(&argv), dir, Vec::new(), deadline)?;
     let exit = ran.commands[0]["exit"].clone();
     let end = if ran.timed_out { " (timed out)" } else { "" };
     let text = format!("{}\n{}\nexit {exit}{end}\n", read.text, ran.text);
@@ -1872,13 +1879,13 @@ struct Ran {
 fn run_commands(
     commands: &[Vec<String>],
     dir: &Path,
-    target: Option<(OsString, OsString)>,
+    extra: Vec<(OsString, OsString)>,
     deadline: Instant,
 ) -> Result<Ran, CliError> {
     let mut env: Vec<(OsString, OsString)> = std::env::vars_os()
         .filter(|(k, _)| !session_var(k) && !git::repo_var(k))
         .collect();
-    env.extend(target);
+    env.extend(extra);
     let mut ran = Ran {
         commands: Vec::new(),
         text: String::new(),

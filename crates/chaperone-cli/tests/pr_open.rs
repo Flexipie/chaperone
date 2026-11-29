@@ -44,6 +44,8 @@ impl Lane {
             .args(args)
             .args(["--agent", who, "--session", who])
             .env("PATH", format!("{}:{path}", bin.display()))
+            .env("CHAPERONE_SLOT_DIR", self.dir.path().join("slots"))
+            .env_remove("CHAPERONE_SLOT")
             .env("CHAPERONE_DAISY_CLI", bin.join("daisy"))
             .output()
             .unwrap();

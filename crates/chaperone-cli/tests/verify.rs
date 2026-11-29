@@ -48,6 +48,8 @@ impl Lane {
             .args(args)
             .args(["--agent", who, "--session", who])
             .env("PATH", format!("{}:{path}", fake.display()))
+            .env("CHAPERONE_SLOT_DIR", self.dir.path().join("slots"))
+            .env_remove("CHAPERONE_SLOT")
             // A caller's diff options, which no harness diff may take.
             .env("GIT_DIFF_OPTS", "--unified=0")
             .output()
