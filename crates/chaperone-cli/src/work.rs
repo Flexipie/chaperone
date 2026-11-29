@@ -358,8 +358,9 @@ pub(crate) fn items(v: Vec<impl Serialize>) -> Result<Outcome, CliError> {
 }
 
 /// A ready handoff's `brief.check_by_hand` with each item the harness's
-/// newest `cases` on `head` left for the owner (#360) that it lacks, up to
-/// the brief's limit, and `next_action` naming how many. Never a refusal.
+/// newest `cases` on `head` left for the owner (#360), once each; past the
+/// brief's limit the lane's own items give way from the end. `next_action`
+/// names how many. Never a refusal.
 fn to_owner(
     ledger: &Ledger,
     work: i64,
@@ -379,11 +380,9 @@ fn to_owner(
         return Ok(());
     }
     let hand = &mut input.brief.get_or_insert_default().check_by_hand;
-    for i in &items {
-        if hand.len() < BRIEF_ITEMS && !hand.iter().any(|h| h == i) {
-            hand.push(i.to_string());
-        }
-    }
+    hand.retain(|h| !items.contains(&h.as_str()));
+    hand.truncate(BRIEF_ITEMS.saturating_sub(items.len()));
+    hand.extend(items.iter().map(|i| i.to_string()));
     let note = format!(
         "check by hand: {} case(s) the harness could not see shown",
         items.len()

@@ -1091,8 +1091,8 @@ fn a_missing_run_case_sends_the_lane_back_once() {
 
 /// A `hand` case never sends the lane back; a run case still not shown
 /// after the one send-back goes to the owner beside it, and verify passes.
-/// A ready handoff whose own list is nearly full is never refused: the
-/// items are added up to the brief's limit and `next_action` counts them.
+/// A ready handoff whose own list is full is never refused: the items
+/// land, the lane's own give way from the end, and `next_action` counts them.
 /// A smoke's evidence the store lost stops verify, never reads as no line.
 /// With the worktree gone, a handoff naming a short commit gets the items
 /// too, each once, and a `next_action` that says check by hand is kept.
@@ -1117,7 +1117,7 @@ fn a_case_that_cannot_run_goes_to_the_owner() {
     assert_eq!(out["steps"][3]["to_owner"], owner);
     assert_eq!(lane.prompts("# Merge verdict").len(), 1);
 
-    let own: Vec<_> = (0..19).map(|i| format!("own {i}")).collect();
+    let own: Vec<_> = (0..20).map(|i| format!("own {i}")).collect();
     let file = lane.dir.path().join("handoff.json");
     let json = json!({"summary": "s", "status": "review", "ready": true, "commit": lane.head(),
         "next_action": "watch CI", "brief": {"check_by_hand": own}});
@@ -1125,8 +1125,12 @@ fn a_case_that_cannot_run_goes_to_the_owner() {
     let (code, out) = lane.run("lane", &["work", "handoff", "1", file.to_str().unwrap()]);
     assert_eq!(code, 0, "{out}");
     let handoff = lane.last_handoff();
-    let hand = handoff["brief"]["check_by_hand"].as_array().unwrap();
-    assert_eq!((hand.len(), &hand[19]), (20, &owner[0]));
+    let hand = &handoff["brief"]["check_by_hand"];
+    let mut want = json!(own[..18]);
+    want.as_array_mut()
+        .unwrap()
+        .extend(owner.as_array().unwrap().clone());
+    assert_eq!(hand, &want);
     let note = "watch CI; check by hand: 2 case(s) the harness could not see shown";
     assert_eq!(handoff["next_action"], note);
 
@@ -1147,10 +1151,7 @@ fn a_case_that_cannot_run_goes_to_the_owner() {
     let (code, out) = lane.run("lane", &["work", "handoff", "1", file.to_str().unwrap()]);
     assert_eq!(code, 0, "{out}");
     let handoff = lane.last_handoff();
-    assert_eq!(
-        handoff["brief"]["check_by_hand"],
-        json!([&owner[1], &owner[0]])
-    );
+    assert_eq!(handoff["brief"]["check_by_hand"], owner);
     assert_eq!(handoff["next_action"], "check by hand: see the PR");
 }
 
