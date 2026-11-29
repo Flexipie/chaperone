@@ -163,6 +163,8 @@ fn ready_waits_for_an_outcome_on_each_daisy_finding() {
     lane.run("plan_check", OTHER, json!({}));
     lane.claim(HEAD);
     lane.verdict(HEAD, "yes");
+    let two = lane.ledger.review_none(&lane.lane, 1, HEAD, "two\nlines");
+    refused(two.unwrap(), "--none is one non-blank line");
     let none = lane
         .ledger
         .review_none(&lane.lane, 1, HEAD, "daisy not running");

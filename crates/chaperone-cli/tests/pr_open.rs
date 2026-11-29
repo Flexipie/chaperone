@@ -584,6 +584,14 @@ fn pr_open_shows_the_daisy_review() {
     );
     let body = lane.file("body.md");
     assert!(body.contains(&shown), "{body}");
+    // A lane with no worktree has no head to record it on.
+    assert_eq!(lane.run("lane", &["work", "create", "--title", "u"]).0, 0);
+    let (code, err) = lane.run("lane", &["reviews", "record", "--work", "2", "--none", "x"]);
+    assert_eq!(code, 1);
+    assert!(
+        err["message"].as_str().unwrap().contains("no worktree"),
+        "{err}"
+    );
     let none = [
         "reviews",
         "record",

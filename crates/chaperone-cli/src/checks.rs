@@ -683,7 +683,9 @@ fn pr_body(
             "\nDaisy review: job {} on {}, score {}\n",
             r["job"],
             r["head_sha"].as_str().unwrap_or("unknown"),
-            r["score"]
+            Some(&r["score"])
+                .filter(|s| !s.is_null())
+                .map_or("unknown".into(), Value::to_string)
         );
         for f in ledger.lane_findings(item.id)? {
             if f.check == "pr_review" {
