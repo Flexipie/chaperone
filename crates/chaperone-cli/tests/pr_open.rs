@@ -605,6 +605,16 @@ fn pr_open_shows_the_daisy_review() {
     let body = lane.file("body.md");
     let why = format!("{shown}\nNo daisy review of the head: re-review not done in 20 min\n");
     assert!(body.contains(&why), "{body}");
+    // A newer review that gave no score: it is shown, and no reason is newer.
+    let view = json!({"ok": true, "data": {"job_id": 5, "source": "pr", "status": "posted",
+        "done": true, "pr_ref": "o/r#7", "head_sha": head, "findings": []}});
+    std::fs::write(&daisy, format!("#!/bin/sh\necho '{view}'\n")).unwrap();
+    let (code, got) = lane.run("lane", &["reviews", "record", "--work", "1", "--job", "5"]);
+    assert_eq!(code, 0, "{got}");
+    assert_eq!(lane.run("lane", &open).0, 0);
+    let body = lane.file("body.md");
+    let unscored = format!("\nDaisy review: job 5 on {head}, score unknown\n\nMade by");
+    assert!(body.contains(&unscored), "{body}");
 }
 
 /// A GitHub lane's body closes its issue: by its full key before the PR
