@@ -1,0 +1,13 @@
+The machine's heavy-job slots, shared by every repo and ledger: in $CHAPERONE_SLOT_DIR, else chaperone/slots in the user data dir, at most the number in its `limit` file (default 2). Never reads the ledger
+
+Usage: chaperone slot [OPTIONS] <COMMAND>
+
+Commands:
+  run   Run the command in a slot: at once when one is free, else after those queued before it, saying on stderr whom it waits for. The slot is freed when the command ends or this process dies. Inside a slot ($CHAPERONE_SLOT set) it runs at once. Prints no envelope once the command starts: exits with its code, 128 + the signal that killed it
+  list  Who holds a slot and who waits, in queue order: lane, command, pid, since (ms since the epoch) and seconds; a wait past 10 minutes is `long_wait`
+  help  Print this message or the help of the given subcommand(s)
+
+Options:
+      --db <DB>          Path to the ledger (defaults to chaperone/ledger.db in the user data dir)
+      --format <FORMAT>  Output format: json is one {ok, data, meta} object; jsonl is one item per line followed by a trailer that is the only line with an `ok` key [default: json] [possible values: json, jsonl]
+  -h, --help             Print help

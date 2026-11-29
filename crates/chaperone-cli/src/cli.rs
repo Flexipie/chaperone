@@ -64,6 +64,8 @@ pub enum Cmd {
     Finding(FindingCmd),
     #[command(subcommand)]
     Evidence(EvidenceCmd),
+    #[command(subcommand)]
+    Slot(SlotCmd),
     /// R11's lane and cohort numbers, read from the ledger: claim to
     /// merge, tokens, peak context, attention, checks and the verdict on
     /// the merged head. A number nothing records yet is null, and
@@ -274,6 +276,7 @@ impl Cmd {
             | Cmd::Pipeline(_)
             | Cmd::Review(_)
             | Cmd::Doctor { .. }
+            | Cmd::Slot(_)
             | Cmd::Install
             | Cmd::Uninstall => None,
         }
@@ -979,6 +982,34 @@ pub struct LabelArgs {
     /// only): fixed in the lane
     #[arg(long, value_parser = PossibleValuesParser::new(LANE_OUTCOMES.iter().chain(&["fixed"])))]
     pub outcome: String,
+}
+
+/// The machine's heavy-job slots, shared by every repo and ledger: in
+/// $CHAPERONE_SLOT_DIR, else chaperone/slots in the user data dir, at most
+/// the number in its `limit` file (default 2). Never reads the ledger
+#[derive(Subcommand, Debug)]
+pub enum SlotCmd {
+    /// Run the command in a slot: at once when one is free, else after those
+    /// queued before it, saying on stderr whom it waits for. The slot is freed
+    /// when the command ends or this process dies. Inside a slot
+    /// ($CHAPERONE_SLOT set) it runs at once. Prints no envelope once the
+    /// command starts: exits with its code, 128 + the signal that killed it
+    Run {
+        #[arg(long, value_enum, default_value_t = SlotKind::Heavy)]
+        kind: SlotKind,
+        #[arg(last = true, required = true, value_name = "COMMAND")]
+        command: Vec<String>,
+    },
+    /// Who holds a slot and who waits, in queue order: lane, command, pid,
+    /// since (ms since the epoch) and seconds; a wait past 10 minutes is
+    /// `long_wait`
+    List,
+}
+
+#[derive(ValueEnum, Clone, Copy, Debug)]
+pub enum SlotKind {
+    /// Tests, simulators, backends: at most `limit` at once
+    Heavy,
 }
 
 /// Interventions on a lane by the orchestrator or the owner

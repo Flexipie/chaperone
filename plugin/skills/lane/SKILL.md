@@ -83,6 +83,12 @@ what the base profile's `[diff] code` names.
 
 ## 4. Implement
 
+Heavy work shares the machine's slots with every lane (`chaperone slot list` shows who holds
+and waits): run each test run you start as `chaperone slot run -- <command>`. Lint, format and
+type checks run outside it, and so do `chaperone check run` and `verify`, which take a slot
+themselves where they need one. A wait the slot says is 10 minutes or more goes in
+`lane-state.md` and the handoff's `blockers`.
+
 The smallest complete change. A bug whose cause is not plain: invoke `chaperone:diagnose`
 with the symptom, the failing command and `--fix`. Commit with short plain messages; leave
 the tree clean. Write no comment the repo's rules do not keep, and cut those you touch. Then:
@@ -119,7 +125,9 @@ A run that exits non-zero is recorded and claims nothing: fix, commit, run it ag
 ledger keeps a copy; `pr open` refuses untracked files. A code change with no smoke that ran cannot be ready: after a real attempt, Needs you.
 
 The smoke stops every server, watcher and background job it starts (`trap 'kill $pid' EXIT`)
-and prints what it stopped, so the record shows it. Then stop any the lane started earlier.
+and prints what it stopped, so the record shows it. A backend or simulator is started and
+stopped inside one slot: the part of the script that needs it runs as `chaperone slot run --
+bash -c '<start it>; pid=$!; trap "kill $pid" EXIT; <use it>'`; never kill `slot run` itself. Then stop any the lane started earlier.
 
 ## 6. Verify
 
