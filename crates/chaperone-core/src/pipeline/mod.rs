@@ -250,6 +250,10 @@ const PROMPT_FILES: &[(&str, &str)] = &[
         include_str!("../../../../pipelines/prompts/plan.md"),
     ),
     (
+        "plan.v21.md",
+        include_str!("../../../../pipelines/prompts/plan.v21.md"),
+    ),
+    (
         "review_codex.md",
         include_str!("../../../../pipelines/prompts/review_codex.md"),
     ),
@@ -359,7 +363,7 @@ mod tests {
     const V20: &str = include_str!("../../../../pipelines/v20.toml");
     const V20_HASH: &str = "f69ffa9de3ec4daa17b448c793f596a774afbf15612dc977d9863721f9234c77";
     const V21: &str = include_str!("../../../../pipelines/v21.toml");
-    const V21_HASH: &str = "86613cdb410c05901752d2ef0e3c6d76a8c07a431aad5cc654914fcadcc77368";
+    const V21_HASH: &str = "681f1518687d02efb8db14d64ebd8423264bc36b48c674daeabeb5b38554e51e";
 
     const MINI: &str = r#"
 schema = 1

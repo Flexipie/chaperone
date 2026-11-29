@@ -42,6 +42,10 @@
 #   `finding label` (`fixed` there too). No review recorded, or only a record of why there is
 #   none, holds nothing: daisy off or down never stops a lane. Lanes handed off ready with
 #   daisy's review unread, its findings without an outcome.
+# - The plan names its cases (#353): the plan check is given the cases the harness read from the
+#   plan (`case <id> (test|run|hand: <why>)` lines) and the base profile's `[cases] catalogue`,
+#   and asks which catalogue cases apply and are missing (`plan.v21.md`). The bugs that escaped
+#   merged lanes were states and inputs nobody ran the code against.
 #
 # From v21 on, v20 is not edited (but #337), and v21 is the id edited in place (#244's rule, moved from
 # v20): a lane stamped with an older v21 hash still loads this document by id. v21 names
@@ -145,7 +149,7 @@ prompt = "verdict.md"
 
 [checks.plan]
 runner = "plan"
-prompt = "plan.md"
+prompt = "plan.v21.md"
 
 # --- gates -------------------------------------------------------------------
 

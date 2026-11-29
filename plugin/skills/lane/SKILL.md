@@ -83,6 +83,11 @@ A plan phase reads the code it touches and writes `$G/plan.md`: goal and done-wh
 commands and the output that proves the done-when), the tests the repo's bar asks for, a
 line `Estimated added code lines: N` (the harness reads it; past `code_lines` on v21 the plan
 check asks split, naming the slices, or keep whole, as a finding you answer), and for a bug the root cause as `file:line`.
+It lists its cases, one line per state or input the change must survive (a record deleted or
+never started, a value that moves mid-run, a failed read, an input at a rule's edge), each
+`case <id> (test)`, `case <id> (run)` (the smoke prints `case <id>`) or `case <id> (hand: <why
+neither can show it>)`; the plan check is shown the ones the harness read and the base
+profile's `[cases] catalogue`. A docs-only change has none.
 
 The conductor runs `chaperone check run plan --work $2 --file "$G/plan.md"`, in the background (a model session,
 up to `plan_timeout` seconds). Then:
