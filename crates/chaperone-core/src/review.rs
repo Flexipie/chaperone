@@ -614,6 +614,8 @@ pub struct Lens<T = Vec<Finding>> {
     /// Of a lens that left a run, the files of the checkout it read that
     /// the change does not touch (`outside_diff`).
     pub read_outside_diff: Option<usize>,
+    /// The session's time, its fallback's included.
+    pub elapsed_ms: u64,
 }
 
 /// A runner whose CLI could not start, exited non-zero or reported a failed
@@ -728,6 +730,7 @@ pub(crate) fn one<T>(
     store: &Evidence,
     parse: impl FnOnce(Value) -> Result<T, String>,
 ) -> io::Result<Lens<T>> {
+    let started = Instant::now();
     let first = ask(p.runner, agents, dir, &prompt, schema);
     let (name, r, (bin, version, answer), fallback) = match (p.fallback, first) {
         (Some((name, f)), (_, _, Err(down))) if down.engine => {
@@ -749,6 +752,7 @@ pub(crate) fn one<T>(
         Ok(a) => (parse(a.output), Some(a.run)),
         Err(down) => (Err(down.why), down.run),
     };
+    let elapsed_ms = started.elapsed().as_millis() as u64;
     let raw = run.as_ref().map_or("", |r| r.raw.as_str());
     let (asked, answered) = (store.put(&prompt)?, store.put(raw)?);
     Ok(Lens {
@@ -766,6 +770,7 @@ pub(crate) fn one<T>(
         run,
         fallback,
         read_outside_diff: None,
+        elapsed_ms,
     })
 }
 
@@ -874,6 +879,7 @@ impl<T> Lens<T> {
             "prompt_ref": self.prompt_ref,
             "answer_ref": self.answer_ref,
             "evidence_truncated": self.evidence_truncated,
+            "elapsed_ms": self.elapsed_ms,
         });
         if let Err(e) = &self.outcome {
             row["error"] = json!(cut(e, NOTE_CHARS));

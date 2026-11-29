@@ -115,7 +115,12 @@ impl Lane {
 
     /// The lane's smoke claim on its commit, its command run.
     fn smoke(&self) {
-        std::fs::write(self.wt.join("smoke.sh"), "echo it ran\n").unwrap();
+        self.claim("echo it ran\n");
+    }
+
+    /// The lane's smoke claim on its commit, running `script`.
+    fn claim(&self, script: &str) {
+        std::fs::write(self.wt.join("smoke.sh"), script).unwrap();
         let claim = format!(
             "check record --work 1 --check smoke --head {} --outcome ran --run smoke.sh",
             self.head()
@@ -141,6 +146,27 @@ impl Lane {
             .map(|cli| log(cli).unwrap_or_default().lines().count())
             .iter()
             .sum()
+    }
+
+    /// The prompts of the Claude sessions the fake started that hold
+    /// `header`, oldest first.
+    fn prompts(&self, header: &str) -> Vec<String> {
+        let log = std::fs::read_to_string(self.dir.path().join("bin/claude.log"));
+        let calls = log.unwrap_or_default();
+        let calls = calls
+            .lines()
+            .map(|l| serde_json::from_str::<Value>(l).unwrap());
+        let prompts = calls.map(|c| c["prompt"].as_str().unwrap_or_default().to_string());
+        prompts.filter(|p| p.contains(header)).collect()
+    }
+
+    /// The lane's newest handoff as `work handoffs` prints it.
+    fn last_handoff(&self) -> Value {
+        let mut list = Command::new(BIN);
+        let list = list.arg("--db").arg(&self.db);
+        let out = list.args(["work", "handoffs", "1"]).output();
+        let out: Value = serde_json::from_slice(&out.unwrap().stdout).unwrap();
+        out["data"]["items"].as_array().unwrap().last().unwrap()["handoff"].clone()
     }
 
     /// The ledger's events that match `filter`.
@@ -331,6 +357,8 @@ fn a_lane_is_ready_only_on_a_commit_verify_passed() {
 
 /// v21 has no `tests_passed` gate: verify runs no local tests, and the
 /// verdict runs on a commit with a complete review and no `tests` result.
+/// A plan with no case and a verdict with nothing a user would meet write
+/// no `cases` step.
 #[test]
 fn a_v21_lane_gets_a_verdict_with_no_local_test_run() {
     let lane = claimed_in("v21", claude(json!({"findings": []}), json!([])), "");
@@ -345,6 +373,7 @@ fn a_v21_lane_gets_a_verdict_with_no_local_test_run() {
         (passed.into(), &Value::Null)
     );
     assert_eq!(lane.events("payload_json->>'check' = 'tests'"), 0);
+    assert_eq!(lane.events("payload_json->>'check' = 'cases'"), 0);
     assert_eq!(lane.handoff().0, 0);
     // A profile with no reviewers asks gh nothing.
     let log = lane.dir.path().join("gh.log");
@@ -378,6 +407,78 @@ fn a_v21_lane_gets_a_verdict_with_no_local_test_run() {
     let error = out["reviewers"]["error"].as_str().unwrap_or_default();
     assert!(error.contains("unknown field"), "{out}");
     assert!(!log.exists());
+}
+
+/// Each harness record carries its run's `elapsed_ms`, and the review's
+/// and verdict's their checkout's `checkout_ms`; verify prints them per step
+/// with the round's total, and `stats` folds them per step. A second verify
+/// replays every step (no time moved a key) and prints this round's time
+/// for each; an amend's carried records add no time to `stats`.
+#[test]
+fn a_verify_round_records_and_prints_each_steps_time() {
+    let lane = claimed_in("v21", claude(json!({"findings": []}), json!([])), "");
+    lane.plan("1. do it\n");
+    lane.commit();
+    lane.answer("lane", "accept");
+    lane.smoke();
+    let out = lane.verify();
+    assert!(out["elapsed_ms"].is_u64(), "{out}");
+    let conn = rusqlite::Connection::open(&lane.db).unwrap();
+    for step in out["steps"].as_array().unwrap() {
+        let sql = "SELECT payload_json FROM events WHERE id = ?1";
+        let p: String = conn
+            .query_row(sql, [step["event_id"].as_i64()], |r| r.get(0))
+            .unwrap();
+        let p: Value = serde_json::from_str(&p).unwrap();
+        assert!(p["elapsed_ms"].is_u64(), "{p}");
+        assert_eq!(step["elapsed_ms"], p["elapsed_ms"]);
+        assert_eq!(step["checkout_ms"], p["checkout_ms"]);
+        assert_eq!(p["checkout_ms"].is_u64(), step["check"] != "diff", "{p}");
+    }
+    let rows = lane.review()["lenses"].as_array().unwrap().clone();
+    let ran: Vec<_> = rows.iter().filter(|r| r["ran"] == true).collect();
+    assert!(!ran.is_empty() && ran.iter().all(|r| r["elapsed_ms"].is_u64()));
+    let read_stats = || {
+        let mut stats = Command::new(BIN);
+        stats
+            .arg("--db")
+            .arg(&lane.db)
+            .args(["stats", "--work", "1"]);
+        serde_json::from_slice::<Value>(&stats.output().unwrap().stdout).unwrap()["data"].clone()
+    };
+    let stats = &read_stats();
+    for timing in [&stats["lanes"][0]["timing"], &stats["cohort"]["timing"]] {
+        let mut keys = vec!["diff", "review", "merge_verdict", "checkout"];
+        keys.extend(ran.iter().map(|r| r["lens"].as_str().unwrap()));
+        for key in keys {
+            let step = &timing[key];
+            assert!(
+                step["total_ms"].is_i64() && step["median_ms"].is_number(),
+                "{key}: {timing}"
+            );
+        }
+        assert_eq!(timing["diff"]["runs"], 1);
+    }
+    let sessions = lane.sessions();
+    let again = lane.verify();
+    let replayed = ["diff", "review", "verdict"].map(|c| (c.into(), true, true));
+    assert_eq!(steps(&again), replayed);
+    assert_eq!(lane.sessions(), sessions);
+    for step in again["steps"].as_array().unwrap() {
+        assert!(step["elapsed_ms"].is_u64() && step.get("checkout_ms").is_none());
+    }
+    git(
+        &lane.wt,
+        &["commit", "-q", "--amend", "-m", "same tree"],
+        &[],
+    );
+    lane.smoke();
+    let amend = lane.verify();
+    assert!(amend["steps"][1].get("carried_from").is_some(), "{amend}");
+    let timing = &read_stats()["lanes"][0]["timing"];
+    for key in ["review", "merge_verdict", "checkout"] {
+        assert_eq!(timing[key], stats["lanes"][0]["timing"][key], "{key}");
+    }
 }
 
 /// The ready handoff asks the base profile's reviewers on the PR it names
@@ -900,6 +1001,205 @@ fn a_v21_plan_check_is_given_the_catalogue_and_reads_the_cases() {
     assert_eq!(lane.events("payload_json->>'check' = 'plan_check'"), 0);
     let (code, out) = lane.run("lane", &["check", "run", "diff", "--work", "1"]);
     assert_eq!(code, 0, "{out}");
+}
+
+/// On v21 a run case that no smoke on the commit printed a bare `case
+/// <id>` line for (a script's own text, a claim without `--run` and a
+/// `case <id>: FAILED` line prove nothing) stops
+/// verify at `cases`, sending the lane back; a ready handoff straight
+/// after carries it under check by hand. `--run` claims on the same commit
+/// printing the lines, each counted, reopen the verdict once, shown the
+/// cases as run, and verify passes with nothing for a ready handoff to add;
+/// a later commit missing them is not sent
+/// back again: they go to the owner.
+#[test]
+fn a_missing_run_case_sends_the_lane_back_once() {
+    let lane = claimed_in("v21", claude(json!({"findings": []}), json!([])), "");
+    lane.plan("1. do it\n- case gone (run): x\n- case other (run): y\n");
+    lane.commit();
+    lane.answer("lane", "accept");
+    std::fs::write(lane.wt.join("seen.txt"), "case gone\n").unwrap();
+    let head = lane.head();
+    let unrun = [
+        "check", "record", "--work", "1", "--check", "smoke", "--head", &head,
+    ];
+    let unrun = [
+        &unrun[..],
+        &["--outcome", "skipped", "--reason", "attempt_failed"],
+    ]
+    .concat();
+    let unrun = [&unrun[..], &["--evidence", "seen.txt"]].concat();
+    let (code, out) = lane.run("lane", &unrun);
+    assert_eq!(code, 0, "{out}");
+    lane.claim(
+        "cat >/dev/null <<'X'\ncase gone\n$ [\"bash\", \"--\", \"smoke.sh\"]\nX\necho 'case other: FAILED'\n",
+    );
+    let out = lane.verify();
+    assert_eq!(out["stopped"]["check"], "cases", "{out}");
+    let why = out["stopped"]["why"].as_str().unwrap();
+    assert!(why.starts_with("sent back once: gone, other have no line that is just `case <id>`"));
+    assert!(
+        why.contains("only a --run claim's output proves a case"),
+        "{why}"
+    );
+    let missing = json!([
+        "gone (run): no case line in the smoke",
+        "other (run): no case line in the smoke"
+    ]);
+    assert_eq!(out["steps"][3]["to_owner"], missing);
+    let (code, err) = lane.handoff();
+    assert_eq!(code, 0, "{err}");
+    let handoff = lane.last_handoff();
+    assert_eq!(handoff["brief"]["check_by_hand"], missing);
+    let note = "check by hand: 2 case(s) the harness could not see shown";
+    assert_eq!(handoff["next_action"], note);
+
+    lane.claim("echo ' case Gone '\n");
+    lane.claim("echo case other\n");
+    let out = lane.verify();
+    assert_eq!(out["stopped"], Value::Null, "{out}");
+    assert_eq!(out["steps"][3]["to_owner"], json!([]));
+    let flat = |p: &String| p.split_whitespace().collect::<String>();
+    let prompts: Vec<_> = lane.prompts("# Merge verdict").iter().map(flat).collect();
+    assert_eq!(prompts.len(), 2);
+    assert!(prompts[0].contains(r#""id":"gone","shown":"missing""#));
+    for shown in [
+        r#""id":"gone","shown":"run""#,
+        r#""id":"other","shown":"run""#,
+    ] {
+        assert!(prompts[1].contains(shown), "{}", prompts[1]);
+    }
+    assert_eq!(lane.verify()["stopped"], Value::Null);
+    assert_eq!(lane.prompts("# Merge verdict").len(), 2);
+    assert_eq!(lane.handoff().0, 0);
+    let handoff = lane.last_handoff();
+    assert_eq!(
+        (&handoff["brief"], &handoff["next_action"]),
+        (&Value::Null, &Value::Null)
+    );
+
+    git(
+        &lane.wt,
+        &["commit", "-qam", "more"],
+        &[("lib.rs", b"a\nc\n")],
+    );
+    lane.smoke();
+    let out = lane.verify();
+    assert_eq!(out["stopped"], Value::Null, "{out}");
+    assert_eq!(out["steps"][3]["to_owner"], missing);
+}
+
+/// A `hand` case never sends the lane back; a run case still not shown
+/// after the one send-back goes to the owner beside it, and verify passes.
+/// A ready handoff whose own list is full is never refused: the items
+/// land, the lane's own give way from the end, and `next_action` counts them.
+/// A smoke's evidence the store lost stops verify, never reads as no line.
+/// With the worktree gone, a handoff naming a short commit gets the items
+/// too, each once, and a `next_action` that says check by hand is kept.
+#[test]
+fn a_case_that_cannot_run_goes_to_the_owner() {
+    let lane = claimed_in("v21", claude(json!({"findings": []}), json!([])), "");
+    let plan =
+        "- case screen (hand: a simulator screen)\n- case gone (run): x\n- case edge (test): y\n";
+    lane.plan(plan);
+    lane.commit();
+    lane.answer("lane", "accept");
+    lane.smoke();
+    let out = lane.verify();
+    let why = out["stopped"]["why"].as_str().unwrap();
+    assert!(why.starts_with("sent back once: gone have"), "{why}");
+    let out = lane.verify();
+    assert_eq!(out["stopped"], Value::Null, "{out}");
+    let owner = json!([
+        "screen (hand: a simulator screen)",
+        "gone (run): no case line in the smoke"
+    ]);
+    assert_eq!(out["steps"][3]["to_owner"], owner);
+    assert_eq!(lane.prompts("# Merge verdict").len(), 1);
+
+    let own: Vec<_> = (0..20).map(|i| format!("own {i}")).collect();
+    let file = lane.dir.path().join("handoff.json");
+    let json = json!({"summary": "s", "status": "review", "ready": true, "commit": lane.head(),
+        "next_action": "watch CI", "brief": {"check_by_hand": own}});
+    std::fs::write(&file, json.to_string()).unwrap();
+    let (code, out) = lane.run("lane", &["work", "handoff", "1", file.to_str().unwrap()]);
+    assert_eq!(code, 0, "{out}");
+    let handoff = lane.last_handoff();
+    let hand = &handoff["brief"]["check_by_hand"];
+    let mut want = json!(own[..18]);
+    want.as_array_mut()
+        .unwrap()
+        .extend(owner.as_array().unwrap().clone());
+    assert_eq!(hand, &want);
+    let note = "watch CI; check by hand: 2 case(s) the harness could not see shown";
+    assert_eq!(handoff["next_action"], note);
+
+    let conn = rusqlite::Connection::open(&lane.db).unwrap();
+    let sql = "SELECT payload_json->'evidence_files'->0->>'sha256' FROM events
+                 WHERE payload_json->>'check' = 'smoke'";
+    let hash: String = conn.query_row(sql, [], |r| r.get(0)).unwrap();
+    let store = lane.dir.path().join("evidence/sha256");
+    std::fs::remove_file(store.join(&hash[..2]).join(&hash)).unwrap();
+    let (code, err) = lane.run("lane", &["verify", "--work", "1"]);
+    assert_ne!(code, 0, "{err}");
+
+    let head = lane.head();
+    std::fs::rename(&lane.wt, lane.dir.path().join("gone")).unwrap();
+    let json = json!({"summary": "s", "status": "review", "ready": true, "commit": &head[..12],
+        "next_action": "check by hand: see the PR", "brief": {"check_by_hand": [&owner[1]]}});
+    std::fs::write(&file, json.to_string()).unwrap();
+    let (code, out) = lane.run("lane", &["work", "handoff", "1", file.to_str().unwrap()]);
+    assert_eq!(code, 0, "{out}");
+    let handoff = lane.last_handoff();
+    assert_eq!(handoff["brief"]["check_by_hand"], owner);
+    assert_eq!(handoff["next_action"], "check by hand: see the PR");
+}
+
+/// The harness smoke's output shows a run case; its command, though it
+/// names one, does not.
+#[test]
+fn a_harness_smoke_shows_a_run_case() {
+    let rules = "[smoke]\ncommands = [[\"sh\", \"-c\", \"echo case gone; : case other\"]]\n";
+    let lane = claimed_in("v21", claude(json!({"findings": []}), json!([])), rules);
+    lane.plan("- case gone (run): x\n- case other (run): y\n");
+    lane.commit();
+    lane.answer("lane", "accept");
+    let (code, out) = lane.run("lane", &["check", "run", "smoke", "--work", "1"]);
+    assert_eq!(
+        (code, &out["payload"]["result"]),
+        (0, &json!("pass")),
+        "{out}"
+    );
+    let out = lane.verify();
+    let why = out["stopped"]["why"].as_str().unwrap();
+    assert!(why.starts_with("sent back once: other have"), "{why}");
+}
+
+/// A yes verdict that names an unproven item a user would meet sends a
+/// lane with no cases back once; after that the item goes to the owner.
+#[test]
+fn a_would_meet_item_sends_the_lane_back_once() {
+    let mut runs = claude(json!({"findings": []}), json!([]));
+    let yes = json!({"decision": "yes", "why": "w", "proven": ["p"],
+        "not_proven": ["the empty list"], "would_meet": ["a user sees an empty list"]});
+    runs[2] = says("# Merge verdict", yes);
+    let lane = claimed_in("v21", runs, "");
+    lane.plan("1. do it\n");
+    lane.commit();
+    lane.answer("lane", "accept");
+    lane.smoke();
+    let out = lane.verify();
+    let why = out["stopped"]["why"].as_str().unwrap();
+    assert!(
+        why.contains("would meet them: a user sees an empty list;"),
+        "{why}"
+    );
+    let out = lane.verify();
+    assert_eq!(out["stopped"], Value::Null, "{out}");
+    assert_eq!(
+        out["steps"][3]["to_owner"],
+        json!(["a user sees an empty list"])
+    );
 }
 
 /// A plan answer changed after verify passed leaves the commit with no

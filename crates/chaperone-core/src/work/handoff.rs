@@ -15,7 +15,7 @@ const SMOKE_EVIDENCE_CHARS: usize = 500;
 /// it has missed the point.
 const BRIEF_TEXT_CHARS: usize = 2000;
 const BRIEF_ITEM_CHARS: usize = 500;
-const BRIEF_ITEMS: usize = 20;
+pub const BRIEF_ITEMS: usize = 20;
 const LOOK_AT_PATH_CHARS: usize = 300;
 
 /// Daisy's `HandoffInput`. Unknown fields are dropped, so only these are

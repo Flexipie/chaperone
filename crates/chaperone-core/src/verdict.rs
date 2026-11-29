@@ -9,7 +9,9 @@
 //! A decision stands for the tree it judged: the same tree and pipeline
 //! replay it, yes or no, and start no session, so a verdict cannot be run
 //! again until it says yes. A NO is reopened only by a waive or a
-//! refutation recorded after it, or by changing the code. It is a
+//! refutation recorded after it, or by changing the code. The one
+//! exception, either way: a smoke after the lane's one send-back
+//! ([`crate::cases`]) gets one fresh session ([`replay`]). It is a
 //! `merge_verdict` with the harness producer, so the facts and gates that
 //! read verdicts read it.
 
@@ -51,10 +53,12 @@ pub struct Harness {
     /// The key fields of the newest harness `diff`, `tests` and complete
     /// `review` on the commit, and the lane's findings that still block.
     /// Nothing in it names the commit, so the same results on an amended
-    /// commit read the same.
+    /// commit read the same. On a pipeline with `send_backs` the caller
+    /// adds the plan's `cases` ([`crate::cases::shown`]).
     pub shown: Value,
-    /// The sha256 of `shown`'s canonical JSON, less the smoke claim: kept
-    /// on the event as information, never a reason for a new session.
+    /// The sha256 of `shown`'s canonical JSON, less the smoke claim and
+    /// `cases`: kept on the event as information, never a reason for a new
+    /// session (but [`replay`]'s one exception).
     pub sha256: String,
     /// The ids of the events it was read from.
     pub read: Value,
@@ -69,7 +73,8 @@ pub struct Harness {
 /// a newest harness smoke that passed; when it does not, no harness smoke
 /// is read. So a NO cannot be caused by running the verdict early.
 /// Blocking findings do not stop it: they are shown. The smoke is shown as [`smoke`] reads it; the lane's claim is
-/// left out of the digest, so a new claim cannot buy a new session.
+/// left out of the digest, so a new claim cannot buy a new session but
+/// once after a send-back ([`replay`]).
 pub fn harness(
     ledger: &Ledger,
     store: &Evidence,
@@ -159,7 +164,7 @@ pub fn harness(
 }
 
 /// The newest harness `check` on lane `work`'s commit `head`.
-fn newest(
+pub(crate) fn newest(
     ledger: &Ledger,
     work: i64,
     check: &str,
@@ -259,7 +264,8 @@ pub fn prompt(p: &Planned<'_>, goal: &str, change: &str, harness: &Value) -> Str
          `tests` null means the lane's pipeline leaves the repo's tests to its CI: no local \
          run is expected, so it is neither a test that did not run nor an unshown claim. \
          `smoke.declared` says whether the base profile declares a smoke; `smoke.lane_claim` is \
-         what a session recorded it ran and saw, a claim the harness did not check. null is \
+         what a session recorded it ran and saw, a claim the harness did not check. `cases`, \
+         when present, is each case the plan named and how the harness saw it shown. null is \
          none.\n\n{}\n{TRAILER}",
         p.check.text,
         fenced("", goal),
@@ -279,6 +285,7 @@ pub fn schema() -> Value {
             "why": {"type": "string"},
             "proven": list,
             "not_proven": list,
+            "would_meet": list,
         },
     })
 }
@@ -290,6 +297,8 @@ pub struct Said {
     pub why: String,
     pub proven: Vec<String>,
     pub not_proven: Vec<String>,
+    #[serde(default)]
+    pub would_meet: Vec<String>,
 }
 
 /// The session's answer, or why it is none: anything but `yes` or `no`
@@ -317,8 +326,12 @@ pub fn said(output: Value) -> Result<Said, String> {
 /// comparing the verdict's commit with the head reads this one, and no
 /// session starts. What the harness shows the verdict does not reopen it: the
 /// lane's clone can move the base and its profile. A NO is reopened only
-/// by [`reopened`]; then, or with no verdict yet, a tree whose sessions
-/// gave no answer `attempts` times is refused: the owner decides.
+/// by [`reopened`]. The one exception, yes or no: the harness sent the lane
+/// back (`cases`) after the session that decided, and a smoke was recorded
+/// on the commit after that (`looks_again`); a send-back is capped per
+/// lane, so the lane buys at most that one session. Then, or with no
+/// verdict yet, a tree whose sessions gave no answer `attempts` times is
+/// refused: the owner decides.
 pub fn replay(
     ledger: &Ledger,
     actor: &Actor,
@@ -342,7 +355,9 @@ pub fn replay(
     }
     if let Some((newest, here)) = stand {
         let no = newest.payload.rest.get("decision") == Some(&json!("no"));
-        if !(no && reopened(ledger, input.work, &newest)?) {
+        if !(no && reopened(ledger, input.work, &newest)?
+            || looks_again(ledger, input.work, &newest, &input.head)?)
+        {
             if let Some(here) = here {
                 return Ok(Ok(Some(here)));
             }
@@ -378,6 +393,28 @@ fn same_review(ledger: &Ledger, verdict: &Recorded, head: &Harness) -> Result<bo
     Ok(read.is_some() && read == session(Some(&head.read))?)
 }
 
+/// Whether a `cases` that sent lane `work` back came after the session
+/// that decided `newest`, and a smoke on `head` after that.
+fn looks_again(
+    ledger: &Ledger,
+    work: i64,
+    newest: &Recorded,
+    head: &str,
+) -> Result<bool, LedgerError> {
+    let found: i64 = ledger.conn().query_row(
+        "SELECT count(*) FROM events WHERE lane_id = ?1 AND kind = 'check.finished'
+           AND json_extract(payload_json, '$.check') = 'smoke'
+           AND substr(?2, 1, length(json_extract(payload_json, '$.head_sha')))
+             = json_extract(payload_json, '$.head_sha')
+           AND id > (SELECT min(id) FROM events WHERE lane_id = ?1 AND kind = 'check.finished'
+             AND json_extract(payload_json, '$.check') = 'cases'
+             AND json_extract(payload_json, '$.sent_back') = 1 AND id > ?3)",
+        params![work, head, session_of(newest)],
+        |r| r.get(0),
+    )?;
+    Ok(found > 0)
+}
+
 /// Whether a NO, `newest` on its tree, is reopened: a finding of the lane
 /// raised before the session that decided it was waived or refuted by an
 /// event after `newest`, by the verifier or a session that never held the
@@ -404,7 +441,7 @@ pub fn reopened(ledger: &Ledger, work: i64, newest: &Recorded) -> Result<bool, L
 /// `ran` with the decision, or `skipped` with `reason` `no_answer` when the
 /// session errored, stopped or answered outside the schema, which never
 /// reads as a decision. Model text is cut: `why` to 600 characters, each
-/// of at most 20 `proven` and `not_proven` items to 500.
+/// of at most 20 `proven`, `not_proven` and `would_meet` items to 500.
 #[allow(clippy::too_many_arguments)]
 pub fn record(
     ledger: &Ledger,
@@ -448,6 +485,7 @@ pub fn record(
             ("why".into(), json!(cut(&said.why, BODY_CHARS))),
             ("proven".into(), items(&said.proven)),
             ("not_proven".into(), items(&said.not_proven)),
+            ("would_meet".into(), items(&said.would_meet)),
         ]),
         Err(_) => {
             input.fields.insert("reason".into(), json!("no_answer"));

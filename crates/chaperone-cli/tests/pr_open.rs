@@ -651,6 +651,38 @@ fn pr_open_closes_a_github_lanes_issue() {
     }
 }
 
+/// Each item the newest harness `cases` on the head left for the owner is
+/// listed under "Check by hand".
+#[test]
+fn pr_open_lists_the_cases_to_check_by_hand() {
+    let lane = lane_on("v21", &[], "");
+    let head = git(&lane.wt, &["rev-parse", "HEAD"], &[]);
+    let cases = json!([{"id": "e", "how": "test", "shown": "test"},
+        {"id": "s", "how": "hand", "why": "a screen", "shown": "hand"},
+        {"id": "g", "how": "run", "shown": "missing"}]);
+    let p = json!({"check": "cases", "outcome": "ran", "head_sha": head, "cases": cases,
+        "to_owner": ["s (hand: a screen)", "g (run): no case line in the smoke"],
+        "producer": {"kind": "harness", "bin": "chaperone", "version": "0"}});
+    let m = Mutation::Event {
+        kind: EventKind::CheckFinished,
+        lane_id: Some(1),
+        spec_id: None,
+        payload: serde_json::from_value(p).unwrap(),
+    };
+    let actor = Actor {
+        agent: Some("h".into()),
+        session: Some("h".into()),
+    };
+    let ledger = Ledger::open(&lane.db).unwrap();
+    ledger
+        .apply(&actor, None, "2026-11-27T00:00:00.000Z", m)
+        .unwrap();
+    lane.run("lane", &["pr", "open", "--work", "1"]);
+    let body = lane.file("body.md");
+    let hand = "\nCheck by hand:\n- s (hand: a screen)\n- g (run): no case line in the smoke\n";
+    assert!(body.contains(hand), "{body}");
+}
+
 const RULES: &str = "[pr]\nflow = \"pr\"\ntitle = \"{type}({key}): {text}\"\n\
     types = [\"feat\", \"fix\"]\nhead = [\"linear: [{key}](https://l/{key})\"]\n\
     assignee = \"@me\"\nreviewers = [\"ana\", \"Me\"]\n";

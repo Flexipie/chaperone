@@ -115,6 +115,8 @@ struct Lane {
     /// Per step, its tokens and sessions, each session once.
     steps: BTreeMap<String, Spent>,
     sessions: BTreeSet<(String, String)>,
+    /// Per step (a check, a lens, `checkout`), each run's `elapsed_ms`.
+    timing: BTreeMap<String, Vec<i64>>,
     /// The sum and the largest of the parent's `input_total`.
     context: Option<i64>,
     peak: Option<i64>,
@@ -205,6 +207,24 @@ impl Spent {
         fields.insert("sessions".into(), self.sessions.into());
         fields.into()
     }
+}
+
+/// `{<step>: {runs, total_ms, median_ms}}` of `timing`, or null when
+/// there is none.
+fn timing_json(timing: &BTreeMap<String, Vec<i64>>) -> Value {
+    if timing.is_empty() {
+        return Value::Null;
+    }
+    let steps: Map<String, Value> = timing
+        .iter()
+        .map(|(step, ms)| {
+            let total: i64 = ms.iter().sum();
+            let median = median(ms.iter().map(|&m| m as f64).collect());
+            let row = json!({"runs": ms.len(), "total_ms": total, "median_ms": median});
+            (step.clone(), row)
+        })
+        .collect();
+    steps.into()
 }
 
 /// `{total, steps}` of `steps`, or null when there is none.
@@ -443,6 +463,7 @@ impl Lane {
             "with_pr": row.with_pr,
             "merged": row.merged,
             "tokens": spent_json(&self.steps),
+            "timing": timing_json(&self.timing),
             "peak_context": self.peak,
             "attention": self.attention,
             "waivers": self.waivers,
@@ -561,6 +582,19 @@ impl Lane {
             "check.finished" => {
                 if text("reason") == Some("waived") {
                     *self.attention.entry("waived".into()).or_default() += 1;
+                }
+                if p.get("carried_from").is_none() {
+                    let mut time = |step: Option<&str>, ms: Option<&Value>| {
+                        if let (Some(step), Some(ms)) = (step, ms.and_then(Value::as_i64)) {
+                            self.timing.entry(step.into()).or_default().push(ms);
+                        }
+                    };
+                    time(text("check"), p.get("elapsed_ms"));
+                    time(Some("checkout"), p.get("checkout_ms"));
+                    let rows = p["lenses"].as_array().into_iter().flatten();
+                    for row in rows.chain(p.get("verifier")) {
+                        time(row["lens"].as_str(), row.get("elapsed_ms"));
+                    }
                 }
                 self.check(e);
             }
@@ -901,6 +935,7 @@ fn summarize(lanes: &[Lane], today: f64, scanned: bool) -> Value {
         by
     };
     let mut steps: BTreeMap<String, Spent> = BTreeMap::new();
+    let mut timing: BTreeMap<String, Vec<i64>> = BTreeMap::new();
     let mut attention: BTreeMap<&str, i64> = BTreeMap::new();
     let mut waivers: BTreeMap<&str, i64> = BTreeMap::new();
     let mut accepted_without_ref = Vec::new();
@@ -913,6 +948,9 @@ fn summarize(lanes: &[Lane], today: f64, scanned: bool) -> Value {
         }
         for (step, spent) in &l.steps {
             steps.entry(step.clone()).or_default().add(spent);
+        }
+        for (step, ms) in &l.timing {
+            timing.entry(step.clone()).or_default().extend(ms);
         }
         for (kind, n) in &l.attention {
             *attention.entry(kind).or_default() += n;
@@ -1004,6 +1042,7 @@ fn summarize(lanes: &[Lane], today: f64, scanned: bool) -> Value {
         "questions_open_at_merge": rows.iter().filter_map(|r| r.questions_at_merge).sum::<usize>(),
         "lanes_with_questions_open_at_merge": count(&|_, r| r.questions_at_merge.is_some_and(|n| n > 0)),
         "tokens": spent_json(&steps),
+        "timing": timing_json(&timing),
         "attention": attention,
         "waivers": waivers,
         "accepted_without_ref": accepted_without_ref,

@@ -289,6 +289,10 @@ const PROMPT_FILES: &[(&str, &str)] = &[
         "verdict.md",
         include_str!("../../../../pipelines/prompts/verdict.md"),
     ),
+    (
+        "verdict.v21.md",
+        include_str!("../../../../pipelines/prompts/verdict.v21.md"),
+    ),
 ];
 
 /// The documents this binary can load, oldest first; a lane stamped with
@@ -363,7 +367,7 @@ mod tests {
     const V20: &str = include_str!("../../../../pipelines/v20.toml");
     const V20_HASH: &str = "f69ffa9de3ec4daa17b448c793f596a774afbf15612dc977d9863721f9234c77";
     const V21: &str = include_str!("../../../../pipelines/v21.toml");
-    const V21_HASH: &str = "681f1518687d02efb8db14d64ebd8423264bc36b48c674daeabeb5b38554e51e";
+    const V21_HASH: &str = "03d39842f4d2e5c243144cdebcb3cbb87a290f9a77f83bb36e966eae1fb4da8a";
 
     const MINI: &str = r#"
 schema = 1
