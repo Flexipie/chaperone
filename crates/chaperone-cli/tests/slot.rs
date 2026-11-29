@@ -171,7 +171,14 @@ fn a_dead_holder_and_waiter_are_taken_back() {
     let dir = tempfile::tempdir().unwrap();
     let d = dir.path();
     std::fs::write(d.join("limit"), "1").unwrap();
-    let mut holder = run(d, "until [ -e go ]; do sleep 0.05; done; touch gone");
+    // Null stdio, a bounded sleep: an orphan left by the kill holds no pipe
+    // of the test's, and ends by itself.
+    let mut holder = chaperone(d, &["slot", "run", "--", "sleep", "5"]);
+    let mut holder = holder
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
     until(d, |held, _| held.len() == 1);
     let mut waiter = run(d, "true");
     until(d, |_, waiting| waiting.len() == 1);
@@ -189,8 +196,7 @@ fn a_dead_holder_and_waiter_are_taken_back() {
         "{:?}",
         started.elapsed()
     );
-    std::fs::write(d.join("go"), "").unwrap();
-    until(d, |_, _| d.join("gone").exists());
+    assert_eq!(until(d, |_, _| true), (vec![], vec![]));
 }
 
 /// A command inside the only slot that runs `slot run` again runs at once.
