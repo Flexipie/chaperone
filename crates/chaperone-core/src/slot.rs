@@ -4,7 +4,7 @@
 //! first served by ticket; only the first live one takes a free slot.
 
 use std::fs::File;
-use std::io::{Read, Write};
+use std::io::{Read, Seek, Write};
 use std::num::NonZeroU32;
 use std::path::Path;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -45,6 +45,30 @@ impl Entry {
 pub struct Queue {
     pub held: Vec<(u32, Entry)>,
     pub waiting: Vec<Entry>,
+}
+
+impl Queue {
+    /// The line a waiter for `entry` says: whom it waits for, and since
+    /// [`LONG_WAIT`] when `long`.
+    pub fn waiting_line(&self, entry: &Entry, long: bool) -> String {
+        let who = |e: &Entry| format!("{} `{}`", e.lane, e.command);
+        let held: Vec<_> = self.held.iter().map(|(_, e)| who(e)).collect();
+        let mut line = format!(
+            "chaperone: {} waits for a heavy slot{}, held by {}",
+            entry.lane,
+            if long { " for 10 minutes or more" } else { "" },
+            if held.is_empty() {
+                "none".into()
+            } else {
+                held.join(", ")
+            }
+        );
+        if !self.waiting.is_empty() {
+            let ahead: Vec<_> = self.waiting.iter().map(who).collect();
+            line += &format!("; behind {}", ahead.join(", "));
+        }
+        line
+    }
 }
 
 /// A held slot: freed when this is dropped or the process ends.
@@ -136,23 +160,31 @@ pub fn list(dir: &Path) -> Result<Queue, LedgerError> {
     })
 }
 
-/// Its wait file, one ticket past every other, under the queue lock; it is
-/// written under a temp name and locked before the rename, so no scanner
-/// sees it unlocked while it lives.
+/// Its wait file, under the queue lock: the next ticket of the counter
+/// `queue.lock` holds, never one handed out before while the counter
+/// lives (and past every wait file left, should it be lost). It is written
+/// under a temp name and locked before the rename, so no scanner sees it
+/// unlocked while it lives.
 fn enqueue(dir: &Path, entry: &Entry) -> Result<(File, String), LedgerError> {
-    let queue = open(&dir.join("queue.lock"))?;
+    let mut queue = open(&dir.join("queue.lock"))?;
     queue.lock()?;
-    let last = std::fs::read_dir(dir)?
-        .filter_map(|e| {
-            e.ok()?
-                .file_name()
-                .to_str()?
-                .strip_prefix("wait-")?
-                .parse()
-                .ok()
-        })
+    let mut counter = String::new();
+    queue.read_to_string(&mut counter)?;
+    let waiting = std::fs::read_dir(dir)?.filter_map(|e| {
+        e.ok()?
+            .file_name()
+            .to_str()?
+            .strip_prefix("wait-")?
+            .parse()
+            .ok()
+    });
+    let last = waiting
+        .chain(counter.trim().parse().ok())
         .max()
         .unwrap_or(0u64);
+    queue.set_len(0)?;
+    queue.rewind()?;
+    queue.write_all((last + 1).to_string().as_bytes())?;
     let ticket = format!("wait-{:020}", last + 1);
     let temp = dir.join(format!(".{ticket}"));
     let mut file = open(&temp)?;

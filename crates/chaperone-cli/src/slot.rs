@@ -39,28 +39,8 @@ pub fn inherited() -> Option<String> {
 /// A slot for `entry`, once its turn comes; each change in whom it waits
 /// for is one line on stderr.
 pub fn take(entry: &Entry) -> Result<Held, CliError> {
-    let tell = |queue: &Queue, long: bool| eprintln!("{}", waiting(entry, queue, long));
+    let tell = |queue: &Queue, long: bool| eprintln!("{}", queue.waiting_line(entry, long));
     Ok(slot::take(&dir()?, entry, tell)??)
-}
-
-fn waiting(entry: &Entry, queue: &Queue, long: bool) -> String {
-    let who = |e: &Entry| format!("{} `{}`", e.lane, e.command);
-    let held: Vec<_> = queue.held.iter().map(|(_, e)| who(e)).collect();
-    let mut line = format!(
-        "chaperone: {} waits for a heavy slot{}, held by {}",
-        entry.lane,
-        if long { " for 10 minutes or more" } else { "" },
-        if held.is_empty() {
-            "none".into()
-        } else {
-            held.join(", ")
-        }
-    );
-    if !queue.waiting.is_empty() {
-        let ahead: Vec<_> = queue.waiting.iter().map(who).collect();
-        line += &format!("; behind {}", ahead.join(", "));
-    }
-    line
 }
 
 /// `slot run`: the command in a slot, then this process exits with its

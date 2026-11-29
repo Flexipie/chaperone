@@ -118,6 +118,14 @@ fn waiters_run_in_order() {
         .map(|n| format!("sh -c echo {n} >> order"))
         .into();
     assert_eq!(waiting, order);
+    let busy = "lane-a `sh -c until [ -e go ]; do sleep 0.05; done`";
+    let mut line = String::new();
+    let stderr = queued[2].stderr.take().unwrap();
+    std::io::BufRead::read_line(&mut std::io::BufReader::new(stderr), &mut line).unwrap();
+    let ahead = "lane-a `sh -c echo b >> order`, lane-a `sh -c echo c >> order`";
+    let says =
+        format!("chaperone: lane-a waits for a heavy slot, held by {busy}; behind {ahead}\n");
+    assert_eq!(line, says);
     std::fs::write(d.join("go"), "").unwrap();
     for child in std::iter::once(first).chain(queued) {
         assert!(child.wait_with_output().unwrap().status.success());
@@ -128,8 +136,8 @@ fn waiters_run_in_order() {
     );
 }
 
-/// A failing command's exit code is `slot run`'s, and its slot is free
-/// after it.
+/// A failing command's exit code is `slot run`'s, a command that cannot
+/// start is refused, and the slot is free after each.
 #[test]
 fn a_failing_command_frees_its_slot() {
     let dir = tempfile::tempdir().unwrap();
@@ -143,6 +151,12 @@ fn a_failing_command_frees_its_slot() {
         .output()
         .unwrap();
     assert_eq!(killed.status.code(), Some(128 + 9));
+    let missing = chaperone(d, &["slot", "run", "--", "./no-such-command"])
+        .output()
+        .unwrap();
+    let err: serde_json::Value = serde_json::from_slice(&missing.stderr).unwrap();
+    let got = (missing.status.code(), &err["error"]["code"]);
+    assert_eq!(got, (Some(1), &"invalid_input".into()), "{err}");
     assert_eq!(until(d, |_, _| true), (vec![], vec![]));
     let out = chaperone(d, &["slot", "run", "--", "true"])
         .output()
