@@ -18,8 +18,10 @@ your job; SKILL.md beside this file has the step it names, which you follow as w
   question goes in your result, with the part of the done-when it blocks; then stop, or
   finish what it does not block.
 - The conductor's alone: every `chaperone work` command, `verify`, `pr open`, `finding
-  accept|dispute|answer|label|waive`, `reviews record`, and everything under SKILL.md's
-  Never. Propose those in your result; the conductor records them.
+  accept|dispute|answer|label|waive`, `check waive`, `reviews record`, the skills that start
+  their own subagent (`chaperone:blast-radius`, `chaperone:diagnose`), and everything under
+  SKILL.md's Never. Propose those in your result; the conductor runs them.
+- A slot wait of 10 minutes or more goes in your result, not a handoff.
 
 ## Before you return
 

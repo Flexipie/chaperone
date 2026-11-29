@@ -110,10 +110,10 @@ A build phase does this step. Heavy work shares the machine's slots with every l
 and waits): run each test run you start as `chaperone slot run -- <command>`. Lint, format and
 type checks run outside it, and so do `chaperone check run` and `verify`, which take a slot
 themselves where they need one. A wait the slot says is 10 minutes or more goes in
-`lane-state.md` and the handoff's `blockers`.
+`lane-state.md` and the handoff's `blockers` (a phase returns it; the conductor writes them).
 
-The smallest complete change. A bug whose cause is not plain: invoke `chaperone:diagnose`
-with the symptom, the failing command and `--fix`. Commit with short plain messages; leave
+The smallest complete change. A bug whose cause is not plain: the conductor invokes `chaperone:diagnose`
+with the symptom, the failing command and `--fix` (it starts its own subagent, so a phase proposes it). Commit with short plain messages; leave
 the tree clean. Write no comment the repo's rules do not keep, and cut those you touch. Then:
 - `chaperone check run diff --work $2`: `uncounted_files` over 0 will not pass (a binary an
   `[assets]` glob of the base profile names is `asset_files` instead, and passes).
@@ -123,11 +123,12 @@ the tree clean. Write no comment the repo's rules do not keep, and cut those you
   compressing code, removing checks or dropping behavior: cut only what the done-when does
   not need, split a piece that stands alone into its own PR, or, when the change only makes
   sense whole, `chaperone check waive size --work $2 --reason "<why it is needed whole>"` (no
-  `--lines`), which the PR body shows. It lifts nothing: on v21 answer each `cut:` as any
+  `--lines`), which the conductor records and the PR body shows. It lifts nothing: on v21 answer each `cut:` as any
   finding; on v20 the gate still needs the owner's `check waive size --lines`: Needs you.
   A refused companion rule names a doc the change must update: update it, or, when the
   change truly needs no edit there, commit a `No-companion: <rule> <why>` trailer.
-- Invoke the `chaperone:blast-radius` skill once; fix what it finds inside the slice.
+- After the build phase, the conductor invokes the `chaperone:blast-radius` skill once; a fix
+  phase fixes what it finds inside the slice.
 
 ## 5. Smoke, on the commit you will hand off
 
