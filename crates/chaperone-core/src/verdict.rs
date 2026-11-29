@@ -328,7 +328,7 @@ pub fn said(output: Value) -> Result<Said, String> {
 /// lane's clone can move the base and its profile. A NO is reopened only
 /// by [`reopened`]. The one exception, yes or no: the harness sent the lane
 /// back (`cases`) after the session that decided, and a smoke was recorded
-/// on the commit after that ([`looks_again`]); a send-back is capped per
+/// on the commit after that (`looks_again`); a send-back is capped per
 /// lane, so the lane buys at most that one session. Then, or with no
 /// verdict yet, a tree whose sessions gave no answer `attempts` times is
 /// refused: the owner decides.

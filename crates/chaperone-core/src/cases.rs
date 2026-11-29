@@ -23,7 +23,7 @@ pub const SEND_BACKS: &str = "send_backs";
 
 /// The cases of lane `work`'s newest plan check, each `{id, how, why?,
 /// shown}`: `shown` is `how` for `test` and `hand`; for `run`, `run` when
-/// a smoke on `head` printed a line `case <id>` ([`names`]), else
+/// a smoke on `head` printed a line `case <id>` (`names`), else
 /// `missing`. Read: the newest harness smoke's output, and each session
 /// smoke claim on `head` whose `--run` exited 0, its output after the last
 /// line naming its own argv, so the script's text stored before it never
