@@ -916,6 +916,7 @@ fn what_a_commit_message_reverts() {
         "fix: x (#3)",
         "This reverts commit abc.",
         "Reverts the cache",
+        "fix: y\n\nKeeps what Reverts o/r#2 broke",
         "Revert \"x\" (#4)",
     ] {
         assert_eq!(reverts("o/r", none), [], "{none}");
@@ -979,7 +980,9 @@ fn escapes_and_reverts_per_merged_pr() {
         let refused = record(pr, fix, note, false, false);
         assert!(matches!(refused, Err(Refusal::InvalidInput(_))), "{fix}");
     }
-    record(
+    // A manual record of the revert's fix first does not hide the revert.
+    record(format!("o/r#{b}"), "abcdef1234", "reverted", false, false).unwrap();
+    let revert = record(
         format!("o/r#{b}"),
         "abcdef1234",
         "Revert \"x\"",
@@ -987,10 +990,23 @@ fn escapes_and_reverts_per_merged_pr() {
         true,
     )
     .unwrap();
+    assert!(!revert.replayed);
+    // The write itself refuses an escape without its pr, fix and note.
+    let bare = Mutation::Event {
+        kind: EventKind::EscapeRecorded,
+        lane_id: Some(a),
+        spec_id: None,
+        payload: Payload::default(),
+    };
+    assert!(matches!(
+        ledger.apply(&actor("anyone"), None, AT, bare).unwrap(),
+        chaperone_core::ledger::Applied::Refused(Refusal::InvalidInput(m))
+            if m.contains("escape.recorded needs")
+    ));
     record(format!("o/r#{young}"), "o/r#93", "y", false, false).unwrap();
     let db = rusqlite::Connection::open(&path).unwrap();
     let escapes = "SELECT count(*) FROM events WHERE kind = 'escape.recorded'";
-    assert_eq!(common::count(&db, escapes), 3);
+    assert_eq!(common::count(&db, escapes), 4);
     let leaked = "SELECT count(*) FROM events WHERE payload_json LIKE '%ghp_a%'";
     assert_eq!(common::count(&db, leaked), 0);
 
@@ -999,7 +1015,7 @@ fn escapes_and_reverts_per_merged_pr() {
     let want = json!([{"fix": "o/r#90", "revert": false, "reached_prod": true}]);
     assert_eq!(out["lanes"][0]["escapes"], want);
     let c = &out["cohort"];
-    let known = json!({"count": 1, "per_merged_pr": 0.5, "reached_prod": 1, "lanes": [a]});
+    let known = json!({"count": 2, "per_merged_pr": 1.0, "reached_prod": 1, "lanes": [a, b]});
     assert_eq!(c["escapes"], known);
     assert_eq!(c["lanes_too_young"], 1);
     assert_eq!(c["reverts"], Value::Null);

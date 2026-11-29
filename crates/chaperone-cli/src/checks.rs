@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 
 use chaperone_core::checks::{
     Attached, AttentionInput, CheckInput, EscapeInput, FindingMove, LaneFinding, NOTE_CHARS,
-    ROUNDS_WAIVER, RunInput, SIZE_WAIVER, evidence_ok,
+    ROUNDS_WAIVER, RunInput, SIZE_WAIVER, evidence_ok, line_break,
 };
 use chaperone_core::child;
 use chaperone_core::git::{self, ChangedFile};
@@ -2063,7 +2063,7 @@ pub fn scan_reverts(ledger: &Ledger, actor: &Actor, merges: Vec<Merge>) -> Resul
                 let subject = message.lines().next().unwrap_or_default();
                 let subject: String = subject
                     .chars()
-                    .filter(|c| !c.is_control())
+                    .filter(|c| !line_break(*c))
                     .take(NOTE_CHARS)
                     .collect();
                 let input = EscapeInput {

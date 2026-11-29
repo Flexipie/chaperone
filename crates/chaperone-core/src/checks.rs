@@ -989,8 +989,8 @@ impl Ledger {
     }
 
     /// One `escape.recorded` on the lane that merged `input.pr`: `fix` (a
-    /// PR or a commit) fixed what it broke. Keyed `escape:<pr>:<fix>`, so a
-    /// repeat replays. Refused for a PR no lane merged.
+    /// PR or a commit) fixed what it broke. Keyed `escape:<pr>:<fix>`, or
+    /// `revert:<pr>:<fix>` for a revert, so a repeat replays. Refused for a PR no lane merged.
     pub fn escape_record(&self, actor: &Actor, input: &EscapeInput) -> Checked<Recorded> {
         let (pr, fix) = (input.pr.trim(), input.fix.trim().to_lowercase());
         if !crate::work::pr_ref_ok(pr) {
@@ -1004,7 +1004,8 @@ impl Ledger {
                 "--note is one non-blank line of at most {NOTE_CHARS} characters"
             ));
         }
-        let key = format!("escape:{}:{fix}", pr.to_lowercase());
+        let kind = if input.revert { "revert" } else { "escape" };
+        let key = format!("{kind}:{}:{fix}", pr.to_lowercase());
         let mut found = None;
         let (applied, _) = self.apply_planned(
             actor,

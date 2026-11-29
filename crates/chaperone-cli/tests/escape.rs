@@ -44,7 +44,7 @@ fn the_scan_records_each_revert_once() {
     let commits = [
         json!([
             "aaaaaaa1",
-            format!("Revert \"t\"\n\nThis reverts commit {SHA1}.")
+            format!("Revert \"t\u{2028}u\"\n\nThis reverts commit {SHA1}.")
         ]),
         json!(["bbbbbbb2", "Revert \"t (#2)\" (#5)\n\nReverts o/r#2"]),
         json!([

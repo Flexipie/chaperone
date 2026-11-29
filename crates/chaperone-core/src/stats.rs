@@ -1234,7 +1234,7 @@ pub enum Reverted {
     /// A commit, from `This reverts commit <sha>` (`git revert`, GitHub's
     /// revert button).
     Sha(String),
-    /// A PR, lowercased `owner/repo#N`: from `Reverts <owner/repo>#N` (a
+    /// A PR, lowercased `owner/repo#N`: from a line `Reverts <owner/repo>#N` (a
     /// GitHub revert PR's body) or a subject `Revert "... (#N)"` (a squashed
     /// revert PR), `#N` read in `repo`.
     Pr(String),
@@ -1257,9 +1257,9 @@ pub fn reverts(repo: &str, message: &str) -> Vec<Reverted> {
         let n = &s[..s.len() - s.trim_start_matches(|c: char| c.is_ascii_digit()).len()];
         (!n.is_empty()).then(|| n.to_string())
     };
-    for (i, m) in message.match_indices("Reverts ") {
-        let rest = &message[i + m.len()..];
-        if let Some((pr_repo, n)) = rest.split_once('#')
+    for line in message.lines() {
+        if let Some(rest) = line.trim_start().strip_prefix("Reverts ")
+            && let Some((pr_repo, n)) = rest.split_once('#')
             && pr_repo.contains('/')
             && !pr_repo.contains(char::is_whitespace)
             && let Some(n) = number(n)
