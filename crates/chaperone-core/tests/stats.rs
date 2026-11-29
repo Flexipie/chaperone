@@ -820,3 +820,75 @@ fn estimate_against_the_first_diff() {
     assert_eq!(out["cohort"]["lanes_estimated"], 3);
     assert_eq!(out["cohort"]["lanes_over_estimate"], 1);
 }
+
+/// Ready to merge runs, per merged PR, from the first ready point while
+/// the lane held it to its merge, so a ready point on the lane's first PR
+/// does not start its second's wait. The questions open at merge are the
+/// newest handoff's before it. A lane not merged has neither.
+#[test]
+fn ready_to_merge_and_questions_open_at_merge() {
+    let (_dir, path, ledger) = common::ledger();
+    let (id, open) = (lane(&ledger), lane(&ledger));
+    let a = actor("1");
+    // A ready handoff as the gate records it, written past the gates.
+    let handoff = |ready: Option<bool>, questions: &[&str], at: &str| {
+        let handoff = json!({"summary": "s", "ready": ready, "open_questions": questions});
+        let conn = rusqlite::Connection::open(&path).unwrap();
+        let insert =
+            "INSERT INTO events (kind, lane_id, actor_agent, actor_session, payload_json, at)
+                      VALUES ('lane.handed_off', ?1, '1', 's', ?2, ?3)";
+        let payload = json!({"handoff": handoff}).to_string();
+        conn.execute(insert, rusqlite::params![id, payload, at])
+            .unwrap();
+    };
+    let ready = ledger.work_ready(
+        &actor("owner"),
+        id,
+        Some(true),
+        None,
+        Some("2099-01-01T00:00:00.000Z"),
+        false,
+    );
+    ready.unwrap().unwrap();
+    let second = UpdateInput {
+        pr_ref: Some("o/r#99".into()),
+        ..UpdateInput::default()
+    };
+    let moved = ledger.work_update(
+        &a,
+        id,
+        &second,
+        None,
+        Some("2099-01-01T01:00:00.000Z"),
+        false,
+    );
+    moved.unwrap().unwrap();
+    merged(&ledger, id, "2099-01-01T10:00:00.000Z");
+    handoff(None, &["a (blocks: x)"], "2099-01-02T00:00:00.000Z");
+    handoff(
+        Some(true),
+        &["a (blocks: x)", "b (blocks: y)"],
+        "2099-01-02T01:00:00.000Z",
+    );
+    let input = MergedInput {
+        work: id,
+        pr: "o/r#99".into(),
+        merge_sha: "fedcba8".into(),
+        head: HEAD.into(),
+        merged_at: "2099-01-02T05:00:00.000Z".into(),
+        patch_id: None,
+    };
+    ledger.work_merged(&actor("9"), &input).unwrap().unwrap();
+    handoff(Some(false), &[], "2099-01-02T06:00:00.000Z");
+
+    let out = stats(&ledger, Cohort::Work(vec![id, open]));
+    let (lane, other) = (&out["lanes"][0], &out["lanes"][1]);
+    assert_eq!(lane["ready_to_merge_h"], 10.0 + 4.0);
+    assert_eq!(lane["questions_open_at_merge"], 2);
+    assert_eq!(other["ready_to_merge_h"], Value::Null);
+    assert_eq!(other["questions_open_at_merge"], Value::Null);
+    let cohort = &out["cohort"];
+    assert_eq!(cohort["ready_to_merge_h_median"], 14.0);
+    assert_eq!(cohort["questions_open_at_merge"], 2);
+    assert_eq!(cohort["lanes_with_questions_open_at_merge"], 1);
+}

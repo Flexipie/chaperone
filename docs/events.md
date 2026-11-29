@@ -292,14 +292,16 @@ events), spelled as the lane held it, so a lane with several PRs records each me
 through the fact `pr.merged` (true when the lane's current PR has one); on v21 `work merged`
 takes it from GitHub (cli-contract.md). The ready and
 handoff numbers are read from the log, never stored on it. Commits after the handoff are
-`git rev-list --count <handoff commit>..<head_sha>`, and ready to merge is `merged_at` minus
-the handoff's `at`. The handoff is R11's first real one (its `next_action` does not start
+`git rev-list --count <handoff commit>..<head_sha>`. The handoff is R11's first real one (its `next_action` does not start
 with `reviewing`; if every one is a progress note, the earliest stands in) among the lane's
 handoffs while it held this PR: from the event that set `pr_ref` to it (`pr.opened` or a
 `changed.pr_ref.to`) until the next `pr_ref` change or this `pr.merged`, whichever is first.
 So each PR of a lane is measured from its own handoffs, even when a later PR was opened
 before an earlier one merged. When the owner made it ready, it is the newest
-`lane.ready_overridden` with `ready: true` in that window.
+`lane.ready_overridden` with `ready: true` in that window. Ready to merge (`stats`'
+`ready_to_merge_h`, #276) is `merged_at` minus the first ready point in the same window: a
+handoff with `ready: true` or a `lane.ready_overridden` with `ready: true`, whichever is first
+(from v20 the first real handoff is at planning, not ready).
 
 The `--merged-since` cohort finds merges on the partial index `events_merged` (migration 0006, ledger v6),
 `json_extract(payload_json, '$.merged_at') WHERE kind = 'pr.merged'`.

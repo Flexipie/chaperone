@@ -138,6 +138,15 @@ struct Lane {
     /// Handoffs in log order: `at` and whether it is a real one (its
     /// `next_action` does not start with `reviewing`).
     handoffs: Vec<(String, bool)>,
+    /// The PR the lane holds (lowercased), the julian day of the first
+    /// ready point while it held each, and the days each merged PR waited.
+    held: Option<String>,
+    ready: BTreeMap<String, f64>,
+    ready_wait: Option<f64>,
+    /// The newest handoff's `open_questions`, and that count as of the
+    /// newest `pr.merged`.
+    questions: usize,
+    questions_at_merge: Option<usize>,
     reviews: Vec<Review>,
     settled: BTreeMap<(i64, String), Settled>,
 }
@@ -214,6 +223,8 @@ struct Row {
     with_pr: bool,
     merged: bool,
     claim_to_merge_h: Option<f64>,
+    ready_to_merge_h: Option<f64>,
+    questions_at_merge: Option<usize>,
     context_tokens: Option<i64>,
     verdict_on_head: Option<bool>,
     head_reviewed: Option<bool>,
@@ -242,6 +253,7 @@ impl Lane {
             (true, Some((_, claimed)), Some(merge)) => Some(hours(merge - claimed)),
             _ => None,
         };
+        let ready_to_merge_h = self.ready_wait.filter(|_| merged).map(hours);
         let heads: Vec<&str> = self.merged.values().map(|m| m.0.as_str()).collect();
         // Every merged head has a YES as the latest verdict on it. A lane
         // with a PR still open (a stack layer) has a head nobody can check.
@@ -333,6 +345,8 @@ impl Lane {
             with_pr,
             merged,
             claim_to_merge_h,
+            ready_to_merge_h,
+            questions_at_merge: self.questions_at_merge.filter(|_| merged),
             context_tokens: self.context,
             verdict_on_head,
             head_reviewed,
@@ -415,6 +429,8 @@ impl Lane {
             "claimed_at": self.claimed.as_ref().map(|c| &c.0),
             "merged_at": self.merged.values().map(|m| &m.1).max(),
             "claim_to_merge_h": row.claim_to_merge_h,
+            "ready_to_merge_h": row.ready_to_merge_h,
+            "questions_open_at_merge": row.questions_at_merge,
             "with_pr": row.with_pr,
             "merged": row.merged,
             "tokens": spent_json(&self.steps),
@@ -461,11 +477,27 @@ impl Lane {
         if let Some(pr) = pr {
             self.prs.insert(pr.to_lowercase());
             self.first_pr_event.get_or_insert(e.id);
+            self.held = Some(pr.to_lowercase());
+        }
+        let ready = match e.kind.as_str() {
+            "lane.ready_overridden" => p.get("ready"),
+            _ if e.handoff => p.pointer("/handoff/ready"),
+            _ => None,
+        };
+        if let Some(pr) = &self.held
+            && ready == Some(&Value::Bool(true))
+            && !self.merged.contains_key(pr)
+        {
+            self.ready.entry(pr.clone()).or_insert(e.day);
         }
         if e.handoff {
             let next = p.pointer("/handoff/next_action").and_then(Value::as_str);
             let real = !next.is_some_and(|n| n.trim_start().starts_with("reviewing"));
             self.handoffs.push((e.at.clone(), real));
+            let questions = p
+                .pointer("/handoff/open_questions")
+                .and_then(Value::as_array);
+            self.questions = questions.map_or(0, Vec::len);
             if self.stamp.is_none() {
                 let summary = p.pointer("/handoff/summary").and_then(Value::as_str);
                 self.stamp = summary.and_then(stamp);
@@ -503,8 +535,12 @@ impl Lane {
                 if let (Some(pr), Some(head), Some(at)) =
                     (text("pr"), text("head_sha"), text("merged_at"))
                 {
+                    if let Some(ready) = self.ready.get(&pr.to_lowercase()) {
+                        *self.ready_wait.get_or_insert(0.0) += e.day - ready;
+                    }
                     self.merged
                         .insert(pr.to_lowercase(), (head.into(), at.into(), e.day));
+                    self.questions_at_merge = Some(self.questions);
                 }
             }
             "check.finished" => {
@@ -897,6 +933,9 @@ fn summarize(lanes: &[Lane]) -> Value {
         "merged": count(&|_, r| r.merged),
         "too_few_lanes": lanes.len() < TOO_FEW_LANES,
         "claim_to_merge_h_median": median(rows.iter().filter_map(|r| r.claim_to_merge_h).collect()),
+        "ready_to_merge_h_median": median(rows.iter().filter_map(|r| r.ready_to_merge_h).collect()),
+        "questions_open_at_merge": rows.iter().filter_map(|r| r.questions_at_merge).sum::<usize>(),
+        "lanes_with_questions_open_at_merge": count(&|_, r| r.questions_at_merge.is_some_and(|n| n > 0)),
         "tokens": spent_json(&steps),
         "attention": attention,
         "waivers": waivers,

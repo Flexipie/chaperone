@@ -601,12 +601,14 @@ fn pr_body(
     diff: &Value,
     tests: &Value,
 ) -> Result<String, CliError> {
-    let brief = ledger
-        .work_handoffs(item.id)?
-        .pop()
-        .and_then(|h| h.handoff.brief);
+    let handoff = ledger.work_handoffs(item.id)?.pop().map(|h| h.handoff);
+    let (brief, questions) = handoff.map_or((None, vec![]), |h| (h.brief, h.open_questions));
     let goal = brief.map(|b| b.goal).filter(|g| !g.is_empty());
     let mut body = goal.unwrap_or(item.title.clone()) + "\n\n";
+    if !questions.is_empty() {
+        let lines: Vec<String> = questions.iter().map(|q| format!("- {q}\n")).collect();
+        body += &format!("Open questions at merge:\n{}\n", lines.concat());
+    }
     if let Some(key) = &item.source_key {
         body += &format!("Tracker: {key}\n\n");
     }

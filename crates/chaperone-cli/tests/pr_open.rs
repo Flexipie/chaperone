@@ -734,3 +734,21 @@ fn pr_open_refuses_a_broken_pr_rule() {
             .contains("--title CORE-12: Do it --body-file -")
     );
 }
+
+/// The newest handoff's open questions are listed in the body.
+#[test]
+fn pr_open_lists_the_open_questions() {
+    let lane = lane(&[], "");
+    let handoff = lane.dir.path().join("handoff.json");
+    let questions = json!({"summary": "s", "status": "active",
+        "open_questions": ["v7 ok? (blocks: escapes)", "scan only? (blocks: reverts)"]});
+    std::fs::write(&handoff, questions.to_string()).unwrap();
+    let (code, out) = lane.run("lane", &["work", "handoff", "1", handoff.to_str().unwrap()]);
+    assert_eq!(code, 0, "{out}");
+    let open = ["pr", "open", "--work", "1"];
+    lane.run("lane", &open);
+    assert_eq!(lane.run("lane", &open).0, 0);
+    let body = lane.file("body.md");
+    let listed = "t\n\nOpen questions at merge:\n- v7 ok? (blocks: escapes)\n- scan only? (blocks: reverts)\n\n";
+    assert!(body.starts_with(listed), "{body}");
+}
