@@ -113,10 +113,10 @@ Every write except `migrate` and `hook` also takes `--agent` and `--session`, an
 | `work merged` | `<id> --pr <owner/repo#N> --merge-sha <sha> --head <sha> --merged-at <t> [--patch-id <hex>]` | write |
 | `escape record` | `--pr <owner/repo#N> --fix <owner/repo#N or sha> --note <line> [--reached-prod]` | write |
 | `work board` | | read |
-| `stats` | `--merged-since <date> \| --work <id>...` | read |
+| `stats` | `--merged-since <date> \| --work <id>... [--scan-reverts]` | read (a write with `--scan-reverts`) |
 | `pipeline current` | | read, no ledger |
 | `pipeline limits` | `[--work <id>]` | read (the ledger only with `--work`) |
-| `pipeline history` | `[--dotfiles <dir>] [--repo <owner/repo>]` | read |
+| `pipeline history` | `[--dotfiles <dir>] [--repo <owner/repo>] [--scan-reverts]` | read (a write with `--scan-reverts`) |
 | `doctor` | `--skills <dir\|file>... [--repo <dir>]` | read, no ledger |
 | `spec create` | `--parent <key> --file <path\|-> [--title]` | write |
 | `spec get` | `[<spec>] [--key <slice key>] [--version <n>]` | read |

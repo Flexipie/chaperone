@@ -49,7 +49,7 @@ These rules keep every write small, single and fail-closed.
   so a retry of the same target and commit with no new facts replays the same denial instead of appending again, and the same command on another commit appends its own. A
   replayed denial still exits 1 with `gate_denied`.
 - **Lane commands other than `work ready` bump `updated_at`.** `gate.denied`, `check.*`,
-  `finding.updated`, `lane.ready_overridden`, `usage.reported`, `pr.merged` and `attention.recorded` do not touch the lane row's `updated_at`, so a subagent
+  `finding.updated`, `lane.ready_overridden`, `usage.reported`, `pr.merged`, `escape.recorded` and `attention.recorded` do not touch the lane row's `updated_at`, so a subagent
   recording a check never makes the lane's next `--expected-updated-at` stale.
 - **Replays.** A retry with the same key and kind returns the stored event, even if the new
   payload differs. `work create` stores its `--idempotency-key` as `create:<key>` and shows it without the prefix, so a
