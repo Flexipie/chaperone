@@ -863,7 +863,8 @@ fn a_v21_plan_check_is_given_the_catalogue_and_reads_the_cases() {
     let out = lane.plan(
         "1. do it\n## Cases\n- case `Gone` (run): deleted mid-run\n- **case edge (test)**: at \
          the cap\n- case screen (hand: a simulator screen): the call\n- case nowhy (hand): no \
-         reason\n- case x (manual): not read\n",
+         reason\n- case x (manual): not read\n- case y (test: x): not read\n- case z (run: \
+         x): not read\n- case two words (run): not read\n- case (run): not read\n",
     );
     let read = json!([{"id": "gone", "how": "run"}, {"id": "edge", "how": "test"},
         {"id": "screen", "how": "hand", "why": "a simulator screen"}]);
