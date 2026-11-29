@@ -1,0 +1,15 @@
+Record that a later fix (a PR or a commit) fixed what a merged PR broke, on the lane that merged it. The same PR and fix again replays
+
+Usage: chaperone escape record [OPTIONS] --pr <PR> --fix <FIX> --note <NOTE>
+
+Options:
+      --db <DB>            Path to the ledger (defaults to chaperone/ledger.db in the user data dir)
+      --pr <PR>            The merged PR that caused it, owner/repo#N
+      --fix <FIX>          The fix: owner/repo#N or a commit
+      --format <FORMAT>    Output format: json is one {ok, data, meta} object; jsonl is one item per line followed by a trailer that is the only line with an `ok` key [default: json] [possible values: json, jsonl]
+      --note <NOTE>        One line, at most 500 characters. Redacted at write
+      --reached-prod       The fault reached production
+      --revert             The fix is a revert of the merged PR, counted under reverts
+      --agent <AGENT>      Your agent name, [a-z0-9._-]{1,40} (default: $DAISY_AGENT)
+      --session <SESSION>  Your session id, [A-Za-z0-9._:-]{1,120} (default: $DAISY_SESSION)
+  -h, --help               Print help

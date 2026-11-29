@@ -481,6 +481,13 @@ fn guard(tx: &Transaction, event: &mut Event) -> Checked<()> {
                     "pr.merged needs pr, merge_sha, head_sha and merged_at"
                 ));
             }
+            if event.kind == EscapeRecorded
+                && !["pr", "fix", "note"]
+                    .iter()
+                    .all(|k| event.payload.rest.get(*k).is_some_and(|v| v.is_string()))
+            {
+                refuse!(invalid("escape.recorded needs pr, fix and note"));
+            }
             if event.kind == AttentionRecorded
                 && !["type", "by"]
                     .iter()

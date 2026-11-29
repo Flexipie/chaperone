@@ -49,7 +49,7 @@ These rules keep every write small, single and fail-closed.
   so a retry of the same target and commit with no new facts replays the same denial instead of appending again, and the same command on another commit appends its own. A
   replayed denial still exits 1 with `gate_denied`.
 - **Lane commands other than `work ready` bump `updated_at`.** `gate.denied`, `check.*`,
-  `finding.updated`, `lane.ready_overridden`, `usage.reported`, `pr.merged` and `attention.recorded` do not touch the lane row's `updated_at`, so a subagent
+  `finding.updated`, `lane.ready_overridden`, `usage.reported`, `pr.merged`, `escape.recorded` and `attention.recorded` do not touch the lane row's `updated_at`, so a subagent
   recording a check never makes the lane's next `--expected-updated-at` stale.
 - **Replays.** A retry with the same key and kind returns the stored event, even if the new
   payload differs. `work create` stores its `--idempotency-key` as `create:<key>` and shows it without the prefix, so a
@@ -295,17 +295,36 @@ events), spelled as the lane held it, so a lane with several PRs records each me
 through the fact `pr.merged` (true when the lane's current PR has one); on v21 `work merged`
 takes it from GitHub (cli-contract.md). The ready and
 handoff numbers are read from the log, never stored on it. Commits after the handoff are
-`git rev-list --count <handoff commit>..<head_sha>`, and ready to merge is `merged_at` minus
-the handoff's `at`. The handoff is R11's first real one (its `next_action` does not start
+`git rev-list --count <handoff commit>..<head_sha>`. The handoff is R11's first real one (its `next_action` does not start
 with `reviewing`; if every one is a progress note, the earliest stands in) among the lane's
 handoffs while it held this PR: from the event that set `pr_ref` to it (`pr.opened` or a
 `changed.pr_ref.to`) until the next `pr_ref` change or this `pr.merged`, whichever is first.
 So each PR of a lane is measured from its own handoffs, even when a later PR was opened
 before an earlier one merged. When the owner made it ready, it is the newest
-`lane.ready_overridden` with `ready: true` in that window.
+`lane.ready_overridden` with `ready: true` in that window. Ready to merge (`stats`'
+`ready_to_merge_h`, #276) is `merged_at` minus the first ready point in the same window: a
+handoff with `ready: true` or a `lane.ready_overridden` with `ready: true`, whichever is first
+(from v20 the first real handoff is at planning, not ready).
 
 The `--merged-since` cohort finds merges on the partial index `events_merged` (migration 0006, ledger v6),
 `json_extract(payload_json, '$.merged_at') WHERE kind = 'pr.merged'`.
+
+### Escapes
+
+| Kind | Command | Payload |
+| --- | --- | --- |
+| `escape.recorded` | `escape record`, or `stats --scan-reverts` / `pipeline history --scan-reverts` for a revert | `pr` (the merged PR that caused it, as the lane that merged it held it), `fix` (the PR or commit that fixed it, lowercased), `note` (one line of at most 500 characters, redacted at write; a scanned revert's is its commit subject), `reached_prod` (bool), `revert` (bool: the scan's, or `escape record --revert`) |
+
+A later fix of what a lane's merged PR broke (#276), on the lane whose `pr.merged` names `pr`; a PR
+no lane merged is refused. Keyed `escape:<pr>:<fix>`, a revert `revert:<pr>:<fix>`, so the same record again (a second
+scan) replays, and a manual record of the same fix does not hide the scan's revert. It changes no column but `head_event_id`, is not a lane action in `work events`, and no
+gate reads it; `stats` counts it. The scan reads each merged PR's repo's default branch through
+`gh api` since the repo's oldest merge, and a commit reverts a merge when its message has
+`This reverts commit <merge_sha>`, a line `Reverts <owner/repo>#N` or a subject `Revert "... (#N)"`; a
+merge already holding a revert record is not recorded again. A manual record is an escape unless it passes
+`--revert` (a revert the scan cannot see, or one that reached production). Ledger v7 (migration 0007) adds no schema: it only makes a v6 binary
+refuse a ledger that may hold this kind. R11's `escape.judged` (a person's verdict on an
+escape lead) stays reserved.
 
 
 ### Attention

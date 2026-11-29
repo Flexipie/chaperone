@@ -186,7 +186,7 @@ The report procedure, in order:
 8. A definition break gets a new series id, and the old number is kept under the old id. Known breaks: `pr_first_score` (v1 is after a local pre-review, v2 onward is the first PR review before fixes), transcript reconstruction versus `usage.reported`, even-split stack sessions versus `lane_id`, live thread lookup versus `pr.threads_observed` at merge, and any classifier id change.
 9. Credit a version with the metric its changelog named. Other moves are described and not claimed.
 10. `open_to_merge_h` is printed. It mostly records when a person merged. It is not evidence for a process change.
-11. Escape leads are listed. `confirmed_escapes` is the compared number, and it is null until `escape.judged` exists. R2's criterion 9 is "stay 0 confirmed", with leads explicitly not the metric.
+11. Escape leads are listed. `confirmed_escapes` is the compared number, and it is null until `escape.judged` exists. R2's criterion 9 is "stay 0 confirmed", with leads explicitly not the metric. Shipped instead (#276): `escape record` and `stats --scan-reverts` write `escape.recorded`, and `stats` counts cohort `escapes` and `reverts` ([events.md](../events.md) "Escapes").
 12. An experiment compares `arm` values assigned on `lane.claimed`, same repo, same agent, overlapping code-line bands, and only once each arm has 25 lanes or the report says it cannot. Both arms use the same host predicates (R7), so the diff of the two pipeline documents is the thing a move can be blamed on.
 13. A reviewer change (R2 names v2, v4, v9, v16) splits score and finding metrics by `reviewer_version`. The lifetime actionable rate is not a per-version number.
 14. Dollar columns also group by `model` and `price_id`.
@@ -350,7 +350,7 @@ Not in `lane-stats`. Each one closes a gap R2 names, or is required to keep the 
 | `lanes_peak_over_500k` | Lanes whose `peak_context` is over 500,000. The 400,000 cut is the same query with a different threshold. | R2 criterion 8: zero lanes over 500k. v16 still had a lane at 525k. |
 | `subagent_peak_context` | Max `input_total` where `source = subagent`. Median per cohort. | Parent peak hides a large child. v17's subagent median was already 7.4M against 1.6M in v16. |
 | `verified_findings_after_handoff` | Verified findings whose phase is `after_handoff`, as a count and as a share of `verified_findings`. | R2 criterion 7. v16 was 72 of 179 (40%). The script stores the phase and does not aggregate it. |
-| `confirmed_escapes` | `escape.judged` with `verdict = confirmed`. Leads stay `lanes_with_possible_escapes`. | Criterion 9. Leads are not the metric. |
+| `confirmed_escapes` | `escape.judged` with `verdict = confirmed`. Leads stay `lanes_with_possible_escapes`. Shipped instead as cohort `escapes` (#276). | Criterion 9. Leads are not the metric. |
 | `plan_check_skipped`, `quality_gate_skipped` | Outcome `skipped`, with `reason`. | `lanes_plan_checked` ignores skips. A correct skip and a missing gate look the same in that column (R2 gap 6). |
 | `actionable_rate` per `reviewer_version` | The reviewer table, grouped. | The lifetime rate mixes reviewer revisions. |
 | `reraised_findings_same_path` | The re-raise sum keyed by title and path. | Reported beside the title-only number. It does not replace it. |
@@ -364,7 +364,7 @@ Not in `lane-stats`. Each one closes a gap R2 names, or is required to keep the 
 
 ## First five
 
-Implement these queries, and the events they need, before the rest of the catalog. `lane.claimed.pipeline_hash` ships with them. Poll turns wait for milestone 2 (R2: hold the line at 6.7 per lane, do not spend a criterion on it). Escape leads wait until someone writes `escape.judged`.
+Implement these queries, and the events they need, before the rest of the catalog. `lane.claimed.pipeline_hash` ships with them. Poll turns wait for milestone 2 (R2: hold the line at 6.7 per lane, do not spend a criterion on it). Escape leads wait until someone writes `escape.judged`. Shipped instead (#276): `escape record` and `stats --scan-reverts` write `escape.recorded`, and `stats` counts cohort `escapes` and `reverts` ([events.md](../events.md) "Escapes").
 
 | # | Metric | v16 baseline (R2) | Pass on the next powered cohort | Events |
 |---|---|---|---|---|

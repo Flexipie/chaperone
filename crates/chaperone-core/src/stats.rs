@@ -29,6 +29,9 @@ pub const TOO_FEW_LANES: usize = 25;
 /// A first diff past this many times the plan's estimate counts in
 /// `lanes_over_estimate`.
 pub const OVER_ESTIMATE: f64 = 1.5;
+/// R11's `escape_days`: a merged lane's escapes are known once its last
+/// merge is this many days old.
+pub const ESCAPE_DAYS: f64 = 14.0;
 /// R11's `lanes_peak_over_500k`.
 pub const PEAK_OVER: i64 = 500_000;
 /// What a review number needs when the cohort has no recorded review.
@@ -140,11 +143,23 @@ struct Lane {
     /// Handoffs in log order: `at` and whether it is a real one (its
     /// `next_action` does not start with `reviewing`).
     handoffs: Vec<(String, bool)>,
+    /// The PR the lane holds (lowercased), the julian day of the first
+    /// ready point while it held each, and the days each merged PR waited.
+    held: Option<String>,
+    ready: BTreeMap<String, f64>,
+    ready_wait: Option<f64>,
+    /// The newest handoff's `open_questions`, and that count as of the
+    /// newest `pr.merged`.
+    questions: usize,
+    questions_at_merge: Option<usize>,
+    /// Each `escape.recorded`: its fix, whether it reverts, whether it
+    /// reached production.
+    escapes: Vec<(String, bool, bool)>,
     reviews: Vec<Review>,
     settled: BTreeMap<(i64, String), Settled>,
 }
 
-fn same_commit(a: &str, b: &str) -> bool {
+pub fn same_commit(a: &str, b: &str) -> bool {
     sha_prefix_eq(a, b, 7..=40, true)
 }
 
@@ -234,6 +249,8 @@ struct Row {
     with_pr: bool,
     merged: bool,
     claim_to_merge_h: Option<f64>,
+    ready_to_merge_h: Option<f64>,
+    questions_at_merge: Option<usize>,
     context_tokens: Option<i64>,
     verdict_on_head: Option<bool>,
     head_reviewed: Option<bool>,
@@ -262,6 +279,7 @@ impl Lane {
             (true, Some((_, claimed)), Some(merge)) => Some(hours(merge - claimed)),
             _ => None,
         };
+        let ready_to_merge_h = self.ready_wait.filter(|_| merged).map(hours);
         let heads: Vec<&str> = self.merged.values().map(|m| m.0.as_str()).collect();
         // Every merged head has a YES as the latest verdict on it. A lane
         // with a PR still open (a stack layer) has a head nobody can check.
@@ -353,6 +371,8 @@ impl Lane {
             with_pr,
             merged,
             claim_to_merge_h,
+            ready_to_merge_h,
+            questions_at_merge: self.questions_at_merge.filter(|_| merged),
             context_tokens: self.context,
             verdict_on_head,
             head_reviewed,
@@ -435,6 +455,11 @@ impl Lane {
             "claimed_at": self.claimed.as_ref().map(|c| &c.0),
             "merged_at": self.merged.values().map(|m| &m.1).max(),
             "claim_to_merge_h": row.claim_to_merge_h,
+            "ready_to_merge_h": row.ready_to_merge_h,
+            "questions_open_at_merge": row.questions_at_merge,
+            "escapes": self.escapes.iter().map(|(fix, revert, prod)| {
+                json!({ "fix": fix, "revert": revert, "reached_prod": prod })
+            }).collect::<Vec<_>>(),
             "with_pr": row.with_pr,
             "merged": row.merged,
             "tokens": spent_json(&self.steps),
@@ -482,11 +507,27 @@ impl Lane {
         if let Some(pr) = pr {
             self.prs.insert(pr.to_lowercase());
             self.first_pr_event.get_or_insert(e.id);
+            self.held = Some(pr.to_lowercase());
+        }
+        let ready = match e.kind.as_str() {
+            "lane.ready_overridden" => p.get("ready"),
+            _ if e.handoff => p.pointer("/handoff/ready"),
+            _ => None,
+        };
+        if let Some(pr) = &self.held
+            && ready == Some(&Value::Bool(true))
+            && !self.merged.contains_key(pr)
+        {
+            self.ready.entry(pr.clone()).or_insert(e.day);
         }
         if e.handoff {
             let next = p.pointer("/handoff/next_action").and_then(Value::as_str);
             let real = !next.is_some_and(|n| n.trim_start().starts_with("reviewing"));
             self.handoffs.push((e.at.clone(), real));
+            let questions = p
+                .pointer("/handoff/open_questions")
+                .and_then(Value::as_array);
+            self.questions = questions.map_or(0, Vec::len);
             if self.stamp.is_none() {
                 let summary = p.pointer("/handoff/summary").and_then(Value::as_str);
                 self.stamp = summary.and_then(stamp);
@@ -512,6 +553,12 @@ impl Lane {
                     self.peak = self.peak.max(e.input_total);
                 }
             }
+            "escape.recorded" => {
+                let flag = |k: &str| p.get(k) == Some(&Value::Bool(true));
+                let fix = text("fix").unwrap_or_default().to_string();
+                self.escapes
+                    .push((fix, flag("revert"), flag("reached_prod")));
+            }
             "attention.recorded" => {
                 if let Some(kind) = text("type") {
                     *self.attention.entry(kind.into()).or_default() += 1;
@@ -524,8 +571,12 @@ impl Lane {
                 if let (Some(pr), Some(head), Some(at)) =
                     (text("pr"), text("head_sha"), text("merged_at"))
                 {
+                    if let Some(ready) = self.ready.get(&pr.to_lowercase()) {
+                        *self.ready_wait.get_or_insert(0.0) += e.day - ready;
+                    }
                     self.merged
                         .insert(pr.to_lowercase(), (head.into(), at.into(), e.day));
+                    self.questions_at_merge = Some(self.questions);
                 }
             }
             "check.finished" => {
@@ -715,7 +766,9 @@ impl Ledger {
     /// R11's per-lane numbers and the cohort summary over `cohort`, from
     /// one read of the cohort's events. A number whose event nothing
     /// records yet is null, and `missing` names what it needs.
-    pub fn stats(&self, cohort: &Cohort) -> Checked<Value> {
+    /// `scanned`: this call scanned the cohort's repos for reverts, so a
+    /// revert count of zero means none.
+    pub fn stats(&self, cohort: &Cohort, scanned: bool) -> Checked<Value> {
         let conn = self.conn();
         let (filter, arg) = match cohort {
             Cohort::MergedSince(since) => {
@@ -743,7 +796,7 @@ impl Ledger {
                 id,
             }));
         }
-        Ok(Ok(summarize(&lanes)))
+        Ok(Ok(summarize(&lanes, today(conn)?, scanned)))
     }
 
     /// Every lane `filter` (a statement over `?1`) selects, folded from its
@@ -826,8 +879,43 @@ impl Ledger {
     }
 }
 
-fn summarize(lanes: &[Lane]) -> Value {
+/// The julian day now, as `day` is read.
+fn today(conn: &rusqlite::Connection) -> Result<f64, LedgerError> {
+    Ok(conn.query_row("SELECT julianday('now')", [], |r| r.get(0))?)
+}
+
+fn summarize(lanes: &[Lane], today: f64, scanned: bool) -> Value {
     let rows: Vec<Row> = lanes.iter().map(Lane::row).collect();
+    // Each merged lane and its age in days since its last merge.
+    let aged: Vec<(&Lane, f64)> = lanes
+        .iter()
+        .zip(&rows)
+        .filter(|(_, r)| r.merged)
+        .filter_map(|(l, _)| Some((l, today - l.merged.values().map(|m| m.2).reduce(f64::max)?)))
+        .collect();
+    let ages: Vec<f64> = aged.iter().map(|a| a.1).collect();
+    // Escapes and reverts over the lanes old enough to know them, so a
+    // young lane never pushes a rate down.
+    let old: Vec<&Lane> = aged
+        .iter()
+        .filter(|a| a.1 >= ESCAPE_DAYS)
+        .map(|a| a.0)
+        .collect();
+    let prs: usize = old.iter().map(|l| l.merged.len()).sum();
+    let escapes = |revert: bool| {
+        if old.is_empty() || revert && !scanned {
+            return Value::Null;
+        }
+        let of = |l: &Lane| l.escapes.iter().filter(|e| e.1 == revert).count();
+        let count: usize = old.iter().map(|l| of(l)).sum();
+        let prod: usize = old
+            .iter()
+            .map(|l| l.escapes.iter().filter(|e| e.1 == revert && e.2).count())
+            .sum();
+        let lanes: Vec<i64> = old.iter().filter(|l| of(l) > 0).map(|l| l.id).collect();
+        let per = (count as f64 / prs as f64 * 100.0).round() / 100.0;
+        json!({ "count": count, "per_merged_pr": per, "reached_prod": prod, "lanes": lanes })
+    };
     let reviews_known = lanes.iter().any(|l| !l.reviews.is_empty());
     let usage_known = rows.iter().any(|r| r.context_tokens.is_some());
     let known = |v: Value| if reviews_known { v } else { Value::Null };
@@ -918,6 +1006,19 @@ fn summarize(lanes: &[Lane]) -> Value {
             missing.insert(field.into(), NO_USAGE.into());
         }
     }
+    if old.is_empty() {
+        let why = match ages.iter().copied().reduce(f64::max) {
+            Some(oldest) => format!(
+                "a merged lane {ESCAPE_DAYS} days old; the oldest merge is {:.2} days old",
+                oldest
+            ),
+            None => "pr.merged".into(),
+        };
+        missing.insert("escapes".into(), why.clone().into());
+        missing.insert("reverts".into(), why.into());
+    } else if !scanned {
+        missing.insert("reverts".into(), "--scan-reverts in the same call".into());
+    }
     if !reviews_known {
         for field in [
             "lanes_head_reviewed",
@@ -929,12 +1030,17 @@ fn summarize(lanes: &[Lane]) -> Value {
             missing.insert(field.into(), NO_REVIEW.into());
         }
     }
-    let cohort = json!({
+    let mut cohort = json!({
         "lanes": lanes.len(),
         "with_pr": count(&|_, r| r.with_pr),
         "merged": count(&|_, r| r.merged),
         "too_few_lanes": lanes.len() < TOO_FEW_LANES,
+        "days_since_merge": ages.iter().copied().reduce(f64::min).map(|d| (d * 100.0).round() / 100.0),
+        "lanes_too_young": ages.iter().filter(|d| **d < ESCAPE_DAYS).count(),
         "claim_to_merge_h_median": median(rows.iter().filter_map(|r| r.claim_to_merge_h).collect()),
+        "ready_to_merge_h_median": median(rows.iter().filter_map(|r| r.ready_to_merge_h).collect()),
+        "questions_open_at_merge": rows.iter().filter_map(|r| r.questions_at_merge).sum::<usize>(),
+        "lanes_with_questions_open_at_merge": count(&|_, r| r.questions_at_merge.is_some_and(|n| n > 0)),
         "tokens": spent_json(&steps),
         "timing": timing_json(&timing),
         "attention": attention,
@@ -968,6 +1074,8 @@ fn summarize(lanes: &[Lane]) -> Value {
         "missing": missing,
         "sources": { "reviews": review_sources, "ready_point": ready_points },
     });
+    cohort["escapes"] = escapes(false);
+    cohort["reverts"] = escapes(true);
     let lanes: Vec<Value> = lanes
         .iter()
         .zip(&rows)
@@ -1086,9 +1194,15 @@ impl Ledger {
     /// nor stamped ran no pipeline and is left out. Every changelog
     /// version is listed, newest first, then stamped versions the
     /// changelog lacks, then `manual`. One read snapshot, schema checked.
-    pub fn pipeline_history(&self, versions: &[Version], repo: Option<&str>) -> Checked<Value> {
+    pub fn pipeline_history(
+        &self,
+        versions: &[Version],
+        repo: Option<&str>,
+        scanned: bool,
+    ) -> Checked<Value> {
         let tx = Transaction::new_unchecked(self.conn(), TransactionBehavior::Deferred)?;
         check_schema(&tx)?;
+        let today = today(&tx)?;
         for v in versions {
             if !canonical_at(self.conn(), &v.at)? {
                 return Ok(Err(Refusal::InvalidInput(format!(
@@ -1138,7 +1252,7 @@ impl Ledger {
                 "version_from": { "stamp": stamped, "claim": lanes.len() - stamped },
                 "lanes_review_rounds": reviewed.len(),
                 "review_rounds_median": median(reviewed),
-                "cohort": summarize(&lanes)["cohort"],
+                "cohort": summarize(&lanes, today, scanned)["cohort"],
             })
         };
         let mut out: Vec<Value> = versions
@@ -1150,5 +1264,96 @@ impl Ledger {
         out.extend(groups.into_iter().map(|(id, g)| row(&id, None, g)));
         out.extend(manual.map(|g| row("manual", None, g)));
         Ok(Ok(json!({ "versions": out })))
+    }
+}
+
+/// What a base-branch commit message says it reverts.
+#[derive(Debug, PartialEq)]
+pub enum Reverted {
+    /// A commit, from `This reverts commit <sha>` (`git revert`, GitHub's
+    /// revert button).
+    Sha(String),
+    /// A PR, lowercased `owner/repo#N`: from a line `Reverts <owner/repo>#N` (a
+    /// GitHub revert PR's body) or a subject `Revert "... (#N)"` (a squashed
+    /// revert PR), `#N` read in `repo`.
+    Pr(String),
+}
+
+/// Every [`Reverted`] in `message`, a commit on `repo`'s base branch.
+pub fn reverts(repo: &str, message: &str) -> Vec<Reverted> {
+    let mut out = Vec::new();
+    for (i, m) in message.match_indices("This reverts commit ") {
+        let rest = &message[i + m.len()..];
+        let sha = &rest[..rest.len()
+            - rest
+                .trim_start_matches(|c: char| c.is_ascii_hexdigit())
+                .len()];
+        if (7..=40).contains(&sha.len()) {
+            out.push(Reverted::Sha(sha.to_lowercase()));
+        }
+    }
+    let number = |s: &str| {
+        let n = &s[..s.len() - s.trim_start_matches(|c: char| c.is_ascii_digit()).len()];
+        (!n.is_empty()).then(|| n.to_string())
+    };
+    for line in message.lines() {
+        if let Some(rest) = line.trim_start().strip_prefix("Reverts ")
+            && let Some((pr_repo, n)) = rest.split_once('#')
+            && pr_repo.contains('/')
+            && !pr_repo.contains(char::is_whitespace)
+            && let Some(n) = number(n)
+        {
+            out.push(Reverted::Pr(format!("{pr_repo}#{n}").to_lowercase()));
+        }
+    }
+    let subject = message.lines().next().unwrap_or_default();
+    let quoted = subject
+        .strip_prefix("Revert \"")
+        .and_then(|q| q.rsplit_once('"'));
+    if let Some((title, _)) = quoted
+        && let Some((_, n)) = title.rsplit_once("(#")
+        && let Some(n) = n
+            .strip_suffix(')')
+            .filter(|n| number(n).as_deref() == Some(n))
+    {
+        out.push(Reverted::Pr(format!("{repo}#{n}").to_lowercase()));
+    }
+    out.dedup();
+    out
+}
+
+/// One `pr.merged`, as the revert scan matches it.
+pub struct Merge {
+    pub pr: String,
+    pub merge_sha: String,
+    pub merged_at: String,
+    /// A revert of it is recorded already.
+    pub reverted: bool,
+}
+
+impl Ledger {
+    /// Every `pr.merged` of `lanes`, of every lane when `None`.
+    pub fn merges(&self, lanes: Option<&[i64]>) -> Result<Vec<Merge>, LedgerError> {
+        let mut stmt = self.conn().prepare(
+            "SELECT json_extract(e.payload_json, '$.pr'), json_extract(e.payload_json, '$.merge_sha'),
+                    json_extract(e.payload_json, '$.merged_at'),
+                    EXISTS (SELECT 1 FROM events x WHERE x.kind = 'escape.recorded'
+                              AND x.lane_id = e.lane_id
+                              AND json_extract(x.payload_json, '$.revert') = 1
+                              AND lower(json_extract(x.payload_json, '$.pr'))
+                                  = lower(json_extract(e.payload_json, '$.pr')))
+             FROM events e WHERE e.kind = 'pr.merged'
+               AND (?1 IS NULL OR e.lane_id IN (SELECT value FROM json_each(?1)))",
+        )?;
+        let ids = lanes.map(|l| json!(l).to_string());
+        let rows = stmt.query_map([ids], |r| {
+            Ok(Merge {
+                pr: r.get(0)?,
+                merge_sha: r.get(1)?,
+                merged_at: r.get(2)?,
+                reverted: r.get(3)?,
+            })
+        })?;
+        Ok(rows.collect::<Result<_, _>>()?)
     }
 }

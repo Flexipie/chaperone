@@ -101,16 +101,29 @@ fn run(cli: Cli, meta: &mut Meta) -> Result<Outcome, CliError> {
         Cmd::Jobs(cmd) => checks::jobs(&Ledger::open(&path)?, cmd),
         Cmd::Usage(cmd) => checks::usage(&Ledger::open(&path)?, cmd),
         Cmd::Attention(cmd) => checks::attention(&Ledger::open(&path)?, cmd),
+        Cmd::Escape(cmd) => checks::escape(&Ledger::open(&path)?, cmd),
         Cmd::Finding(cmd) => checks::finding(&Ledger::open(&path)?, cmd, meta),
         Cmd::Evidence(EvidenceCmd::Show { reference }) => evidence::show(&path, &reference),
         Cmd::Slot(SlotCmd::Run { kind: _, command }) => match slot::run(&command)? {},
         Cmd::Slot(SlotCmd::List) => slot::list(),
-        Cmd::Stats { merged_since, work } => {
+        Cmd::Stats {
+            merged_since,
+            work,
+            scan_reverts,
+            actor,
+        } => {
             let cohort = match merged_since {
                 Some(since) => Cohort::MergedSince(since),
                 None => Cohort::Work(work),
             };
-            Ok(Outcome::One(Ledger::open(&path)?.stats(&cohort)??))
+            let ledger = Ledger::open(&path)?;
+            if scan_reverts {
+                let lanes = ledger.stats(&cohort, false)??;
+                let ids = lanes["lanes"].as_array().into_iter().flatten();
+                let ids: Vec<i64> = ids.filter_map(|l| l["id"].as_i64()).collect();
+                checks::scan_reverts(&ledger, &actor.resolve(), ledger.merges(Some(&ids))?)?;
+            }
+            Ok(Outcome::One(ledger.stats(&cohort, scan_reverts)??))
         }
         Cmd::Pipeline(PipelineCmd::Current) => {
             let p = pipeline::current();
@@ -133,7 +146,12 @@ fn run(cli: Cli, meta: &mut Meta) -> Result<Outcome, CliError> {
             let at = json!({ "id": p.id, "hash": p.hash });
             Ok(Outcome::One(json!({ "pipeline": at, "limits": p.limits })))
         }
-        Cmd::Pipeline(PipelineCmd::History { dotfiles, repo }) => {
+        Cmd::Pipeline(PipelineCmd::History {
+            dotfiles,
+            repo,
+            scan_reverts,
+            actor,
+        }) => {
             let root = dotfiles
                 .or_else(|| dirs::home_dir().map(|h| h.join("dotfiles")))
                 .ok_or_else(|| {
@@ -143,9 +161,19 @@ fn run(cli: Cli, meta: &mut Meta) -> Result<Outcome, CliError> {
                 })?;
             let versions = stats::changelog(&root)?;
             let ledger = Ledger::open(&path)?;
-            Ok(Outcome::One(
-                ledger.pipeline_history(&versions, repo.as_deref())??,
-            ))
+            if scan_reverts {
+                let mut merges = ledger.merges(None)?;
+                if let Some(repo) = &repo {
+                    let prefix = format!("{}#", repo.to_lowercase());
+                    merges.retain(|m| m.pr.to_lowercase().starts_with(&prefix));
+                }
+                checks::scan_reverts(&ledger, &actor.resolve(), merges)?;
+            }
+            Ok(Outcome::One(ledger.pipeline_history(
+                &versions,
+                repo.as_deref(),
+                scan_reverts,
+            )??))
         }
         Cmd::Doctor { skills, repo } => doctor::run(&skills, repo.as_deref()),
         Cmd::Install => plugin::install(Path::new("claude")),

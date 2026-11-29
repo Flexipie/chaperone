@@ -1137,8 +1137,8 @@ fn action(kind: EventKind, carries_handoff: bool) -> Option<&'static str> {
         PhaseEntered if carries_handoff => "handoff",
         PhaseEntered => "update",
         SpecCreated | SpecRevised | SpecApproved | GateDenied | CheckRequested | CheckFinished
-        | FindingUpdated | UsageReported | PrMerged | AttentionRecorded | DossierNoted
-        | BacklogPrioritised => {
+        | FindingUpdated | UsageReported | PrMerged | EscapeRecorded | AttentionRecorded
+        | DossierNoted | BacklogPrioritised => {
             return None;
         }
     })

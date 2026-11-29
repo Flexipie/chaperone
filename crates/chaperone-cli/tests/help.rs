@@ -106,6 +106,11 @@ fn help_matches_snapshots() {
             &["attention", "record"],
             include_str!("snapshots/attention-record.txt"),
         ),
+        (&["escape"], include_str!("snapshots/escape.txt")),
+        (
+            &["escape", "record"],
+            include_str!("snapshots/escape-record.txt"),
+        ),
         (&["evidence"], include_str!("snapshots/evidence.txt")),
         (
             &["evidence", "show"],

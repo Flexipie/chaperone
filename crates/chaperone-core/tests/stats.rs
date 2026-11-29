@@ -118,7 +118,7 @@ fn review(ledger: &Ledger, work: i64, job: i64, score: i64, head: &str, title: &
 }
 
 fn stats(ledger: &Ledger, cohort: Cohort) -> Value {
-    ledger.stats(&cohort).unwrap().unwrap()
+    ledger.stats(&cohort, false).unwrap().unwrap()
 }
 
 #[test]
@@ -258,7 +258,11 @@ fn a_lane_folds_from_its_events() {
     assert_eq!(cohort["attention"]["sent_back"], 2);
     assert_eq!(cohort["attention"]["revived"], 0);
     let missing: Vec<&String> = cohort["missing"].as_object().unwrap().keys().collect();
-    assert_eq!(missing, ["lanes_with_commits_after_handoff"]);
+    // Merged in 2099: too young for its escapes and reverts to be known.
+    assert_eq!(
+        missing,
+        ["escapes", "lanes_with_commits_after_handoff", "reverts"]
+    );
     assert_eq!(cohort["lanes_reviewed"], 1);
 }
 
@@ -314,7 +318,7 @@ fn the_cohort_filter() {
             .map(|l| l["id"].as_i64().unwrap())
             .collect()
     };
-    let since = |s: &str| ledger.stats(&Cohort::MergedSince(s.into())).unwrap();
+    let since = |s: &str| ledger.stats(&Cohort::MergedSince(s.into()), false).unwrap();
     assert_eq!(ids(since("2026-11-06").unwrap()), [late]);
     assert_eq!(
         ids(since("2026-11-05T12:00:00.000Z").unwrap()),
@@ -337,7 +341,7 @@ fn the_cohort_filter() {
     assert_eq!(only_open["lanes"][0]["merge_verdict"], Value::Null);
     assert_eq!(ids(only_open), [open]);
     assert!(matches!(
-        ledger.stats(&Cohort::Work(vec![open, 99])).unwrap(),
+        ledger.stats(&Cohort::Work(vec![open, 99]), false).unwrap(),
         Err(Refusal::NotFound { id: 99, .. })
     ));
 }
@@ -819,4 +823,221 @@ fn estimate_against_the_first_diff() {
     );
     assert_eq!(out["cohort"]["lanes_estimated"], 3);
     assert_eq!(out["cohort"]["lanes_over_estimate"], 1);
+}
+
+/// Ready to merge runs, per merged PR, from the first ready point while
+/// the lane held it to its merge, so a ready point on the lane's first PR
+/// does not start its second's wait. The questions open at merge are the
+/// newest handoff's before it. A lane not merged has neither.
+#[test]
+fn ready_to_merge_and_questions_open_at_merge() {
+    let (_dir, path, ledger) = common::ledger();
+    let (id, open) = (lane(&ledger), lane(&ledger));
+    let a = actor("1");
+    // A ready handoff as the gate records it, written past the gates.
+    let handoff = |ready: Option<bool>, questions: &[&str], at: &str| {
+        let handoff = json!({"summary": "s", "ready": ready, "open_questions": questions});
+        let conn = rusqlite::Connection::open(&path).unwrap();
+        let insert =
+            "INSERT INTO events (kind, lane_id, actor_agent, actor_session, payload_json, at)
+                      VALUES ('lane.handed_off', ?1, '1', 's', ?2, ?3)";
+        let payload = json!({"handoff": handoff}).to_string();
+        conn.execute(insert, rusqlite::params![id, payload, at])
+            .unwrap();
+    };
+    let ready = ledger.work_ready(
+        &actor("owner"),
+        id,
+        Some(true),
+        None,
+        Some("2099-01-01T00:00:00.000Z"),
+        false,
+    );
+    ready.unwrap().unwrap();
+    let second = UpdateInput {
+        pr_ref: Some("o/r#99".into()),
+        ..UpdateInput::default()
+    };
+    let moved = ledger.work_update(
+        &a,
+        id,
+        &second,
+        None,
+        Some("2099-01-01T01:00:00.000Z"),
+        false,
+    );
+    moved.unwrap().unwrap();
+    merged(&ledger, id, "2099-01-01T10:00:00.000Z");
+    handoff(None, &["a (blocks: x)"], "2099-01-02T00:00:00.000Z");
+    handoff(
+        Some(true),
+        &["a (blocks: x)", "b (blocks: y)"],
+        "2099-01-02T01:00:00.000Z",
+    );
+    let input = MergedInput {
+        work: id,
+        pr: "o/r#99".into(),
+        merge_sha: "fedcba8".into(),
+        head: HEAD.into(),
+        merged_at: "2099-01-02T05:00:00.000Z".into(),
+        patch_id: None,
+    };
+    ledger.work_merged(&actor("9"), &input).unwrap().unwrap();
+    handoff(Some(false), &[], "2099-01-02T06:00:00.000Z");
+
+    let out = stats(&ledger, Cohort::Work(vec![id, open]));
+    let (lane, other) = (&out["lanes"][0], &out["lanes"][1]);
+    assert_eq!(lane["ready_to_merge_h"], 10.0 + 4.0);
+    assert_eq!(lane["questions_open_at_merge"], 2);
+    assert_eq!(other["ready_to_merge_h"], Value::Null);
+    assert_eq!(other["questions_open_at_merge"], Value::Null);
+    let cohort = &out["cohort"];
+    assert_eq!(cohort["ready_to_merge_h_median"], 14.0);
+    assert_eq!(cohort["questions_open_at_merge"], 2);
+    assert_eq!(cohort["lanes_with_questions_open_at_merge"], 1);
+}
+
+/// A revert names the commit it reverts, or the PR: by `Reverts` (GitHub's
+/// revert PR body) or in a squashed revert PR's subject.
+#[test]
+fn what_a_commit_message_reverts() {
+    use chaperone_core::stats::{Reverted, reverts};
+    let git =
+        "Revert \"stats: x\"\n\nThis reverts commit 8C0BBC374229372B80AD46A25462F41140CAF112.\n";
+    assert_eq!(
+        reverts("o/r", git),
+        [Reverted::Sha(
+            "8c0bbc374229372b80ad46a25462f41140caf112".into()
+        )]
+    );
+    let squashed = "Revert \"stats: x (#350)\" (#351)\n\nReverts O/R#350\n";
+    assert_eq!(reverts("o/r", squashed), [Reverted::Pr("o/r#350".into())]);
+    for none in [
+        "fix: x (#3)",
+        "This reverts commit abc.",
+        "Reverts the cache",
+        "fix: y\n\nKeeps what Reverts o/r#2 broke",
+        "Revert \"x\" (#4)",
+    ] {
+        assert_eq!(reverts("o/r", none), [], "{none}");
+    }
+}
+
+/// A merged lane is too young for its escapes to be known until its last
+/// merge is 14 days old; the cohort says how many are and how old the
+/// newest merge is.
+#[test]
+fn the_cohort_says_how_young_it_is() {
+    let (_dir, _path, ledger) = common::ledger();
+    let (old, young, open) = (lane(&ledger), lane(&ledger), lane(&ledger));
+    merged(&ledger, old, "2026-01-01T00:00:00.000Z");
+    merged(&ledger, young, &ledger.now().unwrap());
+    let cohort = &stats(&ledger, Cohort::Work(vec![old, young, open]))["cohort"];
+    assert_eq!(cohort["lanes_too_young"], 1);
+    assert!(
+        cohort["days_since_merge"].as_f64().unwrap() < 1.0,
+        "{cohort}"
+    );
+    let cohort = &stats(&ledger, Cohort::Work(vec![open]))["cohort"];
+    assert_eq!(cohort["days_since_merge"], Value::Null);
+    assert_eq!(cohort["missing"]["escapes"], "pr.merged");
+    assert_eq!(cohort["missing"]["reverts"], "pr.merged");
+}
+
+/// An escape lands on the lane that merged the PR, as it held it; the same
+/// PR and fix again replays; a PR no lane merged, a fix that is no PR or
+/// commit and a note of two lines are refused and write nothing; the note
+/// is redacted. The cohort counts escapes and reverts over the lanes at
+/// least 14 days past their merge only, and reverts only when scanned.
+#[test]
+fn escapes_and_reverts_per_merged_pr() {
+    use chaperone_core::checks::EscapeInput;
+    let (_dir, path, ledger) = common::ledger();
+    let (a, b, open, young) = (lane(&ledger), lane(&ledger), lane(&ledger), lane(&ledger));
+    merged(&ledger, a, "2026-01-01T00:00:00.000Z");
+    merged(&ledger, b, "2026-01-02T00:00:00.000Z");
+    merged(&ledger, young, &ledger.now().unwrap());
+    let token = format!("ghp_{}", "a".repeat(36));
+    let record = |pr: String, fix: &str, note: &str, prod: bool, revert: bool| {
+        let input = EscapeInput {
+            pr,
+            fix: fix.into(),
+            note: note.into(),
+            reached_prod: prod,
+            revert,
+        };
+        ledger.escape_record(&actor("anyone"), &input).unwrap()
+    };
+    let note = format!("null deref, token {token}");
+    let got = record(format!("O/R#{a}"), "o/r#90", &note, true, false).unwrap();
+    assert_eq!((got.work_id, got.replayed), (Some(a), false));
+    assert_eq!(got.payload.rest["pr"], format!("o/r#{a}"));
+    let again = record(format!("o/r#{a}"), "O/R#90", &note, true, false).unwrap();
+    assert!(again.replayed);
+    for (pr, fix, note) in [
+        (format!("o/r#{open}"), "o/r#91", "n"),
+        (format!("o/r#{a}"), "nope", "n"),
+        (format!("o/r#{a}"), "o/r#92", "two\nlines"),
+    ] {
+        let refused = record(pr, fix, note, false, false);
+        assert!(matches!(refused, Err(Refusal::InvalidInput(_))), "{fix}");
+    }
+    let bad = record("nope".into(), "o/r#91", "n", false, false);
+    assert!(matches!(bad, Err(Refusal::InvalidInput(m)) if m.starts_with("--pr must be")));
+    // A manual record of the revert's fix first does not hide the revert.
+    record(format!("o/r#{b}"), "abcdef1234", "reverted", false, false).unwrap();
+    let revert = record(
+        format!("o/r#{b}"),
+        "abcdef1234",
+        "Revert \"x\"",
+        false,
+        true,
+    )
+    .unwrap();
+    assert!(!revert.replayed);
+    // The write itself refuses an escape without its pr, fix and note.
+    let bare = Mutation::Event {
+        kind: EventKind::EscapeRecorded,
+        lane_id: Some(a),
+        spec_id: None,
+        payload: Payload::default(),
+    };
+    assert!(matches!(
+        ledger.apply(&actor("anyone"), None, AT, bare).unwrap(),
+        chaperone_core::ledger::Applied::Refused(Refusal::InvalidInput(m))
+            if m.contains("escape.recorded needs")
+    ));
+    record(format!("o/r#{young}"), "o/r#93", "y", false, false).unwrap();
+    let db = rusqlite::Connection::open(&path).unwrap();
+    let escapes = "SELECT count(*) FROM events WHERE kind = 'escape.recorded'";
+    assert_eq!(common::count(&db, escapes), 4);
+    let leaked = "SELECT count(*) FROM events WHERE payload_json LIKE '%ghp_a%'";
+    assert_eq!(common::count(&db, leaked), 0);
+
+    let cohort = Cohort::Work(vec![a, b, open, young]);
+    let out = stats(&ledger, cohort.clone());
+    let want = json!([{"fix": "o/r#90", "revert": false, "reached_prod": true}]);
+    assert_eq!(out["lanes"][0]["escapes"], want);
+    let c = &out["cohort"];
+    let known = json!({"count": 2, "per_merged_pr": 1.0, "reached_prod": 1, "lanes": [a, b]});
+    assert_eq!(c["escapes"], known);
+    assert_eq!(c["lanes_too_young"], 1);
+    assert_eq!(c["reverts"], Value::Null);
+    assert_eq!(c["missing"]["reverts"], "--scan-reverts in the same call");
+    let scanned = ledger.stats(&cohort, true).unwrap().unwrap();
+    let reverts = json!({"count": 1, "per_merged_pr": 0.5, "reached_prod": 0, "lanes": [b]});
+    assert_eq!(scanned["cohort"]["reverts"], reverts);
+    assert!(scanned["cohort"]["missing"].get("reverts").is_none());
+    // Only the young lane: nothing is known yet, and missing says why.
+    let alone = ledger
+        .stats(&Cohort::Work(vec![young]), true)
+        .unwrap()
+        .unwrap();
+    let c = &alone["cohort"];
+    assert_eq!((&c["escapes"], &c["reverts"]), (&Value::Null, &Value::Null));
+    let why = c["missing"]["escapes"].as_str().unwrap();
+    assert!(
+        why.starts_with("a merged lane 14 days old; the oldest merge is 0."),
+        "{why}"
+    );
 }

@@ -77,7 +77,10 @@ fn merged(ledger: &Ledger, work: i64, repo: &str, merged_at: &str) {
 }
 
 fn history(ledger: &Ledger, versions: &[Version], repo: Option<&str>) -> Vec<Value> {
-    let out = ledger.pipeline_history(versions, repo).unwrap().unwrap();
+    let out = ledger
+        .pipeline_history(versions, repo, false)
+        .unwrap()
+        .unwrap();
     out["versions"].as_array().unwrap().clone()
 }
 
@@ -124,7 +127,7 @@ fn a_bad_or_unordered_heading_fails_with_its_line() {
     // The shape passes, the time does not: refused before any lane is read.
     let (_dir, _path, ledger) = common::ledger();
     let versions = parse_changelog("## v1 2026-13-40T25:61Z").unwrap();
-    let out = ledger.pipeline_history(&versions, None).unwrap();
+    let out = ledger.pipeline_history(&versions, None, false).unwrap();
     assert!(matches!(out, Err(Refusal::InvalidInput(_))), "{out:?}");
 }
 
@@ -208,13 +211,24 @@ fn a_versions_median_is_stats_cohort_median() {
     let open = lane(&ledger, "o/r", Some("2026-10-13T00:00:00.000Z"), &[]);
     merged(&ledger, a, "o/r", "2026-10-11T10:00:00.000Z");
     merged(&ledger, b, "o/r", "2026-10-12T04:00:00.000Z");
+    let escape = chaperone_core::checks::EscapeInput {
+        pr: format!("o/r#{a}"),
+        fix: "o/r#90".into(),
+        note: "broke".into(),
+        ..Default::default()
+    };
+    ledger
+        .escape_record(&common::actor("o"), &escape)
+        .unwrap()
+        .unwrap();
 
     let rows = history(&ledger, &versions, None);
     let v2 = rows.iter().find(|r| r["version"] == "v2").unwrap();
     assert_eq!(v2["lane_ids"], json!([a, b, open]));
     assert_eq!(v2["cohort"]["claim_to_merge_h_median"], 7.0);
+    assert_eq!(v2["cohort"]["escapes"]["count"], 1);
     let stats = ledger
-        .stats(&Cohort::Work(vec![a, b, open]))
+        .stats(&Cohort::Work(vec![a, b, open]), false)
         .unwrap()
         .unwrap();
     assert_eq!(v2["cohort"], stats["cohort"]);
