@@ -116,6 +116,9 @@ fn help_matches_snapshots() {
             &["evidence", "show"],
             include_str!("snapshots/evidence-show.txt"),
         ),
+        (&["slot"], include_str!("snapshots/slot.txt")),
+        (&["slot", "run"], include_str!("snapshots/slot-run.txt")),
+        (&["slot", "list"], include_str!("snapshots/slot-list.txt")),
         (&["finding"], include_str!("snapshots/finding.txt")),
         (
             &["finding", "list"],

@@ -7,6 +7,7 @@
 use std::path::Path;
 
 use rusqlite::params;
+use serde::Serialize;
 use serde_json::{Map, json};
 
 use crate::checks::{BODY_CHARS, NOTE_CHARS, Recorded, RunInput};
@@ -32,13 +33,15 @@ pub fn plan(pipeline: &Pipeline) -> Result<(Planned<'_>, i64), String> {
 
 /// What the plan reviewer is given: what the change is for, the plan as
 /// the evidence store keeps it (`Kept::of`: redacted, so a secret in the
-/// file is never sent), the merge base, and the size cap the plan's
-/// [`estimate`] is held to (`review::cut_cap`: none where size is a gate).
+/// file is never sent), the merge base, the size cap the plan's
+/// [`estimate`] is held to (`review::cut_cap`: none where size is a gate),
+/// and the base profile's case catalogue.
 pub struct Given<'a> {
     pub goal: &'a str,
     pub plan: &'a Kept,
     pub base: &'a str,
     pub cap: Option<i64>,
+    pub catalogue: &'a [String],
 }
 
 /// The line a plan states its size on, lowercased.
@@ -64,6 +67,50 @@ pub fn estimate(plan: &str) -> Option<i64> {
     })
 }
 
+/// A state or input the plan says its change must survive, and how it is
+/// shown: `test`, `run`, or `hand` with `why` neither can show it.
+#[derive(Debug, Serialize)]
+pub struct Case {
+    pub id: String,
+    pub how: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub why: Option<String>,
+}
+
+/// The plan's cases: each line that starts `case <id> (<how>)`, past list,
+/// heading and bold marks, `<id>` letters, digits, `-`, `_` and `.` (in
+/// backticks or not, lowercased), `<how>` `test`, `run` or `hand: <why>`
+/// up to the first `)`. A line with another `how`, or a `hand` with no
+/// reason, is not read.
+pub fn cases(plan: &str) -> Vec<Case> {
+    let marks = |c: char| matches!(c, '-' | '*' | '#' | '>') || c.is_whitespace();
+    let named = |c: char| c.is_alphanumeric() || matches!(c, '-' | '_' | '.');
+    plan.lines()
+        .filter_map(|l| {
+            let l = l.trim_start_matches(marks);
+            let rest = l.get(..5).filter(|w| w.eq_ignore_ascii_case("case "))?;
+            let (id, rest) = l[rest.len()..].split_once('(')?;
+            let id = id.trim().trim_matches('`').to_lowercase();
+            let (how, _) = rest.split_once(')')?;
+            let (how, why) = match how.split_once(':') {
+                Some((how, why)) => (how, Some(why.trim())),
+                None => (how, None),
+            };
+            let how = match (how.trim().to_lowercase().as_str(), why) {
+                ("test", None) => "test",
+                ("run", None) => "run",
+                ("hand", Some(why)) if !why.is_empty() => "hand",
+                _ => return None,
+            };
+            (!id.is_empty() && id.chars().all(named)).then(|| Case {
+                id,
+                how,
+                why: why.map(str::to_string),
+            })
+        })
+        .collect()
+}
+
 /// The estimate and the cap when the estimate is past it.
 fn over_cap(plan: &str, cap: Option<i64>) -> Option<(i64, i64)> {
     estimate(plan).zip(cap).filter(|(n, cap)| n > cap)
@@ -81,16 +128,34 @@ fn sizes(title: &str) -> bool {
 }
 
 /// The plan reviewer's prompt: its check's prompt, what the change is for,
-/// the plan, where it runs, what it must answer when the plan's estimate
-/// is past `cap`, then the harness's line saying the fenced text is data.
+/// the plan, the [`cases`] read from it, the repo's case `catalogue`, where
+/// it runs, what it must answer when the plan's estimate is past `cap`,
+/// then the harness's line saying the fenced text is data.
 pub fn prompt(
     p: &Planned<'_>,
     goal: &str,
     plan: &str,
     at: (&str, &str),
     cap: Option<i64>,
+    catalogue: &[String],
 ) -> String {
     let (head, base) = at;
+    let read: String = cases(plan)
+        .iter()
+        .map(|c| match &c.why {
+            Some(why) => format!("- {} ({}: {why})\n", c.id, c.how),
+            None => format!("- {} ({})\n", c.id, c.how),
+        })
+        .collect();
+    let read = match read.is_empty() {
+        true => "None: the plan has no `case <id> (<how>)` line.\n".into(),
+        false => fenced("", &read),
+    };
+    let listed: String = catalogue.iter().map(|c| format!("- {c}\n")).collect();
+    let listed = match listed.is_empty() {
+        true => "The repo's profile has no case catalogue.\n".into(),
+        false => fenced("", &listed),
+    };
     let size = over_cap(plan, cap).map_or_else(String::new, |(n, cap)| {
         format!(
             "## Over the size cap\n\nThe plan estimates {n} added code lines, past the \
@@ -101,7 +166,9 @@ pub fn prompt(
         )
     });
     format!(
-        "{}\n\n## What the change is for\n\n{}\n## The plan\n\n{}\n## The code\n\n\
+        "{}\n\n## What the change is for\n\n{}\n## The plan\n\n{}\n\
+         ## The cases the harness read\n\n{read}\n## The repo's case catalogue\n\n{listed}\n\
+         ## The code\n\n\
          You are in a checkout of commit {head}, before the plan's code; its merge base is {base}.\n\n\
          {size}{TRAILER}",
         p.check.text,
@@ -176,10 +243,11 @@ pub fn record(
         plan,
         base,
         cap,
+        catalogue,
     } = *given;
     store.write(plan)?;
     let plan_ref = &plan.stored.hash;
-    let prompt = prompt(p, goal, &plan.text, (&input.head, base), cap);
+    let prompt = prompt(p, goal, &plan.text, (&input.head, base), cap, catalogue);
     let parse = |out| review::findings("plan", out);
     let session = review::one(p, agents, dir, prompt, &review::schema(), store, parse)?;
     if let Err(r) = review::usage(ledger, actor, input.work, "plan", &session)? {
@@ -190,6 +258,7 @@ pub fn record(
         ("plan_ref".into(), json!(plan_ref)),
         ("session".into(), session.session()),
         ("estimate".into(), json!(estimate(&plan.text))),
+        ("cases".into(), json!(cases(&plan.text))),
     ]);
     match &session.outcome {
         Ok(found) => {

@@ -48,6 +48,8 @@ impl Lane {
             .args(args)
             .args(["--agent", who, "--session", who])
             .env("PATH", format!("{}:{path}", fake.display()))
+            .env("CHAPERONE_SLOT_DIR", self.dir.path().join("slots"))
+            .env_remove("CHAPERONE_SLOT")
             // A caller's diff options, which no harness diff may take.
             .env("GIT_DIFF_OPTS", "--unified=0")
             .output()
@@ -842,6 +844,62 @@ fn a_replayed_older_plan_is_the_current_one() {
     lane.answer("lane", "accept");
     lane.smoke();
     assert_eq!(lane.verify()["stopped"], Value::Null);
+}
+
+/// On v21 the plan check is given the base profile's case catalogue and
+/// the cases the harness read from the plan, which its event keeps; with
+/// neither, the prompt says so; a `[cases]` that does not load refuses the
+/// plan check, writing nothing, and no other check.
+#[test]
+fn a_v21_plan_check_is_given_the_catalogue_and_reads_the_cases() {
+    let runs = claude(json!({"findings": []}), json!([]));
+    let prompt = |lane: &Lane, out: &Value| {
+        let store = Evidence::beside(&lane.db);
+        let at = out["payload"]["session"]["prompt_ref"].as_str().unwrap();
+        store.get(at).unwrap()
+    };
+    let rules = "[cases]\ncatalogue = [\"CAT one\", \"CAT two\"]\n";
+    let lane = claimed_in("v21", runs.clone(), rules);
+    let out = lane.plan(
+        "1. do it\n## Cases\n- case `Gone` (run): deleted mid-run\n- **case edge (test)**: at \
+         the cap\n- case screen (hand: a simulator screen): the call\n- case nowhy (hand): no \
+         reason\n- case x (manual): not read\n- case y (test: x): not read\n- case z (run: \
+         x): not read\n- case two words (run): not read\n- case (run): not read\n",
+    );
+    let read = json!([{"id": "gone", "how": "run"}, {"id": "edge", "how": "test"},
+        {"id": "screen", "how": "hand", "why": "a simulator screen"}]);
+    assert_eq!(out["payload"]["cases"], read);
+    let said = prompt(&lane, &out);
+    for part in [
+        "```\n- gone (run)\n- edge (test)\n- screen (hand: a simulator screen)\n```",
+        "```\n- CAT one\n- CAT two\n```",
+        "`case: <the catalogue entry>`",
+    ] {
+        assert!(said.contains(part), "{part}: {said}");
+    }
+
+    let lane = claimed_in("v21", runs.clone(), "");
+    let out = lane.plan("1. do it\n");
+    assert_eq!(out["payload"]["cases"], json!([]));
+    let said = prompt(&lane, &out);
+    for part in [
+        "None: the plan has no `case <id> (<how>)` line.",
+        "The repo's profile has no case catalogue.",
+    ] {
+        assert!(said.contains(part), "{part}: {said}");
+    }
+
+    let lane = claimed_in("v21", runs, "[cases]\ncatalogue = \"x\"\n");
+    let plan = lane.dir.path().join("plan.md");
+    std::fs::write(&plan, "1. do it\n").unwrap();
+    let args = ["check", "run", "plan", "--work", "1", "--file"];
+    let (code, err) = lane.run("lane", &[&args[..], &[plan.to_str().unwrap()]].concat());
+    assert_ne!(code, 0);
+    let why = err["message"].as_str().unwrap();
+    assert!(why.contains("[cases]"), "{err}");
+    assert_eq!(lane.events("payload_json->>'check' = 'plan_check'"), 0);
+    let (code, out) = lane.run("lane", &["check", "run", "diff", "--work", "1"]);
+    assert_eq!(code, 0, "{out}");
 }
 
 /// A plan answer changed after verify passed leaves the commit with no

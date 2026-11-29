@@ -147,6 +147,8 @@ Every write except `migrate` and `hook` also takes `--agent` and `--session`, an
 | `finding label` | `<event> <key> --outcome wrong\|intentional\|did_not_matter\|fixed --reason <r>` | write |
 | `finding overturn` | `<event> <key> --reason <r>` | write |
 | `evidence show` | `<sha256 or prefix>` | read, no ledger |
+| `slot run` | `[--kind heavy] -- <command>...` | no ledger, no envelope once the command starts |
+| `slot list` | | read, no ledger |
 | `migrate` | (uses `--db`; no actor flags) | write, no event |
 | `install` | | no ledger, writes the marketplace dir, calls claude |
 | `uninstall` | | no ledger, removes the marketplace dir, calls claude |
@@ -272,7 +274,8 @@ extra review round (#341), with `check waive rounds`. Its Size line adds
 review asks about (v21 on), the why the newest size waiver's note, or `no reason recorded`.
 With a daisy PR review recorded (#349) it adds `Daisy review: job <job> on <head>, score <score>`
 and each of that review's findings as the open ones are listed, with its outcome or `no outcome
-given`; with a `--none` record after it, or none that ran, `No daisy review of the head: <why>`.
+given` (followed, for one the lane disputed, answered or waived, by its status and reason in
+brackets); with a `--none` record after it, or none that ran, `No daisy review of the head: <why>`.
 A lane with neither shows no such lines.
 
 `finding list` is new (#212). It prints, oldest first, every finding of the lane's complete
@@ -291,6 +294,35 @@ review's payload. `blocks` is the `no_blocking_findings` gate's rule: unsettled 
 review the count of `blocks` is `findings.open_blocking` (before that the gate stops at
 `review_complete` and the fact is absent). An incomplete review's findings, and those of other checks (an
 older plan check's included), are not listed. An unknown work id lists nothing, as `work events`.
+
+`slot run` and `slot list` are new (#351). They share the machine's heavy-job slots with every
+repo and ledger on it, so lanes run at most a few tests, simulators or backends at once. The slot
+directory is `$CHAPERONE_SLOT_DIR`, else `chaperone/slots` in the user data dir (one per user). Its
+`limit` file, the one place to change the number, holds a whole number of 1 or more (default 2
+when there is no file; another value is `invalid_input`, read again on each try, so a change
+reaches those already waiting). Each slot is a file `slot-<n>` (n below the limit) that its holder
+keeps an OS file lock on, so the kernel frees it when the holder ends however it ends, and no
+crash or closed pane leaves the queue stuck. A waiter takes a ticket under `queue.lock` and keeps a
+lock on its file `wait-<ticket>` while it lives; a wait file whose lock can be taken is a dead
+waiter's and is removed. Only the first live waiter takes a free slot, so the queue is first come
+first served. `slot run` polls every 200 ms and writes one line to stderr each time those holding
+or ahead of it change, `chaperone: <lane> waits for a heavy slot, held by <lane> `<command>`, ...;
+behind <lane> `<command>`, ...` (`<lane>` is `$DAISY_AGENT`, else `-`; `?` for a holder that has
+not written its entry yet), and once more with ` for 10 minutes or more` after the wait passes 10
+minutes. It then runs the command with `CHAPERONE_SLOT=<n>`; `slot run` with `CHAPERONE_SLOT` set
+runs at once and takes nothing, so a command inside a slot never waits on its own slot. Once the
+command starts nothing but the command writes to stdout: `slot run` exits with its code, or 128
+plus the signal that killed it. A command that cannot start is `invalid_input`. Killing `slot run`
+alone frees the slot while the command may run on: stop a heavy job by its own `trap` inside the
+slot, never by killing the wrapper. `--kind` has one value, `heavy`. `slot list` prints
+`{limit, held, waiting}`: `held` each `{slot, lane, command, pid, since_ms, secs}`, `since_ms` when
+the slot was taken (ms since the epoch); `waiting` in queue order, each `{lane, command, pid,
+since_ms, secs, long_wait}`, `since_ms` when it began to wait and `long_wait` true past 10 minutes.
+A lane notes a long wait in its own state; nothing is written to a ledger.
+
+A profile names its heavy commands with no key of its own: `[tests]` runs inside one slot as a
+whole (below), and a heavy `[smoke]` command, such as one that starts a backend or a simulator, is
+written as `["chaperone", "slot", "run", "--", ...]`. Lint, format and type checks need no slot.
 
 `evidence show` is new (#213). It prints a file from the evidence store beside `--db`
 (`evidence/sha256/<2>/<hash>`): a harness session's `prompt_ref` or `answer_ref`, a check's
@@ -485,18 +517,16 @@ the checkout, else a name on `PATH`) is a command that cannot start; one that pa
 and still fails to exec under nice (such as a script whose interpreter is missing) is nice's exit,
 126 or 127, recorded as a failed run.
 
-A `check run tests` (and the tests step of `verify`) that has to run takes one of the test
-slots shared by every run on the same ledger (one per machine with the default ledger) first,
-after the replay check and before its timeout starts, so the wait is not timed:
-`<ledger>.slot-<n>.lock` beside the ledger, n below `CHAPERONE_SLOTS` (a whole number of 1 or
-more, default 2; another value is `invalid_input`), each a file lock the OS releases when its
-holder ends, so a killed run never keeps a slot. A run that finds every slot held writes one line
-to stderr, `chaperone: lane <id> waits for a test slot (<n> held, by lanes <ids>)` (`?` for a
-holder that has not written its id yet), before any error envelope, and tries again every
-200 ms, in no first-come order. The slot is released once the commands and the checks after them
-end, before the event is written; the event's `slot` has `slots` and `wait_ms`. The commit under
-test is the one read before the wait, so a lane that commits while waiting has its earlier commit
-tested and recorded. A replay and `check run smoke` take no slot.
+A `check run tests` (and the tests step of `verify`) that has to run takes one of the machine's
+heavy slots (`slot run`, above) first, after the replay check and before its timeout starts, so the
+wait is not timed, and writes the same waiting lines (its lane the actor's agent, its command
+`check run tests --work <id>`), before any error envelope. Its commands run with `CHAPERONE_SLOT`
+set to that slot, so a command in the profile wrapped in `slot run` runs at once. Inside a slot
+already (`CHAPERONE_SLOT` set) it takes none and passes that slot on. The slot is released once
+the commands and the checks after them end, before the event is written; the event's `slot` has
+`slots` (the limit) and `wait_ms`, and `inherited` (the slot it ran inside, with `wait_ms` 0) when
+it took none. The commit under test is the one read before the wait, so a lane that commits while
+waiting has its earlier commit tested and recorded. A replay and `check run smoke` take no slot.
 
 `check run smoke` is `check run tests` on the base profile's `[smoke]` table, which has the
 same keys and rules as `[tests]`, recorded as check `smoke` with the harness producer (events.md).
@@ -682,7 +712,7 @@ no code file against its base, as `diff` counts code (any file a `[diff] code` g
 branch's profile names, or not under `docs/` or ending in `.md`, with or without counted
 lines): the plan is attacked before code exists, so a commit with code is refused
 (`invalid_input`, giving the count of code files and lines, the first three paths and the
-owner's waiver), and a base profile `diff` refuses is refused here too. The plan file must be a
+owner's waiver), and a base profile `diff` refuses is refused here too. The base profile's `[cases] catalogue` (a list of strings; no profile or no `[cases]` is none) goes in the session's prompt with the plan's cases as the harness read them (`plan_check` in events.md), and a `[cases]` that does not load is refused here only: no other command reads it. The plan file must be a
 regular file (a link to one is followed; the type is checked before it is opened, so a FIFO is
 refused, against accidents rather than a lane swapping the file in between) of at most 64 KiB of
 UTF-8 text that is not blank; it may sit outside the worktree, where agents keep their plans.
@@ -789,8 +819,8 @@ input, cache write, cache read and output, `unknown` for a kind no CLI reported,
 count; `none recorded` with no usage), and, as open, the findings of every complete harness
 review of the lane, whichever round raised them (#326), that are open, verified or disputed and
 do not block: severity, title, path and line, then the lane's outcome and reason (`finding
-label`), `no outcome given` for an open one with none, or the status and newest reason of a
-verified or disputed one. Each key shows once, its newest copy deciding (a lens raises the same
+label`), or `no outcome given` for one with none, a verified or disputed one followed by its
+status and newest reason in brackets when that move gave one. Each key shows once, its newest copy deciding (a lens raises the same
 point again under the same key, so a settled newer copy settles it), and a verifier `same_as`
 repeat is left out. A PR new to the lane is `pr.opened` with
 `head_sha` the head, as `work update --pr` records it. A gh failure is `internal`. It prints

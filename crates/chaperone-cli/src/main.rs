@@ -9,6 +9,7 @@ mod evidence;
 mod hook;
 mod output;
 mod plugin;
+mod slot;
 mod spec;
 mod work;
 
@@ -22,7 +23,7 @@ use clap::Parser;
 use clap::error::ErrorKind;
 use serde_json::json;
 
-use cli::{Cli, Cmd, EvidenceCmd, Format, PipelineCmd, PrCmd, ReviewCmd};
+use cli::{Cli, Cmd, EvidenceCmd, Format, PipelineCmd, PrCmd, ReviewCmd, SlotCmd};
 use output::{CliError, Meta, Outcome};
 
 fn main() {
@@ -103,6 +104,8 @@ fn run(cli: Cli, meta: &mut Meta) -> Result<Outcome, CliError> {
         Cmd::Escape(cmd) => checks::escape(&Ledger::open(&path)?, cmd),
         Cmd::Finding(cmd) => checks::finding(&Ledger::open(&path)?, cmd, meta),
         Cmd::Evidence(EvidenceCmd::Show { reference }) => evidence::show(&path, &reference),
+        Cmd::Slot(SlotCmd::Run { kind: _, command }) => match slot::run(&command)? {},
+        Cmd::Slot(SlotCmd::List) => slot::list(),
         Cmd::Stats {
             merged_since,
             work,

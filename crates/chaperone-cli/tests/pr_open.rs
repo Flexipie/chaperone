@@ -44,6 +44,8 @@ impl Lane {
             .args(args)
             .args(["--agent", who, "--session", who])
             .env("PATH", format!("{}:{path}", bin.display()))
+            .env("CHAPERONE_SLOT_DIR", self.dir.path().join("slots"))
+            .env_remove("CHAPERONE_SLOT")
             .env("CHAPERONE_DAISY_CLI", bin.join("daisy"))
             .output()
             .unwrap();
@@ -454,6 +456,18 @@ fn pr_open_lists_the_findings_that_do_not_block() {
     };
     let at = "2026-11-27T00:00:01.000Z";
     ledger.apply(&actor, None, at, m).unwrap();
+    // A verifier confirms `i` with no reason and `n` with one; the lane labels neither.
+    for (event, key, why) in [(&covering, "i", None), (&first, "n", Some("real"))] {
+        let p = json!({"check_event_id": event.parse::<i64>().unwrap(), "finding_key": key,
+                       "status": "verified", "reason": why, "producer": harness});
+        let m = Mutation::Event {
+            kind: EventKind::FindingUpdated,
+            lane_id: Some(1),
+            spec_id: None,
+            payload: serde_json::from_value(p).unwrap(),
+        };
+        ledger.apply(&actor, None, at, m).unwrap();
+    }
     // The lane defers the first round's risk it cannot fix here, and waives
     // its plan check on a head whose harness diff changes code.
     let defer = [
@@ -514,7 +528,8 @@ fn pr_open_lists_the_findings_that_do_not_block() {
     let open = format!(
         "- Smoke: none\n- Tokens: 5 fresh input, unknown cache write, 7 cache read, \
          3 output, in 1 sessions\n\nOpen findings, not blocking:\n\
-         - nit: n: no outcome given\n- improvement: i `lib.rs:2`: no outcome given\n\
+         - nit: n: no outcome given (verified: real)\n\
+         - improvement: i `lib.rs:2`: no outcome given\n\
          - question: q: did not matter: only a wording choice\n\nResolved without the owner:\n\
          - risk: r: deferred, still open: #999: outside this slice \
          (`chaperone finding overturn {first} r --reason <why>` reopens it)\n\

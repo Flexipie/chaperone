@@ -8,7 +8,8 @@ use std::path::Path;
 use std::process::Command;
 use std::time::Duration;
 
-use chaperone_core::ledger::{Evidence, lock_lane, lock_slot};
+use chaperone_core::ledger::{Evidence, lock_lane};
+use chaperone_core::slot::{self, Entry, Held};
 use serde_json::{Value, json};
 
 const BIN: &str = env!("CARGO_BIN_EXE_chaperone");
@@ -31,6 +32,8 @@ fn git(wt: &Path, args: &[&str], files: &[(&str, &[u8])]) -> String {
 fn run(db: &Path, args: &[&str]) -> (i32, Value) {
     let mut cmd = Command::new(BIN);
     cmd.arg("--db").arg(db).args(args);
+    cmd.env("CHAPERONE_SLOT_DIR", slots(db))
+        .env_remove("CHAPERONE_SLOT");
     if args != ["migrate"] {
         cmd.args(["--agent", "a", "--session", "s"]);
     }
@@ -743,6 +746,8 @@ fn tests_ignore_the_lane_repos_hooks_and_replace_refs() {
         );
     cmd.current_dir(dir.path())
         .args(["--db", "ledger.db", "check", "run", "tests", "--work", &id]);
+    cmd.env("CHAPERONE_SLOT_DIR", dir.path().join("ledger.slots"))
+        .env_remove("CHAPERONE_SLOT");
     let out = cmd
         .args(["--agent", "a", "--session", "s"])
         .output()
@@ -1393,21 +1398,40 @@ fn prune_removes_only_lane_dirs() {
     );
     assert!(outside.join("keep").exists());
 }
-/// `check run tests` on lane `id` with one test slot.
+/// The machine slot directory a test's runs on ledger `db` share.
+fn slots(db: &Path) -> std::path::PathBuf {
+    db.with_extension("slots")
+}
+
+/// A slot in `db`'s slot directory, held for lane `lane`.
+fn hold(db: &Path, lane: &str) -> Held {
+    let entry = Entry::new(lane.into(), "hold".into());
+    slot::take(&slots(db), &entry, |_, _| {}).unwrap().unwrap()
+}
+
+/// `check run tests` on lane `id` with one machine slot.
 fn tests_on_one_slot(db: &Path, id: &str) -> std::process::Child {
     run_on_slots(db, "tests", id, "1")
 }
 
-/// `check run <check>` on lane `id` with `CHAPERONE_SLOTS` set to `slots`.
-fn run_on_slots(db: &Path, check: &str, id: &str, slots: &str) -> std::process::Child {
+/// `check run <check>` on lane `id` with the slot `limit` file `limit`.
+fn run_on_slots(db: &Path, check: &str, id: &str, limit: &str) -> std::process::Child {
+    on_slots(db, check, id, limit).spawn().unwrap()
+}
+
+fn on_slots(db: &Path, check: &str, id: &str, limit: &str) -> Command {
+    std::fs::create_dir_all(slots(db)).unwrap();
+    std::fs::write(slots(db).join("limit"), limit).unwrap();
     let mut cmd = Command::new(BIN);
     cmd.arg("--db")
         .arg(db)
         .args(["check", "run", check, "--work", id]);
     cmd.args(["--agent", "a", "--session", "s"])
-        .env("CHAPERONE_SLOTS", slots);
+        .env("CHAPERONE_SLOT_DIR", slots(db))
+        .env_remove("CHAPERONE_SLOT");
     let piped = std::process::Stdio::piped;
-    cmd.stdout(piped()).stderr(piped()).spawn().unwrap()
+    cmd.stdout(piped()).stderr(piped());
+    cmd
 }
 
 /// The line a run writes to stderr once it waits for a slot.
@@ -1426,34 +1450,43 @@ fn finished(child: std::process::Child) -> (Value, String) {
     (v["data"].clone(), String::from_utf8(out.stderr).unwrap())
 }
 
-/// A run waits while the slot is held, says for whom, then runs and
-/// records the wait; a replay takes no slot.
+/// A run waits while the machine slot is held, says for whom, then runs
+/// its commands inside the slot and records the wait; a replay takes no
+/// slot, and a run inside a slot already takes none.
 #[test]
 fn runs_share_a_slot_in_order() {
     let dir = tempfile::tempdir().unwrap();
     let (db, wt, id) = tests_lane(dir.path());
-    base_tests(&wt, Some(r#"commands = [["true"]]"#));
-    for slots in ["0", "x"] {
+    base_tests(
+        &wt,
+        Some(r#"commands = [["sh", "-c", "test -n \"$CHAPERONE_SLOT\""]]"#),
+    );
+    for limit in ["0", "x"] {
         let before = events(&db);
-        let out = run_on_slots(&db, "tests", &id, slots)
+        let out = run_on_slots(&db, "tests", &id, limit)
             .wait_with_output()
             .unwrap();
         let err: Value = serde_json::from_slice(&out.stderr).unwrap();
         let got = (out.status.code(), &err["error"]["code"], events(&db));
-        assert_eq!(got, (Some(1), &json!("invalid_input"), before), "{slots}");
-        let why = format!("CHAPERONE_SLOTS must be a whole number of 1 or more, not \"{slots}\"");
+        assert_eq!(got, (Some(1), &json!("invalid_input"), before), "{limit}");
+        let file = slots(&db).join("limit");
+        let why = format!(
+            "{} must be a whole number of 1 or more, not \"{limit}\"",
+            file.display()
+        );
         assert_eq!(err["error"]["message"], why);
     }
-    let unnamed = std::fs::File::create(dir.path().join("ledger.db.slot-0.lock")).unwrap();
+    std::fs::write(slots(&db).join("limit"), "1").unwrap();
+    let unnamed = std::fs::File::create(slots(&db).join("slot-0")).unwrap();
     unnamed.try_lock().unwrap();
     let mut waiting = tests_on_one_slot(&db, &id);
-    assert!(waits(&mut waiting).ends_with("(1 held, by lanes ?)\n"));
+    assert!(waits(&mut waiting).ends_with("held by ? `?`\n"));
     waiting.kill().unwrap();
     waiting.wait().unwrap();
     drop(unnamed);
-    let held = lock_slot(&db, std::num::NonZeroU32::MIN, 99, |_| {}).unwrap();
+    let held = hold(&db, "99");
     let mut waiting = tests_on_one_slot(&db, &id);
-    let line = format!("chaperone: lane {id} waits for a test slot (1 held, by lanes 99)\n");
+    let line = "chaperone: a waits for a heavy slot, held by 99 `hold`\n";
     assert_eq!(waits(&mut waiting), line);
     std::thread::sleep(Duration::from_millis(300));
     assert!(
@@ -1467,12 +1500,24 @@ fn runs_share_a_slot_in_order() {
     assert_eq!(slot["slots"], 1);
     assert!(slot["wait_ms"].as_u64().unwrap() >= 300, "{slot}");
 
-    let _held = lock_slot(&db, std::num::NonZeroU32::MIN, 99, |_| {}).unwrap();
+    let _held = hold(&db, "99");
     let (again, err) = finished(tests_on_one_slot(&db, &id));
     assert_eq!((&again["replayed"], err.as_str()), (&json!(true), ""));
+
+    git(&wt, &["add", "."], &[("more", b"x\n")]);
+    git(&wt, &["commit", "-qm", "more"], &[]);
+    let mut inside = on_slots(&db, "tests", &id, "1");
+    let (data, err) = finished(inside.env("CHAPERONE_SLOT", "7").spawn().unwrap());
+    let got = (
+        &data["payload"]["result"],
+        &data["payload"]["slot"],
+        err.as_str(),
+    );
+    let slot = json!({"slots": 1, "wait_ms": 0, "inherited": "7"});
+    assert_eq!(got, (&json!("pass"), &slot, ""));
 }
 
-/// A holder killed mid-run frees its slot for the lane waiting on it.
+/// A holder killed mid-run frees the slot for the lane waiting on it.
 #[test]
 fn a_killed_holder_frees_the_slot() {
     let dir = tempfile::tempdir().unwrap();
@@ -1498,14 +1543,18 @@ fn a_killed_holder_frees_the_slot() {
     git(&wt, &["commit", "-qm", "hold"], &[]);
 
     let mut holder = tests_on_one_slot(&db, &first);
-    let slot = dir.path().join("ledger.db.slot-0.lock");
+    let slot = slots(&db).join("slot-0");
+    let named = format!("--work {first}\"");
     let started = std::time::Instant::now();
-    while std::fs::read_to_string(&slot).unwrap_or_default() != first {
+    while !std::fs::read_to_string(&slot)
+        .unwrap_or_default()
+        .contains(&named)
+    {
         assert!(started.elapsed() < Duration::from_secs(60), "never held");
         std::thread::sleep(Duration::from_millis(50));
     }
     let mut waiting = tests_on_one_slot(&db, &second);
-    assert!(waits(&mut waiting).contains(&format!("by lanes {first})")));
+    assert!(waits(&mut waiting).contains(&format!("--work {first}`")));
     holder.kill().unwrap();
     holder.wait().unwrap();
     let (data, _) = finished(waiting);
@@ -1514,7 +1563,7 @@ fn a_killed_holder_frees_the_slot() {
     assert!(waited < 15_000, "waited {waited} ms, for the sleep");
 }
 
-/// A harness smoke runs while the only test slot is held.
+/// A harness smoke runs while the only machine slot is held.
 #[test]
 fn a_smoke_takes_no_slot() {
     let dir = tempfile::tempdir().unwrap();
@@ -1535,8 +1584,9 @@ fn a_smoke_takes_no_slot() {
     git(&wt2, &["remote", "set-head", "origin", "-d"], &[]);
     let claim = ["--pipeline", "v20", "--worktree", wt2.to_str().unwrap()];
     let id = lane(&db, &[&claim[..], &["--branch", "feat"]].concat());
-    let _held = lock_slot(&db, std::num::NonZeroU32::MIN, 99, |_| {}).unwrap();
-    let mut smoke = run_on_slots(&db, "smoke", &id, "1");
+    let mut smoke = on_slots(&db, "smoke", &id, "1");
+    let _held = hold(&db, "99");
+    let mut smoke = smoke.spawn().unwrap();
     let started = std::time::Instant::now();
     while smoke.try_wait().unwrap().is_none() {
         if started.elapsed() > Duration::from_secs(60) {
@@ -1573,6 +1623,8 @@ fn a_relative_path_entry_is_the_checkouts() {
     cmd.arg("--db")
         .arg(&db)
         .args(["check", "run", "tests", "--work", &id]);
+    cmd.env("CHAPERONE_SLOT_DIR", slots(&db))
+        .env_remove("CHAPERONE_SLOT");
     let out = cmd
         .args(["--agent", "a", "--session", "s"])
         .env("PATH", path);

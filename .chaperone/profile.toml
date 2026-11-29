@@ -36,6 +36,17 @@ name = "cli-contract"
 when = ["crates/chaperone-cli/src/cli.rs"]
 needs = ["docs/cli-contract.md"]
 
+# The case catalogue: the states and inputs the bugs that escaped merged lanes came from.
+# `check run plan` asks every plan which of them apply and are missing from its cases.
+[cases]
+catalogue = [
+  "a record deleted or never started",
+  "a value that moved mid-run",
+  "a failed read shown as empty",
+  "an input at the edge of a rule",
+  "a read that grows without bound",
+]
+
 [lanes]
 enabled = true
 
