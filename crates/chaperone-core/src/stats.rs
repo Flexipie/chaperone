@@ -532,7 +532,6 @@ impl Lane {
                 if text("reason") == Some("waived") {
                     *self.attention.entry("waived".into()).or_default() += 1;
                 }
-                // A carried record ran no session.
                 if p.get("carried_from").is_none() {
                     let mut time = |step: Option<&str>, ms: Option<&Value>| {
                         if let (Some(step), Some(ms)) = (step, ms.and_then(Value::as_i64)) {

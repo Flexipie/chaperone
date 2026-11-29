@@ -284,7 +284,6 @@ pub fn verify(ledger: &Ledger, db: &Path, work: i64, actor: &Actor) -> Result<Ou
             _ => String::new(),
         };
         let mut row = step_row(check, head, &recorded, why.is_empty());
-        // A replay's stored time is its first run's, not this round's.
         if recorded["replayed"] == true {
             row["elapsed_ms"] = json!(step.elapsed().as_millis() as u64);
         } else {
@@ -1798,7 +1797,6 @@ fn sweep(ledger: &Ledger, db: &Path) -> Result<Value, CliError> {
 /// one a user's `init.templateDir` copied in).
 pub(crate) struct Checkout {
     pub(crate) dir: PathBuf,
-    /// How long [`Checkout::fresh`] took.
     pub(crate) ms: u64,
 }
 

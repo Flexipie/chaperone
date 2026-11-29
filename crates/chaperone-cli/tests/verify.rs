@@ -383,7 +383,8 @@ fn a_v21_lane_gets_a_verdict_with_no_local_test_run() {
 /// Each harness record carries its run's `elapsed_ms`, and the review's
 /// and verdict's their checkout's `checkout_ms`; verify prints them per step
 /// with the round's total, and `stats` folds them per step. A second verify
-/// replays every step: no time moved a key.
+/// replays every step (no time moved a key) and prints this round's time
+/// for each; an amend's carried records add no time to `stats`.
 #[test]
 fn a_verify_round_records_and_prints_each_steps_time() {
     let lane = claimed_in("v21", claude(json!({"findings": []}), json!([])), "");
@@ -408,13 +409,15 @@ fn a_verify_round_records_and_prints_each_steps_time() {
     let rows = lane.review()["lenses"].as_array().unwrap().clone();
     let ran: Vec<_> = rows.iter().filter(|r| r["ran"] == true).collect();
     assert!(!ran.is_empty() && ran.iter().all(|r| r["elapsed_ms"].is_u64()));
-    let mut stats = Command::new(BIN);
-    let stats = stats
-        .arg("--db")
-        .arg(&lane.db)
-        .args(["stats", "--work", "1"]);
-    let stats = stats.output().unwrap();
-    let stats = &serde_json::from_slice::<Value>(&stats.stdout).unwrap()["data"];
+    let read_stats = || {
+        let mut stats = Command::new(BIN);
+        stats
+            .arg("--db")
+            .arg(&lane.db)
+            .args(["stats", "--work", "1"]);
+        serde_json::from_slice::<Value>(&stats.output().unwrap().stdout).unwrap()["data"].clone()
+    };
+    let stats = &read_stats();
     for timing in [&stats["lanes"][0]["timing"], &stats["cohort"]["timing"]] {
         let mut keys = vec!["diff", "review", "merge_verdict", "checkout"];
         keys.extend(ran.iter().map(|r| r["lens"].as_str().unwrap()));
@@ -432,6 +435,21 @@ fn a_verify_round_records_and_prints_each_steps_time() {
     let replayed = ["diff", "review", "verdict"].map(|c| (c.into(), true, true));
     assert_eq!(steps(&again), replayed);
     assert_eq!(lane.sessions(), sessions);
+    for step in again["steps"].as_array().unwrap() {
+        assert!(step["elapsed_ms"].is_u64() && step.get("checkout_ms").is_none());
+    }
+    git(
+        &lane.wt,
+        &["commit", "-q", "--amend", "-m", "same tree"],
+        &[],
+    );
+    lane.smoke();
+    let amend = lane.verify();
+    assert!(amend["steps"][1].get("carried_from").is_some(), "{amend}");
+    let timing = &read_stats()["lanes"][0]["timing"];
+    for key in ["review", "merge_verdict", "checkout"] {
+        assert_eq!(timing[key], stats["lanes"][0]["timing"][key], "{key}");
+    }
 }
 
 /// The ready handoff asks the base profile's reviewers on the PR it names
