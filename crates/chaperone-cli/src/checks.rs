@@ -792,11 +792,12 @@ fn finding_line(f: LaneFinding) -> String {
         Some(n) => format!(" `{p}:{n}`"),
         None => format!(" `{p}`"),
     });
-    let why = f.reason.unwrap_or_default();
-    let outcome = match (f.outcome, f.status.as_str()) {
-        (Some(o), _) => format!("{}: {why}", o.replace('_', " ")),
-        (None, "open") => "no outcome given".into(),
-        (None, status) => format!("{status}: {why}"),
+    let outcome = match (f.outcome, f.reason) {
+        (Some(o), why) => format!("{}: {}", o.replace('_', " "), why.unwrap_or_default()),
+        (None, Some(why)) if f.status != "open" => {
+            format!("no outcome given ({}: {why})", f.status)
+        }
+        (None, _) => "no outcome given".into(),
     };
     format!("- {}: {}{at}: {outcome}\n", f.severity, f.title)
 }

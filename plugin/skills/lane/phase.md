@@ -23,7 +23,8 @@ There, fill in from `Task`: `$0` is the task key, `$2` the work id, `$G` the git
   accept|dispute|answer|label|waive`, `check waive`, `reviews record`, the skills that start
   their own subagent (`chaperone:blast-radius`, `chaperone:diagnose`), and everything under
   SKILL.md's Never. Propose those in your result; the conductor runs them.
-- A slot wait of 10 minutes or more goes in your result, not a handoff.
+- Every slot wait goes in your result's `slot:` line with how long it took, not a handoff;
+  one of 10 minutes or more also under `blockers:`.
 
 ## Before you return
 
@@ -40,6 +41,7 @@ commits: <short sha and subject, each>
 checks: <command: outcome, each you ran (diff, smoke)>
 propose: <finding accept|dispute|answer <event> <key> --reason "...">, each>
 could not: <what is left undone, and why>
+slot: <each slot wait: the command and how long, or none>
 blockers: <a slot wait of 10 minutes or more, and what it holds up>
 questions: <question (blocks: <part>)>
 ```

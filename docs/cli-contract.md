@@ -273,7 +273,8 @@ extra review round (#341), with `check waive rounds`. Its Size line adds
 review asks about (v21 on), the why the newest size waiver's note, or `no reason recorded`.
 With a daisy PR review recorded (#349) it adds `Daisy review: job <job> on <head>, score <score>`
 and each of that review's findings as the open ones are listed, with its outcome or `no outcome
-given`; with a `--none` record after it, or none that ran, `No daisy review of the head: <why>`.
+given` (followed, for one the lane disputed, answered or waived, by its status and reason in
+brackets); with a `--none` record after it, or none that ran, `No daisy review of the head: <why>`.
 A lane with neither shows no such lines.
 
 `finding list` is new (#212). It prints, oldest first, every finding of the lane's complete
@@ -815,8 +816,8 @@ input, cache write, cache read and output, `unknown` for a kind no CLI reported,
 count; `none recorded` with no usage), and, as open, the findings of every complete harness
 review of the lane, whichever round raised them (#326), that are open, verified or disputed and
 do not block: severity, title, path and line, then the lane's outcome and reason (`finding
-label`), `no outcome given` for an open one with none, or the status and newest reason of a
-verified or disputed one. Each key shows once, its newest copy deciding (a lens raises the same
+label`), or `no outcome given` for one with none, a verified or disputed one followed by its
+status and newest reason in brackets when that move gave one. Each key shows once, its newest copy deciding (a lens raises the same
 point again under the same key, so a settled newer copy settles it), and a verifier `same_as`
 repeat is left out. A PR new to the lane is `pr.opened` with
 `head_sha` the head, as `work update --pr` records it. A gh failure is `internal`. It prints
