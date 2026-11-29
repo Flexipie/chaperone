@@ -75,7 +75,8 @@ the plan check, intent lens, verdict and PR body read `brief.goal` from the newe
 
 Every handoff is `chaperone work handoff $2 "$G/handoff.json"`. Each one replaces the last:
 always write `summary`, `status`, `next_action` and the whole `brief`. Here: `status`
-`active`, `next_action` `phase plan: running (fresh subagent)` (`plan check` when this session plans), `brief` `{goal, decisions}`.
+`active`, `next_action` `phase plan: running (fresh subagent)` (`plan check` when this session plans,
+`step 4: implement` for a docs-only lane, which skips step 3), `brief` `{goal, decisions}`.
 
 ## 3. Plan, before any code commit
 
@@ -110,8 +111,8 @@ what the base profile's `[diff] code` names.
 A build phase does this step. Heavy work shares the machine's slots with every lane (`chaperone slot list` shows who holds
 and waits): run each test run you start as `chaperone slot run -- <command>`. Lint, format and
 type checks run outside it, and so do `chaperone check run` and `verify`, which take a slot
-themselves where they need one. A wait the slot says is 10 minutes or more goes in
-`lane-state.md` and the handoff's `blockers` (a phase returns it; the conductor writes them).
+themselves where they need one. Each wait a phase returns (`slot:`) goes in `lane-state.md`'s
+`Done`; one of 10 minutes or more also in the handoff's `blockers` (the conductor writes them).
 
 The smallest complete change. A bug whose cause is not plain: the conductor invokes `chaperone:diagnose`
 with the symptom, the failing command and `--fix` (it starts its own subagent, so a phase proposes it). Commit with short plain messages; leave

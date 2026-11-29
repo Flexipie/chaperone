@@ -815,8 +815,8 @@ input, cache write, cache read and output, `unknown` for a kind no CLI reported,
 count; `none recorded` with no usage), and, as open, the findings of every complete harness
 review of the lane, whichever round raised them (#326), that are open, verified or disputed and
 do not block: severity, title, path and line, then the lane's outcome and reason (`finding
-label`), `no outcome given` for an open one with none, or the status and newest reason of a
-verified or disputed one. Each key shows once, its newest copy deciding (a lens raises the same
+label`), or `no outcome given` for one with none, a verified or disputed one followed by its
+status and newest reason in brackets when that move gave one. Each key shows once, its newest copy deciding (a lens raises the same
 point again under the same key, so a settled newer copy settles it), and a verifier `same_as`
 repeat is left out. A PR new to the lane is `pr.opened` with
 `head_sha` the head, as `work update --pr` records it. A gh failure is `internal`. It prints
