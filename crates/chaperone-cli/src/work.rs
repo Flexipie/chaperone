@@ -188,8 +188,11 @@ pub fn run(
             } else {
                 None
             };
-            if let Some(head) = &head {
-                to_owner(ledger, id, head, &mut input)?;
+            // With no worktree to read, the gate checks the handoff's commit.
+            if input.enters_ready()
+                && let Some(at) = head.clone().or_else(|| input.commit.clone())
+            {
+                to_owner(ledger, id, &at, &mut input)?;
             }
             let actor = actor.resolve();
             let written =

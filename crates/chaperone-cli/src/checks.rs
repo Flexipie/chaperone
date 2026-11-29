@@ -361,7 +361,7 @@ fn sent_back(p: &Value, head: &str) -> String {
     let mut why = "sent back once:".to_string();
     if !missing.is_empty() {
         why += &format!(
-            " {} have no `case <id>` line in a smoke on {head};",
+            " {} have no line that is just `case <id>` in a smoke on {head};",
             missing.join(", ")
         );
     }
@@ -706,20 +706,10 @@ fn pr_body(
         (Fact::Str(outcome), _) => outcome.clone(),
         _ => "none".into(),
     };
-    let (mut listed_cases, mut hand) = (String::new(), String::new());
+    let mut hand = String::new();
     if let Some(c) = cases::on_head(ledger, item.id, head)? {
-        let read = |k: &str| c.rest.get(k).and_then(Value::as_array).cloned();
-        let list = read("cases").unwrap_or_default();
-        let n = |how: &str| list.iter().filter(|c| c["shown"] == how).count();
-        listed_cases = format!(
-            "- Cases: {} ({} test, {} run, {} by hand, {} missing)\n",
-            list.len(),
-            n("test"),
-            n("run"),
-            n("hand"),
-            n("missing")
-        );
-        for i in read("to_owner").unwrap_or_default() {
+        let items = c.rest.get("to_owner").and_then(Value::as_array);
+        for i in items.into_iter().flatten() {
             hand += &format!("- {}\n", i.as_str().unwrap_or_default());
         }
         if !hand.is_empty() {
@@ -857,8 +847,7 @@ fn pr_body(
     });
     body += &format!(
         "- Size: {} code lines added{removed} and {} test lines in {} files{assets}{over}\n\
-         - Tests: {tests}\n- Plan check: {plan}\n{listed_cases}- Smoke: {}\n- Tokens: {tokens}\n\
-         {hand}{open}\n\
+         - Tests: {tests}\n- Plan check: {plan}\n- Smoke: {}\n- Tokens: {tokens}\n{hand}{open}\n\
          Made by `chaperone pr open` from the ledger.\n",
         diff["code_lines"],
         diff["test_lines"],

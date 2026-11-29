@@ -109,20 +109,32 @@ fn outputs(
     Ok(text)
 }
 
-/// Whether `out` has a line that, trimmed and lowercased, is `case <id>`
-/// or starts `case <id>:` or `case <id> `.
+/// Whether `out` has a line that, trimmed and lowercased, is exactly
+/// `case <id>`: anything after it (`case <id>: FAILED`) shows nothing.
 fn names(out: &str, id: &str) -> bool {
     let named = format!("case {id}");
-    out.lines().any(|l| {
-        let l = l.trim().to_lowercase();
-        let rest = l.strip_prefix(&named);
-        rest.is_some_and(|r| r.is_empty() || r.starts_with([':', ' ']))
-    })
+    out.lines().any(|l| l.trim().to_lowercase() == named)
 }
 
-/// The newest harness `cases` on lane `work`'s commit `head`.
+/// The newest harness `cases` on lane `work`'s commit `head`, which may
+/// be a prefix of it, as a ready handoff's `commit` may.
 pub fn on_head(ledger: &Ledger, work: i64, head: &str) -> Result<Option<Payload>, LedgerError> {
-    Ok(verdict::newest(ledger, work, CHECK, head)?.map(|(_, p)| p))
+    let p: Option<String> = ledger
+        .conn()
+        .query_row(
+            "SELECT payload_json FROM events WHERE lane_id = ?1 AND kind = 'check.finished'
+               AND json_extract(payload_json, '$.check') = ?2
+               AND json_extract(payload_json, '$.producer.kind') = 'harness'
+               AND substr(json_extract(payload_json, '$.head_sha'), 1, length(?3)) = ?3
+             ORDER BY id DESC LIMIT 1",
+            params![work, CHECK, head],
+            |r| r.get(0),
+        )
+        .optional()?;
+    Ok(
+        p.map(|p| serde_json::from_str(&p).map_err(io::Error::other))
+            .transpose()?,
+    )
 }
 
 /// `verify`'s step after a yes verdict on a pipeline with [`SEND_BACKS`]:

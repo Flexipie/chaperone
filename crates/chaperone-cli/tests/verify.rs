@@ -931,12 +931,14 @@ fn a_v21_plan_check_is_given_the_catalogue_and_reads_the_cases() {
     assert_eq!(code, 0, "{out}");
 }
 
-/// On v21 a run case that no smoke on the commit printed `case <id>` for
-/// (a script's own text and a claim without `--run` prove nothing) stops
+/// On v21 a run case that no smoke on the commit printed a bare `case
+/// <id>` line for (a script's own text, a claim without `--run` and a
+/// `case <id>: FAILED` line prove nothing) stops
 /// verify at `cases`, sending the lane back; a ready handoff straight
 /// after carries it under check by hand. `--run` claims on the same commit
 /// printing the lines, each counted, reopen the verdict once, shown the
-/// cases as run, and verify passes; a later commit missing them is not sent
+/// cases as run, and verify passes with nothing for a ready handoff to add;
+/// a later commit missing them is not sent
 /// back again: they go to the owner.
 #[test]
 fn a_missing_run_case_sends_the_lane_back_once() {
@@ -958,12 +960,12 @@ fn a_missing_run_case_sends_the_lane_back_once() {
     let (code, out) = lane.run("lane", &unrun);
     assert_eq!(code, 0, "{out}");
     lane.claim(
-        "cat >/dev/null <<'X'\ncase gone\n$ [\"bash\", \"--\", \"smoke.sh\"]\nX\necho ran\n",
+        "cat >/dev/null <<'X'\ncase gone\n$ [\"bash\", \"--\", \"smoke.sh\"]\nX\necho 'case other: FAILED'\n",
     );
     let out = lane.verify();
     assert_eq!(out["stopped"]["check"], "cases", "{out}");
     let why = out["stopped"]["why"].as_str().unwrap();
-    assert!(why.starts_with("sent back once: gone, other have no `case <id>` line"));
+    assert!(why.starts_with("sent back once: gone, other have no line that is just `case <id>`"));
     assert!(
         why.contains("only a --run claim's output proves a case"),
         "{why}"
@@ -980,7 +982,7 @@ fn a_missing_run_case_sends_the_lane_back_once() {
     let note = "check by hand: 2 case(s) the harness could not see shown";
     assert_eq!(handoff["next_action"], note);
 
-    lane.claim("echo 'case Gone: shown'\n");
+    lane.claim("echo ' case Gone '\n");
     lane.claim("echo case other\n");
     let out = lane.verify();
     assert_eq!(out["stopped"], Value::Null, "{out}");
@@ -997,6 +999,12 @@ fn a_missing_run_case_sends_the_lane_back_once() {
     }
     assert_eq!(lane.verify()["stopped"], Value::Null);
     assert_eq!(lane.prompts("# Merge verdict").len(), 2);
+    assert_eq!(lane.handoff().0, 0);
+    let handoff = lane.last_handoff();
+    assert_eq!(
+        (&handoff["brief"], &handoff["next_action"]),
+        (&Value::Null, &Value::Null)
+    );
 
     git(
         &lane.wt,
@@ -1014,6 +1022,8 @@ fn a_missing_run_case_sends_the_lane_back_once() {
 /// A ready handoff whose own list is nearly full is never refused: the
 /// items are added up to the brief's limit and `next_action` counts them.
 /// A smoke's evidence the store lost stops verify, never reads as no line.
+/// With the worktree gone, a handoff naming a short commit gets the items
+/// too, each once, and a `next_action` that says check by hand is kept.
 #[test]
 fn a_case_that_cannot_run_goes_to_the_owner() {
     let lane = claimed_in("v21", claude(json!({"findings": []}), json!([])), "");
@@ -1056,6 +1066,40 @@ fn a_case_that_cannot_run_goes_to_the_owner() {
     std::fs::remove_file(store.join(&hash[..2]).join(&hash)).unwrap();
     let (code, err) = lane.run("lane", &["verify", "--work", "1"]);
     assert_ne!(code, 0, "{err}");
+
+    let head = lane.head();
+    std::fs::rename(&lane.wt, lane.dir.path().join("gone")).unwrap();
+    let json = json!({"summary": "s", "status": "review", "ready": true, "commit": &head[..12],
+        "next_action": "check by hand: see the PR", "brief": {"check_by_hand": [&owner[1]]}});
+    std::fs::write(&file, json.to_string()).unwrap();
+    let (code, out) = lane.run("lane", &["work", "handoff", "1", file.to_str().unwrap()]);
+    assert_eq!(code, 0, "{out}");
+    let handoff = lane.last_handoff();
+    assert_eq!(
+        handoff["brief"]["check_by_hand"],
+        json!([&owner[1], &owner[0]])
+    );
+    assert_eq!(handoff["next_action"], "check by hand: see the PR");
+}
+
+/// The harness smoke's output shows a run case; its command, though it
+/// names one, does not.
+#[test]
+fn a_harness_smoke_shows_a_run_case() {
+    let rules = "[smoke]\ncommands = [[\"sh\", \"-c\", \"echo case gone; : case other\"]]\n";
+    let lane = claimed_in("v21", claude(json!({"findings": []}), json!([])), rules);
+    lane.plan("- case gone (run): x\n- case other (run): y\n");
+    lane.commit();
+    lane.answer("lane", "accept");
+    let (code, out) = lane.run("lane", &["check", "run", "smoke", "--work", "1"]);
+    assert_eq!(
+        (code, &out["payload"]["result"]),
+        (0, &json!("pass")),
+        "{out}"
+    );
+    let out = lane.verify();
+    let why = out["stopped"]["why"].as_str().unwrap();
+    assert!(why.starts_with("sent back once: other have"), "{why}");
 }
 
 /// A yes verdict that names an unproven item a user would meet sends a

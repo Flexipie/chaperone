@@ -651,8 +651,8 @@ fn pr_open_closes_a_github_lanes_issue() {
     }
 }
 
-/// The newest harness `cases` on the head is a line of counts, then each
-/// item it left for the owner under "Check by hand".
+/// Each item the newest harness `cases` on the head left for the owner is
+/// listed under "Check by hand".
 #[test]
 fn pr_open_lists_the_cases_to_check_by_hand() {
     let lane = lane_on("v21", &[], "");
@@ -679,10 +679,8 @@ fn pr_open_lists_the_cases_to_check_by_hand() {
         .unwrap();
     lane.run("lane", &["pr", "open", "--work", "1"]);
     let body = lane.file("body.md");
-    let counts =
-        "- Plan check: skipped (waived)\n- Cases: 3 (1 test, 0 run, 1 by hand, 1 missing)\n";
     let hand = "\nCheck by hand:\n- s (hand: a screen)\n- g (run): no case line in the smoke\n";
-    assert!(body.contains(counts) && body.contains(hand), "{body}");
+    assert!(body.contains(hand), "{body}");
 }
 
 const RULES: &str = "[pr]\nflow = \"pr\"\ntitle = \"{type}({key}): {text}\"\n\

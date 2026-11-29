@@ -784,7 +784,7 @@ harness reviews only, so a plan check's finding does not stop it; the verdict do
 whose verdict is not yes. On a pipeline with the limit `send_backs` (v21) a last step follows a
 yes: `cases` (events.md), written only when the plan named cases or the verdict named items a
 user or production would meet (`would_meet`). It stops, with a why that names each and says to
-print `case <id>` in a smoke recorded with `--run` (no commit needed) and verify again, when a
+print a line that is just `case <id>` in a smoke recorded with `--run` (no commit needed) and verify again, when a
 `run` case has no such line or `would_meet` is not empty, once per lane (`send_backs`); after
 that it passes and lists what is still not shown in its row's `to_owner`. Before each step after `diff` it reads the commit the lane is on again,
 and stops if the lane moved off the commit `diff` measured. Any other refusal (a lane that does
@@ -815,9 +815,8 @@ the body on stdin): `gh pr create --base <base> --head <branch> --title <t> --bo
 goal or the title, the tracker key, for a GitHub lane (`source_id` `owner/repo#N`) `Closes
 #N` when the PR is in the issue's repo, else (another repo, or no PR yet) `Closes
 owner/repo#N`, the diff's code lines and files (and how many are assets, when any), the test commands that
-passed on the head, the plan check's outcome, from the head's newest `cases` a line `Cases: <n>
-(<t> test, <r> run, <h> by hand, <m> missing)` and each `to_owner` item under `Check by hand:`
-(neither without one), the head's smoke (the harness's result, a
+passed on the head, the plan check's outcome, from the head's newest `cases` each `to_owner` item under `Check by
+hand:` (nothing without one), the head's smoke (the harness's result, a
 session's claim and its evidence file count), the lane's tokens as `stats` totals them (fresh
 input, cache write, cache read and output, `unknown` for a kind no CLI reported, and the session
 count; `none recorded` with no usage), and, as open, the findings of every complete harness
