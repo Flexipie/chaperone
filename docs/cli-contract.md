@@ -276,10 +276,10 @@ A lane with neither shows no such lines.
 
 `finding list` is new (#212). It prints, oldest first, every finding of the lane's complete
 harness reviews (`check.finished` `review` from the harness with `complete: true`), of any
-commit, and of its newest plan check (#221), as items `{check_event_id, check, finding_key,
+commit, of its newest plan check (#221) and of its newest daisy `pr_review` that ran (#349), as items `{check_event_id, check, finding_key,
 severity, title, body, path, line, head_sha, status, reason, waiver, waiver_ref, blocks, disputed,
-outcome, same_as}`. `check` is `review` or
-`plan_check`; `reason` is that of the finding's newest move, null when it has none, and `waiver`
+outcome, same_as}`. `check` is `review`, `plan_check` or
+`pr_review` (a daisy finding never `blocks`); `reason` is that of the finding's newest move, null when it has none, and `waiver`
 that move's waiver kind (#235) and `waiver_ref` its ref (#340), null when it has none; `disputed` is whether the lane has ever disputed it (#339); `outcome` the label of its newest
 move when that is a `finding label` (#326), and `same_as` the earlier finding the verifier ruled
 it repeats, null otherwise; a plan
