@@ -940,6 +940,8 @@ fn the_cohort_says_how_young_it_is() {
     );
     let cohort = &stats(&ledger, Cohort::Work(vec![open]))["cohort"];
     assert_eq!(cohort["days_since_merge"], Value::Null);
+    assert_eq!(cohort["missing"]["escapes"], "pr.merged");
+    assert_eq!(cohort["missing"]["reverts"], "pr.merged");
 }
 
 /// An escape lands on the lane that merged the PR, as it held it; the same

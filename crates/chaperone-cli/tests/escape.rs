@@ -30,9 +30,10 @@ fn run(db: &Path, bin: &Path, args: &[&str]) -> Value {
 }
 
 /// A ledger with lanes 1 and 2 merged on `o/r` in January and lane 3 on
-/// `o/other`, and a fake `gh` listing four base-branch commits: a revert of
+/// `o/other`, and a fake `gh` listing five base-branch commits: a revert of
 /// lane 1's merge commit, a squashed revert PR of lane 2's PR, a commit
-/// naming no lane's merge, and a second revert of lane 1's PR.
+/// naming no lane's merge, a second revert of lane 1's PR, and a revert of
+/// lane 3's merge commit with an empty subject.
 fn setup(dir: &Path) -> (PathBuf, PathBuf, PathBuf) {
     let (db, bin, log) = (dir.join("ledger.db"), dir.join("bin"), dir.join("gh.log"));
     std::fs::create_dir(&bin).unwrap();
@@ -47,6 +48,7 @@ fn setup(dir: &Path) -> (PathBuf, PathBuf, PathBuf) {
             "fix: other (#6)\n\nThis reverts commit 9999999."
         ]),
         json!(["ddddddd4", "Revert \"t (#1)\" (#7)\n\nReverts o/r#1"]),
+        json!(["eeeeeee5", "\nThis reverts commit 3333333."]),
     ];
     let lines: Vec<String> = commits
         .iter()
@@ -139,6 +141,9 @@ fn the_scan_records_each_revert_once() {
     assert_eq!(std::fs::read_to_string(&log).unwrap(), CALL.repeat(2));
     // The note is the subject, a line separator read as a space.
     assert_eq!(notes(&db, 1), ["Revert \"t u\""]);
+    // A revert with an empty subject is noted as one.
+    run(&db, &bin, &["stats", "--work", "3", "--scan-reverts"]);
+    assert_eq!(notes(&db, 3), ["revert"]);
     // Without the scan, reverts are not known.
     let plain = run(&db, &bin, &["stats", "--work", "1"]);
     assert_eq!(plain["cohort"]["reverts"], Value::Null);
