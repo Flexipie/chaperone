@@ -3,7 +3,7 @@
 
 mod common;
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use serde_json::{Value, json};
@@ -29,17 +29,12 @@ fn run(db: &Path, bin: &Path, args: &[&str]) -> Value {
     serde_json::from_slice::<Value>(&out.stdout).unwrap()["data"].clone()
 }
 
-/// A revert of a lane's merge commit, and a squashed revert PR naming
-/// another lane's PR, are each recorded once, on the lane that merged it,
-/// however often the scan runs; a commit naming no lane's merge is not.
-#[test]
-fn the_scan_records_each_revert_once() {
-    let dir = tempfile::tempdir().unwrap();
-    let (db, bin, log) = (
-        dir.path().join("ledger.db"),
-        dir.path().join("bin"),
-        dir.path().join("gh.log"),
-    );
+/// A ledger with lanes 1 and 2 merged on `o/r` in January and lane 3 on
+/// `o/other`, and a fake `gh` listing four base-branch commits: a revert of
+/// lane 1's merge commit, a squashed revert PR of lane 2's PR, a commit
+/// naming no lane's merge, and a second revert of lane 1's PR.
+fn setup(dir: &Path) -> (PathBuf, PathBuf, PathBuf) {
+    let (db, bin, log) = (dir.join("ledger.db"), dir.join("bin"), dir.join("gh.log"));
     std::fs::create_dir(&bin).unwrap();
     let commits = [
         json!([
@@ -51,6 +46,7 @@ fn the_scan_records_each_revert_once() {
             "ccccccc3",
             "fix: other (#6)\n\nThis reverts commit 9999999."
         ]),
+        json!(["ddddddd4", "Revert \"t (#1)\" (#7)\n\nReverts o/r#1"]),
     ];
     let lines: Vec<String> = commits
         .iter()
@@ -73,18 +69,19 @@ fn the_scan_records_each_revert_once() {
             .unwrap()
             .success()
     );
-    for (id, sha, at) in [
-        ("1", SHA1, "2026-01-01T00:00:00.000Z"),
-        ("2", "2222222", "2026-01-03T00:00:00.000Z"),
+    for (id, repo, sha, at) in [
+        ("1", "o/r", SHA1, "2026-01-01T00:00:00.000Z"),
+        ("2", "o/r", "2222222", "2026-01-03T00:00:00.000Z"),
+        ("3", "o/other", "3333333", "2026-01-03T00:00:00.000Z"),
     ] {
         run(
             &db,
             &bin,
-            &["work", "create", "--title", "t", "--repo", "o/r"],
+            &["work", "create", "--title", "t", "--repo", repo],
         );
         let claimed = run(&db, &bin, &["work", "claim", id, "--branch", "b"]);
         common::restamp(&db, id.parse().unwrap(), "v20");
-        let pr = format!("o/r#{id}");
+        let pr = format!("{repo}#{id}");
         let updated = claimed["updated_at"].as_str().unwrap();
         let update = [
             "work",
@@ -111,6 +108,19 @@ fn the_scan_records_each_revert_once() {
         ];
         run(&db, &bin, &merged);
     }
+    (db, bin, log)
+}
+
+const CALL: &str = "api --paginate repos/o/r/commits?since=2026-01-01T00:00:00.000Z&per_page=100 --jq .[] | [.sha, .commit.message] | @json\n";
+
+/// A revert of a lane's merge commit, and a squashed revert PR naming
+/// another lane's PR, are each recorded once, on the lane that merged it,
+/// however often the scan runs; a commit naming no lane's merge is not, nor
+/// a second revert of a merge already reverted.
+#[test]
+fn the_scan_records_each_revert_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let (db, bin, log) = setup(dir.path());
     let scan = ["stats", "--work", "1", "--work", "2", "--scan-reverts"];
     let first = run(&db, &bin, &scan);
     let second = run(&db, &bin, &scan);
@@ -126,10 +136,52 @@ fn the_scan_records_each_revert_once() {
         fixes(1),
         json!([{"fix": "bbbbbbb2", "revert": true, "reached_prod": false}])
     );
-    let called = std::fs::read_to_string(&log).unwrap();
-    let once = "api --paginate repos/o/r/commits?since=2026-01-01T00:00:00.000Z&per_page=100 --jq .[] | [.sha, .commit.message] | @json\n";
-    assert_eq!(called, once.repeat(2));
+    assert_eq!(std::fs::read_to_string(&log).unwrap(), CALL.repeat(2));
     // Without the scan, reverts are not known.
     let plain = run(&db, &bin, &["stats", "--work", "1"]);
     assert_eq!(plain["cohort"]["reverts"], Value::Null);
+}
+
+/// `pipeline history --repo o/r --scan-reverts` scans only that repo's
+/// merges and prints the version's reverts; a revert recorded by hand with
+/// `--reached-prod` is not recorded again by the scan.
+#[test]
+fn pipeline_history_scans_its_repo() {
+    let dir = tempfile::tempdir().unwrap();
+    let (db, bin, log) = setup(dir.path());
+    let manual = [
+        "escape",
+        "record",
+        "--pr",
+        "o/r#2",
+        "--fix",
+        "bbbbbbb2",
+        "--note",
+        "reverted, it reached users",
+        "--reached-prod",
+        "--revert",
+    ];
+    run(&db, &bin, &manual);
+    let dotfiles = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../chaperone-core/tests/fixtures/dotfiles"
+    );
+    let history = [
+        "pipeline",
+        "history",
+        "--dotfiles",
+        dotfiles,
+        "--repo",
+        "o/r",
+        "--scan-reverts",
+    ];
+    let out = run(&db, &bin, &history);
+    let versions = out["versions"].as_array().unwrap();
+    let row = versions
+        .iter()
+        .find(|v| v["lane_ids"] == json!([1, 2]))
+        .unwrap();
+    let reverts = json!({"count": 2, "per_merged_pr": 1.0, "reached_prod": 1, "lanes": [1, 2]});
+    assert_eq!(row["cohort"]["reverts"], reverts);
+    assert_eq!(std::fs::read_to_string(&log).unwrap(), CALL);
 }

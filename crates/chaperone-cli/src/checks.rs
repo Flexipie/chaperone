@@ -26,7 +26,7 @@ use chaperone_core::plan;
 use chaperone_core::review::{self, Agents, Facts, Planned};
 use chaperone_core::runner::{Agent, session_var};
 use chaperone_core::slot::{Entry, Held};
-use chaperone_core::stats::{Cohort, Merge, Reverted, reverts};
+use chaperone_core::stats::{Cohort, Merge, Reverted, reverts, same_commit};
 use chaperone_core::usage::Roots;
 use chaperone_core::verdict;
 use chaperone_core::work::{UpdateInput, WorkItem, is_terminal};
@@ -2023,6 +2023,7 @@ pub fn escape(ledger: &Ledger, cmd: EscapeCmd) -> Result<Outcome, CliError> {
         fix,
         note,
         reached_prod,
+        revert,
         actor,
     } = cmd;
     let input = EscapeInput {
@@ -2030,7 +2031,7 @@ pub fn escape(ledger: &Ledger, cmd: EscapeCmd) -> Result<Outcome, CliError> {
         fix,
         note,
         reached_prod,
-        revert: false,
+        revert,
     };
     one(ledger.escape_record(&actor.resolve(), &input)??)
 }
@@ -2063,11 +2064,8 @@ pub fn scan_reverts(ledger: &Ledger, actor: &Actor, merges: Vec<Merge>) -> Resul
             for reverted in reverts(&repo, &message) {
                 let hit = merges.iter_mut().find(|m| {
                     !m.reverted
-                        && !pipeline::sha_prefix_eq(&sha, &m.merge_sha, 7..=40, true)
                         && match &reverted {
-                            Reverted::Sha(s) => {
-                                pipeline::sha_prefix_eq(s, &m.merge_sha, 7..=40, true)
-                            }
+                            Reverted::Sha(s) => same_commit(s, &m.merge_sha),
                             Reverted::Pr(pr) => *pr == m.pr.to_lowercase(),
                         }
                 });
@@ -2076,7 +2074,7 @@ pub fn scan_reverts(ledger: &Ledger, actor: &Actor, merges: Vec<Merge>) -> Resul
                 let subject = message.lines().next().unwrap_or_default();
                 let subject: String = subject
                     .chars()
-                    .filter(|c| !line_break(*c))
+                    .map(|c| if line_break(c) { ' ' } else { c })
                     .take(NOTE_CHARS)
                     .collect();
                 let input = EscapeInput {

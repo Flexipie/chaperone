@@ -1085,6 +1085,9 @@ pub enum EscapeCmd {
         /// The fault reached production
         #[arg(long)]
         reached_prod: bool,
+        /// The fix is a revert of the merged PR, counted under reverts
+        #[arg(long)]
+        revert: bool,
         #[command(flatten)]
         actor: ActorArgs,
     },

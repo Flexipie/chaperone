@@ -310,7 +310,7 @@ The `--merged-since` cohort finds merges on the partial index `events_merged` (m
 
 | Kind | Command | Payload |
 | --- | --- | --- |
-| `escape.recorded` | `escape record`, or `stats --scan-reverts` / `pipeline history --scan-reverts` for a revert | `pr` (the merged PR that caused it, as the lane that merged it held it), `fix` (the PR or commit that fixed it, lowercased), `note` (one line of at most 500 characters, redacted at write; a scanned revert's is its commit subject), `reached_prod` (bool), `revert` (bool: written by the scan only) |
+| `escape.recorded` | `escape record`, or `stats --scan-reverts` / `pipeline history --scan-reverts` for a revert | `pr` (the merged PR that caused it, as the lane that merged it held it), `fix` (the PR or commit that fixed it, lowercased), `note` (one line of at most 500 characters, redacted at write; a scanned revert's is its commit subject), `reached_prod` (bool), `revert` (bool: the scan's, or `escape record --revert`) |
 
 A later fix of what a lane's merged PR broke (#276), on the lane whose `pr.merged` names `pr`; a PR
 no lane merged is refused. Keyed `escape:<pr>:<fix>`, a revert `revert:<pr>:<fix>`, so the same record again (a second
@@ -318,8 +318,8 @@ scan) replays, and a manual record of the same fix does not hide the scan's reve
 gate reads it; `stats` counts it. The scan reads each merged PR's repo's default branch through
 `gh api` since the repo's oldest merge, and a commit reverts a merge when its message has
 `This reverts commit <merge_sha>`, a line `Reverts <owner/repo>#N` or a subject `Revert "... (#N)"`; a
-merge already holding a revert record is not recorded again. A manual record of a revert PR is
-an escape, not a revert. Ledger v7 (migration 0007) adds no schema: it only makes a v6 binary
+merge already holding a revert record is not recorded again. A manual record is an escape unless it passes
+`--revert` (a revert the scan cannot see, or one that reached production). Ledger v7 (migration 0007) adds no schema: it only makes a v6 binary
 refuse a ledger that may hold this kind. R11's `escape.judged` (a person's verdict on an
 escape lead) stays reserved.
 

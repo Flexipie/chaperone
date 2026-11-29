@@ -157,7 +157,7 @@ struct Lane {
     settled: BTreeMap<(i64, String), Settled>,
 }
 
-fn same_commit(a: &str, b: &str) -> bool {
+pub fn same_commit(a: &str, b: &str) -> bool {
     sha_prefix_eq(a, b, 7..=40, true)
 }
 
