@@ -11,7 +11,7 @@ comment one you delete or shorten in a commit you make anyway, never disputing i
 ## Read them
 
 - Review: `chaperone finding list --work <N>` lists every finding of every complete review
-  of the lane, any commit's: `check_event_id`, `finding_key`, `severity`, `title`, `body`,
+  of the lane, any commit's (and of its newest daisy PR review, `check` `pr_review`, step 7): `check_event_id`, `finding_key`, `severity`, `title`, `body`,
   `path`, `line`, `head_sha` (the commit it was raised on), `status`, and `blocks`, true for
   exactly the ones verify's "N finding(s) still block" counts. Work the ones with `blocks`.
 - Verdict: `chaperone check run verdict --work <N>` replays it: `decision`, `why`,

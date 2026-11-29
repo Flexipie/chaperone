@@ -14,8 +14,8 @@ use std::process::Command;
 use std::time::{Duration, Instant};
 
 use chaperone_core::checks::{
-    Attached, AttentionInput, CheckInput, FindingMove, ROUNDS_WAIVER, RunInput, SIZE_WAIVER,
-    evidence_ok,
+    Attached, AttentionInput, CheckInput, FindingMove, LaneFinding, ROUNDS_WAIVER, RunInput,
+    SIZE_WAIVER, evidence_ok,
 };
 use chaperone_core::child;
 use chaperone_core::git::{self, ChangedFile};
@@ -670,22 +670,31 @@ fn pr_body(
         if f.blocks || !unsettled {
             continue;
         }
-        let at = f.path.map_or_else(String::new, |p| match f.line {
-            Some(n) => format!(" `{p}:{n}`"),
-            None => format!(" `{p}`"),
-        });
-        let why = f.reason.unwrap_or_default();
-        let outcome = match (f.outcome, f.status.as_str()) {
-            (Some(o), _) => format!("{}: {why}", o.replace('_', " ")),
-            (None, "open") => "no outcome given".into(),
-            (None, status) => format!("{status}: {why}"),
-        };
-        listed.push(format!("- {}: {}{at}: {outcome}\n", f.severity, f.title));
+        listed.push(finding_line(f));
     }
     listed.reverse();
     let mut open = listed.concat();
     if !open.is_empty() {
         open = format!("\nOpen findings, not blocking:\n{open}");
+    }
+    let (daisy, none) = ledger.pr_review(item.id)?;
+    if let Some(r) = daisy {
+        open += &format!(
+            "\nDaisy review: job {} on {}, score {}\n",
+            r["job"],
+            r["head_sha"].as_str().unwrap_or("unknown"),
+            Some(&r["score"])
+                .filter(|s| !s.is_null())
+                .map_or("unknown".into(), Value::to_string)
+        );
+        for f in ledger.lane_findings(item.id)? {
+            if f.check == "pr_review" {
+                open += &finding_line(f);
+            }
+        }
+    }
+    if let Some(why) = none {
+        open += &format!("\nNo daisy review of the head: {why}\n");
     }
     let mut resolved = String::new();
     for f in ledger.lane_findings(item.id)? {
@@ -773,6 +782,21 @@ fn pr_body(
         },
     );
     Ok(body)
+}
+
+/// One finding as the PR body lists it, with the lane's outcome.
+fn finding_line(f: LaneFinding) -> String {
+    let at = f.path.map_or_else(String::new, |p| match f.line {
+        Some(n) => format!(" `{p}:{n}`"),
+        None => format!(" `{p}`"),
+    });
+    let why = f.reason.unwrap_or_default();
+    let outcome = match (f.outcome, f.status.as_str()) {
+        (Some(o), _) => format!("{}: {why}", o.replace('_', " ")),
+        (None, "open") => "no outcome given".into(),
+        (None, status) => format!("{status}: {why}"),
+    };
+    format!("- {}: {}{at}: {outcome}\n", f.severity, f.title)
 }
 
 /// A `check run` under way, its caller holding the lane's run lock: the
@@ -1918,9 +1942,27 @@ fn run_commands(
 
 pub fn reviews(ledger: &Ledger, cmd: ReviewsCmd) -> Result<Outcome, CliError> {
     match cmd {
-        ReviewsCmd::Record { work, job, actor } => {
+        ReviewsCmd::Record {
+            work,
+            job: Some(job),
+            actor,
+            ..
+        } => {
             let view = daisy_review(job)?;
             one(ledger.review_record(&actor.resolve(), work, job, &view)??)
+        }
+        ReviewsCmd::Record {
+            work, none, actor, ..
+        } => {
+            let item = ledger.work_get(work, &ledger.now()?)??;
+            let head = observed_head(item.worktree_path.as_deref(), item.branch.as_deref())?;
+            let head = head.ok_or_else(|| {
+                refuse(format!(
+                    "work item {work} has no worktree to read its head from"
+                ))
+            })?;
+            let why = none.unwrap_or_default();
+            one(ledger.review_none(&actor.resolve(), work, &head, &why)??)
         }
         ReviewsCmd::Get { job, .. } => one(ledger.review_get(job)??),
     }

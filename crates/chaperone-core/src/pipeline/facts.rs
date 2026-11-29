@@ -24,6 +24,7 @@ pub const FACTS: &[&str] = &[
     "plan_check.reason",
     "pr.merged",
     "pr.opened_at",
+    "pr_review.unlabelled",
     "quality_gate.at",
     "quality_gate.outcome",
     "quality_gate.reason",

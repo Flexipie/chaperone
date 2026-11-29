@@ -3,8 +3,9 @@
 
 mod gated;
 
+use chaperone_core::checks::FindingMove;
 use chaperone_core::ledger::Refusal;
-use chaperone_core::pipeline::{self, Denied, FactBundle, Phase, Route};
+use chaperone_core::pipeline::{self, Denied, Fact, FactBundle, Phase, Route};
 use gated::*;
 use serde_json::{Value, json};
 
@@ -147,4 +148,63 @@ fn a_v21_lane_whose_pr_merged_is_done_without_a_verdict() {
         let flag = if yes { Value::Null } else { json!(true) };
         assert_eq!(detail["merged_without_verdict"], flag, "{detail}");
     }
+}
+
+/// Daisy's PR review holds ready while a finding of the newest one that ran
+/// has no outcome (#349). No review, or only a record of why there is none,
+/// holds nothing; the lane labels each finding, a blocker `fixed` included.
+#[test]
+fn ready_waits_for_an_outcome_on_each_daisy_finding() {
+    let lane = Gated::on("v21", "code");
+    lane.diff(HEAD, 5, true);
+    let review = lane.run("review", HEAD, json!({"complete": true})).event_id;
+    lane.rule(&lane.owner, review, "correctness-blocker", "refuted");
+    lane.rule(&lane.owner, review, "correctness-risk", "waived");
+    lane.run("plan_check", OTHER, json!({}));
+    lane.claim(HEAD);
+    lane.verdict(HEAD, "yes");
+    let two = lane.ledger.review_none(&lane.lane, 1, HEAD, "two\nlines");
+    refused(two.unwrap(), "--none is one non-blank line");
+    let none = lane
+        .ledger
+        .review_none(&lane.lane, 1, HEAD, "daisy not running");
+    none.unwrap().unwrap();
+    let state = |l: &Gated| {
+        l.ledger
+            .project(1, None)
+            .unwrap()
+            .get("daisy_review.state")
+            .clone()
+    };
+    assert_eq!(state(&lane), Fact::Str("absent".into()));
+    lane.ready(HEAD).unwrap();
+    let found = [("f1", "blocker"), ("f2", "nit")]
+        .map(|(id, severity)| json!({"id": id, "severity": severity, "title": "t"}));
+    let view = json!({"job_id": 3, "source": "pr", "status": "reviewed", "done": true,
+        "head_sha": HEAD, "score": 6, "findings": found});
+    let recorded = lane.ledger.review_record(&lane.lane, 1, 3, &view).unwrap();
+    recorded.unwrap();
+    let labelled = denied("pr_review_labelled", &["pr_review.unlabelled"]);
+    assert_eq!(lane.ready(HEAD), labelled);
+    let event = lane.ledger.lane_findings(1).unwrap();
+    let event = event
+        .iter()
+        .find(|f| f.check == "pr_review")
+        .unwrap()
+        .check_event_id;
+    let label = |key: &str, outcome: &str| {
+        let input = FindingMove {
+            check_event_id: event,
+            finding_key: key.into(),
+            reason: Some("r".into()),
+            ..FindingMove::default()
+        };
+        lane.ledger
+            .finding_label(&lane.lane, &input, outcome, false)
+            .unwrap()
+    };
+    label("f1", "fixed").unwrap();
+    assert_eq!(lane.ready(HEAD), labelled);
+    label("f2", "wrong").unwrap();
+    lane.ready(HEAD).unwrap();
 }

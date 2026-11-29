@@ -13,5 +13,5 @@ Options:
       --format <FORMAT>    Output format: json is one {ok, data, meta} object; jsonl is one item per line followed by a trailer that is the only line with an `ok` key [default: json] [possible values: json, jsonl]
       --agent <AGENT>      Your agent name, [a-z0-9._-]{1,40} (default: $DAISY_AGENT)
       --session <SESSION>  Your session id, [A-Za-z0-9._:-]{1,120} (default: $DAISY_SESSION)
-      --outcome <OUTCOME>  wrong: it does not hold; intentional: real, left as it is on purpose; did_not_matter: real, not worth a change [possible values: wrong, intentional, did_not_matter]
+      --outcome <OUTCOME>  wrong: it does not hold; intentional: real, left as it is on purpose; did_not_matter: real, not worth a change; fixed (a daisy PR review's only): fixed in the lane [possible values: wrong, intentional, did_not_matter, fixed]
   -h, --help               Print help

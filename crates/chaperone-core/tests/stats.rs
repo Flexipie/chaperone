@@ -657,6 +657,27 @@ fn finding_outcomes_by_lens() {
     };
     let label = ledger.finding_label(&actor("1"), &input, "intentional", false);
     label.unwrap().unwrap();
+    // Daisy's PR reviews (#349): the newest by job counts, by its labels.
+    for (job, keys) in [(3, vec!["p1", "p2"]), (2, vec!["old"])] {
+        let found: Vec<_> = keys
+            .iter()
+            .map(|id| json!({"id": id, "severity": "risk", "title": "t"}))
+            .collect();
+        let view = json!({"job_id": job, "source": "pr", "status": "reviewed", "done": true,
+            "repo": "o/r", "pr_ref": "o/r#1", "head_sha": HEAD, "score": 9, "findings": found});
+        let recorded = ledger.review_record(&actor("1"), work, job, &view).unwrap();
+        recorded.unwrap();
+    }
+    let daisy = ledger.lane_findings(work).unwrap();
+    let daisy = daisy.iter().find(|f| f.check == "pr_review").unwrap();
+    let input = FindingMove {
+        check_event_id: daisy.check_event_id,
+        finding_key: "p1".into(),
+        reason: Some("in the next commit".into()),
+        ..FindingMove::default()
+    };
+    let label = ledger.finding_label(&actor("1"), &input, "fixed", false);
+    label.unwrap().unwrap();
     merged(&ledger, work, "2026-11-10T00:00:00.000Z");
     let open = lane(&ledger);
     harness_review(open, json!([f("x", "codex", "nit")]));
@@ -667,6 +688,7 @@ fn finding_outcomes_by_lens() {
         json!({
             "codex": {"fixed": 0, "wrong": 0, "intentional": 2, "did_not_matter": 0, "unlabelled": 3},
             "correctness": {"fixed": 1, "wrong": 1, "intentional": 0, "did_not_matter": 1, "unlabelled": 1},
+            "daisy": {"fixed": 1, "wrong": 0, "intentional": 0, "did_not_matter": 0, "unlabelled": 1},
             "intent": {"fixed": 1, "wrong": 1, "intentional": 0, "did_not_matter": 0, "unlabelled": 0},
         })
     );

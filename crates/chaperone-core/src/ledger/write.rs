@@ -826,29 +826,38 @@ fn lane_guard(tx: &Transaction, event: &mut Event, lane_id: i64) -> Checked<()> 
             // With the check that raised it when the harness did: a review
             // is the only kind the harness rules on, a plan check the only
             // kind the lane accepts.
-            let row: Option<(String, String, Option<String>)> = tx
+            let row: Option<(String, String, Option<String>, Option<String>)> = tx
                 .query_row(
                     "SELECT f.status, f.severity, CASE
                        WHEN json_extract(e.payload_json, '$.producer.kind') IS 'harness'
-                       THEN json_extract(e.payload_json, '$.check') END
+                       THEN json_extract(e.payload_json, '$.check') END,
+                       json_extract(e.payload_json, '$.check')
                      FROM findings f JOIN events e ON e.id = f.check_event_id
                      WHERE f.lane_id = ?1 AND f.check_event_id = ?2 AND f.finding_key = ?3",
                     rusqlite::params![lane_id, check, key],
-                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
                 )
                 .optional()?;
-            let Some((from, severity, raised_by)) = row else {
+            let Some((from, severity, raised_by, raised_in)) = row else {
                 refuse!(Refusal::NotFoundRef {
                     entity: "finding",
                     reference: format!("{check}/{key}"),
                 });
             };
             // The lane's outcome on a finding it leaves unsettled (#326): no
-            // move, so it never settles or blocks one.
+            // move, so it never settles or blocks one. On a daisy PR review's
+            // (#349), of any severity, it may be `fixed`: no verifier rules there.
             if let Some(outcome) = label {
                 let session = event.actor.session.as_deref().unwrap_or_default();
-                if !outcome.as_str().is_some_and(|o| LANE_OUTCOMES.contains(&o)) {
-                    refuse!(invalid(&format!("outcome is one of {LANE_OUTCOMES:?}")));
+                let daisy = raised_in.as_deref() == Some("pr_review");
+                let fixed = daisy.then_some("fixed");
+                if !outcome
+                    .as_str()
+                    .is_some_and(|o| LANE_OUTCOMES.contains(&o) || fixed == Some(o))
+                {
+                    refuse!(invalid(&format!(
+                        "outcome is one of {LANE_OUTCOMES:?}, or fixed on a daisy PR review's"
+                    )));
                 }
                 if !has_held(tx, lane_id, session)? {
                     refuse!(invalid(&format!(
@@ -859,12 +868,11 @@ fn lane_guard(tx: &Transaction, event: &mut Event, lane_id: i64) -> Checked<()> 
                 // Never a verified one: owner_held reads that as the owner's.
                 if to != from
                     || to != "open"
-                    || raised_by.as_deref() != Some("review")
-                    || !quiet
+                    || !(daisy || raised_by.as_deref() == Some("review") && quiet)
                     || p.rest.contains_key("waiver")
                 {
                     refuse!(invalid(&format!(
-                        "the lane labels an open harness review finding that does not block, keeping its status; finding {check}/{key} is not one"
+                        "the lane labels an open harness review finding that does not block, or an open daisy PR review finding, keeping its status; finding {check}/{key} is not one"
                     )));
                 }
                 if !p

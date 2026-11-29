@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 use super::LedgerError;
 use super::event::{Event, EventKind, Payload};
 use super::write::{EVENT_COLUMNS, event_from_row, plan_waiver};
-use crate::checks::blocking;
+use crate::checks::{NEWEST_PR_REVIEW, blocking};
 use crate::pipeline::{Fact, FactBundle};
 
 /// The finding statuses that still need work. A disputed or verified
@@ -151,6 +151,8 @@ pub(crate) fn project(
                     // A review round daisy did not run (a review agent's): it
                     // counts toward the cap and nothing else.
                     "review_round" => rounds += 1,
+                    // A lane's record of no PR review (#349) has no job.
+                    "pr_review" if job.is_none() => {}
                     "local_review" | "pr_review" => {
                         if job.is_some() {
                             finished.insert(job);
@@ -190,6 +192,17 @@ pub(crate) fn project(
         review_state = "running";
     }
     f.set("daisy_review.state", review_state);
+    let unlabelled: i64 = conn.query_row(
+        &format!(
+            "SELECT count(*) FROM findings f
+              WHERE lane_id = ?1 AND check_event_id = {NEWEST_PR_REVIEW} AND status = 'open'
+                AND NOT EXISTS (SELECT 1 FROM events WHERE id = f.event_id
+                  AND kind = 'finding.updated' AND payload_json->>'$.label' IS NOT NULL)"
+        ),
+        [lane_id],
+        |r| r.get(0),
+    )?;
+    f.set("pr_review.unlabelled", unlabelled);
     let merged = format!("SELECT 1 {}", crate::work::CURRENT_PR_MERGED);
     f.set("pr.merged", super::exists(conn, &merged, [lane_id])?);
     if let Some(round) = latest_round {

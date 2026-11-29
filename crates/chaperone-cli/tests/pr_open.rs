@@ -44,6 +44,7 @@ impl Lane {
             .args(args)
             .args(["--agent", who, "--session", who])
             .env("PATH", format!("{}:{path}", bin.display()))
+            .env("CHAPERONE_DAISY_CLI", bin.join("daisy"))
             .output()
             .unwrap();
         let ok = out.status.success();
@@ -540,6 +541,80 @@ fn pr_open_lists_the_findings_that_do_not_block() {
         "{body}"
     );
     assert!(!body.contains("plan check waived by the lane"), "{body}");
+}
+
+/// Daisy's PR review in the body (#349): none of it before one is recorded,
+/// then its job, head and score and each finding with the lane's outcome,
+/// and after a record of none, why.
+#[test]
+fn pr_open_shows_the_daisy_review() {
+    let lane = lane_on("v21", &[], "");
+    let head = git(&lane.wt, &["rev-parse", "HEAD"], &[]);
+    let open = ["pr", "open", "--work", "1"];
+    lane.run("lane", &open);
+    assert_eq!(lane.run("lane", &open).0, 0);
+    assert!(!lane.file("body.md").contains("aisy review"));
+    let view = json!({"ok": true, "data": {"job_id": 4, "source": "pr", "status": "posted",
+        "done": true, "pr_ref": "o/r#7", "head_sha": head, "score": 6, "findings": [
+            {"id": "f1", "severity": "blocker", "title": "b", "path": "lib.rs", "line": 2},
+            {"id": "f2", "severity": "nit", "title": "n"}]}});
+    let daisy = lane.dir.path().join("bin/daisy");
+    std::fs::write(&daisy, format!("#!/bin/sh\necho '{view}'\n")).unwrap();
+    let mode = std::os::unix::fs::PermissionsExt::from_mode(0o755);
+    std::fs::set_permissions(&daisy, mode).unwrap();
+    let (code, got) = lane.run("lane", &["reviews", "record", "--work", "1", "--job", "4"]);
+    assert_eq!(code, 0, "{got}");
+    let found = Ledger::open(&lane.db).unwrap().lane_findings(1).unwrap();
+    let event = found[0].check_event_id.to_string();
+    let label = [
+        "finding",
+        "label",
+        &event,
+        "f1",
+        "--outcome",
+        "fixed",
+        "--reason",
+        "fixed in abc1234",
+    ];
+    assert_eq!(lane.run("lane", &label).0, 0);
+    assert_eq!(lane.run("lane", &open).0, 0);
+    let shown = format!(
+        "\nDaisy review: job 4 on {head}, score 6\n- blocker: b `lib.rs:2`: fixed: fixed in \
+         abc1234\n- nit: n: no outcome given\n"
+    );
+    let body = lane.file("body.md");
+    assert!(body.contains(&shown), "{body}");
+    // A lane with no worktree has no head to record it on.
+    assert_eq!(lane.run("lane", &["work", "create", "--title", "u"]).0, 0);
+    let (code, err) = lane.run("lane", &["reviews", "record", "--work", "2", "--none", "x"]);
+    assert_eq!(code, 1);
+    assert!(
+        err["message"].as_str().unwrap().contains("no worktree"),
+        "{err}"
+    );
+    let none = [
+        "reviews",
+        "record",
+        "--work",
+        "1",
+        "--none",
+        "re-review not done in 20 min",
+    ];
+    assert_eq!(lane.run("lane", &none).0, 0);
+    assert_eq!(lane.run("lane", &open).0, 0);
+    let body = lane.file("body.md");
+    let why = format!("{shown}\nNo daisy review of the head: re-review not done in 20 min\n");
+    assert!(body.contains(&why), "{body}");
+    // A newer review that gave no score: it is shown, and no reason is newer.
+    let view = json!({"ok": true, "data": {"job_id": 5, "source": "pr", "status": "posted",
+        "done": true, "pr_ref": "o/r#7", "head_sha": head, "findings": []}});
+    std::fs::write(&daisy, format!("#!/bin/sh\necho '{view}'\n")).unwrap();
+    let (code, got) = lane.run("lane", &["reviews", "record", "--work", "1", "--job", "5"]);
+    assert_eq!(code, 0, "{got}");
+    assert_eq!(lane.run("lane", &open).0, 0);
+    let body = lane.file("body.md");
+    let unscored = format!("\nDaisy review: job 5 on {head}, score unknown\n\nMade by");
+    assert!(body.contains(&unscored), "{body}");
 }
 
 /// A GitHub lane's body closes its issue: by its full key before the PR
