@@ -1409,7 +1409,7 @@ fn hold(db: &Path, lane: &str) -> Held {
     slot::take(&slots(db), &entry, |_, _| {}).unwrap().unwrap()
 }
 
-/// `check run tests` on lane `id` with one test slot.
+/// `check run tests` on lane `id` with one machine slot.
 fn tests_on_one_slot(db: &Path, id: &str) -> std::process::Child {
     run_on_slots(db, "tests", id, "1")
 }
@@ -1562,7 +1562,8 @@ fn a_killed_holder_frees_the_slot() {
     assert_eq!(data["payload"]["result"], "pass");
     assert!(waited < 15_000, "waited {waited} ms, for the sleep");
 }
-/// A harness smoke runs while the only test slot is held.
+
+/// A harness smoke runs while the only machine slot is held.
 #[test]
 fn a_smoke_takes_no_slot() {
     let dir = tempfile::tempdir().unwrap();
