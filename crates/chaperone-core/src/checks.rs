@@ -5,6 +5,8 @@
 //! (events.md, checks). Also the moves of a review's findings and the
 //! read of those that still block.
 
+use std::time::Instant;
+
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::Serialize;
 use serde_json::{Map, Value, json};
@@ -117,6 +119,10 @@ pub struct RunInput {
     pub evidence_ref: Option<String>,
     pub bin: String,
     pub version: String,
+    /// When its `check run` started; none writes no `elapsed_ms`.
+    pub started: Option<Instant>,
+    /// How long its harness checkout took; none when it built none.
+    pub checkout_ms: Option<u64>,
 }
 
 pub const ATTENTION_TYPES: &[&str] = &[
@@ -646,6 +652,13 @@ impl Ledger {
             "producer".into(),
             json!({"kind": "harness", "bin": input.bin, "version": input.version}),
         );
+        if let Some(started) = input.started {
+            let ms = started.elapsed().as_millis() as u64;
+            payload.rest.insert("elapsed_ms".into(), json!(ms));
+        }
+        if let Some(ms) = input.checkout_ms {
+            payload.rest.insert("checkout_ms".into(), json!(ms));
+        }
         self.finish_check(actor, key, input.work, payload, false)
     }
 
@@ -771,7 +784,14 @@ impl Ledger {
     ) -> Checked<Recorded> {
         let from = session_of(&stored);
         let mut fields = stored.payload.rest;
-        for k in ["tree", "profile", "producer", "redactions", "carried_by"] {
+        for k in [
+            "tree",
+            "profile",
+            "producer",
+            "redactions",
+            "carried_by",
+            "checkout_ms",
+        ] {
             fields.remove(k);
         }
         fields.insert("carried_from".into(), json!(from));
