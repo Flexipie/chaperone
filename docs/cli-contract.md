@@ -273,7 +273,8 @@ extra review round (#341), with `check waive rounds`. Its Size line adds
 review asks about (v21 on), the why the newest size waiver's note, or `no reason recorded`.
 With a daisy PR review recorded (#349) it adds `Daisy review: job <job> on <head>, score <score>`
 and each of that review's findings as the open ones are listed, with its outcome or `no outcome
-given`; with a `--none` record after it, or none that ran, `No daisy review of the head: <why>`.
+given` (followed, for one the lane disputed, answered or waived, by its status and reason in
+brackets); with a `--none` record after it, or none that ran, `No daisy review of the head: <why>`.
 A lane with neither shows no such lines.
 
 `finding list` is new (#212). It prints, oldest first, every finding of the lane's complete
