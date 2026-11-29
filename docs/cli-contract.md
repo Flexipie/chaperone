@@ -776,7 +776,7 @@ That `phase.entered` carries `merged_without_verdict: true` (events.md, Engine).
 `verify --work <id>` is what a lane runs in the background: `check run diff`, `tests`, `review`
 and `verdict` on the lane's commit, in that order, each exactly as that command runs it (the
 same events and keys, so a step on the same tree replays and starts no session). It takes the
-lane's run lock once for all four, so a second `verify` or `check run` on the lane meanwhile is
+lane's run lock once for every step, so a second `verify` or `check run` on the lane meanwhile is
 `conflict` (exit 4) and writes nothing. It stops at the first step that is refused
 `invalid_input` (nothing more written), whose `tests` did not pass, whose `review` is not
 complete or leaves blocking findings as the gate counts them (`findings.open_blocking`, complete
