@@ -30,7 +30,9 @@ use chaperone_core::stats::Cohort;
 use chaperone_core::usage::Roots;
 use chaperone_core::verdict;
 use chaperone_core::work::{UpdateInput, WorkItem, is_terminal};
-use chaperone_graph::{Companion, Required, code_globs, commands_in, declares, glob, pr_rules};
+use chaperone_graph::{
+    Companion, Required, case_catalogue, code_globs, commands_in, declares, glob, pr_rules,
+};
 use serde_json::{Map, Value, json};
 
 use crate::cli::{
@@ -1396,7 +1398,8 @@ fn run_verdict(ledger: &Ledger, db: &Path, work: i64, actor: &Actor) -> Result<O
 
 /// `check run plan`: the pipeline must name a `plan` check, and the lane's
 /// commit must change no code file against its base, as `diff` counts
-/// code, or the run is refused and names the owner's waiver. Then the plan
+/// code, or the run is refused and names the owner's waiver; so is a base
+/// profile whose `[cases]` does not load (`case_catalogue`). Then the plan
 /// file is read here and stored as evidence (redacted, which is what the
 /// reviewer is sent); the same plan on the same tree and pipeline replays. Else one fresh
 /// session on the pipeline's `plan` check (`plan::record`) in the
@@ -1425,6 +1428,7 @@ fn run_plan(
     let found = code_globs(Path::new("git"), &wt, Instant::now() + RUN_TIMEOUT)?;
     let globs = found.map_or_else(Vec::new, |f| f.code);
     no_code(&files, &globs, &head, work)?;
+    let catalogue = case_catalogue(Path::new("git"), &wt, Instant::now() + RUN_TIMEOUT)?;
     // Named as the store keeps it, redacted; written only once a session
     // runs on it (`plan::record`).
     let kept = Kept::of(&plan_text(file)?);
@@ -1441,6 +1445,7 @@ fn run_plan(
         plan: &kept,
         base: &base,
         cap: review::cut_cap(pipeline),
+        catalogue: &catalogue,
     };
     let store = Evidence::beside(db);
     one(plan::record(

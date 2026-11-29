@@ -1421,6 +1421,7 @@ fn attack(env: &Env, ledger: &Ledger, text: &str) -> Recorded {
         plan: &kept,
         base: "1111111",
         cap: Some(400),
+        catalogue: &[],
     };
     let me = lane_session();
     let got = plan::record(ledger, &me, input, &p, &agents, &dir, &given, &env.store);

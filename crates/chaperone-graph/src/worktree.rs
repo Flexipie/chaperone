@@ -215,6 +215,31 @@ pub fn pr_rules(bin: &Path, dir: &Path, deadline: Instant) -> Result<PrRules, Er
     Ok(rules)
 }
 
+/// `[cases]`: the states and inputs the plan check asks every plan about.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Cases {
+    catalogue: Vec<String>,
+}
+
+/// The `[cases] catalogue` of the base branch's [`REPO_PROFILE`] for the
+/// repo `dir` is in, never the worktree's copy; empty when there is no
+/// profile or no `[cases]`. A profile that is not TOML or a `[cases]` that
+/// does not load refuses. Only `check run plan` reads it, so a bad one
+/// refuses nothing else.
+pub fn case_catalogue(bin: &Path, dir: &Path, deadline: Instant) -> Result<Vec<String>, Error> {
+    let Some(found) = base_profile(bin, dir, deadline)? else {
+        return Ok(Vec::new());
+    };
+    let bad = |table: &str, e: toml::de::Error| {
+        Error::Invalid(format!("profile {}: {table}{}", found.at(), e.message()))
+    };
+    let mut profile: toml::Table = toml::from_str(&found.text).map_err(|e| bad("", e))?;
+    let cases = profile.remove("cases").map(toml::Value::try_into::<Cases>);
+    let cases = cases.transpose().map_err(|e| bad("[cases] ", e))?;
+    Ok(cases.map_or_else(Vec::new, |c| c.catalogue))
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Diff {

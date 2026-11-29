@@ -709,7 +709,7 @@ no code file against its base, as `diff` counts code (any file a `[diff] code` g
 branch's profile names, or not under `docs/` or ending in `.md`, with or without counted
 lines): the plan is attacked before code exists, so a commit with code is refused
 (`invalid_input`, giving the count of code files and lines, the first three paths and the
-owner's waiver), and a base profile `diff` refuses is refused here too. The plan file must be a
+owner's waiver), and a base profile `diff` refuses is refused here too. The base profile's `[cases] catalogue` (a list of strings; no profile or no `[cases]` is none) goes in the session's prompt with the plan's cases as the harness read them (`plan_check` in events.md), and a `[cases]` that does not load is refused here only: no other command reads it. The plan file must be a
 regular file (a link to one is followed; the type is checked before it is opened, so a FIFO is
 refused, against accidents rather than a lane swapping the file in between) of at most 64 KiB of
 UTF-8 text that is not blank; it may sit outside the worktree, where agents keep their plans.
