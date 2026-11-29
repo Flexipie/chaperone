@@ -2,6 +2,7 @@
 //! (`chaperone_core::slot`), and the slot `check run tests` takes.
 
 use std::convert::Infallible;
+use std::io::Write;
 use std::os::unix::process::ExitStatusExt;
 use std::path::PathBuf;
 use std::process::Command;
@@ -37,9 +38,11 @@ pub fn inherited() -> Option<String> {
 }
 
 /// A slot for `entry`, once its turn comes; each change in whom it waits
-/// for is one line on stderr.
+/// for is one line on stderr, if stderr is still open.
 pub fn take(entry: &Entry) -> Result<Held, CliError> {
-    let tell = |queue: &Queue, long: bool| eprintln!("{}", queue.waiting_line(entry, long));
+    let tell = |queue: &Queue, long: bool| {
+        let _ = writeln!(std::io::stderr(), "{}", queue.waiting_line(entry, long));
+    };
     Ok(slot::take(&dir()?, entry, tell)??)
 }
 
