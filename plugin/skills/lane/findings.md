@@ -40,9 +40,9 @@ Weigh it (`judgement.md` beside this file, "Weighing a finding"), then one of:
   are refused.
 
 Fix every blocking finding at once, then back to step 5 (smoke) and verify once. A third verify
-on this lane that stops at `review` or `verdict`: Needs you. A big fix round
-goes to a fresh subagent given the worktree, `lane-state.md` and the findings, so this
-session keeps a short report, not the whole fix.
+on this lane that stops at `review` or `verdict`: Needs you. Each fix round is one fix phase
+(SKILL.md "Conductor"), the findings in `lane-state.md`'s `Findings`. It weighs and fixes them
+and proposes each dispute and waiver with its reference; the conductor records them.
 
 ## Review not complete
 

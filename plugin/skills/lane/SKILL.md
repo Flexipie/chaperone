@@ -30,9 +30,31 @@ variable does not last between calls). The plan, handoff JSON and `lane-state.md
 
 ## Lane state
 
-Keep `$G/lane-state.md` current after every step: key, work id, branch, goal and done-when,
-decisions, plan path, status (done, next), each blocking finding and what you did with it.
-After a compaction, read it, then `chaperone work get $2`.
+Keep `$G/lane-state.md` current after every step, in the sections `${CLAUDE_SKILL_DIR}/phase.md`
+names ("The handover"): it is also what each phase starts from. Read it after every phase,
+not your memory of it. After a compaction, read it, then `chaperone work get $2`.
+
+## Conductor
+
+This session is the conductor: it claims, talks to the owner, records in the ledger and
+hands off. Each phase runs in a fresh subagent: plan (step 3), build (4), prove (5), one fix
+per review stop (6), and one per PR tail fix that needs a code change (7). It reads no code
+or diff beyond what a decision needs (the `path:line` of a dispute a phase proposes).
+
+Starting a phase:
+1. Write `Next` in `lane-state.md`: the step, and for a fix the findings to work.
+2. Hand off `active` with `next_action` `phase <name>: running (fresh subagent)`, so `work
+   get` shows it.
+3. The Agent tool, a fresh agent (never a fork), description `lane $2 phase <name>`, prompt:
+   "Read `${CLAUDE_SKILL_DIR}/phase.md`, then `$G/lane-state.md`, and do its Next." with
+   both paths written out. Wait for its result; never read its transcript.
+4. Record what it proposes (`finding accept|dispute|answer`), after weighing each as
+   `judgement.md` says; ask the owner what it returns as a question (Needs you).
+
+A small lane stays in one session: when the issue is docs-only or names one file, plan in
+this session, and when that plan estimates 50 added code lines or fewer, do every step here.
+Each phase pays its own start (these rules, the handover, the code read again), which a lane
+that small never grows past. Past the line, start phases from build on.
 
 ## 1. Claim
 
@@ -46,8 +68,8 @@ After a compaction, read it, then `chaperone work get $2`.
 ## 2. Understand
 
 Read `${CLAUDE_SKILL_DIR}/judgement.md`, then the task (`gh issue view` for a GitHub key, the tracker's tool
-otherwise), `chaperone spec get --key $0` (it may be `not_found`), then the code it
-touches. Then hand off progress with the goal:
+otherwise) and `chaperone spec get --key $0` (it may be `not_found`); the plan phase reads
+the code. Write `lane-state.md` with the task's text verbatim. Then hand off progress with the goal:
 the plan check, intent lens, verdict and PR body read `brief.goal` from the newest handoff.
 
 Every handoff is `chaperone work handoff $2 "$G/handoff.json"`. Each one replaces the last:
@@ -56,14 +78,15 @@ always write `summary`, `status`, `next_action` and the whole `brief`. Here: `st
 
 ## 3. Plan, before any code commit
 
-Write `$G/plan.md`: goal and done-when, the files and the change in each, the smoke (exact
+A plan phase reads the code it touches and writes `$G/plan.md`: goal and done-when, the files and the change in each, the smoke (exact
 commands and the output that proves the done-when), the tests the repo's bar asks for, a
 line `Estimated added code lines: N` (the harness reads it; past `code_lines` on v21 the plan
 check asks split, naming the slices, or keep whole, as a finding you answer), and for a bug the root cause as `file:line`.
 
-`chaperone check run plan --work $2 --file "$G/plan.md"`, in the background (a model session,
+The conductor runs `chaperone check run plan --work $2 --file "$G/plan.md"`, in the background (a model session,
 up to `plan_timeout` seconds). Then:
-- `outcome` `ran`: the gate is met. Fix the plan for each finding that holds; a `question`
+- `outcome` `ran`: the gate is met. A fresh plan phase, given the findings in `Next`, fixes
+  the plan for each that holds and proposes an answer for each; a `question`
   or one that needs a product call is Needs you. Run again only after a real design change
   (each run is a paid session; the same plan replays). Then, before the diff check, answer
   every finding (`finding list --work $2` lists them, `check` `plan_check`):
@@ -83,7 +106,7 @@ what the base profile's `[diff] code` names.
 
 ## 4. Implement
 
-Heavy work shares the machine's slots with every lane (`chaperone slot list` shows who holds
+A build phase does this step. Heavy work shares the machine's slots with every lane (`chaperone slot list` shows who holds
 and waits): run each test run you start as `chaperone slot run -- <command>`. Lint, format and
 type checks run outside it, and so do `chaperone check run` and `verify`, which take a slot
 themselves where they need one. A wait the slot says is 10 minutes or more goes in
@@ -108,7 +131,8 @@ the tree clean. Write no comment the repo's rules do not keep, and cut those you
 
 ## 5. Smoke, on the commit you will hand off
 
-Before every verify: the review and the verdict read the smoke on the commit, and a NO
+A prove phase does this step, and a fix phase ends with it on its last commit. A smoke the
+phase returns as past its time cap, the conductor records in the background. Before every verify: the review and the verdict read the smoke on the commit, and a NO
 stands for the tree even if a smoke comes later. Every new commit needs a new one.
 
 `chaperone check run smoke --work $2`. `result` `fail`: read its `commands`, fix, commit, run
@@ -131,7 +155,8 @@ bash -c '<start it>; pid=$!; trap "kill $pid" EXIT; <use it>'`; never kill `slot
 
 ## 6. Verify
 
-Not while an open question is unanswered (Needs you).
+Not while an open question is unanswered (Needs you). The conductor runs it; each stop that
+needs a commit is one fix phase, with what stopped it in `Next`.
 
 `chaperone verify --work $2` with `run_in_background: true`, then end the turn (it can take
 45 minutes). Never commit while it runs. Its `stopped`, by `check` and `why`:
@@ -168,7 +193,8 @@ then name it in the ready handoff's `pull_request`, which records it as the lane
 
 Then the PR's CI and review threads are yours; CI is no chaperone check. `gh pr checks <n>
 --watch --fail-fast` with `run_in_background: true`, then end the turn; never a poll loop.
-Read its output, not its exit (red and none both exit 1):
+Read its output, not its exit (red and none both exit 1). Each fix below that needs a code
+change is one fix phase, given the log's tail, the thread or the finding in `Next`:
 - "no checks reported" right after a push may be CI not queued yet: watch once more as
   `sleep 60; gh pr checks <n> --watch --fail-fast`. Still none, or checks that never start:
   say so in the ready handoff's `summary`.
