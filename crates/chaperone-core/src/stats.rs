@@ -375,6 +375,16 @@ impl Lane {
                 out.entry(lens).or_default()[outcome] += 1;
             }
         }
+        // The newest daisy PR review's, as `daisy` (#349): the lane labels each.
+        let daisy = self.reviews.iter().filter(|r| r.check == "pr_review");
+        if let Some(r) = daisy.max_by_key(|r| (r.job, r.event)) {
+            for f in &r.findings {
+                let settled = self.settled.get(&(r.event, f.key.clone()));
+                let label = settled.and_then(|(.., label)| label.as_deref());
+                let outcome = OUTCOMES.iter().position(|o| Some(*o) == label);
+                out.entry("daisy".into()).or_default()[outcome.unwrap_or(4)] += 1;
+            }
+        }
         out
     }
 

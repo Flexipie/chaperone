@@ -37,6 +37,11 @@
 #   limit `dispute_attempts` turns it on (v20 has none, so its disputes stay the owner's) and
 #   caps a commit's rulings with no answer. In a week 17 stops waited on an owner waiver, most
 #   for a dispute the lane had already argued.
+# - Daisy's PR review is read (#349): ready waits while a finding of the lane's newest recorded
+#   `pr_review` that ran has no outcome (`pr_review_labelled`), which the lane gives with
+#   `finding label` (`fixed` there too). No review recorded, or only a record of why there is
+#   none, holds nothing: daisy off or down never stops a lane. Lanes handed off ready with
+#   daisy's review unread, its findings without an outcome.
 #
 # From v21 on, v20 is not edited (but #337), and v21 is the id edited in place (#244's rule, moved from
 # v20): a lane stamped with an older v21 hash still loads this document by id. v21 names
@@ -245,6 +250,11 @@ fn = "all"
 args = { of = ["verdict_is_yes", "verdict_on_head"] }
 
 [[gate]]
+id = "pr_review_labelled"
+fn = "eq"
+args = { field = "pr_review.unlabelled", value = 0 }
+
+[[gate]]
 id = "pr_merged"
 fn = "eq"
 args = { field = "pr.merged", value = true }
@@ -267,7 +277,7 @@ to = "ready"
 requires = [
   "stamp_ok", "no_uncounted_files", "review_complete",
   "no_blocking_findings", "plan_or_no_code", "smoke_or_no_code", "verdict_is_yes",
-  "verdict_on_head",
+  "verdict_on_head", "pr_review_labelled",
 ]
 
 [[transition]]

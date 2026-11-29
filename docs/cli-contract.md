@@ -131,7 +131,7 @@ Every write except `migrate` and `hook` also takes `--agent` and `--session`, an
 | `verify` | `--work <id>` | write |
 | `pr open` | `--work <id> [--title <t>] [--draft]` | write, pushes, calls gh |
 | `merge` | `--work <id> [--head <sha>]` | write, calls gh and herdr |
-| `reviews record` | `--work <id> --job <daisy job id>` | write |
+| `reviews record` | `--work <id> (--job <daisy job id> \| --none <why>)` | write |
 | `reviews get` | `<job id> [--wait] [--timeout-secs <n>]` (accepted for the path swap; a recorded job answers at once) | read |
 | `review eval` | `--repos <dir> [--set <file>] [--only <name>] [--runs <n>]` | read, runs review sessions |
 | `jobs get` | `<job id>` | read |
@@ -143,7 +143,7 @@ Every write except `migrate` and `hook` also takes `--agent` and `--session`, an
 | `finding waive` | `<event> <key> --reason <r> --kind <kind> [--ref <ref>]` | write |
 | `finding accept` | `<event> <key> --reason <r>` | write |
 | `finding answer` | `<event> <key> --reason <r>` | write |
-| `finding label` | `<event> <key> --outcome wrong\|intentional\|did_not_matter --reason <r>` | write |
+| `finding label` | `<event> <key> --outcome wrong\|intentional\|did_not_matter\|fixed --reason <r>` | write |
 | `finding overturn` | `<event> <key> --reason <r>` | write |
 | `evidence show` | `<sha256 or prefix>` | read, no ledger |
 | `migrate` | (uses `--db`; no actor flags) | write, no event |
@@ -254,8 +254,9 @@ can tell a noisy lens from a lane that did not read the finding. It appends a
 `finding.updated` that keeps the finding's status and carries `label`: `wrong` (it does not
 hold), `intentional` (real, left as it is on purpose) or `did_not_matter` (real, not worth a
 change), with `--reason` as for `dispute`. Only from a session that has held the lane, on an
-`open` finding of a harness review whose severity does not block; never a gate, and the
-finding still lists as open, with its outcome. Any other finding is `invalid_input` and an
+`open` finding of a harness review whose severity does not block, or (#349) an `open` finding of
+any severity of a daisy `pr_review`, which alone also takes `fixed` (fixed in the lane: no verifier
+rules on daisy's findings); the finding still lists as open, with its outcome. Any other finding is `invalid_input` and an
 unknown one `not_found`; nothing is written. A real move later replaces it as the newest. It
 prints as `dispute` does.
 
@@ -268,6 +269,10 @@ the lane's own plan waiver and size reason (#340), with `check overturn`, and th
 extra review round (#341), with `check waive rounds`. Its Size line adds
 `over the cap of <cap>: <why>` when the diff adds more code lines than the cap a pipeline's
 review asks about (v21 on), the why the newest size waiver's note, or `no reason recorded`.
+With a daisy PR review recorded (#349) it adds `Daisy review: job <job> on <head>, score <score>`
+and each of that review's findings as the open ones are listed, with its outcome or `no outcome
+given`; with a `--none` record after it, or none that ran, `No daisy review of the head: <why>`.
+A lane with neither shows no such lines.
 
 `finding list` is new (#212). It prints, oldest first, every finding of the lane's complete
 harness reviews (`check.finished` `review` from the harness with `complete: true`), of any
@@ -320,7 +325,8 @@ Each lane is `{id, title, kind, pipeline_id, claimed_at, merged_at, claim_to_mer
 - `commits_after_handoff` is always null: it is a git count (events.md, PR), not a ledger read.
 - `sources` names where the numbers came from: `reviews`, the checks its reviews came from (`local_review`, `pr_review`, `review`), and `ready_point`, which point the after-handoff count used (`handoff`, `verdict`, `pr_opened`, or null with none). `tokens.steps` is keyed by its step.
 
-`cohort` has `lanes`, `with_pr`, `merged`, `too_few_lanes` (under 25: flagged, not scored), `claim_to_merge_h_median`, `tokens` (the lanes' `{total, steps}` summed per step, null with no usage; a message recorded on two lanes of the cohort, which usage's worktree match allows, counts on each), `attention` (summed per type), `waivers` (summed per kind), `accepted_without_ref` (every lane's, as `{work_id, finding}`), R11's first five (`lanes_with_usage` (lanes with a parent `input_total`), `peak_context_median`, `context_tokens_per_merged_pr_median` (parent `input_total` over the PR count, merged lanes with usage), `lanes_peak_over_500k`; `lanes_reviewed` (lanes with a recorded review: the coverage of row 2's sums), `flat_rounds`, `reraised_findings`; `lanes_head_reviewed`; `lanes_with_commits_after_handoff`, `verified_findings`, `verified_findings_after_handoff`; `lanes_plan_checked`, `plan_check_skipped` and `quality_gate_skipped` (counts by reason), `lanes_quality_gated`, `lanes_verdict_on_head`, the last two over lanes with a PR as R11 defines, `lanes_size_waived` (lanes the owner raised the size cap for, to compare their rounds and escapes), `lanes_over_cap` and `lanes_with_cut_finding` (lanes reviewed past the cap, and those of them with a `cut:` finding), `lanes_estimated` and `lanes_over_estimate` (lanes with a `size_estimate`, and those of them whose measured lines are past 1.5 times the estimate)), `finding_outcomes`, and `missing`. `finding_outcomes` counts, per lens (`none` when a finding names none), each finding of a counted, not carried harness `review` on a merged lane (`merged`) by outcome, from its newest `finding.updated` (#279): `fixed` (status `fixed`, or waived `fixed`), `wrong` (`refuted`, a dispute the verifier upheld included (#339), or waived `disproved`), `intentional` (waived `accepted`, `scope` or `deferred`: real, deliberately not changed in the PR), `did_not_matter` (ruled `unproven` by the verifier and not settled since) and `unlabelled` (anything else: a waiver written before waivers had kinds, an answered question, or any finding still unsettled when it merged, since the verifier rules `fixed` only on blocking ones). A finding whose newest move is the lane's `finding label` (#326) counts under its label instead. A `same_as` repeat is left out; `reraised_findings` counts it. A key a later round raises again counts once, as its newest copy, the one `pr open` lists. Every lens lists all five, so its false-alarm rate is `wrong` plus `did_not_matter` over their sum, and `unlabelled` shows how much is unknown. Nothing is guessed: a finding gone in a later round is not read as fixed. A median is over the non-null lane values, rounded to two decimals, and null when there are none. `missing` maps each cohort number printed as null because nothing records its input (by its cohort name; the lane fields of the same rows are null for the same reason) to what it needs: `lanes_with_commits_after_handoff` always, the three token numbers of row 1 when no lane in the cohort has a parent `input_total` (`lanes_peak_over_500k` is then null, not 0), and every review number when no lane in the cohort has a recorded review (with one, a lane without a review counts as unreviewed, not unknown). `sources` counts the lanes per review check (`reviews`) and per ready point (`ready_point`).
+`cohort` has `lanes`, `with_pr`, `merged`, `too_few_lanes` (under 25: flagged, not scored), `claim_to_merge_h_median`, `tokens` (the lanes' `{total, steps}` summed per step, null with no usage; a message recorded on two lanes of the cohort, which usage's worktree match allows, counts on each), `attention` (summed per type), `waivers` (summed per kind), `accepted_without_ref` (every lane's, as `{work_id, finding}`), R11's first five (`lanes_with_usage` (lanes with a parent `input_total`), `peak_context_median`, `context_tokens_per_merged_pr_median` (parent `input_total` over the PR count, merged lanes with usage), `lanes_peak_over_500k`; `lanes_reviewed` (lanes with a recorded review: the coverage of row 2's sums), `flat_rounds`, `reraised_findings`; `lanes_head_reviewed`; `lanes_with_commits_after_handoff`, `verified_findings`, `verified_findings_after_handoff`; `lanes_plan_checked`, `plan_check_skipped` and `quality_gate_skipped` (counts by reason), `lanes_quality_gated`, `lanes_verdict_on_head`, the last two over lanes with a PR as R11 defines, `lanes_size_waived` (lanes the owner raised the size cap for, to compare their rounds and escapes), `lanes_over_cap` and `lanes_with_cut_finding` (lanes reviewed past the cap, and those of them with a `cut:` finding), `lanes_estimated` and `lanes_over_estimate` (lanes with a `size_estimate`, and those of them whose measured lines are past 1.5 times the estimate)), `finding_outcomes`, and `missing`. `finding_outcomes` counts, per lens (`none` when a finding names none), each finding of a counted, not carried harness `review` on a merged lane (`merged`) by outcome, from its newest `finding.updated` (#279): `fixed` (status `fixed`, or waived `fixed`), `wrong` (`refuted`, a dispute the verifier upheld included (#339), or waived `disproved`), `intentional` (waived `accepted`, `scope` or `deferred`: real, deliberately not changed in the PR), `did_not_matter` (ruled `unproven` by the verifier and not settled since) and `unlabelled` (anything else: a waiver written before waivers had kinds, an answered question, or any finding still unsettled when it merged, since the verifier rules `fixed` only on blocking ones). A finding whose newest move is the lane's `finding label` (#326) counts under its label instead. A `same_as` repeat is left out; `reraised_findings` counts it. A key a later round raises again counts once, as its newest copy, the one `pr open` lists. A merged lane's newest daisy `pr_review` that ran (#349) adds each of
+its findings under `daisy`, by its `finding label` (`fixed` included), else `unlabelled`. Every lens lists all five, so its false-alarm rate is `wrong` plus `did_not_matter` over their sum, and `unlabelled` shows how much is unknown. Nothing is guessed: a finding gone in a later round is not read as fixed. A median is over the non-null lane values, rounded to two decimals, and null when there are none. `missing` maps each cohort number printed as null because nothing records its input (by its cohort name; the lane fields of the same rows are null for the same reason) to what it needs: `lanes_with_commits_after_handoff` always, the three token numbers of row 1 when no lane in the cohort has a parent `input_total` (`lanes_peak_over_500k` is then null, not 0), and every review number when no lane in the cohort has a recorded review (with one, a lane without a review counts as unreviewed, not unknown). `sources` counts the lanes per review check (`reviews`) and per ready point (`ready_point`).
 
 `pipeline current` (#106) prints `{id, hash, newer}`: the pipeline a new claim stamps by default (`v21`), and in `newer` the `{id, hash}` of each embedded document newer than it that a first claim may opt into with `work claim --pipeline` (none today). Skills read the version from here rather than naming one, so a lane's stamp and its skill cannot disagree.
 
@@ -728,6 +734,11 @@ It prints what `check record` prints.
 the lane; the newest one, the owner's or the harness's extra round, is that lane's limit, in place of the pipeline's. `--rounds` is
 required with `rounds` and refused with `plan` and `size`, as `--lines` is refused with `rounds`.
 
+On v21 the ready row also needs `pr_review_labelled` (#349), last: `pr_review.unlabelled`, the
+findings of the lane's newest daisy `pr_review` that ran (by job) still `open` with no
+`finding label`, is 0. It is 0 with no such review, so a lane whose repo has daisy off, or whose
+review never ran (daisy down, failed, timed out: `reviews record --none`), is never held by it.
+
 On v21 `done_verdict` is also met by `pr_merged`: the lane's current PR has a `pr.merged`
 (`pr.merged`), so after an owner merge with no verdict on the head the lane still hands off done.
 That `phase.entered` carries `merged_without_verdict: true` (events.md, Engine).
@@ -861,7 +872,11 @@ answer or send-back, which records its own attention, and `merge`'s notice) or `
 Both are writes, so `DAISY_CLI_READONLY=1` refuses them as any other.
 
 `reviews record` reads `daisy-cli reviews get <job>`. That is the CLI's only call into
-daisy. A job that is not done (`data.done` false, status `queued` or `running`) appends
+daisy. With `--none <why>` (#349) it calls nothing: it appends one `check.finished` `pr_review`
+`skipped` with no job and `reason` the why (one line, as `--reason`), on the head of the lane's
+worktree, keyed `review:<work>:none:<head>`, so the same why again replays and another on that
+head is a `conflict`. It changes no `daisy_review.state`. The reviewer's tokens are daisy's:
+no lane count (`usage`, `stats`, the PR body's Tokens) includes them. A job that is not done (`data.done` false, status `queued` or `running`) appends
 `check.requested`. A done job with status `reviewed` or `posted` appends `check.finished`
 `ran` with `producer {kind: daisy_worker, job}`. A done job with status `failed` or
 `cancelled` appends `check.finished` `skipped` with `reason` that status. It projects

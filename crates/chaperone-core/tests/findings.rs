@@ -545,8 +545,8 @@ fn the_lane_defers_a_review_finding_it_cannot_fix() {
 /// The lane labels an open harness review finding that does not block
 /// with its outcome (#326): the status stays, so it still lists as open,
 /// and nothing is written for a refusal: a blocking, settled, disputed or
-/// other check's finding, an unknown outcome, no reason, or a session that
-/// never held the lane.
+/// other check's finding, an unknown outcome, `fixed` (a daisy PR review's
+/// only), no reason, or a session that never held the lane.
 #[test]
 fn the_lane_labels_a_finding_it_leaves_open() {
     let (_dir, path, ledger) = common::ledger();
@@ -586,6 +586,7 @@ fn the_lane_labels_a_finding_it_leaves_open() {
         ("1", (check, "s"), "wrong", "r", not_one),
         ("1", (check, "d"), "wrong", "r", not_one),
         ("1", (check, "n"), "nope", "r", "outcome is one of"),
+        ("1", (check, "n"), "fixed", "r", "outcome is one of"),
         (
             "1",
             (check, "n"),

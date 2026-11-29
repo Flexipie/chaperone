@@ -834,13 +834,18 @@ pub enum ReviewCmd {
 pub enum ReviewsCmd {
     /// Read a daisy review job with `daisy-cli reviews get` and record it on
     /// a work item: requested while it runs, finished (with its findings)
-    /// once done. Recording the same state again writes nothing
+    /// once done. Recording the same state again writes nothing. With
+    /// --none, record why the lane's head has no daisy PR review instead
     Record {
         #[arg(long)]
         work: i64,
         /// The daisy review job id
-        #[arg(long)]
-        job: i64,
+        #[arg(long, required_unless_present = "none", conflicts_with = "none")]
+        job: Option<i64>,
+        /// Why there is no review (daisy not running, the review failed, it
+        /// did not finish in the time stated); one line
+        #[arg(long, value_name = "WHY")]
+        none: Option<String>,
         #[command(flatten)]
         actor: ActorArgs,
     },
@@ -970,8 +975,9 @@ pub struct LabelArgs {
     #[command(flatten)]
     pub finding: FindingArgs,
     /// wrong: it does not hold; intentional: real, left as it is on purpose;
-    /// did_not_matter: real, not worth a change
-    #[arg(long, value_parser = PossibleValuesParser::new(LANE_OUTCOMES))]
+    /// did_not_matter: real, not worth a change; fixed (a daisy PR review's
+    /// only): fixed in the lane
+    #[arg(long, value_parser = PossibleValuesParser::new(LANE_OUTCOMES.iter().chain(&["fixed"])))]
     pub outcome: String,
 }
 

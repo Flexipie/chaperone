@@ -225,12 +225,12 @@ pub struct BlockingFinding {
     pub title: String,
 }
 
-/// A finding of a complete harness review or of the newest plan check
-/// ([`Ledger::lane_findings`]).
+/// A finding of a complete harness review, of the newest plan check or of
+/// the newest daisy PR review that ran ([`Ledger::lane_findings`]).
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct LaneFinding {
     pub check_event_id: i64,
-    /// `review` or `plan_check`.
+    /// `review`, `plan_check` or `pr_review`.
     pub check: String,
     pub finding_key: String,
     pub severity: String,
@@ -274,6 +274,15 @@ pub(crate) const PLAN_FINDINGS: &str = "check_event_id = (
     SELECT coalesce(json_extract(payload_json, '$.carried_from'), id) FROM events
      WHERE lane_id = ?1 AND kind = 'check.finished'
       AND json_extract(payload_json, '$.check') = 'plan_check' ORDER BY id DESC LIMIT 1)";
+
+/// The id of lane `?1`'s newest daisy PR review that ran, by job (daisy's
+/// ids only go up), as a subquery; null with none. Its findings are those
+/// the lane gives an outcome before it is ready (#349).
+pub(crate) const NEWEST_PR_REVIEW: &str = "(SELECT id FROM events
+     WHERE lane_id = ?1 AND kind = 'check.finished'
+      AND json_extract(payload_json, '$.check') = 'pr_review'
+      AND json_extract(payload_json, '$.outcome') = 'ran'
+     ORDER BY json_extract(payload_json, '$.job') DESC, id DESC LIMIT 1)";
 
 /// The SQL condition on a `findings` row raised by any of lane `?1`'s
 /// plan checks.
@@ -1247,6 +1256,74 @@ impl Ledger {
         })
     }
 
+    /// Why lane `work` has no daisy PR review of `head` (#349): one jobless
+    /// `check.finished` `pr_review` `skipped` with `reason`. The same
+    /// reason again replays; another on the same head conflicts.
+    pub fn review_none(
+        &self,
+        actor: &Actor,
+        work: i64,
+        head: &str,
+        reason: &str,
+    ) -> Checked<Recorded> {
+        if !one_line(reason) {
+            return invalid(format!(
+                "--none is one non-blank line of at most {NOTE_CHARS} characters"
+            ));
+        }
+        let mut p = Payload {
+            check: Some("pr_review".into()),
+            head_sha: Some(head.into()),
+            outcome: Some("skipped".into()),
+            ..Payload::default()
+        };
+        p.rest.insert("reason".into(), json!(reason));
+        let key = format!("review:{work}:none:{head}");
+        let (applied, _) = self.apply_planned(
+            actor,
+            Some(&key),
+            None,
+            false,
+            |_, _| Ok(Ok(check_event(EventKind::CheckFinished, work, p))),
+            |_, _, _| Ok(()),
+        )?;
+        Ok(recorded(applied, Some(work)))
+    }
+
+    /// Lane `work`'s newest daisy PR review that ran, as `{job, head_sha,
+    /// score}`, and the reason of a `skipped` one recorded after it.
+    pub fn pr_review(&self, work: i64) -> Result<(Option<Value>, Option<String>), LedgerError> {
+        let ran: Option<Value> = self
+            .conn()
+            .query_row(
+                &format!(
+                    "SELECT json_object('job', payload_json->'$.job',
+                       'head_sha', payload_json->>'$.head_sha', 'score', payload_json->'$.score')
+                     FROM events WHERE id = {NEWEST_PR_REVIEW}"
+                ),
+                [work],
+                |r| r.get::<_, String>(0),
+            )
+            .optional()?
+            .and_then(|s| serde_json::from_str(&s).ok());
+        let skipped = self
+            .conn()
+            .query_row(
+                &format!(
+                    "SELECT payload_json->>'$.reason' FROM events
+                      WHERE lane_id = ?1 AND kind = 'check.finished'
+                        AND payload_json->>'$.check' = 'pr_review'
+                        AND payload_json->>'$.outcome' = 'skipped'
+                        AND id > coalesce({NEWEST_PR_REVIEW}, 0)
+                      ORDER BY id DESC LIMIT 1"
+                ),
+                [work],
+                |r| r.get(0),
+            )
+            .optional()?;
+        Ok((ran, skipped))
+    }
+
     /// Daisy's `ReviewView` for a recorded job. Free text is null.
     pub fn review_get(&self, job: i64) -> Checked<Value> {
         Ok(review_view(self.conn(), job)?.ok_or(Refusal::NotFound {
@@ -1422,15 +1499,17 @@ impl Ledger {
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
-    /// Lane `id`'s findings of every complete harness review and of its
-    /// newest plan check, oldest first, each with the reason of
+    /// Lane `id`'s findings of every complete harness review, of its
+    /// newest plan check and of its newest daisy PR review, oldest first, each with the reason of
     /// its newest move and whether it still blocks by the gate's rule (a
     /// plan check's never does).
     pub fn lane_findings(&self, id: i64) -> Result<Vec<LaneFinding>, LedgerError> {
         findings_where(
             self.conn(),
             id,
-            &format!("{COMPLETE_REVIEWS} OR {PLAN_FINDINGS}"),
+            &format!(
+                "{COMPLETE_REVIEWS} OR {PLAN_FINDINGS} OR check_event_id = {NEWEST_PR_REVIEW}"
+            ),
         )
     }
 
