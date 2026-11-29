@@ -892,3 +892,28 @@ fn ready_to_merge_and_questions_open_at_merge() {
     assert_eq!(cohort["questions_open_at_merge"], 2);
     assert_eq!(cohort["lanes_with_questions_open_at_merge"], 1);
 }
+
+/// A revert names the commit it reverts, or the PR: by `Reverts` (GitHub's
+/// revert PR body) or in a squashed revert PR's subject.
+#[test]
+fn what_a_commit_message_reverts() {
+    use chaperone_core::stats::{Reverted, reverts};
+    let git =
+        "Revert \"stats: x\"\n\nThis reverts commit 8C0BBC374229372B80AD46A25462F41140CAF112.\n";
+    assert_eq!(
+        reverts("o/r", git),
+        [Reverted::Sha(
+            "8c0bbc374229372b80ad46a25462f41140caf112".into()
+        )]
+    );
+    let squashed = "Revert \"stats: x (#350)\" (#351)\n\nReverts O/R#350\n";
+    assert_eq!(reverts("o/r", squashed), [Reverted::Pr("o/r#350".into())]);
+    for none in [
+        "fix: x (#3)",
+        "This reverts commit abc.",
+        "Reverts the cache",
+        "Revert \"x\" (#4)",
+    ] {
+        assert_eq!(reverts("o/r", none), [], "{none}");
+    }
+}

@@ -1152,3 +1152,58 @@ impl Ledger {
         Ok(Ok(json!({ "versions": out })))
     }
 }
+
+/// What a base-branch commit message says it reverts.
+#[derive(Debug, PartialEq)]
+pub enum Reverted {
+    /// A commit, from `This reverts commit <sha>` (`git revert`, GitHub's
+    /// revert button).
+    Sha(String),
+    /// A PR, lowercased `owner/repo#N`: from `Reverts <owner/repo>#N` (a
+    /// GitHub revert PR's body) or a subject `Revert "... (#N)"` (a squashed
+    /// revert PR), `#N` read in `repo`.
+    Pr(String),
+}
+
+/// Every [`Reverted`] in `message`, a commit on `repo`'s base branch.
+pub fn reverts(repo: &str, message: &str) -> Vec<Reverted> {
+    let mut out = Vec::new();
+    for (i, m) in message.match_indices("This reverts commit ") {
+        let rest = &message[i + m.len()..];
+        let sha = &rest[..rest.len()
+            - rest
+                .trim_start_matches(|c: char| c.is_ascii_hexdigit())
+                .len()];
+        if (7..=40).contains(&sha.len()) {
+            out.push(Reverted::Sha(sha.to_lowercase()));
+        }
+    }
+    let number = |s: &str| {
+        let n = &s[..s.len() - s.trim_start_matches(|c: char| c.is_ascii_digit()).len()];
+        (!n.is_empty()).then(|| n.to_string())
+    };
+    for (i, m) in message.match_indices("Reverts ") {
+        let rest = &message[i + m.len()..];
+        if let Some((pr_repo, n)) = rest.split_once('#')
+            && pr_repo.contains('/')
+            && !pr_repo.contains(char::is_whitespace)
+            && let Some(n) = number(n)
+        {
+            out.push(Reverted::Pr(format!("{pr_repo}#{n}").to_lowercase()));
+        }
+    }
+    let subject = message.lines().next().unwrap_or_default();
+    let quoted = subject
+        .strip_prefix("Revert \"")
+        .and_then(|q| q.rsplit_once('"'));
+    if let Some((title, _)) = quoted
+        && let Some((_, n)) = title.rsplit_once("(#")
+        && let Some(n) = n
+            .strip_suffix(')')
+            .filter(|n| number(n).as_deref() == Some(n))
+    {
+        out.push(Reverted::Pr(format!("{repo}#{n}").to_lowercase()));
+    }
+    out.dedup();
+    out
+}
