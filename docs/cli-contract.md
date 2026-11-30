@@ -876,7 +876,7 @@ lane has no PR recorded, the create gains `--assignee <assignee>` and the edit o
 `git status` gets 120 s, the push's limit (a large repo under load passed 10 s). With none of
 these keys, the gh calls and the body are as above.
 
-`merge --work <id> [--head <sha>]` is the owner's merge of the lane's PR (its `pr_ref`). `--head` is the head the owner confirms; it defaults to the newest
+`merge --work <id> [--head <sha>] [--rating clean|rework|bad]` is the owner's merge of the lane's PR (its `pr_ref`). `--head` is the head the owner confirms; it defaults to the newest
 handoff's commit. It refuses (`invalid_input`, no `gh pr merge`) a session or an agent that has
 claimed or taken over the lane, a lane with no PR, a verdict that is not YES or not on the handoff
 head, a handoff head that is not `--head`, a lane that is not ready (unless its merge is
@@ -890,7 +890,7 @@ recorded, is `internal`. When the lease is live it instead tells the lane's reco
 hand off done: `herdr agent prompt <agent> <text>` (found on
 `PATH`, 30 s), the text naming the PR, the merge commit and the item's `source_key` (else
 `work <id>`). Best effort: a prompt that fails is reported, never an error after the merge. It
-prints `{work_id, pr, merge_sha, done_by, told, tell_error}`: `done_by` is `merge` (this run
+prints `{work_id, pr, merge_sha, done_by, told, tell_error, rating}`: `done_by` is `merge` (this run
 handed off done), `already` (the lane was done) or `lane` (its lease is live, so the lane hands
 off done itself, and a run after the lease lapses finishes it); `told` is true when the prompt
 reached the agent, and `tell_error` says why it did not (else null). `--rating` then rates the
