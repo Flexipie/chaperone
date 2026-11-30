@@ -32,8 +32,8 @@
   nothing failed, and that the flow next to it still works.
 - Each new branch (a cap, a deadline, a fallback) is reached through its real caller, and
   something shows it ran.
-- The evidence is the commands and their real output. The intent lens and the verdict read
-  it and judge whether it shows the goal.
+- The evidence is the commands and their real output. The review reads it and judges whether
+  it shows the goal.
 - Stop every server you started; other lanes share the machine.
 
 ## Tests
