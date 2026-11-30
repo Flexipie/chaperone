@@ -104,6 +104,8 @@ fn env(claude: Value, codex: Value, diff_bytes: usize) -> Env {
         assets: Vec::new(),
         over_cap: None,
         since: None,
+        cases: String::new(),
+        test_bar: None,
     };
     let store = Evidence::beside(&dir.path().join("ledger.db"));
     Env {
@@ -844,7 +846,7 @@ fn a_crash_before_the_rulings_is_finished_by_a_rerun() {
     let run = review::run(&plan.lenses, true, &agents, &dir, &env.facts, &env.store).unwrap();
     let found: Vec<_> = run.found().cloned().collect();
     let verified = review::verify(
-        &plan.verifier,
+        plan.verifier.as_ref().unwrap(),
         &agents,
         &dir,
         &env.facts,
@@ -1030,7 +1032,7 @@ fn a_repeat_of_a_waived_finding_is_marked_same_and_does_not_block() {
         );
         let (dir, agents) = (env.checkout(), env.agents());
         let v = review::verify(
-            &plan.verifier,
+            plan.verifier.as_ref().unwrap(),
             &agents,
             &dir,
             &env.facts,
@@ -1202,6 +1204,8 @@ fn judge_with(env: &Env, ledger: &Ledger, head: &str, tree: &str, smoke: bool) -
         assets: Vec::new(),
         over_cap: None,
         since: None,
+        cases: String::new(),
+        test_bar: None,
     };
     let (dir, agents) = (env.checkout(), env.agents());
     let got = verdict::record(

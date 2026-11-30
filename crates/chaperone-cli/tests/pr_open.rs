@@ -677,10 +677,25 @@ fn pr_open_lists_the_cases_to_check_by_hand() {
     ledger
         .apply(&actor, None, "2026-11-27T00:00:00.000Z", m)
         .unwrap();
+    // A lean1 verdict copied past its one review says which commit it read.
+    let why = "Reviewed at abc, which said no; commits after it are not rechecked. w";
+    let p = json!({"check": "merge_verdict", "outcome": "ran", "head_sha": head,
+        "decision": "yes", "after_review": true, "why": why,
+        "producer": {"kind": "harness", "bin": "chaperone", "version": "0"}});
+    let m = Mutation::Event {
+        kind: EventKind::CheckFinished,
+        lane_id: Some(1),
+        spec_id: None,
+        payload: serde_json::from_value(p).unwrap(),
+    };
+    ledger
+        .apply(&actor, None, "2026-11-27T00:00:01.000Z", m)
+        .unwrap();
     lane.run("lane", &["pr", "open", "--work", "1"]);
     let body = lane.file("body.md");
     let hand = "\nCheck by hand:\n- s (hand: a screen)\n- g (run): no case line in the smoke\n";
     assert!(body.contains(hand), "{body}");
+    assert!(body.contains(&format!("- Verdict: {why}\n")), "{body}");
 }
 
 const RULES: &str = "[pr]\nflow = \"pr\"\ntitle = \"{type}({key}): {text}\"\n\

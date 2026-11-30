@@ -227,7 +227,7 @@ pub fn run(
         } => {
             let actor = actor.resolve();
             let item = ledger.work_get(id, &ledger.now()?)??;
-            if item.pipeline_id.as_deref() == Some("v21") {
+            if matches!(item.pipeline_id.as_deref(), Some("v21" | "lean1")) {
                 return one(merged_on_github(
                     ledger,
                     &actor,

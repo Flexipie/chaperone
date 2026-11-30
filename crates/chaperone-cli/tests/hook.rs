@@ -196,24 +196,26 @@ fn pre_bash_denies_what_the_binary_owns() {
     }
 }
 
-/// From v21 a lane opens or edits its PR with gh when `pr open` will not;
-/// it still never merges it.
+/// From v21, and on lean1, a lane opens or edits its PR with gh when `pr
+/// open` will not; it still never merges it.
 #[test]
 fn pre_bash_on_v21_lets_the_lane_open_its_pr_but_not_merge_it() {
-    let lane = Lane::on("v21");
-    let bash = |command: &str| json!({"tool_input": {"command": command}});
-    for command in ["gh pr create --fill", "gh pr edit 5 --title x"] {
+    for pipeline in ["v21", "lean1"] {
+        let lane = Lane::on(pipeline);
+        let bash = |command: &str| json!({"tool_input": {"command": command}});
+        for command in ["gh pr create --fill", "gh pr edit 5 --title x"] {
+            assert_eq!(
+                lane.hook(Some("1"), "pre-bash", bash(command)),
+                "",
+                "{pipeline}: {command}"
+            );
+        }
+        let out = lane.json("pre-bash", bash("gh pr merge 5 --squash"));
         assert_eq!(
-            lane.hook(Some("1"), "pre-bash", bash(command)),
-            "",
-            "{command}"
+            out["hookSpecificOutput"]["permissionDecision"], "deny",
+            "{out}"
         );
     }
-    let out = lane.json("pre-bash", bash("gh pr merge 5 --squash"));
-    assert_eq!(
-        out["hookSpecificOutput"]["permissionDecision"], "deny",
-        "{out}"
-    );
 }
 
 #[test]

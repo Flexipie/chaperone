@@ -334,6 +334,11 @@ fn at_cap(ledger: &Ledger, item: &WorkItem, work: i64) -> Result<String, CliErro
     };
     let rounds = review::ROUNDS;
     Ok(match review::extra(ledger, work)? {
+        None if plan.verifier.is_none() => format!(
+            "; the lane has had its {rounds} limit of {cap} fresh reviews: one fix, then ready. \
+             Fix what you can, then defer what is still open (`chaperone finding waive <event> \
+             <key> --kind deferred`); its review is carried to the fix, not run again"
+        ),
         Some(note) => {
             format!(
                 "; the lane is at its {rounds} limit of {cap} fresh reviews and has one more by itself: {note}"
@@ -731,6 +736,13 @@ fn pr_body(
             hand = format!("\nCheck by hand:\n{hand}");
         }
     }
+    let mut reviewed = String::new();
+    if let Some((_, v)) = verdict::newest(ledger, item.id, verdict::EVENT_CHECK, head)?
+        && v.rest.get("after_review") == Some(&json!(true))
+    {
+        let why = v.rest.get("why").and_then(Value::as_str);
+        reviewed = format!("- Verdict: {}\n", why.unwrap_or_default());
+    }
     let smoke = verdict::smoke(ledger, &Evidence::beside(db), item.id, head)?;
     let mut smokes = Vec::new();
     if let Some(result) = smoke["harness"]["result"].as_str() {
@@ -862,7 +874,7 @@ fn pr_body(
     });
     body += &format!(
         "- Size: {} code lines added{removed} and {} test lines in {} files{assets}{over}\n\
-         - Tests: {tests}\n- Plan check: {plan}\n- Smoke: {}\n- Tokens: {tokens}\n{hand}{open}\n\
+         - Tests: {tests}\n- Plan check: {plan}\n- Smoke: {}\n{reviewed}- Tokens: {tokens}\n{hand}{open}\n\
          Made by `chaperone pr open` from the ledger.\n",
         diff["code_lines"],
         diff["test_lines"],
@@ -1200,7 +1212,7 @@ fn run_tests(
     // pipeline judges with harness checks may run one.
     if check == "smoke" {
         let pipeline = lane_pipeline(&item)?;
-        if !pipeline.checks.contains_key(verdict::CHECK) {
+        if !pipeline.checks.contains_key(verdict::CHECK) && !review::lean(pipeline) {
             return Err(refuse(format!(
                 "pipeline {} has no check {}, so a harness smoke would stand in for one a \
                  session that never held the lane records; a lane on it records smoke with \
@@ -1329,7 +1341,8 @@ fn run_review(ledger: &Ledger, db: &Path, work: i64, actor: &Actor) -> Result<Ou
     })?;
     let (base, files) = changed(&wt, item.base_sha.as_deref(), &input.head)?;
     let required = review::required(pipeline, &required_lenses(&wt, &files)?).map_err(refuse)?;
-    plan.require(pipeline, &required);
+    let bar = test_bar(&wt)?;
+    plan.require(pipeline, &required, bar.as_deref());
     insert_patch_id(&wt, &base, &mut input)?;
     if let Some(stored) = review::replay(ledger, actor, &mut input, &plan)?? {
         let disputed = review::disputes(ledger, work, &plan)?;
@@ -1346,10 +1359,18 @@ fn run_review(ledger: &Ledger, db: &Path, work: i64, actor: &Actor) -> Result<Ou
         }
         return one(stored);
     }
+    let lean = review::lean(pipeline);
+    if lean {
+        smoked(ledger, &wt, work, &input.head)?;
+    }
     let (checkout, mut facts) = change(ledger, db, &wt, &item, &input.head)?;
     input.checkout_ms = Some(checkout.ms);
     let commits = (facts.base.as_str(), input.head.as_str());
     facts.since = since(ledger, &checkout.dir, &plan, work, commits)?;
+    if lean {
+        facts.cases = review::cases(ledger, &Evidence::beside(db), work, &input.head)?;
+        facts.test_bar = bar;
+    }
     let started = agents(plan.sessions(facts.code_lines))?;
     let agents = Agents::of(&started);
     let store = Evidence::beside(db);
@@ -1363,6 +1384,42 @@ fn run_review(ledger: &Ledger, db: &Path, work: i64, actor: &Actor) -> Result<Ou
         &facts,
         &store,
     )??)
+}
+
+/// Refuses a [`review::lean`] session, which decides the merge, on lane
+/// `work`'s commit `head` when its harness `diff` changes code and it has no
+/// smoke yet: a harness smoke that passed when the base profile declares
+/// `[smoke]`, else the lane's smoke claim, as the ready gate reads them. So
+/// a decision cannot be caused by running early, as the verdict's cannot.
+fn smoked(ledger: &Ledger, wt: &Path, work: i64, head: &str) -> Result<(), CliError> {
+    let facts = ledger.project(work, Some(head))?;
+    if matches!(facts.get("commit.changes_code"), Fact::Bool(false)) {
+        return Ok(());
+    }
+    let (fact, lacks) = match declares(Path::new("git"), wt, "smoke", Instant::now() + RUN_TIMEOUT)?
+    {
+        true => (
+            "smoke.passed",
+            "a harness smoke that passed (`check run smoke`; the base profile declares `[smoke]`)",
+        ),
+        false => (
+            "smoke.claimed",
+            "a smoke claim (`check record --check smoke --run <script>`)",
+        ),
+    };
+    match facts.get(fact) {
+        Fact::Bool(true) => Ok(()),
+        _ => Err(refuse(format!(
+            "commit {head} needs {lacks} first: its review decides the merge, so it runs after \
+             the smoke"
+        ))),
+    }
+}
+
+/// The base profile's `[review] test_bar`.
+fn test_bar(wt: &Path) -> Result<Option<String>, CliError> {
+    let found = code_globs(Path::new("git"), wt, Instant::now() + RUN_TIMEOUT)?;
+    Ok(found.and_then(|f| f.test_bar))
 }
 
 /// Under a [`review::ROUNDS`] limit, the lane's last reviewed commit and
@@ -1447,7 +1504,9 @@ fn run_verdict(ledger: &Ledger, db: &Path, work: i64, actor: &Actor) -> Result<O
         mut input,
     } = start_run(ledger, work, verdict::EVENT_CHECK)?;
     let pipeline = lane_pipeline(&item)?;
-    let (planned, attempts) = verdict::plan(pipeline).map_err(|e| {
+    let lean = review::lean(pipeline);
+    let planned = (!lean).then(|| verdict::plan(pipeline)).transpose();
+    let planned = planned.map_err(|e| {
         refuse(format!(
             "{e}; a lane on it records verdicts with `check record`"
         ))
@@ -1456,7 +1515,7 @@ fn run_verdict(ledger: &Ledger, db: &Path, work: i64, actor: &Actor) -> Result<O
     let (base, files) = changed(&wt, item.base_sha.as_deref(), &head)?;
     let required = review::required(pipeline, &required_lenses(&wt, &files)?).map_err(refuse)?;
     let mut lenses = review::plan(pipeline).map_err(refuse)?;
-    lenses.require(pipeline, &required);
+    lenses.require(pipeline, &required, test_bar(&wt)?.as_deref());
     let smoke = declares(Path::new("git"), &wt, "smoke", Instant::now() + RUN_TIMEOUT)?;
     let gated = gates_on_tests(pipeline);
     let harness = verdict::harness(ledger, &store, work, &head, &lenses.hash, smoke, gated)?;
@@ -1467,6 +1526,15 @@ fn run_verdict(ledger: &Ledger, db: &Path, work: i64, actor: &Actor) -> Result<O
              `review` and, when the base profile declares `[smoke]`, a `smoke` that passes"
         ))
     })?;
+    let Some((planned, attempts)) = planned else {
+        return one(verdict::from_review(
+            ledger,
+            actor,
+            input,
+            &pipeline.hash,
+            &harness,
+        )??);
+    };
     let key = (&*pipeline.hash, attempts);
     insert_patch_id(&wt, &base, &mut input)?;
     if let Some(stored) = verdict::replay(ledger, actor, &mut input, key, &harness)?? {
@@ -1780,6 +1848,8 @@ fn change(
         assets,
         over_cap: added.zip(cap).filter(|(n, cap)| n > cap),
         since: None,
+        cases: String::new(),
+        test_bar: None,
     };
     Ok((checkout, facts))
 }

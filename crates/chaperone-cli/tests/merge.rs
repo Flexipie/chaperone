@@ -146,7 +146,7 @@ fn merge_is_the_owners_and_defaults_to_the_handoff_head() {
 /// from another branch or not merged is refused, each saying which; else the merge is GitHub's (not the
 /// flags'), and a lane with no PR takes it as its `pr_ref`; a lane with one
 /// refuses any other. Bad input makes no gh call, and a gh that fails is
-/// `internal`. Off v21 the merge's flags are required.
+/// `internal`. lean1 asks GitHub too; off both the merge's flags are required.
 #[test]
 fn work_merged_on_v21_records_what_github_shows() {
     let dir = tempfile::tempdir().unwrap();
@@ -192,6 +192,12 @@ fn work_merged_on_v21_records_what_github_shows() {
     let (ok, err) = run(&["work", "merged", "2", "--pr", "o/r#9"]);
     assert!(
         !ok && err["message"] == "--merge-sha is required off v21",
+        "{err}"
+    );
+    common::restamp(&db, 2, "lean1");
+    let (ok, err) = run(&["work", "merged", "2", "--pr", "o/r"]);
+    assert!(
+        !ok && err["message"] == "--pr must be owner/repo#N, got o/r",
         "{err}"
     );
     // A branch "fork" is the lane's branch name from another repository.

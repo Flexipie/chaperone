@@ -296,6 +296,9 @@ pub struct BaseCode {
     pub companions: Vec<Companion>,
     /// `[[review.required]]`: the lenses a review of the files they name needs.
     pub required: Vec<Required>,
+    /// `[review] test_bar`: the tests a change must bring, in the owner's
+    /// words, which a lean review is shown.
+    pub test_bar: Option<String>,
     pub hash: String,
     pub base: &'static str,
     pub commit: String,
@@ -304,7 +307,7 @@ pub struct BaseCode {
 /// The [`BaseCode`] of the base branch's [`REPO_PROFILE`] for the repo
 /// `dir` is in; None when there is none. No `[diff]` names no globs. A
 /// profile that is a link or no file, is not TOML, or whose `[diff]`, `[size]`,
-/// `[assets]`, `[[companions]]` or `[[review.required]]` does not load refuses, as does a rule
+/// `[assets]`, `[[companions]]`, `[[review.required]]` or `[review] test_bar` (text) does not load refuses, as does a rule
 /// with an empty list or a name that is empty or holds a space or `:` (a trailer
 /// names a companion rule, a lens row a required lens), or a blank prompt.
 pub fn code_globs(bin: &Path, dir: &Path, deadline: Instant) -> Result<Option<BaseCode>, Error> {
@@ -347,6 +350,16 @@ pub fn code_globs(bin: &Path, dir: &Path, deadline: Instant) -> Result<Option<Ba
             c.name
         )));
     }
+    let test_bar = match profile.get("review").and_then(|r| r.get("test_bar")) {
+        None => None,
+        Some(toml::Value::String(bar)) => Some(bar.clone()),
+        Some(_) => {
+            let at = found.at();
+            return Err(Error::Invalid(format!(
+                "profile {at}: [review] test_bar is not text"
+            )));
+        }
+    };
     let required = profile
         .get("review")
         .and_then(|r| r.get("required"))
@@ -370,6 +383,7 @@ pub fn code_globs(bin: &Path, dir: &Path, deadline: Instant) -> Result<Option<Ba
         assets,
         companions,
         required,
+        test_bar,
         hash: format!("{:x}", Sha256::digest(&found.text)),
         base: found.base,
         commit: found.commit,
