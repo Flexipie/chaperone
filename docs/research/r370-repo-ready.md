@@ -28,7 +28,7 @@ For each run, a fresh agent was given only the SKILL.md path and the repo path, 
 
 ### Run A
 
-This repo, with the skill at `3c640da` on the branch for #370. The worktree's `target/` was already built, so timings are warm. The agent's output had its own fences, kept as printed.
+This repo, with the skill at `3c640da` on the branch for #370. The worktree's `target/` was already built, so timings are warm. The agent's output had its own fences, kept as printed. The `CI: required checks` line alone was rerun later, by a fresh agent told to audit only that item, with the skill at `0516b38`; it replaces the line printed at `3c640da` (`good`).
 
 ````
 Audit of Flexipie/chaperone (worktree branch `chaperone-370-skill-repo-ready-audit-a-repo-for-agent-work-then-fix-what` at 3c640da; profile and required checks read from base `main`, origin/main c6917d2). All timings were warm, using the existing `target/` dir.
@@ -41,7 +41,7 @@ tests: quick set | unknown | no quick command named: CONTRIBUTING.md:23 names on
 tests: stated bar | good | CONTRIBUTING.md:41 "Each test fails when the behavior breaks and keeps passing when only internals change"; CONTRIBUTING.md:48-59 lists the tests each kind of change must bring; no PR template
 CI: every PR | good | .github/workflows/ci.yml:3-4 `on: pull_request:` (every base branch, main included)
 CI: time | good | `gh run list --event pull_request --limit 20 ...` -> workflow `ci`, 20 runs, median 2.8 min (15 success, 5 failure)
-CI: required checks | good | `gh api repos/Flexipie/chaperone/rules/branches/main` -> [] (first try was a TLS timeout, retry ok); `.../branches/main/protection` -> required: fmt, clippy, test (linux), test (macos), doc, deny, budgets (linux), budgets (macos), doc-numbers. `coverage` is missing although CONTRIBUTING.md:84 says every job in the table is required (CONTRIBUTING.md:92)
+CI: required checks | weak | `gh api repos/Flexipie/chaperone/rules/branches/main` -> `[]` (no rulesets); `gh api repos/Flexipie/chaperone/branches/main/protection` -> classic protection on main (base from origin/main `.chaperone/profile.toml` `[git] base = "main"`), required contexts `fmt, clippy, test (linux), test (macos), doc, deny, budgets (linux), budgets (macos), doc-numbers` (strict:false). Not required: `coverage` (.github/workflows/ci.yml:82) runs on every PR (`on: pull_request`, ci.yml:4) and gates (a missed branch or region fails it), and CONTRIBUTING.md:84 and :91 put it in the "Required on every pull request" plan. `report` (ci.yml:151) also runs on every PR and is not required, but CONTRIBUTING.md:95 says that is on purpose ("Report only ... Not required"). Both gh calls worked on the first try. git status --porcelain --ignored is the same before and after.
 CI: known flakes | good | `pipeline-profile --section "Known flakes"` -> "None yet." (exit 0); 4 of the 5 failed PR runs were read (doc, doc, test (macos), test (linux)+test (macos)+coverage), none of them classified
 agent rules: present and short | missing | `git ls-files | rg -i 'agents\.md|claude\.md'` -> none at the root or nested; lanes are pointed at CONTRIBUTING.md (145 lines) by plugin/skills/lane/judgement.md:12
 agent rules: names the commands | missing | no agent rules file; CONTRIBUTING.md:20-24 names fmt, clippy and the full suite only (no typecheck, one-file, quick-set or start command)
