@@ -1950,39 +1950,39 @@ pub fn record(
 ) -> Checked<Recorded> {
     let mut input = input;
     let from = input.fields.get(RECHECKED_FROM).and_then(Value::as_i64);
-    let (review, verifier) = match (&plan.recheck, from) {
-        (Some((p, _)), Some(from)) => {
-            let of = format!("{from}/");
-            let answers: Vec<_> = earlier(ledger, input.work)?
-                .into_iter()
-                .filter(|f| fixable(f) && f.finding_key.starts_with(&of))
-                .collect();
-            let (review, v) = recheck(p, agents, dir, facts, &answers, store)?;
-            (review, Some(v))
-        }
-        _ => {
-            if plan.rounds.is_some() {
-                let round = fresh(ledger, input.work)?.0 + 1;
-                input.fields.insert("round".into(), json!(round));
-            }
-            let review = run(
-                &plan.lenses,
-                plan.disputes.is_some(),
-                agents,
-                dir,
-                facts,
-                store,
-            )?;
-            let found: Vec<Finding> = review.found().cloned().collect();
-            let earlier = owners(plan, earlier(ledger, input.work)?);
-            // Nothing to rule on starts no session.
-            let idle = found.is_empty() && !earlier.iter().any(|f| fixable(f) || disputable(f));
-            let verifier = match &plan.verifier {
-                Some(p) if !idle => Some(verify(p, agents, dir, facts, &found, &earlier, store)?),
-                _ => None,
-            };
-            (review, verifier)
-        }
+    if let (Some((p, _)), Some(from)) = (&plan.recheck, from) {
+        let of = format!("{from}/");
+        let answers: Vec<_> = earlier(ledger, input.work)?
+            .into_iter()
+            .filter(|f| fixable(f) && f.finding_key.starts_with(&of))
+            .collect();
+        let (review, v) = recheck(p, agents, dir, facts, &answers, store)?;
+        let recorded = match finish(ledger, actor, input, facts, &review, Some(&v))? {
+            Ok(recorded) => recorded,
+            Err(r) => return Ok(Err(r)),
+        };
+        let ruled = rule(ledger, actor, recorded.event_id, &recorded.payload)?;
+        return Ok(ruled.map(|()| recorded));
+    }
+    if plan.rounds.is_some() {
+        let round = fresh(ledger, input.work)?.0 + 1;
+        input.fields.insert("round".into(), json!(round));
+    }
+    let review = run(
+        &plan.lenses,
+        plan.disputes.is_some(),
+        agents,
+        dir,
+        facts,
+        store,
+    )?;
+    let found: Vec<Finding> = review.found().cloned().collect();
+    let earlier = owners(plan, earlier(ledger, input.work)?);
+    // Nothing to rule on starts no session.
+    let idle = found.is_empty() && !earlier.iter().any(|f| fixable(f) || disputable(f));
+    let verifier = match &plan.verifier {
+        Some(p) if !idle => Some(verify(p, agents, dir, facts, &found, &earlier, store)?),
+        _ => None,
     };
     let recorded = match finish(ledger, actor, input, facts, &review, verifier.as_ref())? {
         Ok(recorded) => recorded,
