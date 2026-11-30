@@ -1771,7 +1771,8 @@ pub fn owner_fixed(ledger: &Ledger, work: i64) -> Result<Vec<String>, LedgerErro
 
 /// Lane `input.work`'s newest complete harness review carried to
 /// `input.head` (`carried_by` `after_review`, its verifier row [`unruled`],
-/// `lines` its [`AFTER_REVIEW_LINES`]): past a [`lean`] plan's cap the
+/// `lines` its [`AFTER_REVIEW_LINES`]): past a [`lean`] plan's cap, once
+/// its recheck has run or nothing blocking is left for a fix to answer, the
 /// lane's commit is not reviewed again, and the verdict copied from this
 /// carry says so ([`crate::verdict::from_review`]).
 fn after_review(

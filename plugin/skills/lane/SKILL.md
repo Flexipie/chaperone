@@ -262,8 +262,9 @@ On the commit verify passed (`git rev-parse HEAD` is its `head`):
   "check_by_hand": ["<what only a person can check>"]}}
 ```
 
-The harness adds each case verify could not see shown to `check_by_hand` and says so in
-`next_action`; never repeat them yourself.
+The harness adds each case verify could not see shown, and each `owner:` finding the recheck
+ruled fixed (for the owner to confirm), to `check_by_hand` and says so in `next_action`;
+never repeat them yourself.
 
 A `gate_denied` names the first gate that fails. `smoke_or_no_code`: step 5.
 `plan_or_no_code`: Needs you. `code_lines_at_most` (v20 only): step 4. Any other: verify has not passed
