@@ -1,6 +1,6 @@
-# lean1 (2026-11-30) is a rival to v21 (#368, part of #367): the same gates and handoff, run
-# on the same kind of work, and whichever does better is kept. v21.toml says why each gate is
-# there. What differs:
+# lean1 (2026-11-30, #368) is the default since #377 (part of #367); v21 stays selectable with
+# `work claim --pipeline v21`. The same gates and handoff as v21, and v21.toml says why each
+# gate is there. What differs:
 # - One review session (`review_lean.md`) reads the diff, the goal, the plan with its cases and
 #   how each was shown, the smoke, and returns findings and the merge decision. No lens panel,
 #   no verifier, no verdict session: on 2026-11-29 v21's panel, verifier, verdict and round loop
