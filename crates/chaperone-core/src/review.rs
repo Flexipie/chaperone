@@ -1427,8 +1427,8 @@ pub fn cases(
 /// for a review by `plan`, and the complete review of this commit by this
 /// pipeline when one is stored, which a run replays. A complete review of
 /// the same tree, or of a diff with the same `patch_id` (`carried_by`), on
-/// another commit is carried to this one (`carried_from`,
-/// the original's verifier row without its rulings, and no findings of its
+/// another commit is carried to this one (`carried_from`, an `after_review`
+/// carry staying `after_review`, the original's verifier row without its rulings, and no findings of its
 /// own: they stay the original's, so none is counted twice), once: a later
 /// run on this commit replays it. Else a lane at its [`cap`] of [`fresh`]
 /// reviews with no [`extra`] round due is refused (on a [`lean`] plan its
@@ -1482,7 +1482,10 @@ pub fn replay(
         }
         let verifier = verifier.unwrap_or_default();
         input.fields.insert("verifier".into(), verifier);
-        if newest.payload.rest.get("tree") != Some(&json!(input.tree)) {
+        let after = json!("after_review");
+        if newest.payload.rest.get("carried_by") == Some(&after) {
+            input.fields.insert("carried_by".into(), after);
+        } else if newest.payload.rest.get("tree") != Some(&json!(input.tree)) {
             input.fields.insert("carried_by".into(), json!("patch_id"));
         }
         return Ok(ledger.carry(actor, input, newest)?.map(Some));
@@ -2383,5 +2386,57 @@ transition = [{ id = "handoff", routes = ["code_pr"], to = "done", requires = ["
             plan.require(p, &[], Some("bar"));
             assert_eq!(plan.hash != before, keyed, "{id}");
         }
+    }
+
+    /// The lean review is told when no plan check ran, why one was skipped,
+    /// and the owner's note when it was waived.
+    #[test]
+    fn the_cases_say_when_no_plan_check_ran_or_it_was_waived() {
+        use crate::ledger::{EventKind, Mutation};
+        use crate::work::{ClaimInput, CreateInput};
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("ledger.db");
+        let ledger = Ledger::open_and_migrate(&db).unwrap();
+        let me = Actor {
+            agent: Some("a".into()),
+            session: Some("s".into()),
+        };
+        let input = CreateInput {
+            title: "t".into(),
+            source: Some("manual".into()),
+            kind: "code".into(),
+            pr_flow: "pr".into(),
+            ..CreateInput::default()
+        };
+        let made = ledger.work_create(&me, &input, None, false);
+        made.unwrap().unwrap();
+        let claim = ledger.work_claim(&me, 1, &ClaimInput::default(), None, false);
+        claim.unwrap().unwrap();
+        let said = || cases(&ledger, &Evidence::beside(&db), 1, "abc1234").unwrap();
+        assert!(said().ends_with("No plan check ran.\n"), "{}", said());
+        let p = json!({"check": "plan_check", "outcome": "skipped", "head_sha": "abc1234",
+            "reason": "no_answer", "producer": {"kind": "harness"}});
+        let m = Mutation::Event {
+            kind: EventKind::CheckFinished,
+            lane_id: Some(1),
+            spec_id: None,
+            payload: serde_json::from_value(p).unwrap(),
+        };
+        let at = "2026-11-30T00:00:00.000Z";
+        ledger.apply(&me, None, at, m).unwrap();
+        assert!(
+            said().ends_with("No plan check ran (no_answer).\n"),
+            "{}",
+            said()
+        );
+        let owner = Actor {
+            session: Some("owner".into()),
+            ..me
+        };
+        let waived = ledger.plan_waive(&owner, 1, "abc1234", "coded first", 2);
+        waived.unwrap().unwrap();
+        let got = said();
+        assert!(got.contains("The plan check was waived:"), "{got}");
+        assert!(got.contains("coded first"), "{got}");
     }
 }

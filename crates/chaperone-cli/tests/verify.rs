@@ -2031,7 +2031,8 @@ fn a_lean1_lane_is_reviewed_once_and_the_review_decides() {
 /// A lean1 review that says no with a blocking risk gets one fix: verify
 /// stops at the review saying so, the fix is not reviewed again, and once
 /// the lane defers the risk the copied verdict is yes, its unproven item
-/// sent back once and then left to the owner. An `owner:` risk the lane
+/// sent back once and then left to the owner, and an amend after it is still
+/// the unreviewed fix. An `owner:` risk the lane
 /// cannot defer: ready stays the owner's.
 #[test]
 fn a_lean1_lane_gets_one_fix_then_ready() {
@@ -2096,6 +2097,11 @@ fn a_lean1_lane_gets_one_fix_then_ready() {
         );
         assert_eq!(lane.sessions(), 2);
         assert_eq!(lane.handoff().0, 0);
+        git(&lane.wt, &["commit", "-q", "--amend", "-m", "same"], &[]);
+        lane.smoke();
+        assert_eq!(lane.verify()["stopped"], Value::Null);
+        assert_eq!(lane.review()["carried_by"], "after_review");
+        assert_eq!(lane.sessions(), 2);
     }
 }
 
