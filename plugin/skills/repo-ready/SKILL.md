@@ -34,7 +34,9 @@ At the end, run `git status --porcelain --ignored` again. A tracked file changed
 stop. New ignored output (caches, build dirs) is listed, not hidden.
 
 A read that fails is `unknown` with its error, never `missing`: a `gh` call that errors, a ref
-that does not resolve. `missing` only when the read worked and the thing is absent.
+that does not resolve. `missing` only when the read worked and the thing is absent. An item
+with several reads: one that worked and found the thing rates it; else any failed read makes
+it `unknown` with that error; `missing` only when every read worked and found nothing.
 
 ### Items
 
