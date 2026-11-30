@@ -542,6 +542,45 @@ fn the_lane_defers_a_review_finding_it_cannot_fix() {
     common::assert_consistent(&path);
 }
 
+/// On a pipeline that rechecks the fix (lean1), the lane defers a review
+/// finding only once a recheck of its review has run, and nothing is
+/// written for the refusal.
+#[test]
+fn a_lean1_lane_defers_only_what_the_recheck_left_open() {
+    let (_dir, path, ledger) = common::ledger();
+    review(&ledger, &[]);
+    common::restamp(&path, 1, "lean1", None);
+    let harness = json!({"kind": "harness", "bin": "chaperone", "version": "0"});
+    let record = |fields: serde_json::Value| {
+        let mut payload = json!({"check": "review", "outcome": "ran", "head_sha": "abc1234",
+            "producer": harness, "complete": true});
+        payload
+            .as_object_mut()
+            .unwrap()
+            .extend(fields.as_object().unwrap().clone());
+        let m = Mutation::Event {
+            kind: EventKind::CheckFinished,
+            lane_id: Some(1),
+            spec_id: None,
+            payload: serde_json::from_value(payload).unwrap(),
+        };
+        let at = "2026-11-28T00:00:00.000Z";
+        common::committed(ledger.apply(&actor("9"), None, at, m).unwrap()).id
+    };
+    let found = json!([{"finding_key": "a", "severity": "blocker", "title": "t", "body": "b"}]);
+    let check = record(json!({"findings": found}));
+    let db = read_only(&path);
+    let before = count(&db, "SELECT count(*) FROM events");
+    let got = waive(&ledger, check, ("1", "a"), ("deferred", "#9")).unwrap_err();
+    assert!(
+        format!("{got:?}").contains("has not been rechecked"),
+        "{got:?}"
+    );
+    assert_eq!(count(&db, "SELECT count(*) FROM events"), before);
+    record(json!({"rechecked_from": check}));
+    waive(&ledger, check, ("1", "a"), ("deferred", "#9")).unwrap();
+}
+
 /// The lane labels an open harness review finding that does not block
 /// with its outcome (#326): the status stays, so it still lists as open,
 /// and nothing is written for a refusal: a blocking, settled, disputed or

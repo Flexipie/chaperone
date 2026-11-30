@@ -216,7 +216,8 @@ pub fn changed_files(
     deadline: Instant,
     cap: usize,
 ) -> Result<(String, Vec<ChangedFile>), String> {
-    let (base, mut files) = numstat(bin, wt, base_sha, None, deadline, cap)?;
+    let bases = BASES.iter().copied().chain(base_sha);
+    let (base, mut files) = numstat(bin, wt, bases, None, deadline, cap)?;
     let args = [
         "ls-files",
         "-z",
@@ -247,7 +248,21 @@ pub fn commit_files(
     deadline: Instant,
     cap: usize,
 ) -> Result<(String, Vec<ChangedFile>), String> {
-    numstat(bin, wt, base_sha, Some(rev), deadline, cap)
+    let bases = BASES.iter().copied().chain(base_sha);
+    numstat(bin, wt, bases, Some(rev), deadline, cap)
+}
+
+/// What the commit `rev` changes since `from`, an ancestor of it, as
+/// [`commit_files`] counts it.
+pub fn files_since(
+    bin: &Path,
+    wt: &Path,
+    from: &str,
+    rev: &str,
+    deadline: Instant,
+    cap: usize,
+) -> Result<Vec<ChangedFile>, String> {
+    Ok(numstat(bin, wt, [from], Some(rev), deadline, cap)?.1)
 }
 
 /// The commit `rev` names in `wt`, as a full sha; None when `wt` has no
@@ -292,17 +307,17 @@ fn whole(
 }
 
 /// The numstat of the worktree, or of the commit `rev`, against the merge
-/// base with the first base this clone has.
-fn numstat(
+/// base with the first of `bases` this clone has.
+fn numstat<'a>(
     bin: &Path,
     wt: &Path,
-    base_sha: Option<&str>,
+    bases: impl IntoIterator<Item = &'a str>,
     rev: Option<&str>,
     deadline: Instant,
     cap: usize,
 ) -> Result<(String, Vec<ChangedFile>), String> {
     let mut found = None;
-    for base in BASES.iter().copied().chain(base_sha) {
+    for base in bases {
         let full = base_rev(base);
         // `--end-of-options`: a claimed base_sha is not checked as hex.
         let mut args = vec![

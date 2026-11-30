@@ -932,6 +932,15 @@ fn lane_guard(tx: &Transaction, event: &mut Event, lane_id: i64) -> Checked<()> 
                     "the lane defers an open or verified review finding that is not the owner's; finding {check}/{key} is not one"
                 )));
             }
+            // On a pipeline that rechecks the fix (lean1), only what the
+            // recheck of the finding's review left open.
+            let rechecks = stamped(tx, lane_id)?
+                .is_some_and(|d| d.limits.contains_key(crate::review::RECHECKS));
+            if deferral && rechecks && !rechecked(tx, lane_id, check)? {
+                refuse!(invalid(&format!(
+                    "the lane defers a finding the recheck left open; finding {check}/{key} has not been rechecked"
+                )));
+            }
             match by {
                 By::Lane if !held => refuse!(invalid(&format!(
                     "only the lane disputes or accepts a finding; session {session} has never held lane {lane_id}"
@@ -1075,15 +1084,37 @@ fn lane_waiver(p: &Payload) -> bool {
     size || plan_waiver(p) == Some("waived")
 }
 
-/// The schema of the pipeline lane `lane_id` is stamped with, `None` while
-/// it has no stamp this binary loads.
-fn stamped_schema(tx: &Transaction, lane_id: i64) -> Result<Option<i64>, LedgerError> {
+/// The pipeline lane `lane_id` is stamped with, `None` while it has no
+/// stamp this binary loads.
+fn stamped(
+    tx: &Transaction,
+    lane_id: i64,
+) -> Result<Option<&'static crate::pipeline::Pipeline>, LedgerError> {
     let id: Option<String> = tx.query_row(
         "SELECT pipeline_id FROM lanes WHERE id = ?1",
         [lane_id],
         |r| r.get(0),
     )?;
-    Ok(crate::pipeline::by_id(&id.unwrap_or_default()).map(|d| d.schema))
+    Ok(crate::pipeline::by_id(&id.unwrap_or_default()))
+}
+
+/// The schema of the pipeline lane `lane_id` is stamped with ([`stamped`]).
+fn stamped_schema(tx: &Transaction, lane_id: i64) -> Result<Option<i64>, LedgerError> {
+    Ok(stamped(tx, lane_id)?.map(|d| d.schema))
+}
+
+/// Whether a complete harness recheck on lane `lane_id`, carried or not,
+/// ruled on the findings of review `check`.
+fn rechecked(tx: &Transaction, lane_id: i64, check: i64) -> Result<bool, LedgerError> {
+    exists(
+        tx,
+        "SELECT 1 FROM events WHERE lane_id = ?1 AND kind = 'check.finished'
+           AND json_extract(payload_json, '$.check') = 'review'
+           AND json_extract(payload_json, '$.producer.kind') = 'harness'
+           AND json_extract(payload_json, '$.complete') = 1
+           AND json_extract(payload_json, '$.rechecked_from') = ?2",
+        [lane_id, check],
+    )
 }
 
 /// A finding only the owner settles: one titled `owner:` (a one-way door,

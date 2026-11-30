@@ -513,12 +513,10 @@ pub(crate) fn said_fields(said: &Said) -> [(String, Value); 5] {
 /// decides ([`review::lean`]): no session, one harness `merge_verdict` on
 /// `input.head` with the decision of the complete review on that head that
 /// `harness` read (`from_review`, a carried one's copied with it). On a
-/// review carried `after_review` (a fix no one reviewed): `yes` with
-/// `after_review`, the reviewed commit and its decision in `why`, when the
-/// review said yes or raised a blocking finding, the lane's one fix; a `no`
-/// that raised none stays `no`. A `no` turned `yes` keeps its `not_proven`,
-/// each joined to `would_meet` so the `cases` step shows them. Keyed by the
-/// run key, the review and the harness digest, so the same reads replay.
+/// review carried `after_review` (commits no one reviewed): the same
+/// decision with `after_review`, and the reviewed commit and its decision in
+/// `why`. Keyed by the run key, the review and the harness digest, so the
+/// same reads replay.
 pub fn from_review(
     ledger: &Ledger,
     actor: &Actor,
@@ -548,31 +546,12 @@ pub fn from_review(
     ]);
     if after {
         let from = p.rest.get("carried_from").and_then(Value::as_i64);
-        let (at, raised): (String, i64) = ledger.conn().query_row(
-            &format!(
-                "SELECT json_extract(payload_json, '$.head_sha'), (SELECT count(*) FROM findings
-                   WHERE check_event_id = ?1 AND severity NOT IN ({})) FROM events WHERE id = ?1",
-                review::quiet()
-            ),
+        let at: String = ledger.conn().query_row(
+            "SELECT json_extract(payload_json, '$.head_sha') FROM events WHERE id = ?1",
             [from],
-            |r| Ok((r.get(0)?, r.get(1)?)),
+            |r| r.get(0),
         )?;
         let decided = said["decision"].as_str().unwrap_or_default().to_string();
-        if decided == "yes" || raised > 0 {
-            if decided != "yes" {
-                let mut meet: Vec<Value> =
-                    said["would_meet"].as_array().cloned().unwrap_or_default();
-                for item in said["not_proven"].as_array().into_iter().flatten() {
-                    if !meet.contains(item) {
-                        meet.push(item.clone());
-                    }
-                }
-                meet.truncate(ITEMS);
-                said["would_meet"] = json!(meet);
-                input.fields.insert("overrides".into(), json!(decided));
-            }
-            said["decision"] = json!("yes");
-        }
         said["why"] = json!(cut(
             &format!(
                 "Reviewed at {at}, which said {decided}; commits after it are not rechecked. {}",

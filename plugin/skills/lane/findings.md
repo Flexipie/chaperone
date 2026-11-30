@@ -44,6 +44,15 @@ on this lane that stops at `review` or `verdict`: Needs you. Each fix round is o
 (SKILL.md "Conductor"), the findings in `lane-state.md`'s `Findings`. It weighs and fixes them
 and proposes each dispute and waiver with its reference; the conductor records them.
 
+## On lean1
+
+One review, one fix, one recheck. A fix phase after the review fixes every blocking finding
+that holds, at the root, in one go, and proposes no dispute (no verifier rules one: it is the
+owner's, Needs you) and no deferral (refused before the recheck). Then 5 and verify: one
+session rechecks the fix against those findings, ruling each `fixed` or `open`, and decides.
+What it leaves open the conductor defers (`--kind deferred --ref "recheck <event>"`), never
+with another commit; an `owner:` one, or a `no`: Needs you.
+
 ## Review not complete
 
 A lens or the verifier gave no answer. Run verify again. A tree gets `review_attempts`
