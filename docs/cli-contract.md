@@ -134,7 +134,7 @@ Every write except `migrate` and `hook` also takes `--agent` and `--session`, an
 | `merge` | `--work <id> [--head <sha>]` | write, calls gh and herdr |
 | `reviews record` | `--work <id> (--job <daisy job id> \| --none <why>)` | write |
 | `reviews get` | `<job id> [--wait] [--timeout-secs <n>]` (accepted for the path swap; a recorded job answers at once) | read |
-| `review eval` | `--repos <dir> [--set <file>] [--only <name>] [--runs <n>]` | read, runs review sessions |
+| `review eval` | `--repos <dir> [--set <file>] [--only <name>] [--runs <n>] [--pipeline <id>]` | read, runs review sessions |
 | `jobs get` | `<job id>` | read |
 | `usage report` | `--work <id> [--claude-dir <dir>] [--codex-dir <dir>]` | write |
 | `usage get` | `<id>` | read |
@@ -962,10 +962,12 @@ or `--set`): each `[[entry]]` names `repo`, `base` (its merge base), `head`, `go
 when it has a bug the review must find, `bug = {paths, words, what}`, and optionally `known`, a
 list of the same shape for real leftovers a review may find (an older binary refuses a set that
 has it). For each entry the
-newest embedded pipeline's lenses, and the `[[review.required]]` lenses the clone's base profile requires of the change, run in a fresh checkout of `head` fetched from
+lenses of the pipeline `--pipeline` names (default: the one a claim stamps, `pipeline current`;
+an id this binary lacks, or one that cannot review, is refused), and the `[[review.required]]` lenses the clone's base profile requires of the change, run in a fresh checkout of `head` fetched from
 `<--repos>/<repo name>` (`checkouts/eval-<pid>-<name>` beside the ledger, removed after),
 with the entry's goal for every lens, no smoke, plan or earlier findings, and lenses
-skipped for size as a lane's are; then the verifier on what they found. A finding stands
+skipped for size as a lane's are; then the verifier on what they found. On lean1 the one
+session reviews with no verifier, so every finding of a blocking severity stands. A finding stands
 when its severity blocks and the verifier did not rule it `refuted` or `unproven`. A
 standing finding one of the entry's `known` matches (as `bug` matches) is listed under
 `known` with that one's `what` and not scored. The rest decide the run: `hit` (a standing

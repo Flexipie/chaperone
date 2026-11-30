@@ -20,10 +20,15 @@ const DONE_V21: [&str; 5] = [
 /// A code lane climbs v21's ready row: each gate denies, with its id and
 /// the facts it read, until the harness fact it needs is recorded. A diff
 /// past `code_lines` and no tests run deny nothing: v21 asks the review what
-/// to cut and leaves tests to CI.
+/// to cut and leaves tests to CI. lean1's row is v21's.
 #[test]
 fn ready_climbs_v21_s_row() {
-    let lane = Gated::on("v21", "code");
+    for pipeline in ["v21", "lean1"] {
+        climb(Gated::on(pipeline, "code"));
+    }
+}
+
+fn climb(lane: Gated) {
     let binary = json!({"code_lines": 1, "changes_code": true, "uncounted_files": 1});
     lane.run("diff", THIRD, binary);
     let uncounted = denied("no_uncounted_files", &["commit.uncounted_files"]);
@@ -86,6 +91,7 @@ fn stamp_ok_denies_another_stamp() {
             ("v19", false),
             ("v20", p.id == "v20"),
             ("v21", p.id == "v21"),
+            ("lean1", p.id == "lean1"),
         ] {
             let mut facts = FactBundle::default();
             facts.set("pipeline.id", stamp);

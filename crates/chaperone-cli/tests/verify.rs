@@ -1485,6 +1485,7 @@ fn a_bad_required_lens_is_refused() {
         rule("correctness", "p", any),
         rule("verifier", "p", any),
         rule("loss", "p", any) + &rule("loss", "q", any),
+        "[review]\ntest_bar = 1\n".into(),
     ];
     for rules in bad {
         // The plan check reads the profile too, so the lane commits unplanned.
@@ -1499,7 +1500,13 @@ fn a_bad_required_lens_is_refused() {
         );
         let why = err["message"].as_str().unwrap();
         assert!(
-            why.contains("[[review.required]]") || why.contains("unknown field `runner`"),
+            [
+                "[[review.required]]",
+                "unknown field `runner`",
+                "test_bar is not text"
+            ]
+            .iter()
+            .any(|w| why.contains(w)),
             "{err}"
         );
         assert_eq!(lane.events("1 = 1"), before);
@@ -1909,4 +1916,230 @@ fn a_rebase_or_a_merge_of_main_rereviews_the_whole_change() {
         !shown.contains(since) && !shown.contains("+MAIN"),
         "{shown}"
     );
+}
+
+/// Claude's runs on lean1: the plan check raises a risk and the one review
+/// answers `decision` with `findings`, leaving `not_proven` unproven.
+fn lean(decision: &str, findings: Value, not_proven: Value) -> Value {
+    let said = json!({"findings": findings, "decision": decision, "why": "w", "proven": ["p"],
+        "not_proven": not_proven});
+    let mut runs = claude(json!({"findings": []}), json!([]));
+    let review = says("# Review and merge verdict", said);
+    runs.as_array_mut().unwrap().insert(0, review);
+    runs
+}
+
+/// A risk on lib.rs titled `title`.
+fn risk(title: &str) -> Value {
+    json!([{"severity": "risk", "title": title, "body": "b", "path": "lib.rs", "line": null}])
+}
+
+/// The newest `check` event's payload.
+fn newest(l: &Lane, check: &str) -> Value {
+    let conn = rusqlite::Connection::open(&l.db).unwrap();
+    let sql = "SELECT payload_json FROM events WHERE payload_json->>'check' = ?1
+                 ORDER BY id DESC LIMIT 1";
+    let p: String = conn.query_row(sql, [check], |r| r.get(0)).unwrap();
+    serde_json::from_str(&p).unwrap()
+}
+
+/// lean1 reviews once, after the smoke, and the review's decision is the
+/// verdict, copied with no session: two sessions where v21 starts five. Its
+/// one session is shown the cases as the harness sees them, the smoke, the
+/// test bar and the owner's findings; a lost smoke file is an error, never
+/// "no case line". Past its one fresh review a new commit carries it.
+#[test]
+fn a_lean1_lane_is_reviewed_once_and_the_review_decides() {
+    let yes = lean("yes", json!([]), json!([]));
+    let lane = claimed_in("lean1", yes, "[review]\ntest_bar = \"BAR only\"\n");
+    lane.plan("1. do it\n- case seen (run): x\n");
+    lane.commit();
+    lane.answer("lane", "accept");
+    let (code, err) = review_of(&lane);
+    assert_eq!(code, 1, "{err}");
+    assert!(
+        err["message"]
+            .as_str()
+            .unwrap()
+            .contains("needs a smoke claim"),
+        "{err}"
+    );
+    lane.claim("echo case seen\n");
+    let conn = rusqlite::Connection::open(&lane.db).unwrap();
+    let sql = "SELECT payload_json->'evidence_files'->0->>'sha256' FROM events
+                 WHERE payload_json->>'check' = 'smoke'";
+    let hash: String = conn.query_row(sql, [], |r| r.get(0)).unwrap();
+    let store = lane.dir.path().join("evidence/sha256");
+    std::fs::remove_file(store.join(&hash[..2]).join(&hash)).unwrap();
+    assert_ne!(review_of(&lane).0, 0);
+    assert_eq!(lane.events("payload_json->>'check' = 'review'"), 0);
+
+    let first = commit_lib(&lane, "a\nb\nc\n");
+    lane.claim("echo case seen\n");
+    let out = lane.verify();
+    assert_eq!(out["stopped"], Value::Null, "{out}");
+    assert_eq!(lane.sessions(), 2);
+    let prompt = &lane.prompts("# Review and merge verdict")[0];
+    let flat: String = prompt.split_whitespace().collect();
+    for shown in [
+        "BAR only",
+        "## The smoke on this commit",
+        "## Findings only the owner settles",
+    ] {
+        assert!(prompt.contains(shown), "{shown}: {prompt}");
+    }
+    assert!(flat.contains(r#""id":"seen","shown":"run""#), "{prompt}");
+    let review = lane.events("payload_json->>'check' = 'review'");
+    let verdict = newest(&lane, "merge_verdict");
+    assert_eq!(
+        (&verdict["decision"], &verdict["after_review"]),
+        (&json!("yes"), &json!(false))
+    );
+    assert_eq!(verdict["session"], Value::Null);
+    assert_eq!(lane.handoff().0, 0);
+    assert!(steps(&lane.verify()).iter().all(|s| s.2));
+    assert_eq!(lane.events("payload_json->>'check' = 'review'"), review);
+
+    let second = commit_lib(&lane, "a\nb\nd\n");
+    lane.claim("echo case seen\n");
+    assert_eq!(
+        lane.run("lane", &["check", "run", "diff", "--work", "1"]).0,
+        0
+    );
+    let (code, err) = lane.run("lane", &["check", "run", "verdict", "--work", "1"]);
+    assert_eq!(code, 1, "{err}");
+    assert!(
+        err["message"].as_str().unwrap().contains("complete review"),
+        "{err}"
+    );
+    assert_eq!(lane.verify()["stopped"], Value::Null);
+    assert_eq!(lane.sessions(), 2);
+    assert_eq!(lane.review()["carried_by"], "after_review");
+    let verdict = newest(&lane, "merge_verdict");
+    assert_eq!(
+        (&verdict["head_sha"], &verdict["after_review"]),
+        (&json!(second), &json!(true))
+    );
+    let why = format!("Reviewed at {first}, which said yes; commits after it are not rechecked");
+    assert!(
+        verdict["why"].as_str().unwrap().starts_with(&why),
+        "{verdict}"
+    );
+    assert_eq!(lane.handoff().0, 0);
+}
+
+/// A lean1 review that says no with a blocking risk gets one fix: verify
+/// stops at the review saying so, the fix is not reviewed again, and once
+/// the lane defers the risk the copied verdict is yes, its unproven item
+/// sent back once and then left to the owner. An `owner:` risk the lane
+/// cannot defer: ready stays the owner's.
+#[test]
+fn a_lean1_lane_gets_one_fix_then_ready() {
+    let note = "1 finding(s) still block; the lane has had its review_rounds limit of 1 fresh \
+                reviews: one fix, then ready";
+    for title in ["r", "owner: drops a table"] {
+        let lane = claimed_in("lean1", lean("no", risk(title), json!(["np"])), "");
+        lane.plan("1. do it\n");
+        lane.commit();
+        lane.answer("lane", "accept");
+        lane.smoke();
+        let first = lane.head();
+        let why = lane.verify()["stopped"]["why"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        assert!(why.starts_with(note), "{why}");
+        commit_lib(&lane, "a\nfixed\n");
+        lane.smoke();
+        let out = lane.verify();
+        assert!(
+            out["stopped"]["why"].as_str().unwrap().starts_with(note),
+            "{out}"
+        );
+        assert_eq!(lane.review()["carried_by"], "after_review");
+        if title.starts_with("owner:") {
+            let found = lane.findings().into_iter().find(|f| f["title"] == title);
+            let f = found.unwrap();
+            let (event, key) = (f["check_event_id"].to_string(), f["finding_key"].as_str());
+            let waive = [
+                "finding",
+                "waive",
+                &event,
+                key.unwrap(),
+                "--kind",
+                "deferred",
+            ];
+            let waive = [&waive[..], &["--ref", "#9", "--reason", "r"]].concat();
+            assert_eq!(lane.run("lane", &waive).0, 1);
+            assert_eq!(lane.verify()["stopped"]["check"], "review");
+            assert_eq!(lane.handoff().0, 1);
+            continue;
+        }
+        defer(&lane, &first);
+        let why = lane.verify()["stopped"]["why"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        assert!(why.contains("np"), "{why}");
+        let out = lane.verify();
+        assert_eq!(out["stopped"], Value::Null, "{out}");
+        assert_eq!(out["steps"][3]["to_owner"], json!(["np"]));
+        let verdict = newest(&lane, "merge_verdict");
+        assert_eq!(
+            (&verdict["decision"], &verdict["overrides"]),
+            (&json!("yes"), &json!("no"))
+        );
+        let why = format!("Reviewed at {first}, which said no;");
+        assert!(
+            verdict["why"].as_str().unwrap().starts_with(&why),
+            "{verdict}"
+        );
+        assert_eq!(lane.sessions(), 2);
+        assert_eq!(lane.handoff().0, 0);
+    }
+}
+
+/// With `[smoke]` declared, a lean1 review waits for a harness smoke that
+/// passed. A no that raises nothing the lane could fix stays no after a
+/// fix. A required lens runs beside the one session, on its runner.
+#[test]
+fn a_lean1_no_without_a_finding_stays_no() {
+    let mut runs = lean("no", json!([]), json!([]));
+    let none = says("# Review: loss", json!({"findings": []}));
+    runs.as_array_mut().unwrap().insert(0, none);
+    let rules = format!("[smoke]\ncommands = [[\"true\"]]\n{LOSS}[\"lib.rs\"]\n");
+    let lane = claimed_in("lean1", runs, &rules);
+    lane.plan("1. do it\n");
+    lane.commit();
+    lane.answer("lane", "accept");
+    let (code, err) = review_of(&lane);
+    assert_eq!(code, 1, "{err}");
+    assert!(
+        err["message"]
+            .as_str()
+            .unwrap()
+            .contains("a harness smoke that passed")
+    );
+    let smoke = ["check", "run", "smoke", "--work", "1"];
+    assert_eq!(lane.run("lane", &smoke).0, 0);
+    let out = lane.verify();
+    assert_eq!(out["stopped"]["why"], "the verdict is not yes", "{out}");
+    let lenses: Vec<_> = lane.review()["lenses"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|l| l["lens"].clone())
+        .collect();
+    assert_eq!(lenses, [json!("lean"), json!("loss")]);
+    let prompt = &lane.prompts("# Review and merge verdict")[0];
+    assert!(
+        prompt.contains("The plan check ran and named no cases"),
+        "{prompt}"
+    );
+    commit_lib(&lane, "a\nfixed\n");
+    assert_eq!(lane.run("lane", &smoke).0, 0);
+    let out = lane.verify();
+    assert_eq!(out["stopped"]["why"], "the verdict is not yes", "{out}");
+    assert_eq!(newest(&lane, "merge_verdict")["after_review"], true);
+    assert_eq!(lane.handoff().0, 1);
 }

@@ -38,6 +38,11 @@ use crate::work::WorkItem;
 pub const LENSES: [&str; 4] = ["correctness", "design_tests", "intent", "codex"];
 /// The verifier's check.
 pub const VERIFIER: &str = "review_verifier";
+/// The one session of a pipeline that names the check `review_lean` (lean1,
+/// #368): it reviews and decides the merge, with no verifier and no verdict
+/// session.
+pub const LEAN: &str = "lean";
+const LEAN_CHECK: &str = "review_lean";
 /// A finding's severity, in the ledger's words (`NON_BLOCKING_SEVERITIES`
 /// says which block).
 pub const SEVERITIES: [&str; 6] = [
@@ -106,6 +111,16 @@ pub struct Facts {
     /// The lane's last reviewed commit and `git diff <it> <head>`, from its
     /// second fresh review on: what the lenses are shown instead of `diff`.
     pub since: Option<(String, String)>,
+    /// The lean session's section on the plan check and its cases
+    /// ([`cases`]); empty for any other review.
+    pub cases: String,
+    /// The base profile's `[review] test_bar`, the lean session's.
+    pub test_bar: Option<String>,
+}
+
+/// Whether `pipeline` reviews with the one [`LEAN`] session.
+pub fn lean(pipeline: &Pipeline) -> bool {
+    pipeline.checks.contains_key(LEAN_CHECK)
 }
 
 /// The cap past which the review asks what to cut or split: the
@@ -140,6 +155,21 @@ fn over_cap(facts: &Facts) -> String {
          goal does need what it cuts. When nothing can go, one `question` titled \
          `size stands: <why>`: why the change is needed whole.\n"
     )
+}
+
+/// The [`LEAN`] session's section on the base profile's test bar.
+fn test_bar(facts: &Facts) -> String {
+    let bar = match &facts.test_bar {
+        Some(bar) => format!(
+            "The base profile's `[review] test_bar`, the owner's words on the tests a change \
+             must bring:\n\n{}",
+            fenced("", bar)
+        ),
+        None => "The repo states no test bar, so a finding that asks only for a test never \
+                 blocks: raise one as an `improvement` at most.\n"
+            .into(),
+    };
+    format!("\n## The repo's test bar\n\n{bar}")
 }
 
 /// A lens as the pipeline defines it.
@@ -203,17 +233,21 @@ pub fn verifier(pipeline: &Pipeline) -> Result<Planned<'_>, String> {
 /// when it names one.
 pub struct Plan<'a> {
     pub lenses: Vec<Planned<'a>>,
-    pub verifier: Planned<'a>,
+    /// None on a [`lean`] pipeline.
+    pub verifier: Option<Planned<'a>>,
     pub hash: String,
     pub attempts: i64,
     pub rounds: Option<i64>,
     pub disputes: Option<i64>,
 }
 
-/// [`lenses`], [`verifier`] and [`ATTEMPTS`] of `pipeline`, or why it
-/// cannot review.
+/// [`lenses`], [`verifier`] and [`ATTEMPTS`] of `pipeline`, or on a [`lean`]
+/// one its one session, or why it cannot review.
 pub fn plan(pipeline: &Pipeline) -> Result<Plan<'_>, String> {
-    let (lenses, verifier) = (lenses(pipeline)?, verifier(pipeline)?);
+    let (lenses, verifier) = match lean(pipeline) {
+        true => (vec![planned(pipeline, LEAN, LEAN_CHECK)?], None),
+        false => (lenses(pipeline)?, Some(verifier(pipeline)?)),
+    };
     Ok(Plan {
         lenses,
         verifier,
@@ -244,22 +278,26 @@ pub(crate) fn limit(pipeline: &Pipeline, name: &str) -> Result<i64, String> {
 
 /// The checks of the lenses a repo's profile requires of this change
 /// (`[[review.required]]` whose `when` names a changed file), each
-/// `(name, prompt)`: on the correctness lens's runner, its text the
-/// harness's head and then the repo's prompt. Refuses a name that is a
-/// pipeline lens's or the verifier's, or is given twice.
+/// `(name, prompt)`: on the correctness lens's runner (a [`lean`]
+/// pipeline's: its session's), its text the harness's head and then the
+/// repo's prompt. Refuses a name that is a pipeline lens's or the
+/// verifier's, or is given twice.
 pub fn required(
     pipeline: &Pipeline,
     wanted: &[(String, String)],
 ) -> Result<Vec<(String, Check)>, String> {
-    let runner = planned(pipeline, "correctness", "review_correctness")?
-        .check
-        .runner
-        .clone();
+    let runner = match lean(pipeline) {
+        true => planned(pipeline, LEAN, LEAN_CHECK)?,
+        false => planned(pipeline, "correctness", "review_correctness")?,
+    };
+    let runner = runner.check.runner.clone();
     let mut names = BTreeSet::new();
     wanted
         .iter()
         .map(|(name, prompt)| {
-            if LENSES.contains(&name.as_str()) || name == "verifier" || !names.insert(name) {
+            let ours =
+                LENSES.contains(&name.as_str()) || [LEAN, "verifier"].contains(&name.as_str());
+            if ours || !names.insert(name) {
                 return Err(format!(
                     "[[review.required]] {name:?} is a pipeline lens's name or given twice"
                 ));
@@ -295,9 +333,17 @@ when no single line). An empty list is a fine answer when you found nothing real
 impl<'a> Plan<'a> {
     /// Adds the [`required`] lenses, never skipped for size, and folds
     /// their names and prompts into the hash, so a review run before the
-    /// requirement applied is not this one's. None leaves the plan as is.
-    pub fn require(&mut self, pipeline: &'a Pipeline, checks: &'a [(String, Check)]) {
-        if checks.is_empty() {
+    /// requirement applied is not this one's; on a [`lean`] plan the base
+    /// profile's `test_bar` too, which its session is shown. Neither leaves
+    /// the plan as is.
+    pub fn require(
+        &mut self,
+        pipeline: &'a Pipeline,
+        checks: &'a [(String, Check)],
+        test_bar: Option<&str>,
+    ) {
+        let bar = test_bar.filter(|_| self.verifier.is_none());
+        if checks.is_empty() && bar.is_none() {
             return;
         }
         let mut hash = Sha256::new();
@@ -313,6 +359,9 @@ impl<'a> Plan<'a> {
                 fallback: fallback(pipeline, runner),
             });
         }
+        if let Some(bar) = bar {
+            hash.update(format!("\ntest_bar {bar}"));
+        }
         self.hash = format!("{:x}", hash.finalize());
     }
 }
@@ -324,7 +373,7 @@ impl Plan<'_> {
             .lenses
             .iter()
             .filter(move |p| p.skip(code_lines).is_none());
-        runs.chain([&self.verifier])
+        runs.chain(&self.verifier)
     }
 }
 
@@ -475,7 +524,7 @@ pub(crate) fn fenced(info: &str, text: &str) -> String {
 }
 
 /// Session `p`'s prompt: its check's prompt, the goal unless it is empty
-/// (the verifier's), the smoke (when there is one) for the intent lens only, then `change` (the facts, and
+/// (the verifier's), the smoke (when there is one) for the intent and lean lenses only, then `change` (the facts, and
 /// for the verifier the findings), then the harness's line saying the
 /// fenced text is data.
 pub fn prompt(p: &Planned<'_>, goal: &str, smoke: &Value, change: &str) -> String {
@@ -483,7 +532,7 @@ pub fn prompt(p: &Planned<'_>, goal: &str, smoke: &Value, change: &str) -> Strin
     if !goal.is_empty() {
         prompt += &format!("## What the change is for\n\n{}\n", fenced("", goal));
     }
-    if p.lens == "intent"
+    if [LEAN, "intent"].contains(&p.lens)
         && smoke
             .as_object()
             .is_some_and(|o| o.values().any(|v| !v.is_null()))
@@ -519,6 +568,28 @@ pub fn schema() -> Value {
         "required": ["findings"],
         "properties": {"findings": {"type": "array", "items": finding}},
     })
+}
+
+/// The [`LEAN`] session's answer: [`schema`]'s findings and the verdict's
+/// fields.
+fn lean_schema() -> Value {
+    let mut lean = crate::verdict::schema();
+    lean["properties"]["findings"] = schema()["properties"]["findings"].clone();
+    if let Some(required) = lean["required"].as_array_mut() {
+        required.push(json!("findings"));
+    }
+    lean
+}
+
+/// The [`LEAN`] session's answer as [`findings`] and its decision
+/// ([`crate::verdict::said`]), or why it is none: without either it never
+/// reads as no findings, or as yes or no.
+fn lean_said(output: Value) -> Result<(Vec<Finding>, crate::verdict::Said), String> {
+    let Value::Object(mut said) = output else {
+        return Err("not a lean answer: not an object".into());
+    };
+    let found = findings(LEAN, json!({"findings": said.remove("findings")}))?;
+    Ok((found, crate::verdict::said(Value::Object(said))?))
 }
 
 #[derive(Deserialize)]
@@ -641,6 +712,8 @@ struct Down {
 
 pub struct Review {
     pub lenses: Vec<Lens>,
+    /// The [`LEAN`] session's decision, when it answered.
+    pub said: Option<crate::verdict::Said>,
     /// Each lens the diff is too small for, and why: no session started.
     pub skipped: Vec<(String, String)>,
     pub diff_bytes: usize,
@@ -673,9 +746,15 @@ pub fn run(
     store: &Evidence,
 ) -> io::Result<Review> {
     let (change, diff_cut) = lens_change(facts);
-    let owner = if disputes { OWNER_FINDINGS } else { "" };
+    let decides = planned.iter().any(|p| p.lens == LEAN);
+    let owner = if disputes || decides {
+        OWNER_FINDINGS
+    } else {
+        ""
+    };
     let change = change + &first(facts) + &facts.plan + owner;
-    let schema = schema();
+    let (schema, lean_schema) = (schema(), lean_schema());
+    let said = std::sync::OnceLock::new();
     let skip = |p: &Planned<'_>| Some((p.lens.to_string(), p.skip(facts.code_lines)?));
     let skipped: Vec<_> = planned.iter().filter_map(skip).collect();
     let runs = planned
@@ -684,14 +763,25 @@ pub fn run(
     let lenses = std::thread::scope(|s| {
         let threads: Vec<_> = runs
             .map(|p| {
-                let asks = if p.lens == "design_tests" {
-                    over_cap(facts)
-                } else {
-                    String::new()
+                let asks = match p.lens {
+                    "design_tests" => over_cap(facts),
+                    LEAN => over_cap(facts) + &test_bar(facts) + &facts.cases,
+                    _ => String::new(),
                 };
                 let prompt = prompt(p, &facts.goal, &facts.smoke, &(change.clone() + &asks));
-                let schema = &schema;
-                let parse = |out| findings(p.lens, out);
+                let schema = if p.lens == LEAN {
+                    &lean_schema
+                } else {
+                    &schema
+                };
+                let said = &said;
+                let parse = move |out| match p.lens {
+                    LEAN => lean_said(out).map(|(found, s)| {
+                        let _ = said.set(s);
+                        found
+                    }),
+                    _ => findings(p.lens, out),
+                };
                 s.spawn(move || {
                     let mut lens = one(p, agents, dir, prompt, schema, store, parse)?;
                     lens.read_outside_diff = lens
@@ -712,6 +802,7 @@ pub fn run(
     })?;
     Ok(Review {
         lenses,
+        said: said.into_inner(),
         skipped,
         diff_bytes: facts.since.as_ref().map_or(&facts.diff, |(_, d)| d).len(),
         diff_cut,
@@ -1275,6 +1366,62 @@ pub fn plan_text(
     Ok(plan.map(|h| store.get(&h)).transpose()?)
 }
 
+/// The [`LEAN`] session's section on lane `work`'s newest plan check: that
+/// none ran, that it was waived and why, or that it ran, with each case of
+/// the plan and how the harness sees it shown on `head`
+/// ([`crate::cases::shown`], whose read error is this one's), or that the
+/// plan named none. Never an empty list.
+pub fn cases(
+    ledger: &Ledger,
+    store: &Evidence,
+    work: i64,
+    head: &str,
+) -> Result<String, LedgerError> {
+    let newest: Option<String> = ledger
+        .conn()
+        .query_row(
+            "SELECT payload_json FROM events WHERE lane_id = ?1 AND kind = 'check.finished'
+               AND json_extract(payload_json, '$.check') = 'plan_check' ORDER BY id DESC LIMIT 1",
+            [work],
+            |r| r.get(0),
+        )
+        .optional()?;
+    let newest: Option<Payload> = newest
+        .map(|p| serde_json::from_str(&p).map_err(io::Error::other))
+        .transpose()?;
+    let text = |p: &Payload, k: &str| {
+        p.rest
+            .get(k)
+            .and_then(Value::as_str)
+            .unwrap_or("none")
+            .to_string()
+    };
+    let said = match newest {
+        None => "No plan check ran.\n".to_string(),
+        Some(p) if p.outcome.as_deref() == Some("ran") => {
+            let shown = crate::cases::shown(ledger, store, work, head)?;
+            let lines: String = shown.iter().map(|c| c.to_string() + "\n").collect();
+            match shown.is_empty() {
+                true => "The plan check ran and named no cases.\n".into(),
+                false => format!(
+                    "The plan check ran and named these cases: the states and inputs the change \
+                     must survive, each with `how` it is shown and `shown`, what the harness saw \
+                     on this commit: `test` (a kept test), `run` (a smoke on this commit printed \
+                     `case <id>`), `hand` (only a person can check it; `why` says so) or \
+                     `missing` (a run case no smoke printed).\n\n{}",
+                    fenced("jsonl", &lines)
+                ),
+            }
+        }
+        Some(p) if text(&p, "reason") == "waived" => format!(
+            "The plan check was waived:\n\n{}",
+            fenced("", &text(&p, "note"))
+        ),
+        Some(p) => format!("No plan check ran ({}).\n", text(&p, "reason")),
+    };
+    Ok(format!("\n## The plan's cases\n\n{said}"))
+}
+
 /// The start of `check run review`, before anything is run: the rulings a
 /// crash left unwritten on the lane's newest review, then `input` keyed
 /// for a review by `plan`, and the complete review of this commit by this
@@ -1284,8 +1431,10 @@ pub fn plan_text(
 /// the original's verifier row without its rulings, and no findings of its
 /// own: they stay the original's, so none is counted twice), once: a later
 /// run on this commit replays it. Else a lane at its [`cap`] of [`fresh`]
-/// reviews with no [`extra`] round due, or a tree that has had the
-/// pipeline's [`ATTEMPTS`] reviews already, is refused; a due extra round
+/// reviews with no [`extra`] round due is refused (on a [`lean`] plan its
+/// newest complete review is carried instead, `carried_by` `after_review`),
+/// as is a tree that has had the
+/// pipeline's [`ATTEMPTS`] reviews already; a due extra round
 /// is written as the harness's `rounds_waiver` once nothing refuses.
 pub fn replay(
     ledger: &Ledger,
@@ -1345,6 +1494,7 @@ pub fn replay(
     {
         match extra(ledger, input.work)? {
             Some(note) => grant = Some((cap + 1, note)),
+            None if plan.verifier.is_none() => return after_review(ledger, actor, input),
             None => {
                 return Ok(Err(Refusal::InvalidInput(format!(
                     "lane {} has had {reviews} fresh reviews, its limit {ROUNDS} {cap}: needs you; the \
@@ -1385,6 +1535,33 @@ pub fn replay(
         }
     }
     Ok(Ok(None))
+}
+
+/// Lane `input.work`'s newest complete harness review carried to
+/// `input.head` (`carried_by` `after_review`): past a [`lean`] plan's cap
+/// the lane's fix is not reviewed again, and the verdict copied from this
+/// carry says so ([`crate::verdict::from_review`]).
+fn after_review(ledger: &Ledger, actor: &Actor, input: &mut RunInput) -> Checked<Option<Recorded>> {
+    let (event_id, at, payload): (i64, String, String) = ledger.conn().query_row(
+        "SELECT id, at, payload_json FROM events WHERE lane_id = ?1 AND kind = 'check.finished'
+           AND json_extract(payload_json, '$.check') = 'review'
+           AND json_extract(payload_json, '$.producer.kind') = 'harness'
+           AND json_extract(payload_json, '$.complete') = 1 ORDER BY id DESC LIMIT 1",
+        [input.work],
+        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+    )?;
+    let newest = Recorded {
+        event_id,
+        work_id: Some(input.work),
+        kind: "check.finished",
+        replayed: true,
+        at,
+        payload: serde_json::from_str(&payload).map_err(io::Error::other)?,
+    };
+    input
+        .fields
+        .insert("carried_by".into(), json!("after_review"));
+    Ok(ledger.carry(actor, input, newest)?.map(Some))
 }
 
 /// The SQL condition on an event that is one of lane `?1`'s [`fresh`] reviews.
@@ -1473,11 +1650,7 @@ pub fn extra(ledger: &Ledger, work: i64) -> Result<Option<String>, LedgerError> 
     let Some((prev, round)) = prev else {
         return Ok(None);
     };
-    let quiet = NON_BLOCKING_SEVERITIES
-        .iter()
-        .map(|s| format!("'{s}'"))
-        .collect::<Vec<_>>()
-        .join(", ");
+    let quiet = quiet();
     let (raised, open): (i64, i64) = conn.query_row(
         &format!(
             "SELECT count(*), coalesce(sum({}), 0) FROM findings
@@ -1493,6 +1666,12 @@ pub fn extra(ledger: &Ledger, work: i64) -> Result<Option<String>, LedgerError> 
             round + 1
         )
     }))
+}
+
+/// The severities that do not block, as a SQL list.
+pub(crate) fn quiet() -> String {
+    let quoted = NON_BLOCKING_SEVERITIES.iter().map(|s| format!("'{s}'"));
+    quoted.collect::<Vec<_>>().join(", ")
 }
 
 /// The note of lane `work`'s [`extra`] round, once the harness granted it.
@@ -1543,17 +1722,10 @@ pub fn record(
     let found: Vec<Finding> = review.found().cloned().collect();
     let earlier = owners(plan, earlier(ledger, input.work)?);
     // Nothing to rule on starts no session.
-    let verifier = match found.is_empty() && !earlier.iter().any(|f| fixable(f) || disputable(f)) {
-        true => None,
-        false => Some(verify(
-            &plan.verifier,
-            agents,
-            dir,
-            facts,
-            &found,
-            &earlier,
-            store,
-        )?),
+    let idle = found.is_empty() && !earlier.iter().any(|f| fixable(f) || disputable(f));
+    let verifier = match &plan.verifier {
+        Some(p) if !idle => Some(verify(p, agents, dir, facts, &found, &earlier, store)?),
+        _ => None,
     };
     let recorded = match finish(ledger, actor, input, facts, &review, verifier.as_ref())? {
         Ok(recorded) => recorded,
@@ -1630,7 +1802,12 @@ pub fn rule_disputes(
             input.head
         ))));
     }
-    let v = verify(&plan.verifier, agents, dir, facts, &[], disputed, store)?;
+    let Some(p) = &plan.verifier else {
+        return Ok(Err(Refusal::InvalidInput(
+            "this pipeline has no verifier: its disputes are the owner's".into(),
+        )));
+    };
+    let v = verify(p, agents, dir, facts, &[], disputed, store)?;
     if let Err(r) = usage(ledger, actor, input.work, "review", &v)? {
         return Ok(Err(r));
     }
@@ -1661,7 +1838,8 @@ pub fn rule_disputes(
 /// session id, first, as they cost whether or not the review is recorded;
 /// then the review's one `check.finished` under `input`'s key. It is
 /// `complete` when every lens not skipped ran and the verifier ran or had
-/// nothing to rule on. A finding's body and a ruling's why are cut to daisy's 600
+/// nothing to rule on; a [`LEAN`] session's decision is its `verdict`, cut
+/// as a `merge_verdict`'s. A finding's body and a ruling's why are cut to daisy's 600
 /// characters, a title and an error to a note's 500; the whole answer is
 /// evidence. A finding ruled `same` is kept as a question with `same_as`.
 pub fn finish(
@@ -1727,6 +1905,10 @@ pub fn finish(
     if let Some((n, cap)) = facts.over_cap {
         let over = json!({"code_lines": n, "cap": cap});
         input.fields.insert("over_cap".into(), over);
+    }
+    if let Some(said) = &review.said {
+        let said = Map::from_iter(crate::verdict::said_fields(said));
+        input.fields.insert("verdict".into(), Value::Object(said));
     }
     if let Some((last, _)) = &facts.since {
         input.fields.insert("reviewed_since".into(), json!(last));
@@ -1893,6 +2075,8 @@ transition = [{ id = "handoff", routes = ["code_pr"], to = "done", requires = ["
             assets: vec!["logo.png".into()],
             over_cap: None,
             since: None,
+            cases: String::new(),
+            test_bar: None,
         }
     }
 
@@ -1929,7 +2113,10 @@ transition = [{ id = "handoff", routes = ["code_pr"], to = "done", requires = ["
             "check review_correctness: runner lens names no tokens_limit"
         );
         let all = plan(&p).unwrap();
-        assert_eq!((all.attempts, all.verifier.lens), (3, "verifier"));
+        assert_eq!(
+            (all.attempts, all.verifier.as_ref().unwrap().lens),
+            (3, "verifier")
+        );
         assert!(needs(all.sessions(None), Cli::Claude).is_some());
         assert!(needs(all.sessions(None), Cli::Codex).is_some());
         for limit in ["", ", review_attempts = 0"] {
@@ -2178,5 +2365,23 @@ transition = [{ id = "handoff", routes = ["code_pr"], to = "done", requires = ["
         let got = goal(&ledger, &other).unwrap();
         let want = "The issue's own text could not be read when the lane was claimed: gh down";
         assert!(got.contains(want), "{got}");
+    }
+
+    /// A lean answer without its decision is no answer, never "no
+    /// findings"; the base profile's test bar keys a lean review, not a v21 one.
+    #[test]
+    fn a_lean_answer_needs_its_decision_and_the_test_bar_keys_it() {
+        assert!(lean_said(json!({"findings": []})).is_err());
+        let yes = json!({"findings": [], "decision": "yes", "why": "w", "proven": [],
+            "not_proven": []});
+        let (found, said) = lean_said(yes).unwrap();
+        assert!(found.is_empty() && said.decision == "yes");
+        for (id, keyed) in [("lean1", true), ("v21", false)] {
+            let p = crate::pipeline::by_id(id).unwrap();
+            let mut plan = plan(p).unwrap();
+            let before = plan.hash.clone();
+            plan.require(p, &[], Some("bar"));
+            assert_eq!(plan.hash != before, keyed, "{id}");
+        }
     }
 }

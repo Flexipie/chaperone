@@ -22,6 +22,8 @@ stack = "none"
 
 [review]
 daisy = false
+# The tests a change must bring, which a lean1 review judges test findings by (#368).
+test_bar = "Only tests that would fail on a real bug; none that restate the code."
 
 # Files that are code even under docs or in Markdown: prompts and skills are
 # pipeline behaviour.

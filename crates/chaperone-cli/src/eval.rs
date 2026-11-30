@@ -81,6 +81,7 @@ pub fn run(
     repos: &Path,
     only: Option<String>,
     runs: usize,
+    pipeline: Option<String>,
 ) -> Result<Outcome, CliError> {
     let text = std::fs::read_to_string(set)
         .map_err(|e| refuse(format!("could not read {}: {e}", set.display())))?;
@@ -114,8 +115,11 @@ pub fn run(
             return Err(refuse(format!("the set has no entry {only:?}")));
         }
     }
-    // The newest this binary has: the one lanes with a harness review run.
-    let pipeline = pipeline::newer().last().unwrap_or(pipeline::current());
+    let pipeline = match pipeline {
+        None => pipeline::current(),
+        Some(id) => pipeline::by_id(&id)
+            .ok_or_else(|| refuse(format!("this binary has no pipeline {id:?}")))?,
+    };
     let plan = review::plan(pipeline).map_err(refuse)?;
     let started = agents(plan.sessions(None))?;
     let agents = Agents::of(&started);
@@ -256,7 +260,8 @@ fn review_one(
     // The repo's required lenses too, as a lane's review runs them.
     let required = review::required(pipeline, &required_lenses(clone, &files)?).map_err(refuse)?;
     let mut plan = review::plan(pipeline).map_err(refuse)?;
-    plan.require(pipeline, &required);
+    let test_bar = found.and_then(|f| f.test_bar);
+    plan.require(pipeline, &required, test_bar.as_deref());
     let facts = Facts {
         diff: diff(dir, &base, &e.head)?,
         base,
@@ -270,6 +275,8 @@ fn review_one(
         assets: Vec::new(),
         over_cap: None,
         since: None,
+        cases: String::new(),
+        test_bar,
     };
     let io = |e: std::io::Error| CliError::Internal(e.to_string());
     let review = review::run(
@@ -282,8 +289,9 @@ fn review_one(
     )
     .map_err(io)?;
     let found: Vec<_> = review.found().cloned().collect();
-    let verify = || review::verify(&plan.verifier, agents, dir, &facts, &found, &[], store);
-    let verifier = (!found.is_empty()).then(verify).transpose().map_err(io)?;
+    let verify = |p| review::verify(p, agents, dir, &facts, &found, &[], store);
+    let verifier = plan.verifier.as_ref().filter(|_| !found.is_empty());
+    let verifier = verifier.map(verify).transpose().map_err(io)?;
     let lenses = review
         .lenses
         .iter()

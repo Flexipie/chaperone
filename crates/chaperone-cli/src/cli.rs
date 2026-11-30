@@ -828,7 +828,7 @@ pub enum RunKind {
 /// The harness review itself, outside any lane
 #[derive(Subcommand, Debug)]
 pub enum ReviewCmd {
-    /// Run the newest pipeline's review lenses and verifier on each entry
+    /// Run a pipeline's review lenses and verifier (lean1: its one session) on each entry
     /// of a set of past changes, in a fresh checkout of its head, and print
     /// per entry and run hit, miss, false_alarm, clean, convention (a clean
     /// entry with only design_tests findings, not scored), skipped (not on
@@ -851,6 +851,10 @@ pub enum ReviewCmd {
         /// Review each entry this many times
         #[arg(long, default_value_t = 1, value_parser = clap::value_parser!(u16).range(1..))]
         runs: u16,
+        /// The pipeline whose review runs, by id; the one a claim stamps when
+        /// absent
+        #[arg(long)]
+        pipeline: Option<String>,
     },
 }
 

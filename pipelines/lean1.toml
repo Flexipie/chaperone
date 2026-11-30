@@ -1,0 +1,204 @@
+# lean1 (2026-11-30) is a rival to v21 (#368, part of #367): the same gates and handoff, run
+# on the same kind of work, and whichever does better is kept. v21.toml says why each gate is
+# there. What differs:
+# - One review session (`review_lean.md`) reads the diff, the goal, the plan with its cases and
+#   how each was shown, the smoke, and returns findings and the merge decision. No lens panel,
+#   no verifier, no verdict session: on 2026-11-29 v21's panel, verifier, verdict and round loop
+#   gave no better PR by an outside reviewer's score, spent most tokens and caused nearly all
+#   owner stops, and the real bugs were found by running the code. `verify`'s verdict step
+#   copies the review's decision into a harness `merge_verdict`, no session.
+# - The session runs only after the smoke on the commit, as v21's verdict does, since it decides.
+# - Tests are judged by the base profile's `[review] test_bar`: a finding that asks only for a
+#   test never blocks. A finding about a comment is a nit.
+# - One fix, then ready: `review_rounds = 1`. Past it the newest complete review is carried to
+#   the new head (`carried_by` `after_review`, no session) and the lane defers what is still
+#   open, which the PR body lists. An `owner:` finding cannot be deferred: it stays the owner's.
+#   No `dispute_attempts`, so a dispute is the owner's too. The recheck of the fix's diff comes
+#   in a second slice.
+# Kept from v21: the plan check with cases, each case shown before ready (`send_backs`), the
+# daisy PR review read and labelled, size as a question, the `owner:` one-way doors.
+#
+# lean1 is edited in place, as v21 is (#244), until one of the two wins.
+
+schema = 2
+id = "lean1"
+published = "2026-11-30T12:00:00Z"
+
+[cohort]
+target_lanes = 25
+
+[limits]
+code_lines = 400
+sha_min = 7
+sha_max = 40
+review_attempts = 2
+review_rounds = 1
+plan_attempts = 2
+send_backs = 1
+lean_tokens = 2_100_000
+lean_timeout = 900
+plan_tokens = 2_100_000
+plan_timeout = 600
+
+# --- runners and checks ----------------------------------------------------
+
+[runners.lean]
+cli = "claude"
+model = "claude-opus-5-5"
+tools = ["Read", "Grep", "Glob"]
+tokens_limit = "lean_tokens"
+timeout_limit = "lean_timeout"
+
+[runners.plan]
+cli = "claude"
+model = "claude-opus-5-5"
+tools = ["Read", "Grep", "Glob"]
+tokens_limit = "plan_tokens"
+timeout_limit = "plan_timeout"
+
+[checks.review_lean]
+runner = "lean"
+prompt = "review_lean.md"
+
+[checks.plan]
+runner = "plan"
+prompt = "plan.v21.md"
+
+# --- gates -------------------------------------------------------------------
+
+# The engine found this document by the lane's id, so the id is the stamp.
+[[gate]]
+id = "stamp_ok"
+fn = "eq"
+args = { field = "pipeline.id", value = "lean1" }
+
+# Absent without a harness diff on the commit, so it also requires one. A file git counts no
+# lines of (binary, or hidden by `-diff`) is in no line total.
+[[gate]]
+id = "no_uncounted_files"
+fn = "eq"
+args = { field = "commit.uncounted_files", value = 0 }
+
+[[gate]]
+id = "no_code_change"
+fn = "eq"
+args = { field = "commit.changes_code", value = false }
+
+[[gate]]
+id = "review_complete"
+fn = "eq"
+args = { field = "review.complete", value = true }
+
+[[gate]]
+id = "no_blocking_findings"
+fn = "eq"
+args = { field = "findings.open_blocking", value = 0 }
+
+[[gate]]
+id = "plan_ran"
+fn = "eq"
+args = { field = "plan_check.outcome", value = "ran" }
+
+[[gate]]
+id = "plan_waived"
+fn = "eq"
+args = { field = "plan_check.reason", value = "waived" }
+
+[[gate]]
+id = "plan_ok"
+fn = "any"
+args = { of = ["plan_ran", "plan_waived"] }
+
+[[gate]]
+id = "plan_or_no_code"
+fn = "any"
+args = { of = ["no_code_change", "plan_ok"] }
+
+[[gate]]
+id = "smoke_passed"
+fn = "eq"
+args = { field = "smoke.passed", value = true }
+
+[[gate]]
+id = "smoke_harness_ran"
+fn = "present"
+args = { field = "smoke.passed" }
+
+[[gate]]
+id = "no_harness_smoke"
+fn = "not"
+args = { of = "smoke_harness_ran" }
+
+[[gate]]
+id = "smoke_claimed"
+fn = "eq"
+args = { field = "smoke.claimed", value = true }
+
+# The lane's claim stands in only when the harness ran no smoke on the commit: a harness
+# smoke that failed is not outvoted by a claim.
+[[gate]]
+id = "smoke_claim_only"
+fn = "all"
+args = { of = ["no_harness_smoke", "smoke_claimed"] }
+
+[[gate]]
+id = "smoke_ok"
+fn = "any"
+args = { of = ["smoke_passed", "smoke_claim_only"] }
+
+[[gate]]
+id = "smoke_or_no_code"
+fn = "any"
+args = { of = ["no_code_change", "smoke_ok"] }
+
+[[gate]]
+id = "verdict_is_yes"
+fn = "eq"
+args = { field = "verdict.decision", value = "yes" }
+
+[[gate]]
+id = "verdict_on_head"
+fn = "sha_same_commit"
+args = { left = "verdict.sha", right = "commit.sha", min_limit = "sha_min", max_limit = "sha_max" }
+
+[[gate]]
+id = "verdict_yes_on_head"
+fn = "all"
+args = { of = ["verdict_is_yes", "verdict_on_head"] }
+
+[[gate]]
+id = "pr_review_labelled"
+fn = "eq"
+args = { field = "pr_review.unlabelled", value = 0 }
+
+[[gate]]
+id = "pr_merged"
+fn = "eq"
+args = { field = "pr.merged", value = true }
+
+[[gate]]
+id = "done_verdict"
+fn = "any"
+args = { of = ["no_code_change", "verdict_yes_on_head", "pr_merged"] }
+
+# --- the gated handoff -------------------------------------------------------
+
+# A handoff with ready: true enters ready; a handoff to done, or `work update --status
+# done`, enters done. Any phase. An investigation or no_pr lane has no ready row, so it is
+# denied. The first gate that does not hold is the denial. The plan check runs first, before
+# any code, but sits after the measurements of the commit, next to the smoke it is skipped with.
+[[transition]]
+id = "handoff"
+routes = ["code_pr", "direct"]
+to = "ready"
+requires = [
+  "stamp_ok", "no_uncounted_files", "review_complete",
+  "no_blocking_findings", "plan_or_no_code", "smoke_or_no_code", "verdict_is_yes",
+  "verdict_on_head", "pr_review_labelled",
+]
+
+[[transition]]
+id = "handoff"
+routes = ["code_pr", "direct", "no_pr", "investigation"]
+to = "done"
+requires = ["stamp_ok", "plan_or_no_code", "done_verdict"]

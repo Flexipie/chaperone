@@ -101,7 +101,12 @@ fn each_outcome_is_scored() {
     };
     let (refuted, refuted_ruling) = ruled("refuted", "refuted");
     let (unproven, unproven_ruling) = ruled("unproven", "unproven");
+    let mut lean = risk("hit.rs", "Overflow in add");
+    lean["decision"] = json!("no");
+    lean["why"] = json!("w");
+    (lean["proven"], lean["not_proven"]) = (json!([]), json!([]));
     let claude = json!([
+        says("# Review and merge verdict", lean),
         refuted_ruling,
         unproven_ruling,
         says("# Verify the review's findings", json!({"rulings": []})),
@@ -182,6 +187,15 @@ fn each_outcome_is_scored() {
         (&only["tokens"], &only["entries"][0]["tokens"]),
         (&spent, &spent)
     );
+    // lean1's one session decides; an id this binary lacks or one that
+    // cannot review is refused.
+    let (_, lean) = eval("set.toml", &["--only", "hit", "--pipeline", "lean1"]);
+    let one = (&lean["score"], &lean["tokens"]["sessions"]);
+    assert_eq!(one, (&json!("1/1"), &json!(1)), "{lean}");
+    for id in ["nope", "v19"] {
+        let (ok, err) = eval("set.toml", &["--pipeline", id]);
+        assert!(!ok && err["code"] == "invalid_input", "{err}");
+    }
     let (_, twice) = eval("set.toml", &["--runs", "2"]);
     assert_eq!(twice["entries"].as_array().unwrap().len(), 18);
     assert_eq!(twice["entries"][1]["run"], 2);

@@ -164,7 +164,7 @@ pub fn harness(
 }
 
 /// The newest harness `check` on lane `work`'s commit `head`.
-pub(crate) fn newest(
+pub fn newest(
     ledger: &Ledger,
     work: i64,
     check: &str,
@@ -460,17 +460,38 @@ pub fn record(
     if let Err(r) = review::usage(ledger, actor, input.work, "verdict", &session)? {
         return Ok(Err(r));
     }
+    input.fields.extend(read(harness));
     input.fields.extend([
         ("base".into(), json!(facts.base)),
         ("diff_cut".into(), json!(diff_cut)),
+        ("session".into(), session.session()),
+    ]);
+    match &session.outcome {
+        Ok(said) => input.fields.extend(said_fields(said)),
+        Err(_) => {
+            input.fields.insert("reason".into(), json!("no_answer"));
+        }
+    }
+    let key = ledger.tree_key(&input, &harness.sha256)?;
+    ledger.finish_run(actor, &input, session.outcome.is_ok(), &key)
+}
+
+/// What a `merge_verdict` keeps of the [`Harness`] it was given.
+fn read(harness: &Harness) -> [(String, Value); 3] {
+    [
         ("facts".into(), harness.read.clone()),
         ("facts_sha256".into(), json!(harness.sha256)),
         (
             "smoke_declared".into(),
             harness.shown["smoke"]["declared"].clone(),
         ),
-        ("session".into(), session.session()),
-    ]);
+    ]
+}
+
+/// A decision's fields as a `merge_verdict` (and a lean review's `verdict`)
+/// keeps them: `why` cut to 600 characters, each of at most 20 `proven`,
+/// `not_proven` and `would_meet` items to 500.
+pub(crate) fn said_fields(said: &Said) -> [(String, Value); 5] {
     let items = |l: &[String]| -> Value {
         json!(
             l.iter()
@@ -479,20 +500,91 @@ pub fn record(
                 .collect::<Vec<_>>()
         )
     };
-    match &session.outcome {
-        Ok(said) => input.fields.extend([
-            ("decision".into(), json!(said.decision)),
-            ("why".into(), json!(cut(&said.why, BODY_CHARS))),
-            ("proven".into(), items(&said.proven)),
-            ("not_proven".into(), items(&said.not_proven)),
-            ("would_meet".into(), items(&said.would_meet)),
-        ]),
-        Err(_) => {
-            input.fields.insert("reason".into(), json!("no_answer"));
-        }
+    [
+        ("decision".into(), json!(said.decision)),
+        ("why".into(), json!(cut(&said.why, BODY_CHARS))),
+        ("proven".into(), items(&said.proven)),
+        ("not_proven".into(), items(&said.not_proven)),
+        ("would_meet".into(), items(&said.would_meet)),
+    ]
+}
+
+/// `check run verdict` on a pipeline with no verdict check whose review
+/// decides ([`review::lean`]): no session, one harness `merge_verdict` on
+/// `input.head` with the decision of the complete review on that head that
+/// `harness` read (`from_review`, a carried one's copied with it). On a
+/// review carried `after_review` (a fix no one reviewed): `yes` with
+/// `after_review`, the reviewed commit and its decision in `why`, when the
+/// review said yes or raised a blocking finding, the lane's one fix; a `no`
+/// that raised none stays `no`. A `no` turned `yes` keeps its `not_proven`,
+/// each joined to `would_meet` so the `cases` step shows them. Keyed by the
+/// run key, the review and the harness digest, so the same reads replay.
+pub fn from_review(
+    ledger: &Ledger,
+    actor: &Actor,
+    mut input: RunInput,
+    hash: &str,
+    harness: &Harness,
+) -> Checked<Recorded> {
+    input.check = EVENT_CHECK.into();
+    input.profile = Some(hash.into());
+    let review = harness.read["review"].as_i64().unwrap_or_default();
+    let key = format!("{}:{review}:{}", ledger.run_key(&input)?, harness.sha256);
+    if let Some(stored) = ledger.run_replay(&key)? {
+        return Ok(Ok(stored));
     }
-    let key = ledger.tree_key(&input, &harness.sha256)?;
-    ledger.finish_run(actor, &input, session.outcome.is_ok(), &key)
+    let payload: String = ledger.conn().query_row(
+        "SELECT payload_json FROM events WHERE id = ?1",
+        [review],
+        |r| r.get(0),
+    )?;
+    let p: Payload = serde_json::from_str(&payload).map_err(io::Error::other)?;
+    let mut said = p.rest.get("verdict").cloned().unwrap_or_default();
+    let after = p.rest.get("carried_by") == Some(&json!("after_review"));
+    input.fields.extend(read(harness));
+    input.fields.extend([
+        ("from_review".into(), json!(review)),
+        ("after_review".into(), json!(after)),
+    ]);
+    if after {
+        let from = p.rest.get("carried_from").and_then(Value::as_i64);
+        let (at, raised): (String, i64) = ledger.conn().query_row(
+            &format!(
+                "SELECT json_extract(payload_json, '$.head_sha'), (SELECT count(*) FROM findings
+                   WHERE check_event_id = ?1 AND severity NOT IN ({})) FROM events WHERE id = ?1",
+                review::quiet()
+            ),
+            [from],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
+        let decided = said["decision"].as_str().unwrap_or_default().to_string();
+        if decided == "yes" || raised > 0 {
+            if decided != "yes" {
+                let mut meet: Vec<Value> =
+                    said["would_meet"].as_array().cloned().unwrap_or_default();
+                for item in said["not_proven"].as_array().into_iter().flatten() {
+                    if !meet.contains(item) {
+                        meet.push(item.clone());
+                    }
+                }
+                meet.truncate(ITEMS);
+                said["would_meet"] = json!(meet);
+                input.fields.insert("overrides".into(), json!(decided));
+            }
+            said["decision"] = json!("yes");
+        }
+        said["why"] = json!(cut(
+            &format!(
+                "Reviewed at {at}, which said {decided}; commits after it are not rechecked. {}",
+                said["why"].as_str().unwrap_or_default()
+            ),
+            BODY_CHARS
+        ));
+    }
+    if let Value::Object(said) = said {
+        input.fields.extend(said);
+    }
+    ledger.finish_run(actor, &input, true, &key)
 }
 
 #[cfg(test)]

@@ -278,6 +278,10 @@ const PROMPT_FILES: &[(&str, &str)] = &[
         include_str!("../../../../pipelines/prompts/review_intent.md"),
     ),
     (
+        "review_lean.md",
+        include_str!("../../../../pipelines/prompts/review_lean.md"),
+    ),
+    (
         "review_verifier.md",
         include_str!("../../../../pipelines/prompts/review_verifier.md"),
     ),
@@ -302,6 +306,7 @@ static KNOWN: LazyLock<Vec<Pipeline>> = LazyLock::new(|| {
         include_str!("../../../../pipelines/v19.toml"),
         include_str!("../../../../pipelines/v20.toml"),
         include_str!("../../../../pipelines/v21.toml"),
+        include_str!("../../../../pipelines/lean1.toml"),
     ]
     .iter()
     .map(|src| {
@@ -311,8 +316,9 @@ static KNOWN: LazyLock<Vec<Pipeline>> = LazyLock::new(|| {
     .collect()
 });
 
-/// Where [`current`] is in [`KNOWN`]: v21, the newest. v19 and v20 stay
-/// for the lanes already stamped with them; a claim never stamps them.
+/// Where [`current`] is in [`KNOWN`]: v21. v19 and v20 stay for the lanes
+/// already stamped with them; a claim never stamps them. lean1, v21's rival
+/// (#368), is newer: a claim stamps it only when asked.
 const DEFAULT: usize = 2;
 
 /// The pipeline a new claim stamps.
@@ -368,6 +374,8 @@ mod tests {
     const V20_HASH: &str = "f69ffa9de3ec4daa17b448c793f596a774afbf15612dc977d9863721f9234c77";
     const V21: &str = include_str!("../../../../pipelines/v21.toml");
     const V21_HASH: &str = "03d39842f4d2e5c243144cdebcb3cbb87a290f9a77f83bb36e966eae1fb4da8a";
+    const LEAN1: &str = include_str!("../../../../pipelines/lean1.toml");
+    const LEAN1_HASH: &str = "107b80bcff61d6416ce3d372a4fd9f15467780c5c8c53f3beb286a610f31e2e7";
 
     const MINI: &str = r#"
 schema = 1
@@ -444,7 +452,21 @@ requires = ["a"]
         assert_eq!(by_id("v19").unwrap().hash, V19_HASH);
         assert!(by_id("v17").is_none());
         assert_eq!(current().id, "v21");
-        assert!(newer().is_empty());
+        assert_eq!(newer().iter().map(|p| &p.id).collect::<Vec<_>>(), ["lean1"]);
+    }
+
+    /// lean1 reviews with its one session and no verifier, and has no
+    /// verdict session: its review decides.
+    #[test]
+    fn lean1_loads_with_pinned_hash() {
+        let p = Pipeline::load_with_prompts(LEAN1, PROMPT_FILES).unwrap();
+        assert_eq!((p.id.as_str(), p.hash.as_str()), ("lean1", LEAN1_HASH));
+        let review = crate::review::plan(&p).unwrap();
+        let lenses: Vec<_> = review.lenses.iter().map(|l| l.lens).collect();
+        assert_eq!((lenses, review.verifier.is_none()), (vec!["lean"], true));
+        assert_eq!((review.attempts, review.rounds), (2, Some(1)));
+        assert!(crate::verdict::plan(&p).is_err());
+        crate::plan::plan(&p).unwrap();
     }
 
     #[test]
