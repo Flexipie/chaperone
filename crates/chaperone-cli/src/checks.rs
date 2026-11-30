@@ -1462,16 +1462,18 @@ fn since(
     if plan.rounds.is_none() {
         return Ok(None);
     }
-    let Some(last) = reviewed_before(ledger, dir, work, commits)? else {
+    let last = review::fresh(ledger, work)?.1;
+    let Some(last) = reviewed_before(dir, last, commits) else {
         return Ok(None);
     };
     Ok(Some((last.clone(), diff(dir, &last, commits.1)?)))
 }
 
-/// The code lines added and removed from the lane's last reviewed commit to
-/// `head` in its worktree `wt`, as `diff` counts code ([`code`]); null when
-/// that commit is not [`reviewed_before`] it (`base` the lane's base, whose
-/// lines a count after a rebase or a merge of it would hold).
+/// The code lines added and removed from the commit a session of the lane
+/// last reviewed ([`review::reviewed`]) to `head` in its worktree `wt`, as
+/// `diff` counts code ([`code`]); null when that commit is not
+/// [`reviewed_before`] it (`base` the lane's base, whose lines a count after
+/// a rebase or a merge of it would hold).
 fn after_review_lines(
     ledger: &Ledger,
     wt: &Path,
@@ -1480,7 +1482,8 @@ fn after_review_lines(
     head: &str,
 ) -> Result<Value, CliError> {
     let base = merge_base(wt, base, head)?;
-    let Some(last) = reviewed_before(ledger, wt, work, (&base, head))? else {
+    let last = review::reviewed(ledger, work)?;
+    let Some(last) = reviewed_before(wt, last, (&base, head)) else {
         return Ok(Value::Null);
     };
     let (bin, deadline) = (Path::new("git"), Instant::now() + RUN_TIMEOUT);
@@ -1494,19 +1497,12 @@ fn after_review_lines(
     Ok(json!(added + removed))
 }
 
-/// The lane's newest complete harness review's commit, when it is not
-/// `head`, it is an ancestor of `head` in `dir` and the merge base `base`
-/// is one of it: none after a rebase or a merge of the base branch, whose
-/// changes a diff since it would hold too.
-fn reviewed_before(
-    ledger: &Ledger,
-    dir: &Path,
-    work: i64,
-    (base, head): (&str, &str),
-) -> Result<Option<String>, CliError> {
-    let Some(last) = review::fresh(ledger, work)?.1 else {
-        return Ok(None);
-    };
+/// The reviewed commit `last`, when it is not `head`, it is an ancestor of
+/// `head` in `dir` and the merge base `base` is one of it: none after a
+/// rebase or a merge of the base branch, whose changes a diff since it would
+/// hold too.
+fn reviewed_before(dir: &Path, last: Option<String>, (base, head): (&str, &str)) -> Option<String> {
+    let last = last?;
     let ancestor = |a: &str, b: &str| {
         let args = ["merge-base", "--is-ancestor", a, b];
         git::git(
@@ -1518,7 +1514,7 @@ fn reviewed_before(
         )
         .is_ok()
     };
-    Ok((last != head && ancestor(&last, head) && ancestor(base, &last)).then_some(last))
+    (last != head && ancestor(&last, head) && ancestor(base, &last)).then_some(last)
 }
 
 /// The base profile's `[[review.required]]` lenses whose `when` names one

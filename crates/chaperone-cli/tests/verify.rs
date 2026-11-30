@@ -2091,9 +2091,10 @@ fn merge_main(l: &Lane, file: &str) {
 /// recheck: verify stops at the review saying so, the lane cannot defer the
 /// risk before the recheck, and the recheck, shown only the diff since the
 /// review and that risk, rules it fixed and says yes: three sessions in all.
-/// An amend that keeps the tree carries the recheck, and a later commit
-/// carries it with no session. An `owner:` risk ruled fixed does not hold
-/// the lane, but the ready handoff names it for the owner to confirm.
+/// An amend that keeps the tree carries the recheck, and each later commit
+/// carries it with no session and the code lines since the rechecked
+/// commit. An `owner:` risk ruled fixed does not hold the lane, but the
+/// ready handoff names it for the owner to confirm.
 #[test]
 fn a_lean1_fix_is_rechecked_once() {
     for title in ["r", "owner: drops a table"] {
@@ -2166,6 +2167,10 @@ fn a_lean1_fix_is_rechecked_once() {
             "{verdict}"
         );
         assert_eq!(lane.handoff().0, 0);
+        commit_lib(&lane, "a\nfixed\nmore\nagain\n");
+        lane.smoke();
+        assert_eq!(lane.verify()["stopped"], Value::Null);
+        assert_eq!(lane.review()["code_lines_after_review"], 2);
     }
 }
 
@@ -2173,9 +2178,10 @@ fn a_lean1_fix_is_rechecked_once() {
 /// verify with the note to defer it, and the lane defers it; one titled
 /// `owner:` it rules open stays the owner's, and the note does not say defer.
 /// A disputed finding is not offered to it. An answer on a key it was not
-/// offered is no answer and does not use the recheck up. A recheck's no stays
-/// no, also after a merge of main, which shows it the whole change; a
-/// commit after a later merge of main carries it with no count of lines since.
+/// offered, or with a blank why, is no answer and does not use the recheck
+/// up. A recheck's no stays no, also after a merge of main, which shows it
+/// the whole change; a commit after a later merge of main carries it with
+/// no count of lines since.
 #[test]
 fn a_lean1_recheck_leaves_open_what_it_does_not_rule_fixed() {
     let left = "1 finding(s) still block; the recheck left them open";
@@ -2214,8 +2220,12 @@ fn a_lean1_recheck_leaves_open_what_it_does_not_rule_fixed() {
         commit_lib(&lane, "a\nfixed\n");
         lane.smoke();
         let f = titled(&lane, title);
-        if verdict.is_none() {
-            let stray = json!({"key": "1/nope", "verdict": "fixed", "why": "w"});
+        let stray = match verdict {
+            None => Some(json!({"key": "1/nope", "verdict": "fixed", "why": "w"})),
+            Some("fixed") => Some(json!({"key": key(&f), "verdict": "fixed", "why": " "})),
+            _ => None,
+        };
+        if let Some(stray) = stray {
             let said = json!({"rulings": [stray], "decision": "yes", "why": "w", "proven": [],
                 "not_proven": []});
             let mut stray = runs.clone();

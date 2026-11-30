@@ -585,8 +585,9 @@ it has had fewer complete rechecks than `[limits] rechecks` (1) and its newest f
 a blocking finding a fix can settle (open or verified), the commit gets a recheck (below);
 otherwise the newest complete harness review is carried to it (`carried_by` `after_review`, no
 session, its `verifier` row without rulings) with `code_lines_after_review`, the code lines added
-and removed from that review's commit to this one as `diff` counts code, null when that commit is
-not an ancestor or the merge base is not one of it (after a rebase or a merge of the base).
+and removed to this one from the commit a session last reviewed (the newest complete harness review
+that is not an `after_review` carry) as `diff` counts code, null when that commit is not an
+ancestor or the merge base is not one of it (after a rebase or a merge of the base).
 `verify`'s note there says "one fix, then one recheck of it (rechecks)" before the recheck, and
 after it "the recheck left them open: defer each ..." or, when every blocking finding is titled
 `owner:` or disputed, "the recheck left them open, each titled `owner:` or disputed: the owner's,

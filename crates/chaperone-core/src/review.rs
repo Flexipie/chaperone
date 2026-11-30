@@ -1841,6 +1841,22 @@ pub fn fresh(ledger: &Ledger, work: i64) -> Result<(i64, Option<String>), Ledger
     Ok((reviews, last))
 }
 
+/// The commit of lane `work`'s newest complete harness review that is not
+/// an [`after_review`] carry: the one a session last reviewed, or a tree or
+/// `patch_id` carry of it.
+pub fn reviewed(ledger: &Ledger, work: i64) -> Result<Option<String>, LedgerError> {
+    let sql = "SELECT json_extract(payload_json, '$.head_sha') FROM events WHERE lane_id = ?1
+        AND kind = 'check.finished' AND json_extract(payload_json, '$.check') = 'review'
+        AND json_extract(payload_json, '$.producer.kind') = 'harness'
+        AND json_extract(payload_json, '$.complete') = 1
+        AND json_extract(payload_json, '$.carried_by') IS NOT 'after_review'
+        ORDER BY id DESC LIMIT 1";
+    Ok(ledger
+        .conn()
+        .query_row(sql, [work], |r| r.get(0))
+        .optional()?)
+}
+
 /// Lane `work`'s limit on fresh reviews: its newest `rounds_waiver`'s
 /// `rounds` (the owner's, or the harness's [`extra`] round), else `plan`'s
 /// [`ROUNDS`]; none on a pipeline without one.
