@@ -3,7 +3,7 @@
 use std::path::PathBuf;
 
 use chaperone_core::checks::{
-    ATTENTION_BY, ATTENTION_TYPES, LANE_OUTCOMES, QUESTION_REASONS, WAIVER_KINDS,
+    ATTENTION_BY, ATTENTION_TYPES, LANE_OUTCOMES, QUESTION_REASONS, RATINGS, WAIVER_KINDS,
 };
 use chaperone_core::cursor::DEFAULT_LIMIT;
 use chaperone_core::ledger::{Actor, KINDS, PR_FLOWS, SESSION_CHECKS};
@@ -116,6 +116,9 @@ pub enum Cmd {
         /// The head you confirm (default: the lane's handoff head)
         #[arg(long)]
         head: Option<String>,
+        /// Rate the lane once merged, as `work rate` does
+        #[arg(long, value_parser = PossibleValuesParser::new(RATINGS))]
+        rating: Option<String>,
         #[command(flatten)]
         actor: ActorArgs,
     },
@@ -261,6 +264,7 @@ impl Cmd {
             Cmd::Work(WorkCmd::Handoff { .. }) => Some("work handoff"),
             Cmd::Work(WorkCmd::Ready { .. }) => Some("work ready"),
             Cmd::Work(WorkCmd::Merged { .. }) => Some("work merged"),
+            Cmd::Work(WorkCmd::Rate { .. }) => Some("work rate"),
             Cmd::Work(
                 WorkCmd::Get { .. }
                 | WorkCmd::List { .. }
@@ -517,6 +521,18 @@ pub enum WorkCmd {
         /// git patch-id of the merged diff
         #[arg(long)]
         patch_id: Option<String>,
+        #[command(flatten)]
+        actor: ActorArgs,
+    },
+    /// The owner's rating of a merged item; the newest stands. Refused
+    /// from any session or agent that has held it
+    Rate {
+        id: i64,
+        #[arg(value_parser = PossibleValuesParser::new(RATINGS))]
+        rating: String,
+        /// Why, one line
+        #[arg(long)]
+        note: Option<String>,
         #[command(flatten)]
         actor: ActorArgs,
     },

@@ -119,11 +119,12 @@ fn merge_is_the_owners_and_defaults_to_the_handoff_head() {
         assert!(!log.exists());
     }
 
-    let (ok, out) = run("owner", "owner", &["merge", "--work", "1"]);
+    let args = ["merge", "--work", "1", "--rating", "clean"];
+    let (ok, out) = run("owner", "owner", &args);
     assert!(ok, "{out}");
     let sha = "e".repeat(40);
     let mut done = json!({"work_id": 1, "pr": "o/r#1", "merge_sha": sha, "done_by": "lane",
-        "told": true, "tell_error": null});
+        "told": true, "tell_error": null, "rating": "clean"});
     assert_eq!(out, done);
     let told = format!(
         "agent prompt lane Owner (chaperone merge): merged o/r#1 as {sha} (work merged \
@@ -135,6 +136,7 @@ fn merge_is_the_owners_and_defaults_to_the_handoff_head() {
     assert!(ok, "{out}");
     done["told"] = json!(false);
     done["tell_error"] = json!("herdr agent prompt: down");
+    done["rating"] = json!(null);
     assert_eq!(out, done);
     let log = std::fs::read_to_string(&log).unwrap();
     let merges: Vec<_> = log.lines().filter(|l| l.starts_with("pr merge")).collect();

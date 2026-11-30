@@ -88,9 +88,12 @@ fn run(cli: Cli, meta: &mut Meta) -> Result<Outcome, CliError> {
             let gh = Path::new("gh");
             checks::pr_open(&ledger, &path, work, title, draft, gh, &actor.resolve())
         }
-        Cmd::Merge { work, head, actor } => {
-            checks::merge(&Ledger::open(&path)?, work, head, &actor.resolve())
-        }
+        Cmd::Merge {
+            work,
+            head,
+            rating,
+            actor,
+        } => checks::merge(&Ledger::open(&path)?, work, head, rating, &actor.resolve()),
         Cmd::Reviews(cmd) => checks::reviews(&Ledger::open(&path)?, cmd),
         Cmd::Review(ReviewCmd::Eval {
             set,

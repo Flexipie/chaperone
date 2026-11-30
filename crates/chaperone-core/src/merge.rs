@@ -10,7 +10,7 @@ use serde_json::Value;
 
 use crate::checks::MergedInput;
 use crate::child;
-use crate::ledger::{Actor, Checked, Ledger, LedgerError, exists};
+use crate::ledger::{Actor, Checked, Ledger, LedgerError, held_by};
 use crate::pipeline::sha_prefix_eq;
 use crate::work::HandoffInput;
 
@@ -67,16 +67,10 @@ pub fn merge(
     from: &str,
 ) -> Result<Result<Merged, String>, String> {
     let read = |e: LedgerError| e.to_string();
-    // Never a session or an agent that has held the lane: an agent keeps
-    // its name under a made-up session.
-    let held = "SELECT 1 FROM events WHERE lane_id = ?1
-                  AND kind IN ('lane.claimed', 'lane.taken_over')
-                  AND (actor_session = ?2 OR actor_agent = ?3)";
-    let args = (work, &actor.session, &actor.agent);
     if actor.session.is_none() {
         return Ok(Err("merge needs a session: pass --session".into()));
     }
-    if exists(ledger.conn(), held, args).map_err(read)? {
+    if held_by(ledger.conn(), work, actor).map_err(read)? {
         return Ok(Err("only the owner merges this lane; ask the owner".into()));
     }
     let now = ledger.now().map_err(read)?;

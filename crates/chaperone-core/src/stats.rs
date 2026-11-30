@@ -8,7 +8,7 @@ use std::path::Path;
 use rusqlite::{ToSql, Transaction, TransactionBehavior};
 use serde_json::{Map, Value, json};
 
-use crate::checks::ATTENTION_TYPES;
+use crate::checks::{ATTENTION_TYPES, RATINGS};
 use crate::ledger::{Checked, Ledger, LedgerError, Refusal, canonical_at, check_schema};
 use crate::pipeline::{self, Fact, sha_prefix_eq};
 use crate::usage::{FRESH, SPLIT};
@@ -38,6 +38,8 @@ pub const PEAK_OVER: i64 = 500_000;
 const NO_REVIEW: &str = "check.finished review, local_review or pr_review";
 /// What a token number needs when no lane in the cohort has usage.
 const NO_USAGE: &str = "usage.reported";
+/// A merged lane the owner has not rated (`work rate`).
+const UNRATED: &str = "unrated";
 /// Commits after the handoff are a git count (events.md, PR), never a
 /// ledger read.
 const NO_COMMITS: &str =
@@ -157,6 +159,8 @@ struct Lane {
     /// Each `escape.recorded`: its fix, whether it reverts, whether it
     /// reached production.
     escapes: Vec<(String, bool, bool)>,
+    /// The owner's newest `rated` attention's rating.
+    rating: Option<String>,
     reviews: Vec<Review>,
     settled: BTreeMap<(i64, String), Settled>,
 }
@@ -464,6 +468,7 @@ impl Lane {
             }).collect::<Vec<_>>(),
             "with_pr": row.with_pr,
             "merged": row.merged,
+            "rating": row.merged.then(|| self.rating.as_deref().unwrap_or(UNRATED)),
             "tokens": spent_json(&self.steps),
             "timing": timing_json(&self.timing),
             "peak_context": self.peak,
@@ -561,6 +566,9 @@ impl Lane {
                 let fix = text("fix").unwrap_or_default().to_string();
                 self.escapes
                     .push((fix, flag("revert"), flag("reached_prod")));
+            }
+            "attention.recorded" if text("type") == Some("rated") => {
+                self.rating = text("rating").map(Into::into);
             }
             "attention.recorded" => {
                 if let Some(kind) = text("type") {
@@ -966,8 +974,13 @@ fn summarize(lanes: &[Lane], today: f64, scanned: bool) -> Value {
     for kind in ATTENTION_TYPES {
         attention.entry(kind).or_default();
     }
+    let mut ratings: BTreeMap<&str, i64> =
+        RATINGS.iter().chain([&UNRATED]).map(|r| (*r, 0)).collect();
     let mut outcomes: BTreeMap<String, [i64; 5]> = BTreeMap::new();
     for (l, _) in lanes.iter().zip(&rows).filter(|(_, r)| r.merged) {
+        *ratings
+            .entry(l.rating.as_deref().unwrap_or(UNRATED))
+            .or_default() += 1;
         for (lens, counts) in l.outcomes() {
             let sum = outcomes.entry(lens).or_default();
             for (s, n) in sum.iter_mut().zip(counts) {
@@ -1083,6 +1096,7 @@ fn summarize(lanes: &[Lane], today: f64, scanned: bool) -> Value {
     });
     cohort["escapes"] = escapes(false);
     cohort["reverts"] = escapes(true);
+    cohort["ratings"] = json!(ratings);
     let lanes: Vec<Value> = lanes
         .iter()
         .zip(&rows)

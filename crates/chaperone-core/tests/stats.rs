@@ -897,6 +897,32 @@ fn ready_to_merge_and_questions_open_at_merge() {
     assert_eq!(cohort["lanes_with_questions_open_at_merge"], 1);
 }
 
+/// A merged lane shows the owner's newest rating, or unrated with none, and
+/// the cohort counts each; a rating is not attention, and a lane not merged
+/// has none.
+#[test]
+fn ratings_of_merged_lanes() {
+    let (_dir, _path, ledger) = common::ledger();
+    let (rated, unrated, open) = (lane(&ledger), lane(&ledger), lane(&ledger));
+    for id in [rated, unrated] {
+        merged(&ledger, id, "2099-01-01T10:00:00.000Z");
+    }
+    for rating in ["bad", "clean"] {
+        let r = ledger.lane_rate(&actor("9"), rated, rating, None);
+        r.unwrap().unwrap();
+    }
+
+    let out = stats(&ledger, Cohort::Work(vec![rated, unrated, open]));
+    let rows: Vec<_> = (0..3).map(|i| &out["lanes"][i]["rating"]).collect();
+    assert_eq!(rows, [&json!("clean"), &json!("unrated"), &Value::Null]);
+    let cohort = &out["cohort"];
+    assert_eq!(
+        cohort["ratings"],
+        json!({"clean": 1, "rework": 0, "bad": 0, "unrated": 1})
+    );
+    assert_eq!(cohort["attention"].get("rated"), None);
+}
+
 /// A revert names the commit it reverts, or the PR: by `Reverts` (GitHub's
 /// revert PR body) or in a squashed revert PR's subject.
 #[test]
