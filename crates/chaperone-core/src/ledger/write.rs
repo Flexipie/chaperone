@@ -13,7 +13,7 @@ use serde_json::Value;
 use super::event::{Actor, Applied, Event, EventKind, Mutation, Payload, Refusal};
 use super::{Ledger, LedgerError, check_schema, fold, redact};
 use crate::checks::{
-    LANE_OUTCOMES, NON_BLOCKING_SEVERITIES, NOTE_CHARS, WAIVER_KINDS, one_line, sha_ok,
+    LANE_OUTCOMES, NON_BLOCKING_SEVERITIES, NOTE_CHARS, RATINGS, WAIVER_KINDS, one_line, sha_ok,
 };
 use crate::engine;
 use crate::pipeline::{REQUIRED_TRANSITIONS, Route};
@@ -494,6 +494,25 @@ fn guard(tx: &Transaction, event: &mut Event) -> Checked<()> {
                     .all(|k| event.payload.rest.get(*k).is_some_and(|v| v.is_string()))
             {
                 refuse!(invalid("attention.recorded needs type and by"));
+            }
+            // The owner's rating (#369), an attention type so older
+            // binaries read it with no migration.
+            let text = |k: &str| event.payload.rest.get(k).and_then(Value::as_str);
+            if event.kind == AttentionRecorded && text("type") == Some("rated") {
+                let rating = text("rating");
+                if !rating.is_some_and(|r| RATINGS.contains(&r)) {
+                    refuse!(invalid(&format!("a rating is one of {RATINGS:?}")));
+                }
+                if held_by(tx, id, &event.actor)? {
+                    refuse!(invalid("only the owner rates this lane; ask the owner"));
+                }
+                if !exists(
+                    tx,
+                    "SELECT 1 FROM events WHERE lane_id = ?1 AND kind = 'pr.merged'",
+                    [id],
+                )? {
+                    refuse!(invalid(&format!("work item {id} has no merged PR to rate")));
+                }
             }
             // A handoff's id is its event's, so `work handoffs` and the
             // stored payload agree whoever wrote it.
@@ -1140,6 +1159,18 @@ pub(crate) fn owner_held(
                    AND json_extract(payload_json, '$.status') = 'verified'
                    AND json_extract(payload_json, '$.producer.kind') IS NOT 'harness'))",
         rusqlite::params![lane_id, check, key],
+    )
+}
+
+/// The actor's session or agent has held the lane: an agent keeps its name
+/// under a made-up session.
+pub(crate) fn held_by(conn: &Connection, lane_id: i64, actor: &Actor) -> Result<bool, LedgerError> {
+    exists(
+        conn,
+        "SELECT 1 FROM events WHERE lane_id = ?1
+           AND kind IN ('lane.claimed', 'lane.taken_over')
+           AND (actor_session = ?2 OR actor_agent = ?3)",
+        rusqlite::params![lane_id, actor.session, actor.agent],
     )
 }
 

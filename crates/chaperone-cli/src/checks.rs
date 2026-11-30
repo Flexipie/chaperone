@@ -665,11 +665,12 @@ pub(crate) fn request_reviewers(wt: &Path, pr: &str) -> Result<Vec<String>, Stri
     Ok(reviewers)
 }
 
-/// `merge`: [`merge::merge`] of the lane's PR.
+/// `merge`: [`merge::merge`] of the lane's PR, then its `rating`.
 pub fn merge(
     ledger: &Ledger,
     work: i64,
     head: Option<String>,
+    rating: Option<String>,
     actor: &Actor,
 ) -> Result<Outcome, CliError> {
     let item = ledger.work_get(work, &ledger.now()?)??;
@@ -685,9 +686,12 @@ pub fn merge(
         Done::HandedOff => ("merge", false, None),
         Done::ByLane(told) => ("lane", told.is_ok(), told.err()),
     };
+    if let Some(rating) = &rating {
+        ledger.lane_rate(actor, work, rating, None)??;
+    }
     one(
         json!({"work_id": work, "pr": pr, "merge_sha": merged.sha, "done_by": done_by,
-        "told": told, "tell_error": tell_error}),
+        "told": told, "tell_error": tell_error, "rating": rating}),
     )
 }
 

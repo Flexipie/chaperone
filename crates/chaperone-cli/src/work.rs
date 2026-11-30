@@ -251,6 +251,12 @@ pub fn run(
             };
             one(ledger.work_merged(&actor, &input)??)
         }
+        WorkCmd::Rate {
+            id,
+            rating,
+            note,
+            actor,
+        } => one(ledger.lane_rate(&actor.resolve(), id, &rating, note.as_deref())??),
         WorkCmd::Events { id } => items(ledger.work_events(id)?),
         WorkCmd::Ready {
             id,

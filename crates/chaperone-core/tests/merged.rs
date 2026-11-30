@@ -4,8 +4,8 @@
 
 mod common;
 
-use chaperone_core::checks::MergedInput;
-use chaperone_core::ledger::{Applied, EventKind, Ledger, Mutation, Payload, Refusal};
+use chaperone_core::checks::{MergedInput, Recorded};
+use chaperone_core::ledger::{Actor, Applied, EventKind, Ledger, Mutation, Payload, Refusal};
 use chaperone_core::work::{ClaimInput, CreateInput, UpdateInput};
 use common::{actor, count, read_only};
 
@@ -145,4 +145,53 @@ fn refusals_write_nothing() {
         ));
     }
     assert_eq!(count(&read_only(&path), MERGED), 1);
+}
+
+/// The owner rates a merged lane; the lane's own session or agent, a caller
+/// with no session, a lane with no merge, a bad rating and a bad note are
+/// each refused with nothing written.
+#[test]
+fn only_the_owner_rates_a_merged_lane() {
+    let (_dir, path, ledger) = common::ledger();
+    let id = lane(&ledger, &["o/r#1"]);
+    let unmerged = lane(&ledger, &["o/r#2"]);
+    ledger
+        .work_merged(&actor("9"), &merged(id, "o/r#1"))
+        .unwrap()
+        .unwrap();
+    let who = |agent: &str, session: Option<&str>| Actor {
+        agent: Some(agent.into()),
+        session: session.map(Into::into),
+    };
+    let rate = |a: &Actor, work: i64, rating: &str, note: Option<&str>| {
+        ledger.lane_rate(a, work, rating, note).unwrap()
+    };
+    let refused = |r: Result<Recorded, Refusal>, says: &str| {
+        assert!(
+            matches!(&r, Err(Refusal::InvalidInput(m)) if m.contains(says)),
+            "{says}: {r:?}"
+        );
+    };
+    refused(rate(&actor("1"), id, "clean", None), "only the owner");
+    refused(
+        rate(&who("a1", Some("new")), id, "clean", None),
+        "only the owner",
+    );
+    refused(
+        rate(&who("new", None), id, "clean", None),
+        "needs an agent and a session",
+    );
+    refused(rate(&actor("9"), unmerged, "clean", None), "no merged PR");
+    refused(rate(&actor("9"), id, "great", None), "a rating is one of");
+    refused(rate(&actor("9"), id, "clean", Some("two\nlines")), "--note");
+    let rated = "SELECT count(*) FROM events WHERE kind = 'attention.recorded'
+                   AND json_extract(payload_json, '$.type') = 'rated'";
+    assert_eq!(count(&read_only(&path), rated), 0);
+
+    // The lane's lease is live: the owner still rates it, and again.
+    let first = rate(&actor("9"), id, "rework", Some("one fix")).unwrap();
+    assert_eq!(first.payload.rest["note"], "one fix");
+    assert!(!rate(&actor("9"), id, "clean", None).unwrap().replayed);
+    assert_eq!(count(&read_only(&path), rated), 2);
+    common::assert_consistent(&path);
 }

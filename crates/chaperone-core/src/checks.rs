@@ -223,6 +223,9 @@ pub const WAIVER_KINDS: &[&str] = &["fixed", "disproved", "scope", "deferred", "
 /// `stats` `finding_outcomes` names it.
 pub const LANE_OUTCOMES: &[&str] = &["wrong", "intentional", "did_not_matter"];
 
+/// The owner's rating of a merged lane (`work rate`).
+pub const RATINGS: &[&str] = &["clean", "rework", "bad"];
+
 /// [`Ledger::limit_waive`]'s waivers: the check and the field it sets.
 pub const SIZE_WAIVER: (&str, &str) = ("size_waiver", "lines");
 pub const ROUNDS_WAIVER: (&str, &str) = ("rounds_waiver", "rounds");
@@ -1063,6 +1066,37 @@ impl Ledger {
             |_, _, _| Ok(()),
         )?;
         Ok(recorded(applied, found))
+    }
+
+    /// The owner's rating of merged lane `work`, one of [`RATINGS`], as an
+    /// `attention.recorded` of type `rated`; the newest stands. The write
+    /// refuses a session or agent that has held the lane.
+    pub fn lane_rate(
+        &self,
+        actor: &Actor,
+        work: i64,
+        rating: &str,
+        note: Option<&str>,
+    ) -> Checked<Recorded> {
+        if note.is_some_and(|n| !one_line(n)) {
+            return invalid(format!(
+                "--note is one non-blank line of at most {NOTE_CHARS} characters"
+            ));
+        }
+        let mut payload = Payload::default();
+        let fields = [("type", "rated"), ("by", "owner"), ("rating", rating)];
+        for (k, v) in fields.into_iter().chain(note.map(|n| ("note", n))) {
+            payload.rest.insert(k.into(), json!(v));
+        }
+        let (applied, _) = self.apply_planned(
+            actor,
+            None,
+            None,
+            false,
+            |_, _| Ok(Ok(check_event(EventKind::AttentionRecorded, work, payload))),
+            |_, _, _| Ok(()),
+        )?;
+        Ok(recorded(applied, Some(work)))
     }
 
     /// One `attention.recorded`: an intervention on lane `input.work` by the
