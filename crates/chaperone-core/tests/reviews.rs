@@ -131,3 +131,35 @@ fn local_review_round_counts_review_rounds() {
         .unwrap();
     assert_eq!(stamped, 2);
 }
+
+/// The lean review is told when no plan check ran, why one was skipped,
+/// and the owner's note when it was waived.
+#[test]
+fn the_cases_say_when_no_plan_check_ran_or_it_was_waived() {
+    use chaperone_core::ledger::{EventKind, Evidence, Mutation};
+    let dir = tempfile::tempdir().unwrap();
+    let (ledger, lane) = lane(&dir);
+    let store = Evidence::beside(&dir.path().join("ledger.db"));
+    let said = || chaperone_core::review::cases(&ledger, &store, 1, "abc1234").unwrap();
+    assert!(said().ends_with("No plan check ran.\n"), "{}", said());
+    let p = json!({"check": "plan_check", "outcome": "skipped", "head_sha": "abc1234",
+        "reason": "no_answer", "producer": {"kind": "harness"}});
+    let m = Mutation::Event {
+        kind: EventKind::CheckFinished,
+        lane_id: Some(1),
+        spec_id: None,
+        payload: serde_json::from_value(p).unwrap(),
+    };
+    let at = "2026-11-30T00:00:00.000Z";
+    ledger.apply(&lane, None, at, m).unwrap();
+    assert!(
+        said().ends_with("No plan check ran (no_answer).\n"),
+        "{}",
+        said()
+    );
+    let waived = ledger.plan_waive(&pair("o", "owner"), 1, "abc1234", "coded first", 2);
+    waived.unwrap().unwrap();
+    let got = said();
+    assert!(got.contains("The plan check was waived:"), "{got}");
+    assert!(got.contains("coded first"), "{got}");
+}
