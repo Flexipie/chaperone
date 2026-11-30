@@ -55,7 +55,9 @@ Find each one, judge it, cite the evidence (`file:line`, or the command and its 
   report the median minutes per workflow. Under 10 good.
 - **CI: required checks**: `gh api repos/<owner>/<repo>/rules/branches/<base>` (rulesets) and
   `gh api repos/<owner>/<repo>/branches/<base>/protection` (classic). An empty rules list and a
-  404 from protection, or 404 on both: `missing`; 403 or any other error: `unknown`.
+  404 from protection, or 404 on both: `missing`; 403 or any other error: `unknown`. A CI job
+  that runs on every PR, or that the repo's rules call required, and is not required: `weak`,
+  naming the job.
 - **CI: known flakes**: `pipeline-profile --section "Known flakes"` when that tool exists
   (exit 4: no profile); else a flakes list in the agent rules or `CONTRIBUTING.md`.
 - **agent rules: present and short**: `AGENTS.md` or `CLAUDE.md` at the root (and nested
