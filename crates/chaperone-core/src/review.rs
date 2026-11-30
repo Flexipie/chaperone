@@ -1204,7 +1204,7 @@ pub fn verify(
 /// answer: it rules each `fixed` or `open` and decides the merge. A key not
 /// offered, one ruled twice, a blank why or no decision is no answer; a
 /// finding it leaves out stays open. Its rulings are the review's verifier
-/// row, so [`finish`] and [`rule`] record them as a verifier's.
+/// row, so [`finish`] and `rule` record them as a verifier's.
 pub fn recheck(
     p: &Planned<'_>,
     agents: &Agents<'_>,
@@ -1576,8 +1576,8 @@ pub fn cases(
 /// own: they stay the original's, so none is counted twice), once: a later
 /// run on this commit replays it. Else a lane at its [`cap`] of [`fresh`]
 /// reviews with no [`extra`] round due is refused (on a [`lean`] plan a
-/// [`recheck`] is [`due`], `input` keyed with its [`RECHECKED_FROM`], or its
-/// newest complete review is carried instead, [`after_review`]), as is a
+/// [`recheck`] is `due`, `input` keyed with its [`RECHECKED_FROM`], or its
+/// newest complete review is carried instead, `after_review`), as is a
 /// tree that has had the
 /// pipeline's [`ATTEMPTS`] reviews already; a due extra round
 /// is written as the harness's `rounds_waiver` once nothing refuses.
@@ -1842,7 +1842,7 @@ pub fn fresh(ledger: &Ledger, work: i64) -> Result<(i64, Option<String>), Ledger
 }
 
 /// The commit of lane `work`'s newest complete harness review that is not
-/// an [`after_review`] carry: the one a session last reviewed, or a tree or
+/// an `after_review` carry: the one a session last reviewed, or a tree or
 /// `patch_id` carry of it.
 pub fn reviewed(ledger: &Ledger, work: i64) -> Result<Option<String>, LedgerError> {
     let sql = "SELECT json_extract(payload_json, '$.head_sha') FROM events WHERE lane_id = ?1
