@@ -188,10 +188,10 @@ stamp's top-level fields, and `lane.ready_overridden` changes no column.
 | `lane.ready_overridden` | `ready_override` | `ready` (`true`, `false`, or `null` for `--clear`), `reason` |
 
 The stamp (`pipeline_id`, `pipeline_hash`, `route`) is written once, on the first
-`lane.claimed`, by the write itself: the default pipeline (`pipeline current`, `v21`) and
+`lane.claimed`, by the write itself: the default pipeline (`pipeline current`, `lean1`) and
 the route from the lane's kind and flow (lane facts below). A first claim may carry
-`pipeline_id` naming the default or an embedded pipeline newer than it (`work claim
---pipeline`, none newer today); the write stamps that one, with its hash, and refuses any
+`pipeline_id` naming one of `pipeline current`'s `claimable` (`work claim --pipeline`: `v21`
+or `lean1`); the write stamps that one, with its hash, and refuses any
 other id, older or unknown (`invalid_input`), and a `pipeline_id` on a claim of a lane
 already stamped. `v19` and `v20` stay embedded for the lanes already stamped with them; no
 claim stamps them. Any
@@ -494,7 +494,7 @@ reasons) are reserved for a `--file` input after M1.
 
 R5's `passed | failed`, `declined` and `ready` values, its NOT NULL `spec_id` and `pipeline_version`, and its `findings.review_event_id` name are replaced by the ones above.
 
-**Lane facts in M1.** `lane.kind` and `pr.flow` come from `work create --kind` (`code`, `docs`, `measure` or `investigation`; default `code`, so a lane that says nothing fails closed) and `--pr-flow` (`pr`, `direct` or `none`; default `pr`), stored on `lane.created`. The route is chosen once, at the first claim, by R7's rule: `investigation` if the kind is `investigation`, else `no_pr` if the flow is `none`, else `direct` if the flow is `direct`, else `code_pr`. The first claim also stamps the default pipeline (`v21`), or a newer one it opts into; a lane keeps the stamp it has, so a lane stamped `v19` or `v20` stays on it. `v17` and `v17.1` are no longer embedded: a lane stamped with one still lists, shows its handoffs and counts in `stats`, and any gated command on it is `pipeline_unknown`. `lane.changes_code` is true exactly when the kind is `code`: the declared kind, which v19 reads; v20 reads the harness diff's `commit.changes_code` instead. Skip reasons are checked by list membership: when `changes_code` is false, any reason the check lists is accepted, and when it is true, `skipped` fails the gate. So a `docs`, `measure` or `investigation` lane may skip its plan check and quality gate with an allowed reason, and a `code` lane may not. No M1 input marks a lane test-only, so a test-only lane is `code` and runs both checks; the `tests` reason waits for that input.
+**Lane facts in M1.** `lane.kind` and `pr.flow` come from `work create --kind` (`code`, `docs`, `measure` or `investigation`; default `code`, so a lane that says nothing fails closed) and `--pr-flow` (`pr`, `direct` or `none`; default `pr`), stored on `lane.created`. The route is chosen once, at the first claim, by R7's rule: `investigation` if the kind is `investigation`, else `no_pr` if the flow is `none`, else `direct` if the flow is `direct`, else `code_pr`. The first claim also stamps the default pipeline (`lean1`), or `v21` when it names it; a lane keeps the stamp it has, so a lane stamped `v19` or `v20` stays on it. `v17` and `v17.1` are no longer embedded: a lane stamped with one still lists, shows its handoffs and counts in `stats`, and any gated command on it is `pipeline_unknown`. `lane.changes_code` is true exactly when the kind is `code`: the declared kind, which v19 reads; v20 reads the harness diff's `commit.changes_code` instead. Skip reasons are checked by list membership: when `changes_code` is false, any reason the check lists is accepted, and when it is true, `skipped` fails the gate. So a `docs`, `measure` or `investigation` lane may skip its plan check and quality gate with an allowed reason, and a `code` lane may not. No M1 input marks a lane test-only, so a test-only lane is `code` and runs both checks; the `tests` reason waits for that input.
 
 **Facts in M1.** The projection reads the lane row's stamp and kind and the lane's
 events, never prose. `commit.sha` is the head the gated command names (the handoff's
@@ -548,7 +548,7 @@ is ruled fixed, refuted or waived. It is absent while no review covers the commi
 findings of an incomplete run, a session's review or the plan check never count. `pr.merged` is
 true when the lane's current PR (`pr_ref`) has a `pr.merged`, as the lane page reads it, so a lane
 that took another PR since reads false; it is set with or without a commit.
-`pr_review.unlabelled` (#349, v21's `pr_review_labelled`) counts the findings of the lane's
+`pr_review.unlabelled` (#349, v21's `pr_review_labelled`; lean1 has no such gate, #377) counts the findings of the lane's
 newest daisy `pr_review` that ran (by `job`) still `open` with no `finding label`, 0 without
 such a review; it reads daisy's event, not the harness's, and is set with or without a commit. Plan checks and verdicts get no new fact:
 on a lane stamped with a schema 2 pipeline the projection reads only the harness's
