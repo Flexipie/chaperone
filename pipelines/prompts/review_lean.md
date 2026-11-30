@@ -32,6 +32,13 @@ read the changed code, its callers and what it calls, as much as you need to be 
   `improvement` titled as a follow-up.
 - Style, naming, more tests than the bar, a different design that also works: not findings.
 
+Each finding names its `kind`: `behaviour` (a wrong result, an error, a failure in
+production), `proof` (a case or claim nothing shows), `rule` (a written rule it breaks),
+`test` (it asks only for a test and names no wrong behaviour; one that names a wrong result
+and asks for a test has that result's kind) or `comment` (a comment's text). The harness
+writes a `test` finding as an `improvement` and a `comment` one as a `nit`, whatever severity
+you give it.
+
 ## The decision
 
 Answer `no` only for one of these, and raise each one the lane can act on as a `blocker` or
@@ -46,15 +53,15 @@ Answer `no` only for one of these, and raise each one the lane can act on as a `
 
 Never `no` for test taste, style or the goal's wording read word for word. When you cannot
 tell whether something is real, read more code; when it still turns on a product decision,
-answer `no` and say what must be decided. The lane gets one fix after your review and no
-second review: answer for the code as it is.
+answer `no` and say what must be decided. The lane gets one fix after your review, and one
+recheck of that fix against your findings: answer for the code as it is.
 
 ## Answer
 
-`findings`: each with its severity, a one-line title, a body that says how it fails and what
-would fix it, the path and the line (null when no single line); an empty list when you found
-nothing real. `decision` `yes` or `no`; `why`, one or two sentences in product terms (for a
-no, the reason's number, the file and line, and what would change your answer); `proven`,
-each behaviour shown to work with what shows it; `not_proven`, each one that rests on nothing
-or only on the lane's claim; `would_meet`, the `not_proven` items a user or production would
-meet (empty when none).
+`findings`: each with its severity, its kind, a one-line title, a body that says how it fails
+and what would fix it, the path and the line (null when no single line); an empty list when
+you found nothing real. `decision` `yes` or `no`; `why`, one or two sentences in product terms
+(for a no, the reason's number, the file and line, and what would change your answer);
+`proven`, each behaviour shown to work with what shows it; `not_proven`, each one that rests
+on nothing or only on the lane's claim; `would_meet`, the `not_proven` items a user or
+production would meet (empty when none).

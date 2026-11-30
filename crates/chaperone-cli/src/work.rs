@@ -357,7 +357,8 @@ pub(crate) fn items(v: Vec<impl Serialize>) -> Result<Outcome, CliError> {
     }))
 }
 
-/// A ready handoff's `brief.check_by_hand` with each item the harness's
+/// A ready handoff's `brief.check_by_hand` with each `owner:` finding a
+/// recheck ruled fixed ([`review::owner_fixed`]) and each item the harness's
 /// newest `cases` on `head` left for the owner (#360), once each; past the
 /// brief's limit the lane's own items give way from the end. `next_action`
 /// names how many. Never a refusal.
@@ -367,26 +368,31 @@ fn to_owner(
     head: &str,
     input: &mut HandoffInput,
 ) -> Result<(), CliError> {
-    let Some(c) = cases::on_head(ledger, work, head)? else {
-        return Ok(());
-    };
-    let items = c.rest.get("to_owner").and_then(Value::as_array);
-    let items: Vec<_> = items
-        .into_iter()
-        .flatten()
-        .filter_map(Value::as_str)
-        .collect();
+    let mut items = review::owner_fixed(ledger, work)?;
+    let owner = items.len();
+    let c = cases::on_head(ledger, work, head)?;
+    let cases = c.as_ref().and_then(|c| c.rest.get("to_owner"));
+    let cases = cases.and_then(Value::as_array).into_iter().flatten();
+    items.extend(cases.filter_map(Value::as_str).map(String::from));
+    items.truncate(BRIEF_ITEMS);
     if items.is_empty() {
         return Ok(());
     }
     let hand = &mut input.brief.get_or_insert_default().check_by_hand;
-    hand.retain(|h| !items.contains(&h.as_str()));
+    hand.retain(|h| !items.contains(h));
     hand.truncate(BRIEF_ITEMS.saturating_sub(items.len()));
-    hand.extend(items.iter().map(|i| i.to_string()));
-    let note = format!(
-        "check by hand: {} case(s) the harness could not see shown",
-        items.len()
-    );
+    hand.extend(items.iter().cloned());
+    let mut said = Vec::new();
+    if owner > 0 {
+        said.push(format!(
+            "{owner} `owner:` finding(s) the recheck says the fix answers, for the owner to confirm"
+        ));
+    }
+    if items.len() > owner {
+        let n = items.len() - owner;
+        said.push(format!("{n} case(s) the harness could not see shown"));
+    }
+    let note = format!("check by hand: {}", said.join("; "));
     input.next_action = Some(match input.next_action.take() {
         Some(n) if n.contains("check by hand") => n,
         Some(n) if !n.trim().is_empty() => format!("{n}; {note}"),

@@ -254,6 +254,10 @@ const PROMPT_FILES: &[(&str, &str)] = &[
         include_str!("../../../../pipelines/prompts/plan.v21.md"),
     ),
     (
+        "recheck_lean.md",
+        include_str!("../../../../pipelines/prompts/recheck_lean.md"),
+    ),
+    (
         "review_codex.md",
         include_str!("../../../../pipelines/prompts/review_codex.md"),
     ),
@@ -375,7 +379,7 @@ mod tests {
     const V21: &str = include_str!("../../../../pipelines/v21.toml");
     const V21_HASH: &str = "03d39842f4d2e5c243144cdebcb3cbb87a290f9a77f83bb36e966eae1fb4da8a";
     const LEAN1: &str = include_str!("../../../../pipelines/lean1.toml");
-    const LEAN1_HASH: &str = "107b80bcff61d6416ce3d372a4fd9f15467780c5c8c53f3beb286a610f31e2e7";
+    const LEAN1_HASH: &str = "66d8f6ee2720eca7304b246bda6f3dc3008fabb6a94ac403c07031e0c814cddd";
 
     const MINI: &str = r#"
 schema = 1
@@ -455,8 +459,8 @@ requires = ["a"]
         assert_eq!(newer().iter().map(|p| &p.id).collect::<Vec<_>>(), ["lean1"]);
     }
 
-    /// lean1 reviews with its one session and no verifier, and has no
-    /// verdict session: its review decides.
+    /// lean1 reviews with its one session and no verifier, rechecks a fix
+    /// once, and has no verdict session: its review decides.
     #[test]
     fn lean1_loads_with_pinned_hash() {
         let p = Pipeline::load_with_prompts(LEAN1, PROMPT_FILES).unwrap();
@@ -465,6 +469,10 @@ requires = ["a"]
         let lenses: Vec<_> = review.lenses.iter().map(|l| l.lens).collect();
         assert_eq!((lenses, review.verifier.is_none()), (vec!["lean"], true));
         assert_eq!((review.attempts, review.rounds), (2, Some(1)));
+        let recheck = review
+            .recheck
+            .map(|(p, n)| (p.lens, p.check.prompt.as_str(), n));
+        assert_eq!(recheck, Some(("recheck", "recheck_lean.md", 1)));
         assert!(crate::verdict::plan(&p).is_err());
         crate::plan::plan(&p).unwrap();
     }

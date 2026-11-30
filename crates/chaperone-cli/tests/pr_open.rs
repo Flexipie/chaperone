@@ -651,8 +651,9 @@ fn pr_open_closes_a_github_lanes_issue() {
     }
 }
 
-/// Each item the newest harness `cases` on the head left for the owner is
-/// listed under "Check by hand".
+/// Each `owner:` finding a recheck ruled fixed, and each item the newest
+/// harness `cases` on the head left for the owner, is listed under "Check by
+/// hand"; one the recheck left open is not.
 #[test]
 fn pr_open_lists_the_cases_to_check_by_hand() {
     let lane = lane_on("v21", &[], "");
@@ -691,9 +692,46 @@ fn pr_open_lists_the_cases_to_check_by_hand() {
     ledger
         .apply(&actor, None, "2026-11-27T00:00:01.000Z", m)
         .unwrap();
+    let harness = json!({"kind": "harness", "bin": "chaperone", "version": "0"});
+    let apply = |kind, p: Value| {
+        let m = Mutation::Event {
+            kind,
+            lane_id: Some(1),
+            spec_id: None,
+            payload: serde_json::from_value(p).unwrap(),
+        };
+        let at = "2026-11-27T00:00:02.000Z";
+        let Applied::Committed(e) = ledger.apply(&actor, None, at, m).unwrap() else {
+            panic!("not committed");
+        };
+        e.id
+    };
+    let found = ["owner: drops a table", "owner: drops a column"].map(|t| {
+        json!({"finding_key": t, "severity": "risk", "title": t, "body": "b", "path": "lib.rs"})
+    });
+    let review = apply(
+        EventKind::CheckFinished,
+        json!({"check": "review", "outcome": "ran", "head_sha": "abc1234", "complete": true,
+            "producer": harness, "findings": found}),
+    );
+    let rulings = [("table", "fixed"), ("column", "open")].map(|(t, verdict)| {
+        json!({"key": format!("{review}/owner: drops a {t}"), "verdict": verdict, "why": "lib.rs:2"})
+    });
+    apply(
+        EventKind::CheckFinished,
+        json!({"check": "review", "outcome": "ran", "head_sha": head, "complete": true,
+            "producer": harness, "rechecked_from": review,
+            "verifier": {"lens": "recheck", "rulings": rulings}}),
+    );
+    apply(
+        EventKind::FindingUpdated,
+        json!({"check_event_id": review, "finding_key": "owner: drops a table",
+            "status": "fixed", "head_sha": head, "producer": harness}),
+    );
     lane.run("lane", &["pr", "open", "--work", "1"]);
     let body = lane.file("body.md");
-    let hand = "\nCheck by hand:\n- s (hand: a screen)\n- g (run): no case line in the smoke\n";
+    let hand = "\nCheck by hand:\n- s (hand: a screen)\n- g (run): no case line in the smoke\n\
+        - owner: drops a table: the recheck says the fix answers it: lib.rs:2; the owner confirms\n";
     assert!(body.contains(hand), "{body}");
     assert!(body.contains(&format!("- Verdict: {why}\n")), "{body}");
 }

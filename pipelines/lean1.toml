@@ -8,17 +8,24 @@
 #   owner stops, and the real bugs were found by running the code. `verify`'s verdict step
 #   copies the review's decision into a harness `merge_verdict`, no session.
 # - The session runs only after the smoke on the commit, as v21's verdict does, since it decides.
-# - Tests are judged by the base profile's `[review] test_bar`: a finding that asks only for a
-#   test never blocks. A finding about a comment is a nit.
-# - One fix, then ready: `review_rounds = 1`. Past it the newest complete review is carried to
-#   the new head (`carried_by` `after_review`, no session) and the lane defers what is still
-#   open, which the PR body lists. An `owner:` finding cannot be deferred: it stays the owner's.
-#   No `dispute_attempts`, so a dispute is the owner's too. The recheck of the fix's diff comes
-#   in a second slice.
+# - Tests are judged by the base profile's `[review] test_bar`. Each finding names its kind,
+#   and the harness, not the prompt, keeps a `test` one (asks only for a test) from blocking,
+#   written `improvement`, and a `comment` one, written `nit`, whatever severity the session
+#   gave: by kind alone, an `owner:` title included.
+# - One fix, one recheck, then ready: `review_rounds = 1`, `rechecks = 1`. When the review left
+#   a blocking finding, the fix gets one session (`recheck_lean.md`) shown only the diff since
+#   the reviewed commit and those findings: it rules each fixed or open and decides the merge,
+#   and its no stays no. The lane defers what it left open, which the PR body lists, and may
+#   defer nothing before it. An `owner:` finding cannot be deferred: it stays the owner's; one
+#   the recheck rules fixed is still listed for the owner to confirm. Every other later commit
+#   carries the newest complete review (`carried_by` `after_review`, no session) with the code
+#   lines changed since (`code_lines_after_review`). No `dispute_attempts`, so a dispute is the
+#   owner's too.
 # Kept from v21: the plan check with cases, each case shown before ready (`send_backs`), the
 # daisy PR review read and labelled, size as a question, the `owner:` one-way doors.
 #
-# lean1 is edited in place, as v21 is (#244), until one of the two wins.
+# lean1 is edited in place while it has no merged lanes (none on 2026-11-30), as v21 is
+# (#244), until one of the two wins.
 
 schema = 2
 id = "lean1"
@@ -33,6 +40,7 @@ sha_min = 7
 sha_max = 40
 review_attempts = 2
 review_rounds = 1
+rechecks = 1
 plan_attempts = 2
 send_backs = 1
 lean_tokens = 2_100_000
@@ -59,6 +67,10 @@ timeout_limit = "plan_timeout"
 [checks.review_lean]
 runner = "lean"
 prompt = "review_lean.md"
+
+[checks.recheck_lean]
+runner = "lean"
+prompt = "recheck_lean.md"
 
 [checks.plan]
 runner = "plan"

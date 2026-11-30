@@ -1,7 +1,7 @@
 ---
 name: lane
-description: Take one Chaperone task from claim to a ready handoff on a v21 lane, then hand off done after the owner merges
-argument-hint: "<task key> --work <N>"
+description: Take one Chaperone task from claim to a ready handoff on a v21 or lean1 lane, then hand off done after the owner merges
+argument-hint: "<task key> --work <N> [--pipeline lean1]"
 disable-model-invocation: true
 allowed-tools: Bash(chaperone pipeline limits *)
 ---
@@ -20,7 +20,7 @@ variable does not last between calls). The plan, handoff JSON and `lane-state.md
 
 ## Never
 
-- `gh pr merge`, `chaperone work ready --yes`, and, except on v21, `gh pr create` and `gh pr edit`:
+- `gh pr merge`, `chaperone work ready --yes`, and, except on v21 or lean1, `gh pr create` and `gh pr edit`:
   the hook denies them. `chaperone pr open` opens the PR; the owner merges.
 - Push to the base branch, push the branch yourself (but step 7's v21 fallback), merge, `--no-verify`, amend or rebase
   after `pr open` (it pushes without force).
@@ -61,8 +61,9 @@ that small never grows past. Past the line, start phases from build on.
 
 `chaperone work get $2`, then:
 - `pipeline_id` null (never claimed):
-  `chaperone work claim $2 --worktree "$(git rev-parse --show-toplevel)" --branch "$(git branch --show-current)" --lease-secs 86400`
-- `pipeline_id` `v21` (or `v20`, a lane claimed before v21), `agent` and `session` yours, `worktree_path` and `branch` this
+  `chaperone work claim $2 --worktree "$(git rev-parse --show-toplevel)" --branch "$(git branch --show-current)" --lease-secs 86400`,
+  plus `--pipeline lean1` when the arguments say `--pipeline lean1`.
+- `pipeline_id` `v21` (or `v20`, a lane claimed before v21) or `lean1`, `agent` and `session` yours, `worktree_path` and `branch` this
   worktree's: claimed already. If `lease_state` is not `active`, `chaperone work heartbeat $2`.
 - Anything else (another pipeline, holder, worktree or branch): Needs you.
 
@@ -178,6 +179,14 @@ needs a commit is one fix phase, with what stopped it in `Next`.
   smoke print a line that is just `case <id>` for each (`case <id>: FAILED` shows nothing),
   record it with `--run` (step 5's claim; every such claim on the commit counts), then verify
   again. What is still not shown then goes to the owner.
+- lean1: one review, one fix, one recheck. The first stop at `review` is one fix phase (fix
+  what holds; no dispute, as no verifier rules one: it is the owner's), then 5 and verify,
+  which rechecks the fix against those findings. A stop whose note says the recheck left them
+  open: defer each (`finding waive <event> <key> --kind deferred --ref "recheck <event>"
+  --reason "<why>"`), then verify; one titled `owner:`, or `verdict` not yes after the
+  recheck: Needs you. No deferral before the recheck (refused). An `owner:` finding the
+  recheck ruled fixed the ready handoff names for the owner to confirm (`work handoff` adds
+  it). After a clean yes no recheck runs. Never a commit to get another review.
 - A `why` that names `review_rounds` and ends "needs you" (the lane's fresh reviews are used
   up): Needs you, with the findings that still block; never a commit to try another round.
   One that says the lane "has one more by itself" (its last round settled the round before's
@@ -199,7 +208,7 @@ pass `--title` filled from it: `{key}` the task's key exactly, `{type}` one of `
 the change, `{text}` a short title. Its refusals name the fix; a gh failure (`internal`): retry
 once, then Needs you. Note `pr`.
 
-On v21, when `pr open` keeps refusing a finished change for a reason outside the lane, push the
+On v21 or lean1, when `pr open` keeps refusing a finished change for a reason outside the lane, push the
 branch and open or edit the PR with `gh pr create` / `gh pr edit` (the hook allows them there),
 then name it in the ready handoff's `pull_request`, which records it as the lane's.
 
@@ -269,10 +278,10 @@ stop hook blocks once while the newest handoff is ready on another commit), then
 
 After the merge: `chaperone work get $2`. `status` `done` (the merge handed it off): stop.
 Else, when the merge is not recorded (the owner merged outside `chaperone merge`), record it.
-On v21: `chaperone work merged $2 --pr <owner/repo#N>`; it reads the merge from GitHub, and records only
-the lane's PR; a lane with no PR takes one merged from its branch. Off v21 also pass `--merge-sha <sha> --head
+On v21 or lean1: `chaperone work merged $2 --pr <owner/repo#N>`; it reads the merge from GitHub, and records only
+the lane's PR; a lane with no PR takes one merged from its branch. Off them also pass `--merge-sha <sha> --head
 <PR head> --merged-at <mergedAt, with .000Z>`. Then hand off `status` `done`, `ready` false, `commit` the ready handoff's commit,
-`next_action` `done: merged as <sha>`. On v21 a recorded merge needs no verdict on that commit.
+`next_action` `done: merged as <sha>`. On v21 or lean1 a recorded merge needs no verdict on that commit.
 
 ## Needs you
 

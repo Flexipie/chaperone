@@ -43,6 +43,19 @@ pub const VERIFIER: &str = "review_verifier";
 /// session.
 pub const LEAN: &str = "lean";
 const LEAN_CHECK: &str = "review_lean";
+/// The limit on a [`lean`] lane's rechecks of its fix ([`recheck`]), on a
+/// pipeline that names it (lean1), and the check its session runs.
+pub const RECHECKS: &str = "rechecks";
+const RECHECK_CHECK: &str = "recheck_lean";
+/// A recheck's field: the fresh review whose findings it rules on.
+pub const RECHECKED_FROM: &str = "rechecked_from";
+/// An `after_review` carry's field: the code lines added and removed since
+/// the commit it carries the review of, which `check run review` counts.
+pub const AFTER_REVIEW_LINES: &str = "code_lines_after_review";
+/// What a [`LEAN`] finding is about. The harness writes a blocking `test`
+/// one as an `improvement` and a blocking `comment` one as a `nit`, whatever
+/// severity the session gave.
+const KINDS: [&str; 5] = ["behaviour", "proof", "rule", "test", "comment"];
 /// A finding's severity, in the ledger's words (`NON_BLOCKING_SEVERITIES`
 /// says which block).
 pub const SEVERITIES: [&str; 6] = [
@@ -239,6 +252,9 @@ pub struct Plan<'a> {
     pub attempts: i64,
     pub rounds: Option<i64>,
     pub disputes: Option<i64>,
+    /// On a [`lean`] pipeline with [`RECHECKS`], the recheck's session and
+    /// that limit.
+    pub recheck: Option<(Planned<'a>, i64)>,
 }
 
 /// [`lenses`], [`verifier`] and [`ATTEMPTS`] of `pipeline`, or on a [`lean`]
@@ -259,6 +275,13 @@ pub fn plan(pipeline: &Pipeline) -> Result<Plan<'_>, String> {
         },
         disputes: match pipeline.limits.contains_key(DISPUTES) {
             true => Some(limit(pipeline, DISPUTES)?),
+            false => None,
+        },
+        recheck: match lean(pipeline) && pipeline.limits.contains_key(RECHECKS) {
+            true => Some((
+                planned(pipeline, "recheck", RECHECK_CHECK)?,
+                limit(pipeline, RECHECKS)?,
+            )),
             false => None,
         },
     })
@@ -570,25 +593,57 @@ pub fn schema() -> Value {
     })
 }
 
-/// The [`LEAN`] session's answer: [`schema`]'s findings and the verdict's
-/// fields.
+/// The [`LEAN`] session's answer: [`schema`]'s findings, each with its
+/// `kind`, and the verdict's fields.
 fn lean_schema() -> Value {
     let mut lean = crate::verdict::schema();
-    lean["properties"]["findings"] = schema()["properties"]["findings"].clone();
+    let mut found = schema()["properties"]["findings"].clone();
+    found["items"]["properties"]["kind"] = json!({"type": "string", "enum": KINDS});
+    if let Some(required) = found["items"]["required"].as_array_mut() {
+        required.push(json!("kind"));
+    }
+    lean["properties"]["findings"] = found;
     if let Some(required) = lean["required"].as_array_mut() {
         required.push(json!("findings"));
     }
     lean
 }
 
-/// The [`LEAN`] session's answer as [`findings`] and its decision
-/// ([`crate::verdict::said`]), or why it is none: without either it never
-/// reads as no findings, or as yes or no.
+/// The [`LEAN`] session's answer as [`findings`], each with its `kind` (a
+/// blocking `test` one written `improvement`, a `comment` one `nit`, with
+/// `raised_as`), and its decision ([`crate::verdict::said`]), or why it is
+/// none: without either, or a finding without a known kind, it never reads
+/// as no findings, or as yes or no.
 fn lean_said(output: Value) -> Result<(Vec<Finding>, crate::verdict::Said), String> {
     let Value::Object(mut said) = output else {
         return Err("not a lean answer: not an object".into());
     };
-    let found = findings(LEAN, json!({"findings": said.remove("findings")}))?;
+    let mut items = said.remove("findings").unwrap_or_default();
+    let mut kinds = Vec::new();
+    for item in items.as_array_mut().into_iter().flatten() {
+        let kind = item.as_object_mut().and_then(|i| i.remove("kind"));
+        match kind.as_ref().and_then(Value::as_str) {
+            Some(k) if KINDS.contains(&k) => kinds.push(k.to_string()),
+            _ => {
+                return Err(format!(
+                    "not a lean answer: a finding's kind is not one of {KINDS:?}"
+                ));
+            }
+        }
+    }
+    let mut found = findings(LEAN, json!({"findings": items}))?;
+    for (f, kind) in found.iter_mut().zip(kinds) {
+        let to = match kind.as_str() {
+            "test" => Some("improvement"),
+            "comment" => Some("nit"),
+            _ => None,
+        };
+        if let Some(to) = to.filter(|_| !NON_BLOCKING_SEVERITIES.contains(&f.severity.as_str())) {
+            let raised_as = std::mem::replace(&mut f.severity, to.into());
+            f.rest.insert("raised_as".into(), json!(raised_as));
+        }
+        f.rest.insert("kind".into(), json!(kind));
+    }
     Ok((found, crate::verdict::said(Value::Object(said))?))
 }
 
@@ -1000,7 +1055,9 @@ pub struct Ruling {
     /// a blocking finding of this review with no proof: [`finish`] writes it
     /// as a `question`, and it moves no status. Or `same`, on a finding of
     /// this review that repeats the earlier one `same_as` names: written as
-    /// a `question` too, as the earlier one keeps the point's standing.
+    /// a `question` too, as the earlier one keeps the point's standing. Or
+    /// `open`, a [`recheck`]'s on a finding the fix does not answer: it moves
+    /// no status.
     pub verdict: String,
     pub why: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1139,6 +1196,93 @@ pub fn verify(
         }
         Ok(said.rulings)
     })
+}
+
+/// One fresh session on a [`lean`] lane's fix, shown only the diff since
+/// the reviewed commit (the whole change after a rebase or a merge of the
+/// base, as the lenses are) and `findings`, the ones the fix was meant to
+/// answer: it rules each `fixed` or `open` and decides the merge. A key not
+/// offered, one ruled twice, a blank why or no decision is no answer; a
+/// finding it leaves out stays open. Its rulings are the review's verifier
+/// row, so [`finish`] and [`rule`] record them as a verifier's.
+pub fn recheck(
+    p: &Planned<'_>,
+    agents: &Agents<'_>,
+    dir: &Path,
+    facts: &Facts,
+    findings: &[Finding],
+    store: &Evidence,
+) -> io::Result<(Review, Lens<Vec<Ruling>>)> {
+    let (change, diff_cut) = match &facts.since {
+        Some((last, diff)) => {
+            let head = &facts.head;
+            let title = format!(
+                "## The diff since the reviewed commit\n\nThe fix: `git diff {last} {head}`.\n\n"
+            );
+            with_diff(facts, last, &title, diff)
+        }
+        None => change(facts),
+    };
+    let lines: String = findings
+        .iter()
+        .map(|f| {
+            let line = json!({"key": f.finding_key, "severity": f.severity, "title": f.title,
+                "body": f.body, "path": f.path});
+            line.to_string() + "\n"
+        })
+        .collect();
+    let shown = format!(
+        "{change}\n## The findings the fix was meant to answer\n\n{}",
+        fenced("jsonl", &lines)
+    );
+    let prompt = prompt(p, "", &Value::Null, &shown);
+    let keys: BTreeSet<_> = findings.iter().map(|f| f.finding_key.as_str()).collect();
+    let mut schema = crate::verdict::schema();
+    schema["properties"]["rulings"] = json!({"type": "array", "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["key", "verdict", "why"],
+        "properties": {
+            "key": {"type": "string", "enum": keys},
+            "verdict": {"type": "string", "enum": ["fixed", "open"]},
+            "why": {"type": "string"},
+        },
+    }});
+    if let Some(required) = schema["required"].as_array_mut() {
+        required.push(json!("rulings"));
+    }
+    let said = std::sync::OnceLock::new();
+    let v = one(p, agents, dir, prompt, &schema, store, |out| {
+        let Value::Object(mut out) = out else {
+            return Err("not a recheck answer: not an object".into());
+        };
+        let rulings = json!({"rulings": out.remove("rulings")});
+        let Rulings { rulings } =
+            serde_json::from_value(rulings).map_err(|e| format!("not a recheck answer: {e}"))?;
+        let mut ruled = BTreeSet::new();
+        for r in &rulings {
+            let fits = keys.contains(r.key.as_str()) && ["fixed", "open"].contains(&&*r.verdict);
+            if !fits || r.same_as.is_some() || !ruled.insert(&r.key) {
+                return Err(format!(
+                    "a ruling on {:?}, no finding offered or one ruled twice",
+                    r.key
+                ));
+            }
+            if r.why.trim().is_empty() {
+                return Err(format!("not a recheck answer: no why for {:?}", r.key));
+            }
+        }
+        let _ = said.set(crate::verdict::said(Value::Object(out))?);
+        Ok(rulings)
+    })?;
+    let review = Review {
+        lenses: Vec::new(),
+        said: said.into_inner(),
+        skipped: Vec::new(),
+        diff_bytes: facts.since.as_ref().map_or(&facts.diff, |(_, d)| d).len(),
+        diff_cut,
+    };
+    Ok((review, v))
 }
 
 fn status(f: &Finding) -> &str {
@@ -1431,9 +1575,10 @@ pub fn cases(
 /// carry staying `after_review`, the original's verifier row without its rulings, and no findings of its
 /// own: they stay the original's, so none is counted twice), once: a later
 /// run on this commit replays it. Else a lane at its [`cap`] of [`fresh`]
-/// reviews with no [`extra`] round due is refused (on a [`lean`] plan its
-/// newest complete review is carried instead, `carried_by` `after_review`),
-/// as is a tree that has had the
+/// reviews with no [`extra`] round due is refused (on a [`lean`] plan a
+/// [`recheck`] is [`due`], `input` keyed with its [`RECHECKED_FROM`], or its
+/// newest complete review is carried instead, [`after_review`]), as is a
+/// tree that has had the
 /// pipeline's [`ATTEMPTS`] reviews already; a due extra round
 /// is written as the harness's `rounds_waiver` once nothing refuses.
 pub fn replay(
@@ -1442,6 +1587,7 @@ pub fn replay(
     input: &mut RunInput,
     plan: &Plan<'_>,
 ) -> Checked<Option<Recorded>> {
+    let lines = input.fields.remove(AFTER_REVIEW_LINES);
     let newest: Option<(i64, String)> = ledger
         .conn()
         .query_row(
@@ -1473,15 +1619,9 @@ pub fn replay(
         if let Some(here) = here {
             return Ok(Ok(Some(here)));
         }
-        // The original's verifier row without its rulings, which are the
-        // original's moves: never `null`, which would read as "no lens
-        // found anything" when one did.
-        let mut verifier = newest.payload.rest.get("verifier").cloned();
-        if let Some(Value::Object(row)) = &mut verifier {
-            row.remove("rulings");
-        }
-        let verifier = verifier.unwrap_or_default();
-        input.fields.insert("verifier".into(), verifier);
+        input
+            .fields
+            .insert("verifier".into(), unruled(&newest.payload));
         let after = json!("after_review");
         if newest.payload.rest.get("carried_by") == Some(&after) {
             input.fields.insert("carried_by".into(), after);
@@ -1497,7 +1637,12 @@ pub fn replay(
     {
         match extra(ledger, input.work)? {
             Some(note) => grant = Some((cap + 1, note)),
-            None if plan.verifier.is_none() => return after_review(ledger, actor, input),
+            None if plan.verifier.is_none() => match due(ledger, input.work, plan)? {
+                Some(from) => {
+                    input.fields.insert(RECHECKED_FROM.into(), json!(from));
+                }
+                None => return after_review(ledger, actor, input, lines),
+            },
             None => {
                 return Ok(Err(Refusal::InvalidInput(format!(
                     "lane {} has had {reviews} fresh reviews, its limit {ROUNDS} {cap}: needs you; the \
@@ -1540,11 +1685,101 @@ pub fn replay(
     Ok(Ok(None))
 }
 
+/// The original's verifier row without its rulings, which are the
+/// original's moves: never `null`, which would read as "no lens found
+/// anything" when one did.
+fn unruled(p: &Payload) -> Value {
+    let mut verifier = p.rest.get("verifier").cloned().unwrap_or_default();
+    if let Value::Object(row) = &mut verifier {
+        row.remove("rulings");
+    }
+    verifier
+}
+
+/// The SQL condition on an event that is one of lane `?1`'s complete
+/// rechecks, not carried.
+const RECHECK: &str = "lane_id = ?1 AND kind = 'check.finished'
+    AND json_extract(payload_json, '$.check') = 'review'
+    AND json_extract(payload_json, '$.producer.kind') = 'harness'
+    AND json_extract(payload_json, '$.complete') = 1
+    AND json_extract(payload_json, '$.rechecked_from') IS NOT NULL
+    AND json_extract(payload_json, '$.carried_from') IS NULL";
+
+/// Lane `work`'s complete [`recheck`]s, not carried.
+pub fn rechecks(ledger: &Ledger, work: i64) -> Result<i64, LedgerError> {
+    let sql = format!("SELECT count(*) FROM events WHERE {RECHECK}");
+    Ok(ledger.conn().query_row(&sql, [work], |r| r.get(0))?)
+}
+
+/// The fresh review a [`lean`] lane's fix is rechecked against: its newest,
+/// while the lane has had fewer [`rechecks`] than the plan's [`RECHECKS`]
+/// and that review left a finding that blocks and a fix can settle (open or
+/// verified). None: the newest complete review is carried instead
+/// ([`after_review`]).
+fn due(ledger: &Ledger, work: i64, plan: &Plan<'_>) -> Result<Option<i64>, LedgerError> {
+    let Some((_, limit)) = &plan.recheck else {
+        return Ok(None);
+    };
+    if rechecks(ledger, work)? >= *limit {
+        return Ok(None);
+    }
+    let conn = ledger.conn();
+    let sql = format!("SELECT id FROM events WHERE {FRESH} ORDER BY id DESC LIMIT 1");
+    let Some(id) = conn.query_row(&sql, [work], |r| r.get(0)).optional()? else {
+        return Ok(None);
+    };
+    let open: bool = conn.query_row(
+        &format!(
+            "SELECT EXISTS (SELECT 1 FROM findings WHERE lane_id = ?1 AND check_event_id = ?2
+               AND status IN ('open', 'verified') AND severity NOT IN ({}))",
+            quiet()
+        ),
+        [work, id],
+        |r| r.get(0),
+    )?;
+    Ok(open.then_some(id))
+}
+
+/// Each `owner:` finding a recheck of lane `work` ruled fixed and still
+/// fixed, as the PR body and the ready handoff list it for the owner to
+/// confirm: never shown as simply fixed.
+pub fn owner_fixed(ledger: &Ledger, work: i64) -> Result<Vec<String>, LedgerError> {
+    let sql = format!(
+        "SELECT json_extract(payload_json, '$.verifier.rulings') FROM events WHERE {RECHECK}"
+    );
+    let mut stmt = ledger.conn().prepare(&sql)?;
+    let rows = stmt.query_map([work], |r| r.get::<_, Option<String>>(0))?;
+    let earlier = earlier(ledger, work)?;
+    let mut items = Vec::new();
+    for rulings in rows {
+        let rulings: Vec<Ruling> =
+            serde_json::from_str(&rulings?.unwrap_or("[]".into())).map_err(io::Error::other)?;
+        for r in rulings.into_iter().filter(|r| r.verdict == "fixed") {
+            let found = earlier.iter().find(|f| f.finding_key == r.key);
+            if let Some(f) = found.filter(|f| f.title.starts_with("owner:") && status(f) == "fixed")
+            {
+                let item = format!(
+                    "{}: the recheck says the fix answers it: {}; the owner confirms",
+                    f.title, r.why
+                );
+                items.push(cut(&item, NOTE_CHARS));
+            }
+        }
+    }
+    Ok(items)
+}
+
 /// Lane `input.work`'s newest complete harness review carried to
-/// `input.head` (`carried_by` `after_review`): past a [`lean`] plan's cap
-/// the lane's fix is not reviewed again, and the verdict copied from this
+/// `input.head` (`carried_by` `after_review`, its verifier row [`unruled`],
+/// `lines` its [`AFTER_REVIEW_LINES`]): past a [`lean`] plan's cap the
+/// lane's commit is not reviewed again, and the verdict copied from this
 /// carry says so ([`crate::verdict::from_review`]).
-fn after_review(ledger: &Ledger, actor: &Actor, input: &mut RunInput) -> Checked<Option<Recorded>> {
+fn after_review(
+    ledger: &Ledger,
+    actor: &Actor,
+    input: &mut RunInput,
+    lines: Option<Value>,
+) -> Checked<Option<Recorded>> {
     let (event_id, at, payload): (i64, String, String) = ledger.conn().query_row(
         "SELECT id, at, payload_json FROM events WHERE lane_id = ?1 AND kind = 'check.finished'
            AND json_extract(payload_json, '$.check') = 'review'
@@ -1561,9 +1796,11 @@ fn after_review(ledger: &Ledger, actor: &Actor, input: &mut RunInput) -> Checked
         at,
         payload: serde_json::from_str(&payload).map_err(io::Error::other)?,
     };
-    input
-        .fields
-        .insert("carried_by".into(), json!("after_review"));
+    input.fields.extend([
+        ("carried_by".into(), json!("after_review")),
+        ("verifier".into(), unruled(&newest.payload)),
+        (AFTER_REVIEW_LINES.into(), lines.unwrap_or_default()),
+    ]);
     Ok(ledger.carry(actor, input, newest)?.map(Some))
 }
 
@@ -1698,6 +1935,8 @@ pub fn granted(ledger: &Ledger, work: i64) -> Result<Option<String>, LedgerError
 /// of the commit, `facts` what it changes. The sessions and [`finish`],
 /// then one `finding.updated` per ruling. The verifier starts only with a
 /// finding of this review to rule on or an earlier one a fix can settle.
+/// Keyed with [`RECHECKED_FROM`], the one [`recheck`] session instead, on
+/// that review's findings a fix can settle, with no `round`.
 #[allow(clippy::too_many_arguments)]
 pub fn record(
     ledger: &Ledger,
@@ -1710,25 +1949,40 @@ pub fn record(
     store: &Evidence,
 ) -> Checked<Recorded> {
     let mut input = input;
-    if plan.rounds.is_some() {
-        let round = fresh(ledger, input.work)?.0 + 1;
-        input.fields.insert("round".into(), json!(round));
-    }
-    let review = run(
-        &plan.lenses,
-        plan.disputes.is_some(),
-        agents,
-        dir,
-        facts,
-        store,
-    )?;
-    let found: Vec<Finding> = review.found().cloned().collect();
-    let earlier = owners(plan, earlier(ledger, input.work)?);
-    // Nothing to rule on starts no session.
-    let idle = found.is_empty() && !earlier.iter().any(|f| fixable(f) || disputable(f));
-    let verifier = match &plan.verifier {
-        Some(p) if !idle => Some(verify(p, agents, dir, facts, &found, &earlier, store)?),
-        _ => None,
+    let from = input.fields.get(RECHECKED_FROM).and_then(Value::as_i64);
+    let (review, verifier) = match (&plan.recheck, from) {
+        (Some((p, _)), Some(from)) => {
+            let of = format!("{from}/");
+            let answers: Vec<_> = earlier(ledger, input.work)?
+                .into_iter()
+                .filter(|f| fixable(f) && f.finding_key.starts_with(&of))
+                .collect();
+            let (review, v) = recheck(p, agents, dir, facts, &answers, store)?;
+            (review, Some(v))
+        }
+        _ => {
+            if plan.rounds.is_some() {
+                let round = fresh(ledger, input.work)?.0 + 1;
+                input.fields.insert("round".into(), json!(round));
+            }
+            let review = run(
+                &plan.lenses,
+                plan.disputes.is_some(),
+                agents,
+                dir,
+                facts,
+                store,
+            )?;
+            let found: Vec<Finding> = review.found().cloned().collect();
+            let earlier = owners(plan, earlier(ledger, input.work)?);
+            // Nothing to rule on starts no session.
+            let idle = found.is_empty() && !earlier.iter().any(|f| fixable(f) || disputable(f));
+            let verifier = match &plan.verifier {
+                Some(p) if !idle => Some(verify(p, agents, dir, facts, &found, &earlier, store)?),
+                _ => None,
+            };
+            (review, verifier)
+        }
     };
     let recorded = match finish(ledger, actor, input, facts, &review, verifier.as_ref())? {
         Ok(recorded) => recorded,
@@ -1977,14 +2231,14 @@ pub(crate) fn cut(text: &str, chars: usize) -> String {
 /// moved by its lane or the owner since. Its status is read before the
 /// write, so a dispute that lands in between is ruled on, a move the
 /// verifier may make. `unproven` and `same` move no status: [`finish`]
-/// wrote those findings as questions.
+/// wrote those findings as questions; nor does a recheck's `open`.
 fn rule(ledger: &Ledger, actor: &Actor, id: i64, payload: &Payload) -> Checked<()> {
     let verifier = payload.rest.get("verifier");
     let rulings = verifier.and_then(|v| v.get("rulings")).cloned();
     let rulings: Vec<Ruling> =
         serde_json::from_value(rulings.unwrap_or(json!([]))).map_err(io::Error::other)?;
     let moves = rulings.into_iter();
-    for r in moves.filter(|r| !matches!(r.verdict.as_str(), "unproven" | "same")) {
+    for r in moves.filter(|r| !matches!(r.verdict.as_str(), "unproven" | "same" | "open")) {
         let fixed = r.verdict == "fixed";
         // An earlier finding's key names its review: `<review>/<key>`.
         let earlier = r.key.split_once('/');
@@ -2368,6 +2622,55 @@ transition = [{ id = "handoff", routes = ["code_pr"], to = "done", requires = ["
         let got = goal(&ledger, &other).unwrap();
         let want = "The issue's own text could not be read when the lane was claimed: gh down";
         assert!(got.contains(want), "{got}");
+    }
+
+    /// The harness, not the session, keeps a `test` or `comment` finding
+    /// from blocking: by kind alone, an `owner:` title included, with the
+    /// severity it was raised as; one that does not block keeps its own. A
+    /// missing or unknown kind is no answer.
+    #[test]
+    fn a_lean_findings_kind_decides_whether_it_can_block() {
+        let answer = |findings: Value| {
+            json!({"findings": findings, "decision": "yes", "why": "w", "proven": [],
+                "not_proven": []})
+        };
+        let with = |severity, title, kind| {
+            let mut i = item(severity, title);
+            i["kind"] = json!(kind);
+            i
+        };
+        let said = answer(json!([
+            with("blocker", "t", "test"),
+            with("risk", "c", "comment"),
+            with("risk", "owner: drops a table", "test"),
+            with("question", "q", "test"),
+            with("risk", "b", "behaviour"),
+        ]));
+        let (found, _) = lean_said(said).unwrap();
+        let got: Vec<_> = found
+            .iter()
+            .map(|f| {
+                (
+                    f.severity.as_str(),
+                    f.rest.get("raised_as"),
+                    &f.rest["kind"],
+                )
+            })
+            .collect();
+        let (blocker, risk) = (json!("blocker"), json!("risk"));
+        let (test, comment, behaviour) = (json!("test"), json!("comment"), json!("behaviour"));
+        assert_eq!(
+            got,
+            [
+                ("improvement", Some(&blocker), &test),
+                ("nit", Some(&risk), &comment),
+                ("improvement", Some(&risk), &test),
+                ("question", None, &test),
+                ("risk", None, &behaviour),
+            ]
+        );
+        assert!(lean_said(answer(json!([item("risk", "t")]))).is_err());
+        assert!(lean_said(answer(json!([with("risk", "t", "style")]))).is_err());
     }
 
     /// A lean answer without its decision is no answer, never "no

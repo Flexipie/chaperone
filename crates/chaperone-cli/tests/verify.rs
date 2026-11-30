@@ -1929,9 +1929,10 @@ fn lean(decision: &str, findings: Value, not_proven: Value) -> Value {
     runs
 }
 
-/// A risk on lib.rs titled `title`.
+/// A risk on lib.rs titled `title`, of kind `behaviour`.
 fn risk(title: &str) -> Value {
-    json!([{"severity": "risk", "title": title, "body": "b", "path": "lib.rs", "line": null}])
+    json!([{"severity": "risk", "title": title, "body": "b", "path": "lib.rs", "line": null,
+        "kind": "behaviour"}])
 }
 
 /// The newest `check` event's payload.
@@ -2015,6 +2016,7 @@ fn a_lean1_lane_is_reviewed_once_and_the_review_decides() {
     assert_eq!(lane.verify()["stopped"], Value::Null);
     assert_eq!(lane.sessions(), 2);
     assert_eq!(lane.review()["carried_by"], "after_review");
+    assert_eq!(lane.review()["code_lines_after_review"], 2);
     let verdict = newest(&lane, "merge_verdict");
     assert_eq!(
         (&verdict["head_sha"], &verdict["after_review"]),
@@ -2028,81 +2030,269 @@ fn a_lean1_lane_is_reviewed_once_and_the_review_decides() {
     assert_eq!(lane.handoff().0, 0);
 }
 
-/// A lean1 review that says no with a blocking risk gets one fix: verify
-/// stops at the review saying so, the fix is not reviewed again, and once
-/// the lane defers the risk the copied verdict is yes, its unproven item
-/// sent back once and then left to the owner, and an amend after it is still
-/// the unreviewed fix. An `owner:` risk the lane
-/// cannot defer: ready stays the owner's.
+/// Lane `l`'s fake Claude plays `runs` from now on.
+fn script(l: &Lane, runs: &Value) {
+    let script = json!({"version": "1 (fake)", "runs": runs}).to_string();
+    std::fs::write(l.dir.path().join("bin/claude.json"), script).unwrap();
+}
+
+/// Lane `l`'s review finding titled `title`.
+fn titled(l: &Lane, title: &str) -> Value {
+    let mut found = l.findings().into_iter();
+    let found = found.find(|f| f["title"] == title && f["check"] == "review");
+    found.unwrap()
+}
+
+/// The key a ruling names finding `f` by.
+fn key(f: &Value) -> String {
+    format!(
+        "{}/{}",
+        f["check_event_id"],
+        f["finding_key"].as_str().unwrap()
+    )
+}
+
+/// `runs` with the recheck ruling `verdict` on each of `found` and deciding
+/// `decision`.
+fn recheck(l: &Lane, runs: &Value, found: &[Value], verdict: &str, decision: &str) {
+    let rulings: Vec<_> = found
+        .iter()
+        .map(|f| json!({"key": key(f), "verdict": verdict, "why": "lib.rs:2 answers it"}))
+        .collect();
+    let said = json!({"rulings": rulings, "decision": decision, "why": "w", "proven": ["p"],
+        "not_proven": []});
+    let mut runs = runs.clone();
+    let recheck = says("# Recheck the fix", said);
+    runs.as_array_mut().unwrap().insert(0, recheck);
+    script(l, &runs);
+}
+
+/// Lane `l` defers finding `f`: the exit code.
+fn defer_one(l: &Lane, f: &Value) -> i32 {
+    let event = f["check_event_id"].to_string();
+    let key = f["finding_key"].as_str().unwrap();
+    let args = ["finding", "waive", &event, key, "--kind", "deferred"];
+    let args = [&args[..], &["--ref", "recheck", "--reason", "r"]].concat();
+    l.run("lane", &args).0
+}
+
+/// A commit on main with `file`, merged into the lane's branch.
+fn merge_main(l: &Lane, file: &str) {
+    git(&l.wt, &["checkout", "-q", "main"], &[]);
+    git(&l.wt, &["add", file], &[(file, b"MAIN\n")]);
+    git(&l.wt, &["commit", "-qm", "m"], &[]);
+    let main = ["update-ref", "refs/remotes/origin/main", "HEAD"];
+    git(&l.wt, &main, &[]);
+    git(&l.wt, &["checkout", "-q", "feat"], &[]);
+    git(&l.wt, &["merge", "-q", "--no-edit", "main"], &[]);
+}
+
+/// A lean1 review that says no with a blocking risk gets one fix and one
+/// recheck: verify stops at the review saying so, the lane cannot defer the
+/// risk before the recheck, and the recheck, shown only the diff since the
+/// review and that risk, rules it fixed and says yes: three sessions in all.
+/// An amend that keeps the tree carries the recheck, and a later commit
+/// carries it with no session. An `owner:` risk ruled fixed does not hold
+/// the lane, but the ready handoff names it for the owner to confirm.
 #[test]
-fn a_lean1_lane_gets_one_fix_then_ready() {
-    let note = "1 finding(s) still block; the lane has had its review_rounds limit of 1 fresh \
-                reviews: one fix, then ready";
+fn a_lean1_fix_is_rechecked_once() {
     for title in ["r", "owner: drops a table"] {
-        let lane = claimed_in("lean1", lean("no", risk(title), json!(["np"])), "");
+        let runs = lean("no", risk(title), json!([]));
+        let lane = claimed_in("lean1", runs.clone(), "");
         lane.plan("1. do it\n");
         lane.commit();
         lane.answer("lane", "accept");
         lane.smoke();
         let first = lane.head();
-        let why = lane.verify()["stopped"]["why"]
-            .as_str()
-            .unwrap()
-            .to_string();
-        assert!(why.starts_with(note), "{why}");
-        commit_lib(&lane, "a\nfixed\n");
+        let why = lane.verify()["stopped"]["why"].clone();
+        let note = "1 finding(s) still block; the lane has had its review_rounds limit of 1 \
+                    fresh reviews: one fix, then one recheck of it (rechecks)";
+        assert!(why.as_str().unwrap().starts_with(note), "{why}");
+        let f = titled(&lane, title);
+        assert_eq!(defer_one(&lane, &f), 1);
+        let fixed = commit_lib(&lane, "a\nfixed\n");
         lane.smoke();
-        let out = lane.verify();
-        assert!(
-            out["stopped"]["why"].as_str().unwrap().starts_with(note),
-            "{out}"
-        );
-        assert_eq!(lane.review()["carried_by"], "after_review");
-        if title.starts_with("owner:") {
-            let found = lane.findings().into_iter().find(|f| f["title"] == title);
-            let f = found.unwrap();
-            let (event, key) = (f["check_event_id"].to_string(), f["finding_key"].as_str());
-            let waive = [
-                "finding",
-                "waive",
-                &event,
-                key.unwrap(),
-                "--kind",
-                "deferred",
-            ];
-            let waive = [&waive[..], &["--ref", "#9", "--reason", "r"]].concat();
-            assert_eq!(lane.run("lane", &waive).0, 1);
-            assert_eq!(lane.verify()["stopped"]["check"], "review");
-            assert_eq!(lane.handoff().0, 1);
-            continue;
-        }
-        defer(&lane, &first);
-        let why = lane.verify()["stopped"]["why"]
-            .as_str()
-            .unwrap()
-            .to_string();
-        assert!(why.contains("np"), "{why}");
+        recheck(&lane, &runs, std::slice::from_ref(&f), "fixed", "yes");
         let out = lane.verify();
         assert_eq!(out["stopped"], Value::Null, "{out}");
-        assert_eq!(out["steps"][3]["to_owner"], json!(["np"]));
-        let verdict = newest(&lane, "merge_verdict");
-        assert_eq!(
-            (&verdict["decision"], &verdict["overrides"]),
-            (&json!("yes"), &json!("no"))
+        assert_eq!(lane.sessions(), 3);
+        let review = lane.review();
+        let row = (&review["rechecked_from"], &review["round"]);
+        assert_eq!(row, (&f["check_event_id"], &Value::Null));
+        assert_eq!(review["verifier"]["lens"], "recheck");
+        assert_eq!(titled(&lane, title)["status"], "fixed");
+        let prompt = &lane.prompts("# Recheck the fix")[0];
+        assert!(
+            prompt.contains(&format!("`git diff {first} {fixed}`")),
+            "{prompt}"
         );
-        let why = format!("Reviewed at {first}, which said no;");
+        assert!(prompt.contains(&key(&f)), "{prompt}");
+        for unsaid in [
+            "## What the change is for",
+            "## The plan",
+            "## The smoke",
+            "test bar",
+        ] {
+            assert!(!prompt.contains(unsaid), "{unsaid}: {prompt}");
+        }
+        assert_eq!(lane.handoff().0, 0);
+        let handoff = lane.last_handoff();
+        let owner = format!("{title}: the recheck says the fix answers it: lib.rs:2 answers it");
+        let hand = handoff["brief"]["check_by_hand"].to_string();
+        let next = handoff["next_action"].to_string();
+        let listed = (
+            hand.contains(&owner),
+            next.contains("for the owner to confirm"),
+        );
+        let want = title.starts_with("owner:");
+        assert_eq!(listed, (want, want), "{handoff}");
+
+        git(&lane.wt, &["commit", "-q", "--amend", "-m", "same"], &[]);
+        lane.smoke();
+        assert_eq!(lane.verify()["stopped"], Value::Null);
+        let carried = lane.review()["carried_from"].clone();
+        commit_lib(&lane, "a\nfixed\nmore\n");
+        lane.smoke();
+        assert_eq!(lane.verify()["stopped"], Value::Null);
+        assert_eq!(lane.sessions(), 3);
+        let review = lane.review();
+        let row = (&review["carried_by"], &review["carried_from"]);
+        assert_eq!(row, (&json!("after_review"), &carried));
+        assert_eq!(review["code_lines_after_review"], 1);
+        let why = format!("Reviewed at {fixed}, which said yes;");
+        let verdict = newest(&lane, "merge_verdict");
         assert!(
             verdict["why"].as_str().unwrap().starts_with(&why),
             "{verdict}"
         );
-        assert_eq!(lane.sessions(), 2);
         assert_eq!(lane.handoff().0, 0);
-        git(&lane.wt, &["commit", "-q", "--amend", "-m", "same"], &[]);
-        lane.smoke();
-        assert_eq!(lane.verify()["stopped"], Value::Null);
-        assert_eq!(lane.review()["carried_by"], "after_review");
-        assert_eq!(lane.sessions(), 2);
     }
+}
+
+/// What the recheck does not rule fixed stays open: one it leaves out stops
+/// verify with the note to defer it, and the lane defers it; one titled
+/// `owner:` it rules open stays the owner's, and the note does not say defer.
+/// A disputed finding is not offered to it. An answer on a key it was not
+/// offered is no answer and does not use the recheck up. A recheck's no stays
+/// no, also after a merge of main, which shows it the whole change; a
+/// commit after a later merge of main carries it with no count of lines since.
+#[test]
+fn a_lean1_recheck_leaves_open_what_it_does_not_rule_fixed() {
+    let left = "1 finding(s) still block; the recheck left them open";
+    for (title, verdict, decision) in [
+        ("r", None, "yes"),
+        ("owner: drops a table", Some("open"), "yes"),
+        ("r", Some("fixed"), "no"),
+    ] {
+        let owner = title.starts_with("owner:");
+        let mut found = risk(title);
+        if owner {
+            found.as_array_mut().unwrap().push(risk("d")[0].clone());
+        }
+        let runs = lean("no", found, json!([]));
+        let lane = claimed_in("lean1", runs.clone(), "");
+        lane.plan("1. do it\n");
+        lane.commit();
+        lane.answer("lane", "accept");
+        lane.smoke();
+        assert_eq!(lane.verify()["stopped"]["check"], "review");
+        if owner {
+            let d = titled(&lane, "d");
+            let event = d["check_event_id"].to_string();
+            let dispute = [
+                "finding",
+                "dispute",
+                &event,
+                d["finding_key"].as_str().unwrap(),
+            ];
+            let dispute = [&dispute[..], &["--reason", "lib.rs:1"]].concat();
+            assert_eq!(lane.run("lane", &dispute).0, 0);
+        }
+        if decision == "no" {
+            merge_main(&lane, "main.rs");
+        }
+        commit_lib(&lane, "a\nfixed\n");
+        lane.smoke();
+        let f = titled(&lane, title);
+        if verdict.is_none() {
+            let stray = json!({"key": "1/nope", "verdict": "fixed", "why": "w"});
+            let said = json!({"rulings": [stray], "decision": "yes", "why": "w", "proven": [],
+                "not_proven": []});
+            let mut stray = runs.clone();
+            stray
+                .as_array_mut()
+                .unwrap()
+                .insert(0, says("# Recheck the fix", said));
+            script(&lane, &stray);
+            let out = lane.verify();
+            assert_eq!(out["stopped"]["why"], "review not complete", "{out}");
+        }
+        let ruled = verdict.map_or(vec![], |_| vec![f.clone()]);
+        recheck(&lane, &runs, &ruled, verdict.unwrap_or("fixed"), decision);
+        let out = lane.verify();
+        let why = out["stopped"]["why"].as_str().unwrap();
+        let prompt = lane.prompts("# Recheck the fix").pop().unwrap();
+        match (title, decision) {
+            ("r", "yes") => {
+                assert!(why.starts_with(left) && why.contains("defer each"), "{why}");
+                assert_eq!(defer_one(&lane, &f), 0);
+                assert_eq!(lane.verify()["stopped"], Value::Null);
+                assert_eq!(lane.handoff().0, 0);
+            }
+            (_, "yes") => {
+                let left = "2 finding(s) still block; the recheck left them open";
+                assert!(why.starts_with(left) && !why.contains("defer"), "{why}");
+                assert!(!prompt.contains(&key(&titled(&lane, "d"))), "{prompt}");
+                assert_eq!(titled(&lane, title)["status"], "open");
+                assert_eq!(defer_one(&lane, &f), 1);
+                assert_eq!(lane.handoff().0, 1);
+            }
+            _ => {
+                assert_eq!(why, "the verdict is not yes");
+                assert_eq!(titled(&lane, title)["status"], "fixed");
+                assert_eq!(lane.handoff().0, 1);
+                let whole = prompt.contains("## The diff\n\n") && !prompt.contains("+MAIN");
+                assert!(
+                    whole && !prompt.contains("since the reviewed commit"),
+                    "{prompt}"
+                );
+                merge_main(&lane, "later.rs");
+                commit_lib(&lane, "a\nfixed\nmore\n");
+                lane.smoke();
+                let sessions = lane.sessions();
+                let out = lane.verify();
+                assert_eq!(out["stopped"]["why"], "the verdict is not yes", "{out}");
+                assert_eq!(lane.sessions(), sessions);
+                let review = lane.review();
+                assert_eq!(review["carried_by"], "after_review");
+                assert_eq!(review["code_lines_after_review"], Value::Null);
+            }
+        }
+    }
+}
+
+/// A lean1 finding of kind `test` never blocks, whatever severity the
+/// session gave it: a `blocker` is stored as an `improvement` with the
+/// severity it was raised as, and the lane is ready.
+#[test]
+fn a_lean1_test_finding_never_blocks() {
+    let mut found = risk("add a test");
+    (found[0]["severity"], found[0]["kind"]) = (json!("blocker"), json!("test"));
+    let lane = claimed_in("lean1", lean("yes", found, json!([])), "");
+    lane.plan("1. do it\n");
+    lane.commit();
+    lane.answer("lane", "accept");
+    lane.smoke();
+    assert_eq!(lane.verify()["stopped"], Value::Null);
+    let f = titled(&lane, "add a test");
+    let stored = (&f["severity"], &f["blocks"]);
+    assert_eq!(stored, (&json!("improvement"), &json!(false)));
+    let raised = &lane.review()["findings"][0];
+    assert_eq!(
+        (&raised["raised_as"], &raised["kind"]),
+        (&json!("blocker"), &json!("test"))
+    );
+    assert_eq!(lane.handoff().0, 0);
 }
 
 /// With `[smoke]` declared, a lean1 review waits for a harness smoke that

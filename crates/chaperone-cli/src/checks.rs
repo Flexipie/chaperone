@@ -333,12 +333,29 @@ fn at_cap(ledger: &Ledger, item: &WorkItem, work: i64) -> Result<String, CliErro
         return Ok(String::new());
     };
     let rounds = review::ROUNDS;
+    let rechecked = match &plan.recheck {
+        Some((_, n)) => review::rechecks(ledger, work)? >= *n,
+        None => true,
+    };
+    // What the lane may defer: not the owner's, not disputed.
+    let deferrable = ledger
+        .blocking_findings(work)?
+        .iter()
+        .any(|f| f.status != "disputed" && !f.title.starts_with("owner:"));
     Ok(match review::extra(ledger, work)? {
-        None if plan.verifier.is_none() => format!(
-            "; the lane has had its {rounds} limit of {cap} fresh reviews: one fix, then ready. \
-             Fix what you can, then defer what is still open (`chaperone finding waive <event> \
-             <key> --kind deferred`); its review is carried to the fix, not run again"
+        None if plan.verifier.is_none() && !rechecked => format!(
+            "; the lane has had its {rounds} limit of {cap} fresh reviews: one fix, then one \
+             recheck of it ({}): fix what holds and verify; a finding titled `owner:` the fix \
+             does not answer is the owner's",
+            review::RECHECKS
         ),
+        None if plan.verifier.is_none() && deferrable => "; the recheck left them open: defer \
+             each (`chaperone finding waive <event> <key> --kind deferred`) and verify; one \
+             titled `owner:` or disputed is the owner's: needs you"
+            .into(),
+        None if plan.verifier.is_none() => "; the recheck left them open, each titled \
+             `owner:` or disputed: the owner's, needs you"
+            .into(),
         Some(note) => {
             format!(
                 "; the lane is at its {rounds} limit of {cap} fresh reviews and has one more by itself: {note}"
@@ -732,9 +749,12 @@ fn pr_body(
         for i in items.into_iter().flatten() {
             hand += &format!("- {}\n", i.as_str().unwrap_or_default());
         }
-        if !hand.is_empty() {
-            hand = format!("\nCheck by hand:\n{hand}");
-        }
+    }
+    for i in review::owner_fixed(ledger, item.id)? {
+        hand += &format!("- {i}\n");
+    }
+    if !hand.is_empty() {
+        hand = format!("\nCheck by hand:\n{hand}");
     }
     let mut reviewed = String::new();
     if let Some((_, v)) = verdict::newest(ledger, item.id, verdict::EVENT_CHECK, head)?
@@ -1344,6 +1364,13 @@ fn run_review(ledger: &Ledger, db: &Path, work: i64, actor: &Actor) -> Result<Ou
     let bar = test_bar(&wt)?;
     plan.require(pipeline, &required, bar.as_deref());
     insert_patch_id(&wt, &base, &mut input)?;
+    let lean = review::lean(pipeline);
+    if lean {
+        let lines = after_review_lines(ledger, &wt, work, &base, &input.head)?;
+        input
+            .fields
+            .insert(review::AFTER_REVIEW_LINES.into(), lines);
+    }
     if let Some(stored) = review::replay(ledger, actor, &mut input, &plan)?? {
         let disputed = review::disputes(ledger, work, &plan)?;
         if !disputed.is_empty() {
@@ -1359,7 +1386,6 @@ fn run_review(ledger: &Ledger, db: &Path, work: i64, actor: &Actor) -> Result<Ou
         }
         return one(stored);
     }
-    let lean = review::lean(pipeline);
     if lean {
         smoked(ledger, &wt, work, &input.head)?;
     }
@@ -1423,18 +1449,62 @@ fn test_bar(wt: &Path) -> Result<Option<String>, CliError> {
 }
 
 /// Under a [`review::ROUNDS`] limit, the lane's last reviewed commit and
-/// the diff from it to `head` in the checkout `dir`, when it is an ancestor
-/// of `head` there and the merge base `base` is one of it; none for a first
-/// review, after a rebase or after a merge of the base branch (whose diff
-/// since would be the base's changes too), which show the whole change.
+/// the diff from it to `head` in the checkout `dir` ([`reviewed_before`]);
+/// none for a first review, after a rebase or after a merge of the base
+/// branch, which show the whole change.
 fn since(
     ledger: &Ledger,
     dir: &Path,
     plan: &review::Plan<'_>,
     work: i64,
-    (base, head): (&str, &str),
+    commits: (&str, &str),
 ) -> Result<Option<(String, String)>, CliError> {
-    let Some(last) = plan.rounds.and(review::fresh(ledger, work)?.1) else {
+    if plan.rounds.is_none() {
+        return Ok(None);
+    }
+    let Some(last) = reviewed_before(ledger, dir, work, commits)? else {
+        return Ok(None);
+    };
+    Ok(Some((last.clone(), diff(dir, &last, commits.1)?)))
+}
+
+/// The code lines added and removed from the lane's last reviewed commit to
+/// `head` in its worktree `wt`, as `diff` counts code ([`code`]); null when
+/// that commit is not [`reviewed_before`] it (`base` the lane's base, whose
+/// lines a count after a rebase or a merge of it would hold).
+fn after_review_lines(
+    ledger: &Ledger,
+    wt: &Path,
+    work: i64,
+    base: &str,
+    head: &str,
+) -> Result<Value, CliError> {
+    let base = merge_base(wt, base, head)?;
+    let Some(last) = reviewed_before(ledger, wt, work, (&base, head))? else {
+        return Ok(Value::Null);
+    };
+    let (bin, deadline) = (Path::new("git"), Instant::now() + RUN_TIMEOUT);
+    let files = git::files_since(bin, wt, &last, head, deadline, DIFF_BYTES)
+        .map_err(|e| refuse(format!("could not diff {last} to {head}: {e}")))?;
+    let found = code_globs(bin, wt, deadline)?;
+    let globs = found
+        .as_ref()
+        .map_or((&[][..], &[][..]), |f| (&f.code, &f.tests));
+    let (_, (added, removed), _) = code(&files, globs.0, globs.1);
+    Ok(json!(added + removed))
+}
+
+/// The lane's newest complete harness review's commit, when it is not
+/// `head`, it is an ancestor of `head` in `dir` and the merge base `base`
+/// is one of it: none after a rebase or a merge of the base branch, whose
+/// changes a diff since it would hold too.
+fn reviewed_before(
+    ledger: &Ledger,
+    dir: &Path,
+    work: i64,
+    (base, head): (&str, &str),
+) -> Result<Option<String>, CliError> {
+    let Some(last) = review::fresh(ledger, work)?.1 else {
         return Ok(None);
     };
     let ancestor = |a: &str, b: &str| {
@@ -1448,10 +1518,7 @@ fn since(
         )
         .is_ok()
     };
-    if last == head || !ancestor(&last, head) || !ancestor(base, &last) {
-        return Ok(None);
-    }
-    Ok(Some((last.clone(), diff(dir, &last, head)?)))
+    Ok((last != head && ancestor(&last, head) && ancestor(base, &last)).then_some(last))
 }
 
 /// The base profile's `[[review.required]]` lenses whose `when` names one

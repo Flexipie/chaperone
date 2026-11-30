@@ -140,6 +140,8 @@ struct Lane {
     size_waiver: Value,
     /// Verdicts that ran, in log order: head and whether it said yes.
     verdicts: Vec<(String, bool)>,
+    /// The newest `after_review` carry's `code_lines_after_review`.
+    after_review_lines: Option<i64>,
     /// Handoffs in log order: `at` and whether it is a real one (its
     /// `next_action` does not start with `reviewing`).
     handoffs: Vec<(String, bool)>,
@@ -481,6 +483,7 @@ impl Lane {
                 json!({ "decision": if *yes { "yes" } else { "no" }, "head_sha": head })
             }),
             "verdict_on_head": row.verdict_on_head,
+            "code_lines_after_review": self.after_review_lines,
             "head_reviewed": known(json!(row.head_reviewed)),
             "flat_rounds": known(json!(row.flat_rounds)),
             "reraised_findings": known(json!(row.reraised)),
@@ -696,6 +699,10 @@ impl Lane {
                 }
             }
             Some(check @ ("local_review" | "pr_review" | "review")) if ran => {
+                if text("carried_by") == Some("after_review") {
+                    let lines = p.get(crate::review::AFTER_REVIEW_LINES);
+                    self.after_review_lines = lines.and_then(Value::as_i64);
+                }
                 let carried = p.get("carried_from").and_then(Value::as_i64);
                 // A harness review counts when it is the harness's and
                 // complete; a carried one when the review it names counted.

@@ -102,6 +102,7 @@ fn each_outcome_is_scored() {
     let (refuted, refuted_ruling) = ruled("refuted", "refuted");
     let (unproven, unproven_ruling) = ruled("unproven", "unproven");
     let mut lean = risk("hit.rs", "Overflow in add");
+    lean["findings"][0]["kind"] = json!("behaviour");
     lean["decision"] = json!("no");
     lean["why"] = json!("w");
     (lean["proven"], lean["not_proven"]) = (json!([]), json!([]));
