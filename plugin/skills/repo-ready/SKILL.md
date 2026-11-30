@@ -52,8 +52,8 @@ Find each one, judge it, cite the evidence (`file:line`, or the command and its 
 - **CI: time**: `gh run list --event pull_request --limit 20 --json workflowName,conclusion,createdAt,updatedAt`;
   report the median minutes per workflow. Under 10 good.
 - **CI: required checks**: `gh api repos/<owner>/<repo>/rules/branches/<base>` (rulesets) and
-  `gh api repos/<owner>/<repo>/branches/<base>/protection` (classic). 404 on both: `missing`;
-  403 or any other error: `unknown`.
+  `gh api repos/<owner>/<repo>/branches/<base>/protection` (classic). An empty rules list and a
+  404 from protection, or 404 on both: `missing`; 403 or any other error: `unknown`.
 - **CI: known flakes**: `pipeline-profile --section "Known flakes"` when that tool exists
   (exit 4: no profile); else a flakes list in the agent rules or `CONTRIBUTING.md`.
 - **agent rules: present and short**: `AGENTS.md` or `CLAUDE.md` at the root (and nested
@@ -83,9 +83,9 @@ Read capped sources only, never the whole history:
 
 - GitHub: `gh pr list --state merged --limit 30 --json number`, then for each,
   `gh api repos/<owner>/<repo>/pulls/<n>/comments` and `gh pr view <n> --json reviews`.
-- A Chaperone ledger: `chaperone work list --all --status done --limit 30 --format jsonl`,
-  keep the items whose `repo_slug` is this repo, then `chaperone finding list --work <id>` for
-  each.
+- A Chaperone ledger: `chaperone work list --all --status done --limit 500 --format jsonl`
+  (all repos, newest first), keep the first 30 whose `repo_slug` is this repo, then
+  `chaperone finding list --work <id>` for each.
 
 A source that cannot be read is `unknown` for that source. Group the comments and findings by
 the correction they ask for. One that came up on two or more PRs or lanes is a repeated
