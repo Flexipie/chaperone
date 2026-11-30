@@ -15,17 +15,20 @@ use gated::*;
 use serde_json::{Value, json};
 
 #[test]
-fn a_first_claim_stamps_the_default_or_a_newer_pipeline_only() {
+fn a_first_claim_stamps_the_default_or_another_claimable_pipeline_only() {
     let (_dir, ledger) = open();
     lane(&ledger, 1, None).unwrap();
     let item = ledger.work_get(1, &ledger.now().unwrap()).unwrap().unwrap();
-    let v21 = pipeline::current();
+    let lean1 = pipeline::current();
     let stamp = (item.pipeline_id.as_deref(), item.pipeline_hash.as_deref());
-    assert_eq!(stamp, (Some("v21"), Some(v21.hash.as_str())));
+    assert_eq!(stamp, (Some("lean1"), Some(lean1.hash.as_str())));
     assert_eq!(item.route.as_deref(), Some("code_pr"));
-    // An older one and an unknown one are refused; naming the default stamps it.
+    // An older one and an unknown one are refused; naming v21 stamps it.
     for (id, older) in [(2, "v20"), (3, "v19"), (4, "v17"), (5, "v18")] {
-        refused(lane(&ledger, id, Some(older)), "the default v21 or a newer");
+        refused(
+            lane(&ledger, id, Some(older)),
+            r#"one of ["v21", "lean1"] (default lean1)"#,
+        );
     }
     lane(&ledger, 6, Some("v21")).unwrap();
     let item = ledger.work_get(6, &ledger.now().unwrap()).unwrap().unwrap();

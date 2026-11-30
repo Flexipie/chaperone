@@ -575,7 +575,7 @@ mod tests {
 
     const TREE: &str = "def5678";
 
-    /// A ledger with lane 1 claimed by [`me`].
+    /// A ledger with v21 lane 1 claimed by [`me`].
     fn lane() -> (tempfile::TempDir, Ledger) {
         let dir = tempfile::tempdir().unwrap();
         let ledger = Ledger::open_and_migrate(&dir.path().join("ledger.db")).unwrap();
@@ -588,7 +588,11 @@ mod tests {
         };
         let item = ledger.work_create(&me(), &input, None, false);
         item.unwrap().unwrap();
-        let claim = ledger.work_claim(&me(), 1, &ClaimInput::default(), None, false);
+        let v21 = ClaimInput {
+            pipeline: Some("v21".into()),
+            ..ClaimInput::default()
+        };
+        let claim = ledger.work_claim(&me(), 1, &v21, None, false);
         claim.unwrap().unwrap();
         (dir, ledger)
     }

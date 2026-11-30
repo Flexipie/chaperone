@@ -139,6 +139,11 @@ fn each_outcome_is_scored() {
             .arg("--set")
             .arg(dir.path().join(set))
             .args(only)
+            // v21's lens panel, unless the call names a pipeline.
+            .args(match only.contains(&"--pipeline") {
+                true => &[][..],
+                false => &["--pipeline", "v21"][..],
+            })
             .env("PATH", format!("{}:{path}", bin.display()))
             .output()
             .unwrap();
@@ -323,6 +328,7 @@ fn eval_skips_codex_on_added_plus_removed_lines() {
         .arg(dir.path().join("repos"))
         .arg("--set")
         .arg(dir.path().join("set.toml"))
+        .args(["--pipeline", "v21"])
         .env("PATH", format!("{}:{path}", bin.display()))
         .output()
         .unwrap();

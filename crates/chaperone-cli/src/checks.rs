@@ -805,6 +805,14 @@ fn pr_body(
     if !open.is_empty() {
         open = format!("\nOpen findings, not blocking:\n{open}");
     }
+    let plan_open = ledger.plan_findings(item.id)?.into_iter();
+    let plan_open: String = plan_open
+        .filter(|f| f.status == "open")
+        .map(finding_line)
+        .collect();
+    if !plan_open.is_empty() {
+        open += &format!("\nPlan check findings left unanswered:\n{plan_open}");
+    }
     let (daisy, none) = ledger.pr_review(item.id)?;
     if let Some(r) = daisy {
         open += &format!(
@@ -975,11 +983,14 @@ fn start_run(ledger: &Ledger, work: i64, check: &str) -> Result<Run, CliError> {
 }
 
 /// Refuses while a finding of the lane's newest plan check has no answer
-/// from the lane, naming each and the commands that answer it.
-fn plan_answered(ledger: &Ledger, work: i64) -> Result<(), CliError> {
+/// from the lane, naming each and the commands that answer it. Under
+/// `plan_answer_all = 0` only a `blocker` or `question` one refuses.
+fn plan_answered(ledger: &Ledger, work: i64, pipeline: &Pipeline) -> Result<(), CliError> {
+    let all = pipeline.limits.get(plan::ANSWER_ALL) != Some(&0);
     let open = ledger.plan_findings(work)?.into_iter();
     let open: Vec<_> = open
         .filter(|f| f.status == "open")
+        .filter(|f| all || ["blocker", "question"].contains(&f.severity.as_str()))
         .map(|f| format!("{}/{} ({})", f.check_event_id, f.finding_key, f.title))
         .collect();
     if open.is_empty() {
@@ -1007,7 +1018,7 @@ fn run_diff(ledger: &Ledger, db: &Path, work: i64, actor: &Actor) -> Result<Outc
         item,
         mut input,
     } = start_run(ledger, work, "diff")?;
-    plan_answered(ledger, work)?;
+    plan_answered(ledger, work, lane_pipeline(&item)?)?;
     let (base, files) = changed(&wt, item.base_sha.as_deref(), &input.head)?;
     let found = code_globs(Path::new("git"), &wt, Instant::now() + RUN_TIMEOUT)?;
     // The profile says what code is, so a changed one measures again; so
@@ -1356,8 +1367,8 @@ fn run_review(ledger: &Ledger, db: &Path, work: i64, actor: &Actor) -> Result<Ou
         item,
         mut input,
     } = start_run(ledger, work, "review")?;
-    plan_answered(ledger, work)?;
     let pipeline = lane_pipeline(&item)?;
+    plan_answered(ledger, work, pipeline)?;
     let mut plan = review::plan(pipeline).map_err(|e| {
         refuse(format!(
             "{e}; a lane on it records reviews with `check record` and `reviews record`"

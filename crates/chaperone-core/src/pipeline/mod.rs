@@ -320,20 +320,20 @@ static KNOWN: LazyLock<Vec<Pipeline>> = LazyLock::new(|| {
     .collect()
 });
 
-/// Where [`current`] is in [`KNOWN`]: v21. v19 and v20 stay for the lanes
-/// already stamped with them; a claim never stamps them. lean1, v21's rival
-/// (#368), is newer: a claim stamps it only when asked.
-const DEFAULT: usize = 2;
+/// Where [`current`] is in [`KNOWN`]: lean1 (#377). v19 and v20 stay for the
+/// lanes already stamped with them; a claim never stamps them. v21 stays
+/// claimable: a claim stamps it when asked.
+const DEFAULT: usize = 3;
 
 /// The pipeline a new claim stamps.
 pub fn current() -> &'static Pipeline {
     &KNOWN[DEFAULT]
 }
 
-/// The embedded documents newer than [`current`], which a first claim may
-/// stamp instead (`work claim --pipeline`): a pilot lane before the cutover.
-pub fn newer() -> &'static [Pipeline] {
-    &KNOWN[DEFAULT + 1..]
+/// The embedded documents a first claim may stamp (`work claim --pipeline`):
+/// v21 and lean1, [`current`] among them.
+pub fn claimable() -> &'static [Pipeline] {
+    &KNOWN[2..]
 }
 
 /// This binary's document with pipeline id `id`, whatever hash the lane
@@ -379,7 +379,7 @@ mod tests {
     const V21: &str = include_str!("../../../../pipelines/v21.toml");
     const V21_HASH: &str = "03d39842f4d2e5c243144cdebcb3cbb87a290f9a77f83bb36e966eae1fb4da8a";
     const LEAN1: &str = include_str!("../../../../pipelines/lean1.toml");
-    const LEAN1_HASH: &str = "66d8f6ee2720eca7304b246bda6f3dc3008fabb6a94ac403c07031e0c814cddd";
+    const LEAN1_HASH: &str = "19c0c1c1ff31d524153d53fa809cccacef297b962b650131c9d25c88738b40c8";
 
     const MINI: &str = r#"
 schema = 1
@@ -455,12 +455,14 @@ requires = ["a"]
     fn by_id_finds_each_embedded_id() {
         assert_eq!(by_id("v19").unwrap().hash, V19_HASH);
         assert!(by_id("v17").is_none());
-        assert_eq!(current().id, "v21");
-        assert_eq!(newer().iter().map(|p| &p.id).collect::<Vec<_>>(), ["lean1"]);
+        assert_eq!(current().id, "lean1");
+        let ids: Vec<_> = claimable().iter().map(|p| &p.id).collect();
+        assert_eq!(ids, ["v21", "lean1"]);
     }
 
     /// lean1 reviews with its one session and no verifier, rechecks a fix
-    /// once, and has no verdict session: its review decides.
+    /// once, and has no verdict session: its review decides. No PR
+    /// reviewer gates it, and only some plan findings need an answer.
     #[test]
     fn lean1_loads_with_pinned_hash() {
         let p = Pipeline::load_with_prompts(LEAN1, PROMPT_FILES).unwrap();
@@ -475,6 +477,8 @@ requires = ["a"]
         assert_eq!(recheck, Some(("recheck", "recheck_lean.md", 1)));
         assert!(crate::verdict::plan(&p).is_err());
         crate::plan::plan(&p).unwrap();
+        assert!(!p.gates.contains_key("pr_review_labelled"));
+        assert_eq!(p.limits.get(crate::plan::ANSWER_ALL), Some(&0));
     }
 
     #[test]

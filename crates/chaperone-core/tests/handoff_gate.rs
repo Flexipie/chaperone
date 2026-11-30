@@ -62,7 +62,7 @@ impl Lane {
             .work_claim(me, 1, &claim, Some(T0), false)
             .unwrap()
             .unwrap();
-        // These are v19's rules; a claim stamps v21, so restamp as a lane
+        // These are v19's rules; a claim stamps lean1, so restamp as a lane
         // claimed before it.
         let v19 = pipeline::by_id("v19").unwrap();
         lane.db

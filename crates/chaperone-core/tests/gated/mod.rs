@@ -47,7 +47,7 @@ pub fn lane(ledger: &Ledger, id: i64, stamp: Option<&str>) -> Result<(), Refusal
 }
 
 /// Restamps lane `id` in the ledger at `db` with `pipeline`, as a lane
-/// claimed while it was the default: a claim only stamps v21 now.
+/// claimed while it was the default: a claim stamps lean1 or v21 now.
 pub fn restamp(db: &std::path::Path, id: i64, pipeline: &str) {
     let p = pipeline::by_id(pipeline).unwrap();
     rusqlite::Connection::open(db)
