@@ -573,7 +573,7 @@ fn lane_guard(tx: &Transaction, event: &mut Event, lane_id: i64) -> Checked<()> 
             |r| r.get(0),
         )?);
         // Every lease kind runs on the stamp it has; the first claim stamps
-        // the default pipeline (or a newer one it names) and the route its
+        // the default pipeline (or another claimable one it names) and the route its
         // kind and flow pick.
         let (id, hash, kind, flow): (Option<String>, Option<String>, String, String) = tx
             .query_row(
@@ -589,7 +589,7 @@ fn lane_guard(tx: &Transaction, event: &mut Event, lane_id: i64) -> Checked<()> 
                 pipeline_hash: hash.clone(),
             });
         }
-        // A first claim may name the default or a newer embedded pipeline
+        // A first claim may name the default or another claimable pipeline
         // to stamp (`work claim --pipeline`), never an older or unknown one.
         let asked = p.pipeline_id.take();
         if event.kind == LaneClaimed && hash.is_none() {
@@ -597,13 +597,11 @@ fn lane_guard(tx: &Transaction, event: &mut Event, lane_id: i64) -> Checked<()> 
             let stamp = match &asked {
                 None => current,
                 Some(asked) => {
-                    let allowed: Vec<_> = std::iter::once(current)
-                        .chain(crate::pipeline::newer())
-                        .collect();
-                    let Some(&doc) = allowed.iter().find(|d| d.id == *asked) else {
+                    let allowed = crate::pipeline::claimable();
+                    let Some(doc) = allowed.iter().find(|d| d.id == *asked) else {
                         let ids: Vec<_> = allowed.iter().map(|d| d.id.as_str()).collect();
                         refuse!(invalid(&format!(
-                            "--pipeline names the default {} or a newer pipeline: one of {ids:?}, not {asked}",
+                            "--pipeline names one of {ids:?} (default {}), not {asked}",
                             current.id
                         )));
                     };

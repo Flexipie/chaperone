@@ -2,7 +2,7 @@
 //! call to a command, flag or value the CLI lacks, a handoff field the
 //! ledger drops, or another pipeline version is caught before a lane runs
 //! it. Everything is read from this binary (clap's parser, the core tables,
-//! `pipeline::current`), never listed here. Reads files and git, never the
+//! `pipeline::claimable`), never listed here. Reads files and git, never the
 //! ledger.
 
 use std::collections::BTreeSet;
@@ -43,8 +43,9 @@ enum Lang {
 
 struct Scan {
     findings: Vec<Value>,
-    /// The engine's pipeline id, which every version a file names must be.
-    current: &'static str,
+    /// The ids a claim may stamp, one of which every version a file names
+    /// must be.
+    claimable: Vec<&'static str>,
 }
 
 impl Scan {
@@ -58,7 +59,10 @@ pub fn run(dirs: &[PathBuf], repo: Option<&Path>) -> Result<Outcome, CliError> {
     let current = pipeline::current();
     let mut scan = Scan {
         findings: Vec::new(),
-        current: &current.id,
+        claimable: pipeline::claimable()
+            .iter()
+            .map(|p| p.id.as_str())
+            .collect(),
     };
     let top: BTreeSet<String> = Cli::command()
         .get_subcommands()
@@ -545,7 +549,7 @@ fn elements(cs: &[char], mut at: usize) -> (Vec<Option<String>>, usize) {
 }
 
 /// Each `pipeline vX` / `Pipeline version: **vX**` on a line must be
-/// the engine's.
+/// one the engine claims.
 fn version_literals(path: &Path, line: usize, text: &str, scan: &mut Scan) {
     let lower = text.to_lowercase();
     for (i, _) in lower.match_indices("pipeline ") {
@@ -562,8 +566,11 @@ fn version_literals(path: &Path, line: usize, text: &str, scan: &mut Scan) {
         if !id.starts_with(|c: char| c.is_ascii_digit()) {
             continue;
         }
-        if scan.current.strip_prefix('v') != Some(id) {
-            let msg = format!("names pipeline v{id}; the engine runs {}", scan.current);
+        if !scan.claimable.contains(&format!("v{id}").as_str()) {
+            let msg = format!(
+                "names pipeline v{id}; the engine runs {}",
+                scan.claimable.join(", ")
+            );
             scan.add(path, Some(line), "pipeline_version", msg);
         }
     }

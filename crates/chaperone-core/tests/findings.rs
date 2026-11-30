@@ -34,7 +34,7 @@ const STATUSES: [&str; 8] = [
     "open", "fixed", "answered", "verified", "refuted", "disputed", "waived", "accepted",
 ];
 
-/// Lane 1 claimed by session s1, with one review raising `keys`
+/// v21 lane 1 claimed by session s1, with one review raising `keys`
 /// (`severity:key`). Returns the lane and the review's event id.
 fn review(ledger: &Ledger, keys: &[&str]) -> (i64, i64) {
     let input = CreateInput {
@@ -46,7 +46,11 @@ fn review(ledger: &Ledger, keys: &[&str]) -> (i64, i64) {
     };
     let lane = ledger.work_create(&actor("1"), &input, None, false);
     let lane = lane.unwrap().unwrap().id;
-    let claim = ledger.work_claim(&actor("1"), lane, &ClaimInput::default(), None, false);
+    let v21 = ClaimInput {
+        pipeline: Some("v21".into()),
+        ..ClaimInput::default()
+    };
+    let claim = ledger.work_claim(&actor("1"), lane, &v21, None, false);
     claim.unwrap().unwrap();
     let findings: Vec<_> = keys.iter().map(|k| k.split_once(':').unwrap()).collect();
     let findings = findings.iter().map(|(severity, key)| {

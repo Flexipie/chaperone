@@ -852,3 +852,35 @@ fn pr_open_lists_the_open_questions() {
     let listed = "t\n\nOpen questions at merge:\n- v7 ok? (blocks: escapes)\n- scan only? (blocks: reverts)\n\n";
     assert!(body.starts_with(listed), "{body}");
 }
+
+/// On lean1 a plan finding left unanswered does not refuse `pr open`; the
+/// body lists it (#377).
+#[test]
+fn pr_open_lists_the_plan_findings_left_unanswered() {
+    let lane = lane_on("lean1", &[], "");
+    let ledger = Ledger::open(&lane.db).unwrap();
+    let harness = json!({"kind": "harness", "bin": "chaperone", "version": "0"});
+    let found = json!([{"finding_key": "r", "severity": "risk", "title": "r", "body": "b",
+                        "path": "lib.rs", "line": 1}]);
+    let p = json!({"check": "plan_check", "outcome": "ran", "head_sha": "abc1234",
+                   "producer": harness, "findings": found});
+    let m = Mutation::Event {
+        kind: EventKind::CheckFinished,
+        lane_id: Some(1),
+        spec_id: None,
+        payload: serde_json::from_value(p).unwrap(),
+    };
+    let actor = Actor {
+        agent: Some("h".into()),
+        session: Some("h".into()),
+    };
+    ledger
+        .apply(&actor, None, "2026-12-01T00:00:00.000Z", m)
+        .unwrap();
+    let open = ["pr", "open", "--work", "1"];
+    lane.run("lane", &open);
+    assert_eq!(lane.run("lane", &open).0, 0);
+    let body = lane.file("body.md");
+    let listed = "\nPlan check findings left unanswered:\n- risk: r `lib.rs:1`: no outcome given\n";
+    assert!(body.contains(listed), "{body}");
+}

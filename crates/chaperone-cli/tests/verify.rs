@@ -947,6 +947,49 @@ fn a_replayed_older_plan_is_the_current_one() {
     assert_eq!(lane.verify()["stopped"], Value::Null);
 }
 
+/// On lean1 only a `blocker` or `question` plan finding refuses the diff
+/// check and the review; the review is shown the rest as open, not blocking.
+#[test]
+fn a_lean1_lane_answers_only_blocker_and_question_plan_findings() {
+    let found = |s: &str| {
+        json!({"severity": s, "title": s, "body": "why", "path": "lib.rs",
+        "line": null})
+    };
+    let plan = json!({"findings": [found("risk"), found("question")]});
+    let mut runs = lean("yes", json!([]), json!([]));
+    runs.as_array_mut()
+        .unwrap()
+        .insert(0, says("# Plan check", plan));
+    let lane = claimed_in("lean1", runs, "");
+    lane.plan("1. do it\n");
+    lane.commit();
+    let diff = || lane.run("lane", &["check", "run", "diff", "--work", "1"]);
+    let (code, err) = diff();
+    let why = err["message"].as_str().unwrap();
+    assert_eq!(code, 1, "{err}");
+    assert!(
+        why.starts_with("1 plan finding(s) have no answer: "),
+        "{why}"
+    );
+    assert!(
+        why.contains("(question)") && !why.contains("(risk)"),
+        "{why}"
+    );
+    let q = lane
+        .findings()
+        .into_iter()
+        .find(|f| f["title"] == "question");
+    let q = q.unwrap();
+    let (event, key) = (q["check_event_id"].to_string(), q["finding_key"].as_str());
+    let args = ["finding", "answer", &event, key.unwrap(), "--reason", "r"];
+    assert_eq!(lane.run("lane", &args).0, 0);
+    assert_eq!(diff().0, 0);
+    lane.smoke();
+    assert_eq!(review_of(&lane).0, 0);
+    let prompt = &lane.prompts("# Review and merge verdict")[0];
+    assert!(prompt.contains("`open`: left unanswered as not blocking"));
+}
+
 /// On v21 the plan check is given the base profile's case catalogue and
 /// the cases the harness read from the plan, which its event keeps; with
 /// neither, the prompt says so; a `[cases]` that does not load refuses the

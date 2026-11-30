@@ -131,12 +131,12 @@ fn run(cli: Cli, meta: &mut Meta) -> Result<Outcome, CliError> {
         }
         Cmd::Pipeline(PipelineCmd::Current) => {
             let p = pipeline::current();
-            let newer: Vec<_> = pipeline::newer()
+            let claimable: Vec<_> = pipeline::claimable()
                 .iter()
                 .map(|n| json!({ "id": n.id, "hash": n.hash }))
                 .collect();
             Ok(Outcome::One(
-                json!({ "id": p.id, "hash": p.hash, "newer": newer }),
+                json!({ "id": p.id, "hash": p.hash, "claimable": claimable }),
             ))
         }
         Cmd::Pipeline(PipelineCmd::Limits { work }) => {

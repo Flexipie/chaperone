@@ -21,11 +21,15 @@
 #   carries the newest complete review (`carried_by` `after_review`, no session) with the code
 #   lines changed since (`code_lines_after_review`). No `dispute_attempts`, so a dispute is the
 #   owner's too.
-# Kept from v21: the plan check with cases, each case shown before ready (`send_backs`), the
-# daisy PR review read and labelled, size as a question, the `owner:` one-way doors.
+# - No PR reviewer (#377): no `pr_review_labelled`; on lanes its findings were labelled 15
+#   times and fixed 0, and waiting for it held the lane.
+# - Only `blocker` and `question` plan findings need an answer before the diff check and the
+#   review (`plan_answer_all = 0`); the PR body lists the rest.
+# Kept from v21: the plan check with cases, each case shown before ready (`send_backs`), size
+# as a question, the `owner:` one-way doors.
 #
-# lean1 is edited in place while it has no merged lanes (none on 2026-11-30), as v21 is
-# (#244), until one of the two wins.
+# lean1 is the default a claim stamps (#377). It is edited in place, as v21 is (#244): the
+# stamped hash records what a lane ran.
 
 schema = 2
 id = "lean1"
@@ -42,6 +46,7 @@ review_attempts = 2
 review_rounds = 1
 rechecks = 1
 plan_attempts = 2
+plan_answer_all = 0
 send_backs = 1
 lean_tokens = 2_100_000
 lean_timeout = 900
@@ -179,11 +184,6 @@ fn = "all"
 args = { of = ["verdict_is_yes", "verdict_on_head"] }
 
 [[gate]]
-id = "pr_review_labelled"
-fn = "eq"
-args = { field = "pr_review.unlabelled", value = 0 }
-
-[[gate]]
 id = "pr_merged"
 fn = "eq"
 args = { field = "pr.merged", value = true }
@@ -206,7 +206,7 @@ to = "ready"
 requires = [
   "stamp_ok", "no_uncounted_files", "review_complete",
   "no_blocking_findings", "plan_or_no_code", "smoke_or_no_code", "verdict_is_yes",
-  "verdict_on_head", "pr_review_labelled",
+  "verdict_on_head",
 ]
 
 [[transition]]

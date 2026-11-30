@@ -86,7 +86,7 @@ fn stamp_ok_denies_another_stamp() {
         gate: "stamp_ok".into(),
         fact_paths: vec!["pipeline.id".into()],
     };
-    for p in pipeline::newer() {
+    for p in pipeline::claimable() {
         for (stamp, passes) in [
             ("v19", false),
             ("v20", p.id == "v20"),

@@ -1411,13 +1411,22 @@ fn shown(conn: &Connection, work: i64) -> Result<String, LedgerError> {
         true => "outside the lane (`waiver`, its kind)",
         false => "by the owner",
     };
+    // Only lean1 lets a lane review with a plan finding unanswered, so the
+    // text every older review's `plan_answers` hashed stays as it was.
+    let open = match found.iter().any(|f| f.status == "open") {
+        true => {
+            " `open`: left unanswered as not blocking; raise it only as non-blocking, \
+                 unless the diff makes it a fault you can show."
+        }
+        false => "",
+    };
     Ok(format!(
         "\n## The plan check's findings and the lane's answers\n\n\
          A review of the lane's plan, before its code, raised these. `status` is the lane's \
          answer: `accepted` (it would act on it), `disputed` (it declined, for `reason`), \
          `answered` (a question), or `waived` {by}. An `accepted` one the diff does not \
          address: report it, as a `blocker`. A `disputed` one: do not raise it again unless \
-         your finding says why its reason is wrong.\n\n{}",
+         your finding says why its reason is wrong.{open}\n\n{}",
         fenced("jsonl", &lines)
     ))
 }

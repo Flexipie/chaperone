@@ -24,6 +24,11 @@ pub const EVENT_CHECK: &str = "plan_check";
 /// and plan: each costs its runner's budget.
 pub const ATTEMPTS: &str = "plan_attempts";
 
+/// The limit that, set to 0 (lean1, #377), leaves only `blocker` and
+/// `question` plan findings to answer before the diff check and the
+/// review; absent, every one needs an answer.
+pub const ANSWER_ALL: &str = "plan_answer_all";
+
 /// The plan check's check and runner and its [`ATTEMPTS`], or why the
 /// pipeline cannot run one.
 pub fn plan(pipeline: &Pipeline) -> Result<(Planned<'_>, i64), String> {

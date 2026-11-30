@@ -188,8 +188,8 @@ pub struct ClaimInput {
     pub lease_secs: Option<i64>,
     /// Take an item another pair holds live.
     pub takeover: bool,
-    /// At the first claim, the default or an embedded pipeline newer than
-    /// it to stamp ([`crate::pipeline::newer`]).
+    /// At the first claim, the claimable pipeline to stamp
+    /// ([`crate::pipeline::claimable`]).
     pub pipeline: Option<String>,
     /// At the first claim, the tracker's issue as `{title, body, from}`,
     /// `from` the harness's read or the caller's text, or why the harness
