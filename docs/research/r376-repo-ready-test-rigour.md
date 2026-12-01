@@ -41,7 +41,7 @@ As in R370, each run was made by a fresh agent. It was given only the SKILL.md p
 - No model is called.
 - For runs B to D, `gh` points at an empty config dir with no token.
 
-Each agent did steps 1 and 2 and stopped at the question. The output below is what it printed, unedited. cargo-mutants 27.1.0 was installed on this machine before run A, on the owner's yes. The skill itself installs nothing.
+Each agent did steps 1 and 2 and stopped at the question. The output below is what it printed, unedited except for one removal marked `[slug list removed: other repos]` in run C. cargo-mutants 27.1.0 was installed on this machine before run A, on the owner's yes. The skill itself installs nothing.
 
 - **Run A**: this repo, with the skill at `360b9d6`.
 - **Run B**: a scratch Python repo with three commits: tests that cannot fail, one skip from 2026-01-05, a `fix:` commit, and a second skip from 2026-03-02. CI runs `pytest --snapshot-update`. The skill was at `419b6cc`.
@@ -188,7 +188,7 @@ dependency audit | missing | No .github/dependabot.yml or renovate.json, and no 
 secret scanning | unknown | No gitleaks or trufflehog in CI (.github/workflows/ci.yml) or hooks. `gh api repos/<owner>/<repo> .security_and_analysis` could not run: `gh repo view` -> exit 4, "gh auth login".
 start command | good: nothing to start | app.py is a library module (two functions at app.py:4 and app.py:8, no `__main__` and no README). Nothing serves or runs.
 port per worktree | good: no server | No server (app.py:1-14).
-review history | unknown | GitHub source: `gh pr list --state merged --limit 30 --json number` -> exit 4, "gh auth login". Chaperone ledger: `chaperone work list --all --status done --limit 500 --format jsonl` -> exit 0, 155 rows, 0 for this repo (it has no GitHub slug; the slugs seen are Flexipie/chaperone 97, Flexipie/engram-thesis 20, naiss-ride/mobile-app 16 and others), so there was no `chaperone finding list` to run.
+review history | unknown | GitHub source: `gh pr list --state merged --limit 30 --json number` -> exit 4, "gh auth login". Chaperone ledger: `chaperone work list --all --status done --limit 500 --format jsonl` -> exit 0, 155 rows, 0 for this repo (it has no GitHub slug) [slug list removed: other repos], so there was no `chaperone finding list` to run.
 coverage: changed lines | missing | The only CI step that runs tests is `pytest --snapshot-update` (.github/workflows/ci.yml:10). It reports no coverage, repo-wide or per changed line.
 mutation sample | unknown: mutmut not installed | The newest merged PR is unreadable (gh exit 4), so I used the last 5 commits. Source files changed: app.py (e77dac3, 87ca3dc, 2ddfccf). `command -v mutmut` -> not found, and `python3 -c "import mutmut"` -> ModuleNotFoundError.
 tests that cannot fail | weak | Merged PRs are unreadable (gh exit 4), so I used the last 100 commits, which touch tests/test_app.py. 3 confirmed: (1) tests/test_app.py:6 `test_runs` has no assertion. (2) tests/test_app.py:10-12 `test_mocked` asserts only what its own `Mock(return_value=3)` returns. (3) .github/workflows/ci.yml:10 runs `pytest --snapshot-update`, which updates snapshots in the run that checks them. No snapshot test exists yet, but any future one could never fail.
