@@ -1,4 +1,4 @@
-//! `pr open` through the binary on a v20 lane whose `origin` is a local
+//! `pr open` through the binary on a v21 lane whose `origin` is a local
 //! bare repo, with a fake `gh` first on `PATH` that logs its argv and keeps
 //! the body it was given. Its `pr create` opens #7 and then fails, as a run
 //! that opened a PR and never recorded it; `pr list` lists #7 once opened.
@@ -83,7 +83,7 @@ impl Lane {
 /// `pr` to the base profile. The fake's `gh api user` is `me`, and its
 /// `gh pr view` title the file `title`.
 fn lane(create: &[&str], pr: &str) -> Lane {
-    lane_on("v20", create, pr)
+    lane_on("v21", create, pr)
 }
 
 /// [`lane`] on `pipeline`.
@@ -172,23 +172,15 @@ fn pr_open_creates_the_pr_from_ledger_facts() {
     assert_eq!(code, 0, "{out}");
     let steps = out["steps"].as_array().unwrap().iter();
     let steps: Vec<_> = steps.map(|s| (&s["check"], &s["replayed"])).collect();
-    assert_eq!(
-        steps,
-        [
-            (&json!("diff"), &json!(true)),
-            (&json!("tests"), &json!(true))
-        ]
-    );
+    assert_eq!(steps, [(&json!("diff"), &json!(true))]);
     assert_eq!(
         (&out["pr"], &out["head"], &out["created"]),
         (&json!("o/r#7"), &json!(head), &json!(false))
     );
     let edit = "pr edit 7 --repo o/r --body-file -\n";
     assert_eq!(lane.file("gh.log"), [list, create, list, edit].concat());
-    let body = format!(
-        "t\n\n- Size: 1 code lines added, 0 removed, and 0 test lines in 1 files\n- Tests: passed on {head}: `test ! -e FAIL`\n\
-         - Plan check: skipped (waived)\n- Smoke: none\n- Tokens: none recorded\n\nMade by `chaperone pr open` from the ledger.\n"
-    );
+    let body = "t\n\n- Size: 1 code lines added, 0 removed, and 0 test lines in 1 files\n- Tests: left to CI\n\
+         - Plan check: skipped (waived)\n- Smoke: none\n- Tokens: none recorded\n\nMade by `chaperone pr open` from the ledger.\n";
     assert_eq!(lane.file("body.md"), body);
     assert_eq!(lane.opened(), std::slice::from_ref(&head));
 
@@ -200,9 +192,9 @@ fn pr_open_creates_the_pr_from_ledger_facts() {
     assert_eq!(lane.opened(), [head]);
 }
 
-/// A dirty worktree, failing tests, a diff over v20's 400 code lines and
-/// one with a file git counts no lines of are each refused before any push
-/// or gh call; the owner's size waiver lifts only the line limit.
+/// A dirty worktree and a diff with a file git counts no lines of are each
+/// refused before any push or gh call. A waiver's arguments are checked:
+/// the lane's size waiver carries no lines, the owner's does.
 #[test]
 fn pr_open_refuses_what_cannot_pass() {
     let lane = lane(&[], "");
@@ -216,13 +208,6 @@ fn pr_open_refuses_what_cannot_pass() {
     std::fs::write(lane.wt.join("stray.rs"), "x\n").unwrap();
     refused("clean at the tip of the lane's branch");
     std::fs::remove_file(lane.wt.join("stray.rs")).unwrap();
-    git(&lane.wt, &["add", "FAIL"], &[("FAIL", b"x\n")]);
-    git(&lane.wt, &["commit", "-qm", "fail"], &[]);
-    refused("the tests failed");
-    let big = "x\n".repeat(401);
-    git(&lane.wt, &["add", "big.rs"], &[("big.rs", big.as_bytes())]);
-    git(&lane.wt, &["commit", "-qm", "big"], &[]);
-    refused("pipeline allows 400");
     let waive = [
         "check", "waive", "size", "--work", "1", "--lines", "500", "--reason", "r",
     ];
@@ -255,8 +240,6 @@ fn pr_open_refuses_what_cannot_pass() {
         assert!(message.contains(says), "{message}");
     }
     assert_eq!(lane.run("owner", &waive).0, 0);
-    refused("the tests failed");
-    git(&lane.wt, &["rm", "-q", "big.rs"], &[]);
     git(&lane.wt, &["add", "blob"], &[("blob", b"\0\x01")]);
     git(&lane.wt, &["commit", "-qm", "blob"], &[]);
     refused("1 uncounted (binary) files");

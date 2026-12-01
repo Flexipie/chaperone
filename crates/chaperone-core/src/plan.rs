@@ -39,7 +39,7 @@ pub fn plan(pipeline: &Pipeline) -> Result<(Planned<'_>, i64), String> {
 /// What the plan reviewer is given: what the change is for, the plan as
 /// the evidence store keeps it (`Kept::of`: redacted, so a secret in the
 /// file is never sent), the merge base, the size cap the plan's
-/// [`estimate`] is held to (`review::cut_cap`: none where size is a gate),
+/// [`estimate`] is held to (`review::cut_cap`),
 /// and the base profile's case catalogue.
 pub struct Given<'a> {
     pub goal: &'a str,

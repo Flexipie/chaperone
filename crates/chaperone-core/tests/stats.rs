@@ -125,7 +125,7 @@ fn stats(ledger: &Ledger, cohort: Cohort) -> Value {
 fn a_lane_folds_from_its_events() {
     let (_dir, path, ledger) = common::ledger();
     let id = lane(&ledger);
-    common::restamp(&path, id, "v19", None);
+    common::restamp(&path, id, "v19", Some("retired"));
     usage(&ledger, id, "m1", "parent", 100, json!({}));
     usage(&ledger, id, "m2", "parent", 300, json!({}));
     usage(
@@ -270,7 +270,7 @@ fn a_lane_folds_from_its_events() {
 fn without_reviews_review_numbers_are_null_and_named() {
     let (_dir, path, ledger) = common::ledger();
     let id = lane(&ledger);
-    common::restamp(&path, id, "v19", None);
+    common::restamp(&path, id, "v19", Some("retired"));
     check(&ledger, id, "merge_verdict", Some("no"), None);
     merged(&ledger, id, "2026-11-06T10:00:00.000Z");
     let out = stats(&ledger, Cohort::MergedSince("2026-11-06".into()));
@@ -349,7 +349,7 @@ fn the_cohort_filter() {
 /// A v20 lane read from the harness's events: complete reviews count, an
 /// incomplete one does not, a finding refuted by the owner is not
 /// verified, and "after handoff" is after the harness's YES verdict, not
-/// the planning handoff, also on a lane stamped with an older v20 hash. A
+/// the planning handoff, though this binary no longer carries v20. A
 /// finding the verifier ruled the same as an earlier one is a re-raise,
 /// and an owner's waivers (a finding's, the plan check's) are attention.
 #[test]
@@ -371,7 +371,7 @@ fn a_v20_lane_reads_the_harness_review() {
         .work_claim(&lane, id, &ClaimInput::default(), None, false)
         .unwrap()
         .unwrap();
-    // Claimed on v20 before a prompt edit moved its hash.
+    // Claimed on v20, which this binary no longer carries.
     common::restamp(&path, id, "v20", Some("older"));
     let handoff = HandoffInput {
         summary: "planning".into(),

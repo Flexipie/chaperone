@@ -853,14 +853,16 @@ impl Ledger {
             let id: i64 = r.get(0)?;
             if lanes.last().is_none_or(|l| l.id != id) {
                 let pipeline_id: Option<String> = r.get(3)?;
-                let schema =
-                    pipeline::by_id(pipeline_id.as_deref().unwrap_or_default()).map(|p| p.schema);
+                let id_str = pipeline_id.as_deref().unwrap_or_default();
+                let schema = pipeline::by_id(id_str).map(|p| p.schema);
+                // v20 left this binary (#367); its lanes keep schema 2's ready point.
+                let schema2 = schema.is_some_and(|s| s >= 2) || id_str == "v20";
                 lanes.push(Lane {
                     id,
                     title: r.get(1)?,
                     kind: r.get(2)?,
                     pipeline_id,
-                    schema2: schema.is_some_and(|s| s >= 2),
+                    schema2,
                     ..Lane::default()
                 });
             }

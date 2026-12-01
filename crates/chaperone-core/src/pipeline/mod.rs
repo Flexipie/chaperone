@@ -246,10 +246,6 @@ impl Pipeline {
 /// The prompt files a schema 2 check names, as this binary carries them.
 const PROMPT_FILES: &[(&str, &str)] = &[
     (
-        "plan.md",
-        include_str!("../../../../pipelines/prompts/plan.md"),
-    ),
-    (
         "plan.v21.md",
         include_str!("../../../../pipelines/prompts/plan.v21.md"),
     ),
@@ -262,20 +258,12 @@ const PROMPT_FILES: &[(&str, &str)] = &[
         include_str!("../../../../pipelines/prompts/recheck_lean.lean2.md"),
     ),
     (
-        "review_codex.md",
-        include_str!("../../../../pipelines/prompts/review_codex.md"),
-    ),
-    (
         "review_codex.v21.md",
         include_str!("../../../../pipelines/prompts/review_codex.v21.md"),
     ),
     (
         "review_correctness.md",
         include_str!("../../../../pipelines/prompts/review_correctness.md"),
-    ),
-    (
-        "review_design_tests.md",
-        include_str!("../../../../pipelines/prompts/review_design_tests.md"),
     ),
     (
         "review_design_tests.v21.md",
@@ -294,16 +282,8 @@ const PROMPT_FILES: &[(&str, &str)] = &[
         include_str!("../../../../pipelines/prompts/review_lean.lean2.md"),
     ),
     (
-        "review_verifier.md",
-        include_str!("../../../../pipelines/prompts/review_verifier.md"),
-    ),
-    (
         "review_verifier.v21.md",
         include_str!("../../../../pipelines/prompts/review_verifier.v21.md"),
-    ),
-    (
-        "verdict.md",
-        include_str!("../../../../pipelines/prompts/verdict.md"),
     ),
     (
         "verdict.v21.md",
@@ -315,8 +295,6 @@ const PROMPT_FILES: &[(&str, &str)] = &[
 /// any other id is `pipeline_unknown`.
 static KNOWN: LazyLock<Vec<Pipeline>> = LazyLock::new(|| {
     [
-        include_str!("../../../../pipelines/v19.toml"),
-        include_str!("../../../../pipelines/v20.toml"),
         include_str!("../../../../pipelines/v21.toml"),
         include_str!("../../../../pipelines/lean1.toml"),
         include_str!("../../../../pipelines/lean2.toml"),
@@ -329,10 +307,9 @@ static KNOWN: LazyLock<Vec<Pipeline>> = LazyLock::new(|| {
     .collect()
 });
 
-/// Where [`current`] is in [`KNOWN`]: lean2 (#367). v19 and v20 stay for the
-/// lanes already stamped with them; a claim never stamps them. v21 and lean1
-/// stay claimable: a claim stamps one when asked.
-const DEFAULT: usize = 4;
+/// Where [`current`] is in [`KNOWN`]: lean2 (#367). v21 and lean1 stay
+/// claimable: a claim stamps one when asked.
+const DEFAULT: usize = 2;
 
 /// The pipeline a new claim stamps.
 pub fn current() -> &'static Pipeline {
@@ -340,9 +317,9 @@ pub fn current() -> &'static Pipeline {
 }
 
 /// The embedded documents a first claim may stamp (`work claim --pipeline`):
-/// v21, lean1 and lean2, [`current`] among them.
+/// every one, [`current`] among them.
 pub fn claimable() -> &'static [Pipeline] {
-    &KNOWN[2..]
+    &KNOWN
 }
 
 /// This binary's document with pipeline id `id`, whatever hash the lane
@@ -381,10 +358,6 @@ mod tests {
 
     use super::*;
 
-    const V19: &str = include_str!("../../../../pipelines/v19.toml");
-    const V19_HASH: &str = "d45442e63a1b77001987bb5d82e987d730c26ddf4ba7c2941b6c09622287f5ea";
-    const V20: &str = include_str!("../../../../pipelines/v20.toml");
-    const V20_HASH: &str = "f69ffa9de3ec4daa17b448c793f596a774afbf15612dc977d9863721f9234c77";
     const V21: &str = include_str!("../../../../pipelines/v21.toml");
     const V21_HASH: &str = "03d39842f4d2e5c243144cdebcb3cbb87a290f9a77f83bb36e966eae1fb4da8a";
     const LEAN1: &str = include_str!("../../../../pipelines/lean1.toml");
@@ -412,7 +385,7 @@ requires = ["a"]
 "#;
 
     fn hash(src: &str) -> String {
-        Pipeline::load(src).unwrap().hash
+        Pipeline::load_with_prompts(src, PROMPT_FILES).unwrap().hash
     }
 
     fn load_err(from: &str, to: &str) -> PipelineError {
@@ -421,38 +394,27 @@ requires = ["a"]
         Pipeline::load(&src).unwrap_err()
     }
 
+    /// v21 names every check the harness asks for by name, and the limits
+    /// that cap its runs.
     #[test]
-    fn v19_loads_with_pinned_hash() {
-        let p = Pipeline::load(V19).unwrap();
-        assert_eq!((p.id.as_str(), p.hash.as_str()), ("v19", V19_HASH));
-        // CI is not a gate.
-        assert!(!p.gates.contains_key("ci_not_red"));
-    }
-
-    /// v20 and v21 name every check the harness asks for by name, and the
-    /// limits that cap its runs.
-    #[test]
-    fn v20_and_v21_load_with_pinned_hash() {
-        for (src, id, hash) in [(V20, "v20", V20_HASH), (V21, "v21", V21_HASH)] {
-            let p = Pipeline::load_with_prompts(src, PROMPT_FILES).unwrap();
-            assert_eq!((p.id.as_str(), p.hash.as_str()), (id, hash));
-            let review = crate::review::plan(&p).unwrap();
-            assert_eq!(review.attempts, 2);
-            crate::verdict::plan(&p).unwrap();
-            crate::plan::plan(&p).unwrap();
-            for limit in ["verdict_attempts", "plan_attempts"] {
-                assert!(p.limits[limit] >= 1, "{limit}");
-            }
-            assert_eq!(p.limits["code_lines"], 400);
-            assert_eq!(p.limits["codex_min_code_lines"], 200);
-            for (name, check) in &p.checks {
-                let file = PROMPT_FILES.iter().find(|(f, _)| *f == check.prompt);
-                assert_eq!(check.text, file.unwrap().1, "{name}");
-            }
-            // Only the gated handoff runs, so there is no other row.
-            assert!(p.transitions.iter().all(|t| t.id == "handoff"));
-            assert_eq!(by_id(id).unwrap().hash, hash);
+    fn v21_loads_with_pinned_hash() {
+        let p = Pipeline::load_with_prompts(V21, PROMPT_FILES).unwrap();
+        assert_eq!((p.id.as_str(), p.hash.as_str()), ("v21", V21_HASH));
+        let review = crate::review::plan(&p).unwrap();
+        assert_eq!(review.attempts, 2);
+        crate::verdict::plan(&p).unwrap();
+        crate::plan::plan(&p).unwrap();
+        for limit in ["verdict_attempts", "plan_attempts"] {
+            assert!(p.limits[limit] >= 1, "{limit}");
         }
+        assert_eq!(p.limits["code_lines"], 400);
+        assert_eq!(p.limits["codex_min_code_lines"], 200);
+        for (name, check) in &p.checks {
+            let file = PROMPT_FILES.iter().find(|(f, _)| *f == check.prompt);
+            assert_eq!(check.text, file.unwrap().1, "{name}");
+        }
+        // Only the gated handoff runs, so there is no other row.
+        assert!(p.transitions.iter().all(|t| t.id == "handoff"));
         // Every prompt file is a check's.
         let named: std::collections::BTreeSet<_> = KNOWN
             .iter()
@@ -464,8 +426,8 @@ requires = ["a"]
 
     #[test]
     fn by_id_finds_each_embedded_id() {
-        assert_eq!(by_id("v19").unwrap().hash, V19_HASH);
-        assert!(by_id("v17").is_none());
+        assert_eq!(by_id("v21").unwrap().hash, V21_HASH);
+        assert!(by_id("v20").is_none());
         assert_eq!(current().id, "lean2");
         let ids: Vec<_> = claimable().iter().map(|p| &p.id).collect();
         assert_eq!(ids, ["v21", "lean1", "lean2"]);
@@ -526,54 +488,56 @@ requires = ["a"]
 
     #[test]
     fn hash_ignores_comments_key_order_defaults_published_and_cohort() {
-        let base = hash(V19);
+        let base = hash(V21);
         // Move the first gate to the end of the gates.
-        let first = V19.find("[[gate]]").unwrap();
-        let second = first + 1 + V19[first + 1..].find("[[gate]]").unwrap();
+        let first = V21.find("[[gate]]").unwrap();
+        let second = first + 1 + V21[first + 1..].find("[[gate]]").unwrap();
+        let end = "# --- the gated handoff";
         let moved = format!(
             "{}{}",
-            &V19[..first],
-            V19[second..].replacen("# --- M1", &format!("{}# --- M1", &V19[first..second]), 1)
+            &V21[..first],
+            V21[second..].replacen(end, &format!("{}{end}", &V21[first..second]), 1)
         );
-        assert_ne!(moved, V19);
+        assert_ne!(moved, V21);
         assert_eq!(hash(&moved), base);
 
-        let edited = V19
+        let edited = V21
             .replace("# --- gates", "# --- gates, reworded")
-            .replace("schema = 1\n", "schema = 1\n# a new comment\n")
-            .replace("2026-11-08T16:00:00Z", "2026-12-01T00:00:00Z")
+            .replace("schema = 2\n", "schema = 2\n# a new comment\n")
+            .replace("2026-11-22T12:00:00Z", "2026-12-01T00:00:00Z")
             .replace("target_lanes = 25", "target_lanes = 40")
             .replace(
-                r#"args = { field = "diff.code_lines", limit = "code_lines" }"#,
-                r#"args = { limit = "code_lines", field = "diff.code_lines" }"#,
+                r#"args = { left = "verdict.sha", right = "commit.sha","#,
+                r#"args = { right = "commit.sha", left = "verdict.sha","#,
             )
             .replacen(
-                "id = \"stamp_id\"\nfn = \"eq\"",
-                "fn = \"eq\"\nid = \"stamp_id\"",
+                "id = \"stamp_ok\"\nfn = \"eq\"",
+                "fn = \"eq\"\nid = \"stamp_ok\"",
                 1,
             )
+            .replace("cli = \"codex\"\n", "cli = \"codex\"\ntools = []\n")
             .replace(
-                "routes = [\"code_pr\", \"direct\", \"no_pr\", \"investigation\"]\nfrom = \"claimed\"\nto = \"planning\"\n",
-                "routes = [\"investigation\", \"no_pr\", \"direct\", \"code_pr\"]\nfrom = \"claimed\"\nto = \"planning\"\nrequires = []\n",
+                r#"routes = ["code_pr", "direct", "no_pr", "investigation"]"#,
+                r#"routes = ["investigation", "no_pr", "direct", "code_pr"]"#,
             );
-        assert_eq!(edited.matches("requires = []").count(), 1);
+        assert_eq!(edited.matches("tools = []").count(), 1);
         assert_eq!(hash(&edited), base);
     }
 
     #[test]
     fn hash_changes_on_argument_limit_or_requires_order_edit() {
-        let base = hash(V19);
-        let arg = V19.replace(
+        let base = hash(V21);
+        let arg = V21.replace(
             r#"args = { field = "verdict.decision", value = "yes" }"#,
             r#"args = { field = "verdict.decision", value = "Yes" }"#,
         );
-        let limit = V19.replace("code_lines = 750", "code_lines = 400");
-        let order = V19.replace(
-            r#"requires = ["previous_round_closed", "rounds_at_most"]"#,
-            r#"requires = ["rounds_at_most", "previous_round_closed"]"#,
+        let limit = V21.replace("\ncode_lines = 400", "\ncode_lines = 750");
+        let order = V21.replace(
+            r#"requires = ["stamp_ok", "plan_or_no_code", "done_verdict"]"#,
+            r#"requires = ["plan_or_no_code", "stamp_ok", "done_verdict"]"#,
         );
         for edited in [arg, limit, order] {
-            assert_ne!(edited, V19);
+            assert_ne!(edited, V21);
             assert_ne!(hash(&edited), base);
         }
     }
@@ -775,7 +739,7 @@ requires = ["a"]
         // sha256 of "Review the diff."
         let digest = "cd952634e4090147e67501128bd1b92e8a54b749568ada27af25a86a31b70059";
         assert_eq!(review.prompt_sha256, digest);
-        assert!(Pipeline::load(V19).unwrap().runners.is_empty());
+        assert!(Pipeline::load(MINI).unwrap().runners.is_empty());
     }
 
     /// The prompt's text, a runner's model and the schema are behaviour;

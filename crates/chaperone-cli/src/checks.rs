@@ -216,14 +216,6 @@ fn lane_head(item: &WorkItem) -> Result<String, CliError> {
     })
 }
 
-/// Whether the pipeline holds a lane to the repo's tests run on this machine.
-/// One with no `tests_passed` gate (v21 on) leaves them to the repo's CI:
-/// `verify` and `pr open` run none, and `check run tests` stays for a lane
-/// that wants one.
-fn gates_on_tests(pipeline: &Pipeline) -> bool {
-    pipeline.gates.contains_key("tests_passed")
-}
-
 /// Whether the pipeline lets a lane whose reviews are spent hand off ready
 /// with findings still blocking and a no (lean2): `verify` then records the
 /// verdict on the head instead of stopping at the review.
@@ -231,8 +223,7 @@ fn hands_off_spent(pipeline: &Pipeline) -> bool {
     pipeline.gates.contains_key("review_spent")
 }
 
-/// `verify`: `check run` diff, tests (on a pipeline that gates on them),
-/// review and verdict on the lane's
+/// `verify`: `check run` diff, review and verdict on the lane's
 /// commit under one hold of its run lock, until a step is refused or does
 /// not pass, or the lane moves off the diff's commit; the verdict runs only
 /// after a complete review that leaves no finding blocking, as the gate
@@ -247,7 +238,6 @@ pub fn verify(ledger: &Ledger, db: &Path, work: i64, actor: &Actor) -> Result<Ou
     let (mut steps, mut stopped, mut from) = (Vec::new(), Value::Null, None::<String>);
     let item = ledger.work_get(work, &ledger.now()?)??;
     let pipeline = lane_pipeline(&item)?;
-    let local_tests = gates_on_tests(pipeline);
     let spends = hands_off_spent(pipeline);
     let spent = |head: &str| -> Result<bool, CliError> {
         let facts = ledger.project(work, Some(head))?;
@@ -257,8 +247,8 @@ pub fn verify(ledger: &Ledger, db: &Path, work: i64, actor: &Actor) -> Result<Ou
     let mut would_meet = Vec::new();
     // A spent lane's no stops verify only after `cases`, so its cases still reach the owner.
     let mut spent_no = None;
-    for check in ["diff", "tests", "review", "verdict", "cases"] {
-        if check == "tests" && !local_tests || check == "cases" && send_backs.is_none() {
+    for check in ["diff", "review", "verdict", "cases"] {
+        if check == "cases" && send_backs.is_none() {
             continue;
         }
         if let Some(from) = &from {
@@ -275,7 +265,6 @@ pub fn verify(ledger: &Ledger, db: &Path, work: i64, actor: &Actor) -> Result<Ou
         let step = Instant::now();
         let ran = match check {
             "diff" => run_diff(ledger, db, work, actor),
-            "tests" => run_tests(ledger, db, work, actor, check),
             "review" => run_review(ledger, db, work, actor),
             "verdict" => run_verdict(ledger, db, work, actor),
             _ => {
@@ -301,7 +290,6 @@ pub fn verify(ledger: &Ledger, db: &Path, work: i64, actor: &Actor) -> Result<Ou
             would_meet = serde_json::from_value(p["would_meet"].clone()).unwrap_or_default();
         }
         let why = match check {
-            "tests" if p["result"] != "pass" => "tests failed".into(),
             // The gate's own count: complete harness reviews' findings only.
             "review" => match ledger
                 .project(work, Some(head))?
@@ -456,11 +444,8 @@ fn step_row(check: &str, head: &str, rec: &Value, passed: bool) -> Value {
 }
 
 /// `pr open`: under the lane's run lock, on a clean worktree at the tip of
-/// the lane's branch, `check run` diff on that commit, and tests when the
-/// pipeline gates on them (to v20), refused
-/// with an uncounted file, past the pipeline's `code_lines` limit when it
-/// gates on size (to v20), or when those tests fail. Then the
-/// push of that commit and `gh pr create`, or `gh pr edit` on the PR the
+/// the lane's branch, `check run` diff on that commit, refused with an
+/// uncounted file. Then the push of that commit and `gh pr create`, or `gh pr edit` on the PR the
 /// lane holds or gh lists for the branch, with [`pr_body`]; a PR new to the
 /// ledger is `pr.opened` on the commit. The base profile's [`chaperone_graph::PrRules`]
 /// hold: a title that fits, the head lines first in the body, and the
@@ -549,26 +534,11 @@ pub fn pr_open(
         _ => Err(refuse(format!("the lane moved from {head}; run again"))),
     };
     let diff = step("diff", run_diff(ledger, db, work, actor))?;
-    let (lines, uncounted) = (&diff["code_lines"], &diff["uncounted_files"]);
-    // The owner's size waiver lifts the line limit only, and a pipeline
-    // whose review asks what to cut instead (v21 on) has none to lift.
-    let waived = ledger.project(work, Some(&head))?.get("commit.size_waived") == &Fact::Bool(true);
-    let pipeline = lane_pipeline(&item)?;
-    let capped = !waived && review::cut_cap(pipeline).is_none();
-    let over =
-        |limit: &&i64| (capped && lines.as_i64().is_none_or(|n| n > **limit)) || uncounted != 0;
-    if let Some(limit) = pipeline.limits.get("code_lines").filter(over) {
-        if !capped {
-            return Err(refuse(format!(
-                "the diff has {uncounted} uncounted (binary) files no `[assets]` glob names; \
-                 the pipeline allows none"
-            )));
-        }
+    let uncounted = &diff["uncounted_files"];
+    if uncounted != 0 {
         return Err(refuse(format!(
-            "the diff has {lines} code lines and {uncounted} uncounted (binary) files no \
-             `[assets]` glob names; the \
-             pipeline allows {limit} and none: split the lane, or ask the owner for \
-             `check waive size`"
+            "the diff has {uncounted} uncounted (binary) files no `[assets]` glob names; \
+             the pipeline allows none"
         )));
     }
     let base = git::base_rev(diff["base"].as_str().unwrap_or_default());
@@ -576,16 +546,6 @@ pub fn pr_open(
     let (named, _) = harness_git(&wt, &args, Instant::now() + RUN_TIMEOUT)?;
     let no_origin = || refuse(format!("the base {base} is no origin branch"));
     let base = named.trim().strip_prefix("origin/").ok_or_else(no_origin)?;
-    let tests = match gates_on_tests(pipeline) {
-        true => step("tests", run_tests(ledger, db, work, actor, "tests"))?,
-        false => Value::Null,
-    };
-    if !tests.is_null() && tests["result"] != "pass" {
-        return Err(refuse(format!(
-            "the tests failed on {head} (`check run tests` evidence {}): fix them and run again",
-            tests["evidence_ref"]
-        )));
-    }
     // One a run opened and never recorded.
     let listed = match item.pr_ref {
         Some(_) => None,
@@ -597,8 +557,7 @@ pub fn pr_open(
         )?),
     };
     let held = item.pr_ref.clone().or(listed.clone());
-    let body =
-        rules.head(&key) + &pr_body(ledger, db, &item, held.as_deref(), &head, &diff, &tests)?;
+    let body = rules.head(&key) + &pr_body(ledger, db, &item, held.as_deref(), &head, &diff)?;
     let push = format!("{head}:refs/heads/{branch}");
     harness_git(
         &wt,
@@ -738,7 +697,6 @@ fn pr_body(
     pr: Option<&str>,
     head: &str,
     diff: &Value,
-    tests: &Value,
 ) -> Result<String, CliError> {
     let handoff = ledger.work_handoffs(item.id)?.pop().map(|h| h.handoff);
     let (brief, questions) = handoff.map_or((None, vec![]), |h| (h.brief, h.open_questions));
@@ -761,16 +719,6 @@ fn pr_body(
         let local = pr_repo.is_some_and(|r| r.eq_ignore_ascii_case(repo));
         body += &format!("Closes {}#{n}\n\n", if local { "" } else { repo });
     }
-    let commands = tests["commands"].as_array().into_iter().flatten();
-    let commands: Vec<_> = commands
-        .map(|c| {
-            let argv = c["argv"].as_array().into_iter().flatten();
-            format!(
-                "`{}`",
-                argv.filter_map(Value::as_str).collect::<Vec<_>>().join(" ")
-            )
-        })
-        .collect();
     let facts = ledger.project(item.id, Some(head))?;
     let plan = match (
         facts.get("plan_check.outcome"),
@@ -822,10 +770,6 @@ fn pr_body(
     let removed = diff["removed_code"].as_u64();
     let removed = removed.map_or_else(String::new, |n| format!(", {n} removed,"));
     let cap = review::cut_cap(lane_pipeline(item)?);
-    let tests = match tests.is_null() {
-        true => "left to CI".into(),
-        false => format!("passed on {head}: {}", commands.join(", ")),
-    };
     // Every round's, the newest copy of a key (a lens's repeat of a point)
     // deciding; a `same_as` repeat leaves the point to its original.
     let mut seen = BTreeSet::new();
@@ -952,7 +896,7 @@ fn pr_body(
     });
     body += &format!(
         "- Size: {} code lines added{removed} and {} test lines in {} files{assets}{over}\n\
-         - Tests: {tests}\n- Plan check: {plan}\n- Smoke: {}\n{reviewed}- Tokens: {tokens}\n{hand}{open}\n\
+         - Tests: left to CI\n- Plan check: {plan}\n- Smoke: {}\n{reviewed}- Tokens: {tokens}\n{hand}{open}\n\
          Made by `chaperone pr open` from the ledger.\n",
         diff["code_lines"],
         diff["test_lines"],
@@ -1275,7 +1219,7 @@ pub(crate) fn changed(
 /// and profile replays without running anything. A run that times out
 /// failed: the tests did not pass on that tree. No profile or table, a
 /// checkout that cannot be made or a command that cannot start writes
-/// nothing, nor does `smoke` on a lane whose pipeline has no `verdict`.
+/// nothing.
 fn run_tests(
     ledger: &Ledger,
     db: &Path,
@@ -1283,26 +1227,7 @@ fn run_tests(
     actor: &Actor,
     check: &str,
 ) -> Result<Outcome, CliError> {
-    let Run {
-        wt,
-        item,
-        mut input,
-    } = start_run(ledger, work, check)?;
-    // A harness smoke is named like a session check and passes v19's
-    // `smoke_recorded` from the lane's own session, so only a lane whose
-    // pipeline judges with harness checks may run one.
-    if check == "smoke" {
-        let pipeline = lane_pipeline(&item)?;
-        if !pipeline.checks.contains_key(verdict::CHECK) && !review::lean(pipeline) {
-            return Err(refuse(format!(
-                "pipeline {} has no check {}, so a harness smoke would stand in for one a \
-                 session that never held the lane records; a lane on it records smoke with \
-                 `check record`",
-                pipeline.id,
-                verdict::CHECK
-            )));
-        }
-    }
+    let Run { wt, mut input, .. } = start_run(ledger, work, check)?;
     let base = commands_in(Path::new("git"), &wt, check, Instant::now() + RUN_TIMEOUT)?;
     input.profile = Some(base.hash.clone());
     let key = ledger.run_key(&input)?;
@@ -1618,9 +1543,8 @@ fn insert_patch_id(wt: &Path, base: &str, input: &mut RunInput) -> Result<(), Cl
 /// (read in the worktree, as the review's), and pipeline replays
 /// (`verdict::replay`), carried to an amended or rebased commit, and starts
 /// nothing.
-/// A lane whose pipeline has no `verdict` (v19), and a commit without a
-/// harness `diff`, a `tests` result (where the pipeline gates on tests) and
-/// a complete `review`, write nothing.
+/// A commit without a harness `diff` and a complete `review` writes
+/// nothing; its tests are left to the repo's CI.
 fn run_verdict(ledger: &Ledger, db: &Path, work: i64, actor: &Actor) -> Result<Outcome, CliError> {
     let Run {
         wt,
@@ -1641,13 +1565,12 @@ fn run_verdict(ledger: &Ledger, db: &Path, work: i64, actor: &Actor) -> Result<O
     let mut lenses = review::plan(pipeline).map_err(refuse)?;
     lenses.require(pipeline, &required, test_bar(&wt)?.as_deref());
     let smoke = declares(Path::new("git"), &wt, "smoke", Instant::now() + RUN_TIMEOUT)?;
-    let gated = gates_on_tests(pipeline);
-    let harness = verdict::harness(ledger, &store, work, &head, &lenses.hash, smoke, gated)?;
+    let harness = verdict::harness(ledger, &store, work, &head, &lenses.hash, smoke, false)?;
     let mut harness = harness.map_err(|lacks| {
         refuse(format!(
             "commit {head} has no harness {lacks}; a verdict runs only on a clean commit: a \
-             `check run diff`, `tests` that pass where the pipeline gates on them, a complete \
-             `review` and, when the base profile declares `[smoke]`, a `smoke` that passes"
+             `check run diff`, a complete `review` and, when the base profile declares \
+             `[smoke]`, a `smoke` that passes"
         ))
     })?;
     let Some((planned, attempts)) = planned else {

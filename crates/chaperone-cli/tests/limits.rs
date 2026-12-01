@@ -6,7 +6,7 @@ use std::process::Command;
 
 use serde_json::Value;
 
-/// Each lane prints its own pipeline's table: a v20 lane's, a v19 lane's.
+/// Each lane prints its own pipeline's table: a v21 lane's, a lean2 lane's.
 #[test]
 fn limits_are_the_lanes_pipelines() {
     let dir = tempfile::tempdir().unwrap();
@@ -27,12 +27,11 @@ fn limits_are_the_lanes_pipelines() {
     run(&["work", "create", "--title", "u"]);
     run(&["work", "claim", "1"]);
     run(&["work", "claim", "2"]);
-    common::restamp(&db, 1, "v20");
-    common::restamp(&db, 2, "v19");
-    let v20 = run(&["pipeline", "limits", "--work", "1"]);
-    assert_eq!(v20["pipeline"]["id"], "v20");
-    assert_eq!(v20["limits"]["code_lines"], 400);
-    let v19 = run(&["pipeline", "limits", "--work", "2"]);
-    assert_eq!(v19["pipeline"]["id"], "v19");
-    assert_eq!(v19["limits"]["code_lines"], 750);
+    common::restamp(&db, 1, "v21");
+    let v21 = run(&["pipeline", "limits", "--work", "1"]);
+    assert_eq!(v21["pipeline"]["id"], "v21");
+    assert_eq!(v21["limits"]["review_rounds"], 3);
+    let lean2 = run(&["pipeline", "limits", "--work", "2"]);
+    assert_eq!(lean2["pipeline"]["id"], "lean2");
+    assert_eq!(lean2["limits"]["review_rounds"], 1);
 }

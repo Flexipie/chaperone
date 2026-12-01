@@ -7,6 +7,7 @@ mod common;
 
 use std::process::Command;
 
+use chaperone_core::ledger::{Actor, Applied, EventKind, Ledger, Mutation};
 use serde_json::{Value, json};
 
 const BIN: &str = env!("CARGO_BIN_EXE_chaperone");
@@ -69,39 +70,39 @@ fn merge_is_the_owners_and_defaults_to_the_handoff_head() {
     let handoff = dir.path().join("handoff.json");
     let body = json!({"summary": "s", "commit": head, "pull_request": "o/r#1"});
     std::fs::write(&handoff, body.to_string()).unwrap();
-    let verdict = [
-        "check",
-        "record",
-        "--work",
-        "1",
-        "--check",
-        "merge_verdict",
-        "--head",
-        &head,
-        "--outcome",
-        "ran",
-        "--decision",
-        "yes",
-    ];
     for args in [
         &["work", "create", "--title", "t"][..],
         &["work", "claim", "1"],
     ] {
         assert!(run("lane", "lane", args).0, "{args:?}");
     }
-    // A v19 lane records its verdict from a session.
-    common::restamp(&db, 1, "v19");
     for (who, args) in [
         (
             "lane",
             &["work", "handoff", "1", handoff.to_str().unwrap()][..],
         ),
         ("owner", &["work", "ready", "1", "--yes"]),
-        ("owner", &verdict),
     ] {
         let (ok, out) = run(who, who, args);
         assert!(ok, "{args:?}: {out}");
     }
+    // The harness's YES verdict on the handoff head.
+    let verdict = json!({"check": "merge_verdict", "outcome": "ran", "head_sha": head,
+        "decision": "yes", "producer": {"kind": "harness"}});
+    let m = Mutation::Event {
+        kind: EventKind::CheckFinished,
+        lane_id: Some(1),
+        spec_id: None,
+        payload: serde_json::from_value(verdict).unwrap(),
+    };
+    let actor = Actor {
+        agent: Some("verdict".into()),
+        session: Some("verdict".into()),
+    };
+    let ledger = Ledger::open(&db).unwrap();
+    let at = ledger.now().unwrap();
+    let applied = ledger.apply(&actor, None, &at, m).unwrap();
+    assert!(matches!(applied, Applied::Committed(_)), "{applied:?}");
     let pr = |file: &std::path::Path, state: &str| {
         let pr = json!({"state": state, "headRefOid": head, "mergeCommit": {"oid": "e".repeat(40)},
             "mergedAt": "2026-11-09T10:00:00Z"});

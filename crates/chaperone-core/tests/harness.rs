@@ -1,7 +1,7 @@
-//! Pipeline v20 on a lane: the claim that opts into it, the write rule
-//! that keeps a harness check the harness's on a lane stamped with it, and
-//! each of its gates both ways, on harness events written through the core
-//! functions `check run` calls.
+//! A harness pipeline (v21 on) on a lane: the claim that opts into it, the
+//! write rule that keeps a harness check the harness's on a lane stamped
+//! with it, and its gates both ways, on harness events written through the
+//! core functions `check run` calls.
 
 mod gated;
 
@@ -50,17 +50,15 @@ fn a_first_claim_stamps_the_default_or_another_claimable_pipeline_only() {
     );
 }
 
-/// On a v20 lane only the harness writes `diff`, `tests`, `review`,
+/// On a v21 lane only the harness writes `diff`, `tests`, `review`,
 /// `merge_verdict` and `plan_check`; the owner's waiver and the lane's smoke
-/// claim stay writable. A v19 lane keeps `check record` as it was.
+/// claim stay writable.
 #[test]
-fn harness_checks_are_the_harness_s_on_a_v20_lane() {
+fn harness_checks_are_the_harness_s_on_a_v21_lane() {
     let (dir, ledger) = open();
     let db = dir.path().join("ledger.db");
     lane(&ledger, 1, None).unwrap();
-    lane(&ledger, 2, None).unwrap();
-    restamp(&db, 1, "v20");
-    restamp(&db, 2, "v19");
+    restamp(&db, 1, "v21");
     let fresh = pair("fresh", "s2");
     let record = |work: i64, check: &str, outcome: &str, reason: Option<&str>| {
         let input = CheckInput {
@@ -95,24 +93,22 @@ fn harness_checks_are_the_harness_s_on_a_v20_lane() {
     // A session's smoke is a claim: it may not carry the harness's result.
     let claim = raw(&ledger, 1, "smoke", "session", json!({"result": "pass"}));
     refused(claim, says);
-
-    record(2, "merge_verdict", "ran", None).unwrap();
-    for check in ["tests", "review"] {
-        let v19 = raw(&ledger, 2, check, "session", json!({"result": "pass"}));
-        assert!(matches!(v19, Ok(Applied::Committed(_))), "{check}: {v19:?}");
-    }
 }
 
-/// On a v20 lane the lane's own session records its smoke, which is only
-/// a claim: claimed, never passed. A v19 lane still refuses that session.
+/// On a v21 lane the lane's own session records its smoke, which is only
+/// a claim: claimed, never passed. A lane on a retired pipeline (v19, no
+/// longer embedded) still refuses that session.
 #[test]
-fn the_lane_records_its_own_smoke_claim_on_v20_only() {
+fn the_lane_records_its_own_smoke_claim_on_a_harness_lane_only() {
     let (dir, ledger) = open();
     let db = dir.path().join("ledger.db");
     lane(&ledger, 1, None).unwrap();
     lane(&ledger, 2, None).unwrap();
-    restamp(&db, 1, "v20");
-    restamp(&db, 2, "v19");
+    restamp(&db, 1, "v21");
+    rusqlite::Connection::open(&db)
+        .unwrap()
+        .execute("UPDATE lanes SET pipeline_id = 'v19' WHERE id = 2", [])
+        .unwrap();
     let file = Attached {
         path: "out.txt".into(),
         sha256: "0".into(),
@@ -154,18 +150,7 @@ fn ready_on_a_code_lane_needs_each_harness_fact_in_turn() {
     lane.run("diff", THIRD, binary);
     let uncounted = denied("no_uncounted_files", &["commit.uncounted_files"]);
     assert_eq!(lane.ready(THIRD), uncounted);
-    lane.diff(OTHER, 401, true);
-    let lines = denied(
-        "code_lines_at_most",
-        &["commit.code_lines", "commit.size_waived"],
-    );
-    assert_eq!(lane.ready(OTHER), lines);
     lane.diff(HEAD, 400, true);
-    let tests = denied("tests_passed", &["tests.passed"]);
-    assert_eq!(lane.ready(HEAD), tests);
-    lane.run("tests", HEAD, json!({"result": "fail"}));
-    assert_eq!(lane.ready(HEAD), tests);
-    lane.run("tests", HEAD, json!({"result": "pass"}));
     let complete = denied("review_complete", &["review.complete"]);
     assert_eq!(lane.ready(HEAD), complete);
     lane.run("review", HEAD, json!({"complete": false}));
@@ -217,24 +202,18 @@ fn ready_on_a_code_lane_needs_each_harness_fact_in_turn() {
     assert_eq!(lane.board(), (false, lost.into()));
 }
 
-/// The cap counts code lines, so test lines past it pass. The owner's size
-/// waiver, refused from the lane's session and without lines above 0,
-/// raises this lane's cap alone, up to its lines; a harness-produced one
-/// counts for nothing.
+/// The owner's size waiver, refused from the lane's session and without
+/// lines above 0, raises this lane's cap alone, up to its lines; a
+/// harness-produced one counts for nothing.
 #[test]
-fn the_cap_counts_code_and_only_the_owner_raises_it() {
+fn only_the_owner_raises_the_size_cap() {
     let v = Gated::new("code");
-    let tests = denied("tests_passed", &["tests.passed"]);
-    let fields = json!({"code_lines": 400, "test_lines": 401, "changes_code": true,
-        "uncounted_files": 0});
-    v.run("diff", HEAD, fields);
-    assert_eq!(v.ready(HEAD), tests);
+    let waived = |head: &str| {
+        let facts = v.ledger.project(1, Some(head)).unwrap();
+        facts.get("commit.size_waived") == &Fact::Bool(true)
+    };
     v.diff(OTHER, 450, true);
-    let over = denied(
-        "code_lines_at_most",
-        &["commit.code_lines", "commit.size_waived"],
-    );
-    assert_eq!(v.ready(OTHER), over);
+    assert!(!waived(OTHER));
     let waive = |who: &Actor, lines| {
         v.ledger
             .limit_waive(who, 1, OTHER, SIZE_WAIVER, lines, "one piece")
@@ -242,7 +221,7 @@ fn the_cap_counts_code_and_only_the_owner_raises_it() {
     // The lane's own size waiver is its reason only (#340): no lines, no lift.
     refused(waive(&v.lane, Some(500)).unwrap(), "carries no lines");
     waive(&v.lane, None).unwrap().unwrap();
-    assert_eq!(v.ready(OTHER), over);
+    assert!(!waived(OTHER));
     refused(
         waive(&v.owner, Some(0)).unwrap(),
         "lines, an integer above 0",
@@ -254,9 +233,9 @@ fn the_cap_counts_code_and_only_the_owner_raises_it() {
     // Only a session's waiver counts: the harness never writes one.
     let harness = json!({"lines": 999});
     raw_as(&v.ledger, &v.lane, 1, "size_waiver", "harness", harness).unwrap();
-    assert_eq!(v.ready(OTHER), over);
+    assert!(!waived(OTHER));
     waive(&v.owner, Some(500)).unwrap().unwrap();
-    assert_eq!(v.ready(OTHER), tests);
+    assert!(waived(OTHER));
     // The owner's overturn lifts it again, and the lane may not record anew.
     let overturn = |who: &Actor| {
         v.ledger
@@ -264,14 +243,13 @@ fn the_cap_counts_code_and_only_the_owner_raises_it() {
     };
     refused(overturn(&v.lane).unwrap(), "has held lane 1");
     overturn(&v.owner).unwrap().unwrap();
-    assert_eq!(v.ready(OTHER), over);
+    assert!(!waived(OTHER));
     refused(waive(&v.lane, None).unwrap(), "the owner overturned");
     waive(&v.owner, Some(500)).unwrap().unwrap();
-    assert_eq!(v.ready(OTHER), tests);
+    assert!(waived(OTHER));
     v.diff(THIRD, 501, true);
-    assert_eq!(v.ready(THIRD), over);
+    assert!(!waived(THIRD));
     lane(&v.ledger, 2, None).unwrap();
-    restamp(&v.db(), 2, "v20");
     let diff = json!({"code_lines": 450, "uncounted_files": 0});
     raw(&v.ledger, 2, "diff", "harness", diff).unwrap();
     let facts = v.ledger.project(2, Some(HEAD)).unwrap();
@@ -310,10 +288,9 @@ fn a_carried_review_and_verdict_pass_on_the_amend() {
     let review = lane.run("review", HEAD, json!({"complete": true})).event_id;
     lane.rule(&lane.owner, review, "correctness-blocker", "refuted");
     lane.diff(AMEND, 10, true);
-    lane.run("tests", AMEND, json!({"result": "pass"}));
     // Carried as `check run review` carries a complete review of the tree.
-    let v20 = pipeline::by_id("v20").unwrap();
-    let plan = review::plan(v20).unwrap();
+    let v21 = pipeline::by_id("v21").unwrap();
+    let plan = review::plan(v21).unwrap();
     let carried = review::replay(&lane.ledger, &lane.owner, &mut lane.amend(), &plan);
     let carried = carried.unwrap().unwrap().unwrap();
     assert_eq!(carried.payload.rest["carried_from"], json!(review));
@@ -341,7 +318,7 @@ fn a_carried_review_and_verdict_pass_on_the_amend() {
         sha256: "f".into(),
         read: Value::Null,
     };
-    let limits = (v20.hash.as_str(), 2);
+    let limits = (v21.hash.as_str(), 2);
     let input = &mut lane.amend();
     let carried = verdict::replay(&lane.ledger, &lane.owner, input, limits, &facts);
     let carried = carried.unwrap().unwrap().unwrap();
@@ -357,7 +334,6 @@ fn a_carried_review_and_verdict_pass_on_the_amend() {
 fn a_lane_that_changes_no_code_skips_the_plan_and_the_smoke() {
     let lane = Gated::new("code");
     lane.diff(HEAD, 0, false);
-    lane.run("tests", HEAD, json!({"result": "pass"}));
     let review = lane.run("review", HEAD, json!({"complete": true})).event_id;
     for key in ["correctness-blocker", "correctness-risk"] {
         lane.rule(&lane.owner, review, key, "refuted");
@@ -380,7 +356,7 @@ fn a_lane_that_changes_no_code_skips_the_plan_and_the_smoke() {
     docs.handoff(HEAD, "done").unwrap();
 }
 
-/// A plan check and a verdict a session wrote before the v20 claim, when
+/// A plan check and a verdict a session wrote before the v21 claim, when
 /// no rule refused them, satisfy no gate; the owner's waiver still does.
 #[test]
 fn a_session_plan_check_or_verdict_is_no_harness_fact() {
@@ -403,9 +379,8 @@ fn a_session_plan_check_or_verdict_is_no_harness_fact() {
     }
     let claimed = (lane.ledger).work_claim(&lane.lane, 1, &ClaimInput::default(), None, false);
     claimed.unwrap().unwrap();
-    restamp(&lane.db(), 1, "v20");
+    restamp(&lane.db(), 1, "v21");
     lane.diff(HEAD, 10, true);
-    lane.run("tests", HEAD, json!({"result": "pass"}));
     let review = lane.run("review", HEAD, json!({"complete": true})).event_id;
     for key in ["correctness-blocker", "correctness-risk"] {
         lane.rule(&lane.owner, review, key, "refuted");

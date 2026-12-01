@@ -1,4 +1,4 @@
-//! A code lane on a harness pipeline (v20 on), for the tests of its gates:
+//! A code lane on a harness pipeline (v21 on), for the tests of its gates:
 //! harness events written through the core functions `check run` calls,
 //! and the handoffs the gates judge.
 
@@ -120,7 +120,7 @@ pub const OTHER: &str = "def5678def5678def5678def5678def5678def56";
 pub const AMEND: &str = "0123456789abcdef0123456789abcdef01234567";
 pub const THIRD: &str = "fedcba9876543210fedcba9876543210fedcba98";
 
-/// Lane 1 of `kind` on v20, claimed by the lane session `s1`; `owner` has
+/// Lane 1 of `kind` on v21, claimed by the lane session `s1`; `owner` has
 /// never held it, as the verifier or the owner.
 pub struct Gated {
     pub _dir: tempfile::TempDir,
@@ -131,7 +131,7 @@ pub struct Gated {
 
 impl Gated {
     pub fn new(kind: &str) -> Gated {
-        Gated::on("v20", kind)
+        Gated::on("v21", kind)
     }
 
     /// Lane 1 of `kind`, claimed and stamped `pipeline`.
@@ -333,9 +333,10 @@ pub const PLAN: [&str; 3] = [
     "plan_check.reason",
 ];
 pub const SMOKE: [&str; 3] = ["commit.changes_code", "smoke.passed", "smoke.claimed"];
-pub const DONE: [&str; 4] = [
+pub const DONE: [&str; 5] = [
     "commit.changes_code",
     "verdict.decision",
     "verdict.sha",
     "commit.sha",
+    "pr.merged",
 ];

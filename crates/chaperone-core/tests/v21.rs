@@ -9,14 +9,6 @@ use chaperone_core::pipeline::{self, Denied, Fact, FactBundle, Phase, Route};
 use gated::*;
 use serde_json::{Value, json};
 
-const DONE_V21: [&str; 5] = [
-    "commit.changes_code",
-    "verdict.decision",
-    "verdict.sha",
-    "commit.sha",
-    "pr.merged",
-];
-
 /// A code lane climbs v21's ready row: each gate denies, with its id and
 /// the facts it read, until the harness fact it needs is recorded. A diff
 /// past `code_lines` and no tests run deny nothing: v21 asks the review what
@@ -154,10 +146,7 @@ fn done_climbs_v21_s_row() {
     lane.diff(HEAD, 5, true);
     assert_eq!(lane.handoff(HEAD, "done"), denied("plan_or_no_code", &PLAN));
     lane.run("plan_check", OTHER, json!({}));
-    assert_eq!(
-        lane.handoff(HEAD, "done"),
-        denied("done_verdict", &DONE_V21)
-    );
+    assert_eq!(lane.handoff(HEAD, "done"), denied("done_verdict", &DONE));
     lane.verdict(HEAD, "yes");
     lane.handoff(HEAD, "done").unwrap();
 
@@ -166,9 +155,9 @@ fn done_climbs_v21_s_row() {
     docs.handoff(HEAD, "done").unwrap();
 }
 
-/// `stamp_ok` holds on every v20 lane (the climb above); its denial is the
-/// stamp of another pipeline, which no v20 lane can carry. v21 is v20's
-/// rules with its own id: its own stamp passes `stamp_ok`, v20's does not.
+/// `stamp_ok` holds on every lane of a pipeline (the climbs above); its
+/// denial is the stamp of another pipeline, which none of its lanes can
+/// carry: each claimable pipeline passes its own stamp only.
 #[test]
 fn stamp_ok_denies_another_stamp() {
     let expected = Denied {
@@ -177,8 +166,7 @@ fn stamp_ok_denies_another_stamp() {
     };
     for p in pipeline::claimable() {
         for (stamp, passes) in [
-            ("v19", false),
-            ("v20", p.id == "v20"),
+            ("v20", false),
             ("v21", p.id == "v21"),
             ("lean1", p.id == "lean1"),
             ("lean2", p.id == "lean2"),
@@ -197,12 +185,11 @@ fn stamp_ok_denies_another_stamp() {
 }
 
 /// v21: once the lane's PR is recorded merged, done needs no verdict, and
-/// the done event says the merge had none (not when it had a yes); v20
-/// still needs its verdict.
+/// the done event says the merge had none (not when it had a yes).
 #[test]
 fn a_v21_lane_whose_pr_merged_is_done_without_a_verdict() {
-    for (pipeline, yes) in [("v20", false), ("v21", false), ("v21", true)] {
-        let lane = Gated::on(pipeline, "code");
+    for yes in [false, true] {
+        let lane = Gated::on("v21", "code");
         lane.run("plan_check", OTHER, json!({}));
         lane.diff(HEAD, 5, true);
         let update = chaperone_core::work::UpdateInput {
@@ -216,7 +203,7 @@ fn a_v21_lane_whose_pr_merged_is_done_without_a_verdict() {
         let unmerged = lane.handoff(HEAD, "done");
         assert!(
             matches!(&unmerged, Err(Refusal::GateDenied { gate, .. }) if gate == "done_verdict"),
-            "{pipeline}: {unmerged:?}"
+            "{unmerged:?}"
         );
         let merged = chaperone_core::checks::MergedInput {
             work: 1,
@@ -230,14 +217,7 @@ fn a_v21_lane_whose_pr_merged_is_done_without_a_verdict() {
         if yes {
             lane.verdict(HEAD, "yes");
         }
-        let done = lane.handoff(HEAD, "done");
-        if pipeline == "v20" {
-            assert!(
-                matches!(&done, Err(Refusal::GateDenied { gate, .. }) if gate == "done_verdict")
-            );
-            continue;
-        }
-        done.unwrap();
+        lane.handoff(HEAD, "done").unwrap();
         let events = l.work_events(1).unwrap();
         let done = events.iter().rfind(|e| e.action == "handoff").unwrap();
         let detail: Value = serde_json::from_str(&done.detail_json).unwrap();

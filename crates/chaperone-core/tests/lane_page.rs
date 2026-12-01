@@ -8,7 +8,6 @@ use std::path::Path;
 use std::process::Command;
 use std::time::{Duration, Instant};
 
-use chaperone_core::checks::CheckInput;
 use chaperone_core::git::{changed_files, commit_files, git_bin, head};
 use chaperone_core::ledger::Ledger;
 use chaperone_core::pipeline::Phase;
@@ -53,32 +52,14 @@ fn lane(ledger: &Ledger, repo: &str, created: Option<&str>, at: Option<&str>) ->
     id
 }
 
-fn check(ledger: &Ledger, work: i64, check: &str) {
-    let input = CheckInput {
-        work,
-        check: check.into(),
-        head: "abc1234".into(),
-        outcome: "ran".into(),
-        findings: (check == "plan_check").then_some(0),
-        ..CheckInput::default()
-    };
-    ledger
-        .check_record(&actor("check"), &input)
-        .unwrap()
-        .unwrap();
-}
-
 #[test]
 fn lane_page_reads_handoff_and_gates() {
-    let (_dir, path, ledger) = common::ledger();
+    let (_dir, _, ledger) = common::ledger();
     let id = lane(&ledger, "o/r", Some(PRE), Some(OLD));
     ledger
         .work_claim(&actor("1"), id, &ClaimInput::default(), None, false)
         .unwrap()
         .unwrap();
-    common::restamp(&path, id, "v19", None);
-    check(&ledger, id, "plan_check");
-    check(&ledger, id, "review_round");
     // Two handoffs: the page (and merge's done handoff) takes the newest.
     for (summary, commit) in [("first", "1234abc"), ("built", "abc1234")] {
         let handoff = HandoffInput {
@@ -109,13 +90,12 @@ fn lane_page_reads_handoff_and_gates() {
         passed,
         [
             ("stamp_ok", true),
-            ("plan_check_recorded", true),
-            ("quality_gate_recorded", false),
-            ("verdict_is_yes", false),
+            ("no_uncounted_files", false),
+            ("review_complete", false),
+            ("fixed_or_spent", false),
+            ("smoke_or_no_code", false),
+            ("yes_or_spent", false),
             ("verdict_on_head", false),
-            ("smoke_ok", false),
-            ("kept_tests_ok", false),
-            ("rounds_at_most", true),
         ]
     );
 
