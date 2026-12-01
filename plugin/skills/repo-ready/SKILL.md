@@ -88,8 +88,9 @@ Find each one, judge it, cite the evidence (`file:line`, or the command and its 
 
 - **coverage: changed lines**: a CI step reports the lines a PR adds that no test reaches:
   `good`; a repo-wide figure or target only: `weak`. Cite the workflow `file:line`.
-- **mutation sample**, in order: the source files the newest merged PR (else the last 5
-  commits) changed, none: `good: nothing to sample` with the range. The tool (Per language)
+- **mutation sample**, in order: the source files the newest merged PR changed (no PR or a
+  failed read: the last 5 commits, and that range rates the line), none: `good: nothing to
+  sample` with the range. The tool (Per language)
   not installed: `unknown: <tool> not installed`, and the change says `needs:`. Else list the
   mutants on that diff for the total, then run on it alone as `timeout 300`: tested of total,
   caught, survived (each `file:line`), timed out. A run the cap killed is `capped at 300 s:
