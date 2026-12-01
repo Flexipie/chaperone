@@ -1,6 +1,6 @@
 ---
 name: repo-ready
-description: Audit a repo for agent work (lint, typecheck, quick tests, CI, agent rules, pipeline profile, hooks, audit, secrets, app start and ports), read-only, as one checklist with evidence, then rank the cheap changes that would save the most review rounds and apply one only on the user's yes
+description: Audit a repo for agent work (lint, typecheck, quick tests, test rigour, evals, CI, agent rules, pipeline profile, hooks, audit, secrets, app start and ports), read-only, as one checklist with evidence, then rank the cheap changes that would save the most review rounds and apply one only on the user's yes
 allowed-tools: Read, Grep, Glob, Bash, Edit, Write
 ---
 
@@ -28,7 +28,10 @@ Before anything else, save `git status --porcelain --ignored`. Read-only means:
 - Build output goes to the repo's usual ignored dir; say whether a timing was warm or cold.
 - Every timed command runs as `timeout 120 <cmd>`; one that hits the cap is `weak: over 120 s`.
 - Tests run only through the quick command the repo's own rules name (running tests runs repo
-  code). None named: the timing is `unknown: no quick command named`.
+  code). None named: the timing is `unknown: no quick command named`. One exception: the
+  mutation sample (Test rigour), with a tool already installed, under `timeout 300`.
+- Never run coverage locally (it runs the whole suite) or an eval (it calls a model): read
+  CI and the recorded results.
 
 At the end, run `git status --porcelain --ignored` again. A tracked file changed: say which and
 stop. New ignored output (caches, build dirs) is listed, not hidden.
@@ -81,6 +84,47 @@ Find each one, judge it, cite the evidence (`file:line`, or the command and its 
   number in config. Nothing to start: `good: no server`.
 - **review history**: see below; the line cites the commands it ran.
 
+### Test rigour
+
+- **coverage: changed lines**: a CI step reports the lines a PR adds that no test reaches:
+  `good`; a repo-wide figure or target only: `weak`. Cite the workflow `file:line`.
+- **mutation sample**, in order: the source files the newest merged PR (else the last 5
+  commits) changed, none: `good: nothing to sample` with the range. The tool (Per language)
+  not installed: `unknown: <tool> not installed`, and the change says `needs:`. Else list the
+  mutants on that diff for the total, then run on it alone as `timeout 300`: tested of total,
+  caught, survived (each `file:line`), timed out. A run the cap killed is `capped at 300 s:
+  <tested> of <total>` from its report; with no report, `unknown: capped, no report`, never
+  zero survivors.
+- **tests that cannot fail**: in test files the last 30 merged PRs (else 100 commits)
+  changed, read at most 20 candidates: no assertion, an assertion on what the test's own
+  mock returns, a snapshot updated in the run that checks it (`INSTA_UPDATE=always`,
+  `--snapshot-update`, `-u`). Only confirmed ones, each `file:line`.
+- **skipped tests**: the language's markers (Per language), at most 20, each aged by
+  `git blame -L <n>,<n> --porcelain -- <file>` (`author-time`). One a CI job runs on purpose
+  (`--include-ignored`, `--run-ignored`) is `runs in <job>`, not skipped.
+- **flaky tests**: `gh run list --limit 100 --json databaseId,workflowName,conclusion,attempt`;
+  a run that passed on attempt 2 or later (a re-run keeps the commit and ref, so a moved base
+  is not a flake). For at most 10, `gh run view <id> --attempt <n-1> --json jobs` names the
+  failed job; one that reads PR metadata (body, labels) is `metadata, not a test`.
+
+### Evals
+
+Only when the repo calls a model or ships prompts: a model SDK import (`anthropic`,
+`@anthropic-ai/sdk`, `openai`, `google.genai`, `langchain`, `litellm`, `ollama`), a spawned
+model CLI (`claude -p`, `codex exec`), or prompt files the code loads. None:
+`evals | good: not applicable | <what was searched>`. Else:
+
+- **evals: set and scorer**: a checked-in set with expected results and one command that
+  scores it.
+- **evals: before and after**: a CI check (`good`) or a written rule (`weak`) that a prompt
+  or model change shows the score on the base and on the change.
+- **evals: stable score**: the scorer repeats each case and reports the spread, and recorded
+  results stay within the bound the repo states. No records: `unknown: never measured`.
+- No set: propose at most 10 cases, each from a real past case with its source (a fix or
+  revert commit from `git log -n 100 -i --grep fix --grep revert`, a bug issue from
+  `gh issue list --state all --label bug --limit 30`, a review finding). No source, no case;
+  fewer than 3: say so.
+
 ### Review history
 
 Read capped sources only, never the whole history:
@@ -103,7 +147,8 @@ One checklist, one line per item, the item first:
 <item> | good|weak|missing|unknown | <evidence: file:line, or command -> result>
 ```
 
-Then `git status: tracked unchanged; new ignored: <paths or none>`, and the repeated
+Test rigour and eval lines print after the items, same shape. Then
+`git status: tracked unchanged; new ignored: <paths or none>`, and the repeated
 corrections, each with the PRs or lanes it came from.
 
 ## 2. Rank changes
@@ -111,10 +156,11 @@ corrections, each with the PRs or lanes it came from.
 List what would turn a `weak` or `missing` line `good`, and each repeated correction. Each:
 
 ```
-<n>. <change> | cost: <minutes of work, lines, CI time added> | saves: <what each lane stops paying> | PR: <its scope> | needs: <a new dependency, or none>
+<n>. <change> | cost: <minutes of work, lines, time or model tokens added to every PR> | saves: <what it catches, what each lane stops paying> | PR: <its scope> | needs: <a new dependency or tool, or none>
 ```
 
-- Order by saving per cost, cheapest big saving first. Each is small enough for its own PR.
+- Order by saving per cost, cheapest big saving first, test rigour and eval changes in the
+  same list. Each is small enough for its own PR.
 - A repeated correction becomes a lint rule or CI check proposal (the rule's name, or the
   check's command), never another sentence in the agent rules. No mechanical form exists:
   say so, and propose the one line it would take.
@@ -127,8 +173,8 @@ Stop and ask which to apply.
 ## 3. Apply on yes
 
 Only the changes the user names, one per branch and PR, through the repo's own flow (its
-pipeline, if it has one). Never add a dependency the user did not approve by name. Never
-weaken or remove a check. After each change, run the check it adds or speeds up and show the
+pipeline, if it has one). Never add a dependency or tool the user did not approve by name.
+Never weaken or remove a check. A mutation or eval job added to CI has a wall-clock cap. After each change, run the check it adds or speeds up and show the
 result. Then return to the audit line it fixes and show it now `good`.
 
 ## Per language
@@ -137,13 +183,23 @@ result. Then return to the audit line it fixes and show it now `good`.
   `Cargo.toml`, `clippy.toml`); format `cargo fmt --check`; typecheck `cargo check`; one file
   `cargo test -p <crate> --test <file>` or `cargo nextest run -E 'test(<name>)'`; audit
   `cargo deny check` (`deny.toml`) or `cargo audit`. Warm timings need a built target dir.
+  Coverage `cargo llvm-cov --lcov --output-path lcov.info`; mutation `cargo mutants
+  --in-diff <diff>` (`--list` for the total; works in a copy, writes `mutants.out/`); skips
+  `#[ignore]`.
 - **TypeScript**: lint `eslint .` or `biome check`; format `prettier --check .`; typecheck
   `tsc --noEmit` (`strict` in `tsconfig.json`); one file `vitest run <file>` or
   `jest <file>`; audit `npm audit`, `pnpm audit`. No `node_modules`: timings `unknown`.
+  Coverage `vitest run --coverage` or `jest --coverage`; mutation StrykerJS
+  `npx stryker run --mutate <file>`; skips `.skip`, `xit`, `.todo`.
 - **Python**: lint `ruff check`; format `ruff format --check` or `black --check`; typecheck
   `mypy` or `pyright` (strict setting in `pyproject.toml`); one file
   `pytest <path/test_x.py>`; audit `pip-audit`. No venv: timings `unknown`.
+  Coverage `coverage run -m pytest` then `coverage xml`, changed lines `diff-cover
+  coverage.xml --compare-branch origin/<base>`; mutation `mutmut run "<module>*"` (works in
+  `mutants/`); skips `skip`, `skipif`, `xfail`.
 - **Swift**: lint `swiftlint lint --strict` or `swift-format lint -r .`; typecheck
   `swift build` (or `xcodebuild build`); one file `swift test --filter <Suite>` (Xcode:
   `xcodebuild test -only-testing:<Target>/<Suite>`); no standard audit tool: say so.
+  Coverage `swift test --enable-code-coverage`; mutation Muter `muter --files-to-mutate
+  <file>` (works on a copy, `muter.conf.yml`); skips `XCTSkip`, `.disabled`.
 - **Anything else**: the general items above, with the tools its own docs name.
