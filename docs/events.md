@@ -546,8 +546,7 @@ that still block, as `blocking_findings` reads them (open, verified or disputed,
 `nit`, `improvement`, `question` or `convention`), so another tree's blocker blocks until it
 is ruled fixed, refuted or waived. It is absent while no review covers the commit, and
 findings of an incomplete run, a session's review or the plan check never count.
-`review.spent` (lean1 and lean2: a pipeline whose one review session decides and whose fix is
-rechecked) is true once the lane gets no more review sessions: its fresh reviews are at
+`review.spent` (only on a pipeline with a `review_spent` gate, lean2) is true once the lane gets no more review sessions: its fresh reviews are at
 `review_rounds` (or a `rounds_waiver`'s raise), no extra round is due and no recheck is (none
 left, or the newest fresh review left no blocking finding a fix can settle), so a new commit
 only carries its newest review; set with a commit, absent on other pipelines. lean2's ready

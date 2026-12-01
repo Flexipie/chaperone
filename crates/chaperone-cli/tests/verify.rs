@@ -2327,7 +2327,8 @@ fn a_lean1_recheck_leaves_open_what_it_does_not_rule_fixed() {
 /// lean2 stores the plan and its cases with no session, and a blocking
 /// finding gets two fixes, each rechecked. A recheck that leaves it open
 /// before the last stops verify at the review; after the last, verify
-/// records the review's no on the head and the lane hands off ready with
+/// records the review's no on the head, still runs the cases step (which
+/// sends back a case no smoke showed), and the lane hands off ready with
 /// the finding still open, no waiver asked.
 #[test]
 fn a_lean2_lane_is_ready_with_what_two_rechecks_left_open() {
@@ -2358,9 +2359,14 @@ fn a_lean2_lane_is_ready_with_what_two_rechecks_left_open() {
         let why = out["stopped"]["why"].as_str().unwrap();
         match used {
             1 => assert!(why.contains("(1 of 2 rechecks used)"), "{why}"),
-            _ => assert!(why.starts_with("the verdict is not yes; the lane's reviews are spent")),
+            // The cases step still runs after a spent no, and sends back the unshown case.
+            _ => assert_eq!(out["stopped"]["check"], "cases", "{out}"),
         }
     }
+    lane.claim("echo case seen\n");
+    let why = lane.verify()["stopped"]["why"].clone();
+    let spent = "the verdict is not yes; the lane's reviews are spent";
+    assert!(why.as_str().unwrap().starts_with(spent), "{why}");
     assert_eq!(titled(&lane, "r")["blocks"], true);
     assert_eq!(newest(&lane, "merge_verdict")["decision"], "no");
     assert_eq!(lane.handoff().0, 0);

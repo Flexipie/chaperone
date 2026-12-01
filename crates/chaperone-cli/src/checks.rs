@@ -255,6 +255,8 @@ pub fn verify(ledger: &Ledger, db: &Path, work: i64, actor: &Actor) -> Result<Ou
     };
     let send_backs = pipeline.limits.get(cases::SEND_BACKS).copied();
     let mut would_meet = Vec::new();
+    // A spent lane's no stops verify only after `cases`, so its cases still reach the owner.
+    let mut spent_no = None;
     for check in ["diff", "tests", "review", "verdict", "cases"] {
         if check == "tests" && !local_tests || check == "cases" && send_backs.is_none() {
             continue;
@@ -313,15 +315,18 @@ pub fn verify(ledger: &Ledger, db: &Path, work: i64, actor: &Actor) -> Result<Ou
                 }
                 _ => "review not complete".into(),
             },
-            "verdict" if p["decision"] != "yes" && spent(head)? => "the verdict is not yes; \
-                the lane's reviews are spent: open the PR and hand off ready, which lists what \
-                is still open"
-                .into(),
+            "verdict" if p["decision"] != "yes" && spent(head)? => {
+                spent_no = Some(json!({"check": check, "why": "the verdict is not yes; the \
+                    lane's reviews are spent: open the PR and hand off ready, which lists what \
+                    is still open"}));
+                String::new()
+            }
             "verdict" if p["decision"] != "yes" => "the verdict is not yes".into(),
             "cases" if p["sent_back"] == true => sent_back(p, head),
             _ => String::new(),
         };
-        let mut row = step_row(check, head, &recorded, why.is_empty());
+        let no = check == "verdict" && spent_no.is_some();
+        let mut row = step_row(check, head, &recorded, why.is_empty() && !no);
         if recorded["replayed"] == true {
             row["elapsed_ms"] = json!(step.elapsed().as_millis() as u64);
         } else {
@@ -336,6 +341,9 @@ pub fn verify(ledger: &Ledger, db: &Path, work: i64, actor: &Actor) -> Result<Ou
             stopped = json!({"check": check, "why": why});
             break;
         }
+    }
+    if let Some(no) = spent_no.filter(|_| stopped.is_null()) {
+        stopped = no;
     }
     let elapsed_ms = round.elapsed().as_millis() as u64;
     one(json!({"work_id": work, "steps": steps, "stopped": stopped, "elapsed_ms": elapsed_ms}))
@@ -1701,7 +1709,7 @@ fn run_plan(
     let pipeline = lane_pipeline(&item)?;
     let planned = match plan::plan(pipeline) {
         Ok(planned) => Some(planned),
-        Err(_) if pipeline.schema == 2 => None,
+        Err(_) if pipeline.schema == 2 && !pipeline.checks.contains_key(plan::CHECK) => None,
         Err(e) => {
             return Err(refuse(format!(
                 "{e}; a lane on it records plan checks with `check record`"
@@ -1774,7 +1782,7 @@ fn no_code(
     let (n, some) = (code.len(), code[..code.len().min(3)].join(", "));
     let waiver = match waive {
         true => format!(" The owner can waive it with `check waive plan --work {work}`"),
-        false => String::new(),
+        false => " Go on without it: the review and verify then have no cases to hold.".into(),
     };
     Err(refuse(format!(
         "commit {head} changes code against its base ({n} code file(s), {lines} lines: \

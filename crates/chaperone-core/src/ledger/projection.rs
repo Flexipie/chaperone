@@ -268,8 +268,9 @@ pub(crate) fn project(
             }
             f.set("findings.open_blocking", open);
         }
-        // Only a lean pipeline that rechecks the fix runs out of reviews by itself.
-        let plan = doc.and_then(|d| crate::review::plan(d).ok());
+        // Read only where a gate does (lean2): its reviews run out by themselves.
+        let spends = doc.filter(|d| d.gates.contains_key("review_spent"));
+        let plan = spends.and_then(|d| crate::review::plan(d).ok());
         if let Some(plan) = plan.filter(|p| p.recheck.is_some()) {
             f.set("review.spent", crate::review::spent(conn, lane_id, &plan)?);
         }

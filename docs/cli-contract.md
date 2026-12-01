@@ -225,7 +225,9 @@ forbids the edit or the follow-up issue, on an `open` or `verified` finding of a
 it cannot fix in this lane. Refused on a disputed one (it waits for its ruling), another check's,
 and one that is the owner's (titled `owner:`, overturned, or disputed twice); on a pipeline with
 `rechecks` (lean1), also one whose review no complete recheck has ruled on (`rechecked_from`),
-so the lane defers only what the recheck of its fix left open. It stops blocking,
+so the lane defers only what the recheck of its fix left open; on a pipeline with a `review_spent`
+gate (lean2) the lane may neither defer nor dispute a review finding, which would spend its
+rechecks unfixed. It stops blocking,
 a lane's deferral never reopens its own NO verdict, `pr open` lists it under "Resolved without
 the owner", and `finding overturn` makes it block again.
 

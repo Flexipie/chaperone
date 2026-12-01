@@ -76,6 +76,7 @@ concrete enough to check: the input and the result it must give. Write each as `
 
 `chaperone check run plan --work $2 --file "$G/plan.md"` stores the plan and its cases; on
 lean2 nothing reviews it. Run it again only after a real change to the plan, before any code.
+If it is refused because code is already committed, go on without it.
 
 A lane whose diff changes no code skips step 3, and step 5 unless the base profile declares
 `[smoke]` (the verdict needs its pass). Code is every file but `.md` files and `docs/`, plus
