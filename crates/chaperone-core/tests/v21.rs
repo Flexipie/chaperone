@@ -4,7 +4,7 @@
 mod gated;
 
 use chaperone_core::checks::FindingMove;
-use chaperone_core::ledger::Refusal;
+use chaperone_core::ledger::{Applied, EventKind, Mutation, Refusal};
 use chaperone_core::pipeline::{self, Denied, Fact, FactBundle, Phase, Route};
 use gated::*;
 use serde_json::{Value, json};
@@ -82,7 +82,33 @@ fn ready_climbs_lean2_s_row() {
         ..FindingMove::default()
     };
     let disputed = lane.ledger.finding_update(&lane.lane, &dispute, false);
-    refused(disputed.unwrap(), "fixes a finding or leaves it open");
+    refused(
+        disputed.unwrap(),
+        "fixes a review finding or leaves it open",
+    );
+    // A PR reviewer's finding spends no recheck: the lane still disputes it.
+    let pr_review = json!({"check": "local_review", "outcome": "ran", "head_sha": HEAD,
+        "findings": [{"finding_key": "f1", "severity": "blocker", "title": "t", "body": "b"}]});
+    let m = Mutation::Event {
+        kind: EventKind::CheckFinished,
+        lane_id: Some(1),
+        spec_id: None,
+        payload: serde_json::from_value(pr_review).unwrap(),
+    };
+    let now = lane.ledger.now().unwrap();
+    let applied = lane.ledger.apply(&pair("daisy", "job"), None, &now, m);
+    let Applied::Committed(e) = applied.unwrap() else {
+        panic!("not committed");
+    };
+    let other = FindingMove {
+        check_event_id: e.id,
+        finding_key: "f1".into(),
+        ..dispute
+    };
+    lane.ledger
+        .finding_update(&lane.lane, &other, false)
+        .unwrap()
+        .unwrap();
     // Each fix's recheck, on its own commit.
     let recheck = json!({"complete": true, "rechecked_from": review});
     lane.run("review", OTHER, recheck.clone());

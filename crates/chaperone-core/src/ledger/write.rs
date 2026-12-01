@@ -959,13 +959,13 @@ fn lane_guard(tx: &Transaction, event: &mut Event, lane_id: i64) -> Checked<()> 
                 )));
             }
             // Where the lane's reviews run out by themselves (lean2), it fixes
-            // a finding or leaves it open: a dispute or a deferral would take
-            // it out of the recheck and spend the reviews unfixed.
+            // a review finding or leaves it open: a dispute or a deferral
+            // would take it out of the recheck and spend the reviews unfixed.
             let spends = doc.is_some_and(|d| d.gates.contains_key("review_spent"));
-            if spends && held && matches!(to, "disputed" | "waived") {
+            if spends && held && reviewed && matches!(to, "disputed" | "waived") {
                 refuse!(invalid(&format!(
-                    "on this pipeline the lane fixes a finding or leaves it open for the owner; \
-                     finding {check}/{key} goes {to} only by the owner"
+                    "on this pipeline the lane fixes a review finding or leaves it open for the \
+                     owner; finding {check}/{key} goes {to} only by the owner"
                 )));
             }
             match by {
