@@ -82,10 +82,7 @@ fn ready_climbs_lean2_s_row() {
         ..FindingMove::default()
     };
     let disputed = lane.ledger.finding_update(&lane.lane, &dispute, false);
-    refused(
-        disputed.unwrap(),
-        "fixes a review finding or leaves it open",
-    );
+    refused(disputed.unwrap(), "fixes a finding or leaves it open");
     // Each fix's recheck, on its own commit.
     let recheck = json!({"complete": true, "rechecked_from": review});
     lane.run("review", OTHER, recheck.clone());
