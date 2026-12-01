@@ -1520,8 +1520,9 @@ pub fn plan_text(
 }
 
 /// The [`LEAN`] session's section on lane `work`'s newest plan check: that
-/// none ran, that it was waived and why, or that it ran, with each case of
-/// the plan and how the harness sees it shown on `head`
+/// none ran, that it was waived and why, or that it ran (or kept the plan
+/// with no session, lean2), with each case of the plan and how the harness
+/// sees it shown on `head`
 /// ([`crate::cases::shown`], whose read error is this one's), or that the
 /// plan named none. Never an empty list.
 pub fn cases(
@@ -1551,13 +1552,20 @@ pub fn cases(
     };
     let said = match newest {
         None => "No plan check ran.\n".to_string(),
-        Some(p) if p.outcome.as_deref() == Some("ran") => {
+        Some(p)
+            if p.outcome.as_deref() == Some("ran")
+                || text(&p, "reason") == crate::plan::NO_SESSION =>
+        {
+            let who = match p.outcome.as_deref() == Some("ran") {
+                true => "The plan check ran and named",
+                false => "The lane's plan named",
+            };
             let shown = crate::cases::shown(ledger, store, work, head)?;
             let lines: String = shown.iter().map(|c| c.to_string() + "\n").collect();
             match shown.is_empty() {
-                true => "The plan check ran and named no cases.\n".into(),
+                true => format!("{who} no cases.\n"),
                 false => format!(
-                    "The plan check ran and named these cases: the states and inputs the change \
+                    "{who} these cases: the states and inputs the change \
                      must survive, each with `how` it is shown and `shown`, what the harness saw \
                      on this commit: `test` (a kept test), `run` (a smoke on this commit printed \
                      `case <id>`), `hand` (only a person can check it; `why` says so) or \
@@ -1646,7 +1654,7 @@ pub fn replay(
     {
         match extra(ledger, input.work)? {
             Some(note) => grant = Some((cap + 1, note)),
-            None if plan.verifier.is_none() => match due(ledger, input.work, plan)? {
+            None if plan.verifier.is_none() => match due(ledger.conn(), input.work, plan)? {
                 Some(from) => {
                     input.fields.insert(RECHECKED_FROM.into(), json!(from));
                 }
@@ -1716,8 +1724,12 @@ const RECHECK: &str = "lane_id = ?1 AND kind = 'check.finished'
 
 /// Lane `work`'s complete [`recheck`]s, not carried.
 pub fn rechecks(ledger: &Ledger, work: i64) -> Result<i64, LedgerError> {
+    rechecks_in(ledger.conn(), work)
+}
+
+fn rechecks_in(conn: &Connection, work: i64) -> Result<i64, LedgerError> {
     let sql = format!("SELECT count(*) FROM events WHERE {RECHECK}");
-    Ok(ledger.conn().query_row(&sql, [work], |r| r.get(0))?)
+    Ok(conn.query_row(&sql, [work], |r| r.get(0))?)
 }
 
 /// The fresh review a [`lean`] lane's fix is rechecked against: its newest,
@@ -1725,14 +1737,13 @@ pub fn rechecks(ledger: &Ledger, work: i64) -> Result<i64, LedgerError> {
 /// and that review left a finding that blocks and a fix can settle (open or
 /// verified). None: the newest complete review is carried instead
 /// ([`after_review`]).
-fn due(ledger: &Ledger, work: i64, plan: &Plan<'_>) -> Result<Option<i64>, LedgerError> {
+fn due(conn: &Connection, work: i64, plan: &Plan<'_>) -> Result<Option<i64>, LedgerError> {
     let Some((_, limit)) = &plan.recheck else {
         return Ok(None);
     };
-    if rechecks(ledger, work)? >= *limit {
+    if rechecks_in(conn, work)? >= *limit {
         return Ok(None);
     }
-    let conn = ledger.conn();
     let sql = format!("SELECT id FROM events WHERE {FRESH} ORDER BY id DESC LIMIT 1");
     let Some(id) = conn.query_row(&sql, [work], |r| r.get(0)).optional()? else {
         return Ok(None);
@@ -1747,6 +1758,19 @@ fn due(ledger: &Ledger, work: i64, plan: &Plan<'_>) -> Result<Option<i64>, Ledge
         |r| r.get(0),
     )?;
     Ok(open.then_some(id))
+}
+
+/// Whether a [`lean`] lane `work` gets no more review sessions: its fresh
+/// reviews are at its [`cap`] and neither an [`extra`] round nor a recheck
+/// is [`due`], so [`replay`] only carries its newest review
+/// ([`after_review`]). The projection's `review.spent`.
+pub(crate) fn spent(conn: &Connection, work: i64, plan: &Plan<'_>) -> Result<bool, LedgerError> {
+    let Some(cap) = cap_in(conn, work, plan)? else {
+        return Ok(false);
+    };
+    Ok(fresh_in(conn, work)?.0 >= cap
+        && extra_in(conn, work)?.is_none()
+        && due(conn, work, plan)?.is_none())
 }
 
 /// Each `owner:` finding a recheck of lane `work` ruled fixed and still
@@ -1827,11 +1851,14 @@ const FRESH: &str = "lane_id = ?1 AND kind = 'check.finished'
 /// counted), and the commit of its newest complete harness review, carried
 /// or not, which the lenses of the next review are shown the diff since.
 pub fn fresh(ledger: &Ledger, work: i64) -> Result<(i64, Option<String>), LedgerError> {
+    fresh_in(ledger.conn(), work)
+}
+
+fn fresh_in(conn: &Connection, work: i64) -> Result<(i64, Option<String>), LedgerError> {
     let complete = "lane_id = ?1 AND kind = 'check.finished'
         AND json_extract(payload_json, '$.check') = 'review'
         AND json_extract(payload_json, '$.producer.kind') = 'harness'
         AND json_extract(payload_json, '$.complete') = 1";
-    let conn = ledger.conn();
     let reviews = conn.query_row(
         &format!("SELECT count(*) FROM events WHERE {FRESH}"),
         [work],
@@ -1870,11 +1897,14 @@ pub fn reviewed(ledger: &Ledger, work: i64) -> Result<Option<String>, LedgerErro
 /// `rounds` (the owner's, or the harness's [`extra`] round), else `plan`'s
 /// [`ROUNDS`]; none on a pipeline without one.
 pub fn cap(ledger: &Ledger, work: i64, plan: &Plan<'_>) -> Result<Option<i64>, LedgerError> {
+    cap_in(ledger.conn(), work, plan)
+}
+
+fn cap_in(conn: &Connection, work: i64, plan: &Plan<'_>) -> Result<Option<i64>, LedgerError> {
     if plan.rounds.is_none() {
         return Ok(None);
     }
-    let raised = ledger
-        .conn()
+    let raised = conn
         .query_row(
             "SELECT json_extract(payload_json, '$.rounds') FROM events WHERE lane_id = ?1
                AND kind = 'check.finished'
@@ -1893,7 +1923,10 @@ pub fn cap(ledger: &Ledger, work: i64, plan: &Plan<'_>) -> Result<Option<i64>, L
 /// and only when the fresh review before its newest raised a blocking
 /// finding and none of that review's findings still blocks.
 pub fn extra(ledger: &Ledger, work: i64) -> Result<Option<String>, LedgerError> {
-    let conn = ledger.conn();
+    extra_in(ledger.conn(), work)
+}
+
+fn extra_in(conn: &Connection, work: i64) -> Result<Option<String>, LedgerError> {
     let waived: bool = conn.query_row(
         "SELECT EXISTS (SELECT 1 FROM events WHERE lane_id = ?1 AND kind = 'check.finished'
            AND json_extract(payload_json, '$.check') = 'rounds_waiver')",

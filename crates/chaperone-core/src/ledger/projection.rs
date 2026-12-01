@@ -40,9 +40,10 @@ pub(crate) fn project(
     )?;
     // The write rule alone does not cover a record from before the claim or
     // from an older binary.
-    let mut harness_only = false;
+    let (mut harness_only, mut doc) = (false, None);
     if let (Some(id), Some(hash)) = (id, hash) {
-        harness_only = crate::pipeline::by_id(&id).is_some_and(|d| d.schema == 2);
+        doc = crate::pipeline::by_id(&id);
+        harness_only = doc.is_some_and(|d| d.schema == 2);
         f.set("pipeline.id", id.as_str())
             .set("pipeline.hash", hash.as_str());
     }
@@ -266,6 +267,11 @@ pub(crate) fn project(
                 open += i64::from(complete.contains(&review?));
             }
             f.set("findings.open_blocking", open);
+        }
+        // Only a lean pipeline that rechecks the fix runs out of reviews by itself.
+        let plan = doc.and_then(|d| crate::review::plan(d).ok());
+        if let Some(plan) = plan.filter(|p| p.recheck.is_some()) {
+            f.set("review.spent", crate::review::spent(conn, lane_id, &plan)?);
         }
     }
     Ok(f)

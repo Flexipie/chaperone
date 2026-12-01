@@ -292,6 +292,35 @@ pub fn record(
     ledger.finish_run(actor, &input, session.outcome.is_ok(), &key)
 }
 
+/// The reason of a plan stored with no session: the pipeline names no
+/// `plan` check (lean2).
+pub const NO_SESSION: &str = "no_session";
+
+/// `check run plan` on a schema 2 pipeline that names no `plan` check: the
+/// plan written to `store` and one `plan_check` `skipped` with reason
+/// [`NO_SESSION`], its `plan_ref`, `estimate` and `cases`, which the review
+/// and `verify`'s cases read as a plan check's. No session, no findings.
+pub fn keep(
+    ledger: &Ledger,
+    actor: &Actor,
+    mut input: RunInput,
+    hash: &str,
+    plan: &Kept,
+    store: &Evidence,
+) -> Checked<Recorded> {
+    store.write(plan)?;
+    input.check = EVENT_CHECK.into();
+    input.profile = Some(hash.into());
+    input.fields = Map::from_iter([
+        ("reason".into(), json!(NO_SESSION)),
+        ("plan_ref".into(), json!(plan.stored.hash)),
+        ("estimate".into(), json!(estimate(&plan.text))),
+        ("cases".into(), json!(cases(&plan.text))),
+    ]);
+    let key = ledger.tree_key(&input, &plan.stored.hash)?;
+    ledger.finish_run(actor, &input, false, &key)
+}
+
 /// The harness's split-or-keep `risk` on a plan estimated at `n` added
 /// code lines, past `cap`, keyed as the plan reviewer's findings are.
 fn asked(n: i64, cap: i64) -> Vec<Finding> {

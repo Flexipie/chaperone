@@ -119,8 +119,8 @@ fn answer(event: HookEvent, db: &Path, usage: &mut Option<(i64, PathBuf)>) -> Op
             let starts = |seq: &[&str]| parts.iter().any(|p| p.starts_with(seq));
             let ready = ["chaperone", "work", "ready"];
             let opens = starts(&["gh", "pr", "create"]) || starts(&["gh", "pr", "edit"]);
-            // Only a v21 or lean1 lane may open or edit its PR with gh when `pr open` will not.
-            let v21 = matches!(item.pipeline_id.as_deref(), Some("v21" | "lean1"));
+            // Only a v21, lean1 or lean2 lane may open or edit its PR with gh when `pr open` will not.
+            let v21 = matches!(item.pipeline_id.as_deref(), Some("v21" | "lean1" | "lean2"));
             let reason = if opens && !v21 {
                 format!("Open the PR with `chaperone pr open --work {work}`.")
             } else if starts(&["gh", "pr", "merge"]) {

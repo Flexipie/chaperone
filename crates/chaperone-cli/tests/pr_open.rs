@@ -143,8 +143,11 @@ fn lane_on(pipeline: &str, create: &[&str], pr: &str) -> Lane {
     assert_eq!(lane.run("lane", &create).0, 0);
     assert_eq!(lane.run("lane", &claim).0, 0);
     common::restamp(&lane.db, 1, pipeline);
-    let waive = ["check", "waive", "plan", "--work", "1", "--reason", "r"];
-    assert_eq!(lane.run("owner", &waive).0, 0);
+    // lean2 has no plan check to waive.
+    if pipeline != "lean2" {
+        let waive = ["check", "waive", "plan", "--work", "1", "--reason", "r"];
+        assert_eq!(lane.run("owner", &waive).0, 0);
+    }
     lane
 }
 
@@ -883,4 +886,46 @@ fn pr_open_lists_the_plan_findings_left_unanswered() {
     let body = lane.file("body.md");
     let listed = "\nPlan check findings left unanswered:\n- risk: r `lib.rs:1`: no outcome given\n";
     assert!(body.contains(listed), "{body}");
+}
+
+/// A lean2 lane hands off ready with what its rechecks left open: the body
+/// lists each finding still blocking and the verdict's no with its why.
+#[test]
+fn pr_open_lists_the_findings_still_blocking_and_a_no() {
+    let lane = lane_on("lean2", &[], "");
+    let head = git(&lane.wt, &["rev-parse", "HEAD"], &[]);
+    let ledger = Ledger::open(&lane.db).unwrap();
+    let harness = json!({"kind": "harness", "bin": "chaperone", "version": "0"});
+    let found = json!([{"finding_key": "r", "severity": "risk", "title": "r", "body": "b",
+                        "path": "lib.rs", "line": 1}]);
+    let actor = Actor {
+        agent: Some("h".into()),
+        session: Some("h".into()),
+    };
+    for p in [
+        json!({"check": "review", "outcome": "ran", "head_sha": head, "complete": true,
+               "producer": harness, "findings": found}),
+        json!({"check": "merge_verdict", "outcome": "ran", "head_sha": head,
+               "decision": "no", "why": "lib.rs:1 drops a row", "producer": harness}),
+    ] {
+        let m = Mutation::Event {
+            kind: EventKind::CheckFinished,
+            lane_id: Some(1),
+            spec_id: None,
+            payload: serde_json::from_value(p).unwrap(),
+        };
+        ledger
+            .apply(&actor, None, "2026-12-02T00:00:00.000Z", m)
+            .unwrap();
+    }
+    let open = ["pr", "open", "--work", "1"];
+    lane.run("lane", &open);
+    assert_eq!(lane.run("lane", &open).0, 0);
+    let body = lane.file("body.md");
+    let listed = "\nBlocking findings still open:\n- risk: r `lib.rs:1`: no outcome given\n";
+    assert!(body.contains(listed), "{body}");
+    assert!(
+        body.contains("- Verdict: no: lib.rs:1 drops a row\n"),
+        "{body}"
+    );
 }
