@@ -45,7 +45,7 @@ someone (Needs you), at ready (8) and at done (9), and as step 9 says.
 - `pipeline_id` null (never claimed):
   `chaperone work claim $2 --worktree "$(git rev-parse --show-toplevel)" --branch "$(git branch --show-current)" --lease-secs 86400`,
   plus `--pipeline <id>` when the arguments name one.
-- `pipeline_id` `lean2`, `lean1`, `v21` or `v20`, `agent` and `session` yours,
+- `pipeline_id` `lean2`, `lean1` or `v21`, `agent` and `session` yours,
   `worktree_path` and `branch` this worktree's: claimed already. If `lease_state` is not
   `active`, `chaperone work heartbeat $2`.
 - Anything else: Needs you.
@@ -218,8 +218,7 @@ stop hook blocks once while the newest handoff is ready on another commit), then
 
 After the merge: `chaperone work get $2`. `status` `done` (the merge handed it off): stop.
 Else record it: `chaperone work merged $2 --pr <owner/repo#N>`; it reads the merge from
-GitHub and records only the lane's PR (a lane with no PR takes one merged from its branch);
-on v20 also pass `--merge-sha <sha> --head <PR head> --merged-at <mergedAt, with .000Z>`.
+GitHub and records only the lane's PR (a lane with no PR takes one merged from its branch).
 Then hand off `status` `done`, `ready` false, `commit` the ready handoff's commit,
 `next_action` `done: merged as <sha>`; a recorded merge needs no verdict on that commit.
 

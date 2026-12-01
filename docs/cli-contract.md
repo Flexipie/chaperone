@@ -364,7 +364,7 @@ Each lane is `{id, title, kind, pipeline_id, claimed_at, merged_at, claim_to_mer
 - `verdict_on_head` is true when, for every merged PR, the latest `merge_verdict` that ran on its merged head (the gate's rule: the shorter sha, at least 7 hex, is a prefix of the longer) said yes; null until every PR the lane held has merged (a stack lane with a layer still open is null, not true).
 - The review numbers read `check.finished` `local_review` and `pr_review` that ran (R11's `review.finished` and `finding.recorded`, events.md "Replaced names"). `head_reviewed`: every merged head has a local review on it (null until every PR has merged, as `verdict_on_head`). `flat_rounds`: adjacent local scores, recorded after the lane's first PR and ordered by daisy's job id, where the later is not higher. `reraised_findings`: verified findings grouped by trimmed lowercased title, the distinct jobs in each group minus one, summed, plus each finding a counted harness review wrote with `same_as` (the verifier ruled it a repeat of an earlier one). `verified_findings`: findings (by `finding_key`, once each) whose latest record in job order is verified. `verified_findings_after_handoff`: those whose latest record is on a review recorded after the first real handoff (one whose `next_action` does not start with `reviewing`, else the earliest; all of them when there is no handoff). The time is when Chaperone recorded the review, since daisy's finish time is not stored, so a review recorded late counts as after.
 - The harness's `review` counts as a review too: only a complete one from the harness producer, as `findings.open_blocking` reads them, and a carried one only when the review it names counts (its findings stay that one's). Its finding is verified while its latest `finding.updated` move, by anyone, in log order, is `verified` (a `refuted` clears it; `disputed`, `fixed` and `waived` keep it). It counts for `head_reviewed` as a local review does, and for `reraised_findings` each harness review is its own job. Its `flat_rounds`: a complete, not carried harness review on another commit than the one before it that finds again every verified `finding_key` of that one (which had at least one).
-- On a lane stamped with a schema 2 pipeline (v20, by the stamped id whatever its hash: a prompt edit moves the hash), the handoff of `verified_findings_after_handoff` is the ready point instead, since its first handoff is at planning: the first harness `merge_verdict` that said yes, else the first `pr.opened`.
+- On a lane stamped with a schema 2 pipeline (by the stamped id whatever its hash: a prompt edit moves the hash; `v20`, no longer embedded, still counts as one), the handoff of `verified_findings_after_handoff` is the ready point instead, since its first handoff is at planning: the first harness `merge_verdict` that said yes, else the first `pr.opened`.
 - `commits_after_handoff` is always null: it is a git count (events.md, PR), not a ledger read.
 - `sources` names where the numbers came from: `reviews`, the checks its reviews came from (`local_review`, `pr_review`, `review`), and `ready_point`, which point the after-handoff count used (`handoff`, `verdict`, `pr_opened`, or null with none). `tokens.steps` is keyed by its step.
 
@@ -386,8 +386,8 @@ Lease: `--lease-secs` defaults to 900, minimum 30, maximum 86400. Claiming a `do
 `claimable`: the default (`lean2`, the same as no flag), or `v21` or `lean1`, which stay selectable:
 recorded on `lane.claimed` as the default stamp is. An older id (`v20`, `v19`) or one not embedded is
 `invalid_input`, and so is `--pipeline` on a renewal, a takeover, or a claim of a lane already
-stamped. `v19` and `v20` stay embedded only for the lanes already stamped with them. On a lane
-stamped `v20`, `check record` refuses `plan_check` and `merge_verdict` (events.md, producer):
+stamped. `v19` and `v20` are no longer embedded (#367). On a lane stamped with a schema 2
+pipeline, `check record` refuses `plan_check` and `merge_verdict` (events.md, producer):
 the harness runs them (`check run plan`, `check run verdict`); `check waive plan` and a smoke
 claim stay.
 
@@ -777,8 +777,8 @@ waive size --reason <r>` (#340) records why its change is past the cap, a `size_
 `lines` that lifts no gate, which `pr open` shows; from anyone else `--lines` is required. A lane
 may not record one once the owner has overturned its size waiver (`check overturn size`).
 `--lines` is refused with `plan` (`invalid_input`). It raises that lane's limit alone, for every commit:
-`code_lines_at_most` and `pr open` read it as `commit.size_waived`. Uncounted files still refuse.
-A pipeline with no `code_lines_at_most` gate (v21 on) needs none: past the cap its review asks
+It is projected as `commit.size_waived`, which no embedded pipeline gates on since v20 left (#367).
+Uncounted files still refuse. A pipeline with no `code_lines_at_most` gate (v21 on) needs none: past the cap its review asks
 what to cut (`over_cap` on the review, docs/events.md).
 
 `check overturn plan|size --work <id> --reason <r>` is new (#340): the owner's answer to a plan

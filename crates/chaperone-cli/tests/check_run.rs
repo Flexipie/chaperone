@@ -930,62 +930,15 @@ fn tests_check_the_checkout_after() {
     );
 }
 
-/// A lane on v19 has no review or verdict checks in its pipeline:
-/// each is refused, says what such a lane records with, and writes
-/// nothing.
+/// `--file` goes with plan only, and is required there; each refusal
+/// writes nothing. (The plan file and code rules are unit tests of
+/// `checks.rs`.)
 #[test]
-fn a_review_or_verdict_needs_a_pipeline_that_names_one() {
+fn a_plan_check_needs_a_plan_file() {
     let dir = tempfile::tempdir().unwrap();
     setup(dir.path());
     let (db, wt) = (dir.path().join("ledger.db"), dir.path().join("wt"));
-    let id = lane(
-        &db,
-        &["--pipeline", "v19", "--worktree", wt.to_str().unwrap()],
-    );
-    for (kind, said) in [
-        (
-            "review",
-            "pipeline v19 has no check review_correctness; a lane on it records reviews \
-             with `check record` and `reviews record`",
-        ),
-        (
-            "verdict",
-            "pipeline v19 has no check verdict; a lane on it records verdicts with `check record`",
-        ),
-    ] {
-        let before = events(&db);
-        let (code, error) = run(&db, &["check", "run", kind, "--work", &id]);
-        assert_eq!((code, &error["code"]), (1, &json!("invalid_input")));
-        assert_eq!(error["message"], said);
-        assert_eq!(events(&db), before);
-    }
-}
-
-/// `--file` goes with plan only, and is required there. A lane whose
-/// pipeline has no plan check is refused before anything is read, even
-/// with code in its commit, so it is not pointed at a waiver it cannot
-/// have; the waiver is refused there too. Each writes nothing. (The plan
-/// file and code rules are unit tests of `checks.rs`.)
-#[test]
-fn a_plan_check_needs_a_plan_file_and_a_pipeline() {
-    let dir = tempfile::tempdir().unwrap();
-    let base = setup(dir.path());
-    let (db, wt) = (dir.path().join("ledger.db"), dir.path().join("wt"));
-    git(&wt, &["update-ref", "refs/remotes/origin/main", &base], &[]);
-    git(&wt, &["checkout", "-qb", "plan"], &[("lib.rs", b"a\nc\n")]);
-    git(&wt, &["add", "."], &[]);
-    git(&wt, &["commit", "-qm", "code"], &[]);
-    let id = lane(
-        &db,
-        &[
-            "--pipeline",
-            "v19",
-            "--worktree",
-            wt.to_str().unwrap(),
-            "--branch",
-            "plan",
-        ],
-    );
+    let id = lane(&db, &["--worktree", wt.to_str().unwrap()]);
     let good = dir.path().join("plan.md");
     std::fs::write(&good, b"1. change lib.rs\n").unwrap();
     let good = good.to_str().unwrap();
@@ -1002,24 +955,6 @@ fn a_plan_check_needs_a_plan_file_and_a_pipeline() {
         &["check", "run", "diff", "--work", &id, "--file", good],
         file,
     );
-    let v19 =
-        "pipeline v19 has no check plan; a lane on it records plan checks with `check record`";
-    refused(
-        &["check", "run", "plan", "--work", &id, "--file", good],
-        v19,
-    );
-    let waive = [
-        "check",
-        "waive",
-        "plan",
-        "--work",
-        &id,
-        "--reason",
-        "coded first",
-    ];
-    let v19 = "pipeline v19 has no check plan; a lane on it records a skipped plan check with \
-        `check record`";
-    refused(&waive, v19);
 }
 
 /// A smoke's evidence files are the claim of the session that records it,
@@ -1130,7 +1065,7 @@ fn a_v20_smoke_claim_runs_its_command() {
     let (db, wt) = (dir.path().join("ledger.db"), dir.path().join("wt"));
     let id = lane(
         &db,
-        &["--pipeline", "v20", "--worktree", wt.to_str().unwrap()],
+        &["--pipeline", "v21", "--worktree", wt.to_str().unwrap()],
     );
     std::fs::write(wt.join("smoke.sh"), "echo hello from smoke\n").unwrap();
     std::fs::write(wt.join("bad.sh"), "echo boom\nexit 3\n").unwrap();
@@ -1217,31 +1152,6 @@ fn a_v20_smoke_claim_runs_its_command() {
         (&file["truncated"], &file["redactions"]),
         (&json!(true), &json!(1))
     );
-}
-
-/// A harness `smoke` passes v19's `smoke_recorded` whoever starts it, so
-/// `check run smoke` on a lane whose pipeline has no `verdict` (v19) is
-/// refused, even with a `[smoke]` in the base profile, and writes
-/// nothing; such a lane records smoke with `check record` from a session
-/// that never held it.
-#[test]
-fn smoke_runs_need_a_harness_pipeline() {
-    let dir = tempfile::tempdir().unwrap();
-    let (db, wt, id) = tests_lane(dir.path());
-    common::restamp(&db, id.parse().unwrap(), "v19");
-    base_tests(
-        &wt,
-        Some("commands = [[\"true\"]]\n[smoke]\ncommands = [[\"true\"]]"),
-    );
-    let before = events(&db);
-    let (code, err) = run(&db, &["check", "run", "smoke", "--work", &id]);
-    assert_eq!(
-        (code, &err["code"], events(&db)),
-        (1, &json!("invalid_input"), before)
-    );
-    let v19 = "pipeline v19 has no check verdict, so a harness smoke would stand in for one a \
-        session that never held the lane records; a lane on it records smoke with `check record`";
-    assert_eq!(err["message"], v19);
 }
 
 /// A run first removes the build directories and leftover checkouts of
@@ -1589,7 +1499,7 @@ fn a_smoke_takes_no_slot() {
         &[],
     );
     git(&wt2, &["remote", "set-head", "origin", "-d"], &[]);
-    let claim = ["--pipeline", "v20", "--worktree", wt2.to_str().unwrap()];
+    let claim = ["--pipeline", "v21", "--worktree", wt2.to_str().unwrap()];
     let id = lane(&db, &[&claim[..], &["--branch", "feat"]].concat());
     let mut smoke = on_slots(&db, "smoke", &id, "1");
     let _held = hold(&db, "99");

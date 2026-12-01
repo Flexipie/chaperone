@@ -1,4 +1,4 @@
-//! `hook` through the binary, on lane 1 claimed on v20, and the plugin's
+//! `hook` through the binary, on lane 1 claimed on v21, and the plugin's
 //! shim. The stop hook's test is verify.rs's, on a lane verify made ready.
 
 mod common;
@@ -18,7 +18,7 @@ struct Lane {
 
 impl Lane {
     fn new() -> Lane {
-        Lane::on("v20")
+        Lane::on("v21")
     }
 
     fn on(pipeline: &str) -> Lane {
@@ -93,7 +93,7 @@ fn feed(child: &mut Child, input: &[u8]) {
     }
 }
 
-/// Unset, a cancelled lane and a v19 lane. The runner's children never see
+/// Unset, a cancelled lane and a lane on a retired pipeline (v19). The runner's children never see
 /// the lane: `CHAPERONE_WORK` is among the variables chaperone-fake's
 /// `an_answer_is_read_from_a_fresh_session` asserts a headless session
 /// does not get.
@@ -126,7 +126,12 @@ fn session_start_names_the_lane_and_what_is_missing() {
     let context = out["hookSpecificOutput"]["additionalContext"]
         .as_str()
         .unwrap();
-    for want in ["work 1", "pipeline v20", "tests_passed", "verify --work 1"] {
+    for want in [
+        "work 1",
+        "pipeline v21",
+        "plan_or_no_code",
+        "verify --work 1",
+    ] {
         assert!(context.contains(want), "{want}: {context}");
     }
 }
@@ -134,19 +139,19 @@ fn session_start_names_the_lane_and_what_is_missing() {
 /// An install that edits a prompt of the id edited in place moves its hash
 /// (#244): a lane stamped before it still loads by id, and keeps the hash it ran.
 #[test]
-fn a_lane_stamped_with_an_older_v20_hash_keeps_working() {
+fn a_lane_stamped_with_an_older_v21_hash_keeps_working() {
     let lane = Lane::new();
     let db = rusqlite::Connection::open(&lane.db).unwrap();
     db.execute("UPDATE lanes SET pipeline_hash = 'older' WHERE id = 1", [])
         .unwrap();
     let out = lane.json("session-start", json!({"source": "startup"}));
     let context = out["hookSpecificOutput"]["additionalContext"].as_str();
-    assert!(context.unwrap().contains("tests_passed"), "{out}");
+    assert!(context.unwrap().contains("plan_or_no_code"), "{out}");
     let limits = lane.cli(&["pipeline", "limits", "--work", "1"]);
     assert_eq!(limits["limits"]["code_lines"], 400);
     let renewed = lane.cli(&["work", "claim", "1"]);
     assert_eq!(renewed["pipeline_hash"], "older");
-    // The engine runs v20's gates: denied past `stamp_ok`, not `pipeline_unknown`.
+    // The engine runs v21's gates: denied past `stamp_ok`, not `pipeline_unknown`.
     let handoff = lane.dir.path().join("handoff.json");
     let ready = json!({"summary": "s", "status": "review", "ready": true, "commit": "abc1234"});
     std::fs::write(&handoff, ready.to_string()).unwrap();
@@ -169,13 +174,9 @@ fn a_lane_stamped_with_an_older_v20_hash_keeps_working() {
 fn pre_bash_denies_what_the_binary_owns() {
     let lane = Lane::new();
     let bash = |command: &str| json!({"tool_input": {"command": command}});
-    let (open, merge, ready) = ("chaperone pr open --work 1", "chaperone merge", "override");
+    let (merge, ready) = ("chaperone merge", "override");
     // An empty reason: not denied.
     for (command, reason) in [
-        ("gh pr create --fill", open),
-        ("url=$(gh pr create --fill)", open),
-        ("(gh pr create)", open),
-        ("gh pr edit 5 --title x", open),
         ("cd wt && GH_DEBUG=1 gh pr merge 5 --squash", merge),
         ("chaperone work ready 1 --yes;", ready),
         ("gh pr view \"$PR\" | grep merge", ""),
@@ -344,7 +345,7 @@ fn stop_reports_the_lanes_usage() {
     let cwd = wt.to_str().unwrap();
     lane.cli(&["work", "create", "--title", "u"]);
     lane.cli(&["work", "claim", "2", "--worktree", cwd]);
-    common::restamp(&lane.db, 2, "v20");
+    common::restamp(&lane.db, 2, "v21");
     let usage = json!({"input_tokens": 5, "cache_read_input_tokens": 7,
         "cache_creation_input_tokens": 1, "output_tokens": 2});
     let lines = [

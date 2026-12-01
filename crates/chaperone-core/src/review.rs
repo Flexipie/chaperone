@@ -136,16 +136,10 @@ pub fn lean(pipeline: &Pipeline) -> bool {
     pipeline.checks.contains_key(LEAN_CHECK)
 }
 
-/// The cap past which the review asks what to cut or split: the
-/// `code_lines` limit of a pipeline that gates nothing on size (v21 on).
-/// One with the `code_lines_at_most` gate (to v20) refuses past it instead.
+/// The cap past which the review asks what to cut or split: the pipeline's
+/// `code_lines` limit.
 pub fn cut_cap(pipeline: &Pipeline) -> Option<i64> {
-    let gated = pipeline.gates.contains_key("code_lines_at_most");
-    pipeline
-        .limits
-        .get("code_lines")
-        .copied()
-        .filter(|_| !gated)
+    pipeline.limits.get("code_lines").copied()
 }
 
 /// The design and tests lens's and the verifier's section on a diff over

@@ -72,14 +72,19 @@ pub fn ledger() -> (tempfile::TempDir, PathBuf, Ledger) {
 
 /// Restamps lane `id` with `pipeline` (`pipeline_hash` as given, else the
 /// document's), as a lane claimed while it was the default: a claim
-/// stamps lean2, lean1 or v21 now.
+/// stamps lean2, lean1 or v21 now. A retired pipeline needs its hash.
 pub fn restamp(path: &Path, id: i64, pipeline: &str, hash: Option<&str>) {
-    let doc = chaperone_core::pipeline::by_id(pipeline).unwrap();
+    let doc = || {
+        chaperone_core::pipeline::by_id(pipeline)
+            .unwrap()
+            .hash
+            .as_str()
+    };
     Connection::open(path)
         .unwrap()
         .execute(
             "UPDATE lanes SET pipeline_id = ?1, pipeline_hash = ?2 WHERE id = ?3",
-            rusqlite::params![doc.id, hash.unwrap_or(&doc.hash), id],
+            rusqlite::params![pipeline, hash.unwrap_or_else(doc), id],
         )
         .unwrap();
 }

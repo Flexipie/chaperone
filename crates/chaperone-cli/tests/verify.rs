@@ -1,4 +1,4 @@
-//! `verify` through the binary on a v20 lane, with `chaperone-fake` as
+//! `verify` through the binary on a v21 lane, with `chaperone-fake` as
 //! `claude` and `codex`. The fake is the workspace's binary beside this
 //! one, so these tests need the workspace built (`cargo nextest run
 //! --workspace` builds it).
@@ -29,7 +29,7 @@ fn git(wt: &Path, args: &[&str], files: &[(&str, &[u8])]) -> String {
     String::from_utf8(out.stdout).unwrap().trim().to_string()
 }
 
-/// Lane 1 on v20 in a ledger, its worktree, and the fake's directory.
+/// Lane 1 on v21 in a ledger, its worktree, and the fake's directory.
 struct Lane {
     dir: tempfile::TempDir,
     db: PathBuf,
@@ -227,7 +227,7 @@ fn lenses(correctness: Value, intent: Value, rulings: Value) -> Value {
     ])
 }
 
-/// Lane 1, claimed on v20 by session `lane` on branch `feat`, its plan
+/// Lane 1, claimed on v21 by session `lane` on branch `feat`, its plan
 /// checked before its one code commit.
 fn lane(claude: Value) -> Lane {
     lane_on(claude, "")
@@ -241,7 +241,7 @@ fn lane_on(claude: Value, rules: &str) -> Lane {
     lane
 }
 
-/// Lane 1, claimed on v20 by session `lane` on branch `feat`, with no
+/// Lane 1, claimed on v21 by session `lane` on branch `feat`, with no
 /// commit of its own; the base profile's tests pass and it declares no
 /// smoke. The fake plays `claude` for Claude and finds nothing as Codex.
 fn claimed(claude: Value) -> Lane {
@@ -250,7 +250,7 @@ fn claimed(claude: Value) -> Lane {
 
 /// [`claimed`] with `rules` added to the base profile.
 fn claimed_on(claude: Value, rules: &str) -> Lane {
-    claimed_in("v20", claude, rules)
+    claimed_in("v21", claude, rules)
 }
 
 /// [`claimed_on`] on `pipeline`.
@@ -330,7 +330,7 @@ fn a_lane_is_ready_only_on_a_commit_verify_passed() {
     lane.answer("lane", "accept");
     lane.smoke();
     let out = lane.verify();
-    let all = |replayed| ["diff", "tests", "review", "verdict"].map(|c| (c.into(), true, replayed));
+    let all = |replayed| ["diff", "review", "verdict"].map(|c| (c.into(), true, replayed));
     assert_eq!(
         (steps(&out), &out["stopped"]),
         (all(false).into(), &Value::Null)
@@ -554,7 +554,7 @@ fn a_ready_handoff_requests_the_reviewers_once() {
 /// lines together: a diff recorded before `removed_code` skips on its
 /// `code_lines`, which held them, and a named asset counts none; a file
 /// git counts no lines of leaves no size to skip on; a changed line (two)
-/// and 198 test lines make v20's minimum of 200.
+/// and 198 test lines make v21's minimum of 200.
 #[test]
 fn the_codex_lens_skips_on_the_lanes_measure() {
     let rules = "[assets]\nglobs = [\"*.png\"]\n";
@@ -717,7 +717,7 @@ fn a_blocking_finding_stops_verify_before_the_verdict() {
     let out = lane.verify();
     let stopped = json!({"check": "review", "why": "1 finding(s) still block"});
     assert_eq!(out["stopped"], stopped);
-    assert_eq!(steps(&out).len(), 3);
+    assert_eq!(steps(&out).len(), 2);
     assert_eq!(lane.events("payload_json->>'check' = 'merge_verdict'"), 0);
 }
 
