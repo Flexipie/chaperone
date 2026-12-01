@@ -4,7 +4,7 @@
 mod gated;
 
 use chaperone_core::checks::FindingMove;
-use chaperone_core::ledger::Refusal;
+use chaperone_core::ledger::{Applied, EventKind, Mutation, Refusal};
 use chaperone_core::pipeline::{self, Denied, Fact, FactBundle, Phase, Route};
 use gated::*;
 use serde_json::{Value, json};
@@ -57,6 +57,95 @@ fn climb(lane: Gated) {
     assert_eq!(lane.board(), (true, "the lane says ready".into()));
 }
 
+/// lean2's ready row needs no plan check. Blocking findings and a no deny
+/// it until the lane's reviews are spent (its fresh review and both
+/// rechecks used), then it takes the no on the head; a verdict on the head
+/// is still needed. The lane may not dispute a finding to spend them early,
+/// and the owner's merge still takes only a yes.
+#[test]
+fn ready_climbs_lean2_s_row() {
+    let lane = Gated::on("lean2", "code");
+    lane.diff(HEAD, 5, true);
+    let review = lane
+        .run("review", HEAD, json!({"complete": true, "round": 1}))
+        .event_id;
+    let fixed = denied(
+        "fixed_or_spent",
+        &["findings.open_blocking", "review.spent"],
+    );
+    assert_eq!(lane.ready(HEAD), fixed);
+    let dispute = FindingMove {
+        check_event_id: review,
+        finding_key: "correctness-blocker".into(),
+        status: "disputed".into(),
+        reason: Some("a.rs:1".into()),
+        ..FindingMove::default()
+    };
+    let disputed = lane.ledger.finding_update(&lane.lane, &dispute, false);
+    refused(
+        disputed.unwrap(),
+        "fixes a review finding or leaves it open",
+    );
+    // A PR reviewer's finding spends no recheck: the lane still disputes it.
+    let pr_review = json!({"check": "local_review", "outcome": "ran", "head_sha": HEAD,
+        "findings": [{"finding_key": "f1", "severity": "blocker", "title": "t", "body": "b"}]});
+    let m = Mutation::Event {
+        kind: EventKind::CheckFinished,
+        lane_id: Some(1),
+        spec_id: None,
+        payload: serde_json::from_value(pr_review).unwrap(),
+    };
+    let now = lane.ledger.now().unwrap();
+    let applied = lane.ledger.apply(&pair("daisy", "job"), None, &now, m);
+    let Applied::Committed(e) = applied.unwrap() else {
+        panic!("not committed");
+    };
+    let other = FindingMove {
+        check_event_id: e.id,
+        finding_key: "f1".into(),
+        ..dispute
+    };
+    lane.ledger
+        .finding_update(&lane.lane, &other, false)
+        .unwrap()
+        .unwrap();
+    // Each fix's recheck, on its own commit.
+    let recheck = json!({"complete": true, "rechecked_from": review});
+    lane.run("review", OTHER, recheck.clone());
+    assert_eq!(lane.ready(HEAD), fixed);
+    let facts = lane.ledger.project(1, Some(HEAD)).unwrap();
+    assert_eq!(facts.get("review.spent"), &Fact::Bool(false));
+    lane.run("review", THIRD, recheck);
+    assert_eq!(lane.ready(HEAD), denied("smoke_or_no_code", &SMOKE));
+    lane.claim(HEAD);
+    let on_head = denied("verdict_on_head", &["verdict.sha", "commit.sha"]);
+    assert_eq!(lane.ready(HEAD), on_head);
+    lane.verdict(HEAD, "no");
+    lane.ready(HEAD).unwrap();
+    let facts = lane.ledger.project(1, Some(HEAD)).unwrap();
+    assert_eq!(facts.get("review.spent"), &Fact::Bool(true));
+    assert_eq!(facts.get("verdict.decision"), &Fact::Str("no".into()));
+    let merge = || {
+        let (gh, herdr) = ("gh".as_ref(), "herdr".as_ref());
+        let m = chaperone_core::merge::merge(
+            &lane.ledger,
+            &lane.owner,
+            gh,
+            herdr,
+            1,
+            "o/r#1",
+            None,
+            "t",
+        );
+        m.unwrap().err()
+    };
+    assert_eq!(merge().as_deref(), Some("the verdict is not YES"));
+    // A later yes on the same head (the helper's run key would replay the no).
+    let yes = json!({"decision": "yes"});
+    raw(&lane.ledger, 1, "merge_verdict", "harness", yes).unwrap();
+    assert_eq!(merge().as_deref(), Some("the lane's PR is now none"));
+}
+
 /// A code lane climbs v21's done row: the plan check, then a yes on the
 /// head; a lane whose diff changes no code needs neither.
 #[test]
@@ -92,6 +181,7 @@ fn stamp_ok_denies_another_stamp() {
             ("v20", p.id == "v20"),
             ("v21", p.id == "v21"),
             ("lean1", p.id == "lean1"),
+            ("lean2", p.id == "lean2"),
         ] {
             let mut facts = FactBundle::default();
             facts.set("pipeline.id", stamp);

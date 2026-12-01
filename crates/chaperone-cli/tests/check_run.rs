@@ -66,7 +66,7 @@ fn setup(dir: &Path) -> String {
 /// A new lane claimed with these flags; its id.
 fn lane(db: &Path, claim: &[&str]) -> String {
     let id = run(db, &["work", "create", "--title", "t"]).1["id"].to_string();
-    // A claim stamps lean1; `--pipeline` here names another stamp to restamp.
+    // A claim stamps lean2; `--pipeline` here names another stamp to restamp.
     let stamp = claim.iter().position(|a| *a == "--pipeline");
     let mut args = claim.to_vec();
     if let Some(i) = stamp {

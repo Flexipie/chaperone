@@ -224,12 +224,20 @@ fn gates_on_tests(pipeline: &Pipeline) -> bool {
     pipeline.gates.contains_key("tests_passed")
 }
 
+/// Whether the pipeline lets a lane whose reviews are spent hand off ready
+/// with findings still blocking and a no (lean2): `verify` then records the
+/// verdict on the head instead of stopping at the review.
+fn hands_off_spent(pipeline: &Pipeline) -> bool {
+    pipeline.gates.contains_key("review_spent")
+}
+
 /// `verify`: `check run` diff, tests (on a pipeline that gates on them),
 /// review and verdict on the lane's
 /// commit under one hold of its run lock, until a step is refused or does
 /// not pass, or the lane moves off the diff's commit; the verdict runs only
 /// after a complete review that leaves no finding blocking, as the gate
-/// counts them. Then, on a pipeline with `send_backs`, `cases`
+/// counts them, or once the lane's reviews are spent on a pipeline that
+/// hands it off so ([`hands_off_spent`]). Then, on a pipeline with `send_backs`, `cases`
 /// ([`cases::record`]), a step only when it writes one. One result: each
 /// step, and where and why it stopped.
 pub fn verify(ledger: &Ledger, db: &Path, work: i64, actor: &Actor) -> Result<Outcome, CliError> {
@@ -240,8 +248,15 @@ pub fn verify(ledger: &Ledger, db: &Path, work: i64, actor: &Actor) -> Result<Ou
     let item = ledger.work_get(work, &ledger.now()?)??;
     let pipeline = lane_pipeline(&item)?;
     let local_tests = gates_on_tests(pipeline);
+    let spends = hands_off_spent(pipeline);
+    let spent = |head: &str| -> Result<bool, CliError> {
+        let facts = ledger.project(work, Some(head))?;
+        Ok(spends && facts.get("review.spent") == &Fact::Bool(true))
+    };
     let send_backs = pipeline.limits.get(cases::SEND_BACKS).copied();
     let mut would_meet = Vec::new();
+    // A spent lane's no stops verify only after `cases`, so its cases still reach the owner.
+    let mut spent_no = None;
     for check in ["diff", "tests", "review", "verdict", "cases"] {
         if check == "tests" && !local_tests || check == "cases" && send_backs.is_none() {
             continue;
@@ -293,16 +308,25 @@ pub fn verify(ledger: &Ledger, db: &Path, work: i64, actor: &Actor) -> Result<Ou
                 .get("findings.open_blocking")
             {
                 Fact::Int(0) => String::new(),
+                // No fix is left to answer them: the verdict goes on the head.
+                Fact::Int(_) if spent(head)? => String::new(),
                 Fact::Int(n) => {
                     format!("{n} finding(s) still block{}", at_cap(ledger, &item, work)?)
                 }
                 _ => "review not complete".into(),
             },
+            "verdict" if p["decision"] != "yes" && spent(head)? => {
+                spent_no = Some(json!({"check": check, "why": "the verdict is not yes; the \
+                    lane's reviews are spent: open the PR and hand off ready, which lists what \
+                    is still open"}));
+                String::new()
+            }
             "verdict" if p["decision"] != "yes" => "the verdict is not yes".into(),
             "cases" if p["sent_back"] == true => sent_back(p, head),
             _ => String::new(),
         };
-        let mut row = step_row(check, head, &recorded, why.is_empty());
+        let no = check == "verdict" && spent_no.is_some();
+        let mut row = step_row(check, head, &recorded, why.is_empty() && !no);
         if recorded["replayed"] == true {
             row["elapsed_ms"] = json!(step.elapsed().as_millis() as u64);
         } else {
@@ -318,6 +342,9 @@ pub fn verify(ledger: &Ledger, db: &Path, work: i64, actor: &Actor) -> Result<Ou
             break;
         }
     }
+    if let Some(no) = spent_no.filter(|_| stopped.is_null()) {
+        stopped = no;
+    }
     let elapsed_ms = round.elapsed().as_millis() as u64;
     one(json!({"work_id": work, "steps": steps, "stopped": stopped, "elapsed_ms": elapsed_ms}))
 }
@@ -325,7 +352,8 @@ pub fn verify(ledger: &Ledger, db: &Path, work: i64, actor: &Actor) -> Result<Ou
 /// What verify adds to a review that leaves findings blocking when the lane
 /// is at its limit on fresh reviews: no fix round is left.
 fn at_cap(ledger: &Ledger, item: &WorkItem, work: i64) -> Result<String, CliError> {
-    let Ok(plan) = review::plan(lane_pipeline(item)?) else {
+    let pipeline = lane_pipeline(item)?;
+    let Ok(plan) = review::plan(pipeline) else {
         return Ok(String::new());
     };
     let (reviews, _) = review::fresh(ledger, work)?;
@@ -333,16 +361,21 @@ fn at_cap(ledger: &Ledger, item: &WorkItem, work: i64) -> Result<String, CliErro
         return Ok(String::new());
     };
     let rounds = review::ROUNDS;
-    let rechecked = match &plan.recheck {
-        Some((_, n)) => review::rechecks(ledger, work)? >= *n,
-        None => true,
-    };
+    let used = review::rechecks(ledger, work)?;
+    let limit = plan.recheck.as_ref().map(|(_, n)| *n);
+    let rechecked = limit.is_none_or(|n| used >= n);
     // What the lane may defer: not the owner's, not disputed.
     let deferrable = ledger
         .blocking_findings(work)?
         .iter()
         .any(|f| f.status != "disputed" && !f.title.starts_with("owner:"));
     Ok(match review::extra(ledger, work)? {
+        None if !rechecked && hands_off_spent(pipeline) => format!(
+            "; fix what holds and verify, which rechecks the fix ({used} of {} {} used); after \
+             the last the lane hands off ready with what is still open",
+            limit.unwrap_or_default(),
+            review::RECHECKS
+        ),
         None if plan.verifier.is_none() && !rechecked => format!(
             "; the lane has had its {rounds} limit of {cap} fresh reviews: one fix, then one \
              recheck of it ({}): fix what holds and verify; a finding titled `owner:` the fix \
@@ -761,11 +794,18 @@ fn pr_body(
         hand = format!("\nCheck by hand:\n{hand}");
     }
     let mut reviewed = String::new();
-    if let Some((_, v)) = verdict::newest(ledger, item.id, verdict::EVENT_CHECK, head)?
-        && v.rest.get("after_review") == Some(&json!(true))
-    {
-        let why = v.rest.get("why").and_then(Value::as_str);
-        reviewed = format!("- Verdict: {}\n", why.unwrap_or_default());
+    if let Some((_, v)) = verdict::newest(ledger, item.id, verdict::EVENT_CHECK, head)? {
+        let why = v
+            .rest
+            .get("why")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        let decision = v.rest.get("decision").and_then(Value::as_str);
+        if v.rest.get("after_review") == Some(&json!(true)) {
+            reviewed = format!("- Verdict: {why}\n");
+        } else if let Some(no) = decision.filter(|d| *d != "yes") {
+            reviewed = format!("- Verdict: {no}: {why}\n");
+        }
     }
     let smoke = verdict::smoke(ledger, &Evidence::beside(db), item.id, head)?;
     let mut smokes = Vec::new();
@@ -789,21 +829,27 @@ fn pr_body(
     // Every round's, the newest copy of a key (a lens's repeat of a point)
     // deciding; a `same_as` repeat leaves the point to its original.
     let mut seen = BTreeSet::new();
-    let mut listed = Vec::new();
+    let (mut blocking, mut listed) = (Vec::new(), Vec::new());
     for f in ledger.lane_findings(item.id)?.into_iter().rev() {
         if f.check != "review" || f.same_as.is_some() || !seen.insert(f.finding_key.clone()) {
             continue;
         }
         let unsettled = ["open", "verified", "disputed"].contains(&f.status.as_str());
-        if f.blocks || !unsettled {
-            continue;
+        if f.blocks {
+            blocking.push(finding_line(f));
+        } else if unsettled {
+            listed.push(finding_line(f));
         }
-        listed.push(finding_line(f));
     }
-    listed.reverse();
-    let mut open = listed.concat();
-    if !open.is_empty() {
-        open = format!("\nOpen findings, not blocking:\n{open}");
+    let mut open = String::new();
+    for (title, mut found) in [
+        ("Blocking findings still open", blocking),
+        ("Open findings, not blocking", listed),
+    ] {
+        found.reverse();
+        if !found.is_empty() {
+            open += &format!("\n{title}:\n{}", found.concat());
+        }
     }
     let plan_open = ledger.plan_findings(item.id)?.into_iter();
     let plan_open: String = plan_open
@@ -1645,8 +1691,9 @@ fn run_verdict(ledger: &Ledger, db: &Path, work: i64, actor: &Actor) -> Result<O
 /// file is read here and stored as evidence (redacted, which is what the
 /// reviewer is sent); the same plan on the same tree and pipeline replays. Else one fresh
 /// session on the pipeline's `plan` check (`plan::record`) in the
-/// harness's checkout attacks it. A lane whose pipeline has no `plan`
-/// (v19) writes nothing.
+/// harness's checkout attacks it. On a schema 2 pipeline with no `plan`
+/// (lean2) the plan is stored with no session (`plan::keep`); a lane whose
+/// pipeline has none and is older (v19) writes nothing.
 fn run_plan(
     ledger: &Ledger,
     db: &Path,
@@ -1660,20 +1707,35 @@ fn run_plan(
         mut input,
     } = start_run(ledger, work, plan::EVENT_CHECK)?;
     let pipeline = lane_pipeline(&item)?;
-    let (planned, attempts) = plan::plan(pipeline).map_err(|e| {
-        refuse(format!(
-            "{e}; a lane on it records plan checks with `check record`"
-        ))
-    })?;
+    let planned = match plan::plan(pipeline) {
+        Ok(planned) => Some(planned),
+        Err(_) if pipeline.schema == 2 && !pipeline.checks.contains_key(plan::CHECK) => None,
+        Err(e) => {
+            return Err(refuse(format!(
+                "{e}; a lane on it records plan checks with `check record`"
+            )));
+        }
+    };
     let head = input.head.clone();
     let (base, files) = changed(&wt, item.base_sha.as_deref(), &head)?;
     let found = code_globs(Path::new("git"), &wt, Instant::now() + RUN_TIMEOUT)?;
     let globs = found.map_or_else(Vec::new, |f| f.code);
-    no_code(&files, &globs, &head, work)?;
+    no_code(&files, &globs, &head, work, planned.is_some())?;
     let catalogue = case_catalogue(Path::new("git"), &wt, Instant::now() + RUN_TIMEOUT)?;
     // Named as the store keeps it, redacted; written only once a session
-    // runs on it (`plan::record`).
+    // runs on it (`plan::record`) or it is kept with none (`plan::keep`).
     let kept = Kept::of(&plan_text(file)?);
+    let store = Evidence::beside(db);
+    let Some((planned, attempts)) = planned else {
+        return one(plan::keep(
+            ledger,
+            actor,
+            input,
+            &pipeline.hash,
+            &kept,
+            &store,
+        )??);
+    };
     let key = (&*pipeline.hash, attempts);
     if let Some(stored) = plan::replay(ledger, actor, &mut input, key, &kept.stored.hash)?? {
         return one(stored);
@@ -1690,7 +1752,6 @@ fn run_plan(
         cap: review::cut_cap(pipeline),
         catalogue: &catalogue,
     };
-    let store = Evidence::beside(db);
     one(plan::record(
         ledger,
         actor,
@@ -1704,18 +1765,28 @@ fn run_plan(
 }
 
 /// Refuses a commit `head` whose `files` change code, naming up to three
-/// of them and the owner's waiver: the plan check runs before any code.
-fn no_code(files: &[ChangedFile], globs: &[String], head: &str, work: i64) -> Result<(), CliError> {
+/// of them and, where the pipeline has a plan check to `waive`, the owner's
+/// waiver: the plan check runs before any code.
+fn no_code(
+    files: &[ChangedFile],
+    globs: &[String],
+    head: &str,
+    work: i64,
+    waive: bool,
+) -> Result<(), CliError> {
     let (code, (added, removed), _) = code(files, globs, &[]);
     let lines = added + removed;
     if code.is_empty() {
         return Ok(());
     }
     let (n, some) = (code.len(), code[..code.len().min(3)].join(", "));
+    let waiver = match waive {
+        true => format!(" The owner can waive it with `check waive plan --work {work}`"),
+        false => " Go on without it: the review and verify then have no cases to hold.".into(),
+    };
     Err(refuse(format!(
         "commit {head} changes code against its base ({n} code file(s), {lines} lines: \
-         {some}): the plan check runs before any code. The owner can waive it with \
-         `check waive plan --work {work}`"
+         {some}): the plan check runs before any code.{waiver}"
     )))
 }
 
@@ -2528,9 +2599,9 @@ mod tests {
             untracked: false,
         };
         let docs = [file("docs/a.md"), file("README.md")];
-        assert!(no_code(&docs, &[], "abc1234", 7).is_ok());
+        assert!(no_code(&docs, &[], "abc1234", 7, true).is_ok());
         let code = [file("docs/x.md"), file("a.rs")];
-        let refused = no_code(&code, &[], "abc1234", 7);
+        let refused = no_code(&code, &[], "abc1234", 7, true);
         assert!(
             matches!(refused, Err(CliError::Refused(Refusal::InvalidInput(_)))),
             "{refused:?}"

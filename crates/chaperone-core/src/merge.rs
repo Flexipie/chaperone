@@ -84,7 +84,11 @@ pub fn merge(
     let item = done(ledger.work_get(work, &now))?;
     let board = ledger.work_board_item(work, &now).map_err(read)?;
     let not = |why: String| Ok(Err(why));
-    if !passed("verdict_is_yes") {
+    // A ready row may take a no (lean2's `yes_or_spent`): the merge never does.
+    let facts = ledger.project(work, Some(handed)).map_err(read)?;
+    let doc = item.pipeline_id.as_deref().and_then(crate::pipeline::by_id);
+    let yes = doc.is_some_and(|d| d.holds("verdict_is_yes", &facts) == Some(true));
+    if !passed("verdict_is_yes") && !yes {
         return not("the verdict is not YES".into());
     }
     if !passed("verdict_on_head") {

@@ -1,0 +1,193 @@
+# lean2 (2026-12-02, part of #367) is the default; lean1 and v21 stay selectable with
+# `work claim --pipeline <id>`. It is lean1 (lean1.toml says why each of its rules is there),
+# changed by what 224 lanes showed on 2026-12-02. A new id, not lean1 edited in place: `stats`
+# groups lanes by pipeline id, never by the stamped hash, so an in-place edit would mix the
+# two in every number. What differs:
+# - No plan check session. Its 358 accepted findings left no traceable code change, and
+#   writing a spec up front shows no effect on defects; concrete acceptance checks written up
+#   front do. The lane writes its cases (`case <id> (test|run|hand: <why>)`, each concrete and
+#   checkable) in its plan before any code, and `check run plan` stores the plan with no
+#   session (a harness `plan_check` `skipped`, reason `no_session`, with `cases`). Each case
+#   is still shown before ready (`send_backs`), and no gate reads the plan check.
+# - The review hunts correctness (`review_lean.lean2.md`): behaviour a user or production
+#   would meet, regressions, unhandled error and edge paths, cost that grows badly with input,
+#   security. The correctness lens was the one reviewer that earned its cost (about 97
+#   behaviour fixes); test findings were mostly "add a test", and stay `test`, never blocking.
+# - Up to two fixes, each rechecked (`rechecks = 2`), then ready whatever is left, with no
+#   owner waiver: half of v21's owner stops were the harness asking the owner to waive its own
+#   rules, and lanes with 4+ review rounds burned 51% of tokens. Once the lane gets no more
+#   review sessions (`review.spent`: its fresh reviews used and no recheck due), ready no
+#   longer needs `no_blocking_findings` or a yes: the verdict stays `no` and the PR body lists
+#   the findings still open, for the owner to judge at merge. The lane may not dispute or defer
+#   a review finding, which would spend the rechecks unfixed; the recheck prompt
+#   (`recheck_lean.lean2.md`) says a second may follow. `merge` still takes only a yes.
+# Kept from lean1: one review session that decides, the smoke before it, size as a review
+# question, `test` and `comment` findings never blocking, the `owner:` one-way doors (a
+# finding the recheck rules fixed is listed for the owner to confirm), no PR reviewer gate.
+#
+# lean2 is the default a claim stamps. It is edited in place, as lean1 is: the stamped hash
+# records what a lane ran.
+
+schema = 2
+id = "lean2"
+published = "2026-12-02T12:00:00Z"
+
+[cohort]
+target_lanes = 25
+
+[limits]
+code_lines = 400
+sha_min = 7
+sha_max = 40
+review_attempts = 2
+review_rounds = 1
+rechecks = 2
+send_backs = 1
+lean_tokens = 2_100_000
+lean_timeout = 900
+
+# --- runners and checks ----------------------------------------------------
+
+[runners.lean]
+cli = "claude"
+model = "claude-opus-5-5"
+tools = ["Read", "Grep", "Glob"]
+tokens_limit = "lean_tokens"
+timeout_limit = "lean_timeout"
+
+[checks.review_lean]
+runner = "lean"
+prompt = "review_lean.lean2.md"
+
+[checks.recheck_lean]
+runner = "lean"
+prompt = "recheck_lean.lean2.md"
+
+# --- gates -------------------------------------------------------------------
+
+# The engine found this document by the lane's id, so the id is the stamp.
+[[gate]]
+id = "stamp_ok"
+fn = "eq"
+args = { field = "pipeline.id", value = "lean2" }
+
+# Absent without a harness diff on the commit, so it also requires one. A file git counts no
+# lines of (binary, or hidden by `-diff`) is in no line total.
+[[gate]]
+id = "no_uncounted_files"
+fn = "eq"
+args = { field = "commit.uncounted_files", value = 0 }
+
+[[gate]]
+id = "no_code_change"
+fn = "eq"
+args = { field = "commit.changes_code", value = false }
+
+[[gate]]
+id = "review_complete"
+fn = "eq"
+args = { field = "review.complete", value = true }
+
+# No review session will run for the lane again: a new commit only carries its newest review.
+[[gate]]
+id = "review_spent"
+fn = "eq"
+args = { field = "review.spent", value = true }
+
+[[gate]]
+id = "no_blocking_findings"
+fn = "eq"
+args = { field = "findings.open_blocking", value = 0 }
+
+[[gate]]
+id = "fixed_or_spent"
+fn = "any"
+args = { of = ["no_blocking_findings", "review_spent"] }
+
+[[gate]]
+id = "smoke_passed"
+fn = "eq"
+args = { field = "smoke.passed", value = true }
+
+[[gate]]
+id = "smoke_harness_ran"
+fn = "present"
+args = { field = "smoke.passed" }
+
+[[gate]]
+id = "no_harness_smoke"
+fn = "not"
+args = { of = "smoke_harness_ran" }
+
+[[gate]]
+id = "smoke_claimed"
+fn = "eq"
+args = { field = "smoke.claimed", value = true }
+
+# The lane's claim stands in only when the harness ran no smoke on the commit: a harness
+# smoke that failed is not outvoted by a claim.
+[[gate]]
+id = "smoke_claim_only"
+fn = "all"
+args = { of = ["no_harness_smoke", "smoke_claimed"] }
+
+[[gate]]
+id = "smoke_ok"
+fn = "any"
+args = { of = ["smoke_passed", "smoke_claim_only"] }
+
+[[gate]]
+id = "smoke_or_no_code"
+fn = "any"
+args = { of = ["no_code_change", "smoke_ok"] }
+
+[[gate]]
+id = "verdict_is_yes"
+fn = "eq"
+args = { field = "verdict.decision", value = "yes" }
+
+[[gate]]
+id = "yes_or_spent"
+fn = "any"
+args = { of = ["verdict_is_yes", "review_spent"] }
+
+[[gate]]
+id = "verdict_on_head"
+fn = "sha_same_commit"
+args = { left = "verdict.sha", right = "commit.sha", min_limit = "sha_min", max_limit = "sha_max" }
+
+[[gate]]
+id = "verdict_yes_on_head"
+fn = "all"
+args = { of = ["verdict_is_yes", "verdict_on_head"] }
+
+[[gate]]
+id = "pr_merged"
+fn = "eq"
+args = { field = "pr.merged", value = true }
+
+[[gate]]
+id = "done_verdict"
+fn = "any"
+args = { of = ["no_code_change", "verdict_yes_on_head", "pr_merged"] }
+
+# --- the gated handoff -------------------------------------------------------
+
+# A handoff with ready: true enters ready; a handoff to done, or `work update --status
+# done`, enters done. Any phase. An investigation or no_pr lane has no ready row, so it is
+# denied. The first gate that does not hold is the denial. A verdict on the head is always
+# needed, a `no` once the review is spent.
+[[transition]]
+id = "handoff"
+routes = ["code_pr", "direct"]
+to = "ready"
+requires = [
+  "stamp_ok", "no_uncounted_files", "review_complete", "fixed_or_spent", "smoke_or_no_code",
+  "yes_or_spent", "verdict_on_head",
+]
+
+[[transition]]
+id = "handoff"
+routes = ["code_pr", "direct", "no_pr", "investigation"]
+to = "done"
+requires = ["stamp_ok", "done_verdict"]

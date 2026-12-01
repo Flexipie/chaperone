@@ -72,7 +72,7 @@ pub fn ledger() -> (tempfile::TempDir, PathBuf, Ledger) {
 
 /// Restamps lane `id` with `pipeline` (`pipeline_hash` as given, else the
 /// document's), as a lane claimed while it was the default: a claim
-/// stamps lean1 or v21 now.
+/// stamps lean2, lean1 or v21 now.
 pub fn restamp(path: &Path, id: i64, pipeline: &str, hash: Option<&str>) {
     let doc = chaperone_core::pipeline::by_id(pipeline).unwrap();
     Connection::open(path)

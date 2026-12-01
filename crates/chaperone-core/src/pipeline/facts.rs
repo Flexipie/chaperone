@@ -33,6 +33,7 @@ pub const FACTS: &[&str] = &[
     "review.complete",
     "review.event_id",
     "review.previous_round_closed",
+    "review.spent",
     "smoke.claimed",
     "smoke.passed",
     "smoke.recorded",

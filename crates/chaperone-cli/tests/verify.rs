@@ -2324,6 +2324,54 @@ fn a_lean1_recheck_leaves_open_what_it_does_not_rule_fixed() {
     }
 }
 
+/// lean2 stores the plan and its cases with no session, and a blocking
+/// finding gets two fixes, each rechecked. A recheck that leaves it open
+/// before the last stops verify at the review; after the last, verify
+/// records the review's no on the head, still runs the cases step (which
+/// sends back a case no smoke showed), and the lane hands off ready with
+/// the finding still open, no waiver asked.
+#[test]
+fn a_lean2_lane_is_ready_with_what_two_rechecks_left_open() {
+    let runs = lean("no", risk("r"), json!([]));
+    let lane = claimed_in("lean2", runs.clone(), "");
+    lane.plan("1. do it\n- case seen (run): x\n");
+    let plan = newest(&lane, "plan_check");
+    let kept = (&plan["outcome"], &plan["reason"], &plan["cases"][0]["id"]);
+    assert_eq!(
+        kept,
+        (&json!("skipped"), &json!("no_session"), &json!("seen"))
+    );
+    assert_eq!(lane.sessions(), 0);
+    lane.commit();
+    lane.claim("echo case seen\n");
+    let why = lane.verify()["stopped"]["why"].clone();
+    let note = "1 finding(s) still block; fix what holds and verify, which rechecks the fix \
+                (0 of 2 rechecks used)";
+    assert!(why.as_str().unwrap().starts_with(note), "{why}");
+    assert!(lane.prompts("# Review and merge verdict")[0].contains("The lane's plan named"));
+    let f = titled(&lane, "r");
+    for (body, used) in [("a\nfix\n", 1), ("a\nfix\nagain\n", 2)] {
+        commit_lib(&lane, body);
+        lane.smoke();
+        recheck(&lane, &runs, std::slice::from_ref(&f), "open", "no");
+        let out = lane.verify();
+        assert_eq!(lane.sessions(), 1 + used, "{out}");
+        let why = out["stopped"]["why"].as_str().unwrap();
+        match used {
+            1 => assert!(why.contains("(1 of 2 rechecks used)"), "{why}"),
+            // The cases step still runs after a spent no, and sends back the unshown case.
+            _ => assert_eq!(out["stopped"]["check"], "cases", "{out}"),
+        }
+    }
+    lane.claim("echo case seen\n");
+    let why = lane.verify()["stopped"]["why"].clone();
+    let spent = "the verdict is not yes; the lane's reviews are spent";
+    assert!(why.as_str().unwrap().starts_with(spent), "{why}");
+    assert_eq!(titled(&lane, "r")["blocks"], true);
+    assert_eq!(newest(&lane, "merge_verdict")["decision"], "no");
+    assert_eq!(lane.handoff().0, 0);
+}
+
 /// A lean1 finding of kind `test` never blocks, whatever severity the
 /// session gave it: a `blocker` is stored as an `improvement` with the
 /// severity it was raised as, and the lane is ready.

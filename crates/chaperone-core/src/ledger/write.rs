@@ -951,11 +951,21 @@ fn lane_guard(tx: &Transaction, event: &mut Event, lane_id: i64) -> Checked<()> 
             }
             // On a pipeline that rechecks the fix (lean1), only what the
             // recheck of the finding's review left open.
-            let rechecks = stamped(tx, lane_id)?
-                .is_some_and(|d| d.limits.contains_key(crate::review::RECHECKS));
+            let doc = stamped(tx, lane_id)?;
+            let rechecks = doc.is_some_and(|d| d.limits.contains_key(crate::review::RECHECKS));
             if deferral && rechecks && !rechecked(tx, lane_id, check)? {
                 refuse!(invalid(&format!(
                     "the lane defers a finding the recheck left open; finding {check}/{key} has not been rechecked"
+                )));
+            }
+            // Where the lane's reviews run out by themselves (lean2), it fixes
+            // a review finding or leaves it open: a dispute or a deferral
+            // would take it out of the recheck and spend the reviews unfixed.
+            let spends = doc.is_some_and(|d| d.gates.contains_key("review_spent"));
+            if spends && held && reviewed && matches!(to, "disputed" | "waived") {
+                refuse!(invalid(&format!(
+                    "on this pipeline the lane fixes a review finding or leaves it open for the \
+                     owner; finding {check}/{key} goes {to} only by the owner"
                 )));
             }
             match by {

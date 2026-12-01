@@ -392,7 +392,11 @@ fn ledger(env: &Env) -> Ledger {
         .work_create(&me, &input, None, false)
         .unwrap()
         .unwrap();
-    let claim = ClaimInput::default();
+    // Stamped lean1, as these tests were written under: lean2 refuses a lane's dispute.
+    let claim = ClaimInput {
+        pipeline: Some("lean1".into()),
+        ..ClaimInput::default()
+    };
     ledger
         .work_claim(&me, 1, &claim, None, false)
         .unwrap()
