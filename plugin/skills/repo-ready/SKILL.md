@@ -185,8 +185,8 @@ result. Then return to the audit line it fixes and show it now `good`.
   `cargo test -p <crate> --test <file>` or `cargo nextest run -E 'test(<name>)'`; audit
   `cargo deny check` (`deny.toml`) or `cargo audit`. Warm timings need a built target dir.
   Coverage `cargo llvm-cov --lcov --output-path lcov.info`; mutation `cargo mutants
-  --in-diff <diff>` (`--list` for the total; works in a copy, writes `mutants.out/`); skips
-  `#[ignore]`.
+  --in-diff <diff>` (`--list` for the total; works in a copy, writes `mutants.out/`; a
+  baseline that fails there: `--in-place` in a scratch clone); skips `#[ignore]`.
 - **TypeScript**: lint `eslint .` or `biome check`; format `prettier --check .`; typecheck
   `tsc --noEmit` (`strict` in `tsconfig.json`); one file `vitest run <file>` or
   `jest <file>`; audit `npm audit`, `pnpm audit`. No `node_modules`: timings `unknown`.
