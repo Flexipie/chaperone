@@ -1009,12 +1009,17 @@ fn run_diff(ledger: &Ledger, db: &Path, work: i64, actor: &Actor) -> Result<Outc
         mut input,
     } = start_run(ledger, work, "diff")?;
     plan_answered(ledger, work, lane_pipeline(&item)?)?;
-    let (base, files) = changed(&wt, item.base_sha.as_deref(), &input.head)?;
+    let (base, files) = changed(&wt, &item, &input.head)?;
     let found = code_globs(Path::new("git"), &wt, Instant::now() + RUN_TIMEOUT)?;
     // The profile says what code is, so a changed one measures again; so
-    // does a record from before `code_lines` counted added lines only.
+    // does a record from before `code_lines` counted added lines only, and
+    // one of a stack's layer before its PR was based on the layer below.
     let measure = |f: &chaperone_graph::BaseCode| format!("{}+added", f.hash);
-    input.profile = Some(found.as_ref().map_or_else(|| "added".into(), measure));
+    let mut profile = found.as_ref().map_or_else(|| "added".into(), measure);
+    if base.starts_with("refs/remotes/") {
+        profile += &format!("+{base}");
+    }
+    input.profile = Some(profile);
     let globs = found.as_ref().map_or(&[][..], |f| &f.code);
     let rules = found.as_ref().map_or(&[][..], |f| &f.companions);
     companions(&wt, &base, &input.head, &files, rules)?;
@@ -1200,8 +1205,25 @@ pub(crate) fn code<'a>(
 }
 
 /// The files the commit `head` changes against the merge base, and the
-/// base: `diff`'s numstat.
+/// base: `diff`'s numstat. A stack's layer, whose open PR on the lane's
+/// branch is based on another branch, is measured against that branch:
+/// its own commits only.
 pub(crate) fn changed(
+    wt: &Path,
+    item: &WorkItem,
+    head: &str,
+) -> Result<(String, Vec<ChangedFile>), CliError> {
+    let (bin, deadline) = (Path::new("git"), Instant::now() + RUN_TIMEOUT);
+    let failed = |e: String| refuse(format!("could not diff {head} in {}: {e}", wt.display()));
+    let Some(base) = pr_base(wt, item.branch.as_deref())? else {
+        return commit_files(wt, item.base_sha.as_deref(), head);
+    };
+    let files = git::files_since(bin, wt, &base, head, deadline, DIFF_BYTES).map_err(failed)?;
+    Ok((base, files))
+}
+
+/// [`changed`] against the first base this clone has, then `base_sha`.
+pub(crate) fn commit_files(
     wt: &Path,
     base_sha: Option<&str>,
     head: &str,
@@ -1209,6 +1231,50 @@ pub(crate) fn changed(
     let (bin, deadline) = (Path::new("git"), Instant::now() + RUN_TIMEOUT);
     git::commit_files(bin, wt, base_sha, head, deadline, DIFF_BYTES)
         .map_err(|e| refuse(format!("could not diff {head} in {}: {e}", wt.display())))
+}
+
+/// The remote-tracking ref of the base of the open PR on `branch` when it
+/// is none of [`git::BASES`]. None for a branch not on origin (no PR is
+/// open on it, so no gh call) or with no open PR. A failed gh call, or a
+/// base this clone has not fetched, refuses: the lane's own lines are not
+/// known then.
+fn pr_base(wt: &Path, branch: Option<&str>) -> Result<Option<String>, CliError> {
+    let on_origin = |b: &str| {
+        let full = format!("refs/remotes/origin/{b}");
+        let found = git::commit(Path::new("git"), wt, &full, Instant::now() + RUN_TIMEOUT);
+        Ok::<_, CliError>(found.map_err(refuse)?.map(|_| full))
+    };
+    let Some(branch) = branch else {
+        return Ok(None);
+    };
+    if on_origin(branch)?.is_none() {
+        return Ok(None);
+    }
+    let jq = ".[0].baseRefName // \"\"";
+    let failed = |why: &str| CliError::Internal(format!("gh pr list: {why}"));
+    let mut cmd = Command::new("gh");
+    cmd.args(["pr", "list", "--head", branch, "--state", "open"]);
+    cmd.args(["--json", "baseRefName", "--jq", jq])
+        .current_dir(wt);
+    let deadline = Instant::now() + FORGE_TIMEOUT;
+    let base = match child::run_input(&mut cmd, None, deadline, 4096) {
+        Ok(done) if done.status.success() => String::from_utf8_lossy(&done.out).trim().to_string(),
+        Ok(done) => return Err(failed(String::from_utf8_lossy(&done.err).trim())),
+        Err(child::Failed::TimedOut) => return Err(failed("timed out")),
+        Err(child::Failed::Spawn(e) | child::Failed::Wait(e)) => {
+            return Err(failed(&e.to_string()));
+        }
+    };
+    if base.is_empty() || git::BASES.contains(&&*format!("origin/{base}")) {
+        return Ok(None);
+    }
+    let missing = || {
+        refuse(format!(
+            "the PR on {branch} is based on {base}, which this clone has not fetched: \
+             git fetch origin {base}"
+        ))
+    };
+    on_origin(&base)?.ok_or_else(missing).map(Some)
 }
 
 /// `check run tests` (or `smoke`, `check` naming the profile's table and
@@ -1345,7 +1411,7 @@ fn run_review(ledger: &Ledger, db: &Path, work: i64, actor: &Actor) -> Result<Ou
             "{e}; a lane on it records reviews with `check record` and `reviews record`"
         ))
     })?;
-    let (base, files) = changed(&wt, item.base_sha.as_deref(), &input.head)?;
+    let (base, files) = changed(&wt, &item, &input.head)?;
     let required = review::required(pipeline, &required_lenses(&wt, &files)?).map_err(refuse)?;
     let bar = test_bar(&wt)?;
     plan.require(pipeline, &required, bar.as_deref());
@@ -1560,7 +1626,7 @@ fn run_verdict(ledger: &Ledger, db: &Path, work: i64, actor: &Actor) -> Result<O
         ))
     })?;
     let (head, store) = (input.head.clone(), Evidence::beside(db));
-    let (base, files) = changed(&wt, item.base_sha.as_deref(), &head)?;
+    let (base, files) = changed(&wt, &item, &head)?;
     let required = review::required(pipeline, &required_lenses(&wt, &files)?).map_err(refuse)?;
     let mut lenses = review::plan(pipeline).map_err(refuse)?;
     lenses.require(pipeline, &required, test_bar(&wt)?.as_deref());
@@ -1640,7 +1706,7 @@ fn run_plan(
         }
     };
     let head = input.head.clone();
-    let (base, files) = changed(&wt, item.base_sha.as_deref(), &head)?;
+    let (base, files) = changed(&wt, &item, &head)?;
     let found = code_globs(Path::new("git"), &wt, Instant::now() + RUN_TIMEOUT)?;
     let globs = found.map_or_else(Vec::new, |f| f.code);
     no_code(&files, &globs, &head, work, planned.is_some())?;
@@ -1878,7 +1944,7 @@ fn change(
     item: &WorkItem,
     head: &str,
 ) -> Result<(Checkout, Facts), CliError> {
-    let (base, files) = changed(wt, item.base_sha.as_deref(), head)?;
+    let (base, files) = changed(wt, item, head)?;
     let base = merge_base(wt, &base, head)?;
     let checkout = lane_checkout(db, wt, item.id, head, Instant::now() + CHECKOUT_TIMEOUT)?;
     let diff = diff(&checkout.dir, &base, head)?;
