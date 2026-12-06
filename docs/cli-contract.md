@@ -905,10 +905,10 @@ lane has no PR recorded, the create gains `--assignee <assignee>` and the edit o
 `git status` gets 120 s, the push's limit (a large repo under load passed 10 s). With none of
 these keys, the gh calls and the body are as above.
 
-`merge --work <id> [--head <sha>] [--rating clean|rework|bad]` is the owner's merge of the lane's PR (its `pr_ref`). `--head` is the head the owner confirms; it defaults to the newest
+`merge --work <id> [--head <sha>] [--rating clean|rework|bad]` is the owner's merge of the lane's PR (its `pr_ref`). `--head` is the head the owner confirms, the full sha or a prefix of at least 7 hex characters; it defaults to the newest
 handoff's commit. It refuses (`invalid_input`, no `gh pr merge`) a session or an agent that has
 claimed or taken over the lane, a lane with no PR, a verdict that is not YES or not on the handoff
-head, a handoff head that is not `--head`, a lane that is not ready (unless its merge is
+head, a `--head` that is not 7 to 40 hex characters (it says to give the full sha), a handoff head that `--head` is not a prefix of (both shas in full), a lane that is not ready (unless its merge is
 recorded), and a PR that GitHub (`gh pr view`) has at another head, closed, or open though
 recorded as merged. Then `gh pr merge <n> -R <owner/repo> --squash --delete-branch
 --match-head-commit <head>` (found on `PATH`, run in the temp dir, 30 s per call, never `--admin`

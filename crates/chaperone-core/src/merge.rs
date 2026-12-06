@@ -97,11 +97,14 @@ pub fn merge(
             short(handed)
         ));
     }
+    if !(7..=40).contains(&head.len()) || !head.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return not(format!(
+            "--head {head} is not a commit sha: give the full sha"
+        ));
+    }
     if !sha_prefix_eq(head, handed, 7..=40, true) {
         return not(format!(
-            "the lane handed off {} since you confirmed {}",
-            short(handed),
-            short(head)
+            "the lane handed off {handed} since you confirmed {head}"
         ));
     }
     if item.pr_ref.as_deref() != Some(pr) {
@@ -127,9 +130,7 @@ pub fn merge(
     let oid = v["headRefOid"].as_str().unwrap_or_default().to_string();
     if !sha_prefix_eq(head, &oid, 7..=40, false) {
         return not(format!(
-            "the PR head moved to {}; the verdict is on {}",
-            short(&oid),
-            short(head)
+            "the PR head moved to {oid}; the verdict is on {head}"
         ));
     }
     // Never --admin or --auto; GitHub refuses a head that moved since.
