@@ -335,7 +335,9 @@ fn the_shim_is_silent_unless_chaperone_answers() {
     }
 }
 
-/// `stop` records the lane session's tokens from its transcript, once.
+/// `stop` records the lane session's tokens from its transcript, once, on
+/// the item it claimed last: `CHAPERONE_WORK` still names the first, now
+/// cancelled (#387).
 #[test]
 fn stop_reports_the_lanes_usage() {
     let lane = Lane::new();
@@ -346,6 +348,7 @@ fn stop_reports_the_lanes_usage() {
     lane.cli(&["work", "create", "--title", "u"]);
     lane.cli(&["work", "claim", "2", "--worktree", cwd]);
     common::restamp(&lane.db, 2, "v21");
+    lane.cli(&["work", "cancel", "1"]);
     let usage = json!({"input_tokens": 5, "cache_read_input_tokens": 7,
         "cache_creation_input_tokens": 1, "output_tokens": 2});
     let lines = [
@@ -357,7 +360,7 @@ fn stop_reports_the_lanes_usage() {
     std::fs::write(project.join("s1.jsonl"), text).unwrap();
     let input = json!({"transcript_path": project.join("s1.jsonl")});
     for _ in 0..2 {
-        assert_eq!(lane.hook(Some("2"), "stop", input.clone()), "");
+        assert_eq!(lane.hook(Some("1"), "stop", input.clone()), "");
     }
     let usage: Vec<Value> = lane
         .events()

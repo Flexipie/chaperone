@@ -109,6 +109,27 @@ impl Ledger {
             )?
             .query_map([work], |r| r.get(0))?
             .collect::<Result<_, _>>()?;
+        // Lanes worked in turn in one worktree split its transcripts by
+        // claim: a message is the lane's whose newest claim is at or before
+        // it, and one before every claim (or with no time) the first's.
+        let claims: Vec<(String, i64)> = self
+            .conn()
+            .prepare(
+                "SELECT e.at, e.lane_id FROM lanes l JOIN events e ON e.lane_id = l.id
+                 WHERE rtrim(l.worktree_path, '/') = ?1
+                   AND e.kind IN ('lane.claimed', 'lane.taken_over')
+                 ORDER BY e.at, e.id",
+            )?
+            .query_map([&worktree], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<Result<_, _>>()?;
+        let split = claims.iter().any(|c| c.1 == work) && claims.iter().any(|c| c.1 != work);
+        let owner = |at: Option<&str>| {
+            let newest = claims
+                .iter()
+                .rev()
+                .find(|c| at.is_some_and(|t| c.0.as_str() <= t));
+            newest.or(claims.first()).map(|c| c.1)
+        };
         let mut out = Reported {
             work_id: work,
             written: 0,
@@ -117,6 +138,9 @@ impl Ledger {
             sessions: found.sessions,
         };
         for usage in found.usage {
+            if split && owner(usage.at.as_deref()) != Some(work) {
+                continue;
+            }
             let key = format!("usage:{work}:{}", usage.message_id);
             if have.contains(&key) {
                 out.existing += 1;

@@ -943,8 +943,9 @@ Claude Code's settings. They print `{dir, plugin, version, ran}` (`uninstall` wi
 
 `hook <event>` is the plugin's Claude Code hook (`plugin/hooks/hooks.json`, run through
 `chaperone-hook.sh`, which is silent without `$CHAPERONE_WORK`, without `chaperone` on `PATH` and
-when the binary fails, so it is what keeps a hook silent). The lane is `$CHAPERONE_WORK`; when it
-is not a number, or the lane is unknown, done, cancelled or on a pipeline before schema 2 (v20),
+when the binary fails, so it is what keeps a hook silent). The lane is the open lane the hook's
+agent and session hold that they claimed last, else `$CHAPERONE_WORK` (the item the session
+started on, #387); when `$CHAPERONE_WORK` is not a number, or the lane is unknown, done, cancelled or on a pipeline before schema 2 (v20),
 it prints nothing and exits 0, as on most errors. It prints the hook's own JSON, not an envelope,
 and opens the ledger read-only for every event but `stop-failure` and `prompt` (and `stop`'s usage write, below). `session-start` prints `additionalContext`: the lane's id, title,
 status, pipeline, branch, head, PR, the ready gates not passing yet (as the lane page reads them)
@@ -1152,7 +1153,7 @@ Where these numbers differ from `lane-stats`:
   can be lower than `lane-stats`. Which transcript row a copied message lands on follows
   the scan order.
 - `lane-stats` splits a session evenly between stack lanes that share a worktree. Here each
-  lane that matches a session records its messages.
+  message goes to the lane claimed at its time (events.md, Usage).
 - `lane-stats` also matches old daisy items by branch name when they have no worktree path.
   Here a lane without `worktree_path` is refused.
 - `lane-stats` reads Claude only. Codex rollouts are counted here, with Codex subagents

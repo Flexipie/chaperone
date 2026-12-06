@@ -1,6 +1,7 @@
 //! `chaperone hook <event>`: the plugin's Claude Code hooks for the lane
-//! named by `CHAPERONE_WORK`, on a schema 2 pipeline (v21 on). Nudges
-//! toward the binary's commands, never gates: anything else prints nothing.
+//! the session claimed last, else `CHAPERONE_WORK`, on a schema 2 pipeline
+//! (v21 on). Nudges toward the binary's commands, never gates: anything
+//! else prints nothing.
 
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -60,7 +61,7 @@ fn report_usage(db: &Path, work: i64, project: PathBuf) {
 /// The hook's answer; for `stop` on a lane it reads, `usage` is set to the
 /// lane and its transcript's folder.
 fn answer(event: HookEvent, db: &Path, usage: &mut Option<(i64, PathBuf)>) -> Option<Value> {
-    let work: i64 = std::env::var("CHAPERONE_WORK").ok()?.parse().ok()?;
+    let spawned: i64 = std::env::var("CHAPERONE_WORK").ok()?.parse().ok()?;
     let mut input = String::new();
     std::io::stdin().read_to_string(&mut input).ok()?;
     let input: Value = serde_json::from_str(&input).ok()?;
@@ -69,6 +70,10 @@ fn answer(event: HookEvent, db: &Path, usage: &mut Option<(i64, PathBuf)>) -> Op
         _ => Ledger::open_read_only(db),
     }
     .ok()?;
+    // CHAPERONE_WORK is the item the session was started on; it may have
+    // claimed the next one since.
+    let actor = ActorArgs::default().resolve();
+    let work = ledger.work_claimed_last(&actor).ok()?.unwrap_or(spawned);
     let item = ledger.work_get(work, &ledger.now().ok()?).ok()?.ok()?;
     if is_terminal(&item.status) || lane_pipeline(&item).ok()?.schema < 2 {
         return None;
