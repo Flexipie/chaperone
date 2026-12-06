@@ -341,6 +341,9 @@ fn a_lane_split_off_without_a_repo_records_its_merge() {
     let (ok, out) = run("t", &["work", "handoff", "2", handoff.to_str().unwrap()]);
     assert!(ok, "{out}");
     assert_eq!(run("s", &["work", "get", "2"]).1["status"], "done");
+    // Done let go of lane 2, so its session holds no lane to take from.
+    let (ok, out) = run("t", &["work", "create", "--title", "f"]);
+    assert!(ok && out["repo_slug"].is_null(), "{out}");
 
     let set = |to: &str| {
         let at = run("u", &["work", "get", "3"]).1["updated_at"].clone();
