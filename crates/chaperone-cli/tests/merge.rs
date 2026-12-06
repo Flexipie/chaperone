@@ -306,6 +306,9 @@ fn a_lane_split_off_without_a_repo_records_its_merge() {
     };
     let repo = |id: &str| run("s", &["work", "get", id]).1["repo_slug"].clone();
     let lane_key = ["--lane", "K:A"];
+    let spec_file = dir.path().join("spec.md");
+    std::fs::write(&spec_file, "# s\n").unwrap();
+    let spec = spec_file.to_str().unwrap();
     for (session, args) in [
         ("s", &["migrate"][..]),
         (
@@ -323,12 +326,30 @@ fn a_lane_split_off_without_a_repo_records_its_merge() {
             &[&["work", "create", "--title", "d"][..], &lane_key].concat(),
         ),
         ("u", &["work", "create", "--title", "e", "--repo", "x/y"]),
+        (
+            "u",
+            &["spec", "create", "--parent", "o/r#1", "--file", spec],
+        ),
+        (
+            "u",
+            &[
+                &["work", "create", "--title", "g", "--spec", "o/r#1"][..],
+                &lane_key,
+            ]
+            .concat(),
+        ),
     ] {
         assert!(run(session, args).0, "{args:?}");
     }
     assert_eq!(
-        ["2", "3", "4", "5"].map(repo),
-        [json!("o/r"), Value::Null, json!("o/r"), json!("x/y")]
+        ["2", "3", "4", "5", "6"].map(repo),
+        [
+            json!("o/r"),
+            Value::Null,
+            json!("o/r"),
+            json!("x/y"),
+            Value::Null
+        ]
     );
     let v = json!({"headRefName": "b", "isCrossRepository": false, "headRefOid": "1234567abc",
         "state": "MERGED", "mergeCommit": {"oid": "abcdef1"}, "mergedAt": "2026-12-05T10:00:00Z"});

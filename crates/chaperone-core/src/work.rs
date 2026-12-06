@@ -1283,7 +1283,8 @@ fn create_payload(input: &CreateInput) -> Result<(Payload, Option<String>), Refu
 }
 
 /// A create with no repo takes the one of the lane its session holds, else
-/// of a lane in the same spec, else of one with the same lane key (#385).
+/// of a lane in the same spec, else of one with the same lane key in the
+/// same spec or, with none, in none: a key is unique only per spec (#385).
 fn inherited_repo(
     conn: &Connection,
     actor: &Actor,
@@ -1292,7 +1293,8 @@ fn inherited_repo(
 ) -> rusqlite::Result<Option<String>> {
     conn.query_row(
         "SELECT repo_slug FROM lanes WHERE repo_slug IS NOT NULL
-           AND ((agent = ?1 AND session = ?2) OR spec_id = ?3 OR lane_key = ?4)
+           AND ((agent = ?1 AND session = ?2) OR spec_id = ?3
+                OR (spec_id IS ?3 AND lane_key = ?4))
          ORDER BY agent = ?1 AND session = ?2 DESC, spec_id = ?3 DESC, id DESC LIMIT 1",
         rusqlite::params![actor.agent, actor.session, spec_id, lane_key],
         |r| r.get(0),
