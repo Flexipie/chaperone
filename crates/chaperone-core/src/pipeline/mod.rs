@@ -363,7 +363,7 @@ mod tests {
     const LEAN1: &str = include_str!("../../../../pipelines/lean1.toml");
     const LEAN1_HASH: &str = "19c0c1c1ff31d524153d53fa809cccacef297b962b650131c9d25c88738b40c8";
     const LEAN2: &str = include_str!("../../../../pipelines/lean2.toml");
-    const LEAN2_HASH: &str = "a5972654f4e756d013370c61115f94564937ef77e9aea4fe28aa891b2dfa72da";
+    const LEAN2_HASH: &str = "a071b1d80ba7723c945b1a37ca91298e107ba5caabc068f380a99a29d251a01f";
 
     const MINI: &str = r#"
 schema = 1
@@ -454,8 +454,8 @@ requires = ["a"]
         assert_eq!(p.limits.get(crate::plan::ANSWER_ALL), Some(&0));
     }
 
-    /// lean2 is lean1 with no plan check session, two rechecks, and a ready
-    /// row that takes a spent review's no.
+    /// lean2 is lean1 with no plan check session, two rechecks, a ready row
+    /// that takes a spent review's no, and the outside reviewer's gate.
     #[test]
     fn lean2_loads_with_pinned_hash() {
         let p = Pipeline::load_with_prompts(LEAN2, PROMPT_FILES).unwrap();
@@ -465,6 +465,7 @@ requires = ["a"]
         assert!(crate::plan::plan(&p).is_err());
         assert!(p.gates.contains_key("review_spent"));
         assert!(!p.gates.contains_key("plan_ok"));
+        assert!(p.gates.contains_key("pr_review_labelled"));
     }
 
     #[test]

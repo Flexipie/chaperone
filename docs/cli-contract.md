@@ -802,7 +802,7 @@ It prints what `check record` prints.
 the lane; the newest one, the owner's or the harness's extra round, is that lane's limit, in place of the pipeline's. `--rounds` is
 required with `rounds` and refused with `plan` and `size`, as `--lines` is refused with `rounds`.
 
-On v21 (not lean1, #377) the ready row also needs `pr_review_labelled` (#349), last: `pr_review.unlabelled`, the
+On v21 and lean2 (#390; not lean1, #377) the ready row also needs `pr_review_labelled` (#349), last: `pr_review.unlabelled`, the
 findings of the lane's newest daisy `pr_review` that ran (by job) still `open` with no
 `finding label`, is 0. It is 0 with no such review, so a lane whose repo has daisy off, or whose
 review never ran (daisy down, failed, timed out: `reviews record --none`), is never held by it.

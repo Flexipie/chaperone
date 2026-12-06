@@ -96,6 +96,7 @@ fn lane_page_reads_handoff_and_gates() {
             ("smoke_or_no_code", false),
             ("yes_or_spent", false),
             ("verdict_on_head", false),
+            ("pr_review_labelled", true),
         ]
     );
 
