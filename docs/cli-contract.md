@@ -1003,9 +1003,10 @@ runs `reviews record` can point it at any program.
 
 `review eval` scores the reviewer on a checked-in set of past changes (`evals/review.toml`,
 or `--set`): each `[[entry]]` names `repo`, `base` (its merge base), `head`, `goal` and,
-when it has a bug the review must find, `bug = {paths, words, what}`, and optionally `known`, a
-list of the same shape for real leftovers a review may find (an older binary refuses a set that
-has it). For each entry the
+when it has bugs the review must find, `bug = {paths, words, what}` or a list of them, and
+optionally `known`, a list of the same shape for real leftovers a review may find, and
+`noise`, a list of the same shape for findings a lane judged wrong or not mattering (an older
+binary refuses a set that has `known`, `noise` or a `bug` list). For each entry the
 lenses of the pipeline `--pipeline` names (default: the one a claim stamps, `pipeline current`;
 an id this binary lacks, or one that cannot review, is refused), and the `[[review.required]]` lenses the clone's base profile requires of the change, run in a fresh checkout of `head` fetched from
 `<--repos>/<repo name>` (`checkouts/eval-<pid>-<name>` beside the ledger, removed after),
@@ -1015,25 +1016,29 @@ session reviews with no verifier, so every finding of a blocking severity stands
 when its severity blocks and the verifier did not rule it `refuted` or `unproven`. A
 standing finding one of the entry's `known` matches (as `bug` matches) is listed under
 `known` with that one's `what` and not scored. The rest decide the run: `hit` (a standing
-finding on one of `paths` whose title or body has one of `words`, any case), `miss`,
+finding on one of a bug's `paths` whose title or body has one of its `words`, any case, for
+any of the entry's bugs), `miss`,
 `false_alarm` (a clean entry with a standing finding), `convention` (a clean entry whose
 standing findings are all the `design_tests` lens's), `clean`, `skipped` (no clone, or a
 commit the clone lacks) or `error` (a session did not run). Each entry is reviewed `--runs`
 times (default 1) in one checkout. `data` is `{pipeline: {id, hash}, runs, entries: [{name,
-run, outcome, why?, findings, known, bug, fallbacks, tokens}], per_entry: {name: {outcome: k}},
-totals, tokens, score, mean, unused_known}`: a row per entry per run (`run` from 1, `bug` the entry's `what`, null
-for a clean one, `fallbacks` the sessions another engine answered, a lane review's
+run, outcome, why?, findings, known, bug, found, noise, standing, fallbacks, tokens}], per_entry: {name: {outcome: k}},
+totals, tokens, score, mean, unused_known}`: a row per entry per run (`run` from 1, `bug` the `what` of each of the
+entry's bugs, `[]` for a clean one, `found` how many of them a finding matched, `noise` how many
+of the rest of the standing findings a `noise` matches, `standing` every standing finding, `fallbacks` the sessions another engine answered, a lane review's
 `fallback_from`, `tokens` what that run's sessions used: `uncached_input`, `cache_write`,
 `cache_read` and `output` summed over its lens, fallback and verifier sessions, null when none
 reported it (Codex reports no `cache_write`), and `sessions`; a `skipped` row has none),
 top-level `tokens` the same summed over every row, `per_entry` each entry's outcomes as k of `runs` and its `fallbacks` when
-any, `totals` over every row with `fallbacks` summed, `score`
+any, `totals` over every row with `fallbacks` summed, and
+`bugs`, `found`, `noise` and `standing` summed over the rows reviewed (not `skipped` or
+`error`), `score`
 hit plus clean over the rows scored (`convention`, `skipped` and `error` are not), and
 `mean` the score of one run, (hit + clean) / rows scored x entries not skipped, to two
 decimals; `unused_known` lists `{name, what}` for each `known` that matched in no run of an
 entry with a run that was reviewed (not `error`), so a matcher worded out of date shows. It never opens the ledger; prompts and
 answers go to the evidence store beside it. `--only` with no such entry is refused
-(`invalid_input`), as is a set that does not parse, a `bug` or `known` with no `paths`, two entries with one name or two `known` of an entry
+(`invalid_input`), as is a set that does not parse, a `bug`, `known` or `noise` with no `paths` or no `words`, two entries with one name or two `known` of an entry
 with one `what`, or a CLI the pipeline uses that cannot
 start.
 
