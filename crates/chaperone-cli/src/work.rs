@@ -119,6 +119,7 @@ pub fn run(
             spec,
             lane,
             lane_pos,
+            repo,
             expected_updated_at,
             dry_run,
             actor,
@@ -135,6 +136,7 @@ pub fn run(
                 lane_key: lane,
                 lane_pos,
                 head_sha: None,
+                repo,
             };
             one(ledger.work_update(
                 &actor.resolve(),

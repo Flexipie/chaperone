@@ -451,6 +451,10 @@ pub enum WorkCmd {
         lane: Option<String>,
         #[arg(long)]
         lane_pos: Option<i64>,
+        /// The repo the work happens in, for a lane created with none; a
+        /// lane's repo is set once
+        #[arg(long)]
+        repo: Option<String>,
         #[arg(long)]
         expected_updated_at: String,
         /// Run the real write and roll it back; meta.dry_run is true
