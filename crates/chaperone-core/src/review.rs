@@ -1721,6 +1721,19 @@ pub fn rechecks(ledger: &Ledger, work: i64) -> Result<i64, LedgerError> {
     rechecks_in(ledger.conn(), work)
 }
 
+/// The new heads `pr open` pushed to lane `work`'s PR after the one it
+/// opened it on; None while the lane has opened no PR.
+pub fn pr_rounds(ledger: &Ledger, work: i64) -> Result<Option<i64>, LedgerError> {
+    let sql = "SELECT (SELECT count(DISTINCT payload_json->>'head_sha') FROM events
+                 WHERE lane_id = ?1 AND kind = 'lane.updated' AND id > o.id
+                   AND payload_json->>'head_sha' IS NOT o.payload_json->>'head_sha')
+               FROM events o WHERE lane_id = ?1 AND kind = 'pr.opened' ORDER BY id LIMIT 1";
+    Ok(ledger
+        .conn()
+        .query_row(sql, [work], |r| r.get(0))
+        .optional()?)
+}
+
 fn rechecks_in(conn: &Connection, work: i64) -> Result<i64, LedgerError> {
     let sql = format!("SELECT count(*) FROM events WHERE {RECHECK}");
     Ok(conn.query_row(&sql, [work], |r| r.get(0))?)

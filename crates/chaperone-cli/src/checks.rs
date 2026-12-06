@@ -334,7 +334,11 @@ pub fn verify(ledger: &Ledger, db: &Path, work: i64, actor: &Actor) -> Result<Ou
         stopped = no;
     }
     let elapsed_ms = round.elapsed().as_millis() as u64;
-    one(json!({"work_id": work, "steps": steps, "stopped": stopped, "elapsed_ms": elapsed_ms}))
+    let rounds = pr_rounds(ledger, &item, work)?;
+    one(
+        json!({"work_id": work, "steps": steps, "stopped": stopped, "elapsed_ms": elapsed_ms,
+               "pr_rounds": rounds}),
+    )
 }
 
 /// What verify adds to a review that leaves findings blocking when the lane
@@ -588,16 +592,35 @@ pub fn pr_open(
         None => pr_of(&out)
             .ok_or_else(|| CliError::Internal(format!("gh pr create: no PR URL in {out:?}")))?,
     };
-    if item.pr_ref.is_none() {
-        let input = UpdateInput {
-            pr_ref: Some(pr.clone()),
-            head_sha: Some(head.clone()),
-            ..UpdateInput::default()
-        };
-        ledger.work_update(actor, work, &input, None, None, false)??;
-    }
+    let input = UpdateInput {
+        pr_ref: item.pr_ref.is_none().then(|| pr.clone()),
+        head_sha: Some(head.clone()),
+        ..UpdateInput::default()
+    };
+    ledger.work_update(actor, work, &input, None, None, false)??;
     let created = item.pr_ref.is_none() && listed.is_none();
-    one(json!({"work_id": work, "pr": pr, "head": head, "created": created, "steps": steps}))
+    let rounds = pr_rounds(ledger, &item, work)?;
+    one(
+        json!({"work_id": work, "pr": pr, "head": head, "created": created, "steps": steps,
+               "pr_rounds": rounds}),
+    )
+}
+
+/// `rounds since pr open N of R`: the heads `pr open` pushed after the
+/// first ([`review::pr_rounds`]) against the pipeline's `rechecks`; at the
+/// cap the lane hands off ready. None with no PR or no `rechecks`.
+fn pr_rounds(ledger: &Ledger, item: &WorkItem, work: i64) -> Result<Option<String>, CliError> {
+    let plan = review::plan(lane_pipeline(item)?).ok();
+    let Some((_, cap)) = plan.and_then(|p| p.recheck) else {
+        return Ok(None);
+    };
+    Ok(review::pr_rounds(ledger, work)?.map(|n| {
+        let rounds = format!("rounds since pr open {n} of {cap}");
+        match n >= cap {
+            true => rounds + "; at the cap: hand off ready with what is open listed",
+            false => rounds,
+        }
+    }))
 }
 
 // gh names a PR by its URL: https://github.com/<owner>/<repo>/pull/<n>.

@@ -74,7 +74,7 @@ Beside step 7's CI watch, in the background: `/Applications/daisy.app/Contents/M
 reviews wait --pr <owner/repo#N> --timeout-secs 1200`. Then:
 - `done` true, status `reviewed` or `posted`: `chaperone reviews record --work <N> --job
   <job_id>`. A finding (`check` `pr_review`) a user or production would meet is fixed (inside
-  step 7's fix rounds) and labelled `--outcome fixed --reason "<the commit>"`; any other
+  step 7's rounds) and labelled `--outcome fixed --reason "<the commit>"`; any other
   `--outcome wrong|intentional|did_not_matter`, with `chaperone finding label`.
 - Exit 5 (daisy not running), status `failed` or `cancelled`, or `done` false at the timeout:
   `chaperone reviews record --work <N> --none "<why, and the job if one>"`.
