@@ -9,7 +9,7 @@ the outcome you give it (`finding label`, SKILL.md step 7). A comment one you de
 shorten in a commit you make anyway, never disputing it.
 
 `chaperone finding list --work <N>` lists every finding of every complete review of the lane,
-any commit's (on v21 also its newest daisy PR review's, `check` `pr_review`): `check_event_id`,
+any commit's (also its newest outside PR review's, `check` `pr_review`): `check_event_id`,
 `finding_key`, `severity`, `title`, `body`, `path`, `line`, `head_sha` (the commit it was
 raised on), `status`, and `blocks`, true for exactly the ones verify's "N finding(s) still
 block" counts. `chaperone check run verdict --work <N>` replays the verdict: `decision`,
@@ -68,16 +68,23 @@ before the recheck). Then 5 and verify, which rechecks it. Defer what the rechec
 (`--kind deferred --ref "recheck <event>"`), never with another commit; an `owner:` one, or a
 `no`: Needs you.
 
-## Daisy's PR review (v21, base profile `[review]` `daisy = true`)
+## The outside PR review (v21, lean2; base profile `[review]` `daisy = true`)
 
-Beside step 7's CI watch, in the background: `/Applications/daisy.app/Contents/MacOS/daisy-cli
-reviews wait --pr <owner/repo#N> --timeout-secs 1200`. Then:
+Beside step 7's CI watch, after every `pr open` push, in the background:
+`/Applications/daisy.app/Contents/MacOS/daisy-cli reviews wait --pr <owner/repo#N>
+--timeout-secs 1200` (it waits for the review of the PR's current head). Then:
 - `done` true, status `reviewed` or `posted`: `chaperone reviews record --work <N> --job
-  <job_id>`. A finding (`check` `pr_review`) a user or production would meet is fixed (inside
-  step 7's fix rounds) and labelled `--outcome fixed --reason "<the commit>"`; any other
-  `--outcome wrong|intentional|did_not_matter`, with `chaperone finding label`.
-- Exit 5 (daisy not running), status `failed` or `cancelled`, or `done` false at the timeout:
-  `chaperone reviews record --work <N> --none "<why, and the job if one>"`.
+  <job_id>`. A finding (`check` `pr_review`) a user or production would meet is fixed inside
+  step 7's fix rounds (commit, 5, 6, `pr open`, wait again) and labelled `--outcome fixed
+  --reason "<the commit>"`; any other `--outcome wrong|intentional|did_not_matter`, with
+  `chaperone finding label`. Once the fix rounds are spent, label each one still open
+  `intentional` with the reason `fix rounds spent` and go ready: the PR body lists them for
+  the owner, and they are never a Needs you or a waiver.
+- Exit 5 (the reviewer's app not running), status `failed` or `cancelled`, or `done` false at
+  the timeout: `chaperone reviews record --work <N> --none "<why, and the job if one>"`.
 - Then `chaperone pr open --work <N>` again, so the PR body shows the review and each outcome.
   Ready is refused (`pr_review_labelled`) while a finding of the newest recorded review has no
   outcome.
+
+A lane that did this has handled the outside review itself: the orchestrator does not relay
+its findings back as a send-back.

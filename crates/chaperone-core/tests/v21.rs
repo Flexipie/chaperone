@@ -229,9 +229,15 @@ fn a_v21_lane_whose_pr_merged_is_done_without_a_verdict() {
 /// Daisy's PR review holds ready while a finding of the newest one that ran
 /// has no outcome (#349). No review, or only a record of why there is none,
 /// holds nothing; the lane labels each finding, a blocker `fixed` included.
+/// lean2 holds it the same way (#390).
 #[test]
 fn ready_waits_for_an_outcome_on_each_daisy_finding() {
-    let lane = Gated::on("v21", "code");
+    for pipeline in ["v21", "lean2"] {
+        waits_for_outcomes(Gated::on(pipeline, "code"));
+    }
+}
+
+fn waits_for_outcomes(lane: Gated) {
     lane.diff(HEAD, 5, true);
     let review = lane.run("review", HEAD, json!({"complete": true})).event_id;
     lane.rule(&lane.owner, review, "correctness-blocker", "refuted");
