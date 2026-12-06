@@ -913,6 +913,23 @@ impl Ledger {
             .optional()?)
     }
 
+    /// The first queued item, by `lane_pos`, on `id`'s spec and lane key;
+    /// none for an item with no lane key.
+    pub fn work_next_in_lane(&self, id: i64) -> Result<Option<i64>, LedgerError> {
+        Ok(self
+            .conn()
+            .query_row(
+                "SELECT n.id FROM lanes l
+                 JOIN lanes n ON n.spec_id IS l.spec_id AND n.lane_key = l.lane_key
+                 WHERE l.id = ?1 AND n.status = 'queued'
+                 ORDER BY n.lane_pos IS NULL, n.lane_pos, n.id
+                 LIMIT 1",
+                [id],
+                |r| r.get(0),
+            )
+            .optional()?)
+    }
+
     /// Whether the lane's current PR has a `pr.merged`: a lane that took
     /// another PR since reads false.
     pub fn work_pr_merged(&self, id: i64) -> Result<bool, LedgerError> {

@@ -75,8 +75,16 @@ fn answer(event: HookEvent, db: &Path, usage: &mut Option<(i64, PathBuf)>) -> Op
     let actor = ActorArgs::default().resolve();
     let work = ledger.work_claimed_last(&actor).ok()?.unwrap_or(spawned);
     let item = ledger.work_get(work, &ledger.now().ok()?).ok()?.ok()?;
-    if is_terminal(&item.status) || lane_pipeline(&item).ok()?.schema < 2 {
+    if lane_pipeline(&item).ok()?.schema < 2 {
         return None;
+    }
+    if is_terminal(&item.status) {
+        return match (event, item.status.as_str()) {
+            (HookEvent::Stop, "done") if input["stop_hook_active"] != true => {
+                move_on(&ledger, work)
+            }
+            _ => None,
+        };
     }
     let head = || observed_head(item.worktree_path.as_deref(), item.branch.as_deref());
     match event {
@@ -195,6 +203,24 @@ fn answer(event: HookEvent, db: &Path, usage: &mut Option<(i64, PathBuf)>) -> Op
             None
         }
     }
+}
+
+/// A done lane's next queued item (#393): spawn prompts a lane with
+/// several keys for its first only.
+fn move_on(ledger: &Ledger, work: i64) -> Option<Value> {
+    let next = ledger.work_next_in_lane(work).ok()??;
+    let key = ledger
+        .work_get(next, &ledger.now().ok()?)
+        .ok()?
+        .ok()?
+        .source_key;
+    let key = key.unwrap_or_else(|| format!("work {next}"));
+    let reason = format!(
+        "Work {work} is done; its lane's next item, {key} (work {next}), is queued. Fetch the \
+         base branch, switch this worktree to a fresh branch off it, then invoke the \
+         chaperone:lane skill with `{key} --work {next}`."
+    );
+    Some(json!({"decision": "block", "reason": reason}))
 }
 
 /// How the prompts chaperone's own tools send start: an owner's
