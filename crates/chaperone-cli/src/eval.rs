@@ -18,7 +18,7 @@ use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
 use crate::checks::{
-    CHECKOUT_TIMEOUT, Checkout, agents, changed, code, diff, refuse, required_lenses,
+    CHECKOUT_TIMEOUT, Checkout, agents, code, commit_files, diff, refuse, required_lenses,
 };
 use crate::output::{CliError, Outcome};
 
@@ -250,7 +250,7 @@ fn review_one(
     e: &Entry,
     store: &Evidence,
 ) -> Result<(&'static str, Value), CliError> {
-    let (base, files) = changed(dir, Some(&e.base), &e.head)?;
+    let (base, files) = commit_files(dir, Some(&e.base), &e.head)?;
     // As a lane measures it: code and test lines, by the clone's base
     // profile; none with a file git counts no lines of.
     let found = code_globs(Path::new("git"), clone, Instant::now() + CHECKOUT_TIMEOUT)?;

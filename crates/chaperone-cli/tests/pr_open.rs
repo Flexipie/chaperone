@@ -98,12 +98,14 @@ fn lane_on(pipeline: &str, create: &[&str], pr: &str) -> Lane {
     std::fs::create_dir(&bin).unwrap();
     let (log, body) = (dir.path().join("gh.log"), dir.path().join("body.md"));
     let (opened, title) = (dir.path().join("opened"), dir.path().join("title"));
+    let base = dir.path().join("base");
     let gh = bin.join("gh");
     std::fs::write(
         &gh,
         format!(
             "#!/bin/sh\necho \"$*\" >> {log:?}\ncase $2 in\n\
-             list) cat {opened:?} 2>/dev/null;;\n\
+             list) case $* in *baseRefName*) cat {base:?} 2>/dev/null || echo main\n\
+             grep -qx fail {base:?} 2>/dev/null && exit 1;; *) cat {opened:?} 2>/dev/null;; esac;;\n\
              create) cat > {body:?}; echo https://github.com/o/r/pull/7 > {opened:?}; exit 1;;\n\
              edit) cat > {body:?};;\nuser) echo me;;\nview) cat {title:?};;\nesac\nexit 0\n"
         ),
@@ -177,8 +179,13 @@ fn pr_open_creates_the_pr_from_ledger_facts() {
         (&out["pr"], &out["head"], &out["created"]),
         (&json!("o/r#7"), &json!(head), &json!(false))
     );
+    let base =
+        "pr list --head feat --state open --json baseRefName --jq .[0].baseRefName // \"\"\n";
     let edit = "pr edit 7 --repo o/r --body-file -\n";
-    assert_eq!(lane.file("gh.log"), [list, create, list, edit].concat());
+    assert_eq!(
+        lane.file("gh.log"),
+        [list, create, base, list, edit].concat()
+    );
     let body = "t\n\n- Size: 1 code lines added, 0 removed, and 0 test lines in 1 files\n- Tests: left to CI\n\
          - Plan check: skipped (waived)\n- Smoke: none\n- Tokens: none recorded\n\nMade by `chaperone pr open` from the ledger.\n";
     assert_eq!(lane.file("body.md"), body);
@@ -187,9 +194,45 @@ fn pr_open_creates_the_pr_from_ledger_facts() {
     assert_eq!(lane.run("lane", &open).0, 0);
     assert_eq!(
         lane.file("gh.log"),
-        [list, create, list, edit, edit].concat()
+        [list, create, base, list, edit, base, edit].concat()
     );
     assert_eq!(lane.opened(), [head]);
+}
+
+/// A stack's second layer: `feat` on `lower`, both on origin. With no open
+/// PR it measures against main as before; its PR based on `lower` then
+/// measures its own commit only, and one on `main` main again. A failed gh call, or a base
+/// this clone has not fetched, refuses.
+#[test]
+fn a_stacked_layer_diffs_against_its_prs_base() {
+    let lane = lane(&[], "");
+    let wt = &lane.wt;
+    git(
+        wt,
+        &["checkout", "-qb", "lower", "main"],
+        &[("low.rs", b"x\ny\n")],
+    );
+    git(wt, &["add", "low.rs"], &[]);
+    git(wt, &["commit", "-qm", "lower"], &[]);
+    git(wt, &["checkout", "-qB", "feat"], &[]);
+    git(wt, &["commit", "-qam", "feat"], &[("lib.rs", b"a\nb\n")]);
+    git(wt, &["push", "-q", "origin", "lower", "feat"], &[]);
+    let diff = |base: &str| {
+        std::fs::write(lane.dir.path().join("base"), base).unwrap();
+        let (code, out) = lane.run("lane", &["check", "run", "diff", "--work", "1"]);
+        let p = &out["payload"];
+        (code, json!([p["base"], p["files"], p["code_lines"]]), out)
+    };
+    assert_eq!(diff("").1, json!(["origin/main", 2, 3]));
+    let (code, got, out) = diff("lower\n");
+    assert_eq!(code, 0, "{out}");
+    assert_eq!(got, json!(["refs/remotes/origin/lower", 1, 1]));
+    assert_eq!(diff("main\n").1, json!(["origin/main", 2, 3]));
+    let (code, _, err) = diff("fail\n");
+    assert_eq!((code, &err["code"]), (1, &json!("internal")), "{err}");
+    let (code, _, err) = diff("gone\n");
+    let says = err["message"].as_str().unwrap();
+    assert!(code == 1 && says.contains("git fetch origin gone"), "{err}");
 }
 
 /// A dirty worktree and a diff with a file git counts no lines of are each
@@ -767,7 +810,9 @@ fn pr_open_follows_the_base_profiles_pr_rules() {
     assert_eq!(run(&[]).0, 0);
     let view = "pr view 7 --repo o/r --json title --jq .title\n";
     let edit = "pr edit 7 --repo o/r --body-file -\n";
-    let log = [list, &create, list, &recovered, view, edit].concat();
+    let base =
+        "pr list --head feat --state open --json baseRefName --jq .[0].baseRefName // \"\"\n";
+    let log = [list, &create, base, list, &recovered, view, base, edit].concat();
     assert_eq!(lane.file("gh.log"), log);
     let led = "linear: [CORE-12](https://l/CORE-12)\n\nt\n\nTracker: CORE-12\n\n- Size";
     assert!(
