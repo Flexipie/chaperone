@@ -214,6 +214,8 @@ pub struct UpdateInput {
     /// The commit a first PR is opened on (`pr open`); else the latest
     /// handoff's.
     pub head_sha: Option<String>,
+    /// Set once: a lane with a repo refuses another.
+    pub repo: Option<String>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -236,7 +238,7 @@ impl Ledger {
         at: Option<&str>,
         dry_run: bool,
     ) -> Checked<WorkItem> {
-        let (payload, key) = match create_payload(input) {
+        let (mut payload, key) = match create_payload(input) {
             Ok(v) => v,
             Err(r) => return Ok(Err(r)),
         };
@@ -256,6 +258,9 @@ impl Ledger {
                     },
                     None => None,
                 };
+                if payload.repo.is_none() {
+                    payload.repo = inherited_repo(conn, actor, spec_id, &payload.lane_key)?;
+                }
                 Ok(Ok(Mutation::Event {
                     kind: EventKind::LaneCreated,
                     lane_id: None,
@@ -483,6 +488,14 @@ impl Ledger {
                 if let Some(to) = to {
                     put(&mut p.changed, field, from, to);
                 }
+            }
+            if let Some(repo) = trimmed(&input.repo) {
+                if let Some(held) = item.repo_slug.as_ref().filter(|r| **r != repo) {
+                    return Ok(Err(Refusal::InvalidInput(format!(
+                        "work item {id} is in {held}; its repo is set once"
+                    ))));
+                }
+                put(&mut p.changed, "repo_slug", &item.repo_slug, repo);
             }
             if let Some(spec) = spec_id {
                 put(&mut p.changed, "spec_id", item.spec_id, spec);
@@ -1267,6 +1280,24 @@ fn create_payload(input: &CreateInput) -> Result<(Payload, Option<String>), Refu
         ..Payload::default()
     };
     Ok((payload, key))
+}
+
+/// A create with no repo takes the one of the lane its session holds, else
+/// of a lane in the same spec, else of one with the same lane key (#385).
+fn inherited_repo(
+    conn: &Connection,
+    actor: &Actor,
+    spec_id: Option<i64>,
+    lane_key: &Option<String>,
+) -> rusqlite::Result<Option<String>> {
+    conn.query_row(
+        "SELECT repo_slug FROM lanes WHERE repo_slug IS NOT NULL
+           AND ((agent = ?1 AND session = ?2) OR spec_id = ?3 OR lane_key = ?4)
+         ORDER BY agent = ?1 AND session = ?2 DESC, spec_id = ?3 DESC, id DESC LIMIT 1",
+        rusqlite::params![actor.agent, actor.session, spec_id, lane_key],
+        |r| r.get(0),
+    )
+    .optional()
 }
 
 /// `TEAM-123`: 2 to 10 uppercase letters, a dash, digits.

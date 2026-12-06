@@ -32,6 +32,7 @@ pub(super) const LANE_COLUMNS: &[&str] = &[
     "port_base",
     "port_count",
     "viewer_hint",
+    "repo_slug",
 ];
 
 /// The `LANE_COLUMNS` that store an integer; the rest store text.

@@ -273,3 +273,88 @@ fn work_merged_on_v21_records_what_github_shows() {
     );
     assert_eq!(run(&["work", "get", "1"]).1["pr_ref"], "o/r#6");
 }
+
+/// A lane created with no --repo takes the repo of the lane its session
+/// holds, or of one with its lane key, so its merge records and its done
+/// handoff passes (#385). One with nothing to take is given a repo once.
+#[test]
+fn a_lane_split_off_without_a_repo_records_its_merge() {
+    let dir = tempfile::tempdir().unwrap();
+    let (db, bin, view) = (
+        dir.path().join("ledger.db"),
+        dir.path().join("bin"),
+        dir.path().join("view.json"),
+    );
+    std::fs::create_dir(&bin).unwrap();
+    let gh = bin.join("gh");
+    std::fs::write(&gh, format!("#!/bin/sh\ncat {view:?}\n")).unwrap();
+    let mode = std::os::unix::fs::PermissionsExt::from_mode(0o755);
+    std::fs::set_permissions(&gh, mode).unwrap();
+    let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
+    let run = |session: &str, args: &[&str]| -> (bool, Value) {
+        let out = Command::new(BIN)
+            .arg("--db")
+            .arg(&db)
+            .args(args)
+            .envs([("DAISY_AGENT", "lane"), ("DAISY_SESSION", session)])
+            .env("PATH", &path)
+            .output()
+            .unwrap();
+        let ok = out.status.success();
+        let v: Value = serde_json::from_slice(if ok { &out.stdout } else { &out.stderr }).unwrap();
+        (ok, v[if ok { "data" } else { "error" }].clone())
+    };
+    let repo = |id: &str| run("s", &["work", "get", id]).1["repo_slug"].clone();
+    let lane_key = ["--lane", "K:A"];
+    for (session, args) in [
+        ("s", &["migrate"][..]),
+        (
+            "s",
+            &[
+                "work", "create", "--title", "a", "--repo", "o/r", "--lane", "K:A",
+            ],
+        ),
+        ("s", &["work", "claim", "1"]),
+        ("s", &["work", "create", "--title", "b"]),
+        ("t", &["work", "claim", "2", "--branch", "b"]),
+        ("u", &["work", "create", "--title", "c"]),
+        (
+            "u",
+            &[&["work", "create", "--title", "d"][..], &lane_key].concat(),
+        ),
+        ("u", &["work", "create", "--title", "e", "--repo", "x/y"]),
+    ] {
+        assert!(run(session, args).0, "{args:?}");
+    }
+    assert_eq!(
+        ["2", "3", "4", "5"].map(repo),
+        [json!("o/r"), Value::Null, json!("o/r"), json!("x/y")]
+    );
+    let v = json!({"headRefName": "b", "isCrossRepository": false, "headRefOid": "1234567abc",
+        "state": "MERGED", "mergeCommit": {"oid": "abcdef1"}, "mergedAt": "2026-12-05T10:00:00Z"});
+    std::fs::write(&view, v.to_string()).unwrap();
+    let (ok, out) = run("t", &["work", "merged", "2", "--pr", "o/r#7"]);
+    assert!(ok, "{out}");
+    let handoff = dir.path().join("done.json");
+    let body = json!({"summary": "s", "status": "done", "commit": "1234567abc"});
+    std::fs::write(&handoff, body.to_string()).unwrap();
+    let (ok, out) = run("t", &["work", "handoff", "2", handoff.to_str().unwrap()]);
+    assert!(ok, "{out}");
+    assert_eq!(run("s", &["work", "get", "2"]).1["status"], "done");
+
+    let set = |to: &str| {
+        let at = run("u", &["work", "get", "3"]).1["updated_at"].clone();
+        let cas = ["--expected-updated-at", at.as_str().unwrap()];
+        run(
+            "u",
+            &[&["work", "update", "3", "--repo", to][..], &cas].concat(),
+        )
+    };
+    assert!(set("o/r").0);
+    let (ok, err) = set("x/y");
+    assert!(
+        !ok && err["message"] == "work item 3 is in o/r; its repo is set once",
+        "{err}"
+    );
+    assert_eq!(repo("3"), "o/r");
+}
