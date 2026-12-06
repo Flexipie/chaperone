@@ -960,13 +960,14 @@ fn pr_open_lists_the_findings_still_blocking_and_a_no() {
 
 /// Lane 257's over-cap path (#388): rounds after the PR opened went on past
 /// the rechecks, uncounted. Each new head `pr open` pushes after the first
-/// is a round, and from the cap on the lane is told to hand off ready.
+/// is a round, but not one pushed `--ci-fix`, and from the cap on the lane
+/// is told to hand off ready.
 #[test]
 fn pr_open_counts_rounds_since_the_pr_opened_against_the_rechecks() {
     let lane = lane_on("lean2", &[], "");
     let open = ["pr", "open", "--work", "1"];
     lane.run("lane", &open);
-    let rounds = |n: usize| {
+    let rounds = |n: usize, extra: &[&str]| {
         if n > 0 {
             let line = format!("a\nb\n{n}\n");
             git(
@@ -975,20 +976,22 @@ fn pr_open_counts_rounds_since_the_pr_opened_against_the_rechecks() {
                 &[("lib.rs", line.as_bytes())],
             );
         }
-        let (code, out) = lane.run("lane", &open);
+        let (code, out) = lane.run("lane", &[&open[..], extra].concat());
         assert_eq!(code, 0, "{out}");
         out["pr_rounds"].clone()
     };
     let ready = "; at the cap: hand off ready with what is open listed";
-    assert_eq!(rounds(0), json!("rounds since pr open 0 of 2"));
-    assert_eq!(rounds(1), json!("rounds since pr open 1 of 2"));
-    assert_eq!(rounds(0), json!("rounds since pr open 1 of 2"));
+    assert_eq!(rounds(0, &[]), json!("rounds since pr open 0 of 2"));
+    assert_eq!(rounds(1, &[]), json!("rounds since pr open 1 of 2"));
+    assert_eq!(rounds(0, &[]), json!("rounds since pr open 1 of 2"));
+    let ci = ["--ci-fix"];
+    assert_eq!(rounds(2, &ci), json!("rounds since pr open 1 of 2"));
     assert_eq!(
-        rounds(2),
+        rounds(3, &[]),
         json!(format!("rounds since pr open 2 of 2{ready}"))
     );
     assert_eq!(
-        rounds(3),
+        rounds(4, &[]),
         json!(format!("rounds since pr open 3 of 2{ready}"))
     );
 }

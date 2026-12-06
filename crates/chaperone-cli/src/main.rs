@@ -82,11 +82,13 @@ fn run(cli: Cli, meta: &mut Meta) -> Result<Outcome, CliError> {
             work,
             title,
             draft,
+            ci_fix,
             actor,
         }) => {
             let ledger = Ledger::open(&path)?;
             let gh = Path::new("gh");
-            checks::pr_open(&ledger, &path, work, title, draft, gh, &actor.resolve())
+            let actor = actor.resolve();
+            checks::pr_open(&ledger, &path, work, (title, draft, ci_fix), gh, &actor)
         }
         Cmd::Merge {
             work,

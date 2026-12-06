@@ -175,7 +175,7 @@ output, not its exit (red and none both exit 1):
 - Red: a known flake (`pipeline-profile --section "Known flakes"`; none listed or no such
   command, every failure is real) gets one rerun (`gh run rerun <run> --failed`) and its
   citation in the `summary`. Else read `gh run view <run> --log-failed`, fix, commit, then 5,
-  6, `pr open` again (it pushes), and watch again.
+  6, `pr open --ci-fix` (it pushes), and watch again.
 - When the watch ends, threads and reviews from people or bots (`gh pr view <n> --json
   reviews,comments`, `gh api repos/<owner>/<repo>/pulls/<n>/comments`), and, when
   `/Applications/daisy.app/Contents/MacOS/daisy-cli` exists, the outside review it holds:
@@ -184,9 +184,9 @@ output, not its exit (red and none both exit 1):
   lane. One a user or production would meet is fixed the same way (commit, 5, 6, `pr open`)
   or answered in its thread; list the rest in the `summary`, unchased.
 - Rounds since `pr open`: each push for a thread, an outside review or a send-back (the
-  owner's or the orchestrator's, step 9 too) is one; a push that only fixes a red CI and a
-  flake rerun are not. `verify` and `pr open` print `pr_rounds`, the binary's count of pushes
-  after the first: less your CI-only pushes, that is the count; keep it in `lane-state.md`.
+  owner's or the orchestrator's, step 9 too) is one; a push that only fixes a red CI (`pr open
+  --ci-fix`) and a flake rerun are not. `verify` and `pr open` print the count as `pr_rounds`;
+  keep it in `lane-state.md`.
   At `rechecks` rounds, fix nothing more but a red CI: go to 8 with what is still open in the
   `summary` and `merge_case`, and never ask the owner to waive or for another round. A CI
   still red after two fixes: Needs you, with the check name and its log's tail. Else go to 8.

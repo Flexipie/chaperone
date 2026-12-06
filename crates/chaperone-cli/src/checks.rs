@@ -459,8 +459,7 @@ pub fn pr_open(
     ledger: &Ledger,
     db: &Path,
     work: i64,
-    title: Option<String>,
-    draft: bool,
+    (title, draft, ci_fix): (Option<String>, bool, bool),
     gh: &Path,
     actor: &Actor,
 ) -> Result<Outcome, CliError> {
@@ -595,6 +594,7 @@ pub fn pr_open(
     let input = UpdateInput {
         pr_ref: item.pr_ref.is_none().then(|| pr.clone()),
         head_sha: Some(head.clone()),
+        reason: ci_fix.then(|| review::CI_FIX.into()),
         ..UpdateInput::default()
     };
     ledger.work_update(actor, work, &input, None, None, false)??;
@@ -607,7 +607,7 @@ pub fn pr_open(
 }
 
 /// `rounds since pr open N of R`: the heads `pr open` pushed after the
-/// first ([`review::pr_rounds`]) against the pipeline's `rechecks`; at the
+/// first and not as `--ci-fix` ([`review::pr_rounds`]) against the pipeline's `rechecks`; at the
 /// cap the lane hands off ready. None with no PR or no `rechecks`.
 fn pr_rounds(ledger: &Ledger, item: &WorkItem, work: i64) -> Result<Option<String>, CliError> {
     let plan = review::plan(lane_pipeline(item)?).ok();
