@@ -1153,7 +1153,7 @@ Where these numbers differ from `lane-stats`:
   can be lower than `lane-stats`. Which transcript row a copied message lands on follows
   the scan order.
 - `lane-stats` splits a session evenly between stack lanes that share a worktree. Here each
-  lane that matches a session records its messages.
+  message goes to the lane claimed at its time (events.md, Usage).
 - `lane-stats` also matches old daisy items by branch name when they have no worktree path.
   Here a lane without `worktree_path` is refused.
 - `lane-stats` reads Claude only. Codex rollouts are counted here, with Codex subagents
