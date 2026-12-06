@@ -374,3 +374,50 @@ fn stop_reports_the_lanes_usage() {
         (&json!("parent"), &json!(13))
     );
 }
+
+/// A done lane's stop names the first queued item on its lane key, by
+/// `lane_pos`, once (#393); a cancelled lane, a lane with no key or none
+/// queued on it stay silent.
+#[test]
+fn stop_on_a_done_lane_names_its_next_queued_item() {
+    let lane = Lane::new();
+    let sql = |s: &str| {
+        let db = rusqlite::Connection::open(&lane.db).unwrap();
+        db.execute_batch(s).unwrap();
+    };
+    for (id, key, pos) in [
+        ("o/r#3", "L", "3"),
+        ("o/r#9", "M", "1"),
+        ("o/r#2", "L", "2"),
+    ] {
+        lane.cli(&[
+            "work",
+            "create",
+            "--title",
+            "u",
+            "--source",
+            "github",
+            "--source-id",
+            id,
+            "--lane",
+            key,
+            "--lane-pos",
+            pos,
+        ]);
+    }
+    lane.cli(&["work", "create", "--title", "v"]);
+    let stop = |active: bool| lane.hook(Some("1"), "stop", json!({"stop_hook_active": active}));
+    sql("UPDATE lanes SET status = 'done' WHERE id = 1");
+    assert_eq!(stop(false), "");
+    sql("UPDATE lanes SET lane_key = 'L', lane_pos = 1 WHERE id = 1");
+    let out: Value = serde_json::from_str(&stop(false)).unwrap();
+    assert_eq!(out["decision"], "block");
+    let reason = out["reason"].as_str().unwrap();
+    assert!(reason.contains("`o/r#2 --work 4`"), "{reason}");
+    assert_eq!(stop(true), "");
+    sql("UPDATE lanes SET status = 'cancelled' WHERE id = 1");
+    assert_eq!(stop(false), "");
+    sql("UPDATE lanes SET status = 'done' WHERE id = 1;
+         UPDATE lanes SET status = 'claimed' WHERE id IN (2, 4)");
+    assert_eq!(stop(false), "");
+}
