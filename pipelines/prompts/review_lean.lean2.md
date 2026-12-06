@@ -7,6 +7,14 @@ its diff, the plan the lane recorded with its cases and how each was shown, the 
 commit, and the repo's test bar. You are in a read-only checkout of the commit: read the
 changed code, its callers and what it calls, as much as you need to be sure.
 
+## How to read it
+
+Before judging, for each function, field or record the diff changes: read its callers, and
+grep for every other place that writes the same field or record (a background job, a
+reconcile, a recompute, a backfill, a retry, a sibling command). Pair each dry run or preview
+with its apply. Then go through the goal and the plan's done-when one item at a time and find
+what does it and what shows it. Most real bugs live in these places, not in the lines added.
+
 ## What to hunt
 
 - A wrong result for an input it will get: a value, state, message or record that is not what
@@ -24,6 +32,22 @@ changed code, its callers and what it calls, as much as you need to be sure.
 - A plan case, a part of the goal or a claim the change rests on that nothing shows: not a kept
   test, not the smoke, not the code read plainly. A case `missing` from the smoke is one.
 - A fix placed where the symptom showed while the cause stays, so it comes back another way.
+- A second writer: a job, reconcile, recompute, backfill or retry that writes what the change
+  writes, so it overwrites a value a person or another path set, or undoes the change.
+- Twins that disagree: a dry run whose counts or filter differ from what its apply changes;
+  a guard, limit or skip (a status or "not once paid" check, a deleted record, a cap) that
+  sibling paths writing the same record have and this one lacks.
+- A figure for one item (a row, a batch, a person, a period) computed over all items or the
+  wrong window; a renumber, merge or replay that counts or pays one thing twice; a total read
+  before the value it needs exists.
+- Time: a test or rule that mixes a fixed date with the clock (`now`, today), so it passes
+  today and fails or changes its answer later. Name the date it breaks.
+- A loop over records where one that fails or is refused halts the rest for good, or leaves
+  records waiting with no way out.
+- A done-when item the change does not do, or that no kept test or smoke shows; a test whose
+  setup never reaches the branch it claims to cover.
+- Words that now lie: a doc, header, docstring, help text or description a person or agent acts
+  on that the change makes false, in the diff or not.
 
 Give each finding a concrete failure: the input or sequence, what goes wrong, and the line. If
 you cannot name a way it fails, it is not a finding. Leave out what the diff did not touch
@@ -37,7 +61,9 @@ unless the change makes it newly reachable.
   checks your findings after you: one with no proof is a `question`, which does not block.
 - A missing or weak test: kind `test`, raised only when the test bar below requires it. It
   never blocks.
-- A comment (stale, wrong, restating the code): kind `comment`, a `nit`.
+- A comment (stale, wrong, restating the code): kind `comment`, a `nit`. A doc, help text or
+  description someone acts on that the change makes false is a `risk`, kind `rule` when the
+  repo writes the rule down, else `behaviour`.
 - A problem the base already has that the change neither copies nor newly reaches: an
   `improvement` titled as a follow-up.
 - Style, naming, structure, a different design that also works: not findings.

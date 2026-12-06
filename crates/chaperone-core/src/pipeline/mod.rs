@@ -363,7 +363,7 @@ mod tests {
     const LEAN1: &str = include_str!("../../../../pipelines/lean1.toml");
     const LEAN1_HASH: &str = "19c0c1c1ff31d524153d53fa809cccacef297b962b650131c9d25c88738b40c8";
     const LEAN2: &str = include_str!("../../../../pipelines/lean2.toml");
-    const LEAN2_HASH: &str = "74522d2900097477bd3e15812b7b0ea69708fb6017e6c58be8eaf2eb34a657d0";
+    const LEAN2_HASH: &str = "a5972654f4e756d013370c61115f94564937ef77e9aea4fe28aa891b2dfa72da";
 
     const MINI: &str = r#"
 schema = 1

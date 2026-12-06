@@ -174,9 +174,10 @@ fn each_outcome_is_scored() {
         ]
     );
     let totals = json!({"hit": 2, "miss": 1, "false_alarm": 1, "clean": 2, "skipped": 2,
-        "error": 1, "convention": 0, "fallbacks": 0});
+        "error": 1, "convention": 0, "fallbacks": 0, "bugs": 3, "found": 2, "noise": 0,
+        "standing": 7});
     assert_eq!((&out["totals"], &out["score"]), (&totals, &json!("4/6")));
-    assert_eq!(out["entries"][1]["bug"], "w");
+    assert_eq!(out["entries"][1]["bug"], json!(["w"]));
     assert!(
         out["entries"][8]["why"]
             .as_str()

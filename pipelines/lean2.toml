@@ -21,6 +21,9 @@
 #   the findings still open, for the owner to judge at merge. The lane may not dispute or defer
 #   a review finding, which would spend the rechecks unfixed; the recheck prompt
 #   (`recheck_lean.lean2.md`) says a second may follow. `merge` still takes only a yes.
+# - The review prompt (#389, 2026-12-06) also reads each changed field's other writers, pairs a
+#   dry run with its apply, walks the done-when item by item, and hunts the kinds of bug the
+#   outside reviewer kept catching after it passed (`docs/research/r389-review-replay.md`).
 # Kept from lean1: one review session that decides, the smoke before it, size as a review
 # question, `test` and `comment` findings never blocking, the `owner:` one-way doors (a
 # finding the recheck rules fixed is listed for the owner to confirm), no PR reviewer gate.

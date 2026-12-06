@@ -14,7 +14,7 @@ use chaperone_core::pipeline::{self, Cli, Pipeline};
 use chaperone_core::review::{self, Agents, Facts, Lens};
 use chaperone_core::usage::{SPLIT, split};
 use chaperone_graph::code_globs;
-use serde::Deserialize;
+use serde::{Deserialize, Deserializer};
 use serde_json::{Map, Value, json};
 
 use crate::checks::{
@@ -29,9 +29,10 @@ struct Set {
 }
 
 /// A past change: `base` its merge base, an ancestor of `head`; `goal`
-/// what it was for, every lens's; `bug` what a review must find, none
-/// when the change was clean; `known` real leftovers a review may find,
-/// which neither count against it nor for it.
+/// what it was for, every lens's; `bug` what a review must find, one or a
+/// list, none when the change was clean; `known` real leftovers a review
+/// may find, which neither count against it nor for it; `noise` findings
+/// a lane judged wrong or not mattering, counted when a review raises one.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Entry {
@@ -40,9 +41,25 @@ struct Entry {
     base: String,
     head: String,
     goal: String,
-    bug: Option<Bug>,
+    #[serde(default, deserialize_with = "one_or_many")]
+    bug: Vec<Bug>,
     #[serde(default)]
     known: Vec<Bug>,
+    #[serde(default)]
+    noise: Vec<Bug>,
+}
+
+fn one_or_many<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<Bug>, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Bugs {
+        One(Bug),
+        Many(Vec<Bug>),
+    }
+    Ok(match Bugs::deserialize(d)? {
+        Bugs::One(b) => vec![b],
+        Bugs::Many(bugs) => bugs,
+    })
 }
 
 /// Found when a standing finding is on one of `paths` and its title or
@@ -95,9 +112,10 @@ pub fn run(
     }
     let mut names = BTreeSet::new();
     for e in &set.entry {
-        if e.bug.iter().chain(&e.known).any(|b| b.paths.is_empty()) {
+        let mut matchers = e.bug.iter().chain(&e.known).chain(&e.noise);
+        if matchers.any(|b| b.paths.is_empty() || b.words.is_empty()) {
             return Err(refuse(format!(
-                "entry {:?} has a bug or known with no paths",
+                "entry {:?} has a bug, known or noise with no paths or no words",
                 e.name
             )));
         }
@@ -127,7 +145,9 @@ pub fn run(
     let home = std::path::absolute(db).map_err(|e| CliError::Internal(e.to_string()))?;
     let checkouts = home.parent().unwrap_or(Path::new("/")).join("checkouts");
     let mut totals = BTreeMap::from(OUTCOMES.map(|o| (o, 0)));
-    totals.insert("fallbacks", 0);
+    for count in ["fallbacks", "bugs", "found", "noise", "standing"] {
+        totals.insert(count, 0);
+    }
     let (mut entries, mut per_entry, mut reviewed) = (Vec::new(), BTreeMap::new(), 0);
     let (mut unused_known, mut tokens) = (Vec::new(), Map::new());
     for e in &set.entry {
@@ -152,6 +172,12 @@ pub fn run(
             };
             *totals.entry(outcome).or_default() += 1;
             *counts.entry(outcome).or_default() += 1;
+            if outcome != "skipped" && outcome != "error" {
+                *totals.entry("bugs").or_default() += e.bug.len() as i64;
+                for count in ["found", "noise", "standing"] {
+                    *totals.entry(count).or_default() += row[count].as_i64().unwrap_or(0);
+                }
+            }
             let fallbacks = row["fallbacks"].as_i64().unwrap_or(0);
             if fallbacks > 0 {
                 *totals.entry("fallbacks").or_default() += fallbacks;
@@ -325,9 +351,18 @@ fn review_one(
         .filter(|f| !NON_BLOCKING_SEVERITIES.contains(&f.severity.as_str()))
         .filter(|f| !out.contains(&f.finding_key))
         .collect();
+    let (outcome, mut row) = score(e, &standing);
+    row["fallbacks"] = json!(fallbacks);
+    row["tokens"] = json!(tokens);
+    Ok((outcome, row))
+}
+
+/// `e`'s outcome and row from its `standing` findings: a `known` match is
+/// listed apart and neither found nor noise.
+fn score(e: &Entry, standing: &[&Finding]) -> (&'static str, Value) {
     let shown = |f: &Finding| json!({"lens": f.rest["lens"], "severity": f.severity, "title": f.title, "path": f.path});
     let (mut findings, mut known) = (Vec::new(), Vec::new());
-    for f in &standing {
+    for f in standing {
         match e.known.iter().find(|k| k.matches(f)) {
             Some(k) => {
                 let mut row = shown(f);
@@ -337,23 +372,33 @@ fn review_one(
             None => findings.push(*f),
         }
     }
-    let outcome = outcome(e.bug.as_ref(), &findings);
+    let outcome = outcome(&e.bug, &findings);
+    let found = e
+        .bug
+        .iter()
+        .filter(|b| findings.iter().any(|f| b.matches(f)));
+    let noise = findings
+        .iter()
+        .filter(|f| e.noise.iter().any(|n| n.matches(f)));
+    let (found, noise) = (found.count(), noise.count());
     let findings: Vec<_> = findings.into_iter().map(shown).collect();
-    let bug = e.bug.as_ref().map(|b| &b.what);
-    Ok((
+    let bug: Vec<_> = e.bug.iter().map(|b| &b.what).collect();
+    (
         outcome,
-        json!({ "findings": findings, "known": known, "bug": bug, "fallbacks": fallbacks, "tokens": tokens }),
-    ))
+        json!({ "findings": findings, "known": known, "bug": bug, "found": found, "noise": noise,
+            "standing": standing.len() }),
+    )
 }
 
-/// An entry's outcome from the standing findings no `known` of it matches.
-fn outcome(bug: Option<&Bug>, left: &[&Finding]) -> &'static str {
-    match bug {
-        Some(b) if left.iter().any(|f| b.matches(f)) => "hit",
-        Some(_) => "miss",
-        None if left.is_empty() => "clean",
-        None if left.iter().all(|f| f.rest["lens"] == "design_tests") => "convention",
-        None => "false_alarm",
+/// An entry's outcome from the standing findings no `known` of it matches:
+/// `hit` when any of its bugs is found.
+fn outcome(bugs: &[Bug], left: &[&Finding]) -> &'static str {
+    match bugs {
+        [_, ..] if bugs.iter().any(|b| left.iter().any(|f| b.matches(f))) => "hit",
+        [_, ..] => "miss",
+        [] if left.is_empty() => "clean",
+        [] if left.iter().all(|f| f.rest["lens"] == "design_tests") => "convention",
+        [] => "false_alarm",
     }
 }
 
@@ -390,12 +435,82 @@ mod tests {
         let tests = finding("design_tests", "a.rs", "no test");
         assert!(e.known[0].matches(&stale));
         assert!(!e.known[0].matches(&other_path) && !e.known[0].matches(&other_word));
-        assert_eq!(outcome(None, &[]), "clean");
-        assert_eq!(outcome(None, &[&tests]), "convention");
-        assert_eq!(outcome(None, &[&tests, &other_word]), "false_alarm");
-        let bug = &e.known[0];
-        assert_eq!(outcome(Some(bug), &[&tests, &stale]), "hit");
-        assert_eq!(outcome(Some(bug), &[&tests]), "miss");
+        assert_eq!(outcome(&[], &[]), "clean");
+        assert_eq!(outcome(&[], &[&tests]), "convention");
+        assert_eq!(outcome(&[], &[&tests, &other_word]), "false_alarm");
+        let bug = &e.known[..];
+        assert_eq!(outcome(bug, &[&tests, &stale]), "hit");
+        assert_eq!(outcome(bug, &[&tests]), "miss");
+    }
+
+    fn entry(rest: &str) -> Entry {
+        toml::from_str(&format!(
+            "name = \"e\"\nrepo = \"o/r\"\nbase = \"a\"\nhead = \"b\"\ngoal = \"g\"\n{rest}"
+        ))
+        .unwrap()
+    }
+
+    /// One bug table still parses; of a list, each bug found counts once,
+    /// and any one found is a hit.
+    #[test]
+    fn bugs_found_of_a_list() {
+        let one = entry(r#"bug = { paths = ["a.rs"], words = ["race"], what = "w" }"#);
+        let race = finding("lean", "a.rs", "a race");
+        assert_eq!(score(&one, &[&race]).1["found"], 1);
+        let two = entry(
+            r#"bug = [{ paths = ["a.rs"], words = ["race"], what = "r" },
+                      { paths = ["b.rs"], words = ["leak"], what = "l" }]"#,
+        );
+        let leak = finding("lean", "b.rs", "a leak");
+        let (outcome, row) = score(&two, &[&leak, &leak]);
+        assert_eq!(
+            (outcome, &row["found"], &row["bug"]),
+            ("hit", &json!(1), &json!(["r", "l"]))
+        );
+        let (outcome, row) = score(&entry(""), &[&leak]);
+        assert_eq!(
+            (outcome, &row["found"], &row["bug"]),
+            ("false_alarm", &json!(0), &json!([]))
+        );
+    }
+
+    /// A finding a `noise` matches counts as noise and standing; one a
+    /// `known` matches too is only known.
+    #[test]
+    fn noise_after_known() {
+        let e = entry(
+            r#"known = [{ paths = ["a.rs"], words = ["todo"], what = "k" }]
+               noise = [{ paths = ["a.rs"], words = ["todo", "unused"], what = "n" }]"#,
+        );
+        let (todo, unused) = (
+            finding("lean", "a.rs", "a todo"),
+            finding("lean", "a.rs", "unused arg"),
+        );
+        let row = score(&e, &[&todo, &unused]).1;
+        assert_eq!((&row["noise"], &row["standing"]), (&json!(1), &json!(2)));
+        assert_eq!(row["known"][0]["known"], "k");
+    }
+
+    /// A matcher with no paths or no words never matches, so it is refused
+    /// before any session runs.
+    #[test]
+    fn empty_matchers_are_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let set = dir.path().join("set.toml");
+        let head =
+            "[[entry]]\nname = \"e\"\nrepo = \"o/r\"\nbase = \"a\"\nhead = \"b\"\ngoal = \"g\"\n";
+        for bad in [
+            r#"bug = { paths = ["a.rs"], words = [], what = "w" }"#,
+            r#"known = [{ paths = ["a.rs"], words = [], what = "w" }]"#,
+            r#"noise = [{ paths = [], words = ["x"], what = "w" }]"#,
+        ] {
+            std::fs::write(&set, format!("{head}{bad}\n")).unwrap();
+            let db = dir.path().join("ledger.db");
+            let Err(CliError::Refused(why)) = run(&db, &set, dir.path(), None, 1, None) else {
+                panic!("{bad} was not refused");
+            };
+            assert!(why.to_string().contains("no paths or no words"), "{why}");
+        }
     }
 
     /// Rows out of the score count on neither side of the mean.
