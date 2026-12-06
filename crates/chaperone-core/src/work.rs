@@ -523,6 +523,8 @@ impl Ledger {
                     None => latest_commit(conn, id)?,
                 };
                 p.rest.insert("pr".into(), json!(pr));
+            } else if kind == LaneUpdated && item.pr_ref.is_some() {
+                p.head_sha = input.head_sha.clone();
             }
             Ok(Ok(lane_event(kind, id, p)))
         })

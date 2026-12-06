@@ -131,7 +131,7 @@ Every write except `migrate` and `hook` also takes `--agent` and `--session`, an
 | `check overturn` | `plan\|size --work <id> --reason <r>` | write |
 | `check prune` | | read, removes directories |
 | `verify` | `--work <id>` | write |
-| `pr open` | `--work <id> [--title <t>] [--draft]` | write, pushes, calls gh |
+| `pr open` | `--work <id> [--title <t>] [--draft] [--ci-fix]` | write, pushes, calls gh |
 | `merge` | `--work <id> [--head <sha>] [--rating clean\|rework\|bad]` | write, calls gh and herdr |
 | `reviews record` | `--work <id> (--job <daisy job id> \| --none <why>)` | write |
 | `reviews get` | `<job id> [--wait] [--timeout-secs <n>]` (accepted for the path swap; a recorded job answers at once) | read |
@@ -838,7 +838,10 @@ not exist is `not_found`) or error is the command's, with its exit code, as for 
 Plan and smoke are not steps: the plan check runs before code, and the smoke is the lane's claim
 or the profile's `check run smoke`. Like `usage report` it appends more than one event, each
 step's in its own transactions, and none of its own. It prints `{work_id, steps, stopped,
-elapsed_ms}`:
+elapsed_ms, pr_rounds}`, `pr_rounds` on a pipeline with `[limits] rechecks` and a lane that has
+opened a PR `rounds since pr open <n> of <rechecks>` (`n` the distinct heads `pr open` pushed after
+the one it opened the PR on, less those pushed `--ci-fix`), followed from the cap on by `; at the cap: hand off ready with what
+is open listed`, else null (#388):
 `steps` is `{check, head, event_id, replayed, passed, elapsed_ms}` per step that wrote or replayed (`head`
 the commit it ran on), plus `carried_from` and `carried_by` when the step's event carried
 another commit's result (`carried_by` `patch_id` for a rebase that kept the patch; absent for
@@ -878,9 +881,11 @@ label`), or `no outcome given` for one with none, a verified or disputed one fol
 status and newest reason in brackets when that move gave one. Each key shows once, its newest copy deciding (a lens raises the same
 point again under the same key, so a settled newer copy settles it), and a verifier `same_as`
 repeat is left out. A PR new to the lane is `pr.opened` with
-`head_sha` the head, as `work update --pr` records it. A gh failure is `internal`. It prints
-`{work_id, pr, head, created, steps}`, `steps` as `verify`'s without `elapsed_ms` and
-`checkout_ms`.
+`head_sha` the head, as `work update --pr` records it; a push to a PR the lane holds is
+`lane.updated` with `head_sha` the head (#388), and `reason` `ci fix` with `--ci-fix` (the push
+only fixes a red CI). A gh failure is `internal`. It prints
+`{work_id, pr, head, created, steps, pr_rounds}`, `steps` as `verify`'s without `elapsed_ms` and
+`checkout_ms`, and `pr_rounds` as `verify`'s.
 
 A repo's PR rules are the `[pr]` table of the base profile (read as `check run tests` reads it, never the
 worktree): `title` (a template), `types`, `head`, `assignee` and `reviewers`, beside `flow`,

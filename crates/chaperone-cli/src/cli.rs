@@ -198,6 +198,9 @@ pub enum PrCmd {
         /// Open it as a draft (create only)
         #[arg(long)]
         draft: bool,
+        /// The push only fixes a red CI: not a round since the PR opened
+        #[arg(long)]
+        ci_fix: bool,
         #[command(flatten)]
         actor: ActorArgs,
     },
