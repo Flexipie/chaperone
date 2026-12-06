@@ -24,9 +24,14 @@
 # - The review prompt (#389, 2026-12-06) also reads each changed field's other writers, pairs a
 #   dry run with its apply, walks the done-when item by item, and hunts the kinds of bug the
 #   outside reviewer kept catching after it passed (`docs/research/r389-review-replay.md`).
+# - The outside PR reviewer, where the base profile turns it on (#390), is waited for and handled
+#   in the lane's own fix rounds: ready waits while a finding of its newest recorded review has
+#   no outcome (`pr_review_labelled`, v21's gate), which the lane gives with `finding label`.
+#   No review, or only a record of why there is none, holds nothing. Its findings came back as
+#   orchestrator send-backs, 0.67 per lane on the first 24 lean2 lanes against 0.03 before.
 # Kept from lean1: one review session that decides, the smoke before it, size as a review
 # question, `test` and `comment` findings never blocking, the `owner:` one-way doors (a
-# finding the recheck rules fixed is listed for the owner to confirm), no PR reviewer gate.
+# finding the recheck rules fixed is listed for the owner to confirm).
 #
 # lean2 is the default a claim stamps. It is edited in place, as lean1 is: the stamped hash
 # records what a lane ran.
@@ -165,6 +170,11 @@ fn = "all"
 args = { of = ["verdict_is_yes", "verdict_on_head"] }
 
 [[gate]]
+id = "pr_review_labelled"
+fn = "eq"
+args = { field = "pr_review.unlabelled", value = 0 }
+
+[[gate]]
 id = "pr_merged"
 fn = "eq"
 args = { field = "pr.merged", value = true }
@@ -186,7 +196,7 @@ routes = ["code_pr", "direct"]
 to = "ready"
 requires = [
   "stamp_ok", "no_uncounted_files", "review_complete", "fixed_or_spent", "smoke_or_no_code",
-  "yes_or_spent", "verdict_on_head",
+  "yes_or_spent", "verdict_on_head", "pr_review_labelled",
 ]
 
 [[transition]]
