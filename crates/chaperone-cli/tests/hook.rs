@@ -376,7 +376,7 @@ fn stop_reports_the_lanes_usage() {
 }
 
 /// A done lane's stop names the first queued item on its lane key, by
-/// `lane_pos`, once (#393); a cancelled lane, a lane with no key or none
+/// `lane_pos`, once, with no spec on either (#393); a cancelled lane, a lane with no key or none
 /// queued on it stay silent.
 #[test]
 fn stop_on_a_done_lane_names_its_next_queued_item() {
@@ -409,7 +409,16 @@ fn stop_on_a_done_lane_names_its_next_queued_item() {
     let stop = |active: bool| lane.hook(Some("1"), "stop", json!({"stop_hook_active": active}));
     sql("UPDATE lanes SET status = 'done' WHERE id = 1");
     assert_eq!(stop(false), "");
-    sql("UPDATE lanes SET lane_key = 'L', lane_pos = 1 WHERE id = 1");
+    // The lane key alone, set through the CLI with no spec, as spawn sets it.
+    sql("UPDATE lanes SET status = 'claimed' WHERE id = 1");
+    let at = lane.cli(&["work", "get", "1"])["updated_at"].clone();
+    let args = ["--lane", "L", "--lane-pos", "1", "--expected-updated-at"];
+    let item = lane.cli(&[&["work", "update", "1"][..], &args, &[at.as_str().unwrap()]].concat());
+    assert_eq!(
+        (&item["lane_key"], &item["spec_id"]),
+        (&json!("L"), &Value::Null)
+    );
+    sql("UPDATE lanes SET status = 'done' WHERE id = 1");
     let out: Value = serde_json::from_str(&stop(false)).unwrap();
     assert_eq!(out["decision"], "block");
     let reason = out["reason"].as_str().unwrap();
