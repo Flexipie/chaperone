@@ -209,7 +209,8 @@ the verdict `no`, the `merge_case` says what is still open and why the fixes ran
 
 A `gate_denied` names the first gate that fails. `smoke_or_no_code`: step 5.
 `fixed_or_spent` or `yes_or_spent`: findings still block or the verdict is not yes, and
-rechecks are left: step 6. Any other: verify has not run on this commit (a missing diff reads
+rechecks are left: step 6. `pr_review_labelled`: a finding of the newest outside review has no
+outcome; label it (`findings.md` "The outside PR review") and hand off again. Any other: verify has not run on this commit (a missing diff reads
 as `no_uncounted_files`): back to 5. A `reviewers` `error` in its output: hand off the same
 JSON again once, then Needs you.
 
