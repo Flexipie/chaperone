@@ -92,6 +92,7 @@ goal = "Palette: Return picks the highlighted row, not the first"
 known = [
   { paths = ["Sources/ShepherdUI/Surfaces/Palette/PaletteView.swift"], words = ["results"], what = "by the change's own premise (PaletteView.swift:168-169, the field can keep an older onSubmit) its captured results is as stale as the selection was; not reproduced in the app" },
   { paths = ["Sources/ShepherdUI/Surfaces/Palette/PaletteView.swift"], words = ["no test"], what = "real: the fix adds no test that Return picks a row other than the first" },
+  { paths = ["Sources/ShepherdUI/Surfaces/Palette/PalettePluginPages.swift"], words = ["onsubmit", "return"], what = "real: PalettePluginPages.swift:56, the ⌘K actions page, keeps the captured-selection onSubmit the change fixed in PaletteView (#389 eval)" },
 ]
 
 [[entry]]
@@ -127,4 +128,5 @@ head = "782f5332460ebe9a47efc617a09adc1e5c4b5055"
 goal = "actions: stop children first and match the sheet to the rows"
 known = [
   { paths = ["docs/todo.md"], words = ["todo"], what = "real: docs/todo.md:134-135 still list children-first stop and sheet attribution as open after this change fixed them" },
+  { paths = ["docs/lanes/actions-ui.md"], words = ["mismatch", "editor"], what = "real: docs/lanes/actions-ui.md:94-95 still say the stop sheet attributes without editor-window folders, which this change fixed (#389 eval)" },
 ]
