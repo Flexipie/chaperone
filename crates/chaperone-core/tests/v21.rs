@@ -290,3 +290,46 @@ fn waits_for_outcomes(lane: Gated) {
     label("f2", "wrong").unwrap();
     lane.ready(HEAD).unwrap();
 }
+
+/// The owner's merge takes `--head` as a prefix of the handoff head of at
+/// least 7 hex characters; a wrong one names both shas in full, and one that
+/// is no sha says to give the full sha.
+#[test]
+fn merge_head_is_a_prefix_of_the_handoff_head() {
+    let lane = Gated::on("lean2", "code");
+    lane.diff(HEAD, 5, true);
+    let review = lane
+        .run("review", HEAD, json!({"complete": true, "round": 1}))
+        .event_id;
+    lane.rule(&lane.owner, review, "correctness-blocker", "refuted");
+    lane.rule(&lane.owner, review, "correctness-risk", "waived");
+    lane.claim(HEAD);
+    lane.verdict(HEAD, "yes");
+    lane.ready(HEAD).unwrap();
+    let merge = |head: &str| {
+        let (gh, herdr) = ("gh".as_ref(), "herdr".as_ref());
+        let m = chaperone_core::merge::merge(
+            &lane.ledger,
+            &lane.owner,
+            gh,
+            herdr,
+            1,
+            "o/r#1",
+            Some(head),
+            "t",
+        );
+        m.unwrap().err().unwrap()
+    };
+    // Past both head checks, the lane holds no PR.
+    for head in [&HEAD[..7], HEAD] {
+        assert_eq!(merge(head), "the lane's PR is now none");
+    }
+    assert_eq!(
+        merge("abc1234ab9"),
+        format!("the lane handed off {HEAD} since you confirmed abc1234ab9")
+    );
+    for head in ["abc123", "zzzzzzz", &format!("{HEAD}0")] {
+        let says = format!("--head {head} is not a commit sha: give the full sha");
+        assert_eq!(merge(head), says);
+    }
+}
