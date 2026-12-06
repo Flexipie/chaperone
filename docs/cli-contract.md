@@ -456,7 +456,12 @@ reads the lane's `worktree_path`, `branch` and `base_sha`, and in the worktree t
 lane is on (the tip of its `branch`, else `HEAD`, as a ready handoff reads it, within 5 s), then
 that commit's numstat against the merge base (committed files only, no renames; the bases are
 read as remote-tracking refs, so a local branch named `origin/main` is never taken for one) and
-its tree, those two within one 10 s deadline. A lane with no worktree, a relative or missing
+its tree, those two within one 10 s deadline. A stack's layer is measured against the layer
+below: when the lane's `branch` is on origin, `gh pr list --head <branch> --state open` (in the
+worktree, within 120 s) names its PR's base, and a base other than `main` or `master` is the
+base, as `refs/remotes/origin/<base>`; a gh call that fails is `internal`, and such a base this
+clone has not fetched is refused naming `git fetch origin <base>`. A branch not on origin makes
+no gh call. A lane with no worktree, a relative or missing
 one, a git call that fails or times out (not marked retryable yet), a numstat past 16 MiB and
 a base profile that is a link or no file, is not TOML (with or without `[diff]`) or whose
 `[diff]`, `[size]`, `[assets]`, `[[companions]]`, `[[review.required]]` or `[review] test_bar` does not load (a required lens
