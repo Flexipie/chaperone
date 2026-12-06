@@ -894,6 +894,23 @@ impl Ledger {
         Ok(get_row(self.conn(), id, now)?.ok_or(Refusal::NotFound { entity: ENTITY, id }))
     }
 
+    /// The open lane this agent and session hold that they claimed last:
+    /// a session that works several items in turn is on that one now.
+    pub fn work_claimed_last(&self, actor: &Actor) -> Result<Option<i64>, LedgerError> {
+        Ok(self
+            .conn()
+            .query_row(
+                "SELECT id FROM lanes
+                 WHERE agent = ?1 AND session = ?2 AND status NOT IN ('done', 'cancelled')
+                 ORDER BY (SELECT max(e.id) FROM events e WHERE e.lane_id = lanes.id
+                             AND e.kind IN ('lane.claimed', 'lane.taken_over')) DESC
+                 LIMIT 1",
+                rusqlite::params![actor.agent, actor.session],
+                |r| r.get(0),
+            )
+            .optional()?)
+    }
+
     /// Whether the lane's current PR has a `pr.merged`: a lane that took
     /// another PR since reads false.
     pub fn work_pr_merged(&self, id: i64) -> Result<bool, LedgerError> {

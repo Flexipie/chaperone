@@ -199,6 +199,53 @@ fn report_writes_final_messages_once() {
     common::assert_consistent(&path);
 }
 
+/// Two items one session works in turn in one worktree (#387): each
+/// message goes to the item claimed at its time, one before every claim
+/// to the first, and one stamped at the second claim to the second.
+#[test]
+fn items_worked_in_turn_each_get_their_own_turns() {
+    let (dir, _path, ledger) = common::ledger();
+    let first = lane(&ledger, Some(WT));
+    std::thread::sleep(std::time::Duration::from_millis(5));
+    let second = lane(&ledger, Some(WT));
+    let now = ledger.now().unwrap();
+    let claimed = |id| {
+        ledger
+            .work_get(id, &now)
+            .unwrap()
+            .unwrap()
+            .claimed_at
+            .unwrap()
+    };
+    let stamped = |id: &str, output: u64, at: &str| {
+        let mut line = assistant(id, u(1, 0, 0, output), Some("end_turn"));
+        line["timestamp"] = json!(at);
+        line
+    };
+    let project = dir.path().join("projects/p");
+    write_lines(
+        &project.join("s.jsonl"),
+        &[
+            json!({"type": "user", "cwd": WT}),
+            stamped("m_pre", 1, "2000-01-01T00:00:00.000Z"),
+            stamped("m_first", 10, &claimed(first)),
+            stamped("m_second", 100, &claimed(second)),
+        ],
+    );
+    let roots = Roots {
+        claude_project: Some(project),
+        ..Roots::default()
+    };
+    for (id, written, output) in [(first, 2, 11), (second, 1, 100)] {
+        let report = ledger.usage_report(&actor("2"), id, &roots).unwrap();
+        assert_eq!(report.unwrap().written, written);
+        let again = ledger.usage_report(&actor("2"), id, &roots).unwrap();
+        assert_eq!(again.unwrap().written, 0);
+        let got = ledger.usage_get(id).unwrap().unwrap();
+        assert_eq!(got["totals"]["parent"]["output"], output);
+    }
+}
+
 #[test]
 fn get_sums_per_source_and_transcript() {
     let (dir, _path, ledger) = common::ledger();

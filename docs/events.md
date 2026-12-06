@@ -412,8 +412,12 @@ events (`usage get`), never a stored counter. Message text never enters the payl
 - **Cursor** and other CLIs are not read. Their lanes have no usage events, so `usage get`
   says `known: false`, never a guessed zero.
 
-Usage is matched by worktree path, so a redo lane that reuses a path, or a worktree nested
-under another lane's, also counts those sessions. That is lane-stats' rule, kept on purpose.
+Usage is matched by worktree path, so a worktree nested under another lane's also counts
+those sessions. That is lane-stats' rule, kept on purpose. Lanes that share one path (a redo,
+or items one session works in turn) split its messages by claim (#387): a message is the lane's
+whose newest `lane.claimed` or `lane.taken_over` is at or before the message's first
+transcript line, and a message before every claim, or with no timestamp, is the first claimed
+lane's. A path with one lane keeps every message.
 
 ## `check.finished` payloads
 

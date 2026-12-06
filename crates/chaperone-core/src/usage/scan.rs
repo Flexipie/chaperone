@@ -12,9 +12,10 @@ use serde::Serialize;
 use serde_json::{Map, Value, json};
 
 /// One provider message's usage. `fields` is the event's payload apart
-/// from `source`.
+/// from `source`; `at` is the timestamp of its first transcript line.
 pub(crate) struct Usage {
     pub message_id: String,
+    pub at: Option<String>,
     pub source: &'static str,
     pub fields: Map<String, Value>,
 }
@@ -112,6 +113,7 @@ fn claude_file(path: &Path, source: &'static str, base: Value, scan: &mut Scan) 
         usage: Option<Value>,
         model: Option<Value>,
         stopped: bool,
+        at: Option<String>,
     }
     let mut order: Vec<String> = Vec::new();
     let mut msgs: HashMap<String, Msg> = HashMap::new();
@@ -128,7 +130,10 @@ fn claude_file(path: &Path, source: &'static str, base: Value, scan: &mut Scan) 
         };
         let msg = msgs.entry(id.to_string()).or_insert_with(|| {
             order.push(id.to_string());
-            Msg::default()
+            Msg {
+                at: str_at(&d, "timestamp").map(String::from),
+                ..Msg::default()
+            }
         });
         msg.usage = m.get("usage").filter(|u| u.is_object()).cloned();
         msg.model = m.get("model").cloned();
@@ -157,7 +162,15 @@ fn claude_file(path: &Path, source: &'static str, base: Value, scan: &mut Scan) 
         ]);
         fields["model"] = json!(msg.model);
         fields["raw"] = json!(u.map(counts));
-        push(scan, &base, &mut session, id, source, fields);
+        push(
+            scan,
+            &base,
+            &mut session,
+            id,
+            msg.at.clone(),
+            source,
+            fields,
+        );
     }
     scan.sessions.push(session);
     Ok(())
@@ -221,7 +234,7 @@ fn codex_file(path: &Path, worktree: &str, scan: &mut Scan) -> io::Result<()> {
     };
     let mut model = Value::Null;
     let mut order: Vec<String> = Vec::new();
-    let mut records: HashMap<String, (Value, Value)> = HashMap::new();
+    let mut records: HashMap<String, (Value, Value, Option<String>)> = HashMap::new();
     lines(path, |line| {
         let Some(d) = parse(line, b"\"type\"") else {
             return true;
@@ -231,10 +244,14 @@ fn codex_file(path: &Path, worktree: &str, scan: &mut Scan) -> io::Result<()> {
             Some("turn_context") => model = p.get("model").cloned().unwrap_or(Value::Null),
             Some("token_usage_record") => {
                 if let (Some(rid), Some(u)) = (str_at(p, "response_id"), p.get("usage")) {
-                    if !records.contains_key(rid) {
-                        order.push(rid.to_string());
-                    }
-                    records.insert(rid.to_string(), (u.clone(), model.clone()));
+                    let at = match records.get(rid) {
+                        Some(r) => r.2.clone(),
+                        None => {
+                            order.push(rid.to_string());
+                            str_at(&d, "timestamp").map(String::from)
+                        }
+                    };
+                    records.insert(rid.to_string(), (u.clone(), model.clone(), at));
                 }
             }
             _ => {}
@@ -244,11 +261,11 @@ fn codex_file(path: &Path, worktree: &str, scan: &mut Scan) -> io::Result<()> {
     let mut session = session("codex", &base);
     session.unknown = order.is_empty();
     for rid in &order {
-        let (u, model) = &records[rid];
+        let (u, model, at) = &records[rid];
         let mut fields = codex_tokens(u);
         fields["model"] = json!(model);
         fields["raw"] = counts(u);
-        push(scan, &base, &mut session, rid, source, fields);
+        push(scan, &base, &mut session, rid, at.clone(), source, fields);
     }
     scan.sessions.push(session);
     Ok(())
@@ -309,6 +326,7 @@ fn push(
     base: &Value,
     session: &mut Session,
     id: &str,
+    at: Option<String>,
     source: &'static str,
     fields: Value,
 ) {
@@ -319,6 +337,7 @@ fn push(
     session.messages += 1;
     scan.usage.push(Usage {
         message_id: id.into(),
+        at,
         source,
         fields: f,
     });
