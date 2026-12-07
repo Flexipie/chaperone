@@ -224,6 +224,7 @@ pub enum PipelineCmd {
     /// Each version of the pipeline changelog (`## vN <time>` in
     /// <dotfiles>/claude/pipeline-changelog.md), newest first, with its
     /// entry, engine ids and `stats`' cohort numbers over its lanes: the
+    /// `(ledger only)` version the lane's pipeline_id names, else the
     /// first `pipeline vN` a handoff summary names, else the version
     /// active at the lane's first claim
     History {
