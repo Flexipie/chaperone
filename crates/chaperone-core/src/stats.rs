@@ -1119,6 +1119,8 @@ pub struct Version {
     pub at: String,
     /// The lines under its heading, trimmed.
     pub entry: String,
+    /// Headed `(ledger only)`: only a lane's `pipeline_id` assigns it.
+    pub ledger_only: bool,
 }
 
 /// `<root>/claude/pipeline-changelog.md`, parsed by [`parse_changelog`].
@@ -1131,8 +1133,9 @@ pub fn changelog(root: &Path) -> Result<Vec<Version>, Refusal> {
 }
 
 /// The changelog's versions in file order. A heading that starts `## v`
-/// and a digit must be `## v<N> <YYYY-MM-DDTHH:MMZ>`, N and the time both
-/// rising, so a typo fails rather than moving lanes between versions.
+/// and a digit must be `## v<N> <YYYY-MM-DDTHH:MMZ>`, optionally followed
+/// by ` (ledger only)`, N and the time both rising, so a typo fails rather
+/// than moving lanes between versions.
 /// Another `## ` heading ends the entry above it.
 pub fn parse_changelog(text: &str) -> Result<Vec<Version>, String> {
     let mut out: Vec<Version> = Vec::new();
@@ -1158,8 +1161,12 @@ pub fn parse_changelog(text: &str) -> Result<Vec<Version>, String> {
             continue;
         };
         let bad = |why: &str| format!("{CHANGELOG}:{}: {line:?} {why}", i + 1);
-        let malformed = || bad("is not `## v<N> <YYYY-MM-DDTHH:MMZ>`");
+        let malformed = || bad("is not `## v<N> <YYYY-MM-DDTHH:MMZ>[ (ledger only)]`");
         let (n, at) = rest.trim_end().split_once(' ').ok_or_else(malformed)?;
+        let (at, ledger_only) = match at.strip_suffix(" (ledger only)") {
+            Some(at) => (at, true),
+            None => (at, false),
+        };
         let n: u64 = n.parse().map_err(|_| malformed())?;
         let shape = at.len() == 17
             && at.bytes().zip("dddd-dd-ddTdd:ddZ".bytes()).all(|(c, p)| {
@@ -1181,6 +1188,7 @@ pub fn parse_changelog(text: &str) -> Result<Vec<Version>, String> {
             id: format!("v{n}"),
             at,
             entry: String::new(),
+            ledger_only,
         });
         body = Some(Vec::new());
     }
@@ -1189,9 +1197,12 @@ pub fn parse_changelog(text: &str) -> Result<Vec<Version>, String> {
 }
 
 /// The version active at `at` (RFC 3339 UTC, as [`Version::at`]):
-/// `manual` before the first.
+/// `manual` before the first. A `(ledger only)` version is skipped.
 pub fn version_at<'a>(versions: &'a [Version], at: &str) -> &'a str {
-    let v = versions.iter().rev().find(|v| v.at.as_str() <= at);
+    let v = versions
+        .iter()
+        .rev()
+        .find(|v| !v.ledger_only && v.at.as_str() <= at);
     v.map_or("manual", |v| &v.id)
 }
 
@@ -1211,10 +1222,12 @@ fn stamp(text: &str) -> Option<String> {
 
 impl Ledger {
     /// `stats`' cohort numbers per pipeline version, over every lane not
-    /// cancelled (of `repo` when given). A lane's version is the first
-    /// `pipeline vN` a handoff summary names, else the version active at
-    /// its first claim (`manual` before the first); a lane never claimed
-    /// nor stamped ran no pipeline and is left out. Every changelog
+    /// cancelled (of `repo` when given). A lane's version is the
+    /// `(ledger only)` version its `pipeline_id` names, else the first
+    /// `pipeline vN` a handoff summary names unless that one is `(ledger
+    /// only)`, else the version active at its first claim (`manual` before
+    /// the first); a lane never claimed nor stamped ran no pipeline and is
+    /// left out. Every changelog
     /// version is listed, newest first, then stamped versions the
     /// changelog lacks, then `manual`. One read snapshot, schema checked.
     pub fn pipeline_history(
@@ -1239,12 +1252,27 @@ impl Ledger {
              AND (?1 IS NULL OR lower(repo_slug) = lower(?1))",
             &repo,
         )?;
+        let ledger_only = |id: Option<&str>| {
+            versions
+                .iter()
+                .find(|v| v.ledger_only && Some(v.id.as_str()) == id)
+        };
         let mut groups: BTreeMap<String, Vec<Lane>> = BTreeMap::new();
-        for lane in lanes {
-            let version = match (&lane.stamp, &lane.claimed) {
-                (Some(s), _) => s.clone(),
-                (None, Some((at, _))) => version_at(versions, at).to_string(),
-                (None, None) => continue,
+        let mut pinned = BTreeSet::new();
+        for mut lane in lanes {
+            if ledger_only(lane.stamp.as_deref()).is_some() {
+                lane.stamp = None;
+            }
+            let version = match (ledger_only(lane.pipeline_id.as_deref()), &lane.stamp) {
+                (Some(v), _) => {
+                    pinned.insert(lane.id);
+                    v.id.clone()
+                }
+                (None, Some(s)) => s.clone(),
+                (None, None) => match &lane.claimed {
+                    Some((at, _)) => version_at(versions, at).to_string(),
+                    None => continue,
+                },
             };
             groups.entry(version).or_default().push(lane);
         }
@@ -1261,7 +1289,11 @@ impl Ledger {
                 .filter_map(|l| rounds.get(&l.id).filter(|n| **n > 0))
                 .map(|n| *n as f64)
                 .collect();
-            let stamped = lanes.iter().filter(|l| l.stamp.is_some()).count();
+            let by_id = lanes.iter().filter(|l| pinned.contains(&l.id)).count();
+            let stamped = lanes
+                .iter()
+                .filter(|l| l.stamp.is_some() && !pinned.contains(&l.id))
+                .count();
             let engine: BTreeSet<&str> = lanes
                 .iter()
                 .filter_map(|l| l.pipeline_id.as_deref())
@@ -1272,7 +1304,11 @@ impl Ledger {
                 "entry": v.map(|v| &v.entry),
                 "engine_ids": engine,
                 "lane_ids": lanes.iter().map(|l| l.id).collect::<Vec<_>>(),
-                "version_from": { "stamp": stamped, "claim": lanes.len() - stamped },
+                "version_from": {
+                    "pipeline_id": by_id,
+                    "stamp": stamped,
+                    "claim": lanes.len() - stamped - by_id,
+                },
                 "lanes_review_rounds": reviewed.len(),
                 "review_rounds_median": median(reviewed),
                 "cohort": summarize(&lanes, today, scanned)["cohort"],
