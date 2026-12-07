@@ -132,6 +132,94 @@ fn a_bad_or_unordered_heading_fails_with_its_line() {
 }
 
 #[test]
+fn a_ledger_only_heading_parses_with_its_flag() {
+    let versions =
+        parse_changelog("## v19 2026-11-08T13:35Z\n## v20 2026-11-11T08:14Z (ledger only)\n- x.")
+            .unwrap();
+    let got: Vec<(&str, &str, bool)> = versions
+        .iter()
+        .map(|v| (v.id.as_str(), v.at.as_str(), v.ledger_only))
+        .collect();
+    assert_eq!(
+        got,
+        [
+            ("v19", "2026-11-08T13:35:00.000Z", false),
+            ("v20", "2026-11-11T08:14:00.000Z", true),
+        ]
+    );
+    assert_eq!(versions[1].entry, "- x.");
+    for text in [
+        "## v20 2026-11-11T08:14Z (ledger)",
+        "## v20 2026-11-11T08:14Z (ledger only) x",
+        "## v20 2026-11-11T08:14Z (ledger only) (ledger only)",
+    ] {
+        let err = parse_changelog(text).unwrap_err();
+        assert!(err.contains(":1:"), "{text:?}: {err}");
+    }
+}
+
+/// A `(ledger only)` version takes the lanes whose `pipeline_id` names it,
+/// never a stamp's or a claim date's.
+#[test]
+fn a_ledger_only_version_takes_lanes_by_pipeline_id_only() {
+    let (_dir, path, ledger) = common::ledger();
+    let versions = parse_changelog(
+        "## v19 2026-11-08T13:35Z\n## v20 2026-11-11T08:14Z (ledger only)\n## v21 2026-12-01T00:00Z",
+    )
+    .unwrap();
+    let rows = history(&ledger, &versions, None);
+    assert_eq!(rows[1]["version"], "v20");
+    assert_eq!(rows[1]["lane_ids"], json!([]));
+
+    let on_v20 = lane(
+        &ledger,
+        "o/r",
+        Some("2026-11-09T00:00:00.000Z"),
+        &["pipeline v19"],
+    );
+    common::restamp(&path, on_v20, "v20", Some("older"));
+    let after = lane(&ledger, "o/r", Some("2026-11-20T00:00:00.000Z"), &[]);
+    let stamped = lane(
+        &ledger,
+        "o/r",
+        Some("2026-11-20T00:00:00.000Z"),
+        &["pipeline v20"],
+    );
+
+    let rows = history(&ledger, &versions, None);
+    let got: Vec<(&str, Value, Value)> = rows
+        .iter()
+        .map(|r| {
+            (
+                r["version"].as_str().unwrap(),
+                r["lane_ids"].clone(),
+                r["version_from"].clone(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        got,
+        [
+            (
+                "v21",
+                json!([]),
+                json!({"pipeline_id": 0, "stamp": 0, "claim": 0})
+            ),
+            (
+                "v20",
+                json!([on_v20]),
+                json!({"pipeline_id": 1, "stamp": 0, "claim": 0})
+            ),
+            (
+                "v19",
+                json!([after, stamped]),
+                json!({"pipeline_id": 0, "stamp": 0, "claim": 2})
+            ),
+        ]
+    );
+}
+
+#[test]
 fn lanes_group_by_their_first_stamp_else_their_claim() {
     let (_dir, _path, ledger) = common::ledger();
     let versions = changelog(&dotfiles()).unwrap();
@@ -177,11 +265,31 @@ fn lanes_group_by_their_first_stamp_else_their_claim() {
     assert_eq!(
         got,
         [
-            ("v3", json!([]), json!({"stamp": 0, "claim": 0})),
-            ("v2", json!([by_claim]), json!({"stamp": 0, "claim": 1})),
-            ("v1", json!([stamped]), json!({"stamp": 1, "claim": 0})),
-            ("v9", json!([unknown]), json!({"stamp": 1, "claim": 0})),
-            ("manual", json!([early]), json!({"stamp": 0, "claim": 1})),
+            (
+                "v3",
+                json!([]),
+                json!({"pipeline_id": 0, "stamp": 0, "claim": 0})
+            ),
+            (
+                "v2",
+                json!([by_claim]),
+                json!({"pipeline_id": 0, "stamp": 0, "claim": 1})
+            ),
+            (
+                "v1",
+                json!([stamped]),
+                json!({"pipeline_id": 0, "stamp": 1, "claim": 0})
+            ),
+            (
+                "v9",
+                json!([unknown]),
+                json!({"pipeline_id": 0, "stamp": 1, "claim": 0})
+            ),
+            (
+                "manual",
+                json!([early]),
+                json!({"pipeline_id": 0, "stamp": 0, "claim": 1})
+            ),
         ]
     );
     assert_eq!(rows[0]["entry"], "- third.");
