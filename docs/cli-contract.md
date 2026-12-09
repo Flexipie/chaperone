@@ -461,7 +461,13 @@ below: when the lane's `branch` is on origin, `gh pr list --head <branch> --stat
 worktree, within 120 s) names its PR's base, and a base other than `main` or `master` is the
 base, as `refs/remotes/origin/<base>`; a gh call that fails is `internal`, and such a base this
 clone has not fetched is refused naming `git fetch origin <base>`. A branch not on origin makes
-no gh call. A lane with no worktree, a relative or missing
+no gh call. With no open PR, the layer below is the lane's stack parent in the ledger (the
+nearest lower `lane_pos` on its spec and lane key, not done or cancelled, with a branch), as
+`refs/remotes/origin/<its branch>`, refused naming `git fetch origin <branch>` while this clone
+does not have it; with none, the nearest commit of `git rev-list <head>` not on the base that is
+the tip of another branch on origin whose `gh pr list --head <branch> --state open` names a PR
+(no gh call when no such tip exists). The review prompt names that branch, with the tracker
+key of the ledger's lane on it in the same repo, as the layer below. A lane with no worktree, a relative or missing
 one, a git call that fails or times out (not marked retryable yet), a numstat past 16 MiB and
 a base profile that is a link or no file, is not TOML (with or without `[diff]`) or whose
 `[diff]`, `[size]`, `[assets]`, `[[companions]]`, `[[review.required]]` or `[review] test_bar` does not load (a required lens
