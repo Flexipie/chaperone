@@ -1361,7 +1361,8 @@ pub fn earlier_section(earlier: &[Finding]) -> String {
          owner, else by a fresh agent that never held the lane); `blocks` says whether it still \
          blocks. Do not raise a `waived` one or one that still blocks again unless this commit \
          makes it new, or your finding says why its `reason` is wrong: it already stands, and a \
-         `waived` one was settled outside the lane. Any other one (refuted, fixed, or blocking \
+         `waived` one was settled outside the lane, so never list it under `not_proven` or \
+         `would_meet` nor answer `no` for it. Any other one (refuted, fixed, or blocking \
          nothing) you may raise again when you can now prove it.\n\n{}",
         fenced("jsonl", &lines)
     )

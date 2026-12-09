@@ -533,17 +533,20 @@ pub(crate) fn said_fields(said: &Said) -> [(String, Value); 5] {
 /// `harness` read (`from_review`, a carried one's copied with it). On a
 /// review carried `after_review` (commits no one reviewed): the same
 /// decision with `after_review`, and the reviewed commit and its decision in
-/// `why`. Keyed by the run key, the review and the harness digest, so the
-/// same reads replay.
+/// `why`. Where the reviews run out by themselves (a `review_spent` gate), a
+/// no is recorded yes once every blocking finding of the fresh review it
+/// came from is `settled` and the lane has none left, its why naming each. Keyed by the run key, the
+/// review and the harness digest, which lists the blocking findings, so the
+/// same reads replay and a settled finding does not.
 pub fn from_review(
     ledger: &Ledger,
     actor: &Actor,
     mut input: RunInput,
-    hash: &str,
+    pipeline: &Pipeline,
     harness: &Harness,
 ) -> Checked<Recorded> {
     input.check = EVENT_CHECK.into();
-    input.profile = Some(hash.into());
+    input.profile = Some(pipeline.hash.clone());
     let review = harness.read["review"].as_i64().unwrap_or_default();
     let key = format!("{}:{review}:{}", ledger.run_key(&input)?, harness.sha256);
     if let Some(stored) = ledger.run_replay(&key)? {
@@ -578,10 +581,62 @@ pub fn from_review(
             BODY_CHARS
         ));
     }
+    let fresh = ["rechecked_from", "carried_from"]
+        .iter()
+        .find_map(|k| p.rest.get(*k).and_then(Value::as_i64))
+        .unwrap_or(review);
+    if said["decision"] == "no"
+        && pipeline.gates.contains_key("review_spent")
+        && harness.shown["blocking_findings"] == json!([])
+        && let Some(settled) = settled(ledger, input.work, fresh)?
+    {
+        said["decision"] = json!("yes");
+        said["why"] = json!(cut(
+            &format!(
+                "The review said no; every blocking finding it raised is settled since: {}. {}",
+                settled.join(", "),
+                said["why"].as_str().unwrap_or_default()
+            ),
+            BODY_CHARS
+        ));
+    }
     if let Value::Object(said) = said {
         input.fields.extend(said);
     }
     ledger.finish_run(actor, &input, true, &key)
+}
+
+/// Each blocking finding of review `id` on lane `work` as `"<title>"
+/// <status>` (a waiver with its kind), when there is one and each is
+/// waived (not `accepted`), refuted or fixed; else none.
+fn settled(ledger: &Ledger, work: i64, id: i64) -> Result<Option<Vec<String>>, LedgerError> {
+    let sql = format!(
+        "SELECT title, status, (SELECT json_extract(payload_json, '$.waiver.kind') FROM events
+                                 WHERE id = f.event_id AND kind = 'finding.updated')
+           FROM findings f WHERE lane_id = ?1 AND check_event_id = ?2
+            AND severity NOT IN ({}) ORDER BY id",
+        review::quiet()
+    );
+    let mut stmt = ledger.conn().prepare(&sql)?;
+    let rows = stmt.query_map(params![work, id], |r| {
+        Ok((
+            r.get::<_, String>(0)?,
+            r.get::<_, String>(1)?,
+            r.get::<_, Option<String>>(2)?,
+        ))
+    })?;
+    let mut settled = Vec::new();
+    for row in rows {
+        let item = match row? {
+            (t, s, Some(kind)) if s == "waived" && kind != "accepted" => {
+                format!("{t:?} waived ({kind})")
+            }
+            (t, s, _) if s == "refuted" || s == "fixed" => format!("{t:?} {s}"),
+            _ => return Ok(None),
+        };
+        settled.push(item);
+    }
+    Ok((!settled.is_empty()).then_some(settled))
 }
 
 #[cfg(test)]
