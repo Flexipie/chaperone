@@ -204,7 +204,7 @@ pub fn passing_tests(ledger: &Ledger, work: i64) -> Result<Option<String>, Ledge
         .optional()?)
 }
 
-/// The newest commit of lane `work` whose smoke passed ([`projection::smokes`]); with
+/// The newest commit of lane `work` whose smoke passed (`projection::smokes`); with
 /// `harness` (the base profile declares `[smoke]`), whose harness smoke passed.
 pub fn passing_smoke(
     ledger: &Ledger,
