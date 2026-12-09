@@ -268,6 +268,7 @@ impl Cmd {
             Cmd::Work(WorkCmd::Handoff { .. }) => Some("work handoff"),
             Cmd::Work(WorkCmd::Ready { .. }) => Some("work ready"),
             Cmd::Work(WorkCmd::Merged { .. }) => Some("work merged"),
+            Cmd::Work(WorkCmd::SweepMerged { .. }) => Some("work sweep-merged"),
             Cmd::Work(WorkCmd::Rate { .. }) => Some("work rate"),
             Cmd::Work(
                 WorkCmd::Get { .. }
@@ -529,6 +530,14 @@ pub enum WorkCmd {
         /// git patch-id of the merged diff
         #[arg(long)]
         patch_id: Option<String>,
+        #[command(flatten)]
+        actor: ActorArgs,
+    },
+    /// Record the merges GitHub made (say, by its merge queue) on every
+    /// open item with a PR, one gh call each: a merged PR as `work merged`
+    /// records it, then done or its agent told, as `merge` does. Open PRs
+    /// are left; closed ones listed. Skips an item the caller holds
+    SweepMerged {
         #[command(flatten)]
         actor: ActorArgs,
     },

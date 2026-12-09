@@ -382,3 +382,191 @@ fn a_lane_split_off_without_a_repo_records_its_merge() {
     );
     assert_eq!(repo("3"), "o/r");
 }
+
+/// `work sweep-merged` reads each open lane's PR once: a merge is recorded
+/// as GitHub has it, then a lane with no live lease is handed off done and
+/// one with a live lease has its agent told; an open or closed PR writes
+/// nothing; a refusal or a gh failure is listed and the rest go on; a lane
+/// the caller holds is skipped. Again, a recorded merge is not read: its
+/// agent is not told twice, and once its lease ends it is handed off done.
+#[test]
+fn sweep_merged_records_what_github_merged() {
+    let dir = tempfile::tempdir().unwrap();
+    let (db, bin) = (dir.path().join("ledger.db"), dir.path().join("bin"));
+    std::fs::create_dir(&bin).unwrap();
+    let (log, herdr_log) = (dir.path().join("gh.log"), dir.path().join("herdr.log"));
+    let views = dir.path();
+    for (name, body) in [
+        (
+            "gh",
+            format!("#!/bin/sh\necho \"$*\" >> {log:?}\ncat {views:?}/view-$3.json\n"),
+        ),
+        (
+            "herdr",
+            format!("#!/bin/sh\necho \"$*\" >> {herdr_log:?}\n"),
+        ),
+    ] {
+        std::fs::write(bin.join(name), body).unwrap();
+        let mode = std::os::unix::fs::PermissionsExt::from_mode(0o755);
+        std::fs::set_permissions(bin.join(name), mode).unwrap();
+    }
+    let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
+    let run = |who: &str, args: &[&str]| -> (bool, Value) {
+        let out = Command::new(BIN)
+            .arg("--db")
+            .arg(&db)
+            .args(args)
+            .envs([("DAISY_AGENT", who), ("DAISY_SESSION", who)])
+            .env("PATH", &path)
+            .output()
+            .unwrap();
+        let ok = out.status.success();
+        let v: Value = serde_json::from_slice(if ok { &out.stdout } else { &out.stderr }).unwrap();
+        (ok, v[if ok { "data" } else { "error" }].clone())
+    };
+    assert!(run("o", &["migrate"]).0);
+    // Lane n is held by lane-n (7 by the sweeper) on branch b-n with PR
+    // o/r#n; 8 has no PR.
+    for n in 1..=8 {
+        let (who, id) = (format!("lane-{n}"), n.to_string());
+        let who = if n == 7 { "sweep" } else { who.as_str() };
+        let branch = format!("b-{n}");
+        let pr = format!("o/r#{n}");
+        let at = |id: &str| {
+            run(who, &["work", "get", id]).1["updated_at"]
+                .as_str()
+                .unwrap()
+                .to_string()
+        };
+        for args in [
+            &["work", "create", "--title", "t", "--repo", "o/r"][..],
+            &["work", "claim", &id, "--branch", &branch],
+        ] {
+            assert!(run(who, args).0, "{args:?}");
+        }
+        if n < 8 {
+            let args = [
+                "work",
+                "update",
+                &id,
+                "--pr",
+                &pr,
+                "--expected-updated-at",
+                &at(&id),
+            ];
+            assert!(run(who, &args).0, "{args:?}");
+        }
+        if n == 1 {
+            assert!(run(who, &["work", "release", &id]).0);
+        }
+    }
+    let sha = "e".repeat(40);
+    for (n, state, branch) in [
+        (1, "MERGED", "b-1"),
+        (2, "MERGED", "b-2"),
+        (3, "OPEN", "b-3"),
+        (4, "CLOSED", "b-4"),
+        (5, "MERGED", "other"),
+        (7, "MERGED", "b-7"),
+    ] {
+        let v = json!({"state": state, "headRefName": branch, "headRefOid": "1234567abc",
+            "isCrossRepository": false, "mergeCommit": {"oid": sha},
+            "mergedAt": "2026-12-08T10:00:00Z"});
+        std::fs::write(views.join(format!("view-{n}.json")), v.to_string()).unwrap();
+    }
+    let sql = |q: &str, n: i64| -> Vec<String> {
+        let conn = rusqlite::Connection::open(&db).unwrap();
+        let mut stmt = conn.prepare(q).unwrap();
+        stmt.query_map([n], |r| r.get(0))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect()
+    };
+    let events = |n: i64| sql("SELECT kind FROM events WHERE lane_id = ?1", n).len();
+    let before = [events(3), events(4), events(5), events(6)];
+    let ids = |v: &Value| -> Vec<i64> {
+        let mut ids: Vec<i64> = v
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|e| e["work_id"].as_i64().unwrap())
+            .collect();
+        ids.sort();
+        ids
+    };
+    let gh_calls = || {
+        std::fs::read_to_string(&log)
+            .unwrap_or_default()
+            .lines()
+            .count()
+    };
+
+    let (ok, out) = run("sweep", &["work", "sweep-merged"]);
+    assert!(ok, "{out}");
+    assert_eq!(ids(&out["recorded"]), [1, 2]);
+    assert_eq!((ids(&out["open"]), ids(&out["closed"])), (vec![3], vec![4]));
+    assert_eq!(ids(&out["skipped"]), [7]);
+    assert_eq!(ids(&out["errors"]), [5, 6]);
+    let by = |list: &str, id: i64| {
+        out[list]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|e| e["work_id"] == id)
+            .unwrap()
+            .clone()
+    };
+    assert_eq!(by("recorded", 1)["done_by"], "sweep");
+    assert_eq!(
+        (&by("recorded", 2)["done_by"], &by("recorded", 2)["told"]),
+        (&json!("lane"), &json!(true))
+    );
+    assert_eq!(by("recorded", 2)["merge_sha"], sha);
+    assert_eq!(
+        by("errors", 5)["error"],
+        "refused: o/r#5 has head branch other on GitHub, not the lane's branch b-5"
+    );
+    assert!(
+        by("errors", 6)["error"].as_str().unwrap().starts_with("gh"),
+        "{out}"
+    );
+    assert_eq!(gh_calls(), 6);
+    assert_eq!(run("o", &["work", "get", "1"]).1["status"], "done");
+    assert_ne!(run("o", &["work", "get", "2"]).1["status"], "done");
+    let told = format!(
+        "agent prompt lane-2 Owner (chaperone work sweep-merged): merged o/r#2 as {sha} (work \
+         merged recorded). Hand off work 2 done the /ship way.\n"
+    );
+    assert_eq!(std::fs::read_to_string(&herdr_log).unwrap(), told);
+    let events_2 = events(2);
+    let merged = sql(
+        "SELECT payload_json FROM events WHERE lane_id = ?1 AND kind = 'pr.merged'",
+        2,
+    );
+    let p: Value = serde_json::from_str(&merged[0]).unwrap();
+    assert_eq!(
+        (&p["merge_sha"], &p["head_sha"], &p["merged_at"]),
+        (
+            &json!(sha),
+            &json!("1234567abc"),
+            &json!("2026-12-08T10:00:00.000Z")
+        )
+    );
+
+    let (ok, again) = run("sweep", &["work", "sweep-merged"]);
+    assert!(ok, "{again}");
+    assert_eq!(ids(&again["recorded"]), Vec::<i64>::new());
+    assert_eq!(ids(&again["skipped"]), [2, 7]);
+    assert_eq!(gh_calls(), 6 + 4);
+    assert_eq!(std::fs::read_to_string(&herdr_log).unwrap(), told);
+    assert_eq!(events(2), events_2);
+    assert_eq!(before, [events(3), events(4), events(5), events(6)]);
+
+    assert!(run("lane-2", &["work", "release", "2"]).0);
+    let (ok, last) = run("sweep", &["work", "sweep-merged"]);
+    assert!(ok, "{last}");
+    assert_eq!(ids(&last["recorded"]), [2]);
+    assert_eq!(last["recorded"][0]["done_by"], "sweep");
+    assert_eq!(gh_calls(), 10 + 4);
+    assert_eq!(run("o", &["work", "get", "2"]).1["status"], "done");
+}

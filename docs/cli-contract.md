@@ -94,7 +94,7 @@ so a relative one is refused (`invalid_input`, nothing written).
 
 ## Commands in M1
 
-Every write except `migrate` and `hook` also takes `--agent` and `--session`, and every write but `migrate`, `hook`, `check record`, `check run`, `check waive`, `check overturn`, `verify`, `pr open`, `merge`, `reviews record`, `usage report`, `work merged`, `work rate`, `escape record`, `stats --scan-reverts`, `pipeline history --scan-reverts` and `attention record` takes `--dry-run`. `[x]` is optional.
+Every write except `migrate` and `hook` also takes `--agent` and `--session`, and every write but `migrate`, `hook`, `check record`, `check run`, `check waive`, `check overturn`, `verify`, `pr open`, `merge`, `reviews record`, `usage report`, `work merged`, `work sweep-merged`, `work rate`, `escape record`, `stats --scan-reverts`, `pipeline history --scan-reverts` and `attention record` takes `--dry-run`. `[x]` is optional.
 
 | Command | Argv | Kind |
 | --- | --- | --- |
@@ -111,6 +111,7 @@ Every write except `migrate` and `hook` also takes `--agent` and `--session`, an
 | `work events` | `<id>` | read |
 | `work ready` | `<id> [--yes] [--no] [--clear] [--reason]` | write |
 | `work merged` | `<id> --pr <owner/repo#N> --merge-sha <sha> --head <sha> --merged-at <t> [--patch-id <hex>]` | write |
+| `work sweep-merged` | | write |
 | `work rate` | `<id> clean\|rework\|bad [--note <one line>]` | write |
 | `escape record` | `--pr <owner/repo#N> --fix <owner/repo#N or sha> --note <line> [--reached-prod] [--revert]` | write |
 | `work board` | | read |
@@ -179,6 +180,20 @@ held" last, so when that is its one refusal on an item with no `pr_ref`, the PR 
 `work update --pr` makes, its own event, under the holder rule) and the merge is recorded; any
 other refusal leaves `pr_ref` as it was. The same PR again replays. It prints `{event_id, work_id, kind, replayed, at,
 payload}`.
+
+`work sweep-merged` is new (#409): it records the merges GitHub made without `merge` (its
+merge queue), so the lane skill and the orchestrator can run it from any session. It reads every
+open item (not done or cancelled, all pages) with a `pr_ref`, in turn, and makes at most one
+`gh pr view` per item (the fields `work merged` reads). A PR `MERGED` is recorded as `work merged`
+records it on v21 (the same repo, fork and branch checks), then, as `merge` does, the item is
+handed off `done` when no live lease holds it, else its agent is told through `herdr agent
+prompt`. `OPEN` (a queued PR too) writes nothing, and `CLOSED` is listed only. An item the
+caller's own (agent, session) holds is skipped, and so is one whose merge is recorded while its
+lease is live (its agent was told); one recorded whose lease is not live is handed off done
+with no gh call, so a second run writes nothing. One item's gh failure, refusal or failed done
+handoff is listed and the sweep goes on; a ledger error stops it. It prints `{recorded: [{work_id,
+pr, merge_sha, done_by, told, tell_error}], open: [{work_id, pr}], closed: [..], skipped:
+[{work_id, pr, why}], errors: [{work_id, pr, error}]}`, `done_by` `already`, `sweep` or `lane`.
 
 `attention record` is new (#59). `/orchestrate` and the owner run it for each intervention on
 a lane, from any session (it skips the holder rule and leaves `updated_at` alone). It appends

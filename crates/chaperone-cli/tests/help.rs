@@ -33,6 +33,10 @@ fn help_matches_snapshots() {
             &["work", "merged"],
             include_str!("snapshots/work-merged.txt"),
         ),
+        (
+            &["work", "sweep-merged"],
+            include_str!("snapshots/work-sweep-merged.txt"),
+        ),
         (&["work", "list"], include_str!("snapshots/work-list.txt")),
         (
             &["work", "handoff"],
