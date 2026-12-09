@@ -236,6 +236,8 @@ Else record it: `chaperone work merged $2 --pr <owner/repo#N>`; it reads the mer
 GitHub and records only the lane's PR (a lane with no PR takes one merged from its branch).
 Then hand off `status` `done`, `ready` false, `commit` the ready handoff's commit,
 `next_action` `done: merged as <sha>`; a recorded merge needs no verdict on that commit.
+`chaperone work sweep-merged` records the merges GitHub's merge queue made on every other open
+lane (it skips the lane you hold); run it when asked to.
 Once the lane is done, the stop hook names the lane's next queued item, if it has one:
 follow it.
 

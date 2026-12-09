@@ -167,18 +167,30 @@ pub fn merge(
     done(ledger.work_merged(actor, &input)).map_err(|e| {
         format!("{merged} on GitHub; recording failed: {e} (run merge again to record it).")
     })?;
-    let ok = |done| {
-        Ok(Ok(Merged {
-            sha: sha.into(),
-            done,
-        }))
-    };
-    // Only the lane's agent hands off done while its lease is live; the
-    // caller does once it is not.
+    let done = finish(ledger, actor, herdr, work, pr, sha, from)?;
+    Ok(Ok(Merged {
+        sha: sha.into(),
+        done,
+    }))
+}
+
+/// After `pr` of lane `work` is recorded as merged as `sha`: the done
+/// handoff when no live lease holds the lane, else a herdr prompt that
+/// tells its agent to hand off done. `from` names the caller in both.
+pub fn finish(
+    ledger: &Ledger,
+    actor: &Actor,
+    herdr: &OsStr,
+    work: i64,
+    pr: &str,
+    sha: &str,
+    from: &str,
+) -> Result<Done, String> {
+    let read = |e: LedgerError| e.to_string();
     let now = ledger.now().map_err(read)?;
     let item = done(ledger.work_get(work, &now))?;
     if item.status == "done" {
-        return ok(Done::Was);
+        return Ok(Done::Was);
     }
     if item.lease_state == "active" {
         let key = item.source_key.unwrap_or_else(|| format!("work {work}"));
@@ -193,20 +205,23 @@ pub fn merge(
             }
             None => Err("no agent recorded for the lane".into()),
         };
-        return ok(Done::ByLane(told));
+        return Ok(Done::ByLane(told));
     }
-    let newest = page.handoff.map(|h| h.handoff);
+    let page = ledger.lane_page(work).map_err(read)?;
+    let handed = page.gates.and_then(|g| g.head);
+    let newest = page.handoff.map(|h| h.handoff).unwrap_or_default();
+    let merged = format!("Merged {pr} as {}", short(sha));
     let input = HandoffInput {
         summary: format!("{merged} from {from}."),
         status: Some("done".into()),
         ready: Some(false),
         next_action: Some(format!("done: merged as {sha}")),
-        commit: Some(handed.into()),
-        ..newest.unwrap_or_default()
+        commit: handed.or(newest.commit.clone()),
+        ..newest
     };
     done(ledger.work_handoff(actor, work, &input, None, None, false))
         .map_err(|e| format!("{merged}; the done handoff failed: {e}"))?;
-    ok(Done::HandedOff)
+    Ok(Done::HandedOff)
 }
 
 /// A write's value, else its refusal or error as one line.
