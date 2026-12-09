@@ -114,7 +114,8 @@ impl Lane {
         self.ledger.apply(who, None, T1, m).unwrap()
     }
 
-    /// The harness's diff, a complete review and a YES verdict on abc1234.
+    /// The harness's diff, a complete review, tests passed and a YES verdict on
+    /// abc1234.
     fn stamps(&self) {
         for (check, rest) in [
             (
@@ -122,6 +123,7 @@ impl Lane {
                 json!({"code_lines": 1, "changes_code": true, "uncounted_files": 0}),
             ),
             ("review", json!({"complete": true})),
+            ("tests", json!({"result": "pass"})),
             ("merge_verdict", json!({"decision": "yes"})),
         ] {
             assert!(matches!(
