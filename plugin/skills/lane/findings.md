@@ -1,4 +1,4 @@
-# Findings, and what differs on v21 and lean1
+# Findings, and what differs on lean2, v21 and lean1
 
 ## The bar
 
@@ -60,6 +60,11 @@ names; for something `not_proven`, add the proof the tree can carry or Needs you
 with `no_answer`: verify again; past `verdict_attempts`: Needs you. Review not complete: a
 lens or the verifier gave no answer; verify again, past `review_attempts`: Needs you.
 
+## lean2
+
+As lean3, but verify runs no `[tests]` and ready needs none: run the tests that touch the
+change yourself before verify, and leave the rest to CI.
+
 ## lean1
 
 One review, one fix, one recheck. The fix fixes every blocking finding that holds, at the
@@ -68,7 +73,7 @@ before the recheck). Then 5 and verify, which rechecks it. Defer what the rechec
 (`--kind deferred --ref "recheck <event>"`), never with another commit; an `owner:` one, or a
 `no`: Needs you.
 
-## The outside PR review (v21, lean2; base profile `[review]` `daisy = true`)
+## The outside PR review (v21, lean2, lean3; base profile `[review]` `daisy = true`)
 
 Beside step 7's CI watch, after every `pr open` push, in the background:
 `/Applications/daisy.app/Contents/MacOS/daisy-cli reviews wait --pr <owner/repo#N>

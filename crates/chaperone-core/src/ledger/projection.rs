@@ -77,6 +77,8 @@ pub(crate) fn project(
     // and the complete review that covers the commit.
     let mut on_head: BTreeMap<String, Payload> = BTreeMap::new();
     let (mut claim, mut complete, mut covering) = (None, BTreeSet::new(), None);
+    // Whether each commit's newest harness `tests` passed, for a carried pass.
+    let mut tests_on = BTreeMap::new();
     // The newest size waiver's raised limit, on any commit of the lane.
     let mut waived_to = None;
     // A review covers the commit only under the plan answers that stand.
@@ -93,6 +95,16 @@ pub(crate) fn project(
             let check = p.check.clone().unwrap_or_default();
             if harness && check == "review" && p.rest.get("complete") == Some(&json!(true)) {
                 complete.insert(e.id);
+            }
+            if let Some(sha) = p
+                .head_sha
+                .as_deref()
+                .filter(|_| harness && check == "tests")
+            {
+                tests_on.insert(
+                    sha.to_string(),
+                    p.rest.get("result") == Some(&json!("pass")),
+                );
             }
             if let Some(head) = head
                 && p.head_sha.as_deref().is_some_and(|s| same_commit(head, s))
@@ -244,6 +256,11 @@ pub(crate) fn project(
             let passed = passed.map_or(Fact::Absent, Fact::Bool);
             f.set(&format!("{check}.passed"), passed);
         }
+        let from = field("diff", "tests_carried_from").and_then(Value::as_str);
+        f.set(
+            "tests.carried",
+            from.is_some_and(|sha| tests_on.get(sha) == Some(&true)),
+        );
         let claimed = claim.is_some_and(|p: Payload| {
             let files = p.rest.get("evidence_files").and_then(Value::as_array);
             let exit = p.rest.get("run").map(|r| &r["exit"]);

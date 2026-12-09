@@ -186,6 +186,24 @@ pub fn newest(
         .transpose()
 }
 
+/// The newest commit of lane `work` whose newest harness `tests` passed.
+pub fn passing_tests(ledger: &Ledger, work: i64) -> Result<Option<String>, LedgerError> {
+    let tests = "kind = 'check.finished' AND json_extract(payload_json, '$.check') = 'tests'
+        AND json_extract(payload_json, '$.producer.kind') = 'harness'";
+    let sql = format!(
+        "SELECT json_extract(payload_json, '$.head_sha') FROM events e
+          WHERE lane_id = ?1 AND {tests} AND json_extract(payload_json, '$.result') = 'pass'
+            AND NOT EXISTS (SELECT 1 FROM events WHERE lane_id = ?1 AND {tests} AND id > e.id
+              AND json_extract(payload_json, '$.head_sha') =
+                  json_extract(e.payload_json, '$.head_sha'))
+          ORDER BY id DESC LIMIT 1"
+    );
+    Ok(ledger
+        .conn()
+        .query_row(&sql, [work], |r| r.get(0))
+        .optional()?)
+}
+
 /// The findings a review's lenses raised, by their rows.
 fn found(review: &Payload) -> u64 {
     let rows = review.rest.get("lenses").and_then(Value::as_array);

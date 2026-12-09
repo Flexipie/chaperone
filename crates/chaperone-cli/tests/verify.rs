@@ -2382,6 +2382,64 @@ fn a_lean2_lane_is_ready_with_what_two_rechecks_left_open() {
     assert_eq!(titled(&lane, "r")["blocks"], true);
     assert_eq!(newest(&lane, "merge_verdict")["decision"], "no");
     assert_eq!(lane.handoff().0, 0);
+    assert_eq!(lane.events("payload_json->>'check' = 'tests'"), 0);
+}
+
+/// lean3 runs the base profile's tests once the review leaves nothing
+/// blocking, and ready needs them on the head: a failure stops verify and
+/// denies ready. A later commit that changes no code carries the pass; one
+/// that changes code runs them again.
+#[test]
+fn a_lean3_lane_runs_the_tests_on_the_ready_head() {
+    let lane = claimed_in("lean3", lean("yes", json!([]), json!([])), "");
+    git(&lane.wt, &["checkout", "-q", "main"], &[]);
+    let profile = b"[tests]\ncommands = [[\"sh\", \"-c\", \"test ! -f fail\"]]\n";
+    let files: &[(&str, &[u8])] = &[(".chaperone/profile.toml", profile)];
+    git(&lane.wt, &["commit", "-qam", "tests"], files);
+    git(
+        &lane.wt,
+        &["update-ref", "refs/remotes/origin/main", "HEAD"],
+        &[],
+    );
+    git(&lane.wt, &["checkout", "-q", "feat"], &[]);
+    git(&lane.wt, &["merge", "-q", "main"], &[]);
+    lane.plan("1. do it\n");
+    git(&lane.wt, &["add", "fail"], &[("fail", b"x\n")]);
+    lane.commit();
+    let checks = |out: &Value| -> Vec<String> { steps(out).into_iter().map(|s| s.0).collect() };
+    let tests_ran = || lane.events("payload_json->>'check' = 'tests'");
+    lane.smoke();
+    let out = lane.verify();
+    assert_eq!(
+        out["stopped"],
+        json!({"check": "tests", "why": "tests failed"})
+    );
+    let (code, err) = lane.handoff();
+    assert_eq!(
+        (code, &err["details"]["gate"]),
+        (1, &json!("tests_or_no_code")),
+        "{err}"
+    );
+    git(&lane.wt, &["rm", "-q", "fail"], &[]);
+    git(&lane.wt, &["commit", "-qm", "fix"], &[]);
+    lane.smoke();
+    let out = lane.verify();
+    let all = ["diff", "review", "tests", "verdict"];
+    assert_eq!(
+        (checks(&out), &out["stopped"]),
+        (all.map(String::from).into(), &Value::Null)
+    );
+    assert_eq!((tests_ran(), lane.handoff().0), (2, 0));
+    git(&lane.wt, &["add", "README.md"], &[("README.md", b"docs\n")]);
+    git(&lane.wt, &["commit", "-qm", "docs"], &[]);
+    lane.smoke();
+    let out = lane.verify();
+    assert_eq!(checks(&out), ["diff", "review", "verdict"], "{out}");
+    assert_eq!((tests_ran(), lane.handoff().0), (2, 0));
+    commit_lib(&lane, "a\nb\nc\n");
+    lane.smoke();
+    assert_eq!(checks(&lane.verify()), all);
+    assert_eq!((tests_ran(), lane.handoff().0), (3, 0));
 }
 
 /// Lane 241 (#407): a lean2 review says no on two risks and the owner

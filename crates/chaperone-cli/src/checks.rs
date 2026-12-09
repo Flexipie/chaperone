@@ -223,12 +223,20 @@ fn hands_off_spent(pipeline: &Pipeline) -> bool {
     pipeline.gates.contains_key("review_spent")
 }
 
+/// Whether the pipeline's ready row needs the base profile's tests (lean3):
+/// `verify` then runs them on the commit that would go ready.
+fn runs_tests(pipeline: &Pipeline) -> bool {
+    pipeline.gates.contains_key("tests_or_no_code")
+}
+
 /// `verify`: `check run` diff, review and verdict on the lane's
 /// commit under one hold of its run lock, until a step is refused or does
 /// not pass, or the lane moves off the diff's commit; the verdict runs only
 /// after a complete review that leaves no finding blocking, as the gate
 /// counts them, or once the lane's reviews are spent on a pipeline that
-/// hands it off so ([`hands_off_spent`]). Then, on a pipeline with `send_backs`, `cases`
+/// hands it off so ([`hands_off_spent`]), after the base profile's `tests` where the
+/// pipeline gates on them ([`runs_tests`]) and the commit changes code with
+/// no pass carried to it. Then, on a pipeline with `send_backs`, `cases`
 /// ([`cases::record`]), a step only when it writes one. One result: each
 /// step, and where and why it stopped.
 pub fn verify(ledger: &Ledger, db: &Path, work: i64, actor: &Actor) -> Result<Outcome, CliError> {
@@ -247,9 +255,19 @@ pub fn verify(ledger: &Ledger, db: &Path, work: i64, actor: &Actor) -> Result<Ou
     let mut would_meet = Vec::new();
     // A spent lane's no stops verify only after `cases`, so its cases still reach the owner.
     let mut spent_no = None;
-    for check in ["diff", "review", "verdict", "cases"] {
+    for check in ["diff", "review", "tests", "verdict", "cases"] {
         if check == "cases" && send_backs.is_none() {
             continue;
+        }
+        if check == "tests" {
+            if !runs_tests(pipeline) {
+                continue;
+            }
+            let facts = ledger.project(work, from.as_deref())?;
+            let no_code = facts.get("commit.changes_code") == &Fact::Bool(false);
+            if no_code || facts.get("tests.carried") == &Fact::Bool(true) {
+                continue;
+            }
         }
         if let Some(from) = &from {
             let item = ledger.work_get(work, &ledger.now()?)??;
@@ -267,6 +285,7 @@ pub fn verify(ledger: &Ledger, db: &Path, work: i64, actor: &Actor) -> Result<Ou
             "diff" => run_diff(ledger, db, work, actor),
             "review" => run_review(ledger, db, work, actor),
             "verdict" => run_verdict(ledger, db, work, actor),
+            "tests" => run_tests(ledger, db, work, actor, "tests"),
             _ => {
                 let n = send_backs.unwrap_or_default();
                 match run_cases(ledger, db, work, actor, n, &would_meet).transpose() {
@@ -310,6 +329,7 @@ pub fn verify(ledger: &Ledger, db: &Path, work: i64, actor: &Actor) -> Result<Ou
                 String::new()
             }
             "verdict" if p["decision"] != "yes" => "the verdict is not yes".into(),
+            "tests" if p["result"] != "pass" => "tests failed".into(),
             "cases" if p["sent_back"] == true => sent_back(p, head),
             _ => String::new(),
         };
@@ -1090,7 +1110,29 @@ fn run_diff(ledger: &Ledger, db: &Path, work: i64, actor: &Actor) -> Result<Outc
         input.fields.insert("profile_base".into(), at);
     }
     input.evidence_ref = Some(stored.hash);
+    if runs_tests(lane_pipeline(&item)?)
+        && let Some(from) = verdict::passing_tests(ledger, work)?
+        && from != input.head
+        && no_code_since(&wt, &from, &input.head, globs)
+    {
+        input
+            .fields
+            .insert("tests_carried_from".into(), json!(from));
+    }
     one(ledger.check_run(actor, &input)??)
+}
+
+/// Whether `git diff` from `from` to `head` changes no code file; a diff
+/// that fails or is cut changes some.
+fn no_code_since(wt: &Path, from: &str, head: &str, globs: &[String]) -> bool {
+    let args = ["diff", "--name-only", "--no-renames", from, head, "--"];
+    let deadline = Instant::now() + RUN_TIMEOUT;
+    let Ok((out, false)) = git::git(Path::new("git"), wt, &args, deadline, 1024 * 1024) else {
+        return false;
+    };
+    !String::from_utf8_lossy(&out)
+        .lines()
+        .any(|path| is_code(path, globs))
 }
 
 /// Refuses a commit whose `files` break a companion rule (a file the
@@ -1210,9 +1252,7 @@ pub(crate) fn code<'a>(
     globs: &[String],
     tests: &[String],
 ) -> (Vec<&'a str>, (u64, u64), u64) {
-    let code = files.iter().filter(|f| {
-        globs.iter().any(|g| glob(g, &f.path)) || !NOT_CODE.iter().any(|g| glob(g, &f.path))
-    });
+    let code = files.iter().filter(|f| is_code(&f.path, globs));
     code.fold(
         (Vec::new(), (0, 0), 0),
         |(mut paths, (add, rm), test), f| {
@@ -1225,6 +1265,11 @@ pub(crate) fn code<'a>(
             }
         },
     )
+}
+
+/// A code file: named by `globs`, else not [`NOT_CODE`].
+fn is_code(path: &str, globs: &[String]) -> bool {
+    globs.iter().any(|g| glob(g, path)) || !NOT_CODE.iter().any(|g| glob(g, path))
 }
 
 /// The files the commit `head` changes against the merge base, and the

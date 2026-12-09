@@ -298,6 +298,7 @@ static KNOWN: LazyLock<Vec<Pipeline>> = LazyLock::new(|| {
         include_str!("../../../../pipelines/v21.toml"),
         include_str!("../../../../pipelines/lean1.toml"),
         include_str!("../../../../pipelines/lean2.toml"),
+        include_str!("../../../../pipelines/lean3.toml"),
     ]
     .iter()
     .map(|src| {
@@ -307,9 +308,9 @@ static KNOWN: LazyLock<Vec<Pipeline>> = LazyLock::new(|| {
     .collect()
 });
 
-/// Where [`current`] is in [`KNOWN`]: lean2 (#367). v21 and lean1 stay
-/// claimable: a claim stamps one when asked.
-const DEFAULT: usize = 2;
+/// Where [`current`] is in [`KNOWN`]: lean3 (#405). v21, lean1 and lean2
+/// stay claimable: a claim stamps one when asked.
+const DEFAULT: usize = 3;
 
 /// The pipeline a new claim stamps.
 pub fn current() -> &'static Pipeline {
@@ -364,6 +365,8 @@ mod tests {
     const LEAN1_HASH: &str = "19c0c1c1ff31d524153d53fa809cccacef297b962b650131c9d25c88738b40c8";
     const LEAN2: &str = include_str!("../../../../pipelines/lean2.toml");
     const LEAN2_HASH: &str = "a071b1d80ba7723c945b1a37ca91298e107ba5caabc068f380a99a29d251a01f";
+    const LEAN3: &str = include_str!("../../../../pipelines/lean3.toml");
+    const LEAN3_HASH: &str = "b41d3219d7d85eed7d764a787fd3d8f64daf6c17db522b939eba7a2742fb25ed";
 
     const MINI: &str = r#"
 schema = 1
@@ -428,9 +431,9 @@ requires = ["a"]
     fn by_id_finds_each_embedded_id() {
         assert_eq!(by_id("v21").unwrap().hash, V21_HASH);
         assert!(by_id("v20").is_none());
-        assert_eq!(current().id, "lean2");
+        assert_eq!(current().id, "lean3");
         let ids: Vec<_> = claimable().iter().map(|p| &p.id).collect();
-        assert_eq!(ids, ["v21", "lean1", "lean2"]);
+        assert_eq!(ids, ["v21", "lean1", "lean2", "lean3"]);
     }
 
     /// lean1 reviews with its one session and no verifier, rechecks a fix
@@ -466,6 +469,14 @@ requires = ["a"]
         assert!(p.gates.contains_key("review_spent"));
         assert!(!p.gates.contains_key("plan_ok"));
         assert!(p.gates.contains_key("pr_review_labelled"));
+    }
+
+    /// lean3 is lean2 with the tests gate in its ready row.
+    #[test]
+    fn lean3_loads_with_pinned_hash() {
+        let p = Pipeline::load_with_prompts(LEAN3, PROMPT_FILES).unwrap();
+        assert_eq!((p.id.as_str(), p.hash.as_str()), ("lean3", LEAN3_HASH));
+        assert!(p.gates.contains_key("tests_or_no_code"));
     }
 
     #[test]
