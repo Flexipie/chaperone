@@ -1664,11 +1664,7 @@ fn run_verdict(ledger: &Ledger, db: &Path, work: i64, actor: &Actor) -> Result<O
     })?;
     let Some((planned, attempts)) = planned else {
         return one(verdict::from_review(
-            ledger,
-            actor,
-            input,
-            &pipeline.hash,
-            &harness,
+            ledger, actor, input, pipeline, &harness,
         )??);
     };
     let key = (&*pipeline.hash, attempts);

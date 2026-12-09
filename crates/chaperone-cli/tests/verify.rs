@@ -1978,6 +1978,16 @@ fn risk(title: &str) -> Value {
         "kind": "behaviour"}])
 }
 
+/// A risk on lib.rs per title.
+fn risks(titles: &[&str]) -> Value {
+    json!(
+        titles
+            .iter()
+            .map(|t| risk(t)[0].clone())
+            .collect::<Vec<_>>()
+    )
+}
+
 /// The newest `check` event's payload.
 fn newest(l: &Lane, check: &str) -> Value {
     let conn = rusqlite::Connection::open(&l.db).unwrap();
@@ -2327,12 +2337,13 @@ fn a_lean1_recheck_leaves_open_what_it_does_not_rule_fixed() {
 /// lean2 stores the plan and its cases with no session, and a blocking
 /// finding gets two fixes, each rechecked. A recheck that leaves it open
 /// before the last stops verify at the review; after the last, verify
-/// records the review's no on the head, still runs the cases step (which
-/// sends back a case no smoke showed), and the lane hands off ready with
-/// the finding still open, no waiver asked.
+/// records the review's no on the head (the other blocker the owner waived
+/// does not make it yes), still runs the cases step (which sends back a
+/// case no smoke showed), and the lane hands off ready with the finding
+/// still open, no waiver asked.
 #[test]
 fn a_lean2_lane_is_ready_with_what_two_rechecks_left_open() {
-    let runs = lean("no", risk("r"), json!([]));
+    let runs = lean("no", risks(&["r", "w"]), json!([]));
     let lane = claimed_in("lean2", runs.clone(), "");
     lane.plan("1. do it\n- case seen (run): x\n");
     let plan = newest(&lane, "plan_check");
@@ -2345,10 +2356,11 @@ fn a_lean2_lane_is_ready_with_what_two_rechecks_left_open() {
     lane.commit();
     lane.claim("echo case seen\n");
     let why = lane.verify()["stopped"]["why"].clone();
-    let note = "1 finding(s) still block; fix what holds and verify, which rechecks the fix \
+    let note = "2 finding(s) still block; fix what holds and verify, which rechecks the fix \
                 (0 of 2 rechecks used)";
     assert!(why.as_str().unwrap().starts_with(note), "{why}");
     assert!(lane.prompts("# Review and merge verdict")[0].contains("The lane's plan named"));
+    waive(&lane, &titled(&lane, "w"), "scope");
     let f = titled(&lane, "r");
     for (body, used) in [("a\nfix\n", 1), ("a\nfix\nagain\n", 2)] {
         commit_lib(&lane, body);
@@ -2370,6 +2382,74 @@ fn a_lean2_lane_is_ready_with_what_two_rechecks_left_open() {
     assert_eq!(titled(&lane, "r")["blocks"], true);
     assert_eq!(newest(&lane, "merge_verdict")["decision"], "no");
     assert_eq!(lane.handoff().0, 0);
+}
+
+/// Lane 241 (#407): a lean2 review says no on two risks and the owner
+/// waives both. Verify on the same commit records the verdict yes, naming
+/// both, and so does a later commit, carried with no session; the lane
+/// hands off ready both times with no rounds waiver.
+#[test]
+fn a_lean2_no_whose_blockers_are_all_waived_counts_as_yes() {
+    let lane = claimed_in("lean2", lean("no", risks(&["a", "b"]), json!([])), "");
+    lane.plan("1. do it\n");
+    lane.commit();
+    lane.smoke();
+    assert_eq!(lane.verify()["stopped"]["check"], "review");
+    waive(&lane, &titled(&lane, "a"), "scope");
+    waive(&lane, &titled(&lane, "b"), "deferred");
+    let named = r#"every blocking finding it raised is settled since: "a" waived (scope), "b" waived (deferred)."#;
+    for body in ["a\nb\nc\n", "a\nb\nd\n"] {
+        assert_eq!(lane.verify()["stopped"], Value::Null);
+        let verdict = newest(&lane, "merge_verdict");
+        assert_eq!(verdict["decision"], "yes");
+        assert!(
+            verdict["why"].as_str().unwrap().contains(named),
+            "{verdict}"
+        );
+        assert_eq!(lane.handoff().0, 0);
+        commit_lib(&lane, body);
+        lane.smoke();
+    }
+    assert_eq!(lane.review()["carried_by"], "after_review");
+    assert_eq!((lane.sessions(), grants(&lane)), (1, 0));
+}
+
+/// A lean2 no that raised no blocking finding stays no; a recheck that
+/// rules the one blocker fixed but says no is recorded yes.
+#[test]
+fn a_lean2_no_is_yes_only_when_it_had_blockers_and_all_are_settled() {
+    for found in [json!([]), risk("r")] {
+        let runs = lean("no", found.clone(), json!([]));
+        let lane = claimed_in("lean2", runs.clone(), "");
+        lane.plan("1. do it\n");
+        lane.commit();
+        lane.smoke();
+        let out = lane.verify();
+        if found == json!([]) {
+            let why = out["stopped"]["why"].as_str().unwrap();
+            assert!(why.starts_with("the verdict is not yes"), "{out}");
+            continue;
+        }
+        let f = titled(&lane, "r");
+        commit_lib(&lane, "a\nfix\n");
+        lane.smoke();
+        recheck(&lane, &runs, std::slice::from_ref(&f), "fixed", "no");
+        assert_eq!(lane.verify()["stopped"], Value::Null);
+        let verdict = newest(&lane, "merge_verdict");
+        assert_eq!(verdict["decision"], "yes");
+        let why = verdict["why"].as_str().unwrap();
+        assert!(why.contains(r#"settled since: "r" fixed."#), "{why}");
+    }
+}
+
+/// The owner waives finding `f` as `kind`.
+fn waive(l: &Lane, f: &Value, kind: &str) {
+    let event = f["check_event_id"].to_string();
+    let key = f["finding_key"].as_str().unwrap();
+    let args = [
+        "finding", "waive", &event, key, "--kind", kind, "--reason", "r",
+    ];
+    assert_eq!(l.run("owner", &args).0, 0);
 }
 
 /// A lean1 finding of kind `test` never blocks, whatever severity the
