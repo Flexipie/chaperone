@@ -291,6 +291,58 @@ fn waits_for_outcomes(lane: Gated) {
     lane.ready(HEAD).unwrap();
 }
 
+/// lean3's ready row needs the harness tests passed on the head, or carried
+/// to it by a diff that names a commit whose newest tests passed. A diff
+/// that names none (a code delta) carries nothing, and nor does a commit
+/// whose newest tests failed.
+#[test]
+fn ready_climbs_lean3_s_tests_gate() {
+    let lane = Gated::on("lean3", "code");
+    let tests = denied(
+        "tests_or_no_code",
+        &["commit.changes_code", "tests.passed", "tests.carried"],
+    );
+    lane.diff(HEAD, 5, true);
+    let review = lane
+        .run("review", HEAD, json!({"complete": true, "round": 1}))
+        .event_id;
+    lane.rule(&lane.owner, review, "correctness-blocker", "refuted");
+    lane.rule(&lane.owner, review, "correctness-risk", "waived");
+    lane.claim(HEAD);
+    lane.verdict(HEAD, "yes");
+    assert_eq!(lane.ready(HEAD), tests);
+    lane.run("tests", HEAD, json!({"result": "fail"}));
+    assert_eq!(lane.ready(HEAD), tests);
+    lane.run("tests", HEAD, json!({"result": "pass"}));
+    lane.ready(HEAD).unwrap();
+    let carried = json!({"code_lines": 5, "changes_code": true, "uncounted_files": 0,
+        "tests_carried_from": HEAD});
+    lane.run("diff", OTHER, carried);
+    lane.diff(THIRD, 6, true);
+    let on = |head| {
+        lane.run(
+            "review",
+            head,
+            json!({"complete": true, "carried_from": review}),
+        );
+        lane.claim(head);
+        lane.verdict(head, "yes");
+        lane.ready(head)
+    };
+    on(OTHER).unwrap();
+    assert_eq!(on(THIRD), tests);
+    // A pass replays on its commit and profile: a later failure is under another profile.
+    raw(
+        &lane.ledger,
+        1,
+        "tests",
+        "harness",
+        json!({"result": "fail"}),
+    )
+    .unwrap();
+    assert_eq!(on(OTHER), tests);
+}
+
 /// The owner's merge takes `--head` as a prefix of the handoff head of at
 /// least 7 hex characters; a wrong one names both shas in full, and one that
 /// is no sha says to give the full sha.

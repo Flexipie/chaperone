@@ -19,15 +19,15 @@ fn a_first_claim_stamps_the_default_or_another_claimable_pipeline_only() {
     let (_dir, ledger) = open();
     lane(&ledger, 1, None).unwrap();
     let item = ledger.work_get(1, &ledger.now().unwrap()).unwrap().unwrap();
-    let lean2 = pipeline::current();
+    let lean3 = pipeline::current();
     let stamp = (item.pipeline_id.as_deref(), item.pipeline_hash.as_deref());
-    assert_eq!(stamp, (Some("lean2"), Some(lean2.hash.as_str())));
+    assert_eq!(stamp, (Some("lean3"), Some(lean3.hash.as_str())));
     assert_eq!(item.route.as_deref(), Some("code_pr"));
     // An older one and an unknown one are refused; naming v21 stamps it.
     for (id, older) in [(2, "v20"), (3, "v19"), (4, "v17"), (5, "v18")] {
         refused(
             lane(&ledger, id, Some(older)),
-            r#"one of ["v21", "lean1", "lean2"] (default lean2)"#,
+            r#"one of ["v21", "lean1", "lean2", "lean3"] (default lean3)"#,
         );
     }
     lane(&ledger, 6, Some("v21")).unwrap();

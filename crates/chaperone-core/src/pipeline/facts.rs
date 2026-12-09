@@ -37,6 +37,7 @@ pub const FACTS: &[&str] = &[
     "smoke.claimed",
     "smoke.passed",
     "smoke.recorded",
+    "tests.carried",
     "tests.passed",
     "verdict.decision",
     "verdict.sha",
