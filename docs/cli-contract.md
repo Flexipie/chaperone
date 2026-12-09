@@ -827,7 +827,7 @@ harness reviews only, so a plan check's finding does not stop it; the verdict do
 whose verdict is not yes. On a pipeline with a `review_spent` gate (lean2) a lane whose reviews are
 spent (`review.spent`, events.md) goes on to the verdict with findings still blocking, and a no
 there says "the verdict is not yes; the lane's reviews are spent: open the PR and hand off ready,
-which lists what is still open". A no whose review raised blocking findings that are all waived, refuted or fixed since is recorded yes there, its why naming each (events.md, `merge_verdict`). On a pipeline with the limit `send_backs` (v21) a last step follows a
+which lists what is still open". A no whose review raised blocking findings that are all waived, refuted or fixed since, with none left blocking on the lane, is recorded yes there, its why naming each (events.md, `merge_verdict`). On a pipeline with the limit `send_backs` (v21) a last step follows a
 yes: `cases` (events.md), written only when the plan named cases or the verdict named items a
 user or production would meet (`would_meet`). It stops, with a why that names each and says to
 print a line that is just `case <id>` in a smoke recorded with `--run` (no commit needed) and verify again, when a

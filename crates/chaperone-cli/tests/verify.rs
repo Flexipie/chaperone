@@ -2442,6 +2442,31 @@ fn a_lean2_no_is_yes_only_when_it_had_blockers_and_all_are_settled() {
     }
 }
 
+/// Past a rounds waiver, a second fresh review's no whose own blocker the
+/// owner waived stays no while the first review's blocker is still open.
+#[test]
+fn a_lean2_no_stays_no_while_an_earlier_rounds_blocker_is_open() {
+    let lane = claimed_in("lean2", lean("no", risk("x"), json!([])), "");
+    lane.plan("1. do it\n");
+    lane.commit();
+    lane.smoke();
+    assert_eq!(lane.verify()["stopped"]["check"], "review");
+    let grant = [
+        "check", "waive", "rounds", "--work", "1", "--rounds", "2", "--reason", "r",
+    ];
+    assert_eq!(lane.run("boss", &grant).0, 0);
+    commit_lib(&lane, "a\nround2\n");
+    lane.smoke();
+    script(&lane, &lean("no", risk("z"), json!([])));
+    assert_eq!(lane.verify()["stopped"]["check"], "review");
+    assert_eq!(lane.review()["round"], 2);
+    waive(&lane, &titled(&lane, "z"), "scope");
+    let out = lane.verify();
+    let why = out["stopped"]["why"].as_str().unwrap();
+    assert!(why.starts_with("the verdict is not yes"), "{out}");
+    assert_eq!(newest(&lane, "merge_verdict")["decision"], "no");
+}
+
 /// The owner waives finding `f` as `kind`.
 fn waive(l: &Lane, f: &Value, kind: &str) {
     let event = f["check_event_id"].to_string();

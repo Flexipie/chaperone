@@ -517,7 +517,7 @@ pub(crate) fn said_fields(said: &Said) -> [(String, Value); 5] {
 /// decision with `after_review`, and the reviewed commit and its decision in
 /// `why`. Where the reviews run out by themselves (a `review_spent` gate), a
 /// no is recorded yes once every blocking finding of the fresh review it
-/// came from is [`settled`], its why naming each. Keyed by the run key, the
+/// came from is [`settled`] and the lane has none left, its why naming each. Keyed by the run key, the
 /// review and the harness digest, which lists the blocking findings, so the
 /// same reads replay and a settled finding does not.
 pub fn from_review(
@@ -569,6 +569,7 @@ pub fn from_review(
         .unwrap_or(review);
     if said["decision"] == "no"
         && pipeline.gates.contains_key("review_spent")
+        && harness.shown["blocking_findings"] == json!([])
         && let Some(settled) = settled(ledger, input.work, fresh)?
     {
         said["decision"] = json!("yes");
