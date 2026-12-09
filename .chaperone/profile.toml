@@ -26,9 +26,9 @@ daisy = false
 test_bar = "Only tests that would fail on a real bug; none that restate the code."
 
 # Files that are code even under docs or in Markdown: prompts and skills are
-# pipeline behaviour.
+# pipeline behaviour, and the CLI contract and event schema are the interface.
 [diff]
-code = ["pipelines/**", "plugin/**"]
+code = ["pipelines/**", "plugin/**", "docs/cli-contract.md", "docs/events.md"]
 
 # Companion rules: `check run diff` refuses a commit that changes a file
 # `when` names and none `needs` names, unless a lane commit has the trailer

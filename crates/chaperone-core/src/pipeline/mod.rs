@@ -366,7 +366,7 @@ mod tests {
     const LEAN2: &str = include_str!("../../../../pipelines/lean2.toml");
     const LEAN2_HASH: &str = "a071b1d80ba7723c945b1a37ca91298e107ba5caabc068f380a99a29d251a01f";
     const LEAN3: &str = include_str!("../../../../pipelines/lean3.toml");
-    const LEAN3_HASH: &str = "b41d3219d7d85eed7d764a787fd3d8f64daf6c17db522b939eba7a2742fb25ed";
+    const LEAN3_HASH: &str = "db0902cb4f651960550671c6d4fb829bb8e4efae536071b74b454033e3b3b414";
 
     const MINI: &str = r#"
 schema = 1
@@ -471,7 +471,7 @@ requires = ["a"]
         assert!(p.gates.contains_key("pr_review_labelled"));
     }
 
-    /// lean3 is lean2 with the tests gate in its ready row.
+    /// lean3 is lean2 with the tests gate in its ready row, and a smoke carried or skipped.
     #[test]
     fn lean3_loads_with_pinned_hash() {
         let p = Pipeline::load_with_prompts(LEAN3, PROMPT_FILES).unwrap();

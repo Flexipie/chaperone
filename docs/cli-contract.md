@@ -125,7 +125,7 @@ Every write except `migrate` and `hook` also takes `--agent` and `--session`, an
 | `spec update` | `<spec> --file <path\|-> --reason <r> [--expected-version <n>]` | write |
 | `spec approve` | `<spec>` | write |
 | `spec decide` | `<spec> [--slice <n>] [--key <k>] --question <q> --answer <a> [--where <w>]` | write |
-| `check record` | `--work <id> --check plan_check\|quality_gate\|merge_verdict\|smoke\|kept_tests\|review_round\|size_waiver\|rounds_waiver --head <sha> --outcome ran\|skipped [--reason <r>] [--decision yes\|no] [--findings <n>] [--evidence <file>]... [--run <script>]` (a `size_waiver` or `rounds_waiver` is refused here, having no `--lines` or `--rounds`: `check waive size` and `check waive rounds` record them) | write |
+| `check record` | `--work <id> --check plan_check\|quality_gate\|merge_verdict\|smoke\|kept_tests\|review_round\|size_waiver\|rounds_waiver --head <sha> --outcome ran\|skipped [--reason <r>] [--decision yes\|no] [--findings <n>] [--evidence <file>]... [--run <script>] [--note <text>]` (a `size_waiver` or `rounds_waiver` is refused here, having no `--lines` or `--rounds`: `check waive size` and `check waive rounds` record them) | write |
 | `check run` | `diff\|tests\|review\|verdict\|plan\|smoke --work <id> [--file <plan>]` | write |
 | `check waive` | `plan --work <id> --reason <r>`, `size --work <id> [--lines <n>] --reason <r>`, `rounds --work <id> --rounds <n> --reason <r>` | write |
 | `check overturn` | `plan\|size --work <id> --reason <r>` | write |
@@ -420,7 +420,14 @@ claim there and may come from the lane's own session. `--head` is 7 to
 40 lowercase hex digits. `--reason` is required with `skipped` and must be one the check allows
 (events.md). `--decision` is required for `merge_verdict` and refused for every other
 check. `--findings <n>` is required for a `plan_check` or `quality_gate` that ran and
-refused elsewhere. `--evidence <file>` (repeat for up to 12) goes with `smoke` only: the files
+refused elsewhere. `--note <text>` (#406) goes with a `smoke` skipped for `small_change` only and
+is required there: one non-blank line of at most 500 characters saying why the last passing smoke
+still shows the change. The CLI then refuses (`invalid_input`) a lane whose pipeline has no
+`[limits]` `smoke_skip_lines` (lean3's is 20; "the lane's pipeline takes no smoke skip"), a lane
+with no commit whose smoke passed ("a skip never stands for the lane's first smoke: run one"), and
+a skip whose code lines added plus removed from that commit to `--head` (as `check run diff`
+counts code, test files included) are at or past the limit, naming both; else the skip carries
+`small_change` `{from, code_lines, note}` (events.md). `--evidence <file>` (repeat for up to 12) goes with `smoke` only: the files
 the smoke wrote or showed, the claim of the session recording it, never the harness's. Each is
 read by the CLI by R13's rules: a relative path is read from the lane's worktree root, its real
 path (links resolved) must be inside the worktree and not under `.git` or `.chaperone` there,
@@ -744,7 +751,8 @@ with no `plan` check (lean2), where it stores the plan with no session (`plan_ch
 `reason` `no_session`, events.md) after the same checks, and a commit with code is refused
 without naming a waiver. The commit must change
 no code file against its base, as `diff` counts code (any file a `[diff] code` glob of the base
-branch's profile names, or not under `docs/` or ending in `.md`, with or without counted
+branch's profile names, or not under `docs/`, ending in `.md` or named by a `[diff] not_code`
+glob, with or without counted
 lines): the plan is attacked before code exists, so a commit with code is refused
 (`invalid_input`, giving the count of code files and lines, the first three paths and the
 owner's waiver), and a base profile `diff` refuses is refused here too. The base profile's `[cases] catalogue` (a list of strings; no profile or no `[cases]` is none) goes in the session's prompt with the plan's cases as the harness read them (`plan_check` in events.md), and a `[cases]` that does not load is refused here only: no other command reads it. The plan file must be a
@@ -811,7 +819,9 @@ lean2's ready row has no `plan_or_no_code`, and takes `fixed_or_spent` (`no_bloc
 `review_spent`: `review.spent`, events.md) in place of `no_blocking_findings` and `yes_or_spent`
 in place of `verdict_is_yes`, so a lane out of rechecks is ready with its no on the head; its
 done row needs `stamp_ok` and `done_verdict`. lean3's ready row is lean2's plus
-`tests_or_no_code` (`commit.changes_code` false, or `tests.passed` or `tests.carried`, events.md).
+`tests_or_no_code` (`commit.changes_code` false, or `tests.passed` or `tests.carried`, events.md),
+and its `smoke_ok` also takes `smoke_carried` (`smoke.carried`) or `smoke_skipped`
+(`smoke.skipped`, under its limit `smoke_skip_lines` = 20), #406.
 
 On v21 `done_verdict` is also met by `pr_merged`: the lane's current PR has a `pr.merged`
 (`pr.merged`), so after an owner merge with no verdict on the head the lane still hands off done.

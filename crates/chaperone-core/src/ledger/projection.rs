@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 use super::LedgerError;
 use super::event::{Event, EventKind, Payload};
 use super::write::{EVENT_COLUMNS, event_from_row, plan_waiver};
-use crate::checks::{NEWEST_PR_REVIEW, blocking};
+use crate::checks::{NEWEST_PR_REVIEW, SMALL_CHANGE, SMOKE_SKIP_LINES, blocking};
 use crate::pipeline::{Fact, FactBundle};
 
 /// The finding statuses that still need work. A disputed or verified
@@ -261,14 +261,33 @@ pub(crate) fn project(
             "tests.carried",
             from.is_some_and(|sha| tests_on.get(sha) == Some(&true)),
         );
-        let claimed = claim.is_some_and(|p: Payload| {
-            let files = p.rest.get("evidence_files").and_then(Value::as_array);
-            let exit = p.rest.get("run").map(|r| &r["exit"]);
-            p.outcome.as_deref() == Some("ran")
-                && files.is_some_and(|f| !f.is_empty())
-                && exit.is_none_or(|e| *e == json!(0))
-        });
-        f.set("smoke.claimed", claimed);
+        f.set("smoke.claimed", claim.as_ref().is_some_and(claim_ok));
+        let smokes = smokes(conn, lane_id)?;
+        let passed = |sha: &&str| smokes.iter().any(|(s, ok)| s == sha && *ok);
+        let own = on_head.contains_key("smoke")
+            || claim
+                .as_ref()
+                .is_some_and(|c| c.outcome.as_deref() == Some("ran") && !claim_ok(c));
+        let carried = field("diff", "smoke_carried_from").and_then(Value::as_str);
+        let carried = carried.filter(|p| !own && passed(p));
+        let skip = claim
+            .as_ref()
+            .filter(|c| c.rest.get("reason") == Some(&json!(SMALL_CHANGE)));
+        let skip = skip.and_then(|c| c.rest.get(SMALL_CHANGE));
+        let limit = doc.and_then(|d| d.limits.get(SMOKE_SKIP_LINES));
+        let under = |s: &&Value| {
+            s["code_lines"]
+                .as_i64()
+                .zip(limit)
+                .is_some_and(|(n, l)| n < *l)
+        };
+        let skipped = skip.filter(under).and_then(|s| s["from"].as_str());
+        let skipped = skipped.filter(|p| !own && passed(p));
+        f.set("smoke.carried", carried.is_some())
+            .set("smoke.skipped", skipped.is_some());
+        if let Some(from) = carried.or(skipped) {
+            f.set("smoke.from", from);
+        }
         f.set("review.complete", covering.is_some());
         if let Some(review) = covering {
             f.set("review.event_id", review);
@@ -293,6 +312,49 @@ pub(crate) fn project(
         }
     }
     Ok(f)
+}
+
+/// Whether a session's smoke claim ran its command to exit 0 with evidence.
+fn claim_ok(p: &Payload) -> bool {
+    let files = p.rest.get("evidence_files").and_then(Value::as_array);
+    let exit = p.rest.get("run").map(|r| &r["exit"]);
+    p.outcome.as_deref() == Some("ran")
+        && files.is_some_and(|f| !f.is_empty())
+        && exit.is_none_or(|e| *e == json!(0))
+}
+
+/// Each commit of lane `lane_id` with a smoke, the newest smoke first, and whether it passed
+/// there: its newest harness smoke passed, or it has none and its newest session claim is
+/// [`claim_ok`]. A carried or skipped smoke passes no commit.
+pub(crate) fn smokes(conn: &Connection, lane_id: i64) -> Result<Vec<(String, bool)>, LedgerError> {
+    let mut stmt = conn.prepare(&format!(
+        "SELECT {EVENT_COLUMNS} FROM events WHERE lane_id = ?1 AND kind = 'check.finished'
+           AND json_extract(payload_json, '$.check') = 'smoke' ORDER BY id"
+    ))?;
+    let mut rows = stmt.query([lane_id])?;
+    let mut on: BTreeMap<String, (i64, Option<bool>, bool)> = BTreeMap::new();
+    while let Some(row) = rows.next()? {
+        let e = event_from_row(row)?;
+        let p = &e.payload;
+        let Some(sha) = p.head_sha.clone() else {
+            continue;
+        };
+        let smoke = on.entry(sha).or_default();
+        smoke.0 = e.id;
+        match p.rest.get("producer").and_then(|v| v.get("kind")) {
+            Some(k) if *k == json!("harness") => {
+                smoke.1 = Some(p.rest.get("result") == Some(&json!("pass")));
+            }
+            Some(k) if *k == json!("session") => smoke.2 = claim_ok(p),
+            _ => {}
+        }
+    }
+    let mut on: Vec<_> = on.into_iter().collect();
+    on.sort_by_key(|(_, (id, ..))| std::cmp::Reverse(*id));
+    Ok(on
+        .into_iter()
+        .map(|(sha, (_, harness, claim))| (sha, harness.unwrap_or(claim)))
+        .collect())
 }
 
 /// A harness result on `sha` is one on the commit handed off, `head`: the

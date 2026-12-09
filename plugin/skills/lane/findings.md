@@ -63,7 +63,8 @@ lens or the verifier gave no answer; verify again, past `review_attempts`: Needs
 ## lean2
 
 As lean3, but verify runs no `[tests]` and ready needs none: run the tests that touch the
-change yourself before verify, and leave the rest to CI.
+change yourself before verify, and leave the rest to CI. No smoke carries or is skipped: every
+new commit that changes code needs a new smoke.
 
 ## lean1
 

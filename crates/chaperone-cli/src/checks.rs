@@ -16,7 +16,7 @@ use std::time::{Duration, Instant};
 use chaperone_core::cases;
 use chaperone_core::checks::{
     Attached, AttentionInput, CheckInput, EscapeInput, FindingMove, LaneFinding, NOTE_CHARS,
-    ROUNDS_WAIVER, RunInput, SIZE_WAIVER, evidence_ok, line_break,
+    ROUNDS_WAIVER, RunInput, SIZE_WAIVER, SMALL_CHANGE, SMOKE_SKIP_LINES, evidence_ok, line_break,
 };
 use chaperone_core::child;
 use chaperone_core::git::{self, ChangedFile};
@@ -84,8 +84,18 @@ pub fn check(ledger: &Ledger, db: &Path, cmd: CheckCmd) -> Result<Outcome, CliEr
             findings,
             evidence,
             run,
+            note,
             actor,
         } => {
+            let small_change = match (reason.as_deref() == Some(SMALL_CHANGE), note) {
+                (true, Some(note)) => Some(small_change(ledger, work, &head, note)?),
+                (false, None) => None,
+                _ => {
+                    return Err(refuse(format!(
+                        "--note goes with a smoke skipped for {SMALL_CHANGE}, and is required there"
+                    )));
+                }
+            };
             let mut input = CheckInput {
                 work,
                 check,
@@ -95,6 +105,7 @@ pub fn check(ledger: &Ledger, db: &Path, cmd: CheckCmd) -> Result<Outcome, CliEr
                 decision,
                 findings,
                 run: None,
+                small_change,
             };
             let actor = actor.resolve();
             if evidence.is_empty() && run.is_none() {
@@ -203,6 +214,39 @@ pub fn check(ledger: &Ledger, db: &Path, cmd: CheckCmd) -> Result<Outcome, CliEr
         }
         CheckCmd::Prune => one(sweep(ledger, db)?),
     }
+}
+
+/// A smoke skip's `small_change` on lane `work`'s commit `head`: the lane's newest commit
+/// whose smoke passed, the code lines added and removed since it (test files too) and `note`.
+/// Refused where the lane's pipeline has no [`SMOKE_SKIP_LINES`], before any smoke passed,
+/// or at or past that limit.
+fn small_change(ledger: &Ledger, work: i64, head: &str, note: String) -> Result<Value, CliError> {
+    let item = ledger.work_get(work, &ledger.now()?)??;
+    let Some(&limit) = lane_pipeline(&item)?.limits.get(SMOKE_SKIP_LINES) else {
+        return Err(refuse("the lane's pipeline takes no smoke skip".into()));
+    };
+    let Some(from) = verdict::passing_smoke(ledger, work)? else {
+        return Err(refuse(
+            "a skip never stands for the lane's first smoke: run one".into(),
+        ));
+    };
+    let wt = Path::new(item.worktree_path.as_deref().unwrap_or_default());
+    let (bin, deadline) = (Path::new("git"), Instant::now() + RUN_TIMEOUT);
+    let files = git::files_since(bin, wt, &from, head, deadline, DIFF_BYTES)
+        .map_err(|e| refuse(format!("could not diff {from} to {head}: {e}")))?;
+    let found = code_globs(bin, wt, deadline)?;
+    let globs = found
+        .as_ref()
+        .map_or((&[][..], &[][..]), |f| (&f.code, &f.not_code));
+    let (_, (added, removed), _) = code(&files, globs.0, globs.1, &[]);
+    let lines = added + removed;
+    if lines >= limit as u64 {
+        return Err(refuse(format!(
+            "{lines} code lines changed since the last passing smoke on {from}, not under the \
+             limit of {limit}: run the smoke"
+        )));
+    }
+    Ok(json!({"from": from, "code_lines": lines, "note": note}))
 }
 
 /// The commit lane `item`'s worktree is on.
@@ -808,6 +852,23 @@ fn pr_body(
         let files = claim["evidence_files"].as_array().map_or(0, Vec::len);
         smokes.push(format!("session claim {outcome}, {files} evidence files"));
     }
+    let skips: Vec<_> = verdict::smoke_skips(ledger, item.id)?
+        .into_iter()
+        .map(|(sha, s)| {
+            let (from, note) = (s["from"].as_str(), s["note"].as_str());
+            format!(
+                "{} ({} code lines since {}): {}",
+                merge::short(&sha),
+                s["code_lines"],
+                merge::short(from.unwrap_or_default()),
+                note.unwrap_or_default()
+            )
+        })
+        .collect();
+    let skips = match skips.is_empty() {
+        true => String::new(),
+        false => format!("- Smoke skips: {}\n", skips.join("; ")),
+    };
     let assets = diff["asset_files"].as_u64().filter(|n| *n > 0);
     let assets = assets.map_or_else(String::new, |n| format!(", {n} of them assets"));
     let removed = diff["removed_code"].as_u64();
@@ -939,7 +1000,7 @@ fn pr_body(
     });
     body += &format!(
         "- Size: {} code lines added{removed} and {} test lines in {} files{assets}{over}\n\
-         - Tests: left to CI\n- Plan check: {plan}\n- Smoke: {}\n{reviewed}- Tokens: {tokens}\n{hand}{open}\n\
+         - Tests: left to CI\n- Plan check: {plan}\n- Smoke: {}\n{skips}{reviewed}- Tokens: {tokens}\n{hand}{open}\n\
          Made by `chaperone pr open` from the ledger.\n",
         diff["code_lines"],
         diff["test_lines"],
@@ -1064,10 +1125,11 @@ fn run_diff(ledger: &Ledger, db: &Path, work: i64, actor: &Actor) -> Result<Outc
     }
     input.profile = Some(profile);
     let globs = found.as_ref().map_or(&[][..], |f| &f.code);
+    let not_code = found.as_ref().map_or(&[][..], |f| &f.not_code);
     let rules = found.as_ref().map_or(&[][..], |f| &f.companions);
     companions(&wt, &base, &input.head, &files, rules)?;
     let tests = found.as_ref().map_or(&[][..], |f| &f.tests);
-    let (code, (code_lines, removed_code), test_lines) = code(&files, globs, tests);
+    let (code, (code_lines, removed_code), test_lines) = code(&files, globs, not_code, tests);
     let asset_globs = found.as_ref().map_or(&[][..], |f| &f.assets);
     let assets = assets(&wt, &files, asset_globs, &base, &input.head)?;
     let added: u64 = files.iter().filter_map(|f| f.added).sum();
@@ -1110,21 +1172,38 @@ fn run_diff(ledger: &Ledger, db: &Path, work: i64, actor: &Actor) -> Result<Outc
         input.fields.insert("profile_base".into(), at);
     }
     input.evidence_ref = Some(stored.hash);
-    if runs_tests(lane_pipeline(&item)?)
+    let pipeline = lane_pipeline(&item)?;
+    if runs_tests(pipeline)
         && let Some(from) = verdict::passing_tests(ledger, work)?
         && from != input.head
-        && no_code_since(&wt, &from, &input.head, globs)
+        && no_code_since(&wt, &from, &input.head, globs, not_code, &[])
     {
         input
             .fields
             .insert("tests_carried_from".into(), json!(from));
     }
+    if pipeline.gates.contains_key("smoke_carried")
+        && let Some(from) = verdict::passing_smoke(ledger, work)?
+        && from != input.head
+        && no_code_since(&wt, &from, &input.head, globs, not_code, tests)
+    {
+        input
+            .fields
+            .insert("smoke_carried_from".into(), json!(from));
+    }
     one(ledger.check_run(actor, &input)??)
 }
 
-/// Whether `git diff` from `from` to `head` changes no code file; a diff
-/// that fails or is cut changes some.
-fn no_code_since(wt: &Path, from: &str, head: &str, globs: &[String]) -> bool {
+/// Whether `git diff` from `from` to `head` changes no code file but those `tests` names; a
+/// diff that fails or is cut changes some.
+fn no_code_since(
+    wt: &Path,
+    from: &str,
+    head: &str,
+    globs: &[String],
+    not_code: &[String],
+    tests: &[String],
+) -> bool {
     let args = ["diff", "--name-only", "--no-renames", from, head, "--"];
     let deadline = Instant::now() + RUN_TIMEOUT;
     let Ok((out, false)) = git::git(Path::new("git"), wt, &args, deadline, 1024 * 1024) else {
@@ -1132,7 +1211,7 @@ fn no_code_since(wt: &Path, from: &str, head: &str, globs: &[String]) -> bool {
     };
     !String::from_utf8_lossy(&out)
         .lines()
-        .any(|path| is_code(path, globs))
+        .any(|path| is_code(path, globs, not_code) && !tests.iter().any(|g| glob(g, path)))
 }
 
 /// Refuses a commit whose `files` break a companion rule (a file the
@@ -1244,15 +1323,16 @@ fn assets(
     Ok(found)
 }
 
-/// Of `files`, the code ones (named by `globs`, else not [`NOT_CODE`]),
+/// Of `files`, the code ones ([`is_code`]),
 /// the lines added and the lines removed of those `tests` does not name,
 /// and the lines added plus removed of those it does.
 pub(crate) fn code<'a>(
     files: &'a [ChangedFile],
     globs: &[String],
+    not_code: &[String],
     tests: &[String],
 ) -> (Vec<&'a str>, (u64, u64), u64) {
-    let code = files.iter().filter(|f| is_code(&f.path, globs));
+    let code = files.iter().filter(|f| is_code(&f.path, globs, not_code));
     code.fold(
         (Vec::new(), (0, 0), 0),
         |(mut paths, (add, rm), test), f| {
@@ -1267,9 +1347,11 @@ pub(crate) fn code<'a>(
     )
 }
 
-/// A code file: named by `globs`, else not [`NOT_CODE`].
-fn is_code(path: &str, globs: &[String]) -> bool {
-    globs.iter().any(|g| glob(g, path)) || !NOT_CODE.iter().any(|g| glob(g, path))
+/// A code file: named by `globs` (`[diff] code`), else neither [`NOT_CODE`] nor `not_code`
+/// (`[diff] not_code`) names it.
+fn is_code(path: &str, globs: &[String], not_code: &[String]) -> bool {
+    let named = |globs: &[String]| globs.iter().any(|g| glob(g, path));
+    named(globs) || !(NOT_CODE.iter().any(|g| glob(g, path)) || named(not_code))
 }
 
 /// The files the commit `head` changes against the merge base, and the
@@ -1535,11 +1617,14 @@ fn run_review(ledger: &Ledger, db: &Path, work: i64, actor: &Actor) -> Result<Ou
 /// Refuses a [`review::lean`] session, which decides the merge, on lane
 /// `work`'s commit `head` when its harness `diff` changes code and it has no
 /// smoke yet: a harness smoke that passed when the base profile declares
-/// `[smoke]`, else the lane's smoke claim, as the ready gate reads them. So
+/// `[smoke]`, else the lane's smoke claim, or one carried or skipped to it
+/// (`smoke.from`), as the ready gate reads them. So
 /// a decision cannot be caused by running early, as the verdict's cannot.
 fn smoked(ledger: &Ledger, wt: &Path, work: i64, head: &str) -> Result<(), CliError> {
     let facts = ledger.project(work, Some(head))?;
-    if matches!(facts.get("commit.changes_code"), Fact::Bool(false)) {
+    if matches!(facts.get("commit.changes_code"), Fact::Bool(false))
+        || matches!(facts.get("smoke.from"), Fact::Str(_))
+    {
         return Ok(());
     }
     let (fact, lacks) = match declares(Path::new("git"), wt, "smoke", Instant::now() + RUN_TIMEOUT)?
@@ -1610,10 +1695,10 @@ fn after_review_lines(
     let files = git::files_since(bin, wt, &last, head, deadline, DIFF_BYTES)
         .map_err(|e| refuse(format!("could not diff {last} to {head}: {e}")))?;
     let found = code_globs(bin, wt, deadline)?;
-    let globs = found
-        .as_ref()
-        .map_or((&[][..], &[][..]), |f| (&f.code, &f.tests));
-    let (_, (added, removed), _) = code(&files, globs.0, globs.1);
+    let globs = found.as_ref().map_or((&[][..], &[][..], &[][..]), |f| {
+        (&f.code, &f.not_code, &f.tests)
+    });
+    let (_, (added, removed), _) = code(&files, globs.0, globs.1, globs.2);
     Ok(json!(added + removed))
 }
 
@@ -1699,6 +1784,11 @@ fn run_verdict(ledger: &Ledger, db: &Path, work: i64, actor: &Actor) -> Result<O
     let mut lenses = review::plan(pipeline).map_err(refuse)?;
     lenses.require(pipeline, &required, test_bar(&wt)?.as_deref());
     let smoke = declares(Path::new("git"), &wt, "smoke", Instant::now() + RUN_TIMEOUT)?;
+    let stands_in = matches!(
+        ledger.project(work, Some(&head))?.get("smoke.from"),
+        Fact::Str(_)
+    );
+    let smoke = smoke && !stands_in;
     let harness = verdict::harness(ledger, &store, work, &head, &lenses.hash, smoke, false)?;
     let mut harness = harness.map_err(|lacks| {
         refuse(format!(
@@ -1772,8 +1862,8 @@ fn run_plan(
     let head = input.head.clone();
     let (base, files) = changed(&wt, &item, &head)?;
     let found = code_globs(Path::new("git"), &wt, Instant::now() + RUN_TIMEOUT)?;
-    let globs = found.map_or_else(Vec::new, |f| f.code);
-    no_code(&files, &globs, &head, work, planned.is_some())?;
+    let (globs, not_code) = found.map_or_else(Default::default, |f| (f.code, f.not_code));
+    no_code(&files, &globs, &not_code, &head, work, planned.is_some())?;
     let catalogue = case_catalogue(Path::new("git"), &wt, Instant::now() + RUN_TIMEOUT)?;
     // Named as the store keeps it, redacted; written only once a session
     // runs on it (`plan::record`) or it is kept with none (`plan::keep`).
@@ -1823,11 +1913,12 @@ fn run_plan(
 fn no_code(
     files: &[ChangedFile],
     globs: &[String],
+    not_code: &[String],
     head: &str,
     work: i64,
     waive: bool,
 ) -> Result<(), CliError> {
-    let (code, (added, removed), _) = code(files, globs, &[]);
+    let (code, (added, removed), _) = code(files, globs, not_code, &[]);
     let lines = added + removed;
     if code.is_empty() {
         return Ok(());
@@ -2641,6 +2732,15 @@ mod tests {
         }
     }
 
+    /// `[diff] not_code` makes a file no code, but `[diff] code` naming it wins.
+    #[test]
+    fn code_wins_over_not_code() {
+        let not_code = ["notes/**".to_string()];
+        assert!(!is_code("notes/a.txt", &[], &not_code));
+        assert!(is_code("notes/a.txt", &["notes/a.txt".into()], &not_code));
+        assert!(is_code("src/a.rs", &[], &not_code));
+    }
+
     /// The plan check refuses a commit with code; docs and Markdown are no
     /// code.
     #[test]
@@ -2652,9 +2752,9 @@ mod tests {
             untracked: false,
         };
         let docs = [file("docs/a.md"), file("README.md")];
-        assert!(no_code(&docs, &[], "abc1234", 7, true).is_ok());
+        assert!(no_code(&docs, &[], &[], "abc1234", 7, true).is_ok());
         let code = [file("docs/x.md"), file("a.rs")];
-        let refused = no_code(&code, &[], "abc1234", 7, true);
+        let refused = no_code(&code, &[], &[], "abc1234", 7, true);
         assert!(
             matches!(refused, Err(CliError::Refused(Refusal::InvalidInput(_)))),
             "{refused:?}"
