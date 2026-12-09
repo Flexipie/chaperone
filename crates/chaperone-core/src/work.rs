@@ -930,6 +930,44 @@ impl Ledger {
             .optional()?)
     }
 
+    /// The branch of `id`'s stack parent: the item just below it, by
+    /// `lane_pos`, on its spec and lane key that is open and has a branch.
+    pub fn work_stack_parent(&self, id: i64) -> Result<Option<String>, LedgerError> {
+        Ok(self
+            .conn()
+            .query_row(
+                "SELECT n.branch FROM lanes l
+                 JOIN lanes n ON n.spec_id IS l.spec_id AND n.lane_key = l.lane_key
+                 WHERE l.id = ?1 AND n.lane_pos < l.lane_pos AND n.branch IS NOT NULL
+                   AND n.status NOT IN ('done', 'cancelled')
+                 ORDER BY n.lane_pos DESC, n.id DESC
+                 LIMIT 1",
+                [id],
+                |r| r.get(0),
+            )
+            .optional()?)
+    }
+
+    /// The tracker key of the newest item on `branch` in `repo`.
+    pub fn work_key_on_branch(
+        &self,
+        repo: Option<&str>,
+        branch: &str,
+    ) -> Result<Option<String>, LedgerError> {
+        Ok(self
+            .conn()
+            .query_row(
+                "SELECT source_id FROM lanes
+                 WHERE branch = ?1 AND repo_slug IS ?2
+                   AND source IN ('linear', 'github', 'issue')
+                 ORDER BY id DESC
+                 LIMIT 1",
+                rusqlite::params![branch, repo],
+                |r| r.get(0),
+            )
+            .optional()?)
+    }
+
     /// Whether the lane's current PR has a `pr.merged`: a lane that took
     /// another PR since reads false.
     pub fn work_pr_merged(&self, id: i64) -> Result<bool, LedgerError> {

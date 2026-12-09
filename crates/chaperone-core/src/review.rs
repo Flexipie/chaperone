@@ -129,6 +129,9 @@ pub struct Facts {
     pub cases: String,
     /// The base profile's `[review] test_bar`, the lean session's.
     pub test_bar: Option<String>,
+    /// The stack layer below the change, its base: its branch and, when the
+    /// ledger has it, its tracker key.
+    pub stack: Option<String>,
 }
 
 /// Whether `pipeline` reviews with the one [`LEAN`] session.
@@ -482,8 +485,14 @@ fn first(facts: &Facts) -> String {
 /// `title`, cut at [`PROMPT_DIFF_BYTES`].
 fn with_diff(facts: &Facts, from: &str, title: &str, diff: &str) -> (String, bool) {
     let (base, head) = (&facts.base, &facts.head);
+    let below = facts.stack.as_ref().map_or(String::new(), |b| {
+        format!(
+            " The change is a layer of a stack: its base is {b}, the layer below, not merged \
+             yet, so judge this layer's own commits with that one in mind."
+        )
+    });
     let mut text = format!(
-        "## The change\n\nYou are in a checkout of commit {head}; its merge base is {base}.\n\n\
+        "## The change\n\nYou are in a checkout of commit {head}; its merge base is {base}.{below}\n\n\
          Files changed (lines added, removed, path; - for a file git counts no lines of: \
          binary, or hidden by an attributes rule such as `-diff`, so not in the diff either; \
          `asset` after the path: a binary the repo names an asset, which you cannot read, so \
@@ -2406,6 +2415,7 @@ transition = [{ id = "handoff", routes = ["code_pr"], to = "done", requires = ["
             since: None,
             cases: String::new(),
             test_bar: None,
+            stack: None,
         }
     }
 
@@ -2508,6 +2518,17 @@ transition = [{ id = "handoff", routes = ["code_pr"], to = "done", requires = ["
             prompt(&v, "", &Value::Null, &change),
             format!("P\n\n{change}\n{TRAILER}")
         );
+    }
+
+    /// A stack's layer is told the layer below is its base.
+    #[test]
+    fn a_stack_layer_is_told_its_base() {
+        let mut facts = facts("+a\n".into());
+        facts.stack = Some("`lower` (O/R#3)".into());
+        let (change, _) = change(&facts);
+        let says = "is {b}. The change is a layer of a stack: its base is `lower` (O/R#3), the";
+        let says = says.replace("{b}", &facts.base);
+        assert!(change.contains(&says), "{change}");
     }
 
     /// The whole change gets what to read first and the plan, fenced; a

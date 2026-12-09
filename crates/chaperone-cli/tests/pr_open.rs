@@ -104,8 +104,9 @@ fn lane_on(pipeline: &str, create: &[&str], pr: &str) -> Lane {
         &gh,
         format!(
             "#!/bin/sh\necho \"$*\" >> {log:?}\ncase $2 in\n\
-             list) case $* in *baseRefName*) cat {base:?} 2>/dev/null || echo main\n\
-             grep -qx fail {base:?} 2>/dev/null && exit 1;; *) cat {opened:?} 2>/dev/null;; esac;;\n\
+             list) case $* in *baseRefName*) f={base:?}; [ $4 = feat ] || f=$f-$4\n\
+             if [ -e $f ]; then cat $f; grep -qx fail $f && exit 1; elif [ $4 = feat ]; then echo main; fi;;\n\
+             *) cat {opened:?} 2>/dev/null;; esac;;\n\
              create) cat > {body:?}; echo https://github.com/o/r/pull/7 > {opened:?}; exit 1;;\n\
              edit) cat > {body:?};;\nuser) echo me;;\nview) cat {title:?};;\nesac\nexit 0\n"
         ),
@@ -199,13 +200,9 @@ fn pr_open_creates_the_pr_from_ledger_facts() {
     assert_eq!(lane.opened(), [head]);
 }
 
-/// A stack's second layer: `feat` on `lower`, both on origin. With no open
-/// PR it measures against main as before; its PR based on `lower` then
-/// measures its own commit only, and one on `main` main again. A failed gh call, or a base
-/// this clone has not fetched, refuses.
-#[test]
-fn a_stacked_layer_diffs_against_its_prs_base() {
-    let lane = lane(&[], "");
+/// `lane` with `feat` rebuilt on a branch `lower`, pushed when `push`.
+fn stacked(create: &[&str], push: &[&str]) -> Lane {
+    let lane = lane(create, "");
     let wt = &lane.wt;
     git(
         wt,
@@ -216,14 +213,39 @@ fn a_stacked_layer_diffs_against_its_prs_base() {
     git(wt, &["commit", "-qm", "lower"], &[]);
     git(wt, &["checkout", "-qB", "feat"], &[]);
     git(wt, &["commit", "-qam", "feat"], &[("lib.rs", b"a\nb\n")]);
-    git(wt, &["push", "-q", "origin", "lower", "feat"], &[]);
-    let diff = |base: &str| {
-        std::fs::write(lane.dir.path().join("base"), base).unwrap();
-        let (code, out) = lane.run("lane", &["check", "run", "diff", "--work", "1"]);
-        let p = &out["payload"];
-        (code, json!([p["base"], p["files"], p["code_lines"]]), out)
-    };
+    if !push.is_empty() {
+        git(wt, &[&["push", "-q", "origin"], push].concat(), &[]);
+    }
+    lane
+}
+
+/// Lane 1's `check run diff` after the fake gh's PR on `feat` is `base`:
+/// its exit, `[base, files, code_lines]` and its output.
+fn diff(lane: &Lane, base: &str) -> (i32, Value, Value) {
+    std::fs::write(lane.dir.path().join("base"), base).unwrap();
+    let (code, out) = lane.run("lane", &["check", "run", "diff", "--work", "1"]);
+    let p = &out["payload"];
+    (code, json!([p["base"], p["files"], p["code_lines"]]), out)
+}
+
+/// A stack's second layer: `feat` on `lower`, both on origin. With no open
+/// PR on either it measures against main as before; with one on `lower`
+/// only, or its own based on `lower`, its own commit only, and its own on
+/// `main` main again. A failed gh call, or a base this clone has not
+/// fetched, refuses.
+#[test]
+fn a_stacked_layer_diffs_against_its_prs_base() {
+    let lane = stacked(&[], &["lower", "feat"]);
+    let diff = |base: &str| diff(&lane, base);
     assert_eq!(diff("").1, json!(["origin/main", 2, 3]));
+    let lower = lane.dir.path().join("base-lower");
+    std::fs::write(&lower, "main\n").unwrap();
+    let (code, got, out) = diff("");
+    assert_eq!(code, 0, "{out}");
+    assert_eq!(got, json!(["refs/remotes/origin/lower", 1, 1]));
+    std::fs::write(&lower, "fail\n").unwrap();
+    let (code, _, err) = diff("");
+    assert_eq!((code, &err["code"]), (1, &json!("internal")), "{err}");
     let (code, got, out) = diff("lower\n");
     assert_eq!(code, 0, "{out}");
     assert_eq!(got, json!(["refs/remotes/origin/lower", 1, 1]));
@@ -233,6 +255,51 @@ fn a_stacked_layer_diffs_against_its_prs_base() {
     let (code, _, err) = diff("gone\n");
     let says = err["message"].as_str().unwrap();
     assert!(code == 1 && says.contains("git fetch origin gone"), "{err}");
+}
+
+/// A layer with no PR, its ledger parent (the open item below it in its
+/// lane) on `lower`: refused while `lower` is not on origin, then measured
+/// against it; once the parent is cancelled, against main.
+#[test]
+fn a_layer_with_no_pr_diffs_against_its_ledger_parent() {
+    let lane = stacked(&["--lane", "L", "--lane-pos", "2"], &[]);
+    let create = [
+        "work",
+        "create",
+        "--title",
+        "p",
+        "--lane",
+        "L",
+        "--lane-pos",
+        "1",
+    ];
+    let (code, parent) = lane.run("lane", &create);
+    assert_eq!(code, 0, "{parent}");
+    let at = parent["updated_at"].as_str().unwrap();
+    let update = [
+        "work",
+        "update",
+        "2",
+        "--branch",
+        "lower",
+        "--expected-updated-at",
+        at,
+    ];
+    assert_eq!(lane.run("lane", &update).0, 0);
+    let (code, _, err) = diff(&lane, "");
+    let says = err["message"].as_str().unwrap();
+    assert!(
+        code == 1 && says.contains("git fetch origin lower"),
+        "{err}"
+    );
+    git(&lane.wt, &["push", "-q", "origin", "lower"], &[]);
+    let (code, got, out) = diff(&lane, "");
+    assert_eq!(code, 0, "{out}");
+    assert_eq!(got, json!(["refs/remotes/origin/lower", 1, 1]));
+    let cancel = ["work", "cancel", "2", "--reason", "r"];
+    let (code, out) = lane.run("lane", &cancel);
+    assert_eq!(code, 0, "{out}");
+    assert_eq!(diff(&lane, "").1, json!(["origin/main", 2, 3]));
 }
 
 /// A dirty worktree and a diff with a file git counts no lines of are each

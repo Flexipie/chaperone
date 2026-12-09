@@ -303,6 +303,7 @@ fn review_one(
         since: None,
         cases: String::new(),
         test_bar,
+        stack: None,
     };
     let io = |e: std::io::Error| CliError::Internal(e.to_string());
     let review = review::run(
