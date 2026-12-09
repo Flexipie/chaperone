@@ -3,7 +3,7 @@
 
 mod gated;
 
-use chaperone_core::checks::FindingMove;
+use chaperone_core::checks::{CheckInput, FindingMove};
 use chaperone_core::ledger::{Applied, EventKind, Mutation, Refusal};
 use chaperone_core::pipeline::{self, Denied, Fact, FactBundle, Phase, Route};
 use gated::*;
@@ -341,6 +341,94 @@ fn ready_climbs_lean3_s_tests_gate() {
     )
     .unwrap();
     assert_eq!(on(OTHER), tests);
+}
+
+/// lean3's smoke_ok also takes a smoke carried to the commit by a diff that names one whose
+/// smoke passed, or the lane's skip under `smoke_skip_lines` from one: never past a failed run
+/// on the commit, at the limit, from a commit whose smoke did not pass, on lean2, or once the
+/// source's smoke fails.
+#[test]
+fn lean3_smoke_carries_and_skips() {
+    const FOURTH: &str = "1111111111111111111111111111111111111111";
+    let lane = Gated::on("lean3", "code");
+    let smoke = denied(
+        "smoke_or_no_code",
+        &[&SMOKE[..], &["smoke.carried", "smoke.skipped"]].concat(),
+    );
+    lane.diff(HEAD, 5, true);
+    let review = lane
+        .run("review", HEAD, json!({"complete": true, "round": 1}))
+        .event_id;
+    lane.rule(&lane.owner, review, "correctness-blocker", "refuted");
+    lane.rule(&lane.owner, review, "correctness-risk", "waived");
+    lane.claim(HEAD);
+    lane.run("tests", HEAD, json!({"result": "pass"}));
+    lane.verdict(HEAD, "yes");
+    lane.ready(HEAD).unwrap();
+    let on = |head, carried: bool| {
+        let mut diff = json!({"code_lines": 5, "changes_code": true, "uncounted_files": 0,
+            "tests_carried_from": HEAD});
+        if carried {
+            diff["smoke_carried_from"] = json!(HEAD);
+        }
+        lane.run("diff", head, diff);
+        lane.run(
+            "review",
+            head,
+            json!({"complete": true, "carried_from": review}),
+        );
+        lane.verdict(head, "yes");
+        lane.ready(head)
+    };
+    let record = |head: &str, run: Option<Value>, small: Option<Value>| {
+        let input = CheckInput {
+            work: 1,
+            check: "smoke".into(),
+            head: head.into(),
+            outcome: if run.is_some() { "ran" } else { "skipped" }.into(),
+            reason: small.is_some().then(|| "small_change".into()),
+            run,
+            small_change: small,
+            ..CheckInput::default()
+        };
+        let r = lane
+            .ledger
+            .check_record_with(&lane.lane, &input, &[], false);
+        r.unwrap().unwrap();
+    };
+    let skip = |from: &str, lines: i64| {
+        let small = json!({"from": from, "code_lines": lines, "note": "n"});
+        record(THIRD, None, Some(small));
+        lane.ready(THIRD)
+    };
+    on(OTHER, true).unwrap();
+    on(FOURTH, true).unwrap();
+    record(
+        FOURTH,
+        Some(json!({"argv": ["bash", "s.sh"], "exit": 1})),
+        None,
+    );
+    assert_eq!(lane.ready(FOURTH), smoke);
+    assert_eq!(on(THIRD, false), smoke);
+    assert_eq!(skip(HEAD, 20), smoke);
+    assert_eq!(skip(FOURTH, 5), smoke);
+    skip(HEAD, 19).unwrap();
+    restamp(&lane.db(), 1, "lean2");
+    assert_eq!(lane.ready(THIRD), denied("smoke_or_no_code", &SMOKE));
+    assert_eq!(lane.ready(OTHER), denied("smoke_or_no_code", &SMOKE));
+    restamp(&lane.db(), 1, "lean3");
+    raw(
+        &lane.ledger,
+        1,
+        "smoke",
+        "harness",
+        json!({"result": "fail"}),
+    )
+    .unwrap();
+    assert_eq!(
+        (lane.ready(OTHER), lane.ready(THIRD)),
+        (smoke.clone(), smoke)
+    );
 }
 
 /// The owner's merge takes `--head` as a prefix of the handoff head of at

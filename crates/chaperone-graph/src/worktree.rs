@@ -244,6 +244,8 @@ pub fn case_catalogue(bin: &Path, dir: &Path, deadline: Instant) -> Result<Vec<S
 #[serde(deny_unknown_fields)]
 struct Diff {
     code: Vec<String>,
+    #[serde(default)]
+    not_code: Vec<String>,
 }
 
 /// `[size]`, its own table so a binary that predates it still loads the
@@ -289,6 +291,8 @@ pub struct Required {
 #[derive(Debug)]
 pub struct BaseCode {
     pub code: Vec<String>,
+    /// `[diff] not_code`: files that are not code unless `code` names them.
+    pub not_code: Vec<String>,
     /// `[size] tests`: code files counted as test lines.
     pub tests: Vec<String>,
     /// `[assets] globs`: binary files the size gate lets through.
@@ -318,10 +322,10 @@ pub fn code_globs(bin: &Path, dir: &Path, deadline: Instant) -> Result<Option<Ba
         |e: toml::de::Error| Error::Invalid(format!("profile {}: {}", found.at(), e.message()));
     let mut profile: toml::Table = toml::from_str(&found.text).map_err(bad)?;
     let diff = profile.remove("diff").map(toml::Value::try_into::<Diff>);
-    let code = diff
+    let (code, not_code) = diff
         .transpose()
         .map_err(bad)?
-        .map_or_else(Vec::new, |d| d.code);
+        .map_or_else(Default::default, |d| (d.code, d.not_code));
     let size = profile.remove("size").map(toml::Value::try_into::<Size>);
     let tests = size
         .transpose()
@@ -379,6 +383,7 @@ pub fn code_globs(bin: &Path, dir: &Path, deadline: Instant) -> Result<Option<Ba
     }
     Ok(Some(BaseCode {
         code,
+        not_code,
         tests,
         assets,
         companions,

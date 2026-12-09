@@ -29,10 +29,15 @@ pub const CHECKS: &[(&str, &[&str])] = &[
     ("plan_check", &["measure", "investigation", "docs", "tests"]),
     ("quality_gate", &["no_code", "tests"]),
     ("merge_verdict", &[]),
-    ("smoke", &["nothing_runs", "attempt_failed"]),
+    ("smoke", &["nothing_runs", "attempt_failed", SMALL_CHANGE]),
     ("kept_tests", &["none"]),
     ("review_round", &[]),
 ];
+
+/// The smoke skip a pipeline with limit [`SMOKE_SKIP_LINES`] takes in place of a new smoke.
+pub const SMALL_CHANGE: &str = "small_change";
+/// The code lines since the lane's last passing smoke that a [`SMALL_CHANGE`] skip stays under.
+pub const SMOKE_SKIP_LINES: &str = "smoke_skip_lines";
 
 /// The check events that carry a daisy job. Matches the `events_job`
 /// index (migration 0002) term for term, or lookups scan every event.
@@ -51,6 +56,8 @@ pub struct CheckInput {
     /// A smoke claim's run of its command (`check record --run`): `argv`
     /// and `exit`, null when it was killed or timed out.
     pub run: Option<Value>,
+    /// A [`SMALL_CHANGE`] smoke skip's `{from, code_lines, note}`.
+    pub small_change: Option<Value>,
 }
 
 /// A field of a tree-keyed check and the value it must hold, or none.
@@ -369,6 +376,14 @@ impl Ledger {
         if input.run.is_some() && (input.check != "smoke" || skipped) {
             return invalid("--run goes with a smoke that ran, and only there".into());
         }
+        let small = input.reason.as_deref() == Some(SMALL_CHANGE);
+        let noted = input.small_change.as_ref();
+        if noted.map(|s| s["note"].as_str().is_some_and(one_line)) != small.then_some(true) {
+            return invalid(format!(
+                "--note goes with a smoke skipped for {SMALL_CHANGE}, and is required there: one \
+                 non-blank line of at most {NOTE_CHARS} characters"
+            ));
+        }
         let mut payload = Payload {
             check: Some(input.check.clone()),
             outcome: Some(input.outcome.clone()),
@@ -383,6 +398,9 @@ impl Ledger {
         }
         if let Some(run) = &input.run {
             payload.rest.insert("run".into(), run.clone());
+        }
+        if let Some(small) = &input.small_change {
+            payload.rest.insert(SMALL_CHANGE.into(), small.clone());
         }
         if !files.is_empty() {
             payload.rest.insert("evidence_files".into(), json!(files));

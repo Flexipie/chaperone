@@ -12,6 +12,10 @@
 #   (`tests.carried`), so a docs fix after the run does not run the suite again.
 # - Lanes reran tests by hand every round (about 1425 of 2679 check minutes on 58 lean2 lanes):
 #   the lane skill now runs only the tests that touch the change on fix rounds.
+# - Smoke was 194 of 323 minutes on 61 lean2 rounds (12% of check time): a later commit whose
+#   delta from the last passing smoke touches no code, or only test files, carries that smoke
+#   (`smoke.carried`), and under `smoke_skip_lines` changed code lines since it the lane may
+#   record a skip with its reason instead (`smoke.skipped`), never for its first smoke.
 # A lane with no code change needs no tests, as it needs no smoke. Edited in place.
 
 schema = 2
@@ -31,6 +35,7 @@ rechecks = 2
 send_backs = 1
 lean_tokens = 2_100_000
 lean_timeout = 900
+smoke_skip_lines = 20
 
 # --- runners and checks ----------------------------------------------------
 
@@ -117,10 +122,24 @@ id = "smoke_claim_only"
 fn = "all"
 args = { of = ["no_harness_smoke", "smoke_claimed"] }
 
+# The newest harness diff names a commit whose smoke passed, and nothing between them is code
+# but test files.
+[[gate]]
+id = "smoke_carried"
+fn = "eq"
+args = { field = "smoke.carried", value = true }
+
+# The lane's newest smoke on the commit is a skip under `smoke_skip_lines` from a commit whose
+# smoke passed.
+[[gate]]
+id = "smoke_skipped"
+fn = "eq"
+args = { field = "smoke.skipped", value = true }
+
 [[gate]]
 id = "smoke_ok"
 fn = "any"
-args = { of = ["smoke_passed", "smoke_claim_only"] }
+args = { of = ["smoke_passed", "smoke_claim_only", "smoke_carried", "smoke_skipped"] }
 
 [[gate]]
 id = "smoke_or_no_code"

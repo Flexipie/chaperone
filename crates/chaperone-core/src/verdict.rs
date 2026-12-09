@@ -24,7 +24,7 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 use crate::checks::{BODY_CHARS, NOTE_CHARS, Recorded, RunInput, session_of};
-use crate::ledger::{Actor, Checked, Evidence, Ledger, LedgerError, Payload, Refusal};
+use crate::ledger::{Actor, Checked, Evidence, Ledger, LedgerError, Payload, Refusal, projection};
 use crate::pipeline::{Pipeline, canonical_string};
 use crate::review::{self, Agents, Facts, Planned, TRAILER, cut, fenced};
 
@@ -202,6 +202,34 @@ pub fn passing_tests(ledger: &Ledger, work: i64) -> Result<Option<String>, Ledge
         .conn()
         .query_row(&sql, [work], |r| r.get(0))
         .optional()?)
+}
+
+/// The newest commit of lane `work` whose smoke passed (`projection::smokes`); with
+/// `harness` (the base profile declares `[smoke]`), whose harness smoke passed.
+pub fn passing_smoke(
+    ledger: &Ledger,
+    work: i64,
+    harness: bool,
+) -> Result<Option<String>, LedgerError> {
+    let smokes = projection::smokes(ledger.conn(), work, harness)?;
+    Ok(smokes.into_iter().find(|(_, ok)| *ok).map(|(sha, _)| sha))
+}
+
+/// Lane `work`'s smoke skips for a small change, oldest first: each commit and its
+/// `small_change`.
+pub fn smoke_skips(ledger: &Ledger, work: i64) -> Result<Vec<(String, Value)>, LedgerError> {
+    let mut stmt = ledger.conn().prepare(
+        "SELECT payload_json->>'$.head_sha', payload_json->>'$.small_change' FROM events
+          WHERE lane_id = ?1 AND kind = 'check.finished' AND payload_json->>'$.check' = 'smoke'
+            AND payload_json->>'$.reason' = 'small_change' ORDER BY id",
+    )?;
+    let rows = stmt.query_map([work], |r| Ok((r.get(0)?, r.get::<_, String>(1)?)))?;
+    let mut out = Vec::new();
+    for row in rows {
+        let (sha, small) = row?;
+        out.push((sha, serde_json::from_str(&small).map_err(io::Error::other)?));
+    }
+    Ok(out)
 }
 
 /// The findings a review's lenses raised, by their rows.

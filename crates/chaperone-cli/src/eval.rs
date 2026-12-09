@@ -280,7 +280,10 @@ fn review_one(
     // As a lane measures it: code and test lines, by the clone's base
     // profile; none with a file git counts no lines of.
     let found = code_globs(Path::new("git"), clone, Instant::now() + CHECKOUT_TIMEOUT)?;
-    let (_, (added, removed), _) = code(&files, found.as_ref().map_or(&[][..], |f| &f.code), &[]);
+    let globs = found
+        .as_ref()
+        .map_or((&[][..], &[][..]), |f| (&f.code, &f.not_code));
+    let (_, (added, removed), _) = code(&files, globs.0, globs.1, &[]);
     let lines = added + removed;
     let counted = files.iter().all(|f| f.added.is_some());
     // The repo's required lenses too, as a lane's review runs them.

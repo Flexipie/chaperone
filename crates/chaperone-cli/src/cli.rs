@@ -740,6 +740,10 @@ pub enum CheckCmd {
         /// Required for a smoke that ran on a v20 lane
         #[arg(long, conflicts_with = "evidence")]
         run: Option<PathBuf>,
+        /// A smoke skipped for small_change only, required there: why the last
+        /// passing smoke still shows the change, one line of at most 500 characters
+        #[arg(long)]
+        note: Option<String>,
         #[command(flatten)]
         actor: ActorArgs,
     },

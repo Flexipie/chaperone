@@ -69,7 +69,7 @@ fn harness_checks_are_the_harness_s_on_a_v21_lane() {
             reason: reason.map(String::from),
             decision: (check == "merge_verdict").then(|| "yes".into()),
             findings: (check == "plan_check" && outcome == "ran").then_some(0),
-            run: None,
+            ..CheckInput::default()
         };
         ledger.check_record(&fresh, &input).unwrap()
     };

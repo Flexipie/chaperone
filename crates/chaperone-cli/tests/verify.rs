@@ -2535,6 +2535,122 @@ fn waive(l: &Lane, f: &Value, kind: &str) {
     assert_eq!(l.run("owner", &args).0, 0);
 }
 
+/// lean3 carries the last passing smoke to a commit that changes no code, or only test files,
+/// since it; a code delta needs a new smoke or the lane's skip with a note, refused for the
+/// lane's first smoke and at 20 code lines since the last passing one. lean2 does neither.
+#[test]
+fn a_lean3_lane_carries_or_skips_a_smoke() {
+    let lane = claimed_in("lean3", lean("yes", json!([]), json!([])), "");
+    lane.plan("1. do it\n");
+    lane.commit();
+    let skip = |note: &[&str]| {
+        let head = lane.head();
+        let args = [
+            "check", "record", "--work", "1", "--check", "smoke", "--head", &head,
+        ];
+        let skipped = ["--outcome", "skipped", "--reason", "small_change"];
+        lane.run("lane", &[&args[..], &skipped, note].concat())
+    };
+    let refused = |note: &[&str], says: &str| {
+        let (code, err) = skip(note);
+        assert!(
+            code == 1 && err["message"].as_str().unwrap().contains(says),
+            "{err}"
+        );
+    };
+    refused(&["--note", "n"], "first smoke");
+    lane.smoke();
+    let first = lane.head();
+    lane.verify();
+    assert_eq!(lane.handoff().0, 0);
+    for (path, msg) in [("README.md", "docs"), ("tests/x.rs", "tests")] {
+        git(&lane.wt, &["add", path], &[(path, b"x\n")]);
+        git(&lane.wt, &["commit", "-qm", msg], &[]);
+        assert_eq!(lane.verify()["stopped"], Value::Null);
+        assert_eq!(newest(&lane, "diff")["smoke_carried_from"], *first, "{msg}");
+        assert_eq!(lane.handoff().0, 0, "{msg}");
+    }
+    commit_lib(&lane, "a\nb\nc\n");
+    lane.verify();
+    assert_eq!(newest(&lane, "diff").get("smoke_carried_from"), None);
+    let (code, err) = lane.handoff();
+    assert_eq!(
+        (code, &err["details"]["gate"]),
+        (1, &json!("smoke_or_no_code"))
+    );
+    refused(&[], "--note");
+    assert_eq!(skip(&["--note", "one line"]).0, 0);
+    let small = &newest(&lane, "smoke")["small_change"];
+    assert_eq!(
+        *small,
+        json!({"from": first, "code_lines": 2, "note": "one line"})
+    );
+    assert_eq!(lane.verify()["stopped"], Value::Null);
+    assert_eq!(lane.handoff().0, 0);
+    commit_lib(&lane, &format!("a\nb\n{}", "c\n".repeat(19)));
+    refused(&["--note", "n"], "20 code lines");
+    common::restamp(&lane.db, 1, "lean2");
+    refused(&["--note", "n"], "takes no smoke skip");
+    git(&lane.wt, &["add", "NOTES.md"], &[("NOTES.md", b"x\n")]);
+    git(&lane.wt, &["commit", "-qm", "docs"], &[]);
+    assert_eq!(
+        lane.run("lane", &["check", "run", "diff", "--work", "1"]).0,
+        0
+    );
+    assert_eq!(newest(&lane, "diff").get("smoke_carried_from"), None);
+}
+
+/// Where the base profile declares `[smoke]`, only a commit whose harness smoke passed is
+/// carried or skipped from: a lane claim there stands for no later commit.
+#[test]
+fn a_declared_smoke_carries_only_from_a_harness_pass() {
+    let rules = "[smoke]\ncommands = [[\"true\"]]\n";
+    let lane = claimed_in("lean3", lean("yes", json!([]), json!([])), rules);
+    lane.plan("1. do it\n");
+    lane.commit();
+    lane.smoke();
+    let docs = |n: &str| {
+        git(
+            &lane.wt,
+            &["add", "README.md"],
+            &[("README.md", n.as_bytes())],
+        );
+        git(&lane.wt, &["commit", "-qm", "docs"], &[]);
+        let diff = ["check", "run", "diff", "--work", "1"];
+        assert_eq!(lane.run("lane", &diff).0, 0);
+        newest(&lane, "diff").get("smoke_carried_from").cloned()
+    };
+    assert_eq!(docs("a\n"), None);
+    let head = lane.head();
+    let skip = [
+        "check",
+        "record",
+        "--work",
+        "1",
+        "--check",
+        "smoke",
+        "--head",
+        &head,
+        "--outcome",
+        "skipped",
+        "--reason",
+        "small_change",
+        "--note",
+        "n",
+    ];
+    let (code, err) = lane.run("lane", &skip);
+    assert!(
+        code == 1 && err["message"].as_str().unwrap().contains("first smoke"),
+        "{err}"
+    );
+    assert_eq!(
+        lane.run("lane", &["check", "run", "smoke", "--work", "1"])
+            .0,
+        0
+    );
+    assert_eq!(docs("b\n"), Some(json!(head)));
+}
+
 /// A lean1 finding of kind `test` never blocks, whatever severity the
 /// session gave it: a `blocker` is stored as an `improvement` with the
 /// severity it was raised as, and the lane is ready.

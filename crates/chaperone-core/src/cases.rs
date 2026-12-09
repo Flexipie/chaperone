@@ -11,7 +11,7 @@ use sha2::{Digest, Sha256};
 
 use crate::checks::{NOTE_CHARS, Recorded, RunInput};
 use crate::ledger::{Actor, Checked, Evidence, Ledger, LedgerError, Payload};
-use crate::pipeline::canonical_string;
+use crate::pipeline::{Fact, canonical_string};
 use crate::review::cut;
 use crate::verdict;
 use crate::work::BRIEF_ITEMS;
@@ -23,7 +23,8 @@ pub const SEND_BACKS: &str = "send_backs";
 
 /// The cases of lane `work`'s newest plan check, each `{id, how, why?,
 /// shown}`: `shown` is `how` for `test` and `hand`; for `run`, `run` when
-/// a smoke on `head` printed a line `case <id>` (`names`), else
+/// a smoke on `head`, or on the commit a smoke carried or skipped on it
+/// stands for (`smoke.from`), printed a line `case <id>` (`names`), else
 /// `missing`. Read: the newest harness smoke's output, and each session
 /// smoke claim on `head` whose `--run` exited 0, its output after the last
 /// line naming its own argv, so the script's text stored before it never
@@ -51,7 +52,10 @@ pub fn shown(
     };
     let cases: Vec<Value> = serde_json::from_str(&cases).map_err(io::Error::other)?;
     let out = match cases.iter().any(|c| c["how"] == "run") {
-        true => outputs(ledger, store, work, head)?,
+        true => match ledger.project(work, Some(head))?.get("smoke.from") {
+            Fact::Str(from) => outputs(ledger, store, work, from)?,
+            _ => outputs(ledger, store, work, head)?,
+        },
         false => String::new(),
     };
     Ok(cases

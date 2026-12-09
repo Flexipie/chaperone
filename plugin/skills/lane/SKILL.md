@@ -25,7 +25,7 @@ The steps are lean3's; `findings.md` beside this file says what differs on lean2
   `chaperone pr open` opens the PR; `gh pr create` and `gh pr edit` only as step 7 says.
 - Push to the base branch, push the branch yourself (but as step 7 says), merge,
   `--no-verify`, amend or rebase after `pr open` (it pushes without force).
-- `check record` anything but the smoke claim. `finding overturn`, `check overturn`, `check
+- `check record` anything but the smoke claim or its skip (step 5). `finding overturn`, `check overturn`, `check
   waive rounds`, `check waive size --lines` and every `finding waive` but `--kind deferred`
   are the owner's. Editing `.chaperone/profile.toml` changes nothing: checks read the base
   branch's.
@@ -110,8 +110,18 @@ the tree clean. Write no comment the repo's rules do not keep, and cut those you
 
 ## 5. Smoke, on the commit you will hand off
 
-Before every verify: the review reads the smoke on the commit. Every new commit needs a new
-one. `chaperone check run smoke --work $2`; `result` `fail`: read its `commands`, fix, commit,
+Before every verify: the review reads the smoke on the commit. A new commit whose change since
+the last passing smoke is no code, or only test files, carries that smoke: record nothing,
+verify shows it. Under 20 changed code lines (added plus removed, tests included) since the last
+passing smoke, when that smoke still shows the change, you may skip instead, never for the
+lane's first smoke:
+
+```
+chaperone check record --work $2 --check smoke --head "$(git rev-parse HEAD)" --outcome skipped --reason small_change --note "<why the last smoke still shows it>"
+```
+
+The PR body lists each skip and its note. Any other new commit needs a new smoke.
+`chaperone check run smoke --work $2`; `result` `fail`: read its `commands`, fix, commit,
 run it again. Refused for no `[smoke]` in the base profile: put the plan's smoke commands in
 `smoke-$2.sh` at the worktree root and record your claim; the CLI runs it with bash there and
 keeps the script, its output and exit code:
