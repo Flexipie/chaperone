@@ -262,7 +262,7 @@ pub(crate) fn project(
             from.is_some_and(|sha| tests_on.get(sha) == Some(&true)),
         );
         f.set("smoke.claimed", claim.as_ref().is_some_and(claim_ok));
-        let smokes = smokes(conn, lane_id)?;
+        let smokes = smokes(conn, lane_id, false)?;
         let passed = |sha: &&str| smokes.iter().any(|(s, ok)| s == sha && *ok);
         let own = on_head.contains_key("smoke")
             || claim
@@ -325,8 +325,13 @@ fn claim_ok(p: &Payload) -> bool {
 
 /// Each commit of lane `lane_id` with a smoke, the newest smoke first, and whether it passed
 /// there: its newest harness smoke passed, or it has none and its newest session claim is
-/// [`claim_ok`]. A carried or skipped smoke passes no commit.
-pub(crate) fn smokes(conn: &Connection, lane_id: i64) -> Result<Vec<(String, bool)>, LedgerError> {
+/// [`claim_ok`]; with `harness`, only its newest harness smoke passed. A carried or skipped
+/// smoke passes no commit.
+pub(crate) fn smokes(
+    conn: &Connection,
+    lane_id: i64,
+    harness: bool,
+) -> Result<Vec<(String, bool)>, LedgerError> {
     let mut stmt = conn.prepare(&format!(
         "SELECT {EVENT_COLUMNS} FROM events WHERE lane_id = ?1 AND kind = 'check.finished'
            AND json_extract(payload_json, '$.check') = 'smoke' ORDER BY id"
@@ -353,7 +358,7 @@ pub(crate) fn smokes(conn: &Connection, lane_id: i64) -> Result<Vec<(String, boo
     on.sort_by_key(|(_, (id, ..))| std::cmp::Reverse(*id));
     Ok(on
         .into_iter()
-        .map(|(sha, (_, harness, claim))| (sha, harness.unwrap_or(claim)))
+        .map(|(sha, (_, ran, claim))| (sha, ran.unwrap_or(claim && !harness)))
         .collect())
 }
 

@@ -225,13 +225,14 @@ fn small_change(ledger: &Ledger, work: i64, head: &str, note: String) -> Result<
     let Some(&limit) = lane_pipeline(&item)?.limits.get(SMOKE_SKIP_LINES) else {
         return Err(refuse("the lane's pipeline takes no smoke skip".into()));
     };
-    let Some(from) = verdict::passing_smoke(ledger, work)? else {
+    let wt = Path::new(item.worktree_path.as_deref().unwrap_or_default());
+    let (bin, deadline) = (Path::new("git"), Instant::now() + RUN_TIMEOUT);
+    let Some(from) = verdict::passing_smoke(ledger, work, declares(bin, wt, "smoke", deadline)?)?
+    else {
         return Err(refuse(
             "a skip never stands for the lane's first smoke: run one".into(),
         ));
     };
-    let wt = Path::new(item.worktree_path.as_deref().unwrap_or_default());
-    let (bin, deadline) = (Path::new("git"), Instant::now() + RUN_TIMEOUT);
     let files = git::files_since(bin, wt, &from, head, deadline, DIFF_BYTES)
         .map_err(|e| refuse(format!("could not diff {from} to {head}: {e}")))?;
     let found = code_globs(bin, wt, deadline)?;
@@ -1183,7 +1184,11 @@ fn run_diff(ledger: &Ledger, db: &Path, work: i64, actor: &Actor) -> Result<Outc
             .insert("tests_carried_from".into(), json!(from));
     }
     if pipeline.gates.contains_key("smoke_carried")
-        && let Some(from) = verdict::passing_smoke(ledger, work)?
+        && let Some(from) = verdict::passing_smoke(
+            ledger,
+            work,
+            declares(Path::new("git"), &wt, "smoke", Instant::now() + RUN_TIMEOUT)?,
+        )?
         && from != input.head
         && no_code_since(&wt, &from, &input.head, globs, not_code, tests)
     {
