@@ -1392,7 +1392,7 @@ fn a_rebase_that_keeps_the_patch_carries_the_review_and_verdict() {
     std::fs::write(bin.join("merged.json"), merged).unwrap();
     let gh = format!(
         "#!/bin/sh\necho \"$*\" >> {log:?}\ncase $2 in view) cat {view:?};; \
-         merge) cp {merged:?} {view:?};; esac\n",
+         graphql) echo false;; merge) cp {merged:?} {view:?};; esac\n",
         log = bin.join("gh.log"),
         merged = bin.join("merged.json"),
     );

@@ -950,7 +950,12 @@ head, a `--head` that is not 7 to 40 hex characters (it says to give the full sh
 recorded), and a PR that GitHub (`gh pr view`) has at another head, closed, or open though
 recorded as merged. Then `gh pr merge <n> -R <owner/repo> --squash --delete-branch
 --match-head-commit <head>` (found on `PATH`, run in the temp dir, 30 s per call, never `--admin`
-or `--auto`), and `pr.merged` as `work merged` records it. A PR GitHub has merged at that head is
+or `--auto`), and `pr.merged` as `work merged` records it. On a repo with a merge queue
+(`gh api graphql`'s `isMergeQueueEnabled` for the PR, asked before the merge; an answer other
+than true or false is `internal`, with no merge) it drops `--delete-branch`, which gh refuses
+there, and a PR GitHub then still has open at that head is queued: it prints `merge_sha` null
+and `done_by` `queued`, records nothing, tells no lane and rates nothing (`rating` null); `work
+sweep-merged` or a later `merge` records the merge the queue makes. A PR GitHub has merged at that head is
 only recorded, so a second run merges nothing. When the lane's lease is not live it then hands
 off `done` itself. A gh failure, or a done handoff the ledger refuses after the merge is
 recorded, is `internal`. When the lease is live it instead tells the lane's recorded agent to
