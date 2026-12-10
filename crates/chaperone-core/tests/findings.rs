@@ -588,8 +588,9 @@ fn a_lean1_lane_defers_only_what_the_recheck_left_open() {
 /// The lane labels an open harness review finding that does not block
 /// with its outcome (#326): the status stays, so it still lists as open,
 /// and nothing is written for a refusal: a blocking, settled, disputed or
-/// other check's finding, an unknown outcome, `fixed` (a daisy PR review's
-/// only), no reason, or a session that never held the lane.
+/// other check's finding, an unknown outcome, `fixed` without its commit
+/// or a commit on another outcome (#418), no reason, or a session that
+/// never held the lane.
 #[test]
 fn the_lane_labels_a_finding_it_leaves_open() {
     let (_dir, path, ledger) = common::ledger();
@@ -610,10 +611,12 @@ fn the_lane_labels_a_finding_it_leaves_open() {
     walk(&ledger, check, "s", &["waived"]);
     walk(&ledger, check, "d", &["disputed"]);
     let label = |who: &str, (check, key): (i64, &str), outcome: &str, reason: &str| {
+        let (outcome, sha) = outcome.split_once('@').unwrap_or((outcome, ""));
         let input = FindingMove {
             check_event_id: check,
             finding_key: key.into(),
             reason: (!reason.is_empty()).then(|| reason.into()),
+            head_sha: (!sha.is_empty()).then(|| sha.into()),
             ..FindingMove::default()
         };
         ledger
@@ -629,7 +632,10 @@ fn the_lane_labels_a_finding_it_leaves_open() {
         ("1", (check, "s"), "wrong", "r", not_one),
         ("1", (check, "d"), "wrong", "r", not_one),
         ("1", (check, "n"), "nope", "r", "outcome is one of"),
-        ("1", (check, "n"), "fixed", "r", "outcome is one of"),
+        ("1", (check, "b"), "fixed@abc1234", "r", not_one),
+        ("1", (check, "n"), "fixed", "r", "names its commit"),
+        ("1", (check, "n"), "fixed@HEAD", "r", "names its commit"),
+        ("1", (check, "n"), "wrong@abc1234", "r", "names its commit"),
         (
             "1",
             (check, "n"),
@@ -671,6 +677,16 @@ fn the_lane_labels_a_finding_it_leaves_open() {
         assert!(got.contains(not_one), "{extra}: {got}");
         assert_eq!(events(), before);
     }
+    let fixed = label("1", (check, "n"), "fixed@abc1234", "in abc1234").unwrap();
+    assert_eq!(fixed.payload.head_sha.as_deref(), Some("abc1234"));
+    let n = ledger.lane_findings(1).unwrap();
+    let n = n.into_iter().find(|f| f.finding_key == "n").unwrap();
+    let got = (
+        n.status.as_str(),
+        n.outcome.as_deref(),
+        n.fixed_in.as_deref(),
+    );
+    assert_eq!(got, ("open", Some("fixed"), Some("abc1234")));
     let moved = label("1", (check, "n"), "did_not_matter", "a wording choice").unwrap();
     assert_eq!(moved.payload.rest["label"], "did_not_matter");
     let n = ledger.lane_findings(1).unwrap();
@@ -680,5 +696,6 @@ fn the_lane_labels_a_finding_it_leaves_open() {
         got,
         ("open", Some("did_not_matter"), Some("a wording choice"))
     );
+    assert_eq!(n.fixed_in, None);
     common::assert_consistent(&path);
 }

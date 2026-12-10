@@ -17,6 +17,7 @@ use chaperone_core::cases;
 use chaperone_core::checks::{
     Attached, AttentionInput, CheckInput, EscapeInput, FindingMove, LaneFinding, NOTE_CHARS,
     ROUNDS_WAIVER, RunInput, SIZE_WAIVER, SMALL_CHANGE, SMOKE_SKIP_LINES, evidence_ok, line_break,
+    sha_ok,
 };
 use chaperone_core::child;
 use chaperone_core::git::{self, ChangedFile};
@@ -1022,7 +1023,13 @@ fn finding_line(f: LaneFinding) -> String {
         None => format!(" `{p}`"),
     });
     let outcome = match (f.outcome, f.reason) {
-        (Some(o), why) => format!("{}: {}", o.replace('_', " "), why.unwrap_or_default()),
+        (Some(o), why) => {
+            let o = match &f.fixed_in {
+                Some(sha) => format!("fixed in {}", merge::short(sha)),
+                None => o.replace('_', " "),
+            };
+            format!("{o}: {}", why.unwrap_or_default())
+        }
         (None, Some(why)) if f.status != "open" => {
             format!("no outcome given ({}: {why})", f.status)
         }
@@ -1765,18 +1772,14 @@ fn after_review_lines(
 /// hold too.
 fn reviewed_before(dir: &Path, last: Option<String>, (base, head): (&str, &str)) -> Option<String> {
     let last = last?;
-    let ancestor = |a: &str, b: &str| {
-        let args = ["merge-base", "--is-ancestor", a, b];
-        git::git(
-            Path::new("git"),
-            dir,
-            &args,
-            Instant::now() + RUN_TIMEOUT,
-            4096,
-        )
-        .is_ok()
-    };
-    (last != head && ancestor(&last, head) && ancestor(base, &last)).then_some(last)
+    (last != head && ancestor(dir, &last, head) && ancestor(dir, base, &last)).then_some(last)
+}
+
+/// Commit `a` is an ancestor of `b` in `dir`.
+fn ancestor(dir: &Path, a: &str, b: &str) -> bool {
+    let args = ["merge-base", "--is-ancestor", a, b];
+    let deadline = Instant::now() + RUN_TIMEOUT;
+    git::git(Path::new("git"), dir, &args, deadline, 4096).is_ok()
 }
 
 /// The base profile's `[[review.required]]` lenses whose `when` names one
@@ -2633,12 +2636,16 @@ pub fn finding(ledger: &Ledger, cmd: FindingCmd, meta: &mut Meta) -> Result<Outc
         FindingCmd::Label(LabelArgs {
             finding: args,
             outcome,
+            commit,
         }) => {
             meta.dry_run = args.dry_run.then_some(true);
+            let finding = (args.event, args.key.as_str());
+            let head_sha = commit.map(|c| on_branch(ledger, finding, &c)).transpose()?;
             let input = FindingMove {
                 check_event_id: args.event,
                 finding_key: args.key,
                 reason: Some(args.reason),
+                head_sha,
                 ..FindingMove::default()
             };
             let label = ledger.finding_label(&args.actor.resolve(), &input, &outcome, args.dry_run);
@@ -2657,6 +2664,35 @@ pub fn finding(ledger: &Ledger, cmd: FindingCmd, meta: &mut Meta) -> Result<Outc
         waiver_ref: waiver_ref.flatten(),
     };
     one(ledger.finding_update(&args.actor.resolve(), &input, args.dry_run)??)
+}
+
+/// `commit` as git names it in full, when it is on the branch of the lane
+/// that raised `finding` (an ancestor of its head, #418). An unknown
+/// finding passes it on for the write to refuse.
+fn on_branch(ledger: &Ledger, (event, key): (i64, &str), commit: &str) -> Result<String, CliError> {
+    if !sha_ok(commit) {
+        return Err(refuse(format!(
+            "--commit {commit} is not 7 to 40 lowercase hex digits"
+        )));
+    }
+    let Some(lane) = ledger.finding_lane(event, key)? else {
+        return Ok(commit.into());
+    };
+    let item = ledger.work_get(lane, &ledger.now()?)??;
+    let head = observed_head(item.worktree_path.as_deref(), item.branch.as_deref())?;
+    let head = head.ok_or_else(|| {
+        refuse(format!(
+            "work item {lane} has no worktree to read its head from"
+        ))
+    })?;
+    let wt = Path::new(item.worktree_path.as_deref().unwrap_or_default());
+    let deadline = Instant::now() + RUN_TIMEOUT;
+    let full = git::commit(Path::new("git"), wt, commit, deadline).map_err(refuse)?;
+    full.filter(|c| ancestor(wt, c, &head)).ok_or_else(|| {
+        refuse(format!(
+            "commit {commit} is not on lane {lane}'s branch (an ancestor of {head})"
+        ))
+    })
 }
 
 pub fn usage(ledger: &Ledger, cmd: UsageCmd) -> Result<Outcome, CliError> {
