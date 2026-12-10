@@ -870,18 +870,15 @@ fn lane_guard(tx: &Transaction, event: &mut Event, lane_id: i64) -> Checked<()> 
                 });
             };
             // The lane's outcome on a finding it leaves unsettled (#326): no
-            // move, so it never settles or blocks one. On a daisy PR review's
-            // (#349), of any severity, it may be `fixed`: no verifier rules there.
+            // move, so it never settles or blocks one. It may be `fixed` (#349,
+            // #418): on a harness review's, naming the commit as `head_sha`.
             if let Some(outcome) = label {
                 let session = event.actor.session.as_deref().unwrap_or_default();
                 let daisy = raised_in.as_deref() == Some("pr_review");
-                let fixed = daisy.then_some("fixed");
-                if !outcome
-                    .as_str()
-                    .is_some_and(|o| LANE_OUTCOMES.contains(&o) || fixed == Some(o))
-                {
+                let fixed = outcome.as_str() == Some("fixed");
+                if !fixed && !outcome.as_str().is_some_and(|o| LANE_OUTCOMES.contains(&o)) {
                     refuse!(invalid(&format!(
-                        "outcome is one of {LANE_OUTCOMES:?}, or fixed on a daisy PR review's"
+                        "outcome is one of {LANE_OUTCOMES:?} or fixed"
                     )));
                 }
                 if !has_held(tx, lane_id, session)? {
@@ -909,6 +906,12 @@ fn lane_guard(tx: &Transaction, event: &mut Event, lane_id: i64) -> Checked<()> 
                     refuse!(invalid(&format!(
                         "a label's reason is one non-blank line of at most {NOTE_CHARS} characters"
                     )));
+                }
+                let named = p.head_sha.as_deref();
+                if named.map_or(fixed && !daisy, |sha| !fixed || !sha_ok(sha)) {
+                    refuse!(invalid(
+                        "a fixed label on a harness review finding names its commit as head_sha, 7 to 40 lowercase hex digits; no other label names one"
+                    ));
                 }
                 return Ok(Ok(()));
             }

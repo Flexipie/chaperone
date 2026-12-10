@@ -999,8 +999,8 @@ pub enum FindingCmd {
     Accept(FindingArgs),
     /// Answer an open question finding, as anyone may
     Answer(FindingArgs),
-    /// Give an open review finding that does not block, and that the lane
-    /// leaves unfixed, its outcome. Only from a session that has held the
+    /// Give an open review finding that does not block its outcome: left
+    /// unfixed, or fixed in a commit. Only from a session that has held the
     /// lane; it keeps the finding's status, and `pr open` lists the outcome
     Label(LabelArgs),
     /// Make a refuted or waived finding block again, as verified. Refused
@@ -1048,10 +1048,14 @@ pub struct LabelArgs {
     #[command(flatten)]
     pub finding: FindingArgs,
     /// wrong: it does not hold; intentional: real, left as it is on purpose;
-    /// did_not_matter: real, not worth a change; fixed (a daisy PR review's
-    /// only): fixed in the lane
+    /// did_not_matter: real, not worth a change; fixed: fixed in the lane,
+    /// in --commit on a harness review's
     #[arg(long, value_parser = PossibleValuesParser::new(LANE_OUTCOMES.iter().chain(&["fixed"])))]
     pub outcome: String,
+    /// The commit that fixed it, on the lane's branch (an ancestor of its
+    /// head), 7 to 40 lowercase hex digits; only with fixed
+    #[arg(long)]
+    pub commit: Option<String>,
 }
 
 /// The machine's heavy-job slots, shared by every repo and ledger: in

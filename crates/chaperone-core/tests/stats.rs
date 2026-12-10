@@ -652,7 +652,14 @@ fn finding_outcomes_by_lens() {
     let mut same = f("same", "codex", "question");
     same["same_as"] = json!(format!("{first}/fix"));
     // Round two raises the nit again: its newest copy counts, as labelled.
-    let second = harness_review(work, json!([same, f("nit", "codex", "nit")]));
+    let second = harness_review(
+        work,
+        json!([
+            same,
+            f("nit", "codex", "nit"),
+            f("tst", "codex", "improvement")
+        ]),
+    );
     let input = FindingMove {
         check_event_id: second,
         finding_key: "nit".into(),
@@ -660,6 +667,14 @@ fn finding_outcomes_by_lens() {
         ..FindingMove::default()
     };
     let label = ledger.finding_label(&actor("1"), &input, "intentional", false);
+    label.unwrap().unwrap();
+    // One the lane fixed in a commit of its own counts fixed (#418).
+    let input = FindingMove {
+        finding_key: "tst".into(),
+        head_sha: Some(HEAD.into()),
+        ..input
+    };
+    let label = ledger.finding_label(&actor("1"), &input, "fixed", false);
     label.unwrap().unwrap();
     // Daisy's PR reviews (#349): the newest by job counts, by its labels.
     for (job, keys) in [(3, vec!["p1", "p2"]), (2, vec!["old"])] {
@@ -690,7 +705,7 @@ fn finding_outcomes_by_lens() {
     assert_eq!(
         got["cohort"]["finding_outcomes"],
         json!({
-            "codex": {"fixed": 0, "wrong": 0, "intentional": 2, "did_not_matter": 0, "unlabelled": 3},
+            "codex": {"fixed": 1, "wrong": 0, "intentional": 2, "did_not_matter": 0, "unlabelled": 3},
             "correctness": {"fixed": 1, "wrong": 1, "intentional": 0, "did_not_matter": 1, "unlabelled": 1},
             "daisy": {"fixed": 1, "wrong": 0, "intentional": 0, "did_not_matter": 0, "unlabelled": 1},
             "intent": {"fixed": 1, "wrong": 1, "intentional": 0, "did_not_matter": 0, "unlabelled": 0},

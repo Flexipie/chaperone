@@ -482,7 +482,8 @@ fn pr_open_lists_the_findings_that_do_not_block() {
                 ["improvement", "i", "lib.rs", 2],
                 ["question", "q", null, null],
                 ["risk", "r2", null, null],
-                ["nit", "w", null, null]
+                ["nit", "w", null, null],
+                ["nit", "f", null, null]
             ]),
         ),
     ];
@@ -620,13 +621,37 @@ fn pr_open_lists_the_findings_that_do_not_block() {
         "only a wording choice",
     ];
     assert_eq!(lane.run("lane", &label).0, 0);
+    // A nit fixed in the lane names a commit on its branch (#418).
+    git(&lane.wt, &["checkout", "-qb", "other"], &[]);
+    git(&lane.wt, &["commit", "-qam", "x"], &[("lib.rs", b"x\n")]);
+    let foreign = git(&lane.wt, &["rev-parse", "HEAD"], &[]);
+    git(&lane.wt, &["checkout", "-q", "feat"], &[]);
+    let fixed = |commit: Option<&str>| {
+        let args = ["finding", "label", &covering, "f", "--outcome", "fixed"];
+        let commit = commit.map(|c| ["--commit", c]);
+        let args = [&args[..], commit.as_ref().map_or(&[][..], |c| &c[..])].concat();
+        lane.run("lane", &[&args[..], &["--reason", "renamed it"]].concat())
+    };
+    for (commit, said) in [
+        (None, "names its commit"),
+        (Some(&foreign[..]), "is not on lane 1's branch"),
+        (Some("deadbeef"), "is not on lane 1's branch"),
+        (Some("HEAD"), "is not 7 to 40 lowercase hex digits"),
+    ] {
+        let (code, err) = fixed(commit);
+        assert_eq!(code, 1, "{commit:?}: {err}");
+        assert!(err["message"].as_str().unwrap().contains(said), "{err}");
+    }
+    let (code, got) = fixed(Some(&head[..7]));
+    assert_eq!((code, &got["payload"]["head_sha"]), (0, &json!(head)));
     assert_eq!(lane.run("lane", &["pr", "open", "--work", "1"]).0, 1);
     let open = format!(
         "- Smoke: none\n- Tokens: 5 fresh input, unknown cache write, 7 cache read, \
          3 output, in 1 sessions\n\nOpen findings, not blocking:\n\
          - nit: n: no outcome given (verified: real)\n\
          - improvement: i `lib.rs:2`: no outcome given\n\
-         - question: q: did not matter: only a wording choice\n\nResolved without the owner:\n\
+         - question: q: did not matter: only a wording choice\n\
+         - nit: f: fixed in {}: renamed it\n\nResolved without the owner:\n\
          - risk: r: deferred, still open: #999: outside this slice \
          (`chaperone finding overturn {first} r --reason <why>` reopens it)\n\
          - risk: r2: dispute upheld by the verifier: lib.rs:1 does say so \
@@ -634,7 +659,8 @@ fn pr_open_lists_the_findings_that_do_not_block() {
          - plan check waived by the lane: coded first \
          (`chaperone check overturn plan --work 1 --reason <why>` reopens it)\n\
          - extra review round by the harness: round 3 settled every blocking finding of \
-         round 2 (`chaperone check waive rounds --work 1 --rounds <n>` sets the limit)\n\nMade by"
+         round 2 (`chaperone check waive rounds --work 1 --rounds <n>` sets the limit)\n\nMade by",
+        &head[..7]
     );
     let open = open.as_str();
     let body = lane.file("body.md");

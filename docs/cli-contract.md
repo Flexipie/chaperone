@@ -146,7 +146,7 @@ Every write except `migrate` and `hook` also takes `--agent` and `--session`, an
 | `finding waive` | `<event> <key> --reason <r> --kind <kind> [--ref <ref>]` | write |
 | `finding accept` | `<event> <key> --reason <r>` | write |
 | `finding answer` | `<event> <key> --reason <r>` | write |
-| `finding label` | `<event> <key> --outcome wrong\|intentional\|did_not_matter\|fixed --reason <r>` | write |
+| `finding label` | `<event> <key> --outcome wrong\|intentional\|did_not_matter\|fixed [--commit <sha>] --reason <r>` | write |
 | `finding overturn` | `<event> <key> --reason <r>` | write |
 | `evidence show` | `<sha256 or prefix>` | read, no ledger |
 | `slot run` | `[--kind heavy] -- <command>...` | no ledger, no envelope once the command starts |
@@ -282,8 +282,12 @@ can tell a noisy lens from a lane that did not read the finding. It appends a
 hold), `intentional` (real, left as it is on purpose) or `did_not_matter` (real, not worth a
 change), with `--reason` as for `dispute`. Only from a session that has held the lane, on an
 `open` finding of a harness review whose severity does not block, or (#349) an `open` finding of
-any severity of a daisy `pr_review`, which alone also takes `fixed` (fixed in the lane: no verifier
-rules on daisy's findings); the finding still lists as open, with its outcome. Any other finding is `invalid_input` and an
+any severity of a daisy `pr_review`. Either takes `fixed` too (fixed in the lane): on a harness
+review's (#418) only with `--commit`, the commit that fixed it, 7 to 40 lowercase hex digits, which
+must be an ancestor of the lane's head (its branch tip in its worktree, as `check run` reads it) and is
+recorded as the event's `head_sha` in full; `--commit` is refused on any other outcome. A blocking
+harness finding is still only the recheck's to rule `fixed`. The finding still lists as open, with
+its outcome; `pr open` shows a `fixed` one with a commit as `fixed in <short sha>`. Any other finding is `invalid_input` and an
 unknown one `not_found`; nothing is written. A real move later replaces it as the newest. It
 prints as `dispute` does.
 
@@ -306,7 +310,7 @@ A lane with neither shows no such lines.
 harness reviews (`check.finished` `review` from the harness with `complete: true`), of any
 commit, of its newest plan check (#221) and of its newest daisy `pr_review` that ran (#349), as items `{check_event_id, check, finding_key,
 severity, title, body, path, line, head_sha, status, reason, waiver, waiver_ref, blocks, disputed,
-outcome, same_as}`. `check` is `review`, `plan_check` or
+outcome, fixed_in, same_as}` (`fixed_in`: the commit a `fixed` label names, #418). `check` is `review`, `plan_check` or
 `pr_review` (a daisy finding never `blocks`); `reason` is that of the finding's newest move, null when it has none, and `waiver`
 that move's waiver kind (#235) and `waiver_ref` its ref (#340), null when it has none; `disputed` is whether the lane has ever disputed it (#339); `outcome` the label of its newest
 move when that is a `finding label` (#326), and `same_as` the earlier finding the verifier ruled

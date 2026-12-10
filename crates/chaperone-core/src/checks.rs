@@ -280,6 +280,8 @@ pub struct LaneFinding {
     pub disputed: bool,
     /// The lane's outcome, when its newest move is a label (#326).
     pub outcome: Option<String>,
+    /// The commit a `fixed` label names (#418).
+    pub fixed_in: Option<String>,
     /// `<event>/<key>` of the earlier finding the verifier ruled it repeats.
     pub same_as: Option<String>,
 }
@@ -1578,6 +1580,15 @@ impl Ledger {
         self.finding_move(actor, &input, Some(("label", &json!(outcome))), dry_run)
     }
 
+    /// The lane that finding `key` of check `event` was raised on.
+    pub fn finding_lane(&self, event: i64, key: &str) -> Result<Option<i64>, LedgerError> {
+        let sql = "SELECT lane_id FROM findings WHERE check_event_id = ?1 AND finding_key = ?2";
+        let lane = self
+            .conn()
+            .query_row(sql, params![event, key], |r| r.get(0));
+        Ok(lane.optional()?)
+    }
+
     /// [`Ledger::finding_update`], or with `extra` the lane's `label`
     /// ([`Ledger::finding_label`]) or the harness's ruling as `producer`
     /// (`check run review`'s verifier), which only that code path sets.
@@ -1702,6 +1713,9 @@ pub(crate) fn findings_where(
                       AND json_extract(payload_json, '$.status') = 'disputed'),
                     (SELECT json_extract(payload_json, '$.label') FROM events
                       WHERE id = f.event_id AND kind = 'finding.updated'),
+                    (SELECT json_extract(payload_json, '$.head_sha') FROM events
+                      WHERE id = f.event_id AND kind = 'finding.updated'
+                        AND json_extract(payload_json, '$.label') = 'fixed'),
                     (SELECT json_extract(j.value, '$.same_as')
                        FROM events e, json_each(e.payload_json, '$.findings') j
                       WHERE e.id = f.check_event_id
@@ -1727,7 +1741,8 @@ pub(crate) fn findings_where(
             waiver_ref: r.get(13)?,
             disputed: r.get(14)?,
             outcome: r.get(15)?,
-            same_as: r.get(16)?,
+            fixed_in: r.get(16)?,
+            same_as: r.get(17)?,
         })
     })?;
     Ok(rows.collect::<Result<_, _>>()?)
@@ -1801,7 +1816,7 @@ pub fn never_held(work: i64, pr: &str) -> String {
     format!("work item {work} has never held PR {pr}")
 }
 
-pub(crate) fn sha_ok(sha: &str) -> bool {
+pub fn sha_ok(sha: &str) -> bool {
     (7..=40).contains(&sha.len())
         && sha
             .bytes()

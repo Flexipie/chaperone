@@ -171,7 +171,9 @@ Not while an open question is unanswered (Needs you).
 First give each open finding that does not block an outcome (`finding list --work $2`,
 `check` `review`, `blocks` false, `outcome` null; one key once, its newest copy):
 `chaperone finding label <event> <key> --outcome wrong|intentional|did_not_matter --reason
-"<one line>"` (it does not hold; real, left on purpose; real, not worth a change). The PR
+"<one line>"` (it does not hold; real, left on purpose; real, not worth a change), or, for one
+a commit of the lane fixed, `--outcome fixed --commit <sha> --reason "<one line>"` (the commit
+on the lane's branch; never `wrong` or `intentional` with "fixed in" in the reason). The PR
 body shows it, and one with none as "no outcome given".
 
 `chaperone pr open --work $2` pushes and opens or updates the PR, its body from the ledger.

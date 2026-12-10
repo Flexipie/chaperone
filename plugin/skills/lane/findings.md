@@ -82,7 +82,7 @@ Beside step 7's CI watch, after every `pr open` push, in the background:
 - `done` true, status `reviewed` or `posted`: `chaperone reviews record --work <N> --job
   <job_id>`. A finding (`check` `pr_review`) a user or production would meet is fixed inside
   step 7's rounds (commit, 5, 6, `pr open`, wait again) and labelled `--outcome fixed
-  --reason "<the commit>"`; any other `--outcome wrong|intentional|did_not_matter`, with
+  --commit <sha> --reason "<one line>"`; any other `--outcome wrong|intentional|did_not_matter`, with
   `chaperone finding label`. Once the rounds are spent, label each one still open
   `intentional` with the reason `fix rounds spent` and go ready: the PR body lists them for
   the owner, and they are never a Needs you or a waiver.
