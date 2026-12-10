@@ -54,7 +54,8 @@ pub fn merged_input(work: i64, pr: &str, head: String, v: &Value) -> MergedInput
 /// still hold it; a PR already merged at that head is only recorded.
 /// `from` names the caller in the done handoff and the prompt; `herdr`
 /// is the CLI the prompt goes through. `Ok(Err(why))` is a refusal,
-/// before any merge.
+/// before any merge; `Ok(Ok(None))`, the PR added to its repo's merge
+/// queue, which merges it later.
 #[allow(clippy::too_many_arguments)]
 pub fn merge(
     ledger: &Ledger,
@@ -65,7 +66,7 @@ pub fn merge(
     pr: &str,
     head: Option<&str>,
     from: &str,
-) -> Result<Result<Merged, String>, String> {
+) -> Result<Result<Option<Merged>, String>, String> {
     let read = |e: LedgerError| e.to_string();
     if actor.session.is_none() {
         return Ok(Err("merge needs a session: pass --session".into()));
@@ -140,11 +141,15 @@ pub fn merge(
             return not(format!("{pr} is recorded as merged but GitHub has it open"));
         }
         "OPEN" => {
-            let squash = ["--squash", "--delete-branch", "--match-head-commit", &oid];
+            let queue = merge_queue(&cli, repo, n)?;
+            let mut squash = vec!["--squash", "--delete-branch", "--match-head-commit", &oid];
+            // gh refuses --delete-branch when the queue merges.
+            squash.retain(|f| !queue || *f != "--delete-branch");
             let merge = cli(&[["pr", "merge", n, "-R", repo].as_slice(), &squash].concat());
             // gh can fail after GitHub merged (say, deleting the branch).
             v = match (view(), &merge) {
                 (Ok(v), _) => v,
+                (Err(e), Ok(_)) if queue => return Err(format!("Queued on GitHub; {e}")),
                 (Err(e), Ok(_)) => {
                     return Err(format!(
                         "Merged on GitHub; {e} (run merge again to record it)"
@@ -154,6 +159,9 @@ pub fn merge(
             };
             if v["state"] != "MERGED" || v["headRefOid"] != oid.as_str() {
                 merge?;
+                if queue && v["state"] == "OPEN" && v["headRefOid"] == oid.as_str() {
+                    return Ok(Ok(None));
+                }
                 return Err(format!("Not merged yet: GitHub has {pr} queued or open."));
             }
         }
@@ -168,10 +176,34 @@ pub fn merge(
         format!("{merged} on GitHub; recording failed: {e} (run merge again to record it).")
     })?;
     let done = finish(ledger, actor, herdr, work, pr, sha, from)?;
-    Ok(Ok(Merged {
+    Ok(Ok(Some(Merged {
         sha: sha.into(),
         done,
-    }))
+    })))
+}
+
+/// Whether GitHub merges `repo`'s PR `n` through a merge queue.
+fn merge_queue(
+    cli: &impl Fn(&[&str]) -> Result<String, String>,
+    repo: &str,
+    n: &str,
+) -> Result<bool, String> {
+    let (owner, name) = repo.split_once('/').unwrap_or((repo, ""));
+    let query = "query($o:String!,$r:String!,$n:Int!){repository(owner:$o,name:$r)\
+                 {pullRequest(number:$n){isMergeQueueEnabled}}}";
+    let jq = ".data.repository.pullRequest.isMergeQueueEnabled";
+    let (o, r, num) = (format!("o={owner}"), format!("r={name}"), format!("n={n}"));
+    let q = format!("query={query}");
+    let args = [
+        "api", "graphql", "-f", &q, "-f", &o, "-f", &r, "-F", &num, "--jq", jq,
+    ];
+    match cli(&args)?.trim() {
+        "true" => Ok(true),
+        "false" => Ok(false),
+        other => Err(format!(
+            "gh api graphql: merge queue is {other:?}, not true or false"
+        )),
+    }
 }
 
 /// After `pr` of lane `work` is recorded as merged as `sha`: the done

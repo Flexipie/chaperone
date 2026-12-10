@@ -761,6 +761,12 @@ pub fn merge(
     let merged = merge::merge(ledger, actor, gh, herdr, work, &pr, head, "chaperone merge")
         .map_err(CliError::Internal)?
         .map_err(refuse)?;
+    let Some(merged) = merged else {
+        return one(
+            json!({"work_id": work, "pr": pr, "merge_sha": null, "done_by": "queued",
+            "told": false, "tell_error": null, "rating": null}),
+        );
+    };
     let (done_by, told, tell_error) = match merged.done {
         Done::Was => ("already", false, None),
         Done::HandedOff => ("merge", false, None),

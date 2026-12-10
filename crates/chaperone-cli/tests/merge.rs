@@ -1,6 +1,7 @@
 //! `merge` through the binary, with a fake `gh` first on `PATH` that logs
-//! its argv, answers `pr view` from view.json and turns it MERGED on `pr
-//! merge`, and a fake `herdr` that logs its argv. The gates, GitHub's head
+//! its argv, answers `pr view` from view.json and the merge queue question
+//! from queue, and turns it MERGED on `pr merge` unless queue is true, and
+//! a fake `herdr` that logs its argv. The gates, GitHub's head
 //! and the replay are writer.rs's tests.
 
 mod common;
@@ -15,23 +16,27 @@ const BIN: &str = env!("CARGO_BIN_EXE_chaperone");
 /// The lane's session, and its agent under a new session, are refused
 /// before any gh call; the owner's run without --head merges the handoff
 /// head with the exact argv and, the lease live, tells the lane once. A
-/// herdr that fails is reported, and the merge still succeeds.
+/// herdr that fails is reported, and the merge still succeeds. On a merge
+/// queue it joins the queue without --delete-branch and records, tells and
+/// rates nothing; a queue answer that is not true or false merges nothing.
 #[test]
 fn merge_is_the_owners_and_defaults_to_the_handoff_head() {
     let dir = tempfile::tempdir().unwrap();
     let (db, bin) = (dir.path().join("ledger.db"), dir.path().join("bin"));
     std::fs::create_dir(&bin).unwrap();
-    let (log, view, merged) = (
+    let (log, view, merged, queue) = (
         dir.path().join("gh.log"),
         dir.path().join("view.json"),
         dir.path().join("merged.json"),
+        dir.path().join("queue"),
     );
     let gh = bin.join("gh");
     std::fs::write(
         &gh,
         format!(
             "#!/bin/sh\necho \"$*\" >> {log:?}\n\
-             case $2 in view) cat {view:?};; merge) cp {merged:?} {view:?};; esac\n"
+             case $2 in view) cat {view:?};; graphql) cat {queue:?};;\n\
+             merge) grep -q true {queue:?} || cp {merged:?} {view:?};; esac\n"
         ),
     )
     .unwrap();
@@ -121,6 +126,17 @@ fn merge_is_the_owners_and_defaults_to_the_handoff_head() {
     }
 
     let args = ["merge", "--work", "1", "--rating", "clean"];
+    std::fs::write(&queue, "true\n").unwrap();
+    let (ok, out) = run("owner", "owner", &args);
+    assert!(ok, "{out}");
+    let queued = json!({"work_id": 1, "pr": "o/r#1", "merge_sha": null, "done_by": "queued",
+        "told": false, "tell_error": null, "rating": null});
+    assert_eq!(out, queued);
+    assert!(!herdr_log.exists());
+    std::fs::write(&queue, "null\n").unwrap();
+    let (ok, err) = run("owner", "owner", &args);
+    assert!(!ok && err["code"] == "internal", "{err}");
+    std::fs::write(&queue, "false\n").unwrap();
     let (ok, out) = run("owner", "owner", &args);
     assert!(ok, "{out}");
     let sha = "e".repeat(40);
@@ -141,8 +157,11 @@ fn merge_is_the_owners_and_defaults_to_the_handoff_head() {
     assert_eq!(out, done);
     let log = std::fs::read_to_string(&log).unwrap();
     let merges: Vec<_> = log.lines().filter(|l| l.starts_with("pr merge")).collect();
+    let queued = format!("pr merge 1 -R o/r --squash --match-head-commit {head}");
     let merge = format!("pr merge 1 -R o/r --squash --delete-branch --match-head-commit {head}");
-    assert_eq!(merges, [merge]);
+    assert_eq!(merges, [queued, merge]);
+    let asked = log.lines().filter(|l| l.starts_with("api graphql")).count();
+    assert_eq!(asked, 3);
 }
 
 /// On v21 `work merged` asks GitHub: a PR in another repo, from a fork,
