@@ -31,7 +31,7 @@ Options:
       --lane-pos <LANE_POS>
           
       --repo <REPO>
-          The repo the work happens in, for a lane created with none; a lane's repo is set once
+          The repo the work happens in, as work create takes it, for a lane created with none; a lane's owner/name repo is set once
       --expected-updated-at <EXPECTED_UPDATED_AT>
           
       --dry-run

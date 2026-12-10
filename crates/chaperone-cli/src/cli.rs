@@ -364,7 +364,8 @@ pub enum WorkCmd {
         /// an id for note; stored as given
         #[arg(long)]
         source_id: Option<String>,
-        /// The repo the work happens in, stored as given
+        /// The repo the work happens in, owner/name or a path to a git
+        /// checkout (its origin remote's owner/name is stored)
         #[arg(long)]
         repo: Option<String>,
         #[arg(long)]
@@ -461,8 +462,8 @@ pub enum WorkCmd {
         lane: Option<String>,
         #[arg(long)]
         lane_pos: Option<i64>,
-        /// The repo the work happens in, for a lane created with none; a
-        /// lane's repo is set once
+        /// The repo the work happens in, as work create takes it, for a lane
+        /// created with none; a lane's owner/name repo is set once
         #[arg(long)]
         repo: Option<String>,
         #[arg(long)]

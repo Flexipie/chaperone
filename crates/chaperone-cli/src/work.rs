@@ -59,7 +59,7 @@ pub fn run(
                 title,
                 source,
                 source_id,
-                repo,
+                repo: repo.map(resolve_repo).transpose()?,
                 next_action,
                 idempotency_key,
                 spec,
@@ -136,7 +136,7 @@ pub fn run(
                 lane_key: lane,
                 lane_pos,
                 head_sha: None,
-                repo,
+                repo: repo.map(resolve_repo).transpose()?,
             };
             one(ledger.work_update(
                 &actor.resolve(),
@@ -446,6 +446,33 @@ pub(crate) fn observed_head(
         Refusal::InvalidInput(format!(
             "could not read the commit in {}: {e}",
             wt.display()
+        ))
+    })
+}
+
+/// `--repo` as `owner/name`: given so, as it is; a path to a git checkout,
+/// the `owner/name` its `origin` remote's URL ends in.
+fn resolve_repo(repo: String) -> Result<String, CliError> {
+    if work::repo_slug_ok(&repo) {
+        return Ok(repo);
+    }
+    let deadline = Instant::now() + HEAD_TIMEOUT;
+    let args = ["remote", "get-url", "origin"];
+    let url = git::git(Path::new("git"), Path::new(&repo), &args, deadline, 4096)
+        .ok()
+        .map(|(out, _)| String::from_utf8_lossy(&out).trim().to_string());
+    let slug = url.as_deref().and_then(|u| {
+        let (_, path) = u.split_once("://").or_else(|| u.split_once(':'))?;
+        let mut parts = path
+            .trim_end_matches('/')
+            .trim_end_matches(".git")
+            .rsplit('/');
+        let (name, owner) = (parts.next()?, parts.next()?);
+        Some(format!("{owner}/{name}")).filter(|s| work::repo_slug_ok(s))
+    });
+    slug.ok_or_else(|| {
+        refuse(format!(
+            "--repo must be owner/name or a path to a git checkout whose origin remote ends in owner/name, got '{repo}'"
         ))
     })
 }

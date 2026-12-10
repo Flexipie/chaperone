@@ -490,7 +490,15 @@ impl Ledger {
                 }
             }
             if let Some(repo) = trimmed(&input.repo) {
-                if let Some(held) = item.repo_slug.as_ref().filter(|r| **r != repo) {
+                if !repo_slug_ok(&repo) {
+                    return Ok(Err(repo_refusal(&repo)));
+                }
+                // One stored before the check, a local path, is corrected once.
+                if let Some(held) = item
+                    .repo_slug
+                    .as_ref()
+                    .filter(|r| **r != repo && repo_slug_ok(r))
+                {
                     return Ok(Err(Refusal::InvalidInput(format!(
                         "work item {id} is in {held}; its repo is set once"
                     ))));
@@ -1332,6 +1340,9 @@ fn create_payload(input: &CreateInput) -> Result<(Payload, Option<String>), Refu
             }
         }
     }
+    if let Some(repo) = input.repo.as_deref().filter(|r| !repo_slug_ok(r)) {
+        return Err(repo_refusal(repo));
+    }
     let lane_key = check_lane(&input.lane_key)?;
     let key = trimmed(&input.idempotency_key);
     if key.as_ref().is_some_and(|k| k.len() > 200) {
@@ -1386,18 +1397,25 @@ pub(crate) fn issue_key_ok(key: &str) -> bool {
     })
 }
 
-/// `owner/name#digits`.
-pub fn pr_ref_ok(pr_ref: &str) -> bool {
+/// `owner/name`.
+pub fn repo_slug_ok(slug: &str) -> bool {
     let part_ok = |p: &str| {
-        !p.is_empty()
+        !matches!(p, "" | "." | "..")
             && p.chars()
                 .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
     };
+    slug.split_once('/')
+        .is_some_and(|(owner, name)| part_ok(owner) && part_ok(name))
+}
+
+fn repo_refusal(repo: &str) -> Refusal {
+    Refusal::InvalidInput(format!("repo must be owner/name, got '{repo}'"))
+}
+
+/// `owner/name#digits`.
+pub fn pr_ref_ok(pr_ref: &str) -> bool {
     pr_ref.split_once('#').is_some_and(|(slug, num)| {
-        slug.split_once('/')
-            .is_some_and(|(owner, name)| part_ok(owner) && part_ok(name))
-            && !num.is_empty()
-            && num.chars().all(|c| c.is_ascii_digit())
+        repo_slug_ok(slug) && !num.is_empty() && num.chars().all(|c| c.is_ascii_digit())
     })
 }
 
@@ -1502,6 +1520,64 @@ mod tests {
                 "lane.taken_over",
                 "lane.released"
             ]
+        );
+    }
+
+    /// A repo is `owner/name`; a lane that holds a path from before the
+    /// check is corrected once, then set once as any other (#417).
+    #[test]
+    fn repo_is_owner_name_and_a_path_is_corrected_once() {
+        let (_dir, ledger) = ledger();
+        let a = pair("a", "s");
+        let with = |repo: &str| CreateInput {
+            title: "t".into(),
+            repo: Some(repo.into()),
+            kind: "code".into(),
+            pr_flow: "pr".into(),
+            ..CreateInput::default()
+        };
+        let Err(Refusal::InvalidInput(why)) = ledger
+            .work_create(&a, &with("/Users/me/app"), None, false)
+            .unwrap()
+        else {
+            panic!("a path was stored");
+        };
+        assert_eq!(why, "repo must be owner/name, got '/Users/me/app'");
+        let id = ledger
+            .work_create(&a, &with("o/r"), None, false)
+            .unwrap()
+            .unwrap()
+            .id;
+        ledger
+            .conn()
+            .execute(
+                "UPDATE lanes SET repo_slug = '/Users/me/app' WHERE id = ?1",
+                [id],
+            )
+            .unwrap();
+        let set = |repo: &str| {
+            let input = UpdateInput {
+                repo: Some(repo.into()),
+                ..UpdateInput::default()
+            };
+            ledger
+                .work_update(&a, id, &input, None, None, false)
+                .unwrap()
+        };
+        let Err(Refusal::InvalidInput(why)) = set("../app") else {
+            panic!("a path replaced a path");
+        };
+        assert_eq!(why, "repo must be owner/name, got '../app'");
+        assert_eq!(
+            set("acme/app").unwrap().repo_slug.as_deref(),
+            Some("acme/app")
+        );
+        let Err(Refusal::InvalidInput(why)) = set("acme/other") else {
+            panic!("an owner/name repo changed");
+        };
+        assert_eq!(
+            why,
+            format!("work item {id} is in acme/app; its repo is set once")
         );
     }
 
