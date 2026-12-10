@@ -14,7 +14,7 @@ Options:
       --source-id <SOURCE_ID>
           CORE-123 for linear, owner/repo#N for github, PER-12 for issue, an id for note; stored as given
       --repo <REPO>
-          The repo the work happens in, stored as given
+          The repo the work happens in, owner/name or a path to a git checkout (its origin remote's owner/name is stored)
       --next-action <NEXT_ACTION>
           
       --idempotency-key <IDEMPOTENCY_KEY>

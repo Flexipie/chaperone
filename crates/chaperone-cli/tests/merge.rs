@@ -383,6 +383,64 @@ fn a_lane_split_off_without_a_repo_records_its_merge() {
     assert_eq!(repo("3"), "o/r");
 }
 
+/// `--repo` given a checkout stores its origin's owner/name (https and ssh
+/// URLs); owner/name is stored as given; anything else refuses (#417).
+#[test]
+fn repo_is_owner_name_from_a_slug_or_a_checkout() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("ledger.db");
+    let run = |args: &[&str]| -> (bool, Value) {
+        let out = Command::new(BIN)
+            .arg("--db")
+            .arg(&db)
+            .args(args)
+            .envs([("DAISY_AGENT", "lane"), ("DAISY_SESSION", "s")])
+            .output()
+            .unwrap();
+        let ok = out.status.success();
+        let v: Value = serde_json::from_slice(if ok { &out.stdout } else { &out.stderr }).unwrap();
+        (ok, v[if ok { "data" } else { "error" }].clone())
+    };
+    let checkout = |name: &str, url: &str| {
+        let wt = dir.path().join(name);
+        std::fs::create_dir(&wt).unwrap();
+        for args in [&["init", "-q"][..], &["remote", "add", "origin", url]] {
+            let ok = Command::new("git").arg("-C").arg(&wt).args(args).status();
+            assert!(ok.unwrap().success(), "{args:?}");
+        }
+        wt.to_str().unwrap().to_string()
+    };
+    let https = checkout("https", "https://github.com/acme/widget.git");
+    let ssh = checkout("ssh", "git@github.com:acme/gadget.git");
+    let plain = dir.path().join("plain");
+    std::fs::create_dir(&plain).unwrap();
+    assert!(run(&["migrate"]).0);
+    let create = |repo: &str| run(&["work", "create", "--title", "t", "--repo", repo]);
+    assert_eq!(create(&https).1["repo_slug"], "acme/widget");
+    assert_eq!(create("acme/x").1["repo_slug"], "acme/x");
+    for bad in ["nonsense", plain.to_str().unwrap()] {
+        let (ok, err) = create(bad);
+        assert!(!ok && err["code"] == "invalid_input", "{err}");
+        let why = err["message"].as_str().unwrap();
+        assert!(
+            why.starts_with("--repo must be owner/name or a path"),
+            "{why}"
+        );
+    }
+    let (_, item) = run(&["work", "create", "--title", "t"]);
+    let at = item["updated_at"].as_str().unwrap();
+    let (ok, out) = run(&[
+        "work",
+        "update",
+        "3",
+        "--repo",
+        &ssh,
+        "--expected-updated-at",
+        at,
+    ]);
+    assert!(ok && out["repo_slug"] == "acme/gadget", "{out}");
+}
+
 /// `work sweep-merged` reads each open lane's PR once: a merge is recorded
 /// as GitHub has it, then a lane with no live lease is handed off done and
 /// one with a live lease has its agent told; an open or closed PR writes
