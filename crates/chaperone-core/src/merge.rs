@@ -199,10 +199,7 @@ pub fn finish(
              the /ship way."
         );
         let told = match item.agent {
-            Some(agent) => {
-                let args = ["agent", "prompt", &agent, &prompt];
-                child::cli("herdr", herdr, &args, CLI_TIMEOUT, "").map(drop)
-            }
+            Some(agent) => prompt_agent(herdr, &agent, &prompt),
             None => Err("no agent recorded for the lane".into()),
         };
         return Ok(Done::ByLane(told));
@@ -222,6 +219,12 @@ pub fn finish(
     done(ledger.work_handoff(actor, work, &input, None, None, false))
         .map_err(|e| format!("{merged}; the done handoff failed: {e}"))?;
     Ok(Done::HandedOff)
+}
+
+/// `herdr agent prompt`: types `prompt` into `agent`'s pane.
+pub fn prompt_agent(herdr: &OsStr, agent: &str, prompt: &str) -> Result<(), String> {
+    let args = ["agent", "prompt", agent, prompt];
+    child::cli("herdr", herdr, &args, CLI_TIMEOUT, "").map(drop)
 }
 
 /// A write's value, else its refusal or error as one line.

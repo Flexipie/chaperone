@@ -997,13 +997,27 @@ open or edit its PR with gh when `pr open` will not; it records the PR in its re
 the branch tip, read as a ready handoff reads it, is not its commit. On a done lane it blocks once, naming the first `queued` item on the lane's spec and lane key by `lane_pos` (none for a lane with no lane key), and tells the agent to branch fresh off the base and invoke `chaperone:lane` for it (#393: spawn prompts a lane with several keys for its first only). After printing its answer, `stop` records the lane session's tokens, every turn, so the lane never has to: `usage report --work <lane>`'s write, on its own writable open, reading only the folder of the hook's `transcript_path` (that session's project folder, its sessions matched by first `cwd` as always, and their subagents), since reading every transcript under `~/.claude` can pass the hook's 10 s timeout. It waits at most 5 s for it (a busy ledger is left, with whole events written, and the next turn adds the rest). Without a `transcript_path` it records nothing, any error is ignored, and with `DAISY_CLI_READONLY=1` it skips this write and stays a read. `stop-failure` records
 `attention.recorded` type `stopped`, by `orchestrator`, its note the hook's `error`, as
 `$DAISY_AGENT` and `$DAISY_SESSION`; a repeat with nothing new on the lane replays, as `attention
-record` without a key does. `prompt` (Claude Code's `UserPromptSubmit`) records a prompt typed
+record` without a key does. After a `server_error` (Claude Code's kind for a 5xx, a 529 overloaded and
+a network failure such as ENOTFOUND or ECONNRESET) or `overloaded`, on a lane this agent and
+session hold on an active lease, it resumes the lane (#415), at most twice per streak: the
+`nudged` attentions since the lane's newest fact event (a gate's, as the derived attention key
+reads it) are the streak, and a fact starts a new one. It never waits: it starts `chaperone hook
+resume` detached (its own process group, stdin, stdout and stderr null) with the streak in
+`$CHAPERONE_RESUME`, which sleeps 60 s for the first resume and 180 s for the second
+(`$CHAPERONE_RESUME_WAIT` seconds for both, for tests and smokes), then does nothing unless the
+lane is still held on an active lease with the same streak. Else it records `attention.recorded`
+type `nudged`, by `orchestrator`, note `auto-resume <n>/2 after <error>`, keyed by the fact and
+`n` (a replay prompts nothing), then runs `herdr agent prompt <agent> "Chaperone (auto-resume
+<n>/2): your turn ended on <error>. Carry on where you left off."`, as `merge` prompts a lane.
+Every other kind (`rate_limit`, `authentication_failed`, `billing_error`, `invalid_request`,
+`unknown`, ...) is never resumed. `resume` is hidden from `--help`. `prompt` (Claude Code's `UserPromptSubmit`) records a prompt typed
 into the lane, by herdr or by hand, as `attention.recorded` type `prompted`, its note the
 prompt's first line, control characters (a pasted tab) as spaces, cut to 500 characters, by `orchestrator` when the prompt starts with
 `Orchestrator` (the orchestrate skill's prefix; a best guess), else `owner`. It skips a prompt
 that is a slash command (a first word starting with `/` and holding no other `/`: the spawner's
 `/chaperone:lane`, not a pasted path) or starts with `Owner (` or `Owner check (` (an owner's
-answer or send-back, which records its own attention, and `merge`'s notice) or `<task-notification>` (Claude Code's notice that a background task ended). It is a raw count of prompts: an orchestrator prompt the orchestrate skill also records
+answer or send-back, which records its own attention, and `merge`'s notice) or `<task-notification>` (Claude Code's notice that a background task ended) or `Chaperone (` (the
+auto-resume, recorded as `nudged`). It is a raw count of prompts: an orchestrator prompt the orchestrate skill also records
 (`nudged`, `sent_back`, `answered`, `revived`) is counted under both types, by design. Each prompt is its own record (keyed by the lane and the time it was written), so the same text typed twice counts twice.
 Both are writes, so `DAISY_CLI_READONLY=1` refuses them as any other.
 
