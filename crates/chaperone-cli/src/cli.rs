@@ -169,10 +169,15 @@ pub enum HookEvent {
     PreBash,
     /// Block a stop once the branch moved past the lane's ready handoff
     Stop,
-    /// Record the API error the turn stopped on, once per error kind
+    /// Record the API error the turn stopped on, once per error kind; after
+    /// `server_error`, prompt the lane to carry on, twice at most until it moves
     StopFailure,
     /// Record a prompt typed into the lane as attention `prompted`
     Prompt,
+    /// The resume `stop-failure` starts, detached: waits, then prompts the
+    /// lane unless it moved
+    #[value(hide = true)]
+    Resume,
 }
 
 /// The lane's pull request

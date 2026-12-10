@@ -61,9 +61,20 @@ impl Lane {
     /// `hook <event>` in the lane's session, `work` its CHAPERONE_WORK;
     /// exits 0, and prints its stdout.
     fn hook(&self, work: Option<&str>, event: &str, input: Value) -> String {
+        self.hook_env(work, event, input, &[])
+    }
+
+    fn hook_env(
+        &self,
+        work: Option<&str>,
+        event: &str,
+        input: Value,
+        env: &[(&str, &str)],
+    ) -> String {
         let mut cmd = Command::new(BIN);
         cmd.arg("--db").arg(&self.db).args(["hook", event]);
         cmd.envs([("DAISY_AGENT", "lane"), ("DAISY_SESSION", "lane")]);
+        cmd.envs(env.iter().copied());
         match work {
             Some(work) => cmd.env("CHAPERONE_WORK", work),
             None => cmd.env_remove("CHAPERONE_WORK"),
@@ -239,6 +250,124 @@ fn stop_failure_records_again_only_after_the_lane_moves() {
     assert_eq!(got, (&json!("stopped"), &json!("rate_limit")));
 }
 
+/// A stub herdr on PATH that appends its argv to herdr.log and exits
+/// `$HERDR_EXIT`, and `stop-failure` on `error` with the resume waiting
+/// `wait` seconds.
+struct Resumes<'a> {
+    lane: &'a Lane,
+    path: String,
+    log: PathBuf,
+}
+
+impl Resumes<'_> {
+    fn new(lane: &Lane) -> Resumes<'_> {
+        let bin = lane.dir.path().join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let log = lane.dir.path().join("herdr.log");
+        let stub = format!(
+            "#!/bin/sh\necho \"$*\" >> {}\nexit ${{HERDR_EXIT:-0}}\n",
+            log.display()
+        );
+        std::fs::write(bin.join("herdr"), stub).unwrap();
+        let mode = std::os::unix::fs::PermissionsExt::from_mode(0o755);
+        std::fs::set_permissions(bin.join("herdr"), mode).unwrap();
+        let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
+        Resumes { lane, path, log }
+    }
+
+    fn stop(&self, error: &str, wait: &str, herdr_exit: &str) {
+        let env = [
+            ("PATH", self.path.as_str()),
+            ("CHAPERONE_RESUME_WAIT", wait),
+            ("HERDR_EXIT", herdr_exit),
+        ];
+        let input = json!({"error": error});
+        assert_eq!(
+            self.lane.hook_env(Some("1"), "stop-failure", input, &env),
+            ""
+        );
+    }
+
+    /// herdr's calls once there are `n`, or after 10 s; for 0, after `secs`.
+    fn prompts(&self, n: usize, secs: f64) -> Vec<String> {
+        let read = || std::fs::read_to_string(&self.log).unwrap_or_default();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        if n == 0 {
+            std::thread::sleep(std::time::Duration::from_secs_f64(secs));
+        }
+        while read().lines().count() < n && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        read().lines().map(String::from).collect()
+    }
+
+    fn nudges(&self) -> Vec<Value> {
+        let events = self.lane.events().into_iter();
+        let nudged = events.filter(|(k, p)| k == "attention.recorded" && p["type"] == "nudged");
+        nudged.map(|(_, p)| json!([p["by"], p["note"]])).collect()
+    }
+}
+
+/// A turn stopped on `server_error` (5xx, 529 overloaded, a network
+/// failure) is prompted to carry on twice at most until the lane moves
+/// (#415); every other kind only records `stopped`. A herdr that fails
+/// leaves the nudge recorded and the hook silent.
+#[test]
+fn stop_failure_resumes_a_transient_error_twice_per_streak() {
+    let lane = Lane::new();
+    let r = Resumes::new(&lane);
+    for error in [
+        "rate_limit",
+        "authentication_failed",
+        "invalid_request",
+        "unknown",
+    ] {
+        r.stop(error, "0", "0");
+    }
+    assert_eq!(r.prompts(0, 1.5), Vec::<String>::new());
+    let prompt = |n| {
+        format!(
+            "agent prompt lane Chaperone (auto-resume {n}/2): your turn ended on server_error. \
+             Carry on where you left off."
+        )
+    };
+    r.stop("server_error", "0", "1");
+    assert_eq!(r.prompts(1, 0.0), [prompt(1)]);
+    r.stop("server_error", "0", "0");
+    assert_eq!(r.prompts(2, 0.0), [prompt(1), prompt(2)]);
+    r.stop("server_error", "0", "0");
+    assert_eq!(r.prompts(0, 1.5).len(), 2);
+    lane.cli(&["work", "claim", "1"]);
+    r.stop("server_error", "0", "0");
+    assert_eq!(r.prompts(3, 0.0), [prompt(1), prompt(2), prompt(1)]);
+    let note = |n| {
+        json!([
+            "orchestrator",
+            format!("auto-resume {n}/2 after server_error")
+        ])
+    };
+    assert_eq!(r.nudges(), [note(1), note(2), note(1)]);
+}
+
+/// The resume prompts only a lane this session holds on a live lease, and
+/// does nothing when the lane moved or closed during its wait.
+#[test]
+fn resume_does_nothing_once_the_lane_moved_or_left() {
+    let lane = Lane::new();
+    let r = Resumes::new(&lane);
+    lane.cli(&["work", "release", "1"]);
+    r.stop("server_error", "0", "0");
+    assert_eq!(r.prompts(0, 1.5), Vec::<String>::new());
+    lane.cli(&["work", "claim", "1"]);
+    r.stop("server_error", "2", "0");
+    lane.cli(&["work", "claim", "1"]);
+    assert_eq!(r.prompts(0, 3.5), Vec::<String>::new());
+    r.stop("server_error", "2", "0");
+    lane.cli(&["work", "cancel", "1"]);
+    assert_eq!(r.prompts(0, 3.5), Vec::<String>::new());
+    assert_eq!(r.nudges(), Vec::<Value>::new());
+}
+
 /// A prompt typed into the lane is attention `prompted`, by the
 /// orchestrator when it says so, and `stats` counts it; a slash command
 /// and a prompt chaperone's own tools or Claude Code sent are not. The same prompt twice
@@ -253,6 +382,7 @@ fn prompt_records_what_was_typed_into_the_lane() {
         "Owner (chaperone-ui): yes. Carry on.",
         "Owner check (chaperone-ui), round 1, on abc: fix it.",
         "<task-notification>\n<task-id>b1</task-id>\n<status>completed</status>",
+        "Chaperone (auto-resume 1/2): your turn ended on server_error. Carry on.",
         "Orchestrator: take option A.\nThen go on.",
         "Decide this yourself.",
         "Decide this yourself.",

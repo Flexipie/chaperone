@@ -3,15 +3,19 @@
 //! (v21 on). Nudges toward the binary's commands, never gates: anything
 //! else prints nothing.
 
+use std::ffi::OsStr;
 use std::io::Read;
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
 use std::time::Duration;
 
 use chaperone_core::checks::{AttentionInput, NOTE_CHARS, line_break};
-use chaperone_core::ledger::Ledger;
+use chaperone_core::ledger::{Actor, Ledger};
+use chaperone_core::merge::prompt_agent;
 use chaperone_core::pipeline::sha_prefix_eq;
 use chaperone_core::usage::Roots;
-use chaperone_core::work::is_terminal;
+use chaperone_core::work::{WorkItem, is_terminal};
 use serde_json::{Value, json};
 
 use crate::checks::lane_pipeline;
@@ -21,6 +25,14 @@ use crate::work::observed_head;
 /// How long `stop` waits on its usage write after its answer is printed,
 /// inside the hook's 10 s timeout.
 const USAGE_DEADLINE: Duration = Duration::from_secs(5);
+
+/// The error kinds a lane is resumed after (#415): Claude Code sends
+/// `server_error` for a 5xx, a 529 overloaded and a network failure.
+const RESUMED: &[&str] = &["server_error", "overloaded"];
+
+/// The waits, in seconds, before each resume of one streak; their count
+/// is the bound. `CHAPERONE_RESUME_WAIT` overrides both, for tests.
+const RESUME_WAITS: [u64; 2] = [60, 180];
 
 pub fn run(event: HookEvent, db: &Path) -> ! {
     let mut usage = None;
@@ -62,11 +74,21 @@ fn report_usage(db: &Path, work: i64, project: PathBuf) {
 /// lane and its transcript's folder.
 fn answer(event: HookEvent, db: &Path, usage: &mut Option<(i64, PathBuf)>) -> Option<Value> {
     let spawned: i64 = std::env::var("CHAPERONE_WORK").ok()?.parse().ok()?;
-    let mut input = String::new();
-    std::io::stdin().read_to_string(&mut input).ok()?;
-    let input: Value = serde_json::from_str(&input).ok()?;
+    let input: Value = match event {
+        HookEvent::Resume => {
+            let input: Value =
+                serde_json::from_str(&std::env::var("CHAPERONE_RESUME").ok()?).ok()?;
+            std::thread::sleep(Duration::from_secs(input["wait"].as_u64()?));
+            input
+        }
+        _ => {
+            let mut input = String::new();
+            std::io::stdin().read_to_string(&mut input).ok()?;
+            serde_json::from_str(&input).ok()?
+        }
+    };
     let ledger = match event {
-        HookEvent::StopFailure | HookEvent::Prompt => Ledger::open(db),
+        HookEvent::StopFailure | HookEvent::Prompt | HookEvent::Resume => Ledger::open(db),
         _ => Ledger::open_read_only(db),
     }
     .ok()?;
@@ -177,7 +199,57 @@ fn answer(event: HookEvent, db: &Path, usage: &mut Option<(i64, PathBuf)>) -> Op
                 note: Some(kind.into()),
                 ..AttentionInput::default()
             };
-            let _ = ledger.attention_record(&ActorArgs::default().resolve(), &record);
+            let _ = ledger.attention_record(&actor, &record);
+            let (after, nudges) = ledger.nudge_streak(work).ok()?;
+            let wait = RESUME_WAITS.get(nudges as usize)?;
+            if !RESUMED.contains(&kind) || !held(&item, &actor) {
+                return None;
+            }
+            let wait = std::env::var("CHAPERONE_RESUME_WAIT")
+                .ok()
+                .and_then(|w| w.parse().ok())
+                .unwrap_or(*wait);
+            let resume = json!({"after": after, "nudges": nudges, "error": kind, "wait": wait});
+            let _ = Command::new(std::env::current_exe().ok()?)
+                .arg("--db")
+                .arg(db)
+                .args(["hook", "resume"])
+                .env("CHAPERONE_RESUME", resume.to_string())
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .process_group(0)
+                .spawn();
+            None
+        }
+        HookEvent::Resume => {
+            let nudges = input["nudges"].as_i64()?;
+            let streak = (input["after"].as_i64(), nudges);
+            if !held(&item, &actor) || ledger.nudge_streak(work).ok()? != streak {
+                return None;
+            }
+            let (error, n, of) = (input["error"].as_str()?, nudges + 1, RESUME_WAITS.len());
+            let record = AttentionInput {
+                work,
+                kind: "nudged".into(),
+                by: "orchestrator".into(),
+                note: Some(format!("auto-resume {n}/{of} after {error}")),
+                idempotency_key: Some(format!("resume-{}-{n}", streak.0.unwrap_or(0))),
+                ..AttentionInput::default()
+            };
+            if ledger
+                .attention_record(&actor, &record)
+                .ok()?
+                .ok()?
+                .replayed
+            {
+                return None;
+            }
+            let prompt = format!(
+                "Chaperone (auto-resume {n}/{of}): your turn ended on {error}. Carry on where \
+                 you left off."
+            );
+            let _ = prompt_agent(OsStr::new("herdr"), item.agent.as_deref()?, &prompt);
             None
         }
         HookEvent::Prompt => {
@@ -199,10 +271,18 @@ fn answer(event: HookEvent, db: &Path, usage: &mut Option<(i64, PathBuf)>) -> Op
                 idempotency_key: Some(format!("prompt-{work}-{}", ledger.now().ok()?)),
                 ..AttentionInput::default()
             };
-            let _ = ledger.attention_record(&ActorArgs::default().resolve(), &record);
+            let _ = ledger.attention_record(&actor, &record);
             None
         }
     }
+}
+
+/// The lane is this session's, on a live lease: only then is it
+/// prompted, as `merge::finish` prompts only a lane with a live lease.
+fn held(item: &WorkItem, actor: &Actor) -> bool {
+    item.lease_state == "active"
+        && item.session.is_some()
+        && (&item.agent, &item.session) == (&actor.agent, &actor.session)
 }
 
 /// A done lane's next queued item (#393): spawn prompts a lane with
@@ -225,8 +305,14 @@ fn move_on(ledger: &Ledger, work: i64) -> Option<Value> {
 
 /// How the prompts chaperone's own tools send start: an owner's
 /// answer and send-back record their own attention, `merge`'s notice is none.
-/// Claude Code injects `<task-notification>` when a background task ends.
-const TOOL_PROMPTS: &[&str] = &["Owner (", "Owner check (", "<task-notification>"];
+/// Claude Code injects `<task-notification>` when a background task ends;
+/// `Chaperone (` is the auto-resume, recorded as `nudged`.
+const TOOL_PROMPTS: &[&str] = &[
+    "Owner (",
+    "Owner check (",
+    "<task-notification>",
+    "Chaperone (",
+];
 
 /// `/chaperone:lane ...`, not a pasted `/Users/me/x.rs`.
 fn slash_command(prompt: &str) -> bool {
