@@ -149,6 +149,16 @@ pub struct ReadyOverride {
     pub at: String,
 }
 
+/// One stored event of a lane ([`Ledger::lane_events`]).
+#[derive(Clone, Debug)]
+pub struct LaneEvent {
+    pub id: i64,
+    pub kind: String,
+    pub agent: Option<String>,
+    pub payload: Value,
+    pub at: String,
+}
+
 /// One item on the board, in daisy's `BoardItem` field names.
 #[derive(Clone, Debug, Serialize)]
 pub struct BoardItem {
@@ -870,6 +880,28 @@ impl Ledger {
                 reason: r.get(5)?,
                 detail_json: r.get(6)?,
                 at: r.get(7)?,
+            });
+        }
+        Ok(out)
+    }
+
+    /// Every event on lane `id` but usage reports, oldest first, as stored:
+    /// checks and attention included, which [`Ledger::work_events`] leaves out.
+    pub fn lane_events(&self, id: i64) -> Result<Vec<LaneEvent>, LedgerError> {
+        let mut stmt = self.conn().prepare(
+            "SELECT id, kind, actor_agent, payload_json, at FROM events
+             WHERE lane_id = ?1 AND kind != 'usage.reported' ORDER BY id",
+        )?;
+        let mut rows = stmt.query([id])?;
+        let mut out = Vec::new();
+        while let Some(r) = rows.next()? {
+            let payload: String = r.get(3)?;
+            out.push(LaneEvent {
+                id: r.get(0)?,
+                kind: r.get(1)?,
+                agent: r.get(2)?,
+                payload: serde_json::from_str(&payload).map_err(std::io::Error::other)?,
+                at: r.get(4)?,
             });
         }
         Ok(out)
