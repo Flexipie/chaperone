@@ -1,6 +1,7 @@
-//! The commit this binary is built from, as `CHAPERONE_GIT_SHA` (empty
-//! outside a git checkout), so `chaperone doctor --repo` can tell an
-//! installed binary that lags main. And every file under the repo's
+//! The commit this binary is built from, as `CHAPERONE_GIT_SHA`, and its
+//! history's root, as `CHAPERONE_GIT_ROOT` (both empty outside a git
+//! checkout), so `chaperone doctor --repo` can tell an installed binary
+//! that lags main, in a chaperone checkout only. And every file under the repo's
 //! `plugin/` with whether it is executable, as `OUT_DIR/plugin.rs`, for
 //! `chaperone install`.
 
@@ -29,6 +30,9 @@ fn git(args: &[&str]) -> Option<String> {
 fn main() {
     let sha = git(&["rev-parse", "HEAD"]).unwrap_or_default();
     println!("cargo:rustc-env=CHAPERONE_GIT_SHA={sha}");
+    let root = git(&["rev-list", "--max-parents=0", "HEAD"]).unwrap_or_default();
+    let root = root.lines().next().unwrap_or_default();
+    println!("cargo:rustc-env=CHAPERONE_GIT_ROOT={root}");
     // In a worktree `.git` is a file: watch the paths git resolves, the
     // branch's ref under the common dir and packed-refs included.
     let mut watch = vec!["HEAD".to_string(), "packed-refs".to_string()];

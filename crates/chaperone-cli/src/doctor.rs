@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use chaperone_core::checks::CHECKS;
-use chaperone_core::git::{Failure, git, git_bin};
+use chaperone_core::git::{Failure, commit, git, git_bin};
 use chaperone_core::ledger::STATUSES;
 use chaperone_core::pipeline;
 use chaperone_core::work::{Brief, HandoffInput, LookAt, Smoke, Verification};
@@ -118,7 +118,8 @@ pub fn run(dirs: &[PathBuf], repo: Option<&Path>) -> Result<Outcome, CliError> {
         "files": counted,
     });
     if let Some(dir) = repo {
-        data["origin_main"] = json!(repo_checks(dir, &mut scan));
+        let build = (env!("CHAPERONE_GIT_SHA"), env!("CHAPERONE_GIT_ROOT"));
+        data["origin_main"] = json!(repo_checks(dir, build, &mut scan));
     }
     if scan.findings.is_empty() {
         Ok(Outcome::One(data))
@@ -652,9 +653,10 @@ fn full_handoff() -> HandoffInput {
     }
 }
 
-/// This binary's code against origin/main. Returns origin/main's sha when
-/// git has one.
-fn repo_checks(dir: &Path, scan: &mut Scan) -> Option<String> {
+/// This binary's code (`build`: its commit and its history's root) against
+/// origin/main. Returns origin/main's sha when git has one; None, with no
+/// finding, for a repo without the root: another project.
+fn repo_checks(dir: &Path, (sha, root): (&str, &str), scan: &mut Scan) -> Option<String> {
     let deadline = Instant::now() + DEADLINE;
     let bin = git_bin(deadline);
     let call = |args: &[&str]| match git(&bin, dir, args, deadline, OUT_BYTES) {
@@ -664,7 +666,16 @@ fn repo_checks(dir: &Path, scan: &mut Scan) -> Option<String> {
         Err(Failure::BadRevision) => Err(format!("git {}: a commit this clone lacks", args[0])),
         Err(Failure::Other(e)) => Err(e),
     };
-    let sha = env!("CHAPERONE_GIT_SHA");
+    if !root.is_empty() {
+        match commit(&bin, dir, root, deadline) {
+            Ok(Some(_)) => {}
+            Ok(None) => return None,
+            Err(e) => {
+                scan.add(dir, None, "binary", format!("could not read {root}: {e}"));
+                return None;
+            }
+        }
+    }
     let main = match call(&["rev-parse", "--verify", "origin/main^{commit}"]) {
         Ok(m) => m.trim().to_string(),
         Err(e) => {
@@ -698,4 +709,77 @@ fn repo_checks(dir: &Path, scan: &mut Scan) -> Option<String> {
         Err(e) => scan.add(dir, None, "binary", format!("built from {sha}: {e}")),
     }
     Some(main)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn git(dir: &Path, args: &[&str]) -> String {
+        let out = std::process::Command::new("git")
+            .current_dir(dir)
+            .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{args:?}: {out:?}");
+        String::from_utf8(out.stdout).unwrap().trim().to_string()
+    }
+
+    /// A repo whose `crates/x` changes in each commit; returns their shas.
+    fn repo(dir: &Path, commits: usize) -> Vec<String> {
+        git(dir, &["init", "-q"]);
+        std::fs::create_dir_all(dir.join("crates")).unwrap();
+        (0..commits)
+            .map(|i| {
+                std::fs::write(dir.join("crates/x"), i.to_string()).unwrap();
+                git(dir, &["add", "."]);
+                git(dir, &["commit", "-qm", "c"]);
+                git(dir, &["rev-parse", "HEAD"])
+            })
+            .collect()
+    }
+
+    fn scan() -> Scan {
+        Scan {
+            findings: Vec::new(),
+            claimable: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn other_repo_skips_binary_check() {
+        let dir = tempfile::tempdir().unwrap();
+        let shas = repo(dir.path(), 1);
+        git(
+            dir.path(),
+            &["update-ref", "refs/remotes/origin/main", &shas[0]],
+        );
+        let skill = dir.path().join("skill.md");
+        std::fs::write(&skill, "```\nchaperone pipeline current\n```\n").unwrap();
+        let Ok(Outcome::One(data)) = run(&[skill], Some(dir.path())) else {
+            panic!("doctor found drift on another repo");
+        };
+        assert!(data["origin_main"].is_null());
+    }
+
+    #[test]
+    fn stale_binary_fires_on_own_repo() {
+        let dir = tempfile::tempdir().unwrap();
+        let shas = repo(dir.path(), 2);
+        let (a, b) = (shas[0].as_str(), shas[1].as_str());
+        git(dir.path(), &["update-ref", "refs/remotes/origin/main", b]);
+        let mut s = scan();
+        assert_eq!(repo_checks(dir.path(), (a, a), &mut s).as_deref(), Some(b));
+        assert_eq!(s.findings.len(), 1);
+        assert!(
+            s.findings[0]["message"]
+                .as_str()
+                .unwrap()
+                .contains("differs from origin/main")
+        );
+        let mut s = scan();
+        repo_checks(dir.path(), (b, a), &mut s);
+        assert!(s.findings.is_empty(), "{:?}", s.findings);
+    }
 }
