@@ -78,6 +78,8 @@ pub struct Ask<'a> {
     pub prompt: &'a str,
     pub schema: &'a Value,
     pub model: &'a str,
+    /// `--effort`; none is the CLI's default.
+    pub effort: Option<&'a str>,
     pub tools: &'a [&'a str],
     pub dir: &'a Path,
     /// The tokens the session may use, its four kinds summed.
@@ -371,9 +373,10 @@ impl Agent {
     }
 
     /// One fresh Claude Code session answering `ask`, the prompt on stdin.
-    /// It loads the user's settings and `CLAUDE.md` only, no project
-    /// settings or `CLAUDE.md`, no MCP server, skill or slash command (a
-    /// prompt that starts with `/` gets no answer) and no stored session,
+    /// It loads the user's settings only, no project settings, no
+    /// `CLAUDE.md` (`--safe-mode`; it keeps auth and permissions), no MCP
+    /// server, skill or slash command (a prompt that starts with `/` gets
+    /// no answer) and no stored session,
     /// and asks nobody for permission: what `tools` and the settings do
     /// not allow is denied. Its Bash runs in Claude Code's sandbox or the
     /// session does not start, with no unsandboxed retry and no host
@@ -399,7 +402,10 @@ impl Agent {
         .args(["--permission-mode", "dontAsk", "--setting-sources", "user"])
         .args(["--settings", SANDBOX])
         .args(["--strict-mcp-config", "--disable-slash-commands"])
-        .arg("--no-session-persistence");
+        .args(["--no-session-persistence", "--safe-mode"]);
+        if let Some(effort) = ask.effort {
+            cmd.args(["--effort", effort]);
+        }
         let stream = Arc::new(Mutex::new(Stream::default()));
         let seen = Arc::clone(&stream);
         let cap = ask.max_tokens;

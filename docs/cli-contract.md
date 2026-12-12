@@ -396,7 +396,7 @@ Each lane is `{id, title, kind, pipeline_id, claimed_at, merged_at, claim_to_mer
 `cohort` has `lanes`, `with_pr`, `merged`, `too_few_lanes` (under 25: flagged, not scored), `claim_to_merge_h_median`, `ready_to_merge_h_median`, `questions_open_at_merge` (summed) and `lanes_with_questions_open_at_merge`, `days_since_merge` (days since the cohort's newest merge, two decimals, null with none), `lanes_too_young` (merged lanes whose last merge is under R11's `escape_days`, 14 days, old: their escapes are not known yet), `escapes` and `reverts` (each `{count, per_merged_pr, reached_prod, lanes}` over the merged lanes at least 14 days past their last merge, the known ones: `count` and `reached_prod` their records with `revert` false or true, `per_merged_pr` that count over the known lanes' merged PRs, two decimals, `lanes` the known lanes with one; null with no known lane, and `reverts` also null unless the call passed `--scan-reverts`, with `missing` saying which), `tokens` (the lanes' `{total, steps}` summed per step, null with no usage; a message recorded on two lanes of the cohort, which usage's worktree match allows, counts on each), `timing` (the lanes' runs merged per step, in the same shape), `attention` (summed per type; a `rated` is not attention), `ratings` (merged lanes by their `rating`: `clean`, `rework`, `bad` and `unrated`), `waivers` (summed per kind), `accepted_without_ref` (every lane's, as `{work_id, finding}`), R11's first five (`lanes_with_usage` (lanes with a parent `input_total`), `peak_context_median`, `context_tokens_per_merged_pr_median` (parent `input_total` over the PR count, merged lanes with usage), `lanes_peak_over_500k`; `lanes_reviewed` (lanes with a recorded review: the coverage of row 2's sums), `flat_rounds`, `reraised_findings`; `lanes_head_reviewed`; `lanes_with_commits_after_handoff`, `verified_findings`, `verified_findings_after_handoff`; `lanes_plan_checked`, `plan_check_skipped` and `quality_gate_skipped` (counts by reason), `lanes_quality_gated`, `lanes_verdict_on_head`, the last two over lanes with a PR as R11 defines, `lanes_size_waived` (lanes the owner raised the size cap for, to compare their rounds and escapes), `lanes_over_cap` and `lanes_with_cut_finding` (lanes reviewed past the cap, and those of them with a `cut:` finding), `lanes_estimated` and `lanes_over_estimate` (lanes with a `size_estimate`, and those of them whose measured lines are past 1.5 times the estimate)), `finding_outcomes`, and `missing`. `finding_outcomes` counts, per lens (`none` when a finding names none), each finding of a counted, not carried harness `review` on a merged lane (`merged`) by outcome, from its newest `finding.updated` (#279): `fixed` (status `fixed`, or waived `fixed`), `wrong` (`refuted`, a dispute the verifier upheld included (#339), or waived `disproved`), `intentional` (waived `accepted`, `scope` or `deferred`: real, deliberately not changed in the PR), `did_not_matter` (ruled `unproven` by the verifier and not settled since) and `unlabelled` (anything else: a waiver written before waivers had kinds, an answered question, or any finding still unsettled when it merged, since the verifier rules `fixed` only on blocking ones). A finding whose newest move is the lane's `finding label` (#326) counts under its label instead. A `same_as` repeat is left out; `reraised_findings` counts it. A key a later round raises again counts once, as its newest copy, the one `pr open` lists. A merged lane's newest daisy `pr_review` that ran (#349) adds each of
 its findings under `daisy`, by its `finding label` (`fixed` included), else `unlabelled`. Every lens lists all five, so its false-alarm rate is `wrong` plus `did_not_matter` over their sum, and `unlabelled` shows how much is unknown. Nothing is guessed: a finding gone in a later round is not read as fixed. A median is over the non-null lane values, rounded to two decimals, and null when there are none. `missing` maps each cohort number printed as null because nothing records its input (by its cohort name; the lane fields of the same rows are null for the same reason) to what it needs: `lanes_with_commits_after_handoff` always, the three token numbers of row 1 when no lane in the cohort has a parent `input_total` (`lanes_peak_over_500k` is then null, not 0), and every review number when no lane in the cohort has a recorded review (with one, a lane without a review counts as unreviewed, not unknown). `sources` counts the lanes per review check (`reviews`) and per ready point (`ready_point`).
 
-`pipeline current` (#106) prints `{id, hash, claimable}`: the pipeline a new claim stamps by default (`lean3`, #405), and in `claimable` the `{id, hash}` of each embedded document a first claim may stamp with `work claim --pipeline` (`v21`, `lean1`, `lean2` and `lean3`). Skills read the version from here rather than naming one, so a lane's stamp and its skill cannot disagree.
+`pipeline current` (#106) prints `{id, hash, claimable}`: the pipeline a new claim stamps by default (`lean4`, #432), and in `claimable` the `{id, hash}` of each embedded document a first claim may stamp with `work claim --pipeline` (`v21`, `lean1`, `lean2`, `lean3` and `lean4`). Skills read the version from here rather than naming one, so a lane's stamp and its skill cannot disagree.
 
 `pipeline limits` prints `{pipeline: {id, hash}, limits}`: the `[limits]` table of the lane's stamped pipeline with `--work` (a lane with no stamp this binary loads is `invalid_input`), else of `pipeline current`'s; `{}` when the table is empty.
 
@@ -408,7 +408,7 @@ Lease: `--lease-secs` defaults to 900, minimum 30, maximum 86400. Claiming a `do
 `cancelled` item is `invalid_input`.
 
 `--pipeline <id>` names the pipeline a lane's first claim stamps, one of `pipeline current`'s
-`claimable`: the default (`lean3`, the same as no flag), or `v21`, `lean1` or `lean2`, which stay selectable:
+`claimable`: the default (`lean4`, the same as no flag), or `v21`, `lean1`, `lean2` or `lean3`, which stay selectable:
 recorded on `lane.claimed` as the default stamp is. An older id (`v20`, `v19`) or one not embedded is
 `invalid_input`, and so is `--pipeline` on a renewal, a takeover, or a claim of a lane already
 stamped. `v19` and `v20` are no longer embedded (#367). On a lane stamped with a schema 2
@@ -446,7 +446,7 @@ check. `--findings <n>` is required for a `plan_check` or `quality_gate` that ra
 refused elsewhere. `--note <text>` (#406) goes with a `smoke` skipped for `small_change` only and
 is required there: one non-blank line of at most 500 characters saying why the last passing smoke
 still shows the change. The CLI then refuses (`invalid_input`) a lane whose pipeline has no
-`[limits]` `smoke_skip_lines` (lean3's is 20; "the lane's pipeline takes no smoke skip"), a lane
+`[limits]` `smoke_skip_lines` (lean3's and lean4's is 20; "the lane's pipeline takes no smoke skip"), a lane
 with no commit whose smoke passed ("a skip never stands for the lane's first smoke: run one"), and
 a skip whose code lines added plus removed from that commit to `--head` (as `check run diff`
 counts code, test files included) are at or past the limit, naming both; else the skip carries
@@ -839,7 +839,7 @@ It prints what `check record` prints.
 the lane; the newest one, the owner's or the harness's extra round, is that lane's limit, in place of the pipeline's. `--rounds` is
 required with `rounds` and refused with `plan` and `size`, as `--lines` is refused with `rounds`.
 
-On v21, lean2 and lean3 (#390; not lean1, #377) the ready row also needs `pr_review_labelled` (#349), last: `pr_review.unlabelled`, the
+On v21, lean2, lean3 and lean4 (#390; not lean1, #377) the ready row also needs `pr_review_labelled` (#349), last: `pr_review.unlabelled`, the
 findings of the lane's newest daisy `pr_review` that ran (by job) still `open` with no
 `finding label`, is 0. It is 0 with no such review, so a lane whose repo has daisy off, or whose
 review never ran (daisy down, failed, timed out: `reviews record --none`), is never held by it.
@@ -847,7 +847,7 @@ review never ran (daisy down, failed, timed out: `reviews record --none`), is ne
 lean2's ready row has no `plan_or_no_code`, and takes `fixed_or_spent` (`no_blocking_findings`, or
 `review_spent`: `review.spent`, events.md) in place of `no_blocking_findings` and `yes_or_spent`
 in place of `verdict_is_yes`, so a lane out of rechecks is ready with its no on the head; its
-done row needs `stamp_ok` and `done_verdict`. lean3's ready row is lean2's plus
+done row needs `stamp_ok` and `done_verdict`. lean3's (and lean4's) ready row is lean2's plus
 `tests_or_no_code` (`commit.changes_code` false, or `tests.passed` or `tests.carried`, events.md),
 and its `smoke_ok` also takes `smoke_carried` (`smoke.carried`) or `smoke_skipped`
 (`smoke.skipped`, under its limit `smoke_skip_lines` = 20), #406.
@@ -857,12 +857,12 @@ On v21 `done_verdict` is also met by `pr_merged`: the lane's current PR has a `p
 That `phase.entered` carries `merged_without_verdict: true` (events.md, Engine).
 
 `verify --work <id>` is what a lane runs in the background: `check run diff`, `review`, `tests`
-(only on a pipeline with a `tests_or_no_code` gate, lean3, and only on a commit that changes code
+(only on a pipeline with a `tests_or_no_code` gate, lean3 and lean4, and only on a commit that changes code
 with no `tests.carried`) and `verdict` on the lane's commit, in that order, each exactly as that command runs it (the
 same events and keys, so a step on the same tree replays and starts no session). It takes the
 lane's run lock once for every step, so a second `verify` or `check run` on the lane meanwhile is
 `conflict` (exit 4) and writes nothing. It stops at the first step that is refused
-`invalid_input` (nothing more written; on lean3 a base profile with no `[tests]` is one), whose
+`invalid_input` (nothing more written; on lean3 and lean4 a base profile with no `[tests]` is one), whose
 `tests` did not pass ("tests failed: <argv> exited <n>; its output: chaperone evidence show <ref>",
 the argv as JSON, the last command run since they stop at the first that fails; "did not exit
 (timed out or killed)" for no exit; "the commands changed the checkout" when every command exited

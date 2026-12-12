@@ -23,9 +23,9 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
-use crate::checks::{BODY_CHARS, NOTE_CHARS, Recorded, RunInput, session_of};
+use crate::checks::{BODY_CHARS, NOTE_CHARS, Recorded, RunInput, SMALL_CHANGE, session_of};
 use crate::ledger::{Actor, Checked, Evidence, Ledger, LedgerError, Payload, Refusal, projection};
-use crate::pipeline::{Pipeline, canonical_string};
+use crate::pipeline::{Fact, Pipeline, canonical_string};
 use crate::review::{self, Agents, Facts, Planned, TRAILER, cut, cuts, fenced};
 
 /// The pipeline's check that names the verdict's runner and prompt.
@@ -52,11 +52,12 @@ pub fn plan(pipeline: &Pipeline) -> Result<(Planned<'_>, i64), String> {
 pub struct Harness {
     /// The key fields of the newest harness `diff`, `tests` and complete
     /// `review` on the commit, and the lane's findings that still block.
-    /// Nothing in it names the commit, so the same results on an amended
-    /// commit read the same. On a pipeline with `send_backs` the caller
-    /// adds the plan's `cases` ([`crate::cases::shown`]).
+    /// Nothing in it names the commit it judges (`smoke.from` names an
+    /// earlier one), so the same results on an amended commit read the
+    /// same. On a pipeline with `send_backs` the caller adds the plan's
+    /// `cases` ([`crate::cases::shown`]).
     pub shown: Value,
-    /// The sha256 of `shown`'s canonical JSON, less the smoke claim and
+    /// The sha256 of `shown`'s canonical JSON, less the smoke claims and
     /// `cases`: kept on the event as information, never a reason for a new
     /// session (but [`replay`]'s one exception).
     pub sha256: String,
@@ -156,6 +157,9 @@ pub fn harness(
     shown["smoke"]["declared"] = json!(smoke_declared);
     let mut hashed = shown.clone();
     hashed["smoke"]["lane_claim"] = Value::Null;
+    if let Some(from) = hashed["smoke"].get_mut("from") {
+        from["lane_claim"] = Value::Null;
+    }
     Ok(Ok(Harness {
         sha256: format!("{:x}", Sha256::digest(canonical_string(&hashed))),
         read: json!({"diff": diff.0, "tests": tests.map(|t| t.0), "review": review.0}),
@@ -255,8 +259,26 @@ fn ran(p: &Payload) -> Value {
 /// intent lens are shown it: `harness`, what `check run smoke` ran, and
 /// `lane_claim`, what a session recorded with `check record --check smoke`
 /// (on `head` or a short form of it) and the end of each evidence file it
-/// attached, read from `store`; null for none.
+/// attached, read from `store`; null for none. Where `head` carries an earlier
+/// commit's smoke or skipped from it (`smoke.from`), `from` is that commit's,
+/// with `commit`.
 pub fn smoke(
+    ledger: &Ledger,
+    store: &Evidence,
+    work: i64,
+    head: &str,
+) -> Result<Value, LedgerError> {
+    let mut shown = smoke_on(ledger, store, work, head)?;
+    if let Fact::Str(from) = ledger.project(work, Some(head))?.get("smoke.from") {
+        let mut earlier = smoke_on(ledger, store, work, from)?;
+        earlier["commit"] = json!(from);
+        shown["from"] = earlier;
+    }
+    Ok(shown)
+}
+
+/// The newest smoke on lane `work`'s commit `head` alone, as [`smoke`] shows it.
+fn smoke_on(
     ledger: &Ledger,
     store: &Evidence,
     work: i64,
@@ -289,8 +311,9 @@ pub fn smoke(
                 }
                 shown.push(json!({"path": f["path"], "end": &text[from..]}));
             }
-            let (reason, run) = (p.rest.get("reason").cloned(), p.rest.get("run").cloned());
-            json!({"outcome": p.outcome, "reason": reason, "run": run, "evidence_files": shown})
+            let field = |k: &str| p.rest.get(k).cloned();
+            let (reason, run, small) = (field("reason"), field("run"), field(SMALL_CHANGE));
+            json!({"outcome": p.outcome, "reason": reason, "run": run, "small_change": small, "evidence_files": shown})
         }
         None => Value::Null,
     };

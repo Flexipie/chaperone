@@ -2037,7 +2037,7 @@ fn a_lean1_lane_is_reviewed_once_and_the_review_decides() {
     let flat: String = prompt.split_whitespace().collect();
     for shown in [
         "BAR only",
-        "## The smoke on this commit",
+        "## The smoke this commit is judged on",
         "## Findings only the owner settles",
     ] {
         assert!(prompt.contains(shown), "{shown}: {prompt}");
@@ -2385,6 +2385,28 @@ fn a_lean2_lane_is_ready_with_what_two_rechecks_left_open() {
     assert_eq!(lane.events("payload_json->>'check' = 'tests'"), 0);
 }
 
+/// lean4's reviewer runs at xhigh effort and lean3's at the CLI's default, each with no user
+/// CLAUDE.md (`--safe-mode`), and the review's row records the effort.
+#[test]
+fn a_lean4_review_runs_at_xhigh_and_records_it() {
+    for (pipeline, effort) in [("lean4", json!("xhigh")), ("lean3", Value::Null)] {
+        let lane = claimed_in(pipeline, lean("yes", json!([]), json!([])), "");
+        lane.plan("1. do it\n");
+        lane.commit();
+        lane.smoke();
+        let (code, out) = review_of(&lane);
+        assert_eq!(code, 0, "{out}");
+        let log = std::fs::read_to_string(lane.dir.path().join("bin/claude.log")).unwrap();
+        let call: Value = serde_json::from_str(log.lines().last().unwrap()).unwrap();
+        let args: Vec<_> = call["args"].as_array().unwrap().iter().collect();
+        let at = args.iter().position(|a| *a == "--effort");
+        let asked = at.map_or(Value::Null, |i| args[i + 1].clone());
+        assert_eq!(asked, effort, "{pipeline}");
+        assert!(args.iter().any(|a| *a == "--safe-mode"), "{pipeline}");
+        assert_eq!(lane.review()["lenses"][0]["effort"], effort, "{pipeline}");
+    }
+}
+
 /// lean3 runs the base profile's tests once the review leaves nothing
 /// blocking, and ready needs them on the head: a failure stops verify and
 /// denies ready. A later commit that changes no code carries the pass; one
@@ -2606,6 +2628,53 @@ fn a_lean3_lane_carries_or_skips_a_smoke() {
         0
     );
     assert_eq!(newest(&lane, "diff").get("smoke_carried_from"), None);
+}
+
+/// A lean3 review of a commit that carries an earlier smoke, or skips from one, is shown that
+/// smoke, the commit it ran on and the skip's note.
+#[test]
+fn a_lean3_review_sees_a_carried_or_skipped_smoke() {
+    for skip in [false, true] {
+        let lane = claimed_in("lean3", lean("yes", json!([]), json!([])), "");
+        lane.plan("1. do it\n");
+        lane.commit();
+        lane.smoke();
+        let first = lane.head();
+        if skip {
+            let head = commit_lib(&lane, "a\nb\nc\n");
+            let args = [
+                "check",
+                "record",
+                "--work",
+                "1",
+                "--check",
+                "smoke",
+                "--head",
+                &head,
+                "--outcome",
+                "skipped",
+                "--reason",
+                "small_change",
+                "--note",
+                "one line",
+            ];
+            assert_eq!(lane.run("lane", &args).0, 0);
+        } else {
+            git(&lane.wt, &["add", "tests/x.rs"], &[("tests/x.rs", b"x\n")]);
+            git(&lane.wt, &["commit", "-qm", "tests"], &[]);
+        }
+        assert_eq!(lane.verify()["stopped"], Value::Null);
+        let prompt = lane.prompts("## The smoke this commit is judged on").pop();
+        let flat: String = prompt.unwrap().split_whitespace().collect();
+        for said in [
+            lane.head(),
+            format!(r#""commit":"{first}""#),
+            r"itran\n\nexit0".into(),
+        ] {
+            assert!(flat.contains(&said), "{said}: {flat}");
+        }
+        assert_eq!(flat.contains(r#""note":"oneline""#), skip, "{flat}");
+    }
 }
 
 /// Where the base profile declares `[smoke]`, only a commit whose harness smoke passed is

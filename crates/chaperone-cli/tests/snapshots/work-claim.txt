@@ -21,7 +21,7 @@ Options:
       --takeover
           Take an item another pair holds LIVE; recorded with their name
       --pipeline <PIPELINE>
-          At the first claim, stamp this embedded pipeline, one of `pipeline current`'s `claimable` (default lean3; v21, lean1 and lean2 stay selectable)
+          At the first claim, stamp this embedded pipeline, one of `pipeline current`'s `claimable` (default lean4; v21, lean1, lean2 and lean3 stay selectable)
       --source-text-file <SOURCE_TEXT_FILE>
           At the first claim, the issue's text as JSON {title, body}, at most 64 KiB, for a lane gh cannot read (a github lane uses it only when gh fails)
       --dry-run

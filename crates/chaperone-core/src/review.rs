@@ -566,8 +566,11 @@ pub fn prompt(p: &Planned<'_>, goal: &str, smoke: &Value, change: &str) -> Strin
     {
         let shown = serde_json::to_string_pretty(smoke).unwrap_or_default();
         prompt += &format!(
-            "## The smoke on this commit\n\n`lane_claim` is what a session recorded it ran \
-             and saw, a claim the harness did not check; null is none.\n\n{}\n",
+            "## The smoke this commit is judged on\n\n`harness` is what the harness ran on \
+             this commit and `lane_claim` what a session recorded it ran and saw, a claim the \
+             harness did not check; null is none. `from`, when present, is the smoke of the \
+             earlier `commit` that stands for this one: carried, as no code changed since, or \
+             skipped from, as `lane_claim.small_change` says with its note.\n\n{}\n",
             fenced("json", &shown)
         );
     }
@@ -727,6 +730,7 @@ pub struct Lens<T = Vec<Finding>> {
     pub version: String,
     pub runner: String,
     pub model: Option<String>,
+    pub effort: Option<String>,
     /// The pipeline's prompt file's.
     pub prompt_sha256: String,
     /// The prompt the session was given, and the CLI's whole answer, each
@@ -912,6 +916,7 @@ pub(crate) fn one<T>(
         version,
         runner: name.to_string(),
         model: r.model.clone(),
+        effort: r.effort.clone(),
         prompt_sha256: p.check.prompt_sha256.clone(),
         prompt_ref: asked.hash,
         answer_ref: answered.hash,
@@ -975,6 +980,7 @@ fn ask(
                 schema,
                 // `planned` refused a Claude runner with none of either.
                 model: model.unwrap_or_default(),
+                effort: r.effort.as_deref(),
                 tools: &tools,
                 dir,
                 max_tokens: r.max_tokens.unwrap_or_default().unsigned_abs(),
@@ -1025,6 +1031,7 @@ impl<T> Lens<T> {
             "version": self.version,
             "runner": self.runner,
             "model": self.model,
+            "effort": self.effort,
             "prompt_sha256": self.prompt_sha256,
             "prompt_ref": self.prompt_ref,
             "answer_ref": self.answer_ref,
