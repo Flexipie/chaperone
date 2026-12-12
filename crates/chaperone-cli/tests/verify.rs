@@ -2037,7 +2037,7 @@ fn a_lean1_lane_is_reviewed_once_and_the_review_decides() {
     let flat: String = prompt.split_whitespace().collect();
     for shown in [
         "BAR only",
-        "## The smoke on this commit",
+        "## The smoke this commit is judged on",
         "## Findings only the owner settles",
     ] {
         assert!(prompt.contains(shown), "{shown}: {prompt}");
@@ -2606,6 +2606,53 @@ fn a_lean3_lane_carries_or_skips_a_smoke() {
         0
     );
     assert_eq!(newest(&lane, "diff").get("smoke_carried_from"), None);
+}
+
+/// A lean3 review of a commit that carries an earlier smoke, or skips from one, is shown that
+/// smoke, the commit it ran on and the skip's note.
+#[test]
+fn a_lean3_review_sees_a_carried_or_skipped_smoke() {
+    for skip in [false, true] {
+        let lane = claimed_in("lean3", lean("yes", json!([]), json!([])), "");
+        lane.plan("1. do it\n");
+        lane.commit();
+        lane.smoke();
+        let first = lane.head();
+        if skip {
+            let head = commit_lib(&lane, "a\nb\nc\n");
+            let args = [
+                "check",
+                "record",
+                "--work",
+                "1",
+                "--check",
+                "smoke",
+                "--head",
+                &head,
+                "--outcome",
+                "skipped",
+                "--reason",
+                "small_change",
+                "--note",
+                "one line",
+            ];
+            assert_eq!(lane.run("lane", &args).0, 0);
+        } else {
+            git(&lane.wt, &["add", "tests/x.rs"], &[("tests/x.rs", b"x\n")]);
+            git(&lane.wt, &["commit", "-qm", "tests"], &[]);
+        }
+        assert_eq!(lane.verify()["stopped"], Value::Null);
+        let prompt = lane.prompts("## The smoke this commit is judged on").pop();
+        let flat: String = prompt.unwrap().split_whitespace().collect();
+        for said in [
+            lane.head(),
+            format!(r#""commit":"{first}""#),
+            r"itran\n\nexit0".into(),
+        ] {
+            assert!(flat.contains(&said), "{said}: {flat}");
+        }
+        assert_eq!(flat.contains(r#""note":"oneline""#), skip, "{flat}");
+    }
 }
 
 /// Where the base profile declares `[smoke]`, only a commit whose harness smoke passed is
