@@ -862,7 +862,10 @@ same events and keys, so a step on the same tree replays and starts no session).
 lane's run lock once for every step, so a second `verify` or `check run` on the lane meanwhile is
 `conflict` (exit 4) and writes nothing. It stops at the first step that is refused
 `invalid_input` (nothing more written; on lean3 a base profile with no `[tests]` is one), whose
-`tests` did not pass ("tests failed"), whose `review` is not
+`tests` did not pass ("tests failed: <argv> exited <n>; its output: chaperone evidence show <ref>",
+the argv as JSON, the last command run since they stop at the first that fails; "did not exit
+(timed out or killed)" for no exit; "the commands changed the checkout" when every command exited
+0; `<ref>` the run's `evidence_ref` (#425)), whose `review` is not
 complete or leaves blocking findings as the gate counts them (`findings.open_blocking`, complete
 harness reviews only, so a plan check's finding does not stop it; the verdict does not run), or
 whose verdict is not yes. On a pipeline with a `review_spent` gate (lean2) a lane whose reviews are

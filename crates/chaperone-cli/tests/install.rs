@@ -89,3 +89,16 @@ fn install_writes_the_embedded_plugin_and_registers_it() {
         added.repeat(2) + removed
     );
 }
+
+/// Verify runs the full `[tests]`; a lane told to run `check run tests`
+/// runs the whole suite again on every fix (#425).
+#[test]
+fn the_lane_skill_never_runs_the_tests_check() {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugin/skills/lane");
+    for entry in std::fs::read_dir(&dir).unwrap() {
+        let path = entry.unwrap().path();
+        let text = std::fs::read_to_string(&path).unwrap();
+        let words = text.split_whitespace().collect::<Vec<_>>().join(" ");
+        assert!(!words.contains("check run tests"), "{path:?}");
+    }
+}

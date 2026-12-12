@@ -149,9 +149,10 @@ Not while an open question is unanswered (Needs you).
 45 minutes). Never commit while it runs. Its `stopped`, by `check` and `why`:
 - `null`: every step passed. Go to 7.
 - `tests`: "tests failed" (the base profile's `[tests]`, run once the review leaves nothing
-  blocking or is spent; a commit that changes no code since a pass carries it). `chaperone
-  check run tests --work $2` replays it: `commands` has each argv and its exit. Run the
-  failing one locally, fix, commit, back to 5; the fix is rechecked as any fix is.
+  blocking or is spent; a commit that changes no code since a pass carries it). The `why`
+  names the command that failed, its exit and the `chaperone evidence show <ref>` that prints
+  its output. Run only that command locally (`chaperone slot run --`), fix, commit, back to 5;
+  never rerun the whole suite yourself: verify runs it once more on the fix.
 - `review`, "N finding(s) still block": `chaperone finding list --work $2`, the ones with
   `blocks`. Weigh each (`judgement.md`, "Weighing a finding") and fix every one that holds,
   at the root, in one go; then 5 and verify, which rechecks the fix against them. Up to
