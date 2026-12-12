@@ -2410,9 +2410,17 @@ fn a_lean3_lane_runs_the_tests_on_the_ready_head() {
     let tests_ran = || lane.events("payload_json->>'check' = 'tests'");
     lane.smoke();
     let out = lane.verify();
-    assert_eq!(
-        out["stopped"],
-        json!({"check": "tests", "why": "tests failed"})
+    let why = out["stopped"]["why"].as_str().unwrap();
+    let read = why
+        .strip_prefix(r#"tests failed: ["sh","-c","test ! -f fail"] exited 1; its output: "#)
+        .unwrap_or_else(|| panic!("{why}"));
+    let args: Vec<_> = read.split(' ').skip(1).collect();
+    let mut shown = Command::new(BIN);
+    let shown = shown.arg("--db").arg(&lane.db).args(&args).output();
+    let shown = String::from_utf8(shown.unwrap().stdout).unwrap();
+    assert!(
+        shown.starts_with(r#"$ ["sh", "-c", "test ! -f fail"]"#),
+        "{shown}"
     );
     let (code, err) = lane.handoff();
     assert_eq!(

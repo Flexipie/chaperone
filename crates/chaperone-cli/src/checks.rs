@@ -375,7 +375,7 @@ pub fn verify(ledger: &Ledger, db: &Path, work: i64, actor: &Actor) -> Result<Ou
                 String::new()
             }
             "verdict" if p["decision"] != "yes" => "the verdict is not yes".into(),
-            "tests" if p["result"] != "pass" => "tests failed".into(),
+            "tests" if p["result"] != "pass" => tests_failed(p),
             "cases" if p["sent_back"] == true => sent_back(p, head),
             _ => String::new(),
         };
@@ -470,6 +470,20 @@ fn run_cases(
     let shown = cases::shown(ledger, &Evidence::beside(db), work, &input.head)?;
     let recorded = cases::record(ledger, actor, input, send_backs, shown, would_meet)??;
     recorded.map(one).transpose()
+}
+
+/// Verify's why for a `tests` step that did not pass: the command that
+/// failed (they stop at the first) and the read of the run's output, so a
+/// lane runs that one command, not the suite again.
+fn tests_failed(p: &Value) -> String {
+    let last = p["commands"].as_array().and_then(|c| c.last());
+    let what = match last.map(|c| (&c["argv"], &c["exit"])) {
+        Some((argv, Value::Number(n))) if n.as_i64() != Some(0) => format!("{argv} exited {n}"),
+        Some((argv, Value::Null)) => format!("{argv} did not exit (timed out or killed)"),
+        _ => "the commands changed the checkout".to_string(),
+    };
+    let output = p["evidence_ref"].as_str().unwrap_or_default();
+    format!("tests failed: {what}; its output: chaperone evidence show {output}")
 }
 
 /// Why `verify` stops at a `cases` `p` that sent the lane back on `head`.
