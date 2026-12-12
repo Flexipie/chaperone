@@ -49,6 +49,10 @@ pub const RECHECKS: &str = "rechecks";
 const RECHECK_CHECK: &str = "recheck_lean";
 /// A recheck's field: the fresh review whose findings it rules on.
 pub const RECHECKED_FROM: &str = "rechecked_from";
+/// The limit that lets a [`recheck`] raise findings on its fix's lines and
+/// shows it the smoke, and asks the [`LEAN`] session no `size stands`
+/// question (lean4, #435).
+pub const RECHECK_FINDINGS: &str = "recheck_findings";
 /// An `after_review` carry's field: the code lines added and removed since
 /// the commit it carries the review of, which `check run review` counts.
 pub const AFTER_REVIEW_LINES: &str = "code_lines_after_review";
@@ -146,8 +150,9 @@ pub fn cut_cap(pipeline: &Pipeline) -> Option<i64> {
 }
 
 /// The design and tests lens's and the verifier's section on a diff over
-/// the cap; empty under it.
-fn over_cap(facts: &Facts) -> String {
+/// the cap, with the `size stands` question unless `size_stands` is false;
+/// empty under it.
+fn over_cap(facts: &Facts, size_stands: bool) -> String {
     let Some((n, cap)) = facts.over_cap else {
         return String::new();
     };
@@ -162,8 +167,13 @@ fn over_cap(facts: &Facts) -> String {
          or where the split falls and why the goal does not need it here. Its proof is that \
          cited line with this rule, the repo's size bar in `CONTRIBUTING.md`: the verifier \
          does not rule one `unproven` for having no failing run, and refutes one only when the \
-         goal does need what it cuts. When nothing can go, one `question` titled \
-         `size stands: <why>`: why the change is needed whole.\n"
+         goal does need what it cuts.{}\n",
+        match size_stands {
+            true =>
+                " When nothing can go, one `question` titled `size stands: <why>`: why the \
+                     change is needed whole.",
+            false => "",
+        }
     )
 }
 
@@ -252,6 +262,8 @@ pub struct Plan<'a> {
     /// On a [`lean`] pipeline with [`RECHECKS`], the recheck's session and
     /// that limit.
     pub recheck: Option<(Planned<'a>, i64)>,
+    /// The pipeline names [`RECHECK_FINDINGS`].
+    pub recheck_findings: bool,
 }
 
 /// [`lenses`], [`verifier`] and [`ATTEMPTS`] of `pipeline`, or on a [`lean`]
@@ -281,6 +293,7 @@ pub fn plan(pipeline: &Pipeline) -> Result<Plan<'_>, String> {
             )),
             false => None,
         },
+        recheck_findings: pipeline.limits.contains_key(RECHECK_FINDINGS),
     })
 }
 
@@ -551,7 +564,7 @@ pub(crate) fn fenced(info: &str, text: &str) -> String {
 }
 
 /// Session `p`'s prompt: its check's prompt, the goal unless it is empty
-/// (the verifier's), the smoke (when there is one) for the intent and lean lenses only, then `change` (the facts, and
+/// (the verifier's), the smoke (when there is one) for the intent, lean and recheck sessions only, then `change` (the facts, and
 /// for the verifier the findings), then the harness's line saying the
 /// fenced text is data.
 pub fn prompt(p: &Planned<'_>, goal: &str, smoke: &Value, change: &str) -> String {
@@ -559,7 +572,7 @@ pub fn prompt(p: &Planned<'_>, goal: &str, smoke: &Value, change: &str) -> Strin
     if !goal.is_empty() {
         prompt += &format!("## What the change is for\n\n{}\n", fenced("", goal));
     }
-    if [LEAN, "intent"].contains(&p.lens)
+    if [LEAN, "intent", "recheck"].contains(&p.lens)
         && smoke
             .as_object()
             .is_some_and(|o| o.values().any(|v| !v.is_null()))
@@ -781,15 +794,15 @@ pub struct Review {
     pub skipped: Vec<(String, String)>,
     pub diff_bytes: usize,
     pub diff_cut: bool,
+    /// What a [`recheck`] raised on its fix.
+    pub raised: Vec<Finding>,
 }
 
 impl Review {
-    /// The findings of every lens that ran.
+    /// The findings of every lens that ran, and of a recheck.
     pub fn found(&self) -> impl Iterator<Item = &Finding> {
-        self.lenses
-            .iter()
-            .filter_map(|l| l.outcome.as_ref().ok())
-            .flatten()
+        let lenses = self.lenses.iter().filter_map(|l| l.outcome.as_ref().ok());
+        lenses.flatten().chain(&self.raised)
     }
 }
 
@@ -798,11 +811,14 @@ impl Review {
 /// one's prompt and answer in `store`; a lens whose `min_code_lines` is
 /// more than the diff's measured code lines is skipped. With `disputes`
 /// (the pipeline rules them) each lens is told how to title an owner's
-/// finding. Fails only when the store does: a lens's own failure is its
-/// outcome.
+/// finding; without `size_stands` the [`LEAN`] session is not asked one
+/// over the cap. Fails only when the store does: a lens's own failure is
+/// its outcome.
+#[allow(clippy::too_many_arguments)]
 pub fn run(
     planned: &[Planned<'_>],
     disputes: bool,
+    size_stands: bool,
     agents: &Agents<'_>,
     dir: &Path,
     facts: &Facts,
@@ -827,8 +843,8 @@ pub fn run(
         let threads: Vec<_> = runs
             .map(|p| {
                 let asks = match p.lens {
-                    "design_tests" => over_cap(facts),
-                    LEAN => over_cap(facts) + &test_bar(facts) + &facts.cases,
+                    "design_tests" => over_cap(facts, true),
+                    LEAN => over_cap(facts, size_stands) + &test_bar(facts) + &facts.cases,
                     _ => String::new(),
                 };
                 let prompt = prompt(p, &facts.goal, &facts.smoke, &(change.clone() + &asks));
@@ -869,6 +885,7 @@ pub fn run(
         skipped,
         diff_bytes: facts.since.as_ref().map_or(&facts.diff, |(_, d)| d).len(),
         diff_cut,
+        raised: Vec::new(),
     })
 }
 
@@ -1122,7 +1139,7 @@ pub fn verify(
     if !earlier.is_empty() {
         findings += &format!("\n## Earlier findings\n\n{}", lines(earlier));
     }
-    let change = change(facts).0 + &over_cap(facts) + &findings;
+    let change = change(facts).0 + &over_cap(facts, true) + &findings;
     let prompt = prompt(p, "", &Value::Null, &change);
     let keys: BTreeSet<_> = found.iter().map(|f| f.finding_key.as_str()).collect();
     let fixable: BTreeSet<_> = earlier
@@ -1215,13 +1232,19 @@ pub fn verify(
 /// answer: it rules each `fixed` or `open` and decides the merge. A key not
 /// offered, one ruled twice, a blank why or no decision is no answer; a
 /// finding it leaves out stays open. Its rulings are the review's verifier
-/// row, so [`finish`] and `rule` record them as a verifier's.
+/// row, so [`finish`] and `rule` record them as a verifier's. With
+/// `raises` ([`RECHECK_FINDINGS`]) it is shown the smoke and may raise
+/// blockers and risks on the fix (the review's `raised`): one not on a
+/// line the shown diff adds is written a `question` with `outside_fix`,
+/// and a blocker on one makes its decision no.
+#[allow(clippy::too_many_arguments)]
 pub fn recheck(
     p: &Planned<'_>,
     agents: &Agents<'_>,
     dir: &Path,
     facts: &Facts,
     findings: &[Finding],
+    raises: bool,
     store: &Evidence,
 ) -> io::Result<(Review, Lens<Vec<Ruling>>)> {
     let (change, diff_cut) = match &facts.since {
@@ -1246,9 +1269,18 @@ pub fn recheck(
         "{change}\n## The findings the fix was meant to answer\n\n{}",
         fenced("jsonl", &lines)
     );
-    let prompt = prompt(p, "", &Value::Null, &shown);
+    let smoke = if raises { &facts.smoke } else { &Value::Null };
+    let prompt = prompt(p, "", smoke, &shown);
     let keys: BTreeSet<_> = findings.iter().map(|f| f.finding_key.as_str()).collect();
     let mut schema = crate::verdict::schema();
+    if raises {
+        let mut found = self::schema()["properties"]["findings"].clone();
+        found["items"]["properties"]["severity"]["enum"] = json!(RAISED);
+        schema["properties"]["findings"] = found;
+        if let Some(required) = schema["required"].as_array_mut() {
+            required.push(json!("findings"));
+        }
+    }
     schema["properties"]["rulings"] = json!({"type": "array", "items": {
         "type": "object",
         "additionalProperties": false,
@@ -1262,11 +1294,32 @@ pub fn recheck(
     if let Some(required) = schema["required"].as_array_mut() {
         required.push(json!("rulings"));
     }
-    let said = std::sync::OnceLock::new();
+    let (said, raised) = (std::sync::OnceLock::new(), std::sync::OnceLock::new());
+    let fix = added_lines(facts.since.as_ref().map_or(&facts.diff, |(_, d)| d));
     let v = one(p, agents, dir, prompt, &schema, store, |out| {
         let Value::Object(mut out) = out else {
             return Err("not a recheck answer: not an object".into());
         };
+        let mut found = Vec::new();
+        if raises {
+            let items = json!({"findings": out.remove("findings")});
+            found = self::findings("recheck", items)?;
+        }
+        for f in &mut found {
+            if !RAISED.contains(&f.severity.as_str()) {
+                return Err(format!(
+                    "not a recheck answer: a finding is {:?}",
+                    f.severity
+                ));
+            }
+            let line = f.rest["line"].as_u64();
+            let at = f.path.clone().zip(line);
+            if !at.is_some_and(|at| fix.contains(&at)) {
+                let raised_as = std::mem::replace(&mut f.severity, "question".into());
+                f.rest.insert("raised_as".into(), json!(raised_as));
+                f.rest.insert("outside_fix".into(), json!(true));
+            }
+        }
         let rulings = json!({"rulings": out.remove("rulings")});
         let Rulings { rulings } =
             serde_json::from_value(rulings).map_err(|e| format!("not a recheck answer: {e}"))?;
@@ -1283,7 +1336,18 @@ pub fn recheck(
                 return Err(format!("not a recheck answer: no why for {:?}", r.key));
             }
         }
-        let _ = said.set(crate::verdict::said(Value::Object(out))?);
+        let mut decided = crate::verdict::said(Value::Object(out))?;
+        if let Some(f) = found.iter().find(|f| f.severity == "blocker")
+            && decided.decision != "no"
+        {
+            decided.decision = "no".into();
+            decided.why = format!(
+                "It raised a blocker in the fix: {}. {}",
+                f.title, decided.why
+            );
+        }
+        let _ = said.set(decided);
+        let _ = raised.set(found);
         Ok(rulings)
     })?;
     let review = Review {
@@ -1292,8 +1356,42 @@ pub fn recheck(
         skipped: Vec::new(),
         diff_bytes: facts.since.as_ref().map_or(&facts.diff, |(_, d)| d).len(),
         diff_cut,
+        raised: raised.into_inner().unwrap_or_default(),
     };
     Ok((review, v))
+}
+
+/// The severities a [`recheck`] raises.
+const RAISED: [&str; 2] = ["blocker", "risk"];
+
+/// The lines `diff` adds, each `(path, line)` in the new file.
+fn added_lines(diff: &str) -> BTreeSet<(String, u64)> {
+    let mut added = BTreeSet::new();
+    let (mut path, mut line, mut hunk) = (None, 0, false);
+    for l in diff.lines() {
+        if l.starts_with("diff --git ") {
+            (path, hunk) = (None, false);
+        } else if !hunk && let Some(p) = l.strip_prefix("+++ ") {
+            path = (p != "/dev/null").then(|| p.strip_prefix("b/").unwrap_or(p).to_string());
+        } else if let Some(range) = l.strip_prefix("@@ ") {
+            // `-a,b +c,d @@`: the new file's lines start at c.
+            let new = range.split(' ').nth(1).unwrap_or_default();
+            let start = new.trim_start_matches('+').split(',').next();
+            (line, hunk) = (start.and_then(|n| n.parse().ok()).unwrap_or(0), true);
+        } else if hunk {
+            match l.as_bytes().first() {
+                Some(b'+') => {
+                    if let Some(p) = &path {
+                        added.insert((p.clone(), line));
+                    }
+                    line += 1;
+                }
+                Some(b'-' | b'\\') => {}
+                _ => line += 1,
+            }
+        }
+    }
+    added
 }
 
 fn status(f: &Finding) -> &str {
@@ -1764,9 +1862,9 @@ fn rechecks_in(conn: &Connection, work: i64) -> Result<i64, LedgerError> {
 
 /// The fresh review a [`lean`] lane's fix is rechecked against: its newest,
 /// while the lane has had fewer [`rechecks`] than the plan's [`RECHECKS`]
-/// and that review left a finding that blocks and a fix can settle (open or
-/// verified). None: the newest complete review is carried instead
-/// ([`after_review`]).
+/// and that review, or a recheck of it, left a finding that blocks and a
+/// fix can settle (open or verified). None: the newest complete review is
+/// carried instead ([`after_review`]).
 fn due(conn: &Connection, work: i64, plan: &Plan<'_>) -> Result<Option<i64>, LedgerError> {
     let Some((_, limit)) = &plan.recheck else {
         return Ok(None);
@@ -1780,7 +1878,9 @@ fn due(conn: &Connection, work: i64, plan: &Plan<'_>) -> Result<Option<i64>, Led
     };
     let open: bool = conn.query_row(
         &format!(
-            "SELECT EXISTS (SELECT 1 FROM findings WHERE lane_id = ?1 AND check_event_id = ?2
+            "SELECT EXISTS (SELECT 1 FROM findings WHERE lane_id = ?1
+               AND check_event_id IN (SELECT ?2 UNION SELECT id FROM events WHERE {RECHECK}
+                 AND json_extract(payload_json, '$.rechecked_from') = ?2)
                AND status IN ('open', 'verified') AND severity NOT IN ({}))",
             quiet()
         ),
@@ -2025,7 +2125,8 @@ pub fn granted(ledger: &Ledger, work: i64) -> Result<Option<String>, LedgerError
 /// then one `finding.updated` per ruling. The verifier starts only with a
 /// finding of this review to rule on or an earlier one a fix can settle.
 /// Keyed with [`RECHECKED_FROM`], the one [`recheck`] session instead, on
-/// that review's findings a fix can settle, with no `round`.
+/// the findings a fix can settle of that review and of its rechecks, with
+/// no `round`.
 #[allow(clippy::too_many_arguments)]
 pub fn record(
     ledger: &Ledger,
@@ -2040,12 +2141,17 @@ pub fn record(
     let mut input = input;
     let from = input.fields.get(RECHECKED_FROM).and_then(Value::as_i64);
     if let (Some((p, _)), Some(from)) = (&plan.recheck, from) {
-        let of = format!("{from}/");
+        // Its review's, and its rechecks', the only reviews since.
+        let since = |f: &Finding| {
+            let review = f.finding_key.split_once('/').map(|(id, _)| id.parse());
+            review.is_some_and(|id| id.is_ok_and(|id: i64| id >= from))
+        };
         let answers: Vec<_> = earlier(ledger, input.work)?
             .into_iter()
-            .filter(|f| fixable(f) && f.finding_key.starts_with(&of))
+            .filter(|f| fixable(f) && since(f))
             .collect();
-        let (review, v) = recheck(p, agents, dir, facts, &answers, store)?;
+        let raises = plan.recheck_findings;
+        let (review, v) = recheck(p, agents, dir, facts, &answers, raises, store)?;
         let recorded = match finish(ledger, actor, input, facts, &review, Some(&v))? {
             Ok(recorded) => recorded,
             Err(r) => return Ok(Err(r)),
@@ -2060,6 +2166,7 @@ pub fn record(
     let review = run(
         &plan.lenses,
         plan.disputes.is_some(),
+        !plan.recheck_findings,
         agents,
         dir,
         facts,

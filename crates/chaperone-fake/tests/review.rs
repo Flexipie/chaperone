@@ -143,7 +143,7 @@ fn run(claude: Value, codex: Value, diff_bytes: usize) -> (Env, Review, Duration
     let planned = review::lenses(&pipeline).unwrap();
     let started = Instant::now();
     let (dir, facts) = (env.checkout(), &env.facts);
-    let review = review::run(&planned, true, &env.agents(), &dir, facts, &env.store).unwrap();
+    let review = review::run(&planned, true, true, &env.agents(), &dir, facts, &env.store).unwrap();
     (env, review, started.elapsed())
 }
 
@@ -848,7 +848,16 @@ fn a_crash_before_the_rulings_is_finished_by_a_rerun() {
     let pipeline = pipeline();
     let plan = review::plan(&pipeline).unwrap();
     let (dir, agents, me) = (env.checkout(), env.agents(), lane_session());
-    let run = review::run(&plan.lenses, true, &agents, &dir, &env.facts, &env.store).unwrap();
+    let run = review::run(
+        &plan.lenses,
+        true,
+        true,
+        &agents,
+        &dir,
+        &env.facts,
+        &env.store,
+    )
+    .unwrap();
     let found: Vec<_> = run.found().cloned().collect();
     let verified = review::verify(
         plan.verifier.as_ref().unwrap(),

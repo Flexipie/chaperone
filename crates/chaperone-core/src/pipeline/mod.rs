@@ -261,6 +261,10 @@ const PROMPT_FILES: &[(&str, &str)] = &[
         include_str!("../../../../pipelines/prompts/recheck_lean.lean2.md"),
     ),
     (
+        "recheck_lean.lean4.md",
+        include_str!("../../../../pipelines/prompts/recheck_lean.lean4.md"),
+    ),
+    (
         "review_codex.v21.md",
         include_str!("../../../../pipelines/prompts/review_codex.v21.md"),
     ),
@@ -283,6 +287,10 @@ const PROMPT_FILES: &[(&str, &str)] = &[
     (
         "review_lean.lean2.md",
         include_str!("../../../../pipelines/prompts/review_lean.lean2.md"),
+    ),
+    (
+        "review_lean.lean4.md",
+        include_str!("../../../../pipelines/prompts/review_lean.lean4.md"),
     ),
     (
         "review_verifier.v21.md",
@@ -372,7 +380,7 @@ mod tests {
     const LEAN3: &str = include_str!("../../../../pipelines/lean3.toml");
     const LEAN3_HASH: &str = "db0902cb4f651960550671c6d4fb829bb8e4efae536071b74b454033e3b3b414";
     const LEAN4: &str = include_str!("../../../../pipelines/lean4.toml");
-    const LEAN4_HASH: &str = "d2f68985b84d0b28afd0afb51c903e57d81f21306d30ee361a73bc8fee97e128";
+    const LEAN4_HASH: &str = "514de25edc20e6527d5855524a45028fd2242af9826fc15794d581197db789c5";
 
     const MINI: &str = r#"
 schema = 1
@@ -486,7 +494,8 @@ requires = ["a"]
         assert_eq!(p.runners["lean"].effort, None);
     }
 
-    /// lean4 is lean3 with its reviewer at xhigh effort and twice the time.
+    /// lean4 is lean3 with its reviewer at xhigh effort and twice the time,
+    /// its own prompts, and rechecks that raise findings.
     #[test]
     fn lean4_loads_with_pinned_hash() {
         let p = Pipeline::load_with_prompts(LEAN4, PROMPT_FILES).unwrap();
@@ -496,6 +505,15 @@ requires = ["a"]
             (lean.effort.as_deref(), lean.timeout_secs),
             (Some("xhigh"), 1800)
         );
+        let review = crate::review::plan(&p).unwrap();
+        let prompts = (
+            review.lenses[0].check.prompt.as_str(),
+            review.recheck.as_ref().unwrap().0.check.prompt.as_str(),
+        );
+        assert_eq!(prompts, ("review_lean.lean4.md", "recheck_lean.lean4.md"));
+        assert!(review.recheck_findings);
+        let lean3 = Pipeline::load_with_prompts(LEAN3, PROMPT_FILES).unwrap();
+        assert!(!crate::review::plan(&lean3).unwrap().recheck_findings);
     }
 
     #[test]

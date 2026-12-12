@@ -6,6 +6,15 @@
 #   (median ~49 s, ~2.6 files read outside the diff), which also varied per machine outside
 #   the hash. To be read again after ~10 lanes.
 # - `lean_timeout` is 1800 s, not 900, for the longer sessions xhigh runs.
+# - A recheck may raise `blocker` and `risk` findings on the lines the fix added or changed, and
+#   is shown the smoke (`recheck_findings`, #435): on lean3 a recheck only ruled on the old
+#   findings, and most of daisy's extra fixed findings were on exactly these fix heads, often
+#   bugs the fix itself brought. A new blocker makes its decision no; the next recheck rules on
+#   them; after the last they stay open for the owner.
+# - Its own prompts: the review asks three non-blocking things lean3 missed (a test that cannot
+#   fail, a rule doc to update, a helper written again) and drops the pre-existing
+#   `improvement` follow-up (16 raised, 0 fixed); with `recheck_findings` the lean session is
+#   not asked the `size stands` question over the cap (the `cut:` ask stays).
 # Every pipeline's Claude reviewer now runs with `--safe-mode`, so none loads the owner's user
 # CLAUDE.md; that is the runner's, not this document's. Edited in place.
 
@@ -27,6 +36,7 @@ send_backs = 1
 lean_tokens = 2_100_000
 lean_timeout = 1800
 smoke_skip_lines = 20
+recheck_findings = 1
 
 # --- runners and checks ----------------------------------------------------
 
@@ -40,11 +50,11 @@ timeout_limit = "lean_timeout"
 
 [checks.review_lean]
 runner = "lean"
-prompt = "review_lean.lean2.md"
+prompt = "review_lean.lean4.md"
 
 [checks.recheck_lean]
 runner = "lean"
-prompt = "recheck_lean.lean2.md"
+prompt = "recheck_lean.lean4.md"
 
 # --- gates -------------------------------------------------------------------
 
