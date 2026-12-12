@@ -52,11 +52,12 @@ pub fn plan(pipeline: &Pipeline) -> Result<(Planned<'_>, i64), String> {
 pub struct Harness {
     /// The key fields of the newest harness `diff`, `tests` and complete
     /// `review` on the commit, and the lane's findings that still block.
-    /// Nothing in it names the commit, so the same results on an amended
-    /// commit read the same. On a pipeline with `send_backs` the caller
-    /// adds the plan's `cases` ([`crate::cases::shown`]).
+    /// Nothing in it names the commit it judges (`smoke.from` names an
+    /// earlier one), so the same results on an amended commit read the
+    /// same. On a pipeline with `send_backs` the caller adds the plan's
+    /// `cases` ([`crate::cases::shown`]).
     pub shown: Value,
-    /// The sha256 of `shown`'s canonical JSON, less the smoke claim and
+    /// The sha256 of `shown`'s canonical JSON, less the smoke claims and
     /// `cases`: kept on the event as information, never a reason for a new
     /// session (but [`replay`]'s one exception).
     pub sha256: String,
@@ -156,6 +157,9 @@ pub fn harness(
     shown["smoke"]["declared"] = json!(smoke_declared);
     let mut hashed = shown.clone();
     hashed["smoke"]["lane_claim"] = Value::Null;
+    if let Some(from) = hashed["smoke"].get_mut("from") {
+        from["lane_claim"] = Value::Null;
+    }
     Ok(Ok(Harness {
         sha256: format!("{:x}", Sha256::digest(canonical_string(&hashed))),
         read: json!({"diff": diff.0, "tests": tests.map(|t| t.0), "review": review.0}),

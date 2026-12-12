@@ -2647,7 +2647,7 @@ fn a_lean3_review_sees_a_carried_or_skipped_smoke() {
         for said in [
             lane.head(),
             format!(r#""commit":"{first}""#),
-            "itran".into(),
+            r"itran\n\nexit0".into(),
         ] {
             assert!(flat.contains(&said), "{said}: {flat}");
         }
