@@ -2177,7 +2177,7 @@ fn a_lean1_fix_is_rechecked_once() {
         assert_eq!(titled(&lane, title)["status"], "fixed");
         let prompt = &lane.prompts("# Recheck the fix")[0];
         assert!(
-            prompt.contains(&format!("`git diff {first} {fixed}`")),
+            prompt.contains(&format!("the diff from {first} to {fixed}")),
             "{prompt}"
         );
         assert!(prompt.contains(&key(&f)), "{prompt}");

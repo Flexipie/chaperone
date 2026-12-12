@@ -446,15 +446,15 @@ fn lens_change(facts: &Facts) -> (String, bool) {
     let Some((last, diff)) = &facts.since else {
         return change(facts);
     };
-    let (base, head) = (&facts.base, &facts.head);
+    let head = &facts.head;
     let title = format!(
         "## The diff since the last review\n\n\
          The lane's commit {last} had a complete review already; what it raised, and what \
-         became of each, is in the lane's earlier review findings below. This is only `git diff \
-         {last} {head}`, what changed since. Raise findings only on what it adds, changes or \
+         became of each, is in the lane's earlier review findings below. This is only the diff \
+         from {last} to {head}, what changed since. Raise findings only on what it adds, changes or \
          removes, and on what those lines break elsewhere; leave the rest of the change alone, \
-         it was reviewed. Read the code around it in the checkout as you need (the whole change \
-         is `git diff {base} {head}`).\n\n"
+         it was reviewed. Read the code around it, and the rest of the files listed above, in the \
+         checkout as you need.\n\n"
     );
     with_diff(facts, last, &title, diff)
 }
@@ -527,7 +527,8 @@ fn with_diff(facts: &Facts, from: &str, title: &str, diff: &str) -> (String, boo
     text += title;
     if end < diff.len() {
         text += &format!(
-            "Only its first {end} of {} bytes are below; read the rest with `git diff {from} {head}`.\n\n",
+            "Only its first {end} of {} bytes of the diff from {from} to {head} are below; read \
+             the rest in the listed files in the checkout.\n\n",
             diff.len()
         );
     }
@@ -1220,7 +1221,7 @@ pub fn recheck(
         Some((last, diff)) => {
             let head = &facts.head;
             let title = format!(
-                "## The diff since the reviewed commit\n\nThe fix: `git diff {last} {head}`.\n\n"
+                "## The diff since the reviewed commit\n\nThe fix: the diff from {last} to {head}.\n\n"
             );
             with_diff(facts, last, &title, diff)
         }
@@ -1686,7 +1687,7 @@ pub fn replay(
         return Ok(Err(Refusal::InvalidInput(format!(
             "the tree {} of commit {} has had {done} reviews by this pipeline, its limit \
              {ATTEMPTS}; the owner can waive the findings, or the lane can push a commit that \
-             changes the tree",
+             fixes the findings",
             input.tree, input.head
         ))));
     }
@@ -2254,11 +2255,7 @@ pub fn finish(
     // A blocking finding the verifier ruled unproven is kept as a question,
     // with the severity its lens gave and the verifier's why.
     let found = review.found().map(|f| {
-        let mut f = Finding {
-            title: cut(&f.title, NOTE_CHARS),
-            body: cut(&f.body, BODY_CHARS),
-            ..f.clone()
-        };
+        let mut f = stored(f);
         if let Some(why) = unproven.get(&f.finding_key) {
             let raised_as = std::mem::replace(&mut f.severity, "question".into());
             f.rest.insert("raised_as".into(), json!(raised_as));
@@ -2303,6 +2300,24 @@ pub(crate) fn usage<T>(
 
 pub(crate) fn cut(text: &str, chars: usize) -> String {
     text.chars().take(chars).collect()
+}
+
+/// Whether [`cut`] to `chars` drops any of `text`.
+pub(crate) fn cuts(text: &str, chars: usize) -> bool {
+    text.chars().nth(chars).is_some()
+}
+
+/// A finding as the ledger keeps it: title and body cut, `body_truncated`
+/// saying whether the body was.
+pub(crate) fn stored(f: &Finding) -> Finding {
+    let mut rest = f.rest.clone();
+    rest.insert("body_truncated".into(), json!(cuts(&f.body, BODY_CHARS)));
+    Finding {
+        title: cut(&f.title, NOTE_CHARS),
+        body: cut(&f.body, BODY_CHARS),
+        rest,
+        ..f.clone()
+    }
 }
 
 /// The verifier's rulings stored on review `id`, each a `finding.updated`
@@ -2573,10 +2588,30 @@ transition = [{ id = "handoff", routes = ["code_pr"], to = "done", requires = ["
         assert!(cut);
         let (b, c) = ("b".repeat(40), "c".repeat(40));
         let said = format!(
-            "Only its first 131070 of 160002 bytes are below; read the rest with `git diff {b} {c}`.\n\n```diff\nx\n+é\n"
+            "Only its first 131070 of 160002 bytes of the diff from {b} to {c} are below; read \
+             the rest in the listed files in the checkout.\n\n```diff\nx\n+é\n"
         );
         assert!(text.contains(&said), "{}", &text[..400]);
         assert!(text.ends_with("+é\n```\n") && text.len() < PROMPT_DIFF_BYTES + 700);
+    }
+
+    /// A finding's body is kept to 600 characters, and `body_truncated`
+    /// says whether any was cut (a plan finding goes through the same).
+    #[test]
+    fn a_long_finding_body_is_flagged() {
+        for (n, cut) in [(600, false), (601, true)] {
+            let f = Finding {
+                finding_key: "k".into(),
+                severity: "risk".into(),
+                title: "t".into(),
+                body: "é".repeat(n),
+                path: None,
+                rest: Map::new(),
+            };
+            let kept = stored(&f);
+            assert_eq!(kept.body.chars().count(), 600, "{n}");
+            assert_eq!(kept.rest["body_truncated"], json!(cut), "{n}");
+        }
     }
 
     fn item(severity: &str, title: &str) -> Value {

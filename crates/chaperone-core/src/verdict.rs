@@ -26,7 +26,7 @@ use sha2::{Digest, Sha256};
 use crate::checks::{BODY_CHARS, NOTE_CHARS, Recorded, RunInput, session_of};
 use crate::ledger::{Actor, Checked, Evidence, Ledger, LedgerError, Payload, Refusal, projection};
 use crate::pipeline::{Pipeline, canonical_string};
-use crate::review::{self, Agents, Facts, Planned, TRAILER, cut, fenced};
+use crate::review::{self, Agents, Facts, Planned, TRAILER, cut, cuts, fenced};
 
 /// The pipeline's check that names the verdict's runner and prompt.
 pub const CHECK: &str = "verdict";
@@ -535,9 +535,10 @@ fn read(harness: &Harness) -> [(String, Value); 3] {
 }
 
 /// A decision's fields as a `merge_verdict` (and a lean review's `verdict`)
-/// keeps them: `why` cut to 600 characters, each of at most 20 `proven`,
-/// `not_proven` and `would_meet` items to 500.
-pub(crate) fn said_fields(said: &Said) -> [(String, Value); 5] {
+/// keeps them: `why` cut to 600 characters (`why_truncated` says whether it
+/// was), each of at most 20 `proven`, `not_proven` and `would_meet` items to
+/// 500.
+pub(crate) fn said_fields(said: &Said) -> [(String, Value); 6] {
     let items = |l: &[String]| -> Value {
         json!(
             l.iter()
@@ -549,6 +550,7 @@ pub(crate) fn said_fields(said: &Said) -> [(String, Value); 5] {
     [
         ("decision".into(), json!(said.decision)),
         ("why".into(), json!(cut(&said.why, BODY_CHARS))),
+        ("why_truncated".into(), json!(cuts(&said.why, BODY_CHARS))),
         ("proven".into(), items(&said.proven)),
         ("not_proven".into(), items(&said.not_proven)),
         ("would_meet".into(), items(&said.would_meet)),
@@ -601,13 +603,9 @@ pub fn from_review(
             |r| r.get(0),
         )?;
         let decided = said["decision"].as_str().unwrap_or_default().to_string();
-        said["why"] = json!(cut(
-            &format!(
-                "Reviewed at {at}, which said {decided}; commits after it are not rechecked. {}",
-                said["why"].as_str().unwrap_or_default()
-            ),
-            BODY_CHARS
-        ));
+        let prefix =
+            format!("Reviewed at {at}, which said {decided}; commits after it are not rechecked.");
+        prefix_why(&mut said, &prefix);
     }
     let fresh = ["rechecked_from", "carried_from"]
         .iter()
@@ -619,19 +617,26 @@ pub fn from_review(
         && let Some(settled) = settled(ledger, input.work, fresh)?
     {
         said["decision"] = json!("yes");
-        said["why"] = json!(cut(
-            &format!(
-                "The review said no; every blocking finding it raised is settled since: {}. {}",
-                settled.join(", "),
-                said["why"].as_str().unwrap_or_default()
-            ),
-            BODY_CHARS
-        ));
+        let prefix = format!(
+            "The review said no; every blocking finding it raised is settled since: {}.",
+            settled.join(", ")
+        );
+        prefix_why(&mut said, &prefix);
     }
     if let Value::Object(said) = said {
         input.fields.extend(said);
     }
     ledger.finish_run(actor, &input, true, &key)
+}
+
+/// `said`'s `why` after the harness's `prefix`, cut again;
+/// `why_truncated` once that cut drops any of it.
+fn prefix_why(said: &mut Value, prefix: &str) {
+    let why = format!("{prefix} {}", said["why"].as_str().unwrap_or_default());
+    if cuts(&why, BODY_CHARS) {
+        said["why_truncated"] = json!(true);
+    }
+    said["why"] = json!(cut(&why, BODY_CHARS));
 }
 
 /// Each blocking finding of review `id` on lane `work` as `"<title>"
@@ -675,6 +680,28 @@ mod tests {
     use crate::work::{ClaimInput, CreateInput};
 
     const TREE: &str = "def5678";
+
+    /// A verdict's `why` past 600 characters is cut and says so, and so is
+    /// one the harness cuts again after its own prefix.
+    #[test]
+    fn a_long_why_is_flagged() {
+        let why = |n: usize| Said {
+            decision: "no".into(),
+            why: "w".repeat(n),
+            proven: vec![],
+            not_proven: vec![],
+            would_meet: vec![],
+        };
+        for (n, cut) in [(600, false), (601, true)] {
+            let said = serde_json::Map::from_iter(said_fields(&why(n)));
+            assert_eq!(said["why"].as_str().unwrap().len(), 600.min(n), "{n}");
+            assert_eq!(said["why_truncated"], json!(cut), "{n}");
+        }
+        let mut said = Value::Object(serde_json::Map::from_iter(said_fields(&why(590))));
+        prefix_why(&mut said, "Reviewed at abc.");
+        assert_eq!(said["why"].as_str().unwrap().len(), 600);
+        assert_eq!(said["why_truncated"], json!(true));
+    }
 
     /// A ledger with v21 lane 1 claimed by [`me`].
     fn lane() -> (tempfile::TempDir, Ledger) {

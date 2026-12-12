@@ -47,6 +47,6 @@ or weaken a test to get green on a real failure.
 Ask one question: would a user or production meet this, and what happens to them? Read the
 code it names before answering. Severity and wording do not answer it.
 - Yes: fix it at the root, whatever its severity.
-- No: a `blocker` or `risk` is disputed with the `file:line` that answers it; a smaller one
-  is left. More tests than the bar, test shape, naming and style are not reasons to change.
+- No: leave it open, and put the `file:line` that answers it in the handoff as the reason
+  (`findings.md` says how to dispute one on v21 and lean1). More tests than the bar, test shape, naming and style are not reasons to change.
 - Cannot tell: read more code. Still turns on a product call: Needs you.

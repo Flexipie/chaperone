@@ -38,7 +38,7 @@ smallest failing case usually points at the cause.
 
 ## 3. Hypotheses
 
-Write 3 to 5 ranked hypotheses, each with the result that would disprove it. Test the
+Write ranked hypotheses, each with the result that would disprove it. Test the
 cheapest first, one at a time, with tagged debug output (`[diag]`). Ask "why" until the
 answer is a wrong decision in the code, not a consequence of an earlier one.
 
@@ -54,7 +54,7 @@ list the rest. Keep one test that fails without the fix, if the repo's test bar 
 bug-fix test; show it red on the unfixed code. Re-run the loop from step 1 and show it
 green. Remove all `[diag]` output. Commit with a short plain message naming the root cause.
 
-## Report (under 250 words)
+## Report
 
 ```
 root cause: <file:line> <the wrong decision, one line>
