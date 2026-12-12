@@ -4,6 +4,7 @@
 
 mod handoff;
 mod lane_page;
+mod lanes;
 pub(crate) use self::lane_page::CURRENT_PR_MERGED;
 
 use std::collections::BTreeMap;
@@ -17,6 +18,7 @@ pub use self::handoff::{
     BRIEF_ITEMS, Brief, Handoff, HandoffInput, LookAt, Smoke, Verification, WorkEvent,
 };
 pub use self::lane_page::{GateRow, Gates, LanePage};
+pub use self::lanes::LaneRow;
 use crate::cursor::{self, Cursor, Page};
 use crate::engine;
 use crate::ledger::{

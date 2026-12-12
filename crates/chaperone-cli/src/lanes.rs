@@ -1,0 +1,340 @@
+//! `chaperone lanes`: every lane's row from the ledger, one `herdr agent
+//! list` and one GitHub GraphQL query (cli-contract.md, `lanes`).
+
+use std::ffi::OsStr;
+use std::process::Command;
+use std::time::{Duration, Instant};
+
+use chaperone_core::child;
+use chaperone_core::ledger::Ledger;
+use chaperone_core::work::{LaneRow, pr_ref_ok};
+use serde_json::{Value, json};
+
+use crate::output::{CliError, Meta, Outcome};
+
+/// How long the herdr call and the GitHub query may each take.
+const READ_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// Lane states in the order rows are sorted.
+const ORDER: &[&str] = &[
+    "needs you",
+    "ready",
+    "in review",
+    "working",
+    "queued",
+    "done",
+];
+
+/// Review bots whose threads are not a person's, as daisy's
+/// `opened_by_person` has them.
+const BOTS: &[&str] = &[
+    "chatgpt-codex-connector",
+    "coderabbitai",
+    "copilot-pull-request-reviewer",
+    "copilot-swe-agent",
+    "cursor",
+    "dependabot",
+    "expo",
+    "github-actions",
+    "greptile-apps",
+    "linear",
+    "linear-code",
+    "naiss-release",
+    "netlify",
+    "renovate",
+    "sonarqubecloud",
+    "sourcery-ai",
+    "supabase",
+    "vercel",
+];
+
+/// Comment markers of bots and of daisy's own findings.
+const BOT_MARKERS: &[&str] = &[
+    "<!-- daisy:finding",
+    "<!-- goblin:",
+    "<!-- bob:",
+    "<!-- codex-pull-request-review-summary",
+    "<!-- linear-linkback",
+    "[vc]: #",
+];
+
+const PR_FIELDS: &str = "number state mergedAt isDraft mergeable headRefOid
+  commits(last: 1) { nodes { commit { statusCheckRollup { contexts(first: 100) { nodes {
+    __typename ... on CheckRun { name status conclusion } ... on StatusContext { context state } } } } } } }
+  reviewThreads(first: 100) { nodes { isResolved
+    comments(first: 1) { nodes { author { __typename login } body } } } }";
+
+/// A read's answer, and what failed in it when it is partial.
+type Read = Result<(Value, Option<String>), String>;
+
+pub fn run(ledger: &Ledger, all: bool, meta: &mut Meta) -> Result<Outcome, CliError> {
+    let lanes = ledger.lanes(&ledger.now()?, all)?;
+    let (agents, herdr) = freshness(herdr_agents());
+    let (github, gh) = freshness(github(&lanes));
+    meta.source_freshness = Some(json!({ "github": gh, "herdr": herdr }));
+    let agents = agents.as_array().map_or(&[][..], Vec::as_slice);
+    let mut rows: Vec<Value> = lanes.iter().map(|l| row(l, agents, &github)).collect();
+    rows.sort_by_cached_key(|r| {
+        let at = ORDER.iter().position(|o| r["lane"] == *o);
+        (at, r["key"].as_str().unwrap_or_default().to_string())
+    });
+    crate::work::items(rows)
+}
+
+/// A read's answer (null when it failed) and its `source_freshness` entry.
+fn freshness(read: Read) -> (Value, Value) {
+    match read {
+        Ok((v, None)) => (v, json!({ "status": "fresh" })),
+        Ok((v, Some(error))) => (v, json!({ "status": "error", "error": error })),
+        Err(error) => (Value::Null, json!({ "status": "error", "error": error })),
+    }
+}
+
+fn herdr_agents() -> Read {
+    let args = ["agent", "list"];
+    let out = child::cli("herdr", OsStr::new("herdr"), &args, READ_TIMEOUT, "")?;
+    let v: Value = serde_json::from_str(&out).map_err(|e| format!("herdr agent list: {e}"))?;
+    Ok((v["result"]["agents"].clone(), None))
+}
+
+/// One GraphQL query for every lane not done: its PR as `p<id>`, its
+/// GitHub issue as `i<id>`. GitHub answers the rest when one is not
+/// found, so the answer's `data` is kept even when gh exits non-zero.
+fn github(lanes: &[LaneRow]) -> Read {
+    let mut query = String::new();
+    for w in lanes.iter().map(|l| &l.item).filter(|w| w.status != "done") {
+        let issue = w.source_id.as_deref().filter(|_| w.source == "github");
+        for (alias, what, r) in [
+            ("p", "pullRequest", w.pr_ref.as_deref()),
+            ("i", "issue", issue),
+        ] {
+            let Some((repo, n)) = r.filter(|r| pr_ref_ok(r)).and_then(|r| r.rsplit_once('#'))
+            else {
+                continue;
+            };
+            let (owner, name) = repo.split_once('/').unwrap_or_default();
+            let fields = if what == "issue" { "state" } else { PR_FIELDS };
+            query += &format!(
+                "{alias}{}: repository(owner: {}, name: {}) {{ {what}(number: {n}) {{ {fields} }} }}\n",
+                w.id,
+                json!(owner),
+                json!(name),
+            );
+        }
+    }
+    if query.is_empty() {
+        return Ok((Value::Null, None));
+    }
+    let mut cmd = Command::new("gh");
+    cmd.args([
+        "api",
+        "graphql",
+        "-f",
+        &format!("query=query {{\n{query}}}"),
+    ]);
+    let out =
+        child::run(&mut cmd, Instant::now() + READ_TIMEOUT, 16 << 20).map_err(|e| match e {
+            child::Failed::Spawn(e) => format!("gh did not start: {e}"),
+            child::Failed::TimedOut => {
+                format!("gh api graphql: no answer in {}s", READ_TIMEOUT.as_secs())
+            }
+            child::Failed::Wait(e) => format!("gh api graphql: {e}"),
+        })?;
+    let err = String::from_utf8_lossy(&out.err).trim().to_string();
+    let v: Value = serde_json::from_slice(&out.out).unwrap_or_default();
+    match (v["data"].is_object(), out.status.success()) {
+        (true, true) => Ok((v["data"].clone(), None)),
+        (true, false) => Ok((v["data"].clone(), Some(format!("gh api graphql: {err}")))),
+        (false, _) => Err(format!("gh api graphql: {err}")),
+    }
+}
+
+/// A lane's name as spawn makes it: the key lowercased, `<repo>-<N>` for
+/// `owner/repo#N`, other characters as `-`, at most 40.
+fn lane_name(key: &str) -> String {
+    let key = match key.split_once('/') {
+        Some((_, rest)) if rest.contains('#') => rest.replacen('#', "-", 1),
+        _ => key.to_string(),
+    };
+    let mut name = String::new();
+    for c in key.to_lowercase().chars() {
+        if c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-') {
+            name.push(c);
+        } else if !name.ends_with('-') {
+            name.push('-');
+        }
+    }
+    name.chars().take(40).collect()
+}
+
+fn row(l: &LaneRow, agents: &[Value], github: &Value) -> Value {
+    let (w, board) = (&l.item, l.board.as_ref());
+    let key = w.source_id.clone().unwrap_or_default();
+    let name = lane_name(&key);
+    let in_workspace =
+        |a: &&Value| w.session.is_some() && a["workspace_id"].as_str() == w.session.as_deref();
+    let by_name = |a: &&Value| !name.is_empty() && a["name"] == name.as_str();
+    let agent = (agents.iter().find(by_name))
+        .or_else(|| agents.iter().find(in_workspace))
+        .and_then(|a| a["agent_status"].as_str());
+    let pr = &github[format!("p{}", w.id)]["pullRequest"];
+    let pr_state = match (&w.pr_ref, w.status.as_str()) {
+        (None, _) => None,
+        (Some(_), "done") => l.merged_at.as_ref().map(|_| "MERGED"),
+        (Some(_), _) => Some(pr["state"].as_str().unwrap_or("UNKNOWN")),
+    };
+    let open = matches!(pr_state, Some("OPEN" | "UNKNOWN"));
+    let checks = pr["commits"]["nodes"][0]["commit"]["statusCheckRollup"]["contexts"]["nodes"]
+        .as_array()
+        .map_or(&[][..], Vec::as_slice);
+    let state = |c: &Value| {
+        c["conclusion"]
+            .as_str()
+            .or(c["state"].as_str())
+            .unwrap_or("")
+            .to_string()
+    };
+    let pending = |c: &&Value| {
+        c["status"].as_str().is_some_and(|s| s != "COMPLETED")
+            || matches!(c["state"].as_str(), Some("PENDING" | "EXPECTED"))
+    };
+    let failed = [
+        "FAILURE",
+        "ERROR",
+        "TIMED_OUT",
+        "CANCELLED",
+        "ACTION_REQUIRED",
+    ];
+    let ci = if checks.is_empty() {
+        None
+    } else if checks.iter().any(|c| failed.contains(&state(c).as_str())) {
+        Some("fail")
+    } else if checks.iter().any(|c| pending(&c)) {
+        Some("pending")
+    } else {
+        Some("pass")
+    };
+    let mut pending_reviews: Vec<&str> = (checks.iter().filter(pending))
+        .filter_map(|c| c["name"].as_str().or(c["context"].as_str()))
+        .filter(|n| {
+            ["greptile", "codex", "daisy"]
+                .iter()
+                .any(|b| n.to_lowercase().contains(b))
+        })
+        .collect();
+    pending_reviews.sort_unstable();
+    pending_reviews.dedup();
+    let (open_threads, people) = match pr["reviewThreads"]["nodes"].as_array() {
+        Some(threads) if pr_state == Some("OPEN") => {
+            let unresolved: Vec<&Value> = (threads.iter())
+                .filter(|t| t["isResolved"] == false)
+                .map(|t| &t["comments"]["nodes"][0])
+                .collect();
+            let people = unresolved.iter().filter(|c| by_person(c)).count();
+            (Some(unresolved.len()), Some(people))
+        }
+        _ => (None, None),
+    };
+    let has_handoff = board.map(|b| b.handoff.is_some());
+    let (q, next) = (l.quiet_h, w.next_action.as_deref().unwrap_or(""));
+    let working = agent == Some("working");
+    let quiet = q >= 3;
+    let seen = || format!("agent {}, no update for {q}h", agent.unwrap_or("gone"));
+    let daisy_pending: Vec<&str> = (pending_reviews.iter().copied())
+        .filter(|n| n.to_lowercase().contains("daisy"))
+        .collect();
+    let (lane, why): (&str, String) = if pr_state == Some("MERGED") {
+        ("done", "merged".into())
+    } else if pr_state == Some("CLOSED") {
+        ("done", "PR closed".into())
+    } else if w.status == "done" {
+        ("done", String::new())
+    } else if w.status == "blocked" {
+        (
+            "needs you",
+            w.blocker.clone().unwrap_or_else(|| "blocked".into()),
+        )
+    } else if w.status == "queued" {
+        ("queued", String::new())
+    } else if matches!(w.status.as_str(), "claimed" | "active") {
+        if w.lease_state == "expired" {
+            ("needs you", format!("lease expired, no update for {q}h"))
+        } else if working && quiet {
+            ("working", format!("no update for {q}h"))
+        } else if working && open && has_handoff == Some(false) {
+            ("working", "PR open, no handoff yet".into())
+        } else if working {
+            ("working", String::new())
+        } else if quiet {
+            ("needs you", format!("stalled: {}", seen()))
+        } else if let Some(a) = agent {
+            (
+                "needs you",
+                format!(
+                    "agent {a}, waiting on: {}",
+                    w.next_action.as_deref().unwrap_or("?")
+                ),
+            )
+        } else {
+            ("needs you", "no agent running".into())
+        }
+    } else if next.starts_with("reviewing") && !working && quiet {
+        ("needs you", format!("stalled after PR open: {}", seen()))
+    } else if working {
+        ("working", "agent still busy on the PR".into())
+    } else if open && pr["mergeable"] == "CONFLICTING" {
+        ("needs you", "merge conflicts".into())
+    } else if let Some(rest) = next.strip_prefix("needs you") {
+        (
+            "needs you",
+            rest.trim_start_matches(':').trim_start().to_string(),
+        )
+    } else if !open {
+        ("in review", "no open PR".into())
+    } else if let Some(b) = board.filter(|b| b.ready_override.is_some()) {
+        let lane = if b.ready { "ready" } else { "in review" };
+        (lane, b.ready_reason.clone())
+    } else if board.is_none() {
+        ("in review", "not on the board".into())
+    } else if has_handoff == Some(false) {
+        ("in review", "PR open, no handoff".into())
+    } else if let Some(b) = board.filter(|b| !b.ready) {
+        ("in review", b.ready_reason.clone())
+    } else if let Some(n) = people.filter(|n| *n > 0) {
+        (
+            "in review",
+            format!(
+                "{n} open thread{} from people",
+                if n > 1 { "s" } else { "" }
+            ),
+        )
+    } else if !daisy_pending.is_empty() {
+        ("in review", format!("{} pending", daisy_pending.join(", ")))
+    } else {
+        ("ready", String::new())
+    };
+    let issue = &github[format!("i{}", w.id)]["issue"]["state"];
+    json!({
+        "key": key, "title": w.title, "work_id": w.id, "status": w.status, "lane": lane, "why": why,
+        "agent": agent, "workspace": w.session, "branch": w.branch, "pr": w.pr_ref,
+        "pr_state": pr_state,
+        "merged_at": pr["mergedAt"].as_str().or(l.merged_at.as_deref()),
+        "draft": pr["isDraft"], "mergeable": pr["mergeable"], "ci": ci, "head_sha": pr["headRefOid"],
+        "open_threads": open_threads, "people_threads": people, "pending_reviews": pending_reviews,
+        "has_handoff": has_handoff, "handoff": board.and_then(|b| b.handoff.as_ref()),
+        "ready_reason": board.map(|b| &b.ready_reason), "quiet_h": q, "source": w.source,
+        "tracker_state": issue.as_str().map(str::to_lowercase), "next_action": w.next_action,
+        "blocker": w.blocker.as_ref().filter(|_| w.status == "blocked"), "updated_at": w.updated_at,
+    })
+}
+
+/// A review thread's first comment was written by a person: not a bot
+/// account, not a known review bot, no bot or daisy marker.
+fn by_person(c: &Value) -> bool {
+    let login = c["author"]["login"].as_str().unwrap_or("").to_lowercase();
+    let body = c["body"].as_str().unwrap_or("");
+    c["author"]["__typename"] != "Bot"
+        && !login.ends_with("[bot]")
+        && !BOTS.contains(&login.as_str())
+        && !BOT_MARKERS.iter().any(|m| body.contains(m))
+}
