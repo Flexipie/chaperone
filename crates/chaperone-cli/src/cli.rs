@@ -423,7 +423,8 @@ pub enum WorkCmd {
         #[arg(long)]
         takeover: bool,
         /// At the first claim, stamp this embedded pipeline, one of `pipeline
-        /// current`'s `claimable` (default lean3; v21, lean1 and lean2 stay selectable)
+        /// current`'s `claimable` (default lean4; v21, lean1, lean2 and lean3
+        /// stay selectable)
         #[arg(long)]
         pipeline: Option<String>,
         /// At the first claim, the issue's text as JSON {title, body}, at most

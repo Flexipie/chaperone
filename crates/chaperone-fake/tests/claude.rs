@@ -58,6 +58,7 @@ fn ask<'a>(prompt: &'a str, schema: &'a Value, dir: &'a Path) -> Ask<'a> {
         prompt,
         schema,
         model: "opus",
+        effort: None,
         tools: &["Read", "Grep"],
         dir,
         max_tokens: 1000,
@@ -130,6 +131,7 @@ fn an_answer_is_read_from_a_fresh_session() {
         "--strict-mcp-config",
         "--disable-slash-commands",
         "--no-session-persistence",
+        "--safe-mode",
     ];
     assert_eq!(call["args"], json!(args));
 }

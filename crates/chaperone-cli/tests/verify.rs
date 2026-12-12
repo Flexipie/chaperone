@@ -2385,6 +2385,28 @@ fn a_lean2_lane_is_ready_with_what_two_rechecks_left_open() {
     assert_eq!(lane.events("payload_json->>'check' = 'tests'"), 0);
 }
 
+/// lean4's reviewer runs at xhigh effort and lean3's at the CLI's default, each with no user
+/// CLAUDE.md (`--safe-mode`), and the review's row records the effort.
+#[test]
+fn a_lean4_review_runs_at_xhigh_and_records_it() {
+    for (pipeline, effort) in [("lean4", json!("xhigh")), ("lean3", Value::Null)] {
+        let lane = claimed_in(pipeline, lean("yes", json!([]), json!([])), "");
+        lane.plan("1. do it\n");
+        lane.commit();
+        lane.smoke();
+        let (code, out) = review_of(&lane);
+        assert_eq!(code, 0, "{out}");
+        let log = std::fs::read_to_string(lane.dir.path().join("bin/claude.log")).unwrap();
+        let call: Value = serde_json::from_str(log.lines().last().unwrap()).unwrap();
+        let args: Vec<_> = call["args"].as_array().unwrap().iter().collect();
+        let at = args.iter().position(|a| *a == "--effort");
+        let asked = at.map_or(Value::Null, |i| args[i + 1].clone());
+        assert_eq!(asked, effort, "{pipeline}");
+        assert!(args.iter().any(|a| *a == "--safe-mode"), "{pipeline}");
+        assert_eq!(lane.review()["lenses"][0]["effort"], effort, "{pipeline}");
+    }
+}
+
 /// lean3 runs the base profile's tests once the review leaves nothing
 /// blocking, and ready needs them on the head: a failure stops verify and
 /// denies ready. A later commit that changes no code carries the pass; one

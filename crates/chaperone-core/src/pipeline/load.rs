@@ -38,6 +38,7 @@ struct RawDoc {
 struct RawRunner {
     cli: Cli,
     model: Option<String>,
+    effort: Option<String>,
     #[serde(default)]
     tools: Vec<String>,
     tokens_limit: Option<String>,
@@ -149,6 +150,9 @@ pub(super) fn load(src: &str, prompts: &[(&str, &str)]) -> Result<Pipeline, Pipe
     })
 }
 
+/// The levels `claude --effort` takes.
+const EFFORTS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
+
 /// Each runner with its two limits resolved, both at least 1, and its
 /// fallback another runner that has none.
 fn runners(
@@ -166,6 +170,14 @@ fn runners(
             Some(n) => Err(bad(format!("limit {limit} is {n}, not at least 1"))),
             None => Err(bad(format!("unknown limit {limit}"))),
         };
+        if let Some(e) = &r.effort {
+            if r.cli != Cli::Claude {
+                return Err(bad("effort is a claude runner's".into()));
+            }
+            if !EFFORTS.contains(&e.as_str()) {
+                return Err(bad(format!("effort {e} is not one of {EFFORTS:?}")));
+            }
+        }
         // Their order and repeats are not behaviour, so not the hash's.
         let mut tools = r.tools;
         tools.sort();
@@ -173,6 +185,7 @@ fn runners(
         let runner = Runner {
             cli: r.cli,
             model: r.model,
+            effort: r.effort,
             tools,
             max_tokens: r.tokens_limit.as_deref().map(limit).transpose()?,
             timeout_secs: limit(&r.timeout_limit)?,

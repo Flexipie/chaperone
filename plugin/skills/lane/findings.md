@@ -74,7 +74,7 @@ before the recheck). Then 5 and verify, which rechecks it. Defer what the rechec
 (`--kind deferred --ref "recheck <event>"`), never with another commit; an `owner:` one, or a
 `no`: Needs you.
 
-## The outside PR review (v21, lean2, lean3; base profile `[review]` `daisy = true`)
+## The outside PR review (v21, lean2, lean3, lean4; base profile `[review]` `daisy = true`)
 
 Beside step 7's CI watch, after every `pr open` push, in the background:
 `/Applications/daisy.app/Contents/MacOS/daisy-cli reviews wait --pr <owner/repo#N>
