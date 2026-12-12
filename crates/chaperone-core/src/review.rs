@@ -726,6 +726,7 @@ pub struct Lens<T = Vec<Finding>> {
     pub version: String,
     pub runner: String,
     pub model: Option<String>,
+    pub effort: Option<String>,
     /// The pipeline's prompt file's.
     pub prompt_sha256: String,
     /// The prompt the session was given, and the CLI's whole answer, each
@@ -911,6 +912,7 @@ pub(crate) fn one<T>(
         version,
         runner: name.to_string(),
         model: r.model.clone(),
+        effort: r.effort.clone(),
         prompt_sha256: p.check.prompt_sha256.clone(),
         prompt_ref: asked.hash,
         answer_ref: answered.hash,
@@ -974,6 +976,7 @@ fn ask(
                 schema,
                 // `planned` refused a Claude runner with none of either.
                 model: model.unwrap_or_default(),
+                effort: r.effort.as_deref(),
                 tools: &tools,
                 dir,
                 max_tokens: r.max_tokens.unwrap_or_default().unsigned_abs(),
@@ -1024,6 +1027,7 @@ impl<T> Lens<T> {
             "version": self.version,
             "runner": self.runner,
             "model": self.model,
+            "effort": self.effort,
             "prompt_sha256": self.prompt_sha256,
             "prompt_ref": self.prompt_ref,
             "answer_ref": self.answer_ref,

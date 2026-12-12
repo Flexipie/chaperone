@@ -59,6 +59,9 @@ pub struct Runner {
     pub cli: Cli,
     /// None is the CLI's own default.
     pub model: Option<String>,
+    /// Claude's `--effort`; None is the CLI's own default. Hashed only when set.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
     /// The built-in tools the session may use, sorted, each once.
     pub tools: Vec<String>,
     /// The tokens a session may use, its four kinds summed; Codex reports
@@ -299,6 +302,7 @@ static KNOWN: LazyLock<Vec<Pipeline>> = LazyLock::new(|| {
         include_str!("../../../../pipelines/lean1.toml"),
         include_str!("../../../../pipelines/lean2.toml"),
         include_str!("../../../../pipelines/lean3.toml"),
+        include_str!("../../../../pipelines/lean4.toml"),
     ]
     .iter()
     .map(|src| {
@@ -308,9 +312,9 @@ static KNOWN: LazyLock<Vec<Pipeline>> = LazyLock::new(|| {
     .collect()
 });
 
-/// Where [`current`] is in [`KNOWN`]: lean3 (#405). v21, lean1 and lean2
-/// stay claimable: a claim stamps one when asked.
-const DEFAULT: usize = 3;
+/// Where [`current`] is in [`KNOWN`]: lean4 (#432). v21, lean1, lean2 and
+/// lean3 stay claimable: a claim stamps one when asked.
+const DEFAULT: usize = 4;
 
 /// The pipeline a new claim stamps.
 pub fn current() -> &'static Pipeline {
@@ -367,6 +371,8 @@ mod tests {
     const LEAN2_HASH: &str = "a071b1d80ba7723c945b1a37ca91298e107ba5caabc068f380a99a29d251a01f";
     const LEAN3: &str = include_str!("../../../../pipelines/lean3.toml");
     const LEAN3_HASH: &str = "db0902cb4f651960550671c6d4fb829bb8e4efae536071b74b454033e3b3b414";
+    const LEAN4: &str = include_str!("../../../../pipelines/lean4.toml");
+    const LEAN4_HASH: &str = "d2f68985b84d0b28afd0afb51c903e57d81f21306d30ee361a73bc8fee97e128";
 
     const MINI: &str = r#"
 schema = 1
@@ -431,9 +437,9 @@ requires = ["a"]
     fn by_id_finds_each_embedded_id() {
         assert_eq!(by_id("v21").unwrap().hash, V21_HASH);
         assert!(by_id("v20").is_none());
-        assert_eq!(current().id, "lean3");
+        assert_eq!(current().id, "lean4");
         let ids: Vec<_> = claimable().iter().map(|p| &p.id).collect();
-        assert_eq!(ids, ["v21", "lean1", "lean2", "lean3"]);
+        assert_eq!(ids, ["v21", "lean1", "lean2", "lean3", "lean4"]);
     }
 
     /// lean1 reviews with its one session and no verifier, rechecks a fix
@@ -477,6 +483,19 @@ requires = ["a"]
         let p = Pipeline::load_with_prompts(LEAN3, PROMPT_FILES).unwrap();
         assert_eq!((p.id.as_str(), p.hash.as_str()), ("lean3", LEAN3_HASH));
         assert!(p.gates.contains_key("tests_or_no_code"));
+        assert_eq!(p.runners["lean"].effort, None);
+    }
+
+    /// lean4 is lean3 with its reviewer at xhigh effort and twice the time.
+    #[test]
+    fn lean4_loads_with_pinned_hash() {
+        let p = Pipeline::load_with_prompts(LEAN4, PROMPT_FILES).unwrap();
+        assert_eq!((p.id.as_str(), p.hash.as_str()), ("lean4", LEAN4_HASH));
+        let lean = &p.runners["lean"];
+        assert_eq!(
+            (lean.effort.as_deref(), lean.timeout_secs),
+            (Some("xhigh"), 1800)
+        );
     }
 
     #[test]
@@ -736,6 +755,7 @@ requires = ["a"]
             max_tokens: Some(200),
             timeout_secs: 900,
             fallback: None,
+            effort: None,
         };
         assert_eq!(p.runners["lens"], lens);
         assert_eq!(
@@ -763,6 +783,8 @@ requires = ["a"]
         assert_ne!(edited.unwrap().hash, base);
         assert_ne!(load2("opus", "haiku").unwrap().hash, base);
         assert_ne!(load2("tokens = 200", "tokens = 300").unwrap().hash, base);
+        let xhigh = load2(r#"model = "opus""#, "model = \"opus\"\neffort = \"xhigh\"");
+        assert_ne!(xhigh.unwrap().hash, base);
         assert_eq!(
             load2("id = \"t2\"", "id = \"t2\" # note").unwrap().hash,
             base
@@ -878,6 +900,14 @@ args = { field = "verdict.decision", value = "yes" }"#;
         assert_eq!(
             err("timeout = 900", "timeout = 0"),
             "runner lens: limit timeout is 0, not at least 1"
+        );
+        assert_eq!(
+            err(r#"model = "opus""#, "model = \"opus\"\neffort = \"huge\""),
+            r#"runner lens: effort huge is not one of ["low", "medium", "high", "xhigh", "max"]"#
+        );
+        assert_eq!(
+            err(r#"cli = "codex""#, "cli = \"codex\"\neffort = \"high\""),
+            "runner second: effort is a claude runner's"
         );
         assert!(matches!(
             load2(r#"cli = "claude""#, r#"cli = "cursor""#),

@@ -1,7 +1,7 @@
 ---
 name: lane
-description: Take one Chaperone task from claim to a ready handoff (lean3 by default, v21, lean1 or lean2 when claimed so), then hand off done after the owner merges
-argument-hint: "<task key> --work <N> [--pipeline v21|lean1|lean2]"
+description: Take one Chaperone task from claim to a ready handoff (lean4 by default, v21, lean1, lean2 or lean3 when claimed so), then hand off done after the owner merges
+argument-hint: "<task key> --work <N> [--pipeline v21|lean1|lean2|lean3]"
 disable-model-invocation: true
 allowed-tools: Bash(chaperone pipeline limits *)
 ---
@@ -17,7 +17,7 @@ Limits (an error means the lane is not claimed yet: run this again after step 1)
 
 For `$G` below, write out the path `git rev-parse --absolute-git-dir` prints (a shell
 variable does not last between calls). The plan, handoff JSON and `lane-state.md` live there.
-The steps are lean3's; `findings.md` beside this file says what differs on lean2, v21 and lean1.
+The steps are lean4's, which are lean3's; `findings.md` beside this file says what differs on lean2, v21 and lean1.
 
 ## Never
 
@@ -45,7 +45,7 @@ someone (Needs you), at ready (8) and at done (9), and as step 9 says.
 - `pipeline_id` null (never claimed):
   `chaperone work claim $2 --worktree "$(git rev-parse --show-toplevel)" --branch "$(git branch --show-current)" --lease-secs 86400`,
   plus `--pipeline <id>` when the arguments name one.
-- `pipeline_id` `lean3`, `lean2`, `lean1` or `v21`, `agent` and `session` yours,
+- `pipeline_id` `lean4`, `lean3`, `lean2`, `lean1` or `v21`, `agent` and `session` yours,
   `worktree_path` and `branch` this worktree's: claimed already. If `lease_state` is not
   `active`, `chaperone work heartbeat $2`.
 - Anything else: Needs you.
@@ -75,7 +75,7 @@ concrete enough to check: the input and the result it must give. Write each as `
 (hand: <why neither can show it>)`. A docs-only change has none.
 
 `chaperone check run plan --work $2 --file "$G/plan.md"` stores the plan and its cases; on
-lean3 nothing reviews it. Run it again only after a real change to the plan, before any code.
+lean4 and lean3 nothing reviews it. Run it again only after a real change to the plan, before any code.
 If it is refused because code is already committed, go on without it.
 
 A lane whose diff changes no code skips step 3, and step 5 unless the base profile declares
