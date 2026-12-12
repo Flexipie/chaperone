@@ -6,6 +6,7 @@ mod common;
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::Barrier;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use chaperone_core::ledger::{Applied, Change, EventKind, Ledger, LedgerError, Mutation, Payload};
@@ -18,23 +19,24 @@ const EVENTS: usize = 40;
 
 /// 50 processes, 40 events each: a lane, then status changes on it. The last
 /// key goes in from two connections at once; one commits it, the other gets
-/// the same event back.
+/// the same event back. A writer retries a `busy`, as the CLI contract's
+/// `retryable: true` tells callers: the lock has no queue, so on a slow disk
+/// a writer can wait out the whole burst and give up at 5 s (#403).
 #[test]
 fn fifty_writers() {
     if let Some((path, i)) = common::child() {
         let ledger = Ledger::open(&path).unwrap();
         let who = actor(&i);
-        let created = ledger
-            .apply(&who, Some(&format!("p{i}-0")), AT, create_lane(&i))
-            .unwrap();
+        let busy = &AtomicUsize::new(0);
+        let created = retry_busy(busy, || {
+            ledger.apply(&who, Some(&format!("p{i}-0")), AT, create_lane(&i))
+        });
         let lane = committed(created).lane_id.unwrap();
         for n in 1..EVENTS - 1 {
             let key = format!("p{i}-{n}");
-            committed(
-                ledger
-                    .apply(&who, Some(&key), AT, toggle(lane, n - 1))
-                    .unwrap(),
-            );
+            committed(retry_busy(busy, || {
+                ledger.apply(&who, Some(&key), AT, toggle(lane, n - 1))
+            }));
         }
         let barrier = &Barrier::new(2);
         let key = &format!("p{i}-{}", EVENTS - 1);
@@ -44,12 +46,17 @@ fn fifty_writers() {
                 .map(|l| {
                     s.spawn(move || {
                         barrier.wait();
-                        l.apply(who, Some(key), AT, toggle(lane, EVENTS - 2))
-                            .unwrap()
+                        retry_busy(busy, || {
+                            l.apply(who, Some(key), AT, toggle(lane, EVENTS - 2))
+                        })
                     })
                 })
                 .map(|h| h.join().unwrap())
         });
+        let busy = busy.load(Ordering::Relaxed);
+        if busy > 0 {
+            eprintln!("writer {i}: {busy} busy retries");
+        }
         match (a, b) {
             (Applied::Committed(c), Applied::Replayed(r))
             | (Applied::Replayed(r), Applied::Committed(c)) => assert_eq!(c, r),
@@ -78,6 +85,20 @@ fn fifty_writers() {
         total
     );
     assert_consistent(&path);
+}
+
+fn retry_busy(busy: &AtomicUsize, apply: impl Fn() -> Result<Applied, LedgerError>) -> Applied {
+    loop {
+        match apply() {
+            // Plain SQLITE_BUSY only: a `BUSY_SNAPSHOT` (517) still fails.
+            Err(LedgerError::Sqlite(rusqlite::Error::SqliteFailure(e, _)))
+                if e.extended_code == rusqlite::ffi::SQLITE_BUSY =>
+            {
+                busy.fetch_add(1, Ordering::Relaxed);
+            }
+            applied => return applied.unwrap(),
+        }
+    }
 }
 
 /// Why the write function begins `IMMEDIATE`, shown on raw connections: two
