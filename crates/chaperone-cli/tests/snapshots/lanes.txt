@@ -1,0 +1,9 @@
+Every lane's row, needs-you first: the work item, its lane state and why, its herdr agent, its PR as GitHub has it now and its newest handoff. Reads herdr once and GitHub once (one GraphQL query for every open lane's PR and issue); a failed read leaves those fields unknown and shows in meta.source_freshness. Read-only
+
+Usage: chaperone lanes [OPTIONS]
+
+Options:
+      --all              Also lanes done more than three days ago
+      --db <DB>          Path to the ledger (defaults to chaperone/ledger.db in the user data dir)
+      --format <FORMAT>  Output format: json is one {ok, data, meta} object; jsonl is one item per line followed by a trailer that is the only line with an `ok` key [default: json] [possible values: json, jsonl]
+  -h, --help             Print help

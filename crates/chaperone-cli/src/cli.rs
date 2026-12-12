@@ -88,6 +88,16 @@ pub enum Cmd {
         #[command(flatten)]
         actor: ActorArgs,
     },
+    /// Every lane's row, needs-you first: the work item, its lane state and
+    /// why, its herdr agent, its PR as GitHub has it now and its newest
+    /// handoff. Reads herdr once and GitHub once (one GraphQL query for
+    /// every open lane's PR and issue); a failed read leaves those fields
+    /// unknown and shows in meta.source_freshness. Read-only
+    Lanes {
+        /// Also lanes done more than three days ago
+        #[arg(long)]
+        all: bool,
+    },
     /// Run `check run` diff, tests, review and verdict on the lane's commit
     /// in that order, under one hold of the lane's run lock (a second run is
     /// a conflict, exit 4), stopping at the first step refused or not
@@ -311,6 +321,7 @@ impl Cmd {
             } => Some("hook stop-failure"),
             Cmd::Hook { .. }
             | Cmd::Stats { .. }
+            | Cmd::Lanes { .. }
             | Cmd::Pipeline(_)
             | Cmd::Review(_)
             | Cmd::Doctor { .. }
