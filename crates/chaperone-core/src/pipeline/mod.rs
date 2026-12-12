@@ -64,7 +64,7 @@ pub struct Runner {
     pub effort: Option<String>,
     /// The built-in tools the session may use, sorted, each once.
     pub tools: Vec<String>,
-    /// The tokens a session may use, its four kinds summed; Codex reports
+    /// The tokens a session may use, cache reads not counted; Codex reports
     /// them only once its turn ends, so a Codex runner has none.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub max_tokens: Option<i64>,

@@ -1706,7 +1706,8 @@ pub fn cases(
 /// [`recheck`] is `due`, `input` keyed with its [`RECHECKED_FROM`], or its
 /// newest complete review is carried instead, `after_review`), as is a
 /// tree that has had the
-/// pipeline's [`ATTEMPTS`] reviews already; a due extra round
+/// pipeline's [`ATTEMPTS`] reviews already, since the head's newest
+/// `attempts_waiver` if it has one; a due extra round
 /// is written as the harness's `rounds_waiver` once nothing refuses.
 pub fn replay(
     ledger: &Ledger,
@@ -1784,16 +1785,21 @@ pub fn replay(
         "SELECT count(*) FROM events WHERE lane_id = ?1 AND kind = 'check.finished'
            AND json_extract(payload_json, '$.check') = 'review'
            AND json_extract(payload_json, '$.tree') = ?2
-           AND json_extract(payload_json, '$.profile') = ?3",
-        params![input.work, input.tree, &plan.hash],
+           AND json_extract(payload_json, '$.profile') = ?3
+           AND id > coalesce((SELECT max(id) FROM events WHERE lane_id = ?1
+             AND kind = 'check.finished'
+             AND json_extract(payload_json, '$.check') = 'attempts_waiver'
+             AND json_extract(payload_json, '$.head_sha') = ?4), 0)",
+        params![input.work, input.tree, &plan.hash, input.head],
         |r| r.get(0),
     )?;
     if done >= plan.attempts {
         return Ok(Err(Refusal::InvalidInput(format!(
             "the tree {} of commit {} has had {done} reviews by this pipeline, its limit \
-             {ATTEMPTS}; the owner can waive the findings, or the lane can push a commit that \
-             fixes the findings",
-            input.tree, input.head
+             {ATTEMPTS}; the owner can grant more with `chaperone check waive review --work {} \
+             --reason <why>`, or waive the findings, or the lane can push a commit that fixes \
+             the findings",
+            input.tree, input.head, input.work
         ))));
     }
     if let Some((rounds, note)) = grant {
