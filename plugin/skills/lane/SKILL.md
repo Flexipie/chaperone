@@ -112,7 +112,8 @@ the tree clean. Write no comment the repo's rules do not keep, and cut those you
 
 Before every verify: the review reads the smoke on the commit. A new commit whose change since
 the last passing smoke is no code, or only test files, carries that smoke: record nothing,
-verify shows it. Under 20 changed code lines (added plus removed, tests included) since the last
+verify shows the review that smoke and the commit it ran on. A skip shows it its note and the
+smoke it skipped from. Under 20 changed code lines (added plus removed, tests included) since the last
 passing smoke, when that smoke still shows the change, you may skip instead, never for the
 lane's first smoke:
 

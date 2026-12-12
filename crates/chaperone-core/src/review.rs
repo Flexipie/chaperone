@@ -565,8 +565,11 @@ pub fn prompt(p: &Planned<'_>, goal: &str, smoke: &Value, change: &str) -> Strin
     {
         let shown = serde_json::to_string_pretty(smoke).unwrap_or_default();
         prompt += &format!(
-            "## The smoke on this commit\n\n`lane_claim` is what a session recorded it ran \
-             and saw, a claim the harness did not check; null is none.\n\n{}\n",
+            "## The smoke this commit is judged on\n\n`harness` is what the harness ran on \
+             this commit and `lane_claim` what a session recorded it ran and saw, a claim the \
+             harness did not check; null is none. `from`, when present, is the smoke of the \
+             earlier `commit` that stands for this one: carried, as no code changed since, or \
+             skipped from, as `lane_claim.small_change` says with its note.\n\n{}\n",
             fenced("json", &shown)
         );
     }

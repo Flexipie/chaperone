@@ -23,9 +23,9 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
-use crate::checks::{BODY_CHARS, NOTE_CHARS, Recorded, RunInput, session_of};
+use crate::checks::{BODY_CHARS, NOTE_CHARS, Recorded, RunInput, SMALL_CHANGE, session_of};
 use crate::ledger::{Actor, Checked, Evidence, Ledger, LedgerError, Payload, Refusal, projection};
-use crate::pipeline::{Pipeline, canonical_string};
+use crate::pipeline::{Fact, Pipeline, canonical_string};
 use crate::review::{self, Agents, Facts, Planned, TRAILER, cut, fenced};
 
 /// The pipeline's check that names the verdict's runner and prompt.
@@ -255,8 +255,26 @@ fn ran(p: &Payload) -> Value {
 /// intent lens are shown it: `harness`, what `check run smoke` ran, and
 /// `lane_claim`, what a session recorded with `check record --check smoke`
 /// (on `head` or a short form of it) and the end of each evidence file it
-/// attached, read from `store`; null for none.
+/// attached, read from `store`; null for none. Where `head` carries an earlier
+/// commit's smoke or skipped from it (`smoke.from`), `from` is that commit's,
+/// with `commit`.
 pub fn smoke(
+    ledger: &Ledger,
+    store: &Evidence,
+    work: i64,
+    head: &str,
+) -> Result<Value, LedgerError> {
+    let mut shown = smoke_on(ledger, store, work, head)?;
+    if let Fact::Str(from) = ledger.project(work, Some(head))?.get("smoke.from") {
+        let mut earlier = smoke_on(ledger, store, work, from)?;
+        earlier["commit"] = json!(from);
+        shown["from"] = earlier;
+    }
+    Ok(shown)
+}
+
+/// The newest smoke on lane `work`'s commit `head` alone, as [`smoke`] shows it.
+fn smoke_on(
     ledger: &Ledger,
     store: &Evidence,
     work: i64,
@@ -289,8 +307,9 @@ pub fn smoke(
                 }
                 shown.push(json!({"path": f["path"], "end": &text[from..]}));
             }
-            let (reason, run) = (p.rest.get("reason").cloned(), p.rest.get("run").cloned());
-            json!({"outcome": p.outcome, "reason": reason, "run": run, "evidence_files": shown})
+            let field = |k: &str| p.rest.get(k).cloned();
+            let (reason, run, small) = (field("reason"), field("run"), field(SMALL_CHANGE));
+            json!({"outcome": p.outcome, "reason": reason, "run": run, "small_change": small, "evidence_files": shown})
         }
         None => Value::Null,
     };
