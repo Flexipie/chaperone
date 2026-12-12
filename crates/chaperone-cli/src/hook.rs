@@ -1,7 +1,7 @@
-//! `chaperone hook <event>`: the plugin's Claude Code hooks for the lane
-//! the session claimed last, else `CHAPERONE_WORK`, on a schema 2 pipeline
-//! (v21 on). Nudges toward the binary's commands, never gates: anything
-//! else prints nothing.
+//! `chaperone hook <event>`: the plugin's Claude Code hooks, in a session
+//! started with `CHAPERONE_WORK`, for the lane it claimed last, else that
+//! one, on a schema 2 pipeline. Denies `gh pr merge` and `work ready
+//! --yes`, and may block a stop; anything else prints nothing.
 
 use std::ffi::OsStr;
 use std::io::Read;

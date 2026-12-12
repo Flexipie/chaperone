@@ -10,10 +10,10 @@ use rusqlite::params;
 use serde::Serialize;
 use serde_json::{Map, json};
 
-use crate::checks::{BODY_CHARS, NOTE_CHARS, Recorded, RunInput};
+use crate::checks::{Recorded, RunInput};
 use crate::ledger::{Actor, Checked, Evidence, Finding, Findings, Kept, Ledger, Refusal};
 use crate::pipeline::Pipeline;
-use crate::review::{self, Agents, Planned, TRAILER, cut, fenced};
+use crate::review::{self, Agents, Planned, TRAILER, fenced};
 
 /// The pipeline's check that names the plan reviewer's runner and prompt.
 pub const CHECK: &str = "plan";
@@ -267,14 +267,7 @@ pub fn record(
     ]);
     match &session.outcome {
         Ok(found) => {
-            let mut found: Vec<_> = found
-                .iter()
-                .map(|f| Finding {
-                    title: cut(&f.title, NOTE_CHARS),
-                    body: cut(&f.body, BODY_CHARS),
-                    ..f.clone()
-                })
-                .collect();
+            let mut found: Vec<_> = found.iter().map(review::stored).collect();
             if let Some((n, cap)) = over_cap(&plan.text, cap)
                 && !found
                     .iter()
