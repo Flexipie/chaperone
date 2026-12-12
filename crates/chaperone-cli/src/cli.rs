@@ -176,8 +176,7 @@ pub enum Cmd {
 pub enum HookEvent {
     /// The lane's state, gates not passing yet and commands, as context
     SessionStart,
-    /// Deny `gh pr merge` and `chaperone work ready --yes`, and off v21
-    /// `gh pr create` and `gh pr edit`
+    /// Deny `gh pr merge` and `chaperone work ready --yes`
     PreBash,
     /// Block a stop once the branch moved past the lane's ready handoff
     Stop,
