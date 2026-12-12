@@ -643,7 +643,10 @@ needs you". The recheck is one session on the `recheck_lean` check, shown only t
 change, the diff since the reviewed commit (the whole change after a rebase or a merge of the
 base) and that review's findings that block and are not disputed; it rules each `fixed` or
 `open` and decides yes or no, and a key not offered, one ruled twice, a blank why or no decision
-is no answer. Else a tree that already has
+is no answer. With `[limits] recheck_findings` (lean4) it is also shown the smoke and may raise
+`blocker` and `risk` findings on the fix (events.md, `review`): the next recheck is offered them
+beside the fresh review's, a recheck is due while any of them blocks, and after the last one
+they stay open for the owner, as the fresh review's do. Else a tree that already has
 `review_attempts` reviews by this pipeline, complete or not, is refused (`invalid_input`,
 naming the limit): a lens that fails every time would otherwise make each rerun pay for the
 others again, so the owner waives the findings or the lane pushes a commit that changes the

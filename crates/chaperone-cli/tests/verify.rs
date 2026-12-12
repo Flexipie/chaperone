@@ -2385,6 +2385,125 @@ fn a_lean2_lane_is_ready_with_what_two_rechecks_left_open() {
     assert_eq!(lane.events("payload_json->>'check' = 'tests'"), 0);
 }
 
+/// `runs` with the recheck ruling each `(finding, verdict)`, raising `raised` and deciding
+/// `decision`.
+fn recheck_raising(
+    l: &Lane,
+    runs: &Value,
+    ruled: &[(&Value, &str)],
+    raised: Value,
+    decision: &str,
+) {
+    let rulings: Vec<_> = ruled
+        .iter()
+        .map(|(f, v)| json!({"key": key(f), "verdict": v, "why": "lib.rs:2"}))
+        .collect();
+    let said = json!({"rulings": rulings, "findings": raised, "decision": decision, "why": "w",
+        "proven": ["p"], "not_proven": []});
+    let mut runs = runs.clone();
+    runs.as_array_mut()
+        .unwrap()
+        .insert(0, says("# Recheck the fix", said));
+    script(l, &runs);
+}
+
+/// A blocker on lib.rs line `line` titled `title`.
+fn blocker_at(title: &str, line: u64) -> Value {
+    json!({"severity": "blocker", "title": title, "body": "lib.rs:2 fails on x", "path": "lib.rs",
+        "line": line})
+}
+
+/// lean4 (#435): the recheck of a fix is shown the smoke and raises the fix's own bug on a line
+/// the fix added, which blocks and makes its yes a no; one on a line the fix did not touch is
+/// kept as a question. The lane cannot defer it; the next recheck is offered it, and when that
+/// last recheck leaves it open the lane hands off ready with it open for the owner, no extra
+/// round. lean3's recheck still raises nothing: an answer with findings is no answer.
+#[test]
+fn a_lean4_recheck_raises_the_fixs_own_bug_and_leaves_it_to_the_owner() {
+    let runs = lean("no", risk("r"), json!([]));
+    let lane = claimed_in("lean4", runs.clone(), "");
+    lane.plan("1. do it\n");
+    lane.commit();
+    lane.smoke();
+    assert_eq!(lane.verify()["stopped"]["check"], "review");
+    let r = titled(&lane, "r");
+    let fix = commit_lib(&lane, "a\nfix\n");
+    lane.smoke();
+    let raised = json!([blocker_at("b", 2), blocker_at("o", 1)]);
+    recheck_raising(&lane, &runs, &[(&r, "fixed")], raised, "yes");
+    let why = lane.verify()["stopped"]["why"].clone();
+    assert!(
+        why.as_str().unwrap().contains("(1 of 2 rechecks used)"),
+        "{why}"
+    );
+    let review = lane.review();
+    assert_eq!(review["verdict"]["decision"], "no");
+    let said = review["verdict"]["why"].as_str().unwrap();
+    assert!(
+        said.starts_with("It raised a blocker in the fix: b. "),
+        "{said}"
+    );
+    let b = titled(&lane, "b");
+    let o = review["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["title"] == "o");
+    let o = o.unwrap();
+    assert_eq!(
+        (&b["severity"], &b["blocks"]),
+        (&json!("blocker"), &json!(true))
+    );
+    assert_eq!(
+        (&b["head_sha"], &review["rechecked_from"]),
+        (&json!(fix), &r["check_event_id"])
+    );
+    let kept = (&o["severity"], &o["raised_as"], &o["outside_fix"]);
+    assert_eq!(kept, (&json!("question"), &json!("blocker"), &json!(true)));
+    assert_eq!(titled(&lane, "r")["status"], "fixed");
+    let prompt = &lane.prompts("# Recheck the fix")[0];
+    assert!(
+        prompt.contains("## The smoke this commit is judged on"),
+        "{prompt}"
+    );
+    assert_eq!(defer_one(&lane, &b), 1);
+
+    commit_lib(&lane, "a\nfix\nfix2\n");
+    lane.smoke();
+    recheck_raising(&lane, &runs, &[(&b, "open")], json!([]), "no");
+    let why = lane.verify()["stopped"]["why"].clone();
+    let spent = "the verdict is not yes; the lane's reviews are spent";
+    assert!(why.as_str().unwrap().starts_with(spent), "{why}");
+    let prompt = &lane.prompts("# Recheck the fix")[1];
+    assert!(
+        prompt.contains(&key(&b)) && !prompt.contains(&key(&r)),
+        "{prompt}"
+    );
+    assert_eq!(lane.sessions(), 3);
+    assert_eq!(grants(&lane), 0);
+    assert_eq!(titled(&lane, "b")["blocks"], true);
+    assert_eq!(lane.handoff().0, 0);
+
+    let lane = claimed_in("lean3", runs.clone(), "");
+    lane.plan("1. do it\n");
+    lane.commit();
+    lane.smoke();
+    lane.verify();
+    let r = titled(&lane, "r");
+    commit_lib(&lane, "a\nfix\n");
+    lane.smoke();
+    recheck_raising(
+        &lane,
+        &runs,
+        &[(&r, "fixed")],
+        json!([blocker_at("b", 2)]),
+        "no",
+    );
+    assert_eq!(lane.verify()["stopped"]["why"], "review not complete");
+    let prompt = &lane.prompts("# Recheck the fix")[0];
+    assert!(!prompt.contains("## The smoke"), "{prompt}");
+}
+
 /// lean4's reviewer runs at xhigh effort and lean3's at the CLI's default, each with no user
 /// CLAUDE.md (`--safe-mode`), and the review's row records the effort.
 #[test]

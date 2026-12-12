@@ -312,6 +312,7 @@ fn review_one(
     let review = review::run(
         &plan.lenses,
         plan.disputes.is_some(),
+        !plan.recheck_findings,
         agents,
         dir,
         &facts,

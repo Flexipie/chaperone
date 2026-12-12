@@ -156,7 +156,8 @@ Not while an open question is unanswered (Needs you).
   never rerun the whole suite yourself: verify runs it once more on the fix.
 - `review`, "N finding(s) still block": `chaperone finding list --work $2`, the ones with
   `blocks`. Weigh each (`judgement.md`, "Weighing a finding") and fix every one that holds,
-  at the root, in one go; then 5 and verify, which rechecks the fix against them. Up to
+  at the root, in one go; then 5 and verify, which rechecks the fix against them (on lean4 the
+  recheck may also raise new ones on the fix's own lines; the next fix answers those too). Up to
   `rechecks` fixes; no dispute or deferral. "review not complete": verify again.
 - `verdict`, "the verdict is not yes; the lane's reviews are spent": go to 7, then hand off
   ready; the PR body lists what is still open and the owner judges it at merge.
