@@ -127,9 +127,9 @@ Every write except `migrate` and `hook` also takes `--agent` and `--session`, an
 | `spec update` | `<spec> --file <path\|-> --reason <r> [--expected-version <n>]` | write |
 | `spec approve` | `<spec>` | write |
 | `spec decide` | `<spec> [--slice <n>] [--key <k>] --question <q> --answer <a> [--where <w>]` | write |
-| `check record` | `--work <id> --check plan_check\|quality_gate\|merge_verdict\|smoke\|kept_tests\|review_round\|size_waiver\|rounds_waiver --head <sha> --outcome ran\|skipped [--reason <r>] [--decision yes\|no] [--findings <n>] [--evidence <file>]... [--run <script>] [--note <text>]` (a `size_waiver` or `rounds_waiver` is refused here, having no `--lines` or `--rounds`: `check waive size` and `check waive rounds` record them) | write |
+| `check record` | `--work <id> --check plan_check\|quality_gate\|merge_verdict\|smoke\|kept_tests\|review_round\|size_waiver\|rounds_waiver\|attempts_waiver --head <sha> --outcome ran\|skipped [--reason <r>] [--decision yes\|no] [--findings <n>] [--evidence <file>]... [--run <script>] [--note <text>]` (a `size_waiver` or `rounds_waiver` is refused here, having no `--lines` or `--rounds`: `check waive size` and `check waive rounds` record them; an `attempts_waiver` here is `check waive review`'s, from a session that never held the lane) | write |
 | `check run` | `diff\|tests\|review\|verdict\|plan\|smoke --work <id> [--file <plan>]` | write |
-| `check waive` | `plan --work <id> --reason <r>`, `size --work <id> [--lines <n>] --reason <r>`, `rounds --work <id> --rounds <n> --reason <r>` | write |
+| `check waive` | `plan --work <id> --reason <r>`, `size --work <id> [--lines <n>] --reason <r>`, `rounds --work <id> --rounds <n> --reason <r>`, `review --work <id> --reason <r>` | write |
 | `check overturn` | `plan\|size --work <id> --reason <r>` | write |
 | `check prune` | | read, removes directories |
 | `verify` | `--work <id>` | write |
@@ -650,9 +650,10 @@ is no answer. With `[limits] recheck_findings` (lean4) it is also shown the smok
 beside the fresh review's, a recheck is due while any of them blocks, and after the last one
 they stay open for the owner, as the fresh review's do. Else a tree that already has
 `review_attempts` reviews by this pipeline, complete or not, is refused (`invalid_input`,
-naming the limit): a lens that fails every time would otherwise make each rerun pay for the
-others again, so the owner waives the findings or the lane pushes a commit that changes the
-tree. Else it asks `--version` of each CLI a session on this diff uses (`claude`,
+naming the limit and `chaperone check waive review --work <id> --reason <why>`): a lens that
+fails every time would otherwise make each rerun pay for the others again, so the owner grants
+more on the commit (counted after its newest `attempts_waiver`), waives the findings, or the lane
+pushes a commit that changes the tree. Else it asks `--version` of each CLI a session on this diff uses (`claude`,
 `codex`; a lens skipped for size, below, uses none), the first of that name on `PATH`, run by its full path, reads the commit's files as
 `diff` does and their merge base in the lane's worktree, makes a fresh checkout as `tests`
 does (removed when the command ends), and reads `git diff <merge base> <commit>` there,
@@ -703,8 +704,9 @@ only when its turn ends, so the timeout is its only bound). A Claude session run
 message's input, cache read, cache write and output tokens, the largest the stream reports for it
 (an `assistant` line's output is partial, the message's `message_delta` has the final count;
 on a real session the four sums equal the result's `modelUsage`), and once the
-sum passes the runner's `tokens_limit` it stops the session as at its deadline: the run failed
-`max_tokens` ("used N tokens, past its cap of M"), and its usage row has the tokens counted. It is also shown every earlier finding of the lane's complete
+sum of input, cache write and output (cache reads re-read the same context each turn and do not
+count, #440) passes the runner's `tokens_limit` it stops the session as at its deadline: the run failed
+`max_tokens` ("used N tokens, past its cap of M"), and its usage row has all four kinds it streamed. It is also shown every earlier finding of the lane's complete
 harness reviews, keyed `<review event id>/<finding_key>`, with its status and the reason of its
 newest move (every lens is shown them too, without bodies), and may rule `fixed` only on one
 still open or verified with a blocking severity, and `verified` or `refuted` only on a
@@ -842,6 +844,13 @@ It prints what `check record` prints.
 `rounds_waiver` the same way (`rounds` `<n>`, above 0), refused from any session that has held
 the lane; the newest one, the owner's or the harness's extra round, is that lane's limit, in place of the pipeline's. `--rounds` is
 required with `rounds` and refused with `plan` and `size`, as `--lines` is refused with `rounds`.
+
+`check waive review` is the owner's grant of more review sessions on the commit the lane is on
+(#440), for a head whose reviews used `review_attempts` without finishing. It appends one
+`attempts_waiver` the same way (no field but `note`), refused from any session that has held the
+lane; the `review_attempts` refusal counts that commit's reviews after its newest one, so the
+lane gets the pipeline's `review_attempts` again there and on no other commit. The same
+`--reason` again on the same commit replays the first; `--lines` and `--rounds` are refused with it.
 
 On v21, lean2, lean3 and lean4 (#390; not lean1, #377) the ready row also needs `pr_review_labelled` (#349), last: `pr_review.unlabelled`, the
 findings of the lane's newest daisy `pr_review` that ran (by job) still `open` with no

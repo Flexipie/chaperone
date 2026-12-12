@@ -795,7 +795,7 @@ pub enum CheckCmd {
     /// The lane writes its own plan waiver only when the check cannot run
     /// (the head's harness diff changes code, or its plan sessions used
     /// plan_attempts with no answer) and its size reason (no --lines); the
-    /// owner can overturn either. rounds, and --lines, are the owner's
+    /// owner can overturn either. rounds, review, and --lines, are the owner's
     Waive {
         kind: WaiveKind,
         #[arg(long)]
@@ -842,6 +842,8 @@ pub enum WaiveKind {
     Size,
     /// The `review_rounds` cap on fresh reviews, raised to --rounds for this lane alone (v21 on)
     Rounds,
+    /// The `review_attempts` cap on the commit the lane is on: its reviews count from here
+    Review,
 }
 
 /// The waivers the owner may overturn

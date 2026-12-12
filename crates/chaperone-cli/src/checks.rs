@@ -15,9 +15,9 @@ use std::time::{Duration, Instant};
 
 use chaperone_core::cases;
 use chaperone_core::checks::{
-    Attached, AttentionInput, CheckInput, EscapeInput, FindingMove, LaneFinding, NOTE_CHARS,
-    ROUNDS_WAIVER, RunInput, SIZE_WAIVER, SMALL_CHANGE, SMOKE_SKIP_LINES, evidence_ok, line_break,
-    sha_ok,
+    ATTEMPTS_WAIVER, Attached, AttentionInput, CheckInput, EscapeInput, FindingMove, LaneFinding,
+    NOTE_CHARS, ROUNDS_WAIVER, RunInput, SIZE_WAIVER, SMALL_CHANGE, SMOKE_SKIP_LINES, evidence_ok,
+    line_break, sha_ok,
 };
 use chaperone_core::child;
 use chaperone_core::git::{self, ChangedFile};
@@ -175,6 +175,7 @@ pub fn check(ledger: &Ledger, db: &Path, cmd: CheckCmd) -> Result<Outcome, CliEr
             let limit = match (kind, lines, rounds) {
                 (WaiveKind::Size, n, None) => Some((SIZE_WAIVER, n)),
                 (WaiveKind::Rounds, None, Some(n)) => Some((ROUNDS_WAIVER, Some(n))),
+                (WaiveKind::Review, None, None) => Some((ATTEMPTS_WAIVER, None)),
                 (WaiveKind::Plan, None, None) => None,
                 (WaiveKind::Rounds, _, None) => {
                     return Err(refuse("check waive rounds needs --rounds".into()));

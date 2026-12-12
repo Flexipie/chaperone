@@ -1,4 +1,4 @@
-Waive a check the harness runs for a lane that cannot pass it now: the plan check of a lane that coded before its plan was attacked, or the size cap of a lane whose change only makes sense whole. The lane writes its own plan waiver only when the check cannot run (the head's harness diff changes code, or its plan sessions used plan_attempts with no answer) and its size reason (no --lines); the owner can overturn either. rounds, and --lines, are the owner's
+Waive a check the harness runs for a lane that cannot pass it now: the plan check of a lane that coded before its plan was attacked, or the size cap of a lane whose change only makes sense whole. The lane writes its own plan waiver only when the check cannot run (the head's harness diff changes code, or its plan sessions used plan_attempts with no answer) and its size reason (no --lines); the owner can overturn either. rounds, review, and --lines, are the owner's
 
 Usage: chaperone check waive [OPTIONS] --work <WORK> --reason <REASON> <KIND>
 
@@ -8,6 +8,7 @@ Arguments:
           - plan:   The plan check, on the commit the lane is on (none before v20)
           - size:   The `code_lines` cap, raised to --lines for this lane alone (v20's gate reads it)
           - rounds: The `review_rounds` cap on fresh reviews, raised to --rounds for this lane alone (v21 on)
+          - review: The `review_attempts` cap on the commit the lane is on: its reviews count from here
 
 Options:
       --db <DB>

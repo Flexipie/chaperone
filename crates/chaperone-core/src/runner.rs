@@ -82,7 +82,9 @@ pub struct Ask<'a> {
     pub effort: Option<&'a str>,
     pub tools: &'a [&'a str],
     pub dir: &'a Path,
-    /// The tokens the session may use, its four kinds summed.
+    /// The tokens the session may use: its uncached input, cache writes and
+    /// output summed. Cache reads re-read the same context each turn, so
+    /// they do not count.
     pub max_tokens: u64,
 }
 
@@ -186,7 +188,8 @@ const MODEL_USAGE: [&str; 4] = [
 ];
 
 impl Stream {
-    /// Reads one line of the stream; false once its tokens pass `cap`.
+    /// Reads one line of the stream; false once its tokens, cache reads
+    /// not counted, pass `cap`.
     fn line(&mut self, line: &[u8], cap: u64) -> bool {
         let Ok(event) = serde_json::from_slice::<Value>(line) else {
             return true;
@@ -219,7 +222,11 @@ impl Stream {
             },
             _ => return true,
         }
-        let used = self.messages.values().flat_map(|(_, c)| c).sum();
+        let used = self
+            .messages
+            .values()
+            .map(|(_, c)| c[0] + c[2] + c[3])
+            .sum();
         if used > cap {
             self.over = Some(used);
             return false;
@@ -386,7 +393,7 @@ impl Agent {
     /// for a sandbox key drops it without a word in `-p` mode, and nothing
     /// here checks the version yet. Its tokens are counted from each
     /// message's usage as it streams (output as far as reported), and past
-    /// `max_tokens` the session is stopped.
+    /// `max_tokens`, cache reads not counted, the session is stopped.
     pub fn claude(&self, ask: &Ask<'_>, deadline: Instant) -> Result<Answer, RunError> {
         let mut cmd = self.command(ask.dir);
         cmd.args([

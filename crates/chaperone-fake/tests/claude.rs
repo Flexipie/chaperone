@@ -226,8 +226,24 @@ fn a_broken_cli_is_refused() {
     assert!(matches!(err, RunError::Io(_)), "{err:?}");
 }
 
-/// A session past its tokens is stopped where it is, not at its end, and
-/// what it used so far is kept, each message counted once.
+/// A `claude` in `dir` that prints `stream`, one JSON line each, then runs `then`.
+fn streams(dir: &Path, stream: &[Value], then: &str) -> Agent {
+    let lines: Vec<String> = stream.iter().map(Value::to_string).collect();
+    let script = format!(
+        "#!/bin/sh\n[ \"$1\" = --version ] && {{ echo '1 (sh)'; exit 0; }}\n\
+         cat > /dev/null\ncat <<'EOF'\n{}\nEOF\n{then}\n",
+        lines.join("\n")
+    );
+    let bin = dir.join("claude");
+    std::fs::write(&bin, script).unwrap();
+    std::fs::set_permissions(&bin, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    let path = std::env::var_os("PATH").unwrap();
+    Agent::probe(bin, [("PATH".into(), path)], soon()).unwrap()
+}
+
+/// A session past its tokens, cache reads not counted, is stopped where it
+/// is, not at its end, and what it used so far is kept, each message
+/// counted once, its cache reads too.
 #[test]
 fn a_session_past_its_tokens_is_stopped() {
     let dir = tempfile::tempdir().unwrap();
@@ -245,7 +261,7 @@ fn a_session_past_its_tokens_is_stopped() {
     let begin = json!({"type": "stream_event", "event": {"type": "message_start",
         "message": {"id": "b", "model": "m", "usage": usage(0)}}});
     let delta = json!({"type": "stream_event", "event": {"type": "message_delta",
-        "usage": usage(23)}});
+        "usage": usage(1000)}});
     let stream = [
         init,
         // A later line with less is partial: each kind keeps its largest.
@@ -255,17 +271,7 @@ fn a_session_past_its_tokens_is_stopped() {
         message("b", 580),
         delta,
     ];
-    let lines: Vec<String> = stream.iter().map(Value::to_string).collect();
-    let script = format!(
-        "#!/bin/sh\n[ \"$1\" = --version ] && {{ echo '1 (sh)'; exit 0; }}\n\
-         cat > /dev/null\ncat <<'EOF'\n{}\nEOF\nsleep 30\n",
-        lines.join("\n")
-    );
-    let bin = dir.path().join("claude");
-    std::fs::write(&bin, script).unwrap();
-    std::fs::set_permissions(&bin, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
-    let path = std::env::var_os("PATH").unwrap();
-    let agent = Agent::probe(bin, [("PATH".into(), path)], soon()).unwrap();
+    let agent = streams(dir.path(), &stream, "sleep 30");
     let start = Instant::now();
     let schema = json!({});
     let err = agent
@@ -285,12 +291,28 @@ fn a_session_past_its_tokens_is_stopped() {
     };
     assert_eq!(
         (subtype.as_str(), message.as_str()),
-        ("max_tokens", "used 1012 tokens, past its cap of 1000")
+        ("max_tokens", "used 1009 tokens, past its cap of 1000")
     );
     assert_eq!(run.session_id.as_deref(), Some("s1"));
     let usage = json!({"m": {"inputTokens": 2, "cacheReadInputTokens": 980,
-        "cacheCreationInputTokens": 4, "outputTokens": 26}});
+        "cacheCreationInputTokens": 4, "outputTokens": 1003}});
     assert_eq!(run.model_usage, usage);
+}
+
+/// A session past its cap only in cache reads runs to its answer.
+#[test]
+fn a_session_past_its_cap_only_in_cache_reads_completes() {
+    let dir = tempfile::tempdir().unwrap();
+    let message = json!({"type": "assistant", "message": {"id": "a", "model": "m", "usage": {
+        "input_tokens": 1, "cache_read_input_tokens": 5000,
+        "cache_creation_input_tokens": 2, "output_tokens": 30}}});
+    let found = json!({"findings": []});
+    let done: Value = serde_json::from_str(&result(found.clone())).unwrap();
+    let agent = streams(dir.path(), &[message, done], "");
+    let answer = agent
+        .claude(&ask("go", &json!({}), dir.path()), soon())
+        .unwrap();
+    assert_eq!(answer.output, found);
 }
 
 #[test]

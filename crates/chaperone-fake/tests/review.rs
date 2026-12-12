@@ -5,7 +5,9 @@
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use chaperone_core::checks::{BlockingFinding, CheckInput, FindingMove, Recorded, RunInput};
+use chaperone_core::checks::{
+    ATTEMPTS_WAIVER, BlockingFinding, CheckInput, FindingMove, Recorded, RunInput,
+};
 use chaperone_core::git::ChangedFile;
 use chaperone_core::ledger::{Actor, Evidence, Findings, Kept, Ledger, Refusal};
 use chaperone_core::pipeline::{Fact, Pipeline};
@@ -573,7 +575,7 @@ fn an_unproven_risk_does_not_block() {
 /// A verifier that fails rules on nothing: every finding stays open and
 /// the review is not complete, so the same commit runs again, up to the
 /// pipeline's `review_attempts`; past it the run is refused and starts
-/// nothing.
+/// nothing until the owner's `attempts_waiver` on that commit.
 #[test]
 fn a_verifier_that_fails_leaves_findings_open() {
     let (claude, codex) = scripts(|_, _| json!({"when": "LENS verifier", "exit": 2}));
@@ -595,12 +597,29 @@ fn a_verifier_that_fails_leaves_findings_open() {
         said,
         format!(
             "the tree {} of commit {head} has had 2 reviews by this pipeline, its limit \
-             review_attempts; the owner can waive the findings, or the lane can push a commit \
+             review_attempts; the owner can grant more with `chaperone check waive review \
+             --work 1 --reason <why>`, or waive the findings, or the lane can push a commit \
              that fixes the findings",
             "3".repeat(40)
         )
     );
+    let owner = Actor {
+        agent: Some("owner".into()),
+        session: Some("o1".into()),
+    };
+    let waive = |who: &Actor, head: &str| {
+        ledger.limit_waive(who, 1, head, ATTEMPTS_WAIVER, None, "capped on cache reads")
+    };
+    let Err(Refusal::InvalidInput(said)) = waive(&lane_session(), &head).unwrap() else {
+        panic!("the lane waived its own attempts");
+    };
+    assert!(said.contains("has held lane 1"), "{said}");
+    waive(&owner, &"4".repeat(40)).unwrap().unwrap();
+    assert!(record(&env, &ledger).is_err());
     assert_eq!(calls(&env), before);
+    waive(&owner, &head).unwrap().unwrap();
+    let third = record(&env, &ledger).unwrap();
+    assert!(third.event_id > again.event_id && calls(&env) > before);
 }
 
 /// One lens that stops on a limit makes the review not complete, and
