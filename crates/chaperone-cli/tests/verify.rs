@@ -2122,11 +2122,16 @@ fn recheck(l: &Lane, runs: &Value, found: &[Value], verdict: &str, decision: &st
 
 /// Lane `l` defers finding `f`: the exit code.
 fn defer_one(l: &Lane, f: &Value) -> i32 {
+    deferral(l, f).0
+}
+
+/// Lane `l` defers finding `f`: the exit code and the output.
+fn deferral(l: &Lane, f: &Value) -> (i32, Value) {
     let event = f["check_event_id"].to_string();
     let key = f["finding_key"].as_str().unwrap();
     let args = ["finding", "waive", &event, key, "--kind", "deferred"];
     let args = [&args[..], &["--ref", "recheck", "--reason", "r"]].concat();
-    l.run("lane", &args).0
+    l.run("lane", &args)
 }
 
 /// A commit on main with `file`, merged into the lane's branch.
@@ -2177,7 +2182,7 @@ fn a_lean1_fix_is_rechecked_once() {
         assert_eq!(titled(&lane, title)["status"], "fixed");
         let prompt = &lane.prompts("# Recheck the fix")[0];
         assert!(
-            prompt.contains(&format!("`git diff {first} {fixed}`")),
+            prompt.contains(&format!("the diff from {first} to {fixed}")),
             "{prompt}"
         );
         assert!(prompt.contains(&key(&f)), "{prompt}");
@@ -2427,6 +2432,20 @@ fn a_lean4_recheck_raises_the_fixs_own_bug_and_leaves_it_to_the_owner() {
     lane.smoke();
     assert_eq!(lane.verify()["stopped"]["check"], "review");
     let r = titled(&lane, "r");
+    // A finding no recheck has ruled on is not deferred; one a recheck ruled on is refused by
+    // lean4's own rule: the lane fixes it or leaves it to the owner.
+    let refused = |f: &Value| {
+        let (code, out) = deferral(&lane, f);
+        assert_eq!(code, 1, "{out}");
+        let out = out.to_string();
+        let spends = "the lane fixes a review finding or leaves it open for the owner";
+        match out.contains(spends) {
+            true => "spends",
+            false if out.contains("has not been rechecked") => "unrechecked",
+            false => panic!("{out}"),
+        }
+    };
+    assert_eq!(refused(&r), "unrechecked");
     let fix = commit_lib(&lane, "a\nfix\n");
     lane.smoke();
     let raised = json!([blocker_at("b", 2), blocker_at("o", 1)]);
@@ -2466,7 +2485,7 @@ fn a_lean4_recheck_raises_the_fixs_own_bug_and_leaves_it_to_the_owner() {
         prompt.contains("## The smoke this commit is judged on"),
         "{prompt}"
     );
-    assert_eq!(defer_one(&lane, &b), 1);
+    assert_eq!(refused(&b), "unrechecked");
 
     commit_lib(&lane, "a\nfix\nfix2\n");
     lane.smoke();
@@ -2482,7 +2501,10 @@ fn a_lean4_recheck_raises_the_fixs_own_bug_and_leaves_it_to_the_owner() {
     assert_eq!(lane.sessions(), 3);
     assert_eq!(grants(&lane), 0);
     assert_eq!(titled(&lane, "b")["blocks"], true);
+    assert_eq!(refused(&b), "spends");
     assert_eq!(lane.handoff().0, 0);
+    waive(&lane, &b, "scope");
+    assert_eq!(titled(&lane, "b")["blocks"], false);
 
     let lane = claimed_in("lean3", runs.clone(), "");
     lane.plan("1. do it\n");

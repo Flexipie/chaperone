@@ -242,7 +242,8 @@ The lane itself may make one `waive` (#340): `--kind deferred`, with `--ref` the
 forbids the edit or the follow-up issue, on an `open` or `verified` finding of a harness review
 it cannot fix in this lane. Refused on a disputed one (it waits for its ruling), another check's,
 and one that is the owner's (titled `owner:`, overturned, or disputed twice); on a pipeline with
-`rechecks` (lean1), also one whose review no complete recheck has ruled on (`rechecked_from`),
+`rechecks` (lean1), also one whose review no complete recheck has ruled on (`rechecked_from`; for a finding a
+recheck raised, a later recheck of the same fresh review),
 so the lane defers only what the recheck of its fix left open; on a pipeline with a `review_spent`
 gate (lean2) the lane may neither defer nor dispute a review finding, which would spend its
 rechecks unfixed. It stops blocking,
@@ -311,7 +312,8 @@ A lane with neither shows no such lines.
 harness reviews (`check.finished` `review` from the harness with `complete: true`), of any
 commit, of its newest plan check (#221) and of its newest daisy `pr_review` that ran (#349), as items `{check_event_id, check, finding_key,
 severity, title, body, path, line, head_sha, status, reason, waiver, waiver_ref, blocks, disputed,
-outcome, fixed_in, same_as}` (`fixed_in`: the commit a `fixed` label names, #418). `check` is `review`, `plan_check` or
+outcome, fixed_in, same_as, body_truncated}` (`fixed_in`: the commit a `fixed` label names, #418;
+`body_truncated`: its body was cut to 600 characters, false where the stored finding does not say, #434). `check` is `review`, `plan_check` or
 `pr_review` (a daisy finding never `blocks`); `reason` is that of the finding's newest move, null when it has none, and `waiver`
 that move's waiver kind (#235) and `waiver_ref` its ref (#340), null when it has none; `disputed` is whether the lane has ever disputed it (#339); `outcome` the label of its newest
 move when that is a `finding label` (#326), and `same_as` the earlier finding the verifier ruled
@@ -1008,9 +1010,8 @@ and opens the ledger read-only for every event but `stop-failure` and `prompt` (
 status, pipeline, branch, head, PR, the ready gates not passing yet (as the lane page reads them)
 and the lane's commands. `pre-bash` splits a Bash `tool_input.command` at `&&`, `||`, `;`, `|`, newlines,
 `$(`, parentheses and backticks, drops each part's leading `VAR=value` words, and denies a part
-that starts `gh pr merge` or `chaperone work ready` with `--yes` later in it, and on a lane not on
-v21 one that starts `gh pr create` or `gh pr edit`, naming the command to run instead. A v21 lane may
-open or edit its PR with gh when `pr open` will not; it records the PR in its ready handoff's
+that starts `gh pr merge` or `chaperone work ready` with `--yes` later in it, naming the command to
+run instead. A lane may open or edit its PR with gh when `pr open` will not; it records the PR in its ready handoff's
 `pull_request`. `stop` blocks once (never with `stop_hook_active`) when the newest handoff is ready and
 the branch tip, read as a ready handoff reads it, is not its commit. On a done lane it blocks once, naming the first `queued` item on the lane's spec and lane key by `lane_pos` (none for a lane with no lane key), and tells the agent to branch fresh off the base and invoke `chaperone:lane` for it (#393: spawn prompts a lane with several keys for its first only). After printing its answer, `stop` records the lane session's tokens, every turn, so the lane never has to: `usage report --work <lane>`'s write, on its own writable open, reading only the folder of the hook's `transcript_path` (that session's project folder, its sessions matched by first `cwd` as always, and their subagents), since reading every transcript under `~/.claude` can pass the hook's 10 s timeout. It waits at most 5 s for it (a busy ledger is left, with whole events written, and the next turn adds the rest). Without a `transcript_path` it records nothing, any error is ignored, and with `DAISY_CLI_READONLY=1` it skips this write and stays a read. `stop-failure` records
 `attention.recorded` type `stopped`, by `orchestrator`, its note the hook's `error`, as

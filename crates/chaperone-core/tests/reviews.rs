@@ -163,3 +163,42 @@ fn the_cases_say_when_no_plan_check_ran_or_it_was_waived() {
     assert!(got.contains("The plan check was waived:"), "{got}");
     assert!(got.contains("coded first"), "{got}");
 }
+
+/// A daisy finding's `body_truncated` is a strict bool: daisy's missing
+/// value reads false, and a body chaperone cuts reads true; `finding list`
+/// shows it.
+#[test]
+fn a_pr_review_finding_says_whether_its_body_was_cut() {
+    let dir = tempfile::tempdir().unwrap();
+    let (ledger, lane) = lane(&dir);
+    let mut pr = view(11, true, "reviewed");
+    pr["source"] = json!("pr");
+    pr["branch"] = Value::Null;
+    pr["pr_ref"] = json!("o/r#5");
+    let finding = |id: &str, body: String, cut: Option<bool>| {
+        let mut f = json!({"id": id, "severity": "nit", "title": id, "body": body, "path": "a.rs"});
+        if let Some(cut) = cut {
+            f["body_truncated"] = json!(cut);
+        }
+        f
+    };
+    pr["findings"] = json!([
+        finding("missing", "b".into(), None),
+        finding("daisy", "b".into(), Some(true)),
+        finding("long", "x".repeat(601), Some(false)),
+    ]);
+    ledger.review_record(&lane, 1, 11, &pr).unwrap().unwrap();
+    let found = ledger.lane_findings(1).unwrap();
+    let cut: Vec<_> = found
+        .iter()
+        .map(|f| (f.finding_key.as_str(), f.body_truncated, f.body.len()))
+        .collect();
+    assert_eq!(
+        cut,
+        [
+            ("missing", false, 1),
+            ("daisy", true, 1),
+            ("long", true, 600)
+        ]
+    );
+}

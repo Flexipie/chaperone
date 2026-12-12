@@ -284,6 +284,9 @@ pub struct LaneFinding {
     pub fixed_in: Option<String>,
     /// `<event>/<key>` of the earlier finding the verifier ruled it repeats.
     pub same_as: Option<String>,
+    /// Its body was cut to 600 characters; false where the review that
+    /// raised it did not say.
+    pub body_truncated: bool,
 }
 
 /// The SQL condition on a `findings` row raised by a complete harness
@@ -1310,18 +1313,18 @@ impl Ledger {
                         ));
                     };
                     let mut rest = Map::new();
-                    for k in ["line", "lenses", "verified", "body_truncated"] {
+                    for k in ["line", "lenses", "verified"] {
                         rest.insert(k.into(), f.get(k).cloned().unwrap_or(Value::Null));
                     }
+                    let body = text("body").unwrap_or("");
+                    let cut = f.get("body_truncated").and_then(Value::as_bool) == Some(true)
+                        || crate::review::cuts(body, BODY_CHARS);
+                    rest.insert("body_truncated".into(), json!(cut));
                     list.push(Finding {
                         finding_key: id.into(),
                         severity: severity.into(),
                         title: title.into(),
-                        body: text("body")
-                            .unwrap_or("")
-                            .chars()
-                            .take(BODY_CHARS)
-                            .collect(),
+                        body: crate::review::cut(body, BODY_CHARS),
                         path: text("path").map(String::from),
                         rest,
                     });
@@ -1719,7 +1722,11 @@ pub(crate) fn findings_where(
                     (SELECT json_extract(j.value, '$.same_as')
                        FROM events e, json_each(e.payload_json, '$.findings') j
                       WHERE e.id = f.check_event_id
-                        AND json_extract(j.value, '$.finding_key') = f.finding_key)
+                        AND json_extract(j.value, '$.finding_key') = f.finding_key),
+                    coalesce((SELECT json_extract(j.value, '$.body_truncated')
+                       FROM events e, json_each(e.payload_json, '$.findings') j
+                      WHERE e.id = f.check_event_id
+                        AND json_extract(j.value, '$.finding_key') = f.finding_key), 0) = 1
                FROM findings f WHERE lane_id = ?1 AND ({raised}) ORDER BY id",
         blocking()
     ))?;
@@ -1743,6 +1750,7 @@ pub(crate) fn findings_where(
             outcome: r.get(15)?,
             fixed_in: r.get(16)?,
             same_as: r.get(17)?,
+            body_truncated: r.get(18)?,
         })
     })?;
     Ok(rows.collect::<Result<_, _>>()?)

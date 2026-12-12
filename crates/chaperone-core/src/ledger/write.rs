@@ -1134,7 +1134,8 @@ fn stamped_schema(tx: &Transaction, lane_id: i64) -> Result<Option<i64>, LedgerE
 }
 
 /// Whether a complete harness recheck on lane `lane_id`, carried or not,
-/// ruled on the findings of review `check`.
+/// ruled on the findings of review `check`: one of it, or, for a recheck's
+/// own findings (lean4), a later recheck of the same fresh review.
 fn rechecked(tx: &Transaction, lane_id: i64, check: i64) -> Result<bool, LedgerError> {
     exists(
         tx,
@@ -1142,7 +1143,9 @@ fn rechecked(tx: &Transaction, lane_id: i64, check: i64) -> Result<bool, LedgerE
            AND json_extract(payload_json, '$.check') = 'review'
            AND json_extract(payload_json, '$.producer.kind') = 'harness'
            AND json_extract(payload_json, '$.complete') = 1
-           AND json_extract(payload_json, '$.rechecked_from') = ?2",
+           AND (json_extract(payload_json, '$.rechecked_from') = ?2
+             OR id > ?2 AND json_extract(payload_json, '$.rechecked_from') =
+               (SELECT json_extract(payload_json, '$.rechecked_from') FROM events WHERE id = ?2))",
         [lane_id, check],
     )
 }

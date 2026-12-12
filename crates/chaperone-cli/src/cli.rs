@@ -164,10 +164,11 @@ pub enum Cmd {
     /// what `install` registered (a refusal of what is not there is
     /// reported, not an error), then delete the marketplace directory
     Uninstall,
-    /// The plugin's Claude Code hook for the lane its session claimed
-    /// last, else $CHAPERONE_WORK: reads the hook's JSON on stdin and
-    /// prints the hook's answer, not an envelope. Nothing outside an open lane on a v20 or newer pipeline;
-    /// the plugin's shim keeps every failure silent
+    /// The plugin's Claude Code hook, in a session started with
+    /// $CHAPERONE_WORK, for the lane it claimed last, else that one: reads
+    /// the hook's JSON on stdin and prints the hook's answer, not an
+    /// envelope. Nothing outside a lane on a schema 2 pipeline; the
+    /// plugin's shim keeps every failure silent
     Hook { event: HookEvent },
 }
 
@@ -175,8 +176,7 @@ pub enum Cmd {
 pub enum HookEvent {
     /// The lane's state, gates not passing yet and commands, as context
     SessionStart,
-    /// Deny `gh pr merge` and `chaperone work ready --yes`, and off v21
-    /// `gh pr create` and `gh pr edit`
+    /// Deny `gh pr merge` and `chaperone work ready --yes`
     PreBash,
     /// Block a stop once the branch moved past the lane's ready handoff
     Stop,
