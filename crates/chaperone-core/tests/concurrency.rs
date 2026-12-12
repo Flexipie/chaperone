@@ -90,11 +90,9 @@ fn fifty_writers() {
 fn retry_busy(busy: &AtomicUsize, apply: impl Fn() -> Result<Applied, LedgerError>) -> Applied {
     loop {
         match apply() {
-            Err(LedgerError::Sqlite(e))
-                if matches!(
-                    e.sqlite_error_code(),
-                    Some(rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked)
-                ) =>
+            // Plain SQLITE_BUSY only: a `BUSY_SNAPSHOT` (517) still fails.
+            Err(LedgerError::Sqlite(rusqlite::Error::SqliteFailure(e, _)))
+                if e.extended_code == rusqlite::ffi::SQLITE_BUSY =>
             {
                 busy.fetch_add(1, Ordering::Relaxed);
             }
