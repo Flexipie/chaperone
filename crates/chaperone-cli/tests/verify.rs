@@ -737,6 +737,7 @@ fn a_blocking_finding_stops_verify_before_the_verdict() {
             said,
             [&json!("b0"), &json!("why"), &json!("lib.rs"), &json!(1)]
         );
+        assert_eq!(first["why"], "it is");
         let more = (n > 20).then(|| json!(n - 20));
         assert_eq!(stopped.get("more"), more.as_ref());
         assert_eq!(steps(&out).len(), 2);
@@ -2319,6 +2320,9 @@ fn a_lean1_recheck_leaves_open_what_it_does_not_rule_fixed() {
             (_, "yes") => {
                 let left = "2 finding(s) still block; the recheck left them open";
                 assert!(why.starts_with(left) && !why.contains("defer"), "{why}");
+                let shown = out["stopped"]["findings"].as_array().unwrap();
+                let shown = shown.iter().find(|s| s["title"] == title).unwrap();
+                assert_eq!(shown["why"], "lib.rs:2 answers it", "{out}");
                 assert!(!prompt.contains(&key(&titled(&lane, "d"))), "{prompt}");
                 assert_eq!(titled(&lane, title)["status"], "open");
                 assert_eq!(defer_one(&lane, &f), 1);

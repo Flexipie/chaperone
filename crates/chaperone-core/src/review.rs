@@ -11,7 +11,7 @@
 //! fresh session, the verifier, tries to refute each finding against the
 //! code: triage is its, not the author's. [`record`] writes what they did.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::path::Path;
 use std::time::{Duration, Instant};
@@ -1907,6 +1907,32 @@ pub(crate) fn spent(conn: &Connection, work: i64, plan: &Plan<'_>) -> Result<boo
     Ok(fresh_in(conn, work)?.0 >= cap
         && extra_in(conn, work)?.is_none()
         && due(conn, work, plan)?.is_none())
+}
+
+/// The why of the newest ruling on each finding of lane `work`, by its review's event and its
+/// key: a verifier's on its own review's findings, a recheck's on an earlier review's
+/// (`<review>/<key>`).
+pub fn ruled(ledger: &Ledger, work: i64) -> Result<BTreeMap<(i64, String), String>, LedgerError> {
+    let mut stmt = ledger.conn().prepare(
+        "SELECT id, json_extract(payload_json, '$.verifier.rulings') FROM events
+          WHERE lane_id = ?1 AND kind = 'check.finished'
+            AND json_extract(payload_json, '$.check') = 'review' ORDER BY id",
+    )?;
+    let rows = stmt.query_map([work], |r| Ok((r.get(0)?, r.get::<_, Option<String>>(1)?)))?;
+    let mut whys = BTreeMap::new();
+    for row in rows {
+        let (id, rulings): (i64, _) = row?;
+        let rulings: Vec<Ruling> =
+            serde_json::from_str(&rulings.unwrap_or("[]".into())).map_err(io::Error::other)?;
+        for r in rulings {
+            let at = match r.key.split_once('/') {
+                Some((review, key)) => review.parse().ok().map(|review| (review, key.into())),
+                None => Some((id, r.key)),
+            };
+            whys.extend(at.map(|at| (at, r.why)));
+        }
+    }
+    Ok(whys)
 }
 
 /// Each `owner:` finding a recheck of lane `work` ruled fixed and still

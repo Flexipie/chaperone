@@ -549,7 +549,8 @@ fn run_cases(
 const SHOWN_FINDINGS: usize = 20;
 
 /// Adds to a review's `stopped` the findings that still block as the gate counts them, oldest
-/// first, at most [`SHOWN_FINDINGS`], and `more`, the count left out.
+/// first, at most [`SHOWN_FINDINGS`], and `more`, the count left out. Each one's `why` is the
+/// newest ruling's on it ([`review::ruled`]), else the reason of its newest move.
 fn show_blocking(ledger: &Ledger, work: i64, stopped: &mut Value) -> Result<(), CliError> {
     let blocking: Vec<_> = ledger
         .lane_findings(work)?
@@ -559,10 +560,12 @@ fn show_blocking(ledger: &Ledger, work: i64, stopped: &mut Value) -> Result<(), 
     if blocking.is_empty() {
         return Ok(());
     }
+    let ruled = review::ruled(ledger, work)?;
     let shown = blocking.iter().take(SHOWN_FINDINGS).map(|f| {
+        let at = (f.check_event_id, f.finding_key.clone());
         json!({"event": f.check_event_id, "key": f.finding_key, "severity": f.severity,
                "title": f.title, "body": f.body, "path": f.path, "line": f.line,
-               "why": f.reason})
+               "why": ruled.get(&at).or(f.reason.as_ref())})
     });
     stopped["findings"] = shown.collect();
     if blocking.len() > SHOWN_FINDINGS {

@@ -912,7 +912,8 @@ an amend that kept the tree), which say why no session ran, and `to_owner` on a 
 refusal's message, why the step did not pass, or `the lane moved from <sha> to <sha>`. A
 `review` stop with findings still blocking adds `findings`, those the gate counts (`finding
 list`'s with `check` `review` and `blocks`), oldest first, each `{event, key, severity, title,
-body, path, line, why}` (`why` the reason of its newest move, null when that move gave none), at
+body, path, line, why}` (`why` the why of the newest ruling on it, the verifier's or a recheck's, else the reason of
+its newest move, else null: a lean review's own finding has only its body), at
 most 20, and `more`, the count of the rest, when there are more.
 A step's `elapsed_ms` is its event's own (events.md, `producer`) when it wrote one, plus that
 event's `checkout_ms` when the step built the harness's checkout, and for a replay the
