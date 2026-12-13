@@ -95,8 +95,8 @@ While building and on fix rounds, run only the tests that touch the change: the 
 
 The smallest complete change. A bug whose cause is not plain: invoke `chaperone:diagnose`
 with the symptom, the failing command and `--fix`. Commit with short plain messages; leave
-the tree clean. Write no comment the repo's rules do not keep, and cut those you touch. Then
-`chaperone check run diff --work $2`:
+the tree clean. Write no comment the repo's rules do not keep, and cut those you touch.
+Verify's `diff` step (step 6) measures the commit:
 - `uncounted_files` over 0 will not pass (a binary an `[assets]` glob of the base profile
   names is `asset_files` instead, and passes).
 - `code_lines` counts added lines, not removed ones (`removed_code`) or test files
@@ -121,18 +121,14 @@ lane's first smoke:
 chaperone check record --work $2 --check smoke --head "$(git rev-parse HEAD)" --outcome skipped --reason small_change --note "<why the last smoke still shows it>"
 ```
 
-The PR body lists each skip and its note. Any other new commit needs a new smoke.
-`chaperone check run smoke --work $2`; `result` `fail`: read its `commands`, fix, commit,
-run it again. Refused for no `[smoke]` in the base profile: put the plan's smoke commands in
-`smoke-$2.sh` at the worktree root and record your claim; the CLI runs it with bash there and
-keeps the script, its output and exit code:
-
-```
-chaperone check record --work $2 --check smoke --head "$(git rev-parse HEAD)" --outcome ran --run smoke-$2.sh
-rm smoke-$2.sh
-```
-
-A run that exits non-zero is recorded and claims nothing: fix, commit, run it again. Each
+The PR body lists each skip and its note. Any other new commit needs a new smoke. Where the
+base profile declares `[smoke]`, verify runs it after its `diff` step unless a smoke is carried
+or skipped to the commit; a `smoke` stop, "smoke failed", names the command and its exit: fix,
+commit, verify again. Else put the plan's smoke commands in `smoke-$2.sh` at the worktree root
+and pass it to verify (step 6), which records your claim on the commit first: it runs the
+script with bash there and keeps the script, its output and exit code. Remove the script once
+verify is done. A script that exits non-zero is recorded, claims nothing and stops verify at
+`smoke`: fix, commit, verify again. Each
 `run` case prints its `case <id>` line only once its result is shown. `pr open` refuses
 untracked files. A code change with no smoke that ran cannot be ready: after a real attempt,
 Needs you.
@@ -146,16 +142,18 @@ kill `slot run` itself. Then stop any the lane started earlier.
 
 Not while an open question is unanswered (Needs you).
 
-`chaperone verify --work $2` with `run_in_background: true`, then end the turn (it can take
-45 minutes). Never commit while it runs. Its `stopped`, by `check` and `why`:
+`chaperone verify --work $2` (plus `--smoke smoke-$2.sh` for the lane's own smoke, step 5) with
+`run_in_background: true`, then end the turn (it can take 45 minutes). Never commit while it
+runs. Its `stopped`, by `check` and `why`:
 - `null`: every step passed. Go to 7.
 - `tests`: "tests failed" (the base profile's `[tests]`, run once the review leaves nothing
   blocking or is spent; a commit that changes no code since a pass carries it). The `why`
   names the command that failed, its exit and the `chaperone evidence show <ref>` that prints
   its output. Run only that command locally (`chaperone slot run --`), fix, commit, back to 5;
   never rerun the whole suite yourself: verify runs it once more on the fix.
-- `review`, "N finding(s) still block": `chaperone finding list --work $2`, the ones with
-  `blocks`. Weigh each (`judgement.md`, "Weighing a finding") and fix every one that holds,
+- `review`, "N finding(s) still block": `stopped.findings` lists them (event, key, title, body,
+  path, line, why; past 20, `more` counts the rest, which `chaperone finding list --work $2`
+  shows). Weigh each (`judgement.md`, "Weighing a finding") and fix every one that holds,
   at the root, in one go; then 5 and verify, which rechecks the fix against them (on lean4 the
   recheck may also raise new ones on the fix's own lines; the next fix answers those too). Up to
   `rechecks` fixes; no dispute or deferral. "review not complete": verify again.

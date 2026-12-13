@@ -97,7 +97,7 @@ pub fn check(ledger: &Ledger, db: &Path, cmd: CheckCmd) -> Result<Outcome, CliEr
                     )));
                 }
             };
-            let mut input = CheckInput {
+            let input = CheckInput {
                 work,
                 check,
                 head,
@@ -108,40 +108,14 @@ pub fn check(ledger: &Ledger, db: &Path, cmd: CheckCmd) -> Result<Outcome, CliEr
                 run: None,
                 small_change,
             };
-            let actor = actor.resolve();
-            if evidence.is_empty() && run.is_none() {
-                return one(ledger.check_record(&actor, &input)??);
-            }
-            // Every rule before the script runs or any file is stored: the
-            // files are read and named, the record is tried and rolled back
-            // (the run as it would be if it passed), and only then does the
-            // script run and are they written, before the record that names
-            // them.
-            evidence_ok(&input.check, evidence.len() + usize::from(run.is_some()))?;
-            let item = ledger.work_get(work, &ledger.now()?)??;
-            let wt = item.worktree_path.as_deref();
-            let mut read: Vec<_> = run
-                .iter()
-                .chain(&evidence)
-                .map(|path| attach(wt, path))
-                .collect::<Result<_, _>>()?;
-            let argv = || vec!["bash".into(), "--".into(), read[0].0.path.clone()];
-            if run.is_some() {
-                input.run = Some(json!({"argv": argv(), "exit": 0}));
-            }
-            let files: Vec<_> = read.iter().map(|(file, _)| file.clone()).collect();
-            ledger.check_record_with(&actor, &input, &files, true)??;
-            if run.is_some() {
-                let (ran, exit) = run_script(wt, argv(), &read[0])?;
-                input.run = Some(json!({"argv": argv(), "exit": exit}));
-                read[0] = ran;
-            }
-            let store = Evidence::beside(db);
-            for (_, kept) in &read {
-                store.write(kept).map_err(LedgerError::from)?;
-            }
-            let files: Vec<_> = read.iter().map(|(file, _)| file.clone()).collect();
-            one(ledger.check_record_with(&actor, &input, &files, false)??)
+            record(
+                ledger,
+                db,
+                input,
+                &evidence,
+                run.as_deref(),
+                &actor.resolve(),
+            )
         }
         CheckCmd::Run {
             kind,
@@ -218,6 +192,50 @@ pub fn check(ledger: &Ledger, db: &Path, cmd: CheckCmd) -> Result<Outcome, CliEr
     }
 }
 
+/// `check record` of `input` with its `evidence` files and a smoke claim's `run` script.
+fn record(
+    ledger: &Ledger,
+    db: &Path,
+    mut input: CheckInput,
+    evidence: &[PathBuf],
+    run: Option<&Path>,
+    actor: &Actor,
+) -> Result<Outcome, CliError> {
+    if evidence.is_empty() && run.is_none() {
+        return one(ledger.check_record(actor, &input)??);
+    }
+    // Every rule before the script runs or any file is stored: the
+    // files are read and named, the record is tried and rolled back
+    // (the run as it would be if it passed), and only then does the
+    // script run and are they written, before the record that names
+    // them.
+    evidence_ok(&input.check, evidence.len() + usize::from(run.is_some()))?;
+    let item = ledger.work_get(input.work, &ledger.now()?)??;
+    let wt = item.worktree_path.as_deref();
+    let mut read: Vec<_> = run
+        .into_iter()
+        .chain(evidence.iter().map(PathBuf::as_path))
+        .map(|path| attach(wt, path))
+        .collect::<Result<_, _>>()?;
+    let argv = || vec!["bash".into(), "--".into(), read[0].0.path.clone()];
+    if run.is_some() {
+        input.run = Some(json!({"argv": argv(), "exit": 0}));
+    }
+    let files: Vec<_> = read.iter().map(|(file, _)| file.clone()).collect();
+    ledger.check_record_with(actor, &input, &files, true)??;
+    if run.is_some() {
+        let (ran, exit) = run_script(wt, argv(), &read[0])?;
+        input.run = Some(json!({"argv": argv(), "exit": exit}));
+        read[0] = ran;
+    }
+    let store = Evidence::beside(db);
+    for (_, kept) in &read {
+        store.write(kept).map_err(LedgerError::from)?;
+    }
+    let files: Vec<_> = read.iter().map(|(file, _)| file.clone()).collect();
+    one(ledger.check_record_with(actor, &input, &files, false)??)
+}
+
 /// A smoke skip's `small_change` on lane `work`'s commit `head`: the lane's newest commit
 /// whose smoke passed, the code lines added and removed since it (test files too) and `note`.
 /// Refused where the lane's pipeline has no [`SMOKE_SKIP_LINES`], before any smoke passed,
@@ -276,7 +294,9 @@ fn runs_tests(pipeline: &Pipeline) -> bool {
     pipeline.gates.contains_key("tests_or_no_code")
 }
 
-/// `verify`: `check run` diff, review and verdict on the lane's
+/// `verify`: the lane's `smoke` claim of its script first when given one, then `check run`
+/// diff, smoke (the base profile's `[smoke]`, unless none is declared or one is carried or
+/// skipped to the commit), review and verdict on the lane's
 /// commit under one hold of its run lock, until a step is refused or does
 /// not pass, or the lane moves off the diff's commit; the verdict runs only
 /// after a complete review that leaves no finding blocking, as the gate
@@ -286,7 +306,13 @@ fn runs_tests(pipeline: &Pipeline) -> bool {
 /// no pass carried to it. Then, on a pipeline with `send_backs`, `cases`
 /// ([`cases::record`]), a step only when it writes one. One result: each
 /// step, and where and why it stopped.
-pub fn verify(ledger: &Ledger, db: &Path, work: i64, actor: &Actor) -> Result<Outcome, CliError> {
+pub fn verify(
+    ledger: &Ledger,
+    db: &Path,
+    work: i64,
+    smoke: Option<PathBuf>,
+    actor: &Actor,
+) -> Result<Outcome, CliError> {
     let _lock = ledger::lock_lane(db, work)??;
     let round = Instant::now();
     let _ = sweep(ledger, db);
@@ -302,9 +328,52 @@ pub fn verify(ledger: &Ledger, db: &Path, work: i64, actor: &Actor) -> Result<Ou
     let mut would_meet = Vec::new();
     // A spent lane's no stops verify only after `cases`, so its cases still reach the owner.
     let mut spent_no = None;
-    for check in ["diff", "review", "tests", "verdict", "cases"] {
+    if let Some(script) = smoke {
+        let head = lane_head(&item)?;
+        let input = CheckInput {
+            work,
+            check: "smoke".into(),
+            head: head.clone(),
+            outcome: "ran".into(),
+            reason: None,
+            decision: None,
+            findings: None,
+            run: None,
+            small_change: None,
+        };
+        let step = Instant::now();
+        match record(ledger, db, input, &[], Some(&script), actor) {
+            Ok(Outcome::One(recorded)) => {
+                let exit = &recorded["payload"]["run"]["exit"];
+                let mut row = step_row("smoke", &head, &recorded, *exit == 0);
+                row["elapsed_ms"] = json!(step.elapsed().as_millis() as u64);
+                steps.push(row);
+                if *exit != 0 {
+                    let why = format!("the smoke script exited {exit}: it claims nothing");
+                    stopped = json!({"check": "smoke", "why": why});
+                }
+            }
+            Err(CliError::Refused(Refusal::InvalidInput(why))) => {
+                stopped = json!({"check": "smoke", "why": why});
+            }
+            other => return other,
+        }
+        from = Some(head);
+    }
+    for check in ["diff", "smoke", "review", "tests", "verdict", "cases"] {
+        if !stopped.is_null() {
+            break;
+        }
         if check == "cases" && send_backs.is_none() {
             continue;
+        }
+        if check == "smoke" {
+            let facts = ledger.project(work, from.as_deref())?;
+            let wt = Path::new(item.worktree_path.as_deref().unwrap_or_default());
+            let declared = declares(Path::new("git"), wt, "smoke", Instant::now() + RUN_TIMEOUT)?;
+            if !declared || matches!(facts.get("smoke.from"), Fact::Str(_)) {
+                continue;
+            }
         }
         if check == "tests" {
             if !runs_tests(pipeline) {
@@ -332,7 +401,7 @@ pub fn verify(ledger: &Ledger, db: &Path, work: i64, actor: &Actor) -> Result<Ou
             "diff" => run_diff(ledger, db, work, actor),
             "review" => run_review(ledger, db, work, actor),
             "verdict" => run_verdict(ledger, db, work, actor),
-            "tests" => run_tests(ledger, db, work, actor, "tests"),
+            "tests" | "smoke" => run_tests(ledger, db, work, actor, check),
             _ => {
                 let n = send_backs.unwrap_or_default();
                 match run_cases(ledger, db, work, actor, n, &would_meet).transpose() {
@@ -376,7 +445,7 @@ pub fn verify(ledger: &Ledger, db: &Path, work: i64, actor: &Actor) -> Result<Ou
                 String::new()
             }
             "verdict" if p["decision"] != "yes" => "the verdict is not yes".into(),
-            "tests" if p["result"] != "pass" => tests_failed(p),
+            "tests" | "smoke" if p["result"] != "pass" => failed(check, p),
             "cases" if p["sent_back"] == true => sent_back(p, head),
             _ => String::new(),
         };
@@ -394,6 +463,9 @@ pub fn verify(ledger: &Ledger, db: &Path, work: i64, actor: &Actor) -> Result<Ou
         steps.push(row);
         if !why.is_empty() {
             stopped = json!({"check": check, "why": why});
+            if check == "review" {
+                show_blocking(ledger, work, &mut stopped)?;
+            }
             break;
         }
     }
@@ -473,10 +545,36 @@ fn run_cases(
     recorded.map(one).transpose()
 }
 
-/// Verify's why for a `tests` step that did not pass: the command that
+/// Of the findings a review stop shows, at most this many.
+const SHOWN_FINDINGS: usize = 20;
+
+/// Adds to a review's `stopped` the findings that still block as the gate counts them, oldest
+/// first, at most [`SHOWN_FINDINGS`], and `more`, the count left out.
+fn show_blocking(ledger: &Ledger, work: i64, stopped: &mut Value) -> Result<(), CliError> {
+    let blocking: Vec<_> = ledger
+        .lane_findings(work)?
+        .into_iter()
+        .filter(|f| f.blocks && f.check == "review")
+        .collect();
+    if blocking.is_empty() {
+        return Ok(());
+    }
+    let shown = blocking.iter().take(SHOWN_FINDINGS).map(|f| {
+        json!({"event": f.check_event_id, "key": f.finding_key, "severity": f.severity,
+               "title": f.title, "body": f.body, "path": f.path, "line": f.line,
+               "why": f.reason})
+    });
+    stopped["findings"] = shown.collect();
+    if blocking.len() > SHOWN_FINDINGS {
+        stopped["more"] = json!(blocking.len() - SHOWN_FINDINGS);
+    }
+    Ok(())
+}
+
+/// Verify's why for a `tests` or `smoke` step that did not pass: the command that
 /// failed (they stop at the first) and the read of the run's output, so a
 /// lane runs that one command, not the suite again.
-fn tests_failed(p: &Value) -> String {
+fn failed(check: &str, p: &Value) -> String {
     let last = p["commands"].as_array().and_then(|c| c.last());
     let what = match last.map(|c| (&c["argv"], &c["exit"])) {
         Some((argv, Value::Number(n))) if n.as_i64() != Some(0) => format!("{argv} exited {n}"),
@@ -484,7 +582,7 @@ fn tests_failed(p: &Value) -> String {
         _ => "the commands changed the checkout".to_string(),
     };
     let output = p["evidence_ref"].as_str().unwrap_or_default();
-    format!("tests failed: {what}; its output: chaperone evidence show {output}")
+    format!("{check} failed: {what}; its output: chaperone evidence show {output}")
 }
 
 /// Why `verify` stops at a `cases` `p` that sent the lane back on `head`.

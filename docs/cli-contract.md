@@ -132,7 +132,7 @@ Every write except `migrate` and `hook` also takes `--agent` and `--session`, an
 | `check waive` | `plan --work <id> --reason <r>`, `size --work <id> [--lines <n>] --reason <r>`, `rounds --work <id> --rounds <n> --reason <r>`, `review --work <id> --reason <r>` | write |
 | `check overturn` | `plan\|size --work <id> --reason <r>` | write |
 | `check prune` | | read, removes directories |
-| `verify` | `--work <id>` | write |
+| `verify` | `--work <id> [--smoke <script>]` | write |
 | `pr open` | `--work <id> [--title <t>] [--draft] [--ci-fix]` | write, pushes, calls gh |
 | `merge` | `--work <id> [--head <sha>] [--rating clean\|rework\|bad]` | write, calls gh and herdr |
 | `reviews record` | `--work <id> (--job <daisy job id> \| --none <why>)` | write |
@@ -869,14 +869,20 @@ On v21 `done_verdict` is also met by `pr_merged`: the lane's current PR has a `p
 (`pr.merged`), so after an owner merge with no verdict on the head the lane still hands off done.
 That `phase.entered` carries `merged_without_verdict: true` (events.md, Engine).
 
-`verify --work <id>` is what a lane runs in the background: `check run diff`, `review`, `tests`
+`verify --work <id> [--smoke <script>]` is what a lane runs in the background: `check run diff`,
+`smoke` (only where the base profile declares `[smoke]` and the commit has no `smoke.from`, which
+`diff` decides; it takes no slot, as `check run smoke`), `review`, `tests`
 (only on a pipeline with a `tests_or_no_code` gate, lean3 and lean4, and only on a commit that changes code
 with no `tests.carried`) and `verdict` on the lane's commit, in that order, each exactly as that command runs it (the
 same events and keys, so a step on the same tree replays and starts no session). It takes the
 lane's run lock once for every step, so a second `verify` or `check run` on the lane meanwhile is
-`conflict` (exit 4) and writes nothing. It stops at the first step that is refused
+`conflict` (exit 4) and writes nothing. With `--smoke` it first records the lane's smoke claim on the commit the lane is on, as
+`check record --check smoke --outcome ran --run <script>` does (the same events and refusals),
+as a `smoke` step; a claim whose script did not exit 0 stops verify there ("the smoke script
+exited <exit>: it claims nothing", `<exit>` null when it was killed), as does a refusal, and no other step runs. It stops at the first step that is refused
 `invalid_input` (nothing more written; on lean3 and lean4 a base profile with no `[tests]` is one), whose
-`tests` did not pass ("tests failed: <argv> exited <n>; its output: chaperone evidence show <ref>",
+`tests` or `smoke` did not pass ("tests failed: <argv> exited <n>; its output: chaperone evidence show <ref>",
+"smoke failed: ..." for the smoke,
 the argv as JSON, the last command run since they stop at the first that fails; "did not exit
 (timed out or killed)" for no exit; "the commands changed the checkout" when every command exited
 0; `<ref>` the run's `evidence_ref` (#425)), whose `review` is not
@@ -893,8 +899,7 @@ print a line that is just `case <id>` in a smoke recorded with `--run` (no commi
 that it passes and lists what is still not shown in its row's `to_owner`. Before each step after `diff` it reads the commit the lane is on again,
 and stops if the lane moved off the commit `diff` measured. Any other refusal (a lane that does
 not exist is `not_found`) or error is the command's, with its exit code, as for `check run`.
-Plan and smoke are not steps: the plan check runs before code, and the smoke is the lane's claim
-or the profile's `check run smoke`. Like `usage report` it appends more than one event, each
+The plan is not a step: the plan check runs before code. Like `usage report` it appends more than one event, each
 step's in its own transactions, and none of its own. It prints `{work_id, steps, stopped,
 elapsed_ms, pr_rounds}`, `pr_rounds` on a pipeline with `[limits] rechecks` and a lane that has
 opened a PR `rounds since pr open <n> of <rechecks>` (`n` the distinct heads `pr open` pushed after
@@ -904,7 +909,11 @@ is open listed`, else null (#388):
 the commit it ran on), plus `carried_from` and `carried_by` when the step's event carried
 another commit's result (`carried_by` `patch_id` for a rebase that kept the patch; absent for
 an amend that kept the tree), which say why no session ran, and `to_owner` on a `cases` step, and `stopped` is null when every step passed, else `{check, why}`: the
-refusal's message, why the step did not pass, or `the lane moved from <sha> to <sha>`.
+refusal's message, why the step did not pass, or `the lane moved from <sha> to <sha>`. A
+`review` stop with findings still blocking adds `findings`, those the gate counts (`finding
+list`'s with `check` `review` and `blocks`), oldest first, each `{event, key, severity, title,
+body, path, line, why}` (`why` the reason of its newest move, null when that move gave none), at
+most 20, and `more`, the count of the rest, when there are more.
 A step's `elapsed_ms` is its event's own (events.md, `producer`) when it wrote one, plus that
 event's `checkout_ms` when the step built the harness's checkout, and for a replay the
 milliseconds this `verify` spent on it; the top-level `elapsed_ms` is the whole round's.
