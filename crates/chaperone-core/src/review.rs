@@ -1911,7 +1911,7 @@ pub(crate) fn spent(conn: &Connection, work: i64, plan: &Plan<'_>) -> Result<boo
 
 /// The why of the newest ruling on each finding of lane `work`, by its review's event and its
 /// key: a verifier's on its own review's findings, a recheck's on an earlier review's
-/// (`<review>/<key>`).
+/// (`<review>/<key>`). None where a move with a reason came after it (an owner's overturn).
 pub fn ruled(ledger: &Ledger, work: i64) -> Result<BTreeMap<(i64, String), String>, LedgerError> {
     let mut stmt = ledger.conn().prepare(
         "SELECT id, json_extract(payload_json, '$.verifier.rulings') FROM events
@@ -1929,10 +1929,25 @@ pub fn ruled(ledger: &Ledger, work: i64) -> Result<BTreeMap<(i64, String), Strin
                 Some((review, key)) => review.parse().ok().map(|review| (review, key.into())),
                 None => Some((id, r.key)),
             };
-            whys.extend(at.map(|at| (at, r.why)));
+            whys.extend(at.map(|at| (at, (id, r.why))));
         }
     }
-    Ok(whys)
+    let mut stmt = ledger.conn().prepare(
+        "SELECT json_extract(payload_json, '$.check_event_id'),
+                json_extract(payload_json, '$.finding_key'), max(id) FROM events
+          WHERE lane_id = ?1 AND kind = 'finding.updated'
+            AND json_extract(payload_json, '$.reason') IS NOT NULL GROUP BY 1, 2",
+    )?;
+    let moved = stmt.query_map([work], |r| {
+        Ok(((r.get(0)?, r.get(1)?), r.get::<_, i64>(2)?))
+    })?;
+    for row in moved {
+        let (at, moved) = row?;
+        if whys.get(&at).is_some_and(|(id, _)| moved > *id) {
+            whys.remove(&at);
+        }
+    }
+    Ok(whys.into_iter().map(|(at, (_, why))| (at, why)).collect())
 }
 
 /// Each `owner:` finding a recheck of lane `work` ruled fixed and still

@@ -745,6 +745,27 @@ fn a_blocking_finding_stops_verify_before_the_verdict() {
     }
 }
 
+/// A finding the verifier refuted and the owner overturned shows the owner's reason at the
+/// next review stop, not the refutation.
+#[test]
+fn a_review_stop_shows_the_owners_overturn_over_an_older_ruling() {
+    let said = json!({"findings": [{"severity": "blocker", "title": "b", "body": "why",
+        "path": "lib.rs", "line": 1}]});
+    let key = review::findings("correctness", said.clone()).unwrap()[0]
+        .finding_key
+        .clone();
+    let rulings = json!([{"key": key, "verdict": "refuted", "why": "not a bug"}]);
+    let lane = lane(claude(said, rulings));
+    lane.answer("lane", "accept");
+    assert_eq!(lane.verify()["stopped"], Value::Null);
+    let f = titled(&lane, "b");
+    let event = f["check_event_id"].to_string();
+    let overturn = ["finding", "overturn", &event, &key, "--reason", "it is one"];
+    assert_eq!(lane.run("owner", &overturn).0, 0);
+    let out = lane.verify();
+    assert_eq!(out["stopped"]["findings"][0]["why"], "it is one", "{out}");
+}
+
 /// On v21 a diff past the cap reaches review, which records it over the
 /// cap, and the design and tests lens's `cut:` finding the verifier
 /// verifies stops verify there, as any blocking finding does.
