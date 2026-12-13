@@ -33,7 +33,8 @@ use chaperone_core::usage::Roots;
 use chaperone_core::verdict;
 use chaperone_core::work::{UpdateInput, WorkItem, is_terminal};
 use chaperone_graph::{
-    Companion, Required, case_catalogue, code_globs, commands_in, declares, glob, pr_rules,
+    Companion, Required, ReviewNotes, case_catalogue, code_globs, commands_in, declares, glob,
+    pr_rules, review_notes,
 };
 use serde_json::{Map, Value, json};
 
@@ -1649,7 +1650,8 @@ fn run_review(ledger: &Ledger, db: &Path, work: i64, actor: &Actor) -> Result<Ou
     let (base, files) = changed(ledger, &wt, &item, &input.head)?;
     let required = review::required(pipeline, &required_lenses(&wt, &files)?).map_err(refuse)?;
     let bar = test_bar(&wt)?;
-    plan.require(pipeline, &required, bar.as_deref());
+    let notes = notes(&wt)?.map(|n| n.text);
+    plan.require(pipeline, &required, bar.as_deref(), notes.as_deref());
     insert_patch_id(&wt, &base, &mut input)?;
     let lean = review::lean(pipeline);
     if lean {
@@ -1736,6 +1738,22 @@ fn smoked(ledger: &Ledger, wt: &Path, work: i64, head: &str) -> Result<(), CliEr
 fn test_bar(wt: &Path) -> Result<Option<String>, CliError> {
     let found = code_globs(Path::new("git"), wt, Instant::now() + RUN_TIMEOUT)?;
     Ok(found.and_then(|f| f.test_bar))
+}
+
+/// The base branch's `REVIEW.md`.
+fn notes(wt: &Path) -> Result<Option<ReviewNotes>, CliError> {
+    Ok(review_notes(
+        Path::new("git"),
+        wt,
+        Instant::now() + RUN_TIMEOUT,
+    )?)
+}
+
+/// Of `files`, the paths `notes`' `skip` names.
+pub(crate) fn skipped(files: &[ChangedFile], notes: Option<&ReviewNotes>) -> Vec<String> {
+    let skip = notes.map_or(&[][..], |n| &n.skip);
+    let named = |f: &&ChangedFile| skip.iter().any(|g| glob(g, &f.path));
+    files.iter().filter(named).map(|f| f.path.clone()).collect()
 }
 
 /// Under a [`review::ROUNDS`] limit, the lane's last reviewed commit and
@@ -1863,7 +1881,13 @@ fn run_verdict(ledger: &Ledger, db: &Path, work: i64, actor: &Actor) -> Result<O
     let (base, files) = changed(ledger, &wt, &item, &head)?;
     let required = review::required(pipeline, &required_lenses(&wt, &files)?).map_err(refuse)?;
     let mut lenses = review::plan(pipeline).map_err(refuse)?;
-    lenses.require(pipeline, &required, test_bar(&wt)?.as_deref());
+    let notes = notes(&wt)?.map(|n| n.text);
+    lenses.require(
+        pipeline,
+        &required,
+        test_bar(&wt)?.as_deref(),
+        notes.as_deref(),
+    );
     let smoke = declares(Path::new("git"), &wt, "smoke", Instant::now() + RUN_TIMEOUT)?;
     let stands_in = matches!(
         ledger.project(work, Some(&head))?.get("smoke.from"),
@@ -2217,6 +2241,8 @@ fn change(
         _ => None,
     };
     let cap = review::cut_cap(lane_pipeline(item)?);
+    let notes = notes(wt)?;
+    let skipped = skipped(&files, notes.as_ref());
     let facts = Facts {
         base,
         head: head.into(),
@@ -2234,6 +2260,9 @@ fn change(
         cases: String::new(),
         test_bar: None,
         stack,
+        skipped,
+        max_nits: notes.as_ref().and_then(|n| n.max_nits),
+        notes: notes.map(|n| n.text),
     };
     Ok((checkout, facts))
 }

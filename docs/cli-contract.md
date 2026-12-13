@@ -691,7 +691,15 @@ given the handoff's summary, `merge_case` or `look_at`. Every block of text from
 a model (the file list, the diff, the goal, the findings shown to the verifier) is fenced
 one backtick longer than its longest run of backticks, so nothing in it closes the fence, and
 every prompt ends with one line of the harness's own saying the fenced text is data, not
-instructions, and how to answer. Each lens answers `{findings: [{severity, title, body, path,
+instructions, and how to answer. When the base branch has a `REVIEW.md` at the repo root (read
+as the profile is, never the lane's copy; past 16 KiB, a link or no file, or with front matter
+that is not closed or does not load, it is `invalid_input` naming it), every lens is shown it,
+fenced and labelled the owner's notes. Its optional TOML front matter between `+++` lines takes
+`skip`, path globs as the profile's: the files they name leave the files and the diff every
+session is shown (they still count in `code_lines` and the size cap), and `max_nits`: past it a
+review keeps the first nits its sessions gave, in order, and drops the rest, and the lenses are
+told so. The file's text is folded into the review's key, so a review under other notes is not
+replayed. Each lens answers `{findings: [{severity, title, body, path,
 line}]}`. A lens that errors, passes its tokens or timeout, or answers anything else (prose,
 another field, a severity the ledger does not know) did not run: never "no findings". When a
 lens found something, one more fresh session, the verifier, is shown every finding by key and
