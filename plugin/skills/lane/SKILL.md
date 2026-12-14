@@ -26,8 +26,9 @@ gates; `chaperone work handoffs $2` (the newest is last) and `$G/plan.md` hold t
 - Merge, push to the base branch, push the branch yourself (but as step 7 says),
   `--no-verify`, amend or rebase after `pr open` (it pushes without force). The owner merges.
 - `check record` anything but the smoke claim or its skip (step 5). Overturns, disputes and
-  waivers (but step 4's `check waive size`) are the owner's. Editing `.chaperone/profile.toml`
-  changes nothing: checks read the base branch's.
+  waivers (but step 4's `check waive size`) are the owner's, except as `findings.md` lets
+  v21 and lean1 lanes. Editing `.chaperone/profile.toml` changes nothing: checks read the
+  base branch's.
 
 ## 1. Claim
 
@@ -85,10 +86,11 @@ delete, skip or weaken a test to get green on a real failure.
 The smallest complete change. A bug whose cause is not plain: invoke `chaperone:diagnose`
 with the symptom, the failing command and `--fix`. Commit with short plain messages; leave
 the tree clean. Write no comment the repo's rules do not keep, and cut those you touch.
-Verify's `diff` step (step 6) measures the commit; a file it cannot count or a companion doc
-the change must update is refused there with the fix. `code_lines` counts added lines, not
-removed ones or test files. Past the limit the review asks what to cut or split, and a `cut:`
-finding blocks like any other. Cut only what the done-when does not need, or split a piece
+Verify's `diff` step (step 6) measures the commit and refuses a companion doc the change
+must update, with the fix. `uncounted_files` over 0 never goes ready (a binary an `[assets]`
+glob of the base profile names is `asset_files` instead, and passes). `code_lines` counts
+added lines, not removed ones or test files. Past the limit the review asks what to cut or
+split, and a `cut:` finding blocks like any other. Cut only what the done-when does not need, or split a piece
 that stands alone into its own PR; when the change only makes sense whole, `chaperone check
 waive size --work $2 --reason "<why>"` (no `--lines`), which the PR body shows. Never get
 under by compressing code, removing checks or dropping behavior.
@@ -135,7 +137,7 @@ runs. Exit 4: another run holds the lane; wait for it, never start a second. Its
 - `review`, "N finding(s) still block": weigh each finding in `stopped.findings`
   (`judgement.md`, "Weighing a finding") and fix every one that holds in one go; then 5 and
   verify, which rechecks the fix (and may raise new findings on the fix's own lines, which
-  the next fix answers). Up to `rechecks` fixes.
+  the next fix answers). Up to `rechecks` fixes. "review not complete": verify again.
 - `verdict`, "the lane's reviews are spent": go to 7, then hand off ready; the PR body lists
   what is still open and the owner judges it at merge.
 - `tests`, `smoke` or `cases`: the `why` names the command and its output, or the cases to
