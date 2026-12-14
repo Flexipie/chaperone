@@ -134,10 +134,11 @@ Not while an open question is unanswered (Needs you).
 runs. Exit 4: another run holds the lane; wait for it, never start a second. Its `stopped`, by
 `check`:
 - `null`: every step passed. Go to 7.
-- `review`, "N finding(s) still block": weigh each finding in `stopped.findings`
-  (`judgement.md`, "Weighing a finding") and fix every one that holds in one go; then 5 and
-  verify, which rechecks the fix (and may raise new findings on the fix's own lines, which
-  the next fix answers). Up to `rechecks` fixes. "review not complete": verify again.
+- `review`, "N finding(s) still block": weigh each finding in `stopped.findings` (past 20,
+  `chaperone finding list --work $2` shows the rest) (`judgement.md`, "Weighing a finding") and
+  fix every one that holds in one go; then 5 and verify, which rechecks the fix (and may raise
+  new findings on the fix's own lines, which the next fix answers). Up to `rechecks` fixes.
+  "review not complete": verify again.
 - `verdict`, "the lane's reviews are spent": go to 7, then hand off ready; the PR body lists
   what is still open and the owner judges it at merge.
 - `tests`, `smoke` or `cases`: the `why` names the command and its output, or the cases to
@@ -170,13 +171,14 @@ output, not its exit (red and none both exit 1):
   open` push, `daisy-cli reviews wait --pr <owner/repo#N> --timeout-secs 1200` in the
   background. A push that only fixes the outside review's findings waits for no new review.
   `done` true, status `reviewed` or `posted`: `chaperone reviews record --work $2 --job
-  <job_id>`. Exit 5, status `failed` or `cancelled`, or `done` false at the timeout:
-  `chaperone reviews record --work $2 --none "<why, and the job if one>"`. Fix each finding a
-  user or production would meet (commit, 5, 6, `pr open`) and label it with `chaperone finding
-  label <event> <key> --outcome fixed --commit <sha> --reason "<one line>"`; label any other
+  <job_id>`. Exit 5, status `failed` or `cancelled`, or `done` false at the timeout: `chaperone
+  reviews record --work $2 --none "<why, and the job if one>"`. Fix each finding a user or
+  production would meet (commit, 5, 6, `pr open`) and label it with `chaperone finding label
+  <event> <key> --outcome fixed --commit <sha> --reason "<one line>"`; label any other
   `--outcome wrong|intentional|did_not_matter`, and once the rounds are spent, each still open
-  `intentional` with the reason `fix rounds spent`. Then `pr open` again so the body shows them.
-  The orchestrator does not relay these findings back as a send-back.
+  `intentional` with the reason `fix rounds spent` (`chaperone finding list --work $2` shows
+  each one's event and key). Then `pr open` again so the body shows them. The orchestrator does
+  not relay these findings back as a send-back.
 - Else, when daisy-cli exists, read what it holds: `daisy-cli context task <owner/repo#N>`,
   read-only (exit 5: it is closed, skip; no review yet: skip, never wait).
 - When the watch ends, threads and reviews from people or bots (`gh pr view <n> --json
@@ -210,9 +212,9 @@ ruled fixed, to `check_by_hand` and says so in `next_action`; never repeat them 
 the verdict `no`, the `merge_case` says what is still open and why the fixes ran out.
 
 A `gate_denied` names the first gate that fails: go back to the step that passes it (5 for a
-smoke, 6 for findings, a verdict or a commit verify has not run on, 7 for an outside review
-finding with no outcome). A `reviewers` `error` in its output: hand off the same JSON again
-once, then Needs you.
+smoke or a commit verify has not run on, which fails `no_uncounted_files` first; 6 for findings
+or a verdict; 7 for an outside review finding with no outcome). A `reviewers` `error` in its
+output: hand off the same JSON again once, then Needs you.
 
 ## 9. Wait, then done
 
