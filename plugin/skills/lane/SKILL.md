@@ -26,8 +26,8 @@ gates; `chaperone work handoffs $2` (the newest is last) and `$G/plan.md` hold t
 - Merge, push to the base branch, push the branch yourself (but as step 7 says),
   `--no-verify`, amend or rebase after `pr open` (it pushes without force). The owner merges.
 - `check record` anything but the smoke claim or its skip (step 5). Overturns, disputes and
-  waivers (but step 4's `check waive size`) are the owner's. Editing `.chaperone/profile.toml` changes nothing: checks read the
-  base branch's.
+  waivers (but step 4's `check waive size`) are the owner's. Editing `.chaperone/profile.toml`
+  changes nothing: checks read the base branch's.
 
 ## 1. Claim
 
