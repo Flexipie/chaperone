@@ -1,12 +1,13 @@
-# Findings, and what differs on lean2, v21 and lean1
+# What differs on lean2, v21 and lean1
+
+Lean4 and lean3 lanes do not need this file.
 
 ## The bar
 
 Only a finding with `blocks` (a proven `blocker` or `risk`, not settled) or a check failing
 on this head holds a lane; no other finding, gate or round does. One that does not block is
-never fixed alone and never earns a verify: `pr open` lists it in the PR body as open, with
-the outcome you give it (`finding label`, SKILL.md step 7). A comment one you delete or
-shorten in a commit you make anyway, never disputing it.
+never fixed alone and never earns a verify: `pr open` lists it in the PR body as open. A
+comment one you delete or shorten in a commit you make anyway, never disputing it.
 
 `chaperone finding list --work <N>` lists every finding of every complete review of the lane,
 any commit's (also its newest outside PR review's, `check` `pr_review`): `check_event_id`,
@@ -35,7 +36,7 @@ Step 3's `check run plan` runs a session (up to `plan_timeout`; `run_in_backgrou
 ## Each blocking finding (v21)
 
 Weigh it (`judgement.md`, "Weighing a finding"), then one of:
-- It holds: fix it at the root and commit. The next verify's verifier rules it `fixed` only
+- It holds: fix it and commit. The next verify's verifier rules it `fixed` only
   when it can name the line that fixes it.
 - It is wrong: `chaperone finding dispute <event_id> <finding_key> --reason "<the reference
   that answers it>"`, a `file:line`, a repo rule or the task's text. The next verify's
@@ -68,29 +69,8 @@ new commit that changes code needs a new smoke.
 
 ## lean1
 
-One review, one fix, one recheck. The fix fixes every blocking finding that holds, at the
-root, in one go, with no dispute (it is the owner's: Needs you) and no deferral (refused
+One review, one fix, one recheck. The fix fixes every blocking finding that holds in one go,
+with no dispute (it is the owner's: Needs you) and no deferral (refused
 before the recheck). Then 5 and verify, which rechecks it. Defer what the recheck leaves open
 (`--kind deferred --ref "recheck <event>"`), never with another commit; an `owner:` one, or a
 `no`: Needs you.
-
-## The outside PR review (v21, lean2, lean3, lean4; base profile `[review]` `daisy = true`)
-
-Beside step 7's CI watch, after every `pr open` push, in the background:
-`/Applications/daisy.app/Contents/MacOS/daisy-cli reviews wait --pr <owner/repo#N>
---timeout-secs 1200` (it waits for the review of the PR's current head). Then:
-- `done` true, status `reviewed` or `posted`: `chaperone reviews record --work <N> --job
-  <job_id>`. A finding (`check` `pr_review`) a user or production would meet is fixed inside
-  step 7's rounds (commit, 5, 6, `pr open`, wait again) and labelled `--outcome fixed
-  --commit <sha> --reason "<one line>"`; any other `--outcome wrong|intentional|did_not_matter`, with
-  `chaperone finding label`. Once the rounds are spent, label each one still open
-  `intentional` with the reason `fix rounds spent` and go ready: the PR body lists them for
-  the owner, and they are never a Needs you or a waiver.
-- Exit 5 (the reviewer's app not running), status `failed` or `cancelled`, or `done` false at
-  the timeout: `chaperone reviews record --work <N> --none "<why, and the job if one>"`.
-- Then `chaperone pr open --work <N>` again, so the PR body shows the review and each outcome.
-  Ready is refused (`pr_review_labelled`) while a finding of the newest recorded review has no
-  outcome.
-
-A lane that did this has handled the outside review itself: the orchestrator does not relay
-its findings back as a send-back.
