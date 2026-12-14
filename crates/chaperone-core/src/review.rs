@@ -136,6 +136,13 @@ pub struct Facts {
     /// The stack layer below the change, its base: its branch and, when the
     /// ledger has it, its tracker key.
     pub stack: Option<String>,
+    /// The base branch's `REVIEW.md`, every lens's, and its `max_nits`: the
+    /// nits past it are dropped, the first ones kept.
+    pub notes: Option<String>,
+    pub max_nits: Option<usize>,
+    /// The paths of `files` its `skip` names: left out of the files and
+    /// diffs every session is shown, still counted in `code_lines`.
+    pub skipped: Vec<String>,
 }
 
 /// Whether `pipeline` reviews with the one [`LEAN`] session.
@@ -367,16 +374,17 @@ impl<'a> Plan<'a> {
     /// Adds the [`required`] lenses, never skipped for size, and folds
     /// their names and prompts into the hash, so a review run before the
     /// requirement applied is not this one's; on a [`lean`] plan the base
-    /// profile's `test_bar` too, which its session is shown. Neither leaves
-    /// the plan as is.
+    /// profile's `test_bar` too, which its session is shown, and on any the
+    /// base branch's `REVIEW.md`. None leaves the plan as is.
     pub fn require(
         &mut self,
         pipeline: &'a Pipeline,
         checks: &'a [(String, Check)],
         test_bar: Option<&str>,
+        notes: Option<&str>,
     ) {
         let bar = test_bar.filter(|_| self.verifier.is_none());
-        if checks.is_empty() && bar.is_none() {
+        if checks.is_empty() && bar.is_none() && notes.is_none() {
             return;
         }
         let mut hash = Sha256::new();
@@ -394,6 +402,9 @@ impl<'a> Plan<'a> {
         }
         if let Some(bar) = bar {
             hash.update(format!("\ntest_bar {bar}"));
+        }
+        if let Some(notes) = notes {
+            hash.update(format!("\nnotes {notes}"));
         }
         self.hash = format!("{:x}", hash.finalize());
     }
@@ -494,6 +505,22 @@ fn first(facts: &Facts) -> String {
     text
 }
 
+/// Every lens's section on the base branch's `REVIEW.md`; empty with none.
+fn notes(facts: &Facts) -> String {
+    let Some(notes) = &facts.notes else {
+        return String::new();
+    };
+    let cap = facts.max_nits.map_or(String::new(), |n| {
+        format!(" At most {n} nits are kept, the first ones given; the rest are dropped.")
+    });
+    format!(
+        "\n## This repo's review notes\n\nThe owner's notes to reviewers, from the base \
+         branch's `REVIEW.md`: what failure looks like in this repo. Files its `skip` names are \
+         left out of the files and the diff above.{cap}\n\n{}",
+        fenced("markdown", notes)
+    )
+}
+
 /// The commit and files of the change, then `diff` from `from` under
 /// `title`, cut at [`PROMPT_DIFF_BYTES`].
 fn with_diff(facts: &Facts, from: &str, title: &str, diff: &str) -> (String, bool) {
@@ -522,12 +549,14 @@ fn with_diff(facts: &Facts, from: &str, title: &str, diff: &str) -> (String, boo
     let files: String = facts
         .files
         .iter()
+        .filter(|f| !facts.skipped.contains(&f.path))
         .map(|f| {
             let (added, removed) = (count(f.added), count(f.removed));
             format!("{added}\t{removed}\t{}{}\n", f.path, asset(&f.path))
         })
         .collect();
     text += &fenced("", &files);
+    let diff = &without(diff, &facts.skipped);
     // A newline is never inside a character, so the cut is not either.
     let end = match diff.len() > PROMPT_DIFF_BYTES {
         true => diff.as_bytes()[..PROMPT_DIFF_BYTES]
@@ -547,6 +576,20 @@ fn with_diff(facts: &Facts, from: &str, title: &str, diff: &str) -> (String, boo
     }
     text += &fenced("diff", &diff[..end]);
     (text, end < diff.len())
+}
+
+/// `diff` without the files of `paths`, whose headers git writes
+/// `diff --git a/<path> b/<path>`; a path git quotes stays in.
+fn without(diff: &str, paths: &[String]) -> String {
+    let mut kept = true;
+    let mut keep = |line: &&str| {
+        if let Some(header) = line.strip_prefix("diff --git ") {
+            let header = header.trim_end_matches('\n');
+            kept = !paths.iter().any(|p| header == format!("a/{p} b/{p}"));
+        }
+        kept
+    };
+    diff.split_inclusive('\n').filter(|l| keep(l)).collect()
 }
 
 /// `text` in a fence one backtick longer than its longest run of them
@@ -831,7 +874,7 @@ pub fn run(
     } else {
         ""
     };
-    let change = change + &first(facts) + &facts.plan + owner;
+    let change = change + &first(facts) + &notes(facts) + &facts.plan + owner;
     let (schema, lean_schema) = (schema(), lean_schema());
     let said = std::sync::OnceLock::new();
     let skip = |p: &Planned<'_>| Some((p.lens.to_string(), p.skip(facts.code_lines)?));
@@ -839,7 +882,7 @@ pub fn run(
     let runs = planned
         .iter()
         .filter(|p| skipped.iter().all(|s| s.0 != p.lens));
-    let lenses = std::thread::scope(|s| {
+    let mut lenses: Vec<Lens> = std::thread::scope(|s| {
         let threads: Vec<_> = runs
             .map(|p| {
                 let asks = match p.lens {
@@ -879,6 +922,16 @@ pub fn run(
             })
             .collect::<io::Result<_>>()
     })?;
+    let mut nits = facts.max_nits.unwrap_or(usize::MAX);
+    for found in lenses.iter_mut().filter_map(|l| l.outcome.as_mut().ok()) {
+        found.retain(|f| {
+            let kept = f.severity != "nit" || nits > 0;
+            if f.severity == "nit" {
+                nits = nits.saturating_sub(1);
+            }
+            kept
+        });
+    }
     Ok(Review {
         lenses,
         said: said.into_inner(),
@@ -2592,6 +2645,9 @@ transition = [{ id = "handoff", routes = ["code_pr"], to = "done", requires = ["
             cases: String::new(),
             test_bar: None,
             stack: None,
+            notes: None,
+            max_nits: None,
+            skipped: Vec::new(),
         }
     }
 
@@ -2975,7 +3031,7 @@ transition = [{ id = "handoff", routes = ["code_pr"], to = "done", requires = ["
             let p = crate::pipeline::by_id(id).unwrap();
             let mut plan = plan(p).unwrap();
             let before = plan.hash.clone();
-            plan.require(p, &[], Some("bar"));
+            plan.require(p, &[], Some("bar"), None);
             assert_eq!(plan.hash != before, keyed, "{id}");
         }
     }

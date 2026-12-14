@@ -109,6 +109,9 @@ fn env(claude: Value, codex: Value, diff_bytes: usize) -> Env {
         cases: String::new(),
         test_bar: None,
         stack: None,
+        notes: None,
+        max_nits: None,
+        skipped: Vec::new(),
     };
     let store = Evidence::beside(&dir.path().join("ledger.db"));
     Env {
@@ -1240,6 +1243,9 @@ fn judge_with(env: &Env, ledger: &Ledger, head: &str, tree: &str, smoke: bool) -
         cases: String::new(),
         test_bar: None,
         stack: None,
+        notes: None,
+        max_nits: None,
+        skipped: Vec::new(),
     };
     let (dir, agents) = (env.checkout(), env.agents());
     let got = verdict::record(

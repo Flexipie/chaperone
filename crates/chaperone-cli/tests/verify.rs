@@ -2560,6 +2560,74 @@ fn a_lean4_recheck_raises_the_fixs_own_bug_and_leaves_it_to_the_owner() {
     assert!(!prompt.contains("## The smoke"), "{prompt}");
 }
 
+/// The base branch's REVIEW.md (#270) reaches the review: its notes are in the prompt, the files
+/// its `skip` names leave the prompt's files and diff but still count as code, and nits past
+/// `max_nits` are dropped, the first kept. The lane's own edit of it changes nothing; under a new
+/// one on the base the review is not replayed (lean4's one round carries it instead).
+#[test]
+fn review_md_on_the_base_shows_notes_skips_paths_and_caps_nits() {
+    let nit = |t: &str| {
+        json!({"severity": "nit", "title": t, "body": "b", "path": "lib.rs", "line": null,
+            "kind": "comment"})
+    };
+    let runs = lean("yes", json!([nit("n1"), nit("n2"), nit("n3")]), json!([]));
+    let lane = claimed_in("lean4", runs, "");
+    let notes =
+        "+++\nskip = [\"gen/**\"]\nmax_nits = 2\n+++\nFailure here: it loses an annotation.\n";
+    git(
+        &lane.wt,
+        &["add", "REVIEW.md"],
+        &[("REVIEW.md", notes.as_bytes())],
+    );
+    git(&lane.wt, &["commit", "-qm", "notes"], &[]);
+    git(
+        &lane.wt,
+        &["update-ref", "refs/remotes/origin/main", "HEAD"],
+        &[],
+    );
+    lane.plan("1. do it\n");
+    let files: &[(&str, &[u8])] = &[
+        ("lib.rs", b"a\nb\n"),
+        ("gen/x.rs", b"x\ny\nz\n"),
+        ("REVIEW.md", b"No skips.\n"),
+    ];
+    git(&lane.wt, &["add", "."], files);
+    git(&lane.wt, &["commit", "-qm", "feat"], &[]);
+    lane.smoke();
+    assert_eq!(lane.verify()["stopped"], Value::Null);
+    let prompt = &lane.prompts("# Review and merge verdict")[0];
+    for shown in [
+        "## This repo's review notes",
+        "it loses an annotation",
+        "At most 2 nits are kept",
+        "lib.rs",
+    ] {
+        assert!(prompt.contains(shown), "{shown}: {prompt}");
+    }
+    assert!(!prompt.contains("gen/x.rs"), "{prompt}");
+    assert_eq!(newest(&lane, "diff")["code_lines"], 4);
+    let nits: Vec<_> = lane.findings().iter().map(|f| f["title"].clone()).collect();
+    assert_eq!(nits, [json!("n1"), json!("n2")]);
+
+    git(&lane.wt, &["checkout", "-q", "main"], &[]);
+    let notes = notes.replace("max_nits = 2", "max_nits = 1");
+    git(
+        &lane.wt,
+        &["add", "REVIEW.md"],
+        &[("REVIEW.md", notes.as_bytes())],
+    );
+    git(&lane.wt, &["commit", "-qm", "notes"], &[]);
+    git(
+        &lane.wt,
+        &["update-ref", "refs/remotes/origin/main", "HEAD"],
+        &[],
+    );
+    git(&lane.wt, &["checkout", "-q", "feat"], &[]);
+    let out = lane.verify();
+    assert_eq!(steps(&out)[1], ("review".into(), true, false), "{out}");
+    assert_eq!(lane.review()["carried_by"], "after_review");
+}
+
 /// lean4's reviewer runs at xhigh effort and lean3's at the CLI's default, each with no user
 /// CLAUDE.md (`--safe-mode`), and the review's row records the effort.
 #[test]

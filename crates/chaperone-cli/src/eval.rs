@@ -13,12 +13,12 @@ use chaperone_core::ledger::{Evidence, Finding};
 use chaperone_core::pipeline::{self, Cli, Pipeline};
 use chaperone_core::review::{self, Agents, Facts, Lens};
 use chaperone_core::usage::{SPLIT, split};
-use chaperone_graph::code_globs;
+use chaperone_graph::{code_globs, review_notes};
 use serde::{Deserialize, Deserializer};
 use serde_json::{Map, Value, json};
 
 use crate::checks::{
-    CHECKOUT_TIMEOUT, Checkout, agents, code, commit_files, diff, refuse, required_lenses,
+    CHECKOUT_TIMEOUT, Checkout, agents, code, commit_files, diff, refuse, required_lenses, skipped,
 };
 use crate::output::{CliError, Outcome};
 
@@ -290,8 +290,13 @@ fn review_one(
     let required = review::required(pipeline, &required_lenses(clone, &files)?).map_err(refuse)?;
     let mut plan = review::plan(pipeline).map_err(refuse)?;
     let test_bar = found.and_then(|f| f.test_bar);
-    plan.require(pipeline, &required, test_bar.as_deref());
+    let notes = review_notes(Path::new("git"), clone, Instant::now() + CHECKOUT_TIMEOUT)?;
+    let text = notes.as_ref().map(|n| n.text.clone());
+    plan.require(pipeline, &required, test_bar.as_deref(), text.as_deref());
     let facts = Facts {
+        skipped: skipped(&files, notes.as_ref()),
+        max_nits: notes.and_then(|n| n.max_nits),
+        notes: text,
         diff: diff(dir, &base, &e.head)?,
         base,
         head: e.head.clone(),

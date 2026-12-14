@@ -14,6 +14,11 @@ use sha2::{Digest, Sha256};
 pub const REPO_PROFILE: &str = ".chaperone/profile.toml";
 /// A profile past this is refused, not cut.
 const PROFILE_BYTES: usize = 1024 * 1024;
+/// The repo's notes to its reviewers, Markdown, read from the base branch
+/// as the profile is.
+pub const REVIEW_NOTES: &str = "REVIEW.md";
+/// Notes past this are refused, not cut: every lens's prompt carries them.
+const NOTES_BYTES: usize = 16 * 1024;
 
 /// Why a profile read gave no answer: the caller's input (the CLI's
 /// `invalid_input`), or this side's failure (`internal`).
@@ -409,16 +414,77 @@ impl BaseProfile {
     }
 }
 
+/// A base branch's [`REVIEW_NOTES`]: the whole file, and from its optional
+/// TOML front matter between `+++` lines the globs of the files a review
+/// does not read and the nits it keeps.
+#[derive(Debug)]
+pub struct ReviewNotes {
+    pub text: String,
+    pub skip: Vec<String>,
+    pub max_nits: Option<usize>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Front {
+    #[serde(default)]
+    skip: Vec<String>,
+    max_nits: Option<usize>,
+}
+
+/// The [`ReviewNotes`] of the base branch for the repo `dir` is in; None
+/// when it has none. A link or no file, past [`NOTES_BYTES`], or front
+/// matter that is not closed or does not load refuses by name.
+pub fn review_notes(
+    bin: &Path,
+    dir: &Path,
+    deadline: Instant,
+) -> Result<Option<ReviewNotes>, Error> {
+    let Some(found) = base_file(bin, dir, deadline, REVIEW_NOTES, NOTES_BYTES)? else {
+        return Ok(None);
+    };
+    let at = format!("{}:{REVIEW_NOTES}", found.base);
+    let front = match found.text.strip_prefix("+++\n") {
+        None => String::new(),
+        Some(rest) => {
+            let Some(n) = rest.lines().position(|l| l == "+++") else {
+                return Err(Error::Invalid(format!(
+                    "{at}: front matter has no closing +++"
+                )));
+            };
+            rest.lines().take(n).collect::<Vec<_>>().join("\n")
+        }
+    };
+    let front: Front =
+        toml::from_str(&front).map_err(|e| Error::Invalid(format!("{at}: {}", e.message())))?;
+    Ok(Some(ReviewNotes {
+        text: found.text,
+        skip: front.skip,
+        max_nits: front.max_nits,
+    }))
+}
+
 /// [`REPO_PROFILE`] at the commit the first of [`BASES`] this clone has
 /// points at; None when there is no base or it has no such file. The
 /// bases are read as remote refs by their full names, so a local branch
 /// called `origin/main` is not one, and what the worktree or the index
 /// holds at the path changes nothing.
 fn base_profile(bin: &Path, dir: &Path, deadline: Instant) -> Result<Option<BaseProfile>, Error> {
-    let call = |args: &[&str]| match git(bin, dir, args, deadline, PROFILE_BYTES) {
+    base_file(bin, dir, deadline, REPO_PROFILE, PROFILE_BYTES)
+}
+
+/// `path` as [`base_profile`] reads the profile, refused past `limit` bytes.
+fn base_file(
+    bin: &Path,
+    dir: &Path,
+    deadline: Instant,
+    path: &str,
+    limit: usize,
+) -> Result<Option<BaseProfile>, Error> {
+    let call = |args: &[&str]| match git(bin, dir, args, deadline, limit) {
         Ok((out, false)) => Ok(String::from_utf8_lossy(&out).into_owned()),
         Ok((_, true)) => Err(Error::Invalid(format!(
-            "profile: git {} output past {PROFILE_BYTES} bytes",
+            "{path}: git {} output past {limit} bytes",
             args[0]
         ))),
         Err(Failure::TimedOut) => Err(Error::Internal(format!("git {}: timed out", args[0]))),
@@ -442,15 +508,15 @@ fn base_profile(bin: &Path, dir: &Path, deadline: Instant) -> Result<Option<Base
         return Ok(None);
     };
     // `<mode> <type> <id>\t<path>\0`, or nothing when the base has none.
-    let tree = call(&["ls-tree", "-z", &commit, "--", REPO_PROFILE])?;
+    let tree = call(&["ls-tree", "-z", &commit, "--", path])?;
     let mut cols = tree.split([' ', '\t']);
     let (mode, kind, id) = (cols.next(), cols.next(), cols.next());
     let Some(id) = id else {
         return Ok(None);
     };
-    let at = format!("{base}:{REPO_PROFILE}");
     if kind != Some("blob") || mode == Some("120000") {
-        return Err(Error::Invalid(format!("profile {at}: not a file")));
+        let named = if path == REPO_PROFILE { "profile " } else { "" };
+        return Err(Error::Invalid(format!("{named}{base}:{path}: not a file")));
     }
     let text = call(&["cat-file", "blob", id])?;
     Ok(Some(BaseProfile { base, commit, text }))
@@ -532,5 +598,50 @@ mod tests {
             why,
             "profile origin/main:.chaperone/profile.toml: not a file"
         );
+    }
+    /// REVIEW.md is read from the base branch; front matter that does not
+    /// load refuses by name.
+    #[test]
+    fn review_notes_come_from_the_base_and_refuse_by_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let wt = dir.path();
+        let run = |args: &[&str]| {
+            let mut cmd = Command::new("git");
+            cmd.arg("-C").arg(wt);
+            cmd.args(["-c", "user.name=t", "-c", "user.email=t@t"]);
+            assert!(
+                cmd.args(args).output().unwrap().status.success(),
+                "git {args:?}"
+            );
+        };
+        let base = |text: &str| {
+            std::fs::write(wt.join(REVIEW_NOTES), text).unwrap();
+            run(&["add", "-A"]);
+            run(&["commit", "-q", "--allow-empty", "-m", "notes"]);
+            run(&["update-ref", "refs/remotes/origin/main", "HEAD"]);
+            let deadline = Instant::now() + Duration::from_secs(5);
+            review_notes(Path::new("git"), wt, deadline)
+        };
+        run(&["init", "-q"]);
+        let notes = base("+++\nskip = [\"docs/**\"]\nmax_nits = 2\n+++\nIt loses data.\n").unwrap();
+        let notes = notes.unwrap();
+        assert_eq!(
+            (notes.skip, notes.max_nits),
+            (vec!["docs/**".into()], Some(2))
+        );
+        assert!(base("Only prose.\n").unwrap().unwrap().skip.is_empty());
+        for (text, why) in [
+            ("+++\nskip = [\"a\"]\n", "front matter has no closing +++"),
+            ("+++\nmax_nit = 1\n+++\n", "unknown field `max_nit`"),
+            ("+++\nmax_nits = -1\n+++\n", "expected usize"),
+        ] {
+            let Err(Error::Invalid(e)) = base(text) else {
+                panic!("{text:?} loaded");
+            };
+            assert!(
+                e.starts_with("origin/main:REVIEW.md: ") && e.contains(why),
+                "{e}"
+            );
+        }
     }
 }
