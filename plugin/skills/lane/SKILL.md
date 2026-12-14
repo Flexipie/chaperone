@@ -83,17 +83,17 @@ ready. Each handoff's `brief.decisions` says which tests you ran and why those. 
 that helps you build; keep only those the repo's bar asks for and delete the rest. Never
 delete, skip or weaken a test to get green on a real failure.
 
-The smallest complete change. A bug whose cause is not plain: invoke `chaperone:diagnose`
-with the symptom, the failing command and `--fix`. Commit with short plain messages; leave
-the tree clean. Write no comment the repo's rules do not keep, and cut those you touch.
-Verify's `diff` step (step 6) measures the commit and refuses a companion doc the change
-must update, with the fix. `uncounted_files` over 0 never goes ready (a binary an `[assets]`
-glob of the base profile names is `asset_files` instead, and passes). `code_lines` counts
-added lines, not removed ones or test files. Past the limit the review asks what to cut or
-split, and a `cut:` finding blocks like any other. Cut only what the done-when does not need, or split a piece
-that stands alone into its own PR; when the change only makes sense whole, `chaperone check
-waive size --work $2 --reason "<why>"` (no `--lines`), which the PR body shows. Never get
-under by compressing code, removing checks or dropping behavior.
+The smallest complete change. A bug whose cause is not plain: invoke `chaperone:diagnose` with
+the symptom, the failing command and `--fix`. Commit with short plain messages; leave the tree
+clean. Write no comment the repo's rules do not keep, and cut those you touch. Verify's `diff`
+step (step 6) measures the commit and refuses a companion doc the change must update, with the
+fix. `uncounted_files` over 0 never goes ready (a binary an `[assets]` glob of the base profile
+names is `asset_files` instead, and passes). `code_lines` counts added lines, not removed ones
+or test files. Past the limit the review asks what to cut or split, and a `cut:` finding blocks
+like any other. Cut only what the done-when does not need, or split a piece that stands alone
+into its own PR; when the change only makes sense whole, `chaperone check waive size --work $2
+--reason "<why>"` (no `--lines`), which the PR body shows. Never get under by compressing code,
+removing checks or dropping behavior.
 
 ## 5. Smoke, on the commit you will hand off
 
