@@ -11,7 +11,7 @@
 //! fresh session, the verifier, tries to refute each finding against the
 //! code: triage is its, not the author's. [`record`] writes what they did.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::path::Path;
 use std::time::{Duration, Instant};
@@ -1907,6 +1907,47 @@ pub(crate) fn spent(conn: &Connection, work: i64, plan: &Plan<'_>) -> Result<boo
     Ok(fresh_in(conn, work)?.0 >= cap
         && extra_in(conn, work)?.is_none()
         && due(conn, work, plan)?.is_none())
+}
+
+/// The why of the newest ruling on each finding of lane `work`, by its review's event and its
+/// key: a verifier's on its own review's findings, a recheck's on an earlier review's
+/// (`<review>/<key>`). None where a move with a reason came after it (an owner's overturn).
+pub fn ruled(ledger: &Ledger, work: i64) -> Result<BTreeMap<(i64, String), String>, LedgerError> {
+    let mut stmt = ledger.conn().prepare(
+        "SELECT id, json_extract(payload_json, '$.verifier.rulings') FROM events
+          WHERE lane_id = ?1 AND kind = 'check.finished'
+            AND json_extract(payload_json, '$.check') = 'review' ORDER BY id",
+    )?;
+    let rows = stmt.query_map([work], |r| Ok((r.get(0)?, r.get::<_, Option<String>>(1)?)))?;
+    let mut whys = BTreeMap::new();
+    for row in rows {
+        let (id, rulings): (i64, _) = row?;
+        let rulings: Vec<Ruling> =
+            serde_json::from_str(&rulings.unwrap_or("[]".into())).map_err(io::Error::other)?;
+        for r in rulings {
+            let at = match r.key.split_once('/') {
+                Some((review, key)) => review.parse().ok().map(|review| (review, key.into())),
+                None => Some((id, r.key)),
+            };
+            whys.extend(at.map(|at| (at, (id, r.why))));
+        }
+    }
+    let mut stmt = ledger.conn().prepare(
+        "SELECT json_extract(payload_json, '$.check_event_id'),
+                json_extract(payload_json, '$.finding_key'), max(id) FROM events
+          WHERE lane_id = ?1 AND kind = 'finding.updated'
+            AND json_extract(payload_json, '$.reason') IS NOT NULL GROUP BY 1, 2",
+    )?;
+    let moved = stmt.query_map([work], |r| {
+        Ok(((r.get(0)?, r.get(1)?), r.get::<_, i64>(2)?))
+    })?;
+    for row in moved {
+        let (at, moved) = row?;
+        if whys.get(&at).is_some_and(|(id, _)| moved > *id) {
+            whys.remove(&at);
+        }
+    }
+    Ok(whys.into_iter().map(|(at, (_, why))| (at, why)).collect())
 }
 
 /// Each `owner:` finding a recheck of lane `work` ruled fixed and still

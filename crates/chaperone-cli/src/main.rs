@@ -77,8 +77,8 @@ fn run(cli: Cli, meta: &mut Meta) -> Result<Outcome, CliError> {
         Cmd::Spec(cmd) => spec::run(&Ledger::open(&path)?, cmd, meta),
         Cmd::Check(cmd) => checks::check(&Ledger::open(&path)?, &path, cmd),
         Cmd::Lanes { all } => lanes::run(&Ledger::open(&path)?, all, meta),
-        Cmd::Verify { work, actor } => {
-            checks::verify(&Ledger::open(&path)?, &path, work, &actor.resolve())
+        Cmd::Verify { work, smoke, actor } => {
+            checks::verify(&Ledger::open(&path)?, &path, work, smoke, &actor.resolve())
         }
         Cmd::Pr(PrCmd::Open {
             work,

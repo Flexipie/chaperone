@@ -702,23 +702,68 @@ fn stop_blocks_a_moved_head_until_the_lane_hands_off_active() {
     assert_eq!(stop(false), "");
 }
 
-/// A blocker the verifier verifies stops verify after the review: no
-/// verdict runs or is written, and the result names the stop.
+/// Blockers the verifier verifies stop verify after the review: no verdict runs or is
+/// written, and the stop shows each, at most 20, with the count of the rest.
 #[test]
 fn a_blocking_finding_stops_verify_before_the_verdict() {
+    for n in [1, 21] {
+        let found: Vec<_> = (0..n)
+            .map(|i| {
+                json!({"severity": "blocker", "title": format!("b{i}"), "body": "why",
+                "path": "lib.rs", "line": i + 1})
+            })
+            .collect();
+        let said = json!({ "findings": found });
+        let rulings: Vec<_> = review::findings("correctness", said.clone())
+            .unwrap()
+            .iter()
+            .map(|f| json!({"key": f.finding_key, "verdict": "verified", "why": "it is"}))
+            .collect();
+        let lane = lane(claude(said, json!(rulings)));
+        lane.answer("lane", "accept");
+        let out = lane.verify();
+        let stopped = &out["stopped"];
+        assert_eq!(stopped["why"], format!("{n} finding(s) still block"));
+        let shown = stopped["findings"].as_array().unwrap();
+        assert_eq!(shown.len(), n.min(20), "{out}");
+        let first = &shown[0];
+        let said = [
+            &first["title"],
+            &first["body"],
+            &first["path"],
+            &first["line"],
+        ];
+        assert_eq!(
+            said,
+            [&json!("b0"), &json!("why"), &json!("lib.rs"), &json!(1)]
+        );
+        assert_eq!(first["why"], "it is");
+        let more = (n > 20).then(|| json!(n - 20));
+        assert_eq!(stopped.get("more"), more.as_ref());
+        assert_eq!(steps(&out).len(), 2);
+        assert_eq!(lane.events("payload_json->>'check' = 'merge_verdict'"), 0);
+    }
+}
+
+/// A finding the verifier refuted and the owner overturned shows the owner's reason at the
+/// next review stop, not the refutation.
+#[test]
+fn a_review_stop_shows_the_owners_overturn_over_an_older_ruling() {
     let said = json!({"findings": [{"severity": "blocker", "title": "b", "body": "why",
-        "path": "lib.rs", "line": null}]});
+        "path": "lib.rs", "line": 1}]});
     let key = review::findings("correctness", said.clone()).unwrap()[0]
         .finding_key
         .clone();
-    let rulings = json!([{"key": key, "verdict": "verified", "why": "it is"}]);
+    let rulings = json!([{"key": key, "verdict": "refuted", "why": "not a bug"}]);
     let lane = lane(claude(said, rulings));
     lane.answer("lane", "accept");
+    assert_eq!(lane.verify()["stopped"], Value::Null);
+    let f = titled(&lane, "b");
+    let event = f["check_event_id"].to_string();
+    let overturn = ["finding", "overturn", &event, &key, "--reason", "it is one"];
+    assert_eq!(lane.run("owner", &overturn).0, 0);
     let out = lane.verify();
-    let stopped = json!({"check": "review", "why": "1 finding(s) still block"});
-    assert_eq!(out["stopped"], stopped);
-    assert_eq!(steps(&out).len(), 2);
-    assert_eq!(lane.events("payload_json->>'check' = 'merge_verdict'"), 0);
+    assert_eq!(out["stopped"]["findings"][0]["why"], "it is one", "{out}");
 }
 
 /// On v21 a diff past the cap reaches review, which records it over the
@@ -756,8 +801,7 @@ fn an_over_cap_diff_on_v21_reaches_review_and_a_cut_blocks() {
     );
     lane.answer("lane", "accept");
     let out = lane.verify();
-    let stopped = json!({"check": "review", "why": "1 finding(s) still block"});
-    assert_eq!(out["stopped"], stopped);
+    assert_eq!(out["stopped"]["why"], "1 finding(s) still block");
     let p = lane.review();
     assert_eq!(p["over_cap"], json!({"code_lines": 401, "cap": 400}));
     // Only the design and tests lens is asked what to cut, and the verifier
@@ -867,8 +911,7 @@ fn an_accepted_plan_finding_the_diff_ignores_blocks() {
         (&json!("accepted"), &json!("r"))
     );
     let out = lane.verify();
-    let stopped = json!({"check": "review", "why": "1 finding(s) still block"});
-    assert_eq!(out["stopped"], stopped);
+    assert_eq!(out["stopped"]["why"], "1 finding(s) still block");
     let log = std::fs::read_to_string(lane.dir.path().join("bin/claude.log")).unwrap();
     let shown = |header: &str| {
         let line = log
@@ -1711,11 +1754,7 @@ fn review_rounds_cap_a_lane_and_rereview_only_the_diff_since() {
     let out = lane.verify();
     let why = "3 finding(s) still block; the lane is at its review_rounds limit of 3 fresh \
                reviews: needs you";
-    assert_eq!(
-        out["stopped"],
-        json!({"check": "review", "why": why}),
-        "{out}"
-    );
+    assert_eq!(out["stopped"]["why"], why, "{out}");
 
     commit("a\nKEEP\nfixed\n");
     let (code, err) = review();
@@ -1810,21 +1849,13 @@ fn due_an_extra_round() -> (Lane, String) {
     let third = commit_lib(&lane, "a\nBLOCK3\n");
     let out = lane.verify();
     let why = format!("6 {AT_CAP}: needs you");
-    assert_eq!(
-        out["stopped"],
-        json!({"check": "review", "why": why}),
-        "{out}"
-    );
+    assert_eq!(out["stopped"]["why"], why, "{out}");
     defer(&lane, &second);
     let out = lane.verify();
     let why = format!(
         "3 {AT_CAP} and has one more by itself: round 3 settled every blocking finding of round 2"
     );
-    assert_eq!(
-        out["stopped"],
-        json!({"check": "review", "why": why}),
-        "{out}"
-    );
+    assert_eq!(out["stopped"]["why"], why, "{out}");
     (lane, third)
 }
 
@@ -2310,6 +2341,9 @@ fn a_lean1_recheck_leaves_open_what_it_does_not_rule_fixed() {
             (_, "yes") => {
                 let left = "2 finding(s) still block; the recheck left them open";
                 assert!(why.starts_with(left) && !why.contains("defer"), "{why}");
+                let shown = out["stopped"]["findings"].as_array().unwrap();
+                let shown = shown.iter().find(|s| s["title"] == title).unwrap();
+                assert_eq!(shown["why"], "lib.rs:2 answers it", "{out}");
                 assert!(!prompt.contains(&key(&titled(&lane, "d"))), "{prompt}");
                 assert_eq!(titled(&lane, title)["status"], "open");
                 assert_eq!(defer_one(&lane, &f), 1);
@@ -2936,4 +2970,88 @@ fn a_lean1_no_without_a_finding_stays_no() {
     assert_eq!(out["stopped"]["why"], "the verdict is not yes", "{out}");
     assert_eq!(newest(&lane, "merge_verdict")["after_review"], true);
     assert_eq!(lane.handoff().0, 1);
+}
+
+/// `verify --smoke` on lean4 records the lane's claim first and goes on to the result in the
+/// same call; a script that claims nothing, or that is missing, stops verify at the smoke. With
+/// no script, no claim and no `[smoke]`, the review is refused as before.
+#[test]
+fn one_verify_takes_the_lanes_smoke_script_to_the_result() {
+    let lane = claimed_in("lean4", lean("yes", json!([]), json!([])), "");
+    lane.plan("1. do it\n");
+    lane.commit();
+    let checks = |out: &Value| -> Vec<String> { steps(out).into_iter().map(|s| s.0).collect() };
+    let verify = |script: &str| {
+        let args = ["verify", "--work", "1", "--smoke", script];
+        let (code, out) = lane.run("lane", &args);
+        assert_eq!(code, 0, "{out}");
+        out
+    };
+    let out = lane.verify();
+    assert_eq!(out["stopped"]["check"], "review", "{out}");
+    let why = out["stopped"]["why"].as_str().unwrap();
+    assert!(why.contains("a smoke claim"), "{why}");
+    std::fs::write(lane.wt.join("smoke.sh"), "exit 3\n").unwrap();
+    let out = verify("smoke.sh");
+    let stopped = json!({"check": "smoke", "why": "the smoke script exited 3: it claims nothing"});
+    assert_eq!(
+        (checks(&out), &out["stopped"]),
+        (vec!["smoke".into()], &stopped)
+    );
+    let out = verify("nope.sh");
+    assert_eq!(
+        (checks(&out).len(), &out["stopped"]["check"]),
+        (0, &json!("smoke"))
+    );
+    let sessions = "payload_json->>'check' IN ('review', 'merge_verdict')";
+    assert_eq!(lane.events(sessions), 0);
+    std::fs::write(lane.wt.join("smoke.sh"), "echo it ran\n").unwrap();
+    let out = verify("smoke.sh");
+    let all = ["smoke", "diff", "review", "tests", "verdict"];
+    assert_eq!(
+        (checks(&out), &out["stopped"]),
+        (all.map(String::from).into(), &Value::Null)
+    );
+    assert_eq!(lane.handoff().0, 0);
+}
+
+/// Where the base profile declares `[smoke]`, verify runs it after diff: a failing one stops
+/// verify before the review; a commit that carries a passing one, or skips from it, runs none.
+#[test]
+fn verify_runs_a_declared_smoke_unless_one_is_carried() {
+    let rules = "[smoke]\ncommands = [[\"sh\", \"-c\", \"test ! -f fail\"]]\n";
+    let lane = claimed_in("lean4", lean("yes", json!([]), json!([])), rules);
+    lane.plan("1. do it\n");
+    git(&lane.wt, &["add", "fail"], &[("fail", b"x\n")]);
+    lane.commit();
+    let checks = |out: &Value| -> Vec<String> { steps(out).into_iter().map(|s| s.0).collect() };
+    let out = lane.verify();
+    assert_eq!(checks(&out), ["diff", "smoke"], "{out}");
+    let why = out["stopped"]["why"].as_str().unwrap();
+    assert!(
+        why.starts_with(r#"smoke failed: ["sh","-c","test ! -f fail"] exited 1"#),
+        "{why}"
+    );
+    assert_eq!(lane.events("payload_json->>'check' = 'review'"), 0);
+    git(&lane.wt, &["rm", "-q", "fail"], &[]);
+    git(&lane.wt, &["commit", "-qm", "fix"], &[]);
+    let out = lane.verify();
+    let all = ["diff", "smoke", "review", "tests", "verdict"];
+    assert_eq!(
+        (checks(&out), &out["stopped"]),
+        (all.map(String::from).into(), &Value::Null)
+    );
+    assert_eq!(lane.handoff().0, 0);
+    git(&lane.wt, &["add", "README.md"], &[("README.md", b"docs\n")]);
+    git(&lane.wt, &["commit", "-qm", "docs"], &[]);
+    let out = lane.verify();
+    assert_eq!(out["stopped"], Value::Null, "{out}");
+    assert!(!checks(&out).contains(&"smoke".into()), "{out}");
+    let head = commit_lib(&lane, "a\nb\nc\n");
+    let skip = "check record --work 1 --check smoke --outcome skipped --reason small_change";
+    let skip: Vec<_> = skip.split(' ').collect();
+    let args = [&skip[..], &["--head", &head, "--note", "one line"]].concat();
+    assert_eq!(lane.run("lane", &args).0, 0);
+    let out = lane.verify();
+    assert!(!checks(&out).contains(&"smoke".into()), "{out}");
 }

@@ -98,17 +98,23 @@ pub enum Cmd {
         #[arg(long)]
         all: bool,
     },
-    /// Run `check run` diff, tests, review and verdict on the lane's commit
-    /// in that order, under one hold of the lane's run lock (a second run is
-    /// a conflict, exit 4), stopping at the first step refused or not
-    /// passed; the verdict runs only after a complete review that leaves no
-    /// finding blocking. On a pipeline with send_backs, then `cases`: a plan
-    /// case no smoke showed, or what the verdict says a user would meet,
-    /// sends the lane back once. Prints each step and where and why it
-    /// stopped. Plan and smoke are not steps
+    /// Run `check run` diff, smoke (where the base profile declares `[smoke]`
+    /// and no smoke is carried to the commit), review, tests and verdict on
+    /// the lane's commit in that order, under one hold of the lane's run lock
+    /// (a second run is a conflict, exit 4), stopping at the first step
+    /// refused or not passed; the verdict runs only after a complete review
+    /// that leaves no finding blocking, and a review stop lists them. On a
+    /// pipeline with send_backs, then `cases`: a plan case no smoke showed, or
+    /// what the verdict says a user would meet, sends the lane back once.
+    /// Prints each step and where and why it stopped. The plan is not a step
     Verify {
         #[arg(long)]
         work: i64,
+        /// The lane's smoke script, recorded first as `check record --check
+        /// smoke --outcome ran --run <script>` on the lane's commit; one that
+        /// claims nothing (exits other than 0) stops verify there
+        #[arg(long)]
+        smoke: Option<PathBuf>,
         #[command(flatten)]
         actor: ActorArgs,
     },
