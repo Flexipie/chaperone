@@ -329,6 +329,7 @@ pub fn verify(
     let mut would_meet = Vec::new();
     // A spent lane's no stops verify only after `cases`, so its cases still reach the owner.
     let mut spent_no = None;
+    let mut tests_from = Value::Null;
     if let Some(script) = smoke {
         let head = lane_head(&item)?;
         let input = CheckInput {
@@ -382,7 +383,13 @@ pub fn verify(
             }
             let facts = ledger.project(work, from.as_deref())?;
             let no_code = facts.get("commit.changes_code") == &Fact::Bool(false);
-            if no_code || facts.get("tests.carried") == &Fact::Bool(true) {
+            if facts.get("tests.carried") == &Fact::Bool(true) {
+                let head = from.as_deref().unwrap_or_default();
+                steps.push(json!({"check": "tests", "head": head,
+                    "carried_from": tests_from, "passed": true}));
+                continue;
+            }
+            if no_code {
                 continue;
             }
         }
@@ -422,6 +429,9 @@ pub fn verify(
         let p = &recorded["payload"];
         let head = p["head_sha"].as_str().unwrap_or_default();
         from.get_or_insert_with(|| head.into());
+        if check == "diff" {
+            tests_from = p["tests_carried_from"].clone();
+        }
         if check == "verdict" {
             would_meet = serde_json::from_value(p["would_meet"].clone()).unwrap_or_default();
         }

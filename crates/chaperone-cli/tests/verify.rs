@@ -2706,12 +2706,22 @@ fn a_lean3_lane_runs_the_tests_on_the_ready_head() {
     git(&lane.wt, &["add", "README.md"], &[("README.md", b"docs\n")]);
     git(&lane.wt, &["commit", "-qm", "docs"], &[]);
     lane.smoke();
+    let fixed = git(&lane.wt, &["rev-parse", "HEAD~1"], &[]);
     let out = lane.verify();
-    assert_eq!(checks(&out), ["diff", "review", "verdict"], "{out}");
+    assert_eq!(checks(&out), all, "{out}");
+    let row = &out["steps"][2];
+    assert_eq!(
+        (&row["carried_from"], &row["passed"]),
+        (&json!(fixed.trim()), &json!(true))
+    );
     assert_eq!((tests_ran(), lane.handoff().0), (2, 0));
     commit_lib(&lane, "a\nb\nc\n");
     lane.smoke();
-    assert_eq!(checks(&lane.verify()), all);
+    let out = lane.verify();
+    assert_eq!(
+        (checks(&out), &out["steps"][2]["carried_from"]),
+        (all.map(String::from).into(), &Value::Null)
+    );
     assert_eq!((tests_ran(), lane.handoff().0), (3, 0));
 }
 
