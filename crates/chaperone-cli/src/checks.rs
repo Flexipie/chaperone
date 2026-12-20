@@ -1625,8 +1625,9 @@ fn open_pr_base(wt: &Path, branch: &str) -> Result<Option<String>, CliError> {
 }
 
 /// `check run tests` (or `smoke`, `check` naming the profile's table and
-/// the event's check): the `[tests]` commands of the base branch's profile,
-/// in order until one fails, in a fresh checkout of the lane's commit that
+/// the event's check): the `[tests]` commands of the base branch's profile
+/// (or its `changed` argv alone, given the merge base, the head and the
+/// changed paths), in order until one fails, in a fresh checkout of the lane's commit that
 /// the harness makes and removes, then the checkout must still be at that
 /// commit with no change or new untracked file. A pass on the same commit
 /// and profile replays without running anything. A run that times out
@@ -1640,9 +1641,23 @@ fn run_tests(
     actor: &Actor,
     check: &str,
 ) -> Result<Outcome, CliError> {
-    let Run { wt, mut input, .. } = start_run(ledger, work, check)?;
+    let Run {
+        wt,
+        item,
+        mut input,
+    } = start_run(ledger, work, check)?;
     let base = commands_in(Path::new("git"), &wt, check, Instant::now() + RUN_TIMEOUT)?;
     input.profile = Some(base.hash.clone());
+    // The merge base joins the run key: a moved base selects other tests.
+    let selected = match &base.tests.changed {
+        Some(argv) => {
+            let (from, files) = changed(ledger, &wt, &item, &input.head)?;
+            let from = merge_base(&wt, &from, &input.head)?;
+            input.profile = Some(format!("{}+{from}", base.hash));
+            Some((argv, from, files))
+        }
+        None => None,
+    };
     let key = ledger.run_key(&input)?;
     if let Some(stored) = ledger.run_replay(&key)? {
         return one(stored);
@@ -1672,7 +1687,21 @@ fn run_tests(
         slot.as_ref()
             .map(|(n, _, _)| ("CHAPERONE_SLOT".into(), n.into())),
     );
-    let ran = run_commands(&tests.commands, &checkout.dir, env, deadline)?;
+    let commands = match &selected {
+        Some((argv, from, files)) => {
+            let list = checkout.dir.join(".git").join("chaperone-changed");
+            let paths: String = files.iter().map(|f| f.path.clone() + "\n").collect();
+            std::fs::write(&list, paths).map_err(LedgerError::from)?;
+            env.extend([
+                ("CHAPERONE_BASE".into(), from.into()),
+                ("CHAPERONE_HEAD".into(), (&input.head).into()),
+                ("CHAPERONE_CHANGED".into(), list.into_os_string()),
+            ]);
+            std::slice::from_ref(*argv)
+        }
+        None => &tests.commands[..],
+    };
+    let ran = run_commands(commands, &checkout.dir, env, deadline)?;
     let mut after = Map::from_iter(
         ["dirty", "head_moved", "ignored_files", "status_cut"].map(|k| (k.into(), Value::Null)),
     );
@@ -1713,6 +1742,17 @@ fn run_tests(
     input.fields.extend(after);
     if let Some(slot) = slot {
         input.fields.insert("slot".into(), slot);
+    }
+    if check == "tests" {
+        let scope = if selected.is_some() {
+            "changed"
+        } else {
+            "full"
+        };
+        input.fields.insert("scope".into(), json!(scope));
+    }
+    if let Some((_, from, _)) = selected {
+        input.fields.insert("changed_base".into(), json!(from));
     }
     one(ledger.check_run(actor, &input)??)
 }
