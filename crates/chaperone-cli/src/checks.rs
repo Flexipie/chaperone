@@ -895,18 +895,18 @@ pub fn merge(
             "told": false, "tell_error": null, "rating": null}),
         );
     };
-    let (done_by, told, tell_error) = match merged.done {
-        Done::Was => ("already", false, None),
-        Done::HandedOff => ("merge", false, None),
-        Done::ByLane(told) => ("lane", told.is_ok(), told.err()),
+    let (done_by, told, tell_error, stopped) = match merged.done {
+        Done::Was => ("already", false, None, None),
+        Done::HandedOff(stopped) => ("merge", false, None, stopped),
+        Done::ByLane(told) => ("lane", told.is_ok(), told.err(), None),
     };
     if let Some(rating) = &rating {
         ledger.lane_rate(actor, work, rating, None)??;
     }
-    one(
-        json!({"work_id": work, "pr": pr, "merge_sha": merged.sha, "done_by": done_by,
-        "told": told, "tell_error": tell_error, "rating": rating}),
-    )
+    let mut out = json!({"work_id": work, "pr": pr, "merge_sha": merged.sha, "done_by": done_by,
+        "told": told, "tell_error": tell_error, "rating": rating});
+    crate::work::put_stopped(&mut out, stopped);
+    one(out)
 }
 
 /// A PR's body from ledger facts: of the lane's own words only its title,

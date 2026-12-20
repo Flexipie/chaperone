@@ -18,6 +18,8 @@ pub struct Proc {
     pub ppid: u32,
     pub uid: u32,
     pub pgid: u32,
+    /// It has a controlling terminal: the owner's shell, or what they started from one.
+    pub tty: bool,
     pub command: String,
     pub cwd: Option<PathBuf>,
 }
@@ -25,13 +27,15 @@ pub struct Proc {
 #[derive(Debug, Serialize)]
 pub struct Stopped {
     pub pid: u32,
-    pub cwd: PathBuf,
+    pub cwd: String,
     pub command: String,
 }
 
-/// The processes of `me`'s user whose directory is `worktree` or under it,
-/// never `me`'s ancestors or its process group (its own children, and the
-/// rest of a pipeline it runs in). Nothing when `me` is not in the table.
+/// The processes of `me`'s user with no controlling terminal whose
+/// directory is `worktree` or under it, never `me`'s ancestors or its
+/// process group (its own children, and the rest of a pipeline it runs in).
+/// A lane's tool calls run with no terminal; the owner's shells and what
+/// they start from one have one. Nothing when `me` is not in the table.
 pub fn left_in<'a>(table: &'a [Proc], me: u32, worktree: &Path) -> Vec<&'a Proc> {
     let row = |pid| table.iter().find(|p| p.pid == pid);
     let Some((uid, pgid)) = row(me).map(|p| (p.uid, p.pgid)) else {
@@ -47,9 +51,16 @@ pub fn left_in<'a>(table: &'a [Proc], me: u32, worktree: &Path) -> Vec<&'a Proc>
     }
     table
         .iter()
-        .filter(|p| p.uid == uid && p.pgid != pgid && !spared.contains(&p.pid))
+        .filter(|p| !p.tty && p.uid == uid && p.pgid != pgid && !spared.contains(&p.pid))
         .filter(|p| p.cwd.as_deref().is_some_and(|c| c.starts_with(worktree)))
         .collect()
+}
+
+/// [`stop_left`] in a lane's `worktree` once it has ended; None when it has
+/// none, a relative one or one that is gone.
+pub fn stop_in(worktree: Option<&str>) -> Option<Result<Vec<Stopped>, String>> {
+    let wt = Path::new(worktree?);
+    (wt.is_absolute() && wt.is_dir()).then(|| stop_left(wt).map_err(|e| e.to_string()))
 }
 
 /// Stops what [`left_in`] picks for this process: SIGTERM, then SIGKILL to
@@ -74,7 +85,12 @@ pub fn stop_left(worktree: &Path) -> std::io::Result<Vec<Stopped>> {
         .into_iter()
         .map(|p| Stopped {
             pid: p.pid,
-            cwd: p.cwd.clone().unwrap_or_default(),
+            cwd: p
+                .cwd
+                .as_deref()
+                .unwrap_or(Path::new(""))
+                .to_string_lossy()
+                .into(),
             command: p.command.clone(),
         })
         .collect())
@@ -97,19 +113,21 @@ fn list(cmd: &mut Command) -> std::io::Result<String> {
 }
 
 fn processes() -> std::io::Result<Vec<Proc>> {
-    let out = list(Command::new("ps").args(["-A", "-o", "pid=,ppid=,uid=,pgid=,command="]))?;
+    let out = list(Command::new("ps").args(["-A", "-o", "pid=,ppid=,uid=,pgid=,tty=,command="]))?;
     Ok(out
         .lines()
         .filter_map(|line| {
             let mut f = line.split_whitespace();
             let mut num = || f.next()?.parse().ok();
             let (pid, ppid, uid, pgid) = (num()?, num()?, num()?, num()?);
+            let tty = !f.next()?.starts_with('?');
             let command = f.collect::<Vec<_>>().join(" ");
             Some(Proc {
                 pid,
                 ppid,
                 uid,
                 pgid,
+                tty,
                 command,
                 cwd: None,
             })
@@ -154,19 +172,22 @@ mod tests {
     use super::*;
 
     fn p(pid: u32, ppid: u32, pgid: u32, uid: u32, cwd: &str) -> Proc {
+        let tty = pid == 26;
         let cwd = (!cwd.is_empty()).then(|| cwd.into());
         Proc {
             pid,
             ppid,
             uid,
             pgid,
+            tty,
             command: format!("cmd{pid}"),
             cwd,
         }
     }
 
     #[test]
-    fn picks_the_users_processes_in_the_worktree_outside_the_callers_line_and_group() {
+    fn picks_the_users_terminal_less_processes_in_the_worktree_outside_the_callers_line_and_group()
+    {
         let table = [
             p(1, 0, 1, 0, "/"),
             p(10, 1, 10, 501, "/x/wt"),
@@ -180,6 +201,7 @@ mod tests {
             p(23, 1, 23, 501, "/x"),
             p(24, 1, 24, 502, "/x/wt"),
             p(25, 1, 25, 501, ""),
+            p(26, 1, 26, 501, "/x/wt"),
         ];
         let picked: Vec<u32> = left_in(&table, 12, Path::new("/x/wt"))
             .iter()

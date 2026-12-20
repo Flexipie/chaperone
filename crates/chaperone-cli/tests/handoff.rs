@@ -1,7 +1,6 @@
 //! `work handoff` through the binary: the CLI reads the lane's commit in
 //! its worktree and the write compares the handoff with it.
 
-use std::os::unix::process::CommandExt;
 use std::process::Command;
 
 use serde_json::Value;
@@ -81,10 +80,13 @@ fn a_cancelled_handoff_stops_what_runs_in_the_worktree() {
         assert!(out.status.success(), "{args:?}: {out:?}");
         serde_json::from_slice::<Value>(&out.stdout).unwrap()
     };
-    // Out of this process's group, which the CLI spares as its caller's.
+    // In a session of its own, as a lane's tool call runs: no terminal, and
+    // out of this process's group, which the CLI spares as its caller's.
     let sleep = |cwd: &std::path::Path| {
-        let mut cmd = Command::new("sleep");
-        cmd.arg("600").current_dir(cwd).process_group(0).spawn()
+        let setsid = "POSIX::setsid() or die; exec @ARGV";
+        let mut cmd = Command::new("perl");
+        cmd.args(["-MPOSIX", "-e", setsid, "sleep", "600"]);
+        cmd.current_dir(cwd).spawn()
     };
     let (mut inside, mut outside) = (sleep(&wt.join("sub")).unwrap(), sleep(&elsewhere).unwrap());
     let actor = ["--agent", "claude", "--session", "lane"];

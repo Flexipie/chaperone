@@ -205,17 +205,12 @@ pub fn run(
                 return one(out);
             }
             let item = ledger.work_get(id, &ledger.now()?)??;
-            let wt = item.worktree_path.as_deref().map(Path::new);
-            let wt = wt.filter(|wt| wt.is_absolute());
-            if ended && let Some(wt) = wt.filter(|wt| wt.is_dir()) {
-                match procs::stop_left(wt) {
-                    Ok(stopped) => out["stopped"] = json!(stopped),
-                    Err(e) => out["stop_error"] = json!(e.to_string()),
-                }
-            }
-            if !input.enters_ready() {
+            if ended {
+                put_stopped(&mut out, procs::stop_in(item.worktree_path.as_deref()));
                 return one(out);
             }
+            let wt = item.worktree_path.as_deref().map(Path::new);
+            let wt = wt.filter(|wt| wt.is_absolute());
             let url = input.pull_request.as_deref().and_then(crate::checks::pr_of);
             let (Some(pr), Some(wt)) = (item.pr_ref.or(url), wt) else {
                 return one(out);
@@ -422,6 +417,16 @@ fn to_owner(
     Ok(())
 }
 
+/// What [`procs::stop_in`] stopped as `stopped`, or why it could not as
+/// `stop_error`; nothing when the lane had no worktree to look in.
+pub(crate) fn put_stopped(out: &mut Value, stopped: Option<Result<Vec<procs::Stopped>, String>>) {
+    match stopped {
+        Some(Ok(stopped)) => out["stopped"] = json!(stopped),
+        Some(Err(e)) => out["stop_error"] = json!(e),
+        None => {}
+    }
+}
+
 /// The commit the lane is on, read just before a ready handoff is written:
 /// the tip of its `branch` (stack layers share one worktree, so `HEAD` may
 /// be a later layer's), or `HEAD` when the item names no branch or the
@@ -575,13 +580,15 @@ fn sweep_merged(ledger: &Ledger, actor: &Actor) -> Result<Outcome, CliError> {
             Seen::Merged(sha) => {
                 match merge::finish(ledger, actor, OsStr::new("herdr"), id, &pr, &sha, from) {
                     Ok(done) => {
-                        let (done_by, told, tell_error) = match done {
-                            merge::Done::Was => ("already", false, None),
-                            merge::Done::HandedOff => ("sweep", false, None),
-                            merge::Done::ByLane(told) => ("lane", told.is_ok(), told.err()),
+                        let (done_by, told, tell_error, stopped) = match done {
+                            merge::Done::Was => ("already", false, None, None),
+                            merge::Done::HandedOff(stopped) => ("sweep", false, None, stopped),
+                            merge::Done::ByLane(told) => ("lane", told.is_ok(), told.err(), None),
                         };
-                        recorded.push(json!({"work_id": id, "pr": pr, "merge_sha": sha,
-                            "done_by": done_by, "told": told, "tell_error": tell_error}));
+                        let mut entry = json!({"work_id": id, "pr": pr, "merge_sha": sha,
+                            "done_by": done_by, "told": told, "tell_error": tell_error});
+                        put_stopped(&mut entry, stopped);
+                        recorded.push(entry);
                     }
                     Err(error) => errors.push(json!({"work_id": id, "pr": pr, "error": error})),
                 }
