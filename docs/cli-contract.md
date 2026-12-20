@@ -916,7 +916,9 @@ is open listed`, else null (#388):
 `steps` is `{check, head, event_id, replayed, passed, elapsed_ms}` per step that wrote or replayed (`head`
 the commit it ran on), plus `carried_from` and `carried_by` when the step's event carried
 another commit's result (`carried_by` `patch_id` for a rebase that kept the patch; absent for
-an amend that kept the tree), which say why no session ran, and `to_owner` on a `cases` step, and `stopped` is null when every step passed, else `{check, why}`: the
+an amend that kept the tree), which say why no session ran, and `to_owner` on a `cases` step. A
+`tests` step skipped for `tests.carried` is still a row, `{check, head, carried_from, passed: true}`
+with no event, `carried_from` the passing tests commit whose result it reused (#449). `stopped` is null when every step passed, else `{check, why}`: the
 refusal's message, why the step did not pass, or `the lane moved from <sha> to <sha>`. A
 `review` stop with findings still blocking adds `findings`, those the gate counts (`finding
 list`'s with `check` `review` and `blocks`), oldest first, each `{event, key, severity, title,
