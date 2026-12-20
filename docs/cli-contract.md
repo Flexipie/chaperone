@@ -587,7 +587,7 @@ it took none. The commit under test is the one read before the wait, so a lane t
 waiting has its earlier commit tested and recorded. A replay and `check run smoke` take no slot.
 
 `check run smoke` is `check run tests` on the base profile's `[smoke]` table, which has the
-same keys and rules as `[tests]`, recorded as check `smoke` with the harness producer (events.md).
+same keys and rules as `[tests]` but `changed`, recorded as check `smoke` with the harness producer (events.md).
 A profile with no `[smoke]` is refused (`invalid_input`, nothing written), never a pass: whether
 a lane needs a smoke is a gate's to say, not this command's. The lane's stamped pipeline must
 define the `verdict` check (v20 on); a lane on v19 is refused (`invalid_input`, nothing

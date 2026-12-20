@@ -143,7 +143,7 @@ runs. Exit 4: another run holds the lane; wait for it, never start a second. Its
   what is still open and the owner judges it at merge.
 - `tests`, `smoke` or `cases`: the `why` names the command and its output, or the cases to
   show and how. A test or smoke failure: run only that command locally (`chaperone slot run
-  --`), fix, commit, back to 5; verify runs the full suite once more on the fix.
+  --`), fix, commit, back to 5; verify runs the tests step once more on the fix.
 - Any other `why` says what to do: do it, or Needs you if only the owner can. Never a commit
   only to get another review.
 
