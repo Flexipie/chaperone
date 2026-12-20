@@ -96,7 +96,7 @@ pub fn stop_in(
 }
 
 /// Stops what [`left_in`] picks for this process: SIGTERM, then SIGKILL to
-/// any still running after [`child::GRACE`].
+/// any still running after 2 s.
 pub fn stop_left(worktree: &Path) -> std::io::Result<Vec<Stopped>> {
     let worktree = worktree.canonicalize()?;
     let mut table = processes()?;
