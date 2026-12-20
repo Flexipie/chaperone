@@ -132,9 +132,12 @@ pub fn take(
             Ok(limit) => limit,
             Err(refused) => return Ok(Err(refused)),
         };
+        // Waiters first: a taker writes its slot entry before it drops its
+        // wait file, so it is seen in one or the other.
+        let waiting = live_waiters(dir, &ticket)?;
         let queue = Queue {
             held: held(dir)?,
-            waiting: live_waiters(dir, &ticket)?,
+            waiting,
         };
         if queue.takes(entry) && queue.held.len() < limit.get() as usize {
             for n in 0..limit.get() {
