@@ -1277,9 +1277,15 @@ writes nothing. It prints `{work_id, written, existing, pending, sessions}`.
 `sessions` lists each matched transcript as `{cli, session_id, agent_id, messages, pending,
 unknown}`, with ids and counts only.
 
+`usage record` is new (#457). It records one run of another CLI (only `agy`) from its JSON
+result file, as events.md "Recorded runs" says, and prints `{work_id, written}`: `written`
+is false when that conversation was already recorded, which writes nothing. An unreadable or
+non-JSON file, or a result it refuses, is `invalid_input`; an unknown work id `not_found`.
+
 `usage get` prints `{work_id, known, totals, sources}`. `totals` is keyed by `source`
-(`parent`, `subagent`, and `harness` for the sessions `check run review` starts), and `sources`
-has one row per transcript or harness session (`source`, `cli`, `session_id`, `agent_id`,
+(`parent`, `subagent`, `harness` for the sessions `check run review` starts, and `side` for
+`usage record` runs), and `sources` has one row per transcript, harness session or recorded
+run (`source`, `cli`, `session_id`, `agent_id`,
 `agent_type`, `description`, `models`). Both carry `messages`, `peak_input_total` and the
 sums of `uncached_input` (fresh input: `input_total` less `cache_read` where the input includes
 the cache, as Codex's does, so a Codex event recorded before #217 counts right), `cache_read`,
