@@ -250,6 +250,38 @@ fn stop_failure_records_again_only_after_the_lane_moves() {
     assert_eq!(got, (&json!("stopped"), &json!("rate_limit")));
 }
 
+/// A `rate_limit` stop leaves its Claude session id on the lane, once per
+/// id, for a resume on another account; another kind, or a lane the session
+/// no longer holds, gets none.
+#[test]
+fn a_rate_limit_stop_records_the_claude_session() {
+    let lane = Lane::new();
+    let before = lane.events().len();
+    let stop = |error: &str, session: &str| {
+        let input = json!({"error": error, "session_id": session});
+        assert_eq!(lane.hook(Some("1"), "stop-failure", input), "");
+    };
+    stop("rate_limit", "s1");
+    stop("rate_limit", "s1");
+    stop("server_error", "s2");
+    lane.cli(&["work", "release", "1"]);
+    stop("rate_limit", "s3");
+    let events = lane.events();
+    let kinds: Vec<_> = events[before..].iter().map(|(k, _)| k.as_str()).collect();
+    assert_eq!(
+        kinds,
+        [
+            "lane.updated",
+            "attention.recorded",
+            "attention.recorded",
+            "lane.released",
+            "attention.recorded"
+        ]
+    );
+    assert_eq!(events[before].1["changed"]["cli_session_id"]["to"], "s1");
+    assert_eq!(lane.cli(&["work", "get", "1"])["cli_session_id"], "s1");
+}
+
 /// A stub herdr on PATH that appends its argv to herdr.log and exits
 /// `$HERDR_EXIT`, and `stop-failure` on `error` with the resume waiting
 /// `wait` seconds.

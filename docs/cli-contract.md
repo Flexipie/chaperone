@@ -387,7 +387,7 @@ Each lane is `{id, title, kind, pipeline_id, claimed_at, merged_at, claim_to_mer
 - `claimed_at` is the first `lane.claimed` (a reopened lane keeps it, so its wait counts), `merged_at` the latest `pr.merged.merged_at`, and `claim_to_merge_h` the hours between them, only when every PR the lane held (`pr.opened` or a `changed.pr_ref.to`) has merged (`merged`).
 - `escapes` lists the lane's `escape.recorded` as `{fix, revert, reached_prod}`, in log order (events.md "Escapes").
 - `ready_to_merge_h` is, summed over the lane's merged PRs, the hours from the first ready point while the lane held that PR (a handoff with `ready: true`, or a `lane.ready_overridden` with `ready: true`) to its `merged_at`; null until `merged`, or when no merged PR had a ready point. `questions_open_at_merge` is the count of `open_questions` on the newest handoff before the lane's newest `pr.merged`, null until `merged`; `pr open` lists the newest handoff's under "Open questions at merge". `rating` is the owner's newest `work rate` of the lane, `unrated` with none, null until `merged`.
-- `tokens` is `{total, steps, by_account}`, null when the lane has no usage event. `by_account` has the same counts per Claude account (#455): each usage event counts for the account `work get` would have shown when it was appended (`unknown` while none was named), so a takeover on another account splits the lane's tokens at it. A Codex session's usage (`cli` `codex`, transcript or harness lens) is spent on no Claude account: it counts in `total` and `steps` only. `steps` is keyed by step: `parent` (the lane's own agent), `subagent`, and for a harness session its `lens` (`plan`, `correctness`, `design_tests`, `intent`, `codex`, a required lens's name, `verifier`, `verdict`; `harness` for one with no lens). Each, and `total` over them, has the four token counts `uncached_input` (fresh input, as `usage get` counts it), `cache_write`, `cache_read` and `output`, summed skipping nulls as `usage get` does (a count no session of the step reported, as Codex's `cache_write`, is null, never 0), and `sessions`, the step's distinct sessions (a subagent's `agent_id`, else `session_id`). No dollar figure. `peak_context` is the largest parent `input_total`.
+- `tokens` is `{total, steps, by_account}`, null when the lane has no usage event. `by_account` has the same counts per Claude account (#455): each usage event counts for the account it names (a review session's, #456), else the account `work get` would have shown when it was appended (`unknown` while none was named), so a takeover on another account splits the lane's tokens at it. A Codex session's usage (`cli` `codex`, transcript or harness lens) is spent on no Claude account: it counts in `total` and `steps` only. `steps` is keyed by step: `parent` (the lane's own agent), `subagent`, and for a harness session its `lens` (`plan`, `correctness`, `design_tests`, `intent`, `codex`, a required lens's name, `verifier`, `verdict`; `harness` for one with no lens). Each, and `total` over them, has the four token counts `uncached_input` (fresh input, as `usage get` counts it), `cache_write`, `cache_read` and `output`, summed skipping nulls as `usage get` does (a count no session of the step reported, as Codex's `cache_write`, is null, never 0), and `sessions`, the step's distinct sessions (a subagent's `agent_id`, else `session_id`). No dollar figure. `peak_context` is the largest parent `input_total`.
 - `timing` is `{<step>: {runs, total_ms, median_ms}}`, null when no event of the lane carries a time: each harness `check.finished` that is not carried (a carried one ran no session) adds its `elapsed_ms` under its `check`, each of its `lenses` rows and its `verifier` row the row's `elapsed_ms` under its `lens`, and its `checkout_ms` under `checkout`. Events from before these fields add nothing.
 - `attention` counts `attention.recorded` by `type`, plus `waived`: each `finding.updated` to `waived` and each `check waive` (a `check.finished` with `reason: waived`), the owner's decisions; `send_back_rounds` is the highest `sent_back` round.
 - `waivers` counts the lane's `finding.updated` to `waived` by `waiver.kind` (`none` for one written before waivers had kinds), so a waived finding that later escapes shows which kind failed; `accepted_without_ref` lists each `accepted` waiver with no `ref` as `<event>/<key>`, for the owner.
@@ -448,6 +448,20 @@ any other name is refused before anything is written. It goes in the claim's pay
 `account` (no column). `work get` (so `work board` and `lanes` too) shows `account`: the newest
 `lane.claimed` or `lane.taken_over`'s, or a `lane.renewed`'s since that named one; null when it
 named none, so a renewal without `--account` keeps it and a takeover without one clears it.
+
+Switching a lane's account (#456) is that renewal: `work claim <id> --account <other>` as the
+holder writes one `lane.renewed` naming it, and `stats` files the lane's later tokens under it.
+`work get` also shows `cli_session_id`, the Claude session the lane's newest `rate_limit` stop
+left (`hook stop-failure`), for `claude --resume` on the other account; null until one.
+A review, plan, verdict or dispute session (not `review eval`) started with
+`CHAPERONE_CLAUDE_ACCOUNTS` set (`name=dir`, comma separated with no spaces, each name `work` or
+`personal`, as `work=~/.claude-work,personal=~/.claude` with the dirs spelled out) runs Claude
+with `CLAUDE_CONFIG_DIR` set to the dir of the first account that is not busy: no lane on a live
+lease runs on it (the `account` `work get` shows) and no lane stopped on `rate_limit` on it
+with no lane claimed or renewed onto it since (the stop does not say whether the 5-hour or the
+weekly limit ran out, so only a move back says it reset), so it neither spends a building lane's limit nor runs
+on a spent one; with every account busy it keeps the caller's. Its usage names that `account`
+(events.md, harness usage). Any other entry is refused before any session starts.
 
 `check record` is new (#16, next to `reviews record`). The recorder passes its own
 `--session`. The write is refused when that session is any session that has held the
@@ -1076,7 +1090,9 @@ lane is still held on an active lease with the same streak. Else it records `att
 type `nudged`, by `orchestrator`, note `auto-resume <n>/2 after <error>`, keyed by the fact and
 `n` (a replay prompts nothing), then runs `herdr agent prompt <agent> "Chaperone (auto-resume
 <n>/2): your turn ended on <error>. Carry on where you left off."`, as `merge` prompts a lane.
-Every other kind (`rate_limit`, `authentication_failed`, `billing_error`, `invalid_request`,
+A `rate_limit` stop with a `session_id` in the hook's input, on a lane this agent and session
+hold, first writes `lane.updated` with `changed.cli_session_id` when the id is new, so the lane
+keeps the session to resume on another account (#456). Every other kind (`rate_limit`, `authentication_failed`, `billing_error`, `invalid_request`,
 `unknown`, ...) is never resumed. `resume` is hidden from `--help`. `prompt` (Claude Code's `UserPromptSubmit`) records a prompt typed
 into the lane, by herdr or by hand, as `attention.recorded` type `prompted`, its note the
 prompt's first line, control characters (a pasted tab) as spaces, cut to 500 characters, by `orchestrator` when the prompt starts with

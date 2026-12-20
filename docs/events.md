@@ -181,7 +181,7 @@ stamp's top-level fields, and `lane.ready_overridden` changes no column.
 | `lane.claimed` | `claim` | `lease_secs`, `lease_expires_at`, optional `account` (`work` or `personal`, `work claim --account`, #455), `pipeline_id`, `pipeline_hash`, `route`, `changed` (holder, `queued` to `claimed`, and any `--worktree` as `worktree_path`, `--branch`, `--base-sha`), and on a first claim with issue text `source_text`, redacted as prose: for a `github` lane `{title, body, from: "harness"}` as `gh issue view` read the issue `source_id` names, else `--source-text-file`'s `{title, body, from: "caller"}`, else `{error}` when gh could not read it (the claim still writes); for any other source the file's text or nothing. A `{title, body}` with no `from` (claims before #347) is a gh read |
 | `lane.renewed` | `renew` | `lease_secs`, `lease_expires_at`, optional `account`, optional `changed` (`worktree_path`, `branch`, `base_sha`) |
 | `lane.taken_over` | `takeover` | `from {agent, session}`, `reason` (`lease expired` or `forced`), `expired_at` or `live_until`, `lease_secs`, `lease_expires_at`, optional `account`, `changed` |
-| `lane.updated` | `update` | `changed` (`repo_slug` only from null, #385), optional `reason`, `head_sha` (the commit `pr open` pushed to a PR the lane already holds, #388; `reason` `ci fix` when pushed `--ci-fix`) |
+| `lane.updated` | `update` | `changed` (`repo_slug` only from null, #385; `cli_session_id` from `hook stop-failure` on `rate_limit`, #456), optional `reason`, `head_sha` (the commit `pr open` pushed to a PR the lane already holds, #388; `reason` `ci fix` when pushed `--ci-fix`) |
 | `lane.reopened` | `reopen` | `changed` (status `done` or `cancelled` to `queued`), `reason` |
 | `lane.cancelled` | `cancel` | `changed`, `reason` |
 | `lane.released` | `release` | `changed` (holder cleared; status `claimed` to `queued`, any other status kept) |
@@ -406,7 +406,8 @@ events (`usage get`), never a stored counter. Message text never enters the payl
   `run:<session_id>` (so the key is `usage:<lane_id>:run:<session_id>`), the session's
   `session_id`, `raw`
   (the CLI's usage object, counts only; no dollar figure: events from before #337 carry a `cost_usd` nothing reads), and labels saying what ran it: `phase` (`review`, `verdict` or `plan`),
-  `lens`, `cli` and `model` (the runner's). The token fields are R11's, read as the transcripts
+  `lens`, `cli` and `model` (the runner's), and for a Claude run started with
+  `CHAPERONE_CLAUDE_ACCOUNTS` its `account` (#456). The token fields are R11's, read as the transcripts
   are: for Claude from the result's `modelUsage`, each count summed over its models (null when
   a model lacks it: unknown, never 0), for Codex from `turn.completed`'s `usage`. A
   session that left no id (it never started, or Codex printed no `thread.started`) writes none.

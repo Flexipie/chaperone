@@ -139,6 +139,7 @@ pub fn run(
                 lane_pos,
                 head_sha: None,
                 repo: repo.map(resolve_repo).transpose()?,
+                cli_session_id: None,
             };
             one(ledger.work_update(
                 &actor.resolve(),

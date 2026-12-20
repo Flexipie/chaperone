@@ -15,7 +15,7 @@ use chaperone_core::ledger::{Actor, Ledger};
 use chaperone_core::merge::prompt_agent;
 use chaperone_core::pipeline::sha_prefix_eq;
 use chaperone_core::usage::Roots;
-use chaperone_core::work::{WorkItem, is_terminal};
+use chaperone_core::work::{UpdateInput, WorkItem, is_terminal};
 use serde_json::{Value, json};
 
 use crate::checks::lane_pipeline;
@@ -192,6 +192,19 @@ fn answer(event: HookEvent, db: &Path, usage: &mut Option<(i64, PathBuf)>) -> Op
         }
         HookEvent::StopFailure => {
             let kind = input["error"].as_str()?;
+            // Before the attention, so a repeat stop on the same session replays.
+            let session = input["session_id"].as_str().map(String::from);
+            if kind == "rate_limit"
+                && session.is_some()
+                && session != item.cli_session_id
+                && held(&item, &actor)
+            {
+                let update = UpdateInput {
+                    cli_session_id: session,
+                    ..UpdateInput::default()
+                };
+                let _ = ledger.work_update(&actor, work, &update, None, None, false);
+            }
             let record = AttentionInput {
                 work,
                 kind: "stopped".into(),

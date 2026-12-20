@@ -31,7 +31,7 @@ use chaperone_core::slot::{Entry, Held};
 use chaperone_core::stats::{Cohort, Merge, Reverted, reverts, same_commit};
 use chaperone_core::usage::Roots;
 use chaperone_core::verdict;
-use chaperone_core::work::{UpdateInput, WorkItem, is_terminal};
+use chaperone_core::work::{ACCOUNTS, UpdateInput, WorkItem, is_terminal};
 use chaperone_graph::{
     Companion, Required, ReviewNotes, case_catalogue, code_globs, commands_in, declares, glob,
     pr_rules, review_notes,
@@ -1820,7 +1820,7 @@ fn run_review(ledger: &Ledger, db: &Path, work: i64, actor: &Actor) -> Result<Ou
         if !disputed.is_empty() {
             let (checkout, facts) = change(ledger, db, &wt, &item, &input.head)?;
             input.checkout_ms = Some(checkout.ms);
-            let started = agents(plan.sessions(facts.code_lines))?;
+            let started = agents(Some(ledger), plan.sessions(facts.code_lines))?;
             let agents = Agents::of(&started);
             let (dir, store) = (&checkout.dir, Evidence::beside(db));
             let ruled = review::rule_disputes(
@@ -1841,7 +1841,7 @@ fn run_review(ledger: &Ledger, db: &Path, work: i64, actor: &Actor) -> Result<Ou
         facts.cases = review::cases(ledger, &Evidence::beside(db), work, &input.head)?;
         facts.test_bar = bar;
     }
-    let started = agents(plan.sessions(facts.code_lines))?;
+    let started = agents(Some(ledger), plan.sessions(facts.code_lines))?;
     let agents = Agents::of(&started);
     let store = Evidence::beside(db);
     one(review::record(
@@ -2070,7 +2070,7 @@ fn run_verdict(ledger: &Ledger, db: &Path, work: i64, actor: &Actor) -> Result<O
     if pipeline.limits.contains_key(cases::SEND_BACKS) {
         harness.shown["cases"] = json!(cases::shown(ledger, &store, work, &head)?);
     }
-    let started = agents([&planned])?;
+    let started = agents(Some(ledger), [&planned])?;
     let (checkout, facts) = change(ledger, db, &wt, &item, &head)?;
     input.checkout_ms = Some(checkout.ms);
     let agents = Agents::of(&started);
@@ -2143,7 +2143,7 @@ fn run_plan(
     if let Some(stored) = plan::replay(ledger, actor, &mut input, key, &kept.stored.hash)?? {
         return one(stored);
     }
-    let started = agents([&planned])?;
+    let started = agents(Some(ledger), [&planned])?;
     let base = merge_base(&wt, &base, &head)?;
     let checkout = lane_checkout(db, &wt, work, &head, Instant::now() + CHECKOUT_TIMEOUT)?;
     input.checkout_ms = Some(checkout.ms);
@@ -2308,8 +2308,9 @@ pub(crate) fn lane_pipeline(item: &WorkItem) -> Result<&'static Pipeline, CliErr
 }
 
 /// The agent CLI `cli`, by its full path as a shell finds it, so the event
-/// names the binary.
-fn agent(cli: Cli) -> Result<Agent, String> {
+/// names the binary; `config`, an account and its dir, replaces its
+/// `CLAUDE_CONFIG_DIR`.
+fn agent(cli: Cli, config: Option<&(String, PathBuf)>) -> Result<Agent, String> {
     let bin = match cli {
         Cli::Claude => "claude",
         Cli::Codex => "codex",
@@ -2320,9 +2321,13 @@ fn agent(cli: Cli) -> Result<Agent, String> {
         .find(|p| p.is_file());
     let deadline = Instant::now() + RUN_TIMEOUT;
     // As for test commands: no variable points its git elsewhere.
-    let env = std::env::vars_os().filter(|(k, _)| !git::repo_var(k));
-    Agent::probe(found.unwrap_or(bin.into()), env, deadline)
-        .map_err(|e| format!("could not start {bin}: {e}"))
+    let env = std::env::vars_os()
+        .filter(|(k, _)| !git::repo_var(k) && (config.is_none() || k != "CLAUDE_CONFIG_DIR"))
+        .chain(config.map(|(_, d)| ("CLAUDE_CONFIG_DIR".into(), d.into())));
+    let mut agent = Agent::probe(found.unwrap_or(bin.into()), env, deadline)
+        .map_err(|e| format!("could not start {bin}: {e}"))?;
+    agent.account = config.map(|(name, _)| name.clone());
+    Ok(agent)
 }
 
 /// Each agent CLI `sessions` start, `[claude, codex]`, or why one did not:
@@ -2330,14 +2335,46 @@ fn agent(cli: Cli) -> Result<Agent, String> {
 /// cannot start is refused, one whose every session falls back is kept as
 /// its error, and one none starts is not asked.
 pub(crate) fn agents<'a>(
+    ledger: Option<&Ledger>,
     sessions: impl IntoIterator<Item = &'a Planned<'a>> + Clone,
 ) -> Result<[Result<Agent, String>; 2], CliError> {
-    let start = |cli| match review::needs(sessions.clone(), cli) {
+    let config = ledger.map(claude_config).transpose()?.flatten();
+    let start = |cli, config| match review::needs(sessions.clone(), cli) {
         None => Ok(Err(format!("{cli:?} is not used"))),
-        Some(true) => agent(cli).map(Ok).map_err(refuse),
-        Some(false) => Ok(agent(cli)),
+        Some(true) => agent(cli, config).map(Ok).map_err(refuse),
+        Some(false) => Ok(agent(cli, config)),
     };
-    Ok([start(Cli::Claude)?, start(Cli::Codex)?])
+    Ok([
+        start(Cli::Claude, config.as_ref())?,
+        start(Cli::Codex, None)?,
+    ])
+}
+
+/// The first `CHAPERONE_CLAUDE_ACCOUNTS` entry (`name=dir`, comma
+/// separated, each name one of [`ACCOUNTS`]) that is not busy
+/// ([`Ledger::accounts_busy`]), so a review does not spend a building or
+/// spent lane's account; none without the variable or with every account
+/// busy.
+fn claude_config(ledger: &Ledger) -> Result<Option<(String, PathBuf)>, CliError> {
+    let Some(map) = std::env::var_os("CHAPERONE_CLAUDE_ACCOUNTS") else {
+        return Ok(None);
+    };
+    let busy = ledger.accounts_busy(&ledger.now()?)?;
+    let mut free = None;
+    for entry in map.to_string_lossy().split(',') {
+        let Some((name, dir)) = entry
+            .split_once('=')
+            .filter(|(n, d)| ACCOUNTS.contains(n) && !d.is_empty())
+        else {
+            return Err(refuse(format!(
+                "CHAPERONE_CLAUDE_ACCOUNTS entry {entry:?} is not name=dir with a name of {ACCOUNTS:?}"
+            )));
+        };
+        if free.is_none() && !busy.iter().any(|b| b == name) {
+            free = Some((name.to_string(), PathBuf::from(dir)));
+        }
+    }
+    Ok(free)
 }
 
 /// The merge base of `head` with `base` (as `changed` names it).

@@ -72,6 +72,8 @@ pub struct Agent {
     pub bin: PathBuf,
     /// The first line of `<bin> --version`.
     pub version: String,
+    /// The `CHAPERONE_CLAUDE_ACCOUNTS` name its config dir is, if one.
+    pub account: Option<String>,
     env: Vec<(OsString, OsString)>,
 }
 
@@ -346,6 +348,7 @@ impl Agent {
         let mut agent = Agent {
             bin,
             version: String::new(),
+            account: None,
             env,
         };
         let done = agent.run(

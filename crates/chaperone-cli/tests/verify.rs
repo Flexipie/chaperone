@@ -40,6 +40,11 @@ impl Lane {
     /// `chaperone <args>` as session `who` with the fake first on `PATH`:
     /// the exit code, and `data` on success or `error` on a refusal.
     fn run(&self, who: &str, args: &[&str]) -> (i32, Value) {
+        self.run_env(who, args, &[])
+    }
+
+    /// [`Lane::run`] with `env` set too.
+    fn run_env(&self, who: &str, args: &[&str], env: &[(&str, &str)]) -> (i32, Value) {
         let path = std::env::var("PATH").unwrap();
         let fake = self.dir.path().join("bin");
         let out = Command::new(BIN)
@@ -47,6 +52,7 @@ impl Lane {
             .arg(&self.db)
             .args(args)
             .args(["--agent", who, "--session", who])
+            .envs(env.iter().copied())
             .env("PATH", format!("{}:{path}", fake.display()))
             .env("CHAPERONE_SLOT_DIR", self.dir.path().join("slots"))
             .env_remove("CHAPERONE_SLOT")
@@ -2647,6 +2653,81 @@ fn a_lean4_review_runs_at_xhigh_and_records_it() {
         assert_eq!(asked, effort, "{pipeline}");
         assert!(args.iter().any(|a| *a == "--safe-mode"), "{pipeline}");
         assert_eq!(lane.review()["lenses"][0]["effort"], effort, "{pipeline}");
+    }
+}
+
+/// With `CHAPERONE_CLAUDE_ACCOUNTS`, the review's Claude runs on the first
+/// account no lane holds a live lease on or stopped on `rate_limit` on
+/// (until a lane is claimed onto it again), and its usage names that
+/// account; with every one busy
+/// it keeps the caller's config dir, and a map entry that is not `name=dir`
+/// with a known name is refused before any session starts.
+#[test]
+fn a_review_runs_on_an_account_no_lane_is_building_on() {
+    for (case, dir) in [
+        ("work leased", "/b"),
+        ("both leased", "/keep"),
+        ("work spent", "/keep"),
+        ("work back", "/a"),
+    ] {
+        let lane = claimed_in("lean4", lean("yes", json!([]), json!([])), "");
+        assert_eq!(lane.run("other", &["work", "create", "--title", "u"]).0, 0);
+        let claim = |who, work, account| {
+            let claim = ["work", "claim", work, "--account", account];
+            assert_eq!(lane.run(who, &claim).0, 0, "{case}");
+        };
+        claim("other", "2", "work");
+        match case {
+            "both leased" => claim("lane", "1", "personal"),
+            "work spent" | "work back" => {
+                let stop =
+                    "attention record --work 2 --type stopped --by orchestrator --note rate_limit";
+                assert_eq!(lane.run("other", &stop.split(' ').collect::<Vec<_>>()).0, 0);
+                claim("other", "2", "personal");
+                if case == "work back" {
+                    assert_eq!(lane.run("third", &["work", "create", "--title", "v"]).0, 0);
+                    claim("third", "3", "work");
+                    assert_eq!(lane.run("third", &["work", "release", "3"]).0, 0);
+                }
+            }
+            _ => {}
+        }
+        let bin = lane.dir.path().join("bin");
+        std::fs::rename(bin.join("claude"), bin.join("agent")).unwrap();
+        std::fs::rename(bin.join("claude.json"), bin.join("agent.json")).unwrap();
+        let log = bin.join("config.log");
+        let wrapper = format!(
+            "#!/bin/sh\necho \"$CLAUDE_CONFIG_DIR\" >> {}\nexec {} \"$@\"\n",
+            log.display(),
+            bin.join("agent").display()
+        );
+        std::fs::write(bin.join("claude"), wrapper).unwrap();
+        let mode = std::os::unix::fs::PermissionsExt::from_mode(0o755);
+        std::fs::set_permissions(bin.join("claude"), mode).unwrap();
+        lane.plan("1. do it\n");
+        lane.commit();
+        lane.smoke();
+        let review = ["check", "run", "review", "--work", "1"];
+        let bad = [("CHAPERONE_CLAUDE_ACCOUNTS", "work=/a, personal=/b")];
+        let (code, err) = lane.run_env("lane", &review, &bad);
+        assert_ne!(code, 0, "{err}");
+        assert!(!log.exists());
+        let env = [
+            ("CHAPERONE_CLAUDE_ACCOUNTS", "work=/a,personal=/b"),
+            ("CLAUDE_CONFIG_DIR", "/keep"),
+        ];
+        let (code, out) = lane.run_env("lane", &review, &env);
+        assert_eq!(code, 0, "{out}");
+        let dirs = std::fs::read_to_string(&log).unwrap();
+        assert!(
+            !dirs.is_empty() && dirs.lines().all(|l| l == dir),
+            "{case}: {dirs}"
+        );
+        let named =
+            lane.events("kind = 'usage.reported' AND payload_json->>'account' = 'personal'");
+        assert_eq!(named > 0, dir == "/b", "{case}");
+        let named = lane.events("kind = 'usage.reported' AND payload_json->>'account' = 'work'");
+        assert_eq!(named > 0, dir == "/a", "{case}");
     }
 }
 

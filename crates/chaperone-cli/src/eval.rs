@@ -141,7 +141,7 @@ pub fn run(
             .ok_or_else(|| refuse(format!("this binary has no pipeline {id:?}")))?,
     };
     let plan = review::plan(pipeline).map_err(refuse)?;
-    let started = agents(plan.sessions(None))?;
+    let started = agents(None, plan.sessions(None))?;
     let agents = Agents::of(&started);
     let store = Evidence::beside(db);
     let home = std::path::absolute(db).map_err(|e| CliError::Internal(e.to_string()))?;

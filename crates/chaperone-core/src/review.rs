@@ -806,6 +806,8 @@ pub struct Lens<T = Vec<Finding>> {
     pub read_outside_diff: Option<usize>,
     /// The session's time, its fallback's included.
     pub elapsed_ms: u64,
+    /// The account a Claude run of it spent on.
+    pub claude_account: Option<String>,
 }
 
 /// A runner whose CLI could not start, exited non-zero or reported a failed
@@ -996,6 +998,7 @@ pub(crate) fn one<T>(
         fallback,
         read_outside_diff: None,
         elapsed_ms,
+        claude_account: agents.claude.ok().and_then(|a| a.account.clone()),
     })
 }
 
@@ -2506,12 +2509,15 @@ pub(crate) fn usage<T>(
     let first = l.fallback.as_ref().map(|f| (f.cli, &f.model, &f.run));
     for (cli, model, run) in first.into_iter().chain([(l.cli, &l.model, &l.run)]) {
         let Some(run) = run else { continue };
-        let labels = Map::from_iter([
+        let mut labels = Map::from_iter([
             ("phase".into(), json!(phase)),
             ("lens".into(), json!(l.lens)),
             ("cli".into(), json!(cli)),
             ("model".into(), json!(model)),
         ]);
+        if let (Cli::Claude, Some(account)) = (cli, &l.claude_account) {
+            labels.insert("account".into(), json!(account));
+        }
         if let Err(r) = ledger.usage_run(actor, work, labels, run)? {
             return Ok(Err(r));
         }
