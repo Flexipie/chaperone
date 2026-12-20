@@ -1131,15 +1131,16 @@ runs `reviews record` can point it at any program.
 
 `review eval` scores the reviewer on a checked-in set of past changes (`evals/review.toml`,
 or `--set`): each `[[entry]]` names `repo`, `base` (scored from `git merge-base base head`, which the
-row names as `merge_base` when it is not `base`), `head`, `goal` and,
+row names as `merge_base` when it is not `base`), `head`, `goal`, optionally `body` (the
+issue's text, shown after the goal fenced as the owner's words, as a lane's issue is) and,
 when it has bugs the review must find, `bug = {paths, words, what}` or a list of them, and
 optionally `known`, a list of the same shape for real leftovers a review may find, and
 `noise`, a list of the same shape for findings a lane judged wrong or not mattering (an older
-binary refuses a set that has `known`, `noise` or a `bug` list). For each entry the
+binary refuses a set that has `known`, `noise`, `body` or a `bug` list). For each entry the
 lenses of the pipeline `--pipeline` names (default: the one a claim stamps, `pipeline current`;
 an id this binary lacks, or one that cannot review, is refused), and the `[[review.required]]` lenses the clone's base profile requires of the change, run in a fresh checkout of `head` fetched from
 `<--repos>/<repo name>` (`--repos` relative to the caller's directory; `checkouts/eval-<pid>-<name>` beside the ledger, removed after),
-with the entry's goal for every lens, no smoke, plan or earlier findings, and lenses
+with the entry's goal (and `body`) for every lens, no smoke, plan or earlier findings, and lenses
 skipped for size as a lane's are; then the verifier on what they found. On lean1 the one
 session reviews with no verifier, so every finding of a blocking severity stands. A finding stands
 when its severity blocks and the verifier did not rule it `refuted` or `unproven`. A
