@@ -457,8 +457,9 @@ A review, plan, verdict or dispute session (not `review eval`) started with
 `CHAPERONE_CLAUDE_ACCOUNTS` set (`name=dir`, comma separated with no spaces, each name `work` or
 `personal`, as `work=~/.claude-work,personal=~/.claude` with the dirs spelled out) runs Claude
 with `CLAUDE_CONFIG_DIR` set to the dir of the first account that is not busy: no lane on a live
-lease runs on it (the `account` `work get` shows) and no lane stopped on `rate_limit` on it in
-the last 5 hours (Claude's usage window), so it neither spends a building lane's limit nor runs
+lease runs on it (the `account` `work get` shows) and no lane stopped on `rate_limit` on it
+with no lane claimed or renewed onto it since (the stop does not say whether the 5-hour or the
+weekly limit ran out, so only a move back says it reset), so it neither spends a building lane's limit nor runs
 on a spent one; with every account busy it keeps the caller's. Its usage names that `account`
 (events.md, harness usage). Any other entry is refused before any session starts.
 

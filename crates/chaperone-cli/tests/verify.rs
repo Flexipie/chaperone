@@ -2657,8 +2657,9 @@ fn a_lean4_review_runs_at_xhigh_and_records_it() {
 }
 
 /// With `CHAPERONE_CLAUDE_ACCOUNTS`, the review's Claude runs on the first
-/// account no lane holds a live lease on or stopped on `rate_limit` on in
-/// the last 5 hours, and its usage names that account; with every one busy
+/// account no lane holds a live lease on or stopped on `rate_limit` on
+/// (until a lane is claimed onto it again), and its usage names that
+/// account; with every one busy
 /// it keeps the caller's config dir, and a map entry that is not `name=dir`
 /// with a known name is refused before any session starts.
 #[test]
@@ -2667,6 +2668,7 @@ fn a_review_runs_on_an_account_no_lane_is_building_on() {
         ("work leased", "/b"),
         ("both leased", "/keep"),
         ("work spent", "/keep"),
+        ("work back", "/a"),
     ] {
         let lane = claimed_in("lean4", lean("yes", json!([]), json!([])), "");
         assert_eq!(lane.run("other", &["work", "create", "--title", "u"]).0, 0);
@@ -2677,11 +2679,16 @@ fn a_review_runs_on_an_account_no_lane_is_building_on() {
         claim("other", "2", "work");
         match case {
             "both leased" => claim("lane", "1", "personal"),
-            "work spent" => {
+            "work spent" | "work back" => {
                 let stop =
                     "attention record --work 2 --type stopped --by orchestrator --note rate_limit";
                 assert_eq!(lane.run("other", &stop.split(' ').collect::<Vec<_>>()).0, 0);
                 claim("other", "2", "personal");
+                if case == "work back" {
+                    assert_eq!(lane.run("third", &["work", "create", "--title", "v"]).0, 0);
+                    claim("third", "3", "work");
+                    assert_eq!(lane.run("third", &["work", "release", "3"]).0, 0);
+                }
             }
             _ => {}
         }
@@ -2719,6 +2726,8 @@ fn a_review_runs_on_an_account_no_lane_is_building_on() {
         let named =
             lane.events("kind = 'usage.reported' AND payload_json->>'account' = 'personal'");
         assert_eq!(named > 0, dir == "/b", "{case}");
+        let named = lane.events("kind = 'usage.reported' AND payload_json->>'account' = 'work'");
+        assert_eq!(named > 0, dir == "/a", "{case}");
     }
 }
 
