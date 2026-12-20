@@ -206,7 +206,10 @@ pub fn run(
             }
             let item = ledger.work_get(id, &ledger.now()?)??;
             if ended {
-                put_stopped(&mut out, procs::stop_in(item.worktree_path.as_deref()));
+                put_stopped(
+                    &mut out,
+                    procs::stop_in(ledger, id, item.worktree_path.as_deref()),
+                );
                 return one(out);
             }
             let wt = item.worktree_path.as_deref().map(Path::new);

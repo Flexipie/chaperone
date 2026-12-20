@@ -80,15 +80,28 @@ fn a_cancelled_handoff_stops_what_runs_in_the_worktree() {
         assert!(out.status.success(), "{args:?}: {out:?}");
         serde_json::from_slice::<Value>(&out.stdout).unwrap()
     };
-    // In a session of its own, as a lane's tool call runs: no terminal, and
-    // out of this process's group, which the CLI spares as its caller's.
-    let sleep = |cwd: &std::path::Path| {
-        let setsid = "POSIX::setsid() or die; exec @ARGV";
-        let mut cmd = Command::new("perl");
-        cmd.args(["-MPOSIX", "-e", setsid, "sleep", "600"]);
-        cmd.current_dir(cwd).spawn()
+    // As a lane leaves a dev server once its agent is gone: an orphan in a
+    // session of its own, with no terminal.
+    let sleep = |cwd: &std::path::Path| -> String {
+        let setsid = "perl -MPOSIX -e 'POSIX::setsid() or die; exec @ARGV' sleep 600";
+        let script = format!("{setsid} </dev/null >/dev/null 2>&1 & echo $!");
+        let out = Command::new("sh")
+            .args(["-c", &script])
+            .current_dir(cwd)
+            .output();
+        String::from_utf8(out.unwrap().stdout)
+            .unwrap()
+            .trim()
+            .into()
     };
-    let (mut inside, mut outside) = (sleep(&wt.join("sub")).unwrap(), sleep(&elsewhere).unwrap());
+    let alive = |pid: &str| {
+        Command::new("/bin/kill")
+            .args(["-0", pid])
+            .status()
+            .unwrap()
+            .success()
+    };
+    let (inside, outside) = (sleep(&wt.join("sub")), sleep(&elsewhere));
     let actor = ["--agent", "claude", "--session", "lane"];
     chaperone(&["migrate"]);
     chaperone(&[&["work", "create", "--title", "t"][..], &actor].concat());
@@ -100,11 +113,21 @@ fn a_cancelled_handoff_stops_what_runs_in_the_worktree() {
     let out = chaperone(&[&handoff[..], &actor].concat());
     let stopped = &out["data"]["stopped"];
     assert_eq!(stopped.as_array().map(Vec::len), Some(1), "{out}");
-    assert_eq!(stopped[0]["pid"], inside.id(), "{out}");
+    assert_eq!(stopped[0]["pid"].to_string(), inside, "{out}");
     assert_eq!(stopped[0]["command"], "sleep 600", "{out}");
     let real = wt.join("sub").canonicalize().unwrap();
     assert_eq!(stopped[0]["cwd"], real.to_str().unwrap(), "{out}");
-    assert!(inside.try_wait().unwrap().is_some());
-    assert!(outside.try_wait().unwrap().is_none());
-    outside.kill().unwrap();
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(2);
+    while alive(&inside) && std::time::Instant::now() < until {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    assert!(!alive(&inside));
+    assert!(alive(&outside));
+    assert!(
+        Command::new("/bin/kill")
+            .arg(&outside)
+            .status()
+            .unwrap()
+            .success()
+    );
 }

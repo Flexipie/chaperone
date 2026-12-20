@@ -252,9 +252,8 @@ pub fn finish(
     };
     done(ledger.work_handoff(actor, work, &input, None, None, false))
         .map_err(|e| format!("{merged}; the done handoff failed: {e}"))?;
-    Ok(Done::HandedOff(procs::stop_in(
-        item.worktree_path.as_deref(),
-    )))
+    let worktree = item.worktree_path.as_deref();
+    Ok(Done::HandedOff(procs::stop_in(ledger, work, worktree)))
 }
 
 /// `herdr agent prompt`: types `prompt` into `agent`'s pane.

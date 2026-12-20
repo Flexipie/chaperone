@@ -9,6 +9,7 @@ use std::time::{Duration, Instant};
 use serde::Serialize;
 
 use crate::child;
+use crate::ledger::Ledger;
 
 const LIST_TIMEOUT: Duration = Duration::from_secs(10);
 const LIST_CAP: usize = 4 << 20;
@@ -31,36 +32,67 @@ pub struct Stopped {
     pub command: String,
 }
 
-/// The processes of `me`'s user with no controlling terminal whose
-/// directory is `worktree` or under it, never `me`'s ancestors or its
-/// process group (its own children, and the rest of a pipeline it runs in).
-/// A lane's tool calls run with no terminal; the owner's shells and what
-/// they start from one have one. Nothing when `me` is not in the table.
+/// The processes a lane left in `worktree`, seen from `me`, the call that
+/// ends it: of `me`'s user, with the directory `worktree` or under it,
+/// whose line up to the lane's agent (`me`'s nearest ancestor with a
+/// terminal, or `me`) or, once the agent is gone, up to an orphan whose
+/// directory is in the worktree, has no terminal. The owner's shells, and
+/// what they or an editor start, are spared: their line holds a terminal
+/// or ends at the editor. Never `me`'s ancestors or its process group (its
+/// own children, and the rest of a pipeline it runs in). Nothing when `me`
+/// is not in the table.
 pub fn left_in<'a>(table: &'a [Proc], me: u32, worktree: &Path) -> Vec<&'a Proc> {
-    let row = |pid| table.iter().find(|p| p.pid == pid);
-    let Some((uid, pgid)) = row(me).map(|p| (p.uid, p.pgid)) else {
+    let row = |pid: u32| -> Option<&'a Proc> { table.iter().find(|p| p.pid == pid) };
+    let Some(caller) = row(me) else {
         return Vec::new();
     };
-    let mut spared = HashSet::from([me]);
-    let mut at = me;
-    while let Some(p) = row(at) {
-        if !spared.insert(p.ppid) {
-            break;
+    let (mut spared, mut at, mut agent) = (HashSet::from([me]), caller, None);
+    loop {
+        if agent.is_none() && at.tty {
+            agent = Some(at.pid);
         }
-        at = p.ppid;
+        match row(at.ppid) {
+            Some(up) if spared.insert(up.pid) => at = up,
+            _ => break,
+        }
     }
+    let under = |p: &Proc| p.cwd.as_deref().is_some_and(|c| c.starts_with(worktree));
+    let lanes = |mut p: &'a Proc| {
+        for _ in 0..table.len() {
+            if p.tty {
+                return false;
+            }
+            if Some(p.ppid) == agent {
+                return true;
+            }
+            match row(p.ppid) {
+                Some(up) if up.pid > 1 => p = up,
+                _ => return under(p),
+            }
+        }
+        false
+    };
     table
         .iter()
-        .filter(|p| !p.tty && p.uid == uid && p.pgid != pgid && !spared.contains(&p.pid))
-        .filter(|p| p.cwd.as_deref().is_some_and(|c| c.starts_with(worktree)))
+        .filter(|p| p.uid == caller.uid && p.pgid != caller.pgid && !spared.contains(&p.pid))
+        .filter(|p| under(p) && lanes(p))
         .collect()
 }
 
-/// [`stop_left`] in a lane's `worktree` once it has ended; None when it has
-/// none, a relative one or one that is gone.
-pub fn stop_in(worktree: Option<&str>) -> Option<Result<Vec<Stopped>, String>> {
-    let wt = Path::new(worktree?);
-    (wt.is_absolute() && wt.is_dir()).then(|| stop_left(wt).map_err(|e| e.to_string()))
+/// [`stop_left`] in lane `id`'s `worktree` once it has ended; None when it
+/// has none, a relative one or one that is gone. Nothing is stopped while
+/// another open lane works in the same folder.
+pub fn stop_in(
+    ledger: &Ledger,
+    id: i64,
+    worktree: Option<&str>,
+) -> Option<Result<Vec<Stopped>, String>> {
+    let wt = worktree.filter(|wt| Path::new(wt).is_absolute() && Path::new(wt).is_dir())?;
+    Some(match ledger.work_shares_worktree(id, wt) {
+        Ok(false) => stop_left(Path::new(wt)).map_err(|e| e.to_string()),
+        Ok(true) => Err(format!("another open lane works in {wt}; nothing stopped")),
+        Err(e) => Err(e.to_string()),
+    })
 }
 
 /// Stops what [`left_in`] picks for this process: SIGTERM, then SIGKILL to
@@ -172,7 +204,7 @@ mod tests {
     use super::*;
 
     fn p(pid: u32, ppid: u32, pgid: u32, uid: u32, cwd: &str) -> Proc {
-        let tty = pid == 26;
+        let tty = matches!(pid, 10 | 11 | 30 | 31);
         let cwd = (!cwd.is_empty()).then(|| cwd.into());
         Proc {
             pid,
@@ -186,28 +218,36 @@ mod tests {
     }
 
     #[test]
-    fn picks_the_users_terminal_less_processes_in_the_worktree_outside_the_callers_line_and_group()
-    {
+    fn picks_what_the_lane_left_and_spares_the_owner_and_the_callers_line() {
         let table = [
             p(1, 0, 1, 0, "/"),
-            p(10, 1, 10, 501, "/x/wt"),
-            p(11, 10, 11, 501, "/x/wt/sub"),
-            p(12, 11, 12, 501, "/x/wt"),
-            p(13, 12, 12, 501, "/x/wt"),
-            p(14, 11, 12, 501, "/x/wt"),
-            p(20, 1, 20, 501, "/x/wt"),
-            p(21, 20, 20, 501, "/x/wt/a/b"),
-            p(22, 1, 22, 501, "/x/wt2"),
-            p(23, 1, 23, 501, "/x"),
-            p(24, 1, 24, 502, "/x/wt"),
-            p(25, 1, 25, 501, ""),
-            p(26, 1, 26, 501, "/x/wt"),
+            p(5, 1, 5, 501, "/home"),      // herdr server
+            p(10, 5, 10, 501, "/x/wt"),    // the lane's pane shell, tty
+            p(11, 10, 11, 501, "/x/wt"),   // the lane's agent, tty
+            p(12, 11, 12, 501, "/x/wt"),   // a tool shell
+            p(13, 12, 13, 501, "/x/wt"),   // the caller
+            p(14, 13, 13, 501, "/x/wt"),   // its child
+            p(15, 12, 13, 501, "/x/wt"),   // its pipeline sibling
+            p(20, 11, 20, 501, "/x/wt"),   // the agent's background task
+            p(21, 20, 20, 501, "/x/wt/a"), // its dev server
+            p(22, 1, 22, 501, "/x/wt"),    // orphan in the worktree
+            p(23, 22, 22, 501, "/x/wt/b"), // its child
+            p(30, 5, 30, 501, "/x/wt"),    // the owner's shell, tty
+            p(31, 30, 31, 501, "/x/wt"),   // its editor, tty
+            p(32, 31, 32, 501, "/x/wt"),   // the editor's language server
+            p(40, 1, 40, 501, "/"),        // a GUI editor
+            p(41, 40, 41, 501, "/x/wt"),   // its language server
+            p(50, 11, 50, 501, "/x/wt2"),
+            p(51, 11, 51, 502, "/x/wt"),
+            p(52, 11, 52, 501, ""),
         ];
-        let picked: Vec<u32> = left_in(&table, 12, Path::new("/x/wt"))
-            .iter()
-            .map(|p| p.pid)
-            .collect();
-        assert_eq!(picked, [20, 21]);
-        assert!(left_in(&table, 99, Path::new("/x/wt")).is_empty());
+        let picked = |me| -> Vec<u32> {
+            left_in(&table, me, Path::new("/x/wt"))
+                .iter()
+                .map(|p| p.pid)
+                .collect()
+        };
+        assert_eq!(picked(13), [20, 21, 22, 23]);
+        assert!(picked(99).is_empty());
     }
 }
