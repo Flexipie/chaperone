@@ -37,6 +37,8 @@ const TOOL: &str = "chaperone";
 /// writes: the one update it may make over another pair's live lease (cli-contract, `work update`).
 pub const OWNER_UI: &str = "owner-ui";
 pub const PAUSED_BY_OWNER: &str = "paused by owner";
+/// The Claude accounts a lane may run on (`work claim --account`).
+pub const ACCOUNTS: &[&str] = &["work", "personal"];
 
 /// The events that carry a handoff (events.md, folded rows): what `work
 /// handoffs` lists and where "the latest handoff" is read.
@@ -82,6 +84,9 @@ pub struct WorkItem {
     pub pipeline_id: Option<String>,
     pub pipeline_hash: Option<String>,
     pub route: Option<String>,
+    /// The Claude account the newest claim or takeover named, or a
+    /// renewal since that named one; null when it named none.
+    pub account: Option<String>,
 }
 
 /// `?1` is now. `source_key` is the source id for a tracker source, as
@@ -97,7 +102,11 @@ const SELECT: &str = "SELECT id, title, source, source_id,
       spec_id, lane_key, lane_pos, created_at, updated_at,
       CASE WHEN lease_expires_at IS NULL THEN 'none'
            WHEN lease_expires_at > ?1 THEN 'active' ELSE 'expired' END,
-      kind, pr_flow, phase, pipeline_id, pipeline_hash, route
+      kind, pr_flow, phase, pipeline_id, pipeline_hash, route,
+      (SELECT json_extract(payload_json, '$.account') FROM events
+       WHERE lane_id = lanes.id AND (kind IN ('lane.claimed', 'lane.taken_over')
+         OR (kind = 'lane.renewed' AND json_extract(payload_json, '$.account') IS NOT NULL))
+       ORDER BY id DESC LIMIT 1)
     FROM lanes";
 
 impl WorkItem {
@@ -137,6 +146,7 @@ impl WorkItem {
             pipeline_id: r.get(29)?,
             pipeline_hash: r.get(30)?,
             route: r.get(31)?,
+            account: r.get(32)?,
         })
     }
 }
@@ -197,6 +207,8 @@ pub struct ClaimInput {
     /// `from` the harness's read or the caller's text, or why the harness
     /// could not read it (`{error}`).
     pub source_text: Option<Value>,
+    /// One of [`ACCOUNTS`]: the Claude account the lane runs on.
+    pub account: Option<String>,
 }
 
 /// What `update` may change; a field left None is kept.
@@ -307,6 +319,11 @@ impl Ledger {
                 "worktree must be an absolute path, got '{wt}'"
             ))));
         }
+        if let Some(a) = input.account.as_deref().filter(|a| !ACCOUNTS.contains(a)) {
+            return Ok(Err(Refusal::InvalidInput(format!(
+                "account must be one of {ACCOUNTS:?}, got '{a}'"
+            ))));
+        }
         self.write_lane(actor, id, at, dry_run, |_, item| {
             use EventKind::*;
             if is_terminal(&item.status) {
@@ -353,6 +370,9 @@ impl Ledger {
                 .filter(|_| item.pipeline_id.is_none())
             {
                 p.rest.insert("source_text".into(), text);
+            }
+            if let Some(account) = &input.account {
+                p.rest.insert("account".into(), json!(account));
             }
             if kind != LaneRenewed {
                 put(&mut p.changed, "agent", &item.agent, &actor.agent);
@@ -796,16 +816,16 @@ impl Ledger {
         };
         while let Some(r) = rows.next()? {
             let item = WorkItem::from_row(r)?;
-            let handoff = match r.get::<_, Option<i64>>(32)? {
-                Some(_) => Some(handoff_at(r, 32)?),
+            let handoff = match r.get::<_, Option<i64>>(33)? {
+                Some(_) => Some(handoff_at(r, 33)?),
                 None => None,
             };
-            let ready_override = match r.get::<_, Option<bool>>(38)? {
+            let ready_override = match r.get::<_, Option<bool>>(39)? {
                 Some(ready) => Some(ReadyOverride {
                     ready,
-                    reason: r.get(39)?,
-                    by: r.get(40)?,
-                    at: r.get(41)?,
+                    reason: r.get(40)?,
+                    by: r.get(41)?,
+                    at: r.get(42)?,
                 }),
                 None => None,
             };

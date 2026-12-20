@@ -79,6 +79,7 @@ pub fn run(
             takeover,
             pipeline,
             source_text_file,
+            account,
             dry_run,
             actor,
         } => {
@@ -101,6 +102,7 @@ pub fn run(
                     .is_none()
                     .then(|| source_text(&item, supplied))
                     .flatten(),
+                account,
             };
             one(ledger.work_claim(&actor.resolve(), id, &input, None, dry(dry_run))??)
         }

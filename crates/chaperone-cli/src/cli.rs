@@ -7,6 +7,7 @@ use chaperone_core::checks::{
 };
 use chaperone_core::cursor::DEFAULT_LIMIT;
 use chaperone_core::ledger::{Actor, KINDS, PR_FLOWS, SESSION_CHECKS};
+use chaperone_core::work::ACCOUNTS;
 use clap::builder::PossibleValuesParser;
 use clap::{Args, Parser, Subcommand, ValueEnum};
 
@@ -438,6 +439,10 @@ pub enum WorkCmd {
         /// gh fails)
         #[arg(long)]
         source_text_file: Option<PathBuf>,
+        /// The Claude account the lane runs on; a takeover without it
+        /// records none, a renewal without it keeps the last
+        #[arg(long, value_parser = PossibleValuesParser::new(ACCOUNTS))]
+        account: Option<String>,
         /// Run the real write and roll it back; meta.dry_run is true
         #[arg(long)]
         dry_run: bool,

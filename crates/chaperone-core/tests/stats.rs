@@ -220,6 +220,7 @@ fn a_lane_folds_from_its_events() {
             "codex": spent(10, Value::Null, 40, 3, 1),
             "verdict": spent(5, json!(5), 10, 3, 1),
         },
+        "by_account": {"unknown": spent(35, json!(25), 1360, 18, 5)},
     });
     assert_eq!(lane["tokens"], want);
     // The subagent's 900 does not raise the parent peak.
@@ -1081,4 +1082,68 @@ fn escapes_and_reverts_per_merged_pr() {
         why.starts_with("a merged lane 14 days old; the oldest merge is 0."),
         "{why}"
     );
+}
+
+/// The claim names the account; a renewal without one keeps it, a takeover
+/// without one clears it; a name outside `ACCOUNTS` writes nothing; stats
+/// files each usage under the account that held when it was reported.
+#[test]
+fn tokens_split_by_account() {
+    let (_dir, _path, ledger) = common::ledger();
+    let (a, b) = (actor("1"), actor("2"));
+    let input = CreateInput {
+        title: "t".into(),
+        kind: "code".into(),
+        pr_flow: "pr".into(),
+        ..CreateInput::default()
+    };
+    let id = ledger
+        .work_create(&a, &input, None, false)
+        .unwrap()
+        .unwrap()
+        .id;
+    let claim = |who, account: Option<&str>, takeover| {
+        let input = ClaimInput {
+            account: account.map(Into::into),
+            takeover,
+            ..ClaimInput::default()
+        };
+        ledger.work_claim(who, id, &input, None, false).unwrap()
+    };
+    let events = || ledger.work_events(id).unwrap().len();
+    let before = events();
+    let refused = claim(&a, Some("Personal"), false);
+    assert!(
+        matches!(refused, Err(Refusal::InvalidInput(_))),
+        "{refused:?}"
+    );
+    assert_eq!(events(), before);
+
+    assert_eq!(
+        claim(&a, Some("personal"), false)
+            .unwrap()
+            .account
+            .as_deref(),
+        Some("personal")
+    );
+    usage(&ledger, id, "m1", "parent", 100, json!({}));
+    assert_eq!(
+        claim(&a, None, false).unwrap().account.as_deref(),
+        Some("personal")
+    );
+    assert_eq!(claim(&b, None, true).unwrap().account, None);
+    usage(&ledger, id, "m2", "parent", 200, json!({}));
+    assert_eq!(
+        claim(&a, Some("work"), true).unwrap().account.as_deref(),
+        Some("work")
+    );
+    usage(&ledger, id, "m3", "parent", 300, json!({}));
+
+    let tokens = &stats(&ledger, Cohort::Work(vec![id]))["lanes"][0]["tokens"];
+    let read = |account: &str| tokens["by_account"][account]["cache_read"].clone();
+    assert_eq!(
+        [read("personal"), read("unknown"), read("work")],
+        [json!(90), json!(190), json!(290)]
+    );
+    assert_eq!(tokens["total"]["cache_read"], 570);
 }
