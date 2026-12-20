@@ -576,16 +576,18 @@ impl Lane {
                     spent.sessions += 1;
                 }
                 let account = self.account.as_deref().unwrap_or(NO_ACCOUNT);
-                let by = self.accounts.entry(account.into()).or_default();
-                for (sum, n) in by.sums.iter_mut().zip(e.tokens) {
-                    add(sum, n);
-                }
-                if let Some(session) = &e.session
-                    && self
-                        .account_sessions
-                        .insert((account.into(), session.clone()))
-                {
-                    by.sessions += 1;
+                if !e.codex {
+                    let by = self.accounts.entry(account.into()).or_default();
+                    for (sum, n) in by.sums.iter_mut().zip(e.tokens) {
+                        add(sum, n);
+                    }
+                    if let Some(session) = &e.session
+                        && self
+                            .account_sessions
+                            .insert((account.into(), session.clone()))
+                    {
+                        by.sessions += 1;
+                    }
                 }
                 if e.step.as_deref() == Some("parent") {
                     add(&mut self.context, e.input_total);
@@ -806,6 +808,8 @@ struct Ev {
     session: Option<String>,
     tokens: [Option<i64>; 4],
     input_total: Option<i64>,
+    /// A Codex session's: spent on no Claude account.
+    codex: bool,
 }
 
 impl Ledger {
@@ -852,7 +856,7 @@ impl Ledger {
         let tok = |k: &str| format!("json_extract(payload_json, '$.{k}')");
         let sql = format!(
             "SELECT l.id, l.title, l.kind, l.pipeline_id, e.id, e.kind, e.at, e.day,
-                    e.payload, e.handoff, e.step, e.session, e.t0, e.t1, e.t2, e.t3, e.input_total
+                    e.payload, e.handoff, e.step, e.session, e.t0, e.t1, e.t2, e.t3, e.input_total, e.codex
              FROM lanes l JOIN (
                  SELECT lane_id, id, kind, at,
                         julianday(CASE kind WHEN 'pr.merged'
@@ -863,7 +867,8 @@ impl Ledger {
                              ELSE {source} END AS step,
                         coalesce({agent}, {session}) AS session,
                         {FRESH} AS t0, {t1} AS t1, {t2} AS t2, {t3} AS t3,
-                        {input_total} AS input_total
+                        {input_total} AS input_total,
+                        {cli} IS 'codex' AS codex
                  FROM events
              ) e ON e.lane_id = l.id
              WHERE l.id IN ({filter})
@@ -876,6 +881,7 @@ impl Ledger {
             t2 = tok(SPLIT[2]),
             t3 = tok(SPLIT[3]),
             input_total = tok("input_total"),
+            cli = tok("cli"),
         );
         let mut stmt = conn.prepare(&sql)?;
         let mut rows = stmt.query([arg])?;
@@ -918,6 +924,7 @@ impl Ledger {
                     [None; 4]
                 },
                 input_total: if usage { r.get(16)? } else { None },
+                codex: usage && r.get(17)?,
             };
             if let Some(lane) = lanes.last_mut() {
                 lane.fold(&ev);

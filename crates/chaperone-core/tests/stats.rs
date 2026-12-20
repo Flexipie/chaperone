@@ -1086,7 +1086,8 @@ fn escapes_and_reverts_per_merged_pr() {
 
 /// The claim names the account; a renewal without one keeps it, a takeover
 /// without one clears it; a name outside `ACCOUNTS` writes nothing; stats
-/// files each usage under the account that held when it was reported.
+/// files each usage under the account that held when it was reported, and
+/// a Codex session's under none.
 #[test]
 fn tokens_split_by_account() {
     let (_dir, _path, ledger) = common::ledger();
@@ -1138,6 +1139,8 @@ fn tokens_split_by_account() {
         Some("work")
     );
     usage(&ledger, id, "m3", "parent", 300, json!({}));
+    let codex = json!({"lens": "codex", "cli": "codex", "session_id": "c1"});
+    usage(&ledger, id, "r1", "harness", 1000, codex);
 
     let tokens = &stats(&ledger, Cohort::Work(vec![id]))["lanes"][0]["tokens"];
     let read = |account: &str| tokens["by_account"][account]["cache_read"].clone();
@@ -1145,5 +1148,6 @@ fn tokens_split_by_account() {
         [read("personal"), read("unknown"), read("work")],
         [json!(90), json!(190), json!(290)]
     );
-    assert_eq!(tokens["total"]["cache_read"], 570);
+    // The Codex lens spent on no Claude account: in the total only.
+    assert_eq!(tokens["total"]["cache_read"], 1560);
 }
