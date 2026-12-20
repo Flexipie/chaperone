@@ -29,7 +29,8 @@ struct Set {
 }
 
 /// A past change: `base` its merge base with `head` (else that is used);
-/// `goal` what it was for, every lens's; `bug` what a review must find, one
+/// `goal` what it was for, every lens's, and `body` the issue's text, shown
+/// fenced as the owner's words; `bug` what a review must find, one
 /// or a list, none when the change was clean; `known` real leftovers a review
 /// may find, which neither count against it nor for it; `noise` findings
 /// a lane judged wrong or not mattering, counted when a review raises one.
@@ -41,6 +42,7 @@ struct Entry {
     base: String,
     head: String,
     goal: String,
+    body: Option<String>,
     #[serde(default, deserialize_with = "one_or_many")]
     bug: Vec<Bug>,
     #[serde(default)]
@@ -318,7 +320,10 @@ fn review_one(
         base,
         head: e.head.clone(),
         files,
-        goal: e.goal.clone(),
+        goal: match &e.body {
+            Some(body) => e.goal.clone() + "\n" + &review::owner_text("The issue's text", body),
+            None => e.goal.clone(),
+        },
         plan_text: None,
         smoke: Value::Null,
         plan: String::new(),
