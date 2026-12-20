@@ -1,6 +1,7 @@
 //! `work handoff` through the binary: the CLI reads the lane's commit in
 //! its worktree and the write compares the handoff with it.
 
+use std::os::unix::process::CommandExt;
 use std::process::Command;
 
 use serde_json::Value;
@@ -80,7 +81,11 @@ fn a_cancelled_handoff_stops_what_runs_in_the_worktree() {
         assert!(out.status.success(), "{args:?}: {out:?}");
         serde_json::from_slice::<Value>(&out.stdout).unwrap()
     };
-    let sleep = |cwd: &std::path::Path| Command::new("sleep").arg("600").current_dir(cwd).spawn();
+    // Out of this process's group, which the CLI spares as its caller's.
+    let sleep = |cwd: &std::path::Path| {
+        let mut cmd = Command::new("sleep");
+        cmd.arg("600").current_dir(cwd).process_group(0).spawn()
+    };
     let (mut inside, mut outside) = (sleep(&wt.join("sub")).unwrap(), sleep(&elsewhere).unwrap());
     let actor = ["--agent", "claude", "--session", "lane"];
     chaperone(&["migrate"]);

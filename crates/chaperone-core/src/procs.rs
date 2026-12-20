@@ -17,6 +17,7 @@ pub struct Proc {
     pub pid: u32,
     pub ppid: u32,
     pub uid: u32,
+    pub pgid: u32,
     pub command: String,
     pub cwd: Option<PathBuf>,
 }
@@ -29,11 +30,11 @@ pub struct Stopped {
 }
 
 /// The processes of `me`'s user whose directory is `worktree` or under it,
-/// never `me`, its ancestors or its own children (the `lsof` that lists
-/// itself). Nothing when `me` is not in the table.
+/// never `me`'s ancestors or its process group (its own children, and the
+/// rest of a pipeline it runs in). Nothing when `me` is not in the table.
 pub fn left_in<'a>(table: &'a [Proc], me: u32, worktree: &Path) -> Vec<&'a Proc> {
     let row = |pid| table.iter().find(|p| p.pid == pid);
-    let Some(uid) = row(me).map(|p| p.uid) else {
+    let Some((uid, pgid)) = row(me).map(|p| (p.uid, p.pgid)) else {
         return Vec::new();
     };
     let mut spared = HashSet::from([me]);
@@ -46,7 +47,7 @@ pub fn left_in<'a>(table: &'a [Proc], me: u32, worktree: &Path) -> Vec<&'a Proc>
     }
     table
         .iter()
-        .filter(|p| p.uid == uid && p.ppid != me && !spared.contains(&p.pid))
+        .filter(|p| p.uid == uid && p.pgid != pgid && !spared.contains(&p.pid))
         .filter(|p| p.cwd.as_deref().is_some_and(|c| c.starts_with(worktree)))
         .collect()
 }
@@ -96,18 +97,19 @@ fn list(cmd: &mut Command) -> std::io::Result<String> {
 }
 
 fn processes() -> std::io::Result<Vec<Proc>> {
-    let out = list(Command::new("ps").args(["-A", "-o", "pid=,ppid=,uid=,command="]))?;
+    let out = list(Command::new("ps").args(["-A", "-o", "pid=,ppid=,uid=,pgid=,command="]))?;
     Ok(out
         .lines()
         .filter_map(|line| {
             let mut f = line.split_whitespace();
             let mut num = || f.next()?.parse().ok();
-            let (pid, ppid, uid) = (num()?, num()?, num()?);
+            let (pid, ppid, uid, pgid) = (num()?, num()?, num()?, num()?);
             let command = f.collect::<Vec<_>>().join(" ");
             Some(Proc {
                 pid,
                 ppid,
                 uid,
+                pgid,
                 command,
                 cwd: None,
             })
@@ -151,31 +153,33 @@ fn cwds(table: &mut [Proc]) -> std::io::Result<()> {
 mod tests {
     use super::*;
 
-    fn p(pid: u32, ppid: u32, uid: u32, cwd: &str) -> Proc {
+    fn p(pid: u32, ppid: u32, pgid: u32, uid: u32, cwd: &str) -> Proc {
         let cwd = (!cwd.is_empty()).then(|| cwd.into());
         Proc {
             pid,
             ppid,
             uid,
+            pgid,
             command: format!("cmd{pid}"),
             cwd,
         }
     }
 
     #[test]
-    fn picks_only_the_users_processes_in_the_worktree_but_the_caller_line() {
+    fn picks_the_users_processes_in_the_worktree_outside_the_callers_line_and_group() {
         let table = [
-            p(1, 0, 0, "/"),
-            p(10, 1, 501, "/x/wt"),      // ancestor
-            p(11, 10, 501, "/x/wt/sub"), // ancestor
-            p(12, 11, 501, "/x/wt"),     // the caller
-            p(13, 12, 501, "/x/wt"),     // the caller's child
-            p(20, 1, 501, "/x/wt"),      // picked
-            p(21, 20, 501, "/x/wt/a/b"), // picked
-            p(22, 1, 501, "/x/wt2"),
-            p(23, 1, 501, "/x"),
-            p(24, 1, 502, "/x/wt"),
-            p(25, 1, 501, ""),
+            p(1, 0, 1, 0, "/"),
+            p(10, 1, 10, 501, "/x/wt"),
+            p(11, 10, 11, 501, "/x/wt/sub"),
+            p(12, 11, 12, 501, "/x/wt"),
+            p(13, 12, 12, 501, "/x/wt"),
+            p(14, 11, 12, 501, "/x/wt"),
+            p(20, 1, 20, 501, "/x/wt"),
+            p(21, 20, 20, 501, "/x/wt/a/b"),
+            p(22, 1, 22, 501, "/x/wt2"),
+            p(23, 1, 23, 501, "/x"),
+            p(24, 1, 24, 502, "/x/wt"),
+            p(25, 1, 25, 501, ""),
         ];
         let picked: Vec<u32> = left_in(&table, 12, Path::new("/x/wt"))
             .iter()
