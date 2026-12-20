@@ -31,7 +31,7 @@ use chaperone_core::slot::{Entry, Held};
 use chaperone_core::stats::{Cohort, Merge, Reverted, reverts, same_commit};
 use chaperone_core::usage::Roots;
 use chaperone_core::verdict;
-use chaperone_core::work::{UpdateInput, WorkItem, is_terminal};
+use chaperone_core::work::{ACCOUNTS, UpdateInput, WorkItem, is_terminal};
 use chaperone_graph::{
     Companion, Required, ReviewNotes, case_catalogue, code_globs, commands_in, declares, glob,
     pr_rules, review_notes,
@@ -2308,8 +2308,9 @@ pub(crate) fn lane_pipeline(item: &WorkItem) -> Result<&'static Pipeline, CliErr
 }
 
 /// The agent CLI `cli`, by its full path as a shell finds it, so the event
-/// names the binary; `config` replaces its `CLAUDE_CONFIG_DIR`.
-fn agent(cli: Cli, config: Option<&Path>) -> Result<Agent, String> {
+/// names the binary; `config`, an account and its dir, replaces its
+/// `CLAUDE_CONFIG_DIR`.
+fn agent(cli: Cli, config: Option<&(String, PathBuf)>) -> Result<Agent, String> {
     let bin = match cli {
         Cli::Claude => "claude",
         Cli::Codex => "codex",
@@ -2322,9 +2323,11 @@ fn agent(cli: Cli, config: Option<&Path>) -> Result<Agent, String> {
     // As for test commands: no variable points its git elsewhere.
     let env = std::env::vars_os()
         .filter(|(k, _)| !git::repo_var(k) && (config.is_none() || k != "CLAUDE_CONFIG_DIR"))
-        .chain(config.map(|d| ("CLAUDE_CONFIG_DIR".into(), d.into())));
-    Agent::probe(found.unwrap_or(bin.into()), env, deadline)
-        .map_err(|e| format!("could not start {bin}: {e}"))
+        .chain(config.map(|(_, d)| ("CLAUDE_CONFIG_DIR".into(), d.into())));
+    let mut agent = Agent::probe(found.unwrap_or(bin.into()), env, deadline)
+        .map_err(|e| format!("could not start {bin}: {e}"))?;
+    agent.account = config.map(|(name, _)| name.clone());
+    Ok(agent)
 }
 
 /// Each agent CLI `sessions` start, `[claude, codex]`, or why one did not:
@@ -2342,32 +2345,33 @@ pub(crate) fn agents<'a>(
         Some(false) => Ok(agent(cli, config)),
     };
     Ok([
-        start(Cli::Claude, config.as_deref())?,
+        start(Cli::Claude, config.as_ref())?,
         start(Cli::Codex, None)?,
     ])
 }
 
-/// The dir of the first `CHAPERONE_CLAUDE_ACCOUNTS` entry (`name=dir`,
-/// comma separated) no lane on a live lease runs on, so a review does not
-/// spend a building lane's account; none without the variable or with
-/// every account busy.
-fn claude_config(ledger: &Ledger) -> Result<Option<PathBuf>, CliError> {
+/// The first `CHAPERONE_CLAUDE_ACCOUNTS` entry (`name=dir`, comma
+/// separated, each name one of [`ACCOUNTS`]) that is not busy
+/// ([`Ledger::accounts_busy`]), so a review does not spend a building or
+/// spent lane's account; none without the variable or with every account
+/// busy.
+fn claude_config(ledger: &Ledger) -> Result<Option<(String, PathBuf)>, CliError> {
     let Some(map) = std::env::var_os("CHAPERONE_CLAUDE_ACCOUNTS") else {
         return Ok(None);
     };
-    let busy = ledger.accounts_leased(&ledger.now()?)?;
+    let busy = ledger.accounts_busy(&ledger.now()?)?;
     let mut free = None;
     for entry in map.to_string_lossy().split(',') {
         let Some((name, dir)) = entry
             .split_once('=')
-            .filter(|(n, d)| !n.is_empty() && !d.is_empty())
+            .filter(|(n, d)| ACCOUNTS.contains(n) && !d.is_empty())
         else {
             return Err(refuse(format!(
-                "CHAPERONE_CLAUDE_ACCOUNTS entry {entry:?} is not name=dir"
+                "CHAPERONE_CLAUDE_ACCOUNTS entry {entry:?} is not name=dir with a name of {ACCOUNTS:?}"
             )));
         };
         if free.is_none() && !busy.iter().any(|b| b == name) {
-            free = Some(PathBuf::from(dir));
+            free = Some((name.to_string(), PathBuf::from(dir)));
         }
     }
     Ok(free)

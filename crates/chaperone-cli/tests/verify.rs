@@ -2657,19 +2657,33 @@ fn a_lean4_review_runs_at_xhigh_and_records_it() {
 }
 
 /// With `CHAPERONE_CLAUDE_ACCOUNTS`, the review's Claude runs on the first
-/// account no lane holds a live lease on; with every one busy it keeps the
-/// caller's config dir, and a map entry that is not `name=dir` is refused
-/// before any session starts.
+/// account no lane holds a live lease on or stopped on `rate_limit` on in
+/// the last 5 hours, and its usage names that account; with every one busy
+/// it keeps the caller's config dir, and a map entry that is not `name=dir`
+/// with a known name is refused before any session starts.
 #[test]
 fn a_review_runs_on_an_account_no_lane_is_building_on() {
-    for (busy, dir) in [(&["work"][..], "/b"), (&["work", "personal"], "/keep")] {
+    for (case, dir) in [
+        ("work leased", "/b"),
+        ("both leased", "/keep"),
+        ("work spent", "/keep"),
+    ] {
         let lane = claimed_in("lean4", lean("yes", json!([]), json!([])), "");
         assert_eq!(lane.run("other", &["work", "create", "--title", "u"]).0, 0);
-        for (who, work, account) in [("other", "2", "work"), ("lane", "1", "personal")] {
-            if busy.contains(&account) {
-                let claim = ["work", "claim", work, "--account", account];
-                assert_eq!(lane.run(who, &claim).0, 0);
+        let claim = |who, work, account| {
+            let claim = ["work", "claim", work, "--account", account];
+            assert_eq!(lane.run(who, &claim).0, 0, "{case}");
+        };
+        claim("other", "2", "work");
+        match case {
+            "both leased" => claim("lane", "1", "personal"),
+            "work spent" => {
+                let stop =
+                    "attention record --work 2 --type stopped --by orchestrator --note rate_limit";
+                assert_eq!(lane.run("other", &stop.split(' ').collect::<Vec<_>>()).0, 0);
+                claim("other", "2", "personal");
             }
+            _ => {}
         }
         let bin = lane.dir.path().join("bin");
         std::fs::rename(bin.join("claude"), bin.join("agent")).unwrap();
@@ -2687,7 +2701,7 @@ fn a_review_runs_on_an_account_no_lane_is_building_on() {
         lane.commit();
         lane.smoke();
         let review = ["check", "run", "review", "--work", "1"];
-        let bad = [("CHAPERONE_CLAUDE_ACCOUNTS", "work")];
+        let bad = [("CHAPERONE_CLAUDE_ACCOUNTS", "work=/a, personal=/b")];
         let (code, err) = lane.run_env("lane", &review, &bad);
         assert_ne!(code, 0, "{err}");
         assert!(!log.exists());
@@ -2698,7 +2712,13 @@ fn a_review_runs_on_an_account_no_lane_is_building_on() {
         let (code, out) = lane.run_env("lane", &review, &env);
         assert_eq!(code, 0, "{out}");
         let dirs = std::fs::read_to_string(&log).unwrap();
-        assert!(!dirs.is_empty() && dirs.lines().all(|l| l == dir), "{dirs}");
+        assert!(
+            !dirs.is_empty() && dirs.lines().all(|l| l == dir),
+            "{case}: {dirs}"
+        );
+        let named =
+            lane.events("kind = 'usage.reported' AND payload_json->>'account' = 'personal'");
+        assert_eq!(named > 0, dir == "/b", "{case}");
     }
 }
 

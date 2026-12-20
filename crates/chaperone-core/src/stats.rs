@@ -575,7 +575,8 @@ impl Lane {
                 {
                     spent.sessions += 1;
                 }
-                let account = self.account.as_deref().unwrap_or(NO_ACCOUNT);
+                let account =
+                    (e.account.as_deref().or(self.account.as_deref())).unwrap_or(NO_ACCOUNT);
                 if !e.codex {
                     let by = self.accounts.entry(account.into()).or_default();
                     for (sum, n) in by.sums.iter_mut().zip(e.tokens) {
@@ -810,6 +811,8 @@ struct Ev {
     input_total: Option<i64>,
     /// A Codex session's: spent on no Claude account.
     codex: bool,
+    /// The account a harness session ran on, when it was not the lane's.
+    account: Option<String>,
 }
 
 impl Ledger {
@@ -856,7 +859,7 @@ impl Ledger {
         let tok = |k: &str| format!("json_extract(payload_json, '$.{k}')");
         let sql = format!(
             "SELECT l.id, l.title, l.kind, l.pipeline_id, e.id, e.kind, e.at, e.day,
-                    e.payload, e.handoff, e.step, e.session, e.t0, e.t1, e.t2, e.t3, e.input_total, e.codex
+                    e.payload, e.handoff, e.step, e.session, e.t0, e.t1, e.t2, e.t3, e.input_total, e.codex, e.account
              FROM lanes l JOIN (
                  SELECT lane_id, id, kind, at,
                         julianday(CASE kind WHEN 'pr.merged'
@@ -868,7 +871,8 @@ impl Ledger {
                         coalesce({agent}, {session}) AS session,
                         {FRESH} AS t0, {t1} AS t1, {t2} AS t2, {t3} AS t3,
                         {input_total} AS input_total,
-                        {cli} IS 'codex' AS codex
+                        {cli} IS 'codex' AS codex,
+                        {account} AS account
                  FROM events
              ) e ON e.lane_id = l.id
              WHERE l.id IN ({filter})
@@ -882,6 +886,7 @@ impl Ledger {
             t3 = tok(SPLIT[3]),
             input_total = tok("input_total"),
             cli = tok("cli"),
+            account = tok("account"),
         );
         let mut stmt = conn.prepare(&sql)?;
         let mut rows = stmt.query([arg])?;
@@ -925,6 +930,7 @@ impl Ledger {
                 },
                 input_total: if usage { r.get(16)? } else { None },
                 codex: usage && r.get(17)?,
+                account: if usage { r.get(18)? } else { None },
             };
             if let Some(lane) = lanes.last_mut() {
                 lane.fold(&ev);

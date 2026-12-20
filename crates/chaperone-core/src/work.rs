@@ -938,10 +938,25 @@ impl Ledger {
         Ok(get_row(self.conn(), id, now)?.ok_or(Refusal::NotFound { entity: ENTITY, id }))
     }
 
-    /// The accounts lanes on a live lease run on, against `now`.
-    pub fn accounts_leased(&self, now: &str) -> Result<Vec<String>, LedgerError> {
+    /// The accounts a review should not spend, against `now`: those lanes on
+    /// a live lease run on, and those a lane stopped on `rate_limit` on in
+    /// the last 5 hours, Claude's usage window.
+    pub fn accounts_busy(&self, now: &str) -> Result<Vec<String>, LedgerError> {
         let sql = format!(
-            "SELECT DISTINCT account FROM ({SELECT} WHERE lease_expires_at > ?1)
+            "SELECT account FROM (
+               SELECT account FROM ({SELECT} WHERE lease_expires_at > ?1)
+               UNION
+               SELECT (SELECT json_extract(a.payload_json, '$.account') FROM events a
+                       WHERE a.lane_id = s.lane_id AND a.id < s.id
+                         AND (a.kind IN ('lane.claimed', 'lane.taken_over')
+                           OR (a.kind = 'lane.renewed'
+                               AND json_extract(a.payload_json, '$.account') IS NOT NULL))
+                       ORDER BY a.id DESC LIMIT 1)
+               FROM events s
+               WHERE s.kind = 'attention.recorded'
+                 AND json_extract(s.payload_json, '$.type') = 'stopped'
+                 AND json_extract(s.payload_json, '$.note') = 'rate_limit'
+                 AND s.at > strftime('%Y-%m-%dT%H:%M:%fZ', ?1, '-5 hours'))
              WHERE account IS NOT NULL"
         );
         let mut stmt = self.conn().prepare(&sql)?;
