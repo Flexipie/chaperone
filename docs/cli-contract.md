@@ -1109,14 +1109,15 @@ runs `reviews record` can point it at any program.
 ## `review eval`
 
 `review eval` scores the reviewer on a checked-in set of past changes (`evals/review.toml`,
-or `--set`): each `[[entry]]` names `repo`, `base` (its merge base), `head`, `goal` and,
+or `--set`): each `[[entry]]` names `repo`, `base` (scored from `git merge-base base head`, which the
+row names as `merge_base` when it is not `base`), `head`, `goal` and,
 when it has bugs the review must find, `bug = {paths, words, what}` or a list of them, and
 optionally `known`, a list of the same shape for real leftovers a review may find, and
 `noise`, a list of the same shape for findings a lane judged wrong or not mattering (an older
 binary refuses a set that has `known`, `noise` or a `bug` list). For each entry the
 lenses of the pipeline `--pipeline` names (default: the one a claim stamps, `pipeline current`;
 an id this binary lacks, or one that cannot review, is refused), and the `[[review.required]]` lenses the clone's base profile requires of the change, run in a fresh checkout of `head` fetched from
-`<--repos>/<repo name>` (`checkouts/eval-<pid>-<name>` beside the ledger, removed after),
+`<--repos>/<repo name>` (`--repos` relative to the caller's directory; `checkouts/eval-<pid>-<name>` beside the ledger, removed after),
 with the entry's goal for every lens, no smoke, plan or earlier findings, and lenses
 skipped for size as a lane's are; then the verifier on what they found. On lean1 the one
 session reviews with no verifier, so every finding of a blocking severity stands. A finding stands
@@ -1126,10 +1127,11 @@ standing finding one of the entry's `known` matches (as `bug` matches) is listed
 finding on one of a bug's `paths` whose title or body has one of its `words`, any case, for
 any of the entry's bugs), `miss`,
 `false_alarm` (a clean entry with a standing finding), `convention` (a clean entry whose
-standing findings are all the `design_tests` lens's), `clean`, `skipped` (no clone, or a
-commit the clone lacks) or `error` (a session did not run). Each entry is reviewed `--runs`
+standing findings are all the `design_tests` lens's), `clean`, `skipped` (no clone, a
+commit the clone lacks, or no merge base) or `error` (a session did not run; an agent binary
+missing at its spawn is tried once more after 2 s, as for every harness session). Each entry is reviewed `--runs`
 times (default 1) in one checkout. `data` is `{pipeline: {id, hash}, runs, entries: [{name,
-run, outcome, why?, findings, known, bug, found, noise, standing, fallbacks, tokens}], per_entry: {name: {outcome: k}},
+run, outcome, why?, merge_base?, findings, known, bug, found, noise, standing, fallbacks, tokens}], per_entry: {name: {outcome: k}},
 totals, tokens, score, mean, unused_known}`: a row per entry per run (`run` from 1, `bug` the `what` of each of the
 entry's bugs, `[]` for a clean one, `found` how many of them a finding matched, `noise` how many
 of the rest of the standing findings a `noise` matches, `standing` every standing finding, `fallbacks` the sessions another engine answered, a lane review's

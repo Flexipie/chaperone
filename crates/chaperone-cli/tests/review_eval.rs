@@ -341,3 +341,58 @@ fn eval_skips_codex_on_added_plus_removed_lines() {
     let codex = std::fs::read_to_string(bin.join("codex.log")).unwrap_or_default();
     assert_eq!(codex.lines().count(), 1, "codex ran once");
 }
+
+/// A relative `--repos` is the caller's, not the checkout's; an entry
+/// whose base is a sibling of its head is scored from their merge base,
+/// which its row names, and one whose base is an ancestor names none.
+#[test]
+fn relative_repos_and_a_sibling_base() {
+    let dir = tempfile::tempdir().unwrap();
+    let (bin, demo) = (dir.path().join("bin"), dir.path().join("repos/demo"));
+    std::fs::create_dir_all(&bin).unwrap();
+    std::fs::create_dir_all(&demo).unwrap();
+    git(&demo, &["init", "-q", "-b", "main"]);
+    std::fs::write(demo.join("a.rs"), "fn a() {}\n").unwrap();
+    git(&demo, &["add", "."]);
+    git(&demo, &["commit", "-qm", "base"]);
+    let fork = git(&demo, &["rev-parse", "HEAD"]);
+    std::fs::write(demo.join("side.rs"), "fn s() {}\n").unwrap();
+    git(&demo, &["add", "."]);
+    git(&demo, &["commit", "-qm", "side"]);
+    let side = git(&demo, &["rev-parse", "HEAD"]);
+    git(&demo, &["checkout", "-q", "--detach", &fork]);
+    std::fs::write(demo.join("b.rs"), "fn b() {}\n").unwrap();
+    git(&demo, &["add", "."]);
+    git(&demo, &["commit", "-qm", "head"]);
+    let head = git(&demo, &["rev-parse", "HEAD"]);
+    let mut set = String::new();
+    for (name, base) in [("sibling", &side), ("ancestor", &fork)] {
+        set += &format!(
+            "[[entry]]\nname = \"{name}\"\nrepo = \"o/demo\"\nbase = \"{base}\"\nhead = \"{head}\"\ngoal = \"g\"\n"
+        );
+    }
+    std::fs::write(dir.path().join("set.toml"), set).unwrap();
+    let claude = json!([says("# Review:", json!({"findings": []}))]);
+    let fake = Path::new(BIN).with_file_name("chaperone-fake");
+    std::os::unix::fs::symlink(&fake, bin.join("claude")).unwrap();
+    let script = json!({"version": "1 (fake)", "runs": claude}).to_string();
+    std::fs::write(bin.join("claude.json"), script).unwrap();
+    let path = std::env::var("PATH").unwrap();
+    let out = Command::new(BIN)
+        .current_dir(dir.path())
+        .args(["--db", "ledger.db", "review", "eval", "--repos", "repos"])
+        .args(["--set", "set.toml", "--pipeline", "v21"])
+        .env("PATH", format!("{}:{path}", bin.display()))
+        .output()
+        .unwrap();
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{err}");
+    let out: Value = serde_json::from_slice(&out.stdout).unwrap();
+    let rows = &out["data"]["entries"];
+    let got = [0, 1].map(|i| json!([rows[i]["outcome"], rows[i]["merge_base"]]));
+    assert_eq!(
+        got,
+        [json!(["clean", fork]), json!(["clean", null])],
+        "{out}"
+    );
+}

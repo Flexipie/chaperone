@@ -339,3 +339,29 @@ fn a_line_without_end_is_cut() {
         "{err}"
     );
 }
+
+/// A binary gone at the spawn, as when Claude Code updates itself, is
+/// tried once more after a wait: back by then, the session answers;
+/// still gone, it did not start.
+#[test]
+fn a_missing_binary_is_tried_once_more() {
+    let runs = json!([{"when": "review", "stdout": result(json!({"ok": true}))}]);
+    let (dir, agent) = agent(runs);
+    let bin = dir.path().join("claude");
+    std::fs::remove_file(&bin).unwrap();
+    let back = bin.clone();
+    let restore = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(300));
+        std::os::unix::fs::symlink(env!("CARGO_BIN_EXE_chaperone-fake"), back).unwrap();
+    });
+    let schema = json!({});
+    let answer = agent.claude(&ask("review", &schema, dir.path()), soon());
+    restore.join().unwrap();
+    assert_eq!(answer.unwrap().output, json!({"ok": true}));
+
+    std::fs::remove_file(&bin).unwrap();
+    let err = agent
+        .claude(&ask("review", &schema, dir.path()), soon())
+        .unwrap_err();
+    assert!(matches!(err, RunError::Spawn(_)), "{err:?}");
+}
