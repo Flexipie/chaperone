@@ -20,7 +20,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
@@ -56,6 +56,9 @@ const SESSION_KEEP: [&str; 4] = [
 const OUT_BYTES: usize = 16 * 1024 * 1024;
 /// Of a failed run's stderr, its end.
 const ERR_CHARS: usize = 2000;
+/// How long a binary missing at its spawn is waited for, once: an agent
+/// CLI that updates itself is gone for a moment.
+const RESPAWN_WAIT: Duration = Duration::from_secs(2);
 /// Claude Code's sandbox, as its settings reference names the keys
 /// (code.claude.com/docs/en/settings-reference, `sandbox`): a sandbox that
 /// cannot start stops the session instead of running Bash without one,
@@ -309,6 +312,18 @@ pub fn session_var(name: &OsStr) -> bool {
         || (SESSION_PREFIXES.iter().any(|p| name.starts_with(p)) && !SESSION_KEEP.contains(&&*name))
 }
 
+/// `go` once more after [`RESPAWN_WAIT`] when its spawn found no binary,
+/// so nothing had started.
+fn respawn<T>(mut go: impl FnMut() -> Result<T, Failed>) -> Result<T, Failed> {
+    match go() {
+        Err(Failed::Spawn(e)) if e.kind() == std::io::ErrorKind::NotFound => {
+            std::thread::sleep(RESPAWN_WAIT);
+            go()
+        }
+        done => done,
+    }
+}
+
 /// The end of a failed run's stderr.
 fn tail(err: &[u8]) -> String {
     let err = String::from_utf8_lossy(err);
@@ -364,7 +379,7 @@ impl Agent {
         input: Option<&[u8]>,
         deadline: Instant,
     ) -> Result<child::Done, RunError> {
-        match child::run_input(cmd, input, deadline, OUT_BYTES) {
+        match respawn(|| child::run_input(cmd, input, deadline, OUT_BYTES)) {
             Ok(done) if done.cut => Err(RunError::Output(format!("past {OUT_BYTES} bytes"))),
             Ok(done) => Ok(done),
             Err(e) => Err(self.failed(e)),
@@ -414,14 +429,16 @@ impl Agent {
             cmd.args(["--effort", effort]);
         }
         let stream = Arc::new(Mutex::new(Stream::default()));
-        let seen = Arc::clone(&stream);
         let cap = ask.max_tokens;
-        let watch: child::Watch = Box::new(move |line| {
-            let mut seen = seen.lock().unwrap_or_else(PoisonError::into_inner);
-            seen.line(line, cap)
-        });
+        let watch = || -> child::Watch {
+            let seen = Arc::clone(&stream);
+            Box::new(move |line| {
+                let mut seen = seen.lock().unwrap_or_else(PoisonError::into_inner);
+                seen.line(line, cap)
+            })
+        };
         let prompt = Some(ask.prompt.as_bytes());
-        let done = child::run_watched(&mut cmd, prompt, deadline, watch, OUT_BYTES);
+        let done = respawn(|| child::run_watched(&mut cmd, prompt, deadline, watch(), OUT_BYTES));
         let done = done.map_err(|e| self.failed(e))?;
         if done.cut {
             return Err(RunError::Output(format!("a line past {OUT_BYTES} bytes")));

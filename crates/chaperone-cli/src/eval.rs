@@ -28,9 +28,9 @@ struct Set {
     entry: Vec<Entry>,
 }
 
-/// A past change: `base` its merge base, an ancestor of `head`; `goal`
-/// what it was for, every lens's; `bug` what a review must find, one or a
-/// list, none when the change was clean; `known` real leftovers a review
+/// A past change: `base` its merge base with `head` (else that is used);
+/// `goal` what it was for, every lens's; `bug` what a review must find, one
+/// or a list, none when the change was clean; `known` real leftovers a review
 /// may find, which neither count against it nor for it; `noise` findings
 /// a lane judged wrong or not mattering, counted when a review raises one.
 #[derive(Deserialize)]
@@ -144,6 +144,8 @@ pub fn run(
     let store = Evidence::beside(db);
     let home = std::path::absolute(db).map_err(|e| CliError::Internal(e.to_string()))?;
     let checkouts = home.parent().unwrap_or(Path::new("/")).join("checkouts");
+    // The checkout fetches from inside its own directory.
+    let repos = std::path::absolute(repos).map_err(|e| CliError::Internal(e.to_string()))?;
     let mut totals = BTreeMap::from(OUTCOMES.map(|o| (o, 0)));
     for count in ["fallbacks", "bugs", "found", "noise", "standing"] {
         totals.insert(count, 0);
@@ -152,11 +154,11 @@ pub fn run(
     let (mut unused_known, mut tokens) = (Vec::new(), Map::new());
     for e in &set.entry {
         let clone = repos.join(e.repo.rsplit('/').next().unwrap_or_default());
-        let why = missing(&clone, e);
+        let base = base(&clone, e);
         // Its own, so a run beside it never removes it.
-        let checkout = match why {
-            Some(_) => None,
-            None => {
+        let checkout = match &base {
+            Err(_) => None,
+            Ok(_) => {
                 let dir = checkouts.join(format!("eval-{}-{}", std::process::id(), e.name));
                 let deadline = Instant::now() + CHECKOUT_TIMEOUT;
                 Some(Checkout::fresh(&clone, dir, &e.head, deadline)?)
@@ -166,9 +168,15 @@ pub fn run(
         let counts: &mut BTreeMap<&str, i64> = per_entry.entry(&e.name).or_default();
         let mut matched = BTreeSet::new();
         for n in 1..=runs {
-            let (outcome, mut row) = match &checkout {
-                Some(c) => review_one(pipeline, &agents, (&clone, &c.dir), e, &store)?,
-                None => ("skipped", json!({"why": why})),
+            let (outcome, mut row) = match (&checkout, &base) {
+                (Some(c), Ok((base, moved))) => {
+                    let mut out = review_one(pipeline, &agents, (&clone, &c.dir), e, base, &store)?;
+                    if *moved {
+                        out.1["merge_base"] = json!(base);
+                    }
+                    out
+                }
+                (_, why) => ("skipped", json!({"why": why.as_ref().err()})),
             };
             *totals.entry(outcome).or_default() += 1;
             *counts.entry(outcome).or_default() += 1;
@@ -252,19 +260,27 @@ fn spent<'a, T: 'a>(lenses: impl IntoIterator<Item = &'a Lens<T>>) -> Map<String
     out
 }
 
-/// Why `e` cannot run on this machine: no clone, or a commit it lacks.
-fn missing(clone: &Path, e: &Entry) -> Option<String> {
+/// The merge base of `e`'s base and head in its clone, and whether it is
+/// not the base; or why `e` cannot run on this machine: no clone, a commit
+/// it lacks, or no merge base.
+fn base(clone: &Path, e: &Entry) -> Result<(String, bool), String> {
     if !clone.join(".git").exists() {
-        return Some(format!("no clone of {} at {}", e.repo, clone.display()));
+        return Err(format!("no clone of {} at {}", e.repo, clone.display()));
     }
-    let deadline = Instant::now() + CHECKOUT_TIMEOUT;
-    [&e.base, &e.head].into_iter().find_map(|sha| {
-        match git::commit(Path::new("git"), clone, sha, deadline) {
-            Ok(Some(_)) => None,
-            Ok(None) => Some(format!("{} has no commit {sha}", clone.display())),
-            Err(why) => Some(why),
-        }
-    })
+    let (bin, deadline) = (Path::new("git"), Instant::now() + CHECKOUT_TIMEOUT);
+    let mut shas = [&e.base, &e.head].into_iter().map(|sha| {
+        git::commit(bin, clone, sha, deadline)?
+            .ok_or_else(|| format!("{} has no commit {sha}", clone.display()))
+    });
+    let (base, head) = (shas.next().unwrap()?, shas.next().unwrap()?);
+    let args = ["merge-base", "--end-of-options", &base, &head];
+    let found = match git::git(bin, clone, &args, deadline, 4096) {
+        Ok((out, _)) => String::from_utf8_lossy(&out).trim().to_string(),
+        Err(git::Failure::TimedOut) => return Err("git merge-base: timed out".into()),
+        Err(_) => return Err(format!("{base} and {head} have no merge base")),
+    };
+    let moved = found != base;
+    Ok((found, moved))
 }
 
 /// The lenses on `e` in `dir`, the verifier on what they found, and the
@@ -274,9 +290,10 @@ fn review_one(
     agents: &Agents<'_>,
     (clone, dir): (&Path, &Path),
     e: &Entry,
+    base: &str,
     store: &Evidence,
 ) -> Result<(&'static str, Value), CliError> {
-    let (base, files) = commit_files(dir, Some(&e.base), &e.head)?;
+    let (base, files) = commit_files(dir, Some(base), &e.head)?;
     // As a lane measures it: code and test lines, by the clone's base
     // profile; none with a file git counts no lines of.
     let found = code_globs(Path::new("git"), clone, Instant::now() + CHECKOUT_TIMEOUT)?;
