@@ -1124,7 +1124,7 @@ issue's text, shown after the goal fenced as the owner's words, as a lane's issu
 when it has bugs the review must find, `bug = {paths, words, what}` or a list of them, and
 optionally `known`, a list of the same shape for real leftovers a review may find, and
 `noise`, a list of the same shape for findings a lane judged wrong or not mattering (an older
-binary refuses a set that has `known`, `noise` or a `bug` list). For each entry the
+binary refuses a set that has `known`, `noise`, `body` or a `bug` list). For each entry the
 lenses of the pipeline `--pipeline` names (default: the one a claim stamps, `pipeline current`;
 an id this binary lacks, or one that cannot review, is refused), and the `[[review.required]]` lenses the clone's base profile requires of the change, run in a fresh checkout of `head` fetched from
 `<--repos>/<repo name>` (`--repos` relative to the caller's directory; `checkouts/eval-<pid>-<name>` beside the ledger, removed after),
