@@ -316,7 +316,7 @@ fn row(l: &LaneRow, agents: &[Value], github: &Value) -> Value {
     let issue = &github[format!("i{}", w.id)]["issue"]["state"];
     json!({
         "key": key, "title": w.title, "work_id": w.id, "status": w.status, "lane": lane, "why": why,
-        "agent": agent, "workspace": w.session, "branch": w.branch, "pr": w.pr_ref,
+        "agent": agent, "account": w.account, "workspace": w.session, "branch": w.branch, "pr": w.pr_ref,
         "pr_state": pr_state,
         "merged_at": pr["mergedAt"].as_str().or(l.merged_at.as_deref()),
         "draft": pr["isDraft"], "mergeable": pr["mergeable"], "ci": ci, "head_sha": pr["headRefOid"],

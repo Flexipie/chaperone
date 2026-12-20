@@ -42,8 +42,8 @@ impl Ledger {
         while let Some(r) = rows.next()? {
             out.push(LaneRow {
                 item: WorkItem::from_row(r)?,
-                merged_at: r.get(32)?,
-                quiet_h: r.get(33)?,
+                merged_at: r.get(33)?,
+                quiet_h: r.get(34)?,
                 board: None,
             });
         }
