@@ -112,7 +112,11 @@ fn run(cli: Cli, meta: &mut Meta) -> Result<Outcome, CliError> {
         Cmd::Escape(cmd) => checks::escape(&Ledger::open(&path)?, cmd),
         Cmd::Finding(cmd) => checks::finding(&Ledger::open(&path)?, cmd, meta),
         Cmd::Evidence(EvidenceCmd::Show { reference }) => evidence::show(&path, &reference),
-        Cmd::Slot(SlotCmd::Run { kind: _, command }) => match slot::run(&command)? {},
+        Cmd::Slot(SlotCmd::Run {
+            kind: _,
+            repo,
+            command,
+        }) => match slot::run(&command, repo)? {},
         Cmd::Slot(SlotCmd::List) => slot::list(),
         Cmd::Stats {
             merged_since,

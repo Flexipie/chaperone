@@ -1630,7 +1630,11 @@ fn run_tests(
     actor: &Actor,
     check: &str,
 ) -> Result<Outcome, CliError> {
-    let Run { wt, mut input, .. } = start_run(ledger, work, check)?;
+    let Run {
+        wt,
+        item,
+        mut input,
+    } = start_run(ledger, work, check)?;
     let base = commands_in(Path::new("git"), &wt, check, Instant::now() + RUN_TIMEOUT)?;
     input.profile = Some(base.hash.clone());
     let key = ledger.run_key(&input)?;
@@ -1638,7 +1642,7 @@ fn run_tests(
         return one(stored);
     }
     let slot = (check == "tests")
-        .then(|| test_slot(actor, work))
+        .then(|| test_slot(actor, work, item.repo_slug))
         .transpose()?;
     let tests = &base.tests;
     let timeout = tests
@@ -1707,20 +1711,24 @@ fn run_tests(
     one(ledger.check_run(actor, &input)??)
 }
 
-/// One of the machine's heavy slots for lane `work` (none inside a slot
-/// already), the slot number its commands run inside, and the event's
-/// `slot`.
-fn test_slot(actor: &Actor, work: i64) -> Result<(String, Option<Held>, Value), CliError> {
+/// One of the machine's heavy slots for lane `work`, one at a time on its
+/// `repo` (none inside a slot already), the slot number its commands run
+/// inside, and the event's `slot`.
+fn test_slot(
+    actor: &Actor,
+    work: i64,
+    repo: Option<String>,
+) -> Result<(String, Option<Held>, Value), CliError> {
     if let Some(n) = slot::inherited() {
         let fields = json!({"slots": slot::limit()?, "wait_ms": 0, "inherited": n});
         return Ok((n, None, fields));
     }
     let started = Instant::now();
     let command = format!("check run tests --work {work}");
-    let held = slot::take(&Entry::new(
-        actor.agent.clone().unwrap_or_else(|| "-".into()),
-        command,
-    ))?;
+    let held = slot::take(&Entry {
+        repo,
+        ..Entry::new(actor.agent.clone().unwrap_or_else(|| "-".into()), command)
+    })?;
     let wait_ms = started.elapsed().as_millis() as u64;
     let fields = json!({"slots": held.limit, "wait_ms": wait_ms});
     Ok((held.n.to_string(), Some(held), fields))

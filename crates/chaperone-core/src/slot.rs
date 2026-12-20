@@ -26,6 +26,9 @@ pub struct Entry {
     pub command: String,
     pub pid: u32,
     pub since_ms: u64,
+    /// One slot at a time per repo; none is never held back by a repo.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repo: Option<String>,
 }
 
 impl Entry {
@@ -36,6 +39,7 @@ impl Entry {
             command,
             pid: std::process::id(),
             since_ms: now_ms(),
+            repo: None,
         }
     }
 }
@@ -51,11 +55,18 @@ impl Queue {
     /// The line a waiter for `entry` says: whom it waits for, and since
     /// [`LONG_WAIT`] when `long`.
     pub fn waiting_line(&self, entry: &Entry, long: bool) -> String {
-        let who = |e: &Entry| format!("{} `{}`", e.lane, e.command);
+        let who = |e: &Entry| match &e.repo {
+            Some(repo) => format!("{} `{}` on {repo}", e.lane, e.command),
+            None => format!("{} `{}`", e.lane, e.command),
+        };
         let held: Vec<_> = self.held.iter().map(|(_, e)| who(e)).collect();
         let mut line = format!(
-            "chaperone: {} waits for a heavy slot{}, held by {}",
+            "chaperone: {} waits for a heavy slot{}{}, held by {}",
             entry.lane,
+            match &entry.repo {
+                Some(repo) => format!(" (one at a time on {repo})"),
+                None => String::new(),
+            },
             if long { " for 10 minutes or more" } else { "" },
             if held.is_empty() {
                 "none".into()
@@ -68,6 +79,13 @@ impl Queue {
             line += &format!("; behind {}", ahead.join(", "));
         }
         line
+    }
+
+    /// Whether `entry` may take a free slot: its repo holds none, and each
+    /// live waiter ahead of it is held back by its own repo.
+    fn takes(&self, entry: &Entry) -> bool {
+        let busy = |e: &Entry| e.repo.is_some() && self.held.iter().any(|(_, h)| h.repo == e.repo);
+        !busy(entry) && self.waiting.iter().all(busy)
     }
 }
 
@@ -96,8 +114,9 @@ pub fn limit(dir: &Path) -> Result<Result<NonZeroU32, Refusal>, LedgerError> {
 }
 
 /// Waits its turn for a slot in `dir`, below its [`limit`] read again on
-/// each try, then holds it for `entry`, since the time it is taken. `waiting` is told
-/// the queue each time those holding or ahead change, and with `true` once after
+/// each try and while a slot is held for its repo, then holds it for
+/// `entry`, since the time it is taken. `waiting` is told the queue each
+/// time those holding or ahead change, and with `true` once after
 /// [`LONG_WAIT`].
 pub fn take(
     dir: &Path,
@@ -117,7 +136,7 @@ pub fn take(
             held: held(dir)?,
             waiting: live_waiters(dir, &ticket)?,
         };
-        if queue.waiting.is_empty() && queue.held.len() < limit.get() as usize {
+        if queue.takes(entry) && queue.held.len() < limit.get() as usize {
             for n in 0..limit.get() {
                 let mut slot = open(&dir.join(format!("slot-{n}")))?;
                 if lock(&slot)? {
@@ -242,6 +261,7 @@ fn held(dir: &Path) -> Result<Vec<(u32, Entry)>, LedgerError> {
                 command: "?".into(),
                 pid: 0,
                 since_ms: 0,
+                repo: None,
             });
             held.push((n, entry));
         }

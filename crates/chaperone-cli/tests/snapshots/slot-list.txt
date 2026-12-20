@@ -1,4 +1,4 @@
-Who holds a slot and who waits, in queue order: lane, command, pid, since (ms since the epoch) and seconds; a wait past 10 minutes is `long_wait`
+Who holds a slot and who waits, in queue order: lane, command, pid, since (ms since the epoch), seconds and repo when it has one; a wait past 10 minutes is `long_wait`
 
 Usage: chaperone slot list [OPTIONS]
 

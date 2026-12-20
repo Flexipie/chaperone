@@ -1092,12 +1092,15 @@ pub enum SlotCmd {
     Run {
         #[arg(long, value_enum, default_value_t = SlotKind::Heavy)]
         kind: SlotKind,
+        /// Wait while a slot is held for this repo too: one at a time per repo
+        #[arg(long)]
+        repo: Option<String>,
         #[arg(last = true, required = true, value_name = "COMMAND")]
         command: Vec<String>,
     },
     /// Who holds a slot and who waits, in queue order: lane, command, pid,
-    /// since (ms since the epoch) and seconds; a wait past 10 minutes is
-    /// `long_wait`
+    /// since (ms since the epoch), seconds and repo when it has one; a wait
+    /// past 10 minutes is `long_wait`
     List,
 }
 
