@@ -187,8 +187,9 @@ pub enum HookEvent {
     PreBash,
     /// Block a stop once the branch moved past the lane's ready handoff
     Stop,
-    /// Record the API error the turn stopped on, once per error kind; after
-    /// `server_error`, prompt the lane to carry on, twice at most until it moves
+    /// Record the API error the turn stopped on, once per error kind, and a
+    /// `rate_limit` stop's Claude session id; after `server_error`, prompt the
+    /// lane to carry on, twice at most until it moves
     StopFailure,
     /// Record a prompt typed into the lane as attention `prompted`
     Prompt,

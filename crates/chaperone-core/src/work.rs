@@ -87,6 +87,9 @@ pub struct WorkItem {
     /// The Claude account the newest claim or takeover named, or a
     /// renewal since that named one; null when it named none.
     pub account: Option<String>,
+    /// The Claude session a `rate_limit` stop left (`hook stop-failure`),
+    /// for a resume on another account.
+    pub cli_session_id: Option<String>,
 }
 
 /// `?1` is now. `source_key` is the source id for a tracker source, as
@@ -106,7 +109,8 @@ const SELECT: &str = "SELECT id, title, source, source_id,
       (SELECT json_extract(payload_json, '$.account') FROM events
        WHERE lane_id = lanes.id AND (kind IN ('lane.claimed', 'lane.taken_over')
          OR (kind = 'lane.renewed' AND json_extract(payload_json, '$.account') IS NOT NULL))
-       ORDER BY id DESC LIMIT 1)
+       ORDER BY id DESC LIMIT 1) AS account,
+      cli_session_id
     FROM lanes";
 
 impl WorkItem {
@@ -147,6 +151,7 @@ impl WorkItem {
             pipeline_hash: r.get(30)?,
             route: r.get(31)?,
             account: r.get(32)?,
+            cli_session_id: r.get(33)?,
         })
     }
 }
@@ -230,6 +235,8 @@ pub struct UpdateInput {
     pub head_sha: Option<String>,
     /// Set once: a lane with a repo refuses another.
     pub repo: Option<String>,
+    /// The Claude session id `hook stop-failure` read.
+    pub cli_session_id: Option<String>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -506,6 +513,11 @@ impl Ledger {
                 ("branch", &item.branch, trimmed(&input.branch)),
                 ("base_sha", &item.base_sha, trimmed(&input.base_sha)),
                 ("lane_key", &item.lane_key, lane_key.clone()),
+                (
+                    "cli_session_id",
+                    &item.cli_session_id,
+                    trimmed(&input.cli_session_id),
+                ),
             ] {
                 if let Some(to) = to {
                     put(&mut p.changed, field, from, to);
@@ -816,16 +828,16 @@ impl Ledger {
         };
         while let Some(r) = rows.next()? {
             let item = WorkItem::from_row(r)?;
-            let handoff = match r.get::<_, Option<i64>>(33)? {
-                Some(_) => Some(handoff_at(r, 33)?),
+            let handoff = match r.get::<_, Option<i64>>(34)? {
+                Some(_) => Some(handoff_at(r, 34)?),
                 None => None,
             };
-            let ready_override = match r.get::<_, Option<bool>>(39)? {
+            let ready_override = match r.get::<_, Option<bool>>(40)? {
                 Some(ready) => Some(ReadyOverride {
                     ready,
-                    reason: r.get(40)?,
-                    by: r.get(41)?,
-                    at: r.get(42)?,
+                    reason: r.get(41)?,
+                    by: r.get(42)?,
+                    at: r.get(43)?,
                 }),
                 None => None,
             };
@@ -924,6 +936,17 @@ impl Ledger {
     /// One item, its lease state read against `now`.
     pub fn work_get(&self, id: i64, now: &str) -> Checked<WorkItem> {
         Ok(get_row(self.conn(), id, now)?.ok_or(Refusal::NotFound { entity: ENTITY, id }))
+    }
+
+    /// The accounts lanes on a live lease run on, against `now`.
+    pub fn accounts_leased(&self, now: &str) -> Result<Vec<String>, LedgerError> {
+        let sql = format!(
+            "SELECT DISTINCT account FROM ({SELECT} WHERE lease_expires_at > ?1)
+             WHERE account IS NOT NULL"
+        );
+        let mut stmt = self.conn().prepare(&sql)?;
+        let rows = stmt.query_map([now], |r| r.get(0))?;
+        Ok(rows.collect::<Result<_, _>>()?)
     }
 
     /// The open lane this agent and session hold that they claimed last:
