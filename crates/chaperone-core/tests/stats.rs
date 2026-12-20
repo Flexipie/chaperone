@@ -221,6 +221,7 @@ fn a_lane_folds_from_its_events() {
             "verdict": spent(5, json!(5), 10, 3, 1),
         },
         "by_account": {"unknown": spent(35, json!(25), 1360, 18, 5)},
+        "by_cli": {"unknown": spent(35, json!(25), 1360, 18, 5)},
     });
     assert_eq!(lane["tokens"], want);
     // The subagent's 900 does not raise the parent peak.
@@ -1088,8 +1089,8 @@ fn escapes_and_reverts_per_merged_pr() {
 /// without one clears it, one naming another account (the switch) moves
 /// it in one event; a name outside `ACCOUNTS` writes nothing; stats
 /// files each usage under the account that held when it was reported, a
-/// harness session's that names its own account under that one, and a
-/// Codex session's under none.
+/// harness session's that names its own account under that one, a Codex
+/// session's and an agy run's under none, and each under its cli.
 #[test]
 fn tokens_split_by_account() {
     let (_dir, _path, ledger) = common::ledger();
@@ -1158,6 +1159,8 @@ fn tokens_split_by_account() {
     usage(&ledger, id, "r2", "harness", 500, review);
     let codex = json!({"lens": "codex", "cli": "codex", "session_id": "c1"});
     usage(&ledger, id, "r1", "harness", 1000, codex);
+    let agy = json!({"cli": "agy", "session_id": "g1"});
+    usage(&ledger, id, "g1", "side", 2000, agy);
 
     let tokens = &stats(&ledger, Cohort::Work(vec![id]))["lanes"][0]["tokens"];
     let read = |account: &str| tokens["by_account"][account]["cache_read"].clone();
@@ -1165,6 +1168,16 @@ fn tokens_split_by_account() {
         [read("personal"), read("unknown"), read("work")],
         [json!(480), json!(190), json!(780)]
     );
-    // The Codex lens spent on no Claude account: in the total only.
-    assert_eq!(tokens["total"]["cache_read"], 2440);
+    // The Codex lens and the agy run spent on no Claude account.
+    assert_eq!(tokens["total"]["cache_read"], 4430);
+    let by_cli = |cli: &str| tokens["by_cli"][cli]["cache_read"].clone();
+    assert_eq!(
+        [
+            by_cli("unknown"),
+            by_cli("claude"),
+            by_cli("codex"),
+            by_cli("agy")
+        ],
+        [json!(960), json!(490), json!(990), json!(1990)]
+    );
 }

@@ -411,6 +411,18 @@ events (`usage get`), never a stored counter. Message text never enters the payl
   are: for Claude from the result's `modelUsage`, each count summed over its models (null when
   a model lacks it: unknown, never 0), for Codex from `turn.completed`'s `usage`. A
   session that left no id (it never started, or Codex printed no `thread.started`) writes none.
+- **Recorded runs.** `usage record` (#457) writes one `usage.reported` for a run of another
+  CLI that a wrapper started on the lane's behalf, from the run's JSON result: `source` `side`,
+  `origin` `record`, `cli` (only `agy`), `model` (the wrapper's; agy's result names none),
+  `session_id` the result's `conversation_id`, `message_id` `<cli>:<conversation_id>` (so the
+  key is `usage:<lane_id>:agy:<conversation_id>` and the same run again appends nothing), and
+  `raw` the result's `usage` object. Nothing else of the result is kept, so the response text
+  never reaches the log. A missing lane, a missing `conversation_id` or `usage` object, or a
+  `usage` value that is not a non-negative integer is refused and writes nothing. agy's
+  `input_tokens` leaves out the cache read and thinking is inside `output_tokens`, so
+  `uncached_input` is `input_tokens`, `cache_read` `cache_read_tokens`, `cache_write` null
+  (agy reports none), `reasoning` `thinking_tokens`, `input_includes_cache` false,
+  `input_total` input plus cache read and `output_total` `output_tokens`.
 - **Cursor** and other CLIs are not read. Their lanes have no usage events, so `usage get`
   says `known: false`, never a guessed zero.
 

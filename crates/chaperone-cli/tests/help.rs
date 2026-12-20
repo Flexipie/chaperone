@@ -158,6 +158,10 @@ fn help_matches_snapshots() {
             &["usage", "report"],
             include_str!("snapshots/usage-report.txt"),
         ),
+        (
+            &["usage", "record"],
+            include_str!("snapshots/usage-record.txt"),
+        ),
         (&["usage", "get"], include_str!("snapshots/usage-get.txt")),
         (&["stats"], include_str!("snapshots/stats.txt")),
         (&["lanes"], include_str!("snapshots/lanes.txt")),
