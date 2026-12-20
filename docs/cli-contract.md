@@ -531,7 +531,13 @@ guarantee. The table: `commands`, a list of argv arrays run in order with no she
 cargo `CARGO_TARGET_DIR`) the harness sets to `targets/lane-<id>` beside the ledger, the lane's
 own build directory, never shared with another lane, whose builds would replace the binaries its
 tests run; and `timeout_secs`, optional, 1 to 86400, default 1800, for the checkout, every
-command and the checks after them together. Unknown keys in `[tests]` are refused. No profile,
+command and the checks after them together; `changed`, optional, one argv the run uses in place
+of `commands` (a repo whose full suite runs in its merge queue): it runs with `CHAPERONE_BASE`,
+the merge base of the lane's commit with the base `diff` uses (a stack's layer's too),
+`CHAPERONE_HEAD`, the lane's commit, and `CHAPERONE_CHANGED`, the path of a file in the
+checkout's `.git` naming the changed paths, one per line, as `diff` lists them. That merge base
+joins the run key, so a moved base runs again. `changed` is refused in any table but `[tests]`,
+and an empty argv is refused. Unknown keys in `[tests]` are refused. No profile,
 no `[tests]`, no command or a bad key is `invalid_input` and writes nothing. A result already
 stored under its key (events.md) is printed with `replayed` true and nothing runs.
 
@@ -588,7 +594,7 @@ it took none. The commit under test is the one read before the wait, so a lane t
 waiting has its earlier commit tested and recorded. A replay and `check run smoke` take no slot.
 
 `check run smoke` is `check run tests` on the base profile's `[smoke]` table, which has the
-same keys and rules as `[tests]`, recorded as check `smoke` with the harness producer (events.md).
+same keys and rules as `[tests]` but `changed`, recorded as check `smoke` with the harness producer (events.md).
 A profile with no `[smoke]` is refused (`invalid_input`, nothing written), never a pass: whether
 a lane needs a smoke is a gate's to say, not this command's. The lane's stamped pipeline must
 define the `verdict` check (v20 on); a lane on v19 is refused (`invalid_input`, nothing

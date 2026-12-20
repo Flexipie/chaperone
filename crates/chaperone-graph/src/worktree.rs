@@ -35,6 +35,9 @@ pub enum Error {
 pub struct Tests {
     /// Run in order, each an argv: no shell reads it.
     pub commands: Vec<Vec<String>>,
+    /// `[tests]` only: one argv run in place of `commands`, given the base,
+    /// the head and a file of the changed paths.
+    pub changed: Option<Vec<String>>,
     /// The variable (`CARGO_TARGET_DIR`) the harness points at the lane's
     /// own build directory outside the checkout, kept between runs.
     pub target_dir: Option<String>,
@@ -92,6 +95,11 @@ pub fn commands_in(
         .is_some_and(|t| !(1..=86_400).contains(&t))
     {
         return bad(&format!("[{table}] timeout_secs must be 1 to 86400"));
+    }
+    match &tests.changed {
+        Some(_) if table != "tests" => return bad(&format!("[{table}] has no changed")),
+        Some(c) if c.is_empty() => return bad("[tests] changed must be a non-empty argv"),
+        _ => {}
     }
     let name = |v: &str| {
         v.starts_with(|c: char| c.is_ascii_uppercase() || c == '_')
@@ -584,6 +592,14 @@ mod tests {
         };
         let named = "profile origin/main:.chaperone/profile.toml: no [tests] commands (each a non-empty argv)";
         assert_eq!(why, named);
+
+        commit("[smoke]\ncommands = [[\"x\"]]\nchanged = [\"y\"]\n");
+        run(&["update-ref", "refs/remotes/origin/main", "HEAD"]);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let Err(Error::Invalid(why)) = commands_in(Path::new("git"), wt, "smoke", deadline) else {
+            panic!("a [smoke] changed loaded");
+        };
+        assert!(why.ends_with("[smoke] has no changed"), "{why}");
 
         // A link is not followed: its target would be the lane's to choose.
         std::fs::remove_file(wt.join(REPO_PROFILE)).unwrap();

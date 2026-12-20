@@ -685,6 +685,10 @@ fn tests_run_in_a_checkout_and_a_pass_replays() {
     assert_eq!(p["head_sha"], git(&wt, &["rev-parse", "feat"], &[]));
     assert_eq!(p["tree"], git(&wt, &["rev-parse", "feat^{tree}"], &[]));
     assert_eq!(p["profile"].as_str().unwrap().len(), 64);
+    assert_eq!(
+        (&p["scope"], &p["changed_base"]),
+        (&json!("full"), &Value::Null)
+    );
     let base = git(&wt, &["rev-parse", "refs/remotes/origin/main"], &[]);
     assert_eq!(
         p["profile_base"],
@@ -718,6 +722,81 @@ fn tests_run_in_a_checkout_and_a_pass_replays() {
     );
     assert_eq!(marks().lines().count(), 4);
     assert_eq!(lane_repo(&wt), before);
+}
+
+/// With the base's `[tests] changed`, only that argv runs, given the merge
+/// base, the head and a file of the changed paths, and the record says so;
+/// the lane's own `changed` is not read, a pass replays, and a base moved
+/// onto the lane's first commit runs again on that commit's paths.
+#[test]
+fn changed_tests_run_in_place_of_the_suite() {
+    let dir = tempfile::tempdir().unwrap();
+    let (db, wt, id) = tests_lane(dir.path());
+    let own = b"[tests]\ncommands = [[\"true\"]]\nchanged = [\"false\"]\n";
+    let files: &[(&str, &[u8])] = &[(".chaperone/profile.toml", own), ("other.rs", b"x\n")];
+    git(&wt, &["add", "."], files);
+    git(&wt, &["commit", "-qm", "own"], &[]);
+    let tests = ["check", "run", "tests", "--work", &id];
+    let payload = || run(&db, &tests).1["payload"].clone();
+    base_tests(&wt, Some(r#"commands = [["true"]]"#));
+    let p = payload();
+    let got = (&p["scope"], &p["changed_base"], &p["result"]);
+    assert_eq!(got, (&json!("full"), &Value::Null, &json!("pass")));
+
+    let out = dir.path().join("out");
+    let changed = format!(
+        "commands = [[\"false\"]]\nchanged = [\"sh\", \"-c\", \"echo $CHAPERONE_BASE $CHAPERONE_HEAD > {}; cat $CHAPERONE_CHANGED >> {0}\"]",
+        out.display()
+    );
+    base_tests(&wt, Some(&changed));
+    let (root, head) = (
+        git(&wt, &["merge-base", "main", "feat"], &[]),
+        git(&wt, &["rev-parse", "feat"], &[]),
+    );
+    let passed = run(&db, &tests).1;
+    let p = &passed["payload"];
+    let got = (&p["scope"], &p["changed_base"], &p["result"]);
+    assert_eq!(got, (&json!("changed"), &json!(root), &json!("pass")));
+    assert!(
+        p["profile"]
+            .as_str()
+            .unwrap()
+            .ends_with(&format!("+{root}"))
+    );
+    assert_eq!(p["commands"].as_array().unwrap().len(), 1);
+    let paths = ".chaperone/profile.toml\n.gitignore\nlib.rs\nother.rs\n";
+    let read = || std::fs::read_to_string(&out).unwrap();
+    assert_eq!(read(), format!("{root} {head}\n{paths}"));
+    std::fs::remove_file(&out).unwrap();
+    let again = run(&db, &tests).1;
+    assert_eq!(
+        (&again["replayed"], &again["event_id"]),
+        (&json!(true), &passed["event_id"])
+    );
+    assert!(!out.exists());
+
+    git(&wt, &["checkout", "-q", "--detach", "feat~1"], &[]);
+    let first = git(&wt, &["rev-parse", "HEAD"], &[]);
+    let profile = format!("[tests]\n{changed}\n");
+    git(
+        &wt,
+        &["add", "."],
+        &[(".chaperone/profile.toml", profile.as_bytes())],
+    );
+    git(&wt, &["commit", "-qm", "base moved"], &[]);
+    git(
+        &wt,
+        &["update-ref", "refs/remotes/origin/main", "HEAD"],
+        &[],
+    );
+    git(&wt, &["checkout", "-q", "feat"], &[]);
+    let moved = run(&db, &tests).1;
+    let got = (&moved["replayed"], &moved["payload"]["changed_base"]);
+    assert_eq!(got, (&json!(false), &json!(first)));
+    assert_eq!(
+        read(),
+        format!("{first} {head}\n.chaperone/profile.toml\nother.rs\n")
+    );
 }
 
 /// The lane repository's hooks and replace refs never reach the checkout,
@@ -841,6 +920,10 @@ fn tests_fail_closed() {
         (
             Some("commands = [[\"true\"]]\ntarget_dir = \"t\""),
             "target_dir must be a variable name",
+        ),
+        (
+            Some("commands = [[\"true\"]]\nchanged = []"),
+            "[tests] changed must be a non-empty argv",
         ),
         (
             Some("commands = [[\"/no/such/command\"]]"),
