@@ -22,5 +22,8 @@ Options:
           [default: json]
           [possible values: json, jsonl]
 
+      --repo <REPO>
+          Wait while a slot is held for this repo too: one at a time per repo
+
   -h, --help
           Print help (see a summary with '-h')

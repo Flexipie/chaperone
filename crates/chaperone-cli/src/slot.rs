@@ -46,16 +46,19 @@ pub fn take(entry: &Entry) -> Result<Held, CliError> {
     Ok(slot::take(&dir()?, entry, tell)??)
 }
 
-/// `slot run`: the command in a slot, then this process exits with its
-/// code; inside a slot already, the command at once.
-pub fn run(command: &[String]) -> Result<Infallible, CliError> {
+/// `slot run`: the command in a slot, one at a time on `repo`, then this
+/// process exits with its code; inside a slot already, the command at once.
+pub fn run(command: &[String], repo: Option<String>) -> Result<Infallible, CliError> {
     let mut cmd = Command::new(&command[0]);
     cmd.args(&command[1..]);
     let held = match inherited() {
         Some(_) => None,
         None => {
             let lane = std::env::var("DAISY_AGENT").unwrap_or_else(|_| "-".into());
-            let held = take(&Entry::new(lane, command.join(" ")))?;
+            let held = take(&Entry {
+                repo,
+                ..Entry::new(lane, command.join(" "))
+            })?;
             cmd.env("CHAPERONE_SLOT", held.n.to_string());
             Some(held)
         }

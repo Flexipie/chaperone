@@ -150,7 +150,7 @@ Every write except `migrate` and `hook` also takes `--agent` and `--session`, an
 | `finding label` | `<event> <key> --outcome wrong\|intentional\|did_not_matter\|fixed [--commit <sha>] --reason <r>` | write |
 | `finding overturn` | `<event> <key> --reason <r>` | write |
 | `evidence show` | `<sha256 or prefix>` | read, no ledger |
-| `slot run` | `[--kind heavy] -- <command>...` | no ledger, no envelope once the command starts |
+| `slot run` | `[--kind heavy] [--repo <repo>] -- <command>...` | no ledger, no envelope once the command starts |
 | `slot list` | | read, no ledger |
 | `migrate` | (uses `--db`; no actor flags) | write, no event |
 | `install` | | no ledger, writes the marketplace dir, calls claude |
@@ -336,10 +336,16 @@ keeps an OS file lock on, so the kernel frees it when the holder ends however it
 crash or closed pane leaves the queue stuck. A waiter takes a ticket under `queue.lock` and keeps a
 lock on its file `wait-<ticket>` while it lives; a wait file whose lock can be taken is a dead
 waiter's and is removed. Only the first live waiter takes a free slot, so the queue is first come
-first served. `slot run` polls every 200 ms and writes one line to stderr each time those holding
+first served. A waiter with a repo (`slot run --repo <repo>`, any text; a tests run's lane's
+`repo_slug`, #448) holds at most one slot per repo: while a slot is held for its repo it waits
+though one is free, and a waiter behind it for another repo, or none, may pass it. A repo is
+kept in the holder's and waiter's entry, not in a new file, so the gate is taken with the slot
+and freed with it however the holder ends; an older binary ignores it and takes only as the
+first live waiter. `slot run` polls every 200 ms and writes one line to stderr each time those holding
 or ahead of it change, `chaperone: <lane> waits for a heavy slot, held by <lane> `<command>`, ...;
 behind <lane> `<command>`, ...` (`<lane>` is `$DAISY_AGENT`, else `-`; `?` for a holder that has
-not written its entry yet), and once more with ` for 10 minutes or more` after the wait passes 10
+not written its entry yet; each of those with a repo followed by ` on <repo>`, and after `slot` the
+waiter's own as ` (one at a time on <repo>)`), and once more with ` for 10 minutes or more` after the wait passes 10
 minutes. It then runs the command with `CHAPERONE_SLOT=<n>`; `slot run` with `CHAPERONE_SLOT` set
 runs at once and takes nothing, so a command inside a slot never waits on its own slot. Once the
 command starts nothing but the command writes to stdout: `slot run` exits with its code, or 128
@@ -348,7 +354,7 @@ alone frees the slot while the command may run on: stop a heavy job by its own `
 slot, never by killing the wrapper. `--kind` has one value, `heavy`. `slot list` prints
 `{limit, held, waiting}`: `held` each `{slot, lane, command, pid, since_ms, secs}`, `since_ms` when
 the slot was taken (ms since the epoch); `waiting` in queue order, each `{lane, command, pid,
-since_ms, secs, long_wait}`, `since_ms` when it began to wait and `long_wait` true past 10 minutes.
+since_ms, secs, long_wait}`; each with `repo` when it has one, `since_ms` when it began to wait and `long_wait` true past 10 minutes.
 A lane notes a long wait in its own state; nothing is written to a ledger.
 
 A profile names its heavy commands with no key of its own: `[tests]` runs inside one slot as a
@@ -571,8 +577,9 @@ and still fails to exec under nice (such as a script whose interpreter is missin
 
 A `check run tests` (and the tests step of `verify`) that has to run takes one of the machine's
 heavy slots (`slot run`, above) first, after the replay check and before its timeout starts, so the
-wait is not timed, and writes the same waiting lines (its lane the actor's agent, its command
-`check run tests --work <id>`), before any error envelope. Its commands run with `CHAPERONE_SLOT`
+wait is not timed, one at a time on the lane's `repo_slug` (none: no repo, as before), and writes
+the same waiting lines (its lane the actor's agent, its command `check run tests --work <id>`),
+before any error envelope. Its commands run with `CHAPERONE_SLOT`
 set to that slot, so a command in the profile wrapped in `slot run` runs at once. Inside a slot
 already (`CHAPERONE_SLOT` set) it takes none and passes that slot on. The slot is released once
 the commands and the checks after them end, before the event is written; the event's `slot` has

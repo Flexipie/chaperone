@@ -84,3 +84,26 @@ fn a_waiter_says_who_is_ahead_and_a_long_wait() {
     drop(second.join().unwrap());
     assert!(rx2.iter().all(|(_, long)| !long), "said a long wait twice");
 }
+
+/// A waiter whose repo holds a slot waits though one is free, and a
+/// waiter for another repo behind it takes the free slot.
+#[test]
+fn one_slot_at_a_time_per_repo() {
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    std::fs::write(d.join("limit"), "2").unwrap();
+    let on = |repo: &str, lane: &str| Entry {
+        repo: Some(repo.into()),
+        ..Entry::new(lane.into(), "test".into())
+    };
+    let holder = take(d, on("acme", "h"));
+    let (same, rx) = waiter(d, on("acme", "a"));
+    let line =
+        "chaperone: a waits for a heavy slot (one at a time on acme), held by h `test` on acme";
+    assert_eq!(rx.recv().unwrap(), (line.into(), false));
+    let other = take(d, on("other", "b"));
+    assert!(!same.is_finished());
+    drop(holder);
+    drop(same.join().unwrap());
+    drop(other);
+}

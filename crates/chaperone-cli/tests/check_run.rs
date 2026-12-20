@@ -1480,6 +1480,42 @@ fn a_killed_holder_frees_the_slot() {
     assert!(waited < 15_000, "waited {waited} ms, for the sleep");
 }
 
+/// A run waits while a slot is held for its lane's repo, though another
+/// is free, says so, then runs and records the wait; a slot held for
+/// another repo does not hold it back.
+#[test]
+fn one_run_at_a_time_per_repo() {
+    let dir = tempfile::tempdir().unwrap();
+    let (db, wt, _) = tests_lane(dir.path());
+    base_tests(&wt, Some(r#"commands = [["true"]]"#));
+    let id = run(&db, &["work", "create", "--title", "t", "--repo", "o/r"]).1["id"].to_string();
+    let claim = ["work", "claim", &id, "--worktree", wt.to_str().unwrap()];
+    assert_eq!(run(&db, &[&claim[..], &["--branch", "feat"]].concat()).0, 0);
+    let hold = |repo: &str| {
+        let entry = Entry {
+            repo: Some(repo.into()),
+            ..Entry::new("99".into(), "hold".into())
+        };
+        slot::take(&slots(&db), &entry, |_, _| {}).unwrap().unwrap()
+    };
+    std::fs::create_dir_all(slots(&db)).unwrap();
+    let other = hold("o/other");
+    let held = hold("o/r");
+    drop(other);
+    let mut waiting = run_on_slots(&db, "tests", &id, "2");
+    let line = "chaperone: a waits for a heavy slot (one at a time on o/r), \
+                held by 99 `hold` on o/r\n";
+    assert_eq!(waits(&mut waiting), line);
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(waiting.try_wait().unwrap().is_none(), "ran beside its repo");
+    let _other = hold("o/other");
+    drop(held);
+    let (data, _) = finished(waiting);
+    assert_eq!(data["payload"]["result"], "pass");
+    let waited = data["payload"]["slot"]["wait_ms"].as_u64().unwrap();
+    assert!(waited >= 300, "waited {waited} ms");
+}
+
 /// A harness smoke runs while the only machine slot is held.
 #[test]
 fn a_smoke_takes_no_slot() {
