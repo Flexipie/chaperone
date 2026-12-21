@@ -12,6 +12,7 @@ pub mod ledger;
 pub mod merge;
 pub mod pipeline;
 pub mod plan;
+pub mod procs;
 pub mod review;
 pub mod runner;
 pub mod slot;

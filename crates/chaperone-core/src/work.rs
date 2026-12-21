@@ -986,6 +986,18 @@ impl Ledger {
             .optional()?)
     }
 
+    /// Another open lane, past queued, names `worktree` too (a stack layer
+    /// worked in the same folder).
+    pub fn work_shares_worktree(&self, id: i64, worktree: &str) -> Result<bool, LedgerError> {
+        Ok(self.conn().query_row(
+            "SELECT EXISTS(SELECT 1 FROM lanes WHERE id != ?1
+               AND status NOT IN ('queued', 'done', 'cancelled')
+               AND rtrim(worktree_path, '/') = rtrim(?2, '/'))",
+            rusqlite::params![id, worktree],
+            |r| r.get(0),
+        )?)
+    }
+
     /// The first queued item, by `lane_pos`, on `id`'s spec and lane key;
     /// none for an item with no lane key.
     pub fn work_next_in_lane(&self, id: i64) -> Result<Option<i64>, LedgerError> {

@@ -12,6 +12,7 @@ use crate::checks::MergedInput;
 use crate::child;
 use crate::ledger::{Actor, Checked, Ledger, LedgerError, held_by};
 use crate::pipeline::sha_prefix_eq;
+use crate::procs::{self, Stopped};
 use crate::work::HandoffInput;
 
 /// How long one gh or herdr call may take.
@@ -27,8 +28,9 @@ pub struct Merged {
 pub enum Done {
     /// It was done already.
     Was,
-    /// Its lease was not live: the merge handed it off done.
-    HandedOff,
+    /// Its lease was not live: the merge handed it off done, and stopped
+    /// what was left running in its worktree ([`procs::stop_in`]).
+    HandedOff(Option<Result<Vec<Stopped>, String>>),
     /// Its lease is live: only its agent hands off done. `Err` says why
     /// the herdr prompt that tells it did not reach it.
     ByLane(Result<(), String>),
@@ -250,7 +252,8 @@ pub fn finish(
     };
     done(ledger.work_handoff(actor, work, &input, None, None, false))
         .map_err(|e| format!("{merged}; the done handoff failed: {e}"))?;
-    Ok(Done::HandedOff)
+    let worktree = item.worktree_path.as_deref();
+    Ok(Done::HandedOff(procs::stop_in(ledger, work, worktree)))
 }
 
 /// `herdr agent prompt`: types `prompt` into `agent`'s pane.

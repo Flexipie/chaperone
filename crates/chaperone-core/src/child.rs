@@ -12,7 +12,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 /// How long an agent has to stop its tools before its group is killed.
-const GRACE: Duration = Duration::from_secs(2);
+pub(crate) const GRACE: Duration = Duration::from_secs(2);
 const OUT_CAP: usize = 1 << 20;
 
 pub struct Done {
@@ -368,7 +368,7 @@ fn stop(child: &mut Child) -> std::io::Result<()> {
 }
 
 /// `kill <signal> -- <target>`: a pid, or `-<pgid>` for a group.
-fn signal(signal: &str, target: String) -> std::io::Result<ExitStatus> {
+pub(crate) fn signal(signal: &str, target: String) -> std::io::Result<ExitStatus> {
     Command::new("/bin/kill")
         .args([signal, "--", &target])
         .stdout(Stdio::null())

@@ -13,7 +13,7 @@ use chaperone_core::ledger::{Actor, Ledger, Refusal};
 use chaperone_core::work::{
     BRIEF_ITEMS, ClaimInput, CreateInput, HandoffInput, UpdateInput, WorkFilter, WorkItem,
 };
-use chaperone_core::{cases, git, merge, review, work};
+use chaperone_core::{cases, git, merge, procs, review, work};
 use serde::Serialize;
 use serde_json::{Value, json};
 
@@ -202,22 +202,29 @@ pub fn run(
             let actor = actor.resolve();
             let written =
                 ledger.work_handoff(&actor, id, &input, head.as_deref(), None, dry(dry_run))??;
-            if !input.enters_ready() || dry_run {
-                return one(written);
+            let mut out = value(written)?;
+            let ended = input.status.as_deref().is_some_and(work::is_terminal);
+            if dry_run || !(ended || input.enters_ready()) {
+                return one(out);
             }
             let item = ledger.work_get(id, &ledger.now()?)??;
+            if ended {
+                put_stopped(
+                    &mut out,
+                    procs::stop_in(ledger, id, item.worktree_path.as_deref()),
+                );
+                return one(out);
+            }
             let wt = item.worktree_path.as_deref().map(Path::new);
+            let wt = wt.filter(|wt| wt.is_absolute());
             let url = input.pull_request.as_deref().and_then(crate::checks::pr_of);
-            let (Some(pr), Some(wt)) = (item.pr_ref.or(url), wt.filter(|wt| wt.is_absolute()))
-            else {
-                return one(written);
+            let (Some(pr), Some(wt)) = (item.pr_ref.or(url), wt) else {
+                return one(out);
             };
-            let reviewers = match crate::checks::request_reviewers(wt, &pr) {
+            out["reviewers"] = match crate::checks::request_reviewers(wt, &pr) {
                 Ok(requested) => json!({"requested": requested}),
                 Err(error) => json!({"error": error}),
             };
-            let mut out = value(written)?;
-            out["reviewers"] = reviewers;
             one(out)
         }
         WorkCmd::Handoffs { id } => items(ledger.work_handoffs(id)?),
@@ -416,6 +423,16 @@ fn to_owner(
     Ok(())
 }
 
+/// What [`procs::stop_in`] stopped as `stopped`, or why it could not as
+/// `stop_error`; nothing when the lane had no worktree to look in.
+pub(crate) fn put_stopped(out: &mut Value, stopped: Option<Result<Vec<procs::Stopped>, String>>) {
+    match stopped {
+        Some(Ok(stopped)) => out["stopped"] = json!(stopped),
+        Some(Err(e)) => out["stop_error"] = json!(e),
+        None => {}
+    }
+}
+
 /// The commit the lane is on, read just before a ready handoff is written:
 /// the tip of its `branch` (stack layers share one worktree, so `HEAD` may
 /// be a later layer's), or `HEAD` when the item names no branch or the
@@ -569,13 +586,15 @@ fn sweep_merged(ledger: &Ledger, actor: &Actor) -> Result<Outcome, CliError> {
             Seen::Merged(sha) => {
                 match merge::finish(ledger, actor, OsStr::new("herdr"), id, &pr, &sha, from) {
                     Ok(done) => {
-                        let (done_by, told, tell_error) = match done {
-                            merge::Done::Was => ("already", false, None),
-                            merge::Done::HandedOff => ("sweep", false, None),
-                            merge::Done::ByLane(told) => ("lane", told.is_ok(), told.err()),
+                        let (done_by, told, tell_error, stopped) = match done {
+                            merge::Done::Was => ("already", false, None, None),
+                            merge::Done::HandedOff(stopped) => ("sweep", false, None, stopped),
+                            merge::Done::ByLane(told) => ("lane", told.is_ok(), told.err(), None),
                         };
-                        recorded.push(json!({"work_id": id, "pr": pr, "merge_sha": sha,
-                            "done_by": done_by, "told": told, "tell_error": tell_error}));
+                        let mut entry = json!({"work_id": id, "pr": pr, "merge_sha": sha,
+                            "done_by": done_by, "told": told, "tell_error": tell_error});
+                        put_stopped(&mut entry, stopped);
+                        recorded.push(entry);
                     }
                     Err(error) => errors.push(json!({"work_id": id, "pr": pr, "error": error})),
                 }

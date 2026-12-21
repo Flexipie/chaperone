@@ -64,3 +64,70 @@ fn a_ready_handoff_is_checked_against_the_worktree() {
     );
     assert_eq!(handoff("done")["code"], "gate_denied");
 }
+
+/// A cancelled handoff stops what still runs in the lane's worktree, lists
+/// it, and leaves a process elsewhere running.
+#[test]
+fn a_cancelled_handoff_stops_what_runs_in_the_worktree() {
+    let dir = tempfile::tempdir().unwrap();
+    let (wt, elsewhere) = (dir.path().join("wt"), dir.path().join("elsewhere"));
+    std::fs::create_dir_all(wt.join("sub")).unwrap();
+    std::fs::create_dir(&elsewhere).unwrap();
+    let db = dir.path().join("ledger.db");
+    let chaperone = |args: &[&str]| {
+        let out = Command::new(BIN).arg("--db").arg(&db).args(args).output();
+        let out = out.unwrap();
+        assert!(out.status.success(), "{args:?}: {out:?}");
+        serde_json::from_slice::<Value>(&out.stdout).unwrap()
+    };
+    // As a lane leaves a dev server once its agent is gone: an orphan in a
+    // session of its own, with no terminal.
+    let sleep = |cwd: &std::path::Path| -> String {
+        let setsid = "perl -MPOSIX -e 'POSIX::setsid() or die; exec @ARGV' sleep 600";
+        let script = format!("{setsid} </dev/null >/dev/null 2>&1 & echo $!");
+        let out = Command::new("sh")
+            .args(["-c", &script])
+            .current_dir(cwd)
+            .output();
+        String::from_utf8(out.unwrap().stdout)
+            .unwrap()
+            .trim()
+            .into()
+    };
+    let alive = |pid: &str| {
+        Command::new("/bin/kill")
+            .args(["-0", pid])
+            .status()
+            .unwrap()
+            .success()
+    };
+    let (inside, outside) = (sleep(&wt.join("sub")), sleep(&elsewhere));
+    let actor = ["--agent", "claude", "--session", "lane"];
+    chaperone(&["migrate"]);
+    chaperone(&[&["work", "create", "--title", "t"][..], &actor].concat());
+    let claim = ["work", "claim", "1", "--worktree", wt.to_str().unwrap()];
+    chaperone(&[&claim[..], &actor].concat());
+    let file = dir.path().join("handoff.json");
+    std::fs::write(&file, r#"{"summary":"s","status":"cancelled"}"#).unwrap();
+    let handoff = ["work", "handoff", "1", file.to_str().unwrap()];
+    let out = chaperone(&[&handoff[..], &actor].concat());
+    let stopped = &out["data"]["stopped"];
+    assert_eq!(stopped.as_array().map(Vec::len), Some(1), "{out}");
+    assert_eq!(stopped[0]["pid"].to_string(), inside, "{out}");
+    assert_eq!(stopped[0]["command"], "sleep 600", "{out}");
+    let real = wt.join("sub").canonicalize().unwrap();
+    assert_eq!(stopped[0]["cwd"], real.to_str().unwrap(), "{out}");
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(2);
+    while alive(&inside) && std::time::Instant::now() < until {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    assert!(!alive(&inside));
+    assert!(alive(&outside));
+    assert!(
+        Command::new("/bin/kill")
+            .arg(&outside)
+            .status()
+            .unwrap()
+            .success()
+    );
+}
