@@ -123,6 +123,9 @@ struct Lane {
     account: Option<String>,
     accounts: BTreeMap<String, Spent>,
     account_sessions: BTreeSet<(String, String)>,
+    /// Per cli, the tokens and sessions it reported, each session once.
+    clis: BTreeMap<String, Spent>,
+    cli_sessions: BTreeSet<(String, String)>,
     /// Per step (a check, a lens, `checkout`), each run's `elapsed_ms`.
     timing: BTreeMap<String, Vec<i64>>,
     /// The sum and the largest of the parent's `input_total`.
@@ -210,6 +213,24 @@ impl Spent {
         self.sessions += other.sessions;
     }
 
+    /// Adds `e`'s tokens under `key` of `by`, and its session once.
+    fn file(
+        by: &mut BTreeMap<String, Spent>,
+        seen: &mut BTreeSet<(String, String)>,
+        key: &str,
+        e: &Ev,
+    ) {
+        let spent = by.entry(key.into()).or_default();
+        for (sum, n) in spent.sums.iter_mut().zip(e.tokens) {
+            add(sum, n);
+        }
+        if let Some(session) = &e.session
+            && seen.insert((key.into(), session.clone()))
+        {
+            spent.sessions += 1;
+        }
+    }
+
     fn json(&self) -> Value {
         let mut fields: Map<String, Value> = SPLIT
             .iter()
@@ -239,11 +260,16 @@ fn timing_json(timing: &BTreeMap<String, Vec<i64>>) -> Value {
     steps.into()
 }
 
-/// What `by_account` files tokens under when no account was named.
-const NO_ACCOUNT: &str = "unknown";
+/// What `by_account` and `by_cli` file tokens under when none was named.
+const UNKNOWN: &str = "unknown";
 
-/// `{total, steps, by_account}`, or null when no step spent anything.
-fn spent_json(steps: &BTreeMap<String, Spent>, accounts: &BTreeMap<String, Spent>) -> Value {
+/// `{total, steps, by_account, by_cli}`, or null when no step spent
+/// anything.
+fn spent_json(
+    steps: &BTreeMap<String, Spent>,
+    accounts: &BTreeMap<String, Spent>,
+    clis: &BTreeMap<String, Spent>,
+) -> Value {
     if steps.is_empty() {
         return Value::Null;
     }
@@ -251,12 +277,11 @@ fn spent_json(steps: &BTreeMap<String, Spent>, accounts: &BTreeMap<String, Spent
     for step in steps.values() {
         total.add(step);
     }
-    let steps: Map<String, Value> = steps.iter().map(|(k, s)| (k.clone(), s.json())).collect();
-    let accounts: Map<String, Value> = accounts
-        .iter()
-        .map(|(k, s)| (k.clone(), s.json()))
-        .collect();
-    json!({"total": total.json(), "steps": steps, "by_account": accounts})
+    let by = |m: &BTreeMap<String, Spent>| -> Map<String, Value> {
+        m.iter().map(|(k, s)| (k.clone(), s.json())).collect()
+    };
+    json!({"total": total.json(), "steps": by(steps), "by_account": by(accounts),
+        "by_cli": by(clis)})
 }
 
 fn hours(days: f64) -> f64 {
@@ -482,7 +507,7 @@ impl Lane {
             "with_pr": row.with_pr,
             "merged": row.merged,
             "rating": row.merged.then(|| self.rating.as_deref().unwrap_or(UNRATED)),
-            "tokens": spent_json(&self.steps, &self.accounts),
+            "tokens": spent_json(&self.steps, &self.accounts, &self.clis),
             "timing": timing_json(&self.timing),
             "peak_context": self.peak,
             "attention": self.attention,
@@ -565,31 +590,14 @@ impl Lane {
                 self.claimed = Some((e.at.clone(), e.day));
             }
             "usage.reported" => {
-                let step = e.step.clone().unwrap_or_default();
-                let spent = self.steps.entry(step.clone()).or_default();
-                for (sum, n) in spent.sums.iter_mut().zip(e.tokens) {
-                    add(sum, n);
+                let step = e.step.as_deref().unwrap_or_default();
+                Spent::file(&mut self.steps, &mut self.sessions, step, e);
+                let account = (e.account.as_deref().or(self.account.as_deref())).unwrap_or(UNKNOWN);
+                if e.cli.as_deref().is_none_or(|c| c == "claude") {
+                    Spent::file(&mut self.accounts, &mut self.account_sessions, account, e);
                 }
-                if let Some(session) = &e.session
-                    && self.sessions.insert((step, session.clone()))
-                {
-                    spent.sessions += 1;
-                }
-                let account =
-                    (e.account.as_deref().or(self.account.as_deref())).unwrap_or(NO_ACCOUNT);
-                if !e.codex {
-                    let by = self.accounts.entry(account.into()).or_default();
-                    for (sum, n) in by.sums.iter_mut().zip(e.tokens) {
-                        add(sum, n);
-                    }
-                    if let Some(session) = &e.session
-                        && self
-                            .account_sessions
-                            .insert((account.into(), session.clone()))
-                    {
-                        by.sessions += 1;
-                    }
-                }
+                let cli = e.cli.as_deref().unwrap_or(UNKNOWN);
+                Spent::file(&mut self.clis, &mut self.cli_sessions, cli, e);
                 if e.step.as_deref() == Some("parent") {
                     add(&mut self.context, e.input_total);
                     self.peak = self.peak.max(e.input_total);
@@ -809,8 +817,9 @@ struct Ev {
     session: Option<String>,
     tokens: [Option<i64>; 4],
     input_total: Option<i64>,
-    /// A Codex session's: spent on no Claude account.
-    codex: bool,
+    /// The CLI that spent it; only Claude's (or an unnamed one's) is
+    /// spent on a Claude account.
+    cli: Option<String>,
     /// The account a harness session ran on, when it was not the lane's.
     account: Option<String>,
 }
@@ -859,7 +868,7 @@ impl Ledger {
         let tok = |k: &str| format!("json_extract(payload_json, '$.{k}')");
         let sql = format!(
             "SELECT l.id, l.title, l.kind, l.pipeline_id, e.id, e.kind, e.at, e.day,
-                    e.payload, e.handoff, e.step, e.session, e.t0, e.t1, e.t2, e.t3, e.input_total, e.codex, e.account
+                    e.payload, e.handoff, e.step, e.session, e.t0, e.t1, e.t2, e.t3, e.input_total, e.cli, e.account
              FROM lanes l JOIN (
                  SELECT lane_id, id, kind, at,
                         julianday(CASE kind WHEN 'pr.merged'
@@ -871,7 +880,7 @@ impl Ledger {
                         coalesce({agent}, {session}) AS session,
                         {FRESH} AS t0, {t1} AS t1, {t2} AS t2, {t3} AS t3,
                         {input_total} AS input_total,
-                        {cli} IS 'codex' AS codex,
+                        {cli} AS cli,
                         {account} AS account
                  FROM events
              ) e ON e.lane_id = l.id
@@ -929,7 +938,7 @@ impl Ledger {
                     [None; 4]
                 },
                 input_total: if usage { r.get(16)? } else { None },
-                codex: usage && r.get(17)?,
+                cli: if usage { r.get(17)? } else { None },
                 account: if usage { r.get(18)? } else { None },
             };
             if let Some(lane) = lanes.last_mut() {
@@ -997,6 +1006,7 @@ fn summarize(lanes: &[Lane], today: f64, scanned: bool) -> Value {
     };
     let mut steps: BTreeMap<String, Spent> = BTreeMap::new();
     let mut accounts: BTreeMap<String, Spent> = BTreeMap::new();
+    let mut clis: BTreeMap<String, Spent> = BTreeMap::new();
     let mut timing: BTreeMap<String, Vec<i64>> = BTreeMap::new();
     let mut attention: BTreeMap<&str, i64> = BTreeMap::new();
     let mut waivers: BTreeMap<&str, i64> = BTreeMap::new();
@@ -1013,6 +1023,9 @@ fn summarize(lanes: &[Lane], today: f64, scanned: bool) -> Value {
         }
         for (account, spent) in &l.accounts {
             accounts.entry(account.clone()).or_default().add(spent);
+        }
+        for (cli, spent) in &l.clis {
+            clis.entry(cli.clone()).or_default().add(spent);
         }
         for (step, ms) in &l.timing {
             timing.entry(step.clone()).or_default().extend(ms);
@@ -1111,7 +1124,7 @@ fn summarize(lanes: &[Lane], today: f64, scanned: bool) -> Value {
         "ready_to_merge_h_median": median(rows.iter().filter_map(|r| r.ready_to_merge_h).collect()),
         "questions_open_at_merge": rows.iter().filter_map(|r| r.questions_at_merge).sum::<usize>(),
         "lanes_with_questions_open_at_merge": count(&|_, r| r.questions_at_merge.is_some_and(|n| n > 0)),
-        "tokens": spent_json(&steps, &accounts),
+        "tokens": spent_json(&steps, &accounts, &clis),
         "timing": timing_json(&timing),
         "attention": attention,
         "waivers": waivers,

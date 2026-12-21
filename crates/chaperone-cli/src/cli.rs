@@ -307,6 +307,7 @@ impl Cmd {
             Cmd::Spec(SpecCmd::Decide { .. }) => Some("spec decide"),
             Cmd::Spec(SpecCmd::Get { .. } | SpecCmd::List) => None,
             Cmd::Usage(UsageCmd::Report { .. }) => Some("usage report"),
+            Cmd::Usage(UsageCmd::Record { .. }) => Some("usage record"),
             Cmd::Usage(UsageCmd::Get { .. }) => None,
             Cmd::Attention(AttentionCmd::Record { .. }) => Some("attention record"),
             Cmd::Escape(EscapeCmd::Record { .. }) => Some("escape record"),
@@ -988,6 +989,23 @@ pub enum UsageCmd {
         /// exists)
         #[arg(long)]
         codex_dir: Option<PathBuf>,
+        #[command(flatten)]
+        actor: ActorArgs,
+    },
+    /// Record a run of another CLI on the work item from its JSON result
+    /// (agy -p --output-format json): its conversation_id and usage counts
+    /// only, never the response. The same conversation again writes nothing
+    Record {
+        #[arg(long)]
+        work: i64,
+        #[arg(long, value_parser = ["agy"])]
+        cli: String,
+        /// The model the run used (agy's result does not name it)
+        #[arg(long)]
+        model: String,
+        /// Path to the run's JSON result
+        #[arg(long)]
+        file: PathBuf,
         #[command(flatten)]
         actor: ActorArgs,
     },

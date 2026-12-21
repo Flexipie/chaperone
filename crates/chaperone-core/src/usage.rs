@@ -198,6 +198,59 @@ impl Ledger {
         })
     }
 
+    /// One `usage.reported` (source `side`, origin `record`) for a run of
+    /// `cli` outside the harness, from its JSON result `out`: only the
+    /// `conversation_id` and the `usage` counts are kept, never the
+    /// response. A usage value that is not a count is refused. The same
+    /// conversation again appends nothing; `written` says which.
+    pub fn usage_record(
+        &self,
+        actor: &Actor,
+        work: i64,
+        cli: &str,
+        model: &str,
+        out: &Value,
+    ) -> Checked<Value> {
+        if !lane_exists(self.conn(), work)? {
+            return Ok(Err(Refusal::NotFound {
+                entity: ENTITY,
+                id: work,
+            }));
+        }
+        let Some(id) = out["conversation_id"].as_str().filter(|s| !s.is_empty()) else {
+            return invalid("the result has no conversation_id".into());
+        };
+        let Some(usage) = out["usage"].as_object() else {
+            return invalid("the result has no usage object".into());
+        };
+        if let Some((k, _)) = usage.iter().find(|(_, v)| !v.is_u64()) {
+            return invalid(format!("usage.{k} is not a count"));
+        }
+        let message_id = format!("{cli}:{id}");
+        let key = format!("usage:{work}:{message_id}");
+        let mut rest = Map::from_iter([
+            ("cli".into(), json!(cli)),
+            ("model".into(), json!(model)),
+            ("origin".into(), json!("record")),
+            ("session_id".into(), json!(id)),
+            ("message_id".into(), json!(message_id)),
+            ("raw".into(), json!(usage)),
+        ]);
+        let tokens = scan::agy_tokens(&out["usage"]);
+        rest.extend(tokens.as_object().cloned().unwrap_or_default());
+        let payload = Payload {
+            source: Some("side".into()),
+            rest,
+            ..Payload::default()
+        };
+        Ok(match self.usage_event(actor, work, &key, payload)? {
+            Applied::Committed(_) => Ok(json!({"work_id": work, "written": true})),
+            Applied::Replayed(_) => Ok(json!({"work_id": work, "written": false})),
+            Applied::Refused(r) => Err(r),
+            Applied::Heartbeat { .. } => unreachable!("usage_record writes an event"),
+        })
+    }
+
     /// Appends `payload` as a `usage.reported` on lane `work` under `key`,
     /// or replays the one stored there.
     fn usage_event(

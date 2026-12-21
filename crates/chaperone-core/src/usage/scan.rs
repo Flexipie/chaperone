@@ -310,6 +310,24 @@ pub(crate) fn codex_tokens(u: &Value) -> Value {
     })
 }
 
+/// R11's token fields of an agy result's `usage`: its input leaves out the
+/// cache read, thinking is inside output, and it reports no cache write.
+pub(crate) fn agy_tokens(u: &Value) -> Value {
+    let n = |k: &str| u.get(k).and_then(Value::as_u64);
+    let (input, read) = (n("input_tokens"), n("cache_read_tokens"));
+    json!({
+        "uncached_input": input,
+        "cache_read": read,
+        "cache_write": null,
+        "output": n("output_tokens"),
+        "reasoning": n("thinking_tokens"),
+        "input_includes_cache": false,
+        "output_includes_reasoning": true,
+        "input_total": input.zip(read).map(|(i, r)| i + r),
+        "output_total": n("output_tokens"),
+    })
+}
+
 fn session(cli: &'static str, base: &Value) -> Session {
     Session {
         cli,

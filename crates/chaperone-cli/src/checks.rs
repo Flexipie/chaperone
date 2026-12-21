@@ -2952,6 +2952,21 @@ pub fn usage(ledger: &Ledger, cmd: UsageCmd) -> Result<Outcome, CliError> {
             };
             one(ledger.usage_report(&actor.resolve(), work, &roots)??)
         }
+        UsageCmd::Record {
+            work,
+            cli,
+            model,
+            file,
+            actor,
+        } => {
+            let out = std::fs::read(&file)
+                .map_err(|e| format!("could not read {}: {e}", file.display()))
+                .and_then(|b| {
+                    serde_json::from_slice(&b).map_err(|e| format!("{}: {e}", file.display()))
+                })
+                .map_err(Refusal::InvalidInput)?;
+            one(ledger.usage_record(&actor.resolve(), work, &cli, &model, &out)??)
+        }
         UsageCmd::Get { id } => one(ledger.usage_get(id)??),
     }
 }
