@@ -2075,7 +2075,8 @@ fn since(
     };
     let base_merge = recheck && base_merge(dir, &last, base, head)?;
     let diff = if base_merge {
-        let own: Vec<_> = facts.files.iter().map(|f| f.path.as_str()).collect();
+        let own = own_files(dir, &last, base, &facts.files)?;
+        let own: Vec<_> = own.iter().map(String::as_str).collect();
         match own.is_empty() {
             true => String::new(),
             false => diff_of(dir, &last, head, &own)?,
@@ -2095,28 +2096,76 @@ fn since(
 /// Whether the lane's only change from the commit `last` to `head` is a
 /// merge of its base, `base` the merge base: `last` is an ancestor of
 /// `head`, `base` is new since it, and every commit that is neither's is a
-/// merge. Read from the commits alone, never the lane's word.
+/// merge of two that changes nothing outside its conflicts: each hunk of
+/// its `--remerge-diff` takes out a conflict marker. A diff git cannot make
+/// (before 2.35) or that is cut is no such merge. Read from the commits
+/// alone, never the lane's word.
 fn base_merge(dir: &Path, last: &str, base: &str, head: &str) -> Result<bool, CliError> {
     if !ancestor(dir, last, head) || ancestor(dir, base, last) {
         return Ok(false);
     }
     let not = [format!("^{last}"), format!("^{base}")];
+    let range = [head, &not[0], &not[1]];
+    let deadline = Instant::now() + RUN_TIMEOUT;
+    let args = [&["rev-list", "--parents"][..], &range].concat();
+    let (own, cut) = harness_git(dir, &args, deadline)?;
+    if cut || own.lines().any(|l| l.split(' ').count() != 3) {
+        return Ok(false);
+    }
     let args = [
-        "rev-list",
-        "--count",
-        "--max-parents=1",
-        head,
-        &not[0],
-        &not[1],
+        "log",
+        "--remerge-diff",
+        "--format=",
+        "-U0",
+        "--no-color",
+        "--no-ext-diff",
+        "--no-textconv",
+        "--no-renames",
+        "--ignore-submodules=none",
     ];
-    let (own, _) = harness_git(dir, &args, Instant::now() + RUN_TIMEOUT)?;
-    Ok(own.trim() == "0")
+    let args = [&args[..], &range].concat();
+    let Ok((diff, false)) = git::git(Path::new("git"), dir, &args, deadline, DIFF_BYTES) else {
+        return Ok(false);
+    };
+    Ok(only_resolves(&String::from_utf8_lossy(&diff)))
+}
+
+/// Whether each file of a `-U0` `--remerge-diff` has hunks and each hunk
+/// takes out a conflict marker.
+fn only_resolves(diff: &str) -> bool {
+    let marker = |l: &str| {
+        ["-<<<<<<<", "-|||||||", "-=======", "->>>>>>>"]
+            .iter()
+            .any(|m| l.starts_with(m))
+    };
+    let files = format!("\n{diff}");
+    files.split("\ndiff --git ").skip(1).all(|file| {
+        let mut hunks = file.split("\n@@ ").skip(1).peekable();
+        hunks.peek().is_some() && hunks.all(|h| h.lines().any(marker))
+    })
+}
+
+/// The files the lane changes at its head (`files`) or changed at `last`,
+/// before it merged `base`: a merge that took the base's version of one
+/// leaves it out of `files`.
+fn own_files(
+    dir: &Path,
+    last: &str,
+    base: &str,
+    files: &[ChangedFile],
+) -> Result<BTreeSet<String>, CliError> {
+    let (bin, deadline) = (Path::new("git"), Instant::now() + RUN_TIMEOUT);
+    let from = merge_base(dir, base, last)?;
+    let before = git::files_since(bin, dir, &from, last, deadline, DIFF_BYTES)
+        .map_err(|e| refuse(format!("could not diff {from} to {last}: {e}")))?;
+    let all = files.iter().chain(&before);
+    Ok(all.map(|f| f.path.clone()).collect())
 }
 
 /// The code lines added and removed from the commit a session of the lane
 /// last reviewed ([`review::reviewed`]) to `head` in its worktree `wt`, as
 /// `diff` counts code ([`code`]), after a merge of the lane's `base` only in
-/// `own`, the files the lane changes; null when that commit is not
+/// [`own_files`] (`own` those at `head`); null when that commit is not
 /// [`reviewed_before`] it (after a rebase).
 fn after_review_lines(
     ledger: &Ledger,
@@ -2134,7 +2183,8 @@ fn after_review_lines(
     let mut files = git::files_since(bin, wt, &last, head, deadline, DIFF_BYTES)
         .map_err(|e| refuse(format!("could not diff {last} to {head}: {e}")))?;
     if !ancestor(wt, &base, &last) {
-        files.retain(|f| own.iter().any(|o| o.path == f.path));
+        let own = own_files(wt, &last, &base, own)?;
+        files.retain(|f| own.contains(&f.path));
     }
     let found = code_globs(bin, wt, deadline)?;
     let globs = found.as_ref().map_or((&[][..], &[][..], &[][..]), |f| {

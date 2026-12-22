@@ -1302,7 +1302,8 @@ pub fn verify(
 /// row, so [`finish`] and `rule` record them as a verifier's. With
 /// `raises` ([`RECHECK_FINDINGS`]) it is shown the smoke and may raise
 /// blockers and risks on the fix (the review's `raised`): one not on a
-/// line the shown diff adds is written a `question` with `outside_fix`,
+/// line the shown diff adds (on a [`Since::base_merge`], the lane adds to
+/// its base) is written a `question` with `outside_fix`,
 /// and a blocker on one makes its decision no.
 #[allow(clippy::too_many_arguments)]
 pub fn recheck(
@@ -1372,7 +1373,10 @@ pub fn recheck(
         required.push(json!("rulings"));
     }
     let (said, raised) = (std::sync::OnceLock::new(), std::sync::OnceLock::new());
-    let fix = added_lines(facts.since.as_ref().map_or(&facts.diff, |s| &s.diff));
+    let fix = added_lines(match &facts.since {
+        Some(s) if !s.base_merge => &s.diff,
+        _ => &facts.diff,
+    });
     let v = one(p, agents, dir, prompt, &schema, store, |out| {
         let Value::Object(mut out) = out else {
             return Err("not a recheck answer: not an object".into());

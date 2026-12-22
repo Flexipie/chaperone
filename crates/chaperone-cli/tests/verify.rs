@@ -2729,24 +2729,31 @@ fn a_lean4_recheck_raises_the_fixs_own_bug_and_leaves_it_to_the_owner() {
 
 /// #365: a commit whose only change since the reviewed one is a merge of main, a conflict resolved
 /// in the lane's file, is rechecked while a finding blocks, shown only what the merge changed in the
-/// lane's files, and uses no recheck. A fix with a merge of main uses one and is shown the whole
-/// change; with both used, a merge starts no session and carries its count of lines in the lane's
+/// lane's files (one it gave up for main's version too), and uses no recheck; a blocker on main's
+/// line is a question. A fix in the merge commit, outside a conflict, or in a commit beside it uses
+/// one and is shown the whole change; with both used, a merge starts no session and carries its count of lines in the lane's
 /// files.
 #[test]
 fn a_merge_of_main_uses_no_recheck_on_lean4() {
     let runs = lean("no", risk("r"), json!([]));
     let lane = claimed_in("lean4", runs.clone(), "");
     lane.plan("1. do it\n");
+    git(&lane.wt, &["add", "own.rs"], &[("own.rs", b"LANE\n")]);
     lane.commit();
     lane.smoke();
     assert_eq!(lane.verify()["stopped"]["check"], "review");
     let first = lane.head();
     let r = titled(&lane, "r");
-    recheck_raising(&lane, &runs, &[(&r, "open")], json!([]), "no");
+    let raised = json!([blocker_at("m", 2)]);
+    recheck_raising(&lane, &runs, &[(&r, "open")], raised, "no");
     let conflict = |main: &str, other: &str, resolved: &str| {
         git(&lane.wt, &["checkout", "-q", "main"], &[]);
-        let files = [("lib.rs", main.as_bytes()), (other, b"OTHER\n")];
-        git(&lane.wt, &["add", other], &files);
+        let files = [
+            ("lib.rs", main.as_bytes()),
+            (other, b"OTHER\n"),
+            ("own.rs", b"THEIRS\n"),
+        ];
+        git(&lane.wt, &["add", other, "own.rs"], &files);
         git(&lane.wt, &["commit", "-qam", "m"], &[]);
         let main = ["update-ref", "refs/remotes/origin/main", "HEAD"];
         git(&lane.wt, &main, &[]);
@@ -2754,6 +2761,7 @@ fn a_merge_of_main_uses_no_recheck_on_lean4() {
         let mut merge = Command::new("git");
         let merge = merge.arg("-C").arg(&lane.wt).args(["merge", "-q", "main"]);
         assert!(!merge.output().unwrap().status.success(), "no conflict");
+        let _ = std::fs::write(lane.wt.join("own.rs"), "THEIRS\n");
         commit_lib(&lane, resolved);
         lane.smoke();
     };
@@ -2768,20 +2776,30 @@ fn a_merge_of_main_uses_no_recheck_on_lean4() {
     let prompt = used(0);
     let shown = prompt.contains("a merge of the base branch") && prompt.contains("\n+MAIN\n");
     assert!(shown && !prompt.contains("OTHER"), "{prompt}");
+    assert!(prompt.contains("\n-LANE\n+THEIRS\n"), "{prompt}");
+    let m = titled(&lane, "m");
+    assert_eq!(
+        (&m["severity"], &m["blocks"]),
+        (&json!("question"), &json!(false))
+    );
+    recheck_raising(&lane, &runs, &[(&r, "open")], json!([]), "no");
     let review = lane.review();
     let row = (&review["base_merge"], &review["reviewed_since"]);
     assert_eq!(row, (&json!(true), &json!(first)));
 
-    commit_lib(&lane, "a\nMAIN\nb\nfix\n");
     merge_main(&lane, "main.rs");
+    let fix: &[(&str, &[u8])] = &[("lib.rs", b"a\nMAIN\nb\nfix\n")];
+    git(&lane.wt, &["commit", "-qa", "--amend", "-m", "merge"], fix);
     lane.smoke();
     let prompt = used(1);
     assert!(prompt.contains("## The diff\n\n"), "{prompt}");
     assert_eq!(lane.review()["base_merge"], Value::Null);
 
     commit_lib(&lane, "a\nMAIN\nb\nfix2\n");
+    merge_main(&lane, "more.rs");
     lane.smoke();
     lane.verify();
+    assert_eq!(lane.review()["base_merge"], Value::Null);
     let sessions = lane.sessions();
     conflict("a\nMAIN2\n", "later.rs", "a\nMAIN2\nb\nfix2\n");
     let why = lane.verify()["stopped"]["why"].clone();

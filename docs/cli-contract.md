@@ -695,15 +695,16 @@ otherwise the newest complete harness review is carried to it (`carried_by` `aft
 session, its `verifier` row without rulings) with `code_lines_after_review`, the code lines added
 and removed to this one from the commit a session last reviewed (the newest complete harness review
 that is not an `after_review` carry) as `diff` counts code, after a merge of the base only in the
-files the lane changes; null when that commit is not an ancestor (after a rebase).
+files the lane changes or changed at that commit; null when that commit is not an ancestor (after a rebase).
 `verify`'s note there says, on lean2, "fix what holds and verify, which rechecks the fix (<used> of
 <n> rechecks used)" before each recheck; on lean1 "one fix, then one recheck of it (rechecks)" before the recheck, and
 after it "the recheck left them open: defer each ..." or, when every blocking finding is titled
 `owner:` or disputed, "the recheck left them open, each titled `owner:` or disputed: the owner's,
 needs you". The recheck is one session on the `recheck_lean` check, shown only the files of the
 change, the diff since the reviewed commit (the whole change after a rebase, or a merge of the
-base with any other commit; when a merge of the base is the only change since, the diff of the
-files the lane changes only, `base_merge` true on the event, and the recheck counts against no
+base with any other commit or an edit outside its conflicts, as git's `--remerge-diff` shows it
+(git 2.35 on; before it every merge counts); when a merge of the base is the only change since,
+the diff of only the files the lane changes or changed at that commit, `base_merge` true on the event, and the recheck counts against no
 `rechecks` limit, #365) and that review's findings that block and are not disputed; it rules each `fixed` or
 `open` and decides yes or no, and a key not offered, one ruled twice, a blank why or no decision
 is no answer. With `[limits] recheck_findings` (lean4) it is also shown the smoke and may raise
