@@ -98,12 +98,17 @@ pub fn scan(patch: &str) -> Vec<TestChange> {
         }
     }
 
+    let kept: BTreeSet<_> = new.assertions.iter().map(|a| a.head).collect();
     let mut in_place = BTreeSet::new();
-    for (side, a) in [&old, &new]
+    for (side, a) in [&new, &old]
         .into_iter()
         .flat_map(|s| s.assertions.iter().map(move |a| (s, a)))
     {
-        if lines[a.head].sign == ' ' && a.touched && in_place.insert(a.head) {
+        if lines[a.head].sign == ' '
+            && a.touched
+            && kept.contains(&a.head)
+            && in_place.insert(a.head)
+        {
             let name = a.func.map(|f| side.funcs[f].name);
             add("assertion_changed", a.head, name);
         }
@@ -117,7 +122,8 @@ pub fn scan(patch: &str) -> Vec<TestChange> {
         added.entry(key).or_default().push(hunk);
     }
     let mut removed = Vec::new();
-    for a in old.assertions.iter().filter(|a| lines[a.head].sign == '-') {
+    // One on a line the commit kept, but in a comment now, is gone too.
+    for a in old.assertions.iter().filter(|a| !kept.contains(&a.head)) {
         if a.func.is_some_and(gone) {
             continue;
         }
@@ -254,6 +260,8 @@ fn side<'a>(lines: &[Line<'a>], sign: char) -> Side<'a> {
     let mut section = 0;
     let mut func: Option<usize> = None;
     let mut open: Option<usize> = None;
+    // In a raw string of the open assertion, what ends it; in a `/*` comment.
+    let (mut raw, mut comment): (Option<String>, bool) = (None, false);
     // The attributes above the next Rust item: line, test, skip.
     let mut marks: Vec<(usize, bool, bool)> = Vec::new();
     for (at, l) in lines.iter().enumerate() {
@@ -262,6 +270,7 @@ fn side<'a>(lines: &[Line<'a>], sign: char) -> Side<'a> {
         }
         if l.section != section {
             (section, func, open) = (l.section, None, None);
+            (raw, comment) = (None, false);
             marks.clear();
         }
         let rust = l.path.ends_with(".rs");
@@ -270,17 +279,32 @@ fn side<'a>(lines: &[Line<'a>], sign: char) -> Side<'a> {
         if text.is_empty() {
             continue;
         }
+        let opens = raw.is_none() && !comment && text.starts_with("/*");
+        if opens || comment {
+            comment = !text[if opens { 2 } else { 0 }..].contains("*/");
+            if let Some(a) = open.and(out.assertions.last_mut()) {
+                a.touched |= l.sign != ' ';
+            }
+            continue;
+        }
         if let (Some(from), Some(a)) = (open, out.assertions.last_mut()) {
-            let closes = indent == from && text.starts_with([')', ']', '}']);
-            if closes || indent > from {
+            let ends = raw.as_ref().is_some_and(|end| text.starts_with(end));
+            let closes = match &raw {
+                Some(_) => ends && text.ends_with(';'),
+                None => indent == from && text.starts_with([')', ']', '}']),
+            };
+            if raw.is_some() || closes || indent > from {
                 a.text += text;
                 a.touched |= l.sign != ' ';
+                raw = raw
+                    .filter(|_| !ends)
+                    .or_else(|| raw_string(text).filter(|_| rust));
                 open = open.filter(|_| !closes);
                 continue;
             }
             open = None;
         }
-        if text.starts_with("//") || (!rust && text.starts_with(['*', '/'])) {
+        if text.starts_with("//") {
             continue;
         }
         let mut code = text;
@@ -325,9 +349,21 @@ fn side<'a>(lines: &[Line<'a>], sign: char) -> Side<'a> {
                 touched: l.sign != ' ',
             });
             open = item.is_none().then_some(indent);
+            raw = open.and_then(|_| raw_string(text)).filter(|_| rust);
         }
     }
     out
+}
+
+/// What ends the Rust raw string (or insta's `@"`) `text` ends by opening:
+/// its lines may be indented less than the assertion they are in.
+fn raw_string(text: &str) -> Option<String> {
+    let before = text.strip_suffix('"')?;
+    let start = before.trim_end_matches('#');
+    let word = start.strip_suffix('r').unwrap_or(start);
+    let opens = text.matches('"').count() % 2 == 1
+        && (word.ends_with('@') || (word != start && !word.ends_with(ident)));
+    opens.then(|| format!("\"{}", &before[start.len()..]))
 }
 
 /// What a line starts: a function or test, else a group that may hold some.
@@ -393,19 +429,13 @@ fn js_item(code: &str) -> Option<Item<'_>> {
     let base = words.next()?;
     let modifiers: Vec<_> = words.collect();
     let has = |any: &[&str]| modifiers.iter().any(|m| any.contains(m));
-    let group = ["describe", "suite", "xdescribe"].contains(&base) || has(&["describe"]);
+    let group =
+        ["describe", "suite", "xdescribe", "fdescribe"].contains(&base) || has(&["describe"]);
     let skips = [
-        "skip", "todo", "skipIf", "runIf", "fails", "failing", "fixme",
+        "only", "skip", "todo", "skipIf", "runIf", "fails", "failing", "fixme",
     ];
-    let others = [
-        "only",
-        "each",
-        "for",
-        "concurrent",
-        "sequential",
-        "describe",
-    ];
-    if !(group || ["it", "test", "xit", "xtest"].contains(&base))
+    let others = ["each", "for", "concurrent", "sequential", "describe"];
+    if !(group || ["it", "test", "xit", "xtest", "fit"].contains(&base))
         || !modifiers
             .iter()
             .all(|m| skips.contains(m) || others.contains(m))
@@ -422,7 +452,7 @@ fn js_item(code: &str) -> Option<Item<'_>> {
         name: name.unwrap_or_default(),
         func: test,
         test,
-        skip: base.starts_with('x') || has(&skips),
+        skip: base.starts_with(['x', 'f']) || has(&skips),
     })
 }
 

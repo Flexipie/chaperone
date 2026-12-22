@@ -73,6 +73,14 @@ fn = 1\";
         \"all\"
     );
 }
+
+#[test]
+fn shows() {
+    insta::assert_snapshot!(show(), @r#\"
+    total: 2
+    \"#);
+    after();
+}
 ";
 
 const TS: &str = "\
@@ -124,6 +132,18 @@ fn an_edit_is_flagged_for_what_it_does_to_a_test() {
             "    // assert_eq!",
             &["assertion_removed t.rs:8 adds"],
         ),
+        (
+            adds_rs,
+            &format!("/*\n{adds_rs}*/\n"),
+            &["test_removed t.rs:6 adds"],
+        ),
+        (
+            "    assert_eq!(sum, 2);\n",
+            "    /*\n    assert_eq!(sum, 2);\n    */\n",
+            &["assertion_removed t.rs:8 adds"],
+        ),
+        ("total: 2", "total: 3", &["assertion_changed t.rs:26 shows"]),
+        ("after()", "later()", &[]),
         ("(sum, 2)", "(sum, sum)", &["assertion_changed t.rs:8 adds"]),
         (
             "    assert_eq!(sum, 2);\n",
@@ -212,6 +232,13 @@ fn an_edit_is_flagged_for_what_it_does_to_a_test() {
         ),
         ("helper(sum);", "helper(2);", &[]),
         ("it('adds'", "it.skip('adds'", &["skip_added t.ts:8 adds"]),
+        ("it('adds'", "it.only('adds'", &["skip_added t.ts:8 adds"]),
+        ("describe(", "fdescribe(", &["skip_added t.ts:7 sums"]),
+        (
+            adds_ts,
+            &format!("  /*\n{adds_ts}  */\n"),
+            &["test_removed t.ts:8 adds"],
+        ),
         ("it('adds'", "xit('adds'", &["skip_added t.ts:8 adds"]),
         (
             "it('adds'",

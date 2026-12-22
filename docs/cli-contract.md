@@ -554,7 +554,8 @@ JavaScript files it changes: a test removed (a `#[test]` function, also one no l
 a test, or an `it(...)` or `test(...)`; one of the same name added elsewhere is a move), an
 assertion removed or changed (an `assert`-named macro, or a call of `expect` or `assert`, in a
 test, a helper or other code), a skip added (`#[ignore]`; `.skip`, `.todo`, `.skipIf`, `.runIf`,
-`.fails`, `.failing`, `.fixme`, `xit`, `xtest`, `xdescribe`). In any language: a snapshot file
+`.fails`, `.failing`, `.fixme`, `xit`, `xtest`, `xdescribe`; `.only`, `fit` and `fdescribe`, which
+skip the rest). In any language: a snapshot file
 changed or deleted, one `**/*.snap`, `**/__snapshots__/**` or a glob in `[test_changes]
 snapshots` of the base profile names. Other
 languages' tests are not read. The refusal names each (the first 30); a lane commit's trailer
