@@ -1205,7 +1205,7 @@ fn a_faked_history_does_not_change_the_diff() {
     let rev = |r: &str| git(&lane.wt, &["rev-parse", r], &[]);
     let (main, head) = (rev("main"), rev("feat"));
     let grafts = lane.wt.join(".git/info/grafts");
-    std::fs::write(&grafts, format!("{main} {head}\n")).unwrap();
+    std::fs::write(&grafts, format!("{main} {head}\n{head}\n")).unwrap();
     assert_eq!(git(&lane.wt, &["merge-base", "main", "feat"], &[]), head);
     let (code, got, out) = diff(&lane, "");
     assert_eq!((code, got), (0, json!(["origin/main", 1, 1])), "{out}");
