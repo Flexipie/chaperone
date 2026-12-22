@@ -549,12 +549,14 @@ message has the trailer `No-companion: <name> <why>`, the why not empty, waives 
 needs no doc edit says so in its history; git's log is read for it only when a rule is broken, and a log past 1 MiB refuses rather than
 read as no waiver.
 A binary older than the table ignores it. So is a commit that weakens a test its merge base
-already had, while a file it does so in has no reason (#272). In the `.rs` and `.py` files it
-changes: a test function removed (or no longer marked as a test; one of the same name added
-elsewhere is a move), an assertion removed or changed (any `assert`-named macro or call, `assert`
-statement or `pytest.raises`, in a test, a helper or other code), an `ignore`, skip or xfail
-added. In any language: a snapshot file changed or deleted, one `**/*.snap`,
-`**/__snapshots__/**` or a glob in `[test_changes] snapshots` of the base profile names. Other
+already had, while a file it does so in has no reason (#272). In the Rust and TypeScript or
+JavaScript files it changes: a test removed (a `#[test]` function, also one no longer marked as
+a test, or an `it(...)` or `test(...)`; one of the same name added elsewhere is a move), an
+assertion removed or changed (an `assert`-named macro, or a call of `expect` or `assert`, in a
+test, a helper or other code), a skip added (`#[ignore]`; `.skip`, `.todo`, `.skipIf`, `.runIf`,
+`.fails`, `.failing`, `.fixme`, `xit`, `xtest`, `xdescribe`). In any language: a snapshot file
+changed or deleted, one `**/*.snap`, `**/__snapshots__/**` or a glob in `[test_changes]
+snapshots` of the base profile names. Other
 languages' tests are not read. The refusal names each (the first 30); a lane commit's trailer
 `Test-change: <path> <why>`, the path as the refusal prints it and the why not empty, gives a
 file's reason, which the event and the PR body then show. It does not lower the count. A diff of

@@ -1,4 +1,4 @@
-//! `test_changes::scan` on real `git diff` output, in Rust and in Python.
+//! `test_changes::scan` on real `git diff` output, in Rust and in TypeScript.
 
 use std::path::Path;
 use std::process::Command;
@@ -75,35 +75,40 @@ fn = 1\";
 }
 ";
 
-const PY: &str = "\
-import pytest
+const TS: &str = "\
+import { expect, it } from 'vitest';
 
+function helper(n: number) {
+  expect(n).toBeGreaterThan(0);
+}
 
-def helper(n):
-    assert n > 0
+describe('sums', () => {
+  it('adds', async () => {
+    const sum = 1 + 1;
+    expect(sum).toBe(2);
+    helper(sum);
+  });
 
+  test.each([
+    [1, 2],
+  ])('doubles %i', (a, b) => {
+    expect(
+      double(a),
+    ).toBe(b);
+    expect(a)
+      .not.toBe(b);
+  });
 
-def test_adds():
-    total = 1 + 1
-    assert total == 2
-    helper(total)
-
-
-class TestList:
-    def test_lists(self):
-        self.assertEqual(
-            items(),
-            [1, 2],
-        )
-        with pytest.raises(ValueError):
-            items(-1)
+  it('is short', () => expect(one()).toBe(1));
+});
 ";
 
 /// Each edit of one file (`from` replaced by `to`) and what it is flagged as.
 #[test]
 fn an_edit_is_flagged_for_what_it_does_to_a_test() {
     let adds_rs = "#[test]\nfn adds() {\n    let sum = 1 + 1;\n    assert_eq!(sum, 2);\n    helper(sum);\n}\n";
-    let adds_py = "def test_adds():\n    total = 1 + 1\n    assert total == 2\n    helper(total)\n";
+    let adds_ts = "  it('adds', async () => {\n    const sum = 1 + 1;\n    expect(sum).toBe(2);\n    helper(sum);\n  });\n";
+    let short_ts = "  it('is short', () => expect(one()).toBe(1));\n";
     let rs: &[(&str, &str, &[&str])] = &[
         (adds_rs, "", &["test_removed t.rs:6 adds"]),
         ("#[test]\nfn adds", "fn adds", &["test_removed t.rs:6 adds"]),
@@ -167,55 +172,70 @@ fn an_edit_is_flagged_for_what_it_does_to_a_test() {
             &[],
         ),
     ];
-    let py: &[(&str, &str, &[&str])] = &[
-        (adds_py, "", &["test_removed t.py:8 test_adds"]),
+    let expects = "    expect(sum).toBe(2);\n";
+    let ts: &[(&str, &str, &[&str])] = &[
+        (adds_ts, "", &["test_removed t.ts:8 adds"]),
+        (short_ts, "", &["test_removed t.ts:24 is short"]),
         (
-            "def test_adds",
-            "def adds",
-            &["test_removed t.py:8 test_adds"],
+            "  it('adds'",
+            "  // it('adds'",
+            &["test_removed t.ts:8 adds"],
+        ),
+        ("it('adds'", "it('sums'", &["test_removed t.ts:8 adds"]),
+        ("it('adds'", "test('adds'", &[]),
+        (
+            "'doubles %i'",
+            "'twice %i'",
+            &["test_removed t.ts:16 doubles %i"],
+        ),
+        (expects, "", &["assertion_removed t.ts:10 adds"]),
+        (
+            "toBe(2)",
+            "toBeDefined()",
+            &["assertion_changed t.ts:10 adds"],
+        ),
+        ("double(a)", "a", &["assertion_changed t.ts:17 doubles %i"]),
+        (
+            ".not.toBe(b)",
+            ".toBeDefined()",
+            &["assertion_changed t.ts:20 doubles %i"],
         ),
         (
-            "    assert total == 2\n",
+            "one()).toBe(1)",
+            "1).toBe(1)",
+            &["assertion_changed t.ts:24 is short"],
+        ),
+        (
+            "  expect(n).toBeGreaterThan(0);\n",
             "",
-            &["assertion_removed t.py:10 test_adds"],
+            &["assertion_removed t.ts:4 helper"],
+        ),
+        ("helper(sum);", "helper(2);", &[]),
+        ("it('adds'", "it.skip('adds'", &["skip_added t.ts:8 adds"]),
+        ("it('adds'", "xit('adds'", &["skip_added t.ts:8 adds"]),
+        (
+            "it('adds'",
+            "it.skipIf(ci)('adds'",
+            &["skip_added t.ts:8 adds"],
+        ),
+        ("test.each([", "test.skip.each([", &["skip_added t.ts:14 -"]),
+        ("describe(", "describe.skip(", &["skip_added t.ts:7 sums"]),
+        ("describe(", "xdescribe(", &["skip_added t.ts:7 sums"]),
+        (
+            adds_ts,
+            "  it.todo('adds');\n",
+            &["skip_added t.ts:8 adds", "assertion_removed t.ts:10 adds"],
         ),
         (
-            "total == 2",
-            "total",
-            &["assertion_changed t.py:10 test_adds"],
+            short_ts,
+            "  it('is short', () => expect(one()).toBe(1));\n\n  it('new', () => {\n    expect(two()).toBe(2);\n  });\n",
+            &[],
         ),
-        (
-            "    assert n > 0\n",
-            "    pass\n",
-            &["assertion_removed t.py:5 helper"],
-        ),
-        ("[1, 2]", "[1]", &["assertion_changed t.py:16 test_lists"]),
-        (
-            "ValueError",
-            "Exception",
-            &["assertion_changed t.py:20 test_lists"],
-        ),
-        ("items(-1)", "items(-2)", &[]),
-        (
-            "def test_adds",
-            "@pytest.mark.skip(reason=\"flaky\")\ndef test_adds",
-            &["skip_added t.py:8 test_adds"],
-        ),
-        (
-            "class",
-            "@pytest.mark.xfail\nclass",
-            &["skip_added t.py:14 TestList"],
-        ),
-        (
-            "    total = 1 + 1\n",
-            "    pytest.skip(\"flaky\")\n    total = 1 + 1\n",
-            &["skip_added t.py:9 test_adds"],
-        ),
-        ("class", "def test_new():\n    assert True\n\n\nclass", &[]),
+        ("import", "const assertion = /a/.test('b');\nimport", &[]),
     ];
     // One git diff for them all, each edit's file scanned on its own.
     let (mut old, mut new, mut want) = (Vec::new(), Vec::new(), Vec::new());
-    for (file, text, edits) in [("t.rs", RS, rs), ("t.py", PY, py)] {
+    for (file, text, edits) in [("t.rs", RS, rs), ("t.ts", TS, ts)] {
         for (from, to, flags) in edits {
             assert!(text.contains(from), "{from}");
             let path = format!("{:02}/{file}", want.len());
@@ -233,7 +253,7 @@ fn an_edit_is_flagged_for_what_it_does_to_a_test() {
         assert_eq!(flagged(file), flags, "{edit}");
     }
     let none: [&str; 0] = [];
-    assert_eq!(changes(&[], &[("t.rs", RS), ("t.py", PY)]), none);
+    assert_eq!(changes(&[], &[("t.rs", RS), ("t.ts", TS)]), none);
 }
 
 /// A test that moves to another file is no change but for what it no longer
@@ -262,4 +282,16 @@ fn a_moved_test_is_not_a_removed_one() {
     );
     let reason = ignored.replace("#[ignore]", "#[ignore = \"slow\"]");
     assert_eq!(changes(&[("a.rs", &ignored)], &[("a.rs", &reason)]), none);
+
+    let test = "it.skip('works', () => {\n  expect(a()).toBe(1);\n});\n";
+    let nested = "describe('all', () => {\n  it.skip('works', () => {\n    expect(a()).toBe(1);\n  });\n});\n";
+    assert_eq!(changes(&[("a.ts", test)], &[("b.tsx", nested)]), none);
+    let two = |a: &str, b: &str| format!("{a}('works', () => a());\n\n{b}('works', () => b());\n");
+    assert_eq!(
+        changes(
+            &[("a.js", &two("it", "it.skip"))],
+            &[("a.js", &two("it.skip", "it"))]
+        ),
+        ["skip_added a.js:1 works"]
+    );
 }

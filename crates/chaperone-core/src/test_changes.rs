@@ -1,13 +1,16 @@
 //! What a commit's patch does to the tests it already had: a removed test,
-//! a removed or changed assertion, a new skip. Rust and Python, read by
-//! line and indentation as their formatters lay code out; no git, no I/O.
+//! a removed or changed assertion, a new skip. Rust, and TypeScript or
+//! JavaScript under vitest, jest or alike, read by line and indentation as
+//! their formatters lay code out; no git, no I/O.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde::Serialize;
 
 /// The files [`scan`] reads, as git pathspecs.
-pub const SOURCES: [&str; 2] = ["*.rs", "*.py"];
+pub const SOURCES: [&str; 9] = [
+    "*.rs", "*.ts", "*.tsx", "*.mts", "*.cts", "*.js", "*.jsx", "*.mjs", "*.cjs",
+];
 
 /// One change to a test that needs a reason.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize)]
@@ -18,7 +21,7 @@ pub struct TestChange {
     /// `test_removed`, `assertion_removed`, `assertion_changed`,
     /// `skip_added` or `snapshot_changed` (which [`scan`] never gives).
     pub kind: &'static str,
-    /// The function (or the class a skip is on) it is in, when the patch shows it.
+    /// The function or the test's title (a skipped group's) it is in, when the patch shows it.
     pub name: Option<String>,
 }
 
@@ -85,7 +88,7 @@ pub fn scan(patch: &str) -> Vec<TestChange> {
             path: l.path.into(),
             line: Some(if l.sign == '+' { l.new } else { l.old }),
             kind,
-            name: name.map(Into::into),
+            name: name.filter(|n| !n.is_empty()).map(Into::into),
         });
     };
     let gone = |f: usize| old.funcs[f].test && moved[f].is_none();
@@ -135,13 +138,17 @@ pub fn scan(patch: &str) -> Vec<TestChange> {
 
     let mut had: Vec<_> = (old.skips.iter())
         .filter(|s| lines[s.at].sign == '-')
-        .map(|s| match s.func.and_then(|f| moved[f]) {
-            Some(to) => (new.funcs[to].path, s.name),
-            None => (lines[s.at].path, s.name),
+        .map(|s| {
+            let to = s.func.and_then(|f| moved[f]);
+            let path = to.map_or(lines[s.at].path, |to| new.funcs[to].path);
+            (to, path, s.name)
         })
         .collect();
     for s in new.skips.iter().filter(|s| lines[s.at].sign == '+') {
-        match had.iter().position(|h| *h == (lines[s.at].path, s.name)) {
+        match had
+            .iter()
+            .position(|h| *h == (s.func, lines[s.at].path, s.name))
+        {
             Some(i) => drop(had.swap_remove(i)),
             None => add("skip_added", s.at, s.name),
         }
@@ -169,6 +176,7 @@ fn matched(lines: &[Line], old: &Side, new: &Side) -> Vec<Option<usize>> {
             if lines[f.head].sign == ' ' {
                 moved[i] = kept.get(&f.head).copied().filter(|to| fits(*to));
             } else if moved[i].is_none()
+                && !f.name.is_empty()
                 && let Some(to) = added.get_mut(f.name)
                 && let Some(at) = to
                     .iter()
@@ -246,7 +254,7 @@ fn side<'a>(lines: &[Line<'a>], sign: char) -> Side<'a> {
     let mut section = 0;
     let mut func: Option<usize> = None;
     let mut open: Option<usize> = None;
-    // The attributes or decorators above the next item: line, test, skip.
+    // The attributes above the next Rust item: line, test, skip.
     let mut marks: Vec<(usize, bool, bool)> = Vec::new();
     for (at, l) in lines.iter().enumerate() {
         if l.sign != ' ' && l.sign != sign {
@@ -272,7 +280,7 @@ fn side<'a>(lines: &[Line<'a>], sign: char) -> Side<'a> {
             }
             open = None;
         }
-        if text.starts_with("//") || (!rust && text.starts_with('#')) {
+        if text.starts_with("//") || (!rust && text.starts_with(['*', '/'])) {
             continue;
         }
         let mut code = text;
@@ -284,41 +292,31 @@ fn side<'a>(lines: &[Line<'a>], sign: char) -> Side<'a> {
             marks.push((at, test, skip));
             code = rest.trim_start();
         }
-        let skips = !rust && py_skip(text);
-        if !rust && text.starts_with('@') {
-            marks.push((at, false, skips));
-            continue;
-        }
-        let nested = func.is_some_and(|f| indent > out.funcs[f].indent);
-        let item = item(code, rust);
-        if let Some((is_fn, name)) = item {
+        let item = if rust { rust_item(code) } else { js_item(code) };
+        let test = item.as_ref().is_some_and(|i| i.test) || marks.iter().any(|m| m.1);
+        let nested = (rust || !test) && func.is_some_and(|f| indent > out.funcs[f].indent);
+        if let Some(i) = &item {
             if !nested {
-                func = is_fn.then_some(out.funcs.len());
-            }
-            if is_fn && !nested {
-                out.funcs.push(Func {
+                func = i.func.then_some(out.funcs.len());
+                out.funcs.extend(i.func.then_some(Func {
                     path: l.path,
-                    name,
+                    name: i.name,
                     indent,
-                    test: match rust {
-                        true => marks.iter().any(|m| m.1),
-                        false => name.starts_with("test"),
-                    },
+                    test,
                     head: at,
-                });
+                }));
             }
-            for (at, _, _) in marks.drain(..).filter(|m| m.2) {
-                let name = Some(name);
+            let marked = marks.drain(..).filter(|m| m.2).map(|m| m.0);
+            for at in marked.chain(i.skip.then_some(at)) {
+                let name = Some(i.name);
                 out.skips.push(Skip { func, name, at });
             }
         } else if rust && text.ends_with([';', '}']) {
             marks.clear();
+        } else if !rust && !nested && !text.starts_with([')', ']', '}']) {
+            func = None;
         }
-        if skips {
-            let name = func.map(|f| out.funcs[f].name);
-            out.skips.push(Skip { func, name, at });
-        }
-        if (rust || item.is_none()) && asserts(code, rust) {
+        if (rust && rust_asserts(code)) || (!rust && (item.is_none() || test) && js_asserts(code)) {
             out.assertions.push(Assertion {
                 func,
                 head: at,
@@ -326,72 +324,139 @@ fn side<'a>(lines: &[Line<'a>], sign: char) -> Side<'a> {
                 text: text.into(),
                 touched: l.sign != ' ',
             });
-            // A Python line that ends in `:` opens a block, not an argument list.
-            open = (rust || !text.ends_with(':')).then_some(indent);
+            open = item.is_none().then_some(indent);
         }
     }
     out
 }
 
-/// The item `code` starts, and whether it is a function.
-fn item(code: &str, rust: bool) -> Option<(bool, &str)> {
+/// What a line starts: a function or test, else a group that may hold some.
+struct Item<'a> {
+    name: &'a str,
+    func: bool,
+    test: bool,
+    skip: bool,
+}
+
+fn rust_item(code: &str) -> Option<Item<'_>> {
     let mut rest = code;
-    let before: &[&str] = match rust {
-        true => &[
-            "pub(crate) ",
-            "pub(super) ",
-            "pub ",
-            "const ",
-            "async ",
-            "unsafe ",
-        ],
-        false => &["async "],
-    };
-    for word in before {
+    for word in [
+        "pub(crate) ",
+        "pub(super) ",
+        "pub ",
+        "const ",
+        "async ",
+        "unsafe ",
+    ] {
         rest = rest.strip_prefix(word).unwrap_or(rest);
     }
-    let kinds: &[(&str, bool)] = match rust {
-        true => &[
-            ("fn ", true),
-            ("mod ", false),
-            ("impl", false),
-            ("trait ", false),
-        ],
-        false => &[("def ", true), ("class ", false)],
-    };
-    kinds.iter().find_map(|(word, is_fn)| {
-        let name = rest.strip_prefix(word)?.trim_start();
-        let end = name.find(|c| !ident(c)).unwrap_or(name.len());
-        // `fn = 1` in a string is no function.
-        (end > 0 || !is_fn).then_some((*is_fn, &name[..end]))
+    let group = ["mod ", "impl", "trait "]
+        .iter()
+        .any(|w| rest.starts_with(w));
+    // `fn = 1` in a string is no function.
+    let name = rest.strip_prefix("fn ").map_or("", leading_ident);
+    (group || !name.is_empty()).then_some(Item {
+        name,
+        func: !group,
+        test: false,
+        skip: false,
     })
+}
+
+/// A `function`, or a call of `it`, `test` or `describe`, with its
+/// modifiers: `it.skip('adds', ...)`, `test.each([1])('adds %i', ...)`.
+fn js_item(code: &str) -> Option<Item<'_>> {
+    let mut rest = code;
+    for word in ["export ", "default ", "async "] {
+        rest = rest.strip_prefix(word).unwrap_or(rest);
+    }
+    if let Some(rest) = rest.strip_prefix("function ") {
+        return Some(Item {
+            name: leading_ident(rest),
+            func: true,
+            test: false,
+            skip: false,
+        });
+    }
+    // The call after a table or a condition: its title comes there.
+    let second = |s| str::split_once(s, ")(").or(s.split_once("`(")).map(|s| s.1);
+    if code.starts_with([')', ']', '`']) {
+        return Some(Item {
+            name: title(second(code)?)?,
+            func: true,
+            test: true,
+            skip: false,
+        });
+    }
+    let (callee, args) = code.split_at(code.find(['(', '<', '`'])?);
+    let mut words = callee.split('.');
+    let base = words.next()?;
+    let modifiers: Vec<_> = words.collect();
+    let has = |any: &[&str]| modifiers.iter().any(|m| any.contains(m));
+    let group = ["describe", "suite", "xdescribe"].contains(&base) || has(&["describe"]);
+    let skips = [
+        "skip", "todo", "skipIf", "runIf", "fails", "failing", "fixme",
+    ];
+    let others = [
+        "only",
+        "each",
+        "for",
+        "concurrent",
+        "sequential",
+        "describe",
+    ];
+    if !(group || ["it", "test", "xit", "xtest"].contains(&base))
+        || !modifiers
+            .iter()
+            .all(|m| skips.contains(m) || others.contains(m))
+    {
+        return None;
+    }
+    let twice = has(&["each", "for", "skipIf", "runIf"]);
+    let name = match twice {
+        true => second(args).and_then(title),
+        false => args.strip_prefix('(').and_then(title),
+    };
+    let test = !group && (name.is_some() || !twice);
+    Some(Item {
+        name: name.unwrap_or_default(),
+        func: test,
+        test,
+        skip: base.starts_with('x') || has(&skips),
+    })
+}
+
+/// The string literal `args` starts with.
+fn title(args: &str) -> Option<&str> {
+    let quote = args.chars().next().filter(|c| "'\"`".contains(*c))?;
+    args[1..].split(quote).next()
 }
 
 fn ident(c: char) -> bool {
     c.is_alphanumeric() || c == '_'
 }
 
-/// A Rust macro call or a Python call whose name starts or ends as an
-/// assertion's does (`assert_eq!`, `prop_assert!`, `self.assertEqual(`),
-/// Python's `assert` statement or `pytest.raises(`.
-fn asserts(code: &str, rust: bool) -> bool {
-    if !rust && (code.starts_with("assert ") || code.contains("pytest.raises(")) {
-        return true;
-    }
-    let call = if rust { '!' } else { '(' };
-    code.match_indices(call).any(|(at, _)| {
+fn leading_ident(code: &str) -> &str {
+    code.split(|c| !ident(c)).next().unwrap_or_default()
+}
+
+/// A macro call named as an assertion: `assert_eq!`, `prop_assert!`.
+fn rust_asserts(code: &str) -> bool {
+    code.match_indices('!').any(|(at, _)| {
         let name = code[..at].rsplit(|c| !ident(c)).next();
         name.is_some_and(|n| n.contains("assert"))
     })
 }
 
-fn py_skip(text: &str) -> bool {
-    let calls = [
-        "mark.skip",
-        "mark.xfail",
-        "unittest.skip",
-        "pytest.skip(",
-        ".skipTest(",
-    ];
-    calls.iter().any(|c| text.contains(c))
+/// A call of `expect` or `assert`, of a method of one (`expect.soft`), or of
+/// a helper named for it (`expectTypeOf`).
+fn js_asserts(code: &str) -> bool {
+    let named = |word: &str| {
+        let helper = word.strip_prefix("expect");
+        word == "assert" || helper.is_some_and(|rest| !rest.starts_with(char::is_lowercase))
+    };
+    code.match_indices(['(', '<']).any(|(at, _)| {
+        let callee = code[..at].rsplit(|c| !ident(c) && c != '.').next();
+        callee.is_some_and(|c| c.split('.').any(named))
+    })
 }
