@@ -711,7 +711,18 @@ they stay open for the owner, as the fresh review's do. Else a tree that already
 naming the limit and `chaperone check waive review --work <id> --reason <why>`): a lens that
 fails every time would otherwise make each rerun pay for the others again, so the owner grants
 more on the commit (counted after its newest `attempts_waiver`), waives the findings, or the lane
-pushes a commit that changes the tree. Else it asks `--version` of each CLI a session on this diff uses (`claude`,
+pushes a commit that changes the tree.
+
+A session, the verifier's on a dispute included, starts only on a commit the harness does not
+already know cannot pass (#176): with no harness `diff` on the commit, `uncounted_files` over 0
+where the pipeline has the `no_uncounted_files` gate, or a newest harness `smoke` or `tests` on
+the commit that failed, the run is refused (`invalid_input`, naming what failed, nothing
+written beyond the leftover rulings and a due extra round), and `verify` stops at `review` with
+it. Tests that never ran do not refuse, as `verify` runs them after the review, nor do failed
+ones on a commit that changes no code or has a pass carried to it, which ready takes without
+them. There is no override: a new commit, or a later run of that check that passes, lifts it.
+
+Else it asks `--version` of each CLI a session on this diff uses (`claude`,
 `codex`; a lens skipped for size, below, uses none), the first of that name on `PATH`, run by its full path, reads the commit's files as
 `diff` does and their merge base in the lane's worktree, makes a fresh checkout as `tests`
 does (removed when the command ends), and reads `git diff <merge base> <commit>` there,
@@ -725,8 +736,7 @@ sessions are answered by the fallback, and the row says so (events.md, `review`)
 
 A lens whose `[limits]` holds `<lens>_min_code_lines` (v20: `codex_min_code_lines`, 200)
 is skipped when the harness `diff` on the commit counts fewer code plus test lines (`code_lines`, `removed_code` and `test_lines`: added plus removed, as #223 measured them): no session, its row
-in `lenses` says `skipped` and why, and the review can still be complete. With no harness
-`diff` on the commit, or one with `uncounted_files`, the lens runs.
+in `lenses` says `skipped` and why, and the review can still be complete.
 
 The lenses run at once, each a fresh headless session in the checkout (no lane
 variables, Claude Code's sandbox; Codex read-only, without the user's config, `.rules` files
