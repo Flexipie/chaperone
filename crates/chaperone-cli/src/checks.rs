@@ -2117,6 +2117,7 @@ fn base_merge(dir: &Path, last: &str, base: &str, head: &str) -> Result<bool, Cl
         "--remerge-diff",
         "--format=",
         "-U0",
+        "--inter-hunk-context=0",
         "--no-color",
         "--no-ext-diff",
         "--no-textconv",

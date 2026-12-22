@@ -1060,7 +1060,8 @@ fn pr_open_lists_the_findings_still_blocking_and_a_no() {
 
 /// Lane 257's over-cap path (#388): rounds after the PR opened went on past
 /// the rechecks, uncounted. Each new head `pr open` pushes after the first
-/// is a round, but not one pushed `--ci-fix` or that only merges main (#365),
+/// is a round, but not one pushed `--ci-fix` or that only merges main with no
+/// other edit (#365),
 /// and from the cap on the lane is told to hand off ready.
 #[test]
 fn pr_open_counts_rounds_since_the_pr_opened_against_the_rechecks() {
@@ -1101,6 +1102,22 @@ fn pr_open_counts_rounds_since_the_pr_opened_against_the_rechecks() {
     assert_eq!(
         rounds(4, &[]),
         json!(format!("rounds since pr open 3 of 2{ready}"))
+    );
+    // An edit beside a conflict of the merge, whatever hunks the lane's config joins.
+    git(&lane.wt, &["config", "diff.interHunkContext", "99"], &[]);
+    git(&lane.wt, &["checkout", "-q", "main"], &[]);
+    let main: &[(&str, &[u8])] = &[("lib.rs", b"a\nMAIN\n")];
+    git(&lane.wt, &["commit", "-qam", "m"], main);
+    git(&lane.wt, &["push", "-q", "origin", "main"], &[]);
+    git(&lane.wt, &["checkout", "-q", "feat"], &[]);
+    let mut merge = Command::new("git");
+    let merge = merge.arg("-C").arg(&lane.wt).args(["merge", "-q", "main"]);
+    assert!(!merge.output().unwrap().status.success(), "no conflict");
+    let resolved: &[(&str, &[u8])] = &[("lib.rs", b"EDIT\na\nMAIN\n")];
+    git(&lane.wt, &["commit", "-qam", "merge"], resolved);
+    assert_eq!(
+        rounds(0, &[]),
+        json!(format!("rounds since pr open 4 of 2{ready}"))
     );
 }
 
