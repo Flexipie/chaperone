@@ -355,6 +355,34 @@ fn pr_open_refuses_what_cannot_pass() {
     refused("1 uncounted (binary) files");
 }
 
+/// The body lists the tests the commit removed or weakened, a file's kinds
+/// together with the reason its trailer gives.
+#[test]
+fn pr_open_lists_the_test_changes() {
+    let lane = lane(&[], "");
+    let tests =
+        "#[test]\nfn a() {\n    assert!(x());\n}\n\n#[test]\nfn b() {\n    assert!(y());\n}\n";
+    let kept = "#[test]\n#[ignore]\nfn b() {\n    assert!(y());\n}\n";
+    git(
+        &lane.wt,
+        &["checkout", "-q", "main"],
+        &[("t.rs", tests.as_bytes())],
+    );
+    git(&lane.wt, &["add", "t.rs"], &[]);
+    git(&lane.wt, &["commit", "-qm", "tests"], &[]);
+    git(&lane.wt, &["push", "-q", "origin", "main"], &[]);
+    git(&lane.wt, &["checkout", "-q", "feat"], &[]);
+    git(&lane.wt, &["merge", "-q", "--no-edit", "main"], &[]);
+    let message = "less\n\nTest-change: t.rs a is gone, b is slow";
+    let files: &[(&str, &[u8])] = &[("t.rs", kept.as_bytes())];
+    git(&lane.wt, &["commit", "-qam", message], files);
+    // The fake's first `pr create` opens #7 and fails.
+    let (_, err) = lane.run("lane", &["pr", "open", "--work", "1"]);
+    let line = "- Test changes: skip_added, test_removed `t.rs` (a is gone, b is slow)\n";
+    let body = lane.file("body.md");
+    assert!(body.contains(line), "{err} {body}");
+}
+
 /// On v21 the size counts added code lines and is the review's question,
 /// never a refusal: a cleanup removing 400 lines opens its PR, and so does a
 /// diff past the cap with an asset, which its Size line counts; a binary no

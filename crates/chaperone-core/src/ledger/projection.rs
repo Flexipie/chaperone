@@ -234,6 +234,7 @@ pub(crate) fn project(
         for key in [
             "code_lines",
             "removed_code",
+            "test_changes",
             "test_lines",
             "uncounted_files",
         ] {
@@ -802,11 +803,16 @@ requires = ["quality_gate_before_pr"]
         assert_eq!(at(HEAD).get("review.complete"), &Fact::Bool(false));
         let diff = json!({"code_lines": 12, "changes_code": true});
         lane.on("diff", HEAD, "harness", diff);
-        lane.on("diff", OTHER, "harness", json!({"code_lines": 900}));
+        let other = json!({"code_lines": 900, "test_changes": 2});
+        lane.on("diff", OTHER, "harness", other);
+        let changes = at(OTHER).get("commit.test_changes").clone();
+        assert_eq!(changes, Fact::Int(2));
         // A session's word on a harness check is no harness result.
         lane.on("tests", HEAD, "session", json!({"result": "pass"}));
         let f = at("abc1234");
         assert_eq!(f.get("commit.code_lines"), &Fact::Int(12));
+        // A diff from before test changes were read says nothing of them.
+        assert_eq!(f.get("commit.test_changes"), &Fact::Absent);
         assert_eq!(f.get("commit.changes_code"), &Fact::Bool(true));
         assert_eq!(f.get("tests.passed"), &Fact::Absent);
         assert_eq!(lane.facts().get("commit.code_lines"), &Fact::Absent);

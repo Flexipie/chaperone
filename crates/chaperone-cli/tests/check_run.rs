@@ -155,8 +155,9 @@ fn a_run_measures_the_lane_commit() {
             .is_u64()
     );
     let want = json!({"check": "diff", "outcome": "ran", "head_sha": tip, "tree": tree,
-        "base": "origin/main", "profile": "added", "files": 3, "added": 3, "removed": 1, "code_lines": 2, "removed_code": 1,
-        "test_lines": 0, "changes_code": true, "uncounted_files": 1, "asset_files": 0, "files_truncated": false});
+        "base": "origin/main", "profile": "added+tc1", "files": 3, "added": 3, "removed": 1, "code_lines": 2, "removed_code": 1,
+        "test_lines": 0, "changes_code": true, "uncounted_files": 1, "asset_files": 0, "files_truncated": false,
+        "test_changes": 0, "test_changes_list": [], "test_changes_truncated": false});
     assert_eq!(p, want);
     assert_eq!(producer["kind"], "harness");
     assert!(producer["bin"].as_str().unwrap().ends_with("/chaperone"));
@@ -495,6 +496,98 @@ fn a_companion_rule_needs_its_file() {
             "{profile}: {err}"
         );
     }
+}
+
+/// A commit that removes a test or changes a snapshot (a default's or one the base
+/// profile names) is refused and writes nothing until each file has a lane
+/// commit's `Test-change` trailer with a why, which the payload then holds;
+/// a new test and a new snapshot need none. A `[test_changes]` that does not
+/// load is refused.
+#[test]
+fn a_test_change_needs_a_reason() {
+    let dir = tempfile::tempdir().unwrap();
+    let (db, wt) = (dir.path().join("ledger.db"), dir.path().join("wt"));
+    setup(dir.path());
+    let base = |profile: &[u8]| {
+        let files: &[(&str, &[u8])] = &[
+            (".chaperone/profile.toml", profile),
+            (
+                "lib.rs",
+                b"fn a() {}\n\n#[test]\nfn works() {\n    assert!(a());\n}\n",
+            ),
+            ("snapshots/help.txt", b"a\n"),
+            ("s/old.snap", b"a\n"),
+        ];
+        git(&wt, &["add", "."], files);
+        git(&wt, &["commit", "-qm", "profile"], &[]);
+        let to = ["update-ref", "refs/remotes/origin/main", "HEAD"];
+        git(&wt, &to, &[]);
+    };
+    base(b"[test_changes]\nsnapshots = [\"snapshots/**\"]\n");
+    git(&wt, &["checkout", "-qb", "feat"], &[]);
+    let id = lane(
+        &db,
+        &["--worktree", wt.to_str().unwrap(), "--branch", "feat"],
+    );
+    let diff = ["check", "run", "diff", "--work", &id];
+    let refused = || {
+        let before = events(&db);
+        let (code, err) = run(&db, &diff);
+        assert_eq!((code, &err["code"]), (1, &json!("invalid_input")), "{err}");
+        assert_eq!(events(&db), before);
+        err["message"].as_str().unwrap().to_string()
+    };
+    let new: &[(&str, &[u8])] = &[
+        ("new.rs", b"#[test]\nfn new() {\n    assert!(true);\n}\n"),
+        ("s/new.snap", b"a\n"),
+    ];
+    git(&wt, &["add", "."], new);
+    git(&wt, &["commit", "-qm", "add"], &[]);
+    let (code, out) = run(&db, &diff);
+    assert_eq!(
+        (code, &out["payload"]["test_changes"]),
+        (0, &json!(0)),
+        "{out}"
+    );
+
+    let files: &[(&str, &[u8])] = &[
+        ("lib.rs", b"fn a() {}\n"),
+        ("snapshots/help.txt", b"a\nb\n"),
+    ];
+    git(&wt, &["rm", "-q", "s/old.snap"], files);
+    git(&wt, &["commit", "-qam", "change"], &[]);
+    let why = refused();
+    let all = "test changes need a reason: test_removed lib.rs:4 works; \
+               snapshot_changed s/old.snap; snapshot_changed snapshots/help.txt; add a trailer";
+    assert!(why.contains(all), "{why}");
+    let bare = "why\n\nTest-change: lib.rs\nTest-change: s/old.snap unused\n\
+                Test-change: snapshots/help.txt a new flag";
+    git(&wt, &["commit", "-q", "--allow-empty", "-m", bare], &[]);
+    let why = refused();
+    assert!(
+        why.contains("reason: test_removed lib.rs:4 works; add"),
+        "{why}"
+    );
+    let given = "why\n\nTest-change: lib.rs works tested nothing";
+    git(&wt, &["commit", "-q", "--allow-empty", "-m", given], &[]);
+    let (code, out) = run(&db, &diff);
+    assert_eq!(code, 0, "{out}");
+    let p = &out["payload"];
+    assert_eq!(p["test_changes"], 3);
+    let snapshot = |path: &str, why: &str| json!({"kind": "snapshot_changed", "path": path, "line": null, "name": null, "reason": why});
+    let list = json!([
+        {"kind": "test_removed", "path": "lib.rs", "line": 4, "name": "works",
+         "reason": "works tested nothing"},
+        snapshot("s/old.snap", "unused"),
+        snapshot("snapshots/help.txt", "a new flag"),
+    ]);
+    assert_eq!(p["test_changes_list"], list);
+
+    git(&wt, &["checkout", "-q", "main"], &[]);
+    base(b"[test_changes]\nsnapshot = []\n");
+    git(&wt, &["checkout", "-q", "feat"], &[]);
+    let why = refused();
+    assert!(why.contains("unknown field `snapshot`"), "{why}");
 }
 
 /// Nothing to measure, git that fails and a run already on the lane are

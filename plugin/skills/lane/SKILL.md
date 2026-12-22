@@ -81,7 +81,9 @@ goes in the next handoff's `blockers`. While building and on fix rounds, run onl
 that touch the change: the full `[tests]` run is verify's, once, on the commit that would go
 ready. Each handoff's `brief.decisions` says which tests you ran and why those. Write any test
 that helps you build; keep only those the repo's bar asks for and delete the rest. Never
-delete, skip or weaken a test to get green on a real failure.
+delete, skip or weaken a test to get green on a real failure. Verify's `diff` step refuses a
+removed test, a removed or changed assertion, a new skip or a changed snapshot until a lane
+commit has the trailer `Test-change: <path> <why>` for its file; the PR body shows the reason.
 
 The smallest complete change. A bug whose cause is not plain: invoke `chaperone:diagnose` with
 the symptom, the failing command and `--fix`. Commit with short plain messages; leave the tree

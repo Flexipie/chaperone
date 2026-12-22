@@ -538,7 +538,7 @@ the tip of another branch on origin whose `gh pr list --head <branch> --state op
 key of the ledger's lane on it in the same repo, as the layer below. A lane with no worktree, a relative or missing
 one, a git call that fails or times out (not marked retryable yet), a numstat past 16 MiB and
 a base profile that is a link or no file, is not TOML (with or without `[diff]`) or whose
-`[diff]`, `[size]`, `[assets]`, `[[companions]]`, `[[review.required]]` or `[review] test_bar` does not load (a required lens
+`[diff]`, `[size]`, `[assets]`, `[test_changes]`, `[[companions]]`, `[[review.required]]` or `[review] test_bar` does not load (a required lens
 needs a `name` with no space or `:`, a non-empty `when` and a prompt; a `test_bar` must be text) are `invalid_input` and
 write nothing. So is a
 commit that breaks a companion rule of the base profile: each `[[companions]]` has a `name`
@@ -548,7 +548,18 @@ triggered it and the files it needs. A lane commit (merge base to the lane's com
 message has the trailer `No-companion: <name> <why>`, the why not empty, waives that rule, so a change that truly
 needs no doc edit says so in its history; git's log is read for it only when a rule is broken, and a log past 1 MiB refuses rather than
 read as no waiver.
-A binary older than the table ignores it. The per-file list goes to the
+A binary older than the table ignores it. So is a commit that weakens a test its merge base
+already had, while a file it does so in has no reason (#272). In the `.rs` and `.py` files it
+changes: a test function removed (or no longer marked as a test; one of the same name added
+elsewhere is a move), an assertion removed or changed (any `assert`-named macro or call, `assert`
+statement or `pytest.raises`, in a test, a helper or other code), an `ignore`, skip or xfail
+added. In any language: a snapshot file changed or deleted, one `**/*.snap`,
+`**/__snapshots__/**` or a glob in `[test_changes] snapshots` of the base profile names. Other
+languages' tests are not read. The refusal names each (the first 30); a lane commit's trailer
+`Test-change: <path> <why>`, the path as the refusal prints it and the why not empty, gives a
+file's reason, which the event and the PR body then show. It does not lower the count. A diff of
+those files past 16 MiB or a trailer log past 1 MiB refuses. A binary older than `[test_changes]`
+ignores it. The per-file list goes to the
 evidence store before the one `check.finished` that names it is written. It prints what
 `check record` prints.
 
