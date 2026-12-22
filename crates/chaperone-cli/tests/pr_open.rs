@@ -2,6 +2,7 @@
 //! bare repo, with a fake `gh` first on `PATH` that logs its argv and keeps
 //! the body it was given. Its `pr create` opens #7 and then fails, as a run
 //! that opened a PR and never recorded it; `pr list` lists #7 once opened.
+//! `api graphql` answers with the bare origin's branches, as the forge.
 
 mod common;
 
@@ -99,12 +100,19 @@ fn lane_on(pipeline: &str, create: &[&str], pr: &str) -> Lane {
     let (log, body) = (dir.path().join("gh.log"), dir.path().join("body.md"));
     let (opened, title) = (dir.path().join("opened"), dir.path().join("title"));
     let base = dir.path().join("base");
+    let origin = dir.path().join("origin.git");
+    let origin = origin.to_str().unwrap();
+    let (offline, moves) = (dir.path().join("offline"), dir.path().join("moves"));
     let gh = bin.join("gh");
     std::fs::write(
         &gh,
         format!(
             "#!/bin/sh\necho \"$*\" >> {log:?}\ncase $2 in\n\
-             list) case $* in *baseRefName*) f={base:?}; [ $4 = feat ] || f=$f-$4\n\
+             graphql) [ -e {offline:?} ] && exit 1\n\
+             b=$(echo \"$4\" | sed -n 's|.*refs/heads/\\([a-z]*\\).*|\\1|p'); b=${{b:-main}}\n\
+             echo $b $(git -C {origin:?} rev-parse $b);;\n\
+             list) [ -e {moves:?} ] && git -C {wt:?} update-ref refs/remotes/origin/main feat\n\
+             case $* in *baseRefName*) f={base:?}; [ $4 = feat ] || f=$f-$4\n\
              if [ -e $f ]; then cat $f; grep -qx fail $f && exit 1; elif [ $4 = feat ]; then echo main; fi;;\n\
              *) cat {opened:?} 2>/dev/null;; esac;;\n\
              create) cat > {body:?}; echo https://github.com/o/r/pull/7 > {opened:?}; exit 1;;\n\
@@ -114,8 +122,6 @@ fn lane_on(pipeline: &str, create: &[&str], pr: &str) -> Lane {
     .unwrap();
     let mode = std::os::unix::fs::PermissionsExt::from_mode(0o755);
     std::fs::set_permissions(&gh, mode).unwrap();
-    let origin = dir.path().join("origin.git");
-    let origin = origin.to_str().unwrap();
     git(
         dir.path(),
         &["init", "-q", "--bare", "-b", "main", origin],
@@ -146,8 +152,8 @@ fn lane_on(pipeline: &str, create: &[&str], pr: &str) -> Lane {
     assert_eq!(lane.run("lane", &create).0, 0);
     assert_eq!(lane.run("lane", &claim).0, 0);
     common::restamp(&lane.db, 1, pipeline);
-    // lean2 has no plan check to waive.
-    if pipeline != "lean2" {
+    // lean2 and lean4 have no plan check to waive.
+    if !["lean2", "lean4"].contains(&pipeline) {
         let waive = ["check", "waive", "plan", "--work", "1", "--reason", "r"];
         assert_eq!(lane.run("owner", &waive).0, 0);
     }
@@ -1087,4 +1093,133 @@ fn pr_open_counts_rounds_since_the_pr_opened_against_the_rechecks() {
         rounds(4, &[]),
         json!(format!("rounds since pr open 3 of 2{ready}"))
     );
+}
+
+/// `args` refused as `invalid_input` with each of
+/// `says` in the message and no event appended.
+fn refused(lane: &Lane, args: &[&str], says: &[&str]) {
+    let events = || -> i64 {
+        let conn = rusqlite::Connection::open(&lane.db).unwrap();
+        let sql = "SELECT count(*) FROM events";
+        conn.query_row(sql, [], |r| r.get(0)).unwrap()
+    };
+    let before = events();
+    let (code, err) = lane.run("lane", args);
+    let message = err["message"].as_str().unwrap_or_default();
+    assert_eq!((code, &err["code"]), (1, &json!("invalid_input")), "{err}");
+    assert!(says.iter().all(|s| message.contains(s)), "{args:?}: {err}");
+    assert_eq!(events(), before, "{args:?}");
+}
+
+fn forge(lane: &Lane, base: &str, to: &str) {
+    let full = format!("refs/remotes/origin/{base}");
+    git(&lane.wt, &["update-ref", &full, to], &[]);
+}
+
+/// Leaves the lane's clone an `origin` no fetch reaches.
+fn unfetchable(lane: &Lane) {
+    let args = ["remote", "set-url", "origin", "/nowhere"];
+    git(&lane.wt, &args, &[]);
+}
+
+/// A base ref moved to the lane's own head is fetched back and the diff and
+/// profile are the real base's; when the fetch cannot repair it, or the ref
+/// is deleted, every check and the smoke skip refuse. Restored, they pass.
+#[test]
+fn a_forged_base_ref_is_fetched_back_or_refused() {
+    let lane = lane_on("lean4", &["--repo", "o/r"], "");
+    let (main, head) = (
+        git(&lane.wt, &["rev-parse", "main"], &[]),
+        git(&lane.wt, &["rev-parse", "feat"], &[]),
+    );
+    let run = |check: &str| lane.run("lane", &["check", "run", check, "--work", "1"]);
+    forge(&lane, "main", &head);
+    let (code, out) = run("diff");
+    assert_eq!(code, 0, "{out}");
+    let p = &out["payload"];
+    assert_eq!(
+        (&p["files"], &p["code_lines"], &p["profile_base"]["commit"]),
+        (&json!(1), &json!(1), &json!(main))
+    );
+
+    unfetchable(&lane);
+    forge(&lane, "main", &head);
+    let shas = [&*main, &*head, "origin/main"];
+    for check in ["diff", "tests", "review", "verdict"] {
+        refused(&lane, &["check", "run", check, "--work", "1"], &shas);
+    }
+    let skip = [
+        "check",
+        "record",
+        "--work",
+        "1",
+        "--check",
+        "smoke",
+        "--head",
+        &head,
+        "--outcome",
+        "skipped",
+        "--reason",
+        "small_change",
+        "--note",
+        "n",
+    ];
+    refused(&lane, &skip, &shas);
+    git(
+        &lane.wt,
+        &["update-ref", "-d", "refs/remotes/origin/main"],
+        &[],
+    );
+    let diff = ["check", "run", "diff", "--work", "1"];
+    refused(&lane, &diff, &["base ref is missing", &main]);
+
+    forge(&lane, "main", &main);
+    for check in ["diff", "tests"] {
+        let (code, out) = run(check);
+        assert_eq!(code, 0, "{out}");
+    }
+}
+
+/// A ref moved once it was compared (here by the `gh pr list` the diff
+/// makes next) changes neither the diff nor the profile.
+#[test]
+fn a_base_ref_moved_mid_run_changes_nothing() {
+    let lane = lane(&["--repo", "o/r"], "");
+    git(&lane.wt, &["push", "-q", "origin", "feat"], &[]);
+    let main = git(&lane.wt, &["rev-parse", "main"], &[]);
+    std::fs::write(lane.dir.path().join("moves"), "").unwrap();
+    let (code, got, out) = diff(&lane, "main\n");
+    assert_eq!(code, 0, "{out}");
+    let moved = git(&lane.wt, &["rev-parse", "refs/remotes/origin/main"], &[]);
+    assert_ne!(moved, main);
+    assert_eq!(got, json!(["origin/main", 1, 1]));
+    assert_eq!(out["payload"]["profile_base"]["commit"], json!(main));
+}
+
+/// The ref of the layer below is compared too: moved to the lane's head it
+/// is fetched back, or refused when it cannot be.
+#[test]
+fn a_forged_layer_ref_is_fetched_back_or_refused() {
+    let lane = stacked(&["--repo", "o/r"], &["lower", "feat"]);
+    forge(&lane, "lower", "feat");
+    let (code, got, out) = diff(&lane, "lower\n");
+    assert_eq!(code, 0, "{out}");
+    assert_eq!(got, json!(["refs/remotes/origin/lower", 1, 1]));
+    assert!(lane.file("gh.log").contains("// \"\" --repo o/r\n"));
+    unfetchable(&lane);
+    forge(&lane, "lower", "feat");
+    let real = git(&lane.wt, &["rev-parse", "lower"], &[]);
+    let args = ["check", "run", "diff", "--work", "1"];
+    refused(&lane, &args, &["origin/lower", &real]);
+}
+
+/// A forge that does not answer is asked three times, then the check
+/// refuses rather than trust the clone's ref.
+#[test]
+fn an_unreachable_forge_refuses() {
+    let lane = lane(&["--repo", "o/r"], "");
+    std::fs::write(lane.dir.path().join("offline"), "").unwrap();
+    let args = ["check", "run", "diff", "--work", "1"];
+    refused(&lane, &args, &["o/r", "run again"]);
+    assert_eq!(lane.file("gh.log").matches("api graphql").count(), 3);
 }

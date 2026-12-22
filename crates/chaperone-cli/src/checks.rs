@@ -247,6 +247,7 @@ fn small_change(ledger: &Ledger, work: i64, head: &str, note: String) -> Result<
         return Err(refuse("the lane's pipeline takes no smoke skip".into()));
     };
     let wt = Path::new(item.worktree_path.as_deref().unwrap_or_default());
+    real_base(&item, wt, None)?;
     let (bin, deadline) = (Path::new("git"), Instant::now() + RUN_TIMEOUT);
     let Some(from) = verdict::passing_smoke(ledger, work, declares(bin, wt, "smoke", deadline)?)?
     else {
@@ -737,7 +738,7 @@ pub fn pr_open(
              the pipeline allows none"
         )));
     }
-    let base = git::base_rev(diff["base"].as_str().unwrap_or_default());
+    let base = git::base_ref(diff["base"].as_str().unwrap_or_default());
     let args = ["rev-parse", "--abbrev-ref", &base];
     let (named, _) = harness_git(&wt, &args, Instant::now() + RUN_TIMEOUT)?;
     let no_origin = || refuse(format!("the base {base} is no origin branch"));
@@ -1180,6 +1181,98 @@ struct Run {
     input: RunInput,
 }
 
+/// The name and commit of `branch` (the default branch when None) of `slug`
+/// on the forge. Three tries over about 10 s, then a refusal.
+fn forge_tip(slug: &str, branch: Option<&str>) -> Result<(String, String), CliError> {
+    let (owner, name) = slug.split_once('/').unwrap_or_default();
+    let what = branch.map_or("defaultBranchRef".into(), |b| {
+        format!("ref(qualifiedName: {})", json!(format!("refs/heads/{b}")))
+    });
+    let query = format!(
+        "query=query {{ repository(owner: {}, name: {}) {{ r: {what} {{ name target {{ oid }} }} }} }}",
+        json!(owner),
+        json!(name)
+    );
+    let jq = r#".data.repository.r | "\(.name) \(.target.oid)""#;
+    let args = ["api", "graphql", "-f", &query, "--jq", jq];
+    let ask = || child::cli("gh", OsStr::new("gh"), &args, RUN_TIMEOUT, "");
+    let mut told = ask();
+    for wait in [3, 6] {
+        if told.is_err() {
+            std::thread::sleep(Duration::from_secs(wait));
+            told = ask();
+        }
+    }
+    let of = branch.unwrap_or("default branch");
+    let told = told.map_err(|e| {
+        refuse(format!(
+            "could not read {slug}'s {of} to check this clone's base against: {e}; run again"
+        ))
+    })?;
+    match told.trim().split_once(' ') {
+        Some((name, sha)) if name != "null" => Ok((name.into(), sha.into())),
+        _ => Err(refuse(format!("{slug} has no {of} on the forge"))),
+    }
+}
+
+/// Refuses unless the base in the clone `wt` is at the forge's commit:
+/// `layer`, the branch of a stack's layer below, else the repo's default
+/// branch. A ref that differs is fetched once and compared again. One that
+/// matches is pinned ([`git::pin`]), so nothing the lane does to the ref
+/// later in this process counts. The forge's repo is the ledger's, as the
+/// clone's config is the lane's to edit; an item without one is not checked.
+fn real_base(item: &WorkItem, wt: &Path, layer: Option<&str>) -> Result<(), CliError> {
+    let Some(slug) = item.repo_slug.as_deref() else {
+        return Ok(());
+    };
+    let bin = Path::new("git");
+    let layer_ref = layer.map(|b| format!("refs/remotes/origin/{b}"));
+    let pinned = match &layer_ref {
+        Some(full) => git::pinned(full).is_some(),
+        None => git::BASES.iter().any(|b| git::pinned(b).is_some()),
+    };
+    if pinned {
+        return Ok(());
+    }
+    let ours = || -> Result<Option<(String, String)>, CliError> {
+        let deadline = Instant::now() + RUN_TIMEOUT;
+        let Some(full) = &layer_ref else {
+            let found = git::base_commit(bin, wt, deadline);
+            let found = found
+                .map_err(|_| refuse(format!("could not read the base refs in {}", wt.display())))?;
+            return Ok(found.map(|(base, sha)| (base.into(), sha)));
+        };
+        let sha = git::commit(bin, wt, full, deadline).map_err(refuse)?;
+        Ok(sha.map(|sha| (full.clone(), sha)))
+    };
+    let (mut branch, mut real) = forge_tip(slug, layer)?;
+    let mut have = ours()?;
+    let mut fetch_failed = String::new();
+    if have.as_ref().is_none_or(|(_, sha)| *sha != real) {
+        let refspec = format!("+refs/heads/{branch}:refs/remotes/origin/{branch}");
+        let args = ["fetch", "-q", "--no-tags", "origin", &refspec];
+        if let Err(CliError::Refused(Refusal::InvalidInput(why))) =
+            harness_git(wt, &args, Instant::now() + FORGE_TIMEOUT)
+        {
+            fetch_failed = format!(" ({why})");
+        }
+        (branch, real) = forge_tip(slug, layer)?;
+        have = ours()?;
+    }
+    let is = match have {
+        Some((base, sha)) if sha == real => {
+            git::pin(&base, sha);
+            return Ok(());
+        }
+        Some((base, sha)) => format!("{base} is {sha}"),
+        None => "base ref is missing".into(),
+    };
+    Err(refuse(format!(
+        "this clone's {is}, {slug}'s {branch} is {real}, after a fetch{fetch_failed}: \
+         git fetch origin {branch} (and git remote set-head origin -a), then run again"
+    )))
+}
+
 fn start_run(ledger: &Ledger, work: i64, check: &str) -> Result<Run, CliError> {
     let item = ledger.work_get(work, &ledger.now()?)??;
     let wt = item.worktree_path.as_deref();
@@ -1200,6 +1293,7 @@ fn start_run(ledger: &Ledger, work: i64, check: &str) -> Result<Run, CliError> {
     )
     .map(|(out, _)| String::from_utf8_lossy(&out).trim().to_string())
     .map_err(|_| refuse(format!("could not read {tree} in {}", wt.display())))?;
+    real_base(&item, &wt, None)?;
     let bin = std::env::current_exe().map_err(LedgerError::from)?;
     let input = RunInput {
         work,
@@ -1513,6 +1607,7 @@ pub(crate) fn changed(
     let Some(base) = stack_base(ledger, wt, item, head)? else {
         return commit_files(wt, item.base_sha.as_deref(), head);
     };
+    real_base(item, wt, base.strip_prefix("refs/remotes/origin/"))?;
     let files = git::files_since(bin, wt, &base, head, deadline, DIFF_BYTES).map_err(failed)?;
     Ok((base, files))
 }
@@ -1544,7 +1639,7 @@ fn stack_base(
     let branch = item.branch.as_deref();
     if let Some(branch) = branch
         && on_origin(wt, branch)?.is_some()
-        && let Some(base) = open_pr_base(wt, branch)?
+        && let Some(base) = open_pr_base(wt, item, branch)?
     {
         if git::BASES.contains(&&*format!("origin/{base}")) {
             return Ok(None);
@@ -1590,7 +1685,7 @@ fn stack_base(
         .lines()
         .flat_map(|sha| tips.remove(sha).unwrap_or_default())
     {
-        if open_pr_base(wt, name)?.is_some() {
+        if open_pr_base(wt, item, name)?.is_some() {
             return Ok(Some(format!("refs/remotes/origin/{name}")));
         }
     }
@@ -1605,13 +1700,16 @@ fn on_origin(wt: &Path, branch: &str) -> Result<Option<String>, CliError> {
 }
 
 /// The base branch of the open PR on `branch`, None when it has none.
-fn open_pr_base(wt: &Path, branch: &str) -> Result<Option<String>, CliError> {
+fn open_pr_base(wt: &Path, item: &WorkItem, branch: &str) -> Result<Option<String>, CliError> {
     let jq = ".[0].baseRefName // \"\"";
     let failed = |why: &str| CliError::Internal(format!("gh pr list: {why}"));
     let mut cmd = Command::new("gh");
     cmd.args(["pr", "list", "--head", branch, "--state", "open"]);
     cmd.args(["--json", "baseRefName", "--jq", jq])
         .current_dir(wt);
+    if let Some(slug) = &item.repo_slug {
+        cmd.args(["--repo", slug]);
+    }
     let deadline = Instant::now() + FORGE_TIMEOUT;
     let base = match child::run_input(&mut cmd, None, deadline, 4096) {
         Ok(done) if done.status.success() => String::from_utf8_lossy(&done.out).trim().to_string(),
