@@ -393,7 +393,7 @@ ledger.
 
 `stats` is new (#89). It prints [R11](research/r11-observability-cost-metrics.md)'s numbers for a cohort of lanes, read from the log in one statement (the cohort's events in lane order, each lane folded once); nothing is stored, so every total is a sum over events. The cohort is the lanes with a `pr.merged` whose `merged_at` is at or after `--merged-since` (`YYYY-MM-DD`, read as 00:00 UTC, or RFC 3339 UTC with milliseconds; anything else is `invalid_input`), or the `--work` ids (repeat the flag; a repeated id counts once, an unknown one is `not_found`). An empty cohort is `lanes: 0` with null medians. `data` is `{cohort, lanes}`. With `--scan-reverts` it first records each revert of a cohort lane's merged PR found on its repo's default branch (events.md "Escapes"; through `gh api`, so it needs `gh` signed in, and it is a write: `--agent`/`--session`), then prints the numbers with `reverts` known. `pipeline history --scan-reverts` does the same over every merged lane (of `--repo` when given). `escape record` (#276) writes one `escape.recorded` on the lane that merged `--pr` and answers the record as `attention record` does; a PR no lane merged is `invalid_input`, and the same `--pr` and `--fix` again replay. `--revert` records a revert, as the scan does, for one it cannot see or one that reached production.
 
-Each lane is `{id, title, kind, pipeline_id, claimed_at, merged_at, claim_to_merge_h, ready_to_merge_h, questions_open_at_merge, escapes, with_pr, merged, rating, tokens, timing, peak_context, attention, waivers, accepted_without_ref, send_back_rounds, plan_check, quality_gate, cases, size_waiver (the newest owner size waiver's `lines` and `head_sha`, null without one or after its overturn; a lane's own size reason raises nothing and is not one), over_cap (a counted harness review of the lane has `over_cap`), cut_findings (the design_tests lens's findings titled `cut:` on those reviews), size_estimate (`{estimate, measured}`: the newest `estimate` a plan check stated (an owner's plan waiver states none), as held at the lane's first harness `diff`, and that diff's `code_lines`; null when either is missing), merge_verdict, verdict_on_head, code_lines_after_review (the newest `after_review` carry's `code_lines_after_review`, null without one), head_reviewed, flat_rounds, reraised_findings, verified_findings, verified_findings_after_handoff, commits_after_handoff, sources}`:
+Each lane is `{id, title, kind, pipeline_id, claimed_at, merged_at, claim_to_merge_h, ready_to_merge_h, questions_open_at_merge, escapes, with_pr, merged, rating, tokens, timing, peak_context, attention, waivers, accepted_without_ref, send_back_rounds, plan_check, quality_gate, cases, size_waiver (the newest owner size waiver's `lines` and `head_sha`, null without one or after its overturn; a lane's own size reason raises nothing and is not one), over_cap (a counted harness review of the lane has `over_cap`), cut_findings (the design_tests lens's findings titled `cut:` on those reviews), size_estimate (`{estimate, measured}`: the newest `estimate` a plan check stated (an owner's plan waiver states none), as held at the lane's first harness `diff`, and that diff's `code_lines`; null when either is missing), merge_verdict, verdict_on_head, code_lines_after_review (the newest `after_review` carry's `code_lines_after_review`, null without one), base_merge_rounds (its complete rechecks with `base_merge`, carries aside, which no limit counts; the cohort has their sum and `lanes_with_base_merge_round`, #365), head_reviewed, flat_rounds, reraised_findings, verified_findings, verified_findings_after_handoff, commits_after_handoff, sources}`:
 
 - `claimed_at` is the first `lane.claimed` (a reopened lane keeps it, so its wait counts), `merged_at` the latest `pr.merged.merged_at`, and `claim_to_merge_h` the hours between them, only when every PR the lane held (`pr.opened` or a `changed.pr_ref.to`) has merged (`merged`).
 - `escapes` lists the lane's `escape.recorded` as `{fix, revert, reached_prod}`, in log order (events.md "Escapes").
@@ -694,15 +694,17 @@ a blocking finding a fix can settle (open or verified), the commit gets a rechec
 otherwise the newest complete harness review is carried to it (`carried_by` `after_review`, no
 session, its `verifier` row without rulings) with `code_lines_after_review`, the code lines added
 and removed to this one from the commit a session last reviewed (the newest complete harness review
-that is not an `after_review` carry) as `diff` counts code, null when that commit is not an
-ancestor or the merge base is not one of it (after a rebase or a merge of the base).
+that is not an `after_review` carry) as `diff` counts code, after a merge of the base only in the
+files the lane changes; null when that commit is not an ancestor (after a rebase).
 `verify`'s note there says, on lean2, "fix what holds and verify, which rechecks the fix (<used> of
 <n> rechecks used)" before each recheck; on lean1 "one fix, then one recheck of it (rechecks)" before the recheck, and
 after it "the recheck left them open: defer each ..." or, when every blocking finding is titled
 `owner:` or disputed, "the recheck left them open, each titled `owner:` or disputed: the owner's,
 needs you". The recheck is one session on the `recheck_lean` check, shown only the files of the
-change, the diff since the reviewed commit (the whole change after a rebase or a merge of the
-base) and that review's findings that block and are not disputed; it rules each `fixed` or
+change, the diff since the reviewed commit (the whole change after a rebase, or a merge of the
+base with any other commit; when a merge of the base is the only change since, the diff of the
+files the lane changes only, `base_merge` true on the event, and the recheck counts against no
+`rechecks` limit, #365) and that review's findings that block and are not disputed; it rules each `fixed` or
 `open` and decides yes or no, and a key not offered, one ruled twice, a blank why or no decision
 is no answer. With `[limits] recheck_findings` (lean4) it is also shown the smoke and may raise
 `blocker` and `risk` findings on the fix (events.md, `review`): the next recheck is offered them
@@ -980,7 +982,8 @@ The plan is not a step: the plan check runs before code. Like `usage report` it 
 step's in its own transactions, and none of its own. It prints `{work_id, steps, stopped,
 elapsed_ms, pr_rounds}`, `pr_rounds` on a pipeline with `[limits] rechecks` and a lane that has
 opened a PR `rounds since pr open <n> of <rechecks>` (`n` the distinct heads `pr open` pushed after
-the one it opened the PR on, less those pushed `--ci-fix`), followed from the cap on by `; at the cap: hand off ready with what
+the one it opened the PR on, less those pushed `--ci-fix` or whose only change since the last push
+is a merge of the base branch), followed from the cap on by `; at the cap: hand off ready with what
 is open listed`, else null (#388):
 `steps` is `{check, head, event_id, replayed, passed, elapsed_ms}` per step that wrote or replayed (`head`
 the commit it ran on), plus `carried_from` and `carried_by` when the step's event carried
@@ -1030,7 +1033,8 @@ point again under the same key, so a settled newer copy settles it), and a verif
 repeat is left out. A PR new to the lane is `pr.opened` with
 `head_sha` the head, as `work update --pr` records it; a push to a PR the lane holds is
 `lane.updated` with `head_sha` the head (#388), and `reason` `ci fix` with `--ci-fix` (the push
-only fixes a red CI). A gh failure is `internal`. It prints
+only fixes a red CI) or `base merge` when the head's only change since the last push is a merge of
+the base branch, which `pr open` reads from the commits (#365). A gh failure is `internal`. It prints
 `{work_id, pr, head, created, steps, pr_rounds}`, `steps` as `verify`'s without `elapsed_ms` and
 `checkout_ms`, and `pr_rounds` as `verify`'s.
 

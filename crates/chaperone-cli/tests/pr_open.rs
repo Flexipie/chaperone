@@ -1060,8 +1060,8 @@ fn pr_open_lists_the_findings_still_blocking_and_a_no() {
 
 /// Lane 257's over-cap path (#388): rounds after the PR opened went on past
 /// the rechecks, uncounted. Each new head `pr open` pushes after the first
-/// is a round, but not one pushed `--ci-fix`, and from the cap on the lane
-/// is told to hand off ready.
+/// is a round, but not one pushed `--ci-fix` or that only merges main (#365),
+/// and from the cap on the lane is told to hand off ready.
 #[test]
 fn pr_open_counts_rounds_since_the_pr_opened_against_the_rechecks() {
     let lane = lane_on("lean2", &[], "");
@@ -1086,6 +1086,14 @@ fn pr_open_counts_rounds_since_the_pr_opened_against_the_rechecks() {
     assert_eq!(rounds(0, &[]), json!("rounds since pr open 1 of 2"));
     let ci = ["--ci-fix"];
     assert_eq!(rounds(2, &ci), json!("rounds since pr open 1 of 2"));
+    git(&lane.wt, &["checkout", "-q", "main"], &[]);
+    git(&lane.wt, &["add", "main.rs"], &[("main.rs", b"m\n")]);
+    git(&lane.wt, &["commit", "-qm", "m"], &[]);
+    git(&lane.wt, &["push", "-q", "origin", "main"], &[]);
+    git(&lane.wt, &["checkout", "-q", "feat"], &[]);
+    git(&lane.wt, &["merge", "-q", "--no-edit", "main"], &[]);
+    assert_eq!(rounds(0, &[]), json!("rounds since pr open 1 of 2"));
+    assert_eq!(rounds(0, &[]), json!("rounds since pr open 1 of 2"));
     assert_eq!(
         rounds(3, &[]),
         json!(format!("rounds since pr open 2 of 2{ready}"))

@@ -2437,7 +2437,7 @@ fn a_lean1_fix_is_rechecked_once() {
 /// offered, or with a blank why, is no answer and does not use the recheck
 /// up. A recheck's no stays no, also after a merge of main, which shows it
 /// the whole change; a commit after a later merge of main carries it with
-/// no count of lines since.
+/// the count of lines since in the lane's own files.
 #[test]
 fn a_lean1_recheck_leaves_open_what_it_does_not_rule_fixed() {
     let left = "1 finding(s) still block; the recheck left them open";
@@ -2534,7 +2534,7 @@ fn a_lean1_recheck_leaves_open_what_it_does_not_rule_fixed() {
                 assert_eq!(lane.sessions(), sessions);
                 let review = lane.review();
                 assert_eq!(review["carried_by"], "after_review");
-                assert_eq!(review["code_lines_after_review"], Value::Null);
+                assert_eq!(review["code_lines_after_review"], 1);
             }
         }
     }
@@ -2725,6 +2725,70 @@ fn a_lean4_recheck_raises_the_fixs_own_bug_and_leaves_it_to_the_owner() {
     assert_eq!(lane.verify()["stopped"]["why"], "review not complete");
     let prompt = &lane.prompts("# Recheck the fix")[0];
     assert!(!prompt.contains("## The smoke"), "{prompt}");
+}
+
+/// #365: a commit whose only change since the reviewed one is a merge of main, a conflict resolved
+/// in the lane's file, is rechecked while a finding blocks, shown only what the merge changed in the
+/// lane's files, and uses no recheck. A fix with a merge of main uses one and is shown the whole
+/// change; with both used, a merge starts no session and carries its count of lines in the lane's
+/// files.
+#[test]
+fn a_merge_of_main_uses_no_recheck_on_lean4() {
+    let runs = lean("no", risk("r"), json!([]));
+    let lane = claimed_in("lean4", runs.clone(), "");
+    lane.plan("1. do it\n");
+    lane.commit();
+    lane.smoke();
+    assert_eq!(lane.verify()["stopped"]["check"], "review");
+    let first = lane.head();
+    let r = titled(&lane, "r");
+    recheck_raising(&lane, &runs, &[(&r, "open")], json!([]), "no");
+    let conflict = |main: &str, other: &str, resolved: &str| {
+        git(&lane.wt, &["checkout", "-q", "main"], &[]);
+        let files = [("lib.rs", main.as_bytes()), (other, b"OTHER\n")];
+        git(&lane.wt, &["add", other], &files);
+        git(&lane.wt, &["commit", "-qam", "m"], &[]);
+        let main = ["update-ref", "refs/remotes/origin/main", "HEAD"];
+        git(&lane.wt, &main, &[]);
+        git(&lane.wt, &["checkout", "-q", "feat"], &[]);
+        let mut merge = Command::new("git");
+        let merge = merge.arg("-C").arg(&lane.wt).args(["merge", "-q", "main"]);
+        assert!(!merge.output().unwrap().status.success(), "no conflict");
+        commit_lib(&lane, resolved);
+        lane.smoke();
+    };
+    let used = |n: i64| {
+        let why = lane.verify()["stopped"]["why"].clone();
+        let used = format!("({n} of 2 rechecks used)");
+        assert!(why.as_str().unwrap().contains(&used), "{why}");
+        lane.prompts("# Recheck the fix").pop().unwrap()
+    };
+
+    conflict("a\nMAIN\n", "other.rs", "a\nMAIN\nb\n");
+    let prompt = used(0);
+    let shown = prompt.contains("a merge of the base branch") && prompt.contains("\n+MAIN\n");
+    assert!(shown && !prompt.contains("OTHER"), "{prompt}");
+    let review = lane.review();
+    let row = (&review["base_merge"], &review["reviewed_since"]);
+    assert_eq!(row, (&json!(true), &json!(first)));
+
+    commit_lib(&lane, "a\nMAIN\nb\nfix\n");
+    merge_main(&lane, "main.rs");
+    lane.smoke();
+    let prompt = used(1);
+    assert!(prompt.contains("## The diff\n\n"), "{prompt}");
+    assert_eq!(lane.review()["base_merge"], Value::Null);
+
+    commit_lib(&lane, "a\nMAIN\nb\nfix2\n");
+    lane.smoke();
+    lane.verify();
+    let sessions = lane.sessions();
+    conflict("a\nMAIN2\n", "later.rs", "a\nMAIN2\nb\nfix2\n");
+    let why = lane.verify()["stopped"]["why"].clone();
+    let spent = "the verdict is not yes; the lane's reviews are spent";
+    assert!(why.as_str().unwrap().starts_with(spent), "{why}");
+    assert_eq!(lane.sessions(), sessions);
+    assert_eq!(lane.review()["code_lines_after_review"], 2);
 }
 
 /// The base branch's REVIEW.md (#270) reaches the review: its notes are in the prompt, the files

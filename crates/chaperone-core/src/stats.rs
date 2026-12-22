@@ -158,6 +158,8 @@ struct Lane {
     verdicts: Vec<(String, bool)>,
     /// The newest `after_review` carry's `code_lines_after_review`.
     after_review_lines: Option<i64>,
+    /// Rechecks of a merge of the base, which no cap counts.
+    base_merge_rounds: i64,
     /// Handoffs in log order: `at` and whether it is a real one (its
     /// `next_action` does not start with `reviewing`).
     handoffs: Vec<(String, bool)>,
@@ -533,6 +535,7 @@ impl Lane {
             }),
             "verdict_on_head": row.verdict_on_head,
             "code_lines_after_review": self.after_review_lines,
+            "base_merge_rounds": self.base_merge_rounds,
             "head_reviewed": known(json!(row.head_reviewed)),
             "flat_rounds": known(json!(row.flat_rounds)),
             "reraised_findings": known(json!(row.reraised)),
@@ -787,6 +790,9 @@ impl Lane {
                         })
                 {
                     return;
+                }
+                if carried.is_none() && p.get("base_merge") == Some(&Value::Bool(true)) {
+                    self.base_merge_rounds += 1;
                 }
                 let findings = p.get("findings").and_then(Value::as_array);
                 let same = findings.into_iter().flatten();
@@ -1183,6 +1189,8 @@ fn summarize(lanes: &[Lane], today: f64, scanned: bool) -> Value {
     cohort["escapes"] = escapes(false);
     cohort["reverts"] = escapes(true);
     cohort["ratings"] = json!(ratings);
+    cohort["base_merge_rounds"] = json!(lanes.iter().map(|l| l.base_merge_rounds).sum::<i64>());
+    cohort["lanes_with_base_merge_round"] = json!(count(&|l, _| l.base_merge_rounds > 0));
     let cases = |k: &str| {
         lanes
             .iter()
