@@ -162,7 +162,8 @@ const HINTS: &[(&str, &str)] = &[
     ),
     (
         "pr.merged",
-        "`chaperone work merged {work} --pr <owner/repo#N>` once the PR is merged",
+        "`chaperone work merged {work} --pr <owner/repo#N>` once its PR is merged; a lane with no \
+         PR: `chaperone verify --work {work}`",
     ),
     ("review.", "`chaperone verify --work {work}`"),
     ("tests.", "`chaperone verify --work {work}`"),

@@ -403,6 +403,19 @@ fn a_lane_lists_its_checks_and_a_denied_handoff_names_its_command() {
     assert_eq!((code, &err["code"]), (1, &json!("gate_denied")), "{err}");
     let message = err["message"].as_str().unwrap();
     assert!(message.contains("`chaperone verify --work 1`"), "{err}");
+
+    let done = lane.dir.path().join("done.json");
+    let json = json!({"summary": "s", "status": "done", "commit": head});
+    std::fs::write(&done, json.to_string()).unwrap();
+    let (_, err) = lane.run("lane", &["work", "handoff", "1", done.to_str().unwrap()]);
+    assert_eq!(err["details"]["gate"], "done_verdict", "{err}");
+    let hint = err["details"]["hint"].as_str().unwrap();
+    for command in [
+        "`chaperone work merged 1 --pr",
+        "`chaperone verify --work 1`",
+    ] {
+        assert!(hint.contains(command), "{err}");
+    }
 }
 
 /// v21 has no `tests_passed` gate: verify runs no local tests, and the
