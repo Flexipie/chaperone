@@ -2188,7 +2188,7 @@ mod tests {
                     ev(EventKind::LaneUpdated, Some(2), None, pause),
                 ),
                 (
-                    "a write needs an agent and a session",
+                    "a write needs an agent and a session (--agent/--session or DAISY_AGENT/DAISY_SESSION)",
                     &no_session,
                     AT,
                     None,

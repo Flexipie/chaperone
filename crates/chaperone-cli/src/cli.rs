@@ -277,7 +277,7 @@ impl Cmd {
             Cmd::Check(CheckCmd::Run { .. }) => Some("check run"),
             Cmd::Check(CheckCmd::Waive { .. }) => Some("check waive"),
             Cmd::Check(CheckCmd::Overturn { .. }) => Some("check overturn"),
-            Cmd::Check(CheckCmd::Prune) => None,
+            Cmd::Check(CheckCmd::List { .. } | CheckCmd::Prune) => None,
             Cmd::Verify { .. } => Some("verify"),
             Cmd::Pr(PrCmd::Open { .. }) => Some("pr open"),
             Cmd::Merge { .. } => Some("merge"),
@@ -839,6 +839,13 @@ pub enum CheckCmd {
         reason: String,
         #[command(flatten)]
         actor: ActorArgs,
+    },
+    /// Every check recorded on a lane, waivers, smokes and verdicts included,
+    /// oldest first, each with its commit, time and who recorded it; findings
+    /// is a count
+    List {
+        #[arg(long)]
+        work: i64,
     },
     /// Remove the build directories and checkouts beside the ledger of lanes
     /// that are done, cancelled, merged or not in the ledger, as every `check run`

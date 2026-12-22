@@ -60,7 +60,7 @@ Daisy's ten codes, plus two from the engine and `doctor`'s `drift`.
 | `internal` | 1 | | |
 | `runtime_unavailable` | 5 | `job_id`, `poll` | `retryable: true`. |
 | `read_only` | 1 | `command`, `mutability` | |
-| `gate_denied` | 1 | `transition`, `gate`, `fact_paths` | One `gate.denied` was appended. The failing gate id is also on stderr's message. |
+| `gate_denied` | 1 | `transition`, `gate`, `fact_paths`, `hint` | One `gate.denied` was appended. The failing gate id is also on stderr's message. `hint` (#294) names the command that passes the gate, fixed text chosen by the facts the gate read; the message ends with it. Null when no command does (an unstamped lane). |
 | `pipeline_unknown` | 1 | `pipeline_id`, `pipeline_hash` | Claim or transition on a pipeline id this binary has no document for. Writes nothing. |
 | `drift` | 1 | `findings` | `doctor` only: each mismatch as `{file, line, kind, message}`. |
 
@@ -131,6 +131,7 @@ Every write except `migrate` and `hook` also takes `--agent` and `--session`, an
 | `check run` | `diff\|tests\|review\|verdict\|plan\|smoke --work <id> [--file <plan>]` | write |
 | `check waive` | `plan --work <id> --reason <r>`, `size --work <id> [--lines <n>] --reason <r>`, `rounds --work <id> --rounds <n> --reason <r>`, `review --work <id> --reason <r>` | write |
 | `check overturn` | `plan\|size --work <id> --reason <r>` | write |
+| `check list` | `--work <id>` | read |
 | `check prune` | | read, removes directories |
 | `verify` | `--work <id> [--smoke <script>]` | write |
 | `pr open` | `--work <id> [--title <t>] [--draft] [--ci-fix]` | write, pushes, calls gh |
@@ -326,6 +327,15 @@ review's payload. `blocks` is the `no_blocking_findings` gate's rule: unsettled 
 review the count of `blocks` is `findings.open_blocking` (before that the gate stops at
 `review_complete` and the fact is absent). An incomplete review's findings, and those of other checks (an
 older plan check's included), are not listed. An unknown work id lists nothing, as `work events`.
+
+`check list` is new (#294). It prints, oldest first, every `check.finished` of the lane, waivers,
+smokes and verdicts included, as items `{event_id, at, check, outcome, head_sha, producer, agent,
+session, decision, result, exit, reason, note, lines, rounds, carried_from, findings,
+evidence_ref}`, null where the check has none. `agent` and `session` are the event's; the rest is
+the payload's (events.md, checks), `producer` its kind (`session`, `harness` or `daisy_worker`).
+`outcome` `ran` is not a pass: `result` is a harness run's `pass` or `fail`, `exit` the exit code
+of a smoke claim's script. `note` is a waiver's or a `small_change` skip's; `findings` is a count,
+their text is `finding list`'s. An unknown work id lists nothing, as `work events`.
 
 `slot run` and `slot list` are new (#351). They share the machine's heavy-job slots with every
 repo and ledger on it, so lanes run at most a few tests, simulators or backends at once. The slot

@@ -316,6 +316,7 @@ pub enum Refusal {
     /// A gate did not hold: one `gate.denied` was appended (or replayed),
     /// and the lane did not move.
     GateDenied {
+        work: Option<i64>,
         transition: String,
         gate: String,
         fact_paths: Vec<String>,
@@ -345,6 +346,7 @@ impl fmt::Display for Refusal {
                 transition,
                 gate,
                 fact_paths,
+                ..
             } => write!(
                 f,
                 "gate {gate} denies {transition}; it read {}",

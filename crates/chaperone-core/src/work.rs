@@ -1229,6 +1229,7 @@ fn item_of(applied: Applied, item: Option<Option<WorkItem>>) -> Result<WorkItem,
 fn denied(e: Event) -> Refusal {
     let p = e.payload;
     Refusal::GateDenied {
+        work: e.lane_id,
         transition: p.transition.unwrap_or_default(),
         gate: p.gate.unwrap_or_default(),
         fact_paths: p.fact_paths.unwrap_or_default(),

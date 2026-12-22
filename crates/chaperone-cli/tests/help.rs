@@ -86,6 +86,7 @@ fn help_matches_snapshots() {
             &["check", "overturn"],
             include_str!("snapshots/check-overturn.txt"),
         ),
+        (&["check", "list"], include_str!("snapshots/check-list.txt")),
         (
             &["check", "prune"],
             include_str!("snapshots/check-prune.txt"),

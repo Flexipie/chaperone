@@ -253,6 +253,35 @@ pub struct BlockingFinding {
     pub title: String,
 }
 
+/// One `check.finished` of a lane ([`Ledger::lane_checks`]): its payload's
+/// short fields, null where the check has none.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct LaneCheck {
+    pub event_id: i64,
+    pub at: String,
+    pub check: Option<String>,
+    pub outcome: Option<String>,
+    pub head_sha: Option<String>,
+    /// `session`, `harness` or `daisy_worker`.
+    pub producer: Option<String>,
+    pub agent: Option<String>,
+    pub session: Option<String>,
+    pub decision: Option<String>,
+    /// A harness run's `pass` or `fail`.
+    pub result: Option<String>,
+    /// The exit code of a smoke claim's script.
+    pub exit: Option<i64>,
+    pub reason: Option<String>,
+    /// A waiver's, or a small change smoke skip's.
+    pub note: Option<String>,
+    pub lines: Option<i64>,
+    pub rounds: Option<i64>,
+    pub carried_from: Option<i64>,
+    /// How many it raised, never their text.
+    pub findings: Option<i64>,
+    pub evidence_ref: Option<String>,
+}
+
 /// A finding of a complete harness review, of the newest plan check or of
 /// the newest daisy PR review that ran ([`Ledger::lane_findings`]).
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -618,6 +647,48 @@ impl Ledger {
             ));
         }
         Ok(out)
+    }
+
+    /// Every check recorded on lane `work`, waivers included, oldest first.
+    /// An unknown lane has none.
+    pub fn lane_checks(&self, work: i64) -> Result<Vec<LaneCheck>, LedgerError> {
+        let mut stmt = self.conn().prepare(
+            "SELECT id, at, payload_json->>'check', payload_json->>'outcome',
+                    payload_json->>'head_sha', payload_json->>'$.producer.kind',
+                    actor_agent, actor_session, payload_json->>'decision', payload_json->>'result',
+                    payload_json->>'$.run.exit', payload_json->>'reason',
+                    coalesce(payload_json->>'note', payload_json->>'$.small_change.note'),
+                    payload_json->>'lines', payload_json->>'rounds',
+                    payload_json->>'carried_from',
+                    CASE json_type(payload_json, '$.findings')
+                      WHEN 'array' THEN json_array_length(payload_json, '$.findings')
+                      ELSE payload_json->>'findings' END,
+                    payload_json->>'evidence_ref'
+               FROM events WHERE lane_id = ?1 AND kind = 'check.finished' ORDER BY id",
+        )?;
+        let rows = stmt.query_map([work], |r| {
+            Ok(LaneCheck {
+                event_id: r.get(0)?,
+                at: r.get(1)?,
+                check: r.get(2)?,
+                outcome: r.get(3)?,
+                head_sha: r.get(4)?,
+                producer: r.get(5)?,
+                agent: r.get(6)?,
+                session: r.get(7)?,
+                decision: r.get(8)?,
+                result: r.get(9)?,
+                exit: r.get(10)?,
+                reason: r.get(11)?,
+                note: r.get(12)?,
+                lines: r.get(13)?,
+                rounds: r.get(14)?,
+                carried_from: r.get(15)?,
+                findings: r.get(16)?,
+                evidence_ref: r.get(17)?,
+            })
+        })?;
+        Ok(rows.collect::<Result<_, _>>()?)
     }
 
     /// `payload` as a session's `check.finished` on lane `work`: its

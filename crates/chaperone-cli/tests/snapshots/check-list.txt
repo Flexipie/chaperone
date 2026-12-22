@@ -1,0 +1,9 @@
+Every check recorded on a lane, waivers, smokes and verdicts included, oldest first, each with its commit, time and who recorded it; findings is a count
+
+Usage: chaperone check list [OPTIONS] --work <WORK>
+
+Options:
+      --db <DB>          Path to the ledger (defaults to chaperone/ledger.db in the user data dir)
+      --work <WORK>      
+      --format <FORMAT>  Output format: json is one {ok, data, meta} object; jsonl is one item per line followed by a trailer that is the only line with an `ok` key [default: json] [possible values: json, jsonl]
+  -h, --help             Print help
