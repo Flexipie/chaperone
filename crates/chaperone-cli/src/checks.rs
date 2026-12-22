@@ -1917,6 +1917,7 @@ fn run_review(ledger: &Ledger, db: &Path, work: i64, actor: &Actor) -> Result<Ou
     if let Some(stored) = review::replay(ledger, actor, &mut input, &plan)?? {
         let disputed = review::disputes(ledger, work, &plan)?;
         if !disputed.is_empty() {
+            can_pass(ledger, &wt, work, &input.head, pipeline)?;
             let (checkout, facts) = change(ledger, db, &wt, &item, &input.head)?;
             input.checkout_ms = Some(checkout.ms);
             let started = agents(Some(ledger), plan.sessions(facts.code_lines))?;
@@ -1929,9 +1930,7 @@ fn run_review(ledger: &Ledger, db: &Path, work: i64, actor: &Actor) -> Result<Ou
         }
         return one(stored);
     }
-    if lean {
-        smoked(ledger, &wt, work, &input.head)?;
-    }
+    can_pass(ledger, &wt, work, &input.head, pipeline)?;
     let (checkout, mut facts) = change(ledger, db, &wt, &item, &input.head)?;
     input.checkout_ms = Some(checkout.ms);
     let commits = (facts.base.as_str(), input.head.as_str());
@@ -1955,17 +1954,48 @@ fn run_review(ledger: &Ledger, db: &Path, work: i64, actor: &Actor) -> Result<Ou
     )??)
 }
 
-/// Refuses a [`review::lean`] session, which decides the merge, on lane
-/// `work`'s commit `head` when its harness `diff` changes code and it has no
-/// smoke yet: a harness smoke that passed when the base profile declares
-/// `[smoke]`, else the lane's smoke claim, or one carried or skipped to it
-/// (`smoke.from`), as the ready gate reads them. So
+/// Refuses a review session on lane `work`'s commit `head` when the harness
+/// holds that it cannot pass as it is: no `diff`, uncounted files the
+/// pipeline gates on, or a smoke or tests that failed. Tests that never ran
+/// do not refuse, as `verify` runs them after the review, nor do failed ones
+/// the ready gate does not need (a pipeline with no tests gate, no code
+/// changed, or a pass carried to it).
+/// A [`review::lean`] session, which decides the merge, also needs a smoke
+/// on a commit that changes code: a harness smoke that passed when the base
+/// profile declares `[smoke]`, else the lane's smoke claim, or one carried
+/// or skipped to it (`smoke.from`), as the ready gate reads them. So
 /// a decision cannot be caused by running early, as the verdict's cannot.
-fn smoked(ledger: &Ledger, wt: &Path, work: i64, head: &str) -> Result<(), CliError> {
+fn can_pass(
+    ledger: &Ledger,
+    wt: &Path,
+    work: i64,
+    head: &str,
+    pipeline: &Pipeline,
+) -> Result<(), CliError> {
     let facts = ledger.project(work, Some(head))?;
-    if matches!(facts.get("commit.changes_code"), Fact::Bool(false))
-        || matches!(facts.get("smoke.from"), Fact::Str(_))
+    let Fact::Bool(changes_code) = *facts.get("commit.changes_code") else {
+        return Err(refuse(format!(
+            "commit {head} has no harness diff: `chaperone check run diff --work {work}` first"
+        )));
+    };
+    if pipeline.gates.contains_key("no_uncounted_files")
+        && let Fact::Int(n @ 1..) = facts.get("commit.uncounted_files")
     {
+        return Err(refuse(format!(
+            "commit {head} has {n} uncounted (binary) files no `[assets]` glob names; the \
+             pipeline allows none, so no review runs on it"
+        )));
+    }
+    let needs_tests =
+        runs_tests(pipeline) && changes_code && facts.get("tests.carried") != &Fact::Bool(true);
+    for (check, needed) in [("smoke", true), ("tests", needs_tests)] {
+        if needed && facts.get(&format!("{check}.passed")) == &Fact::Bool(false) {
+            let run = verdict::newest(ledger, work, check, head)?;
+            let why = run.map_or(format!("{check} failed"), |(_, p)| failed(check, &json!(p)));
+            return Err(refuse(format!("no review runs on commit {head}: {why}")));
+        }
+    }
+    if !review::lean(pipeline) || !changes_code || matches!(facts.get("smoke.from"), Fact::Str(_)) {
         return Ok(());
     }
     let (fact, lacks) = match declares(Path::new("git"), wt, "smoke", Instant::now() + RUN_TIMEOUT)?
