@@ -189,6 +189,7 @@ pub fn check(ledger: &Ledger, db: &Path, cmd: CheckCmd) -> Result<Outcome, CliEr
             let head = lane_head(&ledger.work_get(work, &ledger.now()?)??)?;
             one(ledger.check_overturn(&actor.resolve(), work, &head, check, &reason)??)
         }
+        CheckCmd::List { work } => items(ledger.lane_checks(work)?),
         CheckCmd::Prune => one(sweep(ledger, db)?),
     }
 }

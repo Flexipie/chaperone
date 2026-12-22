@@ -361,6 +361,50 @@ fn a_lane_is_ready_only_on_a_commit_verify_passed() {
     assert_eq!(lane.handoff().0, 0);
 }
 
+/// `check list` shows a lane's waiver and smoke with their commit, time and
+/// producer, and a ready handoff verify has not run for is refused with the
+/// command that runs it.
+#[test]
+fn a_lane_lists_its_checks_and_a_denied_handoff_names_its_command() {
+    let lane = claimed_in("lean4", claude(json!({"findings": []}), json!([])), "");
+    lane.commit();
+    let waive = "check waive rounds --work 1 --rounds 3 --reason why";
+    let waive: Vec<_> = waive.split(' ').collect();
+    assert_eq!(lane.run("owner", &waive).0, 0);
+    lane.smoke();
+
+    let mut list = Command::new(BIN);
+    let list = list.arg("--db").arg(&lane.db);
+    let out = list.args(["check", "list", "--work", "1"]).output();
+    let out: Value = serde_json::from_slice(&out.unwrap().stdout).unwrap();
+    let rows = out["data"]["items"].as_array().unwrap();
+    let head = lane.head();
+    let row = |r: &Value| {
+        json!([
+            r["check"],
+            r["head_sha"],
+            r["producer"],
+            r["agent"],
+            r["rounds"],
+            r["note"],
+            r["exit"]
+        ])
+    };
+    assert_eq!(
+        rows.iter().map(row).collect::<Vec<_>>(),
+        [
+            json!(["rounds_waiver", head, "session", "owner", 3, "why", null]),
+            json!(["smoke", head, "session", "lane", null, null, 0]),
+        ]
+    );
+    assert!(rows.iter().all(|r| r["at"].is_string()), "{out}");
+
+    let (code, err) = lane.handoff();
+    assert_eq!((code, &err["code"]), (1, &json!("gate_denied")), "{err}");
+    let message = err["message"].as_str().unwrap();
+    assert!(message.contains("`chaperone verify --work 1`"), "{err}");
+}
+
 /// v21 has no `tests_passed` gate: verify runs no local tests, and the
 /// verdict runs on a commit with a complete review and no `tests` result.
 /// A plan with no case and a verdict with nothing a user would meet write
@@ -2941,6 +2985,11 @@ fn a_lean3_lane_carries_or_skips_a_smoke() {
     assert_eq!(
         (code, &err["details"]["gate"]),
         (1, &json!("smoke_or_no_code"))
+    );
+    let hint = err["details"]["hint"].as_str().unwrap();
+    assert!(
+        hint.contains("`chaperone verify --work 1 --smoke <script>`"),
+        "{err}"
     );
     refused(&[], "--note");
     assert_eq!(skip(&["--note", "one line"]).0, 0);

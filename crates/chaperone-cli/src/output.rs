@@ -131,6 +131,52 @@ fn body(code: &'static str, message: String, details: Option<Value>) -> ErrorBod
     }
 }
 
+/// What passes a denied gate, by a fact it read: the first row whose prefix
+/// one of its fact paths has. `{work}` is the lane's id.
+const HINTS: &[(&str, &str)] = &[
+    (
+        "commit.uncounted_files",
+        "`chaperone verify --work {work}` when it has not run on this commit; else name each \
+         uncounted file in the base profile's `[assets]`, or remove it",
+    ),
+    (
+        "findings.open_blocking",
+        "fix each finding `chaperone finding list --work {work}` shows with `blocks` true and \
+         commit, then `chaperone verify --work {work}`; one the lane cannot fix: \
+         `chaperone finding waive <event> <key> --kind deferred --ref <rule or issue> --reason <why>`",
+    ),
+    (
+        "plan_check.",
+        "`chaperone check run plan --work {work} --file <plan>` before any code, or \
+         `chaperone check waive plan --work {work} --reason <why>` after",
+    ),
+    (
+        "smoke.",
+        "`chaperone verify --work {work} --smoke <script>`, without `--smoke` where the base \
+         profile declares `[smoke]`",
+    ),
+    (
+        "pr_review.unlabelled",
+        "`chaperone finding label <event> <key> --outcome <outcome> --reason <why>` for each \
+         `pr_review` finding `chaperone finding list --work {work}` shows with no `outcome`",
+    ),
+    (
+        "pr.merged",
+        "`chaperone work merged {work} --pr <owner/repo#N>` once the PR is merged",
+    ),
+    ("review.", "`chaperone verify --work {work}`"),
+    ("tests.", "`chaperone verify --work {work}`"),
+    ("verdict.", "`chaperone verify --work {work}`"),
+];
+
+fn hint(fact_paths: &[String], work: Option<i64>) -> Option<String> {
+    let (_, hint) = HINTS
+        .iter()
+        .find(|(prefix, _)| fact_paths.iter().any(|p| p.starts_with(prefix)))?;
+    let work = work.map_or("<id>".into(), |id| id.to_string());
+    Some(hint.replace("{work}", &work))
+}
+
 impl ErrorBody {
     pub fn from_cli(e: &CliError) -> ErrorBody {
         match e {
@@ -163,16 +209,25 @@ impl ErrorBody {
                     Some(json!({ "pipeline_id": pipeline_id, "pipeline_hash": pipeline_hash })),
                 ),
                 Refusal::GateDenied {
+                    work,
                     transition,
                     gate,
                     fact_paths,
-                } => body(
-                    "gate_denied",
-                    r.to_string(),
-                    Some(json!({
-                        "transition": transition, "gate": gate, "fact_paths": fact_paths
-                    })),
-                ),
+                } => {
+                    let hint = hint(fact_paths, *work);
+                    let message = match &hint {
+                        Some(hint) => format!("{r}. To pass it: {hint}"),
+                        None => r.to_string(),
+                    };
+                    body(
+                        "gate_denied",
+                        message,
+                        Some(json!({
+                            "transition": transition, "gate": gate, "fact_paths": fact_paths,
+                            "hint": hint
+                        })),
+                    )
+                }
             },
             CliError::Ledger(l) => {
                 let mismatch = |found: Value, hint: &str| {

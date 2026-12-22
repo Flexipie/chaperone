@@ -321,6 +321,7 @@ pub fn tree(head: &str) -> &'static str {
 
 pub fn denied(gate: &str, fact_paths: &[&str]) -> Result<i64, Refusal> {
     Err(Refusal::GateDenied {
+        work: Some(1),
         transition: "handoff".into(),
         gate: gate.into(),
         fact_paths: fact_paths.iter().map(|s| s.to_string()).collect(),
