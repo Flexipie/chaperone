@@ -1111,8 +1111,10 @@ fn pr_open_counts_rounds_since_the_pr_opened_against_the_rechecks() {
     git(&lane.wt, &["push", "-q", "origin", "main"], &[]);
     git(&lane.wt, &["checkout", "-q", "feat"], &[]);
     let mut merge = Command::new("git");
-    let merge = merge.arg("-C").arg(&lane.wt).args(["merge", "-q", "main"]);
-    assert!(!merge.output().unwrap().status.success(), "no conflict");
+    merge.arg("-C").arg(&lane.wt);
+    merge.args(["-c", "user.name=t", "-c", "user.email=t@t", "merge", "main"]);
+    let out = String::from_utf8(merge.output().unwrap().stdout).unwrap();
+    assert!(out.contains("CONFLICT"), "{out}");
     let resolved: &[(&str, &[u8])] = &[("lib.rs", b"EDIT\na\nMAIN\n")];
     git(&lane.wt, &["commit", "-qam", "merge"], resolved);
     assert_eq!(
