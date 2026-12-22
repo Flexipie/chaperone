@@ -89,10 +89,20 @@ fn a_cancelled_handoff_stops_what_runs_in_the_worktree() {
             .args(["-c", &script])
             .current_dir(cwd)
             .output();
-        String::from_utf8(out.unwrap().stdout)
-            .unwrap()
-            .trim()
-            .into()
+        let pid = String::from_utf8(out.unwrap().stdout).unwrap();
+        let pid = pid.trim().to_string();
+        // Until perl's setsid it is in the caller's group, which is spared.
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        loop {
+            let mut ps = Command::new("ps");
+            let ps = ps.args(["-o", "command=", "-p", &pid]).output();
+            let ps = ps.unwrap().stdout;
+            if String::from_utf8_lossy(&ps).trim() == "sleep 600" {
+                return pid;
+            }
+            assert!(std::time::Instant::now() < until, "{pid} never started");
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
     };
     let alive = |pid: &str| {
         Command::new("/bin/kill")

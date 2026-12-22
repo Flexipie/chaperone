@@ -4,7 +4,7 @@
 use std::path::Path;
 use std::time::Instant;
 
-use chaperone_core::git::{BASES, Failure, git};
+use chaperone_core::git::{BASES, Failure, base_commit, git};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 
@@ -47,8 +47,7 @@ pub struct Tests {
 }
 
 /// The `[tests]` or `[smoke]` of a base branch's profile, the sha256 of the profile's
-/// text, and the base and the commit it pointed at, so a reader can compare
-/// them with the real remote: the lane's own clone holds that ref.
+/// text, and the base and the commit it was read at.
 #[derive(Debug)]
 pub struct BaseTests {
     pub tests: Tests,
@@ -473,8 +472,8 @@ pub fn review_notes(
 }
 
 /// [`REPO_PROFILE`] at the commit the first of [`BASES`] this clone has
-/// points at; None when there is no base or it has no such file. The
-/// bases are read as remote refs by their full names, so a local branch
+/// points at, or the commit [`chaperone_core::git::pin`] gave it; None
+/// when there is no base or it has no such file. The bases are read as remote refs by their full names, so a local branch
 /// called `origin/main` is not one, and what the worktree or the index
 /// holds at the path changes nothing.
 fn base_profile(bin: &Path, dir: &Path, deadline: Instant) -> Result<Option<BaseProfile>, Error> {
@@ -489,29 +488,22 @@ fn base_file(
     path: &str,
     limit: usize,
 ) -> Result<Option<BaseProfile>, Error> {
+    let failed = |name: &str, e: Failure| match e {
+        Failure::TimedOut => Error::Internal(format!("git {name}: timed out")),
+        Failure::BadRevision => Error::Invalid(format!("git {name}: a commit this clone lacks")),
+        Failure::Other(e) => Error::Invalid(e),
+    };
     let call = |args: &[&str]| match git(bin, dir, args, deadline, limit) {
         Ok((out, false)) => Ok(String::from_utf8_lossy(&out).into_owned()),
         Ok((_, true)) => Err(Error::Invalid(format!(
             "{path}: git {} output past {limit} bytes",
             args[0]
         ))),
-        Err(Failure::TimedOut) => Err(Error::Internal(format!("git {}: timed out", args[0]))),
-        Err(Failure::BadRevision) => Err(Error::Invalid(format!(
-            "git {}: a commit this clone lacks",
-            args[0]
-        ))),
-        Err(Failure::Other(e)) => Err(Error::Invalid(e)),
+        Err(e) => Err(failed(args[0], e)),
     };
-    let refs = BASES.map(|base| format!("refs/remotes/{base} "));
-    let mut args = vec!["for-each-ref", "--format=%(refname) %(objectname)"];
-    args.extend(refs.iter().map(|r| r.trim_end()));
-    let have = call(&args)?;
     // The commit is read once and used below, so the profile is the one at
     // the commit recorded even if the ref moves meanwhile.
-    let found = BASES.iter().zip(&refs).find_map(|(base, full)| {
-        let commit = have.lines().find_map(|l| l.strip_prefix(full.as_str()))?;
-        Some((*base, commit.to_string()))
-    });
+    let found = base_commit(bin, dir, deadline).map_err(|e| failed("for-each-ref", e))?;
     let Some((base, commit)) = found else {
         return Ok(None);
     };
