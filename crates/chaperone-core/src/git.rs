@@ -170,6 +170,9 @@ fn command(bin: &Path, wt: &Path) -> Command {
         .env("GIT_TERMINAL_PROMPT", "0")
         // A replace ref would make a commit read as another's tree.
         .env("GIT_NO_REPLACE_OBJECTS", "1")
+        // So would the clone's `info/grafts`. A path that cannot exist:
+        // git prints a deprecation hint for any graft file it can open.
+        .env("GIT_GRAFT_FILE", "/dev/null/none")
         // Messages in English, so a missing revision is recognised.
         .env("LC_ALL", "C")
         // It beats `-U`: no caller's context width hides a moved line.

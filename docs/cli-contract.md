@@ -553,7 +553,8 @@ commits or the failure, and nothing is written: run it again once the ref or the
 right. A base that matched is read at that commit until the command ends, wherever its ref moves
 meanwhile. A stack's layer has the branch below it compared the same way, and its `gh pr list`
 calls name `repo_slug`. An item with no `repo_slug` is not compared: its base is whatever the
-clone's ref says. The lane runs as the same user, so a `gh` or a binary it replaced on its own
+clone's ref says. The harness's git calls ignore the clone's replace refs and `info/grafts`,
+which would fake the history a merge base is found in. The lane runs as the same user, so a `gh` or a binary it replaced on its own
 `PATH` is outside what this catches.
 
 `check run tests` takes the same lock and reads the commit the same way, then the `[tests]`

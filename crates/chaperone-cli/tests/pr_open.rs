@@ -1196,6 +1196,29 @@ fn a_base_ref_moved_mid_run_changes_nothing() {
     assert_eq!(out["payload"]["profile_base"]["commit"], json!(main));
 }
 
+/// Neither a graft in the lane's clone that makes the lane's head the
+/// base's parent, so their merge base, nor a replace ref that gives the
+/// base the lane's tree empties the diff.
+#[test]
+fn a_faked_history_does_not_change_the_diff() {
+    let lane = lane(&["--repo", "o/r"], "");
+    let rev = |r: &str| git(&lane.wt, &["rev-parse", r], &[]);
+    let (main, head) = (rev("main"), rev("feat"));
+    let grafts = lane.wt.join(".git/info/grafts");
+    std::fs::write(&grafts, format!("{main} {head}\n")).unwrap();
+    assert_eq!(git(&lane.wt, &["merge-base", "main", "feat"], &[]), head);
+    let (code, got, out) = diff(&lane, "");
+    assert_eq!((code, got), (0, json!(["origin/main", 1, 1])), "{out}");
+
+    std::fs::remove_file(&grafts).unwrap();
+    git(&lane.wt, &["commit", "-q", "--amend", "-m", "again"], &[]);
+    let fake = git(&lane.wt, &["commit-tree", "-m", "fake", "feat^{tree}"], &[]);
+    git(&lane.wt, &["replace", &main, &fake], &[]);
+    assert_eq!(git(&lane.wt, &["diff", "main", "feat"], &[]), "");
+    let (code, got, out) = diff(&lane, "");
+    assert_eq!((code, got), (0, json!(["origin/main", 1, 1])), "{out}");
+}
+
 /// The ref of the layer below is compared too: moved to the lane's head it
 /// is fetched back, or refused when it cannot be.
 #[test]
