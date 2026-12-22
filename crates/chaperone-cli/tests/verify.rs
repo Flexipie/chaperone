@@ -2811,14 +2811,15 @@ fn base_profile(l: &Lane, profile: &str) {
 
 /// A review starts no session and writes nothing on a commit with no
 /// harness diff, or whose harness tests or smoke failed, and names what
-/// failed. Failed tests do not hold a commit that changes no code, which
-/// ready takes without them.
+/// failed. Failed tests do not hold a commit ready takes without them: one
+/// that changes no code, or on a pipeline with no tests gate.
 #[test]
 fn a_commit_that_cannot_pass_gets_no_review_session() {
-    for (pipeline, check, code) in [
-        ("lean4", "tests", true),
-        ("lean4", "tests", false),
-        ("v21", "smoke", true),
+    for (pipeline, check, code, holds) in [
+        ("lean4", "tests", true, true),
+        ("lean4", "tests", false, false),
+        ("v21", "tests", true, false),
+        ("v21", "smoke", true, true),
     ] {
         let lane = claimed_in(pipeline, lean("yes", json!([]), json!([])), "");
         let profile = format!("[{check}]\ncommands = [[\"test\", \"!\", \"-f\", \"docs/fail\"]]\n");
@@ -2846,7 +2847,7 @@ fn a_commit_that_cannot_pass_gets_no_review_session() {
         refused("has no harness diff");
         assert_eq!(run("diff").0, 0);
         assert_eq!(run(check).1["payload"]["result"], "fail");
-        if code {
+        if holds {
             let failed = format!(r#"{check} failed: ["test","!","-f","docs/fail"] exited 1"#);
             refused(&failed);
             git(&lane.wt, &["rm", "-q", "docs/fail"], &[]);

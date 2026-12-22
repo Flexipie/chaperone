@@ -1958,7 +1958,8 @@ fn run_review(ledger: &Ledger, db: &Path, work: i64, actor: &Actor) -> Result<Ou
 /// holds that it cannot pass as it is: no `diff`, uncounted files the
 /// pipeline gates on, or a smoke or tests that failed. Tests that never ran
 /// do not refuse, as `verify` runs them after the review, nor do failed ones
-/// the ready gate does not need (no code changed, or a pass carried to it).
+/// the ready gate does not need (a pipeline with no tests gate, no code
+/// changed, or a pass carried to it).
 /// A [`review::lean`] session, which decides the merge, also needs a smoke
 /// on a commit that changes code: a harness smoke that passed when the base
 /// profile declares `[smoke]`, else the lane's smoke claim, or one carried
@@ -1985,7 +1986,8 @@ fn can_pass(
              pipeline allows none, so no review runs on it"
         )));
     }
-    let needs_tests = changes_code && facts.get("tests.carried") != &Fact::Bool(true);
+    let needs_tests =
+        runs_tests(pipeline) && changes_code && facts.get("tests.carried") != &Fact::Bool(true);
     for (check, needed) in [("smoke", true), ("tests", needs_tests)] {
         if needed && facts.get(&format!("{check}.passed")) == &Fact::Bool(false) {
             let run = verdict::newest(ledger, work, check, head)?;

@@ -719,8 +719,8 @@ where the pipeline has the `no_uncounted_files` gate, or a newest harness `smoke
 the commit that failed, the run is refused (`invalid_input`, naming what failed, nothing
 written beyond the leftover rulings and a due extra round), and `verify` stops at `review` with
 it. Tests that never ran do not refuse, as `verify` runs them after the review, nor do failed
-ones on a commit that changes no code or has a pass carried to it, which ready takes without
-them. There is no override: a new commit, or a later run of that check that passes, lifts it.
+ones that ready does not need: on a pipeline with no `tests_or_no_code` gate (v21, lean1, lean2),
+or on a commit that changes no code or has a pass carried to it. There is no override: a new commit, or a later run of that check that passes, lifts it.
 
 Else it asks `--version` of each CLI a session on this diff uses (`claude`,
 `codex`; a lens skipped for size, below, uses none), the first of that name on `PATH`, run by its full path, reads the commit's files as
