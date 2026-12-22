@@ -254,6 +254,17 @@ fn an_edit_is_flagged_for_what_it_does_to_a_test() {
         ("it('adds'", "it.skip('adds'", &["skip_added t.ts:8 adds"]),
         ("it('adds'", "it.only('adds'", &["skip_added t.ts:8 adds"]),
         ("it('adds'", "fit('adds'", &["skip_added t.ts:8 adds"]),
+        ("test.each([", "fit.each([", &["skip_added t.ts:14 -"]),
+        (
+            "import",
+            "fit.each`\n  a\n  ${1}\n`('is $a', ({ a }) => {});\nimport",
+            &["skip_added t.ts:1 -"],
+        ),
+        (
+            "import",
+            "fit(c.name, () => {});\nimport",
+            &["skip_added t.ts:1 -"],
+        ),
         (
             "import",
             "fit(bounds);\nfooTest.describe('x', () => {});\nimport",

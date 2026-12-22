@@ -450,8 +450,9 @@ fn js_item(code: &str) -> Option<Item<'_>> {
         true => second(args).and_then(title),
         false => args.strip_prefix('(').and_then(title),
     };
-    // App code has a `fit(bounds)` of its own.
-    if base == "fit" && name.is_none() {
+    // App code has a `fit(bounds)` of its own; a test's takes a callback.
+    let callback = args.contains("=>") || args.contains("function");
+    if base == "fit" && modifiers.is_empty() && name.is_none() && !callback {
         return None;
     }
     let test = !group && (name.is_some() || !twice);
