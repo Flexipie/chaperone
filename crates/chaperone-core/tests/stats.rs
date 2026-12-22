@@ -1181,3 +1181,50 @@ fn tokens_split_by_account() {
         [json!(960), json!(490), json!(990), json!(1990)]
     );
 }
+
+/// A lane's cases are its newest `cases` event's, its send-backs counted
+/// over all of them; a lane with none reads null and adds nothing.
+#[test]
+fn a_lanes_cases_are_its_newest_events() {
+    let (_dir, _path, ledger) = common::ledger();
+    let (id, none) = (lane(&ledger), lane(&ledger));
+    let cases = |shown: [&str; 4], would_meet: Value, to_owner: Value, sent_back: bool| {
+        let cases = shown.map(|s| json!({"id": "c", "how": "run", "shown": s}));
+        let event = Mutation::Event {
+            kind: EventKind::CheckFinished,
+            lane_id: Some(id),
+            spec_id: None,
+            payload: serde_json::from_value(json!({"check": "cases", "outcome": "ran",
+                "head_sha": HEAD, "producer": {"kind": "harness", "bin": "chaperone",
+                "version": "0"}, "cases": cases, "would_meet": would_meet,
+                "to_owner": to_owner, "sent_back": sent_back}))
+            .unwrap(),
+        };
+        committed(ledger.apply(&actor("h"), None, AT, event).unwrap());
+    };
+    let first = ["missing", "missing", "test", "hand"];
+    cases(first, json!(["m"]), json!(["a", "b", "h", "m"]), true);
+    cases(
+        ["run", "missing", "test", "hand"],
+        json!([]),
+        json!(["b", "h"]),
+        false,
+    );
+    let out = stats(&ledger, Cohort::Work(vec![id, none]));
+    let want = json!({"test": 1, "run": 1, "hand": 1, "missing": 1, "would_meet": 0,
+        "to_owner": 2, "sent_back": 1});
+    assert_eq!(out["lanes"][0]["cases"], want);
+    assert_eq!(out["lanes"][1]["cases"], Value::Null);
+    let cohort = &out["cohort"];
+    assert_eq!(
+        cohort["cases"],
+        json!({"test": 1, "run": 1, "hand": 1, "missing": 1})
+    );
+    for (field, n) in [
+        ("lanes_with_cases", 1),
+        ("cases_to_owner", 2),
+        ("lanes_cases_sent_back", 1),
+    ] {
+        assert_eq!(cohort[field], n, "{field}");
+    }
+}

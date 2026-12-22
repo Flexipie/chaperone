@@ -68,6 +68,8 @@ const STATUS_TIMEOUT: Duration = FORGE_TIMEOUT;
 const TAIL_BYTES: usize = 16 * 1024;
 /// A plan file: a document a person reads, far above any real one.
 const PLAN_BYTES: usize = 64 * 1024;
+/// A `CHAPERONE_PROFILE` file past this is refused, as the repo's profile is.
+const USER_PROFILE_BYTES: usize = 1024 * 1024;
 /// A smoke evidence file: a log or an output; the store keeps its end.
 const EVIDENCE_BYTES: usize = 1024 * 1024;
 /// The numstat's output; a cut list would count too little, so past it the
@@ -328,6 +330,7 @@ pub fn verify(
         Ok(spends && facts.get("review.spent") == &Fact::Bool(true))
     };
     let send_backs = pipeline.limits.get(cases::SEND_BACKS).copied();
+    let lean = review::lean(pipeline);
     let mut would_meet = Vec::new();
     // A spent lane's no stops verify only after `cases`, so its cases still reach the owner.
     let mut spent_no = None;
@@ -414,7 +417,7 @@ pub fn verify(
             "tests" | "smoke" => run_tests(ledger, db, work, actor, check),
             _ => {
                 let n = send_backs.unwrap_or_default();
-                match run_cases(ledger, db, work, actor, n, &would_meet).transpose() {
+                match run_cases(ledger, db, work, actor, n, (&would_meet, lean)).transpose() {
                     Some(ran) => ran,
                     None => break,
                 }
@@ -459,7 +462,7 @@ pub fn verify(
             }
             "verdict" if p["decision"] != "yes" => "the verdict is not yes".into(),
             "tests" | "smoke" if p["result"] != "pass" => failed(check, p),
-            "cases" if p["sent_back"] == true => sent_back(p, head),
+            "cases" if p["sent_back"] == true => sent_back(p, head, lean),
             _ => String::new(),
         };
         let no = check == "verdict" && spent_no.is_some();
@@ -543,18 +546,19 @@ fn at_cap(ledger: &Ledger, item: &WorkItem, work: i64) -> Result<String, CliErro
 }
 
 /// `verify`'s last step: [`cases::record`] on the lane's commit with the
-/// verdict's `would_meet`; none when it writes nothing.
+/// verdict's `would_meet` and whether that verdict is copied from the
+/// review; none when it writes nothing.
 fn run_cases(
     ledger: &Ledger,
     db: &Path,
     work: i64,
     actor: &Actor,
     send_backs: i64,
-    would_meet: &[String],
+    (would_meet, copied): (&[String], bool),
 ) -> Result<Option<Outcome>, CliError> {
     let Run { input, .. } = start_run(ledger, work, cases::CHECK)?;
     let shown = cases::shown(ledger, &Evidence::beside(db), work, &input.head)?;
-    let recorded = cases::record(ledger, actor, input, send_backs, shown, would_meet)??;
+    let recorded = cases::record(ledger, actor, input, send_backs, shown, would_meet, copied)??;
     recorded.map(one).transpose()
 }
 
@@ -601,8 +605,9 @@ fn failed(check: &str, p: &Value) -> String {
     format!("{check} failed: {what}; its output: chaperone evidence show {output}")
 }
 
-/// Why `verify` stops at a `cases` `p` that sent the lane back on `head`.
-fn sent_back(p: &Value, head: &str) -> String {
+/// Why `verify` stops at a `cases` `p` that sent the lane back on `head`;
+/// a `would_meet` of a verdict `copied` from the review is not the lane's.
+fn sent_back(p: &Value, head: &str, copied: bool) -> String {
     let list = |k: &str| p[k].as_array().cloned().unwrap_or_default();
     let missing: Vec<_> = list("cases")
         .into_iter()
@@ -620,7 +625,7 @@ fn sent_back(p: &Value, head: &str) -> String {
             missing.join(", ")
         );
     }
-    if !meet.is_empty() {
+    if !meet.is_empty() && !copied {
         why += &format!(
             " not proven and the verdict says a user or production would meet them: {};",
             meet.join("; ")
@@ -2219,7 +2224,8 @@ fn run_verdict(ledger: &Ledger, db: &Path, work: i64, actor: &Actor) -> Result<O
 /// `check run plan`: the pipeline must name a `plan` check, and the lane's
 /// commit must change no code file against its base, as `diff` counts
 /// code, or the run is refused and names the owner's waiver; so is a base
-/// profile whose `[cases]` does not load (`case_catalogue`). Then the plan
+/// profile whose `[cases]` does not load, or a bad [`user_profile`]
+/// (`case_catalogue`). Then the plan
 /// file is read here and stored as evidence (redacted, which is what the
 /// reviewer is sent); the same plan on the same tree and pipeline replays. Else one fresh
 /// session on the pipeline's `plan` check (`plan::record`) in the
@@ -2253,7 +2259,9 @@ fn run_plan(
     let found = code_globs(Path::new("git"), &wt, Instant::now() + RUN_TIMEOUT)?;
     let (globs, not_code) = found.map_or_else(Default::default, |f| (f.code, f.not_code));
     no_code(&files, &globs, &not_code, &head, work, planned.is_some())?;
-    let catalogue = case_catalogue(Path::new("git"), &wt, Instant::now() + RUN_TIMEOUT)?;
+    let user = user_profile()?;
+    let user = user.as_ref().map(|(at, text)| (at.as_path(), &**text));
+    let catalogue = case_catalogue(Path::new("git"), &wt, user, Instant::now() + RUN_TIMEOUT)?;
     // Named as the store keeps it, redacted; written only once a session
     // runs on it (`plan::record`) or it is kept with none (`plan::keep`).
     let kept = Kept::of(&plan_text(file)?);
@@ -2321,6 +2329,27 @@ fn no_code(
         "commit {head} changes code against its base ({n} code file(s), {lines} lines: \
          {some}): the plan check runs before any code.{waiver}"
     )))
+}
+
+/// The file `CHAPERONE_PROFILE` names and its text, none when it is unset
+/// or empty: a regular file of at most [`USER_PROFILE_BYTES`], by an
+/// absolute path, so the directory it is run from never picks the file.
+fn user_profile() -> Result<Option<(PathBuf, String)>, CliError> {
+    let path = std::env::var_os("CHAPERONE_PROFILE").filter(|p| !p.is_empty());
+    let Some(path) = path.map(PathBuf::from) else {
+        return Ok(None);
+    };
+    let text = match path.is_absolute() {
+        true => text_file(&path, USER_PROFILE_BYTES),
+        false => Err("not an absolute path".into()),
+    };
+    match text {
+        Ok(text) => Ok(Some((path, text))),
+        Err(why) => Err(refuse(format!(
+            "CHAPERONE_PROFILE {}: {why}",
+            path.display()
+        ))),
+    }
 }
 
 /// The plan at `path`: a regular file (a link to one is followed) of at

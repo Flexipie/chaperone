@@ -90,6 +90,9 @@ const OUTCOMES: [&str; 5] = [
     "unlabelled",
 ];
 
+/// How a `cases` event says a case was shown.
+const SHOWN: [&str; 4] = ["test", "run", "hand", "missing"];
+
 /// A finding's newest `finding.updated`: status, waiver kind and the
 /// lane's label (#326).
 type Settled = (String, Option<String>, Option<String>);
@@ -140,6 +143,8 @@ struct Lane {
     /// one reads its original's.
     plan_findings: BTreeMap<i64, Value>,
     quality_gate: Value,
+    /// The newest harness `cases`, counted, with the lane's `sent_back`.
+    cases: Value,
     /// The newest plan check's `estimate` of its added code lines.
     estimate: Option<i64>,
     /// The estimate held at the lane's first harness `diff`, and that
@@ -516,6 +521,7 @@ impl Lane {
             "send_back_rounds": self.rounds,
             "plan_check": self.plan_check,
             "quality_gate": self.quality_gate,
+            "cases": self.cases,
             "size_waiver": self.size_waiver,
             "over_cap": self.reviews.iter().any(|r| r.over_cap),
             "cut_findings": self.cut_findings(),
@@ -729,6 +735,23 @@ impl Lane {
                 self.diffed = true;
                 let measured = p.get("code_lines").and_then(Value::as_i64);
                 self.size_estimate = self.estimate.zip(measured);
+            }
+            Some(crate::cases::CHECK)
+                if ran
+                    && p.pointer("/producer/kind").and_then(Value::as_str) == Some("harness") =>
+            {
+                let list = |k: &str| p.get(k).and_then(Value::as_array).map_or(&[][..], |a| a);
+                let mut counts = json!({
+                    "would_meet": list("would_meet").len(),
+                    "to_owner": list("to_owner").len(),
+                    "sent_back": self.cases["sent_back"].as_i64().unwrap_or(0)
+                        + i64::from(p.get("sent_back") == Some(&Value::Bool(true))),
+                });
+                for how in SHOWN {
+                    let shown = list("cases").iter().filter(|c| c["shown"] == how);
+                    counts[how] = shown.count().into();
+                }
+                self.cases = counts;
             }
             // A lane's size reason raises nothing; an overturn drops the raise (#340).
             Some("size_waiver") if p.get("lines").is_some() => {
@@ -1160,6 +1183,21 @@ fn summarize(lanes: &[Lane], today: f64, scanned: bool) -> Value {
     cohort["escapes"] = escapes(false);
     cohort["reverts"] = escapes(true);
     cohort["ratings"] = json!(ratings);
+    let cases = |k: &str| {
+        lanes
+            .iter()
+            .filter_map(|l| l.cases[k].as_i64())
+            .sum::<i64>()
+    };
+    cohort["lanes_with_cases"] = json!(count(&|l, _| !l.cases.is_null()));
+    cohort["cases"] = json!(
+        SHOWN
+            .map(|how| (how, cases(how)))
+            .into_iter()
+            .collect::<BTreeMap<_, _>>()
+    );
+    cohort["cases_to_owner"] = json!(cases("to_owner"));
+    cohort["lanes_cases_sent_back"] = json!(count(&|l, _| l.cases["sent_back"].as_i64() > Some(0)));
     let lanes: Vec<Value> = lanes
         .iter()
         .zip(&rows)
