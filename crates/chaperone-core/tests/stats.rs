@@ -777,6 +777,40 @@ fn over_cap_lanes_and_their_cut_findings() {
     assert_eq!(out["cohort"]["lanes_with_cut_finding"], 1);
 }
 
+/// A lane's rechecks of a merge of its base count apart (#365): not a carry
+/// of one, nor one that did not complete.
+#[test]
+fn base_merge_rounds() {
+    let (_dir, _path, ledger) = common::ledger();
+    let review = |work: i64, more: Value| {
+        let mut p = json!({"check": "review", "outcome": "ran", "head_sha": HEAD,
+            "producer": {"kind": "harness", "bin": "chaperone", "version": "0"},
+            "complete": true, "findings": []});
+        let fields = more.as_object().unwrap().clone();
+        p.as_object_mut().unwrap().extend(fields);
+        let event = Mutation::Event {
+            kind: EventKind::CheckFinished,
+            lane_id: Some(work),
+            spec_id: None,
+            payload: serde_json::from_value(p).unwrap(),
+        };
+        let now = ledger.now().unwrap();
+        committed(ledger.apply(&actor("h"), None, &now, event).unwrap()).id
+    };
+    let (merged, plain) = (lane(&ledger), lane(&ledger));
+    let first = review(merged, json!({"base_merge": true}));
+    review(merged, json!({"base_merge": true, "carried_from": first}));
+    review(merged, json!({"base_merge": true, "complete": false}));
+    review(merged, json!({"base_merge": true}));
+    review(plain, json!({}));
+    let out = stats(&ledger, Cohort::Work(vec![merged, plain]));
+    let of = |i: usize| out["lanes"][i]["base_merge_rounds"].clone();
+    assert_eq!((of(0), of(1)), (json!(2), json!(0)));
+    let cohort = &out["cohort"];
+    assert_eq!(cohort["base_merge_rounds"], 2);
+    assert_eq!(cohort["lanes_with_base_merge_round"], 1);
+}
+
 /// A lane's estimate is held against its first harness diff: past
 /// `OVER_ESTIMATE` times it counts as over; a later bigger diff, or a
 /// lane diffed before it stated one, does not move the figure, and the

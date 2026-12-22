@@ -1060,8 +1060,9 @@ fn pr_open_lists_the_findings_still_blocking_and_a_no() {
 
 /// Lane 257's over-cap path (#388): rounds after the PR opened went on past
 /// the rechecks, uncounted. Each new head `pr open` pushes after the first
-/// is a round, but not one pushed `--ci-fix`, and from the cap on the lane
-/// is told to hand off ready.
+/// is a round, but not one pushed `--ci-fix` or that only merges main with no
+/// other edit (#365),
+/// and from the cap on the lane is told to hand off ready.
 #[test]
 fn pr_open_counts_rounds_since_the_pr_opened_against_the_rechecks() {
     let lane = lane_on("lean2", &[], "");
@@ -1086,6 +1087,14 @@ fn pr_open_counts_rounds_since_the_pr_opened_against_the_rechecks() {
     assert_eq!(rounds(0, &[]), json!("rounds since pr open 1 of 2"));
     let ci = ["--ci-fix"];
     assert_eq!(rounds(2, &ci), json!("rounds since pr open 1 of 2"));
+    git(&lane.wt, &["checkout", "-q", "main"], &[]);
+    git(&lane.wt, &["add", "main.rs"], &[("main.rs", b"m\n")]);
+    git(&lane.wt, &["commit", "-qm", "m"], &[]);
+    git(&lane.wt, &["push", "-q", "origin", "main"], &[]);
+    git(&lane.wt, &["checkout", "-q", "feat"], &[]);
+    git(&lane.wt, &["merge", "-q", "--no-edit", "main"], &[]);
+    assert_eq!(rounds(0, &[]), json!("rounds since pr open 1 of 2"));
+    assert_eq!(rounds(0, &[]), json!("rounds since pr open 1 of 2"));
     assert_eq!(
         rounds(3, &[]),
         json!(format!("rounds since pr open 2 of 2{ready}"))
@@ -1093,6 +1102,24 @@ fn pr_open_counts_rounds_since_the_pr_opened_against_the_rechecks() {
     assert_eq!(
         rounds(4, &[]),
         json!(format!("rounds since pr open 3 of 2{ready}"))
+    );
+    // An edit beside a conflict of the merge, whatever hunks the lane's config joins.
+    git(&lane.wt, &["config", "diff.interHunkContext", "99"], &[]);
+    git(&lane.wt, &["checkout", "-q", "main"], &[]);
+    let main: &[(&str, &[u8])] = &[("lib.rs", b"a\nMAIN\n")];
+    git(&lane.wt, &["commit", "-qam", "m"], main);
+    git(&lane.wt, &["push", "-q", "origin", "main"], &[]);
+    git(&lane.wt, &["checkout", "-q", "feat"], &[]);
+    let mut merge = Command::new("git");
+    merge.arg("-C").arg(&lane.wt);
+    merge.args(["-c", "user.name=t", "-c", "user.email=t@t", "merge", "main"]);
+    let out = String::from_utf8(merge.output().unwrap().stdout).unwrap();
+    assert!(out.contains("CONFLICT"), "{out}");
+    let resolved: &[(&str, &[u8])] = &[("lib.rs", b"EDIT\na\nMAIN\n")];
+    git(&lane.wt, &["commit", "-qam", "merge"], resolved);
+    assert_eq!(
+        rounds(0, &[]),
+        json!(format!("rounds since pr open 4 of 2{ready}"))
     );
 }
 

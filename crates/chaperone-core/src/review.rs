@@ -125,9 +125,9 @@ pub struct Facts {
     pub assets: Vec<String>,
     /// The added code lines and the [`cut_cap`] they pass, when they do.
     pub over_cap: Option<(i64, i64)>,
-    /// The lane's last reviewed commit and `git diff <it> <head>`, from its
-    /// second fresh review on: what the lenses are shown instead of `diff`.
-    pub since: Option<(String, String)>,
+    /// From the lane's second fresh review on: what the lenses are shown
+    /// instead of `diff`.
+    pub since: Option<Since>,
     /// The lean session's section on the plan check and its cases
     /// ([`cases`]); empty for any other review.
     pub cases: String,
@@ -143,6 +143,16 @@ pub struct Facts {
     /// The paths of `files` its `skip` names: left out of the files and
     /// diffs every session is shown, still counted in `code_lines`.
     pub skipped: Vec<String>,
+}
+
+/// What changed since the lane's last reviewed commit.
+pub struct Since {
+    pub last: String,
+    /// `git diff <last> <head>`, on a `base_merge` of the lane's own files
+    /// only.
+    pub diff: String,
+    /// The lane's only change since `last` is a merge of its base.
+    pub base_merge: bool,
 }
 
 /// Whether `pipeline` reviews with the one [`LEAN`] session.
@@ -467,7 +477,7 @@ pub fn change(facts: &Facts) -> (String, bool) {
 /// What a lens is shown: [`change`], or from the lane's second fresh review
 /// on, the files of the whole change and the diff since the last review.
 fn lens_change(facts: &Facts) -> (String, bool) {
-    let Some((last, diff)) = &facts.since else {
+    let Some(Since { last, diff, .. }) = &facts.since else {
         return change(facts);
     };
     let head = &facts.head;
@@ -938,7 +948,7 @@ pub fn run(
         lenses,
         said: said.into_inner(),
         skipped,
-        diff_bytes: facts.since.as_ref().map_or(&facts.diff, |(_, d)| d).len(),
+        diff_bytes: facts.since.as_ref().map_or(&facts.diff, |s| &s.diff).len(),
         diff_cut,
         raised: Vec::new(),
     })
@@ -1283,15 +1293,17 @@ pub fn verify(
 }
 
 /// One fresh session on a [`lean`] lane's fix, shown only the diff since
-/// the reviewed commit (the whole change after a rebase or a merge of the
-/// base, as the lenses are) and `findings`, the ones the fix was meant to
+/// the reviewed commit (of a [`Since::base_merge`], the lane's own files';
+/// the whole change after a rebase, or a merge of the base with other
+/// commits) and `findings`, the ones the fix was meant to
 /// answer: it rules each `fixed` or `open` and decides the merge. A key not
 /// offered, one ruled twice, a blank why or no decision is no answer; a
 /// finding it leaves out stays open. Its rulings are the review's verifier
 /// row, so [`finish`] and `rule` record them as a verifier's. With
 /// `raises` ([`RECHECK_FINDINGS`]) it is shown the smoke and may raise
 /// blockers and risks on the fix (the review's `raised`): one not on a
-/// line the shown diff adds is written a `question` with `outside_fix`,
+/// line the shown diff adds (on a [`Since::base_merge`], the lane adds to
+/// its base) is written a `question` with `outside_fix`,
 /// and a blocker on one makes its decision no.
 #[allow(clippy::too_many_arguments)]
 pub fn recheck(
@@ -1304,11 +1316,21 @@ pub fn recheck(
     store: &Evidence,
 ) -> io::Result<(Review, Lens<Vec<Ruling>>)> {
     let (change, diff_cut) = match &facts.since {
-        Some((last, diff)) => {
+        Some(Since {
+            last,
+            diff,
+            base_merge,
+        }) => {
             let head = &facts.head;
-            let title = format!(
-                "## The diff since the reviewed commit\n\nThe fix: the diff from {last} to {head}.\n\n"
-            );
+            let what = match base_merge {
+                true => format!(
+                    "The lane's only change since is a merge of the base branch: the diff from \
+                     {last} to {head} of the files the lane changes, the base's lines in them \
+                     included."
+                ),
+                false => format!("The fix: the diff from {last} to {head}."),
+            };
+            let title = format!("## The diff since the reviewed commit\n\n{what}\n\n");
             with_diff(facts, last, &title, diff)
         }
         None => change(facts),
@@ -1351,7 +1373,10 @@ pub fn recheck(
         required.push(json!("rulings"));
     }
     let (said, raised) = (std::sync::OnceLock::new(), std::sync::OnceLock::new());
-    let fix = added_lines(facts.since.as_ref().map_or(&facts.diff, |(_, d)| d));
+    let fix = added_lines(match &facts.since {
+        Some(s) if !s.base_merge => &s.diff,
+        _ => &facts.diff,
+    });
     let v = one(p, agents, dir, prompt, &schema, store, |out| {
         let Value::Object(mut out) = out else {
             return Err("not a recheck answer: not an object".into());
@@ -1410,7 +1435,7 @@ pub fn recheck(
         lenses: Vec::new(),
         said: said.into_inner(),
         skipped: Vec::new(),
-        diff_bytes: facts.since.as_ref().map_or(&facts.diff, |(_, d)| d).len(),
+        diff_bytes: facts.since.as_ref().map_or(&facts.diff, |s| &s.diff).len(),
         diff_cut,
         raised: raised.into_inner().unwrap_or_default(),
     };
@@ -1901,31 +1926,53 @@ const RECHECK: &str = "lane_id = ?1 AND kind = 'check.finished'
     AND json_extract(payload_json, '$.rechecked_from') IS NOT NULL
     AND json_extract(payload_json, '$.carried_from') IS NULL";
 
-/// Lane `work`'s complete [`recheck`]s, not carried.
+/// Lane `work`'s complete [`recheck`]s, not carried, less those of a
+/// [`Since::base_merge`].
 pub fn rechecks(ledger: &Ledger, work: i64) -> Result<i64, LedgerError> {
     rechecks_in(ledger.conn(), work)
 }
 
 /// The `reason` of a push `pr open --ci-fix` made: only a red CI's fix.
 pub const CI_FIX: &str = "ci fix";
+/// The `reason` of a push whose only change since the one before is a merge
+/// of the base.
+pub const BASE_MERGE: &str = "base merge";
 
 /// The new heads `pr open` pushed to lane `work`'s PR after the one it
-/// opened it on, less those pushed only to fix a red CI ([`CI_FIX`]); None
-/// while the lane has opened no PR.
+/// opened it on, less those pushed only to fix a red CI ([`CI_FIX`]) or to
+/// merge the base ([`BASE_MERGE`]); None while the lane has opened no PR.
 pub fn pr_rounds(ledger: &Ledger, work: i64) -> Result<Option<i64>, LedgerError> {
     let sql = "SELECT (SELECT count(DISTINCT payload_json->>'head_sha') FROM events
                  WHERE lane_id = ?1 AND kind = 'lane.updated' AND id > o.id
                    AND payload_json->>'head_sha' IS NOT o.payload_json->>'head_sha'
-                   AND payload_json->>'reason' IS NOT ?2)
+                   AND coalesce(payload_json->>'reason', '') NOT IN (?2, ?3))
                FROM events o WHERE lane_id = ?1 AND kind = 'pr.opened' ORDER BY id LIMIT 1";
     Ok(ledger
         .conn()
-        .query_row(sql, params![work, CI_FIX], |r| r.get(0))
+        .query_row(sql, params![work, CI_FIX, BASE_MERGE], |r| r.get(0))
+        .optional()?)
+}
+
+/// The commit of the newest push of lane `work`'s PR that is not `head`.
+pub fn pushed_before(
+    ledger: &Ledger,
+    work: i64,
+    head: &str,
+) -> Result<Option<String>, LedgerError> {
+    let sql = "SELECT payload_json->>'head_sha' FROM events WHERE lane_id = ?1
+                 AND kind IN ('pr.opened', 'lane.updated') AND payload_json->>'head_sha' <> ?2
+               ORDER BY id DESC LIMIT 1";
+    Ok(ledger
+        .conn()
+        .query_row(sql, params![work, head], |r| r.get(0))
         .optional()?)
 }
 
 fn rechecks_in(conn: &Connection, work: i64) -> Result<i64, LedgerError> {
-    let sql = format!("SELECT count(*) FROM events WHERE {RECHECK}");
+    let sql = format!(
+        "SELECT count(*) FROM events WHERE {RECHECK}
+           AND json_extract(payload_json, '$.base_merge') IS NULL"
+    );
     Ok(conn.query_row(&sql, [work], |r| r.get(0))?)
 }
 
@@ -2473,8 +2520,12 @@ pub fn finish(
         let said = Map::from_iter(crate::verdict::said_fields(said));
         input.fields.insert("verdict".into(), Value::Object(said));
     }
-    if let Some((last, _)) = &facts.since {
-        input.fields.insert("reviewed_since".into(), json!(last));
+    if let Some(since) = &facts.since {
+        let last = json!(since.last);
+        input.fields.insert("reviewed_since".into(), last);
+        if since.base_merge {
+            input.fields.insert("base_merge".into(), json!(true));
+        }
     }
     // A blocking finding the verifier ruled unproven is kept as a question,
     // with the severity its lens gave and the verifier's why.
@@ -2785,7 +2836,11 @@ transition = [{ id = "handoff", routes = ["code_pr"], to = "done", requires = ["
         let whole = first(&facts);
         assert!(whole.contains("## Before you judge"), "{whole}");
         assert!(whole.ends_with("```markdown\nPLAN\n```\n"), "{whole}");
-        facts.since = Some(("c".repeat(40), "+b\n".into()));
+        facts.since = Some(Since {
+            last: "c".repeat(40),
+            diff: "+b\n".into(),
+            base_merge: false,
+        });
         assert_eq!(first(&facts), "");
     }
 
