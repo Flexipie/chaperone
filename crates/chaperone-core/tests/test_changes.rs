@@ -144,6 +144,26 @@ fn an_edit_is_flagged_for_what_it_does_to_a_test() {
         ),
         ("total: 2", "total: 3", &["assertion_changed t.rs:26 shows"]),
         ("after()", "later()", &[]),
+        (
+            "    total: 2\n    \"#);\n    after();\n",
+            "    total: 2\"#);\n    after();\n    assert!(true);\n",
+            &["assertion_changed t.rs:26 shows"],
+        ),
+        (
+            "    helper(sum);\n",
+            "    /* why */\n    helper(sum);\n",
+            &[],
+        ),
+        (
+            "    helper(sum);\n",
+            "    /*\n     * why\n     */\n    helper(sum);\n",
+            &[],
+        ),
+        (
+            "        [1, 2],\n",
+            "        /* [1, 2], */\n",
+            &["assertion_changed t.rs:17 lists"],
+        ),
         ("(sum, 2)", "(sum, sum)", &["assertion_changed t.rs:8 adds"]),
         (
             "    assert_eq!(sum, 2);\n",
@@ -233,6 +253,12 @@ fn an_edit_is_flagged_for_what_it_does_to_a_test() {
         ("helper(sum);", "helper(2);", &[]),
         ("it('adds'", "it.skip('adds'", &["skip_added t.ts:8 adds"]),
         ("it('adds'", "it.only('adds'", &["skip_added t.ts:8 adds"]),
+        ("it('adds'", "fit('adds'", &["skip_added t.ts:8 adds"]),
+        (
+            "import",
+            "fit(bounds);\nfooTest.describe('x', () => {});\nimport",
+            &[],
+        ),
         ("describe(", "fdescribe(", &["skip_added t.ts:7 sums"]),
         (
             adds_ts,
@@ -313,6 +339,12 @@ fn a_moved_test_is_not_a_removed_one() {
     let test = "it.skip('works', () => {\n  expect(a()).toBe(1);\n});\n";
     let nested = "describe('all', () => {\n  it.skip('works', () => {\n    expect(a()).toBe(1);\n  });\n});\n";
     assert_eq!(changes(&[("a.ts", test)], &[("b.tsx", nested)]), none);
+    // What comes after a raw string that closes mid-line is its own.
+    let page =
+        "#[test]\nfn page() {\n    assert_eq!(render(), r#\"\n<p>hi</p>\"#);\n    after();\n}\n";
+    let more = format!("{page}\n#[test]\nfn new() {{\n    b();\n}}\n");
+    assert_eq!(changes(&[("a.rs", page)], &[("a.rs", &more)]), none);
+
     let two = |a: &str, b: &str| format!("{a}('works', () => a());\n\n{b}('works', () => b());\n");
     assert_eq!(
         changes(

@@ -280,6 +280,9 @@ fn side<'a>(lines: &[Line<'a>], sign: char) -> Side<'a> {
             continue;
         }
         let opens = raw.is_none() && !comment && text.starts_with("/*");
+        if opens {
+            open = open.filter(|from| indent > *from);
+        }
         if opens || comment {
             comment = !text[if opens { 2 } else { 0 }..].contains("*/");
             if let Some(a) = open.and(out.assertions.last_mut()) {
@@ -288,7 +291,7 @@ fn side<'a>(lines: &[Line<'a>], sign: char) -> Side<'a> {
             continue;
         }
         if let (Some(from), Some(a)) = (open, out.assertions.last_mut()) {
-            let ends = raw.as_ref().is_some_and(|end| text.starts_with(end));
+            let ends = raw.as_ref().is_some_and(|end| text.contains(end));
             let closes = match &raw {
                 Some(_) => ends && text.ends_with(';'),
                 None => indent == from && text.starts_with([')', ']', '}']),
@@ -447,12 +450,16 @@ fn js_item(code: &str) -> Option<Item<'_>> {
         true => second(args).and_then(title),
         false => args.strip_prefix('(').and_then(title),
     };
+    // App code has a `fit(bounds)` of its own.
+    if base == "fit" && name.is_none() {
+        return None;
+    }
     let test = !group && (name.is_some() || !twice);
     Some(Item {
         name: name.unwrap_or_default(),
         func: test,
         test,
-        skip: base.starts_with(['x', 'f']) || has(&skips),
+        skip: ["xit", "xtest", "xdescribe", "fit", "fdescribe"].contains(&base) || has(&skips),
     })
 }
 
