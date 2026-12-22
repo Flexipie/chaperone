@@ -20,6 +20,7 @@ fn git(wt: &Path, args: &[&str], files: &[(&str, &[u8])]) -> String {
         std::fs::write(wt.join(path), bytes).unwrap();
     }
     let mut cmd = Command::new("git");
+    cmd.env("PATH", common::path());
     cmd.arg("-C").arg(wt);
     let out = cmd.args(["-c", "user.name=t", "-c", "user.email=t@t"]);
     let out = out.args(args).output().unwrap();
@@ -37,7 +38,7 @@ impl Lane {
     /// `chaperone <args>` as session `who`: the exit code, and `data` on
     /// success or `error` on a refusal.
     fn run(&self, who: &str, args: &[&str]) -> (i32, Value) {
-        let path = std::env::var("PATH").unwrap();
+        let path = common::path();
         let bin = self.dir.path().join("bin");
         let out = Command::new(BIN)
             .arg("--db")

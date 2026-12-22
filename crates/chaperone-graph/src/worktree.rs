@@ -1,6 +1,8 @@
 //! The base branch's profile, read from git: what `check run tests` and
 //! `smoke`, `pr open` and the diff check keep to. Never the worktree's copy.
 
+use std::cell::RefCell;
+use std::collections::HashMap;
 use std::path::Path;
 use std::time::Instant;
 
@@ -480,6 +482,11 @@ fn base_profile(bin: &Path, dir: &Path, deadline: Instant) -> Result<Option<Base
     base_file(bin, dir, deadline, REPO_PROFILE, PROFILE_BYTES)
 }
 
+thread_local! {
+    /// What [`base_file`] read, by commit and path: a commit's files never change.
+    static READ: RefCell<HashMap<(String, String), String>> = RefCell::default();
+}
+
 /// `path` as [`base_profile`] reads the profile, refused past `limit` bytes.
 fn base_file(
     bin: &Path,
@@ -507,6 +514,10 @@ fn base_file(
     let Some((base, commit)) = found else {
         return Ok(None);
     };
+    let key = (commit.clone(), path.to_string());
+    if let Some(text) = READ.with_borrow(|read| read.get(&key).cloned()) {
+        return Ok(Some(BaseProfile { base, commit, text }));
+    }
     // `<mode> <type> <id>\t<path>\0`, or nothing when the base has none.
     let tree = call(&["ls-tree", "-z", &commit, "--", path])?;
     let mut cols = tree.split([' ', '\t']);
@@ -519,6 +530,7 @@ fn base_file(
         return Err(Error::Invalid(format!("{named}{base}:{path}: not a file")));
     }
     let text = call(&["cat-file", "blob", id])?;
+    READ.with_borrow_mut(|read| read.insert(key, text.clone()));
     Ok(Some(BaseProfile { base, commit, text }))
 }
 

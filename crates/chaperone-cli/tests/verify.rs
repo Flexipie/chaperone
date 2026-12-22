@@ -22,6 +22,7 @@ fn git(wt: &Path, args: &[&str], files: &[(&str, &[u8])]) -> String {
         std::fs::write(wt.join(path), bytes).unwrap();
     }
     let mut cmd = Command::new("git");
+    cmd.env("PATH", common::path());
     cmd.arg("-C").arg(wt);
     let out = cmd.args(["-c", "user.name=t", "-c", "user.email=t@t"]);
     let out = out.args(args).output().unwrap();
@@ -45,7 +46,7 @@ impl Lane {
 
     /// [`Lane::run`] with `env` set too.
     fn run_env(&self, who: &str, args: &[&str], env: &[(&str, &str)]) -> (i32, Value) {
-        let path = std::env::var("PATH").unwrap();
+        let path = common::path();
         let fake = self.dir.path().join("bin");
         let out = Command::new(BIN)
             .arg("--db")
