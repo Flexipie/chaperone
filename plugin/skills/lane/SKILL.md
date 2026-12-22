@@ -58,7 +58,8 @@ change in each, the smoke (exact commands and the output that proves the done-wh
 the repo's bar asks for, and for a bug the root cause as `file:line`. Then its acceptance
 checks: one line per state or input the change must survive (a record deleted or never
 started, a value that moves mid-run, a failed read, an input at a rule's edge, what the base
-profile's `[cases] catalogue` lists that applies), each concrete enough to check: the input
+profile's `[cases] catalogue` lists that applies, or, when it has none, that of the file
+`$CHAPERONE_PROFILE` names), each concrete enough to check: the input
 and the result it must give. Write each as `case <id> (test)`, `case <id> (run)` (the smoke
 prints a line that is just `case <id>`) or `case <id> (hand: <why neither can show it>)`. A
 docs-only change has none.

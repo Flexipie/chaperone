@@ -237,21 +237,33 @@ struct Cases {
 }
 
 /// The `[cases] catalogue` of the base branch's [`REPO_PROFILE`] for the
-/// repo `dir` is in, never the worktree's copy; empty when there is no
-/// profile or no `[cases]`. A profile that is not TOML or a `[cases]` that
-/// does not load refuses. Only `check run plan` reads it, so a bad one
-/// refuses nothing else.
-pub fn case_catalogue(bin: &Path, dir: &Path, deadline: Instant) -> Result<Vec<String>, Error> {
-    let Some(found) = base_profile(bin, dir, deadline)? else {
-        return Ok(Vec::new());
-    };
+/// repo `dir` is in, never the worktree's copy; with no profile or no
+/// `[cases]` there, that of `user`, the owner's own file as its path and
+/// text; empty when neither has one. A profile that is not TOML or a
+/// `[cases]` that does not load refuses, in `user` also when the repo's is
+/// the one used. Only `check run plan` reads it, so a bad one refuses
+/// nothing else.
+pub fn case_catalogue(
+    bin: &Path,
+    dir: &Path,
+    user: Option<(&Path, &str)>,
+    deadline: Instant,
+) -> Result<Vec<String>, Error> {
+    let user = user.map(|(at, text)| cases_in(&at.display().to_string(), text));
+    let user = user.transpose()?.flatten();
+    let repo = base_profile(bin, dir, deadline)?.map(|found| cases_in(&found.at(), &found.text));
+    let repo = repo.transpose()?.flatten();
+    Ok(repo.or(user).map_or_else(Vec::new, |c| c.catalogue))
+}
+
+/// The `[cases]` of the profile `text` read at `at`; none when it has none.
+fn cases_in(at: &str, text: &str) -> Result<Option<Cases>, Error> {
     let bad = |table: &str, e: toml::de::Error| {
-        Error::Invalid(format!("profile {}: {table}{}", found.at(), e.message()))
+        Error::Invalid(format!("profile {at}: {table}{}", e.message()))
     };
-    let mut profile: toml::Table = toml::from_str(&found.text).map_err(|e| bad("", e))?;
+    let mut profile: toml::Table = toml::from_str(text).map_err(|e| bad("", e))?;
     let cases = profile.remove("cases").map(toml::Value::try_into::<Cases>);
-    let cases = cases.transpose().map_err(|e| bad("[cases] ", e))?;
-    Ok(cases.map_or_else(Vec::new, |c| c.catalogue))
+    cases.transpose().map_err(|e| bad("[cases] ", e))
 }
 
 #[derive(Deserialize)]

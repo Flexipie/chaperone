@@ -53,6 +53,7 @@ impl Lane {
             .arg(&self.db)
             .args(args)
             .args(["--agent", who, "--session", who])
+            .env_remove("CHAPERONE_PROFILE")
             .envs(env.iter().copied())
             .env("PATH", format!("{}:{path}", fake.display()))
             .env("CHAPERONE_SLOT_DIR", self.dir.path().join("slots"))
@@ -1156,6 +1157,60 @@ fn a_v21_plan_check_is_given_the_catalogue_and_reads_the_cases() {
     assert_eq!(code, 0, "{out}");
 }
 
+/// With no `[cases]` on the base, the plan check is given the catalogue of
+/// the file `CHAPERONE_PROFILE` names; the repo's replaces it. Set to a file
+/// that is missing, does not load or is not named by an absolute path it
+/// refuses naming the path, writing nothing, with a repo catalogue and on a
+/// pipeline with no plan session too, and no other check reads it.
+#[test]
+fn the_catalogue_can_come_from_the_owners_own_file() {
+    let own = "[cases]\ncatalogue = [\"OWN one\"]\n[tests]\nother = 1\n";
+    let repo = "[cases]\ncatalogue = [\"CAT one\"]\n";
+    let runs = claude(json!({"findings": []}), json!([]));
+    let write = |lane: &Lane, name: &str, text: &str| {
+        let path = lane.dir.path().join(name);
+        std::fs::write(&path, text).unwrap();
+        path.to_str().unwrap().to_string()
+    };
+    let plan = |lane: &Lane, profile: &str| {
+        let file = write(lane, "plan.md", "1. do it\n");
+        let args = ["check", "run", "plan", "--work", "1", "--file", &file];
+        lane.run_env("lane", &args, &[("CHAPERONE_PROFILE", profile)])
+    };
+    let none = "The repo's profile has no case catalogue.";
+    for (rules, file, shown, hidden) in [
+        ("", Some(own), "```\n- OWN one\n```", none),
+        (repo, Some(own), "```\n- CAT one\n```", "OWN one"),
+        ("", Some("slug = \"x\"\n"), none, "OWN one"),
+        ("", None, none, "OWN one"),
+    ] {
+        let lane = claimed_in("v21", runs.clone(), rules);
+        let named = file.map_or_else(String::new, |text| write(&lane, "own.toml", text));
+        let (code, out) = plan(&lane, &named);
+        assert_eq!(code, 0, "{out}");
+        let said = &lane.prompts("# Plan check")[0];
+        assert!(said.contains(shown) && !said.contains(hidden), "{said}");
+    }
+
+    let lane = claimed_in("lean4", runs, repo);
+    let missing = lane.dir.path().join("nope.toml");
+    let missing = missing.to_str().unwrap();
+    for bad in [
+        missing,
+        &write(&lane, "text.toml", "not toml"),
+        &write(&lane, "type.toml", "[cases]\ncatalogue = \"x\"\n"),
+        "own.toml",
+    ] {
+        let (code, err) = plan(&lane, bad);
+        assert_eq!((code, &err["code"]), (1, &json!("invalid_input")), "{err}");
+        assert!(err["message"].as_str().unwrap().contains(bad), "{err}");
+    }
+    assert_eq!(lane.events("payload_json->>'check' = 'plan_check'"), 0);
+    let diff = ["check", "run", "diff", "--work", "1"];
+    let (code, out) = lane.run_env("lane", &diff, &[("CHAPERONE_PROFILE", missing)]);
+    assert_eq!(code, 0, "{out}");
+}
+
 /// On v21 a run case that no smoke on the commit printed a bare `case
 /// <id>` line for (a script's own text, a claim without `--run` and a
 /// `case <id>: FAILED` line prove nothing) stops
@@ -1353,6 +1408,46 @@ fn a_would_meet_item_sends_the_lane_back_once() {
         out["steps"][3]["to_owner"],
         json!(["a user sees an empty list"])
     );
+}
+
+/// On lean4, whose verdict is the review's own, an item a user would meet
+/// goes to the owner with no send-back, which no smoke could clear; a case
+/// not shown still sends the lane back once, asking for that case alone.
+#[test]
+fn a_lean4_would_meet_item_goes_straight_to_the_owner() {
+    let mut said = json!({"findings": [], "decision": "yes", "why": "w", "proven": ["p"],
+        "not_proven": ["the empty list"]});
+    said["would_meet"] = json!(["a user sees an empty list"]);
+    let runs = json!([says("# Review and merge verdict", said)]);
+    let run = |plan: &str| {
+        let lane = claimed_in("lean4", runs.clone(), "");
+        lane.plan(plan);
+        lane.commit();
+        lane.smoke();
+        let out = lane.verify();
+        (lane, out)
+    };
+    let (lane, out) = run("1. do it\n");
+    assert_eq!(out["stopped"], Value::Null, "{out}");
+    let cases = newest(&lane, "cases");
+    let owner = json!(["a user sees an empty list"]);
+    assert_eq!(
+        (&cases["to_owner"], &cases["sent_back"], &cases["result"]),
+        (&owner, &json!(false), &json!("pass"))
+    );
+
+    let (lane, out) = run("- case gone (run): x\n");
+    let why = out["stopped"]["why"].as_str().unwrap();
+    assert!(why.starts_with("sent back once: gone have"), "{why}");
+    assert!(!why.contains("empty list"), "{why}");
+    let both = json!([
+        "gone (run): no case line in the smoke",
+        "a user sees an empty list"
+    ]);
+    assert_eq!(newest(&lane, "cases")["to_owner"], both);
+    lane.claim("echo case gone\n");
+    assert_eq!(lane.verify()["stopped"], Value::Null);
+    assert_eq!(newest(&lane, "cases")["to_owner"], owner);
 }
 
 /// A plan answer changed after verify passed leaves the commit with no
