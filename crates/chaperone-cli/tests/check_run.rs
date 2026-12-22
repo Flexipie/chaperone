@@ -1664,6 +1664,11 @@ fn one_run_at_a_time_per_repo() {
     let dir = tempfile::tempdir().unwrap();
     let (db, wt, _) = tests_lane(dir.path());
     base_tests(&wt, Some(r#"commands = [["true"]]"#));
+    let main = git(&wt, &["rev-parse", "refs/remotes/origin/main"], &[]);
+    let gh = dir.path().join("gh");
+    std::fs::write(&gh, format!("#!/bin/sh\necho main {main}\n")).unwrap();
+    let mode = std::os::unix::fs::PermissionsExt::from_mode(0o755);
+    std::fs::set_permissions(&gh, mode).unwrap();
     let id = run(&db, &["work", "create", "--title", "t", "--repo", "o/r"]).1["id"].to_string();
     let claim = ["work", "claim", &id, "--worktree", wt.to_str().unwrap()];
     assert_eq!(run(&db, &[&claim[..], &["--branch", "feat"]].concat()).0, 0);
@@ -1678,7 +1683,10 @@ fn one_run_at_a_time_per_repo() {
     let other = hold("o/other");
     let held = hold("o/r");
     drop(other);
-    let mut waiting = run_on_slots(&db, "tests", &id, "2");
+    let path = std::env::var("PATH").unwrap();
+    let path = format!("{}:{path}", dir.path().display());
+    let mut waiting = on_slots(&db, "tests", &id, "2");
+    let mut waiting = waiting.env("PATH", path).spawn().unwrap();
     let line = "chaperone: a waits for a heavy slot (one at a time on o/r), \
                 held by 99 `hold` on o/r\n";
     assert_eq!(waits(&mut waiting), line);

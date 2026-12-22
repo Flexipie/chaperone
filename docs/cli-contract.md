@@ -566,12 +566,26 @@ ignores it. The per-file list goes to the
 evidence store before the one `check.finished` that names it is written. It prints what
 `check record` prints.
 
+Every `check run`, so every step of `verify` and `pr open`, and a smoke skip
+(`check record --reason small_change`) first compares the clone's base with the forge's (#262),
+since the lane can move a ref in its own clone. `gh api graphql`, run outside the worktree on the
+item's `repo_slug`, names the default branch and its commit, tried three times over about 10 s.
+When the first of `origin/HEAD`, `origin/main`, `origin/master` this clone has is at another
+commit, or it has none, the harness runs `git fetch origin <default branch>` once in the worktree
+and compares again. Still different, or no answer from the forge, is `invalid_input` naming both
+commits or the failure, and nothing is written: run it again once the ref or the network is
+right. A base that matched is read at that commit until the command ends, wherever its ref moves
+meanwhile. A stack's layer has the branch below it compared the same way, and its `gh pr list`
+calls name `repo_slug`. An item with no `repo_slug` is not compared: its base is whatever the
+clone's ref says. The harness's git calls ignore the clone's replace refs and `info/grafts`,
+which would fake the history a merge base is found in. The lane runs as the same user, so a `gh` or a binary it replaced on its own
+`PATH` is outside what this catches.
+
 `check run tests` takes the same lock and reads the commit the same way, then the `[tests]`
 table of `.chaperone/profile.toml` on the base branch (the first of `origin/HEAD`,
 `origin/main`, `origin/master` as remote-tracking refs, read at one commit, which the event
-records), never the lane's copy. Those refs live in the lane's own clone, which the lane can
-move, so under the same-user trust model this keeps a lane's edit out but is a speed bump, not a
-guarantee. The table: `commands`, a list of argv arrays run in order with no shell;
+records), never the lane's copy. The table: `commands`, a list of argv arrays run in order with
+no shell;
 `target_dir`, optional, the name of a variable (`[A-Z_][A-Z0-9_]*`, not `PATH` or `HOME`; for
 cargo `CARGO_TARGET_DIR`) the harness sets to `targets/lane-<id>` beside the ledger, the lane's
 own build directory, never shared with another lane, whose builds would replace the binaries its
@@ -812,9 +826,8 @@ running it early: the commit must have a harness `diff`, a newest harness `tests
 run is needed and the verdict is shown `tests: null`), a newest harness `review` that is `complete` (carried counts; a newer incomplete one uncovers an
 older complete one) under the key `check run review` derives from the base profile now (the
 pipeline's hash folded with the required lenses the change touches), so a review run while the
-clone's base ref named another profile, the ref since restored, is not one (a ref left forged
-through the verdict is #262), and, when the base profile declares
-`[smoke]` (read as `tests` reads `[tests]`), a newest harness `smoke` that passed. Otherwise it
+clone's base ref named another profile, the ref since restored, is not one, and, when the
+base profile declares `[smoke]` (read as `tests` reads `[tests]`), a newest harness `smoke` that passed. Otherwise it
 is refused, naming what is missing or failed, and nothing is written. Blocking findings do not
 stop it: they are shown, and the verdict may say no. A verdict that ran, yes or no, stands for
 (lane, tree, pipeline): on this commit it replays, on another commit with this tree it is

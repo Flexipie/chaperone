@@ -1,7 +1,7 @@
 # The pipeline profile of this repo. Chaperone reads it from the base
 # branch's remote ref (origin), never from a worktree, so a lane's own edit
-# is not used: an edit takes effect once it is merged. The ref lives in the
-# lane's clone, so this is a speed bump, not a guarantee.
+# is not used: an edit takes effect once it is merged. A check refuses when
+# that ref is not at the commit GitHub has.
 slug = "Flexipie/chaperone"
 name = "chaperone"
 

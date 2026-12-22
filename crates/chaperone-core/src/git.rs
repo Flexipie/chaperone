@@ -1,8 +1,10 @@
 //! git calls in a worktree, under a deadline: the profile reads and the
 //! checks' diffs.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::{Mutex, PoisonError};
 use std::time::Instant;
 
 use serde::Serialize;
@@ -13,15 +15,58 @@ use crate::child;
 /// Where a lane's base is looked for, before its claimed `base_sha`.
 pub const BASES: [&str; 3] = ["origin/HEAD", "origin/main", "origin/master"];
 
-/// The revision git is given for `base`: one of [`BASES`] as its full
-/// remote-tracking ref, since a short name resolves to a local branch of
-/// that name first; anything else (a claimed `base_sha`) as it is.
-pub fn base_rev(base: &str) -> String {
+/// The commit of each base compared with the forge, by its full ref.
+static PINNED: Mutex<BTreeMap<String, String>> = Mutex::new(BTreeMap::new());
+
+/// Reads `base` at `commit` for the rest of this process, wherever its ref
+/// moves in the clone meanwhile. A process checks one lane.
+pub fn pin(base: &str, commit: String) {
+    let mut pinned = PINNED.lock().unwrap_or_else(PoisonError::into_inner);
+    pinned.insert(base_ref(base), commit);
+}
+
+/// The commit [`pin`] gave `base`.
+pub fn pinned(base: &str) -> Option<String> {
+    let pinned = PINNED.lock().unwrap_or_else(PoisonError::into_inner);
+    pinned.get(&base_ref(base)).cloned()
+}
+
+/// `base`'s full name when it is one of [`BASES`], since a short name
+/// resolves to a local branch of that name first; anything else (a claimed
+/// `base_sha`) as it is.
+pub fn base_ref(base: &str) -> String {
     if BASES.contains(&base) {
         format!("refs/remotes/{base}")
     } else {
         base.to_string()
     }
+}
+
+/// The revision git is given for `base`: the commit it is pinned at, else
+/// its [`base_ref`].
+pub fn base_rev(base: &str) -> String {
+    pinned(base).unwrap_or_else(|| base_ref(base))
+}
+
+/// The pinned one of [`BASES`], else the first this clone has, and its
+/// commit.
+pub fn base_commit(
+    bin: &Path,
+    wt: &Path,
+    deadline: Instant,
+) -> Result<Option<(&'static str, String)>, Failure> {
+    if let Some(found) = BASES.iter().find_map(|b| Some((*b, pinned(b)?))) {
+        return Ok(Some(found));
+    }
+    let refs = BASES.map(|base| format!("{} ", base_ref(base)));
+    let mut args = vec!["for-each-ref", "--format=%(refname) %(objectname)"];
+    args.extend(refs.iter().map(|r| r.trim_end()));
+    let (have, _) = git(bin, wt, &args, deadline, 4096)?;
+    let have = String::from_utf8_lossy(&have);
+    Ok(BASES.iter().zip(&refs).find_map(|(base, full)| {
+        let commit = have.lines().find_map(|l| l.strip_prefix(full.as_str()))?;
+        Some((*base, commit.to_string()))
+    }))
 }
 
 /// The git binary itself, from its exec path: macOS's `/usr/bin/git` is
@@ -125,6 +170,9 @@ fn command(bin: &Path, wt: &Path) -> Command {
         .env("GIT_TERMINAL_PROMPT", "0")
         // A replace ref would make a commit read as another's tree.
         .env("GIT_NO_REPLACE_OBJECTS", "1")
+        // So would the clone's `info/grafts`. A path that cannot exist:
+        // git prints a deprecation hint for any graft file it can open.
+        .env("GIT_GRAFT_FILE", "/dev/null/none")
         // Messages in English, so a missing revision is recognised.
         .env("LC_ALL", "C")
         // It beats `-U`: no caller's context width hides a moved line.
@@ -248,7 +296,11 @@ pub fn commit_files(
     deadline: Instant,
     cap: usize,
 ) -> Result<(String, Vec<ChangedFile>), String> {
-    let bases = BASES.iter().copied().chain(base_sha);
+    let pinned = BASES.into_iter().find(|b| pinned(b).is_some());
+    let bases = match pinned {
+        Some(base) => vec![base],
+        None => BASES.into_iter().chain(base_sha).collect(),
+    };
     numstat(bin, wt, bases, Some(rev), deadline, cap)
 }
 
