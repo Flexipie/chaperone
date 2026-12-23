@@ -94,7 +94,7 @@ so a relative one is refused (`invalid_input`, nothing written).
 
 ## Commands in M1
 
-Every write except `migrate` and `hook` also takes `--agent` and `--session` (`queue add` takes `--actor-agent` for the first: its `--agent` is the lane's), and every write but `migrate`, `hook`, `check record`, `check run`, `check waive`, `check overturn`, `verify`, `pr open`, `merge`, `reviews record`, `usage report`, `usage record`, `work merged`, `work sweep-merged`, `work rate`, `escape record`, `stats --scan-reverts`, `pipeline history --scan-reverts`, `queue run` and `attention record` takes `--dry-run`. `[x]` is optional.
+Every write except `migrate` and `hook` also takes `--agent` and `--session` (`queue add` takes `--actor-agent` for the first: its `--agent` is the lane's), and every write but `migrate`, `hook`, `check record`, `check run`, `check waive`, `check overturn`, `verify`, `pr open`, `merge`, `reviews record`, `usage report`, `usage record`, `work merged`, `work sweep-merged`, `work rate`, `escape record`, `stats --scan-reverts`, `pipeline history --scan-reverts`, `queue run`, `orchestrate`, `decide` and `attention record` takes `--dry-run`. `[x]` is optional.
 
 | Command | Argv | Kind |
 | --- | --- | --- |
@@ -124,7 +124,7 @@ Every write except `migrate` and `hook` also takes `--agent` and `--session` (`q
 | `queue on` | `<checkout> [--ready <PRs>]` | write |
 | `queue off` | `<owner/name or checkout>` | write |
 | `queue pause`, `queue resume` | | write |
-| `queue run` | | write, calls spawn |
+| `queue run` | | write, calls spawn and herdr |
 | `stats` | `--merged-since <date> \| --work <id>... [--scan-reverts]` | read (a write with `--scan-reverts`) |
 | `lanes` | `[--all]` | read, unpaged |
 | `pipeline current` | | read, no ledger |
@@ -158,6 +158,9 @@ Every write except `migrate` and `hook` also takes `--agent` and `--session` (`q
 | `ask` | `--work <id> --to orchestrator\|owner --reason <R12 id> "<question>" --recommend <line> [--option <line>]... --blocks <line> [--link <line>]` | write |
 | `inbox` | `[--json]` | read, unpaged, lines without `--json` |
 | `answer` | `<question id> "<text>" [--by orchestrator\|owner]` | write, calls herdr |
+| `brief` | `--repo <owner/name or checkout> [--json]` | read, lines without `--json` |
+| `orchestrate` | `--repo <owner/name or checkout> [--max-context <tokens>] [--off]` | write, calls herdr |
+| `decide` | `<id> --why <line> [--tell <line>] [--order <key>,...]` | write, calls herdr with `--tell` |
 | `finding list` | `--work <id>` | read |
 | `finding dispute` | `<event> <key> --reason <r>` | write |
 | `finding waive` | `<event> <key> --reason <r> --kind <kind> [--ref <ref>] [--by orchestrator\|owner]` | write |
@@ -234,6 +237,34 @@ question and its answer, is a separate record. Without `--idempotency-key`, a re
 replays; a real repeat (a second nudge on a stalled lane) passes its own key. It prints
 `{event_id, work_id, kind, replayed, at, payload}`. An `answered` for a question `ask` recorded is
 refused, naming `chaperone answer`: that one reaches the lane.
+
+`brief`, `orchestrate` and `decide` are new (#491): one orchestrator session per repo, which the
+ledger alone can start again.
+
+- **What it judges.** `brief` lists what is open, each with an id: `question:<id>` (a question to
+  the orchestrator), `ready:<work>:<updated_at>`, `stuck:<work>:<updated_at>` (`inbox`'s blocked,
+  `needs you` and stopped lanes) and `queued:<key>:<added_at>`. A thing is open until the ledger
+  settles it or `decide` records a decision on it.
+- **The session.** `orchestrate --repo <checkout>` switches a repo on and makes one pass over it;
+  `queue run` makes the same pass over every repo switched on, before it starts lanes, and
+  prints it as `orchestrators` (a list, or `{error}` when herdr cannot be read, which replaces no
+  session). A pass prints `{repo, did, why}`: `started`, `woken`, `waiting`, `nothing`, `idle` or
+  `failed`. A session is a herdr workspace labelled `orchestrator <repo>` with agent
+  `orchestrator` and a session id of its own. It is prompted only when idle, with what it was not
+  told yet, or once its lease (an hour from the last prompt) ran out with all that is still open.
+  It is replaced when its agent is gone, when it is busy past the lease with something open, and
+  after a turn that ends past `--max-context` (default 150000). With no lanes and nothing queued
+  its lease ends, and the next work starts a new one. After three starts in an hour none is
+  made, and the inbox says so.
+- **One at a time.** In a repo switched on, `answer`, `merge` and `decide` as the orchestrator are
+  a `conflict` from any session but the one with the lease. It may not answer as itself a question
+  asked of the owner, a `question.one_way`, or one it decided on without an answer: that passes it
+  to the owner (`inbox` shows it as theirs). `merge` keeps to the repo's risk rules.
+- **`decide`** records one decision per thing; another replays the first. `--tell` puts one line to
+  the lane of a `ready` or `stuck` id first, as a question of the orchestrator's with its answer,
+  so the lane gets it once, by its hook when busy. `--order` puts the named keys first among the
+  repo's queued items, within the places those hold now. An id neither open nor told to the
+  session is `not_found`.
 
 `ask`, `inbox` and `answer` are new (#485): a lane's question, the owner's list, the one answer.
 `ask` appends an `asked` as `attention record` does (the same reasons, `--to` `orchestrator` or `owner`, replay and
@@ -1214,8 +1245,10 @@ Claude Code's settings. They print `{dir, plugin, version, ran}` (`uninstall` wi
 `version`), `ran` one `{args, exit, output}` per call, `output` its stderr or else its stdout.
 
 `hook <event>` is the plugin's Claude Code hook (`plugin/hooks/hooks.json`, run through
-`chaperone-hook.sh`, which is silent without `$CHAPERONE_WORK`, without `chaperone` on `PATH` and
-when the binary fails, so it is what keeps a hook silent). The lane is the open lane the hook's
+`chaperone-hook.sh`, which is silent without `$CHAPERONE_WORK` or `$CHAPERONE_ORCHESTRATOR`, without `chaperone` on `PATH` and
+when the binary fails, so it is what keeps a hook silent). With `$CHAPERONE_ORCHESTRATOR` (a repo; the
+session `orchestrate` started) only two events do anything: `pre-bash` denies `gh pr merge`, and `stop` ends the
+session's lease when the transcript's newest message leaves more than `max_context` tokens in context. Else the lane is the open lane the hook's
 agent and session hold that they claimed last, else `$CHAPERONE_WORK` (the item the session
 started on, #387); when `$CHAPERONE_WORK` is not a number, or the lane is unknown, done, cancelled or on a pipeline before schema 2 (v20),
 it prints nothing (but `stop` on a done lane, below) and exits 0, as on most errors. It prints the hook's own JSON, not an envelope,

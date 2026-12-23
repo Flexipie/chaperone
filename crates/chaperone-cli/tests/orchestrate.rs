@@ -1,0 +1,433 @@
+//! `brief`, `orchestrate` and `decide` (#491) through the binary, with a fake
+//! `herdr` on PATH: one file per live agent, one per workspace, a log of prompts.
+
+use std::io::Write;
+use std::os::unix::fs::PermissionsExt;
+use std::path::PathBuf;
+use std::process::{Command, Output, Stdio};
+
+use serde_json::{Value, json};
+
+/// `$H/status` is the live agent's; without it none lives. `$H/broken`
+/// fails `agent list`, `$H/no-pane` a start.
+const HERDR: &str = r#"#!/bin/sh
+echo "$1 $2" >> "$H/calls"
+case "$1 $2" in
+"agent list")
+  [ -e "$H/broken" ] && exit 1
+  if [ -e "$H/status" ]; then
+    echo '{"result":{"agents":[{"name":"orch-o-r","agent_status":"'$(cat "$H/status")'"}]}}'
+  else echo '{"result":{"agents":[]}}'; fi ;;
+"workspace list")
+  [ -e "$H/ws" ] && w='{"label":"orchestrator o/r","workspace_id":"w1"}'
+  echo '{"result":{"workspaces":[{"label":"mine","workspace_id":"w0"}'${w:+,$w}']}}' ;;
+"workspace close") [ "$3" = w1 ] && rm -f "$H/ws" "$H/status" ;;
+"workspace create")
+  touch "$H/ws"; echo "$*" >> "$H/created"
+  echo '{"result":{"root_pane":{"pane_id":"w1:p1"}}}' ;;
+"agent start") [ -e "$H/no-pane" ] && exit 1; echo idle > "$H/status" ;;
+"agent prompt") echo "$4" >> "$H/prompts" ;;
+esac
+"#;
+
+struct Setup {
+    dir: tempfile::TempDir,
+}
+
+impl Setup {
+    /// Lanes o/r#1 to o/r#`n`, work ids 1 to `n`, held by agent `lane`.
+    fn new(n: i64) -> Setup {
+        let s = Setup {
+            dir: tempfile::tempdir().unwrap(),
+        };
+        let checkout = s.path("checkout");
+        std::fs::create_dir(&checkout).unwrap();
+        let url = ["remote", "add", "origin", "git@github.com:o/r.git"];
+        for args in [&["init", "-q"][..], &url] {
+            let mut git = Command::new("git");
+            let ran = git.args(args).current_dir(&checkout).status();
+            assert!(ran.unwrap().success());
+        }
+        s.set("herdr", HERDR);
+        let mode = PermissionsExt::from_mode(0o755);
+        std::fs::set_permissions(s.path("herdr"), mode).unwrap();
+        s.ok("lane", &["migrate"]);
+        for i in 1..=n {
+            let (key, id) = (format!("o/r#{i}"), i.to_string());
+            let create = ["work", "create", "--title", "t", "--source", "github"];
+            s.ok("lane", &[&create[..], &["--source-id", &key]].concat());
+            s.ok("lane", &["work", "claim", &id]);
+        }
+        s
+    }
+
+    fn path(&self, name: &str) -> PathBuf {
+        self.dir.path().join(name)
+    }
+
+    fn set(&self, name: &str, text: &str) {
+        std::fs::write(self.path(name), text).unwrap();
+    }
+
+    fn unset(&self, name: &str) {
+        std::fs::remove_file(self.path(name)).unwrap();
+    }
+
+    fn lines(&self, name: &str) -> Vec<String> {
+        let text = std::fs::read_to_string(self.path(name)).unwrap_or_default();
+        text.lines().map(String::from).collect()
+    }
+
+    /// `who` is the agent, and its session after a `/` when not the same.
+    fn command(&self, who: &str, args: &[&str]) -> Command {
+        let (agent, session) = who.split_once('/').unwrap_or((who, who));
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_chaperone"));
+        let path = std::env::var("PATH").unwrap();
+        cmd.arg("--db").arg(self.path("ledger.db")).args(args);
+        cmd.env("PATH", format!("{}:{path}", self.dir.path().display()));
+        cmd.env("H", self.dir.path());
+        cmd.envs([("DAISY_AGENT", agent), ("DAISY_SESSION", session)]);
+        cmd.env_remove("CHAPERONE_WORK");
+        cmd.env_remove("DAISY_CLI_READONLY");
+        cmd
+    }
+
+    fn ok(&self, who: &str, args: &[&str]) -> Value {
+        let out = self.command(who, args).output().unwrap();
+        assert!(out.status.success(), "{args:?}: {out:?}");
+        serde_json::from_slice::<Value>(&out.stdout).unwrap()["data"].take()
+    }
+
+    fn refused(&self, who: &str, args: &[&str]) -> String {
+        let out = self.command(who, args).output().unwrap();
+        assert!(!out.status.success(), "{args:?}: {out:?}");
+        let err: Value = serde_json::from_slice(&out.stderr).unwrap();
+        err["error"]["message"].as_str().unwrap().into()
+    }
+
+    fn ask(&self, work: &str, to: &str, reason: &str) -> String {
+        let to = format!("--to={to}");
+        let reason = format!("--reason=question.{reason}");
+        let ask = ["ask", "--work", work, &to, &reason, "Cut it?"];
+        let more = ["--recommend=yes", "--blocks=the export"];
+        self.ok("lane", &[&ask[..], &more].concat())["event_id"].to_string()
+    }
+
+    /// What the owner runs by hand: the first call switches the repo on.
+    fn on(&self) -> Value {
+        let checkout = self.path("checkout");
+        let args = ["orchestrate", "--repo", checkout.to_str().unwrap()];
+        self.ok("owner", &args)
+    }
+
+    /// What the timer runs.
+    fn pass(&self) -> Value {
+        self.ok("queue", &["queue", "run"])["orchestrators"].take()
+    }
+
+    fn did(&self) -> String {
+        self.pass()[0]["did"].as_str().unwrap().into()
+    }
+
+    fn brief(&self) -> Value {
+        self.ok("owner", &["brief", "--repo", "o/r", "--json"])
+    }
+
+    /// The session with the lease, as [`Setup::command`] takes it.
+    fn holder(&self) -> String {
+        format!("orchestrator/{}", self.brief()["session"].as_str().unwrap())
+    }
+
+    fn judge(&self) -> Vec<String> {
+        let things = self.brief()["judge"].take();
+        let ids = things.as_array().unwrap().iter();
+        ids.map(|t| t["id"].as_str().unwrap().into()).collect()
+    }
+
+    fn db(&self) -> rusqlite::Connection {
+        rusqlite::Connection::open(self.path("ledger.db")).unwrap()
+    }
+
+    fn events(&self, like: &str) -> i64 {
+        let sql = "SELECT count(*) FROM events WHERE kind LIKE ?1";
+        self.db().query_row(sql, [like], |r| r.get(0)).unwrap()
+    }
+
+    /// The lease as it is an hour later.
+    fn lease_runs_out(&self) {
+        let sql = "UPDATE orchestrators SET lease_expires_at = '2020-01-01T00:00:00.000Z'";
+        assert_eq!(self.db().execute(sql, []).unwrap(), 1);
+    }
+
+    fn hook(&self, who: &str, event: &str, input: &Value) -> String {
+        let mut cmd = self.command(who, &["hook", event]);
+        cmd.env("CHAPERONE_ORCHESTRATOR", "o/r");
+        cmd.stdin(Stdio::piped()).stdout(Stdio::piped());
+        let mut child = cmd.spawn().unwrap();
+        let mut stdin = child.stdin.take().unwrap();
+        stdin.write_all(input.to_string().as_bytes()).unwrap();
+        drop(stdin);
+        let out: Output = child.wait_with_output().unwrap();
+        String::from_utf8(out.stdout).unwrap()
+    }
+}
+
+#[test]
+fn a_session_is_started_told_once_and_woken_by_something_new() {
+    let s = Setup::new(1);
+    let first = s.ask("1", "orchestrator", "scope");
+    assert_eq!(s.pass(), json!([]), "no repo is on until the owner says so");
+    assert_eq!(s.on()["did"], "started");
+    let created = s.lines("created").concat();
+    let session = s.holder().replace('/', " --env DAISY_SESSION=");
+    assert!(
+        created.contains(&format!("DAISY_AGENT={session}")),
+        "{created}"
+    );
+    assert_eq!(s.lines("prompts"), ["/chaperone:orchestrator o/r"]);
+    assert_eq!(s.did(), "nothing");
+
+    let second = s.ask("1", "orchestrator", "size");
+    s.set("status", "working");
+    assert_eq!(s.did(), "waiting", "a busy session is not typed into");
+    s.set("status", "idle");
+    assert_eq!(s.did(), "woken");
+    let told = s.lines("prompts")[1..].join("\n");
+    assert!(told.contains(&format!("- question:{second}")), "{told}");
+    assert!(!told.contains(&format!("- question:{first}")), "{told}");
+    assert_eq!(s.did(), "nothing");
+}
+
+/// A turn that ended early (an API error) leaves what it was told open.
+#[test]
+fn what_stays_open_is_told_again_once_the_lease_ran_out() {
+    let s = Setup::new(1);
+    let id = s.ask("1", "orchestrator", "scope");
+    s.on();
+    s.lease_runs_out();
+    assert_eq!(s.did(), "woken");
+    let told = s.lines("prompts").concat();
+    assert!(told.contains(&format!("question:{id}")), "{told}");
+    assert_eq!(s.did(), "nothing");
+
+    let old = s.holder();
+    s.lease_runs_out();
+    s.set("status", "working");
+    assert_eq!(s.did(), "started", "busy for the whole lease");
+    assert_ne!(s.holder(), old);
+
+    s.ok(&s.holder(), &["answer", &id, "Yes."]);
+    s.lease_runs_out();
+    s.set("status", "working");
+    assert_eq!(
+        s.did(),
+        "waiting",
+        "nothing is open: the owner may be typing"
+    );
+}
+
+#[test]
+fn a_dead_session_is_replaced_and_acts_no_more() {
+    let s = Setup::new(2);
+    let a = s.ask("1", "orchestrator", "scope");
+    let b = s.ask("2", "orchestrator", "scope");
+    s.on();
+    let dead = s.holder();
+    s.ok(&dead, &["answer", &a, "Yes."]);
+    s.unset("status");
+    assert_eq!(s.did(), "started");
+    let calls = s.lines("calls");
+    let closed = calls.iter().filter(|c| *c == "workspace close");
+    assert_eq!(closed.count(), 1);
+    let thing = format!("question:{b}");
+    assert_eq!(s.judge(), [thing.as_str()], "only what is left");
+    let decided = s.brief()["decisions"].to_string();
+    assert!(
+        decided.contains(&format!("question:{a}  the orchestrator: Yes.")),
+        "{decided}"
+    );
+
+    let events = s.events("%");
+    let now = "is o/r's orchestrator now";
+    for (args, refusal) in [
+        (&["answer", &b, "Yes."][..], now),
+        (&["decide", &thing, "--why", "w"], "this is none now"),
+        (&["merge", "--work", "2"], now),
+    ] {
+        let why = s.refused(&dead, args);
+        assert!(why.contains(refusal), "{args:?}: {why}");
+    }
+    assert_eq!(s.events("%"), events);
+    s.ok(&s.holder(), &["answer", &b, "Yes."]);
+}
+
+/// The lease is written before herdr is asked for anything.
+#[test]
+fn a_start_cut_short_is_made_good_by_the_next_pass() {
+    let s = Setup::new(1);
+    s.set("no-pane", "");
+    assert_eq!(s.on()["did"], "failed");
+    let cut = s.holder();
+    s.unset("no-pane");
+    assert_eq!(s.did(), "started");
+    assert_ne!(s.holder(), cut);
+
+    let unprompted = "UPDATE orchestrators SET woken_at = NULL";
+    s.db().execute(unprompted, []).unwrap();
+    assert_eq!(s.did(), "woken");
+    assert_eq!(s.lines("prompts"), ["/chaperone:orchestrator o/r"; 2]);
+}
+
+#[test]
+fn herdr_unreadable_replaces_no_session() {
+    let s = Setup::new(1);
+    s.on();
+    s.set("broken", "");
+    let events = s.events("%");
+    let error = s.pass()["error"].to_string();
+    assert!(error.contains("herdr"), "{error}");
+    assert_eq!(s.events("%"), events);
+}
+
+#[test]
+fn a_session_that_keeps_dying_is_started_three_times_an_hour() {
+    let s = Setup::new(1);
+    s.on();
+    for did in ["started", "started", "waiting", "waiting"] {
+        let _ = std::fs::remove_file(s.path("status"));
+        assert_eq!(s.did(), did);
+    }
+    let out = s.command("owner", &["inbox"]).output().unwrap();
+    let inbox = String::from_utf8(out.stdout).unwrap();
+    let line = "not starting  o/r  its orchestrator was started 3 times in an hour";
+    assert!(inbox.starts_with(line), "{inbox}");
+}
+
+#[test]
+fn a_session_past_its_context_or_out_of_work_ends() {
+    let s = Setup::new(1);
+    s.on();
+    let transcript = s.path("t.jsonl");
+    let turn_ends_at = |read: u64| {
+        let usage = json!({"input_tokens": 1, "cache_read_input_tokens": read, "output_tokens": 9});
+        let line = json!({"type": "assistant", "message": {"usage": usage}});
+        s.set("t.jsonl", &format!("{line}\n{{\"type\":\"user\"}}\n"));
+        s.hook(&s.holder(), "stop", &json!({"transcript_path": transcript}));
+    };
+    turn_ends_at(149_990);
+    assert_eq!(s.did(), "nothing", "at the limit, not past it");
+    let old = s.holder();
+    turn_ends_at(149_991);
+    assert_eq!(s.did(), "started");
+    assert_ne!(s.holder(), old);
+
+    s.ok("lane", &["work", "cancel", "1", "--reason", "r"]);
+    assert_eq!([s.did(), s.did()], ["idle", "idle"]);
+    assert_eq!(s.events("orchestrator.ended"), 2);
+    s.ok("owner", &["queue", "add", "o/r#9"]);
+    assert_eq!(s.did(), "started");
+}
+
+#[test]
+fn the_owners_questions_stay_the_owners() {
+    let s = Setup::new(1);
+    let owners = s.ask("1", "owner", "scope");
+    let one_way = s.ask("1", "orchestrator", "one_way");
+    let passed_on = s.ask("1", "orchestrator", "size");
+    s.on();
+    let who = s.holder();
+    let thing = format!("question:{passed_on}");
+    assert_eq!(s.judge(), [thing.as_str()]);
+    s.ok(&who, &["decide", &thing, "--why", "it changes the price"]);
+    assert!(s.judge().is_empty());
+    let rows = s.ok("owner", &["inbox", "--json"])["items"].take();
+    assert_eq!(rows[2]["to"], "owner");
+    for id in [&owners, &one_way, &passed_on] {
+        let why = s.refused(&who, &["answer", id, "Yes."]);
+        assert!(why.contains("the owner's"), "{why}");
+    }
+    s.ok(&who, &["answer", &owners, "Yes.", "--by", "owner"]);
+}
+
+/// The lane is told once whatever is run again, and a typo closes nothing.
+#[test]
+fn a_lane_is_told_once_and_only_open_things_are_decided() {
+    let s = Setup::new(1);
+    let at = s.ok("lane", &["work", "get", "1"])["updated_at"].clone();
+    let at = at.as_str().unwrap();
+    let update = ["work", "update", "1", "--expected-updated-at", at];
+    let blocked = ["--status", "blocked", "--blocker", "no key"];
+    s.ok("lane", &[&update[..], &blocked].concat());
+    s.on();
+    let who = s.holder();
+    let thing = s.judge().remove(0);
+    assert!(thing.starts_with("stuck:1:"), "{thing}");
+    let typo = s.refused(&who, &["decide", "stuck:1:x", "--why", "w"]);
+    assert!(typo.contains("not found"), "{typo}");
+
+    let decide = |why: &str| s.ok(&who, &["decide", &thing, "--why", why, "--tell", "Use b."]);
+    decide("b is there");
+    let events = s.events("%");
+    assert_eq!(decide("again")["payload"]["why"], "b is there");
+    assert_eq!(s.events("%"), events);
+    let row = s.ok("owner", &["inbox", "--json"])["items"][0].take();
+    assert_eq!(row["state"], "answered, not yet read");
+    assert_eq!(row["answer"]["text"], "Use b.");
+}
+
+#[test]
+fn an_order_moves_only_the_repos_own_items() {
+    let s = Setup::new(0);
+    for key in ["o/r#1", "o/s#1", "o/r#2", "o/r#3"] {
+        s.ok("owner", &["queue", "add", key, "--repo", &key[..3]]);
+    }
+    s.on();
+    let who = s.holder();
+    let thing = s.judge().remove(2);
+    let decide = ["decide", &thing, "--why", "it unblocks the rest", "--order"];
+    let theirs = s.refused(&who, &[&decide[..], &["o/s#1"]].concat());
+    assert!(theirs.contains("o/s#1 not found"), "{theirs}");
+    s.ok(&who, &[&decide[..], &["o/r#3,O/R#1"]].concat());
+    let items = s.ok("owner", &["queue", "list"])["items"].take();
+    let keys = items.as_array().unwrap().iter().map(|i| i["key"].clone());
+    let keys: Vec<Value> = keys.collect();
+    assert_eq!(keys, ["o/r#3", "o/s#1", "o/r#1", "o/r#2"]);
+}
+
+#[test]
+fn the_brief_is_one_page() {
+    let s = Setup::new(1);
+    for n in 10..32 {
+        s.ok("owner", &["queue", "add", &format!("o/r#{n}")]);
+    }
+    s.ok("owner", &["queue", "add", "o/s#1"]);
+    let brief = ["brief", "--repo", "o/r"];
+    let out = s.command("owner", &brief).output().unwrap();
+    let page = String::from_utf8(out.stdout).unwrap();
+    let queue = page.split("\n\n").find(|p| p.starts_with("Queue")).unwrap();
+    assert_eq!(queue.lines().count(), 22, "{queue}");
+    assert!(queue.starts_with("Queue (22):"), "{queue}");
+    let more = "and 2 more: --json lists them";
+    assert!(queue.ends_with(more), "{queue}");
+    assert!(!page.contains("o/s"), "{page}");
+}
+
+#[test]
+fn its_session_merges_only_through_chaperone() {
+    let s = Setup::new(1);
+    let bash = |command: &str| {
+        let input = json!({"tool_input": {"command": command}});
+        s.hook("orchestrator", "pre-bash", &input)
+    };
+    assert!(bash("cd x && gh pr merge 1").contains("deny"));
+    assert_eq!(bash("gh pr view 1"), "");
+}
+
+#[test]
+fn off_closes_the_session() {
+    let s = Setup::new(1);
+    s.on();
+    s.ok("owner", &["orchestrate", "--repo", "o/r", "--off"]);
+    assert!(!s.path("ws").exists());
+    assert_eq!(s.pass(), json!([]));
+}

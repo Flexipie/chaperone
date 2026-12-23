@@ -387,6 +387,23 @@ ledger v9) `queue.switched` folds into `queue_repos` (a repo) and the `paused` r
 (the machine), and `queue.failed` into the item's `failed` and `error` or, without a `key`, the
 `start` row of `queue_stops`, which is written once per reason and goes with the next `queue.started`.
 
+### Orchestrator
+
+| Kind | Command | Payload |
+| --- | --- | --- |
+| `orchestrator.switched` | `orchestrate` | `repo`, `on`; when on also `path` (its checkout) and `max_context` (tokens) |
+| `orchestrator.started` | `orchestrate`, `queue run` | `repo`, `session` (the new one), `replaces` (the session that held the lease, or null), `why` |
+| `orchestrator.woken` | `orchestrate`, `queue run` | `repo`, `session`, `told` (the ids open when it was prompted) |
+| `orchestrator.ended` | `orchestrate`, `queue run`, `hook stop` | `repo`, `session`, `why` (the repo has no work, or the context passed `max_context`) |
+| `orchestrator.decided` | `decide` | `repo`, `session`, `about` (the id `brief` shows), `why`, `order` (the queued keys put first, or empty) |
+
+The one orchestrator session of each repo (#491, migration 0010, ledger v10). `lane_id` and
+`spec_id` are null. They fold into `orchestrators`; `orchestrator.started` and
+`orchestrator.woken` start its lease of one hour again. The write refuses a start unless
+`replaces` still holds the lease, and every other kind but `orchestrator.switched` from a
+session that does not. `orchestrator.decided` is keyed `decided:<about>`, so a thing has one
+decision, and reorders `queue_items` within the places the repo's items hold.
+
 ### Usage
 
 | Kind | Command | Payload |
@@ -535,6 +552,7 @@ reasons) are reserved for a `--file` input after M1.
 | `spec_keys` | Since ledger v3. One row per `(spec_id, key)`: the slice keys of the spec's head version, as the spec parser reads them, replaced on every `spec.created` and `spec.revised`. Keys match in any ASCII case (`COLLATE NOCASE`), so two sections naming one key in different cases are one row. `spec get --key` without `--spec` reads it. |
 | `queue_items`, `queue_limits` | Since ledger v8 (Queue, above). One row per queued key, and one per repo with a limit (`repo` empty for the machine). Both match in any ASCII case. |
 | `queue_repos`, `queue_stops` | Since ledger v9 (Queue, above). One row per repo switched on, and at most a `paused` and a `start` row. |
+| `orchestrators` | Since ledger v10 (Orchestrator, above). One row per repo switched on. `session` is null between two sessions, `woken_at` until the session's first prompt. |
 | handoffs | A handoff is a `lane.handed_off`, or a `phase.entered` that carries `handoff`. `work handoffs`, "the latest handoff" (ready, `pr.opened.head_sha`, the `update --status done` commit) and lane-stats read both. |
 
 R5's `passed | failed`, `declined` and `ready` values, its NOT NULL `spec_id` and `pipeline_version`, and its `findings.review_event_id` name are replaced by the ones above.

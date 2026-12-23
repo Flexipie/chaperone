@@ -40,8 +40,18 @@ pub fn answer(
     by: Option<&str>,
     actor: &ActorArgs,
 ) -> Result<Outcome, CliError> {
-    let actor = match actor.resolve() {
-        // A plain shell: the lanes' and the orchestrator's name themselves.
+    let actor = or_owner(actor);
+    let answered = ledger.question_answer(&actor, by, id, text)??;
+    let told = tell(ledger, id, answered.work_id.unwrap_or_default());
+    let mut out = value(answered)?;
+    out["told"] = json!(told.is_ok());
+    out["tell_error"] = json!(told.err());
+    one(out)
+}
+
+/// The owner in a plain shell: lanes and orchestrators name themselves.
+pub(crate) fn or_owner(actor: &ActorArgs) -> Actor {
+    match actor.resolve() {
         Actor {
             agent: None,
             session: None,
@@ -50,13 +60,7 @@ pub fn answer(
             session: Some("cli".into()),
         },
         actor => actor,
-    };
-    let answered = ledger.question_answer(&actor, by, id, text)??;
-    let told = tell(ledger, id, answered.work_id.unwrap_or_default());
-    let mut out = value(answered)?;
-    out["told"] = json!(told.is_ok());
-    out["tell_error"] = json!(told.err());
-    one(out)
+    }
 }
 
 /// Prompts the lane with the answer now on question `id`, when its agent
@@ -128,23 +132,36 @@ pub fn inbox(ledger: &Ledger, as_json: bool) -> Result<Outcome, CliError> {
         row["state"] = json!("not starting");
         rows.push((row, line));
     }
+    for o in ledger.orchestrators()? {
+        if o.starts_too_often() {
+            let why = format!(
+                "its orchestrator was started {} times in an hour: see its herdr workspace",
+                o.starts
+            );
+            let line = format!("not starting  {}  {why}", o.repo);
+            let row =
+                json!({"group": "queue", "state": "not starting", "repo": o.repo, "why": why});
+            rows.push((row, line));
+        }
+    }
     if as_json {
         return items(rows.into_iter().map(|(row, _)| row).collect());
     }
     if rows.is_empty() {
         return Ok(Outcome::Lines(vec!["nothing needs you".into()]));
     }
-    let line = |(_, l): (Value, String)| -> String {
-        l.chars()
-            .map(|c| if line_break(c) { ' ' } else { c })
-            .collect()
-    };
+    let line = |(_, l): (Value, String)| unbroken(&l);
     Ok(Outcome::Lines(rows.into_iter().map(line).collect()))
+}
+
+pub(crate) fn unbroken(line: &str) -> String {
+    let chars = line.chars();
+    chars.map(|c| if line_break(c) { ' ' } else { c }).collect()
 }
 
 /// Why an open lane that is not ready waits for someone. With a question
 /// listed (`asked`), its blocker and `needs you` text only repeat it.
-fn waits(
+pub(crate) fn waits(
     ledger: &Ledger,
     lane: &LaneRow,
     asked: bool,
@@ -170,7 +187,7 @@ fn waits(
     }))
 }
 
-fn lane_row(lane: &LaneRow, state: &str, why: Option<&str>) -> (Value, String) {
+pub(crate) fn lane_row(lane: &LaneRow, state: &str, why: Option<&str>) -> (Value, String) {
     let (w, why) = (&lane.item, why.unwrap_or_default());
     let name = name(w.source_id.as_deref(), w.id);
     let group = if state == "ready" { state } else { "blocked" };
@@ -181,7 +198,7 @@ fn lane_row(lane: &LaneRow, state: &str, why: Option<&str>) -> (Value, String) {
     (row, format!("{state}  {name}  {why}  ({})", w.title))
 }
 
-fn question_line(q: &Question) -> String {
+pub(crate) fn question_line(q: &Question) -> String {
     let name = name(q.key.as_deref(), q.work_id);
     if let Some(a) = &q.answer {
         let (id, text, asked) = (q.id, &a.text, &q.question);

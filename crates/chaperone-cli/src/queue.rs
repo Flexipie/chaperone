@@ -12,7 +12,8 @@ use serde_json::{Value, json};
 
 use crate::checks::refuse;
 use crate::cli::QueueCmd;
-use crate::output::{CliError, Meta, Outcome};
+use crate::orchestrate;
+use crate::output::{CliError, ErrorBody, Meta, Outcome};
 use crate::work::{items, one, resolve_repo};
 
 const SPAWN_TIMEOUT: Duration = Duration::from_secs(600);
@@ -72,7 +73,11 @@ pub fn run(
                 },
                 actor => actor,
             };
-            start_all(ledger, db, &actor)
+            let orchestrators = match orchestrate::tend(ledger, db, &actor, None) {
+                Ok(rows) => json!(rows),
+                Err(e) => json!({ "error": ErrorBody::from_cli(&e).message }),
+            };
+            start_all(ledger, db, &actor, orchestrators)
         }
         QueueCmd::On {
             checkout,
@@ -126,7 +131,12 @@ pub fn run(
 
 /// Starts what may start, each item at most once, and reads the queue again
 /// before each: a start takes long enough for it to change.
-fn start_all(ledger: &Ledger, db: &Path, actor: &Actor) -> Result<Outcome, CliError> {
+fn start_all(
+    ledger: &Ledger,
+    db: &Path,
+    actor: &Actor,
+    orchestrators: Value,
+) -> Result<Outcome, CliError> {
     let _held = lock_queue(db)??;
     let (mut started, mut failed) = (Vec::new(), Vec::new());
     let mut tried = HashSet::new();
@@ -167,7 +177,9 @@ fn start_all(ledger: &Ledger, db: &Path, actor: &Actor) -> Result<Outcome, CliEr
         }
         failed.push(row);
     };
-    one(json!({ "started": started, "failed": failed, "stopped": stopped }))
+    one(json!({
+        "started": started, "failed": failed, "stopped": stopped, "orchestrators": orchestrators,
+    }))
 }
 
 /// Runs `spawn` for `item`. An error is why no item can start now.

@@ -96,6 +96,60 @@ pub enum Cmd {
         #[command(flatten)]
         actor: ActorArgs,
     },
+    /// The one page an orchestrator starts from, of one repo: what waits for
+    /// its judgement (each with the id `decide` takes), the owner's open
+    /// questions, the lanes, the queue, the limits and the newest decisions.
+    /// At most 20 lines each, and how many more. From the ledger alone.
+    /// Read-only
+    Brief {
+        /// owner/name or a path to its checkout
+        #[arg(long)]
+        repo: String,
+        /// Every line, as the usual envelope
+        #[arg(long)]
+        json: bool,
+    },
+    /// Keep one orchestrator session for a repo, in a herdr workspace: starts
+    /// it while the repo has lanes or queued items, wakes it when something
+    /// new waits for its judgement, and replaces it when it is gone, past
+    /// --max-context, or still busy an hour after its last prompt with
+    /// something open. The first call switches the repo on; from then on each
+    /// `queue run` does the same. None is on until this is run
+    Orchestrate {
+        /// A path to the repo's checkout, or owner/name once it is switched
+        /// on here or by `queue on`
+        #[arg(long)]
+        repo: String,
+        /// Replace the session once its context holds more tokens than this
+        /// (default: as it was, at first 150000)
+        #[arg(long, value_name = "TOKENS")]
+        max_context: Option<u32>,
+        /// Switch the repo off and close the session's workspace
+        #[arg(long, conflicts_with = "max_context")]
+        off: bool,
+        #[command(flatten)]
+        actor: ActorArgs,
+    },
+    /// The orchestrator's one decision on something `brief` lists to judge,
+    /// which takes it off that list. On a question it passes it to the owner
+    /// (`answer` answers it). A second decision replays the first. Refused
+    /// from any session but the repo's orchestrator
+    Decide {
+        /// The id, as `brief` shows it
+        about: String,
+        /// One line, at most 500 characters. Redacted at write
+        #[arg(long)]
+        why: String,
+        /// Tell the lane this first, once, as an answer reaches it: one line
+        #[arg(long)]
+        tell: Option<String>,
+        /// Put these queued keys first among the repo's items, in this order;
+        /// other repos' items keep their places
+        #[arg(long, value_name = "KEY", value_delimiter = ',')]
+        order: Vec<String>,
+        #[command(flatten)]
+        actor: ActorArgs,
+    },
     #[command(subcommand)]
     Escape(EscapeCmd),
     #[command(subcommand)]
@@ -215,8 +269,10 @@ pub enum Cmd {
     /// The plugin's Claude Code hook, in a session started with
     /// $CHAPERONE_WORK, for the lane it claimed last, else that one: reads
     /// the hook's JSON on stdin and prints the hook's answer, not an
-    /// envelope. Nothing outside a lane on a schema 2 pipeline; the
-    /// plugin's shim keeps every failure silent
+    /// envelope. Nothing outside a lane on a schema 2 pipeline, but in the
+    /// session `orchestrate` starts ($CHAPERONE_ORCHESTRATOR): `pre-bash`
+    /// there denies a merge by gh, and `stop` ends its lease past the
+    /// context limit. The plugin's shim keeps every failure silent
     Hook { event: HookEvent },
 }
 
@@ -365,7 +421,9 @@ impl Cmd {
             Cmd::Attention(AttentionCmd::Record { .. }) => Some("attention record"),
             Cmd::Ask(_) => Some("ask"),
             Cmd::Answer { .. } => Some("answer"),
-            Cmd::Inbox { .. } => None,
+            Cmd::Orchestrate { .. } => Some("orchestrate"),
+            Cmd::Decide { .. } => Some("decide"),
+            Cmd::Inbox { .. } | Cmd::Brief { .. } => None,
             Cmd::Escape(EscapeCmd::Record { .. }) => Some("escape record"),
             Cmd::Stats {
                 scan_reverts: true, ..
@@ -1247,7 +1305,8 @@ pub enum QueueCmd {
     /// Start what `queue next` lists, one after another, each with `spawn`
     /// from PATH. For the machine's timer (timers/). A second run at the same
     /// time is a conflict (exit 4). A start that fails is tried once more, by
-    /// the next run
+    /// the next run. First it does what `orchestrate` does for each repo
+    /// switched on there
     Run {
         #[command(flatten)]
         actor: ActorArgs,
