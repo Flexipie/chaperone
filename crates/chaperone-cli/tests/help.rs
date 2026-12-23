@@ -105,6 +105,7 @@ fn help_matches_snapshots() {
             &["review", "eval"],
             include_str!("snapshots/review-eval.txt"),
         ),
+        (&["review", "pr"], include_str!("snapshots/review-pr.txt")),
         (&["jobs"], include_str!("snapshots/jobs.txt")),
         (&["jobs", "get"], include_str!("snapshots/jobs-get.txt")),
         (&["attention"], include_str!("snapshots/attention.txt")),

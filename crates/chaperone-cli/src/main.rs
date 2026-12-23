@@ -10,6 +10,7 @@ mod hook;
 mod lanes;
 mod output;
 mod plugin;
+mod review_pr;
 mod slot;
 mod spec;
 mod work;
@@ -118,6 +119,15 @@ fn run(cli: Cli, meta: &mut Meta) -> Result<Outcome, CliError> {
             runs,
             pipeline,
         }) => eval::run(&path, &set, &repos, only, runs.into(), pipeline),
+        Cmd::Review(ReviewCmd::Pr {
+            pr,
+            reviewer,
+            json,
+            actor,
+        }) => {
+            let (ledger, actor) = (Ledger::open(&path)?, actor.resolve());
+            review_pr::run(&ledger, &path, &pr, reviewer, json, &actor)
+        }
         Cmd::Jobs(cmd) => checks::jobs(&Ledger::open(&path)?, cmd),
         Cmd::Usage(cmd) => checks::usage(&Ledger::open(&path)?, cmd),
         Cmd::Attention(cmd) => checks::attention(&Ledger::open(&path)?, cmd),

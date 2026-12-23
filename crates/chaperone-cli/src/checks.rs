@@ -73,7 +73,7 @@ const TESTS_TIMEOUT: Duration = Duration::from_secs(1800);
 /// whole history.
 pub(crate) const CHECKOUT_TIMEOUT: Duration = Duration::from_secs(600);
 /// `pr open`'s push and each of its gh calls.
-const FORGE_TIMEOUT: Duration = Duration::from_secs(120);
+pub(crate) const FORGE_TIMEOUT: Duration = Duration::from_secs(120);
 const STATUS_TIMEOUT: Duration = FORGE_TIMEOUT;
 /// Of each test command's stdout and stderr, the end kept as evidence.
 const TAIL_BYTES: usize = 16 * 1024;
@@ -85,7 +85,7 @@ const USER_PROFILE_BYTES: usize = 1024 * 1024;
 const EVIDENCE_BYTES: usize = 1024 * 1024;
 /// The numstat's output; a cut list would count too little, so past it the
 /// run fails.
-const DIFF_BYTES: usize = 16 * 1024 * 1024;
+pub(crate) const DIFF_BYTES: usize = 16 * 1024 * 1024;
 
 pub fn check(ledger: &Ledger, db: &Path, cmd: CheckCmd) -> Result<Outcome, CliError> {
     match cmd {
@@ -272,7 +272,7 @@ fn small_change(ledger: &Ledger, work: i64, head: &str, note: String) -> Result<
         return Err(refuse("the lane's pipeline takes no smoke skip".into()));
     };
     let wt = Path::new(item.worktree_path.as_deref().unwrap_or_default());
-    real_base(&item, wt, None)?;
+    real_base(item.repo_slug.as_deref(), wt, None)?;
     let (bin, deadline) = (Path::new("git"), Instant::now() + RUN_TIMEOUT);
     let Some(from) = verdict::passing_smoke(ledger, work, declares(bin, wt, "smoke", deadline)?)?
     else {
@@ -1307,8 +1307,12 @@ fn forge_tip(slug: &str, branch: Option<&str>) -> Result<(String, String), CliEr
 /// matches is pinned ([`git::pin`]), so nothing the lane does to the ref
 /// later in this process counts. The forge's repo is the ledger's, as the
 /// clone's config is the lane's to edit; an item without one is not checked.
-fn real_base(item: &WorkItem, wt: &Path, layer: Option<&str>) -> Result<(), CliError> {
-    let Some(slug) = item.repo_slug.as_deref() else {
+pub(crate) fn real_base(
+    slug: Option<&str>,
+    wt: &Path,
+    layer: Option<&str>,
+) -> Result<(), CliError> {
+    let Some(slug) = slug else {
         return Ok(());
     };
     let bin = Path::new("git");
@@ -1379,7 +1383,7 @@ fn start_run(ledger: &Ledger, work: i64, check: &str) -> Result<Run, CliError> {
     )
     .map(|(out, _)| String::from_utf8_lossy(&out).trim().to_string())
     .map_err(|_| refuse(format!("could not read {tree} in {}", wt.display())))?;
-    real_base(&item, &wt, None)?;
+    real_base(item.repo_slug.as_deref(), &wt, None)?;
     let bin = std::env::current_exe().map_err(LedgerError::from)?;
     let input = RunInput {
         work,
@@ -1744,7 +1748,7 @@ fn changed_tests(
 /// never one; a blob neither side has is none either. Each read has a
 /// deadline of its own, and one past it refuses rather than read as no
 /// asset. No asset when the diff changes a `.gitattributes`.
-fn assets(
+pub(crate) fn assets(
     wt: &Path,
     files: &[ChangedFile],
     globs: &[String],
@@ -1826,7 +1830,8 @@ pub(crate) fn changed(
     let Some(base) = stack_base(ledger, wt, item, head)? else {
         return commit_files(wt, item.base_sha.as_deref(), head);
     };
-    real_base(item, wt, base.strip_prefix("refs/remotes/origin/"))?;
+    let slug = item.repo_slug.as_deref();
+    real_base(slug, wt, base.strip_prefix("refs/remotes/origin/"))?;
     let files = git::files_since(bin, wt, &base, head, deadline, DIFF_BYTES).map_err(failed)?;
     Ok((base, files))
 }
@@ -2839,7 +2844,7 @@ fn claude_config(ledger: &Ledger) -> Result<Option<(String, PathBuf)>, CliError>
 }
 
 /// The merge base of `head` with `base` (as `changed` names it).
-fn merge_base(wt: &Path, base: &str, head: &str) -> Result<String, CliError> {
+pub(crate) fn merge_base(wt: &Path, base: &str, head: &str) -> Result<String, CliError> {
     let args = ["merge-base", "--end-of-options", &git::base_rev(base), head];
     let (base, _) = harness_git(wt, &args, Instant::now() + RUN_TIMEOUT)?;
     Ok(base.trim().to_string())
@@ -3107,7 +3112,11 @@ fn tree_after(dir: &Path, head: &str, deadline: Instant) -> Result<After, CliErr
 
 /// One git call in the harness's checkout: its output and whether it was
 /// cut at 1 MiB. A failure refuses with git's own line.
-fn harness_git(dir: &Path, args: &[&str], deadline: Instant) -> Result<(String, bool), CliError> {
+pub(crate) fn harness_git(
+    dir: &Path,
+    args: &[&str],
+    deadline: Instant,
+) -> Result<(String, bool), CliError> {
     match git::git(Path::new("git"), dir, args, deadline, 1024 * 1024) {
         Ok((out, cut)) => Ok((String::from_utf8_lossy(&out).into_owned(), cut)),
         Err(git::Failure::TimedOut) => Err(refuse(format!("git {}: timed out", args[0]))),

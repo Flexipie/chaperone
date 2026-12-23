@@ -151,7 +151,7 @@ impl Ledger {
                 rest: usage.fields,
                 ..Payload::default()
             };
-            match self.usage_event(actor, work, &key, payload)? {
+            match self.usage_event(actor, Some(work), &key, payload)? {
                 Applied::Committed(_) => out.written += 1,
                 Applied::Replayed(_) => out.existing += 1,
                 Applied::Refused(r) => return Ok(Err(r)),
@@ -166,11 +166,11 @@ impl Ledger {
     /// and counts, and R11's token fields (Codex's when `labels` say
     /// `cli` `codex`, else Claude's). Its message is `run:<session id>`,
     /// so a retry appends nothing. A session that left no id wrote nothing
-    /// to count.
+    /// to count. With no lane, `labels` name the `pr` it reviewed.
     pub fn usage_run(
         &self,
         actor: &Actor,
-        work: i64,
+        work: Option<i64>,
         mut labels: Map<String, Value>,
         run: &Run,
     ) -> Checked<()> {
@@ -178,7 +178,8 @@ impl Ledger {
             return Ok(Ok(()));
         };
         let message_id = format!("run:{session}");
-        let key = format!("usage:{work}:{message_id}");
+        let of = work.map_or("pr".into(), |id| id.to_string());
+        let key = format!("usage:{of}:{message_id}");
         labels.extend([
             ("message_id".into(), json!(message_id)),
             ("origin".into(), json!("harness")),
@@ -243,7 +244,7 @@ impl Ledger {
             rest,
             ..Payload::default()
         };
-        Ok(match self.usage_event(actor, work, &key, payload)? {
+        Ok(match self.usage_event(actor, Some(work), &key, payload)? {
             Applied::Committed(_) => Ok(json!({"work_id": work, "written": true})),
             Applied::Replayed(_) => Ok(json!({"work_id": work, "written": false})),
             Applied::Refused(r) => Err(r),
@@ -256,7 +257,7 @@ impl Ledger {
     fn usage_event(
         &self,
         actor: &Actor,
-        work: i64,
+        work: Option<i64>,
         key: &str,
         payload: Payload,
     ) -> Result<Applied, LedgerError> {
@@ -268,7 +269,7 @@ impl Ledger {
             |_, _| {
                 Ok(Ok(Mutation::Event {
                     kind: EventKind::UsageReported,
-                    lane_id: Some(work),
+                    lane_id: work,
                     spec_id: None,
                     payload,
                 }))

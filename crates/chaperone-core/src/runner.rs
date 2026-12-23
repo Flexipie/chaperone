@@ -326,6 +326,16 @@ fn respawn<T>(mut go: impl FnMut() -> Result<T, Failed>) -> Result<T, Failed> {
     }
 }
 
+/// `schema` with each of its properties required: Codex refuses one with an
+/// optional property.
+fn strict(schema: &Value) -> Value {
+    let mut strict = schema.clone();
+    if let Some(properties) = schema["properties"].as_object() {
+        strict["required"] = properties.keys().cloned().collect();
+    }
+    strict
+}
+
 /// The end of a failed run's stderr.
 fn tail(err: &[u8]) -> String {
     let err = String::from_utf8_lossy(err);
@@ -523,7 +533,8 @@ impl Agent {
         deadline: Instant,
     ) -> Result<Answer, RunError> {
         let (schema, last) = (dir.join("schema.json"), dir.join("last.json"));
-        std::fs::write(&schema, ask.schema.to_string()).map_err(|e| RunError::Io(e.to_string()))?;
+        let strict = strict(ask.schema).to_string();
+        std::fs::write(&schema, strict).map_err(|e| RunError::Io(e.to_string()))?;
         let mut cmd = self.command(ask.dir);
         cmd.args(["exec", "--json", "--ephemeral", "--ignore-user-config"])
             .args(["--ignore-rules", "-s", "read-only"])
@@ -591,5 +602,17 @@ impl Agent {
         let output = serde_json::from_str(&text)
             .map_err(|e| RunError::Output(format!("the last message is not JSON: {e}")))?;
         Ok(Answer { output, run })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn codex_is_given_no_optional_property() {
+        let properties = serde_json::json!({"a": {}, "b": {}});
+        let schema = serde_json::json!({"required": ["a"], "properties": properties});
+        assert_eq!(strict(&schema)["required"], serde_json::json!(["a", "b"]));
     }
 }

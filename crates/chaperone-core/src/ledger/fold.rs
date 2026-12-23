@@ -98,6 +98,7 @@ pub(super) fn fold(conn: &Connection, e: &Event) -> Result<(), LedgerError> {
         // A note is on a key, an order on a repo, not a lane (ADR 0007,
         // #119): nothing to fold.
         DossierNoted | BacklogPrioritised => {}
+        UsageReported if e.lane_id.is_none() => {}
         _ => fold_lane(conn, e)?,
     }
     Ok(())
