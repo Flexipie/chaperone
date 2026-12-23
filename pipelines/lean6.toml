@@ -3,9 +3,11 @@
 # rules is there) with a tidy step before the review: one session rules on each comment the
 # change adds, one finds the docs, agent rules and doc comments it made false, and the lane gets
 # both as one list, once. No gate reads it. Its review is also asked for a helper that already
-# does what an added function does. The models are the smallest that met #483's targets: Haiku
-# found at most one of the two stale docs, Sonnet both in 13 of 16 runs. A new id, not lean5 edited,
-# so `stats` keeps the two apart. Edited in place.
+# does what an added function does. Measured on the change #483 names: Haiku found 17 of its 21
+# comment findings (13 to 17 of the 17 at its first commit, 9 runs); Sonnet found both stale docs
+# in 13 of 16 runs, Haiku at most one. The sessions take 44 to 57 s, the whole step 54 to 72 s
+# with the checkout the review then reuses, so #483's one minute is not always met.
+# A new id, not lean5 edited, so `stats` keeps the two apart. Edited in place.
 
 schema = 2
 id = "lean6"

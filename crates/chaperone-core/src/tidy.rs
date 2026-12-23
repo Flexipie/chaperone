@@ -88,14 +88,19 @@ const HASHES: [&str; 11] = [
     "bash", "ex", "exs", "py", "rb", "sh", "tf", "toml", "yaml", "yml", "zsh",
 ];
 
-fn marks(path: &str) -> Option<(&'static str, &'static str, &'static str)> {
+const BLOCK: (&str, &str) = ("/*", "*/");
+const MARKUP: (&str, &str) = ("<!--", "-->");
+const DOCSTRING: (&str, &str) = ("\"\"\"", "\"\"\"");
+
+fn marks(path: &str) -> Option<(&'static str, &'static [(&'static str, &'static str)])> {
     let ext = path.rsplit('.').next().unwrap_or_default();
     match ext {
-        "tsx" | "vue" | "svelte" => Some(("//", "/*", "*/")),
-        "sql" | "lua" => Some(("--", "/*", "*/")),
-        "html" | "xml" => Some(("<!--", "<!--", "-->")),
-        _ if SLASHES.contains(&ext) => Some(("//", "/*", "*/")),
-        _ if HASHES.contains(&ext) || path.ends_with("file") => Some(("#", "\"\"\"", "\"\"\"")),
+        "tsx" => Some(("//", &[BLOCK])),
+        "vue" | "svelte" => Some(("//", &[BLOCK, MARKUP])),
+        "sql" | "lua" => Some(("--", &[BLOCK])),
+        "html" | "xml" => Some(("<!--", &[MARKUP])),
+        _ if SLASHES.contains(&ext) => Some(("//", &[BLOCK])),
+        _ if HASHES.contains(&ext) || path.ends_with("file") => Some(("#", &[DOCSTRING])),
         _ => None,
     }
 }
@@ -104,23 +109,32 @@ fn marks(path: &str) -> Option<(&'static str, &'static str, &'static str)> {
 pub fn blocks(diff: &str) -> Vec<Block> {
     let mut out: Vec<Block> = Vec::new();
     let mut run: Option<Block> = None;
-    let mut open = false;
+    let mut open: Option<&str> = None;
+    let mut before = "";
     let mut flush = |run: &mut Option<Block>| out.extend(run.take().filter(|b| b.line > 0));
     for (path, line, sign, text) in lines(diff) {
         if sign == '@' || run.as_ref().is_some_and(|b| b.path != path) {
             flush(&mut run);
-            open = false;
+            (open, before) = (None, "");
         }
-        let Some((mark, start, end)) = marks(path).filter(|_| sign != '@') else {
+        let Some((mark, pairs)) = marks(path).filter(|_| sign != '@') else {
             continue;
         };
         let text = text.trim();
-        let begins = !open && text.starts_with(start);
+        let bare = text.trim_start_matches('{').trim_start();
+        // The same `"""` ends a string: only one under a `def x():` or atop the file is a docstring.
+        let doc = line == 1 || before.ends_with(':');
+        let starts = |p: &&(&str, &str)| bare.starts_with(p.0) && (**p != DOCSTRING || doc);
+        let begins = pairs.iter().find(starts).filter(|_| open.is_none());
         // A `*` line whose opening the diff does not show.
-        let inside = start == "/*" && (text == "*" || text.starts_with("* ") || text == "*/");
+        let inside =
+            pairs.contains(&BLOCK) && (text == "*" || text.starts_with("* ") || text == "*/");
         let whole = text.starts_with(mark) && !text.starts_with("#!");
-        let comment = open || begins || inside || whole;
-        if begins || !comment {
+        let comment = open.is_some() || begins.is_some() || inside || whole;
+        if !text.is_empty() {
+            before = text;
+        }
+        if begins.is_some() || !comment {
             flush(&mut run);
         }
         let trails = sign == '+' && text.contains(&format!(" {mark} "));
@@ -138,9 +152,10 @@ pub fn blocks(diff: &str) -> Vec<Block> {
             b.end = line;
         }
         b.text += &format!("{sign} {text}\n");
-        let rest = if begins { &text[start.len()..] } else { text };
-        let closes = (open || begins || inside) && rest.contains(end);
-        open = (open || begins) && !closes;
+        let rest = begins.map_or(text, |p| &bare[p.0.len()..]);
+        let end = open.or(begins.map(|p| p.1)).or(inside.then_some(BLOCK.1));
+        let closes = end.is_some_and(|e| rest.contains(e));
+        open = open.or(begins.map(|p| p.1)).filter(|_| !closes);
         if closes || !comment {
             flush(&mut run);
         }
@@ -332,6 +347,10 @@ pub fn record(
     }
     items.retain_mut(|i: &mut Item| {
         let text = read(dir, &i.path).unwrap_or_default();
+        if i.kind == "stale" {
+            i.line = quoted(&text, &i.why, i.line);
+            i.end = i.line;
+        }
         let from = usize::try_from(i.line)
             .unwrap_or_default()
             .saturating_sub(1);
@@ -350,6 +369,16 @@ pub fn record(
     }
     let key = ledger.tree_key(&input, "tidy")?;
     ledger.finish_run(actor, &input, ran, &key)
+}
+
+/// `line`, or the line nearest to it that holds `quote`'s first line.
+fn quoted(text: &str, quote: &str, line: u64) -> u64 {
+    let quote = quote.trim().lines().next().unwrap_or_default();
+    let at = (1..).zip(text.lines());
+    at.filter(|(_, l)| !quote.is_empty() && l.contains(quote))
+        .map(|(n, _)| n)
+        .min_by_key(|n: &u64| n.abs_diff(line))
+        .unwrap_or(line)
 }
 
 fn joined<'a>(lines: impl Iterator<Item = &'a str>) -> String {
@@ -391,6 +420,30 @@ mod tests {
         ];
         assert_eq!(got, want.map(|(p, a, b)| (p.to_string(), a, b)));
         assert!(numbered(diff).contains("\n12\t+ * new\n13\t  */\n\t-// gone\n14\t+const url"));
+    }
+
+    #[test]
+    fn markup_comments_are_listed_and_a_strings_end_opens_none() {
+        let diff = "diff --git a/S.tsx b/S.tsx\n--- a/S.tsx\n+++ b/S.tsx\n@@ -0,0 +1,5 @@\n\
+            +      {/* Header */}\n+      <View />\n+      {/* a\n+          b */}\n+      <Text />\n\
+            diff --git a/P.vue b/P.vue\n--- a/P.vue\n+++ b/P.vue\n@@ -0,0 +1,4 @@\n\
+            +  <!-- a\n+  b -->\n+  <p />\n+  // c\n\
+            diff --git a/q.py b/q.py\n--- a/q.py\n+++ b/q.py\n@@ -0,0 +1,8 @@\n+\"\"\"Module.\"\"\"\n\
+            +SQL = \"\"\"\n+SELECT 1\n+\"\"\"\n+# one\n+x = f()\n+# two\n+y = g()\n";
+        let got: Vec<_> = blocks(diff).iter().map(|b| (b.line, b.end)).collect();
+        assert_eq!(
+            got,
+            [(1, 1), (3, 4), (1, 2), (4, 4), (1, 1), (5, 5), (7, 7)]
+        );
+    }
+
+    #[test]
+    fn a_stale_line_is_where_its_quote_is() {
+        let text = "a\n\n  the rule\nb\nthe rule\n";
+        assert_eq!(quoted(text, "the rule", 2), 3);
+        assert_eq!(quoted(text, "the rule", 5), 5);
+        assert_eq!(quoted(text, "not there", 4), 4);
+        assert_eq!(quoted(text, "", 4), 4);
     }
 
     #[test]
