@@ -7,6 +7,7 @@ mod doctor;
 mod eval;
 mod evidence;
 mod hook;
+mod inbox;
 mod lanes;
 mod output;
 mod plugin;
@@ -123,6 +124,14 @@ fn run(cli: Cli, meta: &mut Meta) -> Result<Outcome, CliError> {
         Cmd::Jobs(cmd) => checks::jobs(&Ledger::open(&path)?, cmd),
         Cmd::Usage(cmd) => checks::usage(&Ledger::open(&path)?, cmd),
         Cmd::Attention(cmd) => checks::attention(&Ledger::open(&path)?, cmd),
+        Cmd::Ask(args) => inbox::ask(&Ledger::open(&path)?, args),
+        Cmd::Inbox { json } => inbox::inbox(&Ledger::open(&path)?, json),
+        Cmd::Answer {
+            id,
+            text,
+            by,
+            actor,
+        } => inbox::answer(&Ledger::open(&path)?, id, &text, by.as_deref(), &actor),
         Cmd::Escape(cmd) => checks::escape(&Ledger::open(&path)?, cmd),
         Cmd::Finding(cmd) => checks::finding(&Ledger::open(&path)?, cmd, meta),
         Cmd::Evidence(EvidenceCmd::Show { reference }) => evidence::show(&path, &reference),

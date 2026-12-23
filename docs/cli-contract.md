@@ -150,6 +150,9 @@ Every write except `migrate` and `hook` also takes `--agent` and `--session` (`q
 | `usage record` | `--work <id> --cli agy --model <m> --file <path>` | write |
 | `usage get` | `<id>` | read |
 | `attention record` | `--work <id> --type asked\|answered\|nudged\|sent_back\|revived\|stopped\|prompted --by orchestrator\|owner [--reason <R12 id>] [--round <k>] [--answers <event id>] [--note <one line>] [--idempotency-key]` | write |
+| `ask` | `--work <id> --to orchestrator\|owner --reason <R12 id> "<question>" --recommend <line> [--option <line>]... --blocks <line> [--link <line>]` | write |
+| `inbox` | `[--json]` | read, unpaged, lines without `--json` |
+| `answer` | `<question id> "<text>" [--by orchestrator\|owner]` | write, calls herdr |
 | `finding list` | `--work <id>` | read |
 | `finding dispute` | `<event> <key> --reason <r>` | write |
 | `finding waive` | `<event> <key> --reason <r> --kind <kind> [--ref <ref>] [--by orchestrator\|owner]` | write |
@@ -163,7 +166,7 @@ Every write except `migrate` and `hook` also takes `--agent` and `--session` (`q
 | `migrate` | (uses `--db`; no actor flags) | write, no event |
 | `install` | | no ledger, writes the marketplace dir, calls claude |
 | `uninstall` | | no ledger, removes the marketplace dir, calls claude |
-| `hook` | `session-start\|pre-bash\|stop\|stop-failure\|prompt` (stdin: the hook's JSON) | read; `stop-failure` and `prompt` write |
+| `hook` | `session-start\|pre-bash\|stop\|stop-failure\|prompt` (stdin: the hook's JSON) | read; `stop-failure` and `prompt` write, as do `session-start` and `stop` that hand over an answer |
 
 `work create --kind` and `--pr-flow` are Chaperone's two additions to daisy's argv (#7). Both are optional and stored on `lane.created`. `--kind` defaults to `code` and `--pr-flow` to `pr`, so a skill that passes neither gets the strictest route. #14 reads them at the first claim, when the route is stamped.
 
@@ -220,7 +223,32 @@ over 500 characters. `--idempotency-key` is trimmed (blank is no key, over 200 c
 `work create`) and scoped to the item and type, so the same key on another item, or on a
 question and its answer, is a separate record. Without `--idempotency-key`, a record repeated with nothing new on the lane
 replays; a real repeat (a second nudge on a stalled lane) passes its own key. It prints
-`{event_id, work_id, kind, replayed, at, payload}`.
+`{event_id, work_id, kind, replayed, at, payload}`. An `answered` for a question `ask` recorded is
+refused, naming `chaperone answer`: that one reaches the lane.
+
+`ask`, `inbox` and `answer` are new (#485): a lane's question, the owner's list, the one answer.
+`ask` appends an `asked` as `attention record` does (the same reasons, `--to` `orchestrator` or `owner`, replay and
+output), with the question as `note` and `recommendation`, `options`, `blocks` and `link`, each one
+non-blank line of at most 500 characters. Its `event_id` is the question's id.
+
+`inbox` reads the ledger alone, every repo's open lanes, in this order: open questions (the owner's,
+then the orchestrator's), answers their lane has not read, lanes ready to merge (`work board`'s rule), then
+lanes blocked (with the blocker), whose `next_action` starts `needs you`, or stopped (an API error with no fact event on the lane since, or an expired
+lease while `claimed` or `active`). A lane whose merge is recorded is left out, and
+the blocker or `needs you` text of a lane with a question listed is not repeated. It prints one line per row for a person, or `nothing needs you`; with
+`--json` the usual list, each row with `group` (`question`, `ready`, `blocked`), `state` (`open`,
+`answered, not yet read`, `ready`, `blocked`, `needs you`, `stopped`), `work_id`, `key` and `repo`, then a question's
+`{id, to, question, reason, recommendation, options, blocks, link, asked_at, answer}` or a lane's
+`{why, title, pr}`. A question closes when its lane is done or cancelled.
+
+`answer` records the question's one answer, then tells the lane. It refuses an agent other than `owner`,
+`owner-ui` and `orchestrator`, a session that has held the lane, and a closed question (`invalid_input`), an
+unknown id (`not_found`), and a second answer (`conflict`, the message holding the first). The same
+answer again replays and prompts a lane that has not read it, for a prompt that failed. Read as
+declared, as sessions are. With no agent and no session set it acts as `owner`, session `cli`.
+`--by orchestrator|owner` says whose answer it is (default: the agent's own). Then `herdr agent list`, and when the lane's agent is `idle` or `done`, `herdr
+agent prompt <agent> "Chaperone (answer <id>), from the <by>: <text> The question was: <question>"`. It prints the record with
+`told`, and `tell_error` when it did not prompt; the answer is kept either way and the lane's hook hands it over.
 
 `work update` keeps daisy's owner rule (a live lease held by another pair refuses everyone
 else) with one exception, the owner's pause (#119; the removed board sent it): agent `owner-ui` may move
@@ -1175,13 +1203,13 @@ when the binary fails, so it is what keeps a hook silent). The lane is the open 
 agent and session hold that they claimed last, else `$CHAPERONE_WORK` (the item the session
 started on, #387); when `$CHAPERONE_WORK` is not a number, or the lane is unknown, done, cancelled or on a pipeline before schema 2 (v20),
 it prints nothing (but `stop` on a done lane, below) and exits 0, as on most errors. It prints the hook's own JSON, not an envelope,
-and opens the ledger read-only for every event but `stop-failure` and `prompt` (and `stop`'s usage write, below). `session-start` prints `additionalContext`: the lane's id, title,
+and opens the ledger read-only for every event but `stop-failure` and `prompt` (and `stop`'s usage write and an answer's `read`, below). `session-start` prints `additionalContext`: the lane's id, title,
 status, pipeline, branch, head, PR, the ready gates not passing yet (as the lane page reads them)
-and the lane's commands. `pre-bash` splits a Bash `tool_input.command` at `&&`, `||`, `;`, `|`, newlines,
+and the lane's commands, then each answer (`chaperone answer`) the lane (unless this session lost it to another's claim), or another open lane this agent and session hold, has not read. `stop` blocks with those too, `stop_hook_active` or not. Each is first marked `read` (events.md, Attention), so it is handed over once; one that cannot be marked (a busy ledger, `DAISY_CLI_READONLY=1`) waits for the next hook. `pre-bash` splits a Bash `tool_input.command` at `&&`, `||`, `;`, `|`, newlines,
 `$(`, parentheses and backticks, drops each part's leading `VAR=value` words, and denies a part
 that starts `gh pr merge` or `chaperone work ready` with `--yes` later in it, naming the command to
 run instead. A lane may open or edit its PR with gh when `pr open` will not; it records the PR in its ready handoff's
-`pull_request`. `stop` blocks once (never with `stop_hook_active`) when the newest handoff is ready and
+`pull_request`. `stop` also blocks once (never with `stop_hook_active`) when the newest handoff is ready and
 the branch tip, read as a ready handoff reads it, is not its commit. On a done lane it blocks once, naming the first `queued` item on the lane's spec and lane key by `lane_pos` (none for a lane with no lane key), and tells the agent to branch fresh off the base and invoke `chaperone:lane` for it (#393: spawn prompts a lane with several keys for its first only). After printing its answer, `stop` records the lane session's tokens, every turn, so the lane never has to: `usage report --work <lane>`'s write, on its own writable open, reading only the folder of the hook's `transcript_path` (that session's project folder, its sessions matched by first `cwd` as always, and their subagents), since reading every transcript under `~/.claude` can pass the hook's 10 s timeout. It waits at most 5 s for it (a busy ledger is left, with whole events written, and the next turn adds the rest). Without a `transcript_path` it records nothing, any error is ignored, and with `DAISY_CLI_READONLY=1` it skips this write and stays a read. `stop-failure` records
 `attention.recorded` type `stopped`, by `orchestrator`, its note the hook's `error`, as
 `$DAISY_AGENT` and `$DAISY_SESSION`; a repeat with nothing new on the lane replays, as `attention
@@ -1207,7 +1235,7 @@ prompt's first line, control characters (a pasted tab) as spaces, cut to 500 cha
 that is a slash command (a first word starting with `/` and holding no other `/`: the spawner's
 `/chaperone:lane`, not a pasted path) or starts with `Owner (` or `Owner check (` (an owner's
 answer or send-back, which records its own attention, and `merge`'s notice) or `<task-notification>` (Claude Code's notice that a background task ended) or `Chaperone (` (the
-auto-resume, recorded as `nudged`). It is a raw count of prompts: an orchestrator prompt the orchestrate skill also records
+auto-resume, recorded as `nudged`, or an answer, which it marks `read`). It is a raw count of prompts: an orchestrator prompt the orchestrate skill also records
 (`nudged`, `sent_back`, `answered`, `revived`) is counted under both types, by design. Each prompt is its own record (keyed by the lane and the time it was written), so the same text typed twice counts twice.
 Both are writes, so `DAISY_CLI_READONLY=1` refuses them as any other.
 
