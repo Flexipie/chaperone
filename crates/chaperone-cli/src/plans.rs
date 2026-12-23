@@ -426,9 +426,10 @@ fn team_reading(rows: &[Value], user: &str, tool: Tool, clock: &Clock) -> Readin
 
 /// Another machine's rows, under the name this machine gives it.
 fn remote(r: &Remote) -> Result<Vec<Value>, String> {
-    let args: Vec<&str> = r.command[1..].iter().map(String::as_str).collect();
-    let (name, cmd) = (&r.machine, OsStr::new(&r.command[0]));
-    let text = child::cli(name, cmd, &args, MACHINE_TIMEOUT, "").map_err(|e| {
+    let name = &r.machine;
+    let mut cmd = Command::new(&r.command[0]);
+    cmd.args(&r.command[1..]).current_dir(std::env::temp_dir());
+    let text = child::output(name, &mut cmd, MACHINE_TIMEOUT, "").map_err(|e| {
         let said = e
             .find('{')
             .and_then(|at| serde_json::from_str(&e[at..]).ok());
@@ -575,7 +576,7 @@ fn cells(row: &Value, clock: &Clock) -> [String; 5] {
     };
     let mut read = match clock.age(row) {
         None => "never read".into(),
-        Some(secs) if secs < 60 => "read now".into(),
+        Some(secs) if secs < 60 && row["error"].is_null() => "read now".into(),
         Some(secs) => format!("read {} ago", span(secs)),
     };
     if let Some(e) = row["error"].as_str() {

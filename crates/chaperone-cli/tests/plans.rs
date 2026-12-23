@@ -175,7 +175,7 @@ fn an_unreachable_machine_keeps_its_last_rows() {
         (&never[0]["machine"], &never[0]["name"]),
         (&json!("server"), &Value::Null)
     );
-    assert_eq!(never[0]["error"], "server plans: broken");
+    assert_eq!(never[0]["error"], "server: broken");
 
     s.tool(
         "server",
