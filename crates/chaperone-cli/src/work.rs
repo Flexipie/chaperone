@@ -279,12 +279,20 @@ pub fn run(
             clear,
             reason,
             dry_run,
+            by,
             actor,
         } => {
             // The group makes exactly one of the three true.
             let ready = (!clear).then_some(yes);
             let dry_run = dry(dry_run);
-            ledger.work_ready(&actor.resolve(), id, ready, reason, None, dry_run)??;
+            let (actor, by) = (actor.resolve(), by.by.as_deref());
+            let gates = ledger.lane_page(id)?.gates;
+            let head = gates.and_then(|g| g.head).unwrap_or_default();
+            let what = "overrides its ready";
+            if let Some(why) = ledger.risk_refusal(&actor, by, id, &head, what)? {
+                return Err(refuse(why));
+            }
+            ledger.work_ready(&actor, id, ready, reason, None, dry_run)??;
             if dry_run {
                 return one(json!({ "id": id, "ready_override": ready }));
             }

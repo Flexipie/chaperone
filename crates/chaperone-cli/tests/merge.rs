@@ -647,3 +647,325 @@ fn sweep_merged_records_what_github_merged() {
     assert_eq!(gh_calls(), 10 + 4);
     assert_eq!(run("o", &["work", "get", "2"]).1["status"], "done");
 }
+
+fn git_in(wt: &std::path::Path, args: &[&str]) -> String {
+    let mut cmd = Command::new("git");
+    let cmd = cmd.env("PATH", common::path()).arg("-C").arg(wt);
+    let cmd = cmd.args(["-c", "user.name=t", "-c", "user.email=t@t"]);
+    let out = cmd.args(args).output().unwrap();
+    assert!(out.status.success(), "git {args:?}: {out:?}");
+    String::from_utf8(out.stdout).unwrap().trim().to_string()
+}
+
+/// Lane 1 on v21, ready with a YES on its worktree's commit, and a fake `gh`.
+struct Risky {
+    dir: tempfile::TempDir,
+    head: String,
+}
+
+impl Risky {
+    fn new() -> Risky {
+        let dir = tempfile::tempdir().unwrap();
+        let (wt, bin) = (dir.path().join("wt"), dir.path().join("bin"));
+        for d in [&wt, &bin] {
+            std::fs::create_dir(d).unwrap();
+        }
+        git_in(&wt, &["init", "-q", "-b", "main"]);
+        git_in(&wt, &["commit", "-q", "--allow-empty", "-m", "base"]);
+        git_in(&wt, &["update-ref", "refs/remotes/origin/main", "main"]);
+        git_in(&wt, &["checkout", "-qb", "feat"]);
+        std::fs::write(wt.join("lib.rs"), "a\n").unwrap();
+        git_in(&wt, &["add", "."]);
+        git_in(&wt, &["commit", "-qm", "feat"]);
+        let head = git_in(&wt, &["rev-parse", "HEAD"]);
+        let file = |name: &str| dir.path().join(name);
+        let (log, view, merged) = (file("gh.log"), file("view.json"), file("merged.json"));
+        for (file, state) in [(&view, "OPEN"), (&merged, "MERGED")] {
+            let pr = json!({"state": state, "headRefOid": head, "mergedAt": "2026-11-09T10:00:00Z",
+                "mergeCommit": {"oid": "e".repeat(40)}});
+            std::fs::write(file, pr.to_string()).unwrap();
+        }
+        let (ci, runs) = (file("ci.json"), file("runs.json"));
+        let rollup = json!({"headRefOid": head, "statusCheckRollup": [check("test", "SUCCESS")]});
+        std::fs::write(&ci, rollup.to_string()).unwrap();
+        std::fs::write(&runs, r#"{"total": 0, "runs": []}"#).unwrap();
+        let gh = format!(
+            "#!/bin/sh\necho \"$*\" >> {log:?}\ncase \"$*\" in\n\
+             *statusCheckRollup*) exec cat {ci:?};;\n\
+             *'actions/runs?head_sha={head}&'*) exec cat {runs:?};;\nesac\n\
+             case $2 in view) cat {view:?};; graphql) echo false;;\n\
+             merge) cp {merged:?} {view:?};; esac\n"
+        );
+        for (name, script) in [("gh", &*gh), ("herdr", "#!/bin/sh\n")] {
+            std::fs::write(bin.join(name), script).unwrap();
+            let mode = std::os::unix::fs::PermissionsExt::from_mode(0o755);
+            std::fs::set_permissions(bin.join(name), mode).unwrap();
+        }
+        let lane = Risky { dir, head };
+        let handoff = lane.dir.path().join("handoff.json");
+        let body = json!({"summary": "s", "commit": lane.head, "pull_request": "o/r#1"});
+        std::fs::write(&handoff, body.to_string()).unwrap();
+        let (wt, handoff) = (wt.to_str().unwrap(), handoff.to_str().unwrap());
+        for (who, args) in [
+            ("lane", &["migrate"][..]),
+            ("lane", &["work", "create", "--title", "t"]),
+            (
+                "lane",
+                &["work", "claim", "1", "--worktree", wt, "--branch", "feat"],
+            ),
+            ("lane", &["work", "handoff", "1", handoff]),
+            ("owner", &["work", "ready", "1", "--yes"]),
+        ] {
+            let (ok, out) = lane.run(who, args);
+            assert!(ok, "{args:?}: {out}");
+        }
+        common::restamp(&lane.dir.path().join("ledger.db"), 1, "v21");
+        lane.harness(
+            json!({"check": "merge_verdict", "outcome": "ran", "head_sha": lane.head,
+            "decision": "yes"}),
+        );
+        lane
+    }
+
+    fn git(&self, args: &[&str]) -> String {
+        git_in(&self.dir.path().join("wt"), args)
+    }
+
+    /// Moves the base to a commit whose profile is `profile`.
+    fn base(&self, profile: &str) {
+        let wt = self.dir.path().join("wt");
+        self.git(&["checkout", "-q", "main"]);
+        std::fs::create_dir_all(wt.join(".chaperone")).unwrap();
+        std::fs::write(wt.join(".chaperone/profile.toml"), profile).unwrap();
+        self.git(&["add", "."]);
+        self.git(&["commit", "-qm", "profile"]);
+        self.git(&["update-ref", "refs/remotes/origin/main", "main"]);
+        self.git(&["checkout", "-q", "feat"]);
+    }
+
+    fn run(&self, agent: &str, args: &[&str]) -> (bool, Value) {
+        let (bin, path) = (self.dir.path().join("bin"), common::path());
+        let mut cmd = Command::new(BIN);
+        cmd.arg("--db")
+            .arg(self.dir.path().join("ledger.db"))
+            .args(args);
+        if args != ["migrate"] {
+            cmd.args(["--agent", agent, "--session", agent]);
+        }
+        let out = cmd.env("PATH", format!("{}:{path}", bin.display()));
+        let out = out.output().unwrap();
+        let ok = out.status.success();
+        let v: Value = serde_json::from_slice(if ok { &out.stdout } else { &out.stderr }).unwrap();
+        (ok, v[if ok { "data" } else { "error" }].clone())
+    }
+
+    /// Writes `payload` as the harness's check.
+    fn harness(&self, mut payload: Value) {
+        payload["producer"] = json!({"kind": "harness"});
+        let m = Mutation::Event {
+            kind: EventKind::CheckFinished,
+            lane_id: Some(1),
+            spec_id: None,
+            payload: serde_json::from_value(payload).unwrap(),
+        };
+        let actor = Actor {
+            agent: Some("harness".into()),
+            session: Some("harness".into()),
+        };
+        let ledger = Ledger::open(&self.dir.path().join("ledger.db")).unwrap();
+        let at = ledger.now().unwrap();
+        let applied = ledger.apply(&actor, None, &at, m).unwrap();
+        assert!(matches!(applied, Applied::Committed(_)), "{applied:?}");
+    }
+
+    fn diff(&self, head: &str, tier: &str, orchestrator: &str) {
+        let risk = json!({"tier": tier, "why": "w", "orchestrator": orchestrator});
+        self.harness(json!({"check": "diff", "outcome": "ran", "head_sha": head, "risk": risk}));
+    }
+
+    fn events(&self) -> i64 {
+        let conn = rusqlite::Connection::open(self.dir.path().join("ledger.db")).unwrap();
+        conn.query_row("SELECT count(*) FROM events", [], |r| r.get(0))
+            .unwrap()
+    }
+
+    /// `args` is refused, saying `why`, with nothing written or merged.
+    fn refused(&self, agent: &str, args: &[&str], why: &str) {
+        let before = self.events();
+        let (ok, err) = self.run(agent, args);
+        let said = err["message"].as_str().unwrap_or_default();
+        assert!(!ok && said.contains(why), "{args:?}: {err}");
+        assert_eq!(self.events(), before, "{args:?}");
+        let log = std::fs::read_to_string(self.dir.path().join("gh.log")).unwrap_or_default();
+        assert!(!log.contains("pr merge"), "{log}");
+    }
+}
+
+/// A finished check run as `gh pr view` gives it.
+fn check(name: &str, conclusion: &str) -> Value {
+    json!({"name": name, "status": "COMPLETED", "conclusion": conclusion})
+}
+
+const MERGE: [&str; 3] = ["merge", "--work", "1"];
+
+/// An orchestrator, by its agent name or by `--by`, merges a lane only up to
+/// the tier the base profile allows now, whatever it allowed when the lane
+/// was measured, and only on the handoff head's tier; high never is its.
+#[test]
+fn an_orchestrator_merges_up_to_the_repos_tier() {
+    let medium =
+        "lane 1 is medium risk (\"lib.rs\" is not in [risk] low): only the owner merges it";
+    let measure = ["check", "run", "diff", "--work", "1"];
+    let allows = "[risk]\norchestrator = \"medium\"\n";
+    let by = |who| [&MERGE[..], &["--by", who]].concat();
+    let lane = Risky::new();
+    lane.base("[risk]\norchestrator = \"low\"\n");
+    assert!(lane.run("lane", &measure).0);
+    lane.refused("orchestrator", &MERGE, medium);
+    lane.refused("orchestrator", &by("owner"), medium);
+    lane.refused("felix", &by("orchestrator"), medium);
+    let (ok, out) = lane.run("felix", &MERGE);
+    assert!(ok && out["merge_sha"] == "e".repeat(40), "{out}");
+
+    let lane = Risky::new();
+    lane.base(allows);
+    assert!(lane.run("lane", &measure).0);
+    // Tightened since: the merge measures the lane again.
+    lane.base(&format!("{allows}high = [\"lib.rs\"]\n"));
+    let (ok, err) = lane.run("orchestrator", &MERGE);
+    let said = err["message"].as_str().unwrap_or_default();
+    assert!(!ok && said.contains("is high risk"), "{err}");
+    lane.base(allows);
+    let (ok, out) = lane.run("orchestrator", &MERGE);
+    assert!(ok && out["merge_sha"] == "e".repeat(40), "{out}");
+
+    // The lane moved past its handoff, whose tier is then not measured again.
+    let lane = Risky::new();
+    lane.base(allows);
+    assert!(lane.run("lane", &measure).0);
+    lane.git(&["commit", "-q", "--allow-empty", "-m", "more"]);
+    lane.base("[risk]\norchestrator = \"low\"\n");
+    let (ok, err) = lane.run("orchestrator", &MERGE);
+    let said = err["message"].as_str().unwrap_or_default();
+    assert!(!ok && said.contains("past its handoff's"), "{err}");
+    let log = std::fs::read_to_string(lane.dir.path().join("gh.log"));
+    assert!(log.is_err(), "{log:?}");
+}
+
+/// An orchestrator merges only when every check and workflow run on the PR
+/// head finished and passed: one that did not is named, a run that never
+/// started a job too, none at all is its own refusal, and an answer that is
+/// not whole or not the head's merges nothing. The owner's merge reads none.
+#[test]
+fn an_orchestrator_merges_only_on_green_ci() {
+    let lane = Risky::new();
+    lane.base("[risk]\nlow = [\"lib.rs\"]\n");
+    assert!(lane.run("lane", &["check", "run", "diff", "--work", "1"]).0);
+    let write = |name: &str, v: Value| {
+        std::fs::write(lane.dir.path().join(name), v.to_string()).unwrap();
+    };
+    let rollup = |head: &str, checks: Value| {
+        write(
+            "ci.json",
+            json!({"headRefOid": head, "statusCheckRollup": checks}),
+        );
+    };
+    let runs = |total: u64, runs: Value| write("runs.json", json!({"total": total, "runs": runs}));
+    let run = |status: &str, conclusion: Value| json!({"name": "ci", "status": status, "conclusion": conclusion});
+    let pending = json!({"name": "mac", "status": "IN_PROGRESS", "conclusion": ""});
+    let status = |state: &str| json!({"context": "deploy", "state": state});
+    let ok = check("test", "SUCCESS");
+    let tail = ": rerun it, or the owner merges";
+    for (checks, why) in [
+        (
+            json!([ok, check("lint", "FAILURE")]),
+            format!("passed: lint (failure){tail}"),
+        ),
+        (
+            json!([ok, pending]),
+            format!("passed: mac (in_progress){tail}"),
+        ),
+        (
+            json!([check("mac", "CANCELLED"), status("PENDING")]),
+            format!("passed: mac (cancelled), deploy (pending){tail}"),
+        ),
+        (json!([]), "o/r#1 has no checks on its head".into()),
+        (Value::Null, "o/r#1 has no checks on its head".into()),
+        (json!("?"), "no answer on the checks of".into()),
+    ] {
+        rollup(&lane.head, checks);
+        lane.refused("orchestrator", &MERGE, &why);
+    }
+    rollup(&"a".repeat(40), json!([ok]));
+    lane.refused("orchestrator", &MERGE, "no answer on the checks of");
+    std::fs::remove_file(lane.dir.path().join("ci.json")).unwrap();
+    lane.refused("orchestrator", &MERGE, "gh pr view: ");
+
+    rollup(
+        &lane.head,
+        json!([ok, check("docs", "SKIPPED"), status("SUCCESS")]),
+    );
+    for (row, said) in [
+        (
+            run("completed", json!("startup_failure")),
+            "startup_failure",
+        ),
+        (
+            run("completed", json!("action_required")),
+            "action_required",
+        ),
+        (run("in_progress", Value::Null), "in_progress"),
+    ] {
+        runs(1, json!([row]));
+        lane.refused(
+            "orchestrator",
+            &MERGE,
+            &format!("passed: workflow ci ({said}){tail}"),
+        );
+    }
+    let green = json!([
+        run("completed", json!("success")),
+        run("completed", json!("skipped"))
+    ]);
+    runs(3, green.clone());
+    lane.refused("orchestrator", &MERGE, "not every workflow run of");
+    std::fs::remove_file(lane.dir.path().join("runs.json")).unwrap();
+    lane.refused("orchestrator", &MERGE, "gh api ");
+    runs(2, green);
+    let (ok, out) = lane.run("orchestrator", &MERGE);
+    assert!(ok && out["merge_sha"] == "e".repeat(40), "{out}");
+
+    let lane = Risky::new();
+    let red = json!({"headRefOid": lane.head, "statusCheckRollup": [check("lint", "FAILURE")]});
+    std::fs::write(lane.dir.path().join("ci.json"), red.to_string()).unwrap();
+    let (ok, out) = lane.run("felix", &MERGE);
+    assert!(ok && out["merge_sha"] == "e".repeat(40), "{out}");
+}
+
+/// The waivers, overturns and ready override that are the owner's follow
+/// the same tier.
+#[test]
+fn an_orchestrator_waives_up_to_the_repos_tier() {
+    let lane = Risky::new();
+    let calls = [
+        &["check", "waive", "rounds", "--work", "1", "--rounds", "4"][..],
+        &["check", "waive", "review", "--work", "1"],
+        &["check", "waive", "size", "--work", "1", "--lines", "900"],
+        &["check", "waive", "plan", "--work", "1"],
+        &["check", "overturn", "plan", "--work", "1"],
+        &["work", "ready", "1", "--yes"],
+    ];
+    let calls = calls.map(|c| [c, &["--reason", "r"]].concat());
+    // Another commit's tier is not this one's.
+    lane.diff(&"a".repeat(40), "low", "medium");
+    lane.refused("orchestrator", &calls[0], "is medium risk (no tier");
+    lane.diff(&lane.head, "medium", "low");
+    for args in &calls {
+        lane.refused("orchestrator", args, "lane 1 is medium risk (w): only the");
+    }
+    lane.diff(&lane.head, "medium", "medium");
+    for args in &calls {
+        let (ok, out) = lane.run("orchestrator", args);
+        assert!(ok, "{args:?}: {out}");
+    }
+}

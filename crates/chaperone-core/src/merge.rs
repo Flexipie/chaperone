@@ -13,6 +13,7 @@ use crate::child;
 use crate::ledger::{Actor, Checked, Ledger, LedgerError, held_by};
 use crate::pipeline::sha_prefix_eq;
 use crate::procs::{self, Stopped};
+use crate::risk::orchestrates;
 use crate::work::HandoffInput;
 
 /// How long one gh or herdr call may take.
@@ -54,6 +55,8 @@ pub fn merged_input(work: i64, pr: &str, head: String, v: &Value) -> MergedInput
 /// Squash-merges `pr` at `head`, the handoff head the owner confirmed
 /// (default: the lane's handoff head), once the ledger and GitHub both
 /// still hold it; a PR already merged at that head is only recorded.
+/// `by` is who the caller says it acts as: an orchestrator does not merge
+/// above the repo's tier ([`crate::risk`]) or before CI has passed.
 /// `from` names the caller in the done handoff and the prompt; `herdr`
 /// is the CLI the prompt goes through. `Ok(Err(why))` is a refusal,
 /// before any merge; `Ok(Ok(None))`, the PR added to its repo's merge
@@ -67,6 +70,7 @@ pub fn merge(
     work: i64,
     pr: &str,
     head: Option<&str>,
+    by: Option<&str>,
     from: &str,
 ) -> Result<Result<Option<Merged>, String>, String> {
     let read = |e: LedgerError| e.to_string();
@@ -143,6 +147,15 @@ pub fn merge(
             return not(format!("{pr} is recorded as merged but GitHub has it open"));
         }
         "OPEN" => {
+            let refused = ledger.risk_refusal(actor, by, work, handed, "merges it");
+            if let Some(why) = refused.map_err(read)? {
+                return not(why);
+            }
+            if orchestrates(actor, by)
+                && let Some(why) = ci_refusal(&cli, repo, n, &oid)?
+            {
+                return not(format!("{pr} {why}"));
+            }
             let queue = merge_queue(&cli, repo, n)?;
             let mut squash = vec!["--squash", "--delete-branch", "--match-head-commit", &oid];
             // gh refuses --delete-branch when the queue merges.
@@ -182,6 +195,69 @@ pub fn merge(
         sha: sha.into(),
         done,
     })))
+}
+
+/// Why CI on `repo`'s PR `n` at `head` keeps an orchestrator from merging
+/// it: a check or a workflow run not finished or not passed (as GitHub counts
+/// it, a neutral or skipped one passes), each named, or no check at all. A run
+/// that never started its jobs, or has jobs still to start, shows only as a
+/// run. An answer without the checks of `head`, or without all its runs, is an
+/// error.
+fn ci_refusal(
+    cli: &impl Fn(&[&str]) -> Result<String, String>,
+    repo: &str,
+    n: &str,
+    head: &str,
+) -> Result<Option<String>, String> {
+    let read = |args: &[&str]| -> Result<Value, String> {
+        serde_json::from_str(&cli(args)?).map_err(|e| format!("gh {}: {e}", args[0]))
+    };
+    let fields = "headRefOid,statusCheckRollup";
+    let v = read(&["pr", "view", n, "-R", repo, "--json", fields])?;
+    let checks = match v.get("statusCheckRollup") {
+        Some(Value::Array(checks)) if v["headRefOid"] == head => &checks[..],
+        Some(Value::Null) if v["headRefOid"] == head => &[],
+        _ => return Err(format!("gh pr view: no answer on the checks of {head}")),
+    };
+    // GitHub lists a run once, as its latest attempt.
+    let path = format!("repos/{repo}/actions/runs?head_sha={head}&per_page=100");
+    let jq = "{total: .total_count, runs: [.workflow_runs[] | {name, status, conclusion}]}";
+    let v = read(&["api", &path, "--jq", jq])?;
+    let runs = match v["runs"].as_array() {
+        Some(runs) if v["total"] == runs.len() => runs,
+        _ => {
+            return Err(format!(
+                "gh api: not every workflow run of {head} was listed"
+            ));
+        }
+    };
+    // A run has a name, a status and a conclusion, as a check run does; a
+    // commit status a context and a state.
+    let first = |c: &Value, keys: &[&str]| {
+        let mut said = keys.iter().filter_map(|k| c[*k].as_str());
+        let said = said.find(|s| !s.is_empty());
+        said.unwrap_or("unknown").to_string()
+    };
+    let not_passed = |list: &[Value], what: &str| -> Vec<String> {
+        let said = |c| first(c, &["conclusion", "state", "status"]).to_lowercase();
+        list.iter()
+            .map(|c| (first(c, &["name", "context"]), said(c)))
+            .filter(|(_, said)| !["success", "neutral", "skipped"].contains(&said.as_str()))
+            .map(|(name, said)| format!("{what}{name} ({said})"))
+            .collect()
+    };
+    let named = [not_passed(checks, ""), not_passed(runs, "workflow ")].concat();
+    Ok(match (named.is_empty(), checks.is_empty()) {
+        (false, _) => Some(format!(
+            "has checks that have not passed: {}: rerun it, or the owner merges",
+            named.join(", ")
+        )),
+        (_, true) => Some(
+            "has no checks on its head, so nothing shows it passes: only the owner merges it"
+                .into(),
+        ),
+        _ => None,
+    })
 }
 
 /// Whether GitHub merges `repo`'s PR `n` through a merge queue.

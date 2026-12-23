@@ -65,6 +65,124 @@ fn setup(dir: &Path) -> String {
     git(&wt, &["rev-parse", "HEAD"], &[])
 }
 
+/// The tier `check run diff` gives a commit, by the base profile's `[risk]`:
+/// low only when every file is low, high over low, the harness's own rules
+/// and files over the profile, and the lane's copy of the profile unread.
+/// A bad `[risk]` refuses, and a diff from before the tier measures again.
+#[test]
+fn the_tier_comes_from_the_base_profile() {
+    let dir = tempfile::tempdir().unwrap();
+    setup(dir.path());
+    let (db, wt) = (dir.path().join("ledger.db"), dir.path().join("wt"));
+    let base = |profile: &str| {
+        git(&wt, &["checkout", "-q", "main"], &[]);
+        let test = b"#[test]\nfn a() {\n    assert!(x());\n}\n";
+        let files: &[(&str, &[u8])] = &[
+            (".chaperone/profile.toml", profile.as_bytes()),
+            ("tests/a.rs", test),
+        ];
+        git(&wt, &["add", "."], files);
+        git(&wt, &["commit", "-q", "--allow-empty", "-m", "base"], &[]);
+        git(
+            &wt,
+            &["update-ref", "refs/remotes/origin/main", "main"],
+            &[],
+        );
+    };
+    let id = lane(
+        &db,
+        &["--worktree", wt.to_str().unwrap(), "--branch", "feat"],
+    );
+    let diff = ["check", "run", "diff", "--work", &id];
+    let risk = |files: &[(&str, &[u8])]| {
+        git(&wt, &["checkout", "-qB", "feat", "main"], &[]);
+        git(&wt, &["add", "."], files);
+        let why = "feat\n\nTest-change: tests/a.rs r";
+        git(&wt, &["commit", "-qm", why], &[]);
+        let (code, out) = run(&db, &diff);
+        assert_eq!(code, 0, "{out}");
+        let r = out["payload"]["risk"].clone();
+        let text = |k: &str| r[k].as_str().unwrap().to_string();
+        (text("tier"), text("why"), text("orchestrator"))
+    };
+    let is = |tier: &str, why: &str, by: &str| (tier.into(), why.into(), by.into());
+
+    base("[tests]\ncommands = [[\"true\"]]\n");
+    let none = is("medium", "\"docs/a.md\" is not in [risk] low", "low");
+    assert_eq!(risk(&[("docs/a.md", b"x\n")]), none);
+
+    base(
+        "[risk]\nlow = [\"docs/**\", \"tests/**\", \".github/**\", \".chaperone/**\"]\n\
+         high = [\"docs/contract.md\"]\norchestrator = \"medium\"\n",
+    );
+    let low = is("low", "every file is in [risk] low", "medium");
+    assert_eq!(risk(&[("docs/a.md", b"x\n")]), low);
+    for (files, tier, why) in [
+        (
+            &[("docs/a.md", &b"x\n"[..]), ("src/b.rs", b"x\n")][..],
+            "medium",
+            "\"src/b.rs\" is not in [risk] low",
+        ),
+        (
+            &[("docs/contract.md", b"x\n")],
+            "high",
+            "\"docs/contract.md\" is in [risk] high",
+        ),
+        (
+            &[(".github/workflows/ci.yml", b"x\n")],
+            "high",
+            "\".github/workflows/ci.yml\" is always high",
+        ),
+        (
+            &[(".chaperone/profile.toml", b"[risk]\nlow = [\"**\"]\n")],
+            "high",
+            "\".chaperone/profile.toml\" is always high",
+        ),
+        (
+            &[("tests/a.rs", b"fn a() {}\n")],
+            "high",
+            "test_removed in \"tests/a.rs\"",
+        ),
+        (
+            &[("tests/a.rs", b"#[test]\nfn a() {\n    x();\n}\n")],
+            "high",
+            "assertion_removed in \"tests/a.rs\"",
+        ),
+        (
+            &[(
+                "tests/a.rs",
+                b"#[test]\n#[ignore]\nfn a() {\n    assert!(x());\n}\n",
+            )],
+            "high",
+            "skip_added in \"tests/a.rs\"",
+        ),
+        (
+            &[("tests/a.rs", b"#[test]\nfn a() {\n    assert!(y());\n}\n")],
+            "medium",
+            "assertion_changed in \"tests/a.rs\"",
+        ),
+    ] {
+        assert_eq!(risk(files), is(tier, why, "medium"));
+    }
+
+    let conn = rusqlite::Connection::open(&db).unwrap();
+    let old = "UPDATE events SET payload_json = json_set(json_remove(payload_json, '$.risk'),
+        '$.profile', replace(payload_json->>'profile', '+risk1', ''))
+        WHERE payload_json->>'check' = 'diff'";
+    conn.execute(old, []).unwrap();
+    let again = run(&db, &diff).1;
+    assert_eq!(again["replayed"], false);
+    assert_eq!(again["payload"]["risk"]["tier"], "medium");
+
+    for bad in ["lows = []", "orchestrator = \"high\"", "low = \"docs/**\""] {
+        base(&format!("[risk]\n{bad}\n"));
+        let before = events(&db);
+        let (code, err) = run(&db, &diff);
+        assert!(code != 0 && err["code"] == "invalid_input", "{bad}: {err}");
+        assert_eq!(events(&db), before, "{bad}");
+    }
+}
+
 /// A new lane claimed with these flags; its id.
 fn lane(db: &Path, claim: &[&str]) -> String {
     let id = run(db, &["work", "create", "--title", "t"]).1["id"].to_string();
@@ -157,9 +275,10 @@ fn a_run_measures_the_lane_commit() {
             .is_u64()
     );
     let want = json!({"check": "diff", "outcome": "ran", "head_sha": tip, "tree": tree,
-        "base": "origin/main", "profile": "added+tc1", "files": 3, "added": 3, "removed": 1, "code_lines": 2, "removed_code": 1,
+        "base": "origin/main", "profile": "added+tc1+risk1", "files": 3, "added": 3, "removed": 1, "code_lines": 2, "removed_code": 1,
         "test_lines": 0, "changes_code": true, "uncounted_files": 1, "asset_files": 0, "files_truncated": false,
-        "test_changes": 0, "test_changes_list": [], "test_changes_truncated": false});
+        "test_changes": 0, "test_changes_list": [], "test_changes_truncated": false,
+        "risk": {"tier": "medium", "why": "\"blob.bin\" is not in [risk] low", "orchestrator": "low"}});
     assert_eq!(p, want);
     assert_eq!(producer["kind"], "harness");
     assert!(producer["bin"].as_str().unwrap().ends_with("/chaperone"));

@@ -18,7 +18,13 @@ fn the_lane_disputes_and_the_owner_waives() {
         let out = Command::new(BIN)
             .args(["--db", db])
             .args(args)
-            .args(["--agent", "claude", "--session", session])
+            .args(["--session", session])
+            .args(
+                (!args.contains(&"--agent"))
+                    .then_some(["--agent", "claude"])
+                    .into_iter()
+                    .flatten(),
+            )
             .output()
             .unwrap();
         let body = if out.status.success() {
@@ -104,4 +110,46 @@ fn the_lane_disputes_and_the_owner_waives() {
     // The same move again says so: a retry after a lost answer.
     let again = run("owner", &waive)["error"]["message"].clone();
     assert_eq!(again, "finding 3/f1 is already waived");
+    // The lane's diff is high risk: a waiver says it is the owner's, which
+    // the orchestrator never is.
+    let raise = |tier: &str, key: &str| {
+        let ledger = Ledger::open(&path).unwrap();
+        for payload in [
+            json!({"check": "diff", "outcome": "ran", "head_sha": "abc1234",
+                "producer": {"kind": "harness"},
+                "risk": {"tier": tier, "why": "w", "orchestrator": "medium"}}),
+            json!({"check": "local_review", "outcome": "ran", "head_sha": "abc1234",
+                "findings": [{"finding_key": key, "severity": "blocker", "title": "t", "body": "b"}]}),
+        ] {
+            let m = Mutation::Event {
+                kind: EventKind::CheckFinished,
+                lane_id: Some(1),
+                spec_id: None,
+                payload: serde_json::from_value(payload).unwrap(),
+            };
+            ledger.apply(&daisy, None, at, m).unwrap();
+        }
+        let sql = "SELECT max(check_event_id) FROM findings WHERE finding_key = ?1";
+        let conn = rusqlite::Connection::open(&path).unwrap();
+        let event: i64 = conn.query_row(sql, [key], |r| r.get(0)).unwrap();
+        event.to_string()
+    };
+    let deferred = |event: &str, key: &str, more: &[&str]| {
+        let args = ["finding", "waive", event, key, "--reason", "r", "--kind"];
+        let args = [&args[..], &["deferred", "--ref", "#1"], more].concat();
+        run("fresh", &args)
+    };
+    let medium = raise("medium", "m1");
+    assert_eq!(deferred(&medium, "m1", &[])["ok"], true);
+    let high = raise("high", "h1");
+    let why = "lane 1 is high risk (w): only the owner waives its findings, with --by owner";
+    for more in [
+        &[][..],
+        &["--by", "orchestrator"],
+        &["--by", "owner", "--agent", "orchestrator"],
+    ] {
+        let said = deferred(&high, "h1", more);
+        assert_eq!(said["error"]["message"], why, "{more:?}");
+    }
+    assert_eq!(deferred(&high, "h1", &["--by", "owner"])["ok"], true);
 }
