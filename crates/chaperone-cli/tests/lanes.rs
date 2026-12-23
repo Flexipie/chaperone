@@ -1,4 +1,4 @@
-//! `lanes` through the binary, against a temp ledger, with a fake `gh`
+//! `lanes` and `lane` through the binary, against a temp ledger, with a fake `gh`
 //! and a fake `herdr` first on `PATH` that log their argv and print
 //! gh.json and herdr.json, exiting with the code in gh.exit and
 //! herdr.exit.
@@ -52,7 +52,7 @@ impl Setup {
         self.cli(&session, &[&update, args].concat());
     }
 
-    /// `lanes` with the fakes answering: its rows by key, and its meta.
+    /// `lanes --live` with the fakes answering: its rows by key, and its meta.
     fn lanes(&self, all: bool, gh: (&Value, i32), herdr: (&Value, i32)) -> (Value, Value) {
         for (name, (body, exit)) in [("gh", gh), ("herdr", herdr)] {
             let body = if body.is_string() {
@@ -67,7 +67,7 @@ impl Setup {
         let mut cmd = Command::new(BIN);
         cmd.arg("--db")
             .arg(&self.db)
-            .arg("lanes")
+            .args(["lanes", "--live"])
             .env("PATH", &path);
         if all {
             cmd.arg("--all");
@@ -113,6 +113,10 @@ fn setup() -> Setup {
         std::fs::write(&f, script).unwrap();
         let mode = std::os::unix::fs::PermissionsExt::from_mode(0o755);
         std::fs::set_permissions(&f, mode).unwrap();
+        // macOS checks a new script on its first run, for longer than the
+        // 10 s `lanes --live` waits when many tests start at once.
+        Command::new(&f).output().unwrap();
+        std::fs::remove_file(format!("{d}.log")).unwrap();
     }
     let s = Setup { _dir: dir, db, bin };
     let migrate = Command::new(BIN)
@@ -297,6 +301,7 @@ fn a_failed_read_degrades_the_rows() {
     assert_eq!(rows["o/r#4"]["lane"], "needs you");
     assert_eq!(rows["o/r#5"]["pr_state"], "UNKNOWN");
     assert_eq!(meta["source_freshness"]["github"]["status"], "error");
+    assert_eq!(rows["o/r#5"]["missing"], json!(["github"]));
     let (rows, meta) = s.lanes(false, (&json!("gh: HTTP 502"), 1), (&json!("down"), 1));
     for k in ["o/r#3", "o/r#4", "o/r#5", "o/r#6"] {
         assert_eq!(rows[k]["pr_state"], "UNKNOWN", "{k}");
@@ -306,7 +311,158 @@ fn a_failed_read_degrades_the_rows() {
     assert_eq!(rows["o/r#1"]["agent"], Value::Null);
     assert_eq!(
         (&rows["o/r#2"]["lane"], &rows["o/r#2"]["why"]),
-        (&json!("needs you"), &json!("no agent running"))
+        (&json!("working"), &json!(""))
     );
+    assert_eq!(rows["o/r#2"]["missing"], json!(["github", "herdr"]));
+    assert_eq!(rows["o/r#8"]["missing"], json!([]));
     assert_eq!(rows["o/r#8"]["pr_state"], "MERGED");
+}
+
+/// Without --live neither gh nor herdr runs: the rows say what the ledger
+/// knows and name what they lack.
+#[test]
+fn the_ledger_alone() {
+    let s = setup();
+    let path = format!("{}:{}", s.bin.display(), std::env::var("PATH").unwrap());
+    let out = Command::new(BIN)
+        .arg("--db")
+        .arg(&s.db)
+        .arg("lanes")
+        .env("PATH", path)
+        .output()
+        .unwrap();
+    assert!(s.log("gh").is_empty() && s.log("herdr").is_empty());
+    let v: Value = serde_json::from_slice(&out.stdout).unwrap();
+    let asked = &v["meta"]["source_freshness"];
+    assert_eq!(asked["github"]["status"], "not_asked");
+    assert_eq!(asked["herdr"]["status"], "not_asked");
+    let rows = v["data"]["items"].as_array().unwrap();
+    let row = |k: &str| rows.iter().find(|r| r["key"] == k).unwrap();
+    assert_eq!(row("o/r#1")["lane"], "working");
+    assert_eq!(row("o/r#1")["step"], "claimed");
+    assert_eq!(row("o/r#1")["missing"], json!(["github", "herdr"]));
+    assert_eq!(row("o/r#3")["pr_state"], "UNKNOWN");
+    assert_eq!(row("o/r#6")["why"], "pick a name");
+    assert_eq!(row("o/r#8")["step"], "merged");
+}
+
+/// `--repo` keeps one repo's lanes on `lanes` and `work board`, in any
+/// case; one that is not owner/name is refused, not an empty list.
+#[test]
+fn the_repo_filter() {
+    let s = setup();
+    let create = ["work", "create", "--title", "t", "--repo", "o/other"];
+    s.cli("wS", &create);
+    let ids = |v: &Value, id: &str| {
+        let ids: Vec<i64> = (v.as_array().unwrap().iter())
+            .map(|r| r.pointer(id).unwrap().as_i64().unwrap())
+            .collect();
+        ids
+    };
+    let lanes = s.cli("", &["lanes", "--repo", "O/Other"]);
+    assert_eq!(ids(&lanes["items"], "/work_id"), [11]);
+    let board = s.cli("", &["work", "board", "--repo", "O/Other"]);
+    assert_eq!(ids(&board["other"], "/item/id"), [11]);
+    let board = s.cli("", &["work", "board", "--repo", "o/r"]);
+    assert_eq!(ids(&board["other"], "/item/id"), [1, 2, 3, 4, 5, 6, 7]);
+    for args in [
+        &["lanes", "--repo", "r"][..],
+        &["work", "board", "--repo", "r"],
+    ] {
+        let out = Command::new(BIN)
+            .arg("--db")
+            .arg(&s.db)
+            .args(args)
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(1), "{args:?}");
+        let err = String::from_utf8(out.stderr).unwrap();
+        assert!(err.contains("repo must be owner/name, got 'r'"), "{err}");
+    }
+}
+
+/// The page and its JSON: the live lane of a key two lanes share, the
+/// questions with their answers, and a plan whose file is gone.
+#[test]
+fn one_lanes_page() {
+    let s = setup();
+    let create = ["work", "create", "--title", "again", "--source", "github"];
+    s.cli("wS", &[&create[..], &["--source-id", "o/r#10"]].concat());
+    s.cli("w11", &["work", "claim", "11"]);
+    let handoff = |questions: Value, next: &str| {
+        let f = s.path("handoff.json");
+        let body = json!({"summary": "s", "status": "active", "next_action": next,
+            "open_questions": questions,
+            "brief": {"goal": "the goal", "decisions": ["use a table"]}});
+        std::fs::write(&f, body.to_string()).unwrap();
+        s.cli("w11", &["work", "handoff", "11", f.to_str().unwrap()]);
+    };
+    handoff(json!(["which colour?"]), "needs you: a colour");
+    handoff(json!(["which size?"]), "resolved: blue");
+    let ask = ["attention", "record", "--work", "11", "--by", "owner"];
+    let asked = [
+        "--type",
+        "asked",
+        "--reason",
+        "question.scope",
+        "--note",
+        "how far?",
+    ];
+    let id = s.cli("wS", &[&ask[..], &asked].concat())["event_id"].to_string();
+    let answered = [
+        "--type",
+        "answered",
+        "--answers",
+        &id,
+        "--note",
+        "all of it",
+    ];
+    s.cli("wS", &[&ask[..], &answered].concat());
+    let conn = rusqlite::Connection::open(&s.db).unwrap();
+    let plan = json!({"check": "plan_check", "outcome": "skipped", "plan_ref": "a".repeat(64)});
+    conn.execute(
+        "INSERT INTO events (at, actor_agent, actor_session, lane_id, kind, payload_json, idempotency_key)
+         VALUES ('2026-01-01T00:00:00.000Z', 'a', 'w11', 11, 'check.finished', ?1, 'plan')",
+        [plan.to_string()],
+    )
+    .unwrap();
+
+    let v = s.cli("", &["lane", "O/R#10", "--format", "json"]);
+    assert_eq!(v["item"]["id"], 11);
+    assert_eq!(v["other_lanes"], json!([10]));
+    assert_eq!(
+        (&v["goal"], &v["step"]),
+        (&json!("the goal"), &json!("building"))
+    );
+    assert_eq!(v["decisions"], json!(["use a table"]));
+    let questions: Vec<Value> = (v["questions"].as_array().unwrap().iter())
+        .map(|q| json!([q["question"], q["open"], q["answers"]]))
+        .collect();
+    assert_eq!(
+        questions,
+        [
+            json!(["which colour?", false, ["blue"]]),
+            json!(["which size?", true, []]),
+            json!(["how far?", false, ["all of it"]]),
+        ]
+    );
+    let run = |lane: &str| {
+        let mut cmd = Command::new(BIN);
+        cmd.arg("--db").arg(&s.db).args(["lane", lane]);
+        cmd.output().unwrap()
+    };
+    let page = String::from_utf8(run("11").stdout).unwrap();
+    for part in [
+        "o/r#10  again\n",
+        "also      lanes 10 on this key",
+        "answer: blue",
+        "Findings\nnone recorded",
+        "tokens    none recorded",
+        "but it could not be read",
+    ] {
+        assert!(page.contains(part), "no {part:?} in:\n{page}");
+    }
+    let unknown = run("o/r#99");
+    assert_eq!(unknown.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&unknown.stderr).contains("not_found"));
 }

@@ -5,6 +5,7 @@
 mod handoff;
 mod lane_page;
 mod lanes;
+mod step;
 pub(crate) use self::lane_page::CURRENT_PR_MERGED;
 
 use std::collections::BTreeMap;
@@ -17,8 +18,9 @@ use serde_json::{Value, json};
 pub use self::handoff::{
     BRIEF_ITEMS, Brief, Handoff, HandoffInput, LookAt, Smoke, Verification, WorkEvent,
 };
-pub use self::lane_page::{GateRow, Gates, LanePage};
+pub use self::lane_page::{GateRow, Gates, LanePage, LaneStory, Plan, Question};
 pub use self::lanes::LaneRow;
+pub use self::step::Progress;
 use crate::cursor::{self, Cursor, Page};
 use crate::engine;
 use crate::ledger::{
@@ -44,6 +46,9 @@ pub const ACCOUNTS: &[&str] = &["work", "personal"];
 /// handoffs` lists and where "the latest handoff" is read.
 pub(crate) const IS_HANDOFF: &str = "kind IN ('lane.handed_off', 'phase.entered')
       AND json_extract(payload_json, '$.handoff') IS NOT NULL";
+
+/// The filter on `lanes` rows of the repo `?2`.
+const IN_REPO: &str = "repo_slug = ?2 COLLATE NOCASE";
 
 /// Daisy's `WorkItem` fields, plus Chaperone's kind, pr_flow, phase and
 /// pipeline stamp. `repo_id` and `linear_outbox` are always null.
@@ -783,20 +788,23 @@ impl Ledger {
     /// Daisy's board: every open item with its newest handoff, its override
     /// and the ready rule's answer, one at a time in board order so a caller
     /// can write each out without holding the board. One statement, so one
-    /// snapshot. Stops at `f`'s first error.
+    /// snapshot. Stops at `f`'s first error. Only `repo`'s items
+    /// (owner/name, any case) when it is given.
     pub fn work_board_each<E>(
         &self,
         now: &str,
+        repo: Option<&str>,
         f: impl FnMut(BoardItem) -> Result<(), E>,
     ) -> Result<Result<(), E>, LedgerError> {
-        self.board_rows(now, None, f)
+        let only = repo.as_ref().map(|r| (IN_REPO, r as &dyn ToSql));
+        self.board_rows(now, only, f)
     }
 
     /// One item as the board shows it, or None when it is not on the board
     /// (unknown, done or cancelled).
     pub fn work_board_item(&self, id: i64, now: &str) -> Result<Option<BoardItem>, LedgerError> {
         let mut out = None;
-        let Ok(()) = self.board_rows(now, Some(id), |b| {
+        let Ok(()) = self.board_rows(now, Some(("id = ?2", &id)), |b| {
             out = Some(b);
             Ok::<_, Infallible>(())
         })?;
@@ -806,10 +814,10 @@ impl Ledger {
     fn board_rows<E>(
         &self,
         now: &str,
-        id: Option<i64>,
+        only: Option<(&str, &dyn ToSql)>,
         mut f: impl FnMut(BoardItem) -> Result<(), E>,
     ) -> Result<Result<(), E>, LedgerError> {
-        let one = if id.is_some() { "AND id = ?2" } else { "" };
+        let one = only.map_or(String::new(), |(filter, _)| format!("AND {filter}"));
         let mut stmt = self.conn().prepare(&format!(
             "SELECT l.*, h.id, h.lane_id, h.actor_agent, h.actor_session,
                     json_extract(h.payload_json, '$.handoff'), h.at,
@@ -822,8 +830,8 @@ impl Ledger {
                WHERE lane_id = l.id AND kind = 'lane.ready_overridden' ORDER BY id DESC LIMIT 1)
              ORDER BY l.lane_key IS NULL, l.lane_key, l.lane_pos IS NULL, l.lane_pos, l.id"
         ))?;
-        let mut rows = match id {
-            Some(id) => stmt.query(rusqlite::params![now, id])?,
+        let mut rows = match only {
+            Some((_, value)) => stmt.query(rusqlite::params![now, value])?,
             None => stmt.query([now])?,
         };
         while let Some(r) = rows.next()? {
@@ -1486,7 +1494,7 @@ pub fn repo_slug_ok(slug: &str) -> bool {
         .is_some_and(|(owner, name)| part_ok(owner) && part_ok(name))
 }
 
-fn repo_refusal(repo: &str) -> Refusal {
+pub fn repo_refusal(repo: &str) -> Refusal {
     Refusal::InvalidInput(format!("repo must be owner/name, got '{repo}'"))
 }
 

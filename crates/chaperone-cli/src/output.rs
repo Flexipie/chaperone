@@ -4,7 +4,7 @@
 
 use std::cell::RefCell;
 use std::fs::{File, OpenOptions};
-use std::io::{BufWriter, Seek, SeekFrom, Write};
+use std::io::{BufWriter, IsTerminal, Seek, SeekFrom, Write};
 use std::os::unix::fs::OpenOptionsExt;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -20,13 +20,13 @@ use crate::cli::Format;
 pub enum Outcome {
     One(Value),
     Page(Page<Value>),
-    /// Already on stdout (`write_board`).
+    /// Already on stdout (`write_board`, `write_text`).
     Written,
 }
 
 /// `schema_version` is the ledger's `user_version`: every command but
 /// `migrate` runs only on a file at this binary's version. Chaperone has no
-/// mirrors, so `source_freshness` is always null.
+/// mirrors, so only `lanes` sets `source_freshness`.
 #[derive(Debug, Clone, Serialize)]
 pub struct Meta {
     pub cli_version: &'static str,
@@ -374,18 +374,20 @@ fn jsonl_end(meta: &Meta, page: PageMeta) -> String {
 pub fn write_board(
     ledger: &Ledger,
     now: &str,
+    repo: Option<&str>,
     meta: &Meta,
     format: Format,
 ) -> Result<Outcome, CliError> {
     struct Other<'a> {
         ledger: &'a Ledger,
         now: &'a str,
+        repo: Option<&'a str>,
         failed: &'a RefCell<Option<LedgerError>>,
     }
     impl Serialize for Other<'_> {
         fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
             let mut seq = s.serialize_seq(None)?;
-            match self.ledger.work_board_each(self.now, |b| {
+            match self.ledger.work_board_each(self.now, self.repo, |b| {
                 seq.serialize_element(&serde_json::to_value(b).map_err(S::Error::custom)?)
             }) {
                 Ok(each) => each?,
@@ -415,6 +417,7 @@ pub fn write_board(
         other: Other {
             ledger,
             now,
+            repo,
             failed: &failed,
         },
         specs: [],
@@ -450,6 +453,24 @@ pub fn write_board(
         .map_err(|e| CliError::Internal(format!("temp file: {e}")))?;
     let _ = std::io::copy(&mut file, &mut std::io::stdout().lock());
     Ok(Outcome::Written)
+}
+
+/// `text` on stdout as it is; on a terminal, control characters but newline
+/// and tab escaped, so a stored escape sequence cannot change what is shown.
+pub fn write_text(text: &str) -> Outcome {
+    let mut out = std::io::stdout().lock();
+    let shown = |c: char| match c {
+        '\n' | '\t' => c.to_string(),
+        c if c.is_control() => c.escape_unicode().to_string(),
+        c => c.to_string(),
+    };
+    let _ = if out.is_terminal() {
+        let text: String = text.chars().map(shown).collect();
+        out.write_all(text.as_bytes())
+    } else {
+        out.write_all(text.as_bytes())
+    };
+    Outcome::Written
 }
 
 /// A temp file that is owner-only, and unlinked once open, so it is gone

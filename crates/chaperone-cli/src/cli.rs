@@ -90,14 +90,31 @@ pub enum Cmd {
         actor: ActorArgs,
     },
     /// Every lane's row, needs-you first: the work item, its lane state and
-    /// why, its herdr agent, its PR as GitHub has it now and its newest
-    /// handoff. Reads herdr once and GitHub once (one GraphQL query for
-    /// every open lane's PR and issue); a failed read leaves those fields
-    /// unknown and shows in meta.source_freshness. Read-only
+    /// why, its step and last activity, and its newest handoff, from the
+    /// ledger alone. A field only GitHub or herdr knows is unknown, and
+    /// `missing` names the source. Read-only
     Lanes {
         /// Also lanes done more than three days ago
         #[arg(long)]
         all: bool,
+        /// Only lanes in this repo (owner/name, any case)
+        #[arg(long)]
+        repo: Option<String>,
+        /// Also ask herdr for each lane's agent and GitHub for each open
+        /// lane's PR and issue (one query per repo, all at once). A source
+        /// that has not answered in 10 s is given up on: its lanes name it in
+        /// `missing`, and meta.source_freshness says why
+        #[arg(long)]
+        live: bool,
+    },
+    /// One lane's page, as text: goal, step, PR, tokens, questions and
+    /// answers, decisions, findings and what became of them, checks and
+    /// plan, from the ledger alone. With `--format json` (or jsonl), the
+    /// same as {ok, data, meta}. Read-only
+    Lane {
+        /// The work id, or the tracker key in any case (owner/repo#N,
+        /// CORE-123): of several lanes on one key, the newest not cancelled
+        lane: String,
     },
     /// Run `check run` diff, smoke (where the base profile declares `[smoke]`
     /// and no smoke is carried to the commit), review, tests and verdict on
@@ -302,7 +319,7 @@ impl Cmd {
                 | WorkCmd::List { .. }
                 | WorkCmd::Handoffs { .. }
                 | WorkCmd::Events { .. }
-                | WorkCmd::Board,
+                | WorkCmd::Board { .. },
             ) => None,
             Cmd::Spec(SpecCmd::Create { .. }) => Some("spec create"),
             Cmd::Spec(SpecCmd::Update { .. }) => Some("spec update"),
@@ -334,6 +351,7 @@ impl Cmd {
             Cmd::Hook { .. }
             | Cmd::Stats { .. }
             | Cmd::Lanes { .. }
+            | Cmd::Lane { .. }
             | Cmd::Pipeline(_)
             | Cmd::Review(_)
             | Cmd::Doctor { .. }
@@ -629,7 +647,11 @@ pub enum WorkCmd {
     /// Every open item with its newest handoff and whether it is ready: the
     /// owner's override, else status review and a ready handoff. Every item
     /// is under `other`; specs are not grouped yet
-    Board,
+    Board {
+        /// Only items in this repo (owner/name, any case)
+        #[arg(long)]
+        repo: Option<String>,
+    },
     /// List items, newest activity first; done and cancelled hidden
     /// unless --all
     List {
