@@ -11,6 +11,7 @@ mod lanes;
 mod output;
 mod plans;
 mod plugin;
+mod queue;
 mod slot;
 mod spec;
 mod work;
@@ -75,6 +76,7 @@ fn run(cli: Cli, meta: &mut Meta) -> Result<Outcome, CliError> {
             ))
         }
         Cmd::Work(cmd) => work::run(&Ledger::open(&path)?, cmd, meta, cli.format),
+        Cmd::Queue(cmd) => queue::run(&Ledger::open(&path)?, cmd, meta),
         Cmd::Spec(cmd) => spec::run(&Ledger::open(&path)?, cmd, meta),
         Cmd::Check(cmd) => checks::check(&Ledger::open(&path)?, &path, cmd),
         Cmd::Lanes { all } => lanes::run(&Ledger::open(&path)?, all, meta),

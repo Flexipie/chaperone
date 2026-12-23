@@ -1,0 +1,18 @@
+Put an issue at the end of the queue. Refused when it is in the queue or a lane has it
+
+Usage: chaperone queue add [OPTIONS] <KEY>
+
+Arguments:
+  <KEY>  owner/repo#N, or a tracker key (TEAM-123)
+
+Options:
+      --db <DB>                    Path to the ledger (defaults to chaperone/ledger.db in the user data dir)
+      --repo <REPO>                Where the lane runs: owner/name or a path to its checkout (default: the repo of an owner/repo#N key; a tracker key needs it)
+      --format <FORMAT>            Output format: json is one {ok, data, meta} object; jsonl is one item per line followed by a trailer that is the only line with an `ok` key [default: json] [possible values: json, jsonl]
+      --label <LABEL>              A name to group items by, one line
+      --after <KEY>                Wait until this key's work item is merged or done (repeat the flag for more)
+      --agent <AGENT>              The CLI that runs the lane, not you: see --actor-agent [possible values: claude, codex, cursor]
+      --dry-run                    Run the real write and roll it back; meta.dry_run is true
+      --actor-agent <ACTOR_AGENT>  Your agent name, [a-z0-9._-]{1,40} (default: $DAISY_AGENT)
+      --session <SESSION>          Your session id, [A-Za-z0-9._:-]{1,120} (default: $DAISY_SESSION)
+  -h, --help                       Print help

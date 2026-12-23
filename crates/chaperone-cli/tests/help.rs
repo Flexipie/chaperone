@@ -54,6 +54,19 @@ fn help_matches_snapshots() {
         (&["work", "ready"], include_str!("snapshots/work-ready.txt")),
         (&["work", "board"], include_str!("snapshots/work-board.txt")),
         (&["plans"], include_str!("snapshots/plans.txt")),
+        (&["queue"], include_str!("snapshots/queue.txt")),
+        (&["queue", "add"], include_str!("snapshots/queue-add.txt")),
+        (&["queue", "list"], include_str!("snapshots/queue-list.txt")),
+        (&["queue", "next"], include_str!("snapshots/queue-next.txt")),
+        (&["queue", "move"], include_str!("snapshots/queue-move.txt")),
+        (
+            &["queue", "remove"],
+            include_str!("snapshots/queue-remove.txt"),
+        ),
+        (
+            &["queue", "limit"],
+            include_str!("snapshots/queue-limit.txt"),
+        ),
         (&["spec"], include_str!("snapshots/spec.txt")),
         (
             &["spec", "create"],
