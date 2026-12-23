@@ -111,19 +111,28 @@ pub fn blocks(diff: &str) -> Vec<Block> {
     let mut run: Option<Block> = None;
     let mut open: Option<&str> = None;
     let mut before = "";
+    let mut string = false;
     let mut flush = |run: &mut Option<Block>| out.extend(run.take().filter(|b| b.line > 0));
     for (path, line, sign, text) in lines(diff) {
         if sign == '@' || run.as_ref().is_some_and(|b| b.path != path) {
             flush(&mut run);
-            (open, before) = (None, "");
+            (open, before, string) = (None, "", false);
         }
         let Some((mark, pairs)) = marks(path).filter(|_| sign != '@') else {
             continue;
         };
         let text = text.trim();
+        let quotes = text.matches(DOCSTRING.0).count() % 2 == 1;
+        if string {
+            string = !quotes;
+            continue;
+        }
         let bare = text.trim_start_matches('{').trim_start();
-        // The same `"""` ends a string: only one under a `def x():` or atop the file is a docstring.
-        let doc = line == 1 || before.ends_with(':');
+        // The same `"""` ends a string, whose start the diff may not show.
+        let def = ["def ", "async def ", "class ", ")"]
+            .iter()
+            .any(|d| before.starts_with(d));
+        let doc = line == 1 || def && before.ends_with(':');
         let starts = |p: &&(&str, &str)| bare.starts_with(p.0) && (**p != DOCSTRING || doc);
         let begins = pairs.iter().find(starts).filter(|_| open.is_none());
         // A `*` line whose opening the diff does not show.
@@ -138,6 +147,7 @@ pub fn blocks(diff: &str) -> Vec<Block> {
             flush(&mut run);
         }
         let trails = sign == '+' && text.contains(&format!(" {mark} "));
+        string = !comment && quotes && pairs.contains(&DOCSTRING) && !text.starts_with(DOCSTRING.0);
         if !comment && !trails {
             continue;
         }
@@ -429,11 +439,24 @@ mod tests {
             diff --git a/P.vue b/P.vue\n--- a/P.vue\n+++ b/P.vue\n@@ -0,0 +1,4 @@\n\
             +  <!-- a\n+  b -->\n+  <p />\n+  // c\n\
             diff --git a/q.py b/q.py\n--- a/q.py\n+++ b/q.py\n@@ -0,0 +1,8 @@\n+\"\"\"Module.\"\"\"\n\
-            +SQL = \"\"\"\n+SELECT 1\n+\"\"\"\n+# one\n+x = f()\n+# two\n+y = g()\n";
+            +SQL = \"\"\"\n+SELECT 1\n+\"\"\"\n+# one\n+x = f()\n+# two\n+y = g()\n\
+            diff --git a/r.py b/r.py\n--- a/r.py\n+++ b/r.py\n@@ -0,0 +2,5 @@\n+P = \"\"\"\n\
+            +class A:\n+\"\"\"\n+# one\n+x = f()\n@@ -20,0 +30,4 @@\n+Answer this:\n+\"\"\"\n\
+            +# two\n+y = g()\n";
         let got: Vec<_> = blocks(diff).iter().map(|b| (b.line, b.end)).collect();
         assert_eq!(
             got,
-            [(1, 1), (3, 4), (1, 2), (4, 4), (1, 1), (5, 5), (7, 7)]
+            [
+                (1, 1),
+                (3, 4),
+                (1, 2),
+                (4, 4),
+                (1, 1),
+                (5, 5),
+                (7, 7),
+                (5, 5),
+                (32, 32)
+            ]
         );
     }
 

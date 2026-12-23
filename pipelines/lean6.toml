@@ -3,10 +3,10 @@
 # rules is there) with a tidy step before the review: one session rules on each comment the
 # change adds, one finds the docs, agent rules and doc comments it made false, and the lane gets
 # both as one list, once. No gate reads it. Its review is also asked for a helper that already
-# does what an added function does. Measured on the change #483 names: Haiku found 17 of its 21
-# comment findings (13 to 17 of the 17 at its first commit, 9 runs); Sonnet found both stale docs
-# in 13 of 16 runs, Haiku at most one. The sessions take 44 to 57 s, the whole step 54 to 72 s
-# with the checkout the review then reuses, so #483's one minute is not always met.
+# does what an added function does. Measured on the change #483 names, 2026-12-24: Haiku found
+# 17 or more of its 21 comment findings in each of 3 runs, Sonnet both stale docs in most runs,
+# Haiku at most one. The step's median was 61 s over 17 runs, 52 to 78 s but for one of 146 s, so
+# it does not always meet #483's one minute; `tidy_timeout` is the bound on a session.
 # A new id, not lean5 edited, so `stats` keeps the two apart. Edited in place.
 
 schema = 2
