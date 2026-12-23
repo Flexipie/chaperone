@@ -46,7 +46,14 @@ fn show_prints_the_bytes_and_refuses_by_code() {
         refused(&unknown),
         (1, "not_found".into(), "evidence".into())
     );
-    assert_eq!(refused(&hash[..11]).1, "invalid_input");
+    for bad in ["114233", &hash[..11]] {
+        let (_, _, error) = show(&db, bad);
+        assert_eq!(error["code"], "invalid_input");
+        let why = error["message"].as_str().unwrap();
+        for part in [bad, "`chaperone evidence show <ref>`", "`evidence_ref`"] {
+            assert!(why.contains(part), "{why}");
+        }
+    }
 
     let file = dir.path().join("evidence/sha256").join(&hash[..2]);
     let twin = format!("{}{}", &hash[..12], "0".repeat(52));
