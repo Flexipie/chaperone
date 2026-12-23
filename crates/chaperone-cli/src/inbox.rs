@@ -119,6 +119,15 @@ pub fn inbox(ledger: &Ledger, as_json: bool) -> Result<Outcome, CliError> {
     }
     rows.extend(ready);
     rows.extend(stuck);
+    for stop in ledger.queue()?.stops {
+        let of = stop.key.as_ref().or(stop.repo.as_ref());
+        let of = of.map_or("the queue", String::as_str);
+        let line = format!("not starting  {of}  {}", stop.why);
+        let mut row = value(&stop)?;
+        row["group"] = json!("queue");
+        row["state"] = json!("not starting");
+        rows.push((row, line));
+    }
     if as_json {
         return items(rows.into_iter().map(|(row, _)| row).collect());
     }

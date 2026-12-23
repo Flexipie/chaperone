@@ -70,8 +70,9 @@ pub enum Cmd {
     /// The same question again with nothing new on the lane replays
     Ask(AskArgs),
     /// What needs you, across repos, one line each: open questions, answers
-    /// their lane has not read yet, lanes ready to merge, then lanes blocked
-    /// or stopped. From the ledger alone. Read-only
+    /// their lane has not read yet, lanes ready to merge, lanes blocked or
+    /// stopped, then what `queue run` does not start until you act. From the
+    /// ledger alone. Read-only
     Inbox {
         /// The rows as the usual envelope, not lines
         #[arg(long)]

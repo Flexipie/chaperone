@@ -242,12 +242,12 @@ non-blank line of at most 500 characters. Its `event_id` is the question's id.
 `inbox` reads the ledger alone, every repo's open lanes, in this order: open questions (the owner's,
 then the orchestrator's), answers their lane has not read, lanes ready to merge (`work board`'s rule), then
 lanes blocked (with the blocker), whose `next_action` starts `needs you`, or stopped (an API error with no fact event on the lane since, or an expired
-lease while `claimed` or `active`). A lane whose merge is recorded is left out, and
+lease while `claimed` or `active`), then what `queue run` does not start until someone acts (`queue next`'s `stops`, #489). A lane whose merge is recorded is left out, and
 the blocker or `needs you` text of a lane with a question listed is not repeated. It prints one line per row for a person, or `nothing needs you`; with
-`--json` the usual list, each row with `group` (`question`, `ready`, `blocked`), `state` (`open`,
-`answered, not yet read`, `ready`, `blocked`, `needs you`, `stopped`), `work_id`, `key` and `repo`, then a question's
+`--json` the usual list, each row with `group` (`question`, `ready`, `blocked`, `queue`), `state` (`open`,
+`answered, not yet read`, `ready`, `blocked`, `needs you`, `stopped`, `not starting`), `work_id` (not on a `queue` row), `key` and `repo`, then a question's
 `{id, to, question, reason, recommendation, options, blocks, link, asked_at, answer}` or a lane's
-`{why, title, pr}`. A question closes when its lane is done or cancelled.
+`{why, title, pr}` or a stop's `{why}`. A question closes when its lane is done or cancelled.
 
 `answer` records the question's one answer, then tells the lane. It refuses an agent other than `owner`,
 `owner-ui` and `orchestrator`, a session that has held the lane, and a closed question (`invalid_input`), an

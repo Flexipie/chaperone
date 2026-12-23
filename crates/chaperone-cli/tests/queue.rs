@@ -77,6 +77,12 @@ impl Machine {
         data(args, self.command(args).output().unwrap())
     }
 
+    fn inbox(&self) -> Vec<String> {
+        let out = self.command(&["inbox"]).output().unwrap();
+        let lines = String::from_utf8(out.stdout).unwrap();
+        lines.lines().map(String::from).collect()
+    }
+
     fn calls(&self) -> usize {
         std::fs::read_to_string(self.path("log")).map_or(0, |log| log.lines().count())
     }
@@ -148,6 +154,7 @@ fn a_start_that_fails_twice_waits_for_someone() {
         why.starts_with("its start failed 2 times: spawn: no wifi"),
         "{why}"
     );
+    assert_eq!(m.inbox(), [format!("not starting  o/r#1  {why}")]);
 }
 
 #[test]
@@ -183,6 +190,8 @@ fn what_stops_every_start_is_recorded_once_and_charged_to_no_item() {
     let next = m.run(&["queue", "next"]);
     assert_eq!(next["stops"][0]["why"], "spawn: no plan with 15% left");
     assert_eq!(next["start"][0]["failed"], 0);
+    let row = "not starting  the queue  spawn: no plan with 15% left";
+    assert_eq!(m.inbox(), [row]);
 
     m.spawn(&format!("{CLAIM}{STARTED}"));
     let ran = m.run(&["queue", "run"]);
@@ -242,4 +251,6 @@ fn a_repo_at_its_ready_cap_starts_nothing_and_says_so_once() {
     let why = "its ready PRs are at the cap of 1";
     let one = serde_json::json!([{ "repo": "o/r", "key": null, "why": why }]);
     assert_eq!(stops, one);
+    let row = format!("not starting  o/r  {why}");
+    assert_eq!(m.inbox()[1..], [row], "after the ready lane");
 }
