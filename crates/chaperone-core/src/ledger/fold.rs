@@ -8,6 +8,7 @@ use serde_json::Value;
 use super::event::{Event, EventKind};
 use super::write::{EVENT_COLUMNS, event_from_row};
 use super::{Ledger, LedgerError, check_schema};
+use crate::queue;
 use crate::spec::parse::parse_spec_sections;
 
 /// Lane columns an event may set through `changed`. The lease columns, the
@@ -98,6 +99,7 @@ pub(super) fn fold(conn: &Connection, e: &Event) -> Result<(), LedgerError> {
         // A note is on a key, an order on a repo, not a lane (ADR 0007,
         // #119): nothing to fold.
         DossierNoted | BacklogPrioritised => {}
+        QueueAdded | QueueMoved | QueueRemoved | QueueLimited => queue::fold(conn, e)?,
         _ => fold_lane(conn, e)?,
     }
     Ok(())
@@ -146,6 +148,7 @@ fn fold_lane(conn: &Connection, e: &Event) -> Result<(), LedgerError> {
         params![e.lane_id, e.id, e.at, e.kind.keeps_updated_at()],
     )?)?;
     match e.kind {
+        EventKind::LaneClaimed => queue::claimed(conn, e.lane_id)?,
         EventKind::CheckFinished => {
             conn.execute(
                 "INSERT INTO gate_results VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
@@ -269,7 +272,8 @@ impl Ledger {
             .collect::<Result<_, _>>()?;
         tx.execute_batch(
             "DELETE FROM specs; DELETE FROM spec_versions; DELETE FROM spec_keys;
-             DELETE FROM lanes; DELETE FROM gate_results; DELETE FROM findings; DELETE FROM messages;",
+             DELETE FROM lanes; DELETE FROM gate_results; DELETE FROM findings; DELETE FROM messages;
+             DELETE FROM queue_items; DELETE FROM queue_limits;",
         )?;
         {
             let mut stmt =

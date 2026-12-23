@@ -63,6 +63,10 @@ kinds! {
     AttentionRecorded => "attention.recorded",
     DossierNoted => "dossier.noted",
     BacklogPrioritised => "backlog.prioritised",
+    QueueAdded => "queue.added",
+    QueueMoved => "queue.moved",
+    QueueRemoved => "queue.removed",
+    QueueLimited => "queue.limited",
 }
 
 impl EventKind {

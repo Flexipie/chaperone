@@ -4,6 +4,7 @@ Usage: chaperone [OPTIONS] <COMMAND>
 
 Commands:
   work       Leased work records. Claim an item before working on it, heartbeat while you hold it, hand it off when you stop
+  queue      The issues to work on next, from every repo, in one order. An item leaves when a lane of its key is claimed. Nothing here starts a lane
   spec       The dispatch spec of a parent issue, versioned. /dispatch writes it, /issue and /ship read it
   check      Check results a fresh session records for a lane: plan check, quality gate, merge verdict, smoke, kept tests and review rounds; and the checks the binary runs itself
   reviews    Daisy's review jobs, as recorded in the ledger. The worker stays in daisy; lanes keep `daisy-cli reviews local` and `reviews get --wait`
