@@ -5,7 +5,7 @@
 
 mod scan;
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use rusqlite::{OptionalExtension, params};
@@ -41,6 +41,15 @@ pub struct Reported {
     pub existing: usize,
     pub pending: usize,
     pub sessions: Vec<Session>,
+}
+
+/// What an open lane has used so far.
+#[derive(Clone, Debug)]
+pub struct OpenUsage {
+    /// The model of its newest message that is not a subagent's.
+    pub model: Option<String>,
+    /// Fresh input, cache writes and output; cache reads are left out.
+    pub tokens: Option<i64>,
 }
 
 fn invalid<T>(msg: String) -> Checked<T> {
@@ -277,6 +286,32 @@ impl Ledger {
             |_, _, _| Ok(()),
         )?;
         Ok(applied)
+    }
+
+    /// The model and tokens of every lane not done or cancelled that has
+    /// usage.
+    pub fn usage_open(&self) -> Result<HashMap<i64, OpenUsage>, LedgerError> {
+        let mut stmt = self.conn().prepare(&format!(
+            "SELECT lane_id,
+                    sum(coalesce({FRESH}, 0) + coalesce(payload_json->>'cache_write', 0)
+                        + coalesce(payload_json->>'output', 0)),
+                    (SELECT payload_json->>'model' FROM events
+                      WHERE lane_id = e.lane_id AND kind = 'usage.reported'
+                        AND payload_json->>'source' = 'parent' ORDER BY id DESC LIMIT 1)
+               FROM events e WHERE kind = 'usage.reported'
+                AND lane_id IN (SELECT id FROM lanes WHERE status NOT IN ('done', 'cancelled'))
+              GROUP BY lane_id"
+        ))?;
+        let rows = stmt.query_map([], |r| {
+            Ok((
+                r.get(0)?,
+                OpenUsage {
+                    tokens: r.get(1)?,
+                    model: r.get(2)?,
+                },
+            ))
+        })?;
+        Ok(rows.collect::<Result<_, _>>()?)
     }
 
     /// Lane `work`'s usage: one row per transcript (`cli`, session, and the

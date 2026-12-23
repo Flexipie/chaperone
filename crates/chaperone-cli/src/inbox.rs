@@ -40,18 +40,7 @@ pub fn answer(
     by: Option<&str>,
     actor: &ActorArgs,
 ) -> Result<Outcome, CliError> {
-    let actor = match actor.resolve() {
-        // A plain shell: the lanes' and the orchestrator's name themselves.
-        Actor {
-            agent: None,
-            session: None,
-        } => Actor {
-            agent: Some("owner".into()),
-            session: Some("cli".into()),
-        },
-        actor => actor,
-    };
-    let answered = ledger.question_answer(&actor, by, id, text)??;
+    let answered = ledger.question_answer(&actor.or_owner(), by, id, text)??;
     let told = tell(ledger, id, answered.work_id.unwrap_or_default());
     let mut out = value(answered)?;
     out["told"] = json!(told.is_ok());

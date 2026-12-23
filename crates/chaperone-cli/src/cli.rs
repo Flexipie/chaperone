@@ -33,8 +33,9 @@ pub struct Cli {
     /// `ok` key
     #[arg(long, global = true, value_enum, default_value_t = Format::Json)]
     pub format: Format,
+    /// None opens the terminal UI
     #[command(subcommand)]
-    pub cmd: Cmd,
+    pub cmd: Option<Cmd>,
 }
 
 #[derive(ValueEnum, Clone, Copy, Debug, PartialEq, Eq)]
@@ -437,6 +438,21 @@ pub struct ActorArgs {
 }
 
 impl ActorArgs {
+    /// `resolve`, or the owner when neither names anyone: a plain shell, as
+    /// the lanes' and the orchestrator's name themselves.
+    pub fn or_owner(&self) -> Actor {
+        match self.resolve() {
+            Actor {
+                agent: None,
+                session: None,
+            } => Actor {
+                agent: Some("owner".into()),
+                session: Some("cli".into()),
+            },
+            actor => actor,
+        }
+    }
+
     /// Flags first, then the environment.
     pub fn resolve(&self) -> Actor {
         let pick = |flag: &Option<String>, var: &str| {
