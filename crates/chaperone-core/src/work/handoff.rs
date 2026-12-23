@@ -170,31 +170,46 @@ impl HandoffInput {
 }
 
 impl Brief {
+    /// Every fault in one refusal, each entry by its index in the JSON.
     fn validate(&self) -> Result<(), Refusal> {
-        too_long("brief goal", &self.goal, BRIEF_TEXT_CHARS)?;
-        too_long("brief merge_case", &self.merge_case, BRIEF_TEXT_CHARS)?;
+        let mut faults = Vec::new();
+        let mut count = |what: &str, n: usize| {
+            if n > BRIEF_ITEMS {
+                faults.push(format!("{what} has {n} entries (limit {BRIEF_ITEMS})"));
+            }
+        };
+        count("decisions", self.decisions.len());
+        count("check_by_hand", self.check_by_hand.len());
+        count("look_at", self.look_at.len());
+        let mut text = |what: String, s: &str, max: usize| {
+            let n = s.chars().count();
+            if n > max {
+                faults.push(format!("{what} is {n} characters (limit {max})"));
+            }
+        };
+        text("goal".into(), &self.goal, BRIEF_TEXT_CHARS);
+        text("merge_case".into(), &self.merge_case, BRIEF_TEXT_CHARS);
         for (what, list) in [
             ("decisions", &self.decisions),
             ("check_by_hand", &self.check_by_hand),
         ] {
-            if list.len() > BRIEF_ITEMS {
-                return invalid(format!("brief {what} has more than {BRIEF_ITEMS} entries"));
-            }
-            for s in list {
-                too_long(&format!("brief {what}"), s, BRIEF_ITEM_CHARS)?;
+            for (i, s) in list.iter().enumerate() {
+                text(format!("{what}[{i}]"), s, BRIEF_ITEM_CHARS);
             }
         }
-        if self.look_at.len() > BRIEF_ITEMS {
-            return invalid(format!("brief look_at has more than {BRIEF_ITEMS} entries"));
+        for (i, l) in self.look_at.iter().enumerate() {
+            text(format!("look_at[{i}].path"), &l.path, LOOK_AT_PATH_CHARS);
+            text(format!("look_at[{i}].why"), &l.why, BRIEF_ITEM_CHARS);
         }
-        for l in &self.look_at {
+        for (i, l) in self.look_at.iter().enumerate() {
             if l.path.trim().is_empty() {
-                return invalid("a brief look_at entry has no path".into());
+                faults.push(format!("look_at[{i}] has no path"));
             }
-            too_long("brief look_at path", &l.path, LOOK_AT_PATH_CHARS)?;
-            too_long("brief look_at why", &l.why, BRIEF_ITEM_CHARS)?;
         }
-        Ok(())
+        if faults.is_empty() {
+            return Ok(());
+        }
+        invalid(format!("brief: {}", faults.join("; ")))
     }
 }
 
@@ -225,4 +240,39 @@ pub struct WorkEvent {
     pub reason: Option<String>,
     pub detail_json: String,
     pub at: String,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_brief_refusal_names_every_entry_over_a_limit() {
+        let look = |path: usize, why: usize| LookAt {
+            path: "p".repeat(path),
+            line: None,
+            why: "é".repeat(why),
+        };
+        let mut brief = Brief {
+            goal: "g".repeat(2000),
+            decisions: vec!["é".repeat(500); 20],
+            look_at: vec![look(300, 500); 20],
+            ..Brief::default()
+        };
+        assert!(brief.validate().is_ok());
+        brief.decisions[1].push('é');
+        brief.check_by_hand = vec!["c".into(); 21];
+        brief.look_at = vec![look(1, 501), look(301, 1), look(0, 1)];
+        let Err(Refusal::InvalidInput(why)) = brief.validate() else {
+            panic!("accepted");
+        };
+        assert_eq!(
+            why,
+            "brief: check_by_hand has 21 entries (limit 20); \
+             decisions[1] is 501 characters (limit 500); \
+             look_at[0].why is 501 characters (limit 500); \
+             look_at[1].path is 301 characters (limit 300); \
+             look_at[2] has no path"
+        );
+    }
 }

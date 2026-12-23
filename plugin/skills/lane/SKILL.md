@@ -209,6 +209,8 @@ On the commit verify last ran on (`git rev-parse HEAD` is its `head`):
   "check_by_hand": ["<what only a person can check>"]}}
 ```
 
+Each `brief` list holds at most 20 entries, each text in it at most 500 characters (`path` 300).
+
 The harness adds each case verify could not see shown, and each `owner:` finding the recheck
 ruled fixed, to `check_by_hand` and says so in `next_action`; never repeat them yourself. With
 the verdict `no`, the `merge_case` says what is still open and why the fixes ran out.

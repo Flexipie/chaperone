@@ -104,7 +104,11 @@ impl Evidence {
     /// The hash a unique prefix of 12 to 64 lowercase hex digits names.
     pub fn resolve(&self, prefix: &str) -> io::Result<String> {
         if !(12..=64).contains(&prefix.len()) || !is_hex(prefix) {
-            let why = "an evidence ref is 12 to 64 lowercase hex digits";
+            let why = format!(
+                "an evidence ref is 12 to 64 lowercase hex digits, got '{prefix}': copy it from \
+                 the `chaperone evidence show <ref>` that verify prints, or from a check's \
+                 `evidence_ref` in `chaperone work events <work id>`"
+            );
             return Err(io::Error::new(ErrorKind::InvalidInput, why));
         }
         let mut found = Vec::new();
