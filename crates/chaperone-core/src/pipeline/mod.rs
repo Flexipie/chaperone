@@ -334,8 +334,7 @@ static KNOWN: LazyLock<Vec<Pipeline>> = LazyLock::new(|| {
     .collect()
 });
 
-/// Where [`current`] is in [`KNOWN`]: lean6 (#483). v21 and lean1 to
-/// lean5 stay claimable: a claim stamps one when asked.
+/// Where [`current`] is in [`KNOWN`].
 const DEFAULT: usize = 6;
 
 /// The pipeline a new claim stamps.
@@ -398,7 +397,7 @@ mod tests {
     const LEAN5: &str = include_str!("../../../../pipelines/lean5.toml");
     const LEAN5_HASH: &str = "50fe2efab1aca4c44f97ea457c8ec65a1b00483f9d1f4ea3519eecaf226ff1d5";
     const LEAN6: &str = include_str!("../../../../pipelines/lean6.toml");
-    const LEAN6_HASH: &str = "792f851a69ec4392acab439db1dbbf8ab4758f6f4fb5ca709647d0fe28f6131f";
+    const LEAN6_HASH: &str = "5947d00c652c9e9a5fc4e90abe9fc3eda11382ebb38db4394015d88fde49b91f";
 
     const MINI: &str = r#"
 schema = 1
@@ -550,7 +549,6 @@ requires = ["a"]
         assert_eq!(hash(&edited), LEAN5_HASH);
     }
 
-    /// lean6 is lean5 with the two tidy sessions, and a review prompt of its own.
     #[test]
     fn lean6_loads_with_pinned_hash() {
         let p = Pipeline::load_with_prompts(LEAN6, PROMPT_FILES).unwrap();

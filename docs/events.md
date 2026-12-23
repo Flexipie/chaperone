@@ -42,7 +42,8 @@ These rules keep every write small, single and fail-closed.
   one `finding.updated` per verifier ruling, each in its own transaction; the next run writes
   rulings a crash left out before anything else (cli-contract.md). `check run verdict` and `check run
   plan` append a `usage.reported` for their session, then one `check.finished`. `verify` runs
-  `check run diff`, `tests`, `review` and `verdict` in turn and writes only what they write.
+  `check run diff`, `tests`, `review` and `verdict` in turn and writes only what they write, but on
+  lean6 first a `usage.reported` per tidy session it started and one `check.finished` (`tidy`).
 - **Refusals.** A validation or CAS refusal writes nothing. A gate denial appends one
   `gate.denied` and nothing else. Its key is
   `deny:<lane_id>:<transition>:<to>:<gate>:<head_sha, or - for none>:<id of the lane's latest event that is not a gate.denied, usage.reported, pr.merged or attention.recorded>`,

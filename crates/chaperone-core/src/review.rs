@@ -581,7 +581,6 @@ fn with_diff(facts: &Facts, from: &str, title: &str, diff: &str) -> (String, boo
     (text, end < diff.len())
 }
 
-/// The start of `text`, at most `cap` bytes, cut after a newline.
 pub(crate) fn whole_lines(text: &str, cap: usize) -> &str {
     if text.len() <= cap {
         return text;

@@ -19,7 +19,8 @@ In the list, `+` marks the lines the change adds; the others were there before. 
   the code used to do or tells the story of the change.
 - `shorten`: one part says something the code cannot, the rest restates or lists what the code
   shows. `text` is what the `+` lines should read instead, usually one line.
-- `keep`: every part of it says something the code cannot.
+- `keep`: every part of it says something the code cannot. Also an entry that is no comment but
+  only looks like one: a string, a test fixture, a line of code.
 
 True, clear and well written are not reasons to keep one. Neither is that it explains the domain,
 when the names already do.

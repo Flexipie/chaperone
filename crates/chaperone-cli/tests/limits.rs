@@ -6,7 +6,6 @@ use std::process::Command;
 
 use serde_json::Value;
 
-/// Each lane prints its own pipeline's table: a v21 lane's, a lean6 lane's.
 #[test]
 fn limits_are_the_lanes_pipelines() {
     let dir = tempfile::tempdir().unwrap();

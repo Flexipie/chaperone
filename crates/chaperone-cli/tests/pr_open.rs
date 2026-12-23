@@ -153,7 +153,6 @@ fn lane_on(pipeline: &str, create: &[&str], pr: &str) -> Lane {
     assert_eq!(lane.run("lane", &create).0, 0);
     assert_eq!(lane.run("lane", &claim).0, 0);
     common::restamp(&lane.db, 1, pipeline);
-    // These have no plan check to waive.
     if !["lean2", "lean4", "lean6"].contains(&pipeline) {
         let waive = ["check", "waive", "plan", "--work", "1", "--reason", "r"];
         assert_eq!(lane.run("owner", &waive).0, 0);
@@ -1045,8 +1044,6 @@ fn pr_open_lists_the_plan_findings_left_unanswered() {
     assert!(body.contains(listed), "{body}");
 }
 
-/// case tidy-kept: the body says how many tidy items the lane was given, then each whose lines
-/// still stand, with its trailer's why or that none was given; one fixed is not listed.
 #[test]
 fn pr_open_lists_the_tidy_items_left_as_they_are() {
     let lane = lane_on("lean6", &[], "");

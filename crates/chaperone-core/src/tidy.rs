@@ -1,8 +1,4 @@
-//! `verify`'s first step on a pipeline that names the two tidy checks
-//! (lean6, #483): before the lane's review, one session rules on each
-//! comment the change adds and one looks for the docs, agent rules and doc
-//! comments it made false. What they list goes back to the lane once. No
-//! gate reads it.
+//! `verify`'s first step on a pipeline that names the two tidy checks (#483). No gate reads it.
 
 use std::io;
 use std::path::Path;
@@ -17,12 +13,9 @@ use crate::pipeline::Pipeline;
 use crate::review::{self, Agents, Facts, PROMPT_DIFF_BYTES, Planned, TRAILER, cut, fenced};
 
 pub const CHECK: &str = "tidy";
-/// The pipeline's checks that name the two sessions' runners and prompts.
 const COMMENTS: &str = "tidy_comments";
 const DOCS: &str = "tidy_docs";
 
-/// The comments session and the docs session, none on a pipeline that
-/// does not name the first.
 pub fn plan(pipeline: &Pipeline) -> Result<Option<[Planned<'_>; 2]>, String> {
     if !pipeline.checks.contains_key(COMMENTS) {
         return Ok(None);
@@ -33,8 +26,6 @@ pub fn plan(pipeline: &Pipeline) -> Result<Option<[Planned<'_>; 2]>, String> {
     ]))
 }
 
-/// Whether lane `input.work` gets the step: not once a review of it is
-/// complete or a tidy listed something, nor on a tree one answered on.
 pub fn due(ledger: &Ledger, input: &RunInput) -> Result<bool, LedgerError> {
     Ok(ledger.conn().query_row(
         "SELECT NOT EXISTS (SELECT 1 FROM events WHERE lane_id = ?1 AND kind = 'check.finished'
@@ -50,8 +41,6 @@ pub fn due(ledger: &Ledger, input: &RunInput) -> Result<bool, LedgerError> {
     )?)
 }
 
-/// Lane `work`'s newest `tidy` that listed something, else its newest, and
-/// its items.
 pub fn newest(ledger: &Ledger, work: i64) -> Result<Option<(Payload, Vec<Item>)>, LedgerError> {
     let p: Option<String> = ledger
         .conn()
@@ -70,7 +59,6 @@ pub fn newest(ledger: &Ledger, work: i64) -> Result<Option<(Payload, Vec<Item>)>
     Ok(Some((p, items)))
 }
 
-/// One thing for the lane to do, as the event keeps it.
 #[derive(Debug, PartialEq, Serialize, Deserialize)]
 pub struct Item {
     /// `cut` or `shorten` for a comment, `stale` for a line now false.
@@ -81,13 +69,9 @@ pub struct Item {
     /// The shorter comment, or what is true now.
     pub text: String,
     pub why: String,
-    /// The lines as they stood, trimmed: [`unchanged`] looks for them.
     pub was: String,
 }
 
-/// A comment with a line the diff adds: `line` to `end` are its first and
-/// last added lines, `text` each of its lines the diff shows, `+` before
-/// an added one.
 #[derive(Debug, PartialEq)]
 pub struct Block {
     pub path: String,
@@ -104,8 +88,6 @@ const HASHES: [&str; 11] = [
     "bash", "ex", "exs", "py", "rb", "sh", "tf", "toml", "yaml", "yml", "zsh",
 ];
 
-/// How `path`'s language starts a line comment, and its block comments'
-/// open and close.
 fn marks(path: &str) -> Option<(&'static str, &'static str, &'static str)> {
     let ext = path.rsplit('.').next().unwrap_or_default();
     match ext {
@@ -118,8 +100,7 @@ fn marks(path: &str) -> Option<(&'static str, &'static str, &'static str)> {
     }
 }
 
-/// Each comment `diff` adds a line to, read by how a line starts, so a
-/// string that looks like one is listed too: the session keeps it.
+/// Read by how a line starts, so a string that looks like a comment is listed too.
 pub fn blocks(diff: &str) -> Vec<Block> {
     let mut out: Vec<Block> = Vec::new();
     let mut run: Option<Block> = None;
@@ -168,8 +149,6 @@ pub fn blocks(diff: &str) -> Vec<Block> {
     out
 }
 
-/// The new file's lines `diff` shows, each its path, number, sign (` ` or
-/// `+`) and text, with one `@` line at each hunk.
 fn lines(diff: &str) -> impl Iterator<Item = (&str, u64, char, &str)> {
     let (mut path, mut line, mut hunk) = ("", 0, false);
     diff.lines().filter_map(move |l| {
@@ -189,7 +168,6 @@ fn lines(diff: &str) -> impl Iterator<Item = (&str, u64, char, &str)> {
     })
 }
 
-/// `diff` with each of the new file's lines numbered.
 fn numbered(diff: &str) -> String {
     let mut new = lines(diff).filter(|l| l.2 != '@');
     let mut hunk = false;
@@ -223,8 +201,6 @@ struct Stale {
     now: String,
 }
 
-/// A schema for one list, `name`, of objects with these fields, each
-/// required.
 fn schema(name: &str, fields: Value) -> Value {
     let required: Vec<_> = fields
         .as_object()
@@ -240,8 +216,6 @@ fn answer<T: DeserializeOwned>(name: &str, mut out: Value) -> Result<Vec<T>, Str
     serde_json::from_value(out[name].take()).map_err(|e| format!("not a tidy answer: {e}"))
 }
 
-/// The rulings that are not `keep`, or why the answer is none: a comment
-/// left out or one never listed.
 fn ruled(blocks: &[Block], out: Value) -> Result<Vec<Item>, String> {
     let rulings: Vec<Ruling> = answer("comments", out)?;
     if rulings.len() != blocks.len() {
@@ -275,7 +249,6 @@ fn item(kind: &str, path: &str, (line, end): (u64, u64), text: &str, why: &str) 
     }
 }
 
-/// `path`'s text in the checkout `dir`, none for one that leads out of it.
 fn read(dir: &Path, path: &str) -> Option<String> {
     let dir = dir.canonicalize().ok()?;
     let at = dir.join(path).canonicalize().ok()?;
@@ -283,11 +256,7 @@ fn read(dir: &Path, path: &str) -> Option<String> {
     inside.then(|| std::fs::read_to_string(at).ok()).flatten()
 }
 
-/// The two sessions at once in `dir`, a checkout of the commit, and the
-/// `tidy` event: `ran`, or `skipped` with `reason` `no_answer` when either
-/// gave none (its `sessions` row says why), with what the other listed.
-/// `rules` is what the repo writes about comments. A change that adds no
-/// comment starts no comments session.
+/// `ran`, or `skipped` with `reason` `no_answer` when either session gave none.
 #[allow(clippy::too_many_arguments)]
 pub fn record(
     ledger: &Ledger,
@@ -387,7 +356,6 @@ fn joined<'a>(lines: impl Iterator<Item = &'a str>) -> String {
     lines.map(str::trim).collect::<Vec<_>>().join("\n")
 }
 
-/// Of `items`, those whose lines still stand in the worktree `wt`.
 pub fn unchanged(wt: &Path, items: Vec<Item>) -> Vec<Item> {
     let stands = |i: &Item| {
         let text = joined(read(wt, &i.path).unwrap_or_default().lines());

@@ -3527,8 +3527,6 @@ fn verify_runs_a_declared_smoke_unless_one_is_carried() {
     assert!(!checks(&out).contains(&"smoke".into()), "{out}");
 }
 
-/// Claude's runs on lean6: the comments session answers `rulings`, the docs session `lines`,
-/// and the review says yes with `findings`.
 fn tidied(rulings: Value, lines: Value, findings: Value) -> Value {
     let mut runs = lean("yes", findings, json!([]));
     let first = runs.as_array_mut().unwrap();
@@ -3541,7 +3539,6 @@ fn ruling(id: &str, verdict: &str) -> Value {
     json!({"id": id, "why": "w", "verdict": verdict, "text": ""})
 }
 
-/// A lean6 lane whose one commit writes `lib` to lib.rs.
 fn tidy_lane(runs: Value, lib: &str) -> Lane {
     let lane = claimed_in("lean6", runs, "");
     lane.plan("1. do it\n");
@@ -3549,7 +3546,6 @@ fn tidy_lane(runs: Value, lib: &str) -> Lane {
     lane
 }
 
-/// `verify` with a smoke script that passes.
 fn smoked(l: &Lane) -> Value {
     std::fs::write(l.wt.join("smoke.sh"), "true\n").unwrap();
     let (code, out) = l.run("lane", &["verify", "--work", "1", "--smoke", "smoke.sh"]);
@@ -3557,9 +3553,6 @@ fn smoked(l: &Lane) -> Value {
     out
 }
 
-/// case tidy-lists-once and case tidy-path-outside: what the tidy sessions list stops verify
-/// before the smoke and the review, less a line that is not in the checkout; after the fix
-/// commit no tidy session starts and the lane goes to ready.
 #[test]
 fn a_tidy_list_stops_verify_once_before_the_review() {
     let line =
@@ -3593,8 +3586,6 @@ fn a_tidy_list_stops_verify_once_before_the_review() {
     assert_eq!(lane.handoff().0, 0);
 }
 
-/// case tidy-no-answer and case tidy-nothing-added: a change that adds no comment starts the
-/// docs session alone, and one that gives no answer stops nothing and says so.
 #[test]
 fn a_tidy_session_with_no_answer_is_named_and_stops_nothing() {
     let mut runs = tidied(json!([]), json!([]), json!([]));
@@ -3609,8 +3600,6 @@ fn a_tidy_session_with_no_answer_is_named_and_stops_nothing() {
     assert_eq!(said, (&json!("skipped"), &json!("no_answer")));
 }
 
-/// case review-nits: a passed review's open comment nit, and its nit on a doc, stop verify
-/// once, a code nit does not; the fix commit starts no review session and is ready.
 #[test]
 fn a_passed_reviews_wording_nits_stop_verify_once() {
     let nit = |title: &str, path: &str, kind: &str| json!({"severity": "nit", "title": title, "body": "b", "path": path, "line": 1, "kind": kind});
@@ -3633,7 +3622,6 @@ fn a_passed_reviews_wording_nits_stop_verify_once() {
     assert_eq!(lane.handoff().0, 0);
 }
 
-/// case old-pipelines: lean5 starts no tidy session and does not stop for a nit.
 #[test]
 fn lean5_has_no_tidy_step() {
     let nit = json!([{"severity": "nit", "title": "t", "body": "b", "path": "lib.rs", "line": 1,

@@ -322,7 +322,8 @@ fn runs_tests(pipeline: &Pipeline) -> bool {
     pipeline.gates.contains_key("tests_or_no_code")
 }
 
-/// `verify`: the lane's `smoke` claim of its script first when given one, then `check run`
+/// `verify`: the tidy step first where the pipeline has one (lean6), which stops it when it
+/// lists something, then the lane's `smoke` claim of its script when given one, then `check run`
 /// diff, smoke (the base profile's `[smoke]`, unless none is declared or one is carried or
 /// skipped to the commit), review and verdict on the lane's
 /// commit under one hold of its run lock, until a step is refused or does
@@ -564,9 +565,7 @@ pub fn verify(
     )
 }
 
-/// The trailer that says why a listed tidy item stays as it is.
 const KEPT: &str = "Tidy-kept";
-/// The files whose lines about comments are a repo's rule on them.
 const RULE_FILES: [&str; 8] = [
     ":(glob)**/AGENTS.md",
     ":(glob)**/CLAUDE.md",
@@ -578,9 +577,6 @@ const RULE_FILES: [&str; 8] = [
     "docs/CONTRIBUTING.md",
 ];
 
-/// `verify`'s tidy step ([`tidy::record`]) in the harness's checkout of the
-/// lane's commit; none on a pipeline without it or when it is not
-/// [`tidy::due`].
 fn run_tidy(
     ledger: &Ledger,
     db: &Path,
@@ -614,7 +610,6 @@ fn run_tidy(
     ))
 }
 
-/// The lines of the base commit's [`RULE_FILES`] that speak of comments.
 fn comment_rules(dir: &Path, base: &str) -> Result<String, CliError> {
     let args = ["grep", "-nIiwE", "comments|docstrings?|(code|doc) comment"];
     let args = [&args[..], &[base, "--"], &RULE_FILES].concat();
@@ -631,7 +626,6 @@ fn comment_rules(dir: &Path, base: &str) -> Result<String, CliError> {
     }
 }
 
-/// The sessions of a `tidy` event that gave no answer.
 fn no_answer(p: &Value) -> Vec<&str> {
     let rows = p["sessions"].as_array().into_iter().flatten();
     rows.filter(|r| r["ran"] != true)
@@ -639,9 +633,7 @@ fn no_answer(p: &Value) -> Vec<&str> {
         .collect()
 }
 
-/// Of a review just run (not replayed or carried), the findings only a
-/// comment or doc edit answers: a `comment` one, and a nit or convention on
-/// a file that is no code.
+/// None from a replayed or carried review: its lane was told when it ran.
 fn wording_nits(recorded: &Value) -> Vec<Value> {
     let p = &recorded["payload"];
     if recorded["replayed"] == true || !p["carried_from"].is_null() {
@@ -660,9 +652,6 @@ fn wording_nits(recorded: &Value) -> Vec<Value> {
     .collect()
 }
 
-/// The PR body's line on the lane's tidy step: what it listed, what still
-/// stands and the why its [`KEPT`] trailer gives, and what did not run.
-/// Empty on a pipeline without the step.
 fn tidy_line(
     ledger: &Ledger,
     item: &WorkItem,
