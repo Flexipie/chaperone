@@ -21,6 +21,7 @@ fn git(wt: &Path, args: &[&str], files: &[(&str, &[u8])]) -> String {
         std::fs::write(wt.join(path), bytes).unwrap();
     }
     let mut cmd = Command::new("git");
+    cmd.env("PATH", common::path());
     cmd.arg("-C").arg(wt);
     let out = cmd.args(["-c", "user.name=t", "-c", "user.email=t@t"]);
     let out = out.args(args).output().unwrap();
@@ -32,7 +33,8 @@ fn git(wt: &Path, args: &[&str], files: &[(&str, &[u8])]) -> String {
 fn run(db: &Path, args: &[&str]) -> (i32, Value) {
     let mut cmd = Command::new(BIN);
     cmd.arg("--db").arg(db).args(args);
-    cmd.env("CHAPERONE_SLOT_DIR", slots(db))
+    cmd.env("PATH", common::path())
+        .env("CHAPERONE_SLOT_DIR", slots(db))
         .env_remove("CHAPERONE_SLOT");
     if args != ["migrate"] {
         cmd.args(["--agent", "a", "--session", "s"]);

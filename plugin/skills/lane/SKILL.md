@@ -58,7 +58,8 @@ change in each, the smoke (exact commands and the output that proves the done-wh
 the repo's bar asks for, and for a bug the root cause as `file:line`. Then its acceptance
 checks: one line per state or input the change must survive (a record deleted or never
 started, a value that moves mid-run, a failed read, an input at a rule's edge, what the base
-profile's `[cases] catalogue` lists that applies), each concrete enough to check: the input
+profile's `[cases] catalogue` lists that applies, or, when it has none, that of the file
+`$CHAPERONE_PROFILE` names), each concrete enough to check: the input
 and the result it must give. Write each as `case <id> (test)`, `case <id> (run)` (the smoke
 prints a line that is just `case <id>`) or `case <id> (hand: <why neither can show it>)`. A
 docs-only change has none.
@@ -190,11 +191,12 @@ output, not its exit (red and none both exit 1):
   `summary`, unchased.
 - Rounds since `pr open`: one count for checks, threads, the outside review and send-backs
   (the owner's or the orchestrator's, step 9 too); each push for one of them is a round. A
-  push that only fixes a red CI (`pr open --ci-fix`) and a flake rerun are not. `verify` and
-  `pr open` print the count as `pr_rounds`. At `rechecks` rounds, fix nothing more but a red
-  CI: go to 8 with what is still open in the `summary` and `merge_case`, and never ask the
-  owner to waive or for another round. A CI still red after two fixes: Needs you, with the
-  check name and its log's tail. Else go to 8.
+  push that only fixes a red CI (`pr open --ci-fix`) and a flake rerun are not, nor is a merge
+  of the base branch with no other commit, for verify's rechecks too. `verify` and `pr open`
+  print the count as `pr_rounds`. At `rechecks` rounds, fix nothing more but a red CI: go to 8
+  with what is still open in the `summary` and `merge_case`, and never ask the owner to waive or
+  for another round. A CI still red after two fixes: Needs you, with the check name and its
+  log's tail. Else go to 8.
 
 ## 8. Ready handoff
 

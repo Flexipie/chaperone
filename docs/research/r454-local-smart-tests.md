@@ -12,6 +12,12 @@ Status: 2026-12-21. Evidence for issue [#454](https://github.com/Flexipie/chaper
 - **The cost is per run, not in reruns.** The 20 lanes made 31 tests runs, 1.55 per lane, and 11 of them were reruns. Two of those were lane 352 running the same tree again after a failure, which a cache of passes cannot serve. Every other rerun changed a crate, `plugin/` or `docs/`. Parallel lanes change `chaperone-core` and `chaperone-cli` in almost every PR, so no lane ever starts from a tree some other run already passed.
 - **What would pay instead:** `crates/chaperone-cli/tests/verify.rs` is 53 tests and 508 of 878 test-seconds (58%), at about 9.6 s each. Halving those would save more than either system above. That fix is a test change, not a new system.
 
+## Where a `verify` test spent its time (#469)
+
+In git process spawns, not in a wait, a timeout or the ledger. `a_lane_is_ready_only_on_a_commit_verify_passed` started 299 git processes. On macOS `/usr/bin/git` is an xcrun shim: 17.6 ms a call, against 5.8 ms for the git it runs. The tests now put the real git first on `PATH`, and a base branch file is read once per commit and process thread (253 processes).
+
+`cargo nextest run -E 'binary(verify)'`, base against head in alternating pairs with no other lane in a slot: 49.8 s to 22.3 s, and 46.8 s to 21.7 s. All 54 tests pass in both. Another lane's tests running beside it can add half again to either time, so compare only pairs taken on a quiet machine.
+
 ## Method
 
 All numbers come from this repo's own ledger (the `check.finished` events with `check = tests` on `Flexipie/chaperone` lanes) and from runs on commit `499b8d3`. The machine is the owner's 12-core laptop, with every heavy step run inside `chaperone slot run`.

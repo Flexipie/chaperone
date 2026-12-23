@@ -1,6 +1,8 @@
 //! The base branch's profile, read from git: what `check run tests` and
 //! `smoke`, `pr open` and the diff check keep to. Never the worktree's copy.
 
+use std::cell::RefCell;
+use std::collections::HashMap;
 use std::path::Path;
 use std::time::Instant;
 
@@ -235,21 +237,33 @@ struct Cases {
 }
 
 /// The `[cases] catalogue` of the base branch's [`REPO_PROFILE`] for the
-/// repo `dir` is in, never the worktree's copy; empty when there is no
-/// profile or no `[cases]`. A profile that is not TOML or a `[cases]` that
-/// does not load refuses. Only `check run plan` reads it, so a bad one
-/// refuses nothing else.
-pub fn case_catalogue(bin: &Path, dir: &Path, deadline: Instant) -> Result<Vec<String>, Error> {
-    let Some(found) = base_profile(bin, dir, deadline)? else {
-        return Ok(Vec::new());
-    };
+/// repo `dir` is in, never the worktree's copy; with no profile or no
+/// `[cases]` there, that of `user`, the owner's own file as its path and
+/// text; empty when neither has one. A profile that is not TOML or a
+/// `[cases]` that does not load refuses, in `user` also when the repo's is
+/// the one used. Only `check run plan` reads it, so a bad one refuses
+/// nothing else.
+pub fn case_catalogue(
+    bin: &Path,
+    dir: &Path,
+    user: Option<(&Path, &str)>,
+    deadline: Instant,
+) -> Result<Vec<String>, Error> {
+    let user = user.map(|(at, text)| cases_in(&at.display().to_string(), text));
+    let user = user.transpose()?.flatten();
+    let repo = base_profile(bin, dir, deadline)?.map(|found| cases_in(&found.at(), &found.text));
+    let repo = repo.transpose()?.flatten();
+    Ok(repo.or(user).map_or_else(Vec::new, |c| c.catalogue))
+}
+
+/// The `[cases]` of the profile `text` read at `at`; none when it has none.
+fn cases_in(at: &str, text: &str) -> Result<Option<Cases>, Error> {
     let bad = |table: &str, e: toml::de::Error| {
-        Error::Invalid(format!("profile {}: {table}{}", found.at(), e.message()))
+        Error::Invalid(format!("profile {at}: {table}{}", e.message()))
     };
-    let mut profile: toml::Table = toml::from_str(&found.text).map_err(|e| bad("", e))?;
+    let mut profile: toml::Table = toml::from_str(text).map_err(|e| bad("", e))?;
     let cases = profile.remove("cases").map(toml::Value::try_into::<Cases>);
-    let cases = cases.transpose().map_err(|e| bad("[cases] ", e))?;
-    Ok(cases.map_or_else(Vec::new, |c| c.catalogue))
+    cases.transpose().map_err(|e| bad("[cases] ", e))
 }
 
 #[derive(Deserialize)]
@@ -498,6 +512,11 @@ fn base_profile(bin: &Path, dir: &Path, deadline: Instant) -> Result<Option<Base
     base_file(bin, dir, deadline, REPO_PROFILE, PROFILE_BYTES)
 }
 
+thread_local! {
+    /// What [`base_file`] read, by commit and path: a commit's files never change.
+    static READ: RefCell<HashMap<(String, String), String>> = RefCell::default();
+}
+
 /// `path` as [`base_profile`] reads the profile, refused past `limit` bytes.
 fn base_file(
     bin: &Path,
@@ -525,6 +544,10 @@ fn base_file(
     let Some((base, commit)) = found else {
         return Ok(None);
     };
+    let key = (commit.clone(), path.to_string());
+    if let Some(text) = READ.with_borrow(|read| read.get(&key).cloned()) {
+        return Ok(Some(BaseProfile { base, commit, text }));
+    }
     // `<mode> <type> <id>\t<path>\0`, or nothing when the base has none.
     let tree = call(&["ls-tree", "-z", &commit, "--", path])?;
     let mut cols = tree.split([' ', '\t']);
@@ -537,6 +560,7 @@ fn base_file(
         return Err(Error::Invalid(format!("{named}{base}:{path}: not a file")));
     }
     let text = call(&["cat-file", "blob", id])?;
+    READ.with_borrow_mut(|read| read.insert(key, text.clone()));
     Ok(Some(BaseProfile { base, commit, text }))
 }
 

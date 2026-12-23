@@ -25,7 +25,7 @@ use chaperone_core::ledger::{self, Actor, Evidence, Kept, Ledger, LedgerError, R
 use chaperone_core::merge::{self, Done};
 use chaperone_core::pipeline::{self, Cli, Fact, Pipeline};
 use chaperone_core::plan;
-use chaperone_core::review::{self, Agents, Facts, Planned};
+use chaperone_core::review::{self, Agents, Facts, Planned, Since};
 use chaperone_core::runner::{Agent, session_var};
 use chaperone_core::slot::{Entry, Held};
 use chaperone_core::stats::{Cohort, Merge, Reverted, reverts, same_commit};
@@ -74,6 +74,8 @@ const STATUS_TIMEOUT: Duration = FORGE_TIMEOUT;
 const TAIL_BYTES: usize = 16 * 1024;
 /// A plan file: a document a person reads, far above any real one.
 const PLAN_BYTES: usize = 64 * 1024;
+/// A `CHAPERONE_PROFILE` file past this is refused, as the repo's profile is.
+const USER_PROFILE_BYTES: usize = 1024 * 1024;
 /// A smoke evidence file: a log or an output; the store keeps its end.
 const EVIDENCE_BYTES: usize = 1024 * 1024;
 /// The numstat's output; a cut list would count too little, so past it the
@@ -334,6 +336,7 @@ pub fn verify(
         Ok(spends && facts.get("review.spent") == &Fact::Bool(true))
     };
     let send_backs = pipeline.limits.get(cases::SEND_BACKS).copied();
+    let lean = review::lean(pipeline);
     let mut would_meet = Vec::new();
     // A spent lane's no stops verify only after `cases`, so its cases still reach the owner.
     let mut spent_no = None;
@@ -420,7 +423,7 @@ pub fn verify(
             "tests" | "smoke" => run_tests(ledger, db, work, actor, check),
             _ => {
                 let n = send_backs.unwrap_or_default();
-                match run_cases(ledger, db, work, actor, n, &would_meet).transpose() {
+                match run_cases(ledger, db, work, actor, n, (&would_meet, lean)).transpose() {
                     Some(ran) => ran,
                     None => break,
                 }
@@ -465,7 +468,7 @@ pub fn verify(
             }
             "verdict" if p["decision"] != "yes" => "the verdict is not yes".into(),
             "tests" | "smoke" if p["result"] != "pass" => failed(check, p),
-            "cases" if p["sent_back"] == true => sent_back(p, head),
+            "cases" if p["sent_back"] == true => sent_back(p, head, lean),
             _ => String::new(),
         };
         let no = check == "verdict" && spent_no.is_some();
@@ -549,18 +552,19 @@ fn at_cap(ledger: &Ledger, item: &WorkItem, work: i64) -> Result<String, CliErro
 }
 
 /// `verify`'s last step: [`cases::record`] on the lane's commit with the
-/// verdict's `would_meet`; none when it writes nothing.
+/// verdict's `would_meet` and whether that verdict is copied from the
+/// review; none when it writes nothing.
 fn run_cases(
     ledger: &Ledger,
     db: &Path,
     work: i64,
     actor: &Actor,
     send_backs: i64,
-    would_meet: &[String],
+    (would_meet, copied): (&[String], bool),
 ) -> Result<Option<Outcome>, CliError> {
     let Run { input, .. } = start_run(ledger, work, cases::CHECK)?;
     let shown = cases::shown(ledger, &Evidence::beside(db), work, &input.head)?;
-    let recorded = cases::record(ledger, actor, input, send_backs, shown, would_meet)??;
+    let recorded = cases::record(ledger, actor, input, send_backs, shown, would_meet, copied)??;
     recorded.map(one).transpose()
 }
 
@@ -607,8 +611,9 @@ fn failed(check: &str, p: &Value) -> String {
     format!("{check} failed: {what}; its output: chaperone evidence show {output}")
 }
 
-/// Why `verify` stops at a `cases` `p` that sent the lane back on `head`.
-fn sent_back(p: &Value, head: &str) -> String {
+/// Why `verify` stops at a `cases` `p` that sent the lane back on `head`;
+/// a `would_meet` of a verdict `copied` from the review is not the lane's.
+fn sent_back(p: &Value, head: &str, copied: bool) -> String {
     let list = |k: &str| p[k].as_array().cloned().unwrap_or_default();
     let missing: Vec<_> = list("cases")
         .into_iter()
@@ -626,7 +631,7 @@ fn sent_back(p: &Value, head: &str) -> String {
             missing.join(", ")
         );
     }
-    if !meet.is_empty() {
+    if !meet.is_empty() && !copied {
         why += &format!(
             " not proven and the verdict says a user or production would meet them: {};",
             meet.join("; ")
@@ -745,7 +750,14 @@ pub fn pr_open(
              the pipeline allows none"
         )));
     }
-    let base = git::base_ref(diff["base"].as_str().unwrap_or_default());
+    let base = diff["base"].as_str().unwrap_or_default();
+    let merged = merge_base(&wt, base, &head)?;
+    let reason = match review::pushed_before(ledger, work, &head)? {
+        _ if ci_fix => Some(review::CI_FIX),
+        Some(last) if base_merge(&wt, &last, &merged, &head)? => Some(review::BASE_MERGE),
+        _ => None,
+    };
+    let base = git::base_ref(base);
     let args = ["rev-parse", "--abbrev-ref", &base];
     let (named, _) = harness_git(&wt, &args, Instant::now() + RUN_TIMEOUT)?;
     let no_origin = || refuse(format!("the base {base} is no origin branch"));
@@ -795,7 +807,7 @@ pub fn pr_open(
     let input = UpdateInput {
         pr_ref: item.pr_ref.is_none().then(|| pr.clone()),
         head_sha: Some(head.clone()),
-        reason: ci_fix.then(|| review::CI_FIX.into()),
+        reason: reason.map(Into::into),
         ..UpdateInput::default()
     };
     ledger.work_update(actor, work, &input, None, None, false)??;
@@ -808,8 +820,9 @@ pub fn pr_open(
 }
 
 /// `rounds since pr open N of R`: the heads `pr open` pushed after the
-/// first and not as `--ci-fix` ([`review::pr_rounds`]) against the pipeline's `rechecks`; at the
-/// cap the lane hands off ready. None with no PR or no `rechecks`.
+/// first, not as `--ci-fix` nor only to merge the base ([`review::pr_rounds`]),
+/// against the pipeline's `rechecks`; at the cap the lane hands off ready.
+/// None with no PR or no `rechecks`.
 fn pr_rounds(ledger: &Ledger, item: &WorkItem, work: i64) -> Result<Option<String>, CliError> {
     let plan = review::plan(lane_pipeline(item)?).ok();
     let Some((_, cap)) = plan.and_then(|p| p.recheck) else {
@@ -1579,8 +1592,15 @@ fn changed_tests(
     };
     let from = merge_base(wt, base, head)?;
     let options = ["--unified=100", "--src-prefix=a/", "--dst-prefix=b/"];
-    let patch = diff_of(wt, &options, &from, head, &test_changes::SOURCES)?;
-    let mut changes = test_changes::scan(&patch);
+    let source = |path: &&str| {
+        let name = path.rsplit('/').next().unwrap_or_default();
+        test_changes::SOURCES.iter().any(|g| glob(g, name))
+    };
+    let sources: Vec<_> = files.iter().map(|f| &*f.path).filter(source).collect();
+    let mut changes = match sources.is_empty() {
+        true => Vec::new(),
+        false => test_changes::scan(&diff_of(wt, &options, &from, head, &sources)?),
+    };
     if files.iter().any(|f| snapshot(&f.path)) {
         let had = diff_of(
             wt,
@@ -2021,7 +2041,7 @@ fn run_review(ledger: &Ledger, db: &Path, work: i64, actor: &Actor) -> Result<Ou
     insert_patch_id(&wt, &base, &mut input)?;
     let lean = review::lean(pipeline);
     if lean {
-        let lines = after_review_lines(ledger, &wt, work, &base, &input.head)?;
+        let lines = after_review_lines(ledger, &wt, work, (&base, &files), &input.head)?;
         input
             .fields
             .insert(review::AFTER_REVIEW_LINES.into(), lines);
@@ -2029,6 +2049,7 @@ fn run_review(ledger: &Ledger, db: &Path, work: i64, actor: &Actor) -> Result<Ou
     if let Some(stored) = review::replay(ledger, actor, &mut input, &plan)?? {
         let disputed = review::disputes(ledger, work, &plan)?;
         if !disputed.is_empty() {
+            can_pass(ledger, &wt, work, &input.head, pipeline)?;
             let (checkout, facts) = change(ledger, db, &wt, &item, &input.head)?;
             input.checkout_ms = Some(checkout.ms);
             let started = agents(Some(ledger), plan.sessions(facts.code_lines))?;
@@ -2041,13 +2062,11 @@ fn run_review(ledger: &Ledger, db: &Path, work: i64, actor: &Actor) -> Result<Ou
         }
         return one(stored);
     }
-    if lean {
-        smoked(ledger, &wt, work, &input.head)?;
-    }
+    can_pass(ledger, &wt, work, &input.head, pipeline)?;
     let (checkout, mut facts) = change(ledger, db, &wt, &item, &input.head)?;
     input.checkout_ms = Some(checkout.ms);
-    let commits = (facts.base.as_str(), input.head.as_str());
-    facts.since = since(ledger, &checkout.dir, &plan, work, commits)?;
+    let recheck = input.fields.contains_key(review::RECHECKED_FROM);
+    facts.since = since(ledger, &checkout.dir, &plan, work, &facts, recheck)?;
     if lean {
         facts.cases = review::cases(ledger, &Evidence::beside(db), work, &input.head)?;
         facts.test_bar = bar;
@@ -2067,17 +2086,48 @@ fn run_review(ledger: &Ledger, db: &Path, work: i64, actor: &Actor) -> Result<Ou
     )??)
 }
 
-/// Refuses a [`review::lean`] session, which decides the merge, on lane
-/// `work`'s commit `head` when its harness `diff` changes code and it has no
-/// smoke yet: a harness smoke that passed when the base profile declares
-/// `[smoke]`, else the lane's smoke claim, or one carried or skipped to it
-/// (`smoke.from`), as the ready gate reads them. So
+/// Refuses a review session on lane `work`'s commit `head` when the harness
+/// holds that it cannot pass as it is: no `diff`, uncounted files the
+/// pipeline gates on, or a smoke or tests that failed. Tests that never ran
+/// do not refuse, as `verify` runs them after the review, nor do failed ones
+/// the ready gate does not need (a pipeline with no tests gate, no code
+/// changed, or a pass carried to it).
+/// A [`review::lean`] session, which decides the merge, also needs a smoke
+/// on a commit that changes code: a harness smoke that passed when the base
+/// profile declares `[smoke]`, else the lane's smoke claim, or one carried
+/// or skipped to it (`smoke.from`), as the ready gate reads them. So
 /// a decision cannot be caused by running early, as the verdict's cannot.
-fn smoked(ledger: &Ledger, wt: &Path, work: i64, head: &str) -> Result<(), CliError> {
+fn can_pass(
+    ledger: &Ledger,
+    wt: &Path,
+    work: i64,
+    head: &str,
+    pipeline: &Pipeline,
+) -> Result<(), CliError> {
     let facts = ledger.project(work, Some(head))?;
-    if matches!(facts.get("commit.changes_code"), Fact::Bool(false))
-        || matches!(facts.get("smoke.from"), Fact::Str(_))
+    let Fact::Bool(changes_code) = *facts.get("commit.changes_code") else {
+        return Err(refuse(format!(
+            "commit {head} has no harness diff: `chaperone check run diff --work {work}` first"
+        )));
+    };
+    if pipeline.gates.contains_key("no_uncounted_files")
+        && let Fact::Int(n @ 1..) = facts.get("commit.uncounted_files")
     {
+        return Err(refuse(format!(
+            "commit {head} has {n} uncounted (binary) files no `[assets]` glob names; the \
+             pipeline allows none, so no review runs on it"
+        )));
+    }
+    let needs_tests =
+        runs_tests(pipeline) && changes_code && facts.get("tests.carried") != &Fact::Bool(true);
+    for (check, needed) in [("smoke", true), ("tests", needs_tests)] {
+        if needed && facts.get(&format!("{check}.passed")) == &Fact::Bool(false) {
+            let run = verdict::newest(ledger, work, check, head)?;
+            let why = run.map_or(format!("{check} failed"), |(_, p)| failed(check, &json!(p)));
+            return Err(refuse(format!("no review runs on commit {head}: {why}")));
+        }
+    }
+    if !review::lean(pipeline) || !changes_code || matches!(facts.get("smoke.from"), Fact::Str(_)) {
         return Ok(());
     }
     let (fact, lacks) = match declares(Path::new("git"), wt, "smoke", Instant::now() + RUN_TIMEOUT)?
@@ -2123,46 +2173,139 @@ pub(crate) fn skipped(files: &[ChangedFile], notes: Option<&ReviewNotes>) -> Vec
 }
 
 /// Under a [`review::ROUNDS`] limit, the lane's last reviewed commit and
-/// the diff from it to `head` in the checkout `dir` ([`reviewed_before`]);
-/// none for a first review, after a rebase or after a merge of the base
-/// branch, which show the whole change.
+/// the diff from it to the head in the checkout `dir`; on a `recheck` of a
+/// [`base_merge`], of the lane's own files. None for a first review, after
+/// a rebase or after any other merge of the base branch, which show the
+/// whole change.
 fn since(
     ledger: &Ledger,
     dir: &Path,
     plan: &review::Plan<'_>,
     work: i64,
-    commits: (&str, &str),
-) -> Result<Option<(String, String)>, CliError> {
+    facts: &Facts,
+    recheck: bool,
+) -> Result<Option<Since>, CliError> {
     if plan.rounds.is_none() {
         return Ok(None);
     }
-    let last = review::fresh(ledger, work)?.1;
-    let Some(last) = reviewed_before(dir, last, commits) else {
+    let (base, head) = (&facts.base, &facts.head);
+    let Some(last) = reviewed_before(dir, review::fresh(ledger, work)?.1, head) else {
         return Ok(None);
     };
-    Ok(Some((last.clone(), diff(dir, &last, commits.1)?)))
+    let base_merge = recheck && base_merge(dir, &last, base, head)?;
+    let diff = if base_merge {
+        let own = own_files(dir, &last, base, &facts.files)?;
+        let own: Vec<_> = own.iter().map(String::as_str).collect();
+        match own.is_empty() {
+            true => String::new(),
+            false => diff_of(dir, &[], &last, head, &own)?,
+        }
+    } else if ancestor(dir, base, &last) {
+        diff(dir, &last, head)?
+    } else {
+        return Ok(None);
+    };
+    Ok(Some(Since {
+        last,
+        diff,
+        base_merge,
+    }))
+}
+
+/// Whether the lane's only change from the commit `last` to `head` is a
+/// merge of its base, `base` the merge base: `last` is an ancestor of
+/// `head`, `base` is new since it, and every commit that is neither's is a
+/// merge of two that changes nothing outside its conflicts: each hunk of
+/// its `--remerge-diff` takes out a conflict marker. A diff git cannot make
+/// (before 2.35) or that is cut is no such merge. Read from the commits
+/// alone, never the lane's word.
+fn base_merge(dir: &Path, last: &str, base: &str, head: &str) -> Result<bool, CliError> {
+    if !ancestor(dir, last, head) || ancestor(dir, base, last) {
+        return Ok(false);
+    }
+    let not = [format!("^{last}"), format!("^{base}")];
+    let range = [head, &not[0], &not[1]];
+    let deadline = Instant::now() + RUN_TIMEOUT;
+    let args = [&["rev-list", "--parents"][..], &range].concat();
+    let (own, cut) = harness_git(dir, &args, deadline)?;
+    if cut || own.lines().any(|l| l.split(' ').count() != 3) {
+        return Ok(false);
+    }
+    let args = [
+        "log",
+        "--remerge-diff",
+        "--format=",
+        "-U0",
+        "--inter-hunk-context=0",
+        "--no-color",
+        "--no-ext-diff",
+        "--no-textconv",
+        "--no-renames",
+        "--ignore-submodules=none",
+    ];
+    let args = [&args[..], &range].concat();
+    let Ok((diff, false)) = git::git(Path::new("git"), dir, &args, deadline, DIFF_BYTES) else {
+        return Ok(false);
+    };
+    Ok(only_resolves(&String::from_utf8_lossy(&diff)))
+}
+
+/// Whether each file of a `-U0` `--remerge-diff` has hunks and each hunk
+/// takes out a conflict marker.
+fn only_resolves(diff: &str) -> bool {
+    let marker = |l: &str| {
+        ["-<<<<<<<", "-|||||||", "-=======", "->>>>>>>"]
+            .iter()
+            .any(|m| l.starts_with(m))
+    };
+    let files = format!("\n{diff}");
+    files.split("\ndiff --git ").skip(1).all(|file| {
+        let mut hunks = file.split("\n@@ ").skip(1).peekable();
+        hunks.peek().is_some() && hunks.all(|h| h.lines().any(marker))
+    })
+}
+
+/// The files the lane changes at its head (`files`) or changed at `last`,
+/// before it merged `base`: a merge that took the base's version of one
+/// leaves it out of `files`.
+fn own_files(
+    dir: &Path,
+    last: &str,
+    base: &str,
+    files: &[ChangedFile],
+) -> Result<BTreeSet<String>, CliError> {
+    let (bin, deadline) = (Path::new("git"), Instant::now() + RUN_TIMEOUT);
+    let from = merge_base(dir, base, last)?;
+    let before = git::files_since(bin, dir, &from, last, deadline, DIFF_BYTES)
+        .map_err(|e| refuse(format!("could not diff {from} to {last}: {e}")))?;
+    let all = files.iter().chain(&before);
+    Ok(all.map(|f| f.path.clone()).collect())
 }
 
 /// The code lines added and removed from the commit a session of the lane
 /// last reviewed ([`review::reviewed`]) to `head` in its worktree `wt`, as
-/// `diff` counts code ([`code`]); null when that commit is not
-/// [`reviewed_before`] it (`base` the lane's base, whose lines a count after
-/// a rebase or a merge of it would hold).
+/// `diff` counts code ([`code`]), after a merge of the lane's `base` only in
+/// [`own_files`] (`own` those at `head`); null when that commit is not
+/// [`reviewed_before`] it (after a rebase).
 fn after_review_lines(
     ledger: &Ledger,
     wt: &Path,
     work: i64,
-    base: &str,
+    (base, own): (&str, &[ChangedFile]),
     head: &str,
 ) -> Result<Value, CliError> {
     let base = merge_base(wt, base, head)?;
     let last = review::reviewed(ledger, work)?;
-    let Some(last) = reviewed_before(wt, last, (&base, head)) else {
+    let Some(last) = reviewed_before(wt, last, head) else {
         return Ok(Value::Null);
     };
     let (bin, deadline) = (Path::new("git"), Instant::now() + RUN_TIMEOUT);
-    let files = git::files_since(bin, wt, &last, head, deadline, DIFF_BYTES)
+    let mut files = git::files_since(bin, wt, &last, head, deadline, DIFF_BYTES)
         .map_err(|e| refuse(format!("could not diff {last} to {head}: {e}")))?;
+    if !ancestor(wt, &base, &last) {
+        let own = own_files(wt, &last, &base, own)?;
+        files.retain(|f| own.contains(&f.path));
+    }
     let found = code_globs(bin, wt, deadline)?;
     let globs = found.as_ref().map_or((&[][..], &[][..], &[][..]), |f| {
         (&f.code, &f.not_code, &f.tests)
@@ -2171,13 +2314,10 @@ fn after_review_lines(
     Ok(json!(added + removed))
 }
 
-/// The reviewed commit `last`, when it is not `head`, it is an ancestor of
-/// `head` in `dir` and the merge base `base` is one of it: none after a
-/// rebase or a merge of the base branch, whose changes a diff since it would
-/// hold too.
-fn reviewed_before(dir: &Path, last: Option<String>, (base, head): (&str, &str)) -> Option<String> {
-    let last = last?;
-    (last != head && ancestor(dir, &last, head) && ancestor(dir, base, &last)).then_some(last)
+/// The reviewed commit `last`, when it is not `head` and is an ancestor of
+/// `head` in `dir`: none after a rebase.
+fn reviewed_before(dir: &Path, last: Option<String>, head: &str) -> Option<String> {
+    last.filter(|last| last != head && ancestor(dir, last, head))
 }
 
 /// Commit `a` is an ancestor of `b` in `dir`.
@@ -2301,7 +2441,8 @@ fn run_verdict(ledger: &Ledger, db: &Path, work: i64, actor: &Actor) -> Result<O
 /// `check run plan`: the pipeline must name a `plan` check, and the lane's
 /// commit must change no code file against its base, as `diff` counts
 /// code, or the run is refused and names the owner's waiver; so is a base
-/// profile whose `[cases]` does not load (`case_catalogue`). Then the plan
+/// profile whose `[cases]` does not load, or a bad [`user_profile`]
+/// (`case_catalogue`). Then the plan
 /// file is read here and stored as evidence (redacted, which is what the
 /// reviewer is sent); the same plan on the same tree and pipeline replays. Else one fresh
 /// session on the pipeline's `plan` check (`plan::record`) in the
@@ -2335,7 +2476,9 @@ fn run_plan(
     let found = code_globs(Path::new("git"), &wt, Instant::now() + RUN_TIMEOUT)?;
     let (globs, not_code) = found.map_or_else(Default::default, |f| (f.code, f.not_code));
     no_code(&files, &globs, &not_code, &head, work, planned.is_some())?;
-    let catalogue = case_catalogue(Path::new("git"), &wt, Instant::now() + RUN_TIMEOUT)?;
+    let user = user_profile()?;
+    let user = user.as_ref().map(|(at, text)| (at.as_path(), &**text));
+    let catalogue = case_catalogue(Path::new("git"), &wt, user, Instant::now() + RUN_TIMEOUT)?;
     // Named as the store keeps it, redacted; written only once a session
     // runs on it (`plan::record`) or it is kept with none (`plan::keep`).
     let kept = Kept::of(&plan_text(file)?);
@@ -2403,6 +2546,27 @@ fn no_code(
         "commit {head} changes code against its base ({n} code file(s), {lines} lines: \
          {some}): the plan check runs before any code.{waiver}"
     )))
+}
+
+/// The file `CHAPERONE_PROFILE` names and its text, none when it is unset
+/// or empty: a regular file of at most [`USER_PROFILE_BYTES`], by an
+/// absolute path, so the directory it is run from never picks the file.
+fn user_profile() -> Result<Option<(PathBuf, String)>, CliError> {
+    let path = std::env::var_os("CHAPERONE_PROFILE").filter(|p| !p.is_empty());
+    let Some(path) = path.map(PathBuf::from) else {
+        return Ok(None);
+    };
+    let text = match path.is_absolute() {
+        true => text_file(&path, USER_PROFILE_BYTES),
+        false => Err("not an absolute path".into()),
+    };
+    match text {
+        Ok(text) => Ok(Some((path, text))),
+        Err(why) => Err(refuse(format!(
+            "CHAPERONE_PROFILE {}: {why}",
+            path.display()
+        ))),
+    }
 }
 
 /// The plan at `path`: a regular file (a link to one is followed) of at
@@ -2675,7 +2839,8 @@ pub(crate) fn diff(dir: &Path, base: &str, head: &str) -> Result<String, CliErro
     diff_of(dir, &[], base, head, &[])
 }
 
-/// [`diff`] with these options, of the files `paths` names (all, with none).
+/// [`diff`] with these options, of the files `paths` alone, each read
+/// literally; of all for none.
 fn diff_of(
     dir: &Path,
     options: &[&str],
@@ -2684,6 +2849,7 @@ fn diff_of(
     paths: &[&str],
 ) -> Result<String, CliError> {
     let args = [
+        "--literal-pathspecs",
         "diff",
         "--no-color",
         "--no-ext-diff",

@@ -105,8 +105,9 @@ pub enum Cmd {
     /// (a second run is a conflict, exit 4), stopping at the first step
     /// refused or not passed; the verdict runs only after a complete review
     /// that leaves no finding blocking, and a review stop lists them. On a
-    /// pipeline with send_backs, then `cases`: a plan case no smoke showed, or
-    /// what the verdict says a user would meet, sends the lane back once.
+    /// pipeline with send_backs, then `cases`: a plan case no smoke showed
+    /// sends the lane back once, as does what the verdict says a user would
+    /// meet unless the review decides the verdict (it goes to the owner).
     /// Prints each step and where and why it stopped. The plan is not a step
     Verify {
         #[arg(long)]
