@@ -117,7 +117,7 @@ Every write except `migrate` and `hook` also takes `--agent` and `--session`, an
 | `work board` | | read |
 | `stats` | `--merged-since <date> \| --work <id>... [--scan-reverts]` | read (a write with `--scan-reverts`) |
 | `lanes` | `[--all]` | read, unpaged |
-| `plans` | `[--json] [--max-age <secs>]` | read, unpaged, lines without `--json`; calls each AI tool, keeps the last readings beside the ledger |
+| `plans` | `[--json] [--max-age <secs>] [--local]` | read, unpaged, lines without `--json`; calls each AI tool, keeps the last readings beside the ledger |
 | `pipeline current` | | read, no ledger |
 | `pipeline limits` | `[--work <id>]` | read (the ledger only with `--work`) |
 | `pipeline history` | `[--dotfiles <dir>] [--repo <owner/repo>] [--scan-reverts]` | read (a write with `--scan-reverts`) |
@@ -418,7 +418,7 @@ machine = "server"
 command = ["ssh", "-o", "BatchMode=yes", "server", "chaperone", "plans", "--json"]
 ```
 
-Each account is read from what its tool prints, all at once, never from a credential file: `claude -p /usage`, Codex's `app-server` (`account/rateLimits/read`), `agy usage --json` for Google. The Cursor CLI prints no limits, so a Cursor account is known only through `team_command`: a JSON list of `{user, tool, left}` (`gemini` for Google), `left` being `{Ok: [{name, percent, resets, one_model}]}` with `percent` what is left and `resets` like `Dec 29, 3pm` in this machine's time zone, `{Err}`, or null for no reading. A tool has 30 s, a remote 45 s.
+Each account is read from what its tool prints, all at once, never from a credential file: `claude -p /usage`, Codex's `app-server` (`account/rateLimits/read`), `agy usage --json` for Google. The Cursor CLI prints no limits, so a Cursor account is known only through `team_command`: a JSON list of `{user, tool, left}` (`gemini` for Google), `left` being `{Ok: [{name, percent, resets, one_model}]}` with `percent` what is left and `resets` like `Dec 29, 3pm` in this machine's time zone, `{Err}`, or null for no reading. A tool has 30 s, a remote 45 s. `--local` leaves the remotes out, and is added to every remote's `command`, so two machines may name each other.
 
 A row is `{machine, tool, name, shared, windows, read_at, age_secs, error, lane_tokens}`. `windows` is one `{name, left_percent, resets_at, one_model}` per limit: `name` is `5 h`, `week`, `month` or the tool's own, `resets_at` is null when the tool names no time, and `one_model` marks a limit on one model only. A failed read never fails the command: `error` says why, and `windows` and `read_at` stay those of the last good reading, kept in `plans-last.json` beside the ledger (empty and null when there is none), so a stale row is one with an `error`, an old `age_secs`, or a `resets_at` in the past. An unreachable remote shows its last rows that way, or one row with a null `tool` and `name`. `--max-age` takes an account's last reading, and a remote's last rows, when at most that old, without calling the tool. `lane_tokens` is `{days, uncached_input, cache_write, cache_read, output}`, the usage the row's own machine's ledger got in the last 7 days, null when none: Claude's per account as `stats` counts `by_account`, another CLI's on that machine's only account of it. Tokens that fit no listed account are a row with a null `name`. No dollar figure.
 

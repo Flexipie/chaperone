@@ -74,8 +74,17 @@ impl Tool {
 /// An account's windows, or why they could not be read.
 type Reading = Result<Vec<Value>, String>;
 
-pub fn run(ledger: &Ledger, db: &Path, as_json: bool, max_age: u32) -> Result<Outcome, CliError> {
-    let config = config(&db.with_file_name("plans.toml"))?;
+pub fn run(
+    ledger: &Ledger,
+    db: &Path,
+    as_json: bool,
+    max_age: u32,
+    local: bool,
+) -> Result<Outcome, CliError> {
+    let mut config = config(&db.with_file_name("plans.toml"))?;
+    if local {
+        config.remote.clear();
+    }
     let kept = db.with_file_name("plans-last.json");
     let last: Vec<Value> = std::fs::read(&kept)
         .ok()
@@ -158,7 +167,10 @@ pub fn run(ledger: &Ledger, db: &Path, as_json: bool, max_age: u32) -> Result<Ou
         {
             let mut row = row(&config.machine, Some(&t.cli), None);
             row["lane_tokens"] = tokens(t);
-            row["error"] = json!("these lanes named no account listed here");
+            row["error"] = json!(match &t.account {
+                Some(name) => format!("lanes ran on {name}, which plans.toml does not list"),
+                None => "these lanes named no account listed here".into(),
+            });
             rows.push(row);
         }
     }
@@ -178,7 +190,7 @@ pub fn run(ledger: &Ledger, db: &Path, as_json: bool, max_age: u32) -> Result<Ou
             }
         }
     }
-    let known: Vec<&Value> = rows.iter().filter(|r| !r["name"].is_null()).collect();
+    let known: Vec<&Value> = rows.iter().filter(|r| !r["tool"].is_null()).collect();
     if let Err(e) = keep(&kept, &json!(known)) {
         eprintln!("chaperone: {} not written: {e}", kept.display());
     }
@@ -300,8 +312,7 @@ fn claude(config_dir: Option<&Path>, clock: &Clock) -> Reading {
         ));
     }
     if !windows.iter().any(|w| w["name"] == "week") {
-        let said = text.lines().next().unwrap_or("nothing");
-        return Err(format!("claude /usage named no week limit: {said}"));
+        return Err("claude /usage named no week limit; is this account signed in?".into());
     }
     Ok(windows)
 }
@@ -424,11 +435,14 @@ fn team_reading(rows: &[Value], user: &str, tool: Tool, clock: &Clock) -> Readin
     }
 }
 
-/// Another machine's rows, under the name this machine gives it.
+/// Another machine's own rows, under the name this machine gives it:
+/// `--local`, so two machines that name each other do not call in a circle.
 fn remote(r: &Remote) -> Result<Vec<Value>, String> {
     let name = &r.machine;
     let mut cmd = Command::new(&r.command[0]);
-    cmd.args(&r.command[1..]).current_dir(std::env::temp_dir());
+    cmd.args(&r.command[1..])
+        .arg("--local")
+        .current_dir(std::env::temp_dir());
     let text = child::output(name, &mut cmd, MACHINE_TIMEOUT, "").map_err(|e| {
         let said = e
             .find('{')

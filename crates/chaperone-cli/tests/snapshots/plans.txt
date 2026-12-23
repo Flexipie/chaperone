@@ -7,4 +7,5 @@ Options:
       --json             The {ok, data, meta} object instead of lines
       --format <FORMAT>  Output format: json is one {ok, data, meta} object; jsonl is one item per line followed by a trailer that is the only line with an `ok` key [default: json] [possible values: json, jsonl]
       --max-age <SECS>   Use the last reading of an account when it is at most this old [default: 0]
+      --local            Only this machine's accounts, none of plans.toml's remotes
   -h, --help             Print help

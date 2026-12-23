@@ -78,7 +78,11 @@ fn run(cli: Cli, meta: &mut Meta) -> Result<Outcome, CliError> {
         Cmd::Spec(cmd) => spec::run(&Ledger::open(&path)?, cmd, meta),
         Cmd::Check(cmd) => checks::check(&Ledger::open(&path)?, &path, cmd),
         Cmd::Lanes { all } => lanes::run(&Ledger::open(&path)?, all, meta),
-        Cmd::Plans { json, max_age } => plans::run(&Ledger::open(&path)?, &path, json, max_age),
+        Cmd::Plans {
+            json,
+            max_age,
+            local,
+        } => plans::run(&Ledger::open(&path)?, &path, json, max_age, local),
         Cmd::Verify { work, smoke, actor } => {
             checks::verify(&Ledger::open(&path)?, &path, work, smoke, &actor.resolve())
         }

@@ -112,6 +112,9 @@ pub enum Cmd {
         /// Use the last reading of an account when it is at most this old
         #[arg(long, value_name = "SECS", default_value_t = 0)]
         max_age: u32,
+        /// Only this machine's accounts, none of plans.toml's remotes
+        #[arg(long)]
+        local: bool,
     },
     /// Run `check run` diff, smoke (where the base profile declares `[smoke]`
     /// and no smoke is carried to the commit), review, tests and verdict on

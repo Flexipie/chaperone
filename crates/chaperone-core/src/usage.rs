@@ -381,14 +381,15 @@ impl Ledger {
             _ => format!("sum(json_extract(payload_json, '$.{k}'))"),
         });
         let sql = format!(
-            "SELECT coalesce(json_extract(payload_json, '$.cli'), 'claude') AS cli,
+            "WITH claims AS MATERIALIZED (
+               SELECT lane_id, id, json_extract(payload_json, '$.account') AS account FROM events
+               WHERE kind IN ('lane.claimed', 'lane.taken_over')
+                 OR (kind = 'lane.renewed' AND json_extract(payload_json, '$.account') IS NOT NULL))
+             SELECT coalesce(json_extract(payload_json, '$.cli'), 'claude') AS cli,
                CASE WHEN coalesce(json_extract(payload_json, '$.cli'), 'claude') = 'claude'
                  THEN coalesce(json_extract(payload_json, '$.account'),
-                   (SELECT json_extract(c.payload_json, '$.account') FROM events c
+                   (SELECT c.account FROM claims c
                     WHERE c.lane_id = events.lane_id AND c.id < events.id
-                      AND (c.kind IN ('lane.claimed', 'lane.taken_over')
-                        OR (c.kind = 'lane.renewed'
-                            AND json_extract(c.payload_json, '$.account') IS NOT NULL))
                     ORDER BY c.id DESC LIMIT 1)) END AS account,
                {}
              FROM events WHERE kind = 'usage.reported' AND at >= ?1

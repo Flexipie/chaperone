@@ -196,6 +196,21 @@ fn an_unreachable_machine_keeps_its_last_rows() {
     assert_eq!(stale[0]["error"], "server: no plans here");
 }
 
+/// A machine that names this one back is asked for its own accounts only.
+#[test]
+fn two_machines_that_name_each_other_stop() {
+    let db = "--db \"$(dirname \"$0\")/ledger.db\"";
+    let s = Setup::new(&format!(
+        "{WORK}[[remote]]\nmachine = 'server'\ncommand = ['server', 'plans', '--json']\n"
+    ));
+    s.tool("claude", CLAUDE);
+    s.tool("server", &format!("exec {BIN} {db} \"$@\""));
+    let rows = s.rows(&[]);
+    let machines: Vec<&Value> = rows.iter().map(|r| &r["machine"]).collect();
+    assert_eq!(machines, ["mac", "server"]);
+    assert_eq!(s.calls("server"), 1);
+}
+
 /// Case teammates-hidden.
 #[test]
 fn a_team_account_shows_only_when_listed() {
