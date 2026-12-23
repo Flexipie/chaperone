@@ -12,6 +12,7 @@ pub const FACTS: &[&str] = &[
     "commit.removed_code",
     "commit.sha",
     "commit.size_waived",
+    "commit.test_changes",
     "commit.test_lines",
     "commit.uncounted_files",
     "daisy_review.state",

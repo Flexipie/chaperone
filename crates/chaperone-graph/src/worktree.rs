@@ -290,6 +290,14 @@ struct Assets {
     globs: Vec<String>,
 }
 
+/// `[test_changes]`, a table of its own as `[size]` is: the globs of
+/// snapshot files, beside the harness's own defaults.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TestChanges {
+    snapshots: Vec<String>,
+}
+
 /// A `[[companions]]` rule (its own table, so a binary that predates it
 /// still loads `[diff]`): a diff that changes a file `when` names
 /// must change one `needs` names too.
@@ -323,6 +331,8 @@ pub struct BaseCode {
     pub tests: Vec<String>,
     /// `[assets] globs`: binary files the size gate lets through.
     pub assets: Vec<String>,
+    /// `[test_changes] snapshots`: files whose change is a test change.
+    pub snapshots: Vec<String>,
     pub companions: Vec<Companion>,
     /// `[[review.required]]`: the lenses a review of the files they name needs.
     pub required: Vec<Required>,
@@ -337,7 +347,7 @@ pub struct BaseCode {
 /// The [`BaseCode`] of the base branch's [`REPO_PROFILE`] for the repo
 /// `dir` is in; None when there is none. No `[diff]` names no globs. A
 /// profile that is a link or no file, is not TOML, or whose `[diff]`, `[size]`,
-/// `[assets]`, `[[companions]]`, `[[review.required]]` or `[review] test_bar` (text) does not load refuses, as does a rule
+/// `[assets]`, `[test_changes]`, `[[companions]]`, `[[review.required]]` or `[review] test_bar` (text) does not load refuses, as does a rule
 /// with an empty list or a name that is empty or holds a space or `:` (a trailer
 /// names a companion rule, a lens row a required lens), or a blank prompt.
 pub fn code_globs(bin: &Path, dir: &Path, deadline: Instant) -> Result<Option<BaseCode>, Error> {
@@ -364,6 +374,13 @@ pub fn code_globs(bin: &Path, dir: &Path, deadline: Instant) -> Result<Option<Ba
         .transpose()
         .map_err(bad)?
         .map_or_else(Vec::new, |a| a.globs);
+    let changes = profile
+        .remove("test_changes")
+        .map(toml::Value::try_into::<TestChanges>);
+    let snapshots = changes
+        .transpose()
+        .map_err(bad)?
+        .map_or_else(Vec::new, |t| t.snapshots);
     let rules = profile
         .remove("companions")
         .map(toml::Value::try_into::<Vec<Companion>>);
@@ -412,6 +429,7 @@ pub fn code_globs(bin: &Path, dir: &Path, deadline: Instant) -> Result<Option<Ba
         not_code,
         tests,
         assets,
+        snapshots,
         companions,
         required,
         test_bar,

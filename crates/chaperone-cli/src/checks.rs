@@ -29,6 +29,7 @@ use chaperone_core::review::{self, Agents, Facts, Planned, Since};
 use chaperone_core::runner::{Agent, session_var};
 use chaperone_core::slot::{Entry, Held};
 use chaperone_core::stats::{Cohort, Merge, Reverted, reverts, same_commit};
+use chaperone_core::test_changes::{self, TestChange};
 use chaperone_core::usage::Roots;
 use chaperone_core::verdict;
 use chaperone_core::work::{ACCOUNTS, UpdateInput, WorkItem, is_terminal};
@@ -54,6 +55,11 @@ const DAISY_TIMEOUT: Duration = Duration::from_secs(30);
 /// names the file. A lock file is code: a dependency bump changes what
 /// runs.
 const NOT_CODE: [&str; 2] = ["docs/**", "**/*.md"];
+/// Snapshot files, beside the base profile's `[test_changes] snapshots`:
+/// insta's, jest's and syrupy's.
+const SNAPSHOTS: [&str; 2] = ["**/*.snap", "**/__snapshots__/**"];
+/// Of a commit's test changes, the rows a payload and a refusal hold.
+const TEST_CHANGES: usize = 30;
 /// The git calls that read the lane's commit, its tree and its numstat.
 const RUN_TIMEOUT: Duration = Duration::from_secs(10);
 /// `check run tests`, when the profile names no `timeout_secs`.
@@ -1023,6 +1029,28 @@ fn pr_body(
     let assets = assets.map_or_else(String::new, |n| format!(", {n} of them assets"));
     let removed = diff["removed_code"].as_u64();
     let removed = removed.map_or_else(String::new, |n| format!(", {n} removed,"));
+    let mut tests: Vec<(&str, BTreeSet<&str>, &str)> = Vec::new();
+    for c in diff["test_changes_list"].as_array().into_iter().flatten() {
+        let [path, kind, why] = ["path", "kind", "reason"].map(|k| c[k].as_str().unwrap_or(""));
+        match tests.iter_mut().find(|(p, ..)| *p == path) {
+            Some((_, kinds, _)) => drop(kinds.insert(kind)),
+            None => tests.push((path, BTreeSet::from([kind]), why)),
+        }
+    }
+    let mut tests: Vec<_> = tests
+        .into_iter()
+        .map(|(path, kinds, why)| {
+            let kinds: Vec<_> = kinds.into_iter().collect();
+            format!("{} `{path}` ({why})", kinds.join(", "))
+        })
+        .collect();
+    if diff["test_changes_truncated"] == json!(true) {
+        tests.push(format!("{} changes in all", diff["test_changes"]));
+    }
+    let tests = match tests.is_empty() {
+        true => String::new(),
+        false => format!("- Test changes: {}\n", tests.join("; ")),
+    };
     let cap = review::cut_cap(lane_pipeline(item)?);
     // Every round's, the newest copy of a key (a lens's repeat of a point)
     // deciding; a `same_as` repeat leaves the point to its original.
@@ -1150,7 +1178,7 @@ fn pr_body(
     });
     body += &format!(
         "- Size: {} code lines added{removed} and {} test lines in {} files{assets}{over}\n\
-         - Tests: left to CI\n- Plan check: {plan}\n- Smoke: {}\n{skips}{reviewed}- Tokens: {tokens}\n{hand}{open}\n\
+         {tests}- Tests: left to CI\n- Plan check: {plan}\n- Smoke: {}\n{skips}{reviewed}- Tokens: {tokens}\n{hand}{open}\n\
          Made by `chaperone pr open` from the ledger.\n",
         diff["code_lines"],
         diff["test_lines"],
@@ -1365,10 +1393,11 @@ fn run_diff(ledger: &Ledger, db: &Path, work: i64, actor: &Actor) -> Result<Outc
     let (base, files) = changed(ledger, &wt, &item, &input.head)?;
     let found = code_globs(Path::new("git"), &wt, Instant::now() + RUN_TIMEOUT)?;
     // The profile says what code is, so a changed one measures again; so
-    // does a record from before `code_lines` counted added lines only, and
-    // one of a stack's layer before its PR was based on the layer below.
-    let measure = |f: &chaperone_graph::BaseCode| format!("{}+added", f.hash);
-    let mut profile = found.as_ref().map_or_else(|| "added".into(), measure);
+    // does a record from before `code_lines` counted added lines only or
+    // test changes were read, and one of a stack's layer before its PR was
+    // based on the layer below.
+    let measure = |f: &chaperone_graph::BaseCode| format!("{}+added+tc1", f.hash);
+    let mut profile = found.as_ref().map_or_else(|| "added+tc1".into(), measure);
     if base.starts_with("refs/remotes/") {
         profile += &format!("+{base}");
     }
@@ -1377,6 +1406,8 @@ fn run_diff(ledger: &Ledger, db: &Path, work: i64, actor: &Actor) -> Result<Outc
     let not_code = found.as_ref().map_or(&[][..], |f| &f.not_code);
     let rules = found.as_ref().map_or(&[][..], |f| &f.companions);
     companions(&wt, &base, &input.head, &files, rules)?;
+    let snapshots = found.as_ref().map_or(&[][..], |f| &f.snapshots);
+    let changes = changed_tests(&wt, &base, &input.head, &files, snapshots)?;
     let tests = found.as_ref().map_or(&[][..], |f| &f.tests);
     let (code, (code_lines, removed_code), test_lines) = code(&files, globs, not_code, tests);
     let asset_globs = found.as_ref().map_or(&[][..], |f| &f.assets);
@@ -1400,6 +1431,15 @@ fn run_diff(ledger: &Ledger, db: &Path, work: i64, actor: &Actor) -> Result<Outc
             json!(files.iter().filter(|f| f.added.is_none()).count() - assets.len()),
         ),
         ("asset_files".into(), json!(assets.len())),
+        ("test_changes".into(), json!(changes.len())),
+        (
+            "test_changes_list".into(),
+            json!(changes[..changes.len().min(TEST_CHANGES)]),
+        ),
+        (
+            "test_changes_truncated".into(),
+            json!(changes.len() > TEST_CHANGES),
+        ),
     ]);
     // One row per line: the store keeps a long text's end, and a cut list
     // still reads line by line.
@@ -1491,27 +1531,8 @@ fn companions(
     if broken.is_empty() {
         return Ok(());
     }
-    let range = format!("{}..{head}", git::base_rev(base));
-    let format = "--format=%(trailers:key=No-companion,valueonly,unfold)";
-    let args = ["log", format, "--end-of-options", &range, "--"];
-    let (log, cut) = harness_git(wt, &args, Instant::now() + RUN_TIMEOUT)?;
-    if cut {
-        return Err(refuse(
-            "the No-companion trailer log is over the output limit, so a waiver in it \
-             cannot be read"
-                .into(),
-        ));
-    }
-    // One line per trailer (`unfold`: a continuation line is no trailer of
-    // its own): the rule's name, then a reason; a bare name records no why.
-    let waived = |name: &str| {
-        let given = |r: &str| {
-            let r = r.trim_start_matches(':');
-            r.starts_with(char::is_whitespace) && !r.trim().is_empty()
-        };
-        log.lines()
-            .any(|l| l.trim().strip_prefix(name).is_some_and(given))
-    };
+    let given = trailers(wt, base, head, "No-companion")?;
+    let waived = |name: &str| given.iter().any(|t| reason(t, name).is_some());
     let why: Vec<_> = broken
         .iter()
         .filter(|(r, _)| !waived(&r.name))
@@ -1529,6 +1550,104 @@ fn companions(
     Err(refuse(format!(
         "{}; change it too, or add a trailer `No-companion: <rule> <why>` to a lane commit",
         why.join("; ")
+    )))
+}
+
+/// The values of the lane commits' `<key>:` trailers, `base..head`, one per
+/// trailer (`unfold`: a continuation line is no trailer of its own). A log
+/// past the output limit refuses.
+fn trailers(wt: &Path, base: &str, head: &str, key: &str) -> Result<Vec<String>, CliError> {
+    let range = format!("{}..{head}", git::base_rev(base));
+    let format = format!("--format=%(trailers:key={key},valueonly,unfold)");
+    let args = ["log", &format, "--end-of-options", &range, "--"];
+    let (log, cut) = harness_git(wt, &args, Instant::now() + RUN_TIMEOUT)?;
+    if cut {
+        return Err(refuse(format!(
+            "the {key} trailer log is over the output limit, so a reason in it cannot be read"
+        )));
+    }
+    Ok(log.lines().map(|l| l.trim().into()).collect())
+}
+
+/// The why of a trailer `<name> <why>`; a bare name gives none.
+fn reason<'a>(trailer: &'a str, name: &str) -> Option<&'a str> {
+    let why = trailer.strip_prefix(name)?.trim_start_matches(':');
+    (why.starts_with(char::is_whitespace) && !why.trim().is_empty()).then(|| why.trim())
+}
+
+/// What the commit does to tests its base already had
+/// ([`test_changes::scan`]), and the snapshots it changes or deletes, each
+/// as a payload row with its file's reason. Refuses while a file has none:
+/// a `Test-change: <path> <why>` trailer on a lane commit. A diff or a log
+/// that cannot be read whole refuses too.
+fn changed_tests(
+    wt: &Path,
+    base: &str,
+    head: &str,
+    files: &[ChangedFile],
+    snapshots: &[String],
+) -> Result<Vec<Value>, CliError> {
+    let snapshot = |path: &str| {
+        SNAPSHOTS.iter().any(|g| glob(g, path)) || snapshots.iter().any(|g| glob(g, path))
+    };
+    let from = merge_base(wt, base, head)?;
+    let options = ["--unified=100", "--src-prefix=a/", "--dst-prefix=b/"];
+    let source = |path: &&str| {
+        let name = path.rsplit('/').next().unwrap_or_default();
+        test_changes::SOURCES.iter().any(|g| glob(g, name))
+    };
+    let sources: Vec<_> = files.iter().map(|f| &*f.path).filter(source).collect();
+    let mut changes = match sources.is_empty() {
+        true => Vec::new(),
+        false => test_changes::scan(&diff_of(wt, &options, &from, head, &sources)?),
+    };
+    if files.iter().any(|f| snapshot(&f.path)) {
+        let had = diff_of(
+            wt,
+            &["--name-only", "-z", "--diff-filter=a"],
+            &from,
+            head,
+            &[],
+        )?;
+        changes.extend(had.split('\0').filter(|p| snapshot(p)).map(|p| TestChange {
+            path: p.into(),
+            line: None,
+            kind: "snapshot_changed",
+            name: None,
+        }));
+    }
+    if changes.is_empty() {
+        return Ok(Vec::new());
+    }
+    let given = trailers(wt, base, head, "Test-change")?;
+    let mut missing = Vec::new();
+    let mut rows = Vec::new();
+    for c in &changes {
+        match given.iter().find_map(|t| reason(t, &c.path)) {
+            Some(why) => {
+                let mut row = json!(c);
+                row["reason"] = json!(why.chars().take(NOTE_CHARS).collect::<String>());
+                rows.push(row);
+            }
+            None => {
+                let line = c.line.map_or_else(String::new, |n| format!(":{n}"));
+                let name = c.name.iter().map(|n| format!(" {n}")).collect::<String>();
+                missing.push(format!("{} {}{line}{name}", c.kind, c.path));
+            }
+        }
+    }
+    if missing.is_empty() {
+        return Ok(rows);
+    }
+    let more = match missing.len().saturating_sub(TEST_CHANGES) {
+        0 => String::new(),
+        n => format!("; and {n} more"),
+    };
+    missing.truncate(TEST_CHANGES);
+    Err(refuse(format!(
+        "test changes need a reason: {}{more}; add a trailer `Test-change: <path> <why>` to a \
+         lane commit for each file",
+        missing.join("; ")
     )))
 }
 
@@ -2079,7 +2198,7 @@ fn since(
         let own: Vec<_> = own.iter().map(String::as_str).collect();
         match own.is_empty() {
             true => String::new(),
-            false => diff_of(dir, &last, head, &own)?,
+            false => diff_of(dir, &[], &last, head, &own)?,
         }
     } else if ancestor(dir, base, &last) {
         diff(dir, &last, head)?
@@ -2717,11 +2836,18 @@ fn change(
 
 /// `git diff <base> <head>` in the harness's checkout `dir`, whole.
 pub(crate) fn diff(dir: &Path, base: &str, head: &str) -> Result<String, CliError> {
-    diff_of(dir, base, head, &[])
+    diff_of(dir, &[], base, head, &[])
 }
 
-/// [`diff`] of the files `paths` alone, each read literally; of all for none.
-fn diff_of(dir: &Path, base: &str, head: &str, paths: &[&str]) -> Result<String, CliError> {
+/// [`diff`] with these options, of the files `paths` alone, each read
+/// literally; of all for none.
+fn diff_of(
+    dir: &Path,
+    options: &[&str],
+    base: &str,
+    head: &str,
+    paths: &[&str],
+) -> Result<String, CliError> {
     let args = [
         "--literal-pathspecs",
         "diff",
@@ -2730,13 +2856,14 @@ fn diff_of(dir: &Path, base: &str, head: &str, paths: &[&str]) -> Result<String,
         "--no-textconv",
         "--no-renames",
     ];
-    let args = [&args[..], &[base, head, "--"], paths].concat();
+    let args = [&args[..], options, &[base, head, "--"], paths].concat();
     let deadline = Instant::now() + RUN_TIMEOUT;
     match git::git(Path::new("git"), dir, &args, deadline, DIFF_BYTES) {
         Ok((out, false)) => Ok(String::from_utf8_lossy(&out).into_owned()),
         Ok((_, true)) => Err(refuse(format!("the diff is past {DIFF_BYTES} bytes"))),
         Err(_) => Err(refuse(format!(
-            "could not diff {base} {head} in the checkout"
+            "could not diff {base} {head} in {}",
+            dir.display()
         ))),
     }
 }
