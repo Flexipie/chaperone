@@ -37,7 +37,7 @@ pub struct Risk {
 
 /// Whether the actor is the orchestrator: declared by `by`, or by its agent
 /// name whatever `by` says.
-fn orchestrates(actor: &Actor, by: Option<&str>) -> bool {
+pub fn orchestrates(actor: &Actor, by: Option<&str>) -> bool {
     by == Some("orchestrator") || actor.agent.as_deref() == Some("orchestrator")
 }
 

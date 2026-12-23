@@ -102,6 +102,7 @@ fn run(cli: Cli, meta: &mut Meta) -> Result<Outcome, CliError> {
             let ledger = Ledger::open(&path)?;
             checks::merge(
                 &ledger,
+                &path,
                 work,
                 head,
                 rating,

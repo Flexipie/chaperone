@@ -648,6 +648,15 @@ fn sweep_merged_records_what_github_merged() {
     assert_eq!(run("o", &["work", "get", "2"]).1["status"], "done");
 }
 
+fn git_in(wt: &std::path::Path, args: &[&str]) -> String {
+    let mut cmd = Command::new("git");
+    let cmd = cmd.env("PATH", common::path()).arg("-C").arg(wt);
+    let cmd = cmd.args(["-c", "user.name=t", "-c", "user.email=t@t"]);
+    let out = cmd.args(args).output().unwrap();
+    assert!(out.status.success(), "git {args:?}: {out:?}");
+    String::from_utf8(out.stdout).unwrap().trim().to_string()
+}
+
 /// Lane 1 on v21, ready with a YES on its worktree's commit, and a fake `gh`.
 struct Risky {
     dir: tempfile::TempDir,
@@ -661,15 +670,14 @@ impl Risky {
         for d in [&wt, &bin] {
             std::fs::create_dir(d).unwrap();
         }
-        let git = |args: &[&str]| {
-            let mut cmd = Command::new("git");
-            let cmd = cmd.env("PATH", common::path()).arg("-C").arg(&wt);
-            let out = cmd.args(["-c", "user.name=t", "-c", "user.email=t@t"]);
-            String::from_utf8(out.args(args).output().unwrap().stdout).unwrap()
-        };
-        git(&["init", "-q", "-b", "feat"]);
-        git(&["commit", "-q", "--allow-empty", "-m", "one"]);
-        let head = git(&["rev-parse", "HEAD"]).trim().to_string();
+        git_in(&wt, &["init", "-q", "-b", "main"]);
+        git_in(&wt, &["commit", "-q", "--allow-empty", "-m", "base"]);
+        git_in(&wt, &["update-ref", "refs/remotes/origin/main", "main"]);
+        git_in(&wt, &["checkout", "-qb", "feat"]);
+        std::fs::write(wt.join("lib.rs"), "a\n").unwrap();
+        git_in(&wt, &["add", "."]);
+        git_in(&wt, &["commit", "-qm", "feat"]);
+        let head = git_in(&wt, &["rev-parse", "HEAD"]);
         let file = |name: &str| dir.path().join(name);
         let (log, view, merged) = (file("gh.log"), file("view.json"), file("merged.json"));
         for (file, state) in [(&view, "OPEN"), (&merged, "MERGED")] {
@@ -710,6 +718,22 @@ impl Risky {
             "decision": "yes"}),
         );
         lane
+    }
+
+    fn git(&self, args: &[&str]) -> String {
+        git_in(&self.dir.path().join("wt"), args)
+    }
+
+    /// Moves the base to a commit whose profile is `profile`.
+    fn base(&self, profile: &str) {
+        let wt = self.dir.path().join("wt");
+        self.git(&["checkout", "-q", "main"]);
+        std::fs::create_dir_all(wt.join(".chaperone")).unwrap();
+        std::fs::write(wt.join(".chaperone/profile.toml"), profile).unwrap();
+        self.git(&["add", "."]);
+        self.git(&["commit", "-qm", "profile"]);
+        self.git(&["update-ref", "refs/remotes/origin/main", "main"]);
+        self.git(&["checkout", "-q", "feat"]);
     }
 
     fn run(&self, agent: &str, args: &[&str]) -> (bool, Value) {
@@ -773,31 +797,47 @@ impl Risky {
 const MERGE: [&str; 3] = ["merge", "--work", "1"];
 
 /// An orchestrator, by its agent name or by `--by`, merges a lane only up to
-/// the tier its handoff head's diff allows it: with none there it is medium
-/// and the owner's, whatever another commit's says, and high never is.
+/// the tier the base profile allows now, whatever it allowed when the lane
+/// was measured, and only on the handoff head's tier; high never is its.
 #[test]
 fn an_orchestrator_merges_up_to_the_repos_tier() {
-    let lane = Risky::new();
-    let only = "only the owner merges it";
-    lane.diff(&"a".repeat(40), "low", "medium");
-    lane.refused("orchestrator", &MERGE, "lane 1 is medium risk (no tier");
-    lane.diff(&lane.head, "medium", "low");
-    lane.diff(&"a".repeat(40), "low", "low");
-    let medium = format!("lane 1 is medium risk (w): {only}");
-    lane.refused("orchestrator", &MERGE, &medium);
+    let medium =
+        "lane 1 is medium risk (\"lib.rs\" is not in [risk] low): only the owner merges it";
+    let measure = ["check", "run", "diff", "--work", "1"];
+    let allows = "[risk]\norchestrator = \"medium\"\n";
     let by = |who| [&MERGE[..], &["--by", who]].concat();
-    lane.refused("orchestrator", &by("owner"), &medium);
-    lane.refused("felix", &by("orchestrator"), &medium);
-    lane.diff(&lane.head, "high", "medium");
-    lane.refused("orchestrator", &MERGE, "lane 1 is high risk (w)");
-    lane.diff(&lane.head, "medium", "medium");
+    let lane = Risky::new();
+    lane.base("[risk]\norchestrator = \"low\"\n");
+    assert!(lane.run("lane", &measure).0);
+    lane.refused("orchestrator", &MERGE, medium);
+    lane.refused("orchestrator", &by("owner"), medium);
+    lane.refused("felix", &by("orchestrator"), medium);
+    let (ok, out) = lane.run("felix", &MERGE);
+    assert!(ok && out["merge_sha"] == "e".repeat(40), "{out}");
+
+    let lane = Risky::new();
+    lane.base(allows);
+    assert!(lane.run("lane", &measure).0);
+    // Tightened since: the merge measures the lane again.
+    lane.base(&format!("{allows}high = [\"lib.rs\"]\n"));
+    let (ok, err) = lane.run("orchestrator", &MERGE);
+    let said = err["message"].as_str().unwrap_or_default();
+    assert!(!ok && said.contains("is high risk"), "{err}");
+    lane.base(allows);
     let (ok, out) = lane.run("orchestrator", &MERGE);
     assert!(ok && out["merge_sha"] == "e".repeat(40), "{out}");
 
-    // The owner merges any tier, with none measured too.
+    // The lane moved to a low commit after its handoff, whose own has no tier.
     let lane = Risky::new();
-    let (ok, out) = lane.run("felix", &MERGE);
-    assert!(ok && out["merge_sha"] == "e".repeat(40), "{out}");
+    lane.base("[risk]\nlow = [\"docs/**\"]\n");
+    lane.git(&["checkout", "-qB", "feat", "refs/remotes/origin/main"]);
+    std::fs::create_dir(lane.dir.path().join("wt/docs")).unwrap();
+    std::fs::write(lane.dir.path().join("wt/docs/a.md"), "x\n").unwrap();
+    lane.git(&["add", "."]);
+    lane.git(&["commit", "-qm", "docs"]);
+    let (_, out) = lane.run("lane", &measure);
+    assert_eq!(out["payload"]["risk"]["tier"], "low", "{out}");
+    lane.refused("orchestrator", &MERGE, "lane 1 is medium risk (no tier");
 }
 
 /// The waivers, overturns and ready override that are the owner's follow

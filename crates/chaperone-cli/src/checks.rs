@@ -26,7 +26,7 @@ use chaperone_core::merge::{self, Done};
 use chaperone_core::pipeline::{self, Cli, Fact, Pipeline};
 use chaperone_core::plan;
 use chaperone_core::review::{self, Agents, Facts, Planned, Since};
-use chaperone_core::risk::{Risk, Tier};
+use chaperone_core::risk::{Risk, Tier, orchestrates};
 use chaperone_core::runner::{Agent, session_var};
 use chaperone_core::slot::{Entry, Held};
 use chaperone_core::stats::{Cohort, Merge, Reverted, reverts, same_commit};
@@ -911,8 +911,11 @@ pub(crate) fn request_reviewers(wt: &Path, pr: &str) -> Result<Vec<String>, Stri
 }
 
 /// `merge`: [`merge::merge`] of the lane's PR, then its `rating`.
+/// For an orchestrator the diff is measured first, so a `[risk]` the base
+/// changed since the lane was verified holds; the same one replays.
 pub fn merge(
     ledger: &Ledger,
+    db: &Path,
     work: i64,
     head: Option<String>,
     rating: Option<String>,
@@ -923,6 +926,10 @@ pub fn merge(
     let pr = item
         .pr_ref
         .ok_or_else(|| refuse(format!("work item {work} has no PR")))?;
+    if orchestrates(actor, by) {
+        let _lock = ledger::lock_lane(db, work)??;
+        run_diff(ledger, db, work, actor)?;
+    }
     let (gh, herdr, head) = (OsStr::new("gh"), OsStr::new("herdr"), head.as_deref());
     let from = "chaperone merge";
     let merged = merge::merge(ledger, actor, gh, herdr, work, &pr, head, by, from)
