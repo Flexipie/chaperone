@@ -116,6 +116,7 @@ pub fn run(
     let Some((slug, n)) = pr.split_once('#').filter(|_| pr_ref_ok(pr)) else {
         return Err(refuse(format!("the PR must be owner/repo#N, got {pr}")));
     };
+    actor.check()?;
     let wt = std::env::current_dir().map_err(|e| CliError::Internal(e.to_string()))?;
     let here = resolve_repo(wt.display().to_string()).ok();
     if !here.is_some_and(|h| h.eq_ignore_ascii_case(slug)) {
@@ -124,39 +125,42 @@ pub fn run(
             wt.display()
         )));
     }
+    let args = ["rev-parse", "--show-toplevel"];
+    let (root, _) = harness_git(&wt, &args, Instant::now() + FORGE_TIMEOUT)?;
+    let wt = Path::new(root.trim_end_matches('\n'));
     let pull = Pull::read(slug, n)?;
     let (head, tip) = (pull.head_ref_oid.as_str(), pull.base()?);
     // The profile and `REVIEW.md` are read from the default branch.
-    real_base(Some(slug), &wt, None)?;
+    real_base(Some(slug), wt, None)?;
     let deadline = Instant::now() + CHECKOUT_TIMEOUT;
     let fetch = ["fetch", "-q", "--no-tags", "origin", head, tip];
-    harness_git(&wt, &fetch, deadline)?;
-    let base = merge_base(&wt, tip, head)?;
-    let files = git::files_since(Path::new("git"), &wt, &base, head, deadline, DIFF_BYTES)
+    harness_git(wt, &fetch, deadline)?;
+    let base = merge_base(wt, tip, head)?;
+    let files = git::files_since(Path::new("git"), wt, &base, head, deadline, DIFF_BYTES)
         .map_err(refuse)?;
     if files.is_empty() {
         return Err(refuse(format!("{pr} changes nothing its base lacks")));
     }
 
     let pipeline = pipeline::current();
-    let required = required_lenses(&wt, &files)?;
+    let required = required_lenses(wt, &files)?;
     let required = review::required(pipeline, &required).map_err(refuse)?;
     let codex;
     let mut plan = review::plan(pipeline).map_err(refuse)?;
     let home = std::path::absolute(db).map_err(|e| CliError::Internal(e.to_string()))?;
     let checkouts = home.parent().unwrap_or(Path::new("/")).join("checkouts");
     let dir = checkouts.join(format!("pr-{}", std::process::id()));
-    let checkout = Checkout::fresh(&wt, dir, head, deadline)?;
+    let checkout = Checkout::fresh(wt, dir, head, deadline)?;
     let text = format!("{}\n\n{}", pull.title, pull.body);
     let issues = pull.closing_issues_references.nodes.iter().map(|i| {
         let key = format!("{}#{}", i.repository.name_with_owner, i.number);
         (key, format!("{}\n\n{}", i.title, i.body))
     });
     let goal = review::pr_goal(pr, &text, &issues.collect::<Vec<_>>());
-    let mut facts = facts((&wt, &checkout.dir), base, head, files, goal)?;
+    let mut facts = facts((wt, &checkout.dir), base, head, files, goal)?;
     facts.cases = review::NO_LANE.into();
-    if let Some(p) = code_globs(Path::new("git"), &wt, deadline)? {
-        facts.assets = assets(&wt, &facts.files, &p.assets, &facts.base, head)?;
+    if let Some(p) = code_globs(Path::new("git"), wt, deadline)? {
+        facts.assets = assets(wt, &facts.files, &p.assets, &facts.base, head)?;
         let (_, (added, _), _) = code(&facts.files, &p.code, &p.not_code, &p.tests);
         let cap = review::cut_cap(pipeline).filter(|cap| added as i64 > *cap);
         facts.over_cap = cap.map(|cap| (added as i64, cap));

@@ -57,6 +57,7 @@ impl Demo {
         let to = clone.to_str().unwrap();
         let args = ["clone", "-q", "--single-branch", &url, to];
         git(dir.path(), &args);
+        std::fs::create_dir(clone.join("src")).unwrap();
         let gh = format!(
             "#!/bin/sh\ncase \"$*\" in *--jq*) echo 'main {tip}';; *) cat {}/pull.json;; esac\n",
             bin.display()
@@ -112,7 +113,7 @@ impl Demo {
             common::path()
         );
         let out = Command::new(BIN)
-            .current_dir(&self.clone)
+            .current_dir(self.clone.join("src"))
             .arg("--db")
             .arg(self.dir.path().join("ledger.db"))
             .args(args)
@@ -229,12 +230,14 @@ fn a_session_with_no_answer_is_an_error_and_its_tokens_count() {
 }
 
 #[test]
-fn a_wrong_clone_or_an_empty_change_starts_no_session() {
+fn a_bad_actor_a_wrong_clone_or_an_empty_change_starts_no_session() {
     let demo = Demo::new();
     let refused = |pr: &str, why: &str| {
         let (ok, err) = demo.run(&["review", "pr", pr]);
         assert!(!ok && err.contains(why), "{err}");
     };
+    let (ok, err) = demo.run(&["review", "pr", "o/demo#7", "--agent", "Codex"]);
+    assert!(!ok && err.contains("agent"), "{err}");
     refused("o/other#7", "is no clone of o/other");
     let mut pull = demo.pull.clone();
     pull["headRefOid"] = json!(demo.fork);
