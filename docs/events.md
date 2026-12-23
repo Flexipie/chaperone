@@ -21,7 +21,7 @@ One row in `events`. The log is the truth. Every other table is a fold of it. Th
 | --- | --- | --- |
 | `id` | integer | Log order. Assigned by the write, never reused. |
 | `kind` | text | One of the M1 kinds below. A reserved kind is refused. |
-| `lane_id` | integer, nullable | Null for spec events, `dossier.noted` and `backlog.prioritised`. |
+| `lane_id` | integer, nullable | Null for spec events, `dossier.noted`, `backlog.prioritised` and `queue.*`. |
 | `spec_id` | integer, nullable | Null for a lane created without `--spec`. |
 | `actor` | `{agent, session, tool}` | From `--agent` / `--session` (or `DAISY_AGENT` / `DAISY_SESSION`). `tool` is always `chaperone`. |
 | `idempotency_key` | text, nullable, unique | The same key returns the existing row and appends nothing (by key and kind, never the payload). A key already used by another kind is `invalid_input`. |
@@ -177,7 +177,7 @@ stamp's top-level fields, and `lane.ready_overridden` changes no column.
 | Kind | Action | Payload |
 | --- | --- | --- |
 | `lane.created` | `create` | `title`, `source`, `source_id`, `repo` (given, or inherited: cli-contract.md `work create`), `next_action`, `spec_id`, `lane_key`, `lane_pos`, `kind`, `pr_flow` |
-| `lane.claimed` | `claim` | `lease_secs`, `lease_expires_at`, optional `account` (`work` or `personal`, `work claim --account`, #455), `pipeline_id`, `pipeline_hash`, `route`, `changed` (holder, `queued` to `claimed`, and any `--worktree` as `worktree_path`, `--branch`, `--base-sha`), and on a first claim with issue text `source_text`, redacted as prose: for a `github` lane `{title, body, from: "harness"}` as `gh issue view` read the issue `source_id` names, else `--source-text-file`'s `{title, body, from: "caller"}`, else `{error}` when gh could not read it (the claim still writes); for any other source the file's text or nothing. A `{title, body}` with no `from` (claims before #347) is a gh read |
+| `lane.claimed` | `claim` | `lease_secs`, `lease_expires_at`, optional `account` (`work` or `personal`, `work claim --account`, #455), `pipeline_id`, `pipeline_hash`, `route`, `changed` (holder, `queued` to `claimed`, `repo_slug` from the queue item when the lane has none, and any `--worktree` as `worktree_path`, `--branch`, `--base-sha`), and on a first claim with issue text `source_text`, redacted as prose: for a `github` lane `{title, body, from: "harness"}` as `gh issue view` read the issue `source_id` names, else `--source-text-file`'s `{title, body, from: "caller"}`, else `{error}` when gh could not read it (the claim still writes); for any other source the file's text or nothing. A `{title, body}` with no `from` (claims before #347) is a gh read |
 | `lane.renewed` | `renew` | `lease_secs`, `lease_expires_at`, optional `account`, optional `changed` (`worktree_path`, `branch`, `base_sha`) |
 | `lane.taken_over` | `takeover` | `from {agent, session}`, `reason` (`lease expired` or `forced`), `expired_at` or `live_until`, `lease_secs`, `lease_expires_at`, optional `account`, `changed` |
 | `lane.updated` | `update` | `changed` (`repo_slug` only from null, #385; `cli_session_id` from `hook stop-failure` on `rate_limit`, #456), optional `reason`, `head_sha` (the commit `pr open` pushed to a PR the lane already holds, #388; `reason` `ci fix` when pushed `--ci-fix`, `base merge` when the head's only change since the last other head `pr open` pushed is a merge of the base branch that changes nothing outside its conflicts, #365) |
@@ -367,6 +367,19 @@ nothing, never changes a lane's `updated_at` and is never a gate anchor. The new
 repo stood; the write path refuses new ones (#311) and nothing reads it now. The partial index `events_backlog` (migration 0005, ledger v5),
 `json_extract(payload_json, '$.repo') WHERE kind = 'backlog.prioritised'`.
 
+### Queue
+
+| Kind | Command | Payload |
+| --- | --- | --- |
+| `queue.added` | `queue add` | `key` (`owner/repo#N`, or a tracker key, uppercase), `repo`, `label` and `agent` (`claude`, `codex` or `cursor`), each null when not given, `after` (the keys it waits for) |
+| `queue.moved` | `queue move` | `key`, `before` (the key it now precedes, or null for the end) |
+| `queue.removed` | `queue remove` | `key` |
+| `queue.limited` | `queue limit` | `lanes`, `repo` (absent for the whole machine) |
+
+The machine's one list of what to work on next, over all repos (#486, migration 0008, ledger
+v8). `lane_id` and `spec_id` are null. They fold into `queue_items` and `queue_limits`, and a
+`lane.claimed` takes the item whose key is the lane's `source_id` out.
+
 ### Usage
 
 | Kind | Command | Payload |
@@ -508,6 +521,7 @@ reasons) are reserved for a `--file` input after M1.
 | `gate_results` | One row per `(lane_id, gate, head_sha)`, where column `gate` holds the `check.finished` payload's `check` (named `gate` because `CHECK` is an SQL keyword). `status` is `ran` or `skipped`. The latest `check.finished` on that key wins. |
 | `findings` | One row per `(check_event_id, finding_key)`. `status` is one of the finding statuses (checks, above). `Ledger::blocking_findings` reads a lane's unsettled findings, a plan check's aside, from every round whose severity is not `nit`, `improvement`, `question` or `convention` (compared exactly, so an unknown or misspelt severity blocks; `convention` may block under a stricter profile later). This is not `review.previous_round_closed`, which reads every severity but only the newest round. Pipeline v20 reads neither: its `findings.open_blocking` counts the same findings of the lane's complete harness reviews only (facts for pipeline v20, below), so an earlier tree's unsettled blocker still blocks ready, and an incomplete run's, a session review's and a plan check's do not. |
 | `spec_keys` | Since ledger v3. One row per `(spec_id, key)`: the slice keys of the spec's head version, as the spec parser reads them, replaced on every `spec.created` and `spec.revised`. Keys match in any ASCII case (`COLLATE NOCASE`), so two sections naming one key in different cases are one row. `spec get --key` without `--spec` reads it. |
+| `queue_items`, `queue_limits` | Since ledger v8 (Queue, above). One row per queued key, and one per repo with a limit (`repo` empty for the machine). Both match in any ASCII case. |
 | handoffs | A handoff is a `lane.handed_off`, or a `phase.entered` that carries `handoff`. `work handoffs`, "the latest handoff" (ready, `pr.opened.head_sha`, the `update --status done` commit) and lane-stats read both. |
 
 R5's `passed | failed`, `declined` and `ready` values, its NOT NULL `spec_id` and `pipeline_version`, and its `findings.review_event_id` name are replaced by the ones above.

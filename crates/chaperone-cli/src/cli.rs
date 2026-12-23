@@ -7,6 +7,7 @@ use chaperone_core::checks::{
 };
 use chaperone_core::cursor::DEFAULT_LIMIT;
 use chaperone_core::ledger::{Actor, KINDS, PR_FLOWS, SESSION_CHECKS};
+use chaperone_core::queue::AGENTS;
 use chaperone_core::work::ACCOUNTS;
 use clap::builder::PossibleValuesParser;
 use clap::{Args, Parser, Subcommand, ValueEnum};
@@ -47,6 +48,8 @@ pub enum Format {
 pub enum Cmd {
     #[command(subcommand)]
     Work(WorkCmd),
+    #[command(subcommand)]
+    Queue(QueueCmd),
     #[command(subcommand)]
     Spec(SpecCmd),
     #[command(subcommand)]
@@ -334,6 +337,11 @@ impl Cmd {
                 | WorkCmd::Events { .. }
                 | WorkCmd::Board,
             ) => None,
+            Cmd::Queue(QueueCmd::Add { .. }) => Some("queue add"),
+            Cmd::Queue(QueueCmd::Move { .. }) => Some("queue move"),
+            Cmd::Queue(QueueCmd::Remove { .. }) => Some("queue remove"),
+            Cmd::Queue(QueueCmd::Limit { .. }) => Some("queue limit"),
+            Cmd::Queue(QueueCmd::List | QueueCmd::Next) => None,
             Cmd::Spec(SpecCmd::Create { .. }) => Some("spec create"),
             Cmd::Spec(SpecCmd::Update { .. }) => Some("spec update"),
             Cmd::Spec(SpecCmd::Approve { .. }) => Some("spec approve"),
@@ -1165,6 +1173,101 @@ pub struct LabelArgs {
     /// head), 7 to 40 lowercase hex digits; only with fixed
     #[arg(long)]
     pub commit: Option<String>,
+}
+
+/// The issues to work on next, from every repo, in one order. An item leaves
+/// when a lane of its key is claimed. Nothing here starts a lane
+#[derive(Subcommand, Debug)]
+pub enum QueueCmd {
+    /// Put an issue at the end of the queue. Refused when it is in the queue
+    /// or a lane has it
+    Add {
+        /// owner/repo#N, or a tracker key (TEAM-123)
+        key: String,
+        /// Where the lane runs: owner/name or a path to its checkout (default:
+        /// the repo of an owner/repo#N key; a tracker key needs it)
+        #[arg(long)]
+        repo: Option<String>,
+        /// A name to group items by, one line
+        #[arg(long)]
+        label: Option<String>,
+        /// Wait until this key's work item is merged or done (repeat the flag
+        /// for more)
+        #[arg(long, value_name = "KEY")]
+        after: Vec<String>,
+        /// The CLI that runs the lane, not you: see --actor-agent
+        #[arg(long, value_parser = PossibleValuesParser::new(AGENTS))]
+        agent: Option<String>,
+        /// Run the real write and roll it back; meta.dry_run is true
+        #[arg(long)]
+        dry_run: bool,
+        #[command(flatten)]
+        actor: QueueActorArgs,
+    },
+    /// Every item in order, each with why it is `waiting` (null: it may start)
+    List,
+    /// What may start now, in order: {start, running, limits}. A lane is
+    /// running from its claim until it is merged, done or cancelled. With no
+    /// machine limit set nothing may start. Starts nothing
+    Next,
+    /// Move an item in front of another, or to the end
+    #[command(group(clap::ArgGroup::new("to").required(true)))]
+    Move {
+        key: String,
+        /// Just before this key's item
+        #[arg(long, group = "to", value_name = "KEY")]
+        before: Option<String>,
+        /// To the end of the queue
+        #[arg(long, group = "to")]
+        last: bool,
+        /// Run the real write and roll it back; meta.dry_run is true
+        #[arg(long)]
+        dry_run: bool,
+        #[command(flatten)]
+        actor: ActorArgs,
+    },
+    /// Take an item out of the queue
+    Remove {
+        key: String,
+        /// Run the real write and roll it back; meta.dry_run is true
+        #[arg(long)]
+        dry_run: bool,
+        #[command(flatten)]
+        actor: ActorArgs,
+    },
+    /// Set how many lanes may run at once on this machine, or in one repo
+    Limit {
+        lanes: u32,
+        /// owner/name or a path to its checkout (default: the whole machine)
+        #[arg(long)]
+        repo: Option<String>,
+        /// Run the real write and roll it back; meta.dry_run is true
+        #[arg(long)]
+        dry_run: bool,
+        #[command(flatten)]
+        actor: ActorArgs,
+    },
+}
+
+/// [`ActorArgs`] where `--agent` is the lane's.
+#[derive(Args, Debug, Clone)]
+pub struct QueueActorArgs {
+    /// Your agent name, [a-z0-9._-]{1,40} (default: $DAISY_AGENT)
+    #[arg(long)]
+    actor_agent: Option<String>,
+    /// Your session id, [A-Za-z0-9._:-]{1,120} (default: $DAISY_SESSION)
+    #[arg(long)]
+    session: Option<String>,
+}
+
+impl QueueActorArgs {
+    pub fn resolve(self) -> Actor {
+        ActorArgs {
+            agent: self.actor_agent,
+            session: self.session,
+        }
+        .resolve()
+    }
 }
 
 /// The machine's heavy-job slots, shared by every repo and ledger: in

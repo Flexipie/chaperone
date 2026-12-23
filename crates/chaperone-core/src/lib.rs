@@ -14,6 +14,7 @@ pub mod pipeline;
 pub mod plan;
 pub mod procs;
 pub mod questions;
+pub mod queue;
 pub mod review;
 pub mod risk;
 pub mod runner;
