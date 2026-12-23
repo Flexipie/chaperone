@@ -311,6 +311,7 @@ static KNOWN: LazyLock<Vec<Pipeline>> = LazyLock::new(|| {
         include_str!("../../../../pipelines/lean2.toml"),
         include_str!("../../../../pipelines/lean3.toml"),
         include_str!("../../../../pipelines/lean4.toml"),
+        include_str!("../../../../pipelines/lean5.toml"),
     ]
     .iter()
     .map(|src| {
@@ -320,9 +321,9 @@ static KNOWN: LazyLock<Vec<Pipeline>> = LazyLock::new(|| {
     .collect()
 });
 
-/// Where [`current`] is in [`KNOWN`]: lean4 (#432). v21, lean1, lean2 and
-/// lean3 stay claimable: a claim stamps one when asked.
-const DEFAULT: usize = 4;
+/// Where [`current`] is in [`KNOWN`]: lean5 (#481). v21 and lean1 to
+/// lean4 stay claimable: a claim stamps one when asked.
+const DEFAULT: usize = 5;
 
 /// The pipeline a new claim stamps.
 pub fn current() -> &'static Pipeline {
@@ -381,6 +382,8 @@ mod tests {
     const LEAN3_HASH: &str = "db0902cb4f651960550671c6d4fb829bb8e4efae536071b74b454033e3b3b414";
     const LEAN4: &str = include_str!("../../../../pipelines/lean4.toml");
     const LEAN4_HASH: &str = "514de25edc20e6527d5855524a45028fd2242af9826fc15794d581197db789c5";
+    const LEAN5: &str = include_str!("../../../../pipelines/lean5.toml");
+    const LEAN5_HASH: &str = "50fe2efab1aca4c44f97ea457c8ec65a1b00483f9d1f4ea3519eecaf226ff1d5";
 
     const MINI: &str = r#"
 schema = 1
@@ -445,9 +448,9 @@ requires = ["a"]
     fn by_id_finds_each_embedded_id() {
         assert_eq!(by_id("v21").unwrap().hash, V21_HASH);
         assert!(by_id("v20").is_none());
-        assert_eq!(current().id, "lean4");
+        assert_eq!(current().id, "lean5");
         let ids: Vec<_> = claimable().iter().map(|p| &p.id).collect();
-        assert_eq!(ids, ["v21", "lean1", "lean2", "lean3", "lean4"]);
+        assert_eq!(ids, ["v21", "lean1", "lean2", "lean3", "lean4", "lean5"]);
     }
 
     /// lean1 reviews with its one session and no verifier, rechecks a fix
@@ -514,6 +517,19 @@ requires = ["a"]
         assert!(review.recheck_findings);
         let lean3 = Pipeline::load_with_prompts(LEAN3, PROMPT_FILES).unwrap();
         assert!(!crate::review::plan(&lean3).unwrap().recheck_findings);
+    }
+
+    /// lean5 is lean4 with its reviewer on Opus 5.6 at high effort, and
+    /// nothing else that the hash covers.
+    #[test]
+    fn lean5_loads_with_pinned_hash() {
+        let p = Pipeline::load_with_prompts(LEAN5, PROMPT_FILES).unwrap();
+        assert_eq!((p.id.as_str(), p.hash.as_str()), ("lean5", LEAN5_HASH));
+        let edited = LEAN4
+            .replace("\"lean4\"", "\"lean5\"")
+            .replace("\"claude-opus-5-5\"", "\"claude-opus-5-6\"")
+            .replace("\"xhigh\"", "\"high\"");
+        assert_eq!(hash(&edited), LEAN5_HASH);
     }
 
     #[test]

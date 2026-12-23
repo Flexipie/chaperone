@@ -1,7 +1,7 @@
 ---
 name: lane
-description: Take one Chaperone task from claim to a ready handoff (lean4 by default, v21, lean1, lean2 or lean3 when claimed so), then hand off done after the owner merges
-argument-hint: "<task key> --work <N> [--pipeline v21|lean1|lean2|lean3]"
+description: Take one Chaperone task from claim to a ready handoff (lean5 by default, v21, lean1, lean2, lean3 or lean4 when claimed so), then hand off done after the owner merges
+argument-hint: "<task key> --work <N> [--pipeline v21|lean1|lean2|lean3|lean4]"
 disable-model-invocation: true
 allowed-tools: Bash(chaperone pipeline limits *)
 ---
@@ -17,7 +17,7 @@ Limits (an error means the lane is not claimed yet: run this again after step 1)
 
 For `$G` below, write out the path `git rev-parse --absolute-git-dir` prints (a shell
 variable does not last between calls); the plan and handoff JSON live there. The steps are
-lean4's and lean3's; on lean2, v21 or lean1 also read `findings.md` beside this file. At start
+those of lean5, lean4 and lean3; on lean2, v21 or lean1 also read `findings.md` beside this file. At start
 and after a compaction the SessionStart hook shows the lane's status, head, PR and failing
 gates; `chaperone work handoffs $2` (the newest is last) and `$G/plan.md` hold the rest.
 

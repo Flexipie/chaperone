@@ -2879,11 +2879,15 @@ fn review_md_on_the_base_shows_notes_skips_paths_and_caps_nits() {
     assert_eq!(lane.review()["carried_by"], "after_review");
 }
 
-/// lean4's reviewer runs at xhigh effort and lean3's at the CLI's default, each with no user
-/// CLAUDE.md (`--safe-mode`), and the review's row records the effort.
+/// lean5's reviewer runs Opus 5.6 at high effort, lean4's Opus 5.5 at xhigh and lean3's at the
+/// CLI's default, each with no user CLAUDE.md (`--safe-mode`), and the review's row records both.
 #[test]
-fn a_lean4_review_runs_at_xhigh_and_records_it() {
-    for (pipeline, effort) in [("lean4", json!("xhigh")), ("lean3", Value::Null)] {
+fn a_review_runs_its_pipelines_model_and_effort_and_records_them() {
+    for (pipeline, model, effort) in [
+        ("lean5", "claude-opus-5-6", json!("high")),
+        ("lean4", "claude-opus-5-5", json!("xhigh")),
+        ("lean3", "claude-opus-5-5", Value::Null),
+    ] {
         let lane = claimed_in(pipeline, lean("yes", json!([]), json!([])), "");
         lane.plan("1. do it\n");
         lane.commit();
@@ -2893,11 +2897,15 @@ fn a_lean4_review_runs_at_xhigh_and_records_it() {
         let log = std::fs::read_to_string(lane.dir.path().join("bin/claude.log")).unwrap();
         let call: Value = serde_json::from_str(log.lines().last().unwrap()).unwrap();
         let args: Vec<_> = call["args"].as_array().unwrap().iter().collect();
-        let at = args.iter().position(|a| *a == "--effort");
-        let asked = at.map_or(Value::Null, |i| args[i + 1].clone());
-        assert_eq!(asked, effort, "{pipeline}");
+        let asked = |flag: &str| {
+            let at = args.iter().position(|a| *a == flag);
+            at.map_or(Value::Null, |i| args[i + 1].clone())
+        };
+        assert_eq!(asked("--model"), model, "{pipeline}");
+        assert_eq!(asked("--effort"), effort, "{pipeline}");
         assert!(args.iter().any(|a| *a == "--safe-mode"), "{pipeline}");
-        assert_eq!(lane.review()["lenses"][0]["effort"], effort, "{pipeline}");
+        let row = &lane.review()["lenses"][0];
+        assert_eq!((&row["model"], &row["effort"]), (&json!(model), &effort));
     }
 }
 

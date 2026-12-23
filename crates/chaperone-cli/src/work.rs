@@ -13,7 +13,7 @@ use chaperone_core::ledger::{Actor, Ledger, Refusal};
 use chaperone_core::work::{
     BRIEF_ITEMS, ClaimInput, CreateInput, HandoffInput, UpdateInput, WorkFilter, WorkItem,
 };
-use chaperone_core::{cases, git, merge, procs, review, work};
+use chaperone_core::{cases, git, merge, pipeline, procs, review, work};
 use serde::Serialize;
 use serde_json::{Value, json};
 
@@ -239,10 +239,8 @@ pub fn run(
         } => {
             let actor = actor.resolve();
             let item = ledger.work_get(id, &ledger.now()?)??;
-            if matches!(
-                item.pipeline_id.as_deref(),
-                Some("v21" | "lean1" | "lean2" | "lean3" | "lean4")
-            ) {
+            let stamped = item.pipeline_id.as_deref();
+            if stamped.and_then(pipeline::by_id).is_some() {
                 return one(merged_on_github(
                     ledger,
                     &actor,
