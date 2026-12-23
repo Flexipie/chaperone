@@ -545,7 +545,11 @@ fn table(rows: &[Value], clock: &Clock) -> Vec<String> {
 
 fn cells(row: &Value, clock: &Clock) -> [String; 5] {
     let text = |k: &str| row[k].as_str().unwrap_or_default().to_string();
-    let mut account = format!("{} {}", text("tool"), row["name"].as_str().unwrap_or("?"));
+    let mut account = format!(
+        "{} {}",
+        text("tool"),
+        row["name"].as_str().unwrap_or("(none named)")
+    );
     if row["shared"] == true {
         account += " (shared)";
     }
