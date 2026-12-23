@@ -17,6 +17,7 @@ use crate::checks::{
 };
 use crate::engine;
 use crate::pipeline::{REQUIRED_TRANSITIONS, Route};
+use crate::queue;
 use crate::work::{OWNER_UI, PAUSED_BY_OWNER, SPEC_BY_KEY};
 
 pub(crate) const MIN_LEASE_SECS: i64 = 30;
@@ -465,6 +466,9 @@ fn guard(tx: &Transaction, event: &mut Event) -> Checked<()> {
                     "usage.reported with no lane needs a message_id and a pr"
                 ));
             }
+        }
+        QueueAdded | QueueMoved | QueueRemoved | QueueLimited => {
+            check!(queue::guard(tx, event));
         }
         _ => {
             if event.spec_id.is_some() {
