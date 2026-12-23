@@ -198,3 +198,43 @@ fn a_key_that_is_not_queued_cannot_be_moved_or_removed() {
         assert_eq!(r.to_string(), "queue item o/r#9 not found");
     }
 }
+
+#[test]
+fn a_lane_created_without_a_repo_counts_in_its_repo() {
+    let (_dir, path, ledger) = ledger();
+    limit(&ledger, None, 9);
+    limit(&ledger, Some("o/r"), 1);
+    let start = |source: &str, key: &str| {
+        let input = CreateInput {
+            title: "t".into(),
+            source: Some(source.into()),
+            source_id: Some(key.into()),
+            kind: "code".into(),
+            pr_flow: "pr".into(),
+            ..CreateInput::default()
+        };
+        let item = ledger.work_create(&actor("q"), &input, None, false);
+        let item = item.unwrap().unwrap();
+        assert_eq!(item.repo_slug, None);
+        claim(&ledger, item.id);
+        item.id
+    };
+    let tracker = QueueAdd {
+        key: "CORE-1".into(),
+        repo: Some("o/r".into()),
+        ..QueueAdd::default()
+    };
+    let added = ledger.queue_add(&actor("q"), &tracker, false);
+    added.unwrap().unwrap();
+    add(&ledger, "o/r#2", &[]).unwrap();
+    let full = "o/r is at its limit of 1";
+
+    let queued = start("linear", "CORE-1");
+    assert_eq!(why(&ledger, "o/r#2"), full);
+    let cancelled = ledger.work_cancel(&actor("w"), queued, None, None, None, false);
+    cancelled.unwrap().unwrap();
+    assert_eq!(why(&ledger, "o/r#2"), "");
+    start("github", "o/r#1");
+    assert_eq!(why(&ledger, "o/r#2"), full);
+    assert_consistent(&path);
+}

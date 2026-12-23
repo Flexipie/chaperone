@@ -158,7 +158,8 @@ impl Ledger {
         }
         let running = tx
             .prepare(&format!(
-                "SELECT id, source_id, repo_slug, status FROM lanes
+                "SELECT id, source_id, coalesce(repo_slug, CASE source WHEN 'github'
+                   THEN substr(source_id, 1, instr(source_id, '#') - 1) END), status FROM lanes
                  WHERE status NOT IN ('queued', 'done', 'cancelled') AND NOT {MERGED} ORDER BY id"
             ))?
             .query_map([], |r| {
@@ -400,6 +401,12 @@ pub(crate) fn fold(conn: &Connection, e: &Event) -> Result<(), LedgerError> {
         }
     }
     Ok(())
+}
+
+/// The repo a queued key's lane runs in.
+pub(crate) fn repo_of(conn: &Connection, key: Option<&str>) -> Result<Option<String>, LedgerError> {
+    let sql = "SELECT repo FROM queue_items WHERE key = ?1";
+    Ok(conn.query_row(sql, [key], |r| r.get(0)).optional()?)
 }
 
 /// A lane was claimed: its issue leaves the queue.
