@@ -64,6 +64,36 @@ pub enum Cmd {
     Usage(UsageCmd),
     #[command(subcommand)]
     Attention(AttentionCmd),
+    /// Ask the owner or the orchestrator a question on a lane: `inbox` lists
+    /// it until `chaperone answer <event_id>` answers it or the lane ends.
+    /// Every text is one line of at most 500 characters, redacted at write.
+    /// The same question again with nothing new on the lane replays
+    Ask(AskArgs),
+    /// What needs you, across repos, one line each: open questions, answers
+    /// their lane has not read yet, lanes ready to merge, then lanes blocked
+    /// or stopped. From the ledger alone. Read-only
+    Inbox {
+        /// The rows as the usual envelope, not lines
+        #[arg(long)]
+        json: bool,
+    },
+    /// Answer a question once (another answer is a conflict that shows the
+    /// first; the same one again prompts a lane that has not read it), then
+    /// prompt the lane through herdr when its agent is idle;
+    /// else the lane's next session-start or stop hook hands it over. For the
+    /// owner (the default with no agent and session set) or an orchestrator
+    Answer {
+        /// The question's id, as `inbox` shows it
+        id: i64,
+        /// One line, at most 500 characters. Redacted at write
+        text: String,
+        /// Whose answer it is, for an orchestrator that passes on the
+        /// owner's (default: the agent's own)
+        #[arg(long, value_parser = PossibleValuesParser::new(ATTENTION_BY))]
+        by: Option<String>,
+        #[command(flatten)]
+        actor: ActorArgs,
+    },
     #[command(subcommand)]
     Escape(EscapeCmd),
     #[command(subcommand)]
@@ -326,6 +356,9 @@ impl Cmd {
             Cmd::Usage(UsageCmd::Record { .. }) => Some("usage record"),
             Cmd::Usage(UsageCmd::Get { .. }) => None,
             Cmd::Attention(AttentionCmd::Record { .. }) => Some("attention record"),
+            Cmd::Ask(_) => Some("ask"),
+            Cmd::Answer { .. } => Some("answer"),
+            Cmd::Inbox { .. } => None,
             Cmd::Escape(EscapeCmd::Record { .. }) => Some("escape record"),
             Cmd::Stats {
                 scan_reverts: true, ..
@@ -1353,6 +1386,34 @@ pub enum AttentionCmd {
         #[command(flatten)]
         actor: ActorArgs,
     },
+}
+
+#[derive(Args, Debug)]
+pub struct AskArgs {
+    #[arg(long)]
+    pub work: i64,
+    /// Who it goes to
+    #[arg(long, value_parser = PossibleValuesParser::new(ATTENTION_BY))]
+    pub to: String,
+    /// R12's reason id
+    #[arg(long, value_parser = PossibleValuesParser::new(QUESTION_REASONS))]
+    pub reason: String,
+    /// The question, readable with no other context
+    pub question: String,
+    /// The answer you recommend, and why
+    #[arg(long)]
+    pub recommend: String,
+    /// One possible answer (repeat the flag for more)
+    #[arg(long)]
+    pub option: Vec<String>,
+    /// The part of the done-when that waits on the answer
+    #[arg(long)]
+    pub blocks: String,
+    /// Where to read more: a URL or a file:line
+    #[arg(long)]
+    pub link: Option<String>,
+    #[command(flatten)]
+    pub actor: ActorArgs,
 }
 
 /// Later fixes of what a merged lane's PR broke

@@ -3258,6 +3258,7 @@ pub fn attention(ledger: &Ledger, cmd: AttentionCmd) -> Result<Outcome, CliError
                 round,
                 answers,
                 note,
+                ask: None,
                 idempotency_key,
             };
             one(ledger.attention_record(&actor.resolve(), &input)??)

@@ -244,16 +244,24 @@ follow it.
 Stop and ask only when: you cannot tell what done means, or two readings lead to different
 code; doing it properly needs work outside the done-when; a one-way door (schema, migration,
 prod data, a user's files, money); the plan departs from a recorded decision; a check you
-cannot pass after a real attempt; or a refusal only the owner can lift. A `next_action` that
-waits on the owner names the exact command they run.
+cannot pass after a real attempt; or a refusal only the owner can lift.
 
-A question names the part of the done-when it blocks. While some part is not blocked, hand
-off `active`: `open_questions` one line each, `<question> (blocks: <part>)`; `blockers` one
-line per part, `blocked on the answer: <part>` or `parked: <part>, <why it waits>`;
-`next_action` `needs you: <what to decide>; meanwhile: <what you build>`. Keep building the
-rest, and carry the same lines in every handoff until the answer comes.
+Ask each question once, `--to owner`, or `--to orchestrator` when no person has to decide
+(`chaperone ask --help` lists the reasons):
+
+```
+chaperone ask --work $2 --to owner --reason <question.id> "<the question, readable alone>" --recommend "<your answer and why>" --option "<a>" --option "<b>" --blocks "<part of the done-when>" --link "<url or file:line>"
+```
+
+A question that waits on an act of the owner's names the exact command they run. `chaperone
+inbox` lists it by its `event_id`; never write it as `needs you:` text. While some part is not
+blocked, hand off `active`: `open_questions` one line each, `<question> (blocks: <part>)`;
+`blockers` one line per part, `blocked on question <event_id>: <part>` or `parked: <part>, <why
+it waits>`; `next_action` `question <event_id> open; meanwhile: <what you build>`. Keep building
+the rest, and carry the same lines in every handoff until the answer comes.
 
 When nothing left is unblocked: hand off `status` `blocked`, or `active` when the lane is in
-`review` (review cannot move to blocked), with the same lines and `next_action` `needs you:
-<what to decide>`; end the turn. Answered: add it to `brief.decisions`, hand off `active` with
-`next_action` `resolved: <answer>; <next step>`, go on.
+`review` (review cannot move to blocked), with the same lines and `next_action` `question
+<event_id> open`; end the turn. The answer comes as `Chaperone (answer <event_id>), ...`, in a
+prompt or from a hook: add it to `brief.decisions`, hand off `active` with `next_action`
+`resolved: <answer>; <next step>`, go on.

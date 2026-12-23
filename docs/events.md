@@ -331,13 +331,13 @@ escape lead) stays reserved.
 
 | Kind | Command | Payload |
 | --- | --- | --- |
-| `attention.recorded` | `attention record` | `type` (`asked`, `answered`, `nudged` (also `hook stop-failure`'s auto-resume, by `orchestrator`), `sent_back`, `revived`, `stopped`: the lane's turn ended on an API error, from `hook stop-failure`; `prompted`: a prompt typed into the lane, from `hook prompt`; `rated`: the owner's rating of a merged lane, from `work rate` or `merge --rating`), `by` (`orchestrator` or `owner`: who handled it; for `asked` and `stopped`, who it goes to), `reason` (`asked` only: one of R12's question ids, below), `round` (`sent_back` only, 1 or more), `answers` (`answered` only: the event id of the `asked` it answers, on the same lane), `note` (one non-blank line of at most 500 characters as sent, redacted at write; the answer itself for `answered`), `rating` (`rated` only, with `by: owner`: `clean`, `rework` or `bad`) |
+| `attention.recorded` | `attention record`, `ask`, `answer` | `type` (`asked`, `answered`, `nudged` (also `hook stop-failure`'s auto-resume, by `orchestrator`), `sent_back`, `revived`, `stopped`: the lane's turn ended on an API error, from `hook stop-failure`; `prompted`: a prompt typed into the lane, from `hook prompt`; `rated`: the owner's rating of a merged lane, from `work rate` or `merge --rating`; `read`: an answer reached the lane, from its hooks), `by` (`lane` for `read`, else `orchestrator` or `owner`: who handled it; for `asked` and `stopped`, who it goes to), `reason` (`asked` only: one of R12's question ids, below), `round` (`sent_back` only, 1 or more), `answers` (`answered` and `read`: the event id of the `asked`, on the same lane), `recommendation`, `options`, `blocks`, `link` (`asked` from `ask` only), `to_lane` (`answered` from `answer` only, true: its lane is told by prompt or hook), `note` (one non-blank line of at most 500 characters as sent, redacted at write; the answer itself for `answered`), `rating` (`rated` only, with `by: owner`: `clean`, `rework` or `bad`) |
 
 One intervention on a lane by the orchestrator or the owner, or a stop (`stopped`) that needs one. It changes no column but
 `head_event_id`, is not a lane action in `work events`, and no gate reads it. Time to an
 answer is the `answered` event's `at` minus its question's. The owner's attention is the
-events with `by: owner`. R12's planned `chaperone attention answer` writes this same kind
-with `type: answered`. A `rated` (#369) is refused from a session or agent that has
+events with `by: owner`. `chaperone answer` writes R12's answer, the only one a question
+from `ask` takes; a `read` is written once per question and `stats` does not count it. A `rated` (#369) is refused from a session or agent that has
 claimed or taken over the lane and on a lane with no `pr.merged`; each appends and the newest
 stands. It is a type, not a kind, so an older binary reads it with no ledger migration (its
 `stats` counts it under `attention`; this one shows it as the lane's `rating` instead).

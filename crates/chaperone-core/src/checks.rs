@@ -167,7 +167,18 @@ pub struct AttentionInput {
     pub round: Option<u64>,
     pub answers: Option<i64>,
     pub note: Option<String>,
+    /// `ask`'s, on `asked` only.
+    pub ask: Option<AskInput>,
     pub idempotency_key: Option<String>,
+}
+
+/// What `ask` adds to the question itself (`note`).
+#[derive(Clone, Debug, Default)]
+pub struct AskInput {
+    pub recommendation: String,
+    pub options: Vec<String>,
+    pub blocks: String,
+    pub link: Option<String>,
 }
 
 /// `work merged`'s input: what the forge says about the merge.
@@ -352,7 +363,7 @@ const ANY_PLAN: &str = "check_event_id IN (
     SELECT id FROM events WHERE lane_id = ?1 AND kind = 'check.finished'
       AND json_extract(payload_json, '$.check') = 'plan_check')";
 
-fn invalid<T>(msg: String) -> Checked<T> {
+pub(crate) fn invalid<T>(msg: String) -> Checked<T> {
     Ok(Err(Refusal::InvalidInput(msg)))
 }
 
@@ -1245,6 +1256,19 @@ impl Ledger {
                 "--note is one non-blank line of at most {NOTE_CHARS} characters"
             ));
         }
+        let ask = input.ask.as_ref();
+        if let Some(a) = ask
+            && ![&a.recommendation, &a.blocks]
+                .into_iter()
+                .chain(&a.options)
+                .chain(&a.link)
+                .all(|l| one_line(l))
+        {
+            return invalid(format!(
+                "--recommend, --option, --blocks and --link are each one non-blank line of at \
+                 most {NOTE_CHARS} characters"
+            ));
+        }
         let work = input.work;
         let mut payload = Payload::default();
         let fields = [
@@ -1254,6 +1278,10 @@ impl Ledger {
             ("round", input.round.map(|r| json!(r))),
             ("answers", input.answers.map(|a| json!(a))),
             ("note", input.note.as_ref().map(|n| json!(n))),
+            ("recommendation", ask.map(|a| json!(a.recommendation))),
+            ("options", ask.map(|a| json!(a.options))),
+            ("blocks", ask.map(|a| json!(a.blocks))),
+            ("link", ask.and_then(|a| a.link.as_ref()).map(|l| json!(l))),
         ];
         for (k, v) in fields {
             if let Some(v) = v {
@@ -1301,6 +1329,19 @@ impl Ledger {
                 {
                     return invalid(format!(
                         "--answers {asked} is not a question asked on work item {work}"
+                    ));
+                }
+                if let Some(asked) = input.answers
+                    && exists(
+                        conn,
+                        "SELECT 1 FROM events WHERE id = ?1
+                           AND json_extract(payload_json, '$.recommendation') IS NOT NULL",
+                        [asked],
+                    )?
+                {
+                    return invalid(format!(
+                        "question {asked} was asked with `chaperone ask`: answer it with \
+                         `chaperone answer {asked} \"<text>\"`, which reaches the lane"
                     ));
                 }
                 Ok(Ok(check_event(EventKind::AttentionRecorded, work, payload)))
@@ -1908,7 +1949,7 @@ pub(crate) fn lane_exists(conn: &Connection, id: i64) -> Result<bool, LedgerErro
     exists(conn, "SELECT 1 FROM lanes WHERE id = ?1", [id])
 }
 
-fn check_event(kind: EventKind, lane: i64, payload: Payload) -> Mutation {
+pub(crate) fn check_event(kind: EventKind, lane: i64, payload: Payload) -> Mutation {
     Mutation::Event {
         kind,
         lane_id: Some(lane),
