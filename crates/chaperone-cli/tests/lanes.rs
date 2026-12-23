@@ -426,6 +426,13 @@ fn one_lanes_page() {
         [plan.to_string()],
     )
     .unwrap();
+    let read = json!({"type": "read", "by": "lane", "answers": id.parse::<i64>().unwrap()});
+    conn.execute(
+        "INSERT INTO events (at, actor_agent, actor_session, lane_id, kind, payload_json, idempotency_key)
+         VALUES ('2026-01-01T00:00:00.000Z', 'a', 'w11', 11, 'attention.recorded', ?1, 'read')",
+        [read.to_string()],
+    )
+    .unwrap();
 
     let v = s.cli("", &["lane", "O/R#10", "--format", "json"]);
     assert_eq!(v["item"]["id"], 11);

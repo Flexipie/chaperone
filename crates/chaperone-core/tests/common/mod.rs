@@ -195,6 +195,8 @@ pub fn dump(db: &Connection) -> BTreeMap<String, Vec<String>> {
         "gate_results",
         "findings",
         "messages",
+        "queue_items",
+        "queue_limits",
     ];
     tables
         .iter()

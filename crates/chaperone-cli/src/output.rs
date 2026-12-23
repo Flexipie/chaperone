@@ -20,6 +20,8 @@ use crate::cli::Format;
 pub enum Outcome {
     One(Value),
     Page(Page<Value>),
+    /// Text for a person, one row a line, in no envelope.
+    Lines(Vec<String>),
     /// Already on stdout (`write_board`, `write_text`).
     Written,
 }
@@ -320,6 +322,7 @@ pub fn exit_code(e: &CliError) -> i32 {
 pub fn render_ok(outcome: &Outcome, meta: &Meta, format: Format) -> String {
     let (data, lines, page) = match outcome {
         Outcome::Written => return String::new(),
+        Outcome::Lines(lines) => return lines.join("\n") + "\n",
         Outcome::One(v) => (
             v.clone(),
             vec![v],

@@ -482,7 +482,7 @@ pub(crate) fn observed_head(
 
 /// `--repo` as `owner/name`: given so, as it is; a path to a git checkout,
 /// the `owner/name` its `origin` remote's URL ends in.
-fn resolve_repo(repo: String) -> Result<String, CliError> {
+pub(crate) fn resolve_repo(repo: String) -> Result<String, CliError> {
     if work::repo_slug_ok(&repo) {
         return Ok(repo);
     }

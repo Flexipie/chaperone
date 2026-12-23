@@ -284,6 +284,7 @@ fn questions(
         "SELECT coalesce(q.payload_json->>'note', q.payload_json->>'reason'), q.at,
                 (SELECT json_group_array(a.payload_json->>'note' ORDER BY a.id) FROM events a
                   WHERE a.lane_id = ?1 AND a.kind = 'attention.recorded'
+                    AND a.payload_json->>'type' = 'answered'
                     AND a.payload_json->>'answers' = q.id)
            FROM events q WHERE q.lane_id = ?1 AND q.kind = 'attention.recorded'
             AND q.payload_json->>'type' = 'asked' ORDER BY q.id",

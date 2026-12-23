@@ -117,7 +117,7 @@ fn freshness(read: Read) -> (Value, Value) {
     }
 }
 
-fn herdr_agents() -> Read {
+pub(crate) fn herdr_agents() -> Read {
     let args = ["agent", "list"];
     let out = child::cli("herdr", OsStr::new("herdr"), &args, READ_TIMEOUT, "")?;
     let v: Value = serde_json::from_str(&out).map_err(|e| format!("herdr agent list: {e}"))?;

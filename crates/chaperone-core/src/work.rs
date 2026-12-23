@@ -28,6 +28,7 @@ use crate::ledger::{
     MIN_LEASE_SECS, Mutation, Payload, Refusal, SOURCES, STATUSES, exists, has_held, lease_held,
 };
 use crate::pipeline::{Phase, sha_prefix_eq};
+use crate::queue;
 
 const ENTITY: &str = "work item";
 /// The gated transition every embedded pipeline runs.
@@ -336,7 +337,7 @@ impl Ledger {
                 "account must be one of {ACCOUNTS:?}, got '{a}'"
             ))));
         }
-        self.write_lane(actor, id, at, dry_run, |_, item| {
+        self.write_lane(actor, id, at, dry_run, |conn, item| {
             use EventKind::*;
             if is_terminal(&item.status) {
                 return Ok(Err(Refusal::InvalidInput(format!(
@@ -392,6 +393,11 @@ impl Ledger {
             }
             if item.status == "queued" {
                 put(&mut p.changed, "status", &item.status, "claimed");
+            }
+            if item.repo_slug.is_none()
+                && let Some(repo) = queue::repo_of(conn, item.source_key.as_deref())?
+            {
+                put(&mut p.changed, "repo_slug", &item.repo_slug, repo);
             }
             for (field, from, to) in [
                 ("worktree_path", &item.worktree_path, &input.worktree_path),
@@ -1319,7 +1325,8 @@ fn action(kind: EventKind, carries_handoff: bool) -> Option<&'static str> {
         PhaseEntered => "update",
         SpecCreated | SpecRevised | SpecApproved | GateDenied | CheckRequested | CheckFinished
         | FindingUpdated | UsageReported | PrMerged | EscapeRecorded | AttentionRecorded
-        | DossierNoted | BacklogPrioritised => {
+        | DossierNoted | BacklogPrioritised | QueueAdded | QueueMoved | QueueRemoved
+        | QueueLimited => {
             return None;
         }
     })
