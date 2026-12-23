@@ -6,7 +6,7 @@ use std::process::Command;
 
 use serde_json::Value;
 
-/// Each lane prints its own pipeline's table: a v21 lane's, a lean4 lane's.
+/// Each lane prints its own pipeline's table: a v21 lane's, a lean5 lane's.
 #[test]
 fn limits_are_the_lanes_pipelines() {
     let dir = tempfile::tempdir().unwrap();
@@ -31,7 +31,7 @@ fn limits_are_the_lanes_pipelines() {
     let v21 = run(&["pipeline", "limits", "--work", "1"]);
     assert_eq!(v21["pipeline"]["id"], "v21");
     assert_eq!(v21["limits"]["review_rounds"], 3);
-    let lean4 = run(&["pipeline", "limits", "--work", "2"]);
-    assert_eq!(lean4["pipeline"]["id"], "lean4");
-    assert_eq!(lean4["limits"]["review_rounds"], 1);
+    let lean5 = run(&["pipeline", "limits", "--work", "2"]);
+    assert_eq!(lean5["pipeline"]["id"], "lean5");
+    assert_eq!(lean5["limits"]["review_rounds"], 1);
 }

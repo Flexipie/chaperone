@@ -1,6 +1,6 @@
 # What differs on lean2, v21 and lean1
 
-Lean4 and lean3 lanes do not need this file.
+Lean5, lean4 and lean3 lanes do not need this file.
 
 ## The bar
 

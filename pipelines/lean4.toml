@@ -1,5 +1,5 @@
-# lean4 (2026-12-12, #432, part of #431) is the default; lean3, lean2, lean1 and v21 stay
-# selectable with `work claim --pipeline <id>`. It is lean3 (lean3.toml says why each of its
+# lean4 (2026-12-12, #432, part of #431) was the default until lean5 (#481) and stays
+# selectable with `work claim --pipeline lean4`. It is lean3 (lean3.toml says why each of its
 # rules is there) with its reviewer at a pinned effort. A new id, not lean3 edited, so `stats`
 # keeps the two apart. What differs:
 # - The lean runner passes `--effort xhigh`: lean3 reviewed at whatever the CLI defaults to
