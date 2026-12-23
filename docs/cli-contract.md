@@ -109,7 +109,7 @@ Every write except `migrate` and `hook` also takes `--agent` and `--session`, an
 | `work handoff` | `<id> [<file>] [--stdin]` | write |
 | `work handoffs` | `<id>` | read |
 | `work events` | `<id>` | read |
-| `work ready` | `<id> [--yes] [--no] [--clear] [--reason]` | write |
+| `work ready` | `<id> [--yes] [--no] [--clear] [--reason] [--by orchestrator\|owner]` | write |
 | `work merged` | `<id> --pr <owner/repo#N> --merge-sha <sha> --head <sha> --merged-at <t> [--patch-id <hex>]` | write |
 | `work sweep-merged` | | write |
 | `work rate` | `<id> clean\|rework\|bad [--note <one line>]` | write |
@@ -129,13 +129,13 @@ Every write except `migrate` and `hook` also takes `--agent` and `--session`, an
 | `spec decide` | `<spec> [--slice <n>] [--key <k>] --question <q> --answer <a> [--where <w>]` | write |
 | `check record` | `--work <id> --check plan_check\|quality_gate\|merge_verdict\|smoke\|kept_tests\|review_round\|size_waiver\|rounds_waiver\|attempts_waiver --head <sha> --outcome ran\|skipped [--reason <r>] [--decision yes\|no] [--findings <n>] [--evidence <file>]... [--run <script>] [--note <text>]` (a `size_waiver` or `rounds_waiver` is refused here, having no `--lines` or `--rounds`: `check waive size` and `check waive rounds` record them; an `attempts_waiver` here is `check waive review`'s, from a session that never held the lane) | write |
 | `check run` | `diff\|tests\|review\|verdict\|plan\|smoke --work <id> [--file <plan>]` | write |
-| `check waive` | `plan --work <id> --reason <r>`, `size --work <id> [--lines <n>] --reason <r>`, `rounds --work <id> --rounds <n> --reason <r>`, `review --work <id> --reason <r>` | write |
-| `check overturn` | `plan\|size --work <id> --reason <r>` | write |
+| `check waive` | `plan --work <id> --reason <r>`, `size --work <id> [--lines <n>] --reason <r>`, `rounds --work <id> --rounds <n> --reason <r>`, `review --work <id> --reason <r>`; each also takes `[--by orchestrator\|owner]` | write |
+| `check overturn` | `plan\|size --work <id> --reason <r> [--by orchestrator\|owner]` | write |
 | `check list` | `--work <id>` | read |
 | `check prune` | | read, removes directories |
 | `verify` | `--work <id> [--smoke <script>]` | write |
 | `pr open` | `--work <id> [--title <t>] [--draft] [--ci-fix]` | write, pushes, calls gh |
-| `merge` | `--work <id> [--head <sha>] [--rating clean\|rework\|bad]` | write, calls gh and herdr |
+| `merge` | `--work <id> [--head <sha>] [--rating clean\|rework\|bad] [--by orchestrator\|owner]` | write, calls gh and herdr |
 | `reviews record` | `--work <id> (--job <daisy job id> \| --none <why>)` | write |
 | `reviews get` | `<job id> [--wait] [--timeout-secs <n>]` (accepted for the path swap; a recorded job answers at once) | read |
 | `review eval` | `--repos <dir> [--set <file>] [--only <name>] [--runs <n>] [--pipeline <id>]` | read, runs review sessions |
@@ -146,7 +146,7 @@ Every write except `migrate` and `hook` also takes `--agent` and `--session`, an
 | `attention record` | `--work <id> --type asked\|answered\|nudged\|sent_back\|revived\|stopped\|prompted --by orchestrator\|owner [--reason <R12 id>] [--round <k>] [--answers <event id>] [--note <one line>] [--idempotency-key]` | write |
 | `finding list` | `--work <id>` | read |
 | `finding dispute` | `<event> <key> --reason <r>` | write |
-| `finding waive` | `<event> <key> --reason <r> --kind <kind> [--ref <ref>]` | write |
+| `finding waive` | `<event> <key> --reason <r> --kind <kind> [--ref <ref>] [--by orchestrator\|owner]` | write |
 | `finding accept` | `<event> <key> --reason <r>` | write |
 | `finding answer` | `<event> <key> --reason <r>` | write |
 | `finding label` | `<event> <key> --outcome wrong\|intentional\|did_not_matter\|fixed [--commit <sha>] --reason <r>` | write |
@@ -268,6 +268,11 @@ earlier review raised on that point is a review finding and is waived on its own
 a finding where a gate fails open on a path a lane can reach: fix it or ask the owner. An
 `accepted` waiver with no `--ref` is listed in `stats` (`accepted_without_ref`).
 
+On a lane whose newest `diff` is high risk (#275, `check run diff`), a `finding waive` of any kind
+from a session that has not held the lane needs `--by owner`, and `--agent orchestrator` is refused
+with it too; the lane's own deferral keeps the rules above. On a low or medium lane, or one with no
+tier measured, `--by` changes nothing.
+
 `finding accept` is new (#221): the lane's answer to a finding of its harness plan check, the
 other being `finding dispute`. It moves an `open` plan check finding to `accepted`, only from a
 session that has held the lane, and is refused on any other check's finding. `--reason` is
@@ -301,7 +306,8 @@ any session that has held the lane, and the verifier never rules on its dispute 
 prints as `dispute` does. `pr open` lists under "Resolved without the owner" each dispute the
 verifier upheld and each `deferred` waiver (its ref and reason), with `finding overturn`, and
 the lane's own plan waiver and size reason (#340), with `check overturn`, and the harness's
-extra review round (#341), with `check waive rounds`. Its Size line adds
+extra review round (#341), with `check waive rounds`. Its Risk line is the diff's tier and why (#275), and
+`How to revert` the revert of the PR's merge, on a high tier with what a revert does not undo. Its Size line adds
 `over the cap of <cap>: <why>` when the diff adds more code lines than the cap a pipeline's
 review asks about (v21 on), the why the newest size waiver's note, or `no reason recorded`.
 With a daisy PR review recorded (#349) it adds `Daisy review: job <job> on <head>, score <score>`
@@ -385,7 +391,7 @@ given), a ref that is not 12 to 64 lowercase hex digits (a check's event id, say
 says what was passed and where the ref is) or a prefix two files share is `invalid_input`, and a
 file whose bytes no longer match its name is `internal`. It never opens the ledger.
 
-`work ready` is the owner's override. It is refused (`invalid_input`) from any session that has held the lane, the same honor-system rule as `check record`. It answers daisy's way: `{id, ready, ready_reason}` from the board (read for that item only), or `{id, ready_override, on_board: false}` for a done or cancelled item.
+`work ready` is the owner's override. It is refused (`invalid_input`) from any session that has held the lane, the same honor-system rule as `check record`, and to an orchestrator above the repo's tier (`merge`, "Risk tiers"; the tier is the newest handoff's commit's). It answers daisy's way: `{id, ready, ready_reason}` from the board (read for that item only), or `{id, ready_override, on_board: false}` for a done or cancelled item.
 
 `work board` is daisy's board shape, `{specs, other}`, one read statement. Its rows are written as they are read to an unlinked, owner-only temp file, so the CLI never holds the whole board; stdout gets the file once the read has ended, so a slow or stalled reader never holds a WAL snapshot, and a ledger error leaves stdout empty. It needs a writable temp dir (`TMPDIR`); without one it fails `internal` with `temp file: ...`. Every open item (not `done` or `cancelled`) is under `other`, ordered by `lane_key`, `lane_pos`, `id`; `specs` stays empty until items are grouped by spec. Each entry is `{item, handoff, ready_override, ready, ready_reason}`: `item` is `work get`'s, `handoff` the newest `work handoffs` row or null, and `ready_override` the newest `work ready` as `{ready, reason, by, at}`, null when there is none or it was cleared. The ready rule is daisy's first steps: the override wins (`marked ready by <agent>: <reason>`); else an item not in `review` is not ready (`status is <s>, not review`); else it is ready only when its newest handoff says ready (`the lane says ready`, else `the lane has not said ready`). A ready handoff exists only past the `handoff` gate, so a later `needs you` handoff unsays it. Ready is also derived at read time: for an item the rule would call ready on the lane's word, the board evaluates the `handoff` gate again on the handoff's `commit` with the facts the lane's events project now, so a record written after the handoff (a NO verdict on that commit, say) unsays it as `the lane said ready, but <gate> no longer holds`. Every gate of the lane's ready row is asked, so a verdict recorded on a newer commit (even a yes) or a review round past the cap unsays it too, and a lane stamped with a pipeline this binary cannot load reads `the lane said ready, but this binary does not know pipeline <id>`. That read writes nothing (no `gate.denied`), leaves the lane's `phase` alone, runs only for those items, and makes no git call. The override is not re-evaluated. Daisy's further steps, a finished review on the PR head and no open thread from a person, need the PR and are the caller's to check; the board does not notice commits pushed after the gated handoff unless a check was recorded on them. `lanes` checks threads for every repo but the review on the head only for repos daisy does not review, so before it reads this board for a daisy-reviewed repo it has to check the review on the head there too. Daisy's other board fields (`pr_head`, `pr_state`, `pr_review`, `local_review`, `linear_outbox`, `threads`, `threads_checked`, `needs_you`) are not emitted.
 
@@ -539,8 +545,8 @@ the tip of another branch on origin whose `gh pr list --head <branch> --state op
 key of the ledger's lane on it in the same repo, as the layer below. A lane with no worktree, a relative or missing
 one, a git call that fails or times out (not marked retryable yet), a numstat past 16 MiB and
 a base profile that is a link or no file, is not TOML (with or without `[diff]`) or whose
-`[diff]`, `[size]`, `[assets]`, `[test_changes]`, `[[companions]]`, `[[review.required]]` or `[review] test_bar` does not load (a required lens
-needs a `name` with no space or `:`, a non-empty `when` and a prompt; a `test_bar` must be text) are `invalid_input` and
+`[diff]`, `[size]`, `[assets]`, `[test_changes]`, `[risk]`, `[[companions]]`, `[[review.required]]` or `[review] test_bar` does not load (a required lens
+needs a `name` with no space or `:`, a non-empty `when` and a prompt; a `test_bar` must be text; `[risk] orchestrator` is `low` or `medium`) are `invalid_input` and
 write nothing. So is a
 commit that breaks a companion rule of the base profile: each `[[companions]]` has a `name`
 (no space or `:`), `when` and `needs` (non-empty glob lists), and a commit that changes a file
@@ -563,7 +569,13 @@ languages' tests are not read. The refusal names each (the first 30); a lane com
 `Test-change: <path> <why>`, the path as the refusal prints it and the why not empty, gives a
 file's reason, which the event and the PR body then show. It does not lower the count. A diff of
 those files past 16 MiB or a trailer log past 1 MiB refuses. A binary older than `[test_changes]`
-ignores it. The per-file list goes to the
+ignores it. The event's `risk` is the commit's tier (#275), from the base profile's `[risk]`:
+`low` and `high`, glob lists, and `orchestrator`, all optional. The first that holds decides: a
+file under `.github/workflows/` or `.chaperone/` is high, whatever the profile says; so is one
+`high` names; so is a test change but `assertion_changed` or `snapshot_changed`, which make it
+medium; a file `low` does not name makes it medium, and so does a commit that changes no file; else it is low.
+With no `[risk]` nothing is low. The lane never sets it: its own edit of the profile is not read
+and is itself high. A binary older than `[risk]` ignores it. The per-file list goes to the
 evidence store before the one `check.finished` that names it is written. It prints what
 `check record` prints.
 
@@ -938,6 +950,9 @@ It prints what `check record` prints.
 the lane; the newest one, the owner's or the harness's extra round, is that lane's limit, in place of the pipeline's. `--rounds` is
 required with `rounds` and refused with `plan` and `size`, as `--lines` is refused with `rounds`.
 
+Every `check waive` and `check overturn` is refused to an orchestrator above the repo's tier on the
+commit the lane is on (`merge`, "Risk tiers").
+
 `check waive review` is the owner's grant of more review sessions on the commit the lane is on
 (#440), for a head whose reviews used `review_attempts` without finishing. It appends one
 `attempts_waiver` the same way (no field but `note`), refused from any session that has held the
@@ -1095,6 +1110,18 @@ handed off done), `already` (the lane was done) or `lane` (its lease is live, so
 off done itself, and a run after the lease lapses finishes it); `told` is true when the prompt
 reached the agent, and `tell_error` says why it did not (else null). `--rating` then rates the
 lane as `work rate` does, and `rating` echoes it (else null). With `done_by` `merge` the output also carries `stopped` or `stop_error`, as `work handoff` to `done` does.
+
+Risk tiers (#275): an orchestrator merges only up to the tier the base profile's `[risk]
+orchestrator` names, `low` (the default) or `medium`; high is always the owner's. The tier and that
+limit are the `risk` of the newest harness `diff` on the handoff head, as `check run diff` stored
+them; a head with none is medium with the limit `low`, so not measured never reads as low. Above
+it, `lane <id> is <tier> risk (<why>): only the owner merges it` is `invalid_input`, just before the
+merge call: a merge GitHub already made is still recorded, as `work merged` and `work
+sweep-merged` record one at any tier. `--by orchestrator|owner` says who the caller acts as,
+default `owner`, and `--agent orchestrator` is the orchestrator whatever `--by` says. It is read as
+declared, as sessions are: a guard for honest agents, not proof of who is asking. `check waive`,
+`check overturn` and `work ready` take the same `--by` and the same limit. A required lens
+(`[[review.required]]`) holds at every tier, and no tier reads CI.
 
 `work rate <id> clean|rework|bad [--note <line>]` (#369) is the owner's rating of a merged lane:
 one `attention.recorded` with `type: rated` (events.md "Attention"), printed as `attention

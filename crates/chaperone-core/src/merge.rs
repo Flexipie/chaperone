@@ -54,6 +54,8 @@ pub fn merged_input(work: i64, pr: &str, head: String, v: &Value) -> MergedInput
 /// Squash-merges `pr` at `head`, the handoff head the owner confirmed
 /// (default: the lane's handoff head), once the ledger and GitHub both
 /// still hold it; a PR already merged at that head is only recorded.
+/// `by` is who the caller says it acts as: an orchestrator does not merge
+/// above the repo's tier ([`crate::risk`]).
 /// `from` names the caller in the done handoff and the prompt; `herdr`
 /// is the CLI the prompt goes through. `Ok(Err(why))` is a refusal,
 /// before any merge; `Ok(Ok(None))`, the PR added to its repo's merge
@@ -67,6 +69,7 @@ pub fn merge(
     work: i64,
     pr: &str,
     head: Option<&str>,
+    by: Option<&str>,
     from: &str,
 ) -> Result<Result<Option<Merged>, String>, String> {
     let read = |e: LedgerError| e.to_string();
@@ -143,6 +146,10 @@ pub fn merge(
             return not(format!("{pr} is recorded as merged but GitHub has it open"));
         }
         "OPEN" => {
+            let refused = ledger.risk_refusal(actor, by, work, handed, "merges it");
+            if let Some(why) = refused.map_err(read)? {
+                return not(why);
+            }
             let queue = merge_queue(&cli, repo, n)?;
             let mut squash = vec!["--squash", "--delete-branch", "--match-head-commit", &oid];
             // gh refuses --delete-branch when the queue merges.

@@ -194,7 +194,8 @@ fn pr_open_creates_the_pr_from_ledger_facts() {
         lane.file("gh.log"),
         [list, create, base, list, edit].concat()
     );
-    let body = "t\n\n- Size: 1 code lines added, 0 removed, and 0 test lines in 1 files\n- Tests: left to CI\n\
+    let body = "t\n\n- Risk: medium (\"lib.rs\" is not in [risk] low)\n\
+         - How to revert: `git revert <the commit this PR merges as>`\n- Size: 1 code lines added, 0 removed, and 0 test lines in 1 files\n- Tests: left to CI\n\
          - Plan check: skipped (waived)\n- Smoke: none\n- Tokens: none recorded\n\nMade by `chaperone pr open` from the ledger.\n";
     assert_eq!(lane.file("body.md"), body);
     assert_eq!(lane.opened(), std::slice::from_ref(&head));
@@ -800,7 +801,7 @@ fn pr_open_closes_a_github_lanes_issue() {
         ("x/y#5", "Closes x/y#5", "Closes x/y#5"),
     ] {
         let lane = lane(&["--source", "github", "--source-id", issue], "");
-        let closes = |line: &str| format!("Tracker: {issue}\n\n{line}\n\n- Size");
+        let closes = |line: &str| format!("Tracker: {issue}\n\n{line}\n\n- Risk");
         assert_eq!(lane.run("lane", &open).0, 1);
         assert!(lane.file("body.md").contains(&closes(created)));
         assert_eq!(lane.run("lane", &open).0, 0);
@@ -942,7 +943,7 @@ fn pr_open_follows_the_base_profiles_pr_rules() {
         "pr list --head feat --state open --json baseRefName --jq .[0].baseRefName // \"\"\n";
     let log = [list, &create, base, list, &recovered, view, base, edit].concat();
     assert_eq!(lane.file("gh.log"), log);
-    let led = "linear: [CORE-12](https://l/CORE-12)\n\nt\n\nTracker: CORE-12\n\n- Size";
+    let led = "linear: [CORE-12](https://l/CORE-12)\n\nt\n\nTracker: CORE-12\n\n- Risk";
     assert!(
         lane.file("body.md").starts_with(led),
         "{}",

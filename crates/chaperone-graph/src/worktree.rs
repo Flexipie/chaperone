@@ -7,6 +7,7 @@ use std::path::Path;
 use std::time::Instant;
 
 use chaperone_core::git::{BASES, Failure, base_commit, git};
+use chaperone_core::risk::Tier;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 
@@ -298,6 +299,26 @@ struct TestChanges {
     snapshots: Vec<String>,
 }
 
+/// `[risk]`, a table of its own as `[size]` is: the globs of low and high
+/// risk files, and the highest tier an orchestrator acts on.
+#[derive(Debug, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct RiskRules {
+    pub low: Vec<String>,
+    pub high: Vec<String>,
+    pub orchestrator: Tier,
+}
+
+impl Default for RiskRules {
+    fn default() -> Self {
+        RiskRules {
+            low: Vec::new(),
+            high: Vec::new(),
+            orchestrator: Tier::Low,
+        }
+    }
+}
+
 /// A `[[companions]]` rule (its own table, so a binary that predates it
 /// still loads `[diff]`): a diff that changes a file `when` names
 /// must change one `needs` names too.
@@ -333,6 +354,7 @@ pub struct BaseCode {
     pub assets: Vec<String>,
     /// `[test_changes] snapshots`: files whose change is a test change.
     pub snapshots: Vec<String>,
+    pub risk: RiskRules,
     pub companions: Vec<Companion>,
     /// `[[review.required]]`: the lenses a review of the files they name needs.
     pub required: Vec<Required>,
@@ -347,7 +369,8 @@ pub struct BaseCode {
 /// The [`BaseCode`] of the base branch's [`REPO_PROFILE`] for the repo
 /// `dir` is in; None when there is none. No `[diff]` names no globs. A
 /// profile that is a link or no file, is not TOML, or whose `[diff]`, `[size]`,
-/// `[assets]`, `[test_changes]`, `[[companions]]`, `[[review.required]]` or `[review] test_bar` (text) does not load refuses, as does a rule
+/// `[assets]`, `[test_changes]`, `[risk]`, `[[companions]]`, `[[review.required]]` or `[review] test_bar` (text) does not load refuses, as do
+/// a `[risk] orchestrator` of high, which is always the owner's, and a rule
 /// with an empty list or a name that is empty or holds a space or `:` (a trailer
 /// names a companion rule, a lens row a required lens), or a blank prompt.
 pub fn code_globs(bin: &Path, dir: &Path, deadline: Instant) -> Result<Option<BaseCode>, Error> {
@@ -381,6 +404,16 @@ pub fn code_globs(bin: &Path, dir: &Path, deadline: Instant) -> Result<Option<Ba
         .transpose()
         .map_err(bad)?
         .map_or_else(Vec::new, |t| t.snapshots);
+    let risk = profile
+        .remove("risk")
+        .map(toml::Value::try_into::<RiskRules>);
+    let risk = risk.transpose().map_err(bad)?.unwrap_or_default();
+    if risk.orchestrator == Tier::High {
+        return Err(Error::Invalid(format!(
+            "profile {}: [risk] orchestrator is low or medium: high is always the owner's",
+            found.at()
+        )));
+    }
     let rules = profile
         .remove("companions")
         .map(toml::Value::try_into::<Vec<Companion>>);
@@ -430,6 +463,7 @@ pub fn code_globs(bin: &Path, dir: &Path, deadline: Instant) -> Result<Option<Ba
         tests,
         assets,
         snapshots,
+        risk,
         companions,
         required,
         test_bar,

@@ -1,0 +1,110 @@
+//! The risk tier of a lane's diff (#275), as `check run diff` stores it,
+//! and what an orchestrator or a fresh agent may do on the lane at it.
+//! Who acts is as declared, like the session rules: a guard for honest agents.
+
+use rusqlite::{OptionalExtension, params};
+use serde::{Deserialize, Serialize};
+
+use crate::ledger::{Actor, Ledger, LedgerError, has_held};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Tier {
+    Low,
+    Medium,
+    High,
+}
+
+impl Tier {
+    pub fn name(self) -> &'static str {
+        match self {
+            Tier::Low => "low",
+            Tier::Medium => "medium",
+            Tier::High => "high",
+        }
+    }
+}
+
+/// The `risk` of a `diff` event.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Risk {
+    pub tier: Tier,
+    /// The path and rule that decided it, on one line.
+    pub why: String,
+    /// The highest tier an orchestrator acts on: `[risk] orchestrator`.
+    pub orchestrator: Tier,
+}
+
+/// Whether the actor is the orchestrator: declared by `by`, or by its agent
+/// name whatever `by` says.
+fn orchestrates(actor: &Actor, by: Option<&str>) -> bool {
+    by == Some("orchestrator") || actor.agent.as_deref() == Some("orchestrator")
+}
+
+impl Ledger {
+    /// The risk of lane `work`'s newest harness diff on `head` (a sha or a
+    /// prefix; empty, on any commit). With none, or one from before the
+    /// tier, medium, and only low is the orchestrator's.
+    pub fn risk(&self, work: i64, head: &str) -> Result<Risk, LedgerError> {
+        let stored: Option<Option<String>> = self
+            .conn()
+            .query_row(
+                "SELECT json_extract(payload_json, '$.risk') FROM events
+                  WHERE lane_id = ?1 AND kind = 'check.finished'
+                    AND json_extract(payload_json, '$.check') = 'diff'
+                    AND json_extract(payload_json, '$.producer.kind') = 'harness'
+                    AND substr(json_extract(payload_json, '$.head_sha'), 1, length(?2)) = ?2
+                  ORDER BY id DESC LIMIT 1",
+                params![work, head],
+                |r| r.get(0),
+            )
+            .optional()?;
+        let risk = stored.flatten().and_then(|r| serde_json::from_str(&r).ok());
+        Ok(risk.unwrap_or_else(|| Risk {
+            tier: Tier::Medium,
+            why: format!("no tier measured: run `chaperone check run diff --work {work}`"),
+            orchestrator: Tier::Low,
+        }))
+    }
+
+    /// Why the actor, acting as `by`, may not do `what` on lane `work` at
+    /// `head`: it is the orchestrator, and the tier is above its limit.
+    pub fn risk_refusal(
+        &self,
+        actor: &Actor,
+        by: Option<&str>,
+        work: i64,
+        head: &str,
+        what: &str,
+    ) -> Result<Option<String>, LedgerError> {
+        if !orchestrates(actor, by) {
+            return Ok(None);
+        }
+        let risk = self.risk(work, head)?;
+        Ok((risk.tier > risk.orchestrator).then(|| refusal(work, &risk, what)))
+    }
+
+    /// Why the actor may not waive a finding of lane `work`: on a high one,
+    /// anyone but the lane, whose deferral has its own rules, needs to
+    /// declare itself the owner.
+    pub fn finding_waive_refusal(
+        &self,
+        actor: &Actor,
+        by: Option<&str>,
+        work: i64,
+    ) -> Result<Option<String>, LedgerError> {
+        let risk = self.risk(work, "")?;
+        let owner = by == Some("owner") && !orchestrates(actor, by);
+        let session = actor.session.as_deref().unwrap_or_default();
+        if risk.tier < Tier::High || owner || has_held(self.conn(), work, session)? {
+            return Ok(None);
+        }
+        let what = "waives its findings, with --by owner";
+        Ok(Some(refusal(work, &risk, what)))
+    }
+}
+
+fn refusal(work: i64, risk: &Risk, what: &str) -> String {
+    let (tier, why) = (risk.tier.name(), &risk.why);
+    format!("lane {work} is {tier} risk ({why}): only the owner {what}")
+}

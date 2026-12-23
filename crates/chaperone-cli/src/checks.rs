@@ -26,6 +26,7 @@ use chaperone_core::merge::{self, Done};
 use chaperone_core::pipeline::{self, Cli, Fact, Pipeline};
 use chaperone_core::plan;
 use chaperone_core::review::{self, Agents, Facts, Planned, Since};
+use chaperone_core::risk::{Risk, Tier};
 use chaperone_core::runner::{Agent, session_var};
 use chaperone_core::slot::{Entry, Held};
 use chaperone_core::stats::{Cohort, Merge, Reverted, reverts, same_commit};
@@ -34,8 +35,8 @@ use chaperone_core::usage::Roots;
 use chaperone_core::verdict;
 use chaperone_core::work::{ACCOUNTS, UpdateInput, WorkItem, is_terminal};
 use chaperone_graph::{
-    Companion, Required, ReviewNotes, case_catalogue, code_globs, commands_in, declares, glob,
-    pr_rules, review_notes,
+    Companion, Required, ReviewNotes, RiskRules, case_catalogue, code_globs, commands_in, declares,
+    glob, pr_rules, review_notes,
 };
 use serde_json::{Map, Value, json};
 
@@ -60,6 +61,10 @@ const NOT_CODE: [&str; 2] = ["docs/**", "**/*.md"];
 const SNAPSHOTS: [&str; 2] = ["**/*.snap", "**/__snapshots__/**"];
 /// Of a commit's test changes, the rows a payload and a refusal hold.
 const TEST_CHANGES: usize = 30;
+/// Files that are high risk whatever the base profile's `[risk]` says.
+const ALWAYS_HIGH: [&str; 2] = [".github/workflows/**", ".chaperone/**"];
+/// The test changes that make a commit at least medium risk; the rest, which weaken a test, high.
+const CHANGED_ONLY: [&str; 2] = ["assertion_changed", "snapshot_changed"];
 /// The git calls that read the lane's commit, its tree and its numstat.
 const RUN_TIMEOUT: Duration = Duration::from_secs(10);
 /// `check run tests`, when the profile names no `timeout_secs`.
@@ -153,6 +158,7 @@ pub fn check(ledger: &Ledger, db: &Path, cmd: CheckCmd) -> Result<Outcome, CliEr
             lines,
             rounds,
             reason,
+            by,
             actor,
         } => {
             let limit = match (kind, lines, rounds) {
@@ -176,7 +182,11 @@ pub fn check(ledger: &Ledger, db: &Path, cmd: CheckCmd) -> Result<Outcome, CliEr
                 })?;
             }
             let head = lane_head(&item)?;
-            let actor = actor.resolve();
+            let (actor, by) = (actor.resolve(), by.by.as_deref());
+            let what = "waives its checks";
+            if let Some(why) = ledger.risk_refusal(&actor, by, work, &head, what)? {
+                return Err(refuse(why));
+            }
             match limit {
                 Some((waiver, n)) => {
                     one(ledger.limit_waive(&actor, work, &head, waiver, n, &reason)??)
@@ -188,6 +198,7 @@ pub fn check(ledger: &Ledger, db: &Path, cmd: CheckCmd) -> Result<Outcome, CliEr
             kind,
             work,
             reason,
+            by,
             actor,
         } => {
             let check = match kind {
@@ -195,7 +206,12 @@ pub fn check(ledger: &Ledger, db: &Path, cmd: CheckCmd) -> Result<Outcome, CliEr
                 OverturnKind::Size => SIZE_WAIVER.0,
             };
             let head = lane_head(&ledger.work_get(work, &ledger.now()?)??)?;
-            one(ledger.check_overturn(&actor.resolve(), work, &head, check, &reason)??)
+            let (actor, by) = (actor.resolve(), by.by.as_deref());
+            let what = "overturns its waivers";
+            if let Some(why) = ledger.risk_refusal(&actor, by, work, &head, what)? {
+                return Err(refuse(why));
+            }
+            one(ledger.check_overturn(&actor, work, &head, check, &reason)??)
         }
         CheckCmd::List { work } => items(ledger.lane_checks(work)?),
         CheckCmd::Prune => one(sweep(ledger, db)?),
@@ -900,6 +916,7 @@ pub fn merge(
     work: i64,
     head: Option<String>,
     rating: Option<String>,
+    by: Option<&str>,
     actor: &Actor,
 ) -> Result<Outcome, CliError> {
     let item = ledger.work_get(work, &ledger.now()?)??;
@@ -907,7 +924,8 @@ pub fn merge(
         .pr_ref
         .ok_or_else(|| refuse(format!("work item {work} has no PR")))?;
     let (gh, herdr, head) = (OsStr::new("gh"), OsStr::new("herdr"), head.as_deref());
-    let merged = merge::merge(ledger, actor, gh, herdr, work, &pr, head, "chaperone merge")
+    let from = "chaperone merge";
+    let merged = merge::merge(ledger, actor, gh, herdr, work, &pr, head, by, from)
         .map_err(CliError::Internal)?
         .map_err(refuse)?;
     let Some(merged) = merged else {
@@ -1176,8 +1194,17 @@ fn pr_body(
         let why = size_why.unwrap_or_else(|| "no reason recorded".into());
         format!(", over the cap of {cap}: {why}")
     });
+    let [tier, why] = ["tier", "why"].map(|k| diff["risk"][k].as_str().unwrap_or_default());
+    let undo = match tier {
+        "high" => {
+            ", then undo by hand what a revert does not: data already migrated, a profile or \
+                   workflow already in use"
+        }
+        _ => "",
+    };
     body += &format!(
-        "- Size: {} code lines added{removed} and {} test lines in {} files{assets}{over}\n\
+        "- Risk: {tier} ({why})\n- How to revert: `git revert <the commit this PR merges as>`{undo}\n\
+         - Size: {} code lines added{removed} and {} test lines in {} files{assets}{over}\n\
          {tests}- Tests: left to CI\n- Plan check: {plan}\n- Smoke: {}\n{skips}{reviewed}- Tokens: {tokens}\n{hand}{open}\n\
          Made by `chaperone pr open` from the ledger.\n",
         diff["code_lines"],
@@ -1394,10 +1421,12 @@ fn run_diff(ledger: &Ledger, db: &Path, work: i64, actor: &Actor) -> Result<Outc
     let found = code_globs(Path::new("git"), &wt, Instant::now() + RUN_TIMEOUT)?;
     // The profile says what code is, so a changed one measures again; so
     // does a record from before `code_lines` counted added lines only or
-    // test changes were read, and one of a stack's layer before its PR was
+    // test changes or the risk tier were read, and one of a stack's layer before its PR was
     // based on the layer below.
-    let measure = |f: &chaperone_graph::BaseCode| format!("{}+added+tc1", f.hash);
-    let mut profile = found.as_ref().map_or_else(|| "added+tc1".into(), measure);
+    let measure = |f: &chaperone_graph::BaseCode| format!("{}+added+tc1+risk1", f.hash);
+    let mut profile = found
+        .as_ref()
+        .map_or_else(|| "added+tc1+risk1".into(), measure);
     if base.starts_with("refs/remotes/") {
         profile += &format!("+{base}");
     }
@@ -1439,6 +1468,10 @@ fn run_diff(ledger: &Ledger, db: &Path, work: i64, actor: &Actor) -> Result<Outc
         (
             "test_changes_truncated".into(),
             json!(changes.len() > TEST_CHANGES),
+        ),
+        (
+            "risk".into(),
+            json!(risk(&files, &changes, found.as_ref().map(|f| &f.risk))),
         ),
     ]);
     // One row per line: the store keeps a long text's end, and a cut list
@@ -1485,6 +1518,42 @@ fn run_diff(ledger: &Ledger, db: &Path, work: i64, actor: &Actor) -> Result<Outc
             .insert("smoke_carried_from".into(), json!(from));
     }
     one(ledger.check_run(actor, &input)??)
+}
+
+/// The tier of a commit that changes `files` and does `changes` to tests
+/// its base had, by the base profile's `[risk]`. High wins over low; a
+/// commit is low only when every file it changes is.
+fn risk(files: &[ChangedFile], changes: &[Value], rules: Option<&RiskRules>) -> Risk {
+    let (low, high) = rules.map_or((&[][..], &[][..]), |r| (&r.low, &r.high));
+    let is = |f: &ChangedFile, globs: &[String]| globs.iter().any(|g| glob(g, &f.path));
+    let always = |f: &&ChangedFile| ALWAYS_HIGH.iter().any(|g| glob(g, &f.path));
+    let mut weakened = changes
+        .iter()
+        .filter(|c| !CHANGED_ONLY.iter().any(|k| c["kind"] == *k));
+    let test = |c: &Value| {
+        let kind = c["kind"].as_str().unwrap_or_default();
+        format!("{kind} in {}", c["path"])
+    };
+    let (tier, why) = if let Some(f) = files.iter().find(always) {
+        (Tier::High, format!("{:?} is always high", f.path))
+    } else if let Some(f) = files.iter().find(|f| is(f, high)) {
+        (Tier::High, format!("{:?} is in [risk] high", f.path))
+    } else if let Some(c) = weakened.next() {
+        (Tier::High, test(c))
+    } else if let Some(c) = changes.first() {
+        (Tier::Medium, test(c))
+    } else if let Some(f) = files.iter().find(|f| !is(f, low)) {
+        (Tier::Medium, format!("{:?} is not in [risk] low", f.path))
+    } else if files.is_empty() {
+        (Tier::Medium, "no file changed".into())
+    } else {
+        (Tier::Low, "every file is in [risk] low".into())
+    };
+    Risk {
+        tier,
+        why,
+        orchestrator: rules.map_or(Tier::Low, |r| r.orchestrator),
+    }
 }
 
 /// Whether `git diff` from `from` to `head` changes no code file but those `tests` names; a
@@ -3259,7 +3328,15 @@ pub fn scan_reverts(ledger: &Ledger, actor: &Actor, merges: Vec<Merge>) -> Resul
 pub fn finding(ledger: &Ledger, cmd: FindingCmd, meta: &mut Meta) -> Result<Outcome, CliError> {
     let (status, args, waiver) = match cmd {
         FindingCmd::Dispute(args) => ("disputed", args, None),
-        FindingCmd::Waive(w) => ("waived", w.finding, Some((w.kind, w.reference))),
+        FindingCmd::Waive(w) => {
+            let (actor, by) = (w.finding.actor.resolve(), w.by.as_deref());
+            if let Some(lane) = ledger.finding_lane(w.finding.event, &w.finding.key)?
+                && let Some(why) = ledger.finding_waive_refusal(&actor, by, lane)?
+            {
+                return Err(refuse(why));
+            }
+            ("waived", w.finding, Some((w.kind, w.reference)))
+        }
         FindingCmd::Accept(args) => ("accepted", args, None),
         FindingCmd::Answer(args) => ("answered", args, None),
         FindingCmd::Overturn(args) => ("verified", args, None),

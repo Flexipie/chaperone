@@ -96,8 +96,19 @@ fn run(cli: Cli, meta: &mut Meta) -> Result<Outcome, CliError> {
             work,
             head,
             rating,
+            by,
             actor,
-        } => checks::merge(&Ledger::open(&path)?, work, head, rating, &actor.resolve()),
+        } => {
+            let ledger = Ledger::open(&path)?;
+            checks::merge(
+                &ledger,
+                work,
+                head,
+                rating,
+                by.by.as_deref(),
+                &actor.resolve(),
+            )
+        }
         Cmd::Reviews(cmd) => checks::reviews(&Ledger::open(&path)?, cmd),
         Cmd::Review(ReviewCmd::Eval {
             set,

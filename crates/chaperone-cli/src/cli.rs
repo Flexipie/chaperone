@@ -139,6 +139,8 @@ pub enum Cmd {
         #[arg(long, value_parser = PossibleValuesParser::new(RATINGS))]
         rating: Option<String>,
         #[command(flatten)]
+        by: ByArgs,
+        #[command(flatten)]
         actor: ActorArgs,
     },
     #[command(subcommand)]
@@ -340,6 +342,16 @@ impl Cmd {
             | Cmd::Uninstall => None,
         }
     }
+}
+
+/// Who the caller acts as, where the lane's risk tier limits the orchestrator.
+#[derive(Args, Debug, Clone)]
+pub struct ByArgs {
+    /// Who you act as (default: owner). The orchestrator, which --agent
+    /// orchestrator always is, is refused above the base profile's `[risk]
+    /// orchestrator` tier (low without one)
+    #[arg(long, value_parser = PossibleValuesParser::new(ATTENTION_BY))]
+    pub by: Option<String>,
 }
 
 /// Who is acting. Every write needs the (agent, session) pair; the ledger
@@ -608,6 +620,8 @@ pub enum WorkCmd {
         #[arg(long)]
         dry_run: bool,
         #[command(flatten)]
+        by: ByArgs,
+        #[command(flatten)]
         actor: ActorArgs,
     },
     /// One item with its lease state
@@ -826,6 +840,8 @@ pub enum CheckCmd {
         #[arg(long)]
         reason: String,
         #[command(flatten)]
+        by: ByArgs,
+        #[command(flatten)]
         actor: ActorArgs,
     },
     /// Overturn a plan waiver or a size reason: the plan gate fails again,
@@ -838,6 +854,8 @@ pub enum CheckCmd {
         /// Why; one line, kept on the event and redacted at write
         #[arg(long)]
         reason: String,
+        #[command(flatten)]
+        by: ByArgs,
         #[command(flatten)]
         actor: ActorArgs,
     },
@@ -1094,6 +1112,10 @@ pub struct WaiveArgs {
     /// issue; one line of at most 500 characters
     #[arg(long = "ref", value_name = "REF")]
     pub reference: Option<String>,
+    /// Who you act as. On a high-risk lane any session but the lane's own
+    /// needs `owner` here, and --agent orchestrator is refused with it too
+    #[arg(long, value_parser = PossibleValuesParser::new(ATTENTION_BY))]
+    pub by: Option<String>,
 }
 
 /// A label: the finding, its outcome and why
