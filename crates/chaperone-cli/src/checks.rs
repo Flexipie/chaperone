@@ -928,7 +928,17 @@ pub fn merge(
         .ok_or_else(|| refuse(format!("work item {work} has no PR")))?;
     if orchestrates(actor, by) {
         let _lock = ledger::lock_lane(db, work)??;
-        run_diff(ledger, db, work, actor)?;
+        let gates = ledger.lane_page(work)?.gates;
+        let handed = gates.and_then(|g| g.head).unwrap_or_default();
+        if let Outcome::One(rec) = run_diff(ledger, db, work, actor)?
+            && let Some(tip) = rec["payload"]["head_sha"].as_str()
+            && !tip.starts_with(&handed)
+        {
+            return Err(refuse(format!(
+                "the lane's branch is at {tip}, past its handoff's {handed}, so its risk cannot be \
+                 measured: only the owner merges it"
+            )));
+        }
     }
     let (gh, herdr, head) = (OsStr::new("gh"), OsStr::new("herdr"), head.as_deref());
     let from = "chaperone merge";

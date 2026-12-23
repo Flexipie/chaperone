@@ -827,17 +827,17 @@ fn an_orchestrator_merges_up_to_the_repos_tier() {
     let (ok, out) = lane.run("orchestrator", &MERGE);
     assert!(ok && out["merge_sha"] == "e".repeat(40), "{out}");
 
-    // The lane moved to a low commit after its handoff, whose own has no tier.
+    // The lane moved past its handoff, whose tier is then not measured again.
     let lane = Risky::new();
-    lane.base("[risk]\nlow = [\"docs/**\"]\n");
-    lane.git(&["checkout", "-qB", "feat", "refs/remotes/origin/main"]);
-    std::fs::create_dir(lane.dir.path().join("wt/docs")).unwrap();
-    std::fs::write(lane.dir.path().join("wt/docs/a.md"), "x\n").unwrap();
-    lane.git(&["add", "."]);
-    lane.git(&["commit", "-qm", "docs"]);
-    let (_, out) = lane.run("lane", &measure);
-    assert_eq!(out["payload"]["risk"]["tier"], "low", "{out}");
-    lane.refused("orchestrator", &MERGE, "lane 1 is medium risk (no tier");
+    lane.base(allows);
+    assert!(lane.run("lane", &measure).0);
+    lane.git(&["commit", "-q", "--allow-empty", "-m", "more"]);
+    lane.base("[risk]\norchestrator = \"low\"\n");
+    let (ok, err) = lane.run("orchestrator", &MERGE);
+    let said = err["message"].as_str().unwrap_or_default();
+    assert!(!ok && said.contains("past its handoff's"), "{err}");
+    let log = std::fs::read_to_string(lane.dir.path().join("gh.log"));
+    assert!(log.is_err(), "{log:?}");
 }
 
 /// The waivers, overturns and ready override that are the owner's follow
@@ -854,6 +854,9 @@ fn an_orchestrator_waives_up_to_the_repos_tier() {
         &["work", "ready", "1", "--yes"],
     ];
     let calls = calls.map(|c| [c, &["--reason", "r"]].concat());
+    // Another commit's tier is not this one's.
+    lane.diff(&"a".repeat(40), "low", "medium");
+    lane.refused("orchestrator", &calls[0], "is medium risk (no tier");
     lane.diff(&lane.head, "medium", "low");
     for args in &calls {
         lane.refused("orchestrator", args, "lane 1 is medium risk (w): only the");

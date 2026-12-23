@@ -1115,7 +1115,8 @@ Risk tiers (#275): an orchestrator merges only up to the tier the base profile's
 orchestrator` names, `low` (the default) or `medium`; high is always the owner's. The tier and that
 limit are the `risk` of the newest harness `diff` on the handoff head, as `check run diff` stored
 them. `merge` runs that diff first for an orchestrator, under the lane's run lock (a `check run diff`
-that refuses, its worktree gone say, refuses the merge), so a `[risk]` tightened on the base after the
+that refuses, its worktree gone say, refuses the merge, and so does a branch tip that is not the
+handoff head), so a `[risk]` tightened on the base after the
 lane was verified holds; the waivers read it as last measured. A head with none is medium with the limit `low`, so not measured never reads as low. Above
 it, `lane <id> is <tier> risk (<why>): only the owner merges it` is `invalid_input`, just before the
 merge call: a merge GitHub already made is still recorded, as `work merged` and `work
