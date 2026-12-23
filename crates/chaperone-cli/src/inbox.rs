@@ -71,6 +71,9 @@ fn tell(ledger: &Ledger, id: i64, work: i64) -> Result<(), String> {
     let (question, answer) = asked
         .and_then(|q| Some((q, q.answer.as_ref()?)))
         .ok_or("the lane ended")?;
+    if !answer.unread {
+        return Err("the lane has read it".into());
+    }
     let item = ledger
         .work_get(work, &ledger.now().map_err(read)?)
         .map_err(read)?

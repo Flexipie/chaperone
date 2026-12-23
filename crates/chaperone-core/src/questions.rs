@@ -4,6 +4,7 @@
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::Serialize;
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 
 use crate::checks::{Recorded, check_event, invalid, one_line, recorded};
 use crate::ledger::{
@@ -58,7 +59,8 @@ impl Question {
 
 impl Ledger {
     /// The questions of every open lane, oldest first; with `lane`, only of
-    /// that work item and of the lanes that agent and session hold.
+    /// that work item, unless the session lost it to another, and of the
+    /// lanes that agent and session hold.
     pub fn questions(&self, lane: Option<(i64, &Actor)>) -> Result<Vec<Question>, LedgerError> {
         let mut stmt = self.conn().prepare(&format!(
             "SELECT q.id, l.id, l.source_id, l.repo_slug, q.at, q.payload_json, a.at, a.payload_json,
@@ -69,7 +71,10 @@ impl Ledger {
              FROM lanes l JOIN events q ON q.lane_id = l.id AND {ASKED}
              LEFT JOIN events a ON a.id = {ANSWER}
              WHERE l.status NOT IN ('done', 'cancelled')
-               AND (?1 IS NULL OR l.id = ?1 OR (l.agent = ?2 AND l.session = ?3))
+               AND (?1 IS NULL OR (l.agent = ?2 AND l.session = ?3)
+                 OR (l.id = ?1 AND (l.session IS NULL OR NOT EXISTS (SELECT 1 FROM events
+                   WHERE lane_id = l.id AND kind IN ('lane.claimed', 'lane.taken_over')
+                     AND actor_session = ?3))))
              ORDER BY q.id"
         ))?;
         let actor = lane.map(|(_, a)| a);
@@ -120,7 +125,8 @@ impl Ledger {
     }
 
     /// The one answer to question `id`. `by` says whose it is, an
-    /// orchestrator passing on the owner's; default, the actor's own.
+    /// orchestrator passing on the owner's; default, the actor's own. The
+    /// same answer again replays, so a prompt that failed can be sent again.
     pub fn question_answer(
         &self,
         actor: &Actor,
@@ -142,10 +148,13 @@ impl Ledger {
         if !one_line(text) {
             return invalid("an answer is one non-blank line of at most 500 characters".into());
         }
+        let by = by.unwrap_or(own);
+        let digest = Sha256::digest(format!("{by}:{text}"));
+        let key = format!("attention:answer:{id}:{digest:x}");
         let mut lane = None;
         let (applied, _) = self.apply_planned(
             actor,
-            None,
+            Some(&key),
             None,
             false,
             |conn, _| {
@@ -173,7 +182,9 @@ impl Ledger {
                 if has_held(conn, work, actor.session.as_deref().unwrap_or_default())? {
                     return invalid("a lane does not answer its own question".into());
                 }
-                if let Some(first) = first_answer(conn, id)? {
+                if let Some((first, stored)) = first_answer(conn, id)?
+                    && stored.as_ref() != Some(&key)
+                {
                     return Ok(Err(Refusal::Conflict {
                         entity: "question",
                         message: format!("question {id} is already answered, {first}"),
@@ -183,7 +194,7 @@ impl Ledger {
                 let mut payload = Payload::default();
                 payload.rest.extend([
                     ("type".into(), json!("answered")),
-                    ("by".into(), json!(by.unwrap_or(own))),
+                    ("by".into(), json!(by)),
                     ("answers".into(), json!(id)),
                     ("note".into(), json!(text)),
                     ("to_lane".into(), json!(true)),
@@ -220,15 +231,16 @@ impl Ledger {
             ]);
             let key = format!("attention:{}:read:{}", q.work_id, q.id);
             let event = check_event(EventKind::AttentionRecorded, q.work_id, payload);
-            let (applied, _) = self.apply_planned(
+            let marked = self.apply_planned(
                 actor,
                 Some(&key),
                 None,
                 false,
                 |_, _| Ok(Ok(event)),
                 |_, _, _| Ok(()),
-            )?;
-            if matches!(applied, Applied::Committed(_)) {
+            );
+            // Never `?`: the answers already marked would be lost.
+            if matches!(marked, Ok((Applied::Committed(_), _))) {
                 told.push(q.told(answer));
             }
         }
@@ -252,16 +264,20 @@ impl Ledger {
     }
 }
 
-fn first_answer(conn: &Connection, id: i64) -> Result<Option<String>, LedgerError> {
+/// The first answer in words, and its idempotency key.
+fn first_answer(
+    conn: &Connection,
+    id: i64,
+) -> Result<Option<(String, Option<String>)>, LedgerError> {
     Ok(conn
         .query_row(
             &format!(
                 "SELECT 'by the ' || json_extract(a.payload_json, '$.by') || ' at ' || a.at || ': '
-                   || json_extract(a.payload_json, '$.note')
+                   || json_extract(a.payload_json, '$.note'), a.idempotency_key
                  FROM events q JOIN events a ON a.id = {ANSWER} WHERE q.id = ?1"
             ),
             [id],
-            |r| r.get(0),
+            |r| Ok((r.get(0)?, r.get(1)?)),
         )
         .optional()?)
 }

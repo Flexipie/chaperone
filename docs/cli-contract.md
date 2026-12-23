@@ -233,7 +233,8 @@ the blocker or `needs you` text of a lane with a question listed is not repeated
 
 `answer` records the question's one answer, then tells the lane. It refuses an agent other than `owner`,
 `owner-ui` and `orchestrator`, a session that has held the lane, and a closed question (`invalid_input`), an
-unknown id (`not_found`), and a second answer (`conflict`, the message holding the first). Read as
+unknown id (`not_found`), and a second answer (`conflict`, the message holding the first). The same
+answer again replays and prompts a lane that has not read it, for a prompt that failed. Read as
 declared, as sessions are. With no agent and no session set it acts as `owner`, session `cli`.
 `--by orchestrator|owner` says whose answer it is (default: the agent's own). Then `herdr agent list`, and when the lane's agent is `idle` or `done`, `herdr
 agent prompt <agent> "Chaperone (answer <id>), from the <by>: <text> The question was: <question>"`. It prints the record with
@@ -1194,7 +1195,7 @@ started on, #387); when `$CHAPERONE_WORK` is not a number, or the lane is unknow
 it prints nothing (but `stop` on a done lane, below) and exits 0, as on most errors. It prints the hook's own JSON, not an envelope,
 and opens the ledger read-only for every event but `stop-failure` and `prompt` (and `stop`'s usage write and an answer's `read`, below). `session-start` prints `additionalContext`: the lane's id, title,
 status, pipeline, branch, head, PR, the ready gates not passing yet (as the lane page reads them)
-and the lane's commands, then each answer (`chaperone answer`) the lane, or another open lane this agent and session hold, has not read. `stop` blocks with those too, `stop_hook_active` or not. Each is first marked `read` (events.md, Attention), so it is handed over once; one that cannot be marked (a busy ledger, `DAISY_CLI_READONLY=1`) waits for the next hook. `pre-bash` splits a Bash `tool_input.command` at `&&`, `||`, `;`, `|`, newlines,
+and the lane's commands, then each answer (`chaperone answer`) the lane (unless this session lost it to another's claim), or another open lane this agent and session hold, has not read. `stop` blocks with those too, `stop_hook_active` or not. Each is first marked `read` (events.md, Attention), so it is handed over once; one that cannot be marked (a busy ledger, `DAISY_CLI_READONLY=1`) waits for the next hook. `pre-bash` splits a Bash `tool_input.command` at `&&`, `||`, `;`, `|`, newlines,
 `$(`, parentheses and backticks, drops each part's leading `VAR=value` words, and denies a part
 that starts `gh pr merge` or `chaperone work ready` with `--yes` later in it, naming the command to
 run instead. A lane may open or edit its PR with gh when `pr open` will not; it records the PR in its ready handoff's

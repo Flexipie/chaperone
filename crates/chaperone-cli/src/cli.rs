@@ -74,8 +74,9 @@ pub enum Cmd {
         #[arg(long)]
         json: bool,
     },
-    /// Answer a question once (a second answer is a conflict that shows the
-    /// first), then prompt the lane through herdr when its agent is idle;
+    /// Answer a question once (another answer is a conflict that shows the
+    /// first; the same one again prompts a lane that has not read it), then
+    /// prompt the lane through herdr when its agent is idle;
     /// else the lane's next session-start or stop hook hands it over. For the
     /// owner (the default with no agent and session set) or an orchestrator
     Answer {

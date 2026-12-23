@@ -220,6 +220,55 @@ fn refusals_write_nothing() {
     assert!(s.refused("owner", &answer).1.contains("closed"));
 }
 
+/// A prompt that failed is sent again by the same answer, until it is read.
+#[test]
+fn the_same_answer_prompts_again_until_it_is_read() {
+    let s = Setup::new(1);
+    let id = s.ask("1", "Cut the export?");
+    let answer = || s.ok("owner", &["answer", &id, "Yes, cut."])["told"].clone();
+    assert_eq!(answer(), false);
+    let events = s.events();
+    s.agent_is("idle");
+    assert_eq!(answer(), true);
+    assert_eq!(s.events(), events);
+    s.hook("session-start", json!({}), &[]);
+    assert_eq!(answer(), false);
+    assert_eq!(s.prompts().lines().count(), 1);
+}
+
+#[test]
+fn a_session_that_lost_the_lane_does_not_take_its_answer() {
+    let s = Setup::new(1);
+    let id = s.ask("1", "Cut the export?");
+    s.ok("lane-b", &["work", "claim", "1", "--takeover"]);
+    s.ok("owner", &["answer", &id, "Yes, cut."]);
+    assert_eq!(s.hook("stop", json!({}), &[]), "");
+    let new = [("DAISY_AGENT", "lane-b"), ("DAISY_SESSION", "lane-b")];
+    assert!(s.hook("stop", json!({}), &new).contains("Yes, cut."));
+}
+
+/// The second answer's `read` fails to write: the first is still handed
+/// over, and the second waits.
+#[test]
+fn one_answer_that_cannot_be_marked_does_not_lose_another() {
+    let s = Setup::new(1);
+    let (a, b) = (s.ask("1", "First?"), s.ask("1", "Second?"));
+    s.ok("owner", &["answer", &a, "one."]);
+    s.ok("owner", &["answer", &b, "two."]);
+    let db = rusqlite::Connection::open(&s.db).unwrap();
+    db.execute_batch(&format!(
+        "CREATE TRIGGER t BEFORE INSERT ON events
+           WHEN json_extract(NEW.payload_json, '$.type') = 'read'
+             AND json_extract(NEW.payload_json, '$.answers') = {b}
+         BEGIN SELECT RAISE(ABORT, 'no'); END"
+    ))
+    .unwrap();
+    let out = s.hook("stop", json!({}), &[]);
+    assert!(out.contains("one.") && !out.contains("two."), "{out}");
+    db.execute_batch("DROP TRIGGER t").unwrap();
+    assert!(s.hook("stop", json!({}), &[]).contains("two."));
+}
+
 /// Questions, then a ready lane, then a blocked one, `needs you` text and a
 /// stopped one, which leaves with the lane's next fact.
 #[test]
