@@ -567,14 +567,7 @@ fn with_diff(facts: &Facts, from: &str, title: &str, diff: &str) -> (String, boo
         .collect();
     text += &fenced("", &files);
     let diff = &without(diff, &facts.skipped);
-    // A newline is never inside a character, so the cut is not either.
-    let end = match diff.len() > PROMPT_DIFF_BYTES {
-        true => diff.as_bytes()[..PROMPT_DIFF_BYTES]
-            .iter()
-            .rposition(|b| *b == b'\n')
-            .map_or(0, |i| i + 1),
-        false => diff.len(),
-    };
+    let end = whole_lines(diff, PROMPT_DIFF_BYTES).len();
     text += "\n";
     text += title;
     if end < diff.len() {
@@ -588,9 +581,19 @@ fn with_diff(facts: &Facts, from: &str, title: &str, diff: &str) -> (String, boo
     (text, end < diff.len())
 }
 
+/// The start of `text`, at most `cap` bytes, cut after a newline.
+pub(crate) fn whole_lines(text: &str, cap: usize) -> &str {
+    if text.len() <= cap {
+        return text;
+    }
+    // A newline is never inside a character, so the cut is not either.
+    let end = text.as_bytes()[..cap].iter().rposition(|b| *b == b'\n');
+    &text[..end.map_or(0, |i| i + 1)]
+}
+
 /// `diff` without the files of `paths`, whose headers git writes
 /// `diff --git a/<path> b/<path>`; a path git quotes stays in.
-fn without(diff: &str, paths: &[String]) -> String {
+pub(crate) fn without(diff: &str, paths: &[String]) -> String {
     let mut kept = true;
     let mut keep = |line: &&str| {
         if let Some(header) = line.strip_prefix("diff --git ") {
@@ -1445,6 +1448,13 @@ pub fn recheck(
 /// The severities a [`recheck`] raises.
 const RAISED: [&str; 2] = ["blocker", "risk"];
 
+/// The new file's first line of the hunk `@@ -a,b +c,d @@`: c.
+pub(crate) fn hunk_start(header: &str) -> u64 {
+    let new = header.split(' ').nth(2).unwrap_or_default();
+    let start = new.trim_start_matches('+').split(',').next();
+    start.and_then(|n| n.parse().ok()).unwrap_or(0)
+}
+
 /// The lines `diff` adds, each `(path, line)` in the new file.
 fn added_lines(diff: &str) -> BTreeSet<(String, u64)> {
     let mut added = BTreeSet::new();
@@ -1454,11 +1464,8 @@ fn added_lines(diff: &str) -> BTreeSet<(String, u64)> {
             (path, hunk) = (None, false);
         } else if !hunk && let Some(p) = l.strip_prefix("+++ ") {
             path = (p != "/dev/null").then(|| p.strip_prefix("b/").unwrap_or(p).to_string());
-        } else if let Some(range) = l.strip_prefix("@@ ") {
-            // `-a,b +c,d @@`: the new file's lines start at c.
-            let new = range.split(' ').nth(1).unwrap_or_default();
-            let start = new.trim_start_matches('+').split(',').next();
-            (line, hunk) = (start.and_then(|n| n.parse().ok()).unwrap_or(0), true);
+        } else if l.starts_with("@@ ") {
+            (line, hunk) = (hunk_start(l), true);
         } else if hunk {
             match l.as_bytes().first() {
                 Some(b'+') => {

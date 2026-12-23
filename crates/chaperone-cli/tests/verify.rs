@@ -3526,3 +3526,122 @@ fn verify_runs_a_declared_smoke_unless_one_is_carried() {
     let out = lane.verify();
     assert!(!checks(&out).contains(&"smoke".into()), "{out}");
 }
+
+/// Claude's runs on lean6: the comments session answers `rulings`, the docs session `lines`,
+/// and the review says yes with `findings`.
+fn tidied(rulings: Value, lines: Value, findings: Value) -> Value {
+    let mut runs = lean("yes", findings, json!([]));
+    let first = runs.as_array_mut().unwrap();
+    first.insert(0, says("# Tidy: comments", json!({"comments": rulings})));
+    first.insert(1, says("# Tidy: lines", json!({"lines": lines})));
+    runs
+}
+
+fn ruling(id: &str, verdict: &str) -> Value {
+    json!({"id": id, "why": "w", "verdict": verdict, "text": ""})
+}
+
+/// A lean6 lane whose one commit writes `lib` to lib.rs.
+fn tidy_lane(runs: Value, lib: &str) -> Lane {
+    let lane = claimed_in("lean6", runs, "");
+    lane.plan("1. do it\n");
+    commit_lib(&lane, lib);
+    lane
+}
+
+/// `verify` with a smoke script that passes.
+fn smoked(l: &Lane) -> Value {
+    std::fs::write(l.wt.join("smoke.sh"), "true\n").unwrap();
+    let (code, out) = l.run("lane", &["verify", "--work", "1", "--smoke", "smoke.sh"]);
+    assert_eq!(code, 0, "{out}");
+    out
+}
+
+/// case tidy-lists-once and case tidy-path-outside: what the tidy sessions list stops verify
+/// before the smoke and the review, less a line that is not in the checkout; after the fix
+/// commit no tidy session starts and the lane goes to ready.
+#[test]
+fn a_tidy_list_stops_verify_once_before_the_review() {
+    let line =
+        |path: &str, line: u64| json!({"path": path, "line": line, "quote": "q", "now": "n"});
+    let lines = json!([
+        line("lib.rs", 1),
+        line("lib.rs", 99),
+        line("../ledger.db", 1),
+        line("/etc/hosts", 1)
+    ]);
+    let rulings = json!([ruling("c1", "cut"), ruling("c2", "keep")]);
+    let lane = tidy_lane(
+        tidied(rulings, lines, json!([])),
+        "a\n// b is two\nb\n// kept\nc\n",
+    );
+    let out = smoked(&lane);
+    assert_eq!(steps(&out), [("tidy".into(), false, false)], "{out}");
+    let items = out["stopped"]["items"].as_array().unwrap();
+    let got: Vec<_> = items
+        .iter()
+        .map(|i| (i["kind"].as_str().unwrap(), i["line"].as_u64().unwrap()))
+        .collect();
+    assert_eq!(got, [("cut", 2), ("stale", 1)], "{out}");
+    assert_eq!(lane.prompts("# Review and merge verdict").len(), 0);
+    assert_eq!(lane.events("payload_json->>'check' = 'smoke'"), 0);
+
+    commit_lib(&lane, "a\nb\n// kept\nc\n// new\n");
+    let out = smoked(&lane);
+    assert_eq!(out["stopped"], Value::Null, "{out}");
+    assert_eq!(lane.prompts("# Tidy: ").len(), 2);
+    assert_eq!(lane.handoff().0, 0);
+}
+
+/// case tidy-no-answer and case tidy-nothing-added: a change that adds no comment starts the
+/// docs session alone, and one that gives no answer stops nothing and says so.
+#[test]
+fn a_tidy_session_with_no_answer_is_named_and_stops_nothing() {
+    let mut runs = tidied(json!([]), json!([]), json!([]));
+    runs[1] = json!({"when": "# Tidy: lines", "exit": 1, "stderr": "down"});
+    let lane = tidy_lane(runs, "a\nb\n");
+    let out = smoked(&lane);
+    assert_eq!(out["stopped"], Value::Null, "{out}");
+    assert_eq!(out["steps"][0]["no_answer"], json!(["tidy_docs"]), "{out}");
+    assert_eq!(lane.prompts("# Tidy: comments").len(), 0);
+    let tidy = newest(&lane, "tidy");
+    let said = (&tidy["outcome"], &tidy["reason"]);
+    assert_eq!(said, (&json!("skipped"), &json!("no_answer")));
+}
+
+/// case review-nits: a passed review's open comment nit, and its nit on a doc, stop verify
+/// once, a code nit does not; the fix commit starts no review session and is ready.
+#[test]
+fn a_passed_reviews_wording_nits_stop_verify_once() {
+    let nit = |title: &str, path: &str, kind: &str| json!({"severity": "nit", "title": title, "body": "b", "path": path, "line": 1, "kind": kind});
+    let found = json!([
+        nit("restates", "lib.rs", "comment"),
+        nit("old name", "docs/x.md", "rule"),
+        nit("naming", "lib.rs", "behaviour")
+    ]);
+    let lane = tidy_lane(tidied(json!([]), json!([]), found), "a\nb\n");
+    let out = smoked(&lane);
+    assert_eq!(out["stopped"]["check"], "review", "{out}");
+    let nits = out["stopped"]["nits"].as_array().unwrap();
+    let titles: Vec<_> = nits.iter().map(|n| n["title"].as_str().unwrap()).collect();
+    assert_eq!(titles, ["restates", "old name"]);
+
+    commit_lib(&lane, "a\nb2\n");
+    let out = smoked(&lane);
+    assert_eq!(out["stopped"], Value::Null, "{out}");
+    assert_eq!(lane.prompts("# Review and merge verdict").len(), 1);
+    assert_eq!(lane.handoff().0, 0);
+}
+
+/// case old-pipelines: lean5 starts no tidy session and does not stop for a nit.
+#[test]
+fn lean5_has_no_tidy_step() {
+    let nit = json!([{"severity": "nit", "title": "t", "body": "b", "path": "lib.rs", "line": 1,
+        "kind": "comment"}]);
+    let lane = claimed_in("lean5", tidied(json!([]), json!([]), nit), "");
+    lane.plan("1. do it\n");
+    commit_lib(&lane, "a\n// b\n");
+    let out = smoked(&lane);
+    assert_eq!(out["stopped"], Value::Null, "{out}");
+    assert_eq!(lane.prompts("# Tidy: ").len(), 0);
+}

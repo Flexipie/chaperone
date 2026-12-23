@@ -54,6 +54,7 @@ const HARNESS_CHECKS: &[&str] = &[
     "plan_check",
     "dispute_ruling",
     "cases",
+    "tidy",
 ];
 
 /// Who may make a finding move (events.md, finding statuses). The lane

@@ -99,12 +99,15 @@ pub enum Cmd {
         #[arg(long)]
         all: bool,
     },
-    /// Run `check run` diff, smoke (where the base profile declares `[smoke]`
+    /// On lean6, first and before the lane's first review, `tidy`: the
+    /// comments the change adds that should go or shrink and the doc lines it
+    /// made false, listed once. Then `check run` diff, smoke (where the base profile declares `[smoke]`
     /// and no smoke is carried to the commit), review, tests and verdict on
     /// the lane's commit in that order, under one hold of the lane's run lock
     /// (a second run is a conflict, exit 4), stopping at the first step
     /// refused or not passed; the verdict runs only after a complete review
-    /// that leaves no finding blocking, and a review stop lists them. On a
+    /// that leaves no finding blocking, and a review stop lists them (on
+    /// lean6 also, once, the nits only a comment or doc edit answers). On a
     /// pipeline with send_backs, then `cases`: a plan case no smoke showed
     /// sends the lane back once, as does what the verdict says a user would
     /// meet unless the review decides the verdict (it goes to the owner).
@@ -445,8 +448,8 @@ pub enum WorkCmd {
         #[arg(long)]
         takeover: bool,
         /// At the first claim, stamp this embedded pipeline, one of `pipeline
-        /// current`'s `claimable` (default lean5; v21, lean1, lean2, lean3
-        /// and lean4 stay selectable)
+        /// current`'s `claimable` (default lean6; v21 and lean1 to lean5 stay
+        /// selectable)
         #[arg(long)]
         pipeline: Option<String>,
         /// At the first claim, the issue's text as JSON {title, body}, at most

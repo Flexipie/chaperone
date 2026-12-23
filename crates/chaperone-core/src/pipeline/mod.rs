@@ -293,8 +293,20 @@ const PROMPT_FILES: &[(&str, &str)] = &[
         include_str!("../../../../pipelines/prompts/review_lean.lean4.md"),
     ),
     (
+        "review_lean.lean6.md",
+        include_str!("../../../../pipelines/prompts/review_lean.lean6.md"),
+    ),
+    (
         "review_verifier.v21.md",
         include_str!("../../../../pipelines/prompts/review_verifier.v21.md"),
+    ),
+    (
+        "tidy_comments.md",
+        include_str!("../../../../pipelines/prompts/tidy_comments.md"),
+    ),
+    (
+        "tidy_docs.md",
+        include_str!("../../../../pipelines/prompts/tidy_docs.md"),
     ),
     (
         "verdict.v21.md",
@@ -312,6 +324,7 @@ static KNOWN: LazyLock<Vec<Pipeline>> = LazyLock::new(|| {
         include_str!("../../../../pipelines/lean3.toml"),
         include_str!("../../../../pipelines/lean4.toml"),
         include_str!("../../../../pipelines/lean5.toml"),
+        include_str!("../../../../pipelines/lean6.toml"),
     ]
     .iter()
     .map(|src| {
@@ -321,9 +334,9 @@ static KNOWN: LazyLock<Vec<Pipeline>> = LazyLock::new(|| {
     .collect()
 });
 
-/// Where [`current`] is in [`KNOWN`]: lean5 (#481). v21 and lean1 to
-/// lean4 stay claimable: a claim stamps one when asked.
-const DEFAULT: usize = 5;
+/// Where [`current`] is in [`KNOWN`]: lean6 (#483). v21 and lean1 to
+/// lean5 stay claimable: a claim stamps one when asked.
+const DEFAULT: usize = 6;
 
 /// The pipeline a new claim stamps.
 pub fn current() -> &'static Pipeline {
@@ -384,6 +397,8 @@ mod tests {
     const LEAN4_HASH: &str = "514de25edc20e6527d5855524a45028fd2242af9826fc15794d581197db789c5";
     const LEAN5: &str = include_str!("../../../../pipelines/lean5.toml");
     const LEAN5_HASH: &str = "50fe2efab1aca4c44f97ea457c8ec65a1b00483f9d1f4ea3519eecaf226ff1d5";
+    const LEAN6: &str = include_str!("../../../../pipelines/lean6.toml");
+    const LEAN6_HASH: &str = "792f851a69ec4392acab439db1dbbf8ab4758f6f4fb5ca709647d0fe28f6131f";
 
     const MINI: &str = r#"
 schema = 1
@@ -448,9 +463,12 @@ requires = ["a"]
     fn by_id_finds_each_embedded_id() {
         assert_eq!(by_id("v21").unwrap().hash, V21_HASH);
         assert!(by_id("v20").is_none());
-        assert_eq!(current().id, "lean5");
+        assert_eq!(current().id, "lean6");
         let ids: Vec<_> = claimable().iter().map(|p| &p.id).collect();
-        assert_eq!(ids, ["v21", "lean1", "lean2", "lean3", "lean4", "lean5"]);
+        assert_eq!(
+            ids,
+            ["v21", "lean1", "lean2", "lean3", "lean4", "lean5", "lean6"]
+        );
     }
 
     /// lean1 reviews with its one session and no verifier, rechecks a fix
@@ -530,6 +548,17 @@ requires = ["a"]
             .replace("\"claude-opus-5-5\"", "\"claude-opus-5-6\"")
             .replace("\"xhigh\"", "\"high\"");
         assert_eq!(hash(&edited), LEAN5_HASH);
+    }
+
+    /// lean6 is lean5 with the two tidy sessions, and a review prompt of its own.
+    #[test]
+    fn lean6_loads_with_pinned_hash() {
+        let p = Pipeline::load_with_prompts(LEAN6, PROMPT_FILES).unwrap();
+        assert_eq!((p.id.as_str(), p.hash.as_str()), ("lean6", LEAN6_HASH));
+        assert!(crate::tidy::plan(&p).unwrap().is_some());
+        let lean5 = by_id("lean5").unwrap();
+        assert!(crate::tidy::plan(lean5).unwrap().is_none());
+        assert_eq!(p.transitions, lean5.transitions);
     }
 
     #[test]

@@ -1,9 +1,9 @@
-# lean5 (2026-12-23, #481) is the default; lean4, lean3, lean2, lean1 and v21 stay selectable
-# with `work claim --pipeline <id>`. It is lean4 (lean4.toml says why each of its rules is
-# there), prompt files included, with its reviewer on Opus 5.6 at effort high, not Opus 5.5 at
-# xhigh: over the repeat runs of evals/review.toml's bug entries it found 18 of 20, the old
-# pair 1 of 10, and the whole set took 6.4M tokens, not 36.2M (#481). A new id, not lean4
-# edited, so `stats` keeps the two apart. Edited in place.
+# lean5 (2026-12-23, #481) was the default until lean6 (#483) and stays selectable with `work
+# claim --pipeline <id>`. It is lean4 (lean4.toml says why each of its rules is there), prompt
+# files included, with its reviewer on Opus 5.6 at effort high, not Opus 5.5 at xhigh: over the
+# repeat runs of evals/review.toml's bug entries it found 18 of 20, the old pair 1 of 10, and the
+# whole set took 6.4M tokens, not 36.2M (#481). A new id, not lean4 edited, so `stats` keeps the
+# two apart. Edited in place.
 
 schema = 2
 id = "lean5"
