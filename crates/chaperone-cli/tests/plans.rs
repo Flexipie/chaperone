@@ -213,7 +213,7 @@ fn two_machines_that_name_each_other_stop() {
     let db = server.path("ledger.db");
     s.tool(
         "server",
-        &format!("exec {BIN} --db '{}' \"$@\"", db.display()),
+        &format!("exec '{BIN}' --db '{}' \"$@\"", db.display()),
     );
     let rows = s.rows(&[]);
     let machines: Vec<&Value> = rows.iter().map(|r| &r["machine"]).collect();
