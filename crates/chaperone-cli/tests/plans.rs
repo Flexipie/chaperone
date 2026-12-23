@@ -199,15 +199,26 @@ fn an_unreachable_machine_keeps_its_last_rows() {
 /// A machine that names this one back is asked for its own accounts only.
 #[test]
 fn two_machines_that_name_each_other_stop() {
-    let db = "--db \"$(dirname \"$0\")/ledger.db\"";
-    let s = Setup::new(&format!(
-        "{WORK}[[remote]]\nmachine = 'server'\ncommand = ['server', 'plans', '--json']\n"
-    ));
+    let list = |machine: &str, other: &str| {
+        format!(
+            "{}[[remote]]\nmachine = '{other}'\ncommand = ['{other}', 'plans', '--json']\n",
+            WORK.replace("'mac'", &format!("'{machine}'"))
+        )
+    };
+    let (s, server) = (
+        Setup::new(&list("mac", "server")),
+        Setup::new(&list("server", "mac")),
+    );
     s.tool("claude", CLAUDE);
-    s.tool("server", &format!("exec {BIN} {db} \"$@\""));
+    let db = server.path("ledger.db");
+    s.tool(
+        "server",
+        &format!("exec {BIN} --db '{}' \"$@\"", db.display()),
+    );
     let rows = s.rows(&[]);
     let machines: Vec<&Value> = rows.iter().map(|r| &r["machine"]).collect();
     assert_eq!(machines, ["mac", "server"]);
+    assert_eq!(rows[1]["error"], Value::Null);
     assert_eq!(s.calls("server"), 1);
 
     assert_eq!(s.rows(&["--local"]).len(), 1);
