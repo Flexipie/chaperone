@@ -21,7 +21,7 @@ One row in `events`. The log is the truth. Every other table is a fold of it. Th
 | --- | --- | --- |
 | `id` | integer | Log order. Assigned by the write, never reused. |
 | `kind` | text | One of the M1 kinds below. A reserved kind is refused. |
-| `lane_id` | integer, nullable | Null for spec events, `dossier.noted`, `backlog.prioritised` and `queue.*`. |
+| `lane_id` | integer, nullable | Null for spec events, `dossier.noted`, `backlog.prioritised`, `queue.*` and the `usage.reported` of a review no lane ran (`review pr`). |
 | `spec_id` | integer, nullable | Null for a lane created without `--spec`. |
 | `actor` | `{agent, session, tool}` | From `--agent` / `--session` (or `DAISY_AGENT` / `DAISY_SESSION`). `tool` is always `chaperone`. |
 | `idempotency_key` | text, nullable, unique | The same key returns the existing row and appends nothing (by key and kind, never the payload). A key already used by another kind is `invalid_input`. |
@@ -423,6 +423,10 @@ events (`usage get`), never a stored counter. Message text never enters the payl
   are: for Claude from the result's `modelUsage`, each count summed over its models (null when
   a model lacks it: unknown, never 0), for Codex from `turn.completed`'s `usage`. A
   session that left no id (it never started, or Codex printed no `thread.started`) writes none.
+- **A review with no lane.** `review pr` (#488) writes the same event for each of its sessions
+  with a null `lane_id`, `phase` `review` and the pull request as `pr` (`owner/repo#N`), under the
+  key `usage:pr:run:<session_id>`. It folds nothing, and no lane's `usage get` or `stats` counts
+  it. The write refuses a `usage.reported` with no lane and no `pr`.
 - **Recorded runs.** `usage record` (#457) writes one `usage.reported` for a run of another
   CLI that a wrapper started on the lane's behalf, from the run's JSON result: `source` `side`,
   `origin` `record`, `cli` (only `agy`), `model` (the wrapper's; agy's result names none),

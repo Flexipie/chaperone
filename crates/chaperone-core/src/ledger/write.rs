@@ -457,6 +457,16 @@ fn guard(tx: &Transaction, event: &mut Event) -> Checked<()> {
         DossierNoted | BacklogPrioritised => {
             refuse!(invalid(&format!("{} is no longer written", event.kind)));
         }
+        UsageReported if event.lane_id.is_none() => {
+            let named = ["message_id", "pr"]
+                .iter()
+                .all(|k| p.rest.get(*k).is_some_and(|v| v.is_string()));
+            if !named {
+                refuse!(invalid(
+                    "usage.reported with no lane needs a message_id and a pr"
+                ));
+            }
+        }
         QueueAdded | QueueMoved | QueueRemoved | QueueLimited => {
             check!(queue::guard(tx, event));
         }

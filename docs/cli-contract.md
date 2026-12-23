@@ -145,6 +145,7 @@ Every write except `migrate` and `hook` also takes `--agent` and `--session` (`q
 | `reviews record` | `--work <id> (--job <daisy job id> \| --none <why>)` | write |
 | `reviews get` | `<job id> [--wait] [--timeout-secs <n>]` (accepted for the path swap; a recorded job answers at once) | read |
 | `review eval` | `--repos <dir> [--set <file>] [--only <name>] [--runs <n>] [--pipeline <id>]` | read, runs review sessions |
+| `review pr` | `<owner/repo#N> [--reviewer codex] [--json]`, run in a clone of the repo; text without `--json` | write (its sessions' usage), runs review sessions, calls gh |
 | `jobs get` | `<job id>` | read |
 | `usage report` | `--work <id> [--claude-dir <dir>] [--codex-dir <dir>]` | write |
 | `usage record` | `--work <id> --cli agy --model <m> --file <path>` | write |
@@ -509,7 +510,7 @@ Switching a lane's account (#456) is that renewal: `work claim <id> --account <o
 holder writes one `lane.renewed` naming it, and `stats` files the lane's later tokens under it.
 `work get` also shows `cli_session_id`, the Claude session the lane's newest `rate_limit` stop
 left (`hook stop-failure`), for `claude --resume` on the other account; null until one.
-A review, plan, verdict or dispute session (not `review eval`) started with
+A review (`review pr` too), plan, verdict or dispute session (not `review eval`) started with
 `CHAPERONE_CLAUDE_ACCOUNTS` set (`name=dir`, comma separated with no spaces, each name `work` or
 `personal`, as `work=~/.claude-work,personal=~/.claude` with the dirs spelled out) runs Claude
 with `CLAUDE_CONFIG_DIR` set to the dir of the first account that is not busy: no lane on a live
@@ -1323,6 +1324,35 @@ answers go to the evidence store beside it. `--only` with no such entry is refus
 (`invalid_input`), as is a set that does not parse, a `bug`, `known` or `noise` with no `paths` or no `words`, two entries with one name or two `known` of an entry
 with one `what`, or a CLI the pipeline uses that cannot
 start.
+
+## `review pr`
+
+`review pr <owner/repo#N>` (#488) runs the review of the pipeline a claim stamps (`pipeline
+current`) on a pull request's head, with no lane. It runs in a clone of the repo: the current
+directory's `origin` remote must end in `owner/repo` (any case), else it is refused
+(`invalid_input`). One `gh api graphql` call reads the pull request. The change is the diff from the
+merge base of its head with its base: on a merged one the first parent of its merge commit, else
+its base branch's tip. Both commits are fetched into the clone by sha, and the clone's default branch is
+checked against GitHub and fetched when behind, as for a lane, since the profile and `REVIEW.md`
+are read from it. A pull request that changes nothing its base lacks is refused.
+
+Each session gets what a lane's review session does (the same prompt, tools, limits and read-only
+checkout, `checkouts/pr-<pid>` beside the ledger, removed after; the repo's test bar, review notes,
+required lenses, assets and size cap), but no plan, cases, smoke or earlier findings: it is told no
+lane made the change, so that they are missing is no finding. What the change is for is the text
+of the issues the pull request closes (at most 10), fenced as the owner's words, then its own title
+and body, fenced as its author's claims. `--reviewer codex` runs every session on Codex, on its default
+model, instead of the pipeline's runner.
+
+It prints text: the decision and why, each finding whole, what was proven and not, and the
+tokens. `--json` prints `data` as `{pr, title, base, head, pipeline: {id, hash}, decision, why,
+proven, not_proven, would_meet, findings: [{finding_key, lens, severity, kind, title, body, path,
+line, raised_as?}], diff_cut, sessions: [{lens, cli, model, version, prompt_ref, answer_ref,
+elapsed_ms, tokens}], tokens}`, nothing cut (a lane's review keeps 600 characters of a body),
+`tokens` as `review eval`'s. It posts nothing and creates no lane: all it writes is one `usage.reported`
+per session (events.md, Usage) and each prompt and answer in the evidence store. A session that
+did not run is an error (`internal`) that names it, after that usage is written, never a review
+with no findings.
 
 ## Commands and transitions
 
