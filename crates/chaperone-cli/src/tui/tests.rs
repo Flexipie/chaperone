@@ -1,0 +1,290 @@
+use chaperone_core::ledger::{Actor, Ledger};
+use chaperone_core::work::{ClaimInput, CreateInput};
+use ratatui::Terminal;
+use ratatui::backend::TestBackend;
+use ratatui::crossterm::event::{Event, KeyCode, KeyModifiers};
+use serde_json::{Value, json};
+
+use super::app::{Act, App, Dialog, Tab};
+use super::data::{Job, Snapshot, snapshot};
+use super::view;
+use crate::cli::ActorArgs;
+
+fn lane(work: i64, title: &str, agent: &str) -> Value {
+    json!({"work_id": work, "key": format!("o/r#{work}"), "repo": "o/r", "title": title,
+        "lane": "working", "step": "in review", "review_round": 2, "agent": agent,
+        "last_activity_at": "2026-01-01T00:00:00.000Z", "model": "claude-sonnet-5-6",
+        "account": "personal", "workspace": "w1", "tokens": 1_840_000})
+}
+
+fn question(work: i64, text: &str) -> Value {
+    json!({"group": "question", "state": "open", "to": "owner", "id": work * 10, "work_id": work,
+        "key": format!("o/r#{work}"), "repo": "o/r", "question": text, "options": ["a", "b"],
+        "asked_at": "2026-01-01T00:00:00.000Z"})
+}
+
+fn app(inbox: Vec<Value>, lanes: Vec<Value>) -> App {
+    let mut app = App::default();
+    let page = None;
+    app.load(Ok(Snapshot { inbox, lanes, page }));
+    app
+}
+
+fn press(app: &mut App, code: KeyCode) -> Option<Job> {
+    app.on(Event::Key(code.into()))
+}
+
+fn screen(app: &mut App, width: u16, height: u16) -> Vec<String> {
+    let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+    terminal.draw(|f| view::draw(f, app)).unwrap();
+    let cells = terminal.backend().buffer().content();
+    let row = |r: &[ratatui::buffer::Cell]| r.iter().map(|c| c.symbol()).collect();
+    cells.chunks(width.into()).map(row).collect()
+}
+
+fn owner() -> ActorArgs {
+    ActorArgs {
+        agent: Some("owner".into()),
+        session: Some("cli".into()),
+    }
+}
+
+#[test]
+fn a_question_answered_elsewhere_keeps_the_typed_text_and_shows_the_first_answer() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("ledger.db");
+    let ledger = Ledger::open_and_migrate(&db).unwrap();
+    let me = Actor {
+        agent: Some("lane".into()),
+        session: Some("s".into()),
+    };
+    let input = CreateInput {
+        title: "t".into(),
+        source: Some("manual".into()),
+        kind: "code".into(),
+        pr_flow: "pr".into(),
+        ..CreateInput::default()
+    };
+    let work = ledger
+        .work_create(&me, &input, None, false)
+        .unwrap()
+        .unwrap();
+    let work = serde_json::to_value(work).unwrap()["id"].as_i64().unwrap();
+    let claim = ClaimInput::default();
+    ledger
+        .work_claim(&me, work, &claim, None, false)
+        .unwrap()
+        .unwrap();
+    let ask = chaperone_core::checks::AttentionInput {
+        work,
+        kind: "asked".into(),
+        by: "owner".into(),
+        reason: Some("question.product".into()),
+        note: Some("which?".into()),
+        ..Default::default()
+    };
+    ledger.attention_record(&me, &ask).unwrap().unwrap();
+    let mut app = App::default();
+    app.load(snapshot(&ledger, &db, None, None).map_err(|_| "read".into()));
+
+    press(&mut app, KeyCode::Char('a'));
+    app.on(Event::Paste("mine".into()));
+    let job = press(&mut app, KeyCode::Enter).unwrap();
+    let Job::Answer { id, .. } = job else {
+        panic!("{job:?}");
+    };
+    let read_only = Job::Answer {
+        id,
+        text: "x".into(),
+    }
+    .run(&db, &owner(), true);
+    assert!(read_only.unwrap_err().contains("answer"));
+    let merge = Job::Merge {
+        work,
+        head: "abc1234".into(),
+    }
+    .run(&db, &owner(), true);
+    assert!(merge.unwrap_err().contains("merge"));
+    assert!(ledger.questions(None).unwrap()[0].answer.is_none());
+
+    let first = Actor {
+        agent: Some("owner".into()),
+        session: Some("phone".into()),
+    };
+    ledger
+        .question_answer(&first, None, id, "theirs")
+        .unwrap()
+        .unwrap();
+    app.done(job.run(&db, &owner(), false));
+    let shown = screen(&mut app, 100, 40).join("\n");
+    assert!(shown.contains("theirs"), "{shown}");
+    assert!(shown.contains("❯ mine"), "{shown}");
+}
+
+#[test]
+fn a_lane_that_leaves_moves_the_selection_and_its_open_page_says_so() {
+    let lanes = |ids: &[i64]| {
+        ids.iter()
+            .map(|n| lane(*n, "t", "idle"))
+            .collect::<Vec<_>>()
+    };
+    let mut app = app(vec![question(1, "q")], lanes(&[1, 2, 3]));
+    app.tab = Tab::Lanes;
+    press(&mut app, KeyCode::End);
+    assert_eq!(app.work(), Some(3));
+    app.load(Ok(Snapshot {
+        inbox: vec![],
+        lanes: lanes(&[2, 3]),
+        page: None,
+    }));
+    assert_eq!(app.work(), Some(3), "the same lane stays selected");
+    press(&mut app, KeyCode::Enter);
+    let page = Some((3, Err("work item 3 not found".into())));
+    app.load(Ok(Snapshot {
+        inbox: vec![],
+        lanes: vec![],
+        page,
+    }));
+    assert!(
+        screen(&mut app, 80, 24)
+            .join("")
+            .contains("work item 3 not found")
+    );
+    for key in ['a', 'm', 'g'] {
+        assert_eq!(press(&mut app, KeyCode::Char(key)), None);
+    }
+    press(&mut app, KeyCode::Esc);
+    assert_eq!(app.work(), None);
+    assert!(
+        screen(&mut app, 80, 24)
+            .join("")
+            .contains("No lane is running")
+    );
+}
+
+#[test]
+fn a_failed_read_keeps_the_rows_and_never_says_nothing_needs_you() {
+    let mut app = App::default();
+    app.load(Err("database is locked".into()));
+    let shown = screen(&mut app, 80, 24).join("");
+    assert!(shown.contains("database is locked") && !shown.contains("Nothing needs you"));
+    app.load(Ok(Snapshot {
+        inbox: vec![question(1, "keep it?")],
+        lanes: vec![],
+        page: None,
+    }));
+    app.load(Err("database is locked".into()));
+    let shown = screen(&mut app, 100, 24).join("");
+    assert!(
+        shown.contains("keep it?") && shown.contains("database is locked"),
+        "{shown}"
+    );
+}
+
+#[test]
+fn every_column_fits_80_and_a_tiny_screen_does_not_panic() {
+    let title = "東京の住所を一行で表示する、とても長い題名です";
+    let mut app = app(
+        vec![question(2, title)],
+        vec![lane(1, title, "idle"), lane(2, "t", "idle")],
+    );
+    app.tab = Tab::Lanes;
+    let rows = screen(&mut app, 80, 24);
+    for name in [
+        "LANE", "TITLE", "STEP", "LAST", "MODEL", "ACCOUNT", "MACHINE", "TOKENS",
+    ] {
+        assert!(rows[2].contains(name), "{name}: {}", rows[2]);
+    }
+    let row = rows.iter().find(|r| r.contains("#1")).unwrap();
+    for value in [
+        "東 京",
+        "…",
+        "review 2",
+        "sonnet-5-6",
+        "personal",
+        "local",
+        "1.8M",
+    ] {
+        assert!(row.contains(value), "{value}: {row}");
+    }
+    for key in ['1', '2', 'a', '?', '/'] {
+        for (width, height) in [(20, 5), (1, 1), (80, 3)] {
+            press(&mut app, KeyCode::Char(key));
+            screen(&mut app, width, height);
+            press(&mut app, KeyCode::Enter);
+            screen(&mut app, width, height);
+            press(&mut app, KeyCode::Esc);
+        }
+    }
+}
+
+#[test]
+fn only_a_working_lane_moves() {
+    let mut app = app(
+        vec![],
+        vec![lane(1, "idle one", "idle"), lane(2, "busy one", "working")],
+    );
+    app.tab = Tab::Lanes;
+    let before = screen(&mut app, 80, 24);
+    app.frame += 1;
+    let after = screen(&mut app, 80, 24);
+    let changed: Vec<_> = before.iter().zip(&after).filter(|(a, b)| a != b).collect();
+    assert_eq!(changed.len(), 1);
+    assert!(changed[0].0.contains("busy one"));
+    assert!(app.moves());
+    app.load(Ok(Snapshot {
+        inbox: vec![],
+        lanes: vec![lane(1, "t", "idle")],
+        page: None,
+    }));
+    assert!(!app.moves());
+}
+
+#[test]
+fn control_characters_from_a_lane_never_reach_the_terminal() {
+    let bad = "one\u{1b}[31m\ntwo\u{7}\u{2028}three";
+    let mut app = app(vec![question(1, bad)], vec![lane(1, bad, "idle")]);
+    for tab in [Tab::Inbox, Tab::Lanes] {
+        app.tab = tab;
+        let shown = screen(&mut app, 160, 24).join("");
+        assert!(!shown.contains(|c: char| c.is_control() || c == '\u{2028}'));
+        assert!(shown.contains("one [31m two"), "{shown}");
+    }
+}
+
+#[test]
+fn a_merge_needs_its_confirm_key_and_names_the_commit_shown() {
+    let ready = json!({"group": "ready", "state": "ready", "work_id": 1, "key": "o/r#1",
+        "repo": "o/r", "title": "t", "pr": "o/r#9"});
+    let mut held = lane(1, "t", "idle");
+    held["handoff"] = json!({"handoff": {"commit": "abc1234def"}});
+    let mut app = app(vec![ready], vec![held]);
+    assert_eq!(press(&mut app, KeyCode::Char('m')), None);
+    assert!(screen(&mut app, 80, 24).join("").contains("abc1234"));
+    assert_eq!(press(&mut app, KeyCode::Enter), None);
+    assert!(matches!(app.dialog, Some(Dialog::Merge { .. })));
+    press(&mut app, KeyCode::Esc);
+    assert_eq!(press(&mut app, KeyCode::Char('y')), None);
+    press(&mut app, KeyCode::Char('m'));
+    let merge = Job::Merge {
+        work: 1,
+        head: "abc1234def".into(),
+    };
+    assert_eq!(press(&mut app, KeyCode::Char('y')), Some(merge));
+}
+
+/// The terminal's answer comes as keys, and `r` and `g` are keys here too.
+#[test]
+fn the_background_answer_presses_no_key() {
+    let mut app = app(vec![], vec![lane(1, "t", "idle")]);
+    let alt = |c| ratatui::crossterm::event::KeyEvent::new(KeyCode::Char(c), KeyModifiers::ALT);
+    let plain = app.theme.selected();
+    app.on(Event::Key(alt(']')));
+    for c in "11;rgb:2828/2828/2828".chars() {
+        press(&mut app, KeyCode::Char(c));
+    }
+    app.on(Event::Key(alt('\\')));
+    assert_ne!(app.theme.selected(), plain);
+    assert_eq!((app.repo.as_deref(), app.tab), (None, Tab::Inbox));
+    assert!(app.offers(Act::Filter));
+}

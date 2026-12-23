@@ -17,9 +17,10 @@ use clap::{Args, Parser, Subcommand, ValueEnum};
     name = "chaperone",
     version,
     about,
-    after_help = "Every command prints one {ok, data, meta} object on stdout, or an \
-                  {ok: false, error, meta} object on stderr (`review pr` prints text \
-                  without --json). Exit codes: 0 ok, 1 error, \
+    after_help = "With no command, in a terminal, it opens the terminal UI: what needs you, every \
+                  lane and a lane's page (`?` lists its keys). Every command prints one \
+                  {ok, data, meta} object on stdout, or an {ok: false, error, meta} object on \
+                  stderr (`review pr` prints text without --json). Exit codes: 0 ok, 1 error, \
                   2 usage, 3 schema mismatch, 4 conflict, 5 runtime unavailable. Only \
                   `chaperone migrate` creates or migrates the ledger; every other command \
                   exits 3 on any other schema version."
@@ -33,7 +34,6 @@ pub struct Cli {
     /// `ok` key
     #[arg(long, global = true, value_enum, default_value_t = Format::Json)]
     pub format: Format,
-    /// None opens the terminal UI
     #[command(subcommand)]
     pub cmd: Option<Cmd>,
 }

@@ -26,12 +26,11 @@ pub fn spinner(frame: usize) -> &'static str {
 #[derive(Default)]
 pub struct Theme {
     background: Option<(u8, u8, u8)>,
-    /// The answer so far, as crossterm reads it: `Alt+]`, then its text.
+    /// The answer, as crossterm reads it: `Alt+]`, then its text.
     answer: Option<String>,
 }
 
 impl Theme {
-    /// Takes `key` when it is part of the terminal's answer.
     pub fn takes(&mut self, key: &KeyEvent) -> bool {
         let alt = key.modifiers.contains(KeyModifiers::ALT);
         let KeyCode::Char(c) = key.code else {
@@ -58,7 +57,6 @@ impl Theme {
         belongs
     }
 
-    /// The background moved `percent` towards white, or black on a light one.
     fn shade(&self, percent: u16) -> Option<Color> {
         let (r, g, b) = self.background?;
         let light = u16::from(r) + u16::from(g) + u16::from(b) > 3 * 128;

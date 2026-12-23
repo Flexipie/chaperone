@@ -16,11 +16,9 @@ use crate::cli::ActorArgs;
 use crate::output::{CliError, ErrorBody, Outcome};
 use crate::{checks, inbox, lanes};
 
-/// How often the ledger is asked whether another process wrote to it.
-const LOOK: Duration = Duration::from_millis(400);
-/// How often it is read anyway: a lease runs out with no write.
-const REREAD: Duration = Duration::from_secs(30);
-const AGENTS: Duration = Duration::from_secs(3);
+const LOOK_FOR_WRITES: Duration = Duration::from_millis(400);
+const REREAD_FOR_LEASES: Duration = Duration::from_secs(30);
+const LOOK_FOR_AGENTS: Duration = Duration::from_secs(3);
 const HERDR_TIMEOUT: Duration = Duration::from_secs(10);
 
 pub struct Snapshot {
@@ -32,13 +30,10 @@ pub struct Snapshot {
 }
 
 pub enum Want {
-    /// The lane whose page is open.
     Page(Option<i64>),
-    /// Herdr's agents, None while it does not answer.
     Agents(Option<Vec<Value>>),
 }
 
-/// Sends a snapshot at once, then on every change, until `send` says stop.
 pub fn follow(
     ledger: &Ledger,
     db: &Path,
@@ -48,16 +43,15 @@ pub fn follow(
     let (mut page, mut agents) = (None, None);
     let (mut seen, mut read) = (None, Instant::now());
     loop {
-        // Before the read: a write during it shows as a change after it.
-        let version = ledger.data_version().ok();
-        if version.is_none() || seen != version || read.elapsed() > REREAD {
-            (seen, read) = (version, Instant::now());
+        let before_read = ledger.data_version().ok();
+        if before_read.is_none() || seen != before_read || read.elapsed() > REREAD_FOR_LEASES {
+            (seen, read) = (before_read, Instant::now());
             let snapshot = snapshot(ledger, db, page, agents.as_deref());
             if !send(snapshot.map_err(|e| ErrorBody::from_cli(&e).message)) {
                 return;
             }
         }
-        let mut next = wanted.recv_timeout(LOOK);
+        let mut next = wanted.recv_timeout(LOOK_FOR_WRITES);
         while let Ok(want) = next {
             match want {
                 Want::Page(id) => page = id,
@@ -72,7 +66,6 @@ pub fn follow(
     }
 }
 
-/// Sends Herdr's agents each time they change, until `send` says stop.
 pub fn follow_agents(send: impl Fn(Option<Vec<Value>>) -> bool) {
     let mut last = None;
     loop {
@@ -83,7 +76,7 @@ pub fn follow_agents(send: impl Fn(Option<Vec<Value>>) -> bool) {
                 return;
             }
         }
-        thread::sleep(AGENTS);
+        thread::sleep(LOOK_FOR_AGENTS);
     }
 }
 
@@ -117,14 +110,12 @@ pub fn snapshot(
     Ok(Snapshot { inbox, lanes, page })
 }
 
-/// Something the owner asked for, run off the screen's thread.
 #[derive(Debug, PartialEq)]
 pub enum Job {
     Answer {
         id: i64,
         text: String,
     },
-    /// Merges the lane's PR at `head`, the commit the confirm showed.
     Merge {
         work: i64,
         head: String,
@@ -136,14 +127,12 @@ pub enum Job {
 }
 
 impl Job {
-    /// What it came to, as one line.
-    pub fn run(self, db: &Path, read_only: bool) -> Result<String, String> {
+    pub fn run(self, db: &Path, owner: &ActorArgs, read_only: bool) -> Result<String, String> {
         let said = |e: CliError| ErrorBody::from_cli(&e).message;
         let open = |command| match read_only {
             true => Err(said(CliError::ReadOnly(command))),
             false => Ledger::open(db).map_err(|e| said(e.into())),
         };
-        let owner = ActorArgs::default();
         let one = |outcome| match outcome {
             Outcome::One(v) => v,
             _ => Value::Null,
@@ -151,7 +140,7 @@ impl Job {
         match self {
             Job::Answer { id, text } => {
                 let ledger = open("answer")?;
-                let out = inbox::answer(&ledger, id, &text, None, &owner).map_err(said)?;
+                let out = inbox::answer(&ledger, id, &text, None, owner).map_err(said)?;
                 Ok(match one(out)["tell_error"].as_str() {
                     None => "Answered, and the lane was told".into(),
                     Some(why) => format!("Answered, not yet read: {why}"),
@@ -186,7 +175,6 @@ pub fn short(sha: &str) -> &str {
     sha.get(..7).unwrap_or(sha)
 }
 
-/// How long ago the ledger's timestamp `at` was: `now`, `12m`, `5h`, `3d`.
 pub fn age(at: &str) -> String {
     let now = SystemTime::now().duration_since(UNIX_EPOCH);
     let now = now.map_or(0, |d| d.as_secs() as i64);
@@ -213,7 +201,6 @@ fn epoch(at: &str) -> Option<i64> {
     Some(days * 86400 + n(11..13)? * 3600 + n(14..16)? * 60 + n(17..19)?)
 }
 
-/// `950`, `12k`, `1.4M`.
 pub fn count(n: i64) -> String {
     match n {
         n if n < 1000 => n.to_string(),

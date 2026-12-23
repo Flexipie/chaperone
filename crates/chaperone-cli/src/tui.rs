@@ -4,6 +4,8 @@
 
 mod app;
 mod data;
+#[cfg(test)]
+mod tests;
 mod theme;
 mod view;
 
@@ -21,17 +23,16 @@ use ratatui::crossterm::event::{
 };
 use ratatui::crossterm::execute;
 
+use crate::cli::ActorArgs;
 use crate::output::{CliError, Outcome};
 use app::App;
 use data::{Snapshot, Want};
 
-/// One turn of the working lanes' spinner.
-const FRAME: Duration = Duration::from_millis(120);
+const SPINNER_TURN: Duration = Duration::from_millis(120);
 
 enum Msg {
     Input(std::io::Result<Event>),
-    Data(Result<Snapshot, String>),
-    /// What an action came to.
+    Data(Box<Result<Snapshot, String>>),
     Done(Result<String, String>),
 }
 
@@ -64,7 +65,9 @@ fn show(
     let (want, wanted) = mpsc::channel();
     let (data, path) = (tx.clone(), db.to_path_buf());
     thread::spawn(move || {
-        data::follow(&ledger, &path, &wanted, |d| data.send(Msg::Data(d)).is_ok());
+        data::follow(&ledger, &path, &wanted, |d| {
+            data.send(Msg::Data(Box::new(d))).is_ok()
+        });
     });
     let agents = want.clone();
     thread::spawn(move || data::follow_agents(|a| agents.send(Want::Agents(a)).is_ok()));
@@ -80,7 +83,7 @@ fn show(
     });
     let act = |job: data::Job| {
         let (tx, db) = (tx.clone(), db.to_path_buf());
-        thread::spawn(move || tx.send(Msg::Done(job.run(&db, read_only))));
+        thread::spawn(move || tx.send(Msg::Done(job.run(&db, &ActorArgs::default(), read_only))));
     };
     drive(terminal, &rx, &want, act)
 }
@@ -93,10 +96,10 @@ fn drive(
 ) -> std::io::Result<()> {
     let (mut app, start) = (App::default(), Instant::now());
     while !app.quit {
-        app.frame = (start.elapsed().as_millis() / FRAME.as_millis()) as usize;
+        app.frame = (start.elapsed().as_millis() / SPINNER_TURN.as_millis()) as usize;
         terminal.draw(|f| view::draw(f, &mut app))?;
         let idle = Duration::from_secs(if app.toast.is_some() { 1 } else { 10 });
-        let mut next = match rx.recv_timeout(if app.moves() { FRAME } else { idle }) {
+        let mut next = match rx.recv_timeout(if app.moves() { SPINNER_TURN } else { idle }) {
             Ok(msg) => Some(msg),
             Err(RecvTimeoutError::Timeout) => None,
             Err(RecvTimeoutError::Disconnected) => break,
@@ -105,7 +108,7 @@ fn drive(
             let page = app.page;
             match msg {
                 Msg::Input(event) => app.on(event?).into_iter().for_each(&act),
-                Msg::Data(data) => app.load(data),
+                Msg::Data(data) => app.load(*data),
                 Msg::Done(done) => app.done(done),
             }
             if app.page != page {

@@ -13,9 +13,7 @@ use super::app::{Act, App, Dialog, KEYS, Tab, needs_owner, repo_name};
 use super::data::{age, count, short, str};
 use super::theme::{ACCENT, BAD, BOLD, DIM, GOOD, NEEDS, Theme, spinner};
 
-/// From this width a list has its detail, and a page its facts, beside it.
 const WIDE: u16 = 120;
-/// The widest a line of prose is.
 const PROSE: usize = 100;
 
 struct Ui<'a> {
@@ -25,7 +23,6 @@ struct Ui<'a> {
     hits: Vec<(Rect, Act)>,
 }
 
-/// A list's lines: a group's head, a blank one, or the row at this index.
 enum Entry {
     Head(String, usize),
     Gap,
@@ -113,7 +110,6 @@ impl Ui<'_> {
         width
     }
 
-    /// Lines from `top` on, as many as `area` holds.
     fn text(&mut self, area: Rect, lines: &[Line], top: usize) {
         for (line, row) in lines.iter().skip(top).zip(area.rows()) {
             self.buf.set_line(row.x, row.y, line, row.width);
@@ -139,7 +135,6 @@ impl Ui<'_> {
         self.line(area, vec![Span::styled(rule, self.theme.border())]);
     }
 
-    /// `area` does `act` on a click, and shows it under the mouse.
     fn hit(&mut self, area: Rect, act: Act) {
         if area.contains(self.mouse) {
             self.buf.set_style(area, self.theme.hover());
@@ -244,8 +239,6 @@ impl Ui<'_> {
         }
     }
 
-    /// Draws `entries` from the app's top on, moved so the selected row shows
-    /// when a key moved it, and returns that top.
     fn list(
         &mut self,
         app: &App,
@@ -259,7 +252,6 @@ impl Ui<'_> {
             .iter()
             .position(|e| matches!(e, Entry::Row(i) if *i == app.selected()));
         if let Some(at) = at.filter(|_| app.follow) {
-            // The head above the first row of a group shows with it.
             let from = if at > 0 && matches!(entries[at - 1], Entry::Head(..)) {
                 at - 1
             } else {
@@ -313,8 +305,9 @@ impl Ui<'_> {
             self.middle(area, none);
             return 0;
         }
+        let entries = grouped(&rows, |r| group(r).to_string());
         let (mut list, mut detail) = (area, area);
-        let lines;
+        let mut lines;
         if area.width >= WIDE {
             list.width = area.width * 11 / 20;
             detail.x += list.width + 2;
@@ -335,7 +328,9 @@ impl Ui<'_> {
             detail.x += 1;
             detail.width = detail.width.saturating_sub(2);
             lines = self.item(app, rows[app.selected()], detail.width.into());
-            let height = (lines.len() as u16 + 1).min(area.height / 2);
+            let left = area.height.saturating_sub(entries.len() as u16);
+            let most = left.clamp(area.height / 3, area.height / 2);
+            let height = (lines.len() as u16 + 1).min(most);
             list.height -= height;
             self.rule(Rect {
                 y: list.bottom(),
@@ -344,10 +339,13 @@ impl Ui<'_> {
             });
             detail.y = list.bottom() + 1;
             detail.height = height.saturating_sub(1);
+            if lines.len() > detail.height.into() && detail.height > 0 {
+                lines.truncate(usize::from(detail.height) - 1);
+                lines.push(Line::styled("↵ shows the rest", DIM));
+            }
         }
         self.text(detail, &lines, 0);
 
-        let entries = grouped(&rows, |r| group(r).to_string());
         let key = rows
             .iter()
             .map(|r| key(r).chars().count())
@@ -372,7 +370,6 @@ impl Ui<'_> {
         })
     }
 
-    /// Everything the inbox row says, for the pane beside or below the list.
     fn item(&self, app: &App, row: &Value, width: usize) -> Vec<Line<'static>> {
         let lane = row["work_id"].as_i64().and_then(|w| app.lane(w));
         let brief = lane.map_or(&Value::Null, |l| &l["handoff"]["handoff"]["brief"]);
@@ -440,8 +437,7 @@ impl Ui<'_> {
         let (step_w, age_w, machine, tokens) = (8 + gap, 4 + gap, 7 + gap, 6);
         let fixed = key + step_w + age_w + model_w + account + machine + tokens + 2;
         let free = (usize::from(area.width).saturating_sub(fixed + 3)).max(4);
-        // The next step gets what the titles do not need.
-        let titles = widest(5, free, &|r| str(r, "title").to_string());
+        let titles = widest(5, free.max(5), &|r| str(r, "title").to_string());
         let title = if free > 60 {
             titles.min(free * 3 / 5)
         } else {
@@ -611,25 +607,25 @@ impl Ui<'_> {
             match dialog {
                 Dialog::Help => {
                     let working = spinner(app.frame);
-                let mut symbols = [
-                    ("?", NEEDS, "asks you a question"),
-                    ("✓", GOOD, "ready to merge"),
-                    ("!", BAD, "blocked or stopped"),
-                    (working, ACCENT, "its agent is working"),
-                    ("○", Color::Reset, "idle, or not known"),
-                ]
-                .into_iter();
-                for key in KEYS {
-                    let mut line = vec![
-                        Span::styled(format!("{:<8}", key.shown), BOLD.fg(ACCENT)),
-                        cell(key.long, 38, Style::new()),
-                    ];
-                    if let Some((symbol, color, text)) = symbols.next() {
-                        line.extend([format!("{symbol}  ").fg(color), text.into()]);
+                    let mut symbols = [
+                        ("?", NEEDS, "asks you a question"),
+                        ("✓", GOOD, "ready to merge"),
+                        ("!", BAD, "blocked or stopped"),
+                        (working, ACCENT, "its agent is working"),
+                        ("○", Color::Reset, "idle, or not known"),
+                    ]
+                    .into_iter();
+                    for key in KEYS {
+                        let mut line = vec![
+                            Span::styled(format!("{:<8}", key.shown), BOLD.fg(ACCENT)),
+                            cell(key.long, 38, Style::new()),
+                        ];
+                        if let Some((symbol, color, text)) = symbols.next() {
+                            line.extend([format!("{symbol}  ").fg(color), text.into()]);
+                        }
+                        out.0.push(Line::from(line));
                     }
-                    out.0.push(Line::from(line));
-                }
-                ("Keys".into(), &[(Act::Cancel, "esc", "close")])
+                    ("Keys".into(), &[(Act::Cancel, "esc", "close")])
                 }
                 Dialog::Answer { row, text, at, .. } => {
                     let lines = self.item(app, row, inner);
@@ -696,7 +692,6 @@ impl Ui<'_> {
             height: body.height.saturating_sub(2),
             ..body
         };
-        // The field, and an error under it, stay in sight on a short screen.
         let top = if field.is_some() || app.error.is_some() {
             usize::MAX
         } else {
@@ -744,7 +739,6 @@ impl Ui<'_> {
     }
 }
 
-/// Labelled, wrapped lines.
 struct Prose(Vec<Line<'static>>, usize);
 
 const LABEL: usize = 12;
@@ -795,7 +789,6 @@ impl Prose {
         }
     }
 
-    /// `text` after `symbol`, its next lines under it.
     fn point(&mut self, symbol: Span<'static>, text: &str, style: Style) {
         for (i, line) in wrap(&clean(text), self.1.saturating_sub(2))
             .into_iter()
@@ -937,8 +930,6 @@ fn plan(out: &mut Prose, s: &LaneStory) {
     }
 }
 
-/// The symbol and colour of a lane: what its inbox row (`waiting`) asks for,
-/// else what its agent does.
 fn state(waiting: Option<&Value>, lane: Option<&Value>, frame: usize) -> (&'static str, Style) {
     let agent = lane.map_or("", |l| str(l, "agent"));
     match waiting.map(|r| (str(r, "group"), needs_owner(r))) {
@@ -997,7 +988,6 @@ fn key(row: &Value) -> String {
     key_of(row)
 }
 
-/// The key under its repo's head: `#490`.
 fn lane_key(row: &Value) -> &str {
     let key = str(row, "key");
     key.find('#').map_or(key, |at| &key[at..])
@@ -1023,7 +1013,6 @@ fn model(row: &Value) -> String {
     str(row, "model").trim_start_matches("claude-").into()
 }
 
-/// `text` as one line no terminal reads a command in.
 fn clean(text: &str) -> String {
     let safe = |c| {
         if chaperone_core::checks::line_break(c) {
@@ -1035,7 +1024,6 @@ fn clean(text: &str) -> String {
     text.chars().map(safe).collect()
 }
 
-/// `text` at most `width` columns wide, ending in `…` when it was cut.
 fn cut(text: &str, width: usize) -> String {
     if Span::raw(text).width() <= width {
         return text.into();
@@ -1056,7 +1044,6 @@ fn cut(text: &str, width: usize) -> String {
     out
 }
 
-/// `text` in a column `width` wide with a blank at its end.
 fn cell(text: &str, width: usize, style: Style) -> Span<'static> {
     let mut text = cut(&clean(text), width);
     let used = Span::raw(text.as_str()).width();
@@ -1064,12 +1051,10 @@ fn cell(text: &str, width: usize, style: Style) -> Span<'static> {
     Span::styled(text, style)
 }
 
-/// `text` at the right end of a column `width` wide.
 fn last(text: &str, width: usize) -> Span<'static> {
     Span::styled(format!("{text:>width$}"), DIM)
 }
 
-/// `text` in lines at most `width` wide, broken at blanks where it can be.
 fn wrap(text: &str, width: usize) -> Vec<String> {
     let mut lines = vec![String::new()];
     for word in text.split(' ') {
@@ -1091,7 +1076,6 @@ fn wrap(text: &str, width: usize) -> Vec<String> {
     lines
 }
 
-/// `text` in lines `width` wide, whatever it breaks.
 fn hard_wrap(text: &str, width: usize) -> Vec<String> {
     let (mut lines, mut used) = (vec![String::new()], 0);
     for c in text.chars() {

@@ -28,7 +28,6 @@ pub enum Act {
     PageDown,
     First,
     Last,
-    /// A click on this row: selects it, and opens it when it was.
     Row(usize),
     Open,
     Back,
@@ -39,13 +38,11 @@ pub enum Act {
     Repo,
     Help,
     Quit,
-    /// The open dialog's own: send or merge, cancel, take the next suggestion.
     Confirm,
     Cancel,
     Suggest,
 }
 
-/// A key as the footer and `?` show it.
 pub struct Key {
     pub act: Act,
     pub keys: &'static [KeyCode],
@@ -72,8 +69,6 @@ const fn key(
 
 use KeyCode::Char;
 
-/// Every key of the lists and the lane page. One with no `short` is only in
-/// `?`.
 pub const KEYS: &[Key] = &[
     key(
         Act::Open,
@@ -172,13 +167,10 @@ pub enum Dialog {
 #[derive(Default)]
 pub struct App {
     pub data: Option<Snapshot>,
-    /// Why the newest read failed, and since when; the rows are the last good
-    /// read's.
     pub stale: Option<(String, Instant)>,
     pub tab: Tab,
     selected: [usize; 2],
     pub top: [usize; 2],
-    /// The selection moved by key, so the list scrolls to show it.
     pub follow: bool,
     pub page: Option<i64>,
     pub page_top: usize,
@@ -186,21 +178,17 @@ pub struct App {
     pub typing: bool,
     pub repo: Option<String>,
     pub dialog: Option<Dialog>,
-    /// The dialog's action runs; its error once it failed.
     pub busy: bool,
     pub error: Option<String>,
     pub toast: Option<(Result<String, String>, Instant)>,
     pub theme: Theme,
     pub mouse: Position,
-    /// What a click does, as the last frame drew it; later ones are on top.
     pub hits: Vec<(Rect, Act)>,
-    /// The rows a list or page has room for.
     pub height: usize,
     pub frame: usize,
     pub quit: bool,
 }
 
-/// What stays the same of a row from one read to the next.
 fn identity(row: &Value) -> (Option<i64>, Option<i64>) {
     (row["work_id"].as_i64(), row["id"].as_i64())
 }
@@ -210,7 +198,6 @@ pub fn repo_name(row: &Value) -> &str {
     if repo.is_empty() { "no repo" } else { repo }
 }
 
-/// An inbox row that waits for the owner.
 pub fn needs_owner(row: &Value) -> bool {
     row["group"] != "question" || (row["state"] == "open" && row["to"] != "orchestrator")
 }
@@ -223,7 +210,6 @@ impl App {
         })
     }
 
-    /// The rows of `tab` the filters leave.
     pub fn rows(&self, tab: Tab) -> Vec<&Value> {
         let filter = self.filter.to_lowercase();
         let fields = [
@@ -256,13 +242,11 @@ impl App {
         self.selected[self.tab as usize]
     }
 
-    /// The lane the keys act on: the open page's, else the selected row's.
     pub fn work(&self) -> Option<i64> {
         let row = || self.rows(self.tab).get(self.selected())?["work_id"].as_i64();
         self.page.or_else(row)
     }
 
-    /// The inbox row a key acts on: the selected one, else its lane's first.
     pub fn item(&self) -> Option<&Value> {
         if self.page.is_none() && self.tab == Tab::Inbox {
             return self.rows(Tab::Inbox).get(self.selected()).copied();
@@ -270,7 +254,6 @@ impl App {
         self.waiting(self.work()?)
     }
 
-    /// The first inbox row of lane `work`.
     pub fn waiting(&self, work: i64) -> Option<&Value> {
         self.all(Tab::Inbox).iter().find(|r| r["work_id"] == work)
     }
@@ -279,7 +262,6 @@ impl App {
         self.all(Tab::Lanes).iter().find(|r| r["work_id"] == work)
     }
 
-    /// Whether `act` does something here, for the footer.
     pub fn offers(&self, act: Act) -> bool {
         let is = |group: &str, state: &str| {
             self.item()
@@ -300,7 +282,6 @@ impl App {
         self.typing || !self.filter.is_empty() || self.repo.is_some()
     }
 
-    /// Something on the screen moves by itself.
     pub fn moves(&self) -> bool {
         let working = |r: &&Value| r["agent"] == "working";
         let lanes = self.page.is_some() || self.tab == Tab::Lanes;
@@ -587,7 +568,6 @@ impl App {
         self.follow = true;
     }
 
-    /// Fills the answer with the recommendation, then each option.
     fn suggest(&mut self) {
         let Some(Dialog::Answer {
             row,
@@ -608,7 +588,6 @@ impl App {
         }
     }
 
-    /// The last action's outcome, for as long as it is news.
     pub fn news(&mut self) -> Option<&Result<String, String>> {
         self.toast
             .take_if(|t| t.1.elapsed() > Duration::from_secs(8));
