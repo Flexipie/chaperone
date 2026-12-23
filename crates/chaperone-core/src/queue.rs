@@ -85,7 +85,7 @@ pub struct QueueRepo {
 pub struct Stop {
     /// The repo at its cap, or the item's.
     pub repo: Option<String>,
-    /// The item whose start failed.
+    /// The item whose start failed, or the claimed lane's that has not worked since.
     pub key: Option<String>,
     pub why: String,
 }
@@ -268,12 +268,11 @@ impl Ledger {
                 })
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
-        let spec = SPEC_FOR_KEY
-            .replace("s.id", "s.external_key")
-            .replace("?1", "queue_items.key");
+        let spec = SPEC_FOR_KEY.replace("?1", "queue_items.key");
         let mut items = tx
             .prepare(&format!(
-                "SELECT key, repo, label, agent, after_json, added_at, failed, error, ({spec})
+                "SELECT key, repo, label, agent, after_json, added_at, failed, error,
+                   (SELECT external_key FROM specs WHERE id = ({spec}))
                  FROM queue_items ORDER BY pos"
             ))?
             .query_map([], |r| {
@@ -327,7 +326,22 @@ impl Ledger {
             Ok::<_, Infallible>(())
         })?;
 
-        let mut stops = Vec::new();
+        let mut stops = tx
+            .prepare(
+                "SELECT l.id, l.source_id, l.repo_slug, json_extract(e.payload_json, '$.why')
+                 FROM lanes l JOIN events e ON e.kind = 'queue.failed'
+                   AND json_extract(e.payload_json, '$.work_id') = l.id AND e.at >= l.claimed_at
+                 WHERE l.status = 'claimed' GROUP BY l.id",
+            )?
+            .query_map([], |r| {
+                let (id, why): (i64, String) = (r.get(0)?, r.get(3)?);
+                Ok(Stop {
+                    key: r.get(1)?,
+                    repo: r.get(2)?,
+                    why: format!("spawn failed after work item {id} was claimed: {why}"),
+                })
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
         let mut total = running.len();
         let mut in_repo: HashMap<String, usize> = HashMap::new();
         for repo in running.iter().filter_map(|r| r.repo.as_ref()) {

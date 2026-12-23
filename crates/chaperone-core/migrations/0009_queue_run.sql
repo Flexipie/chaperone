@@ -12,3 +12,5 @@ CREATE TABLE queue_stops (
   why  TEXT NOT NULL,
   at   TEXT NOT NULL
 );
+CREATE INDEX events_queue_failed ON events (json_extract(payload_json, '$.work_id'))
+  WHERE kind = 'queue.failed';

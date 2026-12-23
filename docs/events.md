@@ -384,7 +384,7 @@ v8). `lane_id` and `spec_id` are null. They fold into `queue_items` and `queue_l
 `lane.claimed` takes the item whose key is the lane's `source_id` out. Since #489 (migration 0009,
 ledger v9) `queue.switched` folds into `queue_repos` (a repo) and the `paused` row of `queue_stops`
 (the machine), and `queue.failed` into the item's `failed` and `error` or, without a `key`, the
-`start` row of `queue_stops`, which is written once and goes with the next `queue.started`.
+`start` row of `queue_stops`, which is written once per reason and goes with the next `queue.started`.
 
 ### Usage
 

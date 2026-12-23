@@ -168,13 +168,34 @@ fn a_spawn_that_claimed_no_lane_did_not_start_one() {
 }
 
 #[test]
-fn a_spawn_that_dies_after_the_claim_blocks_the_lane() {
+fn a_spawn_that_dies_after_the_claim_shows_until_the_lane_works() {
     let m = Machine::new(&format!("{CLAIM}echo 'spawn: no pane' >&2; exit 1"));
     m.run(&["queue", "add", "o/r#1"]);
     let id = m.run(&["queue", "run"])["failed"][0]["work_id"].to_string();
+    let why = "spawn failed after work item 1 was claimed: spawn: no pane";
+    assert_eq!(m.inbox(), [format!("not starting  o/r#1  {why}")]);
     let lane = m.run(&["work", "get", &id]);
-    assert_eq!(lane["status"], "blocked");
-    assert_eq!(lane["blocker"], "its start failed: spawn: no pane");
+    assert_eq!(lane["status"], "claimed", "it may be someone else's");
+
+    let handoff = m.path("handoff.json");
+    let active = r#"{"summary":"s","status":"active","next_action":"n","brief":{"goal":"g"}}"#;
+    std::fs::write(&handoff, active).unwrap();
+    let args = ["work", "handoff", &id, handoff.to_str().unwrap()];
+    m.run(&[&args[..], &["--agent", "lane", "--session", "w"]].concat());
+    assert_eq!(m.inbox(), ["nothing needs you"]);
+}
+
+#[test]
+fn a_queued_slice_starts_with_its_parent_spec() {
+    let m = Machine::new(&format!("{CLAIM}{STARTED}"));
+    let body = m.path("spec.md");
+    std::fs::write(&body, "## slice 1: s  (o/r#2)\ndone when: x\n").unwrap();
+    let spec = ["--parent", "o/r#1", "--file"];
+    m.run(&[&["spec", "create"][..], &spec, &[body.to_str().unwrap()]].concat());
+    m.run(&["queue", "add", "o/r#2"]);
+    m.run(&["queue", "run"]);
+    let log = std::fs::read_to_string(m.path("log")).unwrap();
+    assert!(log.ends_with("--spec o/r#1 o/r#2\n"), "{log}");
 }
 
 #[test]
@@ -207,6 +228,11 @@ fn no_spawn_on_path_is_no_items_failure() {
     let stopped = m.run(&["queue", "run"])["stopped"].to_string();
     assert!(stopped.contains("spawn did not start"), "{stopped}");
     assert_eq!(m.run(&["queue", "next"])["start"][0]["failed"], 0);
+
+    m.spawn("echo 'spawn: no plan' >&2; exit 3");
+    m.run(&["queue", "run"]);
+    let next = m.run(&["queue", "next"]);
+    assert_eq!(next["stopped"], "spawn: no plan", "the reason now");
 }
 
 #[test]

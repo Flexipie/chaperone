@@ -8,7 +8,6 @@ use std::time::{Duration, Instant};
 use chaperone_core::child::{self, Failed};
 use chaperone_core::ledger::{Actor, Ledger, lock_queue};
 use chaperone_core::queue::{QueueAdd, QueueItem, Spawned};
-use chaperone_core::work::UpdateInput;
 use serde_json::{Value, json};
 
 use crate::checks::refuse;
@@ -147,13 +146,12 @@ fn start_all(ledger: &Ledger, db: &Path, actor: &Actor) -> Result<Outcome, CliEr
         let spawned = match spawn(item, &repo.path, &room) {
             Ok(spawned) => spawned,
             Err(why) => {
-                if queue.stopped.is_none() {
+                if !queue.stopped.is_some_and(|told| same_reason(&told, &why)) {
                     ledger.queue_stop(actor, &why)??;
                 }
                 break Some(why);
             }
         };
-        let died = matches!(spawned, Spawned::Failed(_));
         let row = match ledger.queue_start(actor, item, spawned)? {
             Ok(row) => row,
             Err(refused) => {
@@ -166,9 +164,6 @@ fn start_all(ledger: &Ledger, db: &Path, actor: &Actor) -> Result<Outcome, CliEr
         if kind == "queue.started" {
             started.push(row);
             continue;
-        }
-        if let (true, Some(lane)) = (died, row["work_id"].as_i64()) {
-            block(ledger, lane, row["why"].as_str().unwrap_or_default())?;
         }
         failed.push(row);
     };
@@ -224,19 +219,9 @@ fn last_line(out: &[u8]) -> String {
     line.unwrap_or_default().trim().to_string()
 }
 
-/// `spawn` died after it claimed `lane`: the claim took the item out of the
-/// queue, so the lane says it. As its holder, whose lease is live.
-fn block(ledger: &Ledger, lane: i64, why: &str) -> Result<(), CliError> {
-    let item = ledger.work_get(lane, &ledger.now()?)??;
-    let holder = Actor {
-        agent: item.agent,
-        session: item.session,
-    };
-    let blocked = UpdateInput {
-        status: Some("blocked".into()),
-        blocker: Some(format!("its start failed: {why}")),
-        ..UpdateInput::default()
-    };
-    ledger.work_update(&holder, lane, &blocked, None, None, false)??;
-    Ok(())
+/// Whether two reasons differ only in their numbers: what a plan has left
+/// changes with each reading.
+fn same_reason(a: &str, b: &str) -> bool {
+    let words = |s: &str| s.replace(|c: char| c.is_ascii_digit(), "");
+    words(a) == words(b)
 }
