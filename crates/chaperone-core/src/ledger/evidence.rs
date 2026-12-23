@@ -106,8 +106,8 @@ impl Evidence {
         if !(12..=64).contains(&prefix.len()) || !is_hex(prefix) {
             let why = format!(
                 "an evidence ref is 12 to 64 lowercase hex digits, got '{prefix}': copy it from \
-                 the `chaperone evidence show <ref>` that verify prints, or from a check's \
-                 `evidence_ref` in `chaperone work events <work id>`"
+                 the `chaperone evidence show <ref>` that verify prints, or from the \
+                 `evidence_ref` that `chaperone check run` prints"
             );
             return Err(io::Error::new(ErrorKind::InvalidInput, why));
         }
