@@ -7,7 +7,7 @@ use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::style::{Color, Modifier, Style};
 
 /// xterm's OSC 11 query
-/// (https://invisible-island.net/xterm/ctlseqs/ctlseqs.html).
+/// (<https://invisible-island.net/xterm/ctlseqs/ctlseqs.html>).
 pub const ASK_BACKGROUND: &[u8] = b"\x1b]11;?\x1b\\";
 
 pub const ACCENT: Color = Color::Blue;

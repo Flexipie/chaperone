@@ -189,6 +189,7 @@ fn every_column_fits_80_and_a_tiny_screen_does_not_panic() {
         vec![lane(1, title, "idle"), lane(2, "t", "idle")],
     );
     app.tab = Tab::Lanes;
+    app.machine = "a-host-name".into();
     let rows = screen(&mut app, 80, 24);
     for name in [
         "LANE", "TITLE", "STEP", "LAST", "MODEL", "ACCOUNT", "MACHINE", "TOKENS",
@@ -202,7 +203,7 @@ fn every_column_fits_80_and_a_tiny_screen_does_not_panic() {
         "review 2",
         "sonnet-5-6",
         "personal",
-        "local",
+        "a-host…",
         "1.8M",
     ] {
         assert!(row.contains(value), "{value}: {row}");
@@ -287,4 +288,51 @@ fn the_background_answer_presses_no_key() {
     assert_ne!(app.theme.selected(), plain);
     assert_eq!((app.repo.as_deref(), app.tab), (None, Tab::Inbox));
     assert!(app.offers(Act::Filter));
+}
+
+#[test]
+fn only_what_a_lane_waits_for_stands_beside_its_title() {
+    let mut stale = lane(1, "one", "working");
+    stale["next_action"] = json!("step 3: plan");
+    let mut waits = lane(2, "two", "idle");
+    waits["next_action"] = json!("waiting for PR 9");
+    let mut app = app(
+        vec![question(3, "which?")],
+        vec![stale.clone(), waits, lane(3, "t", "idle")],
+    );
+    app.tab = Tab::Lanes;
+    let shown = screen(&mut app, 200, 24).join("");
+    assert!(shown.contains("waiting for PR 9") && shown.contains("which?"));
+    assert!(!shown.contains("step 3: plan"));
+    app.load(Ok(Snapshot {
+        inbox: vec![],
+        lanes: vec![stale],
+        page: None,
+    }));
+    assert!(!screen(&mut app, 200, 24).join("").contains("WAITS FOR"));
+}
+
+#[test]
+fn a_long_inbox_row_takes_a_second_line_only_where_there_is_room() {
+    let long = |n: i64| question(n, &format!("{} end{n}", "word ".repeat(14)));
+    let mut app = app(vec![long(1), long(2)], vec![]);
+    let list = |rows: &[String]| {
+        rows.iter()
+            .map(|r| r.chars().take(66).collect())
+            .collect::<Vec<String>>()
+            .join("\n")
+    };
+    let tall = list(&screen(&mut app, 120, 30));
+    assert!(tall.contains("end1") && tall.contains("end2"), "{tall}");
+    let short = list(&screen(&mut app, 120, 8));
+    assert!(short.contains("end1") && !short.contains("end2"), "{short}");
+    let full = list(&screen(&mut app, 120, 7));
+    assert!(!full.contains("end1") && full.contains("r#2"), "{full}");
+    let at = tall.lines().position(|r| r.contains("end2")).unwrap() as u16;
+    screen(&mut app, 120, 30);
+    let hit = app
+        .hits
+        .iter()
+        .find(|(area, _)| area.contains((5, at).into()));
+    assert_eq!(hit.map(|h| h.1), Some(Act::Row(1)));
 }

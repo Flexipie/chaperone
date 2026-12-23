@@ -19,7 +19,7 @@ use crate::{checks, inbox, lanes};
 const LOOK_FOR_WRITES: Duration = Duration::from_millis(400);
 const REREAD_FOR_LEASES: Duration = Duration::from_secs(30);
 const LOOK_FOR_AGENTS: Duration = Duration::from_secs(3);
-const HERDR_TIMEOUT: Duration = Duration::from_secs(10);
+const CLI_TIMEOUT: Duration = Duration::from_secs(10);
 
 pub struct Snapshot {
     /// `chaperone inbox --json`'s rows.
@@ -110,6 +110,12 @@ pub fn snapshot(
     Ok(Snapshot { inbox, lanes, page })
 }
 
+/// This machine's host name without its domain, `-` when it cannot be read.
+pub fn machine() -> String {
+    let name = child::cli("hostname", OsStr::new("hostname"), &["-s"], CLI_TIMEOUT, "");
+    name.map_or("-".into(), |n| n.trim().to_string())
+}
+
 #[derive(Debug, PartialEq)]
 pub enum Job {
     Answer {
@@ -160,7 +166,7 @@ impl Job {
                     Some(pane) => ["agent", "focus", pane],
                     None => ["workspace", "focus", &workspace],
                 };
-                child::cli("herdr", OsStr::new("herdr"), &args, HERDR_TIMEOUT, "")?;
+                child::cli("herdr", OsStr::new("herdr"), &args, CLI_TIMEOUT, "")?;
                 Ok("Herdr shows its terminal".into())
             }
         }
@@ -190,7 +196,7 @@ pub fn age(at: &str) -> String {
 }
 
 /// The seconds since 1970 of `YYYY-MM-DDTHH:MM:SS...`, by Howard Hinnant's
-/// days_from_civil (https://howardhinnant.github.io/date_algorithms.html).
+/// days_from_civil (<https://howardhinnant.github.io/date_algorithms.html>).
 fn epoch(at: &str) -> Option<i64> {
     let n = |r: std::ops::Range<usize>| at.get(r)?.parse::<i64>().ok();
     let (y, m, d) = (n(0..4)?, n(5..7)?, n(8..10)?);

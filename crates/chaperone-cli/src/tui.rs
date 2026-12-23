@@ -95,6 +95,7 @@ fn drive(
     act: impl Fn(data::Job),
 ) -> std::io::Result<()> {
     let (mut app, start) = (App::default(), Instant::now());
+    app.machine = data::machine();
     while !app.quit {
         app.frame = (start.elapsed().as_millis() / SPINNER_TURN.as_millis()) as usize;
         terminal.draw(|f| view::draw(f, &mut app))?;

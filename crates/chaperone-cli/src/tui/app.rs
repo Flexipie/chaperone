@@ -187,6 +187,7 @@ pub struct App {
     pub height: usize,
     pub frame: usize,
     pub quit: bool,
+    pub machine: String,
 }
 
 fn identity(row: &Value) -> (Option<i64>, Option<i64>) {

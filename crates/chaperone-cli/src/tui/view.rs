@@ -27,6 +27,7 @@ enum Entry {
     Head(String, usize),
     Gap,
     Row(usize),
+    SecondLine(usize),
 }
 
 pub fn draw(frame: &mut Frame, app: &mut App) {
@@ -244,7 +245,7 @@ impl Ui<'_> {
         app: &App,
         area: Rect,
         entries: &[Entry],
-        row: impl Fn(usize, usize) -> Vec<Span<'static>>,
+        row: impl Fn(usize, usize, bool) -> Vec<Span<'static>>,
     ) -> usize {
         let height = usize::from(area.height);
         let mut top = app.top[app.tab as usize].min(entries.len().saturating_sub(height));
@@ -260,7 +261,7 @@ impl Ui<'_> {
             top = top.min(from).max((at + 1).saturating_sub(height));
         }
         let more = entries.len() > height;
-        for (entry, place) in entries.iter().skip(top).zip(area.rows()) {
+        for ((n, entry), place) in entries.iter().enumerate().skip(top).zip(area.rows()) {
             let place = Rect {
                 width: place.width.saturating_sub(more.into()),
                 ..place
@@ -271,15 +272,25 @@ impl Ui<'_> {
                     let name = Span::styled(format!(" {}", clean(name)), BOLD);
                     self.line(place, vec![name, Span::styled(format!("  {n}"), DIM)]);
                 }
-                Entry::Row(i) => {
+                Entry::Row(i) | Entry::SecondLine(i) => {
                     let on = *i == app.selected();
+                    let second = matches!(entry, Entry::SecondLine(_));
                     let mut spans = vec![if on { "▌".fg(ACCENT) } else { " ".into() }];
-                    spans.extend(row(*i, usize::from(place.width).saturating_sub(2)));
+                    spans.extend(row(*i, usize::from(place.width).saturating_sub(2), second));
                     self.line(place, spans);
-                    if on {
-                        self.buf.set_style(place, self.theme.selected());
+                    if second {
+                        continue;
                     }
-                    self.hit(place, Act::Row(*i));
+                    let tall = matches!(entries.get(n + 1), Some(Entry::SecondLine(_)));
+                    let both = Rect {
+                        height: 1 + u16::from(tall),
+                        ..place
+                    }
+                    .intersection(area);
+                    if on {
+                        self.buf.set_style(both, self.theme.selected());
+                    }
+                    self.hit(both, Act::Row(*i));
                 }
             }
         }
@@ -305,14 +316,28 @@ impl Ui<'_> {
             self.middle(area, none);
             return 0;
         }
-        let entries = grouped(&rows, |r| group(r).to_string());
+        let mut entries = grouped(&rows, |r| group(r).to_string());
+        let key = rows
+            .iter()
+            .map(|r| key(r).chars().count())
+            .max()
+            .unwrap_or(0)
+            .min(22);
         let (mut list, mut detail) = (area, area);
         let mut lines;
+        let mut room = usize::from(area.height);
         if area.width >= WIDE {
             list.width = area.width * 11 / 20;
             detail.x += list.width + 2;
             detail.width -= list.width + 3;
             lines = self.item(app, rows[app.selected()], detail.width.into());
+            two_lines(
+                &mut entries,
+                &rows,
+                app.selected(),
+                usize::from(list.width).saturating_sub(key + 11),
+                room,
+            );
             for y in area.rows() {
                 let bar = Span::styled("│", self.theme.border());
                 self.line(
@@ -328,6 +353,14 @@ impl Ui<'_> {
             detail.x += 1;
             detail.width = detail.width.saturating_sub(2);
             lines = self.item(app, rows[app.selected()], detail.width.into());
+            room -= (lines.len() + 1).min(room / 2);
+            two_lines(
+                &mut entries,
+                &rows,
+                app.selected(),
+                usize::from(area.width).saturating_sub(key + 11),
+                room,
+            );
             let left = area.height.saturating_sub(entries.len() as u16);
             let most = left.clamp(area.height / 3, area.height / 2);
             let height = (lines.len() as u16 + 1).min(most);
@@ -346,25 +379,27 @@ impl Ui<'_> {
         }
         self.text(detail, &lines, 0);
 
-        let key = rows
-            .iter()
-            .map(|r| key(r).chars().count())
-            .max()
-            .unwrap_or(0)
-            .min(22);
-        self.list(app, list, &entries, |i, width| {
+        self.list(app, list, &entries, |i, width, second| {
             let row = rows[i];
             let (symbol, color) = state(Some(row), None, app.frame);
             let quiet = if needs_owner(row) { Style::new() } else { DIM };
-            let text = match str(row, "group") {
-                "question" => str(row, "question"),
-                "ready" => str(row, "title"),
-                _ => str(row, "why"),
-            };
+            let width_of_text = width.saturating_sub(key + 9);
+            let tall = entries
+                .iter()
+                .any(|e| matches!(e, Entry::SecondLine(n) if *n == i));
+            let text = clean(asks(row));
+            let mut parts = wrap(&text, width_of_text).into_iter();
+            let first = parts.next().unwrap_or_default();
+            if second {
+                let rest = parts.collect::<Vec<_>>().join(" ");
+                let indent = Span::raw(" ".repeat(key + 4));
+                return vec![indent, cell(&rest, width_of_text, quiet)];
+            }
+            let text = if tall { first } else { text };
             vec![
                 Span::styled(format!("{symbol} "), color),
                 cell(&key_of(row), key + 2, quiet),
-                cell(text, width.saturating_sub(key + 9), quiet),
+                cell(&text, width_of_text, quiet),
                 last(&since(app, row), 5),
             ]
         })
@@ -434,11 +469,19 @@ impl Ui<'_> {
         };
         let key = widest(4, 12, &|r| lane_key(r).to_string());
         let (model_w, account) = (widest(5, if gap == 2 { 18 } else { 10 }, &model), 8 + gap);
-        let (step_w, age_w, machine, tokens) = (8 + gap, 4 + gap, 7 + gap, 6);
+        let name_w = match area.width {
+            160.. => 18,
+            WIDE.. => 12,
+            _ => 7,
+        };
+        let machine = Span::raw(&app.machine).width().clamp(7, name_w) + gap;
+        let (step_w, age_w, tokens) = (8 + gap, 4 + gap, 6);
         let fixed = key + step_w + age_w + model_w + account + machine + tokens + 2;
         let free = (usize::from(area.width).saturating_sub(fixed + 3)).max(4);
+        let waiting = |r: &Value| r["work_id"].as_i64().and_then(|w| app.waiting(w));
         let titles = widest(5, free.max(5), &|r| str(r, "title").to_string());
-        let title = if free > 60 {
+        let any_waits = rows.iter().any(|r| !waits_for(r, waiting(r)).is_empty());
+        let title = if free > 60 && any_waits {
             titles.min(free * 3 / 5)
         } else {
             free
@@ -460,7 +503,15 @@ impl Ui<'_> {
             spans
         };
         let names = [
-            "LANE", "TITLE", "NEXT", "STEP", "LAST", "MODEL", "ACCOUNT", "MACHINE", "TOKENS",
+            "LANE",
+            "TITLE",
+            "WAITS FOR",
+            "STEP",
+            "LAST",
+            "MODEL",
+            "ACCOUNT",
+            "MACHINE",
+            "TOKENS",
         ];
         let mut head = vec![Span::raw("   ")];
         head.extend(columns(names, DIM));
@@ -471,9 +522,9 @@ impl Ui<'_> {
             ..area
         };
         let entries = grouped(&rows, |r| repo_name(r).to_string());
-        self.list(app, list, &entries, |i, _| {
+        self.list(app, list, &entries, |i, _, _| {
             let row = rows[i];
-            let waiting = row["work_id"].as_i64().and_then(|w| app.waiting(w));
+            let waiting = waiting(row);
             let (symbol, color) = state(waiting, Some(row), app.frame);
             let or = |s: &str| {
                 if s.is_empty() {
@@ -487,13 +538,13 @@ impl Ui<'_> {
                 [
                     lane_key(row),
                     str(row, "title"),
-                    str(row, "next_action"),
+                    waits_for(row, waiting),
                     &step(row),
                     &age(str(row, "last_activity_at")),
                     &or(&model(row)),
                     &or(str(row, "account")),
                     // The other machine's lanes come with #492.
-                    "local",
+                    &cut(&app.machine, machine - gap),
                     &row["tokens"].as_i64().map_or("-".into(), count),
                 ],
                 Style::new(),
@@ -957,6 +1008,53 @@ fn group(row: &Value) -> &'static str {
         ("question", _) => "Answered, not yet read",
         ("ready", _) => "Ready to merge",
         _ => "Stuck",
+    }
+}
+
+/// Gives each inbox row whose text is wider than `width` a second line when
+/// all of them fit in `room` lines, else the selected one when it does.
+fn two_lines(
+    entries: &mut Vec<Entry>,
+    rows: &[&Value],
+    selected: usize,
+    width: usize,
+    room: usize,
+) {
+    let long = |i: usize| Span::raw(clean(asks(rows[i]))).width() > width;
+    let all = (0..rows.len()).filter(|i| long(*i)).count();
+    let all_fit = entries.len() + all <= room;
+    let one_fits = entries.len() < room;
+    for at in (0..entries.len()).rev() {
+        if let Entry::Row(i) = entries[at]
+            && long(i)
+            && (all_fit || (one_fits && i == selected))
+        {
+            entries.insert(at + 1, Entry::SecondLine(i));
+        }
+    }
+}
+
+fn asks(row: &Value) -> &str {
+    match str(row, "group") {
+        "question" => str(row, "question"),
+        "ready" => str(row, "title"),
+        _ => str(row, "why"),
+    }
+}
+
+/// What the lane asks of the owner or waits for, empty when it just works:
+/// any other `next_action` can be older than the lane's step.
+fn waits_for<'a>(row: &'a Value, waiting: Option<&'a Value>) -> &'a str {
+    if let Some(waiting) = waiting.filter(|w| w["group"] == "blocked" || w["state"] == "open") {
+        return asks(waiting);
+    }
+    let next = str(row, "next_action");
+    let lower = next.to_lowercase();
+    let waits = ["needs you", "wait", "blocked", "parked"];
+    if waits.iter().any(|w| lower.starts_with(w)) {
+        next
+    } else {
+        ""
     }
 }
 
