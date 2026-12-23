@@ -4,7 +4,7 @@
 # change adds, one finds the docs, agent rules and doc comments it made false, and the lane gets
 # both as one list, once. No gate reads it. Its review is also asked for a helper that already
 # does what an added function does. The models are the smallest that met #483's targets: Haiku
-# found at most one of the two stale docs, Sonnet both in 9 of 11 runs. A new id, not lean5 edited,
+# found at most one of the two stale docs, Sonnet both in 13 of 16 runs. A new id, not lean5 edited,
 # so `stats` keeps the two apart. Edited in place.
 
 schema = 2
