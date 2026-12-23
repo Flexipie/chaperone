@@ -82,9 +82,10 @@ pub fn run(
     local: bool,
 ) -> Result<Outcome, CliError> {
     let mut config = config(&db.with_file_name("plans.toml"))?;
-    if local {
-        config.remote.clear();
-    }
+    let unasked = match local {
+        true => std::mem::take(&mut config.remote),
+        false => Vec::new(),
+    };
     let kept = db.with_file_name("plans-last.json");
     let last: Vec<Value> = std::fs::read(&kept)
         .ok()
@@ -190,7 +191,9 @@ pub fn run(
             }
         }
     }
-    let known: Vec<&Value> = rows.iter().filter(|r| !r["tool"].is_null()).collect();
+    let unasked: Vec<Value> = unasked.iter().flat_map(of).collect();
+    let read = rows.iter().filter(|r| !r["tool"].is_null());
+    let known: Vec<&Value> = read.chain(&unasked).collect();
     if let Err(e) = keep(&kept, &json!(known)) {
         eprintln!("chaperone: {} not written: {e}", kept.display());
     }

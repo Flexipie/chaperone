@@ -209,6 +209,15 @@ fn two_machines_that_name_each_other_stop() {
     let machines: Vec<&Value> = rows.iter().map(|r| &r["machine"]).collect();
     assert_eq!(machines, ["mac", "server"]);
     assert_eq!(s.calls("server"), 1);
+
+    assert_eq!(s.rows(&["--local"]).len(), 1);
+    s.tool("server", "echo broken >&2; exit 1");
+    let stale = &s.rows(&[])[1];
+    assert_eq!(
+        (&stale["name"], &stale["error"]),
+        (&json!("work"), &json!("server: broken"))
+    );
+    assert_eq!(lefts(stale), lefts(&rows[1]));
 }
 
 /// Case teammates-hidden.
