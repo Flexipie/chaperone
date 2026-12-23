@@ -127,8 +127,7 @@ fn herdr_agents() -> Read {
     }
 }
 
-/// Every lane not done: its PR as `p<id>`, its GitHub issue as `i<id>`, one
-/// GraphQL query per repo, all at once. What a repo answered is kept when
+/// What each lane [`asks`], one GraphQL query per repo, all at once. What a repo answered is kept when
 /// another's read fails.
 fn github(lanes: &[LaneRow]) -> Read {
     let mut queries: BTreeMap<String, String> = BTreeMap::new();
@@ -166,21 +165,20 @@ fn github(lanes: &[LaneRow]) -> Read {
     Ok((data.into(), error))
 }
 
-/// What GitHub knows of a lane not done: the query alias, the field and the
-/// `owner/repo#N` of its PR and of its issue.
+/// What to ask GitHub about a lane not done: the query alias, the field and
+/// the `owner/repo#N` of its PR, unless the ledger has its merge, and of its
+/// issue.
 fn asks(l: &LaneRow) -> impl Iterator<Item = (String, &'static str, &str)> {
     let w = &l.item;
+    let pr = w.pr_ref.as_deref().filter(|_| l.merged_at.is_none());
     let issue = w.source_id.as_deref().filter(|_| w.source == "github");
-    [
-        ("p", "pullRequest", w.pr_ref.as_deref()),
-        ("i", "issue", issue),
-    ]
-    .into_iter()
-    .filter(|_| w.status != "done")
-    .filter_map(move |(alias, what, r)| {
-        let r = r.filter(|r| pr_ref_ok(r))?;
-        Some((format!("{alias}{}", w.id), what, r))
-    })
+    [("p", "pullRequest", pr), ("i", "issue", issue)]
+        .into_iter()
+        .filter(|_| w.status != "done")
+        .filter_map(move |(alias, what, r)| {
+            let r = r.filter(|r| pr_ref_ok(r))?;
+            Some((format!("{alias}{}", w.id), what, r))
+        })
 }
 
 /// GitHub answers the rest when one PR or issue is not found, so the
