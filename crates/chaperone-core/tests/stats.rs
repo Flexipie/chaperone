@@ -1214,6 +1214,27 @@ fn tokens_split_by_account() {
         ],
         [json!(960), json!(490), json!(990), json!(1990)]
     );
+
+    let by_plan = |since: &str| -> Vec<(String, Option<String>, Value)> {
+        let rows = ledger.usage_by_plan(since).unwrap();
+        rows.into_iter()
+            .map(|r| (r.cli, r.account, r.tokens["cache_read"].clone()))
+            .collect()
+    };
+    let row = |cli: &str, account: Option<&str>, n: i64| {
+        (cli.to_string(), account.map(String::from), json!(n))
+    };
+    assert_eq!(
+        by_plan(AT),
+        [
+            row("agy", None, 1990),
+            row("claude", None, 190),
+            row("claude", Some("personal"), 480),
+            row("claude", Some("work"), 780),
+            row("codex", None, 990),
+        ]
+    );
+    assert_eq!(by_plan("9999-01-01T00:00:00.000Z"), []);
 }
 
 /// A lane's cases are its newest `cases` event's, its send-backs counted

@@ -16,8 +16,8 @@ use clap::{Args, Parser, Subcommand, ValueEnum};
     name = "chaperone",
     version,
     about,
-    after_help = "Every command prints one {ok, data, meta} object on stdout, or an \
-                  {ok: false, error, meta} object on stderr. Exit codes: 0 ok, 1 error, \
+    after_help = "Every command prints one {ok, data, meta} object on stdout (`plans` \
+                  only with --json), or an {ok: false, error, meta} object on stderr. Exit codes: 0 ok, 1 error, \
                   2 usage, 3 schema mismatch, 4 conflict, 5 runtime unavailable. Only \
                   `chaperone migrate` creates or migrates the ledger; every other command \
                   exits 3 on any other schema version."
@@ -98,6 +98,20 @@ pub enum Cmd {
         /// Also lanes done more than three days ago
         #[arg(long)]
         all: bool,
+    },
+    /// What is left on each AI account in plans.toml (beside the ledger), on
+    /// this machine and the others it names: per window the percentage left
+    /// and when it resets, how old the reading is, and the tokens lanes spent
+    /// on it in the last 7 days. An account that cannot be read says why and
+    /// keeps its last reading. Reads only what each tool prints, never a
+    /// credential file
+    Plans {
+        /// The {ok, data, meta} object instead of lines
+        #[arg(long)]
+        json: bool,
+        /// Use the last reading of an account when it is at most this old
+        #[arg(long, value_name = "SECS", default_value_t = 0)]
+        max_age: u32,
     },
     /// Run `check run` diff, smoke (where the base profile declares `[smoke]`
     /// and no smoke is carried to the commit), review, tests and verdict on
@@ -334,6 +348,7 @@ impl Cmd {
             Cmd::Hook { .. }
             | Cmd::Stats { .. }
             | Cmd::Lanes { .. }
+            | Cmd::Plans { .. }
             | Cmd::Pipeline(_)
             | Cmd::Review(_)
             | Cmd::Doctor { .. }

@@ -1,0 +1,10 @@
+What is left on each AI account in plans.toml (beside the ledger), on this machine and the others it names: per window the percentage left and when it resets, how old the reading is, and the tokens lanes spent on it in the last 7 days. An account that cannot be read says why and keeps its last reading. Reads only what each tool prints, never a credential file
+
+Usage: chaperone plans [OPTIONS]
+
+Options:
+      --db <DB>          Path to the ledger (defaults to chaperone/ledger.db in the user data dir)
+      --json             The {ok, data, meta} object instead of lines
+      --format <FORMAT>  Output format: json is one {ok, data, meta} object; jsonl is one item per line followed by a trailer that is the only line with an `ok` key [default: json] [possible values: json, jsonl]
+      --max-age <SECS>   Use the last reading of an account when it is at most this old [default: 0]
+  -h, --help             Print help
