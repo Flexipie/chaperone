@@ -1,0 +1,272 @@
+//! `ask`, `inbox` and `answer` (#485) through the binary, with a fake
+//! `herdr` first on `PATH`: `agent list` prints herdr.json, or fails without
+//! one, and `agent prompt` is logged.
+
+use std::io::Write;
+use std::os::unix::fs::PermissionsExt;
+use std::path::PathBuf;
+use std::process::{Command, Output, Stdio};
+
+use serde_json::{Value, json};
+
+const BIN: &str = env!("CARGO_BIN_EXE_chaperone");
+
+struct Setup {
+    dir: tempfile::TempDir,
+    db: PathBuf,
+}
+
+impl Setup {
+    /// Lanes o/r#1 to o/r#`n`, work ids 1 to `n`, claimed by agent `lane` in
+    /// session `lane`.
+    fn new(n: i64) -> Setup {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("ledger.db");
+        let d = dir.path().display();
+        let herdr = dir.path().join("herdr");
+        let script = format!(
+            "#!/bin/sh\n[ \"$2\" = list ] && exec cat {d}/herdr.json\necho \"$*\" >> {d}/prompts\n"
+        );
+        std::fs::write(&herdr, script).unwrap();
+        std::fs::set_permissions(&herdr, PermissionsExt::from_mode(0o755)).unwrap();
+        let s = Setup { dir, db };
+        s.ok("lane", &["migrate"]);
+        for i in 1..=n {
+            let (key, id) = (format!("o/r#{i}"), i.to_string());
+            let create = ["work", "create", "--title", "t", "--source", "github"];
+            s.ok("lane", &[&create[..], &["--source-id", &key]].concat());
+            s.ok("lane", &["work", "claim", &id]);
+        }
+        s
+    }
+
+    fn command(&self, agent: &str, args: &[&str]) -> Command {
+        let mut cmd = Command::new(BIN);
+        let path = std::env::var("PATH").unwrap();
+        cmd.arg("--db").arg(&self.db).args(args);
+        cmd.env("PATH", format!("{}:{path}", self.dir.path().display()));
+        cmd.envs([("DAISY_AGENT", agent), ("DAISY_SESSION", agent)]);
+        cmd.env_remove("DAISY_CLI_READONLY");
+        cmd
+    }
+
+    fn ok(&self, agent: &str, args: &[&str]) -> Value {
+        let out = self.command(agent, args).output().unwrap();
+        assert!(out.status.success(), "{args:?}: {out:?}");
+        serde_json::from_slice::<Value>(&out.stdout).unwrap()["data"].take()
+    }
+
+    /// A refused command's exit code and error message.
+    fn refused(&self, agent: &str, args: &[&str]) -> (Option<i32>, String) {
+        let out = self.command(agent, args).output().unwrap();
+        let err: Value = serde_json::from_slice(&out.stderr).unwrap();
+        let message = err["error"]["message"].as_str().unwrap().into();
+        (out.status.code(), message)
+    }
+
+    fn ask(&self, work: &str, question: &str) -> String {
+        let args = ASK.map(|a| match a {
+            "WORK" => work,
+            "QUESTION" => question,
+            a => a,
+        });
+        self.ok("lane", &args)["event_id"].to_string()
+    }
+
+    fn agent_is(&self, status: &str) {
+        let list = json!({"result": {"agents": [{"name": "lane", "agent_status": status}]}});
+        std::fs::write(self.dir.path().join("herdr.json"), list.to_string()).unwrap();
+    }
+
+    fn prompts(&self) -> String {
+        std::fs::read_to_string(self.dir.path().join("prompts")).unwrap_or_default()
+    }
+
+    fn inbox(&self) -> String {
+        let out: Output = self.command("owner", &["inbox"]).output().unwrap();
+        assert!(out.status.success(), "{out:?}");
+        String::from_utf8(out.stdout).unwrap()
+    }
+
+    /// `hook <event>` in a session started on lane 1.
+    fn hook(&self, event: &str, input: Value, env: &[(&str, &str)]) -> String {
+        let mut cmd = self.command("lane", &["hook", event]);
+        cmd.env("CHAPERONE_WORK", "1").envs(env.iter().copied());
+        let mut child = cmd
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut stdin = child.stdin.take().unwrap();
+        stdin.write_all(input.to_string().as_bytes()).unwrap();
+        drop(stdin);
+        String::from_utf8(child.wait_with_output().unwrap().stdout).unwrap()
+    }
+
+    fn events(&self) -> i64 {
+        let db = rusqlite::Connection::open(&self.db).unwrap();
+        db.query_row("SELECT count(*) FROM events", [], |r| r.get(0))
+            .unwrap()
+    }
+}
+
+const ASK: [&str; 11] = [
+    "ask",
+    "--work",
+    "WORK",
+    "--to=owner",
+    "--reason=question.scope",
+    "QUESTION",
+    "--recommend=cut it",
+    "--option=cut",
+    "--option=keep",
+    "--blocks",
+    "the export",
+];
+
+const UNREAD: &str = "answered, not yet read";
+
+/// An idle lane is prompted once and its own prompt hook marks the answer
+/// read; a second answer shows the first.
+#[test]
+fn an_answer_is_given_once_and_prompted() {
+    let s = Setup::new(1);
+    let id = s.ask("1", "Cut the export?");
+    assert_eq!(
+        s.inbox(),
+        format!(
+            "question {id}  o/r#1  Cut the export?  recommended: cut it  options: cut | keep  \
+             blocks: the export\n"
+        )
+    );
+    s.agent_is("idle");
+    assert_eq!(s.ok("owner", &["answer", &id, "Yes, cut."])["told"], true);
+    let prompt = format!(
+        "Chaperone (answer {id}), from the owner: Yes, cut. The question was: Cut the export?"
+    );
+    assert_eq!(s.prompts(), format!("agent prompt lane {prompt}\n"));
+    assert!(s.inbox().starts_with(UNREAD));
+    let (code, why) = s.refused("orchestrator", &["answer", &id, "No."]);
+    assert_eq!(code, Some(4));
+    assert!(why.contains("by the owner") && why.contains("Yes, cut."));
+    s.hook("prompt", json!({"prompt": prompt}), &[]);
+    assert_eq!(s.inbox(), "nothing needs you\n");
+    assert_eq!(s.prompts().lines().count(), 1);
+}
+
+/// A working lane is not prompted: its stop hook hands the answer over once,
+/// also in a turn a stop hook continued, and only once it is marked read.
+#[test]
+fn a_busy_lane_gets_the_answer_when_its_turn_ends() {
+    let s = Setup::new(1);
+    let id = s.ask("1", "Cut the export?");
+    s.agent_is("working");
+    assert_eq!(s.ok("owner", &["answer", &id, "Yes, cut."])["told"], false);
+    assert_eq!(s.prompts(), "");
+    let active = json!({"stop_hook_active": true});
+    let read_only = [("DAISY_CLI_READONLY", "1")];
+    assert_eq!(s.hook("stop", active.clone(), &read_only), "");
+    assert!(s.inbox().starts_with(UNREAD));
+    let out: Value = serde_json::from_str(&s.hook("stop", active.clone(), &[])).unwrap();
+    assert_eq!(out["decision"], "block");
+    assert!(out["reason"].as_str().unwrap().contains("Yes, cut."));
+    assert_eq!(s.hook("stop", active, &[]), "");
+    assert_eq!(s.inbox(), "nothing needs you\n");
+}
+
+/// Herdr failing loses nothing, and a session on two lanes gets the answer
+/// of the one it did not claim last.
+#[test]
+fn a_gone_lane_gets_the_answer_from_its_next_session() {
+    let s = Setup::new(2);
+    let id = s.ask("1", "Cut the export?");
+    let out = s.ok("owner", &["answer", &id, "Yes, cut."]);
+    assert_eq!(out["told"], false);
+    assert!(out["tell_error"].as_str().unwrap().contains("herdr"));
+    assert!(s.inbox().starts_with(UNREAD));
+    let start = || s.hook("session-start", json!({}), &[]);
+    assert!(start().contains("Yes, cut."));
+    assert!(!start().contains("Yes, cut."));
+}
+
+#[test]
+fn refusals_write_nothing() {
+    let s = Setup::new(2);
+    let id = s.ask("1", "Cut the export?");
+    let before = s.events();
+    for (work, question, recommend) in [
+        ("1", "two\nlines", "--recommend=x"),
+        ("1", "ok?", "--recommend= "),
+        ("9", "ok?", "--recommend=x"),
+    ] {
+        let mut args = ASK;
+        (args[2], args[5], args[6]) = (work, question, recommend);
+        assert_eq!(s.refused("lane", &args).0, Some(1), "{question} {work}");
+    }
+    let answer = ["answer", id.as_str(), "Yes."];
+    for agent in ["lane", "other-lane"] {
+        assert!(s.refused(agent, &answer).1.contains("only the owner"));
+    }
+    let as_owner = [&answer[..], &["--agent", "owner"]].concat();
+    assert!(s.refused("lane", &as_owner).1.contains("its own question"));
+    assert_eq!(s.refused("owner", &["answer", "1", "Yes."]).0, Some(1));
+    let record = ["attention", "record", "--work=1", "--type=answered"];
+    let rest = ["--by=owner", "--note=Yes.", "--answers", id.as_str()];
+    let (_, why) = s.refused("orchestrator", &[record, rest].concat());
+    assert!(why.contains(&format!("chaperone answer {id}")));
+    assert_eq!(s.events(), before);
+    s.ok("lane", &["work", "cancel", "1", "--reason", "r"]);
+    assert_eq!(s.inbox(), "nothing needs you\n");
+    assert!(s.refused("owner", &answer).1.contains("closed"));
+}
+
+/// Questions, then a ready lane, then a blocked one, `needs you` text and a
+/// stopped one, which leaves with the lane's next fact.
+#[test]
+fn the_inbox_lists_what_needs_the_owner_in_order() {
+    let s = Setup::new(5);
+    let update = |id: &str, args: &[&str]| {
+        let at = s.ok("lane", &["work", "get", id])["updated_at"].clone();
+        let at = at.as_str().unwrap();
+        let update = ["work", "update", id, "--expected-updated-at", at];
+        s.ok("lane", &[&update[..], args].concat());
+    };
+    update("1", &["--status", "blocked", "--blocker", "no key"]);
+    update("2", &["--next-action", "needs you: pick a name"]);
+    update("4", &["--status", "review", "--pr", "o/r#14"]);
+    s.ok("owner", &["work", "ready", "4", "--yes", "--reason", "r"]);
+    let id = s.ask("5", "Cut the export?");
+    let states = || -> Vec<String> {
+        let rows = s.ok("owner", &["inbox", "--json"])["items"].take();
+        let row = |r: &Value| format!("{} {}", r["state"].as_str().unwrap(), r["work_id"]);
+        rows.as_array().unwrap().iter().map(row).collect()
+    };
+    let stop = ["--type=stopped", "--by=orchestrator", "--note=rate_limit"];
+    let stop = [&["attention", "record", "--work=3"][..], &stop].concat();
+    s.ok("lane", &stop);
+    assert_eq!(
+        states(),
+        ["open 5", "ready 4", "blocked 1", "needs you 2", "stopped 3"]
+    );
+    let text = s.inbox();
+    let lines: Vec<&str> = text.lines().collect();
+    assert!(lines[0].starts_with(&format!("question {id}  o/r#5")));
+    assert_eq!(
+        lines[1..],
+        [
+            "ready  o/r#4  o/r#14  (t)",
+            "blocked  o/r#1  no key  (t)",
+            "needs you  o/r#2  pick a name  (t)",
+            "stopped  o/r#3  its turn ended on rate_limit  (t)",
+        ]
+    );
+    s.ok("lane", &["work", "claim", "3"]);
+    assert!(!states().contains(&"stopped 3".to_string()));
+}
+
+#[test]
+fn a_ledger_that_cannot_be_read_is_an_error() {
+    let s = Setup::new(1);
+    std::fs::remove_file(&s.db).unwrap();
+    assert_eq!(s.refused("owner", &["inbox"]).0, Some(3));
+}

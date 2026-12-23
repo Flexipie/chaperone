@@ -119,7 +119,7 @@ fn answer(event: HookEvent, db: &Path, usage: &mut Option<(i64, PathBuf)>) -> Op
                 .collect();
             let at = head().ok().flatten();
             let title: String = item.title.chars().take(200).collect();
-            let context = format!(
+            let mut context = format!(
                 "Chaperone lane: work {work}, \"{title}\", status {}, pipeline {}.\n\
                  Branch {}, head {}, PR {}.\n\
                  Ready gates not passing yet: {}.\n\
@@ -136,6 +136,9 @@ fn answer(event: HookEvent, db: &Path, usage: &mut Option<(i64, PathBuf)>) -> Op
                     false => failing.join(", "),
                 },
             );
+            for told in unread_answers(db, &actor, work) {
+                context += &format!("\n{told}");
+            }
             Some(json!({"hookSpecificOutput": {
                 "hookEventName": "SessionStart", "additionalContext": context}}))
         }
@@ -172,23 +175,27 @@ fn answer(event: HookEvent, db: &Path, usage: &mut Option<(i64, PathBuf)>) -> Op
         HookEvent::Stop => {
             let project = input["transcript_path"].as_str().map(Path::new);
             *usage = project.and_then(Path::parent).map(|p| (work, p.into()));
-            if input["stop_hook_active"] == true {
-                return None;
-            }
-            let handoff = ledger.work_handoffs(work).ok()?.pop()?.handoff;
-            let commit = handoff
-                .commit
-                .as_deref()
-                .filter(|_| handoff.enters_ready())?;
-            let head = head().ok()??;
-            if sha_prefix_eq(commit, &head, 7..=64, false) {
-                return None;
-            }
-            let reason = format!(
-                "The branch moved to {head} after your ready handoff on {commit}. Run \
-                 `chaperone verify --work {work}` and hand off again."
-            );
-            Some(json!({"decision": "block", "reason": reason}))
+            let moved = || -> Option<String> {
+                if input["stop_hook_active"] == true {
+                    return None;
+                }
+                let handoff = ledger.work_handoffs(work).ok()?.pop()?.handoff;
+                let commit = handoff
+                    .commit
+                    .as_deref()
+                    .filter(|_| handoff.enters_ready())?;
+                let head = head().ok()??;
+                (!sha_prefix_eq(commit, &head, 7..=64, false)).then(|| {
+                    format!(
+                        "The branch moved to {head} after your ready handoff on {commit}. Run \
+                         `chaperone verify --work {work}` and hand off again."
+                    )
+                })
+            };
+            let mut reasons = unread_answers(db, &actor, work);
+            reasons.extend(moved());
+            (!reasons.is_empty())
+                .then(|| json!({"decision": "block", "reason": reasons.join("\n")}))
         }
         HookEvent::StopFailure => {
             let kind = input["error"].as_str()?;
@@ -267,6 +274,12 @@ fn answer(event: HookEvent, db: &Path, usage: &mut Option<(i64, PathBuf)>) -> Op
         }
         HookEvent::Prompt => {
             let prompt = input["prompt"].as_str()?.trim_start();
+            if let Some(id) = prompt
+                .strip_prefix("Chaperone (answer ")
+                .and_then(|p| p.split_once(')')?.0.parse().ok())
+            {
+                let _ = ledger.answers_read(&actor, work, Some(id));
+            }
             if slash_command(prompt) || TOOL_PROMPTS.iter().any(|t| prompt.starts_with(t)) {
                 return None;
             }
@@ -288,6 +301,17 @@ fn answer(event: HookEvent, db: &Path, usage: &mut Option<(i64, PathBuf)>) -> Op
             None
         }
     }
+}
+
+/// The answers the lane has not read, now marked read. On its own writable
+/// open, as [`report_usage`]; one it cannot mark stays unread, so it is not
+/// handed over and a later hook does.
+fn unread_answers(db: &Path, actor: &Actor, work: i64) -> Vec<String> {
+    if std::env::var_os("DAISY_CLI_READONLY").is_some_and(|v| v == "1") {
+        return Vec::new();
+    }
+    let read = Ledger::open(db).and_then(|l| l.answers_read(actor, work, None));
+    read.unwrap_or_default()
 }
 
 /// The lane is this session's, on a live lease: only then is it
@@ -319,7 +343,7 @@ fn move_on(ledger: &Ledger, work: i64) -> Option<Value> {
 /// How the prompts chaperone's own tools send start: an owner's
 /// answer and send-back record their own attention, `merge`'s notice is none.
 /// Claude Code injects `<task-notification>` when a background task ends;
-/// `Chaperone (` is the auto-resume, recorded as `nudged`.
+/// `Chaperone (` is the auto-resume, recorded as `nudged`, or an answer.
 const TOOL_PROMPTS: &[&str] = &[
     "Owner (",
     "Owner check (",

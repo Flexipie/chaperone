@@ -1,0 +1,15 @@
+Answer a question once (a second answer is a conflict that shows the first), then prompt the lane through herdr when its agent is idle; else the lane's next session-start or stop hook hands it over. For the owner (the default with no agent and session set) or an orchestrator
+
+Usage: chaperone answer [OPTIONS] <ID> <TEXT>
+
+Arguments:
+  <ID>    The question's id, as `inbox` shows it
+  <TEXT>  One line, at most 500 characters. Redacted at write
+
+Options:
+      --by <BY>            Whose answer it is, for an orchestrator that passes on the owner's (default: the agent's own) [possible values: orchestrator, owner]
+      --db <DB>            Path to the ledger (defaults to chaperone/ledger.db in the user data dir)
+      --agent <AGENT>      Your agent name, [a-z0-9._-]{1,40} (default: $DAISY_AGENT)
+      --format <FORMAT>    Output format: json is one {ok, data, meta} object; jsonl is one item per line followed by a trailer that is the only line with an `ok` key [default: json] [possible values: json, jsonl]
+      --session <SESSION>  Your session id, [A-Za-z0-9._:-]{1,120} (default: $DAISY_SESSION)
+  -h, --help               Print help
