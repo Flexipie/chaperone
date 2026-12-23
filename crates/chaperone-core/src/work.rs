@@ -1311,7 +1311,8 @@ fn action(kind: EventKind, carries_handoff: bool) -> Option<&'static str> {
         PhaseEntered => "update",
         SpecCreated | SpecRevised | SpecApproved | GateDenied | CheckRequested | CheckFinished
         | FindingUpdated | UsageReported | PrMerged | EscapeRecorded | AttentionRecorded
-        | DossierNoted | BacklogPrioritised => {
+        | DossierNoted | BacklogPrioritised | QueueAdded | QueueMoved | QueueRemoved
+        | QueueLimited => {
             return None;
         }
     })
@@ -1486,7 +1487,7 @@ pub fn repo_slug_ok(slug: &str) -> bool {
         .is_some_and(|(owner, name)| part_ok(owner) && part_ok(name))
 }
 
-fn repo_refusal(repo: &str) -> Refusal {
+pub(crate) fn repo_refusal(repo: &str) -> Refusal {
     Refusal::InvalidInput(format!("repo must be owner/name, got '{repo}'"))
 }
 

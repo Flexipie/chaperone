@@ -94,7 +94,7 @@ so a relative one is refused (`invalid_input`, nothing written).
 
 ## Commands in M1
 
-Every write except `migrate` and `hook` also takes `--agent` and `--session`, and every write but `migrate`, `hook`, `check record`, `check run`, `check waive`, `check overturn`, `verify`, `pr open`, `merge`, `reviews record`, `usage report`, `usage record`, `work merged`, `work sweep-merged`, `work rate`, `escape record`, `stats --scan-reverts`, `pipeline history --scan-reverts` and `attention record` takes `--dry-run`. `[x]` is optional.
+Every write except `migrate` and `hook` also takes `--agent` and `--session` (`queue add` takes `--actor-agent` for the first: its `--agent` is the lane's), and every write but `migrate`, `hook`, `check record`, `check run`, `check waive`, `check overturn`, `verify`, `pr open`, `merge`, `reviews record`, `usage report`, `usage record`, `work merged`, `work sweep-merged`, `work rate`, `escape record`, `stats --scan-reverts`, `pipeline history --scan-reverts` and `attention record` takes `--dry-run`. `[x]` is optional.
 
 | Command | Argv | Kind |
 | --- | --- | --- |
@@ -115,6 +115,12 @@ Every write except `migrate` and `hook` also takes `--agent` and `--session`, an
 | `work rate` | `<id> clean\|rework\|bad [--note <one line>]` | write |
 | `escape record` | `--pr <owner/repo#N> --fix <owner/repo#N or sha> --note <line> [--reached-prod] [--revert]` | write |
 | `work board` | | read |
+| `queue add` | `<key> [--repo] [--label] [--after <key>]... [--agent claude\|codex\|cursor] [--actor-agent]` | write |
+| `queue list` | | read, unpaged |
+| `queue next` | | read |
+| `queue move` | `<key> --before <key> \| --last` | write |
+| `queue remove` | `<key>` | write |
+| `queue limit` | `<lanes> [--repo]` | write |
 | `stats` | `--merged-since <date> \| --work <id>... [--scan-reverts]` | read (a write with `--scan-reverts`) |
 | `lanes` | `[--all]` | read, unpaged |
 | `pipeline current` | | read, no ledger |
@@ -162,6 +168,10 @@ Every write except `migrate` and `hook` also takes `--agent` and `--session`, an
 `work create --kind` and `--pr-flow` are Chaperone's two additions to daisy's argv (#7). Both are optional and stored on `lane.created`. `--kind` defaults to `code` and `--pr-flow` to `pr`, so a skill that passes neither gets the strictest route. #14 reads them at the first claim, when the route is stamped.
 
 `work create` with no `--repo` takes the repo of the lane the creating (agent, session) holds, else of a lane in the same `--spec`, else of one with the same `--lane` key in the same spec (or, with no `--spec`, in none: a key is unique only per spec), newest first, so a lane split off by another can record its merge (#385). With nothing to take it stores none, and `work update --repo` gives the lane one later. `--repo` is `owner/name`, or a path to a git checkout, whose `origin` remote URL (`https://host/owner/name.git`, `git@host:owner/name.git`, `ssh://...`) gives the `owner/name` stored; anything else is `invalid_input` (#417). A lane's repo is set once: `--repo` naming another is `invalid_input`, unless the stored one is not `owner/name` (a path stored before #417), which `work update --repo` corrects once.
+
+`queue` is new (#486): the machine's one ordered list of issues to work on, over all repos. It starts nothing. `queue add` puts a key at the end: `owner/repo#N`, whose repo it takes, or a tracker key (`TEAM-123`), which needs `--repo` (as `work create` reads it). `--agent` is the CLI that runs the lane. A key already in the queue, or whose work item is past `queued` and not done or cancelled, is `conflict`; an `--after` that would make an item wait for itself, through other queued items too, is `invalid_input`. `queue move` and `queue remove` of a key not in the queue are `not_found`. Keys and repos match in any case. The item leaves when a work item with its key as `source_id` is claimed. The writes print `{event_id, kind, replayed, at, payload}`.
+
+`queue list` prints each item in order as `{key, repo, label, agent, after, added_at, waiting}`. `waiting` is null when the item may start now, else the first reason of: an `after` key that holds, its repo's limit, the machine's limit. An `after` key holds until it has a work item and every one of them that is not cancelled is done or its current PR is merged. A lane counts against the limits from its claim until its current PR is merged or it is done or cancelled, whatever its lease says, and so does each item before this one that may start. A waiting item does not hold back those behind it. With no machine limit set nothing may start. `queue next` prints `{start, running, limits}`: the items whose `waiting` is null, the lanes that count as `{work_id, key, repo, status}`, and `{machine, repos: {<repo, lowercased>: <lanes>}}`.
 
 `chaperone migrate` is the only command that creates the ledger or migrates it (`Ledger::open_and_migrate`, with a `VACUUM INTO` backup before an upgrade, #4). It creates a missing or empty file. It refuses a non-empty file whose `application_id` is not Chaperone's, a file that is not SQLite, and a version-0 file that already has tables, so it never applies 0001 over someone else's database. Every other command opens with `Ledger::open`, which never creates or migrates and refuses a mismatch with exit 3. Migration 0001 sets `PRAGMA application_id`, and open checks it, so a foreign SQLite file at version 1 is refused (#7).
 

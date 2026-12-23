@@ -1,0 +1,200 @@
+//! The work queue: its order, why an item waits, and what the write refuses.
+
+mod common;
+
+use chaperone_core::checks::MergedInput;
+use chaperone_core::ledger::{Ledger, Refusal};
+use chaperone_core::queue::QueueAdd;
+use chaperone_core::work::{ClaimInput, CreateInput, UpdateInput};
+use common::{actor, assert_consistent, ledger};
+
+fn add(ledger: &Ledger, key: &str, after: &[&str]) -> Result<(), Refusal> {
+    let add = QueueAdd {
+        key: key.into(),
+        after: after.iter().map(|k| k.to_string()).collect(),
+        ..QueueAdd::default()
+    };
+    let written = ledger.queue_add(&actor("q"), &add, false).unwrap();
+    written.map(drop)
+}
+
+fn limit(ledger: &Ledger, repo: Option<&str>, lanes: u32) {
+    let repo = repo.map(String::from);
+    let written = ledger.queue_limit(&actor("q"), repo, lanes, false);
+    written.unwrap().unwrap();
+}
+
+fn create(ledger: &Ledger, key: &str) -> i64 {
+    let input = CreateInput {
+        title: "t".into(),
+        source: Some("github".into()),
+        source_id: Some(key.into()),
+        repo: key.split_once('#').map(|(repo, _)| repo.into()),
+        kind: "code".into(),
+        pr_flow: "pr".into(),
+        ..CreateInput::default()
+    };
+    let item = ledger.work_create(&actor("q"), &input, None, false);
+    item.unwrap().unwrap().id
+}
+
+fn claim(ledger: &Ledger, id: i64) {
+    let claimed = ledger.work_claim(&actor("w"), id, &ClaimInput::default(), None, false);
+    claimed.unwrap().unwrap();
+}
+
+fn merge(ledger: &Ledger, id: i64, pr: &str) {
+    let opened = UpdateInput {
+        pr_ref: Some(pr.into()),
+        ..UpdateInput::default()
+    };
+    let updated = ledger.work_update(&actor("w"), id, &opened, None, None, false);
+    updated.unwrap().unwrap();
+    let merged = MergedInput {
+        work: id,
+        pr: pr.into(),
+        merge_sha: "abc1234".into(),
+        head: "abc1235".into(),
+        merged_at: common::AT.into(),
+        patch_id: None,
+    };
+    ledger.work_merged(&actor("q"), &merged).unwrap().unwrap();
+}
+
+/// `(key, why it waits)` in queue order, "" for one that may start.
+fn waits(ledger: &Ledger) -> Vec<(String, String)> {
+    let items = ledger.queue().unwrap().items.into_iter();
+    items
+        .map(|i| (i.key, i.waiting.unwrap_or_default()))
+        .collect()
+}
+
+fn why(ledger: &Ledger, key: &str) -> String {
+    let found = waits(ledger).into_iter().find(|(k, _)| k == key);
+    found.unwrap_or_else(|| panic!("{key} is not queued")).1
+}
+
+#[test]
+fn a_key_is_queued_once_and_not_while_its_lane_runs() {
+    let (_dir, path, ledger) = ledger();
+    add(&ledger, "o/r#1", &[]).unwrap();
+    add(&ledger, "o/r#2", &[]).unwrap();
+    let twice = add(&ledger, "O/R#1", &[]).unwrap_err();
+    assert!(matches!(twice, Refusal::Conflict { .. }), "{twice}");
+
+    let id = create(&ledger, "O/r#1");
+    claim(&ledger, id);
+    assert_eq!(waits(&ledger).len(), 1, "the claim takes o/r#1 out");
+    let running = add(&ledger, "o/r#1", &[]).unwrap_err();
+    assert_eq!(
+        running.to_string(),
+        format!("o/r#1 is started: work item {id} is claimed")
+    );
+
+    let no_repo = add(&ledger, "CORE-1", &[]).unwrap_err();
+    assert!(no_repo.to_string().contains("--repo"), "{no_repo}");
+    assert!(add(&ledger, "not a key", &[]).is_err());
+    assert_consistent(&path);
+}
+
+#[test]
+fn a_blocker_holds_until_its_work_items_are_merged_or_done() {
+    let (_dir, path, ledger) = ledger();
+    limit(&ledger, None, 9);
+    add(&ledger, "o/r#2", &["o/r#1"]).unwrap();
+    let held = |why_not: &str| {
+        assert_eq!(why(&ledger, "o/r#2"), format!("after o/r#1: {why_not}"));
+    };
+    held("not in the queue and never started");
+    add(&ledger, "o/r#1", &[]).unwrap();
+    held("still in the queue");
+
+    let first = create(&ledger, "o/r#1");
+    held(&format!("work item {first} is queued"));
+    let cancelled = ledger.work_cancel(&actor("q"), first, None, None, None, false);
+    cancelled.unwrap().unwrap();
+    let removed = ledger.queue_remove(&actor("q"), "o/r#1", false);
+    removed.unwrap().unwrap();
+    held(&format!("work item {first} was cancelled"));
+
+    let (second, third) = (create(&ledger, "O/R#1"), create(&ledger, "o/r#1"));
+    claim(&ledger, second);
+    held(&format!("work item {second} is claimed"));
+    merge(&ledger, second, "o/r#10");
+    held(&format!("work item {third} is queued"));
+    claim(&ledger, third);
+    merge(&ledger, third, "o/r#11");
+    assert_eq!(why(&ledger, "o/r#2"), "");
+    assert_consistent(&path);
+}
+
+#[test]
+fn an_item_never_waits_for_itself() {
+    let (_dir, _, ledger) = ledger();
+    let refused = |key: &str, after: &[&str]| {
+        let r = add(&ledger, key, after).unwrap_err();
+        assert!(r.to_string().contains("wait for itself"), "{r}");
+    };
+    refused("o/r#1", &["O/R#1"]);
+    add(&ledger, "o/r#2", &["o/r#1"]).unwrap();
+    add(&ledger, "o/r#3", &["o/r#9", "O/r#2"]).unwrap();
+    refused("o/r#1", &["o/r#3"]);
+}
+
+#[test]
+fn limits_pass_over_a_full_repo_and_count_what_they_offer() {
+    let (_dir, path, ledger) = ledger();
+    for key in ["o/r#1", "o/r#2", "o/s#1", "o/s#2"] {
+        add(&ledger, key, &[]).unwrap();
+    }
+    assert!(why(&ledger, "o/r#1").contains("no machine limit is set"));
+    limit(&ledger, None, 0);
+    assert_eq!(why(&ledger, "o/r#1"), "the machine is at its limit of 0");
+
+    limit(&ledger, None, 2);
+    limit(&ledger, Some("O/R"), 1);
+    let expect = |rows: &[(&str, &str)]| {
+        let rows: Vec<_> = rows
+            .iter()
+            .map(|(k, w)| (k.to_string(), w.to_string()))
+            .collect();
+        assert_eq!(waits(&ledger), rows);
+    };
+    let (repo_full, full) = (
+        "o/r is at its limit of 1",
+        "the machine is at its limit of 2",
+    );
+    expect(&[
+        ("o/r#1", ""),
+        ("o/r#2", repo_full),
+        ("o/s#1", ""),
+        ("o/s#2", full),
+    ]);
+
+    let moved = ledger.queue_move(&actor("q"), "o/s#2", Some("o/r#1"), false);
+    moved.unwrap().unwrap();
+    let moved = ledger.queue_move(&actor("q"), "o/r#1", None, false);
+    moved.unwrap().unwrap();
+    expect(&[
+        ("o/s#2", ""),
+        ("o/r#2", ""),
+        ("o/s#1", full),
+        ("o/r#1", repo_full),
+    ]);
+    assert_consistent(&path);
+}
+
+#[test]
+fn a_key_that_is_not_queued_cannot_be_moved_or_removed() {
+    let (_dir, _, ledger) = ledger();
+    add(&ledger, "o/r#1", &[]).unwrap();
+    let who = actor("q");
+    for refused in [
+        ledger.queue_move(&who, "o/r#9", None, false),
+        ledger.queue_move(&who, "o/r#1", Some("o/r#9"), false),
+        ledger.queue_remove(&who, "o/r#9", false),
+    ] {
+        let r = refused.unwrap().unwrap_err();
+        assert_eq!(r.to_string(), "queue item o/r#9 not found");
+    }
+}
