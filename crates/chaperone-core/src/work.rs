@@ -1318,7 +1318,7 @@ fn action(kind: EventKind, carries_handoff: bool) -> Option<&'static str> {
         SpecCreated | SpecRevised | SpecApproved | GateDenied | CheckRequested | CheckFinished
         | FindingUpdated | UsageReported | PrMerged | EscapeRecorded | AttentionRecorded
         | DossierNoted | BacklogPrioritised | QueueAdded | QueueMoved | QueueRemoved
-        | QueueLimited => {
+        | QueueLimited | QueueSwitched | QueueStarted | QueueFailed => {
             return None;
         }
     })

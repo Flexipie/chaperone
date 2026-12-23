@@ -457,7 +457,8 @@ fn guard(tx: &Transaction, event: &mut Event) -> Checked<()> {
         DossierNoted | BacklogPrioritised => {
             refuse!(invalid(&format!("{} is no longer written", event.kind)));
         }
-        QueueAdded | QueueMoved | QueueRemoved | QueueLimited => {
+        QueueAdded | QueueMoved | QueueRemoved | QueueLimited | QueueSwitched | QueueStarted
+        | QueueFailed => {
             check!(queue::guard(tx, event));
         }
         _ => {

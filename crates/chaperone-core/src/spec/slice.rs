@@ -79,7 +79,8 @@ pub(crate) fn spec_for_key(conn: &Connection, key: &str) -> Result<Option<i64>, 
         .optional()?)
 }
 
-const SPEC_FOR_KEY: &str = "SELECT s.id FROM spec_keys k JOIN specs s ON s.id = k.spec_id
+pub(crate) const SPEC_FOR_KEY: &str =
+    "SELECT s.id FROM spec_keys k JOIN specs s ON s.id = k.spec_id
     WHERE k.key = ?1 ORDER BY s.updated_at DESC, s.id DESC LIMIT 1";
 
 /// The lanes on an issue key `?1`: a Linear, daisy issue or GitHub source
@@ -248,6 +249,7 @@ mod tests {
             .execute_batch(
                 "DROP INDEX events_merged; DROP INDEX events_backlog; DROP INDEX events_dossier; DROP INDEX specs_key;
                  DROP INDEX lanes_source; DROP TABLE queue_items; DROP TABLE queue_limits;
+                 DROP TABLE queue_repos; DROP TABLE queue_stops;
                  DROP TABLE spec_keys;
                  PRAGMA user_version = 2;",
             )
