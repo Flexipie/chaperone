@@ -1124,7 +1124,15 @@ sweep-merged` record one at any tier. `--by orchestrator|owner` says who the cal
 default `owner`, and `--agent orchestrator` is the orchestrator whatever `--by` says. It is read as
 declared, as sessions are: a guard for honest agents, not proof of who is asking. `check waive`,
 `check overturn` and `work ready` take the same `--by` and the same limit. A required lens
-(`[[review.required]]`) holds at every tier, and no tier reads CI.
+(`[[review.required]]`) holds at every tier.
+
+An orchestrator's merge, at any tier it may merge, also needs CI: every check on the PR head
+(`gh pr view --json headRefOid,statusCheckRollup`) finished and passed, a neutral or skipped one
+counting as passed, as on GitHub. Else it is `invalid_input` naming each that is not, with its state:
+`<pr> has checks that have not passed: <name> (<state>), ...: only the owner merges it`. A PR head with
+no checks at all, a repo without CI or a push whose checks are not queued yet, is refused as its own
+case: `<pr> has no checks on its head, ...`. A gh call that fails, or an answer that is not about that
+head, is `internal`, with no merge. The owner's merge reads no CI.
 
 `work rate <id> clean|rework|bad [--note <line>]` (#369) is the owner's rating of a merged lane:
 one `attention.recorded` with `type: rated` (events.md "Attention"), printed as `attention

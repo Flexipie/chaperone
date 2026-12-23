@@ -682,7 +682,7 @@ impl Risky {
         let (log, view, merged) = (file("gh.log"), file("view.json"), file("merged.json"));
         for (file, state) in [(&view, "OPEN"), (&merged, "MERGED")] {
             let pr = json!({"state": state, "headRefOid": head, "mergedAt": "2026-11-09T10:00:00Z",
-                "mergeCommit": {"oid": "e".repeat(40)}});
+                "mergeCommit": {"oid": "e".repeat(40)}, "statusCheckRollup": [check("test", "SUCCESS")]});
             std::fs::write(file, pr.to_string()).unwrap();
         }
         let gh = format!(
@@ -794,6 +794,11 @@ impl Risky {
     }
 }
 
+/// A finished check run as `gh pr view` gives it.
+fn check(name: &str, conclusion: &str) -> Value {
+    json!({"name": name, "status": "COMPLETED", "conclusion": conclusion})
+}
+
 const MERGE: [&str; 3] = ["merge", "--work", "1"];
 
 /// An orchestrator, by its agent name or by `--by`, merges a lane only up to
@@ -838,6 +843,56 @@ fn an_orchestrator_merges_up_to_the_repos_tier() {
     assert!(!ok && said.contains("past its handoff's"), "{err}");
     let log = std::fs::read_to_string(lane.dir.path().join("gh.log"));
     assert!(log.is_err(), "{log:?}");
+}
+
+/// An orchestrator merges only when every check on the PR head finished and
+/// passed: a red or pending one is named, none at all is its own refusal, and
+/// an answer without the head's checks merges nothing. The owner's reads none.
+#[test]
+fn an_orchestrator_merges_only_on_green_ci() {
+    let lane = Risky::new();
+    lane.base("[risk]\nlow = [\"lib.rs\"]\n");
+    assert!(lane.run("lane", &["check", "run", "diff", "--work", "1"]).0);
+    let view = lane.dir.path().join("view.json");
+    let open: Value = serde_json::from_slice(&std::fs::read(&view).unwrap()).unwrap();
+    let ci = |key: &str, value: Value| {
+        let mut pr = open.clone();
+        pr[key] = value;
+        std::fs::write(&view, pr.to_string()).unwrap();
+    };
+    let pending = json!({"name": "mac", "status": "IN_PROGRESS", "conclusion": ""});
+    let status = |state: &str| json!({"context": "deploy", "state": state});
+    let ok = check("test", "SUCCESS");
+    for (checks, why) in [
+        (
+            json!([ok, check("lint", "FAILURE")]),
+            "passed: lint (failure): only",
+        ),
+        (json!([ok, pending]), "passed: mac (in_progress): only"),
+        (
+            json!([check("mac", "CANCELLED"), status("PENDING")]),
+            "passed: mac (cancelled), deploy (pending): only",
+        ),
+        (json!([]), "o/r#1 has no checks on its head"),
+        (Value::Null, "o/r#1 has no checks on its head"),
+        (json!("?"), "no answer on the checks of"),
+    ] {
+        ci("statusCheckRollup", checks);
+        lane.refused("orchestrator", &MERGE, why);
+    }
+    ci(
+        "statusCheckRollup",
+        json!([ok, check("docs", "SKIPPED"), status("SUCCESS")]),
+    );
+    let (ok, out) = lane.run("orchestrator", &MERGE);
+    assert!(ok && out["merge_sha"] == "e".repeat(40), "{out}");
+
+    let lane = Risky::new();
+    let red = json!({"state": "OPEN", "headRefOid": lane.head,
+        "statusCheckRollup": [check("lint", "FAILURE")]});
+    std::fs::write(lane.dir.path().join("view.json"), red.to_string()).unwrap();
+    let (ok, out) = lane.run("felix", &MERGE);
+    assert!(ok && out["merge_sha"] == "e".repeat(40), "{out}");
 }
 
 /// The waivers, overturns and ready override that are the owner's follow
