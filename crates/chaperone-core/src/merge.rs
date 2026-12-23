@@ -154,7 +154,7 @@ pub fn merge(
             if orchestrates(actor, by)
                 && let Some(why) = ci_refusal(&cli, repo, n, &oid)?
             {
-                return not(format!("{pr} {why}: only the owner merges it"));
+                return not(format!("{pr} {why}"));
             }
             let queue = merge_queue(&cli, repo, n)?;
             let mut squash = vec!["--squash", "--delete-branch", "--match-head-commit", &oid];
@@ -198,48 +198,66 @@ pub fn merge(
 }
 
 /// Why CI on `repo`'s PR `n` at `head` keeps an orchestrator from merging
-/// it: a check not finished or not passed (as GitHub counts it, a neutral or
-/// skipped one passes), each named, or no check at all. An answer without
-/// the checks of `head` is an error.
+/// it: a check or a workflow run not finished or not passed (as GitHub counts
+/// it, a neutral or skipped one passes), each named, or no check at all. A run
+/// that never started its jobs, or has jobs still to start, shows only as a
+/// run. An answer without the checks of `head`, or without all its runs, is an
+/// error.
 fn ci_refusal(
     cli: &impl Fn(&[&str]) -> Result<String, String>,
     repo: &str,
     n: &str,
     head: &str,
 ) -> Result<Option<String>, String> {
+    let read = |args: &[&str]| -> Result<Value, String> {
+        serde_json::from_str(&cli(args)?).map_err(|e| format!("gh {}: {e}", args[0]))
+    };
     let fields = "headRefOid,statusCheckRollup";
-    let out = cli(&["pr", "view", n, "-R", repo, "--json", fields])?;
-    let v: Value = serde_json::from_str(&out).map_err(|e| format!("gh pr view: {e}"))?;
+    let v = read(&["pr", "view", n, "-R", repo, "--json", fields])?;
     let checks = match v.get("statusCheckRollup") {
         Some(Value::Array(checks)) if v["headRefOid"] == head => &checks[..],
         Some(Value::Null) if v["headRefOid"] == head => &[],
         _ => return Err(format!("gh pr view: no answer on the checks of {head}")),
     };
-    if checks.is_empty() {
-        return Ok(Some(
-            "has no checks on its head, so nothing shows it passes".into(),
-        ));
-    }
-    // A check run has a name, a status and a conclusion; a commit status a context and a state.
+    // GitHub lists a run once, as its latest attempt.
+    let path = format!("repos/{repo}/actions/runs?head_sha={head}&per_page=100");
+    let jq = "{total: .total_count, runs: [.workflow_runs[] | {name, status, conclusion}]}";
+    let v = read(&["api", &path, "--jq", jq])?;
+    let runs = match v["runs"].as_array() {
+        Some(runs) if v["total"] == runs.len() => runs,
+        _ => {
+            return Err(format!(
+                "gh api: not every workflow run of {head} was listed"
+            ));
+        }
+    };
+    // A run has a name, a status and a conclusion, as a check run does; a
+    // commit status a context and a state.
     let first = |c: &Value, keys: &[&str]| {
         let mut said = keys.iter().filter_map(|k| c[*k].as_str());
-        said.find(|s| !s.is_empty())
-            .unwrap_or("unknown")
-            .to_string()
+        let said = said.find(|s| !s.is_empty());
+        said.unwrap_or("unknown").to_string()
     };
-    let not_passed: Vec<_> = checks
-        .iter()
-        .map(|c| {
-            (
-                first(c, &["name", "context"]),
-                first(c, &["conclusion", "state", "status"]),
-            )
-        })
-        .filter(|(_, said)| !["SUCCESS", "NEUTRAL", "SKIPPED"].contains(&said.as_str()))
-        .map(|(name, said)| format!("{name} ({})", said.to_lowercase()))
-        .collect();
-    Ok((!not_passed.is_empty())
-        .then(|| format!("has checks that have not passed: {}", not_passed.join(", "))))
+    let not_passed = |list: &[Value], what: &str| -> Vec<String> {
+        let said = |c| first(c, &["conclusion", "state", "status"]).to_lowercase();
+        list.iter()
+            .map(|c| (first(c, &["name", "context"]), said(c)))
+            .filter(|(_, said)| !["success", "neutral", "skipped"].contains(&said.as_str()))
+            .map(|(name, said)| format!("{what}{name} ({said})"))
+            .collect()
+    };
+    let named = [not_passed(checks, ""), not_passed(runs, "workflow ")].concat();
+    Ok(match (named.is_empty(), checks.is_empty()) {
+        (false, _) => Some(format!(
+            "has checks that have not passed: {}: rerun it, or the owner merges",
+            named.join(", ")
+        )),
+        (_, true) => Some(
+            "has no checks on its head, so nothing shows it passes: only the owner merges it"
+                .into(),
+        ),
+        _ => None,
+    })
 }
 
 /// Whether GitHub merges `repo`'s PR `n` through a merge queue.

@@ -682,11 +682,18 @@ impl Risky {
         let (log, view, merged) = (file("gh.log"), file("view.json"), file("merged.json"));
         for (file, state) in [(&view, "OPEN"), (&merged, "MERGED")] {
             let pr = json!({"state": state, "headRefOid": head, "mergedAt": "2026-11-09T10:00:00Z",
-                "mergeCommit": {"oid": "e".repeat(40)}, "statusCheckRollup": [check("test", "SUCCESS")]});
+                "mergeCommit": {"oid": "e".repeat(40)}});
             std::fs::write(file, pr.to_string()).unwrap();
         }
+        let (ci, runs) = (file("ci.json"), file("runs.json"));
+        let rollup = json!({"headRefOid": head, "statusCheckRollup": [check("test", "SUCCESS")]});
+        std::fs::write(&ci, rollup.to_string()).unwrap();
+        std::fs::write(&runs, r#"{"total": 0, "runs": []}"#).unwrap();
         let gh = format!(
-            "#!/bin/sh\necho \"$*\" >> {log:?}\ncase $2 in view) cat {view:?};; graphql) echo false;;\n\
+            "#!/bin/sh\necho \"$*\" >> {log:?}\ncase \"$*\" in\n\
+             *statusCheckRollup*) exec cat {ci:?};;\n\
+             *'actions/runs?head_sha={head}&'*) exec cat {runs:?};;\nesac\n\
+             case $2 in view) cat {view:?};; graphql) echo false;;\n\
              merge) cp {merged:?} {view:?};; esac\n"
         );
         for (name, script) in [("gh", &*gh), ("herdr", "#!/bin/sh\n")] {
@@ -845,52 +852,92 @@ fn an_orchestrator_merges_up_to_the_repos_tier() {
     assert!(log.is_err(), "{log:?}");
 }
 
-/// An orchestrator merges only when every check on the PR head finished and
-/// passed: a red or pending one is named, none at all is its own refusal, and
-/// an answer without the head's checks merges nothing. The owner's reads none.
+/// An orchestrator merges only when every check and workflow run on the PR
+/// head finished and passed: one that did not is named, a run that never
+/// started a job too, none at all is its own refusal, and an answer that is
+/// not whole or not the head's merges nothing. The owner's merge reads none.
 #[test]
 fn an_orchestrator_merges_only_on_green_ci() {
     let lane = Risky::new();
     lane.base("[risk]\nlow = [\"lib.rs\"]\n");
     assert!(lane.run("lane", &["check", "run", "diff", "--work", "1"]).0);
-    let view = lane.dir.path().join("view.json");
-    let open: Value = serde_json::from_slice(&std::fs::read(&view).unwrap()).unwrap();
-    let ci = |key: &str, value: Value| {
-        let mut pr = open.clone();
-        pr[key] = value;
-        std::fs::write(&view, pr.to_string()).unwrap();
+    let write = |name: &str, v: Value| {
+        std::fs::write(lane.dir.path().join(name), v.to_string()).unwrap();
     };
+    let rollup = |head: &str, checks: Value| {
+        write(
+            "ci.json",
+            json!({"headRefOid": head, "statusCheckRollup": checks}),
+        );
+    };
+    let runs = |total: u64, runs: Value| write("runs.json", json!({"total": total, "runs": runs}));
+    let run = |status: &str, conclusion: Value| json!({"name": "ci", "status": status, "conclusion": conclusion});
     let pending = json!({"name": "mac", "status": "IN_PROGRESS", "conclusion": ""});
     let status = |state: &str| json!({"context": "deploy", "state": state});
     let ok = check("test", "SUCCESS");
+    let tail = ": rerun it, or the owner merges";
     for (checks, why) in [
         (
             json!([ok, check("lint", "FAILURE")]),
-            "passed: lint (failure): only",
+            format!("passed: lint (failure){tail}"),
         ),
-        (json!([ok, pending]), "passed: mac (in_progress): only"),
+        (
+            json!([ok, pending]),
+            format!("passed: mac (in_progress){tail}"),
+        ),
         (
             json!([check("mac", "CANCELLED"), status("PENDING")]),
-            "passed: mac (cancelled), deploy (pending): only",
+            format!("passed: mac (cancelled), deploy (pending){tail}"),
         ),
-        (json!([]), "o/r#1 has no checks on its head"),
-        (Value::Null, "o/r#1 has no checks on its head"),
-        (json!("?"), "no answer on the checks of"),
+        (json!([]), "o/r#1 has no checks on its head".into()),
+        (Value::Null, "o/r#1 has no checks on its head".into()),
+        (json!("?"), "no answer on the checks of".into()),
     ] {
-        ci("statusCheckRollup", checks);
-        lane.refused("orchestrator", &MERGE, why);
+        rollup(&lane.head, checks);
+        lane.refused("orchestrator", &MERGE, &why);
     }
-    ci(
-        "statusCheckRollup",
+    rollup(&"a".repeat(40), json!([ok]));
+    lane.refused("orchestrator", &MERGE, "no answer on the checks of");
+    std::fs::remove_file(lane.dir.path().join("ci.json")).unwrap();
+    lane.refused("orchestrator", &MERGE, "gh pr view: ");
+
+    rollup(
+        &lane.head,
         json!([ok, check("docs", "SKIPPED"), status("SUCCESS")]),
     );
+    for (row, said) in [
+        (
+            run("completed", json!("startup_failure")),
+            "startup_failure",
+        ),
+        (
+            run("completed", json!("action_required")),
+            "action_required",
+        ),
+        (run("in_progress", Value::Null), "in_progress"),
+    ] {
+        runs(1, json!([row]));
+        lane.refused(
+            "orchestrator",
+            &MERGE,
+            &format!("passed: workflow ci ({said}){tail}"),
+        );
+    }
+    let green = json!([
+        run("completed", json!("success")),
+        run("completed", json!("skipped"))
+    ]);
+    runs(3, green.clone());
+    lane.refused("orchestrator", &MERGE, "not every workflow run of");
+    std::fs::remove_file(lane.dir.path().join("runs.json")).unwrap();
+    lane.refused("orchestrator", &MERGE, "gh api ");
+    runs(2, green);
     let (ok, out) = lane.run("orchestrator", &MERGE);
     assert!(ok && out["merge_sha"] == "e".repeat(40), "{out}");
 
     let lane = Risky::new();
-    let red = json!({"state": "OPEN", "headRefOid": lane.head,
-        "statusCheckRollup": [check("lint", "FAILURE")]});
-    std::fs::write(lane.dir.path().join("view.json"), red.to_string()).unwrap();
+    let red = json!({"headRefOid": lane.head, "statusCheckRollup": [check("lint", "FAILURE")]});
+    std::fs::write(lane.dir.path().join("ci.json"), red.to_string()).unwrap();
     let (ok, out) = lane.run("felix", &MERGE);
     assert!(ok && out["merge_sha"] == "e".repeat(40), "{out}");
 }

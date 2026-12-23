@@ -1127,12 +1127,16 @@ declared, as sessions are: a guard for honest agents, not proof of who is asking
 (`[[review.required]]`) holds at every tier.
 
 An orchestrator's merge, at any tier it may merge, also needs CI: every check on the PR head
-(`gh pr view --json headRefOid,statusCheckRollup`) finished and passed, a neutral or skipped one
-counting as passed, as on GitHub. Else it is `invalid_input` naming each that is not, with its state:
-`<pr> has checks that have not passed: <name> (<state>), ...: only the owner merges it`. A PR head with
+(`gh pr view --json headRefOid,statusCheckRollup`) and every workflow run of that head (`gh api
+repos/<repo>/actions/runs?head_sha=<head>`, each run at its latest attempt) finished and passed, a
+neutral or skipped one counting as passed, as on GitHub. The runs are read too because one that fails
+to start, waits for approval or has jobs still behind `needs` has no check to show for it. Else it is
+`invalid_input` naming each that is not, with its state: `<pr> has checks that have not passed: <name>
+(<state>), workflow <name> (<state>): rerun it, or the owner merges`. A PR head with
 no checks at all, a repo without CI or a push whose checks are not queued yet, is refused as its own
-case: `<pr> has no checks on its head, ...`. A gh call that fails, or an answer that is not about that
-head, is `internal`, with no merge. The owner's merge reads no CI.
+case: `<pr> has no checks on its head, ...: only the owner merges it`. A gh call that fails, an answer
+that is not about that head, or more than the 100 runs one call lists is `internal`, with no merge.
+The owner's merge reads no CI.
 
 `work rate <id> clean|rework|bad [--note <line>]` (#369) is the owner's rating of a merged lane:
 one `attention.recorded` with `type: rated` (events.md "Attention"), printed as `attention
