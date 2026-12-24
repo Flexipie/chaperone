@@ -11,7 +11,8 @@ Each command prints JSON; `--help` has the rest. `<repo>` is `owner/name` or a p
   says one is queued or in a lane already. `meta.source_freshness` has the age of a Linear list. When it
   fails, tell the owner why: a key they name can be queued all the same.
 - **Queue:** `chaperone queue add <key> --repo <owner/name> [--label "<group>"] [--after <key>]`, on another
-  machine `chaperone queue --machine <name> add ...`. A refusal names the machines the repo may run on.
+  machine `chaperone queue --machine <name> add ...`. A refusal names the machines the repo may run on, or the one
+  that has the issue already. `unchecked` names each machine that could not be checked: tell the owner.
 - **Order:** `chaperone queue list` shows every machine's, and why an item waits. `chaperone queue move <key> --before
   <key>` or `--last`, `chaperone queue remove <key>`, each with `--machine <name>` after `queue` for another's.
 - **New tasks:** `chaperone draft --repo <repo> "<the owner's words>"`, or `--file <path>` for more than a line. The

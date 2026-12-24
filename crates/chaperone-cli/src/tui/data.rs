@@ -1,6 +1,7 @@
 //! What the screen shows, read as the commands read it, and the writes it
 //! asks for.
 
+use std::collections::BTreeSet;
 use std::ffi::OsStr;
 use std::os::unix::process::CommandExt;
 use std::path::Path;
@@ -19,6 +20,7 @@ use serde_json::{Value, json};
 use crate::cli::ActorArgs;
 use crate::machines::{INBOX, LANES, Machines, QUEUE, View};
 use crate::output::{CliError, ErrorBody, Outcome};
+use crate::queue::Others;
 use crate::{checks, inbox, issues, lanes, orchestrate, plans, work};
 
 const REREAD_MACHINES: Duration = Duration::from_secs(30);
@@ -140,10 +142,11 @@ pub fn snapshot(
         let read = machines.add(rows, machines.last(view, None));
         read.unwrap_or_default()
     };
-    let mut inbox = inbox::rows(ledger)?;
+    let held = Others::read(ledger, false, |view| machines.last(view, None))?.held();
+    let mut inbox = inbox::rows(ledger, &held)?;
     let inbox_read = add(&mut inbox, INBOX);
     inbox::sort(&mut inbox);
-    let mut state = json!(ledger.queue()?);
+    let mut state = json!(ledger.queue_with(&held)?);
     let mut queue = match state["items"].take() {
         Value::Array(items) => items,
         _ => Vec::new(),
@@ -375,6 +378,12 @@ impl Job {
                 (to.machines.may_run(&repo, to.name())).map_err(said)?;
                 let label_arg = label.as_ref().map(|l| format!("--label={l}"));
                 let (mut sent, mut refused) = (0, Vec::new());
+                let mut unchecked = BTreeSet::new();
+                let others = Others::for_add(&to.ledger, &to.machines, to.name(), |view| {
+                    to.machines.last(view, None)
+                });
+                let others = others.map_err(said)?;
+                let target = to.name().unwrap_or(&to.machines.machine);
                 for key in &keys {
                     let add = QueueAdd {
                         key: key.clone(),
@@ -384,8 +393,16 @@ impl Job {
                     };
                     let mut words = vec!["add", key, "--repo", &repo];
                     words.extend(label_arg.as_deref());
-                    match to.write(&words, |l, who| l.queue_add(who, &add, false)) {
-                        Ok(()) => sent += 1,
+                    let free = others.refuse_taken(target, key);
+                    let done = free.and_then(|not| {
+                        to.write(&words, |l, who| l.queue_add(who, &add, false))?;
+                        Ok(not)
+                    });
+                    match done {
+                        Ok(not) => {
+                            sent += 1;
+                            unchecked.extend(not);
+                        }
                         Err(e) => {
                             let e = ErrorBody::from_cli(&e);
                             refused.push(e.message);
@@ -395,7 +412,11 @@ impl Job {
                         }
                     }
                 }
-                let on = to.done();
+                let mut on = to.done();
+                if !unchecked.is_empty() {
+                    let unchecked: Vec<String> = unchecked.into_iter().collect();
+                    on += &format!(" (not checked: {})", unchecked.join("; "));
+                }
                 match (sent, refused.join("; ")) {
                     (0, why) => Err(why),
                     (_, why) if !why.is_empty() => Ok(format!(

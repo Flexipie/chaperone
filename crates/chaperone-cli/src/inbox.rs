@@ -7,6 +7,7 @@ use chaperone_core::checks::{AskInput, AttentionInput, line_break};
 use chaperone_core::ledger::{Actor, Ledger};
 use chaperone_core::merge::prompt_agent;
 use chaperone_core::questions::Question;
+use chaperone_core::queue::Elsewhere;
 use chaperone_core::work::LaneRow;
 use serde_json::{Value, json};
 
@@ -14,6 +15,7 @@ use crate::cli::{ActorArgs, AskArgs};
 use crate::lanes::herdr_agents;
 use crate::machines::{INBOX, Machines};
 use crate::output::{CliError, Meta, Outcome};
+use crate::queue::Others;
 use crate::work::{items, one, value};
 
 /// The order rows are listed in.
@@ -116,7 +118,8 @@ pub fn inbox(
     meta: &mut Meta,
 ) -> Result<Outcome, CliError> {
     let others = machines.ask(INBOX, live);
-    let mut rows = rows(ledger)?;
+    let queues = Others::read(ledger, false, |view| machines.last(view, None))?;
+    let mut rows = rows(ledger, &queues.held())?;
     let unread = machines.add(&mut rows, others);
     sort(&mut rows);
     if as_json {
@@ -148,7 +151,7 @@ pub fn inbox(
 }
 
 /// This ledger's rows.
-pub fn rows(ledger: &Ledger) -> Result<Vec<Value>, CliError> {
+pub fn rows(ledger: &Ledger, held: &Elsewhere) -> Result<Vec<Value>, CliError> {
     let mut questions = ledger.questions(None)?;
     questions.retain(|q| q.answer.as_ref().is_none_or(|a| a.unread));
     let mut rows = Vec::new();
@@ -166,7 +169,7 @@ pub fn rows(ledger: &Ledger) -> Result<Vec<Value>, CliError> {
     for q in questions {
         rows.push(question_row(&q)?);
     }
-    for stop in ledger.queue()?.stops {
+    for stop in ledger.queue_with(held)?.stops {
         let mut row = value(&stop)?;
         row["group"] = json!("queue");
         row["state"] = json!("not starting");

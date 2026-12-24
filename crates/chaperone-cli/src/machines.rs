@@ -15,6 +15,7 @@ use chaperone_core::ledger::Refusal;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
+use crate::inbox::span;
 use crate::output::{CODES, CliError, ErrorBody};
 
 /// Set for the chaperone run over ssh: it asks no further machine.
@@ -70,6 +71,7 @@ pub type View<'a> = (&'a str, &'a [&'a str]);
 pub const INBOX: View = ("inbox", &["inbox", "--json"]);
 pub const LANES: View = ("lanes", &["lanes"]);
 pub const QUEUE: View = ("queue", &["queue", "list"]);
+pub const ALL_LANES: View = ("lanes-all", &["lanes", "--all"]);
 
 /// Every other machine's rows, being read.
 pub struct Asked(Vec<(String, JoinHandle<Read>)>);
@@ -227,10 +229,25 @@ impl Machines {
     /// Names this machine on its own `rows` and adds the others'. Returns what
     /// [`Asked::join`] does.
     pub fn add(&self, rows: &mut Vec<Value>, others: Asked) -> Option<Value> {
-        mark(rows, &self.machine, None);
+        self.mark_own(rows);
         let (others, read) = others.join();
         rows.extend(others);
         read
+    }
+
+    pub fn mark_own(&self, rows: &mut [Value]) {
+        mark(rows, &self.machine, None);
+    }
+}
+
+pub fn unread(fresh: &Value) -> Option<String> {
+    let last = fresh["age_secs"].as_u64();
+    let last = last.map(|secs| format!("last read {} ago", span(secs)));
+    match (fresh["error"].as_str(), last) {
+        _ if fresh["status"] == "fresh" => None,
+        (Some(why), last) => Some(format!("{why}; {}", last.unwrap_or("never read".into()))),
+        (None, None) => Some("never read".into()),
+        (None, Some(_)) => None,
     }
 }
 
@@ -238,7 +255,7 @@ impl Asked {
     /// The rows, each with its `machine` and, when they are not from now,
     /// their `age_secs`; and each machine's `source_freshness` entry, None
     /// when there is no other machine.
-    fn join(self) -> (Vec<Value>, Option<Value>) {
+    pub fn join(self) -> (Vec<Value>, Option<Value>) {
         let (mut rows, mut freshness) = (Vec::new(), json!({}));
         for (name, read) in self.0 {
             let (mut found, fresh) = read.join().unwrap_or_else(|_| {

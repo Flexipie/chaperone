@@ -416,3 +416,167 @@ fn a_hanging_machine_does_not_delay_a_list() {
         inbox().contains("There?  recommended: x  blocks: all  (under 1m old)")
     });
 }
+
+const SHARED: &str = "[repos]\n'o/r' = ['laptop', 'server']\n";
+
+impl Setup {
+    fn shared(then: &str) -> Setup {
+        let s = Setup::new(&format!("{BOTH}{SHARED}"));
+        let checkout = s.path("checkout").display().to_string();
+        let origin = "git@github.com:o/r.git";
+        let remote = ["-C", &checkout, "remote", "add", "origin", origin];
+        for args in [&["init", "-q", &checkout][..], &remote] {
+            assert!(Command::new("git").args(args).status().unwrap().success());
+        }
+        let d = s.dir.path().display();
+        let spawn = format!(
+            "for key; do :; done\necho $key >> {d}/spawned
+             lane() {{
+               id=$('{BIN}' --db {d}/$1/ledger.db work create --source github --source-id $2 \\
+                 --repo o/r --title t --agent l --session l | sed -n 's/^ *\"id\": \\([0-9]*\\).*/\\1/p')
+               '{BIN}' --db {d}/$1/ledger.db work claim $id --agent l --session l >&2
+             }}
+             lane laptop $key\n{then}\necho '{{\"status\":\"started\"}}'"
+        );
+        s.script("spawn", &spawn);
+        s.on("laptop", &["queue", "limit", "9"]);
+        s.on("laptop", &["queue", "on", &checkout]);
+        s
+    }
+
+    fn read(&self) {
+        self.on("laptop", &["lanes", "--live"]);
+        self.on("laptop", &["queue", "list", "--live"]);
+    }
+
+    fn waiting(&self, key: &str) -> Value {
+        let list = self.on("laptop", &["queue", "list", "--live", "--machine=laptop"]);
+        let items = list["data"]["items"].as_array().unwrap();
+        let item = items.iter().find(|i| i["key"] == key);
+        item.unwrap_or_else(|| panic!("{key} is not queued"))["waiting"].clone()
+    }
+
+    fn sql(&self, machine: &str, sql: &str) {
+        let db = rusqlite::Connection::open(self.path(machine).join("ledger.db")).unwrap();
+        assert_eq!(db.execute(sql, []).unwrap(), 1);
+    }
+}
+
+#[test]
+fn a_key_another_machine_has_is_refused_by_name() {
+    let s = Setup::shared("");
+    s.on("server", &["queue", "add", "o/r#5"]);
+    s.read();
+    let (exit, code, why) = s.refused(&["queue", "add", "O/server#1"]);
+    assert_eq!((exit, code.as_str()), (4, "conflict"));
+    let lane = "O/server#1 is in a lane on server: work item 1 is claimed (read under 1m ago)";
+    assert!(why.contains(lane), "{why}");
+    let (_, code, why) = s.refused(&["queue", "add", "o/r#5"]);
+    assert_eq!(code, "conflict");
+    assert!(why.contains("o/r#5 is in the queue of server"), "{why}");
+    let there = ["queue", "--machine=server", "add", "--repo=o/r"];
+    let (_, code, why) = s.refused(&[&there[..], &["o/laptop#1"]].concat());
+    assert_eq!(code, "conflict");
+    assert!(why.contains("in a lane on laptop: work item 1"), "{why}");
+    let mine = s.on("laptop", &["queue", "list", "--live"])["data"]["items"].take();
+    assert_eq!(mine.as_array().unwrap().len(), 1, "only the server's own");
+
+    s.on("server", &["work", "cancel", "1"]);
+    s.read();
+    let added = s.on("laptop", &["queue", "add", "o/server#1"]);
+    assert_eq!(added["data"]["unchecked"], json!([]));
+}
+
+#[test]
+fn an_unreadable_machine_refuses_no_key_and_is_named() {
+    let s = Setup::shared("");
+    std::fs::write(s.path("hang"), "").unwrap();
+    let asked = std::time::Instant::now();
+    let added = s.on("laptop", &["queue", "add", "o/r#1"]);
+    assert!(asked.elapsed().as_secs() < 10, "it waited for ssh");
+    let why = added["data"]["unchecked"][0].as_str().unwrap();
+    assert!(why.starts_with("server not read: never read"), "{why}");
+    std::fs::remove_file(s.path("hang")).unwrap();
+
+    s.on("server", &["queue", "add", "o/r#5"]);
+    s.read();
+    s.down(true);
+    let why = (0..100).find_map(|_| {
+        s.read();
+        let out = s.run("laptop", "owner", &["queue", "add", "o/r#5"]);
+        let added: Value = serde_json::from_slice(&out.stdout).ok()?;
+        added["data"]["unchecked"][0].as_str().map(String::from)
+    });
+    let why = why.expect("still refused with the server down");
+    for part in ["no route", "last read ", "was in the queue of server then"] {
+        assert!(why.contains(part), "no {part}: {why}");
+    }
+    assert_eq!(s.waiting("o/r#5"), "in the queue of server");
+    for command in ["run", "next"] {
+        let said = s.on("laptop", &["queue", command])["data"]["unchecked"].take();
+        assert!(said[0].as_str().unwrap().contains("no route"), "{said}");
+    }
+}
+
+#[test]
+fn a_run_starts_nothing_another_machine_has() {
+    let s = Setup::shared("[ $key != o/r#3 ] || lane server o/r#4");
+    s.on("server", &["queue", "add", "o/r#1"]);
+    for key in ["o/r#1", "o/r#2", "o/r#3", "o/r#4"] {
+        s.on("laptop", &["queue", "add", key]);
+    }
+    s.on("server", &["queue", "add", "o/r#2"]);
+    s.on("laptop", &["queue", "run"]);
+    let spawned = std::fs::read_to_string(s.path("spawned")).unwrap();
+    assert_eq!(spawned, "o/r#2\no/r#3\n", "o/r#4 got its lane mid-run");
+    assert_eq!(s.waiting("o/r#1"), "in the queue of server");
+    let lane = "in a lane on server: work item 2 is claimed";
+    assert_eq!(s.waiting("o/r#4"), lane);
+    let next = s.on("laptop", &["queue", "next"])["data"].take();
+    assert_eq!(next["start"], json!([]));
+    assert_eq!(next["waiting"][1]["waiting"], lane);
+}
+
+#[test]
+fn an_item_after_a_lane_there_starts_once_that_is_done() {
+    let s = Setup::shared("");
+    s.on("laptop", &["queue", "add", "o/r#2", "--after=o/server#1"]);
+    let held = "after o/server#1: work item 1 on server is claimed";
+    assert_eq!(s.waiting("o/r#2"), held);
+    let done = "UPDATE lanes SET status = 'done', updated_at = '2026-01-01T00:00:00.000Z'";
+    s.sql("server", done);
+    assert_eq!(s.waiting("o/r#2"), Value::Null);
+}
+
+#[test]
+fn a_brief_shows_the_work_there_and_leaves_it_to_that_machine() {
+    let s = Setup::shared("");
+    s.on("server", &["queue", "add", "o/server#2", "--label=l"]);
+    s.on("server", &["queue", "add", "o/r#9"]);
+    let ledger = Ledger::open(&s.path("laptop/ledger.db")).unwrap();
+    let who = Actor {
+        agent: Some("owner".into()),
+        session: Some("owner".into()),
+    };
+    let on = ledger.orchestrator_switch(&who, "o/server", Some(("/x", 9)));
+    on.unwrap().unwrap();
+    let brief = || s.on("laptop", &["brief", "--repo=o/server", "--json"])["data"].take();
+    let never = brief()["elsewhere"].take();
+    assert!(never[0].as_str().unwrap().contains("never read"), "{never}");
+    s.read();
+    let brief = brief();
+    let there = brief["elsewhere"].as_array().unwrap();
+    let there: Vec<&str> = there.iter().filter_map(Value::as_str).collect();
+    assert_eq!(there.len(), 3, "{there:?}");
+    assert_eq!(there[0], "server read under 1m ago");
+    let lane = "work 1  claimed  server:o/server#1  ";
+    assert!(there[1].starts_with(lane), "{there:?}");
+    assert!(there[2].starts_with("queued  server:o/server#2  [l]  "));
+    assert!(there[1..].iter().all(|l| l.ends_with("(under 1m old)")));
+    for own in ["judge", "lanes", "queue"] {
+        assert_eq!(brief[own], json!([]), "{own}");
+    }
+    s.script("herdr", "echo '{\"result\":{\"agents\":[]}}'");
+    let ran = s.on("laptop", &["queue", "run"]);
+    assert_eq!(ran["data"]["orchestrators"][0]["did"], "idle", "{ran}");
+}
