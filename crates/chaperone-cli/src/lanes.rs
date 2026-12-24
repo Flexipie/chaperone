@@ -445,19 +445,36 @@ pub fn fill(page: &mut MergePage) {
 }
 
 pub fn open_threads(pr: &str) -> Result<(Vec<String>, Vec<String>), String> {
-    let pr = read_pr(Some(pr))?;
-    let threads = &pr["reviewThreads"];
-    let (Some(state), Some(nodes)) = (pr["state"].as_str(), threads["nodes"].as_array()) else {
-        return Err("not in GitHub's answer".into());
-    };
-    if state != "OPEN" {
-        return Ok((Vec::new(), Vec::new()));
+    let (mut after, mut all) = (Value::Null, Vec::new());
+    loop {
+        let mut repo = read_repo(Some(pr), |n| {
+            format!(
+                "pullRequest(number: {n}) {{ state
+  reviewThreads(first: 100, after: {after}) {{ totalCount pageInfo {{ endCursor }} nodes {{ isResolved
+    comments(first: 1) {{ nodes {{ author {{ __typename login }} body path diffHunk }} }} }} }} }}"
+            )
+        })?;
+        let mut pr = repo["pullRequest"].take();
+        let mut threads = pr["reviewThreads"].take();
+        let (Some(state), Some(nodes)) = (pr["state"].as_str(), threads["nodes"].as_array_mut())
+        else {
+            return Err("not in GitHub's answer".into());
+        };
+        if state != "OPEN" {
+            return Ok((Vec::new(), Vec::new()));
+        }
+        let last = nodes.is_empty();
+        all.append(nodes);
+        after = threads["pageInfo"]["endCursor"].take();
+        threads["nodes"] = json!(all);
+        match part(&threads) {
+            None => break,
+            Some(unread) if last || after.is_null() => return Err(unread),
+            Some(_) => {}
+        }
     }
-    if let Some(unread) = part(threads) {
-        return Err(unread);
-    }
-    let people = nodes.iter().filter_map(person_thread).collect();
-    Ok((people, nodes.iter().filter_map(bot_thread).collect()))
+    let people = all.iter().filter_map(person_thread).collect();
+    Ok((people, all.iter().filter_map(bot_thread).collect()))
 }
 
 /// That GitHub's answer holds only the first of a list's nodes.

@@ -3879,7 +3879,7 @@ fn a_required_review_an_older_binary_left_out_runs_on_the_same_commit() {
         payload_json->'$.verdict_from')";
     let rechecked = "json_remove(payload_json, '$.lenses[0]')";
     for (left, key) in [
-        (carried, "'carried'"),
+        (carried, "'carried' || id"),
         (rechecked, "replace(idempotency_key, ':required', '')"),
     ] {
         let mut runs = tidied(json!([]), json!([]), json!([]));
@@ -3891,13 +3891,19 @@ fn a_required_review_an_older_binary_left_out_runs_on_the_same_commit() {
             commit_lib(&lane, body);
             assert_eq!(smoked(&lane)["stopped"], Value::Null);
         }
+        git(
+            &lane.wt,
+            &["commit", "-q", "--amend", "-m", "same tree"],
+            &[],
+        );
+        assert_eq!(smoked(&lane)["stopped"], Value::Null);
         let conn = rusqlite::Connection::open(&lane.db).unwrap();
         let sql = format!(
             "UPDATE events SET idempotency_key = {key},
                payload_json = json_remove({left}, '$.verdict_from')
               WHERE payload_json->>'verdict_from' IS NOT NULL"
         );
-        assert_eq!(conn.execute(&sql, []).unwrap(), 1);
+        assert_eq!(conn.execute(&sql, []).unwrap(), 2);
         for _ in 0..2 {
             let out = smoked(&lane);
             assert_eq!(out["stopped"], Value::Null, "{out}");

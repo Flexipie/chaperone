@@ -929,9 +929,10 @@ impl Risky {
         std::fs::write(&ci, rollup.to_string()).unwrap();
         std::fs::write(&runs, r#"{"total": 0, "runs": []}"#).unwrap();
         let (threads, open) = (file("threads.json"), file("open.json"));
+        let page = file("page.json");
         let gh = format!(
             "#!/bin/sh\necho \"$*\" >> {log:?}\ncase \"$*\" in\n\
-             *reviewThreads*) exec cat {threads:?};;\n*pullRequests*) exec cat {open:?};;\n\
+             *'after: \"p2\"'*) exec cat {page:?};;\n*reviewThreads*) exec cat {threads:?};;\n*pullRequests*) exec cat {open:?};;\n\
              *statusCheckRollup*) exec cat {ci:?};;\n\
              *'actions/runs?head_sha={head}&'*) exec cat {runs:?};;\nesac\n\
              case $2 in view) cat {view:?};; graphql) echo false;;\n\
@@ -1423,6 +1424,16 @@ fn a_persons_open_thread_refuses_the_merge_unless_the_owner_says_why() {
     for args in [&MERGE[..], &over] {
         lane.refused("felix", args, "only the first 0 of 101 were read");
     }
+    let page = |file: &str, nodes: Vec<Value>, next: Value| {
+        let threads = json!({"totalCount": 101, "pageInfo": {"endCursor": next}, "nodes": nodes});
+        let pr = json!({"state": "OPEN", "reviewThreads": threads});
+        lane.answers(file, json!({"pullRequest": pr}));
+    };
+    page("threads.json", vec![asks("ben", true); 100], json!("p2"));
+    page("page.json", vec![], json!(null));
+    lane.refused("felix", &over, "only the first 100 of 101 were read");
+    page("page.json", vec![asks("cleo", false)], json!("p3"));
+    lane.refused("felix", &MERGE, "unresolved on the PR: cleo: why?; answer");
 
     lane.threads(&[asks("ana", false), asks("ben", true)]);
     lane.refused("felix", &MERGE, "unresolved on the PR: ana: why?; answer");

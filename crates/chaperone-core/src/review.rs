@@ -1955,8 +1955,9 @@ pub fn replay(
            AND id > coalesce((SELECT max(id) FROM events WHERE lane_id = ?1
              AND kind = 'check.finished'
              AND json_extract(payload_json, '$.check') = 'attempts_waiver'
-             AND json_extract(payload_json, '$.head_sha') = ?4), 0)",
-        params![input.work, input.tree, &plan.hash, input.head],
+             AND json_extract(payload_json, '$.head_sha') = ?4), 0)
+           AND (NOT ?5 OR json_extract(payload_json, '$.verdict_from') IS NOT NULL)",
+        params![input.work, input.tree, &plan.hash, input.head, unread],
         |r| r.get(0),
     )?;
     if done >= plan.attempts {
