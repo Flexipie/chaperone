@@ -187,9 +187,9 @@ output, not its exit (red and none both exit 1):
   production would meet (commit, 5, 6, `pr open`) and label it with `chaperone finding label
   <event> <key> --outcome fixed --commit <sha> --reason "<one line>"`; label any other
   `--outcome wrong|intentional|did_not_matter`, and once the rounds are spent, each still open
-  `intentional` with the reason `fix rounds spent` (`chaperone finding list --work $2` shows
-  each one's event and key). On lean6 one on a doc takes neither that reason nor
-  `did_not_matter`: fix it, or say why it is wrong. Then `pr open` again so the body shows them. The orchestrator does
+  `intentional` with the reason `fix rounds spent`, but on lean6 never one on a doc: it takes
+  neither that reason nor `did_not_matter`, so fix it or say why it is wrong (`chaperone finding
+  list --work $2` shows each one's event and key). Then `pr open` again so the body shows them. The orchestrator does
   not relay these findings back as a send-back.
 - Else, when daisy-cli exists, read what it holds: `daisy-cli context task <owner/repo#N>`,
   read-only (exit 5: it is closed, skip; no review yet: skip, never wait).
