@@ -30,7 +30,6 @@ fn code(path: &str, text: &str) -> Option<Vec<String>> {
             if let Some(end) = &string {
                 let raw = rust && end != "\"" || ext == "toml" && end.starts_with('\'');
                 if end == "`" && rest.starts_with("${") && !closes(&rest[2..]) {
-                    // A template in a template, or one whose end is on another line.
                     return None;
                 }
                 if c == '\\' && !raw {

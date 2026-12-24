@@ -80,7 +80,6 @@ pub fn listed<T: DeserializeOwned>(p: &Payload, key: &str) -> Result<Vec<T>, Led
     Ok(serde_json::from_value(list).map_err(io::Error::other)?)
 }
 
-/// Whether `reason` puts the work off instead of saying why the finding is wrong.
 pub fn defers(reason: &str) -> bool {
     let said = reason.to_lowercase().replace('-', " ");
     let words: Vec<_> = said
@@ -448,7 +447,6 @@ pub fn record(
     let Change { dir, facts, .. } = *on;
     let diff = review::without(&facts.diff, &facts.skipped);
     let shown = review::whole_lines(&diff, PROMPT_DIFF_BYTES);
-    // The harness's own words for a comment need no second ruling.
     let given: BTreeSet<_> = past
         .items
         .iter()
@@ -557,7 +555,7 @@ pub fn record(
     };
     let every = past.items.iter().chain(&items);
     let mut every: Vec<_> = every.map(|i| (i, reason(i))).collect();
-    // One gone copy settles one line, first one with no reason to stay.
+    // Items with a reason sort last: a gone copy settles one without first.
     every.sort_by_key(|(_, why)| why.is_some());
     let mut settled = BTreeMap::new();
     for (i, why) in every {

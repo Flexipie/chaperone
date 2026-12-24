@@ -328,7 +328,7 @@ pub struct LaneFinding {
     /// Its body was cut to 600 characters; false where the review that
     /// raised it did not say.
     pub body_truncated: bool,
-    /// What it is about (`comment`, `rule`, ...), as a lean review says.
+    /// `comment`, `rule`, ... as a lean review gives it.
     pub kind: Option<String>,
 }
 
