@@ -239,7 +239,7 @@ fn a_cost_review_is_ok_only_for_the_commit_it_read() {
     lane.check("review", &first, review(true));
     let page = lane.page();
     let after = "no worse than before, 1 compared, the numbers are an estimate, at aaaaaaa; \
-        some of the code was not read for cost";
+        the newest review is of another commit";
     says(&page, part, Mark::Unchecked, after);
 
     let carry = |lines: u64| {
@@ -259,8 +259,10 @@ fn a_cost_review_is_ok_only_for_the_commit_it_read() {
     says(&lane.page(), part, Mark::Unchecked, code);
 
     lane.check("review", &head, review(true));
-    lane.check("review", &"c".repeat(40), review(false));
     says(&lane.page(), part, Mark::Ok, "no worse than before");
+    lane.check("review", &"c".repeat(40), recheck(true, json!([])));
+    let page = lane.page();
+    says(&page, part, Mark::Unchecked, "is of another commit");
     lane.check("review", &head, review(true));
     lane.check("review", &head, recheck(true, json!([])));
     says(&lane.page(), part, Mark::Ok, "its fix was rechecked");

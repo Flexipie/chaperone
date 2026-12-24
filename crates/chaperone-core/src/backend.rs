@@ -204,10 +204,12 @@ pub(crate) fn points(
             let lenses = r["lenses"].as_array()?;
             lenses.iter().find(|l| l["lens"] == b.name).cloned()
         };
-        let on_head = head.map(|head| reviews.iter().position(|r| r["head_sha"] == head));
-        let mut unread = on_head == Some(None);
+        // A finding has today's status, so only the newest review's commit can read as settled.
+        let newest = reviews.first().map(|r| &r["head_sha"]);
+        let other = head.is_some_and(|head| newest.is_some_and(|sha| sha != head));
+        let mut unread = false;
         let (mut read, mut recheck) = (None, None);
-        for r in &reviews[on_head.flatten().unwrap_or(0)..] {
+        for r in &reviews {
             if !r["carried_from"].is_null() {
                 unread |= r["carried_by"] == "after_review" && r["code_lines_after_review"] != 0;
                 continue;
@@ -253,7 +255,10 @@ pub(crate) fn points(
         if unread {
             text += "; some of the code was not read for cost";
         }
-        let settled = !unread && recheck != Some(false) && raised == 0;
+        if other {
+            text += "; the newest review is of another commit than this page";
+        }
+        let settled = !unread && !other && recheck != Some(false) && raised == 0;
         let mark = match (ran && complete, settled) {
             (true, _) if own > 0 => Mark::Bad,
             (true, true) if head.is_some() => Mark::Ok,
