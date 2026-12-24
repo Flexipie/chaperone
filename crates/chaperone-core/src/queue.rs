@@ -25,7 +25,6 @@ pub const AGENTS: &[&str] = &["claude", "codex", "cursor"];
 /// The failed starts after which an item waits for someone.
 const TRIES: u32 = 2;
 
-/// An owner's answer that begins with one of these approves a plan.
 const APPROVES: &[&str] = &["yes", "ok", "approved"];
 
 /// The owner's word on how a queued item reaches its lane.
@@ -287,7 +286,6 @@ impl Ledger {
         exists(self.conn(), sql, [key])
     }
 
-    /// The stage of `item` before `ready`, and why it is there.
     fn unreleased(
         &self,
         item: &QueueItem,
@@ -629,13 +627,12 @@ fn of_key<'a>(
     questions.iter().filter(of)
 }
 
-/// The newest question that asks the owner to approve `item`'s plan.
 fn approval<'a>(questions: &'a [Question], item: &'a QueueItem) -> Option<&'a Question> {
     of_key(questions, &item.key)
         .rfind(|q| q.reason.as_deref() == Some("question.one_way") && q.asked_at >= item.added_at)
 }
 
-/// That question, when its answer was not a yes.
+/// The newest question that asks the owner to approve `item`'s plan, when they did not.
 pub fn refused_plan<'a>(questions: &'a [Question], item: &'a QueueItem) -> Option<&'a Question> {
     approval(questions, item).filter(|q| {
         q.answer.as_ref().is_some_and(|a| {

@@ -855,17 +855,11 @@ fn a_removal_names_the_item_it_was_opened_on() {
 }
 
 #[test]
-fn only_an_item_without_its_plan_goes_straight_to_a_lane() {
+fn an_item_that_waits_for_an_answer_is_marked_as_a_question() {
     let mut item = queued("o/r#1", Some("question 7 waits for the owner's answer"));
     item["stage"] = json!("question");
-    let mut app = queue(vec![item, queued("o/r#2", None)], 2);
-    assert!(screen(&mut app, 80, 24).join("\n").contains("? 1"));
-    let key = "o/r#1".to_string();
-    let straight = Some(Job::Direct { machine: None, key });
-    assert_eq!(press(&mut app, KeyCode::Char('s')), straight);
-    app.done(false, Ok("sent".into()));
-    press(&mut app, KeyCode::End);
-    assert_eq!(press(&mut app, KeyCode::Char('s')), None);
+    let shown = screen(&mut queue(vec![item], 2), 80, 24).join("\n");
+    assert!(shown.contains("?  1 "), "{shown}");
 }
 
 fn account(left: f64) -> Value {

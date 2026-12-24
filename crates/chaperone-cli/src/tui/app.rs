@@ -51,7 +51,6 @@ pub enum Act {
     New,
     Earlier,
     Later,
-    Direct,
     Remove,
     Pause,
     Limits,
@@ -151,13 +150,6 @@ pub const KEYS: &[Key] = &[
         "J",
         "later",
         "start this item later",
-    ),
-    key(
-        Act::Direct,
-        &[Char('s')],
-        "s",
-        "straight",
-        "straight to a lane, no plan",
     ),
     key(
         Act::Remove,
@@ -553,10 +545,6 @@ impl App {
             Act::Answer | Act::Merge => self.item(act).is_some(),
             Act::Jump => self.at().is_some_and(|l| self.lane(l).is_some()),
             Act::Earlier | Act::Later | Act::Remove => self.queued().is_some(),
-            Act::Direct => {
-                let stage = self.queued().map(|i| str(i, "stage"));
-                stage.is_some_and(|s| matches!(s, "planning" | "question"))
-            }
             Act::Pause | Act::Limits => self.tab == Tab::Queue && self.data.is_some(),
             Act::Filter | Act::Repo => self.page.is_none() && self.tab != Tab::Usage,
             _ => true,
@@ -933,16 +921,10 @@ impl App {
                 self.asked.remove(&Read::Repos);
                 self.dialog = Some(Dialog::New(New::default()));
             }
-            Act::Earlier | Act::Later | Act::Direct | Act::Remove | Act::Pause | Act::Limits
+            Act::Earlier | Act::Later | Act::Remove | Act::Pause | Act::Limits
                 if !self.offers(act) => {}
             Act::Earlier => return self.move_item(true),
             Act::Later => return self.move_item(false),
-            Act::Direct => {
-                let item = self.queued()?;
-                let key = str(item, "key").to_string();
-                let machine = self.other(str(item, "machine"));
-                return Some(Job::Direct { machine, key });
-            }
             Act::Remove => {
                 let item = self.queued()?;
                 let key = str(item, "key").to_string();

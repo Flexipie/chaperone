@@ -53,7 +53,7 @@ What each of its actions is as a command (#510):
 | `ctrl-t` there, in a repo whose orchestrator is off | the same with `--orchestrator` (#515) |
 | `ctrl-t`, write it instead | `draft --repo <repo> "<text>"` |
 | `ctrl-t` after a refusal with none open | the same with `--start` (#515) |
-| move, remove, `s` straight to a lane | `queue [--machine <name>] move`, `remove`, `direct` |
+| move, remove | `queue [--machine <name>] move`, `remove` |
 | pause, lanes at once | `queue [--machine <name>] pause`, `resume`, `limit` |
 | merges GitHub made | `work sweep-merged` |
 
