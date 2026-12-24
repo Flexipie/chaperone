@@ -1,5 +1,4 @@
-//! The cost reviews Chaperone ships, one per hosted backend a repo can use (#522): which the
-//! repo uses, which changed files touch it, the review's answer and the line that shows it.
+//! Cost reviews of the hosted backends a repo can use (#522).
 
 use std::io;
 use std::path::Path;
@@ -15,14 +14,11 @@ use crate::merge::short;
 use crate::review::{self, cut};
 
 pub struct Backend {
-    /// The lens; the pipeline's check for it is `review_<name>`.
     pub name: &'static str,
     pub title: &'static str,
-    /// The npm package whose dependents use it.
     package: &'static str,
-    /// The folder its functions live in.
     folder: &'static str,
-    /// What a line of a file that uses it matches (POSIX extended).
+    /// POSIX extended syntax.
     usage: &'static str,
 }
 
@@ -45,14 +41,12 @@ pub fn named(lens: &str) -> Option<&'static Backend> {
 }
 
 impl Backend {
-    /// Whether the commit `head` of the repo at `wt` uses it.
     pub fn used(&self, wt: &Path, head: &str, deadline: Instant) -> Result<bool, String> {
         let named = format!("\"{}\"[[:space:]]*:", self.package);
         let args = ["grep", "-lE", "-e", &named, head, "--", "*package.json"];
         Ok(!grep(wt, &args, deadline)?.is_empty())
     }
 
-    /// Whether `files`, changed at `head`, hold one of its functions or a use of one.
     pub fn touched(
         &self,
         wt: &Path,
@@ -77,7 +71,7 @@ impl Backend {
         Ok(!grep(wt, &args, deadline)?.is_empty())
     }
 
-    /// What a recheck of a fix is told, since this review does not run again.
+    /// Not rerun on a fix: a recheck is told this bar instead.
     pub(crate) fn recheck(&self) -> String {
         format!(
             "\n## {0} cost\n\nThe reviewed change touches {0}, and its cost was reviewed too. Hold \
@@ -101,11 +95,10 @@ fn grep(wt: &Path, args: &[&str], deadline: Instant) -> Result<Vec<u8>, String> 
     }
 }
 
-/// What the review found, kept in its `lenses` row as `cost`.
+/// Kept in a `lenses` row as `cost`.
 #[derive(Debug, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Cost {
-    /// The repo's own documents it followed.
     pub documents: Vec<String>,
     pub compared: Vec<Compared>,
 }
@@ -118,16 +111,13 @@ pub struct Compared {
     pub line: Option<u64>,
     pub before: String,
     pub after: String,
-    /// One of [`RESULTS`].
     pub result: String,
-    /// One of [`NUMBERS`].
     pub numbers: String,
 }
 
 const RESULTS: [&str; 4] = ["better", "same", "worse", "justified"];
 const NUMBERS: [&str; 2] = ["measured", "estimate"];
 
-/// [`review::schema`] with [`Cost`]'s fields.
 pub(crate) fn schema() -> Value {
     let word = json!({"type": "string"});
     let mut schema = review::schema();
@@ -147,8 +137,7 @@ pub(crate) fn schema() -> Value {
     schema
 }
 
-/// The answer's findings and [`Cost`]. A `worse` row blocks: with no blocking finding on its
-/// file or that names its function, one is raised from it.
+/// A `worse` row must block: one is raised when no blocking finding covers its file or function.
 pub(crate) fn said(lens: &str, output: Value) -> Result<(Vec<Finding>, Cost), String> {
     let Value::Object(mut said) = output else {
         return Err("not a cost answer: not an object".into());
@@ -187,8 +176,7 @@ pub(crate) fn said(lens: &str, output: Value) -> Result<(Vec<Finding>, Cost), St
     Ok((review::findings(lens, json!({"findings": items}))?, cost))
 }
 
-/// One line for each backend whose cost a review of lane `work` read or found not needed, as
-/// the PR body and the lane's page show it.
+/// Shown in the PR body and the lane's page; one line per backend.
 pub fn lines(ledger: &Ledger, work: i64) -> Result<Vec<String>, LedgerError> {
     let mut stmt = ledger.conn().prepare(
         "SELECT payload_json FROM events WHERE lane_id = ?1 AND kind = 'check.finished'

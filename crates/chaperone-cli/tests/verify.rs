@@ -3634,7 +3634,6 @@ fn lean5_has_no_tidy_step() {
     assert_eq!(lane.prompts("# Tidy: ").len(), 0);
 }
 
-/// A smoked lean6 lane on a base with `files`, whose Convex session answers `cost` (None: exits 1).
 fn convex_lane(files: &[(&str, &[u8])], cost: Option<Value>) -> Lane {
     let mut runs = tidied(json!([]), json!([]), json!([]));
     runs.as_array_mut().unwrap().push(match cost {

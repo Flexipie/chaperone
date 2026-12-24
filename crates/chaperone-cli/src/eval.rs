@@ -343,7 +343,6 @@ fn review_one(
         None => e.goal.clone(),
     };
     let facts = facts((clone, dir), base, &e.head, files, goal)?;
-    // The lenses the change needs beside them too, as a lane's review runs them.
     let (required, _) = extra_lenses(pipeline, clone, &facts.head, &facts.files)?;
     let mut plan = review::plan(pipeline).map_err(refuse)?;
     let (test_bar, notes) = (facts.test_bar.as_deref(), facts.notes.as_deref());

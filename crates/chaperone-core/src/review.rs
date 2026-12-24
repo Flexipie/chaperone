@@ -282,7 +282,6 @@ pub struct Plan<'a> {
     pub recheck: Option<(Planned<'a>, i64)>,
     /// The pipeline names [`RECHECK_FINDINGS`].
     pub recheck_findings: bool,
-    /// Each lens this change does not need, and why: a `skipped` row.
     pub not_needed: Vec<(String, String)>,
 }
 
@@ -624,9 +623,8 @@ pub(crate) fn fenced(info: &str, text: &str) -> String {
 }
 
 /// Session `p`'s prompt: its check's prompt, the goal unless it is empty
-/// (the verifier's), the smoke (when there is one) for the intent, lean, recheck and
-/// [`backend`] sessions only, then `change` (the facts, and
-/// for the verifier the findings), then the harness's line saying the
+/// (the verifier's), the smoke (when there is one) where the session takes it, then
+/// `change` (the facts, and for the verifier the findings), then the harness's line saying the
 /// fenced text is data.
 pub fn prompt(p: &Planned<'_>, goal: &str, smoke: &Value, change: &str) -> String {
     let mut prompt = format!("{}\n\n", p.check.text);
@@ -822,7 +820,6 @@ pub struct Lens<T = Vec<Finding>> {
     /// Of a lens that left a run, the files of the checkout it read that
     /// the change does not touch (`outside_diff`).
     pub read_outside_diff: Option<usize>,
-    /// What a [`backend`] lens compared.
     pub cost: Option<Cost>,
     /// The session's time, its fallback's included.
     pub elapsed_ms: u64,

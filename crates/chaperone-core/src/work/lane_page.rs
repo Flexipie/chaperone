@@ -55,7 +55,7 @@ pub struct LaneStory {
     pub decisions: Vec<String>,
     pub findings: Vec<LaneFinding>,
     pub checks: Vec<LaneCheck>,
-    /// [`backend::lines`]; empty from another machine's older binary.
+    /// Empty when another machine's older binary wrote the page.
     #[serde(default)]
     pub costs: Vec<String>,
     /// `stats`' tokens of the lane, null when it has no usage event.

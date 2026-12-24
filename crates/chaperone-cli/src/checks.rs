@@ -2615,9 +2615,6 @@ fn required_lenses(wt: &Path, files: &[ChangedFile]) -> Result<Vec<(String, Stri
     Ok(rules.filter(hit).map(|r| (r.name, r.prompt)).collect())
 }
 
-/// The checks of the lenses the change `head` makes to `files` needs beside `pipeline`'s: the
-/// profile's ([`required_lenses`]) and each [`backend`]'s it touches; and each backend's the repo
-/// uses and it does not touch, with why.
 #[allow(clippy::type_complexity)]
 pub(crate) fn extra_lenses(
     pipeline: &Pipeline,
