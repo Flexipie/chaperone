@@ -176,7 +176,6 @@ impl Setup {
         self.ok("lane", &[&ask[..], &more].concat())["event_id"].to_string()
     }
 
-    /// The orchestrator's plan of `key`.
     fn plan(&self, key: &str) {
         let body = format!("## slice 1: Export it  ({key})\ndone when: it exports\n");
         self.set("plan.md", &body);
@@ -483,7 +482,6 @@ fn an_order_moves_only_the_repos_own_items() {
     assert_eq!(keys, ["o/r#3", "o/s#1", "o/r#1", "o/r#2"]);
 }
 
-/// cases no-plan, approve-asked and replaced
 #[test]
 fn an_item_is_released_with_its_plan_and_a_new_session_finds_a_half_made_one() {
     let s = Setup::new(0);

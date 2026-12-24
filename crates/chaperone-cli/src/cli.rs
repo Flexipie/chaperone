@@ -108,8 +108,10 @@ pub enum Cmd {
     Usage(UsageCmd),
     #[command(subcommand)]
     Attention(AttentionCmd),
-    /// Ask the owner or the orchestrator a question on a lane: `inbox` lists
-    /// it until `chaperone answer <event_id>` answers it or the lane ends.
+    /// Ask the owner or the orchestrator a question on a lane, or with --key on
+    /// a queued item that has none yet: `inbox` lists it until `chaperone answer
+    /// <event_id>` answers it, the lane ends, or the item leaves the queue
+    /// without one.
     /// Every text is one line of at most 500 characters, redacted at write.
     /// The same question again with nothing new on the lane replays
     Ask(AskArgs),

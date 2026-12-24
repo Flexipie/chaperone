@@ -30,9 +30,7 @@ const APPROVES: &[&str] = &["yes", "ok", "approved"];
 /// The owner's word on how a queued item reaches its lane.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Mark {
-    /// With no plan.
     Direct,
-    /// Only once the owner approved its plan.
     Approve,
 }
 
@@ -233,7 +231,7 @@ impl Ledger {
         self.queue_write(actor, EventKind::QueueRemoved, None, fields, dry_run)
     }
 
-    /// Marks the item as queued now; queued again it has no mark.
+    /// Queued again, it has no mark: the mark is keyed by `added_at`.
     pub fn queue_mark(
         &self,
         actor: &Actor,
@@ -263,7 +261,6 @@ impl Ledger {
         Ok(recorded(applied, None))
     }
 
-    /// What the orchestrator still owes `item` before it may release it.
     pub fn queue_owes(&self, item: &QueueItem) -> Result<Option<String>, LedgerError> {
         let key = &item.key;
         if item.spec.is_none() {
@@ -609,7 +606,6 @@ impl Ledger {
 }
 
 impl QueueItem {
-    /// The id the orchestrator decides it under; queued again it has another.
     pub fn thing(&self) -> String {
         format!("queued:{}:{}", self.key, self.added_at)
     }
@@ -632,7 +628,6 @@ fn approval<'a>(questions: &'a [Question], item: &'a QueueItem) -> Option<&'a Qu
         .rfind(|q| q.reason.as_deref() == Some("question.one_way") && q.asked_at >= item.added_at)
 }
 
-/// The newest question that asks the owner to approve `item`'s plan, when they did not.
 pub fn refused_plan<'a>(questions: &'a [Question], item: &'a QueueItem) -> Option<&'a Question> {
     approval(questions, item).filter(|q| {
         q.answer.as_ref().is_some_and(|a| {

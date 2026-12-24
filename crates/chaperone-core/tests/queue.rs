@@ -14,7 +14,6 @@ fn ledger() -> (tempfile::TempDir, std::path::PathBuf, Ledger) {
     for repo in ["o/r", "o/s"] {
         let on = ledger.queue_on(&actor("q"), repo.into(), "/checkout", 9, false);
         on.unwrap().unwrap();
-        // No orchestrator plans their items.
         let off = ledger.orchestrator_switch(&actor("q"), repo, None);
         off.unwrap().unwrap();
     }
@@ -375,7 +374,6 @@ fn a_blocker_clears_only_when_no_machine_has_it_open() {
     assert_eq!(why(&lanes(&[active])), open, "merged here, open there");
 }
 
-/// Where the first item stands before a lane, and why it waits.
 fn stage(ledger: &Ledger) -> (&'static str, String) {
     let item = first(ledger);
     (item.stage, item.waiting.unwrap_or_default())
@@ -385,7 +383,6 @@ fn first(ledger: &Ledger) -> QueueItem {
     ledger.queue().unwrap().items.remove(0)
 }
 
-/// `o/p`, whose orchestrator is on, with o/p#1 in the queue.
 fn planned_repo() -> (tempfile::TempDir, std::path::PathBuf, Ledger, String) {
     let (dir, path, ledger) = ledger();
     limit(&ledger, None, 9);
@@ -415,7 +412,6 @@ fn release(ledger: &Ledger, session: &str) {
     decided.unwrap().unwrap();
 }
 
-/// The work item `ask --key` makes for o/p#1.
 fn work_item(ledger: &Ledger) -> i64 {
     let input = CreateInput {
         title: "t".into(),
@@ -455,7 +451,6 @@ fn answer(ledger: &Ledger, id: i64, text: &str) {
     answered.unwrap().unwrap();
 }
 
-/// case refused-approval
 #[test]
 fn a_plan_the_owner_refuses_is_planned_again_until_a_yes() {
     let (_dir, path, ledger, session) = planned_repo();
@@ -487,7 +482,6 @@ fn a_plan_the_owner_refuses_is_planned_again_until_a_yes() {
     assert_consistent(&path);
 }
 
-/// case removed
 #[test]
 fn the_questions_of_an_item_taken_out_are_not_asked() {
     let (_dir, _path, ledger, _) = planned_repo();
@@ -503,7 +497,6 @@ fn the_questions_of_an_item_taken_out_are_not_asked() {
     assert!(ledger.questions(None).unwrap().is_empty());
 }
 
-/// case off
 #[test]
 fn only_the_owner_sends_an_item_past_a_plan() {
     let (_dir, path, ledger, _) = planned_repo();

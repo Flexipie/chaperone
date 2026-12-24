@@ -1,4 +1,4 @@
-Ask the owner or the orchestrator a question on a lane: `inbox` lists it until `chaperone answer <event_id>` answers it or the lane ends. Every text is one line of at most 500 characters, redacted at write. The same question again with nothing new on the lane replays
+Ask the owner or the orchestrator a question on a lane, or with --key on a queued item that has none yet: `inbox` lists it until `chaperone answer <event_id>` answers it, the lane ends, or the item leaves the queue without one. Every text is one line of at most 500 characters, redacted at write. The same question again with nothing new on the lane replays
 
 Usage: chaperone ask [OPTIONS] --to <TO> --reason <REASON> --recommend <RECOMMEND> --blocks <BLOCKS> <--work <WORK>|--key <KEY>> <QUESTION>
 
