@@ -739,21 +739,25 @@ fn record_viewed(
         patch_id,
         ..merge::merged_input(item.id, pr, head, v)
     };
-    let take = || {
+    let take = |dry_run: bool| {
         let take = UpdateInput {
             pr_ref: Some(pr.into()),
             ..UpdateInput::default()
         };
-        ledger.work_update(actor, item.id, &take, None, None, false)
+        ledger.work_update(actor, item.id, &take, None, None, dry_run)
     };
     let held = item.pr_ref.as_deref();
+    let replaces = owner && !held.is_some_and(|h| h.eq_ignore_ascii_case(pr));
+    if replaces {
+        take(true)??;
+    }
     Ok(match ledger.work_merged(actor, &input)? {
         Err(Refusal::InvalidInput(m)) if m == never_held(item.id, pr) => {
-            take()??;
+            take(false)??;
             ledger.work_merged(actor, &input)?
         }
-        Ok(r) if owner && !held.is_some_and(|h| h.eq_ignore_ascii_case(pr)) => {
-            take()??;
+        Ok(r) if replaces => {
+            take(false)??;
             Ok(r)
         }
         r => r,

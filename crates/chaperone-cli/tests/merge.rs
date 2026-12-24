@@ -732,6 +732,12 @@ impl Merges {
         .unwrap();
     }
 
+    fn merges(&self) -> i64 {
+        let conn = rusqlite::Connection::open(self.dir.path().join("ledger.db")).unwrap();
+        let count = "SELECT count(*) FROM events WHERE kind = 'pr.merged'";
+        conn.query_row(count, [], |r| r.get(0)).unwrap()
+    }
+
     fn agents(&self, list: &str) {
         std::fs::write(self.dir.path().join("agents.json"), list).unwrap();
     }
@@ -799,6 +805,17 @@ fn only_the_owner_records_a_pr_of_another_branch() {
     assert!(!ok && why == "o/r#9 is not merged on GitHub", "{why}");
     assert_eq!(m.item("2")["pr_ref"], "o/r#2");
     m.github(9, "MERGED", "other");
+    let rows = || m.ok("o", &["work", "events", "2"]);
+    m.ok("lane-2", &["work", "claim", "2"]);
+    m.set_pr("lane-2", "2", "o/r#8");
+    m.github(2, "MERGED", "b-2");
+    let before = (rows(), m.merges());
+    let (ok, why) = record("owner", "2", "o/r#2");
+    assert!(!ok && why.contains("lane-2"), "its lease is live: {why}");
+    assert_eq!((rows(), m.merges()), before);
+    m.set_pr("lane-2", "2", "o/r#2");
+    m.ok("lane-2", &["work", "release", "2"]);
+    m.github(2, "CLOSED", "b-2");
     let (ok, why) = record("lane-2", "2", "o/r#9");
     assert!(!ok && why == "o/r#9 is not the lane's PR o/r#2", "{why}");
     assert!(record("owner", "2", "o/r#9").0);

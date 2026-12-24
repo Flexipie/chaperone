@@ -221,7 +221,7 @@ held" last, so when that is its one refusal on an item with no `pr_ref`, the PR 
 `work update --pr` makes, its own event, under the holder rule) and the merge is recorded; any
 other refusal leaves `pr_ref` as it was. The owner (agent `owner`, or no agent and no session, which acts
 as `owner`, session `cli`; never one that has held the item) may name a PR of another branch, or another PR than
-the item's (#506): it is recorded and made the item's `pr_ref`, under the holder rule. Any other agent is
+the item's (#506): it is recorded and made the item's `pr_ref`, under the holder rule: over another pair's live lease it is refused with nothing written. Any other agent is
 refused as above. The same PR again replays. It prints `{event_id, work_id, kind, replayed, at,
 payload}`.
 
@@ -1212,7 +1212,7 @@ hand off done, or, when that agent is gone (`work sweep-merged`'s rule), hands o
 `herdr agent prompt <agent> <text>` (found on `PATH`, 30 s), the text naming the PR, the merge commit and the item's `source_key` (else
 `work <id>`). Best effort: a prompt that fails is reported, never an error after the merge. It
 prints `{work_id, pr, merge_sha, done_by, told, tell_error, rating}`: `done_by` is `merge` (this run
-handed off done), `already` (the lane was done) or `lane` (its lease is live, so the lane hands
+handed off done), `already` (the lane was done) or `lane` (its lease is live and its agent not gone, so the lane hands
 off done itself, and a run after the lease lapses finishes it); `told` is true when the prompt
 reached the agent, and `tell_error` says why it did not (else null). `--rating` then rates the
 lane as `work rate` does, and `rating` echoes it (else null). With `done_by` `merge` the output also carries `stopped` or `stop_error`, as `work handoff` to `done` does.
