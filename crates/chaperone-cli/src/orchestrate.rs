@@ -267,7 +267,7 @@ fn switch(
     let path = match path {
         Some(path) => path,
         None => match queued()? {
-            Some(on) => on.path,
+            Some(on) => main_checkout(Path::new(&on.path)),
             None => open_checkout(&repo)
                 .map_err(CliError::Internal)?
                 .ok_or_else(|| {
@@ -357,7 +357,7 @@ pub fn unwatched(ledger: &Ledger) -> Result<Vec<(String, bool)>, CliError> {
     for item in ledger.queue()?.items {
         let ours = |r: &str| r.eq_ignore_ascii_case(&item.repo);
         let row = on.iter().find(|o| ours(&o.repo));
-        let watched = row.is_some_and(|o| o.session.is_some());
+        let watched = row.is_some_and(|o| o.session.is_some() && o.woken_at.is_some());
         if !watched && !repos.iter().any(|(r, _)| ours(r)) {
             repos.push((item.repo.clone(), row.is_some()));
         }

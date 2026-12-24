@@ -748,6 +748,11 @@ fn a_repo_queued_from_a_lanes_worktree_opens_at_its_main_checkout() {
     }
     s.queue(&["CORE-1", "--repo", lane]);
     assert_eq!(s.switched()[0]["path"], json!(main));
+
+    s.ok("owner", &["orchestrate", "--repo", "o/r", "--off"]);
+    s.ok("owner", &["queue", "on", lane]);
+    s.queue(&["CORE-2", "--repo", "o/r", "--orchestrator"]);
+    assert_eq!(s.switched()[2]["path"], json!(main));
 }
 
 #[test]
@@ -781,6 +786,11 @@ fn what_queueing_could_not_open_is_in_the_inbox_and_opened_by_the_timer() {
     assert!(inbox.starts_with("no orchestrator  o/r  "), "{inbox}");
 
     s.open_in_herdr();
+    s.set("no-pane", "");
+    assert_eq!(s.did(), "failed");
+    let inbox = s.inbox();
+    assert!(inbox.starts_with("no orchestrator  o/r  "), "{inbox}");
+    s.unset("no-pane");
     assert_eq!(s.did(), "started");
     assert_eq!(s.inbox(), "nothing needs you\n");
 }
