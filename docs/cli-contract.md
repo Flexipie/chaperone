@@ -359,8 +359,9 @@ ledger alone can start again.
   told yet, or once its lease (an hour from the last prompt) ran out with all that is still open.
   It is replaced when its agent is gone, when it is busy past the lease with something open, and
   after a turn that ends past `--max-context` (default 150000). With no lanes and nothing queued
-  its lease ends, and the next work starts a new one; `orchestrate` run by hand starts one then too
-  (#510). After three starts in an hour none is
+  it keeps its lease while its agent is open, since drafts may wait there for the owner's yes, and the
+  next work wakes it; once the agent is gone the lease ends, and the next work, or `orchestrate` run by
+  hand, starts a new one (#510). After three starts in an hour none is
   made, and the inbox says so.
 - **One at a time.** In a repo switched on, `answer`, `merge` and `decide` as the orchestrator are
   a `conflict` from any session but the one with the lease. It may not answer as itself a question

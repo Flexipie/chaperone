@@ -286,7 +286,7 @@ fn tend_one(
     let no_work = brief.lanes.is_empty() && brief.queue.is_empty() && open.is_empty();
     if no_work && !(by_hand && status.is_none()) {
         let why = "no lanes and nothing queued";
-        if let Some(session) = &o.session {
+        if let (Some(session), None) = (&o.session, status) {
             ledger.orchestrator_end(actor, &o.repo, session, why)??;
         }
         return Ok(("idle", why.into()));
@@ -448,7 +448,8 @@ pub fn tell_orchestrator(agents: &Value, repo: &str, text: &str) -> Result<(), S
     let prompt = format!(
         "The owner asks for new work in {repo}: {text}\n\
          Draft the issue or issues it needs and show them here. File none until the owner says \
-         yes in this terminal; then file them and add each with `chaperone queue add`."
+         yes in this terminal; then file all of those first, and add each with `chaperone queue add` \
+         last."
     );
     prompt_agent(OsStr::new("herdr"), &name, &prompt)
 }

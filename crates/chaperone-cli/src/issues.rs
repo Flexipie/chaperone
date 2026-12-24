@@ -110,10 +110,9 @@ fn github(repo: &str) -> Result<Vec<Value>, String> {
         let found = gh(&[&args[..], &["open", "--json", fields]].concat());
         (found, me.join())
     });
-    let me = me.unwrap_or(Err("gh api user stopped".into()));
+    let me = me.ok().and_then(Result::ok).unwrap_or_default();
     let found: Vec<Value> =
         serde_json::from_str(&found?).map_err(|e| format!("gh issue list: {e}"))?;
-    let me = me?;
     let names = |list: &Value, field: &str| -> Vec<Value> {
         let list = list.as_array().into_iter().flatten();
         list.map(|v| v[field].clone()).collect()

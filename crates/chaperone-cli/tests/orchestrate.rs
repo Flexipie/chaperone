@@ -324,6 +324,13 @@ fn a_session_past_its_context_or_out_of_work_ends() {
     assert_ne!(s.holder(), old);
 
     s.ok("lane", &["work", "cancel", "1", "--reason", "r"]);
+    let open = s.holder();
+    assert_eq!([s.did(), s.did()], ["idle", "idle"]);
+    s.ok("owner", &["queue", "add", "o/r#9"]);
+    assert_eq!(s.did(), "woken", "drafts may wait in it for the owner");
+    assert_eq!(s.holder(), open);
+    s.ok("owner", &["queue", "remove", "o/r#9"]);
+    s.unset("status");
     assert_eq!([s.did(), s.did()], ["idle", "idle"]);
     assert_eq!(s.events("orchestrator.ended"), 2);
     s.ok("owner", &["queue", "add", "o/r#9"]);

@@ -9,7 +9,7 @@ const DAISY: &str = r#"echo "$*" >> "$H/calls"
 cursor=1; while [ $# -gt 0 ]; do [ "$1" = --cursor ] && cursor=$2; shift; done
 cat "$H/page-$cursor.json""#;
 const GH: &str = r#"case "$*" in
-"api user"*) echo me ;;
+"api user"*) [ -e "$H/no-login" ] && exit 1; echo me ;;
 "api "*) [ -e "$H/profile" ] && exec cat "$H/profile"; echo 'gh: Not Found (HTTP 404)' >&2; exit 1 ;;
 "issue list -R o/r "*) cat "$H/github.json" ;;
 esac"#;
@@ -199,4 +199,6 @@ fn a_repo_without_a_profile_lists_github_the_owners_own_first() {
     assert_eq!(s.keys(&[]), ["o/r#1", "o/r#4", "o/r#3"]);
     assert_eq!(s.keys(&["#3"]), ["o/r#3"]);
     assert_eq!(s.keys(&["BUG"]).len(), 3);
+    s.set("no-login", "");
+    assert_eq!(s.keys(&[]), ["o/r#4", "o/r#3", "o/r#1"]);
 }
