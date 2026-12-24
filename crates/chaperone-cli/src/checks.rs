@@ -2753,9 +2753,8 @@ pub(crate) fn extra_lenses(
     Ok((needed, not_needed))
 }
 
-/// What moved around the lane's lines is not the lane's change, so a clean merge of the base
-/// keeps the reviewed `patch_id`. Merged again in the harness's checkout: a merge driver of the
-/// lane's clone would hide a conflict.
+/// A clean merge of the base keeps the reviewed `patch_id`. Merged again in the harness's
+/// checkout: the lane's clone may have a merge driver that hides a conflict.
 fn insert_patch_id(
     ledger: &Ledger,
     db: &Path,
