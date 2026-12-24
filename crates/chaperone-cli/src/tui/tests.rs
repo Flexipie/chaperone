@@ -9,9 +9,10 @@ use ratatui::crossterm::event::{Event, KeyCode, KeyModifiers};
 use serde_json::{Value, json};
 
 use super::app::{Act, App, Dialog, Step, Tab};
-use super::data::{ISSUES, Job, Read, Snapshot, snapshot, tell_orchestrator};
+use super::data::{Job, Read, Snapshot, snapshot, tell_orchestrator};
 use super::view;
 use crate::cli::ActorArgs;
+use crate::issues::ISSUES;
 use crate::machines::Machines;
 
 fn lane(work: i64, title: &str, agent: &str) -> Value {
@@ -506,14 +507,33 @@ fn queue(items: Vec<Value>, open: usize) -> App {
     data.state = state(json!({"o/r": {"path": "/r", "ready_cap": 3, "ready": 0}}));
     app.load(Ok(data));
     app.tab = Tab::Queue;
-    let issue = |n| {
-        json!({"number": n, "title": format!("title {n}"), "labels": [{"name": "bug"}],
-            "updatedAt": ""})
-    };
-    app.found(
-        Read::Issues("o/r".into()),
-        Ok((1..=open).map(issue).collect()),
-    );
+    let all = (1..=open).map(|n| issue(n, &format!("title {n}")));
+    app.found(Read::Issues("o/r".into()), listed(all.collect()));
+    app
+}
+
+fn issue(n: usize, title: &str) -> Value {
+    json!({"key": format!("o/r#{n}"), "title": title, "labels": ["bug"], "state": "open"})
+}
+
+fn listed(items: Vec<Value>) -> Result<Vec<Value>, String> {
+    let cut = items.len() == ISSUES;
+    Ok(vec![
+        json!({"source": "github", "prefix": "o/r#", "items": items, "cut": cut,
+        "status": "fresh", "age_secs": null, "error": null}),
+    ])
+}
+
+fn linear_picker(read: Value) -> App {
+    let mut app = queue(vec![queued("CORE-7", None)], 0);
+    pick_repo(&mut app);
+    let mut all = json!({"source": "linear", "prefix": "CORE-", "items": [], "cut": false,
+        "status": "fresh", "age_secs": 60, "error": null});
+    for (field, value) in read.as_object().unwrap() {
+        all[field] = value.clone();
+    }
+    app.issues.clear();
+    app.found(Read::Issues("o/r".into()), Ok(vec![all]));
     app
 }
 
@@ -622,6 +642,62 @@ fn a_key_that_is_not_listed_can_be_typed() {
     assert_eq!(typed("core-12"), ["CORE-12"]);
     assert_eq!(typed("#2"), ["o/r#2"]);
     assert!(typed("foo").is_empty());
+}
+
+#[test]
+fn a_linear_issue_is_found_by_title_or_number_and_sent() {
+    let row = |n: i32, title: &str| {
+        json!({"key": format!("CORE-{n}"), "title": title,
+            "labels": [], "state": "in progress"})
+    };
+    let items = [row(7, "seats"), row(120, "maps"), row(12, "battery drain")];
+    let mut app = linear_picker(json!({"items": items, "status": "stale", "age_secs": 10800}));
+    let shown = screen(&mut app, 100, 30).join("");
+    for text in ["CORE-120   maps", "in progress", "in the queue", "3h ago"] {
+        assert!(shown.contains(text), "{text}: {shown}");
+    }
+    assert_eq!(app.title("CORE-7"), "seats");
+    for text in ["battery", "12"] {
+        type_text(&mut app, text);
+        press(&mut app, KeyCode::Enter);
+        let sent = press(&mut app, KeyCode::Enter);
+        app.busy = false;
+        assert!(
+            matches!(&sent, Some(Job::Send { keys, .. }) if keys == &["CORE-12"]),
+            "{sent:?}"
+        );
+        press(&mut app, KeyCode::Esc);
+        press(&mut app, KeyCode::Esc);
+        press(&mut app, KeyCode::Enter);
+    }
+}
+
+#[test]
+fn with_no_list_the_picker_says_why_and_takes_a_typed_key() {
+    let mut app = linear_picker(json!({"error": "no daisy", "prefix": null}));
+    let shown = screen(&mut app, 100, 30).join("");
+    assert!(
+        shown.contains("no daisy") && !shown.contains("No match"),
+        "{shown}"
+    );
+    let choices = |app: &mut App, text: &str| {
+        app.on(Event::Paste(text.into()));
+        let Some(Dialog::New(new)) = &app.dialog else {
+            panic!("closed");
+        };
+        let found: Vec<_> = app.issue_choices(new).into_iter().map(|i| i.key).collect();
+        for _ in 0..text.len() {
+            press(app, KeyCode::Backspace);
+        }
+        found
+    };
+    assert_eq!(choices(&mut app, "core-12"), ["CORE-12"]);
+    let none: [&str; 0] = [];
+    assert_eq!(choices(&mut app, "12"), none, "of which tracker?");
+
+    app.found(Read::Issues("o/r".into()), listed(vec![issue(3, "kept")]));
+    app.found(Read::Issues("o/r".into()), Err("offline".into()));
+    assert!(screen(&mut app, 100, 30).join("").contains("kept"));
 }
 
 #[test]
@@ -760,8 +836,9 @@ fn the_queue_and_usage_fit_80_columns_and_a_tiny_screen_and_print_no_control_cha
     let mut failed = account(4.0);
     failed["error"] = json!(bad);
     app.found(Read::Plans(u32::MAX), Ok(vec![account(100.0), failed]));
-    let issue = json!({"number": 1, "title": bad, "labels": [{"name": bad}]});
-    app.found(Read::Issues("o/r".into()), Ok(vec![issue]));
+    let mut row = issue(1, &bad);
+    row["labels"] = json!([bad]);
+    app.found(Read::Issues("o/r".into()), listed(vec![row]));
     let views: [(&str, &[&str]); 4] = [
         (
             "3",
@@ -925,6 +1002,9 @@ fn a_repo_is_offered_once_for_each_machine_it_may_run_on() {
         KeyModifiers::CONTROL,
     )));
     assert!(app.error.as_ref().unwrap().contains("is on server"));
+    let mut far = listed(vec![]).unwrap();
+    far[0]["prefix"] = json!("o/far#");
+    app.found(Read::Issues("o/far".into()), Ok(far));
     type_text(&mut app, "7");
     press(&mut app, KeyCode::Enter);
     let sent = Job::Send {
@@ -939,9 +1019,9 @@ fn a_repo_is_offered_once_for_each_machine_it_may_run_on() {
 #[test]
 fn a_number_or_repo_typed_in_full_comes_before_those_that_only_contain_it() {
     let mut app = queue(vec![], 0);
-    let issue = |n: usize| json!({"number": n, "title": format!("about {n}"), "labels": []});
-    let newest: Vec<Value> = (101..101 + ISSUES).rev().map(issue).collect();
-    app.found(Read::Issues("o/r".into()), Ok(newest));
+    let newest = (101..101 + ISSUES).rev();
+    let newest = newest.map(|n| issue(n, &format!("about {n}")));
+    app.found(Read::Issues("o/r".into()), listed(newest.collect()));
     let repos = vec![json!({"full_name": "o/shop-old"})];
     app.found(Read::Repos, Ok(repos));
     let whole = app.repo_choices("o/shop");
@@ -968,11 +1048,8 @@ fn a_new_list_keeps_the_highlight_on_the_same_issue() {
     let mut app = queue(vec![], 3);
     pick_repo(&mut app);
     press(&mut app, KeyCode::Down);
-    let issue = |n: i32| json!({"number": n, "title": "t", "labels": []});
-    app.found(
-        Read::Issues("o/r".into()),
-        Ok([4, 1, 2, 3].map(issue).to_vec()),
-    );
+    let new = [4, 1, 2, 3].map(|n| issue(n, "t")).to_vec();
+    app.found(Read::Issues("o/r".into()), listed(new));
     press(&mut app, KeyCode::Tab);
     assert!(matches!(&app.dialog, Some(Dialog::New(n)) if n.marked == ["o/r#2"]));
 }

@@ -81,6 +81,12 @@ impl Ledger {
         .collect()
     }
 
+    /// The time one lease before now.
+    pub fn orchestrator_lease_ago(&self) -> Result<String, LedgerError> {
+        let sql = "SELECT strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-' || ?1 || ' seconds')";
+        Ok(self.conn().query_row(sql, [LEASE_SECS], |r| r.get(0))?)
+    }
+
     /// Lets `queue run` keep an orchestrator for `repo`, or with `on` None
     /// no longer; `on` is its checkout and the context, in tokens, past
     /// which a session is replaced.

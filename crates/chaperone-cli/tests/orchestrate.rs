@@ -344,6 +344,13 @@ fn a_session_past_its_context_or_out_of_work_ends() {
     assert_ne!(s.holder(), old);
 
     s.ok("lane", &["work", "cancel", "1", "--reason", "r"]);
+    let open = s.holder();
+    assert_eq!([s.did(), s.did()], ["idle", "idle"]);
+    s.ok("owner", &["queue", "add", "o/r#9"]);
+    assert_eq!(s.did(), "woken", "drafts may wait in it for the owner");
+    assert_eq!(s.holder(), open);
+    s.ok("owner", &["queue", "remove", "o/r#9"]);
+    s.unset("status");
     assert_eq!([s.did(), s.did()], ["idle", "idle"]);
     assert_eq!(s.events("orchestrator.ended"), 2);
     s.ok("owner", &["queue", "add", "o/r#9"]);
@@ -478,6 +485,7 @@ fn only_what_orchestrate_opened_is_closed() {
         s.on();
         s.set("workspaces", workspaces);
         s.set("panes", &(panes.join("\n") + "\n"));
+        s.unset("created");
         s.ok("owner", &["orchestrate", "--repo", "o/r", "--off"]);
         (s.lines("panes"), s.lines("workspaces").pop().unwrap())
     };
@@ -592,4 +600,73 @@ fn a_merge_waits_for_its_reason() {
     assert!(s.judge().is_empty());
     merge("o/r#10");
     assert_eq!(s.judge(), ["merged:1:o/r#10"], "the lane's next PR");
+}
+
+#[test]
+fn a_draft_reaches_the_orchestrator_or_comes_back_whole() {
+    let s = Setup::new(0);
+    s.set("tasks.md", "faster search\n\nand a map\n");
+    let file = s.path("tasks.md").display().to_string();
+    let draft = ["draft", "--repo", "o/r", "--file", &file];
+    let out = s.command("chat", &draft).output().unwrap();
+    assert_eq!(out.status.code(), Some(5), "{out:?}");
+    let err: Value = serde_json::from_slice(&out.stderr).unwrap();
+    let message = err["error"]["message"].as_str().unwrap();
+    assert!(
+        message.contains("`chaperone orchestrate --repo"),
+        "{message}"
+    );
+    let text = "faster search\n\nand a map\n";
+    assert_eq!(err["error"]["details"]["text"], text);
+
+    assert_eq!(s.on()["did"], "started", "by hand, with no work yet");
+    assert_eq!(s.on()["did"], "idle", "it is open");
+    s.unset("status");
+    assert_eq!(s.did(), "idle", "the timer starts none without work");
+    s.set("status", "working");
+    let busy = s.refused("chat", &["draft", "--repo", "o/r", "a map"]);
+    assert!(busy.contains("is working"), "{busy}");
+    s.set("status", "idle");
+    s.ok("chat", &draft);
+    s.ok("chat", &["draft", "--repo", "o/r", "a map"]);
+    let told = s.lines("prompts")[1..].join("\n");
+    for text in [
+        "faster search\n\nand a map",
+        "o/r: a map",
+        "File none until",
+    ] {
+        assert!(told.contains(text), "{text}: {told}");
+    }
+    let empty = s.refused("chat", &["draft", "--repo", "o/r", " "]);
+    assert!(empty.contains("empty"), "{empty}");
+}
+
+#[test]
+fn a_session_that_files_drafts_is_not_replaced_over_what_it_just_queued() {
+    let s = Setup::new(0);
+    s.on();
+    assert_eq!(s.did(), "idle");
+    s.lease_runs_out();
+    s.set("status", "working");
+    s.ok("owner", &["queue", "add", "o/r#8"]);
+    assert_eq!(s.did(), "waiting", "it may be filing the next draft");
+    let old = "UPDATE queue_items SET added_at = '2020-01-01T00:00:00.000Z'";
+    s.db().execute(old, []).unwrap();
+    assert_eq!(s.did(), "started", "it hangs");
+}
+
+#[test]
+fn a_busy_session_is_replaced_over_a_stopped_lane_once_it_stopped_an_hour_ago() {
+    let s = Setup::new(1);
+    s.on();
+    s.lease_runs_out();
+    s.set("status", "working");
+    let stop = ["attention", "record", "--work=1", "--type=stopped"];
+    let why = ["--by=orchestrator", "--note=server_error"];
+    s.ok("lane", &[&stop[..], &why].concat());
+    assert_eq!(s.did(), "waiting", "it just stopped");
+    let old = "UPDATE events SET at = '2020-01-01T00:00:00.000Z'
+         WHERE json_extract(payload_json, '$.type') = 'stopped'";
+    assert_eq!(s.db().execute(old, []).unwrap(), 1);
+    assert_eq!(s.did(), "started");
 }
