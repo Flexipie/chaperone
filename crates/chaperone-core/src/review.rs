@@ -98,6 +98,7 @@ deleting anything) or on a gate or check that fails open on a path a lane can re
 may not defer one, and no agent rules on its dispute: the owner does.\n";
 
 /// What the harness gathered about the commit under review.
+#[derive(Clone)]
 pub struct Facts {
     /// The merge base with the lane's base, a commit the checkout has.
     pub base: String,
@@ -146,6 +147,7 @@ pub struct Facts {
 }
 
 /// What changed since the lane's last reviewed commit.
+#[derive(Clone)]
 pub struct Since {
     pub last: String,
     /// `git diff <last> <head>`, on a `base_merge` of the lane's own files
@@ -210,7 +212,7 @@ fn test_bar(facts: &Facts) -> String {
 }
 
 /// A lens as the pipeline defines it.
-#[derive(Debug)]
+#[derive(Clone, Copy, Debug)]
 pub struct Planned<'a> {
     pub lens: &'a str,
     pub check: &'a Check,
@@ -1879,12 +1881,20 @@ pub fn replay(
     {
         match extra(ledger, input.work)? {
             Some(note) => grant = Some((cap + 1, note)),
-            None if plan.verifier.is_none() => match due(ledger.conn(), input.work, plan)? {
-                Some(from) => {
-                    input.fields.insert(RECHECKED_FROM.into(), json!(from));
+            None if plan.verifier.is_none() => {
+                let missing = missing(ledger, input.work, plan)?;
+                match due(ledger.conn(), input.work, plan)? {
+                    Some(from) => {
+                        input.fields.insert(RECHECKED_FROM.into(), json!(from));
+                    }
+                    None if missing.is_empty() => return after_review(ledger, actor, input, lines),
+                    None => {
+                        let names: Vec<_> = missing.iter().map(|p| p.lens).collect();
+                        let note = format!("the required {} never ran on it", names.join(", "));
+                        grant = Some((reviews + 1, note));
+                    }
                 }
-                None => return after_review(ledger, actor, input, lines),
-            },
+            }
             None => {
                 return Ok(Err(Refusal::InvalidInput(format!(
                     "lane {} has had {reviews} fresh reviews, its limit {ROUNDS} {cap}: needs you; the \
@@ -1930,6 +1940,31 @@ pub fn replay(
         }
     }
     Ok(Ok(None))
+}
+
+/// The [`required`] lenses of a [`lean`] `plan` that ran, as they are now, in no complete
+/// review of lane `work`: a fix named their files, or their rule landed, after its review.
+fn missing<'a>(
+    ledger: &Ledger,
+    work: i64,
+    plan: &'a Plan<'_>,
+) -> Result<Vec<Planned<'a>>, LedgerError> {
+    let mut out = Vec::new();
+    for p in plan.lenses.iter().filter(|p| p.lens != LEAN) {
+        let ran: bool = ledger.conn().query_row(
+            "SELECT EXISTS (SELECT 1 FROM events e, json_each(e.payload_json, '$.lenses') l
+              WHERE e.lane_id = ?1 AND e.kind = 'check.finished'
+                AND e.payload_json->>'$.check' = 'review'
+                AND e.payload_json->>'$.producer.kind' = 'harness'
+                AND e.payload_json->>'$.complete' = 1
+                AND l.value->>'$.lens' = ?2 AND l.value->>'$.ran' = 1
+                AND l.value->>'$.prompt_sha256' = ?3)",
+            params![work, p.lens, p.check.prompt_sha256],
+            |r| r.get(0),
+        )?;
+        out.extend((!ran).then_some(*p));
+    }
+    Ok(out)
 }
 
 /// The original's verifier row without its rulings, which are the
@@ -2322,6 +2357,15 @@ pub fn record(
     store: &Evidence,
 ) -> Checked<Recorded> {
     let mut input = input;
+    let late = match plan.verifier.is_none() {
+        true => missing(ledger, input.work, plan)?,
+        false => Vec::new(),
+    };
+    // A late lens reads the whole change: no review showed it any of it.
+    let whole = Facts {
+        since: None,
+        ..facts.clone()
+    };
     let from = input.fields.get(RECHECKED_FROM).and_then(Value::as_i64);
     if let (Some((p, _)), Some(from)) = (&plan.recheck, from) {
         // Its review's, and its rechecks', the only reviews since.
@@ -2334,7 +2378,10 @@ pub fn record(
             .filter(|f| fixable(f) && since(f))
             .collect();
         let raises = plan.recheck_findings;
-        let (review, v) = recheck(p, agents, dir, facts, &answers, raises, store)?;
+        let (mut review, v) = recheck(p, agents, dir, facts, &answers, raises, store)?;
+        if !late.is_empty() {
+            review.lenses = run(&late, false, false, agents, dir, &whole, store)?.lenses;
+        }
         let recorded = match finish(ledger, actor, input, facts, &review, Some(&v))? {
             Ok(recorded) => recorded,
             Err(r) => return Ok(Err(r)),
@@ -2342,6 +2389,7 @@ pub fn record(
         let ruled = rule(ledger, actor, recorded.event_id, &recorded.payload)?;
         return Ok(ruled.map(|()| recorded));
     }
+    let facts = if late.is_empty() { facts } else { &whole };
     if plan.rounds.is_some() {
         let round = fresh(ledger, input.work)?.0 + 1;
         input.fields.insert("round".into(), json!(round));

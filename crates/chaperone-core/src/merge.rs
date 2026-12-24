@@ -62,7 +62,8 @@ pub fn merged_input(work: i64, pr: &str, head: String, v: &Value) -> MergedInput
 /// `by` is who the caller says it acts as: an orchestrator does not merge
 /// above the repo's tier ([`crate::risk`]) or before CI has passed.
 /// `from` names the caller in the done handoff and the prompt; `herdr`
-/// is the CLI the prompt goes through. `Ok(Err(why))` is a refusal,
+/// is the CLI the prompt goes through, `held` the caller's own refusal of an
+/// open PR. `Ok(Err(why))` is a refusal,
 /// before any merge; `Ok(Ok(None))`, the PR added to its repo's merge
 /// queue, which merges it later.
 #[allow(clippy::too_many_arguments)]
@@ -76,6 +77,7 @@ pub fn merge(
     head: Option<&str>,
     by: Option<&str>,
     from: &str,
+    held: &dyn Fn() -> Result<(), String>,
 ) -> Result<Result<Option<Merged>, String>, String> {
     let read = |e: LedgerError| e.to_string();
     if actor.session.is_none() {
@@ -159,6 +161,9 @@ pub fn merge(
                 && let Some(why) = ci_refusal(&cli, repo, n, &oid)?
             {
                 return not(format!("{pr} {why}"));
+            }
+            if let Err(why) = held() {
+                return not(why);
             }
             let queue = merge_queue(&cli, repo, n)?;
             let mut squash = vec!["--squash", "--delete-branch", "--match-head-commit", &oid];

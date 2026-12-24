@@ -129,6 +129,7 @@ fn ready_climbs_lean2_s_row() {
             None,
             None,
             "t",
+            &|| Ok(()),
         );
         m.unwrap().err()
     };
@@ -290,6 +291,57 @@ fn waits_for_outcomes(lane: Gated) {
     assert_eq!(lane.ready(HEAD), labelled);
     label("f2", "wrong").unwrap();
     lane.ready(HEAD).unwrap();
+}
+
+#[test]
+fn a_daisy_doc_finding_is_not_put_off_on_lean6() {
+    let lane = Gated::on("lean6", "code");
+    lane.run(
+        "diff",
+        HEAD,
+        json!({"code_lines": 1, "changes_code": true, "uncounted_files": 0}),
+    );
+    // As recorded before items had a state.
+    lane.run("tidy", HEAD, json!({"items": []}));
+    assert_eq!(lane.ready(HEAD), denied("tidy_done", &["tidy.open"]));
+
+    let found = json!([{"id": "f1", "severity": "nit", "title": "t", "path": "docs/x.md"}]);
+    let view = json!({"job_id": 3, "source": "pr", "status": "reviewed", "done": true,
+        "head_sha": HEAD, "score": 6, "findings": found});
+    let recorded = lane.ledger.review_record(&lane.lane, 1, 3, &view).unwrap();
+    recorded.unwrap();
+    let found = lane.ledger.lane_findings(1).unwrap();
+    let daisy = found.iter().find(|f| f.check == "pr_review").unwrap();
+    let event = daisy.check_event_id;
+    let open = || {
+        lane.ledger
+            .project(1, None)
+            .unwrap()
+            .get("findings.open_wording")
+            .clone()
+    };
+    let label = |outcome: &str, reason: &str| {
+        let input = FindingMove {
+            check_event_id: event,
+            finding_key: "f1".into(),
+            reason: Some(reason.into()),
+            ..FindingMove::default()
+        };
+        lane.ledger
+            .finding_label(&lane.lane, &input, outcome, false)
+            .unwrap()
+    };
+    assert_eq!(open(), Fact::Int(1));
+    refused(
+        label("intentional", "out of scope here"),
+        "is fixed, or kept",
+    );
+    refused(
+        label("did_not_matter", "nobody reads it"),
+        "is fixed, or kept",
+    );
+    label("intentional", "the old name is the one users type").unwrap();
+    assert_eq!(open(), Fact::Int(0));
 }
 
 /// lean3's ready row needs the harness tests passed on the head, or carried
@@ -459,6 +511,7 @@ fn merge_head_is_a_prefix_of_the_handoff_head() {
             Some(head),
             None,
             "t",
+            &|| Ok(()),
         );
         m.unwrap().err().unwrap()
     };

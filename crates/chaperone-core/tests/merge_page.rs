@@ -190,7 +190,7 @@ fn comments_and_docs_are_checked_only_as_far_as_the_check_read() {
     let marks = rows(&page, "Comments and docs").iter().map(|r| r.mark);
     assert!(marks.into_iter().all(|m| m != Mark::Ok));
 
-    let cut = json!({"items": [], "sessions": [], "diff_cut": true});
+    let cut = json!({"open": [], "diff_cut": true});
     lane.check("tidy", &head, cut);
     let page = lane.page();
     says(
@@ -199,7 +199,19 @@ fn comments_and_docs_are_checked_only_as_far_as_the_check_read() {
         Mark::Unchecked,
         "its end was not checked",
     );
-    lane.check("tidy", &head, json!({"items": [], "sessions": []}));
+    let kept = json!({"kind": "cut", "path": "a.rs", "line": 1, "end": 1, "text": "", "why": "w",
+        "was": "// a", "kept": "a vendor rule"});
+    let stood = json!({"open": [], "kept": [kept], "fixed": 2, "unread": ["a.rs:9"]});
+    lane.check("tidy", &head, stood);
+    let page = lane.page();
+    for (mark, text) in [
+        (Mark::Ok, "2 fixed"),
+        (Mark::Note, "kept: cut a.rs:1: a vendor rule"),
+        (Mark::Unchecked, "for you to read: a.rs:9"),
+    ] {
+        says(&page, "Comments and docs", mark, text);
+    }
+    lane.check("tidy", &head, json!({"open": []}));
     says(
         &lane.page(),
         "Comments and docs",

@@ -11,6 +11,7 @@ use std::time::{Duration, Instant};
 use chaperone_core::child;
 use chaperone_core::ledger::Ledger;
 use chaperone_core::merge;
+use chaperone_core::tidy;
 use chaperone_core::work::{
     CI, LaneRow, Mark, MergePage, PEOPLE, Point, pr_ref_ok, repo_refusal, repo_slug_ok,
 };
@@ -69,7 +70,7 @@ const PR_FIELDS: &str = "number state mergedAt isDraft mergeable headRefOid
   commits(last: 1) { nodes { commit { statusCheckRollup { contexts(first: 100) { totalCount nodes {
     __typename ... on CheckRun { name status conclusion } ... on StatusContext { context state } } } } } } }
   reviewThreads(first: 100) { totalCount nodes { isResolved
-    comments(first: 1) { nodes { author { __typename login } body } } } }";
+    comments(first: 1) { nodes { author { __typename login } body path diffHunk } } } }";
 
 /// A read's answer, and what failed in it when it is partial.
 type Read = Result<(Value, Option<String>), String>;
@@ -444,24 +445,57 @@ pub fn fill(page: &mut MergePage) {
     }
 }
 
-pub fn before_merge(pr: Option<&str>, head: &str) -> (Vec<Point>, Vec<Point>) {
-    let unread = |why: String| {
-        let row = vec![Point::new(Mark::Unchecked, why)];
-        (row.clone(), row)
+/// The unresolved threads of review bots on a doc or a comment of the open PR `pr`.
+pub fn bot_wording(pr: &str) -> Result<Vec<String>, String> {
+    let pr = read_pr(Some(pr))?;
+    let threads = &pr["reviewThreads"];
+    if pr["state"] != "OPEN" {
+        return Ok(Vec::new());
+    }
+    let Some(nodes) = threads["nodes"].as_array() else {
+        return Err("not in GitHub's answer".into());
     };
+    let mut open: Vec<_> = nodes.iter().filter_map(bot_thread).collect();
+    if threads["totalCount"].as_u64().unwrap_or(0) > nodes.len() as u64 {
+        open.push(format!("only the first {} threads were read", nodes.len()));
+    }
+    Ok(open)
+}
+
+fn bot_thread(thread: &Value) -> Option<String> {
+    let c = &thread["comments"]["nodes"][0];
+    let text = |key: &str| c[key].as_str().unwrap_or_default();
+    let ours = thread["isResolved"] == false
+        && !by_person(c)
+        && tidy::on_wording(text("path"), text("diffHunk"));
+    let said = text("body").lines().next().unwrap_or_default();
+    let who = c["author"]["login"].as_str().unwrap_or("a bot");
+    ours.then(|| format!("{who} on {}: {said}", text("path")))
+}
+
+fn read_pr(pr: Option<&str>) -> Result<Value, String> {
     let Some((repo, n)) = pr.filter(|r| pr_ref_ok(r)).and_then(|r| r.split_once('#')) else {
-        return unread("the lane has no PR".into());
+        return Err("the lane has no PR".into());
     };
     let (owner, name) = repo.split_once('/').unwrap_or_default();
     let (owner, name) = (json!(owner), json!(name));
     let query = format!(
         "p: repository(owner: {owner}, name: {name}) {{ pullRequest(number: {n}) {{ {PR_FIELDS} }} }}\n"
     );
-    let data = match graphql(&query) {
-        Ok((data, None)) => data,
-        Ok((_, Some(why))) | Err(why) => return unread(format!("could not be read: {why}")),
+    match graphql(&query) {
+        Ok((mut data, None)) => Ok(data["p"]["pullRequest"].take()),
+        Ok((_, Some(why))) | Err(why) => Err(format!("could not be read: {why}")),
+    }
+}
+
+pub fn before_merge(pr: Option<&str>, head: &str) -> (Vec<Point>, Vec<Point>) {
+    let pr = match read_pr(pr) {
+        Ok(pr) => pr,
+        Err(why) => {
+            let row = vec![Point::new(Mark::Unchecked, why)];
+            return (row.clone(), row);
+        }
     };
-    let pr = &data["p"]["pullRequest"];
     let checks = &pr["commits"]["nodes"][0]["commit"]["statusCheckRollup"]["contexts"];
     let threads = &pr["reviewThreads"];
     let nodes = |of: &Value| of["nodes"].as_array().cloned().unwrap_or_default();
@@ -513,6 +547,12 @@ pub fn before_merge(pr: Option<&str>, head: &str) -> (Vec<Point>, Vec<Point>) {
             )
         })
         .collect();
+    let bots = nodes(threads);
+    people.extend(
+        bots.iter()
+            .filter_map(bot_thread)
+            .map(|b| Point::new(Mark::Bad, b)),
+    );
     people.extend(part(threads));
     if people.is_empty() {
         people.push(Point::new(Mark::Ok, "none unresolved"));

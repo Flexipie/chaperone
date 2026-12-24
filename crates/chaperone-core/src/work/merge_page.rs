@@ -12,6 +12,7 @@ use crate::risk::Merges;
 use crate::{cases, plan, tidy};
 
 pub const CI: &str = "CI";
+pub const WORDING: &str = "Comments and docs";
 pub const PEOPLE: &str = "Comments from people";
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -128,13 +129,15 @@ pub(super) fn merge_page(
     if by_hand.is_empty() {
         by_hand.push(Point::new(Note, "the lane lists nothing"));
     }
+    let tidied = tidy::page(ledger, item.id, at)?.into_iter();
+    let tidied = tidied.map(|(mark, text)| Point::new(mark, text)).collect();
     let unread = || vec![Point::new(Unchecked, "not read from GitHub")];
     let sections = [
         ("What changes", what),
         ("Done when", done_when(ledger, store, item.id, plan, at)?),
         ("Review", review(&checks, at)),
         ("Findings", found(&checks, findings)),
-        ("Comments and docs", tidied(ledger, item.id, at)?),
+        (WORDING, tidied),
         ("Tests", tests(ledger, &checks, item.id, at)?),
         ("Required reviews", required(&checks, at)),
         (CI, unread()),
@@ -248,7 +251,9 @@ fn review(checks: &Checks, head: &str) -> Vec<Point> {
 }
 
 fn found(checks: &Checks, findings: &[LaneFinding]) -> Vec<Point> {
-    let own = findings.iter().filter(|f| f.same_as.is_none());
+    let own = findings
+        .iter()
+        .filter(|f| f.same_as.is_none() && !f.wording());
     let rows: Vec<Point> = own
         .map(|f| {
             let became = f.outcome.as_ref().unwrap_or(&f.status);
@@ -272,35 +277,6 @@ fn found(checks: &Checks, findings: &[LaneFinding]) -> Vec<Point> {
         (_, Some(_)) => vec![Point::new(Good, "the review raised none")],
         _ => vec![Point::new(Unchecked, "no review looked for any")],
     }
-}
-
-fn tidied(ledger: &Ledger, work: i64, head: &str) -> Result<Vec<Point>, LedgerError> {
-    let Some((p, items)) = tidy::newest(ledger, work)? else {
-        return Ok(vec![Point::new(Unchecked, "not checked")]);
-    };
-    let sessions = p.rest.get("sessions").and_then(Value::as_array);
-    let silent = sessions.into_iter().flatten().filter(|s| s["ran"] != true);
-    let mut out: Vec<Point> = silent
-        .map(|s| Point::new(Unchecked, format!("no answer from {}", str(s, "lens"))))
-        .collect();
-    if p.rest.get("diff_cut") == Some(&Value::Bool(true)) {
-        let cut = "the change was too long to show whole: its end was not checked";
-        out.push(Point::new(Unchecked, cut));
-    }
-    if p.head_sha.as_deref() != Some(head) {
-        let read = short(p.head_sha.as_deref().unwrap_or_default());
-        let after = format!("checked at {read}, not the commits after it");
-        out.push(Point::new(Unchecked, after));
-    }
-    match items.len() {
-        0 if out.is_empty() => out.push(Point::new(Good, "nothing to fix")),
-        0 => {}
-        n => out.push(Point::new(
-            Note,
-            format!("{n} to fix, listed before the review; the PR says which were left"),
-        )),
-    }
-    Ok(out)
 }
 
 fn tests(
