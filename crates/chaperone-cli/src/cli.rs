@@ -18,7 +18,8 @@ use clap::{Args, Parser, Subcommand, ValueEnum};
     version,
     about,
     after_help = "Every command prints one {ok, data, meta} object on stdout, or an \
-                  {ok: false, error, meta} object on stderr. Exit codes: 0 ok, 1 error, \
+                  {ok: false, error, meta} object on stderr (`review pr` prints text \
+                  without --json). Exit codes: 0 ok, 1 error, \
                   2 usage, 3 schema mismatch, 4 conflict, 5 runtime unavailable. Only \
                   `chaperone migrate` creates or migrates the ledger; every other command \
                   exits 3 on any other schema version."
@@ -149,12 +150,15 @@ pub enum Cmd {
         /// CORE-123): of several lanes on one key, the newest not cancelled
         lane: String,
     },
-    /// Run `check run` diff, smoke (where the base profile declares `[smoke]`
+    /// On lean6, first and before the lane's first review, `tidy`: the
+    /// comments the change adds that should go or shrink and the doc lines it
+    /// made false, listed once. Then `check run` diff, smoke (where the base profile declares `[smoke]`
     /// and no smoke is carried to the commit), review, tests and verdict on
     /// the lane's commit in that order, under one hold of the lane's run lock
     /// (a second run is a conflict, exit 4), stopping at the first step
     /// refused or not passed; the verdict runs only after a complete review
-    /// that leaves no finding blocking, and a review stop lists them. On a
+    /// that leaves no finding blocking, and a review stop lists them (on
+    /// lean6 also, once, the nits only a comment or doc edit answers). On a
     /// pipeline with send_backs, then `cases`: a plan case no smoke showed
     /// sends the lane back once, as does what the verdict says a user would
     /// meet unless the review decides the verdict (it goes to the owner).
@@ -335,6 +339,8 @@ impl Cmd {
             Cmd::Pr(PrCmd::Open { .. }) => Some("pr open"),
             Cmd::Merge { .. } => Some("merge"),
             Cmd::Reviews(ReviewsCmd::Record { .. }) => Some("reviews record"),
+            Cmd::Review(ReviewCmd::Pr { .. }) => Some("review pr"),
+            Cmd::Review(ReviewCmd::Eval { .. }) => None,
             Cmd::Reviews(ReviewsCmd::Get { .. }) | Cmd::Jobs(JobsCmd::Get { .. }) => None,
             Cmd::Work(WorkCmd::Create { .. }) => Some("work create"),
             Cmd::Work(WorkCmd::Claim { .. }) => Some("work claim"),
@@ -394,7 +400,6 @@ impl Cmd {
             | Cmd::Lanes { .. }
             | Cmd::Lane { .. }
             | Cmd::Pipeline(_)
-            | Cmd::Review(_)
             | Cmd::Doctor { .. }
             | Cmd::Slot(_)
             | Cmd::Install
@@ -504,8 +509,8 @@ pub enum WorkCmd {
         #[arg(long)]
         takeover: bool,
         /// At the first claim, stamp this embedded pipeline, one of `pipeline
-        /// current`'s `claimable` (default lean5; v21, lean1, lean2, lean3
-        /// and lean4 stay selectable)
+        /// current`'s `claimable` (default lean6; v21 and lean1 to lean5 stay
+        /// selectable)
         #[arg(long)]
         pipeline: Option<String>,
         /// At the first claim, the issue's text as JSON {title, body}, at most
@@ -1017,6 +1022,28 @@ pub enum ReviewCmd {
         #[arg(long)]
         pipeline: Option<String>,
     },
+    /// Run the current pipeline's review on a pull request's head, open or
+    /// merged, with no lane: in a clone of its repo, in the same read-only
+    /// checkout a lane's review gets. Prints the decision and every finding
+    /// in full. Posts nothing; records only the tokens its sessions used
+    Pr {
+        /// owner/repo#N
+        pr: String,
+        /// Run the same review on this CLI, for a second opinion
+        #[arg(long, value_enum)]
+        reviewer: Option<Reviewer>,
+        /// The review as the usual envelope, not text
+        #[arg(long)]
+        json: bool,
+        #[command(flatten)]
+        actor: ActorArgs,
+    },
+}
+
+/// The CLI that runs `review pr` instead of the pipeline's own.
+#[derive(ValueEnum, Clone, Copy, Debug)]
+pub enum Reviewer {
+    Codex,
 }
 
 /// Daisy's review jobs, as recorded in the ledger. The worker stays in
