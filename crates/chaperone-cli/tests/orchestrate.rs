@@ -19,7 +19,8 @@ case "$1 $2" in
 "agent list")
   [ -e "$H/broken" ] && exit 1
   if [ -e "$H/status" ]; then
-    echo '{"result":{"agents":[{"name":"orch-o-r","agent_status":"'$(cat "$H/status")'"}]}}'
+    status=$(cat "$H/status"); echo "$status" >> "$H/seen"
+    echo '{"result":{"agents":[{"name":"orch-o-r","agent_status":"'$status'"}]}}'
   else echo '{"result":{"agents":[]}}'; fi ;;
 "workspace list")
   sed -E 's/^([^ ]+) (.*) ([^ ]+)$/{"workspace_id":"\1","label":"\2","worktree":{"repo_root":"\3"}}/; s/\{"repo_root":"-"\}/null/' \
@@ -138,9 +139,14 @@ impl Setup {
         calls.filter(|c| c == "agent list").count()
     }
 
-    fn looks_reach(&self, n: usize) {
+    fn idle_looks(&self) -> usize {
+        let seen = self.lines("seen").into_iter();
+        seen.filter(|s| s == "idle").count()
+    }
+
+    fn reach(&self, looks: impl Fn(&Setup) -> usize, n: usize) {
         let deadline = Instant::now() + Duration::from_secs(20);
-        while self.looks() < n {
+        while looks(self) < n {
             assert!(Instant::now() < deadline, "no pass was started");
             std::thread::sleep(Duration::from_millis(10));
         }
@@ -149,7 +155,7 @@ impl Setup {
     fn passes(&self, looks: usize, event: impl FnOnce()) {
         let before = self.looks();
         event();
-        self.looks_reach(before + looks);
+        self.reach(Setup::looks, before + looks);
         self.lock().lock().unwrap();
     }
 
@@ -1011,11 +1017,12 @@ fn what_comes_up_during_a_turn_is_told_once_when_it_ends() {
     let s = Setup::new(2);
     s.on();
     let turn_ends = |event: &str| {
-        let looks = s.looks();
+        let (looks, idle) = (s.looks(), s.idle_looks());
         s.hook(&s.holder(), event, &json!({"error": "rate_limit"}));
-        s.looks_reach(looks + 1);
+        s.reach(Setup::looks, looks + 1);
         s.set("status", "idle");
-        s.passes(2, || ());
+        s.reach(Setup::idle_looks, idle + 2);
+        s.lock().lock().unwrap();
     };
     s.set("status", "working");
     let mut ids = Vec::new();
