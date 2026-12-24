@@ -38,4 +38,4 @@ Options:
   -h, --help             Print help
   -V, --version          Print version
 
-Every command prints one {ok, data, meta} object on stdout, or an {ok: false, error, meta} object on stderr. Exit codes: 0 ok, 1 error, 2 usage, 3 schema mismatch, 4 conflict, 5 runtime unavailable. Only `chaperone migrate` creates or migrates the ledger; every other command exits 3 on any other schema version.
+Every command prints one {ok, data, meta} object on stdout, or an {ok: false, error, meta} object on stderr (`review pr` prints text without --json). Exit codes: 0 ok, 1 error, 2 usage, 3 schema mismatch, 4 conflict, 5 runtime unavailable. Only `chaperone migrate` creates or migrates the ledger; every other command exits 3 on any other schema version.
