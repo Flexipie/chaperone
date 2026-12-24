@@ -332,7 +332,6 @@ fn answer(event: HookEvent, db: &Path, usage: &mut Option<(i64, PathBuf)>) -> Op
     }
 }
 
-/// A ready handoff is in the inbox by itself.
 fn needs_someone(item: &WorkItem, handoff: &HandoffInput) -> bool {
     let blank = |s: Option<&String>| s.is_none_or(|s| s.trim().is_empty());
     let blocked = item.status == "blocked" && handoff.status.as_deref() == Some("blocked");

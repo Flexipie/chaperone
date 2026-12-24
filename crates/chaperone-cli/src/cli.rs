@@ -136,7 +136,6 @@ pub enum Cmd {
         #[arg(last = true)]
         args: Vec<String>,
     },
-    /// Run detached by lane events and the end of an orchestrator's turn
     #[command(hide = true)]
     WakeOrchestrator {
         repo: String,
