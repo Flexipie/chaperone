@@ -130,7 +130,8 @@ pub enum Cmd {
         #[arg(long)]
         json: bool,
     },
-    /// Keep one orchestrator session for a repo, in a herdr workspace: starts
+    /// Keep one orchestrator session for a repo, as the tab `orchestrator` of
+    /// the herdr workspace of its main checkout, opened if it is not: starts
     /// it while the repo has lanes or queued items, wakes it when something
     /// new waits for its judgement, and replaces it when it is gone, past
     /// --max-context, or still busy an hour after its last prompt with
@@ -145,7 +146,7 @@ pub enum Cmd {
         /// (default: as it was, at first 150000)
         #[arg(long, value_name = "TOKENS")]
         max_context: Option<u32>,
-        /// Switch the repo off and close the session's workspace
+        /// Switch the repo off and close the session's pane, nothing else
         #[arg(long, conflicts_with = "max_context")]
         off: bool,
         #[command(flatten)]
