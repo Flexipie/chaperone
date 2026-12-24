@@ -882,7 +882,7 @@ fn another_machines_lane_opens_merges_and_shows_its_terminal() {
     let (machine, there) = app.visit.take().unwrap();
     assert_eq!((&*machine, there.get_program()), ("server", "ssh".as_ref()));
     let words: Vec<_> = there.get_args().collect();
-    let focus = "herdr workspace focus 'w1' >/dev/null && exec herdr";
+    let focus = "herdr workspace focus 'w1' >/dev/null && herdr";
     assert_eq!(words[words.len() - 2..], ["h", focus]);
     let file = dir.path().join("machines.toml");
     let config = std::fs::read_to_string(&file).unwrap();
@@ -895,7 +895,9 @@ fn another_machines_lane_opens_merges_and_shows_its_terminal() {
     press(&mut app, KeyCode::Char('g'));
     let there = app.visit.take().unwrap().1;
     assert_eq!(there.get_program(), "mosh");
-    assert!(there.get_args().eq(["--", "h", "sh", "-c", focus]));
+    let words: Vec<_> = there.get_args().map(|w| w.to_str().unwrap()).collect();
+    assert_eq!(words[..4], ["--", "h", "sh", "-c"]);
+    assert!(words[4].starts_with(focus) && words[4].contains("Enter goes back"));
 }
 
 /// The Queue tab over laptop and server, `o/both` allowed on both.

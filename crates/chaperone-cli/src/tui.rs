@@ -187,16 +187,14 @@ fn drive(
                         let _ = jobs.send((!app.busy, job));
                     }
                     if let Some((machine, there)) = app.visit.take() {
-                        visit(terminal, &machine, there)?;
+                        visit(terminal, &machine, &there, || {
+                            if let Ok(msg) = rx.recv_timeout(SPINNER_TURN) {
+                                take(app, msg, want);
+                            }
+                        })?;
                     }
                 }
-                Msg::Data(data) => app.load(*data),
-                Msg::Machine(name) => app.host = name,
-                Msg::Done { aside, result } => {
-                    app.done(aside, result);
-                    let _ = want.send(Want::Reread);
-                }
-                Msg::Found(read, rows) => app.found(read, rows),
+                msg => take(app, msg, want),
             }
             if app.page != page {
                 let _ = want.send(Want::Page(app.page_here()));
@@ -207,21 +205,48 @@ fn drive(
     Ok(())
 }
 
-fn visit(terminal: &mut DefaultTerminal, machine: &str, mut there: Command) -> std::io::Result<()> {
+fn take(app: &mut App, msg: Msg, want: &mpsc::Sender<Want>) {
+    match msg {
+        Msg::Input(..) => {}
+        Msg::Data(data) => app.load(*data),
+        Msg::Machine(name) => app.host = name,
+        Msg::Done { aside, result } => {
+            app.done(aside, result);
+            let _ = want.send(Want::Reread);
+        }
+        Msg::Found(read, rows) => app.found(read, rows),
+    }
+}
+
+fn visit(
+    terminal: &mut DefaultTerminal,
+    machine: &str,
+    there: &Command,
+    mut meanwhile: impl FnMut(),
+) -> std::io::Result<()> {
     execute!(stdout(), DisableMouseCapture, DisableBracketedPaste)?;
     ratatui::restore();
     execute!(stdout(), cursor::Show)?;
     println!("chaperone: opening {machine}");
-    let failed = match there.status() {
-        Ok(status) if status.success() => None,
-        Ok(status) => Some(status.to_string()),
-        Err(e) => Some(format!("{}: {e}", there.get_program().display())),
+    // Job control: ctrl-c reaches the terminal's own group, never this process.
+    let apart = "set -m; trap : INT; \"$@\"; ended=$?; set +m; exit $ended";
+    let mut shell = Command::new("sh");
+    shell.args(["-c", apart, "sh"]);
+    let mut child = shell
+        .arg(there.get_program())
+        .args(there.get_args())
+        .spawn()?;
+    let status = loop {
+        match child.try_wait()? {
+            Some(status) => break status,
+            None => meanwhile(),
+        }
     };
-    if let Some(why) = failed {
-        println!("chaperone: the terminal on {machine} ended ({why}). Enter goes back");
-        std::io::stdin().read_line(&mut String::new())?;
-    }
     enable_raw_mode()?;
+    if !status.success() {
+        print!("chaperone: the terminal on {machine} ended ({status}). Enter goes back\r\n");
+        while !matches!(event::read()?, Event::Key(_)) {}
+    }
     let screen = (
         EnterAlternateScreen,
         EnableMouseCapture,

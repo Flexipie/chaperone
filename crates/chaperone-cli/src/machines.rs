@@ -286,7 +286,7 @@ impl Remote {
 
     pub fn herdr(&self, pane: Option<&str>, workspace: &str) -> Command {
         let (what, id) = pane.map_or(("workspace", workspace), |pane| ("agent", pane));
-        let there = format!("herdr {what} focus {} >/dev/null && exec herdr", quote(id));
+        let there = format!("herdr {what} focus {} >/dev/null && herdr", quote(id));
         let mut cmd;
         match self.terminal {
             Terminal::Ssh => {
@@ -295,6 +295,9 @@ impl Remote {
             }
             Terminal::Mosh => {
                 cmd = Command::new("mosh");
+                // mosh hides how the command ended and clears what it printed.
+                let hold = "{ echo 'Enter goes back'; read -r _; }";
+                let there = format!("{there} || {hold}");
                 cmd.args(["--", &self.ssh, "sh", "-c", &there]);
             }
         }
