@@ -102,9 +102,9 @@ These rules keep every write small, single and fail-closed.
   session, which decides on the new smoke. A skipped verdict (no answer) is not looked up, so the next run starts a session,
   until `verdict_attempts` of them on one (lane, tree, pipeline), whatever the facts; past
   that the run is refused and the owner decides. `check run review` carries the same way: a
-  complete review of the tree, or of the same `patch_id`, by the pipeline, replayed on a
-  commit that has it, else carried, unless a `[[review.required]]` lens did not read that
-  commit (#532). A review with `verdict_from` has the first form's key with `:required` after it.
+  complete review of the tree, or of the same `patch_id`, by the pipeline, which each
+  `[[review.required]]` lens read (#532; else those lenses run), replayed on a commit that
+  has it, else carried. A review with `verdict_from` has the first form's key with `:required` after it.
   `check run plan` is keyed the same way, as
   `run:<lane_id>:plan_check:<tree>:<pipeline hash>:<plan_ref>:<attempt>`: the same plan text on
   the same tree and pipeline replays while its plan check is the lane's newest, else is carried
