@@ -541,9 +541,7 @@ impl Ledger {
     /// on: `size_waiver` (`check waive size`) sets `lines`, its `code_lines`;
     /// `rounds_waiver` (`check waive rounds`) sets `rounds`, its
     /// `review_rounds`; `attempts_waiver` (`check waive review`) sets none:
-    /// the head's reviews count against `review_attempts` from it;
-    /// `threads_waiver` (`merge --despite-threads`) sets `threads`, how many
-    /// threads of people were unresolved at that merge. The
+    /// the head's reviews count against `review_attempts` from it. The
     /// write refuses it from a session that has held the lane.
     /// A lane's own `size_waiver` (#340) has no `to`: its reason only.
     pub fn limit_waive(

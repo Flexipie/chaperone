@@ -1139,8 +1139,8 @@ pub(crate) fn request_reviewers(wt: &Path, pr: &str) -> Result<Vec<String>, Stri
 }
 
 /// `merge`: [`merge::merge`] of the lane's PR, then its `rating`.
-/// People's unresolved threads refuse it but `despite` them, the owner's reason,
-/// kept as a `threads_waiver`. For an orchestrator the diff is measured first, so a `[risk]` the base
+/// Over people's unresolved threads only with `despite`, the owner's reason.
+/// For an orchestrator the diff is measured first, so a `[risk]` the base
 /// changed since the lane was verified holds; the same one replays.
 #[allow(clippy::too_many_arguments)]
 pub fn merge(

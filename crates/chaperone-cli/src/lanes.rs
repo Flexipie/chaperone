@@ -444,8 +444,6 @@ pub fn fill(page: &mut MergePage) {
     }
 }
 
-/// The unresolved threads of an open PR: people's, and bots' on a doc or a comment.
-/// Threads GitHub left out of its answer count as people's.
 pub fn open_threads(pr: &str) -> Result<(Vec<String>, Vec<String>), String> {
     let pr = read_pr(Some(pr))?;
     let threads = &pr["reviewThreads"];
@@ -496,7 +494,6 @@ fn read_pr(pr: Option<&str>) -> Result<Value, String> {
     }
 }
 
-/// The `fields` of the repository of `pr`, given its number.
 fn read_repo(pr: Option<&str>, fields: impl Fn(&str) -> String) -> Result<Value, String> {
     let Some((repo, n)) = pr.filter(|r| pr_ref_ok(r)).and_then(|r| r.split_once('#')) else {
         return Err("the lane has no PR".into());
@@ -511,7 +508,6 @@ fn read_repo(pr: Option<&str>, fields: impl Fn(&str) -> String) -> Result<Value,
     }
 }
 
-/// The other open PRs that change a file `pr` changes.
 pub fn overlap(pr: Option<&str>) -> Vec<Point> {
     let files = "files(first: 100) { totalCount nodes { path } }";
     let read = read_repo(pr, |n| {
@@ -570,7 +566,6 @@ pub fn overlap(pr: Option<&str>) -> Vec<Point> {
     said.map(|s| Point::new(Mark::Unchecked, s)).collect()
 }
 
-/// The rows of each of [`GITHUB`]'s sections.
 pub fn before_merge(pr: Option<&str>, head: &str) -> [Vec<Point>; 3] {
     thread::scope(|s| {
         let overlap = s.spawn(|| overlap(pr));

@@ -1840,7 +1840,7 @@ pub fn cases(
 /// run on this commit replays it. Else a lane at its [`cap`] of [`fresh`]
 /// reviews with no [`extra`] round due is refused (on a [`lean`] plan a
 /// [`recheck`] is `due`, `input` keyed with its [`RECHECKED_FROM`], or only
-/// its [`missing`] lenses run, keyed with [`VERDICT_FROM`] too, or with none its
+/// its [`missing`] lenses run, keyed with [`VERDICT_FROM`], or its
 /// newest complete review is carried instead, `after_review`), as is a
 /// tree that has had the
 /// pipeline's [`ATTEMPTS`] reviews already, since the head's newest
@@ -1969,8 +1969,8 @@ pub fn replay(
 }
 
 /// The lenses beside [`LEAN`] that no complete review of `work` ran as they are now: a fix or a
-/// new rule came after it. With `again`, on a commit no complete review covers, also each the
-/// repo's profile requires, which reads every commit that may merge (#532).
+/// new rule came after it. With `again`, also each the repo's profile requires, on a commit no
+/// review covers (#532).
 fn missing<'a>(
     ledger: &Ledger,
     work: i64,
@@ -2020,7 +2020,7 @@ const RECHECK: &str = "lane_id = ?1 AND kind = 'check.finished'
     AND json_extract(payload_json, '$.carried_from') IS NULL";
 
 /// Lane `work`'s complete [`recheck`]s, not carried, less those of a
-/// [`Since::base_merge`] and the reviews with a [`VERDICT_FROM`].
+/// [`Since::base_merge`].
 pub fn rechecks(ledger: &Ledger, work: i64) -> Result<i64, LedgerError> {
     rechecks_in(ledger.conn(), work)
 }
@@ -2106,8 +2106,7 @@ fn newest_fresh(conn: &Connection, work: i64) -> Result<Option<i64>, LedgerError
 
 /// Whether a [`lean`] lane `work` gets no more reviews of its change: its fresh
 /// reviews are at its [`cap`] and neither an [`extra`] round nor a recheck
-/// is [`due`], so [`replay`] only runs its [`missing`] lenses or carries its
-/// newest review ([`after_review`]). The projection's `review.spent`.
+/// is [`due`]. The projection's `review.spent`.
 pub(crate) fn spent(conn: &Connection, work: i64, plan: &Plan<'_>) -> Result<bool, LedgerError> {
     let Some(cap) = cap_in(conn, work, plan)? else {
         return Ok(false);
@@ -2262,14 +2261,12 @@ fn fresh_in(conn: &Connection, work: i64) -> Result<(i64, Option<String>), Ledge
     Ok((reviews, last))
 }
 
-/// The commit of lane `work`'s newest complete harness review that is not
-/// an `after_review` carry or one with a [`VERDICT_FROM`]: the one a session
-/// last reviewed, or a tree or `patch_id` carry of it.
+/// The commit of lane `work`'s newest complete harness review whose session
+/// read the change, or of a tree or `patch_id` carry of it.
 pub fn reviewed(ledger: &Ledger, work: i64) -> Result<Option<String>, LedgerError> {
     Ok(newest_reviewed(ledger, work)?.map(|(_, head, _)| head))
 }
 
-/// [`reviewed`]'s event, its commit and its `verdict`.
 fn newest_reviewed(
     ledger: &Ledger,
     work: i64,
@@ -2395,7 +2392,7 @@ pub fn granted(ledger: &Ledger, work: i64) -> Result<Option<String>, LedgerError
 /// finding of this review to rule on or an earlier one a fix can settle.
 /// Keyed with [`RECHECKED_FROM`], the one [`recheck`] session instead, on
 /// the findings a fix can settle of that review and of its rechecks, with
-/// no `round`; with a [`VERDICT_FROM`] too, only the [`missing`] lenses.
+/// no `round`.
 #[allow(clippy::too_many_arguments)]
 pub fn record(
     ledger: &Ledger,

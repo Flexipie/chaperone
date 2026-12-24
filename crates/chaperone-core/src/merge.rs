@@ -63,8 +63,7 @@ pub fn merged_input(work: i64, pr: &str, head: String, v: &Value) -> MergedInput
 /// above the repo's tier ([`crate::risk`]) or before CI has passed.
 /// `from` names the caller in the done handoff and the prompt; `herdr`
 /// is the CLI the prompt goes through, `held` the caller's own refusal of an
-/// open PR at its head. A review the repo requires that did not read the head
-/// refuses too ([`unread_reviews`]). `Ok(Err(why))` is a refusal,
+/// open PR. `Ok(Err(why))` is a refusal,
 /// before any merge; `Ok(Ok(None))`, the PR added to its repo's merge
 /// queue, which merges it later.
 #[allow(clippy::too_many_arguments)]

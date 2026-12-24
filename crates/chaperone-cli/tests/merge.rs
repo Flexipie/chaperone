@@ -97,7 +97,6 @@ fn merge_is_the_owners_and_defaults_to_the_handoff_head() {
         let (ok, out) = run(who, who, args);
         assert!(ok, "{args:?}: {out}");
     }
-    // The harness's diff and its YES verdict on the handoff head.
     let harness = |fields: Value| {
         let mut p = json!({"outcome": "ran", "head_sha": head, "producer": {"kind": "harness"}});
         let fields = fields.as_object().unwrap().clone();
@@ -972,7 +971,6 @@ impl Risky {
         lane
     }
 
-    /// What the harness's diff says the repo requires of the head.
     fn requires(&self, reviews: Value, deploy: Value) {
         self.harness(
             json!({"check": "diff", "outcome": "ran", "head_sha": self.head,
@@ -988,7 +986,6 @@ impl Risky {
         );
     }
 
-    /// The repo's open PRs, the lane's own #1 changing lib.rs.
     fn open_prs(&self, others: Value) {
         let own = json!({"number": 1, "files": {"totalCount": 1, "nodes": [{"path": "lib.rs"}]}});
         self.answers(
@@ -1400,7 +1397,6 @@ fn a_required_review_that_did_not_read_the_commit_refuses_the_merge() {
     );
 }
 
-/// A thread's first comment, by a person.
 fn asks(login: &str, resolved: bool) -> Value {
     let comment = json!({"author": {"__typename": "User", "login": login}, "body": "why?\nmore"});
     json!({"isResolved": resolved, "comments": {"nodes": [comment]}})

@@ -341,10 +341,9 @@ pub enum Cmd {
     /// `pr.merged`, then the done handoff unless the lane's lease is
     /// live and its agent runs, when `herdr agent prompt` tells it to hand
     /// off done.
-    /// Refused from any session or agent that has held the lane, on a review
-    /// the repo requires that did not read the commit, and on a person's
-    /// unresolved thread. Its `warnings` name other open PRs on the same files
-    /// and the profile's deploy order
+    /// Refused from any session or agent that has held the lane, on
+    /// a person's unresolved thread and on an unread required review; `warnings`
+    /// name other open PRs on the same files and the deploy order
     Merge {
         #[arg(long)]
         work: i64,

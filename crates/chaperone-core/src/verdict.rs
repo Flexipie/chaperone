@@ -586,8 +586,7 @@ pub(crate) fn said_fields(said: &Said) -> [(String, Value); 6] {
 /// `harness` read (`from_review`, a carried one's copied with it). On a
 /// review carried `after_review` (commits no one reviewed): the same
 /// decision with `after_review`, and the reviewed commit and its decision in
-/// `why`; so on one only the required lenses ran for ([`review::VERDICT_FROM`]).
-/// A yes is a no while a finding of a lens beside the lean one still blocks. Where the reviews run out by themselves (a `review_spent` gate), a
+/// `why`. A yes is a no while a finding of a required lens still blocks. Where the reviews run out by themselves (a `review_spent` gate), a
 /// no is recorded yes once every blocking finding of the fresh review it
 /// came from is `settled` and the lane has none left, its why naming each. Keyed by the run key, the
 /// review and the harness digest, which lists the blocking findings, so the

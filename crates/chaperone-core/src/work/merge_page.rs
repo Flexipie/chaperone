@@ -17,7 +17,6 @@ pub const WORDING: &str = "Comments and docs";
 pub const PEOPLE: &str = "Comments from people";
 pub const OVERLAP: &str = "Other open PRs";
 pub const DEPLOY: &str = "Deploy order";
-/// The sections only GitHub can fill, in their order.
 pub const GITHUB: [&str; 3] = [CI, PEOPLE, OVERLAP];
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -76,7 +75,6 @@ impl Checks {
         Ok(checks)
     }
 
-    /// The full sha of the commit `handed`, when a check ran on it.
     fn whole(&self, handed: &str) -> Option<String> {
         let shas = self.0.iter().map(|(_, p)| str(p, "head_sha"));
         let shas = shas.filter(|sha| sha.starts_with(handed));
@@ -99,7 +97,6 @@ impl Checks {
         self.of("review").map(|(_, p)| p).filter(read)
     }
 
-    /// Less those only the required lenses ran for.
     fn whole_reviews(&self) -> impl Iterator<Item = &Value> {
         self.reviews()
             .filter(|p| p[reviews::VERDICT_FROM].is_null())
@@ -414,8 +411,6 @@ fn tests(
     Ok(out)
 }
 
-/// Why the commit `handed` of lane `work` may not merge yet: each review the
-/// repo requires of it that did not read it, or that nothing measured which.
 pub(crate) fn unread_reviews(
     ledger: &Ledger,
     work: i64,
@@ -441,7 +436,6 @@ pub(crate) fn unread_reviews(
     }))
 }
 
-/// The page's [`DEPLOY`] rows for lane `work`'s commit `head`.
 pub fn deploy_order(ledger: &Ledger, work: i64, head: &str) -> Result<Vec<Point>, LedgerError> {
     Ok(deploy(&Checks::read(ledger, work)?, head))
 }

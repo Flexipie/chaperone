@@ -359,8 +359,8 @@ pub struct Required {
     pub prompt: String,
 }
 
-/// A `[[deploy]]` rule: what a merge that changes a file `when` names has to
-/// wait for or be followed by, in the owner's words.
+/// A `[[deploy]]` rule: what a merge that changes a file `when` names
+/// waits for or is followed by.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Deploy {
@@ -396,13 +396,7 @@ pub struct BaseCode {
 }
 
 /// The [`BaseCode`] of the base branch's [`REPO_PROFILE`] for the repo
-/// `dir` is in; None when there is none. No `[diff]` names no globs. A
-/// profile that is a link or no file, is not TOML, or whose `[diff]`, `[size]`,
-/// `[assets]`, `[test_changes]`, `[risk]`, `[[companions]]`, `[[deploy]]`, `[[review.required]]` or `[review] test_bar` (text) does not load refuses, as do
-/// a `[risk] orchestrator` of high, which is always the owner's, and a rule
-/// with an empty list or a name that is empty or holds a space or `:` (a trailer
-/// names a companion rule, a lens row a required lens), a blank prompt, or a
-/// deploy `order` that is not one non-blank line.
+/// `dir` is in; None when there is none. No `[diff]` names no globs.
 pub fn code_globs(bin: &Path, dir: &Path, deadline: Instant) -> Result<Option<BaseCode>, Error> {
     let Some(found) = base_profile(bin, dir, deadline)? else {
         return Ok(None);
