@@ -49,7 +49,7 @@ impl Setup {
             s.on(machine, &[create, ids].concat());
             s.on(machine, &["work", "claim", "1"]);
         }
-        let real = format!("exec {BIN} --db {d}/server/ledger.db \"$@\"");
+        let real = format!("exec '{BIN}' --db {d}/server/ledger.db \"$@\"");
         s.script("server/chaperone", &real);
         s.config("laptop", config);
         s
