@@ -8,5 +8,5 @@ mod worktree;
 pub use entry::glob;
 pub use worktree::{
     BaseCode, BaseTests, Companion, Error, PrRules, REPO_PROFILE, Required, ReviewNotes, RiskRules,
-    Tests, case_catalogue, code_globs, commands_in, declares, pr_rules, review_notes,
+    Tests, case_catalogue, code_globs, commands_in, declares, pr_rules, profile_text, review_notes,
 };

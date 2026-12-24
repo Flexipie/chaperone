@@ -1,0 +1,13 @@
+Hand new work to the repo's orchestrator session on this machine, in your words: it drafts the issues in its terminal and files none before the owner says yes there. Refused, with the text in the error's `details`, while that session is not open or not waiting for a prompt
+
+Usage: chaperone draft [OPTIONS] --repo <REPO> [TEXT]
+
+Arguments:
+  [TEXT]  What should change, as you would say it
+
+Options:
+      --db <DB>          Path to the ledger (defaults to chaperone/ledger.db in the user data dir)
+      --repo <REPO>      owner/name or a path to its checkout
+      --file <FILE>      A file with the text, at most 64 KiB
+      --format <FORMAT>  Output format: json is one {ok, data, meta} object; jsonl is one item per line followed by a trailer that is the only line with an `ok` key [default: json] [possible values: json, jsonl]
+  -h, --help             Print help

@@ -58,6 +58,37 @@ pub enum Cmd {
         #[command(subcommand)]
         cmd: QueueCmd,
     },
+    /// A repo's open issues, from the tracker its profile's `[tracker]` names:
+    /// GitHub, also without a profile, or Linear, as the daisy app on this
+    /// machine last read it. Yours first, then by state, then the newest.
+    /// `taken` says that one is in the queue or in a lane, on any machine.
+    /// When they cannot be read it fails and says why; `queue add` takes a
+    /// key that is not listed. Read-only
+    Issues {
+        /// Only those with this in their number, title or labels; the one whose
+        /// key or number it is comes first
+        search: Option<String>,
+        /// owner/name or a path to its checkout
+        #[arg(long)]
+        repo: String,
+        #[arg(long, default_value_t = DEFAULT_LIMIT, value_parser = clap::value_parser!(u32).range(1..=500))]
+        limit: u32,
+    },
+    /// Hand new work to the repo's orchestrator session on this machine, in
+    /// your words: it drafts the issues in its terminal and files none before
+    /// the owner says yes there. Refused, with the text in the error's
+    /// `details`, while that session is not open or not waiting for a prompt
+    Draft {
+        /// owner/name or a path to its checkout
+        #[arg(long)]
+        repo: String,
+        /// What should change, as you would say it
+        #[arg(required_unless_present = "file")]
+        text: Option<String>,
+        /// A file with the text, at most 64 KiB
+        #[arg(long, conflicts_with = "text")]
+        file: Option<PathBuf>,
+    },
     #[command(subcommand)]
     Spec(SpecCmd),
     #[command(subcommand)]
@@ -135,7 +166,7 @@ pub enum Cmd {
     /// new waits for its judgement, and replaces it when it is gone, past
     /// --max-context, or still busy an hour after its last prompt with
     /// something open. The first call switches the repo on; from then on each
-    /// `queue run` does the same. None is on until this is run
+    /// `queue run` does the same. Run by hand it starts one without work too. None is on until this is run
     Orchestrate {
         /// A path to the repo's checkout, or owner/name once it is switched
         /// on here or by `queue on`
@@ -484,7 +515,8 @@ impl Cmd {
             Cmd::Answer { .. } => Some("answer"),
             Cmd::Orchestrate { .. } => Some("orchestrate"),
             Cmd::Decide { .. } => Some("decide"),
-            Cmd::Inbox { .. } | Cmd::Brief { .. } => None,
+            Cmd::Draft { .. } => Some("draft"),
+            Cmd::Inbox { .. } | Cmd::Brief { .. } | Cmd::Issues { .. } => None,
             Cmd::Escape(EscapeCmd::Record { .. }) => Some("escape record"),
             Cmd::Stats {
                 scan_reverts: true, ..
