@@ -325,6 +325,18 @@ fn only_what_a_lane_waits_for_stands_beside_its_title() {
 }
 
 #[test]
+fn a_lane_behind_its_own_check_shows_as_working() {
+    let mut behind = lane(1, "one", "idle");
+    behind["running_check"] = json!("verify");
+    behind["why"] = json!("its verify is running");
+    let mut app = app(vec![], vec![behind]);
+    app.tab = Tab::Lanes;
+    let shown = screen(&mut app, 200, 24).join("");
+    assert!(shown.contains("its verify is running") && !shown.contains("○"));
+    assert!(app.moves());
+}
+
+#[test]
 fn a_long_inbox_row_takes_a_second_line_only_where_there_is_room() {
     let long = |n: i64| question(n, &format!("{} end{n}", "word ".repeat(14)));
     let mut app = app(vec![long(1), long(2)], vec![]);
