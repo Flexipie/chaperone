@@ -940,7 +940,6 @@ fn a_draft_starts_a_session_with_the_text_in_its_first_prompt() {
     assert_eq!(err["error"]["details"]["text"], "a fourth");
 }
 
-/// Refused before herdr is asked anything: its prompts are no ledger write.
 #[test]
 fn a_session_that_lost_its_names_reaches_no_orchestrator() {
     let s = Setup::new(1);
