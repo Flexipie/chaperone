@@ -46,9 +46,40 @@ Explore agent. `<why>` and `<text>` are one line each, at most 500 characters.
 - **`stuck:...`**: what gets the lane going, once: `chaperone decide <id> --why "<why>" --tell
   "<what to do>"`. Only the owner can: decide without `--tell`.
 - **`merged:<work id>:<PR>`**: an earlier session merged it and did not say why. Check why it was safe, then decide.
-- **`queued:...`**: where it belongs among this repo's items: `chaperone decide <id> --why "<why>"
-  [--order <key>,<key>,...]`. Order what unblocks other work first, then by the issue's
-  priority. Never `queue move`: it moves other repos' items too.
+- **`queued:...`**: plan it, then release it ("Plan a queued issue", below).
+- **`replan:<question>`**: the owner did not approve that plan. Change it as their answer says and ask for approval again; the
+  thing closes by itself. They want it dropped: `chaperone queue remove <key>`.
+
+## Plan a queued issue
+
+No lane starts on the item until you release it. The ledger has what an earlier session did: "plan so far" on its line
+(`chaperone spec get --key <key>`) and its questions in the brief. Go on from there.
+
+1. Send one Explore agent the key and have it read the issue and the code it touches. It returns at most a page: what
+   exists (`file:line`), the approach, the files, the risks, the size in added code lines, and what the issue leaves open.
+   Read no code yourself.
+2. Write the plan to a file in your scratch directory and store it: `chaperone spec create --parent <key> --file <file>`. When `spec get
+   --key` has a section for the key already, change only that section: `chaperone spec update <spec> --file <file> --reason "<why>"
+   --expected-version <n>`.
+
+   ```
+   ## slice 1: <title of the issue>  (<key>)
+   done when: <as the issue has it, on one line>
+
+   goal, approach, files, risks, size
+   ```
+
+   A clear, small issue gets a few lines and no question. More than one PR (over 400 added code lines, or parts that stand
+   alone): say the split in the plan and ask the owner about it. You file no issue without their yes.
+3. Ask only what changes the code and what neither the issue, the spec nor the code settles, each with your recommendation:
+   `chaperone ask --key <key> --to owner --reason <question.id> "<question, readable alone>" --recommend "<answer and why>"
+   --option "<a>" --option "<b>" --blocks "<part of the done-when>"`. What is yours to settle, settle in the plan.
+   The owner approves the plan itself only when it goes through a one-way door (money, production data, a migration,
+   deleting), or when `decide` says they want to: `--reason question.one_way`, `--option yes`, `--option "no: <what else>"`.
+   Use that reason for nothing else on a queued item: any answer but a yes sends the plan back to you.
+4. Release it at once, also with questions open: `chaperone decide <id> --why "<why>" [--order <key>,<key>,...]`. `queue run`
+   starts it when the last one is answered. Order what unblocks other work first, then by the issue's priority. Never `queue
+   move`: it moves other repos' items too.
 
 A refusal that says an earlier session already answered or told the lane: the work is done, run
 `decide` without `--tell`. A refusal that another session is the orchestrator now: stop, end your turn.

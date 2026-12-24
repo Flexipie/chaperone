@@ -2,9 +2,9 @@
 
 mod common;
 
-use chaperone_core::checks::MergedInput;
-use chaperone_core::ledger::{Ledger, Refusal};
-use chaperone_core::queue::{Elsewhere, LaneThere, QueueAdd, QueuedThere, Stop};
+use chaperone_core::checks::{AskInput, AttentionInput, MergedInput};
+use chaperone_core::ledger::{Actor, Ledger, Refusal};
+use chaperone_core::queue::{Elsewhere, LaneThere, Mark, QueueAdd, QueueItem, QueuedThere, Stop};
 use chaperone_core::work::{ClaimInput, CreateInput, UpdateInput};
 use common::{actor, assert_consistent};
 
@@ -14,6 +14,9 @@ fn ledger() -> (tempfile::TempDir, std::path::PathBuf, Ledger) {
     for repo in ["o/r", "o/s"] {
         let on = ledger.queue_on(&actor("q"), repo.into(), "/checkout", 9, false);
         on.unwrap().unwrap();
+        // No orchestrator plans their items.
+        let off = ledger.orchestrator_switch(&actor("q"), repo, None);
+        off.unwrap().unwrap();
     }
     (dir, path, ledger)
 }
@@ -370,4 +373,161 @@ fn a_blocker_clears_only_when_no_machine_has_it_open() {
     merge(&ledger, id, "o/r#10");
     assert_eq!(why(&unread), "", "merged here");
     assert_eq!(why(&lanes(&[active])), open, "merged here, open there");
+}
+
+/// Where the first item stands before a lane, and why it waits.
+fn stage(ledger: &Ledger) -> (&'static str, String) {
+    let item = first(ledger);
+    (item.stage, item.waiting.unwrap_or_default())
+}
+
+fn first(ledger: &Ledger) -> QueueItem {
+    ledger.queue().unwrap().items.remove(0)
+}
+
+/// `o/p`, whose orchestrator is on, with o/p#1 in the queue.
+fn planned_repo() -> (tempfile::TempDir, std::path::PathBuf, Ledger, String) {
+    let (dir, path, ledger) = ledger();
+    limit(&ledger, None, 9);
+    let on = ledger.queue_on(&actor("q"), "o/p".into(), "/c", 9, false);
+    on.unwrap().unwrap();
+    let on = ledger.orchestrator_switch(&actor("q"), "o/p", Some(("/c", 9)));
+    on.unwrap().unwrap();
+    let started = ledger.orchestrator_start(&actor("q"), "o/p", None, "w");
+    let session = started.unwrap().unwrap().payload.rest["session"].clone();
+    add(&ledger, "o/p#1", &[]).unwrap();
+    (dir, path, ledger, session.as_str().unwrap().into())
+}
+
+fn agent(name: &str) -> Actor {
+    Actor {
+        agent: Some(name.into()),
+        ..actor("q")
+    }
+}
+
+fn release(ledger: &Ledger, session: &str) {
+    let who = Actor {
+        session: Some(session.into()),
+        ..agent("orchestrator")
+    };
+    let decided = ledger.orchestrator_decide(&who, "o/p", &first(ledger).thing(), "w", &[]);
+    decided.unwrap().unwrap();
+}
+
+/// The work item `ask --key` makes for o/p#1.
+fn work_item(ledger: &Ledger) -> i64 {
+    let input = CreateInput {
+        title: "t".into(),
+        source: Some("github".into()),
+        source_id: Some("o/p#1".into()),
+        repo: Some("o/p".into()),
+        idempotency_key: Some("lane:o/p#1".into()),
+        kind: "code".into(),
+        pr_flow: "pr".into(),
+        ..CreateInput::default()
+    };
+    let item = ledger.work_create(&actor("q"), &input, None, false);
+    item.unwrap().unwrap().id
+}
+
+fn ask(ledger: &Ledger, work: i64, reason: &str, question: &str) -> i64 {
+    let asked = AttentionInput {
+        work,
+        kind: "asked".into(),
+        by: "owner".into(),
+        reason: Some(reason.into()),
+        note: Some(question.into()),
+        ask: Some(AskInput {
+            recommendation: "yes".into(),
+            options: Vec::new(),
+            blocks: "the lane".into(),
+            link: None,
+        }),
+        ..AttentionInput::default()
+    };
+    let asked = ledger.attention_record(&actor("q"), &asked);
+    asked.unwrap().unwrap().event_id
+}
+
+fn answer(ledger: &Ledger, id: i64, text: &str) {
+    let answered = ledger.question_answer(&agent("owner"), None, id, text);
+    answered.unwrap().unwrap();
+}
+
+/// case refused-approval
+#[test]
+fn a_plan_the_owner_refuses_is_planned_again_until_a_yes() {
+    let (_dir, path, ledger, session) = planned_repo();
+    let (planning, why) = stage(&ledger);
+    assert_eq!(
+        (planning, &*why),
+        ("planning", "being planned by its orchestrator")
+    );
+    let work = work_item(&ledger);
+    let first = ask(&ledger, work, "question.one_way", "Drop the table?");
+    release(&ledger, &session);
+    let held = format!("question {first} waits for the owner's answer");
+    assert_eq!(stage(&ledger), ("question", held));
+
+    answer(&ledger, first, "Not like this: keep the rows");
+    let (planning, why) = stage(&ledger);
+    assert_eq!(planning, "planning");
+    assert!(why.contains("was not approved"), "{why}");
+
+    let second = ask(
+        &ledger,
+        work,
+        "question.one_way",
+        "Rename it, and keep the rows?",
+    );
+    assert_eq!(stage(&ledger).0, "question");
+    answer(&ledger, second, "Yes, go");
+    assert_eq!(stage(&ledger), ("ready", String::new()));
+    assert_consistent(&path);
+}
+
+/// case removed
+#[test]
+fn the_questions_of_an_item_taken_out_are_not_asked() {
+    let (_dir, _path, ledger, _) = planned_repo();
+    ask(
+        &ledger,
+        work_item(&ledger),
+        "question.scope",
+        "Both screens?",
+    );
+    assert_eq!(ledger.questions(None).unwrap().len(), 1);
+    let removed = ledger.queue_remove(&actor("q"), "o/p#1", false);
+    removed.unwrap().unwrap();
+    assert!(ledger.questions(None).unwrap().is_empty());
+}
+
+/// case off
+#[test]
+fn only_the_owner_sends_an_item_past_a_plan() {
+    let (_dir, path, ledger, _) = planned_repo();
+    let mark = |who: &str| ledger.queue_mark(&agent(who), "O/P#1", Mark::Direct, false);
+    assert!(mark("orchestrator").unwrap().is_err());
+    assert_eq!(stage(&ledger).0, "planning");
+    let off = ledger.orchestrator_switch(&actor("q"), "o/p", None);
+    off.unwrap().unwrap();
+    assert_eq!(stage(&ledger).0, "ready", "nobody plans in it");
+    let on = ledger.orchestrator_switch(&actor("q"), "o/p", Some(("/c", 9)));
+    on.unwrap().unwrap();
+    ask(
+        &ledger,
+        work_item(&ledger),
+        "question.scope",
+        "Both screens?",
+    );
+    assert_eq!(stage(&ledger).0, "question");
+    mark("owner").unwrap().unwrap();
+    assert_eq!(stage(&ledger), ("ready", String::new()));
+
+    let removed = ledger.queue_remove(&actor("q"), "o/p#1", false);
+    removed.unwrap().unwrap();
+    add(&ledger, "o/p#1", &[]).unwrap();
+    assert_eq!(stage(&ledger).0, "question", "queued again, it has no mark");
+    assert_consistent(&path);
 }

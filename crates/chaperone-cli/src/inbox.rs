@@ -23,8 +23,13 @@ use crate::work::{items, one, value};
 const GROUPS: &[&str] = &["question", "ready", "blocked", "queue"];
 
 pub fn ask(ledger: &Ledger, args: AskArgs) -> Result<Outcome, CliError> {
+    let actor = args.actor.resolve();
+    let work = match (args.work, &args.key) {
+        (Some(work), _) => work,
+        (None, key) => orchestrate::work_for(ledger, &actor, key.as_deref().unwrap_or_default())?,
+    };
     let input = AttentionInput {
-        work: args.work,
+        work,
         kind: "asked".into(),
         by: args.to,
         reason: Some(args.reason),
@@ -37,7 +42,7 @@ pub fn ask(ledger: &Ledger, args: AskArgs) -> Result<Outcome, CliError> {
         }),
         ..AttentionInput::default()
     };
-    one(ledger.attention_record(&args.actor.resolve(), &input)??)
+    one(ledger.attention_record(&actor, &input)??)
 }
 
 pub fn answer(
@@ -100,7 +105,9 @@ fn tell(ledger: &Ledger, id: i64, work: i64) -> Result<(), String> {
         .work_get(work, &ledger.now().map_err(read)?)
         .map_err(read)?
         .map_err(|r| r.to_string())?;
-    let name = item.agent.ok_or("no agent recorded for the lane")?;
+    let name = item
+        .agent
+        .ok_or("its lane has not started, and reads it when it does")?;
     let (agents, _) = herdr_agents()?;
     let agents = agents.as_array().map_or(&[][..], Vec::as_slice);
     let agent = agents.iter().find(|a| a["name"] == name.as_str());

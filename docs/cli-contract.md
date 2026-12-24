@@ -53,7 +53,7 @@ What each of its actions is as a command (#510):
 | `ctrl-t` there, in a repo whose orchestrator is off | the same with `--orchestrator` (#515) |
 | `ctrl-t`, write it instead | `draft --repo <repo> "<text>"` |
 | `ctrl-t` after a refusal with none open | the same with `--start` (#515) |
-| move, remove | `queue [--machine <name>] move`, `remove` |
+| move, remove, `s` straight to a lane | `queue [--machine <name>] move`, `remove`, `direct` |
 | pause, lanes at once | `queue [--machine <name>] pause`, `resume`, `limit` |
 | merges GitHub made | `work sweep-merged` |
 
@@ -216,11 +216,12 @@ Every write except `migrate`, `hook` and `draft` also takes `--agent` and `--ses
 | `work rate` | `<id> clean\|rework\|bad [--note <one line>]` | write |
 | `escape record` | `--pr <owner/repo#N> --fix <owner/repo#N or sha> --note <line> [--reached-prod] [--revert]` | write |
 | `work board` | `[--repo <owner/name>]` | read |
-| `queue add` | `<key> [--repo] [--label] [--after <key>]... [--agent claude\|codex\|cursor] [--orchestrator] [--actor-agent]` | write, starts `orchestrate` |
+| `queue add` | `<key> [--repo] [--label] [--after <key>]... [--agent claude\|codex\|cursor] [--orchestrator] [--direct\|--approve] [--actor-agent]` | write, starts `orchestrate` |
 | `queue list` | `[--live]` | read, unpaged; each `queue` command also takes `--machine <name>` |
 | `queue next` | | read |
 | `queue move` | `<key> --before <key> \| --last` | write |
 | `queue remove` | `<key>` | write |
+| `queue direct` | `<key>` | write |
 | `queue limit` | `<lanes> [--repo]` | write |
 | `queue on` | `<checkout> [--ready <PRs>]` | write |
 | `queue off` | `<owner/name or checkout>` | write |
@@ -260,7 +261,7 @@ Every write except `migrate`, `hook` and `draft` also takes `--agent` and `--ses
 | `usage record` | `--work <id> --cli agy --model <m> --file <path>` | write |
 | `usage get` | `<id>` | read |
 | `attention record` | `--work <id> --type asked\|answered\|nudged\|sent_back\|revived\|stopped\|prompted --by orchestrator\|owner [--reason <R12 id>] [--round <k>] [--answers <event id>] [--note <one line>] [--idempotency-key]` | write |
-| `ask` | `--work <id> --to orchestrator\|owner --reason <R12 id> "<question>" --recommend <line> [--option <line>]... --blocks <line> [--link <line>]` | write |
+| `ask` | `--work <id>\|--key <queued key> --to orchestrator\|owner --reason <R12 id> "<question>" --recommend <line> [--option <line>]... --blocks <line> [--link <line>]` | write |
 | `inbox` | `[--json] [--live]` | read, unpaged, lines without `--json` |
 | `answer` | `<question id> "<text>" [--by orchestrator\|owner]` | write, calls herdr |
 | `brief` | `--repo <owner/name or checkout> [--json]` | read, lines without `--json` |
@@ -287,7 +288,7 @@ Every write except `migrate`, `hook` and `draft` also takes `--agent` and `--ses
 
 `queue` is new (#486): the machine's one ordered list of issues to work on, over all repos. Only `queue run` starts lanes. `queue add` puts a key at the end: `owner/repo#N`, whose repo it takes, or a tracker key (`TEAM-123`), which needs `--repo` (as `work create` reads it). `--agent` is the CLI that runs the lane. A key already in the queue, or whose work item is past `queued` and not done or cancelled, is `conflict`, on another machine too (Machines, above); an `--after` that would make an item wait for itself, through other queued items too, is `invalid_input`. `queue move` and `queue remove` of a key not in the queue are `not_found`. Keys and repos match in any case. The item leaves when a work item with its key as `source_id` is claimed, and a work item with no repo takes the item's. The writes print `{event_id, kind, replayed, at, payload}`, `queue add` also `unchecked`, a list. An item is queued on the machine that runs it (`--machine`, else this one), and `queue add` is `invalid_input` for a machine the repo does not name in `[repos]` (Machines, above).
 
-`queue list` prints each item in order as `{key, repo, label, agent, after, added_at, spec, failed, error, waiting, machine, age_secs}`, this machine's first; with `--machine`, only that machine's. `--repo` is `owner/name` for another machine, never a path. `spec` the parent key of the spec with a slice for the key, `failed` its failed starts and `error` why the last one did. `waiting` is null when the item may start now, else the first reason of: another machine has the key (#514), an `after` key that holds, two failed starts, its repo not switched on (#489), its repo's ready PRs at the cap, the queue paused, its repo's limit, the machine's limit. An `after` key holds until it has a work item and every one of them that is not cancelled is done or its current PR is merged, on every machine. A lane counts against the limits from its claim until its current PR is merged or it is done or cancelled, whatever its lease says, and so does each item before this one that may start. A waiting item does not hold back those behind it. With no machine limit set nothing may start. `queue next` prints `{start, waiting, running, limits, repos, paused, stopped, stops, unchecked}`: the items whose `waiting` is null, the others, the lanes that count as `{work_id, key, repo, status}` (`repo` the stored one, else a GitHub key's own), `{machine, repos: {<repo, lowercased>: <lanes>}}`, the repos switched on as `{<repo, lowercased>: {path, ready_cap, ready}}`, whether the queue is paused, why the last run could start nothing (null after a start), and `stops`: what waits for a person, each once however many items or runs it holds, as `{repo, key, why}`: an item that failed twice, a lane whose `spawn` failed after the claim, a repo at its cap that holds an item, and with both null what `stopped` says while an item may start.
+`queue list` prints each item in order as `{key, repo, label, agent, after, added_at, spec, failed, error, stage, waiting, machine, age_secs}`, this machine's first; with `--machine`, only that machine's. `--repo` is `owner/name` for another machine, never a path. `spec` the parent key of the spec with a slice for the key, `failed` its failed starts and `error` why the last one did. `waiting` is null when the item may start now, else the first reason of: another machine has the key (#514), its `stage` is not `ready` (Planned first, below), an `after` key that holds, two failed starts, its repo not switched on (#489), its repo's ready PRs at the cap, the queue paused, its repo's limit, the machine's limit. An `after` key holds until it has a work item and every one of them that is not cancelled is done or its current PR is merged, on every machine. A lane counts against the limits from its claim until its current PR is merged or it is done or cancelled, whatever its lease says, and so does each item before this one that may start. A waiting item does not hold back those behind it. With no machine limit set nothing may start. `queue next` prints `{start, waiting, running, limits, repos, paused, stopped, stops, unchecked}`: the items whose `waiting` is null, the others, the lanes that count as `{work_id, key, repo, status}` (`repo` the stored one, else a GitHub key's own), `{machine, repos: {<repo, lowercased>: <lanes>}}`, the repos switched on as `{<repo, lowercased>: {path, ready_cap, ready}}`, whether the queue is paused, why the last run could start nothing (null after a start), and `stops`: what waits for a person, each once however many items or runs it holds, as `{repo, key, why}`: an item that failed twice, a lane whose `spawn` failed after the claim, a repo at its cap that holds an item, and with both null what `stopped` says while an item may start.
 
 `queue run` is new (#489): it first records the merges GitHub made, as `work sweep-merged` does (#506), also while paused, unless it or a terminal UI did in the last 5 minutes, then starts the items whose `waiting` is null, in order, reading the queue and the other machines again before each, and is what the machine's timer calls (`timers/`: a launchd agent and a systemd user timer, every 5 minutes, installed by hand). One run at a time per ledger: a second is `conflict` (exit 4). With no agent and no session set it acts as `queue`, session `run`. A repo starts nothing until `queue on <checkout>` switches it on; `--ready` (default 3) is its cap: with that many lanes ready (`work board`'s rule) whose PR is not merged, nothing more starts in it. `queue pause` stops every start, also those left in a run under way; running lanes go on.
 
@@ -412,6 +413,16 @@ ledger alone can start again.
   a `conflict` from any session but the one with the lease. It may not answer as itself a question
   asked of the owner, a `question.one_way`, or one it decided on without an answer: that passes it
   to the owner (`inbox` shows it as theirs). `merge` keeps to the repo's risk rules.
+- **Planned first (#513, [ADR 0513](decisions/0513-a-plan-is-a-spec.md)).** A queued item has a `stage`: `planning` until the repo's orchestrator decides its `queued:` id,
+  `question` while a question on it is open, then `ready`, when `queue run` may start it. The plan is a spec with a section for
+  the key, which `queue run` gives `spawn` as `--spec`; `decide` refuses a `queued:` id without one (`invalid_input`). The
+  questions are on the work item the lane will claim: `ask --key` makes it as `spawn` does, with the idempotency key `lane:<key>`, the
+  title of the plan's section and the profile's `[pr] flow`, or reopens a cancelled one. They leave the inbox when the key leaves the queue
+  and no lane ever claimed it. A `question.one_way` there asks the owner to approve the plan: an answer that does not begin with
+  `yes`, `ok` or `approved` puts the item back in `planning` and is to judge as `replan:<question>` until a newer one is asked.
+  `queue add --approve` has `decide` refuse until one was asked since the item was queued. `queue add --direct` and `queue
+  direct <key>` skip all of it, open questions too, and are refused to an orchestrator. In a repo whose
+  orchestrator is switched off nothing is planned, and only an open question holds an item.
 - **`decide`** records one decision per thing; another replays the first. `--tell` puts one line to
   the lane of a `ready` or `stuck` id first, as a question of the orchestrator's with its answer,
   so the lane gets it once, by its hook when busy. `--order` puts the named keys first among the

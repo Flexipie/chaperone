@@ -15,13 +15,15 @@ use chaperone_core::git;
 use chaperone_core::ledger::{Actor, Ledger, Refusal, lock_orchestrators};
 use chaperone_core::merge::prompt_agent;
 use chaperone_core::orchestrators::Orchestrator;
-use chaperone_core::queue::{Elsewhere, QueueItem};
+use chaperone_core::queue::{Elsewhere, QueueItem, refused_plan};
+use chaperone_core::work::{CreateInput, UpdateInput};
 use serde::Serialize;
 use serde_json::{Value, json};
 
 use crate::checks::{refuse, text_file};
 use crate::cli::ActorArgs;
 use crate::inbox::{lane_row, line, question_row, span, unbroken, waits};
+use crate::issues;
 use crate::lanes::herdr_agents;
 use crate::machines::Machines;
 use crate::output::{CliError, ErrorBody, Outcome};
@@ -93,7 +95,15 @@ fn read(ledger: &Ledger, repo: &str, others: &Others) -> Result<Brief, CliError>
     };
     let mut owner = Vec::new();
     let mut questions = ledger.questions(None)?;
-    questions.retain(|q| ids.contains(&q.work_id));
+    let of_item = |key: &str, i: &QueueItem| ours(&i.repo) && i.key.eq_ignore_ascii_case(key);
+    questions.retain(|q| {
+        let queued = |key: &String| queue.items.iter().any(|i| of_item(key, i));
+        ids.contains(&q.work_id) || q.key.as_ref().is_some_and(queued)
+    });
+    let refused: Vec<_> = (queue.items.iter())
+        .filter(|i| i.stage != "ready")
+        .filter_map(|i| Some((i.key.clone(), refused_plan(&questions, i)?.clone())))
+        .collect();
     let mut decisions: Vec<String> = questions
         .extract_if(.., |q| q.answer.is_some())
         .filter_map(|q| {
@@ -114,6 +124,14 @@ fn read(ledger: &Ledger, repo: &str, others: &Others) -> Result<Brief, CliError>
                 &line(&question_row(q)?, ""),
             )?,
         }
+    }
+    for (key, q) in &refused {
+        let answer = q.answer.as_ref().map_or("", |a| &a.text);
+        let line = format!(
+            "{key}  its plan was not approved: {answer}  (asked: {})",
+            q.question
+        );
+        thing(format!("replan:{}", q.id), &q.asked_at, &line)?;
     }
     let mut lanes = Vec::new();
     for lane in ledger.lanes(&ledger.now()?, false, None)? {
@@ -164,11 +182,17 @@ fn read(ledger: &Ledger, repo: &str, others: &Others) -> Result<Brief, CliError>
     for item in queue.items.iter().filter(|i| ours(&i.repo)) {
         let label = item.label.as_deref().map(|l| format!("  [{l}]"));
         let label = label.unwrap_or_default();
-        let id = format!("queued:{}:{}", item.key, item.added_at);
         if !held_there(&held, item) {
             queue_is_ours = true;
-            let new = format!("new in the queue  {}{label}", item.key);
-            thing(id, &item.added_at, &new)?;
+            if item.stage != "ready" {
+                let plan = item
+                    .spec
+                    .as_ref()
+                    .map(|s| format!("  plan so far: spec {s}"));
+                let plan = plan.unwrap_or_default();
+                let new = format!("new in the queue, to plan  {}{label}{plan}", item.key);
+                thing(item.thing(), &item.added_at, &new)?;
+            }
         }
         let waiting = item.waiting.as_deref().unwrap_or("may start now");
         queued.push(format!("{}{label}  {waiting}", item.key));
@@ -766,6 +790,57 @@ pub fn draft(
     one(json!({ "repo": repo, "told": agent_name(&repo) }))
 }
 
+/// The work item the lane of the queued `key` will claim: `spawn` creates it
+/// under the same idempotency key, so whichever is first makes the one there is.
+pub fn work_for(ledger: &Ledger, actor: &Actor, key: &str) -> Result<i64, CliError> {
+    let queue = ledger.queue()?;
+    let mut items = queue.items.iter();
+    let item = items.find(|i| i.key.eq_ignore_ascii_case(key.trim()));
+    let item = item.ok_or_else(|| Refusal::NotFoundRef {
+        entity: "queue item",
+        reference: key.into(),
+    })?;
+    let key = &item.key;
+    let title = ledger.spec_slice(None, key, None)??.section.title;
+    let known = queue
+        .repos
+        .get(&item.repo.to_lowercase())
+        .map(|r| r.path.clone());
+    let path = switched_on(ledger, &item.repo)?.map(|o| o.path).or(known);
+    let profile = issues::profile(&item.repo, path.as_deref()).map_err(CliError::Internal)?;
+    let flow = profile.get("pr").and_then(|pr| pr.get("flow")?.as_str());
+    let kind = match title.to_lowercase() {
+        t if t.starts_with("measure:") => "measure",
+        t if t.starts_with("investigate:") => "investigation",
+        _ => "code",
+    };
+    let source = if key.contains('#') {
+        "github"
+    } else {
+        "linear"
+    };
+    let create = CreateInput {
+        title,
+        source: Some(source.into()),
+        source_id: Some(key.clone()),
+        repo: Some(item.repo.clone()),
+        idempotency_key: Some(format!("lane:{key}")),
+        kind: kind.into(),
+        pr_flow: flow.unwrap_or("pr").into(),
+        ..CreateInput::default()
+    };
+    let work = ledger.work_create(actor, &create, None, false)??;
+    if work.status == "cancelled" {
+        let reopen = UpdateInput {
+            status: Some("queued".into()),
+            reason: Some("queued again".into()),
+            ..UpdateInput::default()
+        };
+        ledger.work_update(actor, work.id, &reopen, Some(&work.updated_at), None, false)??;
+    }
+    Ok(work.id)
+}
+
 fn herdr(args: &[&str]) -> Result<Value, String> {
     let out = child::cli("herdr", OsStr::new("herdr"), args, HERDR_TIMEOUT, "")?;
     Ok(serde_json::from_str(&out).unwrap_or_default())
@@ -798,6 +873,12 @@ pub fn decide(
             reference: about.into(),
         }
         .into());
+    }
+    let item = |i: &QueueItem| i.thing() == about;
+    if let Some(item) = ledger.queue()?.items.into_iter().find(item)
+        && let Some(owes) = ledger.queue_owes(&item)?
+    {
+        return Err(refuse(owes));
     }
     if let Some(tell) = tell {
         let work = about

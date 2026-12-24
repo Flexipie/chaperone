@@ -70,6 +70,7 @@ kinds! {
     QueueSwitched => "queue.switched",
     QueueStarted => "queue.started",
     QueueFailed => "queue.failed",
+    QueueMarked => "queue.marked",
     OrchestratorSwitched => "orchestrator.switched",
     OrchestratorStarted => "orchestrator.started",
     OrchestratorWoken => "orchestrator.woken",

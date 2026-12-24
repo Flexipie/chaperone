@@ -854,6 +854,20 @@ fn a_removal_names_the_item_it_was_opened_on() {
     assert_eq!(app.queued().unwrap()["key"], "o/r#1");
 }
 
+#[test]
+fn only_an_item_without_its_plan_goes_straight_to_a_lane() {
+    let mut item = queued("o/r#1", Some("question 7 waits for the owner's answer"));
+    item["stage"] = json!("question");
+    let mut app = queue(vec![item, queued("o/r#2", None)], 2);
+    assert!(screen(&mut app, 80, 24).join("\n").contains("? 1"));
+    let key = "o/r#1".to_string();
+    let straight = Some(Job::Direct { machine: None, key });
+    assert_eq!(press(&mut app, KeyCode::Char('s')), straight);
+    app.done(false, Ok("sent".into()));
+    press(&mut app, KeyCode::End);
+    assert_eq!(press(&mut app, KeyCode::Char('s')), None);
+}
+
 fn account(left: f64) -> Value {
     json!({"machine": "studio", "tool": "claude", "name": "personal", "shared": false,
         "read_at": "2026-01-01T00:00:00.000Z", "error": null, "lane_tokens": null,

@@ -557,7 +557,7 @@ fn a_run_starts_nothing_another_machine_has() {
     let s = Setup::shared("[ $key != o/r#3 ] || lane server o/r#4");
     s.on("server", &["queue", "add", "o/r#1"]);
     for key in ["o/r#1", "o/r#2", "o/r#3", "o/r#4"] {
-        s.on("laptop", &["queue", "add", key]);
+        s.on("laptop", &["queue", "add", key, "--direct"]);
     }
     s.on("server", &["queue", "add", "o/r#2"]);
     s.on("laptop", &["queue", "run"]);
@@ -574,7 +574,8 @@ fn a_run_starts_nothing_another_machine_has() {
 #[test]
 fn an_item_after_a_lane_there_starts_once_that_is_done() {
     let s = Setup::shared("");
-    s.on("laptop", &["queue", "add", "o/r#2", "--after=o/server#1"]);
+    let after = ["queue", "add", "o/r#2", "--after=o/server#1", "--direct"];
+    s.on("laptop", &after);
     let held = "after o/server#1: work item 1 on server is claimed";
     assert_eq!(s.waiting("o/r#2"), held);
     let done = "UPDATE lanes SET status = 'done', updated_at = '2026-01-01T00:00:00.000Z'";

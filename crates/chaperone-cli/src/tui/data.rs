@@ -13,7 +13,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use chaperone_core::child;
 use chaperone_core::ledger::{Actor, Evidence, Ledger, LedgerError, Refusal};
 use chaperone_core::merge::prompt_agent;
-use chaperone_core::queue::QueueAdd;
+use chaperone_core::queue::{Mark, QueueAdd};
 use chaperone_core::work::LaneStory;
 use serde_json::{Value, json};
 
@@ -292,6 +292,10 @@ pub enum Job {
         key: String,
         before: Option<String>,
     },
+    Direct {
+        machine: Option<String>,
+        key: String,
+    },
     Remove {
         machine: Option<String>,
         key: String,
@@ -478,6 +482,15 @@ impl Job {
                 let on = to.done();
                 moved.map_err(said)?;
                 Ok(format!("Moved {key}{on}"))
+            }
+            Job::Direct { machine, key } => {
+                let to = queue("queue direct", machine)?;
+                let marked = to.write(&["direct", &key], |l, who| {
+                    l.queue_mark(who, &key, Mark::Direct, false)
+                });
+                let on = to.done();
+                marked.map_err(said)?;
+                Ok(format!("{key} goes straight to a lane{on}"))
             }
             Job::Remove { machine, key } => {
                 let to = queue("queue remove", machine)?;

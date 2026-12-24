@@ -14,6 +14,8 @@ use crate::ledger::{
     Actor, Checked, Event, EventKind, Ledger, LedgerError, Mutation, Payload, Refusal,
     check_schema, exists,
 };
+use crate::questions::Question;
+use crate::risk::orchestrates;
 use crate::spec::slice::{KEY_LANES, SPEC_FOR_KEY};
 use crate::work::{issue_key_ok, pr_ref_ok, repo_refusal, repo_slug_ok};
 
@@ -22,6 +24,31 @@ pub const AGENTS: &[&str] = &["claude", "codex", "cursor"];
 
 /// The failed starts after which an item waits for someone.
 const TRIES: u32 = 2;
+
+/// An owner's answer that begins with one of these approves a plan.
+const APPROVES: &[&str] = &["yes", "ok", "approved"];
+
+/// The owner's word on how a queued item reaches its lane.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Mark {
+    /// With no plan.
+    Direct,
+    /// Only once the owner approved its plan.
+    Approve,
+}
+
+impl Mark {
+    fn name(self) -> &'static str {
+        match self {
+            Mark::Direct => "direct",
+            Mark::Approve => "approve",
+        }
+    }
+
+    fn event_key(self, key: &str, added_at: &str) -> String {
+        format!("queue:{}:{key}:{added_at}", self.name())
+    }
+}
 
 #[derive(Clone, Debug, Default)]
 pub struct QueueAdd {
@@ -49,6 +76,9 @@ pub struct QueueItem {
     /// Starts that failed, and why the last one did.
     pub failed: u32,
     pub error: Option<String>,
+    /// `planning` by the repo's orchestrator, a `question` waits for its
+    /// answer, or `ready` for a lane.
+    pub stage: &'static str,
     /// Why it may not start now, None when it may.
     pub waiting: Option<String>,
 }
@@ -204,6 +234,88 @@ impl Ledger {
         self.queue_write(actor, EventKind::QueueRemoved, None, fields, dry_run)
     }
 
+    /// Marks the item as queued now; queued again it has no mark.
+    pub fn queue_mark(
+        &self,
+        actor: &Actor,
+        key: &str,
+        mark: Mark,
+        dry_run: bool,
+    ) -> Checked<Recorded> {
+        if orchestrates(actor, None) {
+            return invalid("only the owner says how an item reaches its lane".into());
+        }
+        let sql = "SELECT key, added_at, repo FROM queue_items WHERE key = ?1";
+        let item: Option<(String, String, String)> = self
+            .conn()
+            .query_row(sql, [key.trim()], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+            .optional()?;
+        let Some((key, added_at, repo)) = item else {
+            return Ok(Err(not_queued(key)));
+        };
+        let event_key = mark.event_key(&key, &added_at);
+        let fields = json!({ "key": key, "added_at": added_at, "mark": mark.name() });
+        let plan =
+            |_: &Connection, _: &str| queue_event(EventKind::QueueMarked, Some(repo), fields);
+        let (applied, _) =
+            self.apply_planned(actor, Some(&event_key), None, dry_run, plan, |_, _, _| {
+                Ok(())
+            })?;
+        Ok(recorded(applied, None))
+    }
+
+    /// What the orchestrator still owes `item` before it may release it.
+    pub fn queue_owes(&self, item: &QueueItem) -> Result<Option<String>, LedgerError> {
+        let key = &item.key;
+        if item.spec.is_none() {
+            return Ok(Some(format!(
+                "{key} has no plan: record it first, `chaperone spec create --parent {key} --file <plan>`"
+            )));
+        }
+        let asked = approval(&self.questions(None)?, item).is_some();
+        Ok((!asked && self.marked(item, Mark::Approve)?).then(|| {
+            format!(
+                "the owner wants to approve the plan of {key}, and was not asked since it was queued: \
+                 `chaperone ask --to owner --reason question.one_way`"
+            )
+        }))
+    }
+
+    fn marked(&self, item: &QueueItem, mark: Mark) -> Result<bool, LedgerError> {
+        let sql = "SELECT 1 FROM events WHERE idempotency_key = ?1";
+        let key = mark.event_key(&item.key, &item.added_at);
+        exists(self.conn(), sql, [key])
+    }
+
+    /// The stage of `item` before `ready`, and why it is there.
+    fn unreleased(
+        &self,
+        item: &QueueItem,
+        questions: &[Question],
+        off: &[String],
+    ) -> Result<Option<(&'static str, String)>, LedgerError> {
+        if self.marked(item, Mark::Direct)? {
+            return Ok(None);
+        }
+        let mut open = of_key(questions, &item.key).filter(|q| q.answer.is_none());
+        if let Some(q) = open.next() {
+            let why = format!("question {} waits for the {}'s answer", q.id, q.to);
+            return Ok(Some(("question", why)));
+        }
+        if off.iter().any(|r| r.eq_ignore_ascii_case(&item.repo)) {
+            return Ok(None);
+        }
+        if let Some(q) = refused_plan(questions, item) {
+            let why = format!(
+                "its plan was not approved in question {}: being planned again",
+                q.id
+            );
+            return Ok(Some(("planning", why)));
+        }
+        let released = self.orchestrator_decided(&item.thing())?;
+        Ok((!released).then(|| ("planning", "being planned by its orchestrator".into())))
+    }
+
     /// How many lanes may run at once in `repo`, or on the whole machine.
     pub fn queue_limit(
         &self,
@@ -349,10 +461,16 @@ impl Ledger {
                     failed: r.get(6)?,
                     error: r.get(7)?,
                     spec: r.get(8)?,
+                    stage: "ready",
                     waiting: None,
                 })
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
+
+        let (questions, off) = match items.is_empty() {
+            true => Default::default(),
+            false => (self.questions(None)?, self.orchestrators_off()?),
+        };
 
         let stop = |kind: &str| -> Result<Option<String>, LedgerError> {
             let sql = "SELECT why FROM queue_stops WHERE kind = ?1";
@@ -407,6 +525,11 @@ impl Ledger {
             let here = in_repo.entry(item.repo.to_lowercase()).or_default();
             let mut held = elsewhere.holds(&item.key, Some(&item.added_at));
             let mut why = held.next().map(|(_, what)| what);
+            drop(held);
+            if let Some((stage, unreleased)) = self.unreleased(item, &questions, &off)? {
+                item.stage = stage;
+                why = why.or(Some(unreleased));
+            }
             for key in &item.after {
                 why = why.or(uncleared(&tx, key, elsewhere)?.map(|w| format!("after {key}: {w}")));
             }
@@ -484,6 +607,51 @@ impl Ledger {
             stopped,
             stops,
         })
+    }
+}
+
+impl QueueItem {
+    /// The id the orchestrator decides it under; queued again it has another.
+    pub fn thing(&self) -> String {
+        format!("queued:{}:{}", self.key, self.added_at)
+    }
+}
+
+fn of_key<'a>(
+    questions: &'a [Question],
+    key: &'a str,
+) -> impl DoubleEndedIterator<Item = &'a Question> {
+    let of = move |q: &&Question| {
+        q.key
+            .as_deref()
+            .is_some_and(|k| k.eq_ignore_ascii_case(key))
+    };
+    questions.iter().filter(of)
+}
+
+/// The newest question that asks the owner to approve `item`'s plan.
+fn approval<'a>(questions: &'a [Question], item: &'a QueueItem) -> Option<&'a Question> {
+    of_key(questions, &item.key)
+        .rfind(|q| q.reason.as_deref() == Some("question.one_way") && q.asked_at >= item.added_at)
+}
+
+/// That question, when its answer was not a yes.
+pub fn refused_plan<'a>(questions: &'a [Question], item: &'a QueueItem) -> Option<&'a Question> {
+    approval(questions, item).filter(|q| {
+        q.answer.as_ref().is_some_and(|a| {
+            let first = a
+                .text
+                .split(|c: char| !c.is_alphanumeric())
+                .find(|w| !w.is_empty());
+            !first.is_some_and(|w| APPROVES.iter().any(|y| w.eq_ignore_ascii_case(y)))
+        })
+    })
+}
+
+fn not_queued(key: &str) -> Refusal {
+    Refusal::NotFoundRef {
+        entity: "queue item",
+        reference: key.into(),
     }
 }
 
@@ -609,10 +777,7 @@ pub(crate) fn guard(conn: &Connection, event: &Event) -> Checked<()> {
     if event.kind != EventKind::QueueAdded {
         for key in [Some(key), text("before")].into_iter().flatten() {
             if !queued(conn, key)? {
-                return Ok(Err(Refusal::NotFoundRef {
-                    entity: "queue item",
-                    reference: key.into(),
-                }));
+                return Ok(Err(not_queued(key)));
             }
         }
         return Ok(Ok(()));
