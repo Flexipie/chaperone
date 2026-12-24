@@ -148,7 +148,7 @@ pub(crate) fn schema() -> Value {
 }
 
 /// The answer's findings and [`Cost`]. A `worse` row blocks: with no blocking finding on its
-/// file, one is raised from it.
+/// file or that names its function, one is raised from it.
 pub(crate) fn said(lens: &str, output: Value) -> Result<(Vec<Finding>, Cost), String> {
     let Value::Object(mut said) = output else {
         return Err("not a cost answer: not an object".into());
@@ -165,7 +165,15 @@ pub(crate) fn said(lens: &str, output: Value) -> Result<(Vec<Finding>, Cost), St
         }
         let raised = |f: &Value| {
             let severity = f["severity"].as_str().unwrap_or_default();
-            f["path"] == c.path && !NON_BLOCKING_SEVERITIES.contains(&severity)
+            let word = |ch: char| ch.is_alphanumeric() || ch == '_';
+            let bare = c.function.split(" (").next().unwrap_or_default();
+            let name = bare.rsplit(|ch| !word(ch)).find(|w| !w.is_empty());
+            let named = |k: &str| {
+                let text = f[k].as_str().unwrap_or_default();
+                name.is_some_and(|n| text.split(|ch| !word(ch)).any(|w| w == n))
+            };
+            (f["path"] == c.path || named("title") || named("body"))
+                && !NON_BLOCKING_SEVERITIES.contains(&severity)
         };
         if let Some(items) = items.as_array_mut()
             && c.result == "worse"
@@ -275,6 +283,10 @@ mod tests {
             json!({"severity": severity, "title": "t", "body": "b", "path": "convex/a.ts",
                 "line": 3})
         };
+        let caller = |body: &str| {
+            json!({"severity": "risk", "title": "t", "body": body, "path": "convex/b.ts",
+                "line": 1})
+        };
         let raised = |findings: Value| {
             let out = json!({"documents": [], "compared": [row("convex/a.ts")],
                 "findings": findings});
@@ -287,5 +299,7 @@ mod tests {
             ["improvement", "risk"]
         );
         assert_eq!(raised(json!([found("blocker")])), ["blocker"]);
+        assert_eq!(raised(json!([caller("wakes `m.list` too")])), ["risk"]);
+        assert_eq!(raised(json!([caller("listing")])), ["risk", "risk"]);
     }
 }

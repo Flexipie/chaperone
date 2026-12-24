@@ -35,16 +35,21 @@ lines are the before.
 `result` of each:
 
 - `better` or `same`.
-- `worse`: it reads, writes, runs or waits more than before, a read has no bound, or a pattern the repo
-  already has would avoid the cost.
+- `worse`: an existing flow reads, writes, runs or waits more than before, a read has no bound, or a
+  pattern the repo already has would avoid the cost. That the repo already does something as wide
+  elsewhere does not excuse it: a new cause that redoes more than the rows it can change is `worse`.
 - `justified`: it costs more and that is accepted. Either the plan names the cost, why the issue needs it
   and the cheaper way that was ruled out, and the code bears that out; or it is new work the goal
   asks for, bounded, done as cheaply as the repo's own patterns do it. A read with no bound is never
   justified by being new.
 
-A fixed small table, a read bounded by an index range that cannot grow with use, or a one-off
-migration run in pages is bounded: say what bounds it. Do not guess at a size: when the code
-does not show how large something grows and it decides the answer, raise a `question`.
+A read has no bound when what it scans grows with the product's use or age: a whole table, a status
+or a queue over everyone, one owner's history that is never closed. A missing `.take` alone is not
+that. A range one person fills by hand and closes again (their active plans, the open requests
+on one item) is bounded by what a person does: count it at a busy but real size, and when that is
+small next to the limits and it is not read on every write, a cap is an `improvement`. A fixed small
+table and a one-off migration run in pages are bounded too. Say what bounds each. When the code does
+not show how large something grows and that decides the answer, raise a `question`.
 
 `numbers` is `measured` only when the smoke shows documents or bytes read before and after for that
 function on the same data; else `estimate`, and `before` and `after` say what they are worked out from.

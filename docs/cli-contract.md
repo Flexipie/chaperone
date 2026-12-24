@@ -921,7 +921,7 @@ naming `convex` or `_generated/api` or `_generated/server`, or passes `api.` or 
 action or subscription call. In a repo that uses Convex any other change gets a `skipped` row saying "not
 needed"; a repo that does not gets no row. It is folded into `<profile>` as a required lens is, it is
 shown the smoke, and its answer (events.md, `cost`) is refused without `documents` and `compared`; a
-`worse` row with no blocking finding on its file has a `risk` raised from it. It does not run again on a
+`worse` row with no blocking finding on its file or that names its function has a `risk` raised from it. It does not run again on a
 fix: the recheck is told its bar. Then it writes the rulings a crash left unwritten on the
 lane's newest review, and a complete review already stored under its key (events.md;
 `<profile>` is the hash above) is printed with `replayed` true and nothing runs. A
