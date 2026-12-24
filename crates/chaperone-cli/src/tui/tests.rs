@@ -976,3 +976,20 @@ fn a_new_list_keeps_the_highlight_on_the_same_issue() {
     press(&mut app, KeyCode::Tab);
     assert!(matches!(&app.dialog, Some(Dialog::New(n)) if n.marked == ["o/r#2"]));
 }
+
+#[test]
+fn a_repo_typed_in_full_goes_to_the_machine_where_it_is_on() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = two_machines(dir.path());
+    app.data.as_mut().unwrap().state = state(json!({}));
+    app.found(Read::Repos, Ok(vec![json!({"full_name": "o/both"})]));
+    press(&mut app, KeyCode::Char('n'));
+    type_text(&mut app, "o/both");
+    let on_server = state(json!({"o/both": {}}));
+    app.found(Read::State("server".into()), Ok(vec![on_server]));
+    press(&mut app, KeyCode::Enter);
+    let Some(Dialog::New(new)) = &app.dialog else {
+        panic!("closed");
+    };
+    assert_eq!((&*new.repo, &*new.machine), ("o/both", "server"));
+}

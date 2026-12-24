@@ -1201,9 +1201,12 @@ impl App {
                 self.all_machines().filter(may).map(move |m| (r, m))
             })
             .collect();
-        choices.sort_by_key(|(r, m)| match r.eq_ignore_ascii_case(typed) {
-            true => 3 * u8::from(new),
-            false => 2 - u8::from(self.is_on(r, m)),
+        choices.sort_by_key(|(r, m)| {
+            let place = match r.eq_ignore_ascii_case(typed) {
+                true => 2 * u8::from(new),
+                false => 1,
+            };
+            (place, !self.is_on(r, m))
         });
         choices
     }
@@ -1433,9 +1436,13 @@ impl App {
         }
     }
 
-    /// Puts the highlight back on `was` after a read changed the list.
+    /// Puts the highlight back on `was` after a read changed the list. The
+    /// best match of a typed repo stays the first row, whichever that is now.
     fn choose(&mut self, was: Option<(String, String)>) {
         if let (Some(Dialog::New(new)), Some(was)) = (&self.dialog, was) {
+            if new.step == Step::Repo && new.selected == 0 && !new.text.is_empty() {
+                return;
+            }
             let at = self.choices(new).iter().position(|c| *c == was);
             let at = at.unwrap_or(new.selected);
             self.pick(|_| at);
