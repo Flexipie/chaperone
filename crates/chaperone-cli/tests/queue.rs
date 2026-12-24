@@ -280,3 +280,57 @@ fn a_repo_at_its_ready_cap_starts_nothing_and_says_so_once() {
     let row = format!("not starting  o/r  {why}");
     assert_eq!(m.inbox()[1..], [row], "after the ready lane");
 }
+
+#[test]
+fn a_run_records_merges_first_and_starts_lanes_whatever_gh_says() {
+    let m = Machine::new(&format!("{CLAIM}{STARTED}"));
+    m.run(&["queue", "limit", "1"]);
+    m.run(&["queue", "add", "o/r#1"]);
+    m.run(&["queue", "run"]);
+    let due = || std::fs::remove_file(m.path("ledger.db.sweep")).unwrap();
+    due();
+    let who = ["--agent", "lane", "--session", "w"];
+    let at = m.run(&["work", "get", "1"])["updated_at"].clone();
+    let pr = ["--pr", "o/r#10", "--expected-updated-at"];
+    let update = [&["work", "update", "1"][..], &pr, &[at.as_str().unwrap()]].concat();
+    m.run(&[&update[..], &who].concat());
+    m.run(&[&["work", "claim", "1", "--branch", "b"][..], &who].concat());
+    m.run(&["queue", "add", "o/r#2"]);
+
+    let gh = |body: &str| {
+        std::fs::write(m.path("bin/gh"), format!("#!/bin/sh\n{body}\n")).unwrap();
+        let mode = std::fs::Permissions::from_mode(0o755);
+        std::fs::set_permissions(m.path("bin/gh"), mode).unwrap();
+    };
+    std::fs::copy(m.path("bin/spawn"), m.path("bin/herdr")).unwrap();
+    std::fs::write(
+        m.path("bin/herdr"),
+        "#!/bin/sh\n[ $2 = list ] && echo '{\"result\":{\"agents\":[]}}'\n",
+    )
+    .unwrap();
+    gh("echo no wifi >&2; exit 1");
+    let ran = m.run(&["queue", "run"]);
+    let error = ran["merges"]["errors"][0]["error"].as_str().unwrap();
+    assert!(error.contains("no wifi"), "{ran}");
+    assert_eq!(ran["stopped"], Value::Null);
+    assert_eq!(m.run(&["work", "get", "1"])["status"], "claimed");
+    m.run(&["queue", "limit", "2"]);
+    let ran = m.run(&["queue", "run"]);
+    assert_eq!(ran["started"][0]["key"], "o/r#2");
+    assert_eq!(ran["merges"], Value::Null, "one swept just now");
+    due();
+
+    m.run(&["queue", "limit", "1"]);
+    m.run(&["queue", "add", "o/r#3"]);
+    let merged = r#"{"state":"MERGED","headRefName":"b","headRefOid":"1234567abc",
+        "isCrossRepository":false,"mergeCommit":{"oid":"abcdef1"},"mergedAt":"2026-12-08T10:00:00Z"}"#;
+    gh(&format!("echo '{merged}'"));
+    m.run(&["work", "cancel", "2", "--agent", "lane", "--session", "w"]);
+    let ran = m.run(&["queue", "run"]);
+    assert_eq!(ran["merges"]["recorded"][0]["done_by"], "sweep", "{ran}");
+    assert_eq!(
+        ran["started"][0]["key"], "o/r#3",
+        "the merged lane made room"
+    );
+    assert_eq!(m.run(&["work", "get", "1"])["status"], "done");
+}

@@ -211,7 +211,7 @@ the same value, a trailing slash aside, still writes.
 
 | Kind | Written when | Payload |
 | --- | --- | --- |
-| `phase.entered` | A gated command passes (`work handoff` with `ready: true` or to `done`, `work update --status done`) | `transition`, `from`, `to`, `status`, `head_sha`, plus the command's fields: `changed`, and `handoff_id` and `handoff` for a handoff; and `merged_without_verdict` `true` on a done that passed on its pipeline's `pr_merged` gate while its `verdict_yes_on_head` did not hold (v21 on), so stats can count merges that had no verdict |
+| `phase.entered` | A gated command passes (`work handoff` with `ready: true` or to `done`, `work update --status done`) | `transition`, `from`, `to`, `status`, `head_sha`, plus the command's fields: `changed`, and `handoff_id` and `handoff` for a handoff; and `merged_without_verdict` `true` on a done that passed on its pipeline's `pr_merged` gate while its `verdict_yes_on_head` did not hold (v21 on), so stats can count merges that had no verdict; and `past_lease`, the session whose live lease a merged lane's done was written over because its agent no longer runs (#506): the write refuses it on a lane whose current PR has no `pr.merged` |
 | `gate.denied` | A gated command fails | `transition`, `gate` (the first failing gate id), `fact_paths` (what that gate read), `head_sha` |
 
 `work events` shows `phase.entered` with the command's action (`handoff` or `update`).

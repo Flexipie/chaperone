@@ -1,4 +1,4 @@
-Start what `queue next` lists, one after another, each with `spawn` from PATH. For the machine's timer (timers/). A second run at the same time is a conflict (exit 4). A start that fails is tried once more, by the next run. First it does what `orchestrate` does for each repo switched on there
+Start what `queue next` lists, one after another, each with `spawn` from PATH. For the machine's timer (timers/). A second run at the same time is a conflict (exit 4). A start that fails is tried once more, by the next run. First it records the merges GitHub made, as `work sweep-merged` does, unless that ran by itself in the last 5 minutes, then does what `orchestrate` does for each repo switched on there
 
 Usage: chaperone queue run [OPTIONS]
 

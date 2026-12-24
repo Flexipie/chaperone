@@ -14,6 +14,7 @@ mod write;
 
 use std::ffi::OsString;
 use std::fs::File;
+use std::io::{Read, Seek, Write};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -319,6 +320,36 @@ pub fn lock_queue(ledger: &Path) -> Result<Result<File, Refusal>, LedgerError> {
     try_lock(&lock_path(ledger, ".queue.lock"), held)
 }
 
+/// Seconds between two sweeps for merged PRs that nobody asked for.
+pub const SWEEP_EVERY: u64 = 300;
+
+/// Whether such a sweep is due at `now` (Unix seconds), and if so takes it:
+/// the time is kept in a file beside the ledger, so of all the callers on
+/// the machine one sweeps.
+pub fn take_sweep(ledger: &Path, now: u64) -> Result<bool, LedgerError> {
+    let mut file = File::options()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(lock_path(ledger, ".sweep"))?;
+    match file.try_lock() {
+        Ok(()) => {}
+        Err(std::fs::TryLockError::WouldBlock) => return Ok(false),
+        Err(std::fs::TryLockError::Error(e)) => return Err(e.into()),
+    }
+    let mut last = String::new();
+    file.read_to_string(&mut last)?;
+    let last = last.parse::<u64>().ok();
+    if last.is_some_and(|at| at <= now && now - at < SWEEP_EVERY) {
+        return Ok(false);
+    }
+    file.set_len(0)?;
+    file.rewind()?;
+    file.write_all(now.to_string().as_bytes())?;
+    Ok(true)
+}
+
 /// [`lock_lane`] for the one pass at a time over the repos' orchestrators.
 pub fn lock_orchestrators(ledger: &Path) -> Result<Result<File, Refusal>, LedgerError> {
     let held = Refusal::Conflict {
@@ -370,6 +401,19 @@ mod tests {
 
     fn read_only(path: &Path) -> Connection {
         Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap()
+    }
+
+    #[test]
+    fn a_sweep_is_taken_once_in_five_minutes() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("ledger.db");
+        let take = |now| take_sweep(&path, now).unwrap();
+        assert!(take(1000));
+        assert!(!take(1000) && !take(1299));
+        assert!(take(1300) && !take(1301));
+        assert!(take(900), "a clock set back does not stop the sweeps");
+        std::fs::write(dir.path().join("ledger.db.sweep"), "cut sh").unwrap();
+        assert!(take(901));
     }
 
     /// A new ledger and its WAL files are the owner's alone, and opening

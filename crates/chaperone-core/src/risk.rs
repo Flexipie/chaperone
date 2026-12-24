@@ -5,7 +5,7 @@
 use rusqlite::{OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 
-use crate::ledger::{Actor, Ledger, LedgerError, has_held};
+use crate::ledger::{Actor, Ledger, LedgerError, has_held, held_by};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -42,6 +42,12 @@ pub fn orchestrates(actor: &Actor, by: Option<&str>) -> bool {
 }
 
 impl Ledger {
+    /// Whether the actor is the owner, who has never held lane `work`: read
+    /// as declared, as sessions are.
+    pub fn is_owner(&self, actor: &Actor, work: i64) -> Result<bool, LedgerError> {
+        Ok(actor.agent.as_deref() == Some("owner") && !held_by(self.conn(), work, actor)?)
+    }
+
     /// The risk of lane `work`'s newest harness diff on `head` (a sha or a
     /// prefix; empty, on any commit). With none, or one from before the
     /// tier, medium, and only low is the orchestrator's.

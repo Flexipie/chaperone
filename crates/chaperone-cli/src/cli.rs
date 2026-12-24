@@ -254,7 +254,8 @@ pub enum Cmd {
     /// --head, `gh pr merge --squash --delete-branch --match-head-commit`
     /// (no --delete-branch on a merge queue, which it only joins), then
     /// `pr.merged`, then the done handoff unless the lane's lease is
-    /// live, when `herdr agent prompt` tells its agent to hand off done.
+    /// live and its agent runs, when `herdr agent prompt` tells it to hand
+    /// off done.
     /// Refused from any session or agent that has held the lane
     Merge {
         #[arg(long)]
@@ -721,7 +722,8 @@ pub enum WorkCmd {
     /// The item's ledger, oldest first
     Events { id: i64 },
     /// Record that one of the item's PRs merged (for /merge). On v21 it
-    /// asks GitHub. The same PR again replays and writes nothing
+    /// asks GitHub. The same PR again replays and writes nothing. The owner
+    /// may name a PR from another branch, and it becomes the item's
     Merged {
         id: i64,
         /// owner/repo#N, a PR the item has held (on v21, from its branch)
@@ -744,8 +746,10 @@ pub enum WorkCmd {
     },
     /// Record the merges GitHub made (say, by its merge queue) on every
     /// open item with a PR, one gh call each: a merged PR as `work merged`
-    /// records it, then done or its agent told, as `merge` does. Open PRs
-    /// are left; closed ones listed. Skips an item the caller holds
+    /// records it, then done, or its agent told while it runs, as `merge`
+    /// does. Open PRs are left; closed ones listed. Skips an item the caller
+    /// holds. `queue run` and the open terminal UI do this by themselves, at
+    /// most once in 5 minutes between them
     SweepMerged {
         #[command(flatten)]
         actor: ActorArgs,
@@ -1362,8 +1366,9 @@ pub enum QueueCmd {
     /// Start what `queue next` lists, one after another, each with `spawn`
     /// from PATH. For the machine's timer (timers/). A second run at the same
     /// time is a conflict (exit 4). A start that fails is tried once more, by
-    /// the next run. First it does what `orchestrate` does for each repo
-    /// switched on there
+    /// the next run. First it records the merges GitHub made, as `work
+    /// sweep-merged` does, unless that ran by itself in the last 5 minutes,
+    /// then does what `orchestrate` does for each repo switched on there
     Run {
         #[command(flatten)]
         actor: ActorArgs,

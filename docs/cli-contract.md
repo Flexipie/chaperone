@@ -29,7 +29,10 @@ The env names stay `DAISY_*` because `spawn` and the skills already export them.
 `inbox`, `lanes` (with herdr's agents, never GitHub) and `lane`, and calls the writes of `answer`
 and `merge`, as the owner unless `DAISY_AGENT` or `DAISY_SESSION` names someone;
 `DAISY_CLI_READONLY=1` refuses both. `g` runs `herdr agent focus`, or `herdr workspace focus`
-when the lane has no agent.
+when the lane has no agent. While it is open it also runs `work sweep-merged` in a process of its
+own (agent `ui`, session `sweep`; not with `DAISY_CLI_READONLY=1`), when one is due: `queue run` and
+every open UI share one time, kept in `<ledger>.sweep`, so none starts within 5 minutes of the last (#506).
+A sweep that fails shows nothing and the next one tries again.
 
 ## Envelope
 
@@ -195,9 +198,9 @@ Every write except `migrate` and `hook` also takes `--agent` and `--session` (`q
 
 `queue list` prints each item in order as `{key, repo, label, agent, after, added_at, spec, failed, error, waiting}`: `spec` the parent key of the spec with a slice for the key, `failed` its failed starts and `error` why the last one did. `waiting` is null when the item may start now, else the first reason of: an `after` key that holds, two failed starts, its repo not switched on (#489), its repo's ready PRs at the cap, the queue paused, its repo's limit, the machine's limit. An `after` key holds until it has a work item and every one of them that is not cancelled is done or its current PR is merged. A lane counts against the limits from its claim until its current PR is merged or it is done or cancelled, whatever its lease says, and so does each item before this one that may start. A waiting item does not hold back those behind it. With no machine limit set nothing may start. `queue next` prints `{start, running, limits, repos, paused, stopped, stops}`: the items whose `waiting` is null, the lanes that count as `{work_id, key, repo, status}` (`repo` the stored one, else a GitHub key's own), `{machine, repos: {<repo, lowercased>: <lanes>}}`, the repos switched on as `{<repo, lowercased>: {path, ready_cap, ready}}`, whether the queue is paused, why the last run could start nothing (null after a start), and `stops`: what waits for a person, each once however many items or runs it holds, as `{repo, key, why}`: an item that failed twice, a lane whose `spawn` failed after the claim, a repo at its cap that holds an item, and with both null what `stopped` says while an item may start.
 
-`queue run` is new (#489): it starts the items whose `waiting` is null, in order, reading the queue again before each, and is what the machine's timer calls (`timers/`: a launchd agent and a systemd user timer, every 5 minutes, installed by hand). One run at a time per ledger: a second is `conflict` (exit 4). With no agent and no session set it acts as `queue`, session `run`. A repo starts nothing until `queue on <checkout>` switches it on; `--ready` (default 3) is its cap: with that many lanes ready (`work board`'s rule) whose PR is not merged, nothing more starts in it. `queue pause` stops every start, also those left in a run under way; running lanes go on.
+`queue run` is new (#489): it first records the merges GitHub made, as `work sweep-merged` does (#506), also while paused, unless it or a terminal UI did in the last 5 minutes, then starts the items whose `waiting` is null, in order, reading the queue again before each, and is what the machine's timer calls (`timers/`: a launchd agent and a systemd user timer, every 5 minutes, installed by hand). One run at a time per ledger: a second is `conflict` (exit 4). With no agent and no session set it acts as `queue`, session `run`. A repo starts nothing until `queue on <checkout>` switches it on; `--ready` (default 3) is its cap: with that many lanes ready (`work board`'s rule) whose PR is not merged, nothing more starts in it. `queue pause` stops every start, also those left in a run under way; running lanes go on.
 
-For each item it runs `spawn --repo <checkout> --no-focus [--agent <agent>] [--spec <parent key>] <key>` from `PATH`, for at most 10 minutes. `spawn` is the owner's: it makes the worktree, claims the lane in this ledger and starts the agent, and its last line of stdout is JSON with `status` (`started`) and `why` (the plan it picked). The start counts only when a lane of the key is claimed in the ledger. Exit 3 says no lane can start now (no plan has enough left): the run ends, no item is charged, and it is recorded once until a lane starts, again only when the reason changes in more than its numbers; a `spawn` that is not on `PATH` is the same. Any other failure is the item's: the next run tries it once more, then it waits until it is removed and added again. When `spawn` failed after it claimed the lane, the item has left the queue: `stops` names it while that lane is still `claimed`, so until its first handoff. The lane itself is not changed, since someone else may have claimed it meanwhile. It prints `{started, failed, stopped}`: the `queue.started` and `queue.failed` payloads, and why the run ended early or null.
+For each item it runs `spawn --repo <checkout> --no-focus [--agent <agent>] [--spec <parent key>] <key>` from `PATH`, for at most 10 minutes. `spawn` is the owner's: it makes the worktree, claims the lane in this ledger and starts the agent, and its last line of stdout is JSON with `status` (`started`) and `why` (the plan it picked). The start counts only when a lane of the key is claimed in the ledger. Exit 3 says no lane can start now (no plan has enough left): the run ends, no item is charged, and it is recorded once until a lane starts, again only when the reason changes in more than its numbers; a `spawn` that is not on `PATH` is the same. Any other failure is the item's: the next run tries it once more, then it waits until it is removed and added again. When `spawn` failed after it claimed the lane, the item has left the queue: `stops` names it while that lane is still `claimed`, so until its first handoff. The lane itself is not changed, since someone else may have claimed it meanwhile. It prints `{started, failed, stopped, merges}`: the `queue.started` and `queue.failed` payloads, why the run ended early or null, and what `work sweep-merged` prints, `{error}` when the sweep stopped on an error, which stops no start, or null when none was due.
 
 `chaperone migrate` is the only command that creates the ledger or migrates it (`Ledger::open_and_migrate`, with a `VACUUM INTO` backup before an upgrade, #4). It creates a missing or empty file. It refuses a non-empty file whose `application_id` is not Chaperone's, a file that is not SQLite, and a version-0 file that already has tables, so it never applies 0001 over someone else's database. Every other command opens with `Ledger::open`, which never creates or migrates and refuses a mismatch with exit 3. Migration 0001 sets `PRAGMA application_id`, and open checks it, so a foreign SQLite file at version 1 is refused (#7).
 
@@ -217,7 +220,10 @@ head branch is not the item's `branch`, or not `MERGED` is refused, the message 
 merge commit, head and time recorded are GitHub's, never the flags'. The ledger checks "never
 held" last, so when that is its one refusal on an item with no `pr_ref`, the PR is made its `pr_ref` (with the write
 `work update --pr` makes, its own event, under the holder rule) and the merge is recorded; any
-other refusal leaves `pr_ref` as it was. The same PR again replays. It prints `{event_id, work_id, kind, replayed, at,
+other refusal leaves `pr_ref` as it was. The owner (agent `owner`, or no agent and no session, which acts
+as `owner`, session `cli`; never one that has held the item) may name a PR of another branch, or another PR than
+the item's (#506): it is recorded and made the item's `pr_ref`, under the holder rule: over another pair's live lease it is refused with nothing written. Any other agent is
+refused as above. The same PR again replays. It prints `{event_id, work_id, kind, replayed, at,
 payload}`.
 
 `work sweep-merged` is new (#409): it records the merges GitHub made without `merge` (its
@@ -226,9 +232,10 @@ open item (not done or cancelled, all pages) with a `pr_ref`, in turn, and makes
 `gh pr view` per item (the fields `work merged` reads). A PR `MERGED` is recorded as `work merged`
 records it on v21 (the same repo, fork and branch checks), then, as `merge` does, the item is
 handed off `done` when no live lease holds it, else its agent is told through `herdr agent
-prompt`. `OPEN` (a queued PR too) writes nothing, and `CLOSED` is listed only. An item the
+prompt`; when that prompt fails and `herdr agent list` has no agent of the lane's name or in its
+workspace (`session`), it is handed off `done` over the lease (#506). A list that cannot be read shows no agent gone. `OPEN` (a queued PR too) writes nothing, and `CLOSED` is listed only. An item the
 caller's own (agent, session) holds is skipped, and so is one whose merge is recorded while its
-lease is live (its agent was told); one recorded whose lease is not live is handed off done
+lease is live and its agent not gone (it was told); any other recorded one is handed off done
 with no gh call, so a second run writes nothing. One item's gh failure, refusal or failed done
 handoff is listed and the sweep goes on; a ledger error stops it. It prints `{recorded: [{work_id,
 pr, merge_sha, done_by, told, tell_error}], open: [{work_id, pr}], closed: [..], skipped:
@@ -1228,11 +1235,11 @@ sweep-merged` or a later `merge` records the merge the queue makes. A PR GitHub 
 only recorded, so a second run merges nothing. When the lane's lease is not live it then hands
 off `done` itself. A gh failure, or a done handoff the ledger refuses after the merge is
 recorded, is `internal`. When the lease is live it instead tells the lane's recorded agent to
-hand off done: `herdr agent prompt <agent> <text>` (found on
-`PATH`, 30 s), the text naming the PR, the merge commit and the item's `source_key` (else
+hand off done, or, when that agent is gone (`work sweep-merged`'s rule), hands off `done` itself:
+`herdr agent prompt <agent> <text>` (found on `PATH`, 30 s), the text naming the PR, the merge commit and the item's `source_key` (else
 `work <id>`). Best effort: a prompt that fails is reported, never an error after the merge. It
 prints `{work_id, pr, merge_sha, done_by, told, tell_error, rating}`: `done_by` is `merge` (this run
-handed off done), `already` (the lane was done) or `lane` (its lease is live, so the lane hands
+handed off done), `already` (the lane was done) or `lane` (its lease is live and its agent not gone, so the lane hands
 off done itself, and a run after the lease lapses finishes it); `told` is true when the prompt
 reached the agent, and `tell_error` says why it did not (else null). `--rating` then rates the
 lane as `work rate` does, and `rating` echoes it (else null). With `done_by` `merge` the output also carries `stopped` or `stop_error`, as `work handoff` to `done` does.

@@ -553,10 +553,13 @@ fn lane_guard(tx: &Transaction, event: &mut Event, lane_id: i64) -> Checked<()> 
     let live = until.as_deref().is_some_and(|u| u > event.at.as_str());
     // Checks and the ready override come from other sessions, and a
     // takeover is the way past a live lease, so those kinds skip the holder
-    // rule, as does the owner's pause. A claim keeps it: over an expired
-    // lease its `changed.from` pins the holder it replaces.
-    let holder_rule =
-        !(event.kind.keeps_updated_at() || event.kind == LaneTakenOver || owner_pause(event));
+    // rule, as do the owner's pause and the done of a merged lane whose agent
+    // is gone. A claim keeps it: over an expired lease its `changed.from` pins
+    // the holder it replaces.
+    let holder_rule = !(event.kind.keeps_updated_at()
+        || event.kind == LaneTakenOver
+        || owner_pause(event)
+        || merged_past_lease(tx, event, lane_id)?);
     let p = &mut event.payload;
     // Their exemption must not reach the row: these kinds change no column.
     if event.kind.keeps_updated_at() && !p.changed.is_empty() {
@@ -1116,6 +1119,18 @@ fn owner_pause(event: &Event) -> bool {
                 changed: p.changed.clone(),
                 ..Payload::default()
             }
+}
+
+/// The done of a lane whose current PR is recorded as merged, written over
+/// the lease of an agent that no longer runs (events.md, `past_lease`).
+fn merged_past_lease(tx: &Transaction, event: &Event, lane_id: i64) -> Result<bool, LedgerError> {
+    let p = &event.payload;
+    let done = p.changed.get("status").is_some_and(|c| c.to == "done");
+    if !done || event.kind != EventKind::PhaseEntered || !p.rest.contains_key("past_lease") {
+        return Ok(false);
+    }
+    let merged = format!("SELECT 1 {}", crate::work::CURRENT_PR_MERGED);
+    exists(tx, &merged, [lane_id])
 }
 
 /// A plan waiver's reason (`check waive plan`): `waived`, or `overturned`

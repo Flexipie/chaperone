@@ -1,7 +1,7 @@
 //! The owner's merge of a lane's PR (#117), the CLI's: as
 //! `/merge` does it, GitHub first, then `pr.merged`, then the done
-//! handoff when no live lease holds the lane, else a herdr prompt that
-//! tells the lane's agent to hand off done.
+//! handoff when no live lease holds the lane or its agent is gone, else a
+//! herdr prompt that tells the lane's agent to hand off done.
 
 use std::ffi::OsStr;
 use std::time::Duration;
@@ -14,10 +14,13 @@ use crate::ledger::{Actor, Checked, Ledger, LedgerError, held_by};
 use crate::pipeline::sha_prefix_eq;
 use crate::procs::{self, Stopped};
 use crate::risk::orchestrates;
-use crate::work::HandoffInput;
+use crate::work::{HandoffInput, WorkItem};
 
 /// How long one gh or herdr call may take.
 const CLI_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// How long `herdr agent list` may take.
+const LIST_TIMEOUT: Duration = Duration::from_secs(10);
 
 pub struct Merged {
     /// The merge commit.
@@ -29,8 +32,9 @@ pub struct Merged {
 pub enum Done {
     /// It was done already.
     Was,
-    /// Its lease was not live: the merge handed it off done, and stopped
-    /// what was left running in its worktree ([`procs::stop_in`]).
+    /// Its lease was not live, or its agent is gone: the merge handed it off
+    /// done, and stopped what was left running in its worktree
+    /// ([`procs::stop_in`]).
     HandedOff(Option<Result<Vec<Stopped>, String>>),
     /// Its lease is live: only its agent hands off done. `Err` says why
     /// the herdr prompt that tells it did not reach it.
@@ -285,8 +289,9 @@ fn merge_queue(
 }
 
 /// After `pr` of lane `work` is recorded as merged as `sha`: the done
-/// handoff when no live lease holds the lane, else a herdr prompt that
-/// tells its agent to hand off done. `from` names the caller in both.
+/// handoff when no live lease holds the lane or its agent is gone, else a
+/// herdr prompt that tells its agent to hand off done. `from` names the
+/// caller in both.
 pub fn finish(
     ledger: &Ledger,
     actor: &Actor,
@@ -303,16 +308,19 @@ pub fn finish(
         return Ok(Done::Was);
     }
     if item.lease_state == "active" {
-        let key = item.source_key.unwrap_or_else(|| format!("work {work}"));
+        let key = item.source_key.clone();
+        let key = key.unwrap_or_else(|| format!("work {work}"));
         let prompt = format!(
             "Owner ({from}): merged {pr} as {sha} (work merged recorded). Hand off {key} done \
              the /ship way."
         );
-        let told = match item.agent {
-            Some(agent) => prompt_agent(herdr, &agent, &prompt),
+        let told = match &item.agent {
+            Some(agent) => prompt_agent(herdr, agent, &prompt),
             None => Err("no agent recorded for the lane".into()),
         };
-        return Ok(Done::ByLane(told));
+        if told.is_ok() || !agent_gone(herdr, &item) {
+            return Ok(Done::ByLane(told));
+        }
     }
     let page = ledger.lane_page(work).map_err(read)?;
     let handed = page.gates.and_then(|g| g.head);
@@ -324,12 +332,31 @@ pub fn finish(
         ready: Some(false),
         next_action: Some(format!("done: merged as {sha}")),
         commit: handed.or(newest.commit.clone()),
+        pull_request: Some(pr.into()),
         ..newest
     };
-    done(ledger.work_handoff(actor, work, &input, None, None, false))
+    done(ledger.work_done_merged(actor, work, &input, item.session.as_deref()))
         .map_err(|e| format!("{merged}; the done handoff failed: {e}"))?;
     let worktree = item.worktree_path.as_deref();
     Ok(Done::HandedOff(procs::stop_in(ledger, work, worktree)))
+}
+
+/// The agents `herdr agent list` shows, a JSON array.
+pub fn agents(herdr: &OsStr) -> Result<Value, String> {
+    let out = child::cli("herdr", herdr, &["agent", "list"], LIST_TIMEOUT, "")?;
+    let v: Value = serde_json::from_str(&out).map_err(|e| format!("herdr agent list: {e}"))?;
+    match &v["result"]["agents"] {
+        Value::Array(_) => Ok(v["result"]["agents"].clone()),
+        _ => Err("herdr agent list: no agents in its answer".into()),
+    }
+}
+
+/// Whether herdr runs no agent of the lane's name or in its workspace. A
+/// list that cannot be read shows nothing gone.
+pub fn agent_gone(herdr: &OsStr, item: &WorkItem) -> bool {
+    let is = |v: &Value, held: &Option<String>| held.is_some() && v.as_str() == held.as_deref();
+    let of_lane = |a: &Value| is(&a["name"], &item.agent) || is(&a["workspace_id"], &item.session);
+    agents(herdr).is_ok_and(|a| !a.as_array().is_some_and(|a| a.iter().any(of_lane)))
 }
 
 /// `herdr agent prompt`: types `prompt` into `agent`'s pane.

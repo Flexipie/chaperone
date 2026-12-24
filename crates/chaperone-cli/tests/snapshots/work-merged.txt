@@ -1,4 +1,4 @@
-Record that one of the item's PRs merged (for /merge). On v21 it asks GitHub. The same PR again replays and writes nothing
+Record that one of the item's PRs merged (for /merge). On v21 it asks GitHub. The same PR again replays and writes nothing. The owner may name a PR from another branch, and it becomes the item's
 
 Usage: chaperone work merged [OPTIONS] --pr <PR> <ID>
 

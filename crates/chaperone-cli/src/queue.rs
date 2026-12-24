@@ -14,7 +14,7 @@ use crate::checks::refuse;
 use crate::cli::QueueCmd;
 use crate::orchestrate;
 use crate::output::{CliError, ErrorBody, Meta, Outcome};
-use crate::work::{items, one, resolve_repo};
+use crate::work::{items, one, resolve_repo, sweep_due, sweep_merged};
 
 const SPAWN_TIMEOUT: Duration = Duration::from_secs(600);
 /// `spawn`'s exit code when it cannot start any lane now: no plan has enough left.
@@ -73,11 +73,19 @@ pub fn run(
                 },
                 actor => actor,
             };
+            let swept = sweep_due(db).and_then(|due| match due {
+                true => sweep_merged(ledger, &actor, "chaperone queue run"),
+                false => Ok(Value::Null),
+            });
+            let merges = match swept {
+                Ok(swept) => swept,
+                Err(e) => json!({ "error": ErrorBody::from_cli(&e).message }),
+            };
             let orchestrators = match orchestrate::tend(ledger, db, &actor, None) {
                 Ok(rows) => json!(rows),
                 Err(e) => json!({ "error": ErrorBody::from_cli(&e).message }),
             };
-            start_all(ledger, db, &actor, orchestrators)
+            start_all(ledger, db, &actor, merges, orchestrators)
         }
         QueueCmd::On {
             checkout,
@@ -135,6 +143,7 @@ fn start_all(
     ledger: &Ledger,
     db: &Path,
     actor: &Actor,
+    merges: Value,
     orchestrators: Value,
 ) -> Result<Outcome, CliError> {
     let _held = lock_queue(db)??;
@@ -178,7 +187,8 @@ fn start_all(
         failed.push(row);
     };
     one(json!({
-        "started": started, "failed": failed, "stopped": stopped, "orchestrators": orchestrators,
+        "started": started, "failed": failed, "stopped": stopped, "merges": merges,
+        "orchestrators": orchestrators,
     }))
 }
 

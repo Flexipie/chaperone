@@ -75,6 +75,10 @@ fn show(
     });
     let agents = want.clone();
     thread::spawn(move || data::follow_agents(|a| agents.send(Want::Agents(a)).is_ok()));
+    if !read_only {
+        let db = db.to_path_buf();
+        thread::spawn(move || data::keep_swept(&db));
+    }
     let machine = tx.clone();
     thread::spawn(move || machine.send(Msg::Machine(data::machine())));
     let input = tx.clone();

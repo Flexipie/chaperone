@@ -10,12 +10,13 @@ use std::time::{Duration, Instant};
 
 use chaperone_core::child;
 use chaperone_core::ledger::Ledger;
+use chaperone_core::merge;
 use chaperone_core::work::{LaneRow, pr_ref_ok, repo_refusal, repo_slug_ok};
 use serde_json::{Map, Value, json};
 
 use crate::output::{CliError, Meta, Outcome};
 
-/// How long the herdr call and each GitHub query may take; they run at once.
+/// How long each GitHub query may take; they run at once.
 const READ_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Lane states in the order rows are sorted.
@@ -134,13 +135,7 @@ fn freshness(read: Read) -> (Value, Value) {
 }
 
 pub(crate) fn herdr_agents() -> Read {
-    let args = ["agent", "list"];
-    let out = child::cli("herdr", OsStr::new("herdr"), &args, READ_TIMEOUT, "")?;
-    let v: Value = serde_json::from_str(&out).map_err(|e| format!("herdr agent list: {e}"))?;
-    match &v["result"]["agents"] {
-        Value::Array(_) => Ok((v["result"]["agents"].clone(), None)),
-        _ => Err("herdr agent list: no agents in its answer".into()),
-    }
+    merge::agents(OsStr::new("herdr")).map(|agents| (agents, None))
 }
 
 /// What each lane [`asks`], one GraphQL query per repo, all at once. What a repo answered is kept when
