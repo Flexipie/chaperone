@@ -12,6 +12,7 @@ mod lane;
 mod lanes;
 mod orchestrate;
 mod output;
+mod plans;
 mod plugin;
 mod queue;
 mod review_pr;
@@ -102,6 +103,11 @@ fn run(cli: Cli, text: bool, meta: &mut Meta) -> Result<Outcome, CliError> {
             lanes::run(&Ledger::open(&path)?, all, repo.as_deref(), live, meta)
         }
         Cmd::Lane { lane } => lane::run(&Ledger::open(&path)?, &path, &lane, text),
+        Cmd::Plans {
+            json,
+            max_age,
+            local,
+        } => plans::run(&Ledger::open(&path)?, &path, json, max_age, local),
         Cmd::Verify { work, smoke, actor } => {
             checks::verify(&Ledger::open(&path)?, &path, work, smoke, &actor.resolve())
         }

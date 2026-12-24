@@ -397,6 +397,57 @@ impl Ledger {
     }
 }
 
+/// Tokens one CLI's sessions spent, from [`Ledger::usage_by_plan`].
+#[derive(Clone, Debug)]
+pub struct PlanTokens {
+    pub cli: String,
+    /// The Claude account; none for another CLI, or when none was named.
+    pub account: Option<String>,
+    /// The [`SPLIT`] counts.
+    pub tokens: Map<String, Value>,
+}
+
+impl Ledger {
+    /// Every lane's tokens reported at or after `since`, per CLI and, for
+    /// Claude, per account as `stats` counts `by_account`: the account the
+    /// event names, else the one the lane was on when it was appended.
+    pub fn usage_by_plan(&self, since: &str) -> Result<Vec<PlanTokens>, LedgerError> {
+        let sums = SPLIT.map(|k| match k {
+            "uncached_input" => format!("sum({FRESH})"),
+            _ => format!("sum(json_extract(payload_json, '$.{k}'))"),
+        });
+        let sql = format!(
+            "WITH claims AS MATERIALIZED (
+               SELECT lane_id, id, json_extract(payload_json, '$.account') AS account FROM events
+               WHERE kind IN ('lane.claimed', 'lane.taken_over')
+                 OR (kind = 'lane.renewed' AND json_extract(payload_json, '$.account') IS NOT NULL))
+             SELECT coalesce(json_extract(payload_json, '$.cli'), 'claude') AS cli,
+               CASE WHEN coalesce(json_extract(payload_json, '$.cli'), 'claude') = 'claude'
+                 THEN coalesce(json_extract(payload_json, '$.account'),
+                   (SELECT c.account FROM claims c
+                    WHERE c.lane_id = events.lane_id AND c.id < events.id
+                    ORDER BY c.id DESC LIMIT 1)) END AS account,
+               {}
+             FROM events WHERE kind = 'usage.reported' AND at >= ?1
+             GROUP BY 1, 2 ORDER BY 1, 2",
+            sums.join(", ")
+        );
+        let mut stmt = self.conn().prepare(&sql)?;
+        let rows = stmt.query_map([since], |r| {
+            let mut tokens = Map::new();
+            for (i, k) in SPLIT.iter().enumerate() {
+                tokens.insert(k.to_string(), sql_json(r.get(i + 2)?));
+            }
+            Ok(PlanTokens {
+                cli: r.get(0)?,
+                account: r.get(1)?,
+                tokens,
+            })
+        })?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+}
+
 /// A `usage.reported` payload's fresh input in SQL: Codex events recorded
 /// before #217 hold the cache in `uncached_input`, so where the input
 /// includes the cache it is the total less the cache read.

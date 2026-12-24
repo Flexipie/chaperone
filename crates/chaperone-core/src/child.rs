@@ -111,11 +111,23 @@ pub fn cli(
     late: &str,
 ) -> Result<String, String> {
     let call = format!("{name} {}", args[..args.len().min(2)].join(" "));
-    let deadline = Instant::now() + limit;
     let mut command = Command::new(cmd);
     command.args(args).current_dir(std::env::temp_dir());
-    let out = run(&mut command, deadline, OUT_CAP).map_err(|e| match e {
-        Failed::Spawn(e) => format!("{name} did not start: {e}"),
+    output(&call, &mut command, limit, late)
+}
+
+/// [`cli`] for a command the caller built, named `call` in its errors.
+pub fn output(
+    call: &str,
+    command: &mut Command,
+    limit: Duration,
+    late: &str,
+) -> Result<String, String> {
+    let out = run(command, Instant::now() + limit, OUT_CAP).map_err(|e| match e {
+        Failed::Spawn(e) => {
+            let name = call.split(' ').next().unwrap_or(call);
+            format!("{name} did not start: {e}")
+        }
         Failed::TimedOut => format!("{call}: no answer in {}s{late}", limit.as_secs()),
         Failed::Wait(e) => format!("{call}: {e}"),
     })?;

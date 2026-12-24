@@ -20,7 +20,7 @@ use clap::{Args, Parser, Subcommand, ValueEnum};
     after_help = "With no command, in a terminal, it opens the terminal UI: what needs you, every \
                   lane and a lane's page (`?` lists its keys). Every command prints one \
                   {ok, data, meta} object on stdout, or an {ok: false, error, meta} object on \
-                  stderr (`review pr` prints text without --json). Exit codes: 0 ok, 1 error, \
+                  stderr (`plans` and `review pr` print text without --json). Exit codes: 0 ok, 1 error, \
                   2 usage, 3 schema mismatch, 4 conflict, 5 runtime unavailable. Only \
                   `chaperone migrate` creates or migrates the ledger; every other command \
                   exits 3 on any other schema version."
@@ -196,6 +196,23 @@ pub enum Cmd {
         /// `missing`, and meta.source_freshness says why
         #[arg(long)]
         live: bool,
+    },
+    /// What is left on each AI account in plans.toml (beside the ledger), on
+    /// this machine and the others it names: per window the percentage left
+    /// and when it resets, how old the reading is, and the tokens lanes spent
+    /// on it in the last 7 days. An account that cannot be read says why and
+    /// keeps its last reading. Reads only what each tool prints, never a
+    /// credential file
+    Plans {
+        /// The {ok, data, meta} object instead of lines
+        #[arg(long)]
+        json: bool,
+        /// Use the last reading of an account when it is at most this old
+        #[arg(long, value_name = "SECS", default_value_t = 0)]
+        max_age: u32,
+        /// Only this machine's accounts, none of plans.toml's remotes
+        #[arg(long)]
+        local: bool,
     },
     /// One lane's page, as text: goal, step, PR, tokens, questions and
     /// answers, decisions, findings and what became of them, checks and
@@ -464,6 +481,7 @@ impl Cmd {
             Cmd::Hook { .. }
             | Cmd::Stats { .. }
             | Cmd::Lanes { .. }
+            | Cmd::Plans { .. }
             | Cmd::Lane { .. }
             | Cmd::Pipeline(_)
             | Cmd::Doctor { .. }
