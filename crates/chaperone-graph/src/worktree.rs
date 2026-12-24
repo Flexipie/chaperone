@@ -145,10 +145,7 @@ pub fn declares(bin: &Path, dir: &Path, table: &str, deadline: Instant) -> Resul
     }
 }
 
-/// Whether a merged lane's worktree is removed by itself: yes, unless the
-/// base branch's [`REPO_PROFILE`] for the repo `dir` is in has `[lanes]
-/// cleanup = false`. A profile that is not TOML or a `cleanup` that is not
-/// true or false refuses.
+/// `[lanes] cleanup` of the base branch's [`REPO_PROFILE`], true when unset.
 pub fn cleans_up(bin: &Path, dir: &Path, deadline: Instant) -> Result<bool, Error> {
     let Some(found) = base_profile(bin, dir, deadline)? else {
         return Ok(true);

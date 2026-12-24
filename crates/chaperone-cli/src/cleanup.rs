@@ -1,6 +1,3 @@
-//! Removes a merged lane's herdr workspace, worktree and branch (#523). What
-//! it leaves alone is kept in a file beside the ledger, for the inbox.
-
 use std::ffi::{OsStr, OsString};
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
@@ -21,13 +18,9 @@ const REMOVE_TIMEOUT: Duration = Duration::from_secs(600);
 
 enum Cleaned {
     Removed,
-    /// Nothing for the owner to do: a later look may remove it.
     Waits(&'static str),
 }
 
-/// Cleans up after every merged lane whose worktree is on this machine.
-/// `{removed, waits, kept}`, each a list of `{work_id, worktree}`, the last
-/// two with `why`.
 pub fn run(ledger: &Ledger, db: &Path) -> Result<Value, CliError> {
     let (mut removed, mut waits, mut kept) = (vec![], vec![], vec![]);
     for lane in ledger.work_merged_worktrees()? {
@@ -53,7 +46,6 @@ pub fn run(ledger: &Ledger, db: &Path) -> Result<Value, CliError> {
     Ok(json!({"removed": removed, "waits": waits, "kept": kept}))
 }
 
-/// The lanes the last [`run`] left alone whose worktree is still here.
 pub fn kept(db: &Path) -> Result<Vec<Value>, CliError> {
     let text = match std::fs::read(beside(db, ".kept")) {
         Err(e) if e.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
@@ -75,7 +67,6 @@ fn beside(db: &Path, suffix: &str) -> PathBuf {
     name.into()
 }
 
-/// An error is why the lane is left alone.
 fn clean(ledger: &Ledger, lane: &MergedWorktree) -> Result<Cleaned, CliError> {
     let left = |why: String| Err(CliError::Internal(why));
     let wt = &Path::new(&lane.worktree)
@@ -191,15 +182,14 @@ fn clean(ledger: &Ledger, lane: &MergedWorktree) -> Result<Cleaned, CliError> {
     Ok(Cleaned::Removed)
 }
 
-/// A `git status` entry for the smoke script the lane skill has a lane write.
+/// The lane skill has a lane write `smoke-<work id>.sh`.
 fn is_smoke(entry: &str) -> bool {
     let n = entry.strip_prefix("?? smoke-");
     n.and_then(|n| n.strip_suffix(".sh"))
         .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
 }
 
-/// The herdr workspaces open on the checkout `wt`, whichever the lane was
-/// started in.
+/// Whichever the lane was started in: it may have been opened again since.
 fn workspaces_at(wt: &Path) -> Result<Vec<Value>, String> {
     let out = herdr(&["workspace", "list"])?;
     let mut v: Value =

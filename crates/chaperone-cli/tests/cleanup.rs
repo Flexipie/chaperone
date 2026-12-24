@@ -1,8 +1,3 @@
-//! The clean-up after a merge (#523) through the binary, on real git
-//! worktrees, with a fake `gh` that answers from pr-<n>.json and a fake
-//! `herdr` that lists from workspace.json and agent.json, fails without
-//! them, and logs every other call.
-
 mod common;
 
 use std::os::unix::fs::PermissionsExt;
@@ -16,8 +11,6 @@ struct Merged {
 }
 
 impl Merged {
-    /// Lane 1, its lease released, its PR merged on GitHub at the head of its
-    /// worktree `wt`, open in the unfocused workspace w1 with an idle agent.
     fn new() -> Merged {
         let m = Merged {
             dir: tempfile::tempdir().unwrap(),
@@ -110,7 +103,6 @@ impl Merged {
         self.ok("sweep", &["work", "sweep-merged"])["cleanup"].take()
     }
 
-    /// The `why` of each inbox row, all of them lanes not cleaned up.
     fn inbox(&self) -> Vec<String> {
         let rows = self.ok("owner", &["inbox", "--json"])["items"].take();
         let row = |r: &Value| {
@@ -126,7 +118,6 @@ impl Merged {
             && !self.git("repo", &["branch", "--list", "b-1"]).is_empty()
     }
 
-    /// Swept twice, nothing is removed and one inbox row says `why`.
     fn stays(&self, why: &str) {
         for _ in 0..2 {
             let out = self.sweep();
@@ -136,7 +127,6 @@ impl Merged {
         }
     }
 
-    /// Swept, nothing is removed and the inbox is silent.
     fn waits(&self, why: &str) {
         let out = self.sweep();
         assert_eq!(out["waits"][0]["why"], why, "{out}");
@@ -190,7 +180,6 @@ fn a_commit_after_the_merge_is_kept() {
     m.commit("wt", "later");
     m.stays("the PR merged from");
 
-    // Also when only the branch holds it.
     m.git("wt", &["checkout", "-q", "--detach", "HEAD~1"]);
     m.stays("its branch is at");
 }

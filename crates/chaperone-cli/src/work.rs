@@ -569,7 +569,6 @@ pub fn sweep_due(db: &Path) -> Result<bool, CliError> {
 /// each and in turn; one lane's failure is listed and the rest go on. A
 /// lane whose merge is recorded is not read again: its agent was told, or
 /// once that agent is gone or its lease ends the sweep hands it off done.
-/// `from` names the caller. Then [`cleanup::run`].
 pub fn sweep_merged(
     ledger: &Ledger,
     db: &Path,
@@ -628,7 +627,6 @@ fn holds(actor: &Actor, item: &WorkItem) -> bool {
     item.session.is_some() && (&item.agent, &item.session) == (&actor.agent, &actor.session)
 }
 
-/// How the lane comes to be done, `by` this command when it handed it off.
 fn put_done(out: &mut Value, done: merge::Done, by: &str) {
     let (done_by, told, tell_error, stopped) = match done {
         merge::Done::Was => ("already", false, None, None),
@@ -641,9 +639,7 @@ fn put_done(out: &mut Value, done: merge::Done, by: &str) {
     put_stopped(out, stopped);
 }
 
-/// `recorded` as `work merged` prints it, once the lane is told or handed
-/// off done. Not for its own holder, which hands off itself, nor again for
-/// an agent told when the merge was first recorded.
+/// Not for the lane's own holder, which hands off itself.
 fn tell(
     ledger: &Ledger,
     actor: &Actor,

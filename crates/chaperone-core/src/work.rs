@@ -1133,9 +1133,7 @@ impl Ledger {
         exists(self.conn(), &sql, [id])
     }
 
-    /// The lanes that are done after their current PR merged and have a
-    /// worktree, each the last to name it: one an open lane or a later done
-    /// lane also names is that lane's.
+    /// A worktree an open lane or a later done lane also names is that lane's.
     pub fn work_merged_worktrees(&self) -> Result<Vec<MergedWorktree>, LedgerError> {
         let mut stmt = self.conn().prepare(
             "SELECT l.id, l.branch, l.worktree_path, json_extract(e.payload_json, '$.head_sha')
