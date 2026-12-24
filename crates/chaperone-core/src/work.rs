@@ -671,6 +671,33 @@ impl Ledger {
         at: Option<&str>,
         dry_run: bool,
     ) -> Checked<Handoff> {
+        self.hand_off(actor, id, input, observed_head, at, dry_run, None)
+    }
+
+    /// The done handoff of a lane whose merge is recorded, over the live
+    /// lease of session `gone`, whose agent no longer runs. Another session's
+    /// live lease still refuses.
+    pub(crate) fn work_done_merged(
+        &self,
+        actor: &Actor,
+        id: i64,
+        input: &HandoffInput,
+        gone: Option<&str>,
+    ) -> Checked<Handoff> {
+        self.hand_off(actor, id, input, None, None, false, gone)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn hand_off(
+        &self,
+        actor: &Actor,
+        id: i64,
+        input: &HandoffInput,
+        observed_head: Option<&str>,
+        at: Option<&str>,
+        dry_run: bool,
+        gone: Option<&str>,
+    ) -> Checked<Handoff> {
         if let Err(r) = input.validate() {
             return Ok(Err(r));
         }
@@ -698,10 +725,13 @@ impl Ledger {
                 let Some(item) = get_row(conn, id, at)? else {
                     return Ok(Err(Refusal::NotFound { entity: ENTITY, id }));
                 };
-                if let Err(r) = check_owner(&item, actor) {
-                    return Ok(Err(r));
-                }
                 let mut p = Payload::default();
+                if let Err(r) = check_owner(&item, actor) {
+                    if gone.is_none() || item.session.as_deref() != gone {
+                        return Ok(Err(r));
+                    }
+                    p.rest.insert("past_lease".into(), json!(gone));
+                }
                 if let Some(to) = input.status.as_ref().filter(|s| **s != item.status) {
                     if !transition_ok(&item.status, to) {
                         return Ok(Err(Refusal::InvalidInput(format!(
@@ -1745,6 +1775,49 @@ mod tests {
             .unwrap();
         assert_eq!(item.status, "active");
         assert!(item.updated_at.as_str() > T1, "{}", item.updated_at);
+    }
+
+    #[test]
+    fn a_done_passes_only_the_named_lease_of_a_merged_lane() {
+        let (_dir, ledger) = ledger();
+        let (a, sweep) = (pair("a", "s1"), pair("queue", "run"));
+        let id = create(&ledger, None, None).unwrap().id;
+        let claim = ClaimInput::default();
+        ledger
+            .work_claim(&a, id, &claim, None, false)
+            .unwrap()
+            .unwrap();
+        let input = UpdateInput {
+            pr_ref: Some("o/r#1".into()),
+            ..UpdateInput::default()
+        };
+        let update = ledger.work_update(&a, id, &input, None, None, false);
+        update.unwrap().unwrap();
+        let done = |gone| {
+            let input = HandoffInput {
+                summary: "s".into(),
+                status: Some("done".into()),
+                ..HandoffInput::default()
+            };
+            ledger.work_done_merged(&sweep, id, &input, gone).unwrap()
+        };
+        let held = |r: Result<Handoff, Refusal>| matches!(r, Err(Refusal::LeaseHeld { .. }));
+        assert!(held(done(Some("s1"))), "its PR is not merged");
+        let merged = crate::checks::MergedInput {
+            work: id,
+            pr: "o/r#1".into(),
+            merge_sha: "abcdef1".into(),
+            head: "1234567".into(),
+            merged_at: T1.into(),
+            patch_id: None,
+        };
+        ledger.work_merged(&sweep, &merged).unwrap().unwrap();
+        assert!(held(done(None)));
+        assert!(held(done(Some("s0"))), "another session took the lane");
+        let get = || ledger.work_get(id, T1).unwrap().unwrap();
+        assert_eq!(get().session.as_deref(), Some("s1"));
+        done(Some("s1")).unwrap();
+        assert_eq!((get().status.as_str(), get().session), ("done", None));
     }
 
     /// Access: over a live lease, owner-ui may pause the lane and do

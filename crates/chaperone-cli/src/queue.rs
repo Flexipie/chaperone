@@ -12,8 +12,8 @@ use serde_json::{Value, json};
 
 use crate::checks::refuse;
 use crate::cli::QueueCmd;
-use crate::output::{CliError, Meta, Outcome};
-use crate::work::{items, one, resolve_repo};
+use crate::output::{CliError, ErrorBody, Meta, Outcome};
+use crate::work::{items, one, resolve_repo, sweep_merged};
 
 const SPAWN_TIMEOUT: Duration = Duration::from_secs(600);
 /// `spawn`'s exit code when it cannot start any lane now: no plan has enough left.
@@ -125,9 +125,14 @@ pub fn run(
 }
 
 /// Starts what may start, each item at most once, and reads the queue again
-/// before each: a start takes long enough for it to change.
+/// before each: a start takes long enough for it to change. The merges
+/// GitHub made are recorded first: a lane they end makes room.
 fn start_all(ledger: &Ledger, db: &Path, actor: &Actor) -> Result<Outcome, CliError> {
     let _held = lock_queue(db)??;
+    let merges = match sweep_merged(ledger, actor, "chaperone queue run") {
+        Ok(swept) => swept,
+        Err(e) => json!({ "error": ErrorBody::from_cli(&e).message }),
+    };
     let (mut started, mut failed) = (Vec::new(), Vec::new());
     let mut tried = HashSet::new();
     let stopped = loop {
@@ -167,7 +172,9 @@ fn start_all(ledger: &Ledger, db: &Path, actor: &Actor) -> Result<Outcome, CliEr
         }
         failed.push(row);
     };
-    one(json!({ "started": started, "failed": failed, "stopped": stopped }))
+    one(json!({
+        "started": started, "failed": failed, "stopped": stopped, "merges": merges,
+    }))
 }
 
 /// Runs `spawn` for `item`. An error is why no item can start now.

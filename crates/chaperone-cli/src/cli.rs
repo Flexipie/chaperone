@@ -645,7 +645,8 @@ pub enum WorkCmd {
     /// The item's ledger, oldest first
     Events { id: i64 },
     /// Record that one of the item's PRs merged (for /merge). On v21 it
-    /// asks GitHub. The same PR again replays and writes nothing
+    /// asks GitHub. The same PR again replays and writes nothing. The owner
+    /// may name a PR from another branch, and it becomes the item's
     Merged {
         id: i64,
         /// owner/repo#N, a PR the item has held (on v21, from its branch)
@@ -668,8 +669,9 @@ pub enum WorkCmd {
     },
     /// Record the merges GitHub made (say, by its merge queue) on every
     /// open item with a PR, one gh call each: a merged PR as `work merged`
-    /// records it, then done or its agent told, as `merge` does. Open PRs
-    /// are left; closed ones listed. Skips an item the caller holds
+    /// records it, then done, or its agent told while it runs, as `merge`
+    /// does. Open PRs are left; closed ones listed. Skips an item the caller
+    /// holds. `queue run` does this on every pass
     SweepMerged {
         #[command(flatten)]
         actor: ActorArgs,
@@ -1286,7 +1288,8 @@ pub enum QueueCmd {
     /// Start what `queue next` lists, one after another, each with `spawn`
     /// from PATH. For the machine's timer (timers/). A second run at the same
     /// time is a conflict (exit 4). A start that fails is tried once more, by
-    /// the next run
+    /// the next run. First it records the merges GitHub made, as `work
+    /// sweep-merged` does
     Run {
         #[command(flatten)]
         actor: ActorArgs,

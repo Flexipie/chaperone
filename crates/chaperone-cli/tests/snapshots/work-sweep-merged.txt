@@ -1,4 +1,4 @@
-Record the merges GitHub made (say, by its merge queue) on every open item with a PR, one gh call each: a merged PR as `work merged` records it, then done or its agent told, as `merge` does. Open PRs are left; closed ones listed. Skips an item the caller holds
+Record the merges GitHub made (say, by its merge queue) on every open item with a PR, one gh call each: a merged PR as `work merged` records it, then done, or its agent told while it runs, as `merge` does. Open PRs are left; closed ones listed. Skips an item the caller holds. `queue run` does this on every pass
 
 Usage: chaperone work sweep-merged [OPTIONS]
 

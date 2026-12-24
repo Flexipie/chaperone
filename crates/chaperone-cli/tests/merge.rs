@@ -635,7 +635,8 @@ fn sweep_merged_records_what_github_merged() {
     assert_eq!(ids(&again["recorded"]), Vec::<i64>::new());
     assert_eq!(ids(&again["skipped"]), [2, 7]);
     assert_eq!(gh_calls(), 6 + 4);
-    assert_eq!(std::fs::read_to_string(&herdr_log).unwrap(), told);
+    let looked = format!("{told}agent list\n");
+    assert_eq!(std::fs::read_to_string(&herdr_log).unwrap(), looked);
     assert_eq!(events(2), events_2);
     assert_eq!(before, [events(3), events(4), events(5), events(6)]);
 
@@ -646,6 +647,170 @@ fn sweep_merged_records_what_github_merged() {
     assert_eq!(last["recorded"][0]["done_by"], "sweep");
     assert_eq!(gh_calls(), 10 + 4);
     assert_eq!(run("o", &["work", "get", "2"]).1["status"], "done");
+}
+
+/// Lanes 1.. of `o/r`, lane n held by agent `lane-n` on branch `b-n` with PR
+/// `o/r#n`, a fake `gh` that answers from `view-<n>.json` and a fake `herdr`
+/// that lists the agents of `agents.json` and prompts only those.
+struct Merges {
+    dir: tempfile::TempDir,
+}
+
+impl Merges {
+    fn new(lanes: i64) -> Merges {
+        let dir = tempfile::tempdir().unwrap();
+        let (bin, at) = (dir.path().join("bin"), dir.path());
+        std::fs::create_dir(&bin).unwrap();
+        for (name, body) in [
+            ("gh", format!("cat {at:?}/view-$3.json")),
+            (
+                "herdr",
+                format!(
+                    "[ $2 = list ] && exec cat {at:?}/agents.json\n\
+                     grep -q \"\\\"$3\\\"\" {at:?}/agents.json && echo $3 >> {at:?}/told"
+                ),
+            ),
+        ] {
+            std::fs::write(bin.join(name), format!("#!/bin/sh\n{body}\n")).unwrap();
+            let mode = std::os::unix::fs::PermissionsExt::from_mode(0o755);
+            std::fs::set_permissions(bin.join(name), mode).unwrap();
+        }
+        let m = Merges { dir };
+        m.ok("o", &["migrate"]);
+        for n in 1..=lanes {
+            let (who, id) = (format!("lane-{n}"), n.to_string());
+            let (branch, pr) = (format!("b-{n}"), format!("o/r#{n}"));
+            m.ok(&who, &["work", "create", "--title", "t", "--repo", "o/r"]);
+            m.ok(&who, &["work", "claim", &id, "--branch", &branch]);
+            m.set_pr(&who, &id, &pr);
+        }
+        m
+    }
+
+    fn run(&self, who: &str, args: &[&str]) -> (bool, Value) {
+        let path = std::env::var("PATH").unwrap();
+        let out = Command::new(BIN)
+            .arg("--db")
+            .arg(self.dir.path().join("ledger.db"))
+            .args(args)
+            .envs([("DAISY_AGENT", who), ("DAISY_SESSION", who)])
+            .env(
+                "PATH",
+                format!("{}:{path}", self.dir.path().join("bin").display()),
+            )
+            .output()
+            .unwrap();
+        let ok = out.status.success();
+        let v: Value = serde_json::from_slice(if ok { &out.stdout } else { &out.stderr }).unwrap();
+        (ok, v[if ok { "data" } else { "error" }].clone())
+    }
+
+    fn ok(&self, who: &str, args: &[&str]) -> Value {
+        let (ok, out) = self.run(who, args);
+        assert!(ok, "{args:?}: {out}");
+        out
+    }
+
+    fn set_pr(&self, who: &str, id: &str, pr: &str) {
+        let at = self.item(id)["updated_at"].as_str().unwrap().to_string();
+        let args = ["work", "update", id, "--pr", pr, "--expected-updated-at"];
+        self.ok(who, &[&args[..], &[&at]].concat());
+    }
+
+    fn item(&self, id: &str) -> Value {
+        self.ok("o", &["work", "get", id])
+    }
+
+    fn github(&self, pr: i64, state: &str, branch: &str) {
+        let v = json!({"state": state, "headRefName": branch, "headRefOid": "1234567abc",
+            "isCrossRepository": false, "mergeCommit": {"oid": "e".repeat(40)},
+            "mergedAt": "2026-12-08T10:00:00Z"});
+        std::fs::write(
+            self.dir.path().join(format!("view-{pr}.json")),
+            v.to_string(),
+        )
+        .unwrap();
+    }
+
+    fn agents(&self, list: &str) {
+        std::fs::write(self.dir.path().join("agents.json"), list).unwrap();
+    }
+}
+
+#[test]
+fn a_merged_lane_is_done_once_its_agent_is_gone() {
+    let m = Merges::new(3);
+    for n in 1..=3 {
+        m.github(n, "MERGED", &format!("b-{n}"));
+    }
+    // Lane 2's agent has another name in the lane's workspace.
+    let running = json!({"result": {"agents": [{"name": "lane-1", "workspace_id": "w"},
+        {"name": null, "workspace_id": "lane-2"}]}});
+    let statuses = || ["1", "2", "3"].map(|id| m.item(id)["status"].clone());
+    let sweep = || m.ok("sweep", &["work", "sweep-merged"]);
+
+    m.agents("not json");
+    let out = sweep();
+    assert_eq!(out["recorded"].as_array().unwrap().len(), 3, "{out}");
+    assert_eq!(statuses(), ["claimed"; 3], "a failed read shows none gone");
+    assert_eq!(sweep()["skipped"].as_array().unwrap().len(), 3);
+
+    m.agents(&running.to_string());
+    let out = sweep();
+    assert_eq!(out["recorded"][0]["work_id"], 3, "{out}");
+    assert_eq!(out["recorded"][0]["done_by"], "sweep");
+    assert_eq!(statuses(), ["claimed", "claimed", "done"]);
+    assert!(
+        !m.dir.path().join("told").exists(),
+        "told on recording only"
+    );
+    let rated = m.run("sweep", &["work", "rate", "3", "clean"]);
+    assert!(rated.0, "the sweeper never held the lane: {}", rated.1);
+}
+
+#[test]
+fn only_the_owner_records_a_pr_of_another_branch() {
+    let m = Merges::new(2);
+    m.agents(r#"{"result": {"agents": []}}"#);
+    m.github(1, "MERGED", "other");
+    let record = |who: &str, id: &str, pr: &str| {
+        let (ok, out) = m.run(who, &["work", "merged", id, "--pr", pr]);
+        (ok, out["message"].as_str().unwrap_or_default().to_string())
+    };
+    for agent in ["lane-1", "orchestrator"] {
+        let (ok, why) = record(agent, "1", "o/r#1");
+        assert!(!ok && why.contains("not the lane's branch b-1"), "{why}");
+    }
+    assert!(record("owner", "1", "o/r#1").0);
+
+    // Lane 2's PR was replaced, and its handoff still names the old one.
+    let handoff = m.dir.path().join("handoff.json");
+    let body = json!({"summary": "s", "status": "active", "next_action": "n",
+        "pull_request": "o/r#2", "brief": {"goal": "g"}});
+    std::fs::write(&handoff, body.to_string()).unwrap();
+    m.ok(
+        "lane-2",
+        &["work", "handoff", "2", handoff.to_str().unwrap()],
+    );
+    m.ok("lane-2", &["work", "release", "2"]);
+    m.github(2, "CLOSED", "b-2");
+    m.github(9, "OPEN", "other");
+    let (ok, why) = record("owner", "2", "o/r#9");
+    assert!(!ok && why == "o/r#9 is not merged on GitHub", "{why}");
+    assert_eq!(m.item("2")["pr_ref"], "o/r#2");
+    m.github(9, "MERGED", "other");
+    let (ok, why) = record("lane-2", "2", "o/r#9");
+    assert!(!ok && why == "o/r#9 is not the lane's PR o/r#2", "{why}");
+    assert!(record("owner", "2", "o/r#9").0);
+
+    m.ok("sweep", &["work", "sweep-merged"]);
+    for (id, pr) in [("1", "o/r#1"), ("2", "o/r#9")] {
+        let item = m.item(id);
+        assert_eq!(
+            (&item["status"], &item["pr_ref"]),
+            (&json!("done"), &json!(pr))
+        );
+    }
 }
 
 fn git_in(wt: &std::path::Path, args: &[&str]) -> String {

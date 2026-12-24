@@ -238,7 +238,7 @@ pub fn run(
             patch_id,
             actor,
         } => {
-            let actor = actor.resolve();
+            let actor = actor.or_owner();
             let item = ledger.work_get(id, &ledger.now()?)??;
             let stamped = item.pipeline_id.as_deref();
             if stamped.and_then(pipeline::by_id).is_some() {
@@ -265,7 +265,10 @@ pub fn run(
             };
             one(ledger.work_merged(&actor, &input)??)
         }
-        WorkCmd::SweepMerged { actor } => sweep_merged(ledger, &actor.resolve()),
+        WorkCmd::SweepMerged { actor } => {
+            let from = "chaperone work sweep-merged";
+            one(sweep_merged(ledger, &actor.resolve(), from)?)
+        }
         WorkCmd::Rate {
             id,
             rating,
@@ -562,8 +565,10 @@ fn source_text(item: &WorkItem, supplied: Option<Value>) -> Option<Value> {
 /// `work sweep-merged`: every open lane's PR as GitHub has it, read once
 /// each and in turn; one lane's failure is listed and the rest go on. A
 /// lane whose merge is recorded is not read again: its agent was told, or
-/// once its lease ends the sweep hands it off done.
-fn sweep_merged(ledger: &Ledger, actor: &Actor) -> Result<Outcome, CliError> {
+/// once that agent is gone or its lease ends the sweep hands it off done.
+/// `from` names the caller.
+pub fn sweep_merged(ledger: &Ledger, actor: &Actor, from: &str) -> Result<Value, CliError> {
+    let herdr = OsStr::new("herdr");
     let filter = WorkFilter::default();
     let (mut lanes, mut cursor) = (Vec::new(), None);
     loop {
@@ -585,37 +590,34 @@ fn sweep_merged(ledger: &Ledger, actor: &Actor) -> Result<Outcome, CliError> {
             && (&item.agent, &item.session) == (&actor.agent, &actor.session);
         let seen = match ledger.lane_page(id)?.merged {
             _ if held => Seen::Skipped("the caller holds the lane"),
-            Some(_) if item.lease_state == "active" => {
+            Some(_) if item.lease_state == "active" && !merge::agent_gone(herdr, &item) => {
                 Seen::Skipped("merge recorded; its agent hands off done")
             }
             Some(sha) => Seen::Merged(sha),
             None => sweep_one(ledger, actor, &item, &pr)?,
         };
-        let from = "chaperone work sweep-merged";
         match seen {
-            Seen::Merged(sha) => {
-                match merge::finish(ledger, actor, OsStr::new("herdr"), id, &pr, &sha, from) {
-                    Ok(done) => {
-                        let (done_by, told, tell_error, stopped) = match done {
-                            merge::Done::Was => ("already", false, None, None),
-                            merge::Done::HandedOff(stopped) => ("sweep", false, None, stopped),
-                            merge::Done::ByLane(told) => ("lane", told.is_ok(), told.err(), None),
-                        };
-                        let mut entry = json!({"work_id": id, "pr": pr, "merge_sha": sha,
+            Seen::Merged(sha) => match merge::finish(ledger, actor, herdr, id, &pr, &sha, from) {
+                Ok(done) => {
+                    let (done_by, told, tell_error, stopped) = match done {
+                        merge::Done::Was => ("already", false, None, None),
+                        merge::Done::HandedOff(stopped) => ("sweep", false, None, stopped),
+                        merge::Done::ByLane(told) => ("lane", told.is_ok(), told.err(), None),
+                    };
+                    let mut entry = json!({"work_id": id, "pr": pr, "merge_sha": sha,
                             "done_by": done_by, "told": told, "tell_error": tell_error});
-                        put_stopped(&mut entry, stopped);
-                        recorded.push(entry);
-                    }
-                    Err(error) => errors.push(json!({"work_id": id, "pr": pr, "error": error})),
+                    put_stopped(&mut entry, stopped);
+                    recorded.push(entry);
                 }
-            }
+                Err(error) => errors.push(json!({"work_id": id, "pr": pr, "error": error})),
+            },
             Seen::Open => open.push(entry),
             Seen::Closed => closed.push(entry),
             Seen::Skipped(why) => skipped.push(json!({"work_id": id, "pr": pr, "why": why})),
             Seen::Failed(error) => errors.push(json!({"work_id": id, "pr": pr, "error": error})),
         }
     }
-    one(
+    Ok(
         json!({"recorded": recorded, "open": open, "closed": closed, "skipped": skipped,
         "errors": errors}),
     )
@@ -645,7 +647,7 @@ fn sweep_one(ledger: &Ledger, actor: &Actor, item: &WorkItem, pr: &str) -> Resul
     Ok(match v["state"].as_str() {
         Some("OPEN") => Seen::Open,
         Some("CLOSED") => Seen::Closed,
-        _ => match record_viewed(ledger, actor, item, pr, &v, None) {
+        _ => match record_viewed(ledger, actor, item, pr, &v, None, false) {
             Ok(Ok(_)) => Seen::Merged(v["mergeCommit"]["oid"].as_str().unwrap_or_default().into()),
             Ok(Err(r)) | Err(CliError::Refused(r)) => Seen::Failed(format!("refused: {r}")),
             Err(e) => return Err(e),
@@ -658,6 +660,7 @@ fn sweep_one(ledger: &Ledger, actor: &Actor, item: &WorkItem, pr: &str) -> Resul
 /// merge commit, head and time are GitHub's. A lane with a `pr_ref` records
 /// only that PR. A lane with none takes the PR as its `pr_ref` only once the
 /// ledger refuses it for never held alone, so any other refusal leaves it.
+/// The owner may name a PR of any branch, which becomes the lane's.
 fn merged_on_github(
     ledger: &Ledger,
     actor: &Actor,
@@ -669,15 +672,16 @@ fn merged_on_github(
         Some(ref_) if work::pr_ref_ok(pr) => ref_,
         _ => return Err(refuse(format!("--pr must be owner/repo#N, got {pr}"))),
     };
+    let owner = ledger.is_owner(actor, item.id)?;
     if let Some(held) = item
         .pr_ref
         .as_deref()
-        .filter(|h| !h.eq_ignore_ascii_case(pr))
+        .filter(|h| !owner && !h.eq_ignore_ascii_case(pr))
     {
         return Err(refuse(format!("{pr} is not the lane's PR {held}")));
     }
     let v = pr_view(repo, n).map_err(CliError::Internal)?;
-    record_viewed(ledger, actor, item, pr, &v, patch_id)
+    record_viewed(ledger, actor, item, pr, &v, patch_id, owner)
 }
 
 /// `gh pr view` of PR `n` in `repo`, with what a merge record needs.
@@ -689,7 +693,8 @@ fn pr_view(repo: &str, n: &str) -> Result<Value, String> {
 }
 
 /// Records `pr` of the lane as merged from GitHub's answer `v` once it is
-/// in the lane's repo, from its branch and merged.
+/// in the lane's repo, merged and, unless the `owner` named it, from the
+/// lane's branch.
 fn record_viewed(
     ledger: &Ledger,
     actor: &Actor,
@@ -697,6 +702,7 @@ fn record_viewed(
     pr: &str,
     v: &Value,
     patch_id: Option<String>,
+    owner: bool,
 ) -> Result<Result<Recorded, Refusal>, CliError> {
     let repo = pr.rsplit_once('#').map_or(pr, |(r, _)| r);
     let (lane_repo, lane_branch) = (
@@ -712,7 +718,7 @@ fn record_viewed(
         format!("is not in the lane's repo {lane_repo}")
     } else if v["isCrossRepository"] != json!(false) {
         "has its head in another repository on GitHub".into()
-    } else if item.branch.as_deref() != Some(branch) {
+    } else if !owner && item.branch.as_deref() != Some(branch) {
         format!("has head branch {branch} on GitHub, not the lane's branch {lane_branch}")
     } else if v["state"] != "MERGED" {
         "is not merged on GitHub".into()
@@ -727,14 +733,22 @@ fn record_viewed(
         patch_id,
         ..merge::merged_input(item.id, pr, head, v)
     };
+    let take = || {
+        let take = UpdateInput {
+            pr_ref: Some(pr.into()),
+            ..UpdateInput::default()
+        };
+        ledger.work_update(actor, item.id, &take, None, None, false)
+    };
+    let held = item.pr_ref.as_deref();
     Ok(match ledger.work_merged(actor, &input)? {
         Err(Refusal::InvalidInput(m)) if m == never_held(item.id, pr) => {
-            let take = UpdateInput {
-                pr_ref: Some(pr.into()),
-                ..UpdateInput::default()
-            };
-            ledger.work_update(actor, item.id, &take, None, None, false)??;
+            take()??;
             ledger.work_merged(actor, &input)?
+        }
+        Ok(r) if owner && !held.is_some_and(|h| h.eq_ignore_ascii_case(pr)) => {
+            take()??;
+            Ok(r)
         }
         r => r,
     })
