@@ -341,7 +341,9 @@ pub enum Cmd {
     /// `pr.merged`, then the done handoff unless the lane's lease is
     /// live and its agent runs, when `herdr agent prompt` tells it to hand
     /// off done.
-    /// Refused from any session or agent that has held the lane
+    /// Refused from any session or agent that has held the lane, on
+    /// a person's unresolved thread and on an unread required review; `warnings`
+    /// name other open PRs on the same files and the deploy order
     Merge {
         #[arg(long)]
         work: i64,
@@ -355,6 +357,10 @@ pub enum Cmd {
         /// Rate the lane once merged, as `work rate` does
         #[arg(long, value_parser = PossibleValuesParser::new(RATINGS))]
         rating: Option<String>,
+        /// Merge over people's unresolved review threads, with why, one line:
+        /// kept in the ledger. The owner's only
+        #[arg(long, value_name = "WHY")]
+        despite_threads: Option<String>,
         #[command(flatten)]
         by: ByArgs,
         #[command(flatten)]

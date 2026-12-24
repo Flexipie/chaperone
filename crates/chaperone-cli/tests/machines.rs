@@ -114,21 +114,25 @@ impl Setup {
     }
 
     fn verdict(&self, machine: &str, head: &str) {
+        let diff = json!({"check": "diff", "outcome": "ran", "head_sha": head,
+            "required_reviews": [], "producer": {"kind": "harness"}});
         let verdict = json!({"check": "merge_verdict", "outcome": "ran", "head_sha": head,
             "decision": "yes", "producer": {"kind": "harness"}});
-        let yes = Mutation::Event {
-            kind: EventKind::CheckFinished,
-            lane_id: Some(1),
-            spec_id: None,
-            payload: serde_json::from_value(verdict).unwrap(),
-        };
         let who = Actor {
             agent: Some("verdict".into()),
             session: Some("verdict".into()),
         };
         let ledger = Ledger::open(&self.path(machine).join("ledger.db")).unwrap();
         let at = ledger.now().unwrap();
-        ledger.apply(&who, None, &at, yes).unwrap();
+        for payload in [diff, verdict] {
+            let check = Mutation::Event {
+                kind: EventKind::CheckFinished,
+                lane_id: Some(1),
+                spec_id: None,
+                payload: serde_json::from_value(payload).unwrap(),
+            };
+            ledger.apply(&who, None, &at, check).unwrap();
+        }
     }
 
     fn inbox(&self) -> String {

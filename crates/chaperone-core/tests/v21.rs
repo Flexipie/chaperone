@@ -129,7 +129,7 @@ fn ready_climbs_lean2_s_row() {
             None,
             None,
             "t",
-            &|| Ok(()),
+            &|_| Ok(()),
         );
         m.unwrap().err()
     };
@@ -510,7 +510,7 @@ fn merge_head_is_a_prefix_of_the_handoff_head() {
             Some(head),
             None,
             "t",
-            &|| Ok(()),
+            &|_| Ok(()),
         );
         m.unwrap().err().unwrap()
     };

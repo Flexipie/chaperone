@@ -16,7 +16,7 @@
 # - Up to two fixes, each rechecked (`rechecks = 2`), then ready whatever is left, with no
 #   owner waiver: half of v21's owner stops were the harness asking the owner to waive its own
 #   rules, and lanes with 4+ review rounds burned 51% of tokens. Once the lane gets no more
-#   review sessions (`review.spent`: its fresh reviews used and no recheck due), ready no
+#   reviews of its change (`review.spent`: its fresh reviews used and no recheck due), ready no
 #   longer needs `no_blocking_findings` or a yes: the verdict stays `no` and the PR body lists
 #   the findings still open, for the owner to judge at merge. The lane may not dispute or defer
 #   a review finding, which would spend the rechecks unfixed; the recheck prompt
@@ -96,7 +96,8 @@ id = "review_complete"
 fn = "eq"
 args = { field = "review.complete", value = true }
 
-# No review session will run for the lane again: a new commit only carries its newest review.
+# No review of the whole change will run for the lane again: a new commit only gets the lenses
+# the repo requires, or carries its newest review.
 [[gate]]
 id = "review_spent"
 fn = "eq"

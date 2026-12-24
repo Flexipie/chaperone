@@ -21,7 +21,11 @@ pub use self::handoff::{
 };
 pub use self::lane_page::{GateRow, Gates, LanePage, LaneStory, Plan, Question};
 pub use self::lanes::LaneRow;
-pub use self::merge_page::{CI, Mark, MergePage, PEOPLE, Point, Section, WHAT, WORDING};
+pub(crate) use self::merge_page::unread_reviews;
+pub use self::merge_page::{
+    CI, DEPLOY, GITHUB, Mark, MergePage, OVERLAP, PEOPLE, Point, Section, WHAT, WORDING,
+    deploy_order,
+};
 pub use self::step::Progress;
 use crate::cursor::{self, Cursor, Page};
 use crate::engine;

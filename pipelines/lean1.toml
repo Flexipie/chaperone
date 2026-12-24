@@ -18,7 +18,8 @@
 #   and its no stays no. The lane defers what it left open, which the PR body lists, and may
 #   defer nothing before it. An `owner:` finding cannot be deferred: it stays the owner's; one
 #   the recheck rules fixed is still listed for the owner to confirm. Every other later commit
-#   carries the newest complete review (`carried_by` `after_review`, no session) with the code
+#   runs only the lenses the repo requires (#532), or with none carries the newest complete
+#   review (`carried_by` `after_review`, no session) with the code
 #   lines changed since (`code_lines_after_review`). No `dispute_attempts`, so a dispute is the
 #   owner's too.
 # - No PR reviewer (#377): no `pr_review_labelled`; on lanes its findings were labelled 15

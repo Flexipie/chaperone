@@ -14,7 +14,7 @@ use crate::ledger::{Actor, Checked, Ledger, LedgerError, held_by};
 use crate::pipeline::sha_prefix_eq;
 use crate::procs::{self, Stopped};
 use crate::risk::orchestrates;
-use crate::work::{HandoffInput, WorkItem};
+use crate::work::{HandoffInput, WorkItem, unread_reviews};
 
 /// How long one gh or herdr call may take.
 const CLI_TIMEOUT: Duration = Duration::from_secs(30);
@@ -77,7 +77,7 @@ pub fn merge(
     head: Option<&str>,
     by: Option<&str>,
     from: &str,
-    held: &dyn Fn() -> Result<(), String>,
+    held: &dyn Fn(&str) -> Result<(), String>,
 ) -> Result<Result<Option<Merged>, String>, String> {
     let read = |e: LedgerError| e.to_string();
     if actor.session.is_none() {
@@ -162,7 +162,12 @@ pub fn merge(
             {
                 return not(format!("{pr} {why}"));
             }
-            if let Err(why) = held() {
+            if doc.is_some()
+                && let Some(why) = unread_reviews(ledger, work, handed).map_err(read)?
+            {
+                return not(why);
+            }
+            if let Err(why) = held(&oid) {
                 return not(why);
             }
             let queue = merge_queue(&cli, repo, n)?;

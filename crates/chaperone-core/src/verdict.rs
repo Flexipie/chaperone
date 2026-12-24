@@ -612,22 +612,27 @@ pub fn from_review(
     )?;
     let p: Payload = serde_json::from_str(&payload).map_err(io::Error::other)?;
     let mut said = p.rest.get("verdict").cloned().unwrap_or_default();
-    let after = p.rest.get("carried_by") == Some(&json!("after_review"));
+    let carried = p.rest.get("carried_by") == Some(&json!("after_review"));
+    let alone = p.rest.get(review::VERDICT_FROM).and_then(Value::as_i64);
+    let after = carried || alone.is_some();
     input.fields.extend(read(harness));
     input.fields.extend([
         ("from_review".into(), json!(review)),
         ("after_review".into(), json!(after)),
     ]);
     if after {
-        let from = p.rest.get("carried_from").and_then(Value::as_i64);
+        let from = alone.or(p.rest.get("carried_from").and_then(Value::as_i64));
         let at: String = ledger.conn().query_row(
             "SELECT json_extract(payload_json, '$.head_sha') FROM events WHERE id = ?1",
             [from],
             |r| r.get(0),
         )?;
         let decided = said["decision"].as_str().unwrap_or_default().to_string();
-        let prefix =
-            format!("Reviewed at {at}, which said {decided}; commits after it are not rechecked.");
+        let since = match carried {
+            true => "commits after it are not rechecked",
+            false => "only the required reviews read the commits after it",
+        };
+        let prefix = format!("Reviewed at {at}, which said {decided}; {since}.");
         prefix_why(&mut said, &prefix);
     }
     let fresh = ["rechecked_from", "carried_from"]
@@ -644,6 +649,21 @@ pub fn from_review(
             "The review said no; every blocking finding it raised is settled since: {}.",
             settled.join(", ")
         );
+        prefix_why(&mut said, &prefix);
+    }
+    let lenses = p.rest.get("lenses").and_then(Value::as_array);
+    let lenses = lenses.into_iter().flatten();
+    let lenses = lenses.filter_map(|l| l["lens"].as_str().filter(|l| *l != review::LEAN));
+    let lenses: Vec<_> = lenses.map(|l| format!("{l}-")).collect();
+    let open = harness.shown["blocking_findings"].as_array();
+    let open = open.into_iter().flatten().filter(|f| {
+        let key = f["key"].as_str().unwrap_or_default();
+        lenses.iter().any(|l| key.starts_with(l))
+    });
+    let open: Vec<_> = open.filter_map(|f| f["title"].as_str()).collect();
+    if said["decision"] == "yes" && !open.is_empty() {
+        said["decision"] = json!("no");
+        let prefix = format!("A required review still blocks: {}.", open.join(", "));
         prefix_why(&mut said, &prefix);
     }
     if let Value::Object(said) = said {
