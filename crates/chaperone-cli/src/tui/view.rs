@@ -1595,6 +1595,9 @@ fn checks(out: &mut Prose, s: &LaneStory) {
     if !s.checks.is_empty() {
         out.head("Checks");
     }
+    for cost in &s.costs {
+        out.point("·".into(), cost, Style::new());
+    }
     for c in s.checks.iter().rev() {
         let said = [&c.decision, &c.result, &c.outcome]
             .into_iter()

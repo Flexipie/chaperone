@@ -71,6 +71,14 @@ and the result it must give. Write each as `case <id> (test)`, `case <id> (run)`
 prints a line that is just `case <id>`) or `case <id> (hand: <why neither can show it>)`. A
 docs-only change has none.
 
+When the change will touch Convex (a function, index or cron under `convex/`, or a client's use of
+one), the plan also has a `Convex cost` part, by the repo's own documents on Convex cost and limits
+where it has them. For each query, mutation, action, cron and subscription it adds or alters: documents
+and bytes read and written per run at the worst size production can reach, how often it runs and
+what wakes it, now and after. The bar is better, or no worse. Where it costs more, name the cost,
+why the issue needs it and the cheaper way you ruled out: `verify` reviews this beside the main review
+(lean6), and a regression the plan does not name blocks.
+
 `chaperone check run plan --work $2 --file "$G/plan.md"` stores the plan and its cases; the
 review reads them. Run it again only after a real change to the plan, before any code. If it
 is refused because code is already committed, go on without it.
@@ -111,7 +119,10 @@ The review reads the smoke on the commit and judges whether it shows the goal. R
 code through the entry point a user or production uses (the command, the route, the screen),
 on this worktree's own setup, never production. Show the result the done-when promises (the
 value, the state, the message), not only that nothing failed, and that the flow next to it
-still works; reach each new branch (a cap, a deadline, a fallback) through its real caller.
+still works; reach each new branch (a cap, a deadline, a fallback) through its real caller. For a
+changed Convex read the lane's local backend can run, print the documents and bytes it reads
+before (the base's code) and after, on the same seeded data; without that the review calls its
+numbers an estimate.
 
 A new commit whose change since the last passing smoke is no code, or only test files, carries
 that smoke: record nothing. Under 20 changed code lines since the last passing smoke, when that

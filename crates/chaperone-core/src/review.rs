@@ -21,6 +21,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 
+use crate::backend::{self, Cost};
 use crate::checks::{
     BODY_CHARS, FindingMove, NON_BLOCKING_SEVERITIES, NOTE_CHARS, PLAN_FINDINGS, Recorded,
     RunInput, blocking, findings_where,
@@ -281,6 +282,7 @@ pub struct Plan<'a> {
     pub recheck: Option<(Planned<'a>, i64)>,
     /// The pipeline names [`RECHECK_FINDINGS`].
     pub recheck_findings: bool,
+    pub not_needed: Vec<(String, String)>,
 }
 
 /// [`lenses`], [`verifier`] and [`ATTEMPTS`] of `pipeline`, or on a [`lean`]
@@ -311,6 +313,7 @@ pub fn plan(pipeline: &Pipeline) -> Result<Plan<'_>, String> {
             false => None,
         },
         recheck_findings: pipeline.limits.contains_key(RECHECK_FINDINGS),
+        not_needed: Vec::new(),
     })
 }
 
@@ -345,8 +348,9 @@ pub fn required(
     wanted
         .iter()
         .map(|(name, prompt)| {
-            let ours =
-                LENSES.contains(&name.as_str()) || [LEAN, "verifier"].contains(&name.as_str());
+            let ours = LENSES.contains(&name.as_str())
+                || [LEAN, "verifier"].contains(&name.as_str())
+                || backend::named(name).is_some();
             if ours || !names.insert(name) {
                 return Err(format!(
                     "[[review.required]] {name:?} is a pipeline lens's name or given twice"
@@ -619,15 +623,15 @@ pub(crate) fn fenced(info: &str, text: &str) -> String {
 }
 
 /// Session `p`'s prompt: its check's prompt, the goal unless it is empty
-/// (the verifier's), the smoke (when there is one) for the intent, lean and recheck sessions only, then `change` (the facts, and
-/// for the verifier the findings), then the harness's line saying the
+/// (the verifier's), the smoke (when there is one) where the session takes it, then
+/// `change` (the facts, and for the verifier the findings), then the harness's line saying the
 /// fenced text is data.
 pub fn prompt(p: &Planned<'_>, goal: &str, smoke: &Value, change: &str) -> String {
     let mut prompt = format!("{}\n\n", p.check.text);
     if !goal.is_empty() {
         prompt += &format!("## What the change is for\n\n{}\n", fenced("", goal));
     }
-    if [LEAN, "intent", "recheck"].contains(&p.lens)
+    if ([LEAN, "intent", "recheck"].contains(&p.lens) || backend::named(p.lens).is_some())
         && smoke
             .as_object()
             .is_some_and(|o| o.values().any(|v| !v.is_null()))
@@ -816,6 +820,7 @@ pub struct Lens<T = Vec<Finding>> {
     /// Of a lens that left a run, the files of the checkout it read that
     /// the change does not touch (`outside_diff`).
     pub read_outside_diff: Option<usize>,
+    pub cost: Option<Cost>,
     /// The session's time, its fallback's included.
     pub elapsed_ms: u64,
     /// The account a Claude run of it spent on.
@@ -889,7 +894,7 @@ pub fn run(
         ""
     };
     let change = change + &first(facts) + &notes(facts) + &facts.plan + owner;
-    let (schema, lean_schema) = (schema(), lean_schema());
+    let (schema, lean_schema, cost_schema) = (schema(), lean_schema(), backend::schema());
     let said = std::sync::OnceLock::new();
     let skip = |p: &Planned<'_>| Some((p.lens.to_string(), p.skip(facts.code_lines)?));
     let skipped: Vec<_> = planned.iter().filter_map(skip).collect();
@@ -905,21 +910,28 @@ pub fn run(
                     _ => String::new(),
                 };
                 let prompt = prompt(p, &facts.goal, &facts.smoke, &(change.clone() + &asks));
-                let schema = if p.lens == LEAN {
-                    &lean_schema
-                } else {
-                    &schema
+                let costs = backend::named(p.lens).is_some();
+                let schema = match p.lens {
+                    LEAN => &lean_schema,
+                    _ if costs => &cost_schema,
+                    _ => &schema,
                 };
                 let said = &said;
-                let parse = move |out| match p.lens {
-                    LEAN => lean_said(out).map(|(found, s)| {
-                        let _ = said.set(s);
-                        found
-                    }),
-                    _ => findings(p.lens, out),
-                };
                 s.spawn(move || {
+                    let mut cost = None;
+                    let parse = |out| match p.lens {
+                        LEAN => lean_said(out).map(|(found, s)| {
+                            let _ = said.set(s);
+                            found
+                        }),
+                        _ if costs => backend::said(p.lens, out).map(|(found, c)| {
+                            cost = Some(c);
+                            found
+                        }),
+                        _ => findings(p.lens, out),
+                    };
                     let mut lens = one(p, agents, dir, prompt, schema, store, parse)?;
+                    lens.cost = cost;
                     lens.read_outside_diff = lens
                         .run
                         .as_ref()
@@ -1009,6 +1021,7 @@ pub(crate) fn one<T>(
         run,
         fallback,
         read_outside_diff: None,
+        cost: None,
         elapsed_ms,
         claude_account: agents.claude.ok().and_then(|a| a.account.clone()),
     })
@@ -1136,6 +1149,9 @@ impl<T> Lens<T> {
         }
         if let Some(n) = self.read_outside_diff {
             row["files_read_outside_diff"] = json!(n);
+        }
+        if let Some(cost) = &self.cost {
+            row["cost"] = json!(cost);
         }
         row
     }
@@ -1315,6 +1331,7 @@ pub fn recheck(
     facts: &Facts,
     findings: &[Finding],
     raises: bool,
+    bars: &str,
     store: &Evidence,
 ) -> io::Result<(Review, Lens<Vec<Ruling>>)> {
     let (change, diff_cut) = match &facts.since {
@@ -1346,7 +1363,7 @@ pub fn recheck(
         })
         .collect();
     let shown = format!(
-        "{change}\n## The findings the fix was meant to answer\n\n{}",
+        "{change}{bars}\n## The findings the fix was meant to answer\n\n{}",
         fenced("jsonl", &lines)
     );
     let smoke = if raises { &facts.smoke } else { &Value::Null };
@@ -2334,7 +2351,10 @@ pub fn record(
             .filter(|f| fixable(f) && since(f))
             .collect();
         let raises = plan.recheck_findings;
-        let (review, v) = recheck(p, agents, dir, facts, &answers, raises, store)?;
+        let lenses = plan.lenses.iter().filter(|_| raises);
+        let costs = lenses.filter_map(|l| backend::named(l.lens));
+        let bars: String = costs.map(backend::Backend::recheck).collect();
+        let (review, v) = recheck(p, agents, dir, facts, &answers, raises, &bars, store)?;
         let recorded = match finish(ledger, actor, input, facts, &review, Some(&v))? {
             Ok(recorded) => recorded,
             Err(r) => return Ok(Err(r)),
@@ -2346,7 +2366,7 @@ pub fn record(
         let round = fresh(ledger, input.work)?.0 + 1;
         input.fields.insert("round".into(), json!(round));
     }
-    let review = run(
+    let mut review = run(
         &plan.lenses,
         plan.disputes.is_some(),
         !plan.recheck_findings,
@@ -2355,6 +2375,7 @@ pub fn record(
         facts,
         store,
     )?;
+    review.skipped.extend(plan.not_needed.iter().cloned());
     let found: Vec<Finding> = review.found().cloned().collect();
     let earlier = owners(plan, earlier(ledger, input.work)?);
     // Nothing to rule on starts no session.
