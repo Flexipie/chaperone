@@ -147,10 +147,26 @@ pub(crate) fn decide(
 /// denial key and the derived attention key, so a retry with nothing new on
 /// the lane replays.
 pub(crate) fn newest_fact_event(conn: &Connection, lane_id: i64) -> rusqlite::Result<Option<i64>> {
+    newest_fact(conn, lane_id, "")
+}
+
+/// [`newest_fact_event`], less the `lane.updated` that sets an `api: `
+/// blocker and the one that lifts it: a failing lane has not moved.
+pub(crate) fn newest_move(conn: &Connection, lane_id: i64) -> rusqlite::Result<Option<i64>> {
+    let api = "AND NOT (kind = 'lane.updated' AND (
+         coalesce(json_extract(payload_json, '$.changed.blocker.to'), '') LIKE 'api: %'
+         OR (coalesce(json_extract(payload_json, '$.changed.blocker.from'), '') LIKE 'api: %'
+             AND json_extract(payload_json, '$.changed.blocker.to') IS NULL)))";
+    newest_fact(conn, lane_id, api)
+}
+
+fn newest_fact(conn: &Connection, lane_id: i64, and: &str) -> rusqlite::Result<Option<i64>> {
     conn.query_row(
-        "SELECT id FROM events WHERE lane_id = ?1 AND kind NOT IN
-           ('gate.denied', 'usage.reported', 'pr.merged', 'attention.recorded')
-         ORDER BY id DESC LIMIT 1",
+        &format!(
+            "SELECT id FROM events WHERE lane_id = ?1 AND kind NOT IN
+               ('gate.denied', 'usage.reported', 'pr.merged', 'attention.recorded') {and}
+             ORDER BY id DESC LIMIT 1"
+        ),
         [lane_id],
         |r| r.get(0),
     )

@@ -1,0 +1,484 @@
+//! `chaperone brief`, `orchestrate` and `decide` (#491): one orchestrator
+//! session per repo, kept in herdr, started and woken from the ledger alone.
+
+use std::ffi::OsStr;
+use std::path::Path;
+use std::time::Duration;
+
+use chaperone_core::checks::{AskInput, AttentionInput, NOTE_CHARS};
+use chaperone_core::child;
+use chaperone_core::ledger::{Actor, Ledger, Refusal, lock_orchestrators};
+use chaperone_core::merge::prompt_agent;
+use chaperone_core::orchestrators::Orchestrator;
+use serde::Serialize;
+use serde_json::{Value, json};
+
+use crate::checks::refuse;
+use crate::cli::ActorArgs;
+use crate::inbox::{lane_row, question_line, unbroken, waits};
+use crate::lanes::herdr_agents;
+use crate::output::{CliError, ErrorBody, Outcome};
+use crate::work::{one, resolve_repo, value};
+
+const MAX_CONTEXT: u32 = 150_000;
+/// The lines a section of the page shows.
+const SECTION: usize = 20;
+const DECISIONS: usize = 10;
+const HERDR_TIMEOUT: Duration = Duration::from_secs(70);
+
+/// Something that waits for the orchestrator's judgement. The id stays the
+/// same while it does, and is new when it does again.
+#[derive(Serialize)]
+struct Thing {
+    id: String,
+    line: String,
+}
+
+#[derive(Serialize)]
+struct Brief {
+    repo: String,
+    session: Option<String>,
+    judge: Vec<Thing>,
+    /// The questions only the owner answers.
+    owner: Vec<String>,
+    lanes: Vec<String>,
+    queue: Vec<String>,
+    limits: Vec<String>,
+    decisions: Vec<String>,
+}
+
+fn switched_on(ledger: &Ledger, repo: &str) -> Result<Option<Orchestrator>, CliError> {
+    let mut all = ledger.orchestrators()?.into_iter();
+    Ok(all.find(|o| o.repo.eq_ignore_ascii_case(repo)))
+}
+
+fn read(ledger: &Ledger, repo: &str) -> Result<Brief, CliError> {
+    let on = switched_on(ledger, repo)?;
+    let repo = on.as_ref().map_or(repo, |o| &o.repo);
+    let queue = ledger.queue()?;
+    let ours = |r: &str| r.eq_ignore_ascii_case(repo);
+    let running = queue.running.iter();
+    let running = running.filter(|r| r.repo.as_deref().is_some_and(ours));
+    let ids: Vec<i64> = running.map(|r| r.work_id).collect();
+    let mut things = Vec::new();
+    let mut thing = |id: String, line: &str| -> Result<(), CliError> {
+        if !ledger.orchestrator_decided(&id)? {
+            let line = unbroken(line);
+            things.push(Thing { id, line });
+        }
+        Ok(())
+    };
+    let mut owner = Vec::new();
+    let mut questions = ledger.questions(None)?;
+    questions.retain(|q| ids.contains(&q.work_id));
+    let mut decisions: Vec<String> = questions
+        .extract_if(.., |q| q.answer.is_some())
+        .filter_map(|q| {
+            let a = q.answer?;
+            let (id, asked) = (q.id, q.question);
+            Some(format!(
+                "{}  question:{id}  the {}: {}  (asked: {asked})",
+                a.at, a.by, a.text
+            ))
+        })
+        .collect();
+    for q in &questions {
+        match q.to.as_str() {
+            "owner" => owner.push(question_line(q)),
+            _ => thing(format!("question:{}", q.id), &question_line(q))?,
+        }
+    }
+    let mut lanes = Vec::new();
+    for lane in ledger.lanes(&ledger.now()?, false, None)? {
+        let w = &lane.item;
+        if !ids.contains(&w.id) {
+            continue;
+        }
+        let next = w.next_action.as_deref().unwrap_or_default();
+        lanes.push(lane_row(&lane, &format!("work {}  {}", w.id, w.status), Some(next)).1);
+        let asked = questions.iter().any(|q| q.work_id == w.id);
+        if let Some(board) = lane.board.as_ref().filter(|b| b.ready) {
+            let handed = board
+                .handoff
+                .as_ref()
+                .and_then(|h| h.handoff.commit.as_deref());
+            let risk = ledger.risk(w.id, handed.unwrap_or_default())?;
+            let merges = match risk.tier > risk.orchestrator {
+                true => "only the owner merges it",
+                false => "yours to merge",
+            };
+            let why = format!(
+                "{}  {} risk, {merges}",
+                w.pr_ref.as_deref().unwrap_or("no PR"),
+                risk.tier.name()
+            );
+            let id = format!("ready:{}:{}", w.id, w.updated_at);
+            thing(id, &lane_row(&lane, "ready", Some(&why)).1)?;
+        } else if let Some((state, why, since)) = waits(ledger, &lane, asked)? {
+            let id = format!("stuck:{}:{since}", w.id);
+            thing(id, &lane_row(&lane, state, Some(&why)).1)?;
+        }
+    }
+    for (work, pr) in ledger.orchestrator_merges(repo)? {
+        thing(
+            format!("merged:{work}:{pr}"),
+            &format!("you merged {pr}: say why"),
+        )?;
+    }
+    let mut queued = Vec::new();
+    for item in queue.items.iter().filter(|i| ours(&i.repo)) {
+        let label = item.label.as_deref().map(|l| format!("  [{l}]"));
+        let label = label.unwrap_or_default();
+        let id = format!("queued:{}:{}", item.key, item.added_at);
+        thing(id, &format!("new in the queue  {}{label}", item.key))?;
+        let waiting = item.waiting.as_deref().unwrap_or("may start now");
+        queued.push(format!("{}{label}  {waiting}", item.key));
+    }
+    let limit = |n: Option<&u32>| n.map_or("not set".into(), u32::to_string);
+    let mut limits = vec![
+        format!(
+            "lanes at once on this machine: {}, running: {}",
+            limit(queue.limits.machine.as_ref()),
+            queue.running.len()
+        ),
+        format!(
+            "lanes at once in this repo: {}, running: {}",
+            limit(queue.limits.repos.get(&repo.to_lowercase())),
+            ids.len()
+        ),
+    ];
+    limits.push(match queue.repos.get(&repo.to_lowercase()) {
+        Some(on) => format!("ready PRs: {} of {}", on.ready, on.ready_cap),
+        None => "the queue starts nothing in this repo: it is not switched on".into(),
+    });
+    limits.extend(queue.paused.then(|| "the queue is paused".into()));
+    let decided = ledger.orchestrator_decisions(repo, DECISIONS)?.into_iter();
+    decisions.extend(decided.map(|d| format!("{}  {}  {}", d.at, d.about, d.why)));
+    decisions.sort_by(|a, b| b.cmp(a));
+    decisions.truncate(DECISIONS);
+    Ok(Brief {
+        repo: repo.into(),
+        session: on.as_ref().and_then(|o| o.session.clone()),
+        judge: things,
+        owner,
+        lanes,
+        queue: queued,
+        limits,
+        decisions,
+    })
+}
+
+pub fn brief(ledger: &Ledger, repo: String, as_json: bool) -> Result<Outcome, CliError> {
+    let brief = read(ledger, &resolve_repo(repo)?)?;
+    if as_json {
+        return one(value(brief)?);
+    }
+    let session = brief.session.as_deref().unwrap_or("none");
+    let mut out = vec![format!("{}, orchestrator session: {session}", brief.repo)];
+    let judge = brief.judge.iter().map(|t| format!("{}  {}", t.id, t.line));
+    for (title, lines) in [
+        ("To judge", judge.collect()),
+        ("Questions for the owner", brief.owner),
+        ("Lanes", brief.lanes),
+        ("Queue", brief.queue),
+        ("Limits", brief.limits),
+        ("Newest decisions", brief.decisions),
+    ] {
+        out.push(format!("\n{title} ({}):", lines.len()));
+        out.extend(
+            lines
+                .iter()
+                .take(SECTION)
+                .map(|l| format!("  {}", unbroken(l))),
+        );
+        if let Some(more @ 1..) = lines.len().checked_sub(SECTION) {
+            out.push(format!("  and {more} more: --json lists them"));
+        }
+    }
+    Ok(Outcome::Lines(out))
+}
+
+pub fn run(
+    ledger: &Ledger,
+    db: &Path,
+    repo: String,
+    max_context: Option<u32>,
+    off: bool,
+    actor: &ActorArgs,
+) -> Result<Outcome, CliError> {
+    let actor = actor.or_owner();
+    let checkout = std::fs::canonicalize(&repo).ok().filter(|p| p.is_dir());
+    let repo = resolve_repo(repo)?;
+    let on = switched_on(ledger, &repo)?;
+    let repo = on.as_ref().map_or(repo, |o| o.repo.clone());
+    if off {
+        let _held = lock_orchestrators(db)??;
+        ledger.orchestrator_switch(&actor, &repo, None)??;
+        close(&repo).map_err(CliError::Internal)?;
+        return one(json!({ "repo": repo, "did": "switched off" }));
+    }
+    let known = on.as_ref().map(|o| o.path.clone());
+    let path = checkout.map(|p| p.to_string_lossy().into_owned()).or(known);
+    let queued = || Ok::<_, CliError>(ledger.queue()?.repos.remove(&repo.to_lowercase()));
+    let path = match path {
+        Some(path) => path,
+        None => queued()?.map(|r| r.path).ok_or_else(|| {
+            refuse(format!(
+                "{repo} is not switched on: pass --repo <its checkout>"
+            ))
+        })?,
+    };
+    let max = max_context.or(on.as_ref().map(|o| o.max_context));
+    let max = max.unwrap_or(MAX_CONTEXT);
+    if on.is_none_or(|o| (o.path, o.max_context) != (path.clone(), max)) {
+        ledger.orchestrator_switch(&actor, &repo, Some((&path, max)))??;
+    }
+    let mut did = tend(ledger, db, &actor, Some(&repo))?;
+    one(did.pop().unwrap_or_default())
+}
+
+/// One pass over the repos switched on, or only `repo`: what it did in each.
+pub fn tend(
+    ledger: &Ledger,
+    db: &Path,
+    actor: &Actor,
+    repo: Option<&str>,
+) -> Result<Vec<Value>, CliError> {
+    let _held = lock_orchestrators(db)??;
+    let mut on = ledger.orchestrators()?;
+    on.retain(|o| repo.is_none_or(|r| o.repo.eq_ignore_ascii_case(r)));
+    if on.is_empty() {
+        return Ok(Vec::new());
+    }
+    // Failing here judges no session gone.
+    let (agents, _) = herdr_agents().map_err(CliError::Internal)?;
+    let agents = agents
+        .as_array()
+        .ok_or_else(|| CliError::Internal("herdr agent list: no agents in its answer".into()))?;
+    let done = on.iter().map(|o| {
+        let name = agent_name(&o.repo);
+        let agent = agents.iter().find(|a| a["name"] == name.as_str());
+        let status = agent.map(|a| a["agent_status"].as_str().unwrap_or("unknown"));
+        match tend_one(ledger, actor, o, status) {
+            Ok((did, why)) => json!({ "repo": o.repo, "did": did, "why": why }),
+            Err(e) => {
+                json!({ "repo": o.repo, "did": "failed", "why": ErrorBody::from_cli(&e).message })
+            }
+        }
+    });
+    Ok(done.collect())
+}
+
+fn tend_one(
+    ledger: &Ledger,
+    actor: &Actor,
+    o: &Orchestrator,
+    status: Option<&str>,
+) -> Result<(&'static str, String), CliError> {
+    let brief = read(ledger, &o.repo)?;
+    let open = &brief.judge;
+    if brief.lanes.is_empty() && brief.queue.is_empty() && open.is_empty() {
+        let why = "no lanes and nothing queued";
+        if let Some(session) = &o.session {
+            ledger.orchestrator_end(actor, &o.repo, session, why)??;
+        }
+        return Ok(("idle", why.into()));
+    }
+    let busy = !matches!(status, Some("idle" | "done"));
+    let late = o.lease_expires_at < Some(ledger.now()?) && !open.is_empty();
+    let start = match &o.session {
+        None => Some("the repo has work and no session"),
+        Some(_) if status.is_none() => Some("its session is gone"),
+        Some(_) if busy && late => Some("its session is still busy an hour after its last prompt"),
+        Some(_) => None,
+    };
+    if let Some(why) = start {
+        if o.starts_too_often() {
+            let why = format!("{why}, but {} were started in the last hour", o.starts);
+            return Ok(("waiting", why));
+        }
+        start_session(ledger, actor, o, why, open)?;
+        return Ok(("started", why.into()));
+    }
+    let new = |t: &&Thing| late || !o.told.contains(&t.id);
+    let tell: Vec<&Thing> = open.iter().filter(new).collect();
+    let session = o.session.as_deref().unwrap_or_default();
+    if busy {
+        return Ok(("waiting", "its session is busy".into()));
+    }
+    if o.woken_at.is_none() {
+        wake(ledger, actor, o, session, &first_prompt(&o.repo), open)?;
+    } else if tell.is_empty() {
+        return Ok(("nothing", "nothing new to judge".into()));
+    } else {
+        let mut prompt = format!("Chaperone (wake): {} to judge in {}:", tell.len(), o.repo);
+        for t in tell.iter().take(SECTION) {
+            prompt += &format!("\n- {}  {}", t.id, t.line);
+        }
+        prompt += &format!(
+            "\nAct as the chaperone:orchestrator skill says; `chaperone brief --repo {}` has the rest.",
+            o.repo
+        );
+        wake(ledger, actor, o, session, &prompt, open)?;
+    }
+    Ok(("woken", format!("{} to judge", tell.len())))
+}
+
+fn first_prompt(repo: &str) -> String {
+    format!("/chaperone:orchestrator {repo}")
+}
+
+fn wake(
+    ledger: &Ledger,
+    actor: &Actor,
+    o: &Orchestrator,
+    session: &str,
+    prompt: &str,
+    open: &[Thing],
+) -> Result<(), CliError> {
+    prompt_agent(OsStr::new("herdr"), &agent_name(&o.repo), prompt).map_err(CliError::Internal)?;
+    let told: Vec<String> = open.iter().map(|t| t.id.clone()).collect();
+    ledger.orchestrator_woken(actor, &o.repo, session, &told)??;
+    Ok(())
+}
+
+/// The lease first: what is cut short after it leaves a session that is
+/// gone, or one never prompted, and the next pass puts either right.
+fn start_session(
+    ledger: &Ledger,
+    actor: &Actor,
+    o: &Orchestrator,
+    why: &str,
+    open: &[Thing],
+) -> Result<(), CliError> {
+    let started = ledger.orchestrator_start(actor, &o.repo, o.session.as_deref(), why)??;
+    let session = value(started)?["payload"]["session"].take();
+    let session = session.as_str().unwrap_or_default();
+    let start = || -> Result<(), String> {
+        close(&o.repo)?;
+        let envs = [
+            "DAISY_AGENT=orchestrator".to_string(),
+            format!("DAISY_SESSION={session}"),
+            format!("CHAPERONE_ORCHESTRATOR={}", o.repo),
+        ];
+        let label = label(&o.repo);
+        let mut args = vec!["workspace", "create", "--no-focus", "--cwd", &o.path];
+        args.extend(["--label", &label]);
+        args.extend(envs.iter().flat_map(|e| ["--env", e]));
+        let created = herdr(&args)?;
+        let pane = created["result"]["root_pane"]["pane_id"].as_str();
+        let pane = pane.ok_or("herdr workspace create: no root pane in its answer")?;
+        let name = agent_name(&o.repo);
+        let args = ["agent", "start", &name, "--kind", "claude", "--pane", pane];
+        let more = ["--timeout", "60000", "--", "--dangerously-skip-permissions"];
+        let args = [&args[..], &more].concat();
+        // A new pane's shell takes a moment to be ready.
+        for _ in 0..30 {
+            match herdr(&args) {
+                Err(e) if e.contains("agent_pane_busy") => {
+                    std::thread::sleep(Duration::from_secs(1));
+                }
+                done => return done.map(drop),
+            }
+        }
+        Err("herdr agent start: its pane was never ready".into())
+    };
+    start().map_err(CliError::Internal)?;
+    wake(ledger, actor, o, session, &first_prompt(&o.repo), open)
+}
+
+/// Closes the workspaces `orchestrate` made for `repo`, by their label.
+fn close(repo: &str) -> Result<(), String> {
+    let list = herdr(&["workspace", "list"])?;
+    for w in list["result"]["workspaces"]
+        .as_array()
+        .into_iter()
+        .flatten()
+    {
+        if w["label"] == label(repo)
+            && let Some(id) = w["workspace_id"].as_str()
+        {
+            herdr(&["workspace", "close", id])?;
+        }
+    }
+    Ok(())
+}
+
+fn label(repo: &str) -> String {
+    format!("orchestrator {repo}")
+}
+
+/// Herdr takes `[a-z][a-z0-9_-]{0,31}`: the repo's name is at the end, so
+/// that end is kept.
+fn agent_name(repo: &str) -> String {
+    let safe = |c: char| match c.to_ascii_lowercase() {
+        c if c.is_ascii_alphanumeric() => c,
+        _ => '-',
+    };
+    let name: String = repo.chars().map(safe).collect();
+    format!("orch-{}", &name[name.len().saturating_sub(27)..])
+}
+
+fn herdr(args: &[&str]) -> Result<Value, String> {
+    let out = child::cli("herdr", OsStr::new("herdr"), args, HERDR_TIMEOUT, "")?;
+    Ok(serde_json::from_str(&out).unwrap_or_default())
+}
+
+pub fn decide(
+    ledger: &Ledger,
+    about: &str,
+    why: &str,
+    tell: Option<String>,
+    order: &[String],
+    actor: &ActorArgs,
+) -> Result<Outcome, CliError> {
+    let who = actor.resolve();
+    let all = ledger.orchestrators()?;
+    let held = |o: &&Orchestrator| o.session.is_some() && o.session == who.session;
+    let Some(o) = all.iter().find(held) else {
+        return Err(refuse(
+            "only a repo's orchestrator session decides, and this is none now".into(),
+        ));
+    };
+    let brief = read(ledger, &o.repo)?;
+    let open = brief.judge.iter().find(|t| t.id == about);
+    if open.is_none()
+        && !o.told.iter().any(|t| t == about)
+        && !ledger.orchestrator_decided(about)?
+    {
+        return Err(Refusal::NotFoundRef {
+            entity: "open thing",
+            reference: about.into(),
+        }
+        .into());
+    }
+    if let Some(tell) = tell {
+        let work = about
+            .strip_prefix("ready:")
+            .or_else(|| about.strip_prefix("stuck:"))
+            .and_then(|rest| rest.split_once(':')?.0.parse().ok())
+            .ok_or_else(|| refuse(format!("--tell goes with a lane, not {about}")))?;
+        let what = open.map_or(about, |t| &t.line);
+        let asked = AttentionInput {
+            work,
+            kind: "asked".into(),
+            by: "orchestrator".into(),
+            reason: Some("question.done_ambiguous".into()),
+            note: Some(what.chars().take(NOTE_CHARS).collect()),
+            ask: Some(AskInput {
+                recommendation: "what the orchestrator says".into(),
+                options: Vec::new(),
+                blocks: "the lane".into(),
+                link: None,
+            }),
+            idempotency_key: Some(about.into()),
+            ..AttentionInput::default()
+        };
+        // A question and its answer, so that the lane gets it once, by its
+        // hook if it is busy, however often this is run.
+        let asked = value(ledger.attention_record(&who, &asked)??)?;
+        let id = asked["event_id"].as_i64().unwrap_or_default();
+        crate::inbox::answer(ledger, id, &tell, None, actor)?;
+    }
+    one(ledger.orchestrator_decide(&who, &o.repo, about, why, order)??)
+}

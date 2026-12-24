@@ -141,6 +141,9 @@ fn help_matches_snapshots() {
         (&["ask"], include_str!("snapshots/ask.txt")),
         (&["inbox"], include_str!("snapshots/inbox.txt")),
         (&["answer"], include_str!("snapshots/answer.txt")),
+        (&["brief"], include_str!("snapshots/brief.txt")),
+        (&["orchestrate"], include_str!("snapshots/orchestrate.txt")),
+        (&["decide"], include_str!("snapshots/decide.txt")),
         (&["escape"], include_str!("snapshots/escape.txt")),
         (
             &["escape", "record"],
@@ -227,4 +230,17 @@ fn help_matches_snapshots() {
         assert!(out.status.success(), "{args:?}");
         assert_eq!(String::from_utf8(out.stdout).unwrap(), snapshot, "{args:?}");
     }
+}
+
+/// The UI opens only in a terminal: a pipe gets the usage error at once, and
+/// no terminal codes.
+#[test]
+fn no_command_without_a_terminal_is_a_usage_error() {
+    let out = Command::new(env!("CARGO_BIN_EXE_chaperone"))
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(2));
+    assert!(out.stdout.is_empty());
+    let error: serde_json::Value = serde_json::from_slice(&out.stderr).unwrap();
+    assert_eq!(error["error"]["code"], "usage");
 }

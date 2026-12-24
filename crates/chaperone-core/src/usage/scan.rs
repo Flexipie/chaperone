@@ -98,6 +98,28 @@ pub(crate) fn claude_projects(
     Ok(())
 }
 
+/// The tokens in the context after the newest message of the Claude session
+/// whose transcript is at `path`; None before its first.
+pub fn context(path: &Path) -> io::Result<Option<u64>> {
+    let mut tokens = None;
+    lines(path, |line| {
+        let usage = parse(line, b"\"usage\"").filter(|d| d["type"] == "assistant");
+        let usage = usage.map(|d| d["message"]["usage"].clone());
+        if let Some(Value::Object(usage)) = usage {
+            let counts = [
+                "input_tokens",
+                "cache_read_input_tokens",
+                "cache_creation_input_tokens",
+                "output_tokens",
+            ];
+            let counts = counts.iter().filter_map(|k| usage.get(*k)?.as_u64());
+            tokens = Some(counts.sum());
+        }
+        true
+    })?;
+    Ok(tokens)
+}
+
 /// How long a transcript goes unwritten before its last message counts
 /// without a stop.
 const IDLE: std::time::Duration = std::time::Duration::from_secs(10 * 60);

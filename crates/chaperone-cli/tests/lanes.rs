@@ -473,3 +473,37 @@ fn one_lanes_page() {
     assert_eq!(unknown.status.code(), Some(1));
     assert!(String::from_utf8_lossy(&unknown.stderr).contains("not_found"));
 }
+
+/// `repo`, and from the lane's usage its newest own model and its tokens
+/// without cache reads; `pane` from herdr. A done lane, or one with no usage,
+/// has neither.
+#[test]
+fn model_tokens_and_pane() {
+    let s = setup();
+    let conn = rusqlite::Connection::open(&s.db).unwrap();
+    for (lane, source, model) in [
+        (1, "parent", "old"),
+        (1, "parent", "new"),
+        (1, "subagent", "helper"),
+        (8, "parent", "new"),
+    ] {
+        let usage = json!({"source": source, "model": model, "uncached_input": 1,
+            "cache_write": 20, "cache_read": 5000, "output": 300});
+        conn.execute(
+            "INSERT INTO events (at, lane_id, kind, payload_json)
+             VALUES ('2026-01-01T00:00:00.000Z', ?1, 'usage.reported', ?2)",
+            rusqlite::params![lane, usage.to_string()],
+        )
+        .unwrap();
+    }
+    let herdr = json!({"result": {"agents": [
+        {"name": "r-1", "pane_id": "wX:p2", "agent_status": "working"}]}});
+    let (rows, _) = s.lanes(false, (&json!({"data": {}}), 0), (&herdr, 0));
+    let of = |key: &str| {
+        let r = &rows[key];
+        json!([r["repo"], r["model"], r["tokens"], r["pane"]])
+    };
+    assert_eq!(of("o/r#1"), json!(["o/r", "new", 963, "wX:p2"]));
+    assert_eq!(of("o/r#2"), json!(["o/r", null, null, null]));
+    assert_eq!(of("o/r#8"), json!(["o/r", null, null, null]));
+}

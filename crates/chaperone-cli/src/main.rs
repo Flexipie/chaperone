@@ -10,6 +10,7 @@ mod hook;
 mod inbox;
 mod lane;
 mod lanes;
+mod orchestrate;
 mod output;
 mod plans;
 mod plugin;
@@ -17,9 +18,10 @@ mod queue;
 mod review_pr;
 mod slot;
 mod spec;
+mod tui;
 mod work;
 
-use std::io::Write;
+use std::io::{IsTerminal, Write};
 use std::path::{Path, PathBuf};
 
 use chaperone_core::ledger::{Ledger, Refusal, SCHEMA_VERSION};
@@ -67,9 +69,10 @@ fn finish(result: Result<Outcome, CliError>, meta: &Meta, format: Format) -> ! {
 
 /// `text`: no `--format` was given, so a command with a text page prints it.
 fn run(cli: Cli, text: bool, meta: &mut Meta) -> Result<Outcome, CliError> {
+    let read_only = std::env::var_os("DAISY_CLI_READONLY").is_some_and(|v| v == "1");
     // Before the ledger opens, so a refused write never takes its lock.
-    if let Some(command) = cli.cmd.write_name()
-        && std::env::var_os("DAISY_CLI_READONLY").is_some_and(|v| v == "1")
+    if let Some(command) = cli.cmd.as_ref().and_then(Cmd::write_name)
+        && read_only
     {
         return Err(CliError::ReadOnly(command));
     }
@@ -77,7 +80,15 @@ fn run(cli: Cli, text: bool, meta: &mut Meta) -> Result<Outcome, CliError> {
         Some(path) => path,
         None => default_db()?,
     };
-    match cli.cmd {
+    let Some(cmd) = cli.cmd else {
+        if !(std::io::stdin().is_terminal() && std::io::stdout().is_terminal()) {
+            let why = "a command is required: the UI opens only in a terminal";
+            let error = Cli::command().error(ErrorKind::MissingSubcommand, why);
+            return Err(CliError::from_clap(&error));
+        }
+        return tui::run(&path, read_only);
+    };
+    match cmd {
         Cmd::Migrate => {
             Ledger::open_and_migrate(&path)?;
             Ok(Outcome::One(
@@ -158,6 +169,20 @@ fn run(cli: Cli, text: bool, meta: &mut Meta) -> Result<Outcome, CliError> {
             by,
             actor,
         } => inbox::answer(&Ledger::open(&path)?, id, &text, by.as_deref(), &actor),
+        Cmd::Brief { repo, json } => orchestrate::brief(&Ledger::open(&path)?, repo, json),
+        Cmd::Orchestrate {
+            repo,
+            max_context,
+            off,
+            actor,
+        } => orchestrate::run(&Ledger::open(&path)?, &path, repo, max_context, off, &actor),
+        Cmd::Decide {
+            about,
+            why,
+            tell,
+            order,
+            actor,
+        } => orchestrate::decide(&Ledger::open(&path)?, &about, &why, tell, &order, &actor),
         Cmd::Escape(cmd) => checks::escape(&Ledger::open(&path)?, cmd),
         Cmd::Finding(cmd) => checks::finding(&Ledger::open(&path)?, cmd, meta),
         Cmd::Evidence(EvidenceCmd::Show { reference }) => evidence::show(&path, &reference),

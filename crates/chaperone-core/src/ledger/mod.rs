@@ -55,6 +55,10 @@ pub(crate) const MIGRATIONS: &[Migration] = &[
     (include_str!("../../migrations/0007_escapes.sql"), None),
     (include_str!("../../migrations/0008_queue.sql"), None),
     (include_str!("../../migrations/0009_queue_run.sql"), None),
+    (
+        include_str!("../../migrations/0010_orchestrators.sql"),
+        None,
+    ),
 ];
 
 pub const SCHEMA_VERSION: i64 = MIGRATIONS.len() as i64;
@@ -313,6 +317,15 @@ pub fn lock_queue(ledger: &Path) -> Result<Result<File, Refusal>, LedgerError> {
         message: "another queue run is starting lanes".into(),
     };
     try_lock(&lock_path(ledger, ".queue.lock"), held)
+}
+
+/// [`lock_lane`] for the one pass at a time over the repos' orchestrators.
+pub fn lock_orchestrators(ledger: &Path) -> Result<Result<File, Refusal>, LedgerError> {
+    let held = Refusal::Conflict {
+        entity: "orchestrator",
+        message: "another run is starting or waking orchestrators".into(),
+    };
+    try_lock(&lock_path(ledger, ".orchestrators.lock"), held)
 }
 
 fn try_lock(path: &Path, held: Refusal) -> Result<Result<File, Refusal>, LedgerError> {

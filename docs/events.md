@@ -181,7 +181,7 @@ stamp's top-level fields, and `lane.ready_overridden` changes no column.
 | `lane.claimed` | `claim` | `lease_secs`, `lease_expires_at`, optional `account` (`work` or `personal`, `work claim --account`, #455), `pipeline_id`, `pipeline_hash`, `route`, `changed` (holder, `queued` to `claimed`, `repo_slug` from the queue item when the lane has none, and any `--worktree` as `worktree_path`, `--branch`, `--base-sha`), and on a first claim with issue text `source_text`, redacted as prose: for a `github` lane `{title, body, from: "harness"}` as `gh issue view` read the issue `source_id` names, else `--source-text-file`'s `{title, body, from: "caller"}`, else `{error}` when gh could not read it (the claim still writes); for any other source the file's text or nothing. A `{title, body}` with no `from` (claims before #347) is a gh read |
 | `lane.renewed` | `renew` | `lease_secs`, `lease_expires_at`, optional `account`, optional `changed` (`worktree_path`, `branch`, `base_sha`) |
 | `lane.taken_over` | `takeover` | `from {agent, session}`, `reason` (`lease expired` or `forced`), `expired_at` or `live_until`, `lease_secs`, `lease_expires_at`, optional `account`, `changed` |
-| `lane.updated` | `update` | `changed` (`repo_slug` only from null, #385; `cli_session_id` from `hook stop-failure` on `rate_limit`, #456), optional `reason`, `head_sha` (the commit `pr open` pushed to a PR the lane already holds, #388; `reason` `ci fix` when pushed `--ci-fix`, `base merge` when the head's only change since the last other head `pr open` pushed is a merge of the base branch that changes nothing outside its conflicts, #365) |
+| `lane.updated` | `update` | `changed` (`repo_slug` only from null, #385; `cli_session_id` from `hook stop-failure` on `rate_limit`, #456; `blocker` to null only from `hook prompt`, which lifts an `api: ` one, #504), optional `reason`, `head_sha` (the commit `pr open` pushed to a PR the lane already holds, #388; `reason` `ci fix` when pushed `--ci-fix`, `base merge` when the head's only change since the last other head `pr open` pushed is a merge of the base branch that changes nothing outside its conflicts, #365) |
 | `lane.reopened` | `reopen` | `changed` (status `done` or `cancelled` to `queued`), `reason` |
 | `lane.cancelled` | `cancel` | `changed`, `reason` |
 | `lane.released` | `release` | `changed` (holder cleared; status `claimed` to `queued`, any other status kept) |
@@ -387,6 +387,23 @@ ledger v9) `queue.switched` folds into `queue_repos` (a repo) and the `paused` r
 (the machine), and `queue.failed` into the item's `failed` and `error` or, without a `key`, the
 `start` row of `queue_stops`, which is written once per reason and goes with the next `queue.started`.
 
+### Orchestrator
+
+| Kind | Command | Payload |
+| --- | --- | --- |
+| `orchestrator.switched` | `orchestrate` | `repo`, `on`; when on also `path` (its checkout) and `max_context` (tokens) |
+| `orchestrator.started` | `orchestrate`, `queue run` | `repo`, `session` (the new one), `replaces` (the session that held the lease, or null), `why` |
+| `orchestrator.woken` | `orchestrate`, `queue run` | `repo`, `session`, `told` (the ids open when it was prompted) |
+| `orchestrator.ended` | `orchestrate`, `queue run`, `hook stop` | `repo`, `session`, `why` (the repo has no work, or the context passed `max_context`) |
+| `orchestrator.decided` | `decide` | `repo`, `session`, `about` (the id `brief` shows), `why`, `order` (the queued keys put first, or empty) |
+
+The one orchestrator session of each repo (#491, migration 0010, ledger v10). `lane_id` and
+`spec_id` are null. They fold into `orchestrators`; `orchestrator.started` and
+`orchestrator.woken` start its lease of one hour again. The write refuses a start unless
+`replaces` still holds the lease, and every other kind but `orchestrator.switched` from a
+session that does not. `orchestrator.decided` is keyed `decided:<about>`, so a thing has one
+decision, and reorders `queue_items` within the places the repo's items hold.
+
 ### Usage
 
 | Kind | Command | Payload |
@@ -535,6 +552,7 @@ reasons) are reserved for a `--file` input after M1.
 | `spec_keys` | Since ledger v3. One row per `(spec_id, key)`: the slice keys of the spec's head version, as the spec parser reads them, replaced on every `spec.created` and `spec.revised`. Keys match in any ASCII case (`COLLATE NOCASE`), so two sections naming one key in different cases are one row. `spec get --key` without `--spec` reads it. |
 | `queue_items`, `queue_limits` | Since ledger v8 (Queue, above). One row per queued key, and one per repo with a limit (`repo` empty for the machine). Both match in any ASCII case. |
 | `queue_repos`, `queue_stops` | Since ledger v9 (Queue, above). One row per repo switched on, and at most a `paused` and a `start` row. |
+| `orchestrators` | Since ledger v10 (Orchestrator, above). One row per repo switched on. `session` is null between two sessions, `woken_at` until the session's first prompt. |
 | handoffs | A handoff is a `lane.handed_off`, or a `phase.entered` that carries `handoff`. `work handoffs`, "the latest handoff" (ready, `pr.opened.head_sha`, the `update --status done` commit) and lane-stats read both. |
 
 R5's `passed | failed`, `declined` and `ready` values, its NOT NULL `spec_id` and `pipeline_version`, and its `findings.review_event_id` name are replaced by the ones above.

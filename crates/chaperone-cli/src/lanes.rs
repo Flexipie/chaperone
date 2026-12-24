@@ -92,12 +92,28 @@ pub fn run(
     };
     meta.source_freshness = Some(json!({ "github": gh, "herdr": herdr }));
     let agents = agents.as_array().map(Vec::as_slice);
-    let mut rows: Vec<Value> = lanes.iter().map(|l| row(l, agents, &github)).collect();
+    crate::work::items(rows(ledger, &lanes, agents, &github)?)
+}
+
+/// The printed rows of `lanes`, in their order.
+pub fn rows(
+    ledger: &Ledger,
+    lanes: &[LaneRow],
+    agents: Option<&[Value]>,
+    github: &Value,
+) -> Result<Vec<Value>, CliError> {
+    let spent = ledger.usage_open()?;
+    let mut rows: Vec<Value> = lanes.iter().map(|l| row(l, agents, github)).collect();
+    for row in &mut rows {
+        let of = row["work_id"].as_i64().and_then(|id| spent.get(&id));
+        row["model"] = json!(of.and_then(|u| u.model.as_deref()));
+        row["tokens"] = json!(of.and_then(|u| u.tokens));
+    }
     rows.sort_by_cached_key(|r| {
         let at = ORDER.iter().position(|o| r["lane"] == *o);
         (at, r["key"].as_str().unwrap_or_default().to_string())
     });
-    crate::work::items(rows)
+    Ok(rows)
 }
 
 /// `--repo` is a whole `owner/name`: a typo is refused, never an empty list.
@@ -242,9 +258,8 @@ fn row(l: &LaneRow, agents: Option<&[Value]>, github: &Value) -> Value {
         missing.push("herdr");
     }
     let running = agents.unwrap_or_default();
-    let agent = (running.iter().find(by_name))
-        .or_else(|| running.iter().find(in_workspace))
-        .and_then(|a| a["agent_status"].as_str());
+    let found = (running.iter().find(by_name)).or_else(|| running.iter().find(in_workspace));
+    let agent = found.and_then(|a| a["agent_status"].as_str());
     let pr = &github[format!("p{}", w.id)]["pullRequest"];
     let pr_state = match (&w.pr_ref, w.status.as_str()) {
         (None, _) => None,
@@ -392,6 +407,7 @@ fn row(l: &LaneRow, agents: Option<&[Value]>, github: &Value) -> Value {
     let issue = &github[format!("i{}", w.id)]["issue"]["state"];
     json!({
         "key": key, "title": w.title, "work_id": w.id, "status": w.status, "lane": lane, "why": why,
+        "repo": w.repo_slug, "pane": found.map(|a| &a["pane_id"]),
         "agent": agent, "account": w.account, "workspace": w.session, "branch": w.branch, "pr": w.pr_ref,
         "pr_state": pr_state,
         "merged_at": pr["mergedAt"].as_str().or(l.merged_at.as_deref()),

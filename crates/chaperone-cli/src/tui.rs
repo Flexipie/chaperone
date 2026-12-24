@@ -1,0 +1,132 @@
+//! `chaperone` with no command: the terminal UI (#490). It shows the rows
+//! `inbox`, `lanes` and `lane` print and calls the writes `answer` and
+//! `merge` call.
+
+mod app;
+mod data;
+#[cfg(test)]
+mod tests;
+mod theme;
+mod view;
+
+use std::io::{Write, stdout};
+use std::path::Path;
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use chaperone_core::ledger::Ledger;
+use ratatui::DefaultTerminal;
+use ratatui::crossterm::event::{
+    self, DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture,
+    Event,
+};
+use ratatui::crossterm::execute;
+
+use crate::cli::ActorArgs;
+use crate::output::{CliError, Outcome};
+use app::App;
+use data::{Snapshot, Want};
+
+const SPINNER_TURN: Duration = Duration::from_millis(120);
+
+enum Msg {
+    Input(std::io::Result<Event>),
+    Data(Box<Result<Snapshot, String>>),
+    Machine(String),
+    Done {
+        jump: bool,
+        result: Result<String, String>,
+    },
+}
+
+pub fn run(db: &Path, read_only: bool) -> Result<Outcome, CliError> {
+    let ledger = Ledger::open(db)?;
+    let failed = |e: std::io::Error| CliError::Internal(format!("terminal: {e}"));
+    let mut terminal = ratatui::try_init().map_err(failed)?;
+    let restore = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |panic| {
+        let _ = execute!(stdout(), DisableMouseCapture, DisableBracketedPaste);
+        restore(panic);
+    }));
+    let shown = show(&mut terminal, ledger, db, read_only);
+    let _ = execute!(stdout(), DisableMouseCapture, DisableBracketedPaste);
+    ratatui::restore();
+    shown.map_err(failed)?;
+    Ok(Outcome::Written)
+}
+
+fn show(
+    terminal: &mut DefaultTerminal,
+    ledger: Ledger,
+    db: &Path,
+    read_only: bool,
+) -> std::io::Result<()> {
+    execute!(stdout(), EnableMouseCapture, EnableBracketedPaste)?;
+    stdout().write_all(theme::ASK_BACKGROUND)?;
+    stdout().flush()?;
+    let (tx, rx) = mpsc::channel();
+    let (want, wanted) = mpsc::channel();
+    let (data, path) = (tx.clone(), db.to_path_buf());
+    thread::spawn(move || {
+        data::follow(&ledger, &path, &wanted, |d| {
+            data.send(Msg::Data(Box::new(d))).is_ok()
+        });
+    });
+    let agents = want.clone();
+    thread::spawn(move || data::follow_agents(|a| agents.send(Want::Agents(a)).is_ok()));
+    let machine = tx.clone();
+    thread::spawn(move || machine.send(Msg::Machine(data::machine())));
+    let input = tx.clone();
+    thread::spawn(move || {
+        loop {
+            let event = event::read();
+            let last = event.is_err();
+            if input.send(Msg::Input(event)).is_err() || last {
+                break;
+            }
+        }
+    });
+    let act = |job: data::Job| {
+        let (tx, db) = (tx.clone(), db.to_path_buf());
+        let jump = matches!(job, data::Job::Jump { .. });
+        thread::spawn(move || {
+            let result = job.run(&db, &ActorArgs::default(), read_only);
+            tx.send(Msg::Done { jump, result })
+        });
+    };
+    drive(terminal, &rx, &want, act)
+}
+
+fn drive(
+    terminal: &mut DefaultTerminal,
+    rx: &Receiver<Msg>,
+    want: &mpsc::Sender<Want>,
+    act: impl Fn(data::Job),
+) -> std::io::Result<()> {
+    let (mut app, start) = (App::default(), Instant::now());
+    while !app.quit {
+        app.frame = (start.elapsed().as_millis() / SPINNER_TURN.as_millis()) as usize;
+        terminal.draw(|f| view::draw(f, &mut app))?;
+        let idle = Duration::from_secs(if app.toast.is_some() { 1 } else { 10 });
+        let mut next = match rx.recv_timeout(if app.moves() { SPINNER_TURN } else { idle }) {
+            Ok(msg) => Some(msg),
+            Err(RecvTimeoutError::Timeout) => None,
+            Err(RecvTimeoutError::Disconnected) => break,
+        };
+        while let Some(msg) = next {
+            let page = app.page;
+            match msg {
+                Msg::Input(event) => app.on(event?).into_iter().for_each(&act),
+                Msg::Data(data) => app.load(*data),
+                Msg::Machine(name) => app.machine = name,
+                Msg::Done { jump, result } => app.done(jump, result),
+            }
+            if app.page != page {
+                let _ = want.send(Want::Page(app.page));
+            }
+            next = rx.try_recv().ok();
+        }
+    }
+    Ok(())
+}
