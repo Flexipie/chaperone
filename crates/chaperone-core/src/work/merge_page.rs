@@ -9,7 +9,7 @@ use crate::ledger::{Evidence, Ledger, LedgerError};
 use crate::merge::short;
 use crate::pipeline::Fact;
 use crate::risk::Merges;
-use crate::{cases, plan, tidy};
+use crate::{backend, cases, plan, tidy};
 
 pub const CI: &str = "CI";
 pub const PEOPLE: &str = "Comments from people";
@@ -129,6 +129,8 @@ pub(super) fn merge_page(
         by_hand.push(Point::new(Note, "the lane lists nothing"));
     }
     let unread = || vec![Point::new(Unchecked, "not read from GitHub")];
+    let mut required = required(&checks, at);
+    required.extend(backend::points(ledger, item.id, Some(at))?);
     let sections = [
         ("What changes", what),
         ("Done when", done_when(ledger, store, item.id, plan, at)?),
@@ -136,7 +138,7 @@ pub(super) fn merge_page(
         ("Findings", found(&checks, findings)),
         ("Comments and docs", tidied(ledger, item.id, at)?),
         ("Tests", tests(ledger, &checks, item.id, at)?),
-        ("Required reviews", required(&checks, at)),
+        ("Required reviews", required),
         (CI, unread()),
         (PEOPLE, unread()),
         ("Check by hand", by_hand),

@@ -12,6 +12,7 @@ use crate::git::{self, ChangedFile, Failure};
 use crate::ledger::{Finding, Ledger, LedgerError};
 use crate::merge::short;
 use crate::review::{self, cut};
+use crate::work::{Mark, Point};
 
 pub struct Backend {
     pub name: &'static str,
@@ -175,8 +176,20 @@ pub(crate) fn said(lens: &str, output: Value) -> Result<(Vec<Finding>, Cost), St
     Ok((review::findings(lens, json!({"findings": items}))?, cost))
 }
 
+const RECHECKED: &str = "; its fix was rechecked";
+
 /// Shown in the PR body and the lane's page; one line per backend.
 pub fn lines(ledger: &Ledger, work: i64) -> Result<Vec<String>, LedgerError> {
+    let points = points(ledger, work, None)?;
+    Ok(points.into_iter().map(|p| p.text).collect())
+}
+
+/// [`lines`] for the merge page, marked for the commit `head` it is about.
+pub(crate) fn points(
+    ledger: &Ledger,
+    work: i64,
+    head: Option<&str>,
+) -> Result<Vec<Point>, LedgerError> {
     let mut stmt = ledger.conn().prepare(
         "SELECT payload_json FROM events WHERE lane_id = ?1 AND kind = 'check.finished'
            AND payload_json->>'check' = 'review' AND payload_json->>'$.producer.kind' = 'harness'
@@ -194,8 +207,15 @@ pub fn lines(ledger: &Ledger, work: i64) -> Result<Vec<String>, LedgerError> {
             lenses.iter().find(|l| l["lens"] == b.name).cloned()
         };
         let mut since = "";
+        let newest = reviews.first().map(|r| &r["head_sha"]);
+        if head.is_some_and(|head| newest.is_some_and(|sha| sha != head)) {
+            since = "; the commits after it were not reviewed for cost";
+        }
         for r in &reviews {
-            if r["carried_by"] == "after_review" && r["code_lines_after_review"] != 0 {
+            if since.is_empty()
+                && r["carried_by"] == "after_review"
+                && r["code_lines_after_review"] != 0
+            {
                 since = "; the code after it was not reviewed for cost";
             }
             if !r["carried_from"].is_null() {
@@ -204,7 +224,7 @@ pub fn lines(ledger: &Ledger, work: i64) -> Result<Vec<String>, LedgerError> {
             let Some(row) = row(r) else {
                 if !r["rechecked_from"].is_null() && since.is_empty() {
                     since = match r["complete"] == true {
-                        true => "; its fix was rechecked",
+                        true => RECHECKED,
                         false => "; the recheck of its fix did not complete",
                     };
                 }
@@ -215,12 +235,20 @@ pub fn lines(ledger: &Ledger, work: i64) -> Result<Vec<String>, LedgerError> {
                     && f.blocks
                     && f.finding_key.starts_with(&format!("{}-", b.name))
             });
-            let said = match row["ran"] == true && r["complete"] != true {
+            let (ran, open) = (row["ran"] == true, open.count());
+            let said = match ran && r["complete"] != true {
                 true => "not settled, the review did not complete".into(),
-                false => shown(&row, open.count()),
+                false => shown(&row, open),
             };
-            let head = short(r["head_sha"].as_str().unwrap_or_default());
-            out.push(format!("{} cost: {said}, at {head}{since}", b.title));
+            let mark = match (ran && r["complete"] == true, since) {
+                (true, _) if open > 0 => Mark::Bad,
+                (true, "" | RECHECKED) => Mark::Ok,
+                (false, "" | RECHECKED) if row["skipped"].is_string() => Mark::Note,
+                _ => Mark::Unchecked,
+            };
+            let at = short(r["head_sha"].as_str().unwrap_or_default());
+            let text = format!("{} cost: {said}, at {at}{since}", b.title);
+            out.push(Point::new(mark, text));
             break;
         }
     }
