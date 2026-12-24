@@ -1,0 +1,35 @@
+//! The repo's orchestrator lease, and that its table is a fold of the log.
+
+mod common;
+
+use chaperone_core::ledger::Refusal;
+use common::{actor, assert_consistent};
+
+#[test]
+fn one_start_wins_and_the_log_rebuilds_the_rest() {
+    let (_dir, path, ledger) = common::ledger();
+    let a = actor("a");
+    let start = |replaces: Option<&str>| {
+        let started = ledger.orchestrator_start(&a, "o/r", replaces, "w").unwrap();
+        started.map(|r| r.payload.rest["session"].as_str().unwrap().to_string())
+    };
+    assert!(matches!(start(None), Err(Refusal::InvalidInput(_))), "off");
+    let on = ledger.orchestrator_switch(&a, "o/r", Some(("/c", 9)));
+    on.unwrap().unwrap();
+    let first = start(None).unwrap();
+    assert!(matches!(start(None), Err(Refusal::Conflict { .. })));
+    let second = start(Some(&first)).unwrap();
+    assert!(matches!(start(Some(&first)), Err(Refusal::Conflict { .. })));
+
+    let told = ["queued:o/r#1:x".to_string()];
+    let woken = |session: &str| {
+        let written = ledger.orchestrator_woken(&a, "o/r", session, &told);
+        written.unwrap().map(drop)
+    };
+    assert!(woken(&first).is_err());
+    woken(&second).unwrap();
+    let row = ledger.orchestrators().unwrap().remove(0);
+    assert_eq!((row.session, row.starts), (Some(second), 2));
+    assert_eq!(row.told, told);
+    assert_consistent(&path);
+}

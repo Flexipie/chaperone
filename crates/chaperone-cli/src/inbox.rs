@@ -90,7 +90,7 @@ pub fn inbox(ledger: &Ledger, as_json: bool) -> Result<Outcome, CliError> {
         let asked = questions.iter().any(|q| q.work_id == lane.item.id);
         if lane.board.as_ref().is_some_and(|b| b.ready) {
             ready.push(lane_row(&lane, "ready", lane.item.pr_ref.as_deref()));
-        } else if let Some((state, why)) = waits(ledger, &lane, asked)? {
+        } else if let Some((state, why, _)) = waits(ledger, &lane, asked)? {
             stuck.push(lane_row(&lane, state, Some(&why)));
         }
     }
@@ -117,49 +117,67 @@ pub fn inbox(ledger: &Ledger, as_json: bool) -> Result<Outcome, CliError> {
         row["state"] = json!("not starting");
         rows.push((row, line));
     }
+    for o in ledger.orchestrators()? {
+        if o.starts_too_often() {
+            let why = format!(
+                "its orchestrator was started {} times in an hour, the most it gets: see its herdr workspace",
+                o.starts
+            );
+            let line = format!("restarting  {}  {why}", o.repo);
+            let row = json!({"group": "queue", "state": "restarting", "repo": o.repo, "why": why});
+            rows.push((row, line));
+        }
+    }
     if as_json {
         return items(rows.into_iter().map(|(row, _)| row).collect());
     }
     if rows.is_empty() {
         return Ok(Outcome::Lines(vec!["nothing needs you".into()]));
     }
-    let line = |(_, l): (Value, String)| -> String {
-        l.chars()
-            .map(|c| if line_break(c) { ' ' } else { c })
-            .collect()
-    };
+    let line = |(_, l): (Value, String)| unbroken(&l);
     Ok(Outcome::Lines(rows.into_iter().map(line).collect()))
 }
 
+pub(crate) fn unbroken(line: &str) -> String {
+    let chars = line.chars();
+    chars.map(|c| if line_break(c) { ' ' } else { c }).collect()
+}
+
 /// Why an open lane that is not ready waits for someone. With a question
-/// listed (`asked`), its blocker and `needs you` text only repeat it.
-fn waits(
+/// listed (`asked`), its blocker and `needs you` text only repeat it. Last,
+/// what set it waiting: another value when it does so again.
+pub(crate) fn waits(
     ledger: &Ledger,
     lane: &LaneRow,
     asked: bool,
-) -> Result<Option<(&'static str, String)>, CliError> {
+) -> Result<Option<(&'static str, String, String)>, CliError> {
     let w = &lane.item;
     let needs = w.next_action.as_deref().unwrap_or_default();
     let needs = needs.strip_prefix("needs you");
     if w.status == "blocked" && !asked {
         let why = w.blocker.as_deref().or(needs).unwrap_or_default();
-        return Ok(Some(("blocked", why.into())));
+        return Ok(Some(("blocked", why.into(), w.updated_at.clone())));
     }
     if let Some(needs) = needs.filter(|_| !asked) {
         let why = needs.trim_start_matches(':').trim_start();
-        return Ok(Some(("needs you", why.into())));
+        return Ok(Some(("needs you", why.into(), w.updated_at.clone())));
     }
-    if let Some(error) = ledger.stopped(w.id)? {
-        return Ok(Some(("stopped", format!("its turn ended on {error}"))));
+    if let Some((event, error)) = ledger.stopped(w.id)? {
+        let why = format!("its turn ended on {error}");
+        return Ok(Some(("stopped", why, event.to_string())));
     }
     let held = matches!(w.status.as_str(), "claimed" | "active");
     Ok((held && w.lease_state == "expired").then(|| {
         let why = format!("lease expired, no update for {}h", lane.progress.quiet_h);
-        ("stopped", why)
+        (
+            "stopped",
+            why,
+            w.lease_expires_at.clone().unwrap_or_default(),
+        )
     }))
 }
 
-fn lane_row(lane: &LaneRow, state: &str, why: Option<&str>) -> (Value, String) {
+pub(crate) fn lane_row(lane: &LaneRow, state: &str, why: Option<&str>) -> (Value, String) {
     let (w, why) = (&lane.item, why.unwrap_or_default());
     let name = name(w.source_id.as_deref(), w.id);
     let group = if state == "ready" { state } else { "blocked" };
@@ -170,7 +188,7 @@ fn lane_row(lane: &LaneRow, state: &str, why: Option<&str>) -> (Value, String) {
     (row, format!("{state}  {name}  {why}  ({})", w.title))
 }
 
-fn question_line(q: &Question) -> String {
+pub(crate) fn question_line(q: &Question) -> String {
     let name = name(q.key.as_deref(), q.work_id);
     if let Some(a) = &q.answer {
         let (id, text, asked) = (q.id, &a.text, &q.question);

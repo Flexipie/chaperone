@@ -10,12 +10,18 @@ use crate::checks::{Recorded, check_event, invalid, one_line, recorded};
 use crate::ledger::{
     Actor, Applied, Checked, EventKind, Ledger, LedgerError, Payload, Refusal, has_held,
 };
+use crate::orchestrators::holds;
 use crate::work::{OWNER_UI, is_terminal};
 
 /// The first answer to question `q.id`; the ones after it never count.
 const ANSWER: &str = "(SELECT min(id) FROM events WHERE lane_id = q.lane_id AND id > q.id
     AND kind = 'attention.recorded' AND json_extract(payload_json, '$.type') = 'answered'
     AND json_extract(payload_json, '$.answers') = q.id)";
+/// Whether question `q` is the owner's: asked of them, a one-way door, or
+/// passed on by the repo's orchestrator, which decided on it without an answer.
+const OWNERS: &str = "(json_extract(q.payload_json, '$.by') = 'owner'
+    OR json_extract(q.payload_json, '$.reason') = 'question.one_way'
+    OR EXISTS (SELECT 1 FROM events WHERE idempotency_key = 'decided:question:' || q.id))";
 const ASKED: &str =
     "q.kind = 'attention.recorded' AND json_extract(q.payload_json, '$.type') = 'asked'";
 
@@ -67,7 +73,7 @@ impl Ledger {
                     EXISTS (SELECT 1 FROM events WHERE lane_id = q.lane_id AND id > a.id
                       AND kind = 'attention.recorded'
                       AND json_extract(payload_json, '$.type') = 'read'
-                      AND json_extract(payload_json, '$.answers') = q.id)
+                      AND json_extract(payload_json, '$.answers') = q.id), {OWNERS}
              FROM lanes l JOIN events q ON q.lane_id = l.id AND {ASKED}
              LEFT JOIN events a ON a.id = {ANSWER}
              WHERE l.status NOT IN ('done', 'cancelled')
@@ -106,7 +112,7 @@ impl Ledger {
                 work_id: r.get(1)?,
                 key: r.get(2)?,
                 repo: r.get(3)?,
-                to: text(&asked, "by").unwrap_or_default(),
+                to: if r.get(9)? { "owner" } else { "orchestrator" }.into(),
                 question: text(&asked, "note")
                     .or_else(|| text(&asked, "reason"))
                     .unwrap_or_default(),
@@ -158,17 +164,17 @@ impl Ledger {
             None,
             false,
             |conn, _| {
-                let asked: Option<(i64, String)> = conn
+                let asked: Option<(i64, String, bool)> = conn
                     .query_row(
                         &format!(
-                            "SELECT l.id, l.status FROM events q JOIN lanes l ON l.id = q.lane_id
+                            "SELECT l.id, l.status, {OWNERS} FROM events q JOIN lanes l ON l.id = q.lane_id
                              WHERE q.id = ?1 AND {ASKED}"
                         ),
                         [id],
-                        |r| Ok((r.get(0)?, r.get(1)?)),
+                        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
                     )
                     .optional()?;
-                let Some((work, status)) = asked else {
+                let Some((work, status, owners)) = asked else {
                     return Ok(Err(Refusal::NotFound {
                         entity: "question",
                         id,
@@ -181,6 +187,13 @@ impl Ledger {
                 }
                 if has_held(conn, work, actor.session.as_deref().unwrap_or_default())? {
                     return invalid("a lane does not answer its own question".into());
+                }
+                match holds(conn, actor, None, work)? {
+                    Ok(true) if owners && by == "orchestrator" => {
+                        return invalid(format!("question {id} is the owner's to answer"));
+                    }
+                    Ok(_) => {}
+                    Err(refused) => return Ok(Err(refused)),
                 }
                 if let Some((first, stored)) = first_answer(conn, id)?
                     && stored.as_ref() != Some(&key)
@@ -247,18 +260,19 @@ impl Ledger {
         Ok(told)
     }
 
-    /// The error lane `work` stopped on with no fact on the lane since.
-    pub fn stopped(&self, work: i64) -> Result<Option<String>, LedgerError> {
+    /// The error lane `work` stopped on with no fact on the lane since, and
+    /// the event that recorded it.
+    pub fn stopped(&self, work: i64) -> Result<Option<(i64, String)>, LedgerError> {
         let after = crate::engine::newest_fact_event(self.conn(), work)?;
         Ok(self
             .conn()
             .query_row(
-                "SELECT coalesce(json_extract(payload_json, '$.note'), 'an error') FROM events
+                "SELECT id, coalesce(json_extract(payload_json, '$.note'), 'an error') FROM events
                  WHERE lane_id = ?1 AND id > ?2 AND kind = 'attention.recorded'
                    AND json_extract(payload_json, '$.type') = 'stopped'
                  ORDER BY id DESC LIMIT 1",
                 params![work, after.unwrap_or(0)],
-                |r| r.get(0),
+                |r| Ok((r.get(0)?, r.get(1)?)),
             )
             .optional()?)
     }

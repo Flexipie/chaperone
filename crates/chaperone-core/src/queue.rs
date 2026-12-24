@@ -118,6 +118,10 @@ pub enum Spawned {
 const MERGED: &str = "EXISTS (SELECT 1 FROM events WHERE lane_id = lanes.id AND kind = 'pr.merged'
     AND lower(json_extract(payload_json, '$.pr')) = lower(lanes.pr_ref))";
 
+/// The repo of a `lanes` row.
+pub(crate) const LANE_REPO: &str = "coalesce(repo_slug, CASE source WHEN 'github'
+    THEN substr(source_id, 1, instr(source_id, '#') - 1) END)";
+
 impl Ledger {
     /// Puts an issue at the end of the queue.
     pub fn queue_add(&self, actor: &Actor, add: &QueueAdd, dry_run: bool) -> Checked<Recorded> {
@@ -255,8 +259,7 @@ impl Ledger {
         }
         let running = tx
             .prepare(&format!(
-                "SELECT id, source_id, coalesce(repo_slug, CASE source WHEN 'github'
-                   THEN substr(source_id, 1, instr(source_id, '#') - 1) END), status FROM lanes
+                "SELECT id, source_id, {LANE_REPO}, status FROM lanes
                  WHERE status NOT IN ('queued', 'done', 'cancelled') AND NOT {MERGED} ORDER BY id"
             ))?
             .query_map([], |r| {
@@ -652,6 +655,25 @@ pub(crate) fn fold(conn: &Connection, e: &Event) -> Result<(), LedgerError> {
                 params![p.repo, p.rest["lanes"].as_i64(), e.at],
             )?;
         }
+    }
+    Ok(())
+}
+
+/// Puts `keys` first, in that order, among `repo`'s items, within the places
+/// those items hold now: other repos' items keep theirs.
+pub(crate) fn reorder(conn: &Connection, repo: &str, keys: &[&str]) -> Result<(), LedgerError> {
+    let sql = "SELECT pos, key FROM queue_items WHERE repo = ?1 COLLATE NOCASE ORDER BY pos";
+    let (places, mut order): (Vec<i64>, Vec<String>) = conn
+        .prepare(sql)?
+        .query_map([repo], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<rusqlite::Result<Vec<(i64, String)>>>()?
+        .into_iter()
+        .unzip();
+    let first = |key: &String| keys.iter().position(|k| k.eq_ignore_ascii_case(key));
+    order.sort_by_key(|key| first(key).unwrap_or(keys.len()));
+    for (pos, key) in places.iter().zip(&order) {
+        let sql = "UPDATE queue_items SET pos = ?1 WHERE key = ?2";
+        conn.execute(sql, params![pos, key])?;
     }
     Ok(())
 }

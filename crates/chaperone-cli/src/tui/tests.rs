@@ -395,6 +395,14 @@ fn a_queue_stop_names_its_repo_or_the_queue() {
 }
 
 #[test]
+fn an_orchestrator_that_restarts_is_no_queue_stop() {
+    let row = json!({"group": "queue", "state": "restarting", "repo": "o/shop", "why": "3 times"});
+    let shown = screen(&mut app(vec![row], vec![]), 120, 24).join("\n");
+    assert!(shown.contains("Orchestrator restarting"), "{shown}");
+    assert!(!shown.contains("Not started"), "{shown}");
+}
+
+#[test]
 fn the_selection_stays_on_a_lane_that_goes_from_stuck_to_ready() {
     let mut stuck = [2, 3, 4].map(ready);
     for row in &mut stuck {

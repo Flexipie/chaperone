@@ -8,6 +8,7 @@ use serde_json::Value;
 use super::event::{Event, EventKind};
 use super::write::{EVENT_COLUMNS, event_from_row};
 use super::{Ledger, LedgerError, check_schema};
+use crate::orchestrators;
 use crate::queue;
 use crate::spec::parse::parse_spec_sections;
 
@@ -102,6 +103,8 @@ pub(super) fn fold(conn: &Connection, e: &Event) -> Result<(), LedgerError> {
         UsageReported if e.lane_id.is_none() => {}
         QueueAdded | QueueMoved | QueueRemoved | QueueLimited | QueueSwitched | QueueStarted
         | QueueFailed => queue::fold(conn, e)?,
+        OrchestratorSwitched | OrchestratorStarted | OrchestratorWoken | OrchestratorEnded
+        | OrchestratorDecided => orchestrators::fold(conn, e)?,
         _ => fold_lane(conn, e)?,
     }
     Ok(())
@@ -276,7 +279,7 @@ impl Ledger {
             "DELETE FROM specs; DELETE FROM spec_versions; DELETE FROM spec_keys;
              DELETE FROM lanes; DELETE FROM gate_results; DELETE FROM findings; DELETE FROM messages;
              DELETE FROM queue_items; DELETE FROM queue_limits; DELETE FROM queue_repos;
-             DELETE FROM queue_stops;",
+             DELETE FROM queue_stops; DELETE FROM orchestrators;",
         )?;
         {
             let mut stmt =

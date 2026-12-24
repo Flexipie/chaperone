@@ -10,6 +10,7 @@ mod hook;
 mod inbox;
 mod lane;
 mod lanes;
+mod orchestrate;
 mod output;
 mod plugin;
 mod queue;
@@ -162,6 +163,20 @@ fn run(cli: Cli, text: bool, meta: &mut Meta) -> Result<Outcome, CliError> {
             by,
             actor,
         } => inbox::answer(&Ledger::open(&path)?, id, &text, by.as_deref(), &actor),
+        Cmd::Brief { repo, json } => orchestrate::brief(&Ledger::open(&path)?, repo, json),
+        Cmd::Orchestrate {
+            repo,
+            max_context,
+            off,
+            actor,
+        } => orchestrate::run(&Ledger::open(&path)?, &path, repo, max_context, off, &actor),
+        Cmd::Decide {
+            about,
+            why,
+            tell,
+            order,
+            actor,
+        } => orchestrate::decide(&Ledger::open(&path)?, &about, &why, tell, &order, &actor),
         Cmd::Escape(cmd) => checks::escape(&Ledger::open(&path)?, cmd),
         Cmd::Finding(cmd) => checks::finding(&Ledger::open(&path)?, cmd, meta),
         Cmd::Evidence(EvidenceCmd::Show { reference }) => evidence::show(&path, &reference),
