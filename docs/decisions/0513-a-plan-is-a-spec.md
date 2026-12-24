@@ -29,4 +29,7 @@ Nothing new is stored but the owner's word on an item (`queue.marked`).
 
 - `spawn` must keep creating its work item with `lane:<key>`. With another key the lane would not see the answers.
 - An item in a repo whose orchestrator is off starts with no plan, as before.
-- Queued again, an issue is planned again: its old plan is there to start from.
+- Taken out and queued again, an issue is planned again: its old plan is there to start from, its old questions are
+  closed.
+- A finished issue is not queued again. Its lane would go on with the first one's review and verdict, so follow-up work
+  gets a new issue.

@@ -325,9 +325,12 @@ impl Ledger {
         Ok((!released).then(|| ("planning", "being planned by its orchestrator".into())))
     }
 
-    /// Opens the ended work item that `spawn` would get back for `key`, which no lane can claim.
+    /// Opens the cancelled work item that `spawn` would get back for `key`, which no lane can claim.
     pub fn queue_reopen(&self, actor: &Actor, key: &str) -> Checked<()> {
-        for id in self.spawns_items(key, "status IN ('done', 'cancelled')")? {
+        if let Some(why) = finished(self.conn(), key.trim())? {
+            return conflict(why);
+        }
+        for id in self.spawns_items(key, "status = 'cancelled'")? {
             let reopen = UpdateInput {
                 status: Some("queued".into()),
                 reason: Some("queued again".into()),
@@ -712,6 +715,21 @@ fn open_lane(conn: &Connection, key: &str) -> Result<Option<(i64, String)>, Ledg
         .optional()?)
 }
 
+/// Why `key` takes no second lane: it would go on with the first one's review and verdict.
+fn finished(conn: &Connection, key: &str) -> Result<Option<String>, LedgerError> {
+    let sql = format!(
+        "SELECT id, CASE status WHEN 'done' THEN status ELSE 'merged' END FROM lanes
+         WHERE {KEY_LANES} AND (status = 'done' OR {MERGED})"
+    );
+    let found = conn.query_row(&sql, [key], |r| {
+        let (id, what): (i64, String) = (r.get(0)?, r.get(1)?);
+        Ok(format!(
+            "{key} is finished: work item {id} is {what}; follow-up work needs a new issue"
+        ))
+    });
+    Ok(found.optional()?)
+}
+
 fn uncleared(
     conn: &Connection,
     key: &str,
@@ -826,6 +844,9 @@ pub(crate) fn guard(conn: &Connection, event: &Event) -> Checked<()> {
     }
     if let Some((id, status)) = open_lane(conn, key)? {
         return conflict(format!("{key} is started: work item {id} is {status}"));
+    }
+    if let Some(why) = finished(conn, key)? {
+        return conflict(why);
     }
     let circular = exists(
         conn,

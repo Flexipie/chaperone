@@ -508,18 +508,12 @@ fn the_questions_of_an_item_taken_out_are_not_asked() {
 }
 
 #[test]
-fn a_no_counts_whenever_the_plan_was_asked_about_and_with_no_orchestrator() {
+fn a_no_still_counts_with_no_orchestrator() {
     let (_dir, _path, ledger, session) = planned_repo();
     let work = work_item(&ledger);
-    let old = ask(&ledger, work, "question.one_way", "Drop the table?");
-    ledger
-        .queue_remove(&actor("q"), "o/p#1", false)
-        .unwrap()
-        .unwrap();
-    add(&ledger, "o/p#1", &[]).unwrap();
-    ledger.queue_reopen(&actor("q"), "o/p#1").unwrap().unwrap();
+    let asked = ask(&ledger, work, "question.one_way", "Drop the table?");
     release(&ledger, &session);
-    answer(&ledger, old, "No");
+    answer(&ledger, asked, "No");
     assert_eq!(stage(&ledger).0, "planning");
 
     let off = ledger.orchestrator_switch(&actor("q"), "o/p", None);
@@ -542,21 +536,64 @@ fn a_no_counts_whenever_the_plan_was_asked_about_and_with_no_orchestrator() {
     assert!(why.contains("orchestrator is off"), "{why}");
 }
 
-/// With its merged PR the sweep would hand the reopened item off done.
 #[test]
-fn an_item_queued_again_after_its_merge_has_no_pr() {
-    let (_dir, _path, ledger, _) = planned_repo();
+fn a_finished_issue_is_not_queued_or_opened_again() {
+    let (_dir, path, ledger, _) = planned_repo();
     let work = work_item(&ledger);
+    let status = || ledger.work_get(work, common::AT).unwrap().unwrap().status;
     claim(&ledger, work);
     merge(&ledger, work, "o/p#7");
     let ended = ledger.work_cancel(&actor("w"), work, None, None, None, false);
     ended.unwrap().unwrap();
+    let why = |what: &str| {
+        format!("o/p#1 is finished: work item {work} is {what}; follow-up work needs a new issue")
+    };
+    let again = |what: &str| {
+        assert_eq!(
+            add(&ledger, "o/p#1", &[]).unwrap_err().to_string(),
+            why(what)
+        );
+        let reopened = ledger.queue_reopen(&actor("q"), "O/P#1").unwrap();
+        assert!(
+            reopened
+                .unwrap_err()
+                .to_string()
+                .ends_with("needs a new issue")
+        );
+    };
+    again("merged");
+    assert_eq!(status(), "cancelled");
+
+    let conn = rusqlite::Connection::open(&path).unwrap();
+    conn.execute("UPDATE lanes SET status = 'done'", [])
+        .unwrap();
+    again("done");
+    assert_eq!(status(), "done");
+    assert!(ledger.queue().unwrap().items.is_empty());
+}
+
+#[test]
+fn a_cancelled_item_opens_again_with_its_old_questions_closed() {
+    let (_dir, _path, ledger, session) = planned_repo();
+    let work = work_item(&ledger);
+    let old = ask(&ledger, work, "question.scope", "Both screens?");
+    let removed = ledger.queue_remove(&actor("q"), "o/p#1", false);
+    removed.unwrap().unwrap();
+    add(&ledger, "o/p#1", &[]).unwrap();
+    release(&ledger, &session);
     ledger.queue_reopen(&actor("q"), "o/p#1").unwrap().unwrap();
     let item = ledger.work_get(work, common::AT).unwrap().unwrap();
-    assert_eq!((item.status.as_str(), item.pr_ref), ("queued", None));
-    assert!(!ledger.work_pr_merged(work).unwrap());
-    let asked = ask(&ledger, work, "question.scope", "Both screens?");
-    assert_eq!(ledger.questions(None).unwrap()[0].id, asked);
+    assert_eq!(item.status, "queued");
+    assert!(ledger.questions(None).unwrap().is_empty());
+    assert_eq!(stage(&ledger).0, "ready");
+    let late = ledger
+        .question_answer(&agent("owner"), None, old, "Yes")
+        .unwrap();
+    assert!(late.unwrap_err().to_string().contains("was cancelled"));
+
+    let new = ask(&ledger, work, "question.scope", "Both screens?");
+    assert_ne!(new, old, "the same words are a new question");
+    assert_eq!(ledger.questions(None).unwrap()[0].id, new);
 }
 
 #[test]

@@ -829,9 +829,8 @@ pub fn work_for(ledger: &Ledger, actor: &Actor, key: &str) -> Result<i64, CliErr
         pr_flow: flow.unwrap_or("pr").into(),
         ..CreateInput::default()
     };
-    let work = ledger.work_create(actor, &create, None, false)??;
     ledger.queue_reopen(actor, key)??;
-    Ok(work.id)
+    Ok(ledger.work_create(actor, &create, None, false)??.id)
 }
 
 pub(crate) fn herdr(args: &[&str]) -> Result<Value, String> {

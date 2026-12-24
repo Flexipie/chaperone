@@ -378,8 +378,11 @@ fn start_all(
             queue.running.len(),
             queue.limits.machine.unwrap_or_default()
         );
-        ledger.queue_reopen(actor, &item.key)??;
-        let spawned = match spawn(item, &repo.path, &room) {
+        let spawned = match ledger.queue_reopen(actor, &item.key)? {
+            Ok(()) => spawn(item, &repo.path, &room),
+            Err(refused) => Ok(Spawned::Failed(refused.to_string())),
+        };
+        let spawned = match spawned {
             Ok(spawned) => spawned,
             Err(why) => {
                 if !queue.stopped.is_some_and(|told| same_reason(&told, &why)) {

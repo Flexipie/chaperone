@@ -537,22 +537,26 @@ fn an_item_is_released_with_its_plan_and_a_new_session_finds_a_half_made_one() {
 
     let done = s.db().execute("UPDATE lanes SET status = 'done'", []);
     assert_eq!(done.unwrap(), 1);
+    let late = ask("--reason=question.scope", "Times too?");
+    let why = String::from_utf8(late.stderr).unwrap();
     assert!(
-        ask("--reason=question.scope", "Times too?")
-            .status
-            .success()
+        why.contains("o/r#1 is finished: work item 1 is done"),
+        "{why}"
     );
-    assert!(
-        s.inbox().contains("o/r#1  Times too?"),
-        "the item is open again"
-    );
-    s.refused(&s.holder(), &["queue", "add", "o/r#2", "--direct"]);
-    let queued = s.ok("owner", &["queue", "list"])["items"].take();
-    assert_eq!(
-        queued.as_array().unwrap().len(),
-        1,
-        "a refused add adds nothing"
-    );
+}
+
+#[test]
+fn an_orchestrators_mark_is_refused_before_anything_is_queued() {
+    let s = Setup::new(1);
+    s.on();
+    let events = s.events("queue.%");
+    for mark in ["--direct", "--approve"] {
+        for dry in [&[][..], &["--dry-run"]] {
+            let args = [&["queue", "add", "o/r#9", mark][..], dry].concat();
+            s.refused(&s.holder(), &args);
+        }
+    }
+    assert_eq!(s.events("queue.%"), events);
 }
 
 #[test]

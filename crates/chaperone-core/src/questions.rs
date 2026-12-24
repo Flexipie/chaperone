@@ -22,6 +22,9 @@ const ANSWER: &str = "(SELECT min(id) FROM events WHERE lane_id = q.lane_id AND 
 const OWNERS: &str = "(json_extract(q.payload_json, '$.by') = 'owner'
     OR json_extract(q.payload_json, '$.reason') = 'question.one_way'
     OR EXISTS (SELECT 1 FROM events WHERE idempotency_key = 'decided:question:' || q.id))";
+/// Whether question `q` closed when its work item was cancelled; a reopened one keeps it closed.
+const CLOSED: &str = "EXISTS (SELECT 1 FROM events WHERE lane_id = q.lane_id AND id > q.id
+    AND kind = 'lane.cancelled')";
 const ASKED: &str =
     "q.kind = 'attention.recorded' AND json_extract(q.payload_json, '$.type') = 'asked'";
 
@@ -76,7 +79,7 @@ impl Ledger {
                       AND json_extract(payload_json, '$.answers') = q.id), {OWNERS}
              FROM lanes l JOIN events q ON q.lane_id = l.id AND {ASKED}
              LEFT JOIN events a ON a.id = {ANSWER}
-             WHERE l.status NOT IN ('done', 'cancelled')
+             WHERE l.status NOT IN ('done', 'cancelled') AND NOT {CLOSED}
                AND (?1 IS NULL OR (l.agent = ?2 AND l.session = ?3)
                  OR (l.id = ?1 AND (l.session IS NULL OR NOT EXISTS (SELECT 1 FROM events
                    WHERE lane_id = l.id AND kind IN ('lane.claimed', 'lane.taken_over')
@@ -173,17 +176,17 @@ impl Ledger {
             None,
             false,
             |conn, _| {
-                let asked: Option<(i64, String, bool)> = conn
+                let asked: Option<(i64, String, bool, bool)> = conn
                     .query_row(
                         &format!(
-                            "SELECT l.id, l.status, {OWNERS} FROM events q JOIN lanes l ON l.id = q.lane_id
+                            "SELECT l.id, l.status, {OWNERS}, {CLOSED} FROM events q JOIN lanes l ON l.id = q.lane_id
                              WHERE q.id = ?1 AND {ASKED}"
                         ),
                         [id],
-                        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
                     )
                     .optional()?;
-                let Some((work, status, owners)) = asked else {
+                let Some((work, status, owners, closed)) = asked else {
                     return Ok(Err(Refusal::NotFound {
                         entity: "question",
                         id,
@@ -192,6 +195,11 @@ impl Ledger {
                 if is_terminal(&status) {
                     return invalid(format!(
                         "question {id} closed when its lane, work item {work}, ended ({status})"
+                    ));
+                }
+                if closed {
+                    return invalid(format!(
+                        "question {id} closed when its work item {work} was cancelled"
                     ));
                 }
                 if has_held(conn, work, actor.session.as_deref().unwrap_or_default())? {
