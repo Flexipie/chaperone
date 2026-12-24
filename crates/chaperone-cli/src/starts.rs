@@ -24,7 +24,6 @@ fn status<'a>(agents: &'a Value, lane: &Unprompted) -> Option<&'a str> {
     agent.map(|a| a["agent_status"].as_str().unwrap_or("unknown"))
 }
 
-/// The lanes it prompted, the only ones past their first failure that `watch` may charge again.
 pub fn retry(ledger: &Ledger) -> Result<HashSet<i64>, CliError> {
     let mut prompted = HashSet::new();
     let lanes = ledger.queue_unprompted()?;
