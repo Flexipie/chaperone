@@ -1,0 +1,283 @@
+//! A lane's questions (#485): each `asked` on an open lane, its one answer,
+//! and the `read` a lane's hook records when the answer reaches the lane.
+
+use rusqlite::{Connection, OptionalExtension, params};
+use serde::Serialize;
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+
+use crate::checks::{Recorded, check_event, invalid, one_line, recorded};
+use crate::ledger::{
+    Actor, Applied, Checked, EventKind, Ledger, LedgerError, Payload, Refusal, has_held,
+};
+use crate::work::{OWNER_UI, is_terminal};
+
+/// The first answer to question `q.id`; the ones after it never count.
+const ANSWER: &str = "(SELECT min(id) FROM events WHERE lane_id = q.lane_id AND id > q.id
+    AND kind = 'attention.recorded' AND json_extract(payload_json, '$.type') = 'answered'
+    AND json_extract(payload_json, '$.answers') = q.id)";
+const ASKED: &str =
+    "q.kind = 'attention.recorded' AND json_extract(q.payload_json, '$.type') = 'asked'";
+
+#[derive(Clone, Debug, Serialize)]
+pub struct Question {
+    pub id: i64,
+    pub work_id: i64,
+    pub key: Option<String>,
+    pub repo: Option<String>,
+    /// Who it goes to: `owner` or `orchestrator`.
+    pub to: String,
+    pub question: String,
+    pub reason: Option<String>,
+    pub recommendation: Option<String>,
+    pub options: Vec<String>,
+    pub blocks: Option<String>,
+    pub link: Option<String>,
+    pub asked_at: String,
+    pub answer: Option<Answer>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct Answer {
+    pub text: String,
+    pub by: String,
+    pub at: String,
+    /// `chaperone answer` wrote it and the lane has not read it. An answer
+    /// `attention record` wrote is one its caller already gave the lane.
+    pub unread: bool,
+}
+
+impl Question {
+    /// What the lane is told, in its prompt and by its hooks.
+    pub fn told(&self, answer: &Answer) -> String {
+        format!(
+            "Chaperone (answer {}), from the {}: {} The question was: {}",
+            self.id, answer.by, answer.text, self.question
+        )
+    }
+}
+
+impl Ledger {
+    /// The questions of every open lane, oldest first; with `lane`, only of
+    /// that work item, unless the session lost it to another, and of the
+    /// lanes that agent and session hold.
+    pub fn questions(&self, lane: Option<(i64, &Actor)>) -> Result<Vec<Question>, LedgerError> {
+        let mut stmt = self.conn().prepare(&format!(
+            "SELECT q.id, l.id, l.source_id, l.repo_slug, q.at, q.payload_json, a.at, a.payload_json,
+                    EXISTS (SELECT 1 FROM events WHERE lane_id = q.lane_id AND id > a.id
+                      AND kind = 'attention.recorded'
+                      AND json_extract(payload_json, '$.type') = 'read'
+                      AND json_extract(payload_json, '$.answers') = q.id)
+             FROM lanes l JOIN events q ON q.lane_id = l.id AND {ASKED}
+             LEFT JOIN events a ON a.id = {ANSWER}
+             WHERE l.status NOT IN ('done', 'cancelled')
+               AND (?1 IS NULL OR (l.agent = ?2 AND l.session = ?3)
+                 OR (l.id = ?1 AND (l.session IS NULL OR NOT EXISTS (SELECT 1 FROM events
+                   WHERE lane_id = l.id AND kind IN ('lane.claimed', 'lane.taken_over')
+                     AND actor_session = ?3))))
+             ORDER BY q.id"
+        ))?;
+        let actor = lane.map(|(_, a)| a);
+        let mut rows = stmt.query(params![
+            lane.map(|(id, _)| id),
+            actor.and_then(|a| a.agent.as_deref()),
+            actor.and_then(|a| a.session.as_deref())
+        ])?;
+        let text = |v: &Value, k: &str| v[k].as_str().map(String::from);
+        let json = |s: &str| serde_json::from_str::<Value>(s).map_err(std::io::Error::other);
+        let mut out = Vec::new();
+        while let Some(r) = rows.next()? {
+            let asked = json(&r.get::<_, String>(5)?)?;
+            let answer = match r.get::<_, Option<String>>(7)? {
+                Some(a) => {
+                    let a = json(&a)?;
+                    Some(Answer {
+                        text: text(&a, "note").unwrap_or_default(),
+                        by: text(&a, "by").unwrap_or_default(),
+                        at: r.get(6)?,
+                        unread: a["to_lane"] == true && !r.get::<_, bool>(8)?,
+                    })
+                }
+                None => None,
+            };
+            let options = asked["options"].as_array().into_iter().flatten();
+            out.push(Question {
+                id: r.get(0)?,
+                work_id: r.get(1)?,
+                key: r.get(2)?,
+                repo: r.get(3)?,
+                to: text(&asked, "by").unwrap_or_default(),
+                question: text(&asked, "note")
+                    .or_else(|| text(&asked, "reason"))
+                    .unwrap_or_default(),
+                reason: text(&asked, "reason"),
+                recommendation: text(&asked, "recommendation"),
+                options: options
+                    .filter_map(|o| o.as_str().map(String::from))
+                    .collect(),
+                blocks: text(&asked, "blocks"),
+                link: text(&asked, "link"),
+                asked_at: r.get(4)?,
+                answer,
+            });
+        }
+        Ok(out)
+    }
+
+    /// The one answer to question `id`. `by` says whose it is, an
+    /// orchestrator passing on the owner's; default, the actor's own. The
+    /// same answer again replays, so a prompt that failed can be sent again.
+    pub fn question_answer(
+        &self,
+        actor: &Actor,
+        by: Option<&str>,
+        id: i64,
+        text: &str,
+    ) -> Checked<Recorded> {
+        let own = match actor.agent.as_deref() {
+            Some("owner" | OWNER_UI) => "owner",
+            Some("orchestrator") => "orchestrator",
+            agent => {
+                return invalid(format!(
+                    "only the owner or an orchestrator answers (--agent owner or orchestrator), \
+                     not agent '{}'",
+                    agent.unwrap_or_default()
+                ));
+            }
+        };
+        if !one_line(text) {
+            return invalid("an answer is one non-blank line of at most 500 characters".into());
+        }
+        let by = by.unwrap_or(own);
+        let digest = Sha256::digest(format!("{by}:{text}"));
+        let key = format!("attention:answer:{id}:{digest:x}");
+        let mut lane = None;
+        let (applied, _) = self.apply_planned(
+            actor,
+            Some(&key),
+            None,
+            false,
+            |conn, _| {
+                let asked: Option<(i64, String)> = conn
+                    .query_row(
+                        &format!(
+                            "SELECT l.id, l.status FROM events q JOIN lanes l ON l.id = q.lane_id
+                             WHERE q.id = ?1 AND {ASKED}"
+                        ),
+                        [id],
+                        |r| Ok((r.get(0)?, r.get(1)?)),
+                    )
+                    .optional()?;
+                let Some((work, status)) = asked else {
+                    return Ok(Err(Refusal::NotFound {
+                        entity: "question",
+                        id,
+                    }));
+                };
+                if is_terminal(&status) {
+                    return invalid(format!(
+                        "question {id} closed when its lane, work item {work}, ended ({status})"
+                    ));
+                }
+                if has_held(conn, work, actor.session.as_deref().unwrap_or_default())? {
+                    return invalid("a lane does not answer its own question".into());
+                }
+                if let Some((first, stored)) = first_answer(conn, id)?
+                    && stored.as_ref() != Some(&key)
+                {
+                    return Ok(Err(Refusal::Conflict {
+                        entity: "question",
+                        message: format!("question {id} is already answered, {first}"),
+                    }));
+                }
+                lane = Some(work);
+                let mut payload = Payload::default();
+                payload.rest.extend([
+                    ("type".into(), json!("answered")),
+                    ("by".into(), json!(by)),
+                    ("answers".into(), json!(id)),
+                    ("note".into(), json!(text)),
+                    ("to_lane".into(), json!(true)),
+                ]);
+                Ok(Ok(check_event(EventKind::AttentionRecorded, work, payload)))
+            },
+            |_, _, _| Ok(()),
+        )?;
+        Ok(recorded(applied, lane))
+    }
+
+    /// Marks the unread answers of `work` and of the lanes `actor` holds
+    /// read, or only question `only`'s, and returns those it marked: two
+    /// hooks never both hand one over.
+    pub fn answers_read(
+        &self,
+        actor: &Actor,
+        work: i64,
+        only: Option<i64>,
+    ) -> Result<Vec<String>, LedgerError> {
+        let mut told = Vec::new();
+        for q in self.questions(Some((work, actor)))? {
+            let Some(answer) = q.answer.as_ref().filter(|a| a.unread) else {
+                continue;
+            };
+            if only.is_some_and(|id| id != q.id) {
+                continue;
+            }
+            let mut payload = Payload::default();
+            payload.rest.extend([
+                ("type".into(), json!("read")),
+                ("by".into(), json!("lane")),
+                ("answers".into(), json!(q.id)),
+            ]);
+            let key = format!("attention:{}:read:{}", q.work_id, q.id);
+            let event = check_event(EventKind::AttentionRecorded, q.work_id, payload);
+            let marked = self.apply_planned(
+                actor,
+                Some(&key),
+                None,
+                false,
+                |_, _| Ok(Ok(event)),
+                |_, _, _| Ok(()),
+            );
+            // Never `?`: the answers already marked would be lost.
+            if matches!(marked, Ok((Applied::Committed(_), _))) {
+                told.push(q.told(answer));
+            }
+        }
+        Ok(told)
+    }
+
+    /// The error lane `work` stopped on with no fact on the lane since.
+    pub fn stopped(&self, work: i64) -> Result<Option<String>, LedgerError> {
+        let after = crate::engine::newest_fact_event(self.conn(), work)?;
+        Ok(self
+            .conn()
+            .query_row(
+                "SELECT coalesce(json_extract(payload_json, '$.note'), 'an error') FROM events
+                 WHERE lane_id = ?1 AND id > ?2 AND kind = 'attention.recorded'
+                   AND json_extract(payload_json, '$.type') = 'stopped'
+                 ORDER BY id DESC LIMIT 1",
+                params![work, after.unwrap_or(0)],
+                |r| r.get(0),
+            )
+            .optional()?)
+    }
+}
+
+/// The first answer in words, and its idempotency key.
+fn first_answer(
+    conn: &Connection,
+    id: i64,
+) -> Result<Option<(String, Option<String>)>, LedgerError> {
+    Ok(conn
+        .query_row(
+            &format!(
+                "SELECT 'by the ' || json_extract(a.payload_json, '$.by') || ' at ' || a.at || ': '
+                   || json_extract(a.payload_json, '$.note'), a.idempotency_key
+                 FROM events q JOIN events a ON a.id = {ANSWER} WHERE q.id = ?1"
+            ),
+            [id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?)
+}

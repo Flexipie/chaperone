@@ -1,13 +1,19 @@
-//! The lane page's ledger data: the lane's newest handoff and the gates
-//! its next gated step requires, in one read transaction (the hook's lane
-//! context and `merge` read it).
+//! The lane page's ledger data, in one read transaction: the lane's newest
+//! handoff and the gates its next gated step requires (the hook's lane
+//! context and `merge` read them), and with them its whole story
+//! (`chaperone lane`).
 
-use rusqlite::{OptionalExtension, Transaction, TransactionBehavior};
+use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior};
 use serde::Serialize;
+use serde_json::Value;
 
-use super::{Handoff, IS_HANDOFF, handoff_at};
-use crate::ledger::{Ledger, LedgerError, check_schema};
+use super::step::{Progress, progress};
+use super::{Handoff, IS_HANDOFF, WorkItem, get_row, handoff_at, is_terminal};
+use crate::checks::{LaneCheck, LaneFinding};
+use crate::ledger::{Checked, Evidence, Ledger, LedgerError, Refusal, check_schema};
 use crate::pipeline::{Phase, Route, by_id};
+use crate::spec::slice::KEY_LANES;
+use crate::stats::Cohort;
 
 /// The `pr.merged` events of lane `?1`'s current PR: a lane that took
 /// another PR after one merged can still merge it.
@@ -26,6 +32,53 @@ pub struct LanePage {
     /// The merge sha of the newest `pr.merged` of the lane's current PR, None
     /// before it merges.
     pub merged: Option<String>,
+    /// When that merge happened.
+    pub merged_at: Option<String>,
+}
+
+/// Everything the ledger holds on one lane that a person reads.
+#[derive(Debug, Serialize)]
+pub struct LaneStory {
+    pub item: WorkItem,
+    /// The other lanes on the same tracker key, newest first, cancelled ones last.
+    pub other_lanes: Vec<i64>,
+    #[serde(flatten)]
+    pub progress: Progress,
+    /// The newest handoff's that states one, as `decisions` is.
+    pub goal: Option<String>,
+    pub ready: bool,
+    /// The board's reason, None for a lane off the board.
+    pub ready_reason: Option<String>,
+    pub plan: Option<Plan>,
+    pub questions: Vec<Question>,
+    pub decisions: Vec<String>,
+    pub findings: Vec<LaneFinding>,
+    pub checks: Vec<LaneCheck>,
+    /// `stats`' tokens of the lane, null when it has no usage event.
+    pub tokens: Value,
+    #[serde(flatten)]
+    pub page: LanePage,
+}
+
+/// The newest plan `check run plan` stored.
+#[derive(Debug, Serialize)]
+pub struct Plan {
+    pub at: String,
+    pub plan_ref: String,
+    pub estimate: Option<i64>,
+    /// None when the evidence file could not be read; `error` says why.
+    pub text: Option<String>,
+    pub error: Option<String>,
+}
+
+/// A question recorded on the lane (`attention record --type asked`), or
+/// one its handoffs listed as open.
+#[derive(Debug, PartialEq, Serialize)]
+pub struct Question {
+    pub question: String,
+    pub asked_at: String,
+    pub open: bool,
+    pub answers: Vec<String>,
 }
 
 /// The `handoff` transition to ready (to done on a route without one)
@@ -58,6 +111,78 @@ impl Ledger {
     pub fn lane_page(&self, id: i64) -> Result<LanePage, LedgerError> {
         let tx = Transaction::new_unchecked(self.conn(), TransactionBehavior::Deferred)?;
         check_schema(&tx)?;
+        self.page_in(&tx, id)
+    }
+
+    /// The story of the lane `reference` names, a work id or a tracker key
+    /// (any case): of several lanes on one key, the newest not cancelled.
+    /// The plan's text comes from `store`.
+    pub fn lane_story(&self, reference: &str, now: &str, store: &Evidence) -> Checked<LaneStory> {
+        let tx = Transaction::new_unchecked(self.conn(), TransactionBehavior::Deferred)?;
+        check_schema(&tx)?;
+        let reference = reference.trim();
+        let on_key = |key: &str| -> rusqlite::Result<Vec<i64>> {
+            tx.prepare(&format!(
+                "SELECT id FROM lanes WHERE {KEY_LANES} ORDER BY status = 'cancelled', id DESC"
+            ))?
+            .query_map([key], |r| r.get(0))?
+            .collect()
+        };
+        let named = match reference.parse() {
+            Ok(id) => Some(id),
+            Err(_) => on_key(reference)?.first().copied(),
+        };
+        let item = match named {
+            Some(id) => get_row(&tx, id, now)?,
+            None => None,
+        };
+        let Some(item) = item else {
+            return Ok(Err(Refusal::NotFoundRef {
+                entity: "lane",
+                reference: reference.into(),
+            }));
+        };
+        let id = item.id;
+        let mut other_lanes = match &item.source_key {
+            Some(key) => on_key(key)?,
+            None => Vec::new(),
+        };
+        other_lanes.retain(|other| *other != id);
+        let tokens = match self.stats(&Cohort::Work(vec![id]), false)? {
+            Ok(mut stats) => stats["lanes"][0]["tokens"].take(),
+            Err(r) => return Ok(Err(r)),
+        };
+        let page = self.page_in(&tx, id)?;
+        let board = self.work_board_item(id, now)?;
+        let ready = board.as_ref().is_some_and(|b| b.ready);
+        let handoffs = self.work_handoffs(id)?;
+        let briefs = || {
+            handoffs
+                .iter()
+                .rev()
+                .filter_map(|h| h.handoff.brief.as_ref())
+        };
+        Ok(Ok(LaneStory {
+            other_lanes,
+            progress: progress(&tx, &item, now, page.merged.is_some(), ready)?,
+            goal: briefs().map(|b| b.goal.clone()).find(|g| !g.is_empty()),
+            ready,
+            ready_reason: board.map(|b| b.ready_reason),
+            plan: plan(&tx, id, store)?,
+            questions: questions(&tx, id, &handoffs, is_terminal(&item.status))?,
+            decisions: briefs()
+                .map(|b| b.decisions.clone())
+                .find(|d| !d.is_empty())
+                .unwrap_or_default(),
+            findings: self.lane_findings(id)?,
+            checks: self.lane_checks(id)?,
+            tokens,
+            page,
+            item,
+        }))
+    }
+
+    fn page_in(&self, tx: &Transaction, id: i64) -> Result<LanePage, LedgerError> {
         let handoff = tx
             .query_row(
                 &format!(
@@ -70,16 +195,18 @@ impl Ledger {
             )
             .optional()?
             .transpose()?;
-        let merged = tx
+        let (merged, merged_at) = tx
             .query_row(
                 &format!(
-                    "SELECT json_extract(payload_json, '$.merge_sha') {CURRENT_PR_MERGED}
+                    "SELECT json_extract(payload_json, '$.merge_sha'),
+                            json_extract(payload_json, '$.merged_at') {CURRENT_PR_MERGED}
                       ORDER BY id DESC LIMIT 1"
                 ),
                 [id],
-                |r| r.get(0),
+                |r| Ok((r.get(0)?, r.get(1)?)),
             )
-            .optional()?;
+            .optional()?
+            .unwrap_or_default();
 
         let head = handoff.as_ref().and_then(|h| h.handoff.commit.clone());
         let stamp: Option<(Option<String>, Option<String>)> = tx
@@ -114,6 +241,89 @@ impl Ledger {
             handoff,
             gates,
             merged,
+            merged_at,
         })
     }
+}
+
+fn plan(conn: &Connection, id: i64, store: &Evidence) -> Result<Option<Plan>, LedgerError> {
+    let newest = conn
+        .query_row(
+            "SELECT at, payload_json->>'plan_ref', payload_json->>'estimate' FROM events
+              WHERE lane_id = ?1 AND kind = 'check.finished'
+                AND payload_json->>'check' = 'plan_check' AND payload_json->>'plan_ref' IS NOT NULL
+              ORDER BY id DESC LIMIT 1",
+            [id],
+            |r| Ok((r.get(0)?, r.get::<_, String>(1)?, r.get(2)?)),
+        )
+        .optional()?;
+    Ok(newest.map(|(at, plan_ref, estimate)| {
+        let (text, error) = match store.get(&plan_ref) {
+            Ok(text) => (Some(text), None),
+            Err(e) => (None, Some(e.to_string())),
+        };
+        Plan {
+            at,
+            plan_ref,
+            estimate,
+            text,
+            error,
+        }
+    }))
+}
+
+/// The lane's questions, oldest first. A handoff's is answered by the
+/// `resolved: <answer>` next action of the first later handoff without it.
+fn questions(
+    conn: &Connection,
+    id: i64,
+    handoffs: &[Handoff],
+    ended: bool,
+) -> Result<Vec<Question>, LedgerError> {
+    let mut stmt = conn.prepare(
+        "SELECT coalesce(q.payload_json->>'note', q.payload_json->>'reason'), q.at,
+                (SELECT json_group_array(a.payload_json->>'note' ORDER BY a.id) FROM events a
+                  WHERE a.lane_id = ?1 AND a.kind = 'attention.recorded'
+                    AND a.payload_json->>'type' = 'answered'
+                    AND a.payload_json->>'answers' = q.id)
+           FROM events q WHERE q.lane_id = ?1 AND q.kind = 'attention.recorded'
+            AND q.payload_json->>'type' = 'asked' ORDER BY q.id",
+    )?;
+    let asked = stmt.query_map([id], |r| {
+        let answers: String = r.get(2)?;
+        let answers: Vec<String> = serde_json::from_str(&answers).unwrap_or_default();
+        Ok(Question {
+            question: r.get(0)?,
+            asked_at: r.get(1)?,
+            open: answers.is_empty() && !ended,
+            answers,
+        })
+    })?;
+    let mut out: Vec<Question> = asked.collect::<Result<_, _>>()?;
+    let mut listed: Vec<Question> = Vec::new();
+    for h in handoffs {
+        let open = &h.handoff.open_questions;
+        let answer = (h.handoff.next_action.as_deref()).and_then(|n| n.strip_prefix("resolved:"));
+        for q in &mut listed {
+            let still = open.contains(&q.question);
+            if q.open && !still {
+                q.answers.extend(answer.map(|a| a.trim().to_string()));
+            }
+            q.open = still;
+        }
+        for question in open {
+            if !listed.iter().any(|q| q.question == *question) {
+                listed.push(Question {
+                    question: question.clone(),
+                    asked_at: h.created_at.clone(),
+                    open: true,
+                    answers: Vec::new(),
+                });
+            }
+        }
+    }
+    listed.iter_mut().for_each(|q| q.open &= !ended);
+    out.append(&mut listed);
+    out.sort_by(|a, b| a.asked_at.cmp(&b.asked_at));
+    Ok(out)
 }

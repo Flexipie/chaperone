@@ -8,7 +8,7 @@ use std::path::Path;
 use std::time::Instant;
 
 use chaperone_core::checks::NON_BLOCKING_SEVERITIES;
-use chaperone_core::git;
+use chaperone_core::git::{self, ChangedFile};
 use chaperone_core::ledger::{Evidence, Finding};
 use chaperone_core::pipeline::{self, Cli, Pipeline};
 use chaperone_core::review::{self, Agents, Facts, Lens};
@@ -247,7 +247,9 @@ fn add(total: &mut Map<String, Value>, part: &Map<String, Value>) {
 
 /// The [`SPLIT`] the sessions of `lenses` used, and how many there were,
 /// a fallback's down first engine included.
-fn spent<'a, T: 'a>(lenses: impl IntoIterator<Item = &'a Lens<T>>) -> Map<String, Value> {
+pub(crate) fn spent<'a, T: 'a>(
+    lenses: impl IntoIterator<Item = &'a Lens<T>>,
+) -> Map<String, Value> {
     let mut out: Map<String, Value> = SPLIT.iter().map(|k| (k.to_string(), Value::Null)).collect();
     out.insert("sessions".into(), json!(0));
     for l in lenses {
@@ -285,6 +287,46 @@ fn base(clone: &Path, e: &Entry) -> Result<(String, bool), String> {
     Ok((found, moved))
 }
 
+/// What a review with no lane is shown of commit `head`, checked out in
+/// `dir`: its size as a lane measures it (code and test lines, by the
+/// `clone`'s base profile; none with a file git counts no lines of), that
+/// profile's test bar and the base's `REVIEW.md`, and no plan or smoke.
+pub(crate) fn facts(
+    (clone, dir): (&Path, &Path),
+    base: String,
+    head: &str,
+    files: Vec<ChangedFile>,
+    goal: String,
+) -> Result<Facts, CliError> {
+    let found = code_globs(Path::new("git"), clone, Instant::now() + CHECKOUT_TIMEOUT)?;
+    let globs = found
+        .as_ref()
+        .map_or((&[][..], &[][..]), |f| (&f.code, &f.not_code));
+    let (_, (added, removed), _) = code(&files, globs.0, globs.1, &[]);
+    let counted = files.iter().all(|f| f.added.is_some());
+    let notes = review_notes(Path::new("git"), clone, Instant::now() + CHECKOUT_TIMEOUT)?;
+    Ok(Facts {
+        skipped: skipped(&files, notes.as_ref()),
+        max_nits: notes.as_ref().and_then(|n| n.max_nits),
+        notes: notes.map(|n| n.text),
+        diff: diff(dir, &base, head)?,
+        base,
+        head: head.into(),
+        files,
+        goal,
+        plan_text: None,
+        smoke: Value::Null,
+        plan: String::new(),
+        code_lines: counted.then_some((added + removed) as i64),
+        assets: Vec::new(),
+        over_cap: None,
+        since: None,
+        cases: String::new(),
+        test_bar: found.and_then(|f| f.test_bar),
+        stack: None,
+    })
+}
+
 /// The lenses on `e` in `dir`, the verifier on what they found, and the
 /// score.
 fn review_one(
@@ -296,45 +338,17 @@ fn review_one(
     store: &Evidence,
 ) -> Result<(&'static str, Value), CliError> {
     let (base, files) = commit_files(dir, Some(base), &e.head)?;
-    // As a lane measures it: code and test lines, by the clone's base
-    // profile; none with a file git counts no lines of.
-    let found = code_globs(Path::new("git"), clone, Instant::now() + CHECKOUT_TIMEOUT)?;
-    let globs = found
-        .as_ref()
-        .map_or((&[][..], &[][..]), |f| (&f.code, &f.not_code));
-    let (_, (added, removed), _) = code(&files, globs.0, globs.1, &[]);
-    let lines = added + removed;
-    let counted = files.iter().all(|f| f.added.is_some());
-    // The repo's required lenses too, as a lane's review runs them.
-    let required = review::required(pipeline, &required_lenses(clone, &files)?).map_err(refuse)?;
-    let mut plan = review::plan(pipeline).map_err(refuse)?;
-    let test_bar = found.and_then(|f| f.test_bar);
-    let notes = review_notes(Path::new("git"), clone, Instant::now() + CHECKOUT_TIMEOUT)?;
-    let text = notes.as_ref().map(|n| n.text.clone());
-    plan.require(pipeline, &required, test_bar.as_deref(), text.as_deref());
-    let facts = Facts {
-        skipped: skipped(&files, notes.as_ref()),
-        max_nits: notes.and_then(|n| n.max_nits),
-        notes: text,
-        diff: diff(dir, &base, &e.head)?,
-        base,
-        head: e.head.clone(),
-        files,
-        goal: match &e.body {
-            Some(body) => e.goal.clone() + "\n" + &review::owner_text("The issue's text", body),
-            None => e.goal.clone(),
-        },
-        plan_text: None,
-        smoke: Value::Null,
-        plan: String::new(),
-        code_lines: counted.then_some(lines as i64),
-        assets: Vec::new(),
-        over_cap: None,
-        since: None,
-        cases: String::new(),
-        test_bar,
-        stack: None,
+    let goal = match &e.body {
+        Some(body) => e.goal.clone() + "\n" + &review::owner_text("The issue's text", body),
+        None => e.goal.clone(),
     };
+    let facts = facts((clone, dir), base, &e.head, files, goal)?;
+    // The repo's required lenses too, as a lane's review runs them.
+    let required = required_lenses(clone, &facts.files)?;
+    let required = review::required(pipeline, &required).map_err(refuse)?;
+    let mut plan = review::plan(pipeline).map_err(refuse)?;
+    let (test_bar, notes) = (facts.test_bar.as_deref(), facts.notes.as_deref());
+    plan.require(pipeline, &required, test_bar, notes);
     let io = |e: std::io::Error| CliError::Internal(e.to_string());
     let review = review::run(
         &plan.lenses,

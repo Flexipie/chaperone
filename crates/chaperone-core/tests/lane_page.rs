@@ -1,5 +1,5 @@
 //! The lane page's data (#111): `lane_page` (the newest handoff, gates
-//! required vs passed), and `git::changed_files`, `head` and `commit_files`
+//! required vs passed), the lane's step, and `git::changed_files`, `head` and `commit_files`
 //! on a temp repo.
 
 mod common;
@@ -9,10 +9,11 @@ use std::process::Command;
 use std::time::{Duration, Instant};
 
 use chaperone_core::git::{changed_files, commit_files, git_bin, head};
-use chaperone_core::ledger::Ledger;
+use chaperone_core::ledger::{EventKind, Evidence, Ledger, Mutation};
 use chaperone_core::pipeline::Phase;
 use chaperone_core::work::{ClaimInput, CreateInput, HandoffInput, UpdateInput};
 use common::actor;
+use serde_json::{Value, json};
 
 const OLD: &str = "2026-01-01T00:00:00.000Z";
 const PRE: &str = "2025-12-31T00:00:00.000Z";
@@ -104,6 +105,81 @@ fn lane_page_reads_handoff_and_gates() {
     // An unknown lane: no handoff, no gates (never "0 of 0 passed").
     let none = ledger.lane_page(99).unwrap();
     assert!(none.handoff.is_none() && none.gates.is_none());
+}
+
+/// One event `kind` with `payload` on lane `id`, as session `session`.
+fn event(ledger: &Ledger, session: &str, id: i64, at: &str, kind: EventKind, payload: Value) {
+    let event = Mutation::Event {
+        kind,
+        lane_id: Some(id),
+        spec_id: None,
+        payload: serde_json::from_value(payload).unwrap(),
+    };
+    common::committed(ledger.apply(&actor(session), None, at, event).unwrap());
+}
+
+/// The step, the review round and the last activity follow what was
+/// recorded, whatever `next_action` says; an orchestrator's nudge is no
+/// activity; a second PR after a merge starts over.
+#[test]
+fn the_step_is_what_the_ledger_recorded() {
+    let (dir, path, ledger) = common::ledger();
+    let id = lane(&ledger, "o/r", Some(PRE), Some(OLD));
+    let store = Evidence::beside(&path);
+    let harness = json!({"kind": "harness", "bin": "chaperone", "version": "0"});
+    let check = |minute: u32, fields: Value| {
+        let mut p = json!({"check": "review", "outcome": "ran", "head_sha": "abc1234",
+            "producer": harness, "complete": true, "findings": []});
+        p.as_object_mut()
+            .unwrap()
+            .extend(fields.as_object().unwrap().clone());
+        let at = format!("2027-01-01T00:{minute:02}:00.000Z");
+        event(&ledger, "1", id, &at, EventKind::CheckFinished, p);
+    };
+    let now = "2027-01-01T05:30:00.000Z";
+    let step = || {
+        let p = ledger.lane_story(&id.to_string(), now, &store);
+        let p = p.unwrap().unwrap().progress;
+        (p.step, p.review_round, p.last_activity_at)
+    };
+    let at = |minute: u32| format!("2027-01-01T00:{minute:02}:00.000Z");
+
+    assert_eq!((step().0, step().1), ("claimed", None));
+    check(1, json!({"check": "plan_check"}));
+    event(
+        &ledger,
+        "2",
+        id,
+        &at(9),
+        EventKind::AttentionRecorded,
+        json!({"type": "nudged", "by": "orchestrator"}),
+    );
+    assert_eq!(step(), ("building", None, at(1)));
+    check(2, json!({"check": "size_waiver"}));
+    assert_eq!(step().0, "building");
+    check(3, json!({"check": "smoke"}));
+    assert_eq!(step(), ("checking", None, at(3)));
+    check(4, json!({"complete": false}));
+    assert_eq!(step().0, "checking");
+    check(5, json!({}));
+    check(6, json!({"carried_from": 1}));
+    assert_eq!(step(), ("in review", Some(1), at(6)));
+    check(7, json!({}));
+    assert_eq!(step().1, Some(2));
+
+    let sha = "a".repeat(40);
+    let merged = json!({"pr": format!("O/r#{id}"), "merge_sha": sha, "head_sha": sha,
+        "merged_at": at(8)});
+    event(&ledger, "2", id, &at(8), EventKind::PrMerged, merged);
+    assert_eq!(step(), ("merged", Some(2), at(7)));
+    let second = json!({"changed": {"pr_ref":
+        {"from": format!("o/r#{id}"), "to": "o/r#77"}}});
+    event(&ledger, "1", id, &at(10), EventKind::LaneUpdated, second);
+    assert_eq!(step(), ("claimed", None, at(10)));
+    let row = ledger.lanes(now, false, Some("O/R")).unwrap().remove(0);
+    assert_eq!(row.progress.step, "claimed");
+    assert_eq!(row.progress.quiet_h, 5);
+    drop(dir);
 }
 
 fn rev_parse(dir: &Path, rev: &str) -> String {

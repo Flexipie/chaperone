@@ -354,6 +354,27 @@ fn refusals_write_nothing() {
     assert_eq!(count(&read_only(&path), USAGE), 0);
 }
 
+/// A review no lane ran: its usage names the PR, or is refused, and a
+/// rebuild passes over it.
+#[test]
+fn usage_with_no_lane_names_its_pr() {
+    let (_dir, path, ledger) = common::ledger();
+    let run = Run {
+        raw: String::new(),
+        model_usage: Value::Null,
+        session_id: Some("s".into()),
+        read: Default::default(),
+    };
+    let write = |labels| ledger.usage_run(&actor("1"), None, labels, &run).unwrap();
+    assert!(matches!(
+        write(Map::new()),
+        Err(Refusal::InvalidInput(m)) if m.contains("no lane needs")
+    ));
+    write(Map::from_iter([("pr".into(), json!("o/r#1"))])).unwrap();
+    assert_eq!(count(&read_only(&path), USAGE), 1);
+    ledger.rebuild().unwrap();
+}
+
 #[test]
 fn an_idle_transcript_counts_its_last_message() {
     let (dir, _path, ledger) = common::ledger();
@@ -417,7 +438,7 @@ fn a_harness_session_is_one_row() {
         (&no_id, &labels),
     ];
     for (run, labels) in runs {
-        let written = ledger.usage_run(&actor("1"), id, labels.clone(), run);
+        let written = ledger.usage_run(&actor("1"), Some(id), labels.clone(), run);
         written.unwrap().unwrap();
     }
     let db = read_only(&path);

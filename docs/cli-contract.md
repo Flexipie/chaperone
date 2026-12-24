@@ -27,10 +27,10 @@ The env names stay `DAISY_*` because `spawn` and the skills already export them.
 - **Success:** one `{ok: true, data, meta}` on stdout.
 - **Failure:** one `{ok: false, error: {code, message, retryable, details}, meta}` on stderr.
 - **`meta`:** `{cli_version, schema_version, source_freshness}`. `schema_version` is the
-  ledger's `PRAGMA user_version`. `source_freshness` is always `null`, because Chaperone
-  has no mirrors.
+  ledger's `PRAGMA user_version`. `source_freshness` is `null`, because Chaperone
+  has no mirrors, on every command but `lanes`.
 
-`text` output and `--help` are for people and are not part of the contract. `--help`
+`text` output (`lane` without `--format`) and `--help` are for people and are not part of the contract. `--help`
 output has snapshot tests.
 
 ## Exit codes
@@ -94,7 +94,7 @@ so a relative one is refused (`invalid_input`, nothing written).
 
 ## Commands in M1
 
-Every write except `migrate` and `hook` also takes `--agent` and `--session` (`queue add` takes `--actor-agent` for the first: its `--agent` is the lane's), and every write but `migrate`, `hook`, `check record`, `check run`, `check waive`, `check overturn`, `verify`, `pr open`, `merge`, `reviews record`, `usage report`, `usage record`, `work merged`, `work sweep-merged`, `work rate`, `escape record`, `stats --scan-reverts`, `pipeline history --scan-reverts` and `attention record` takes `--dry-run`. `[x]` is optional.
+Every write except `migrate` and `hook` also takes `--agent` and `--session` (`queue add` takes `--actor-agent` for the first: its `--agent` is the lane's), and every write but `migrate`, `hook`, `check record`, `check run`, `check waive`, `check overturn`, `verify`, `pr open`, `merge`, `reviews record`, `usage report`, `usage record`, `work merged`, `work sweep-merged`, `work rate`, `escape record`, `stats --scan-reverts`, `pipeline history --scan-reverts`, `queue run` and `attention record` takes `--dry-run`. `[x]` is optional.
 
 | Command | Argv | Kind |
 | --- | --- | --- |
@@ -114,15 +114,20 @@ Every write except `migrate` and `hook` also takes `--agent` and `--session` (`q
 | `work sweep-merged` | | write |
 | `work rate` | `<id> clean\|rework\|bad [--note <one line>]` | write |
 | `escape record` | `--pr <owner/repo#N> --fix <owner/repo#N or sha> --note <line> [--reached-prod] [--revert]` | write |
-| `work board` | | read |
+| `work board` | `[--repo <owner/name>]` | read |
 | `queue add` | `<key> [--repo] [--label] [--after <key>]... [--agent claude\|codex\|cursor] [--actor-agent]` | write |
 | `queue list` | | read, unpaged |
 | `queue next` | | read |
 | `queue move` | `<key> --before <key> \| --last` | write |
 | `queue remove` | `<key>` | write |
 | `queue limit` | `<lanes> [--repo]` | write |
+| `queue on` | `<checkout> [--ready <PRs>]` | write |
+| `queue off` | `<owner/name or checkout>` | write |
+| `queue pause`, `queue resume` | | write |
+| `queue run` | | write, calls spawn |
 | `stats` | `--merged-since <date> \| --work <id>... [--scan-reverts]` | read (a write with `--scan-reverts`) |
-| `lanes` | `[--all]` | read, unpaged |
+| `lanes` | `[--all] [--repo <owner/name>] [--live]` | read, unpaged; the ledger alone without `--live` |
+| `lane` | `<key or work id>` | read; a page of text unless `--format` is given |
 | `plans` | `[--json] [--max-age <secs>] [--local]` | read, unpaged, lines without `--json`; calls each AI tool, keeps the last readings beside the ledger |
 | `pipeline current` | | read, no ledger |
 | `pipeline limits` | `[--work <id>]` | read (the ledger only with `--work`) |
@@ -146,11 +151,15 @@ Every write except `migrate` and `hook` also takes `--agent` and `--session` (`q
 | `reviews record` | `--work <id> (--job <daisy job id> \| --none <why>)` | write |
 | `reviews get` | `<job id> [--wait] [--timeout-secs <n>]` (accepted for the path swap; a recorded job answers at once) | read |
 | `review eval` | `--repos <dir> [--set <file>] [--only <name>] [--runs <n>] [--pipeline <id>]` | read, runs review sessions |
+| `review pr` | `<owner/repo#N> [--reviewer codex] [--json]`, run in a clone of the repo; text without `--json` | write (its sessions' usage), runs review sessions, calls gh |
 | `jobs get` | `<job id>` | read |
 | `usage report` | `--work <id> [--claude-dir <dir>] [--codex-dir <dir>]` | write |
 | `usage record` | `--work <id> --cli agy --model <m> --file <path>` | write |
 | `usage get` | `<id>` | read |
 | `attention record` | `--work <id> --type asked\|answered\|nudged\|sent_back\|revived\|stopped\|prompted --by orchestrator\|owner [--reason <R12 id>] [--round <k>] [--answers <event id>] [--note <one line>] [--idempotency-key]` | write |
+| `ask` | `--work <id> --to orchestrator\|owner --reason <R12 id> "<question>" --recommend <line> [--option <line>]... --blocks <line> [--link <line>]` | write |
+| `inbox` | `[--json]` | read, unpaged, lines without `--json` |
+| `answer` | `<question id> "<text>" [--by orchestrator\|owner]` | write, calls herdr |
 | `finding list` | `--work <id>` | read |
 | `finding dispute` | `<event> <key> --reason <r>` | write |
 | `finding waive` | `<event> <key> --reason <r> --kind <kind> [--ref <ref>] [--by orchestrator\|owner]` | write |
@@ -164,15 +173,19 @@ Every write except `migrate` and `hook` also takes `--agent` and `--session` (`q
 | `migrate` | (uses `--db`; no actor flags) | write, no event |
 | `install` | | no ledger, writes the marketplace dir, calls claude |
 | `uninstall` | | no ledger, removes the marketplace dir, calls claude |
-| `hook` | `session-start\|pre-bash\|stop\|stop-failure\|prompt` (stdin: the hook's JSON) | read; `stop-failure` and `prompt` write |
+| `hook` | `session-start\|pre-bash\|stop\|stop-failure\|prompt` (stdin: the hook's JSON) | read; `stop-failure` and `prompt` write, as do `session-start` and `stop` that hand over an answer |
 
 `work create --kind` and `--pr-flow` are Chaperone's two additions to daisy's argv (#7). Both are optional and stored on `lane.created`. `--kind` defaults to `code` and `--pr-flow` to `pr`, so a skill that passes neither gets the strictest route. #14 reads them at the first claim, when the route is stamped.
 
 `work create` with no `--repo` takes the repo of the lane the creating (agent, session) holds, else of a lane in the same `--spec`, else of one with the same `--lane` key in the same spec (or, with no `--spec`, in none: a key is unique only per spec), newest first, so a lane split off by another can record its merge (#385). With nothing to take it stores none, and `work update --repo` gives the lane one later. `--repo` is `owner/name`, or a path to a git checkout, whose `origin` remote URL (`https://host/owner/name.git`, `git@host:owner/name.git`, `ssh://...`) gives the `owner/name` stored; anything else is `invalid_input` (#417). A lane's repo is set once: `--repo` naming another is `invalid_input`, unless the stored one is not `owner/name` (a path stored before #417), which `work update --repo` corrects once.
 
-`queue` is new (#486): the machine's one ordered list of issues to work on, over all repos. It starts nothing. `queue add` puts a key at the end: `owner/repo#N`, whose repo it takes, or a tracker key (`TEAM-123`), which needs `--repo` (as `work create` reads it). `--agent` is the CLI that runs the lane. A key already in the queue, or whose work item is past `queued` and not done or cancelled, is `conflict`; an `--after` that would make an item wait for itself, through other queued items too, is `invalid_input`. `queue move` and `queue remove` of a key not in the queue are `not_found`. Keys and repos match in any case. The item leaves when a work item with its key as `source_id` is claimed, and a work item with no repo takes the item's. The writes print `{event_id, kind, replayed, at, payload}`.
+`queue` is new (#486): the machine's one ordered list of issues to work on, over all repos. Only `queue run` starts lanes. `queue add` puts a key at the end: `owner/repo#N`, whose repo it takes, or a tracker key (`TEAM-123`), which needs `--repo` (as `work create` reads it). `--agent` is the CLI that runs the lane. A key already in the queue, or whose work item is past `queued` and not done or cancelled, is `conflict`; an `--after` that would make an item wait for itself, through other queued items too, is `invalid_input`. `queue move` and `queue remove` of a key not in the queue are `not_found`. Keys and repos match in any case. The item leaves when a work item with its key as `source_id` is claimed, and a work item with no repo takes the item's. The writes print `{event_id, kind, replayed, at, payload}`.
 
-`queue list` prints each item in order as `{key, repo, label, agent, after, added_at, waiting}`. `waiting` is null when the item may start now, else the first reason of: an `after` key that holds, its repo's limit, the machine's limit. An `after` key holds until it has a work item and every one of them that is not cancelled is done or its current PR is merged. A lane counts against the limits from its claim until its current PR is merged or it is done or cancelled, whatever its lease says, and so does each item before this one that may start. A waiting item does not hold back those behind it. With no machine limit set nothing may start. `queue next` prints `{start, running, limits}`: the items whose `waiting` is null, the lanes that count as `{work_id, key, repo, status}` (`repo` the stored one, else a GitHub key's own), and `{machine, repos: {<repo, lowercased>: <lanes>}}`.
+`queue list` prints each item in order as `{key, repo, label, agent, after, added_at, spec, failed, error, waiting}`: `spec` the parent key of the spec with a slice for the key, `failed` its failed starts and `error` why the last one did. `waiting` is null when the item may start now, else the first reason of: an `after` key that holds, two failed starts, its repo not switched on (#489), its repo's ready PRs at the cap, the queue paused, its repo's limit, the machine's limit. An `after` key holds until it has a work item and every one of them that is not cancelled is done or its current PR is merged. A lane counts against the limits from its claim until its current PR is merged or it is done or cancelled, whatever its lease says, and so does each item before this one that may start. A waiting item does not hold back those behind it. With no machine limit set nothing may start. `queue next` prints `{start, running, limits, repos, paused, stopped, stops}`: the items whose `waiting` is null, the lanes that count as `{work_id, key, repo, status}` (`repo` the stored one, else a GitHub key's own), `{machine, repos: {<repo, lowercased>: <lanes>}}`, the repos switched on as `{<repo, lowercased>: {path, ready_cap, ready}}`, whether the queue is paused, why the last run could start nothing (null after a start), and `stops`: what waits for a person, each once however many items or runs it holds, as `{repo, key, why}`: an item that failed twice, a lane whose `spawn` failed after the claim, a repo at its cap that holds an item, and with both null what `stopped` says while an item may start.
+
+`queue run` is new (#489): it starts the items whose `waiting` is null, in order, reading the queue again before each, and is what the machine's timer calls (`timers/`: a launchd agent and a systemd user timer, every 5 minutes, installed by hand). One run at a time per ledger: a second is `conflict` (exit 4). With no agent and no session set it acts as `queue`, session `run`. A repo starts nothing until `queue on <checkout>` switches it on; `--ready` (default 3) is its cap: with that many lanes ready (`work board`'s rule) whose PR is not merged, nothing more starts in it. `queue pause` stops every start, also those left in a run under way; running lanes go on.
+
+For each item it runs `spawn --repo <checkout> --no-focus [--agent <agent>] [--spec <parent key>] <key>` from `PATH`, for at most 10 minutes. `spawn` is the owner's: it makes the worktree, claims the lane in this ledger and starts the agent, and its last line of stdout is JSON with `status` (`started`) and `why` (the plan it picked). The start counts only when a lane of the key is claimed in the ledger. Exit 3 says no lane can start now (no plan has enough left): the run ends, no item is charged, and it is recorded once until a lane starts, again only when the reason changes in more than its numbers; a `spawn` that is not on `PATH` is the same. Any other failure is the item's: the next run tries it once more, then it waits until it is removed and added again. When `spawn` failed after it claimed the lane, the item has left the queue: `stops` names it while that lane is still `claimed`, so until its first handoff. The lane itself is not changed, since someone else may have claimed it meanwhile. It prints `{started, failed, stopped}`: the `queue.started` and `queue.failed` payloads, and why the run ended early or null.
 
 `chaperone migrate` is the only command that creates the ledger or migrates it (`Ledger::open_and_migrate`, with a `VACUUM INTO` backup before an upgrade, #4). It creates a missing or empty file. It refuses a non-empty file whose `application_id` is not Chaperone's, a file that is not SQLite, and a version-0 file that already has tables, so it never applies 0001 over someone else's database. Every other command opens with `Ledger::open`, which never creates or migrates and refuses a mismatch with exit 3. Migration 0001 sets `PRAGMA application_id`, and open checks it, so a foreign SQLite file at version 1 is refused (#7).
 
@@ -221,7 +234,32 @@ over 500 characters. `--idempotency-key` is trimmed (blank is no key, over 200 c
 `work create`) and scoped to the item and type, so the same key on another item, or on a
 question and its answer, is a separate record. Without `--idempotency-key`, a record repeated with nothing new on the lane
 replays; a real repeat (a second nudge on a stalled lane) passes its own key. It prints
-`{event_id, work_id, kind, replayed, at, payload}`.
+`{event_id, work_id, kind, replayed, at, payload}`. An `answered` for a question `ask` recorded is
+refused, naming `chaperone answer`: that one reaches the lane.
+
+`ask`, `inbox` and `answer` are new (#485): a lane's question, the owner's list, the one answer.
+`ask` appends an `asked` as `attention record` does (the same reasons, `--to` `orchestrator` or `owner`, replay and
+output), with the question as `note` and `recommendation`, `options`, `blocks` and `link`, each one
+non-blank line of at most 500 characters. Its `event_id` is the question's id.
+
+`inbox` reads the ledger alone, every repo's open lanes, in this order: open questions (the owner's,
+then the orchestrator's), answers their lane has not read, lanes ready to merge (`work board`'s rule), then
+lanes blocked (with the blocker), whose `next_action` starts `needs you`, or stopped (an API error with no fact event on the lane since, or an expired
+lease while `claimed` or `active`), then what `queue run` does not start until someone acts (`queue next`'s `stops`, #489). A lane whose merge is recorded is left out, and
+the blocker or `needs you` text of a lane with a question listed is not repeated. It prints one line per row for a person, or `nothing needs you`; with
+`--json` the usual list, each row with `group` (`question`, `ready`, `blocked`, `queue`), `state` (`open`,
+`answered, not yet read`, `ready`, `blocked`, `needs you`, `stopped`, `not starting`), `work_id` (not on a `queue` row), `key` and `repo`, then a question's
+`{id, to, question, reason, recommendation, options, blocks, link, asked_at, answer}` or a lane's
+`{why, title, pr}` or a stop's `{why}`. A question closes when its lane is done or cancelled.
+
+`answer` records the question's one answer, then tells the lane. It refuses an agent other than `owner`,
+`owner-ui` and `orchestrator`, a session that has held the lane, and a closed question (`invalid_input`), an
+unknown id (`not_found`), and a second answer (`conflict`, the message holding the first). The same
+answer again replays and prompts a lane that has not read it, for a prompt that failed. Read as
+declared, as sessions are. With no agent and no session set it acts as `owner`, session `cli`.
+`--by orchestrator|owner` says whose answer it is (default: the agent's own). Then `herdr agent list`, and when the lane's agent is `idle` or `done`, `herdr
+agent prompt <agent> "Chaperone (answer <id>), from the <by>: <text> The question was: <question>"`. It prints the record with
+`told`, and `tell_error` when it did not prompt; the answer is kept either way and the lane's hook hands it over.
 
 `work update` keeps daisy's owner rule (a live lease held by another pair refuses everyone
 else) with one exception, the owner's pause (#119; the removed board sent it): agent `owner-ui` may move
@@ -404,7 +442,7 @@ file whose bytes no longer match its name is `internal`. It never opens the ledg
 
 `work ready` is the owner's override. It is refused (`invalid_input`) from any session that has held the lane, the same honor-system rule as `check record`, and to an orchestrator above the repo's tier (`merge`, "Risk tiers"; the tier is the newest handoff's commit's). It answers daisy's way: `{id, ready, ready_reason}` from the board (read for that item only), or `{id, ready_override, on_board: false}` for a done or cancelled item.
 
-`work board` is daisy's board shape, `{specs, other}`, one read statement. Its rows are written as they are read to an unlinked, owner-only temp file, so the CLI never holds the whole board; stdout gets the file once the read has ended, so a slow or stalled reader never holds a WAL snapshot, and a ledger error leaves stdout empty. It needs a writable temp dir (`TMPDIR`); without one it fails `internal` with `temp file: ...`. Every open item (not `done` or `cancelled`) is under `other`, ordered by `lane_key`, `lane_pos`, `id`; `specs` stays empty until items are grouped by spec. Each entry is `{item, handoff, ready_override, ready, ready_reason}`: `item` is `work get`'s, `handoff` the newest `work handoffs` row or null, and `ready_override` the newest `work ready` as `{ready, reason, by, at}`, null when there is none or it was cleared. The ready rule is daisy's first steps: the override wins (`marked ready by <agent>: <reason>`); else an item not in `review` is not ready (`status is <s>, not review`); else it is ready only when its newest handoff says ready (`the lane says ready`, else `the lane has not said ready`). A ready handoff exists only past the `handoff` gate, so a later `needs you` handoff unsays it. Ready is also derived at read time: for an item the rule would call ready on the lane's word, the board evaluates the `handoff` gate again on the handoff's `commit` with the facts the lane's events project now, so a record written after the handoff (a NO verdict on that commit, say) unsays it as `the lane said ready, but <gate> no longer holds`. Every gate of the lane's ready row is asked, so a verdict recorded on a newer commit (even a yes) or a review round past the cap unsays it too, and a lane stamped with a pipeline this binary cannot load reads `the lane said ready, but this binary does not know pipeline <id>`. That read writes nothing (no `gate.denied`), leaves the lane's `phase` alone, runs only for those items, and makes no git call. The override is not re-evaluated. Daisy's further steps, a finished review on the PR head and no open thread from a person, need the PR and are the caller's to check; the board does not notice commits pushed after the gated handoff unless a check was recorded on them. `lanes` checks threads for every repo but the review on the head only for repos daisy does not review, so before it reads this board for a daisy-reviewed repo it has to check the review on the head there too. Daisy's other board fields (`pr_head`, `pr_state`, `pr_review`, `local_review`, `linear_outbox`, `threads`, `threads_checked`, `needs_you`) are not emitted.
+`work board` is daisy's board shape, `{specs, other}`, one read statement. Its rows are written as they are read to an unlinked, owner-only temp file, so the CLI never holds the whole board; stdout gets the file once the read has ended, so a slow or stalled reader never holds a WAL snapshot, and a ledger error leaves stdout empty. It needs a writable temp dir (`TMPDIR`); without one it fails `internal` with `temp file: ...`. Every open item (not `done` or `cancelled`) is under `other`, ordered by `lane_key`, `lane_pos`, `id`; `specs` stays empty until items are grouped by spec. `--repo` keeps the items of one `repo_slug`, in any case; one that is not `owner/name` is `invalid_input`, on `lanes` too. Each entry is `{item, handoff, ready_override, ready, ready_reason}`: `item` is `work get`'s, `handoff` the newest `work handoffs` row or null, and `ready_override` the newest `work ready` as `{ready, reason, by, at}`, null when there is none or it was cleared. The ready rule is daisy's first steps: the override wins (`marked ready by <agent>: <reason>`); else an item not in `review` is not ready (`status is <s>, not review`); else it is ready only when its newest handoff says ready (`the lane says ready`, else `the lane has not said ready`). A ready handoff exists only past the `handoff` gate, so a later `needs you` handoff unsays it. Ready is also derived at read time: for an item the rule would call ready on the lane's word, the board evaluates the `handoff` gate again on the handoff's `commit` with the facts the lane's events project now, so a record written after the handoff (a NO verdict on that commit, say) unsays it as `the lane said ready, but <gate> no longer holds`. Every gate of the lane's ready row is asked, so a verdict recorded on a newer commit (even a yes) or a review round past the cap unsays it too, and a lane stamped with a pipeline this binary cannot load reads `the lane said ready, but this binary does not know pipeline <id>`. That read writes nothing (no `gate.denied`), leaves the lane's `phase` alone, runs only for those items, and makes no git call. The override is not re-evaluated. Daisy's further steps, a finished review on the PR head and no open thread from a person, need the PR and are the caller's to check; the board does not notice commits pushed after the gated handoff unless a check was recorded on them. `lanes` checks threads for every repo but the review on the head only for repos daisy does not review, so before it reads this board for a daisy-reviewed repo it has to check the review on the head there too. Daisy's other board fields (`pr_head`, `pr_state`, `pr_review`, `local_review`, `linear_outbox`, `threads`, `threads_checked`, `needs_you`) are not emitted.
 
 `plans` is new (#493); it replaces the dotfiles `plans` script. It prints what is left on every account the owner lists in `plans.toml`, in the ledger's folder; without that file, or with a key or tool it does not know, it is refused `invalid_input` naming the file. Only listed accounts are shown, so a teammate's never is.
 
@@ -432,7 +470,9 @@ Each account is read from what its tool prints, all at once, never from a creden
 
 A row is `{machine, tool, name, shared, windows, read_at, age_secs, error, lane_tokens}`. `windows` is one `{name, left_percent, resets_at, one_model}` per limit: `name` is `5 h`, `week`, `month` or the tool's own, `resets_at` is null when the tool names no time, and `one_model` marks a limit on one model only. A failed read never fails the command: `error` says why, and `windows` and `read_at` stay those of the last good reading, kept in `plans-last.json` beside the ledger (empty and null when there is none), so a stale row is one with an `error`, an old `age_secs`, or a `resets_at` in the past. An unreachable remote shows its last rows that way, or one row with a null `tool` and `name`. `--max-age` takes an account's last reading, and a remote's last rows, when at most that old, without calling the tool. `lane_tokens` is `{days, uncached_input, cache_write, cache_read, output}`, the usage the row's own machine's ledger got in the last 7 days, null when none: Claude's per account as `stats` counts `by_account`, another CLI's on that machine's only account of it. Tokens that fit no listed account are a row with a null `name`. No dollar figure.
 
-`lanes` is new (#423); it replaces the dotfiles `lanes` script for Chaperone's lanes and reads no daisy data. It prints one row per lane: every lane not cancelled, a `done` one only when its PR merged (else it was last updated) under three days ago, unless `--all`. The ledger is read in one read transaction (the lanes, each current PR's newest `pr.merged`, and `work board`'s entry with its ready rule); then `herdr agent list` once, and GitHub once: one `gh api graphql` query asking for every lane not `done` its PR (`pr_ref`) and, for a `github` lane, its issue. GitHub's answer is kept when gh exits non-zero with `data` (one PR not found): that lane's PR reads `UNKNOWN` and the rest are filled. Either read failing never fails the command: the PR fields are `UNKNOWN` or null, `agent` is null, and `meta.source_freshness` is `{github, herdr}`, each `{status: "fresh"}` or `{status: "error", error}`. Rows are sorted by `lane`, `needs you`, `ready`, `in review`, `working`, `queued`, `done`, then by `key`. Each row is `{key, title, work_id, status, lane, why, agent, account, workspace, branch, pr, pr_state, merged_at, draft, mergeable, ci, head_sha, open_threads, people_threads, pending_reviews, has_handoff, handoff, ready_reason, quiet_h, source, tracker_state, next_action, blocker, updated_at}`. `key` is the `source_id`; `agent` the `agent_status` of the herdr agent named as spawn names the lane (`<repo>-<N>` for `owner/repo#N`, lowercased), else of one in the lane's workspace (`session`). `pr_state` is GitHub's (`OPEN`, `CLOSED`, `MERGED`) for a lane not done, `MERGED` for a done lane with a recorded merge, null without a PR. `ci` is `fail`, `pending`, `pass` or null over the PR head's checks; `pending_reviews` names the pending checks named greptile, codex or daisy; `open_threads` counts an open PR's unresolved review threads and `people_threads` those a person opened (daisy's rule: not a bot account, a known review bot or a bot or daisy marker). `has_handoff`, `handoff` (the newest) and `ready_reason` are the board's, null for a done lane. `quiet_h` is the whole hours since the lane's last update or heartbeat. `lane` and `why` follow the script's rule, first match wins: the PR merged or closed, or status `done`, is `done`; `blocked` is `needs you` with the blocker; `queued`; a `claimed` or `active` lane is `needs you` when its lease expired, `working` while its agent works, else `needs you` (stalled at 3 quiet hours, no agent running, or the agent's status and the next action); past claim, a lane whose next action starts `reviewing` and is quiet 3 hours with no agent working is `needs you`, one whose agent works is `working`, then `needs you` on merge conflicts or a next action starting `needs you`; then `in review` with no open PR, off the board, by the override, with no handoff or while the board is not ready (its `ready_reason`), or with a thread from people or a daisy check pending; else `ready`. The script's daisy fields (local and PR review scores, daisy threads, Linear state) and its stacked `prs` are not emitted: a Chaperone lane has one PR.
+`lanes` is new (#423); it replaces the dotfiles `lanes` script for Chaperone's lanes and reads no daisy data. It prints one row per lane: every lane not cancelled, a `done` one only when its PR merged (else it was last updated) under three days ago, unless `--all`. The ledger is read in one read transaction (the lanes, each current PR's newest `pr.merged`, and `work board`'s entry with its ready rule); nothing else is asked without `--live` (#487; before it, every call asked both). With `--live`, `herdr agent list` runs once beside one `gh api graphql` query per repo, all at once, asking for every lane not `done` its PR (`pr_ref`, unless the ledger has its merge) and, for a `github` lane, its issue; each is given up on after 10 seconds. GitHub's answer is kept when gh exits non-zero with `data` (one PR not found): that lane's PR reads `UNKNOWN` and the rest are filled, as they are when another repo's query fails. A read not made or failed never fails the command: the PR fields are `UNKNOWN` (`MERGED` when the ledger has the merge) or null, `agent` is null, the row's `missing` names each source (`github`, `herdr`) it lacks (a `done` lane lacks none), and `meta.source_freshness` is `{github, herdr}`, each `{status: "fresh"}`, `{status: "not_asked"}` or `{status: "error", error}`, GitHub's error naming each repo that failed. Rows are sorted by `lane`, `needs you`, `ready`, `in review`, `working`, `queued`, `done`, then by `key`. Each row is `{key, title, work_id, status, lane, why, agent, account, workspace, branch, pr, pr_state, merged_at, draft, mergeable, ci, head_sha, open_threads, people_threads, pending_reviews, has_handoff, handoff, ready_reason, quiet_h, source, tracker_state, next_action, blocker, updated_at, step, review_round, last_activity_at, missing}`. `key` is the `source_id`; `agent` the `agent_status` of the herdr agent named as spawn names the lane (`<repo>-<N>` for `owner/repo#N`, lowercased), else of one in the lane's workspace (`session`). `pr_state` is GitHub's (`OPEN`, `CLOSED`, `MERGED`) for a lane not done, `MERGED` for a done lane with a recorded merge, null without a PR. `ci` is `fail`, `pending`, `pass` or null over the PR head's checks; `pending_reviews` names the pending checks named greptile, codex or daisy; `open_threads` counts an open PR's unresolved review threads and `people_threads` those a person opened (daisy's rule: not a bot account, a known review bot or a bot or daisy marker). `has_handoff`, `handoff` (the newest) and `ready_reason` are the board's, null for a done lane. `step`, `review_round` and `last_activity_at` come from the lane's recorded events, never from `next_action`. `step` is the first that holds: `cancelled`; `merged` (the current PR has a `pr.merged`); `done`; `queued`; `ready` (the board's rule); `in review` (a complete harness review, or status `review`); `checking` (any other check but a plan's or a waiver); `building` (a plan check); `claimed`. `review_round` counts the complete harness reviews, carried ones aside, null before the first. Checks from before the lane's merge of an earlier PR count for neither. `last_activity_at` is the newest event written by a session that has held the lane, or its heartbeat, so an orchestrator's nudge does not move it; before any, the lane's creation. `quiet_h` is the whole hours since the lane's last activity or update. `lane` and `why` follow the script's rule, first match wins: the PR merged or closed, or status `done`, is `done`; `blocked` is `needs you` with the blocker; `queued`; a `claimed` or `active` lane is `needs you` when its lease expired, `working` while its agent works, else `needs you` (stalled at 3 quiet hours, no agent running, or the agent's status and the next action); when herdr was not read it is `needs you` at 3 quiet hours or on a next action starting `needs you`, else `working`; past claim, a lane whose next action starts `reviewing` and is quiet 3 hours with no agent working is `needs you`, one whose agent works is `working`, then `needs you` on merge conflicts or a next action starting `needs you`; then `in review` with no open PR, off the board, by the override, with no handoff or while the board is not ready (its `ready_reason`), or with a thread from people or a daisy check pending; else `ready`. The script's daisy fields (local and PR review scores, daisy threads, Linear state) and its stacked `prs` are not emitted: a Chaperone lane has one PR.
+
+`lane` is new (#487): one lane's story, read from the ledger in one read transaction. It takes a work id (all digits) or a tracker key (a `linear`, `issue` or `github` source id, in any case); of several lanes on one key it opens the newest not cancelled and lists the rest in `other_lanes`; one that names no lane is `not_found`. It prints a page of text, control characters escaped on a terminal, unless `--format` is given; then `data` is `{item, other_lanes, step, review_round, last_activity_at, quiet_h, goal, ready, ready_reason, plan, questions, decisions, findings, checks, tokens, handoff, gates, merged, merged_at}`. `item` is `work get`'s; `step` to `quiet_h` are `lanes`'; `goal` and `decisions` are those of the newest handoff brief that states any; `ready` and `ready_reason` are the board's (`ready_reason` null off the board). `plan` is the newest stored plan, `{at, plan_ref, estimate, text, error}`, null with none; when its evidence file cannot be read `text` is null and `error` says why. `questions` is `[{question, asked_at, open, answers}]`, oldest first: each `attention.recorded` `asked` with its `answered` notes, and each open question a handoff listed, answered by the `resolved: <answer>` next action of the first later handoff without it; none is open once the lane has ended. `findings` is `finding list`'s and `checks` `check list`'s rows, `tokens` `stats`' for the lane, `handoff` the newest handoff, `gates` what its next gated step requires (`{to, head, gates: [{gate, passed}]}`), and `merged` and `merged_at` the merge of its current PR.
 
 `stats` is new (#89). It prints [R11](research/r11-observability-cost-metrics.md)'s numbers for a cohort of lanes, read from the log in one statement (the cohort's events in lane order, each lane folded once); nothing is stored, so every total is a sum over events. The cohort is the lanes with a `pr.merged` whose `merged_at` is at or after `--merged-since` (`YYYY-MM-DD`, read as 00:00 UTC, or RFC 3339 UTC with milliseconds; anything else is `invalid_input`), or the `--work` ids (repeat the flag; a repeated id counts once, an unknown one is `not_found`). An empty cohort is `lanes: 0` with null medians. `data` is `{cohort, lanes}`. With `--scan-reverts` it first records each revert of a cohort lane's merged PR found on its repo's default branch (events.md "Escapes"; through `gh api`, so it needs `gh` signed in, and it is a write: `--agent`/`--session`), then prints the numbers with `reverts` known. `pipeline history --scan-reverts` does the same over every merged lane (of `--repo` when given). `escape record` (#276) writes one `escape.recorded` on the lane that merged `--pr` and answers the record as `attention record` does; a PR no lane merged is `invalid_input`, and the same `--pr` and `--fix` again replay. `--revert` records a revert, as the scan does, for one it cannot see or one that reached production.
 
@@ -458,7 +498,7 @@ Each lane is `{id, title, kind, pipeline_id, claimed_at, merged_at, claim_to_mer
 `cohort` has `lanes`, `with_pr`, `merged`, `too_few_lanes` (under 25: flagged, not scored), `claim_to_merge_h_median`, `ready_to_merge_h_median`, `questions_open_at_merge` (summed) and `lanes_with_questions_open_at_merge`, `days_since_merge` (days since the cohort's newest merge, two decimals, null with none), `lanes_too_young` (merged lanes whose last merge is under R11's `escape_days`, 14 days, old: their escapes are not known yet), `escapes` and `reverts` (each `{count, per_merged_pr, reached_prod, lanes}` over the merged lanes at least 14 days past their last merge, the known ones: `count` and `reached_prod` their records with `revert` false or true, `per_merged_pr` that count over the known lanes' merged PRs, two decimals, `lanes` the known lanes with one; null with no known lane, and `reverts` also null unless the call passed `--scan-reverts`, with `missing` saying which), `tokens` (the lanes' `{total, steps, by_account, by_cli}` summed per step, per account and per cli, null with no usage; a message recorded on two lanes of the cohort, which usage's worktree match allows, counts on each), `timing` (the lanes' runs merged per step, in the same shape), `attention` (summed per type; a `rated` is not attention), `ratings` (merged lanes by their `rating`: `clean`, `rework`, `bad` and `unrated`), `waivers` (summed per kind), `accepted_without_ref` (every lane's, as `{work_id, finding}`), R11's first five (`lanes_with_usage` (lanes with a parent `input_total`), `peak_context_median`, `context_tokens_per_merged_pr_median` (parent `input_total` over the PR count, merged lanes with usage), `lanes_peak_over_500k`; `lanes_reviewed` (lanes with a recorded review: the coverage of row 2's sums), `flat_rounds`, `reraised_findings`; `lanes_head_reviewed`; `lanes_with_commits_after_handoff`, `verified_findings`, `verified_findings_after_handoff`; `lanes_plan_checked`, `plan_check_skipped` and `quality_gate_skipped` (counts by reason), `lanes_quality_gated`, `lanes_verdict_on_head`, the last two over lanes with a PR as R11 defines, `lanes_with_cases` (lanes whose `cases` is not null), `cases` (their `{test, run, hand, missing}` summed), `cases_to_owner` (their `to_owner` summed) and `lanes_cases_sent_back`, `lanes_size_waived` (lanes the owner raised the size cap for, to compare their rounds and escapes), `lanes_over_cap` and `lanes_with_cut_finding` (lanes reviewed past the cap, and those of them with a `cut:` finding), `lanes_estimated` and `lanes_over_estimate` (lanes with a `size_estimate`, and those of them whose measured lines are past 1.5 times the estimate)), `finding_outcomes`, and `missing`. `finding_outcomes` counts, per lens (`none` when a finding names none), each finding of a counted, not carried harness `review` on a merged lane (`merged`) by outcome, from its newest `finding.updated` (#279): `fixed` (status `fixed`, or waived `fixed`), `wrong` (`refuted`, a dispute the verifier upheld included (#339), or waived `disproved`), `intentional` (waived `accepted`, `scope` or `deferred`: real, deliberately not changed in the PR), `did_not_matter` (ruled `unproven` by the verifier and not settled since) and `unlabelled` (anything else: a waiver written before waivers had kinds, an answered question, or any finding still unsettled when it merged, since the verifier rules `fixed` only on blocking ones). A finding whose newest move is the lane's `finding label` (#326) counts under its label instead. A `same_as` repeat is left out; `reraised_findings` counts it. A key a later round raises again counts once, as its newest copy, the one `pr open` lists. A merged lane's newest daisy `pr_review` that ran (#349) adds each of
 its findings under `daisy`, by its `finding label` (`fixed` included), else `unlabelled`. Every lens lists all five, so its false-alarm rate is `wrong` plus `did_not_matter` over their sum, and `unlabelled` shows how much is unknown. Nothing is guessed: a finding gone in a later round is not read as fixed. A median is over the non-null lane values, rounded to two decimals, and null when there are none. `missing` maps each cohort number printed as null because nothing records its input (by its cohort name; the lane fields of the same rows are null for the same reason) to what it needs: `lanes_with_commits_after_handoff` always, the three token numbers of row 1 when no lane in the cohort has a parent `input_total` (`lanes_peak_over_500k` is then null, not 0), and every review number when no lane in the cohort has a recorded review (with one, a lane without a review counts as unreviewed, not unknown). `sources` counts the lanes per review check (`reviews`) and per ready point (`ready_point`).
 
-`pipeline current` (#106) prints `{id, hash, claimable}`: the pipeline a new claim stamps by default (`lean5`, #481), and in `claimable` the `{id, hash}` of each embedded document a first claim may stamp with `work claim --pipeline` (`v21`, `lean1`, `lean2`, `lean3`, `lean4` and `lean5`). Skills read the version from here rather than naming one, so a lane's stamp and its skill cannot disagree.
+`pipeline current` (#106) prints `{id, hash, claimable}`: the pipeline a new claim stamps by default (`lean6`, #483), and in `claimable` the `{id, hash}` of each embedded document a first claim may stamp with `work claim --pipeline` (`v21` and `lean1` to `lean6`). Skills read the version from here rather than naming one, so a lane's stamp and its skill cannot disagree.
 
 `pipeline limits` prints `{pipeline: {id, hash}, limits}`: the `[limits]` table of the lane's stamped pipeline with `--work` (a lane with no stamp this binary loads is `invalid_input`), else of `pipeline current`'s; `{}` when the table is empty.
 
@@ -470,7 +510,7 @@ Lease: `--lease-secs` defaults to 900, minimum 30, maximum 86400. Claiming a `do
 `cancelled` item is `invalid_input`.
 
 `--pipeline <id>` names the pipeline a lane's first claim stamps, one of `pipeline current`'s
-`claimable`: the default (`lean5`, the same as no flag), or `v21`, `lean1`, `lean2`, `lean3` or `lean4`, which stay selectable:
+`claimable`: the default (`lean6`, the same as no flag), or `v21` or `lean1` to `lean5`, which stay selectable:
 recorded on `lane.claimed` as the default stamp is. An older id (`v20`, `v19`) or one not embedded is
 `invalid_input`, and so is `--pipeline` on a renewal, a takeover, or a claim of a lane already
 stamped. `v19` and `v20` are no longer embedded (#367). On a lane stamped with a schema 2
@@ -508,7 +548,7 @@ Switching a lane's account (#456) is that renewal: `work claim <id> --account <o
 holder writes one `lane.renewed` naming it, and `stats` files the lane's later tokens under it.
 `work get` also shows `cli_session_id`, the Claude session the lane's newest `rate_limit` stop
 left (`hook stop-failure`), for `claude --resume` on the other account; null until one.
-A review, plan, verdict or dispute session (not `review eval`) started with
+A review (`review pr` too), plan, verdict or dispute session (not `review eval`) started with
 `CHAPERONE_CLAUDE_ACCOUNTS` set (`name=dir`, comma separated with no spaces, each name `work` or
 `personal`, as `work=~/.claude-work,personal=~/.claude` with the dirs spelled out) runs Claude
 with `CLAUDE_CONFIG_DIR` set to the dir of the first account that is not busy: no lane on a live
@@ -528,7 +568,7 @@ check. `--findings <n>` is required for a `plan_check` or `quality_gate` that ra
 refused elsewhere. `--note <text>` (#406) goes with a `smoke` skipped for `small_change` only and
 is required there: one non-blank line of at most 500 characters saying why the last passing smoke
 still shows the change. The CLI then refuses (`invalid_input`) a lane whose pipeline has no
-`[limits]` `smoke_skip_lines` (20 on lean3, lean4 and lean5; "the lane's pipeline takes no smoke skip"), a lane
+`[limits]` `smoke_skip_lines` (20 on lean3 to lean6; "the lane's pipeline takes no smoke skip"), a lane
 with no commit whose smoke passed ("a skip never stands for the lane's first smoke: run one"), and
 a skip whose code lines added plus removed from that commit to `--head` (as `check run diff`
 counts code, test files included) are at or past the limit, naming both; else the skip carries
@@ -770,7 +810,7 @@ base with any other commit or an edit outside its conflicts, as git's `--remerge
 the diff of only the files the lane changes or changed at that commit, `base_merge` true on the event, and the recheck counts against no
 `rechecks` limit, #365) and that review's findings that block and are not disputed; it rules each `fixed` or
 `open` and decides yes or no, and a key not offered, one ruled twice, a blank why or no decision
-is no answer. With `[limits] recheck_findings` (lean4, lean5) it is also shown the smoke and may raise
+is no answer. With `[limits] recheck_findings` (lean4 to lean6) it is also shown the smoke and may raise
 `blocker` and `risk` findings on the fix (events.md, `review`): the next recheck is offered them
 beside the fresh review's, a recheck is due while any of them blocks, and after the last one
 they stay open for the owner, as the fresh review's do. Else a tree that already has
@@ -997,7 +1037,7 @@ lane; the `review_attempts` refusal counts that commit's reviews after its newes
 lane gets the pipeline's `review_attempts` again there and on no other commit. The same
 `--reason` again on the same commit replays the first; `--lines` and `--rounds` are refused with it.
 
-On v21 and lean2 to lean5 (#390; not lean1, #377) the ready row also needs `pr_review_labelled` (#349), last: `pr_review.unlabelled`, the
+On v21 and lean2 to lean6 (#390; not lean1, #377) the ready row also needs `pr_review_labelled` (#349), last: `pr_review.unlabelled`, the
 findings of the lane's newest daisy `pr_review` that ran (by job) still `open` with no
 `finding label`, is 0. It is 0 with no such review, so a lane whose repo has daisy off, or whose
 review never ran (daisy down, failed, timed out: `reviews record --none`), is never held by it.
@@ -1005,7 +1045,7 @@ review never ran (daisy down, failed, timed out: `reviews record --none`), is ne
 lean2's ready row has no `plan_or_no_code`, and takes `fixed_or_spent` (`no_blocking_findings`, or
 `review_spent`: `review.spent`, events.md) in place of `no_blocking_findings` and `yes_or_spent`
 in place of `verdict_is_yes`, so a lane out of rechecks is ready with its no on the head; its
-done row needs `stamp_ok` and `done_verdict`. lean3's (and lean4's and lean5's) ready row is lean2's plus
+done row needs `stamp_ok` and `done_verdict`. lean3's (and lean4's to lean6's) ready row is lean2's plus
 `tests_or_no_code` (`commit.changes_code` false, or `tests.passed` or `tests.carried`, events.md),
 and its `smoke_ok` also takes `smoke_carried` (`smoke.carried`) or `smoke_skipped`
 (`smoke.skipped`, under its limit `smoke_skip_lines` = 20), #406.
@@ -1017,15 +1057,21 @@ That `phase.entered` carries `merged_without_verdict: true` (events.md, Engine).
 `verify --work <id> [--smoke <script>]` is what a lane runs in the background: `check run diff`,
 `smoke` (only where the base profile declares `[smoke]` and the commit has no `smoke.from`, which
 `diff` decides; it takes no slot, as `check run smoke`), `review`, `tests`
-(only on a pipeline with a `tests_or_no_code` gate, lean3 to lean5, and only on a commit that changes code
+(only on a pipeline with a `tests_or_no_code` gate, lean3 to lean6, and only on a commit that changes code
 with no `tests.carried`) and `verdict` on the lane's commit, in that order, each exactly as that command runs it (the
 same events and keys, so a step on the same tree replays and starts no session). It takes the
 lane's run lock once for every step, so a second `verify` or `check run` on the lane meanwhile is
 `conflict` (exit 4) and writes nothing. With `--smoke` it first records the lane's smoke claim on the commit the lane is on, as
 `check record --check smoke --outcome ran --run <script>` does (the same events and refusals),
 as a `smoke` step; a claim whose script did not exit 0 stops verify there ("the smoke script
-exited <exit>: it claims nothing", `<exit>` null when it was killed), as does a refusal, and no other step runs. It stops at the first step that is refused
-`invalid_input` (nothing more written; on lean3 to lean5 a base profile with no `[tests]` is one), whose
+exited <exit>: it claims nothing", `<exit>` null when it was killed), as does a refusal, and no other step runs.
+On a pipeline with the `tidy_comments` and `tidy_docs` checks (lean6, #483) `tidy` (events.md) comes before all of it, the
+smoke claim too, until the lane has a complete review or a `tidy` that listed something. What it lists stops verify once
+(`stopped` gets `items`, each `{kind, path, line, end, text, why, was}`): the lane does each in one commit or says why not with a
+trailer `Tidy-kept: <path>:<line> <why>` on it. A session with no answer stops nothing; the row's `no_answer` names it. There, a
+fresh review that leaves nothing blocking also stops once, with `nits`, while it raised a `comment` finding, or a nit or
+convention on a Markdown or `docs/` file: the commit that fixes them carries the review (`after_review`), with no session. It stops at the first step that is refused
+`invalid_input` (nothing more written; on lean3 to lean6 a base profile with no `[tests]` is one), whose
 `tests` or `smoke` did not pass ("tests failed: <argv> exited <n>; its output: chaperone evidence show <ref>",
 "smoke failed: ..." for the smoke,
 the argv as JSON, the last command run since they stop at the first that fails; "did not exit
@@ -1063,7 +1109,8 @@ refusal's message, why the step did not pass, or `the lane moved from <sha> to <
 list`'s with `check` `review` and `blocks`), oldest first, each `{event, key, severity, title,
 body, path, line, why}` (`why` the why of the newest ruling on it, the verifier's or a recheck's, else the reason of
 its newest move, else null: a lean review's own finding has only its body), at
-most 20, and `more`, the count of the rest, when there are more.
+most 20, and `more`, the count of the rest, when there are more, and `nits` (above, each
+`{event, key, title, body, path, line}`) when it raised some.
 A step's `elapsed_ms` is its event's own (events.md, `producer`) when it wrote one, plus that
 event's `checkout_ms` when the step built the harness's checkout, and for a replay the
 milliseconds this `verify` spent on it; the top-level `elapsed_ms` is the whole round's.
@@ -1202,13 +1249,13 @@ when the binary fails, so it is what keeps a hook silent). The lane is the open 
 agent and session hold that they claimed last, else `$CHAPERONE_WORK` (the item the session
 started on, #387); when `$CHAPERONE_WORK` is not a number, or the lane is unknown, done, cancelled or on a pipeline before schema 2 (v20),
 it prints nothing (but `stop` on a done lane, below) and exits 0, as on most errors. It prints the hook's own JSON, not an envelope,
-and opens the ledger read-only for every event but `stop-failure` and `prompt` (and `stop`'s usage write, below). `session-start` prints `additionalContext`: the lane's id, title,
+and opens the ledger read-only for every event but `stop-failure` and `prompt` (and `stop`'s usage write and an answer's `read`, below). `session-start` prints `additionalContext`: the lane's id, title,
 status, pipeline, branch, head, PR, the ready gates not passing yet (as the lane page reads them)
-and the lane's commands. `pre-bash` splits a Bash `tool_input.command` at `&&`, `||`, `;`, `|`, newlines,
+and the lane's commands, then each answer (`chaperone answer`) the lane (unless this session lost it to another's claim), or another open lane this agent and session hold, has not read. `stop` blocks with those too, `stop_hook_active` or not. Each is first marked `read` (events.md, Attention), so it is handed over once; one that cannot be marked (a busy ledger, `DAISY_CLI_READONLY=1`) waits for the next hook. `pre-bash` splits a Bash `tool_input.command` at `&&`, `||`, `;`, `|`, newlines,
 `$(`, parentheses and backticks, drops each part's leading `VAR=value` words, and denies a part
 that starts `gh pr merge` or `chaperone work ready` with `--yes` later in it, naming the command to
 run instead. A lane may open or edit its PR with gh when `pr open` will not; it records the PR in its ready handoff's
-`pull_request`. `stop` blocks once (never with `stop_hook_active`) when the newest handoff is ready and
+`pull_request`. `stop` also blocks once (never with `stop_hook_active`) when the newest handoff is ready and
 the branch tip, read as a ready handoff reads it, is not its commit. On a done lane it blocks once, naming the first `queued` item on the lane's spec and lane key by `lane_pos` (none for a lane with no lane key), and tells the agent to branch fresh off the base and invoke `chaperone:lane` for it (#393: spawn prompts a lane with several keys for its first only). After printing its answer, `stop` records the lane session's tokens, every turn, so the lane never has to: `usage report --work <lane>`'s write, on its own writable open, reading only the folder of the hook's `transcript_path` (that session's project folder, its sessions matched by first `cwd` as always, and their subagents), since reading every transcript under `~/.claude` can pass the hook's 10 s timeout. It waits at most 5 s for it (a busy ledger is left, with whole events written, and the next turn adds the rest). Without a `transcript_path` it records nothing, any error is ignored, and with `DAISY_CLI_READONLY=1` it skips this write and stays a read. `stop-failure` records
 `attention.recorded` type `stopped`, by `orchestrator`, its note the hook's `error`, as
 `$DAISY_AGENT` and `$DAISY_SESSION`; a repeat with nothing new on the lane replays, as `attention
@@ -1234,7 +1281,7 @@ prompt's first line, control characters (a pasted tab) as spaces, cut to 500 cha
 that is a slash command (a first word starting with `/` and holding no other `/`: the spawner's
 `/chaperone:lane`, not a pasted path) or starts with `Owner (` or `Owner check (` (an owner's
 answer or send-back, which records its own attention, and `merge`'s notice) or `<task-notification>` (Claude Code's notice that a background task ended) or `Chaperone (` (the
-auto-resume, recorded as `nudged`). It is a raw count of prompts: an orchestrator prompt the orchestrate skill also records
+auto-resume, recorded as `nudged`, or an answer, which it marks `read`). It is a raw count of prompts: an orchestrator prompt the orchestrate skill also records
 (`nudged`, `sent_back`, `answered`, `revived`) is counted under both types, by design. Each prompt is its own record (keyed by the lane and the time it was written), so the same text typed twice counts twice.
 Both are writes, so `DAISY_CLI_READONLY=1` refuses them as any other.
 
@@ -1322,6 +1369,35 @@ answers go to the evidence store beside it. `--only` with no such entry is refus
 (`invalid_input`), as is a set that does not parse, a `bug`, `known` or `noise` with no `paths` or no `words`, two entries with one name or two `known` of an entry
 with one `what`, or a CLI the pipeline uses that cannot
 start.
+
+## `review pr`
+
+`review pr <owner/repo#N>` (#488) runs the review of the pipeline a claim stamps (`pipeline
+current`) on a pull request's head, with no lane. It runs in a clone of the repo: the current
+directory's `origin` remote must end in `owner/repo` (any case), else it is refused
+(`invalid_input`). One `gh api graphql` call reads the pull request. The change is the diff from the
+merge base of its head with its base: on a merged one the first parent of its merge commit, else
+its base branch's tip. Both commits are fetched into the clone by sha, and the clone's default branch is
+checked against GitHub and fetched when behind, as for a lane, since the profile and `REVIEW.md`
+are read from it. A pull request that changes nothing its base lacks is refused.
+
+Each session gets what a lane's review session does (the same prompt, tools, limits and read-only
+checkout, `checkouts/pr-<pid>` beside the ledger, removed after; the repo's test bar, review notes,
+required lenses, assets and size cap), but no plan, cases, smoke or earlier findings: it is told no
+lane made the change, so that they are missing is no finding. What the change is for is the text
+of the issues the pull request closes (at most 10), fenced as the owner's words, then its own title
+and body, fenced as its author's claims. `--reviewer codex` runs every session on Codex, on its default
+model, instead of the pipeline's runner.
+
+It prints text: the decision and why, each finding whole, what was proven and not, and the
+tokens. `--json` prints `data` as `{pr, title, base, head, pipeline: {id, hash}, decision, why,
+proven, not_proven, would_meet, findings: [{finding_key, lens, severity, kind, title, body, path,
+line, raised_as?}], diff_cut, sessions: [{lens, cli, model, version, prompt_ref, answer_ref,
+elapsed_ms, tokens}], tokens}`, nothing cut (a lane's review keeps 600 characters of a body),
+`tokens` as `review eval`'s. It posts nothing and creates no lane: all it writes is one `usage.reported`
+per session (events.md, Usage) and each prompt and answer in the evidence store. A session that
+did not run is an error (`internal`) that names it, after that usage is written, never a review
+with no findings.
 
 ## Commands and transitions
 

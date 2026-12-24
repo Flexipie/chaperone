@@ -55,6 +55,7 @@ const HARNESS_CHECKS: &[&str] = &[
     "plan_check",
     "dispute_ruling",
     "cases",
+    "tidy",
 ];
 
 /// Who may make a finding move (events.md, finding statuses). The lane
@@ -457,7 +458,18 @@ fn guard(tx: &Transaction, event: &mut Event) -> Checked<()> {
         DossierNoted | BacklogPrioritised => {
             refuse!(invalid(&format!("{} is no longer written", event.kind)));
         }
-        QueueAdded | QueueMoved | QueueRemoved | QueueLimited => {
+        UsageReported if event.lane_id.is_none() => {
+            let named = ["message_id", "pr"]
+                .iter()
+                .all(|k| p.rest.get(*k).is_some_and(|v| v.is_string()));
+            if !named {
+                refuse!(invalid(
+                    "usage.reported with no lane needs a message_id and a pr"
+                ));
+            }
+        }
+        QueueAdded | QueueMoved | QueueRemoved | QueueLimited | QueueSwitched | QueueStarted
+        | QueueFailed => {
             check!(queue::guard(tx, event));
         }
         _ => {

@@ -1,7 +1,7 @@
 ---
 name: lane
-description: Take one Chaperone task from claim to a ready handoff (lean5 by default, v21, lean1, lean2, lean3 or lean4 when claimed so), then hand off done after the owner merges
-argument-hint: "<task key> --work <N> [--pipeline v21|lean1|lean2|lean3|lean4]"
+description: Take one Chaperone task from claim to a ready handoff (lean6 by default, v21 or lean1 to lean5 when claimed so), then hand off done after the owner merges
+argument-hint: "<task key> --work <N> [--pipeline v21|lean1|lean2|lean3|lean4|lean5]"
 disable-model-invocation: true
 allowed-tools: Bash(chaperone pipeline limits *)
 ---
@@ -17,7 +17,7 @@ Limits (an error means the lane is not claimed yet: run this again after step 1)
 
 For `$G` below, write out the path `git rev-parse --absolute-git-dir` prints (a shell
 variable does not last between calls); the plan and handoff JSON live there. The steps are
-those of lean5, lean4 and lean3; on lean2, v21 or lean1 also read `findings.md` beside this file. At start
+those of lean3 to lean6; on lean2, v21 or lean1 also read `findings.md` beside this file. At start
 and after a compaction the SessionStart hook shows the lane's status, head, PR and failing
 gates; `chaperone work handoffs $2` (the newest is last) and `$G/plan.md` hold the rest.
 
@@ -137,11 +137,18 @@ Not while an open question is unanswered (Needs you).
 runs. Exit 4: another run holds the lane; wait for it, never start a second. Its `stopped`, by
 `check`:
 - `null`: every step passed. Go to 7.
+- `tidy` (lean6, once, before the smoke and the review): do each of `stopped.items` in one
+  commit: `cut` or `shorten` the comment (`text` is a suggestion, keep what is around it
+  whole), correct each `stale` line. Leave one only when it is wrong, with the trailer
+  `Tidy-kept: <path>:<line> <why>`, one line, on that commit; the PR body shows it. Verify again.
 - `review`, "N finding(s) still block": weigh each finding in `stopped.findings` (past 20,
   `chaperone finding list --work $2` shows the rest) (`judgement.md`, "Weighing a finding") and
   fix every one that holds in one go; then 5 and verify, which rechecks the fix (and may raise
   new findings on the fix's own lines, which the next fix answers). Up to `rechecks` fixes.
-  "review not complete": verify again.
+  "review not complete": verify again. `stopped.nits` (lean6), beside findings or alone: a
+  comment or doc edit answers each. Do them in the same commit, `chaperone finding label <event>
+  <key>` each (`--outcome fixed --commit <sha>`, or another with its reason), and verify; no
+  review session runs for them.
 - `verdict`, "the lane's reviews are spent": go to 7, then hand off ready; the PR body lists
   what is still open and the owner judges it at merge.
 - `tests`, `smoke` or `cases`: the `why` names the command and its output, or the cases to
@@ -244,16 +251,24 @@ follow it.
 Stop and ask only when: you cannot tell what done means, or two readings lead to different
 code; doing it properly needs work outside the done-when; a one-way door (schema, migration,
 prod data, a user's files, money); the plan departs from a recorded decision; a check you
-cannot pass after a real attempt; or a refusal only the owner can lift. A `next_action` that
-waits on the owner names the exact command they run.
+cannot pass after a real attempt; or a refusal only the owner can lift.
 
-A question names the part of the done-when it blocks. While some part is not blocked, hand
-off `active`: `open_questions` one line each, `<question> (blocks: <part>)`; `blockers` one
-line per part, `blocked on the answer: <part>` or `parked: <part>, <why it waits>`;
-`next_action` `needs you: <what to decide>; meanwhile: <what you build>`. Keep building the
-rest, and carry the same lines in every handoff until the answer comes.
+Ask each question once, `--to owner`, or `--to orchestrator` when no person has to decide
+(`chaperone ask --help` lists the reasons):
+
+```
+chaperone ask --work $2 --to owner --reason <question.id> "<the question, readable alone>" --recommend "<your answer and why>" --option "<a>" --option "<b>" --blocks "<part of the done-when>" --link "<url or file:line>"
+```
+
+A question that waits on an act of the owner's names the exact command they run. `chaperone
+inbox` lists it by its `event_id`; never write it as `needs you:` text. While some part is not
+blocked, hand off `active`: `open_questions` one line each, `<question> (blocks: <part>)`;
+`blockers` one line per part, `blocked on question <event_id>: <part>` or `parked: <part>, <why
+it waits>`; `next_action` `question <event_id> open; meanwhile: <what you build>`. Keep building
+the rest, and carry the same lines in every handoff until the answer comes.
 
 When nothing left is unblocked: hand off `status` `blocked`, or `active` when the lane is in
-`review` (review cannot move to blocked), with the same lines and `next_action` `needs you:
-<what to decide>`; end the turn. Answered: add it to `brief.decisions`, hand off `active` with
-`next_action` `resolved: <answer>; <next step>`, go on.
+`review` (review cannot move to blocked), with the same lines and `next_action` `question
+<event_id> open`; end the turn. The answer comes as `Chaperone (answer <event_id>), ...`, in a
+prompt or from a hook: add it to `brief.decisions`, hand off `active` with `next_action`
+`resolved: <answer>; <next step>`, go on.

@@ -1,29 +1,282 @@
-//! `queue` through the binary.
+//! `queue` through the binary, `queue run` with a fake `spawn` on PATH.
 
-use std::process::Command;
+use std::os::unix::fs::PermissionsExt;
+use std::path::PathBuf;
+use std::process::{Command, Output};
 
 use serde_json::Value;
+
+/// Creates and claims the lane of its key, as the real one does.
+const CLAIM: &str = r#"for key; do :; done
+id=$("$BIN" --db "$DB" work create --source github --source-id "$key" --title t --kind code \
+  --pr-flow pr --agent lane --session w | sed -n 's/^ *"id": \([0-9]*\).*/\1/p')
+"$BIN" --db "$DB" work claim "$id" --agent lane --session w >&2 || exit 1
+"#;
+const STARTED: &str = r#"echo '{"status":"started","why":"work 90% left"}'"#;
+
+struct Machine {
+    dir: tempfile::TempDir,
+}
+
+impl Machine {
+    /// A ledger with room for nine lanes and `o/r` switched on, whose
+    /// `spawn` logs its arguments and runs `body`.
+    fn new(body: &str) -> Machine {
+        let dir = tempfile::tempdir().unwrap();
+        let m = Machine { dir };
+        let checkout = m.path("checkout");
+        for args in [
+            &["init", "-q", checkout.to_str().unwrap()][..],
+            &[
+                "-C",
+                checkout.to_str().unwrap(),
+                "remote",
+                "add",
+                "origin",
+                "git@github.com:o/r.git",
+            ],
+        ] {
+            assert!(Command::new("git").args(args).status().unwrap().success());
+        }
+        std::fs::create_dir(m.path("bin")).unwrap();
+        m.spawn(body);
+        m.run(&["migrate"]);
+        m.run(&["queue", "limit", "9"]);
+        m.run(&["queue", "on", checkout.to_str().unwrap()]);
+        m
+    }
+
+    fn path(&self, name: &str) -> PathBuf {
+        self.dir.path().join(name)
+    }
+
+    fn spawn(&self, body: &str) {
+        let script = format!("#!/bin/sh\necho \"$@\" >>\"$LOG\"\n{body}\n");
+        std::fs::write(self.path("bin/spawn"), script).unwrap();
+        let mode = std::fs::Permissions::from_mode(0o755);
+        std::fs::set_permissions(self.path("bin/spawn"), mode).unwrap();
+    }
+
+    fn command(&self, args: &[&str]) -> Command {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_chaperone"));
+        cmd.arg("--db")
+            .arg(self.path("ledger.db"))
+            .args(args)
+            .envs([("DAISY_AGENT", "owner"), ("DAISY_SESSION", "s")])
+            .env("BIN", env!("CARGO_BIN_EXE_chaperone"))
+            .env("DB", self.path("ledger.db"))
+            .env("LOG", self.path("log"))
+            .env(
+                "PATH",
+                format!("{}:/usr/bin:/bin", self.path("bin").display()),
+            );
+        cmd
+    }
+
+    fn run(&self, args: &[&str]) -> Value {
+        data(args, self.command(args).output().unwrap())
+    }
+
+    fn inbox(&self) -> Vec<String> {
+        let out = self.command(&["inbox"]).output().unwrap();
+        let lines = String::from_utf8(out.stdout).unwrap();
+        lines.lines().map(String::from).collect()
+    }
+
+    fn calls(&self) -> usize {
+        std::fs::read_to_string(self.path("log")).map_or(0, |log| log.lines().count())
+    }
+}
+
+fn data(args: &[&str], out: Output) -> Value {
+    assert!(out.status.success(), "{args:?}: {out:?}");
+    serde_json::from_slice::<Value>(&out.stdout).unwrap()["data"].clone()
+}
 
 /// `queue add --agent` is the CLI that runs the lane, never the writer.
 #[test]
 fn the_agent_of_an_item_is_not_who_queued_it() {
-    let dir = tempfile::tempdir().unwrap();
-    let run = |args: &[&str]| -> Value {
-        let out = Command::new(env!("CARGO_BIN_EXE_chaperone"))
-            .arg("--db")
-            .arg(dir.path().join("ledger.db"))
-            .args(args)
-            .envs([("DAISY_AGENT", "orchestrator"), ("DAISY_SESSION", "s")])
-            .output()
-            .unwrap();
-        assert!(out.status.success(), "{args:?}: {out:?}");
-        serde_json::from_slice::<Value>(&out.stdout).unwrap()["data"].clone()
-    };
-    run(&["migrate"]);
-    run(&["queue", "limit", "1"]);
+    let m = Machine::new("");
     let tracker = ["core-7", "--repo", "o/r", "--agent", "codex"];
-    run(&[&["queue", "add"][..], &tracker].concat());
-    let next = run(&["queue", "next"]);
+    m.run(&[&["queue", "add"][..], &tracker].concat());
+    let next = m.run(&["queue", "next"]);
     assert_eq!(next["start"][0]["key"], "CORE-7");
     assert_eq!(next["start"][0]["agent"], "codex");
+}
+
+#[test]
+fn two_runs_at_once_start_an_item_once() {
+    let hold = "touch \"$LOG.in\"; while [ ! -e \"$LOG.go\" ]; do sleep 0.02; done";
+    let m = Machine::new(&format!("{hold}\n{CLAIM}{STARTED}"));
+    m.run(&["queue", "add", "o/r#1", "--agent", "claude"]);
+    let first = m
+        .command(&["queue", "run"])
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    while !m.path("log.in").exists() {
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    let second = m.command(&["queue", "run"]).output().unwrap();
+    assert_eq!(second.status.code(), Some(4), "{second:?}");
+    std::fs::write(m.path("log.go"), "").unwrap();
+
+    let ran = data(&["queue", "run"], first.wait_with_output().unwrap());
+    assert_eq!(ran["started"][0]["key"], "o/r#1");
+    let why = "next in the queue, with 0 of 9 lanes running; plan: work 90% left";
+    assert_eq!(ran["started"][0]["why"], why);
+    let checkout = std::fs::canonicalize(m.path("checkout")).unwrap();
+    let call = format!(
+        "--repo {} --no-focus --agent claude o/r#1\n",
+        checkout.display()
+    );
+    assert_eq!(std::fs::read_to_string(m.path("log")).unwrap(), call);
+    assert_eq!(m.run(&["queue", "list"])["items"], serde_json::json!([]));
+}
+
+#[test]
+fn a_start_that_fails_twice_waits_for_someone() {
+    let m = Machine::new("echo 'spawn: no wifi' >&2; exit 1");
+    m.run(&["queue", "add", "o/r#1"]);
+    assert_eq!(
+        m.run(&["queue", "run"])["failed"][0]["why"],
+        "spawn: no wifi"
+    );
+    assert_eq!(m.run(&["queue", "next"])["stops"], serde_json::json!([]));
+    m.run(&["queue", "run"]);
+    m.run(&["queue", "run"]);
+    assert_eq!(m.calls(), 2);
+    let stop = &m.run(&["queue", "next"])["stops"][0];
+    assert_eq!(stop["key"], "o/r#1");
+    let why = stop["why"].as_str().unwrap();
+    assert!(
+        why.starts_with("its start failed 2 times: spawn: no wifi"),
+        "{why}"
+    );
+    assert_eq!(m.inbox(), [format!("not starting  o/r#1  {why}")]);
+}
+
+#[test]
+fn a_spawn_that_claimed_no_lane_did_not_start_one() {
+    let m = Machine::new(STARTED);
+    m.run(&["queue", "add", "o/r#1"]);
+    let ran = m.run(&["queue", "run"]);
+    assert_eq!(ran["started"], serde_json::json!([]));
+    let why = "spawn said it started, but no lane was claimed";
+    assert_eq!(ran["failed"][0]["why"], why);
+}
+
+#[test]
+fn a_spawn_that_dies_after_the_claim_shows_until_the_lane_works() {
+    let m = Machine::new(&format!("{CLAIM}echo 'spawn: no pane' >&2; exit 1"));
+    m.run(&["queue", "add", "o/r#1"]);
+    let id = m.run(&["queue", "run"])["failed"][0]["work_id"].to_string();
+    let why = "spawn failed after work item 1 was claimed: spawn: no pane";
+    assert_eq!(m.inbox(), [format!("not starting  o/r#1  {why}")]);
+    let lane = m.run(&["work", "get", &id]);
+    assert_eq!(lane["status"], "claimed", "it may be someone else's");
+
+    let handoff = m.path("handoff.json");
+    let active = r#"{"summary":"s","status":"active","next_action":"n","brief":{"goal":"g"}}"#;
+    std::fs::write(&handoff, active).unwrap();
+    let args = ["work", "handoff", &id, handoff.to_str().unwrap()];
+    m.run(&[&args[..], &["--agent", "lane", "--session", "w"]].concat());
+    assert_eq!(m.inbox(), ["nothing needs you"]);
+}
+
+#[test]
+fn a_queued_slice_starts_with_its_parent_spec() {
+    let m = Machine::new(&format!("{CLAIM}{STARTED}"));
+    let body = m.path("spec.md");
+    std::fs::write(&body, "## slice 1: s  (o/r#2)\ndone when: x\n").unwrap();
+    let spec = ["--parent", "o/r#1", "--file"];
+    m.run(&[&["spec", "create"][..], &spec, &[body.to_str().unwrap()]].concat());
+    m.run(&["queue", "add", "o/r#2"]);
+    m.run(&["queue", "run"]);
+    let log = std::fs::read_to_string(m.path("log")).unwrap();
+    assert!(log.ends_with("--spec o/r#1 o/r#2\n"), "{log}");
+}
+
+#[test]
+fn what_stops_every_start_is_recorded_once_and_charged_to_no_item() {
+    let m = Machine::new("echo 'spawn: no plan with 15% left' >&2; exit 3");
+    m.run(&["queue", "add", "o/r#1"]);
+    m.run(&["queue", "add", "o/r#2"]);
+    let first = m.run(&["queue", "run"]);
+    assert_eq!(first["stopped"], "spawn: no plan with 15% left");
+    m.spawn("echo 'spawn: no plan with 14% left' >&2; exit 3");
+    m.run(&["queue", "run"]);
+    assert_eq!(m.calls(), 2, "a run ends at the first");
+    let next = m.run(&["queue", "next"]);
+    assert_eq!(next["stops"][0]["why"], "spawn: no plan with 15% left");
+    assert_eq!(next["start"][0]["failed"], 0);
+    let row = "not starting  the queue  spawn: no plan with 15% left";
+    assert_eq!(m.inbox(), [row]);
+
+    m.spawn(&format!("{CLAIM}{STARTED}"));
+    let ran = m.run(&["queue", "run"]);
+    assert_eq!(ran["started"].as_array().unwrap().len(), 2);
+    assert_eq!(m.run(&["queue", "next"])["stopped"], Value::Null);
+}
+
+#[test]
+fn no_spawn_on_path_is_no_items_failure() {
+    let m = Machine::new("");
+    std::fs::remove_file(m.path("bin/spawn")).unwrap();
+    m.run(&["queue", "add", "o/r#1"]);
+    let stopped = m.run(&["queue", "run"])["stopped"].to_string();
+    assert!(stopped.contains("spawn did not start"), "{stopped}");
+    assert_eq!(m.run(&["queue", "next"])["start"][0]["failed"], 0);
+
+    m.spawn("echo 'spawn: no plan' >&2; exit 3");
+    m.run(&["queue", "run"]);
+    let next = m.run(&["queue", "next"]);
+    assert_eq!(next["stopped"], "spawn: no plan", "the reason now");
+}
+
+#[test]
+fn a_run_follows_a_queue_that_changes_under_it() {
+    let q = "\"$BIN\" --db \"$DB\" queue";
+    let m = Machine::new(&format!("{q} remove o/r#1 >&2; echo gone >&2; exit 1"));
+    m.run(&["queue", "add", "o/r#1"]);
+    m.run(&["queue", "add", "o/r#2"]);
+    m.run(&["queue", "run"]);
+    assert_eq!(m.calls(), 2, "o/r#2 is tried after o/r#1 was removed");
+
+    m.run(&["queue", "add", "o/r#3"]);
+    m.spawn(&format!("{q} pause >&2\n{CLAIM}{STARTED}"));
+    let ran = m.run(&["queue", "run"]);
+    assert_eq!(ran["started"][0]["key"], "o/r#2");
+    assert_eq!(m.calls(), 3, "paused before o/r#3");
+    m.run(&["queue", "resume"]);
+    assert_eq!(m.run(&["queue", "next"])["start"][0]["key"], "o/r#3");
+}
+
+#[test]
+fn a_repo_at_its_ready_cap_starts_nothing_and_says_so_once() {
+    let m = Machine::new(&format!("{CLAIM}{STARTED}"));
+    let checkout = m.path("checkout");
+    let on = ["queue", "on", checkout.to_str().unwrap(), "--ready", "1"];
+    m.run(&on);
+    m.run(&["queue", "add", "o/r#1"]);
+    let id = m.run(&["queue", "run"])["started"][0]["work_id"].to_string();
+    let lane = m.run(&["work", "get", &id]);
+    let at = lane["updated_at"].as_str().unwrap();
+    let pr = ["--pr", "o/r#10", "--expected-updated-at", at];
+    let who = ["--agent", "lane", "--session", "w"];
+    m.run(&[&["work", "update", &id][..], &pr, &who].concat());
+    m.run(&["work", "ready", &id, "--yes"]);
+    m.run(&["queue", "add", "o/r#2"]);
+    m.run(&["queue", "add", "o/r#3"]);
+
+    let ran = m.run(&["queue", "run"]);
+    assert_eq!(ran["started"], serde_json::json!([]));
+    assert_eq!(m.calls(), 1);
+    let stops = m.run(&["queue", "next"])["stops"].clone();
+    let why = "its ready PRs are at the cap of 1";
+    let one = serde_json::json!([{ "repo": "o/r", "key": null, "why": why }]);
+    assert_eq!(stops, one);
+    let row = format!("not starting  o/r  {why}");
+    assert_eq!(m.inbox()[1..], [row], "after the ready lane");
 }

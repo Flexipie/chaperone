@@ -58,6 +58,17 @@ fn help_matches_snapshots() {
         (&["queue", "add"], include_str!("snapshots/queue-add.txt")),
         (&["queue", "list"], include_str!("snapshots/queue-list.txt")),
         (&["queue", "next"], include_str!("snapshots/queue-next.txt")),
+        (&["queue", "run"], include_str!("snapshots/queue-run.txt")),
+        (&["queue", "on"], include_str!("snapshots/queue-on.txt")),
+        (&["queue", "off"], include_str!("snapshots/queue-off.txt")),
+        (
+            &["queue", "pause"],
+            include_str!("snapshots/queue-pause.txt"),
+        ),
+        (
+            &["queue", "resume"],
+            include_str!("snapshots/queue-resume.txt"),
+        ),
         (&["queue", "move"], include_str!("snapshots/queue-move.txt")),
         (
             &["queue", "remove"],
@@ -119,6 +130,7 @@ fn help_matches_snapshots() {
             &["review", "eval"],
             include_str!("snapshots/review-eval.txt"),
         ),
+        (&["review", "pr"], include_str!("snapshots/review-pr.txt")),
         (&["jobs"], include_str!("snapshots/jobs.txt")),
         (&["jobs", "get"], include_str!("snapshots/jobs-get.txt")),
         (&["attention"], include_str!("snapshots/attention.txt")),
@@ -126,6 +138,9 @@ fn help_matches_snapshots() {
             &["attention", "record"],
             include_str!("snapshots/attention-record.txt"),
         ),
+        (&["ask"], include_str!("snapshots/ask.txt")),
+        (&["inbox"], include_str!("snapshots/inbox.txt")),
+        (&["answer"], include_str!("snapshots/answer.txt")),
         (&["escape"], include_str!("snapshots/escape.txt")),
         (
             &["escape", "record"],
@@ -179,6 +194,7 @@ fn help_matches_snapshots() {
         ),
         (&["usage", "get"], include_str!("snapshots/usage-get.txt")),
         (&["stats"], include_str!("snapshots/stats.txt")),
+        (&["lane"], include_str!("snapshots/lane.txt")),
         (&["lanes"], include_str!("snapshots/lanes.txt")),
         (&["verify"], include_str!("snapshots/verify.txt")),
         (&["pr"], include_str!("snapshots/pr.txt")),

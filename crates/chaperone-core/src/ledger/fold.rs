@@ -99,7 +99,9 @@ pub(super) fn fold(conn: &Connection, e: &Event) -> Result<(), LedgerError> {
         // A note is on a key, an order on a repo, not a lane (ADR 0007,
         // #119): nothing to fold.
         DossierNoted | BacklogPrioritised => {}
-        QueueAdded | QueueMoved | QueueRemoved | QueueLimited => queue::fold(conn, e)?,
+        UsageReported if e.lane_id.is_none() => {}
+        QueueAdded | QueueMoved | QueueRemoved | QueueLimited | QueueSwitched | QueueStarted
+        | QueueFailed => queue::fold(conn, e)?,
         _ => fold_lane(conn, e)?,
     }
     Ok(())
@@ -273,7 +275,8 @@ impl Ledger {
         tx.execute_batch(
             "DELETE FROM specs; DELETE FROM spec_versions; DELETE FROM spec_keys;
              DELETE FROM lanes; DELETE FROM gate_results; DELETE FROM findings; DELETE FROM messages;
-             DELETE FROM queue_items; DELETE FROM queue_limits;",
+             DELETE FROM queue_items; DELETE FROM queue_limits; DELETE FROM queue_repos;
+             DELETE FROM queue_stops;",
         )?;
         {
             let mut stmt =
