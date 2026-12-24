@@ -4,6 +4,7 @@
 //! worktree, and runs tests and the review's and the verdict's sessions in
 //! a checkout of its commit, before its write, under the lane's run lock.
 
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::{OsStr, OsString};
 use std::fs::{DirBuilder, File};
@@ -17,10 +18,11 @@ use chaperone_core::backend::{self, BACKENDS};
 use chaperone_core::cases;
 use chaperone_core::checks::{
     ATTEMPTS_WAIVER, Attached, AttentionInput, CheckInput, EscapeInput, FindingMove, LaneFinding,
-    NOTE_CHARS, ROUNDS_WAIVER, RunInput, SIZE_WAIVER, SMALL_CHANGE, SMOKE_SKIP_LINES, evidence_ok,
-    line_break, sha_ok,
+    NOTE_CHARS, RECHECK_WAIVER, ROUNDS_WAIVER, RunInput, SIZE_WAIVER, SMALL_CHANGE,
+    SMOKE_SKIP_LINES, THREADS_WAIVER, evidence_ok, line_break, sha_ok,
 };
 use chaperone_core::child;
+use chaperone_core::comments::only_comments;
 use chaperone_core::git::{self, ChangedFile};
 use chaperone_core::ledger::{self, Actor, Evidence, Kept, Ledger, LedgerError, Refusal};
 use chaperone_core::merge::{self, Done};
@@ -35,7 +37,9 @@ use chaperone_core::test_changes::{self, TestChange};
 use chaperone_core::tidy;
 use chaperone_core::usage::Roots;
 use chaperone_core::verdict;
-use chaperone_core::work::{ACCOUNTS, UpdateInput, WorkItem, is_terminal};
+use chaperone_core::work::{
+    ACCOUNTS, DEPLOY, Mark, OVERLAP, UpdateInput, WorkItem, deploy_order, is_terminal,
+};
 use chaperone_graph::{
     Companion, Required, ReviewNotes, RiskRules, case_catalogue, code_globs, commands_in, declares,
     glob, pr_rules, review_notes,
@@ -170,6 +174,7 @@ pub fn check(ledger: &Ledger, db: &Path, cmd: CheckCmd) -> Result<Outcome, CliEr
                 (WaiveKind::Size, n, None) => Some((SIZE_WAIVER, n)),
                 (WaiveKind::Rounds, None, Some(n)) => Some((ROUNDS_WAIVER, Some(n))),
                 (WaiveKind::Review, None, None) => Some((ATTEMPTS_WAIVER, None)),
+                (WaiveKind::Recheck, None, None) => Some((RECHECK_WAIVER, None)),
                 (WaiveKind::Plan, None, None) => None,
                 (WaiveKind::Rounds, _, None) => {
                     return Err(refuse("check waive rounds needs --rounds".into()));
@@ -188,8 +193,15 @@ pub fn check(ledger: &Ledger, db: &Path, cmd: CheckCmd) -> Result<Outcome, CliEr
             }
             let head = lane_head(&item)?;
             let (actor, by) = (actor.resolve(), by.by.as_deref());
-            let what = "waives its checks";
-            if let Some(why) = ledger.risk_refusal(&actor, by, work, &head, what)? {
+            let refused = match kind {
+                WaiveKind::Recheck => {
+                    let plan = review::plan(lane_pipeline(&item)?).map_err(refuse)?;
+                    ledger.recheck_refusal(work, &plan, orchestrates(&actor, by))?
+                }
+                WaiveKind::Size if ledger.size_reason(work)? => None,
+                _ => ledger.risk_refusal(&actor, by, work, &head, "waives its checks")?,
+            };
+            if let Some(why) = refused {
                 return Err(refuse(why));
             }
             match limit {
@@ -363,33 +375,12 @@ pub fn verify(
     let mut would_meet = Vec::new();
     // A spent lane's no stops verify only after `cases`, so its cases still reach the owner.
     let mut spent_no = None;
+    let mut alone = false;
     let mut tests_from = Value::Null;
-    match run_tidy(ledger, db, work, actor) {
-        Ok(None) => {}
-        Ok(Some(recorded)) => {
-            let p = &recorded["payload"];
-            let head = p["head_sha"].as_str().unwrap_or_default();
-            let items = p["items"].as_array().map_or(0, Vec::len);
-            let mut row = step_row(tidy::CHECK, head, &recorded, items == 0);
-            row["elapsed_ms"] = p["elapsed_ms"].clone();
-            let silent = no_answer(p);
-            if !silent.is_empty() {
-                row["no_answer"] = json!(silent);
-            }
-            steps.push(row);
-            if items > 0 {
-                stopped = json!({"check": tidy::CHECK, "items": p["items"], "why": format!(
-                    "{items} comment(s) or doc line(s) to fix, listed once and before the review: \
-                     `cut` or `shorten` a comment (`text` is a suggestion), correct a `stale` line \
-                     (`text` is what is true now); do all in one commit, with a trailer \
-                     `{KEPT}: <path>:<line> <why>` for each you leave, which the PR body shows; \
-                     then verify")});
-            }
-        }
-        Err(CliError::Refused(Refusal::InvalidInput(why))) => {
-            stopped = json!({"check": tidy::CHECK, "why": why});
-        }
-        Err(e) => return Err(e),
+    if tidies {
+        let step = tidy_step(ledger, db, work, actor, false)?;
+        steps.extend(step.0);
+        stopped = step.1;
     }
     if let Some(script) = smoke.filter(|_| stopped.is_null()) {
         let head = lane_head(&item)?;
@@ -496,6 +487,20 @@ pub fn verify(
         if check == "verdict" {
             would_meet = serde_json::from_value(p["would_meet"].clone()).unwrap_or_default();
         }
+        if check == "review" {
+            alone = p.get(review::VERDICT_FROM).is_some();
+        }
+        let mut unjudged = String::new();
+        if p["after_review"] == true {
+            let read = review::reviewed(ledger, work)?.unwrap_or_default();
+            unjudged = match alone {
+                false => format!("; nobody judged {head}: this repeats the verdict on {read}"),
+                true => format!(
+                    "; nobody judged {head} but its required reviews: the rest repeats the \
+                     verdict on {read}"
+                ),
+            };
+        }
         let why = match check {
             // The gate's own count: complete harness reviews' findings only.
             "review" => match ledger
@@ -511,22 +516,33 @@ pub fn verify(
                 _ => "review not complete".into(),
             },
             "verdict" if p["decision"] != "yes" && spent(head)? => {
-                spent_no = Some(json!({"check": check, "why": "the verdict is not yes; the \
-                    lane's reviews are spent: open the PR and hand off ready, which lists what \
-                    is still open"}));
+                let next = match review::plan(pipeline) {
+                    Ok(plan) if review::rechecks_next(ledger, work, &plan)? => {
+                        "; or first fix what holds: one more fix is still rechecked"
+                    }
+                    _ => "",
+                };
+                let why = format!(
+                    "the verdict is not yes; the lane's reviews are spent: open the PR and hand \
+                     off ready, which lists what is still open{next}{unjudged}"
+                );
+                spent_no = Some(json!({"check": check, "why": why}));
                 String::new()
             }
-            "verdict" if p["decision"] != "yes" => "the verdict is not yes".into(),
+            "verdict" if p["decision"] != "yes" => format!("the verdict is not yes{unjudged}"),
             "tests" | "smoke" if p["result"] != "pass" => failed(check, p),
             "cases" if p["sent_back"] == true => sent_back(p, head, lean),
             _ => String::new(),
         };
         let no = check == "verdict" && spent_no.is_some();
         let nits = match check {
-            "review" if tidies => wording_nits(&recorded),
+            "review" if tidies => wording_open(ledger, work)?,
             _ => Vec::new(),
         };
         let mut row = step_row(check, head, &recorded, why.is_empty() && !no);
+        if !unjudged.is_empty() {
+            row["not_judged"] = json!(unjudged.trim_start_matches("; "));
+        }
         if recorded["replayed"] == true {
             row["elapsed_ms"] = json!(step.elapsed().as_millis() as u64);
         } else {
@@ -549,13 +565,18 @@ pub fn verify(
         }
         if !nits.is_empty() {
             let why = format!(
-                "nothing blocks, but {} nit(s) only a comment or doc edit answers are open, listed \
-                 once: fix them in one commit, `chaperone finding label <event> <key>` each, then \
-                 verify, which starts no review session for it",
+                "nothing blocks, but {} comment or doc finding(s) are open: fix each, or keep it \
+                 with the reason it is wrong, in one commit; `chaperone finding label <event> \
+                 <key>` each; then verify, which starts no new review of the whole change",
                 nits.len()
             );
             stopped = json!({"check": check, "why": why, "nits": nits});
             break;
+        }
+        if tidies && check == "review" {
+            let (row, stop) = tidy_step(ledger, db, work, actor, true)?;
+            steps.extend(row);
+            stopped = stop;
         }
     }
     if let Some(no) = spent_no.filter(|_| stopped.is_null()) {
@@ -581,14 +602,55 @@ const RULE_FILES: [&str; 8] = [
     "docs/CONTRIBUTING.md",
 ];
 
+fn tidy_step(
+    ledger: &Ledger,
+    db: &Path,
+    work: i64,
+    actor: &Actor,
+    second: bool,
+) -> Result<(Option<Value>, Value), CliError> {
+    let recorded = match run_tidy(ledger, db, work, actor, second) {
+        Ok(Some(recorded)) => recorded,
+        Ok(None) => return Ok((None, Value::Null)),
+        Err(CliError::Refused(Refusal::InvalidInput(why))) => {
+            return Ok((None, json!({"check": tidy::CHECK, "why": why})));
+        }
+        Err(e) => return Err(e),
+    };
+    let recorded = serde_json::to_value(recorded).map_err(|e| CliError::Internal(e.to_string()))?;
+    let p = &recorded["payload"];
+    let head = p["head_sha"].as_str().unwrap_or_default();
+    let open = p["open"].as_array().map_or(0, Vec::len);
+    let mut row = step_row(tidy::CHECK, head, &recorded, open == 0);
+    row["elapsed_ms"] = p["elapsed_ms"].clone();
+    let silent = no_answer(p);
+    if !silent.is_empty() {
+        row["no_answer"] = json!(silent);
+    }
+    if open == 0 {
+        return Ok((Some(row), Value::Null));
+    }
+    let why = format!(
+        "{open} comment(s) or doc line(s) to fix: `cut` or `shorten` a comment (`text` is a \
+         suggestion), correct a `stale` line (`text` is what is true now); do all in one commit, \
+         with a trailer `{KEPT}: <path>:<line> <why>` for each you keep because the finding is \
+         wrong (that it waits is no reason); then verify"
+    );
+    let stopped = json!({"check": tidy::CHECK, "items": p["open"], "why": why});
+    Ok((Some(row), stopped))
+}
+
+/// A step on the same commit replays its newest pass.
 fn run_tidy(
     ledger: &Ledger,
     db: &Path,
     work: i64,
     actor: &Actor,
-) -> Result<Option<Value>, CliError> {
+    second: bool,
+) -> Result<Option<chaperone_core::checks::Recorded>, CliError> {
     let item = ledger.work_get(work, &ledger.now()?)??;
-    let Some(planned) = tidy::plan(lane_pipeline(&item)?).map_err(refuse)? else {
+    let pipeline = lane_pipeline(&item)?;
+    let Some(planned) = tidy::plan(pipeline).map_err(refuse)? else {
         return Ok(None);
     };
     let Run {
@@ -596,22 +658,83 @@ fn run_tidy(
         item,
         mut input,
     } = start_run(ledger, work, tidy::CHECK)?;
-    if !tidy::due(ledger, &input)? {
-        return Ok(None);
+    let past = tidy::past(ledger, work)?;
+    let here = past.newest.clone().filter(|n| {
+        n.payload.head_sha.as_deref() == Some(&input.head) && n.payload.rest.contains_key("open")
+    });
+    if let Some(here) = &here {
+        let left = |key: &str| {
+            here.payload
+                .rest
+                .get(key)
+                .is_some_and(|v| *v != json!([]) && *v != json!(false))
+        };
+        if !second {
+            return Ok(Some(here.clone()));
+        }
+        let more = past.passes < pipeline.limits.get(tidy::PASSES).copied().unwrap_or(1);
+        if !more || !(left("unread") || left("docs_unread")) {
+            return Ok(None);
+        }
     }
     let (checkout, facts) = change(ledger, db, &wt, &item, &input.head)?;
     input.checkout_ms = Some(checkout.ms);
     let rules = comment_rules(&checkout.dir, &facts.base)?;
-    let started = agents(Some(ledger), &planned)?;
-    let agents = Agents::of(&started);
-    let (dir, store) = (&checkout.dir, Evidence::beside(db));
+    let unread = unread_by_docs(&checkout.dir, past.docs_at.as_deref(), &facts)?;
+    let kept = trailers(&wt, &facts.base, &input.head, KEPT)?;
+    let runs = second || past.passes == 0;
+    let started = runs.then(|| agents(Some(ledger), &planned)).transpose()?;
+    let agents = started.as_ref().map(Agents::of);
+    let on = tidy::Change {
+        dir: &checkout.dir,
+        facts: &facts,
+        rules: &rules,
+        unread: unread.as_deref(),
+        kept: &kept,
+    };
+    let store = Evidence::beside(db);
     let recorded = tidy::record(
-        ledger, actor, input, &planned, &agents, dir, &facts, &rules, &store,
+        ledger,
+        actor,
+        input,
+        &planned,
+        agents.as_ref(),
+        past,
+        &on,
+        &store,
     );
-    let recorded = serde_json::to_value(recorded??);
-    Ok(Some(
-        recorded.map_err(|e| CliError::Internal(e.to_string()))?,
-    ))
+    Ok(Some(recorded??))
+}
+
+/// The diff since `last`, the docs session's commit; the whole one after a rebase.
+fn unread_by_docs(
+    dir: &Path,
+    last: Option<&str>,
+    facts: &Facts,
+) -> Result<Option<String>, CliError> {
+    let Some(last) = last.filter(|last| ancestor(dir, last, &facts.head)) else {
+        return Ok(Some(facts.diff.clone()));
+    };
+    let paths = facts.files.iter().map(|f| f.path.as_str());
+    let paths: Vec<_> = paths
+        .filter(|path| !same_code(dir, last, &facts.head, path))
+        .collect();
+    if paths.is_empty() {
+        return Ok(None);
+    }
+    let diff = diff_of(dir, &[], last, &facts.head, &paths)?;
+    Ok(Some(diff).filter(|d| !d.is_empty()))
+}
+
+fn same_code(dir: &Path, from: &str, head: &str, path: &str) -> bool {
+    let at = |sha: &str| {
+        let args = ["show", "--end-of-options", &format!("{sha}:{path}")];
+        let deadline = Instant::now() + RUN_TIMEOUT;
+        let (out, cut) = git::git(Path::new("git"), dir, &args, deadline, 4 * 1024 * 1024).ok()?;
+        String::from_utf8(out).ok().filter(|_| !cut)
+    };
+    let (before, after) = (at(from), at(head));
+    before.is_some_and(|b| after.is_some_and(|a| a == b || only_comments(path, &b, &a)))
 }
 
 fn comment_rules(dir: &Path, base: &str) -> Result<String, CliError> {
@@ -637,65 +760,24 @@ fn no_answer(p: &Value) -> Vec<&str> {
         .collect()
 }
 
-/// None from a replayed or carried review: its lane was told when it ran.
-fn wording_nits(recorded: &Value) -> Vec<Value> {
-    let p = &recorded["payload"];
-    if recorded["replayed"] == true || !p["carried_from"].is_null() {
-        return Vec::new();
-    }
-    let found = p["findings"].as_array().into_iter().flatten();
-    let nits = found.filter(|f| {
-        let path = f["path"].as_str().unwrap_or_default();
-        let light = ["nit", "convention"].contains(&f["severity"].as_str().unwrap_or_default());
-        f["kind"] == "comment" || light && NOT_CODE.iter().any(|g| glob(g, path))
-    });
-    nits.map(|f| {
-        json!({"event": recorded["event_id"], "key": f["finding_key"], "title": f["title"],
-               "body": f["body"], "path": f["path"], "line": f["line"]})
-    })
-    .collect()
+fn wording_open(ledger: &Ledger, work: i64) -> Result<Vec<Value>, CliError> {
+    let found = ledger.lane_findings(work)?.into_iter();
+    let open = found.filter(|f| f.wording() && f.status == "open" && f.outcome.is_none());
+    Ok(open
+        .map(|f| {
+            json!({"event": f.check_event_id, "key": f.finding_key, "title": f.title,
+                   "body": f.body, "path": f.path, "line": f.line})
+        })
+        .collect())
 }
 
-fn tidy_line(
-    ledger: &Ledger,
-    item: &WorkItem,
-    head: &str,
-    diff: &Value,
-) -> Result<String, CliError> {
+fn tidy_lines(ledger: &Ledger, item: &WorkItem, head: &str) -> Result<String, CliError> {
     if tidy::plan(lane_pipeline(item)?).map_err(refuse)?.is_none() {
         return Ok(String::new());
     }
-    let Some((p, items)) = tidy::newest(ledger, item.id)? else {
-        return Ok("- Comments and docs: not checked before the review\n".into());
-    };
-    let p = json!(p);
-    let mut line = format!(
-        "- Comments and docs: {} listed before the review",
-        items.len()
-    );
-    let silent = no_answer(&p);
-    if !silent.is_empty() {
-        line += &format!(", no answer from {}", silent.join(" and "));
-    }
-    if p["diff_cut"] == true {
-        line += ", only the start of the diff read";
-    }
-    let wt = Path::new(item.worktree_path.as_deref().unwrap_or_default());
-    let left = tidy::unchanged(wt, items);
-    if !left.is_empty() {
-        let base = diff["base"].as_str().unwrap_or_default();
-        let given = trailers(wt, base, head, KEPT)?;
-        let left = left.iter().map(|i| {
-            let at = format!("{}:{}", i.path, i.line);
-            let why = given.iter().find_map(|t| reason(t, &at));
-            format!("{} `{at}` ({})", i.kind, why.unwrap_or("no reason given"))
-        });
-        line += &format!(
-            "; left as they are: {}",
-            left.collect::<Vec<_>>().join("; ")
-        );
-    }
-    Ok(line + "\n")
+    let rows = tidy::page(ledger, item.id, head)?.into_iter();
+    let rows: Vec<_> = rows.map(|(_, text)| text).collect();
+    Ok(format!("- Comments and docs: {}\n", rows.join("; ")))
 }
 
 /// What verify adds to a review that leaves findings blocking when the lane
@@ -705,7 +787,7 @@ fn at_cap(ledger: &Ledger, item: &WorkItem, work: i64) -> Result<String, CliErro
     let Ok(plan) = review::plan(pipeline) else {
         return Ok(String::new());
     };
-    let (reviews, _) = review::fresh(ledger, work)?;
+    let reviews = review::fresh(ledger, work)?;
     let Some(cap) = review::cap(ledger, work, &plan)?.filter(|cap| reviews >= *cap) else {
         return Ok(String::new());
     };
@@ -713,6 +795,10 @@ fn at_cap(ledger: &Ledger, item: &WorkItem, work: i64) -> Result<String, CliErro
     let used = review::rechecks(ledger, work)?;
     let limit = plan.recheck.as_ref().map(|(_, n)| *n);
     let rechecked = limit.is_none_or(|n| used >= n);
+    let more = match plan.extra_rechecks {
+        0 => "",
+        _ => ", and once more past that for a fix no session read",
+    };
     // What the lane may defer: not the owner's, not disputed.
     let deferrable = ledger
         .blocking_findings(work)?
@@ -720,7 +806,7 @@ fn at_cap(ledger: &Ledger, item: &WorkItem, work: i64) -> Result<String, CliErro
         .any(|f| f.status != "disputed" && !f.title.starts_with("owner:"));
     Ok(match review::extra(ledger, work)? {
         None if !rechecked && hands_off_spent(pipeline) => format!(
-            "; fix what holds and verify, which rechecks the fix ({used} of {} {} used); after \
+            "; fix what holds and verify, which rechecks the fix ({used} of {} {} used{more}); after \
              the last the lane hands off ready with what is still open",
             limit.unwrap_or_default(),
             review::RECHECKS
@@ -1093,19 +1179,26 @@ pub(crate) fn request_reviewers(wt: &Path, pr: &str) -> Result<Vec<String>, Stri
 /// `merge`: [`merge::merge`] of the lane's PR, then its `rating`.
 /// For an orchestrator the diff is measured first, so a `[risk]` the base
 /// changed since the lane was verified holds; the same one replays.
+#[allow(clippy::too_many_arguments)]
 pub fn merge(
     ledger: &Ledger,
     db: &Path,
     work: i64,
     head: Option<String>,
     rating: Option<String>,
+    despite: Option<&str>,
     by: Option<&str>,
     actor: &Actor,
 ) -> Result<Outcome, CliError> {
     ledger.orchestrator_holds(actor, by, work)??;
+    if despite.is_some() && orchestrates(actor, by) {
+        let why = "only the owner merges over people's unresolved threads";
+        return Err(refuse(why.into()));
+    }
     let item = ledger.work_get(work, &ledger.now()?)??;
     let pr = item
         .pr_ref
+        .clone()
         .ok_or_else(|| refuse(format!("work item {work} has no PR")))?;
     if orchestrates(actor, by) {
         let _lock = ledger::lock_lane(db, work)??;
@@ -1121,15 +1214,50 @@ pub fn merge(
             )));
         }
     }
+    let tidies = tidy::plan(lane_pipeline(&item)?).map_err(refuse)?.is_some();
+    let warnings = RefCell::new(Vec::new());
+    let held = |head: &str| {
+        let open = crate::lanes::open_threads(&pr);
+        let (people, bots) = open.map_err(|e| format!("the PR's review threads: {e}"))?;
+        if tidies && !bots.is_empty() {
+            return Err(format!(
+                "comment or doc findings of review bots are open on the PR; fix each or answer why \
+                 it is wrong, and resolve its thread: {}",
+                bots.join("; ")
+            ));
+        }
+        if !people.is_empty() && despite.is_none() {
+            return Err(format!(
+                "review threads of people are unresolved on the PR: {}; answer and resolve each, or \
+                 the owner merges over them with `--despite-threads <why>`",
+                people.join("; ")
+            ));
+        }
+        let deploy = deploy_order(ledger, work, head).map_err(|e| e.to_string())?;
+        let rows = [
+            (OVERLAP, crate::lanes::overlap(Some(&pr))),
+            (DEPLOY, deploy),
+        ];
+        let warned = rows.iter().flat_map(|(name, rows)| {
+            let rows = rows.iter().filter(|r| r.mark == Mark::Unchecked);
+            rows.map(move |r| format!("{name}: {}", r.text))
+        });
+        warnings.borrow_mut().extend(warned);
+        if let Some(why) = despite.filter(|_| !people.is_empty()) {
+            let n = Some(people.len() as i64);
+            merge::done(ledger.limit_waive(actor, work, head, THREADS_WAIVER, n, why))?;
+        }
+        Ok(())
+    };
     let (gh, herdr, head) = (OsStr::new("gh"), OsStr::new("herdr"), head.as_deref());
     let from = "chaperone merge";
-    let merged = merge::merge(ledger, actor, gh, herdr, work, &pr, head, by, from)
+    let merged = merge::merge(ledger, actor, gh, herdr, work, &pr, head, by, from, &held)
         .map_err(CliError::Internal)?
         .map_err(refuse)?;
     let Some(merged) = merged else {
         return one(
             json!({"work_id": work, "pr": pr, "merge_sha": null, "done_by": "queued",
-            "told": false, "tell_error": null, "rating": null}),
+            "told": false, "tell_error": null, "rating": null, "warnings": warnings.take()}),
         );
     };
     let (done_by, told, tell_error, stopped) = match merged.done {
@@ -1141,7 +1269,7 @@ pub fn merge(
         ledger.lane_rate(actor, work, rating, None)??;
     }
     let mut out = json!({"work_id": work, "pr": pr, "merge_sha": merged.sha, "done_by": done_by,
-        "told": told, "tell_error": tell_error, "rating": rating});
+        "told": told, "tell_error": tell_error, "rating": rating, "warnings": warnings.take()});
     crate::work::put_stopped(&mut out, stopped);
     one(out)
 }
@@ -1267,6 +1395,7 @@ fn pr_body(
         true => String::new(),
         false => format!("- Test changes: {}\n", tests.join("; ")),
     };
+    let tidied = tidy_lines(ledger, item, head)?;
     let cap = review::cut_cap(lane_pipeline(item)?);
     // Every round's, the newest copy of a key (a lens's repeat of a point)
     // deciding; a `same_as` repeat leaves the point to its original.
@@ -1279,7 +1408,7 @@ fn pr_body(
         let unsettled = ["open", "verified", "disputed"].contains(&f.status.as_str());
         if f.blocks {
             blocking.push(finding_line(f));
-        } else if unsettled {
+        } else if unsettled && (tidied.is_empty() || !f.wording()) {
             listed.push(finding_line(f));
         }
     }
@@ -1337,7 +1466,6 @@ fn pr_body(
         );
     }
     let work = item.id;
-    let tidied = tidy_line(ledger, item, head, diff)?;
     let costs = backend::lines(ledger, work)?;
     let costs: String = costs.iter().map(|l| format!("- {l}\n")).collect();
     let mut size_why = None;
@@ -1363,6 +1491,9 @@ fn pr_body(
                 "- {what} by the lane: {note} (`chaperone check overturn {kind} --work {work} --reason <why>` reopens it)\n"
             );
         }
+    }
+    for (agent, what, why) in ledger.size_accepted(work)? {
+        resolved += &format!("- {what} accepted by {agent}: {why}\n");
     }
     if let Some(note) = review::granted(ledger, work)? {
         resolved += &format!(
@@ -1636,10 +1767,10 @@ fn run_diff(ledger: &Ledger, db: &Path, work: i64, actor: &Actor) -> Result<Outc
     // The profile says what code is, so a changed one measures again; so
     // does a record from before one of these measures, and one of a stack's
     // layer before its PR was based on the layer below.
-    let measure = |f: &chaperone_graph::BaseCode| format!("{}+added+tc1+risk1+req1", f.hash);
+    let measure = |f: &chaperone_graph::BaseCode| format!("{}+added+tc1+risk1+req1+dep1", f.hash);
     let mut profile = found
         .as_ref()
-        .map_or_else(|| "added+tc1+risk1+req1".into(), measure);
+        .map_or_else(|| "added+tc1+risk1+req1+dep1".into(), measure);
     if base.starts_with("refs/remotes/") {
         profile += &format!("+{base}");
     }
@@ -1656,6 +1787,12 @@ fn run_diff(ledger: &Ledger, db: &Path, work: i64, actor: &Actor) -> Result<Outc
     let assets = assets(&wt, &files, asset_globs, &base, &input.head)?;
     let required = required_lenses(&wt, &files)?.into_iter();
     let required: Vec<String> = required.map(|(name, _)| name).collect();
+    let deploy = found.as_ref().map_or(&[][..], |f| &f.deploy).iter();
+    let deploy = deploy.filter(|d| {
+        let named = |f: &ChangedFile| d.when.iter().any(|g| glob(g, &f.path));
+        files.iter().any(named)
+    });
+    let deploy: Vec<_> = deploy.map(|d| &d.order).collect();
     let added: u64 = files.iter().filter_map(|f| f.added).sum();
     let removed: u64 = files.iter().filter_map(|f| f.removed).sum();
     input.fields = Map::from_iter([
@@ -1689,6 +1826,7 @@ fn run_diff(ledger: &Ledger, db: &Path, work: i64, actor: &Actor) -> Result<Outc
             json!(risk(&files, &changes, found.as_ref().map(|f| &f.risk))),
         ),
         ("required_reviews".into(), json!(required)),
+        ("deploy_order".into(), json!(deploy)),
     ]);
     // One row per line: the store keeps a long text's end, and a cut list
     // still reads line by line.
@@ -1772,8 +1910,7 @@ fn risk(files: &[ChangedFile], changes: &[Value], rules: Option<&RiskRules>) -> 
     }
 }
 
-/// Whether `git diff` from `from` to `head` changes no code file but those `tests` names; a
-/// diff that fails or is cut changes some.
+/// A diff that fails or is cut changes some.
 fn no_code_since(
     wt: &Path,
     from: &str,
@@ -1789,7 +1926,8 @@ fn no_code_since(
     };
     !String::from_utf8_lossy(&out)
         .lines()
-        .any(|path| is_code(path, globs, not_code) && !tests.iter().any(|g| glob(g, path)))
+        .filter(|path| is_code(path, globs, not_code) && !tests.iter().any(|g| glob(g, path)))
+        .any(|path| !same_code(wt, from, head, path))
 }
 
 /// Refuses a commit whose `files` break a companion rule (a file the
@@ -2476,7 +2614,7 @@ fn since(
         return Ok(None);
     }
     let (base, head) = (&facts.base, &facts.head);
-    let Some(last) = reviewed_before(dir, review::fresh(ledger, work)?.1, head) else {
+    let Some(last) = reviewed_before(dir, review::reviewed(ledger, work)?, head) else {
         return Ok(None);
     };
     let base_merge = recheck && base_merge(dir, &last, base, head)?;
@@ -2997,6 +3135,18 @@ pub(crate) fn lane_pipeline(item: &WorkItem) -> Result<&'static Pipeline, CliErr
     })
 }
 
+pub(crate) fn executable(dir: &Path, name: &str) -> bool {
+    let runs = |p: PathBuf| {
+        p.metadata()
+            .is_ok_and(|m| m.is_file() && m.mode() & 0o111 != 0)
+    };
+    match name.contains('/') {
+        true => runs(dir.join(name)),
+        false => std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
+            .any(|d| runs(dir.join(d).join(name))),
+    }
+}
+
 /// The agent CLI `cli`, by its full path as a shell finds it, so the event
 /// names the binary; `config`, an account and its dir, replaces its
 /// `CLAUDE_CONFIG_DIR`.
@@ -3383,16 +3533,7 @@ fn run_commands(
         cut: false,
     };
     for argv in commands {
-        let runs = |p: PathBuf| {
-            p.metadata()
-                .is_ok_and(|m| m.is_file() && m.mode() & 0o111 != 0)
-        };
-        let found = match argv[0].contains('/') {
-            true => runs(dir.join(&argv[0])),
-            false => std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
-                .any(|d| runs(dir.join(d).join(&argv[0]))),
-        };
-        if !found {
+        if !executable(dir, &argv[0]) {
             return Err(refuse(format!(
                 "could not start {argv:?}: not an executable file"
             )));
@@ -3582,7 +3723,12 @@ pub fn finding(ledger: &Ledger, cmd: FindingCmd, meta: &mut Meta) -> Result<Outc
         FindingCmd::Waive(w) => {
             let (actor, by) = (w.finding.actor.resolve(), w.by.as_deref());
             if let Some(lane) = ledger.finding_lane(w.finding.event, &w.finding.key)?
-                && let Some(why) = ledger.finding_waive_refusal(&actor, by, lane)?
+                && let Some(why) = ledger.finding_waive_refusal(
+                    &actor,
+                    by,
+                    lane,
+                    (w.finding.event, &w.finding.key),
+                )?
             {
                 return Err(refuse(why));
             }

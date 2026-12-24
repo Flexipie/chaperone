@@ -41,6 +41,13 @@ Explore agent. `<why>` and `<text>` are one line each, at most 500 characters.
     Refused otherwise: decide by what the refusal says.
   - Something a user would meet is missing: `chaperone decide <id> --why "<why>" --tell "<each
     failure, and what fixes it>"`. At most twice per lane, then leave it to the owner.
+  - A finding still blocks, and the fix for it is on a commit nobody judged (`verify` says so) or is
+    one small commit away: once per lane, `chaperone check waive recheck --work <id> --reason "<why one
+    more settles it>"`, then `decide` with `--tell` to verify (after the fix). Another is the owner's.
+  - Past the size cap, with the lane's own reason: accept it, at any risk, only where the issue or the
+    owner asked for the parts that make it large: `chaperone check waive size --work <id> --lines <n>
+    --reason "<where they asked for it>"`, and the same reason on a `cut:` finding with `chaperone finding
+    waive <event> <key> --kind scope`. The PR lists both. Else it is the owner's.
   - The owner's to merge, or theirs to weigh: `chaperone decide <id> --why "<what they should
     know>"`. The inbox lists the lane either way.
 - **`stuck:...`**: what gets the lane going, once: `chaperone decide <id> --why "<why>" --tell

@@ -1,6 +1,6 @@
 //! Drawing. Every row, tab and key drawn is also where a click finds it.
 
-use chaperone_core::work::{CI, LaneStory, Mark, MergePage, PEOPLE, Point};
+use chaperone_core::work::{GITHUB, LaneStory, Mark, MergePage, Point};
 use ratatui::Frame;
 use ratatui::buffer::Buffer;
 use ratatui::layout::{Alignment, Position, Rect};
@@ -1483,7 +1483,7 @@ fn before_merge(out: &mut Prose, page: &MergePage, commit: &str, github: Option<
     }
     for s in &page.sections {
         out.head(&s.name);
-        let read = [CI, PEOPLE].iter().position(|name| *name == s.name);
+        let read = GITHUB.iter().position(|name| *name == s.name);
         let rows = match (read, github) {
             (Some(_), None) => &[Point::new(Mark::Unchecked, "reading GitHub")][..],
             (Some(at), Some(read)) => read.get(at).map_or(&s.rows[..], |rows| rows),

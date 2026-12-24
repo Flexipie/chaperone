@@ -3,6 +3,7 @@
 
 use std::process::Command;
 
+use chaperone_core::checks::SIZE_WAIVER;
 use chaperone_core::ledger::{Actor, EventKind, Ledger, Mutation};
 use serde_json::{Value, json};
 
@@ -152,4 +153,25 @@ fn the_lane_disputes_and_the_owner_waives() {
         assert_eq!(said["error"]["message"], why, "{more:?}");
     }
     assert_eq!(deferred(&high, "h1", &["--by", "owner"])["ok"], true);
+
+    let cut = raise("high", "c1");
+    let conn = rusqlite::Connection::open(&path).unwrap();
+    let title = "UPDATE findings SET title = 'cut: the docs' WHERE finding_key = 'c1'";
+    conn.execute(title, []).unwrap();
+    let orchestrator = ["--by", "orchestrator"];
+    assert_eq!(deferred(&cut, "c1", &orchestrator)["error"]["message"], why);
+    let ledger = Ledger::open(&path).unwrap();
+    let lane = Actor {
+        agent: Some("claude".into()),
+        session: Some("lane".into()),
+    };
+    let reason = ledger.limit_waive(&lane, 1, "abc1234", SIZE_WAIVER, None, "whole");
+    reason.unwrap().unwrap();
+    assert_eq!(deferred(&cut, "c1", &[])["error"]["message"], why);
+    assert_eq!(deferred(&cut, "c1", &orchestrator)["ok"], true);
+    let other = raise("high", "h2");
+    assert_eq!(
+        deferred(&other, "h2", &orchestrator)["error"]["message"],
+        why
+    );
 }

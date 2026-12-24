@@ -91,6 +91,7 @@ impl Setup {
             .arg(db)
             .args(args)
             .env("PATH", format!("{}:{path}", self.dir.path().display()))
+            .env("CHAPERONE_START_WAIT", "1")
             .envs([("DAISY_AGENT", agent), ("DAISY_SESSION", agent)])
             .env_remove("DAISY_CLI_READONLY")
             .env_remove("CHAPERONE_LOCAL")
@@ -114,21 +115,25 @@ impl Setup {
     }
 
     fn verdict(&self, machine: &str, head: &str) {
+        let diff = json!({"check": "diff", "outcome": "ran", "head_sha": head,
+            "required_reviews": [], "producer": {"kind": "harness"}});
         let verdict = json!({"check": "merge_verdict", "outcome": "ran", "head_sha": head,
             "decision": "yes", "producer": {"kind": "harness"}});
-        let yes = Mutation::Event {
-            kind: EventKind::CheckFinished,
-            lane_id: Some(1),
-            spec_id: None,
-            payload: serde_json::from_value(verdict).unwrap(),
-        };
         let who = Actor {
             agent: Some("verdict".into()),
             session: Some("verdict".into()),
         };
         let ledger = Ledger::open(&self.path(machine).join("ledger.db")).unwrap();
         let at = ledger.now().unwrap();
-        ledger.apply(&who, None, &at, yes).unwrap();
+        for payload in [diff, verdict] {
+            let check = Mutation::Event {
+                kind: EventKind::CheckFinished,
+                lane_id: Some(1),
+                spec_id: None,
+                payload: serde_json::from_value(payload).unwrap(),
+            };
+            ledger.apply(&who, None, &at, check).unwrap();
+        }
     }
 
     fn inbox(&self) -> String {
@@ -338,8 +343,11 @@ fn a_merge_there_follows_its_ledger_and_a_lost_one_is_safe_to_run_again() {
     };
     std::fs::write(s.path("pr"), pr("OPEN")).unwrap();
     std::fs::write(s.path("merged"), pr("MERGED")).unwrap();
+    let threads = json!({"data": {"p": {"pullRequest": {"state": "OPEN",
+        "reviewThreads": {"totalCount": 0, "nodes": []}}}}});
     let gh = format!(
-        "case $2 in view) cat {d}/pr;; graphql) echo false;;\n\
+        "case \"$*\" in *reviewThreads*) echo '{threads}'; exit;; esac\n\
+         case $2 in view) cat {d}/pr;; graphql) echo false;;\n\
          merge) echo x >> {d}/merges; cp {d}/merged {d}/pr;; esac"
     );
     s.script("gh", &gh);

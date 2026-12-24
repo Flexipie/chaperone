@@ -11,8 +11,9 @@ use std::time::{Duration, Instant};
 use chaperone_core::child;
 use chaperone_core::ledger::Ledger;
 use chaperone_core::merge;
+use chaperone_core::tidy;
 use chaperone_core::work::{
-    CI, LaneRow, Mark, MergePage, PEOPLE, Point, pr_ref_ok, repo_refusal, repo_slug_ok,
+    GITHUB, LaneRow, Mark, MergePage, Point, pr_ref_ok, repo_refusal, repo_slug_ok,
 };
 use serde_json::{Map, Value, json};
 
@@ -69,7 +70,7 @@ const PR_FIELDS: &str = "number state mergedAt isDraft mergeable headRefOid
   commits(last: 1) { nodes { commit { statusCheckRollup { contexts(first: 100) { totalCount nodes {
     __typename ... on CheckRun { name status conclusion } ... on StatusContext { context state } } } } } } }
   reviewThreads(first: 100) { totalCount nodes { isResolved
-    comments(first: 1) { nodes { author { __typename login } body } } } }";
+    comments(first: 1) { nodes { author { __typename login } body path diffHunk } } } }";
 
 /// A read's answer, and what failed in it when it is partial.
 type Read = Result<(Value, Option<String>), String>;
@@ -434,43 +435,178 @@ fn check_state(c: &Value) -> &'static str {
 
 pub fn fill(page: &mut MergePage) {
     let head = page.head.as_deref().unwrap_or_default();
-    let (ci, people) = before_merge(page.pr.as_deref(), head);
-    for section in &mut page.sections {
-        match section.name.as_str() {
-            CI => section.rows.clone_from(&ci),
-            PEOPLE => section.rows.clone_from(&people),
-            _ => {}
+    let read = before_merge(page.pr.as_deref(), head);
+    for (name, rows) in GITHUB.iter().zip(read) {
+        let section = page.sections.iter_mut().find(|s| s.name == *name);
+        if let Some(section) = section {
+            section.rows = rows;
         }
     }
 }
 
-pub fn before_merge(pr: Option<&str>, head: &str) -> (Vec<Point>, Vec<Point>) {
-    let unread = |why: String| {
-        let row = vec![Point::new(Mark::Unchecked, why)];
-        (row.clone(), row)
-    };
+pub fn open_threads(pr: &str) -> Result<(Vec<String>, Vec<String>), String> {
+    let (mut after, mut all) = (Value::Null, Vec::new());
+    loop {
+        let mut repo = read_repo(Some(pr), |n| {
+            format!(
+                "pullRequest(number: {n}) {{ state
+  reviewThreads(first: 100, after: {after}) {{ totalCount pageInfo {{ endCursor }} nodes {{ isResolved
+    comments(first: 1) {{ nodes {{ author {{ __typename login }} body path diffHunk }} }} }} }} }}"
+            )
+        })?;
+        let mut pr = repo["pullRequest"].take();
+        let mut threads = pr["reviewThreads"].take();
+        let (Some(state), Some(nodes)) = (pr["state"].as_str(), threads["nodes"].as_array_mut())
+        else {
+            return Err("not in GitHub's answer".into());
+        };
+        if state != "OPEN" {
+            return Ok((Vec::new(), Vec::new()));
+        }
+        let last = nodes.is_empty();
+        all.append(nodes);
+        after = threads["pageInfo"]["endCursor"].take();
+        threads["nodes"] = json!(all);
+        match part(&threads) {
+            None => break,
+            Some(unread) if last || after.is_null() => return Err(unread),
+            Some(_) => {}
+        }
+    }
+    let people = all.iter().filter_map(person_thread).collect();
+    Ok((people, all.iter().filter_map(bot_thread).collect()))
+}
+
+/// That GitHub's answer holds only the first of a list's nodes.
+fn part(of: &Value) -> Option<String> {
+    let read = of["nodes"].as_array().map_or(0, Vec::len);
+    let all = of["totalCount"].as_u64().unwrap_or(0);
+    (read < all as usize).then(|| format!("only the first {read} of {all} were read"))
+}
+
+fn person_thread(thread: &Value) -> Option<String> {
+    let c = &thread["comments"]["nodes"][0];
+    let said = c["body"].as_str().unwrap_or("unknown");
+    let who = c["author"]["login"].as_str().unwrap_or("unknown");
+    let ours = thread["isResolved"] == false && by_person(c);
+    ours.then(|| format!("{who}: {}", said.lines().next().unwrap_or_default()))
+}
+
+fn bot_thread(thread: &Value) -> Option<String> {
+    let c = &thread["comments"]["nodes"][0];
+    let text = |key: &str| c[key].as_str().unwrap_or_default();
+    let ours = thread["isResolved"] == false
+        && !by_person(c)
+        && tidy::on_wording(text("path"), text("diffHunk"));
+    let said = text("body").lines().next().unwrap_or_default();
+    let who = c["author"]["login"].as_str().unwrap_or("a bot");
+    ours.then(|| format!("{who} on {}: {said}", text("path")))
+}
+
+fn read_pr(pr: Option<&str>) -> Result<Value, String> {
+    let mut repo = read_repo(pr, |n| {
+        format!("pullRequest(number: {n}) {{ {PR_FIELDS} }}")
+    })?;
+    match repo["pullRequest"].take() {
+        Value::Null => Err("not in GitHub's answer".into()),
+        pr => Ok(pr),
+    }
+}
+
+fn read_repo(pr: Option<&str>, fields: impl Fn(&str) -> String) -> Result<Value, String> {
     let Some((repo, n)) = pr.filter(|r| pr_ref_ok(r)).and_then(|r| r.split_once('#')) else {
-        return unread("the lane has no PR".into());
+        return Err("the lane has no PR".into());
     };
     let (owner, name) = repo.split_once('/').unwrap_or_default();
     let (owner, name) = (json!(owner), json!(name));
-    let query = format!(
-        "p: repository(owner: {owner}, name: {name}) {{ pullRequest(number: {n}) {{ {PR_FIELDS} }} }}\n"
-    );
-    let data = match graphql(&query) {
-        Ok((data, None)) => data,
-        Ok((_, Some(why))) | Err(why) => return unread(format!("could not be read: {why}")),
+    let fields = fields(n);
+    let query = format!("p: repository(owner: {owner}, name: {name}) {{ {fields} }}\n");
+    match graphql(&query) {
+        Ok((mut data, None)) => Ok(data["p"].take()),
+        Ok((_, Some(why))) | Err(why) => Err(format!("could not be read: {why}")),
+    }
+}
+
+pub fn overlap(pr: Option<&str>) -> Vec<Point> {
+    let files = "files(first: 100) { totalCount nodes { path } }";
+    let read = read_repo(pr, |n| {
+        format!(
+            "pullRequest(number: {n}) {{ number {files} }}
+  pullRequests(first: 100, states: OPEN, orderBy: {{field: UPDATED_AT, direction: DESC}}) {{
+    totalCount nodes {{ number title {files} }} }}"
+        )
+    });
+    let read = match read {
+        Ok(read) => read,
+        Err(why) => return vec![Point::new(Mark::Unchecked, why)],
     };
-    let pr = &data["p"]["pullRequest"];
+    let (own, open) = (&read["pullRequest"], &read["pullRequests"]);
+    let (Some(_), Some(others)) = (own["files"]["nodes"].as_array(), open["nodes"].as_array())
+    else {
+        return vec![Point::new(Mark::Unchecked, "not in GitHub's answer")];
+    };
+    let paths = |pr: &Value| -> Vec<String> {
+        let nodes = pr["files"]["nodes"].as_array().into_iter().flatten();
+        nodes
+            .filter_map(|f| f["path"].as_str().map(String::from))
+            .collect()
+    };
+    let ours = paths(own);
+    let mut said = Vec::new();
+    for other in others.iter().filter(|o| o["number"] != own["number"]) {
+        let (n, title) = (
+            &other["number"],
+            other["title"].as_str().unwrap_or_default(),
+        );
+        let mut same = paths(other);
+        same.retain(|p| ours.contains(p));
+        let more = match same.len().saturating_sub(3) {
+            0 => String::new(),
+            n => format!(" and {n} more"),
+        };
+        if !same.is_empty() {
+            same.truncate(3);
+            said.push(format!(
+                "#{n} {title}: also changes {}{more}",
+                same.join(", ")
+            ));
+        } else if !other["files"]["nodes"].is_array() {
+            said.push(format!("#{n} {title}: its files were not read"));
+        } else if let Some(part) = part(&other["files"]) {
+            said.push(format!("#{n} {title}: of its files, {part}"));
+        }
+    }
+    said.extend(part(&own["files"]).map(|p| format!("of this PR's files, {p}")));
+    said.extend(part(open).map(|p| format!("of the open PRs, {p}")));
+    if said.is_empty() {
+        return vec![Point::new(Mark::Ok, "none changes the same files")];
+    }
+    let said = said.into_iter();
+    said.map(|s| Point::new(Mark::Unchecked, s)).collect()
+}
+
+pub fn before_merge(pr: Option<&str>, head: &str) -> [Vec<Point>; 3] {
+    thread::scope(|s| {
+        let overlap = s.spawn(|| overlap(pr));
+        let (ci, people) = on_pr(pr, head);
+        let failed = |_| vec![Point::new(Mark::Unchecked, "could not be read")];
+        [ci, people, overlap.join().unwrap_or_else(failed)]
+    })
+}
+
+fn on_pr(pr: Option<&str>, head: &str) -> (Vec<Point>, Vec<Point>) {
+    let pr = match read_pr(pr) {
+        Ok(pr) => pr,
+        Err(why) => {
+            let row = vec![Point::new(Mark::Unchecked, why)];
+            return (row.clone(), row);
+        }
+    };
     let checks = &pr["commits"]["nodes"][0]["commit"]["statusCheckRollup"]["contexts"];
     let threads = &pr["reviewThreads"];
     let nodes = |of: &Value| of["nodes"].as_array().cloned().unwrap_or_default();
     let text = |v: &Value| v.as_str().unwrap_or("unknown").to_string();
-    let part = |of: &Value| {
-        let (read, all) = (nodes(of).len(), of["totalCount"].as_u64().unwrap_or(0));
-        let part = format!("only the first {read} of {all} were read");
-        (read < all as usize).then(|| Point::new(Mark::Unchecked, part))
-    };
+    let part = |of: &Value| part(of).map(|p| Point::new(Mark::Unchecked, p));
     let mut ci = Vec::new();
     let on = text(&pr["headRefOid"]);
     if head.is_empty() || !on.starts_with(head) {
@@ -499,20 +635,10 @@ pub fn before_merge(pr: Option<&str>, head: &str) -> (Vec<Point>, Vec<Point>) {
         0 if ci.is_empty() => Point::new(Mark::Unchecked, "the PR has no checks"),
         n => Point::new(Mark::Note, format!("{n} passed")),
     });
-    let open = nodes(threads).into_iter();
-    let open = open.filter(|t| t["isResolved"] == false);
-    let open = open.map(|t| t["comments"]["nodes"][0].clone());
-    let mut people: Vec<Point> = open
-        .filter(by_person)
-        .map(|c| {
-            let said = text(&c["body"]);
-            let said = said.lines().next().unwrap_or_default();
-            Point::new(
-                Mark::Bad,
-                format!("{}: {said}", text(&c["author"]["login"])),
-            )
-        })
-        .collect();
+    let threads_read = nodes(threads);
+    let open = threads_read.iter().filter_map(person_thread);
+    let open = open.chain(threads_read.iter().filter_map(bot_thread));
+    let mut people: Vec<_> = open.map(|t| Point::new(Mark::Bad, t)).collect();
     people.extend(part(threads));
     if people.is_empty() {
         people.push(Point::new(Mark::Ok, "none unresolved"));

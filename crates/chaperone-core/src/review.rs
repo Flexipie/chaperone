@@ -47,13 +47,22 @@ const LEAN_CHECK: &str = "review_lean";
 /// The limit on a [`lean`] lane's rechecks of its fix ([`recheck`]), on a
 /// pipeline that names it (lean1), and the check its session runs.
 pub const RECHECKS: &str = "rechecks";
+/// The limit on the rechecks past [`RECHECKS`] a lane gets by itself, on a
+/// commit no session judged; they raise nothing (#525).
+pub const EXTRA_RECHECKS: &str = "extra_rechecks";
 const RECHECK_CHECK: &str = "recheck_lean";
 /// A recheck's field: the fresh review whose findings it rules on.
 pub const RECHECKED_FROM: &str = "rechecked_from";
+/// A last recheck's field: its no is about no finding it was offered, so settling them all
+/// does not make it a yes.
+pub const NO_STANDS: &str = "no_stands";
 /// The limit that lets a [`recheck`] raise findings on its fix's lines and
 /// shows it the smoke, and asks the [`LEAN`] session no `size stands`
 /// question (lean4, #435).
 pub const RECHECK_FINDINGS: &str = "recheck_findings";
+/// The field of a review that ran only the `missing` lenses: the event whose
+/// `verdict` it keeps, the lane's newest review of the change itself.
+pub const VERDICT_FROM: &str = "verdict_from";
 /// An `after_review` carry's field: the code lines added and removed since
 /// the commit it carries the review of, which `check run review` counts.
 pub const AFTER_REVIEW_LINES: &str = "code_lines_after_review";
@@ -99,6 +108,7 @@ deleting anything) or on a gate or check that fails open on a path a lane can re
 may not defer one, and no agent rules on its dispute: the owner does.\n";
 
 /// What the harness gathered about the commit under review.
+#[derive(Clone)]
 pub struct Facts {
     /// The merge base with the lane's base, a commit the checkout has.
     pub base: String,
@@ -147,6 +157,7 @@ pub struct Facts {
 }
 
 /// What changed since the lane's last reviewed commit.
+#[derive(Clone)]
 pub struct Since {
     pub last: String,
     /// `git diff <last> <head>`, on a `base_merge` of the lane's own files
@@ -211,7 +222,7 @@ fn test_bar(facts: &Facts) -> String {
 }
 
 /// A lens as the pipeline defines it.
-#[derive(Debug)]
+#[derive(Clone, Copy, Debug)]
 pub struct Planned<'a> {
     pub lens: &'a str,
     pub check: &'a Check,
@@ -280,6 +291,7 @@ pub struct Plan<'a> {
     /// On a [`lean`] pipeline with [`RECHECKS`], the recheck's session and
     /// that limit.
     pub recheck: Option<(Planned<'a>, i64)>,
+    pub extra_rechecks: i64,
     /// The pipeline names [`RECHECK_FINDINGS`].
     pub recheck_findings: bool,
     pub not_needed: Vec<(String, String)>,
@@ -312,6 +324,7 @@ pub fn plan(pipeline: &Pipeline) -> Result<Plan<'_>, String> {
             )),
             false => None,
         },
+        extra_rechecks: pipeline.limits.get(EXTRA_RECHECKS).copied().unwrap_or(0),
         recheck_findings: pipeline.limits.contains_key(RECHECK_FINDINGS),
         not_needed: Vec::new(),
     })
@@ -1318,7 +1331,7 @@ pub fn verify(
 /// offered, one ruled twice, a blank why or no decision is no answer; a
 /// finding it leaves out stays open. Its rulings are the review's verifier
 /// row, so [`finish`] and `rule` record them as a verifier's. With
-/// `raises` ([`RECHECK_FINDINGS`]) it is shown the smoke and may raise
+/// `raises` ([`RECHECK_FINDINGS`], within [`RECHECKS`]) it may raise
 /// blockers and risks on the fix (the review's `raised`): one not on a
 /// line the shown diff adds (on a [`Since::base_merge`], the lane adds to
 /// its base) is written a `question` with `outside_fix`,
@@ -1331,6 +1344,7 @@ pub fn recheck(
     facts: &Facts,
     findings: &[Finding],
     raises: bool,
+    smoke: &Value,
     bars: &str,
     store: &Evidence,
 ) -> io::Result<(Review, Lens<Vec<Ruling>>)> {
@@ -1366,7 +1380,6 @@ pub fn recheck(
         "{change}{bars}\n## The findings the fix was meant to answer\n\n{}",
         fenced("jsonl", &lines)
     );
-    let smoke = if raises { &facts.smoke } else { &Value::Null };
     let prompt = prompt(p, "", smoke, &shown);
     let keys: BTreeSet<_> = findings.iter().map(|f| f.finding_key.as_str()).collect();
     let mut schema = crate::verdict::schema();
@@ -1834,7 +1847,8 @@ pub fn cases(
 /// own: they stay the original's, so none is counted twice), once: a later
 /// run on this commit replays it. Else a lane at its [`cap`] of [`fresh`]
 /// reviews with no [`extra`] round due is refused (on a [`lean`] plan a
-/// [`recheck`] is `due`, `input` keyed with its [`RECHECKED_FROM`], or its
+/// [`recheck`] is `due`, `input` keyed with its [`RECHECKED_FROM`], or
+/// only its `missing` lenses run ([`VERDICT_FROM`]), or its
 /// newest complete review is carried instead, `after_review`), as is a
 /// tree that has had the
 /// pipeline's [`ATTEMPTS`] reviews already, since the head's newest
@@ -1867,41 +1881,87 @@ pub fn replay(
     if let Some(digest) = current_plan_answers(ledger.conn(), input.work)? {
         input.fields.insert("plan_answers".into(), json!(digest));
     }
-    if let Some(stored) = ledger.run_replay(&ledger.run_key(input)?)? {
-        return Ok(Ok(Some(stored)));
+    // Of a commit only carried to, or read by its required lenses alone, a recheck may still be
+    // owed (a grant): not for what a review of this commit raised, which nothing answered yet.
+    let after = json!("after_review");
+    let owed = match due(ledger.conn(), input.work, plan, Some(&input.head))? {
+        Some(from) => open(ledger.conn(), input.work, from, Some(&input.head))?,
+        None => false,
+    };
+    let unjudged = |r: &Recorded| {
+        r.payload.rest.get("carried_by") == Some(&after)
+            || r.payload.rest.contains_key(VERDICT_FROM)
+    };
+    let mut unread = false;
+    let stored = ledger.run_replay(&ledger.run_key(input)?)?;
+    if let Some(stored) = stored.filter(|r| !(owed && unjudged(r))) {
+        unread = !read_required(&stored.payload, plan);
+        if !unread {
+            return Ok(Ok(Some(stored)));
+        }
     }
     // An amend that kept the tree, or a clean merge that kept the lane's
     // diff, gets that complete review, not a new one: the lenses would only
     // word their findings anew.
     let complete = Some(("complete", rusqlite::types::Value::Integer(1)));
-    if let Some((newest, here)) = ledger.tree_stand(input, &complete)? {
+    let stand = ledger.tree_stand(input, &complete)?;
+    let stand = stand.filter(|(newest, _)| !(owed && unjudged(newest)));
+    if let Some((newest, _)) = &stand {
+        unread = !read_required(&newest.payload, plan);
+    }
+    if let Some((newest, here)) = stand.filter(|_| !unread) {
         if let Some(here) = here {
             return Ok(Ok(Some(here)));
         }
         input
             .fields
             .insert("verifier".into(), unruled(&newest.payload));
-        let after = json!("after_review");
         if newest.payload.rest.get("carried_by") == Some(&after) {
-            input.fields.insert("carried_by".into(), after);
+            input.fields.insert("carried_by".into(), after.clone());
         } else if newest.payload.rest.get("tree") != Some(&json!(input.tree)) {
             input.fields.insert("carried_by".into(), json!("patch_id"));
         }
         return Ok(ledger.carry(actor, input, newest)?.map(Some));
     }
-    let (reviews, _) = fresh(ledger, input.work)?;
+    let reviews = fresh(ledger, input.work)?;
     let mut grant = None;
     if let Some(cap) = cap(ledger, input.work, plan)?
-        && reviews >= cap
+        && (unread || reviews >= cap)
     {
-        match extra(ledger, input.work)? {
+        let extra = match unread {
+            true => None,
+            false => extra(ledger, input.work)?,
+        };
+        match extra {
             Some(note) => grant = Some((cap + 1, note)),
-            None if plan.verifier.is_none() => match due(ledger.conn(), input.work, plan)? {
-                Some(from) => {
-                    input.fields.insert(RECHECKED_FROM.into(), json!(from));
-                }
-                None => return after_review(ledger, actor, input, lines),
-            },
+            None if plan.verifier.is_none() => {
+                let due = match unread {
+                    true => None,
+                    false => due(ledger.conn(), input.work, plan, Some(&input.head))?,
+                };
+                let from = match due {
+                    None if missing(ledger, input.work, plan, true)?.is_empty() => {
+                        return after_review(ledger, actor, input, lines);
+                    }
+                    None => {
+                        if let Some((id, _, verdict, no_stands)) =
+                            newest_reviewed(ledger, input.work)?
+                        {
+                            if no_stands {
+                                input.fields.insert(NO_STANDS.into(), json!(true));
+                            }
+                            input.fields.extend([
+                                (VERDICT_FROM.into(), json!(id)),
+                                ("verdict".into(), verdict),
+                                (AFTER_REVIEW_LINES.into(), lines.unwrap_or_default()),
+                            ]);
+                        }
+                        newest_fresh(ledger.conn(), input.work)?
+                    }
+                    due => due,
+                };
+                input.fields.insert(RECHECKED_FROM.into(), json!(from));
+            }
             None => {
                 return Ok(Err(Refusal::InvalidInput(format!(
                     "lane {} has had {reviews} fresh reviews, its limit {ROUNDS} {cap}: needs you; the \
@@ -1917,11 +1977,19 @@ pub fn replay(
            AND json_extract(payload_json, '$.check') = 'review'
            AND json_extract(payload_json, '$.tree') = ?2
            AND json_extract(payload_json, '$.profile') = ?3
+           AND json_extract(payload_json, '$.carried_by') IS NOT 'after_review'
            AND id > coalesce((SELECT max(id) FROM events WHERE lane_id = ?1
              AND kind = 'check.finished'
              AND json_extract(payload_json, '$.check') = 'attempts_waiver'
-             AND json_extract(payload_json, '$.head_sha') = ?4), 0)",
-        params![input.work, input.tree, &plan.hash, input.head],
+             AND json_extract(payload_json, '$.head_sha') = ?4), 0)
+           AND (json_extract(payload_json, '$.verdict_from') IS NOT NULL) = ?5",
+        params![
+            input.work,
+            input.tree,
+            &plan.hash,
+            input.head,
+            input.fields.contains_key(VERDICT_FROM)
+        ],
         |r| r.get(0),
     )?;
     if done >= plan.attempts {
@@ -1947,6 +2015,48 @@ pub fn replay(
         }
     }
     Ok(Ok(None))
+}
+
+/// False only for a review from before #532.
+fn read_required(stored: &Payload, plan: &Plan<'_>) -> bool {
+    let rows = stored.rest.get("lenses").and_then(Value::as_array);
+    let ran = |p: &Planned<'_>| {
+        let ran = |l: &Value| l["lens"] == p.lens && l["ran"] == true;
+        rows.is_some_and(|rows| rows.iter().any(ran))
+    };
+    let carried = stored.rest.get("carried_by") == Some(&json!("after_review"));
+    let own = |p: &&Planned<'_>| p.lens != LEAN && backend::named(p.lens).is_none();
+    plan.verifier.is_some() || plan.lenses.iter().filter(own).all(|p| !carried && ran(p))
+}
+
+/// The lenses no complete review of `work` ran as they are now; `again` adds each the repo
+/// requires, on a commit no review covers (#532).
+fn missing<'a>(
+    ledger: &Ledger,
+    work: i64,
+    plan: &'a Plan<'_>,
+    again: bool,
+) -> Result<Vec<Planned<'a>>, LedgerError> {
+    let mut out = Vec::new();
+    for p in plan.lenses.iter().filter(|p| p.lens != LEAN) {
+        if again && backend::named(p.lens).is_none() {
+            out.push(*p);
+            continue;
+        }
+        let ran: bool = ledger.conn().query_row(
+            "SELECT EXISTS (SELECT 1 FROM events e, json_each(e.payload_json, '$.lenses') l
+              WHERE e.lane_id = ?1 AND e.kind = 'check.finished'
+                AND e.payload_json->>'$.check' = 'review'
+                AND e.payload_json->>'$.producer.kind' = 'harness'
+                AND e.payload_json->>'$.complete' = 1
+                AND l.value->>'$.lens' = ?2 AND l.value->>'$.ran' = 1
+                AND l.value->>'$.prompt_sha256' = ?3)",
+            params![work, p.lens, p.check.prompt_sha256],
+            |r| r.get(0),
+        )?;
+        out.extend((!ran).then_some(*p));
+    }
+    Ok(out)
 }
 
 /// The original's verifier row without its rulings, which are the
@@ -2014,52 +2124,132 @@ pub fn pushed_before(
 fn rechecks_in(conn: &Connection, work: i64) -> Result<i64, LedgerError> {
     let sql = format!(
         "SELECT count(*) FROM events WHERE {RECHECK}
-           AND json_extract(payload_json, '$.base_merge') IS NULL"
+           AND json_extract(payload_json, '$.base_merge') IS NULL
+           AND json_extract(payload_json, '$.{VERDICT_FROM}') IS NULL"
     );
     Ok(conn.query_row(&sql, [work], |r| r.get(0))?)
 }
 
 /// The fresh review a [`lean`] lane's fix is rechecked against: its newest,
 /// while the lane has had fewer [`rechecks`] than the plan's [`RECHECKS`]
-/// and that review, or a recheck of it, left a finding that blocks and a
-/// fix can settle (open or verified). None: the newest complete review is
-/// carried instead ([`after_review`]).
-fn due(conn: &Connection, work: i64, plan: &Plan<'_>) -> Result<Option<i64>, LedgerError> {
+/// and that review, or a recheck of it, left a finding that blocks and a fix
+/// can settle (open or verified). None: the newest complete review is carried
+/// instead ([`after_review`]).
+fn due(
+    conn: &Connection,
+    work: i64,
+    plan: &Plan<'_>,
+    head: Option<&str>,
+) -> Result<Option<i64>, LedgerError> {
     let Some((_, limit)) = &plan.recheck else {
         return Ok(None);
     };
-    if rechecks_in(conn, work)? >= *limit {
-        return Ok(None);
+    let used = rechecks_in(conn, work)?;
+    let mut not_on = None;
+    if used >= *limit {
+        let more = limit + plan.extra_rechecks + granted_rechecks(conn, work)?;
+        let Some(head) = head.filter(|_| used < more) else {
+            return Ok(None);
+        };
+        if judged(conn, work, head)? {
+            return Ok(None);
+        }
+        not_on = Some(head);
     }
-    let sql = format!("SELECT id FROM events WHERE {FRESH} ORDER BY id DESC LIMIT 1");
-    let Some(id) = conn.query_row(&sql, [work], |r| r.get(0)).optional()? else {
+    let Some(id) = newest_fresh(conn, work)? else {
         return Ok(None);
     };
-    let open: bool = conn.query_row(
-        &format!(
-            "SELECT EXISTS (SELECT 1 FROM findings WHERE lane_id = ?1
-               AND check_event_id IN (SELECT ?2 UNION SELECT id FROM events WHERE {RECHECK}
-                 AND json_extract(payload_json, '$.rechecked_from') = ?2)
-               AND status IN ('open', 'verified') AND severity NOT IN ({}))",
-            quiet()
-        ),
-        [work, id],
-        |r| r.get(0),
-    )?;
-    Ok(open.then_some(id))
+    Ok(open(conn, work, id, not_on)?.then_some(id))
 }
 
-/// Whether a [`lean`] lane `work` gets no more review sessions: its fresh
+/// Whether the fresh review `id`, or a recheck of it, left a finding that blocks and a fix can
+/// settle; with `not_on`, one no review of that commit raised.
+fn open(conn: &Connection, work: i64, id: i64, not_on: Option<&str>) -> Result<bool, LedgerError> {
+    let sql = format!(
+        "SELECT EXISTS (SELECT 1 FROM findings WHERE lane_id = ?1
+           AND check_event_id IN (SELECT ?2 UNION SELECT id FROM events WHERE {RECHECK}
+             AND json_extract(payload_json, '$.rechecked_from') = ?2)
+           AND (?3 IS NULL OR NOT EXISTS (SELECT 1 FROM events WHERE id = check_event_id
+             AND substr(payload_json->>'$.head_sha', 1, length(?3)) = ?3))
+           AND status IN ('open', 'verified') AND severity NOT IN ({}))",
+        quiet()
+    );
+    Ok(conn.query_row(&sql, params![work, id, not_on], |r| r.get(0))?)
+}
+
+fn newest_fresh(conn: &Connection, work: i64) -> Result<Option<i64>, LedgerError> {
+    let sql = format!("SELECT id FROM events WHERE {FRESH} ORDER BY id DESC LIMIT 1");
+    Ok(conn.query_row(&sql, [work], |r| r.get(0)).optional()?)
+}
+
+/// Whether a fix on a commit no session read yet would be rechecked.
+pub fn rechecks_next(ledger: &Ledger, work: i64, plan: &Plan<'_>) -> Result<bool, LedgerError> {
+    const UNREAD: &str = "no commit";
+    Ok(due(ledger.conn(), work, plan, Some(UNREAD))?.is_some())
+}
+
+fn granted_rechecks(conn: &Connection, work: i64) -> Result<i64, LedgerError> {
+    let sql = "SELECT count(*) FROM events WHERE lane_id = ?1 AND kind = 'check.finished'
+                 AND payload_json->>'$.check' = 'recheck_waiver'";
+    Ok(conn.query_row(sql, [work], |r| r.get(0))?)
+}
+
+fn judged(conn: &Connection, work: i64, head: &str) -> Result<bool, LedgerError> {
+    let sql = "SELECT EXISTS (SELECT 1 FROM events WHERE lane_id = ?1
+                 AND kind = 'check.finished' AND payload_json->>'$.check' = 'review'
+                 AND payload_json->>'$.producer.kind' = 'harness'
+                 AND payload_json->>'$.complete' = 1
+                 AND payload_json->>'$.carried_by' IS NOT 'after_review'
+                 AND payload_json->>'$.verdict_from' IS NULL
+                 AND substr(payload_json->>'$.head_sha', 1, length(?2)) = ?2)";
+    Ok(conn.query_row(sql, params![work, head], |r| r.get(0))?)
+}
+
+impl Ledger {
+    pub fn recheck_refusal(
+        &self,
+        work: i64,
+        plan: &Plan<'_>,
+        orchestrator: bool,
+    ) -> Result<Option<String>, LedgerError> {
+        let Some((_, limit)) = &plan.recheck else {
+            return Ok(Some(format!("lane {work}'s pipeline rechecks no fix")));
+        };
+        let (used, granted) = (rechecks(self, work)?, granted_rechecks(self.conn(), work)?);
+        let has = limit + plan.extra_rechecks + granted;
+        Ok(if used < has {
+            Some(format!(
+                "lane {work} has used {used} of its {has} rechecks: it needs no grant"
+            ))
+        } else if self.blocking_findings(work)?.is_empty() {
+            Some(format!(
+                "no finding blocks lane {work}: there is nothing to recheck"
+            ))
+        } else if orchestrator && granted > 0 {
+            Some(format!(
+                "lane {work} was granted a recheck already: another is the owner's"
+            ))
+        } else {
+            None
+        })
+    }
+}
+
+/// Whether a [`lean`] lane `work` gets no more reviews of its change: its fresh
 /// reviews are at its [`cap`] and neither an [`extra`] round nor a recheck
-/// is [`due`], so [`replay`] only carries its newest review
-/// ([`after_review`]). The projection's `review.spent`.
-pub(crate) fn spent(conn: &Connection, work: i64, plan: &Plan<'_>) -> Result<bool, LedgerError> {
+/// is [`due`]. The projection's `review.spent`.
+pub(crate) fn spent(
+    conn: &Connection,
+    work: i64,
+    plan: &Plan<'_>,
+    head: Option<&str>,
+) -> Result<bool, LedgerError> {
     let Some(cap) = cap_in(conn, work, plan)? else {
         return Ok(false);
     };
-    Ok(fresh_in(conn, work)?.0 >= cap
+    Ok(fresh_in(conn, work)? >= cap
         && extra_in(conn, work)?.is_none()
-        && due(conn, work, plan)?.is_none())
+        && due(conn, work, plan, head)?.is_none())
 }
 
 /// The why of the newest ruling on each finding of lane `work`, by its review's event and its
@@ -2176,51 +2366,42 @@ const FRESH: &str = "lane_id = ?1 AND kind = 'check.finished'
     AND json_extract(payload_json, '$.round') IS NOT NULL
     AND json_extract(payload_json, '$.carried_from') IS NULL";
 
-/// Lane `work`'s fresh reviews (complete harness reviews numbered `round`,
-/// not carried: one from before the cap has no `round` and is not
-/// counted), and the commit of its newest complete harness review, carried
-/// or not, which the lenses of the next review are shown the diff since.
-pub fn fresh(ledger: &Ledger, work: i64) -> Result<(i64, Option<String>), LedgerError> {
+pub fn fresh(ledger: &Ledger, work: i64) -> Result<i64, LedgerError> {
     fresh_in(ledger.conn(), work)
 }
 
-fn fresh_in(conn: &Connection, work: i64) -> Result<(i64, Option<String>), LedgerError> {
-    let complete = "lane_id = ?1 AND kind = 'check.finished'
-        AND json_extract(payload_json, '$.check') = 'review'
-        AND json_extract(payload_json, '$.producer.kind') = 'harness'
-        AND json_extract(payload_json, '$.complete') = 1";
-    let reviews = conn.query_row(
-        &format!("SELECT count(*) FROM events WHERE {FRESH}"),
-        [work],
-        |r| r.get(0),
-    )?;
-    let last = conn
-        .query_row(
-            &format!(
-                "SELECT json_extract(payload_json, '$.head_sha') FROM events WHERE {complete}
-                 ORDER BY id DESC LIMIT 1"
-            ),
-            [work],
-            |r| r.get(0),
-        )
-        .optional()?;
-    Ok((reviews, last))
+fn fresh_in(conn: &Connection, work: i64) -> Result<i64, LedgerError> {
+    let sql = format!("SELECT count(*) FROM events WHERE {FRESH}");
+    Ok(conn.query_row(&sql, [work], |r| r.get(0))?)
 }
 
-/// The commit of lane `work`'s newest complete harness review that is not
-/// an `after_review` carry: the one a session last reviewed, or a tree or
-/// `patch_id` carry of it.
+/// The commit of lane `work`'s newest complete harness review whose session
+/// read the change, or of a tree or `patch_id` carry of it.
 pub fn reviewed(ledger: &Ledger, work: i64) -> Result<Option<String>, LedgerError> {
-    let sql = "SELECT json_extract(payload_json, '$.head_sha') FROM events WHERE lane_id = ?1
-        AND kind = 'check.finished' AND json_extract(payload_json, '$.check') = 'review'
-        AND json_extract(payload_json, '$.producer.kind') = 'harness'
-        AND json_extract(payload_json, '$.complete') = 1
-        AND json_extract(payload_json, '$.carried_by') IS NOT 'after_review'
-        ORDER BY id DESC LIMIT 1";
-    Ok(ledger
-        .conn()
-        .query_row(sql, [work], |r| r.get(0))
-        .optional()?)
+    Ok(newest_reviewed(ledger, work)?.map(|(_, head, ..)| head))
+}
+
+fn newest_reviewed(
+    ledger: &Ledger,
+    work: i64,
+) -> Result<Option<(i64, String, Value, bool)>, LedgerError> {
+    let sql = format!(
+        "SELECT id, json_extract(payload_json, '$.head_sha'), payload_json->'$.verdict',
+                payload_json->>'$.{NO_STANDS}' IS NOT NULL
+           FROM events WHERE lane_id = ?1
+            AND kind = 'check.finished' AND json_extract(payload_json, '$.check') = 'review'
+            AND json_extract(payload_json, '$.producer.kind') = 'harness'
+            AND json_extract(payload_json, '$.complete') = 1
+            AND json_extract(payload_json, '$.carried_by') IS NOT 'after_review'
+            AND json_extract(payload_json, '$.{VERDICT_FROM}') IS NULL
+          ORDER BY id DESC LIMIT 1"
+    );
+    let row = |r: &rusqlite::Row<'_>| {
+        let verdict: Option<String> = r.get(2)?;
+        let verdict = verdict.and_then(|v| serde_json::from_str(&v).ok());
+        Ok((r.get(0)?, r.get(1)?, verdict.unwrap_or_default(), r.get(3)?))
+    };
+    Ok(ledger.conn().query_row(&sql, [work], row).optional()?)
 }
 
 /// Lane `work`'s limit on fresh reviews: its newest `rounds_waiver`'s
@@ -2340,6 +2521,19 @@ pub fn record(
 ) -> Checked<Recorded> {
     let mut input = input;
     let from = input.fields.get(RECHECKED_FROM).and_then(Value::as_i64);
+    let late = match plan.verifier.is_none() {
+        true => missing(ledger, input.work, plan, from.is_some())?,
+        false => Vec::new(),
+    };
+    // A late lens reads the whole change: no review showed it any of it.
+    let whole = Facts {
+        since: None,
+        ..facts.clone()
+    };
+    if input.fields.contains_key(VERDICT_FROM) {
+        let review = run(&late, false, false, agents, dir, &whole, store)?;
+        return finish(ledger, actor, input, &whole, &review, None);
+    }
     if let (Some((p, _)), Some(from)) = (&plan.recheck, from) {
         // Its review's, and its rechecks', the only reviews since.
         let since = |f: &Finding| {
@@ -2350,11 +2544,34 @@ pub fn record(
             .into_iter()
             .filter(|f| fixable(f) && since(f))
             .collect();
-        let raises = plan.recheck_findings;
-        let lenses = plan.lenses.iter().filter(|_| raises);
+        let limit = plan.recheck.as_ref().map_or(0, |(_, n)| *n);
+        let raises = plan.recheck_findings && rechecks(ledger, input.work)? < limit;
+        let lenses = plan
+            .lenses
+            .iter()
+            .filter(|p| raises && !late.iter().any(|l| l.lens == p.lens));
         let costs = lenses.filter_map(|l| backend::named(l.lens));
-        let bars: String = costs.map(backend::Backend::recheck).collect();
-        let (review, v) = recheck(p, agents, dir, facts, &answers, raises, &bars, store)?;
+        let mut bars: String = costs.map(backend::Backend::recheck).collect();
+        if plan.recheck_findings && !raises {
+            bars += "\nThe lane's rechecks are used: rule on the findings below alone and raise none. \
+                     A finding whose fix breaks something else is `open`, with what it breaks as \
+                     the why, and the decision is `no`.\n";
+        }
+        let smoke = match plan.recheck_findings {
+            true => &facts.smoke,
+            false => &Value::Null,
+        };
+        let (mut review, v) =
+            recheck(p, agents, dir, facts, &answers, raises, smoke, &bars, store)?;
+        let no = review.said.as_ref().is_some_and(|s| s.decision == "no");
+        let fixed =
+            |r: &[Ruling]| r.len() == answers.len() && r.iter().all(|r| r.verdict == "fixed");
+        if plan.recheck_findings && !raises && no && v.outcome.as_ref().is_ok_and(|r| fixed(r)) {
+            input.fields.insert(NO_STANDS.into(), json!(true));
+        }
+        if !late.is_empty() {
+            review.lenses = run(&late, false, false, agents, dir, &whole, store)?.lenses;
+        }
         let recorded = match finish(ledger, actor, input, facts, &review, Some(&v))? {
             Ok(recorded) => recorded,
             Err(r) => return Ok(Err(r)),
@@ -2362,8 +2579,9 @@ pub fn record(
         let ruled = rule(ledger, actor, recorded.event_id, &recorded.payload)?;
         return Ok(ruled.map(|()| recorded));
     }
+    let facts = if late.is_empty() { facts } else { &whole };
     if plan.rounds.is_some() {
-        let round = fresh(ledger, input.work)?.0 + 1;
+        let round = fresh(ledger, input.work)? + 1;
         input.fields.insert("round".into(), json!(round));
     }
     let mut review = run(
@@ -2591,7 +2809,11 @@ pub fn finish(
         f
     });
     input.findings = Some(Findings::List(found.collect()));
-    ledger.check_run(actor, &input)
+    let mut key = ledger.run_key(&input)?;
+    if input.fields.contains_key(VERDICT_FROM) {
+        key += ":required";
+    }
+    ledger.finish_run(actor, &input, true, &key)
 }
 
 /// One `usage.reported` for each run of session `l` that left a session

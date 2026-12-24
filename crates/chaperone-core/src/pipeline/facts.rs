@@ -17,6 +17,7 @@ pub const FACTS: &[&str] = &[
     "commit.uncounted_files",
     "daisy_review.state",
     "findings.open_blocking",
+    "findings.open_wording",
     "kept_tests.recorded",
     "lane.changes_code",
     "pipeline.hash",
@@ -43,6 +44,7 @@ pub const FACTS: &[&str] = &[
     "smoke.skipped",
     "tests.carried",
     "tests.passed",
+    "tidy.open",
     "verdict.decision",
     "verdict.sha",
 ];

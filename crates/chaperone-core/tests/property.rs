@@ -226,6 +226,7 @@ fn stamps(lane: i64, sha: u8) -> Vec<Mutation> {
             "ran",
             json!({"code_lines": 0, "changes_code": false, "uncounted_files": 0}),
         ),
+        ("tidy", "ran", json!({"open": []})),
         ("review", "ran", json!({"complete": true})),
         ("merge_verdict", "ran", json!({"decision": "yes"})),
     ]

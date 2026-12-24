@@ -9,11 +9,15 @@ use crate::ledger::{Evidence, Ledger, LedgerError};
 use crate::merge::short;
 use crate::pipeline::Fact;
 use crate::risk::Merges;
-use crate::{backend, cases, explain, plan, tidy};
+use crate::{backend, cases, explain, plan, review as reviews, tidy};
 
 pub const WHAT: &str = "What changes";
 pub const CI: &str = "CI";
+pub const WORDING: &str = "Comments and docs";
 pub const PEOPLE: &str = "Comments from people";
+pub const OVERLAP: &str = "Other open PRs";
+pub const DEPLOY: &str = "Deploy order";
+pub const GITHUB: [&str; 3] = [CI, PEOPLE, OVERLAP];
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct MergePage {
@@ -56,6 +60,27 @@ use Mark::{Bad, Note, Ok as Good, Unchecked};
 struct Checks(Vec<(i64, Value)>);
 
 impl Checks {
+    fn read(ledger: &Ledger, work: i64) -> Result<Checks, LedgerError> {
+        let mut stmt = ledger.conn().prepare(
+            "SELECT id, payload_json FROM events WHERE lane_id = ?1 AND kind = 'check.finished'
+              ORDER BY id DESC",
+        )?;
+        let rows = stmt.query_map([work], |r| Ok((r.get(0)?, r.get::<_, String>(1)?)))?;
+        let mut checks = Checks(Vec::new());
+        for row in rows {
+            let (id, p) = row?;
+            let p = serde_json::from_str(&p).map_err(std::io::Error::other)?;
+            checks.0.push((id, p));
+        }
+        Ok(checks)
+    }
+
+    fn whole(&self, handed: &str) -> Option<String> {
+        let shas = self.0.iter().map(|(_, p)| str(p, "head_sha"));
+        let shas = shas.filter(|sha| sha.starts_with(handed));
+        shas.max_by_key(|sha| sha.len()).map(String::from)
+    }
+
     fn of<'a>(&'a self, check: &'a str) -> impl Iterator<Item = &'a (i64, Value)> {
         self.0.iter().filter(move |(_, p)| p["check"] == check)
     }
@@ -70,6 +95,11 @@ impl Checks {
         let harness = |p: &Value| p["producer"]["kind"] == "harness" && p["complete"] == true;
         let read = move |p: &&Value| harness(p) && p["carried_by"] != "after_review";
         self.of("review").map(|(_, p)| p).filter(read)
+    }
+
+    fn whole_reviews(&self) -> impl Iterator<Item = &Value> {
+        self.reviews()
+            .filter(|p| p[reviews::VERDICT_FROM].is_null())
     }
 }
 
@@ -89,24 +119,10 @@ pub(super) fn merge_page(
     plan: Option<&Plan>,
     findings: &[LaneFinding],
 ) -> Result<MergePage, LedgerError> {
-    let mut stmt = ledger.conn().prepare(
-        "SELECT id, payload_json FROM events WHERE lane_id = ?1 AND kind = 'check.finished'
-          ORDER BY id DESC",
-    )?;
-    let rows = stmt.query_map([item.id], |r| Ok((r.get(0)?, r.get::<_, String>(1)?)))?;
-    let mut checks = Checks(Vec::new());
-    for row in rows {
-        let (id, p) = row?;
-        let p = serde_json::from_str(&p).map_err(std::io::Error::other)?;
-        checks.0.push((id, p));
-    }
+    let checks = Checks::read(ledger, item.id)?;
     let handoff = handoff.map(|h| &h.handoff);
     let handed = handoff.and_then(|h| h.commit.clone());
-    let whole = handed.as_deref().and_then(|handed| {
-        let shas = checks.0.iter().map(|(_, p)| str(p, "head_sha"));
-        let shas = shas.filter(|sha| sha.starts_with(handed));
-        shas.max_by_key(|sha| sha.len()).map(String::from)
-    });
+    let whole = handed.as_deref().and_then(|handed| checks.whole(handed));
     let head = whole.or(handed);
     let at = head.as_deref().unwrap_or_default();
     let brief = handoff.and_then(|h| h.brief.clone()).unwrap_or_default();
@@ -126,6 +142,8 @@ pub(super) fn merge_page(
     if by_hand.is_empty() {
         by_hand.push(Point::new(Note, "the lane lists nothing"));
     }
+    let tidied = tidy::page(ledger, item.id, at)?.into_iter();
+    let tidied = tidied.map(|(mark, text)| Point::new(mark, text)).collect();
     let unread = || vec![Point::new(Unchecked, "not read from GitHub")];
     let mut required = required(&checks, at);
     required.extend(backend::points(ledger, item.id, head.as_deref())?);
@@ -134,11 +152,13 @@ pub(super) fn merge_page(
         ("Done when", done_when(ledger, store, item.id, plan, at)?),
         ("Review", review(&checks, at)),
         ("Findings", found(&checks, findings)),
-        ("Comments and docs", tidied(ledger, item.id, at)?),
+        (WORDING, tidied),
         ("Tests", tests(ledger, &checks, item.id, at)?),
         ("Required reviews", required),
         (CI, unread()),
         (PEOPLE, unread()),
+        (OVERLAP, unread()),
+        (DEPLOY, deploy(&checks, at)),
         ("Check by hand", by_hand),
     ];
     let sections = sections.map(|(name, rows)| {
@@ -269,12 +289,14 @@ fn review(checks: &Checks, head: &str) -> Vec<Point> {
         }
         None => out.push(Point::new(Unchecked, "no verdict on this commit")),
     }
-    let Some(newest) = checks.reviews().next() else {
+    let Some(newest) = checks.whole_reviews().next() else {
         out.push(Point::new(Unchecked, "no review read this change"));
         return out;
     };
     let read = str(newest, "head_sha");
-    let whole = checks.reviews().find(|p| p["rechecked_from"].is_null());
+    let whole = checks
+        .whole_reviews()
+        .find(|p| p["rechecked_from"].is_null());
     let whole = whole.map_or("", |p| str(p, "head_sha"));
     let mut said = format!("the review read {}", short(whole));
     if !newest["rechecked_from"].is_null() {
@@ -298,7 +320,9 @@ fn review(checks: &Checks, head: &str) -> Vec<Point> {
 }
 
 fn found(checks: &Checks, findings: &[LaneFinding]) -> Vec<Point> {
-    let own = findings.iter().filter(|f| f.same_as.is_none());
+    let own = findings
+        .iter()
+        .filter(|f| f.same_as.is_none() && !f.wording());
     let rows: Vec<Point> = own
         .map(|f| {
             let became = f.outcome.as_ref().unwrap_or(&f.status);
@@ -322,35 +346,6 @@ fn found(checks: &Checks, findings: &[LaneFinding]) -> Vec<Point> {
         (_, Some(_)) => vec![Point::new(Good, "the review raised none")],
         _ => vec![Point::new(Unchecked, "no review looked for any")],
     }
-}
-
-fn tidied(ledger: &Ledger, work: i64, head: &str) -> Result<Vec<Point>, LedgerError> {
-    let Some((p, items)) = tidy::newest(ledger, work)? else {
-        return Ok(vec![Point::new(Unchecked, "not checked")]);
-    };
-    let sessions = p.rest.get("sessions").and_then(Value::as_array);
-    let silent = sessions.into_iter().flatten().filter(|s| s["ran"] != true);
-    let mut out: Vec<Point> = silent
-        .map(|s| Point::new(Unchecked, format!("no answer from {}", str(s, "lens"))))
-        .collect();
-    if p.rest.get("diff_cut") == Some(&Value::Bool(true)) {
-        let cut = "the change was too long to show whole: its end was not checked";
-        out.push(Point::new(Unchecked, cut));
-    }
-    if p.head_sha.as_deref() != Some(head) {
-        let read = short(p.head_sha.as_deref().unwrap_or_default());
-        let after = format!("checked at {read}, not the commits after it");
-        out.push(Point::new(Unchecked, after));
-    }
-    match items.len() {
-        0 if out.is_empty() => out.push(Point::new(Good, "nothing to fix")),
-        0 => {}
-        n => out.push(Point::new(
-            Note,
-            format!("{n} to fix, listed before the review; the PR says which were left"),
-        )),
-    }
-    Ok(out)
 }
 
 fn tests(
@@ -398,7 +393,7 @@ fn tests(
         None => Point::new(Unchecked, "no review read them"),
         Some(0)
             if checks
-                .reviews()
+                .whole_reviews()
                 .next()
                 .is_some_and(|p| p["head_sha"] == head) =>
         {
@@ -414,6 +409,47 @@ fn tests(
         ),
     });
     Ok(out)
+}
+
+pub(crate) fn unread_reviews(
+    ledger: &Ledger,
+    work: i64,
+    handed: &str,
+) -> Result<Option<String>, LedgerError> {
+    let checks = Checks::read(ledger, work)?;
+    let head = checks.whole(handed).unwrap_or_else(|| handed.into());
+    let mut rows = required(&checks, &head);
+    rows.retain(|r| matches!(r.mark, Bad | Unchecked));
+    let said: Vec<_> = rows.into_iter().map(|r| r.text).collect();
+    let how = match checks.on("diff", &head) {
+        Some(d) if d["required_reviews"].is_array() => {
+            format!("`chaperone verify --work {work}` runs only what is missing")
+        }
+        _ => format!("`chaperone check run diff --work {work}` measures it"),
+    };
+    Ok((!said.is_empty()).then(|| {
+        format!(
+            "a review the repo requires did not read {}: {}; {how}",
+            short(&head),
+            said.join("; ")
+        )
+    }))
+}
+
+pub fn deploy_order(ledger: &Ledger, work: i64, head: &str) -> Result<Vec<Point>, LedgerError> {
+    Ok(deploy(&Checks::read(ledger, work)?, head))
+}
+
+fn deploy(checks: &Checks, head: &str) -> Vec<Point> {
+    let orders = checks.on("diff", head).map(|d| &d["deploy_order"]);
+    let Some(orders) = orders.and_then(Value::as_array) else {
+        return vec![Point::new(Unchecked, "not measured on this commit")];
+    };
+    if orders.is_empty() {
+        return vec![Point::new(Note, "the repo names none for these files")];
+    }
+    let orders = orders.iter().filter_map(Value::as_str);
+    orders.map(|o| Point::new(Unchecked, o)).collect()
 }
 
 fn required(checks: &Checks, head: &str) -> Vec<Point> {

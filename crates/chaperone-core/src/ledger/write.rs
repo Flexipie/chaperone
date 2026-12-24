@@ -44,6 +44,8 @@ pub const SESSION_CHECKS: &[&str] = &[
     "size_waiver",
     "rounds_waiver",
     "attempts_waiver",
+    "recheck_waiver",
+    "threads_waiver",
 ];
 
 /// The checks the harness runs under a schema 2 pipeline (`check run`),
@@ -802,6 +804,11 @@ fn lane_guard(tx: &Transaction, event: &mut Event, lane_id: i64) -> Checked<()> 
             let rounds = p.rest.get("rounds").and_then(Value::as_i64);
             if check == "rounds_waiver" && rounds.is_none_or(|n| n <= 0) {
                 refuse!(invalid("a rounds_waiver needs rounds, an integer above 0"));
+            }
+            if check == "recheck_waiver" && !p.rest.contains_key("note") {
+                refuse!(invalid(
+                    "a recheck_waiver is `check waive recheck`'s, with its reason"
+                ));
             }
             if !matches!(p.outcome.as_deref(), Some("ran" | "skipped")) {
                 refuse!(invalid("check.finished outcome is ran or skipped"));

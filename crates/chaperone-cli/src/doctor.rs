@@ -1,4 +1,4 @@
-//! `chaperone doctor`: skill and script files against this binary, so a
+//! `chaperone doctor --skills`: skill and script files against this binary, so a
 //! call to a command, flag or value the CLI lacks, a handoff field the
 //! ledger drops, or another pipeline version is caught before a lane runs
 //! it. Everything is read from this binary (clap's parser, the core tables,

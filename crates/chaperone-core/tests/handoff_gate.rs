@@ -122,6 +122,7 @@ impl Lane {
                 "diff",
                 json!({"code_lines": 1, "changes_code": true, "uncounted_files": 0}),
             ),
+            ("tidy", json!({"open": []})),
             ("review", json!({"complete": true})),
             ("tests", json!({"result": "pass"})),
             ("merge_verdict", json!({"decision": "yes"})),

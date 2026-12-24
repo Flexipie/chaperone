@@ -249,6 +249,8 @@ pub const RATINGS: &[&str] = &["clean", "rework", "bad"];
 pub const SIZE_WAIVER: (&str, &str) = ("size_waiver", "lines");
 pub const ROUNDS_WAIVER: (&str, &str) = ("rounds_waiver", "rounds");
 pub const ATTEMPTS_WAIVER: (&str, &str) = ("attempts_waiver", "");
+pub const RECHECK_WAIVER: (&str, &str) = ("recheck_waiver", "");
+pub const THREADS_WAIVER: (&str, &str) = ("threads_waiver", "threads");
 
 /// The severities that do not block. Nothing checks the severity a review
 /// writes, so the rest block, a misspelt or unknown one included: a read
@@ -329,6 +331,19 @@ pub struct LaneFinding {
     /// Its body was cut to 600 characters; false where the review that
     /// raised it did not say.
     pub body_truncated: bool,
+    /// `comment`, `rule`, ... as a lean review gives it.
+    pub kind: Option<String>,
+}
+
+impl LaneFinding {
+    /// Its fix is a comment or doc edit, not code (#521).
+    pub fn wording(&self) -> bool {
+        let light = ["nit", "convention"].contains(&self.severity.as_str());
+        let of_docs = (light || self.check == "pr_review")
+            && self.path.as_deref().is_some_and(crate::tidy::is_doc);
+        let own = self.check != "plan_check" && self.same_as.is_none();
+        own && (of_docs || self.kind.as_deref() == Some("comment"))
+    }
 }
 
 /// The SQL condition on a `findings` row raised by a complete harness
@@ -528,7 +543,8 @@ impl Ledger {
     /// on: `size_waiver` (`check waive size`) sets `lines`, its `code_lines`;
     /// `rounds_waiver` (`check waive rounds`) sets `rounds`, its
     /// `review_rounds`; `attempts_waiver` (`check waive review`) sets none:
-    /// the head's reviews count against `review_attempts` from it. The
+    /// the head's reviews count against `review_attempts` from it;
+    /// `recheck_waiver` (`check waive recheck`) is one more recheck. The
     /// write refuses it from a session that has held the lane.
     /// A lane's own `size_waiver` (#340) has no `to`: its reason only.
     pub fn limit_waive(
@@ -542,7 +558,7 @@ impl Ledger {
     ) -> Checked<Recorded> {
         if !one_line(note) {
             return invalid(format!(
-                "--reason is one non-blank line of at most {NOTE_CHARS} characters"
+                "the reason is one non-blank line of at most {NOTE_CHARS} characters"
             ));
         }
         if let Some(why) = self.lane_refusal(actor, work, check)? {
@@ -1709,6 +1725,23 @@ impl Ledger {
                 |r| r.get(0),
             )
             .optional()?;
+        if let Some(lane) = self.finding_lane(input.check_event_id, &input.finding_key)?
+            && tidies(self.conn(), lane)?
+        {
+            let ours = |f: &&LaneFinding| {
+                f.check_event_id == input.check_event_id && f.finding_key == input.finding_key
+            };
+            let found = self.lane_findings(lane)?;
+            let wording = found.iter().find(ours).is_some_and(LaneFinding::wording);
+            let put_off = input.reason.as_deref().is_some_and(crate::tidy::defers);
+            if wording && outcome != "fixed" && (put_off || outcome == "did_not_matter") {
+                return invalid(
+                    "a comment or doc finding is fixed, or kept (`wrong` or `intentional`) with a \
+                     reason that says why it is wrong, not that it waits"
+                        .into(),
+                );
+            }
+        }
         let input = FindingMove {
             status: status.unwrap_or_default(),
             ..input.clone()
@@ -1859,7 +1892,11 @@ pub(crate) fn findings_where(
                     coalesce((SELECT json_extract(j.value, '$.body_truncated')
                        FROM events e, json_each(e.payload_json, '$.findings') j
                       WHERE e.id = f.check_event_id
-                        AND json_extract(j.value, '$.finding_key') = f.finding_key), 0) = 1
+                        AND json_extract(j.value, '$.finding_key') = f.finding_key), 0) = 1,
+                    (SELECT json_extract(j.value, '$.kind')
+                       FROM events e, json_each(e.payload_json, '$.findings') j
+                      WHERE e.id = f.check_event_id
+                        AND json_extract(j.value, '$.finding_key') = f.finding_key)
                FROM findings f WHERE lane_id = ?1 AND ({raised}) ORDER BY id",
         blocking()
     ))?;
@@ -1884,9 +1921,17 @@ pub(crate) fn findings_where(
             fixed_in: r.get(16)?,
             same_as: r.get(17)?,
             body_truncated: r.get(18)?,
+            kind: r.get(19)?,
         })
     })?;
     Ok(rows.collect::<Result<_, _>>()?)
+}
+
+pub(crate) fn tidies(conn: &Connection, id: i64) -> Result<bool, LedgerError> {
+    let sql = "SELECT pipeline_id FROM lanes WHERE id = ?1";
+    let id: Option<String> = conn.query_row(sql, [id], |r| r.get(0))?;
+    let doc = id.and_then(|id| crate::pipeline::by_id(&id));
+    Ok(doc.is_some_and(|d| d.limits.contains_key(crate::tidy::PASSES)))
 }
 
 /// The SQL condition on a `findings` row that still blocks: unsettled and

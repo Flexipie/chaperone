@@ -10,7 +10,9 @@ use serde_json::{Value, json};
 use super::LedgerError;
 use super::event::{Event, EventKind, Payload};
 use super::write::{EVENT_COLUMNS, event_from_row, plan_waiver};
-use crate::checks::{NEWEST_PR_REVIEW, SMALL_CHANGE, SMOKE_SKIP_LINES, blocking};
+use crate::checks::{
+    COMPLETE_REVIEWS, NEWEST_PR_REVIEW, SMALL_CHANGE, SMOKE_SKIP_LINES, blocking, findings_where,
+};
 use crate::pipeline::{Fact, FactBundle};
 
 /// The finding statuses that still need work. A disputed or verified
@@ -216,6 +218,12 @@ pub(crate) fn project(
         |r| r.get(0),
     )?;
     f.set("pr_review.unlabelled", unlabelled);
+    if crate::checks::tidies(conn, lane_id)? {
+        let raised = format!("{COMPLETE_REVIEWS} OR check_event_id = {NEWEST_PR_REVIEW}");
+        let found = findings_where(conn, lane_id, &raised)?.into_iter();
+        let open = found.filter(|f| f.wording() && f.status == "open" && f.outcome.is_none());
+        f.set("findings.open_wording", open.count() as i64);
+    }
     let merged = format!("SELECT 1 {}", crate::work::CURRENT_PR_MERGED);
     f.set("pr.merged", super::exists(conn, &merged, [lane_id])?);
     if let Some(round) = latest_round {
@@ -250,6 +258,9 @@ pub(crate) fn project(
             "commit.size_waived",
             waived.map_or(Fact::Absent, Fact::Bool),
         );
+        let open = field("tidy", "open").and_then(Value::as_array);
+        let open = open.map_or(Fact::Absent, |o| Fact::Int(o.len() as i64));
+        f.set("tidy.open", open);
         let code = field("diff", "changes_code").and_then(Value::as_bool);
         f.set("commit.changes_code", code.map_or(Fact::Absent, Fact::Bool));
         for check in ["tests", "smoke"] {
@@ -309,7 +320,10 @@ pub(crate) fn project(
         let spends = doc.filter(|d| d.gates.contains_key("review_spent"));
         let plan = spends.and_then(|d| crate::review::plan(d).ok());
         if let Some(plan) = plan.filter(|p| p.recheck.is_some()) {
-            f.set("review.spent", crate::review::spent(conn, lane_id, &plan)?);
+            f.set(
+                "review.spent",
+                crate::review::spent(conn, lane_id, &plan, head)?,
+            );
         }
     }
     Ok(f)

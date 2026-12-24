@@ -8,6 +8,7 @@ mod doctor;
 mod eval;
 mod evidence;
 mod explain;
+mod first_lane;
 mod hook;
 mod inbox;
 mod issues;
@@ -22,6 +23,7 @@ mod queue;
 mod review_pr;
 mod slot;
 mod spec;
+mod starts;
 mod tui;
 mod work;
 
@@ -168,6 +170,7 @@ fn run(cli: Cli, text: bool, meta: &mut Meta) -> Result<Outcome, CliError> {
             machine,
             head,
             rating,
+            despite_threads,
             by,
             actor,
         } => {
@@ -185,6 +188,7 @@ fn run(cli: Cli, text: bool, meta: &mut Meta) -> Result<Outcome, CliError> {
                 work,
                 head,
                 rating,
+                despite_threads.as_deref(),
                 by.by.as_deref(),
                 &actor.resolve(),
             )
@@ -323,6 +327,7 @@ fn run(cli: Cli, text: bool, meta: &mut Meta) -> Result<Outcome, CliError> {
                 scan_reverts,
             )??))
         }
+        Cmd::Doctor { skills, .. } if skills.is_empty() => first_lane::run(&Ledger::open(&path)?),
         Cmd::Doctor { skills, repo } => doctor::run(&skills, repo.as_deref()),
         Cmd::Install => plugin::install(Path::new("claude")),
         Cmd::Uninstall => plugin::uninstall(Path::new("claude")),

@@ -21,6 +21,7 @@ use crate::lanes::{self, in_repo};
 use crate::machines::{ALL_LANES, Asked, LANES, Machines, QUEUE, View, argv, unread};
 use crate::orchestrate;
 use crate::output::{CliError, ErrorBody, Meta, Outcome};
+use crate::starts;
 use crate::work::{items, one, resolve_repo, sweep_due, sweep_merged, value};
 
 const SPAWN_TIMEOUT: Duration = Duration::from_secs(600);
@@ -362,6 +363,10 @@ fn start_all(
     let _held = lock_queue(db)??;
     let (mut started, mut failed) = (Vec::new(), Vec::new());
     let (mut tried, mut unchecked) = (HashSet::new(), BTreeSet::new());
+    let prompted = match ledger.queue()?.paused {
+        true => HashSet::new(),
+        false => starts::retry(ledger)?,
+    };
     let stopped = loop {
         let others = Others::read(ledger, false, |view| machines.ask(view, true))?;
         let held = others.held();
@@ -406,6 +411,9 @@ fn start_all(
         }
         failed.push(row);
     };
+    let unstarted = starts::watch(ledger, actor, &prompted)?;
+    started.retain(|s| !unstarted.iter().any(|u| u["work_id"] == s["work_id"]));
+    failed.extend(unstarted);
     one(json!({
         "started": started, "failed": failed, "stopped": stopped, "merges": merges,
         "orchestrators": orchestrators, "unchecked": unchecked,

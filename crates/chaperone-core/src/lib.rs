@@ -6,6 +6,7 @@ pub mod backend;
 pub mod cases;
 pub mod checks;
 pub mod child;
+pub mod comments;
 pub mod cursor;
 mod engine;
 pub mod explain;

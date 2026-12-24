@@ -31,10 +31,16 @@ fn merge_is_the_owners_and_defaults_to_the_handoff_head() {
         dir.path().join("queue"),
     );
     let gh = bin.join("gh");
+    let threads = json!({"data": {"p": {"pullRequest": {"state": "OPEN",
+        "reviewThreads": {"totalCount": 0, "nodes": []}}}}});
+    let alone = json!({"data": {"p": {"pullRequest": {"number": 1, "files": {"nodes": []}},
+        "pullRequests": {"nodes": []}}}});
     std::fs::write(
         &gh,
         format!(
-            "#!/bin/sh\necho \"$*\" >> {log:?}\n\
+            "#!/bin/sh\ncase \"$*\" in *reviewThreads*) echo '{threads}'; exit;;\n\
+             *pullRequests*) echo '{alone}'; exit;; esac\n\
+             echo \"$*\" >> {log:?}\n\
              case $2 in view) cat {view:?};; graphql) cat {queue:?};;\n\
              merge) grep -q true {queue:?} || cp {merged:?} {view:?};; esac\n"
         ),
@@ -91,23 +97,29 @@ fn merge_is_the_owners_and_defaults_to_the_handoff_head() {
         let (ok, out) = run(who, who, args);
         assert!(ok, "{args:?}: {out}");
     }
-    // The harness's YES verdict on the handoff head.
-    let verdict = json!({"check": "merge_verdict", "outcome": "ran", "head_sha": head,
-        "decision": "yes", "producer": {"kind": "harness"}});
-    let m = Mutation::Event {
-        kind: EventKind::CheckFinished,
-        lane_id: Some(1),
-        spec_id: None,
-        payload: serde_json::from_value(verdict).unwrap(),
+    let harness = |fields: Value| {
+        let mut p = json!({"outcome": "ran", "head_sha": head, "producer": {"kind": "harness"}});
+        let fields = fields.as_object().unwrap().clone();
+        p.as_object_mut().unwrap().extend(fields);
+        Mutation::Event {
+            kind: EventKind::CheckFinished,
+            lane_id: Some(1),
+            spec_id: None,
+            payload: serde_json::from_value(p).unwrap(),
+        }
     };
+    let m = harness(json!({"check": "merge_verdict", "decision": "yes"}));
+    let diff = harness(json!({"check": "diff", "required_reviews": [], "deploy_order": []}));
     let actor = Actor {
         agent: Some("verdict".into()),
         session: Some("verdict".into()),
     };
     let ledger = Ledger::open(&db).unwrap();
     let at = ledger.now().unwrap();
-    let applied = ledger.apply(&actor, None, &at, m).unwrap();
-    assert!(matches!(applied, Applied::Committed(_)), "{applied:?}");
+    for m in [diff, m] {
+        let applied = ledger.apply(&actor, None, &at, m).unwrap();
+        assert!(matches!(applied, Applied::Committed(_)), "{applied:?}");
+    }
     let pr = |file: &std::path::Path, state: &str| {
         let pr = json!({"state": state, "headRefOid": head, "mergeCommit": {"oid": "e".repeat(40)},
             "mergedAt": "2026-11-09T10:00:00Z"});
@@ -130,7 +142,7 @@ fn merge_is_the_owners_and_defaults_to_the_handoff_head() {
     let (ok, out) = run("owner", "owner", &args);
     assert!(ok, "{out}");
     let queued = json!({"work_id": 1, "pr": "o/r#1", "merge_sha": null, "done_by": "queued",
-        "told": false, "tell_error": null, "rating": null});
+        "told": false, "tell_error": null, "rating": null, "warnings": []});
     assert_eq!(out, queued);
     assert!(!herdr_log.exists());
     std::fs::write(&queue, "null\n").unwrap();
@@ -141,7 +153,7 @@ fn merge_is_the_owners_and_defaults_to_the_handoff_head() {
     assert!(ok, "{out}");
     let sha = "e".repeat(40);
     let mut done = json!({"work_id": 1, "pr": "o/r#1", "merge_sha": sha, "done_by": "lane",
-        "told": true, "tell_error": null, "rating": "clean"});
+        "told": true, "tell_error": null, "rating": "clean", "warnings": []});
     assert_eq!(out, done);
     let told = format!(
         "agent prompt lane Owner (chaperone merge): merged o/r#1 as {sha} (work merged \
@@ -916,8 +928,11 @@ impl Risky {
         let rollup = json!({"headRefOid": head, "statusCheckRollup": [check("test", "SUCCESS")]});
         std::fs::write(&ci, rollup.to_string()).unwrap();
         std::fs::write(&runs, r#"{"total": 0, "runs": []}"#).unwrap();
+        let (threads, open) = (file("threads.json"), file("open.json"));
+        let page = file("page.json");
         let gh = format!(
             "#!/bin/sh\necho \"$*\" >> {log:?}\ncase \"$*\" in\n\
+             *'after: \"p2\"'*) exec cat {page:?};;\n*reviewThreads*) exec cat {threads:?};;\n*pullRequests*) exec cat {open:?};;\n\
              *statusCheckRollup*) exec cat {ci:?};;\n\
              *'actions/runs?head_sha={head}&'*) exec cat {runs:?};;\nesac\n\
              case $2 in view) cat {view:?};; graphql) echo false;;\n\
@@ -929,6 +944,8 @@ impl Risky {
             std::fs::set_permissions(bin.join(name), mode).unwrap();
         }
         let lane = Risky { dir, head };
+        lane.threads(&[]);
+        lane.open_prs(json!([]));
         let handoff = lane.dir.path().join("handoff.json");
         let body = json!({"summary": "s", "commit": lane.head, "pull_request": "o/r#1"});
         std::fs::write(&handoff, body.to_string()).unwrap();
@@ -951,7 +968,36 @@ impl Risky {
             json!({"check": "merge_verdict", "outcome": "ran", "head_sha": lane.head,
             "decision": "yes"}),
         );
+        lane.requires(json!([]), json!([]));
         lane
+    }
+
+    fn requires(&self, reviews: Value, deploy: Value) {
+        self.harness(
+            json!({"check": "diff", "outcome": "ran", "head_sha": self.head,
+            "required_reviews": reviews, "deploy_order": deploy}),
+        );
+    }
+
+    fn threads(&self, nodes: &[Value]) {
+        let all = json!({"totalCount": nodes.len(), "nodes": nodes});
+        self.answers(
+            "threads.json",
+            json!({"pullRequest": {"state": "OPEN", "reviewThreads": all}}),
+        );
+    }
+
+    fn open_prs(&self, others: Value) {
+        let own = json!({"number": 1, "files": {"totalCount": 1, "nodes": [{"path": "lib.rs"}]}});
+        self.answers(
+            "open.json",
+            json!({"pullRequest": own, "pullRequests": {"nodes": others}}),
+        );
+    }
+
+    fn answers(&self, file: &str, repo: Value) {
+        let data = json!({"data": {"p": repo}}).to_string();
+        std::fs::write(self.dir.path().join(file), data).unwrap();
     }
 
     fn git(&self, args: &[&str]) -> String {
@@ -1007,7 +1053,10 @@ impl Risky {
 
     fn diff(&self, head: &str, tier: &str, orchestrator: &str) {
         let risk = json!({"tier": tier, "why": "w", "orchestrator": orchestrator});
-        self.harness(json!({"check": "diff", "outcome": "ran", "head_sha": head, "risk": risk}));
+        self.harness(
+            json!({"check": "diff", "outcome": "ran", "head_sha": head, "risk": risk,
+            "required_reviews": [], "deploy_order": []}),
+        );
     }
 
     fn merge_page(&self) -> Value {
@@ -1239,8 +1288,11 @@ fn the_merge_page_says_what_github_has_and_when_it_cannot_be_read() {
         let mut sections = page["sections"].as_array().unwrap().iter();
         sections.find(|s| s["name"] == name).unwrap()["rows"].clone()
     };
+    for file in ["threads.json", "open.json"] {
+        std::fs::write(lane.dir.path().join(file), "").unwrap();
+    }
     let page = lane.merge_page();
-    for name in ["CI", "Comments from people"] {
+    for name in ["CI", "Comments from people", "Other open PRs"] {
         let row = &section(&page, name)[0];
         assert_eq!(row["mark"], "unchecked");
         assert!(row["text"].as_str().unwrap().contains("could not be read"));
@@ -1279,4 +1331,186 @@ fn the_merge_page_says_what_github_has_and_when_it_cannot_be_read() {
             .unwrap()
             .contains("not at the commit")
     );
+}
+
+#[test]
+fn a_bots_open_doc_thread_holds_the_merge() {
+    let lane = Risky::new();
+    common::restamp(&lane.dir.path().join("ledger.db"), 1, "lean6");
+    let threads = lane.dir.path().join("threads.json");
+    let thread = |resolved: bool, path: &str, line: &str| {
+        let comment = json!({"author": {"__typename": "Bot", "login": "coderabbitai"},
+            "body": "old name", "path": path, "diffHunk": format!("@@ -1 +1 @@\n{line}")});
+        json!({"isResolved": resolved, "comments": {"nodes": [comment]}})
+    };
+    let merge = |nodes: &[Value]| {
+        lane.threads(nodes);
+        let (ok, out) = lane.run("owner", &["merge", "--work", "1"]);
+        (ok, out.to_string())
+    };
+    let held = "coderabbitai on";
+    for (path, line) in [("docs/x.md", "+old"), ("lib.rs", "+  // old")] {
+        let (ok, out) = merge(&[thread(false, path, line)]);
+        assert!(!ok && out.contains(held), "{path}: {out}");
+    }
+    std::fs::write(&threads, "").unwrap();
+    let (ok, out) = lane.run("owner", &["merge", "--work", "1"]);
+    assert!(!ok && out.to_string().contains("review threads"), "{out}");
+    let settled = [
+        thread(false, "lib.rs", "+old()"),
+        thread(true, "docs/x.md", "+old"),
+    ];
+    let (ok, out) = merge(&settled);
+    assert!(ok, "{out}");
+}
+
+#[test]
+fn a_required_review_that_did_not_read_the_commit_refuses_the_merge() {
+    let lane = Risky::new();
+    let read = "a".repeat(40);
+    let review = |head: &str, name: &str| {
+        lane.harness(
+            json!({"check": "review", "outcome": "ran", "head_sha": head,
+            "complete": true, "lenses": [{"lens": name, "ran": true}], "findings": []}),
+        );
+    };
+    review(&read, "loss");
+    lane.harness(json!({"check": "diff", "outcome": "ran", "head_sha": lane.head}));
+    lane.refused(
+        "felix",
+        &MERGE,
+        "`chaperone check run diff --work 1` measures it",
+    );
+    lane.requires(json!(["loss", "privacy"]), json!([]));
+    let why = "loss: read aaaaaaa, not the commits after it; privacy: did not run; \
+               `chaperone verify --work 1` runs only what is missing";
+    lane.refused("felix", &MERGE, why);
+    review(&lane.head, "loss");
+    lane.refused("felix", &MERGE, ": privacy: did not run;");
+
+    let view = lane.dir.path().join("view.json");
+    let open = std::fs::read_to_string(&view).unwrap();
+    std::fs::write(&view, open.replace("OPEN", "MERGED")).unwrap();
+    let (ok, out) = lane.run("felix", &MERGE);
+    assert!(
+        ok && out["merge_sha"] == "e".repeat(40),
+        "already merged: {out}"
+    );
+}
+
+fn asks(login: &str, resolved: bool) -> Value {
+    let comment = json!({"author": {"__typename": "User", "login": login}, "body": "why?\nmore"});
+    json!({"isResolved": resolved, "comments": {"nodes": [comment]}})
+}
+
+#[test]
+fn a_persons_open_thread_refuses_the_merge_unless_the_owner_says_why() {
+    let over = [&MERGE[..], &["--despite-threads", "answered in chat"]].concat();
+    let lane = Risky::new();
+    let threads = lane.dir.path().join("threads.json");
+    for (answer, why) in [
+        (
+            json!({"data": {"p": {"pullRequest": null}}}).to_string(),
+            "not in GitHub's answer",
+        ),
+        (String::new(), "review threads: could not be read"),
+    ] {
+        std::fs::write(&threads, answer).unwrap();
+        lane.refused("felix", &MERGE, why);
+        lane.refused("felix", &over, why);
+    }
+    let pr = json!({"state": "OPEN", "reviewThreads": {"totalCount": 101, "nodes": []}});
+    lane.answers("threads.json", json!({"pullRequest": pr}));
+    for args in [&MERGE[..], &over] {
+        lane.refused("felix", args, "only the first 0 of 101 were read");
+    }
+    let page = |file: &str, nodes: Vec<Value>, next: Value| {
+        let threads = json!({"totalCount": 101, "pageInfo": {"endCursor": next}, "nodes": nodes});
+        let pr = json!({"state": "OPEN", "reviewThreads": threads});
+        lane.answers(file, json!({"pullRequest": pr}));
+    };
+    page("threads.json", vec![asks("ben", true); 100], json!("p2"));
+    page("page.json", vec![], json!(null));
+    lane.refused("felix", &over, "only the first 100 of 101 were read");
+    page("page.json", vec![asks("cleo", false)], json!("p3"));
+    lane.refused("felix", &MERGE, "unresolved on the PR: cleo: why?; answer");
+
+    lane.threads(&[asks("ana", false), asks("ben", true)]);
+    lane.refused("felix", &MERGE, "unresolved on the PR: ana: why?; answer");
+    let by = [&over[..], &["--by", "orchestrator"]].concat();
+    for (who, args) in [("orchestrator", &over), ("felix", &by)] {
+        lane.refused(who, args, "only the owner merges over people's");
+    }
+    let (ok, out) = lane.run("felix", &over);
+    assert!(ok, "{out}");
+    let conn = rusqlite::Connection::open(lane.dir.path().join("ledger.db")).unwrap();
+    let sql = "SELECT payload_json FROM events WHERE payload_json->>'check' = 'threads_waiver'";
+    let kept: String = conn.query_row(sql, [], |r| r.get(0)).unwrap();
+    let kept: Value = serde_json::from_str(&kept).unwrap();
+    let said = [&kept["note"], &kept["threads"], &kept["head_sha"]];
+    assert_eq!(
+        said,
+        [&json!("answered in chat"), &json!(1), &json!(lane.head)]
+    );
+}
+
+#[test]
+fn a_merge_warns_of_other_prs_and_the_deploy_order() {
+    let other = |n: u64, path: &str, total: u64| json!({"number": n, "title": "t", "files": {"totalCount": total, "nodes": [{"path": path}]}});
+    let warned = |others: Option<Value>, deploy: Value| {
+        let lane = Risky::new();
+        lane.requires(json!([]), deploy);
+        match others {
+            Some(others) => lane.open_prs(others),
+            None => std::fs::write(lane.dir.path().join("open.json"), "").unwrap(),
+        }
+        let page = lane.merge_page().to_string();
+        let (ok, out) = lane.run("felix", &MERGE);
+        assert!(ok, "{out}");
+        let warnings = out["warnings"].as_array().unwrap().clone();
+        for w in &warnings {
+            let (_, text) = w.as_str().unwrap().split_once(": ").unwrap();
+            assert!(page.contains(text), "{text}: {page}");
+        }
+        warnings
+    };
+    let others = json!([
+        other(1, "lib.rs", 1),
+        other(7, "lib.rs", 1),
+        other(8, "b.rs", 1),
+        other(9, "b.rs", 200)
+    ]);
+    let said = warned(Some(others), json!(["the server goes out first"]));
+    let want = json!([
+        "Other open PRs: #7 t: also changes lib.rs",
+        "Other open PRs: #9 t: of its files, only the first 1 of 200 were read",
+        "Deploy order: the server goes out first"
+    ]);
+    assert_eq!(json!(said), want);
+    let unread = warned(None, json!([]));
+    assert_eq!(unread.len(), 1);
+    assert!(
+        unread[0].as_str().unwrap().contains("could not be read"),
+        "{unread:?}"
+    );
+    assert!(warned(Some(json!([other(8, "b.rs", 1)])), json!([])).is_empty());
+}
+
+#[test]
+fn a_diff_measures_the_deploy_order_the_base_names() {
+    let lane = Risky::new();
+    let measure = ["check", "run", "diff", "--work", "1"];
+    let rule =
+        |when: &str, order: &str| format!("[[deploy]]\nwhen = [{when}]\norder = {order:?}\n");
+    lane.base(&(rule("\"lib.rs\"", "server first") + &rule("\"x.rs\"", "never")));
+    let (ok, out) = lane.run("lane", &measure);
+    assert_eq!(
+        (ok, &out["payload"]["deploy_order"]),
+        (true, &json!(["server first"])),
+        "{out}"
+    );
+    for bad in [rule("", "o"), rule("\"lib.rs\"", " ")] {
+        lane.base(&bad);
+        lane.refused("lane", &measure, "each [[deploy]] needs");
+    }
 }

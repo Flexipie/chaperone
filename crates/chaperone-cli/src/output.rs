@@ -187,6 +187,16 @@ const HINTS: &[(&str, &str)] = &[
          PR: `chaperone verify --work {work}`",
     ),
     ("review.", "`chaperone verify --work {work}`"),
+    (
+        "tidy.",
+        "`chaperone verify --work {work}`, which lists each comment and doc line to fix or to keep \
+         with a reason",
+    ),
+    (
+        "findings.open_wording",
+        "fix each comment or doc finding `chaperone verify --work {work}` lists as `nits`, or keep \
+         it: `chaperone finding label <event> <key> --outcome fixed|wrong|intentional --reason <why>`",
+    ),
     ("tests.", "`chaperone verify --work {work}`"),
     ("verdict.", "`chaperone verify --work {work}`"),
 ];
@@ -318,10 +328,7 @@ impl ErrorBody {
             CliError::Passed(b) => b.clone(),
             CliError::Drift(findings) => body(
                 "drift",
-                format!(
-                    "{} mismatches between the files and this binary",
-                    findings.len()
-                ),
+                format!("{} findings, each with what is wrong", findings.len()),
                 Some(json!({ "findings": findings })),
             ),
         }
