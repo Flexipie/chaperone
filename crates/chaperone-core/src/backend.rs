@@ -137,7 +137,7 @@ pub(crate) fn schema() -> Value {
     schema
 }
 
-/// A `worse` row must block: one is raised when no blocking finding covers its file or function.
+/// A `worse` row must block: one is raised when no blocking finding names its function.
 pub(crate) fn said(lens: &str, output: Value) -> Result<(Vec<Finding>, Cost), String> {
     let Value::Object(mut said) = output else {
         return Err("not a cost answer: not an object".into());
@@ -161,8 +161,7 @@ pub(crate) fn said(lens: &str, output: Value) -> Result<(Vec<Finding>, Cost), St
                 let text = f[k].as_str().unwrap_or_default();
                 name.is_some_and(|n| text.split(|ch| !word(ch)).any(|w| w == n))
             };
-            (f["path"] == c.path || named("title") || named("body"))
-                && !NON_BLOCKING_SEVERITIES.contains(&severity)
+            (named("title") || named("body")) && !NON_BLOCKING_SEVERITIES.contains(&severity)
         };
         if let Some(items) = items.as_array_mut()
             && c.result == "worse"
@@ -204,7 +203,10 @@ pub fn lines(ledger: &Ledger, work: i64) -> Result<Vec<String>, LedgerError> {
             }
             let Some(row) = row(r) else {
                 if !r["rechecked_from"].is_null() && since.is_empty() {
-                    since = "; its fix was rechecked";
+                    since = match r["complete"] == true {
+                        true => "; its fix was rechecked",
+                        false => "; the recheck of its fix did not complete",
+                    };
                 }
                 continue;
             };
@@ -213,7 +215,10 @@ pub fn lines(ledger: &Ledger, work: i64) -> Result<Vec<String>, LedgerError> {
                     && f.blocks
                     && f.finding_key.starts_with(&format!("{}-", b.name))
             });
-            let said = shown(&row, open.count());
+            let said = match row["ran"] == true && r["complete"] != true {
+                true => "not settled, the review did not complete".into(),
+                false => shown(&row, open.count()),
+            };
             let head = short(r["head_sha"].as_str().unwrap_or_default());
             out.push(format!("{} cost: {said}, at {head}{since}", b.title));
             break;
@@ -267,14 +272,7 @@ mod tests {
             json!({"function": "m:list", "path": path, "line": 3, "before": "20 documents",
                 "after": "all", "result": "worse", "numbers": "estimate"})
         };
-        let found = |severity: &str| {
-            json!({"severity": severity, "title": "t", "body": "b", "path": "convex/a.ts",
-                "line": 3})
-        };
-        let caller = |body: &str| {
-            json!({"severity": "risk", "title": "t", "body": body, "path": "convex/b.ts",
-                "line": 1})
-        };
+        let found = |severity: &str, title: &str, path: &str| json!({"severity": severity, "title": title, "body": "b", "path": path, "line": 3});
         let raised = |findings: Value| {
             let out = json!({"documents": [], "compared": [row("convex/a.ts")],
                 "findings": findings});
@@ -282,12 +280,14 @@ mod tests {
             found.into_iter().map(|f| f.severity).collect::<Vec<_>>()
         };
         assert_eq!(raised(json!([])), ["risk"]);
-        assert_eq!(
-            raised(json!([found("improvement")])),
-            ["improvement", "risk"]
-        );
-        assert_eq!(raised(json!([found("blocker")])), ["blocker"]);
-        assert_eq!(raised(json!([caller("wakes `m.list` too")])), ["risk"]);
-        assert_eq!(raised(json!([caller("listing")])), ["risk", "risk"]);
+        for (severity, title, path, want) in [
+            ("improvement", "m:list", "convex/a.ts", 2),
+            ("blocker", "m:list", "convex/a.ts", 1),
+            ("risk", "wakes `m.list` too", "convex/b.ts", 1),
+            ("risk", "m:count, not listing", "convex/a.ts", 2),
+        ] {
+            let all = raised(json!([found(severity, title, path)]));
+            assert_eq!(all.len(), want, "{severity} {title}");
+        }
     }
 }

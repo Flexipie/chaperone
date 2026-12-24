@@ -3635,7 +3635,10 @@ fn lean5_has_no_tidy_step() {
 }
 
 fn convex_lane(files: &[(&str, &[u8])], cost: Option<Value>) -> Lane {
-    let mut runs = tidied(json!([]), json!([]), json!([]));
+    convex_lane_in(tidied(json!([]), json!([]), json!([])), files, cost)
+}
+
+fn convex_lane_in(mut runs: Value, files: &[(&str, &[u8])], cost: Option<Value>) -> Lane {
     runs.as_array_mut().unwrap().push(match cost {
         Some(answer) => says("# Review: Convex", answer),
         None => json!({"when": "# Review: Convex", "exit": 1, "stderr": "down"}),
@@ -3743,6 +3746,18 @@ fn a_repo_without_convex_never_hears_of_it() {
     let out = change(&lane, "convex/hull.ts", "export const hull = 1;\n");
     assert_eq!(out["stopped"], Value::Null, "{out}");
     assert_eq!((row(&lane), cost_lines(&lane)), (None, json!([])));
+}
+
+#[test]
+fn a_convex_answer_in_an_unfinished_review_is_not_settled() {
+    let mut runs = tidied(json!([]), json!([]), json!([]));
+    let down = json!({"when": "# Review and merge verdict", "exit": 1, "stderr": "down"});
+    runs.as_array_mut().unwrap().insert(0, down);
+    let lane = convex_lane_in(runs, &[PACKAGE], Some(costs(json!([]))));
+    let out = change(&lane, "app/convex/messages.ts", "export const list = 1;\n");
+    assert_eq!(out["stopped"]["why"], "review not complete", "{out}");
+    let line = cost_lines(&lane)[0].as_str().unwrap().to_string();
+    assert!(line.starts_with("Convex cost: not settled"), "{line}");
 }
 
 #[test]
