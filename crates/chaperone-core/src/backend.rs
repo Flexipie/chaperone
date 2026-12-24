@@ -242,7 +242,7 @@ pub(crate) fn points(
             };
             let mark = match (ran && r["complete"] == true, since) {
                 (true, _) if open > 0 => Mark::Bad,
-                (true, "" | RECHECKED) => Mark::Ok,
+                (true, "" | RECHECKED) if head.is_some() => Mark::Ok,
                 (false, "" | RECHECKED) if row["skipped"].is_string() => Mark::Note,
                 _ => Mark::Unchecked,
             };

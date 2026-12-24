@@ -130,7 +130,7 @@ pub(super) fn merge_page(
     }
     let unread = || vec![Point::new(Unchecked, "not read from GitHub")];
     let mut required = required(&checks, at);
-    required.extend(backend::points(ledger, item.id, Some(at))?);
+    required.extend(backend::points(ledger, item.id, head.as_deref())?);
     let sections = [
         ("What changes", what),
         ("Done when", done_when(ledger, store, item.id, plan, at)?),
