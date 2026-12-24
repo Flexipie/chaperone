@@ -368,7 +368,6 @@ fn a_lane_is_ready_only_on_a_commit_verify_passed() {
     assert_eq!(lane.handoff().0, 0);
 }
 
-/// With no timer: the repo's orchestrator waits idle in a stub `herdr`.
 #[test]
 fn a_ready_handoff_wakes_the_orchestrator() {
     let lane = lane(claude(json!({"findings": []}), json!([])));

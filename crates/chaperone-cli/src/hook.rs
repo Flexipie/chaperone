@@ -331,8 +331,7 @@ fn answer(event: HookEvent, db: &Path, usage: &mut Option<(i64, PathBuf)>) -> Op
     }
 }
 
-/// Whether the lane stopped for someone: a ready handoff is in the inbox by
-/// itself, and one that names what it waits for may stop.
+/// A ready handoff is in the inbox by itself.
 fn needs_someone(handoff: &HandoffInput) -> bool {
     let blank = |s: Option<&String>| s.is_none_or(|s| s.trim().is_empty());
     let next = handoff.next_action.as_ref();
@@ -343,8 +342,8 @@ fn needs_someone(handoff: &HandoffInput) -> bool {
 }
 
 /// In the session `orchestrate` started for `repo`: only `chaperone merge`
-/// merges, a turn that ends past the context limit ends its lease, so the
-/// next pass starts a new one, and the end of a turn starts that pass.
+/// merges, and a turn that ends past the context limit ends its lease, so
+/// the next pass starts a new one.
 fn orchestrator(event: HookEvent, db: &Path, repo: &str) -> Option<Value> {
     let input: Value = serde_json::from_reader(std::io::stdin()).ok()?;
     match event {

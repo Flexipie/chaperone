@@ -420,7 +420,6 @@ pub fn open_for_queue(
     Ok(())
 }
 
-/// This binary on the same ledger, to outlive its caller.
 fn detached(db: &Path) -> std::io::Result<Command> {
     let mut cmd = Command::new(std::env::current_exe()?);
     cmd.arg("--db").arg(db.canonicalize()?);
@@ -431,7 +430,6 @@ fn detached(db: &Path) -> std::io::Result<Command> {
     Ok(cmd)
 }
 
-/// [`wake_soon`] for the repo of lane `work`.
 pub fn wake_for_lane(ledger: &Ledger, db: &Path, work: i64) {
     let running = ledger.queue().map(|q| q.running).unwrap_or_default();
     let lane = running.into_iter().find(|r| r.work_id == work);
@@ -440,8 +438,7 @@ pub fn wake_for_lane(ledger: &Ledger, db: &Path, work: i64) {
     }
 }
 
-/// Starts [`wake_now`] in a process of its own when `repo` is switched on. The caller neither
-/// waits for it nor hears that it failed: the next event or `queue run` makes up for it.
+/// The next event or `queue run` makes up for a wake that failed.
 pub fn wake_soon(ledger: &Ledger, db: &Path, repo: &str, turn_ended: bool) {
     if !matches!(switched_on(ledger, repo), Ok(Some(_))) {
         return;

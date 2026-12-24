@@ -677,8 +677,6 @@ fn stop_on_a_done_lane_names_its_next_queued_item() {
     assert_eq!(stop(false), "");
 }
 
-/// A lane that needs someone is sent back once to record its question; one
-/// that asked, or says what else it waits for, may stop.
 #[test]
 fn stop_blocks_a_lane_that_needs_someone_and_asked_nothing() {
     let lane = Lane::new();

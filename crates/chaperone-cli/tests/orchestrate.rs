@@ -133,7 +133,6 @@ impl Setup {
         });
     }
 
-    /// How often a pass, or one waiting for an idle session, read herdr.
     fn looks(&self) -> usize {
         let calls = self.lines("calls").into_iter();
         calls.filter(|c| c == "agent list").count()
@@ -147,7 +146,6 @@ impl Setup {
         }
     }
 
-    /// Runs `event` and waits for the pass it starts, which reads herdr `looks` times.
     fn passes(&self, looks: usize, event: impl FnOnce()) {
         let before = self.looks();
         event();

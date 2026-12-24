@@ -136,12 +136,10 @@ pub enum Cmd {
         #[arg(last = true)]
         args: Vec<String>,
     },
-    /// What a lane's question, stop or ready handoff, and the end of an
-    /// orchestrator's turn, leave running to wake the repo's orchestrator
+    /// Run detached by lane events and the end of an orchestrator's turn
     #[command(hide = true)]
     WakeOrchestrator {
         repo: String,
-        /// Its turn just ended: wait until herdr shows it idle
         #[arg(long)]
         turn_ended: bool,
     },
@@ -417,7 +415,7 @@ pub enum Cmd {
     /// envelope. Nothing outside a lane on a schema 2 pipeline, but in the
     /// session `orchestrate` starts ($CHAPERONE_ORCHESTRATOR): `pre-bash`
     /// there denies a merge by gh, and `stop` ends its lease past the
-    /// context limit and wakes it for what came up during its turn. The plugin's shim keeps every failure silent
+    /// context limit and wakes it. The plugin's shim keeps every failure silent
     Hook { event: HookEvent },
 }
 
@@ -428,7 +426,7 @@ pub enum HookEvent {
     /// Deny `gh pr merge` and `chaperone work ready --yes`
     PreBash,
     /// Block a stop once the branch moved past the lane's ready handoff, or
-    /// when the lane needs someone and no question of it is recorded
+    /// while the lane needs someone it has not asked
     Stop,
     /// Record the API error the turn stopped on, once per error kind, and a
     /// `rate_limit` stop's Claude session id; after `server_error`, prompt the
