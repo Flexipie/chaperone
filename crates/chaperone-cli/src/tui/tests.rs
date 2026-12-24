@@ -942,11 +942,13 @@ fn a_number_or_repo_typed_in_full_comes_before_those_that_only_contain_it() {
     let issue = |n: usize| json!({"number": n, "title": format!("about {n}"), "labels": []});
     let newest: Vec<Value> = (101..101 + ISSUES).rev().map(issue).collect();
     app.found(Read::Issues("o/r".into()), Ok(newest));
-    let repos = vec![json!({"full_name": "o/shop-old"}); 1];
+    let repos = vec![json!({"full_name": "o/shop-old"})];
     app.found(Read::Repos, Ok(repos));
     let whole = app.repo_choices("o/shop");
-    assert_eq!(whole, [("o/shop", ""), ("o/shop-old", "")]);
-    assert_eq!(app.repo_choices("shop"), [("o/shop-old", "")]);
+    assert_eq!(whole, [("o/shop-old", ""), ("o/shop", "")], "one not known");
+    let known = ["o/shop-old", "o/shop"].map(|r| json!({"full_name": r}));
+    app.found(Read::Repos, Ok(known.to_vec()));
+    assert_eq!(app.repo_choices("o/shop")[0], ("o/shop", ""));
 
     pick_repo(&mut app);
     for (text, key) in [("12", "o/r#12"), ("#40", "o/r#40"), ("112", "o/r#112")] {

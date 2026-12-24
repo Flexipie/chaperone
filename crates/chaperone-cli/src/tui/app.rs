@@ -1175,8 +1175,8 @@ impl App {
     }
 
     /// Every repo known here or on GitHub that has `search` in its name, once
-    /// for each machine it may run on: the one typed in full first, known or
-    /// not, then those switched on.
+    /// for each machine it may run on: the one typed in full, those switched
+    /// on, the rest, and last a typed one that is not known.
     pub fn repo_choices<'a>(&'a self, typed: &'a str) -> Vec<(&'a str, &'a str)> {
         let known = [Tab::Lanes, Tab::Queue].map(|t| self.all(t));
         let known = known.into_iter().flatten().map(|r| str(r, "repo"));
@@ -1186,20 +1186,25 @@ impl App {
         let github = self.repos.iter().flatten().flatten();
         let github = github.map(|r| str(r, "full_name"));
         let (mut seen, search) = (HashSet::new(), typed.to_lowercase());
-        let whole = Some(typed).filter(|t| is_repo(t));
-        let names = known
+        let mut names: Vec<&str> = known
             .chain(github)
             .chain(on)
-            .chain(whole)
             .filter(|r| !r.is_empty() && r.to_lowercase().contains(&search))
-            .filter(|r| seen.insert(r.to_lowercase()));
+            .filter(|r| seen.insert(r.to_lowercase()))
+            .collect();
+        let new = is_repo(typed) && !names.iter().any(|r| r.eq_ignore_ascii_case(typed));
+        names.extend(new.then_some(typed));
         let mut choices: Vec<(&str, &str)> = names
+            .into_iter()
             .flat_map(|r| {
                 let may = |m: &&str| self.machines.may_run(r, Some(m)).is_ok();
                 self.all_machines().filter(may).map(move |m| (r, m))
             })
             .collect();
-        choices.sort_by_key(|(r, m)| (!r.eq_ignore_ascii_case(typed), !self.is_on(r, m)));
+        choices.sort_by_key(|(r, m)| match r.eq_ignore_ascii_case(typed) {
+            true => 3 * u8::from(new),
+            false => 2 - u8::from(self.is_on(r, m)),
+        });
         choices
     }
 

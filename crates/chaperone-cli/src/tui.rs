@@ -142,11 +142,8 @@ fn finish(left: Left) {
     eprintln!("chaperone: finishing {} write(s), ctrl-c stops", left.count);
     let _ = left.writes.join();
     for msg in left.rx.try_iter() {
-        if let Msg::Done {
-            result: Err(why), ..
-        } = msg
-        {
-            eprintln!("chaperone: {why}");
+        if let Msg::Done { result, .. } = msg {
+            eprintln!("chaperone: {}", result.unwrap_or_else(|why| why));
         }
     }
 }
