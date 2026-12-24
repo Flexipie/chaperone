@@ -27,7 +27,6 @@ pub const TRIES: u32 = 2;
 
 const APPROVES: &[&str] = &["yes", "ok", "approved"];
 
-/// The owner's word on how a queued item reaches its lane.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Mark {
     Direct,
@@ -346,7 +345,6 @@ impl Ledger {
         Ok((!released).then(|| ("planning", "being planned by its orchestrator".into())))
     }
 
-    /// Opens the cancelled work item that `spawn` would get back for `key`, which no lane can claim.
     pub fn queue_reopen(&self, actor: &Actor, key: &str) -> Checked<()> {
         if let Some(why) = finished(self.conn(), key.trim())? {
             return conflict(why);

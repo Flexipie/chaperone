@@ -22,8 +22,7 @@ const ANSWER: &str = "(SELECT min(id) FROM events WHERE lane_id = q.lane_id AND 
 const OWNERS: &str = "(json_extract(q.payload_json, '$.by') = 'owner'
     OR json_extract(q.payload_json, '$.reason') = 'question.one_way'
     OR EXISTS (SELECT 1 FROM events WHERE idempotency_key = 'decided:question:' || q.id))";
-/// Whether question `q`, or what handoff `q` lists as open, closed when its lane ended. A
-/// cancelled one that is reopened keeps it closed. Every reader and answer goes by this.
+/// `q` is a question, or a handoff that lists some. A reopened lane keeps its old ones closed.
 pub(crate) const CLOSED: &str = "(EXISTS (SELECT 1 FROM lanes WHERE id = q.lane_id
       AND status IN ('done', 'cancelled'))
     OR EXISTS (SELECT 1 FROM events WHERE lane_id = q.lane_id AND id > q.id
