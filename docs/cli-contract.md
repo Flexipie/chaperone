@@ -34,7 +34,7 @@ The env names stay `DAISY_*` because `spawn` and the skills already export them.
 readings first, then any older than 5 minutes. `n` lists the repos of `gh api user/repos` beside
 those the ledger knows, once per machine `[repos]` lets each run on, and the open issues of one as
 `issues` reads them, on this machine whichever one they are sent to. A line of text typed there is
-`draft`'s; for a repo on another machine it is refused.
+`draft`'s; for a repo on another machine it is that machine's `draft`, run there (#511).
 `g` runs `herdr agent focus`, or `herdr workspace focus`
 when the lane has no agent. While it is open it also runs `work sweep-merged` in a process of its
 own (agent `ui`, session `sweep`; not with `DAISY_CLI_READONLY=1`), when one is due: `queue run` and
@@ -58,8 +58,9 @@ What each of its actions is as a command (#510):
 Another machine's rows (Machines, below) are its last reading, with its age, and are read again every
 30 seconds while the UI is open. Its questions are answered here and its queue is changed here, as
 `queue --machine <name>` does; its limits and whether it is paused are its `queue next`, asked while
-Queue is open. Its lanes' pages, merges and
-terminals are not here. Writes run one at a time, and quitting finishes those under way first. Without `machines.toml` this machine is shown by its host name.
+Queue is open. A lane's page there is its `lane`, read when the page opens and every 30 seconds while it is open, and
+kept until the UI quits; `m` is `merge --machine <name>` with the commit the dialog shows as `--head`; `g` leaves the UI
+for a terminal on that machine, with its Herdr on the lane, and comes back when that ends (#511). Writes run one at a time, and quitting finishes those under way first. Without `machines.toml` this machine is shown by its host name.
 
 ## Envelope
 
@@ -115,13 +116,14 @@ machine = "laptop"        # this machine's name; `local` without the file
 [[remote]]
 machine = "server"
 ssh = "server.example"    # the host as ssh takes it
+terminal = "ssh"          # what `g` in the terminal UI connects with: `ssh` (default) or `mosh`
 
 [repos]                   # the machines a repo may run on; one left out: only this machine
 "owner/name" = ["laptop", "server"]
 ```
 
 A name is letters, digits, `.`, `_` and `-`. A file that does not fit is `invalid_input` for what
-reads it: `inbox`, `lanes`, `queue`, `answer` and the terminal UI. They run the other machine's own
+reads it: `inbox`, `lanes`, `queue`, `answer`, `lane` and `merge` with `--machine`, and the terminal UI. They run the other machine's own
 `chaperone` with `ssh -o BatchMode=yes -o ConnectTimeout=5`, from its non-login `PATH`, on its default ledger.
 
 `queue --machine <name> run` is `invalid_input`: each machine's own timer runs its queue; `queue on` takes the checkout's path on that machine.
@@ -139,6 +141,11 @@ command's agent and session, for at most 60 s. Its refusal is passed through, th
 One that does not answer is `runtime_unavailable` (exit 5) and nothing is recorded here: a question stays open.
 When the connection was lost after the machine took the write, the same command again replays an answer
 and is refused for a queue item it already has.
+
+`lane --machine <name>` waits at most 20 s and prints that machine's lane; nothing of it is kept.
+`merge --machine <name>` (#511) runs that machine's `merge` with the same flags, for at most 240 s: its ledger, its gates
+and its handoff head decide, and nothing is recorded here. When no answer came, the message says that it is not known whether
+the PR merged. The same command again is safe: a PR GitHub has merged at that head is only recorded.
 
 ## Lists
 
@@ -205,7 +212,7 @@ Every write except `migrate`, `hook` and `draft` also takes `--agent` and `--ses
 | `draft` | `--repo <owner/name or checkout> "<text>" \| --file <path>` | write to herdr, not the ledger |
 | `stats` | `--merged-since <date> \| --work <id>... [--scan-reverts]` | read (a write with `--scan-reverts`) |
 | `lanes` | `[--all] [--repo <owner/name>] [--live]` | read, unpaged; the ledger alone without `--live` |
-| `lane` | `<key or work id>` | read; a page of text unless `--format` is given |
+| `lane` | `<key or work id> [--machine <name>]` | read; a page of text unless `--format` is given |
 | `plans` | `[--json] [--max-age <secs>] [--local]` | read, unpaged, lines without `--json`; calls each AI tool, keeps the last readings beside the ledger |
 | `pipeline current` | | read, no ledger |
 | `pipeline limits` | `[--work <id>]` | read (the ledger only with `--work`) |
@@ -225,7 +232,7 @@ Every write except `migrate`, `hook` and `draft` also takes `--agent` and `--ses
 | `check prune` | | read, removes directories |
 | `verify` | `--work <id> [--smoke <script>]` | write |
 | `pr open` | `--work <id> [--title <t>] [--draft] [--ci-fix]` | write, pushes, calls gh |
-| `merge` | `--work <id> [--head <sha>] [--rating clean\|rework\|bad] [--by orchestrator\|owner]` | write, calls gh and herdr |
+| `merge` | `--work <id> [--machine <name>] [--head <sha>] [--rating clean\|rework\|bad] [--by orchestrator\|owner]` | write, calls gh and herdr |
 | `reviews record` | `--work <id> (--job <daisy job id> \| --none <why>)` | write |
 | `reviews get` | `<job id> [--wait] [--timeout-secs <n>]` (accepted for the path swap; a recorded job answers at once) | read |
 | `review eval` | `--repos <dir> [--set <file>] [--only <name>] [--runs <n>] [--pipeline <id>]` | read, runs review sessions |

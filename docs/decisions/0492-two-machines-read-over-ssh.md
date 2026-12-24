@@ -34,5 +34,8 @@ laptop alone, so a personal repo cannot land on the shared server by mistake.
   first list after a quiet night shows last evening's, says so, and the next one is new.
 - `--live` waits up to 20 s. `CHAPERONE_LOCAL=1` reads the laptop alone.
 - The two binaries may differ in version. A command the server's does not have counts as a failed read, with its message.
-- Rows from the server are data: they are printed, never run, and only the id the owner types goes back.
+- Rows from the server are data: they are printed, never run here. What goes back to it is what the owner picked: an id,
+  a commit, or the pane or workspace of a lane, each quoted.
+- A lane there is merged by the server's own `merge` (#511), so the rules hold in one ledger. When the link drops midway
+  the laptop does not know the outcome and says so; the same merge again records what GitHub has.
 - The server holds no key to the laptop. Whoever can write the owner's files on the server can change what its rows say.

@@ -11,6 +11,7 @@ mod view;
 
 use std::io::{Write, stdout};
 use std::path::Path;
+use std::process::Command;
 use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::thread;
@@ -20,9 +21,10 @@ use chaperone_core::ledger::Ledger;
 use ratatui::DefaultTerminal;
 use ratatui::crossterm::event::{
     self, DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture,
-    Event,
+    Event, MouseEventKind,
 };
-use ratatui::crossterm::execute;
+use ratatui::crossterm::terminal::{EnterAlternateScreen, enable_raw_mode};
+use ratatui::crossterm::{cursor, execute};
 use serde_json::Value;
 
 use crate::cli::ActorArgs;
@@ -35,7 +37,8 @@ use data::{Job, Read, Snapshot, Want};
 const SPINNER_TURN: Duration = Duration::from_millis(120);
 
 enum Msg {
-    Input(std::io::Result<Event>),
+    /// The next one is read once the sender is dropped.
+    Input(std::io::Result<Event>, Option<mpsc::Sender<()>>),
     Data(Box<Result<Snapshot, String>>),
     Machine(String),
     Done {
@@ -95,9 +98,17 @@ fn show(
         loop {
             let event = event::read();
             let last = event.is_err();
-            if input.send(Msg::Input(event)).is_err() || last {
+            // What a key or click opens has the keyboard to itself.
+            let acts = match &event {
+                Ok(Event::Mouse(mouse)) => matches!(mouse.kind, MouseEventKind::Down(_)),
+                event => event.is_ok(),
+            };
+            let (handled, wait) = mpsc::channel();
+            let msg = Msg::Input(event, acts.then_some(handled));
+            if input.send(msg).is_err() || last {
                 break;
             }
+            let _ = wait.recv();
         }
     });
     let (jobs, todo) = mpsc::channel::<(bool, Job)>();
@@ -169,26 +180,78 @@ fn drive(
             Err(RecvTimeoutError::Disconnected) => break,
         };
         while let Some(msg) = next {
-            let page = app.page;
+            let page = app.page.clone();
             match msg {
-                Msg::Input(event) => {
+                Msg::Input(event, _handled) => {
                     if let Some(job) = app.on(event?) {
                         let _ = jobs.send((!app.busy, job));
                     }
+                    if let Some((machine, there)) = app.visit.take() {
+                        visit(terminal, &machine, &there, || {
+                            if let Ok(msg) = rx.recv_timeout(SPINNER_TURN) {
+                                take(app, msg, want);
+                            }
+                        })?;
+                    }
                 }
-                Msg::Data(data) => app.load(*data),
-                Msg::Machine(name) => app.host = name,
-                Msg::Done { aside, result } => {
-                    app.done(aside, result);
-                    let _ = want.send(Want::Reread);
-                }
-                Msg::Found(read, rows) => app.found(read, rows),
+                msg => take(app, msg, want),
             }
             if app.page != page {
-                let _ = want.send(Want::Page(app.page));
+                let _ = want.send(Want::Page(app.page_here()));
             }
             next = rx.try_recv().ok();
         }
     }
     Ok(())
+}
+
+fn take(app: &mut App, msg: Msg, want: &mpsc::Sender<Want>) {
+    match msg {
+        Msg::Input(..) => {}
+        Msg::Data(data) => app.load(*data),
+        Msg::Machine(name) => app.host = name,
+        Msg::Done { aside, result } => {
+            app.done(aside, result);
+            let _ = want.send(Want::Reread);
+        }
+        Msg::Found(read, rows) => app.found(read, rows),
+    }
+}
+
+fn visit(
+    terminal: &mut DefaultTerminal,
+    machine: &str,
+    there: &Command,
+    mut meanwhile: impl FnMut(),
+) -> std::io::Result<()> {
+    execute!(stdout(), DisableMouseCapture, DisableBracketedPaste)?;
+    ratatui::restore();
+    execute!(stdout(), cursor::Show)?;
+    println!("chaperone: opening {machine}");
+    // Job control: ctrl-c reaches the terminal's own group, never this process.
+    let apart = "set -m; trap : INT; \"$@\"; ended=$?; set +m; exit $ended";
+    let mut shell = Command::new("sh");
+    shell.args(["-c", apart, "sh"]);
+    let mut child = shell
+        .arg(there.get_program())
+        .args(there.get_args())
+        .spawn()?;
+    let status = loop {
+        match child.try_wait()? {
+            Some(status) => break status,
+            None => meanwhile(),
+        }
+    };
+    enable_raw_mode()?;
+    if !status.success() {
+        print!("chaperone: the terminal on {machine} ended ({status}). Enter goes back\r\n");
+        while !matches!(event::read()?, Event::Key(_)) {}
+    }
+    let screen = (
+        EnterAlternateScreen,
+        EnableMouseCapture,
+        EnableBracketedPaste,
+    );
+    execute!(stdout(), screen.0, screen.1, screen.2)?;
+    terminal.clear()
 }

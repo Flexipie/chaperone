@@ -13,7 +13,7 @@ use serde_json::{Value, json};
 use crate::checks::refuse;
 use crate::cli::QueueCmd;
 use crate::lanes::in_repo;
-use crate::machines::{Machines, QUEUE};
+use crate::machines::{Machines, QUEUE, argv};
 use crate::orchestrate;
 use crate::output::{CliError, ErrorBody, Meta, Outcome};
 use crate::work::{items, one, resolve_repo, sweep_due, sweep_merged};
@@ -288,17 +288,4 @@ fn last_line(out: &[u8]) -> String {
 fn same_reason(a: &str, b: &str) -> bool {
     let words = |s: &str| s.replace(|c: char| c.is_ascii_digit(), "");
     words(a) == words(b)
-}
-
-/// This command's own words but for `--db`, `--machine` and `--format`, for another
-/// machine's chaperone.
-fn argv() -> Vec<String> {
-    let (mut args, mut words) = (Vec::new(), std::env::args().skip(1));
-    while let Some(word) = words.next() {
-        match word.split_once('=').map_or(&*word, |(flag, _)| flag) {
-            "--db" | "--machine" | "--format" => drop((!word.contains('=')).then(|| words.next())),
-            _ => args.push(word),
-        }
-    }
-    args
 }

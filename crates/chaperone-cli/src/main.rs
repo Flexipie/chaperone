@@ -122,7 +122,10 @@ fn run(cli: Cli, text: bool, meta: &mut Meta) -> Result<Outcome, CliError> {
             let ledger = Ledger::open(&path)?;
             lanes::run(&ledger, &machines, all, repo.as_deref(), live, meta)
         }
-        Cmd::Lane { lane } => lane::run(&Ledger::open(&path)?, &path, &lane, text),
+        Cmd::Lane { lane, machine } => match Machines::named(&path, machine.as_deref())? {
+            Some((_, remote)) => lane::there(&remote, &lane, text),
+            None => lane::run(&Ledger::open(&path)?, &path, &lane, text),
+        },
         Cmd::Plans {
             json,
             max_age,
@@ -145,11 +148,19 @@ fn run(cli: Cli, text: bool, meta: &mut Meta) -> Result<Outcome, CliError> {
         }
         Cmd::Merge {
             work,
+            machine,
             head,
             rating,
             by,
             actor,
         } => {
+            if let Some((machines, remote)) = Machines::named(&path, machine.as_deref())? {
+                let merged = remote.merge(&machines::argv())?;
+                for view in [machines::INBOX, machines::LANES] {
+                    let _ = machines.refresh(view);
+                }
+                return Ok(Outcome::One(merged));
+            }
             let ledger = Ledger::open(&path)?;
             checks::merge(
                 &ledger,

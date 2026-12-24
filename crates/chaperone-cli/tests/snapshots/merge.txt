@@ -6,6 +6,7 @@ Options:
       --db <DB>            Path to the ledger (defaults to chaperone/ledger.db in the user data dir)
       --work <WORK>        
       --format <FORMAT>    Output format: json is one {ok, data, meta} object; jsonl is one item per line followed by a trailer that is the only line with an `ok` key [default: json] [possible values: json, jsonl]
+      --machine <MACHINE>  The machine whose lane it is, by its name in machines.toml (default: this one). Its own chaperone merges, by its own ledger
       --head <HEAD>        The head you confirm (default: the lane's handoff head)
       --rating <RATING>    Rate the lane once merged, as `work rate` does [possible values: clean, rework, bad]
       --by <BY>            Who you act as (default: owner). The orchestrator, which --agent orchestrator always is, is refused above the base profile's `[risk] orchestrator` tier (low without one) [possible values: orchestrator, owner]

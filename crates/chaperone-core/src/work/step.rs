@@ -2,16 +2,16 @@
 //! `next_action` (cli-contract.md, `lanes`).
 
 use rusqlite::{Connection, params};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use super::WorkItem;
 use crate::ledger::LedgerError;
 
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Progress {
     /// `queued`, `claimed`, `building`, `checking`, `in review`, `ready`,
     /// `merged`, `done` (with no merge) or `cancelled`.
-    pub step: &'static str,
+    pub step: String,
     /// The complete reviews of the current PR's work, None before the first.
     pub review_round: Option<i64>,
     /// The newest event a session that has held the lane wrote, or its
@@ -69,7 +69,7 @@ pub(super) fn progress(
             |r| Ok((r.get(0)?, r.get(1)?)),
         )?;
     Ok(Progress {
-        step,
+        step: step.into(),
         review_round: Some(reviews).filter(|n| *n > 0),
         last_activity_at,
         quiet_h,

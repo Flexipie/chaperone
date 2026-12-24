@@ -17,7 +17,7 @@ use chaperone_core::work::LaneStory;
 use serde_json::{Value, json};
 
 use crate::cli::ActorArgs;
-use crate::machines::{INBOX, LANES, Machines, QUEUE};
+use crate::machines::{INBOX, LANES, Machines, QUEUE, View};
 use crate::output::{CliError, ErrorBody, Outcome};
 use crate::{checks, inbox, issues, lanes, orchestrate, plans, work};
 
@@ -184,6 +184,7 @@ pub enum Read {
     Issues(String),
     /// What `queue next` says on another machine.
     State(String),
+    Lane(String, i64),
     /// Every account, by its last reading when that is at most so many seconds old.
     Plans(u32),
 }
@@ -210,6 +211,13 @@ impl Read {
                 });
                 Ok(vec![asked.map_err(|e| ErrorBody::from_cli(&e).message)?])
             }
+            Read::Lane(machine, work) => {
+                let asked = machines.remote(Some(machine)).and_then(|r| match r {
+                    Some(remote) => remote.lane(&work.to_string()),
+                    None => Ok(Value::Null),
+                });
+                Ok(vec![asked.map_err(|e| ErrorBody::from_cli(&e).message)?])
+            }
             Read::Plans(max_age) => {
                 let rows = Ledger::open(db)
                     .map_err(CliError::from)
@@ -232,14 +240,18 @@ pub fn machine() -> String {
 /// Keeps the other machines' readings new while the screen is open.
 pub fn follow_machines(machines: &Machines) {
     loop {
-        thread::scope(|s| {
-            for (view, args) in [INBOX, LANES, QUEUE] {
-                let args: Vec<String> = args.iter().map(|a| a.to_string()).collect();
-                s.spawn(move || machines.reread(view, &args));
-            }
-        });
+        reread(machines, &[INBOX, LANES, QUEUE]);
         thread::sleep(REREAD_MACHINES);
     }
+}
+
+fn reread(machines: &Machines, views: &[View]) {
+    thread::scope(|s| {
+        for (view, args) in views {
+            let args: Vec<String> = args.iter().map(|a| a.to_string()).collect();
+            s.spawn(move || machines.reread(view, &args));
+        }
+    });
 }
 
 #[derive(Debug, PartialEq)]
@@ -250,6 +262,7 @@ pub enum Job {
         text: String,
     },
     Merge {
+        machine: Option<String>,
         work: i64,
         head: String,
     },
@@ -264,6 +277,7 @@ pub enum Job {
         label: Option<String>,
     },
     Write {
+        machine: Option<String>,
         repo: String,
         text: String,
     },
@@ -311,12 +325,28 @@ impl Job {
                     Some(why) => format!("Answered, not yet read: {why}"),
                 })
             }
-            Job::Merge { work, head } => {
+            Job::Merge {
+                machine,
+                work,
+                head,
+            } => {
                 let (ledger, actor) = (open("merge")?, owner.or_owner());
-                let out = checks::merge(&ledger, db, work, Some(head), None, None, &actor);
-                let out = one(out.map_err(said)?);
+                let machines = Machines::load(db).map_err(said)?;
+                let (out, on) = match machines.remote(machine.as_deref()).map_err(said)? {
+                    Some(remote) => {
+                        let (work, head) = (format!("--work={work}"), format!("--head={head}"));
+                        let args = as_actor(vec!["merge", &work, &head], "--agent", &actor);
+                        let out = remote.merge(&args).map_err(said)?;
+                        reread(&machines, &[INBOX, LANES]);
+                        (out, format!(" on {}", machine.unwrap_or_default()))
+                    }
+                    None => {
+                        let out = checks::merge(&ledger, db, work, Some(head), None, None, &actor);
+                        (one(out.map_err(said)?), String::new())
+                    }
+                };
                 let mut said = match out["merge_sha"].as_str() {
-                    Some(sha) => format!("Merged {} as {}", str(&out, "pr"), short(sha)),
+                    Some(sha) => format!("Merged {} as {}{on}", str(&out, "pr"), short(sha)),
                     None => format!("{} is in GitHub's merge queue", str(&out, "pr")),
                 };
                 if let Some(why) = out["tell_error"].as_str() {
@@ -376,12 +406,19 @@ impl Job {
                     _ => Ok(format!("Sent {sent} issues to the queue{on}")),
                 }
             }
-            Job::Write { repo, text } => {
+            Job::Write {
+                machine,
+                repo,
+                text,
+            } => {
                 if read_only {
                     return Err(said(CliError::ReadOnly("write to the orchestrator")));
                 }
-                let (agents, _) = lanes::herdr_agents()?;
-                tell_orchestrator(&agents, &repo, &text)?;
+                let machines = Machines::load(db).map_err(said)?;
+                match machines.remote(machine.as_deref()).map_err(said)? {
+                    Some(remote) => drop(remote.tell(&repo, &text).map_err(said)?),
+                    None => tell_orchestrator(&lanes::herdr_agents()?.0, &repo, &text)?,
+                }
                 Ok(
                     "Its orchestrator has it, and asks you in its terminal before it files any"
                         .into(),
@@ -465,17 +502,12 @@ impl Queue {
             here(&self.ledger, &self.who)??;
             return Ok(());
         };
-        let mut args = vec!["queue"];
-        args.extend(words);
+        let args = [&["queue"], words].concat();
         let agent = match words[0] {
             "add" => "--actor-agent",
             _ => "--agent",
         };
-        for (flag, value) in [(agent, &self.who.agent), ("--session", &self.who.session)] {
-            args.extend(value.iter().flat_map(|v| [flag, v]));
-        }
-        let args: Vec<String> = args.into_iter().map(String::from).collect();
-        remote.write(&args).map(drop)
+        remote.write(&as_actor(args, agent, &self.who)).map(drop)
     }
 
     /// Reads the other machine's rows again, so the screen shows the write.
@@ -484,10 +516,16 @@ impl Queue {
         let Some(name) = &self.machine else {
             return String::new();
         };
-        let args: Vec<String> = QUEUE.1.iter().map(|a| a.to_string()).collect();
-        self.machines.reread(QUEUE.0, &args);
+        reread(&self.machines, &[QUEUE]);
         format!(" on {name}")
     }
+}
+
+fn as_actor<'a>(mut args: Vec<&'a str>, agent: &'a str, who: &'a Actor) -> Vec<String> {
+    for (flag, value) in [(agent, &who.agent), ("--session", &who.session)] {
+        args.extend(value.iter().flat_map(|v| [flag, v]));
+    }
+    args.into_iter().map(String::from).collect()
 }
 
 /// Prompts the repo's orchestrator session (#491) with the owner's line.

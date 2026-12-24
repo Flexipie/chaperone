@@ -275,6 +275,10 @@ pub enum Cmd {
         /// The work id, or the tracker key in any case (owner/repo#N,
         /// CORE-123): of several lanes on one key, the newest not cancelled
         lane: String,
+        /// The machine whose lane it is, by its name in machines.toml
+        /// (default: this one)
+        #[arg(long)]
+        machine: Option<String>,
     },
     /// On lean6, first and before the lane's first review, `tidy`: the
     /// comments the change adds that should go or shrink and the doc lines it
@@ -313,6 +317,10 @@ pub enum Cmd {
     Merge {
         #[arg(long)]
         work: i64,
+        /// The machine whose lane it is, by its name in machines.toml
+        /// (default: this one). Its own chaperone merges, by its own ledger
+        #[arg(long)]
+        machine: Option<String>,
         /// The head you confirm (default: the lane's handoff head)
         #[arg(long)]
         head: Option<String>,

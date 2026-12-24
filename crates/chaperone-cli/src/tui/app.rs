@@ -1,9 +1,11 @@
 //! The screen's state, and what each key and click does to it.
 
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::process::Command;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use chaperone_core::work::LaneStory;
 use ratatui::crossterm::event::{
     Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEventKind,
 };
@@ -310,6 +312,13 @@ pub struct Issue {
 }
 
 #[derive(Default)]
+pub struct Page {
+    pub story: Option<(Box<LaneStory>, Instant)>,
+    pub error: Option<String>,
+    asked: Option<Instant>,
+}
+
+#[derive(Default)]
 pub struct App {
     pub data: Option<Snapshot>,
     pub stale: Option<(String, Instant)>,
@@ -317,8 +326,10 @@ pub struct App {
     selected: [usize; 4],
     pub top: [usize; 4],
     pub follow: bool,
-    pub page: Option<i64>,
+    pub page: Option<(String, i64)>,
     pub page_top: usize,
+    pub pages: HashMap<(String, i64), Page>,
+    pub visit: Option<(String, Command)>,
     pub filter: String,
     pub typing: bool,
     pub repo: Option<String>,
@@ -456,21 +467,27 @@ impl App {
         (machine != self.machine).then(|| machine.into())
     }
 
-    pub fn here(&self, work: i64) -> LaneId<'_> {
-        (&self.machine, work)
-    }
-
     /// The lane whose page is open, else the selected one's.
-    fn at(&self) -> Option<LaneId<'_>> {
+    pub fn at(&self) -> Option<LaneId<'_>> {
         let row = || lane_id(self.rows(self.tab).get(self.selected())?);
-        self.page.map(|work| self.here(work)).or_else(row)
+        let page = self.page.as_ref().map(|(m, work)| (m.as_str(), *work));
+        page.or_else(row)
     }
 
-    /// [`App::at`] when it is this machine's: only its ledger has the page, the
-    /// merge and the terminal.
-    pub fn work(&self) -> Option<i64> {
-        let (machine, work) = self.at()?;
-        (machine == self.machine).then_some(work)
+    pub fn page_here(&self) -> Option<i64> {
+        let page = self.page.as_ref().filter(|(m, _)| *m == self.machine);
+        page.map(|(_, work)| *work)
+    }
+
+    pub fn story(&self) -> Option<Result<&LaneStory, &str>> {
+        if let Some(work) = self.page_here() {
+            let page = self.data.as_ref()?.page.as_ref();
+            let (_, story) = page.filter(|p| p.0 == work)?;
+            return Some(story.as_deref().map_err(String::as_str));
+        }
+        let page = self.pages.get(self.page.as_ref()?)?;
+        let story = page.story.as_ref().map(|(story, _)| Ok(&**story));
+        story.or(page.error.as_deref().map(Err))
     }
 
     /// The inbox row `act` acts on: the selected one, else any of its lane's.
@@ -483,9 +500,11 @@ impl App {
         let rows = || self.rows(Tab::Inbox).get(self.selected()).copied();
         let selected = listed.then(rows).flatten();
         let of_lane = self.at().into_iter().flat_map(|l| self.asks_of(l));
-        let may = act != Act::Merge || self.work().is_some();
+        // Another machine's inbox and lanes are read apart: a merge needs both.
+        let may =
+            |r: &Value| act != Act::Merge || lane_id(r).is_some_and(|l| self.lane(l).is_some());
         (selected.into_iter().chain(of_lane))
-            .find(|r| may && r["group"] == group && r["state"] == state)
+            .find(|r| may(r) && r["group"] == group && r["state"] == state)
     }
 
     fn on_queue_stop(&self) -> bool {
@@ -521,12 +540,10 @@ impl App {
 
     pub fn offers(&self, act: Act) -> bool {
         match act {
-            Act::Open => self.page.is_none() && (self.work().is_some() || self.on_queue_stop()),
+            Act::Open => self.page.is_none() && (self.at().is_some() || self.on_queue_stop()),
             Act::Back => self.page.is_some() || self.filtered(),
             Act::Answer | Act::Merge => self.item(act).is_some(),
-            Act::Jump => self
-                .work()
-                .is_some_and(|w| self.lane(self.here(w)).is_some()),
+            Act::Jump => self.at().is_some_and(|l| self.lane(l).is_some()),
             Act::Earlier | Act::Later | Act::Remove => self.queued().is_some(),
             Act::Pause | Act::Limits => self.tab == Tab::Queue && self.data.is_some(),
             Act::Filter | Act::Repo => self.page.is_none() && self.tab != Tab::Usage,
@@ -552,6 +569,7 @@ impl App {
         self.busy
             || reads
             || self.data.is_none()
+            || (self.page.is_some() && self.story().is_none())
             || (lanes && self.rows(Tab::Lanes).iter().any(working))
     }
 
@@ -585,6 +603,7 @@ impl App {
     /// `aside`: no open dialog waits for it.
     pub fn done(&mut self, aside: bool, result: Result<String, String>) {
         self.others_read.clear();
+        self.pages.values_mut().for_each(|p| p.asked = None);
         if let (Some(Some((machine, paused))), Ok(_)) = (self.writing.pop_front(), &result) {
             let state = match machine == self.machine {
                 true => self.data.as_mut().map(|d| &mut d.state),
@@ -648,7 +667,7 @@ impl App {
         if matches!(self.dialog, Some(Dialog::New(_) | Dialog::Limits { .. })) {
             return self.pick(|at| if down { at + 3 } else { at.saturating_sub(3) });
         }
-        let top = match (&self.dialog, self.page) {
+        let top = match (&self.dialog, &self.page) {
             (Some(_), _) => &mut self.dialog_top,
             (None, Some(_)) => &mut self.page_top,
             (None, None) => &mut self.top[self.tab as usize],
@@ -845,15 +864,13 @@ impl App {
             Act::Next => return self.act(Act::Show(TABS[(self.tab as usize + 1) % 4])),
             Act::Previous => return self.act(Act::Show(TABS[(self.tab as usize + 3) % 4])),
             Act::Show(tab) => (self.tab, self.page) = (tab, None),
-            Act::Open | Act::Merge | Act::Jump if self.at().is_some() && self.work().is_none() => {
-                let machine = self.at()?.0;
-                let why = format!("This lane is on {machine}: open Chaperone there");
-                self.toast = Some((Err(why), Instant::now()));
-            }
             Act::Open if self.on_queue_stop() => {
                 return self.act(Act::Show(Tab::Queue));
             }
-            Act::Open if self.page.is_none() => (self.page, self.page_top) = (self.work(), 0),
+            Act::Open if self.page.is_none() => {
+                let lane = self.at().map(|(machine, work)| (machine.into(), work));
+                (self.page, self.page_top) = (lane, 0);
+            }
             Act::Open => {}
             Act::Back if self.page.is_some() => self.page = None,
             Act::Back => {
@@ -892,6 +909,11 @@ impl App {
                 let lane = self.lane(self.at()?)?;
                 let pane = lane["pane"].as_str().map(String::from);
                 let workspace = str(lane, "workspace").to_string();
+                let machine = str(lane, "machine").to_string();
+                if let Ok(Some(remote)) = self.machines.remote(Some(&machine)) {
+                    self.visit = Some((machine, remote.herdr(pane.as_deref(), &workspace)));
+                    return None;
+                }
                 self.toast = Some((Ok("Asking Herdr".into()), Instant::now()));
                 return Some(Job::Jump { pane, workspace });
             }
@@ -947,12 +969,7 @@ impl App {
                 if let Some(Dialog::New(new)) = &mut self.dialog
                     && new.step == Step::Issues
                 {
-                    self.error = (new.machine != self.machine).then(|| {
-                        format!("Its orchestrator is on {}: write to it there", new.machine)
-                    });
-                    if self.error.is_none() {
-                        new.step = Step::Write;
-                    }
+                    (self.error, new.step) = (None, Step::Write);
                 }
             }
             Act::Suggest => self.suggest(),
@@ -969,6 +986,7 @@ impl App {
                         (!text.is_empty()).then_some(Job::Answer { machine, id, text })
                     }
                     Some(Dialog::Merge { row, lane }) => Some(Job::Merge {
+                        machine: self.other(str(row, "machine")),
                         work: row["work_id"].as_i64()?,
                         head: str(&lane["handoff"]["handoff"], "commit").into(),
                     }),
@@ -1326,6 +1344,7 @@ impl App {
                 label: Some(typed).filter(|l| !l.is_empty()),
             }),
             Step::Write => (!typed.is_empty()).then(|| Job::Write {
+                machine: self.other(&new.machine),
                 repo: new.repo.clone(),
                 text: typed,
             }),
@@ -1337,7 +1356,7 @@ impl App {
             && match read {
                 Read::Repos => self.repos.is_none(),
                 Read::Issues(repo) => !self.issues.contains_key(repo),
-                Read::Plans(_) | Read::State(_) => true,
+                Read::Plans(_) | Read::State(_) | Read::Lane(..) => true,
             }
     }
 
@@ -1380,6 +1399,13 @@ impl App {
             };
             let due = self.machines.others().filter(due);
             wants.extend(due.map(|m| Read::State(m.into())));
+        }
+        if let Some((machine, work)) = self.page.as_ref().filter(|(m, _)| *m != self.machine) {
+            let asked = self.pages.get(&(machine.clone(), *work));
+            let asked = asked.and_then(|p| p.asked);
+            if asked.is_none_or(|t| t.elapsed() > REREAD_STATES) {
+                wants.push(Read::Lane(machine.clone(), *work));
+            }
         }
         if self.tab == Tab::Usage && !self.reading_plans() {
             let due = self.plans_read.is_none_or(|t| t.elapsed() > REREAD_PLANS);
@@ -1458,6 +1484,17 @@ impl App {
                 match rows {
                     Ok(mut rows) => *state = rows.pop().unwrap_or_default(),
                     Err(why) => state["error"] = why.into(),
+                }
+            }
+            Read::Lane(ref machine, work) => {
+                self.asked.remove(&read);
+                let page = self.pages.entry((machine.clone(), work)).or_default();
+                page.asked = Some(Instant::now());
+                let data = rows.map(|mut rows| rows.pop().unwrap_or_default());
+                let story = data.and_then(crate::lane::story);
+                page.error = story.as_ref().err().cloned();
+                if let Ok(story) = story {
+                    page.story = Some((Box::new(story), Instant::now()));
                 }
             }
             Read::Plans(max_age) => {

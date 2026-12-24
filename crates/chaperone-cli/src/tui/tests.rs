@@ -1,7 +1,7 @@
 use std::path::Path;
 use std::sync::Arc;
 
-use chaperone_core::ledger::{Actor, Ledger};
+use chaperone_core::ledger::{Actor, Evidence, Ledger};
 use chaperone_core::work::{ClaimInput, CreateInput};
 use ratatui::Terminal;
 use ratatui::backend::TestBackend;
@@ -129,6 +129,7 @@ fn a_question_answered_elsewhere_keeps_the_typed_text_and_shows_the_first_answer
     .run(&db, &owner(), true);
     assert!(read_only.unwrap_err().contains("answer"));
     let merge = Job::Merge {
+        machine: None,
         work,
         head: "abc1234".into(),
     }
@@ -160,9 +161,9 @@ fn a_lane_that_leaves_moves_the_selection_and_its_open_page_says_so() {
     let mut app = app(vec![question(1, "q")], lanes(&[1, 2, 3]));
     app.tab = Tab::Lanes;
     press(&mut app, KeyCode::End);
-    assert_eq!(app.work(), Some(3));
+    assert_eq!(app.at(), Some(("", 3)));
     app.load(Ok(rows(vec![], lanes(&[2, 3]))));
-    assert_eq!(app.work(), Some(3), "the same lane stays selected");
+    assert_eq!(app.at(), Some(("", 3)), "the same lane stays selected");
     press(&mut app, KeyCode::Enter);
     let page = Some((3, Err("work item 3 not found".into())));
     app.load(Ok(Snapshot {
@@ -178,7 +179,7 @@ fn a_lane_that_leaves_moves_the_selection_and_its_open_page_says_so() {
         assert_eq!(press(&mut app, KeyCode::Char(key)), None);
     }
     press(&mut app, KeyCode::Esc);
-    assert_eq!(app.work(), None);
+    assert_eq!(app.at(), None);
     assert!(
         screen(&mut app, 80, 24)
             .join("")
@@ -282,6 +283,7 @@ fn a_merge_needs_its_confirm_key_and_names_the_commit_shown() {
     assert_eq!(press(&mut app, KeyCode::Char('y')), None);
     press(&mut app, KeyCode::Char('m'));
     let merge = Job::Merge {
+        machine: None,
         work: 1,
         head: "abc1234def".into(),
     };
@@ -363,7 +365,7 @@ fn a_ready_lane_with_a_question_merges_from_its_page() {
     let mut asked = question(1, "for the orchestrator?");
     asked["to"] = json!("orchestrator");
     let mut app = app(vec![asked, ready(1)], vec![lane(1, "t", "idle")]);
-    app.page = Some(1);
+    app.page = Some((String::new(), 1));
     press(&mut app, KeyCode::Char('m'));
     assert!(matches!(app.dialog, Some(Dialog::Merge { .. })));
 }
@@ -419,9 +421,9 @@ fn the_selection_stays_on_a_lane_that_goes_from_stuck_to_ready() {
     let mut app = app(vec![ready(1), b.clone(), c, d.clone()], vec![]);
     press(&mut app, KeyCode::Down);
     press(&mut app, KeyCode::Down);
-    assert_eq!(app.work(), Some(3));
+    assert_eq!(app.at(), Some(("", 3)));
     app.load(Ok(rows(vec![ready(1), ready(3), b, d], vec![])));
-    assert_eq!(app.work(), Some(3));
+    assert_eq!(app.at(), Some(("", 3)));
 }
 
 #[test]
@@ -452,11 +454,6 @@ fn the_same_work_id_on_two_machines_is_two_lanes() {
         "live, server 2m ago",
     ] {
         assert!(shown.contains(part), "no {part}: {shown}");
-    }
-    for key in [KeyCode::Enter, KeyCode::Char('m'), KeyCode::Char('g')] {
-        assert_eq!(press(&mut app, key), None);
-        assert!(app.page.is_none() && app.dialog.is_none());
-        assert!(matches!(&app.toast, Some((Err(why), _)) if why.contains("on server")));
     }
     press(&mut app, KeyCode::Char('2'));
     press(&mut app, KeyCode::Char('a'));
@@ -710,8 +707,12 @@ fn text_for_no_waiting_orchestrator_is_refused_and_stays() {
     )));
     type_text(&mut app, "faster search");
     let job = press(&mut app, KeyCode::Enter);
-    let (repo, text) = ("o/r".to_string(), "faster search".to_string());
-    assert_eq!(job, Some(Job::Write { repo, text }));
+    let write = Job::Write {
+        machine: None,
+        repo: "o/r".into(),
+        text: "faster search".into(),
+    };
+    assert_eq!(job, Some(write));
     let busy = json!([{"name": "orch-o-r", "agent_status": "working"}]);
     for (agents, why) in [(json!([]), "No orchestrator of o/r"), (busy, "is working")] {
         let refused = tell_orchestrator(&agents, "o/r", "faster search").unwrap_err();
@@ -890,6 +891,92 @@ fn typed_text_wraps_between_words_with_the_cursor_after_what_is_typed() {
     assert!(before.ends_with("drops"), "{row}");
 }
 
+#[test]
+fn another_machines_lane_opens_merges_and_shows_its_terminal() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = two_machines(dir.path());
+    let mut held = lane(1, "t", "idle");
+    held["handoff"] = json!({"handoff": {"commit": "abc1234def"}});
+    app.load(Ok(Snapshot {
+        inbox: vec![on("server", ready(1)), on("laptop", question(1, "near?"))],
+        lanes: vec![
+            on("laptop", lane(1, "near", "idle")),
+            on("server", held.clone()),
+        ],
+        ..Snapshot::default()
+    }));
+    app.tab = Tab::Inbox;
+    press(&mut app, KeyCode::Enter);
+    let read = Read::Lane("server".into(), 1);
+    assert_eq!(app.wants(), std::slice::from_ref(&read));
+    assert_eq!(app.wants(), []);
+    let shown = |app: &mut App| screen(app, 100, 40).join("\n");
+    assert!(shown(&mut app).contains("Reading the lane"));
+    app.found(read.clone(), Err("server did not answer: no route".into()));
+    assert!(shown(&mut app).contains("cannot be read: server did not answer: no route"));
+
+    let ledger = Ledger::open_and_migrate(&dir.path().join("ledger.db")).unwrap();
+    let who = Actor {
+        agent: Some("lane".into()),
+        session: Some("lane".into()),
+    };
+    let new = CreateInput {
+        title: "distant".into(),
+        kind: "code".into(),
+        pr_flow: "pr".into(),
+        ..CreateInput::default()
+    };
+    ledger
+        .work_create(&who, &new, None, false)
+        .unwrap()
+        .unwrap();
+    let evidence = Evidence::beside(&dir.path().join("ledger.db"));
+    let story = ledger.lane_story("1", &ledger.now().unwrap(), &evidence);
+    let story = json!(story.unwrap().unwrap());
+    app.found(read.clone(), Ok(vec![story]));
+    app.found(read, Err("server did not answer: no route".into()));
+    let page = shown(&mut app);
+    for part in ["work 1 on server  distant", "under 1m ago, then server did"] {
+        assert!(page.contains(part), "no {part}: {page}");
+    }
+    assert!(!page.contains("near?"), "{page}");
+
+    press(&mut app, KeyCode::Char('m'));
+    let asked = shown(&mut app);
+    assert!(
+        asked.contains("Merge o/r#9 on server?") && asked.contains("abc1234"),
+        "{asked}"
+    );
+    let merge = Job::Merge {
+        machine: Some("server".into()),
+        work: 1,
+        head: "abc1234def".into(),
+    };
+    assert_eq!(press(&mut app, KeyCode::Char('y')), Some(merge));
+    app.done(false, Ok("Merged".into()));
+
+    assert_eq!(press(&mut app, KeyCode::Char('g')), None);
+    let (machine, there) = app.visit.take().unwrap();
+    assert_eq!((&*machine, there.get_program()), ("server", "ssh".as_ref()));
+    let words: Vec<_> = there.get_args().collect();
+    let focus = "herdr workspace focus 'w1' >/dev/null && herdr";
+    assert_eq!(words[words.len() - 2..], ["h", focus]);
+    let file = dir.path().join("machines.toml");
+    let config = std::fs::read_to_string(&file).unwrap();
+    std::fs::write(
+        &file,
+        config.replace("ssh = 'h'", "ssh = 'h'\nterminal = 'mosh'"),
+    )
+    .unwrap();
+    app.machines = Arc::new(Machines::load(&dir.path().join("ledger.db")).unwrap());
+    press(&mut app, KeyCode::Char('g'));
+    let there = app.visit.take().unwrap().1;
+    assert_eq!(there.get_program(), "mosh");
+    let words: Vec<_> = there.get_args().map(|w| w.to_str().unwrap()).collect();
+    assert_eq!(words[..4], ["--", "h", "sh", "-c"]);
+    assert!(words[4].starts_with(focus) && words[4].contains("Enter goes back"));
+}
+
 /// The Queue tab over laptop and server, `o/both` allowed on both.
 fn two_machines(dir: &Path) -> App {
     let config = "machine = 'laptop'\n[[remote]]\nmachine = 'server'\nssh = 'h'\n\
@@ -1001,7 +1088,15 @@ fn a_repo_is_offered_once_for_each_machine_it_may_run_on() {
         KeyCode::Char('t'),
         KeyModifiers::CONTROL,
     )));
-    assert!(app.error.as_ref().unwrap().contains("is on server"));
+    type_text(&mut app, "faster");
+    let write = Job::Write {
+        machine: Some("server".into()),
+        repo: "o/far".into(),
+        text: "faster".into(),
+    };
+    assert_eq!(press(&mut app, KeyCode::Enter), Some(write));
+    app.done(false, Err("server: No orchestrator of o/far".into()));
+    press(&mut app, KeyCode::Esc);
     let mut far = listed(vec![]).unwrap();
     far[0]["prefix"] = json!("o/far#");
     app.found(Read::Issues("o/far".into()), Ok(far));

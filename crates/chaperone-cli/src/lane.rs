@@ -9,6 +9,7 @@ use chaperone_core::ledger::{Evidence, Ledger};
 use chaperone_core::work::LaneStory;
 use serde_json::Value;
 
+use crate::machines::Remote;
 use crate::output::{self, CliError, Outcome};
 
 pub fn run(ledger: &Ledger, db: &Path, lane: &str, text: bool) -> Result<Outcome, CliError> {
@@ -17,6 +18,19 @@ pub fn run(ledger: &Ledger, db: &Path, lane: &str, text: bool) -> Result<Outcome
         return Ok(output::write_text(&page(&story)));
     }
     crate::work::one(&story)
+}
+
+pub fn there(remote: &Remote, lane: &str, text: bool) -> Result<Outcome, CliError> {
+    let data = remote.lane(lane)?;
+    if text {
+        let story = story(data).map_err(CliError::Internal)?;
+        return Ok(output::write_text(&page(&story)));
+    }
+    Ok(Outcome::One(data))
+}
+
+pub fn story(data: Value) -> Result<LaneStory, String> {
+    serde_json::from_value(data).map_err(|e| format!("its chaperone prints another lane page: {e}"))
 }
 
 fn page(s: &LaneStory) -> String {

@@ -73,8 +73,8 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
             None => format!("{} Reading the ledger", spinner(app.frame)),
         };
         ui.middle(body, &text);
-    } else if let Some(work) = app.page {
-        page_top = ui.page(app, work, body);
+    } else if app.page.is_some() {
+        page_top = ui.page(app, body);
     } else {
         let at = app.tab as usize;
         top[at] = match app.tab {
@@ -893,13 +893,8 @@ impl Ui<'_> {
         top
     }
 
-    fn page(&mut self, app: &App, work: i64, area: Rect) -> usize {
-        let story = app
-            .data
-            .as_ref()
-            .and_then(|d| d.page.as_ref())
-            .filter(|p| p.0 == work);
-        let Some((_, story)) = story else {
+    fn page(&mut self, app: &App, area: Rect) -> usize {
+        let (Some(id), Some(story)) = (app.at(), app.story()) else {
             self.middle(area, &format!("{} Reading the lane", spinner(app.frame)));
             return 0;
         };
@@ -910,15 +905,17 @@ impl Ui<'_> {
                 return 0;
             }
         };
-        let (waiting, lane) = (app.waiting(app.here(work)), app.lane(app.here(work)));
+        let (waiting, lane) = (app.waiting(id), app.lane(id));
+        let read = page_read(app);
         let (symbol, color) = state(waiting, lane, app.frame);
         let w = &story.item;
         let key = w
             .source_id
             .clone()
-            .unwrap_or_else(|| format!("work {work}"));
+            .unwrap_or_else(|| format!("work {}", id.1));
         let width = usize::from(area.width).saturating_sub(4);
-        let title = cut(&clean(&format!("{key}  {}", w.title)), width);
+        let title = format!("{key}{}  {}", on(app, id.0), w.title);
+        let title = cut(&clean(&title), width);
         let head = Rect { height: 1, ..area }.intersection(area);
         self.line(
             head,
@@ -943,12 +940,13 @@ impl Ui<'_> {
         let width = usize::from(body.width).saturating_sub(1).min(PROSE);
         let mut out = Prose::new(width);
         if side.is_none() {
+            out.field("Read", &read);
             facts(&mut out, story, lane);
         }
         if waiting.is_some() {
             out.head("Waits for you");
         }
-        for (i, row) in app.asks_of(app.here(work)).enumerate() {
+        for (i, row) in app.asks_of(id).enumerate() {
             if i > 0 {
                 out.gap();
             }
@@ -986,6 +984,7 @@ impl Ui<'_> {
                 ..side
             };
             let mut out = Prose::new(side.width.into());
+            out.field("Read", &read);
             facts(&mut out, story, lane);
             checks(&mut out, story);
             self.text(side, &out.0, 0);
@@ -1157,7 +1156,7 @@ impl Ui<'_> {
                         out.gap();
                         field = Some(out.input(&new.text, new.at));
                         (
-                            format!("New work in {}", new.repo),
+                            format!("New work in {}{}", new.repo, on(app, &new.machine)),
                             &[(Act::Confirm, "↵", "send"), (Act::Cancel, "esc", "back")],
                         )
                     }
@@ -1224,7 +1223,7 @@ impl Ui<'_> {
                 out.field("Commit", short(str(handoff, "commit")));
                 out.0.extend(self.item(app, row, inner));
                 (
-                    format!("Merge {}?", str(row, "pr")),
+                    format!("Merge {}{}?", str(row, "pr"), on(app, str(row, "machine"))),
                     &[(Act::Confirm, "y", "merge"), (Act::Cancel, "esc", "cancel")],
                 )
             }
@@ -1420,6 +1419,19 @@ impl Prose {
             ]));
         }
     }
+}
+
+fn page_read(app: &App) -> String {
+    let page = app.page.as_ref().and_then(|id| app.pages.get(id));
+    let Some((page, (_, at))) = page.and_then(|p| Some((p, p.story.as_ref()?))) else {
+        return String::new();
+    };
+    let why = page.error.as_ref().map(|e| format!(", then {e}"));
+    format!(
+        "{} ago{}",
+        span(at.elapsed().as_secs()),
+        why.unwrap_or_default()
+    )
 }
 
 fn facts(out: &mut Prose, s: &LaneStory, lane: Option<&Value>) {
