@@ -7,6 +7,7 @@ mod cli;
 mod doctor;
 mod eval;
 mod evidence;
+mod explain;
 mod hook;
 mod inbox;
 mod issues;
@@ -134,6 +135,14 @@ fn run(cli: Cli, text: bool, meta: &mut Meta) -> Result<Outcome, CliError> {
             Some((_, remote)) => lane::there(&remote, &lane, merge, text),
             None => lane::run(&Ledger::open(&path)?, &path, &lane, merge, text),
         },
+        Cmd::Explain {
+            work,
+            missing,
+            actor,
+        } => {
+            let ledger = Ledger::open(&path)?;
+            explain::run(&ledger, &path, work, missing, &actor.resolve())
+        }
         Cmd::Plans {
             json,
             max_age,

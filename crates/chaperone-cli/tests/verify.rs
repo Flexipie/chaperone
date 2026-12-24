@@ -30,6 +30,8 @@ fn git(wt: &Path, args: &[&str], files: &[(&str, &[u8])]) -> String {
     String::from_utf8(out.stdout).unwrap().trim().to_string()
 }
 
+const EXPLAIN: &str = "# The change in plain words";
+
 /// Lane 1 on v21 in a ledger, its worktree, and the fake's directory.
 struct Lane {
     dir: tempfile::TempDir,
@@ -146,12 +148,15 @@ impl Lane {
         self.run("lane", &["work", "handoff", "1", file.to_str().unwrap()])
     }
 
-    /// Sessions the fake has started, both CLIs.
+    /// Excludes the detached explain session a ready handoff starts, which runs on its own.
     fn sessions(&self) -> usize {
         let log =
             |cli: &str| std::fs::read_to_string(self.dir.path().join(format!("bin/{cli}.log")));
         ["claude", "codex"]
-            .map(|cli| log(cli).unwrap_or_default().lines().count())
+            .map(|cli| {
+                let log = log(cli).unwrap_or_default();
+                log.lines().filter(|l| !l.contains(EXPLAIN)).count()
+            })
             .iter()
             .sum()
     }
@@ -3768,4 +3773,71 @@ fn a_convex_session_with_no_answer_is_no_pass() {
     let line = cost_lines(&lane)[0].as_str().unwrap().to_string();
     assert!(line.starts_with("Convex cost: not reviewed"), "{line}");
     assert_eq!(lane.handoff().1["code"], "gate_denied");
+}
+
+fn explained(run: Value) -> Lane {
+    let mut runs = claude(json!({"findings": []}), json!([]));
+    runs.as_array_mut().unwrap().insert(0, run);
+    let lane = lane(runs);
+    lane.answer("lane", "accept");
+    lane.smoke();
+    let out = lane.verify();
+    assert_eq!(out["stopped"], Value::Null, "{out}");
+    lane
+}
+
+fn plain_words() -> Value {
+    says(
+        EXPLAIN,
+        json!({"changes": "a second line", "risks": "none seen", "look_at": "the file",
+            "merge": "yes", "why": "it is small"}),
+    )
+}
+
+/// Holds no lock a verify needs: the detached session outlives the handoff.
+#[test]
+fn a_ready_handoff_gets_one_text_and_waits_for_none() {
+    let mut run = plain_words();
+    run["sleep_ms"] = json!(4000);
+    let lane = explained(run);
+    assert_eq!(lane.handoff().0, 0);
+    let explains = "payload_json->>'check' = 'explain'";
+    assert_eq!(lane.events(explains), 0);
+    lane.verify();
+    assert_eq!(lane.handoff().0, 0);
+    let (code, out) = lane.run("lane", &["explain", "1", "--missing"]);
+    assert_eq!(code, 0, "{out}");
+    let prompts = lane.prompts(EXPLAIN);
+    assert_eq!((lane.events(explains), prompts.len()), (1, 1));
+    assert!(
+        prompts[0].contains("+b\n") && prompts[0].contains("- Ok: the lane's own smoke passed")
+    );
+    let page = Command::new(BIN)
+        .arg("--db")
+        .arg(&lane.db)
+        .args(["lane", "1", "--merge"])
+        .env("PATH", lane.dir.path().join("bin"))
+        .output()
+        .unwrap();
+    let page = String::from_utf8(page.stdout).unwrap();
+    let first = "\nWhat changes\n· a second line\n· could go wrong: none seen\n";
+    assert!(page.contains(first), "{page}");
+}
+
+#[test]
+fn a_text_that_cannot_be_written_says_why() {
+    let down = json!({"when": EXPLAIN, "exit": 1, "stderr": "no\nroom"});
+    let lane = explained(down);
+    assert_eq!(lane.handoff().0, 0);
+    let explain = || {
+        let (code, out) = lane.run("lane", &["explain", "1"]);
+        assert_eq!(code, 0, "{out}");
+        assert_eq!(out["payload"]["outcome"], "skipped", "{out}");
+        out["payload"]["error"].as_str().unwrap().to_string()
+    };
+    let why = explain();
+    assert!(why.contains("no room"), "{why}");
+    std::fs::remove_dir_all(&lane.wt).unwrap();
+    let why = explain();
+    assert!(why.contains("worktree is gone"), "{why}");
 }

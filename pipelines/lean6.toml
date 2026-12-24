@@ -7,6 +7,7 @@
 # 17 or more of its 21 comment findings in each of 3 runs, Sonnet both stale docs in most runs,
 # Haiku at most one. The step's median was 61 s over 17 runs, 52 to 78 s but for one of 146 s, so
 # it does not always meet #483's one minute; `tidy_timeout` is the bound on a session.
+# `explain` runs on any pipeline (#531); no gate reads its text.
 # A new id, not lean5 edited, so `stats` keeps the two apart. Edited in place.
 
 schema = 2
@@ -32,6 +33,8 @@ tidy_tokens = 300_000
 tidy_timeout = 180
 convex_tokens = 1_000_000
 convex_timeout = 1200
+explain_tokens = 300_000
+explain_timeout = 180
 
 # --- runners and checks ----------------------------------------------------
 
@@ -66,6 +69,13 @@ tools = ["Read", "Grep", "Glob"]
 tokens_limit = "convex_tokens"
 timeout_limit = "convex_timeout"
 
+[runners.explain]
+cli = "claude"
+model = "claude-sonnet-5-6"
+effort = "medium"
+tokens_limit = "explain_tokens"
+timeout_limit = "explain_timeout"
+
 [checks.tidy_comments]
 runner = "tidy_comments"
 prompt = "tidy_comments.md"
@@ -73,6 +83,10 @@ prompt = "tidy_comments.md"
 [checks.tidy_docs]
 runner = "tidy_docs"
 prompt = "tidy_docs.md"
+
+[checks.explain]
+runner = "explain"
+prompt = "explain.md"
 
 [checks.review_lean]
 runner = "lean"
