@@ -17,7 +17,7 @@ use crate::ledger::{
 use crate::questions::Question;
 use crate::risk::orchestrates;
 use crate::spec::slice::{KEY_LANES, SPEC_FOR_KEY};
-use crate::work::{issue_key_ok, pr_ref_ok, repo_refusal, repo_slug_ok};
+use crate::work::{UpdateInput, issue_key_ok, pr_ref_ok, repo_refusal, repo_slug_ok};
 
 /// The CLIs a lane may run in (`queue add --agent`).
 pub const AGENTS: &[&str] = &["claude", "codex", "cursor"];
@@ -232,13 +232,7 @@ impl Ledger {
         if removed.is_err() || dry_run {
             return Ok(removed);
         }
-        let sql = format!(
-            "SELECT id FROM lanes WHERE {KEY_LANES} AND status = 'queued' AND EXISTS
-               (SELECT 1 FROM events WHERE idempotency_key = 'create:lane:' || lanes.source_id)"
-        );
-        let mut stmt = self.conn().prepare(&sql)?;
-        let ids = stmt.query_map([key.trim()], |r| r.get(0))?;
-        for id in ids.collect::<rusqlite::Result<Vec<i64>>>()? {
+        for id in self.spawns_items(key, "status = 'queued'")? {
             let why = Some("taken out of the queue".into());
             if let Err(refused) = self.work_cancel(actor, id, why, None, None, false)? {
                 return Ok(Err(refused));
@@ -329,6 +323,30 @@ impl Ledger {
         }
         let released = self.orchestrator_decided(&item.thing())?;
         Ok((!released).then(|| ("planning", "being planned by its orchestrator".into())))
+    }
+
+    /// Opens the ended work item that `spawn` would get back for `key`, which no lane can claim.
+    pub fn queue_reopen(&self, actor: &Actor, key: &str) -> Checked<()> {
+        for id in self.spawns_items(key, "status IN ('done', 'cancelled')")? {
+            let reopen = UpdateInput {
+                status: Some("queued".into()),
+                reason: Some("queued again".into()),
+                ..UpdateInput::default()
+            };
+            if let Err(refused) = self.work_update(actor, id, &reopen, None, None, false)? {
+                return Ok(Err(refused));
+            }
+        }
+        Ok(Ok(()))
+    }
+
+    fn spawns_items(&self, key: &str, status: &str) -> Result<Vec<i64>, LedgerError> {
+        let mut stmt = self.conn().prepare(&format!(
+            "SELECT id FROM lanes WHERE {KEY_LANES} AND {status} AND id =
+               (SELECT lane_id FROM events WHERE idempotency_key = 'create:lane:' || lanes.source_id)"
+        ))?;
+        let ids = stmt.query_map([key.trim()], |r| r.get(0))?;
+        Ok(ids.collect::<rusqlite::Result<_>>()?)
     }
 
     /// How many lanes may run at once in `repo`, or on the whole machine.

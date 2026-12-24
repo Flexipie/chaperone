@@ -378,6 +378,7 @@ fn start_all(
             queue.running.len(),
             queue.limits.machine.unwrap_or_default()
         );
+        ledger.queue_reopen(actor, &item.key)??;
         let spawned = match spawn(item, &repo.path, &room) {
             Ok(spawned) => spawned,
             Err(why) => {

@@ -517,13 +517,7 @@ fn a_no_counts_whenever_the_plan_was_asked_about_and_with_no_orchestrator() {
         .unwrap()
         .unwrap();
     add(&ledger, "o/p#1", &[]).unwrap();
-    let reopen = UpdateInput {
-        status: Some("queued".into()),
-        reason: Some("queued again".into()),
-        ..UpdateInput::default()
-    };
-    let reopened = ledger.work_update(&actor("q"), work, &reopen, None, None, false);
-    reopened.unwrap().unwrap();
+    ledger.queue_reopen(&actor("q"), "o/p#1").unwrap().unwrap();
     release(&ledger, &session);
     answer(&ledger, old, "No");
     assert_eq!(stage(&ledger).0, "planning");
@@ -546,6 +540,23 @@ fn a_no_counts_whenever_the_plan_was_asked_about_and_with_no_orchestrator() {
     let (planning, why) = stage(&ledger);
     assert_eq!(planning, "planning");
     assert!(why.contains("orchestrator is off"), "{why}");
+}
+
+/// With its merged PR the sweep would hand the reopened item off done.
+#[test]
+fn an_item_queued_again_after_its_merge_has_no_pr() {
+    let (_dir, _path, ledger, _) = planned_repo();
+    let work = work_item(&ledger);
+    claim(&ledger, work);
+    merge(&ledger, work, "o/p#7");
+    let ended = ledger.work_cancel(&actor("w"), work, None, None, None, false);
+    ended.unwrap().unwrap();
+    ledger.queue_reopen(&actor("q"), "o/p#1").unwrap().unwrap();
+    let item = ledger.work_get(work, common::AT).unwrap().unwrap();
+    assert_eq!((item.status.as_str(), item.pr_ref), ("queued", None));
+    assert!(!ledger.work_pr_merged(work).unwrap());
+    let asked = ask(&ledger, work, "question.scope", "Both screens?");
+    assert_eq!(ledger.questions(None).unwrap()[0].id, asked);
 }
 
 #[test]

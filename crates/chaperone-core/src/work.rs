@@ -522,6 +522,10 @@ impl Ledger {
                     message: format!("{ENTITY} was changed by another process; reload and retry"),
                 }));
             }
+            let merged = format!("SELECT 1 {}", lane_page::CURRENT_PR_MERGED);
+            if kind == LaneReopened && input.pr_ref.is_none() && exists(conn, &merged, [id])? {
+                put(&mut p.changed, "pr_ref", &item.pr_ref, Value::Null);
+            }
             for (field, from, to) in [
                 ("blocker", &item.blocker, trimmed(&input.blocker)),
                 (

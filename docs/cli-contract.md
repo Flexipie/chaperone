@@ -437,8 +437,8 @@ ledger alone can start again.
   `question` while a question on it is open, then `ready`, when `queue run` may start it. The plan is a spec with a section for
   the key, which `queue run` gives `spawn` as `--spec`; `decide` refuses a `queued:` id without one (`invalid_input`). The
   questions are on the work item the lane will claim: `ask --key` makes it as `spawn` does, with the idempotency key `lane:<key>`, the
-  title of the plan's section and the profile's `[pr] flow`, or reopens a done or cancelled one. `queue remove` cancels it while no
-  lane has it, which closes its questions. A `question.one_way` there asks the owner to approve the plan: an answer that does not begin with
+  title of the plan's section and the profile's `[pr] flow`, or reopens a done or cancelled one, as `queue run` does before it
+  starts the item. `queue remove` cancels it while no lane has it, which closes its questions. A `question.one_way` there asks the owner to approve the plan: an answer that does not begin with
   `yes`, `ok` or `approved` puts the item back in `planning` and is to judge as `replan:<question>` until a newer one is asked,
   in the same words too.
   `queue add --approve` has `decide` refuse until one was asked since the item was queued. `queue add --direct` and `queue
@@ -1627,7 +1627,7 @@ Each command is one transaction that appends one event (events.md, write rules).
 | `work handoff` with `ready: true`, or with status `done` | `handoff` (gated) | `phase.entered`, or `gate.denied` |
 | `work update --status done` | `handoff` (gated) | `phase.entered`, or `gate.denied` |
 | `work handoff`, any other (a `needs you` or progress handoff) | ungated | `lane.handed_off` |
-| `work update --status queued` from `done` or `cancelled` | ungated | `lane.reopened` |
+| `work update --status queued` from `done` or `cancelled`; drops the lane's PR when it merged | ungated | `lane.reopened` |
 | `work update --status cancelled`, `work cancel` | ungated | `lane.cancelled` |
 | `work update`, any other change | ungated | `lane.updated`, or `pr.opened` when the PR goes from null to set |
 | `work claim`, `release`, `ready` | ungated | the matching `lane.*` kind |

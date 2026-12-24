@@ -37,7 +37,7 @@ These rules keep every write small, single and fail-closed.
   fold both there or both absent. The exceptions are `usage report`, `check run review`,
   `check run verdict`, `check run plan`, `verify`, `queue add` with a mark (`queue.added`, then `queue.marked`) and
   `ask --key` (`lane.created` when there is none, `lane.reopened` when it was done or cancelled, then the `asked`)
-  and `queue remove` (`queue.removed`, then a `lane.cancelled` for the work item `ask --key` made).
+  and `queue remove` (`queue.removed`, then a `lane.cancelled` for the work item no lane claimed).
   `usage report` appends one `usage.reported` per message the lane lacks, each in its own
   transaction, so a crash leaves whole events, and the next report adds the rest. `check run
   review` appends a `usage.reported` per session it started, then one `check.finished`, then
@@ -184,7 +184,7 @@ stamp's top-level fields, and `lane.ready_overridden` changes no column.
 | `lane.renewed` | `renew` | `lease_secs`, `lease_expires_at`, optional `account`, optional `changed` (`worktree_path`, `branch`, `base_sha`) |
 | `lane.taken_over` | `takeover` | `from {agent, session}`, `reason` (`lease expired` or `forced`), `expired_at` or `live_until`, `lease_secs`, `lease_expires_at`, optional `account`, `changed` |
 | `lane.updated` | `update` | `changed` (`repo_slug` only from null, #385; `cli_session_id` from `hook stop-failure` on `rate_limit`, #456; `blocker` to null only from `hook prompt`, which lifts an `api: ` one, #504), optional `reason`, `head_sha` (the commit `pr open` pushed to a PR the lane already holds, #388; `reason` `ci fix` when pushed `--ci-fix`, `base merge` when the head's only change since the last other head `pr open` pushed is a merge of the base branch that changes nothing outside its conflicts, #365) |
-| `lane.reopened` | `reopen` | `changed` (status `done` or `cancelled` to `queued`), `reason` |
+| `lane.reopened` | `reopen` | `changed` (status `done` or `cancelled` to `queued`, and `pr_ref` to null when that PR merged), `reason` |
 | `lane.cancelled` | `cancel` | `changed`, `reason` |
 | `lane.released` | `release` | `changed` (holder cleared; status `claimed` to `queued`, any other status kept) |
 | `lane.handed_off` | `handoff` | `handoff_id` (the id of its own event, set by the write on any lane event that carries `handoff`), `handoff` (daisy's `HandoffInput`: `summary`, `status`, `changed_files`, `verification`, `smoke`, `blockers`, `open_questions`, `next_action`, `commit`, `pull_request`, `ready`, `brief`; handoffs written before #311 may also hold `areas`, which nothing reads), `changed` |
