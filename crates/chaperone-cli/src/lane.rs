@@ -1,0 +1,179 @@
+//! `chaperone lane <key or work id>`: one lane's story from the ledger, as
+//! a page of text or as JSON (cli-contract.md, `lane`).
+
+use std::fmt::Write;
+use std::path::Path;
+
+use chaperone_core::checks::{LaneCheck, LaneFinding};
+use chaperone_core::ledger::{Evidence, Ledger};
+use chaperone_core::work::LaneStory;
+use serde_json::Value;
+
+use crate::output::{self, CliError, Outcome};
+
+pub fn run(ledger: &Ledger, db: &Path, lane: &str, text: bool) -> Result<Outcome, CliError> {
+    let story = ledger.lane_story(lane, &ledger.now()?, &Evidence::beside(db))??;
+    if text {
+        return Ok(output::write_text(&page(&story)));
+    }
+    crate::work::one(&story)
+}
+
+fn page(s: &LaneStory) -> String {
+    let w = &s.item;
+    let or = |v: &Option<String>, none: &str| v.clone().unwrap_or_else(|| none.into());
+    let mut out = format!("{}  {}\n", or(&w.source_id, "(no key)"), w.title);
+    let mut line = |name: &str, value: String| {
+        let _ = writeln!(out, "{name:<10}{value}");
+    };
+    line(
+        "lane",
+        format!("{}, {}", w.id, or(&w.repo_slug, "no repo recorded")),
+    );
+    if !s.other_lanes.is_empty() {
+        let ids: Vec<String> = s.other_lanes.iter().map(i64::to_string).collect();
+        line("also", format!("lanes {} on this key", ids.join(", ")));
+    }
+    let round = s
+        .progress
+        .review_round
+        .map_or(String::new(), |n| format!(", review round {n}"));
+    line(
+        "step",
+        format!(
+            "{}{round}, last activity {}",
+            s.progress.step, s.progress.last_activity_at
+        ),
+    );
+    line("status", w.status.clone());
+    let blocker = w.blocker.as_ref().filter(|_| w.status == "blocked");
+    for (name, value) in [
+        ("ready", s.ready_reason.as_ref()),
+        ("blocker", blocker),
+        ("next", w.next_action.as_ref()),
+    ] {
+        if let Some(v) = value {
+            line(name, v.clone());
+        }
+    }
+    let merged = s.page.merged_at.as_ref().map(|at| {
+        let sha = short(s.page.merged.as_deref());
+        format!(", merged {at} as {sha}")
+    });
+    line(
+        "pr",
+        or(&w.pr_ref, "none") + merged.as_deref().unwrap_or_default(),
+    );
+    line("tokens", tokens(&s.tokens));
+
+    section(&mut out, "Goal", s.goal.iter().cloned());
+    let questions = s.questions.iter().map(|q| {
+        let mut text = format!("- {} ({})", q.question, q.asked_at);
+        for a in &q.answers {
+            let _ = write!(text, "\n  answer: {a}");
+        }
+        if q.answers.is_empty() {
+            text += if q.open {
+                "\n  open"
+            } else {
+                "\n  closed, no answer recorded"
+            };
+        }
+        text
+    });
+    section(&mut out, "Questions", questions);
+    section(
+        &mut out,
+        "Decisions",
+        s.decisions.iter().map(|d| format!("- {d}")),
+    );
+    section(&mut out, "Findings", s.findings.iter().map(finding));
+    section(&mut out, "Checks", s.checks.iter().map(check));
+    let plan = s.plan.iter().map(|p| match (&p.text, &p.error) {
+        (Some(text), _) => text.trim_end().to_string(),
+        (None, e) => format!(
+            "stored {} as {}, but it could not be read: {}",
+            p.at,
+            p.plan_ref,
+            or(e, "unknown")
+        ),
+    });
+    section(&mut out, "Plan", plan);
+    out
+}
+
+fn section(out: &mut String, title: &str, lines: impl Iterator<Item = String>) {
+    let mut text: String = lines.map(|l| l + "\n").collect();
+    if text.is_empty() {
+        text = "none recorded\n".into();
+    }
+    let _ = write!(out, "\n{title}\n{text}");
+}
+
+fn short(sha: Option<&str>) -> &str {
+    sha.map_or("?", |s| s.get(..7).unwrap_or(s))
+}
+
+fn finding(f: &LaneFinding) -> String {
+    let place = match (&f.path, f.line) {
+        (Some(p), Some(n)) => format!(" {p}:{n}"),
+        (Some(p), None) => format!(" {p}"),
+        _ => String::new(),
+    };
+    let became = f.outcome.as_ref().unwrap_or(&f.status);
+    let mut text = format!("- [{}] {}{place}\n  {became}", f.severity, f.title);
+    if f.fixed_in.is_some() {
+        let _ = write!(text, " in {}", short(f.fixed_in.as_deref()));
+    }
+    if let Some(reason) = &f.reason {
+        let _ = write!(text, ": {reason}");
+    }
+    if f.blocks {
+        text += " (blocks)";
+    }
+    text
+}
+
+fn check(c: &LaneCheck) -> String {
+    let name = c.check.as_deref().unwrap_or("?");
+    let outcome = c.outcome.as_deref().unwrap_or("?");
+    let head = short(c.head_sha.as_deref());
+    let mut text = format!("- {} {head} {name} {outcome}", c.at);
+    for said in [&c.result, &c.decision, &c.reason, &c.note]
+        .into_iter()
+        .flatten()
+    {
+        let _ = write!(text, ", {said}");
+    }
+    for (what, n) in [
+        ("exit", c.exit),
+        ("findings", c.findings),
+        ("carried from", c.carried_from),
+    ] {
+        if let Some(n) = n {
+            let _ = write!(text, ", {what} {n}");
+        }
+    }
+    text
+}
+
+fn tokens(t: &Value) -> String {
+    let Some(steps) = t["steps"].as_object() else {
+        return "none recorded".into();
+    };
+    let counts = |v: &Value| {
+        let n = |k: &str| v[k].as_i64().map_or("?".into(), |n| n.to_string());
+        format!(
+            "{} fresh, {} cache write, {} cache read, {} output",
+            n("uncached_input"),
+            n("cache_write"),
+            n("cache_read"),
+            n("output")
+        )
+    };
+    let mut text = counts(&t["total"]);
+    for (step, v) in steps {
+        let _ = write!(text, "\n          {step}: {}", counts(v));
+    }
+    text
+}

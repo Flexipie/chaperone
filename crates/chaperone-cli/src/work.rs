@@ -19,6 +19,7 @@ use serde_json::{Value, json};
 
 use crate::checks::refuse;
 use crate::cli::{ActorArgs, Format, WorkCmd};
+use crate::lanes;
 use crate::output::{self, CliError, Meta, Outcome};
 
 /// How long `work merged` waits for `gh pr view`.
@@ -315,7 +316,10 @@ pub fn run(
             };
             Ok(Outcome::One(item))
         }
-        WorkCmd::Board => output::write_board(ledger, &ledger.now()?, meta, format),
+        WorkCmd::Board { repo } => {
+            lanes::in_repo(repo.as_deref())?;
+            output::write_board(ledger, &ledger.now()?, repo.as_deref(), meta, format)
+        }
         WorkCmd::List {
             status,
             agent,

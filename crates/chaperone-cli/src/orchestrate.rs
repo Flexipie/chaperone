@@ -82,7 +82,7 @@ fn read(ledger: &Ledger, repo: &str) -> Result<Brief, CliError> {
         }
     }
     let mut lanes = Vec::new();
-    for lane in ledger.lanes(&ledger.now()?, false)? {
+    for lane in ledger.lanes(&ledger.now()?, false, None)? {
         let w = &lane.item;
         if !ids.contains(&w.id) {
             continue;
