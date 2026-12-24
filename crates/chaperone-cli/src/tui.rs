@@ -31,8 +31,8 @@ use crate::cli::ActorArgs;
 use crate::machines::Machines;
 use crate::output::{CliError, Outcome};
 use app::App;
-pub use data::tell_orchestrator;
 use data::{Job, Read, Snapshot, Want};
+pub use data::{orchestrator_agent, owner_asks, tell_orchestrator};
 
 const SPINNER_TURN: Duration = Duration::from_millis(120);
 

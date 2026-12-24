@@ -77,7 +77,8 @@ pub enum Cmd {
     /// Hand new work to the repo's orchestrator session on this machine, in
     /// your words: it drafts the issues in its terminal and files none before
     /// the owner says yes there. Refused, with the text in the error's
-    /// `details`, while that session is not open or not waiting for a prompt
+    /// `details`, while that session is not waiting for a prompt, or not open
+    /// and there is no --start
     Draft {
         /// owner/name or a path to its checkout
         #[arg(long)]
@@ -88,6 +89,10 @@ pub enum Cmd {
         /// A file with the text, at most 64 KiB
         #[arg(long, conflicts_with = "text")]
         file: Option<PathBuf>,
+        /// When that session is not open, switch the repo on as `orchestrate`
+        /// does and start one with the text in its first prompt
+        #[arg(long)]
+        start: bool,
     },
     #[command(subcommand)]
     Spec(SpecCmd),
@@ -166,18 +171,21 @@ pub enum Cmd {
     /// it while the repo has lanes or queued items, wakes it when something
     /// new waits for its judgement, and replaces it when it is gone, past
     /// --max-context, or still busy an hour after its last prompt with
-    /// something open. The first call switches the repo on; from then on each
-    /// `queue run` does the same. Run by hand it starts one without work too. None is on until this is run
+    /// something open. The first call switches the repo on, as `queue add`
+    /// does; from then on each `queue run` does the same. Run by hand it starts
+    /// one without work too
     Orchestrate {
         /// A path to the repo's checkout, or owner/name once it is switched
-        /// on here or by `queue on`
+        /// on here or by `queue on`, or open in herdr
         #[arg(long)]
         repo: String,
         /// Replace the session once its context holds more tokens than this
         /// (default: as it was, at first 150000)
         #[arg(long, value_name = "TOKENS")]
         max_context: Option<u32>,
-        /// Switch the repo off and close the session's pane, nothing else
+        /// Switch the repo off and close the session's pane, nothing else.
+        /// It stays off until this is run without --off, or `queue add
+        /// --orchestrator` or `draft --start`
         #[arg(long, conflicts_with = "max_context")]
         off: bool,
         #[command(flatten)]
@@ -1407,7 +1415,9 @@ pub struct LabelArgs {
 #[derive(Subcommand, Debug)]
 pub enum QueueCmd {
     /// Put an issue at the end of the queue. Refused when it is in the queue
-    /// or a lane has it
+    /// or a lane has it. A repo with no orchestrator gets one, as
+    /// `orchestrate` starts it, without this waiting for it: `inbox` shows a
+    /// repo that has none
     Add {
         /// owner/repo#N, or a tracker key (TEAM-123)
         key: String,
@@ -1425,6 +1435,10 @@ pub enum QueueCmd {
         /// The CLI that runs the lane, not you: see --actor-agent
         #[arg(long, value_parser = PossibleValuesParser::new(AGENTS))]
         agent: Option<String>,
+        /// Open the repo's orchestrator also when `orchestrate --off` switched
+        /// it off
+        #[arg(long)]
+        orchestrator: bool,
         /// Run the real write and roll it back; meta.dry_run is true
         #[arg(long)]
         dry_run: bool,
@@ -1448,7 +1462,8 @@ pub enum QueueCmd {
     /// time is a conflict (exit 4). A start that fails is tried once more, by
     /// the next run. First it records the merges GitHub made, as `work
     /// sweep-merged` does, unless that ran by itself in the last 5 minutes,
-    /// then does what `orchestrate` does for each repo switched on there
+    /// then does what `orchestrate` does for each repo switched on there or
+    /// with queued items, but not for one switched off
     Run {
         #[command(flatten)]
         actor: ActorArgs,
