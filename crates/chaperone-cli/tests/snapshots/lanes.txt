@@ -1,4 +1,4 @@
-Every lane's row, needs-you first: the work item, its lane state and why, its step and last activity, and its newest handoff, from the ledger alone. A field only GitHub or herdr knows is unknown, and `missing` names the source. Read-only
+Every lane's row, needs-you first: the work item, its lane state and why, its step and last activity, and its newest handoff, from the ledger alone. A field only GitHub or herdr knows is unknown, and `missing` names the source. The other machines in machines.toml are read as `inbox` reads them. Read-only
 
 Usage: chaperone lanes [OPTIONS]
 
@@ -7,5 +7,5 @@ Options:
       --db <DB>          Path to the ledger (defaults to chaperone/ledger.db in the user data dir)
       --format <FORMAT>  Output format: json is one {ok, data, meta} object; jsonl is one item per line followed by a trailer that is the only line with an `ok` key [default: json] [possible values: json, jsonl]
       --repo <REPO>      Only lanes in this repo (owner/name, any case)
-      --live             Also ask herdr for each lane's agent and GitHub for each open lane's PR and issue (one query per repo, all at once). A source that has not answered in 10 s is given up on: its lanes name it in `missing`, and meta.source_freshness says why
+      --live             Also ask herdr for each lane's agent and GitHub for each open lane's PR and issue (one query per repo, all at once). A source that has not answered in 10 s is given up on: its lanes name it in `missing`, and meta.source_freshness says why. Waits for a new reading of the other machines too, 20 s at most
   -h, --help             Print help

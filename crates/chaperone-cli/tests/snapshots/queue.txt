@@ -4,7 +4,7 @@ Usage: chaperone queue [OPTIONS] <COMMAND>
 
 Commands:
   add     Put an issue at the end of the queue. Refused when it is in the queue or a lane has it
-  list    Every item in order, each with why it is `waiting` (null: it may start)
+  list    Every item in order, each with why it is `waiting` (null: it may start). The other machines' as `inbox` shows them
   next    What `queue run` would start now, in order, and what stops it: {start, running, limits, repos, paused, stopped, stops}. A lane is running from its claim until it is merged, done or cancelled. With no machine limit set nothing may start. Starts nothing
   run     Start what `queue next` lists, one after another, each with `spawn` from PATH. For the machine's timer (timers/). A second run at the same time is a conflict (exit 4). A start that fails is tried once more, by the next run. First it does what `orchestrate` does for each repo switched on there
   on      Let `queue run` start lanes in a repo. None is on until this is run
@@ -17,6 +17,7 @@ Commands:
   help    Print this message or the help of the given subcommand(s)
 
 Options:
-      --db <DB>          Path to the ledger (defaults to chaperone/ledger.db in the user data dir)
-      --format <FORMAT>  Output format: json is one {ok, data, meta} object; jsonl is one item per line followed by a trailer that is the only line with an `ok` key [default: json] [possible values: json, jsonl]
-  -h, --help             Print help
+      --db <DB>            Path to the ledger (defaults to chaperone/ledger.db in the user data dir)
+      --machine <MACHINE>  The machine whose queue it is, by its name in machines.toml (default: this one; `list` then shows every machine's)
+      --format <FORMAT>    Output format: json is one {ok, data, meta} object; jsonl is one item per line followed by a trailer that is the only line with an `ok` key [default: json] [possible values: json, jsonl]
+  -h, --help               Print help

@@ -3657,7 +3657,7 @@ fn home(var: &str, dir: &str) -> Option<std::path::PathBuf> {
 fn daisy_review(job: i64) -> Result<Value, CliError> {
     let bin = std::env::var_os("CHAPERONE_DAISY_CLI").unwrap_or_else(|| DAISY_CLI.into());
     let failed = |message: String, details: Value| {
-        CliError::Daisy(ErrorBody {
+        CliError::Passed(ErrorBody {
             code: "internal",
             message: format!("daisy-cli reviews get {job}: {message}"),
             retryable: false,
@@ -3706,7 +3706,7 @@ fn daisy_review(job: i64) -> Result<Value, CliError> {
         None
     };
     match passed {
-        Some(code) => Err(CliError::Daisy(ErrorBody {
+        Some(code) => Err(CliError::Passed(ErrorBody {
             code,
             message,
             retryable: field("retryable")

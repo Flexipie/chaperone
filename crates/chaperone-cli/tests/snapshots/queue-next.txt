@@ -3,6 +3,7 @@ What `queue run` would start now, in order, and what stops it: {start, running, 
 Usage: chaperone queue next [OPTIONS]
 
 Options:
-      --db <DB>          Path to the ledger (defaults to chaperone/ledger.db in the user data dir)
-      --format <FORMAT>  Output format: json is one {ok, data, meta} object; jsonl is one item per line followed by a trailer that is the only line with an `ok` key [default: json] [possible values: json, jsonl]
-  -h, --help             Print help
+      --db <DB>            Path to the ledger (defaults to chaperone/ledger.db in the user data dir)
+      --machine <MACHINE>  The machine whose queue it is, by its name in machines.toml (default: this one; `list` then shows every machine's)
+      --format <FORMAT>    Output format: json is one {ok, data, meta} object; jsonl is one item per line followed by a trailer that is the only line with an `ok` key [default: json] [possible values: json, jsonl]
+  -h, --help               Print help

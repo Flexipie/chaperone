@@ -9,6 +9,7 @@ use super::app::{Act, App, Dialog, Tab};
 use super::data::{Job, Snapshot, snapshot};
 use super::view;
 use crate::cli::ActorArgs;
+use crate::machines::Machines;
 
 fn lane(work: i64, title: &str, agent: &str) -> Value {
     json!({"work_id": work, "key": format!("o/r#{work}"), "repo": "o/r", "title": title,
@@ -28,10 +29,18 @@ fn ready(work: i64) -> Value {
         "repo": "o/r", "title": "t", "pr": "o/r#9"})
 }
 
+fn on(machine: &str, mut row: Value) -> Value {
+    row["machine"] = json!(machine);
+    row
+}
+
 fn app(inbox: Vec<Value>, lanes: Vec<Value>) -> App {
     let mut app = App::default();
-    let page = None;
-    app.load(Ok(Snapshot { inbox, lanes, page }));
+    app.load(Ok(Snapshot {
+        inbox,
+        lanes,
+        ..Snapshot::default()
+    }));
     app
 }
 
@@ -89,8 +98,9 @@ fn a_question_answered_elsewhere_keeps_the_typed_text_and_shows_the_first_answer
         ..Default::default()
     };
     ledger.attention_record(&me, &ask).unwrap().unwrap();
-    let mut app = App::default();
-    app.load(snapshot(&ledger, &db, None, None).map_err(|_| "read".into()));
+    let machines = Machines::load(&db).unwrap();
+    let mut app = App::of(&machines.machine);
+    app.load(snapshot(&ledger, &machines, &db, None, None).map_err(|_| "read".into()));
 
     press(&mut app, KeyCode::Char('a'));
     app.on(Event::Paste("mine".into()));
@@ -99,6 +109,7 @@ fn a_question_answered_elsewhere_keeps_the_typed_text_and_shows_the_first_answer
         panic!("{job:?}");
     };
     let read_only = Job::Answer {
+        machine: None,
         id,
         text: "x".into(),
     }
@@ -140,15 +151,15 @@ fn a_lane_that_leaves_moves_the_selection_and_its_open_page_says_so() {
     app.load(Ok(Snapshot {
         inbox: vec![],
         lanes: lanes(&[2, 3]),
-        page: None,
+        ..Snapshot::default()
     }));
     assert_eq!(app.work(), Some(3), "the same lane stays selected");
     press(&mut app, KeyCode::Enter);
     let page = Some((3, Err("work item 3 not found".into())));
     app.load(Ok(Snapshot {
         inbox: vec![],
-        lanes: vec![],
         page,
+        ..Snapshot::default()
     }));
     assert!(
         screen(&mut app, 80, 24)
@@ -176,7 +187,7 @@ fn a_failed_read_keeps_the_rows_and_never_says_nothing_needs_you() {
     app.load(Ok(Snapshot {
         inbox: vec![question(1, "keep it?")],
         lanes: vec![],
-        page: None,
+        ..Snapshot::default()
     }));
     app.load(Err("database is locked".into()));
     let shown = screen(&mut app, 100, 24).join("");
@@ -191,10 +202,10 @@ fn every_column_fits_80_and_a_tiny_screen_does_not_panic() {
     let title = "東京の住所を一行で表示する、とても長い題名です";
     let mut app = app(
         vec![question(2, title)],
-        vec![lane(1, title, "idle"), lane(2, "t", "idle")],
+        vec![on("local", lane(1, title, "idle")), lane(2, "t", "idle")],
     );
     app.tab = Tab::Lanes;
-    app.machine = "a-host-name".into();
+    app.host = "a-host-name".into();
     let rows = screen(&mut app, 80, 24);
     for name in [
         "LANE", "TITLE", "STEP", "LAST", "MODEL", "ACCOUNT", "MACHINE", "TOKENS",
@@ -241,7 +252,7 @@ fn only_a_working_lane_moves() {
     app.load(Ok(Snapshot {
         inbox: vec![],
         lanes: vec![lane(1, "t", "idle")],
-        page: None,
+        ..Snapshot::default()
     }));
     assert!(!app.moves());
 }
@@ -310,7 +321,7 @@ fn only_what_a_lane_waits_for_stands_beside_its_title() {
     app.load(Ok(Snapshot {
         inbox: vec![],
         lanes: vec![stale],
-        page: None,
+        ..Snapshot::default()
     }));
     assert!(!screen(&mut app, 200, 24).join("").contains("WAITS FOR"));
 }
@@ -416,7 +427,76 @@ fn the_selection_stays_on_a_lane_that_goes_from_stuck_to_ready() {
     app.load(Ok(Snapshot {
         inbox: vec![ready(1), ready(3), b, d],
         lanes: vec![],
-        page: None,
+        ..Snapshot::default()
     }));
     assert_eq!(app.work(), Some(3));
+}
+
+#[test]
+fn the_same_work_id_on_two_machines_is_two_lanes() {
+    let far = |mut row: Value| {
+        row["age_secs"] = json!(120);
+        on("server", row)
+    };
+    let mut app = App::of("laptop");
+    let read = json!({"server": {"status": "kept", "error": null, "age_secs": 120}});
+    let item = json!({"key": "o/r#7", "repo": "o/r", "waiting": "the machine's limit"});
+    app.load(Ok(Snapshot {
+        inbox: vec![far(question(1, "far?")), on("laptop", ready(1))],
+        lanes: vec![
+            on("laptop", lane(1, "near", "idle")),
+            far(lane(1, "distant", "idle")),
+        ],
+        queue: vec![on("laptop", item.clone()), far(item)],
+        read: [read.clone(), read.clone(), read],
+        page: None,
+    }));
+    let shown = screen(&mut app, 120, 24).join("\n");
+    for part in [
+        "server:r#1",
+        "distant",
+        "server, read 2m ago",
+        "live, server 2m ago",
+    ] {
+        assert!(shown.contains(part), "no {part}: {shown}");
+    }
+    for key in [KeyCode::Enter, KeyCode::Char('m'), KeyCode::Char('g')] {
+        assert_eq!(press(&mut app, key), None);
+        assert!(app.page.is_none() && app.dialog.is_none());
+        assert!(matches!(&app.toast, Some((Err(why), _)) if why.contains("on server")));
+    }
+    press(&mut app, KeyCode::Char('2'));
+    press(&mut app, KeyCode::Char('a'));
+    assert!(app.dialog.is_none(), "the near lane asks nothing");
+    press(&mut app, KeyCode::Down);
+    press(&mut app, KeyCode::Char('a'));
+    press(&mut app, KeyCode::Char('x'));
+    let answer = Job::Answer {
+        machine: Some("server".into()),
+        id: 10,
+        text: "x".into(),
+    };
+    assert_eq!(press(&mut app, KeyCode::Enter), Some(answer));
+    app.done(false, Ok("Answered".into()));
+    press(&mut app, KeyCode::Char('3'));
+    let shown = screen(&mut app, 80, 24).join("\n");
+    assert!(
+        shown.contains(" laptop  1") && shown.contains(" server, read 2m ago  1"),
+        "{shown}"
+    );
+}
+
+#[test]
+fn an_unread_machine_never_leaves_nothing_needs_you() {
+    let mut app = App::default();
+    let read = json!({"server": {"status": "error", "error": "no route", "age_secs": null}});
+    app.load(Ok(Snapshot {
+        read: [read, json!(null), json!(null)],
+        ..Snapshot::default()
+    }));
+    let shown = screen(&mut app, 100, 24).join("\n");
+    assert!(
+        shown.contains("not every machine was read") && shown.contains("no route"),
+        "{shown}"
+    );
 }

@@ -9,9 +9,10 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Clear, Widget};
 use serde_json::Value;
 
-use super::app::{Act, App, Dialog, KEYS, Tab, needs_owner, repo_name};
+use super::app::{Act, App, Dialog, KEYS, Tab, lane_id, needs_owner, repo_name};
 use super::data::{age, count, short, str};
 use super::theme::{ACCENT, BAD, BOLD, DIM, GOOD, NEEDS, Theme, spinner};
+use crate::inbox::span;
 
 const WIDE: u16 = 120;
 const PROSE: usize = 100;
@@ -77,6 +78,7 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
         top[at] = match app.tab {
             Tab::Inbox => ui.inbox(app, body),
             Tab::Lanes => ui.lanes(app, body),
+            Tab::Queue => ui.queue(app, body),
         };
     }
     ui.rule(row(last.saturating_sub(1)));
@@ -148,7 +150,11 @@ impl Ui<'_> {
     fn head(&mut self, app: &App, area: Rect, rule: Rect) {
         self.rule(rule);
         let mut x = area.x + self.line(area, vec![Span::styled(" chaperone", BOLD)]) + 2;
-        for (tab, name) in [(Tab::Inbox, "Inbox"), (Tab::Lanes, "Lanes")] {
+        for (tab, name) in [
+            (Tab::Inbox, "Inbox"),
+            (Tab::Lanes, "Lanes"),
+            (Tab::Queue, "Queue"),
+        ] {
             let on = app.tab == tab;
             let n = app.count(tab);
             let waits = tab == Tab::Inbox && n > 0;
@@ -184,7 +190,18 @@ impl Ui<'_> {
                 let text = format!("! rows are {}s old: {why} ", since.elapsed().as_secs());
                 Span::raw(cut(&clean(&text), area.right().saturating_sub(x).into())).fg(BAD)
             }
-            None => Span::styled("live ", DIM),
+            None => {
+                let mut text = String::from("live");
+                for (name, read) in app.read() {
+                    text += &format!(", {name} {}", read_at(read));
+                }
+                let color = match app.read().any(|(_, r)| r["error"].is_string()) {
+                    true => Style::new().fg(BAD),
+                    false => DIM,
+                };
+                let room = area.right().saturating_sub(x + 1);
+                Span::styled(cut(&clean(&text), room.into()) + " ", color)
+            }
         };
         let left = area.right().saturating_sub(state.width() as u16).max(x);
         self.line(
@@ -313,7 +330,10 @@ impl Ui<'_> {
             let none = if app.filtered() {
                 "No match in the inbox"
             } else {
-                "Nothing needs you"
+                match app.read().all(|(_, r)| read_whole(r)) {
+                    true => "Nothing needs you",
+                    false => "Nothing needs you here, but not every machine was read",
+                }
             };
             self.middle(area, none);
             return 0;
@@ -321,7 +341,7 @@ impl Ui<'_> {
         let mut entries = grouped(&rows, |r| group(r).to_string());
         let key = rows
             .iter()
-            .map(|r| key(r).chars().count())
+            .map(|r| key_at(app, r).chars().count())
             .max()
             .unwrap_or(0)
             .min(22);
@@ -400,7 +420,7 @@ impl Ui<'_> {
             let text = if tall { first } else { text };
             vec![
                 Span::styled(format!("{symbol} "), color),
-                cell(&key_of(row), key + 2, quiet),
+                cell(&key_at(app, row), key + 2, quiet),
                 cell(&text, width_of_text, quiet),
                 last(&since(app, row), 5),
             ]
@@ -408,7 +428,7 @@ impl Ui<'_> {
     }
 
     fn item(&self, app: &App, row: &Value, width: usize) -> Vec<Line<'static>> {
-        let lane = row["work_id"].as_i64().and_then(|w| app.lane(w));
+        let lane = lane_id(row).and_then(|l| app.lane(l));
         let brief = lane.map_or(&Value::Null, |l| &l["handoff"]["handoff"]["brief"]);
         let mut out = Prose::new(width);
         if row["group"] == "queue" {
@@ -417,6 +437,10 @@ impl Ui<'_> {
         } else if app.page.is_none() {
             let title = lane.map_or(str(row, "title"), |l| str(l, "title"));
             out.field("Lane", &format!("{}  {title}", key(row)));
+        }
+        if let Some(secs) = row["age_secs"].as_u64() {
+            let text = format!("{}, read {} ago", str(row, "machine"), span(secs));
+            out.field("Machine", &text);
         }
         match str(row, "group") {
             "question" => {
@@ -480,11 +504,11 @@ impl Ui<'_> {
             WIDE.. => 12,
             _ => 7,
         };
-        let machine = Span::raw(&app.machine).width().clamp(7, name_w) + gap;
+        let machine = widest(7, name_w, &|r| app.machine_of(r).to_string());
         let (step_w, age_w, tokens) = (8 + gap, 4 + gap, 6);
         let fixed = key + step_w + age_w + model_w + account + machine + tokens + 2;
         let free = (usize::from(area.width).saturating_sub(fixed + 3)).max(4);
-        let waiting = |r: &Value| r["work_id"].as_i64().and_then(|w| app.waiting(w));
+        let waiting = |r: &Value| app.waiting(lane_id(r)?);
         let titles = widest(5, free.max(5), &|r| str(r, "title").to_string());
         let any_waits = rows.iter().any(|r| !waits_for(r, waiting(r)).is_empty());
         let title = if free > 60 && any_waits {
@@ -549,13 +573,48 @@ impl Ui<'_> {
                     &age(str(row, "last_activity_at")),
                     &or(&model(row)),
                     &or(str(row, "account")),
-                    // The other machine's lanes come with #492.
-                    &cut(&app.machine, machine - gap),
+                    &cut(app.machine_of(row), machine - gap),
                     &row["tokens"].as_i64().map_or("-".into(), count),
                 ],
                 Style::new(),
             ));
             spans
+        })
+    }
+
+    fn queue(&mut self, app: &App, area: Rect) -> usize {
+        let rows = app.rows(Tab::Queue);
+        if rows.is_empty() {
+            let none = if app.filtered() {
+                "Nothing in the queue matches"
+            } else {
+                "The queue is empty"
+            };
+            self.middle(area, none);
+            return 0;
+        }
+        let entries = grouped(&rows, |r| match r["age_secs"].as_u64() {
+            Some(secs) => format!("{}, read {} ago", str(r, "machine"), span(secs)),
+            None => app.machine_of(r).to_string(),
+        });
+        let keys = rows.iter().map(|r| Span::raw(key(r)).width());
+        let key_w = keys.max().unwrap_or(0).min(24) + 2;
+        self.list(app, area, &entries, |i, width, _| {
+            let row = rows[i];
+            let (symbol, color) = match row["error"].is_string() {
+                true => ("!", BOLD.fg(BAD)),
+                false => ("○", DIM),
+            };
+            let (waiting, style) = match row["waiting"].as_str() {
+                Some(why) => (why, DIM),
+                None => ("may start", Style::new()),
+            };
+            vec![
+                Span::styled(format!("{symbol} "), color),
+                cell(&key(row), key_w, Style::new()),
+                cell(waiting, width.saturating_sub(key_w + 7), style),
+                last(&age(str(row, "added_at")), 5),
+            ]
         })
     }
 
@@ -576,7 +635,7 @@ impl Ui<'_> {
                 return 0;
             }
         };
-        let (waiting, lane) = (app.waiting(work), app.lane(work));
+        let (waiting, lane) = (app.waiting(app.here(work)), app.lane(app.here(work)));
         let (symbol, color) = state(waiting, lane, app.frame);
         let w = &story.item;
         let key = w
@@ -614,7 +673,7 @@ impl Ui<'_> {
         if waiting.is_some() {
             out.head("Waits for you");
         }
-        for (i, row) in app.asks_of(work).enumerate() {
+        for (i, row) in app.asks_of(app.here(work)).enumerate() {
             if i > 0 {
                 out.gap();
             }
@@ -1113,16 +1172,38 @@ fn key(row: &Value) -> String {
     key_of(row)
 }
 
+/// The key, after the machine's name when it is another's.
+fn key_at(app: &App, row: &Value) -> String {
+    match str(row, "machine") {
+        machine if machine != app.machine => format!("{machine}:{}", key(row)),
+        _ => key(row),
+    }
+}
+
+/// Whether nothing of a machine's rows can be missing but what is newer than
+/// its last reading.
+fn read_whole(read: &Value) -> bool {
+    read["error"].is_null() && read["age_secs"].is_u64()
+}
+
+fn read_at(read: &Value) -> String {
+    let at = match read["age_secs"].as_u64() {
+        Some(secs) => format!("{} ago", span(secs)),
+        None => "not read yet".into(),
+    };
+    match read["error"].as_str() {
+        Some(why) => format!("{at} ({why})"),
+        None => at,
+    }
+}
+
 fn lane_key(row: &Value) -> &str {
     let key = str(row, "key");
     key.find('#').map_or(key, |at| &key[at..])
 }
 
 fn since(app: &App, row: &Value) -> String {
-    let lane = || {
-        app.lane(row["work_id"].as_i64()?)
-            .map(|l| str(l, "updated_at"))
-    };
+    let lane = || app.lane(lane_id(row)?).map(|l| str(l, "updated_at"));
     age(row["asked_at"].as_str().or_else(lane).unwrap_or_default())
 }
 

@@ -11,6 +11,7 @@ mod view;
 
 use std::io::{Write, stdout};
 use std::path::Path;
+use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -24,6 +25,7 @@ use ratatui::crossterm::event::{
 use ratatui::crossterm::execute;
 
 use crate::cli::ActorArgs;
+use crate::machines::Machines;
 use crate::output::{CliError, Outcome};
 use app::App;
 use data::{Snapshot, Want};
@@ -42,6 +44,7 @@ enum Msg {
 
 pub fn run(db: &Path, read_only: bool) -> Result<Outcome, CliError> {
     let ledger = Ledger::open(db)?;
+    let machines = Arc::new(Machines::load(db)?);
     let failed = |e: std::io::Error| CliError::Internal(format!("terminal: {e}"));
     let mut terminal = ratatui::try_init().map_err(failed)?;
     let restore = std::panic::take_hook();
@@ -49,7 +52,7 @@ pub fn run(db: &Path, read_only: bool) -> Result<Outcome, CliError> {
         let _ = execute!(stdout(), DisableMouseCapture, DisableBracketedPaste);
         restore(panic);
     }));
-    let shown = show(&mut terminal, ledger, db, read_only);
+    let shown = show(&mut terminal, ledger, machines, db, read_only);
     let _ = execute!(stdout(), DisableMouseCapture, DisableBracketedPaste);
     ratatui::restore();
     shown.map_err(failed)?;
@@ -59,6 +62,7 @@ pub fn run(db: &Path, read_only: bool) -> Result<Outcome, CliError> {
 fn show(
     terminal: &mut DefaultTerminal,
     ledger: Ledger,
+    machines: Arc<Machines>,
     db: &Path,
     read_only: bool,
 ) -> std::io::Result<()> {
@@ -67,9 +71,10 @@ fn show(
     stdout().flush()?;
     let (tx, rx) = mpsc::channel();
     let (want, wanted) = mpsc::channel();
-    let (data, path) = (tx.clone(), db.to_path_buf());
+    let mut app = App::of(&machines.machine);
+    let (data, path, read) = (tx.clone(), db.to_path_buf(), machines.clone());
     thread::spawn(move || {
-        data::follow(&ledger, &path, &wanted, |d| {
+        data::follow(&ledger, &read, &path, &wanted, |d| {
             data.send(Msg::Data(Box::new(d))).is_ok()
         });
     });
@@ -95,19 +100,21 @@ fn show(
             tx.send(Msg::Done { jump, result })
         });
     };
-    drive(terminal, &rx, &want, act)
+    thread::spawn(move || data::follow_machines(&machines));
+    drive(terminal, &mut app, &rx, &want, act)
 }
 
 fn drive(
     terminal: &mut DefaultTerminal,
+    app: &mut App,
     rx: &Receiver<Msg>,
     want: &mpsc::Sender<Want>,
     act: impl Fn(data::Job),
 ) -> std::io::Result<()> {
-    let (mut app, start) = (App::default(), Instant::now());
+    let start = Instant::now();
     while !app.quit {
         app.frame = (start.elapsed().as_millis() / SPINNER_TURN.as_millis()) as usize;
-        terminal.draw(|f| view::draw(f, &mut app))?;
+        terminal.draw(|f| view::draw(f, app))?;
         let idle = Duration::from_secs(if app.toast.is_some() { 1 } else { 10 });
         let mut next = match rx.recv_timeout(if app.moves() { SPINNER_TURN } else { idle }) {
             Ok(msg) => Some(msg),
@@ -119,7 +126,7 @@ fn drive(
             match msg {
                 Msg::Input(event) => app.on(event?).into_iter().for_each(&act),
                 Msg::Data(data) => app.load(*data),
-                Msg::Machine(name) => app.machine = name,
+                Msg::Machine(name) => app.host = name,
                 Msg::Done { jump, result } => app.done(jump, result),
             }
             if app.page != page {

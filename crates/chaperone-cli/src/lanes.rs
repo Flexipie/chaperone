@@ -13,6 +13,7 @@ use chaperone_core::ledger::Ledger;
 use chaperone_core::work::{LaneRow, pr_ref_ok, repo_refusal, repo_slug_ok};
 use serde_json::{Map, Value, json};
 
+use crate::machines::Machines;
 use crate::output::{CliError, Meta, Outcome};
 
 /// How long the herdr call and each GitHub query may take; they run at once.
@@ -72,12 +73,17 @@ type Read = Result<(Value, Option<String>), String>;
 
 pub fn run(
     ledger: &Ledger,
+    machines: &Machines,
     all: bool,
     repo: Option<&str>,
     live: bool,
     meta: &mut Meta,
 ) -> Result<Outcome, CliError> {
     in_repo(repo)?;
+    let mut args = vec!["lanes"];
+    args.extend(all.then_some("--all"));
+    args.extend(live.then_some("--live"));
+    let others = machines.ask((if all { "lanes-all" } else { "lanes" }, &args), live);
     let lanes = ledger.lanes(&ledger.now()?, all, repo)?;
     let not_asked = || (Value::Null, json!({ "status": "not_asked" }));
     let ((agents, herdr), (github, gh)) = if live {
@@ -90,12 +96,24 @@ pub fn run(
     } else {
         (not_asked(), not_asked())
     };
-    meta.source_freshness = Some(json!({ "github": gh, "herdr": herdr }));
     let agents = agents.as_array().map(Vec::as_slice);
-    crate::work::items(rows(ledger, &lanes, agents, &github)?)
+    let mut rows = rows(ledger, &lanes, agents, &github)?;
+    let read = machines.add(&mut rows, others);
+    // The others are asked for every repo, so what is kept answers any `--repo`.
+    rows.retain(|r| {
+        let of = r["repo"].as_str().unwrap_or_default();
+        repo.is_none_or(|repo| of.eq_ignore_ascii_case(repo))
+    });
+    let mut freshness = json!({ "github": gh, "herdr": herdr });
+    if let Some(read) = read {
+        freshness["machines"] = read;
+    }
+    meta.source_freshness = Some(freshness);
+    sort(&mut rows);
+    crate::work::items(rows)
 }
 
-/// The printed rows of `lanes`, in their order.
+/// The printed rows of this ledger's `lanes`.
 pub fn rows(
     ledger: &Ledger,
     lanes: &[LaneRow],
@@ -109,11 +127,14 @@ pub fn rows(
         row["model"] = json!(of.and_then(|u| u.model.as_deref()));
         row["tokens"] = json!(of.and_then(|u| u.tokens));
     }
+    Ok(rows)
+}
+
+pub fn sort(rows: &mut [Value]) {
     rows.sort_by_cached_key(|r| {
         let at = ORDER.iter().position(|o| r["lane"] == *o);
         (at, r["key"].as_str().unwrap_or_default().to_string())
     });
-    Ok(rows)
 }
 
 /// `--repo` is a whole `owner/name`: a typo is refused, never an empty list.

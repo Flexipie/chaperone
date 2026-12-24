@@ -1,0 +1,369 @@
+//! The machines in `machines.toml`, beside the ledger (#492): this one, and
+//! those whose own chaperone it runs over ssh.
+
+use std::collections::BTreeMap;
+use std::io::{ErrorKind, Write};
+use std::os::unix::fs::OpenOptionsExt;
+use std::os::unix::process::CommandExt;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use chaperone_core::child::{self, Failed};
+use chaperone_core::ledger::Refusal;
+use serde::Deserialize;
+use serde_json::{Value, json};
+
+use crate::output::{CODES, CliError, ErrorBody};
+
+/// Set for the chaperone run over ssh: it asks no further machine.
+const LOCAL: &str = "CHAPERONE_LOCAL";
+/// This machine's name without a machines.toml.
+pub const UNNAMED: &str = "local";
+const READ_TIMEOUT: Duration = Duration::from_secs(20);
+/// `answer` prompts the lane through herdr before it returns.
+const WRITE_TIMEOUT: Duration = Duration::from_secs(60);
+const ANSWER_CAP: usize = 16 << 20;
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Machines {
+    /// This machine's name.
+    pub machine: String,
+    #[serde(default)]
+    remote: Vec<Remote>,
+    /// The machines a repo may run on.
+    #[serde(default)]
+    repos: BTreeMap<String, Vec<String>>,
+    #[serde(skip)]
+    file: PathBuf,
+    #[serde(skip)]
+    db: PathBuf,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Remote {
+    machine: String,
+    /// The host as `ssh` takes it.
+    ssh: String,
+}
+
+/// A machine's rows and its `source_freshness` entry.
+type Read = (Vec<Value>, Value);
+
+/// What is kept of a machine's rows, by name, and the command that reads them.
+pub type View<'a> = (&'a str, &'a [&'a str]);
+pub const INBOX: View = ("inbox", &["inbox", "--json"]);
+pub const LANES: View = ("lanes", &["lanes"]);
+pub const QUEUE: View = ("queue", &["queue", "list"]);
+
+/// Every other machine's rows, being read.
+pub struct Asked(Vec<(String, JoinHandle<Read>)>);
+
+impl Machines {
+    pub fn load(db: &Path) -> Result<Machines, CliError> {
+        let file = db.with_file_name("machines.toml");
+        let text = match std::fs::read_to_string(&file) {
+            Err(e) if e.kind() == ErrorKind::NotFound => format!("machine = '{UNNAMED}'"),
+            read => read.map_err(|e| invalid(format!("{}: {e}", file.display())))?,
+        };
+        let refuse = |why: String| invalid(format!("{}: {why}", file.display()));
+        let mut m: Machines = toml::from_str(&text).map_err(|e| refuse(e.to_string()))?;
+        let mut names = vec![&m.machine];
+        names.extend(m.remote.iter().map(|r| &r.machine));
+        for (i, name) in names.iter().enumerate() {
+            let ok = |c: char| c.is_ascii_alphanumeric() || "._-".contains(c);
+            if name.is_empty() || !name.chars().all(ok) || names[..i].contains(name) {
+                return Err(refuse(format!(
+                    "'{name}' is no machine name: letters, digits, '.', '_' and '-', each name once"
+                )));
+            }
+        }
+        if let Some(name) = m.repos.values().flatten().find(|n| !names.contains(n)) {
+            return Err(refuse(format!("[repos] names no known machine '{name}'")));
+        }
+        if std::env::var_os(LOCAL).is_some() {
+            m.remote.clear();
+        }
+        m.file = file;
+        m.db = db.into();
+        Ok(m)
+    }
+
+    /// The machine called `name`, None for this one.
+    pub fn remote(&self, name: Option<&str>) -> Result<Option<&Remote>, CliError> {
+        let Some(name) = name.filter(|n| *n != self.machine) else {
+            return Ok(None);
+        };
+        let found = self.remote.iter().find(|r| r.machine == name);
+        let file = self.file.display();
+        found
+            .map(Some)
+            .ok_or_else(|| invalid(format!("no machine '{name}' in {file}")))
+    }
+
+    /// Refuses `repo` on a machine it does not name; a repo `[repos]` leaves
+    /// out runs on this one alone.
+    pub fn may_run(&self, repo: &str, on: Option<&str>) -> Result<(), CliError> {
+        let on = on.unwrap_or(&self.machine);
+        let named = self
+            .repos
+            .iter()
+            .find(|(r, _)| r.eq_ignore_ascii_case(repo));
+        let default = vec![self.machine.clone()];
+        let may = named.map_or(&default, |(_, machines)| machines);
+        if may.iter().any(|m| m == on) {
+            return Ok(());
+        }
+        Err(invalid(format!(
+            "{repo} may not run on {on}, only on: {}. [repos] in {} names a repo's machines",
+            may.join(", "),
+            self.file.display()
+        )))
+    }
+
+    /// Every other machine's rows of `view`: read now when `live`, else those
+    /// of the last reading, while a process left behind takes the next.
+    pub fn ask(&self, view: View, live: bool) -> Asked {
+        if !live {
+            return self.last(view, self.refresh(view).err());
+        }
+        let ask = |r: &Remote| {
+            let (remote, kept) = (r.clone(), self.kept(r, view.0));
+            let args: Vec<String> = view.1.iter().map(|a| a.to_string()).collect();
+            let read = std::thread::spawn(move || remote.rows(&args, &kept));
+            (r.machine.clone(), read)
+        };
+        Asked(self.remote.iter().map(ask).collect())
+    }
+
+    /// Every other machine's rows of `view` as last read. `unread` is why no
+    /// new reading was started.
+    pub fn last(&self, view: View, unread: Option<std::io::Error>) -> Asked {
+        let read = |r: &Remote| {
+            let mut last = stored(&self.kept(r, view.0));
+            if let Some(e) = &unread {
+                last["error"] = json!(format!("no new reading was started: {e}"));
+            }
+            (r.machine.clone(), std::thread::spawn(move || shown(last)))
+        };
+        Asked(self.remote.iter().map(read).collect())
+    }
+
+    /// Changes with each reading kept.
+    pub fn version(&self) -> Option<SystemTime> {
+        let dir = std::fs::metadata(self.file.with_file_name("machines-last"));
+        dir.and_then(|d| d.modified()).ok()
+    }
+
+    /// Starts [`Machines::reread`] in a process of its own, which outlives
+    /// this one.
+    pub fn refresh(&self, (view, args): View) -> std::io::Result<()> {
+        if self.remote.is_empty() {
+            return Ok(());
+        }
+        Command::new(std::env::current_exe()?)
+            .arg("--db")
+            .arg(&self.db)
+            .args(["reread-machines", view, "--"])
+            .args(args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .process_group(0)
+            .spawn()
+            .map(drop)
+    }
+
+    /// Reads and keeps `view` of each machine no other process is rereading,
+    /// so calls while one hangs do not pile up.
+    pub fn reread(&self, view: &str, args: &[String]) {
+        std::thread::scope(|s| {
+            for r in &self.remote {
+                let kept = self.kept(r, view);
+                s.spawn(move || {
+                    let _ = make_dir(&kept);
+                    let lock = std::fs::File::create(kept.with_extension("lock"));
+                    if lock.as_ref().is_ok_and(|l| l.try_lock().is_ok()) {
+                        r.rows(args, &kept);
+                    }
+                });
+            }
+        });
+    }
+
+    fn kept(&self, r: &Remote, view: &str) -> PathBuf {
+        let dir = self.file.with_file_name("machines-last");
+        dir.join(format!("{}-{view}.json", r.machine))
+    }
+
+    /// Names this machine on its own `rows` and adds the others'. Returns what
+    /// [`Asked::join`] does.
+    pub fn add(&self, rows: &mut Vec<Value>, others: Asked) -> Option<Value> {
+        mark(rows, &self.machine, None);
+        let (others, read) = others.join();
+        rows.extend(others);
+        read
+    }
+}
+
+impl Asked {
+    /// The rows, each with its `machine` and, when they are not from now,
+    /// their `age_secs`; and each machine's `source_freshness` entry, None
+    /// when there is no other machine.
+    fn join(self) -> (Vec<Value>, Option<Value>) {
+        let (mut rows, mut freshness) = (Vec::new(), json!({}));
+        for (name, read) in self.0 {
+            let (mut found, fresh) = read.join().unwrap_or_else(|_| {
+                let error = "the read stopped";
+                (Vec::new(), json!({ "status": "error", "error": error }))
+            });
+            mark(&mut found, &name, fresh["age_secs"].as_u64());
+            rows.append(&mut found);
+            freshness[name] = fresh;
+        }
+        let any = freshness.as_object().is_some_and(|f| !f.is_empty());
+        (rows, any.then_some(freshness))
+    }
+}
+
+fn mark(rows: &mut [Value], machine: &str, age_secs: Option<u64>) {
+    for row in rows {
+        row["machine"] = json!(machine);
+        row["age_secs"] = json!(age_secs);
+    }
+}
+
+impl Remote {
+    /// Runs a write there: its `data`, or its own refusal.
+    pub fn write(&self, args: &[String]) -> Result<Value, CliError> {
+        self.call(args, WRITE_TIMEOUT)
+    }
+
+    fn rows(&self, args: &[String], kept: &Path) -> Read {
+        let at = now();
+        let read = self.call(args, READ_TIMEOUT);
+        let read = read.map_err(|e| ErrorBody::from_cli(&e).message);
+        let error = match read.map(|mut data| data["items"].take()) {
+            Ok(Value::Array(rows)) => {
+                let kept = keep(kept, &json!({ "at": at, "rows": rows })).err();
+                let kept = kept.map(|e| format!("these rows were not kept: {e}"));
+                return (rows, json!({ "status": "fresh", "error": kept }));
+            }
+            Ok(_) => format!("{}: no rows in its answer", self.machine),
+            Err(e) => e,
+        };
+        let mut last = stored(kept);
+        last["error"] = json!(error);
+        let _ = keep(kept, &last);
+        shown(last)
+    }
+
+    fn call(&self, args: &[String], limit: Duration) -> Result<Value, CliError> {
+        let name = &self.machine;
+        let lost = |why: String| {
+            CliError::Passed(ErrorBody {
+                code: "runtime_unavailable",
+                message: format!("{name} did not answer: {why}"),
+                retryable: true,
+                details: Some(json!({ "machine": name })),
+            })
+        };
+        let quoted: Vec<String> = args.iter().map(|a| quote(a)).collect();
+        let mut env = format!("{LOCAL}=1");
+        for var in ["DAISY_AGENT", "DAISY_SESSION"] {
+            if let Ok(who) = std::env::var(var) {
+                env += &format!(" {var}={}", quote(&who));
+            }
+        }
+        let mut cmd = Command::new("ssh");
+        cmd.args(["-o", "BatchMode=yes", "-o", "ConnectTimeout=5", "--"])
+            .arg(&self.ssh)
+            .arg(format!("env {env} chaperone {}", quoted.join(" ")));
+        let out = child::run(&mut cmd, Instant::now() + limit, ANSWER_CAP);
+        let out = out.map_err(|e| match e {
+            Failed::Spawn(e) => lost(format!("ssh did not start: {e}")),
+            Failed::TimedOut => lost(format!("nothing in {}s", limit.as_secs())),
+            Failed::Wait(e) => lost(e.to_string()),
+        })?;
+        if out.cut {
+            return Err(lost(format!("its answer is past {ANSWER_CAP} bytes")));
+        }
+        if out.status.success() {
+            let answer: Option<Value> = serde_json::from_slice(&out.out).ok();
+            let data = answer.filter(|a| a["ok"] == true);
+            let data = data.map(|mut a| a["data"].take());
+            return data.ok_or_else(|| lost("it printed no chaperone answer".into()));
+        }
+        // ssh's own warnings come before the envelope.
+        let err = String::from_utf8_lossy(&out.err);
+        let envelope = err.find('{').map_or("", |at| &err[at..]);
+        let envelope: Value = serde_json::from_str(envelope).unwrap_or_default();
+        let error = &envelope["error"];
+        let Some(message) = error["message"].as_str() else {
+            let last = err.trim().lines().last().unwrap_or("ssh failed");
+            return Err(lost(last.to_string()));
+        };
+        let code = CODES.iter().find(|c| error["code"] == **c);
+        Err(CliError::Passed(ErrorBody {
+            code: code.copied().unwrap_or("internal"),
+            message: format!("{name}: {message}"),
+            retryable: error["retryable"] == true,
+            details: Some(error["details"].clone()).filter(|d| !d.is_null()),
+        }))
+    }
+}
+
+fn invalid(why: String) -> CliError {
+    Refusal::InvalidInput(why).into()
+}
+
+/// One word for the shell ssh hands the command to.
+fn quote(word: &str) -> String {
+    format!("'{}'", word.replace('\'', r"'\''"))
+}
+
+/// The last reading: `at`, `rows`, and the `error` of a later one that failed.
+fn stored(kept: &Path) -> Value {
+    let text = std::fs::read(kept).unwrap_or_default();
+    let last: Option<Value> = serde_json::from_slice(&text).ok();
+    last.filter(Value::is_object).unwrap_or_default()
+}
+
+fn shown(mut last: Value) -> Read {
+    let age = last["at"].as_u64().map(|at| now().saturating_sub(at));
+    let rows = match last["rows"].take() {
+        Value::Array(rows) => rows,
+        _ => Vec::new(),
+    };
+    let error = last["error"].take();
+    let status = if error.is_null() { "kept" } else { "error" };
+    let fresh = json!({ "status": status, "error": error, "age_secs": age });
+    (rows, fresh)
+}
+
+/// The folder of `kept`, never the ledger's own.
+fn make_dir(kept: &Path) -> std::io::Result<()> {
+    match std::fs::create_dir(kept.with_file_name("")) {
+        Err(e) if e.kind() == ErrorKind::AlreadyExists => Ok(()),
+        made => made,
+    }
+}
+
+fn now() -> u64 {
+    let since = SystemTime::now().duration_since(UNIX_EPOCH);
+    since.unwrap_or_default().as_secs()
+}
+
+fn keep(path: &Path, rows: &Value) -> std::io::Result<()> {
+    make_dir(path)?;
+    let pending = path.with_extension(std::process::id().to_string());
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create(true).truncate(true).mode(0o600);
+    options
+        .open(&pending)?
+        .write_all(rows.to_string().as_bytes())?;
+    std::fs::rename(pending, path)
+}
