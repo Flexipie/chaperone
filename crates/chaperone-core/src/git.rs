@@ -240,7 +240,7 @@ pub fn patch_id(
 }
 
 /// A file a lane's worktree changes against its base.
-#[derive(Debug, Serialize)]
+#[derive(Clone, Debug, Serialize)]
 pub struct ChangedFile {
     pub path: String,
     /// Lines against the merge base: the worktree's from [`changed_files`],

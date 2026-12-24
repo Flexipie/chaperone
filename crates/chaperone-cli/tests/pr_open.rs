@@ -1045,21 +1045,13 @@ fn pr_open_lists_the_plan_findings_left_unanswered() {
 }
 
 #[test]
-fn pr_open_lists_the_tidy_items_left_as_they_are() {
+fn pr_open_lists_what_was_fixed_and_what_was_kept() {
     let lane = lane_on("lean6", &[], "");
-    let trailer = "keep\n\nTidy-kept: lib.rs:1 a vendor rule";
-    git(
-        &lane.wt,
-        &["commit", "-qam", trailer],
-        &[("lib.rs", b"  // a\n// b\nc\n")],
-    );
-    let item = |line: u64, was: &str| {
-        json!({"kind": "cut", "path": "lib.rs", "line": line, "end": line, "text": "",
-            "why": "w", "was": was})
-    };
-    let p = json!({"check": "tidy", "outcome": "skipped", "head_sha": "abc1234",
-        "items": [item(1, "// a"), item(2, "// b"), item(3, "// gone")],
-        "sessions": [{"lens": "tidy_docs", "ran": false}],
+    let head = git(&lane.wt, &["rev-parse", "HEAD"], &[]);
+    let kept = json!({"kind": "cut", "path": "lib.rs", "line": 1, "end": 1, "text": "",
+        "why": "w", "was": "// a", "kept": "a vendor rule"});
+    let p = json!({"check": "tidy", "outcome": "skipped", "head_sha": head,
+        "open": [], "kept": [kept], "fixed": 2, "docs_unread": true,
         "producer": {"kind": "harness", "bin": "chaperone", "version": "0"}});
     let m = Mutation::Event {
         kind: EventKind::CheckFinished,
@@ -1079,8 +1071,8 @@ fn pr_open_lists_the_tidy_items_left_as_they_are() {
     lane.run("lane", &open);
     assert_eq!(lane.run("lane", &open).0, 0);
     let body = lane.file("body.md");
-    let line = "\n- Comments and docs: 3 listed before the review, no answer from tidy_docs; left \
-                as they are: cut `lib.rs:1` (a vendor rule); cut `lib.rs:2` (no reason given)\n";
+    let line = "\n- Comments and docs: 2 fixed; kept: cut lib.rs:1: a vendor rule; what the last \
+                commits made false in the docs was not checked\n";
     assert!(body.contains(line), "{body}");
 }
 

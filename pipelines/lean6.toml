@@ -2,8 +2,9 @@
 # selectable with `work claim --pipeline <id>`. It is lean5 (lean4.toml says why each of its
 # rules is there) with a tidy step before the review: one session rules on each comment the
 # change adds, one finds the docs, agent rules and doc comments it made false, and the lane gets
-# both as one list, once. No gate reads it. Its review is also asked for a helper that already
-# does what an added function does. Measured on the change #483 names, 2026-12-24: Haiku found
+# both as one list. Each item and each comment or doc finding of a review is fixed or kept with a
+# reason before the lane is ready (#521); a second pass reads what the first did not. Its review
+# is also asked for a helper that already does what an added function does. Measured on the change #483 names, 2026-12-24: Haiku found
 # 17 or more of its 21 comment findings in each of 3 runs, Sonnet both stale docs in most runs,
 # Haiku at most one. The step's median was 61 s over 17 runs, 52 to 78 s but for one of 146 s, so
 # it does not always meet #483's one minute; `tidy_timeout` is the bound on a session.
@@ -30,6 +31,7 @@ lean_timeout = 1800
 smoke_skip_lines = 20
 recheck_findings = 1
 tidy_tokens = 300_000
+tidy_passes = 2
 tidy_timeout = 180
 convex_tokens = 1_000_000
 convex_timeout = 1200
@@ -241,6 +243,17 @@ id = "pr_review_labelled"
 fn = "eq"
 args = { field = "pr_review.unlabelled", value = 0 }
 
+# Absent without a harness tidy step on the commit, so it also requires one.
+[[gate]]
+id = "tidy_done"
+fn = "eq"
+args = { field = "tidy.open", value = 0 }
+
+[[gate]]
+id = "wording_settled"
+fn = "eq"
+args = { field = "findings.open_wording", value = 0 }
+
 [[gate]]
 id = "pr_merged"
 fn = "eq"
@@ -262,8 +275,9 @@ id = "handoff"
 routes = ["code_pr", "direct"]
 to = "ready"
 requires = [
-  "stamp_ok", "no_uncounted_files", "review_complete", "fixed_or_spent", "smoke_or_no_code",
+  "stamp_ok", "tidy_done", "no_uncounted_files", "review_complete", "fixed_or_spent", "smoke_or_no_code",
   "tests_or_no_code", "yes_or_spent", "verdict_on_head", "pr_review_labelled",
+  "wording_settled",
 ]
 
 [[transition]]

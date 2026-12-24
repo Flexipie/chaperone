@@ -31,10 +31,13 @@ fn merge_is_the_owners_and_defaults_to_the_handoff_head() {
         dir.path().join("queue"),
     );
     let gh = bin.join("gh");
+    let threads = json!({"data": {"p": {"pullRequest": {"state": "OPEN",
+        "reviewThreads": {"totalCount": 0, "nodes": []}}}}});
     std::fs::write(
         &gh,
         format!(
-            "#!/bin/sh\necho \"$*\" >> {log:?}\n\
+            "#!/bin/sh\ncase \"$*\" in *reviewThreads*) echo '{threads}'; exit;; esac\n\
+             echo \"$*\" >> {log:?}\n\
              case $2 in view) cat {view:?};; graphql) cat {queue:?};;\n\
              merge) grep -q true {queue:?} || cp {merged:?} {view:?};; esac\n"
         ),
@@ -1279,4 +1282,42 @@ fn the_merge_page_says_what_github_has_and_when_it_cannot_be_read() {
             .unwrap()
             .contains("not at the commit")
     );
+}
+
+#[test]
+fn a_bots_open_doc_thread_holds_the_merge() {
+    let lane = Risky::new();
+    common::restamp(&lane.dir.path().join("ledger.db"), 1, "lean6");
+    let threads = lane.dir.path().join("threads.json");
+    let gh = lane.dir.path().join("bin/gh");
+    let script = std::fs::read_to_string(&gh).unwrap();
+    let answer = format!("*reviewThreads*) exec cat {threads:?};;\n*statusCheckRollup*)");
+    std::fs::write(&gh, script.replacen("*statusCheckRollup*)", &answer, 1)).unwrap();
+    let thread = |resolved: bool, path: &str, line: &str| {
+        let comment = json!({"author": {"__typename": "Bot", "login": "coderabbitai"},
+            "body": "old name", "path": path, "diffHunk": format!("@@ -1 +1 @@\n{line}")});
+        json!({"isResolved": resolved, "comments": {"nodes": [comment]}})
+    };
+    let merge = |nodes: &[Value]| {
+        let all = json!({"totalCount": nodes.len(), "nodes": nodes});
+        let pr = json!({"state": "OPEN", "reviewThreads": all});
+        let data = json!({"data": {"p": {"pullRequest": pr}}});
+        std::fs::write(&threads, data.to_string()).unwrap();
+        let (ok, out) = lane.run("owner", &["merge", "--work", "1"]);
+        (ok, out.to_string())
+    };
+    let held = "coderabbitai on";
+    for (path, line) in [("docs/x.md", "+old"), ("lib.rs", "+  // old")] {
+        let (ok, out) = merge(&[thread(false, path, line)]);
+        assert!(!ok && out.contains(held), "{path}: {out}");
+    }
+    std::fs::write(&threads, "").unwrap();
+    let (ok, out) = lane.run("owner", &["merge", "--work", "1"]);
+    assert!(!ok && out.to_string().contains("review threads"), "{out}");
+    let settled = [
+        thread(false, "lib.rs", "+old()"),
+        thread(true, "docs/x.md", "+old"),
+    ];
+    let (ok, out) = merge(&settled);
+    assert!(ok, "{out}");
 }

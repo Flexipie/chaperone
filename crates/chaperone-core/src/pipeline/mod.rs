@@ -405,7 +405,7 @@ mod tests {
     const LEAN5: &str = include_str!("../../../../pipelines/lean5.toml");
     const LEAN5_HASH: &str = "50fe2efab1aca4c44f97ea457c8ec65a1b00483f9d1f4ea3519eecaf226ff1d5";
     const LEAN6: &str = include_str!("../../../../pipelines/lean6.toml");
-    const LEAN6_HASH: &str = "edfd108bfc1ea32b65f2ef081948d384c3c5918bb4c1ae03f8665a3c68d842df";
+    const LEAN6_HASH: &str = "502b3342144c1b427a74c22d1bb3a61de0c2ddd76a41d9e1720954b5ff47d198";
 
     const MINI: &str = r#"
 schema = 1
@@ -565,7 +565,15 @@ requires = ["a"]
         assert!(crate::explain::plan().unwrap().runner.tools.is_empty());
         let lean5 = by_id("lean5").unwrap();
         assert!(crate::tidy::plan(lean5).unwrap().is_none());
-        assert_eq!(p.transitions, lean5.transitions);
+        let requires = |p: &Pipeline| {
+            let rows = p.transitions.iter().map(|t| t.requires.clone());
+            rows.collect::<Vec<_>>()
+        };
+        let mut ours = requires(&p);
+        let new = ["tidy_done", "wording_settled"];
+        assert!(new.iter().all(|g| ours[0].contains(&g.to_string())));
+        ours[0].retain(|g| !new.contains(&g.as_str()));
+        assert_eq!(ours, requires(lean5));
     }
 
     #[test]

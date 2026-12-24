@@ -214,7 +214,9 @@ pub(crate) fn points(
                 unread |= r["carried_by"] == "after_review" && r["code_lines_after_review"] != 0;
                 continue;
             }
-            if !r["rechecked_from"].is_null() {
+            // A review a fix first called for ran beside the recheck, on the whole change.
+            let late = !r["rechecked_from"].is_null();
+            if late && row(r).is_none() {
                 if read.is_none() {
                     recheck.get_or_insert(r["complete"] == true);
                 }
@@ -225,7 +227,7 @@ pub(crate) fn points(
                 None => unread = true,
             }
             // One with `reviewed_since` was shown only the diff since the review before it.
-            if read.is_some() && r["reviewed_since"].is_null() {
+            if read.is_some() && (late || r["reviewed_since"].is_null()) {
                 break;
             }
         }

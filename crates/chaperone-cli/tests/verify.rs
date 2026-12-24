@@ -3559,7 +3559,7 @@ fn smoked(l: &Lane) -> Value {
 }
 
 #[test]
-fn a_tidy_list_stops_verify_once_before_the_review() {
+fn a_tidy_item_holds_the_lane_until_it_is_fixed_or_kept() {
     let line =
         |path: &str, line: u64| json!({"path": path, "line": line, "quote": "q", "now": "n"});
     let lines = json!([
@@ -3584,11 +3584,106 @@ fn a_tidy_list_stops_verify_once_before_the_review() {
     assert_eq!(lane.prompts("# Review and merge verdict").len(), 0);
     assert_eq!(lane.events("payload_json->>'check' = 'smoke'"), 0);
 
-    commit_lib(&lane, "a\nb\n// kept\nc\n// new\n");
-    let out = smoked(&lane);
-    assert_eq!(out["stopped"], Value::Null, "{out}");
+    let commit = |body: &str, trailer: &str| {
+        let message = format!("c\n\n{trailer}");
+        let files: &[(&str, &[u8])] = &[("lib.rs", body.as_bytes())];
+        git(&lane.wt, &["commit", "-qam", &message], files);
+        smoked(&lane)
+    };
+    let open = |out: &Value| out["stopped"]["items"].as_array().map(Vec::len);
+    let out = commit("a\n// b is two\nb\n// kept\nd\n", "");
+    assert_eq!(open(&out), Some(2), "{out}");
+    let (_, err) = lane.handoff();
+    assert_eq!(err["details"]["gate"], "tidy_done", "{err}");
+    let out = commit("a\nb\n// kept\nd\n", "Tidy-kept: lib.rs:1 out of scope");
+    assert_eq!(open(&out), Some(1), "{out}");
     assert_eq!(lane.prompts("# Tidy: ").len(), 2);
+
+    let kept = "Tidy-kept: lib.rs:1 a is still the first line";
+    script(
+        &lane,
+        &tidied(json!([ruling("c1", "cut")]), json!([]), json!([])),
+    );
+    let out = commit("a\nb\n// kept\ne\n// new\n", kept);
+    assert_eq!(out["stopped"]["check"], "tidy", "{out}");
+    assert_eq!(out["stopped"]["items"][0]["line"], 5, "{out}");
+    let asked = lane.prompts("# Tidy: comments");
+    assert!(
+        asked[1].contains("c1 lib.rs:5-5") && !asked[1].contains("c2 "),
+        "{}",
+        asked[1]
+    );
+
+    let out = commit("a\nb\n// kept\ne\n// late\n", "");
+    assert_eq!(out["stopped"], Value::Null, "{out}");
+    assert_eq!(lane.prompts("# Tidy: ").len(), 4);
+    assert_eq!(lane.prompts("# Review and merge verdict").len(), 1);
+    let tidy = newest(&lane, "tidy");
+    assert_eq!(
+        (&tidy["fixed"], &tidy["unread"]),
+        (&json!(2), &json!(["lib.rs:5"]))
+    );
+    assert_eq!(tidy["kept"][0]["kept"], "a is still the first line");
     assert_eq!(lane.handoff().0, 0);
+}
+
+#[test]
+fn a_tidy_item_is_settled_by_its_own_fix_or_reason() {
+    let runs = |found: Value| tidied(found, json!([]), json!([]));
+    let lane = tidy_lane(
+        runs(json!([ruling("c1", "cut"), ruling("c2", "keep")])),
+        "a\n// same\nb\n// same\nc\n",
+    );
+    let out = smoked(&lane);
+    assert_eq!(out["stopped"]["items"][0]["line"], 2, "{out}");
+    script(&lane, &runs(json!([ruling("c1", "cut")])));
+    let commit = |body: &str, trailer: &str| {
+        let message = format!("c\n\n{trailer}");
+        let files: &[(&str, &[u8])] = &[("lib.rs", body.as_bytes())];
+        git(&lane.wt, &["commit", "-qam", &message], files);
+        smoked(&lane)
+    };
+    let why = "Tidy-kept: lib.rs:2 a vendor rule";
+    let out = commit("a\n// other\nb\n// same\nd\n", why);
+    let items = &out["stopped"]["items"];
+    assert_eq!(
+        (&items[0]["was"], &items[1]),
+        (&json!("// other"), &Value::Null),
+        "{out}"
+    );
+    let out = commit("a\n// other\nb\n// same\nd\n\n", why);
+    assert_eq!(out["stopped"], Value::Null, "{out}");
+}
+
+#[test]
+fn cutting_one_of_two_same_comments_leaves_the_other_open() {
+    let both = json!([ruling("c1", "cut"), ruling("c2", "cut")]);
+    let lane = tidy_lane(
+        tidied(both, json!([]), json!([])),
+        "a\n// same\nb\n// same\nc\n",
+    );
+    let open = |out: &Value| out["stopped"]["items"].as_array().map(Vec::len);
+    assert_eq!(open(&smoked(&lane)), Some(2));
+    commit_lib(&lane, "a\nb\n// same\nc\n");
+    assert_eq!(open(&smoked(&lane)), Some(1));
+    commit_lib(&lane, "a\nb\nc\n");
+    assert_eq!(smoked(&lane)["stopped"], Value::Null);
+}
+
+#[test]
+fn one_line_listed_twice_is_settled_by_one_fix() {
+    let line = |now: &str| json!({"path": "lib.rs", "line": 1, "quote": "a", "now": now});
+    let twice = json!([line("x"), line("y")]);
+    let lane = tidy_lane(tidied(json!([]), twice, json!([])), "a\nb\n");
+    let out = smoked(&lane);
+    assert_eq!(
+        out["stopped"]["items"].as_array().unwrap().len(),
+        2,
+        "{out}"
+    );
+    script(&lane, &tidied(json!([]), json!([]), json!([])));
+    commit_lib(&lane, "x\nb\n");
+    assert_eq!(smoked(&lane)["stopped"], Value::Null);
 }
 
 #[test]
@@ -3606,7 +3701,7 @@ fn a_tidy_session_with_no_answer_is_named_and_stops_nothing() {
 }
 
 #[test]
-fn a_passed_reviews_wording_nits_stop_verify_once() {
+fn a_wording_finding_holds_the_lane_until_it_has_an_outcome() {
     let nit = |title: &str, path: &str, kind: &str| json!({"severity": "nit", "title": title, "body": "b", "path": path, "line": 1, "kind": kind});
     let found = json!([
         nit("restates", "lib.rs", "comment"),
@@ -3620,10 +3715,74 @@ fn a_passed_reviews_wording_nits_stop_verify_once() {
     let titles: Vec<_> = nits.iter().map(|n| n["title"].as_str().unwrap()).collect();
     assert_eq!(titles, ["restates", "old name"]);
 
-    commit_lib(&lane, "a\nb2\n");
+    let head = commit_lib(&lane, "a\nb2\n");
+    let out = smoked(&lane);
+    assert_eq!(out["stopped"]["nits"].as_array().unwrap().len(), 2, "{out}");
+    let label = |n: &Value, outcome: &str, reason: &str| {
+        let event = n["event"].to_string();
+        let mut args = vec!["finding", "label", &event, n["key"].as_str().unwrap()];
+        args.extend(["--outcome", outcome, "--reason", reason]);
+        if outcome == "fixed" {
+            args.extend(["--commit", &head]);
+        }
+        lane.run("lane", &args).0
+    };
+    assert_eq!(label(&nits[0], "fixed", "cut"), 0);
+    assert_ne!(label(&nits[1], "intentional", "in a follow-up"), 0);
+    assert_ne!(label(&nits[1], "did_not_matter", "it is fine"), 0);
+    assert_eq!(lane.handoff().0, 1);
+    assert_eq!(label(&nits[1], "wrong", "x.md still has the name"), 0);
     let out = smoked(&lane);
     assert_eq!(out["stopped"], Value::Null, "{out}");
     assert_eq!(lane.prompts("# Review and merge verdict").len(), 1);
+    assert_eq!(lane.handoff().0, 0);
+}
+
+#[test]
+fn a_comment_only_commit_carries_the_tests() {
+    let lane = tidy_lane(tidied(json!([]), json!([]), json!([])), "a\nb // x\n");
+    script(
+        &lane,
+        &tidied(json!([ruling("c1", "keep")]), json!([]), json!([])),
+    );
+    assert_eq!(smoked(&lane)["stopped"], Value::Null);
+    let runs = || lane.events("payload_json->>'check' = 'tests'");
+    let before = runs();
+    commit_lib(&lane, "a\nb\n");
+    let out = lane.verify();
+    assert_eq!((&out["stopped"], runs()), (&Value::Null, before), "{out}");
+    assert_eq!(lane.handoff().0, 0);
+}
+
+#[test]
+fn a_required_review_the_fix_calls_for_runs_on_lean6() {
+    let mut runs = tidied(json!([]), json!([]), json!([]));
+    let lost = json!([{"severity": "blocker", "title": "lost", "body": "b", "path": "new.rs",
+        "line": 1}]);
+    let loss = says("# Review: loss", json!({"findings": lost}));
+    runs.as_array_mut().unwrap().push(loss);
+    let lane = claimed_in("lean6", runs.clone(), &format!("{LOSS}[\"new.rs\"]\n"));
+    lane.plan("1. do it\n");
+    commit_lib(&lane, "a\nb\n");
+    assert_eq!(smoked(&lane)["stopped"], Value::Null);
+    assert_eq!(lane.prompts("# Review: loss").len(), 0);
+    git(&lane.wt, &["add", "new.rs"], &[("new.rs", b"n\n")]);
+    git(&lane.wt, &["commit", "-qm", "n"], &[]);
+    let out = smoked(&lane);
+    assert_eq!(out["stopped"]["findings"][0]["title"], "lost", "{out}");
+    assert_eq!(lane.handoff().0, 1);
+
+    recheck_raising(
+        &lane,
+        &runs,
+        &[(&titled(&lane, "lost"), "fixed")],
+        json!([]),
+        "yes",
+    );
+    git(&lane.wt, &["commit", "-qam", "f"], &[("new.rs", b"m\n")]);
+    let out = smoked(&lane);
+    assert_eq!(out["stopped"], Value::Null, "{out}");
+    assert_eq!(lane.prompts("# Review: loss").len(), 1);
     assert_eq!(lane.handoff().0, 0);
 }
 
@@ -3743,6 +3902,40 @@ fn a_change_outside_convex_needs_no_convex_review() {
     assert_eq!(row(&lane).unwrap()["ran"], false);
     let line = cost_lines(&lane)[0].as_str().unwrap().to_string();
     assert!(line.starts_with("Convex cost: not needed"), "{line}");
+}
+
+#[test]
+fn a_fix_that_first_touches_convex_gets_its_review() {
+    for blocked in [false, true] {
+        let lost = json!([{"severity": "risk", "title": "lost", "body": "b",
+            "path": "app/src/date.ts", "line": 1, "kind": "behaviour"}]);
+        let mut runs = tidied(json!([]), json!([]), json!([]));
+        if blocked {
+            let review = lean("no", lost, json!([]))[0].clone();
+            runs.as_array_mut().unwrap().insert(0, review);
+        }
+        runs.as_array_mut()
+            .unwrap()
+            .push(says("# Review: Convex", costs(json!([]))));
+        let lane = convex_lane_in(runs.clone(), &[PACKAGE], Some(costs(json!([]))));
+        change(&lane, "app/src/date.ts", "export const day = 1;\n");
+        assert_eq!(lane.prompts("# Review: Convex").len(), 0);
+        if blocked {
+            let lost = titled(&lane, "lost");
+            recheck_raising(&lane, &runs, &[(&lost, "fixed")], json!([]), "yes");
+        }
+        let out = change(&lane, "app/convex/a.ts", "export const a = 1;\n");
+        assert_eq!(out["stopped"], Value::Null, "{out}");
+        assert_eq!(lane.prompts("# Review: Convex").len(), 1);
+        assert_eq!(lane.prompts("its cost was reviewed too").len(), 0);
+        let line = cost_lines(&lane)[0].as_str().unwrap().to_string();
+        assert!(
+            line.starts_with("Convex cost: no worse than before"),
+            "{line}"
+        );
+        assert!(!line.contains("not read for cost"), "{line}");
+        assert_eq!(lane.handoff().0, 0);
+    }
 }
 
 #[test]

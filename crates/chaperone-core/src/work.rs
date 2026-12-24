@@ -21,7 +21,7 @@ pub use self::handoff::{
 };
 pub use self::lane_page::{GateRow, Gates, LanePage, LaneStory, Plan, Question};
 pub use self::lanes::LaneRow;
-pub use self::merge_page::{CI, Mark, MergePage, PEOPLE, Point, Section, WHAT};
+pub use self::merge_page::{CI, Mark, MergePage, PEOPLE, Point, Section, WHAT, WORDING};
 pub use self::step::Progress;
 use crate::cursor::{self, Cursor, Page};
 use crate::engine;

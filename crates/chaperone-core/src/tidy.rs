@@ -1,20 +1,25 @@
-//! `verify`'s first step on a pipeline that names the two tidy checks (#483). No gate reads it.
+//! Holds the lane until each tidy item is fixed or kept with a reason (#521).
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::path::Path;
 
-use rusqlite::{OptionalExtension, params};
+use rusqlite::params;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 
 use crate::checks::{BODY_CHARS, Recorded, RunInput};
 use crate::ledger::{Actor, Checked, Evidence, Ledger, LedgerError, Payload};
 use crate::pipeline::Pipeline;
 use crate::review::{self, Agents, Facts, PROMPT_DIFF_BYTES, Planned, TRAILER, cut, fenced};
+use crate::work::Mark;
 
 pub const CHECK: &str = "tidy";
 const COMMENTS: &str = "tidy_comments";
 const DOCS: &str = "tidy_docs";
+/// What is added after the last pass is the owner's to read.
+pub const PASSES: &str = "tidy_passes";
 
 pub fn plan(pipeline: &Pipeline) -> Result<Option<[Planned<'_>; 2]>, String> {
     if !pipeline.checks.contains_key(COMMENTS) {
@@ -26,40 +31,142 @@ pub fn plan(pipeline: &Pipeline) -> Result<Option<[Planned<'_>; 2]>, String> {
     ]))
 }
 
-pub fn due(ledger: &Ledger, input: &RunInput) -> Result<bool, LedgerError> {
-    Ok(ledger.conn().query_row(
-        "SELECT NOT EXISTS (SELECT 1 FROM events WHERE lane_id = ?1 AND kind = 'check.finished'
-           AND json_extract(payload_json, '$.producer.kind') = 'harness'
-           AND (json_extract(payload_json, '$.check') = 'review'
-               AND json_extract(payload_json, '$.complete') = 1
-             OR json_extract(payload_json, '$.check') = ?2
-               AND (json_array_length(payload_json, '$.items') > 0
-                 OR json_extract(payload_json, '$.outcome') = 'ran'
-                   AND json_extract(payload_json, '$.tree') = ?3)))",
-        params![input.work, CHECK, input.tree],
-        |r| r.get(0),
-    )?)
+#[derive(Default)]
+pub struct Past {
+    pub passes: i64,
+    pub docs_at: Option<String>,
+    items: Vec<Item>,
+    seen: BTreeSet<String>,
+    pub newest: Option<Recorded>,
 }
 
-pub fn newest(ledger: &Ledger, work: i64) -> Result<Option<(Payload, Vec<Item>)>, LedgerError> {
-    let p: Option<String> = ledger
-        .conn()
-        .query_row(
-            "SELECT payload_json FROM events WHERE lane_id = ?1 AND kind = 'check.finished'
-               AND json_extract(payload_json, '$.check') = ?2
-             ORDER BY json_array_length(payload_json, '$.items') > 0 DESC, id DESC LIMIT 1",
-            params![work, CHECK],
-            |r| r.get(0),
-        )
-        .optional()?;
-    let Some(p) = p else { return Ok(None) };
-    let p: Payload = serde_json::from_str(&p).map_err(io::Error::other)?;
-    let items = p.rest.get("items").cloned().unwrap_or_default();
-    let items = serde_json::from_value(items).map_err(io::Error::other)?;
-    Ok(Some((p, items)))
+pub fn past(ledger: &Ledger, work: i64) -> Result<Past, LedgerError> {
+    let mut stmt = ledger.conn().prepare(
+        "SELECT id, at, payload_json FROM events WHERE lane_id = ?1 AND kind = 'check.finished'
+           AND json_extract(payload_json, '$.check') = ?2 ORDER BY id",
+    )?;
+    let rows = stmt.query_map(params![work, CHECK], |r| {
+        Ok((r.get(0)?, r.get(1)?, r.get::<_, String>(2)?))
+    })?;
+    let mut past = Past::default();
+    for row in rows {
+        let (event_id, at, p) = row?;
+        let payload: Payload = serde_json::from_str(&p).map_err(io::Error::other)?;
+        let sessions = payload.rest.get("sessions").and_then(Value::as_array);
+        let sessions = sessions.map_or(&[][..], Vec::as_slice);
+        past.passes += i64::from(!sessions.is_empty());
+        if sessions
+            .iter()
+            .any(|s| s["lens"] == DOCS && s["ran"] == true)
+        {
+            past.docs_at = payload.head_sha.clone();
+        }
+        past.items.extend(listed::<Item>(&payload, "items")?);
+        past.seen.extend(listed::<String>(&payload, "seen")?);
+        past.newest = Some(Recorded {
+            event_id,
+            work_id: Some(work),
+            kind: "check.finished",
+            replayed: true,
+            at,
+            payload,
+        });
+    }
+    Ok(past)
 }
 
-#[derive(Debug, PartialEq, Serialize, Deserialize)]
+pub fn listed<T: DeserializeOwned>(p: &Payload, key: &str) -> Result<Vec<T>, LedgerError> {
+    let list = p.rest.get(key).cloned().unwrap_or(json!([]));
+    Ok(serde_json::from_value(list).map_err(io::Error::other)?)
+}
+
+pub fn defers(reason: &str) -> bool {
+    let said = reason.to_lowercase().replace('-', " ");
+    let words: Vec<_> = said
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .collect();
+    let said = format!(" {} ", words.join(" "));
+    let later = [words.first(), words.last()].contains(&Some(&"later"));
+    let off = [
+        " out of scope ",
+        " follow up ",
+        " followup ",
+        " separate pr ",
+        " another pr ",
+        " next pr ",
+        " later pr ",
+        " fix later ",
+        " rounds spent ",
+        " todo ",
+    ];
+    later || off.iter().any(|o| said.contains(o))
+}
+
+/// The rows on the lane's comments and docs, for the PR body and the merge page.
+pub fn page(ledger: &Ledger, work: i64, head: &str) -> Result<Vec<(Mark, String)>, LedgerError> {
+    let mut out = Vec::new();
+    let mut fixed = 0;
+    let past = past(ledger, work)?;
+    if let Some(p) = past.newest.map(|n| n.payload) {
+        fixed += p.rest.get("fixed").and_then(Value::as_u64).unwrap_or(0);
+        for (key, mark) in [("open", Mark::Bad), ("kept", Mark::Note)] {
+            for i in listed::<Item>(&p, key)? {
+                let why = i
+                    .kept
+                    .as_deref()
+                    .map_or(String::new(), |k| format!(": {k}"));
+                out.push((
+                    mark,
+                    format!("{key}: {} {}:{}{why}", i.kind, i.path, i.line),
+                ));
+            }
+        }
+        let unread = listed::<String>(&p, "unread")?;
+        if !unread.is_empty() {
+            let what = format!(
+                "added after the last pass, for you to read: {}",
+                unread.join(", ")
+            );
+            out.push((Mark::Unchecked, what));
+        }
+        if p.rest.get("diff_cut") == Some(&json!(true)) {
+            let cut = "the change was too long to show whole: its end was not checked";
+            out.push((Mark::Unchecked, cut.into()));
+        }
+        if p.rest.get("docs_unread") == Some(&json!(true)) {
+            let docs = "what the last commits made false in the docs was not checked";
+            out.push((Mark::Unchecked, docs.into()));
+        }
+        let at = p.head_sha.unwrap_or_default();
+        if at != head || !p.rest.contains_key("open") {
+            let after = format!(
+                "checked at {}, not the commits after it",
+                crate::merge::short(&at)
+            );
+            out.push((Mark::Unchecked, after));
+        }
+    } else {
+        out.push((Mark::Unchecked, "not checked".into()));
+    }
+    for f in ledger.lane_findings(work)?.iter().filter(|f| f.wording()) {
+        let why = f.reason.as_deref().unwrap_or_default();
+        match f.outcome.as_deref() {
+            Some("fixed") => fixed += 1,
+            Some(_) => out.push((Mark::Note, format!("kept: {}: {why}", f.title))),
+            None if f.status == "open" => out.push((Mark::Bad, format!("open: {}", f.title))),
+            None => out.push((Mark::Note, format!("{}: {}: {why}", f.status, f.title))),
+        }
+    }
+    match (fixed, out.is_empty()) {
+        (0, true) => out.push((Mark::Ok, "nothing to fix".into())),
+        (0, false) => {}
+        (n, _) => out.insert(0, (Mark::Ok, format!("{n} fixed"))),
+    }
+    Ok(out)
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Item {
     /// `cut` or `shorten` for a comment, `stale` for a line now false.
     pub kind: String,
@@ -70,6 +177,16 @@ pub struct Item {
     pub text: String,
     pub why: String,
     pub was: String,
+    #[serde(default = "one_copy")]
+    pub copies: usize,
+    #[serde(default)]
+    pub trailers: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kept: Option<String>,
+}
+
+fn one_copy() -> usize {
+    1
 }
 
 #[derive(Debug, PartialEq)]
@@ -103,6 +220,21 @@ fn marks(path: &str) -> Option<(&'static str, &'static [(&'static str, &'static 
         _ if HASHES.contains(&ext) || path.ends_with("file") => Some(("#", &[DOCSTRING])),
         _ => None,
     }
+}
+
+/// `hunk` ends at the line the thread is on (GitHub's diffHunk).
+pub fn on_wording(path: &str, hunk: &str) -> bool {
+    let line = hunk.lines().last().unwrap_or_default();
+    let line = line.get(1..).unwrap_or_default().trim_start();
+    let comment = |(mark, pairs): (&str, &[(&str, &str)])| {
+        let opens = pairs.iter().any(|p| line.starts_with(p.0));
+        opens || line.starts_with(mark) || pairs.contains(&BLOCK) && line.starts_with("* ")
+    };
+    is_doc(path) || marks(path).is_some_and(comment)
+}
+
+pub fn is_doc(path: &str) -> bool {
+    path.starts_with("docs/") || path.ends_with(".md")
 }
 
 /// Read by how a line starts, so a string that looks like a comment is listed too.
@@ -262,6 +394,13 @@ fn ruled(blocks: &[Block], out: Value) -> Result<Vec<Item>, String> {
     Ok(items)
 }
 
+fn whys<'a>(kept: &'a [String], i: &Item) -> impl Iterator<Item = &'a str> {
+    let at = format!("{}:{} ", i.path, i.line);
+    kept.iter()
+        .filter_map(move |k| k.strip_prefix(&at))
+        .map(str::trim)
+}
+
 fn item(kind: &str, path: &str, (line, end): (u64, u64), text: &str, why: &str) -> Item {
     Item {
         kind: kind.into(),
@@ -271,6 +410,9 @@ fn item(kind: &str, path: &str, (line, end): (u64, u64), text: &str, why: &str) 
         text: cut(text, BODY_CHARS),
         why: cut(why, BODY_CHARS),
         was: String::new(),
+        copies: 1,
+        trailers: 0,
+        kept: None,
     }
 }
 
@@ -281,71 +423,104 @@ fn read(dir: &Path, path: &str) -> Option<String> {
     inside.then(|| std::fs::read_to_string(at).ok()).flatten()
 }
 
-/// `ran`, or `skipped` with `reason` `no_answer` when either session gave none.
+pub struct Change<'a> {
+    pub dir: &'a Path,
+    pub facts: &'a Facts,
+    pub rules: &'a str,
+    pub unread: Option<&'a str>,
+    /// The lane's `Tidy-kept` trailers, newest first.
+    pub kept: &'a [String],
+}
+
+/// `ran`, or `skipped` with `reason` `no_answer` when a session gave none.
 #[allow(clippy::too_many_arguments)]
 pub fn record(
     ledger: &Ledger,
     actor: &Actor,
     mut input: RunInput,
     [comments, docs]: &[Planned<'_>; 2],
-    agents: &Agents<'_>,
-    dir: &Path,
-    facts: &Facts,
-    rules: &str,
+    agents: Option<&Agents<'_>>,
+    past: Past,
+    on: &Change<'_>,
     store: &Evidence,
 ) -> Checked<Recorded> {
+    let Change { dir, facts, .. } = *on;
     let diff = review::without(&facts.diff, &facts.skipped);
     let shown = review::whole_lines(&diff, PROMPT_DIFF_BYTES);
-    let blocks = blocks(shown);
-    let diff_section = format!(
-        "## The diff\n\n{}\n{TRAILER}",
-        fenced("diff", &numbered(shown))
-    );
-    let listed: String = blocks
+    let given: BTreeSet<_> = past
+        .items
         .iter()
-        .enumerate()
-        .map(|(i, b)| format!("c{} {}:{}-{}\n{}", i + 1, b.path, b.line, b.end, b.text))
+        .map(|i| words(&i.text))
+        .filter(|w| !w.is_empty())
         .collect();
-    let rules = match rules.is_empty() {
-        true => "Nothing.\n".into(),
-        false => fenced("", rules),
+    let mut blocks = blocks(shown);
+    blocks.retain(|b| !past.seen.contains(&digest(b)) && !given.contains(&words(&b.text)));
+    let paths: BTreeSet<_> = blocks.iter().map(|b| b.path.as_str()).collect();
+    let others = facts.files.iter().map(|f| f.path.clone());
+    let others: Vec<_> = others.filter(|p| !paths.contains(p.as_str())).collect();
+    let section = |diff: &str| {
+        let diff = fenced(
+            "diff",
+            &numbered(review::whole_lines(diff, PROMPT_DIFF_BYTES)),
+        );
+        format!("## The diff\n\n{diff}\n{TRAILER}")
     };
-    let asked = format!(
-        "{}\n\n## What the repo writes about comments\n\n{rules}\n## The comments\n\n{}\n{diff_section}",
-        comments.check.text,
-        fenced("", &listed)
-    );
     let word = json!({"type": "string"});
-    let rulings = schema(
-        "comments",
-        json!({"id": word, "why": word, "text": word,
-            "verdict": {"type": "string", "enum": ["cut", "shorten", "keep"]}}),
-    );
-    let stale = schema(
-        "lines",
-        json!({"path": word, "line": {"type": "integer"}, "quote": word, "now": word}),
-    );
-    let looked = format!(
-        "{}\n\n## What the change is for\n\n{}\n{diff_section}",
-        docs.check.text,
-        fenced("", &facts.goal)
-    );
     let (ruled, found) = std::thread::scope(|s| {
-        let first = (!blocks.is_empty()).then(|| {
-            s.spawn(|| {
-                let parse = |out| ruled(&blocks, out);
+        let first = agents.filter(|_| !blocks.is_empty()).map(|agents| {
+            let listed: String = blocks
+                .iter()
+                .enumerate()
+                .map(|(i, b)| format!("c{} {}:{}-{}\n{}", i + 1, b.path, b.line, b.end, b.text))
+                .collect();
+            let rules = match on.rules.is_empty() {
+                true => "Nothing.\n".into(),
+                false => fenced("", on.rules),
+            };
+            let asked = format!(
+                "{}\n\n## What the repo writes about comments\n\n{rules}\n## The comments\n\n{}\n{}",
+                comments.check.text,
+                fenced("", &listed),
+                section(&review::without(shown, &others))
+            );
+            let rulings = schema(
+                "comments",
+                json!({"id": word, "why": word, "text": word,
+                    "verdict": {"type": "string", "enum": ["cut", "shorten", "keep"]}}),
+            );
+            let blocks = &blocks;
+            s.spawn(move || {
+                let parse = |out| ruled(blocks, out);
                 review::one(comments, agents, dir, asked, &rulings, store, parse)
             })
         });
-        let found = review::one(docs, agents, dir, looked, &stale, store, |out| {
-            let found: Vec<Stale> = answer("lines", out)?;
-            let one = |s: Stale| item("stale", &s.path, (s.line, s.line), &s.now, &s.quote);
-            Ok(found.into_iter().map(one).collect())
+        let found = agents.zip(on.unread).map(|(agents, unread)| {
+            let looked = format!(
+                "{}\n\n## What the change is for\n\n{}\n{}",
+                docs.check.text,
+                fenced("", &facts.goal),
+                section(&review::without(unread, &facts.skipped))
+            );
+            let stale = schema(
+                "lines",
+                json!({"path": word, "line": {"type": "integer"}, "quote": word, "now": word}),
+            );
+            review::one(docs, agents, dir, looked, &stale, store, |out| {
+                let found: Vec<Stale> = answer("lines", out)?;
+                let one = |s: Stale| item("stale", &s.path, (s.line, s.line), &s.now, &s.quote);
+                Ok(found.into_iter().map(one).collect())
+            })
         });
         let panicked = |_| Err(io::Error::other("a tidy session panicked"));
         (first.map(|t| t.join().unwrap_or_else(panicked)), found)
     });
-    let sessions = [ruled.transpose()?, Some(found?)];
+    let docs_ran = matches!(&found, Some(Ok(s)) if s.outcome.is_ok());
+    let mut seen = Vec::new();
+    if matches!(&ruled, Some(Ok(s)) if s.outcome.is_ok()) {
+        seen.extend(blocks.iter().map(digest));
+        blocks.clear();
+    }
+    let sessions = [ruled.transpose()?, found.transpose()?];
     let (mut items, mut rows, mut ran) = (Vec::new(), Vec::new(), true);
     for s in sessions.into_iter().flatten() {
         if let Err(r) = review::usage(ledger, actor, input.work, CHECK, &s)? {
@@ -366,11 +541,52 @@ pub fn record(
             .saturating_sub(1);
         let n = usize::try_from(i.end - i.line).unwrap_or_default() + 1;
         i.was = joined(text.lines().skip(from).take(n));
-        !i.was.is_empty()
+        i.copies = copies(&text, &i.was);
+        i.trailers = whys(on.kept, i).count();
+        let told = |p: &Item| p.path == i.path && p.was == i.was;
+        !i.was.is_empty() && !past.items.iter().any(told)
     });
+    let (mut open, mut kept, mut fixed) = (Vec::new(), Vec::new(), 0);
+    let reason = |i: &Item| {
+        let since = whys(on.kept, i).count().saturating_sub(i.trailers);
+        let mut since = whys(on.kept, i).take(since);
+        let why = since.find(|w| !w.is_empty() && !defers(w));
+        why.map(String::from)
+    };
+    let every = past.items.iter().chain(&items);
+    let mut every: Vec<_> = every.map(|i| (i, reason(i))).collect();
+    // Items with a reason sort last: a gone copy settles one without first.
+    every.sort_by_key(|(_, why)| why.is_some());
+    let mut settled = BTreeMap::new();
+    for (i, why) in every {
+        let now = copies(&read(dir, &i.path).unwrap_or_default(), &i.was);
+        let gone: &mut BTreeSet<_> = settled.entry((&i.path, &i.was)).or_default();
+        if gone.contains(&i.line) || now + gone.len() < i.copies {
+            gone.insert(i.line);
+            fixed += 1;
+        } else if let Some(why) = why {
+            let kept_for = Some(cut(&why, BODY_CHARS));
+            kept.push(Item {
+                kept: kept_for,
+                ..i.clone()
+            });
+        } else {
+            open.push(i.clone());
+        }
+    }
+    let unread = blocks.iter().map(|b| format!("{}:{}", b.path, b.line));
     input.fields.extend([
         ("items".into(), json!(items)),
-        ("comments_seen".into(), json!(blocks.len())),
+        ("open".into(), json!(open)),
+        ("kept".into(), json!(kept)),
+        ("fixed".into(), json!(fixed)),
+        ("comments_seen".into(), json!(seen.len())),
+        ("seen".into(), json!(seen)),
+        ("unread".into(), json!(unread.collect::<Vec<_>>())),
+        (
+            "docs_unread".into(),
+            json!(on.unread.is_some() && !docs_ran),
+        ),
         ("sessions".into(), json!(rows)),
         ("diff_cut".into(), json!(shown.len() < diff.len())),
     ]);
@@ -379,6 +595,15 @@ pub fn record(
     }
     let key = ledger.tree_key(&input, "tidy")?;
     ledger.finish_run(actor, &input, ran, &key)
+}
+
+fn words(comment: &str) -> String {
+    comment.chars().filter(|c| c.is_alphanumeric()).collect()
+}
+
+fn digest(b: &Block) -> String {
+    let hash = format!("{:x}", Sha256::digest(format!("{}\0{}", b.path, b.text)));
+    hash[..12].into()
 }
 
 /// `line`, or the line nearest to it that holds `quote`'s first line.
@@ -395,12 +620,13 @@ fn joined<'a>(lines: impl Iterator<Item = &'a str>) -> String {
     lines.map(str::trim).collect::<Vec<_>>().join("\n")
 }
 
-pub fn unchanged(wt: &Path, items: Vec<Item>) -> Vec<Item> {
-    let stands = |i: &Item| {
-        let text = joined(read(wt, &i.path).unwrap_or_default().lines());
-        format!("\n{text}\n").contains(&format!("\n{}\n", i.was))
-    };
-    items.into_iter().filter(stands).collect()
+fn copies(text: &str, was: &str) -> usize {
+    let (lines, was): (Vec<_>, Vec<_>) =
+        (text.lines().map(str::trim).collect(), was.lines().collect());
+    lines
+        .windows(was.len().max(1))
+        .filter(|w| *w == was)
+        .count()
 }
 
 #[cfg(test)]
@@ -488,5 +714,25 @@ mod tests {
         );
         assert!(said(json!([rule("c1", "keep")])).is_err());
         assert!(said(json!([rule("c1", "keep"), rule("c3", "cut")])).is_err());
+    }
+
+    #[test]
+    fn a_deferral_is_no_reason() {
+        for why in [
+            "later",
+            "Fix in a follow-up",
+            "out of scope here",
+            "todo",
+            "will do later.",
+        ] {
+            assert!(defers(why), "{why}");
+        }
+        for why in [
+            "a later call reads it",
+            "the vendor's scope rule",
+            "it is still true",
+        ] {
+            assert!(!defers(why), "{why}");
+        }
     }
 }

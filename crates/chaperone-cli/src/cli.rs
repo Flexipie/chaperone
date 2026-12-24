@@ -308,15 +308,15 @@ pub enum Cmd {
         #[command(flatten)]
         actor: ActorArgs,
     },
-    /// On lean6, first and before the lane's first review, `tidy`: the
-    /// comments the change adds that should go or shrink and the doc lines it
-    /// made false, listed once. Then `check run` diff, smoke (where the base profile declares `[smoke]`
+    /// On lean6, first `tidy`: the comments the change adds that should go or
+    /// shrink and the doc lines it made false, until each is fixed or kept
+    /// with a reason (once more after the review, on what is new). Then `check run` diff, smoke (where the base profile declares `[smoke]`
     /// and no smoke is carried to the commit), review, tests and verdict on
     /// the lane's commit in that order, under one hold of the lane's run lock
     /// (a second run is a conflict, exit 4), stopping at the first step
     /// refused or not passed; the verdict runs only after a complete review
     /// that leaves no finding blocking, and a review stop lists them (on
-    /// lean6 also, once, the nits only a comment or doc edit answers). On a
+    /// lean6 also the comment and doc findings with no outcome). On a
     /// pipeline with send_backs, then `cases`: a plan case no smoke showed
     /// sends the lane back once, as does what the verdict says a user would
     /// meet unless the review decides the verdict (it goes to the owner).
