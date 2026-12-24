@@ -13,6 +13,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant};
 
+use chaperone_core::backend::{self, BACKENDS};
 use chaperone_core::cases;
 use chaperone_core::checks::{
     ATTEMPTS_WAIVER, Attached, AttentionInput, CheckInput, EscapeInput, FindingMove, LaneFinding,
@@ -23,7 +24,7 @@ use chaperone_core::child;
 use chaperone_core::git::{self, ChangedFile};
 use chaperone_core::ledger::{self, Actor, Evidence, Kept, Ledger, LedgerError, Refusal};
 use chaperone_core::merge::{self, Done};
-use chaperone_core::pipeline::{self, Cli, Fact, Pipeline};
+use chaperone_core::pipeline::{self, Check, Cli, Fact, Pipeline};
 use chaperone_core::plan;
 use chaperone_core::review::{self, Agents, Facts, Planned, Since};
 use chaperone_core::risk::{Risk, Tier, orchestrates};
@@ -1334,6 +1335,8 @@ fn pr_body(
     }
     let work = item.id;
     let tidied = tidy_line(ledger, item, head, diff)?;
+    let costs = backend::lines(ledger, work)?;
+    let costs: String = costs.iter().map(|l| format!("- {l}\n")).collect();
     let mut size_why = None;
     for (p, by_lane) in ledger.lane_waivers(work)? {
         let note = p
@@ -1400,7 +1403,7 @@ fn pr_body(
     body += &format!(
         "- Risk: {tier} ({why})\n- How to revert: `git revert <the commit this PR merges as>`{undo}\n\
          - Size: {} code lines added{removed} and {} test lines in {} files{assets}{over}\n\
-         {tests}{tidied}- Tests: left to CI\n- Plan check: {plan}\n- Smoke: {}\n{skips}{reviewed}- Tokens: {tokens}\n{hand}{open}\n\
+         {tests}{tidied}{costs}- Tests: left to CI\n- Plan check: {plan}\n- Smoke: {}\n{skips}{reviewed}- Tokens: {tokens}\n{hand}{open}\n\
          Made by `chaperone pr open` from the ledger.\n",
         diff["code_lines"],
         diff["test_lines"],
@@ -2303,10 +2306,11 @@ fn run_review(ledger: &Ledger, db: &Path, work: i64, actor: &Actor) -> Result<Ou
         ))
     })?;
     let (base, files) = changed(ledger, &wt, &item, &input.head)?;
-    let required = review::required(pipeline, &required_lenses(&wt, &files)?).map_err(refuse)?;
+    let (required, not_needed) = extra_lenses(pipeline, &wt, &input.head, &files)?;
     let bar = test_bar(&wt)?;
     let notes = notes(&wt)?.map(|n| n.text);
     plan.require(pipeline, &required, bar.as_deref(), notes.as_deref());
+    plan.not_needed = not_needed;
     insert_patch_id(&wt, &base, &mut input)?;
     let lean = review::lean(pipeline);
     if lean {
@@ -2598,10 +2602,7 @@ fn ancestor(dir: &Path, a: &str, b: &str) -> bool {
 
 /// The base profile's `[[review.required]]` lenses whose `when` names one
 /// of `files`, each `(name, prompt)`.
-pub(crate) fn required_lenses(
-    wt: &Path,
-    files: &[ChangedFile],
-) -> Result<Vec<(String, String)>, CliError> {
+fn required_lenses(wt: &Path, files: &[ChangedFile]) -> Result<Vec<(String, String)>, CliError> {
     let found = code_globs(Path::new("git"), wt, Instant::now() + RUN_TIMEOUT)?;
     let hit = |r: &Required| {
         let named = |f: &ChangedFile| r.when.iter().any(|g| glob(g, &f.path));
@@ -2609,6 +2610,40 @@ pub(crate) fn required_lenses(
     };
     let rules = found.map_or_else(Vec::new, |f| f.required).into_iter();
     Ok(rules.filter(hit).map(|r| (r.name, r.prompt)).collect())
+}
+
+/// The checks of the lenses the change `head` makes to `files` needs beside `pipeline`'s: the
+/// profile's ([`required_lenses`]) and each [`backend`]'s it touches; and each backend's the repo
+/// uses and it does not touch, with why.
+#[allow(clippy::type_complexity)]
+pub(crate) fn extra_lenses(
+    pipeline: &Pipeline,
+    wt: &Path,
+    head: &str,
+    files: &[ChangedFile],
+) -> Result<(Vec<(String, Check)>, Vec<(String, String)>), CliError> {
+    let wanted = required_lenses(wt, files)?;
+    let mut needed = review::required(pipeline, &wanted).map_err(refuse)?;
+    let mut not_needed = Vec::new();
+    let deadline = Instant::now() + RUN_TIMEOUT;
+    for b in &BACKENDS {
+        let Some(check) = pipeline.checks.get(&format!("review_{}", b.name)) else {
+            continue;
+        };
+        if !b.used(wt, head, deadline).map_err(refuse)? {
+            continue;
+        }
+        if b.touched(wt, head, files, deadline).map_err(refuse)? {
+            needed.push((b.name.into(), check.clone()));
+        } else {
+            let why = format!(
+                "not needed, the change touches no {} function or use of one",
+                b.title
+            );
+            not_needed.push((b.name.into(), why));
+        }
+    }
+    Ok((needed, not_needed))
 }
 
 fn insert_patch_id(wt: &Path, base: &str, input: &mut RunInput) -> Result<(), CliError> {
@@ -2654,7 +2689,7 @@ fn run_verdict(ledger: &Ledger, db: &Path, work: i64, actor: &Actor) -> Result<O
     })?;
     let (head, store) = (input.head.clone(), Evidence::beside(db));
     let (base, files) = changed(ledger, &wt, &item, &head)?;
-    let required = review::required(pipeline, &required_lenses(&wt, &files)?).map_err(refuse)?;
+    let (required, _) = extra_lenses(pipeline, &wt, &head, &files)?;
     let mut lenses = review::plan(pipeline).map_err(refuse)?;
     let notes = notes(&wt)?.map(|n| n.text);
     lenses.require(

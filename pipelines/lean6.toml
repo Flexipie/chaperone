@@ -30,6 +30,8 @@ smoke_skip_lines = 20
 recheck_findings = 1
 tidy_tokens = 300_000
 tidy_timeout = 180
+convex_tokens = 1_000_000
+convex_timeout = 1200
 
 # --- runners and checks ----------------------------------------------------
 
@@ -56,6 +58,14 @@ tools = ["Read", "Grep", "Glob"]
 tokens_limit = "tidy_tokens"
 timeout_limit = "tidy_timeout"
 
+[runners.convex]
+cli = "claude"
+model = "claude-opus-5-6"
+effort = "medium"
+tools = ["Read", "Grep", "Glob"]
+tokens_limit = "convex_tokens"
+timeout_limit = "convex_timeout"
+
 [checks.tidy_comments]
 runner = "tidy_comments"
 prompt = "tidy_comments.md"
@@ -71,6 +81,12 @@ prompt = "review_lean.lean6.md"
 [checks.recheck_lean]
 runner = "lean"
 prompt = "recheck_lean.lean4.md"
+
+# Beside review_lean, only when the change touches the repo's Convex functions or a client's use of
+# them (#522).
+[checks.review_convex]
+runner = "convex"
+prompt = "review_convex.md"
 
 # --- gates -------------------------------------------------------------------
 

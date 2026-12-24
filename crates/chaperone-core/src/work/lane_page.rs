@@ -9,6 +9,7 @@ use serde_json::Value;
 
 use super::step::{Progress, progress};
 use super::{Handoff, IS_HANDOFF, WorkItem, get_row, handoff_at, is_terminal};
+use crate::backend;
 use crate::checks::{LaneCheck, LaneFinding};
 use crate::ledger::{Checked, Evidence, Ledger, LedgerError, Refusal, check_schema};
 use crate::pipeline::{Phase, Route, by_id};
@@ -54,6 +55,9 @@ pub struct LaneStory {
     pub decisions: Vec<String>,
     pub findings: Vec<LaneFinding>,
     pub checks: Vec<LaneCheck>,
+    /// [`backend::lines`]; empty from another machine's older binary.
+    #[serde(default)]
+    pub costs: Vec<String>,
     /// `stats`' tokens of the lane, null when it has no usage event.
     pub tokens: Value,
     #[serde(flatten)]
@@ -176,6 +180,7 @@ impl Ledger {
                 .unwrap_or_default(),
             findings: self.lane_findings(id)?,
             checks: self.lane_checks(id)?,
+            costs: backend::lines(self, id)?,
             tokens,
             page,
             item,

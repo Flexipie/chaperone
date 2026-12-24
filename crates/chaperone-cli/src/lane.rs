@@ -78,6 +78,9 @@ fn page(s: &LaneStory) -> String {
         "pr",
         or(&w.pr_ref, "none") + merged.as_deref().unwrap_or_default(),
     );
+    for cost in &s.costs {
+        line("cost", cost.clone());
+    }
     line("tokens", tokens(&s.tokens));
 
     section(&mut out, "Goal", s.goal.iter().cloned());
