@@ -273,6 +273,10 @@ const PROMPT_FILES: &[(&str, &str)] = &[
         include_str!("../../../../pipelines/prompts/review_codex.v21.md"),
     ),
     (
+        "review_convex.md",
+        include_str!("../../../../pipelines/prompts/review_convex.md"),
+    ),
+    (
         "review_correctness.md",
         include_str!("../../../../pipelines/prompts/review_correctness.md"),
     ),
@@ -401,7 +405,7 @@ mod tests {
     const LEAN5: &str = include_str!("../../../../pipelines/lean5.toml");
     const LEAN5_HASH: &str = "50fe2efab1aca4c44f97ea457c8ec65a1b00483f9d1f4ea3519eecaf226ff1d5";
     const LEAN6: &str = include_str!("../../../../pipelines/lean6.toml");
-    const LEAN6_HASH: &str = "75b90781023d71991564f93a4883d2337dadb37a7cd90e1844dd619d90e916fc";
+    const LEAN6_HASH: &str = "502b3342144c1b427a74c22d1bb3a61de0c2ddd76a41d9e1720954b5ff47d198";
 
     const MINI: &str = r#"
 schema = 1

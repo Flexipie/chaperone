@@ -18,7 +18,7 @@ use serde::{Deserialize, Deserializer};
 use serde_json::{Map, Value, json};
 
 use crate::checks::{
-    CHECKOUT_TIMEOUT, Checkout, agents, code, commit_files, diff, refuse, required_lenses, skipped,
+    CHECKOUT_TIMEOUT, Checkout, agents, code, commit_files, diff, extra_lenses, refuse, skipped,
 };
 use crate::output::{CliError, Outcome};
 
@@ -343,9 +343,7 @@ fn review_one(
         None => e.goal.clone(),
     };
     let facts = facts((clone, dir), base, &e.head, files, goal)?;
-    // The repo's required lenses too, as a lane's review runs them.
-    let required = required_lenses(clone, &facts.files)?;
-    let required = review::required(pipeline, &required).map_err(refuse)?;
+    let (required, _) = extra_lenses(pipeline, clone, &facts.head, &facts.files)?;
     let mut plan = review::plan(pipeline).map_err(refuse)?;
     let (test_bar, notes) = (facts.test_bar.as_deref(), facts.notes.as_deref());
     plan.require(pipeline, &required, test_bar, notes);

@@ -3798,6 +3798,176 @@ fn lean5_has_no_tidy_step() {
     assert_eq!(lane.prompts("# Tidy: ").len(), 0);
 }
 
+fn convex_lane(files: &[(&str, &[u8])], cost: Option<Value>) -> Lane {
+    convex_lane_in(tidied(json!([]), json!([]), json!([])), files, cost)
+}
+
+fn convex_lane_in(mut runs: Value, files: &[(&str, &[u8])], cost: Option<Value>) -> Lane {
+    runs.as_array_mut().unwrap().push(match cost {
+        Some(answer) => says("# Review: Convex", answer),
+        None => json!({"when": "# Review: Convex", "exit": 1, "stderr": "down"}),
+    });
+    let lane = claimed_in("lean6", runs, "");
+    git(&lane.wt, &["checkout", "-q", "main"], files);
+    git(&lane.wt, &["add", "."], &[]);
+    git(
+        &lane.wt,
+        &["commit", "-q", "--allow-empty", "-m", "base files"],
+        &[],
+    );
+    git(
+        &lane.wt,
+        &["update-ref", "refs/remotes/origin/main", "HEAD"],
+        &[],
+    );
+    git(&lane.wt, &["checkout", "-q", "feat"], &[]);
+    git(&lane.wt, &["merge", "-q", "main"], &[]);
+    lane.plan("1. do it\n");
+    lane
+}
+
+fn change(l: &Lane, path: &str, body: &str) -> Value {
+    git(&l.wt, &["add", "."], &[(path, body.as_bytes())]);
+    git(&l.wt, &["commit", "-qm", "feat"], &[]);
+    smoked(l)
+}
+
+fn costs(findings: Value) -> Value {
+    json!({"documents": ["docs/convex.md"], "findings": findings, "compared": [
+        {"function": "messages:list", "path": "convex/messages.ts", "line": 1, "before": "20 documents",
+         "after": "20 documents", "result": "same", "numbers": "estimate"}]})
+}
+
+fn row(l: &Lane) -> Option<Value> {
+    let rows = l.review()["lenses"].as_array().unwrap().clone();
+    rows.into_iter().find(|r| r["lens"] == "convex")
+}
+
+fn cost_lines(l: &Lane) -> Value {
+    let mut page = Command::new(BIN);
+    let page = page.arg("--db").arg(&l.db);
+    let out = page.args(["lane", "1", "--format", "json"]).output();
+    let out: Value = serde_json::from_slice(&out.unwrap().stdout).unwrap();
+    out["data"]["costs"].clone()
+}
+
+const PACKAGE: (&str, &[u8]) = (
+    "app/package.json",
+    b"{\"dependencies\": {\"convex\": \"1\"}}",
+);
+
+#[test]
+fn a_convex_regression_blocks_beside_the_review_and_is_judged_once() {
+    let worse = json!([{"severity": "risk", "title": "messages:list reads every message",
+        "body": "b", "path": "convex/messages.ts", "line": 1}]);
+    let lane = convex_lane(&[PACKAGE], Some(costs(worse)));
+    let out = change(&lane, "app/convex/messages.ts", "export const list = 1;\n");
+    assert_eq!(out["stopped"]["check"], "review", "{out}");
+    let found = &out["stopped"]["findings"][0];
+    assert_eq!(found["title"], "messages:list reads every message", "{out}");
+    let asked = |l: &Lane, header| l.prompts(header).len();
+    assert_eq!(asked(&lane, "# Review and merge verdict"), 1);
+    assert!(lane.prompts("# Review: Convex")[0].contains("## The smoke this commit is judged on"));
+    assert_eq!(lane.handoff().1["code"], "gate_denied");
+
+    smoked(&lane);
+    assert_eq!(asked(&lane, "# Review: Convex"), 1);
+    let line = cost_lines(&lane)[0].as_str().unwrap().to_string();
+    assert!(
+        line.starts_with(
+            "Convex cost: 1 finding(s) still block, 1 compared, the numbers are an estimate"
+        ),
+        "{line}"
+    );
+}
+
+#[test]
+fn a_client_that_uses_convex_gets_its_review() {
+    let lane = convex_lane(&[PACKAGE], Some(costs(json!([]))));
+    let body = "import { api } from \"../lib/api\";\nuseQuery(api.messages.list);\n";
+    assert_eq!(
+        change(&lane, "app/src/Screen.tsx", body)["stopped"],
+        Value::Null
+    );
+    assert_eq!(row(&lane).unwrap()["cost"]["compared"][0]["result"], "same");
+    assert_eq!(lane.handoff().0, 0);
+}
+
+#[test]
+fn a_change_outside_convex_needs_no_convex_review() {
+    let lane = convex_lane(&[PACKAGE], None);
+    let out = change(&lane, "app/src/date.ts", "export const day = 1;\n");
+    assert_eq!(out["stopped"], Value::Null, "{out}");
+    assert_eq!(lane.prompts("# Review: Convex").len(), 0);
+    assert_eq!(row(&lane).unwrap()["ran"], false);
+    let line = cost_lines(&lane)[0].as_str().unwrap().to_string();
+    assert!(line.starts_with("Convex cost: not needed"), "{line}");
+}
+
+#[test]
+fn a_fix_that_first_touches_convex_gets_its_review() {
+    for blocked in [false, true] {
+        let lost = json!([{"severity": "risk", "title": "lost", "body": "b",
+            "path": "app/src/date.ts", "line": 1, "kind": "behaviour"}]);
+        let mut runs = tidied(json!([]), json!([]), json!([]));
+        if blocked {
+            let review = lean("no", lost, json!([]))[0].clone();
+            runs.as_array_mut().unwrap().insert(0, review);
+        }
+        runs.as_array_mut()
+            .unwrap()
+            .push(says("# Review: Convex", costs(json!([]))));
+        let lane = convex_lane_in(runs.clone(), &[PACKAGE], Some(costs(json!([]))));
+        change(&lane, "app/src/date.ts", "export const day = 1;\n");
+        assert_eq!(lane.prompts("# Review: Convex").len(), 0);
+        if blocked {
+            let lost = titled(&lane, "lost");
+            recheck_raising(&lane, &runs, &[(&lost, "fixed")], json!([]), "yes");
+        }
+        let out = change(&lane, "app/convex/a.ts", "export const a = 1;\n");
+        assert_eq!(out["stopped"], Value::Null, "{out}");
+        assert_eq!(lane.prompts("# Review: Convex").len(), 1);
+        assert_eq!(lane.prompts("its cost was reviewed too").len(), 0);
+        let line = cost_lines(&lane)[0].as_str().unwrap().to_string();
+        assert!(
+            line.starts_with("Convex cost: no worse than before"),
+            "{line}"
+        );
+        assert!(!line.contains("not read for cost"), "{line}");
+        assert_eq!(lane.handoff().0, 0);
+    }
+}
+
+#[test]
+fn a_repo_without_convex_never_hears_of_it() {
+    let lane = convex_lane(&[], None);
+    let out = change(&lane, "convex/hull.ts", "export const hull = 1;\n");
+    assert_eq!(out["stopped"], Value::Null, "{out}");
+    assert_eq!((row(&lane), cost_lines(&lane)), (None, json!([])));
+}
+
+#[test]
+fn a_convex_answer_in_an_unfinished_review_is_not_settled() {
+    let mut runs = tidied(json!([]), json!([]), json!([]));
+    let down = json!({"when": "# Review and merge verdict", "exit": 1, "stderr": "down"});
+    runs.as_array_mut().unwrap().insert(0, down);
+    let lane = convex_lane_in(runs, &[PACKAGE], Some(costs(json!([]))));
+    let out = change(&lane, "app/convex/messages.ts", "export const list = 1;\n");
+    assert_eq!(out["stopped"]["why"], "review not complete", "{out}");
+    let line = cost_lines(&lane)[0].as_str().unwrap().to_string();
+    assert!(line.starts_with("Convex cost: not settled"), "{line}");
+}
+
+#[test]
+fn a_convex_session_with_no_answer_is_no_pass() {
+    let lane = convex_lane(&[PACKAGE], None);
+    let out = change(&lane, "app/convex/a.ts", "export const a = 1;\n");
+    assert_eq!(out["stopped"]["why"], "review not complete", "{out}");
+    let line = cost_lines(&lane)[0].as_str().unwrap().to_string();
+    assert!(line.starts_with("Convex cost: not reviewed"), "{line}");
+    assert_eq!(lane.handoff().1["code"], "gate_denied");
+}
+
 fn explained(run: Value) -> Lane {
     let mut runs = claude(json!({"findings": []}), json!([]));
     runs.as_array_mut().unwrap().insert(0, run);

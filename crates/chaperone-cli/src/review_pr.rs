@@ -19,8 +19,8 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::checks::{
-    CHECKOUT_TIMEOUT, Checkout, DIFF_BYTES, FORGE_TIMEOUT, agents, assets, code, harness_git,
-    merge_base, real_base, refuse, required_lenses,
+    CHECKOUT_TIMEOUT, Checkout, DIFF_BYTES, FORGE_TIMEOUT, agents, assets, code, extra_lenses,
+    harness_git, merge_base, real_base, refuse,
 };
 use crate::cli::Reviewer;
 use crate::eval::{facts, spent};
@@ -143,8 +143,7 @@ pub fn run(
     }
 
     let pipeline = pipeline::current();
-    let required = required_lenses(wt, &files)?;
-    let required = review::required(pipeline, &required).map_err(refuse)?;
+    let (required, _) = extra_lenses(pipeline, wt, head, &files)?;
     let codex;
     let mut plan = review::plan(pipeline).map_err(refuse)?;
     let home = std::path::absolute(db).map_err(|e| CliError::Internal(e.to_string()))?;
