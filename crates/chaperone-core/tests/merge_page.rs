@@ -99,6 +99,50 @@ fn a_lane_with_nothing_recorded_says_so_in_every_part() {
 }
 
 #[test]
+fn the_page_starts_with_the_newest_text_and_what_is_wrong_with_it() {
+    let (first, head) = ("a".repeat(40), "b".repeat(40));
+    let text = |changes: &str| {
+        json!({"text": {"changes": changes, "risks": "r", "look_at": "l", "merge": "no",
+            "why": "w"}})
+    };
+    let failed = json!({"outcome": "skipped", "reason": "no_answer", "error": "it was down"});
+    let lane = Lane::new(&head);
+    let first_row = |name: &str| rows(&lane.page(), name)[0].text.clone();
+    assert!(first_row("What changes").starts_with("no plain-words text yet"));
+
+    lane.check("explain", &head, failed.clone());
+    let gone = "the plain-words text is not there: it was down; `chaperone explain 1`";
+    says(&lane.page(), "What changes", Mark::Unchecked, gone);
+
+    lane.check("explain", &first, text("old words"));
+    let page = lane.page();
+    assert_eq!(page.sections[0].name, "What changes");
+    let about = "this text is about aaaaaaa, not bbbbbbb";
+    assert!(page.sections[0].rows[0].text.starts_with(about));
+    says(&page, "What changes", Mark::Note, "old words");
+
+    lane.check("explain", &head, text("new words"));
+    let said: Vec<_> = rows(&lane.page(), "What changes")
+        .iter()
+        .take(4)
+        .map(|r| (r.mark, r.text.clone()))
+        .collect();
+    let want = [
+        "new words",
+        "could go wrong: r",
+        "worth a second look: l",
+        "merge it: no. w",
+    ];
+    assert_eq!(said, want.map(|t| (Mark::Note, t.to_string())));
+
+    lane.check("explain", &head, failed);
+    let page = lane.page();
+    let again = "writing the plain-words text again failed: it was down";
+    assert!(page.sections[0].rows[0].text.starts_with(again));
+    says(&page, "What changes", Mark::Note, "new words");
+}
+
+#[test]
 fn a_review_counts_only_for_the_commit_it_read() {
     let (first, head) = ("a".repeat(40), "b".repeat(40));
     let lane = Lane::new(&head[..9]);

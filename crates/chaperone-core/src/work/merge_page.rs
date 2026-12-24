@@ -9,8 +9,9 @@ use crate::ledger::{Evidence, Ledger, LedgerError};
 use crate::merge::short;
 use crate::pipeline::Fact;
 use crate::risk::Merges;
-use crate::{cases, plan, tidy};
+use crate::{cases, explain, plan, tidy};
 
+pub const WHAT: &str = "What changes";
 pub const CI: &str = "CI";
 pub const PEOPLE: &str = "Comments from people";
 
@@ -110,10 +111,7 @@ pub(super) fn merge_page(
     let at = head.as_deref().unwrap_or_default();
     let brief = handoff.and_then(|h| h.brief.clone()).unwrap_or_default();
 
-    let mut what = vec![Point::new(
-        Unchecked,
-        "no plain-words summary was written for this lane",
-    )];
+    let mut what = explained(&checks, item.id, at);
     let summary = handoff.map_or("", |h| &h.summary);
     let said = [
         ("goal", &*brief.goal),
@@ -130,7 +128,7 @@ pub(super) fn merge_page(
     }
     let unread = || vec![Point::new(Unchecked, "not read from GitHub")];
     let sections = [
-        ("What changes", what),
+        (WHAT, what),
         ("Done when", done_when(ledger, store, item.id, plan, at)?),
         ("Review", review(&checks, at)),
         ("Findings", found(&checks, findings)),
@@ -151,6 +149,51 @@ pub(super) fn merge_page(
         head,
         sections: sections.into(),
     })
+}
+
+fn explained(checks: &Checks, work: i64, head: &str) -> Vec<Point> {
+    let again = format!("`chaperone explain {work}`");
+    let ran = checks.of(explain::CHECK).map(|(_, p)| p);
+    let mut ran = ran.filter(|p| p["outcome"] == "ran");
+    let text = checks.on(explain::CHECK, head).or_else(|| ran.next());
+    let newest = checks.of(explain::CHECK).next().map(|(_, p)| p);
+    let mut out = Vec::new();
+    if let Some(p) = newest.filter(|p| p["outcome"] != "ran") {
+        let what = match text {
+            Some(_) => "writing the plain-words text again failed",
+            None => "the plain-words text is not there",
+        };
+        let failed = format!("{what}: {}; {again} tries again", str(p, "error"));
+        out.push(Point::new(Unchecked, failed));
+    }
+    let Some(p) = text else {
+        if out.is_empty() {
+            let none = format!("no plain-words text yet: a ready handoff or {again} writes it");
+            out.push(Point::new(Unchecked, none));
+        }
+        return out;
+    };
+    let of = str(p, "head_sha");
+    if of != head {
+        let (of, head) = (short(of), short(head));
+        let older = format!("this text is about {of}, not {head}, the commit handed off since");
+        out.push(Point::new(
+            Unchecked,
+            format!("{older}; {again} writes a new one"),
+        ));
+    }
+    let text = &p["text"];
+    let merge = format!("{}. {}", str(text, "merge"), str(text, "why"));
+    out.extend([
+        Point::new(Note, str(text, "changes")),
+        Point::new(Note, format!("could go wrong: {}", str(text, "risks"))),
+        Point::new(
+            Note,
+            format!("worth a second look: {}", str(text, "look_at")),
+        ),
+        Point::new(Note, format!("merge it: {merge}")),
+    ]);
+    out
 }
 
 fn done_when(

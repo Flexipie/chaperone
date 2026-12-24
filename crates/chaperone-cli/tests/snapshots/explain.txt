@@ -1,0 +1,14 @@
+Write, again if it is there, the plain-words text `lane --merge` starts with, about the commit the lane last handed off: one session with no tools reads the goal, what was checked and the diff. A ready handoff starts it by itself. One that fails is recorded with why, exit 0; a second on the lane waits for the first
+
+Usage: chaperone explain [OPTIONS] <WORK>
+
+Arguments:
+  <WORK>  The work id
+
+Options:
+      --db <DB>            Path to the ledger (defaults to chaperone/ledger.db in the user data dir)
+      --missing            Only when that commit has no text yet
+      --agent <AGENT>      Your agent name, [a-z0-9._-]{1,40} (default: $DAISY_AGENT)
+      --format <FORMAT>    Output format: json is one {ok, data, meta} object; jsonl is one item per line followed by a trailer that is the only line with an `ok` key [default: json] [possible values: json, jsonl]
+      --session <SESSION>  Your session id, [A-Za-z0-9._:-]{1,120} (default: $DAISY_SESSION)
+  -h, --help               Print help
