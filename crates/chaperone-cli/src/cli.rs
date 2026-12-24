@@ -71,8 +71,9 @@ pub enum Cmd {
     /// The same question again with nothing new on the lane replays
     Ask(AskArgs),
     /// What needs you, across repos, one line each: open questions, answers
-    /// their lane has not read yet, lanes ready to merge, then lanes blocked
-    /// or stopped. From the ledger alone. Read-only
+    /// their lane has not read yet, lanes ready to merge, lanes blocked or
+    /// stopped, then what `queue run` does not start until you act. From the
+    /// ledger alone. Read-only
     Inbox {
         /// The rows as the usual envelope, not lines
         #[arg(long)]
@@ -364,6 +365,11 @@ impl Cmd {
             Cmd::Queue(QueueCmd::Move { .. }) => Some("queue move"),
             Cmd::Queue(QueueCmd::Remove { .. }) => Some("queue remove"),
             Cmd::Queue(QueueCmd::Limit { .. }) => Some("queue limit"),
+            Cmd::Queue(QueueCmd::On { .. }) => Some("queue on"),
+            Cmd::Queue(QueueCmd::Off { .. }) => Some("queue off"),
+            Cmd::Queue(QueueCmd::Pause { .. }) => Some("queue pause"),
+            Cmd::Queue(QueueCmd::Resume { .. }) => Some("queue resume"),
+            Cmd::Queue(QueueCmd::Run { .. }) => Some("queue run"),
             Cmd::Queue(QueueCmd::List | QueueCmd::Next) => None,
             Cmd::Spec(SpecCmd::Create { .. }) => Some("spec create"),
             Cmd::Spec(SpecCmd::Update { .. }) => Some("spec update"),
@@ -1225,7 +1231,7 @@ pub struct LabelArgs {
 }
 
 /// The issues to work on next, from every repo, in one order. An item leaves
-/// when a lane of its key is claimed. Nothing here starts a lane
+/// when a lane of its key is claimed. Only `queue run` starts lanes
 #[derive(Subcommand, Debug)]
 pub enum QueueCmd {
     /// Put an issue at the end of the queue. Refused when it is in the queue
@@ -1255,10 +1261,58 @@ pub enum QueueCmd {
     },
     /// Every item in order, each with why it is `waiting` (null: it may start)
     List,
-    /// What may start now, in order: {start, running, limits}. A lane is
+    /// What `queue run` would start now, in order, and what stops it:
+    /// {start, running, limits, repos, paused, stopped, stops}. A lane is
     /// running from its claim until it is merged, done or cancelled. With no
     /// machine limit set nothing may start. Starts nothing
     Next,
+    /// Start what `queue next` lists, one after another, each with `spawn`
+    /// from PATH. For the machine's timer (timers/). A second run at the same
+    /// time is a conflict (exit 4). A start that fails is tried once more, by
+    /// the next run
+    Run {
+        #[command(flatten)]
+        actor: ActorArgs,
+    },
+    /// Let `queue run` start lanes in a repo. None is on until this is run
+    On {
+        /// A path to the repo's checkout, which `spawn` gets
+        checkout: PathBuf,
+        /// Start nothing more while this many of its PRs are ready to merge
+        #[arg(long, value_name = "PRS", default_value_t = 3, value_parser = clap::value_parser!(u32).range(1..))]
+        ready: u32,
+        /// Run the real write and roll it back; meta.dry_run is true
+        #[arg(long)]
+        dry_run: bool,
+        #[command(flatten)]
+        actor: ActorArgs,
+    },
+    /// Stop `queue run` from starting lanes in a repo
+    Off {
+        /// owner/name or a path to its checkout
+        repo: String,
+        /// Run the real write and roll it back; meta.dry_run is true
+        #[arg(long)]
+        dry_run: bool,
+        #[command(flatten)]
+        actor: ActorArgs,
+    },
+    /// Stop `queue run` from starting anything. Running lanes go on
+    Pause {
+        /// Run the real write and roll it back; meta.dry_run is true
+        #[arg(long)]
+        dry_run: bool,
+        #[command(flatten)]
+        actor: ActorArgs,
+    },
+    /// Undo `queue pause`
+    Resume {
+        /// Run the real write and roll it back; meta.dry_run is true
+        #[arg(long)]
+        dry_run: bool,
+        #[command(flatten)]
+        actor: ActorArgs,
+    },
     /// Move an item in front of another, or to the end
     #[command(group(clap::ArgGroup::new("to").required(true)))]
     Move {

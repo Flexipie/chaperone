@@ -1,0 +1,11 @@
+# Linux: copy both chaperone-queue files to ~/.config/systemd/user, then
+# systemctl --user daemon-reload && systemctl --user enable --now chaperone-queue.timer
+[Unit]
+Description=Start the queued lanes there is room for
+
+[Service]
+Type=oneshot
+Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+ExecStart=%h/.local/bin/chaperone queue run
+# systemd would else kill what spawn leaves running to start the agent (systemd.kill(5))
+KillMode=process

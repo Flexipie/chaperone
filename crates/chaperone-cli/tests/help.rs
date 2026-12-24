@@ -57,6 +57,17 @@ fn help_matches_snapshots() {
         (&["queue", "add"], include_str!("snapshots/queue-add.txt")),
         (&["queue", "list"], include_str!("snapshots/queue-list.txt")),
         (&["queue", "next"], include_str!("snapshots/queue-next.txt")),
+        (&["queue", "run"], include_str!("snapshots/queue-run.txt")),
+        (&["queue", "on"], include_str!("snapshots/queue-on.txt")),
+        (&["queue", "off"], include_str!("snapshots/queue-off.txt")),
+        (
+            &["queue", "pause"],
+            include_str!("snapshots/queue-pause.txt"),
+        ),
+        (
+            &["queue", "resume"],
+            include_str!("snapshots/queue-resume.txt"),
+        ),
         (&["queue", "move"], include_str!("snapshots/queue-move.txt")),
         (
             &["queue", "remove"],
