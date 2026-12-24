@@ -393,3 +393,22 @@ fn a_queue_stop_names_its_repo_or_the_queue() {
     );
     assert!(!shown.contains("null"), "{shown}");
 }
+
+#[test]
+fn the_selection_stays_on_a_lane_that_goes_from_stuck_to_ready() {
+    let mut stuck = [2, 3, 4].map(ready);
+    for row in &mut stuck {
+        (row["group"], row["state"]) = (json!("blocked"), json!("blocked"));
+    }
+    let [b, c, d] = stuck;
+    let mut app = app(vec![ready(1), b.clone(), c, d.clone()], vec![]);
+    press(&mut app, KeyCode::Down);
+    press(&mut app, KeyCode::Down);
+    assert_eq!(app.work(), Some(3));
+    app.load(Ok(Snapshot {
+        inbox: vec![ready(1), ready(3), b, d],
+        lanes: vec![],
+        page: None,
+    }));
+    assert_eq!(app.work(), Some(3));
+}

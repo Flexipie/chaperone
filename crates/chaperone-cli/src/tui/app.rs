@@ -191,8 +191,8 @@ pub struct App {
     pub machine: String,
 }
 
-fn identity(row: &Value) -> [Value; 5] {
-    ["work_id", "id", "group", "repo", "key"].map(|f| row[f].clone())
+fn identity(row: &Value) -> [Value; 4] {
+    ["work_id", "id", "repo", "key"].map(|f| row[f].clone())
 }
 
 pub fn repo_name(row: &Value) -> &str {
