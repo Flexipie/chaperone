@@ -618,6 +618,9 @@ pub struct ByArgs {
     pub by: Option<String>,
 }
 
+/// Set in the sessions lanes and orchestrators run in.
+pub const SESSION_MARKERS: [&str; 2] = ["CHAPERONE_WORK", "CHAPERONE_ORCHESTRATOR"];
+
 /// Who is acting. Every write needs the (agent, session) pair; the ledger
 /// refuses one without it.
 #[derive(Args, Debug, Clone, Default)]
@@ -631,14 +634,17 @@ pub struct ActorArgs {
 }
 
 impl ActorArgs {
-    /// `resolve`, or the owner when neither names anyone: a plain shell, as
-    /// the lanes' and the orchestrator's name themselves.
+    /// `resolve`, or the owner when neither names anyone in a plain shell. A
+    /// lane's or an orchestrator's session that lost its names stays no one.
     pub fn or_owner(&self) -> Actor {
+        let spawned = SESSION_MARKERS
+            .iter()
+            .any(|m| std::env::var_os(m).is_some());
         match self.resolve() {
             Actor {
                 agent: None,
                 session: None,
-            } => Actor {
+            } if !spawned => Actor {
                 agent: Some("owner".into()),
                 session: Some("cli".into()),
             },
@@ -1596,6 +1602,7 @@ pub enum QueueCmd {
     },
     /// Set how many lanes may run at once on this machine, or in one repo
     Limit {
+        /// The most lanes that may run at once; 0 starts none
         lanes: u32,
         /// owner/name or a path to its checkout (default: the whole machine)
         #[arg(long)]
@@ -1620,12 +1627,12 @@ pub struct QueueActorArgs {
 }
 
 impl QueueActorArgs {
-    pub fn resolve(self) -> Actor {
+    pub fn or_owner(self) -> Actor {
         ActorArgs {
             agent: self.actor_agent,
             session: self.session,
         }
-        .resolve()
+        .or_owner()
     }
 }
 

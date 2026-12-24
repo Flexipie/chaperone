@@ -157,6 +157,9 @@ impl Ledger {
         id: i64,
         text: &str,
     ) -> Checked<Recorded> {
+        if let Err(refused) = actor.check() {
+            return Ok(Err(refused));
+        }
         let own = match actor.agent.as_deref() {
             Some("owner" | OWNER_UI) => "owner",
             Some("orchestrator") => "orchestrator",

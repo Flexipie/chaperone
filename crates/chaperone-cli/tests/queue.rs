@@ -482,3 +482,90 @@ fn a_start_that_may_still_come_is_left_to_the_next_run() {
     m.run(&["queue", "run"]);
     assert!(!m.path("log.prompts").exists(), "no retry during its setup");
 }
+
+const NAMES: [&str; 2] = ["DAISY_AGENT", "DAISY_SESSION"];
+const MARKERS: [&str; 2] = ["CHAPERONE_WORK", "CHAPERONE_ORCHESTRATOR"];
+
+/// The writes a person types, in an order where each may run.
+fn typed(checkout: &str) -> [Vec<&str>; 10] {
+    [
+        vec!["on", checkout],
+        vec!["add", "o/r#1"],
+        vec!["add", "o/r#2"],
+        vec!["move", "o/r#2", "--before", "o/r#1"],
+        vec!["direct", "o/r#1"],
+        vec!["remove", "o/r#2"],
+        vec!["limit", "4"],
+        vec!["pause"],
+        vec!["resume"],
+        vec!["off", "o/r"],
+    ]
+}
+
+impl Machine {
+    /// `queue <args>` with no names and no marker but those in `envs`.
+    fn bare(&self, args: &[&str], envs: &[(&str, &str)]) -> Output {
+        let mut cmd = self.command(&[&["queue"], args].concat());
+        for var in NAMES.into_iter().chain(MARKERS) {
+            cmd.env_remove(var);
+        }
+        cmd.envs(envs.iter().copied()).output().unwrap()
+    }
+
+    /// Who wrote each event after `id`, as `agent/session`.
+    fn writers(&self, id: i64) -> Vec<(i64, String)> {
+        let db = rusqlite::Connection::open(self.path("ledger.db")).unwrap();
+        let sql = "SELECT id, actor_agent || '/' || actor_session FROM events WHERE id > ?1";
+        let mut rows = db.prepare(sql).unwrap();
+        let rows = rows.query_map([id], |r| Ok((r.get(0)?, r.get(1)?)));
+        rows.unwrap().map(Result::unwrap).collect()
+    }
+}
+
+#[test]
+fn a_plain_shell_writes_the_queue_as_the_owner() {
+    let m = Machine::new("");
+    let before = m.writers(0).last().unwrap().0;
+    let checkout = m.path("checkout");
+    let writes = typed(checkout.to_str().unwrap());
+    for args in &writes {
+        data(args, m.bare(args, &[]));
+    }
+    let wrote = m.writers(before);
+    assert!(wrote.len() >= writes.len(), "{wrote:?}");
+    assert!(wrote.iter().all(|(_, who)| who == "owner/cli"), "{wrote:?}");
+}
+
+#[test]
+fn a_session_that_lost_its_names_is_not_the_owner() {
+    let m = Machine::new("");
+    m.run(&["queue", "add", "o/r#1"]);
+    m.run(&["queue", "add", "o/r#2"]);
+    let before = m.writers(0).last().unwrap().0;
+    let checkout = m.path("checkout");
+    let refused = |args: &[&str], envs: &[(&str, &str)], says: &str| {
+        let out = m.bare(args, envs);
+        let err = String::from_utf8(out.stderr).unwrap();
+        assert!(!out.status.success(), "{args:?} {envs:?}");
+        assert!(err.contains(says), "{args:?} {envs:?}: {err}");
+    };
+    let needs = "a write needs an agent and a session";
+    for args in typed(checkout.to_str().unwrap()) {
+        refused(&args, &[("CHAPERONE_WORK", "1")], needs);
+        refused(&args, &[("CHAPERONE_ORCHESTRATOR", "o/r")], needs);
+    }
+    let limit = ["limit", "4"];
+    let blank = [("CHAPERONE_WORK", "1"), (NAMES[0], " "), (NAMES[1], "")];
+    refused(&limit, &blank, needs);
+    refused(
+        &limit,
+        &[(NAMES[0], "a")],
+        "the session is missing: set DAISY_SESSION",
+    );
+    refused(
+        &limit,
+        &[(NAMES[1], "s")],
+        "the agent is missing: set DAISY_AGENT",
+    );
+    assert_eq!(m.writers(before), []);
+}

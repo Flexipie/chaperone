@@ -37,6 +37,7 @@ impl Setup {
             "echo \"$*\" >> {d}/calls\n[ -e {d}/down ] && {{ echo 'no route' >&2; exit 255; }}
              while [ -e {d}/hang ]; do sleep 0.1; done
              while [ \"$1\" != -- ]; do shift; done\nshift 2\n
+             unset DAISY_AGENT DAISY_SESSION CHAPERONE_WORK CHAPERONE_ORCHESTRATOR
              PATH={d}/server:$PATH; [ -e {d}/cut ] || exec sh -c \"$*\"
              sh -c \"$*\" > /dev/null; echo 'connection reset' >&2; exit 255"
         );
@@ -84,19 +85,22 @@ impl Setup {
     }
 
     fn run(&self, machine: &str, agent: &str, args: &[&str]) -> Output {
+        self.command(machine, agent, args).output().unwrap()
+    }
+
+    fn command(&self, machine: &str, agent: &str, args: &[&str]) -> Command {
         let db: &Path = &self.path(machine).join("ledger.db");
         let path = std::env::var("PATH").unwrap();
-        Command::new(BIN)
-            .arg("--db")
+        let mut cmd = Command::new(BIN);
+        cmd.arg("--db")
             .arg(db)
             .args(args)
             .env("PATH", format!("{}:{path}", self.dir.path().display()))
             .env("CHAPERONE_START_WAIT", "1")
             .envs([("DAISY_AGENT", agent), ("DAISY_SESSION", agent)])
             .env_remove("DAISY_CLI_READONLY")
-            .env_remove("CHAPERONE_LOCAL")
-            .output()
-            .unwrap()
+            .env_remove("CHAPERONE_LOCAL");
+        cmd
     }
 
     fn on(&self, machine: &str, args: &[&str]) -> Value {
@@ -280,6 +284,40 @@ fn a_repo_is_queued_only_on_the_machines_it_names() {
         .map(|r| &r["machine"])
         .collect();
     assert_eq!(machines, ["laptop", "server", "server"]);
+}
+
+/// ssh passes no environment on, so the other machine is told what it runs in.
+#[test]
+fn only_a_plain_shell_is_the_owner_on_another_machine() {
+    let s = Setup::new(BOTH);
+    let id = s.ask("server", "Cut it?");
+    let answer = ["answer", &format!("server:{id}"), "Yes."];
+    let limit = ["queue", "--machine=server", "limit", "2"];
+    let bare = |args: &[&str], marker: Option<&str>| {
+        let mut cmd = s.command("laptop", "", args);
+        for var in [
+            "DAISY_AGENT",
+            "DAISY_SESSION",
+            "CHAPERONE_WORK",
+            "CHAPERONE_ORCHESTRATOR",
+        ] {
+            cmd.env_remove(var);
+        }
+        cmd.envs(marker.map(|m| (m, "1"))).output().unwrap()
+    };
+    for args in [&answer[..], &limit] {
+        for marker in ["CHAPERONE_WORK", "CHAPERONE_ORCHESTRATOR"] {
+            let out = bare(args, Some(marker));
+            let err = String::from_utf8(out.stderr).unwrap();
+            assert!(err.contains("needs an agent and a session"), "{err}");
+        }
+        let out = bare(args, None);
+        assert!(out.status.success(), "{out:?}");
+    }
+    let db = rusqlite::Connection::open(s.path("server/ledger.db")).unwrap();
+    let sql = "SELECT count(*) FROM events WHERE actor_agent = 'owner' AND actor_session = 'cli'";
+    let owners: i64 = db.query_row(sql, [], |r| r.get(0)).unwrap();
+    assert_eq!(owners, 2);
 }
 
 /// The server names the laptop back: one call, not a circle.
