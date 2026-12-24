@@ -3875,7 +3875,8 @@ fn a_required_review_reads_the_final_commit_alone_and_can_hold_it() {
 
 #[test]
 fn a_required_review_an_older_binary_left_out_runs_on_the_same_commit() {
-    let carried = "json_set(payload_json, '$.carried_by', 'after_review', '$.carried_from', 1)";
+    let carried = "json_set(payload_json, '$.carried_by', 'after_review', '$.carried_from',
+        payload_json->'$.verdict_from')";
     let rechecked = "json_remove(payload_json, '$.lenses[0]')";
     for (left, key) in [
         (carried, "'carried'"),
