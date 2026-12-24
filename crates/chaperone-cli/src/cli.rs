@@ -1163,6 +1163,9 @@ pub enum WaiveKind {
     Rounds,
     /// The `review_attempts` cap on the commit the lane is on: its reviews count from here
     Review,
+    /// One more recheck of a fix, once the lane's are used and a finding still blocks: on its
+    /// next commit, of the open findings alone (the orchestrator's once, else the owner's)
+    Recheck,
 }
 
 /// The waivers the owner may overturn

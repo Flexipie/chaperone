@@ -2535,7 +2535,8 @@ fn a_lean1_recheck_leaves_open_what_it_does_not_rule_fixed() {
                 lane.smoke();
                 let sessions = lane.sessions();
                 let out = lane.verify();
-                assert_eq!(out["stopped"]["why"], "the verdict is not yes", "{out}");
+                let why = out["stopped"]["why"].as_str().unwrap();
+                assert!(why.starts_with("the verdict is not yes; nobody judged "), "{out}");
                 assert_eq!(lane.sessions(), sessions);
                 let review = lane.review();
                 assert_eq!(review["carried_by"], "after_review");
@@ -2730,6 +2731,74 @@ fn a_lean4_recheck_raises_the_fixs_own_bug_and_leaves_it_to_the_owner() {
     assert_eq!(lane.verify()["stopped"]["why"], "review not complete");
     let prompt = &lane.prompts("# Recheck the fix")[0];
     assert!(!prompt.contains("## The smoke"), "{prompt}");
+}
+
+/// #525: past both rechecks, a fix on a new commit gets one more by itself, offered what is open and
+/// raising nothing; the commit it judged is spent, so the lane can hand off. The next commit starts no
+/// session and verify says nobody judged it. Then the orchestrator grants one, and the owner any more.
+#[test]
+fn a_lean6_lane_gets_one_more_recheck_and_then_a_granted_one() {
+    let runs = tidied(json!([]), json!([]), risks(&["r", "w"]));
+    let lane = tidy_lane(runs.clone(), "a\nb\n");
+    assert_eq!(smoked(&lane)["stopped"]["check"], "review");
+    let (r, w) = (titled(&lane, "r"), titled(&lane, "w"));
+    let rechecks = || lane.prompts("# Recheck the fix").len();
+    let fix = |n: usize| commit_lib(&lane, &format!("a\n{}", "fix\n".repeat(n)));
+    let grant = |who: &str| {
+        let args = ["check", "waive", "recheck", "--work", "1", "--reason", "one line"];
+        let (code, out) = lane.run(who, &args);
+        (code, out["message"].as_str().unwrap_or_default().to_string())
+    };
+    let early = grant("orchestrator");
+    assert!(early.1.contains("used 0 of its 3 rechecks"), "{early:?}");
+    for n in 1..=2 {
+        fix(n);
+        let ruled = [(&r, "open"), (&w, if n == 1 { "fixed" } else { "open" })];
+        let ruled = &ruled[..if n == 1 { 2 } else { 1 }];
+        recheck_raising(&lane, &runs, ruled, json!([]), "no");
+        smoked(&lane);
+    }
+    assert_eq!(rechecks(), 2);
+    assert_eq!(lane.handoff().0, 0, "a judged commit is spent");
+
+    let third = fix(3);
+    recheck(&lane, &runs, std::slice::from_ref(&r), "open", "no");
+    let out = smoked(&lane);
+    let prompts = lane.prompts("# Recheck the fix");
+    assert_eq!(prompts.len(), 3, "{out}");
+    assert!(prompts[2].contains("raise none") && !prompts[1].contains("raise none"));
+    assert!(prompts[2].contains(&key(&r)) && !prompts[2].contains(&key(&w)));
+    let why = out["stopped"]["why"].as_str().unwrap();
+    assert!(why.contains("reviews are spent") && !why.contains("nobody"), "{why}");
+
+    let fourth = fix(4);
+    let out = smoked(&lane);
+    assert_eq!(rechecks(), 3, "{out}");
+    let said = format!("nobody judged {fourth}: this repeats the verdict on {third}");
+    let why = out["stopped"]["why"].as_str().unwrap();
+    assert!(why.ends_with(&said), "{why}");
+    let steps = out["steps"].as_array().unwrap();
+    let verdict = steps.iter().find(|s| s["check"] == "verdict").unwrap();
+    assert_eq!(verdict["not_judged"], said);
+
+    assert_eq!(grant("lane").0, 1, "never its own");
+    assert_eq!(grant("orchestrator").0, 0);
+    let again = grant("owner");
+    assert!(again.1.contains("used 3 of its 4 rechecks"), "{again:?}");
+    recheck(&lane, &runs, std::slice::from_ref(&r), "open", "no");
+    smoked(&lane);
+    assert_eq!(rechecks(), 4, "the grant judges the commit nobody did");
+    let since = format!("the diff from {third} to {fourth}");
+    assert!(lane.prompts("# Recheck the fix")[3].contains(&since));
+    let second = grant("orchestrator");
+    assert!(second.1.contains("another is the owner's"), "{second:?}");
+    assert_eq!(grant("owner").0, 0);
+    fix(5);
+    recheck(&lane, &runs, std::slice::from_ref(&r), "fixed", "yes");
+    let out = smoked(&lane);
+    assert_eq!((rechecks(), &out["stopped"]), (5, &Value::Null), "{out}");
+    let none = grant("owner");
+    assert!(none.1.contains("it needs no grant") || none.1.contains("no finding blocks"));
 }
 
 /// #365: a commit whose only change since the reviewed one is a merge of main, a conflict resolved
@@ -3443,7 +3512,8 @@ fn a_lean1_no_without_a_finding_stays_no() {
     commit_lib(&lane, "a\nfixed\n");
     assert_eq!(lane.run("lane", &smoke).0, 0);
     let out = lane.verify();
-    assert_eq!(out["stopped"]["why"], "the verdict is not yes", "{out}");
+    let why = out["stopped"]["why"].as_str().unwrap();
+    assert!(why.starts_with("the verdict is not yes; nobody judged "), "{out}");
     assert_eq!(newest(&lane, "merge_verdict")["after_review"], true);
     assert_eq!(lane.handoff().0, 1);
 }
