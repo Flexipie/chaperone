@@ -695,6 +695,15 @@ fn stop_blocks_a_lane_that_needs_someone_and_asked_nothing() {
         assert_eq!(out.contains("\"block\""), sent_back, "{handoff}: {out}");
         assert_eq!(out.contains("chaperone ask --work 1 "), sent_back, "{out}");
     }
+    let update = |next: &str| {
+        let at = lane.cli(&["work", "get", "1"])["updated_at"].take();
+        let args = ["work", "update", "1", "--next-action", next];
+        let at = ["--expected-updated-at", at.as_str().unwrap()];
+        lane.cli(&[&args[..], &at].concat());
+        lane.hook(Some("1"), "stop", json!({}))
+    };
+    assert!(update("needs you: a key").contains("chaperone ask"));
+    assert_eq!(update("step 5"), "");
     stop(needs.clone());
     let again = json!({"stop_hook_active": true});
     assert_eq!(lane.hook(Some("1"), "stop", again), "");

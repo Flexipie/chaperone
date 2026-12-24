@@ -1101,3 +1101,22 @@ fn a_lane_that_resumes_itself_wakes_nobody_until_it_cannot() {
     assert_eq!(s.looks(), looks);
     s.passes(1, stop);
 }
+
+#[test]
+fn a_blocked_lane_just_answered_is_not_judged_until_it_had_time_to_go_on() {
+    let s = Setup::new(1);
+    let id = s.ask("1", "orchestrator", "scope");
+    s.blocked("1");
+    s.on();
+    s.ok(&s.holder(), &["answer", &id, "Yes."]);
+    s.passes(2, || {
+        s.hook(&s.holder(), "stop", &json!({}));
+    });
+    assert_eq!(s.wakes(), 0);
+    let old = "UPDATE events SET at = '2020-01-02T00:00:00.000Z'
+         WHERE json_extract(payload_json, '$.type') = 'answered'";
+    s.db().execute(old, []).unwrap();
+    let stays = "UPDATE lanes SET updated_at = '2020-01-01T00:00:00.000Z'";
+    s.db().execute(stays, []).unwrap();
+    assert_eq!(s.did(), "woken", "it read the answer and stays blocked");
+}

@@ -106,6 +106,12 @@ fn read(ledger: &Ledger, repo: &str, others: &Others) -> Result<Brief, CliError>
         .filter(|i| i.stage != "ready")
         .filter_map(|i| Some((i.key.clone(), refused_plan(&questions, i)?.clone())))
         .collect();
+    let hour_ago = ledger.orchestrator_lease_ago()?;
+    let answered = questions.iter().filter_map(|q| {
+        let at = &q.answer.as_ref()?.at;
+        (*at > hour_ago).then(|| (q.work_id, at.clone()))
+    });
+    let answered: Vec<_> = answered.collect();
     let mut decisions: Vec<String> = questions
         .extract_if(.., |q| q.answer.is_some())
         .filter_map(|q| {
@@ -146,7 +152,8 @@ fn read(ledger: &Ledger, repo: &str, others: &Others) -> Result<Brief, CliError>
             &lane_row(&lane, &format!("work {}  {}", w.id, w.status), Some(next)),
             "",
         ));
-        let asked = questions.iter().any(|q| q.work_id == w.id);
+        let told = |(work, at): &(i64, String)| *work == w.id && *at > w.updated_at;
+        let asked = questions.iter().any(|q| q.work_id == w.id) || answered.iter().any(told);
         if let Some(board) = lane.board.as_ref().filter(|b| b.ready) {
             let handed = board
                 .handoff

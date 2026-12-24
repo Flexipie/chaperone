@@ -188,18 +188,19 @@ fn answer(event: HookEvent, db: &Path, usage: &mut Option<(i64, PathBuf)>) -> Op
                 })
             };
             let unasked = || -> Option<String> {
-                let handed = ledger.work_handoffs(work).ok()?.pop()?;
-                if input["stop_hook_active"] == true || !needs_someone(&handed.handoff) {
+                let handed = ledger.work_handoffs(work).ok()?.pop();
+                let handoff = handed.map(|h| h.handoff).unwrap_or_default();
+                if input["stop_hook_active"] == true || !needs_someone(&item, &handoff) {
                     return None;
                 }
                 let questions = ledger.questions(Some((work, &actor))).ok()?;
                 let asked = questions.iter().filter(|q| q.work_id == work).any(|q| {
                     let answer = q.answer.as_ref();
-                    answer.is_none_or(|a| a.at > handed.created_at)
+                    answer.is_none_or(|a| a.at > item.updated_at)
                 });
                 (!asked).then(|| {
                     format!(
-                        "Your newest handoff needs someone, and no question of this lane is \
+                        "This lane needs someone, and no question of this lane is \
                          open, so nobody is told. Ask it: `chaperone ask --work {work} --to owner \
                          --reason <question.id> \"<question>\" --recommend \"<answer, and why>\" \
                          --blocks \"<part of the done-when>\"` (`--to orchestrator` when no \
@@ -332,13 +333,17 @@ fn answer(event: HookEvent, db: &Path, usage: &mut Option<(i64, PathBuf)>) -> Op
 }
 
 /// A ready handoff is in the inbox by itself.
-fn needs_someone(handoff: &HandoffInput) -> bool {
+fn needs_someone(item: &WorkItem, handoff: &HandoffInput) -> bool {
     let blank = |s: Option<&String>| s.is_none_or(|s| s.trim().is_empty());
-    let next = handoff.next_action.as_ref();
-    let silent = handoff.status.as_deref() == Some("blocked")
-        && blank(handoff.blockers.first())
-        && blank(next);
-    !handoff.enters_ready() && (silent || next.is_some_and(|n| n.starts_with("needs you")))
+    let blocked = item.status == "blocked" && handoff.status.as_deref() == Some("blocked");
+    // Then the item still has the next action of an earlier handoff.
+    let needs = if blocked && blank(handoff.next_action.as_ref()) {
+        blank(handoff.blockers.first())
+    } else {
+        let next = item.next_action.as_deref();
+        next.is_some_and(|n| n.starts_with("needs you"))
+    };
+    needs && !handoff.enters_ready()
 }
 
 /// In the session `orchestrate` started for `repo`: only `chaperone merge`
