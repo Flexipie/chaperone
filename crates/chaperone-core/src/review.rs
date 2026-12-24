@@ -54,7 +54,7 @@ pub const RECHECKED_FROM: &str = "rechecked_from";
 /// shows it the smoke, and asks the [`LEAN`] session no `size stands`
 /// question (lean4, #435).
 pub const RECHECK_FINDINGS: &str = "recheck_findings";
-/// The field of a review that ran only the [`missing`] lenses: the event whose
+/// The field of a review that ran only the `missing` lenses: the event whose
 /// `verdict` it keeps, the lane's newest review of the change itself.
 pub const VERDICT_FROM: &str = "verdict_from";
 /// An `after_review` carry's field: the code lines added and removed since
@@ -1840,7 +1840,7 @@ pub fn cases(
 /// run on this commit replays it. Else a lane at its [`cap`] of [`fresh`]
 /// reviews with no [`extra`] round due is refused (on a [`lean`] plan a
 /// [`recheck`] is `due`, `input` keyed with its [`RECHECKED_FROM`], or only
-/// its [`missing`] lenses run, keyed with [`VERDICT_FROM`], or its
+/// its `missing` lenses run, keyed with [`VERDICT_FROM`], or its
 /// newest complete review is carried instead, `after_review`), as is a
 /// tree that has had the
 /// pipeline's [`ATTEMPTS`] reviews already, since the head's newest
