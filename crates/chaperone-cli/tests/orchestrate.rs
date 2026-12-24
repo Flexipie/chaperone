@@ -1,5 +1,5 @@
 //! `brief`, `orchestrate` and `decide` (#491) through the binary, with a fake
-//! `herdr` on PATH: a line per workspace and per pane, a log of prompts.
+//! `herdr` on PATH.
 
 use std::io::Write;
 use std::os::unix::fs::PermissionsExt;
@@ -10,9 +10,7 @@ use chaperone_core::checks::MergedInput;
 use chaperone_core::ledger::{Actor, Ledger};
 use serde_json::{Value, json};
 
-/// `$H/status` is the live agent's; without it none lives. `$H/broken`
-/// fails `agent list`, `$H/no-panes` empties `pane list`'s answer, `$H/no-pane`
-/// fails a start. `$H/workspaces` has `id label main|-`, `$H/panes` `id label|-`.
+/// `$H/status` is the live agent's; without it none lives.
 const HERDR: &str = r#"#!/bin/sh
 echo "$1 $2" >> "$H/calls"
 case "$1 $2" in
@@ -453,7 +451,6 @@ fn off_closes_the_session() {
     assert_eq!(s.pass(), json!([]));
 }
 
-/// `/main` is the main checkout herdr names for the one the repo was switched on with.
 #[test]
 fn a_session_is_a_tab_of_the_repos_workspace() {
     let s = Setup::new(1);

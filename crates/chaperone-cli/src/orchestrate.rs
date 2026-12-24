@@ -412,8 +412,8 @@ fn repo_workspace(path: &str) -> Result<String, String> {
         .into())
 }
 
-/// Closes only the panes `orchestrate` opened for `repo`: those it marked, and the first of a
-/// workspace it made for a session before #512.
+/// Closes only the panes `orchestrate` opened for `repo`: those it marked, and the first pane of
+/// a workspace made before #512.
 fn close(repo: &str) -> Result<(), String> {
     let mark = mark(repo);
     let workspaces = rows("workspace")?;
@@ -452,7 +452,7 @@ fn rows(what: &str) -> Result<Vec<Value>, String> {
     }
 }
 
-/// A pane's label: herdr keeps it over a restart and a move to another tab.
+/// herdr keeps the label over a restart and a move to another tab.
 fn mark(repo: &str) -> String {
     format!("orchestrator {repo}")
 }
