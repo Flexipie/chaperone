@@ -122,7 +122,7 @@ pub enum Cmd {
         #[arg(long)]
         live: bool,
     },
-    /// What `inbox`, `lanes` and `queue list` leave running for the next call
+    /// What the commands that go by kept readings leave running for the next call
     #[command(hide = true)]
     RereadMachines {
         view: String,
