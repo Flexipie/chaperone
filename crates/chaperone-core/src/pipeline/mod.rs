@@ -249,6 +249,10 @@ impl Pipeline {
 /// The prompt files a schema 2 check names, as this binary carries them.
 const PROMPT_FILES: &[(&str, &str)] = &[
     (
+        "explain.md",
+        include_str!("../../../../pipelines/prompts/explain.md"),
+    ),
+    (
         "plan.v21.md",
         include_str!("../../../../pipelines/prompts/plan.v21.md"),
     ),
@@ -397,7 +401,7 @@ mod tests {
     const LEAN5: &str = include_str!("../../../../pipelines/lean5.toml");
     const LEAN5_HASH: &str = "50fe2efab1aca4c44f97ea457c8ec65a1b00483f9d1f4ea3519eecaf226ff1d5";
     const LEAN6: &str = include_str!("../../../../pipelines/lean6.toml");
-    const LEAN6_HASH: &str = "8fee85dd1a6b634a85f035573a6c9dd386c7e99c1bb8d1c3f787ae07a9e9068e";
+    const LEAN6_HASH: &str = "75b90781023d71991564f93a4883d2337dadb37a7cd90e1844dd619d90e916fc";
 
     const MINI: &str = r#"
 schema = 1
@@ -554,6 +558,7 @@ requires = ["a"]
         let p = Pipeline::load_with_prompts(LEAN6, PROMPT_FILES).unwrap();
         assert_eq!((p.id.as_str(), p.hash.as_str()), ("lean6", LEAN6_HASH));
         assert!(crate::tidy::plan(&p).unwrap().is_some());
+        assert!(crate::explain::plan().unwrap().runner.tools.is_empty());
         let lean5 = by_id("lean5").unwrap();
         assert!(crate::tidy::plan(lean5).unwrap().is_none());
         let requires = |p: &Pipeline| {
