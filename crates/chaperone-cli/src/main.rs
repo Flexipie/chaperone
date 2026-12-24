@@ -8,6 +8,7 @@ mod eval;
 mod evidence;
 mod hook;
 mod inbox;
+mod lane;
 mod lanes;
 mod output;
 mod plugin;
@@ -23,8 +24,9 @@ use std::path::{Path, PathBuf};
 use chaperone_core::ledger::{Ledger, Refusal, SCHEMA_VERSION};
 use chaperone_core::pipeline;
 use chaperone_core::stats::{self, Cohort};
-use clap::Parser;
 use clap::error::ErrorKind;
+use clap::parser::ValueSource;
+use clap::{CommandFactory, FromArgMatches};
 use serde_json::json;
 
 use cli::{Cli, Cmd, EvidenceCmd, Format, PipelineCmd, PrCmd, ReviewCmd, SlotCmd};
@@ -32,8 +34,12 @@ use output::{CliError, Meta, Outcome};
 
 fn main() {
     let meta = Meta::default();
-    let cli = match Cli::try_parse() {
-        Ok(cli) => cli,
+    let parsed = Cli::command().try_get_matches().and_then(|m| {
+        let default = m.value_source("format") == Some(ValueSource::DefaultValue);
+        Ok((Cli::from_arg_matches(&m)?, default))
+    });
+    let (cli, no_format) = match parsed {
+        Ok(parsed) => parsed,
         Err(e) => match e.kind() {
             ErrorKind::DisplayHelp | ErrorKind::DisplayVersion => e.exit(),
             _ => finish(Err(CliError::from_clap(&e)), &meta, Format::Json),
@@ -41,7 +47,7 @@ fn main() {
     };
     let format = cli.format;
     let mut meta = meta;
-    let result = run(cli, &mut meta);
+    let result = run(cli, no_format, &mut meta);
     finish(result, &meta, format)
 }
 
@@ -58,7 +64,8 @@ fn finish(result: Result<Outcome, CliError>, meta: &Meta, format: Format) -> ! {
     std::process::exit(code);
 }
 
-fn run(cli: Cli, meta: &mut Meta) -> Result<Outcome, CliError> {
+/// `text`: no `--format` was given, so a command with a text page prints it.
+fn run(cli: Cli, text: bool, meta: &mut Meta) -> Result<Outcome, CliError> {
     // Before the ledger opens, so a refused write never takes its lock.
     if let Some(command) = cli.cmd.write_name()
         && std::env::var_os("DAISY_CLI_READONLY").is_some_and(|v| v == "1")
@@ -80,7 +87,10 @@ fn run(cli: Cli, meta: &mut Meta) -> Result<Outcome, CliError> {
         Cmd::Queue(cmd) => queue::run(&Ledger::open(&path)?, &path, cmd, meta),
         Cmd::Spec(cmd) => spec::run(&Ledger::open(&path)?, cmd, meta),
         Cmd::Check(cmd) => checks::check(&Ledger::open(&path)?, &path, cmd),
-        Cmd::Lanes { all } => lanes::run(&Ledger::open(&path)?, all, meta),
+        Cmd::Lanes { all, repo, live } => {
+            lanes::run(&Ledger::open(&path)?, all, repo.as_deref(), live, meta)
+        }
+        Cmd::Lane { lane } => lane::run(&Ledger::open(&path)?, &path, &lane, text),
         Cmd::Verify { work, smoke, actor } => {
             checks::verify(&Ledger::open(&path)?, &path, work, smoke, &actor.resolve())
         }

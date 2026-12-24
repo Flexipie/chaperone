@@ -1,19 +1,22 @@
-//! `chaperone lanes`: every lane's row from the ledger, one `herdr agent
-//! list` and one GitHub GraphQL query (cli-contract.md, `lanes`).
+//! `chaperone lanes`: every lane's row from the ledger, and with `--live`
+//! one `herdr agent list` and one GitHub GraphQL query per repo
+//! (cli-contract.md, `lanes`).
 
+use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::process::Command;
+use std::thread;
 use std::time::{Duration, Instant};
 
 use chaperone_core::child;
 use chaperone_core::ledger::Ledger;
-use chaperone_core::work::{LaneRow, pr_ref_ok};
-use serde_json::{Value, json};
+use chaperone_core::work::{LaneRow, pr_ref_ok, repo_refusal, repo_slug_ok};
+use serde_json::{Map, Value, json};
 
 use crate::output::{CliError, Meta, Outcome};
 
-/// How long the herdr call and the GitHub query may each take.
-const READ_TIMEOUT: Duration = Duration::from_secs(30);
+/// How long the herdr call and each GitHub query may take; they run at once.
+const READ_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Lane states in the order rows are sorted.
 const ORDER: &[&str] = &[
@@ -67,18 +70,42 @@ const PR_FIELDS: &str = "number state mergedAt isDraft mergeable headRefOid
 /// A read's answer, and what failed in it when it is partial.
 type Read = Result<(Value, Option<String>), String>;
 
-pub fn run(ledger: &Ledger, all: bool, meta: &mut Meta) -> Result<Outcome, CliError> {
-    let lanes = ledger.lanes(&ledger.now()?, all)?;
-    let (agents, herdr) = freshness(herdr_agents());
-    let (github, gh) = freshness(github(&lanes));
+pub fn run(
+    ledger: &Ledger,
+    all: bool,
+    repo: Option<&str>,
+    live: bool,
+    meta: &mut Meta,
+) -> Result<Outcome, CliError> {
+    in_repo(repo)?;
+    let lanes = ledger.lanes(&ledger.now()?, all, repo)?;
+    let not_asked = || (Value::Null, json!({ "status": "not_asked" }));
+    let ((agents, herdr), (github, gh)) = if live {
+        thread::scope(|s| {
+            let agents = s.spawn(herdr_agents);
+            let github = freshness(github(&lanes));
+            let agents = agents.join().unwrap_or(Err("herdr read failed".into()));
+            (freshness(agents), github)
+        })
+    } else {
+        (not_asked(), not_asked())
+    };
     meta.source_freshness = Some(json!({ "github": gh, "herdr": herdr }));
-    let agents = agents.as_array().map_or(&[][..], Vec::as_slice);
+    let agents = agents.as_array().map(Vec::as_slice);
     let mut rows: Vec<Value> = lanes.iter().map(|l| row(l, agents, &github)).collect();
     rows.sort_by_cached_key(|r| {
         let at = ORDER.iter().position(|o| r["lane"] == *o);
         (at, r["key"].as_str().unwrap_or_default().to_string())
     });
     crate::work::items(rows)
+}
+
+/// `--repo` is a whole `owner/name`: a typo is refused, never an empty list.
+pub fn in_repo(repo: Option<&str>) -> Result<(), CliError> {
+    match repo {
+        Some(r) if !repo_slug_ok(r) => Err(repo_refusal(r).into()),
+        _ => Ok(()),
+    }
 }
 
 /// A read's answer (null when it failed) and its `source_freshness` entry.
@@ -94,37 +121,69 @@ pub(crate) fn herdr_agents() -> Read {
     let args = ["agent", "list"];
     let out = child::cli("herdr", OsStr::new("herdr"), &args, READ_TIMEOUT, "")?;
     let v: Value = serde_json::from_str(&out).map_err(|e| format!("herdr agent list: {e}"))?;
-    Ok((v["result"]["agents"].clone(), None))
+    match &v["result"]["agents"] {
+        Value::Array(_) => Ok((v["result"]["agents"].clone(), None)),
+        _ => Err("herdr agent list: no agents in its answer".into()),
+    }
 }
 
-/// One GraphQL query for every lane not done: its PR as `p<id>`, its
-/// GitHub issue as `i<id>`. GitHub answers the rest when one is not
-/// found, so the answer's `data` is kept even when gh exits non-zero.
+/// What each lane [`asks`], one GraphQL query per repo, all at once. What a repo answered is kept when
+/// another's read fails.
 fn github(lanes: &[LaneRow]) -> Read {
-    let mut query = String::new();
-    for w in lanes.iter().map(|l| &l.item).filter(|w| w.status != "done") {
-        let issue = w.source_id.as_deref().filter(|_| w.source == "github");
-        for (alias, what, r) in [
-            ("p", "pullRequest", w.pr_ref.as_deref()),
-            ("i", "issue", issue),
-        ] {
-            let Some((repo, n)) = r.filter(|r| pr_ref_ok(r)).and_then(|r| r.rsplit_once('#'))
-            else {
-                continue;
+    let mut queries: BTreeMap<String, String> = BTreeMap::new();
+    for (alias, what, r) in lanes.iter().flat_map(asks) {
+        let Some((repo, n)) = r.rsplit_once('#') else {
+            continue;
+        };
+        let (owner, name) = repo.split_once('/').unwrap_or_default();
+        let fields = if what == "issue" { "state" } else { PR_FIELDS };
+        *queries.entry(repo.to_lowercase()).or_default() += &format!(
+            "{alias}: repository(owner: {}, name: {}) {{ {what}(number: {n}) {{ {fields} }} }}\n",
+            json!(owner),
+            json!(name),
+        );
+    }
+    let (mut data, mut errors) = (Map::new(), Vec::new());
+    thread::scope(|s| {
+        let reads: Vec<_> = queries
+            .iter()
+            .map(|(repo, query)| (repo, s.spawn(move || graphql(query))))
+            .collect();
+        for (repo, read) in reads {
+            let error = match read.join().unwrap_or(Err("the read failed".into())) {
+                Ok((Value::Object(found), error)) => {
+                    data.extend(found);
+                    error
+                }
+                Ok((_, error)) => error,
+                Err(error) => Some(error),
             };
-            let (owner, name) = repo.split_once('/').unwrap_or_default();
-            let fields = if what == "issue" { "state" } else { PR_FIELDS };
-            query += &format!(
-                "{alias}{}: repository(owner: {}, name: {}) {{ {what}(number: {n}) {{ {fields} }} }}\n",
-                w.id,
-                json!(owner),
-                json!(name),
-            );
+            errors.extend(error.map(|e| format!("{repo}: {e}")));
         }
-    }
-    if query.is_empty() {
-        return Ok((Value::Null, None));
-    }
+    });
+    let error = (!errors.is_empty()).then(|| errors.join("; "));
+    Ok((data.into(), error))
+}
+
+/// What to ask GitHub about a lane not done: the query alias, the field and
+/// the `owner/repo#N` of its PR, unless the ledger has its merge, and of its
+/// issue.
+fn asks(l: &LaneRow) -> impl Iterator<Item = (String, &'static str, &str)> {
+    let w = &l.item;
+    let pr = w.pr_ref.as_deref().filter(|_| l.merged_at.is_none());
+    let issue = w.source_id.as_deref().filter(|_| w.source == "github");
+    [("p", "pullRequest", pr), ("i", "issue", issue)]
+        .into_iter()
+        .filter(|_| w.status != "done")
+        .filter_map(move |(alias, what, r)| {
+            let r = r.filter(|r| pr_ref_ok(r))?;
+            Some((format!("{alias}{}", w.id), what, r))
+        })
+}
+
+/// GitHub answers the rest when one PR or issue is not found, so the
+/// answer's `data` is kept even when gh exits non-zero.
+fn graphql(query: &str) -> Read {
     let mut cmd = Command::new("gh");
     cmd.args([
         "api",
@@ -167,21 +226,32 @@ fn lane_name(key: &str) -> String {
     name.chars().take(40).collect()
 }
 
-fn row(l: &LaneRow, agents: &[Value], github: &Value) -> Value {
+/// `agents` is None when herdr was not asked or did not answer.
+fn row(l: &LaneRow, agents: Option<&[Value]>, github: &Value) -> Value {
     let (w, board) = (&l.item, l.board.as_ref());
     let key = w.source_id.clone().unwrap_or_default();
     let name = lane_name(&key);
     let in_workspace =
         |a: &&Value| w.session.is_some() && a["workspace_id"].as_str() == w.session.as_deref();
     let by_name = |a: &&Value| !name.is_empty() && a["name"] == name.as_str();
-    let agent = (agents.iter().find(by_name))
-        .or_else(|| agents.iter().find(in_workspace))
+    let mut missing: Vec<&str> = Vec::new();
+    if asks(l).any(|(alias, what, _)| github[alias][what].is_null()) {
+        missing.push("github");
+    }
+    if agents.is_none() && w.status != "done" {
+        missing.push("herdr");
+    }
+    let running = agents.unwrap_or_default();
+    let agent = (running.iter().find(by_name))
+        .or_else(|| running.iter().find(in_workspace))
         .and_then(|a| a["agent_status"].as_str());
     let pr = &github[format!("p{}", w.id)]["pullRequest"];
     let pr_state = match (&w.pr_ref, w.status.as_str()) {
         (None, _) => None,
         (Some(_), "done") => l.merged_at.as_ref().map(|_| "MERGED"),
-        (Some(_), _) => Some(pr["state"].as_str().unwrap_or("UNKNOWN")),
+        (Some(_), _) => (pr["state"].as_str())
+            .or(l.merged_at.as_ref().map(|_| "MERGED"))
+            .or(Some("UNKNOWN")),
     };
     let open = matches!(pr_state, Some("OPEN" | "UNKNOWN"));
     let checks = pr["commits"]["nodes"][0]["commit"]["statusCheckRollup"]["contexts"]["nodes"]
@@ -236,10 +306,15 @@ fn row(l: &LaneRow, agents: &[Value], github: &Value) -> Value {
         _ => (None, None),
     };
     let has_handoff = board.map(|b| b.handoff.is_some());
-    let (q, next) = (l.quiet_h, w.next_action.as_deref().unwrap_or(""));
+    let (q, next) = (l.progress.quiet_h, w.next_action.as_deref().unwrap_or(""));
     let working = agent == Some("working");
     let quiet = q >= 3;
-    let seen = || format!("agent {}, no update for {q}h", agent.unwrap_or("gone"));
+    let unseen = if agents.is_some() {
+        "gone"
+    } else {
+        "not checked"
+    };
+    let seen = || format!("agent {}, no update for {q}h", agent.unwrap_or(unseen));
     let daisy_pending: Vec<&str> = (pending_reviews.iter().copied())
         .filter(|n| n.to_lowercase().contains("daisy"))
         .collect();
@@ -275,8 +350,12 @@ fn row(l: &LaneRow, agents: &[Value], github: &Value) -> Value {
                     w.next_action.as_deref().unwrap_or("?")
                 ),
             )
-        } else {
+        } else if agents.is_some() {
             ("needs you", "no agent running".into())
+        } else if let Some(rest) = next.strip_prefix("needs you") {
+            ("needs you", asked(rest))
+        } else {
+            ("working", String::new())
         }
     } else if next.starts_with("reviewing") && !working && quiet {
         ("needs you", format!("stalled after PR open: {}", seen()))
@@ -285,10 +364,7 @@ fn row(l: &LaneRow, agents: &[Value], github: &Value) -> Value {
     } else if open && pr["mergeable"] == "CONFLICTING" {
         ("needs you", "merge conflicts".into())
     } else if let Some(rest) = next.strip_prefix("needs you") {
-        (
-            "needs you",
-            rest.trim_start_matches(':').trim_start().to_string(),
-        )
+        ("needs you", asked(rest))
     } else if !open {
         ("in review", "no open PR".into())
     } else if let Some(b) = board.filter(|b| b.ready_override.is_some()) {
@@ -324,8 +400,15 @@ fn row(l: &LaneRow, agents: &[Value], github: &Value) -> Value {
         "has_handoff": has_handoff, "handoff": board.and_then(|b| b.handoff.as_ref()),
         "ready_reason": board.map(|b| &b.ready_reason), "quiet_h": q, "source": w.source,
         "tracker_state": issue.as_str().map(str::to_lowercase), "next_action": w.next_action,
+        "step": l.progress.step, "review_round": l.progress.review_round,
+        "last_activity_at": l.progress.last_activity_at, "missing": missing,
         "blocker": w.blocker.as_ref().filter(|_| w.status == "blocked"), "updated_at": w.updated_at,
     })
+}
+
+/// What follows `needs you` in a next action.
+fn asked(rest: &str) -> String {
+    rest.trim_start_matches(':').trim_start().to_string()
 }
 
 /// A review thread's first comment was written by a person: not a bot

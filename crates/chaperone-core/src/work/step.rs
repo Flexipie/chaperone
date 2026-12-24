@@ -1,0 +1,77 @@
+//! Where a lane is, by what the ledger recorded about it, never by its own
+//! `next_action` (cli-contract.md, `lanes`).
+
+use rusqlite::{Connection, params};
+use serde::Serialize;
+
+use super::WorkItem;
+use crate::ledger::LedgerError;
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Progress {
+    /// `queued`, `claimed`, `building`, `checking`, `in review`, `ready`,
+    /// `merged`, `done` (with no merge) or `cancelled`.
+    pub step: &'static str,
+    /// The complete reviews of the current PR's work, None before the first.
+    pub review_round: Option<i64>,
+    /// The newest event a session that has held the lane wrote, or its
+    /// heartbeat; the lane's creation before any.
+    pub last_activity_at: String,
+    /// Whole hours from the last activity or update to `now`.
+    pub quiet_h: i64,
+}
+
+/// Lane `w`'s progress at `now`: `merged` when its current PR merged,
+/// `ready` as the board has it.
+pub(super) fn progress(
+    conn: &Connection,
+    w: &WorkItem,
+    now: &str,
+    merged: bool,
+    ready: bool,
+) -> Result<Progress, LedgerError> {
+    let (planned, checked, reviews): (bool, bool, i64) = conn
+        .prepare_cached(
+            "SELECT coalesce(max(c = 'plan_check'), 0),
+                    coalesce(max(c != 'plan_check' AND c NOT LIKE '%waiver'), 0),
+                    count(*) FILTER (WHERE c = 'review' AND p->>'$.producer.kind' = 'harness'
+                      AND p->>'complete' = 1 AND p->>'carried_from' IS NULL)
+               FROM (SELECT payload_json->>'check' AS c, payload_json AS p FROM events
+                      WHERE lane_id = ?1 AND kind = 'check.finished'
+                        AND id > coalesce((SELECT max(id) FROM events
+                          WHERE lane_id = ?1 AND kind = 'pr.merged'
+                            AND lower(payload_json->>'pr') IS NOT lower(?2)), 0))",
+        )?
+        .query_row(params![w.id, w.pr_ref], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+        })?;
+    let step = match w.status.as_str() {
+        "cancelled" => "cancelled",
+        _ if merged => "merged",
+        "done" => "done",
+        "queued" => "queued",
+        _ if ready => "ready",
+        s if reviews > 0 || s == "review" => "in review",
+        _ if checked => "checking",
+        _ if planned => "building",
+        _ => "claimed",
+    };
+    let (last_activity_at, quiet_h) = conn
+        .prepare_cached(
+            "SELECT at, CAST((julianday(?2) - julianday(max(at, ?3))) * 24 AS INTEGER)
+               FROM (SELECT max(coalesce(?4, ?5), coalesce((SELECT at FROM events
+                 WHERE lane_id = ?1 AND actor_session IN (SELECT actor_session FROM events
+                   WHERE lane_id = ?1 AND kind IN ('lane.claimed', 'lane.taken_over'))
+                 ORDER BY id DESC LIMIT 1), ?5)) AS at)",
+        )?
+        .query_row(
+            params![w.id, now, w.updated_at, w.last_heartbeat_at, w.created_at],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
+    Ok(Progress {
+        step,
+        review_round: Some(reviews).filter(|n| *n > 0),
+        last_activity_at,
+        quiet_h,
+    })
+}

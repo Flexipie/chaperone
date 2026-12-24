@@ -94,7 +94,7 @@ pub fn inbox(ledger: &Ledger, as_json: bool) -> Result<Outcome, CliError> {
     questions.retain(|q| q.answer.as_ref().is_none_or(|a| a.unread));
     questions.sort_by_key(|q| (q.answer.is_some(), q.to != "owner"));
     let (mut ready, mut stuck) = (Vec::new(), Vec::new());
-    for lane in ledger.lanes(&ledger.now()?, false)? {
+    for lane in ledger.lanes(&ledger.now()?, false, None)? {
         if lane.merged_at.is_some() {
             continue;
         }
@@ -165,7 +165,7 @@ fn waits(
     }
     let held = matches!(w.status.as_str(), "claimed" | "active");
     Ok((held && w.lease_state == "expired").then(|| {
-        let why = format!("lease expired, no update for {}h", lane.quiet_h);
+        let why = format!("lease expired, no update for {}h", lane.progress.quiet_h);
         ("stopped", why)
     }))
 }
