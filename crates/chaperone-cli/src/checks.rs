@@ -68,7 +68,7 @@ const ALWAYS_HIGH: [&str; 2] = [".github/workflows/**", ".chaperone/**"];
 /// The test changes that make a commit at least medium risk; the rest, which weaken a test, high.
 const CHANGED_ONLY: [&str; 2] = ["assertion_changed", "snapshot_changed"];
 /// The git calls that read the lane's commit, its tree and its numstat.
-const RUN_TIMEOUT: Duration = Duration::from_secs(10);
+pub(crate) const RUN_TIMEOUT: Duration = Duration::from_secs(10);
 /// `check run tests`, when the profile names no `timeout_secs`.
 const TESTS_TIMEOUT: Duration = Duration::from_secs(1800);
 /// `check run review`'s checkout of the lane's commit, which fetches its
@@ -1565,8 +1565,18 @@ fn start_run(ledger: &Ledger, work: i64, check: &str) -> Result<Run, CliError> {
     .map(|(out, _)| String::from_utf8_lossy(&out).trim().to_string())
     .map_err(|_| refuse(format!("could not read {tree} in {}", wt.display())))?;
     real_base(item.repo_slug.as_deref(), &wt, None)?;
+    let input = run_input(work, check, head, tree)?;
+    Ok(Run { wt, item, input })
+}
+
+pub(crate) fn run_input(
+    work: i64,
+    check: &str,
+    head: String,
+    tree: String,
+) -> Result<RunInput, CliError> {
     let bin = std::env::current_exe().map_err(LedgerError::from)?;
-    let input = RunInput {
+    Ok(RunInput {
         work,
         check: check.into(),
         head,
@@ -1578,8 +1588,7 @@ fn start_run(ledger: &Ledger, work: i64, check: &str) -> Result<Run, CliError> {
         },
         started: Some(Instant::now()),
         ..RunInput::default()
-    };
-    Ok(Run { wt, item, input })
+    })
 }
 
 /// Refuses while a finding of the lane's newest plan check has no answer
@@ -2431,7 +2440,7 @@ fn test_bar(wt: &Path) -> Result<Option<String>, CliError> {
 }
 
 /// The base branch's `REVIEW.md`.
-fn notes(wt: &Path) -> Result<Option<ReviewNotes>, CliError> {
+pub(crate) fn notes(wt: &Path) -> Result<Option<ReviewNotes>, CliError> {
     Ok(review_notes(
         Path::new("git"),
         wt,

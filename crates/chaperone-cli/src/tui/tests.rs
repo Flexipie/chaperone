@@ -1095,10 +1095,13 @@ fn the_merge_dialog_shows_the_ledgers_page_and_then_githubs_part() {
     assert!(shown(&mut app).contains("Its chaperone is older"));
 
     story["merge_page"]["head"] = json!("abc1234def");
+    let text = json!({"mark": "note", "text": "one button is blue"});
+    story["merge_page"]["sections"][0]["rows"] = json!([text]);
     app.found(page.clone(), Ok(vec![story.clone()]));
     let asked = shown(&mut app);
     for part in [
         "you merge",
+        "one button is blue",
         "? no review read this change",
         "? reading GitHub",
     ] {

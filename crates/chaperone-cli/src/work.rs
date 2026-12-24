@@ -20,6 +20,7 @@ use serde_json::{Value, json};
 use crate::checks::refuse;
 use crate::cleanup;
 use crate::cli::{ActorArgs, Format, WorkCmd};
+use crate::explain;
 use crate::lanes;
 use crate::output::{self, CliError, Meta, Outcome};
 
@@ -218,6 +219,7 @@ pub fn run(
                 );
                 return one(out);
             }
+            let _ = explain::start(db, id, &actor);
             let wt = item.worktree_path.as_deref().map(Path::new);
             let wt = wt.filter(|wt| wt.is_absolute());
             let url = input.pull_request.as_deref().and_then(crate::checks::pr_of);
