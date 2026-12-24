@@ -8,6 +8,7 @@ mod eval;
 mod evidence;
 mod hook;
 mod inbox;
+mod issues;
 mod lane;
 mod lanes;
 mod machines;
@@ -102,6 +103,18 @@ fn run(cli: Cli, text: bool, meta: &mut Meta) -> Result<Outcome, CliError> {
             let machines = Machines::load(&path)?;
             queue::run(&Ledger::open(&path)?, &path, &machines, machine, cmd, meta)
         }
+        Cmd::Issues {
+            search,
+            repo,
+            limit,
+        } => {
+            let machines = Machines::load(&path)?;
+            let (ledger, typed) = (Ledger::open(&path)?, search.unwrap_or_default());
+            issues::run(&ledger, &machines, repo, &typed, limit as usize, meta)
+        }
+        Cmd::Draft { repo, text, file } => {
+            orchestrate::draft(&Machines::load(&path)?, repo, text, file.as_deref())
+        }
         Cmd::Spec(cmd) => spec::run(&Ledger::open(&path)?, cmd, meta),
         Cmd::Check(cmd) => checks::check(&Ledger::open(&path)?, &path, cmd),
         Cmd::Lanes { all, repo, live } => {
@@ -193,11 +206,6 @@ fn run(cli: Cli, text: bool, meta: &mut Meta) -> Result<Outcome, CliError> {
             let machines = Machines::load(&path)?;
             let by = by.as_deref();
             inbox::answer(&Ledger::open(&path)?, &machines, id, &text, by, &actor)
-        }
-        Cmd::TellOrchestrator { repo, text } => {
-            let (agents, _) = lanes::herdr_agents().map_err(checks::refuse)?;
-            tui::tell_orchestrator(&agents, &repo, &text).map_err(checks::refuse)?;
-            Ok(Outcome::One(json!({ "repo": repo })))
         }
         Cmd::RereadMachines { view, args } => {
             Machines::load(&path)?.reread(&view, &args);

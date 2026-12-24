@@ -5,16 +5,16 @@ use std::process::Command;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use chaperone_core::work::{LaneStory, issue_key_ok};
-
+use chaperone_core::work::LaneStory;
 use ratatui::crossterm::event::{
     Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEventKind,
 };
 use ratatui::layout::{Position, Rect};
-use serde_json::Value;
+use serde_json::{Value, json};
 
-use super::data::{ISSUES, Job, Read, Snapshot, str};
+use super::data::{Job, Read, Snapshot, str};
 use super::theme::Theme;
+use crate::issues;
 use crate::machines::{Machines, UNNAMED};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -305,7 +305,8 @@ pub struct Limit {
 pub struct Issue {
     pub key: String,
     pub title: String,
-    pub labels: String,
+    /// Its labels on GitHub, its state in Linear.
+    pub about: String,
     /// Why it cannot be sent: it is in the queue, or a lane has it.
     pub taken: Option<&'static str>,
 }
@@ -353,7 +354,7 @@ pub struct App {
     /// The jobs not done yet, in order: the machine one pauses (true) or resumes.
     pub writing: VecDeque<Option<(String, bool)>>,
     pub repos: Option<Result<Vec<Value>, String>>,
-    pub issues: HashMap<String, Result<Vec<Value>, String>>,
+    pub issues: HashMap<String, Value>,
     issues_read: HashMap<String, Instant>,
     /// The last accounts read, and why a later read failed.
     pub plans: Option<Vec<Value>>,
@@ -1228,52 +1229,31 @@ impl App {
         choices
     }
 
-    fn taken(&self, key: &str) -> Option<&'static str> {
-        let has = |tab| {
-            let mut rows = self.all(tab).iter();
-            rows.any(|r| str(r, "key").eq_ignore_ascii_case(key))
-        };
-        match (has(Tab::Queue), has(Tab::Lanes)) {
-            (true, _) => Some("in the queue"),
-            (_, true) => Some("in a lane"),
-            _ => None,
-        }
-    }
-
     /// The open issues that have the typed text, the one with that number
     /// first, and a typed key that is not among them.
     pub fn issue_choices(&self, new: &New) -> Vec<Issue> {
-        let (typed, search) = (new.typed(), new.typed().to_lowercase());
-        let issue = |key: String, title: &str, labels: String| Issue {
-            taken: self.taken(&key),
+        let typed = new.typed();
+        let read = self.issues.get(&new.repo).unwrap_or(&Value::Null);
+        let issue = |key: String, title: &str, about: String| Issue {
+            taken: issues::taken(&key, self.all(Tab::Queue), self.all(Tab::Lanes)),
             title: title.into(),
             key,
-            labels,
+            about,
         };
-        let open = self.issues.get(&new.repo).into_iter().flatten().flatten();
-        let mut found: Vec<Issue> = open
-            .map(|i| {
-                let names = i["labels"].as_array().into_iter().flatten();
-                let names: Vec<&str> = names.map(|l| str(l, "name")).collect();
-                let key = format!("{}#{}", new.repo, i["number"]);
-                issue(key, str(i, "title"), names.join(", "))
-            })
-            .filter(|i| {
-                let number = &i.key[new.repo.len()..];
-                let text = format!("{number} {} {}", i.title, i.labels);
-                text.to_lowercase().contains(&search)
-            })
-            .collect();
-        let number = typed.trim_start_matches('#').parse::<u32>();
-        let key = match number {
-            Ok(number) => format!("{}#{number}", new.repo),
-            Err(_) => typed.to_uppercase(),
+        let row = |i: &Value| {
+            let about = match str(i, "state") {
+                "open" => issues::labels(i),
+                state => state.into(),
+            };
+            issue(str(i, "key").into(), str(i, "title"), about)
         };
-        if let Some(at) = found.iter().position(|i| i.key == key) {
-            found[..=at].rotate_right(1);
-        } else if number.is_ok() || issue_key_ok(&key) {
-            let cut = matches!(self.issues.get(&new.repo), Some(Ok(all)) if all.len() == ISSUES);
-            let meant = number.is_ok() && (cut || typed.starts_with('#'));
+        let listed = issues::search(read, &typed);
+        let mut found: Vec<Issue> = listed.iter().copied().map(row).collect();
+        if let Some(key) = issues::typed_key(read, &typed)
+            && !listed.first().is_some_and(|i| issues::same(i, &key))
+        {
+            let number = issues::number(&typed).is_some();
+            let meant = number && (read["cut"] == true || typed.starts_with('#'));
             let at = if meant { 0 } else { found.len() };
             let typed = issue(key, "not in the list: send this key", String::new());
             found.insert(at, typed);
@@ -1283,12 +1263,11 @@ impl App {
 
     /// The title of a queued issue, once its repo's issues are read.
     pub fn title(&self, key: &str) -> &str {
-        let Some((repo, number)) = key.split_once('#') else {
-            return "";
-        };
-        let issues = self.issues.get(repo).into_iter().flatten().flatten();
-        let number = number.parse::<u64>().ok();
-        let mut same = issues.filter(|i| i["number"].as_u64() == number);
+        let all = self
+            .issues
+            .values()
+            .filter_map(|read| read["items"].as_array());
+        let mut same = all.flatten().filter(|i| issues::same(i, key));
         same.next().map_or("", |i| str(i, "title"))
     }
 
@@ -1399,7 +1378,8 @@ impl App {
         match &self.dialog {
             Some(Dialog::New(new)) if new.step == Step::Repo => wants.push(Read::Repos),
             Some(Dialog::New(new)) => {
-                let failed = matches!(self.issues.get(&new.repo), Some(Err(_)));
+                let read = self.issues.get(&new.repo);
+                let failed = read.is_some_and(|r| !r["error"].is_null());
                 wants.extend(self.issues_due(&new.repo, failed));
             }
             _ => {}
@@ -1408,7 +1388,8 @@ impl App {
             let items = self.all(Tab::Queue).iter();
             wants.extend(items.filter_map(|i| {
                 let key = str(i, "key");
-                self.issues_due(key.split_once('#')?.0, self.title(key).is_empty())
+                let repo = key.split_once('#').map_or(str(i, "repo"), |k| k.0);
+                self.issues_due(repo, self.title(key).is_empty())
             }));
         }
         if self.tab == Tab::Queue || matches!(self.dialog, Some(Dialog::New(_))) {
@@ -1487,9 +1468,13 @@ impl App {
                 self.asked.remove(&read);
                 let repo = repo.clone();
                 self.issues_read.insert(repo.clone(), Instant::now());
-                let kept = matches!(self.issues.get(&repo), Some(Ok(_)));
-                if rows.is_ok() || !kept {
-                    self.issues.insert(repo, rows);
+                let read = match rows {
+                    Ok(mut rows) => rows.pop().unwrap_or_default(),
+                    Err(why) => json!({ "error": why }),
+                };
+                let kept = self.issues.get(&repo);
+                if read["error"].is_null() || !kept.is_some_and(|r| r["error"].is_null()) {
+                    self.issues.insert(repo, read);
                 }
             }
             Read::State(ref machine) => {

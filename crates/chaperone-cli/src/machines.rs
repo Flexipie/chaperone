@@ -279,7 +279,7 @@ impl Remote {
     }
 
     pub fn tell(&self, repo: &str, text: &str) -> Result<Value, CliError> {
-        let args = ["tell-orchestrator", repo, "--", text].map(String::from);
+        let args = ["draft", "--repo", repo, "--", text].map(String::from);
         let unknown = ". Whether its orchestrator got the text is not known: look there first";
         self.call(&args, WRITE_TIMEOUT, unknown)
     }

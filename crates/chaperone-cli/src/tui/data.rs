@@ -19,7 +19,7 @@ use serde_json::{Value, json};
 use crate::cli::ActorArgs;
 use crate::machines::{INBOX, LANES, Machines, QUEUE, View};
 use crate::output::{CliError, ErrorBody, Outcome};
-use crate::{checks, inbox, lanes, orchestrate, plans, work};
+use crate::{checks, inbox, issues, lanes, orchestrate, plans, work};
 
 const REREAD_MACHINES: Duration = Duration::from_secs(30);
 const LOOK_FOR_WRITES: Duration = Duration::from_millis(400);
@@ -28,8 +28,6 @@ const LOOK_FOR_AGENTS: Duration = Duration::from_secs(3);
 const LOOK_FOR_SWEEPS: Duration = Duration::from_secs(30);
 const CLI_TIMEOUT: Duration = Duration::from_secs(10);
 const GITHUB_TIMEOUT: Duration = Duration::from_secs(30);
-/// The issues of a repo the picker lists, newest first.
-pub const ISSUES: usize = 300;
 /// The repos asked of GitHub, last pushed first; its largest page.
 pub const REPOS: usize = 100;
 
@@ -203,10 +201,8 @@ impl Read {
                 gh(&["api", &page])
             }
             Read::Issues(repo) => {
-                let limit = ISSUES.to_string();
-                let fields = "number,title,labels,updatedAt";
-                let args = ["issue", "list", "-R", repo, "--limit", &limit];
-                gh(&[&args[..], &["--state", "open", "--json", fields]].concat())
+                let ledger = Ledger::open(db).map_err(|e| e.to_string())?;
+                Ok(vec![issues::read(&ledger, repo, None)])
             }
             Read::State(machine) => {
                 let asked = machines.remote(Some(machine)).and_then(|r| match r {
@@ -537,7 +533,12 @@ pub fn tell_orchestrator(agents: &Value, repo: &str, text: &str) -> Result<(), S
     let name = orchestrate::agent_name(repo);
     let mut all = agents.as_array().into_iter().flatten();
     match all.find(|a| a["name"] == name.as_str()) {
-        None => return Err(format!("No orchestrator of {repo} is open in Herdr")),
+        None => {
+            return Err(format!(
+                "No orchestrator of {repo} is open in Herdr: \
+                 `chaperone orchestrate --repo <path to its checkout>` starts one"
+            ));
+        }
         Some(a) if matches!(str(a, "agent_status"), "idle" | "done") => {}
         Some(a) => {
             let status = str(a, "agent_status");
@@ -549,7 +550,8 @@ pub fn tell_orchestrator(agents: &Value, repo: &str, text: &str) -> Result<(), S
     let prompt = format!(
         "The owner asks for new work in {repo}: {text}\n\
          Draft the issue or issues it needs and show them here. File none until the owner says \
-         yes in this terminal; then file them and add each with `chaperone queue add`."
+         yes in this terminal; then file all of those first, and add each with `chaperone queue add` \
+         last."
     );
     prompt_agent(OsStr::new("herdr"), &name, &prompt)
 }

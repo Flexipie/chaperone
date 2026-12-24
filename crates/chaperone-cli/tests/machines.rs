@@ -381,25 +381,6 @@ fn a_merge_there_follows_its_ledger_and_a_lost_one_is_safe_to_run_again() {
     assert_eq!(mine["data"]["merged"], Value::Null);
 }
 
-#[test]
-fn text_for_an_orchestrator_goes_to_the_herdr_of_this_machine() {
-    let s = Setup::new(BOTH);
-    let agents = |list: Value| {
-        let d = s.dir.path().display();
-        let list = json!({"result": {"agents": list}});
-        let herdr =
-            format!("[ \"$2\" = list ] && echo '{list}' || printf '%s\\n' \"$@\" > {d}/told");
-        s.script("herdr", &herdr);
-    };
-    let tell = ["tell-orchestrator", "o/r", "--", "it's $HOME"];
-    agents(json!([]));
-    assert!(s.refused(&tell).2.contains("No orchestrator of o/r"));
-    agents(json!([{"name": "orch-o-r", "agent_status": "idle"}]));
-    s.on("laptop", &tell);
-    let told = std::fs::read_to_string(s.path("told")).unwrap();
-    assert!(told.starts_with("agent\nprompt\norch-o-r\n") && told.contains("it's $HOME"));
-}
-
 /// Without `--live` a list never waits for ssh: it shows the last reading,
 /// leaves one new one behind however often it is called, and the next call
 /// shows that.

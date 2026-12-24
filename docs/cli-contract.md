@@ -32,17 +32,28 @@ The env names stay `DAISY_*` because `spawn` and the skills already export them.
 `resume` and `limit` (#494), as the owner unless `DAISY_AGENT` or `DAISY_SESSION` names someone;
 `DAISY_CLI_READONLY=1` refuses them all. `plans` is asked only while Usage is open: the last
 readings first, then any older than 5 minutes. `n` lists the repos of `gh api user/repos` beside
-those the ledger knows, once per machine `[repos]` lets each run on, and the newest 300 open
-issues of one from `gh issue list`. A line of text
-typed there goes to the repo's orchestrator, the herdr agent `orch-<owner>-<name>` (the last 27
-characters), with `herdr agent prompt`, which tells it to file nothing before the owner says yes;
-it is refused while that agent is missing or not waiting for a prompt. For a repo on another machine that
-machine's chaperone does this (`tell-orchestrator <repo> -- <text>`, internal).
+those the ledger knows, once per machine `[repos]` lets each run on, and the open issues of one as
+`issues` reads them, on this machine whichever one they are sent to. A line of text typed there is
+`draft`'s; for a repo on another machine it is that machine's `draft`, run there (#511).
 `g` runs `herdr agent focus`, or `herdr workspace focus`
 when the lane has no agent. While it is open it also runs `work sweep-merged` in a process of its
 own (agent `ui`, session `sweep`; not with `DAISY_CLI_READONLY=1`), when one is due: `queue run` and
 every open UI share one time, kept in `<ledger>.sweep`, so none starts within 5 minutes of the last (#506).
 A sweep that fails shows nothing and the next one tries again.
+
+What each of its actions is as a command (#510):
+
+| In the UI | Command |
+| --- | --- |
+| the tabs, a lane's page | `inbox`, `lanes`, `queue list` and `queue next`, `plans`, `lane <key>` |
+| answer, merge | `answer`, `merge` |
+| `g`, go to its terminal | `herdr agent focus <pane>`, the `pane` of `lanes --live` |
+| `n`, a repo and its issues | `gh repo list`, `issues --repo <repo> [<search>]` |
+| send the marked issues | `queue [--machine <name>] add <key> --repo <repo> [--label]`, one per issue |
+| `ctrl-t`, write it instead | `draft --repo <repo> "<text>"` |
+| move, remove | `queue [--machine <name>] move`, `remove` |
+| pause, lanes at once | `queue [--machine <name>] pause`, `resume`, `limit` |
+| merges GitHub made | `work sweep-merged` |
 
 Another machine's rows (Machines, below) are its last reading, with its age, and are read again every
 30 seconds while the UI is open. Its questions are answered here and its queue is changed here, as
@@ -57,8 +68,8 @@ for a terminal on that machine, with its Herdr on the lane, and comes back when 
 - **Failure:** one `{ok: false, error: {code, message, retryable, details}, meta}` on stderr.
 - **`meta`:** `{cli_version, schema_version, source_freshness}`. `schema_version` is the
   ledger's `PRAGMA user_version`. `source_freshness` is `null`, because Chaperone
-  has no mirrors, on every command but `lanes`, and `inbox` and `queue list` when they read
-  another machine.
+  has no mirrors, on every command but `lanes` and `issues`, and `inbox` and `queue list` when they
+  read another machine.
 
 `text` output (`lane` without `--format`) and `--help` are for people and are not part of the contract. `--help`
 output has snapshot tests.
@@ -72,7 +83,7 @@ output has snapshot tests.
 | 2 | `usage` | Bad argv. |
 | 3 | `schema_mismatch` | The ledger's `user_version` is not this binary's, or its `application_id` is not Chaperone's, or it is not SQLite at all. The file is left untouched. |
 | 4 | `conflict` | A CAS miss, a held lease, or a stale `--expected-version`. |
-| 5 | `runtime_unavailable` | Passed through from `daisy-cli reviews get`, or a write to another machine that did not answer. |
+| 5 | `runtime_unavailable` | Passed through from `daisy-cli reviews get`, a write to another machine that did not answer, `issues` with no list to read, or `draft` with no orchestrator waiting. |
 
 ## Error codes
 
@@ -88,7 +99,7 @@ Daisy's ten codes, plus two from the engine and `doctor`'s `drift`.
 | `usage` | 2 | `kind`, `help` | |
 | `db` | 1 | | |
 | `internal` | 1 | | |
-| `runtime_unavailable` | 5 | `job_id`, `poll`, or `machine` | `retryable: true`. |
+| `runtime_unavailable` | 5 | `job_id`, `poll`, or `machine`, or `repo`, `text` | `retryable: true`. |
 | `read_only` | 1 | `command`, `mutability` | |
 | `gate_denied` | 1 | `transition`, `gate`, `fact_paths`, `hint` | One `gate.denied` was appended. The failing gate id is also on stderr's message. `hint` (#294) names the command that passes the gate, fixed text chosen by the facts the gate read; the message ends with it. Null when no command does (an unstamped lane). |
 | `pipeline_unknown` | 1 | `pipeline_id`, `pipeline_hash` | Claim or transition on a pipeline id this binary has no document for. Writes nothing. |
@@ -166,7 +177,7 @@ so a relative one is refused (`invalid_input`, nothing written).
 
 ## Commands in M1
 
-Every write except `migrate` and `hook` also takes `--agent` and `--session` (`queue add` takes `--actor-agent` for the first: its `--agent` is the lane's), and every write but `migrate`, `hook`, `check record`, `check run`, `check waive`, `check overturn`, `verify`, `pr open`, `merge`, `reviews record`, `usage report`, `usage record`, `work merged`, `work sweep-merged`, `work rate`, `escape record`, `stats --scan-reverts`, `pipeline history --scan-reverts`, `queue run`, `orchestrate`, `decide` and `attention record` takes `--dry-run`. `[x]` is optional.
+Every write except `migrate`, `hook` and `draft` also takes `--agent` and `--session` (`queue add` takes `--actor-agent` for the first: its `--agent` is the lane's), and every write but `migrate`, `hook`, `draft`, `check record`, `check run`, `check waive`, `check overturn`, `verify`, `pr open`, `merge`, `reviews record`, `usage report`, `usage record`, `work merged`, `work sweep-merged`, `work rate`, `escape record`, `stats --scan-reverts`, `pipeline history --scan-reverts`, `queue run`, `orchestrate`, `decide` and `attention record` takes `--dry-run`. `[x]` is optional.
 
 | Command | Argv | Kind |
 | --- | --- | --- |
@@ -197,6 +208,8 @@ Every write except `migrate` and `hook` also takes `--agent` and `--session` (`q
 | `queue off` | `<owner/name or checkout>` | write |
 | `queue pause`, `queue resume` | | write |
 | `queue run` | | write, calls spawn and herdr |
+| `issues` | `[<search>] --repo <owner/name or checkout> [--limit]` | read, no cursor; calls gh or daisy-cli |
+| `draft` | `--repo <owner/name or checkout> "<text>" \| --file <path>` | write to herdr, not the ledger |
 | `stats` | `--merged-since <date> \| --work <id>... [--scan-reverts]` | read (a write with `--scan-reverts`) |
 | `lanes` | `[--all] [--repo <owner/name>] [--live]` | read, unpaged; the ledger alone without `--live` |
 | `lane` | `<key or work id> [--machine <name>]` | read; a page of text unless `--format` is given |
@@ -262,6 +275,25 @@ Every write except `migrate` and `hook` also takes `--agent` and `--session` (`q
 
 For each item it runs `spawn --repo <checkout> --no-focus [--agent <agent>] [--spec <parent key>] <key>` from `PATH`, for at most 10 minutes. `spawn` is the owner's: it makes the worktree, claims the lane in this ledger and starts the agent, and its last line of stdout is JSON with `status` (`started`) and `why` (the plan it picked). The start counts only when a lane of the key is claimed in the ledger. Exit 3 says no lane can start now (no plan has enough left): the run ends, no item is charged, and it is recorded once until a lane starts, again only when the reason changes in more than its numbers; a `spawn` that is not on `PATH` is the same. Any other failure is the item's: the next run tries it once more, then it waits until it is removed and added again. When `spawn` failed after it claimed the lane, the item has left the queue: `stops` names it while that lane is still `claimed`, so until its first handoff. The lane itself is not changed, since someone else may have claimed it meanwhile. It prints `{started, failed, stopped, merges}`: the `queue.started` and `queue.failed` payloads, why the run ended early or null, and what `work sweep-merged` prints, `{error}` when the sweep stopped on an error, which stops no start, or null when none was due.
 
+`issues` is new (#510): a repo's open issues, from the tracker `[tracker]` in its `.chaperone/profile.toml`
+names. The profile is the base branch's, in the checkout given or that `queue on` knows, else read
+with `gh api`; none means GitHub. `kind` `github` is the newest 300 of `gh issue list`; `linear` is
+`daisy-cli linear list`, with `--team` when `[tracker] team` is set: the daisy app's copy on this machine, read without
+network. Nothing is kept in the ledger. Each row is `{key, title, state, state_type, mine, labels,
+created_at, url, taken}`; `labels` is empty and `state` its own name for Linear. The owner's (`mine`:
+assigned to them) come first, then by state (started, unstarted, triage, backlog), then the newest.
+`<search>` matches the number, title and labels in any case, and the issue whose key or number it is comes first. `taken` is
+`in the queue`, `in a lane` or null, over every machine as last read (Machines, above).
+`has_more` says that more match than `--limit` or that the tracker has more than was read.
+`meta.source_freshness` is `{github or linear: {status, age_secs}, machines}`; a Linear `status` of `stale` is
+daisy's: its last reading is old or a later one failed. Any other `kind`, no daisy, one that never read Linear, or a failed read is
+`runtime_unavailable` (exit 5) with why, never an empty list; `queue add` takes the key all the same.
+
+`draft` is new (#510): it prompts the repo's orchestrator, the herdr agent `orch-<owner>-<name>` (the last 27
+characters), with the text, and to draft the issues and file none before the owner says yes in its terminal.
+It prints `{repo, told}`. While that agent is missing or not waiting for a prompt it is
+`runtime_unavailable` with the text in `details`; for a missing one the message names `orchestrate`, which starts it.
+
 `chaperone migrate` is the only command that creates the ledger or migrates it (`Ledger::open_and_migrate`, with a `VACUUM INTO` backup before an upgrade, #4). It creates a missing or empty file. It refuses a non-empty file whose `application_id` is not Chaperone's, a file that is not SQLite, and a version-0 file that already has tables, so it never applies 0001 over someone else's database. Every other command opens with `Ledger::open`, which never creates or migrates and refuses a mismatch with exit 3. Migration 0001 sets `PRAGMA application_id`, and open checks it, so a foreign SQLite file at version 1 is refused (#7).
 
 `work handoff` reads the JSON from `<file>`, or from stdin when the file is omitted or `-`. A handoff that enters ready gets in its `brief.check_by_hand`, once each, each `owner:` finding a recheck ruled fixed (and still fixed) as `<title>: the recheck says the fix answers it: <why>; the owner confirms`, then, on a commit with a harness `cases` (#360, events.md), each of its `to_owner` items (when that would pass the brief's 20, the lane's own items give way from the end), and `next_action` gets `check by hand: <n> `owner:` finding(s) the recheck says the fix answers, for the owner to confirm` and/or `<n> case(s) the harness could not see shown`, joined by `; ` (after `; ` when it has text and does not already say `check by hand`), before the write: what verify could not see shown is never refused and never left out. A `brief` over a limit (20 entries a list; 500 characters an entry or a `why`, 300 a `path`, 2000 `goal` and `merge_case`) or with an empty `path` is `invalid_input`, one message naming every such field, by index in a list, with its length and limit (#478). An `areas` field, which older skills send, is accepted and dropped, as any field the ledger does not keep (#311). A handoff with `ready: true` or to `done` runs the `handoff` gate (commands and transitions below). Before a handoff that enters ready (`ready: true` and a `status` other than `done`) is written, the CLI reads, in the lane's `worktree_path`, the tip of the lane's `branch` (stack layers share one worktree, so `HEAD` may be a later layer's), or `HEAD` when the item names no branch or the worktree does not have it. The write refuses (`invalid_input`, nothing written, before the gate) a `commit` that is missing or is not that commit or a 7 to 64 character prefix of it, so the checks the gate reads are checks on what the branch holds. A handoff to `done` is not checked (after a merge the branch may have moved on), nor is a lane with no worktree, a relative `worktree_path`, or a directory that is gone; a worktree that is there and cannot be read refuses. The ledger makes no git call: other callers of the write pass the head they observed, or none. The write itself refuses a `lane.handed_off` that says ready and any event but `phase.entered` that moves a lane to `done`, so no path skips the gate. After a handoff that entered ready (not a dry run), on a lane holding a PR (`pr_ref`, from `pr open` or the handoff's `pull_request`; with none, the handoff's `pull_request` URL `https://github.com/<owner>/<repo>/pull/<n>`) with an absolute `worktree_path`, the CLI requests the base profile's `[pr] reviewers` (read as `pr open` reads them): `gh pr view <n> --repo <owner/repo> --json author,reviewRequests,latestReviews` (found on `PATH`, 120 s per call), then, leaving out (any case) the author, each requested login or team slug (a profile's `org/team` matches its slug) and each latest review's author, `gh pr edit <n> --repo <owner/repo> --add-reviewer <a,b>` when anyone is left. GitHub's record decides, so a repeat ready handoff asks no one twice. It runs after the write, so a failure never loses the handoff: the output is the handoff with `reviewers` `{requested: [..]}` (empty when no one is left or the profile names none), or `{error}` with gh's or the profile's message, and the same ready handoff again retries. The owner's `work ready` override requests no one. After a handoff to `done` or `cancelled` (not a dry run, not refused or denied) on a lane whose `worktree_path` is an absolute directory, the CLI stops the processes still running from it (#451), and so does the done handoff `merge` and `work sweep-merged` write: those of the caller's user whose working directory is the worktree's canonical path or under it (`ps -A`, then `/proc/<pid>/cwd` on Linux or `lsof -d cwd` elsewhere) and whose line of parents has no controlling terminal up to the lane's agent (the caller's nearest ancestor with a terminal, or the caller) or, once the agent is gone, up to an orphan whose directory is in the worktree. A lane's tool calls run with no terminal under its agent; the owner's shells have one, and what an editor starts ends at the editor, so neither is stopped. Never the caller's ancestors or its process group (its own children and the rest of a pipeline it runs in), and nothing while another open lane past `queued` names the same worktree (a stack layer), which `stop_error` says. Each gets SIGTERM, and SIGKILL after 2 s if still running. The output is the handoff with `stopped` `[{pid, cwd, command}]` (empty when none was found), or `stop_error` with the message when the processes could not be listed or signalled; the handoff is written either way. A process started with its directory outside the worktree is not found.
@@ -321,7 +353,7 @@ ledger alone can start again.
 
 - **What it judges.** `brief` lists what is open, each with an id: `question:<id>` (a question to
   the orchestrator), `ready:<work>:<updated_at>`, `stuck:<work>:<since>` (`inbox`'s blocked,
-  `needs you` and stopped lanes; `<since>` is the lane's `updated_at`, the stop's event or the end of
+  `needs you` and stopped lanes; `<since>` is the lane's `updated_at`, the time of its stop or the end of
   its lease), `merged:<work>:<pr>` (its session merged the lane, in the last three days, and has not said
   why) and `queued:<key>:<added_at>`. A thing is open until the ledger
   settles it or `decide` records a decision on it.
@@ -332,9 +364,12 @@ ledger alone can start again.
   `failed`. A session is a herdr workspace labelled `orchestrator <repo>` with agent
   `orchestrator` and a session id of its own. It is prompted only when idle, with what it was not
   told yet, or once its lease (an hour from the last prompt) ran out with all that is still open.
-  It is replaced when its agent is gone, when it is busy past the lease with something open, and
+  It is replaced when its agent is gone, when it is busy past the lease with something
+  open that it was told or that came up over an hour ago (#510), and
   after a turn that ends past `--max-context` (default 150000). With no lanes and nothing queued
-  its lease ends, and the next work starts a new one. After three starts in an hour none is
+  it keeps its lease while its agent is open, since drafts may wait there for the owner's yes, and the
+  next work wakes it; once the agent is gone the lease ends, and the next work, or `orchestrate` run by
+  hand, starts a new one (#510). After three starts in an hour none is
   made, and the inbox says so.
 - **One at a time.** In a repo switched on, `answer`, `merge` and `decide` as the orchestrator are
   a `conflict` from any session but the one with the lease. It may not answer as itself a question
@@ -1398,8 +1433,8 @@ lane, `status` `active` and `next_action` the newest handoff's (null with none).
 (`nudged`, `sent_back`, `answered`, `revived`) is counted under both types, by design. Each prompt is its own record (keyed by the lane and the time it was written), so the same text typed twice counts twice.
 Both are writes, so `DAISY_CLI_READONLY=1` refuses them as any other.
 
-`reviews record` reads `daisy-cli reviews get <job>`. That is the CLI's only call into
-daisy. With `--none <why>` (#349) it calls nothing: it appends one `check.finished` `pr_review`
+`reviews record` reads `daisy-cli reviews get <job>`. The CLI's only other call into
+daisy is `issues`' and the terminal UI's `daisy-cli linear list` (#510). With `--none <why>` (#349) it calls nothing: it appends one `check.finished` `pr_review`
 `skipped` with no job and `reason` the why (one line, as `--reason`), on the head of the lane's
 worktree, keyed `review:<work>:none:<head>`, so a second record on that head replays the first. It changes no `daisy_review.state`. The reviewer's tokens are daisy's:
 no lane count (`usage`, `stats`, the PR body's Tokens) includes them. A job that is not done (`data.done` false, status `queued` or `running`) appends

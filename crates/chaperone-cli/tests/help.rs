@@ -55,6 +55,8 @@ fn help_matches_snapshots() {
         (&["work", "board"], include_str!("snapshots/work-board.txt")),
         (&["plans"], include_str!("snapshots/plans.txt")),
         (&["queue"], include_str!("snapshots/queue.txt")),
+        (&["issues"], include_str!("snapshots/issues.txt")),
+        (&["draft"], include_str!("snapshots/draft.txt")),
         (&["queue", "add"], include_str!("snapshots/queue-add.txt")),
         (&["queue", "list"], include_str!("snapshots/queue-list.txt")),
         (&["queue", "next"], include_str!("snapshots/queue-next.txt")),
