@@ -130,6 +130,9 @@ fn page(s: &LaneStory) -> String {
         "pr",
         or(&w.pr_ref, "none") + merged.as_deref().unwrap_or_default(),
     );
+    for cost in &s.costs {
+        line("cost", cost.clone());
+    }
     let merges = s.merge_page.as_ref().filter(|_| merged.is_none());
     if let Some(page) = merges {
         line("merge", page.merges.said());
