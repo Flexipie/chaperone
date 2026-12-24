@@ -280,13 +280,13 @@ fn same_reason(a: &str, b: &str) -> bool {
     words(a) == words(b)
 }
 
-/// This command's own words but for `--db` and `--machine`, for another
+/// This command's own words but for `--db`, `--machine` and `--format`, for another
 /// machine's chaperone.
 fn argv() -> Vec<String> {
     let (mut args, mut words) = (Vec::new(), std::env::args().skip(1));
     while let Some(word) = words.next() {
         match word.split_once('=').map_or(&*word, |(flag, _)| flag) {
-            "--db" | "--machine" => drop((!word.contains('=')).then(|| words.next())),
+            "--db" | "--machine" | "--format" => drop((!word.contains('=')).then(|| words.next())),
             _ => args.push(word),
         }
     }

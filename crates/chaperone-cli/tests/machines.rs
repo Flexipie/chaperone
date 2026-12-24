@@ -231,6 +231,15 @@ fn a_repo_is_queued_only_on_the_machines_it_names() {
             "--before=o/r#1",
         ],
     );
+    let limit = [
+        "queue",
+        "--machine=server",
+        "limit",
+        "2",
+        "--format",
+        "jsonl",
+    ];
+    assert!(s.run("laptop", "owner", &limit).status.success());
     let items = queued("server");
     assert_eq!(items[0]["after"], json!(["o/r#1"]));
     assert_eq!(items[1]["label"], "it's");
