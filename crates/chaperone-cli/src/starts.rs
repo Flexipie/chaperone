@@ -24,31 +24,42 @@ fn status<'a>(agents: &'a Value, lane: &Unprompted) -> Option<&'a str> {
     agent.map(|a| a["agent_status"].as_str().unwrap_or("unknown"))
 }
 
-pub fn retry(ledger: &Ledger) -> Result<(), CliError> {
+/// The lanes it prompted, the only ones past their first failure that `watch` may charge again.
+pub fn retry(ledger: &Ledger) -> Result<HashSet<i64>, CliError> {
+    let mut prompted = HashSet::new();
     let lanes = ledger.queue_unprompted()?;
     let again: Vec<_> = lanes.iter().filter(|l| l.failed > 0).collect();
     if again.is_empty() {
-        return Ok(());
+        return Ok(prompted);
     }
     let Ok(agents) = agents(OsStr::new("herdr")) else {
-        return Ok(());
+        return Ok(prompted);
     };
     for lane in again.into_iter().filter(|l| l.failed < TRIES) {
-        if matches!(status(&agents, lane), Some("idle" | "done")) {
-            // Whether it took the prompt is what `watch` looks for.
-            let _ = prompt_agent(OsStr::new("herdr"), &lane.agent, &lane.prompt());
+        if matches!(status(&agents, lane), Some("idle" | "done"))
+            && !setting_up(lane)
+            && prompt_agent(OsStr::new("herdr"), &lane.agent, &lane.prompt()).is_ok()
+        {
+            prompted.insert(lane.work_id);
         }
     }
-    Ok(())
+    Ok(prompted)
 }
 
-pub fn watch(ledger: &Ledger, actor: &Actor) -> Result<Vec<Value>, CliError> {
+pub fn watch(
+    ledger: &Ledger,
+    actor: &Actor,
+    prompted: &HashSet<i64>,
+) -> Result<Vec<Value>, CliError> {
     let secs = std::env::var("CHAPERONE_START_WAIT").ok();
     let secs = secs.and_then(|s| s.parse().ok()).unwrap_or(QUIET_SECS);
     let (mut quiet, mut left, mut failed) = (HashMap::new(), HashSet::new(), Vec::new());
     loop {
         let mut lanes = ledger.queue_unprompted()?;
-        lanes.retain(|l| l.failed < TRIES && !left.contains(&l.work_id));
+        lanes.retain(|l| {
+            let due = l.failed == 0 || l.failed < TRIES && prompted.contains(&l.work_id);
+            due && !left.contains(&l.work_id)
+        });
         if lanes.is_empty() {
             return Ok(failed);
         }
@@ -58,8 +69,6 @@ pub fn watch(ledger: &Ledger, actor: &Actor) -> Result<Vec<Value>, CliError> {
         for lane in &lanes {
             let status = status(&agents, lane);
             let what = match status {
-                // Reported once: only a person can answer it.
-                Some("blocked") if lane.failed > 0 => None,
                 Some("blocked") => Some("its agent shows a prompt of its own".to_string()),
                 Some("working") => None,
                 _ if setting_up(lane) => None,

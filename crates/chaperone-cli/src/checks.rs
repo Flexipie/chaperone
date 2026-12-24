@@ -503,9 +503,15 @@ pub fn verify(
                 _ => "review not complete".into(),
             },
             "verdict" if p["decision"] != "yes" && spent(head)? => {
+                let next = match review::plan(pipeline) {
+                    Ok(plan) if review::rechecks_next(ledger, work, &plan)? => {
+                        "; or first fix what holds: one more fix is still rechecked"
+                    }
+                    _ => "",
+                };
                 let why = format!(
                     "the verdict is not yes; the lane's reviews are spent: open the PR and hand \
-                     off ready, which lists what is still open{unjudged}"
+                     off ready, which lists what is still open{next}{unjudged}"
                 );
                 spent_no = Some(json!({"check": check, "why": why}));
                 String::new()

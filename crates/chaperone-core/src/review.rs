@@ -53,6 +53,9 @@ pub const EXTRA_RECHECKS: &str = "extra_rechecks";
 const RECHECK_CHECK: &str = "recheck_lean";
 /// A recheck's field: the fresh review whose findings it rules on.
 pub const RECHECKED_FROM: &str = "rechecked_from";
+/// A last recheck's field: its no is about no finding it was offered, so settling them all
+/// does not make it a yes.
+pub const NO_STANDS: &str = "no_stands";
 /// The limit that lets a [`recheck`] raise findings on its fix's lines and
 /// shows it the smoke, and asks the [`LEAN`] session no `size stands`
 /// question (lean4, #435).
@@ -1325,7 +1328,7 @@ pub fn verify(
 /// offered, one ruled twice, a blank why or no decision is no answer; a
 /// finding it leaves out stays open. Its rulings are the review's verifier
 /// row, so [`finish`] and `rule` record them as a verifier's. With
-/// `raises` ([`RECHECK_FINDINGS`]) it is shown the smoke and may raise
+/// `raises` ([`RECHECK_FINDINGS`], within [`RECHECKS`]) it may raise
 /// blockers and risks on the fix (the review's `raised`): one not on a
 /// line the shown diff adds (on a [`Since::base_merge`], the lane adds to
 /// its base) is written a `question` with `outside_fix`,
@@ -1338,6 +1341,7 @@ pub fn recheck(
     facts: &Facts,
     findings: &[Finding],
     raises: bool,
+    smoke: &Value,
     bars: &str,
     store: &Evidence,
 ) -> io::Result<(Review, Lens<Vec<Ruling>>)> {
@@ -1373,7 +1377,6 @@ pub fn recheck(
         "{change}{bars}\n## The findings the fix was meant to answer\n\n{}",
         fenced("jsonl", &lines)
     );
-    let smoke = if raises { &facts.smoke } else { &Value::Null };
     let prompt = prompt(p, "", smoke, &shown);
     let keys: BTreeSet<_> = findings.iter().map(|f| f.finding_key.as_str()).collect();
     let mut schema = crate::verdict::schema();
@@ -1936,6 +1939,7 @@ pub fn replay(
            AND json_extract(payload_json, '$.check') = 'review'
            AND json_extract(payload_json, '$.tree') = ?2
            AND json_extract(payload_json, '$.profile') = ?3
+           AND json_extract(payload_json, '$.carried_by') IS NOT 'after_review'
            AND id > coalesce((SELECT max(id) FROM events WHERE lane_id = ?1
              AND kind = 'check.finished'
              AND json_extract(payload_json, '$.check') = 'attempts_waiver'
@@ -2102,6 +2106,12 @@ fn due(
         |r| r.get(0),
     )?;
     Ok(open.then_some(id))
+}
+
+/// Whether a fix on a commit no session read yet would be rechecked.
+pub fn rechecks_next(ledger: &Ledger, work: i64, plan: &Plan<'_>) -> Result<bool, LedgerError> {
+    const UNREAD: &str = "no commit";
+    Ok(due(ledger.conn(), work, plan, Some(UNREAD))?.is_some())
 }
 
 fn granted_rechecks(conn: &Connection, work: i64) -> Result<i64, LedgerError> {
@@ -2453,9 +2463,20 @@ pub fn record(
         let mut bars: String = costs.map(backend::Backend::recheck).collect();
         if plan.recheck_findings && !raises {
             bars += "\nThe lane's rechecks are used: rule on the findings below alone and raise none. \
-                     What the fix breaks makes the decision `no`, with why.\n";
+                     A finding whose fix breaks something else is `open`, with what it breaks as \
+                     the why, and the decision is `no`.\n";
         }
-        let (mut review, v) = recheck(p, agents, dir, facts, &answers, raises, &bars, store)?;
+        let smoke = match plan.recheck_findings {
+            true => &facts.smoke,
+            false => &Value::Null,
+        };
+        let (mut review, v) =
+            recheck(p, agents, dir, facts, &answers, raises, smoke, &bars, store)?;
+        let no = review.said.as_ref().is_some_and(|s| s.decision == "no");
+        let fixed = |r: &[Ruling]| r.iter().all(|r| r.verdict == "fixed");
+        if plan.recheck_findings && !raises && no && v.outcome.as_ref().is_ok_and(|r| fixed(r)) {
+            input.fields.insert(NO_STANDS.into(), json!(true));
+        }
         if !late.is_empty() {
             review.lenses = run(&late, false, false, agents, dir, &whole, store)?.lenses;
         }

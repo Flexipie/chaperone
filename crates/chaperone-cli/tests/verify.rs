@@ -2797,20 +2797,58 @@ fn a_lean6_lane_gets_one_more_recheck_and_then_a_granted_one() {
     assert_eq!(grant("orchestrator").0, 0);
     let again = grant("owner");
     assert!(again.1.contains("used 3 of its 4 rechecks"), "{again:?}");
+    script(&lane, &runs);
+    assert_eq!(smoked(&lane)["stopped"]["why"], "review not complete");
+    let failed = rechecks();
     recheck(&lane, &runs, std::slice::from_ref(&r), "open", "no");
-    smoked(&lane);
-    assert_eq!(rechecks(), 4, "the grant judges the commit nobody did");
+    let out = smoked(&lane);
+    assert_eq!(
+        rechecks(),
+        failed + 1,
+        "one failed session is no lock: {out}"
+    );
     let since = format!("the diff from {third} to {fourth}");
-    assert!(lane.prompts("# Recheck the fix")[3].contains(&since));
+    assert!(lane.prompts("# Recheck the fix")[failed].contains(&since));
     let second = grant("orchestrator");
     assert!(second.1.contains("another is the owner's"), "{second:?}");
     assert_eq!(grant("owner").0, 0);
     fix(5);
     recheck(&lane, &runs, std::slice::from_ref(&r), "fixed", "yes");
     let out = smoked(&lane);
-    assert_eq!((rechecks(), &out["stopped"]), (5, &Value::Null), "{out}");
+    assert_eq!(out["stopped"], Value::Null, "{out}");
     let none = grant("owner");
-    assert!(none.1.contains("it needs no grant") || none.1.contains("no finding blocks"));
+    assert!(none.1.contains("no finding blocks"), "{none:?}");
+}
+
+#[test]
+fn the_last_recheck_sees_the_smoke_and_its_no_stands() {
+    for decision in ["yes", "no"] {
+        let runs = tidied(json!([]), json!([]), risks(&["r"]));
+        let lane = tidy_lane(runs.clone(), "a\nb\n");
+        smoked(&lane);
+        let r = titled(&lane, "r");
+        for n in 1..=2 {
+            commit_lib(&lane, &format!("a\n{}", "fix\n".repeat(n)));
+            recheck_raising(&lane, &runs, &[(&r, "open")], json!([]), "no");
+            let why = smoked(&lane)["stopped"]["why"].clone();
+            let next = why
+                .as_str()
+                .unwrap()
+                .contains("one more fix is still rechecked");
+            assert_eq!(next, n == 2, "{why}");
+        }
+        commit_lib(&lane, "a\nfix\nfix\nfix\n");
+        recheck(&lane, &runs, std::slice::from_ref(&r), "fixed", decision);
+        let out = smoked(&lane);
+        let prompt = &lane.prompts("# Recheck the fix")[2];
+        assert!(prompt.contains("## The smoke this commit is judged on"));
+        assert_eq!(titled(&lane, "r")["status"], "fixed");
+        assert_eq!(
+            newest(&lane, "merge_verdict")["decision"],
+            decision,
+            "{out}"
+        );
+    }
 }
 
 /// #365: a commit whose only change since the reviewed one is a merge of main, a conflict resolved

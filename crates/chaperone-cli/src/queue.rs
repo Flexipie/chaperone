@@ -344,9 +344,10 @@ fn start_all(
     let _held = lock_queue(db)??;
     let (mut started, mut failed) = (Vec::new(), Vec::new());
     let (mut tried, mut unchecked) = (HashSet::new(), BTreeSet::new());
-    if !ledger.queue()?.paused {
-        starts::retry(ledger)?;
-    }
+    let prompted = match ledger.queue()?.paused {
+        true => HashSet::new(),
+        false => starts::retry(ledger)?,
+    };
     let stopped = loop {
         let others = Others::read(ledger, false, |view| machines.ask(view, true))?;
         let held = others.held();
@@ -387,7 +388,7 @@ fn start_all(
         }
         failed.push(row);
     };
-    let unstarted = starts::watch(ledger, actor)?;
+    let unstarted = starts::watch(ledger, actor, &prompted)?;
     started.retain(|s| !unstarted.iter().any(|u| u["work_id"] == s["work_id"]));
     failed.extend(unstarted);
     one(json!({

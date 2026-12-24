@@ -418,6 +418,15 @@ fn a_quiet_start_is_prompted_once_more() {
     let prompts = std::fs::read_to_string(m.path("log.prompts")).unwrap();
     assert_eq!(prompts, "lane /chaperone:lane o/r#1 --work 1\n");
 
+    let m = started(Some("idle"), "");
+    let failures = || m.run(&["queue", "run"])["failed"].as_array().unwrap().len();
+    assert_eq!(failures(), 1);
+    m.run(&["queue", "pause"]);
+    assert_eq!(failures(), 0, "a retry not made is not used up");
+    m.run(&["queue", "resume"]);
+    assert_eq!(failures(), 1);
+    assert!(m.path("log.prompts").exists());
+
     let m = started(None, "");
     let ran = m.run(&["queue", "run"]);
     assert_eq!(ran["failed"][0]["why"], "no agent lane ran for 1s");
@@ -455,4 +464,7 @@ fn a_start_that_may_still_come_is_left_to_the_next_run() {
         m.run(&["queue", "run"])["failed"].as_array().unwrap().len(),
         1
     );
+    std::fs::write(m.path("log.pane"), "worktree-setup: running\n").unwrap();
+    m.run(&["queue", "run"]);
+    assert!(!m.path("log.prompts").exists(), "no retry during its setup");
 }
