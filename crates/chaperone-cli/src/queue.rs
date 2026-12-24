@@ -263,7 +263,7 @@ pub fn run(
                 actor => actor,
             };
             let swept = sweep_due(db).and_then(|due| match due {
-                true => sweep_merged(ledger, &actor, "chaperone queue run"),
+                true => sweep_merged(ledger, db, &actor, "chaperone queue run"),
                 false => Ok(Value::Null),
             });
             let merges = match swept {

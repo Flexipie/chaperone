@@ -2,6 +2,7 @@
 //! (docs/cli-contract.md), so a skill switches by changing the binary path.
 
 mod checks;
+mod cleanup;
 mod cli;
 mod doctor;
 mod eval;
@@ -98,7 +99,7 @@ fn run(cli: Cli, text: bool, meta: &mut Meta) -> Result<Outcome, CliError> {
                 json!({ "path": path, "schema_version": SCHEMA_VERSION }),
             ))
         }
-        Cmd::Work(cmd) => work::run(&Ledger::open(&path)?, cmd, meta, cli.format),
+        Cmd::Work(cmd) => work::run(&Ledger::open(&path)?, &path, cmd, meta, cli.format),
         Cmd::Queue { machine, cmd } => {
             let machines = Machines::load(&path)?;
             queue::run(&Ledger::open(&path)?, &path, &machines, machine, cmd, meta)
@@ -198,7 +199,7 @@ fn run(cli: Cli, text: bool, meta: &mut Meta) -> Result<Outcome, CliError> {
         Cmd::Ask(args) => inbox::ask(&Ledger::open(&path)?, args),
         Cmd::Inbox { json, live } => {
             let machines = Machines::load(&path)?;
-            inbox::inbox(&Ledger::open(&path)?, &machines, json, live, meta)
+            inbox::inbox(&Ledger::open(&path)?, &path, &machines, json, live, meta)
         }
         Cmd::Answer {
             id,

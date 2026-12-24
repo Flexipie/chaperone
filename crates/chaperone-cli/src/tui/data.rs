@@ -143,7 +143,7 @@ pub fn snapshot(
         read.unwrap_or_default()
     };
     let held = Others::read(ledger, false, |view| machines.last(view, None))?.held();
-    let mut inbox = inbox::rows(ledger, &held)?;
+    let mut inbox = inbox::rows(ledger, db, &held)?;
     let inbox_read = add(&mut inbox, INBOX);
     inbox::sort(&mut inbox);
     let mut state = json!(ledger.queue_with(&held)?);

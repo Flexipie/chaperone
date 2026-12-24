@@ -320,7 +320,8 @@ fourth in an hour, is `runtime_unavailable` too.
 `work handoff` reads the JSON from `<file>`, or from stdin when the file is omitted or `-`. A handoff that enters ready gets in its `brief.check_by_hand`, once each, each `owner:` finding a recheck ruled fixed (and still fixed) as `<title>: the recheck says the fix answers it: <why>; the owner confirms`, then, on a commit with a harness `cases` (#360, events.md), each of its `to_owner` items (when that would pass the brief's 20, the lane's own items give way from the end), and `next_action` gets `check by hand: <n> `owner:` finding(s) the recheck says the fix answers, for the owner to confirm` and/or `<n> case(s) the harness could not see shown`, joined by `; ` (after `; ` when it has text and does not already say `check by hand`), before the write: what verify could not see shown is never refused and never left out. A `brief` over a limit (20 entries a list; 500 characters an entry or a `why`, 300 a `path`, 2000 `goal` and `merge_case`) or with an empty `path` is `invalid_input`, one message naming every such field, by index in a list, with its length and limit (#478). An `areas` field, which older skills send, is accepted and dropped, as any field the ledger does not keep (#311). A handoff with `ready: true` or to `done` runs the `handoff` gate (commands and transitions below). Before a handoff that enters ready (`ready: true` and a `status` other than `done`) is written, the CLI reads, in the lane's `worktree_path`, the tip of the lane's `branch` (stack layers share one worktree, so `HEAD` may be a later layer's), or `HEAD` when the item names no branch or the worktree does not have it. The write refuses (`invalid_input`, nothing written, before the gate) a `commit` that is missing or is not that commit or a 7 to 64 character prefix of it, so the checks the gate reads are checks on what the branch holds. A handoff to `done` is not checked (after a merge the branch may have moved on), nor is a lane with no worktree, a relative `worktree_path`, or a directory that is gone; a worktree that is there and cannot be read refuses. The ledger makes no git call: other callers of the write pass the head they observed, or none. The write itself refuses a `lane.handed_off` that says ready and any event but `phase.entered` that moves a lane to `done`, so no path skips the gate. After a handoff that entered ready (not a dry run), on a lane holding a PR (`pr_ref`, from `pr open` or the handoff's `pull_request`; with none, the handoff's `pull_request` URL `https://github.com/<owner>/<repo>/pull/<n>`) with an absolute `worktree_path`, the CLI requests the base profile's `[pr] reviewers` (read as `pr open` reads them): `gh pr view <n> --repo <owner/repo> --json author,reviewRequests,latestReviews` (found on `PATH`, 120 s per call), then, leaving out (any case) the author, each requested login or team slug (a profile's `org/team` matches its slug) and each latest review's author, `gh pr edit <n> --repo <owner/repo> --add-reviewer <a,b>` when anyone is left. GitHub's record decides, so a repeat ready handoff asks no one twice. It runs after the write, so a failure never loses the handoff: the output is the handoff with `reviewers` `{requested: [..]}` (empty when no one is left or the profile names none), or `{error}` with gh's or the profile's message, and the same ready handoff again retries. The owner's `work ready` override requests no one. After a handoff to `done` or `cancelled` (not a dry run, not refused or denied) on a lane whose `worktree_path` is an absolute directory, the CLI stops the processes still running from it (#451), and so does the done handoff `merge` and `work sweep-merged` write: those of the caller's user whose working directory is the worktree's canonical path or under it (`ps -A`, then `/proc/<pid>/cwd` on Linux or `lsof -d cwd` elsewhere) and whose line of parents has no controlling terminal up to the lane's agent (the caller's nearest ancestor with a terminal, or the caller) or, once the agent is gone, up to an orphan whose directory is in the worktree. A lane's tool calls run with no terminal under its agent; the owner's shells have one, and what an editor starts ends at the editor, so neither is stopped. Never the caller's ancestors or its process group (its own children and the rest of a pipeline it runs in), and nothing while another open lane past `queued` names the same worktree (a stack layer), which `stop_error` says. Each gets SIGTERM, and SIGKILL after 2 s if still running. The output is the handoff with `stopped` `[{pid, cwd, command}]` (empty when none was found), or `stop_error` with the message when the processes could not be listed or signalled; the handoff is written either way. A process started with its directory outside the worktree is not found.
 
 `work merged` is new (#59). `/merge` runs it after the merge, from any session (it skips the
-holder rule and leaves `updated_at` alone, as `check record` does). It appends one
+holder rule, and that record leaves `updated_at` alone, as `check record` does; the `done` handoff it may
+then write on a v21 item, below, moves it). It appends one
 `pr.merged` (events.md, PR). It refuses (`invalid_input`, nothing written) a `--pr` that is not
 `owner/repo#N` or that the item has never held, a PR already merged on another item, a sha that
 is not 7 to 40 lowercase hex digits, and a `--merged-at` that is not RFC 3339 UTC with
@@ -337,7 +338,11 @@ other refusal leaves `pr_ref` as it was. The owner (agent `owner`, or no agent a
 as `owner`, session `cli`; never one that has held the item) may name a PR of another branch, or another PR than
 the item's (#506): it is recorded and made the item's `pr_ref`, under the holder rule: over another pair's live lease it is refused with nothing written. Any other agent is
 refused as above. The same PR again replays. It prints `{event_id, work_id, kind, replayed, at,
-payload}`.
+payload}`. On a v21 item that is not done or cancelled, and that the caller's own (agent, session) does not hold, it
+then does what `merge` does (#523): it tells the live agent to hand off done, or hands the item off `done` itself
+when no live lease holds it or its agent is gone, and adds `done_by` (`merged` when this run handed off),
+`told`, `tell_error` and `stopped` or `stop_error`, as `sweep-merged` has them, or `done_error` when that
+handoff failed; the merge is recorded either way. An agent the prompt reached is not told of that merge again; one it did not reach is, by a replay or the next sweep. Which merge an item's agent was told of is kept in `<ledger>.lane-<id>.told`, by `merge` too.
 
 `work sweep-merged` is new (#409): it records the merges GitHub made without `merge` (its
 merge queue), so the lane skill and the orchestrator can run it from any session. It reads every
@@ -348,11 +353,26 @@ handed off `done` when no live lease holds it, else its agent is told through `h
 prompt`; when that prompt fails and `herdr agent list` has no agent of the lane's name or in its
 workspace (`session`), it is handed off `done` over the lease (#506). A list that cannot be read shows no agent gone. `OPEN` (a queued PR too) writes nothing, and `CLOSED` is listed only. An item the
 caller's own (agent, session) holds is skipped, and so is one whose merge is recorded while its
-lease is live and its agent not gone (it was told); any other recorded one is handed off done
+lease is live, its agent not gone and told (#523; one the prompt did not reach is told again, and listed under `recorded`); any other recorded one is handed off done
 with no gh call, so a second run writes nothing. One item's gh failure, refusal or failed done
 handoff is listed and the sweep goes on; a ledger error stops it. It prints `{recorded: [{work_id,
 pr, merge_sha, done_by, told, tell_error}], open: [{work_id, pr}], closed: [..], skipped:
 [{work_id, pr, why}], errors: [{work_id, pr, error}]}`, `done_by` `already`, `sweep` or `lane`. A `sweep` entry also carries `stopped` or `stop_error`, as `work handoff` to `done` does, for the processes left running in the lane's worktree.
+
+The sweep then cleans up (#523), so on each machine for its own ledger's lanes: every item that is `done`, whose
+current PR has a `pr.merged` and whose `worktree_path` is still a folder here. A worktree that an open
+item also names is left to it, and items that share one are cleaned up together, reported as the one merged last. In turn, for each worktree: a linked git worktree (never the repo's main
+checkout), at a PR head that merged from it, each item's `branch` at one too and checked out nowhere else, with no uncommitted change
+(ignored files, such as build output, and an untracked `smoke-<n>.sh` at its root do not count), not locked and without
+submodules. Then `herdr workspace list`, `pane list` and `agent list`: no terminal of another workspace has its directory in the worktree, then `herdr workspace close` for each workspace open on that
+checkout, `git worktree remove` (never `--force`, so git refuses what changed since) and `git branch -D`. Ignored files
+go with the worktree. The branch on GitHub is not touched. It adds
+`cleanup: {removed: [{work_id, worktree}], waits: [{.., why}], kept: [{.., why}]}`. `waits` is looked at again at the
+next sweep and needs no one: the workspace is focused, its agent is `working`, the lane's next queued item takes the
+worktree, it is the main checkout, or the repo switched the clean-up off with `cleanup = false` under `[lanes]` in
+`.chaperone/profile.toml` on the base branch, read from the clone's remote ref as last fetched. `kept` is everything else, a
+read that failed too: nothing is closed or removed, but for a step that itself fails after the workspace closed, and
+`inbox` lists it until a later sweep removes it or the folder is gone. The list is `<ledger>.kept` beside the ledger, written whole by each sweep.
 
 `attention record` is new (#59). `/orchestrate` and the owner run it for each intervention on
 a lane, from any session (it skips the holder rule and leaves `updated_at` alone). It appends
@@ -426,10 +446,10 @@ non-blank line of at most 500 characters. Its `event_id` is the question's id.
 `inbox` reads each machine's ledger alone (Machines, above), every repo's open lanes, in this order: open questions (the owner's,
 then the orchestrator's), answers their lane has not read, lanes ready to merge (`work board`'s rule), then
 lanes blocked (with the blocker), whose `next_action` starts `needs you`, or stopped (an API error with no fact event on the lane since, or an expired
-lease while `claimed` or `active`, unless a check of its own runs: `running_check` of `lanes`), then what `queue run` does not start until someone acts (`queue next`'s `stops`, #489). A lane whose merge is recorded is left out, and
+lease while `claimed` or `active`, unless a check of its own runs: `running_check` of `lanes`), then what `queue run` does not start until someone acts (`queue next`'s `stops`, #489). A lane whose merge is recorded is left out, but for one that is done and that the last `work sweep-merged` could not clean up (`not cleaned up`, among the `blocked`, #523), and
 the blocker or `needs you` text of a lane with a question listed is not repeated. It prints one line per row for a person, another machine's id or key as `<machine>:<id>`, with a line for each machine not read just now, or `nothing needs you`; with
 `--json` the usual list, each row with `group` (`question`, `ready`, `blocked`, `queue`), `state` (`open`,
-`answered, not yet read`, `ready`, `blocked`, `needs you`, `stopped`, `not starting`, `restarting`, `no orchestrator`), `work_id` (not on a `queue` row), `key` and `repo`, then a question's
+`answered, not yet read`, `ready`, `blocked`, `needs you`, `stopped`, `not cleaned up`, `not starting`, `restarting`, `no orchestrator`), `work_id` (not on a `queue` row), `key` and `repo`, then a question's
 `{id, to, question, reason, recommendation, options, blocks, link, asked_at, answer}` or a lane's
 `{why, title, pr}` or a stop's `{why}`, and `machine` and `age_secs`. A question closes when its lane is done or cancelled.
 

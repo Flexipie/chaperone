@@ -318,6 +318,9 @@ pub fn finish(
             Some(agent) => prompt_agent(herdr, agent, &prompt),
             None => Err("no agent recorded for the lane".into()),
         };
+        if told.is_ok() {
+            std::fs::write(told_file(ledger, work)?, sha).map_err(|e| e.to_string())?;
+        }
         if told.is_ok() || !agent_gone(herdr, &item) {
             return Ok(Done::ByLane(told));
         }
@@ -339,6 +342,19 @@ pub fn finish(
         .map_err(|e| format!("{merged}; the done handoff failed: {e}"))?;
     let worktree = item.worktree_path.as_deref();
     Ok(Done::HandedOff(procs::stop_in(ledger, work, worktree)))
+}
+
+/// Whether [`finish`] told the lane's agent of the merge `sha`.
+pub fn told(ledger: &Ledger, work: i64, sha: &str) -> Result<bool, String> {
+    match std::fs::read_to_string(told_file(ledger, work)?) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        read => read.map(|told| told == sha).map_err(|e| e.to_string()),
+    }
+}
+
+fn told_file(ledger: &Ledger, work: i64) -> Result<String, String> {
+    let db = ledger.conn().path().ok_or("the ledger has no path")?;
+    Ok(format!("{db}.lane-{work}.told"))
 }
 
 /// The agents `herdr agent list` shows, a JSON array.
