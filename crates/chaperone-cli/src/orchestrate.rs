@@ -13,10 +13,11 @@ use chaperone_core::orchestrators::Orchestrator;
 use serde::Serialize;
 use serde_json::{Value, json};
 
-use crate::checks::refuse;
+use crate::checks::{refuse, text_file};
 use crate::cli::ActorArgs;
 use crate::inbox::{lane_row, line, question_row, unbroken, waits};
 use crate::lanes::herdr_agents;
+use crate::machines::Machines;
 use crate::output::{CliError, ErrorBody, Outcome};
 use crate::work::{one, resolve_repo, value};
 
@@ -24,6 +25,7 @@ const MAX_CONTEXT: u32 = 150_000;
 /// The lines a section of the page shows.
 const SECTION: usize = 20;
 const DECISIONS: usize = 10;
+const DRAFT_BYTES: usize = 64 * 1024;
 const HERDR_TIMEOUT: Duration = Duration::from_secs(70);
 
 /// Something that waits for the orchestrator's judgement. The id stays the
@@ -262,7 +264,7 @@ pub fn tend(
         let name = agent_name(&o.repo);
         let agent = agents.iter().find(|a| a["name"] == name.as_str());
         let status = agent.map(|a| a["agent_status"].as_str().unwrap_or("unknown"));
-        match tend_one(ledger, actor, o, status) {
+        match tend_one(ledger, actor, o, status, repo.is_some()) {
             Ok((did, why)) => json!({ "repo": o.repo, "did": did, "why": why }),
             Err(e) => {
                 json!({ "repo": o.repo, "did": "failed", "why": ErrorBody::from_cli(&e).message })
@@ -277,10 +279,12 @@ fn tend_one(
     actor: &Actor,
     o: &Orchestrator,
     status: Option<&str>,
+    by_hand: bool,
 ) -> Result<(&'static str, String), CliError> {
     let brief = read(ledger, &o.repo)?;
     let open = &brief.judge;
-    if brief.lanes.is_empty() && brief.queue.is_empty() && open.is_empty() {
+    let no_work = brief.lanes.is_empty() && brief.queue.is_empty() && open.is_empty();
+    if no_work && !(by_hand && status.is_none()) {
         let why = "no lanes and nothing queued";
         if let Some(session) = &o.session {
             ledger.orchestrator_end(actor, &o.repo, session, why)??;
@@ -290,6 +294,7 @@ fn tend_one(
     let busy = !matches!(status, Some("idle" | "done"));
     let late = o.lease_expires_at < Some(ledger.now()?) && !open.is_empty();
     let start = match &o.session {
+        None if no_work => Some("it was asked for"),
         None => Some("the repo has work and no session"),
         Some(_) if status.is_none() => Some("its session is gone"),
         Some(_) if busy && late => Some("its session is still busy an hour after its last prompt"),
@@ -420,6 +425,62 @@ pub fn agent_name(repo: &str) -> String {
     };
     let name: String = repo.chars().map(safe).collect();
     format!("orch-{}", &name[name.len().saturating_sub(27)..])
+}
+
+/// Prompts the repo's orchestrator session (#491) with the owner's line.
+pub fn tell_orchestrator(agents: &Value, repo: &str, text: &str) -> Result<(), String> {
+    let name = agent_name(repo);
+    let mut all = agents.as_array().into_iter().flatten();
+    match all.find(|a| a["name"] == name.as_str()) {
+        None => {
+            return Err(format!(
+                "No orchestrator of {repo} is open in Herdr: \
+                 `chaperone orchestrate --repo <path to its checkout>` starts one"
+            ));
+        }
+        Some(a) if matches!(a["agent_status"].as_str(), Some("idle" | "done")) => {}
+        Some(a) => {
+            let status = a["agent_status"].as_str().unwrap_or("unknown");
+            return Err(format!(
+                "The orchestrator of {repo} is {status}: send it again when it waits for a prompt"
+            ));
+        }
+    }
+    let prompt = format!(
+        "The owner asks for new work in {repo}: {text}\n\
+         Draft the issue or issues it needs and show them here. File none until the owner says \
+         yes in this terminal; then file them and add each with `chaperone queue add`."
+    );
+    prompt_agent(OsStr::new("herdr"), &name, &prompt)
+}
+
+/// `chaperone draft`: [`tell_orchestrator`] from any session.
+pub fn draft(
+    machines: &Machines,
+    repo: String,
+    text: Option<String>,
+    file: Option<&Path>,
+) -> Result<Outcome, CliError> {
+    let repo = resolve_repo(repo)?;
+    let text = match file {
+        Some(file) => text_file(file, DRAFT_BYTES)
+            .map_err(|why| refuse(format!("--file {}: {why}", file.display())))?,
+        None => text.unwrap_or_default(),
+    };
+    if text.trim().is_empty() {
+        return Err(refuse("the text is empty".into()));
+    }
+    machines.may_run(&repo, None)?;
+    let told = herdr_agents().and_then(|(a, _)| tell_orchestrator(&a, &repo, text.trim()));
+    told.map_err(|message| {
+        CliError::Passed(ErrorBody {
+            code: "runtime_unavailable",
+            message,
+            retryable: true,
+            details: Some(json!({ "repo": repo, "text": text })),
+        })
+    })?;
+    one(json!({ "repo": repo, "told": agent_name(&repo) }))
 }
 
 fn herdr(args: &[&str]) -> Result<Value, String> {

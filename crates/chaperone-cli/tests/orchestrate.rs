@@ -507,3 +507,42 @@ fn a_merge_waits_for_its_reason() {
     merge("o/r#10");
     assert_eq!(s.judge(), ["merged:1:o/r#10"], "the lane's next PR");
 }
+
+#[test]
+fn a_draft_reaches_the_orchestrator_or_comes_back_whole() {
+    let s = Setup::new(0);
+    s.set("tasks.md", "faster search\n\nand a map\n");
+    let file = s.path("tasks.md").display().to_string();
+    let draft = ["draft", "--repo", "o/r", "--file", &file];
+    let out = s.command("chat", &draft).output().unwrap();
+    assert_eq!(out.status.code(), Some(5), "{out:?}");
+    let err: Value = serde_json::from_slice(&out.stderr).unwrap();
+    let message = err["error"]["message"].as_str().unwrap();
+    assert!(
+        message.contains("`chaperone orchestrate --repo"),
+        "{message}"
+    );
+    let text = "faster search\n\nand a map\n";
+    assert_eq!(err["error"]["details"]["text"], text);
+
+    assert_eq!(s.on()["did"], "started", "by hand, with no work yet");
+    assert_eq!(s.on()["did"], "idle", "it is open");
+    s.unset("status");
+    assert_eq!(s.did(), "idle", "the timer starts none without work");
+    s.set("status", "working");
+    let busy = s.refused("chat", &["draft", "--repo", "o/r", "a map"]);
+    assert!(busy.contains("is working"), "{busy}");
+    s.set("status", "idle");
+    s.ok("chat", &draft);
+    s.ok("chat", &["draft", "--repo", "o/r", "a map"]);
+    let told = s.lines("prompts")[1..].join("\n");
+    for text in [
+        "faster search\n\nand a map",
+        "o/r: a map",
+        "File none until",
+    ] {
+        assert!(told.contains(text), "{text}: {told}");
+    }
+    let empty = s.refused("chat", &["draft", "--repo", "o/r", " "]);
+    assert!(empty.contains("empty"), "{empty}");
+}

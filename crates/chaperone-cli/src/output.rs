@@ -28,7 +28,7 @@ pub enum Outcome {
 
 /// `schema_version` is the ledger's `user_version`: every command but
 /// `migrate` runs only on a file at this binary's version. Chaperone has no
-/// mirrors: `lanes` sets `source_freshness`, and `inbox` and `queue list`
+/// mirrors: `lanes` and `issues` set `source_freshness`, and `inbox` and `queue list`
 /// when they read another machine.
 #[derive(Debug, Clone, Serialize)]
 pub struct Meta {

@@ -10,7 +10,7 @@ use ratatui::widgets::{Block, BorderType, Clear, Widget};
 use serde_json::Value;
 
 use super::app::{Act, App, Dialog, Issue, KEYS, New, Step, Tab, lane_id, needs_owner, repo_name};
-use super::data::{ISSUES, REPOS, age, count, short, str, until};
+use super::data::{REPOS, age, count, short, str, until};
 use super::theme::{ACCENT, BAD, BOLD, DIM, GOOD, NEEDS, Theme, spinner};
 use crate::inbox::span;
 
@@ -1084,10 +1084,12 @@ impl Ui<'_> {
                         }
                         out.fill(app.repo_choices("").len().min(room), repos.len());
                         let github = app.repos.as_ref().map(|r| {
-                            r.as_ref().map(|all| match all.len() {
-                                REPOS => "Not all your repos. Type the owner/name of another",
-                                _ => "",
-                            })
+                            r.as_ref()
+                                .map(|all| match all.len() {
+                                    REPOS => "Not all your repos. Type the owner/name of another",
+                                    _ => "",
+                                })
+                                .map_err(String::as_str)
                         });
                         out.note(app.frame, github, "your repos on GitHub", repos.is_empty());
                         (
@@ -1104,15 +1106,12 @@ impl Ui<'_> {
                             picks.push((out.0.len(), i));
                             out.0.push(issue_line(new, issue, i, inner));
                         }
-                        let all = app.issues.get(&new.repo).and_then(|r| r.as_ref().ok());
+                        let read = app.issues.get(&new.repo);
+                        let all = read.and_then(|r| r["items"].as_array());
                         out.fill(all.map_or(0, Vec::len).min(room), issues.len());
-                        let read = app.issues.get(&new.repo).map(|r| {
-                            r.as_ref().map(|all| match all.len() {
-                                ISSUES => "The newest 300. Type the number of an older one",
-                                _ => "",
-                            })
-                        });
-                        out.note(app.frame, read, "its open issues", issues.is_empty());
+                        let said = read.map(|r| issues_note(r, issues.is_empty()));
+                        let said = said.as_ref().map(|s| s.as_deref().map_err(|why| *why));
+                        out.note(app.frame, said, "its open issues", false);
                         let marked = match new.marked.len() {
                             0 => String::new(),
                             n => format!(", {n} marked"),
@@ -1388,7 +1387,7 @@ impl Prose {
 
     /// Under a picker's rows: that GitHub is still being read, why it could
     /// not be, that nothing matches, or `said`.
-    fn note(&mut self, frame: usize, read: Option<Result<&str, &String>>, what: &str, empty: bool) {
+    fn note(&mut self, frame: usize, read: Option<Result<&str, &str>>, what: &str, empty: bool) {
         let (mark, text) = match read {
             None => (spinner(frame).fg(ACCENT), format!("Reading {what}")),
             Some(Err(why)) => ("!".fg(BAD), format!("Could not read {what}: {why}")),
@@ -1596,16 +1595,41 @@ fn issue_line(new: &New, issue: &Issue, at: usize, width: usize) -> Line<'static
         .key
         .find('#')
         .map_or(&issue.key[..], |n| &issue.key[n..]);
-    let labels = issue.taken.unwrap_or(&issue.labels);
+    let about = issue.taken.unwrap_or(&issue.about);
     let side = if width >= 90 { 28 } else { 16 };
     Line::from(vec![
         pointer(at == new.selected),
         mark,
-        cell(number, 9, DIM),
-        cell(&issue.title, width.saturating_sub(14 + side), style),
+        fit(number, 11, 1, DIM),
+        cell(&issue.title, width.saturating_sub(16 + side), style),
         " ".into(),
-        cell(labels, side, DIM),
+        cell(about, side, DIM),
     ])
+}
+
+/// What the picker says under the issues it lists, or why it has none.
+fn issues_note(read: &Value, none_shown: bool) -> Result<String, &str> {
+    if let Some(why) = read["error"].as_str() {
+        return Err(why);
+    }
+    let mut notes = Vec::new();
+    if none_shown {
+        notes.push("No open issue has this. A key typed in full can be sent too".into());
+    }
+    if read["cut"] == true {
+        let n = read["items"].as_array().map_or(0, Vec::len);
+        notes.push(match str(read, "source") {
+            "github" => format!("The newest {n}. Type the number of an older one"),
+            _ => format!("Only {n} are listed. Type the number of another"),
+        });
+    }
+    if let ("stale", Some(secs)) = (str(read, "status"), read["age_secs"].as_u64()) {
+        let ago = span(secs);
+        notes.push(format!(
+            "Linear as of {ago} ago: the daisy app reads it while it is open"
+        ));
+    }
+    Ok(notes.join(". "))
 }
 
 fn state_name(row: &Value) -> &'static str {

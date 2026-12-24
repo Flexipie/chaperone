@@ -32,16 +32,28 @@ The env names stay `DAISY_*` because `spawn` and the skills already export them.
 `resume` and `limit` (#494), as the owner unless `DAISY_AGENT` or `DAISY_SESSION` names someone;
 `DAISY_CLI_READONLY=1` refuses them all. `plans` is asked only while Usage is open: the last
 readings first, then any older than 5 minutes. `n` lists the repos of `gh api user/repos` beside
-those the ledger knows, once per machine `[repos]` lets each run on, and the newest 300 open
-issues of one from `gh issue list`. A line of text
-typed there goes to the repo's orchestrator, the herdr agent `orch-<owner>-<name>` (the last 27
-characters), with `herdr agent prompt`, which tells it to file nothing before the owner says yes;
-it is refused while that agent is missing or not waiting for a prompt, and for a repo on another machine.
+those the ledger knows, once per machine `[repos]` lets each run on, and the open issues of one as
+`issues` reads them, on this machine whichever one they are sent to. A line of text typed there is
+`draft`'s; for a repo on another machine it is refused.
 `g` runs `herdr agent focus`, or `herdr workspace focus`
 when the lane has no agent. While it is open it also runs `work sweep-merged` in a process of its
 own (agent `ui`, session `sweep`; not with `DAISY_CLI_READONLY=1`), when one is due: `queue run` and
 every open UI share one time, kept in `<ledger>.sweep`, so none starts within 5 minutes of the last (#506).
 A sweep that fails shows nothing and the next one tries again.
+
+What each of its actions is as a command (#510):
+
+| In the UI | Command |
+| --- | --- |
+| the tabs, a lane's page | `inbox`, `lanes`, `queue list` and `queue next`, `plans`, `lane <key>` |
+| answer, merge | `answer`, `merge` |
+| `g`, go to its terminal | `herdr agent focus <pane>`, the `pane` of `lanes --live` |
+| `n`, a repo and its issues | `gh repo list`, `issues --repo <repo> [<search>]` |
+| send the marked issues | `queue [--machine <name>] add <key> --repo <repo> [--label]`, one per issue |
+| `ctrl-t`, write it instead | `draft --repo <repo> "<text>"` |
+| move, remove | `queue [--machine <name>] move`, `remove` |
+| pause, lanes at once | `queue [--machine <name>] pause`, `resume`, `limit` |
+| merges GitHub made | `work sweep-merged` |
 
 Another machine's rows (Machines, below) are its last reading, with its age, and are read again every
 30 seconds while the UI is open. Its questions are answered here and its queue is changed here, as
@@ -55,8 +67,8 @@ terminals are not here. Writes run one at a time, and quitting finishes those un
 - **Failure:** one `{ok: false, error: {code, message, retryable, details}, meta}` on stderr.
 - **`meta`:** `{cli_version, schema_version, source_freshness}`. `schema_version` is the
   ledger's `PRAGMA user_version`. `source_freshness` is `null`, because Chaperone
-  has no mirrors, on every command but `lanes`, and `inbox` and `queue list` when they read
-  another machine.
+  has no mirrors, on every command but `lanes` and `issues`, and `inbox` and `queue list` when they
+  read another machine.
 
 `text` output (`lane` without `--format`) and `--help` are for people and are not part of the contract. `--help`
 output has snapshot tests.
@@ -70,7 +82,7 @@ output has snapshot tests.
 | 2 | `usage` | Bad argv. |
 | 3 | `schema_mismatch` | The ledger's `user_version` is not this binary's, or its `application_id` is not Chaperone's, or it is not SQLite at all. The file is left untouched. |
 | 4 | `conflict` | A CAS miss, a held lease, or a stale `--expected-version`. |
-| 5 | `runtime_unavailable` | Passed through from `daisy-cli reviews get`, or a write to another machine that did not answer. |
+| 5 | `runtime_unavailable` | Passed through from `daisy-cli reviews get`, a write to another machine that did not answer, `issues` with no list to read, or `draft` with no orchestrator waiting. |
 
 ## Error codes
 
@@ -86,7 +98,7 @@ Daisy's ten codes, plus two from the engine and `doctor`'s `drift`.
 | `usage` | 2 | `kind`, `help` | |
 | `db` | 1 | | |
 | `internal` | 1 | | |
-| `runtime_unavailable` | 5 | `job_id`, `poll`, or `machine` | `retryable: true`. |
+| `runtime_unavailable` | 5 | `job_id`, `poll`, or `machine`, or `repo`, `text` | `retryable: true`. |
 | `read_only` | 1 | `command`, `mutability` | |
 | `gate_denied` | 1 | `transition`, `gate`, `fact_paths`, `hint` | One `gate.denied` was appended. The failing gate id is also on stderr's message. `hint` (#294) names the command that passes the gate, fixed text chosen by the facts the gate read; the message ends with it. Null when no command does (an unstamped lane). |
 | `pipeline_unknown` | 1 | `pipeline_id`, `pipeline_hash` | Claim or transition on a pipeline id this binary has no document for. Writes nothing. |
@@ -189,6 +201,8 @@ Every write except `migrate` and `hook` also takes `--agent` and `--session` (`q
 | `queue off` | `<owner/name or checkout>` | write |
 | `queue pause`, `queue resume` | | write |
 | `queue run` | | write, calls spawn and herdr |
+| `issues` | `[<search>] --repo <owner/name or checkout> [--limit]` | read, no cursor; calls gh or daisy-cli |
+| `draft` | `--repo <owner/name or checkout> "<text>" \| --file <path>` | write to herdr, not the ledger |
 | `stats` | `--merged-since <date> \| --work <id>... [--scan-reverts]` | read (a write with `--scan-reverts`) |
 | `lanes` | `[--all] [--repo <owner/name>] [--live]` | read, unpaged; the ledger alone without `--live` |
 | `lane` | `<key or work id>` | read; a page of text unless `--format` is given |
@@ -253,6 +267,25 @@ Every write except `migrate` and `hook` also takes `--agent` and `--session` (`q
 `queue run` is new (#489): it first records the merges GitHub made, as `work sweep-merged` does (#506), also while paused, unless it or a terminal UI did in the last 5 minutes, then starts the items whose `waiting` is null, in order, reading the queue again before each, and is what the machine's timer calls (`timers/`: a launchd agent and a systemd user timer, every 5 minutes, installed by hand). One run at a time per ledger: a second is `conflict` (exit 4). With no agent and no session set it acts as `queue`, session `run`. A repo starts nothing until `queue on <checkout>` switches it on; `--ready` (default 3) is its cap: with that many lanes ready (`work board`'s rule) whose PR is not merged, nothing more starts in it. `queue pause` stops every start, also those left in a run under way; running lanes go on.
 
 For each item it runs `spawn --repo <checkout> --no-focus [--agent <agent>] [--spec <parent key>] <key>` from `PATH`, for at most 10 minutes. `spawn` is the owner's: it makes the worktree, claims the lane in this ledger and starts the agent, and its last line of stdout is JSON with `status` (`started`) and `why` (the plan it picked). The start counts only when a lane of the key is claimed in the ledger. Exit 3 says no lane can start now (no plan has enough left): the run ends, no item is charged, and it is recorded once until a lane starts, again only when the reason changes in more than its numbers; a `spawn` that is not on `PATH` is the same. Any other failure is the item's: the next run tries it once more, then it waits until it is removed and added again. When `spawn` failed after it claimed the lane, the item has left the queue: `stops` names it while that lane is still `claimed`, so until its first handoff. The lane itself is not changed, since someone else may have claimed it meanwhile. It prints `{started, failed, stopped, merges}`: the `queue.started` and `queue.failed` payloads, why the run ended early or null, and what `work sweep-merged` prints, `{error}` when the sweep stopped on an error, which stops no start, or null when none was due.
+
+`issues` is new (#510): a repo's open issues, from the tracker `[tracker]` in its `.chaperone/profile.toml`
+names. The profile is the base branch's, in the checkout given or that `queue on` knows, else read
+with `gh api`; none means GitHub. `kind` `github` is the newest 300 of `gh issue list`; `linear` is
+`daisy-cli linear list`, with `--team` when `[tracker] team` is set: the daisy app's copy on this machine, read without
+network. Nothing is kept in the ledger. Each row is `{key, title, state, state_type, mine, labels,
+created_at, url, taken}`; `labels` is empty and `state` its own name for Linear. The owner's (`mine`:
+assigned to them) come first, then by state (started, unstarted, triage, backlog), then the newest.
+`<search>` matches the number, title and labels in any case, and the issue whose key or number it is comes first. `taken` is
+`in the queue`, `in a lane` or null, over every machine as last read (Machines, above).
+`has_more` says that more match than `--limit` or that the tracker has more than was read.
+`meta.source_freshness` is `{github or linear: {status, age_secs}, machines}`; a Linear `status` of `stale` is
+daisy's: its last reading is old or a later one failed. Any other `kind`, no daisy, one that never read Linear, or a failed read is
+`runtime_unavailable` (exit 5) with why, never an empty list; `queue add` takes the key all the same.
+
+`draft` is new (#510): it prompts the repo's orchestrator, the herdr agent `orch-<owner>-<name>` (the last 27
+characters), with the text, and to draft the issues and file none before the owner says yes in its terminal.
+It prints `{repo, told}`. While that agent is missing or not waiting for a prompt it is
+`runtime_unavailable` with the text in `details`; for a missing one the message names `orchestrate`, which starts it.
 
 `chaperone migrate` is the only command that creates the ledger or migrates it (`Ledger::open_and_migrate`, with a `VACUUM INTO` backup before an upgrade, #4). It creates a missing or empty file. It refuses a non-empty file whose `application_id` is not Chaperone's, a file that is not SQLite, and a version-0 file that already has tables, so it never applies 0001 over someone else's database. Every other command opens with `Ledger::open`, which never creates or migrates and refuses a mismatch with exit 3. Migration 0001 sets `PRAGMA application_id`, and open checks it, so a foreign SQLite file at version 1 is refused (#7).
 
@@ -326,7 +359,8 @@ ledger alone can start again.
   told yet, or once its lease (an hour from the last prompt) ran out with all that is still open.
   It is replaced when its agent is gone, when it is busy past the lease with something open, and
   after a turn that ends past `--max-context` (default 150000). With no lanes and nothing queued
-  its lease ends, and the next work starts a new one. After three starts in an hour none is
+  its lease ends, and the next work starts a new one; `orchestrate` run by hand starts one then too
+  (#510). After three starts in an hour none is
   made, and the inbox says so.
 - **One at a time.** In a repo switched on, `answer`, `merge` and `decide` as the orchestrator are
   a `conflict` from any session but the one with the lease. It may not answer as itself a question

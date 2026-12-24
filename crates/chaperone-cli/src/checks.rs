@@ -3650,16 +3650,22 @@ fn home(var: &str, dir: &str) -> Option<std::path::PathBuf> {
         .or_else(|| dirs::home_dir().map(|h| h.join(dir)).filter(|p| p.is_dir()))
 }
 
-/// The `data` of `daisy-cli reviews get <job>`. Daisy's exit 5 and
+/// The `data` of `daisy-cli reviews get <job>`.
+fn daisy_review(job: i64) -> Result<Value, CliError> {
+    let mut answer = daisy(&["reviews", "get", &job.to_string()])?;
+    Ok(answer["data"].take())
+}
+
+/// The envelope a `daisy-cli` read prints. Daisy's exit 5 and
 /// `not_found` pass through; any other failure is `internal`, with what
 /// daisy said in `details`, so daisy's exit codes never take Chaperone's
 /// meanings (3 is this ledger's schema).
-fn daisy_review(job: i64) -> Result<Value, CliError> {
+pub(crate) fn daisy(args: &[&str]) -> Result<Value, CliError> {
     let bin = std::env::var_os("CHAPERONE_DAISY_CLI").unwrap_or_else(|| DAISY_CLI.into());
     let failed = |message: String, details: Value| {
         CliError::Passed(ErrorBody {
             code: "internal",
-            message: format!("daisy-cli reviews get {job}: {message}"),
+            message: format!("daisy-cli {}: {message}", args.join(" ")),
             retryable: false,
             details: Some(details),
         })
@@ -3667,12 +3673,7 @@ fn daisy_review(job: i64) -> Result<Value, CliError> {
     let deadline = Instant::now() + DAISY_TIMEOUT;
     let child::Done {
         status, out, err, ..
-    } = child::run(
-        Command::new(&bin).args(["reviews", "get", &job.to_string()]),
-        deadline,
-        usize::MAX,
-    )
-    .map_err(|e| match e {
+    } = child::run(Command::new(&bin).args(args), deadline, usize::MAX).map_err(|e| match e {
         child::Failed::Spawn(e) => {
             failed(format!("could not run {}: {e}", bin.display()), json!({}))
         }
@@ -3685,7 +3686,7 @@ fn daisy_review(job: i64) -> Result<Value, CliError> {
     if status.success() {
         let env: Value = serde_json::from_slice(&out).unwrap_or(Value::Null);
         return match env.get("data") {
-            Some(data) if env["ok"] == true => Ok(data.clone()),
+            Some(_) if env["ok"] == true => Ok(env),
             _ => Err(failed("not a daisy-cli envelope".into(), json!({}))),
         };
     }

@@ -122,6 +122,12 @@ pub fn commands_in(
     })
 }
 
+/// The text of the base branch's [`REPO_PROFILE`] for the repo `dir` is in,
+/// never the worktree's copy; None when it has none.
+pub fn profile_text(bin: &Path, dir: &Path, deadline: Instant) -> Result<Option<String>, Error> {
+    Ok(base_profile(bin, dir, deadline)?.map(|found| found.text))
+}
+
 /// Whether the base branch's [`REPO_PROFILE`] for the repo `dir` is in has
 /// a `[<table>]`, whatever it holds: a declared table that does not load
 /// still counts, so a check that needs its result fails closed. No profile

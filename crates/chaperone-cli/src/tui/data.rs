@@ -11,7 +11,6 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use chaperone_core::child;
 use chaperone_core::ledger::{Actor, Evidence, Ledger, LedgerError, Refusal};
-use chaperone_core::merge::prompt_agent;
 use chaperone_core::queue::QueueAdd;
 use chaperone_core::work::LaneStory;
 use serde_json::{Value, json};
@@ -19,7 +18,7 @@ use serde_json::{Value, json};
 use crate::cli::ActorArgs;
 use crate::machines::{INBOX, LANES, Machines, QUEUE};
 use crate::output::{CliError, ErrorBody, Outcome};
-use crate::{checks, inbox, lanes, orchestrate, plans, work};
+use crate::{checks, inbox, issues, lanes, orchestrate, plans, work};
 
 const REREAD_MACHINES: Duration = Duration::from_secs(30);
 const LOOK_FOR_WRITES: Duration = Duration::from_millis(400);
@@ -28,8 +27,6 @@ const LOOK_FOR_AGENTS: Duration = Duration::from_secs(3);
 const LOOK_FOR_SWEEPS: Duration = Duration::from_secs(30);
 const CLI_TIMEOUT: Duration = Duration::from_secs(10);
 const GITHUB_TIMEOUT: Duration = Duration::from_secs(30);
-/// The issues of a repo the picker lists, newest first.
-pub const ISSUES: usize = 300;
 /// The repos asked of GitHub, last pushed first; its largest page.
 pub const REPOS: usize = 100;
 
@@ -202,10 +199,8 @@ impl Read {
                 gh(&["api", &page])
             }
             Read::Issues(repo) => {
-                let limit = ISSUES.to_string();
-                let fields = "number,title,labels,updatedAt";
-                let args = ["issue", "list", "-R", repo, "--limit", &limit];
-                gh(&[&args[..], &["--state", "open", "--json", fields]].concat())
+                let ledger = Ledger::open(db).map_err(|e| e.to_string())?;
+                Ok(vec![issues::read(&ledger, repo, None)])
             }
             Read::State(machine) => {
                 let asked = machines.remote(Some(machine)).and_then(|r| match r {
@@ -385,7 +380,7 @@ impl Job {
                     return Err(said(CliError::ReadOnly("write to the orchestrator")));
                 }
                 let (agents, _) = lanes::herdr_agents()?;
-                tell_orchestrator(&agents, &repo, &text)?;
+                orchestrate::tell_orchestrator(&agents, &repo, &text)?;
                 Ok(
                     "Its orchestrator has it, and asks you in its terminal before it files any"
                         .into(),
@@ -492,28 +487,6 @@ impl Queue {
         self.machines.reread(QUEUE.0, &args);
         format!(" on {name}")
     }
-}
-
-/// Prompts the repo's orchestrator session (#491) with the owner's line.
-pub fn tell_orchestrator(agents: &Value, repo: &str, text: &str) -> Result<(), String> {
-    let name = orchestrate::agent_name(repo);
-    let mut all = agents.as_array().into_iter().flatten();
-    match all.find(|a| a["name"] == name.as_str()) {
-        None => return Err(format!("No orchestrator of {repo} is open in Herdr")),
-        Some(a) if matches!(str(a, "agent_status"), "idle" | "done") => {}
-        Some(a) => {
-            let status = str(a, "agent_status");
-            return Err(format!(
-                "The orchestrator of {repo} is {status}: send it again when it waits for a prompt"
-            ));
-        }
-    }
-    let prompt = format!(
-        "The owner asks for new work in {repo}: {text}\n\
-         Draft the issue or issues it needs and show them here. File none until the owner says \
-         yes in this terminal; then file them and add each with `chaperone queue add`."
-    );
-    prompt_agent(OsStr::new("herdr"), &name, &prompt)
 }
 
 pub fn str<'a>(row: &'a Value, field: &str) -> &'a str {
