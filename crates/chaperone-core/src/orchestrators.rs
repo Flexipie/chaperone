@@ -81,6 +81,17 @@ impl Ledger {
         .collect()
     }
 
+    /// The repos `orchestrate --off` switched off and nobody on again.
+    pub fn orchestrators_off(&self) -> Result<Vec<String>, LedgerError> {
+        let mut stmt = self.conn().prepare(
+            "SELECT DISTINCT json_extract(payload_json, '$.repo') COLLATE NOCASE AS name
+             FROM events WHERE kind = 'orchestrator.switched'
+               AND name NOT IN (SELECT repo FROM orchestrators)",
+        )?;
+        let rows = stmt.query_map([], |r| r.get(0))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
     /// The time one lease before now.
     pub fn orchestrator_lease_ago(&self) -> Result<String, LedgerError> {
         let sql = "SELECT strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-' || ?1 || ' seconds')";

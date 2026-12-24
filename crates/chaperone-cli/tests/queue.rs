@@ -43,6 +43,9 @@ impl Machine {
         m.run(&["migrate"]);
         m.run(&["queue", "limit", "9"]);
         m.run(&["queue", "on", checkout.to_str().unwrap()]);
+        // These tests are about the lanes; with no herdr the pane is not closed.
+        let off = m.command(&["orchestrate", "--repo", "o/r", "--off"]);
+        { off }.output().unwrap();
         m
     }
 

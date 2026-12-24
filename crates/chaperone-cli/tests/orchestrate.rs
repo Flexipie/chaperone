@@ -1,10 +1,12 @@
 //! `brief`, `orchestrate` and `decide` (#491) through the binary, with a fake
 //! `herdr` on PATH.
 
+use std::fs::File;
 use std::io::Write;
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::process::{Command, Output, Stdio};
+use std::time::{Duration, Instant};
 
 use chaperone_core::checks::MergedInput;
 use chaperone_core::ledger::{Actor, Ledger};
@@ -20,7 +22,7 @@ case "$1 $2" in
     echo '{"result":{"agents":[{"name":"orch-o-r","agent_status":"'$(cat "$H/status")'"}]}}'
   else echo '{"result":{"agents":[]}}'; fi ;;
 "workspace list")
-  sed -E 's/^([^ ]+) (.*) (main|-)$/{"workspace_id":"\1","label":"\2","worktree":"\3"}/; s/"-"}/null}/' \
+  sed -E 's/^([^ ]+) (.*) ([^ ]+)$/{"workspace_id":"\1","label":"\2","worktree":{"repo_root":"\3"}}/; s/\{"repo_root":"-"\}/null/' \
     "$H/workspaces" | paste -sd, - | sed 's/.*/{"result":{"workspaces":[&]}}/' ;;
 "workspace rename") sed -i.bak -E "s/^$3 .* ([^ ]+)\$/$3 $4 \1/" "$H/workspaces" ;;
 "pane list")
@@ -121,6 +123,51 @@ impl Setup {
         assert!(!out.status.success(), "{args:?}: {out:?}");
         let err: Value = serde_json::from_slice(&out.stderr).unwrap();
         err["error"]["message"].as_str().unwrap().into()
+    }
+
+    /// `queue add` as the owner, and the end of the pass it starts by itself.
+    fn queue(&self, args: &[&str]) {
+        let looks = || {
+            let calls = self.lines("calls").into_iter();
+            calls.filter(|c| c == "agent list").count()
+        };
+        let before = looks();
+        self.ok("owner", &[&["queue", "add"][..], args].concat());
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while looks() == before {
+            assert!(Instant::now() < deadline, "{args:?} opened nothing");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        self.lock().lock().unwrap();
+    }
+
+    fn lock(&self) -> File {
+        let path = self.path("ledger.db.orchestrators.lock");
+        let mut options = File::options();
+        options.create(true).truncate(false).write(true);
+        options.open(path).unwrap()
+    }
+
+    /// The repo's workspace open in herdr, at a repo never switched on.
+    fn open_in_herdr(&self) -> String {
+        let root = self.path("checkout").canonicalize().unwrap();
+        let root = root.display().to_string();
+        self.set("workspaces", &format!("w0 r {root}\n"));
+        root
+    }
+
+    fn switched(&self) -> Vec<Value> {
+        let sql = "SELECT payload_json FROM events WHERE kind = 'orchestrator.switched'";
+        let db = self.db();
+        let mut stmt = db.prepare(sql).unwrap();
+        let rows = stmt.query_map([], |r| r.get::<_, String>(0)).unwrap();
+        rows.map(|r| serde_json::from_str(&r.unwrap()).unwrap())
+            .collect()
+    }
+
+    fn inbox(&self) -> String {
+        let out = self.command("owner", &["inbox"]).output().unwrap();
+        String::from_utf8(out.stdout).unwrap()
     }
 
     fn ask(&self, work: &str, to: &str, reason: &str) -> String {
@@ -346,15 +393,17 @@ fn a_session_past_its_context_or_out_of_work_ends() {
     s.ok("lane", &["work", "cancel", "1", "--reason", "r"]);
     let open = s.holder();
     assert_eq!([s.did(), s.did()], ["idle", "idle"]);
-    s.ok("owner", &["queue", "add", "o/r#9"]);
-    assert_eq!(s.did(), "woken", "drafts may wait in it for the owner");
-    assert_eq!(s.holder(), open);
+    s.queue(&["o/r#9"]);
+    assert!(s.lines("prompts").concat().contains("- queued:o/r#9:"));
+    assert_eq!(s.did(), "nothing", "it was told at once");
+    assert_eq!(s.holder(), open, "drafts may wait in it for the owner");
     s.ok("owner", &["queue", "remove", "o/r#9"]);
     s.unset("status");
     assert_eq!([s.did(), s.did()], ["idle", "idle"]);
     assert_eq!(s.events("orchestrator.ended"), 2);
-    s.ok("owner", &["queue", "add", "o/r#9"]);
-    assert_eq!(s.did(), "started");
+    s.queue(&["o/r#9"]);
+    assert_eq!(s.did(), "nothing", "it was started at once");
+    assert_ne!(s.holder(), open);
 }
 
 #[test]
@@ -648,7 +697,7 @@ fn a_session_that_files_drafts_is_not_replaced_over_what_it_just_queued() {
     assert_eq!(s.did(), "idle");
     s.lease_runs_out();
     s.set("status", "working");
-    s.ok("owner", &["queue", "add", "o/r#8"]);
+    s.queue(&["o/r#8"]);
     assert_eq!(s.did(), "waiting", "it may be filing the next draft");
     let old = "UPDATE queue_items SET added_at = '2020-01-01T00:00:00.000Z'";
     s.db().execute(old, []).unwrap();
@@ -669,4 +718,127 @@ fn a_busy_session_is_replaced_over_a_stopped_lane_once_it_stopped_an_hour_ago() 
          WHERE json_extract(payload_json, '$.type') = 'stopped'";
     assert_eq!(s.db().execute(old, []).unwrap(), 1);
     assert_eq!(s.did(), "started");
+}
+
+#[test]
+fn queued_work_opens_an_orchestrator_in_a_repo_never_switched_on() {
+    let s = Setup::new(0);
+    let root = s.open_in_herdr();
+    s.ok("owner", &["queue", "add", "o/r#1", "--dry-run"]);
+    s.queue(&["o/r#1"]);
+    assert_eq!(s.lines("prompts"), ["/chaperone:orchestrator o/r"]);
+    let on = json!({"repo": "o/r", "on": true, "path": root, "max_context": 150_000});
+    assert_eq!(s.switched(), [on], "a dry run opens nothing");
+    assert_eq!(s.inbox(), "nothing needs you\n");
+
+    s.queue(&["o/r#2"]);
+    assert_eq!(s.events("orchestrator.started"), 1);
+    assert!(s.lines("prompts")[1..].concat().contains("queued:o/r#2:"));
+}
+
+#[test]
+fn a_repo_queued_from_a_lanes_worktree_opens_at_its_main_checkout() {
+    let s = Setup::new(0);
+    let (main, lane) = (s.path("checkout").canonicalize().unwrap(), s.path("lane"));
+    let lane = lane.to_str().unwrap();
+    let who = ["-c", "user.name=t", "-c", "user.email=t"];
+    let commit = [&who[..], &["commit", "-q", "--allow-empty", "-m", "c"]].concat();
+    for args in [&commit[..], &["worktree", "add", "-q", lane]] {
+        let mut git = Command::new("git");
+        let ran = git.args(args).current_dir(&main).status();
+        assert!(ran.unwrap().success());
+    }
+    s.queue(&["CORE-1", "--repo", lane]);
+    assert_eq!(s.switched()[0]["path"], json!(main));
+}
+
+#[test]
+fn a_repo_switched_off_stays_off_until_the_owner_says_yes() {
+    let s = Setup::new(0);
+    s.open_in_herdr();
+    s.ok("owner", &["orchestrate", "--repo", "o/r", "--off"]);
+    s.ok("owner", &["queue", "add", "O/R#1"]);
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(s.pass(), json!([]));
+    assert_eq!(s.switched().len(), 1, "never on, and off all the same");
+    assert_eq!(s.inbox(), "nothing needs you\n", "the owner chose it");
+    let next = s.ok("owner", &["queue", "next"]);
+    assert_eq!(next["orchestrators_off"], json!(["o/r"]));
+
+    s.queue(&["o/r#2", "--orchestrator"]);
+    assert_eq!(s.events("orchestrator.started"), 1);
+    let next = s.ok("owner", &["queue", "next"]);
+    assert_eq!(next["orchestrators_off"], json!([]));
+}
+
+#[test]
+fn what_queueing_could_not_open_is_in_the_inbox_and_opened_by_the_timer() {
+    let s = Setup::new(0);
+    s.ok("owner", &["queue", "add", "o/r#1"]);
+    let failed = s.pass();
+    assert_eq!(failed[0]["did"], "failed", "{failed}");
+    let why = failed[0]["why"].as_str().unwrap();
+    assert!(why.contains("pass --repo <its checkout>"), "{why}");
+    let inbox = s.inbox();
+    assert!(inbox.starts_with("no orchestrator  o/r  "), "{inbox}");
+
+    s.open_in_herdr();
+    assert_eq!(s.did(), "started");
+    assert_eq!(s.inbox(), "nothing needs you\n");
+}
+
+#[test]
+fn queueing_in_a_second_repo_waits_for_the_first_ones_session() {
+    let s = Setup::new(0);
+    s.open_in_herdr();
+    let starting = s.lock();
+    starting.lock().unwrap();
+    s.ok("owner", &["queue", "add", "o/r#1"]);
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while s.switched().is_empty() {
+        assert!(Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(s.events("orchestrator.started"), 0);
+    drop(starting);
+    while s.lines("prompts").is_empty() {
+        assert!(Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+#[test]
+fn a_draft_starts_a_session_with_the_text_in_its_first_prompt() {
+    let s = Setup::new(0);
+    s.open_in_herdr();
+    let draft = |text: &str| {
+        let args = ["draft", "--repo", "o/r", "--start", text];
+        s.command("chat", &args).output().unwrap()
+    };
+    s.set("no-pane", "");
+    let out = draft("a map");
+    assert_eq!(out.status.code(), Some(5), "{out:?}");
+    let err: Value = serde_json::from_slice(&out.stderr).unwrap();
+    assert_eq!(err["error"]["details"]["text"], "a map");
+    s.unset("no-pane");
+
+    assert!(draft("a map").status.success());
+    let told = s.lines("prompts").join("\n");
+    let first = "Invoke the skill chaperone:orchestrator with the argument o/r ";
+    assert!(told.starts_with(first), "{told}");
+    assert!(told.contains("new work in o/r: a map"), "{told}");
+    assert_eq!(s.did(), "idle", "it is not prompted a second time");
+
+    assert!(draft("a list").status.success());
+    assert_eq!(s.events("orchestrator.started"), 2, "it was open");
+    assert!(s.lines("prompts").concat().contains("o/r: a list"));
+
+    s.unset("status");
+    assert!(draft("a third").status.success());
+    s.unset("status");
+    let out = draft("a fourth");
+    let err: Value = serde_json::from_slice(&out.stderr).unwrap();
+    let why = err["error"]["message"].as_str().unwrap();
+    assert!(why.contains("3 orchestrators of o/r"), "{why}");
+    assert_eq!(err["error"]["details"]["text"], "a fourth");
 }

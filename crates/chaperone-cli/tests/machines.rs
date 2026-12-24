@@ -174,6 +174,8 @@ fn an_answer_goes_to_the_ledger_that_asked() {
 fn an_unreachable_machine_shows_its_last_rows_and_takes_no_answer() {
     let s = Setup::new(BOTH);
     let id = s.ask("server", "There?");
+    let off = ["orchestrate", "--repo", "o/server", "--off"];
+    s.run("server", "owner", &off);
     s.on("server", &["queue", "add", "o/server#2"]);
     s.down(true);
     let never = s.inbox();
@@ -415,4 +417,35 @@ fn a_hanging_machine_does_not_delay_a_list() {
     until("its rows", &|| {
         inbox().contains("There?  recommended: x  blocks: all  (under 1m old)")
     });
+}
+
+#[test]
+fn an_orchestrator_opens_on_the_machine_the_work_goes_to() {
+    let s = Setup::new(&format!("{BOTH}[repos]\n'o/r' = ['server']\n"));
+    let switched = |machine: &str| {
+        let ledger = rusqlite::Connection::open(s.path(machine).join("ledger.db")).unwrap();
+        let sql = "SELECT count(*) FROM events WHERE kind = 'orchestrator.switched'";
+        ledger.query_row(sql, [], |r| r.get::<_, i64>(0)).unwrap()
+    };
+    let checkout = s.path("checkout");
+    let dir = checkout.to_str().unwrap();
+    let url = [
+        "-C",
+        dir,
+        "remote",
+        "add",
+        "origin",
+        "git@github.com:o/r.git",
+    ];
+    for args in [&["init", "-q", dir][..], &url] {
+        assert!(Command::new("git").args(args).status().unwrap().success());
+    }
+    s.on("server", &["queue", "on", dir]);
+    s.on("laptop", &["queue", "--machine=server", "add", "o/r#1"]);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while switched("server") == 0 {
+        assert!(std::time::Instant::now() < deadline);
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert_eq!(switched("laptop"), 0);
 }

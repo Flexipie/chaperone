@@ -26,6 +26,8 @@ const READ_TIMEOUT: Duration = Duration::from_secs(20);
 const WRITE_TIMEOUT: Duration = Duration::from_secs(60);
 /// Longer than the gh and herdr calls of one `merge` may take together.
 const MERGE_TIMEOUT: Duration = Duration::from_secs(240);
+/// Longer than herdr may take to open an orchestrator's session.
+const START_TIMEOUT: Duration = Duration::from_secs(240);
 const ANSWER_CAP: usize = 16 << 20;
 
 #[derive(Debug, Default, Deserialize)]
@@ -278,10 +280,15 @@ impl Remote {
         self.call(args, MERGE_TIMEOUT, unknown)
     }
 
-    pub fn tell(&self, repo: &str, text: &str) -> Result<Value, CliError> {
-        let args = ["draft", "--repo", repo, "--", text].map(String::from);
+    pub fn tell(&self, repo: &str, text: &str, start: bool) -> Result<Value, CliError> {
+        let (start, limit) = match start {
+            true => (&["--start"][..], START_TIMEOUT),
+            false => (&[][..], WRITE_TIMEOUT),
+        };
+        let args = [&["draft", "--repo", repo], start, &["--", text]].concat();
+        let args: Vec<String> = args.into_iter().map(String::from).collect();
         let unknown = ". Whether its orchestrator got the text is not known: look there first";
-        self.call(&args, WRITE_TIMEOUT, unknown)
+        self.call(&args, limit, unknown)
     }
 
     pub fn herdr(&self, pane: Option<&str>, workspace: &str) -> Command {

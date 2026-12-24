@@ -13,6 +13,7 @@ use serde_json::{Value, json};
 use crate::cli::{ActorArgs, AskArgs};
 use crate::lanes::herdr_agents;
 use crate::machines::{INBOX, Machines};
+use crate::orchestrate;
 use crate::output::{CliError, Meta, Outcome};
 use crate::work::{items, one, value};
 
@@ -181,6 +182,12 @@ pub fn rows(ledger: &Ledger) -> Result<Vec<Value>, CliError> {
             let row = json!({"group": "queue", "state": "restarting", "repo": o.repo, "why": why});
             rows.push(row);
         }
+    }
+    for (repo, _) in orchestrate::unwatched(ledger)? {
+        let why = "nobody looks at its queued items: `chaperone orchestrate --repo <its checkout>` \
+                   starts an orchestrator";
+        let state = "no orchestrator";
+        rows.push(json!({"group": "queue", "state": state, "repo": repo, "why": why}));
     }
     Ok(rows)
 }

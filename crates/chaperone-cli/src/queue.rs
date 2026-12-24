@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 use chaperone_core::child::{self, Failed};
 use chaperone_core::ledger::{Actor, Ledger, lock_queue};
 use chaperone_core::queue::{QueueAdd, QueueItem, Spawned};
+use chaperone_core::work::repo_slug_ok;
 use serde_json::{Value, json};
 
 use crate::checks::refuse;
@@ -16,7 +17,7 @@ use crate::lanes::in_repo;
 use crate::machines::{Machines, QUEUE, argv};
 use crate::orchestrate;
 use crate::output::{CliError, ErrorBody, Meta, Outcome};
-use crate::work::{items, one, resolve_repo, sweep_due, sweep_merged};
+use crate::work::{items, one, resolve_repo, sweep_due, sweep_merged, value};
 
 const SPAWN_TIMEOUT: Duration = Duration::from_secs(600);
 /// `spawn`'s exit code when it cannot start any lane now: no plan has enough left.
@@ -32,6 +33,12 @@ pub fn run(
 ) -> Result<Outcome, CliError> {
     let on = machine.as_deref();
     let remote = machines.remote(on)?;
+    let checkout = match &cmd {
+        QueueCmd::Add {
+            repo: Some(repo), ..
+        } if !repo_slug_ok(repo) => std::fs::canonicalize(repo).ok(),
+        _ => None,
+    };
     if let QueueCmd::Add { repo, .. } | QueueCmd::Limit { repo, .. } = &mut cmd {
         if remote.is_some() {
             in_repo(repo.as_deref())?;
@@ -67,6 +74,7 @@ pub fn run(
             label,
             after,
             agent,
+            orchestrator,
             dry_run,
             actor,
         } => {
@@ -77,7 +85,13 @@ pub fn run(
                 agent,
                 after,
             };
-            one(ledger.queue_add(&actor.resolve(), &add, dry(dry_run))??)
+            let dry_run = dry(dry_run);
+            let added = value(ledger.queue_add(&actor.resolve(), &add, dry_run)??)?;
+            if let (Some(repo), false) = (added["payload"]["repo"].as_str(), dry_run) {
+                let checkout = checkout.as_deref();
+                let _ = orchestrate::open_for_queue(ledger, db, repo, checkout, orchestrator);
+            }
+            Ok(Outcome::One(added))
         }
         QueueCmd::List { live } => {
             let others = machines.ask(QUEUE, live);
@@ -93,7 +107,7 @@ pub fn run(
             one(json!({
                 "start": start, "running": queue.running, "limits": queue.limits,
                 "repos": queue.repos, "paused": queue.paused, "stopped": queue.stopped,
-                "stops": queue.stops,
+                "stops": queue.stops, "orchestrators_off": ledger.orchestrators_off()?,
             }))
         }
         QueueCmd::Run { actor } => {
@@ -171,12 +185,7 @@ pub fn run(
 
 /// This ledger's items, as `queue list` prints them.
 pub fn rows(ledger: &Ledger) -> Result<Vec<Value>, CliError> {
-    ledger
-        .queue()?
-        .items
-        .into_iter()
-        .map(crate::work::value)
-        .collect()
+    ledger.queue()?.items.into_iter().map(value).collect()
 }
 
 /// Starts what may start, each item at most once, and reads the queue again
