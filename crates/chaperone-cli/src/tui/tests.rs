@@ -517,7 +517,6 @@ fn issue(n: usize, title: &str) -> Value {
     json!({"key": format!("o/r#{n}"), "title": title, "labels": ["bug"], "state": "open"})
 }
 
-/// What `issues::read` says of `o/r` on GitHub.
 fn listed(items: Vec<Value>) -> Result<Vec<Value>, String> {
     let cut = items.len() == ISSUES;
     Ok(vec![
@@ -526,7 +525,6 @@ fn listed(items: Vec<Value>) -> Result<Vec<Value>, String> {
     ])
 }
 
-/// The picker of `o/r`, whose issues are in Linear.
 fn linear_picker(read: Value) -> App {
     let mut app = queue(vec![queued("CORE-7", None)], 0);
     pick_repo(&mut app);

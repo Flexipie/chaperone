@@ -1,5 +1,5 @@
 //! `chaperone check`, `verify`, `pr open`, `merge`, `reviews`, `jobs`, `usage`, `attention` and `finding`. `reviews record` runs
-//! `daisy-cli reviews get`, the CLI's only call into daisy, before the
+//! `daisy-cli reviews get`, before the
 //! write opens its transaction. `check run` reads git in the lane's
 //! worktree, and runs tests and the review's and the verdict's sessions in
 //! a checkout of its commit, before its write, under the lane's run lock.
@@ -3650,16 +3650,13 @@ fn home(var: &str, dir: &str) -> Option<std::path::PathBuf> {
         .or_else(|| dirs::home_dir().map(|h| h.join(dir)).filter(|p| p.is_dir()))
 }
 
-/// The `data` of `daisy-cli reviews get <job>`.
 fn daisy_review(job: i64) -> Result<Value, CliError> {
     let mut answer = daisy(&["reviews", "get", &job.to_string()])?;
     Ok(answer["data"].take())
 }
 
-/// The envelope a `daisy-cli` read prints. Daisy's exit 5 and
-/// `not_found` pass through; any other failure is `internal`, with what
-/// daisy said in `details`, so daisy's exit codes never take Chaperone's
-/// meanings (3 is this ledger's schema).
+/// Daisy's exit 5 and `not_found` pass through; its other exit codes never
+/// become Chaperone's (3 is this ledger's schema).
 pub(crate) fn daisy(args: &[&str]) -> Result<Value, CliError> {
     let bin = std::env::var_os("CHAPERONE_DAISY_CLI").unwrap_or_else(|| DAISY_CLI.into());
     let failed = |message: String, details: Value| {

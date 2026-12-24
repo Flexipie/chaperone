@@ -1385,7 +1385,7 @@ impl Prose {
         self.0.extend(vec![Line::default(); blank]);
     }
 
-    /// Under a picker's rows: that GitHub is still being read, why it could
+    /// Under a picker's rows: that they are still being read, why they could
     /// not be, that nothing matches, or `said`.
     fn note(&mut self, frame: usize, read: Option<Result<&str, &str>>, what: &str, empty: bool) {
         let (mark, text) = match read {
@@ -1607,7 +1607,6 @@ fn issue_line(new: &New, issue: &Issue, at: usize, width: usize) -> Line<'static
     ])
 }
 
-/// What the picker says under the issues it lists, or why it has none.
 fn issues_note(read: &Value, none_shown: bool) -> Result<String, &str> {
     if let Some(why) = read["error"].as_str() {
         return Err(why);

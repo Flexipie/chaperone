@@ -1,6 +1,3 @@
-//! `chaperone issues` and the terminal UI's picker (#510): a repo's open
-//! issues, from the tracker its profile names.
-
 use std::cmp::Reverse;
 use std::ffi::OsStr;
 use std::path::Path;
@@ -21,18 +18,14 @@ use crate::output::{CliError, ErrorBody, Meta, Outcome};
 use crate::queue;
 use crate::work::resolve_repo;
 
-/// The issues asked of GitHub, newest first.
+/// GitHub returns at most this many open issues, newest first.
 pub const ISSUES: usize = 300;
 const GITHUB_TIMEOUT: Duration = Duration::from_secs(30);
 const GIT_TIMEOUT: Duration = Duration::from_secs(10);
-/// Pages of 500 read of the Linear mirror.
 const PAGES: usize = 10;
-/// Linear's open state types, in the order they are listed.
 const OPEN: [&str; 4] = ["started", "unstarted", "triage", "backlog"];
 
-/// `{source, prefix, items, cut, status, age_secs, error}`. `prefix` is what a
-/// number typed alone follows (`o/r#`, `CORE-`), null while the tracker is not
-/// known. With an `error` there are no items, which is not "no open issues".
+/// With an `error` there are no items, which is not "no open issues".
 pub fn read(ledger: &Ledger, repo: &str, checkout: Option<&str>) -> Value {
     let mut read = json!({ "source": null, "prefix": null, "items": [], "cut": false,
         "status": "error", "age_secs": null, "error": null });
@@ -84,7 +77,7 @@ fn fill(
     Ok(())
 }
 
-/// The profile on the base branch: the checkout's, else GitHub's.
+/// The base branch's profile, never the worktree's: a PR cannot change its tracker.
 fn profile(repo: &str, checkout: Option<&str>) -> Result<toml::Table, String> {
     let text = match checkout {
         Some(dir) => {
@@ -168,12 +161,10 @@ fn linear(read: &mut Value, team: Option<&str>) -> Result<Vec<Value>, String> {
     Ok(items)
 }
 
-/// The number typed alone, with or without its `#`.
 pub fn number(typed: &str) -> Option<u32> {
     typed.trim_start_matches('#').parse().ok()
 }
 
-/// The key `typed` names in full, or by its number in this tracker.
 pub fn typed_key(read: &Value, typed: &str) -> Option<String> {
     if let Some(number) = number(typed) {
         return Some(format!("{}{number}", read["prefix"].as_str()?));
@@ -185,8 +176,6 @@ pub fn typed_key(read: &Value, typed: &str) -> Option<String> {
     }
 }
 
-/// The issues with `typed` in their number, title or labels, the one whose key
-/// it is first.
 pub fn search<'a>(read: &'a Value, typed: &str) -> Vec<&'a Value> {
     let (key, text) = (typed_key(read, typed), typed.to_lowercase());
     let text_of = |i: &Value| {
@@ -213,7 +202,6 @@ pub fn same(row: &Value, key: &str) -> bool {
     (row["key"].as_str()).is_some_and(|k| k.eq_ignore_ascii_case(key))
 }
 
-/// Why `key` cannot be queued, from the rows of `queue list` and `lanes`.
 pub fn taken(key: &str, queue: &[Value], lanes: &[Value]) -> Option<&'static str> {
     let runs = |l: &&Value| !matches!(l["lane"].as_str(), Some("done" | "queued"));
     if queue.iter().any(|i| same(i, key)) {

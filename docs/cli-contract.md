@@ -170,7 +170,7 @@ so a relative one is refused (`invalid_input`, nothing written).
 
 ## Commands in M1
 
-Every write except `migrate` and `hook` also takes `--agent` and `--session` (`queue add` takes `--actor-agent` for the first: its `--agent` is the lane's), and every write but `migrate`, `hook`, `check record`, `check run`, `check waive`, `check overturn`, `verify`, `pr open`, `merge`, `reviews record`, `usage report`, `usage record`, `work merged`, `work sweep-merged`, `work rate`, `escape record`, `stats --scan-reverts`, `pipeline history --scan-reverts`, `queue run`, `orchestrate`, `decide` and `attention record` takes `--dry-run`. `[x]` is optional.
+Every write except `migrate`, `hook` and `draft` also takes `--agent` and `--session` (`queue add` takes `--actor-agent` for the first: its `--agent` is the lane's), and every write but `migrate`, `hook`, `draft`, `check record`, `check run`, `check waive`, `check overturn`, `verify`, `pr open`, `merge`, `reviews record`, `usage report`, `usage record`, `work merged`, `work sweep-merged`, `work rate`, `escape record`, `stats --scan-reverts`, `pipeline history --scan-reverts`, `queue run`, `orchestrate`, `decide` and `attention record` takes `--dry-run`. `[x]` is optional.
 
 | Command | Argv | Kind |
 | --- | --- | --- |
@@ -1424,8 +1424,8 @@ lane, `status` `active` and `next_action` the newest handoff's (null with none).
 (`nudged`, `sent_back`, `answered`, `revived`) is counted under both types, by design. Each prompt is its own record (keyed by the lane and the time it was written), so the same text typed twice counts twice.
 Both are writes, so `DAISY_CLI_READONLY=1` refuses them as any other.
 
-`reviews record` reads `daisy-cli reviews get <job>`. That is the CLI's only call into
-daisy. With `--none <why>` (#349) it calls nothing: it appends one `check.finished` `pr_review`
+`reviews record` reads `daisy-cli reviews get <job>`. The CLI's only other call into
+daisy is `issues`' and the terminal UI's `daisy-cli linear list` (#510). With `--none <why>` (#349) it calls nothing: it appends one `check.finished` `pr_review`
 `skipped` with no job and `reason` the why (one line, as `--reason`), on the head of the lane's
 worktree, keyed `review:<work>:none:<head>`, so a second record on that head replays the first. It changes no `daisy_review.state`. The reviewer's tokens are daisy's:
 no lane count (`usage`, `stats`, the PR body's Tokens) includes them. A job that is not done (`data.done` false, status `queued` or `running`) appends

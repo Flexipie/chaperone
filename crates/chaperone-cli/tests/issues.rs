@@ -1,6 +1,3 @@
-//! `issues` (#510) through the binary: a checkout whose base branch has the
-//! profile, a stand-in daisy-cli that prints `page-<cursor>.json`, a fake gh.
-
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::process::Command;
@@ -43,7 +40,6 @@ impl Setup {
         std::fs::write(self.path(name), text).unwrap();
     }
 
-    /// A page of the mirror, of `(number, state type, mine, day created)`.
     fn page(&self, name: &str, rows: &[(u32, &str, bool, u32)], next: Option<&str>, age: Value) {
         let row = |(n, state, mine, day): &(u32, &str, bool, u32)| {
             json!({"identifier": format!("CORE-{n}"), "title": format!("title {n}"),
@@ -160,8 +156,6 @@ fn a_list_that_cannot_be_read_says_why_and_that_a_key_still_works() {
     fails("could not run");
 }
 
-/// The queue knows this repo's checkout: its base branch names the tracker,
-/// and gh is not asked.
 #[test]
 fn a_checkout_the_queue_knows_names_the_tracker() {
     let s = Setup::new();

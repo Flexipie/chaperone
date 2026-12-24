@@ -427,7 +427,6 @@ pub fn agent_name(repo: &str) -> String {
     format!("orch-{}", &name[name.len().saturating_sub(27)..])
 }
 
-/// Prompts the repo's orchestrator session (#491) with the owner's line.
 pub fn tell_orchestrator(agents: &Value, repo: &str, text: &str) -> Result<(), String> {
     let name = agent_name(repo);
     let mut all = agents.as_array().into_iter().flatten();
@@ -454,7 +453,6 @@ pub fn tell_orchestrator(agents: &Value, repo: &str, text: &str) -> Result<(), S
     prompt_agent(OsStr::new("herdr"), &name, &prompt)
 }
 
-/// `chaperone draft`: [`tell_orchestrator`] from any session.
 pub fn draft(
     machines: &Machines,
     repo: String,

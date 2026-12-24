@@ -343,7 +343,6 @@ pub struct App {
     /// The jobs not done yet, in order: the machine one pauses (true) or resumes.
     pub writing: VecDeque<Option<(String, bool)>>,
     pub repos: Option<Result<Vec<Value>, String>>,
-    /// What [`issues::read`] said of each repo.
     pub issues: HashMap<String, Value>,
     issues_read: HashMap<String, Instant>,
     /// The last accounts read, and why a later read failed.

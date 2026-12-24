@@ -122,8 +122,7 @@ pub fn commands_in(
     })
 }
 
-/// The text of the base branch's [`REPO_PROFILE`] for the repo `dir` is in,
-/// never the worktree's copy; None when it has none.
+/// Never the worktree's copy, so a PR cannot change its own profile.
 pub fn profile_text(bin: &Path, dir: &Path, deadline: Instant) -> Result<Option<String>, Error> {
     Ok(base_profile(bin, dir, deadline)?.map(|found| found.text))
 }
