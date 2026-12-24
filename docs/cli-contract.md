@@ -1236,7 +1236,7 @@ record` without a key does. After a `server_error` (Claude Code's kind for a 5xx
 a network failure such as ENOTFOUND or ECONNRESET) or `overloaded`, on a lane this agent and
 session hold on an active lease, it resumes the lane (#415), at most twice per streak: the
 `nudged` attentions since the lane's newest fact event (a gate's, as the derived attention key
-reads it) are the streak, and a fact starts a new one. It never waits: it starts `chaperone hook
+reads it, less a `lane.updated` that sets or lifts an `api: ` blocker) are the streak, and a fact starts a new one. It never waits: it starts `chaperone hook
 resume` detached (its own process group, stdin, stdout and stderr null) with the streak in
 `$CHAPERONE_RESUME`, which sleeps 60 s for the first resume and 180 s for the second
 (`$CHAPERONE_RESUME_WAIT` seconds for both, for tests and smokes), then does nothing unless the
@@ -1254,7 +1254,9 @@ prompt's first line, control characters (a pasted tab) as spaces, cut to 500 cha
 that is a slash command (a first word starting with `/` and holding no other `/`: the spawner's
 `/chaperone:lane`, not a pasted path) or starts with `Owner (` or `Owner check (` (an owner's
 answer or send-back, which records its own attention, and `merge`'s notice) or `<task-notification>` (Claude Code's notice that a background task ended) or `Chaperone (` (the
-auto-resume, recorded as `nudged`, or an answer, which it marks `read`). It is a raw count of prompts: an orchestrator prompt the orchestrate skill also records
+auto-resume, recorded as `nudged`, or an answer, which it marks `read`). Any prompt, a skipped one too, first lifts the blocker of a lane this agent and session hold when it starts with `api: ` (the
+dotfiles' `lane-failure.py` sets it when a turn ends on an API error), as one `lane.updated`: `blocker` null and, on a `blocked`
+lane, `status` `active` and `next_action` the newest handoff's (null with none). Every other blocker stays (#504). The attention is a raw count of prompts: an orchestrator prompt the orchestrate skill also records
 (`nudged`, `sent_back`, `answered`, `revived`) is counted under both types, by design. Each prompt is its own record (keyed by the lane and the time it was written), so the same text typed twice counts twice.
 Both are writes, so `DAISY_CLI_READONLY=1` refuses them as any other.
 
