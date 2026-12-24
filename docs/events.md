@@ -73,7 +73,8 @@ These rules keep every write small, single and fail-closed.
   `check record`'s flip back does. `tests` looks its key up before it runs anything. A
   `review` is the exception to "a new commit appends": a complete review by the same
   pipeline on another commit of the same tree (an amend that kept the tree) or with the same
-  `patch_id` (a clean merge or rebase onto a newer base, the lane's own diff unchanged) is
+  `patch_id` (a clean merge or rebase onto a newer base, the lane's own diff unchanged; a clean merge
+  keeps the reviewed commit's id whatever lines it moved around that diff, #524) is
   carried, not run again, as the verdict is below, under `run:<lane_id>:review:<tree>:<pipeline
   hash>:carried:<attempt>`, and `review_attempts` counts the reviews of a tree (since the
   commit's newest `attempts_waiver`).

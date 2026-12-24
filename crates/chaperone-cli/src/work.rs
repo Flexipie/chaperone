@@ -23,6 +23,7 @@ use crate::cli::{ActorArgs, Format, WorkCmd};
 use crate::explain;
 use crate::lanes;
 use crate::output::{self, CliError, Meta, Outcome};
+use crate::update;
 
 /// How long `work merged` waits for `gh pr view`.
 const FORGE_TIMEOUT: Duration = Duration::from_secs(30);
@@ -621,7 +622,8 @@ pub fn sweep_merged(
     }
     Ok(
         json!({"recorded": recorded, "open": open, "closed": closed, "skipped": skipped,
-        "errors": errors, "cleanup": cleanup::run(ledger, db)?}),
+        "errors": errors, "updates": update::run(ledger, db)?,
+        "cleanup": cleanup::run(ledger, db)?}),
     )
 }
 

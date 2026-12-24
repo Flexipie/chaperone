@@ -360,6 +360,15 @@ handoff is listed and the sweep goes on; a ledger error stops it. It prints `{re
 pr, merge_sha, done_by, told, tell_error}], open: [{work_id, pr}], closed: [..], skipped:
 [{work_id, pr, why}], errors: [{work_id, pr, error}]}`, `done_by` `already`, `sweep` or `lane`. A `sweep` entry also carries `stopped` or `stop_error`, as `work handoff` to `done` does, for the processes left running in the lane's worktree.
 
+The sweep then looks for lanes the base has left behind (#524), after the merges are recorded. For each open item past `queued` with a
+worktree here, no recorded merge and no open item below it in its stack, it fetches the clone's default branch (once per clone) and asks
+`git merge-tree` (git 2.38 on) which files conflict with the tip of the item's branch; neither the worktree nor its index is touched. A lane with
+conflicts is told through `herdr agent prompt`, as `Chaperone (update): ...` with the base commit and the files (10 at most), and takes the base in itself (the
+lane skill, "The base moved"). It is told once per base commit: the last one is kept in `<ledger>.lane-<id>.base`, written once the prompt was
+sent. It adds `updates: {told: [{work_id, base, files}], waits: [{work_id, why}], errors: [{work_id, error}]}`. `waits` is looked at again at the
+next sweep: a check of the lane runs, or its agent is busy or gone. A fetch, a git call or a prompt that fails is that lane's `errors` entry, never read as
+no conflict, and is tried again by the next sweep.
+
 The sweep then cleans up (#523), so on each machine for its own ledger's lanes: every item that is `done`, whose
 current PR has a `pr.merged` and whose `worktree_path` is still a folder here. A worktree that an open
 item also names is left to it, and items that share one are cleaned up together, reported as the one merged last. In turn, for each worktree: a linked git worktree (never the repo's main
@@ -998,7 +1007,8 @@ the lenses would only word their findings anew. The `patch_id` is read in the la
 worktree before anything runs (a diff or patch-id git cannot give is refused, `invalid_input`,
 nothing written), three lines of context and submodule pointer changes shown whatever its diff
 config or `GIT_DIFF_OPTS`, and any change to the lane's diff, whitespace or a file mode
-included, gives a new one. A commit that already has it
+included, gives a new one. A commit whose only change since the lane's newest complete review is a merge of the base with no
+conflict and no edit (its `--remerge-diff` is empty, read in the harness's checkout, where no merge driver of the lane's clone runs) keeps that review's `patch_id`, though the base changed the lines around the lane's (#524). A commit that already has it
 replays it, so flipping between commits of a tree appends nothing after the first carry. Else,
 on a pipeline whose `[limits]` holds `review_rounds` (v21: 3, 1 or more), a lane that already
 has that many fresh reviews (complete harness reviews numbered `round`, not carried; one from

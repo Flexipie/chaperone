@@ -2463,7 +2463,7 @@ fn run_review(ledger: &Ledger, db: &Path, work: i64, actor: &Actor) -> Result<Ou
     let notes = notes(&wt)?.map(|n| n.text);
     plan.require(pipeline, &required, bar.as_deref(), notes.as_deref());
     plan.not_needed = not_needed;
-    insert_patch_id(&wt, &base, &mut input)?;
+    insert_patch_id(ledger, db, &wt, &base, &mut input)?;
     let lean = review::lean(pipeline);
     if lean {
         let lines = after_review_lines(ledger, &wt, work, (&base, &files), &input.head)?;
@@ -2637,16 +2637,15 @@ fn since(
     }))
 }
 
-/// Whether the lane's only change from the commit `last` to `head` is a
-/// merge of its base, `base` the merge base: `last` is an ancestor of
-/// `head`, `base` is new since it, and every commit that is neither's is a
-/// merge of two that changes nothing outside its conflicts: each hunk of
-/// its `--remerge-diff` takes out a conflict marker. A diff git cannot make
-/// (before 2.35) or that is cut is no such merge. Read from the commits
-/// alone, never the lane's word.
 fn base_merge(dir: &Path, last: &str, base: &str, head: &str) -> Result<bool, CliError> {
+    Ok(remerge(dir, last, base, head)?.is_some_and(|diff| only_resolves(&diff)))
+}
+
+/// None for a diff git cannot make (before 2.35) or that is cut. Read from the commits alone,
+/// never the lane's word.
+fn remerge(dir: &Path, last: &str, base: &str, head: &str) -> Result<Option<String>, CliError> {
     if !ancestor(dir, last, head) || ancestor(dir, base, last) {
-        return Ok(false);
+        return Ok(None);
     }
     let not = [format!("^{last}"), format!("^{base}")];
     let range = [head, &not[0], &not[1]];
@@ -2654,7 +2653,7 @@ fn base_merge(dir: &Path, last: &str, base: &str, head: &str) -> Result<bool, Cl
     let args = [&["rev-list", "--parents"][..], &range].concat();
     let (own, cut) = harness_git(dir, &args, deadline)?;
     if cut || own.lines().any(|l| l.split(' ').count() != 3) {
-        return Ok(false);
+        return Ok(None);
     }
     let args = [
         "log",
@@ -2670,9 +2669,9 @@ fn base_merge(dir: &Path, last: &str, base: &str, head: &str) -> Result<bool, Cl
     ];
     let args = [&args[..], &range].concat();
     let Ok((diff, false)) = git::git(Path::new("git"), dir, &args, deadline, DIFF_BYTES) else {
-        return Ok(false);
+        return Ok(None);
     };
-    Ok(only_resolves(&String::from_utf8_lossy(&diff)))
+    Ok(Some(String::from_utf8_lossy(&diff).into_owned()))
 }
 
 /// Whether each file of a `-U0` `--remerge-diff` has hunks and each hunk
@@ -2795,8 +2794,31 @@ pub(crate) fn extra_lenses(
     Ok((needed, not_needed))
 }
 
-fn insert_patch_id(wt: &Path, base: &str, input: &mut RunInput) -> Result<(), CliError> {
-    let base = merge_base(wt, base, &input.head)?;
+/// A clean merge of the base keeps the reviewed `patch_id`. Merged again in the harness's
+/// checkout: the lane's clone may have a merge driver that hides a conflict.
+fn insert_patch_id(
+    ledger: &Ledger,
+    db: &Path,
+    wt: &Path,
+    base: &str,
+    input: &mut RunInput,
+) -> Result<(), CliError> {
+    let (work, head) = (input.work, input.head.clone());
+    let base = merge_base(wt, base, &head)?;
+    if let Some((last, id)) = ledger.reviewed_patch(work)? {
+        let merged = || -> Result<bool, CliError> {
+            if !ancestor(wt, &last, &head) || ancestor(wt, &base, &last) {
+                return Ok(false);
+            }
+            let checkout = lane_checkout(db, wt, work, &head, Instant::now() + CHECKOUT_TIMEOUT)?;
+            let diff = remerge(&checkout.dir, &last, &base, &head)?;
+            Ok(diff.is_some_and(|diff| diff.is_empty()))
+        };
+        if last == head || merged()? {
+            input.fields.insert("patch_id".into(), json!(id));
+            return Ok(());
+        }
+    }
     let deadline = Instant::now() + RUN_TIMEOUT;
     let id = git::patch_id(
         Path::new("git"),
@@ -2867,7 +2889,7 @@ fn run_verdict(ledger: &Ledger, db: &Path, work: i64, actor: &Actor) -> Result<O
         )??);
     };
     let key = (&*pipeline.hash, attempts);
-    insert_patch_id(&wt, &base, &mut input)?;
+    insert_patch_id(ledger, db, &wt, &base, &mut input)?;
     if let Some(stored) = verdict::replay(ledger, actor, &mut input, key, &harness)?? {
         return one(stored);
     }

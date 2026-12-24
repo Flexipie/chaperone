@@ -340,6 +340,32 @@ pub fn head(bin: &Path, wt: &Path, deadline: Instant) -> Result<String, String> 
     commit(bin, wt, "HEAD", deadline)?.ok_or_else(|| "git rev-parse: no HEAD commit".into())
 }
 
+/// Writes neither the worktree nor its index.
+pub fn conflicts(
+    bin: &Path,
+    wt: &Path,
+    base: &str,
+    head: &str,
+    deadline: Instant,
+) -> Result<Vec<String>, String> {
+    let mut cmd = command(bin, wt);
+    cmd.args(["merge-tree", "--write-tree", "--name-only", "-z"]);
+    cmd.args(["--no-messages", base, head]);
+    let done = child::run(&mut cmd, deadline, 1 << 20).map_err(|e| match e {
+        child::Failed::TimedOut => "git merge-tree: timed out".to_string(),
+        child::Failed::Spawn(e) | child::Failed::Wait(e) => format!("git merge-tree: {e}"),
+    })?;
+    match done.status.code() {
+        Some(0) => Ok(Vec::new()),
+        // The first field is the tree it wrote.
+        Some(1) => Ok(split_z(&done.out).skip(1).collect()),
+        _ => {
+            let err = String::from_utf8_lossy(&done.err);
+            Err(format!("git merge-tree: {}", err.trim()))
+        }
+    }
+}
+
 /// One call's whole output, None for a revision this clone lacks. Output
 /// past `cap` fails.
 fn whole(

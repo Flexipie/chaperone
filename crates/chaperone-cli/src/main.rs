@@ -25,6 +25,7 @@ mod slot;
 mod spec;
 mod starts;
 mod tui;
+mod update;
 mod work;
 
 use std::io::{IsTerminal, Write};
