@@ -1,8 +1,33 @@
 /// A comment a tool acts on is code.
-const DIRECTIVES: [&str; 15] = [
-    "#!", "+build", "@jsx", "@ts-", "SAFETY", "biome", "c8 ", "eslint", "go:", "istanbul", "noqa",
-    "nolint", "pragma", "prettier", "type:",
+const DIRECTIVES: [&str; 23] = [
+    "#!",
+    "+build",
+    "@jest-environment",
+    "@jsx",
+    "@ts-",
+    "@vite-ignore",
+    "@vitest-environment",
+    "SAFETY",
+    "__PURE__",
+    "biome",
+    "c8 ",
+    "coding:",
+    "coding=",
+    "eslint",
+    "fmt:",
+    "go:",
+    "istanbul",
+    "noqa",
+    "nolint",
+    "pragma",
+    "prettier",
+    "type:",
+    "webpack",
 ];
+
+fn directive(comment: &str) -> bool {
+    DIRECTIVES.iter().any(|d| comment.contains(d))
+}
 
 /// False for a language this cannot read: its change is code.
 pub fn only_comments(path: &str, before: &str, after: &str) -> bool {
@@ -23,6 +48,9 @@ fn code(path: &str, text: &str) -> Option<Vec<String>> {
     let (mut string, mut depth) = (None::<String>, 0);
     for line in text.lines() {
         let (mut kept, mut at) = (String::new(), 0);
+        if depth > 0 && directive(line) {
+            return None;
+        }
         let begins_in_string = string.is_some();
         while let Some(c) = line[at..].chars().next() {
             let rest = &line[at..];
@@ -49,13 +77,13 @@ fn code(path: &str, text: &str) -> Option<Vec<String>> {
             } else if rest.starts_with(mark) && !kept.ends_with(|c: char| !c.is_whitespace()) {
                 // Macros read a Rust doc comment: clap's help text is one.
                 let doc = rust && (rest.starts_with("///") || rest.starts_with("//!"));
-                if doc || DIRECTIVES.iter().any(|d| rest.contains(d)) {
+                if doc || directive(rest) {
                     kept += rest;
                 }
                 break;
             } else if mark == "//" && rest.starts_with("/*") {
                 let doc = rust && (rest.starts_with("/**") || rest.starts_with("/*!"));
-                if doc || DIRECTIVES.iter().any(|d| rest.contains(d)) {
+                if doc || directive(rest) {
                     return None;
                 }
                 (depth, n) = (1, 2);
@@ -168,6 +196,34 @@ mod tests {
             ("a.tsx", "<p>a // b</p>\n", "<p>a // c</p>\n"),
             ("a.ts", "q(`\n// x\n`);\n", "q(`\n// y\n`);\n"),
             ("a.ts", "// eslint-disable-next-line\na();\n", "a();\n"),
+            (
+                "a.ts",
+                "// @vitest-environment jsdom\na();\n",
+                "// @vitest-environment node\na();\n",
+            ),
+            (
+                "a.ts",
+                "/**\n * @jest-environment jsdom\n */\na();\n",
+                "/**\n * @jest-environment node\n */\na();\n",
+            ),
+            (
+                "a.ts",
+                "import(/* @vite-ignore */ u);\n",
+                "import(/* x */ u);\n",
+            ),
+            (
+                "a.ts",
+                "import(/* webpackChunkName: \"a\" */ './x');\n",
+                "import(/* webpackChunkName: \"b\" */ './x');\n",
+            ),
+            (
+                "a.ts",
+                "const a = /* @__PURE__ */ f();\n",
+                "const a = /* x */ f();\n",
+            ),
+            ("a.py", "# fmt: off\nx = 1\n", "x = 1\n"),
+            ("a.py", "# -*- coding: latin-1 -*-\nx = 1\n", "x = 1\n"),
+            ("a.py", "# coding=latin-1\nx = 1\n", "x = 1\n"),
             ("a.ts", "f('http://a')\n", "f('http://b')\n"),
             (
                 "a.py",
