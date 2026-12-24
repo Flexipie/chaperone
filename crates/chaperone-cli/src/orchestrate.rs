@@ -251,7 +251,6 @@ pub fn run(
     one(did.pop().unwrap_or_default())
 }
 
-/// Switches a repo on, or changes how it is, and returns its name.
 fn switch(
     ledger: &Ledger,
     actor: &Actor,
@@ -298,7 +297,6 @@ fn main_checkout(path: &Path) -> String {
     main.map_or_else(|| path.to_string_lossy().into_owned(), String::from)
 }
 
-/// The main checkout of `repo`, when herdr has a workspace or pane in one of its checkouts.
 fn open_checkout(repo: &str) -> Result<Option<String>, String> {
     let (workspaces, panes) = (rows("workspace")?, rows("pane")?);
     let roots = workspaces.iter().map(|w| &w["worktree"]["repo_root"]);
@@ -312,9 +310,8 @@ fn open_checkout(repo: &str) -> Result<Option<String>, String> {
     Ok(dirs.find(is).map(|dir| main_checkout(Path::new(dir))))
 }
 
-/// Runs `orchestrate` for `repo`, where work was just queued, in a process of its own: the write
-/// to the queue neither waits for it nor fails with it, and what it leaves undone `queue run`
-/// does. `checkout` is what the caller named. A repo switched off needs the owner's `yes`.
+/// Runs in a process of its own, so the queue's write neither waits for it nor fails with it;
+/// `queue run` finishes what it leaves.
 pub fn open_for_queue(
     ledger: &Ledger,
     db: &Path,
@@ -345,8 +342,6 @@ pub fn open_for_queue(
     Ok(())
 }
 
-/// Switches on the repos with queued items that nobody switched on or off. Returns those it
-/// could not.
 fn switch_on_queued(ledger: &Ledger, actor: &Actor) -> Result<Vec<Value>, CliError> {
     let repos = unwatched(ledger)?.into_iter().filter(|(_, on)| !on);
     let failed = repos.filter_map(|(repo, _)| {
@@ -356,8 +351,6 @@ fn switch_on_queued(ledger: &Ledger, actor: &Actor) -> Result<Vec<Value>, CliErr
     Ok(failed.collect())
 }
 
-/// The repos with queued items and no orchestrator session, but not those switched off, each
-/// with whether it is switched on.
 pub fn unwatched(ledger: &Ledger) -> Result<Vec<(String, bool)>, CliError> {
     let mut repos: Vec<(String, bool)> = Vec::new();
     let on = ledger.orchestrators()?;
@@ -388,8 +381,7 @@ fn wait_for_lock(db: &Path) -> Result<File, CliError> {
     }
 }
 
-/// One pass over the repos switched on and those with queued items, or only `repo`: what it did
-/// in each. Only the pass over one waits for another to end.
+/// Only a pass over one repo waits for another pass to end.
 pub fn tend(
     ledger: &Ledger,
     db: &Path,
@@ -554,7 +546,6 @@ fn start_session(
     wake(ledger, actor, o, session, prompt, open)
 }
 
-/// Hands `text` to the repo's orchestrator, and starts one for it when none is open.
 pub fn start_with(
     ledger: &Ledger,
     db: &Path,

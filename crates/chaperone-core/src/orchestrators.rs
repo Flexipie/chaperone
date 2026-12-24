@@ -81,7 +81,6 @@ impl Ledger {
         .collect()
     }
 
-    /// The repos `orchestrate --off` switched off and nobody on again.
     pub fn orchestrators_off(&self) -> Result<Vec<String>, LedgerError> {
         let mut stmt = self.conn().prepare(
             "SELECT DISTINCT json_extract(payload_json, '$.repo') COLLATE NOCASE AS name

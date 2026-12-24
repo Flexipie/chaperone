@@ -276,14 +276,12 @@ pub enum Job {
         repo: String,
         keys: Vec<String>,
         label: Option<String>,
-        /// Open the repo's orchestrator though it is switched off.
         orchestrator: bool,
     },
     Write {
         machine: Option<String>,
         repo: String,
         text: String,
-        /// Start its orchestrator when none is open.
         start: bool,
     },
     Move {
@@ -553,7 +551,6 @@ pub fn orchestrator_agent<'a>(agents: &'a Value, repo: &str) -> Option<&'a Value
     all.find(|a| a["name"] == name.as_str())
 }
 
-/// Prompts the repo's orchestrator session (#491) with the owner's line.
 pub fn tell_orchestrator(agents: &Value, repo: &str, text: &str) -> Result<(), String> {
     match orchestrator_agent(agents, repo) {
         None => {

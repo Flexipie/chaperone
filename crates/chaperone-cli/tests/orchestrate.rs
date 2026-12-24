@@ -125,7 +125,6 @@ impl Setup {
         err["error"]["message"].as_str().unwrap().into()
     }
 
-    /// `queue add` as the owner, and the end of the pass it starts by itself.
     fn queue(&self, args: &[&str]) {
         let looks = || {
             let calls = self.lines("calls").into_iter();
@@ -148,7 +147,6 @@ impl Setup {
         options.open(path).unwrap()
     }
 
-    /// The repo's workspace open in herdr, at a repo never switched on.
     fn open_in_herdr(&self) -> String {
         let root = self.path("checkout").canonicalize().unwrap();
         let root = root.display().to_string();

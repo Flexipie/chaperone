@@ -77,7 +77,8 @@ pub enum Cmd {
     /// Hand new work to the repo's orchestrator session on this machine, in
     /// your words: it drafts the issues in its terminal and files none before
     /// the owner says yes there. Refused, with the text in the error's
-    /// `details`, while that session is not open or not waiting for a prompt
+    /// `details`, while that session is not waiting for a prompt, or not open
+    /// and there is no --start
     Draft {
         /// owner/name or a path to its checkout
         #[arg(long)]

@@ -211,7 +211,7 @@ Every write except `migrate`, `hook` and `draft` also takes `--agent` and `--ses
 | `queue pause`, `queue resume` | | write |
 | `queue run` | | write, calls spawn and herdr |
 | `issues` | `[<search>] --repo <owner/name or checkout> [--limit]` | read, no cursor; calls gh or daisy-cli |
-| `draft` | `--repo <owner/name or checkout> "<text>" \| --file <path>` | write to herdr, not the ledger |
+| `draft` | `--repo <owner/name or checkout> "<text>" \| --file <path> [--start]` | write to herdr, and to the ledger only with `--start` |
 | `stats` | `--merged-since <date> \| --work <id>... [--scan-reverts]` | read (a write with `--scan-reverts`) |
 | `lanes` | `[--all] [--repo <owner/name>] [--live]` | read, unpaged; the ledger alone without `--live` |
 | `lane` | `<key or work id> [--machine <name>]` | read; a page of text unless `--format` is given |

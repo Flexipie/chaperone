@@ -1319,7 +1319,6 @@ impl App {
         off.any(|r| r.eq_ignore_ascii_case(&new.repo))
     }
 
-    /// Whether ctrl-t sends and opens the repo's orchestrator too.
     pub fn opens_orchestrator(&self) -> bool {
         let Some(Dialog::New(new)) = self.dialog.as_ref().filter(|_| !self.busy) else {
             return false;
@@ -1331,7 +1330,6 @@ impl App {
         }
     }
 
-    /// `↵` in the dialog that sends work, or with `open` ctrl-t.
     fn forward(&mut self, open: bool) -> Option<Job> {
         let Some(Dialog::New(new)) = &self.dialog else {
             return None;
