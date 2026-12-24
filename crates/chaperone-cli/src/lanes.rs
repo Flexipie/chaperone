@@ -346,6 +346,8 @@ fn row(l: &LaneRow, agents: Option<&[Value]>, github: &Value) -> Value {
         "not checked"
     };
     let seen = || format!("agent {}, no update for {q}h", agent.unwrap_or(unseen));
+    let asks_owner = next.starts_with("needs you") || agent == Some("blocked");
+    let checking = (l.progress.running_check.as_ref()).filter(|_| !asks_owner);
     let daisy_pending: Vec<&str> = (pending_reviews.iter().copied())
         .filter(|n| n.to_lowercase().contains("daisy"))
         .collect();
@@ -362,6 +364,8 @@ fn row(l: &LaneRow, agents: Option<&[Value]>, github: &Value) -> Value {
         )
     } else if w.status == "queued" {
         ("queued", String::new())
+    } else if let Some(check) = checking {
+        ("working", format!("its {check} is running"))
     } else if matches!(w.status.as_str(), "claimed" | "active") {
         if w.lease_state == "expired" {
             ("needs you", format!("lease expired, no update for {q}h"))
@@ -434,6 +438,7 @@ fn row(l: &LaneRow, agents: Option<&[Value]>, github: &Value) -> Value {
         "tracker_state": issue.as_str().map(str::to_lowercase), "next_action": w.next_action,
         "step": l.progress.step, "review_round": l.progress.review_round,
         "last_activity_at": l.progress.last_activity_at, "missing": missing,
+        "running_check": l.progress.running_check,
         "blocker": w.blocker.as_ref().filter(|_| w.status == "blocked"), "updated_at": w.updated_at,
     })
 }

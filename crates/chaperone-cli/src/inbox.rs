@@ -222,6 +222,7 @@ pub(crate) fn waits(
         return Ok(Some(("stopped", why, at)));
     }
     let held = matches!(w.status.as_str(), "claimed" | "active");
+    let held = held && lane.progress.running_check.is_none();
     Ok((held && w.lease_state == "expired").then(|| {
         let why = format!("lease expired, no update for {}h", lane.progress.quiet_h);
         (

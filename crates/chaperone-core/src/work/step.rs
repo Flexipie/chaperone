@@ -4,8 +4,8 @@
 use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
 
-use super::WorkItem;
-use crate::ledger::LedgerError;
+use super::{WorkItem, is_terminal};
+use crate::ledger::{LedgerError, running_check};
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Progress {
@@ -19,6 +19,9 @@ pub struct Progress {
     pub last_activity_at: String,
     /// Whole hours from the last activity or update to `now`.
     pub quiet_h: i64,
+    /// The check of the lane's own whose process runs now (`verify`, or a
+    /// `check run`'s kind), None for a lane that ended.
+    pub running_check: Option<String>,
 }
 
 /// Lane `w`'s progress at `now`: `merged` when its current PR merged,
@@ -73,5 +76,9 @@ pub(super) fn progress(
         review_round: Some(reviews).filter(|n| *n > 0),
         last_activity_at,
         quiet_h,
+        running_check: match is_terminal(&w.status) {
+            true => None,
+            false => running_check(conn, w.id)?,
+        },
     })
 }

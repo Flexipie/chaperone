@@ -8,6 +8,7 @@ mod common;
 use std::path::PathBuf;
 use std::process::Command;
 
+use chaperone_core::ledger::Ledger;
 use serde_json::{Value, json};
 
 const BIN: &str = env!("CARGO_BIN_EXE_chaperone");
@@ -379,6 +380,56 @@ fn the_repo_filter() {
         let err = String::from_utf8(out.stderr).unwrap();
         assert!(err.contains("repo must be owner/name, got 'r'"), "{err}");
     }
+}
+
+/// A lane idle behind its own check works, by the check's name, until the
+/// check's lock goes: past an expired lease, but not past a `needs you` it
+/// recorded or a dialog its agent shows. One never checked has no such file.
+#[test]
+fn a_lane_behind_its_own_check_works() {
+    let s = setup();
+    let lane_of = |work: i64, status: &str| {
+        let herdr = json!({"result": {"agents": [
+            {"name": format!("r-{work}"), "agent_status": status}]}});
+        let (rows, _) = s.lanes(true, (&json!({"data": {}}), 0), (&herdr, 0));
+        let r = &rows[format!("o/r#{work}")];
+        json!([r["lane"], r["why"], r["running_check"]])
+    };
+    let inbox = || s.cli("", &["inbox", "--json"])["items"].to_string();
+    let idle = json!(["needs you", "agent idle, waiting on: ?", null]);
+    let works = json!(["working", "its verify is running", "verify"]);
+    assert_eq!(lane_of(2, "idle"), idle);
+
+    let ledger = Ledger::open(&s.db).unwrap();
+    let check = |work| ledger.lock_check(&s.db, work, "verify").unwrap().unwrap();
+    let held = [2, 6, 8].map(check);
+    assert_eq!(lane_of(2, "idle"), works);
+    assert_eq!(
+        lane_of(2, "blocked"),
+        json!(["needs you", "agent blocked, waiting on: ?", "verify"])
+    );
+    let expired = "UPDATE lanes SET lease_expires_at = '2026-01-01T00:00:00.000Z' WHERE id = 2";
+    let conn = rusqlite::Connection::open(&s.db).unwrap();
+    conn.execute(expired, []).unwrap();
+    assert_eq!(lane_of(2, "idle"), works);
+    assert!(!inbox().contains("o/r#2"));
+    let page = Command::new(BIN)
+        .arg("--db")
+        .arg(&s.db)
+        .args(["lane", "2"])
+        .output();
+    let page = String::from_utf8(page.unwrap().stdout).unwrap();
+    assert!(page.contains("working   its verify is running"), "{page}");
+    assert_eq!(
+        lane_of(6, "idle"),
+        json!(["needs you", "pick a name", "verify"])
+    );
+    assert!(inbox().contains("pick a name"));
+    assert_eq!(lane_of(8, "idle"), json!(["done", "merged", null]));
+
+    drop(held);
+    assert_eq!(lane_of(2, "idle")[0], "needs you");
+    assert!(inbox().contains("lease expired"));
 }
 
 /// The page and its JSON: the live lane of a key two lanes share, the

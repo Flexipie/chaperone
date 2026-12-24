@@ -10,7 +10,7 @@ use ratatui::widgets::{Block, BorderType, Clear, Widget};
 use serde_json::Value;
 
 use super::app::{Act, App, Dialog, Issue, KEYS, New, Step, Tab, lane_id, needs_owner, repo_name};
-use super::data::{REPOS, age, count, short, str, until};
+use super::data::{REPOS, age, checks_itself, count, short, str, until, works};
 use super::theme::{ACCENT, BAD, BOLD, DIM, GOOD, NEEDS, Theme, spinner};
 use crate::inbox::span;
 
@@ -1446,6 +1446,9 @@ fn facts(out: &mut Prose, s: &LaneStory, lane: Option<&Value>) {
         "Step",
         &format!("{}{round}, last active {last}", s.progress.step),
     );
+    if let Some(check) = &s.progress.running_check {
+        out.field("Working", &format!("its {check} is running"));
+    }
     out.field("Repo", &or(&w.repo_slug));
     out.field("PR", &or(&w.pr_ref));
     if let Some(at) = &s.page.merged_at {
@@ -1561,12 +1564,11 @@ fn plan(out: &mut Prose, s: &LaneStory) {
 }
 
 fn state(waiting: Option<&Value>, lane: Option<&Value>, frame: usize) -> (&'static str, Style) {
-    let agent = lane.map_or("", |l| str(l, "agent"));
     match waiting.map(|r| (str(r, "group"), needs_owner(r))) {
         Some(("question", true)) => ("?", BOLD.fg(NEEDS)),
         Some(("ready", _)) => ("✓", BOLD.fg(GOOD)),
         Some(("blocked" | "queue", _)) => ("!", BOLD.fg(BAD)),
-        _ if agent == "working" => (spinner(frame), Style::new().fg(ACCENT)),
+        _ if lane.is_some_and(works) => (spinner(frame), Style::new().fg(ACCENT)),
         Some(_) => ("?", DIM),
         None => ("○", DIM),
     }
@@ -1701,6 +1703,9 @@ fn asks(row: &Value) -> &str {
 fn waits_for<'a>(row: &'a Value, waiting: Option<&'a Value>) -> &'a str {
     if let Some(waiting) = waiting.filter(|w| w["group"] == "blocked" || w["state"] == "open") {
         return asks(waiting);
+    }
+    if checks_itself(row) {
+        return str(row, "why");
     }
     let next = str(row, "next_action");
     let lower = next.to_lowercase();
