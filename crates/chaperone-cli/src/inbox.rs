@@ -175,7 +175,7 @@ pub fn rows(ledger: &Ledger) -> Result<Vec<Value>, CliError> {
     for o in ledger.orchestrators()? {
         if o.starts_too_often() {
             let why = format!(
-                "its orchestrator was started {} times in an hour, the most it gets: see its herdr workspace",
+                "its orchestrator was started {} times in an hour, the most it gets: see its tab in herdr",
                 o.starts
             );
             let row = json!({"group": "queue", "state": "restarting", "repo": o.repo, "why": why});

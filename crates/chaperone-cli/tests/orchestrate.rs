@@ -27,7 +27,7 @@ case "$1 $2" in
   if [ -e "$H/no-panes" ]; then echo '{"result":{}}'; exit; fi
   sed -E 's/^([^:]+)(:[^ ]+) (.*)$/{"pane_id":"\1\2","workspace_id":"\1","label":"\3"}/; s/"-"}/null}/' \
     "$H/panes" | paste -sd, - | sed 's/.*/{"result":{"panes":[&]}}/' ;;
-"pane rename") sed -i.bak "s,^$3 .*,$3 $4," "$H/panes" ;;
+"pane rename") [ -e "$H/no-mark" ] && exit 1; sed -i.bak "s,^$3 .*,$3 $4," "$H/panes" ;;
 "pane close")
   sed -i.bak "/^$3 /d" "$H/panes"
   if [ "$3" = "$(cat "$H/agent-pane" 2>/dev/null)" ]; then rm -f "$H/status"; fi ;;
@@ -287,6 +287,10 @@ fn a_start_cut_short_is_made_good_by_the_next_pass() {
     assert_eq!(s.on()["did"], "failed");
     let cut = s.holder();
     s.unset("no-pane");
+    s.set("no-mark", "");
+    assert_eq!(s.did(), "failed");
+    assert_eq!(s.lines("panes"), ["w0:p1 -"], "no tab it cannot find again");
+    s.unset("no-mark");
     assert_eq!(s.did(), "started");
     assert_ne!(s.holder(), cut);
 

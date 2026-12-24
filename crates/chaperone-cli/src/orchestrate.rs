@@ -371,7 +371,10 @@ fn start_session(
         let created = herdr(&args)?;
         let pane = created["result"]["root_pane"]["pane_id"].as_str();
         let pane = pane.ok_or("herdr tab create: no root pane in its answer")?;
-        herdr(&["pane", "rename", pane, &mark(&o.repo)])?;
+        if let Err(why) = herdr(&["pane", "rename", pane, &mark(&o.repo)]) {
+            let _ = herdr(&["pane", "close", pane]);
+            return Err(why);
+        }
         let name = agent_name(&o.repo);
         let args = ["agent", "start", &name, "--kind", "claude", "--pane", pane];
         let more = ["--timeout", "60000", "--", "--dangerously-skip-permissions"];
@@ -435,11 +438,11 @@ fn close(repo: &str) -> Result<(), String> {
         if alone && stays {
             herdr(&["tab", "create", "--no-focus", "--workspace", workspace])?;
         }
+        herdr(&["pane", "close", pane])?;
         if stays && made(p).is_some() {
             let name = repo.rsplit('/').next().unwrap_or(repo);
             herdr(&["workspace", "rename", workspace, name])?;
         }
-        herdr(&["pane", "close", pane])?;
     }
     Ok(())
 }
