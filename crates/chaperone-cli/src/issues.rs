@@ -4,6 +4,7 @@
 use std::cmp::Reverse;
 use std::ffi::OsStr;
 use std::path::Path;
+use std::thread;
 use std::time::{Duration, Instant};
 
 use chaperone_core::child;
@@ -111,10 +112,15 @@ fn github(repo: &str) -> Result<Vec<Value>, String> {
     let limit = ISSUES.to_string();
     let args = ["issue", "list", "-R", repo, "--limit", &limit, "--state"];
     let fields = "number,title,labels,assignees,createdAt,url";
-    let found = gh(&[&args[..], &["open", "--json", fields]].concat())?;
+    let (found, me) = thread::scope(|s| {
+        let me = s.spawn(|| gh(&["api", "user", "--jq", ".login"]));
+        let found = gh(&[&args[..], &["open", "--json", fields]].concat());
+        (found, me.join())
+    });
+    let me = me.unwrap_or(Err("gh api user stopped".into()));
     let found: Vec<Value> =
-        serde_json::from_str(&found).map_err(|e| format!("gh issue list: {e}"))?;
-    let me = gh(&["api", "user", "--jq", ".login"])?;
+        serde_json::from_str(&found?).map_err(|e| format!("gh issue list: {e}"))?;
+    let me = me?;
     let names = |list: &Value, field: &str| -> Vec<Value> {
         let list = list.as_array().into_iter().flatten();
         list.map(|v| v[field].clone()).collect()
