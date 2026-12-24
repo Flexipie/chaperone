@@ -1622,13 +1622,12 @@ fn run_diff(ledger: &Ledger, db: &Path, work: i64, actor: &Actor) -> Result<Outc
     let (base, files) = changed(ledger, &wt, &item, &input.head)?;
     let found = code_globs(Path::new("git"), &wt, Instant::now() + RUN_TIMEOUT)?;
     // The profile says what code is, so a changed one measures again; so
-    // does a record from before `code_lines` counted added lines only or
-    // test changes or the risk tier were read, and one of a stack's layer before its PR was
-    // based on the layer below.
-    let measure = |f: &chaperone_graph::BaseCode| format!("{}+added+tc1+risk1", f.hash);
+    // does a record from before one of these measures, and one of a stack's
+    // layer before its PR was based on the layer below.
+    let measure = |f: &chaperone_graph::BaseCode| format!("{}+added+tc1+risk1+req1", f.hash);
     let mut profile = found
         .as_ref()
-        .map_or_else(|| "added+tc1+risk1".into(), measure);
+        .map_or_else(|| "added+tc1+risk1+req1".into(), measure);
     if base.starts_with("refs/remotes/") {
         profile += &format!("+{base}");
     }
@@ -1643,6 +1642,8 @@ fn run_diff(ledger: &Ledger, db: &Path, work: i64, actor: &Actor) -> Result<Outc
     let (code, (code_lines, removed_code), test_lines) = code(&files, globs, not_code, tests);
     let asset_globs = found.as_ref().map_or(&[][..], |f| &f.assets);
     let assets = assets(&wt, &files, asset_globs, &base, &input.head)?;
+    let required = required_lenses(&wt, &files)?.into_iter();
+    let required: Vec<String> = required.map(|(name, _)| name).collect();
     let added: u64 = files.iter().filter_map(|f| f.added).sum();
     let removed: u64 = files.iter().filter_map(|f| f.removed).sum();
     input.fields = Map::from_iter([
@@ -1675,6 +1676,7 @@ fn run_diff(ledger: &Ledger, db: &Path, work: i64, actor: &Actor) -> Result<Outc
             "risk".into(),
             json!(risk(&files, &changes, found.as_ref().map(|f| &f.risk))),
         ),
+        ("required_reviews".into(), json!(required)),
     ]);
     // One row per line: the store keeps a long text's end, and a cut list
     // still reads line by line.

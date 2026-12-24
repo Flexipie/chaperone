@@ -189,6 +189,7 @@ pub enum Read {
     /// What `queue next` says on another machine.
     State(String),
     Lane(String, i64),
+    BeforeMerge(String, String),
     /// Every account, by its last reading when that is at most so many seconds old.
     Plans(u32),
 }
@@ -221,6 +222,10 @@ impl Read {
                     None => Ok(Value::Null),
                 });
                 Ok(vec![asked.map_err(|e| ErrorBody::from_cli(&e).message)?])
+            }
+            Read::BeforeMerge(pr, head) => {
+                let (ci, people) = lanes::before_merge(Some(pr), head);
+                Ok(vec![json!(ci), json!(people)])
             }
             Read::Plans(max_age) => {
                 let rows = Ledger::open(db)

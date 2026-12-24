@@ -1,6 +1,6 @@
 //! Drawing. Every row, tab and key drawn is also where a click finds it.
 
-use chaperone_core::work::LaneStory;
+use chaperone_core::work::{CI, LaneStory, Mark, MergePage, PEOPLE, Point};
 use ratatui::Frame;
 use ratatui::buffer::Buffer;
 use ratatui::layout::{Alignment, Position, Rect};
@@ -13,6 +13,7 @@ use super::app::{Act, App, Dialog, Issue, KEYS, New, Step, Tab, lane_id, needs_o
 use super::data::{REPOS, age, checks_itself, count, short, str, until, works};
 use super::theme::{ACCENT, BAD, BOLD, DIM, GOOD, NEEDS, Theme, spinner};
 use crate::inbox::span;
+use crate::lane::symbol;
 
 const WIDE: u16 = 120;
 const PROSE: usize = 100;
@@ -993,7 +994,7 @@ impl Ui<'_> {
     }
 
     fn dialog(&mut self, app: &App, dialog: &Dialog, area: Rect) -> Option<Position> {
-        let widest = if matches!(dialog, Dialog::New(_)) {
+        let widest = if matches!(dialog, Dialog::New(_) | Dialog::Merge { .. }) {
             110
         } else {
             78
@@ -1242,8 +1243,25 @@ impl Ui<'_> {
                     "",
                     "This squash-merges the PR on GitHub. It cannot be undone.",
                 );
-                out.field("Commit", short(str(handoff, "commit")));
-                out.0.extend(self.item(app, row, inner));
+                let commit = str(handoff, "commit");
+                out.field("Commit", short(commit));
+                match app.story() {
+                    Some(Ok(LaneStory {
+                        merge_page: Some(page),
+                        ..
+                    })) => before_merge(&mut out, page, commit, app.github.as_deref()),
+                    read => {
+                        let why = match read {
+                            None => "Reading what was checked".into(),
+                            Some(Ok(_)) => {
+                                "Its chaperone is older: what was checked is not shown".into()
+                            }
+                            Some(Err(why)) => format!("What was checked cannot be read: {why}"),
+                        };
+                        out.point("?".fg(NEEDS), &why, Style::new());
+                        out.0.extend(self.item(app, row, inner));
+                    }
+                }
                 (
                     format!("Merge {}{}?", str(row, "pr"), on(app, str(row, "machine"))),
                     &[(Act::Confirm, "y", "merge"), (Act::Cancel, "esc", "cancel")],
@@ -1353,9 +1371,10 @@ impl Prose {
         }
     }
 
-    fn head(&mut self, name: &'static str) {
+    fn head(&mut self, name: &str) {
         self.gap();
-        self.0.push(Line::from(Span::styled(name, BOLD.fg(ACCENT))));
+        let name = Span::styled(name.to_string(), BOLD.fg(ACCENT));
+        self.0.push(Line::from(name));
     }
 
     fn field(&mut self, label: &str, text: &str) {
@@ -1456,6 +1475,32 @@ fn page_read(app: &App) -> String {
     )
 }
 
+fn before_merge(out: &mut Prose, page: &MergePage, commit: &str, github: Option<&[Vec<Point>]>) {
+    out.strong("Who", &page.merges.said());
+    if !page.head.as_deref().is_some_and(|h| h.starts_with(commit)) {
+        let moved = "the lane handed off another commit since: esc, then m again";
+        out.point("!".fg(BAD), moved, Style::new());
+    }
+    for s in &page.sections {
+        out.head(&s.name);
+        let read = [CI, PEOPLE].iter().position(|name| *name == s.name);
+        let rows = match (read, github) {
+            (Some(_), None) => &[Point::new(Mark::Unchecked, "reading GitHub")][..],
+            (Some(at), Some(read)) => read.get(at).map_or(&s.rows[..], |rows| rows),
+            _ => &s.rows,
+        };
+        for r in rows {
+            let color = match r.mark {
+                Mark::Ok => GOOD,
+                Mark::Bad => BAD,
+                Mark::Unchecked => NEEDS,
+                Mark::Note => Color::Reset,
+            };
+            out.point(symbol(r.mark).fg(color), &r.text, Style::new());
+        }
+    }
+}
+
 fn facts(out: &mut Prose, s: &LaneStory, lane: Option<&Value>) {
     let w = &s.item;
     let or = |v: &Option<String>| v.clone().unwrap_or_default();
@@ -1475,6 +1520,8 @@ fn facts(out: &mut Prose, s: &LaneStory, lane: Option<&Value>) {
     out.field("PR", &or(&w.pr_ref));
     if let Some(at) = &s.page.merged_at {
         out.field("Merged", &format!("{} ago", age(at)));
+    } else if let Some(page) = &s.merge_page {
+        out.field("Merge", &page.merges.said());
     }
     if !s.ready {
         out.field("Not ready", &or(&s.ready_reason));

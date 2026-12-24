@@ -10,6 +10,8 @@ use crate::ledger::{Actor, Ledger, LedgerError, has_held, held_by};
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Tier {
+    /// Only as `[risk] orchestrator`: the owner merges every tier.
+    None,
     Low,
     Medium,
     High,
@@ -18,6 +20,7 @@ pub enum Tier {
 impl Tier {
     pub fn name(self) -> &'static str {
         match self {
+            Tier::None => "none",
             Tier::Low => "low",
             Tier::Medium => "medium",
             Tier::High => "high",
@@ -33,6 +36,40 @@ pub struct Risk {
     pub why: String,
     /// The highest tier an orchestrator acts on: `[risk] orchestrator`.
     pub orchestrator: Tier,
+}
+
+/// Who merges a lane: `owner` or `orchestrator`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Merges {
+    pub by: String,
+    pub why: String,
+}
+
+impl Merges {
+    pub fn said(&self) -> String {
+        let who = match self.by.as_str() {
+            "orchestrator" => "an orchestrator may merge",
+            _ => "you merge",
+        };
+        format!("{who}: {}", self.why)
+    }
+}
+
+const OWNER_ONLY: &str = "the repo's profile leaves every merge to the owner";
+
+impl Risk {
+    pub fn merges(&self) -> Merges {
+        let tier = self.tier.name();
+        let (by, why) = if self.orchestrator == Tier::None {
+            ("owner", OWNER_ONLY.into())
+        } else if self.tier > self.orchestrator {
+            ("owner", format!("{tier} risk ({})", self.why))
+        } else {
+            ("orchestrator", format!("{tier} risk ({})", self.why))
+        };
+        let by = by.into();
+        Merges { by, why }
+    }
 }
 
 /// Whether the actor is the orchestrator: declared by `by`, or by its agent
@@ -111,6 +148,9 @@ impl Ledger {
 }
 
 fn refusal(work: i64, risk: &Risk, what: &str) -> String {
+    if risk.orchestrator == Tier::None {
+        return format!("lane {work}: {OWNER_ONLY}: only the owner {what}");
+    }
     let (tier, why) = (risk.tier.name(), &risk.why);
     format!("lane {work} is {tier} risk ({why}): only the owner {what}")
 }
