@@ -301,7 +301,6 @@ fn a_daisy_doc_finding_is_not_put_off_on_lean6() {
         HEAD,
         json!({"code_lines": 1, "changes_code": true, "uncounted_files": 0}),
     );
-    // As recorded before items had a state.
     lane.run("tidy", HEAD, json!({"items": []}));
     assert_eq!(lane.ready(HEAD), denied("tidy_done", &["tidy.open"]));
 

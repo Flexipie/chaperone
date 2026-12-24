@@ -2,10 +2,9 @@
 # selectable with `work claim --pipeline <id>`. It is lean5 (lean4.toml says why each of its
 # rules is there) with a tidy step before the review: one session rules on each comment the
 # change adds, one finds the docs, agent rules and doc comments it made false, and the lane gets
-# both as one list. A second pass, after the review, reads only what no pass has. Each item is
-# fixed or kept with a reason before the lane is ready, as is each comment or doc finding of a
-# review (#521); what is added after the second pass is listed for the owner. Its review is also asked for a helper that already
-# does what an added function does. Measured on the change #483 names, 2026-12-24: Haiku found
+# both as one list. Each item and each comment or doc finding of a review is fixed or kept with a
+# reason before the lane is ready (#521); a second pass reads what the first did not. Its review
+# is also asked for a helper that already does what an added function does. Measured on the change #483 names, 2026-12-24: Haiku found
 # 17 or more of its 21 comment findings in each of 3 runs, Sonnet both stale docs in most runs,
 # Haiku at most one. The step's median was 61 s over 17 runs, 52 to 78 s but for one of 146 s, so
 # it does not always meet #483's one minute; `tidy_timeout` is the bound on a session.

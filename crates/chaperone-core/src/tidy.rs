@@ -1,5 +1,4 @@
-//! `verify`'s tidy step on a pipeline that names the two tidy checks (#483): what it lists
-//! holds the lane until it is fixed or kept with a reason (#521).
+//! Holds the lane until each tidy item is fixed or kept with a reason (#521).
 
 use std::collections::BTreeSet;
 use std::io;
@@ -19,7 +18,7 @@ use crate::work::Mark;
 pub const CHECK: &str = "tidy";
 const COMMENTS: &str = "tidy_comments";
 const DOCS: &str = "tidy_docs";
-/// The limit on the passes that start sessions; what is added after the last is the owner's to read.
+/// What is added after the last pass is the owner's to read.
 pub const PASSES: &str = "tidy_passes";
 
 pub fn plan(pipeline: &Pipeline) -> Result<Option<[Planned<'_>; 2]>, String> {
@@ -32,15 +31,12 @@ pub fn plan(pipeline: &Pipeline) -> Result<Option<[Planned<'_>; 2]>, String> {
     ]))
 }
 
-/// What the lane's tidy steps so far say, oldest first.
 #[derive(Default)]
 pub struct Past {
     pub passes: i64,
-    /// The commit the docs session last read.
     pub docs_at: Option<String>,
     items: Vec<Item>,
     seen: BTreeSet<String>,
-    /// The newest one.
     pub newest: Option<Recorded>,
 }
 
@@ -79,7 +75,6 @@ pub fn past(ledger: &Ledger, work: i64) -> Result<Past, LedgerError> {
     Ok(past)
 }
 
-/// The list `key` of a tidy step, empty where it has none.
 pub fn listed<T: DeserializeOwned>(p: &Payload, key: &str) -> Result<Vec<T>, LedgerError> {
     let list = p.rest.get(key).cloned().unwrap_or(json!([]));
     Ok(serde_json::from_value(list).map_err(io::Error::other)?)
@@ -109,8 +104,7 @@ pub fn defers(reason: &str) -> bool {
     later || off.iter().any(|o| said.contains(o))
 }
 
-/// The rows on the lane's comments and docs, for the PR body and the merge page: what was
-/// fixed, what was kept and why, what is open and what nothing checked.
+/// The rows on the lane's comments and docs, for the PR body and the merge page.
 pub fn page(ledger: &Ledger, work: i64, head: &str) -> Result<Vec<(Mark, String)>, LedgerError> {
     let mut out = Vec::new();
     let mut fixed = 0;
@@ -184,13 +178,10 @@ pub struct Item {
     pub text: String,
     pub why: String,
     pub was: String,
-    /// How often the file held `was` when it was listed.
     #[serde(default = "one_copy")]
     pub copies: usize,
-    /// How many trailers named its path and line before it was listed.
     #[serde(default)]
     pub trailers: usize,
-    /// The lane's reason for keeping it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub kept: Option<String>,
 }
@@ -232,8 +223,7 @@ fn marks(path: &str) -> Option<(&'static str, &'static [(&'static str, &'static 
     }
 }
 
-/// Whether a review thread on `path`, whose diff ends at the line it is on, is about a doc or a
-/// comment.
+/// `hunk` ends at the line the thread is on (GitHub's diffHunk).
 pub fn on_wording(path: &str, hunk: &str) -> bool {
     let line = hunk.lines().last().unwrap_or_default();
     let line = line.get(1..).unwrap_or_default().trim_start();
@@ -434,22 +424,16 @@ fn read(dir: &Path, path: &str) -> Option<String> {
     inside.then(|| std::fs::read_to_string(at).ok()).flatten()
 }
 
-/// What [`record`] reads of the lane's commit.
 pub struct Change<'a> {
-    /// Its checkout.
     pub dir: &'a Path,
     pub facts: &'a Facts,
-    /// What the repo writes about comments.
     pub rules: &'a str,
-    /// The diff the docs session has not read; none when there is nothing for it.
     pub unread: Option<&'a str>,
-    /// The lane's `Tidy-kept` trailers, newest first, each `<path>:<line> <why>`.
+    /// The lane's `Tidy-kept` trailers, newest first.
     pub kept: &'a [String],
 }
 
-/// The sessions of one pass, none without `agents`, on the comments no pass ruled on and the diff
-/// the docs session has not read; then where each item of every pass stands on the commit. `ran`,
-/// or `skipped` with `reason` `no_answer` when a session gave none.
+/// `ran`, or `skipped` with `reason` `no_answer` when a session gave none.
 #[allow(clippy::too_many_arguments)]
 pub fn record(
     ledger: &Ledger,
@@ -627,7 +611,6 @@ fn joined<'a>(lines: impl Iterator<Item = &'a str>) -> String {
     lines.map(str::trim).collect::<Vec<_>>().join("\n")
 }
 
-/// How often `text` holds the whole lines `was`.
 fn copies(text: &str, was: &str) -> usize {
     let (lines, was): (Vec<_>, Vec<_>) =
         (text.lines().map(str::trim).collect(), was.lines().collect());

@@ -333,7 +333,7 @@ pub struct LaneFinding {
 }
 
 impl LaneFinding {
-    /// Only a comment or doc edit answers it: the lane fixes it or says why it is wrong (#521).
+    /// Its fix is a comment or doc edit, not code (#521).
     pub fn wording(&self) -> bool {
         let light = ["nit", "convention"].contains(&self.severity.as_str());
         let of_docs = (light || self.check == "pr_review")
@@ -1918,7 +1918,6 @@ pub(crate) fn findings_where(
     Ok(rows.collect::<Result<_, _>>()?)
 }
 
-/// Whether the pipeline of lane `id` has the tidy step.
 pub(crate) fn tidies(conn: &Connection, id: i64) -> Result<bool, LedgerError> {
     let sql = "SELECT pipeline_id FROM lanes WHERE id = ?1";
     let id: Option<String> = conn.query_row(sql, [id], |r| r.get(0))?;

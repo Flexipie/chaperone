@@ -445,7 +445,6 @@ pub fn fill(page: &mut MergePage) {
     }
 }
 
-/// The unresolved threads of review bots on a doc or a comment of the open PR `pr`.
 pub fn bot_wording(pr: &str) -> Result<Vec<String>, String> {
     let pr = read_pr(Some(pr))?;
     let threads = &pr["reviewThreads"];

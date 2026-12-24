@@ -539,7 +539,8 @@ pipeline whose `plan_answer_all` limit is 0 (lean1, #377) only an `open` `blocke
 can tell a noisy lens from a lane that did not read the finding. It appends a
 `finding.updated` that keeps the finding's status and carries `label`: `wrong` (it does not
 hold), `intentional` (real, left as it is on purpose) or `did_not_matter` (real, not worth a
-change), with `--reason` as for `dispute`. Only from a session that has held the lane, on an
+change), with `--reason` as for `dispute`. On lean6 a comment or doc finding takes no `did_not_matter`, and no
+reason that only puts it off (#521). Only from a session that has held the lane, on an
 `open` finding of a harness review whose severity does not block, or (#349) an `open` finding of
 any severity of a daisy `pr_review`. Either takes `fixed` too (fixed in the lane): on a harness
 review's (#418) only with `--commit`, the commit that fixed it, 7 to 40 lowercase hex digits, which
@@ -1321,7 +1322,7 @@ list`'s with `check` `review` and `blocks`), oldest first, each `{event, key, se
 body, path, line, why}` (`why` the why of the newest ruling on it, the verifier's or a recheck's, else the reason of
 its newest move, else null: a lean review's own finding has only its body), at
 most 20, and `more`, the count of the rest, when there are more, and `nits` (above, each
-`{event, key, title, body, path, line}`) when it raised some.
+`{event, key, title, body, path, line}`), every comment or doc finding of the lane still without an outcome, when there are some.
 A step's `elapsed_ms` is its event's own (events.md, `producer`) when it wrote one, plus that
 event's `checkout_ms` when the step built the harness's checkout, and for a replay the
 milliseconds this `verify` spent on it; the top-level `elapsed_ms` is the whole round's.
@@ -1351,7 +1352,7 @@ session's claim and its evidence file count), the lane's tokens as `stats` total
 input, cache write, cache read and output, `unknown` for a kind no CLI reported, and the session
 count; `none recorded` with no usage), and, as open, the findings of every complete harness
 review of the lane, whichever round raised them (#326), that still block, under `Blocking findings
-still open:`, then those open, verified or disputed that do not block: severity, title, path and line, then the lane's outcome and reason (`finding
+still open:`, then those open, verified or disputed that do not block (on lean6 not the comment and doc findings, which the `Comments and docs` line counts as fixed or lists with the reason each was kept): severity, title, path and line, then the lane's outcome and reason (`finding
 label`), or `no outcome given` for one with none, a verified or disputed one followed by its
 status and newest reason in brackets when that move gave one. Each key shows once, its newest copy deciding (a lens raises the same
 point again under the same key, so a settled newer copy settles it), and a verifier `same_as`

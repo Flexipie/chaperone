@@ -1,5 +1,3 @@
-//! Whether a change to a source file is only to its comments (#521).
-
 const C_LIKE: [&str; 18] = [
     "c", "cc", "cjs", "cpp", "cs", "cts", "dart", "go", "h", "java", "js", "jsx", "kt", "mjs",
     "mts", "swift", "ts", "tsx",
@@ -16,7 +14,7 @@ pub fn only_comments(path: &str, before: &str, after: &str) -> bool {
     code(before).is_some_and(|b| Some(b) == code(after))
 }
 
-/// The lines of `text` without its comments, blank ones dropped, and each line inside a string whole.
+/// `text` without its comments, each line inside a string whole.
 fn code(path: &str, text: &str) -> Option<Vec<String>> {
     let ext = path.rsplit('.').next().unwrap_or_default();
     let rust = ext == "rs";
@@ -26,7 +24,6 @@ fn code(path: &str, text: &str) -> Option<Vec<String>> {
         _ => return None,
     };
     let (mut out, mut fence) = (Vec::new(), false);
-    // What ends the string that is open, and how many block comments are.
     let (mut string, mut depth) = (None::<String>, 0);
     for line in text.lines() {
         let (mut kept, mut at) = (String::new(), 0);
@@ -73,7 +70,6 @@ fn code(path: &str, text: &str) -> Option<Vec<String>> {
             kept += &rest[..n];
             at += n;
         }
-        // Only these run past the end of a line.
         let long = |end: &String| rust || end.len() == 3 || end == "`";
         string = string.filter(long);
         let kept = match begins_in_string || string.is_some() {
@@ -87,7 +83,6 @@ fn code(path: &str, text: &str) -> Option<Vec<String>> {
     Some(out)
 }
 
-/// The string `rest` opens, by what ends it, and the bytes to step over.
 fn opens(rest: &str, rust: bool, before: Option<char>) -> (Option<String>, Option<usize>) {
     if rust {
         let hashes = rest.bytes().skip(1).take_while(|b| *b == b'#').count();
@@ -97,7 +92,6 @@ fn opens(rest: &str, rust: bool, before: Option<char>) -> (Option<String>, Optio
             return (Some(format!("\"{}", "#".repeat(hashes))), Some(hashes + 2));
         }
         if let Some(after) = rest.strip_prefix('\'') {
-            // A char, else a lifetime.
             let from = if after.starts_with('\\') { 2 } else { 1 };
             let end = after
                 .char_indices()

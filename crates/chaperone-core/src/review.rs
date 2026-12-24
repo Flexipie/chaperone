@@ -1942,8 +1942,7 @@ pub fn replay(
     Ok(Ok(None))
 }
 
-/// The [`required`] lenses of a [`lean`] `plan` that ran, as they are now, in no complete
-/// review of lane `work`: a fix named their files, or their rule landed, after its review.
+/// The required lenses no complete review of `work` ran as they are now: a fix or a new rule came after it.
 fn missing<'a>(
     ledger: &Ledger,
     work: i64,

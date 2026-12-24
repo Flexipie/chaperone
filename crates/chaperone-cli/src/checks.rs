@@ -564,7 +564,6 @@ const RULE_FILES: [&str; 8] = [
     "docs/CONTRIBUTING.md",
 ];
 
-/// [`run_tidy`] as `verify`'s row, none when it had nothing new to do, and where it stops.
 fn tidy_step(
     ledger: &Ledger,
     db: &Path,
@@ -603,8 +602,7 @@ fn tidy_step(
     Ok((Some(row), stopped))
 }
 
-/// The lane's first tidy pass, or with `second` a later one while the pipeline allows it, on what
-/// no pass has read; none when `second` has nothing to read. A step on the same commit replays.
+/// A step on the same commit replays its newest pass.
 fn run_tidy(
     ledger: &Ledger,
     db: &Path,
@@ -670,8 +668,7 @@ fn run_tidy(
     Ok(Some(recorded??))
 }
 
-/// The lane's diff since `last`, the commit the docs session read; the whole one with none or
-/// after a rebase, and none when only comments changed since.
+/// The diff since `last`, the docs session's commit; the whole one after a rebase.
 fn unread_by_docs(
     dir: &Path,
     last: Option<&str>,
@@ -691,7 +688,6 @@ fn unread_by_docs(
     Ok(Some(diff).filter(|d| !d.is_empty()))
 }
 
-/// Whether `path` is the same at both commits but for its comments.
 fn same_code(dir: &Path, from: &str, head: &str, path: &str) -> bool {
     let at = |sha: &str| {
         let args = ["show", "--end-of-options", &format!("{sha}:{path}")];
@@ -726,7 +722,6 @@ fn no_answer(p: &Value) -> Vec<&str> {
         .collect()
 }
 
-/// The lane's comment and doc findings with no outcome.
 fn wording_open(ledger: &Ledger, work: i64) -> Result<Vec<Value>, CliError> {
     let found = ledger.lane_findings(work)?.into_iter();
     let open = found.filter(|f| f.wording() && f.status == "open" && f.outcome.is_none());
@@ -1827,8 +1822,7 @@ fn risk(files: &[ChangedFile], changes: &[Value], rules: Option<&RiskRules>) -> 
     }
 }
 
-/// Whether `git diff` from `from` to `head` changes no code but comments and the files `tests`
-/// names; a diff that fails or is cut changes some.
+/// A diff that fails or is cut changes some.
 fn no_code_since(
     wt: &Path,
     from: &str,

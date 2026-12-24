@@ -3594,7 +3594,6 @@ fn a_tidy_item_holds_the_lane_until_it_is_fixed_or_kept() {
     assert_eq!(open(&out), Some(1), "{out}");
     assert_eq!(lane.prompts("# Tidy: ").len(), 2);
 
-    // The second pass, after the review, is shown only what no pass has ruled on.
     let kept = "Tidy-kept: lib.rs:1 a is still the first line";
     script(
         &lane,
@@ -3623,8 +3622,6 @@ fn a_tidy_item_holds_the_lane_until_it_is_fixed_or_kept() {
     assert_eq!(lane.handoff().0, 0);
 }
 
-/// The same words elsewhere in the file hold no fixed item open, and a reason given to one item
-/// keeps no later one listed at the same line.
 #[test]
 fn a_tidy_item_is_settled_by_its_own_fix_or_reason() {
     let runs = |found: Value| tidied(found, json!([]), json!([]));
