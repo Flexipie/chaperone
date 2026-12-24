@@ -3,7 +3,7 @@
 mod common;
 
 use chaperone_core::checks::{AskInput, AttentionInput, MergedInput};
-use chaperone_core::ledger::{Actor, Evidence, Ledger, Refusal};
+use chaperone_core::ledger::{Actor, EventKind, Evidence, Ledger, Mutation, Refusal};
 use chaperone_core::queue::{Elsewhere, LaneThere, Mark, QueueAdd, QueueItem, QueuedThere, Stop};
 use chaperone_core::work::{ClaimInput, CreateInput, HandoffInput, UpdateInput};
 use common::{actor, assert_consistent};
@@ -412,6 +412,16 @@ fn release(ledger: &Ledger, session: &str) {
     decided.unwrap().unwrap();
 }
 
+fn plan(ledger: &Ledger, approach: &str) {
+    let body = format!("## slice 1: t  (o/p#1)\ndone when: it works\n\n{approach}\n");
+    let (who, key) = (actor("q"), "o/p#1");
+    let written = match ledger.spec_get(key, None).unwrap() {
+        Ok(_) => ledger.spec_update(&who, key, &body, "w", None, None, false),
+        Err(_) => ledger.spec_create(&who, key, None, &body, None, false),
+    };
+    written.unwrap().unwrap();
+}
+
 fn work_item(ledger: &Ledger) -> i64 {
     let input = CreateInput {
         title: "t".into(),
@@ -470,6 +480,8 @@ fn a_plan_the_owner_refuses_is_planned_again_until_a_yes() {
     assert_eq!(planning, "planning");
     assert!(why.contains("was not approved"), "{why}");
 
+    plan(&ledger, "keep the rows");
+    assert_eq!(stage(&ledger).0, "planning", "not asked about yet");
     let second = ask(&ledger, work, "question.one_way", "Drop the table?");
     assert_ne!(second, first, "the same words about a changed plan");
     let retried = ask(&ledger, work, "question.one_way", "Drop the table?");
@@ -478,6 +490,33 @@ fn a_plan_the_owner_refuses_is_planned_again_until_a_yes() {
     answer(&ledger, second, "Yes, go");
     assert_eq!(stage(&ledger), ("ready", String::new()));
     assert_consistent(&path);
+}
+
+#[test]
+fn a_no_to_any_one_way_question_holds_the_item() {
+    let (_dir, _path, ledger, session) = planned_repo();
+    let work = work_item(&ledger);
+    plan(&ledger, "drop it, then backfill");
+    let drop = ask(&ledger, work, "question.one_way", "Drop the table?");
+    let fill = ask(&ledger, work, "question.one_way", "Run the backfill?");
+    release(&ledger, &session);
+    answer(&ledger, drop, "No, keep it");
+    answer(&ledger, fill, "Yes");
+    let refused = |why: &str| {
+        let (planning, waits) = stage(&ledger);
+        assert_eq!(planning, "planning", "{why}");
+        assert!(waits.contains(&format!("question {drop}")), "{waits}");
+    };
+    refused("the later yes was to something else");
+    let late = ask(&ledger, work, "question.one_way", "Send the mails?");
+    answer(&ledger, late, "Yes");
+    refused("the plan is still the one they refused");
+
+    plan(&ledger, "keep it, and backfill");
+    refused("nobody approved the changed plan");
+    let changed = ask(&ledger, work, "question.one_way", "Backfill only?");
+    answer(&ledger, changed, "Yes");
+    assert_eq!(stage(&ledger).0, "ready");
 }
 
 #[test]
@@ -546,7 +585,7 @@ fn a_finished_issue_is_not_queued_or_opened_again() {
     let ended = ledger.work_cancel(&actor("w"), work, None, None, None, false);
     ended.unwrap().unwrap();
     let why = |what: &str| {
-        format!("o/p#1 is finished: work item {work} is {what}; follow-up work needs a new issue")
+        format!("o/p#1 is finished: work item {work} {what}; follow-up work needs a new issue")
     };
     let again = |what: &str| {
         assert_eq!(
@@ -561,15 +600,72 @@ fn a_finished_issue_is_not_queued_or_opened_again() {
                 .ends_with("needs a new issue")
         );
     };
-    again("merged");
+    again("is merged");
     assert_eq!(status(), "cancelled");
 
     let conn = rusqlite::Connection::open(&path).unwrap();
     conn.execute("UPDATE lanes SET status = 'done'", [])
         .unwrap();
-    again("done");
+    again("is done");
     assert_eq!(status(), "done");
     assert!(ledger.queue().unwrap().items.is_empty());
+}
+
+#[test]
+fn a_cancelled_lane_that_was_reviewed_is_not_queued_or_opened_again() {
+    for check in ["review", "local_review", "pr_review", "diff"] {
+        let (_dir, _path, ledger, _) = planned_repo();
+        let work = work_item(&ledger);
+        claim(&ledger, work);
+        let ran = serde_json::json!({"check": check, "outcome": "ran", "head_sha": "abc1234",
+            "producer": {"kind": "harness", "bin": "chaperone", "version": "0"}, "findings": []});
+        let ran = Mutation::Event {
+            kind: EventKind::CheckFinished,
+            lane_id: Some(work),
+            spec_id: None,
+            payload: serde_json::from_value(ran).unwrap(),
+        };
+        common::committed(ledger.apply(&actor("9"), None, common::AT, ran).unwrap());
+        let ended = ledger.work_cancel(&actor("w"), work, None, None, None, false);
+        ended.unwrap().unwrap();
+
+        let added = add(&ledger, "o/p#1", &[]);
+        let reopened = ledger.queue_reopen(&actor("q"), "o/p#1").unwrap();
+        let status = ledger.work_get(work, common::AT).unwrap().unwrap().status;
+        if check == "diff" {
+            added.unwrap();
+            reopened.unwrap();
+            assert_eq!(status, "queued", "never reviewed");
+            continue;
+        }
+        let why = format!(
+            "o/p#1 is finished: work item {work} was reviewed; follow-up work needs a new issue"
+        );
+        assert_eq!(added.unwrap_err().to_string(), why, "{check}");
+        assert_eq!(reopened.unwrap_err().to_string(), why, "{check}");
+        assert_eq!(status, "cancelled", "{check}");
+    }
+}
+
+#[test]
+fn a_lane_cancelled_by_its_handoff_opens_again_with_its_old_questions_closed() {
+    let (_dir, _path, ledger, _) = planned_repo();
+    let work = work_item(&ledger);
+    let old = ask(&ledger, work, "question.scope", "Both screens?");
+    claim(&ledger, work);
+    let cancelled = HandoffInput {
+        summary: "s".into(),
+        status: Some("cancelled".into()),
+        next_action: Some("none".into()),
+        ..HandoffInput::default()
+    };
+    let handed = ledger.work_handoff(&actor("w"), work, &cancelled, None, None, false);
+    handed.unwrap().unwrap();
+    add(&ledger, "o/p#1", &[]).unwrap();
+    ledger.queue_reopen(&actor("q"), "o/p#1").unwrap().unwrap();
+    assert!(ledger.questions(None).unwrap().is_empty());
+    let late = ledger.question_answer(&agent("owner"), None, old, "Yes");
+    assert!(late.unwrap().is_err());
 }
 
 #[test]

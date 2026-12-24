@@ -1458,9 +1458,9 @@ pub struct LabelArgs {
 #[derive(Subcommand, Debug)]
 pub enum QueueCmd {
     /// Put an issue at the end of the queue. Refused when it is in the queue,
-    /// a lane has it, or its work item is done or merged. A repo with no
-    /// orchestrator gets one, as `orchestrate` starts it, without this waiting
-    /// for it: `inbox` shows a repo that has none
+    /// a lane has it, or its work item is done, merged or was reviewed. A repo
+    /// with no orchestrator gets one, as `orchestrate` starts it, without this
+    /// waiting for it: `inbox` shows a repo that has none
     Add {
         /// owner/repo#N, or a tracker key (TEAM-123)
         key: String,

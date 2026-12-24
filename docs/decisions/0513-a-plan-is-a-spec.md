@@ -32,5 +32,7 @@ Nothing new is stored but the owner's word on an item (`queue.marked`).
   refused its plan, or it is marked `--approve` and not yet approved.
 - Taken out and queued again, an issue is planned again: its old plan is there to start from, its old questions are
   closed.
-- A finished issue is not queued again. Its lane would go on with the first one's review and verdict, so follow-up work
-  gets a new issue.
+- A finished issue is not queued again, nor one whose cancelled lane was already reviewed (the owner's decision,
+  2026-12-25). Its lane would go on with the first one's review and verdict, so follow-up work gets a new issue. A
+  cancelled lane that was never reviewed reopens, with its old questions closed.
+- A no to any one-way question holds the item, until the plan has changed and the owner was asked about it again.

@@ -26,7 +26,7 @@ const OWNERS: &str = "(json_extract(q.payload_json, '$.by') = 'owner'
 pub(crate) const CLOSED: &str = "(EXISTS (SELECT 1 FROM lanes WHERE id = q.lane_id
       AND status IN ('done', 'cancelled'))
     OR EXISTS (SELECT 1 FROM events WHERE lane_id = q.lane_id AND id > q.id
-      AND kind = 'lane.cancelled'))";
+      AND kind = 'lane.reopened'))";
 pub(crate) const ASKED: &str =
     "q.kind = 'attention.recorded' AND json_extract(q.payload_json, '$.type') = 'asked'";
 
@@ -50,6 +50,8 @@ pub struct Question {
 
 #[derive(Clone, Debug, Serialize)]
 pub struct Answer {
+    #[serde(skip)]
+    pub(crate) id: i64,
     pub text: String,
     pub by: String,
     pub at: String,
@@ -78,7 +80,7 @@ impl Ledger {
                     EXISTS (SELECT 1 FROM events WHERE lane_id = q.lane_id AND id > a.id
                       AND kind = 'attention.recorded'
                       AND json_extract(payload_json, '$.type') = 'read'
-                      AND json_extract(payload_json, '$.answers') = q.id), {OWNERS}
+                      AND json_extract(payload_json, '$.answers') = q.id), {OWNERS}, a.id
              FROM lanes l JOIN events q ON q.lane_id = l.id AND {ASKED}
              LEFT JOIN events a ON a.id = {ANSWER}
              WHERE NOT {CLOSED}
@@ -103,6 +105,7 @@ impl Ledger {
                 Some(a) => {
                     let a = json(&a)?;
                     Some(Answer {
+                        id: r.get(10)?,
                         text: text(&a, "note").unwrap_or_default(),
                         by: text(&a, "by").unwrap_or_default(),
                         at: r.get(6)?,

@@ -54,7 +54,7 @@ Explore agent. `<why>` and `<text>` are one line each, at most 500 characters.
   "<what to do>"`. Only the owner can: decide without `--tell`.
 - **`merged:<work id>:<PR>`**: an earlier session merged it and did not say why. Check why it was safe, then decide.
 - **`queued:...`**: plan it, then release it ("Plan a queued issue", below).
-- **`replan:<question>`**: the owner did not approve that plan. Change it as their answer says and ask for approval again; the
+- **`replan:<question>`**: the owner did not approve that plan. Change it in the spec as their answer says, then ask for approval again; the
   thing closes by itself. They want it dropped: `chaperone queue remove <key>`.
 
 ## Plan a queued issue

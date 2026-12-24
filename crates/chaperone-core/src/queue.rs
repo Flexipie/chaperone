@@ -5,7 +5,7 @@
 use std::collections::{BTreeMap, HashMap};
 use std::convert::Infallible;
 
-use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
+use rusqlite::{Connection, OptionalExtension, Row, Transaction, TransactionBehavior, params};
 use serde::Serialize;
 use serde_json::{Value, json};
 
@@ -69,6 +69,9 @@ pub struct QueueItem {
     pub added_at: String,
     /// The parent key of the spec that has a slice for it.
     pub spec: Option<String>,
+    /// The events of that spec's versions.
+    #[serde(skip)]
+    planned: Vec<i64>,
     /// Starts that failed, and why the last one did.
     pub failed: u32,
     pub error: Option<String>,
@@ -214,6 +217,11 @@ const NO_PROMPT: &str = "l.status = 'claimed' AND l.last_heartbeat_at IS l.claim
 const MERGED: &str = "EXISTS (SELECT 1 FROM events WHERE lane_id = lanes.id AND kind = 'pr.merged'
     AND lower(json_extract(payload_json, '$.pr')) = lower(lanes.pr_ref))";
 
+const REVIEWED: &str = "(status IN ('queued', 'cancelled') AND EXISTS (SELECT 1 FROM events
+    WHERE lane_id = lanes.id AND kind = 'check.finished'
+      AND json_extract(payload_json, '$.check') IN ('review', 'local_review', 'pr_review')
+      AND json_extract(payload_json, '$.outcome') = 'ran'))";
+
 /// The repo of a `lanes` row.
 pub(crate) const LANE_REPO: &str = "coalesce(repo_slug, CASE source WHEN 'github'
     THEN substr(source_id, 1, instr(source_id, '#') - 1) END)";
@@ -298,7 +306,7 @@ impl Ledger {
                 "{key} has no plan: record it first, `chaperone spec create --parent {key} --file <plan>`"
             )));
         }
-        let asked = approval(&self.questions(None)?, item).is_some();
+        let asked = approvals(&self.questions(None)?, item).next().is_some();
         Ok((!asked && self.marked(item, Mark::Approve)?).then(|| {
             format!(
                 "the owner wants to approve the plan of {key}, and was not asked since it was queued: \
@@ -336,7 +344,7 @@ impl Ledger {
         }
         if off.iter().any(|r| r.eq_ignore_ascii_case(&item.repo)) {
             let unasked =
-                approval(questions, item).is_none() && self.marked(item, Mark::Approve)?;
+                approvals(questions, item).next().is_none() && self.marked(item, Mark::Approve)?;
             let why = "you approve its plan first, and its orchestrator is off: `chaperone orchestrate` \
                        or `chaperone queue direct`";
             return Ok(unasked.then(|| ("planning", why.into())));
@@ -542,27 +550,22 @@ impl Ledger {
         let mut items = tx
             .prepare(&format!(
                 "SELECT key, repo, label, agent, after_json, added_at, failed, error,
-                   (SELECT external_key FROM specs WHERE id = ({spec}))
+                   (SELECT external_key FROM specs WHERE id = ({spec})),
+                   (SELECT json_group_array(event_id) FROM spec_versions WHERE spec_id = ({spec}))
                  FROM queue_items ORDER BY pos"
             ))?
             .query_map([], |r| {
-                let after: String = r.get(4)?;
                 Ok(QueueItem {
                     key: r.get(0)?,
                     repo: r.get(1)?,
                     label: r.get(2)?,
                     agent: r.get(3)?,
-                    after: serde_json::from_str(&after).map_err(|e| {
-                        rusqlite::Error::FromSqlConversionFailure(
-                            4,
-                            rusqlite::types::Type::Text,
-                            e.into(),
-                        )
-                    })?,
+                    after: json_list(r, 4)?,
                     added_at: r.get(5)?,
                     failed: r.get(6)?,
                     error: r.get(7)?,
                     spec: r.get(8)?,
+                    planned: json_list(r, 9)?,
                     stage: "ready",
                     waiting: None,
                 })
@@ -723,10 +726,7 @@ impl QueueItem {
     }
 }
 
-fn of_key<'a>(
-    questions: &'a [Question],
-    key: &'a str,
-) -> impl DoubleEndedIterator<Item = &'a Question> {
+fn of_key<'a>(questions: &'a [Question], key: &'a str) -> impl Iterator<Item = &'a Question> {
     let of = move |q: &&Question| {
         q.key
             .as_deref()
@@ -735,22 +735,36 @@ fn of_key<'a>(
     questions.iter().filter(of)
 }
 
-fn approval<'a>(questions: &'a [Question], item: &'a QueueItem) -> Option<&'a Question> {
-    of_key(questions, &item.key).rfind(|q| {
+fn approvals<'a>(
+    questions: &'a [Question],
+    item: &'a QueueItem,
+) -> impl Iterator<Item = &'a Question> {
+    of_key(questions, &item.key).filter(|q| {
         q.reason.as_deref() == Some("question.one_way")
             && (q.answer.as_ref()).is_none_or(|a| a.at >= item.added_at)
     })
 }
 
+/// A no holds the item until the plan has changed since and the owner was asked about it again.
 pub fn refused_plan<'a>(questions: &'a [Question], item: &'a QueueItem) -> Option<&'a Question> {
-    approval(questions, item).filter(|q| {
+    let newest = approvals(questions, item).map(|q| q.id).max();
+    let settled = item.planned.iter().filter(|v| newest > Some(**v)).max();
+    approvals(questions, item).find(|q| {
         q.answer.as_ref().is_some_and(|a| {
             let first = a
                 .text
                 .split(|c: char| !c.is_alphanumeric())
                 .find(|w| !w.is_empty());
-            !first.is_some_and(|w| APPROVES.iter().any(|y| w.eq_ignore_ascii_case(y)))
+            settled < Some(&a.id)
+                && !first.is_some_and(|w| APPROVES.iter().any(|y| w.eq_ignore_ascii_case(y)))
         })
+    })
+}
+
+fn json_list<T: serde::de::DeserializeOwned>(r: &Row, i: usize) -> rusqlite::Result<Vec<T>> {
+    let text: String = r.get(i)?;
+    serde_json::from_str(&text).map_err(|e| {
+        rusqlite::Error::FromSqlConversionFailure(i, rusqlite::types::Type::Text, e.into())
     })
 }
 
@@ -789,13 +803,14 @@ fn open_lane(conn: &Connection, key: &str) -> Result<Option<(i64, String)>, Ledg
 /// Why `key` takes no second lane: it would go on with the first one's review and verdict.
 fn finished(conn: &Connection, key: &str) -> Result<Option<String>, LedgerError> {
     let sql = format!(
-        "SELECT id, CASE status WHEN 'done' THEN status ELSE 'merged' END FROM lanes
-         WHERE {KEY_LANES} AND (status = 'done' OR {MERGED})"
+        "SELECT id, CASE WHEN status = 'done' THEN 'is done' WHEN {MERGED} THEN 'is merged'
+           ELSE 'was reviewed' END FROM lanes
+         WHERE {KEY_LANES} AND (status = 'done' OR {MERGED} OR {REVIEWED})"
     );
     let found = conn.query_row(&sql, [key], |r| {
         let (id, what): (i64, String) = (r.get(0)?, r.get(1)?);
         Ok(format!(
-            "{key} is finished: work item {id} is {what}; follow-up work needs a new issue"
+            "{key} is finished: work item {id} {what}; follow-up work needs a new issue"
         ))
     });
     Ok(found.optional()?)
