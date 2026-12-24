@@ -249,6 +249,7 @@ pub const SIZE_WAIVER: (&str, &str) = ("size_waiver", "lines");
 pub const ROUNDS_WAIVER: (&str, &str) = ("rounds_waiver", "rounds");
 pub const ATTEMPTS_WAIVER: (&str, &str) = ("attempts_waiver", "");
 pub const RECHECK_WAIVER: (&str, &str) = ("recheck_waiver", "");
+pub const THREADS_WAIVER: (&str, &str) = ("threads_waiver", "threads");
 
 /// The severities that do not block. Nothing checks the severity a review
 /// writes, so the rest block, a misspelt or unknown one included: a read
@@ -556,7 +557,7 @@ impl Ledger {
     ) -> Checked<Recorded> {
         if !one_line(note) {
             return invalid(format!(
-                "--reason is one non-blank line of at most {NOTE_CHARS} characters"
+                "the reason is one non-blank line of at most {NOTE_CHARS} characters"
             ));
         }
         if let Some(why) = self.lane_refusal(actor, work, check)? {

@@ -275,11 +275,11 @@ fn a_run_measures_the_lane_commit() {
             .is_u64()
     );
     let want = json!({"check": "diff", "outcome": "ran", "head_sha": tip, "tree": tree,
-        "base": "origin/main", "profile": "added+tc1+risk1+req1", "files": 3, "added": 3, "removed": 1, "code_lines": 2, "removed_code": 1,
+        "base": "origin/main", "profile": "added+tc1+risk1+req1+dep1", "files": 3, "added": 3, "removed": 1, "code_lines": 2, "removed_code": 1,
         "test_lines": 0, "changes_code": true, "uncounted_files": 1, "asset_files": 0, "files_truncated": false,
         "test_changes": 0, "test_changes_list": [], "test_changes_truncated": false,
         "risk": {"tier": "medium", "why": "\"blob.bin\" is not in [risk] low", "orchestrator": "low"},
-        "required_reviews": []});
+        "required_reviews": [], "deploy_order": []});
     assert_eq!(p, want);
     assert_eq!(producer["kind"], "harness");
     assert!(producer["bin"].as_str().unwrap().ends_with("/chaperone"));

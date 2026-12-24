@@ -4,6 +4,7 @@
 //! worktree, and runs tests and the review's and the verdict's sessions in
 //! a checkout of its commit, before its write, under the lane's run lock.
 
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::{OsStr, OsString};
 use std::fs::{DirBuilder, File};
@@ -18,7 +19,7 @@ use chaperone_core::cases;
 use chaperone_core::checks::{
     ATTEMPTS_WAIVER, Attached, AttentionInput, CheckInput, EscapeInput, FindingMove, LaneFinding,
     NOTE_CHARS, RECHECK_WAIVER, ROUNDS_WAIVER, RunInput, SIZE_WAIVER, SMALL_CHANGE,
-    SMOKE_SKIP_LINES, evidence_ok, line_break, sha_ok,
+    SMOKE_SKIP_LINES, THREADS_WAIVER, evidence_ok, line_break, sha_ok,
 };
 use chaperone_core::child;
 use chaperone_core::comments::only_comments;
@@ -36,7 +37,9 @@ use chaperone_core::test_changes::{self, TestChange};
 use chaperone_core::tidy;
 use chaperone_core::usage::Roots;
 use chaperone_core::verdict;
-use chaperone_core::work::{ACCOUNTS, UpdateInput, WorkItem, is_terminal};
+use chaperone_core::work::{
+    ACCOUNTS, DEPLOY, Mark, OVERLAP, UpdateInput, WorkItem, deploy_order, is_terminal,
+};
 use chaperone_graph::{
     Companion, Required, ReviewNotes, RiskRules, case_catalogue, code_globs, commands_in, declares,
     glob, pr_rules, review_notes,
@@ -372,6 +375,7 @@ pub fn verify(
     let mut would_meet = Vec::new();
     // A spent lane's no stops verify only after `cases`, so its cases still reach the owner.
     let mut spent_no = None;
+    let mut alone = false;
     let mut tests_from = Value::Null;
     if tidies {
         let step = tidy_step(ledger, db, work, actor, false)?;
@@ -483,10 +487,19 @@ pub fn verify(
         if check == "verdict" {
             would_meet = serde_json::from_value(p["would_meet"].clone()).unwrap_or_default();
         }
+        if check == "review" {
+            alone = p.get(review::VERDICT_FROM).is_some();
+        }
         let mut unjudged = String::new();
         if p["after_review"] == true {
             let read = review::reviewed(ledger, work)?.unwrap_or_default();
-            unjudged = format!("; nobody judged {head}: this repeats the verdict on {read}");
+            unjudged = match alone {
+                false => format!("; nobody judged {head}: this repeats the verdict on {read}"),
+                true => format!(
+                    "; nobody judged {head} but its required reviews: the rest repeats the \
+                     verdict on {read}"
+                ),
+            };
         }
         let why = match check {
             // The gate's own count: complete harness reviews' findings only.
@@ -554,7 +567,7 @@ pub fn verify(
             let why = format!(
                 "nothing blocks, but {} comment or doc finding(s) are open: fix each, or keep it \
                  with the reason it is wrong, in one commit; `chaperone finding label <event> \
-                 <key>` each; then verify, which starts no review session for it",
+                 <key>` each; then verify, which starts no new review of the whole change",
                 nits.len()
             );
             stopped = json!({"check": check, "why": why, "nits": nits});
@@ -1166,16 +1179,22 @@ pub(crate) fn request_reviewers(wt: &Path, pr: &str) -> Result<Vec<String>, Stri
 /// `merge`: [`merge::merge`] of the lane's PR, then its `rating`.
 /// For an orchestrator the diff is measured first, so a `[risk]` the base
 /// changed since the lane was verified holds; the same one replays.
+#[allow(clippy::too_many_arguments)]
 pub fn merge(
     ledger: &Ledger,
     db: &Path,
     work: i64,
     head: Option<String>,
     rating: Option<String>,
+    despite: Option<&str>,
     by: Option<&str>,
     actor: &Actor,
 ) -> Result<Outcome, CliError> {
     ledger.orchestrator_holds(actor, by, work)??;
+    if despite.is_some() && orchestrates(actor, by) {
+        let why = "only the owner merges over people's unresolved threads";
+        return Err(refuse(why.into()));
+    }
     let item = ledger.work_get(work, &ledger.now()?)??;
     let pr = item
         .pr_ref
@@ -1196,20 +1215,39 @@ pub fn merge(
         }
     }
     let tidies = tidy::plan(lane_pipeline(&item)?).map_err(refuse)?.is_some();
-    let held = || {
-        if !tidies {
-            return Ok(());
+    let warnings = RefCell::new(Vec::new());
+    let held = |head: &str| {
+        let open = crate::lanes::open_threads(&pr);
+        let (people, bots) = open.map_err(|e| format!("the PR's review threads: {e}"))?;
+        if tidies && !bots.is_empty() {
+            return Err(format!(
+                "comment or doc findings of review bots are open on the PR; fix each or answer why \
+                 it is wrong, and resolve its thread: {}",
+                bots.join("; ")
+            ));
         }
-        let open = crate::lanes::bot_wording(&pr);
-        let open = open.map_err(|e| format!("the PR's review threads: {e}"))?;
-        if open.is_empty() {
-            return Ok(());
+        if !people.is_empty() && despite.is_none() {
+            return Err(format!(
+                "review threads of people are unresolved on the PR: {}; answer and resolve each, or \
+                 the owner merges over them with `--despite-threads <why>`",
+                people.join("; ")
+            ));
         }
-        Err(format!(
-            "comment or doc findings of review bots are open on the PR; fix each or answer why it \
-             is wrong, and resolve its thread: {}",
-            open.join("; ")
-        ))
+        let deploy = deploy_order(ledger, work, head).map_err(|e| e.to_string())?;
+        let rows = [
+            (OVERLAP, crate::lanes::overlap(Some(&pr))),
+            (DEPLOY, deploy),
+        ];
+        let warned = rows.iter().flat_map(|(name, rows)| {
+            let rows = rows.iter().filter(|r| r.mark == Mark::Unchecked);
+            rows.map(move |r| format!("{name}: {}", r.text))
+        });
+        warnings.borrow_mut().extend(warned);
+        if let Some(why) = despite.filter(|_| !people.is_empty()) {
+            let n = Some(people.len() as i64);
+            merge::done(ledger.limit_waive(actor, work, head, THREADS_WAIVER, n, why))?;
+        }
+        Ok(())
     };
     let (gh, herdr, head) = (OsStr::new("gh"), OsStr::new("herdr"), head.as_deref());
     let from = "chaperone merge";
@@ -1219,7 +1257,7 @@ pub fn merge(
     let Some(merged) = merged else {
         return one(
             json!({"work_id": work, "pr": pr, "merge_sha": null, "done_by": "queued",
-            "told": false, "tell_error": null, "rating": null}),
+            "told": false, "tell_error": null, "rating": null, "warnings": warnings.take()}),
         );
     };
     let (done_by, told, tell_error, stopped) = match merged.done {
@@ -1231,7 +1269,7 @@ pub fn merge(
         ledger.lane_rate(actor, work, rating, None)??;
     }
     let mut out = json!({"work_id": work, "pr": pr, "merge_sha": merged.sha, "done_by": done_by,
-        "told": told, "tell_error": tell_error, "rating": rating});
+        "told": told, "tell_error": tell_error, "rating": rating, "warnings": warnings.take()});
     crate::work::put_stopped(&mut out, stopped);
     one(out)
 }
@@ -1729,10 +1767,10 @@ fn run_diff(ledger: &Ledger, db: &Path, work: i64, actor: &Actor) -> Result<Outc
     // The profile says what code is, so a changed one measures again; so
     // does a record from before one of these measures, and one of a stack's
     // layer before its PR was based on the layer below.
-    let measure = |f: &chaperone_graph::BaseCode| format!("{}+added+tc1+risk1+req1", f.hash);
+    let measure = |f: &chaperone_graph::BaseCode| format!("{}+added+tc1+risk1+req1+dep1", f.hash);
     let mut profile = found
         .as_ref()
-        .map_or_else(|| "added+tc1+risk1+req1".into(), measure);
+        .map_or_else(|| "added+tc1+risk1+req1+dep1".into(), measure);
     if base.starts_with("refs/remotes/") {
         profile += &format!("+{base}");
     }
@@ -1749,6 +1787,12 @@ fn run_diff(ledger: &Ledger, db: &Path, work: i64, actor: &Actor) -> Result<Outc
     let assets = assets(&wt, &files, asset_globs, &base, &input.head)?;
     let required = required_lenses(&wt, &files)?.into_iter();
     let required: Vec<String> = required.map(|(name, _)| name).collect();
+    let deploy = found.as_ref().map_or(&[][..], |f| &f.deploy).iter();
+    let deploy = deploy.filter(|d| {
+        let named = |f: &ChangedFile| d.when.iter().any(|g| glob(g, &f.path));
+        files.iter().any(named)
+    });
+    let deploy: Vec<_> = deploy.map(|d| &d.order).collect();
     let added: u64 = files.iter().filter_map(|f| f.added).sum();
     let removed: u64 = files.iter().filter_map(|f| f.removed).sum();
     input.fields = Map::from_iter([
@@ -1782,6 +1826,7 @@ fn run_diff(ledger: &Ledger, db: &Path, work: i64, actor: &Actor) -> Result<Outc
             json!(risk(&files, &changes, found.as_ref().map(|f| &f.risk))),
         ),
         ("required_reviews".into(), json!(required)),
+        ("deploy_order".into(), json!(deploy)),
     ]);
     // One row per line: the store keeps a long text's end, and a cut list
     // still reads line by line.

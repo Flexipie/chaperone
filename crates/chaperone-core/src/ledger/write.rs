@@ -45,6 +45,7 @@ pub const SESSION_CHECKS: &[&str] = &[
     "rounds_waiver",
     "attempts_waiver",
     "recheck_waiver",
+    "threads_waiver",
 ];
 
 /// The checks the harness runs under a schema 2 pipeline (`check run`),

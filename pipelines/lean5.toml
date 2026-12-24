@@ -68,7 +68,8 @@ id = "review_complete"
 fn = "eq"
 args = { field = "review.complete", value = true }
 
-# No review session will run for the lane again: a new commit only carries its newest review.
+# No review of the whole change will run for the lane again: a new commit only gets the lenses
+# the repo requires, or carries its newest review.
 [[gate]]
 id = "review_spent"
 fn = "eq"

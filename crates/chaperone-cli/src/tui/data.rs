@@ -224,8 +224,8 @@ impl Read {
                 Ok(vec![asked.map_err(|e| ErrorBody::from_cli(&e).message)?])
             }
             Read::BeforeMerge(pr, head) => {
-                let (ci, people) = lanes::before_merge(Some(pr), head);
-                Ok(vec![json!(ci), json!(people)])
+                let rows = lanes::before_merge(Some(pr), head);
+                Ok(rows.iter().map(|rows| json!(rows)).collect())
             }
             Read::Plans(max_age) => {
                 let rows = Ledger::open(db)
@@ -352,7 +352,8 @@ impl Job {
                         (out, format!(" on {}", machine.unwrap_or_default()))
                     }
                     None => {
-                        let out = checks::merge(&ledger, db, work, Some(head), None, None, &actor);
+                        let out =
+                            checks::merge(&ledger, db, work, Some(head), None, None, None, &actor);
                         (one(out.map_err(said)?), String::new())
                     }
                 };
