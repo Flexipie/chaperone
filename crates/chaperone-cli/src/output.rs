@@ -328,10 +328,7 @@ impl ErrorBody {
             CliError::Passed(b) => b.clone(),
             CliError::Drift(findings) => body(
                 "drift",
-                format!(
-                    "{} mismatches between the files and this binary",
-                    findings.len()
-                ),
+                format!("{} findings, each with what is wrong", findings.len()),
                 Some(json!({ "findings": findings })),
             ),
         }

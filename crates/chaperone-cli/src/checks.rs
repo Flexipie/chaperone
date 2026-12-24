@@ -18,8 +18,8 @@ use chaperone_core::backend::{self, BACKENDS};
 use chaperone_core::cases;
 use chaperone_core::checks::{
     ATTEMPTS_WAIVER, Attached, AttentionInput, CheckInput, EscapeInput, FindingMove, LaneFinding,
-    NOTE_CHARS, ROUNDS_WAIVER, RunInput, SIZE_WAIVER, SMALL_CHANGE, SMOKE_SKIP_LINES,
-    THREADS_WAIVER, evidence_ok, line_break, sha_ok,
+    NOTE_CHARS, RECHECK_WAIVER, ROUNDS_WAIVER, RunInput, SIZE_WAIVER, SMALL_CHANGE,
+    SMOKE_SKIP_LINES, THREADS_WAIVER, evidence_ok, line_break, sha_ok,
 };
 use chaperone_core::child;
 use chaperone_core::comments::only_comments;
@@ -174,6 +174,7 @@ pub fn check(ledger: &Ledger, db: &Path, cmd: CheckCmd) -> Result<Outcome, CliEr
                 (WaiveKind::Size, n, None) => Some((SIZE_WAIVER, n)),
                 (WaiveKind::Rounds, None, Some(n)) => Some((ROUNDS_WAIVER, Some(n))),
                 (WaiveKind::Review, None, None) => Some((ATTEMPTS_WAIVER, None)),
+                (WaiveKind::Recheck, None, None) => Some((RECHECK_WAIVER, None)),
                 (WaiveKind::Plan, None, None) => None,
                 (WaiveKind::Rounds, _, None) => {
                     return Err(refuse("check waive rounds needs --rounds".into()));
@@ -192,8 +193,15 @@ pub fn check(ledger: &Ledger, db: &Path, cmd: CheckCmd) -> Result<Outcome, CliEr
             }
             let head = lane_head(&item)?;
             let (actor, by) = (actor.resolve(), by.by.as_deref());
-            let what = "waives its checks";
-            if let Some(why) = ledger.risk_refusal(&actor, by, work, &head, what)? {
+            let refused = match kind {
+                WaiveKind::Recheck => {
+                    let plan = review::plan(lane_pipeline(&item)?).map_err(refuse)?;
+                    ledger.recheck_refusal(work, &plan, orchestrates(&actor, by))?
+                }
+                WaiveKind::Size if ledger.size_reason(work)? => None,
+                _ => ledger.risk_refusal(&actor, by, work, &head, "waives its checks")?,
+            };
+            if let Some(why) = refused {
                 return Err(refuse(why));
             }
             match limit {
@@ -367,6 +375,7 @@ pub fn verify(
     let mut would_meet = Vec::new();
     // A spent lane's no stops verify only after `cases`, so its cases still reach the owner.
     let mut spent_no = None;
+    let mut alone = false;
     let mut tests_from = Value::Null;
     if tidies {
         let step = tidy_step(ledger, db, work, actor, false)?;
@@ -478,6 +487,20 @@ pub fn verify(
         if check == "verdict" {
             would_meet = serde_json::from_value(p["would_meet"].clone()).unwrap_or_default();
         }
+        if check == "review" {
+            alone = p.get(review::VERDICT_FROM).is_some();
+        }
+        let mut unjudged = String::new();
+        if p["after_review"] == true {
+            let read = review::reviewed(ledger, work)?.unwrap_or_default();
+            unjudged = match alone {
+                false => format!("; nobody judged {head}: this repeats the verdict on {read}"),
+                true => format!(
+                    "; nobody judged {head} but its required reviews: the rest repeats the \
+                     verdict on {read}"
+                ),
+            };
+        }
         let why = match check {
             // The gate's own count: complete harness reviews' findings only.
             "review" => match ledger
@@ -493,12 +516,20 @@ pub fn verify(
                 _ => "review not complete".into(),
             },
             "verdict" if p["decision"] != "yes" && spent(head)? => {
-                spent_no = Some(json!({"check": check, "why": "the verdict is not yes; the \
-                    lane's reviews are spent: open the PR and hand off ready, which lists what \
-                    is still open"}));
+                let next = match review::plan(pipeline) {
+                    Ok(plan) if review::rechecks_next(ledger, work, &plan)? => {
+                        "; or first fix what holds: one more fix is still rechecked"
+                    }
+                    _ => "",
+                };
+                let why = format!(
+                    "the verdict is not yes; the lane's reviews are spent: open the PR and hand \
+                     off ready, which lists what is still open{next}{unjudged}"
+                );
+                spent_no = Some(json!({"check": check, "why": why}));
                 String::new()
             }
-            "verdict" if p["decision"] != "yes" => "the verdict is not yes".into(),
+            "verdict" if p["decision"] != "yes" => format!("the verdict is not yes{unjudged}"),
             "tests" | "smoke" if p["result"] != "pass" => failed(check, p),
             "cases" if p["sent_back"] == true => sent_back(p, head, lean),
             _ => String::new(),
@@ -509,6 +540,9 @@ pub fn verify(
             _ => Vec::new(),
         };
         let mut row = step_row(check, head, &recorded, why.is_empty() && !no);
+        if !unjudged.is_empty() {
+            row["not_judged"] = json!(unjudged.trim_start_matches("; "));
+        }
         if recorded["replayed"] == true {
             row["elapsed_ms"] = json!(step.elapsed().as_millis() as u64);
         } else {
@@ -753,7 +787,7 @@ fn at_cap(ledger: &Ledger, item: &WorkItem, work: i64) -> Result<String, CliErro
     let Ok(plan) = review::plan(pipeline) else {
         return Ok(String::new());
     };
-    let (reviews, _) = review::fresh(ledger, work)?;
+    let reviews = review::fresh(ledger, work)?;
     let Some(cap) = review::cap(ledger, work, &plan)?.filter(|cap| reviews >= *cap) else {
         return Ok(String::new());
     };
@@ -761,6 +795,10 @@ fn at_cap(ledger: &Ledger, item: &WorkItem, work: i64) -> Result<String, CliErro
     let used = review::rechecks(ledger, work)?;
     let limit = plan.recheck.as_ref().map(|(_, n)| *n);
     let rechecked = limit.is_none_or(|n| used >= n);
+    let more = match plan.extra_rechecks {
+        0 => "",
+        _ => ", and once more past that for a fix no session read",
+    };
     // What the lane may defer: not the owner's, not disputed.
     let deferrable = ledger
         .blocking_findings(work)?
@@ -768,7 +806,7 @@ fn at_cap(ledger: &Ledger, item: &WorkItem, work: i64) -> Result<String, CliErro
         .any(|f| f.status != "disputed" && !f.title.starts_with("owner:"));
     Ok(match review::extra(ledger, work)? {
         None if !rechecked && hands_off_spent(pipeline) => format!(
-            "; fix what holds and verify, which rechecks the fix ({used} of {} {} used); after \
+            "; fix what holds and verify, which rechecks the fix ({used} of {} {} used{more}); after \
              the last the lane hands off ready with what is still open",
             limit.unwrap_or_default(),
             review::RECHECKS
@@ -1453,6 +1491,9 @@ fn pr_body(
                 "- {what} by the lane: {note} (`chaperone check overturn {kind} --work {work} --reason <why>` reopens it)\n"
             );
         }
+    }
+    for (agent, what, why) in ledger.size_accepted(work)? {
+        resolved += &format!("- {what} accepted by {agent}: {why}\n");
     }
     if let Some(note) = review::granted(ledger, work)? {
         resolved += &format!(
@@ -3094,6 +3135,18 @@ pub(crate) fn lane_pipeline(item: &WorkItem) -> Result<&'static Pipeline, CliErr
     })
 }
 
+pub(crate) fn executable(dir: &Path, name: &str) -> bool {
+    let runs = |p: PathBuf| {
+        p.metadata()
+            .is_ok_and(|m| m.is_file() && m.mode() & 0o111 != 0)
+    };
+    match name.contains('/') {
+        true => runs(dir.join(name)),
+        false => std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
+            .any(|d| runs(dir.join(d).join(name))),
+    }
+}
+
 /// The agent CLI `cli`, by its full path as a shell finds it, so the event
 /// names the binary; `config`, an account and its dir, replaces its
 /// `CLAUDE_CONFIG_DIR`.
@@ -3480,16 +3533,7 @@ fn run_commands(
         cut: false,
     };
     for argv in commands {
-        let runs = |p: PathBuf| {
-            p.metadata()
-                .is_ok_and(|m| m.is_file() && m.mode() & 0o111 != 0)
-        };
-        let found = match argv[0].contains('/') {
-            true => runs(dir.join(&argv[0])),
-            false => std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
-                .any(|d| runs(dir.join(d).join(&argv[0]))),
-        };
-        if !found {
+        if !executable(dir, &argv[0]) {
             return Err(refuse(format!(
                 "could not start {argv:?}: not an executable file"
             )));
@@ -3679,7 +3723,12 @@ pub fn finding(ledger: &Ledger, cmd: FindingCmd, meta: &mut Meta) -> Result<Outc
         FindingCmd::Waive(w) => {
             let (actor, by) = (w.finding.actor.resolve(), w.by.as_deref());
             if let Some(lane) = ledger.finding_lane(w.finding.event, &w.finding.key)?
-                && let Some(why) = ledger.finding_waive_refusal(&actor, by, lane)?
+                && let Some(why) = ledger.finding_waive_refusal(
+                    &actor,
+                    by,
+                    lane,
+                    (w.finding.event, &w.finding.key),
+                )?
             {
                 return Err(refuse(why));
             }

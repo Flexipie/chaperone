@@ -5,7 +5,7 @@
 use rusqlite::{OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 
-use crate::ledger::{Actor, Ledger, LedgerError, has_held, held_by};
+use crate::ledger::{Actor, Ledger, LedgerError, exists, has_held, held_by};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -135,7 +135,17 @@ impl Ledger {
         actor: &Actor,
         by: Option<&str>,
         work: i64,
+        (event, key): (i64, &str),
     ) -> Result<Option<String>, LedgerError> {
+        let cut = exists(
+            self.conn(),
+            "SELECT 1 FROM findings WHERE check_event_id = ?1 AND finding_key = ?2
+               AND title LIKE 'cut:%'",
+            params![event, key],
+        )?;
+        if cut && orchestrates(actor, by) && self.size_reason(work)? {
+            return Ok(None);
+        }
         let risk = self.risk(work, "")?;
         let owner = by == Some("owner") && !orchestrates(actor, by);
         let session = actor.session.as_deref().unwrap_or_default();
@@ -144,6 +154,39 @@ impl Ledger {
         }
         let what = "waives its findings, with --by owner";
         Ok(Some(refusal(work, &risk, what)))
+    }
+
+    /// An orchestrator may accept that size at any tier (#525): it lets no
+    /// weaker check through.
+    pub fn size_reason(&self, work: i64) -> Result<bool, LedgerError> {
+        exists(
+            self.conn(),
+            "SELECT 1 FROM events e WHERE lane_id = ?1 AND kind = 'check.finished'
+               AND payload_json->>'$.check' = 'size_waiver'
+               AND payload_json->>'$.reason' IS NULL AND payload_json->>'$.lines' IS NULL
+               AND NOT EXISTS (SELECT 1 FROM events WHERE lane_id = ?1 AND id > e.id
+                 AND kind = 'check.finished' AND payload_json->>'$.check' = 'size_waiver'
+                 AND payload_json->>'$.reason' = 'overturned')",
+            params![work],
+        )
+    }
+
+    pub fn size_accepted(&self, work: i64) -> Result<Vec<(String, String, String)>, LedgerError> {
+        let mut stmt = self.conn().prepare(
+            "SELECT coalesce(e.actor_agent, 'unknown'),
+                    coalesce(f.title, 'size of ' || (e.payload_json->>'$.lines') || ' lines'),
+                    coalesce(e.payload_json->>'$.reason', e.payload_json->>'$.note', '')
+               FROM events e LEFT JOIN findings f ON f.event_id = e.id
+                AND f.status = 'waived' AND f.title LIKE 'cut:%'
+              WHERE e.lane_id = ?1 AND coalesce(e.actor_agent, '') NOT IN ('owner', 'owner-ui')
+                AND (e.kind = 'finding.updated' AND f.id IS NOT NULL
+                  OR e.kind = 'check.finished' AND e.payload_json->>'$.lines' IS NOT NULL
+                    AND e.id = (SELECT max(id) FROM events WHERE lane_id = ?1
+                      AND kind = 'check.finished' AND payload_json->>'$.check' = 'size_waiver'))
+              ORDER BY e.id",
+        )?;
+        let rows = stmt.query_map([work], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 }
 

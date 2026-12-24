@@ -69,6 +69,7 @@ impl Machine {
             .env("BIN", env!("CARGO_BIN_EXE_chaperone"))
             .env("DB", self.path("ledger.db"))
             .env("LOG", self.path("log"))
+            .env("CHAPERONE_START_WAIT", "1")
             .env(
                 "PATH",
                 format!("{}:/usr/bin:/bin", self.path("bin").display()),
@@ -286,7 +287,8 @@ fn a_repo_at_its_ready_cap_starts_nothing_and_says_so_once() {
 
 #[test]
 fn a_run_records_merges_first_and_starts_lanes_whatever_gh_says() {
-    let m = Machine::new(&format!("{CLAIM}{STARTED}"));
+    let took = r#""$BIN" --db "$DB" work heartbeat "$id" --agent lane --session w >&2"#;
+    let m = Machine::new(&format!("{CLAIM}{took}\n{STARTED}"));
     m.run(&["queue", "limit", "1"]);
     m.run(&["queue", "add", "o/r#1"]);
     m.run(&["queue", "run"]);
@@ -336,4 +338,133 @@ fn a_run_records_merges_first_and_starts_lanes_whatever_gh_says() {
         "the merged lane made room"
     );
     assert_eq!(m.run(&["work", "get", "1"])["status"], "done");
+}
+
+fn started(status: Option<&str>, screen: &str) -> Machine {
+    let m = Machine::new(&format!("{CLAIM}{STARTED}"));
+    let herdr = r#"case "$1 $2" in
+"agent list") cat "$LOG.agents" ;;
+"agent read") cat "$LOG.screen" ;;
+"pane list") echo '{"result":{"panes":[{"pane_id":"w:p1","workspace_id":"w"}]}}' ;;
+"pane read") cat "$LOG.pane" ;;
+"agent prompt") echo "$3 $4" >>"$LOG.prompts" ;;
+esac"#;
+    std::fs::write(m.path("bin/herdr"), format!("#!/bin/sh\n{herdr}\n")).unwrap();
+    let mode = std::fs::Permissions::from_mode(0o755);
+    std::fs::set_permissions(m.path("bin/herdr"), mode).unwrap();
+    agent(&m, status);
+    std::fs::write(m.path("log.screen"), screen).unwrap();
+    m.run(&["queue", "add", "o/r#1"]);
+    m
+}
+
+fn agent(m: &Machine, status: Option<&str>) {
+    let agents: Vec<_> = (status.iter())
+        .map(|s| serde_json::json!({"name": "lane", "agent_status": s}))
+        .collect();
+    let list = serde_json::json!({"result": {"agents": agents}});
+    std::fs::write(m.path("log.agents"), list.to_string()).unwrap();
+}
+
+/// The lane's prompt hook, as Claude Code runs it.
+fn prompted(m: &Machine, prompt: &str) {
+    let mut hook = m.command(&["hook", "prompt"]);
+    let envs = [
+        ("DAISY_AGENT", "lane"),
+        ("DAISY_SESSION", "w"),
+        ("CHAPERONE_WORK", "1"),
+    ];
+    let mut hook = hook
+        .envs(envs)
+        .stdin(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let input = serde_json::json!({ "prompt": prompt }).to_string();
+    std::io::Write::write_all(&mut hook.stdin.take().unwrap(), input.as_bytes()).unwrap();
+    assert!(hook.wait().unwrap().success());
+}
+
+#[test]
+fn a_start_that_shows_a_dialog_is_not_one() {
+    let m = started(
+        Some("blocked"),
+        "\u{256d}\u{2500}\u{256e}\n Trust this repository?\n\n 1. Yes\n",
+    );
+    let ran = m.run(&["queue", "run"]);
+    let why = "its agent shows a prompt of its own; on its screen: Trust this repository? / 1. Yes";
+    assert_eq!(ran["started"], serde_json::json!([]), "{ran}");
+    assert_eq!(ran["failed"][0]["why"], why);
+    let row = format!("not starting  o/r#1  work item 1 did not start: {why}");
+    assert_eq!(m.inbox(), std::slice::from_ref(&row));
+    assert_eq!(m.run(&["queue", "run"])["failed"], serde_json::json!([]));
+    assert!(!m.path("log.prompts").exists());
+    prompted(&m, "/mcp reconnect all");
+    assert_eq!(m.inbox(), [row], "spawn's own command is no first prompt");
+    prompted(&m, "/chaperone:lane o/r#1 --work 1");
+    assert_eq!(m.inbox(), ["nothing needs you"]);
+}
+
+#[test]
+fn a_quiet_start_is_prompted_once_more() {
+    let m = started(Some("idle"), "> \n");
+    let first = m.run(&["queue", "run"])["failed"][0]["why"].clone();
+    assert_eq!(first, "its agent took no prompt and did nothing for 1s");
+    assert!(!m.path("log.prompts").exists());
+    assert_eq!(
+        m.run(&["queue", "run"])["failed"].as_array().unwrap().len(),
+        1
+    );
+    assert_eq!(m.run(&["queue", "run"])["failed"], serde_json::json!([]));
+    let prompts = std::fs::read_to_string(m.path("log.prompts")).unwrap();
+    assert_eq!(prompts, "lane /chaperone:lane o/r#1 --work 1\n");
+
+    let m = started(Some("idle"), "");
+    let failures = || m.run(&["queue", "run"])["failed"].as_array().unwrap().len();
+    assert_eq!(failures(), 1);
+    m.run(&["queue", "pause"]);
+    assert_eq!(failures(), 0, "a retry not made is not used up");
+    m.run(&["queue", "resume"]);
+    assert_eq!(failures(), 1);
+    assert!(m.path("log.prompts").exists());
+
+    let m = started(None, "");
+    let ran = m.run(&["queue", "run"]);
+    assert_eq!(ran["failed"][0]["why"], "no agent lane ran for 1s");
+    assert_eq!(m.run(&["queue", "next"])["running"][0]["status"], "claimed");
+}
+
+#[test]
+fn a_start_that_may_still_come_is_left_to_the_next_run() {
+    let m = started(Some("idle"), "");
+    std::fs::create_dir_all(m.path("wt/.herdr")).unwrap();
+    let setup = m.path("wt/.herdr/setup-worktree.json");
+    std::fs::write(&setup, r#"{"setup": ["npm ci"]}"#).unwrap();
+    std::fs::write(m.path("log.pane"), "worktree-setup: running\n").unwrap();
+    let at = m.path("wt");
+    m.spawn(&format!(
+        "{}{STARTED}",
+        CLAIM.replace(
+            "--session w >&2",
+            &format!("--session w --worktree {} >&2", at.display())
+        )
+    ));
+    let ran = m.run(&["queue", "run"]);
+    assert_eq!(
+        (&ran["started"][0]["key"], &ran["failed"]),
+        (&"o/r#1".into(), &serde_json::json!([]))
+    );
+    agent(&m, Some("working"));
+    std::fs::write(m.path("log.pane"), "worktree-setup: done\n").unwrap();
+    assert_eq!(m.run(&["queue", "run"])["failed"], serde_json::json!([]));
+    std::fs::write(m.path("log.agents"), "no socket").unwrap();
+    assert_eq!(m.run(&["queue", "run"])["failed"], serde_json::json!([]));
+    assert_eq!(m.inbox(), ["nothing needs you"]);
+    agent(&m, Some("idle"));
+    assert_eq!(
+        m.run(&["queue", "run"])["failed"].as_array().unwrap().len(),
+        1
+    );
+    std::fs::write(m.path("log.pane"), "worktree-setup: running\n").unwrap();
+    m.run(&["queue", "run"]);
+    assert!(!m.path("log.prompts").exists(), "no retry during its setup");
 }

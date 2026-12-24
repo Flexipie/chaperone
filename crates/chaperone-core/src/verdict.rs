@@ -641,6 +641,7 @@ pub fn from_review(
         .unwrap_or(review);
     if said["decision"] == "no"
         && pipeline.gates.contains_key("review_spent")
+        && !p.rest.contains_key(review::NO_STANDS)
         && harness.shown["blocking_findings"] == json!([])
         && let Some(settled) = settled(ledger, input.work, fresh)?
     {

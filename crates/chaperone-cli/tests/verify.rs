@@ -2539,7 +2539,11 @@ fn a_lean1_recheck_leaves_open_what_it_does_not_rule_fixed() {
                 lane.smoke();
                 let sessions = lane.sessions();
                 let out = lane.verify();
-                assert_eq!(out["stopped"]["why"], "the verdict is not yes", "{out}");
+                let why = out["stopped"]["why"].as_str().unwrap();
+                assert!(
+                    why.starts_with("the verdict is not yes; nobody judged "),
+                    "{out}"
+                );
                 assert_eq!(lane.sessions(), sessions);
                 let review = lane.review();
                 assert_eq!(review["carried_by"], "after_review");
@@ -2734,6 +2738,126 @@ fn a_lean4_recheck_raises_the_fixs_own_bug_and_leaves_it_to_the_owner() {
     assert_eq!(lane.verify()["stopped"]["why"], "review not complete");
     let prompt = &lane.prompts("# Recheck the fix")[0];
     assert!(!prompt.contains("## The smoke"), "{prompt}");
+}
+
+#[test]
+fn a_lean6_lane_gets_one_more_recheck_and_then_a_granted_one() {
+    let runs = tidied(json!([]), json!([]), risks(&["r", "w"]));
+    let lane = tidy_lane(runs.clone(), "a\nb\n");
+    assert_eq!(smoked(&lane)["stopped"]["check"], "review");
+    let (r, w) = (titled(&lane, "r"), titled(&lane, "w"));
+    let rechecks = || lane.prompts("# Recheck the fix").len();
+    let fix = |n: usize| commit_lib(&lane, &format!("a\n{}", "fix\n".repeat(n)));
+    let grant = |who: &str| {
+        let args = [
+            "check", "waive", "recheck", "--work", "1", "--reason", "one line",
+        ];
+        let (code, out) = lane.run(who, &args);
+        (
+            code,
+            out["message"].as_str().unwrap_or_default().to_string(),
+        )
+    };
+    let early = grant("orchestrator");
+    assert!(early.1.contains("used 0 of its 3 rechecks"), "{early:?}");
+    for n in 1..=2 {
+        fix(n);
+        let ruled = [(&r, "open"), (&w, if n == 1 { "fixed" } else { "open" })];
+        let ruled = &ruled[..if n == 1 { 2 } else { 1 }];
+        recheck_raising(&lane, &runs, ruled, json!([]), "no");
+        smoked(&lane);
+    }
+    assert_eq!(rechecks(), 2);
+    assert_eq!(lane.handoff().0, 0, "a judged commit is spent");
+
+    let third = fix(3);
+    recheck(&lane, &runs, std::slice::from_ref(&r), "open", "no");
+    let out = smoked(&lane);
+    let prompts = lane.prompts("# Recheck the fix");
+    assert_eq!(prompts.len(), 3, "{out}");
+    assert!(prompts[2].contains("raise none") && !prompts[1].contains("raise none"));
+    assert!(prompts[2].contains(&key(&r)) && !prompts[2].contains(&key(&w)));
+    let why = out["stopped"]["why"].as_str().unwrap();
+    assert!(
+        why.contains("reviews are spent") && !why.contains("nobody"),
+        "{why}"
+    );
+
+    let fourth = fix(4);
+    let out = smoked(&lane);
+    assert_eq!(rechecks(), 3, "{out}");
+    let said = format!("nobody judged {fourth}: this repeats the verdict on {third}");
+    let why = out["stopped"]["why"].as_str().unwrap();
+    assert!(why.ends_with(&said), "{why}");
+    let steps = out["steps"].as_array().unwrap();
+    let verdict = steps.iter().find(|s| s["check"] == "verdict").unwrap();
+    assert_eq!(verdict["not_judged"], said);
+
+    assert_eq!(grant("lane").0, 1, "never its own");
+    let record =
+        format!("check record --work 1 --check recheck_waiver --head {fourth} --outcome ran");
+    let record: Vec<_> = record.split(' ').collect();
+    assert_eq!(lane.run("orchestrator", &record).0, 1, "only `check waive`");
+    assert_eq!(grant("orchestrator").0, 0);
+    let again = grant("owner");
+    assert!(again.1.contains("used 3 of its 4 rechecks"), "{again:?}");
+    script(&lane, &runs);
+    assert_eq!(smoked(&lane)["stopped"]["why"], "review not complete");
+    let failed = rechecks();
+    recheck(&lane, &runs, std::slice::from_ref(&r), "open", "no");
+    let out = smoked(&lane);
+    assert_eq!(
+        rechecks(),
+        failed + 1,
+        "one failed session is no lock: {out}"
+    );
+    let since = format!("the diff from {third} to {fourth}");
+    assert!(lane.prompts("# Recheck the fix")[failed].contains(&since));
+    let second = grant("orchestrator");
+    assert!(second.1.contains("another is the owner's"), "{second:?}");
+    assert_eq!(grant("owner").0, 0);
+    fix(5);
+    recheck(&lane, &runs, std::slice::from_ref(&r), "fixed", "yes");
+    let out = smoked(&lane);
+    assert_eq!(out["stopped"], Value::Null, "{out}");
+    let none = grant("owner");
+    assert!(none.1.contains("no finding blocks"), "{none:?}");
+}
+
+#[test]
+fn the_last_recheck_sees_the_smoke_and_its_no_stands() {
+    for (decision, left_out) in [("yes", false), ("no", false), ("no", true)] {
+        let titles = if left_out { &["r", "w"][..] } else { &["r"] };
+        let runs = tidied(json!([]), json!([]), risks(titles));
+        let lane = tidy_lane(runs.clone(), "a\nb\n");
+        smoked(&lane);
+        let r = titled(&lane, "r");
+        for n in 1..=2 {
+            commit_lib(&lane, &format!("a\n{}", "fix\n".repeat(n)));
+            recheck_raising(&lane, &runs, &[(&r, "open")], json!([]), "no");
+            let why = smoked(&lane)["stopped"]["why"].clone();
+            let next = why
+                .as_str()
+                .unwrap()
+                .contains("one more fix is still rechecked");
+            assert_eq!(next, n == 2, "{why}");
+        }
+        commit_lib(&lane, "a\nfix\nfix\nfix\n");
+        recheck(&lane, &runs, std::slice::from_ref(&r), "fixed", decision);
+        let out = smoked(&lane);
+        let prompt = &lane.prompts("# Recheck the fix")[2];
+        assert!(prompt.contains("## The smoke this commit is judged on"));
+        assert_eq!(titled(&lane, "r")["status"], "fixed");
+        assert_eq!(
+            newest(&lane, "merge_verdict")["decision"],
+            decision,
+            "{out}"
+        );
+        if left_out {
+            waive(&lane, &titled(&lane, "w"), "scope");
+            assert_eq!(smoked(&lane)["stopped"], Value::Null, "its no was about w");
+        }
+    }
 }
 
 /// #365: a commit whose only change since the reviewed one is a merge of main, a conflict resolved
@@ -3447,7 +3571,11 @@ fn a_lean1_no_without_a_finding_stays_no() {
     commit_lib(&lane, "a\nfixed\n");
     assert_eq!(lane.run("lane", &smoke).0, 0);
     let out = lane.verify();
-    assert_eq!(out["stopped"]["why"], "the verdict is not yes", "{out}");
+    let why = out["stopped"]["why"].as_str().unwrap();
+    assert!(
+        why.starts_with("the verdict is not yes; nobody judged "),
+        "{out}"
+    );
     assert_eq!(newest(&lane, "merge_verdict")["after_review"], true);
     assert_eq!(lane.handoff().0, 1);
 }
@@ -4161,4 +4289,108 @@ fn a_text_that_cannot_be_written_says_why() {
     std::fs::remove_dir_all(&lane.wt).unwrap();
     let why = explain();
     assert!(why.contains("worktree is gone"), "{why}");
+}
+
+/// A lane whose repo requires the `loss` review on lib.rs, its first review raising `r`.
+fn required_lane(runs: &Value) -> Lane {
+    let lane = claimed_in("lean6", runs.clone(), &format!("{LOSS}[\"lib.rs\"]\n"));
+    lane.plan("1. do it\n");
+    commit_lib(&lane, "a\nb\n");
+    lane
+}
+
+#[test]
+fn a_required_rerun_and_a_last_recheck_do_not_count_against_each_other() {
+    let loss = |found: Value| says("# Review: loss", json!({"findings": found}));
+    let with = |mut runs: Value, found: Value| {
+        runs.as_array_mut().unwrap().insert(0, loss(found));
+        runs
+    };
+    let runs = with(tidied(json!([]), json!([]), risks(&["r"])), json!([]));
+    let lane = required_lane(&runs);
+    let asked = |l: &Lane| ["# Recheck the fix", "# Review: loss"].map(|h| l.prompts(h).len());
+    let why = |out: &Value| out["stopped"]["why"].as_str().unwrap().to_string();
+    let fix = |l: &Lane, n: usize| commit_lib(l, &format!("a\n{}", "fix\n".repeat(n)));
+    let grant = |who: &str| {
+        let args = [
+            "check", "waive", "recheck", "--work", "1", "--reason", "one line",
+        ];
+        lane.run(who, &args)
+    };
+    smoked(&lane);
+    let r = titled(&lane, "r");
+    let mut third = String::new();
+    for n in 1..=3 {
+        third = fix(&lane, n);
+        match n {
+            3 => recheck(&lane, &runs, std::slice::from_ref(&r), "open", "no"),
+            _ => recheck_raising(&lane, &runs, &[(&r, "open")], json!([]), "no"),
+        }
+        smoked(&lane);
+        assert_eq!(
+            asked(&lane),
+            [n, n + 1],
+            "each recheck beside the required review"
+        );
+    }
+
+    let fourth = fix(&lane, 4);
+    let out = smoked(&lane);
+    assert_eq!(asked(&lane), [3, 5], "the required review alone");
+    let said = format!(
+        "nobody judged {fourth} but its required reviews: the rest repeats the verdict on {third}"
+    );
+    assert!(why(&out).ends_with(&said), "{out}");
+    assert_eq!(lane.handoff().0, 0);
+
+    let (code, out) = grant("orchestrator");
+    assert_eq!(code, 0, "the rerun used no recheck: {out}");
+    script(&lane, &runs);
+    assert_eq!(why(&smoked(&lane)), "review not complete");
+    recheck(&lane, &runs, std::slice::from_ref(&r), "open", "no");
+    let [before, _] = asked(&lane);
+    let out = smoked(&lane);
+    assert_eq!(
+        asked(&lane)[0],
+        before + 1,
+        "the rerun is no attempt: {out}"
+    );
+    assert!(!why(&out).contains("nobody judged"), "{out}");
+    let again = grant("orchestrator").1.to_string();
+    assert!(again.contains("another is the owner's"), "{again}");
+
+    // What the required review raises on a commit is no reason to recheck that commit.
+    let runs = with(tidied(json!([]), json!([]), json!([])), json!([]));
+    let lane = required_lane(&runs);
+    assert_eq!(smoked(&lane)["stopped"], Value::Null);
+    let lost = json!([{"severity": "risk", "title": "lost", "body": "b", "path": "lib.rs",
+        "line": 1}]);
+    script(&lane, &with(runs, lost));
+    fix(&lane, 1);
+    for _ in 0..2 {
+        assert_eq!(smoked(&lane)["stopped"]["findings"][0]["title"], "lost");
+        assert_eq!(asked(&lane), [0, 2]);
+    }
+}
+
+#[test]
+fn a_standing_no_stays_through_a_required_rerun() {
+    let mut runs = tidied(json!([]), json!([]), risks(&["r"]));
+    let loss = says("# Review: loss", json!({"findings": []}));
+    runs.as_array_mut().unwrap().insert(0, loss);
+    let lane = required_lane(&runs);
+    smoked(&lane);
+    let r = titled(&lane, "r");
+    for (n, ruling) in ["open", "open", "fixed"].into_iter().enumerate() {
+        commit_lib(&lane, &format!("a\n{}", "fix\n".repeat(n + 1)));
+        match n {
+            2 => recheck(&lane, &runs, std::slice::from_ref(&r), ruling, "no"),
+            _ => recheck_raising(&lane, &runs, &[(&r, ruling)], json!([]), "no"),
+        }
+        smoked(&lane);
+    }
+    commit_lib(&lane, "a\nmore\n");
+    let out = smoked(&lane);
+    assert_eq!(lane.prompts("# Recheck the fix").len(), 3);
+    assert_eq!(newest(&lane, "merge_verdict")["decision"], "no", "{out}");
 }

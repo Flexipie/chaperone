@@ -25,6 +25,7 @@ sha_max = 40
 review_attempts = 2
 review_rounds = 1
 rechecks = 2
+extra_rechecks = 1
 send_backs = 1
 lean_tokens = 2_100_000
 lean_timeout = 1800

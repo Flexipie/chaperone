@@ -271,6 +271,10 @@ fn answer(event: HookEvent, db: &Path, usage: &mut Option<(i64, PathBuf)>) -> Op
                 let _ = ledger.work_lift_api_block(&actor, work).ok()?;
             }
             let prompt = input["prompt"].as_str()?.trim_start();
+            // `queue run` reads it as the start's first prompt (#525); `spawn`'s `/mcp` is none.
+            if item.status == "claimed" && held(&item, &actor) && !prompt.starts_with("/mcp ") {
+                let _ = ledger.work_heartbeat(&actor, work, None, false);
+            }
             if let Some(id) = prompt
                 .strip_prefix("Chaperone (answer ")
                 .and_then(|p| p.split_once(')')?.0.parse().ok())

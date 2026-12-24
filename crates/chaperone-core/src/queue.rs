@@ -21,7 +21,7 @@ use crate::work::{issue_key_ok, pr_ref_ok, repo_refusal, repo_slug_ok};
 pub const AGENTS: &[&str] = &["claude", "codex", "cursor"];
 
 /// The failed starts after which an item waits for someone.
-const TRIES: u32 = 2;
+pub const TRIES: u32 = 2;
 
 #[derive(Clone, Debug, Default)]
 pub struct QueueAdd {
@@ -164,6 +164,27 @@ pub enum Spawned {
     Failed(String),
 }
 
+/// A lane `queue run` started whose agent took no prompt since the claim.
+#[derive(Clone, Debug)]
+pub struct Unprompted {
+    pub work_id: i64,
+    pub key: String,
+    pub repo: String,
+    pub agent: String,
+    /// The herdr workspace, as `spawn` names it.
+    pub session: String,
+    pub worktree: String,
+    pub failed: u32,
+}
+
+impl Unprompted {
+    pub fn prompt(&self) -> String {
+        format!("/chaperone:lane {} --work {}", self.key, self.work_id)
+    }
+}
+
+const NO_PROMPT: &str = "l.status = 'claimed' AND l.last_heartbeat_at IS l.claimed_at";
+
 const MERGED: &str = "EXISTS (SELECT 1 FROM events WHERE lane_id = lanes.id AND kind = 'pr.merged'
     AND lower(json_extract(payload_json, '$.pr')) = lower(lanes.pr_ref))";
 
@@ -279,6 +300,53 @@ impl Ledger {
         Ok(recorded(applied, lane))
     }
 
+    pub fn queue_unprompted(&self) -> Result<Vec<Unprompted>, LedgerError> {
+        let of = |kind: &str| {
+            format!(
+                "FROM events WHERE kind = '{kind}' AND at >= l.claimed_at
+                   AND json_extract(payload_json, '$.work_id') = l.id"
+            )
+        };
+        let (started, failed) = (of("queue.started"), of("queue.failed"));
+        let mut stmt = self.conn().prepare(&format!(
+            "SELECT l.id, l.source_id, coalesce({LANE_REPO}, ''), coalesce(l.agent, ''),
+                    coalesce(l.session, ''), coalesce(l.worktree_path, ''),
+                    (SELECT count(*) {failed})
+               FROM lanes l WHERE {NO_PROMPT} AND l.source_id IS NOT NULL
+                AND EXISTS (SELECT 1 {started}) ORDER BY l.id"
+        ))?;
+        let rows = stmt.query_map([], |r| {
+            Ok(Unprompted {
+                work_id: r.get(0)?,
+                key: r.get(1)?,
+                repo: r.get(2)?,
+                agent: r.get(3)?,
+                session: r.get(4)?,
+                worktree: r.get(5)?,
+                failed: r.get(6)?,
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub fn queue_unstarted(
+        &self,
+        actor: &Actor,
+        lane: &Unprompted,
+        why: &str,
+    ) -> Checked<Recorded> {
+        let plan = |conn: &Connection, _: &str| {
+            let still = format!("SELECT 1 FROM lanes l WHERE l.id = ?1 AND {NO_PROMPT}");
+            if !exists(conn, &still, [lane.work_id])? {
+                return conflict(format!("work item {} took its prompt", lane.work_id));
+            }
+            let fields = json!({ "key": lane.key, "work_id": lane.work_id, "why": why });
+            queue_event(EventKind::QueueFailed, Some(lane.repo.clone()), fields)
+        };
+        let (applied, _) = self.apply_planned(actor, None, None, false, plan, |_, _, _| Ok(()))?;
+        Ok(recorded(applied, Some(lane.work_id)))
+    }
+
     fn queue_write(
         &self,
         actor: &Actor,
@@ -383,18 +451,23 @@ impl Ledger {
         })?;
 
         let mut stops = tx
-            .prepare(
-                "SELECT l.id, l.source_id, l.repo_slug, json_extract(e.payload_json, '$.why')
+            .prepare(&format!(
+                "SELECT l.id, l.source_id, l.repo_slug, json_extract(e.payload_json, '$.why'),
+                   EXISTS (SELECT 1 FROM events WHERE kind = 'queue.started' AND at >= l.claimed_at
+                     AND json_extract(payload_json, '$.work_id') = l.id), max(e.id)
                  FROM lanes l JOIN events e ON e.kind = 'queue.failed'
                    AND json_extract(e.payload_json, '$.work_id') = l.id AND e.at >= l.claimed_at
-                 WHERE l.status = 'claimed' GROUP BY l.id",
-            )?
+                 WHERE {NO_PROMPT} GROUP BY l.id"
+            ))?
             .query_map([], |r| {
                 let (id, why): (i64, String) = (r.get(0)?, r.get(3)?);
                 Ok(Stop {
                     key: r.get(1)?,
                     repo: r.get(2)?,
-                    why: format!("spawn failed after work item {id} was claimed: {why}"),
+                    why: match r.get(4)? {
+                        true => format!("work item {id} did not start: {why}"),
+                        false => format!("spawn failed after work item {id} was claimed: {why}"),
+                    },
                 })
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
