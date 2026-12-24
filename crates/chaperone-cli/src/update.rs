@@ -1,5 +1,3 @@
-//! After a merge, each open lane whose branch no longer merges cleanly is told so (#524).
-
 use std::collections::HashMap;
 use std::ffi::OsStr;
 use std::io::ErrorKind;
@@ -19,17 +17,14 @@ use crate::output::{CliError, ErrorBody};
 use crate::work::observed_head;
 
 const GIT_TIMEOUT: Duration = Duration::from_secs(60);
-/// The files a prompt names.
 const FILES: usize = 10;
 
 enum Seen {
-    /// It merges cleanly, or was told of this base commit.
     Quiet,
     Told(String, Vec<String>),
     Waits(String),
 }
 
-/// One lane's failure is listed and the rest go on.
 pub fn run(ledger: &Ledger, db: &Path) -> Result<Value, CliError> {
     let (mut told, mut waits, mut errors) = (vec![], vec![], vec![]);
     let mut bases = HashMap::new();
@@ -114,7 +109,6 @@ fn look(
     Ok(Seen::Told(base, files))
 }
 
-/// The commit of the clone's default branch, just fetched.
 fn fetched(wt: &Path) -> Result<String, CliError> {
     let until = Instant::now() + GIT_TIMEOUT;
     let read = || -> Result<(&str, String), CliError> {

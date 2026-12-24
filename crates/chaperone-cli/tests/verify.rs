@@ -1531,8 +1531,6 @@ fn a_clean_merge_from_main_carries_the_review() {
     }
 }
 
-/// A clean merge of a main that changed lines beside the lane's keeps the review (#524), as does a
-/// second one after it; one whose merge commit also edits a line is reviewed.
 #[test]
 fn a_clean_merge_of_lines_beside_the_lanes_carries_the_review() {
     let lane = lane(claude(json!({"findings": []}), json!([])));

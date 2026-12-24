@@ -340,8 +340,7 @@ pub fn head(bin: &Path, wt: &Path, deadline: Instant) -> Result<String, String> 
     commit(bin, wt, "HEAD", deadline)?.ok_or_else(|| "git rev-parse: no HEAD commit".into())
 }
 
-/// The files in which merging `base` into `head` conflicts, none when it merges cleanly. Writes
-/// neither the worktree nor its index.
+/// Writes neither the worktree nor its index.
 pub fn conflicts(
     bin: &Path,
     wt: &Path,

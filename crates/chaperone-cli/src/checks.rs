@@ -2596,18 +2596,12 @@ fn since(
     }))
 }
 
-/// Whether the lane's only change from the commit `last` to `head` is a
-/// merge of its base, `base` the merge base, that changes nothing outside
-/// its conflicts: each hunk of its [`remerge`] takes out a conflict marker.
 fn base_merge(dir: &Path, last: &str, base: &str, head: &str) -> Result<bool, CliError> {
     Ok(remerge(dir, last, base, head)?.is_some_and(|diff| only_resolves(&diff)))
 }
 
-/// What the lane's merges of its base, `base` the merge base, change beyond
-/// git's own merge, as `--remerge-diff`: `last` is an ancestor of `head`,
-/// `base` is new since it, and every commit that is neither's is a merge of
-/// two. None for any other change, and for a diff git cannot make (before
-/// 2.35) or that is cut. Read from the commits alone, never the lane's word.
+/// None for a diff git cannot make (before 2.35) or that is cut. Read from the commits alone,
+/// never the lane's word.
 fn remerge(dir: &Path, last: &str, base: &str, head: &str) -> Result<Option<String>, CliError> {
     if !ancestor(dir, last, head) || ancestor(dir, base, last) {
         return Ok(None);
@@ -2759,9 +2753,8 @@ pub(crate) fn extra_lenses(
     Ok((needed, not_needed))
 }
 
-/// The `patch_id` of the lane's diff, or of the review it had when a clean
-/// merge of the base is all that came since: what moved around the lane's
-/// lines is not the lane's change.
+/// What moved around the lane's lines is not the lane's change, so a clean merge of the base
+/// keeps the reviewed `patch_id`.
 fn insert_patch_id(
     ledger: &Ledger,
     wt: &Path,

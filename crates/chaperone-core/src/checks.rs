@@ -887,7 +887,6 @@ impl Ledger {
         .transpose()
     }
 
-    /// The commit and `patch_id` of lane `work`'s newest complete harness review.
     pub fn reviewed_patch(&self, work: i64) -> Result<Option<(String, String)>, LedgerError> {
         let sql = "SELECT payload_json->>'$.head_sha', payload_json->>'$.patch_id'
               FROM events WHERE lane_id = ?1 AND kind = 'check.finished'

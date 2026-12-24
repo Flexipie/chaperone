@@ -1,5 +1,3 @@
-//! `work sweep-merged` tells a lane that no longer merges with its base (#524).
-
 mod common;
 
 use std::os::unix::fs::PermissionsExt;
@@ -13,7 +11,6 @@ struct Repo {
 }
 
 impl Repo {
-    /// Lanes 1 and 2 change `shared`, 3 its own file.
     fn new() -> Repo {
         let r = Repo {
             dir: tempfile::tempdir().unwrap(),
