@@ -459,7 +459,11 @@ fn pr_open_on_v21_counts_added_lines_and_refuses_no_size() {
     let listed = "- size reason by the lane: one migration (`chaperone check overturn size \
                   --work 1 --reason <why>` reopens it)\n";
     assert!(body.contains(listed), "{body}");
-    let accept = [&reason[..5], &["--lines", "500", "--reason", "#1 asks for both"]].concat();
+    let accept = [
+        &reason[..5],
+        &["--lines", "500", "--reason", "#1 asks for both"],
+    ]
+    .concat();
     assert_eq!(lane.run("orchestrator", &accept).0, 0);
     assert_eq!(lane.run("lane", &open).0, 0);
     let body = lane.file("body.md");

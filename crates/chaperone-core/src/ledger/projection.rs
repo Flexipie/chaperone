@@ -320,7 +320,10 @@ pub(crate) fn project(
         let spends = doc.filter(|d| d.gates.contains_key("review_spent"));
         let plan = spends.and_then(|d| crate::review::plan(d).ok());
         if let Some(plan) = plan.filter(|p| p.recheck.is_some()) {
-            f.set("review.spent", crate::review::spent(conn, lane_id, &plan, head)?);
+            f.set(
+                "review.spent",
+                crate::review::spent(conn, lane_id, &plan, head)?,
+            );
         }
     }
     Ok(f)

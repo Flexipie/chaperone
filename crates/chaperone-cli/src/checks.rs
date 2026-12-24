@@ -17,8 +17,8 @@ use chaperone_core::backend::{self, BACKENDS};
 use chaperone_core::cases;
 use chaperone_core::checks::{
     ATTEMPTS_WAIVER, Attached, AttentionInput, CheckInput, EscapeInput, FindingMove, LaneFinding,
-    NOTE_CHARS, RECHECK_WAIVER, ROUNDS_WAIVER, RunInput, SIZE_WAIVER, SMALL_CHANGE, SMOKE_SKIP_LINES, evidence_ok,
-    line_break, sha_ok,
+    NOTE_CHARS, RECHECK_WAIVER, ROUNDS_WAIVER, RunInput, SIZE_WAIVER, SMALL_CHANGE,
+    SMOKE_SKIP_LINES, evidence_ok, line_break, sha_ok,
 };
 use chaperone_core::child;
 use chaperone_core::comments::only_comments;

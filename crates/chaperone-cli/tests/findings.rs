@@ -171,5 +171,8 @@ fn the_lane_disputes_and_the_owner_waives() {
     assert_eq!(deferred(&cut, "c1", &[])["error"]["message"], why);
     assert_eq!(deferred(&cut, "c1", &orchestrator)["ok"], true);
     let other = raise("high", "h2");
-    assert_eq!(deferred(&other, "h2", &orchestrator)["error"]["message"], why);
+    assert_eq!(
+        deferred(&other, "h2", &orchestrator)["error"]["message"],
+        why
+    );
 }

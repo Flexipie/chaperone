@@ -2536,7 +2536,10 @@ fn a_lean1_recheck_leaves_open_what_it_does_not_rule_fixed() {
                 let sessions = lane.sessions();
                 let out = lane.verify();
                 let why = out["stopped"]["why"].as_str().unwrap();
-                assert!(why.starts_with("the verdict is not yes; nobody judged "), "{out}");
+                assert!(
+                    why.starts_with("the verdict is not yes; nobody judged "),
+                    "{out}"
+                );
                 assert_eq!(lane.sessions(), sessions);
                 let review = lane.review();
                 assert_eq!(review["carried_by"], "after_review");
@@ -2745,9 +2748,14 @@ fn a_lean6_lane_gets_one_more_recheck_and_then_a_granted_one() {
     let rechecks = || lane.prompts("# Recheck the fix").len();
     let fix = |n: usize| commit_lib(&lane, &format!("a\n{}", "fix\n".repeat(n)));
     let grant = |who: &str| {
-        let args = ["check", "waive", "recheck", "--work", "1", "--reason", "one line"];
+        let args = [
+            "check", "waive", "recheck", "--work", "1", "--reason", "one line",
+        ];
         let (code, out) = lane.run(who, &args);
-        (code, out["message"].as_str().unwrap_or_default().to_string())
+        (
+            code,
+            out["message"].as_str().unwrap_or_default().to_string(),
+        )
     };
     let early = grant("orchestrator");
     assert!(early.1.contains("used 0 of its 3 rechecks"), "{early:?}");
@@ -2769,7 +2777,10 @@ fn a_lean6_lane_gets_one_more_recheck_and_then_a_granted_one() {
     assert!(prompts[2].contains("raise none") && !prompts[1].contains("raise none"));
     assert!(prompts[2].contains(&key(&r)) && !prompts[2].contains(&key(&w)));
     let why = out["stopped"]["why"].as_str().unwrap();
-    assert!(why.contains("reviews are spent") && !why.contains("nobody"), "{why}");
+    assert!(
+        why.contains("reviews are spent") && !why.contains("nobody"),
+        "{why}"
+    );
 
     let fourth = fix(4);
     let out = smoked(&lane);
@@ -3513,7 +3524,10 @@ fn a_lean1_no_without_a_finding_stays_no() {
     assert_eq!(lane.run("lane", &smoke).0, 0);
     let out = lane.verify();
     let why = out["stopped"]["why"].as_str().unwrap();
-    assert!(why.starts_with("the verdict is not yes; nobody judged "), "{out}");
+    assert!(
+        why.starts_with("the verdict is not yes; nobody judged "),
+        "{out}"
+    );
     assert_eq!(newest(&lane, "merge_verdict")["after_review"], true);
     assert_eq!(lane.handoff().0, 1);
 }

@@ -91,6 +91,7 @@ impl Setup {
             .arg(db)
             .args(args)
             .env("PATH", format!("{}:{path}", self.dir.path().display()))
+            .env("CHAPERONE_START_WAIT", "1")
             .envs([("DAISY_AGENT", agent), ("DAISY_SESSION", agent)])
             .env_remove("DAISY_CLI_READONLY")
             .env_remove("CHAPERONE_LOCAL")

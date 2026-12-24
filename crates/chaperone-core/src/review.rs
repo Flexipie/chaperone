@@ -2140,11 +2140,17 @@ impl Ledger {
         let (used, granted) = (rechecks(self, work)?, granted_rechecks(self.conn(), work)?);
         let has = limit + plan.extra_rechecks + granted;
         Ok(if used < has {
-            Some(format!("lane {work} has used {used} of its {has} rechecks: it needs no grant"))
+            Some(format!(
+                "lane {work} has used {used} of its {has} rechecks: it needs no grant"
+            ))
         } else if self.blocking_findings(work)?.is_empty() {
-            Some(format!("no finding blocks lane {work}: there is nothing to recheck"))
+            Some(format!(
+                "no finding blocks lane {work}: there is nothing to recheck"
+            ))
         } else if orchestrator && granted > 0 {
-            Some(format!("lane {work} was granted a recheck already: another is the owner's"))
+            Some(format!(
+                "lane {work} was granted a recheck already: another is the owner's"
+            ))
         } else {
             None
         })
