@@ -15,15 +15,17 @@ use chaperone_core::git;
 use chaperone_core::ledger::{Actor, Ledger, Refusal, lock_orchestrators};
 use chaperone_core::merge::prompt_agent;
 use chaperone_core::orchestrators::Orchestrator;
+use chaperone_core::queue::{Elsewhere, QueueItem};
 use serde::Serialize;
 use serde_json::{Value, json};
 
 use crate::checks::{refuse, text_file};
 use crate::cli::ActorArgs;
-use crate::inbox::{lane_row, line, question_row, unbroken, waits};
+use crate::inbox::{lane_row, line, question_row, span, unbroken, waits};
 use crate::lanes::herdr_agents;
 use crate::machines::Machines;
 use crate::output::{CliError, ErrorBody, Outcome};
+use crate::queue::Others;
 use crate::tui::{orchestrator_agent, owner_asks, tell_orchestrator};
 use crate::work::{one, resolve_repo, value};
 
@@ -57,6 +59,11 @@ struct Brief {
     owner: Vec<String>,
     lanes: Vec<String>,
     queue: Vec<String>,
+    /// Whether another machine leaves any of the queue to this one.
+    #[serde(skip)]
+    queue_is_ours: bool,
+    /// Nothing here is this one's to judge.
+    elsewhere: Vec<String>,
     limits: Vec<String>,
     decisions: Vec<String>,
 }
@@ -66,10 +73,11 @@ fn switched_on(ledger: &Ledger, repo: &str) -> Result<Option<Orchestrator>, CliE
     Ok(all.find(|o| o.repo.eq_ignore_ascii_case(repo)))
 }
 
-fn read(ledger: &Ledger, repo: &str) -> Result<Brief, CliError> {
+fn read(ledger: &Ledger, repo: &str, others: &Others) -> Result<Brief, CliError> {
     let on = switched_on(ledger, repo)?;
     let repo = on.as_ref().map_or(repo, |o| &o.repo);
-    let queue = ledger.queue()?;
+    let held = others.held();
+    let queue = ledger.queue_with(&held)?;
     let ours = |r: &str| r.eq_ignore_ascii_case(repo);
     let running = queue.running.iter();
     let running = running.filter(|r| r.repo.as_deref().is_some_and(ours));
@@ -152,16 +160,16 @@ fn read(ledger: &Ledger, repo: &str) -> Result<Brief, CliError> {
             &format!("you merged {pr}: say why"),
         )?;
     }
-    let mut queued = Vec::new();
+    let (mut queued, mut queue_is_ours) = (Vec::new(), false);
     for item in queue.items.iter().filter(|i| ours(&i.repo)) {
         let label = item.label.as_deref().map(|l| format!("  [{l}]"));
         let label = label.unwrap_or_default();
         let id = format!("queued:{}:{}", item.key, item.added_at);
-        thing(
-            id,
-            &item.added_at,
-            &format!("new in the queue  {}{label}", item.key),
-        )?;
+        if !held_there(&held, item) {
+            queue_is_ours = true;
+            let new = format!("new in the queue  {}{label}", item.key);
+            thing(id, &item.added_at, &new)?;
+        }
         let waiting = item.waiting.as_deref().unwrap_or("may start now");
         queued.push(format!("{}{label}  {waiting}", item.key));
     }
@@ -194,13 +202,56 @@ fn read(ledger: &Ledger, repo: &str) -> Result<Brief, CliError> {
         owner,
         lanes,
         queue: queued,
+        queue_is_ours,
+        elsewhere: elsewhere(repo, others),
         limits,
         decisions,
     })
 }
 
-pub fn brief(ledger: &Ledger, repo: String, as_json: bool) -> Result<Outcome, CliError> {
-    let brief = read(ledger, &resolve_repo(repo)?)?;
+fn elsewhere(repo: &str, others: &Others) -> Vec<String> {
+    let reads = others.reads().into_iter();
+    let mut lines: Vec<String> = reads
+        .map(|(name, read)| match read {
+            Ok(secs) => format!("{name} read {} ago", span(secs)),
+            Err(why) => why,
+        })
+        .collect();
+    let ours = |r: &&Value| {
+        let of = r["key"].as_str().and_then(|k| k.split_once('#'));
+        let of = r["repo"].as_str().or(of.map(|(repo, _)| repo));
+        of.is_some_and(|of| of.eq_ignore_ascii_case(repo))
+    };
+    let running = |r: &&Value| {
+        !matches!(r["status"].as_str(), Some("queued" | "done")) && r["merged_at"].is_null()
+    };
+    let text = |r: &Value, k: &str| r[k].as_str().unwrap_or_default().to_string();
+    for lane in others.lanes.0.iter().filter(ours).filter(running) {
+        let mut row = lane.clone();
+        row["state"] = json!(format!("work {}  {}", lane["work_id"], text(lane, "step")));
+        row["why"] = lane["next_action"].clone();
+        lines.push(line(&row, ""));
+    }
+    for item in others.queue.0.iter().filter(ours) {
+        let mut row = item.clone();
+        row["group"] = json!("queue");
+        row["state"] = json!("queued");
+        let label = item["label"].as_str().map(|l| format!("[{l}]  "));
+        let waiting = item["waiting"].as_str().unwrap_or("may start now");
+        row["why"] = json!(format!("{}{waiting}", label.unwrap_or_default()));
+        lines.push(line(&row, ""));
+    }
+    lines
+}
+
+pub fn brief(
+    ledger: &Ledger,
+    machines: &Machines,
+    repo: String,
+    as_json: bool,
+) -> Result<Outcome, CliError> {
+    let others = Others::read(ledger, true, |view| machines.ask(view, false))?;
+    let brief = read(ledger, &resolve_repo(repo)?, &others)?;
     if as_json {
         return one(value(brief)?);
     }
@@ -212,9 +263,13 @@ pub fn brief(ledger: &Ledger, repo: String, as_json: bool) -> Result<Outcome, Cl
         ("Questions for the owner", brief.owner),
         ("Lanes", brief.lanes),
         ("Queue", brief.queue),
+        ("On other machines", brief.elsewhere),
         ("Limits", brief.limits),
         ("Newest decisions", brief.decisions),
     ] {
+        if title == "On other machines" && lines.is_empty() {
+            continue;
+        }
         out.push(format!("\n{title} ({}):", lines.len()));
         out.extend(
             lines
@@ -247,7 +302,7 @@ pub fn run(
         return one(json!({ "repo": repo, "did": "switched off" }));
     }
     let repo = switch(ledger, &actor, repo, max_context)?;
-    let mut did = tend(ledger, db, &actor, Some(&repo))?;
+    let mut did = tend(ledger, db, &actor, Some(&repo), &Others::default())?;
     one(did.pop().unwrap_or_default())
 }
 
@@ -315,16 +370,21 @@ fn open_checkout(repo: &str) -> Result<Option<String>, String> {
 pub fn open_for_queue(
     ledger: &Ledger,
     db: &Path,
-    repo: &str,
-    checkout: Option<&Path>,
+    (repo, checkout): (&str, Option<&Path>),
     yes: bool,
+    held: &Elsewhere,
 ) -> Result<(), CliError> {
+    let queue = ledger.queue()?;
+    let ours = |i: &QueueItem| i.repo.eq_ignore_ascii_case(repo) && !held_there(held, i);
+    if !queue.items.iter().any(ours) {
+        return Ok(());
+    }
     let off = ledger.orchestrators_off()?;
     if !yes && off.iter().any(|r| r.eq_ignore_ascii_case(repo)) {
         return Ok(());
     }
-    let known = switched_on(ledger, repo)?.is_some()
-        || ledger.queue()?.repos.contains_key(&repo.to_lowercase());
+    let known =
+        switched_on(ledger, repo)?.is_some() || queue.repos.contains_key(&repo.to_lowercase());
     let checkout = checkout.filter(|_| !known);
     let failed = |e: std::io::Error| CliError::Internal(format!("orchestrate: {e}"));
     Command::new(std::env::current_exe().map_err(failed)?)
@@ -342,8 +402,12 @@ pub fn open_for_queue(
     Ok(())
 }
 
-fn switch_on_queued(ledger: &Ledger, actor: &Actor) -> Result<Vec<Value>, CliError> {
-    let repos = unwatched(ledger)?.into_iter().filter(|(_, on)| !on);
+fn switch_on_queued(
+    ledger: &Ledger,
+    actor: &Actor,
+    held: &Elsewhere,
+) -> Result<Vec<Value>, CliError> {
+    let repos = unwatched(ledger, held)?.into_iter().filter(|(_, on)| !on);
     let failed = repos.filter_map(|(repo, _)| {
         let e = switch(ledger, actor, repo.clone(), None).err()?;
         Some(json!({ "repo": repo, "did": "failed", "why": ErrorBody::from_cli(&e).message }))
@@ -351,10 +415,16 @@ fn switch_on_queued(ledger: &Ledger, actor: &Actor) -> Result<Vec<Value>, CliErr
     Ok(failed.collect())
 }
 
-pub fn unwatched(ledger: &Ledger) -> Result<Vec<(String, bool)>, CliError> {
+fn held_there(held: &Elsewhere, item: &QueueItem) -> bool {
+    let mut holds = held.holds(&item.key, Some(&item.added_at));
+    holds.next().is_some()
+}
+
+pub fn unwatched(ledger: &Ledger, held: &Elsewhere) -> Result<Vec<(String, bool)>, CliError> {
     let mut repos: Vec<(String, bool)> = Vec::new();
     let on = ledger.orchestrators()?;
-    for item in ledger.queue()?.items {
+    let items = ledger.queue()?.items.into_iter();
+    for item in items.filter(|i| !held_there(held, i)) {
         let ours = |r: &str| r.eq_ignore_ascii_case(&item.repo);
         let row = on.iter().find(|o| ours(&o.repo));
         let watched = row.is_some_and(|o| o.session.is_some() && o.woken_at.is_some());
@@ -387,10 +457,14 @@ pub fn tend(
     db: &Path,
     actor: &Actor,
     repo: Option<&str>,
+    others: &Others,
 ) -> Result<Vec<Value>, CliError> {
     let (_held, mut done) = match repo {
         Some(_) => (wait_for_lock(db)?, Vec::new()),
-        None => (lock_orchestrators(db)??, switch_on_queued(ledger, actor)?),
+        None => (
+            lock_orchestrators(db)??,
+            switch_on_queued(ledger, actor, &others.held())?,
+        ),
     };
     let mut on = ledger.orchestrators()?;
     on.retain(|o| repo.is_none_or(|r| o.repo.eq_ignore_ascii_case(r)));
@@ -406,7 +480,7 @@ pub fn tend(
         let name = agent_name(&o.repo);
         let agent = agents.iter().find(|a| a["name"] == name.as_str());
         let status = agent.map(|a| a["agent_status"].as_str().unwrap_or("unknown"));
-        match tend_one(ledger, actor, o, status, repo.is_some()) {
+        match tend_one(ledger, actor, o, status, repo.is_some(), others) {
             Ok((did, why)) => json!({ "repo": o.repo, "did": did, "why": why }),
             Err(e) => {
                 json!({ "repo": o.repo, "did": "failed", "why": ErrorBody::from_cli(&e).message })
@@ -422,10 +496,11 @@ fn tend_one(
     o: &Orchestrator,
     status: Option<&str>,
     by_hand: bool,
+    others: &Others,
 ) -> Result<(&'static str, String), CliError> {
-    let brief = read(ledger, &o.repo)?;
+    let brief = read(ledger, &o.repo, others)?;
     let open = &brief.judge;
-    let no_work = brief.lanes.is_empty() && brief.queue.is_empty() && open.is_empty();
+    let no_work = brief.lanes.is_empty() && !brief.queue_is_ours && open.is_empty();
     if no_work && !(by_hand && status.is_none()) {
         let why = "no lanes and nothing queued";
         if let (Some(session), None) = (&o.session, status) {
@@ -567,7 +642,7 @@ pub fn start_with(
             o.starts
         )));
     }
-    let open = read(ledger, &repo)?.judge;
+    let open = read(ledger, &repo, &Others::default())?.judge;
     // No slash command: claude may take a long paste for text alone.
     let prompt = format!(
         "Invoke the skill chaperone:orchestrator with the argument {repo} and act as it says. \
@@ -712,7 +787,7 @@ pub fn decide(
             "only a repo's orchestrator session decides, and this is none now".into(),
         ));
     };
-    let brief = read(ledger, &o.repo)?;
+    let brief = read(ledger, &o.repo, &Others::default())?;
     let open = brief.judge.iter().find(|t| t.id == about);
     if open.is_none()
         && !o.told.iter().any(|t| t == about)

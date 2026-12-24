@@ -1,20 +1,21 @@
 //! `chaperone queue ...`: runs a parsed command against the ledger's queue.
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::Path;
 use std::process::Command;
 use std::time::{Duration, Instant};
 
 use chaperone_core::child::{self, Failed};
-use chaperone_core::ledger::{Actor, Ledger, lock_queue};
-use chaperone_core::queue::{QueueAdd, QueueItem, Spawned};
+use chaperone_core::ledger::{Actor, Ledger, Refusal, lock_queue};
+use chaperone_core::queue::{Elsewhere, LaneThere, QueueAdd, QueueItem, QueuedThere, Spawned};
 use chaperone_core::work::repo_slug_ok;
 use serde_json::{Value, json};
 
 use crate::checks::refuse;
 use crate::cli::QueueCmd;
-use crate::lanes::in_repo;
-use crate::machines::{Machines, QUEUE, argv};
+use crate::inbox::span;
+use crate::lanes::{self, in_repo};
+use crate::machines::{ALL_LANES, Asked, LANES, Machines, QUEUE, View, argv, unread};
 use crate::orchestrate;
 use crate::output::{CliError, ErrorBody, Meta, Outcome};
 use crate::work::{items, one, resolve_repo, sweep_due, sweep_merged, value};
@@ -22,6 +23,127 @@ use crate::work::{items, one, resolve_repo, sweep_due, sweep_merged, value};
 const SPAWN_TIMEOUT: Duration = Duration::from_secs(600);
 /// `spawn`'s exit code when it cannot start any lane now: no plan has enough left.
 const NOTHING_CAN_START: i32 = 3;
+
+type Rows = (Vec<Value>, Option<Value>);
+
+#[derive(Default)]
+pub struct Others {
+    pub queue: Rows,
+    pub lanes: Rows,
+    all_lanes: Rows,
+}
+
+impl Others {
+    pub fn read(
+        ledger: &Ledger,
+        lanes: bool,
+        ask: impl Fn(View<'static>) -> Asked,
+    ) -> Result<Others, CliError> {
+        let items = ledger.queue()?.items;
+        let after = items.iter().any(|i| !i.after.is_empty());
+        let queue = ask(QUEUE);
+        let lanes = (lanes || !items.is_empty()).then(|| ask(LANES));
+        let all_lanes = after.then(|| ask(ALL_LANES));
+        Ok(Others {
+            queue: queue.join(),
+            lanes: lanes.map(Asked::join).unwrap_or_default(),
+            all_lanes: all_lanes.map(Asked::join).unwrap_or_default(),
+        })
+    }
+
+    /// For another machine that is this one too: it cannot look here itself.
+    pub fn for_add(
+        ledger: &Ledger,
+        machines: &Machines,
+        on: Option<&str>,
+        ask: impl Fn(View<'static>) -> Asked,
+    ) -> Result<Others, CliError> {
+        let mut others = Others::read(ledger, true, ask)?;
+        if machines.remote(on)?.is_some() {
+            let open = ledger.lanes(&ledger.now()?, false, None)?;
+            let mut lanes = lanes::rows(ledger, &open, None, &Value::Null)?;
+            let mut queue = rows(ledger, &Elsewhere::default())?;
+            machines.mark_own(&mut lanes);
+            machines.mark_own(&mut queue);
+            others.lanes.0.append(&mut lanes);
+            others.queue.0.append(&mut queue);
+        }
+        Ok(others)
+    }
+
+    pub fn held(&self) -> Elsewhere {
+        let text = |row: &Value, k: &str| row[k].as_str().unwrap_or_default().to_string();
+        let done = |r: &&Value| r["status"] == "done";
+        let lanes = self.lanes.0.iter();
+        let lanes = lanes.chain(self.all_lanes.0.iter().filter(done));
+        let unread = reads([&self.queue, &self.lanes, &self.all_lanes]);
+        Elsewhere {
+            lanes: lanes
+                .map(|r| LaneThere {
+                    machine: text(r, "machine"),
+                    key: text(r, "key"),
+                    work_id: r["work_id"].as_i64().unwrap_or_default(),
+                    status: text(r, "status"),
+                    step: text(r, "step"),
+                    merged: !r["merged_at"].is_null(),
+                })
+                .collect(),
+            queued: (self.queue.0.iter())
+                .map(|r| QueuedThere {
+                    machine: text(r, "machine"),
+                    key: text(r, "key"),
+                    added_at: text(r, "added_at"),
+                })
+                .collect(),
+            unread: unread.into_values().filter_map(Result::err).collect(),
+        }
+    }
+
+    pub fn reads(&self) -> BTreeMap<String, Result<u64, String>> {
+        reads([&self.queue, &self.lanes])
+    }
+
+    /// `on` refuses for itself, so it is left out.
+    pub fn refuse_taken(&self, on: &str, key: &str) -> Result<Vec<String>, CliError> {
+        let (held, reads, key) = (self.held(), self.reads(), key.trim());
+        let mut unchecked: BTreeMap<&str, String> = (reads.iter())
+            .filter(|(name, _)| *name != on)
+            .filter_map(|(name, read)| Some((&**name, read.as_ref().err()?.clone())))
+            .collect();
+        for (machine, what) in held.holds(key, None).filter(|(m, _)| *m != on) {
+            if let Some(why) = unchecked.get_mut(machine) {
+                *why += &format!("; {key} was {what} then");
+                continue;
+            }
+            let age = match reads.get(machine) {
+                Some(Ok(secs)) => format!(" (read {} ago)", span(*secs)),
+                _ => String::new(),
+            };
+            return Err(Refusal::Conflict {
+                entity: "queue item",
+                message: format!("{key} is {what}{age}"),
+            }
+            .into());
+        }
+        Ok(unchecked.into_values().collect())
+    }
+}
+
+fn reads<const N: usize>(reads: [&Rows; N]) -> BTreeMap<String, Result<u64, String>> {
+    let mut worst = BTreeMap::new();
+    let all = reads.into_iter().flat_map(|(_, read)| read);
+    for (name, fresh) in all.flat_map(Value::as_object).flatten() {
+        let read = match unread(fresh) {
+            Some(why) => Err(format!("{name} not read: {why}")),
+            None => Ok(fresh["age_secs"].as_u64().unwrap_or_default()),
+        };
+        let kept = worst.entry(name.clone()).or_insert_with(|| read.clone());
+        if kept.is_ok() && read > *kept {
+            *kept = read;
+        }
+    }
+    worst
+}
 
 pub fn run(
     ledger: &Ledger,
@@ -51,6 +173,15 @@ pub fn run(
             machines.may_run(repo, on)?;
         }
     }
+    let kept = |view: View<'static>| machines.ask(view, false);
+    let (unchecked, held) = match &cmd {
+        QueueCmd::Add { key, .. } => {
+            let others = Others::for_add(ledger, machines, on, kept)?;
+            let unchecked = others.refuse_taken(on.unwrap_or(&machines.machine), key)?;
+            (Some(unchecked), others.held())
+        }
+        _ => (None, Elsewhere::default()),
+    };
     let mut dry = |dry_run: bool| {
         if dry_run {
             meta.dry_run = Some(true);
@@ -63,8 +194,11 @@ pub fn run(
         }
         let args = argv();
         dry(args.iter().any(|a| a == "--dry-run"));
-        let done = remote.write(&args)?;
+        let mut done = remote.write(&args)?;
         let _ = machines.refresh(QUEUE);
+        if let Some(unchecked) = unchecked {
+            done["unchecked"] = json!(unchecked);
+        }
         return Ok(Outcome::One(done));
     }
     match cmd {
@@ -86,28 +220,34 @@ pub fn run(
                 after,
             };
             let dry_run = dry(dry_run);
-            let added = value(ledger.queue_add(&actor.resolve(), &add, dry_run)??)?;
+            let mut added = value(ledger.queue_add(&actor.resolve(), &add, dry_run)??)?;
             if let (Some(repo), false) = (added["payload"]["repo"].as_str(), dry_run) {
-                let checkout = checkout.as_deref();
-                let _ = orchestrate::open_for_queue(ledger, db, repo, checkout, orchestrator);
+                let named = (repo, checkout.as_deref());
+                let _ = orchestrate::open_for_queue(ledger, db, named, orchestrator, &held);
             }
-            Ok(Outcome::One(added))
+            added["unchecked"] = json!(unchecked);
+            one(added)
         }
         QueueCmd::List { live } => {
-            let others = machines.ask(QUEUE, live);
-            let mut rows = rows(ledger)?;
-            let read = machines.add(&mut rows, others);
+            let others = Others::read(ledger, false, |view| machines.ask(view, live))?;
+            let mut rows = rows(ledger, &others.held())?;
+            machines.mark_own(&mut rows);
+            let (theirs, read) = others.queue;
+            rows.extend(theirs);
             rows.retain(|r| on.is_none_or(|on| r["machine"] == on));
             meta.source_freshness = read.map(|m| json!({ "machines": m }));
             items(rows)
         }
         QueueCmd::Next => {
-            let queue = ledger.queue()?;
-            let start: Vec<_> = queue.items.iter().filter(|i| i.waiting.is_none()).collect();
+            let held = Others::read(ledger, false, kept)?.held();
+            let queue = ledger.queue_with(&held)?;
+            let (start, waiting): (Vec<_>, Vec<_>) =
+                queue.items.iter().partition(|i| i.waiting.is_none());
             one(json!({
-                "start": start, "running": queue.running, "limits": queue.limits,
+                "start": start, "waiting": waiting, "running": queue.running, "limits": queue.limits,
                 "repos": queue.repos, "paused": queue.paused, "stopped": queue.stopped,
-                "stops": queue.stops, "orchestrators_off": ledger.orchestrators_off()?,
+                "stops": queue.stops, "unchecked": held.unread,
+                "orchestrators_off": ledger.orchestrators_off()?,
             }))
         }
         QueueCmd::Run { actor } => {
@@ -130,11 +270,12 @@ pub fn run(
                 Ok(swept) => swept,
                 Err(e) => json!({ "error": ErrorBody::from_cli(&e).message }),
             };
-            let orchestrators = match orchestrate::tend(ledger, db, &actor, None) {
+            let others = Others::read(ledger, false, |view| machines.ask(view, true))?;
+            let orchestrators = match orchestrate::tend(ledger, db, &actor, None, &others) {
                 Ok(rows) => json!(rows),
                 Err(e) => json!({ "error": ErrorBody::from_cli(&e).message }),
             };
-            start_all(ledger, db, &actor, merges, orchestrators)
+            start_all(ledger, db, machines, &actor, merges, orchestrators)
         }
         QueueCmd::On {
             checkout,
@@ -184,24 +325,29 @@ pub fn run(
 }
 
 /// This ledger's items, as `queue list` prints them.
-pub fn rows(ledger: &Ledger) -> Result<Vec<Value>, CliError> {
-    ledger.queue()?.items.into_iter().map(value).collect()
+pub fn rows(ledger: &Ledger, held: &Elsewhere) -> Result<Vec<Value>, CliError> {
+    let items = ledger.queue_with(held)?.items;
+    items.into_iter().map(value).collect()
 }
 
-/// Starts what may start, each item at most once, and reads the queue again
-/// before each: a start takes long enough for it to change.
+/// Starts what may start, each item at most once. A start takes long enough
+/// for the queue and the other machines to change.
 fn start_all(
     ledger: &Ledger,
     db: &Path,
+    machines: &Machines,
     actor: &Actor,
     merges: Value,
     orchestrators: Value,
 ) -> Result<Outcome, CliError> {
     let _held = lock_queue(db)??;
     let (mut started, mut failed) = (Vec::new(), Vec::new());
-    let mut tried = HashSet::new();
+    let (mut tried, mut unchecked) = (HashSet::new(), BTreeSet::new());
     let stopped = loop {
-        let queue = ledger.queue()?;
+        let others = Others::read(ledger, false, |view| machines.ask(view, true))?;
+        let held = others.held();
+        let queue = ledger.queue_with(&held)?;
+        unchecked.extend(held.unread);
         let next = |i: &&QueueItem| i.waiting.is_none() && !tried.contains(&i.key);
         let Some(item) = queue.items.iter().find(next) else {
             break None;
@@ -239,7 +385,7 @@ fn start_all(
     };
     one(json!({
         "started": started, "failed": failed, "stopped": stopped, "merges": merges,
-        "orchestrators": orchestrators,
+        "orchestrators": orchestrators, "unchecked": unchecked,
     }))
 }
 

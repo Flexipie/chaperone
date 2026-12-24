@@ -4,7 +4,7 @@ mod common;
 
 use chaperone_core::checks::MergedInput;
 use chaperone_core::ledger::{Ledger, Refusal};
-use chaperone_core::queue::{QueueAdd, Stop};
+use chaperone_core::queue::{Elsewhere, LaneThere, QueueAdd, QueuedThere, Stop};
 use chaperone_core::work::{ClaimInput, CreateInput, UpdateInput};
 use common::{actor, assert_consistent};
 
@@ -300,4 +300,74 @@ fn ready_prs_at_the_cap_hold_their_repo_until_one_merges() {
     assert_eq!(why(&ledger, "o/r#2"), "");
     assert_eq!(ledger.queue().unwrap().stops, []);
     assert_consistent(&path);
+}
+
+fn there(key: &str, status: &str, merged: bool) -> LaneThere {
+    LaneThere {
+        machine: "server".into(),
+        key: key.into(),
+        work_id: 7,
+        status: status.into(),
+        step: "in review".into(),
+        merged,
+    }
+}
+
+#[test]
+fn an_item_another_machine_has_waits_and_takes_no_slot() {
+    let (_dir, _path, ledger) = ledger();
+    limit(&ledger, None, 1);
+    for key in ["o/r#1", "o/r#2", "o/r#3"] {
+        add(&ledger, key, &[]).unwrap();
+    }
+    let added_at = ledger.queue().unwrap().items[1].added_at.clone();
+    let queued = |key: &str, added_at: &str| QueuedThere {
+        machine: "server".into(),
+        key: key.into(),
+        added_at: added_at.into(),
+    };
+    let elsewhere = Elsewhere {
+        lanes: vec![
+            there("O/R#1", "review", false),
+            there("o/r#3", "done", false),
+        ],
+        queued: vec![queued("o/r#2", &added_at), queued("o/r#3", "9999")],
+        unread: vec![],
+    };
+    let items = ledger.queue_with(&elsewhere).unwrap().items;
+    let waiting: Vec<_> = items.iter().map(|i| i.waiting.as_deref()).collect();
+    let lane = "in a lane on server: work item 7 is in review";
+    assert_eq!(waiting, [Some(lane), Some("in the queue of server"), None]);
+}
+
+#[test]
+fn a_blocker_clears_only_when_no_machine_has_it_open() {
+    let (_dir, _path, ledger) = ledger();
+    limit(&ledger, None, 9);
+    add(&ledger, "o/r#2", &["o/r#1"]).unwrap();
+    let why = |elsewhere: &Elsewhere| {
+        let item = ledger.queue_with(elsewhere).unwrap().items.remove(0);
+        item.waiting.unwrap_or_default()
+    };
+    let lanes = |lanes: &[LaneThere]| Elsewhere {
+        lanes: lanes.to_vec(),
+        ..Elsewhere::default()
+    };
+    let open = "after o/r#1: work item 7 on server is active";
+    let active = there("o/r#1", "active", false);
+    assert_eq!(why(&lanes(std::slice::from_ref(&active))), open);
+    assert_eq!(why(&lanes(&[there("O/R#1", "review", true)])), "");
+    assert_eq!(why(&lanes(&[there("o/r#1", "done", false)])), "");
+    let unread = Elsewhere {
+        unread: vec!["server not read: no route".into()],
+        ..Elsewhere::default()
+    };
+    let never = "after o/r#1: not in the queue and never started; server not read: no route";
+    assert_eq!(why(&unread), never);
+
+    let id = create(&ledger, "o/r#1");
+    claim(&ledger, id);
+    merge(&ledger, id, "o/r#10");
+    assert_eq!(why(&unread), "", "merged here");
+    assert_eq!(why(&lanes(&[active])), open, "merged here, open there");
 }

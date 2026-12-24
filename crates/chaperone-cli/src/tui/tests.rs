@@ -625,6 +625,23 @@ fn an_issue_queued_elsewhere_is_named_and_the_others_are_sent() {
     let items = ledger.queue().unwrap().items;
     let got: Vec<_> = items.iter().map(|i| (&*i.key, &*i.repo)).collect();
     assert_eq!(got, [("o/r#1", "o/r"), ("CORE-12", "o/r")]);
+
+    two_machines(dir.path());
+    let kept = dir.path().join("machines-last");
+    std::fs::create_dir(&kept).unwrap();
+    let keep = |view: &str, read: Value| {
+        std::fs::write(kept.join(format!("server-{view}.json")), read.to_string()).unwrap();
+    };
+    keep("lanes", json!({"at": 1, "rows": []}));
+    keep("queue", json!({"at": 1, "rows": [{"key": "o/r#7"}]}));
+    let there = send(&["o/r#7"], false).unwrap_err();
+    assert!(there.contains("in the queue of server"), "{there}");
+    keep("lanes", json!({"at": 1, "rows": [], "error": "no route"}));
+    let said = send(&["o/r#7"], false).unwrap();
+    assert!(
+        said.contains("not checked: server not read: no route"),
+        "{said}"
+    );
 }
 
 #[test]
