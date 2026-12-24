@@ -150,9 +150,9 @@ pub enum Cmd {
     },
     /// The one page an orchestrator starts from, of one repo: what waits for
     /// its judgement (each with the id `decide` takes), the owner's open
-    /// questions, the lanes, the queue, the limits and the newest decisions.
-    /// At most 20 lines each, and how many more. From the ledger alone.
-    /// Read-only
+    /// questions, the lanes, the queue, the other machines' lanes and queues
+    /// as last read, the limits and the newest decisions. At most 20 lines
+    /// each, and how many more. Read-only
     Brief {
         /// owner/name or a path to its checkout
         #[arg(long)]
@@ -1439,7 +1439,7 @@ pub enum QueueCmd {
         live: bool,
     },
     /// What `queue run` would start now, in order, and what stops it:
-    /// {start, running, limits, repos, paused, stopped, stops}. A lane is
+    /// {start, waiting, running, limits, repos, paused, stopped, stops}. A lane is
     /// running from its claim until it is merged, done or cancelled. With no
     /// machine limit set nothing may start. Starts nothing
     Next,

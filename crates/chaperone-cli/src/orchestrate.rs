@@ -15,10 +15,11 @@ use serde_json::{Value, json};
 
 use crate::checks::{refuse, text_file};
 use crate::cli::ActorArgs;
-use crate::inbox::{lane_row, line, question_row, unbroken, waits};
+use crate::inbox::{lane_row, line, question_row, span, unbroken, waits};
 use crate::lanes::herdr_agents;
 use crate::machines::Machines;
 use crate::output::{CliError, ErrorBody, Outcome};
+use crate::queue::Others;
 use crate::tui::tell_orchestrator;
 use crate::work::{one, resolve_repo, value};
 
@@ -49,6 +50,9 @@ struct Brief {
     owner: Vec<String>,
     lanes: Vec<String>,
     queue: Vec<String>,
+    /// The other machines, each with its reading, and what they have of the
+    /// repo. Nothing here is this one's to judge.
+    elsewhere: Vec<String>,
     limits: Vec<String>,
     decisions: Vec<String>,
 }
@@ -58,10 +62,10 @@ fn switched_on(ledger: &Ledger, repo: &str) -> Result<Option<Orchestrator>, CliE
     Ok(all.find(|o| o.repo.eq_ignore_ascii_case(repo)))
 }
 
-fn read(ledger: &Ledger, repo: &str) -> Result<Brief, CliError> {
+fn read(ledger: &Ledger, repo: &str, others: &Others) -> Result<Brief, CliError> {
     let on = switched_on(ledger, repo)?;
     let repo = on.as_ref().map_or(repo, |o| &o.repo);
-    let queue = ledger.queue()?;
+    let queue = ledger.queue_with(&others.held())?;
     let ours = |r: &str| r.eq_ignore_ascii_case(repo);
     let running = queue.running.iter();
     let running = running.filter(|r| r.repo.as_deref().is_some_and(ours));
@@ -186,13 +190,55 @@ fn read(ledger: &Ledger, repo: &str) -> Result<Brief, CliError> {
         owner,
         lanes,
         queue: queued,
+        elsewhere: elsewhere(repo, others),
         limits,
         decisions,
     })
 }
 
-pub fn brief(ledger: &Ledger, repo: String, as_json: bool) -> Result<Outcome, CliError> {
-    let brief = read(ledger, &resolve_repo(repo)?)?;
+fn elsewhere(repo: &str, others: &Others) -> Vec<String> {
+    let reads = others.reads().into_iter();
+    let mut lines: Vec<String> = reads
+        .map(|(name, read)| match read {
+            Ok(secs) => format!("{name} read {} ago", span(secs)),
+            Err(why) => why,
+        })
+        .collect();
+    let ours = |r: &&Value| {
+        let of = r["key"].as_str().and_then(|k| k.split_once('#'));
+        let of = r["repo"].as_str().or(of.map(|(repo, _)| repo));
+        of.is_some_and(|of| of.eq_ignore_ascii_case(repo))
+    };
+    let running = |r: &&Value| {
+        !matches!(r["status"].as_str(), Some("queued" | "done")) && r["merged_at"].is_null()
+    };
+    let text = |r: &Value, k: &str| r[k].as_str().unwrap_or_default().to_string();
+    for lane in others.lanes.0.iter().filter(ours).filter(running) {
+        let mut row = lane.clone();
+        row["state"] = json!(format!("work {}  {}", lane["work_id"], text(lane, "step")));
+        row["why"] = lane["next_action"].clone();
+        lines.push(line(&row, ""));
+    }
+    for item in others.queue.0.iter().filter(ours) {
+        let mut row = item.clone();
+        row["group"] = json!("queue");
+        row["state"] = json!("queued");
+        let label = item["label"].as_str().map(|l| format!("[{l}]  "));
+        let waiting = item["waiting"].as_str().unwrap_or("may start now");
+        row["why"] = json!(format!("{}{waiting}", label.unwrap_or_default()));
+        lines.push(line(&row, ""));
+    }
+    lines
+}
+
+pub fn brief(
+    ledger: &Ledger,
+    machines: &Machines,
+    repo: String,
+    as_json: bool,
+) -> Result<Outcome, CliError> {
+    let others = Others::read(ledger, true, |view| machines.ask(view, false))?;
+    let brief = read(ledger, &resolve_repo(repo)?, &others)?;
     if as_json {
         return one(value(brief)?);
     }
@@ -204,9 +250,13 @@ pub fn brief(ledger: &Ledger, repo: String, as_json: bool) -> Result<Outcome, Cl
         ("Questions for the owner", brief.owner),
         ("Lanes", brief.lanes),
         ("Queue", brief.queue),
+        ("On other machines", brief.elsewhere),
         ("Limits", brief.limits),
         ("Newest decisions", brief.decisions),
     ] {
+        if title == "On other machines" && lines.is_empty() {
+            continue;
+        }
         out.push(format!("\n{title} ({}):", lines.len()));
         out.extend(
             lines
@@ -299,7 +349,7 @@ fn tend_one(
     status: Option<&str>,
     by_hand: bool,
 ) -> Result<(&'static str, String), CliError> {
-    let brief = read(ledger, &o.repo)?;
+    let brief = read(ledger, &o.repo, &Others::default())?;
     let open = &brief.judge;
     let no_work = brief.lanes.is_empty() && brief.queue.is_empty() && open.is_empty();
     if no_work && !(by_hand && status.is_none()) {
@@ -547,7 +597,7 @@ pub fn decide(
             "only a repo's orchestrator session decides, and this is none now".into(),
         ));
     };
-    let brief = read(ledger, &o.repo)?;
+    let brief = read(ledger, &o.repo, &Others::default())?;
     let open = brief.judge.iter().find(|t| t.id == about);
     if open.is_none()
         && !o.told.iter().any(|t| t == about)

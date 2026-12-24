@@ -105,6 +105,59 @@ pub struct Queue {
     pub stops: Vec<Stop>,
 }
 
+/// What the other machines' ledgers hold, as last read. Never stored in this
+/// one.
+#[derive(Clone, Debug, Default)]
+pub struct Elsewhere {
+    pub lanes: Vec<LaneThere>,
+    pub queued: Vec<QueuedThere>,
+    /// Each machine that could not be read, and why.
+    pub unread: Vec<String>,
+}
+
+#[derive(Clone, Debug)]
+pub struct LaneThere {
+    pub machine: String,
+    pub key: String,
+    pub work_id: i64,
+    pub status: String,
+    pub step: String,
+    pub merged: bool,
+}
+
+#[derive(Clone, Debug)]
+pub struct QueuedThere {
+    pub machine: String,
+    pub key: String,
+    pub added_at: String,
+}
+
+impl Elsewhere {
+    /// Each machine with a started lane of `key`, or with `key` in its queue
+    /// (when `before` is given, since then or earlier), and which it is.
+    pub fn holds<'a>(
+        &'a self,
+        key: &'a str,
+        before: Option<&'a str>,
+    ) -> impl Iterator<Item = (&'a str, String)> {
+        let started = |l: &&LaneThere| !matches!(&*l.status, "queued" | "done" | "cancelled");
+        let lanes = self.lanes_of(key).filter(started).map(|l| {
+            let (machine, id, step) = (&*l.machine, l.work_id, &l.step);
+            let what = format!("in a lane on {machine}: work item {id} is {step}");
+            (machine, what)
+        });
+        let queued = self.queued.iter().filter(move |q| {
+            q.key.eq_ignore_ascii_case(key) && before.is_none_or(|at| *q.added_at <= *at)
+        });
+        lanes.chain(queued.map(|q| (&*q.machine, format!("in the queue of {}", q.machine))))
+    }
+
+    fn lanes_of<'a>(&'a self, key: &'a str) -> impl Iterator<Item = &'a LaneThere> + Clone {
+        let lanes = self.lanes.iter();
+        lanes.filter(move |l| l.key.eq_ignore_ascii_case(key) && l.status != "cancelled")
+    }
+}
+
 /// What `spawn` made of an item.
 #[derive(Clone, Debug)]
 pub enum Spawned {
@@ -247,6 +300,11 @@ impl Ledger {
     /// The queue as of one snapshot. An item that waits does not hold back
     /// those behind it; one that may start counts against the limits for them.
     pub fn queue(&self) -> Result<Queue, LedgerError> {
+        self.queue_with(&Elsewhere::default())
+    }
+
+    /// [`Ledger::queue`], where an item also waits for what is `elsewhere`.
+    pub fn queue_with(&self, elsewhere: &Elsewhere) -> Result<Queue, LedgerError> {
         let tx = Transaction::new_unchecked(self.conn(), TransactionBehavior::Deferred)?;
         check_schema(&tx)?;
         let mut limits = Limits::default();
@@ -352,9 +410,10 @@ impl Ledger {
         }
         for item in &mut items {
             let here = in_repo.entry(item.repo.to_lowercase()).or_default();
-            let mut why = None;
+            let mut held = elsewhere.holds(&item.key, Some(&item.added_at));
+            let mut why = held.next().map(|(_, what)| what);
             for key in &item.after {
-                why = why.or(uncleared(&tx, key)?.map(|w| format!("after {key}: {w}")));
+                why = why.or(uncleared(&tx, key, elsewhere)?.map(|w| format!("after {key}: {w}")));
             }
             let repo_limit = limits.repos.get(&item.repo.to_lowercase());
             let mut needs = |repo: &str, key: Option<&str>, why: String| {
@@ -459,8 +518,12 @@ fn open_lane(conn: &Connection, key: &str) -> Result<Option<(i64, String)>, Ledg
 }
 
 /// Why blocker `key` still holds: it clears once it has a work item and
-/// each one that was not cancelled is merged or done.
-fn uncleared(conn: &Connection, key: &str) -> Result<Option<String>, LedgerError> {
+/// each one that was not cancelled is merged or done, on every machine.
+fn uncleared(
+    conn: &Connection,
+    key: &str,
+    elsewhere: &Elsewhere,
+) -> Result<Option<String>, LedgerError> {
     let mut stmt = conn.prepare_cached(&format!(
         "SELECT id, status, status = 'done' OR {MERGED} FROM lanes
          WHERE {KEY_LANES} ORDER BY id"
@@ -472,16 +535,28 @@ fn uncleared(conn: &Connection, key: &str) -> Result<Option<String>, LedgerError
     if let Some((id, status, _)) = live.clone().find(|(_, _, cleared)| !cleared) {
         return Ok(Some(format!("work item {id} is {status}")));
     }
-    if live.next().is_some() {
+    let mut there = elsewhere.lanes_of(key);
+    if let Some(l) = there.clone().find(|l| l.status != "done" && !l.merged) {
+        let (id, machine, status) = (l.work_id, &l.machine, &l.status);
+        return Ok(Some(format!("work item {id} on {machine} is {status}")));
+    }
+    if live.next().is_some() || there.next().is_some() {
         return Ok(None);
     }
-    Ok(Some(if queued(conn, key)? {
-        "still in the queue".into()
-    } else if let Some((id, ..)) = lanes.last() {
-        format!("work item {id} was cancelled")
-    } else {
-        "not in the queue and never started".into()
-    }))
+    if queued(conn, key)? {
+        return Ok(Some("still in the queue".into()));
+    }
+    if let Some((_, what)) = elsewhere.holds(key, None).next() {
+        return Ok(Some(format!("still {what}")));
+    }
+    let mut why = match lanes.last() {
+        Some((id, ..)) => format!("work item {id} was cancelled"),
+        None => "not in the queue and never started".into(),
+    };
+    for unread in &elsewhere.unread {
+        why += &format!("; {unread}");
+    }
+    Ok(Some(why))
 }
 
 fn queued(conn: &Connection, key: &str) -> Result<bool, LedgerError> {

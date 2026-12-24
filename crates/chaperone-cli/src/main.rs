@@ -211,7 +211,10 @@ fn run(cli: Cli, text: bool, meta: &mut Meta) -> Result<Outcome, CliError> {
             Machines::load(&path)?.reread(&view, &args);
             Ok(Outcome::Written)
         }
-        Cmd::Brief { repo, json } => orchestrate::brief(&Ledger::open(&path)?, repo, json),
+        Cmd::Brief { repo, json } => {
+            let machines = Machines::load(&path)?;
+            orchestrate::brief(&Ledger::open(&path)?, &machines, repo, json)
+        }
         Cmd::Orchestrate {
             repo,
             max_context,
