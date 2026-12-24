@@ -7,6 +7,7 @@ Arguments:
 
 Options:
       --db <DB>            Path to the ledger (defaults to chaperone/ledger.db in the user data dir)
-      --machine <MACHINE>  The machine whose lane it is, by its name in machines.toml (default: this one)
+      --merge              Only the page to read before its merge: what changes, what was checked and what was not, and who merges; asks GitHub for CI and unresolved comments
       --format <FORMAT>    Output format: json is one {ok, data, meta} object; jsonl is one item per line followed by a trailer that is the only line with an `ok` key [default: json] [possible values: json, jsonl]
+      --machine <MACHINE>  The machine whose lane it is, by its name in machines.toml (default: this one)
   -h, --help               Print help

@@ -11,7 +11,9 @@ use std::time::{Duration, Instant};
 use chaperone_core::child;
 use chaperone_core::ledger::Ledger;
 use chaperone_core::merge;
-use chaperone_core::work::{LaneRow, pr_ref_ok, repo_refusal, repo_slug_ok};
+use chaperone_core::work::{
+    CI, LaneRow, Mark, MergePage, PEOPLE, Point, pr_ref_ok, repo_refusal, repo_slug_ok,
+};
 use serde_json::{Map, Value, json};
 
 use crate::machines::Machines;
@@ -64,9 +66,9 @@ const BOT_MARKERS: &[&str] = &[
 ];
 
 const PR_FIELDS: &str = "number state mergedAt isDraft mergeable headRefOid
-  commits(last: 1) { nodes { commit { statusCheckRollup { contexts(first: 100) { nodes {
+  commits(last: 1) { nodes { commit { statusCheckRollup { contexts(first: 100) { totalCount nodes {
     __typename ... on CheckRun { name status conclusion } ... on StatusContext { context state } } } } } } }
-  reviewThreads(first: 100) { nodes { isResolved
+  reviewThreads(first: 100) { totalCount nodes { isResolved
     comments(first: 1) { nodes { author { __typename login } body } } } }";
 
 /// A read's answer, and what failed in it when it is partial.
@@ -288,33 +290,10 @@ fn row(l: &LaneRow, agents: Option<&[Value]>, github: &Value) -> Value {
     let checks = pr["commits"]["nodes"][0]["commit"]["statusCheckRollup"]["contexts"]["nodes"]
         .as_array()
         .map_or(&[][..], Vec::as_slice);
-    let state = |c: &Value| {
-        c["conclusion"]
-            .as_str()
-            .or(c["state"].as_str())
-            .unwrap_or("")
-            .to_string()
-    };
-    let pending = |c: &&Value| {
-        c["status"].as_str().is_some_and(|s| s != "COMPLETED")
-            || matches!(c["state"].as_str(), Some("PENDING" | "EXPECTED"))
-    };
-    let failed = [
-        "FAILURE",
-        "ERROR",
-        "TIMED_OUT",
-        "CANCELLED",
-        "ACTION_REQUIRED",
-    ];
-    let ci = if checks.is_empty() {
-        None
-    } else if checks.iter().any(|c| failed.contains(&state(c).as_str())) {
-        Some("fail")
-    } else if checks.iter().any(|c| pending(&c)) {
-        Some("pending")
-    } else {
-        Some("pass")
-    };
+    let pending = |c: &&Value| check_state(c) == "pending";
+    let states: Vec<_> = checks.iter().map(check_state).collect();
+    let ci = ["fail", "pending", "pass"].into_iter();
+    let ci = ci.into_iter().find(|s| states.contains(s));
     let mut pending_reviews: Vec<&str> = (checks.iter().filter(pending))
         .filter_map(|c| c["name"].as_str().or(c["context"].as_str()))
         .filter(|n| {
@@ -441,6 +420,104 @@ fn row(l: &LaneRow, agents: Option<&[Value]>, github: &Value) -> Value {
         "running_check": l.progress.running_check,
         "blocker": w.blocker.as_ref().filter(|_| w.status == "blocked"), "updated_at": w.updated_at,
     })
+}
+
+fn check_state(c: &Value) -> &'static str {
+    let said = c["conclusion"].as_str().or(c["state"].as_str());
+    match said.unwrap_or_default() {
+        "SUCCESS" | "NEUTRAL" | "SKIPPED" => "pass",
+        "PENDING" | "EXPECTED" => "pending",
+        _ if c["status"].as_str().is_some_and(|s| s != "COMPLETED") => "pending",
+        _ => "fail",
+    }
+}
+
+pub fn fill(page: &mut MergePage) {
+    let head = page.head.as_deref().unwrap_or_default();
+    let (ci, people) = before_merge(page.pr.as_deref(), head);
+    for section in &mut page.sections {
+        match section.name.as_str() {
+            CI => section.rows.clone_from(&ci),
+            PEOPLE => section.rows.clone_from(&people),
+            _ => {}
+        }
+    }
+}
+
+pub fn before_merge(pr: Option<&str>, head: &str) -> (Vec<Point>, Vec<Point>) {
+    let unread = |why: String| {
+        let row = vec![Point::new(Mark::Unchecked, why)];
+        (row.clone(), row)
+    };
+    let Some((repo, n)) = pr.filter(|r| pr_ref_ok(r)).and_then(|r| r.split_once('#')) else {
+        return unread("the lane has no PR".into());
+    };
+    let (owner, name) = repo.split_once('/').unwrap_or_default();
+    let (owner, name) = (json!(owner), json!(name));
+    let query = format!(
+        "p: repository(owner: {owner}, name: {name}) {{ pullRequest(number: {n}) {{ {PR_FIELDS} }} }}\n"
+    );
+    let data = match graphql(&query) {
+        Ok((data, None)) => data,
+        Ok((_, Some(why))) | Err(why) => return unread(format!("could not be read: {why}")),
+    };
+    let pr = &data["p"]["pullRequest"];
+    let checks = &pr["commits"]["nodes"][0]["commit"]["statusCheckRollup"]["contexts"];
+    let threads = &pr["reviewThreads"];
+    let nodes = |of: &Value| of["nodes"].as_array().cloned().unwrap_or_default();
+    let text = |v: &Value| v.as_str().unwrap_or("unknown").to_string();
+    let part = |of: &Value| {
+        let (read, all) = (nodes(of).len(), of["totalCount"].as_u64().unwrap_or(0));
+        let part = format!("only the first {read} of {all} were read");
+        (read < all as usize).then(|| Point::new(Mark::Unchecked, part))
+    };
+    let mut ci = Vec::new();
+    let on = text(&pr["headRefOid"]);
+    if head.is_empty() || !on.starts_with(head) {
+        let on = merge::short(&on);
+        let moved = format!("GitHub has the PR at {on}, not at the commit to merge");
+        ci.push(Point::new(Mark::Bad, moved));
+    }
+    let mut passed = 0;
+    for c in nodes(checks) {
+        let name = text(if c["name"].is_null() {
+            &c["context"]
+        } else {
+            &c["name"]
+        });
+        match check_state(&c) {
+            "pass" => passed += 1,
+            "fail" => ci.push(Point::new(Mark::Bad, format!("{name} did not pass"))),
+            _ => ci.push(Point::new(
+                Mark::Unchecked,
+                format!("{name} has not finished"),
+            )),
+        }
+    }
+    ci.extend(part(checks));
+    ci.push(match passed {
+        0 if ci.is_empty() => Point::new(Mark::Unchecked, "the PR has no checks"),
+        n => Point::new(Mark::Note, format!("{n} passed")),
+    });
+    let open = nodes(threads).into_iter();
+    let open = open.filter(|t| t["isResolved"] == false);
+    let open = open.map(|t| t["comments"]["nodes"][0].clone());
+    let mut people: Vec<Point> = open
+        .filter(by_person)
+        .map(|c| {
+            let said = text(&c["body"]);
+            let said = said.lines().next().unwrap_or_default();
+            Point::new(
+                Mark::Bad,
+                format!("{}: {said}", text(&c["author"]["login"])),
+            )
+        })
+        .collect();
+    people.extend(part(threads));
+    if people.is_empty() {
+        people.push(Point::new(Mark::Ok, "none unresolved"));
+    }
+    (ci, people)
 }
 
 /// What follows `needs you` in a next action.

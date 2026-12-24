@@ -68,7 +68,7 @@ const ALWAYS_HIGH: [&str; 2] = [".github/workflows/**", ".chaperone/**"];
 /// The test changes that make a commit at least medium risk; the rest, which weaken a test, high.
 const CHANGED_ONLY: [&str; 2] = ["assertion_changed", "snapshot_changed"];
 /// The git calls that read the lane's commit, its tree and its numstat.
-const RUN_TIMEOUT: Duration = Duration::from_secs(10);
+pub(crate) const RUN_TIMEOUT: Duration = Duration::from_secs(10);
 /// `check run tests`, when the profile names no `timeout_secs`.
 const TESTS_TIMEOUT: Duration = Duration::from_secs(1800);
 /// `check run review`'s checkout of the lane's commit, which fetches its
@@ -1565,8 +1565,18 @@ fn start_run(ledger: &Ledger, work: i64, check: &str) -> Result<Run, CliError> {
     .map(|(out, _)| String::from_utf8_lossy(&out).trim().to_string())
     .map_err(|_| refuse(format!("could not read {tree} in {}", wt.display())))?;
     real_base(item.repo_slug.as_deref(), &wt, None)?;
+    let input = run_input(work, check, head, tree)?;
+    Ok(Run { wt, item, input })
+}
+
+pub(crate) fn run_input(
+    work: i64,
+    check: &str,
+    head: String,
+    tree: String,
+) -> Result<RunInput, CliError> {
     let bin = std::env::current_exe().map_err(LedgerError::from)?;
-    let input = RunInput {
+    Ok(RunInput {
         work,
         check: check.into(),
         head,
@@ -1578,8 +1588,7 @@ fn start_run(ledger: &Ledger, work: i64, check: &str) -> Result<Run, CliError> {
         },
         started: Some(Instant::now()),
         ..RunInput::default()
-    };
-    Ok(Run { wt, item, input })
+    })
 }
 
 /// Refuses while a finding of the lane's newest plan check has no answer
@@ -1622,13 +1631,12 @@ fn run_diff(ledger: &Ledger, db: &Path, work: i64, actor: &Actor) -> Result<Outc
     let (base, files) = changed(ledger, &wt, &item, &input.head)?;
     let found = code_globs(Path::new("git"), &wt, Instant::now() + RUN_TIMEOUT)?;
     // The profile says what code is, so a changed one measures again; so
-    // does a record from before `code_lines` counted added lines only or
-    // test changes or the risk tier were read, and one of a stack's layer before its PR was
-    // based on the layer below.
-    let measure = |f: &chaperone_graph::BaseCode| format!("{}+added+tc1+risk1", f.hash);
+    // does a record from before one of these measures, and one of a stack's
+    // layer before its PR was based on the layer below.
+    let measure = |f: &chaperone_graph::BaseCode| format!("{}+added+tc1+risk1+req1", f.hash);
     let mut profile = found
         .as_ref()
-        .map_or_else(|| "added+tc1+risk1".into(), measure);
+        .map_or_else(|| "added+tc1+risk1+req1".into(), measure);
     if base.starts_with("refs/remotes/") {
         profile += &format!("+{base}");
     }
@@ -1643,6 +1651,8 @@ fn run_diff(ledger: &Ledger, db: &Path, work: i64, actor: &Actor) -> Result<Outc
     let (code, (code_lines, removed_code), test_lines) = code(&files, globs, not_code, tests);
     let asset_globs = found.as_ref().map_or(&[][..], |f| &f.assets);
     let assets = assets(&wt, &files, asset_globs, &base, &input.head)?;
+    let required = required_lenses(&wt, &files)?.into_iter();
+    let required: Vec<String> = required.map(|(name, _)| name).collect();
     let added: u64 = files.iter().filter_map(|f| f.added).sum();
     let removed: u64 = files.iter().filter_map(|f| f.removed).sum();
     input.fields = Map::from_iter([
@@ -1675,6 +1685,7 @@ fn run_diff(ledger: &Ledger, db: &Path, work: i64, actor: &Actor) -> Result<Outc
             "risk".into(),
             json!(risk(&files, &changes, found.as_ref().map(|f| &f.risk))),
         ),
+        ("required_reviews".into(), json!(required)),
     ]);
     // One row per line: the store keeps a long text's end, and a cut list
     // still reads line by line.
@@ -2429,7 +2440,7 @@ fn test_bar(wt: &Path) -> Result<Option<String>, CliError> {
 }
 
 /// The base branch's `REVIEW.md`.
-fn notes(wt: &Path) -> Result<Option<ReviewNotes>, CliError> {
+pub(crate) fn notes(wt: &Path) -> Result<Option<ReviewNotes>, CliError> {
     Ok(review_notes(
         Path::new("git"),
         wt,

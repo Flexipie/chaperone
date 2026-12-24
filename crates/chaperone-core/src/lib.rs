@@ -7,6 +7,7 @@ pub mod checks;
 pub mod child;
 pub mod cursor;
 mod engine;
+pub mod explain;
 pub mod git;
 pub mod ledger;
 pub mod merge;

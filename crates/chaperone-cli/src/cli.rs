@@ -286,10 +286,29 @@ pub enum Cmd {
         /// The work id, or the tracker key in any case (owner/repo#N,
         /// CORE-123): of several lanes on one key, the newest not cancelled
         lane: String,
+        /// Only the page to read before its merge: what changes, what was
+        /// checked and what was not, and who merges; asks GitHub for CI and
+        /// unresolved comments
+        #[arg(long)]
+        merge: bool,
         /// The machine whose lane it is, by its name in machines.toml
         /// (default: this one)
         #[arg(long)]
         machine: Option<String>,
+    },
+    /// Write, again if it is there, the plain-words text `lane --merge` starts
+    /// with, about the commit the lane last handed off: one session with no
+    /// tools reads the goal, what was checked and the diff. A ready handoff
+    /// starts it by itself. One that fails is recorded with why, exit 0; a
+    /// second on the lane waits for the first
+    Explain {
+        /// The work id
+        work: i64,
+        /// Only when that commit has no text yet
+        #[arg(long)]
+        missing: bool,
+        #[command(flatten)]
+        actor: ActorArgs,
     },
     /// On lean6, first and before the lane's first review, `tidy`: the
     /// comments the change adds that should go or shrink and the doc lines it
@@ -485,6 +504,7 @@ impl Cmd {
             Cmd::Check(CheckCmd::Overturn { .. }) => Some("check overturn"),
             Cmd::Check(CheckCmd::List { .. } | CheckCmd::Prune) => None,
             Cmd::Verify { .. } => Some("verify"),
+            Cmd::Explain { .. } => Some("explain"),
             Cmd::Pr(PrCmd::Open { .. }) => Some("pr open"),
             Cmd::Merge { .. } => Some("merge"),
             Cmd::Reviews(ReviewsCmd::Record { .. }) => Some("reviews record"),

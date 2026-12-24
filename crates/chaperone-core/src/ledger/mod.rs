@@ -337,6 +337,17 @@ pub fn lock_lane(ledger: &Path, lane: i64) -> Result<Result<File, Refusal>, Ledg
     try_lock(&lock_path(ledger, &format!(".lane-{lane}.lock")), held)
 }
 
+/// Not the run lock: a verify is never refused for a text.
+pub fn lock_explain(ledger: &Path, lane: i64) -> Result<File, LedgerError> {
+    let lock = File::options()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(lock_path(ledger, &format!(".lane-{lane}.explain")))?;
+    lock.lock()?;
+    Ok(lock)
+}
+
 /// Tries only its own lock, never the run lock, so a read cannot refuse a
 /// check that starts now.
 pub(crate) fn running_check(conn: &Connection, lane: i64) -> Result<Option<String>, LedgerError> {

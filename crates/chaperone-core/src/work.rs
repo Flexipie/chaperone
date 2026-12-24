@@ -5,6 +5,7 @@
 mod handoff;
 mod lane_page;
 mod lanes;
+mod merge_page;
 mod step;
 pub(crate) use self::lane_page::CURRENT_PR_MERGED;
 
@@ -20,6 +21,7 @@ pub use self::handoff::{
 };
 pub use self::lane_page::{GateRow, Gates, LanePage, LaneStory, Plan, Question};
 pub use self::lanes::LaneRow;
+pub use self::merge_page::{CI, Mark, MergePage, PEOPLE, Point, Section, WHAT};
 pub use self::step::Progress;
 use crate::cursor::{self, Cursor, Page};
 use crate::engine;

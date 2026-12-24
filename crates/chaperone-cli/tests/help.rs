@@ -53,6 +53,7 @@ fn help_matches_snapshots() {
         (&["work", "rate"], include_str!("snapshots/work-rate.txt")),
         (&["work", "ready"], include_str!("snapshots/work-ready.txt")),
         (&["work", "board"], include_str!("snapshots/work-board.txt")),
+        (&["explain"], include_str!("snapshots/explain.txt")),
         (&["plans"], include_str!("snapshots/plans.txt")),
         (&["queue"], include_str!("snapshots/queue.txt")),
         (&["issues"], include_str!("snapshots/issues.txt")),

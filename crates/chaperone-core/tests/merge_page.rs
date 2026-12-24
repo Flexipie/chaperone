@@ -1,0 +1,275 @@
+mod common;
+
+use chaperone_core::ledger::{EventKind, Evidence, Ledger, Mutation};
+use chaperone_core::work::{ClaimInput, CreateInput, HandoffInput, Mark, MergePage, Point};
+use common::actor;
+use serde_json::{Value, json};
+
+const NOW: &str = "2027-01-01T05:30:00.000Z";
+
+struct Lane {
+    dir: tempfile::TempDir,
+    ledger: Ledger,
+    id: i64,
+}
+
+impl Lane {
+    fn new(head: &str) -> Lane {
+        let (dir, _, ledger) = common::ledger();
+        let input = CreateInput {
+            title: "t".into(),
+            kind: "code".into(),
+            pr_flow: "pr".into(),
+            ..CreateInput::default()
+        };
+        let created = ledger.work_create(&actor("1"), &input, None, false);
+        let id = created.unwrap().unwrap().id;
+        ledger
+            .work_claim(&actor("1"), id, &ClaimInput::default(), None, false)
+            .unwrap()
+            .unwrap();
+        let handoff = HandoffInput {
+            summary: "built".into(),
+            commit: Some(head.into()),
+            ..HandoffInput::default()
+        };
+        ledger
+            .work_handoff(&actor("1"), id, &handoff, None, None, false)
+            .unwrap()
+            .unwrap();
+        Lane { dir, ledger, id }
+    }
+
+    fn check(&self, check: &str, head: &str, fields: Value) {
+        let mut p = json!({"check": check, "outcome": "ran", "head_sha": head,
+            "producer": {"kind": "harness", "bin": "chaperone", "version": "0"}});
+        let fields = fields.as_object().unwrap().clone();
+        p.as_object_mut().unwrap().extend(fields);
+        let event = Mutation::Event {
+            kind: EventKind::CheckFinished,
+            lane_id: Some(self.id),
+            spec_id: None,
+            payload: serde_json::from_value(p).unwrap(),
+        };
+        let at = self.ledger.now().unwrap();
+        common::committed(self.ledger.apply(&actor("1"), None, &at, event).unwrap());
+    }
+
+    fn page(&self) -> MergePage {
+        let store = Evidence::beside(&self.dir.path().join("ledger.db"));
+        let story = self.ledger.lane_story(&self.id.to_string(), NOW, &store);
+        story.unwrap().unwrap().merge_page.unwrap()
+    }
+}
+
+fn rows<'a>(page: &'a MergePage, name: &str) -> &'a [Point] {
+    &page.sections.iter().find(|s| s.name == name).unwrap().rows
+}
+
+fn says(page: &MergePage, name: &str, mark: Mark, text: &str) {
+    let rows = rows(page, name);
+    let found = rows.iter().any(|r| r.mark == mark && r.text.contains(text));
+    assert!(found, "no {mark:?} {text:?} in {name}: {rows:?}");
+}
+
+#[test]
+fn a_lane_with_nothing_recorded_says_so_in_every_part() {
+    let page = Lane::new("abc1234").page();
+    let names: Vec<_> = page.sections.iter().map(|s| &*s.name).collect();
+    let order = [
+        "What changes",
+        "Done when",
+        "Review",
+        "Findings",
+        "Comments and docs",
+        "Tests",
+        "Required reviews",
+        "CI",
+        "Comments from people",
+        "Check by hand",
+    ];
+    assert_eq!(names, order);
+    for name in &order[..9] {
+        let rows = rows(&page, name);
+        assert!(rows.iter().any(|r| r.mark == Mark::Unchecked), "{name}");
+        assert!(rows.iter().all(|r| r.mark != Mark::Ok), "{name}: {rows:?}");
+    }
+    assert_eq!(page.merges.by, "owner");
+    assert!(page.merges.why.contains("no tier measured"));
+}
+
+#[test]
+fn the_page_starts_with_the_newest_text_and_what_is_wrong_with_it() {
+    let (first, head) = ("a".repeat(40), "b".repeat(40));
+    let text = |changes: &str| {
+        json!({"text": {"changes": changes, "risks": "r", "look_at": "l", "merge": "no",
+            "why": "w"}})
+    };
+    let failed = json!({"outcome": "skipped", "reason": "no_answer", "error": "it was down"});
+    let lane = Lane::new(&head);
+    let first_row = |name: &str| rows(&lane.page(), name)[0].text.clone();
+    assert!(first_row("What changes").starts_with("no plain-words text yet"));
+
+    lane.check("explain", &head, failed.clone());
+    let gone = "the plain-words text is not there: it was down; `chaperone explain 1`";
+    says(&lane.page(), "What changes", Mark::Unchecked, gone);
+
+    lane.check("explain", &first, text("old words"));
+    let page = lane.page();
+    assert_eq!(page.sections[0].name, "What changes");
+    let about = "this text is about aaaaaaa, not bbbbbbb";
+    assert!(page.sections[0].rows[0].text.starts_with(about));
+    says(&page, "What changes", Mark::Note, "old words");
+
+    lane.check("explain", &head, text("new words"));
+    let said: Vec<_> = rows(&lane.page(), "What changes")
+        .iter()
+        .take(4)
+        .map(|r| (r.mark, r.text.clone()))
+        .collect();
+    let want = [
+        "new words",
+        "could go wrong: r",
+        "worth a second look: l",
+        "merge it: no. w",
+    ];
+    assert_eq!(said, want.map(|t| (Mark::Note, t.to_string())));
+
+    lane.check("explain", &head, failed);
+    let page = lane.page();
+    let again = "writing the plain-words text again failed: it was down";
+    assert!(page.sections[0].rows[0].text.starts_with(again));
+    says(&page, "What changes", Mark::Note, "new words");
+
+    lane.check("explain", &head, text("new words"));
+    let no_commit = HandoffInput {
+        summary: "a question".into(),
+        ..HandoffInput::default()
+    };
+    let handed = (lane.ledger).work_handoff(&actor("1"), 1, &no_commit, None, None, false);
+    handed.unwrap().unwrap();
+    let about = "this text is about bbbbbbb; the newest handoff names no commit";
+    assert_eq!(first_row("What changes"), about);
+}
+
+#[test]
+fn a_review_counts_only_for_the_commit_it_read() {
+    let (first, head) = ("a".repeat(40), "b".repeat(40));
+    let lane = Lane::new(&head[..9]);
+    let lenses = json!([{"lens": "lean", "ran": true}, {"lens": "security", "ran": true}]);
+    let review = json!({"complete": true, "lenses": lenses, "findings": []});
+    lane.check("review", &first, review.clone());
+    lane.check(
+        "diff",
+        &first,
+        json!({"required_reviews": ["security", "privacy"], "test_changes": 0}),
+    );
+    let mut carried = review;
+    carried["carried_by"] = json!("after_review");
+    carried["carried_from"] = json!(1);
+    lane.check("review", &head, carried.clone());
+    lane.check(
+        "diff",
+        &head,
+        json!({"required_reviews": ["security", "privacy"]}),
+    );
+    let page = lane.page();
+    assert_eq!(page.head.as_deref(), Some(&*head));
+    says(
+        &page,
+        "Review",
+        Mark::Unchecked,
+        "read aaaaaaa; the commits after it were not",
+    );
+    says(
+        &page,
+        "Required reviews",
+        Mark::Unchecked,
+        "security: read aaaaaaa, not the commits",
+    );
+    says(&page, "Required reviews", Mark::Bad, "privacy: did not run");
+    says(
+        &page,
+        "Tests",
+        Mark::Unchecked,
+        "but did not read this commit",
+    );
+
+    carried["carried_by"] = json!("patch_id");
+    lane.check("review", &head, carried);
+    let page = lane.page();
+    says(&page, "Review", Mark::Ok, "the review read bbbbbbb");
+    says(
+        &page,
+        "Required reviews",
+        Mark::Ok,
+        "security: read this commit",
+    );
+}
+
+#[test]
+fn a_page_opens_when_what_the_smoke_printed_is_gone() {
+    let head = "a".repeat(40);
+    let lane = Lane::new(&head);
+    let cases = json!([{"id": "empty", "how": "run"}]);
+    lane.check("plan_check", &head, json!({"cases": cases}));
+    lane.check(
+        "smoke",
+        &head,
+        json!({"result": "pass", "evidence_ref": "0".repeat(64)}),
+    );
+    let page = lane.page();
+    says(
+        &page,
+        "Done when",
+        Mark::Ok,
+        "the smoke passed on this commit",
+    );
+    says(
+        &page,
+        "Done when",
+        Mark::Bad,
+        "what the smoke showed cannot be read",
+    );
+}
+
+#[test]
+fn comments_and_docs_are_checked_only_as_far_as_the_check_read() {
+    let (first, head) = ("a".repeat(40), "b".repeat(40));
+    let lane = Lane::new(&head);
+    lane.check("tidy", &first, json!({"items": [], "sessions": []}));
+    let page = lane.page();
+    let at = "checked at aaaaaaa, not the commits after it";
+    says(&page, "Comments and docs", Mark::Unchecked, at);
+    let marks = rows(&page, "Comments and docs").iter().map(|r| r.mark);
+    assert!(marks.into_iter().all(|m| m != Mark::Ok));
+
+    let cut = json!({"items": [], "sessions": [], "diff_cut": true});
+    lane.check("tidy", &head, cut);
+    let page = lane.page();
+    says(
+        &page,
+        "Comments and docs",
+        Mark::Unchecked,
+        "its end was not checked",
+    );
+    lane.check("tidy", &head, json!({"items": [], "sessions": []}));
+    says(
+        &lane.page(),
+        "Comments and docs",
+        Mark::Ok,
+        "nothing to fix",
+    );
+}
+
+#[test]
+fn a_check_recorded_on_a_short_sha_hides_nothing_on_the_whole_one() {
+    let head = "a".repeat(40);
+    let lane = Lane::new(&head[..7]);
+    let verdict = json!({"decision": "yes", "why": "w", "proven": [], "not_proven": []});
+    lane.check("merge_verdict", &head, verdict);
+    lane.check("smoke", &head[..7], json!({}));
+    let page = lane.page();
+    assert_eq!(page.head.as_deref(), Some(&*head));
+    says(&page, "Review", Mark::Ok, "merge: yes");
+}
