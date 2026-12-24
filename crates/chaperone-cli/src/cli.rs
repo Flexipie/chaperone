@@ -17,9 +17,10 @@ use clap::{Args, Parser, Subcommand, ValueEnum};
     name = "chaperone",
     version,
     about,
-    after_help = "Every command prints one {ok, data, meta} object on stdout, or an \
-                  {ok: false, error, meta} object on stderr (`review pr` prints text \
-                  without --json). Exit codes: 0 ok, 1 error, \
+    after_help = "With no command, in a terminal, it opens the terminal UI: what needs you, every \
+                  lane and a lane's page (`?` lists its keys). Every command prints one \
+                  {ok, data, meta} object on stdout, or an {ok: false, error, meta} object on \
+                  stderr (`review pr` prints text without --json). Exit codes: 0 ok, 1 error, \
                   2 usage, 3 schema mismatch, 4 conflict, 5 runtime unavailable. Only \
                   `chaperone migrate` creates or migrates the ledger; every other command \
                   exits 3 on any other schema version."
@@ -34,7 +35,7 @@ pub struct Cli {
     #[arg(long, global = true, value_enum, default_value_t = Format::Json)]
     pub format: Format,
     #[command(subcommand)]
-    pub cmd: Cmd,
+    pub cmd: Option<Cmd>,
 }
 
 #[derive(ValueEnum, Clone, Copy, Debug, PartialEq, Eq)]
@@ -438,6 +439,21 @@ pub struct ActorArgs {
 }
 
 impl ActorArgs {
+    /// `resolve`, or the owner when neither names anyone: a plain shell, as
+    /// the lanes' and the orchestrator's name themselves.
+    pub fn or_owner(&self) -> Actor {
+        match self.resolve() {
+            Actor {
+                agent: None,
+                session: None,
+            } => Actor {
+                agent: Some("owner".into()),
+                session: Some("cli".into()),
+            },
+            actor => actor,
+        }
+    }
+
     /// Flags first, then the environment.
     pub fn resolve(&self) -> Actor {
         let pick = |flag: &Option<String>, var: &str| {

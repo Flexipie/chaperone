@@ -12,7 +12,8 @@ The Rust workspace and CI are in place (`crates/chaperone-core`, `crates/chapero
 `crates/chaperone-fake`, `crates/chaperone-graph` for the base profile reads); the ledger and gates are being built in
 milestone 1. To build and test, see [CONTRIBUTING.md](CONTRIBUTING.md) "Setup".
 
-There is no board UI: it was removed (#309) until it is shown to help agents write better code.
+`chaperone` with no command opens a terminal UI (#490): the inbox of what needs you, every running lane by repo,
+and a lane's page. You answer questions and merge there; `?` lists the keys. The desktop board stays removed (#309).
 
 Planning artifacts:
 

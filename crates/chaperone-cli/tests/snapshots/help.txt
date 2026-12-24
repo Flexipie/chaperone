@@ -1,6 +1,6 @@
 Run many coding agents in lanes, with the process enforced in code
 
-Usage: chaperone [OPTIONS] <COMMAND>
+Usage: chaperone [OPTIONS] [COMMAND]
 
 Commands:
   work       Leased work records. Claim an item before working on it, heartbeat while you hold it, hand it off when you stop
@@ -39,4 +39,4 @@ Options:
   -h, --help             Print help
   -V, --version          Print version
 
-Every command prints one {ok, data, meta} object on stdout, or an {ok: false, error, meta} object on stderr (`review pr` prints text without --json). Exit codes: 0 ok, 1 error, 2 usage, 3 schema mismatch, 4 conflict, 5 runtime unavailable. Only `chaperone migrate` creates or migrates the ledger; every other command exits 3 on any other schema version.
+With no command, in a terminal, it opens the terminal UI: what needs you, every lane and a lane's page (`?` lists its keys). Every command prints one {ok, data, meta} object on stdout, or an {ok: false, error, meta} object on stderr (`review pr` prints text without --json). Exit codes: 0 ok, 1 error, 2 usage, 3 schema mismatch, 4 conflict, 5 runtime unavailable. Only `chaperone migrate` creates or migrates the ledger; every other command exits 3 on any other schema version.
