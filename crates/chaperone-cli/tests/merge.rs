@@ -759,19 +759,64 @@ fn a_merged_lane_is_done_once_its_agent_is_gone() {
     let out = sweep();
     assert_eq!(out["recorded"].as_array().unwrap().len(), 3, "{out}");
     assert_eq!(statuses(), ["claimed"; 3], "a failed read shows none gone");
-    assert_eq!(sweep()["skipped"].as_array().unwrap().len(), 3);
+    let out = sweep();
+    let failed = |r: &Value| r["told"] == false && r["tell_error"].is_string();
+    assert!(
+        out["recorded"].as_array().unwrap().iter().all(failed),
+        "{out}"
+    );
+    assert_eq!(statuses(), ["claimed"; 3]);
 
     m.agents(&running.to_string());
     let out = sweep();
     assert_eq!(out["recorded"][0]["work_id"], 3, "{out}");
     assert_eq!(out["recorded"][0]["done_by"], "sweep");
     assert_eq!(statuses(), ["claimed", "claimed", "done"]);
-    assert!(
-        !m.dir.path().join("told").exists(),
-        "told on recording only"
-    );
+    let told = || {
+        let told = std::fs::read_to_string(m.dir.path().join("told")).unwrap();
+        told.lines().filter(|l| *l == "lane-1").count()
+    };
+    assert_eq!(told(), 1, "a prompt that failed is tried again");
+    sweep();
+    assert_eq!(told(), 1, "and told once");
     let rated = m.run("sweep", &["work", "rate", "3", "clean"]);
     assert!(rated.0, "the sweeper never held the lane: {}", rated.1);
+}
+
+#[test]
+fn work_merged_tells_the_live_agent_once_and_never_its_own_caller() {
+    let m = Merges::new(3);
+    for n in 1..=3 {
+        m.github(n, "MERGED", &format!("b-{n}"));
+    }
+    let running = json!({"result": {"agents": [{"name": "lane-1"}, {"name": "lane-3"}]}});
+    m.agents(&running.to_string());
+    let record = |who: &str, id: &str| {
+        let pr = format!("o/r#{id}");
+        m.ok(who, &["work", "merged", id, "--pr", &pr])
+    };
+    let told = || std::fs::read_to_string(m.dir.path().join("told")).unwrap_or_default();
+
+    let out = record("orchestrator", "1");
+    assert_eq!(
+        (&out["done_by"], &out["told"]),
+        (&json!("lane"), &json!(true))
+    );
+    assert_eq!(
+        (told().as_str(), &m.item("1")["status"]),
+        ("lane-1\n", &json!("claimed"))
+    );
+    assert_eq!(record("orchestrator", "1")["replayed"], true);
+    assert_eq!(told(), "lane-1\n", "told on recording only");
+
+    assert_eq!(record("orchestrator", "2")["done_by"], "merged");
+    assert_eq!(m.item("2")["status"], "done");
+
+    assert_eq!(record("lane-3", "3")["done_by"], Value::Null);
+    assert_eq!(
+        (told().as_str(), &m.item("3")["status"]),
+        ("lane-1\n", &json!("claimed"))
+    );
 }
 
 #[test]

@@ -145,6 +145,20 @@ pub fn declares(bin: &Path, dir: &Path, table: &str, deadline: Instant) -> Resul
     }
 }
 
+/// `[lanes] cleanup` of the base branch's [`REPO_PROFILE`], true when unset.
+pub fn cleans_up(bin: &Path, dir: &Path, deadline: Instant) -> Result<bool, Error> {
+    let Some(found) = base_profile(bin, dir, deadline)? else {
+        return Ok(true);
+    };
+    let bad = |why: &str| Error::Invalid(format!("profile {}: {why}", found.at()));
+    let profile: toml::Table = toml::from_str(&found.text).map_err(|e| bad(e.message()))?;
+    match profile.get("lanes").and_then(|lanes| lanes.get("cleanup")) {
+        None => Ok(true),
+        Some(toml::Value::Boolean(on)) => Ok(*on),
+        Some(_) => Err(bad("[lanes] cleanup must be true or false")),
+    }
+}
+
 /// The `[pr]` rules of a base branch's profile that `chaperone pr open`
 /// keeps to. Its other keys (`flow`, `create`, `address`, `merge`,
 /// `stack`) are accepted and not read.

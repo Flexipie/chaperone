@@ -730,7 +730,7 @@ fn close(repo: &str) -> Result<(), String> {
     Ok(())
 }
 
-fn rows(what: &str) -> Result<Vec<Value>, String> {
+pub(crate) fn rows(what: &str) -> Result<Vec<Value>, String> {
     let mut list = herdr(&[what, "list"])?;
     match list["result"][format!("{what}s")].take() {
         Value::Array(rows) => Ok(rows),
@@ -841,7 +841,7 @@ pub fn work_for(ledger: &Ledger, actor: &Actor, key: &str) -> Result<i64, CliErr
     Ok(work.id)
 }
 
-fn herdr(args: &[&str]) -> Result<Value, String> {
+pub(crate) fn herdr(args: &[&str]) -> Result<Value, String> {
     let out = child::cli("herdr", OsStr::new("herdr"), args, HERDR_TIMEOUT, "")?;
     Ok(serde_json::from_str(&out).unwrap_or_default())
 }

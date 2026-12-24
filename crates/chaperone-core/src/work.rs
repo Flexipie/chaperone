@@ -254,6 +254,15 @@ pub struct WorkFilter {
     pub include_terminal: bool,
 }
 
+/// A merged lane's worktree, from [`Ledger::work_merged_worktrees`].
+pub struct MergedWorktree {
+    pub work_id: i64,
+    pub branch: Option<String>,
+    pub worktree: String,
+    /// The PR head that merged.
+    pub head: String,
+}
+
 impl Ledger {
     /// Appends one `lane.created`, or with the key of an earlier create
     /// returns that item and writes nothing. With `dry_run` the write runs
@@ -1122,6 +1131,29 @@ impl Ledger {
     pub fn work_pr_merged(&self, id: i64) -> Result<bool, LedgerError> {
         let sql = format!("SELECT 1 {}", lane_page::CURRENT_PR_MERGED);
         exists(self.conn(), &sql, [id])
+    }
+
+    /// Oldest merge first, without a worktree an open lane also names.
+    pub fn work_merged_worktrees(&self) -> Result<Vec<MergedWorktree>, LedgerError> {
+        let mut stmt = self.conn().prepare(
+            "SELECT l.id, l.branch, l.worktree_path, json_extract(e.payload_json, '$.head_sha')
+             FROM lanes l JOIN events e ON e.lane_id = l.id AND e.kind = 'pr.merged'
+               AND lower(json_extract(e.payload_json, '$.pr')) = lower(l.pr_ref)
+             WHERE l.status = 'done' AND l.worktree_path IS NOT NULL
+               AND NOT EXISTS (SELECT 1 FROM lanes o
+                 WHERE o.id != l.id AND rtrim(o.worktree_path, '/') = rtrim(l.worktree_path, '/')
+                   AND o.status NOT IN ('done', 'cancelled'))
+             ORDER BY e.id",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            Ok(MergedWorktree {
+                work_id: r.get(0)?,
+                branch: r.get(1)?,
+                worktree: r.get(2)?,
+                head: r.get(3)?,
+            })
+        })?;
+        Ok(rows.collect::<Result<_, _>>()?)
     }
 
     /// Newest activity first, keyset `[updated_at, id]`.
