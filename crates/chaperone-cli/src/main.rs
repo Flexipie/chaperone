@@ -122,9 +122,13 @@ fn run(cli: Cli, text: bool, meta: &mut Meta) -> Result<Outcome, CliError> {
             let ledger = Ledger::open(&path)?;
             lanes::run(&ledger, &machines, all, repo.as_deref(), live, meta)
         }
-        Cmd::Lane { lane, machine } => match Machines::named(&path, machine.as_deref())? {
-            Some((_, remote)) => lane::there(&remote, &lane, text),
-            None => lane::run(&Ledger::open(&path)?, &path, &lane, text),
+        Cmd::Lane {
+            lane,
+            merge,
+            machine,
+        } => match Machines::named(&path, machine.as_deref())? {
+            Some((_, remote)) => lane::there(&remote, &lane, merge, text),
+            None => lane::run(&Ledger::open(&path)?, &path, &lane, merge, text),
         },
         Cmd::Plans {
             json,

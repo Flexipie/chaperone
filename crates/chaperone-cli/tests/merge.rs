@@ -965,6 +965,17 @@ impl Risky {
         self.harness(json!({"check": "diff", "outcome": "ran", "head_sha": head, "risk": risk}));
     }
 
+    fn merge_page(&self) -> Value {
+        let (bin, path) = (self.dir.path().join("bin"), common::path());
+        let mut cmd = Command::new(BIN);
+        cmd.arg("--db").arg(self.dir.path().join("ledger.db"));
+        cmd.args(["lane", "1", "--merge", "--format=json"]);
+        let out = cmd.env("PATH", format!("{}:{path}", bin.display()));
+        let out = out.output().unwrap();
+        assert!(out.status.success(), "{out:?}");
+        serde_json::from_slice::<Value>(&out.stdout).unwrap()["data"].clone()
+    }
+
     fn events(&self) -> i64 {
         let conn = rusqlite::Connection::open(self.dir.path().join("ledger.db")).unwrap();
         conn.query_row("SELECT count(*) FROM events", [], |r| r.get(0))
@@ -1150,4 +1161,78 @@ fn an_orchestrator_waives_up_to_the_repos_tier() {
         let (ok, out) = lane.run("orchestrator", args);
         assert!(ok, "{args:?}: {out}");
     }
+}
+
+/// A repo that leaves every merge to the owner refuses an orchestrator's at
+/// the lowest tier, and the lane's pages say who merges before anyone tries.
+#[test]
+fn a_repo_can_leave_every_merge_to_the_owner() {
+    let who = |lane: &Risky| {
+        let page = lane.merge_page();
+        page["merges"]["by"].as_str().unwrap().to_string()
+    };
+    let measure = ["check", "run", "diff", "--work", "1"];
+    let lane = Risky::new();
+    assert_eq!(who(&lane), "owner", "not measured");
+    lane.base("[risk]\nlow = [\"**\"]\n");
+    assert!(lane.run("lane", &measure).0);
+    assert_eq!(who(&lane), "orchestrator");
+    lane.base("[risk]\nlow = [\"**\"]\norchestrator = \"none\"\n");
+    let (ok, err) = lane.run("orchestrator", &MERGE);
+    let said = err["message"].as_str().unwrap_or_default();
+    assert!(
+        !ok && said.contains("leaves every merge to the owner"),
+        "{err}"
+    );
+    assert_eq!(who(&lane), "owner");
+    let (ok, out) = lane.run("felix", &MERGE);
+    assert!(ok && out["merge_sha"] == "e".repeat(40), "{out}");
+}
+
+#[test]
+fn the_merge_page_says_what_github_has_and_when_it_cannot_be_read() {
+    let lane = Risky::new();
+    let section = |page: &Value, name: &str| {
+        let mut sections = page["sections"].as_array().unwrap().iter();
+        sections.find(|s| s["name"] == name).unwrap()["rows"].clone()
+    };
+    let page = lane.merge_page();
+    for name in ["CI", "Comments from people"] {
+        let row = &section(&page, name)[0];
+        assert_eq!(row["mark"], "unchecked");
+        assert!(row["text"].as_str().unwrap().contains("could not be read"));
+    }
+
+    let thread = |login: &str, kind: &str, resolved: bool| {
+        json!({"isResolved": resolved, "comments": {"nodes": [
+            {"author": {"__typename": kind, "login": login}, "body": "why?\nmore"}]}})
+    };
+    let github = |head: &str| {
+        let checks = json!({"totalCount": 101, "nodes": [check("lint", "FAILURE"),
+            check("test", "SUCCESS"), {"context": "deploy", "state": "PENDING"}]});
+        let threads = json!({"totalCount": 3, "nodes": [thread("ana", "User", false),
+            thread("ben", "User", true), thread("cursor", "Bot", false)]});
+        let pr = json!({"headRefOid": head, "reviewThreads": threads, "commits": {"nodes": [
+            {"commit": {"statusCheckRollup": {"contexts": checks}}}]}});
+        let answer = json!({"data": {"p": {"pullRequest": pr}}});
+        let gh = format!("#!/bin/sh\ncat <<'E'\n{answer}\nE\n");
+        std::fs::write(lane.dir.path().join("bin/gh"), gh).unwrap();
+        lane.merge_page()
+    };
+    let page = github(&lane.head);
+    let ci = json!([{"mark": "bad", "text": "lint failed"},
+        {"mark": "unchecked", "text": "deploy has not finished"},
+        {"mark": "unchecked", "text": "only the first 3 of 101 were read"},
+        {"mark": "note", "text": "1 passed"}]);
+    assert_eq!(section(&page, "CI"), ci);
+    let people = json!([{"mark": "bad", "text": "ana: why?"}]);
+    assert_eq!(section(&page, "Comments from people"), people);
+    let moved = &section(&github(&"f".repeat(40)), "CI")[0];
+    assert_eq!(moved["mark"], "bad");
+    assert!(
+        moved["text"]
+            .as_str()
+            .unwrap()
+            .contains("not at the commit")
+    );
 }

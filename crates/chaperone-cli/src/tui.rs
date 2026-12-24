@@ -180,7 +180,7 @@ fn drive(
             Err(RecvTimeoutError::Disconnected) => break,
         };
         while let Some(msg) = next {
-            let page = app.page.clone();
+            let page = app.page_here();
             match msg {
                 Msg::Input(event, _handled) => {
                     if let Some(job) = app.on(event?) {
@@ -196,7 +196,7 @@ fn drive(
                 }
                 msg => take(app, msg, want),
             }
-            if app.page != page {
+            if app.page_here() != page {
                 let _ = want.send(Want::Page(app.page_here()));
             }
             next = rx.try_recv().ok();

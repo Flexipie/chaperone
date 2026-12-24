@@ -5,7 +5,7 @@ use std::process::Command;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use chaperone_core::work::LaneStory;
+use chaperone_core::work::{LaneStory, Point};
 use ratatui::crossterm::event::{
     Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEventKind,
 };
@@ -353,6 +353,8 @@ pub struct App {
     others_read: HashMap<String, Instant>,
     /// The jobs not done yet, in order: the machine one pauses (true) or resumes.
     pub writing: VecDeque<Option<(String, bool)>>,
+    /// GitHub's part of the open merge page: its CI and its comments from people.
+    pub github: Option<Vec<Vec<Point>>>,
     pub repos: Option<Result<Vec<Value>, String>>,
     pub issues: HashMap<String, Value>,
     issues_read: HashMap<String, Instant>,
@@ -474,9 +476,19 @@ impl App {
         page.or_else(row)
     }
 
+    /// The lane whose story is on the screen: the one asked to merge, else the open page's.
+    fn told(&self) -> Option<(String, i64)> {
+        let asked = match &self.dialog {
+            Some(Dialog::Merge { row, .. }) => lane_id(row),
+            _ => None,
+        };
+        let asked = asked.map(|(machine, work)| (machine.into(), work));
+        asked.or_else(|| self.page.clone())
+    }
+
     pub fn page_here(&self) -> Option<i64> {
-        let page = self.page.as_ref().filter(|(m, _)| *m == self.machine);
-        page.map(|(_, work)| *work)
+        let page = self.told().filter(|(m, _)| *m == self.machine);
+        page.map(|(_, work)| work)
     }
 
     pub fn story(&self) -> Option<Result<&LaneStory, &str>> {
@@ -485,7 +497,7 @@ impl App {
             let (_, story) = page.filter(|p| p.0 == work)?;
             return Some(story.as_deref().map_err(String::as_str));
         }
-        let page = self.pages.get(self.page.as_ref()?)?;
+        let page = self.pages.get(&self.told()?)?;
         let story = page.story.as_ref().map(|(story, _)| Ok(&**story));
         story.or(page.error.as_deref().map(Err))
     }
@@ -901,7 +913,8 @@ impl App {
             Act::Merge => {
                 let row = self.item(act)?.clone();
                 let lane = self.lane(lane_id(&row)?)?.clone();
-                (self.error, self.dialog_top) = (None, 0);
+                (self.error, self.dialog_top, self.github) = (None, 0, None);
+                self.asked.retain(|r| !matches!(r, Read::BeforeMerge(..)));
                 self.dialog = Some(Dialog::Merge { row, lane });
             }
             Act::Jump => {
@@ -1355,7 +1368,7 @@ impl App {
             && match read {
                 Read::Repos => self.repos.is_none(),
                 Read::Issues(repo) => !self.issues.contains_key(repo),
-                Read::Plans(_) | Read::State(_) | Read::Lane(..) => true,
+                Read::Plans(_) | Read::State(_) | Read::Lane(..) | Read::BeforeMerge(..) => true,
             }
     }
 
@@ -1381,6 +1394,10 @@ impl App {
                 let failed = read.is_some_and(|r| !r["error"].is_null());
                 wants.extend(self.issues_due(&new.repo, failed));
             }
+            Some(Dialog::Merge { row, lane }) => {
+                let head = str(&lane["handoff"]["handoff"], "commit");
+                wants.push(Read::BeforeMerge(str(row, "pr").into(), head.into()));
+            }
             _ => {}
         }
         if self.tab == Tab::Queue {
@@ -1399,11 +1416,11 @@ impl App {
             let due = self.machines.others().filter(due);
             wants.extend(due.map(|m| Read::State(m.into())));
         }
-        if let Some((machine, work)) = self.page.as_ref().filter(|(m, _)| *m != self.machine) {
-            let asked = self.pages.get(&(machine.clone(), *work));
+        if let Some((machine, work)) = self.told().filter(|(m, _)| *m != self.machine) {
+            let asked = self.pages.get(&(machine.clone(), work));
             let asked = asked.and_then(|p| p.asked);
             if asked.is_none_or(|t| t.elapsed() > REREAD_STATES) {
-                wants.push(Read::Lane(machine.clone(), *work));
+                wants.push(Read::Lane(machine, work));
             }
         }
         if self.tab == Tab::Usage && !self.reading_plans() {
@@ -1495,6 +1512,11 @@ impl App {
                 if let Ok(story) = story {
                     page.story = Some((Box::new(story), Instant::now()));
                 }
+            }
+            Read::BeforeMerge(..) if !self.asked.contains(&read) => {}
+            Read::BeforeMerge(..) => {
+                let read = |v| serde_json::from_value(v).unwrap_or_default();
+                self.github = rows.ok().map(|rows| rows.into_iter().map(read).collect());
             }
             Read::Plans(max_age) => {
                 self.asked.remove(&read);

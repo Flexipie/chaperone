@@ -6,27 +6,76 @@ use std::path::Path;
 
 use chaperone_core::checks::{LaneCheck, LaneFinding};
 use chaperone_core::ledger::{Evidence, Ledger};
-use chaperone_core::work::LaneStory;
+use chaperone_core::work::{LaneStory, Mark};
 use serde_json::Value;
 
+use crate::lanes;
 use crate::machines::Remote;
 use crate::output::{self, CliError, Outcome};
 
-pub fn run(ledger: &Ledger, db: &Path, lane: &str, text: bool) -> Result<Outcome, CliError> {
+pub fn run(
+    ledger: &Ledger,
+    db: &Path,
+    lane: &str,
+    merge: bool,
+    text: bool,
+) -> Result<Outcome, CliError> {
     let story = ledger.lane_story(lane, &ledger.now()?, &Evidence::beside(db))??;
+    if merge {
+        return before_merge(story, text);
+    }
     if text {
         return Ok(output::write_text(&page(&story)));
     }
     crate::work::one(&story)
 }
 
-pub fn there(remote: &Remote, lane: &str, text: bool) -> Result<Outcome, CliError> {
+pub fn there(remote: &Remote, lane: &str, merge: bool, text: bool) -> Result<Outcome, CliError> {
     let data = remote.lane(lane)?;
+    if merge {
+        return before_merge(story(data).map_err(CliError::Internal)?, text);
+    }
     if text {
         let story = story(data).map_err(CliError::Internal)?;
         return Ok(output::write_text(&page(&story)));
     }
     Ok(Outcome::One(data))
+}
+
+fn before_merge(story: LaneStory, text: bool) -> Result<Outcome, CliError> {
+    let w = &story.item;
+    let title = format!(
+        "{}  {}",
+        w.source_id.as_deref().unwrap_or("(no key)"),
+        w.title
+    );
+    let mut page = story.merge_page.ok_or_else(|| {
+        let old = "its chaperone is older and prints no merge page: update it";
+        CliError::Internal(old.into())
+    })?;
+    lanes::fill(&mut page);
+    if !text {
+        return crate::work::one(&page);
+    }
+    let pr = page.pr.as_deref().unwrap_or("no PR");
+    let mut out = format!("{title}\n{pr} at {}\n", short(page.head.as_deref()));
+    let _ = writeln!(out, "{}", page.merges.said());
+    out += "✓ shown  ! wrong  ? not checked, or yours to check\n";
+    for s in &page.sections {
+        let rows = s.rows.iter();
+        let rows = rows.map(|r| format!("{} {}", symbol(r.mark), r.text));
+        section(&mut out, &s.name, rows);
+    }
+    Ok(output::write_text(&out))
+}
+
+pub fn symbol(mark: Mark) -> &'static str {
+    match mark {
+        Mark::Ok => "✓",
+        Mark::Bad => "!",
+        Mark::Unchecked => "?",
+        Mark::Note => "·",
+    }
 }
 
 pub fn story(data: Value) -> Result<LaneStory, String> {
@@ -81,6 +130,10 @@ fn page(s: &LaneStory) -> String {
         "pr",
         or(&w.pr_ref, "none") + merged.as_deref().unwrap_or_default(),
     );
+    let merges = s.merge_page.as_ref().filter(|_| merged.is_none());
+    if let Some(page) = merges {
+        line("merge", page.merges.said());
+    }
     line("tokens", tokens(&s.tokens));
 
     section(&mut out, "Goal", s.goal.iter().cloned());
