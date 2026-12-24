@@ -19,6 +19,7 @@ use crate::inbox::{lane_row, line, question_row, unbroken, waits};
 use crate::lanes::herdr_agents;
 use crate::machines::Machines;
 use crate::output::{CliError, ErrorBody, Outcome};
+use crate::tui::tell_orchestrator;
 use crate::work::{one, resolve_repo, value};
 
 const MAX_CONTEXT: u32 = 150_000;
@@ -446,33 +447,6 @@ pub fn agent_name(repo: &str) -> String {
     };
     let name: String = repo.chars().map(safe).collect();
     format!("orch-{}", &name[name.len().saturating_sub(27)..])
-}
-
-pub fn tell_orchestrator(agents: &Value, repo: &str, text: &str) -> Result<(), String> {
-    let name = agent_name(repo);
-    let mut all = agents.as_array().into_iter().flatten();
-    match all.find(|a| a["name"] == name.as_str()) {
-        None => {
-            return Err(format!(
-                "No orchestrator of {repo} is open in Herdr: \
-                 `chaperone orchestrate --repo <path to its checkout>` starts one"
-            ));
-        }
-        Some(a) if matches!(a["agent_status"].as_str(), Some("idle" | "done")) => {}
-        Some(a) => {
-            let status = a["agent_status"].as_str().unwrap_or("unknown");
-            return Err(format!(
-                "The orchestrator of {repo} is {status}: send it again when it waits for a prompt"
-            ));
-        }
-    }
-    let prompt = format!(
-        "The owner asks for new work in {repo}: {text}\n\
-         Draft the issue or issues it needs and show them here. File none until the owner says \
-         yes in this terminal; then file all of those first, and add each with `chaperone queue add` \
-         last."
-    );
-    prompt_agent(OsStr::new("herdr"), &name, &prompt)
 }
 
 pub fn draft(

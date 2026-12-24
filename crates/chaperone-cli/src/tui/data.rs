@@ -11,6 +11,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use chaperone_core::child;
 use chaperone_core::ledger::{Actor, Evidence, Ledger, LedgerError, Refusal};
+use chaperone_core::merge::prompt_agent;
 use chaperone_core::queue::QueueAdd;
 use chaperone_core::work::LaneStory;
 use serde_json::{Value, json};
@@ -380,7 +381,7 @@ impl Job {
                     return Err(said(CliError::ReadOnly("write to the orchestrator")));
                 }
                 let (agents, _) = lanes::herdr_agents()?;
-                orchestrate::tell_orchestrator(&agents, &repo, &text)?;
+                tell_orchestrator(&agents, &repo, &text)?;
                 Ok(
                     "Its orchestrator has it, and asks you in its terminal before it files any"
                         .into(),
@@ -487,6 +488,34 @@ impl Queue {
         self.machines.reread(QUEUE.0, &args);
         format!(" on {name}")
     }
+}
+
+/// Prompts the repo's orchestrator session (#491) with the owner's line.
+pub fn tell_orchestrator(agents: &Value, repo: &str, text: &str) -> Result<(), String> {
+    let name = orchestrate::agent_name(repo);
+    let mut all = agents.as_array().into_iter().flatten();
+    match all.find(|a| a["name"] == name.as_str()) {
+        None => {
+            return Err(format!(
+                "No orchestrator of {repo} is open in Herdr: \
+                 `chaperone orchestrate --repo <path to its checkout>` starts one"
+            ));
+        }
+        Some(a) if matches!(str(a, "agent_status"), "idle" | "done") => {}
+        Some(a) => {
+            let status = str(a, "agent_status");
+            return Err(format!(
+                "The orchestrator of {repo} is {status}: send it again when it waits for a prompt"
+            ));
+        }
+    }
+    let prompt = format!(
+        "The owner asks for new work in {repo}: {text}\n\
+         Draft the issue or issues it needs and show them here. File none until the owner says \
+         yes in this terminal; then file all of those first, and add each with `chaperone queue add` \
+         last."
+    );
+    prompt_agent(OsStr::new("herdr"), &name, &prompt)
 }
 
 pub fn str<'a>(row: &'a Value, field: &str) -> &'a str {

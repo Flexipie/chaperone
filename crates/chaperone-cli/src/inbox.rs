@@ -200,7 +200,7 @@ pub(crate) fn unbroken(line: &str) -> String {
 
 /// Why an open lane that is not ready waits for someone. With a question
 /// listed (`asked`), its blocker and `needs you` text only repeat it. Last,
-/// what set it waiting: another value when it does so again.
+/// the time it began to wait: another one when it does so again.
 pub(crate) fn waits(
     ledger: &Ledger,
     lane: &LaneRow,
@@ -217,9 +217,9 @@ pub(crate) fn waits(
         let why = needs.trim_start_matches(':').trim_start();
         return Ok(Some(("needs you", why.into(), w.updated_at.clone())));
     }
-    if let Some((event, error)) = ledger.stopped(w.id)? {
+    if let Some((at, error)) = ledger.stopped(w.id)? {
         let why = format!("its turn ended on {error}");
-        return Ok(Some(("stopped", why, event.to_string())));
+        return Ok(Some(("stopped", why, at)));
     }
     let held = matches!(w.status.as_str(), "claimed" | "active");
     Ok((held && w.lease_state == "expired").then(|| {

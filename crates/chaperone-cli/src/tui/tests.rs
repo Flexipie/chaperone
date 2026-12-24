@@ -9,12 +9,11 @@ use ratatui::crossterm::event::{Event, KeyCode, KeyModifiers};
 use serde_json::{Value, json};
 
 use super::app::{Act, App, Dialog, Step, Tab};
-use super::data::{Job, Read, Snapshot, snapshot};
+use super::data::{Job, Read, Snapshot, snapshot, tell_orchestrator};
 use super::view;
 use crate::cli::ActorArgs;
 use crate::issues::ISSUES;
 use crate::machines::Machines;
-use crate::orchestrate::tell_orchestrator;
 
 fn lane(work: i64, title: &str, agent: &str) -> Value {
     json!({"work_id": work, "key": format!("o/r#{work}"), "repo": "o/r", "title": title,

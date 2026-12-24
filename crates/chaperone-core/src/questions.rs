@@ -260,14 +260,14 @@ impl Ledger {
         Ok(told)
     }
 
-    /// The error lane `work` stopped on with no fact on the lane since, and
-    /// the event that recorded it.
-    pub fn stopped(&self, work: i64) -> Result<Option<(i64, String)>, LedgerError> {
+    /// When lane `work` stopped with no fact on the lane since, and the error
+    /// it stopped on.
+    pub fn stopped(&self, work: i64) -> Result<Option<(String, String)>, LedgerError> {
         let after = crate::engine::newest_fact_event(self.conn(), work)?;
         Ok(self
             .conn()
             .query_row(
-                "SELECT id, coalesce(json_extract(payload_json, '$.note'), 'an error') FROM events
+                "SELECT at, coalesce(json_extract(payload_json, '$.note'), 'an error') FROM events
                  WHERE lane_id = ?1 AND id > ?2 AND kind = 'attention.recorded'
                    AND json_extract(payload_json, '$.type') = 'stopped'
                  ORDER BY id DESC LIMIT 1",

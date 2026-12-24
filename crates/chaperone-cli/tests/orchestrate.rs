@@ -567,3 +567,19 @@ fn a_session_that_files_drafts_is_not_replaced_over_what_it_just_queued() {
     s.db().execute(old, []).unwrap();
     assert_eq!(s.did(), "started", "it hangs");
 }
+
+#[test]
+fn a_busy_session_is_replaced_over_a_stopped_lane_once_it_stopped_an_hour_ago() {
+    let s = Setup::new(1);
+    s.on();
+    s.lease_runs_out();
+    s.set("status", "working");
+    let stop = ["attention", "record", "--work=1", "--type=stopped"];
+    let why = ["--by=orchestrator", "--note=server_error"];
+    s.ok("lane", &[&stop[..], &why].concat());
+    assert_eq!(s.did(), "waiting", "it just stopped");
+    let old = "UPDATE events SET at = '2020-01-01T00:00:00.000Z'
+         WHERE json_extract(payload_json, '$.type') = 'stopped'";
+    assert_eq!(s.db().execute(old, []).unwrap(), 1);
+    assert_eq!(s.did(), "started");
+}
