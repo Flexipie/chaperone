@@ -72,6 +72,13 @@ impl Merged {
             {"name": "other", "workspace_id": "w0", "agent_status": "working"},
             {"name": "x", "workspace_id": "w1", "agent_status": status}]}});
         std::fs::write(self.at("agent.json"), agents.to_string()).unwrap();
+        self.panes("w1");
+    }
+
+    fn panes(&self, workspace: &str) {
+        let panes = json!({"result": {"panes": [{"workspace_id": "w0", "cwd": self.at("repo")},
+            {"workspace_id": workspace, "cwd": self.at("repo"), "foreground_cwd": self.at("wt")}]}});
+        std::fs::write(self.at("pane.json"), panes.to_string()).unwrap();
     }
 
     fn git(&self, dir: &str, args: &[&str]) -> String {
@@ -181,7 +188,7 @@ fn a_commit_after_the_merge_is_kept() {
     m.stays("the PR merged from");
 
     m.git("wt", &["checkout", "-q", "--detach", "HEAD~1"]);
-    m.stays("its branch is at");
+    m.stays("its branch b-1 is at");
 }
 
 #[test]
@@ -212,6 +219,34 @@ fn nothing_is_removed_while_herdr_cannot_be_read() {
     m.herdr(false, "idle");
     std::fs::write(m.at("agent.json"), "{}").unwrap();
     m.stays("herdr agent list");
+    m.herdr(false, "idle");
+    std::fs::remove_file(m.at("pane.json")).unwrap();
+    m.stays("herdr pane list");
+}
+
+#[test]
+fn a_terminal_of_a_workspace_herdr_does_not_tie_to_it_keeps_it() {
+    let m = Merged::new();
+    m.panes("w0");
+    m.stays("a terminal of another workspace, w0, is in it");
+    m.panes("w1");
+    m.removed();
+}
+
+#[test]
+fn every_merged_lane_of_a_shared_worktree_goes_whichever_was_worked_last() {
+    let m = Merged::new();
+    m.git("wt", &["checkout", "-qb", "b-2"]);
+    m.commit("wt", "second");
+    m.lane(2, "wt", "b-2");
+    let head = m.git("wt", &["rev-parse", "HEAD"]);
+    m.git("wt", &["checkout", "-q", "b-1"]);
+    m.git("repo", &["branch", "-f", "b-2", "main"]);
+    m.stays("its branch b-2 is at");
+    m.git("repo", &["branch", "-f", "b-2", &head]);
+    let out = m.sweep();
+    assert_eq!(out["removed"].as_array().unwrap().len(), 1, "{out}");
+    assert_eq!(m.git("repo", &["branch", "--list", "b-*"]), "");
 }
 
 #[test]

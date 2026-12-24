@@ -567,8 +567,8 @@ pub fn sweep_due(db: &Path) -> Result<bool, CliError> {
 
 /// `work sweep-merged`: every open lane's PR as GitHub has it, read once
 /// each and in turn; one lane's failure is listed and the rest go on. A
-/// lane whose merge is recorded is not read again: its agent was told, or
-/// once that agent is gone or its lease ends the sweep hands it off done.
+/// lane whose merge is recorded is not read again: its agent is told unless it
+/// was, and once it is gone or its lease ends the sweep hands the lane off done.
 pub fn sweep_merged(
     ledger: &Ledger,
     db: &Path,
@@ -596,7 +596,7 @@ pub fn sweep_merged(
         let held = holds(actor, &item);
         let seen = match ledger.lane_page(id)?.merged {
             _ if held => Seen::Skipped("the caller holds the lane"),
-            Some(_) if item.lease_state == "active" && !merge::agent_gone(herdr, &item) => {
+            Some(sha) if runs_told(ledger, &item, &sha)? => {
                 Seen::Skipped("merge recorded; its agent hands off done")
             }
             Some(sha) => Seen::Merged(sha),
@@ -621,6 +621,12 @@ pub fn sweep_merged(
         json!({"recorded": recorded, "open": open, "closed": closed, "skipped": skipped,
         "errors": errors, "cleanup": cleanup::run(ledger, db)?}),
     )
+}
+
+fn runs_told(ledger: &Ledger, item: &WorkItem, sha: &str) -> Result<bool, CliError> {
+    Ok(item.lease_state == "active"
+        && merge::told(ledger, item.id, sha).map_err(CliError::Internal)?
+        && !merge::agent_gone(OsStr::new("herdr"), item))
 }
 
 fn holds(actor: &Actor, item: &WorkItem) -> bool {
@@ -651,7 +657,7 @@ fn tell(
     let sha = sha.unwrap_or_default().to_string();
     let pr = recorded.payload.rest["pr"].as_str();
     let pr = pr.unwrap_or_default().to_string();
-    let told = recorded.replayed && item.lease_state == "active" && !merge::agent_gone(herdr, item);
+    let told = runs_told(ledger, item, &sha)?;
     let mut out = value(recorded)?;
     if told || work::is_terminal(&item.status) || holds(actor, item) {
         return Ok(out);

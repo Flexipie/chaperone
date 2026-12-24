@@ -759,17 +759,26 @@ fn a_merged_lane_is_done_once_its_agent_is_gone() {
     let out = sweep();
     assert_eq!(out["recorded"].as_array().unwrap().len(), 3, "{out}");
     assert_eq!(statuses(), ["claimed"; 3], "a failed read shows none gone");
-    assert_eq!(sweep()["skipped"].as_array().unwrap().len(), 3);
+    let out = sweep();
+    let failed = |r: &Value| r["told"] == false && r["tell_error"].is_string();
+    assert!(
+        out["recorded"].as_array().unwrap().iter().all(failed),
+        "{out}"
+    );
+    assert_eq!(statuses(), ["claimed"; 3]);
 
     m.agents(&running.to_string());
     let out = sweep();
     assert_eq!(out["recorded"][0]["work_id"], 3, "{out}");
     assert_eq!(out["recorded"][0]["done_by"], "sweep");
     assert_eq!(statuses(), ["claimed", "claimed", "done"]);
-    assert!(
-        !m.dir.path().join("told").exists(),
-        "told on recording only"
-    );
+    let told = || {
+        let told = std::fs::read_to_string(m.dir.path().join("told")).unwrap();
+        told.lines().filter(|l| *l == "lane-1").count()
+    };
+    assert_eq!(told(), 1, "a prompt that failed is tried again");
+    sweep();
+    assert_eq!(told(), 1, "and told once");
     let rated = m.run("sweep", &["work", "rate", "3", "clean"]);
     assert!(rated.0, "the sweeper never held the lane: {}", rated.1);
 }

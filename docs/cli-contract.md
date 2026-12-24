@@ -337,7 +337,7 @@ payload}`. On a v21 item that is not done or cancelled, and that the caller's ow
 then does what `merge` does (#523): it tells the live agent to hand off done, or hands the item off `done` itself
 when no live lease holds it or its agent is gone, and adds `done_by` (`merged` when this run handed off),
 `told`, `tell_error` and `stopped` or `stop_error`, as `sweep-merged` has them, or `done_error` when that
-handoff failed; the merge is recorded either way. A replay tells no agent again: it only closes an item whose agent is gone.
+handoff failed; the merge is recorded either way. An agent the prompt reached is not told of that merge again; one it did not reach is, by a replay or the next sweep. Which merge an item's agent was told of is kept in `<ledger>.lane-<id>.told`, by `merge` too.
 
 `work sweep-merged` is new (#409): it records the merges GitHub made without `merge` (its
 merge queue), so the lane skill and the orchestrator can run it from any session. It reads every
@@ -348,7 +348,7 @@ handed off `done` when no live lease holds it, else its agent is told through `h
 prompt`; when that prompt fails and `herdr agent list` has no agent of the lane's name or in its
 workspace (`session`), it is handed off `done` over the lease (#506). A list that cannot be read shows no agent gone. `OPEN` (a queued PR too) writes nothing, and `CLOSED` is listed only. An item the
 caller's own (agent, session) holds is skipped, and so is one whose merge is recorded while its
-lease is live and its agent not gone (it was told); any other recorded one is handed off done
+lease is live, its agent not gone and told (#523; one the prompt did not reach is told again, and listed under `recorded`); any other recorded one is handed off done
 with no gh call, so a second run writes nothing. One item's gh failure, refusal or failed done
 handoff is listed and the sweep goes on; a ledger error stops it. It prints `{recorded: [{work_id,
 pr, merge_sha, done_by, told, tell_error}], open: [{work_id, pr}], closed: [..], skipped:
@@ -356,10 +356,10 @@ pr, merge_sha, done_by, told, tell_error}], open: [{work_id, pr}], closed: [..],
 
 The sweep then cleans up (#523), so on each machine for its own ledger's lanes: every item that is `done`, whose
 current PR has a `pr.merged` and whose `worktree_path` is still a folder here. A worktree that an open
-item or a later done one also names is that item's. In turn, for each: a linked git worktree (never the repo's main
-checkout), at the PR head that merged, the item's `branch` there too and checked out nowhere else, with no uncommitted change
+item also names is left to it, and items that share one are cleaned up together, reported as the one merged last. In turn, for each worktree: a linked git worktree (never the repo's main
+checkout), at a PR head that merged from it, each item's `branch` at one too and checked out nowhere else, with no uncommitted change
 (ignored files, such as build output, and an untracked `smoke-<n>.sh` at its root do not count), not locked and without
-submodules. Then `herdr workspace list` and `agent list`: `herdr workspace close` for each workspace open on that
+submodules. Then `herdr workspace list`, `pane list` and `agent list`: no terminal of another workspace has its directory in the worktree, then `herdr workspace close` for each workspace open on that
 checkout, `git worktree remove` (never `--force`, so git refuses what changed since) and `git branch -D`. Ignored files
 go with the worktree. The branch on GitHub is not touched. It adds
 `cleanup: {removed: [{work_id, worktree}], waits: [{.., why}], kept: [{.., why}]}`. `waits` is looked at again at the

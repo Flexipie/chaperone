@@ -1,3 +1,4 @@
+use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::{OsStr, OsString};
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
@@ -6,10 +7,11 @@ use std::time::{Duration, Instant};
 use chaperone_core::ledger::{Ledger, LedgerError};
 use chaperone_core::pipeline::sha_prefix_eq;
 use chaperone_core::work::MergedWorktree;
-use chaperone_core::{child, git, merge};
+use chaperone_core::{git, merge};
 use serde_json::{Value, json};
 
 use crate::checks::harness_git;
+use crate::orchestrate::{herdr, rows};
 use crate::output::{CliError, ErrorBody};
 
 const READ_TIMEOUT: Duration = Duration::from_secs(30);
@@ -23,18 +25,25 @@ enum Cleaned {
 
 pub fn run(ledger: &Ledger, db: &Path) -> Result<Value, CliError> {
     let (mut removed, mut waits, mut kept) = (vec![], vec![], vec![]);
+    let mut worktrees: BTreeMap<PathBuf, Vec<MergedWorktree>> = BTreeMap::new();
     for lane in ledger.work_merged_worktrees()? {
-        if !is_here(&lane.worktree) {
-            continue;
+        if is_here(&lane.worktree) {
+            worktrees
+                .entry(real(&lane.worktree))
+                .or_default()
+                .push(lane);
         }
+    }
+    for (wt, lanes) in worktrees {
+        let last = &lanes[lanes.len() - 1];
         let row = |why: Option<String>| {
-            let mut row = json!({"work_id": lane.work_id, "worktree": lane.worktree});
+            let mut row = json!({"work_id": last.work_id, "worktree": last.worktree});
             if let Some(why) = why {
                 row["why"] = json!(why);
             }
             row
         };
-        match clean(ledger, &lane) {
+        match clean(ledger, &wt, &lanes) {
             Ok(Cleaned::Removed) => removed.push(row(None)),
             Ok(Cleaned::Waits(why)) => waits.push(row(Some(why.into()))),
             Err(e) => kept.push(row(Some(ErrorBody::from_cli(&e).message))),
@@ -67,11 +76,8 @@ fn beside(db: &Path, suffix: &str) -> PathBuf {
     name.into()
 }
 
-fn clean(ledger: &Ledger, lane: &MergedWorktree) -> Result<Cleaned, CliError> {
+fn clean(ledger: &Ledger, wt: &Path, lanes: &[MergedWorktree]) -> Result<Cleaned, CliError> {
     let left = |why: String| Err(CliError::Internal(why));
-    let wt = &Path::new(&lane.worktree)
-        .canonicalize()
-        .map_err(LedgerError::from)?;
     let until = Instant::now() + READ_TIMEOUT;
     let read = |args: &[&str]| harness_git(wt, args, until).map(|(out, _)| out);
 
@@ -89,32 +95,35 @@ fn clean(ledger: &Ledger, lane: &MergedWorktree) -> Result<Cleaned, CliError> {
     if !chaperone_graph::cleans_up(Path::new("git"), wt, until)? {
         return Ok(Cleaned::Waits("the repo's profile switches it off"));
     }
-    if ledger.work_next_in_lane(lane.work_id)?.is_some() {
-        return Ok(Cleaned::Waits("the lane's next item takes the worktree"));
+    for lane in lanes {
+        if ledger.work_next_in_lane(lane.work_id)?.is_some() {
+            return Ok(Cleaned::Waits("the lane's next item takes the worktree"));
+        }
     }
 
-    let merged = |sha: &str| sha_prefix_eq(&lane.head, sha, 7..=40, false);
+    let merged = |sha: &str| (lanes.iter()).any(|l| sha_prefix_eq(&l.head, sha, 7..=40, false));
     let head = git::head(Path::new("git"), wt, until).map_err(CliError::Internal)?;
     if !merged(&head) {
-        let (at, was) = (merge::short(&head), merge::short(&lane.head));
+        let was = merge::short(&lanes[lanes.len() - 1].head);
+        let at = merge::short(&head);
         return left(format!("it is at {at}, and the PR merged from {was}"));
     }
-    let mut branch_here = None;
-    if let Some(branch) = &lane.branch {
+    let mut branches = BTreeSet::new();
+    for branch in lanes.iter().filter_map(|l| l.branch.as_deref()) {
         let full = format!("refs/heads/{branch}");
         let format = "--format=%(objectname) %(worktreepath)";
         let tip = read(&["for-each-ref", format, &full])?;
         if let Some((tip, at)) = tip.trim_end_matches('\n').split_once(' ') {
             if !merged(tip) {
-                let (at, was) = (merge::short(tip), merge::short(&lane.head));
+                let at = merge::short(tip);
                 return left(format!(
-                    "its branch is at {at}, and the PR merged from {was}"
+                    "its branch {branch} is at {at}, which no PR merged from"
                 ));
             }
             if !at.is_empty() && Path::new(at) != wt {
-                return left(format!("its branch is checked out in {at}"));
+                return left(format!("its branch {branch} is checked out in {at}"));
             }
-            branch_here = Some(branch);
+            branches.insert(branch);
         }
     }
     let status = [
@@ -144,7 +153,9 @@ fn clean(ledger: &Ledger, lane: &MergedWorktree) -> Result<Cleaned, CliError> {
         }
     }
 
-    let workspaces = workspaces_at(wt).map_err(CliError::Internal)?;
+    let is_at = |v: &Value| v.as_str().is_some_and(|at| real(at) == wt);
+    let mut workspaces = rows("workspace").map_err(CliError::Internal)?;
+    workspaces.retain(|w| is_at(&w["worktree"]["checkout_path"]));
     if workspaces.iter().any(|w| w["focused"] != false) {
         return Ok(Cleaned::Waits("its workspace is focused"));
     }
@@ -153,6 +164,13 @@ fn clean(ledger: &Ledger, lane: &MergedWorktree) -> Result<Cleaned, CliError> {
         .iter()
         .filter_map(|w| w["workspace_id"].as_str())
         .collect();
+    for pane in rows("pane").map_err(CliError::Internal)? {
+        let inside = |v: &Value| v.as_str().is_some_and(|at| real(at).starts_with(wt));
+        let of = pane["workspace_id"].as_str().unwrap_or("unknown");
+        if (inside(&pane["cwd"]) || inside(&pane["foreground_cwd"])) && !ids.contains(&of) {
+            return left(format!("a terminal of another workspace, {of}, is in it"));
+        }
+    }
     for agent in agents.as_array().into_iter().flatten() {
         if !agent["workspace_id"]
             .as_str()
@@ -176,7 +194,7 @@ fn clean(ledger: &Ledger, lane: &MergedWorktree) -> Result<Cleaned, CliError> {
     let until = Instant::now() + REMOVE_TIMEOUT;
     let path = wt.to_string_lossy();
     harness_git(common, &["worktree", "remove", &path], until)?;
-    if let Some(branch) = branch_here {
+    for branch in branches {
         harness_git(common, &["branch", "-D", "--", branch], until)?;
     }
     Ok(Cleaned::Removed)
@@ -189,21 +207,8 @@ fn is_smoke(entry: &str) -> bool {
         .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
 }
 
-/// Whichever the lane was started in: it may have been opened again since.
-fn workspaces_at(wt: &Path) -> Result<Vec<Value>, String> {
-    let out = herdr(&["workspace", "list"])?;
-    let mut v: Value =
-        serde_json::from_str(&out).map_err(|e| format!("herdr workspace list: {e}"))?;
-    let Value::Array(mut all) = v["result"]["workspaces"].take() else {
-        return Err("herdr workspace list: no workspaces in its answer".into());
-    };
-    all.retain(|w| {
-        let at = w["worktree"]["checkout_path"].as_str().map(Path::new);
-        at.is_some_and(|at| at.canonicalize().is_ok_and(|at| at == wt))
-    });
-    Ok(all)
-}
-
-fn herdr(args: &[&str]) -> Result<String, String> {
-    child::cli("herdr", OsStr::new("herdr"), args, READ_TIMEOUT, "")
+fn real(path: &str) -> PathBuf {
+    Path::new(path)
+        .canonicalize()
+        .unwrap_or_else(|_| path.into())
 }

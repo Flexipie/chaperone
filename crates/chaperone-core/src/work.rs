@@ -1133,7 +1133,7 @@ impl Ledger {
         exists(self.conn(), &sql, [id])
     }
 
-    /// A worktree an open lane or a later done lane also names is that lane's.
+    /// Oldest merge first, without a worktree an open lane also names.
     pub fn work_merged_worktrees(&self) -> Result<Vec<MergedWorktree>, LedgerError> {
         let mut stmt = self.conn().prepare(
             "SELECT l.id, l.branch, l.worktree_path, json_extract(e.payload_json, '$.head_sha')
@@ -1142,9 +1142,8 @@ impl Ledger {
              WHERE l.status = 'done' AND l.worktree_path IS NOT NULL
                AND NOT EXISTS (SELECT 1 FROM lanes o
                  WHERE o.id != l.id AND rtrim(o.worktree_path, '/') = rtrim(l.worktree_path, '/')
-                   AND (o.status NOT IN ('done', 'cancelled')
-                     OR (o.status = 'done' AND o.id > l.id)))
-             ORDER BY l.id",
+                   AND o.status NOT IN ('done', 'cancelled'))
+             ORDER BY e.id",
         )?;
         let rows = stmt.query_map([], |r| {
             Ok(MergedWorktree {
