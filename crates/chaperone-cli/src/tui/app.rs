@@ -12,7 +12,7 @@ use ratatui::crossterm::event::{
 use ratatui::layout::{Position, Rect};
 use serde_json::{Value, json};
 
-use super::data::{Job, Read, Snapshot, str, works};
+use super::data::{Job, NONE_OPEN, Read, Snapshot, str, works};
 use super::theme::Theme;
 use crate::issues;
 use crate::machines::{Machines, UNNAMED};
@@ -975,6 +975,11 @@ impl App {
                 }
             }
             Act::Mark => self.mark(),
+            Act::Write if self.opens_orchestrator() => {
+                let job = self.forward(true);
+                (self.busy, self.error) = (job.is_some(), None);
+                return job;
+            }
             Act::Write => {
                 if let Some(Dialog::New(new)) = &mut self.dialog
                     && new.step == Step::Issues
@@ -1017,7 +1022,7 @@ impl App {
                     }
                     Some(Dialog::New(_)) => {
                         self.error = None;
-                        let job = self.forward();
+                        let job = self.forward(false);
                         self.busy = job.is_some();
                         return job;
                     }
@@ -1318,8 +1323,24 @@ impl App {
         true
     }
 
-    /// `↵` in the dialog that sends work.
-    fn forward(&mut self) -> Option<Job> {
+    pub fn is_off(&self, new: &New) -> bool {
+        let off = self.state(&new.machine)["orchestrators_off"].as_array();
+        let mut off = off.into_iter().flatten().filter_map(Value::as_str);
+        off.any(|r| r.eq_ignore_ascii_case(&new.repo))
+    }
+
+    pub fn opens_orchestrator(&self) -> bool {
+        let Some(Dialog::New(new)) = self.dialog.as_ref().filter(|_| !self.busy) else {
+            return false;
+        };
+        match new.step {
+            Step::Label => self.is_off(new),
+            Step::Write => self.error.as_ref().is_some_and(|e| e.contains(NONE_OPEN)),
+            Step::Repo | Step::Issues => false,
+        }
+    }
+
+    fn forward(&mut self, open: bool) -> Option<Job> {
         let Some(Dialog::New(new)) = &self.dialog else {
             return None;
         };
@@ -1352,11 +1373,13 @@ impl App {
                 repo: new.repo.clone(),
                 keys: new.marked.clone(),
                 label: Some(typed).filter(|l| !l.is_empty()),
+                orchestrator: open,
             }),
             Step::Write => (!typed.is_empty()).then(|| Job::Write {
                 machine: self.other(&new.machine),
                 repo: new.repo.clone(),
                 text: typed,
+                start: open,
             }),
         }
     }

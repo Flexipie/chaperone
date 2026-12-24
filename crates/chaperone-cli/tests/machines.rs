@@ -174,6 +174,8 @@ fn an_answer_goes_to_the_ledger_that_asked() {
 fn an_unreachable_machine_shows_its_last_rows_and_takes_no_answer() {
     let s = Setup::new(BOTH);
     let id = s.ask("server", "There?");
+    let off = ["orchestrate", "--repo", "o/server", "--off"];
+    s.run("server", "owner", &off);
     s.on("server", &["queue", "add", "o/server#2"]);
     s.down(true);
     let never = s.inbox();
@@ -417,6 +419,32 @@ fn a_hanging_machine_does_not_delay_a_list() {
     });
 }
 
+#[test]
+fn an_orchestrator_opens_on_the_machine_the_work_goes_to() {
+    let s = Setup::new(&format!("{BOTH}[repos]\n'o/r' = ['server']\n"));
+    let checkout = s.path("checkout");
+    let dir = checkout.to_str().unwrap();
+    let url = [
+        "-C",
+        dir,
+        "remote",
+        "add",
+        "origin",
+        "git@github.com:o/r.git",
+    ];
+    for args in [&["init", "-q", dir][..], &url] {
+        assert!(Command::new("git").args(args).status().unwrap().success());
+    }
+    s.on("server", &["queue", "on", dir]);
+    s.on("laptop", &["queue", "--machine=server", "add", "o/r#1"]);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while s.switched("server") == 0 {
+        assert!(std::time::Instant::now() < deadline);
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert_eq!(s.switched("laptop"), 0);
+}
+
 const SHARED: &str = "[repos]\n'o/r' = ['laptop', 'server']\n";
 
 impl Setup {
@@ -454,6 +482,12 @@ impl Setup {
         let items = list["data"]["items"].as_array().unwrap();
         let item = items.iter().find(|i| i["key"] == key);
         item.unwrap_or_else(|| panic!("{key} is not queued"))["waiting"].clone()
+    }
+
+    fn switched(&self, machine: &str) -> i64 {
+        let db = rusqlite::Connection::open(self.path(machine).join("ledger.db")).unwrap();
+        let sql = "SELECT count(*) FROM events WHERE kind = 'orchestrator.switched'";
+        db.query_row(sql, [], |r| r.get(0)).unwrap()
     }
 
     fn sql(&self, machine: &str, sql: &str) {
@@ -579,4 +613,36 @@ fn a_brief_shows_the_work_there_and_leaves_it_to_that_machine() {
     s.script("herdr", "echo '{\"result\":{\"agents\":[]}}'");
     let ran = s.on("laptop", &["queue", "run"]);
     assert_eq!(ran["data"]["orchestrators"][0]["did"], "idle", "{ran}");
+}
+
+#[test]
+fn a_key_another_machine_holds_opens_no_orchestrator_here() {
+    let s = Setup::shared("");
+    s.on("server", &["queue", "add", "o/r#5"]);
+    s.read();
+    assert_eq!(s.refused(&["queue", "add", "o/r#5"]).1, "conflict");
+    s.down(true);
+    let added = (0..100).any(|_| {
+        s.read();
+        let add = s.run("laptop", "owner", &["queue", "add", "o/r#5"]);
+        add.status.success()
+    });
+    assert!(added, "still refused with the server down");
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    s.on("laptop", &["queue", "run"]);
+    assert_eq!(s.switched("laptop"), 0);
+    assert!(!s.path("spawned").exists());
+    assert!(!s.inbox().contains("no orchestrator"));
+
+    let on = ["orchestrate", "--repo=o/r"];
+    assert!(!s.run("laptop", "owner", &on).status.success());
+    s.script("herdr", "echo '{\"result\":{\"agents\":[]}}'");
+    let ran = s.on("laptop", &["queue", "run"]);
+    assert_eq!(ran["data"]["orchestrators"][0]["did"], "idle", "{ran}");
+
+    s.down(false);
+    s.on("server", &["queue", "remove", "o/r#5"]);
+    let ran = s.on("laptop", &["queue", "run"])["data"]["orchestrators"].take();
+    let why = ran[0]["why"].to_string();
+    assert!(why.contains("herdr"), "it tried to open one: {ran}");
 }
