@@ -437,12 +437,13 @@ ledger alone can start again.
   `question` while a question on it is open, then `ready`, when `queue run` may start it. The plan is a spec with a section for
   the key, which `queue run` gives `spawn` as `--spec`; `decide` refuses a `queued:` id without one (`invalid_input`). The
   questions are on the work item the lane will claim: `ask --key` makes it as `spawn` does, with the idempotency key `lane:<key>`, the
-  title of the plan's section and the profile's `[pr] flow`, or reopens a cancelled one. They leave the inbox when the key leaves the queue
-  and no lane ever claimed it. A `question.one_way` there asks the owner to approve the plan: an answer that does not begin with
-  `yes`, `ok` or `approved` puts the item back in `planning` and is to judge as `replan:<question>` until a newer one is asked.
+  title of the plan's section and the profile's `[pr] flow`, or reopens a done or cancelled one. `queue remove` cancels it while no
+  lane has it, which closes its questions. A `question.one_way` there asks the owner to approve the plan: an answer that does not begin with
+  `yes`, `ok` or `approved` puts the item back in `planning` and is to judge as `replan:<question>` until a newer one is asked,
+  in the same words too.
   `queue add --approve` has `decide` refuse until one was asked since the item was queued. `queue add --direct` and `queue
   direct <key>` skip all of it, open questions too, and are refused to an orchestrator. In a repo whose
-  orchestrator is switched off nothing is planned, and only an open question holds an item.
+  orchestrator is switched off nothing is planned: only an open question, a plan that was not approved or `--approve` holds an item.
 - **`decide`** records one decision per thing; another replays the first. `--tell` puts one line to
   the lane of a `ready` or `stuck` id first, as a question of the orchestrator's with its answer,
   so the lane gets it once, by its hook when busy. `--order` puts the named keys first among the

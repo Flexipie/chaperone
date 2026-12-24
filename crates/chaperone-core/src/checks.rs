@@ -1314,6 +1314,10 @@ impl Ledger {
                     "stopped" => self.newest_but_stops(work)?,
                     _ => crate::engine::newest_fact_event(self.conn(), work)?,
                 };
+                let after = match input.reason.as_deref() {
+                    Some("question.one_way") => after.max(self.answered_before_a_lane(work)?),
+                    _ => after,
+                };
                 let canonical =
                     canonical_string(&json!({"work": work, "payload": payload, "after": after}));
                 format!("attention:{:x}", Sha256::digest(canonical))

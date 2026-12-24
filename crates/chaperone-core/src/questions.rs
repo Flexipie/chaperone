@@ -22,9 +22,6 @@ const ANSWER: &str = "(SELECT min(id) FROM events WHERE lane_id = q.lane_id AND 
 const OWNERS: &str = "(json_extract(q.payload_json, '$.by') = 'owner'
     OR json_extract(q.payload_json, '$.reason') = 'question.one_way'
     OR EXISTS (SELECT 1 FROM events WHERE idempotency_key = 'decided:question:' || q.id))";
-const DROPPED: &str = "(l.status = 'queued' AND l.pipeline_id IS NULL
-    AND EXISTS (SELECT 1 FROM events WHERE idempotency_key = 'create:lane:' || l.source_id)
-    AND NOT EXISTS (SELECT 1 FROM queue_items WHERE key = l.source_id))";
 const ASKED: &str =
     "q.kind = 'attention.recorded' AND json_extract(q.payload_json, '$.type') = 'asked'";
 
@@ -79,7 +76,7 @@ impl Ledger {
                       AND json_extract(payload_json, '$.answers') = q.id), {OWNERS}
              FROM lanes l JOIN events q ON q.lane_id = l.id AND {ASKED}
              LEFT JOIN events a ON a.id = {ANSWER}
-             WHERE l.status NOT IN ('done', 'cancelled') AND NOT {DROPPED}
+             WHERE l.status NOT IN ('done', 'cancelled')
                AND (?1 IS NULL OR (l.agent = ?2 AND l.session = ?3)
                  OR (l.id = ?1 AND (l.session IS NULL OR NOT EXISTS (SELECT 1 FROM events
                    WHERE lane_id = l.id AND kind IN ('lane.claimed', 'lane.taken_over')
@@ -131,6 +128,15 @@ impl Ledger {
             });
         }
         Ok(out)
+    }
+
+    /// The newest answer on a work item no lane has: a plan refused there is
+    /// asked about again, maybe in the same words.
+    pub(crate) fn answered_before_a_lane(&self, work: i64) -> Result<Option<i64>, LedgerError> {
+        let sql = "SELECT max(e.id) FROM events e JOIN lanes l ON l.id = e.lane_id
+             WHERE l.id = ?1 AND l.status = 'queued' AND e.kind = 'attention.recorded'
+               AND json_extract(e.payload_json, '$.type') = 'answered'";
+        Ok(self.conn().query_row(sql, [work], |r| r.get(0))?)
     }
 
     /// The one answer to question `id`. `by` says whose it is, an

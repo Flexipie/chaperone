@@ -228,7 +228,23 @@ impl Ledger {
 
     pub fn queue_remove(&self, actor: &Actor, key: &str, dry_run: bool) -> Checked<Recorded> {
         let fields = json!({ "key": key.trim() });
-        self.queue_write(actor, EventKind::QueueRemoved, None, fields, dry_run)
+        let removed = self.queue_write(actor, EventKind::QueueRemoved, None, fields, dry_run)?;
+        if removed.is_err() || dry_run {
+            return Ok(removed);
+        }
+        let sql = format!(
+            "SELECT id FROM lanes WHERE {KEY_LANES} AND status = 'queued' AND EXISTS
+               (SELECT 1 FROM events WHERE idempotency_key = 'create:lane:' || lanes.source_id)"
+        );
+        let mut stmt = self.conn().prepare(&sql)?;
+        let ids = stmt.query_map([key.trim()], |r| r.get(0))?;
+        for id in ids.collect::<rusqlite::Result<Vec<i64>>>()? {
+            let why = Some("taken out of the queue".into());
+            if let Err(refused) = self.work_cancel(actor, id, why, None, None, false)? {
+                return Ok(Err(refused));
+            }
+        }
+        Ok(removed)
     }
 
     /// Queued again, it has no mark: the mark is keyed by `added_at`.
@@ -297,15 +313,19 @@ impl Ledger {
             let why = format!("question {} waits for the {}'s answer", q.id, q.to);
             return Ok(Some(("question", why)));
         }
-        if off.iter().any(|r| r.eq_ignore_ascii_case(&item.repo)) {
-            return Ok(None);
-        }
         if let Some(q) = refused_plan(questions, item) {
             let why = format!(
                 "its plan was not approved in question {}: being planned again",
                 q.id
             );
             return Ok(Some(("planning", why)));
+        }
+        if off.iter().any(|r| r.eq_ignore_ascii_case(&item.repo)) {
+            let unasked =
+                approval(questions, item).is_none() && self.marked(item, Mark::Approve)?;
+            let why = "you approve its plan first, and its orchestrator is off: `chaperone orchestrate` \
+                       or `chaperone queue direct`";
+            return Ok(unasked.then(|| ("planning", why.into())));
         }
         let released = self.orchestrator_decided(&item.thing())?;
         Ok((!released).then(|| ("planning", "being planned by its orchestrator".into())))
@@ -624,8 +644,10 @@ fn of_key<'a>(
 }
 
 fn approval<'a>(questions: &'a [Question], item: &'a QueueItem) -> Option<&'a Question> {
-    of_key(questions, &item.key)
-        .rfind(|q| q.reason.as_deref() == Some("question.one_way") && q.asked_at >= item.added_at)
+    of_key(questions, &item.key).rfind(|q| {
+        q.reason.as_deref() == Some("question.one_way")
+            && (q.answer.as_ref()).is_none_or(|a| a.at >= item.added_at)
+    })
 }
 
 pub fn refused_plan<'a>(questions: &'a [Question], item: &'a QueueItem) -> Option<&'a Question> {

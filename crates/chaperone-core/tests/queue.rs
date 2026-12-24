@@ -470,12 +470,10 @@ fn a_plan_the_owner_refuses_is_planned_again_until_a_yes() {
     assert_eq!(planning, "planning");
     assert!(why.contains("was not approved"), "{why}");
 
-    let second = ask(
-        &ledger,
-        work,
-        "question.one_way",
-        "Rename it, and keep the rows?",
-    );
+    let second = ask(&ledger, work, "question.one_way", "Drop the table?");
+    assert_ne!(second, first, "the same words about a changed plan");
+    let retried = ask(&ledger, work, "question.one_way", "Drop the table?");
+    assert_eq!(retried, second);
     assert_eq!(stage(&ledger).0, "question");
     answer(&ledger, second, "Yes, go");
     assert_eq!(stage(&ledger), ("ready", String::new()));
@@ -495,6 +493,59 @@ fn the_questions_of_an_item_taken_out_are_not_asked() {
     let removed = ledger.queue_remove(&actor("q"), "o/p#1", false);
     removed.unwrap().unwrap();
     assert!(ledger.questions(None).unwrap().is_empty());
+    add(&ledger, "o/r#2", &["o/p#1"]).unwrap();
+    let there = |status: &str| Elsewhere {
+        lanes: vec![there("o/p#1", status, false)],
+        ..Elsewhere::default()
+    };
+    let waits = |status: &str| {
+        ledger.queue_with(&there(status)).unwrap().items[0]
+            .waiting
+            .clone()
+    };
+    assert!(waits("active").is_some());
+    assert_eq!(waits("done"), None, "its work item here holds nothing");
+}
+
+#[test]
+fn a_no_counts_whenever_the_plan_was_asked_about_and_with_no_orchestrator() {
+    let (_dir, _path, ledger, session) = planned_repo();
+    let work = work_item(&ledger);
+    let old = ask(&ledger, work, "question.one_way", "Drop the table?");
+    ledger
+        .queue_remove(&actor("q"), "o/p#1", false)
+        .unwrap()
+        .unwrap();
+    add(&ledger, "o/p#1", &[]).unwrap();
+    let reopen = UpdateInput {
+        status: Some("queued".into()),
+        reason: Some("queued again".into()),
+        ..UpdateInput::default()
+    };
+    let reopened = ledger.work_update(&actor("q"), work, &reopen, None, None, false);
+    reopened.unwrap().unwrap();
+    release(&ledger, &session);
+    answer(&ledger, old, "No");
+    assert_eq!(stage(&ledger).0, "planning");
+
+    let off = ledger.orchestrator_switch(&actor("q"), "o/p", None);
+    off.unwrap().unwrap();
+    assert_eq!(
+        stage(&ledger).0,
+        "planning",
+        "off does not turn a no into a yes"
+    );
+    ledger
+        .queue_remove(&actor("q"), "o/p#1", false)
+        .unwrap()
+        .unwrap();
+    add(&ledger, "o/p#1", &[]).unwrap();
+    assert_eq!(stage(&ledger).0, "ready");
+    let approve = ledger.queue_mark(&agent("owner"), "o/p#1", Mark::Approve, false);
+    approve.unwrap().unwrap();
+    let (planning, why) = stage(&ledger);
+    assert_eq!(planning, "planning");
+    assert!(why.contains("orchestrator is off"), "{why}");
 }
 
 #[test]
@@ -521,6 +572,6 @@ fn only_the_owner_sends_an_item_past_a_plan() {
     let removed = ledger.queue_remove(&actor("q"), "o/p#1", false);
     removed.unwrap().unwrap();
     add(&ledger, "o/p#1", &[]).unwrap();
-    assert_eq!(stage(&ledger).0, "question", "queued again, it has no mark");
+    assert_eq!(stage(&ledger).0, "planning", "queued again, it has no mark");
     assert_consistent(&path);
 }

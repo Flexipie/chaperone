@@ -16,7 +16,7 @@ use chaperone_core::ledger::{Actor, Ledger, Refusal, lock_orchestrators};
 use chaperone_core::merge::prompt_agent;
 use chaperone_core::orchestrators::Orchestrator;
 use chaperone_core::queue::{Elsewhere, QueueItem, refused_plan};
-use chaperone_core::work::{CreateInput, UpdateInput};
+use chaperone_core::work::{CreateInput, UpdateInput, is_terminal};
 use serde::Serialize;
 use serde_json::{Value, json};
 
@@ -830,7 +830,7 @@ pub fn work_for(ledger: &Ledger, actor: &Actor, key: &str) -> Result<i64, CliErr
         ..CreateInput::default()
     };
     let work = ledger.work_create(actor, &create, None, false)??;
-    if work.status == "cancelled" {
+    if is_terminal(&work.status) {
         let reopen = UpdateInput {
             status: Some("queued".into()),
             reason: Some("queued again".into()),

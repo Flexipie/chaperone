@@ -534,6 +534,25 @@ fn an_item_is_released_with_its_plan_and_a_new_session_finds_a_half_made_one() {
     s.ok("owner", &["answer", &id, "No, CSV first"]);
     assert_eq!(s.judge(), [format!("replan:{id}")]);
     assert_eq!(approve["data"]["work_id"], 1, "both are on one work item");
+
+    let done = s.db().execute("UPDATE lanes SET status = 'done'", []);
+    assert_eq!(done.unwrap(), 1);
+    assert!(
+        ask("--reason=question.scope", "Times too?")
+            .status
+            .success()
+    );
+    assert!(
+        s.inbox().contains("o/r#1  Times too?"),
+        "the item is open again"
+    );
+    s.refused(&s.holder(), &["queue", "add", "o/r#2", "--direct"]);
+    let queued = s.ok("owner", &["queue", "list"])["items"].take();
+    assert_eq!(
+        queued.as_array().unwrap().len(),
+        1,
+        "a refused add adds nothing"
+    );
 }
 
 #[test]

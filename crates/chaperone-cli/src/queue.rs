@@ -10,6 +10,7 @@ use chaperone_core::ledger::{Actor, Ledger, Refusal, lock_queue};
 use chaperone_core::queue::{
     Elsewhere, LaneThere, Mark, QueueAdd, QueueItem, QueuedThere, Spawned,
 };
+use chaperone_core::risk::orchestrates;
 use chaperone_core::work::repo_slug_ok;
 use serde_json::{Value, json};
 
@@ -227,6 +228,9 @@ pub fn run(
             };
             let dry_run = dry(dry_run);
             let actor = actor.resolve();
+            if mark.is_some() && orchestrates(&actor, None) {
+                return Err(refuse("--direct and --approve are the owner's".into()));
+            }
             let mut added = value(ledger.queue_add(&actor, &add, dry_run)??)?;
             if let (Some((_, mark)), false) = (mark, dry_run) {
                 ledger.queue_mark(&actor, &add.key, mark, false)??;

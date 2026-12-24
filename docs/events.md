@@ -36,7 +36,8 @@ These rules keep every write small, single and fail-closed.
   folds it inside one `BEGIN IMMEDIATE` transaction. A crash leaves the event and its
   fold both there or both absent. The exceptions are `usage report`, `check run review`,
   `check run verdict`, `check run plan`, `verify`, `queue add` with a mark (`queue.added`, then `queue.marked`) and
-  `ask --key` (`lane.created` when there is none, `lane.reopened` when it was cancelled, then the `asked`).
+  `ask --key` (`lane.created` when there is none, `lane.reopened` when it was done or cancelled, then the `asked`)
+  and `queue remove` (`queue.removed`, then a `lane.cancelled` for the work item `ask --key` made).
   `usage report` appends one `usage.reported` per message the lane lacks, each in its own
   transaction, so a crash leaves whole events, and the next report adds the rest. `check run
   review` appends a `usage.reported` per session it started, then one `check.finished`, then
@@ -115,7 +116,7 @@ These rules keep every write small, single and fail-closed.
   without one it uses `attention:` plus the
   sha256 of the lane id, its canonical payload and the id of the lane's newest event that is
   not a `gate.denied`, `usage.reported`, `pr.merged` or `attention.recorded` (the anchor the
-  denial key uses), so a retry replays and the same record after new lane activity appends.
+  denial key uses; for a `question.one_way` on a `queued` item its newest `answered`, when later), so a retry replays and the same record after new lane activity appends.
 - **Small payloads.** No secrets (redacted at write, [R13](research/r13-security-and-trust.md)),
   no blobs. Evidence files sit beside the ledger at `evidence/sha256/<first two hex>/<hash>`
   (the directories 0700, each file 0600), and the payload carries only the hash
