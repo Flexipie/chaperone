@@ -361,8 +361,12 @@ ledger alone can start again.
   `queue run` makes the same pass over every repo switched on, before it starts lanes, and
   prints it as `orchestrators` (a list, or `{error}` when herdr cannot be read, which replaces no
   session). A pass prints `{repo, did, why}`: `started`, `woken`, `waiting`, `nothing`, `idle` or
-  `failed`. A session is a herdr workspace labelled `orchestrator <repo>` with agent
-  `orchestrator` and a session id of its own. It is prompted only when idle, with what it was not
+  `failed`. A session is a tab `orchestrator` in the herdr workspace of the repo's main checkout
+  (#512), which is opened when it is not and never takes the focus, with agent `orchestrator` and a
+  session id of its own. Its pane has the label `orchestrator <repo>`, by which it is found again:
+  a replacement and `--off` close that pane, and one of a session made before #512 in a workspace of
+  that label, and nothing else. The repo's workspace stays open, with a plain tab when the session's
+  was the last. It is prompted only when idle, with what it was not
   told yet, or once its lease (an hour from the last prompt) ran out with all that is still open.
   It is replaced when its agent is gone, when it is busy past the lease with something
   open that it was told or that came up over an hour ago (#510), and

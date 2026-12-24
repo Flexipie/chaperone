@@ -1,5 +1,5 @@
 //! `brief`, `orchestrate` and `decide` (#491) through the binary, with a fake
-//! `herdr` on PATH: one file per live agent, one per workspace, a log of prompts.
+//! `herdr` on PATH.
 
 use std::io::Write;
 use std::os::unix::fs::PermissionsExt;
@@ -10,8 +10,7 @@ use chaperone_core::checks::MergedInput;
 use chaperone_core::ledger::{Actor, Ledger};
 use serde_json::{Value, json};
 
-/// `$H/status` is the live agent's; without it none lives. `$H/broken`
-/// fails `agent list`, `$H/no-pane` a start.
+/// `$H/status` is the live agent's; without it none lives.
 const HERDR: &str = r#"#!/bin/sh
 echo "$1 $2" >> "$H/calls"
 case "$1 $2" in
@@ -21,13 +20,28 @@ case "$1 $2" in
     echo '{"result":{"agents":[{"name":"orch-o-r","agent_status":"'$(cat "$H/status")'"}]}}'
   else echo '{"result":{"agents":[]}}'; fi ;;
 "workspace list")
-  [ -e "$H/ws" ] && w='{"label":"orchestrator o/r","workspace_id":"w1"}'
-  echo '{"result":{"workspaces":[{"label":"mine","workspace_id":"w0"}'${w:+,$w}']}}' ;;
-"workspace close") [ "$3" = w1 ] && rm -f "$H/ws" "$H/status" ;;
-"workspace create")
-  touch "$H/ws"; echo "$*" >> "$H/created"
-  echo '{"result":{"root_pane":{"pane_id":"w1:p1"}}}' ;;
-"agent start") [ -e "$H/no-pane" ] && exit 1; echo idle > "$H/status" ;;
+  sed -E 's/^([^ ]+) (.*) (main|-)$/{"workspace_id":"\1","label":"\2","worktree":"\3"}/; s/"-"}/null}/' \
+    "$H/workspaces" | paste -sd, - | sed 's/.*/{"result":{"workspaces":[&]}}/' ;;
+"workspace rename") sed -i.bak -E "s/^$3 .* ([^ ]+)\$/$3 $4 \1/" "$H/workspaces" ;;
+"pane list")
+  if [ -e "$H/no-panes" ]; then echo '{"result":{}}'; exit; fi
+  sed -E 's/^([^:]+)(:[^ ]+) (.*)$/{"pane_id":"\1\2","workspace_id":"\1","label":"\3"}/; s/"-"}/null}/' \
+    "$H/panes" | paste -sd, - | sed 's/.*/{"result":{"panes":[&]}}/' ;;
+"pane rename") [ -e "$H/no-mark" ] && exit 1; sed -i.bak "s,^$3 .*,$3 $4," "$H/panes" ;;
+"pane close")
+  sed -i.bak "/^$3 /d" "$H/panes"
+  if [ "$3" = "$(cat "$H/agent-pane" 2>/dev/null)" ]; then rm -f "$H/status"; fi ;;
+"worktree list") echo '{"result":{"source":{"repo_root":"/main"}}}' ;;
+"worktree open")
+  [ "$*" = "worktree open --no-focus --cwd /main --path /main" ] || exit 1
+  echo '{"result":{"workspace":{"workspace_id":"w0"}}}' ;;
+"tab create")
+  echo "$*" >> "$H/created"; ws=$5
+  pane="$ws:p1$(wc -l < "$H/created" | tr -d ' ')"; echo "$pane -" >> "$H/panes"
+  echo '{"result":{"root_pane":{"pane_id":"'$pane'"}}}' ;;
+"agent start")
+  [ -e "$H/no-pane" ] && exit 1
+  echo "$7" > "$H/agent-pane"; echo idle > "$H/status" ;;
 "agent prompt") echo "$4" >> "$H/prompts" ;;
 esac
 "#;
@@ -51,6 +65,8 @@ impl Setup {
             assert!(ran.unwrap().success());
         }
         s.set("herdr", HERDR);
+        s.set("workspaces", "w0 r main\n");
+        s.set("panes", "w0:p1 -\n");
         let mode = PermissionsExt::from_mode(0o755);
         std::fs::set_permissions(s.path("herdr"), mode).unwrap();
         s.ok("lane", &["migrate"]);
@@ -239,7 +255,7 @@ fn a_dead_session_is_replaced_and_acts_no_more() {
     s.unset("status");
     assert_eq!(s.did(), "started");
     let calls = s.lines("calls");
-    let closed = calls.iter().filter(|c| *c == "workspace close");
+    let closed = calls.iter().filter(|c| *c == "pane close");
     assert_eq!(closed.count(), 1);
     let thing = format!("question:{b}");
     assert_eq!(s.judge(), [thing.as_str()], "only what is left");
@@ -271,6 +287,10 @@ fn a_start_cut_short_is_made_good_by_the_next_pass() {
     assert_eq!(s.on()["did"], "failed");
     let cut = s.holder();
     s.unset("no-pane");
+    s.set("no-mark", "");
+    assert_eq!(s.did(), "failed");
+    assert_eq!(s.lines("panes"), ["w0:p1 -"], "no tab it cannot find again");
+    s.unset("no-mark");
     assert_eq!(s.did(), "started");
     assert_ne!(s.holder(), cut);
 
@@ -437,8 +457,75 @@ fn off_closes_the_session() {
     let s = Setup::new(1);
     s.on();
     s.ok("owner", &["orchestrate", "--repo", "O/R", "--off"]);
-    assert!(!s.path("ws").exists());
+    assert!(!s.path("status").exists());
+    assert_eq!(s.lines("panes"), ["w0:p1 -"]);
     assert_eq!(s.pass(), json!([]));
+}
+
+#[test]
+fn a_session_is_a_tab_of_the_repos_workspace() {
+    let s = Setup::new(1);
+    s.on();
+    let checkout = s.path("checkout").canonicalize().unwrap();
+    let created = s.lines("created").concat();
+    let tab = format!(
+        "tab create --no-focus --workspace w0 --cwd {} --label orchestrator --env",
+        checkout.display()
+    );
+    assert!(created.starts_with(&tab), "{created}");
+    assert_eq!(s.lines("panes"), ["w0:p1 -", "w0:p11 orchestrator o/r"]);
+}
+
+#[test]
+fn only_what_orchestrate_opened_is_closed() {
+    let old = "w0 r main\nw7 orchestrator o/r";
+    let marked = "w0:p2 orchestrator o/r";
+    let off = |workspaces: &str, panes: &[&str]| {
+        let s = Setup::new(0);
+        s.on();
+        s.set("workspaces", workspaces);
+        s.set("panes", &(panes.join("\n") + "\n"));
+        s.unset("created");
+        s.ok("owner", &["orchestrate", "--repo", "o/r", "--off"]);
+        (s.lines("panes"), s.lines("workspaces").pop().unwrap())
+    };
+    let left =
+        |panes: &[&str], last: &str| (panes.iter().map(|p| p.to_string()).collect(), last.into());
+    let others = ["w0:p1 -", "w0:p3 orchestrator o/s"];
+    assert_eq!(
+        off("w0 r main", &[others[0], marked, others[1]]),
+        left(&others, "w0 r main")
+    );
+    assert_eq!(
+        off("w0 r main", &[marked]),
+        left(&["w0:p11 -"], "w0 r main"),
+        "the repo's workspace stays open"
+    );
+    assert_eq!(
+        off(&format!("{old} -"), &["w0:p1 -", "w7:p1 -"]),
+        left(&["w0:p1 -"], "w7 orchestrator o/r -"),
+        "a workspace of its own closes with its last pane"
+    );
+    assert_eq!(
+        off(&format!("{old} -"), &["w7:p1 -", "w7:p2 -"]),
+        left(&["w7:p2 -"], "w7 r -"),
+        "the owner's pane in it"
+    );
+    assert_eq!(
+        off(&format!("{old} main"), &["w7:p1 -"]),
+        left(&["w7:p11 -"], "w7 r main"),
+        "herdr made it the parent of the lanes"
+    );
+}
+
+#[test]
+fn panes_that_cannot_be_read_open_and_close_nothing() {
+    let s = Setup::new(1);
+    s.set("no-panes", "");
+    let on = s.on();
+    assert_eq!(on["did"], "failed");
+    assert!(on["why"].to_string().contains("no panes"), "{on}");
+    assert_eq!(s.lines("panes"), ["w0:p1 -"]);
 }
 
 #[test]

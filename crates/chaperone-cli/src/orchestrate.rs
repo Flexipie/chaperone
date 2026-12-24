@@ -391,13 +391,17 @@ fn start_session(
             format!("DAISY_SESSION={session}"),
             format!("CHAPERONE_ORCHESTRATOR={}", o.repo),
         ];
-        let label = label(&o.repo);
-        let mut args = vec!["workspace", "create", "--no-focus", "--cwd", &o.path];
-        args.extend(["--label", &label]);
+        let workspace = repo_workspace(&o.path)?;
+        let mut args = vec!["tab", "create", "--no-focus", "--workspace", &workspace];
+        args.extend(["--cwd", &o.path, "--label", "orchestrator"]);
         args.extend(envs.iter().flat_map(|e| ["--env", e]));
         let created = herdr(&args)?;
         let pane = created["result"]["root_pane"]["pane_id"].as_str();
-        let pane = pane.ok_or("herdr workspace create: no root pane in its answer")?;
+        let pane = pane.ok_or("herdr tab create: no root pane in its answer")?;
+        if let Err(why) = herdr(&["pane", "rename", pane, &mark(&o.repo)]) {
+            let _ = herdr(&["pane", "close", pane]);
+            return Err(why);
+        }
         let name = agent_name(&o.repo);
         let args = ["agent", "start", &name, "--kind", "claude", "--pane", pane];
         let more = ["--timeout", "60000", "--", "--dangerously-skip-permissions"];
@@ -417,24 +421,69 @@ fn start_session(
     wake(ledger, actor, o, session, &first_prompt(&o.repo), open)
 }
 
-/// Closes the workspaces `orchestrate` made for `repo`, by their label.
+/// The workspace of the main checkout of `path`'s repo. `herdr worktree open` finds or makes it, as
+/// the parent of the repo's lanes, and refuses a linked checkout.
+fn repo_workspace(path: &str) -> Result<String, String> {
+    let worktrees = herdr(&["worktree", "list", "--cwd", path])?;
+    let root = worktrees["result"]["source"]["repo_root"].as_str();
+    let root = root.ok_or("herdr worktree list: no repo root in its answer")?;
+    let opened = herdr(&[
+        "worktree",
+        "open",
+        "--no-focus",
+        "--cwd",
+        root,
+        "--path",
+        root,
+    ])?;
+    let id = opened["result"]["workspace"]["workspace_id"].as_str();
+    Ok(id
+        .ok_or("herdr worktree open: no workspace in its answer")?
+        .into())
+}
+
+/// Closes only the panes `orchestrate` opened for `repo`: those it marked, and the first pane of
+/// a workspace made before #512.
 fn close(repo: &str) -> Result<(), String> {
-    let list = herdr(&["workspace", "list"])?;
-    for w in list["result"]["workspaces"]
-        .as_array()
-        .into_iter()
-        .flatten()
-    {
-        if w["label"] == label(repo)
-            && let Some(id) = w["workspace_id"].as_str()
-        {
-            herdr(&["workspace", "close", id])?;
+    let mark = mark(repo);
+    let workspaces = rows("workspace")?;
+    let panes = rows("pane")?;
+    let made = |p: &Value| {
+        let id = p["workspace_id"].as_str().unwrap_or_default();
+        let mut all = workspaces.iter();
+        all.find(|w| w["workspace_id"] == id && w["label"] == mark.as_str())
+            .filter(|_| p["pane_id"] == format!("{id}:p1"))
+    };
+    let ours = |p: &Value| p["label"] == mark.as_str() || made(p).is_some();
+    for p in panes.iter().filter(|p| ours(p)) {
+        let field = |f: &str| p[f].as_str().unwrap_or_default();
+        let (pane, workspace) = (field("pane_id"), field("workspace_id"));
+        let alone = !(panes.iter()).any(|o| o["workspace_id"] == workspace && !ours(o));
+        // herdr makes any workspace at the main checkout the parent of the lanes opened next,
+        // and closing a workspace's last pane closes the workspace.
+        let stays = !alone || made(p).is_none_or(|w| !w["worktree"].is_null());
+        if alone && stays {
+            herdr(&["tab", "create", "--no-focus", "--workspace", workspace])?;
+        }
+        herdr(&["pane", "close", pane])?;
+        if stays && made(p).is_some() {
+            let name = repo.rsplit('/').next().unwrap_or(repo);
+            herdr(&["workspace", "rename", workspace, name])?;
         }
     }
     Ok(())
 }
 
-fn label(repo: &str) -> String {
+fn rows(what: &str) -> Result<Vec<Value>, String> {
+    let mut list = herdr(&[what, "list"])?;
+    match list["result"][format!("{what}s")].take() {
+        Value::Array(rows) => Ok(rows),
+        _ => Err(format!("herdr {what} list: no {what}s in its answer")),
+    }
+}
+
+/// herdr keeps the label over a restart and a move to another tab.
+fn mark(repo: &str) -> String {
     format!("orchestrator {repo}")
 }
 
