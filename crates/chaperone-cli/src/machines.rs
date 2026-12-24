@@ -246,7 +246,7 @@ pub fn unread(fresh: &Value) -> Option<String> {
     match (fresh["error"].as_str(), last) {
         _ if fresh["status"] == "fresh" => None,
         (Some(why), last) => Some(format!("{why}; {}", last.unwrap_or("never read".into()))),
-        (None, None) => Some("never read, a first reading is under way".into()),
+        (None, None) => Some("never read".into()),
         (None, Some(_)) => None,
     }
 }
