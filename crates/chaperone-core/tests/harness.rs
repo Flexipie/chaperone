@@ -5,7 +5,7 @@
 
 mod gated;
 
-use chaperone_core::checks::{Attached, CheckInput, ROUNDS_WAIVER, SIZE_WAIVER};
+use chaperone_core::checks::{Attached, CheckInput, RECHECK_WAIVER, ROUNDS_WAIVER, SIZE_WAIVER};
 use chaperone_core::ledger::{Actor, Applied};
 use chaperone_core::pipeline::{self, Fact};
 use chaperone_core::review;
@@ -276,6 +276,17 @@ fn only_the_owner_raises_the_review_rounds() {
         (p.check.as_deref(), &p.rest["rounds"]),
         (Some("rounds_waiver"), &json!(4))
     );
+}
+
+#[test]
+fn a_recheck_grant_needs_its_reason() {
+    let v = Gated::new("code");
+    let bare = raw(&v.ledger, 1, "recheck_waiver", "session", json!({}));
+    refused(bare, "`check waive recheck`'s, with its reason");
+    let grant = v
+        .ledger
+        .limit_waive(&v.owner, 1, HEAD, RECHECK_WAIVER, None, "one line");
+    assert_eq!(grant.unwrap().unwrap().payload.rest["note"], "one line");
 }
 
 /// An amend with the same tree: the review and the verdict carried to it
