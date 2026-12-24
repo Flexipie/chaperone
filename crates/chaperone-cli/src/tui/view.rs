@@ -10,7 +10,7 @@ use ratatui::widgets::{Block, BorderType, Clear, Widget};
 use serde_json::Value;
 
 use super::app::{Act, App, Dialog, Issue, KEYS, New, Step, Tab, lane_id, needs_owner, repo_name};
-use super::data::{ISSUES, age, count, short, str, until};
+use super::data::{ISSUES, REPOS, age, count, short, str, until};
 use super::theme::{ACCENT, BAD, BOLD, DIM, GOOD, NEEDS, Theme, spinner};
 use crate::inbox::span;
 
@@ -247,7 +247,7 @@ impl Ui<'_> {
         {
             let short = match key.act {
                 Act::Back if app.page.is_none() => "clear",
-                Act::Pause if app.state(&app.paused_machine())["paused"] == true => "resume",
+                Act::Pause if app.is_paused(&app.paused_machine()) => "resume",
                 _ => key.short,
             };
             let spans = vec![
@@ -594,7 +594,7 @@ impl Ui<'_> {
         let queue = app.state(machine);
         let running = queue["running"].as_array().map_or(0, Vec::len);
         let (mut symbol, mut text) = match (
-            queue["paused"] == true,
+            app.is_paused(machine),
             queue["limits"]["machine"].as_u64(),
             queue["stopped"].as_str(),
         ) {
@@ -1057,7 +1057,8 @@ impl Ui<'_> {
                     Step::Repo => {
                         field = Some(out.input(&new.text, new.at));
                         out.0.push(Line::default());
-                        let repos = app.repo_choices(&new.typed());
+                        let typed = new.typed();
+                        let repos = app.repo_choices(&typed);
                         let from = window(new.selected, repos.len(), room);
                         let many = app.all_machines().count() > 1;
                         for (i, (repo, machine)) in repos.iter().enumerate().skip(from).take(room) {
@@ -1082,7 +1083,12 @@ impl Ui<'_> {
                             ]));
                         }
                         out.fill(app.repo_choices("").len().min(room), repos.len());
-                        let github = app.repos.as_ref().map(|r| r.as_ref().map(|_| ""));
+                        let github = app.repos.as_ref().map(|r| {
+                            r.as_ref().map(|all| match all.len() {
+                                REPOS => "Not all your repos. Type the owner/name of another",
+                                _ => "",
+                            })
+                        });
                         out.note(app.frame, github, "your repos on GitHub", repos.is_empty());
                         (
                             "New work: which repo?".into(),
@@ -1177,7 +1183,7 @@ impl Ui<'_> {
                 let from = window(*selected, rows.len(), room);
                 for (i, row) in rows.iter().enumerate().skip(from).take(room) {
                     picks.push((out.0.len(), i));
-                    let paused = app.state(&row.machine)["paused"] == true;
+                    let paused = app.is_paused(&row.machine);
                     let name = match &row.repo {
                         Some(repo) => format!("  {repo}"),
                         None if paused => format!("{}, paused", app.machine_name(&row.machine)),

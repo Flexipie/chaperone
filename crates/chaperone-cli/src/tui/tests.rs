@@ -855,6 +855,7 @@ fn a_queue_action_goes_to_the_machine_of_its_row() {
     };
     assert_eq!(press(&mut app, KeyCode::Char('J')), Some(moved));
     assert_eq!(keys(&app), ["o/r#1", "o/r#2", "o/r#3", "o/r#1"]);
+    app.done(true, Ok("Moved".into()));
 
     assert_eq!(press(&mut app, KeyCode::Char('p')), None);
     assert!(matches!(&app.toast, Some((Err(why), _)) if why.contains("server was not read")));
@@ -867,7 +868,14 @@ fn a_queue_action_goes_to_the_machine_of_its_row() {
         "{shown}"
     );
     app.done(true, Err("no route".into()));
-    assert_ne!(app.state("server")["paused"], true, "a pause that failed");
+    assert!(!app.is_paused("server"), "a pause that failed");
+    for _ in 0..2 {
+        press(&mut app, KeyCode::Char('p'));
+    }
+    for _ in 0..2 {
+        app.done(true, Err("no route".into()));
+    }
+    assert!(!app.is_paused("server"), "neither was written");
     press(&mut app, KeyCode::Char('p'));
     app.done(true, Ok("Paused on server".into()));
     app.found(Read::State("server".into()), Err("no route".into()));
@@ -926,4 +934,43 @@ fn a_repo_is_offered_once_for_each_machine_it_may_run_on() {
         label: None,
     };
     assert_eq!(press(&mut app, KeyCode::Enter), Some(sent));
+}
+
+#[test]
+fn a_number_or_repo_typed_in_full_comes_before_those_that_only_contain_it() {
+    let mut app = queue(vec![], 0);
+    let issue = |n: usize| json!({"number": n, "title": format!("about {n}"), "labels": []});
+    let newest: Vec<Value> = (101..101 + ISSUES).rev().map(issue).collect();
+    app.found(Read::Issues("o/r".into()), Ok(newest));
+    let repos = vec![json!({"full_name": "o/shop-old"}); 1];
+    app.found(Read::Repos, Ok(repos));
+    let whole = app.repo_choices("o/shop");
+    assert_eq!(whole, [("o/shop", ""), ("o/shop-old", "")]);
+    assert_eq!(app.repo_choices("shop"), [("o/shop-old", "")]);
+
+    pick_repo(&mut app);
+    for (text, key) in [("12", "o/r#12"), ("#40", "o/r#40"), ("112", "o/r#112")] {
+        type_text(&mut app, text);
+        let Some(Dialog::New(new)) = &app.dialog else {
+            panic!("closed");
+        };
+        assert_eq!(app.issue_choices(new)[0].key, key);
+        for _ in 0..text.len() {
+            press(&mut app, KeyCode::Backspace);
+        }
+    }
+}
+
+#[test]
+fn a_new_list_keeps_the_highlight_on_the_same_issue() {
+    let mut app = queue(vec![], 3);
+    pick_repo(&mut app);
+    press(&mut app, KeyCode::Down);
+    let issue = |n: i32| json!({"number": n, "title": "t", "labels": []});
+    app.found(
+        Read::Issues("o/r".into()),
+        Ok([4, 1, 2, 3].map(issue).to_vec()),
+    );
+    press(&mut app, KeyCode::Tab);
+    assert!(matches!(&app.dialog, Some(Dialog::New(n)) if n.marked == ["o/r#2"]));
 }

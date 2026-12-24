@@ -47,7 +47,7 @@ Another machine's rows (Machines, below) are its last reading, with its age, and
 30 seconds while the UI is open. Its questions are answered here and its queue is changed here, as
 `queue --machine <name>` does; its limits and whether it is paused are its `queue next`, asked while
 Queue is open. Its lanes' pages, merges and
-terminals are not here. Without `machines.toml` this machine is shown by its host name.
+terminals are not here. Writes run one at a time, and quitting finishes those under way first. Without `machines.toml` this machine is shown by its host name.
 
 ## Envelope
 

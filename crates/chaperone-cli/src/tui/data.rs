@@ -30,6 +30,8 @@ const CLI_TIMEOUT: Duration = Duration::from_secs(10);
 const GITHUB_TIMEOUT: Duration = Duration::from_secs(30);
 /// The issues of a repo the picker lists, newest first.
 pub const ISSUES: usize = 300;
+/// The repos asked of GitHub, last pushed first; its largest page.
+pub const REPOS: usize = 100;
 
 #[derive(Default)]
 pub struct Snapshot {
@@ -195,7 +197,10 @@ impl Read {
             serde_json::from_str(&out).map_err(|e| format!("gh {}: {e}", args[0]))
         };
         match self {
-            Read::Repos => gh(&["api", "user/repos?sort=pushed&per_page=100"]),
+            Read::Repos => {
+                let page = format!("user/repos?sort=pushed&per_page={REPOS}");
+                gh(&["api", &page])
+            }
             Read::Issues(repo) => {
                 let limit = ISSUES.to_string();
                 let fields = "number,title,labels,updatedAt";

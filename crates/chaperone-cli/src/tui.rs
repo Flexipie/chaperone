@@ -57,7 +57,7 @@ pub fn run(db: &Path, read_only: bool) -> Result<Outcome, CliError> {
     let shown = show(&mut terminal, ledger, machines, db, read_only);
     let _ = execute!(stdout(), DisableMouseCapture, DisableBracketedPaste);
     ratatui::restore();
-    shown.map_err(failed)?;
+    finish(shown.map_err(failed)?);
     Ok(Outcome::Written)
 }
 
@@ -67,7 +67,7 @@ fn show(
     machines: Arc<Machines>,
     db: &Path,
     read_only: bool,
-) -> std::io::Result<()> {
+) -> std::io::Result<Left> {
     execute!(stdout(), EnableMouseCapture, EnableBracketedPaste)?;
     stdout().write_all(theme::ASK_BACKGROUND)?;
     stdout().flush()?;
@@ -101,7 +101,7 @@ fn show(
     });
     let (jobs, todo) = mpsc::channel::<(bool, Job)>();
     let (said, path) = (tx.clone(), db.to_path_buf());
-    thread::spawn(move || {
+    let writes = thread::spawn(move || {
         for (aside, job) in todo {
             let result = job.run(&path, &ActorArgs::default(), read_only);
             if said.send(Msg::Done { aside, result }).is_err() {
@@ -120,7 +120,35 @@ fn show(
         let machines = machines.clone();
         move || data::follow_machines(&machines)
     });
-    drive(terminal, &mut app, &rx, &want, &jobs, read)
+    drive(terminal, &mut app, &rx, &want, &jobs, read)?;
+    Ok(Left {
+        count: app.writing.len(),
+        writes,
+        rx,
+    })
+}
+
+/// The writes under way when the screen closed.
+struct Left {
+    count: usize,
+    writes: thread::JoinHandle<()>,
+    rx: Receiver<Msg>,
+}
+
+fn finish(left: Left) {
+    if left.count == 0 {
+        return;
+    }
+    eprintln!("chaperone: finishing {} write(s), ctrl-c stops", left.count);
+    let _ = left.writes.join();
+    for msg in left.rx.try_iter() {
+        if let Msg::Done {
+            result: Err(why), ..
+        } = msg
+        {
+            eprintln!("chaperone: {why}");
+        }
+    }
 }
 
 fn drive(

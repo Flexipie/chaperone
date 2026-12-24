@@ -1,6 +1,6 @@
 //! The screen's state, and what each key and click does to it.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -12,7 +12,7 @@ use ratatui::crossterm::event::{
 use ratatui::layout::{Position, Rect};
 use serde_json::Value;
 
-use super::data::{Job, Read, Snapshot, str};
+use super::data::{ISSUES, Job, Read, Snapshot, str};
 use super::theme::Theme;
 use crate::machines::{Machines, UNNAMED};
 
@@ -28,6 +28,7 @@ pub enum Tab {
 pub const TABS: [Tab; 4] = [Tab::Inbox, Tab::Lanes, Tab::Queue, Tab::Usage];
 const REREAD_PLANS: Duration = Duration::from_secs(300);
 const REREAD_STATES: Duration = Duration::from_secs(30);
+const REREAD_ISSUES: Duration = Duration::from_secs(60);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Act {
@@ -339,10 +340,11 @@ pub struct App {
     /// a later read that failed.
     others: HashMap<String, Value>,
     others_read: HashMap<String, Instant>,
-    /// The other machine being paused or resumed, and whether it was paused.
-    pausing: Option<(String, Value)>,
+    /// The jobs not done yet, in order: the machine one pauses (true) or resumes.
+    pub writing: VecDeque<Option<(String, bool)>>,
     pub repos: Option<Result<Vec<Value>, String>>,
     pub issues: HashMap<String, Result<Vec<Value>, String>>,
+    issues_read: HashMap<String, Instant>,
     /// The last accounts read, and why a later read failed.
     pub plans: Option<Vec<Value>>,
     pub plans_error: Option<String>,
@@ -364,6 +366,14 @@ fn identity(row: &Value) -> [Value; 5] {
 pub fn repo_name(row: &Value) -> &str {
     let repo = str(row, "repo");
     if repo.is_empty() { "no repo" } else { repo }
+}
+
+/// Whether `text` is a whole `owner/name`.
+fn is_repo(text: &str) -> bool {
+    let ok = |c: char| c.is_ascii_alphanumeric() || "._-".contains(c);
+    let part = |p: &str| !p.is_empty() && p.chars().all(ok);
+    text.split_once('/')
+        .is_some_and(|(owner, name)| part(owner) && part(name))
 }
 
 pub fn needs_owner(row: &Value) -> bool {
@@ -559,8 +569,10 @@ impl App {
                 .get(self.selected[t as usize])
                 .map(|r| identity(r))
         });
+        let chosen = self.chosen();
         self.data = Some(data);
         self.stale = None;
+        self.choose(chosen);
         for (tab, was) in TABS.into_iter().zip(was) {
             let rows = self.rows(tab);
             let at = rows.iter().position(|r| Some(identity(r)) == was);
@@ -573,10 +585,14 @@ impl App {
     /// `aside`: no open dialog waits for it.
     pub fn done(&mut self, aside: bool, result: Result<String, String>) {
         self.others_read.clear();
-        if let (Some((name, was)), Err(_)) = (self.pausing.take(), &result)
-            && let Some(state) = self.others.get_mut(&name)
-        {
-            state["paused"] = was;
+        if let (Some(Some((machine, paused))), Ok(_)) = (self.writing.pop_front(), &result) {
+            let state = match machine == self.machine {
+                true => self.data.as_mut().map(|d| &mut d.state),
+                false => self.others.get_mut(&machine),
+            };
+            if let Some(state) = state {
+                state["paused"] = paused.into();
+            }
         }
         if !aside {
             self.busy = false;
@@ -590,6 +606,18 @@ impl App {
     }
 
     pub fn on(&mut self, event: Event) -> Option<Job> {
+        let job = self.event(event)?;
+        self.writing.push_back(match &job {
+            Job::Pause(machine, pause) => {
+                let machine = machine.as_ref().unwrap_or(&self.machine);
+                Some((machine.clone(), *pause))
+            }
+            _ => None,
+        });
+        Some(job)
+    }
+
+    fn event(&mut self, event: Event) -> Option<Job> {
         match event {
             Event::Key(key) if key.kind != KeyEventKind::Release => self.key(key),
             Event::Paste(text) => {
@@ -1041,19 +1069,21 @@ impl App {
     fn pause(&mut self) -> Option<Job> {
         let machine = self.paused_machine();
         let other = self.other(&machine);
-        let state = match &other {
-            None => &mut self.data.as_mut()?.state,
-            Some(name) => self.others.entry(name.clone()).or_default(),
-        };
-        if state["limits"].is_null() {
+        if self.state(&machine)["limits"].is_null() {
             let why = format!("The queue of {machine} was not read yet");
             self.toast = Some((Err(why), Instant::now()));
             return None;
         }
-        let pause = state["paused"] != true;
-        let was = std::mem::replace(&mut state["paused"], pause.into());
-        self.pausing = other.clone().map(|name| (name, was));
-        Some(Job::Pause(other, pause))
+        Some(Job::Pause(other, !self.is_paused(&machine)))
+    }
+
+    /// As last read, or as the newest write under way will leave it.
+    pub fn is_paused(&self, machine: &str) -> bool {
+        let mut newest = self.writing.iter().rev().flatten();
+        match newest.find(|(m, _)| m == machine) {
+            Some((_, pause)) => *pause,
+            None => self.state(machine)["paused"] == true,
+        }
     }
 
     /// The selected item of the queue, when it is on the screen.
@@ -1145,8 +1175,9 @@ impl App {
     }
 
     /// Every repo known here or on GitHub that has `search` in its name, once
-    /// for each machine it may run on, those switched on first.
-    pub fn repo_choices(&self, search: &str) -> Vec<(&str, &str)> {
+    /// for each machine it may run on: the one typed in full first, known or
+    /// not, then those switched on.
+    pub fn repo_choices<'a>(&'a self, typed: &'a str) -> Vec<(&'a str, &'a str)> {
         let known = [Tab::Lanes, Tab::Queue].map(|t| self.all(t));
         let known = known.into_iter().flatten().map(|r| str(r, "repo"));
         let on = self.all_machines();
@@ -1154,10 +1185,12 @@ impl App {
         let on = on.flat_map(|repos| repos.keys().map(String::as_str));
         let github = self.repos.iter().flatten().flatten();
         let github = github.map(|r| str(r, "full_name"));
-        let (mut seen, search) = (HashSet::new(), search.to_lowercase());
+        let (mut seen, search) = (HashSet::new(), typed.to_lowercase());
+        let whole = Some(typed).filter(|t| is_repo(t));
         let names = known
             .chain(github)
             .chain(on)
+            .chain(whole)
             .filter(|r| !r.is_empty() && r.to_lowercase().contains(&search))
             .filter(|r| seen.insert(r.to_lowercase()));
         let mut choices: Vec<(&str, &str)> = names
@@ -1166,7 +1199,7 @@ impl App {
                 self.all_machines().filter(may).map(move |m| (r, m))
             })
             .collect();
-        choices.sort_by_key(|(r, m)| !self.is_on(r, m));
+        choices.sort_by_key(|(r, m)| (!r.eq_ignore_ascii_case(typed), !self.is_on(r, m)));
         choices
     }
 
@@ -1182,7 +1215,8 @@ impl App {
         }
     }
 
-    /// The open issues that have the typed text, else the key typed.
+    /// The open issues that have the typed text, the one with that number
+    /// first, and a typed key that is not among them.
     pub fn issue_choices(&self, new: &New) -> Vec<Issue> {
         let (typed, search) = (new.typed(), new.typed().to_lowercase());
         let issue = |key: String, title: &str, labels: String| Issue {
@@ -1205,15 +1239,19 @@ impl App {
                 text.to_lowercase().contains(&search)
             })
             .collect();
-        if found.is_empty() {
-            let number = typed.trim_start_matches('#');
-            let upper = typed.to_uppercase();
-            let key = if number.parse::<u32>().is_ok() {
-                Some(format!("{}#{number}", new.repo))
-            } else {
-                Some(upper).filter(|k| issue_key_ok(k))
-            };
-            found.extend(key.map(|k| issue(k, "not in the list: send this key", String::new())));
+        let number = typed.trim_start_matches('#').parse::<u32>();
+        let key = match number {
+            Ok(number) => format!("{}#{number}", new.repo),
+            Err(_) => typed.to_uppercase(),
+        };
+        if let Some(at) = found.iter().position(|i| i.key == key) {
+            found[..=at].rotate_right(1);
+        } else if number.is_ok() || issue_key_ok(&key) {
+            let cut = matches!(self.issues.get(&new.repo), Some(Ok(all)) if all.len() == ISSUES);
+            let meant = number.is_ok() && (cut || typed.starts_with('#'));
+            let at = if meant { 0 } else { found.len() };
+            let typed = issue(key, "not in the list: send this key", String::new());
+            found.insert(at, typed);
         }
         found
     }
@@ -1277,7 +1315,7 @@ impl App {
                 let choices = self.repo_choices(&typed);
                 let (repo, machine) = choices.get(new.selected)?;
                 let (repo, machine) = (repo.to_string(), machine.to_string());
-                self.asked.remove(&Read::Issues(repo.clone()));
+                self.issues_read.remove(&repo);
                 if let Some(Dialog::New(new)) = &mut self.dialog {
                     (new.repo, new.machine) = (repo, machine);
                     new.go(Step::Issues);
@@ -1321,18 +1359,31 @@ impl App {
         self.asked.iter().any(|r| matches!(r, Read::Plans(_)))
     }
 
+    /// A repo's issues when never read, or again after a while when what was
+    /// read lacks something.
+    fn issues_due(&self, repo: &str, lacks: bool) -> Option<Read> {
+        let read = self.issues_read.get(repo);
+        read.is_none_or(|t| lacks && t.elapsed() > REREAD_ISSUES)
+            .then(|| Read::Issues(repo.into()))
+    }
+
     /// The slow reads the screen needs and nobody has asked for yet.
     pub fn wants(&mut self) -> Vec<Read> {
         let mut wants = Vec::new();
         match &self.dialog {
             Some(Dialog::New(new)) if new.step == Step::Repo => wants.push(Read::Repos),
-            Some(Dialog::New(new)) => wants.push(Read::Issues(new.repo.clone())),
+            Some(Dialog::New(new)) => {
+                let failed = matches!(self.issues.get(&new.repo), Some(Err(_)));
+                wants.extend(self.issues_due(&new.repo, failed));
+            }
             _ => {}
         }
         if self.tab == Tab::Queue {
             let items = self.all(Tab::Queue).iter();
-            let github = items.filter_map(|i| str(i, "key").split_once('#'));
-            wants.extend(github.map(|(repo, _)| Read::Issues(repo.into())));
+            wants.extend(items.filter_map(|i| {
+                let key = str(i, "key");
+                self.issues_due(key.split_once('#')?.0, self.title(key).is_empty())
+            }));
         }
         if self.tab == Tab::Queue || matches!(self.dialog, Some(Dialog::New(_))) {
             let due = |m: &&str| {
@@ -1354,10 +1405,51 @@ impl App {
         wants
     }
 
+    /// The repo and machine, or the issue, under the picker's highlight.
+    fn chosen(&self) -> Option<(String, String)> {
+        let Some(Dialog::New(new)) = &self.dialog else {
+            return None;
+        };
+        self.choices(new).into_iter().nth(new.selected)
+    }
+
+    fn choices(&self, new: &New) -> Vec<(String, String)> {
+        match new.step {
+            Step::Repo => {
+                let typed = new.typed();
+                let repos = self.repo_choices(&typed).into_iter();
+                repos.map(|(r, m)| (r.into(), m.into())).collect()
+            }
+            Step::Issues => {
+                let issues = self.issue_choices(new).into_iter();
+                issues.map(|i| (i.key, String::new())).collect()
+            }
+            Step::Label | Step::Write => Vec::new(),
+        }
+    }
+
+    /// Puts the highlight back on `was` after a read changed the list.
+    fn choose(&mut self, was: Option<(String, String)>) {
+        if let (Some(Dialog::New(new)), Some(was)) = (&self.dialog, was) {
+            let at = self.choices(new).iter().position(|c| *c == was);
+            let at = at.unwrap_or(new.selected);
+            self.pick(|_| at);
+        }
+    }
+
     pub fn found(&mut self, read: Read, rows: Result<Vec<Value>, String>) {
+        let chosen = self.chosen();
+        self.keep(read, rows);
+        self.choose(chosen);
+    }
+
+    fn keep(&mut self, read: Read, rows: Result<Vec<Value>, String>) {
         match read {
             Read::Repos => self.repos = Some(rows),
-            Read::Issues(repo) => {
+            Read::Issues(ref repo) => {
+                self.asked.remove(&read);
+                let repo = repo.clone();
+                self.issues_read.insert(repo.clone(), Instant::now());
                 let kept = matches!(self.issues.get(&repo), Some(Ok(_)));
                 if rows.is_ok() || !kept {
                     self.issues.insert(repo, rows);
