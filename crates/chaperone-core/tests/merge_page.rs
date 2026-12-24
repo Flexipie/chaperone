@@ -140,6 +140,16 @@ fn the_page_starts_with_the_newest_text_and_what_is_wrong_with_it() {
     let again = "writing the plain-words text again failed: it was down";
     assert!(page.sections[0].rows[0].text.starts_with(again));
     says(&page, "What changes", Mark::Note, "new words");
+
+    lane.check("explain", &head, text("new words"));
+    let no_commit = HandoffInput {
+        summary: "a question".into(),
+        ..HandoffInput::default()
+    };
+    let handed = (lane.ledger).work_handoff(&actor("1"), 1, &no_commit, None, None, false);
+    handed.unwrap().unwrap();
+    let about = "this text is about bbbbbbb; the newest handoff names no commit";
+    assert_eq!(first_row("What changes"), about);
 }
 
 #[test]

@@ -176,10 +176,15 @@ fn explained(checks: &Checks, work: i64, head: &str) -> Vec<Point> {
     let of = str(p, "head_sha");
     if of != head {
         let (of, head) = (short(of), short(head));
-        let older = format!("this text is about {of}, not {head}, the commit handed off since");
         out.push(Point::new(
             Unchecked,
-            format!("{older}; {again} writes a new one"),
+            match head {
+                "" => format!("this text is about {of}; the newest handoff names no commit"),
+                _ => format!(
+                    "this text is about {of}, not {head}, the commit handed off since; {again} \
+                     writes a new one"
+                ),
+            },
         ));
     }
     let text = &p["text"];

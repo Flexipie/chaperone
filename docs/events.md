@@ -35,13 +35,13 @@ These rules keep every write small, single and fail-closed.
 - **One command, one event, one transaction.** Each command appends exactly one event and
   folds it inside one `BEGIN IMMEDIATE` transaction. A crash leaves the event and its
   fold both there or both absent. The exceptions are `usage report`, `check run review`,
-  `check run verdict`, `check run plan` and `verify`.
+  `check run verdict`, `check run plan`, `explain` and `verify`.
   `usage report` appends one `usage.reported` per message the lane lacks, each in its own
   transaction, so a crash leaves whole events, and the next report adds the rest. `check run
   review` appends a `usage.reported` per session it started, then one `check.finished`, then
   one `finding.updated` per verifier ruling, each in its own transaction; the next run writes
-  rulings a crash left out before anything else (cli-contract.md). `check run verdict` and `check run
-  plan` append a `usage.reported` for their session, then one `check.finished`. `verify` runs
+  rulings a crash left out before anything else (cli-contract.md). `check run verdict`, `check run
+  plan` and `explain` append a `usage.reported` for their session, then one `check.finished`. `verify` runs
   `check run diff`, `tests`, `review` and `verdict` in turn and writes only what they write, but on
   lean6 first a `usage.reported` per tidy session it started and one `check.finished` (`tidy`).
 - **Refusals.** A validation or CAS refusal writes nothing. A gate denial appends one
