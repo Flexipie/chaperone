@@ -2473,7 +2473,8 @@ pub fn record(
         let (mut review, v) =
             recheck(p, agents, dir, facts, &answers, raises, smoke, &bars, store)?;
         let no = review.said.as_ref().is_some_and(|s| s.decision == "no");
-        let fixed = |r: &[Ruling]| r.iter().all(|r| r.verdict == "fixed");
+        let fixed =
+            |r: &[Ruling]| r.len() == answers.len() && r.iter().all(|r| r.verdict == "fixed");
         if plan.recheck_findings && !raises && no && v.outcome.as_ref().is_ok_and(|r| fixed(r)) {
             input.fields.insert(NO_STANDS.into(), json!(true));
         }

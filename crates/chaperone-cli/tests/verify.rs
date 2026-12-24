@@ -2822,8 +2822,9 @@ fn a_lean6_lane_gets_one_more_recheck_and_then_a_granted_one() {
 
 #[test]
 fn the_last_recheck_sees_the_smoke_and_its_no_stands() {
-    for decision in ["yes", "no"] {
-        let runs = tidied(json!([]), json!([]), risks(&["r"]));
+    for (decision, left_out) in [("yes", false), ("no", false), ("no", true)] {
+        let titles = if left_out { &["r", "w"][..] } else { &["r"] };
+        let runs = tidied(json!([]), json!([]), risks(titles));
         let lane = tidy_lane(runs.clone(), "a\nb\n");
         smoked(&lane);
         let r = titled(&lane, "r");
@@ -2848,6 +2849,10 @@ fn the_last_recheck_sees_the_smoke_and_its_no_stands() {
             decision,
             "{out}"
         );
+        if left_out {
+            waive(&lane, &titled(&lane, "w"), "scope");
+            assert_eq!(smoked(&lane)["stopped"], Value::Null, "its no was about w");
+        }
     }
 }
 
