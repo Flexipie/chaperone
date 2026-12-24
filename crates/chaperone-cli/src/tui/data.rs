@@ -603,6 +603,14 @@ pub fn owner_asks(repo: &str, text: &str) -> String {
     )
 }
 
+pub fn checks_itself(row: &Value) -> bool {
+    row["lane"] == "working" && row["running_check"].is_string()
+}
+
+pub fn works(row: &Value) -> bool {
+    row["agent"] == "working" || checks_itself(row)
+}
+
 pub fn str<'a>(row: &'a Value, field: &str) -> &'a str {
     row[field].as_str().unwrap_or_default()
 }

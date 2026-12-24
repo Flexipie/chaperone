@@ -105,6 +105,32 @@ impl Ledger {
             .query_row("PRAGMA data_version", [], |r| r.get(0))?)
     }
 
+    /// Holds lane `lane`'s run lock and its check lock named `name`, which
+    /// `lanes` shows as running until the files drop.
+    pub fn lock_check(
+        &self,
+        ledger: &Path,
+        lane: i64,
+        name: &str,
+    ) -> Result<Result<Vec<File>, Refusal>, LedgerError> {
+        let mut held = match lock_lane(ledger, lane)? {
+            Ok(lock) => vec![lock],
+            Err(refused) => return Ok(Err(refused)),
+        };
+        if let Some(path) = check_path(&self.conn, lane) {
+            let mut named = File::options()
+                .create(true)
+                .truncate(false)
+                .write(true)
+                .open(path)?;
+            named.lock()?;
+            named.set_len(0)?;
+            named.write_all(name.as_bytes())?;
+            held.push(named);
+        }
+        Ok(Ok(held))
+    }
+
     /// Creates the ledger if missing and migrates it to this binary's
     /// version, after a backup of the old version.
     pub fn open_and_migrate(path: &Path) -> Result<Self, LedgerError> {
@@ -311,6 +337,32 @@ pub fn lock_lane(ledger: &Path, lane: i64) -> Result<Result<File, Refusal>, Ledg
     try_lock(&lock_path(ledger, &format!(".lane-{lane}.lock")), held)
 }
 
+/// Tries only its own lock, never the run lock, so a read cannot refuse a
+/// check that starts now.
+pub(crate) fn running_check(conn: &Connection, lane: i64) -> Result<Option<String>, LedgerError> {
+    let Some(path) = check_path(conn, lane) else {
+        return Ok(None);
+    };
+    let mut file = match File::open(path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        file => file?,
+    };
+    match file.try_lock_shared() {
+        Ok(()) => Ok(None),
+        Err(std::fs::TryLockError::WouldBlock) => {
+            let mut name = String::new();
+            file.read_to_string(&mut name)?;
+            Ok(Some(name).filter(|n| !n.is_empty()))
+        }
+        Err(std::fs::TryLockError::Error(e)) => Err(e.into()),
+    }
+}
+
+fn check_path(conn: &Connection, lane: i64) -> Option<PathBuf> {
+    let ledger = conn.path().filter(|p| !p.is_empty())?;
+    Some(lock_path(Path::new(ledger), &format!(".lane-{lane}.check")))
+}
+
 /// [`lock_lane`] for the one `queue run` at a time on the ledger.
 pub fn lock_queue(ledger: &Path) -> Result<Result<File, Refusal>, LedgerError> {
     let held = Refusal::Conflict {
@@ -381,6 +433,29 @@ fn lock_path(path: &Path, suffix: &str) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_reader_of_the_running_check_never_refuses_one_that_starts() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("ledger.db");
+        let ledger = Ledger::open_and_migrate(&path).unwrap();
+        drop(ledger.lock_check(&path, 1, "verify").unwrap().unwrap());
+        assert_eq!(running_check(&ledger.conn, 1).unwrap(), None);
+        let reader = File::open(check_path(&ledger.conn, 1).unwrap()).unwrap();
+        reader.lock_shared().unwrap();
+        let released = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(20));
+            drop(reader);
+        });
+        let held = ledger.lock_check(&path, 1, "diff").unwrap();
+        assert_eq!(
+            running_check(&ledger.conn, 1).unwrap().as_deref(),
+            Some("diff")
+        );
+        assert!(ledger.lock_check(&path, 1, "verify").unwrap().is_err());
+        drop(held);
+        released.join().unwrap();
+    }
 
     const V2: &[Migration] = &[MIGRATIONS[0], ("CREATE TABLE extra (a)", None)];
 
