@@ -27,17 +27,27 @@ The env names stay `DAISY_*` because `spawn` and the skills already export them.
 
 `chaperone` with no command opens it (#490) when stdin and stdout are a terminal; else it is a
 `usage` error, exit 2. It is for people and is not part of the contract. It shows the rows of
-`inbox`, `lanes` (with herdr's agents, never GitHub), `queue list` and `lane`, and calls the writes of
-`answer` and `merge`, as the owner unless `DAISY_AGENT` or `DAISY_SESSION` names someone;
-`DAISY_CLI_READONLY=1` refuses both. `g` runs `herdr agent focus`, or `herdr workspace focus`
+`inbox`, `lanes` (with herdr's agents, never GitHub), `lane`, `queue list`, `queue next` and
+`plans`, and calls the writes of `answer`, `merge` and `queue add`, `move`, `remove`, `pause`,
+`resume` and `limit` (#494), as the owner unless `DAISY_AGENT` or `DAISY_SESSION` names someone;
+`DAISY_CLI_READONLY=1` refuses them all. `plans` is asked only while Usage is open: the last
+readings first, then any older than 5 minutes. `n` lists the repos of `gh api user/repos` beside
+those the ledger knows, once per machine `[repos]` lets each run on, and the newest 300 open
+issues of one from `gh issue list`. A line of text
+typed there goes to the repo's orchestrator, the herdr agent `orch-<owner>-<name>` (the last 27
+characters), with `herdr agent prompt`, which tells it to file nothing before the owner says yes;
+it is refused while that agent is missing or not waiting for a prompt, and for a repo on another machine.
+`g` runs `herdr agent focus`, or `herdr workspace focus`
 when the lane has no agent. While it is open it also runs `work sweep-merged` in a process of its
 own (agent `ui`, session `sweep`; not with `DAISY_CLI_READONLY=1`), when one is due: `queue run` and
 every open UI share one time, kept in `<ledger>.sweep`, so none starts within 5 minutes of the last (#506).
 A sweep that fails shows nothing and the next one tries again.
 
 Another machine's rows (Machines, below) are its last reading, with its age, and are read again every
-30 seconds while the UI is open. Its questions are answered here; its lanes' pages, merges and
-terminals are not. Without `machines.toml` this machine is shown by its host name.
+30 seconds while the UI is open. Its questions are answered here and its queue is changed here, as
+`queue --machine <name>` does; its limits and whether it is paused are its `queue next`, asked while
+Queue is open. Its lanes' pages, merges and
+terminals are not here. Without `machines.toml` this machine is shown by its host name.
 
 ## Envelope
 

@@ -413,7 +413,7 @@ fn label(repo: &str) -> String {
 
 /// Herdr takes `[a-z][a-z0-9_-]{0,31}`: the repo's name is at the end, so
 /// that end is kept.
-fn agent_name(repo: &str) -> String {
+pub fn agent_name(repo: &str) -> String {
     let safe = |c: char| match c.to_ascii_lowercase() {
         c if c.is_ascii_alphanumeric() => c,
         _ => '-',

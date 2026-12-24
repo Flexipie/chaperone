@@ -10,14 +10,16 @@ use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use chaperone_core::child;
-use chaperone_core::ledger::{Evidence, Ledger};
+use chaperone_core::ledger::{Actor, Evidence, Ledger, LedgerError, Refusal};
+use chaperone_core::merge::prompt_agent;
+use chaperone_core::queue::QueueAdd;
 use chaperone_core::work::LaneStory;
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use crate::cli::ActorArgs;
 use crate::machines::{INBOX, LANES, Machines, QUEUE};
 use crate::output::{CliError, ErrorBody, Outcome};
-use crate::{checks, inbox, lanes, work};
+use crate::{checks, inbox, lanes, orchestrate, plans, work};
 
 const REREAD_MACHINES: Duration = Duration::from_secs(30);
 const LOOK_FOR_WRITES: Duration = Duration::from_millis(400);
@@ -25,6 +27,9 @@ const REREAD_FOR_LEASES: Duration = Duration::from_secs(30);
 const LOOK_FOR_AGENTS: Duration = Duration::from_secs(3);
 const LOOK_FOR_SWEEPS: Duration = Duration::from_secs(30);
 const CLI_TIMEOUT: Duration = Duration::from_secs(10);
+const GITHUB_TIMEOUT: Duration = Duration::from_secs(30);
+/// The issues of a repo the picker lists, newest first.
+pub const ISSUES: usize = 300;
 
 #[derive(Default)]
 pub struct Snapshot {
@@ -34,6 +39,8 @@ pub struct Snapshot {
     pub lanes: Vec<Value>,
     /// `chaperone queue list`'s rows.
     pub queue: Vec<Value>,
+    /// The rest of this machine's `Queue`: its limits, repos, lanes and whether it is paused.
+    pub state: Value,
     /// `source_freshness.machines` of each of the three, null with no other
     /// machine.
     pub read: [Value; 3],
@@ -43,6 +50,7 @@ pub struct Snapshot {
 pub enum Want {
     Page(Option<i64>),
     Agents(Option<Vec<Value>>),
+    Reread,
 }
 
 pub fn follow(
@@ -71,6 +79,7 @@ pub fn follow(
             match want {
                 Want::Page(id) => page = id,
                 Want::Agents(found) => agents = found,
+                Want::Reread => {}
             }
             seen = None;
             next = wanted.try_recv().map_err(|_| RecvTimeoutError::Timeout);
@@ -134,7 +143,11 @@ pub fn snapshot(
     let mut inbox = inbox::rows(ledger)?;
     let inbox_read = add(&mut inbox, INBOX);
     inbox::sort(&mut inbox);
-    let mut queue = crate::queue::rows(ledger)?;
+    let mut state = json!(ledger.queue()?);
+    let mut queue = match state["items"].take() {
+        Value::Array(items) => items,
+        _ => Vec::new(),
+    };
     let queue_read = add(&mut queue, QUEUE);
     let mut lanes = lanes::rows(
         ledger,
@@ -158,9 +171,55 @@ pub fn snapshot(
         inbox,
         lanes,
         queue,
+        state,
         read: [inbox_read, lanes_read, queue_read],
         page,
     })
+}
+
+/// What is not in the ledger and too slow to wait for.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum Read {
+    Repos,
+    Issues(String),
+    /// What `queue next` says on another machine.
+    State(String),
+    /// Every account, by its last reading when that is at most so many seconds old.
+    Plans(u32),
+}
+
+impl Read {
+    pub fn run(&self, db: &Path, machines: &Machines) -> Result<Vec<Value>, String> {
+        let gh = |args: &[&str]| -> Result<Vec<Value>, String> {
+            let out = child::cli("gh", OsStr::new("gh"), args, GITHUB_TIMEOUT, "")?;
+            serde_json::from_str(&out).map_err(|e| format!("gh {}: {e}", args[0]))
+        };
+        match self {
+            Read::Repos => gh(&["api", "user/repos?sort=pushed&per_page=100"]),
+            Read::Issues(repo) => {
+                let limit = ISSUES.to_string();
+                let fields = "number,title,labels,updatedAt";
+                let args = ["issue", "list", "-R", repo, "--limit", &limit];
+                gh(&[&args[..], &["--state", "open", "--json", fields]].concat())
+            }
+            Read::State(machine) => {
+                let asked = machines.remote(Some(machine)).and_then(|r| match r {
+                    Some(remote) => remote.write(&["queue", "next"].map(String::from)),
+                    None => Ok(Value::Null),
+                });
+                Ok(vec![asked.map_err(|e| ErrorBody::from_cli(&e).message)?])
+            }
+            Read::Plans(max_age) => {
+                let rows = Ledger::open(db)
+                    .map_err(CliError::from)
+                    .and_then(|ledger| plans::run(&ledger, db, true, *max_age, false));
+                match rows.map_err(|e| ErrorBody::from_cli(&e).message)? {
+                    Outcome::Page(page) => Ok(page.items),
+                    _ => Ok(Vec::new()),
+                }
+            }
+        }
+    }
 }
 
 /// This machine's host name without its domain, `-` when it cannot be read.
@@ -197,6 +256,28 @@ pub enum Job {
         pane: Option<String>,
         workspace: String,
     },
+    Send {
+        machine: Option<String>,
+        repo: String,
+        keys: Vec<String>,
+        label: Option<String>,
+    },
+    Write {
+        repo: String,
+        text: String,
+    },
+    Move {
+        machine: Option<String>,
+        key: String,
+        before: Option<String>,
+    },
+    Remove {
+        machine: Option<String>,
+        key: String,
+    },
+    Pause(Option<String>, bool),
+    /// Lanes at once, by machine and repo; no repo is the whole machine.
+    Limit(Vec<(Option<String>, Option<String>, u32)>),
 }
 
 impl Job {
@@ -209,6 +290,14 @@ impl Job {
         let one = |outcome| match outcome {
             Outcome::One(v) => v,
             _ => Value::Null,
+        };
+        let queue = |command, machine| -> Result<Queue, String> {
+            Ok(Queue {
+                ledger: open(command)?,
+                machines: Machines::load(db).map_err(said)?,
+                machine,
+                who: owner.or_owner(),
+            })
         };
         match self {
             Job::Answer { machine, id, text } => {
@@ -245,8 +334,181 @@ impl Job {
                 child::cli("herdr", OsStr::new("herdr"), &args, CLI_TIMEOUT, "")?;
                 Ok("Herdr shows its terminal".into())
             }
+            Job::Send {
+                machine,
+                repo,
+                keys,
+                label,
+            } => {
+                let to = queue("queue add", machine)?;
+                (to.machines.may_run(&repo, to.name())).map_err(said)?;
+                let label_arg = label.as_ref().map(|l| format!("--label={l}"));
+                let (mut sent, mut refused) = (0, Vec::new());
+                for key in &keys {
+                    let add = QueueAdd {
+                        key: key.clone(),
+                        repo: Some(repo.clone()),
+                        label: label.clone(),
+                        ..QueueAdd::default()
+                    };
+                    let mut words = vec!["add", key, "--repo", &repo];
+                    words.extend(label_arg.as_deref());
+                    match to.write(&words, |l, who| l.queue_add(who, &add, false)) {
+                        Ok(()) => sent += 1,
+                        Err(e) => {
+                            let e = ErrorBody::from_cli(&e);
+                            refused.push(e.message);
+                            if e.code == "runtime_unavailable" {
+                                break;
+                            }
+                        }
+                    }
+                }
+                let on = to.done();
+                match (sent, refused.join("; ")) {
+                    (0, why) => Err(why),
+                    (_, why) if !why.is_empty() => Ok(format!(
+                        "Sent {sent} of {} to the queue{on}: {why}",
+                        keys.len()
+                    )),
+                    (1, _) => Ok(format!("Sent {} to the queue{on}", keys[0])),
+                    _ => Ok(format!("Sent {sent} issues to the queue{on}")),
+                }
+            }
+            Job::Write { repo, text } => {
+                if read_only {
+                    return Err(said(CliError::ReadOnly("write to the orchestrator")));
+                }
+                let (agents, _) = lanes::herdr_agents()?;
+                tell_orchestrator(&agents, &repo, &text)?;
+                Ok(
+                    "Its orchestrator has it, and asks you in its terminal before it files any"
+                        .into(),
+                )
+            }
+            Job::Move {
+                machine,
+                key,
+                before,
+            } => {
+                let to = queue("queue move", machine)?;
+                let mut words = vec!["move", &key];
+                match &before {
+                    Some(before) => words.extend(["--before", before]),
+                    None => words.push("--last"),
+                }
+                let moved = to.write(&words, |l, who| {
+                    l.queue_move(who, &key, before.as_deref(), false)
+                });
+                let on = to.done();
+                moved.map_err(said)?;
+                Ok(format!("Moved {key}{on}"))
+            }
+            Job::Remove { machine, key } => {
+                let to = queue("queue remove", machine)?;
+                let removed =
+                    to.write(&["remove", &key], |l, who| l.queue_remove(who, &key, false));
+                let on = to.done();
+                removed.map_err(said)?;
+                Ok(format!("Took {key} out of the queue{on}"))
+            }
+            Job::Pause(machine, pause) => {
+                let to = queue("queue pause", machine)?;
+                let word = if pause { "pause" } else { "resume" };
+                to.write(&[word], |l, who| l.queue_switch(who, None, !pause, false))
+                    .map_err(said)?;
+                let on = to.done();
+                Ok(match pause {
+                    true => format!("Paused{on}: no lane starts, running lanes go on"),
+                    false => format!("Resumed{on}"),
+                })
+            }
+            Job::Limit(limits) => {
+                for (machine, repo, lanes) in limits {
+                    let to = queue("queue limit", machine)?;
+                    let n = lanes.to_string();
+                    let mut words = vec!["limit", &n];
+                    words.extend(repo.iter().flat_map(|r| ["--repo", r]));
+                    to.write(&words, |l, who| {
+                        l.queue_limit(who, repo.clone(), lanes, false)
+                    })
+                    .map_err(said)?;
+                    to.done();
+                }
+                Ok("Limits saved".into())
+            }
         }
     }
+}
+
+/// The queue a job writes to: this ledger's, or another machine's over ssh.
+struct Queue {
+    ledger: Ledger,
+    machines: Machines,
+    machine: Option<String>,
+    who: Actor,
+}
+
+impl Queue {
+    fn name(&self) -> Option<&str> {
+        self.machine.as_deref()
+    }
+
+    /// `queue <words>` there, or `here` on this ledger.
+    fn write<T>(
+        &self,
+        words: &[&str],
+        here: impl FnOnce(&Ledger, &Actor) -> Result<Result<T, Refusal>, LedgerError>,
+    ) -> Result<(), CliError> {
+        let Some(remote) = self.machines.remote(self.name())? else {
+            here(&self.ledger, &self.who)??;
+            return Ok(());
+        };
+        let mut args = vec!["queue"];
+        args.extend(words);
+        let agent = match words[0] {
+            "add" => "--actor-agent",
+            _ => "--agent",
+        };
+        for (flag, value) in [(agent, &self.who.agent), ("--session", &self.who.session)] {
+            args.extend(value.iter().flat_map(|v| [flag, v]));
+        }
+        let args: Vec<String> = args.into_iter().map(String::from).collect();
+        remote.write(&args).map(drop)
+    }
+
+    /// Reads the other machine's rows again, so the screen shows the write.
+    /// Returns how a message names it.
+    fn done(&self) -> String {
+        let Some(name) = &self.machine else {
+            return String::new();
+        };
+        let args: Vec<String> = QUEUE.1.iter().map(|a| a.to_string()).collect();
+        self.machines.reread(QUEUE.0, &args);
+        format!(" on {name}")
+    }
+}
+
+/// Prompts the repo's orchestrator session (#491) with the owner's line.
+pub fn tell_orchestrator(agents: &Value, repo: &str, text: &str) -> Result<(), String> {
+    let name = orchestrate::agent_name(repo);
+    let mut all = agents.as_array().into_iter().flatten();
+    match all.find(|a| a["name"] == name.as_str()) {
+        None => return Err(format!("No orchestrator of {repo} is open in Herdr")),
+        Some(a) if matches!(str(a, "agent_status"), "idle" | "done") => {}
+        Some(a) => {
+            let status = str(a, "agent_status");
+            return Err(format!(
+                "The orchestrator of {repo} is {status}: send it again when it waits for a prompt"
+            ));
+        }
+    }
+    let prompt = format!(
+        "The owner asks for new work in {repo}: {text}\n\
+         Draft the issue or issues it needs and show them here. File none until the owner says \
+         yes in this terminal; then file them and add each with `chaperone queue add`."
+    );
+    prompt_agent(OsStr::new("herdr"), &name, &prompt)
 }
 
 pub fn str<'a>(row: &'a Value, field: &str) -> &'a str {
@@ -257,13 +519,27 @@ pub fn short(sha: &str) -> &str {
     sha.get(..7).unwrap_or(sha)
 }
 
-pub fn age(at: &str) -> String {
+fn seconds_since(at: &str) -> Option<i64> {
     let now = SystemTime::now().duration_since(UNIX_EPOCH);
-    let now = now.map_or(0, |d| d.as_secs() as i64);
-    let Some(at) = epoch(at) else {
+    Some(now.map_or(0, |d| d.as_secs() as i64) - epoch(at)?)
+}
+
+/// `2h 10m` until `at`, `3d 4h` when it is days away; none when it is past.
+pub fn until(at: &str) -> Option<String> {
+    let mins = (-seconds_since(at)? + 59) / 60;
+    match mins {
+        ..=0 => None,
+        m if m < 60 => Some(format!("{m}m")),
+        m if m < 1440 => Some(format!("{}h {:02}m", m / 60, m % 60)),
+        m => Some(format!("{}d {}h", m / 1440, m % 1440 / 60)),
+    }
+}
+
+pub fn age(at: &str) -> String {
+    let Some(since) = seconds_since(at) else {
         return "-".into();
     };
-    match (now - at).max(0) {
+    match since.max(0) {
         s if s < 60 => "now".into(),
         s if s < 3600 => format!("{}m", s / 60),
         s if s < 2 * 86400 => format!("{}h", s / 3600),

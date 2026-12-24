@@ -1,3 +1,6 @@
+use std::path::Path;
+use std::sync::Arc;
+
 use chaperone_core::ledger::{Actor, Ledger};
 use chaperone_core::work::{ClaimInput, CreateInput};
 use ratatui::Terminal;
@@ -5,8 +8,8 @@ use ratatui::backend::TestBackend;
 use ratatui::crossterm::event::{Event, KeyCode, KeyModifiers};
 use serde_json::{Value, json};
 
-use super::app::{Act, App, Dialog, Tab};
-use super::data::{Job, Snapshot, snapshot};
+use super::app::{Act, App, Dialog, Step, Tab};
+use super::data::{ISSUES, Job, Read, Snapshot, snapshot, tell_orchestrator};
 use super::view;
 use crate::cli::ActorArgs;
 use crate::machines::Machines;
@@ -34,13 +37,22 @@ fn on(machine: &str, mut row: Value) -> Value {
     row
 }
 
-fn app(inbox: Vec<Value>, lanes: Vec<Value>) -> App {
-    let mut app = App::default();
-    app.load(Ok(Snapshot {
+fn state(repos: Value) -> Value {
+    json!({"running": [], "limits": {"machine": 4, "repos": {}}, "repos": repos, "paused": false})
+}
+
+fn rows(inbox: Vec<Value>, lanes: Vec<Value>) -> Snapshot {
+    Snapshot {
         inbox,
         lanes,
+        state: state(json!({})),
         ..Snapshot::default()
-    }));
+    }
+}
+
+fn app(inbox: Vec<Value>, lanes: Vec<Value>) -> App {
+    let mut app = App::default();
+    app.load(Ok(rows(inbox, lanes)));
     app
 }
 
@@ -148,18 +160,13 @@ fn a_lane_that_leaves_moves_the_selection_and_its_open_page_says_so() {
     app.tab = Tab::Lanes;
     press(&mut app, KeyCode::End);
     assert_eq!(app.work(), Some(3));
-    app.load(Ok(Snapshot {
-        inbox: vec![],
-        lanes: lanes(&[2, 3]),
-        ..Snapshot::default()
-    }));
+    app.load(Ok(rows(vec![], lanes(&[2, 3]))));
     assert_eq!(app.work(), Some(3), "the same lane stays selected");
     press(&mut app, KeyCode::Enter);
     let page = Some((3, Err("work item 3 not found".into())));
     app.load(Ok(Snapshot {
-        inbox: vec![],
         page,
-        ..Snapshot::default()
+        ..rows(vec![], vec![])
     }));
     assert!(
         screen(&mut app, 80, 24)
@@ -184,11 +191,7 @@ fn a_failed_read_keeps_the_rows_and_never_says_nothing_needs_you() {
     app.load(Err("database is locked".into()));
     let shown = screen(&mut app, 80, 24).join("");
     assert!(shown.contains("database is locked") && !shown.contains("Nothing needs you"));
-    app.load(Ok(Snapshot {
-        inbox: vec![question(1, "keep it?")],
-        lanes: vec![],
-        ..Snapshot::default()
-    }));
+    app.load(Ok(rows(vec![question(1, "keep it?")], vec![])));
     app.load(Err("database is locked".into()));
     let shown = screen(&mut app, 100, 24).join("");
     assert!(
@@ -224,7 +227,7 @@ fn every_column_fits_80_and_a_tiny_screen_does_not_panic() {
     ] {
         assert!(row.contains(value), "{value}: {row}");
     }
-    for key in ['1', '2', 'a', '?', '/'] {
+    for key in ['1', '2', '3', '4', 'a', 'n', '?', '/'] {
         for (width, height) in [(20, 5), (1, 1), (80, 3)] {
             press(&mut app, KeyCode::Char(key));
             screen(&mut app, width, height);
@@ -249,11 +252,7 @@ fn only_a_working_lane_moves() {
     assert_eq!(changed.len(), 1);
     assert!(changed[0].0.contains("busy one"));
     assert!(app.moves());
-    app.load(Ok(Snapshot {
-        inbox: vec![],
-        lanes: vec![lane(1, "t", "idle")],
-        ..Snapshot::default()
-    }));
+    app.load(Ok(rows(vec![], vec![lane(1, "t", "idle")])));
     assert!(!app.moves());
 }
 
@@ -318,11 +317,7 @@ fn only_what_a_lane_waits_for_stands_beside_its_title() {
     let shown = screen(&mut app, 200, 24).join("");
     assert!(shown.contains("waiting for PR 9") && shown.contains("which?"));
     assert!(!shown.contains("step 3: plan"));
-    app.load(Ok(Snapshot {
-        inbox: vec![],
-        lanes: vec![stale],
-        ..Snapshot::default()
-    }));
+    app.load(Ok(rows(vec![], vec![stale])));
     assert!(!screen(&mut app, 200, 24).join("").contains("WAITS FOR"));
 }
 
@@ -424,11 +419,7 @@ fn the_selection_stays_on_a_lane_that_goes_from_stuck_to_ready() {
     press(&mut app, KeyCode::Down);
     press(&mut app, KeyCode::Down);
     assert_eq!(app.work(), Some(3));
-    app.load(Ok(Snapshot {
-        inbox: vec![ready(1), ready(3), b, d],
-        lanes: vec![],
-        ..Snapshot::default()
-    }));
+    app.load(Ok(rows(vec![ready(1), ready(3), b, d], vec![])));
     assert_eq!(app.work(), Some(3));
 }
 
@@ -449,6 +440,7 @@ fn the_same_work_id_on_two_machines_is_two_lanes() {
         ],
         queue: vec![on("laptop", item.clone()), far(item)],
         read: [read.clone(), read.clone(), read],
+        state: Value::Null,
         page: None,
     }));
     let shown = screen(&mut app, 120, 24).join("\n");
@@ -499,4 +491,439 @@ fn an_unread_machine_never_leaves_nothing_needs_you() {
         shown.contains("not every machine was read") && shown.contains("no route"),
         "{shown}"
     );
+}
+
+fn queued(key: &str, waiting: Option<&str>) -> Value {
+    json!({"key": key, "repo": "o/r", "label": "basket", "after": [], "waiting": waiting,
+        "added_at": "2026-01-01T00:00:00.000Z"})
+}
+
+/// The Queue tab with these items, `o/r` switched on and its issues 1 to `open` read.
+fn queue(items: Vec<Value>, open: usize) -> App {
+    let mut app = App::default();
+    let mut data = rows(vec![], vec![lane(9, "t", "idle")]);
+    data.queue = items;
+    data.state = state(json!({"o/r": {"path": "/r", "ready_cap": 3, "ready": 0}}));
+    app.load(Ok(data));
+    app.tab = Tab::Queue;
+    let issue = |n| {
+        json!({"number": n, "title": format!("title {n}"), "labels": [{"name": "bug"}],
+            "updatedAt": ""})
+    };
+    app.found(
+        Read::Issues("o/r".into()),
+        Ok((1..=open).map(issue).collect()),
+    );
+    app
+}
+
+fn keys(app: &App) -> Vec<&str> {
+    let items = &app.data.as_ref().unwrap().queue;
+    items.iter().map(|i| i["key"].as_str().unwrap()).collect()
+}
+
+fn type_text(app: &mut App, text: &str) {
+    for c in text.chars() {
+        assert_eq!(press(app, KeyCode::Char(c)), None);
+    }
+}
+
+fn pick_repo(app: &mut App) {
+    press(app, KeyCode::Char('n'));
+    press(app, KeyCode::Enter);
+    assert!(
+        matches!(&app.dialog, Some(Dialog::New(n)) if n.step == Step::Issues && n.repo == "o/r")
+    );
+}
+
+#[test]
+fn a_taken_issue_cannot_be_marked_and_the_marked_ones_are_sent_with_the_label() {
+    let mut app = queue(vec![queued("o/r#1", None)], 9);
+    pick_repo(&mut app);
+    for (text, why) in [("title 1", "in the queue"), ("title 9", "in a lane")] {
+        type_text(&mut app, text);
+        press(&mut app, KeyCode::Enter);
+        let shown = screen(&mut app, 100, 30).join("");
+        assert!(shown.contains(&format!("is {why}")), "{shown}");
+        press(&mut app, KeyCode::Esc);
+        press(&mut app, KeyCode::Enter);
+    }
+    for text in ["title 2", "title 3"] {
+        for _ in 0..7 {
+            press(&mut app, KeyCode::Backspace);
+        }
+        type_text(&mut app, text);
+        press(&mut app, KeyCode::Tab);
+    }
+    press(&mut app, KeyCode::Enter);
+    type_text(&mut app, "basket");
+    let send = Job::Send {
+        machine: None,
+        repo: "o/r".into(),
+        keys: vec!["o/r#2".into(), "o/r#3".into()],
+        label: Some("basket".into()),
+    };
+    assert_eq!(press(&mut app, KeyCode::Enter), Some(send));
+}
+
+#[test]
+fn an_issue_queued_elsewhere_is_named_and_the_others_are_sent() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("ledger.db");
+    let ledger = Ledger::open_and_migrate(&db).unwrap();
+    let send = |keys: &[&str], read_only| {
+        let keys = keys.iter().map(|k| k.to_string()).collect();
+        let (repo, label) = ("o/r".into(), None);
+        Job::Send {
+            machine: None,
+            repo,
+            keys,
+            label,
+        }
+        .run(&db, &owner(), read_only)
+    };
+    let refused = [
+        send(&["o/r#1"], true),
+        Job::Pause(None, true).run(&db, &owner(), true),
+        Job::Limit(vec![(None, None, 2)]).run(&db, &owner(), true),
+    ];
+    assert!(refused.iter().all(Result::is_err), "{refused:?}");
+    let left = ledger.queue().unwrap();
+    assert!(left.items.is_empty() && !left.paused && left.limits.machine.is_none());
+
+    send(&["o/r#1"], false).unwrap();
+    let said = send(&["o/r#1", "CORE-12"], false).unwrap();
+    assert!(
+        said.starts_with("Sent 1 of 2") && said.contains("o/r#1 is in the queue"),
+        "{said}"
+    );
+    assert!(send(&["o/r#1"], false).is_err());
+    let items = ledger.queue().unwrap().items;
+    let got: Vec<_> = items.iter().map(|i| (&*i.key, &*i.repo)).collect();
+    assert_eq!(got, [("o/r#1", "o/r"), ("CORE-12", "o/r")]);
+}
+
+#[test]
+fn a_key_that_is_not_listed_can_be_typed() {
+    let mut app = queue(vec![], 3);
+    pick_repo(&mut app);
+    let mut typed = |text: &str| {
+        app.on(Event::Paste(text.into()));
+        let Some(Dialog::New(new)) = &app.dialog else {
+            panic!("closed");
+        };
+        let found: Vec<_> = app.issue_choices(new).into_iter().map(|i| i.key).collect();
+        for _ in 0..text.len() {
+            press(&mut app, KeyCode::Backspace);
+        }
+        found
+    };
+    assert_eq!(typed("77"), ["o/r#77"]);
+    assert_eq!(typed("core-12"), ["CORE-12"]);
+    assert_eq!(typed("#2"), ["o/r#2"]);
+    assert!(typed("foo").is_empty());
+}
+
+#[test]
+fn text_for_no_waiting_orchestrator_is_refused_and_stays() {
+    let mut app = queue(vec![], 0);
+    pick_repo(&mut app);
+    app.on(Event::Key(ratatui::crossterm::event::KeyEvent::new(
+        KeyCode::Char('t'),
+        KeyModifiers::CONTROL,
+    )));
+    type_text(&mut app, "faster search");
+    let job = press(&mut app, KeyCode::Enter);
+    let (repo, text) = ("o/r".to_string(), "faster search".to_string());
+    assert_eq!(job, Some(Job::Write { repo, text }));
+    let busy = json!([{"name": "orch-o-r", "agent_status": "working"}]);
+    for (agents, why) in [(json!([]), "No orchestrator of o/r"), (busy, "is working")] {
+        let refused = tell_orchestrator(&agents, "o/r", "faster search").unwrap_err();
+        assert!(refused.contains(why), "{refused}");
+        app.done(false, Err(refused));
+        let shown = screen(&mut app, 100, 30).join("");
+        assert!(
+            shown.contains(why) && shown.contains("❯ faster search"),
+            "{shown}"
+        );
+    }
+}
+
+#[test]
+fn an_item_moves_past_its_visible_neighbour_and_not_off_an_end() {
+    let item = |n: i32| queued(&format!("o/r#{n}"), None);
+    let mut app = queue((1..=4).map(item).collect(), 4);
+    assert_eq!(press(&mut app, KeyCode::Char('K')), None);
+    let to = |key: &str, before: Option<&str>| {
+        let (key, before) = (key.into(), before.map(String::from));
+        Some(Job::Move {
+            machine: None,
+            key,
+            before,
+        })
+    };
+    assert_eq!(
+        press(&mut app, KeyCode::Char('J')),
+        to("o/r#1", Some("o/r#3"))
+    );
+    assert_eq!(
+        press(&mut app, KeyCode::Char('J')),
+        to("o/r#1", Some("o/r#4"))
+    );
+    assert_eq!(press(&mut app, KeyCode::Char('J')), to("o/r#1", None));
+    assert_eq!(press(&mut app, KeyCode::Char('J')), None);
+    assert_eq!(keys(&app), ["o/r#2", "o/r#3", "o/r#4", "o/r#1"]);
+
+    app.on(Event::Key(KeyCode::Char('/').into()));
+    type_text(&mut app, "title 1");
+    press(&mut app, KeyCode::Enter);
+    assert_eq!(press(&mut app, KeyCode::Char('K')), None);
+    press(&mut app, KeyCode::Esc);
+    app.filter = "o/r".into();
+    press(&mut app, KeyCode::End);
+    assert_eq!(
+        press(&mut app, KeyCode::Char('K')),
+        to("o/r#1", Some("o/r#4"))
+    );
+}
+
+#[test]
+fn a_removal_names_the_item_it_was_opened_on() {
+    let item = |n: i32| queued(&format!("o/r#{n}"), None);
+    let mut app = queue(vec![item(1), item(2)], 2);
+    press(&mut app, KeyCode::End);
+    assert_eq!(press(&mut app, KeyCode::Char('x')), None);
+    let mut left = rows(vec![], vec![]);
+    left.queue = vec![item(1)];
+    app.load(Ok(left));
+    assert!(screen(&mut app, 80, 24).join("").contains("Remove o/r#2?"));
+    let key = "o/r#2".to_string();
+    assert_eq!(
+        press(&mut app, KeyCode::Char('y')),
+        Some(Job::Remove { machine: None, key })
+    );
+    app.done(false, Ok("gone".into()));
+    assert_eq!(app.queued().unwrap()["key"], "o/r#1");
+}
+
+fn account(left: f64) -> Value {
+    json!({"machine": "studio", "tool": "claude", "name": "personal", "shared": false,
+        "read_at": "2026-01-01T00:00:00.000Z", "error": null, "lane_tokens": null,
+        "windows": [{"name": "week", "left_percent": left, "resets_at": null}]})
+}
+
+#[test]
+fn a_failed_read_of_accounts_or_issues_is_never_shown_as_none() {
+    let mut app = queue(vec![], 0);
+    app.tab = Tab::Usage;
+    assert_eq!(app.wants(), [Read::Plans(u32::MAX)]);
+    assert_eq!(app.wants(), []);
+    app.found(Read::Plans(u32::MAX), Ok(vec![account(41.0)]));
+    let fresh = app.wants();
+    app.found(fresh[0].clone(), Err("no route".into()));
+    let shown = screen(&mut app, 80, 24).join("");
+    assert!(
+        shown.contains("41%") && shown.contains("no route"),
+        "{shown}"
+    );
+
+    pick_repo(&mut app);
+    app.issues.clear();
+    app.found(Read::Issues("o/r".into()), Err("not signed in".into()));
+    let shown = screen(&mut app, 80, 24).join("");
+    assert!(
+        shown.contains("not signed in") && !shown.contains("No match"),
+        "{shown}"
+    );
+}
+
+#[test]
+fn the_issue_picker_says_when_there_may_be_more_than_it_lists() {
+    let mut app = queue(vec![], ISSUES);
+    pick_repo(&mut app);
+    for _ in 0..20 {
+        press(&mut app, KeyCode::PageDown);
+    }
+    press(&mut app, KeyCode::Down);
+    let shown = screen(&mut app, 80, 24).join("");
+    for text in ["title 202", "The newest 300", "❯", "ctrl-t"] {
+        assert!(shown.contains(text), "{text}: {shown}");
+    }
+}
+
+#[test]
+fn the_queue_and_usage_fit_80_columns_and_a_tiny_screen_and_print_no_control_character() {
+    let bad = "a\u{1b}[31m\nb".to_string() + &" long".repeat(30);
+    let mut item = queued("some-owner/a-long-repo-name#1234", Some(&bad));
+    item["label"] = json!(bad);
+    let mut app = queue(vec![queued("o/r#1", None), item], 1);
+    let mut failed = account(4.0);
+    failed["error"] = json!(bad);
+    app.found(Read::Plans(u32::MAX), Ok(vec![account(100.0), failed]));
+    let issue = json!({"number": 1, "title": bad, "labels": [{"name": bad}]});
+    app.found(Read::Issues("o/r".into()), Ok(vec![issue]));
+    let views: [(&str, &[&str]); 4] = [
+        (
+            "3",
+            &["ISSUE", "TITLE", "LABEL", "WAITS FOR", "ADDED", "r#1"],
+        ),
+        (
+            "4",
+            &["studio", "claude personal", "100%", "4%", "no reset named"],
+        ),
+        ("3l", &["Lanes at once", "4", "o/r", "no limit", "fewer"]),
+        (
+            "n\r",
+            &["New work in o/r", "#1", "mark", "write it instead"],
+        ),
+    ];
+    for (typed, texts) in views {
+        app.dialog = None;
+        for c in typed.chars() {
+            press(
+                &mut app,
+                if c == '\r' {
+                    KeyCode::Enter
+                } else {
+                    KeyCode::Char(c)
+                },
+            );
+        }
+        let shown = screen(&mut app, 80, 24).join("\n");
+        assert!(!shown.contains(|c: char| c.is_control() && c != '\n'));
+        for text in texts {
+            assert!(shown.contains(text), "{text}: {shown}");
+        }
+        for (width, height) in [(20, 5), (1, 1), (80, 3), (200, 60)] {
+            screen(&mut app, width, height);
+        }
+    }
+}
+
+#[test]
+fn typed_text_wraps_between_words_with_the_cursor_after_what_is_typed() {
+    let mut app = app(vec![question(1, "which?")], vec![]);
+    press(&mut app, KeyCode::Char('a'));
+    app.on(Event::Paste(format!("{}price drops", "word ".repeat(13))));
+    let mut terminal = Terminal::new(TestBackend::new(80, 30)).unwrap();
+    terminal.draw(|f| view::draw(f, &mut app)).unwrap();
+    let at = terminal.get_cursor_position().unwrap();
+    let row = &screen(&mut app, 80, 30)[at.y as usize];
+    let before: String = row.chars().take(at.x as usize).collect();
+    assert!(before.ends_with("drops"), "{row}");
+}
+
+/// The Queue tab over laptop and server, `o/both` allowed on both.
+fn two_machines(dir: &Path) -> App {
+    let config = "machine = 'laptop'\n[[remote]]\nmachine = 'server'\nssh = 'h'\n\
+        [repos]\n'o/both' = ['laptop', 'server']\n'o/far' = ['server']\n";
+    std::fs::write(dir.join("machines.toml"), config).unwrap();
+    let mut app = App::of("laptop");
+    app.machines = Arc::new(Machines::load(&dir.join("ledger.db")).unwrap());
+    let here = |k: &str| on("laptop", queued(k, None));
+    let there = |k: &str| on("server", queued(k, None));
+    app.load(Ok(Snapshot {
+        queue: vec![here("o/r#1"), here("o/r#2"), there("o/r#1"), there("o/r#3")],
+        state: state(json!({"o/both": {}})),
+        ..Snapshot::default()
+    }));
+    app.tab = Tab::Queue;
+    app
+}
+
+#[test]
+fn a_queue_action_goes_to_the_machine_of_its_row() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = two_machines(dir.path());
+    let server = || Some("server".to_string());
+    press(&mut app, KeyCode::Down);
+    assert_eq!(
+        press(&mut app, KeyCode::Char('J')),
+        None,
+        "past laptop's last"
+    );
+    press(&mut app, KeyCode::Down);
+    assert_eq!(
+        press(&mut app, KeyCode::Char('K')),
+        None,
+        "before server's first"
+    );
+    let moved = Job::Move {
+        machine: server(),
+        key: "o/r#1".into(),
+        before: None,
+    };
+    assert_eq!(press(&mut app, KeyCode::Char('J')), Some(moved));
+    assert_eq!(keys(&app), ["o/r#1", "o/r#2", "o/r#3", "o/r#1"]);
+
+    assert_eq!(press(&mut app, KeyCode::Char('p')), None);
+    assert!(matches!(&app.toast, Some((Err(why), _)) if why.contains("server was not read")));
+    app.found(Read::State("server".into()), Ok(vec![state(json!({}))]));
+    let pause = press(&mut app, KeyCode::Char('p'));
+    assert_eq!(pause, Some(Job::Pause(server(), true)));
+    let shown = screen(&mut app, 100, 30).join("\n");
+    assert!(
+        shown.contains(" laptop    0 of 4") && shown.contains(" server  ‖ Paused"),
+        "{shown}"
+    );
+    app.done(true, Err("no route".into()));
+    assert_ne!(app.state("server")["paused"], true, "a pause that failed");
+    press(&mut app, KeyCode::Char('p'));
+    app.done(true, Ok("Paused on server".into()));
+    app.found(Read::State("server".into()), Err("no route".into()));
+    let shown = screen(&mut app, 100, 30).join("\n");
+    assert!(
+        shown.contains("Paused") && shown.contains("no route"),
+        "{shown}"
+    );
+
+    press(&mut app, KeyCode::Char('l'));
+    for key in [KeyCode::Down, KeyCode::Down, KeyCode::Down, KeyCode::Right] {
+        press(&mut app, key);
+    }
+    let saved = press(&mut app, KeyCode::Enter);
+    assert_eq!(saved, Some(Job::Limit(vec![(server(), None, 5)])));
+    app.done(false, Ok("Limits saved".into()));
+    press(&mut app, KeyCode::Char('x'));
+    let removed = Job::Remove {
+        machine: server(),
+        key: "o/r#1".into(),
+    };
+    assert_eq!(press(&mut app, KeyCode::Char('y')), Some(removed));
+}
+
+#[test]
+fn a_repo_is_offered_once_for_each_machine_it_may_run_on() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = two_machines(dir.path());
+    let repos = ["o/both", "o/far", "o/r"].map(|r| json!({"full_name": r}));
+    app.found(Read::Repos, Ok(repos.to_vec()));
+    let mut got = app.repo_choices("");
+    assert_eq!(got[0], ("o/both", "laptop"), "the one switched on");
+    got.sort_unstable();
+    let all = [
+        ("o/both", "laptop"),
+        ("o/both", "server"),
+        ("o/far", "server"),
+        ("o/r", "laptop"),
+    ];
+    assert_eq!(got, all);
+
+    press(&mut app, KeyCode::Char('n'));
+    type_text(&mut app, "far");
+    press(&mut app, KeyCode::Enter);
+    app.on(Event::Key(ratatui::crossterm::event::KeyEvent::new(
+        KeyCode::Char('t'),
+        KeyModifiers::CONTROL,
+    )));
+    assert!(app.error.as_ref().unwrap().contains("is on server"));
+    type_text(&mut app, "7");
+    press(&mut app, KeyCode::Enter);
+    let sent = Job::Send {
+        machine: Some("server".into()),
+        repo: "o/far".into(),
+        keys: vec!["o/far#7".into()],
+        label: None,
+    };
+    assert_eq!(press(&mut app, KeyCode::Enter), Some(sent));
 }
