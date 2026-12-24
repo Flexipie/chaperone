@@ -71,7 +71,6 @@ pub type View<'a> = (&'a str, &'a [&'a str]);
 pub const INBOX: View = ("inbox", &["inbox", "--json"]);
 pub const LANES: View = ("lanes", &["lanes"]);
 pub const QUEUE: View = ("queue", &["queue", "list"]);
-/// [`LANES`] leaves out a lane done some days ago.
 pub const ALL_LANES: View = ("lanes-all", &["lanes", "--all"]);
 
 /// Every other machine's rows, being read.
@@ -241,8 +240,6 @@ impl Machines {
     }
 }
 
-/// Why a machine's `source_freshness` entry is no reading to go by, None when
-/// it is one, of whatever age.
 pub fn unread(fresh: &Value) -> Option<String> {
     let last = fresh["age_secs"].as_u64();
     let last = last.map(|secs| format!("last read {} ago", span(secs)));

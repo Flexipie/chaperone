@@ -420,8 +420,6 @@ fn a_hanging_machine_does_not_delay_a_list() {
 const SHARED: &str = "[repos]\n'o/r' = ['laptop', 'server']\n";
 
 impl Setup {
-    /// Both machines may run o/r, which `queue run` starts lanes of on the
-    /// laptop. Its `spawn` claims the lane, then runs `then`.
     fn shared(then: &str) -> Setup {
         let s = Setup::new(&format!("{BOTH}{SHARED}"));
         let checkout = s.path("checkout").display().to_string();
@@ -446,7 +444,6 @@ impl Setup {
         s
     }
 
-    /// Keeps a reading of the server as it is now.
     fn read(&self) {
         self.on("laptop", &["lanes", "--live"]);
         self.on("laptop", &["queue", "list", "--live"]);
@@ -536,7 +533,6 @@ fn a_run_starts_nothing_another_machine_has() {
     assert_eq!(next["waiting"][1]["waiting"], lane);
 }
 
-/// `lanes` leaves out a lane done over three days ago.
 #[test]
 fn an_item_after_a_lane_there_starts_once_that_is_done() {
     let s = Setup::shared("");

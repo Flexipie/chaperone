@@ -50,8 +50,7 @@ struct Brief {
     owner: Vec<String>,
     lanes: Vec<String>,
     queue: Vec<String>,
-    /// The other machines, each with its reading, and what they have of the
-    /// repo. Nothing here is this one's to judge.
+    /// Nothing here is this one's to judge.
     elsewhere: Vec<String>,
     limits: Vec<String>,
     decisions: Vec<String>,

@@ -105,13 +105,11 @@ pub struct Queue {
     pub stops: Vec<Stop>,
 }
 
-/// What the other machines' ledgers hold, as last read. Never stored in this
-/// one.
+/// Never stored in this machine's ledger.
 #[derive(Clone, Debug, Default)]
 pub struct Elsewhere {
     pub lanes: Vec<LaneThere>,
     pub queued: Vec<QueuedThere>,
-    /// Each machine that could not be read, and why.
     pub unread: Vec<String>,
 }
 
@@ -133,8 +131,6 @@ pub struct QueuedThere {
 }
 
 impl Elsewhere {
-    /// Each machine with a started lane of `key`, or with `key` in its queue
-    /// (when `before` is given, since then or earlier), and which it is.
     pub fn holds<'a>(
         &'a self,
         key: &'a str,
@@ -303,7 +299,6 @@ impl Ledger {
         self.queue_with(&Elsewhere::default())
     }
 
-    /// [`Ledger::queue`], where an item also waits for what is `elsewhere`.
     pub fn queue_with(&self, elsewhere: &Elsewhere) -> Result<Queue, LedgerError> {
         let tx = Transaction::new_unchecked(self.conn(), TransactionBehavior::Deferred)?;
         check_schema(&tx)?;
@@ -517,8 +512,6 @@ fn open_lane(conn: &Connection, key: &str) -> Result<Option<(i64, String)>, Ledg
         .optional()?)
 }
 
-/// Why blocker `key` still holds: it clears once it has a work item and
-/// each one that was not cancelled is merged or done, on every machine.
 fn uncleared(
     conn: &Connection,
     key: &str,

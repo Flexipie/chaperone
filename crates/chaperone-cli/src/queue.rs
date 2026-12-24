@@ -23,21 +23,16 @@ const SPAWN_TIMEOUT: Duration = Duration::from_secs(600);
 /// `spawn`'s exit code when it cannot start any lane now: no plan has enough left.
 const NOTHING_CAN_START: i32 = 3;
 
-/// Rows of the other machines and their `source_freshness.machines`.
 type Rows = (Vec<Value>, Option<Value>);
 
-/// What the other machines have queued and in lanes.
 #[derive(Default)]
 pub struct Others {
     pub queue: Rows,
     pub lanes: Rows,
-    /// Every lane they ever had, read only for an item with an `--after`.
     all_lanes: Rows,
 }
 
 impl Others {
-    /// Reads them with `ask`; the lanes only for a queue with items, unless
-    /// `lanes`.
     pub fn read(
         ledger: &Ledger,
         lanes: bool,
@@ -55,8 +50,7 @@ impl Others {
         })
     }
 
-    /// Those an item queued on `on` is checked against. For another machine
-    /// that is this one too: it cannot look here itself.
+    /// For another machine that is this one too: it cannot look here itself.
     pub fn for_add(
         ledger: &Ledger,
         machines: &Machines,
@@ -104,14 +98,11 @@ impl Others {
         }
     }
 
-    /// Each machine with the age of its reading in seconds, or why it is not
-    /// read.
     pub fn reads(&self) -> BTreeMap<String, Result<u64, String>> {
         reads([&self.queue, &self.lanes])
     }
 
-    /// Refuses `key` when a machine other than `on`, which refuses for itself,
-    /// has it. Returns the machines it could not check, each with why.
+    /// `on` refuses for itself, so it is left out.
     pub fn refuse_taken(&self, on: &str, key: &str) -> Result<Vec<String>, CliError> {
         let (held, reads, key) = (self.held(), self.reads(), key.trim());
         let mut unchecked: BTreeMap<&str, String> = (reads.iter())
@@ -137,7 +128,6 @@ impl Others {
     }
 }
 
-/// The worst of each machine's `reads`.
 fn reads<const N: usize>(reads: [&Rows; N]) -> BTreeMap<String, Result<u64, String>> {
     let mut worst = BTreeMap::new();
     let all = reads.into_iter().flat_map(|(_, read)| read);
@@ -323,9 +313,8 @@ pub fn rows(ledger: &Ledger, held: &Elsewhere) -> Result<Vec<Value>, CliError> {
     items.into_iter().map(value).collect()
 }
 
-/// Starts what may start, each item at most once, and reads the queue again
-/// and the other machines before each: a start takes long enough for them to
-/// change.
+/// Starts what may start, each item at most once. A start takes long enough
+/// for the queue and the other machines to change.
 fn start_all(
     ledger: &Ledger,
     db: &Path,
