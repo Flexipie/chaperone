@@ -353,7 +353,6 @@ pub struct App {
     others_read: HashMap<String, Instant>,
     /// The jobs not done yet, in order: the machine one pauses (true) or resumes.
     pub writing: VecDeque<Option<(String, bool)>>,
-    /// GitHub's part of the open merge page: its CI and its comments from people.
     pub github: Option<Vec<Vec<Point>>>,
     pub repos: Option<Result<Vec<Value>, String>>,
     pub issues: HashMap<String, Value>,
@@ -476,7 +475,6 @@ impl App {
         page.or_else(row)
     }
 
-    /// The lane whose story is on the screen: the one asked to merge, else the open page's.
     fn told(&self) -> Option<(String, i64)> {
         let asked = match &self.dialog {
             Some(Dialog::Merge { row, .. }) => lane_id(row),

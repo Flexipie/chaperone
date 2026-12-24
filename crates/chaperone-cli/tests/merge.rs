@@ -1163,8 +1163,6 @@ fn an_orchestrator_waives_up_to_the_repos_tier() {
     }
 }
 
-/// A repo that leaves every merge to the owner refuses an orchestrator's at
-/// the lowest tier, and the lane's pages say who merges before anyone tries.
 #[test]
 fn a_repo_can_leave_every_merge_to_the_owner() {
     let who = |lane: &Risky| {

@@ -1,5 +1,4 @@
-//! The page a person reads before a merge (#519), from the ledger alone. What nothing
-//! checked has a row that says so.
+//! From the ledger alone (#519): what nothing checked has a row that says so.
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -12,14 +11,12 @@ use crate::pipeline::Fact;
 use crate::risk::Merges;
 use crate::{cases, plan, tidy};
 
-/// The two sections only GitHub can fill.
 pub const CI: &str = "CI";
 pub const PEOPLE: &str = "Comments from people";
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct MergePage {
     pub pr: Option<String>,
-    /// The handed-off commit, which a merge takes.
     pub head: Option<String>,
     pub merges: Merges,
     pub sections: Vec<Section>,
@@ -55,7 +52,6 @@ impl Point {
 
 use Mark::{Bad, Note, Ok as Good, Unchecked};
 
-/// The lane's checks, newest first, as `(event, payload)`.
 struct Checks(Vec<(i64, Value)>);
 
 impl Checks {
@@ -68,8 +64,7 @@ impl Checks {
         found.find(|p| p["outcome"] == "ran" && p["head_sha"] == head)
     }
 
-    /// The reviews a session made, or that stand for the same change: never one only
-    /// carried to commits nobody reviewed.
+    /// Never an `after_review` carry: nobody reviewed the commits it was carried to.
     fn reviews(&self) -> impl Iterator<Item = &Value> {
         let harness = |p: &Value| p["producer"]["kind"] == "harness" && p["complete"] == true;
         let read = move |p: &&Value| harness(p) && p["carried_by"] != "after_review";
@@ -106,7 +101,6 @@ pub(super) fn merge_page(
     }
     let handoff = handoff.map(|h| &h.handoff);
     let handed = handoff.and_then(|h| h.commit.clone());
-    // A handoff may name its commit by a prefix.
     let whole = handed.as_deref().and_then(|handed| {
         let mut shas = checks.0.iter().map(|(_, p)| str(p, "head_sha"));
         shas.find(|sha| sha.starts_with(handed)).map(String::from)

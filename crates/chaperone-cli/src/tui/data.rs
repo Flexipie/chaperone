@@ -188,7 +188,6 @@ pub enum Read {
     /// What `queue next` says on another machine.
     State(String),
     Lane(String, i64),
-    /// What GitHub says of a PR, for the merge of this commit.
     BeforeMerge(String, String),
     /// Every account, by its last reading when that is at most so many seconds old.
     Plans(u32),

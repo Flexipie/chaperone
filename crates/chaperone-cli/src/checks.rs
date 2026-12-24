@@ -1622,9 +1622,8 @@ fn run_diff(ledger: &Ledger, db: &Path, work: i64, actor: &Actor) -> Result<Outc
     let (base, files) = changed(ledger, &wt, &item, &input.head)?;
     let found = code_globs(Path::new("git"), &wt, Instant::now() + RUN_TIMEOUT)?;
     // The profile says what code is, so a changed one measures again; so
-    // does a record from before `code_lines` counted added lines only or
-    // test changes, the risk tier or the required reviews were read, and one of a stack's layer before its PR was
-    // based on the layer below.
+    // does a record from before one of these measures, and one of a stack's
+    // layer before its PR was based on the layer below.
     let measure = |f: &chaperone_graph::BaseCode| format!("{}+added+tc1+risk1+req1", f.hash);
     let mut profile = found
         .as_ref()

@@ -432,7 +432,6 @@ fn check_state(c: &Value) -> &'static str {
     }
 }
 
-/// Fills in what GitHub says of the page's PR; a read that fails says so there.
 pub fn fill(page: &mut MergePage) {
     let head = page.head.as_deref().unwrap_or_default();
     let (ci, people) = before_merge(page.pr.as_deref(), head);
@@ -445,7 +444,6 @@ pub fn fill(page: &mut MergePage) {
     }
 }
 
-/// The merge page's [`CI`] and [`PEOPLE`] rows.
 pub fn before_merge(pr: Option<&str>, head: &str) -> (Vec<Point>, Vec<Point>) {
     let unread = |why: String| {
         let row = vec![Point::new(Mark::Unchecked, why)];

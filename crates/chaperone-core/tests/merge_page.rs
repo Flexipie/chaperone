@@ -1,6 +1,3 @@
-//! The page read before a merge (#519): each part is there whatever the ledger holds, and
-//! what was not checked is said.
-
 mod common;
 
 use chaperone_core::ledger::{EventKind, Evidence, Ledger, Mutation};
@@ -17,7 +14,6 @@ struct Lane {
 }
 
 impl Lane {
-    /// A claimed lane that handed off `head`.
     fn new(head: &str) -> Lane {
         let (dir, _, ledger) = common::ledger();
         let input = CreateInput {
@@ -139,7 +135,6 @@ fn a_review_counts_only_for_the_commit_it_read() {
     );
     says(&page, "Required reviews", Mark::Bad, "privacy: did not run");
 
-    // The same change on a new commit is a change it read.
     carried["carried_by"] = json!("patch_id");
     lane.check("review", &head, carried);
     let page = lane.page();
