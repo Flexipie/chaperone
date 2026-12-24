@@ -512,6 +512,10 @@ fn an_unreadable_machine_refuses_no_key_and_is_named() {
         assert!(why.contains(part), "no {part}: {why}");
     }
     assert_eq!(s.waiting("o/r#5"), "in the queue of server");
+    for command in ["run", "next"] {
+        let said = s.on("laptop", &["queue", command])["data"]["unchecked"].take();
+        assert!(said[0].as_str().unwrap().contains("no route"), "{said}");
+    }
 }
 
 #[test]

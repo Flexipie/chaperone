@@ -1,6 +1,6 @@
 //! `chaperone queue ...`: runs a parsed command against the ledger's queue.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::Path;
 use std::process::Command;
 use std::time::{Duration, Instant};
@@ -225,13 +225,14 @@ pub fn run(
             items(rows)
         }
         QueueCmd::Next => {
-            let queue = ledger.queue_with(&Others::read(ledger, false, kept)?.held())?;
+            let held = Others::read(ledger, false, kept)?.held();
+            let queue = ledger.queue_with(&held)?;
             let (start, waiting): (Vec<_>, Vec<_>) =
                 queue.items.iter().partition(|i| i.waiting.is_none());
             one(json!({
                 "start": start, "waiting": waiting, "running": queue.running, "limits": queue.limits,
                 "repos": queue.repos, "paused": queue.paused, "stopped": queue.stopped,
-                "stops": queue.stops,
+                "stops": queue.stops, "unchecked": held.unread,
             }))
         }
         QueueCmd::Run { actor } => {
@@ -325,10 +326,12 @@ fn start_all(
 ) -> Result<Outcome, CliError> {
     let _held = lock_queue(db)??;
     let (mut started, mut failed) = (Vec::new(), Vec::new());
-    let mut tried = HashSet::new();
+    let (mut tried, mut unchecked) = (HashSet::new(), BTreeSet::new());
     let stopped = loop {
         let others = Others::read(ledger, false, |view| machines.ask(view, true))?;
-        let queue = ledger.queue_with(&others.held())?;
+        let held = others.held();
+        let queue = ledger.queue_with(&held)?;
+        unchecked.extend(held.unread);
         let next = |i: &&QueueItem| i.waiting.is_none() && !tried.contains(&i.key);
         let Some(item) = queue.items.iter().find(next) else {
             break None;
@@ -366,7 +369,7 @@ fn start_all(
     };
     one(json!({
         "started": started, "failed": failed, "stopped": stopped, "merges": merges,
-        "orchestrators": orchestrators,
+        "orchestrators": orchestrators, "unchecked": unchecked,
     }))
 }
 
