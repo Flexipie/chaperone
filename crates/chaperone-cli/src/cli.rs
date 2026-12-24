@@ -6,7 +6,7 @@ use chaperone_core::checks::{
     ATTENTION_BY, ATTENTION_TYPES, LANE_OUTCOMES, QUESTION_REASONS, RATINGS, WAIVER_KINDS,
 };
 use chaperone_core::cursor::DEFAULT_LIMIT;
-use chaperone_core::ledger::{Actor, KINDS, PR_FLOWS, SESSION_CHECKS};
+use chaperone_core::ledger::{Actor, KINDS, PR_FLOWS, Refusal, SESSION_CHECKS};
 use chaperone_core::queue::AGENTS;
 use chaperone_core::work::ACCOUNTS;
 use clap::builder::PossibleValuesParser;
@@ -635,11 +635,11 @@ pub struct ActorArgs {
 
 impl ActorArgs {
     /// A spawned session that lost its names is refused, never the owner.
-    pub fn or_owner(&self) -> Actor {
+    pub fn or_owner(&self) -> Result<Actor, Refusal> {
         let spawned = SESSION_MARKERS
             .iter()
             .any(|m| std::env::var_os(m).is_some());
-        match self.resolve() {
+        let actor = match self.resolve() {
             Actor {
                 agent: None,
                 session: None,
@@ -648,7 +648,8 @@ impl ActorArgs {
                 session: Some("cli".into()),
             },
             actor => actor,
-        }
+        };
+        actor.check().map(|()| actor)
     }
 
     /// Flags first, then the environment.
@@ -1626,7 +1627,7 @@ pub struct QueueActorArgs {
 }
 
 impl QueueActorArgs {
-    pub fn or_owner(self) -> Actor {
+    pub fn or_owner(self) -> Result<Actor, Refusal> {
         ActorArgs {
             agent: self.actor_agent,
             session: self.session,
