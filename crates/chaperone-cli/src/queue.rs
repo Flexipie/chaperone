@@ -13,7 +13,7 @@ use serde_json::{Value, json};
 use crate::checks::refuse;
 use crate::cli::QueueCmd;
 use crate::output::{CliError, ErrorBody, Meta, Outcome};
-use crate::work::{items, one, resolve_repo, sweep_merged};
+use crate::work::{items, one, resolve_repo, sweep_due, sweep_merged};
 
 const SPAWN_TIMEOUT: Duration = Duration::from_secs(600);
 /// `spawn`'s exit code when it cannot start any lane now: no plan has enough left.
@@ -129,7 +129,11 @@ pub fn run(
 /// GitHub made are recorded first: a lane they end makes room.
 fn start_all(ledger: &Ledger, db: &Path, actor: &Actor) -> Result<Outcome, CliError> {
     let _held = lock_queue(db)??;
-    let merges = match sweep_merged(ledger, actor, "chaperone queue run") {
+    let swept = sweep_due(db).and_then(|due| match due {
+        true => sweep_merged(ledger, actor, "chaperone queue run"),
+        false => Ok(Value::Null),
+    });
+    let merges = match swept {
         Ok(swept) => swept,
         Err(e) => json!({ "error": ErrorBody::from_cli(&e).message }),
     };

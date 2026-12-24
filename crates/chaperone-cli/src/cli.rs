@@ -671,7 +671,8 @@ pub enum WorkCmd {
     /// open item with a PR, one gh call each: a merged PR as `work merged`
     /// records it, then done, or its agent told while it runs, as `merge`
     /// does. Open PRs are left; closed ones listed. Skips an item the caller
-    /// holds. `queue run` does this on every pass
+    /// holds. `queue run` and the open terminal UI do this by themselves, at
+    /// most once in 5 minutes between them
     SweepMerged {
         #[command(flatten)]
         actor: ActorArgs,
@@ -1289,7 +1290,7 @@ pub enum QueueCmd {
     /// from PATH. For the machine's timer (timers/). A second run at the same
     /// time is a conflict (exit 4). A start that fails is tried once more, by
     /// the next run. First it records the merges GitHub made, as `work
-    /// sweep-merged` does
+    /// sweep-merged` does, unless that ran by itself in the last 5 minutes
     Run {
         #[command(flatten)]
         actor: ActorArgs,

@@ -287,6 +287,8 @@ fn a_run_records_merges_first_and_starts_lanes_whatever_gh_says() {
     m.run(&["queue", "limit", "1"]);
     m.run(&["queue", "add", "o/r#1"]);
     m.run(&["queue", "run"]);
+    let due = || std::fs::remove_file(m.path("ledger.db.sweep")).unwrap();
+    due();
     let who = ["--agent", "lane", "--session", "w"];
     let at = m.run(&["work", "get", "1"])["updated_at"].clone();
     let pr = ["--pr", "o/r#10", "--expected-updated-at"];
@@ -313,7 +315,10 @@ fn a_run_records_merges_first_and_starts_lanes_whatever_gh_says() {
     assert_eq!(ran["stopped"], Value::Null);
     assert_eq!(m.run(&["work", "get", "1"])["status"], "claimed");
     m.run(&["queue", "limit", "2"]);
-    assert_eq!(m.run(&["queue", "run"])["started"][0]["key"], "o/r#2");
+    let ran = m.run(&["queue", "run"]);
+    assert_eq!(ran["started"][0]["key"], "o/r#2");
+    assert_eq!(ran["merges"], Value::Null, "one swept just now");
+    due();
 
     m.run(&["queue", "limit", "1"]);
     m.run(&["queue", "add", "o/r#3"]);

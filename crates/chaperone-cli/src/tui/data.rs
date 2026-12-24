@@ -2,7 +2,9 @@
 //! asks for.
 
 use std::ffi::OsStr;
+use std::os::unix::process::CommandExt;
 use std::path::Path;
+use std::process::{Command, Stdio};
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -14,11 +16,12 @@ use serde_json::Value;
 
 use crate::cli::ActorArgs;
 use crate::output::{CliError, ErrorBody, Outcome};
-use crate::{checks, inbox, lanes};
+use crate::{checks, inbox, lanes, work};
 
 const LOOK_FOR_WRITES: Duration = Duration::from_millis(400);
 const REREAD_FOR_LEASES: Duration = Duration::from_secs(30);
 const LOOK_FOR_AGENTS: Duration = Duration::from_secs(3);
+const LOOK_FOR_SWEEPS: Duration = Duration::from_secs(30);
 const CLI_TIMEOUT: Duration = Duration::from_secs(10);
 
 pub struct Snapshot {
@@ -77,6 +80,30 @@ pub fn follow_agents(send: impl Fn(Option<Vec<Value>>) -> bool) {
             }
         }
         thread::sleep(LOOK_FOR_AGENTS);
+    }
+}
+
+/// Records the merges GitHub made while the UI is open, in a process of its
+/// own that outlives it. What fails is tried again when the next is due.
+pub fn keep_swept(db: &Path) {
+    let (Ok(chaperone), Ok(db)) = (std::env::current_exe(), db.canonicalize()) else {
+        return;
+    };
+    loop {
+        if work::sweep_due(&db).unwrap_or(false) {
+            let _ = Command::new(&chaperone)
+                .arg("--db")
+                .arg(&db)
+                .args(["work", "sweep-merged"])
+                .args(["--agent", "ui", "--session", "sweep"])
+                .current_dir(std::env::temp_dir())
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .process_group(0)
+                .status();
+        }
+        thread::sleep(LOOK_FOR_SWEEPS);
     }
 }
 

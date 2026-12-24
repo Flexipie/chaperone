@@ -4,12 +4,12 @@
 use std::ffi::OsStr;
 use std::io::{IsTerminal, Read};
 use std::path::Path;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use chaperone_core::checks::{MergedInput, Recorded, never_held};
 use chaperone_core::child;
 use chaperone_core::cursor::{MAX_LIMIT, Page};
-use chaperone_core::ledger::{Actor, Ledger, Refusal};
+use chaperone_core::ledger::{Actor, Ledger, Refusal, take_sweep};
 use chaperone_core::work::{
     BRIEF_ITEMS, ClaimInput, CreateInput, HandoffInput, UpdateInput, WorkFilter, WorkItem,
 };
@@ -560,6 +560,12 @@ fn source_text(item: &WorkItem, supplied: Option<Value>) -> Option<Value> {
         Ok(json!({"title": v["title"], "body": v["body"], "from": "harness"}))
     };
     Some(read().unwrap_or_else(|e: String| supplied.unwrap_or_else(|| json!({"error": e}))))
+}
+
+/// [`take_sweep`] now.
+pub fn sweep_due(db: &Path) -> Result<bool, CliError> {
+    let now = SystemTime::now().duration_since(UNIX_EPOCH);
+    Ok(take_sweep(db, now.map_or(0, |d| d.as_secs()))?)
 }
 
 /// `work sweep-merged`: every open lane's PR as GitHub has it, read once
