@@ -1048,6 +1048,73 @@ fn another_machines_lane_opens_merges_and_shows_its_terminal() {
     assert!(words[4].starts_with(focus) && words[4].contains("Enter goes back"));
 }
 
+#[test]
+fn the_merge_dialog_shows_the_ledgers_page_and_then_githubs_part() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = two_machines(dir.path());
+    let mut held = on("server", lane(1, "t", "idle"));
+    held["handoff"] = json!({"handoff": {"commit": "abc1234def"}});
+    app.load(Ok(Snapshot {
+        inbox: vec![on("server", ready(1))],
+        lanes: vec![held],
+        ..Snapshot::default()
+    }));
+    app.tab = Tab::Inbox;
+    press(&mut app, KeyCode::Char('m'));
+    let page = Read::Lane("server".into(), 1);
+    let github = Read::BeforeMerge("o/r#9".into(), "abc1234def".into());
+    let wants = app.wants();
+    assert!(
+        wants.contains(&page) && wants.contains(&github),
+        "{wants:?}"
+    );
+    let shown = |app: &mut App| screen(app, 100, 60).join("\n");
+    assert!(shown(&mut app).contains("Reading what was checked"));
+
+    let ledger = Ledger::open_and_migrate(&dir.path().join("ledger.db")).unwrap();
+    let new = CreateInput {
+        title: "distant".into(),
+        kind: "code".into(),
+        pr_flow: "pr".into(),
+        ..CreateInput::default()
+    };
+    let who = Actor {
+        agent: Some("lane".into()),
+        session: Some("lane".into()),
+    };
+    ledger
+        .work_create(&who, &new, None, false)
+        .unwrap()
+        .unwrap();
+    let evidence = Evidence::beside(&dir.path().join("ledger.db"));
+    let story = ledger.lane_story("1", &ledger.now().unwrap(), &evidence);
+    let mut story = json!(story.unwrap().unwrap());
+    let mut old = story.clone();
+    old.as_object_mut().unwrap().remove("merge_page");
+    app.found(page.clone(), Ok(vec![old]));
+    assert!(shown(&mut app).contains("Its chaperone is older"));
+
+    story["merge_page"]["head"] = json!("abc1234def");
+    app.found(page.clone(), Ok(vec![story.clone()]));
+    let asked = shown(&mut app);
+    for part in [
+        "you merge",
+        "? no review read this change",
+        "? reading GitHub",
+    ] {
+        assert!(asked.contains(part), "no {part}: {asked}");
+    }
+    assert!(!asked.contains("another commit"), "{asked}");
+    let rows = |text: &str| json!([{"mark": "ok", "text": text}]);
+    app.found(github, Ok(vec![rows("12 passed"), rows("none unresolved")]));
+    let read = shown(&mut app);
+    assert!(read.contains("✓ 12 passed") && read.contains("✓ none unresolved"));
+
+    story["merge_page"]["head"] = json!("fff1234def");
+    app.found(page, Ok(vec![story]));
+    assert!(shown(&mut app).contains("handed off another commit"));
+}
+
 /// The Queue tab over laptop and server, `o/both` allowed on both.
 fn two_machines(dir: &Path) -> App {
     let config = "machine = 'laptop'\n[[remote]]\nmachine = 'server'\nssh = 'h'\n\

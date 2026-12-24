@@ -284,6 +284,11 @@ pub enum Cmd {
         /// The work id, or the tracker key in any case (owner/repo#N,
         /// CORE-123): of several lanes on one key, the newest not cancelled
         lane: String,
+        /// Only the page to read before its merge: what changes, what was
+        /// checked and what was not, and who merges; asks GitHub for CI and
+        /// unresolved comments
+        #[arg(long)]
+        merge: bool,
         /// The machine whose lane it is, by its name in machines.toml
         /// (default: this one)
         #[arg(long)]

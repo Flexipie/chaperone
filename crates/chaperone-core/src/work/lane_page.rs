@@ -7,6 +7,7 @@ use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use super::merge_page::{MergePage, merge_page};
 use super::step::{Progress, progress};
 use super::{Handoff, IS_HANDOFF, WorkItem, get_row, handoff_at, is_terminal};
 use crate::backend;
@@ -60,6 +61,9 @@ pub struct LaneStory {
     pub costs: Vec<String>,
     /// `stats`' tokens of the lane, null when it has no usage event.
     pub tokens: Value,
+    /// None in the answer of a chaperone from before it.
+    #[serde(default)]
+    pub merge_page: Option<MergePage>,
     #[serde(flatten)]
     pub page: LanePage,
 }
@@ -166,19 +170,24 @@ impl Ledger {
                 .rev()
                 .filter_map(|h| h.handoff.brief.as_ref())
         };
+        let plan = plan(&tx, id, store)?;
+        let findings = self.lane_findings(id)?;
+        let handoff = page.handoff.as_ref();
+        let before_merge = merge_page(self, store, &item, handoff, plan.as_ref(), &findings)?;
         Ok(Ok(LaneStory {
+            merge_page: Some(before_merge),
             other_lanes,
             progress: progress(&tx, &item, now, page.merged.is_some(), ready)?,
             goal: briefs().map(|b| b.goal.clone()).find(|g| !g.is_empty()),
             ready,
             ready_reason: board.map(|b| b.ready_reason),
-            plan: plan(&tx, id, store)?,
+            plan,
             questions: questions(&tx, id, &handoffs, is_terminal(&item.status))?,
             decisions: briefs()
                 .map(|b| b.decisions.clone())
                 .find(|d| !d.is_empty())
                 .unwrap_or_default(),
-            findings: self.lane_findings(id)?,
+            findings,
             checks: self.lane_checks(id)?,
             costs: backend::lines(self, id)?,
             tokens,

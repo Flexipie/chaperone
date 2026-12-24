@@ -429,7 +429,7 @@ pub fn code_globs(bin: &Path, dir: &Path, deadline: Instant) -> Result<Option<Ba
     let risk = risk.transpose().map_err(bad)?.unwrap_or_default();
     if risk.orchestrator == Tier::High {
         return Err(Error::Invalid(format!(
-            "profile {}: [risk] orchestrator is low or medium: high is always the owner's",
+            "profile {}: [risk] orchestrator is none, low or medium: high is always the owner's",
             found.at()
         )));
     }
