@@ -557,14 +557,14 @@ pub fn record(
     };
     let every = past.items.iter().chain(&items);
     let mut every: Vec<_> = every.map(|i| (i, reason(i))).collect();
-    // One gone copy settles one item, first one with no reason to stay.
+    // One gone copy settles one line, first one with no reason to stay.
     every.sort_by_key(|(_, why)| why.is_some());
     let mut settled = BTreeMap::new();
     for (i, why) in every {
         let now = copies(&read(dir, &i.path).unwrap_or_default(), &i.was);
-        let gone: &mut usize = settled.entry((&i.path, &i.was)).or_default();
-        if now + *gone < i.copies {
-            *gone += 1;
+        let gone: &mut BTreeSet<_> = settled.entry((&i.path, &i.was)).or_default();
+        if gone.contains(&i.line) || now + gone.len() < i.copies {
+            gone.insert(i.line);
             fixed += 1;
         } else if let Some(why) = why {
             let kept_for = Some(cut(&why, BODY_CHARS));

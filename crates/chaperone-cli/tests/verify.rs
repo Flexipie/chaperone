@@ -3666,6 +3666,22 @@ fn cutting_one_of_two_same_comments_leaves_the_other_open() {
 }
 
 #[test]
+fn one_line_listed_twice_is_settled_by_one_fix() {
+    let line = |now: &str| json!({"path": "lib.rs", "line": 1, "quote": "a", "now": now});
+    let twice = json!([line("x"), line("y")]);
+    let lane = tidy_lane(tidied(json!([]), twice, json!([])), "a\nb\n");
+    let out = smoked(&lane);
+    assert_eq!(
+        out["stopped"]["items"].as_array().unwrap().len(),
+        2,
+        "{out}"
+    );
+    script(&lane, &tidied(json!([]), json!([]), json!([])));
+    commit_lib(&lane, "x\nb\n");
+    assert_eq!(smoked(&lane)["stopped"], Value::Null);
+}
+
+#[test]
 fn a_tidy_session_with_no_answer_is_named_and_stops_nothing() {
     let mut runs = tidied(json!([]), json!([]), json!([]));
     runs[1] = json!({"when": "# Tidy: lines", "exit": 1, "stderr": "down"});

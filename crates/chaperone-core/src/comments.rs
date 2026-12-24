@@ -29,7 +29,7 @@ fn code(path: &str, text: &str) -> Option<Vec<String>> {
             let mut n = c.len_utf8();
             if let Some(end) = &string {
                 let raw = rust && end != "\"" || ext == "toml" && end.starts_with('\'');
-                if end == "`" && rest.starts_with("${") && rest.find('`') < rest.find('}') {
+                if end == "`" && rest.starts_with("${") && !closes(&rest[2..]) {
                     // A template in a template, or one whose end is on another line.
                     return None;
                 }
@@ -86,6 +86,11 @@ fn code(path: &str, text: &str) -> Option<Vec<String>> {
     Some(out)
 }
 
+fn closes(rest: &str) -> bool {
+    let end = rest.find(['`', '{', '}', '"', '\'']);
+    end.is_some_and(|i| rest[i..].starts_with('}'))
+}
+
 fn opens(rest: &str, rust: bool, before: Option<char>) -> (Option<String>, Option<usize>) {
     if rust {
         let hashes = rest.bytes().skip(1).take_while(|b| *b == b'#').count();
@@ -130,6 +135,7 @@ mod tests {
                 "const u = 'https://x'; // old\n",
                 "const u = 'https://x'; // new\n\n",
             ),
+            ("a.ts", "q(`a ${b} c`); // x\n", "q(`a ${b} c`);\n"),
             ("a.py", "# a\nx = 1  # b\n", "x = 1\n"),
         ];
         for (path, before, after) in same {
@@ -154,6 +160,11 @@ mod tests {
                 "a.ts",
                 "q(`a ${f(`x // y`)} b`);\n",
                 "q(`a ${f(`x // z`)} b`);\n",
+            ),
+            (
+                "a.ts",
+                "q(`a ${\n  f(`x // y`)\n} b`);\n",
+                "q(`a ${\n  f(`x // z`)\n} b`);\n",
             ),
             ("a.tsx", "<p>a // b</p>\n", "<p>a // c</p>\n"),
             ("a.ts", "q(`\n// x\n`);\n", "q(`\n// y\n`);\n"),
