@@ -135,7 +135,7 @@ impl Ledger {
     }
 
     /// The actor's one decision `about` a thing: a second replays the first.
-    /// `order` goes first among the repo's queued items ([`reorder`]).
+    /// `order` goes first among the repo's queued items, within the places those hold.
     pub fn orchestrator_decide(
         &self,
         actor: &Actor,

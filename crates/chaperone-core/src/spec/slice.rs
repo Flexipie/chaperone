@@ -250,6 +250,7 @@ mod tests {
                 "DROP INDEX events_queue_failed; DROP INDEX events_merged; DROP INDEX events_backlog; DROP INDEX events_dossier; DROP INDEX specs_key;
                  DROP INDEX lanes_source; DROP TABLE queue_items; DROP TABLE queue_limits;
                  DROP TABLE queue_repos; DROP TABLE queue_stops;
+                 DROP INDEX events_orchestrator; DROP TABLE orchestrators;
                  DROP TABLE spec_keys;
                  PRAGMA user_version = 2;",
             )
