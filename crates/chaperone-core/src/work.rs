@@ -583,6 +583,26 @@ impl Ledger {
         })
     }
 
+    /// Drops a blocker [`api_blocked`] finds, by the lane's holder only. A
+    /// `blocked` item is `active` again, on its newest handoff's next action.
+    pub fn work_lift_api_block(&self, actor: &Actor, id: i64) -> Checked<WorkItem> {
+        self.write_lane(actor, id, None, false, |conn, item| {
+            if !api_blocked(item) || !held_by(item, actor) {
+                return Ok(Err(Refusal::InvalidInput(format!(
+                    "work item {id} is not blocked on an API error in this session"
+                ))));
+            }
+            let mut p = Payload::default();
+            put(&mut p.changed, "blocker", &item.blocker, Value::Null);
+            if item.status == "blocked" {
+                put(&mut p.changed, "status", &item.status, "active");
+                let next = latest_handoff(conn, id, "next_action")?;
+                put(&mut p.changed, "next_action", &item.next_action, next);
+            }
+            Ok(Ok(lane_event(EventKind::LaneUpdated, id, p)))
+        })
+    }
+
     /// `update` to cancelled from any non-terminal status, clearing the holder.
     pub fn work_cancel(
         &self,
@@ -1253,10 +1273,14 @@ fn denied(e: Event) -> Refusal {
 /// The commit of the lane's latest handoff, the head a `work update`
 /// names (events.md, folded rows).
 fn latest_commit(conn: &Connection, id: i64) -> Result<Option<String>, LedgerError> {
+    latest_handoff(conn, id, "commit")
+}
+
+fn latest_handoff(conn: &Connection, id: i64, field: &str) -> Result<Option<String>, LedgerError> {
     Ok(conn
         .query_row(
             &format!(
-                "SELECT json_extract(payload_json, '$.handoff.commit') FROM events
+                "SELECT json_extract(payload_json, '$.handoff.{field}') FROM events
                  WHERE lane_id = ?1 AND {IS_HANDOFF} ORDER BY id DESC LIMIT 1"
             ),
             [id],
@@ -1334,6 +1358,13 @@ fn action(kind: EventKind, carries_handoff: bool) -> Option<&'static str> {
 
 pub fn is_terminal(status: &str) -> bool {
     matches!(status, "done" | "cancelled")
+}
+
+/// Its blocker is the `api: <kind>` a turn that ended on an API error left.
+pub fn api_blocked(item: &WorkItem) -> bool {
+    item.blocker
+        .as_deref()
+        .is_some_and(|b| b.starts_with("api: "))
 }
 
 /// The exact (agent, session) pair holds the item.

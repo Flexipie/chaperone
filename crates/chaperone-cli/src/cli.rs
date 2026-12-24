@@ -249,7 +249,8 @@ pub enum HookEvent {
     /// `rate_limit` stop's Claude session id; after `server_error`, prompt the
     /// lane to carry on, twice at most until it moves
     StopFailure,
-    /// Record a prompt typed into the lane as attention `prompted`
+    /// Record a prompt typed into the lane as attention `prompted`; any prompt
+    /// lifts the lane's `api: ` blocker
     Prompt,
     /// The resume `stop-failure` starts, detached: waits, then prompts the
     /// lane unless it moved

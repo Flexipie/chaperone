@@ -90,6 +90,25 @@ impl Lane {
         String::from_utf8(out.stdout).unwrap()
     }
 
+    /// As the dotfiles' `lane-failure.py` does when a turn ends on an API error.
+    fn block(&self, blocker: &str) {
+        let at = self.cli(&["work", "get", "1"])["updated_at"].take();
+        let next = ["--next-action", "tell the lane to continue"];
+        let args = ["work", "update", "1", "--status", "blocked", "--blocker"];
+        let at = ["--expected-updated-at", at.as_str().unwrap()];
+        self.cli(&[&args[..], &[blocker], &next, &at].concat());
+    }
+
+    /// The lane's status, blocker and next action once `prompt` reached it.
+    fn prompted(&self, prompt: &str) -> Value {
+        assert_eq!(
+            self.hook(Some("1"), "prompt", json!({"prompt": prompt})),
+            ""
+        );
+        let item = self.cli(&["work", "get", "1"]);
+        json!([item["status"], item["blocker"], item["next_action"]])
+    }
+
     fn json(&self, event: &str, input: Value) -> Value {
         serde_json::from_str(&self.hook(Some("1"), event, input)).unwrap()
     }
@@ -455,6 +474,71 @@ fn prompt_records_what_was_typed_into_the_lane() {
         stats["data"]["lanes"][0]["attention"],
         json!({"prompted": 7})
     );
+}
+
+/// Any prompt that reaches a lane stopped on an API error lifts the block
+/// (#504), the auto-resume's too, and the inbox lists it again only when the
+/// next turn fails.
+#[test]
+fn a_prompt_lifts_an_api_block() {
+    let lane = Lane::new();
+    let inbox = || lane.cli(&["inbox", "--json"])["items"].clone();
+    let resume = "Chaperone (auto-resume 1/2): your turn ended on server_error. Carry on.";
+    lane.block("api: overloaded");
+    assert_eq!(lane.prompted("go on"), json!(["active", null, null]));
+    let handoff = lane.dir.path().join("handoff.json");
+    let next = json!({"summary": "s", "status": "active", "next_action": "step 4"});
+    std::fs::write(&handoff, next.to_string()).unwrap();
+    lane.cli(&["work", "handoff", "1", handoff.to_str().unwrap()]);
+    for prompt in ["go on", resume, "<task-notification>"] {
+        lane.hook(Some("1"), "stop-failure", json!({"error": "server_error"}));
+        lane.block("api: overloaded");
+        assert_eq!(inbox()[0]["why"], "api: overloaded", "{prompt}");
+        assert_eq!(lane.prompted(prompt), json!(["active", null, "step 4"]));
+        assert_eq!(inbox(), json!([]), "{prompt}");
+    }
+}
+
+/// Another blocker, or a lane another session holds now, keeps its block; a
+/// lane in review loses a left-over one and stays in review.
+#[test]
+fn a_prompt_lifts_no_other_block() {
+    let stays = |b: &str| json!(["blocked", b, "tell the lane to continue"]);
+    for blocker in ["paused by owner", "apis are down"] {
+        let lane = Lane::new();
+        lane.block(blocker);
+        assert_eq!(lane.prompted("go on"), stays(blocker));
+    }
+    let lane = Lane::new();
+    lane.block("api: auth");
+    let at = lane.cli(&["work", "get", "1"])["updated_at"].take();
+    let review = ["work", "update", "1", "--status", "review"];
+    let at = ["--expected-updated-at", at.as_str().unwrap()];
+    lane.cli(&[&review[..], &at].concat());
+    let left = json!(["review", null, "tell the lane to continue"]);
+    assert_eq!(lane.prompted("go on"), left);
+
+    let lane = Lane::new();
+    lane.block("api: auth");
+    lane.cli(&["work", "release", "1"]);
+    assert_eq!(lane.prompted("go on"), stays("api: auth"));
+}
+
+/// The block, written while the resume waits, and its lift are no move of
+/// the lane: the resume still prompts, and two stay the cap.
+#[test]
+fn an_api_block_and_its_lift_keep_the_resume_streak() {
+    let lane = Lane::new();
+    let r = Resumes::new(&lane);
+    for n in 1..=2 {
+        r.stop("server_error", "1", "0");
+        lane.block("api: overloaded");
+        assert_eq!(r.prompts(n, 0.0).len(), n);
+        lane.prompted("Chaperone (auto-resume): carry on.");
+    }
+    r.stop("server_error", "1", "0");
+    lane.block("api: overloaded");
+    assert_eq!(r.prompts(0, 2.5).len(), 2);
 }
 
 /// Silent unless the lane is set and `chaperone` answers with exit 0; its
