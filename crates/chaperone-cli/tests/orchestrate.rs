@@ -6,6 +6,8 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::process::{Command, Output, Stdio};
 
+use chaperone_core::checks::MergedInput;
+use chaperone_core::ledger::{Actor, Ledger};
 use serde_json::{Value, json};
 
 /// `$H/status` is the live agent's; without it none lives. `$H/broken`
@@ -299,7 +301,7 @@ fn a_session_that_keeps_dying_is_started_three_times_an_hour() {
     }
     let out = s.command("owner", &["inbox"]).output().unwrap();
     let inbox = String::from_utf8(out.stdout).unwrap();
-    let line = "not starting  o/r  its orchestrator was started 3 times in an hour";
+    let line = "restarting  o/r  its orchestrator was started 3 times in an hour";
     assert!(inbox.starts_with(line), "{inbox}");
 }
 
@@ -427,7 +429,74 @@ fn its_session_merges_only_through_chaperone() {
 fn off_closes_the_session() {
     let s = Setup::new(1);
     s.on();
-    s.ok("owner", &["orchestrate", "--repo", "o/r", "--off"]);
+    s.ok("owner", &["orchestrate", "--repo", "O/R", "--off"]);
     assert!(!s.path("ws").exists());
     assert_eq!(s.pass(), json!([]));
+}
+
+#[test]
+fn a_lane_that_stops_again_is_judged_again() {
+    let s = Setup::new(1);
+    let stop = || {
+        let stop = ["--type=stopped", "--by=orchestrator", "--note=rate_limit"];
+        s.ok(
+            "lane",
+            &[&["attention", "record", "--work=1"][..], &stop].concat(),
+        );
+        s.judge()
+    };
+    let first = stop();
+    s.on();
+    let decide = ["decide", &first[0], "--why", "w"];
+    s.ok(&s.holder(), &decide);
+    assert!(stop().is_empty(), "nothing happened on the lane since");
+    s.ok("lane", &["work", "claim", "1"]);
+    let second = stop();
+    assert_eq!(second.len(), 1);
+    assert_ne!(second, first);
+
+    s.ok("lane", &["work", "claim", "1"]);
+    let lease = |until: &str| {
+        let sql = "UPDATE lanes SET lease_expires_at = ?1";
+        s.db().execute(sql, [until]).unwrap();
+        s.judge()
+    };
+    let expired = lease("2020-01-01T00:00:00.000Z");
+    assert_ne!(expired, lease("2020-01-02T00:00:00.000Z"));
+}
+
+/// A session killed between its merge and its reason leaves the reason due.
+#[test]
+fn a_merge_waits_for_its_reason() {
+    let s = Setup::new(1);
+    s.on();
+    let at = s.ok("lane", &["work", "get", "1"])["updated_at"].clone();
+    let pr = [
+        "--pr",
+        "o/r#9",
+        "--expected-updated-at",
+        at.as_str().unwrap(),
+    ];
+    s.ok("lane", &[&["work", "update", "1"][..], &pr].concat());
+    let ledger = Ledger::open(&s.path("ledger.db")).unwrap();
+    let holder = s.holder();
+    let actor = Actor {
+        agent: Some("orchestrator".into()),
+        session: holder.split_once('/').map(|(_, session)| session.into()),
+    };
+    let merged = MergedInput {
+        work: 1,
+        pr: "o/r#9".into(),
+        merge_sha: "abc1234".into(),
+        head: "abc1235".into(),
+        merged_at: ledger.now().unwrap(),
+        patch_id: None,
+    };
+    ledger.work_merged(&actor, &merged).unwrap().unwrap();
+    s.unset("status");
+    assert_eq!(s.did(), "started", "though no lane is left");
+    assert_eq!(s.judge(), ["merged:1"]);
+    s.ok(&s.holder(), &["decide", "merged:1", "--why", "docs only"]);
+    assert!(s.judge().is_empty());
+    assert_eq!(s.did(), "idle");
 }

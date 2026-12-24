@@ -105,7 +105,7 @@ pub fn inbox(ledger: &Ledger, as_json: bool) -> Result<Outcome, CliError> {
         let asked = questions.iter().any(|q| q.work_id == lane.item.id);
         if lane.board.as_ref().is_some_and(|b| b.ready) {
             ready.push(lane_row(&lane, "ready", lane.item.pr_ref.as_deref()));
-        } else if let Some((state, why)) = waits(ledger, &lane, asked)? {
+        } else if let Some((state, why, _)) = waits(ledger, &lane, asked)? {
             stuck.push(lane_row(&lane, state, Some(&why)));
         }
     }
@@ -135,12 +135,11 @@ pub fn inbox(ledger: &Ledger, as_json: bool) -> Result<Outcome, CliError> {
     for o in ledger.orchestrators()? {
         if o.starts_too_often() {
             let why = format!(
-                "its orchestrator was started {} times in an hour: see its herdr workspace",
+                "its orchestrator was started {} times in an hour, the most it gets: see its herdr workspace",
                 o.starts
             );
-            let line = format!("not starting  {}  {why}", o.repo);
-            let row =
-                json!({"group": "queue", "state": "not starting", "repo": o.repo, "why": why});
+            let line = format!("restarting  {}  {why}", o.repo);
+            let row = json!({"group": "queue", "state": "restarting", "repo": o.repo, "why": why});
             rows.push((row, line));
         }
     }
@@ -160,30 +159,36 @@ pub(crate) fn unbroken(line: &str) -> String {
 }
 
 /// Why an open lane that is not ready waits for someone. With a question
-/// listed (`asked`), its blocker and `needs you` text only repeat it.
+/// listed (`asked`), its blocker and `needs you` text only repeat it. Last,
+/// what set it waiting: another value when it does so again.
 pub(crate) fn waits(
     ledger: &Ledger,
     lane: &LaneRow,
     asked: bool,
-) -> Result<Option<(&'static str, String)>, CliError> {
+) -> Result<Option<(&'static str, String, String)>, CliError> {
     let w = &lane.item;
     let needs = w.next_action.as_deref().unwrap_or_default();
     let needs = needs.strip_prefix("needs you");
     if w.status == "blocked" && !asked {
         let why = w.blocker.as_deref().or(needs).unwrap_or_default();
-        return Ok(Some(("blocked", why.into())));
+        return Ok(Some(("blocked", why.into(), w.updated_at.clone())));
     }
     if let Some(needs) = needs.filter(|_| !asked) {
         let why = needs.trim_start_matches(':').trim_start();
-        return Ok(Some(("needs you", why.into())));
+        return Ok(Some(("needs you", why.into(), w.updated_at.clone())));
     }
-    if let Some(error) = ledger.stopped(w.id)? {
-        return Ok(Some(("stopped", format!("its turn ended on {error}"))));
+    if let Some((event, error)) = ledger.stopped(w.id)? {
+        let why = format!("its turn ended on {error}");
+        return Ok(Some(("stopped", why, event.to_string())));
     }
     let held = matches!(w.status.as_str(), "claimed" | "active");
     Ok((held && w.lease_state == "expired").then(|| {
         let why = format!("lease expired, no update for {}h", lane.progress.quiet_h);
-        ("stopped", why)
+        (
+            "stopped",
+            why,
+            w.lease_expires_at.clone().unwrap_or_default(),
+        )
     }))
 }
 

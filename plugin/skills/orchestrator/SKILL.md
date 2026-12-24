@@ -35,8 +35,8 @@ Explore agent. `<why>` and `<text>` are one line each, at most 500 characters.
   question:<id> --why "<why it is theirs, and what you recommend>"` passes it on.
 - **`ready:...`**: check that the done-when is met where a user or production would notice, and the
   open findings in the PR body.
-  - All good and "yours to merge": `chaperone merge --work <id>`, then `chaperone decide <id> --why
-    "merged: <why it is safe>"`. Refused because CI still runs: leave it open, you are told again.
+  - All good and "yours to merge": `chaperone merge --work <id>`, then `chaperone decide
+    merged:<work id> --why "<why it is safe>"`. It only joined a merge queue: decide the `ready:` id. Refused because CI still runs: leave it open, you are told again.
     Refused otherwise: decide by what the refusal says.
   - Something a user would meet is missing: `chaperone decide <id> --why "<why>" --tell "<each
     failure, and what fixes it>"`. At most twice per lane, then leave it to the owner.
@@ -44,6 +44,7 @@ Explore agent. `<why>` and `<text>` are one line each, at most 500 characters.
     know>"`. The inbox lists the lane either way.
 - **`stuck:...`**: what gets the lane going, once: `chaperone decide <id> --why "<why>" --tell
   "<what to do>"`. Only the owner can: decide without `--tell`.
+- **`merged:<work id>`**: an earlier session merged it and did not say why. Check why it was safe, then decide.
 - **`queued:...`**: where it belongs among this repo's items: `chaperone decide <id> --why "<why>"
   [--order <key>,<key>,...]`. Order what unblocks other work first, then by the issue's
   priority. Never `queue move`: it moves other repos' items too.

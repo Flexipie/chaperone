@@ -243,8 +243,10 @@ refused, naming `chaperone answer`: that one reaches the lane.
 ledger alone can start again.
 
 - **What it judges.** `brief` lists what is open, each with an id: `question:<id>` (a question to
-  the orchestrator), `ready:<work>:<updated_at>`, `stuck:<work>:<updated_at>` (`inbox`'s blocked,
-  `needs you` and stopped lanes) and `queued:<key>:<added_at>`. A thing is open until the ledger
+  the orchestrator), `ready:<work>:<updated_at>`, `stuck:<work>:<since>` (`inbox`'s blocked,
+  `needs you` and stopped lanes; `<since>` is the lane's `updated_at`, the stop's event or the end of
+  its lease), `merged:<work>` (its session merged the lane, in the last three days, and has not said
+  why) and `queued:<key>:<added_at>`. A thing is open until the ledger
   settles it or `decide` records a decision on it.
 - **The session.** `orchestrate --repo <checkout>` switches a repo on and makes one pass over it;
   `queue run` makes the same pass over every repo switched on, before it starts lanes, and

@@ -186,6 +186,23 @@ impl Ledger {
         holds(self.conn(), actor, by, work)
     }
 
+    /// `repo`'s lanes its orchestrator merged in the last three days and has
+    /// not said why, as (work id, PR).
+    pub fn orchestrator_merges(&self, repo: &str) -> Result<Vec<(i64, String)>, LedgerError> {
+        let mut stmt = self.conn().prepare(&format!(
+            "SELECT lanes.id, json_extract(e.payload_json, '$.pr') FROM events e
+             JOIN lanes ON lanes.id = e.lane_id
+             WHERE e.kind = 'pr.merged' AND e.actor_session LIKE 'orchestrator:%'
+               AND json_extract(e.payload_json, '$.merged_at')
+                 > strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-3 days')
+               AND {LANE_REPO} = ?1 COLLATE NOCASE
+               AND NOT EXISTS (SELECT 1 FROM events
+                 WHERE idempotency_key = 'decided:merged:' || lanes.id)"
+        ))?;
+        let rows = stmt.query_map([repo], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
     /// Whether an orchestrator decided about the thing.
     pub fn orchestrator_decided(&self, about: &str) -> Result<bool, LedgerError> {
         let sql = "SELECT 1 FROM events WHERE idempotency_key = 'decided:' || ?1";

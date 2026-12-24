@@ -47,7 +47,14 @@ struct Brief {
     decisions: Vec<String>,
 }
 
+fn switched_on(ledger: &Ledger, repo: &str) -> Result<Option<Orchestrator>, CliError> {
+    let mut all = ledger.orchestrators()?.into_iter();
+    Ok(all.find(|o| o.repo.eq_ignore_ascii_case(repo)))
+}
+
 fn read(ledger: &Ledger, repo: &str) -> Result<Brief, CliError> {
+    let on = switched_on(ledger, repo)?;
+    let repo = on.as_ref().map_or(repo, |o| &o.repo);
     let queue = ledger.queue()?;
     let ours = |r: &str| r.eq_ignore_ascii_case(repo);
     let running = queue.running.iter();
@@ -107,10 +114,16 @@ fn read(ledger: &Ledger, repo: &str) -> Result<Brief, CliError> {
             );
             let id = format!("ready:{}:{}", w.id, w.updated_at);
             thing(id, &lane_row(&lane, "ready", Some(&why)).1)?;
-        } else if let Some((state, why)) = waits(ledger, &lane, asked)? {
-            let id = format!("stuck:{}:{}", w.id, w.updated_at);
+        } else if let Some((state, why, since)) = waits(ledger, &lane, asked)? {
+            let id = format!("stuck:{}:{since}", w.id);
             thing(id, &lane_row(&lane, state, Some(&why)).1)?;
         }
+    }
+    for (work, pr) in ledger.orchestrator_merges(repo)? {
+        thing(
+            format!("merged:{work}"),
+            &format!("you merged {pr}: say why"),
+        )?;
     }
     let mut queued = Vec::new();
     for item in queue.items.iter().filter(|i| ours(&i.repo)) {
@@ -143,10 +156,9 @@ fn read(ledger: &Ledger, repo: &str) -> Result<Brief, CliError> {
     decisions.extend(decided.map(|d| format!("{}  {}  {}", d.at, d.about, d.why)));
     decisions.sort_by(|a, b| b.cmp(a));
     decisions.truncate(DECISIONS);
-    let mut all = ledger.orchestrators()?.into_iter();
     Ok(Brief {
         repo: repo.into(),
-        session: all.find(|o| ours(&o.repo)).and_then(|o| o.session),
+        session: on.as_ref().and_then(|o| o.session.clone()),
         judge: things,
         owner,
         lanes,
@@ -197,14 +209,14 @@ pub fn run(
     let actor = or_owner(actor);
     let checkout = std::fs::canonicalize(&repo).ok().filter(|p| p.is_dir());
     let repo = resolve_repo(repo)?;
+    let on = switched_on(ledger, &repo)?;
+    let repo = on.as_ref().map_or(repo, |o| o.repo.clone());
     if off {
         let _held = lock_orchestrators(db)??;
         ledger.orchestrator_switch(&actor, &repo, None)??;
         close(&repo).map_err(CliError::Internal)?;
         return one(json!({ "repo": repo, "did": "switched off" }));
     }
-    let on = ledger.orchestrators()?.into_iter();
-    let on = on.into_iter().find(|o| o.repo.eq_ignore_ascii_case(&repo));
     let known = on.as_ref().map(|o| o.path.clone());
     let path = checkout.map(|p| p.to_string_lossy().into_owned()).or(known);
     let queued = || Ok::<_, CliError>(ledger.queue()?.repos.remove(&repo.to_lowercase()));
@@ -265,7 +277,7 @@ fn tend_one(
 ) -> Result<(&'static str, String), CliError> {
     let brief = read(ledger, &o.repo)?;
     let open = &brief.judge;
-    if brief.lanes.is_empty() && brief.queue.is_empty() {
+    if brief.lanes.is_empty() && brief.queue.is_empty() && open.is_empty() {
         let why = "no lanes and nothing queued";
         if let Some(session) = &o.session {
             ledger.orchestrator_end(actor, &o.repo, session, why)??;
