@@ -486,7 +486,7 @@ fn a_start_that_may_still_come_is_left_to_the_next_run() {
 const NAMES: [&str; 2] = ["DAISY_AGENT", "DAISY_SESSION"];
 const MARKERS: [&str; 2] = ["CHAPERONE_WORK", "CHAPERONE_ORCHESTRATOR"];
 
-/// The writes a person types, in an order where each may run.
+/// Ordered so each write runs after the writes it depends on.
 fn typed(checkout: &str) -> [Vec<&str>; 10] {
     [
         vec!["on", checkout],
@@ -503,7 +503,6 @@ fn typed(checkout: &str) -> [Vec<&str>; 10] {
 }
 
 impl Machine {
-    /// `queue <args>` with no names and no marker but those in `envs`.
     fn bare(&self, args: &[&str], envs: &[(&str, &str)]) -> Output {
         let mut cmd = self.command(&[&["queue"], args].concat());
         for var in NAMES.into_iter().chain(MARKERS) {
@@ -512,7 +511,6 @@ impl Machine {
         cmd.envs(envs.iter().copied()).output().unwrap()
     }
 
-    /// Who wrote each event after `id`, as `agent/session`.
     fn writers(&self, id: i64) -> Vec<(i64, String)> {
         let db = rusqlite::Connection::open(self.path("ledger.db")).unwrap();
         let sql = "SELECT id, actor_agent || '/' || actor_session FROM events WHERE id > ?1";

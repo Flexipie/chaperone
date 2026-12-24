@@ -634,8 +634,7 @@ pub struct ActorArgs {
 }
 
 impl ActorArgs {
-    /// `resolve`, or the owner when neither names anyone in a plain shell. A
-    /// lane's or an orchestrator's session that lost its names stays no one.
+    /// A spawned session that lost its names is refused, never the owner.
     pub fn or_owner(&self) -> Actor {
         let spawned = SESSION_MARKERS
             .iter()
