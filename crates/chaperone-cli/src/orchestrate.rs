@@ -121,7 +121,7 @@ fn read(ledger: &Ledger, repo: &str) -> Result<Brief, CliError> {
     }
     for (work, pr) in ledger.orchestrator_merges(repo)? {
         thing(
-            format!("merged:{work}"),
+            format!("merged:{work}:{pr}"),
             &format!("you merged {pr}: say why"),
         )?;
     }

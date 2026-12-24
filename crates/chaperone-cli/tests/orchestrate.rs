@@ -449,8 +449,12 @@ fn a_lane_that_stops_again_is_judged_again() {
     s.on();
     let decide = ["decide", &first[0], "--why", "w"];
     s.ok(&s.holder(), &decide);
-    assert!(stop().is_empty(), "nothing happened on the lane since");
-    s.ok("lane", &["work", "claim", "1"]);
+    assert!(stop().is_empty(), "the same stop, recorded twice");
+    let prompted = ["--type=prompted", "--by=orchestrator"];
+    s.ok(
+        "lane",
+        &[&["attention", "record", "--work=1"][..], &prompted].concat(),
+    );
     let second = stop();
     assert_eq!(second.len(), 1);
     assert_ne!(second, first);
@@ -470,33 +474,36 @@ fn a_lane_that_stops_again_is_judged_again() {
 fn a_merge_waits_for_its_reason() {
     let s = Setup::new(1);
     s.on();
-    let at = s.ok("lane", &["work", "get", "1"])["updated_at"].clone();
-    let pr = [
-        "--pr",
-        "o/r#9",
-        "--expected-updated-at",
-        at.as_str().unwrap(),
-    ];
-    s.ok("lane", &[&["work", "update", "1"][..], &pr].concat());
     let ledger = Ledger::open(&s.path("ledger.db")).unwrap();
-    let holder = s.holder();
-    let actor = Actor {
-        agent: Some("orchestrator".into()),
-        session: holder.split_once('/').map(|(_, session)| session.into()),
+    let merge = |pr: &str| {
+        let at = s.ok("lane", &["work", "get", "1"])["updated_at"].clone();
+        let at = ["--expected-updated-at", at.as_str().unwrap()];
+        s.ok(
+            "lane",
+            &[&["work", "update", "1", "--pr", pr][..], &at].concat(),
+        );
+        let holder = s.holder();
+        let actor = Actor {
+            agent: Some("orchestrator".into()),
+            session: holder.split_once('/').map(|(_, session)| session.into()),
+        };
+        let merged = MergedInput {
+            work: 1,
+            pr: pr.into(),
+            merge_sha: "abc1234".into(),
+            head: "abc1235".into(),
+            merged_at: ledger.now().unwrap(),
+            patch_id: None,
+        };
+        ledger.work_merged(&actor, &merged).unwrap().unwrap();
     };
-    let merged = MergedInput {
-        work: 1,
-        pr: "o/r#9".into(),
-        merge_sha: "abc1234".into(),
-        head: "abc1235".into(),
-        merged_at: ledger.now().unwrap(),
-        patch_id: None,
-    };
-    ledger.work_merged(&actor, &merged).unwrap().unwrap();
+    merge("o/r#9");
     s.unset("status");
     assert_eq!(s.did(), "started", "though no lane is left");
-    assert_eq!(s.judge(), ["merged:1"]);
-    s.ok(&s.holder(), &["decide", "merged:1", "--why", "docs only"]);
+    assert_eq!(s.judge(), ["merged:1:o/r#9"]);
+    let decide = ["decide", "merged:1:o/r#9", "--why", "docs only"];
+    s.ok(&s.holder(), &decide);
     assert!(s.judge().is_empty());
-    assert_eq!(s.did(), "idle");
+    merge("o/r#10");
+    assert_eq!(s.judge(), ["merged:1:o/r#10"], "the lane's next PR");
 }

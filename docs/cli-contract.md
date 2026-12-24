@@ -245,7 +245,7 @@ ledger alone can start again.
 - **What it judges.** `brief` lists what is open, each with an id: `question:<id>` (a question to
   the orchestrator), `ready:<work>:<updated_at>`, `stuck:<work>:<since>` (`inbox`'s blocked,
   `needs you` and stopped lanes; `<since>` is the lane's `updated_at`, the stop's event or the end of
-  its lease), `merged:<work>` (its session merged the lane, in the last three days, and has not said
+  its lease), `merged:<work>:<pr>` (its session merged the lane, in the last three days, and has not said
   why) and `queued:<key>:<added_at>`. A thing is open until the ledger
   settles it or `decide` records a decision on it.
 - **The session.** `orchestrate --repo <checkout>` switches a repo on and makes one pass over it;
@@ -1266,8 +1266,8 @@ run instead. A lane may open or edit its PR with gh when `pr open` will not; it 
 `pull_request`. `stop` also blocks once (never with `stop_hook_active`) when the newest handoff is ready and
 the branch tip, read as a ready handoff reads it, is not its commit. On a done lane it blocks once, naming the first `queued` item on the lane's spec and lane key by `lane_pos` (none for a lane with no lane key), and tells the agent to branch fresh off the base and invoke `chaperone:lane` for it (#393: spawn prompts a lane with several keys for its first only). After printing its answer, `stop` records the lane session's tokens, every turn, so the lane never has to: `usage report --work <lane>`'s write, on its own writable open, reading only the folder of the hook's `transcript_path` (that session's project folder, its sessions matched by first `cwd` as always, and their subagents), since reading every transcript under `~/.claude` can pass the hook's 10 s timeout. It waits at most 5 s for it (a busy ledger is left, with whole events written, and the next turn adds the rest). Without a `transcript_path` it records nothing, any error is ignored, and with `DAISY_CLI_READONLY=1` it skips this write and stays a read. `stop-failure` records
 `attention.recorded` type `stopped`, by `orchestrator`, its note the hook's `error`, as
-`$DAISY_AGENT` and `$DAISY_SESSION`; a repeat with nothing new on the lane replays, as `attention
-record` without a key does. After a `server_error` (Claude Code's kind for a 5xx, a 529 overloaded and
+`$DAISY_AGENT` and `$DAISY_SESSION`; a repeat with no other event on the lane since (a prompt or an
+answer counts) replays. After a `server_error` (Claude Code's kind for a 5xx, a 529 overloaded and
 a network failure such as ENOTFOUND or ECONNRESET) or `overloaded`, on a lane this agent and
 session hold on an active lease, it resumes the lane (#415), at most twice per streak: the
 `nudged` attentions since the lane's newest fact event (a gate's, as the derived attention key

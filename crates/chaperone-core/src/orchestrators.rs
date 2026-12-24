@@ -197,7 +197,8 @@ impl Ledger {
                  > strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-3 days')
                AND {LANE_REPO} = ?1 COLLATE NOCASE
                AND NOT EXISTS (SELECT 1 FROM events
-                 WHERE idempotency_key = 'decided:merged:' || lanes.id)"
+                 WHERE idempotency_key = 'decided:merged:' || lanes.id || ':'
+                   || json_extract(e.payload_json, '$.pr'))"
         ))?;
         let rows = stmt.query_map([repo], |r| Ok((r.get(0)?, r.get(1)?)))?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
