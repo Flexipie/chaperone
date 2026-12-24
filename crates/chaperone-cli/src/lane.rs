@@ -60,6 +60,9 @@ fn page(s: &LaneStory) -> String {
         ),
     );
     line("status", w.status.clone());
+    if let Some(check) = &s.progress.running_check {
+        line("working", format!("its {check} is running"));
+    }
     let blocker = w.blocker.as_ref().filter(|_| w.status == "blocked");
     for (name, value) in [
         ("ready", s.ready_reason.as_ref()),

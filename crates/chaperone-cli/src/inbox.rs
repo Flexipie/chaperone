@@ -2,18 +2,23 @@
 //! of what needs the owner, and the one answer, prompted into the lane.
 
 use std::ffi::OsStr;
+use std::path::Path;
 
 use chaperone_core::checks::{AskInput, AttentionInput, line_break};
 use chaperone_core::ledger::{Actor, Ledger};
 use chaperone_core::merge::prompt_agent;
 use chaperone_core::questions::Question;
-use chaperone_core::work::LaneRow;
+use chaperone_core::queue::Elsewhere;
+use chaperone_core::work::{LaneRow, WorkItem};
 use serde_json::{Value, json};
 
+use crate::cleanup;
 use crate::cli::{ActorArgs, AskArgs};
 use crate::lanes::herdr_agents;
 use crate::machines::{INBOX, Machines};
+use crate::orchestrate;
 use crate::output::{CliError, Meta, Outcome};
+use crate::queue::Others;
 use crate::work::{items, one, value};
 
 /// The order rows are listed in.
@@ -110,13 +115,15 @@ fn tell(ledger: &Ledger, id: i64, work: i64) -> Result<(), String> {
 
 pub fn inbox(
     ledger: &Ledger,
+    db: &Path,
     machines: &Machines,
     as_json: bool,
     live: bool,
     meta: &mut Meta,
 ) -> Result<Outcome, CliError> {
     let others = machines.ask(INBOX, live);
-    let mut rows = rows(ledger)?;
+    let queues = Others::read(ledger, false, |view| machines.last(view, None))?;
+    let mut rows = rows(ledger, db, &queues.held())?;
     let unread = machines.add(&mut rows, others);
     sort(&mut rows);
     if as_json {
@@ -148,7 +155,7 @@ pub fn inbox(
 }
 
 /// This ledger's rows.
-pub fn rows(ledger: &Ledger) -> Result<Vec<Value>, CliError> {
+pub fn rows(ledger: &Ledger, db: &Path, held: &Elsewhere) -> Result<Vec<Value>, CliError> {
     let mut questions = ledger.questions(None)?;
     questions.retain(|q| q.answer.as_ref().is_none_or(|a| a.unread));
     let mut rows = Vec::new();
@@ -163,10 +170,24 @@ pub fn rows(ledger: &Ledger) -> Result<Vec<Value>, CliError> {
             rows.push(lane_row(&lane, state, Some(&why)));
         }
     }
+    for left in cleanup::kept(db)? {
+        let id = left["work_id"].as_i64().unwrap_or_default();
+        let Ok(w) = ledger.work_get(id, &ledger.now()?)? else {
+            continue;
+        };
+        if w.status == "done" {
+            let why = format!(
+                "{} ({})",
+                left["why"].as_str().unwrap_or_default(),
+                left["worktree"].as_str().unwrap_or_default()
+            );
+            rows.push(item_row(&w, "not cleaned up", &why));
+        }
+    }
     for q in questions {
         rows.push(question_row(&q)?);
     }
-    for stop in ledger.queue()?.stops {
+    for stop in ledger.queue_with(held)?.stops {
         let mut row = value(&stop)?;
         row["group"] = json!("queue");
         row["state"] = json!("not starting");
@@ -181,6 +202,12 @@ pub fn rows(ledger: &Ledger) -> Result<Vec<Value>, CliError> {
             let row = json!({"group": "queue", "state": "restarting", "repo": o.repo, "why": why});
             rows.push(row);
         }
+    }
+    for (repo, _) in orchestrate::unwatched(ledger, held)? {
+        let why = "nobody looks at its queued items: `chaperone orchestrate --repo <its checkout>` \
+                   starts an orchestrator";
+        let state = "no orchestrator";
+        rows.push(json!({"group": "queue", "state": state, "repo": repo, "why": why}));
     }
     Ok(rows)
 }
@@ -222,6 +249,7 @@ pub(crate) fn waits(
         return Ok(Some(("stopped", why, at)));
     }
     let held = matches!(w.status.as_str(), "claimed" | "active");
+    let held = held && lane.progress.running_check.is_none();
     Ok((held && w.lease_state == "expired").then(|| {
         let why = format!("lease expired, no update for {}h", lane.progress.quiet_h);
         (
@@ -233,10 +261,13 @@ pub(crate) fn waits(
 }
 
 pub(crate) fn lane_row(lane: &LaneRow, state: &str, why: Option<&str>) -> Value {
-    let w = &lane.item;
+    item_row(&lane.item, state, why.unwrap_or_default())
+}
+
+fn item_row(w: &WorkItem, state: &str, why: &str) -> Value {
     let group = if state == "ready" { state } else { "blocked" };
     json!({
-        "group": group, "state": state, "why": why.unwrap_or_default(), "work_id": w.id,
+        "group": group, "state": state, "why": why, "work_id": w.id,
         "key": w.source_id, "repo": w.repo_slug, "title": w.title, "pr": w.pr_ref,
     })
 }

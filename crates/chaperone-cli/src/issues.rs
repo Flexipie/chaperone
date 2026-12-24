@@ -7,6 +7,7 @@ use std::time::{Duration, Instant};
 use chaperone_core::child;
 use chaperone_core::cursor::Page;
 use chaperone_core::ledger::Ledger;
+use chaperone_core::queue::Elsewhere;
 use chaperone_core::work::{issue_key_ok, pr_ref_ok, repo_slug_ok};
 use chaperone_graph::{REPO_PROFILE, profile_text};
 use serde_json::{Value, json};
@@ -229,7 +230,7 @@ pub fn run(
             details: None,
         }));
     }
-    let mut queue = queue::rows(ledger)?;
+    let mut queue = queue::rows(ledger, &Elsewhere::default())?;
     let others = machines.add(&mut queue, machines.ask(QUEUE, false));
     let lanes = ledger.lanes(&ledger.now()?, false, None)?;
     let mut lanes = lanes::rows(ledger, &lanes, None, &Value::Null)?;

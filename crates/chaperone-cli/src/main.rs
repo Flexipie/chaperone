@@ -2,6 +2,7 @@
 //! (docs/cli-contract.md), so a skill switches by changing the binary path.
 
 mod checks;
+mod cleanup;
 mod cli;
 mod doctor;
 mod eval;
@@ -98,7 +99,7 @@ fn run(cli: Cli, text: bool, meta: &mut Meta) -> Result<Outcome, CliError> {
                 json!({ "path": path, "schema_version": SCHEMA_VERSION }),
             ))
         }
-        Cmd::Work(cmd) => work::run(&Ledger::open(&path)?, cmd, meta, cli.format),
+        Cmd::Work(cmd) => work::run(&Ledger::open(&path)?, &path, cmd, meta, cli.format),
         Cmd::Queue { machine, cmd } => {
             let machines = Machines::load(&path)?;
             queue::run(&Ledger::open(&path)?, &path, &machines, machine, cmd, meta)
@@ -112,9 +113,12 @@ fn run(cli: Cli, text: bool, meta: &mut Meta) -> Result<Outcome, CliError> {
             let (ledger, typed) = (Ledger::open(&path)?, search.unwrap_or_default());
             issues::run(&ledger, &machines, repo, &typed, limit as usize, meta)
         }
-        Cmd::Draft { repo, text, file } => {
-            orchestrate::draft(&Machines::load(&path)?, repo, text, file.as_deref())
-        }
+        Cmd::Draft {
+            repo,
+            text,
+            file,
+            start,
+        } => orchestrate::draft(&path, repo, text, file.as_deref(), start),
         Cmd::Spec(cmd) => spec::run(&Ledger::open(&path)?, cmd, meta),
         Cmd::Check(cmd) => checks::check(&Ledger::open(&path)?, &path, cmd),
         Cmd::Lanes { all, repo, live } => {
@@ -195,7 +199,7 @@ fn run(cli: Cli, text: bool, meta: &mut Meta) -> Result<Outcome, CliError> {
         Cmd::Ask(args) => inbox::ask(&Ledger::open(&path)?, args),
         Cmd::Inbox { json, live } => {
             let machines = Machines::load(&path)?;
-            inbox::inbox(&Ledger::open(&path)?, &machines, json, live, meta)
+            inbox::inbox(&Ledger::open(&path)?, &path, &machines, json, live, meta)
         }
         Cmd::Answer {
             id,
@@ -211,7 +215,10 @@ fn run(cli: Cli, text: bool, meta: &mut Meta) -> Result<Outcome, CliError> {
             Machines::load(&path)?.reread(&view, &args);
             Ok(Outcome::Written)
         }
-        Cmd::Brief { repo, json } => orchestrate::brief(&Ledger::open(&path)?, repo, json),
+        Cmd::Brief { repo, json } => {
+            let machines = Machines::load(&path)?;
+            orchestrate::brief(&Ledger::open(&path)?, &machines, repo, json)
+        }
         Cmd::Orchestrate {
             repo,
             max_context,

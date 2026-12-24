@@ -23,7 +23,7 @@ impl Setup {
         let s = Setup {
             dir: tempfile::tempdir().unwrap(),
         };
-        for (name, body) in [("daisy", DAISY), ("gh", GH)] {
+        for (name, body) in [("daisy", DAISY), ("gh", GH), ("herdr", "exit 1")] {
             s.set(name, &format!("#!/bin/sh\n{body}\n"));
             let mode = PermissionsExt::from_mode(0o755);
             std::fs::set_permissions(s.path(name), mode).unwrap();

@@ -10,7 +10,7 @@ use ratatui::widgets::{Block, BorderType, Clear, Widget};
 use serde_json::Value;
 
 use super::app::{Act, App, Dialog, Issue, KEYS, New, Step, Tab, lane_id, needs_owner, repo_name};
-use super::data::{REPOS, age, count, short, str, until};
+use super::data::{REPOS, age, checks_itself, count, short, str, until, works};
 use super::theme::{ACCENT, BAD, BOLD, DIM, GOOD, NEEDS, Theme, spinner};
 use crate::inbox::span;
 
@@ -1021,7 +1021,7 @@ impl Ui<'_> {
                     ("?", NEEDS, "asks you a question"),
                     ("✓", GOOD, "ready to merge"),
                     ("!", BAD, "blocked or nearly used up"),
-                    (spinner(app.frame), ACCENT, "its agent is working"),
+                    (spinner(app.frame), ACCENT, "its agent or check is working"),
                     ("○", Color::Reset, "idle, or not known"),
                     ("▸", GOOD, "starts next"),
                     ("·", Color::Reset, "waits in the queue"),
@@ -1139,13 +1139,26 @@ impl Ui<'_> {
                             let why = format!("{} is not switched on{on}, so they wait", new.repo);
                             out.field("Then", &why);
                         }
+                        let off = app.is_off(new);
+                        if off {
+                            out.field("", "Its orchestrator is switched off");
+                        }
                         out.gap();
                         out.0
                             .push(Line::styled("A label to group them by, or none", DIM));
                         field = Some(out.input(&new.text, new.at));
                         (
                             format!("Send to the queue{}", on(app, &new.machine)),
-                            &[(Act::Confirm, "↵", "send"), (Act::Cancel, "esc", "back")],
+                            match off {
+                                true => &[
+                                    (Act::Confirm, "↵", "send"),
+                                    (Act::Write, "ctrl-t", "send and switch it on"),
+                                    (Act::Cancel, "esc", "back"),
+                                ],
+                                false => {
+                                    &[(Act::Confirm, "↵", "send"), (Act::Cancel, "esc", "back")]
+                                }
+                            },
                         )
                     }
                     Step::Write => {
@@ -1157,7 +1170,16 @@ impl Ui<'_> {
                         field = Some(out.input(&new.text, new.at));
                         (
                             format!("New work in {}{}", new.repo, on(app, &new.machine)),
-                            &[(Act::Confirm, "↵", "send"), (Act::Cancel, "esc", "back")],
+                            match app.opens_orchestrator() {
+                                true => &[
+                                    (Act::Write, "ctrl-t", "start one in Herdr and send it this"),
+                                    (Act::Confirm, "↵", "send again"),
+                                    (Act::Cancel, "esc", "back"),
+                                ],
+                                false => {
+                                    &[(Act::Confirm, "↵", "send"), (Act::Cancel, "esc", "back")]
+                                }
+                            },
                         )
                     }
                 }
@@ -1446,6 +1468,9 @@ fn facts(out: &mut Prose, s: &LaneStory, lane: Option<&Value>) {
         "Step",
         &format!("{}{round}, last active {last}", s.progress.step),
     );
+    if let Some(check) = &s.progress.running_check {
+        out.field("Working", &format!("its {check} is running"));
+    }
     out.field("Repo", &or(&w.repo_slug));
     out.field("PR", &or(&w.pr_ref));
     if let Some(at) = &s.page.merged_at {
@@ -1564,12 +1589,11 @@ fn plan(out: &mut Prose, s: &LaneStory) {
 }
 
 fn state(waiting: Option<&Value>, lane: Option<&Value>, frame: usize) -> (&'static str, Style) {
-    let agent = lane.map_or("", |l| str(l, "agent"));
     match waiting.map(|r| (str(r, "group"), needs_owner(r))) {
         Some(("question", true)) => ("?", BOLD.fg(NEEDS)),
         Some(("ready", _)) => ("✓", BOLD.fg(GOOD)),
         Some(("blocked" | "queue", _)) => ("!", BOLD.fg(BAD)),
-        _ if agent == "working" => (spinner(frame), Style::new().fg(ACCENT)),
+        _ if lane.is_some_and(works) => (spinner(frame), Style::new().fg(ACCENT)),
         Some(_) => ("?", DIM),
         None => ("○", DIM),
     }
@@ -1652,6 +1676,8 @@ fn state_name(row: &Value) -> &'static str {
         "stopped" => "Stopped",
         "not starting" => "Not started",
         "restarting" => "Restarting",
+        "not cleaned up" => "Not cleaned up",
+        "no orchestrator" => "Not open",
         _ => "Needs you",
     }
 }
@@ -1663,7 +1689,9 @@ fn group(row: &Value) -> &'static str {
         ("question", _) => "Answered, not yet read",
         ("ready", _) => "Ready to merge",
         ("queue", "restarting") => "Orchestrator restarting",
+        ("queue", "no orchestrator") => "No orchestrator",
         ("queue", _) => "Queue stopped",
+        (_, "not cleaned up") => "Merged, not cleaned up",
         _ => "Stuck",
     }
 }
@@ -1704,6 +1732,9 @@ fn asks(row: &Value) -> &str {
 fn waits_for<'a>(row: &'a Value, waiting: Option<&'a Value>) -> &'a str {
     if let Some(waiting) = waiting.filter(|w| w["group"] == "blocked" || w["state"] == "open") {
         return asks(waiting);
+    }
+    if checks_itself(row) {
+        return str(row, "why");
     }
     let next = str(row, "next_action");
     let lower = next.to_lowercase();

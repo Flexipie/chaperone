@@ -77,7 +77,8 @@ pub enum Cmd {
     /// Hand new work to the repo's orchestrator session on this machine, in
     /// your words: it drafts the issues in its terminal and files none before
     /// the owner says yes there. Refused, with the text in the error's
-    /// `details`, while that session is not open or not waiting for a prompt
+    /// `details`, while that session is not waiting for a prompt, or not open
+    /// and there is no --start
     Draft {
         /// owner/name or a path to its checkout
         #[arg(long)]
@@ -88,6 +89,10 @@ pub enum Cmd {
         /// A file with the text, at most 64 KiB
         #[arg(long, conflicts_with = "text")]
         file: Option<PathBuf>,
+        /// When that session is not open, switch the repo on as `orchestrate`
+        /// does and start one with the text in its first prompt
+        #[arg(long)]
+        start: bool,
     },
     #[command(subcommand)]
     Spec(SpecCmd),
@@ -122,7 +127,7 @@ pub enum Cmd {
         #[arg(long)]
         live: bool,
     },
-    /// What `inbox`, `lanes` and `queue list` leave running for the next call
+    /// What the commands that go by kept readings leave running for the next call
     #[command(hide = true)]
     RereadMachines {
         view: String,
@@ -150,9 +155,9 @@ pub enum Cmd {
     },
     /// The one page an orchestrator starts from, of one repo: what waits for
     /// its judgement (each with the id `decide` takes), the owner's open
-    /// questions, the lanes, the queue, the limits and the newest decisions.
-    /// At most 20 lines each, and how many more. From the ledger alone.
-    /// Read-only
+    /// questions, the lanes, the queue, the other machines' lanes and queues
+    /// as last read, the limits and the newest decisions. At most 20 lines
+    /// each, and how many more. Read-only
     Brief {
         /// owner/name or a path to its checkout
         #[arg(long)]
@@ -166,18 +171,21 @@ pub enum Cmd {
     /// it while the repo has lanes or queued items, wakes it when something
     /// new waits for its judgement, and replaces it when it is gone, past
     /// --max-context, or still busy an hour after its last prompt with
-    /// something open. The first call switches the repo on; from then on each
-    /// `queue run` does the same. Run by hand it starts one without work too. None is on until this is run
+    /// something open. The first call switches the repo on, as `queue add`
+    /// does; from then on each `queue run` does the same. Run by hand it starts
+    /// one without work too
     Orchestrate {
         /// A path to the repo's checkout, or owner/name once it is switched
-        /// on here or by `queue on`
+        /// on here or by `queue on`, or open in herdr
         #[arg(long)]
         repo: String,
         /// Replace the session once its context holds more tokens than this
         /// (default: as it was, at first 150000)
         #[arg(long, value_name = "TOKENS")]
         max_context: Option<u32>,
-        /// Switch the repo off and close the session's pane, nothing else
+        /// Switch the repo off and close the session's pane, nothing else.
+        /// It stays off until this is run without --off, or `queue add
+        /// --orchestrator` or `draft --start`
         #[arg(long, conflicts_with = "max_context")]
         off: bool,
         #[command(flatten)]
@@ -797,8 +805,10 @@ pub enum WorkCmd {
     /// The item's ledger, oldest first
     Events { id: i64 },
     /// Record that one of the item's PRs merged (for /merge). On v21 it
-    /// asks GitHub. The same PR again replays and writes nothing. The owner
-    /// may name a PR from another branch, and it becomes the item's
+    /// asks GitHub, then the item is done, or its agent told while it runs, as
+    /// `merge` does, unless the caller holds it. The same PR again replays and
+    /// tells no one twice. The owner may name a PR from another branch, and it
+    /// becomes the item's
     Merged {
         id: i64,
         /// owner/repo#N, a PR the item has held (on v21, from its branch)
@@ -823,7 +833,10 @@ pub enum WorkCmd {
     /// open item with a PR, one gh call each: a merged PR as `work merged`
     /// records it, then done, or its agent told while it runs, as `merge`
     /// does. Open PRs are left; closed ones listed. Skips an item the caller
-    /// holds. `queue run` and the open terminal UI do this by themselves, at
+    /// holds. Then the herdr workspace, worktree and branch of each item done
+    /// after its merge are removed, when the worktree is clean and at the merged
+    /// head, no one is in the workspace and the repo's profile does not have
+    /// `[lanes] cleanup = false`; `inbox` lists those left alone. `queue run` and the open terminal UI do this by themselves, at
     /// most once in 5 minutes between them
     SweepMerged {
         #[command(flatten)]
@@ -1407,7 +1420,9 @@ pub struct LabelArgs {
 #[derive(Subcommand, Debug)]
 pub enum QueueCmd {
     /// Put an issue at the end of the queue. Refused when it is in the queue
-    /// or a lane has it
+    /// or a lane has it. A repo with no orchestrator gets one, as
+    /// `orchestrate` starts it, without this waiting for it: `inbox` shows a
+    /// repo that has none
     Add {
         /// owner/repo#N, or a tracker key (TEAM-123)
         key: String,
@@ -1425,6 +1440,10 @@ pub enum QueueCmd {
         /// The CLI that runs the lane, not you: see --actor-agent
         #[arg(long, value_parser = PossibleValuesParser::new(AGENTS))]
         agent: Option<String>,
+        /// Open the repo's orchestrator also when `orchestrate --off` switched
+        /// it off
+        #[arg(long)]
+        orchestrator: bool,
         /// Run the real write and roll it back; meta.dry_run is true
         #[arg(long)]
         dry_run: bool,
@@ -1439,7 +1458,7 @@ pub enum QueueCmd {
         live: bool,
     },
     /// What `queue run` would start now, in order, and what stops it:
-    /// {start, running, limits, repos, paused, stopped, stops}. A lane is
+    /// {start, waiting, running, limits, repos, paused, stopped, stops}. A lane is
     /// running from its claim until it is merged, done or cancelled. With no
     /// machine limit set nothing may start. Starts nothing
     Next,
@@ -1448,7 +1467,8 @@ pub enum QueueCmd {
     /// time is a conflict (exit 4). A start that fails is tried once more, by
     /// the next run. First it records the merges GitHub made, as `work
     /// sweep-merged` does, unless that ran by itself in the last 5 minutes,
-    /// then does what `orchestrate` does for each repo switched on there
+    /// then does what `orchestrate` does for each repo switched on there or
+    /// with queued items, but not for one switched off
     Run {
         #[command(flatten)]
         actor: ActorArgs,

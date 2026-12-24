@@ -391,9 +391,9 @@ ledger v9) `queue.switched` folds into `queue_repos` (a repo) and the `paused` r
 
 | Kind | Command | Payload |
 | --- | --- | --- |
-| `orchestrator.switched` | `orchestrate` | `repo`, `on`; when on also `path` (its checkout) and `max_context` (tokens) |
-| `orchestrator.started` | `orchestrate`, `queue run` | `repo`, `session` (the new one), `replaces` (the session that held the lease, or null), `why` |
-| `orchestrator.woken` | `orchestrate`, `queue run` | `repo`, `session`, `told` (the ids open when it was prompted) |
+| `orchestrator.switched` | `orchestrate`, `queue run`, `draft --start` | `repo`, `on`; when on also `path` (its checkout) and `max_context` (tokens) |
+| `orchestrator.started` | `orchestrate`, `queue run`, `draft --start` | `repo`, `session` (the new one), `replaces` (the session that held the lease, or null), `why` |
+| `orchestrator.woken` | `orchestrate`, `queue run`, `draft --start` | `repo`, `session`, `told` (the ids open when it was prompted) |
 | `orchestrator.ended` | `orchestrate`, `queue run`, `hook stop` | `repo`, `session`, `why` (the repo has no work, or the context passed `max_context`) |
 | `orchestrator.decided` | `decide` | `repo`, `session`, `about` (the id `brief` shows), `why`, `order` (the queued keys put first, or empty) |
 

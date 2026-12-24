@@ -1,6 +1,7 @@
 //! What the screen shows, read as the commands read it, and the writes it
 //! asks for.
 
+use std::collections::BTreeSet;
 use std::ffi::OsStr;
 use std::os::unix::process::CommandExt;
 use std::path::Path;
@@ -19,6 +20,7 @@ use serde_json::{Value, json};
 use crate::cli::ActorArgs;
 use crate::machines::{INBOX, LANES, Machines, QUEUE, View};
 use crate::output::{CliError, ErrorBody, Outcome};
+use crate::queue::Others;
 use crate::{checks, inbox, issues, lanes, orchestrate, plans, work};
 
 const REREAD_MACHINES: Duration = Duration::from_secs(30);
@@ -140,10 +142,12 @@ pub fn snapshot(
         let read = machines.add(rows, machines.last(view, None));
         read.unwrap_or_default()
     };
-    let mut inbox = inbox::rows(ledger)?;
+    let held = Others::read(ledger, false, |view| machines.last(view, None))?.held();
+    let mut inbox = inbox::rows(ledger, db, &held)?;
     let inbox_read = add(&mut inbox, INBOX);
     inbox::sort(&mut inbox);
-    let mut state = json!(ledger.queue()?);
+    let mut state = json!(ledger.queue_with(&held)?);
+    state["orchestrators_off"] = json!(ledger.orchestrators_off()?);
     let mut queue = match state["items"].take() {
         Value::Array(items) => items,
         _ => Vec::new(),
@@ -275,11 +279,13 @@ pub enum Job {
         repo: String,
         keys: Vec<String>,
         label: Option<String>,
+        orchestrator: bool,
     },
     Write {
         machine: Option<String>,
         repo: String,
         text: String,
+        start: bool,
     },
     Move {
         machine: Option<String>,
@@ -370,11 +376,18 @@ impl Job {
                 repo,
                 keys,
                 label,
+                orchestrator,
             } => {
                 let to = queue("queue add", machine)?;
                 (to.machines.may_run(&repo, to.name())).map_err(said)?;
                 let label_arg = label.as_ref().map(|l| format!("--label={l}"));
                 let (mut sent, mut refused) = (0, Vec::new());
+                let mut unchecked = BTreeSet::new();
+                let others = Others::for_add(&to.ledger, &to.machines, to.name(), |view| {
+                    to.machines.last(view, None)
+                });
+                let others = others.map_err(said)?;
+                let target = to.name().unwrap_or(&to.machines.machine);
                 for key in &keys {
                     let add = QueueAdd {
                         key: key.clone(),
@@ -384,8 +397,17 @@ impl Job {
                     };
                     let mut words = vec!["add", key, "--repo", &repo];
                     words.extend(label_arg.as_deref());
-                    match to.write(&words, |l, who| l.queue_add(who, &add, false)) {
-                        Ok(()) => sent += 1,
+                    words.extend(orchestrator.then_some("--orchestrator"));
+                    let free = others.refuse_taken(target, key);
+                    let done = free.and_then(|not| {
+                        to.write(&words, |l, who| l.queue_add(who, &add, false))?;
+                        Ok(not)
+                    });
+                    match done {
+                        Ok(not) => {
+                            sent += 1;
+                            unchecked.extend(not);
+                        }
                         Err(e) => {
                             let e = ErrorBody::from_cli(&e);
                             refused.push(e.message);
@@ -395,7 +417,16 @@ impl Job {
                         }
                     }
                 }
-                let on = to.done();
+                if sent > 0 && to.machines.remote(to.name()).map_err(said)?.is_none() {
+                    let named = (&*repo, None);
+                    let held = others.held();
+                    let _ = orchestrate::open_for_queue(&to.ledger, db, named, orchestrator, &held);
+                }
+                let mut on = to.done();
+                if !unchecked.is_empty() {
+                    let unchecked: Vec<String> = unchecked.into_iter().collect();
+                    on += &format!(" (not checked: {})", unchecked.join("; "));
+                }
                 match (sent, refused.join("; ")) {
                     (0, why) => Err(why),
                     (_, why) if !why.is_empty() => Ok(format!(
@@ -410,13 +441,19 @@ impl Job {
                 machine,
                 repo,
                 text,
+                start,
             } => {
                 if read_only {
                     return Err(said(CliError::ReadOnly("write to the orchestrator")));
                 }
                 let machines = Machines::load(db).map_err(said)?;
                 match machines.remote(machine.as_deref()).map_err(said)? {
-                    Some(remote) => drop(remote.tell(&repo, &text).map_err(said)?),
+                    Some(remote) => drop(remote.tell(&repo, &text, start).map_err(said)?),
+                    None if start => {
+                        let ledger = open("write to the orchestrator")?;
+                        orchestrate::start_with(&ledger, db, &owner.or_owner(), repo, &text)
+                            .map_err(said)?;
+                    }
                     None => tell_orchestrator(&lanes::herdr_agents()?.0, &repo, &text)?,
                 }
                 Ok(
@@ -528,14 +565,20 @@ fn as_actor<'a>(mut args: Vec<&'a str>, agent: &'a str, who: &'a Actor) -> Vec<S
     args.into_iter().map(String::from).collect()
 }
 
-/// Prompts the repo's orchestrator session (#491) with the owner's line.
-pub fn tell_orchestrator(agents: &Value, repo: &str, text: &str) -> Result<(), String> {
+/// How [`tell_orchestrator`]'s refusal starts when there is no session to tell.
+pub const NONE_OPEN: &str = "No orchestrator of ";
+
+pub fn orchestrator_agent<'a>(agents: &'a Value, repo: &str) -> Option<&'a Value> {
     let name = orchestrate::agent_name(repo);
     let mut all = agents.as_array().into_iter().flatten();
-    match all.find(|a| a["name"] == name.as_str()) {
+    all.find(|a| a["name"] == name.as_str())
+}
+
+pub fn tell_orchestrator(agents: &Value, repo: &str, text: &str) -> Result<(), String> {
+    match orchestrator_agent(agents, repo) {
         None => {
             return Err(format!(
-                "No orchestrator of {repo} is open in Herdr: \
+                "{NONE_OPEN}{repo} is open in Herdr: \
                  `chaperone orchestrate --repo <path to its checkout>` starts one"
             ));
         }
@@ -547,13 +590,25 @@ pub fn tell_orchestrator(agents: &Value, repo: &str, text: &str) -> Result<(), S
             ));
         }
     }
-    let prompt = format!(
+    let name = orchestrate::agent_name(repo);
+    prompt_agent(OsStr::new("herdr"), &name, &owner_asks(repo, text))
+}
+
+pub fn owner_asks(repo: &str, text: &str) -> String {
+    format!(
         "The owner asks for new work in {repo}: {text}\n\
          Draft the issue or issues it needs and show them here. File none until the owner says \
          yes in this terminal; then file all of those first, and add each with `chaperone queue add` \
          last."
-    );
-    prompt_agent(OsStr::new("herdr"), &name, &prompt)
+    )
+}
+
+pub fn checks_itself(row: &Value) -> bool {
+    row["lane"] == "working" && row["running_check"].is_string()
+}
+
+pub fn works(row: &Value) -> bool {
+    row["agent"] == "working" || checks_itself(row)
 }
 
 pub fn str<'a>(row: &'a Value, field: &str) -> &'a str {

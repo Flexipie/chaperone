@@ -15,6 +15,7 @@ use chaperone_core::ledger::Refusal;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
+use crate::inbox::span;
 use crate::output::{CODES, CliError, ErrorBody};
 
 /// Set for the chaperone run over ssh: it asks no further machine.
@@ -26,6 +27,8 @@ const READ_TIMEOUT: Duration = Duration::from_secs(20);
 const WRITE_TIMEOUT: Duration = Duration::from_secs(60);
 /// Longer than the gh and herdr calls of one `merge` may take together.
 const MERGE_TIMEOUT: Duration = Duration::from_secs(240);
+/// Longer than herdr may take to open an orchestrator's session.
+const START_TIMEOUT: Duration = Duration::from_secs(240);
 const ANSWER_CAP: usize = 16 << 20;
 
 #[derive(Debug, Default, Deserialize)]
@@ -70,6 +73,7 @@ pub type View<'a> = (&'a str, &'a [&'a str]);
 pub const INBOX: View = ("inbox", &["inbox", "--json"]);
 pub const LANES: View = ("lanes", &["lanes"]);
 pub const QUEUE: View = ("queue", &["queue", "list"]);
+pub const ALL_LANES: View = ("lanes-all", &["lanes", "--all"]);
 
 /// Every other machine's rows, being read.
 pub struct Asked(Vec<(String, JoinHandle<Read>)>);
@@ -227,10 +231,25 @@ impl Machines {
     /// Names this machine on its own `rows` and adds the others'. Returns what
     /// [`Asked::join`] does.
     pub fn add(&self, rows: &mut Vec<Value>, others: Asked) -> Option<Value> {
-        mark(rows, &self.machine, None);
+        self.mark_own(rows);
         let (others, read) = others.join();
         rows.extend(others);
         read
+    }
+
+    pub fn mark_own(&self, rows: &mut [Value]) {
+        mark(rows, &self.machine, None);
+    }
+}
+
+pub fn unread(fresh: &Value) -> Option<String> {
+    let last = fresh["age_secs"].as_u64();
+    let last = last.map(|secs| format!("last read {} ago", span(secs)));
+    match (fresh["error"].as_str(), last) {
+        _ if fresh["status"] == "fresh" => None,
+        (Some(why), last) => Some(format!("{why}; {}", last.unwrap_or("never read".into()))),
+        (None, None) => Some("never read".into()),
+        (None, Some(_)) => None,
     }
 }
 
@@ -238,7 +257,7 @@ impl Asked {
     /// The rows, each with its `machine` and, when they are not from now,
     /// their `age_secs`; and each machine's `source_freshness` entry, None
     /// when there is no other machine.
-    fn join(self) -> (Vec<Value>, Option<Value>) {
+    pub fn join(self) -> (Vec<Value>, Option<Value>) {
         let (mut rows, mut freshness) = (Vec::new(), json!({}));
         for (name, read) in self.0 {
             let (mut found, fresh) = read.join().unwrap_or_else(|_| {
@@ -278,10 +297,15 @@ impl Remote {
         self.call(args, MERGE_TIMEOUT, unknown)
     }
 
-    pub fn tell(&self, repo: &str, text: &str) -> Result<Value, CliError> {
-        let args = ["draft", "--repo", repo, "--", text].map(String::from);
+    pub fn tell(&self, repo: &str, text: &str, start: bool) -> Result<Value, CliError> {
+        let (start, limit) = match start {
+            true => (&["--start"][..], START_TIMEOUT),
+            false => (&[][..], WRITE_TIMEOUT),
+        };
+        let args = [&["draft", "--repo", repo], start, &["--", text]].concat();
+        let args: Vec<String> = args.into_iter().map(String::from).collect();
         let unknown = ". Whether its orchestrator got the text is not known: look there first";
-        self.call(&args, WRITE_TIMEOUT, unknown)
+        self.call(&args, limit, unknown)
     }
 
     pub fn herdr(&self, pane: Option<&str>, workspace: &str) -> Command {
