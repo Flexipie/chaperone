@@ -1005,7 +1005,7 @@ worktree before anything runs (a diff or patch-id git cannot give is refused, `i
 nothing written), three lines of context and submodule pointer changes shown whatever its diff
 config or `GIT_DIFF_OPTS`, and any change to the lane's diff, whitespace or a file mode
 included, gives a new one. A commit whose only change since the lane's newest complete review is a merge of the base with no
-conflict and no edit (its `--remerge-diff` is empty) keeps that review's `patch_id`, though the base changed the lines around the lane's (#524). A commit that already has it
+conflict and no edit (its `--remerge-diff` is empty, read in the harness's checkout, where no merge driver of the lane's clone runs) keeps that review's `patch_id`, though the base changed the lines around the lane's (#524). A commit that already has it
 replays it, so flipping between commits of a tree appends nothing after the first carry. Else,
 on a pipeline whose `[limits]` holds `review_rounds` (v21: 3, 1 or more), a lane that already
 has that many fresh reviews (complete harness reviews numbered `round`, not carried; one from

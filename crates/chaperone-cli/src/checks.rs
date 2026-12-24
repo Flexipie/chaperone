@@ -2422,7 +2422,7 @@ fn run_review(ledger: &Ledger, db: &Path, work: i64, actor: &Actor) -> Result<Ou
     let notes = notes(&wt)?.map(|n| n.text);
     plan.require(pipeline, &required, bar.as_deref(), notes.as_deref());
     plan.not_needed = not_needed;
-    insert_patch_id(ledger, &wt, &base, &mut input)?;
+    insert_patch_id(ledger, db, &wt, &base, &mut input)?;
     let lean = review::lean(pipeline);
     if lean {
         let lines = after_review_lines(ledger, &wt, work, (&base, &files), &input.head)?;
@@ -2754,20 +2754,30 @@ pub(crate) fn extra_lenses(
 }
 
 /// What moved around the lane's lines is not the lane's change, so a clean merge of the base
-/// keeps the reviewed `patch_id`.
+/// keeps the reviewed `patch_id`. Merged again in the harness's checkout: a merge driver of the
+/// lane's clone would hide a conflict.
 fn insert_patch_id(
     ledger: &Ledger,
+    db: &Path,
     wt: &Path,
     base: &str,
     input: &mut RunInput,
 ) -> Result<(), CliError> {
-    let base = merge_base(wt, base, &input.head)?;
-    if let Some((last, id)) = ledger.reviewed_patch(input.work)?
-        && (last == input.head
-            || remerge(wt, &last, &base, &input.head)?.is_some_and(|diff| diff.is_empty()))
-    {
-        input.fields.insert("patch_id".into(), json!(id));
-        return Ok(());
+    let (work, head) = (input.work, input.head.clone());
+    let base = merge_base(wt, base, &head)?;
+    if let Some((last, id)) = ledger.reviewed_patch(work)? {
+        let merged = || -> Result<bool, CliError> {
+            if !ancestor(wt, &last, &head) || ancestor(wt, &base, &last) {
+                return Ok(false);
+            }
+            let checkout = lane_checkout(db, wt, work, &head, Instant::now() + CHECKOUT_TIMEOUT)?;
+            let diff = remerge(&checkout.dir, &last, &base, &head)?;
+            Ok(diff.is_some_and(|diff| diff.is_empty()))
+        };
+        if last == head || merged()? {
+            input.fields.insert("patch_id".into(), json!(id));
+            return Ok(());
+        }
     }
     let deadline = Instant::now() + RUN_TIMEOUT;
     let id = git::patch_id(
@@ -2839,7 +2849,7 @@ fn run_verdict(ledger: &Ledger, db: &Path, work: i64, actor: &Actor) -> Result<O
         )??);
     };
     let key = (&*pipeline.hash, attempts);
-    insert_patch_id(ledger, &wt, &base, &mut input)?;
+    insert_patch_id(ledger, db, &wt, &base, &mut input)?;
     if let Some(stored) = verdict::replay(ledger, actor, &mut input, key, &harness)?? {
         return one(stored);
     }

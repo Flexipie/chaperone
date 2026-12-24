@@ -1540,8 +1540,8 @@ fn a_clean_merge_of_lines_beside_the_lanes_carries_the_review() {
         git(&lane.wt, &["checkout", "-q", "main"], &[]);
         git(
             &lane.wt,
-            &["add", "near.rs"],
-            &[("near.rs", text.as_bytes())],
+            &["add", "near.rs", "other.rs"],
+            &[("near.rs", text.as_bytes()), ("other.rs", text.as_bytes())],
         );
         git(&lane.wt, &["commit", "-qm", "main moves"], &[]);
         let to = ["update-ref", "refs/remotes/origin/main", "HEAD"];
@@ -1577,6 +1577,12 @@ fn a_clean_merge_of_lines_beside_the_lanes_carries_the_review() {
     git(&lane.wt, &amend, &[("near.rs", edit.as_bytes())]);
     assert_eq!(review()["carried_from"], Value::Null);
     assert!(lane.sessions() > sessions);
+
+    git(&lane.wt, &["config", "merge.mine.driver", "true"], &[]);
+    let attributes = lane.wt.join(".git/info/attributes");
+    std::fs::write(attributes, "near.rs merge=mine\n").unwrap();
+    main(near("THEIRS", "AGAIN", "MAIN"));
+    assert_eq!(review()["carried_from"], Value::Null);
 }
 
 /// On v21 a rebase onto a newer main that keeps the lane's patch-id
