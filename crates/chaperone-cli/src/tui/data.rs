@@ -15,20 +15,28 @@ use chaperone_core::work::LaneStory;
 use serde_json::Value;
 
 use crate::cli::ActorArgs;
+use crate::machines::{INBOX, LANES, Machines, QUEUE};
 use crate::output::{CliError, ErrorBody, Outcome};
 use crate::{checks, inbox, lanes, work};
 
+const REREAD_MACHINES: Duration = Duration::from_secs(30);
 const LOOK_FOR_WRITES: Duration = Duration::from_millis(400);
 const REREAD_FOR_LEASES: Duration = Duration::from_secs(30);
 const LOOK_FOR_AGENTS: Duration = Duration::from_secs(3);
 const LOOK_FOR_SWEEPS: Duration = Duration::from_secs(30);
 const CLI_TIMEOUT: Duration = Duration::from_secs(10);
 
+#[derive(Default)]
 pub struct Snapshot {
     /// `chaperone inbox --json`'s rows.
     pub inbox: Vec<Value>,
     /// `chaperone lanes`' rows, less the lanes done or not started.
     pub lanes: Vec<Value>,
+    /// `chaperone queue list`'s rows.
+    pub queue: Vec<Value>,
+    /// `source_freshness.machines` of each of the three, null with no other
+    /// machine.
+    pub read: [Value; 3],
     pub page: Option<(i64, Result<Box<LaneStory>, String>)>,
 }
 
@@ -39,17 +47,21 @@ pub enum Want {
 
 pub fn follow(
     ledger: &Ledger,
+    machines: &Machines,
     db: &Path,
     wanted: &Receiver<Want>,
     send: impl Fn(Result<Snapshot, String>) -> bool,
 ) {
     let (mut page, mut agents) = (None, None);
     let (mut seen, mut read) = (None, Instant::now());
+    let mut others = None;
     loop {
         let before_read = ledger.data_version().ok();
-        if before_read.is_none() || seen != before_read || read.elapsed() > REREAD_FOR_LEASES {
-            (seen, read) = (before_read, Instant::now());
-            let snapshot = snapshot(ledger, db, page, agents.as_deref());
+        let kept = machines.version();
+        let wrote = before_read.is_none() || seen != before_read || others != kept;
+        if wrote || read.elapsed() > REREAD_FOR_LEASES {
+            (seen, others, read) = (before_read, kept, Instant::now());
+            let snapshot = snapshot(ledger, machines, db, page, agents.as_deref());
             if !send(snapshot.map_err(|e| ErrorBody::from_cli(&e).message)) {
                 return;
             }
@@ -109,21 +121,29 @@ pub fn keep_swept(db: &Path) {
 
 pub fn snapshot(
     ledger: &Ledger,
+    machines: &Machines,
     db: &Path,
     page: Option<i64>,
     agents: Option<&[Value]>,
 ) -> Result<Snapshot, CliError> {
     let now = ledger.now()?;
-    let inbox = match inbox::inbox(ledger, true)? {
-        Outcome::Page(page) => page.items,
-        _ => Vec::new(),
+    let add = |rows: &mut Vec<Value>, view| {
+        let read = machines.add(rows, machines.last(view, None));
+        read.unwrap_or_default()
     };
+    let mut inbox = inbox::rows(ledger)?;
+    let inbox_read = add(&mut inbox, INBOX);
+    inbox::sort(&mut inbox);
+    let mut queue = crate::queue::rows(ledger)?;
+    let queue_read = add(&mut queue, QUEUE);
     let mut lanes = lanes::rows(
         ledger,
         &ledger.lanes(&now, false, None)?,
         agents,
         &Value::Null,
     )?;
+    let lanes_read = add(&mut lanes, LANES);
+    lanes::sort(&mut lanes);
     lanes.retain(|l| !matches!(l["lane"].as_str(), Some("done" | "queued")));
     lanes.sort_by_key(|l| str(l, "repo").to_lowercase());
     let page = page.map(|id| {
@@ -134,7 +154,13 @@ pub fn snapshot(
         };
         (id, story)
     });
-    Ok(Snapshot { inbox, lanes, page })
+    Ok(Snapshot {
+        inbox,
+        lanes,
+        queue,
+        read: [inbox_read, lanes_read, queue_read],
+        page,
+    })
 }
 
 /// This machine's host name without its domain, `-` when it cannot be read.
@@ -143,9 +169,23 @@ pub fn machine() -> String {
     name.map_or("-".into(), |n| n.trim().to_string())
 }
 
+/// Keeps the other machines' readings new while the screen is open.
+pub fn follow_machines(machines: &Machines) {
+    loop {
+        thread::scope(|s| {
+            for (view, args) in [INBOX, LANES, QUEUE] {
+                let args: Vec<String> = args.iter().map(|a| a.to_string()).collect();
+                s.spawn(move || machines.reread(view, &args));
+            }
+        });
+        thread::sleep(REREAD_MACHINES);
+    }
+}
+
 #[derive(Debug, PartialEq)]
 pub enum Job {
     Answer {
+        machine: Option<String>,
         id: i64,
         text: String,
     },
@@ -171,9 +211,11 @@ impl Job {
             _ => Value::Null,
         };
         match self {
-            Job::Answer { id, text } => {
+            Job::Answer { machine, id, text } => {
                 let ledger = open("answer")?;
-                let out = inbox::answer(&ledger, id, &text, None, owner).map_err(said)?;
+                let machines = Machines::load(db).map_err(said)?;
+                let out = inbox::answer(&ledger, &machines, (machine, id), &text, None, owner)
+                    .map_err(said)?;
                 Ok(match one(out)["tell_error"].as_str() {
                     None => "Answered, and the lane was told".into(),
                     Some(why) => format!("Answered, not yet read: {why}"),

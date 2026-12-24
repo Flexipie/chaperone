@@ -10,6 +10,7 @@ mod hook;
 mod inbox;
 mod lane;
 mod lanes;
+mod machines;
 mod orchestrate;
 mod output;
 mod plans;
@@ -33,6 +34,7 @@ use clap::{CommandFactory, FromArgMatches};
 use serde_json::json;
 
 use cli::{Cli, Cmd, EvidenceCmd, Format, PipelineCmd, PrCmd, ReviewCmd, SlotCmd};
+use machines::Machines;
 use output::{CliError, Meta, Outcome};
 
 fn main() {
@@ -96,11 +98,16 @@ fn run(cli: Cli, text: bool, meta: &mut Meta) -> Result<Outcome, CliError> {
             ))
         }
         Cmd::Work(cmd) => work::run(&Ledger::open(&path)?, cmd, meta, cli.format),
-        Cmd::Queue(cmd) => queue::run(&Ledger::open(&path)?, &path, cmd, meta),
+        Cmd::Queue { machine, cmd } => {
+            let machines = Machines::load(&path)?;
+            queue::run(&Ledger::open(&path)?, &path, &machines, machine, cmd, meta)
+        }
         Cmd::Spec(cmd) => spec::run(&Ledger::open(&path)?, cmd, meta),
         Cmd::Check(cmd) => checks::check(&Ledger::open(&path)?, &path, cmd),
         Cmd::Lanes { all, repo, live } => {
-            lanes::run(&Ledger::open(&path)?, all, repo.as_deref(), live, meta)
+            let machines = Machines::load(&path)?;
+            let ledger = Ledger::open(&path)?;
+            lanes::run(&ledger, &machines, all, repo.as_deref(), live, meta)
         }
         Cmd::Lane { lane } => lane::run(&Ledger::open(&path)?, &path, &lane, text),
         Cmd::Plans {
@@ -162,13 +169,24 @@ fn run(cli: Cli, text: bool, meta: &mut Meta) -> Result<Outcome, CliError> {
         Cmd::Usage(cmd) => checks::usage(&Ledger::open(&path)?, cmd),
         Cmd::Attention(cmd) => checks::attention(&Ledger::open(&path)?, cmd),
         Cmd::Ask(args) => inbox::ask(&Ledger::open(&path)?, args),
-        Cmd::Inbox { json } => inbox::inbox(&Ledger::open(&path)?, json),
+        Cmd::Inbox { json, live } => {
+            let machines = Machines::load(&path)?;
+            inbox::inbox(&Ledger::open(&path)?, &machines, json, live, meta)
+        }
         Cmd::Answer {
             id,
             text,
             by,
             actor,
-        } => inbox::answer(&Ledger::open(&path)?, id, &text, by.as_deref(), &actor),
+        } => {
+            let machines = Machines::load(&path)?;
+            let by = by.as_deref();
+            inbox::answer(&Ledger::open(&path)?, &machines, id, &text, by, &actor)
+        }
+        Cmd::RereadMachines { view, args } => {
+            Machines::load(&path)?.reread(&view, &args);
+            Ok(Outcome::Written)
+        }
         Cmd::Brief { repo, json } => orchestrate::brief(&Ledger::open(&path)?, repo, json),
         Cmd::Orchestrate {
             repo,

@@ -15,7 +15,7 @@ use serde_json::{Value, json};
 
 use crate::checks::refuse;
 use crate::cli::ActorArgs;
-use crate::inbox::{lane_row, question_line, unbroken, waits};
+use crate::inbox::{lane_row, line, question_row, unbroken, waits};
 use crate::lanes::herdr_agents;
 use crate::output::{CliError, ErrorBody, Outcome};
 use crate::work::{one, resolve_repo, value};
@@ -84,8 +84,8 @@ fn read(ledger: &Ledger, repo: &str) -> Result<Brief, CliError> {
         .collect();
     for q in &questions {
         match q.to.as_str() {
-            "owner" => owner.push(question_line(q)),
-            _ => thing(format!("question:{}", q.id), &question_line(q))?,
+            "owner" => owner.push(line(&question_row(q)?, "")),
+            _ => thing(format!("question:{}", q.id), &line(&question_row(q)?, ""))?,
         }
     }
     let mut lanes = Vec::new();
@@ -95,7 +95,10 @@ fn read(ledger: &Ledger, repo: &str) -> Result<Brief, CliError> {
             continue;
         }
         let next = w.next_action.as_deref().unwrap_or_default();
-        lanes.push(lane_row(&lane, &format!("work {}  {}", w.id, w.status), Some(next)).1);
+        lanes.push(line(
+            &lane_row(&lane, &format!("work {}  {}", w.id, w.status), Some(next)),
+            "",
+        ));
         let asked = questions.iter().any(|q| q.work_id == w.id);
         if let Some(board) = lane.board.as_ref().filter(|b| b.ready) {
             let handed = board
@@ -113,10 +116,10 @@ fn read(ledger: &Ledger, repo: &str) -> Result<Brief, CliError> {
                 risk.tier.name()
             );
             let id = format!("ready:{}:{}", w.id, w.updated_at);
-            thing(id, &lane_row(&lane, "ready", Some(&why)).1)?;
+            thing(id, &line(&lane_row(&lane, "ready", Some(&why)), ""))?;
         } else if let Some((state, why, since)) = waits(ledger, &lane, asked)? {
             let id = format!("stuck:{}:{since}", w.id);
-            thing(id, &lane_row(&lane, state, Some(&why)).1)?;
+            thing(id, &line(&lane_row(&lane, state, Some(&why)), ""))?;
         }
     }
     for (work, pr) in ledger.orchestrator_merges(repo)? {
@@ -478,7 +481,7 @@ pub fn decide(
         // hook if it is busy, however often this is run.
         let asked = value(ledger.attention_record(&who, &asked)??)?;
         let id = asked["event_id"].as_i64().unwrap_or_default();
-        crate::inbox::answer(ledger, id, &tell, None, actor)?;
+        crate::inbox::answer_here(ledger, id, &tell, None, actor)?;
     }
     one(ledger.orchestrator_decide(&who, &o.repo, about, why, order)??)
 }

@@ -12,8 +12,12 @@ use serde_json::{Value, json};
 
 use crate::cli::{ActorArgs, AskArgs};
 use crate::lanes::herdr_agents;
-use crate::output::{CliError, Outcome};
+use crate::machines::{INBOX, Machines};
+use crate::output::{CliError, Meta, Outcome};
 use crate::work::{items, one, value};
+
+/// The order rows are listed in.
+const GROUPS: &[&str] = &["question", "ready", "blocked", "queue"];
 
 pub fn ask(ledger: &Ledger, args: AskArgs) -> Result<Outcome, CliError> {
     let input = AttentionInput {
@@ -34,6 +38,32 @@ pub fn ask(ledger: &Ledger, args: AskArgs) -> Result<Outcome, CliError> {
 }
 
 pub fn answer(
+    ledger: &Ledger,
+    machines: &Machines,
+    (machine, id): (Option<String>, i64),
+    text: &str,
+    by: Option<&str>,
+    actor: &ActorArgs,
+) -> Result<Outcome, CliError> {
+    if let Some(remote) = machines.remote(machine.as_deref())? {
+        let actor = actor.or_owner();
+        let mut args = vec!["answer".into()];
+        for (flag, value) in [
+            ("--agent", actor.agent.as_deref()),
+            ("--session", actor.session.as_deref()),
+            ("--by", by),
+        ] {
+            args.extend(value.map(|v| format!("{flag}={v}")));
+        }
+        args.extend(["--".into(), id.to_string(), text.into()]);
+        let answered = remote.write(&args)?;
+        let _ = machines.refresh(INBOX);
+        return Ok(Outcome::One(answered));
+    }
+    answer_here(ledger, id, text, by, actor)
+}
+
+pub fn answer_here(
     ledger: &Ledger,
     id: i64,
     text: &str,
@@ -78,44 +108,69 @@ fn tell(ledger: &Ledger, id: i64, work: i64) -> Result<(), String> {
     }
 }
 
-pub fn inbox(ledger: &Ledger, as_json: bool) -> Result<Outcome, CliError> {
+pub fn inbox(
+    ledger: &Ledger,
+    machines: &Machines,
+    as_json: bool,
+    live: bool,
+    meta: &mut Meta,
+) -> Result<Outcome, CliError> {
+    let others = machines.ask(INBOX, live);
+    let mut rows = rows(ledger)?;
+    let unread = machines.add(&mut rows, others);
+    sort(&mut rows);
+    if as_json {
+        meta.source_freshness = unread.map(|m| json!({ "machines": m }));
+        return items(rows);
+    }
+    let mut lines: Vec<String> = rows.iter().map(|r| line(r, &machines.machine)).collect();
+    let mut all_read = true;
+    let mut notes = Vec::new();
+    for (name, m) in unread.iter().flat_map(Value::as_object).flatten() {
+        if m["status"] == "fresh" {
+            continue;
+        }
+        let error = m["error"].as_str();
+        all_read &= error.is_none() && m["age_secs"].is_u64();
+        let state = error.map_or("last read", |_| "not read");
+        let rows = match m["age_secs"].as_u64() {
+            Some(secs) => format!("its rows are from {} ago", span(secs)),
+            None => "it was never read".into(),
+        };
+        let why = error.unwrap_or("being read again, --live waits for it");
+        notes.push(format!("{state}  {name}  {rows}  {why}"));
+    }
+    if lines.is_empty() && all_read {
+        lines.push("nothing needs you".into());
+    }
+    lines.extend(notes);
+    Ok(Outcome::Lines(lines.iter().map(|l| unbroken(l)).collect()))
+}
+
+/// This ledger's rows.
+pub fn rows(ledger: &Ledger) -> Result<Vec<Value>, CliError> {
     let mut questions = ledger.questions(None)?;
     questions.retain(|q| q.answer.as_ref().is_none_or(|a| a.unread));
-    questions.sort_by_key(|q| (q.answer.is_some(), q.to != "owner"));
-    let (mut ready, mut stuck) = (Vec::new(), Vec::new());
+    let mut rows = Vec::new();
     for lane in ledger.lanes(&ledger.now()?, false, None)? {
         if lane.merged_at.is_some() {
             continue;
         }
         let asked = questions.iter().any(|q| q.work_id == lane.item.id);
         if lane.board.as_ref().is_some_and(|b| b.ready) {
-            ready.push(lane_row(&lane, "ready", lane.item.pr_ref.as_deref()));
+            rows.push(lane_row(&lane, "ready", lane.item.pr_ref.as_deref()));
         } else if let Some((state, why, _)) = waits(ledger, &lane, asked)? {
-            stuck.push(lane_row(&lane, state, Some(&why)));
+            rows.push(lane_row(&lane, state, Some(&why)));
         }
     }
-    let mut rows = Vec::new();
     for q in questions {
-        let state = match q.answer {
-            Some(_) => "answered, not yet read",
-            None => "open",
-        };
-        let line = question_line(&q);
-        let mut row = value(q)?;
-        row["group"] = json!("question");
-        row["state"] = json!(state);
-        rows.push((row, line));
+        rows.push(question_row(&q)?);
     }
-    rows.extend(ready);
-    rows.extend(stuck);
     for stop in ledger.queue()?.stops {
-        let of = stop.key.as_ref().or(stop.repo.as_ref());
-        let of = of.map_or("the queue", String::as_str);
-        let line = format!("not starting  {of}  {}", stop.why);
         let mut row = value(&stop)?;
         row["group"] = json!("queue");
         row["state"] = json!("not starting");
-        rows.push((row, line));
+        rows.push(row);
     }
     for o in ledger.orchestrators()? {
         if o.starts_too_often() {
@@ -123,19 +178,19 @@ pub fn inbox(ledger: &Ledger, as_json: bool) -> Result<Outcome, CliError> {
                 "its orchestrator was started {} times in an hour, the most it gets: see its herdr workspace",
                 o.starts
             );
-            let line = format!("restarting  {}  {why}", o.repo);
             let row = json!({"group": "queue", "state": "restarting", "repo": o.repo, "why": why});
-            rows.push((row, line));
+            rows.push(row);
         }
     }
-    if as_json {
-        return items(rows.into_iter().map(|(row, _)| row).collect());
-    }
-    if rows.is_empty() {
-        return Ok(Outcome::Lines(vec!["nothing needs you".into()]));
-    }
-    let line = |(_, l): (Value, String)| unbroken(&l);
-    Ok(Outcome::Lines(rows.into_iter().map(line).collect()))
+    Ok(rows)
+}
+
+pub fn sort(rows: &mut [Value]) {
+    rows.sort_by_key(|r| {
+        let group = GROUPS.iter().position(|g| r["group"] == *g);
+        let group = group.unwrap_or(GROUPS.len());
+        (group, !r["answer"].is_null(), r["to"] == "orchestrator")
+    });
 }
 
 pub(crate) fn unbroken(line: &str) -> String {
@@ -177,41 +232,76 @@ pub(crate) fn waits(
     }))
 }
 
-pub(crate) fn lane_row(lane: &LaneRow, state: &str, why: Option<&str>) -> (Value, String) {
-    let (w, why) = (&lane.item, why.unwrap_or_default());
-    let name = name(w.source_id.as_deref(), w.id);
+pub(crate) fn lane_row(lane: &LaneRow, state: &str, why: Option<&str>) -> Value {
+    let w = &lane.item;
     let group = if state == "ready" { state } else { "blocked" };
-    let row = json!({
-        "group": group, "state": state, "why": why, "work_id": w.id, "key": w.source_id,
-        "repo": w.repo_slug, "title": w.title, "pr": w.pr_ref,
-    });
-    (row, format!("{state}  {name}  {why}  ({})", w.title))
+    json!({
+        "group": group, "state": state, "why": why.unwrap_or_default(), "work_id": w.id,
+        "key": w.source_id, "repo": w.repo_slug, "title": w.title, "pr": w.pr_ref,
+    })
 }
 
-pub(crate) fn question_line(q: &Question) -> String {
-    let name = name(q.key.as_deref(), q.work_id);
-    if let Some(a) = &q.answer {
-        let (id, text, asked) = (q.id, &a.text, &q.question);
-        return format!("answered, not yet read  {id}  {name}  {text}  (asked: {asked})");
-    }
-    let mut line = format!("question {}  {name}  {}", q.id, q.question);
-    if q.to != "owner" {
-        line += &format!("  for the {}", q.to);
-    }
-    let options = (!q.options.is_empty()).then(|| q.options.join(" | "));
-    for (label, text) in [
-        ("recommended: ", &q.recommendation),
-        ("options: ", &options),
-        ("blocks: ", &q.blocks),
-        ("", &q.link),
-    ] {
-        if let Some(text) = text {
-            line += &format!("  {label}{text}");
+pub(crate) fn question_row(q: &Question) -> Result<Value, CliError> {
+    let state = match q.answer {
+        Some(_) => "answered, not yet read",
+        None => "open",
+    };
+    let mut row = value(q)?;
+    row["group"] = json!("question");
+    row["state"] = json!(state);
+    Ok(row)
+}
+
+/// A row for a person, an id of another machine's as `<machine>:<id>`.
+pub(crate) fn line(row: &Value, here: &str) -> String {
+    let at = match row["machine"].as_str() {
+        Some(machine) if machine != here => format!("{machine}:"),
+        _ => String::new(),
+    };
+    let name = match (row["key"].as_str(), row["repo"].as_str()) {
+        (Some(key), _) => key.into(),
+        (None, repo) if row["group"] == "queue" => repo.unwrap_or("the queue").into(),
+        _ => format!("work {}", row["work_id"]),
+    };
+    let show = |k: &str| row[k].as_str().unwrap_or_default();
+    let (id, state, question) = (&row["id"], show("state"), show("question"));
+    let mut line = if row["group"] == "queue" {
+        format!("{state}  {at}{name}  {}", show("why"))
+    } else if row["group"] != "question" {
+        let why = show("why");
+        format!("{state}  {at}{name}  {why}  ({})", show("title"))
+    } else if let Some(answer) = row["answer"]["text"].as_str() {
+        format!("{state}  {at}{id}  {name}  {answer}  (asked: {question})")
+    } else {
+        let mut line = format!("question {at}{id}  {name}  {question}");
+        if show("to") != "owner" {
+            line += &format!("  for the {}", show("to"));
         }
+        let options = row["options"].as_array().into_iter().flatten();
+        let options: Vec<&str> = options.filter_map(Value::as_str).collect();
+        for (label, text) in [
+            ("recommended: ", show("recommendation")),
+            ("options: ", &options.join(" | ")),
+            ("blocks: ", show("blocks")),
+            ("", show("link")),
+        ] {
+            if !text.is_empty() {
+                line += &format!("  {label}{text}");
+            }
+        }
+        line
+    };
+    if let Some(secs) = row["age_secs"].as_u64() {
+        line += &format!("  ({} old)", span(secs));
     }
     line
 }
 
-fn name(key: Option<&str>, work: i64) -> String {
-    key.map_or_else(|| format!("work {work}"), String::from)
+pub fn span(secs: u64) -> String {
+    match secs {
+        ..60 => "under 1m".into(),
+        60..3600 => format!("{}m", secs / 60),
+        3600..86400 => format!("{}h", secs / 3600),
+        _ => format!("{}d", secs / 86400),
+    }
 }

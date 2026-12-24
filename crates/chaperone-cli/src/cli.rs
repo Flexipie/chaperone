@@ -50,8 +50,14 @@ pub enum Format {
 pub enum Cmd {
     #[command(subcommand)]
     Work(WorkCmd),
-    #[command(subcommand)]
-    Queue(QueueCmd),
+    Queue {
+        /// The machine whose queue it is, by its name in machines.toml
+        /// (default: this one; `list` then shows every machine's)
+        #[arg(long, global = true)]
+        machine: Option<String>,
+        #[command(subcommand)]
+        cmd: QueueCmd,
+    },
     #[command(subcommand)]
     Spec(SpecCmd),
     #[command(subcommand)]
@@ -73,12 +79,24 @@ pub enum Cmd {
     Ask(AskArgs),
     /// What needs you, across repos, one line each: open questions, answers
     /// their lane has not read yet, lanes ready to merge, lanes blocked or
-    /// stopped, then what `queue run` does not start until you act. From the
-    /// ledger alone. Read-only
+    /// stopped, then what `queue run` does not start until you act. From this
+    /// machine's ledger and that of each other machine in machines.toml, over
+    /// ssh: its rows as last read, with their age, while a new reading for the
+    /// next call is taken in the background. Read-only
     Inbox {
         /// The rows as the usual envelope, not lines
         #[arg(long)]
         json: bool,
+        /// Wait for a new reading of the other machines, 20 s at most
+        #[arg(long)]
+        live: bool,
+    },
+    /// What `inbox`, `lanes` and `queue list` leave running for the next call
+    #[command(hide = true)]
+    RereadMachines {
+        view: String,
+        #[arg(last = true)]
+        args: Vec<String>,
     },
     /// Answer a question once (another answer is a conflict that shows the
     /// first; the same one again prompts a lane that has not read it), then
@@ -86,8 +104,10 @@ pub enum Cmd {
     /// else the lane's next session-start or stop hook hands it over. For the
     /// owner (the default with no agent and session set) or an orchestrator
     Answer {
-        /// The question's id, as `inbox` shows it
-        id: i64,
+        /// The question's id, as `inbox` shows it: `<machine>:<id>` for one
+        /// on another machine, whose ledger takes the answer
+        #[arg(value_parser = question_id)]
+        id: (Option<String>, i64),
         /// One line, at most 500 characters. Redacted at write
         text: String,
         /// Whose answer it is, for an orchestrator that passes on the
@@ -182,7 +202,8 @@ pub enum Cmd {
     /// Every lane's row, needs-you first: the work item, its lane state and
     /// why, its step and last activity, and its newest handoff, from the
     /// ledger alone. A field only GitHub or herdr knows is unknown, and
-    /// `missing` names the source. Read-only
+    /// `missing` names the source. The other machines in machines.toml are
+    /// read as `inbox` reads them. Read-only
     Lanes {
         /// Also lanes done more than three days ago
         #[arg(long)]
@@ -193,7 +214,8 @@ pub enum Cmd {
         /// Also ask herdr for each lane's agent and GitHub for each open
         /// lane's PR and issue (one query per repo, all at once). A source
         /// that has not answered in 10 s is given up on: its lanes name it in
-        /// `missing`, and meta.source_freshness says why
+        /// `missing`, and meta.source_freshness says why. Waits for a new
+        /// reading of the other machines too, 20 s at most
         #[arg(long)]
         live: bool,
     },
@@ -437,16 +459,18 @@ impl Cmd {
                 | WorkCmd::Events { .. }
                 | WorkCmd::Board { .. },
             ) => None,
-            Cmd::Queue(QueueCmd::Add { .. }) => Some("queue add"),
-            Cmd::Queue(QueueCmd::Move { .. }) => Some("queue move"),
-            Cmd::Queue(QueueCmd::Remove { .. }) => Some("queue remove"),
-            Cmd::Queue(QueueCmd::Limit { .. }) => Some("queue limit"),
-            Cmd::Queue(QueueCmd::On { .. }) => Some("queue on"),
-            Cmd::Queue(QueueCmd::Off { .. }) => Some("queue off"),
-            Cmd::Queue(QueueCmd::Pause { .. }) => Some("queue pause"),
-            Cmd::Queue(QueueCmd::Resume { .. }) => Some("queue resume"),
-            Cmd::Queue(QueueCmd::Run { .. }) => Some("queue run"),
-            Cmd::Queue(QueueCmd::List | QueueCmd::Next) => None,
+            Cmd::Queue { cmd, .. } => match cmd {
+                QueueCmd::Add { .. } => Some("queue add"),
+                QueueCmd::Move { .. } => Some("queue move"),
+                QueueCmd::Remove { .. } => Some("queue remove"),
+                QueueCmd::Limit { .. } => Some("queue limit"),
+                QueueCmd::On { .. } => Some("queue on"),
+                QueueCmd::Off { .. } => Some("queue off"),
+                QueueCmd::Pause { .. } => Some("queue pause"),
+                QueueCmd::Resume { .. } => Some("queue resume"),
+                QueueCmd::Run { .. } => Some("queue run"),
+                QueueCmd::List { .. } | QueueCmd::Next => None,
+            },
             Cmd::Spec(SpecCmd::Create { .. }) => Some("spec create"),
             Cmd::Spec(SpecCmd::Update { .. }) => Some("spec update"),
             Cmd::Spec(SpecCmd::Approve { .. }) => Some("spec approve"),
@@ -484,6 +508,7 @@ impl Cmd {
             | Cmd::Lanes { .. }
             | Cmd::Plans { .. }
             | Cmd::Lane { .. }
+            | Cmd::RereadMachines { .. }
             | Cmd::Pipeline(_)
             | Cmd::Doctor { .. }
             | Cmd::Slot(_)
@@ -491,6 +516,15 @@ impl Cmd {
             | Cmd::Uninstall => None,
         }
     }
+}
+
+fn question_id(text: &str) -> Result<(Option<String>, i64), String> {
+    let (machine, id) = match text.split_once(':') {
+        Some((machine, id)) => (Some(machine.to_string()), id),
+        None => (None, text),
+    };
+    let id = id.parse().map_err(|_| "it is <id> or <machine>:<id>")?;
+    Ok((machine, id))
 }
 
 /// Who the caller acts as, where the lane's risk tier limits the orchestrator.
@@ -1356,8 +1390,13 @@ pub enum QueueCmd {
         #[command(flatten)]
         actor: QueueActorArgs,
     },
-    /// Every item in order, each with why it is `waiting` (null: it may start)
-    List,
+    /// Every item in order, each with why it is `waiting` (null: it may start).
+    /// The other machines' as `inbox` shows them
+    List {
+        /// Wait for a new reading of the other machines, 20 s at most
+        #[arg(long)]
+        live: bool,
+    },
     /// What `queue run` would start now, in order, and what stops it:
     /// {start, running, limits, repos, paused, stopped, stops}. A lane is
     /// running from its claim until it is merged, done or cancelled. With no

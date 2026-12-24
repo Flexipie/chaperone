@@ -28,7 +28,8 @@ pub enum Outcome {
 
 /// `schema_version` is the ledger's `user_version`: every command but
 /// `migrate` runs only on a file at this binary's version. Chaperone has no
-/// mirrors, so only `lanes` sets `source_freshness`.
+/// mirrors: `lanes` sets `source_freshness`, and `inbox` and `queue list`
+/// when they read another machine.
 #[derive(Debug, Clone, Serialize)]
 pub struct Meta {
     pub cli_version: &'static str,
@@ -70,8 +71,9 @@ pub enum CliError {
     },
     ReadOnly(&'static str),
     Internal(String),
-    /// A failed `daisy-cli reviews get`, as `reviews record` reports it.
-    Daisy(ErrorBody),
+    /// Another CLI's failure as this one reports it: `daisy-cli reviews get`
+    /// or another machine's chaperone.
+    Passed(ErrorBody),
     /// `doctor`'s mismatches, each `{file, line, kind, message}`.
     Drift(Vec<Value>),
 }
@@ -114,6 +116,23 @@ impl CliError {
         }
     }
 }
+
+/// The contract's error codes.
+pub const CODES: &[&str] = &[
+    "not_found",
+    "invalid_input",
+    "busy",
+    "conflict",
+    "schema_mismatch",
+    "usage",
+    "db",
+    "internal",
+    "runtime_unavailable",
+    "read_only",
+    "gate_denied",
+    "pipeline_unknown",
+    "drift",
+];
 
 #[derive(Clone, Debug, Serialize)]
 pub struct ErrorBody {
@@ -296,7 +315,7 @@ impl ErrorBody {
                 )
             }
             CliError::Internal(m) => body("internal", m.clone(), None),
-            CliError::Daisy(b) => b.clone(),
+            CliError::Passed(b) => b.clone(),
             CliError::Drift(findings) => body(
                 "drift",
                 format!(

@@ -8,6 +8,7 @@ Arguments:
 Options:
       --before <KEY>       Just before this key's item
       --db <DB>            Path to the ledger (defaults to chaperone/ledger.db in the user data dir)
+      --machine <MACHINE>  The machine whose queue it is, by its name in machines.toml (default: this one; `list` then shows every machine's)
       --format <FORMAT>    Output format: json is one {ok, data, meta} object; jsonl is one item per line followed by a trailer that is the only line with an `ok` key [default: json] [possible values: json, jsonl]
       --last               To the end of the queue
       --dry-run            Run the real write and roll it back; meta.dry_run is true

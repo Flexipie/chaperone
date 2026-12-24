@@ -12,6 +12,8 @@ use serde_json::{Value, json};
 
 use crate::checks::refuse;
 use crate::cli::QueueCmd;
+use crate::lanes::in_repo;
+use crate::machines::{Machines, QUEUE};
 use crate::orchestrate;
 use crate::output::{CliError, ErrorBody, Meta, Outcome};
 use crate::work::{items, one, resolve_repo, sweep_due, sweep_merged};
@@ -23,15 +25,41 @@ const NOTHING_CAN_START: i32 = 3;
 pub fn run(
     ledger: &Ledger,
     db: &Path,
-    cmd: QueueCmd,
+    machines: &Machines,
+    machine: Option<String>,
+    mut cmd: QueueCmd,
     meta: &mut Meta,
 ) -> Result<Outcome, CliError> {
+    let on = machine.as_deref();
+    let remote = machines.remote(on)?;
+    if let QueueCmd::Add { repo, .. } | QueueCmd::Limit { repo, .. } = &mut cmd {
+        if remote.is_some() {
+            in_repo(repo.as_deref())?;
+        }
+        *repo = repo.take().map(resolve_repo).transpose()?;
+    }
+    if let QueueCmd::Add { key, repo, .. } = &cmd {
+        let own = key.trim().split_once('#').map(|(repo, _)| repo);
+        if let Some(repo) = repo.as_deref().or(own) {
+            machines.may_run(repo, on)?;
+        }
+    }
     let mut dry = |dry_run: bool| {
         if dry_run {
             meta.dry_run = Some(true);
         }
         dry_run
     };
+    if let (Some(remote), false) = (remote, matches!(cmd, QueueCmd::List { .. })) {
+        if let QueueCmd::Run { .. } = cmd {
+            return Err(refuse("each machine's own timer runs its queue".into()));
+        }
+        let args = argv();
+        dry(args.iter().any(|a| a == "--dry-run"));
+        let done = remote.write(&args)?;
+        let _ = machines.refresh(QUEUE);
+        return Ok(Outcome::One(done));
+    }
     match cmd {
         QueueCmd::Add {
             key,
@@ -44,14 +72,21 @@ pub fn run(
         } => {
             let add = QueueAdd {
                 key,
-                repo: repo.map(resolve_repo).transpose()?,
+                repo,
                 label,
                 agent,
                 after,
             };
             one(ledger.queue_add(&actor.resolve(), &add, dry(dry_run))??)
         }
-        QueueCmd::List => items(ledger.queue()?.items),
+        QueueCmd::List { live } => {
+            let others = machines.ask(QUEUE, live);
+            let mut rows = rows(ledger)?;
+            let read = machines.add(&mut rows, others);
+            rows.retain(|r| on.is_none_or(|on| r["machine"] == on));
+            meta.source_freshness = read.map(|m| json!({ "machines": m }));
+            items(rows)
+        }
         QueueCmd::Next => {
             let queue = ledger.queue()?;
             let start: Vec<_> = queue.items.iter().filter(|i| i.waiting.is_none()).collect();
@@ -130,11 +165,18 @@ pub fn run(
             repo,
             dry_run,
             actor,
-        } => {
-            let repo = repo.map(resolve_repo).transpose()?;
-            one(ledger.queue_limit(&actor.resolve(), repo, lanes, dry(dry_run))??)
-        }
+        } => one(ledger.queue_limit(&actor.resolve(), repo, lanes, dry(dry_run))??),
     }
+}
+
+/// This ledger's items, as `queue list` prints them.
+pub fn rows(ledger: &Ledger) -> Result<Vec<Value>, CliError> {
+    ledger
+        .queue()?
+        .items
+        .into_iter()
+        .map(crate::work::value)
+        .collect()
 }
 
 /// Starts what may start, each item at most once, and reads the queue again
@@ -246,4 +288,17 @@ fn last_line(out: &[u8]) -> String {
 fn same_reason(a: &str, b: &str) -> bool {
     let words = |s: &str| s.replace(|c: char| c.is_ascii_digit(), "");
     words(a) == words(b)
+}
+
+/// This command's own words but for `--db`, `--machine` and `--format`, for another
+/// machine's chaperone.
+fn argv() -> Vec<String> {
+    let (mut args, mut words) = (Vec::new(), std::env::args().skip(1));
+    while let Some(word) = words.next() {
+        match word.split_once('=').map_or(&*word, |(flag, _)| flag) {
+            "--db" | "--machine" | "--format" => drop((!word.contains('=')).then(|| words.next())),
+            _ => args.push(word),
+        }
+    }
+    args
 }

@@ -2,6 +2,8 @@
 
 Status: draft, 2026-11-02. Threat model for the local harness. Closes the open security items in [R4](r4-agent-cli-integration.md), [R5](r5-state-and-storage.md), [R6](r6-language-and-runtime.md), [R8](r8-process-terminal-runtime.md), [R10](r10-verification-review-layer.md), and [R11](r11-observability-cost-metrics.md).
 
+The harness has since got a second machine, read over ssh: [ADR 0492](../decisions/0492-two-machines-read-over-ssh.md) says what that adds.
+
 ## Verdict
 
 The harness runs as the owner, on one machine, beside CLIs that already hold the owner's GitHub credentials and model keys. The ledger file is readable by every process that user runs. A gate, a merge yes, and a permission change are integrity rules the write path can enforce. Hiding a secret from a lane after it has been written is not enforceable. The rules below follow from that.

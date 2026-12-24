@@ -3,7 +3,7 @@ Answer a question once (another answer is a conflict that shows the first; the s
 Usage: chaperone answer [OPTIONS] <ID> <TEXT>
 
 Arguments:
-  <ID>    The question's id, as `inbox` shows it
+  <ID>    The question's id, as `inbox` shows it: `<machine>:<id>` for one on another machine, whose ledger takes the answer
   <TEXT>  One line, at most 500 characters. Redacted at write
 
 Options:

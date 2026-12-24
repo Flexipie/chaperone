@@ -7,6 +7,7 @@ Arguments:
 
 Options:
       --db <DB>                    Path to the ledger (defaults to chaperone/ledger.db in the user data dir)
+      --machine <MACHINE>          The machine whose queue it is, by its name in machines.toml (default: this one; `list` then shows every machine's)
       --repo <REPO>                Where the lane runs: owner/name or a path to its checkout (default: the repo of an owner/repo#N key; a tracker key needs it)
       --format <FORMAT>            Output format: json is one {ok, data, meta} object; jsonl is one item per line followed by a trailer that is the only line with an `ok` key [default: json] [possible values: json, jsonl]
       --label <LABEL>              A name to group items by, one line

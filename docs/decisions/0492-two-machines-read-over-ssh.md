@@ -1,0 +1,38 @@
+# ADR 0492: Two machines, read over ssh, never synced
+
+Status: accepted, 2026-12-24  
+Evidence: issues [#484](https://github.com/Flexipie/chaperone/issues/484) (the design) and [#492](https://github.com/Flexipie/chaperone/issues/492)
+
+## Context
+
+Lanes run on the owner's laptop and on a server the team shares. Each has a ledger, and their ids collide. A shell script
+read the server's lanes, and answering a question there took ssh by hand.
+
+## Decision
+
+Each machine owns its ledger. The laptop runs the server's own `chaperone` over ssh, for reads and for writes, and shows both
+machines' rows with the machine's name. The server never connects out. The last rows read are kept in a file beside the
+laptop's ledger, never in it. A list shows those at once, with their age, and leaves a process behind that takes the next
+reading; `--live` waits for one. A write to a server that
+does not answer fails, and is not queued for later.
+
+`machines.toml` on the laptop names the machines and the ones a repo may run on. A repo it leaves out runs on the
+laptop alone, so a personal repo cannot land on the shared server by mistake.
+
+## Alternatives considered
+
+- **One shared or synced ledger.** The write rules (leases, one answer per question, gates) hold inside one SQLite
+  transaction. Over two copies they need a consensus protocol, or lanes stop when the link does.
+- **A server process with an API.** A port, its credentials and a daemon, for what ssh and the CLI's JSON already do.
+- **Queue an answer until the server is back.** The question may be answered or closed by then, and the owner would have
+  been told it was taken.
+- **The machine list in the repo's profile.** The profile is shared with a team, and the names are the owner's own.
+
+## Consequences
+
+- A list opens as fast as the laptop's ledger alone. Its server rows are as old as the last call that read them, so the
+  first list after a quiet night shows last evening's, says so, and the next one is new.
+- `--live` waits up to 20 s. `CHAPERONE_LOCAL=1` reads the laptop alone.
+- The two binaries may differ in version. A command the server's does not have counts as a failed read, with its message.
+- Rows from the server are data: they are printed, never run, and only the id the owner types goes back.
+- The server holds no key to the laptop. Whoever can write the owner's files on the server can change what its rows say.
