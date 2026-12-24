@@ -359,6 +359,15 @@ pub struct Required {
     pub prompt: String,
 }
 
+/// A `[[deploy]]` rule: what a merge that changes a file `when` names has to
+/// wait for or be followed by, in the owner's words.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Deploy {
+    pub when: Vec<String>,
+    pub order: String,
+}
+
 /// The `[diff] code` globs of a base branch's profile (a file matching one
 /// is code even under docs or in Markdown) and its companion rules, with
 /// the profile's hash, base and commit as [`BaseTests`] has them.
@@ -377,6 +386,7 @@ pub struct BaseCode {
     pub companions: Vec<Companion>,
     /// `[[review.required]]`: the lenses a review of the files they name needs.
     pub required: Vec<Required>,
+    pub deploy: Vec<Deploy>,
     /// `[review] test_bar`: the tests a change must bring, in the owner's
     /// words, which a lean review is shown.
     pub test_bar: Option<String>,
@@ -388,10 +398,11 @@ pub struct BaseCode {
 /// The [`BaseCode`] of the base branch's [`REPO_PROFILE`] for the repo
 /// `dir` is in; None when there is none. No `[diff]` names no globs. A
 /// profile that is a link or no file, is not TOML, or whose `[diff]`, `[size]`,
-/// `[assets]`, `[test_changes]`, `[risk]`, `[[companions]]`, `[[review.required]]` or `[review] test_bar` (text) does not load refuses, as do
+/// `[assets]`, `[test_changes]`, `[risk]`, `[[companions]]`, `[[deploy]]`, `[[review.required]]` or `[review] test_bar` (text) does not load refuses, as do
 /// a `[risk] orchestrator` of high, which is always the owner's, and a rule
 /// with an empty list or a name that is empty or holds a space or `:` (a trailer
-/// names a companion rule, a lens row a required lens), or a blank prompt.
+/// names a companion rule, a lens row a required lens), a blank prompt, or a
+/// deploy `order` that is not one non-blank line.
 pub fn code_globs(bin: &Path, dir: &Path, deadline: Instant) -> Result<Option<BaseCode>, Error> {
     let Some(found) = base_profile(bin, dir, deadline)? else {
         return Ok(None);
@@ -449,6 +460,17 @@ pub fn code_globs(bin: &Path, dir: &Path, deadline: Instant) -> Result<Option<Ba
             c.name
         )));
     }
+    let deploy = profile
+        .remove("deploy")
+        .map(toml::Value::try_into::<Vec<Deploy>>);
+    let deploy = deploy.transpose().map_err(bad)?.unwrap_or_default();
+    let line = |t: &str| !t.trim().is_empty() && !t.contains(char::is_control);
+    if deploy.iter().any(|d| d.when.is_empty() || !line(&d.order)) {
+        return Err(Error::Invalid(format!(
+            "profile {}: each [[deploy]] needs a non-empty `when` and an `order` of one line",
+            found.at()
+        )));
+    }
     let test_bar = match profile.get("review").and_then(|r| r.get("test_bar")) {
         None => None,
         Some(toml::Value::String(bar)) => Some(bar.clone()),
@@ -485,6 +507,7 @@ pub fn code_globs(bin: &Path, dir: &Path, deadline: Instant) -> Result<Option<Ba
         risk,
         companions,
         required,
+        deploy,
         test_bar,
         hash: format!("{:x}", Sha256::digest(&found.text)),
         base: found.base,

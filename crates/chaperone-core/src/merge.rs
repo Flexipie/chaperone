@@ -14,7 +14,7 @@ use crate::ledger::{Actor, Checked, Ledger, LedgerError, held_by};
 use crate::pipeline::sha_prefix_eq;
 use crate::procs::{self, Stopped};
 use crate::risk::orchestrates;
-use crate::work::{HandoffInput, WorkItem};
+use crate::work::{HandoffInput, WorkItem, unread_reviews};
 
 /// How long one gh or herdr call may take.
 const CLI_TIMEOUT: Duration = Duration::from_secs(30);
@@ -63,7 +63,8 @@ pub fn merged_input(work: i64, pr: &str, head: String, v: &Value) -> MergedInput
 /// above the repo's tier ([`crate::risk`]) or before CI has passed.
 /// `from` names the caller in the done handoff and the prompt; `herdr`
 /// is the CLI the prompt goes through, `held` the caller's own refusal of an
-/// open PR. `Ok(Err(why))` is a refusal,
+/// open PR at its head. A review the repo requires that did not read the head
+/// refuses too ([`unread_reviews`]). `Ok(Err(why))` is a refusal,
 /// before any merge; `Ok(Ok(None))`, the PR added to its repo's merge
 /// queue, which merges it later.
 #[allow(clippy::too_many_arguments)]
@@ -77,7 +78,7 @@ pub fn merge(
     head: Option<&str>,
     by: Option<&str>,
     from: &str,
-    held: &dyn Fn() -> Result<(), String>,
+    held: &dyn Fn(&str) -> Result<(), String>,
 ) -> Result<Result<Option<Merged>, String>, String> {
     let read = |e: LedgerError| e.to_string();
     if actor.session.is_none() {
@@ -162,7 +163,12 @@ pub fn merge(
             {
                 return not(format!("{pr} {why}"));
             }
-            if let Err(why) = held() {
+            if doc.is_some()
+                && let Some(why) = unread_reviews(ledger, work, handed).map_err(read)?
+            {
+                return not(why);
+            }
+            if let Err(why) = held(&oid) {
                 return not(why);
             }
             let queue = merge_queue(&cli, repo, n)?;

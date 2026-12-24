@@ -54,6 +54,9 @@ pub const RECHECKED_FROM: &str = "rechecked_from";
 /// shows it the smoke, and asks the [`LEAN`] session no `size stands`
 /// question (lean4, #435).
 pub const RECHECK_FINDINGS: &str = "recheck_findings";
+/// The field of a review that ran only the [`missing`] lenses: the event whose
+/// `verdict` it keeps, the lane's newest review of the change itself.
+pub const VERDICT_FROM: &str = "verdict_from";
 /// An `after_review` carry's field: the code lines added and removed since
 /// the commit it carries the review of, which `check run review` counts.
 pub const AFTER_REVIEW_LINES: &str = "code_lines_after_review";
@@ -1836,7 +1839,8 @@ pub fn cases(
 /// own: they stay the original's, so none is counted twice), once: a later
 /// run on this commit replays it. Else a lane at its [`cap`] of [`fresh`]
 /// reviews with no [`extra`] round due is refused (on a [`lean`] plan a
-/// [`recheck`] is `due`, `input` keyed with its [`RECHECKED_FROM`], or its
+/// [`recheck`] is `due`, `input` keyed with its [`RECHECKED_FROM`], or only
+/// its [`missing`] lenses run, keyed with [`VERDICT_FROM`] too, or with none its
 /// newest complete review is carried instead, `after_review`), as is a
 /// tree that has had the
 /// pipeline's [`ATTEMPTS`] reviews already, since the head's newest
@@ -1899,18 +1903,23 @@ pub fn replay(
         match extra(ledger, input.work)? {
             Some(note) => grant = Some((cap + 1, note)),
             None if plan.verifier.is_none() => {
-                let missing = missing(ledger, input.work, plan)?;
-                match due(ledger.conn(), input.work, plan)? {
-                    Some(from) => {
-                        input.fields.insert(RECHECKED_FROM.into(), json!(from));
+                let from = match due(ledger.conn(), input.work, plan)? {
+                    None if missing(ledger, input.work, plan, true)?.is_empty() => {
+                        return after_review(ledger, actor, input, lines);
                     }
-                    None if missing.is_empty() => return after_review(ledger, actor, input, lines),
                     None => {
-                        let names: Vec<_> = missing.iter().map(|p| p.lens).collect();
-                        let note = format!("the required {} never ran on it", names.join(", "));
-                        grant = Some((reviews + 1, note));
+                        if let Some((id, _, verdict)) = newest_reviewed(ledger, input.work)? {
+                            input.fields.extend([
+                                (VERDICT_FROM.into(), json!(id)),
+                                ("verdict".into(), verdict),
+                                (AFTER_REVIEW_LINES.into(), lines.unwrap_or_default()),
+                            ]);
+                        }
+                        newest_fresh(ledger.conn(), input.work)?
                     }
-                }
+                    due => due,
+                };
+                input.fields.insert(RECHECKED_FROM.into(), json!(from));
             }
             None => {
                 return Ok(Err(Refusal::InvalidInput(format!(
@@ -1959,14 +1968,21 @@ pub fn replay(
     Ok(Ok(None))
 }
 
-/// The required lenses no complete review of `work` ran as they are now: a fix or a new rule came after it.
+/// The lenses beside [`LEAN`] that no complete review of `work` ran as they are now: a fix or a
+/// new rule came after it. With `again`, on a commit no complete review covers, also each the
+/// repo's profile requires, which reads every commit that may merge (#532).
 fn missing<'a>(
     ledger: &Ledger,
     work: i64,
     plan: &'a Plan<'_>,
+    again: bool,
 ) -> Result<Vec<Planned<'a>>, LedgerError> {
     let mut out = Vec::new();
     for p in plan.lenses.iter().filter(|p| p.lens != LEAN) {
+        if again && backend::named(p.lens).is_none() {
+            out.push(*p);
+            continue;
+        }
         let ran: bool = ledger.conn().query_row(
             "SELECT EXISTS (SELECT 1 FROM events e, json_each(e.payload_json, '$.lenses') l
               WHERE e.lane_id = ?1 AND e.kind = 'check.finished'
@@ -2004,7 +2020,7 @@ const RECHECK: &str = "lane_id = ?1 AND kind = 'check.finished'
     AND json_extract(payload_json, '$.carried_from') IS NULL";
 
 /// Lane `work`'s complete [`recheck`]s, not carried, less those of a
-/// [`Since::base_merge`].
+/// [`Since::base_merge`] and the reviews with a [`VERDICT_FROM`].
 pub fn rechecks(ledger: &Ledger, work: i64) -> Result<i64, LedgerError> {
     rechecks_in(ledger.conn(), work)
 }
@@ -2048,7 +2064,8 @@ pub fn pushed_before(
 fn rechecks_in(conn: &Connection, work: i64) -> Result<i64, LedgerError> {
     let sql = format!(
         "SELECT count(*) FROM events WHERE {RECHECK}
-           AND json_extract(payload_json, '$.base_merge') IS NULL"
+           AND json_extract(payload_json, '$.base_merge') IS NULL
+           AND json_extract(payload_json, '$.{VERDICT_FROM}') IS NULL"
     );
     Ok(conn.query_row(&sql, [work], |r| r.get(0))?)
 }
@@ -2065,8 +2082,7 @@ fn due(conn: &Connection, work: i64, plan: &Plan<'_>) -> Result<Option<i64>, Led
     if rechecks_in(conn, work)? >= *limit {
         return Ok(None);
     }
-    let sql = format!("SELECT id FROM events WHERE {FRESH} ORDER BY id DESC LIMIT 1");
-    let Some(id) = conn.query_row(&sql, [work], |r| r.get(0)).optional()? else {
+    let Some(id) = newest_fresh(conn, work)? else {
         return Ok(None);
     };
     let open: bool = conn.query_row(
@@ -2083,10 +2099,15 @@ fn due(conn: &Connection, work: i64, plan: &Plan<'_>) -> Result<Option<i64>, Led
     Ok(open.then_some(id))
 }
 
-/// Whether a [`lean`] lane `work` gets no more review sessions: its fresh
+fn newest_fresh(conn: &Connection, work: i64) -> Result<Option<i64>, LedgerError> {
+    let sql = format!("SELECT id FROM events WHERE {FRESH} ORDER BY id DESC LIMIT 1");
+    Ok(conn.query_row(&sql, [work], |r| r.get(0)).optional()?)
+}
+
+/// Whether a [`lean`] lane `work` gets no more reviews of its change: its fresh
 /// reviews are at its [`cap`] and neither an [`extra`] round nor a recheck
-/// is [`due`], so [`replay`] only carries its newest review
-/// ([`after_review`]). The projection's `review.spent`.
+/// is [`due`], so [`replay`] only runs its [`missing`] lenses or carries its
+/// newest review ([`after_review`]). The projection's `review.spent`.
 pub(crate) fn spent(conn: &Connection, work: i64, plan: &Plan<'_>) -> Result<bool, LedgerError> {
     let Some(cap) = cap_in(conn, work, plan)? else {
         return Ok(false);
@@ -2242,19 +2263,33 @@ fn fresh_in(conn: &Connection, work: i64) -> Result<(i64, Option<String>), Ledge
 }
 
 /// The commit of lane `work`'s newest complete harness review that is not
-/// an `after_review` carry: the one a session last reviewed, or a tree or
-/// `patch_id` carry of it.
+/// an `after_review` carry or one with a [`VERDICT_FROM`]: the one a session
+/// last reviewed, or a tree or `patch_id` carry of it.
 pub fn reviewed(ledger: &Ledger, work: i64) -> Result<Option<String>, LedgerError> {
-    let sql = "SELECT json_extract(payload_json, '$.head_sha') FROM events WHERE lane_id = ?1
-        AND kind = 'check.finished' AND json_extract(payload_json, '$.check') = 'review'
-        AND json_extract(payload_json, '$.producer.kind') = 'harness'
-        AND json_extract(payload_json, '$.complete') = 1
-        AND json_extract(payload_json, '$.carried_by') IS NOT 'after_review'
-        ORDER BY id DESC LIMIT 1";
-    Ok(ledger
-        .conn()
-        .query_row(sql, [work], |r| r.get(0))
-        .optional()?)
+    Ok(newest_reviewed(ledger, work)?.map(|(_, head, _)| head))
+}
+
+/// [`reviewed`]'s event, its commit and its `verdict`.
+fn newest_reviewed(
+    ledger: &Ledger,
+    work: i64,
+) -> Result<Option<(i64, String, Value)>, LedgerError> {
+    let sql = format!(
+        "SELECT id, json_extract(payload_json, '$.head_sha'), payload_json->'$.verdict'
+           FROM events WHERE lane_id = ?1
+            AND kind = 'check.finished' AND json_extract(payload_json, '$.check') = 'review'
+            AND json_extract(payload_json, '$.producer.kind') = 'harness'
+            AND json_extract(payload_json, '$.complete') = 1
+            AND json_extract(payload_json, '$.carried_by') IS NOT 'after_review'
+            AND json_extract(payload_json, '$.{VERDICT_FROM}') IS NULL
+          ORDER BY id DESC LIMIT 1"
+    );
+    let row = |r: &rusqlite::Row<'_>| {
+        let verdict: Option<String> = r.get(2)?;
+        let verdict = verdict.and_then(|v| serde_json::from_str(&v).ok());
+        Ok((r.get(0)?, r.get(1)?, verdict.unwrap_or_default()))
+    };
+    Ok(ledger.conn().query_row(&sql, [work], row).optional()?)
 }
 
 /// Lane `work`'s limit on fresh reviews: its newest `rounds_waiver`'s
@@ -2360,7 +2395,7 @@ pub fn granted(ledger: &Ledger, work: i64) -> Result<Option<String>, LedgerError
 /// finding of this review to rule on or an earlier one a fix can settle.
 /// Keyed with [`RECHECKED_FROM`], the one [`recheck`] session instead, on
 /// the findings a fix can settle of that review and of its rechecks, with
-/// no `round`.
+/// no `round`; with a [`VERDICT_FROM`] too, only the [`missing`] lenses.
 #[allow(clippy::too_many_arguments)]
 pub fn record(
     ledger: &Ledger,
@@ -2373,8 +2408,9 @@ pub fn record(
     store: &Evidence,
 ) -> Checked<Recorded> {
     let mut input = input;
+    let from = input.fields.get(RECHECKED_FROM).and_then(Value::as_i64);
     let late = match plan.verifier.is_none() {
-        true => missing(ledger, input.work, plan)?,
+        true => missing(ledger, input.work, plan, from.is_some())?,
         false => Vec::new(),
     };
     // A late lens reads the whole change: no review showed it any of it.
@@ -2382,7 +2418,10 @@ pub fn record(
         since: None,
         ..facts.clone()
     };
-    let from = input.fields.get(RECHECKED_FROM).and_then(Value::as_i64);
+    if input.fields.contains_key(VERDICT_FROM) {
+        let review = run(&late, false, false, agents, dir, &whole, store)?;
+        return finish(ledger, actor, input, &whole, &review, None);
+    }
     if let (Some((p, _)), Some(from)) = (&plan.recheck, from) {
         // Its review's, and its rechecks', the only reviews since.
         let since = |f: &Finding| {

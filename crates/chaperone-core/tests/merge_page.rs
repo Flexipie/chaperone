@@ -86,10 +86,12 @@ fn a_lane_with_nothing_recorded_says_so_in_every_part() {
         "Required reviews",
         "CI",
         "Comments from people",
+        "Other open PRs",
+        "Deploy order",
         "Check by hand",
     ];
     assert_eq!(names, order);
-    for name in &order[..9] {
+    for name in &order[..11] {
         let rows = rows(&page, name);
         assert!(rows.iter().any(|r| r.mark == Mark::Unchecked), "{name}");
         assert!(rows.iter().all(|r| r.mark != Mark::Ok), "{name}: {rows:?}");

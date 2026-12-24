@@ -214,6 +214,10 @@ pub(crate) fn points(
                 unread |= r["carried_by"] == "after_review" && r["code_lines_after_review"] != 0;
                 continue;
             }
+            if !r[review::VERDICT_FROM].is_null() && row(r).is_none() {
+                unread |= r[review::AFTER_REVIEW_LINES] != 0;
+                continue;
+            }
             // A review a fix first called for ran beside the recheck, on the whole change.
             let late = !r["rechecked_from"].is_null();
             if late && row(r).is_none() {

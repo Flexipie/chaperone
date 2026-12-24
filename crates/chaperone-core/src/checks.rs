@@ -248,6 +248,7 @@ pub const RATINGS: &[&str] = &["clean", "rework", "bad"];
 pub const SIZE_WAIVER: (&str, &str) = ("size_waiver", "lines");
 pub const ROUNDS_WAIVER: (&str, &str) = ("rounds_waiver", "rounds");
 pub const ATTEMPTS_WAIVER: (&str, &str) = ("attempts_waiver", "");
+pub const THREADS_WAIVER: (&str, &str) = ("threads_waiver", "threads");
 
 /// The severities that do not block. Nothing checks the severity a review
 /// writes, so the rest block, a misspelt or unknown one included: a read
@@ -540,7 +541,9 @@ impl Ledger {
     /// on: `size_waiver` (`check waive size`) sets `lines`, its `code_lines`;
     /// `rounds_waiver` (`check waive rounds`) sets `rounds`, its
     /// `review_rounds`; `attempts_waiver` (`check waive review`) sets none:
-    /// the head's reviews count against `review_attempts` from it. The
+    /// the head's reviews count against `review_attempts` from it;
+    /// `threads_waiver` (`merge --despite-threads`) sets `threads`, how many
+    /// threads of people were unresolved at that merge. The
     /// write refuses it from a session that has held the lane.
     /// A lane's own `size_waiver` (#340) has no `to`: its reason only.
     pub fn limit_waive(

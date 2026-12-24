@@ -168,6 +168,7 @@ fn run(cli: Cli, text: bool, meta: &mut Meta) -> Result<Outcome, CliError> {
             machine,
             head,
             rating,
+            despite_threads,
             by,
             actor,
         } => {
@@ -185,6 +186,7 @@ fn run(cli: Cli, text: bool, meta: &mut Meta) -> Result<Outcome, CliError> {
                 work,
                 head,
                 rating,
+                despite_threads.as_deref(),
                 by.by.as_deref(),
                 &actor.resolve(),
             )

@@ -160,7 +160,7 @@ runs. Exit 4: another run holds the lane; wait for it, never start a second. Its
   "review not complete": verify again. `stopped.nits` (lean6), beside findings or alone: a
   comment or doc edit answers each. Do them in the same commit, `chaperone finding label <event>
   <key>` each (`--outcome fixed --commit <sha>`, or `wrong` or `intentional` with why it is wrong), and verify; no
-  review session runs for them.
+  review session but a required review runs for them.
 - `verdict`, "the lane's reviews are spent": go to 7, then hand off ready; the PR body lists
   what is still open and the owner judges it at merge.
 - `tests`, `smoke` or `cases`: the `why` names the command and its output, or the cases to
