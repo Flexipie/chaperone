@@ -332,7 +332,11 @@ other refusal leaves `pr_ref` as it was. The owner (agent `owner`, or no agent a
 as `owner`, session `cli`; never one that has held the item) may name a PR of another branch, or another PR than
 the item's (#506): it is recorded and made the item's `pr_ref`, under the holder rule: over another pair's live lease it is refused with nothing written. Any other agent is
 refused as above. The same PR again replays. It prints `{event_id, work_id, kind, replayed, at,
-payload}`.
+payload}`. On a v21 item that is not done or cancelled, and that the caller's own (agent, session) does not hold, it
+then does what `merge` does (#523): it tells the live agent to hand off done, or hands the item off `done` itself
+when no live lease holds it or its agent is gone, and adds `done_by` (`merged` when this run handed off),
+`told`, `tell_error` and `stopped` or `stop_error`, as `sweep-merged` has them, or `done_error` when that
+handoff failed; the merge is recorded either way. A replay tells no agent again: it only closes an item whose agent is gone.
 
 `work sweep-merged` is new (#409): it records the merges GitHub made without `merge` (its
 merge queue), so the lane skill and the orchestrator can run it from any session. It reads every
@@ -348,6 +352,21 @@ with no gh call, so a second run writes nothing. One item's gh failure, refusal 
 handoff is listed and the sweep goes on; a ledger error stops it. It prints `{recorded: [{work_id,
 pr, merge_sha, done_by, told, tell_error}], open: [{work_id, pr}], closed: [..], skipped:
 [{work_id, pr, why}], errors: [{work_id, pr, error}]}`, `done_by` `already`, `sweep` or `lane`. A `sweep` entry also carries `stopped` or `stop_error`, as `work handoff` to `done` does, for the processes left running in the lane's worktree.
+
+The sweep then cleans up (#523), so on each machine for its own ledger's lanes: every item that is `done`, whose
+current PR has a `pr.merged` and whose `worktree_path` is still a folder here. A worktree that an open
+item or a later done one also names is that item's. In turn, for each: a linked git worktree (never the repo's main
+checkout), at the PR head that merged, the item's `branch` there too and checked out nowhere else, with no uncommitted change
+(ignored files, such as build output, and an untracked `smoke-<n>.sh` at its root do not count), not locked and without
+submodules. Then `herdr workspace list` and `agent list`: `herdr workspace close` for each workspace open on that
+checkout, `git worktree remove` (never `--force`, so git refuses what changed since) and `git branch -D`. Ignored files
+go with the worktree. The branch on GitHub is not touched. It adds
+`cleanup: {removed: [{work_id, worktree}], waits: [{.., why}], kept: [{.., why}]}`. `waits` is looked at again at the
+next sweep and needs no one: the workspace is focused, its agent is `working`, the lane's next queued item takes the
+worktree, it is the main checkout, or the repo switched the clean-up off with `cleanup = false` under `[lanes]` in
+`.chaperone/profile.toml` on the base branch, read from the clone's remote ref as last fetched. `kept` is everything else, a
+read that failed too: nothing is closed or removed, but for a step that itself fails after the workspace closed, and
+`inbox` lists it until a later sweep removes it or the folder is gone. The list is `<ledger>.kept` beside the ledger, written whole by each sweep.
 
 `attention record` is new (#59). `/orchestrate` and the owner run it for each intervention on
 a lane, from any session (it skips the holder rule and leaves `updated_at` alone). It appends
@@ -411,10 +430,10 @@ non-blank line of at most 500 characters. Its `event_id` is the question's id.
 `inbox` reads each machine's ledger alone (Machines, above), every repo's open lanes, in this order: open questions (the owner's,
 then the orchestrator's), answers their lane has not read, lanes ready to merge (`work board`'s rule), then
 lanes blocked (with the blocker), whose `next_action` starts `needs you`, or stopped (an API error with no fact event on the lane since, or an expired
-lease while `claimed` or `active`), then what `queue run` does not start until someone acts (`queue next`'s `stops`, #489). A lane whose merge is recorded is left out, and
+lease while `claimed` or `active`), then what `queue run` does not start until someone acts (`queue next`'s `stops`, #489). A lane whose merge is recorded is left out, but for one that is done and that the last `work sweep-merged` could not clean up (`not cleaned up`, among the `blocked`, #523), and
 the blocker or `needs you` text of a lane with a question listed is not repeated. It prints one line per row for a person, another machine's id or key as `<machine>:<id>`, with a line for each machine not read just now, or `nothing needs you`; with
 `--json` the usual list, each row with `group` (`question`, `ready`, `blocked`, `queue`), `state` (`open`,
-`answered, not yet read`, `ready`, `blocked`, `needs you`, `stopped`, `not starting`, `restarting`), `work_id` (not on a `queue` row), `key` and `repo`, then a question's
+`answered, not yet read`, `ready`, `blocked`, `needs you`, `stopped`, `not cleaned up`, `not starting`, `restarting`), `work_id` (not on a `queue` row), `key` and `repo`, then a question's
 `{id, to, question, reason, recommendation, options, blocks, link, asked_at, answer}` or a lane's
 `{why, title, pr}` or a stop's `{why}`, and `machine` and `age_secs`. A question closes when its lane is done or cancelled.
 

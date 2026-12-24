@@ -18,6 +18,7 @@ use serde::Serialize;
 use serde_json::{Value, json};
 
 use crate::checks::refuse;
+use crate::cleanup;
 use crate::cli::{ActorArgs, Format, WorkCmd};
 use crate::lanes;
 use crate::output::{self, CliError, Meta, Outcome};
@@ -30,6 +31,7 @@ const HEAD_TIMEOUT: Duration = Duration::from_secs(5);
 
 pub fn run(
     ledger: &Ledger,
+    db: &Path,
     cmd: WorkCmd,
     meta: &mut Meta,
     format: Format,
@@ -242,13 +244,8 @@ pub fn run(
             let item = ledger.work_get(id, &ledger.now()?)??;
             let stamped = item.pipeline_id.as_deref();
             if stamped.and_then(pipeline::by_id).is_some() {
-                return one(merged_on_github(
-                    ledger,
-                    &actor,
-                    &item,
-                    pr.trim(),
-                    patch_id,
-                )??);
+                let recorded = merged_on_github(ledger, &actor, &item, pr.trim(), patch_id)??;
+                return one(tell(ledger, &actor, &item, recorded)?);
             }
             let input = {
                 let given = |flag: &str, v: Option<String>| {
@@ -267,7 +264,7 @@ pub fn run(
         }
         WorkCmd::SweepMerged { actor } => {
             let from = "chaperone work sweep-merged";
-            one(sweep_merged(ledger, &actor.resolve(), from)?)
+            one(sweep_merged(ledger, db, &actor.resolve(), from)?)
         }
         WorkCmd::Rate {
             id,
@@ -572,8 +569,13 @@ pub fn sweep_due(db: &Path) -> Result<bool, CliError> {
 /// each and in turn; one lane's failure is listed and the rest go on. A
 /// lane whose merge is recorded is not read again: its agent was told, or
 /// once that agent is gone or its lease ends the sweep hands it off done.
-/// `from` names the caller.
-pub fn sweep_merged(ledger: &Ledger, actor: &Actor, from: &str) -> Result<Value, CliError> {
+/// `from` names the caller. Then [`cleanup::run`].
+pub fn sweep_merged(
+    ledger: &Ledger,
+    db: &Path,
+    actor: &Actor,
+    from: &str,
+) -> Result<Value, CliError> {
     let herdr = OsStr::new("herdr");
     let filter = WorkFilter::default();
     let (mut lanes, mut cursor) = (Vec::new(), None);
@@ -592,8 +594,7 @@ pub fn sweep_merged(ledger: &Ledger, actor: &Actor, from: &str) -> Result<Value,
             continue;
         };
         let entry = json!({"work_id": id, "pr": pr});
-        let held = item.session.is_some()
-            && (&item.agent, &item.session) == (&actor.agent, &actor.session);
+        let held = holds(actor, &item);
         let seen = match ledger.lane_page(id)?.merged {
             _ if held => Seen::Skipped("the caller holds the lane"),
             Some(_) if item.lease_state == "active" && !merge::agent_gone(herdr, &item) => {
@@ -605,14 +606,8 @@ pub fn sweep_merged(ledger: &Ledger, actor: &Actor, from: &str) -> Result<Value,
         match seen {
             Seen::Merged(sha) => match merge::finish(ledger, actor, herdr, id, &pr, &sha, from) {
                 Ok(done) => {
-                    let (done_by, told, tell_error, stopped) = match done {
-                        merge::Done::Was => ("already", false, None, None),
-                        merge::Done::HandedOff(stopped) => ("sweep", false, None, stopped),
-                        merge::Done::ByLane(told) => ("lane", told.is_ok(), told.err(), None),
-                    };
-                    let mut entry = json!({"work_id": id, "pr": pr, "merge_sha": sha,
-                            "done_by": done_by, "told": told, "tell_error": tell_error});
-                    put_stopped(&mut entry, stopped);
+                    let mut entry = json!({"work_id": id, "pr": pr, "merge_sha": sha});
+                    put_done(&mut entry, done, "sweep");
                     recorded.push(entry);
                 }
                 Err(error) => errors.push(json!({"work_id": id, "pr": pr, "error": error})),
@@ -625,8 +620,52 @@ pub fn sweep_merged(ledger: &Ledger, actor: &Actor, from: &str) -> Result<Value,
     }
     Ok(
         json!({"recorded": recorded, "open": open, "closed": closed, "skipped": skipped,
-        "errors": errors}),
+        "errors": errors, "cleanup": cleanup::run(ledger, db)?}),
     )
+}
+
+fn holds(actor: &Actor, item: &WorkItem) -> bool {
+    item.session.is_some() && (&item.agent, &item.session) == (&actor.agent, &actor.session)
+}
+
+/// How the lane comes to be done, `by` this command when it handed it off.
+fn put_done(out: &mut Value, done: merge::Done, by: &str) {
+    let (done_by, told, tell_error, stopped) = match done {
+        merge::Done::Was => ("already", false, None, None),
+        merge::Done::HandedOff(stopped) => (by, false, None, stopped),
+        merge::Done::ByLane(told) => ("lane", told.is_ok(), told.err(), None),
+    };
+    out["done_by"] = json!(done_by);
+    out["told"] = json!(told);
+    out["tell_error"] = json!(tell_error);
+    put_stopped(out, stopped);
+}
+
+/// `recorded` as `work merged` prints it, once the lane is told or handed
+/// off done. Not for its own holder, which hands off itself, nor again for
+/// an agent told when the merge was first recorded.
+fn tell(
+    ledger: &Ledger,
+    actor: &Actor,
+    item: &WorkItem,
+    recorded: Recorded,
+) -> Result<Value, CliError> {
+    let herdr = OsStr::new("herdr");
+    let sha = recorded.payload.rest["merge_sha"].as_str();
+    let sha = sha.unwrap_or_default().to_string();
+    let pr = recorded.payload.rest["pr"].as_str();
+    let pr = pr.unwrap_or_default().to_string();
+    let told = recorded.replayed && item.lease_state == "active" && !merge::agent_gone(herdr, item);
+    let mut out = value(recorded)?;
+    if told || work::is_terminal(&item.status) || holds(actor, item) {
+        return Ok(out);
+    }
+    let from = "chaperone work merged";
+    match merge::finish(ledger, actor, herdr, item.id, &pr, &sha, from) {
+        Ok(done) => put_done(&mut out, done, "merged"),
+        Err(error) => out["done_error"] = json!(error),
+    }
+    Ok(out)
 }
 
 /// What the sweep found of one lane's PR.

@@ -1649,6 +1649,7 @@ fn state_name(row: &Value) -> &'static str {
         "stopped" => "Stopped",
         "not starting" => "Not started",
         "restarting" => "Restarting",
+        "not cleaned up" => "Not cleaned up",
         _ => "Needs you",
     }
 }
@@ -1661,6 +1662,7 @@ fn group(row: &Value) -> &'static str {
         ("ready", _) => "Ready to merge",
         ("queue", "restarting") => "Orchestrator restarting",
         ("queue", _) => "Queue stopped",
+        (_, "not cleaned up") => "Merged, not cleaned up",
         _ => "Stuck",
     }
 }

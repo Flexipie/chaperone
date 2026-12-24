@@ -2,15 +2,17 @@
 //! of what needs the owner, and the one answer, prompted into the lane.
 
 use std::ffi::OsStr;
+use std::path::Path;
 
 use chaperone_core::checks::{AskInput, AttentionInput, line_break};
 use chaperone_core::ledger::{Actor, Ledger};
 use chaperone_core::merge::prompt_agent;
 use chaperone_core::questions::Question;
 use chaperone_core::queue::Elsewhere;
-use chaperone_core::work::LaneRow;
+use chaperone_core::work::{LaneRow, WorkItem};
 use serde_json::{Value, json};
 
+use crate::cleanup;
 use crate::cli::{ActorArgs, AskArgs};
 use crate::lanes::herdr_agents;
 use crate::machines::{INBOX, Machines};
@@ -112,6 +114,7 @@ fn tell(ledger: &Ledger, id: i64, work: i64) -> Result<(), String> {
 
 pub fn inbox(
     ledger: &Ledger,
+    db: &Path,
     machines: &Machines,
     as_json: bool,
     live: bool,
@@ -119,7 +122,7 @@ pub fn inbox(
 ) -> Result<Outcome, CliError> {
     let others = machines.ask(INBOX, live);
     let queues = Others::read(ledger, false, |view| machines.last(view, None))?;
-    let mut rows = rows(ledger, &queues.held())?;
+    let mut rows = rows(ledger, db, &queues.held())?;
     let unread = machines.add(&mut rows, others);
     sort(&mut rows);
     if as_json {
@@ -151,7 +154,7 @@ pub fn inbox(
 }
 
 /// This ledger's rows.
-pub fn rows(ledger: &Ledger, held: &Elsewhere) -> Result<Vec<Value>, CliError> {
+pub fn rows(ledger: &Ledger, db: &Path, held: &Elsewhere) -> Result<Vec<Value>, CliError> {
     let mut questions = ledger.questions(None)?;
     questions.retain(|q| q.answer.as_ref().is_none_or(|a| a.unread));
     let mut rows = Vec::new();
@@ -164,6 +167,20 @@ pub fn rows(ledger: &Ledger, held: &Elsewhere) -> Result<Vec<Value>, CliError> {
             rows.push(lane_row(&lane, "ready", lane.item.pr_ref.as_deref()));
         } else if let Some((state, why, _)) = waits(ledger, &lane, asked)? {
             rows.push(lane_row(&lane, state, Some(&why)));
+        }
+    }
+    for left in cleanup::kept(db)? {
+        let id = left["work_id"].as_i64().unwrap_or_default();
+        let Ok(w) = ledger.work_get(id, &ledger.now()?)? else {
+            continue;
+        };
+        if w.status == "done" {
+            let why = format!(
+                "{} ({})",
+                left["why"].as_str().unwrap_or_default(),
+                left["worktree"].as_str().unwrap_or_default()
+            );
+            rows.push(item_row(&w, "not cleaned up", &why));
         }
     }
     for q in questions {
@@ -236,10 +253,13 @@ pub(crate) fn waits(
 }
 
 pub(crate) fn lane_row(lane: &LaneRow, state: &str, why: Option<&str>) -> Value {
-    let w = &lane.item;
+    item_row(&lane.item, state, why.unwrap_or_default())
+}
+
+fn item_row(w: &WorkItem, state: &str, why: &str) -> Value {
     let group = if state == "ready" { state } else { "blocked" };
     json!({
-        "group": group, "state": state, "why": why.unwrap_or_default(), "work_id": w.id,
+        "group": group, "state": state, "why": why, "work_id": w.id,
         "key": w.source_id, "repo": w.repo_slug, "title": w.title, "pr": w.pr_ref,
     })
 }

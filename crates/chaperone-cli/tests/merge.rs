@@ -775,6 +775,42 @@ fn a_merged_lane_is_done_once_its_agent_is_gone() {
 }
 
 #[test]
+fn work_merged_tells_the_live_agent_once_and_never_its_own_caller() {
+    let m = Merges::new(3);
+    for n in 1..=3 {
+        m.github(n, "MERGED", &format!("b-{n}"));
+    }
+    let running = json!({"result": {"agents": [{"name": "lane-1"}, {"name": "lane-3"}]}});
+    m.agents(&running.to_string());
+    let record = |who: &str, id: &str| {
+        let pr = format!("o/r#{id}");
+        m.ok(who, &["work", "merged", id, "--pr", &pr])
+    };
+    let told = || std::fs::read_to_string(m.dir.path().join("told")).unwrap_or_default();
+
+    let out = record("orchestrator", "1");
+    assert_eq!(
+        (&out["done_by"], &out["told"]),
+        (&json!("lane"), &json!(true))
+    );
+    assert_eq!(
+        (told().as_str(), &m.item("1")["status"]),
+        ("lane-1\n", &json!("claimed"))
+    );
+    assert_eq!(record("orchestrator", "1")["replayed"], true);
+    assert_eq!(told(), "lane-1\n", "told on recording only");
+
+    assert_eq!(record("orchestrator", "2")["done_by"], "merged");
+    assert_eq!(m.item("2")["status"], "done");
+
+    assert_eq!(record("lane-3", "3")["done_by"], Value::Null);
+    assert_eq!(
+        (told().as_str(), &m.item("3")["status"]),
+        ("lane-1\n", &json!("claimed"))
+    );
+}
+
+#[test]
 fn only_the_owner_records_a_pr_of_another_branch() {
     let m = Merges::new(2);
     m.agents(r#"{"result": {"agents": []}}"#);
