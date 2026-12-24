@@ -134,6 +134,12 @@ fn a_review_counts_only_for_the_commit_it_read() {
         "security: read aaaaaaa, not the commits",
     );
     says(&page, "Required reviews", Mark::Bad, "privacy: did not run");
+    says(
+        &page,
+        "Tests",
+        Mark::Unchecked,
+        "but did not read this commit",
+    );
 
     carried["carried_by"] = json!("patch_id");
     lane.check("review", &head, carried);
@@ -171,4 +177,45 @@ fn a_page_opens_when_what_the_smoke_printed_is_gone() {
         Mark::Bad,
         "what the smoke showed cannot be read",
     );
+}
+
+#[test]
+fn comments_and_docs_are_checked_only_as_far_as_the_check_read() {
+    let (first, head) = ("a".repeat(40), "b".repeat(40));
+    let lane = Lane::new(&head);
+    lane.check("tidy", &first, json!({"items": [], "sessions": []}));
+    let page = lane.page();
+    let at = "checked at aaaaaaa, not the commits after it";
+    says(&page, "Comments and docs", Mark::Unchecked, at);
+    let marks = rows(&page, "Comments and docs").iter().map(|r| r.mark);
+    assert!(marks.into_iter().all(|m| m != Mark::Ok));
+
+    let cut = json!({"items": [], "sessions": [], "diff_cut": true});
+    lane.check("tidy", &head, cut);
+    let page = lane.page();
+    says(
+        &page,
+        "Comments and docs",
+        Mark::Unchecked,
+        "its end was not checked",
+    );
+    lane.check("tidy", &head, json!({"items": [], "sessions": []}));
+    says(
+        &lane.page(),
+        "Comments and docs",
+        Mark::Ok,
+        "nothing to fix",
+    );
+}
+
+#[test]
+fn a_check_recorded_on_a_short_sha_hides_nothing_on_the_whole_one() {
+    let head = "a".repeat(40);
+    let lane = Lane::new(&head[..7]);
+    let verdict = json!({"decision": "yes", "why": "w", "proven": [], "not_proven": []});
+    lane.check("merge_verdict", &head, verdict);
+    lane.check("smoke", &head[..7], json!({}));
+    let page = lane.page();
+    assert_eq!(page.head.as_deref(), Some(&*head));
+    says(&page, "Review", Mark::Ok, "merge: yes");
 }

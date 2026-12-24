@@ -102,8 +102,9 @@ pub(super) fn merge_page(
     let handoff = handoff.map(|h| &h.handoff);
     let handed = handoff.and_then(|h| h.commit.clone());
     let whole = handed.as_deref().and_then(|handed| {
-        let mut shas = checks.0.iter().map(|(_, p)| str(p, "head_sha"));
-        shas.find(|sha| sha.starts_with(handed)).map(String::from)
+        let shas = checks.0.iter().map(|(_, p)| str(p, "head_sha"));
+        let shas = shas.filter(|sha| sha.starts_with(handed));
+        shas.max_by_key(|sha| sha.len()).map(String::from)
     });
     let head = whole.or(handed);
     let at = head.as_deref().unwrap_or_default();
@@ -133,7 +134,7 @@ pub(super) fn merge_page(
         ("Done when", done_when(ledger, store, item.id, plan, at)?),
         ("Review", review(&checks, at)),
         ("Findings", found(&checks, findings)),
-        ("Comments and docs", tidied(ledger, item.id)?),
+        ("Comments and docs", tidied(ledger, item.id, at)?),
         ("Tests", tests(ledger, &checks, item.id, at)?),
         ("Required reviews", required(&checks, at)),
         (CI, unread()),
@@ -273,7 +274,7 @@ fn found(checks: &Checks, findings: &[LaneFinding]) -> Vec<Point> {
     }
 }
 
-fn tidied(ledger: &Ledger, work: i64) -> Result<Vec<Point>, LedgerError> {
+fn tidied(ledger: &Ledger, work: i64, head: &str) -> Result<Vec<Point>, LedgerError> {
     let Some((p, items)) = tidy::newest(ledger, work)? else {
         return Ok(vec![Point::new(Unchecked, "not checked")]);
     };
@@ -282,6 +283,15 @@ fn tidied(ledger: &Ledger, work: i64) -> Result<Vec<Point>, LedgerError> {
     let mut out: Vec<Point> = silent
         .map(|s| Point::new(Unchecked, format!("no answer from {}", str(s, "lens"))))
         .collect();
+    if p.rest.get("diff_cut") == Some(&Value::Bool(true)) {
+        let cut = "the change was too long to show whole: its end was not checked";
+        out.push(Point::new(Unchecked, cut));
+    }
+    if p.head_sha.as_deref() != Some(head) {
+        let read = short(p.head_sha.as_deref().unwrap_or_default());
+        let after = format!("checked at {read}, not the commits after it");
+        out.push(Point::new(Unchecked, after));
+    }
     match items.len() {
         0 if out.is_empty() => out.push(Point::new(Good, "nothing to fix")),
         0 => {}
@@ -336,7 +346,18 @@ fn tests(
     let raised = reviews.map(|p| list(p, "findings").filter(of_tests).count());
     out.push(match raised.reduce(|a, b| a + b) {
         None => Point::new(Unchecked, "no review read them"),
-        Some(0) => Point::new(Good, "the review raised nothing on them"),
+        Some(0)
+            if checks
+                .reviews()
+                .next()
+                .is_some_and(|p| p["head_sha"] == head) =>
+        {
+            Point::new(Good, "the review raised nothing on them")
+        }
+        Some(0) => {
+            let said = "the review raised nothing on them, but did not read this commit";
+            Point::new(Unchecked, said)
+        }
         Some(n) => Point::new(
             Note,
             format!("the review raised {n} of its findings on them"),

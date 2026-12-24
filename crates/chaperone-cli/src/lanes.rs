@@ -425,10 +425,10 @@ fn row(l: &LaneRow, agents: Option<&[Value]>, github: &Value) -> Value {
 fn check_state(c: &Value) -> &'static str {
     let said = c["conclusion"].as_str().or(c["state"].as_str());
     match said.unwrap_or_default() {
-        "FAILURE" | "ERROR" | "TIMED_OUT" | "CANCELLED" | "ACTION_REQUIRED" => "fail",
+        "SUCCESS" | "NEUTRAL" | "SKIPPED" => "pass",
         "PENDING" | "EXPECTED" => "pending",
         _ if c["status"].as_str().is_some_and(|s| s != "COMPLETED") => "pending",
-        _ => "pass",
+        _ => "fail",
     }
 }
 
@@ -487,7 +487,7 @@ pub fn before_merge(pr: Option<&str>, head: &str) -> (Vec<Point>, Vec<Point>) {
         });
         match check_state(&c) {
             "pass" => passed += 1,
-            "fail" => ci.push(Point::new(Mark::Bad, format!("{name} failed"))),
+            "fail" => ci.push(Point::new(Mark::Bad, format!("{name} did not pass"))),
             _ => ci.push(Point::new(
                 Mark::Unchecked,
                 format!("{name} has not finished"),

@@ -1206,7 +1206,7 @@ fn the_merge_page_says_what_github_has_and_when_it_cannot_be_read() {
             {"author": {"__typename": kind, "login": login}, "body": "why?\nmore"}]}})
     };
     let github = |head: &str| {
-        let checks = json!({"totalCount": 101, "nodes": [check("lint", "FAILURE"),
+        let checks = json!({"totalCount": 101, "nodes": [check("lint", "FAILURE"), check("mac", "STALE"),
             check("test", "SUCCESS"), {"context": "deploy", "state": "PENDING"}]});
         let threads = json!({"totalCount": 3, "nodes": [thread("ana", "User", false),
             thread("ben", "User", true), thread("cursor", "Bot", false)]});
@@ -1218,9 +1218,10 @@ fn the_merge_page_says_what_github_has_and_when_it_cannot_be_read() {
         lane.merge_page()
     };
     let page = github(&lane.head);
-    let ci = json!([{"mark": "bad", "text": "lint failed"},
+    let ci = json!([{"mark": "bad", "text": "lint did not pass"},
+        {"mark": "bad", "text": "mac did not pass"},
         {"mark": "unchecked", "text": "deploy has not finished"},
-        {"mark": "unchecked", "text": "only the first 3 of 101 were read"},
+        {"mark": "unchecked", "text": "only the first 4 of 101 were read"},
         {"mark": "note", "text": "1 passed"}]);
     assert_eq!(section(&page, "CI"), ci);
     let people = json!([{"mark": "bad", "text": "ana: why?"}]);
