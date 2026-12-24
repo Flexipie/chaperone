@@ -207,8 +207,6 @@ fn drive(
     Ok(())
 }
 
-/// Leaves the screen to `there` until it ends. One that fails keeps what it
-/// printed until Enter.
 fn visit(terminal: &mut DefaultTerminal, machine: &str, mut there: Command) -> std::io::Result<()> {
     execute!(stdout(), DisableMouseCapture, DisableBracketedPaste)?;
     ratatui::restore();

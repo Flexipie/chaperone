@@ -186,7 +186,6 @@ pub enum Read {
     Issues(String),
     /// What `queue next` says on another machine.
     State(String),
-    /// Another machine's lane, as its `lane` prints it.
     Lane(String, i64),
     /// Every account, by its last reading when that is at most so many seconds old.
     Plans(u32),
@@ -526,7 +525,6 @@ impl Queue {
     }
 }
 
-/// `args` for another machine, as `who`; `agent` is that command's flag for the agent.
 fn as_actor<'a>(mut args: Vec<&'a str>, agent: &'a str, who: &'a Actor) -> Vec<String> {
     for (flag, value) in [(agent, &who.agent), ("--session", &who.session)] {
         args.extend(value.iter().flat_map(|v| [flag, v]));

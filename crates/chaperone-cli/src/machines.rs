@@ -54,7 +54,6 @@ pub struct Remote {
     terminal: Terminal,
 }
 
-/// What opens a terminal on a machine.
 #[derive(Clone, Copy, Debug, Default, Deserialize)]
 #[serde(rename_all = "lowercase")]
 enum Terminal {
@@ -105,8 +104,6 @@ impl Machines {
         Ok(m)
     }
 
-    /// The machine `--machine` names, None for this one. Without the flag
-    /// machines.toml is not read.
     pub fn named(db: &Path, name: Option<&str>) -> Result<Option<(Machines, Remote)>, CliError> {
         let Some(name) = name else {
             return Ok(None);
@@ -270,27 +267,23 @@ impl Remote {
         self.call(args, WRITE_TIMEOUT, "")
     }
 
-    /// One lane's `lane`, by work id or key.
     pub fn lane(&self, lane: &str) -> Result<Value, CliError> {
         let args = ["lane", "--format=json", "--", lane].map(String::from);
         self.call(&args, READ_TIMEOUT, "")
     }
 
-    /// Runs `merge` there.
     pub fn merge(&self, args: &[String]) -> Result<Value, CliError> {
         let unknown = ". Whether it merged is not known. Run the same merge again: that is safe, \
                        a PR already merged is only recorded";
         self.call(args, MERGE_TIMEOUT, unknown)
     }
 
-    /// Sends `text` to `repo`'s orchestrator there.
     pub fn tell(&self, repo: &str, text: &str) -> Result<Value, CliError> {
         let args = ["tell-orchestrator", repo, "--", text].map(String::from);
         let unknown = ". Whether its orchestrator got the text is not known: look there first";
         self.call(&args, WRITE_TIMEOUT, unknown)
     }
 
-    /// Its Herdr on a lane's pane, or its workspace, in this terminal.
     pub fn herdr(&self, pane: Option<&str>, workspace: &str) -> Command {
         let (what, id) = pane.map_or(("workspace", workspace), |pane| ("agent", pane));
         let there = format!("herdr {what} focus {} >/dev/null && exec herdr", quote(id));
@@ -327,7 +320,6 @@ impl Remote {
         shown(last)
     }
 
-    /// `unknown` ends the error of a call that started and got no answer.
     fn call(&self, args: &[String], limit: Duration, unknown: &str) -> Result<Value, CliError> {
         let name = &self.machine;
         let silent = |why: String, unknown: &str| {
@@ -384,8 +376,7 @@ impl Remote {
     }
 }
 
-/// This command's own words but for `--db`, `--machine` and `--format`, for another
-/// machine's chaperone.
+/// Forwards this command to another machine's chaperone.
 pub fn argv() -> Vec<String> {
     let (mut args, mut words) = (Vec::new(), std::env::args().skip(1));
     while let Some(word) = words.next() {

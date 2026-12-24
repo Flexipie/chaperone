@@ -814,8 +814,6 @@ fn typed_text_wraps_between_words_with_the_cursor_after_what_is_typed() {
     assert!(before.ends_with("drops"), "{row}");
 }
 
-/// Laptop 1 asks something and server 1 is ready: neither shows on the
-/// other's page, and what a page does goes to its own machine.
 #[test]
 fn another_machines_lane_opens_merges_and_shows_its_terminal() {
     let dir = tempfile::tempdir().unwrap();

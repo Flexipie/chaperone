@@ -20,7 +20,6 @@ pub fn run(ledger: &Ledger, db: &Path, lane: &str, text: bool) -> Result<Outcome
     crate::work::one(&story)
 }
 
-/// [`run`] for a lane of `remote`'s.
 pub fn there(remote: &Remote, lane: &str, text: bool) -> Result<Outcome, CliError> {
     let data = remote.lane(lane)?;
     if text {
@@ -30,7 +29,6 @@ pub fn there(remote: &Remote, lane: &str, text: bool) -> Result<Outcome, CliErro
     Ok(Outcome::One(data))
 }
 
-/// The lane another machine's `lane` printed.
 pub fn story(data: Value) -> Result<LaneStory, String> {
     serde_json::from_value(data).map_err(|e| format!("its chaperone prints another lane page: {e}"))
 }

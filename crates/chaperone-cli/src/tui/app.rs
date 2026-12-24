@@ -310,13 +310,10 @@ pub struct Issue {
     pub taken: Option<&'static str>,
 }
 
-/// Another machine's lane, as last read.
 #[derive(Default)]
 pub struct Page {
     pub story: Option<(Box<LaneStory>, Instant)>,
-    /// Why the newest read failed.
     pub error: Option<String>,
-    /// None reads it again now.
     asked: Option<Instant>,
 }
 
@@ -328,11 +325,9 @@ pub struct App {
     selected: [usize; 4],
     pub top: [usize; 4],
     pub follow: bool,
-    /// The lane whose page is open: its machine and work id.
     pub page: Option<(String, i64)>,
     pub page_top: usize,
     pub pages: HashMap<(String, i64), Page>,
-    /// The terminal to leave the screen for, and its machine.
     pub visit: Option<(String, Command)>,
     pub filter: String,
     pub typing: bool,
@@ -478,13 +473,11 @@ impl App {
         page.or_else(row)
     }
 
-    /// The open page's lane when it is this machine's.
     pub fn page_here(&self) -> Option<i64> {
         let page = self.page.as_ref().filter(|(m, _)| *m == self.machine);
         page.map(|(_, work)| *work)
     }
 
-    /// The open page's lane, or why it cannot be read; None until it is read.
     pub fn story(&self) -> Option<Result<&LaneStory, &str>> {
         if let Some(work) = self.page_here() {
             let page = self.data.as_ref()?.page.as_ref();

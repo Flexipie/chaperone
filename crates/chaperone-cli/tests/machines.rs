@@ -1,7 +1,5 @@
 //! Two machines (#492) through the binary: a fake `ssh` first on `PATH` runs
-//! the command it is given in a shell, against the server's own ledger, or
-//! fails while a file `down` exists, or hangs while `hang` does, or loses the
-//! answer while `cut` does. `--live`
+//! the command it is given in a shell, against the server's own ledger. `--live`
 //! wherever a test needs the reading of that moment.
 
 use std::os::unix::fs::PermissionsExt;
@@ -115,7 +113,6 @@ impl Setup {
         (out.status.code().unwrap(), text("code"), text("message"))
     }
 
-    /// The harness's YES verdict on lane 1 at `head`.
     fn verdict(&self, machine: &str, head: &str) {
         let verdict = json!({"check": "merge_verdict", "outcome": "ran", "head_sha": head,
             "decision": "yes", "producer": {"kind": "harness"}});
@@ -327,8 +324,6 @@ fn a_lane_there_is_shown_as_its_own_machine_prints_it() {
     s.on("laptop", &["lane", "1", "--format=json"]);
 }
 
-/// The connection ends once the server has merged: the same command again
-/// answers with that merge, and gh merged once.
 #[test]
 fn a_merge_there_follows_its_ledger_and_a_lost_one_is_safe_to_run_again() {
     let s = Setup::new(BOTH);

@@ -1422,7 +1422,6 @@ impl Prose {
     }
 }
 
-/// How old the open page is when another machine's, and why it was not read again.
 fn page_read(app: &App) -> String {
     let page = app.page.as_ref().and_then(|id| app.pages.get(id));
     let Some((page, (_, at))) = page.and_then(|p| Some((p, p.story.as_ref()?))) else {
