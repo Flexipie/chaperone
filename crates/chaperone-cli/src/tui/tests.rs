@@ -854,6 +854,14 @@ fn a_removal_names_the_item_it_was_opened_on() {
     assert_eq!(app.queued().unwrap()["key"], "o/r#1");
 }
 
+#[test]
+fn an_item_that_waits_for_an_answer_is_marked_as_a_question() {
+    let mut item = queued("o/r#1", Some("question 7 waits for the owner's answer"));
+    item["stage"] = json!("question");
+    let shown = screen(&mut queue(vec![item], 2), 80, 24).join("\n");
+    assert!(shown.contains("?  1 "), "{shown}");
+}
+
 fn account(left: f64) -> Value {
     json!({"machine": "studio", "tool": "claude", "name": "personal", "shared": false,
         "read_at": "2026-01-01T00:00:00.000Z", "error": null, "lane_tokens": null,

@@ -18,6 +18,7 @@ use crate::ledger::{
     Refusal, canonical_at, exists, has_held, redact_payload,
 };
 use crate::pipeline::{Fact, canonical_string};
+use crate::questions::{ASKED, CLOSED};
 
 const ENTITY: &str = "work item";
 const JOB: &str = "job";
@@ -1344,6 +1345,10 @@ impl Ledger {
                     "stopped" => self.newest_but_stops(work)?,
                     _ => crate::engine::newest_fact_event(self.conn(), work)?,
                 };
+                let after = match input.reason.as_deref() {
+                    Some("question.one_way") => after.max(self.answered_before_a_lane(work)?),
+                    _ => after,
+                };
                 let canonical =
                     canonical_string(&json!({"work": work, "payload": payload, "after": after}));
                 format!("attention:{:x}", Sha256::digest(canonical))
@@ -1364,14 +1369,15 @@ impl Ledger {
                 if let Some(asked) = input.answers
                     && !exists(
                         conn,
-                        "SELECT 1 FROM events WHERE id = ?1 AND lane_id = ?2
-                           AND kind = 'attention.recorded'
-                           AND json_extract(payload_json, '$.type') = 'asked'",
+                        &format!(
+                            "SELECT 1 FROM events q WHERE q.id = ?1 AND q.lane_id = ?2
+                               AND {ASKED} AND NOT {CLOSED}"
+                        ),
                         params![asked, work],
                     )?
                 {
                     return invalid(format!(
-                        "--answers {asked} is not a question asked on work item {work}"
+                        "--answers {asked} is not a question asked on work item {work}, or it closed"
                     ));
                 }
                 if let Some(asked) = input.answers

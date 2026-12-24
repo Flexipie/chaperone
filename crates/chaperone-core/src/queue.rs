@@ -5,7 +5,7 @@
 use std::collections::{BTreeMap, HashMap};
 use std::convert::Infallible;
 
-use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
+use rusqlite::{Connection, OptionalExtension, Row, Transaction, TransactionBehavior, params};
 use serde::Serialize;
 use serde_json::{Value, json};
 
@@ -14,14 +14,37 @@ use crate::ledger::{
     Actor, Checked, Event, EventKind, Ledger, LedgerError, Mutation, Payload, Refusal,
     check_schema, exists,
 };
+use crate::questions::Question;
+use crate::risk::orchestrates;
 use crate::spec::slice::{KEY_LANES, SPEC_FOR_KEY};
-use crate::work::{issue_key_ok, pr_ref_ok, repo_refusal, repo_slug_ok};
+use crate::work::{UpdateInput, issue_key_ok, pr_ref_ok, repo_refusal, repo_slug_ok};
 
 /// The CLIs a lane may run in (`queue add --agent`).
 pub const AGENTS: &[&str] = &["claude", "codex", "cursor"];
 
 /// The failed starts after which an item waits for someone.
 pub const TRIES: u32 = 2;
+
+const APPROVES: &[&str] = &["yes", "ok", "approved"];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Mark {
+    Direct,
+    Approve,
+}
+
+impl Mark {
+    fn name(self) -> &'static str {
+        match self {
+            Mark::Direct => "direct",
+            Mark::Approve => "approve",
+        }
+    }
+
+    fn event_key(self, key: &str, added_at: &str) -> String {
+        format!("queue:{}:{key}:{added_at}", self.name())
+    }
+}
 
 #[derive(Clone, Debug, Default)]
 pub struct QueueAdd {
@@ -46,9 +69,15 @@ pub struct QueueItem {
     pub added_at: String,
     /// The parent key of the spec that has a slice for it.
     pub spec: Option<String>,
+    /// The events of that spec's versions.
+    #[serde(skip)]
+    planned: Vec<i64>,
     /// Starts that failed, and why the last one did.
     pub failed: u32,
     pub error: Option<String>,
+    /// `planning` by the repo's orchestrator, a `question` waits for its
+    /// answer, or `ready` for a lane.
+    pub stage: &'static str,
     /// Why it may not start now, None when it may.
     pub waiting: Option<String>,
 }
@@ -188,6 +217,11 @@ const NO_PROMPT: &str = "l.status = 'claimed' AND l.last_heartbeat_at IS l.claim
 const MERGED: &str = "EXISTS (SELECT 1 FROM events WHERE lane_id = lanes.id AND kind = 'pr.merged'
     AND lower(json_extract(payload_json, '$.pr')) = lower(lanes.pr_ref))";
 
+const REVIEWED: &str = "(status IN ('queued', 'cancelled') AND EXISTS (SELECT 1 FROM events
+    WHERE lane_id = lanes.id AND kind = 'check.finished'
+      AND json_extract(payload_json, '$.check') IN ('review', 'local_review', 'pr_review')
+      AND json_extract(payload_json, '$.outcome') = 'ran'))";
+
 /// The repo of a `lanes` row.
 pub(crate) const LANE_REPO: &str = "coalesce(repo_slug, CASE source WHEN 'github'
     THEN substr(source_id, 1, instr(source_id, '#') - 1) END)";
@@ -222,7 +256,127 @@ impl Ledger {
 
     pub fn queue_remove(&self, actor: &Actor, key: &str, dry_run: bool) -> Checked<Recorded> {
         let fields = json!({ "key": key.trim() });
-        self.queue_write(actor, EventKind::QueueRemoved, None, fields, dry_run)
+        let removed = self.queue_write(actor, EventKind::QueueRemoved, None, fields, dry_run)?;
+        if removed.is_err() || dry_run {
+            return Ok(removed);
+        }
+        for id in self.spawns_items(key, "status = 'queued'")? {
+            let why = Some("taken out of the queue".into());
+            if let Err(refused) = self.work_cancel(actor, id, why, None, None, false)? {
+                return Ok(Err(refused));
+            }
+        }
+        Ok(removed)
+    }
+
+    /// Queued again, it has no mark: the mark is keyed by `added_at`.
+    pub fn queue_mark(
+        &self,
+        actor: &Actor,
+        key: &str,
+        mark: Mark,
+        dry_run: bool,
+    ) -> Checked<Recorded> {
+        if orchestrates(actor, None) {
+            return invalid("only the owner says how an item reaches its lane".into());
+        }
+        let sql = "SELECT key, added_at, repo FROM queue_items WHERE key = ?1";
+        let item: Option<(String, String, String)> = self
+            .conn()
+            .query_row(sql, [key.trim()], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+            .optional()?;
+        let Some((key, added_at, repo)) = item else {
+            return Ok(Err(not_queued(key)));
+        };
+        let event_key = mark.event_key(&key, &added_at);
+        let fields = json!({ "key": key, "added_at": added_at, "mark": mark.name() });
+        let plan =
+            |_: &Connection, _: &str| queue_event(EventKind::QueueMarked, Some(repo), fields);
+        let (applied, _) =
+            self.apply_planned(actor, Some(&event_key), None, dry_run, plan, |_, _, _| {
+                Ok(())
+            })?;
+        Ok(recorded(applied, None))
+    }
+
+    pub fn queue_owes(&self, item: &QueueItem) -> Result<Option<String>, LedgerError> {
+        let key = &item.key;
+        if item.spec.is_none() {
+            return Ok(Some(format!(
+                "{key} has no plan: record it first, `chaperone spec create --parent {key} --file <plan>`"
+            )));
+        }
+        let asked = approvals(&self.questions(None)?, item).next().is_some();
+        Ok((!asked && self.marked(item, Mark::Approve)?).then(|| {
+            format!(
+                "the owner wants to approve the plan of {key}, and was not asked since it was queued: \
+                 `chaperone ask --to owner --reason question.one_way`"
+            )
+        }))
+    }
+
+    fn marked(&self, item: &QueueItem, mark: Mark) -> Result<bool, LedgerError> {
+        let sql = "SELECT 1 FROM events WHERE idempotency_key = ?1";
+        let key = mark.event_key(&item.key, &item.added_at);
+        exists(self.conn(), sql, [key])
+    }
+
+    fn unreleased(
+        &self,
+        item: &QueueItem,
+        questions: &[Question],
+        off: &[String],
+    ) -> Result<Option<(&'static str, String)>, LedgerError> {
+        if self.marked(item, Mark::Direct)? {
+            return Ok(None);
+        }
+        let mut open = of_key(questions, &item.key).filter(|q| q.answer.is_none());
+        if let Some(q) = open.next() {
+            let why = format!("question {} waits for the {}'s answer", q.id, q.to);
+            return Ok(Some(("question", why)));
+        }
+        if let Some(q) = refused_plan(questions, item) {
+            let why = format!(
+                "its plan was not approved in question {}: being planned again",
+                q.id
+            );
+            return Ok(Some(("planning", why)));
+        }
+        if off.iter().any(|r| r.eq_ignore_ascii_case(&item.repo)) {
+            let unasked =
+                approvals(questions, item).next().is_none() && self.marked(item, Mark::Approve)?;
+            let why = "you approve its plan first, and its orchestrator is off: `chaperone orchestrate` \
+                       or `chaperone queue direct`";
+            return Ok(unasked.then(|| ("planning", why.into())));
+        }
+        let released = self.orchestrator_decided(&item.thing())?;
+        Ok((!released).then(|| ("planning", "being planned by its orchestrator".into())))
+    }
+
+    pub fn queue_reopen(&self, actor: &Actor, key: &str) -> Checked<()> {
+        if let Some(why) = finished(self.conn(), key.trim())? {
+            return conflict(why);
+        }
+        for id in self.spawns_items(key, "status = 'cancelled'")? {
+            let reopen = UpdateInput {
+                status: Some("queued".into()),
+                reason: Some("queued again".into()),
+                ..UpdateInput::default()
+            };
+            if let Err(refused) = self.work_update(actor, id, &reopen, None, None, false)? {
+                return Ok(Err(refused));
+            }
+        }
+        Ok(Ok(()))
+    }
+
+    fn spawns_items(&self, key: &str, status: &str) -> Result<Vec<i64>, LedgerError> {
+        let mut stmt = self.conn().prepare(&format!(
+            "SELECT id FROM lanes WHERE {KEY_LANES} AND {status} AND id =
+               (SELECT lane_id FROM events WHERE idempotency_key = 'create:lane:' || lanes.source_id)"
+        ))?;
+        let ids = stmt.query_map([key.trim()], |r| r.get(0))?;
+        Ok(ids.collect::<rusqlite::Result<_>>()?)
     }
 
     /// How many lanes may run at once in `repo`, or on the whole machine.
@@ -396,31 +550,32 @@ impl Ledger {
         let mut items = tx
             .prepare(&format!(
                 "SELECT key, repo, label, agent, after_json, added_at, failed, error,
-                   (SELECT external_key FROM specs WHERE id = ({spec}))
+                   (SELECT external_key FROM specs WHERE id = ({spec})),
+                   (SELECT json_group_array(event_id) FROM spec_versions WHERE spec_id = ({spec}))
                  FROM queue_items ORDER BY pos"
             ))?
             .query_map([], |r| {
-                let after: String = r.get(4)?;
                 Ok(QueueItem {
                     key: r.get(0)?,
                     repo: r.get(1)?,
                     label: r.get(2)?,
                     agent: r.get(3)?,
-                    after: serde_json::from_str(&after).map_err(|e| {
-                        rusqlite::Error::FromSqlConversionFailure(
-                            4,
-                            rusqlite::types::Type::Text,
-                            e.into(),
-                        )
-                    })?,
+                    after: json_list(r, 4)?,
                     added_at: r.get(5)?,
                     failed: r.get(6)?,
                     error: r.get(7)?,
                     spec: r.get(8)?,
+                    planned: json_list(r, 9)?,
+                    stage: "ready",
                     waiting: None,
                 })
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
+
+        let (questions, off) = match items.is_empty() {
+            true => Default::default(),
+            false => (self.questions(None)?, self.orchestrators_off()?),
+        };
 
         let stop = |kind: &str| -> Result<Option<String>, LedgerError> {
             let sql = "SELECT why FROM queue_stops WHERE kind = ?1";
@@ -480,6 +635,11 @@ impl Ledger {
             let here = in_repo.entry(item.repo.to_lowercase()).or_default();
             let mut held = elsewhere.holds(&item.key, Some(&item.added_at));
             let mut why = held.next().map(|(_, what)| what);
+            drop(held);
+            if let Some((stage, unreleased)) = self.unreleased(item, &questions, &off)? {
+                item.stage = stage;
+                why = why.or(Some(unreleased));
+            }
             for key in &item.after {
                 why = why.or(uncleared(&tx, key, elsewhere)?.map(|w| format!("after {key}: {w}")));
             }
@@ -560,6 +720,61 @@ impl Ledger {
     }
 }
 
+impl QueueItem {
+    pub fn thing(&self) -> String {
+        format!("queued:{}:{}", self.key, self.added_at)
+    }
+}
+
+fn of_key<'a>(questions: &'a [Question], key: &'a str) -> impl Iterator<Item = &'a Question> {
+    let of = move |q: &&Question| {
+        q.key
+            .as_deref()
+            .is_some_and(|k| k.eq_ignore_ascii_case(key))
+    };
+    questions.iter().filter(of)
+}
+
+fn approvals<'a>(
+    questions: &'a [Question],
+    item: &'a QueueItem,
+) -> impl Iterator<Item = &'a Question> {
+    of_key(questions, &item.key).filter(|q| {
+        q.reason.as_deref() == Some("question.one_way")
+            && (q.answer.as_ref()).is_none_or(|a| a.at >= item.added_at)
+    })
+}
+
+/// A no holds the item until the plan has changed since and the owner was asked about it again.
+pub fn refused_plan<'a>(questions: &'a [Question], item: &'a QueueItem) -> Option<&'a Question> {
+    let newest = approvals(questions, item).map(|q| q.id).max();
+    let settled = item.planned.iter().filter(|v| newest > Some(**v)).max();
+    approvals(questions, item).find(|q| {
+        q.answer.as_ref().is_some_and(|a| {
+            let first = a
+                .text
+                .split(|c: char| !c.is_alphanumeric())
+                .find(|w| !w.is_empty());
+            settled < Some(&a.id)
+                && !first.is_some_and(|w| APPROVES.iter().any(|y| w.eq_ignore_ascii_case(y)))
+        })
+    })
+}
+
+fn json_list<T: serde::de::DeserializeOwned>(r: &Row, i: usize) -> rusqlite::Result<Vec<T>> {
+    let text: String = r.get(i)?;
+    serde_json::from_str(&text).map_err(|e| {
+        rusqlite::Error::FromSqlConversionFailure(i, rusqlite::types::Type::Text, e.into())
+    })
+}
+
+fn not_queued(key: &str) -> Refusal {
+    Refusal::NotFoundRef {
+        entity: "queue item",
+        reference: key.into(),
+    }
+}
+
 fn queue_event(kind: EventKind, repo: Option<String>, fields: Value) -> Checked<Mutation> {
     let payload = Payload {
         repo,
@@ -583,6 +798,22 @@ fn open_lane(conn: &Connection, key: &str) -> Result<Option<(i64, String)>, Ledg
     Ok(conn
         .query_row(&sql, [key], |r| Ok((r.get(0)?, r.get(1)?)))
         .optional()?)
+}
+
+/// Why `key` takes no second lane: it would go on with the first one's review and verdict.
+fn finished(conn: &Connection, key: &str) -> Result<Option<String>, LedgerError> {
+    let sql = format!(
+        "SELECT id, CASE WHEN status = 'done' THEN 'is done' WHEN {MERGED} THEN 'is merged'
+           ELSE 'was reviewed' END FROM lanes
+         WHERE {KEY_LANES} AND (status = 'done' OR {MERGED} OR {REVIEWED})"
+    );
+    let found = conn.query_row(&sql, [key], |r| {
+        let (id, what): (i64, String) = (r.get(0)?, r.get(1)?);
+        Ok(format!(
+            "{key} is finished: work item {id} {what}; follow-up work needs a new issue"
+        ))
+    });
+    Ok(found.optional()?)
 }
 
 fn uncleared(
@@ -682,10 +913,7 @@ pub(crate) fn guard(conn: &Connection, event: &Event) -> Checked<()> {
     if event.kind != EventKind::QueueAdded {
         for key in [Some(key), text("before")].into_iter().flatten() {
             if !queued(conn, key)? {
-                return Ok(Err(Refusal::NotFoundRef {
-                    entity: "queue item",
-                    reference: key.into(),
-                }));
+                return Ok(Err(not_queued(key)));
             }
         }
         return Ok(Ok(()));
@@ -702,6 +930,9 @@ pub(crate) fn guard(conn: &Connection, event: &Event) -> Checked<()> {
     }
     if let Some((id, status)) = open_lane(conn, key)? {
         return conflict(format!("{key} is started: work item {id} is {status}"));
+    }
+    if let Some(why) = finished(conn, key)? {
+        return conflict(why);
     }
     let circular = exists(
         conn,

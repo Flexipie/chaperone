@@ -176,6 +176,17 @@ impl Setup {
         self.ok("lane", &[&ask[..], &more].concat())["event_id"].to_string()
     }
 
+    fn plan(&self, key: &str) {
+        let body = format!("## slice 1: Export it  ({key})\ndone when: it exports\n");
+        self.set("plan.md", &body);
+        let file = self.path("plan.md");
+        let args = ["spec", "create", "--parent", key, "--file"];
+        self.ok(
+            "orchestrator",
+            &[&args[..], &[file.to_str().unwrap()]].concat(),
+        );
+    }
+
     /// What the owner runs by hand: the first call switches the repo on.
     fn on(&self) -> Value {
         let checkout = self.path("checkout");
@@ -460,6 +471,7 @@ fn an_order_moves_only_the_repos_own_items() {
     s.on();
     let who = s.holder();
     let thing = s.judge().remove(2);
+    s.plan("o/r#3");
     let decide = ["decide", &thing, "--why", "it unblocks the rest", "--order"];
     let theirs = s.refused(&who, &[&decide[..], &["o/s#1"]].concat());
     assert!(theirs.contains("o/s#1 not found"), "{theirs}");
@@ -468,6 +480,83 @@ fn an_order_moves_only_the_repos_own_items() {
     let keys = items.as_array().unwrap().iter().map(|i| i["key"].clone());
     let keys: Vec<Value> = keys.collect();
     assert_eq!(keys, ["o/r#3", "o/s#1", "o/r#1", "o/r#2"]);
+}
+
+#[test]
+fn an_item_is_released_with_its_plan_and_a_new_session_finds_a_half_made_one() {
+    let s = Setup::new(0);
+    s.on();
+    s.queue(&["o/r#1", "--approve"]);
+    let release = |who: &str| {
+        let thing = s.judge().remove(0);
+        s.command(who, &["decide", &thing, "--why", "w"])
+            .output()
+            .unwrap()
+    };
+    let events = s.events("orchestrator.decided");
+    let refused = |who: &str, part: &str| {
+        let why = String::from_utf8(release(who).stderr).unwrap();
+        assert!(why.contains(part), "{why}");
+    };
+    refused(&s.holder(), "has no plan");
+    let ask = |reason: &str, question: &str| {
+        let args = ["ask", "--key", "o/r#1", "--to=owner", reason, question];
+        let more = ["--recommend=yes", "--blocks=the export"];
+        s.command(&s.holder(), &[&args[..], &more].concat())
+            .output()
+            .unwrap()
+    };
+    assert!(
+        !ask("--reason=question.scope", "Too early?")
+            .status
+            .success()
+    );
+    s.plan("o/r#1");
+    refused(&s.holder(), "wants to approve");
+    assert!(ask("--reason=question.scope", "CSV too?").status.success());
+    refused(&s.holder(), "wants to approve");
+    assert_eq!(s.events("orchestrator.decided"), events);
+
+    let old = s.holder();
+    s.unset("status");
+    assert_eq!(s.did(), "started");
+    assert_ne!(s.holder(), old);
+    let brief = s.brief();
+    let line = brief["judge"][0]["line"].as_str().unwrap();
+    assert!(line.contains("plan so far: spec o/r#1"), "{line}");
+    let open = brief["owner"][0].as_str().unwrap();
+    assert!(open.contains("o/r#1  CSV too?"), "{open}");
+
+    let approve = ask("--reason=question.one_way", "Start with this plan?");
+    let approve: Value = serde_json::from_slice(&approve.stdout).unwrap();
+    assert!(release(&s.holder()).status.success());
+    let id = approve["data"]["event_id"].to_string();
+    s.ok("owner", &["answer", &id, "No, CSV first"]);
+    assert_eq!(s.judge(), [format!("replan:{id}")]);
+    assert_eq!(approve["data"]["work_id"], 1, "both are on one work item");
+
+    let done = s.db().execute("UPDATE lanes SET status = 'done'", []);
+    assert_eq!(done.unwrap(), 1);
+    let late = ask("--reason=question.scope", "Times too?");
+    let why = String::from_utf8(late.stderr).unwrap();
+    assert!(
+        why.contains("o/r#1 is finished: work item 1 is done"),
+        "{why}"
+    );
+}
+
+#[test]
+fn an_orchestrators_mark_is_refused_before_anything_is_queued() {
+    let s = Setup::new(1);
+    s.on();
+    let events = s.events("queue.%");
+    for mark in ["--direct", "--approve"] {
+        for dry in [&[][..], &["--dry-run"]] {
+            let args = [&["queue", "add", "o/r#9", mark][..], dry].concat();
+            s.refused(&s.holder(), &args);
+        }
+    }
+    assert_eq!(s.events("queue.%"), events);
 }
 
 #[test]

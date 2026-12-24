@@ -79,7 +79,7 @@ fn fill(
 }
 
 /// The base branch's profile, never the worktree's: a PR cannot change its tracker.
-fn profile(repo: &str, checkout: Option<&str>) -> Result<toml::Table, String> {
+pub fn profile(repo: &str, checkout: Option<&str>) -> Result<toml::Table, String> {
     let text = match checkout {
         Some(dir) => {
             let deadline = Instant::now() + GIT_TIMEOUT;

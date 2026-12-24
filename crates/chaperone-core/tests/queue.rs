@@ -2,10 +2,10 @@
 
 mod common;
 
-use chaperone_core::checks::MergedInput;
-use chaperone_core::ledger::{Ledger, Refusal};
-use chaperone_core::queue::{Elsewhere, LaneThere, QueueAdd, QueuedThere, Stop};
-use chaperone_core::work::{ClaimInput, CreateInput, UpdateInput};
+use chaperone_core::checks::{AskInput, AttentionInput, MergedInput};
+use chaperone_core::ledger::{Actor, EventKind, Evidence, Ledger, Mutation, Refusal};
+use chaperone_core::queue::{Elsewhere, LaneThere, Mark, QueueAdd, QueueItem, QueuedThere, Stop};
+use chaperone_core::work::{ClaimInput, CreateInput, HandoffInput, UpdateInput};
 use common::{actor, assert_consistent};
 
 /// A ledger with `queue run` switched on for o/r and o/s.
@@ -14,6 +14,8 @@ fn ledger() -> (tempfile::TempDir, std::path::PathBuf, Ledger) {
     for repo in ["o/r", "o/s"] {
         let on = ledger.queue_on(&actor("q"), repo.into(), "/checkout", 9, false);
         on.unwrap().unwrap();
+        let off = ledger.orchestrator_switch(&actor("q"), repo, None);
+        off.unwrap().unwrap();
     }
     (dir, path, ledger)
 }
@@ -370,4 +372,418 @@ fn a_blocker_clears_only_when_no_machine_has_it_open() {
     merge(&ledger, id, "o/r#10");
     assert_eq!(why(&unread), "", "merged here");
     assert_eq!(why(&lanes(&[active])), open, "merged here, open there");
+}
+
+fn stage(ledger: &Ledger) -> (&'static str, String) {
+    let item = first(ledger);
+    (item.stage, item.waiting.unwrap_or_default())
+}
+
+fn first(ledger: &Ledger) -> QueueItem {
+    ledger.queue().unwrap().items.remove(0)
+}
+
+fn planned_repo() -> (tempfile::TempDir, std::path::PathBuf, Ledger, String) {
+    let (dir, path, ledger) = ledger();
+    limit(&ledger, None, 9);
+    let on = ledger.queue_on(&actor("q"), "o/p".into(), "/c", 9, false);
+    on.unwrap().unwrap();
+    let on = ledger.orchestrator_switch(&actor("q"), "o/p", Some(("/c", 9)));
+    on.unwrap().unwrap();
+    let started = ledger.orchestrator_start(&actor("q"), "o/p", None, "w");
+    let session = started.unwrap().unwrap().payload.rest["session"].clone();
+    add(&ledger, "o/p#1", &[]).unwrap();
+    (dir, path, ledger, session.as_str().unwrap().into())
+}
+
+fn agent(name: &str) -> Actor {
+    Actor {
+        agent: Some(name.into()),
+        ..actor("q")
+    }
+}
+
+fn release(ledger: &Ledger, session: &str) {
+    let who = Actor {
+        session: Some(session.into()),
+        ..agent("orchestrator")
+    };
+    let decided = ledger.orchestrator_decide(&who, "o/p", &first(ledger).thing(), "w", &[]);
+    decided.unwrap().unwrap();
+}
+
+fn plan(ledger: &Ledger, approach: &str) {
+    let body = format!("## slice 1: t  (o/p#1)\ndone when: it works\n\n{approach}\n");
+    let (who, key) = (actor("q"), "o/p#1");
+    let written = match ledger.spec_get(key, None).unwrap() {
+        Ok(_) => ledger.spec_update(&who, key, &body, "w", None, None, false),
+        Err(_) => ledger.spec_create(&who, key, None, &body, None, false),
+    };
+    written.unwrap().unwrap();
+}
+
+fn work_item(ledger: &Ledger) -> i64 {
+    let input = CreateInput {
+        title: "t".into(),
+        source: Some("github".into()),
+        source_id: Some("o/p#1".into()),
+        repo: Some("o/p".into()),
+        idempotency_key: Some("lane:o/p#1".into()),
+        kind: "code".into(),
+        pr_flow: "pr".into(),
+        ..CreateInput::default()
+    };
+    let item = ledger.work_create(&actor("q"), &input, None, false);
+    item.unwrap().unwrap().id
+}
+
+fn ask(ledger: &Ledger, work: i64, reason: &str, question: &str) -> i64 {
+    let asked = AttentionInput {
+        work,
+        kind: "asked".into(),
+        by: "owner".into(),
+        reason: Some(reason.into()),
+        note: Some(question.into()),
+        ask: Some(AskInput {
+            recommendation: "yes".into(),
+            options: Vec::new(),
+            blocks: "the lane".into(),
+            link: None,
+        }),
+        ..AttentionInput::default()
+    };
+    let asked = ledger.attention_record(&actor("q"), &asked);
+    asked.unwrap().unwrap().event_id
+}
+
+fn answer(ledger: &Ledger, id: i64, text: &str) {
+    let answered = ledger.question_answer(&agent("owner"), None, id, text);
+    answered.unwrap().unwrap();
+}
+
+#[test]
+fn a_plan_the_owner_refuses_is_planned_again_until_a_yes() {
+    let (_dir, path, ledger, session) = planned_repo();
+    let (planning, why) = stage(&ledger);
+    assert_eq!(
+        (planning, &*why),
+        ("planning", "being planned by its orchestrator")
+    );
+    let work = work_item(&ledger);
+    let first = ask(&ledger, work, "question.one_way", "Drop the table?");
+    release(&ledger, &session);
+    let held = format!("question {first} waits for the owner's answer");
+    assert_eq!(stage(&ledger), ("question", held));
+
+    answer(&ledger, first, "Not like this: keep the rows");
+    let (planning, why) = stage(&ledger);
+    assert_eq!(planning, "planning");
+    assert!(why.contains("was not approved"), "{why}");
+
+    plan(&ledger, "keep the rows");
+    assert_eq!(stage(&ledger).0, "planning", "not asked about yet");
+    let second = ask(&ledger, work, "question.one_way", "Drop the table?");
+    assert_ne!(second, first, "the same words about a changed plan");
+    let retried = ask(&ledger, work, "question.one_way", "Drop the table?");
+    assert_eq!(retried, second);
+    assert_eq!(stage(&ledger).0, "question");
+    answer(&ledger, second, "Yes, go");
+    assert_eq!(stage(&ledger), ("ready", String::new()));
+    assert_consistent(&path);
+}
+
+#[test]
+fn a_no_to_any_one_way_question_holds_the_item() {
+    let (_dir, _path, ledger, session) = planned_repo();
+    let work = work_item(&ledger);
+    plan(&ledger, "drop it, then backfill");
+    let drop = ask(&ledger, work, "question.one_way", "Drop the table?");
+    let fill = ask(&ledger, work, "question.one_way", "Run the backfill?");
+    release(&ledger, &session);
+    answer(&ledger, drop, "No, keep it");
+    answer(&ledger, fill, "Yes");
+    let refused = |why: &str| {
+        let (planning, waits) = stage(&ledger);
+        assert_eq!(planning, "planning", "{why}");
+        assert!(waits.contains(&format!("question {drop}")), "{waits}");
+    };
+    refused("the later yes was to something else");
+    let late = ask(&ledger, work, "question.one_way", "Send the mails?");
+    answer(&ledger, late, "Yes");
+    refused("the plan is still the one they refused");
+
+    plan(&ledger, "keep it, and backfill");
+    refused("nobody approved the changed plan");
+    let changed = ask(&ledger, work, "question.one_way", "Backfill only?");
+    answer(&ledger, changed, "Yes");
+    assert_eq!(stage(&ledger).0, "ready");
+}
+
+#[test]
+fn the_questions_of_an_item_taken_out_are_not_asked() {
+    let (_dir, _path, ledger, _) = planned_repo();
+    ask(
+        &ledger,
+        work_item(&ledger),
+        "question.scope",
+        "Both screens?",
+    );
+    assert_eq!(ledger.questions(None).unwrap().len(), 1);
+    let removed = ledger.queue_remove(&actor("q"), "o/p#1", false);
+    removed.unwrap().unwrap();
+    assert!(ledger.questions(None).unwrap().is_empty());
+    add(&ledger, "o/r#2", &["o/p#1"]).unwrap();
+    let there = |status: &str| Elsewhere {
+        lanes: vec![there("o/p#1", status, false)],
+        ..Elsewhere::default()
+    };
+    let waits = |status: &str| {
+        ledger.queue_with(&there(status)).unwrap().items[0]
+            .waiting
+            .clone()
+    };
+    assert!(waits("active").is_some());
+    assert_eq!(waits("done"), None, "its work item here holds nothing");
+}
+
+#[test]
+fn a_no_still_counts_with_no_orchestrator() {
+    let (_dir, _path, ledger, session) = planned_repo();
+    let work = work_item(&ledger);
+    let asked = ask(&ledger, work, "question.one_way", "Drop the table?");
+    release(&ledger, &session);
+    answer(&ledger, asked, "No");
+    assert_eq!(stage(&ledger).0, "planning");
+
+    let off = ledger.orchestrator_switch(&actor("q"), "o/p", None);
+    off.unwrap().unwrap();
+    assert_eq!(
+        stage(&ledger).0,
+        "planning",
+        "off does not turn a no into a yes"
+    );
+    ledger
+        .queue_remove(&actor("q"), "o/p#1", false)
+        .unwrap()
+        .unwrap();
+    add(&ledger, "o/p#1", &[]).unwrap();
+    assert_eq!(stage(&ledger).0, "ready");
+    let approve = ledger.queue_mark(&agent("owner"), "o/p#1", Mark::Approve, false);
+    approve.unwrap().unwrap();
+    let (planning, why) = stage(&ledger);
+    assert_eq!(planning, "planning");
+    assert!(why.contains("orchestrator is off"), "{why}");
+}
+
+#[test]
+fn a_finished_issue_is_not_queued_or_opened_again() {
+    let (_dir, path, ledger, _) = planned_repo();
+    let work = work_item(&ledger);
+    let status = || ledger.work_get(work, common::AT).unwrap().unwrap().status;
+    claim(&ledger, work);
+    merge(&ledger, work, "o/p#7");
+    let ended = ledger.work_cancel(&actor("w"), work, None, None, None, false);
+    ended.unwrap().unwrap();
+    let why = |what: &str| {
+        format!("o/p#1 is finished: work item {work} {what}; follow-up work needs a new issue")
+    };
+    let again = |what: &str| {
+        assert_eq!(
+            add(&ledger, "o/p#1", &[]).unwrap_err().to_string(),
+            why(what)
+        );
+        let reopened = ledger.queue_reopen(&actor("q"), "O/P#1").unwrap();
+        assert!(
+            reopened
+                .unwrap_err()
+                .to_string()
+                .ends_with("needs a new issue")
+        );
+    };
+    again("is merged");
+    assert_eq!(status(), "cancelled");
+
+    let conn = rusqlite::Connection::open(&path).unwrap();
+    conn.execute("UPDATE lanes SET status = 'done'", [])
+        .unwrap();
+    again("is done");
+    assert_eq!(status(), "done");
+    assert!(ledger.queue().unwrap().items.is_empty());
+}
+
+#[test]
+fn a_cancelled_lane_that_was_reviewed_is_not_queued_or_opened_again() {
+    for check in ["review", "local_review", "pr_review", "diff"] {
+        let (_dir, _path, ledger, _) = planned_repo();
+        let work = work_item(&ledger);
+        claim(&ledger, work);
+        let ran = serde_json::json!({"check": check, "outcome": "ran", "head_sha": "abc1234",
+            "producer": {"kind": "harness", "bin": "chaperone", "version": "0"}, "findings": []});
+        let ran = Mutation::Event {
+            kind: EventKind::CheckFinished,
+            lane_id: Some(work),
+            spec_id: None,
+            payload: serde_json::from_value(ran).unwrap(),
+        };
+        common::committed(ledger.apply(&actor("9"), None, common::AT, ran).unwrap());
+        let ended = ledger.work_cancel(&actor("w"), work, None, None, None, false);
+        ended.unwrap().unwrap();
+
+        let added = add(&ledger, "o/p#1", &[]);
+        let reopened = ledger.queue_reopen(&actor("q"), "o/p#1").unwrap();
+        let status = ledger.work_get(work, common::AT).unwrap().unwrap().status;
+        if check == "diff" {
+            added.unwrap();
+            reopened.unwrap();
+            assert_eq!(status, "queued", "never reviewed");
+            continue;
+        }
+        let why = format!(
+            "o/p#1 is finished: work item {work} was reviewed; follow-up work needs a new issue"
+        );
+        assert_eq!(added.unwrap_err().to_string(), why, "{check}");
+        assert_eq!(reopened.unwrap_err().to_string(), why, "{check}");
+        assert_eq!(status, "cancelled", "{check}");
+    }
+}
+
+#[test]
+fn a_lane_cancelled_by_its_handoff_opens_again_with_its_old_questions_closed() {
+    let (_dir, _path, ledger, _) = planned_repo();
+    let work = work_item(&ledger);
+    let old = ask(&ledger, work, "question.scope", "Both screens?");
+    claim(&ledger, work);
+    let cancelled = HandoffInput {
+        summary: "s".into(),
+        status: Some("cancelled".into()),
+        next_action: Some("none".into()),
+        ..HandoffInput::default()
+    };
+    let handed = ledger.work_handoff(&actor("w"), work, &cancelled, None, None, false);
+    handed.unwrap().unwrap();
+    add(&ledger, "o/p#1", &[]).unwrap();
+    ledger.queue_reopen(&actor("q"), "o/p#1").unwrap().unwrap();
+    assert!(ledger.questions(None).unwrap().is_empty());
+    let late = ledger.question_answer(&agent("owner"), None, old, "Yes");
+    assert!(late.unwrap().is_err());
+}
+
+#[test]
+fn a_cancelled_item_opens_again_with_its_old_questions_closed() {
+    let (_dir, _path, ledger, session) = planned_repo();
+    let work = work_item(&ledger);
+    let old = ask(&ledger, work, "question.scope", "Both screens?");
+    let removed = ledger.queue_remove(&actor("q"), "o/p#1", false);
+    removed.unwrap().unwrap();
+    add(&ledger, "o/p#1", &[]).unwrap();
+    release(&ledger, &session);
+    ledger.queue_reopen(&actor("q"), "o/p#1").unwrap().unwrap();
+    let item = ledger.work_get(work, common::AT).unwrap().unwrap();
+    assert_eq!(item.status, "queued");
+    assert!(ledger.questions(None).unwrap().is_empty());
+    assert_eq!(stage(&ledger).0, "ready");
+    let late = ledger
+        .question_answer(&agent("owner"), None, old, "Yes")
+        .unwrap();
+    assert!(
+        late.unwrap_err()
+            .to_string()
+            .contains("closed when its lane")
+    );
+
+    let new = ask(&ledger, work, "question.scope", "Both screens?");
+    assert_ne!(new, old, "the same words are a new question");
+    assert_eq!(ledger.questions(None).unwrap()[0].id, new);
+}
+
+#[test]
+fn every_reader_of_questions_has_the_same_ones_open() {
+    let (_dir, path, ledger, _) = planned_repo();
+    let store = Evidence::beside(&path);
+    let work = work_item(&ledger);
+    let record = |kind: &str, text: &str, answers: Option<i64>| {
+        let input = AttentionInput {
+            work,
+            kind: kind.into(),
+            by: "owner".into(),
+            reason: answers.is_none().then(|| "question.scope".into()),
+            note: Some(text.into()),
+            answers,
+            ..AttentionInput::default()
+        };
+        ledger.attention_record(&actor("q"), &input).unwrap()
+    };
+    let page = || {
+        let story = ledger.lane_story("o/p#1", common::AT, &store);
+        let questions = story.unwrap().unwrap().questions.into_iter();
+        let open = questions.filter(|q| q.open).map(|q| q.question);
+        open.collect::<Vec<_>>()
+    };
+    let inbox = || {
+        let questions = ledger.questions(None).unwrap().into_iter();
+        let open = questions.filter(|q| q.answer.is_none()).map(|q| q.question);
+        open.collect::<Vec<_>>()
+    };
+    let asked = ask(&ledger, work, "question.scope", "Both screens?");
+    let recorded = record("asked", "How far?", None).unwrap().event_id;
+    claim(&ledger, work);
+    let handoff = HandoffInput {
+        summary: "s".into(),
+        status: Some("active".into()),
+        next_action: Some("n".into()),
+        open_questions: vec!["Which colour?".into()],
+        ..HandoffInput::default()
+    };
+    let handed = ledger.work_handoff(&actor("w"), work, &handoff, None, None, false);
+    handed.unwrap().unwrap();
+    assert_eq!(inbox(), ["Both screens?", "How far?"]);
+    assert_eq!(page().len(), 3);
+
+    let ended = ledger.work_cancel(&actor("w"), work, None, None, None, false);
+    ended.unwrap().unwrap();
+    for reopened in [false, true] {
+        if reopened {
+            ledger.queue_reopen(&actor("q"), "o/p#1").unwrap().unwrap();
+        }
+        assert!(inbox().is_empty(), "{reopened}");
+        assert!(page().is_empty(), "{reopened}: {:?}", page());
+        let late = ledger.question_answer(&agent("owner"), None, asked, "Yes");
+        assert!(late.unwrap().is_err(), "{reopened}");
+        assert!(
+            record("answered", "Far", Some(recorded)).is_err(),
+            "{reopened}"
+        );
+    }
+
+    ask(&ledger, work, "question.scope", "And the menu?");
+    assert_eq!(inbox(), ["And the menu?"]);
+    assert_eq!(page(), inbox());
+}
+
+#[test]
+fn only_the_owner_sends_an_item_past_a_plan() {
+    let (_dir, path, ledger, _) = planned_repo();
+    let mark = |who: &str| ledger.queue_mark(&agent(who), "O/P#1", Mark::Direct, false);
+    assert!(mark("orchestrator").unwrap().is_err());
+    assert_eq!(stage(&ledger).0, "planning");
+    let off = ledger.orchestrator_switch(&actor("q"), "o/p", None);
+    off.unwrap().unwrap();
+    assert_eq!(stage(&ledger).0, "ready", "nobody plans in it");
+    let on = ledger.orchestrator_switch(&actor("q"), "o/p", Some(("/c", 9)));
+    on.unwrap().unwrap();
+    ask(
+        &ledger,
+        work_item(&ledger),
+        "question.scope",
+        "Both screens?",
+    );
+    assert_eq!(stage(&ledger).0, "question");
+    mark("owner").unwrap().unwrap();
+    assert_eq!(stage(&ledger), ("ready", String::new()));
+
+    let removed = ledger.queue_remove(&actor("q"), "o/p#1", false);
+    removed.unwrap().unwrap();
+    add(&ledger, "o/p#1", &[]).unwrap();
+    assert_eq!(stage(&ledger).0, "planning", "queued again, it has no mark");
+    assert_consistent(&path);
 }

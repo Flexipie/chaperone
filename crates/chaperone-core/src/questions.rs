@@ -11,7 +11,7 @@ use crate::ledger::{
     Actor, Applied, Checked, EventKind, Ledger, LedgerError, Payload, Refusal, has_held,
 };
 use crate::orchestrators::holds;
-use crate::work::{OWNER_UI, is_terminal};
+use crate::work::OWNER_UI;
 
 /// The first answer to question `q.id`; the ones after it never count.
 const ANSWER: &str = "(SELECT min(id) FROM events WHERE lane_id = q.lane_id AND id > q.id
@@ -22,7 +22,12 @@ const ANSWER: &str = "(SELECT min(id) FROM events WHERE lane_id = q.lane_id AND 
 const OWNERS: &str = "(json_extract(q.payload_json, '$.by') = 'owner'
     OR json_extract(q.payload_json, '$.reason') = 'question.one_way'
     OR EXISTS (SELECT 1 FROM events WHERE idempotency_key = 'decided:question:' || q.id))";
-const ASKED: &str =
+/// `q` is a question, or a handoff that lists some. A reopened lane keeps its old ones closed.
+pub(crate) const CLOSED: &str = "(EXISTS (SELECT 1 FROM lanes WHERE id = q.lane_id
+      AND status IN ('done', 'cancelled'))
+    OR EXISTS (SELECT 1 FROM events WHERE lane_id = q.lane_id AND id > q.id
+      AND kind = 'lane.reopened'))";
+pub(crate) const ASKED: &str =
     "q.kind = 'attention.recorded' AND json_extract(q.payload_json, '$.type') = 'asked'";
 
 #[derive(Clone, Debug, Serialize)]
@@ -45,6 +50,8 @@ pub struct Question {
 
 #[derive(Clone, Debug, Serialize)]
 pub struct Answer {
+    #[serde(skip)]
+    pub(crate) id: i64,
     pub text: String,
     pub by: String,
     pub at: String,
@@ -73,10 +80,10 @@ impl Ledger {
                     EXISTS (SELECT 1 FROM events WHERE lane_id = q.lane_id AND id > a.id
                       AND kind = 'attention.recorded'
                       AND json_extract(payload_json, '$.type') = 'read'
-                      AND json_extract(payload_json, '$.answers') = q.id), {OWNERS}
+                      AND json_extract(payload_json, '$.answers') = q.id), {OWNERS}, a.id
              FROM lanes l JOIN events q ON q.lane_id = l.id AND {ASKED}
              LEFT JOIN events a ON a.id = {ANSWER}
-             WHERE l.status NOT IN ('done', 'cancelled')
+             WHERE NOT {CLOSED}
                AND (?1 IS NULL OR (l.agent = ?2 AND l.session = ?3)
                  OR (l.id = ?1 AND (l.session IS NULL OR NOT EXISTS (SELECT 1 FROM events
                    WHERE lane_id = l.id AND kind IN ('lane.claimed', 'lane.taken_over')
@@ -98,6 +105,7 @@ impl Ledger {
                 Some(a) => {
                     let a = json(&a)?;
                     Some(Answer {
+                        id: r.get(10)?,
                         text: text(&a, "note").unwrap_or_default(),
                         by: text(&a, "by").unwrap_or_default(),
                         at: r.get(6)?,
@@ -128,6 +136,15 @@ impl Ledger {
             });
         }
         Ok(out)
+    }
+
+    /// The newest answer on a work item no lane has: a plan refused there is
+    /// asked about again, maybe in the same words.
+    pub(crate) fn answered_before_a_lane(&self, work: i64) -> Result<Option<i64>, LedgerError> {
+        let sql = "SELECT max(e.id) FROM events e JOIN lanes l ON l.id = e.lane_id
+             WHERE l.id = ?1 AND l.status = 'queued' AND e.kind = 'attention.recorded'
+               AND json_extract(e.payload_json, '$.type') = 'answered'";
+        Ok(self.conn().query_row(sql, [work], |r| r.get(0))?)
     }
 
     /// The one answer to question `id`. `by` says whose it is, an
@@ -164,25 +181,25 @@ impl Ledger {
             None,
             false,
             |conn, _| {
-                let asked: Option<(i64, String, bool)> = conn
+                let asked: Option<(i64, bool, bool)> = conn
                     .query_row(
                         &format!(
-                            "SELECT l.id, l.status, {OWNERS} FROM events q JOIN lanes l ON l.id = q.lane_id
+                            "SELECT q.lane_id, {OWNERS}, {CLOSED} FROM events q
                              WHERE q.id = ?1 AND {ASKED}"
                         ),
                         [id],
                         |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
                     )
                     .optional()?;
-                let Some((work, status, owners)) = asked else {
+                let Some((work, owners, closed)) = asked else {
                     return Ok(Err(Refusal::NotFound {
                         entity: "question",
                         id,
                     }));
                 };
-                if is_terminal(&status) {
+                if closed {
                     return invalid(format!(
-                        "question {id} closed when its lane, work item {work}, ended ({status})"
+                        "question {id} closed when its lane, work item {work}, ended"
                     ));
                 }
                 if has_held(conn, work, actor.session.as_deref().unwrap_or_default())? {

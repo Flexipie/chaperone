@@ -1647,6 +1647,9 @@ fn state(waiting: Option<&Value>, lane: Option<&Value>, frame: usize) -> (&'stat
 }
 
 fn queue_state(item: &Value) -> (&'static str, Style) {
+    if item["stage"] == "question" {
+        return ("?", BOLD.fg(NEEDS));
+    }
     match item["waiting"].as_str() {
         None => ("▸", BOLD.fg(GOOD)),
         Some(why) if why.starts_with("its start failed") => ("!", BOLD.fg(BAD)),

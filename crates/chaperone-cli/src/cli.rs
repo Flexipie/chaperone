@@ -108,8 +108,10 @@ pub enum Cmd {
     Usage(UsageCmd),
     #[command(subcommand)]
     Attention(AttentionCmd),
-    /// Ask the owner or the orchestrator a question on a lane: `inbox` lists
-    /// it until `chaperone answer <event_id>` answers it or the lane ends.
+    /// Ask the owner or the orchestrator a question on a lane, or with --key on
+    /// a queued item that has none yet: `inbox` lists it until `chaperone answer
+    /// <event_id>` answers it, the lane ends, or the item leaves the queue
+    /// without one.
     /// Every text is one line of at most 500 characters, redacted at write.
     /// The same question again with nothing new on the lane replays
     Ask(AskArgs),
@@ -538,6 +540,7 @@ impl Cmd {
             ) => None,
             Cmd::Queue { cmd, .. } => match cmd {
                 QueueCmd::Add { .. } => Some("queue add"),
+                QueueCmd::Direct { .. } => Some("queue direct"),
                 QueueCmd::Move { .. } => Some("queue move"),
                 QueueCmd::Remove { .. } => Some("queue remove"),
                 QueueCmd::Limit { .. } => Some("queue limit"),
@@ -1456,10 +1459,10 @@ pub struct LabelArgs {
 /// when a lane of its key is claimed. Only `queue run` starts lanes
 #[derive(Subcommand, Debug)]
 pub enum QueueCmd {
-    /// Put an issue at the end of the queue. Refused when it is in the queue
-    /// or a lane has it. A repo with no orchestrator gets one, as
-    /// `orchestrate` starts it, without this waiting for it: `inbox` shows a
-    /// repo that has none
+    /// Put an issue at the end of the queue. Refused when it is in the queue,
+    /// a lane has it, or its work item is done, merged or was reviewed. A repo
+    /// with no orchestrator gets one, as `orchestrate` starts it, without this
+    /// waiting for it: `inbox` shows a repo that has none
     Add {
         /// owner/repo#N, or a tracker key (TEAM-123)
         key: String,
@@ -1481,13 +1484,20 @@ pub enum QueueCmd {
         /// it off
         #[arg(long)]
         orchestrator: bool,
+        /// Straight to a lane: the repo's orchestrator plans nothing first
+        #[arg(long)]
+        direct: bool,
+        /// Start it only once you approved the orchestrator's plan
+        #[arg(long, conflicts_with = "direct")]
+        approve: bool,
         /// Run the real write and roll it back; meta.dry_run is true
         #[arg(long)]
         dry_run: bool,
         #[command(flatten)]
         actor: QueueActorArgs,
     },
-    /// Every item in order, each with why it is `waiting` (null: it may start).
+    /// Every item in order, each with its `stage` (`planning`, `question` while
+    /// one waits for its answer, `ready`) and why it is `waiting` (null: it may start).
     /// The other machines' as `inbox` shows them
     List {
         /// Wait for a new reading of the other machines, 20 s at most
@@ -1543,6 +1553,16 @@ pub enum QueueCmd {
     },
     /// Undo `queue pause`
     Resume {
+        /// Run the real write and roll it back; meta.dry_run is true
+        #[arg(long)]
+        dry_run: bool,
+        #[command(flatten)]
+        actor: ActorArgs,
+    },
+    /// Send an item straight to a lane, with no plan or with the plan and
+    /// questions as they are. For the owner, never an orchestrator
+    Direct {
+        key: String,
         /// Run the real write and roll it back; meta.dry_run is true
         #[arg(long)]
         dry_run: bool,
@@ -1675,9 +1695,14 @@ pub enum AttentionCmd {
 }
 
 #[derive(Args, Debug)]
+#[command(group(clap::ArgGroup::new("on").required(true)))]
 pub struct AskArgs {
-    #[arg(long)]
-    pub work: i64,
+    #[arg(long, group = "on")]
+    pub work: Option<i64>,
+    /// A planned issue in the queue, before it has a lane: the question is on
+    /// the work item its lane will claim, made here when there is none
+    #[arg(long, group = "on")]
+    pub key: Option<String>,
     /// Who it goes to
     #[arg(long, value_parser = PossibleValuesParser::new(ATTENTION_BY))]
     pub to: String,

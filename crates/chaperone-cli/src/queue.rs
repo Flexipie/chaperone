@@ -7,7 +7,10 @@ use std::time::{Duration, Instant};
 
 use chaperone_core::child::{self, Failed};
 use chaperone_core::ledger::{Actor, Ledger, Refusal, lock_queue};
-use chaperone_core::queue::{Elsewhere, LaneThere, QueueAdd, QueueItem, QueuedThere, Spawned};
+use chaperone_core::queue::{
+    Elsewhere, LaneThere, Mark, QueueAdd, QueueItem, QueuedThere, Spawned,
+};
+use chaperone_core::risk::orchestrates;
 use chaperone_core::work::repo_slug_ok;
 use serde_json::{Value, json};
 
@@ -210,9 +213,13 @@ pub fn run(
             after,
             agent,
             orchestrator,
+            direct,
+            approve,
             dry_run,
             actor,
         } => {
+            let marks = [(direct, Mark::Direct), (approve, Mark::Approve)];
+            let mark = marks.into_iter().find(|(on, _)| *on);
             let add = QueueAdd {
                 key,
                 repo,
@@ -221,7 +228,14 @@ pub fn run(
                 after,
             };
             let dry_run = dry(dry_run);
-            let mut added = value(ledger.queue_add(&actor.resolve(), &add, dry_run)??)?;
+            let actor = actor.resolve();
+            if mark.is_some() && orchestrates(&actor, None) {
+                return Err(refuse("--direct and --approve are the owner's".into()));
+            }
+            let mut added = value(ledger.queue_add(&actor, &add, dry_run)??)?;
+            if let (Some((_, mark)), false) = (mark, dry_run) {
+                ledger.queue_mark(&actor, &add.key, mark, false)??;
+            }
             if let (Some(repo), false) = (added["payload"]["repo"].as_str(), dry_run) {
                 let named = (repo, checkout.as_deref());
                 let _ = orchestrate::open_for_queue(ledger, db, named, orchestrator, &held);
@@ -304,6 +318,11 @@ pub fn run(
         QueueCmd::Resume { dry_run, actor } => {
             one(ledger.queue_switch(&actor.resolve(), None, true, dry(dry_run))??)
         }
+        QueueCmd::Direct {
+            key,
+            dry_run,
+            actor,
+        } => one(ledger.queue_mark(&actor.resolve(), &key, Mark::Direct, dry(dry_run))??),
         QueueCmd::Move {
             key,
             before,
@@ -364,7 +383,11 @@ fn start_all(
             queue.running.len(),
             queue.limits.machine.unwrap_or_default()
         );
-        let spawned = match spawn(item, &repo.path, &room) {
+        let spawned = match ledger.queue_reopen(actor, &item.key)? {
+            Ok(()) => spawn(item, &repo.path, &room),
+            Err(refused) => Ok(Spawned::Failed(refused.to_string())),
+        };
+        let spawned = match spawned {
             Ok(spawned) => spawned,
             Err(why) => {
                 if !queue.stopped.is_some_and(|told| same_reason(&told, &why)) {

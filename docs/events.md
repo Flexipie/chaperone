@@ -35,7 +35,9 @@ These rules keep every write small, single and fail-closed.
 - **One command, one event, one transaction.** Each command appends exactly one event and
   folds it inside one `BEGIN IMMEDIATE` transaction. A crash leaves the event and its
   fold both there or both absent. The exceptions are `usage report`, `check run review`,
-  `check run verdict`, `check run plan`, `explain` and `verify`.
+  `check run verdict`, `check run plan`, `explain`, `verify`, `queue add` with a mark (`queue.added`, then `queue.marked`) and
+  `ask --key` (`lane.created` when there is none, `lane.reopened` when it was cancelled, then the `asked`)
+  and `queue remove` (`queue.removed`, then a `lane.cancelled` for the work item no lane claimed).
   `usage report` appends one `usage.reported` per message the lane lacks, each in its own
   transaction, so a crash leaves whole events, and the next report adds the rest. `check run
   review` appends a `usage.reported` per session it started, then one `check.finished`, then
@@ -116,7 +118,7 @@ These rules keep every write small, single and fail-closed.
   without one it uses `attention:` plus the
   sha256 of the lane id, its canonical payload and the id of the lane's newest event that is
   not a `gate.denied`, `usage.reported`, `pr.merged` or `attention.recorded` (the anchor the
-  denial key uses), so a retry replays and the same record after new lane activity appends.
+  denial key uses; for a `question.one_way` on a `queued` item its newest `answered`, when later), so a retry replays and the same record after new lane activity appends.
 - **Small payloads.** No secrets (redacted at write, [R13](research/r13-security-and-trust.md)),
   no blobs. Evidence files sit beside the ledger at `evidence/sha256/<first two hex>/<hash>`
   (the directories 0700, each file 0600), and the payload carries only the hash
@@ -380,6 +382,7 @@ repo stood; the write path refuses new ones (#311) and nothing reads it now. The
 | `queue.limited` | `queue limit` | `lanes`, `repo` (absent for the whole machine) |
 | `queue.switched` | `queue on`, `queue off`, `queue pause`, `queue resume` | `on`, `repo` (absent for the whole machine: pause is `on` false, resume `on` true); `queue on` also `path` (its checkout) and `ready_cap` |
 | `queue.started` | `queue run` | `key`, `repo`, `work_id` (the lane that was claimed), `why` (it was next, how many lanes ran, and the plan `spawn` picked) |
+| `queue.marked` | `queue add --direct`, `queue add --approve`, `queue direct` | `key`, `repo`, `added_at` (of the item it marks), `mark`: `direct` (to a lane with no plan) or `approve` (only once the owner approved the plan) |
 | `queue.failed` | `queue run` | `why`; for an item's failed start `key`, `repo` and `work_id` (the lane, when `spawn` had claimed it, else null), also after its `queue.started` when the agent took no prompt (#525: `why` ends with its screen); without `key`, nothing can start now |
 
 The machine's one list of what to work on next, over all repos (#486, migration 0008, ledger
@@ -388,6 +391,8 @@ v8). `lane_id` and `spec_id` are null. They fold into `queue_items` and `queue_l
 ledger v9) `queue.switched` folds into `queue_repos` (a repo) and the `paused` row of `queue_stops`
 (the machine), and `queue.failed` into the item's `failed` and `error` or, without a `key`, the
 `start` row of `queue_stops`, which is written once per reason and goes with the next `queue.started`.
+`queue.marked` (#513) folds into nothing: it is keyed `queue:<mark>:<key>:<added_at>` and read by that key, so it holds for
+the item as it was queued then. The write refuses it from an orchestrator.
 
 ### Orchestrator
 

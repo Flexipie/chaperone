@@ -172,6 +172,20 @@ fn a_spawn_that_claimed_no_lane_did_not_start_one() {
 }
 
 #[test]
+fn an_item_queued_again_after_a_failed_start_can_be_claimed() {
+    let keyed = CLAIM.replace("--pr-flow", "--idempotency-key \"lane:$key\" --pr-flow");
+    let m = Machine::new(&keyed.replace("\"$BIN\" --db \"$DB\" work claim", "exit 1; :"));
+    m.run(&["queue", "add", "o/r#1"]);
+    assert_eq!(m.run(&["queue", "run"])["failed"][0]["key"], "o/r#1");
+    m.run(&["queue", "remove", "o/r#1"]);
+    assert_eq!(m.run(&["work", "get", "1"])["status"], "cancelled");
+    m.run(&["queue", "add", "o/r#1"]);
+    m.spawn(&format!("{keyed}{STARTED}"));
+    let ran = m.run(&["queue", "run"]);
+    assert_eq!(ran["started"][0]["work_id"], 1, "{ran}");
+}
+
+#[test]
 fn a_spawn_that_dies_after_the_claim_shows_until_the_lane_works() {
     let m = Machine::new(&format!("{CLAIM}echo 'spawn: no pane' >&2; exit 1"));
     m.run(&["queue", "add", "o/r#1"]);

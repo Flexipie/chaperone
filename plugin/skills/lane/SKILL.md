@@ -41,7 +41,10 @@ Anything else: Needs you.
 ## 2. Understand
 
 Read `${CLAUDE_SKILL_DIR}/judgement.md`, then the task (`gh issue view` for a GitHub key, the
-tracker's tool otherwise) and `chaperone spec get --key $0` (it may be `not_found`). Then hand
+tracker's tool otherwise), `chaperone spec get --key $0` (it may be `not_found`) and the questions of
+`chaperone lane $2`. A section with an approach is the plan the repo's orchestrator made before this lane
+started, and an answered question there is a decision, the owner's or the orchestrator's: both go in
+`brief.decisions`, and neither is asked again. Then hand
 off progress with the goal: the review and the PR body read `brief.goal` from the newest
 handoff.
 
@@ -52,6 +55,10 @@ step 3), `brief` `{goal, decisions}`. Hand off again only at a stop that needs s
 you), at ready (8) and done (9), and as step 9 says.
 
 ## 3. Plan, before any code commit
+
+With an orchestrator's plan, check it against the code it names instead of exploring again: what it says
+is there, that its approach reaches the done-when, what it missed. Its approach, files and size are
+yours to change; write each departure and why in `$G/plan.md` and in `brief.decisions`. Its answers are not.
 
 Read the code the change touches and write `$G/plan.md`: goal and done-when, the files and the
 change in each, the smoke (exact commands and the output that proves the done-when), the tests

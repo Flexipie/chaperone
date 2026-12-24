@@ -1,6 +1,6 @@
-Ask the owner or the orchestrator a question on a lane: `inbox` lists it until `chaperone answer <event_id>` answers it or the lane ends. Every text is one line of at most 500 characters, redacted at write. The same question again with nothing new on the lane replays
+Ask the owner or the orchestrator a question on a lane, or with --key on a queued item that has none yet: `inbox` lists it until `chaperone answer <event_id>` answers it, the lane ends, or the item leaves the queue without one. Every text is one line of at most 500 characters, redacted at write. The same question again with nothing new on the lane replays
 
-Usage: chaperone ask [OPTIONS] --work <WORK> --to <TO> --reason <REASON> --recommend <RECOMMEND> --blocks <BLOCKS> <QUESTION>
+Usage: chaperone ask [OPTIONS] --to <TO> --reason <REASON> --recommend <RECOMMEND> --blocks <BLOCKS> <--work <WORK>|--key <KEY>> <QUESTION>
 
 Arguments:
   <QUESTION>  The question, readable with no other context
@@ -9,6 +9,7 @@ Options:
       --db <DB>                Path to the ledger (defaults to chaperone/ledger.db in the user data dir)
       --work <WORK>            
       --format <FORMAT>        Output format: json is one {ok, data, meta} object; jsonl is one item per line followed by a trailer that is the only line with an `ok` key [default: json] [possible values: json, jsonl]
+      --key <KEY>              A planned issue in the queue, before it has a lane: the question is on the work item its lane will claim, made here when there is none
       --to <TO>                Who it goes to [possible values: orchestrator, owner]
       --reason <REASON>        R12's reason id [possible values: question.done_ambiguous, question.scope, question.one_way, question.recorded_decision, question.size, question.investigation, question.verdict_no, question.product, question.seam_reject, question.overlap]
       --recommend <RECOMMEND>  The answer you recommend, and why
