@@ -105,7 +105,7 @@ Daisy's ten codes, plus two from the engine and `doctor`'s `drift`.
 | `read_only` | 1 | `command`, `mutability` | |
 | `gate_denied` | 1 | `transition`, `gate`, `fact_paths`, `hint` | One `gate.denied` was appended. The failing gate id is also on stderr's message. `hint` (#294) names the command that passes the gate, fixed text chosen by the facts the gate read; the message ends with it. Null when no command does (an unstamped lane). |
 | `pipeline_unknown` | 1 | `pipeline_id`, `pipeline_hash` | Claim or transition on a pipeline id this binary has no document for. Writes nothing. |
-| `drift` | 1 | `findings` | `doctor` only: each mismatch as `{file, line, kind, message}`. |
+| `drift` | 1 | `findings` | `doctor` only: each finding as `{file, line, kind, message}`. Without `--skills` `line` is null, and `file` too for a login. |
 
 ## Machines
 

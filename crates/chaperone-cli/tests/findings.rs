@@ -154,7 +154,6 @@ fn the_lane_disputes_and_the_owner_waives() {
     }
     assert_eq!(deferred(&high, "h1", &["--by", "owner"])["ok"], true);
 
-    // #525: the orchestrator accepts the size of a lane that gave its reason, at any tier.
     let cut = raise("high", "c1");
     let conn = rusqlite::Connection::open(&path).unwrap();
     let title = "UPDATE findings SET title = 'cut: the docs' WHERE finding_key = 'c1'";

@@ -2736,9 +2736,6 @@ fn a_lean4_recheck_raises_the_fixs_own_bug_and_leaves_it_to_the_owner() {
     assert!(!prompt.contains("## The smoke"), "{prompt}");
 }
 
-/// #525: past both rechecks, a fix on a new commit gets one more by itself, offered what is open and
-/// raising nothing; the commit it judged is spent, so the lane can hand off. The next commit starts no
-/// session and verify says nobody judged it. Then the orchestrator grants one, and the owner any more.
 #[test]
 fn a_lean6_lane_gets_one_more_recheck_and_then_a_granted_one() {
     let runs = tidied(json!([]), json!([]), risks(&["r", "w"]));

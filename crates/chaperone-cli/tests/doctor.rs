@@ -1,5 +1,3 @@
-//! `doctor` with no `--skills`: what would stop a first lane, per repo switched on (#525).
-
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::process::Command;
@@ -9,7 +7,6 @@ use serde_json::{Value, json};
 struct Machine(tempfile::TempDir);
 
 impl Machine {
-    /// `o/r` switched on, trusted, logged in, with every tool its base profile names.
     fn ready(profile: &str) -> Machine {
         let m = Machine(tempfile::tempdir().unwrap());
         for dir in ["bin", "home"] {
@@ -77,7 +74,6 @@ impl Machine {
         serde_json::from_slice(&body).unwrap()
     }
 
-    /// Each finding as `kind: message`, sorted.
     fn found(&self) -> Vec<String> {
         let out = self.run(&["doctor"]);
         assert_eq!(out["error"]["code"], "drift", "{out}");
@@ -135,7 +131,6 @@ fn doctor_names_what_would_stop_a_first_lane() {
     assert_eq!(m.found()[0], "checkout: o/r: no checkout here");
 }
 
-/// What cannot be read is a finding, never a pass.
 #[test]
 fn doctor_reports_what_it_cannot_read() {
     let m = Machine::ready("[tests]\ncommands = 1\n");

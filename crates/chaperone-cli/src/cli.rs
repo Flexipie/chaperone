@@ -369,8 +369,8 @@ pub enum Cmd {
     /// Without --skills, what would stop the first lane of each repo that is
     /// switched on: its checkout, Claude Code's trust in it, the gh and claude
     /// logins, and the tools its base profile's `[tests]` and `[smoke]` start.
-    /// Any mismatch is a `drift` error (exit 1) listing each with file:line.
-    /// Read-only
+    /// Any finding is a `drift` error (exit 1) listing each, with file:line
+    /// where it has one. Read-only
     Doctor {
         /// Directories (searched recursively) or files to read: .md, .sh,
         /// .py, and scripts with a shell or python shebang
@@ -1422,7 +1422,8 @@ pub struct WaiveArgs {
     #[arg(long = "ref", value_name = "REF")]
     pub reference: Option<String>,
     /// Who you act as. On a high-risk lane any session but the lane's own
-    /// needs `owner` here, and --agent orchestrator is refused with it too
+    /// needs `owner` here, and --agent orchestrator is refused with it too,
+    /// but on a `cut:` finding of a lane that gave its own size reason
     #[arg(long, value_parser = PossibleValuesParser::new(ATTENTION_BY))]
     pub by: Option<String>,
 }

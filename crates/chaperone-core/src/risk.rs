@@ -129,8 +129,7 @@ impl Ledger {
 
     /// Why the actor may not waive a finding of lane `work`: on a high one,
     /// anyone but the lane, whose deferral has its own rules, needs to
-    /// declare itself the owner. But for the orchestrator on a `cut:` finding
-    /// of a lane that gave a [`Ledger::size_reason`].
+    /// declare itself the owner.
     pub fn finding_waive_refusal(
         &self,
         actor: &Actor,
@@ -157,9 +156,8 @@ impl Ledger {
         Ok(Some(refusal(work, &risk, what)))
     }
 
-    /// Whether lane `work` gave its reason for being past the size cap
-    /// (`check waive size`), with no overturn after it. An orchestrator may
-    /// accept that size at any tier (#525): it lets no weaker check through.
+    /// An orchestrator may accept that size at any tier (#525): it lets no
+    /// weaker check through.
     pub fn size_reason(&self, work: i64) -> Result<bool, LedgerError> {
         exists(
             self.conn(),
@@ -173,8 +171,6 @@ impl Ledger {
         )
     }
 
-    /// The size and each `cut:` finding of lane `work` that stands accepted by
-    /// anyone but the owner: who, what and why, for the PR to list.
     pub fn size_accepted(&self, work: i64) -> Result<Vec<(String, String, String)>, LedgerError> {
         let mut stmt = self.conn().prepare(
             "SELECT coalesce(e.actor_agent, 'unknown'),

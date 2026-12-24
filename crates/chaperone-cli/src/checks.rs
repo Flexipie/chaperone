@@ -3084,7 +3084,6 @@ pub(crate) fn lane_pipeline(item: &WorkItem) -> Result<&'static Pipeline, CliErr
     })
 }
 
-/// Whether `name`, run in `dir`, is an executable file: on PATH, or at its path from `dir`.
 pub(crate) fn executable(dir: &Path, name: &str) -> bool {
     let runs = |p: PathBuf| {
         p.metadata()

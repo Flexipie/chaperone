@@ -174,18 +174,15 @@ pub struct Unprompted {
     /// The herdr workspace, as `spawn` names it.
     pub session: String,
     pub worktree: String,
-    /// The times this start failed.
     pub failed: u32,
 }
 
 impl Unprompted {
-    /// What starts the lane's work.
     pub fn prompt(&self) -> String {
         format!("/chaperone:lane {} --work {}", self.key, self.work_id)
     }
 }
 
-/// A `lanes` row whose holder did nothing since its claim (`hook prompt`).
 const NO_PROMPT: &str = "l.status = 'claimed' AND l.last_heartbeat_at IS l.claimed_at";
 
 const MERGED: &str = "EXISTS (SELECT 1 FROM events WHERE lane_id = lanes.id AND kind = 'pr.merged'
@@ -303,7 +300,6 @@ impl Ledger {
         Ok(recorded(applied, lane))
     }
 
-    /// The lanes a `queue.started` names since their claim that took no prompt.
     pub fn queue_unprompted(&self) -> Result<Vec<Unprompted>, LedgerError> {
         let of = |kind: &str| {
             format!(
@@ -333,7 +329,6 @@ impl Ledger {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
-    /// Records that the start of `lane` failed (#525), unless it took a prompt meanwhile.
     pub fn queue_unstarted(
         &self,
         actor: &Actor,

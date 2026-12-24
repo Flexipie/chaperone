@@ -94,7 +94,7 @@ Raise each one the lane can act on as a `blocker` or `risk` too. Never `no` for 
 style or the goal's wording read word for word. When you cannot tell whether something is
 real, read more code; when it still turns on a product decision, answer `no` and say what must
 be decided. The lane gets up to two fixes, each rechecked against your findings and for new
-problems in the fix's own lines only: raise everything now, and answer for the code as it is.
+problems in the fix's own lines only, then a last one rechecked against what is open alone: raise everything now, and answer for the code as it is.
 
 ## Answer
 

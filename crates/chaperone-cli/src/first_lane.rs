@@ -1,5 +1,4 @@
-//! `chaperone doctor` with no `--skills`: what would stop the first lane of each repo that is
-//! switched on (#525). What cannot be read is a finding, never a pass.
+//! What cannot be read is a finding, never a pass.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsStr;
@@ -80,7 +79,6 @@ pub fn run(ledger: &Ledger) -> Result<Outcome, CliError> {
     Err(CliError::Drift(findings))
 }
 
-/// `projects` of Claude Code's own state file.
 fn claude_projects() -> Result<Value, String> {
     let dir = std::env::var_os("CLAUDE_CONFIG_DIR").map(PathBuf::from);
     let file = dir
@@ -93,7 +91,6 @@ fn claude_projects() -> Result<Value, String> {
     Ok(state["projects"].take())
 }
 
-/// Why each command of the base profile's `[tests]` and `[smoke]` could not start.
 fn tools(dir: &Path) -> Result<Vec<String>, Error> {
     let (git, deadline) = (Path::new("git"), Instant::now() + TIMEOUT);
     let mut commands = Vec::new();

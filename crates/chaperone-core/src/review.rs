@@ -285,7 +285,6 @@ pub struct Plan<'a> {
     /// On a [`lean`] pipeline with [`RECHECKS`], the recheck's session and
     /// that limit.
     pub recheck: Option<(Planned<'a>, i64)>,
-    /// The pipeline's [`EXTRA_RECHECKS`], 0 without one.
     pub extra_rechecks: i64,
     /// The pipeline names [`RECHECK_FINDINGS`].
     pub recheck_findings: bool,
@@ -2065,10 +2064,9 @@ fn rechecks_in(conn: &Connection, work: i64) -> Result<i64, LedgerError> {
 
 /// The fresh review a [`lean`] lane's fix is rechecked against: its newest,
 /// while the lane has had fewer [`rechecks`] than the plan's [`RECHECKS`]
-/// (with its [`EXTRA_RECHECKS`] and the lane's [`granted_rechecks`] where no
-/// session [`judged`] `head`) and that review, or a recheck of it, left a
-/// finding that blocks and a fix can settle (open or verified). None: the
-/// newest complete review is carried instead ([`after_review`]).
+/// and that review, or a recheck of it, left a finding that blocks and a fix
+/// can settle (open or verified). None: the newest complete review is carried
+/// instead ([`after_review`]).
 fn due(
     conn: &Connection,
     work: i64,
@@ -2106,15 +2104,12 @@ fn due(
     Ok(open.then_some(id))
 }
 
-/// The rechecks `check waive recheck` granted lane `work`.
 fn granted_rechecks(conn: &Connection, work: i64) -> Result<i64, LedgerError> {
     let sql = "SELECT count(*) FROM events WHERE lane_id = ?1 AND kind = 'check.finished'
                  AND payload_json->>'$.check' = 'recheck_waiver'";
     Ok(conn.query_row(sql, [work], |r| r.get(0))?)
 }
 
-/// Whether a session's complete review covers lane `work`'s commit `head`
-/// (or a short form of it): one on it, or carried to the same tree or patch.
 fn judged(conn: &Connection, work: i64, head: &str) -> Result<bool, LedgerError> {
     let sql = "SELECT EXISTS (SELECT 1 FROM events WHERE lane_id = ?1
                  AND kind = 'check.finished' AND payload_json->>'$.check' = 'review'
@@ -2126,8 +2121,6 @@ fn judged(conn: &Connection, work: i64, head: &str) -> Result<bool, LedgerError>
 }
 
 impl Ledger {
-    /// Why lane `work` may not be granted one more recheck (#525): it has
-    /// rechecks left, nothing blocks, or the orchestrator had its one grant.
     pub fn recheck_refusal(
         &self,
         work: i64,
@@ -2157,7 +2150,7 @@ impl Ledger {
     }
 }
 
-/// Whether a [`lean`] lane `work` gets no more review sessions on `head`: its fresh
+/// Whether a [`lean`] lane `work` gets no more review sessions: its fresh
 /// reviews are at its [`cap`] and neither an [`extra`] round nor a recheck
 /// is [`due`], so [`replay`] only carries its newest review
 /// ([`after_review`]). The projection's `review.spent`.
@@ -2289,8 +2282,6 @@ const FRESH: &str = "lane_id = ?1 AND kind = 'check.finished'
     AND json_extract(payload_json, '$.round') IS NOT NULL
     AND json_extract(payload_json, '$.carried_from') IS NULL";
 
-/// Lane `work`'s fresh reviews: complete harness reviews numbered `round`,
-/// not carried (one from before the cap has no `round` and is not counted).
 pub fn fresh(ledger: &Ledger, work: i64) -> Result<i64, LedgerError> {
     fresh_in(ledger.conn(), work)
 }
@@ -2302,7 +2293,7 @@ fn fresh_in(conn: &Connection, work: i64) -> Result<i64, LedgerError> {
 
 /// The commit of lane `work`'s newest complete harness review that is not
 /// an `after_review` carry: the one a session last reviewed, or a tree or
-/// `patch_id` carry of it. The next review is shown the diff since.
+/// `patch_id` carry of it.
 pub fn reviewed(ledger: &Ledger, work: i64) -> Result<Option<String>, LedgerError> {
     let sql = "SELECT json_extract(payload_json, '$.head_sha') FROM events WHERE lane_id = ?1
         AND kind = 'check.finished' AND json_extract(payload_json, '$.check') = 'review'

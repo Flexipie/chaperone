@@ -1,6 +1,5 @@
-//! Whether the agent of each lane `queue run` started took its first prompt
-//! (#525). `spawn` returns once the lane is claimed and prompts the agent
-//! later; the lane's prompt hook then beats its lease, which is the proof.
+//! `spawn` returns once the lane is claimed and prompts the agent later; the lane's prompt hook
+//! then beats its lease, which is the proof that the agent started (#525).
 
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsStr;
@@ -16,7 +15,7 @@ use serde_json::{Value, json};
 
 use crate::output::CliError;
 
-/// How long an agent may do nothing; `CHAPERONE_START_WAIT` overrides it, for tests.
+/// `CHAPERONE_START_WAIT` overrides it, for tests.
 const QUIET_SECS: u64 = 120;
 const HERDR_TIMEOUT: Duration = Duration::from_secs(30);
 
@@ -25,7 +24,6 @@ fn status<'a>(agents: &'a Value, lane: &Unprompted) -> Option<&'a str> {
     agent.map(|a| a["agent_status"].as_str().unwrap_or("unknown"))
 }
 
-/// Prompts once more each agent that failed to start and now waits for a prompt.
 pub fn retry(ledger: &Ledger) -> Result<(), CliError> {
     let lanes = ledger.queue_unprompted()?;
     let again: Vec<_> = lanes.iter().filter(|l| l.failed > 0).collect();
@@ -44,9 +42,6 @@ pub fn retry(ledger: &Ledger) -> Result<(), CliError> {
     Ok(())
 }
 
-/// Waits until each start took its first prompt or is recorded as failed: at once when the agent
-/// shows a prompt of its own, else after two minutes of nothing. One that works, or whose
-/// worktree is still being set up, is left to the next run, and so is all when herdr cannot be read.
 pub fn watch(ledger: &Ledger, actor: &Actor) -> Result<Vec<Value>, CliError> {
     let secs = std::env::var("CHAPERONE_START_WAIT").ok();
     let secs = secs.and_then(|s| s.parse().ok()).unwrap_or(QUIET_SECS);
@@ -85,7 +80,6 @@ pub fn watch(ledger: &Ledger, actor: &Actor) -> Result<Vec<Value>, CliError> {
                 screen(&lane.agent).map_or(String::new(), |s| format!("; on its screen: {s}"));
             match ledger.queue_unstarted(actor, lane, &format!("{what}{screen}"))? {
                 Ok(row) => failed.push(json!(row)["payload"].take()),
-                // It took the prompt meanwhile.
                 Err(_) => continue,
             }
         }
@@ -97,7 +91,6 @@ fn herdr(args: &[&str]) -> Result<String, String> {
     child::cli("herdr", OsStr::new("herdr"), args, HERDR_TIMEOUT, "")
 }
 
-/// The words on an agent's screen, on one line.
 fn screen(agent: &str) -> Option<String> {
     let text = herdr(&["agent", "read", agent, "--source", "visible"]).ok()?;
     let lines = text.lines().map(str::trim);
@@ -108,8 +101,7 @@ fn screen(agent: &str) -> Option<String> {
     Some(text).filter(|t| !t.is_empty())
 }
 
-/// Whether the lane's worktree has setup commands and no pane of its workspace shows that they
-/// ended: the line the owner's `spawn` waits for before it prompts the agent.
+/// `worktree-setup:` is the line the owner's `spawn` waits for before it prompts the agent.
 fn setting_up(lane: &Unprompted) -> bool {
     let wt = Path::new(&lane.worktree);
     let files = [".herdr/setup-worktree.json", ".superset/config.json"].map(|f| wt.join(f));

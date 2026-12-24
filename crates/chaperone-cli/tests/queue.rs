@@ -340,8 +340,6 @@ fn a_run_records_merges_first_and_starts_lanes_whatever_gh_says() {
     assert_eq!(m.run(&["work", "get", "1"])["status"], "done");
 }
 
-/// A machine whose queue started o/r#1, with a `herdr` that shows its agent as `status` (none for no
-/// agent) and `screen` on it, and logs each prompt.
 fn started(status: Option<&str>, screen: &str) -> Machine {
     let m = Machine::new(&format!("{CLAIM}{STARTED}"));
     let herdr = r#"case "$1 $2" in
@@ -386,8 +384,6 @@ fn prompted(m: &Machine, prompt: &str) {
     assert!(hook.wait().unwrap().success());
 }
 
-/// #525: a start whose agent shows a prompt of its own failed: the inbox has its screen, a run while
-/// it is still there neither prompts nor charges it, and its first prompt ends it.
 #[test]
 fn a_start_that_shows_a_dialog_is_not_one() {
     let m = started(
@@ -408,8 +404,6 @@ fn a_start_that_shows_a_dialog_is_not_one() {
     assert_eq!(m.inbox(), ["nothing needs you"]);
 }
 
-/// Two quiet minutes (one second here) fail a start; the next run prompts it once more, then it waits
-/// for someone. A prompt that is taken makes it a start.
 #[test]
 fn a_quiet_start_is_prompted_once_more() {
     let m = started(Some("idle"), "> \n");
@@ -430,7 +424,6 @@ fn a_quiet_start_is_prompted_once_more() {
     assert_eq!(m.run(&["queue", "next"])["running"][0]["status"], "claimed");
 }
 
-/// A start is not judged while its worktree is being set up, its agent works or herdr cannot be read.
 #[test]
 fn a_start_that_may_still_come_is_left_to_the_next_run() {
     let m = started(Some("idle"), "");
