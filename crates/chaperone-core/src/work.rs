@@ -12,7 +12,7 @@ use std::collections::BTreeMap;
 use std::convert::Infallible;
 
 use rusqlite::{Connection, OptionalExtension, Row, ToSql};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 pub use self::handoff::{
@@ -53,7 +53,7 @@ const IN_REPO: &str = "repo_slug = ?2 COLLATE NOCASE";
 
 /// Daisy's `WorkItem` fields, plus Chaperone's kind, pr_flow, phase and
 /// pipeline stamp. `repo_id` and `linear_outbox` are always null.
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct WorkItem {
     pub id: i64,
     pub title: String,

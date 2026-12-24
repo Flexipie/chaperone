@@ -6,6 +6,7 @@ Arguments:
   <LANE>  The work id, or the tracker key in any case (owner/repo#N, CORE-123): of several lanes on one key, the newest not cancelled
 
 Options:
-      --db <DB>          Path to the ledger (defaults to chaperone/ledger.db in the user data dir)
-      --format <FORMAT>  Output format: json is one {ok, data, meta} object; jsonl is one item per line followed by a trailer that is the only line with an `ok` key [default: json] [possible values: json, jsonl]
-  -h, --help             Print help
+      --db <DB>            Path to the ledger (defaults to chaperone/ledger.db in the user data dir)
+      --machine <MACHINE>  The machine whose lane it is, by its name in machines.toml (default: this one)
+      --format <FORMAT>    Output format: json is one {ok, data, meta} object; jsonl is one item per line followed by a trailer that is the only line with an `ok` key [default: json] [possible values: json, jsonl]
+  -h, --help               Print help

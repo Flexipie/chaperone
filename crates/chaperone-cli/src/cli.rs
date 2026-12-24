@@ -98,6 +98,14 @@ pub enum Cmd {
         #[arg(last = true)]
         args: Vec<String>,
     },
+    /// What the terminal UI of another machine runs here to send the owner's
+    /// text to a repo's orchestrator
+    #[command(hide = true)]
+    TellOrchestrator {
+        repo: String,
+        #[arg(last = true)]
+        text: String,
+    },
     /// Answer a question once (another answer is a conflict that shows the
     /// first; the same one again prompts a lane that has not read it), then
     /// prompt the lane through herdr when its agent is idle;
@@ -244,6 +252,10 @@ pub enum Cmd {
         /// The work id, or the tracker key in any case (owner/repo#N,
         /// CORE-123): of several lanes on one key, the newest not cancelled
         lane: String,
+        /// The machine whose lane it is, by its name in machines.toml
+        /// (default: this one)
+        #[arg(long)]
+        machine: Option<String>,
     },
     /// On lean6, first and before the lane's first review, `tidy`: the
     /// comments the change adds that should go or shrink and the doc lines it
@@ -282,6 +294,10 @@ pub enum Cmd {
     Merge {
         #[arg(long)]
         work: i64,
+        /// The machine whose lane it is, by its name in machines.toml
+        /// (default: this one). Its own chaperone merges, by its own ledger
+        #[arg(long)]
+        machine: Option<String>,
         /// The head you confirm (default: the lane's handoff head)
         #[arg(long)]
         head: Option<String>,
@@ -482,6 +498,7 @@ impl Cmd {
             Cmd::Attention(AttentionCmd::Record { .. }) => Some("attention record"),
             Cmd::Ask(_) => Some("ask"),
             Cmd::Answer { .. } => Some("answer"),
+            Cmd::TellOrchestrator { .. } => Some("tell-orchestrator"),
             Cmd::Orchestrate { .. } => Some("orchestrate"),
             Cmd::Decide { .. } => Some("decide"),
             Cmd::Inbox { .. } | Cmd::Brief { .. } => None,

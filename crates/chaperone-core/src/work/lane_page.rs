@@ -4,7 +4,7 @@
 //! (`chaperone lane`).
 
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::step::{Progress, progress};
@@ -22,7 +22,7 @@ pub(crate) const CURRENT_PR_MERGED: &str = "FROM events
     AND lower(json_extract(payload_json, '$.pr'))
         = (SELECT lower(pr_ref) FROM lanes WHERE id = ?1)";
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, Deserialize)]
 pub struct LanePage {
     /// The newest handoff, None before the first.
     pub handoff: Option<Handoff>,
@@ -37,7 +37,7 @@ pub struct LanePage {
 }
 
 /// Everything the ledger holds on one lane that a person reads.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, Deserialize)]
 pub struct LaneStory {
     pub item: WorkItem,
     /// The other lanes on the same tracker key, newest first, cancelled ones last.
@@ -61,7 +61,7 @@ pub struct LaneStory {
 }
 
 /// The newest plan `check run plan` stored.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, Deserialize)]
 pub struct Plan {
     pub at: String,
     pub plan_ref: String,
@@ -73,7 +73,7 @@ pub struct Plan {
 
 /// A question recorded on the lane (`attention record --type asked`), or
 /// one its handoffs listed as open.
-#[derive(Debug, PartialEq, Serialize)]
+#[derive(Debug, PartialEq, Serialize, Deserialize)]
 pub struct Question {
     pub question: String,
     pub asked_at: String,
@@ -83,7 +83,7 @@ pub struct Question {
 
 /// The `handoff` transition to ready (to done on a route without one)
 /// on the lane's own document.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, Deserialize)]
 pub struct Gates {
     pub to: Phase,
     /// The head the facts were read for: the newest handoff's commit. A
@@ -99,7 +99,7 @@ impl Gates {
     }
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, Deserialize)]
 pub struct GateRow {
     pub gate: String,
     pub passed: bool,

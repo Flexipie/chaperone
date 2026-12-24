@@ -11,6 +11,7 @@ mod view;
 
 use std::io::{Write, stdout};
 use std::path::Path;
+use std::process::Command;
 use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::thread;
@@ -20,21 +21,24 @@ use chaperone_core::ledger::Ledger;
 use ratatui::DefaultTerminal;
 use ratatui::crossterm::event::{
     self, DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture,
-    Event,
+    Event, MouseEventKind,
 };
-use ratatui::crossterm::execute;
+use ratatui::crossterm::terminal::{EnterAlternateScreen, enable_raw_mode};
+use ratatui::crossterm::{cursor, execute};
 use serde_json::Value;
 
 use crate::cli::ActorArgs;
 use crate::machines::Machines;
 use crate::output::{CliError, Outcome};
 use app::App;
+pub use data::tell_orchestrator;
 use data::{Job, Read, Snapshot, Want};
 
 const SPINNER_TURN: Duration = Duration::from_millis(120);
 
 enum Msg {
-    Input(std::io::Result<Event>),
+    /// The next one is read once the sender is dropped.
+    Input(std::io::Result<Event>, Option<mpsc::Sender<()>>),
     Data(Box<Result<Snapshot, String>>),
     Machine(String),
     Done {
@@ -94,9 +98,17 @@ fn show(
         loop {
             let event = event::read();
             let last = event.is_err();
-            if input.send(Msg::Input(event)).is_err() || last {
+            // What a key or click opens has the keyboard to itself.
+            let acts = match &event {
+                Ok(Event::Mouse(mouse)) => matches!(mouse.kind, MouseEventKind::Down(_)),
+                event => event.is_ok(),
+            };
+            let (handled, wait) = mpsc::channel();
+            let msg = Msg::Input(event, acts.then_some(handled));
+            if input.send(msg).is_err() || last {
                 break;
             }
+            let _ = wait.recv();
         }
     });
     let (jobs, todo) = mpsc::channel::<(bool, Job)>();
@@ -168,11 +180,14 @@ fn drive(
             Err(RecvTimeoutError::Disconnected) => break,
         };
         while let Some(msg) = next {
-            let page = app.page;
+            let page = app.page.clone();
             match msg {
-                Msg::Input(event) => {
+                Msg::Input(event, _handled) => {
                     if let Some(job) = app.on(event?) {
                         let _ = jobs.send((!app.busy, job));
+                    }
+                    if let Some((machine, there)) = app.visit.take() {
+                        visit(terminal, &machine, there)?;
                     }
                 }
                 Msg::Data(data) => app.load(*data),
@@ -184,10 +199,36 @@ fn drive(
                 Msg::Found(read, rows) => app.found(read, rows),
             }
             if app.page != page {
-                let _ = want.send(Want::Page(app.page));
+                let _ = want.send(Want::Page(app.page_here()));
             }
             next = rx.try_recv().ok();
         }
     }
     Ok(())
+}
+
+/// Leaves the screen to `there` until it ends. One that fails keeps what it
+/// printed until Enter.
+fn visit(terminal: &mut DefaultTerminal, machine: &str, mut there: Command) -> std::io::Result<()> {
+    execute!(stdout(), DisableMouseCapture, DisableBracketedPaste)?;
+    ratatui::restore();
+    execute!(stdout(), cursor::Show)?;
+    println!("chaperone: opening {machine}");
+    let failed = match there.status() {
+        Ok(status) if status.success() => None,
+        Ok(status) => Some(status.to_string()),
+        Err(e) => Some(format!("{}: {e}", there.get_program().display())),
+    };
+    if let Some(why) = failed {
+        println!("chaperone: the terminal on {machine} ended ({why}). Enter goes back");
+        std::io::stdin().read_line(&mut String::new())?;
+    }
+    enable_raw_mode()?;
+    let screen = (
+        EnterAlternateScreen,
+        EnableMouseCapture,
+        EnableBracketedPaste,
+    );
+    execute!(stdout(), screen.0, screen.1, screen.2)?;
+    terminal.clear()
 }

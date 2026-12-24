@@ -24,6 +24,8 @@ pub const UNNAMED: &str = "local";
 const READ_TIMEOUT: Duration = Duration::from_secs(20);
 /// `answer` prompts the lane through herdr before it returns.
 const WRITE_TIMEOUT: Duration = Duration::from_secs(60);
+/// Longer than the gh and herdr calls of one `merge` may take together.
+const MERGE_TIMEOUT: Duration = Duration::from_secs(240);
 const ANSWER_CAP: usize = 16 << 20;
 
 #[derive(Debug, Default, Deserialize)]
@@ -48,6 +50,17 @@ pub struct Remote {
     machine: String,
     /// The host as `ssh` takes it.
     ssh: String,
+    #[serde(default)]
+    terminal: Terminal,
+}
+
+/// What opens a terminal on a machine.
+#[derive(Clone, Copy, Debug, Default, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum Terminal {
+    #[default]
+    Ssh,
+    Mosh,
 }
 
 /// A machine's rows and its `source_freshness` entry.
@@ -90,6 +103,17 @@ impl Machines {
         m.file = file;
         m.db = db.into();
         Ok(m)
+    }
+
+    /// The machine `--machine` names, None for this one. Without the flag
+    /// machines.toml is not read.
+    pub fn named(db: &Path, name: Option<&str>) -> Result<Option<(Machines, Remote)>, CliError> {
+        let Some(name) = name else {
+            return Ok(None);
+        };
+        let machines = Machines::load(db)?;
+        let remote = machines.remote(Some(name))?.cloned();
+        Ok(remote.map(|r| (machines, r)))
     }
 
     pub fn others(&self) -> impl Iterator<Item = &str> {
@@ -243,12 +267,50 @@ fn mark(rows: &mut [Value], machine: &str, age_secs: Option<u64>) {
 impl Remote {
     /// Runs a write there: its `data`, or its own refusal.
     pub fn write(&self, args: &[String]) -> Result<Value, CliError> {
-        self.call(args, WRITE_TIMEOUT)
+        self.call(args, WRITE_TIMEOUT, "")
+    }
+
+    /// One lane's `lane`, by work id or key.
+    pub fn lane(&self, lane: &str) -> Result<Value, CliError> {
+        let args = ["lane", "--format=json", "--", lane].map(String::from);
+        self.call(&args, READ_TIMEOUT, "")
+    }
+
+    /// Runs `merge` there.
+    pub fn merge(&self, args: &[String]) -> Result<Value, CliError> {
+        let unknown = ". Whether it merged is not known. Run the same merge again: that is safe, \
+                       a PR already merged is only recorded";
+        self.call(args, MERGE_TIMEOUT, unknown)
+    }
+
+    /// Sends `text` to `repo`'s orchestrator there.
+    pub fn tell(&self, repo: &str, text: &str) -> Result<Value, CliError> {
+        let args = ["tell-orchestrator", repo, "--", text].map(String::from);
+        let unknown = ". Whether its orchestrator got the text is not known: look there first";
+        self.call(&args, WRITE_TIMEOUT, unknown)
+    }
+
+    /// Its Herdr on a lane's pane, or its workspace, in this terminal.
+    pub fn herdr(&self, pane: Option<&str>, workspace: &str) -> Command {
+        let (what, id) = pane.map_or(("workspace", workspace), |pane| ("agent", pane));
+        let there = format!("herdr {what} focus {} >/dev/null && exec herdr", quote(id));
+        let mut cmd;
+        match self.terminal {
+            Terminal::Ssh => {
+                cmd = Command::new("ssh");
+                cmd.args(["-t", "-o", "ConnectTimeout=5", "--", &self.ssh, &there]);
+            }
+            Terminal::Mosh => {
+                cmd = Command::new("mosh");
+                cmd.args(["--", &self.ssh, "sh", "-c", &there]);
+            }
+        }
+        cmd
     }
 
     fn rows(&self, args: &[String], kept: &Path) -> Read {
         let at = now();
-        let read = self.call(args, READ_TIMEOUT);
+        let read = self.call(args, READ_TIMEOUT, "");
         let read = read.map_err(|e| ErrorBody::from_cli(&e).message);
         let error = match read.map(|mut data| data["items"].take()) {
             Ok(Value::Array(rows)) => {
@@ -265,16 +327,18 @@ impl Remote {
         shown(last)
     }
 
-    fn call(&self, args: &[String], limit: Duration) -> Result<Value, CliError> {
+    /// `unknown` ends the error of a call that started and got no answer.
+    fn call(&self, args: &[String], limit: Duration, unknown: &str) -> Result<Value, CliError> {
         let name = &self.machine;
-        let lost = |why: String| {
+        let silent = |why: String, unknown: &str| {
             CliError::Passed(ErrorBody {
                 code: "runtime_unavailable",
-                message: format!("{name} did not answer: {why}"),
+                message: format!("{name} did not answer: {why}{unknown}"),
                 retryable: true,
                 details: Some(json!({ "machine": name })),
             })
         };
+        let lost = |why: String| silent(why, unknown);
         let quoted: Vec<String> = args.iter().map(|a| quote(a)).collect();
         let mut env = format!("{LOCAL}=1");
         for var in ["DAISY_AGENT", "DAISY_SESSION"] {
@@ -288,7 +352,7 @@ impl Remote {
             .arg(format!("env {env} chaperone {}", quoted.join(" ")));
         let out = child::run(&mut cmd, Instant::now() + limit, ANSWER_CAP);
         let out = out.map_err(|e| match e {
-            Failed::Spawn(e) => lost(format!("ssh did not start: {e}")),
+            Failed::Spawn(e) => silent(format!("ssh did not start: {e}"), ""),
             Failed::TimedOut => lost(format!("nothing in {}s", limit.as_secs())),
             Failed::Wait(e) => lost(e.to_string()),
         })?;
@@ -318,6 +382,19 @@ impl Remote {
             details: Some(error["details"].clone()).filter(|d| !d.is_null()),
         }))
     }
+}
+
+/// This command's own words but for `--db`, `--machine` and `--format`, for another
+/// machine's chaperone.
+pub fn argv() -> Vec<String> {
+    let (mut args, mut words) = (Vec::new(), std::env::args().skip(1));
+    while let Some(word) = words.next() {
+        match word.split_once('=').map_or(&*word, |(flag, _)| flag) {
+            "--db" | "--machine" | "--format" => drop((!word.contains('=')).then(|| words.next())),
+            _ => args.push(word),
+        }
+    }
+    args
 }
 
 fn invalid(why: String) -> CliError {

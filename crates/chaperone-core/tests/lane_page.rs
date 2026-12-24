@@ -140,7 +140,7 @@ fn the_step_is_what_the_ledger_recorded() {
     let step = || {
         let p = ledger.lane_story(&id.to_string(), now, &store);
         let p = p.unwrap().unwrap().progress;
-        (p.step, p.review_round, p.last_activity_at)
+        (&*p.step.leak(), p.review_round, p.last_activity_at)
     };
     let at = |minute: u32| format!("2027-01-01T00:{minute:02}:00.000Z");
 

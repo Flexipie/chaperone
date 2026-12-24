@@ -215,7 +215,7 @@ impl Brief {
 
 /// Daisy's `Handoff` row. `id` is the id of the event that carries it;
 /// `job_id` is always null.
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Handoff {
     pub id: i64,
     pub work_id: Option<i64>,

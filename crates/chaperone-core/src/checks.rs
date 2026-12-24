@@ -8,7 +8,7 @@
 use std::time::Instant;
 
 use rusqlite::{Connection, OptionalExtension, params};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 
@@ -266,7 +266,7 @@ pub struct BlockingFinding {
 
 /// One `check.finished` of a lane ([`Ledger::lane_checks`]): its payload's
 /// short fields, null where the check has none.
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct LaneCheck {
     pub event_id: i64,
     pub at: String,
@@ -295,7 +295,7 @@ pub struct LaneCheck {
 
 /// A finding of a complete harness review, of the newest plan check or of
 /// the newest daisy PR review that ran ([`Ledger::lane_findings`]).
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct LaneFinding {
     pub check_event_id: i64,
     /// `review`, `plan_check` or `pr_review`.

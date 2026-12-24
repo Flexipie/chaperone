@@ -1,12 +1,14 @@
 //! Two machines (#492) through the binary: a fake `ssh` first on `PATH` runs
 //! the command it is given in a shell, against the server's own ledger, or
-//! fails while a file `down` exists, or hangs while `hang` does. `--live`
+//! fails while a file `down` exists, or hangs while `hang` does, or loses the
+//! answer while `cut` does. `--live`
 //! wherever a test needs the reading of that moment.
 
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
+use chaperone_core::ledger::{Actor, EventKind, Ledger, Mutation};
 use serde_json::{Value, json};
 
 const BIN: &str = env!("CARGO_BIN_EXE_chaperone");
@@ -37,7 +39,8 @@ impl Setup {
             "echo \"$*\" >> {d}/calls\n[ -e {d}/down ] && {{ echo 'no route' >&2; exit 255; }}
              while [ -e {d}/hang ]; do sleep 0.1; done
              while [ \"$1\" != -- ]; do shift; done\nshift 2\n
-             PATH={d}/server:$PATH exec sh -c \"$*\""
+             PATH={d}/server:$PATH; [ -e {d}/cut ] || exec sh -c \"$*\"
+             sh -c \"$*\" > /dev/null; echo 'connection reset' >&2; exit 255"
         );
         s.script("ssh", &ssh);
         for machine in ["laptop", "server"] {
@@ -110,6 +113,25 @@ impl Setup {
         let err: Value = serde_json::from_slice(&out.stderr).unwrap();
         let text = |k: &str| err["error"][k].as_str().unwrap().to_string();
         (out.status.code().unwrap(), text("code"), text("message"))
+    }
+
+    /// The harness's YES verdict on lane 1 at `head`.
+    fn verdict(&self, machine: &str, head: &str) {
+        let verdict = json!({"check": "merge_verdict", "outcome": "ran", "head_sha": head,
+            "decision": "yes", "producer": {"kind": "harness"}});
+        let yes = Mutation::Event {
+            kind: EventKind::CheckFinished,
+            lane_id: Some(1),
+            spec_id: None,
+            payload: serde_json::from_value(verdict).unwrap(),
+        };
+        let who = Actor {
+            agent: Some("verdict".into()),
+            session: Some("verdict".into()),
+        };
+        let ledger = Ledger::open(&self.path(machine).join("ledger.db")).unwrap();
+        let at = ledger.now().unwrap();
+        ledger.apply(&who, None, &at, yes).unwrap();
     }
 
     fn inbox(&self) -> String {
@@ -278,12 +300,109 @@ fn a_machines_file_that_does_not_fit_is_refused() {
         "machine = 'a/b'",
         &BOTH.replace("server", "laptop"),
         "machine = 'laptop'\n[repos]\n'o/r' = ['moon']\n",
+        &format!("{BOTH}terminal = 'telnet'\n"),
     ] {
         s.config("laptop", bad);
         let (_, code, why) = s.refused(&["inbox"]);
         assert_eq!(code, "invalid_input", "{bad}");
         assert!(why.contains("machines.toml"), "{why}");
     }
+}
+
+#[test]
+fn a_lane_there_is_shown_as_its_own_machine_prints_it() {
+    let s = Setup::new(BOTH);
+    let there = ["lane", "--machine=server", "1"];
+    let text = s.run("laptop", "owner", &there);
+    assert!(text.status.success(), "{text:?}");
+    let own = s.run("server", "owner", &["lane", "1"]);
+    assert_eq!(text.stdout, own.stdout);
+    assert!(String::from_utf8_lossy(&own.stdout).starts_with("o/server#1  t\n"));
+    let json = s.on("laptop", &[&there[..], &["--format=json"]].concat());
+    assert_eq!(json["data"]["item"]["source_id"], "o/server#1");
+    let (exit, code, why) = s.refused(&["lane", "--machine=server", "o/laptop#1"]);
+    assert_eq!((exit, code.as_str()), (1, "not_found"));
+    assert!(why.starts_with("server: "), "{why}");
+    s.config("laptop", "name = 'x'");
+    s.on("laptop", &["lane", "1", "--format=json"]);
+}
+
+/// The connection ends once the server has merged: the same command again
+/// answers with that merge, and gh merged once.
+#[test]
+fn a_merge_there_follows_its_ledger_and_a_lost_one_is_safe_to_run_again() {
+    let s = Setup::new(BOTH);
+    let d = s.dir.path().display().to_string();
+    let head = "a".repeat(40);
+    let pr = |state: &str| {
+        json!({"state": state, "headRefOid": head, "mergeCommit": {"oid": "e".repeat(40)},
+            "mergedAt": "2026-12-24T10:00:00Z"})
+        .to_string()
+    };
+    std::fs::write(s.path("pr"), pr("OPEN")).unwrap();
+    std::fs::write(s.path("merged"), pr("MERGED")).unwrap();
+    let gh = format!(
+        "case $2 in view) cat {d}/pr;; graphql) echo false;;\n\
+         merge) echo x >> {d}/merges; cp {d}/merged {d}/pr;; esac"
+    );
+    s.script("gh", &gh);
+    let handoff = json!({"summary": "s", "commit": head, "pull_request": "o/server#9"});
+    std::fs::write(s.path("handoff"), handoff.to_string()).unwrap();
+    let file = s.path("handoff").display().to_string();
+    s.on("server", &["work", "handoff", "1", &file]);
+    let merge = |head: &str| {
+        let head = format!("--head={head}");
+        s.refused(&["merge", "--machine", "server", "--work=1", &head])
+    };
+    assert!(merge(&head).2.starts_with("server: the verdict is not YES"));
+    s.verdict("server", &head);
+    let ready = s.run("server", "owner", &["work", "ready", "1", "--yes"]);
+    assert!(ready.status.success(), "{ready:?}");
+    let (_, code, why) = merge(&"b".repeat(40));
+    assert_eq!(code, "invalid_input");
+    assert!(why.starts_with("server: the lane handed off"), "{why}");
+    assert!(!s.path("merges").exists());
+    let calls = s.calls();
+    let moon = s.refused(&["merge", "--machine=moon", "--work=1"]);
+    assert_eq!((&*moon.1, s.calls()), ("invalid_input", calls));
+
+    std::fs::write(s.path("cut"), "").unwrap();
+    let (exit, code, why) = merge(&head);
+    assert_eq!((exit, code.as_str()), (5, "runtime_unavailable"));
+    for part in ["connection reset", "merged is not known", "that is safe"] {
+        assert!(why.contains(part), "no {part}: {why}");
+    }
+    std::fs::remove_file(s.path("cut")).unwrap();
+    let again = s.run(
+        "laptop",
+        "owner",
+        &["merge", "--machine=server", "--work=1"],
+    );
+    assert!(again.status.success(), "{again:?}");
+    let again: Value = serde_json::from_slice(&again.stdout).unwrap();
+    assert_eq!(again["data"]["merge_sha"], "e".repeat(40));
+    assert_eq!(std::fs::read_to_string(s.path("merges")).unwrap(), "x\n");
+    let mine = s.on("laptop", &["lane", "1", "--format=json"]);
+    assert_eq!(mine["data"]["merged"], Value::Null);
+}
+
+#[test]
+fn text_for_an_orchestrator_goes_to_the_herdr_of_this_machine() {
+    let s = Setup::new(BOTH);
+    let agents = |list: Value| {
+        let d = s.dir.path().display();
+        let list = json!({"result": {"agents": list}});
+        let herdr =
+            format!("[ \"$2\" = list ] && echo '{list}' || printf '%s\\n' \"$@\" > {d}/told");
+        s.script("herdr", &herdr);
+    };
+    let tell = ["tell-orchestrator", "o/r", "--", "it's $HOME"];
+    agents(json!([]));
+    assert!(s.refused(&tell).2.contains("No orchestrator of o/r"));
+    agents(json!([{"name": "orch-o-r", "agent_status": "idle"}]));
+    s.on("laptop", &tell);
+    let told = std::fs::read_to_string(s.path("told")).unwrap();
+    assert!(told.starts_with("agent\nprompt\norch-o-r\n") && told.contains("it's $HOME"));
 }
 
 /// Without `--live` a list never waits for ssh: it shows the last reading,
