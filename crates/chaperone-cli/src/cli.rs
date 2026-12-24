@@ -366,16 +366,19 @@ pub enum Cmd {
     /// command, flag and value they call, the handoff fields they write and
     /// the pipeline version they name. With --repo, also whether this
     /// binary's code differs from the repo's origin/main.
+    /// Without --skills, what would stop the first lane of each repo that is
+    /// switched on: its checkout, Claude Code's trust in it, the gh and claude
+    /// logins, and the tools its base profile's `[tests]` and `[smoke]` start.
     /// Any mismatch is a `drift` error (exit 1) listing each with file:line.
-    /// Reads files and git, never the ledger
+    /// Read-only
     Doctor {
         /// Directories (searched recursively) or files to read: .md, .sh,
         /// .py, and scripts with a shell or python shebang
-        #[arg(long, required = true, num_args = 1..)]
+        #[arg(long, num_args = 1..)]
         skills: Vec<PathBuf>,
         /// A checkout of the repo: check this binary's commit against its
         /// origin/main
-        #[arg(long)]
+        #[arg(long, requires = "skills")]
         repo: Option<PathBuf>,
     },
     /// Create the ledger, or migrate it to this binary's version after a
@@ -1103,7 +1106,9 @@ pub enum CheckCmd {
     /// The lane writes its own plan waiver only when the check cannot run
     /// (the head's harness diff changes code, or its plan sessions used
     /// plan_attempts with no answer) and its size reason (no --lines); the
-    /// owner can overturn either. rounds, review, and --lines, are the owner's
+    /// owner can overturn either. rounds, review, and --lines, are the
+    /// owner's. The orchestrator may waive recheck once a lane, and accept
+    /// (--lines) a size the lane gave its reason for, at any risk tier
     Waive {
         kind: WaiveKind,
         #[arg(long)]

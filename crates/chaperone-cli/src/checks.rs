@@ -3084,6 +3084,19 @@ pub(crate) fn lane_pipeline(item: &WorkItem) -> Result<&'static Pipeline, CliErr
     })
 }
 
+/// Whether `name`, run in `dir`, is an executable file: on PATH, or at its path from `dir`.
+pub(crate) fn executable(dir: &Path, name: &str) -> bool {
+    let runs = |p: PathBuf| {
+        p.metadata()
+            .is_ok_and(|m| m.is_file() && m.mode() & 0o111 != 0)
+    };
+    match name.contains('/') {
+        true => runs(dir.join(name)),
+        false => std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
+            .any(|d| runs(dir.join(d).join(name))),
+    }
+}
+
 /// The agent CLI `cli`, by its full path as a shell finds it, so the event
 /// names the binary; `config`, an account and its dir, replaces its
 /// `CLAUDE_CONFIG_DIR`.
@@ -3470,16 +3483,7 @@ fn run_commands(
         cut: false,
     };
     for argv in commands {
-        let runs = |p: PathBuf| {
-            p.metadata()
-                .is_ok_and(|m| m.is_file() && m.mode() & 0o111 != 0)
-        };
-        let found = match argv[0].contains('/') {
-            true => runs(dir.join(&argv[0])),
-            false => std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
-                .any(|d| runs(dir.join(d).join(&argv[0]))),
-        };
-        if !found {
+        if !executable(dir, &argv[0]) {
             return Err(refuse(format!(
                 "could not start {argv:?}: not an executable file"
             )));

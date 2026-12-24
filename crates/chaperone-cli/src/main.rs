@@ -8,6 +8,7 @@ mod doctor;
 mod eval;
 mod evidence;
 mod explain;
+mod first_lane;
 mod hook;
 mod inbox;
 mod issues;
@@ -324,6 +325,7 @@ fn run(cli: Cli, text: bool, meta: &mut Meta) -> Result<Outcome, CliError> {
                 scan_reverts,
             )??))
         }
+        Cmd::Doctor { skills, .. } if skills.is_empty() => first_lane::run(&Ledger::open(&path)?),
         Cmd::Doctor { skills, repo } => doctor::run(&skills, repo.as_deref()),
         Cmd::Install => plugin::install(Path::new("claude")),
         Cmd::Uninstall => plugin::uninstall(Path::new("claude")),

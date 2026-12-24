@@ -1,0 +1,144 @@
+//! `chaperone doctor` with no `--skills`: what would stop the first lane of each repo that is
+//! switched on (#525). What cannot be read is a finding, never a pass.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::ffi::OsStr;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::time::{Duration, Instant};
+
+use chaperone_core::child;
+use chaperone_core::ledger::Ledger;
+use chaperone_graph::{Error, commands_in, declares};
+use serde_json::{Value, json};
+
+use crate::checks::executable;
+use crate::output::{CliError, Outcome};
+
+const TIMEOUT: Duration = Duration::from_secs(30);
+
+pub fn run(ledger: &Ledger) -> Result<Outcome, CliError> {
+    let on = ledger
+        .orchestrators()?
+        .into_iter()
+        .map(|o| (o.repo, o.path));
+    let queue = ledger.queue()?.repos.into_iter().map(|(r, q)| (r, q.path));
+    let repos: BTreeMap<String, String> = on
+        .chain(queue)
+        .map(|(r, path)| (r.to_lowercase(), path))
+        .collect();
+    let mut findings = Vec::new();
+    let mut add = |file: Option<&Path>, kind: &str, message: String| {
+        findings.push(json!({ "file": file, "line": null, "kind": kind, "message": message }));
+    };
+    if !repos.is_empty() {
+        for (cli, fix) in [("gh", "gh auth login"), ("claude", "claude auth login")] {
+            let status = child::cli(cli, OsStr::new(cli), &["auth", "status"], TIMEOUT, "");
+            if let Err(e) = status {
+                add(
+                    None,
+                    "login",
+                    format!("{cli} is not logged in (`{fix}`): {e}"),
+                );
+            }
+        }
+    }
+    let trusted = claude_projects();
+    for (repo, path) in &repos {
+        let dir = Path::new(path);
+        if !dir.is_dir() {
+            add(Some(dir), "checkout", format!("{repo}: no checkout here"));
+            continue;
+        }
+        let trust =
+            |p: &Value, d: &Path| p[&*d.to_string_lossy()]["hasTrustDialogAccepted"] == true;
+        match &trusted {
+            // Claude Code takes the trust of a folder above too.
+            Ok(p) if dir.ancestors().any(|d| trust(p, d)) => {}
+            Ok(_) => {
+                let why = format!(
+                    "{repo}: Claude Code does not trust this folder: run `claude` in it once"
+                );
+                add(Some(dir), "trust", why);
+            }
+            Err(e) => add(Some(dir), "trust", format!("{repo}: {e}")),
+        }
+        match tools(dir) {
+            Ok(missing) => {
+                for why in missing {
+                    add(Some(dir), "tool", format!("{repo}: {why}"));
+                }
+            }
+            Err(Error::Invalid(e) | Error::Internal(e)) => {
+                add(Some(dir), "profile", format!("{repo}: {e}"));
+            }
+        }
+    }
+    if findings.is_empty() {
+        return Ok(Outcome::One(json!({ "repos": repos })));
+    }
+    Err(CliError::Drift(findings))
+}
+
+/// `projects` of Claude Code's own state file.
+fn claude_projects() -> Result<Value, String> {
+    let dir = std::env::var_os("CLAUDE_CONFIG_DIR").map(PathBuf::from);
+    let file = dir
+        .or_else(dirs::home_dir)
+        .unwrap_or_default()
+        .join(".claude.json");
+    let bad = |e: String| format!("{}: {e}", file.display());
+    let text = std::fs::read(&file).map_err(|e| bad(e.to_string()))?;
+    let mut state: Value = serde_json::from_slice(&text).map_err(|e| bad(e.to_string()))?;
+    Ok(state["projects"].take())
+}
+
+/// Why each command of the base profile's `[tests]` and `[smoke]` could not start.
+fn tools(dir: &Path) -> Result<Vec<String>, Error> {
+    let (git, deadline) = (Path::new("git"), Instant::now() + TIMEOUT);
+    let mut commands = Vec::new();
+    for table in ["tests", "smoke"] {
+        if table == "tests" || declares(git, dir, table, deadline)? {
+            let tests = commands_in(git, dir, table, deadline)?.tests;
+            commands.extend(tests.commands.into_iter().chain(tests.changed));
+        }
+    }
+    let missing = commands.iter().filter_map(|c| lacks(dir, c));
+    let missing: BTreeSet<_> = missing.collect();
+    Ok(missing.into_iter().collect())
+}
+
+fn lacks(dir: &Path, argv: &[String]) -> Option<String> {
+    if !executable(dir, &argv[0]) {
+        return Some(format!("{} is not on PATH", argv[0]));
+    }
+    let words = &argv[usize::from(argv[0] == "env")..];
+    let at = words.iter().position(|w| !w.contains('='))?;
+    let (tool, args) = (&words[at], &words[at + 1..]);
+    if tool.starts_with('-') {
+        return None;
+    }
+    if !executable(dir, tool) {
+        return Some(format!("{tool} is not on PATH"));
+    }
+    let sub = args.iter().find(|a| !a.starts_with(['+', '-']))?;
+    if tool != "cargo" {
+        return None;
+    }
+    // The checkout's own toolchain, never installed by asking.
+    let mut list = Command::new("cargo");
+    list.arg("--list")
+        .current_dir(dir)
+        .env("RUSTUP_AUTO_INSTALL", "0");
+    match child::output("cargo --list", &mut list, TIMEOUT, "") {
+        Ok(known)
+            if known
+                .lines()
+                .any(|l| l.split_whitespace().next() == Some(sub)) =>
+        {
+            None
+        }
+        Ok(_) => Some(format!("cargo has no `{sub}`")),
+        Err(e) => Some(e),
+    }
+}

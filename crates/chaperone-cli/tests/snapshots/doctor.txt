@@ -1,6 +1,6 @@
-Check skill and script files against this binary: every chaperone command, flag and value they call, the handoff fields they write and the pipeline version they name. With --repo, also whether this binary's code differs from the repo's origin/main. Any mismatch is a `drift` error (exit 1) listing each with file:line. Reads files and git, never the ledger
+Check skill and script files against this binary: every chaperone command, flag and value they call, the handoff fields they write and the pipeline version they name. With --repo, also whether this binary's code differs from the repo's origin/main. Without --skills, what would stop the first lane of each repo that is switched on: its checkout, Claude Code's trust in it, the gh and claude logins, and the tools its base profile's `[tests]` and `[smoke]` start. Any mismatch is a `drift` error (exit 1) listing each with file:line. Read-only
 
-Usage: chaperone doctor [OPTIONS] --skills <SKILLS>...
+Usage: chaperone doctor [OPTIONS]
 
 Options:
       --db <DB>             Path to the ledger (defaults to chaperone/ledger.db in the user data dir)

@@ -399,7 +399,7 @@ fn a_start_that_shows_a_dialog_is_not_one() {
     assert_eq!(ran["started"], serde_json::json!([]), "{ran}");
     assert_eq!(ran["failed"][0]["why"], why);
     let row = format!("not starting  o/r#1  work item 1 did not start: {why}");
-    assert_eq!(m.inbox(), [row.clone()]);
+    assert_eq!(m.inbox(), std::slice::from_ref(&row));
     assert_eq!(m.run(&["queue", "run"])["failed"], serde_json::json!([]));
     assert!(!m.path("log.prompts").exists());
     prompted(&m, "/mcp reconnect all");
