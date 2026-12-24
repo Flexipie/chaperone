@@ -382,9 +382,6 @@ fn the_repo_filter() {
     }
 }
 
-/// A lane idle behind its own check works, by the check's name, until the
-/// check's lock goes: past an expired lease, but not past a `needs you` it
-/// recorded or a dialog its agent shows. One never checked has no such file.
 #[test]
 fn a_lane_behind_its_own_check_works() {
     let s = setup();

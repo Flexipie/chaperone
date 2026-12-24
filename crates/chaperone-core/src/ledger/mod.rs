@@ -105,9 +105,8 @@ impl Ledger {
             .query_row("PRAGMA data_version", [], |r| r.get(0))?)
     }
 
-    /// [`lock_lane`] on the ledger at `ledger` for the check called `name`,
-    /// which `lanes` shows as running until the files are dropped (or the
-    /// process ends).
+    /// Holds lane `lane`'s run lock and its check lock named `name`, which
+    /// `lanes` shows as running until the files drop.
     pub fn lock_check(
         &self,
         ledger: &Path,
@@ -338,9 +337,8 @@ pub fn lock_lane(ledger: &Path, lane: i64) -> Result<Result<File, Refusal>, Ledg
     try_lock(&lock_path(ledger, &format!(".lane-{lane}.lock")), held)
 }
 
-/// The check whose process holds lane `lane`'s [`Ledger::lock_check`], read
-/// without waiting. It tries a lock of its own, never the run lock, so a read
-/// cannot refuse a check that starts at that moment.
+/// Tries only its own lock, never the run lock, so a read cannot refuse a
+/// check that starts now.
 pub(crate) fn running_check(conn: &Connection, lane: i64) -> Result<Option<String>, LedgerError> {
     let Some(path) = check_path(conn, lane) else {
         return Ok(None);

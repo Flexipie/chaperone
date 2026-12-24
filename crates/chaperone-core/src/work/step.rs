@@ -19,8 +19,8 @@ pub struct Progress {
     pub last_activity_at: String,
     /// Whole hours from the last activity or update to `now`.
     pub quiet_h: i64,
-    /// The check of the lane's own whose process runs now (`verify`, or a
-    /// `check run`'s kind), None for a lane that ended.
+    /// `verify`, or a `check run`'s kind, whose process holds the lane's
+    /// check lock.
     pub running_check: Option<String>,
 }
 

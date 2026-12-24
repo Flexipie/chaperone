@@ -556,7 +556,6 @@ pub fn tell_orchestrator(agents: &Value, repo: &str, text: &str) -> Result<(), S
     prompt_agent(OsStr::new("herdr"), &name, &prompt)
 }
 
-/// The lane works by a check of its own, its agent idle or not.
 pub fn checks_itself(row: &Value) -> bool {
     row["lane"] == "working" && row["running_check"].is_string()
 }

@@ -1021,7 +1021,7 @@ impl Ui<'_> {
                     ("?", NEEDS, "asks you a question"),
                     ("✓", GOOD, "ready to merge"),
                     ("!", BAD, "blocked or nearly used up"),
-                    (spinner(app.frame), ACCENT, "its agent is working"),
+                    (spinner(app.frame), ACCENT, "its agent or check is working"),
                     ("○", Color::Reset, "idle, or not known"),
                     ("▸", GOOD, "starts next"),
                     ("·", Color::Reset, "waits in the queue"),
