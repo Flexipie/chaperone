@@ -39,6 +39,7 @@ use chaperone_graph::{
     Companion, Required, ReviewNotes, RiskRules, case_catalogue, code_globs, commands_in, declares,
     glob, pr_rules, review_notes,
 };
+use clap::ValueEnum;
 use serde_json::{Map, Value, json};
 
 use crate::cli::{
@@ -139,7 +140,9 @@ pub fn check(ledger: &Ledger, db: &Path, cmd: CheckCmd) -> Result<Outcome, CliEr
             actor,
         } => {
             let actor = actor.resolve();
-            let _lock = ledger::lock_lane(db, work)??;
+            let name = kind.to_possible_value();
+            let name = name.as_ref().map_or("check", |v| v.get_name());
+            let _lock = ledger.lock_check(db, work, name)??;
             let _ = sweep(ledger, db);
             match (kind, file) {
                 (RunKind::Plan, Some(file)) => run_plan(ledger, db, work, &file, &actor),
@@ -342,7 +345,7 @@ pub fn verify(
     smoke: Option<PathBuf>,
     actor: &Actor,
 ) -> Result<Outcome, CliError> {
-    let _lock = ledger::lock_lane(db, work)??;
+    let _lock = ledger.lock_check(db, work, "verify")??;
     let round = Instant::now();
     let _ = sweep(ledger, db);
     let (mut steps, mut stopped, mut from) = (Vec::new(), Value::Null, None::<String>);

@@ -12,7 +12,7 @@ use ratatui::crossterm::event::{
 use ratatui::layout::{Position, Rect};
 use serde_json::{Value, json};
 
-use super::data::{Job, Read, Snapshot, str};
+use super::data::{Job, Read, Snapshot, str, works};
 use super::theme::Theme;
 use crate::issues;
 use crate::machines::{Machines, UNNAMED};
@@ -556,7 +556,6 @@ impl App {
     }
 
     pub fn moves(&self) -> bool {
-        let working = |r: &&Value| r["agent"] == "working";
         let lanes = self.page.is_some() || self.tab == Tab::Lanes;
         let reads = match &self.dialog {
             Some(Dialog::New(new)) => match new.step {
@@ -570,7 +569,7 @@ impl App {
             || reads
             || self.data.is_none()
             || (self.page.is_some() && self.story().is_none())
-            || (lanes && self.rows(Tab::Lanes).iter().any(working))
+            || (lanes && self.rows(Tab::Lanes).iter().any(|r| works(r)))
     }
 
     pub fn load(&mut self, data: Result<Snapshot, String>) {
