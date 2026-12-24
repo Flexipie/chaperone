@@ -993,3 +993,45 @@ fn a_repo_typed_in_full_goes_to_the_machine_where_it_is_on() {
     };
     assert_eq!((&*new.repo, &*new.machine), ("o/both", "server"));
 }
+
+/// Runs itself again for what quitting prints: a test cannot read its own stderr.
+#[test]
+fn quitting_prints_which_issues_of_a_send_were_refused() {
+    let name = "tui::tests::quitting_prints_which_issues_of_a_send_were_refused";
+    let Some(db) = std::env::var_os("CHAPERONE_TEST_QUIT") else {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("ledger.db");
+        Ledger::open_and_migrate(&db).unwrap();
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", name, "--nocapture"])
+            .env("CHAPERONE_TEST_QUIT", &db)
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            said.contains("Sent 1 of 2 to the queue") && said.contains("o/r#1 is in the queue"),
+            "{said}"
+        );
+        return;
+    };
+    let send = |keys: &[&str]| Job::Send {
+        machine: None,
+        repo: "o/r".into(),
+        keys: keys.iter().map(|k| k.to_string()).collect(),
+        label: None,
+    };
+    let db = std::path::PathBuf::from(db);
+    send(&["o/r#1"]).run(&db, &owner(), false).unwrap();
+    let job = send(&["o/r#1", "o/r#2"]);
+    let (tx, rx) = std::sync::mpsc::channel();
+    let writes = std::thread::spawn(move || {
+        let result = job.run(&db, &owner(), false);
+        let aside = false;
+        tx.send(super::Msg::Done { aside, result }).unwrap();
+    });
+    super::finish(super::Left {
+        count: 1,
+        writes,
+        rx,
+    });
+}
