@@ -440,7 +440,7 @@ ledger alone can start again.
   questions are on the work item the lane will claim: `ask --key` makes it as `spawn` does, with the idempotency key `lane:<key>`, the
   title of the plan's section and the profile's `[pr] flow`, or reopens a cancelled one, as `queue run` does before it
   starts the item. `queue remove` cancels it while no lane has it, which closes its questions for good: reopened, it
-  has none. A `question.one_way` there asks the owner to approve the plan: an answer that does not begin with
+  has none open, in `inbox` and on the lane's page, and `answer` and `attention record --answers` refuse them. A `question.one_way` there asks the owner to approve the plan: an answer that does not begin with
   `yes`, `ok` or `approved` puts the item back in `planning` and is to judge as `replan:<question>` until a newer one is asked,
   in the same words too.
   `queue add --approve` has `decide` refuse until one was asked since the item was queued. `queue add --direct` and `queue

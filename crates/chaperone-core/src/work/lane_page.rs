@@ -9,10 +9,11 @@ use serde_json::Value;
 
 use super::merge_page::{MergePage, merge_page};
 use super::step::{Progress, progress};
-use super::{Handoff, IS_HANDOFF, WorkItem, get_row, handoff_at, is_terminal};
+use super::{Handoff, IS_HANDOFF, WorkItem, get_row, handoff_at};
 use crate::checks::{LaneCheck, LaneFinding};
 use crate::ledger::{Checked, Evidence, Ledger, LedgerError, Refusal, check_schema};
 use crate::pipeline::{Phase, Route, by_id};
+use crate::questions::{ASKED, CLOSED};
 use crate::spec::slice::KEY_LANES;
 use crate::stats::Cohort;
 
@@ -178,7 +179,7 @@ impl Ledger {
             ready,
             ready_reason: board.map(|b| b.ready_reason),
             plan,
-            questions: questions(&tx, id, &handoffs, is_terminal(&item.status))?,
+            questions: questions(&tx, id, &handoffs)?,
             decisions: briefs()
                 .map(|b| b.decisions.clone())
                 .find(|d| !d.is_empty())
@@ -287,24 +288,22 @@ fn questions(
     conn: &Connection,
     id: i64,
     handoffs: &[Handoff],
-    ended: bool,
 ) -> Result<Vec<Question>, LedgerError> {
-    let mut stmt = conn.prepare(
+    let mut stmt = conn.prepare(&format!(
         "SELECT coalesce(q.payload_json->>'note', q.payload_json->>'reason'), q.at,
                 (SELECT json_group_array(a.payload_json->>'note' ORDER BY a.id) FROM events a
                   WHERE a.lane_id = ?1 AND a.kind = 'attention.recorded'
                     AND a.payload_json->>'type' = 'answered'
-                    AND a.payload_json->>'answers' = q.id)
-           FROM events q WHERE q.lane_id = ?1 AND q.kind = 'attention.recorded'
-            AND q.payload_json->>'type' = 'asked' ORDER BY q.id",
-    )?;
+                    AND a.payload_json->>'answers' = q.id), {CLOSED}
+           FROM events q WHERE q.lane_id = ?1 AND {ASKED} ORDER BY q.id"
+    ))?;
     let asked = stmt.query_map([id], |r| {
         let answers: String = r.get(2)?;
         let answers: Vec<String> = serde_json::from_str(&answers).unwrap_or_default();
         Ok(Question {
             question: r.get(0)?,
             asked_at: r.get(1)?,
-            open: answers.is_empty() && !ended,
+            open: answers.is_empty() && !r.get::<_, bool>(3)?,
             answers,
         })
     })?;
@@ -331,7 +330,11 @@ fn questions(
             }
         }
     }
-    listed.iter_mut().for_each(|q| q.open &= !ended);
+    if let Some(newest) = handoffs.last() {
+        let sql = format!("SELECT {CLOSED} FROM events q WHERE q.id = ?1");
+        let closed: bool = conn.query_row(&sql, [newest.id], |r| r.get(0))?;
+        listed.iter_mut().for_each(|q| q.open &= !closed);
+    }
     out.append(&mut listed);
     out.sort_by(|a, b| a.asked_at.cmp(&b.asked_at));
     Ok(out)

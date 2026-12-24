@@ -3,9 +3,9 @@
 mod common;
 
 use chaperone_core::checks::{AskInput, AttentionInput, MergedInput};
-use chaperone_core::ledger::{Actor, Ledger, Refusal};
+use chaperone_core::ledger::{Actor, Evidence, Ledger, Refusal};
 use chaperone_core::queue::{Elsewhere, LaneThere, Mark, QueueAdd, QueueItem, QueuedThere, Stop};
-use chaperone_core::work::{ClaimInput, CreateInput, UpdateInput};
+use chaperone_core::work::{ClaimInput, CreateInput, HandoffInput, UpdateInput};
 use common::{actor, assert_consistent};
 
 /// A ledger with `queue run` switched on for o/r and o/s.
@@ -589,11 +589,79 @@ fn a_cancelled_item_opens_again_with_its_old_questions_closed() {
     let late = ledger
         .question_answer(&agent("owner"), None, old, "Yes")
         .unwrap();
-    assert!(late.unwrap_err().to_string().contains("was cancelled"));
+    assert!(
+        late.unwrap_err()
+            .to_string()
+            .contains("closed when its lane")
+    );
 
     let new = ask(&ledger, work, "question.scope", "Both screens?");
     assert_ne!(new, old, "the same words are a new question");
     assert_eq!(ledger.questions(None).unwrap()[0].id, new);
+}
+
+#[test]
+fn every_reader_of_questions_has_the_same_ones_open() {
+    let (_dir, path, ledger, _) = planned_repo();
+    let store = Evidence::beside(&path);
+    let work = work_item(&ledger);
+    let record = |kind: &str, text: &str, answers: Option<i64>| {
+        let input = AttentionInput {
+            work,
+            kind: kind.into(),
+            by: "owner".into(),
+            reason: answers.is_none().then(|| "question.scope".into()),
+            note: Some(text.into()),
+            answers,
+            ..AttentionInput::default()
+        };
+        ledger.attention_record(&actor("q"), &input).unwrap()
+    };
+    let page = || {
+        let story = ledger.lane_story("o/p#1", common::AT, &store);
+        let questions = story.unwrap().unwrap().questions.into_iter();
+        let open = questions.filter(|q| q.open).map(|q| q.question);
+        open.collect::<Vec<_>>()
+    };
+    let inbox = || {
+        let questions = ledger.questions(None).unwrap().into_iter();
+        let open = questions.filter(|q| q.answer.is_none()).map(|q| q.question);
+        open.collect::<Vec<_>>()
+    };
+    let asked = ask(&ledger, work, "question.scope", "Both screens?");
+    let recorded = record("asked", "How far?", None).unwrap().event_id;
+    claim(&ledger, work);
+    let handoff = HandoffInput {
+        summary: "s".into(),
+        status: Some("active".into()),
+        next_action: Some("n".into()),
+        open_questions: vec!["Which colour?".into()],
+        ..HandoffInput::default()
+    };
+    let handed = ledger.work_handoff(&actor("w"), work, &handoff, None, None, false);
+    handed.unwrap().unwrap();
+    assert_eq!(inbox(), ["Both screens?", "How far?"]);
+    assert_eq!(page().len(), 3);
+
+    let ended = ledger.work_cancel(&actor("w"), work, None, None, None, false);
+    ended.unwrap().unwrap();
+    for reopened in [false, true] {
+        if reopened {
+            ledger.queue_reopen(&actor("q"), "o/p#1").unwrap().unwrap();
+        }
+        assert!(inbox().is_empty(), "{reopened}");
+        assert!(page().is_empty(), "{reopened}: {:?}", page());
+        let late = ledger.question_answer(&agent("owner"), None, asked, "Yes");
+        assert!(late.unwrap().is_err(), "{reopened}");
+        assert!(
+            record("answered", "Far", Some(recorded)).is_err(),
+            "{reopened}"
+        );
+    }
+
+    ask(&ledger, work, "question.scope", "And the menu?");
+    assert_eq!(inbox(), ["And the menu?"]);
+    assert_eq!(page(), inbox());
 }
 
 #[test]
