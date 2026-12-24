@@ -93,8 +93,9 @@ finish, a regression next door), rests on a claim nothing shows, or the timing i
 Raise each one the lane can act on as a `blocker` or `risk` too. Never `no` for test taste,
 style or the goal's wording read word for word. When you cannot tell whether something is
 real, read more code; when it still turns on a product decision, answer `no` and say what must
-be decided. The lane gets up to two fixes, each rechecked against your findings and for new
-problems in the fix's own lines only, then a last one rechecked against what is open alone: raise everything now, and answer for the code as it is.
+be decided. The lane gets up to two fixes, each rechecked against what is open and for new
+problems in the fix's own lines only, then a last fix (more only when granted), rechecked against
+what is open alone: raise everything now, and answer for the code as it is.
 
 ## Answer
 
