@@ -176,8 +176,6 @@ pub(crate) fn said(lens: &str, output: Value) -> Result<(Vec<Finding>, Cost), St
     Ok((review::findings(lens, json!({"findings": items}))?, cost))
 }
 
-const RECHECKED: &str = "; its fix was rechecked";
-
 /// Shown in the PR body and the lane's page; one line per backend.
 pub fn lines(ledger: &Ledger, work: i64) -> Result<Vec<String>, LedgerError> {
     let points = points(ledger, work, None)?;
@@ -206,51 +204,63 @@ pub(crate) fn points(
             let lenses = r["lenses"].as_array()?;
             lenses.iter().find(|l| l["lens"] == b.name).cloned()
         };
-        let mut since = "";
-        let newest = reviews.first().map(|r| &r["head_sha"]);
-        if head.is_some_and(|head| newest.is_some_and(|sha| sha != head)) {
-            since = "; the commits after it were not reviewed for cost";
-        }
-        for r in &reviews {
-            if since.is_empty()
-                && r["carried_by"] == "after_review"
-                && r["code_lines_after_review"] != 0
-            {
-                since = "; the code after it was not reviewed for cost";
-            }
+        let on_head = head.map(|head| reviews.iter().position(|r| r["head_sha"] == head));
+        let mut unread = on_head == Some(None);
+        let (mut read, mut recheck) = (None, None);
+        for r in &reviews[on_head.flatten().unwrap_or(0)..] {
             if !r["carried_from"].is_null() {
+                unread |= r["carried_by"] == "after_review" && r["code_lines_after_review"] != 0;
                 continue;
             }
-            let Some(row) = row(r) else {
-                if !r["rechecked_from"].is_null() && since.is_empty() {
-                    since = match r["complete"] == true {
-                        true => RECHECKED,
-                        false => "; the recheck of its fix did not complete",
-                    };
+            if !r["rechecked_from"].is_null() {
+                if read.is_none() {
+                    recheck.get_or_insert(r["complete"] == true);
                 }
                 continue;
-            };
-            let open = ledger.lane_findings(work)?.into_iter().filter(|f| {
-                f.check == "review"
-                    && f.blocks
-                    && f.finding_key.starts_with(&format!("{}-", b.name))
-            });
-            let (ran, open) = (row["ran"] == true, open.count());
-            let said = match ran && r["complete"] != true {
-                true => "not settled, the review did not complete".into(),
-                false => shown(&row, open),
-            };
-            let mark = match (ran && r["complete"] == true, since) {
-                (true, _) if open > 0 => Mark::Bad,
-                (true, "" | RECHECKED) if head.is_some() => Mark::Ok,
-                (false, "" | RECHECKED) if row["skipped"].is_string() => Mark::Note,
-                _ => Mark::Unchecked,
-            };
-            let at = short(r["head_sha"].as_str().unwrap_or_default());
-            let text = format!("{} cost: {said}, at {at}{since}", b.title);
-            out.push(Point::new(mark, text));
-            break;
+            }
+            match row(r) {
+                Some(row) => _ = read.get_or_insert((r, row)),
+                None => unread = true,
+            }
+            // One with `reviewed_since` was shown only the diff since the review before it.
+            if read.is_some() && r["reviewed_since"].is_null() {
+                break;
+            }
         }
+        let Some((r, row)) = read else {
+            continue;
+        };
+        let findings = ledger.lane_findings(work)?;
+        let open = |lens: &str| {
+            let of = |key: &str| key.strip_prefix(lens).is_some_and(|k| k.starts_with('-'));
+            let own = findings.iter().filter(|f| f.check == "review" && f.blocks);
+            own.filter(|f| of(&f.finding_key)).count()
+        };
+        let (ran, complete) = (row["ran"] == true, r["complete"] == true);
+        let (own, raised) = (open(b.name), open("recheck"));
+        let said = match ran && !complete {
+            true => "not settled, the review did not complete".into(),
+            false => shown(&row, own),
+        };
+        let at = short(r["head_sha"].as_str().unwrap_or_default());
+        let mut text = format!("{} cost: {said}, at {at}", b.title);
+        text += &match recheck {
+            None => String::new(),
+            Some(false) => "; the recheck of its fix did not complete".into(),
+            Some(true) if raised == 0 => "; its fix was rechecked".into(),
+            Some(true) => format!("; the recheck of its fix raised {raised} that still block"),
+        };
+        if unread {
+            text += "; some of the code was not read for cost";
+        }
+        let settled = !unread && recheck != Some(false) && raised == 0;
+        let mark = match (ran && complete, settled) {
+            (true, _) if own > 0 => Mark::Bad,
+            (true, true) if head.is_some() => Mark::Ok,
+            (_, true) if row["skipped"].is_string() && recheck.is_none() => Mark::Note,
+            _ => Mark::Unchecked,
+        };
+        out.push(Point::new(mark, text));
     }
     Ok(out)
 }

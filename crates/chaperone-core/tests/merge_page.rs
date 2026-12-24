@@ -238,8 +238,8 @@ fn a_cost_review_is_ok_only_for_the_commit_it_read() {
     let review = |complete: bool| json!({"complete": complete, "lenses": [lens], "findings": []});
     lane.check("review", &first, review(true));
     let page = lane.page();
-    let after = "no worse than before, 1 compared, the numbers are an estimate, at aaaaaaa; the \
-        commits after it were not reviewed for cost";
+    let after = "no worse than before, 1 compared, the numbers are an estimate, at aaaaaaa; \
+        some of the code was not read for cost";
     says(&page, part, Mark::Unchecked, after);
 
     let carry = |lines: u64| {
@@ -248,26 +248,41 @@ fn a_cost_review_is_ok_only_for_the_commit_it_read() {
     };
     lane.check("review", &head, carry(9));
     let page = lane.page();
-    let code = "; the code after it was not reviewed for cost";
+    let code = "; some of the code was not read for cost";
     says(&page, part, Mark::Unchecked, code);
-    lane.check("review", &head, carry(0));
-    let recheck = |complete: bool| json!({"complete": complete, "rechecked_from": 1, "lenses": []});
-    lane.check("review", &head, recheck(false));
+    let recheck = |complete: bool, findings: Value| json!({"complete": complete, "rechecked_from": 1, "lenses": [], "findings": findings});
+    lane.check("review", &head, recheck(true, json!([])));
+    says(&lane.page(), part, Mark::Unchecked, code);
+    let mut since = review(true);
+    since["reviewed_since"] = json!(head);
+    lane.check("review", &head, since);
+    says(&lane.page(), part, Mark::Unchecked, code);
+
+    lane.check("review", &head, review(true));
+    lane.check("review", &"c".repeat(40), review(false));
+    says(&lane.page(), part, Mark::Ok, "no worse than before");
+    lane.check("review", &head, review(true));
+    lane.check("review", &head, recheck(true, json!([])));
+    says(&lane.page(), part, Mark::Ok, "its fix was rechecked");
+    let worse = json!([{"finding_key": "recheck-1", "severity": "risk", "title": "t",
+        "body": "b", "path": "convex/m.ts", "line": 1, "lens": "recheck"}]);
+    lane.check("review", &head, recheck(true, worse));
+    let page = lane.page();
+    says(&page, part, Mark::Unchecked, "raised 1 that still block");
+    lane.check("review", &head, recheck(false, json!([])));
     let page = lane.page();
     let failed = "the recheck of its fix did not complete";
     says(&page, part, Mark::Unchecked, failed);
-
-    lane.check("review", &head, review(true));
-    says(&lane.page(), part, Mark::Ok, "no worse than before");
-    lane.check("review", &head, recheck(true));
-    says(&lane.page(), part, Mark::Ok, "its fix was rechecked");
     lane.check("review", &head, review(false));
     let page = lane.page();
     says(&page, part, Mark::Unchecked, "not settled");
     assert_eq!(costs(&page), 1);
 
+    let lane = Lane::new(&head);
     let skipped = json!([{"lens": "convex", "ran": false, "skipped": "not needed"}]);
     let skipped = json!({"complete": true, "lenses": skipped, "findings": []});
     lane.check("review", &head, skipped);
     says(&lane.page(), part, Mark::Note, "Convex cost: not needed");
+    lane.check("review", &head, json!({"complete": true, "lenses": []}));
+    says(&lane.page(), part, Mark::Unchecked, code);
 }
