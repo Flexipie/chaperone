@@ -676,3 +676,42 @@ fn stop_on_a_done_lane_names_its_next_queued_item() {
          UPDATE lanes SET status = 'claimed' WHERE id IN (2, 4)");
     assert_eq!(stop(false), "");
 }
+
+/// A lane that needs someone is sent back once to record its question; one
+/// that asked, or says what else it waits for, may stop.
+#[test]
+fn stop_blocks_a_lane_that_needs_someone_and_asked_nothing() {
+    let lane = Lane::new();
+    let stop = |handoff: Value| {
+        let file = lane.dir.path().join("handoff.json");
+        std::fs::write(&file, handoff.to_string()).unwrap();
+        lane.cli(&["work", "handoff", "1", file.to_str().unwrap()]);
+        lane.hook(Some("1"), "stop", json!({"stop_hook_active": false}))
+    };
+    let needs = json!({"summary": "s", "status": "active", "next_action": "needs you: a key"});
+    let mute = json!({"summary": "s", "status": "blocked"});
+    let ci = json!({"summary": "s", "status": "blocked", "blockers": ["CI on o/r#5"]});
+    let works = json!({"summary": "s", "status": "active", "next_action": "step 4"});
+    for (handoff, sent_back) in [(&needs, true), (&mute, true), (&ci, false), (&works, false)] {
+        let out = stop(handoff.clone());
+        assert_eq!(out.contains("\"block\""), sent_back, "{handoff}: {out}");
+        assert_eq!(out.contains("chaperone ask --work 1 "), sent_back, "{out}");
+    }
+    stop(needs.clone());
+    let again = json!({"stop_hook_active": true});
+    assert_eq!(lane.hook(Some("1"), "stop", again), "");
+
+    let ask = ["ask", "--work=1", "--to=owner", "--reason=question.scope"];
+    let rest = ["Which key?", "--recommend=a", "--blocks=all"];
+    let id = lane.cli(&[&ask[..], &rest].concat())["event_id"].to_string();
+    assert_eq!(stop(needs.clone()), "");
+    let owner = ["--agent=owner", "--session=cli"];
+    lane.cli(&[&["answer", &id, "Key a."][..], &owner].concat());
+    let answered = lane.hook(Some("1"), "stop", json!({}));
+    assert!(answered.contains("Key a."), "{answered}");
+    assert!(!answered.contains("chaperone ask"), "{answered}");
+    assert!(
+        stop(needs).contains("chaperone ask"),
+        "a new stop, a new question"
+    );
+}

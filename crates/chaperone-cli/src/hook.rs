@@ -16,11 +16,12 @@ use chaperone_core::ledger::{Actor, Ledger};
 use chaperone_core::merge::prompt_agent;
 use chaperone_core::pipeline::sha_prefix_eq;
 use chaperone_core::usage::Roots;
-use chaperone_core::work::{UpdateInput, WorkItem, api_blocked, is_terminal};
+use chaperone_core::work::{HandoffInput, UpdateInput, WorkItem, api_blocked, is_terminal};
 use serde_json::{Value, json};
 
 use crate::checks::lane_pipeline;
 use crate::cli::{ActorArgs, HookEvent};
+use crate::orchestrate;
 use crate::work::observed_head;
 
 /// How long `stop` waits on its usage write after its answer is printed,
@@ -186,8 +187,30 @@ fn answer(event: HookEvent, db: &Path, usage: &mut Option<(i64, PathBuf)>) -> Op
                     )
                 })
             };
+            let unasked = || -> Option<String> {
+                let handed = ledger.work_handoffs(work).ok()?.pop()?;
+                if input["stop_hook_active"] == true || !needs_someone(&handed.handoff) {
+                    return None;
+                }
+                let questions = ledger.questions(Some((work, &actor))).ok()?;
+                let asked = questions.iter().filter(|q| q.work_id == work).any(|q| {
+                    let answer = q.answer.as_ref();
+                    answer.is_none_or(|a| a.at > handed.created_at)
+                });
+                (!asked).then(|| {
+                    format!(
+                        "Your newest handoff needs someone, and no question of this lane is \
+                         open, so nobody is told. Ask it: `chaperone ask --work {work} --to owner \
+                         --reason <question.id> \"<question>\" --recommend \"<answer, and why>\" \
+                         --blocks \"<part of the done-when>\"` (`--to orchestrator` when no \
+                         person has to decide; `chaperone ask --help` lists the reasons). If the \
+                         lane waits for something else, hand off again with what in `blockers`."
+                    )
+                })
+            };
             let mut reasons = unread_answers(db, &actor, work);
             reasons.extend(moved());
+            reasons.extend(unasked());
             (!reasons.is_empty())
                 .then(|| json!({"decision": "block", "reason": reasons.join("\n")}))
         }
@@ -215,10 +238,12 @@ fn answer(event: HookEvent, db: &Path, usage: &mut Option<(i64, PathBuf)>) -> Op
             };
             let _ = ledger.attention_record(&actor, &record);
             let (after, nudges) = ledger.nudge_streak(work).ok()?;
-            let wait = RESUME_WAITS.get(nudges as usize)?;
-            if !RESUMED.contains(&kind) || !held(&item, &actor) {
+            let wait = RESUME_WAITS.get(nudges as usize);
+            let resumes = RESUMED.contains(&kind) && held(&item, &actor);
+            let Some(wait) = wait.filter(|_| resumes) else {
+                orchestrate::wake_for_lane(&ledger, db, work);
                 return None;
-            }
+            };
             let wait = std::env::var("CHAPERONE_RESUME_WAIT")
                 .ok()
                 .and_then(|w| w.parse().ok())
@@ -263,7 +288,9 @@ fn answer(event: HookEvent, db: &Path, usage: &mut Option<(i64, PathBuf)>) -> Op
                 "Chaperone (auto-resume {n}/{of}): your turn ended on {error}. Carry on where \
                  you left off."
             );
-            let _ = prompt_agent(OsStr::new("herdr"), item.agent.as_deref()?, &prompt);
+            if prompt_agent(OsStr::new("herdr"), item.agent.as_deref()?, &prompt).is_err() {
+                orchestrate::wake_for_lane(&ledger, db, work);
+            }
             None
         }
         HookEvent::Prompt => {
@@ -304,9 +331,20 @@ fn answer(event: HookEvent, db: &Path, usage: &mut Option<(i64, PathBuf)>) -> Op
     }
 }
 
+/// Whether the lane stopped for someone: a ready handoff is in the inbox by
+/// itself, and one that names what it waits for may stop.
+fn needs_someone(handoff: &HandoffInput) -> bool {
+    let blank = |s: Option<&String>| s.is_none_or(|s| s.trim().is_empty());
+    let next = handoff.next_action.as_ref();
+    let silent = handoff.status.as_deref() == Some("blocked")
+        && blank(handoff.blockers.first())
+        && blank(next);
+    !handoff.enters_ready() && (silent || next.is_some_and(|n| n.starts_with("needs you")))
+}
+
 /// In the session `orchestrate` started for `repo`: only `chaperone merge`
-/// merges, and a turn that ends past the context limit ends its lease, so
-/// the next pass starts a new one.
+/// merges, a turn that ends past the context limit ends its lease, so the
+/// next pass starts a new one, and the end of a turn starts that pass.
 fn orchestrator(event: HookEvent, db: &Path, repo: &str) -> Option<Value> {
     let input: Value = serde_json::from_reader(std::io::stdin()).ok()?;
     match event {
@@ -319,21 +357,28 @@ fn orchestrator(event: HookEvent, db: &Path, repo: &str) -> Option<Value> {
                 .any(|p| p.starts_with(&["gh", "pr", "merge"]))
                 .then(|| deny(reason))
         }
-        HookEvent::Stop => {
-            let path = input["transcript_path"].as_str()?;
-            let tokens = chaperone_core::usage::context(Path::new(path)).ok()??;
+        // Claude Code runs the second, not the first, after an API error.
+        HookEvent::Stop | HookEvent::StopFailure => {
             let ledger = Ledger::open(db).ok()?;
-            let all = ledger.orchestrators().ok()?;
-            let max = all.iter().find(|o| o.repo == repo)?.max_context;
-            if tokens > max.into() {
-                let actor = ActorArgs::default().resolve();
-                let why = format!("its context holds {tokens} tokens, past {max}");
-                let _ = ledger.orchestrator_end(&actor, repo, actor.session.as_deref()?, &why);
-            }
+            end_past_context(&ledger, &input, repo);
+            orchestrate::wake_soon(&ledger, db, repo, true);
             None
         }
         _ => None,
     }
+}
+
+fn end_past_context(ledger: &Ledger, input: &Value, repo: &str) -> Option<()> {
+    let path = input["transcript_path"].as_str()?;
+    let tokens = chaperone_core::usage::context(Path::new(path)).ok()??;
+    let all = ledger.orchestrators().ok()?;
+    let max = all.iter().find(|o| o.repo == repo)?.max_context;
+    if tokens > max.into() {
+        let actor = ActorArgs::default().resolve();
+        let why = format!("its context holds {tokens} tokens, past {max}");
+        let _ = ledger.orchestrator_end(&actor, repo, actor.session.as_deref()?, &why);
+    }
+    Some(())
 }
 
 /// Each command a separator starts, less its leading `VAR=value` words.

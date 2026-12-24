@@ -40,6 +40,8 @@ const HERDR_TIMEOUT: Duration = Duration::from_secs(70);
 const GIT_TIMEOUT: Duration = Duration::from_secs(10);
 /// Longer than another repo's session takes to start.
 const LOCK_TIMEOUT: Duration = Duration::from_secs(120);
+/// For herdr to show that a turn is over, once the stop hook ran.
+const IDLE_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// Something that waits for the orchestrator's judgement. The id stays the
 /// same while it does, and is new when it does again.
@@ -326,7 +328,7 @@ pub fn run(
         return one(json!({ "repo": repo, "did": "switched off" }));
     }
     let repo = switch(ledger, &actor, repo, max_context)?;
-    let mut did = tend(ledger, db, &actor, Some(&repo), &Others::default())?;
+    let mut did = tend(ledger, db, &actor, Some(&repo), true, &Others::default())?;
     one(did.pop().unwrap_or_default())
 }
 
@@ -411,19 +413,83 @@ pub fn open_for_queue(
         switched_on(ledger, repo)?.is_some() || queue.repos.contains_key(&repo.to_lowercase());
     let checkout = checkout.filter(|_| !known);
     let failed = |e: std::io::Error| CliError::Internal(format!("orchestrate: {e}"));
-    Command::new(std::env::current_exe().map_err(failed)?)
-        .arg("--db")
-        .arg(db.canonicalize().map_err(failed)?)
-        .args(["orchestrate", "--repo"])
-        .arg(checkout.unwrap_or(Path::new(repo)))
-        .current_dir(std::env::temp_dir())
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .process_group(0)
-        .spawn()
-        .map_err(failed)?;
+    let mut open = detached(db).map_err(failed)?;
+    open.args(["orchestrate", "--repo"])
+        .arg(checkout.unwrap_or(Path::new(repo)));
+    open.spawn().map_err(failed)?;
     Ok(())
+}
+
+/// This binary on the same ledger, to outlive its caller.
+fn detached(db: &Path) -> std::io::Result<Command> {
+    let mut cmd = Command::new(std::env::current_exe()?);
+    cmd.arg("--db").arg(db.canonicalize()?);
+    cmd.current_dir(std::env::temp_dir()).process_group(0);
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    Ok(cmd)
+}
+
+/// [`wake_soon`] for the repo of lane `work`.
+pub fn wake_for_lane(ledger: &Ledger, db: &Path, work: i64) {
+    let running = ledger.queue().map(|q| q.running).unwrap_or_default();
+    let lane = running.into_iter().find(|r| r.work_id == work);
+    if let Some(repo) = lane.and_then(|r| r.repo) {
+        wake_soon(ledger, db, &repo, false);
+    }
+}
+
+/// Starts [`wake_now`] in a process of its own when `repo` is switched on. The caller neither
+/// waits for it nor hears that it failed: the next event or `queue run` makes up for it.
+pub fn wake_soon(ledger: &Ledger, db: &Path, repo: &str, turn_ended: bool) {
+    if !matches!(switched_on(ledger, repo), Ok(Some(_))) {
+        return;
+    }
+    let Ok(mut wake) = detached(db) else {
+        return;
+    };
+    wake.args(["wake-orchestrator", repo]);
+    wake.args(turn_ended.then_some("--turn-ended"));
+    for var in [
+        "DAISY_AGENT",
+        "DAISY_SESSION",
+        "CHAPERONE_WORK",
+        "CHAPERONE_ORCHESTRATOR",
+    ] {
+        wake.env_remove(var);
+    }
+    let _ = wake.spawn();
+}
+
+pub fn wake_now(
+    ledger: &Ledger,
+    db: &Path,
+    machines: &Machines,
+    repo: &str,
+    turn_ended: bool,
+) -> Result<(), CliError> {
+    let actor = Actor {
+        agent: Some("wake".into()),
+        session: Some("run".into()),
+    };
+    let deadline = Instant::now() + IDLE_TIMEOUT;
+    // Claude Code runs the stop hook before the turn is over.
+    while turn_ended && Instant::now() < deadline {
+        let (agents, _) = herdr_agents().map_err(CliError::Internal)?;
+        let agent = orchestrator_agent(&agents, repo);
+        if agent.is_none_or(|a| !is_busy(a["agent_status"].as_str())) {
+            break;
+        }
+        std::thread::sleep(Duration::from_secs(1));
+    }
+    let others = Others::read(ledger, false, |view| machines.ask(view, true))?;
+    tend(ledger, db, &actor, Some(repo), false, &others)?;
+    Ok(())
+}
+
+fn is_busy(status: Option<&str>) -> bool {
+    !matches!(status, Some("idle" | "done"))
 }
 
 fn switch_on_queued(
@@ -481,6 +547,7 @@ pub fn tend(
     db: &Path,
     actor: &Actor,
     repo: Option<&str>,
+    by_hand: bool,
     others: &Others,
 ) -> Result<Vec<Value>, CliError> {
     let (_held, mut done) = match repo {
@@ -504,7 +571,7 @@ pub fn tend(
         let name = agent_name(&o.repo);
         let agent = agents.iter().find(|a| a["name"] == name.as_str());
         let status = agent.map(|a| a["agent_status"].as_str().unwrap_or("unknown"));
-        match tend_one(ledger, actor, o, status, repo.is_some(), others) {
+        match tend_one(ledger, actor, o, status, by_hand, others) {
             Ok((did, why)) => json!({ "repo": o.repo, "did": did, "why": why }),
             Err(e) => {
                 json!({ "repo": o.repo, "did": "failed", "why": ErrorBody::from_cli(&e).message })
@@ -532,7 +599,7 @@ fn tend_one(
         }
         return Ok(("idle", why.into()));
     }
-    let busy = !matches!(status, Some("idle" | "done"));
+    let busy = is_busy(status);
     let late = o.lease_expires_at < Some(ledger.now()?) && !open.is_empty();
     let hour_ago = ledger.orchestrator_lease_ago()?;
     let overdue = |t: &Thing| o.told.contains(&t.id) || t.at < hour_ago;

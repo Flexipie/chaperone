@@ -368,6 +368,41 @@ fn a_lane_is_ready_only_on_a_commit_verify_passed() {
     assert_eq!(lane.handoff().0, 0);
 }
 
+/// With no timer: the repo's orchestrator waits idle in a stub `herdr`.
+#[test]
+fn a_ready_handoff_wakes_the_orchestrator() {
+    let lane = lane(claude(json!({"findings": []}), json!([])));
+    lane.answer("lane", "accept");
+    lane.smoke();
+    lane.verify();
+    let conn = rusqlite::Connection::open(&lane.db).unwrap();
+    conn.execute_batch(
+        "UPDATE lanes SET repo_slug = 'o/r';
+         INSERT INTO orchestrators (repo, path, max_context, session, woken_at, lease_expires_at)
+         VALUES ('o/r', '/r', 1000, 's', '2020-01-01T00:00:00.000Z', '2099-01-01T00:00:00.000Z')",
+    )
+    .unwrap();
+    let (herdr, prompts) = (lane.dir.path().join("bin/herdr"), lane.dir.path().join("p"));
+    let agents = json!({"result": {"agents": [{"name": "orch-o-r", "agent_status": "idle"}]}});
+    let stub = format!(
+        "#!/bin/sh\n[ \"$2\" = list ] && echo '{agents}' && exit\necho \"$4\" >> {prompts:?}\n"
+    );
+    std::fs::write(&herdr, stub).unwrap();
+    let mode = std::os::unix::fs::PermissionsExt::from_mode(0o755);
+    std::fs::set_permissions(&herdr, mode).unwrap();
+
+    assert_eq!(lane.handoff().0, 0);
+    let woken = || lane.events("kind = 'orchestrator.woken'");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while woken() == 0 {
+        assert!(std::time::Instant::now() < deadline, "nobody was woken");
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    let told = std::fs::read_to_string(&prompts).unwrap();
+    assert!(told.contains("\n- ready:1:"), "{told}");
+    println!("{told}");
+}
+
 /// `check list` shows a lane's waiver and smoke with their commit, time and
 /// producer, and a ready handoff verify has not run for is refused with the
 /// command that runs it.

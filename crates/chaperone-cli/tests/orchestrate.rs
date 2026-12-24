@@ -44,7 +44,9 @@ case "$1 $2" in
 "agent start")
   [ -e "$H/no-pane" ] && exit 1
   echo "$7" > "$H/agent-pane"; echo idle > "$H/status" ;;
-"agent prompt") echo "$4" >> "$H/prompts" ;;
+"agent prompt")
+  [ "$3" = "$(cat "$H/gone" 2>/dev/null)" ] && exit 1
+  echo "$4" >> "$H/prompts" ;;
 esac
 "#;
 
@@ -126,18 +128,43 @@ impl Setup {
     }
 
     fn queue(&self, args: &[&str]) {
-        let looks = || {
-            let calls = self.lines("calls").into_iter();
-            calls.filter(|c| c == "agent list").count()
-        };
-        let before = looks();
-        self.ok("owner", &[&["queue", "add"][..], args].concat());
+        self.passes(1, || {
+            self.ok("owner", &[&["queue", "add"][..], args].concat());
+        });
+    }
+
+    /// How often a pass, or one waiting for an idle session, read herdr.
+    fn looks(&self) -> usize {
+        let calls = self.lines("calls").into_iter();
+        calls.filter(|c| c == "agent list").count()
+    }
+
+    fn looks_reach(&self, n: usize) {
         let deadline = Instant::now() + Duration::from_secs(20);
-        while looks() == before {
-            assert!(Instant::now() < deadline, "{args:?} opened nothing");
+        while self.looks() < n {
+            assert!(Instant::now() < deadline, "no pass was started");
             std::thread::sleep(Duration::from_millis(10));
         }
+    }
+
+    /// Runs `event` and waits for the pass it starts, which reads herdr `looks` times.
+    fn passes(&self, looks: usize, event: impl FnOnce()) {
+        let before = self.looks();
+        event();
+        self.looks_reach(before + looks);
         self.lock().lock().unwrap();
+    }
+
+    fn wakes(&self) -> usize {
+        let lines = self.lines("prompts").into_iter();
+        lines.filter(|l| l.starts_with("Chaperone (wake)")).count()
+    }
+
+    fn blocked(&self, work: &str) {
+        let handoff = json!({"summary": "s", "status": "blocked", "blockers": ["no key"]});
+        self.set("handoff.json", &handoff.to_string());
+        let file = self.path("handoff.json");
+        self.ok("lane", &["work", "handoff", work, file.to_str().unwrap()]);
     }
 
     fn lock(&self) -> File {
@@ -234,8 +261,13 @@ impl Setup {
     }
 
     fn hook(&self, who: &str, event: &str, input: &Value) -> String {
+        let env = [("CHAPERONE_ORCHESTRATOR", "o/r")];
+        self.hook_in(&env, who, event, input)
+    }
+
+    fn hook_in(&self, env: &[(&str, &str)], who: &str, event: &str, input: &Value) -> String {
         let mut cmd = self.command(who, &["hook", event]);
-        cmd.env("CHAPERONE_ORCHESTRATOR", "o/r");
+        cmd.envs(env.iter().copied());
         cmd.stdin(Stdio::piped()).stdout(Stdio::piped());
         let mut child = cmd.spawn().unwrap();
         let mut stdin = child.stdin.take().unwrap();
@@ -261,8 +293,9 @@ fn a_session_is_started_told_once_and_woken_by_something_new() {
     assert_eq!(s.lines("prompts"), ["/chaperone:orchestrator o/r"]);
     assert_eq!(s.did(), "nothing");
 
-    let second = s.ask("1", "orchestrator", "size");
     s.set("status", "working");
+    let mut second = String::new();
+    s.passes(1, || second = s.ask("1", "orchestrator", "size"));
     assert_eq!(s.did(), "waiting", "a busy session is not typed into");
     s.set("status", "idle");
     assert_eq!(s.did(), "woken");
@@ -390,13 +423,16 @@ fn a_session_past_its_context_or_out_of_work_ends() {
         let usage = json!({"input_tokens": 1, "cache_read_input_tokens": read, "output_tokens": 9});
         let line = json!({"type": "assistant", "message": {"usage": usage}});
         s.set("t.jsonl", &format!("{line}\n{{\"type\":\"user\"}}\n"));
-        s.hook(&s.holder(), "stop", &json!({"transcript_path": transcript}));
+        let input = json!({"transcript_path": transcript});
+        s.passes(2, || {
+            s.hook(&s.holder(), "stop", &input);
+        });
     };
     turn_ends_at(149_990);
     assert_eq!(s.did(), "nothing", "at the limit, not past it");
     let old = s.holder();
     turn_ends_at(149_991);
-    assert_eq!(s.did(), "started");
+    assert_eq!(s.did(), "nothing", "the end of its turn started the next");
     assert_ne!(s.holder(), old);
 
     s.ok("lane", &["work", "cancel", "1", "--reason", "r"]);
@@ -938,4 +974,132 @@ fn a_draft_starts_a_session_with_the_text_in_its_first_prompt() {
     let why = err["error"]["message"].as_str().unwrap();
     assert!(why.contains("3 orchestrators of o/r"), "{why}");
     assert_eq!(err["error"]["details"]["text"], "a fourth");
+}
+
+#[test]
+fn a_lane_that_asks_or_is_blocked_wakes_the_session_itself() {
+    let s = Setup::new(4);
+    s.on();
+    let looks = s.looks();
+    s.ask("1", "owner", "scope");
+    let mut id = String::new();
+    s.passes(1, || id = s.ask("1", "orchestrator", "scope"));
+    assert_eq!(s.wakes(), 1);
+    let told = s.lines("prompts").concat();
+    assert!(told.contains(&format!("- question:{id}")), "{told}");
+
+    s.passes(1, || s.blocked("2"));
+    assert_eq!(s.wakes(), 2);
+    assert!(s.lines("prompts").concat().contains("- stuck:2:"));
+
+    let update = |work: &str, blocker: &str| {
+        let at = s.ok("lane", &["work", "get", work])["updated_at"].take();
+        let args = ["work", "update", work, "--status=blocked", "--blocker"];
+        let at = ["--expected-updated-at", at.as_str().unwrap()];
+        s.ok("lane", &[&args[..], &[blocker], &at].concat());
+    };
+    update("3", "api: overloaded");
+    s.passes(1, || update("4", "no key"));
+    assert_eq!(s.wakes(), 3);
+    assert_eq!(s.looks() - looks, 3, "the owner's question woke nobody");
+    let by = "SELECT DISTINCT actor_agent || '/' || actor_session FROM events
+         WHERE kind = 'orchestrator.woken' AND actor_agent != 'owner'";
+    let by: String = s.db().query_row(by, [], |r| r.get(0)).unwrap();
+    assert_eq!(by, "wake/run", "never as the lane");
+}
+
+#[test]
+fn what_comes_up_during_a_turn_is_told_once_when_it_ends() {
+    let s = Setup::new(2);
+    s.on();
+    let turn_ends = |event: &str| {
+        let looks = s.looks();
+        s.hook(&s.holder(), event, &json!({"error": "rate_limit"}));
+        s.looks_reach(looks + 1);
+        s.set("status", "idle");
+        s.passes(2, || ());
+    };
+    s.set("status", "working");
+    let mut ids = Vec::new();
+    s.passes(1, || ids.push(s.ask("1", "orchestrator", "scope")));
+    s.passes(1, || ids.push(s.ask("2", "orchestrator", "scope")));
+    assert_eq!(s.wakes(), 0, "a busy session is not typed into");
+    turn_ends("stop");
+    assert_eq!(s.wakes(), 1);
+    let told = s.lines("prompts").concat();
+    for id in &ids {
+        assert!(told.contains(&format!("- question:{id}")), "{told}");
+    }
+    s.set("status", "working");
+    turn_ends("stop");
+    assert_eq!(s.wakes(), 1, "nothing new came up");
+
+    s.set("status", "working");
+    s.passes(1, || s.blocked("2"));
+    let third = s.ask("1", "orchestrator", "size");
+    turn_ends("stop-failure");
+    assert_eq!(s.wakes(), 2);
+    assert!(s.lines("prompts").concat().contains(&third));
+}
+
+#[test]
+fn a_wake_that_fails_costs_the_lane_nothing_and_is_made_good() {
+    let s = Setup::new(1);
+    s.on();
+    s.set("broken", "");
+    s.passes(1, || {
+        s.ask("1", "orchestrator", "scope");
+    });
+    s.unset("broken");
+    assert_eq!(s.wakes(), 0);
+    assert_eq!(s.did(), "woken");
+}
+
+#[test]
+fn a_repo_switched_off_and_a_session_with_no_work_are_left_alone() {
+    let s = Setup::new(1);
+    s.on();
+    s.ok("owner", &["orchestrate", "--repo", "o/r", "--off"]);
+    let calls = s.lines("calls").len();
+    s.ask("1", "orchestrator", "scope");
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(s.lines("calls").len(), calls);
+
+    let s = Setup::new(0);
+    s.on();
+    let who = s.holder();
+    s.unset("status");
+    s.passes(2, || {
+        s.hook(&who, "stop", &json!({}));
+    });
+    assert_eq!(s.events("orchestrator.started"), 1);
+}
+
+#[test]
+fn a_lane_that_resumes_itself_wakes_nobody_until_it_cannot() {
+    let s = Setup::new(1);
+    s.on();
+    let stop = || {
+        let env = [("CHAPERONE_WORK", "1"), ("CHAPERONE_RESUME_WAIT", "0")];
+        s.hook_in(
+            &env,
+            "lane",
+            "stop-failure",
+            &json!({"error": "server_error"}),
+        );
+    };
+    s.set("gone", "lane");
+    s.passes(1, stop);
+    assert!(s.lines("prompts").concat().contains("- stuck:1:"));
+    s.unset("gone");
+    let looks = s.looks();
+    stop();
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !s.lines("prompts").concat().contains("(auto-resume 2/2)") {
+        assert!(Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(s.looks(), looks);
+    s.passes(1, stop);
 }

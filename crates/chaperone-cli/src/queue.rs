@@ -286,7 +286,7 @@ pub fn run(
                 Err(e) => json!({ "error": ErrorBody::from_cli(&e).message }),
             };
             let others = Others::read(ledger, false, |view| machines.ask(view, true))?;
-            let orchestrators = match orchestrate::tend(ledger, db, &actor, None, &others) {
+            let orchestrators = match orchestrate::tend(ledger, db, &actor, None, false, &others) {
                 Ok(rows) => json!(rows),
                 Err(e) => json!({ "error": ErrorBody::from_cli(&e).message }),
             };

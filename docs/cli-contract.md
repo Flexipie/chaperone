@@ -420,6 +420,15 @@ ledger alone can start again.
   or pane open in herdr in a checkout whose origin is the repo; always the main checkout, never a lane's worktree. A repo switched off by `--off` gets
   none until `queue add --orchestrator` (`ctrl-t` in the UI), `draft --start` or `orchestrate`;
   `queue next` lists those repos as `orchestrators_off`.
+- **Waking by itself (#547).** In a repo switched on, `ask --to orchestrator`, a handoff that is ready or
+  `blocked`, `work update --status blocked` (but for an `api: ` blocker) and `hook stop-failure` with no
+  auto-resume to come (or one whose prompt failed) start `wake-orchestrator <repo>` (internal) in a process
+  of its own, as agent `wake`, session `run`. It makes `queue run`'s pass over that repo alone, after waiting up to
+  two minutes for another pass to end. The command that started it waits for nothing and does not say when it fails:
+  the next one, or `queue run`, tells the session what that one did not. A busy session is not prompted. The end of its turn
+  (`hook stop` and `hook stop-failure` there) starts the same with `--turn-ended`, which first waits, up to
+  30 s, until herdr shows it idle, so what came up during the turn is one prompt. A lane whose lease ran out has
+  no such event: only a pass finds it.
 - **The session.** `orchestrate --repo <checkout>` switches a repo on and makes one pass over it,
   after waiting up to two minutes for another pass to end;
   `queue run` makes the same pass over every repo switched on or with queued items, before it starts lanes, and
@@ -1513,8 +1522,8 @@ Claude Code's settings. They print `{dir, plugin, version, ran}` (`uninstall` wi
 `hook <event>` is the plugin's Claude Code hook (`plugin/hooks/hooks.json`, run through
 `chaperone-hook.sh`, which is silent without `$CHAPERONE_WORK` or `$CHAPERONE_ORCHESTRATOR`, without `chaperone` on `PATH` and
 when the binary fails, so it is what keeps a hook silent). With `$CHAPERONE_ORCHESTRATOR` (a repo; the
-session `orchestrate` started) only two events do anything: `pre-bash` denies `gh pr merge`, and `stop` ends the
-session's lease when the transcript's newest message leaves more than `max_context` tokens in context. Else the lane is the open lane the hook's
+session `orchestrate` started) only three events do anything: `pre-bash` denies `gh pr merge`, and `stop` and `stop-failure` end the
+session's lease when the transcript's newest message leaves more than `max_context` tokens in context, then start `wake-orchestrator` (above, "Waking by itself"). Else the lane is the open lane the hook's
 agent and session hold that they claimed last, else `$CHAPERONE_WORK` (the item the session
 started on, #387); when `$CHAPERONE_WORK` is not a number, or the lane is unknown, done, cancelled or on a pipeline before schema 2 (v20),
 it prints nothing (but `stop` on a done lane, below) and exits 0, as on most errors. It prints the hook's own JSON, not an envelope,
@@ -1525,12 +1534,12 @@ and the lane's commands, then each answer (`chaperone answer`) the lane (unless 
 that starts `gh pr merge` or `chaperone work ready` with `--yes` later in it, naming the command to
 run instead. A lane may open or edit its PR with gh when `pr open` will not; it records the PR in its ready handoff's
 `pull_request`. `stop` also blocks once (never with `stop_hook_active`) when the newest handoff is ready and
-the branch tip, read as a ready handoff reads it, is not its commit. On a done lane it blocks once, naming the first `queued` item on the lane's spec and lane key by `lane_pos` (none for a lane with no lane key), and tells the agent to branch fresh off the base and invoke `chaperone:lane` for it (#393: spawn prompts a lane with several keys for its first only). After printing its answer, `stop` records the lane session's tokens, every turn, so the lane never has to: `usage report --work <lane>`'s write, on its own writable open, reading only the folder of the hook's `transcript_path` (that session's project folder, its sessions matched by first `cwd` as always, and their subagents), since reading every transcript under `~/.claude` can pass the hook's 10 s timeout. It waits at most 5 s for it (a busy ledger is left, with whole events written, and the next turn adds the rest). Without a `transcript_path` it records nothing, any error is ignored, and with `DAISY_CLI_READONLY=1` it skips this write and stays a read. `stop-failure` records
+the branch tip, read as a ready handoff reads it, is not its commit. It blocks once too (#547) when the newest handoff is not ready and needs someone (its `next_action` starts with `needs you`, or it is `blocked` with neither a blocker nor a `next_action`) while no question of the lane is open or was answered since, and names the `ask` command to run. On a done lane it blocks once, naming the first `queued` item on the lane's spec and lane key by `lane_pos` (none for a lane with no lane key), and tells the agent to branch fresh off the base and invoke `chaperone:lane` for it (#393: spawn prompts a lane with several keys for its first only). After printing its answer, `stop` records the lane session's tokens, every turn, so the lane never has to: `usage report --work <lane>`'s write, on its own writable open, reading only the folder of the hook's `transcript_path` (that session's project folder, its sessions matched by first `cwd` as always, and their subagents), since reading every transcript under `~/.claude` can pass the hook's 10 s timeout. It waits at most 5 s for it (a busy ledger is left, with whole events written, and the next turn adds the rest). Without a `transcript_path` it records nothing, any error is ignored, and with `DAISY_CLI_READONLY=1` it skips this write and stays a read. `stop-failure` records
 `attention.recorded` type `stopped`, by `orchestrator`, its note the hook's `error`, as
 `$DAISY_AGENT` and `$DAISY_SESSION`; a repeat with no other event on the lane since (a prompt or an
 answer counts) replays. After a `server_error` (Claude Code's kind for a 5xx, a 529 overloaded and
 a network failure such as ENOTFOUND or ECONNRESET) or `overloaded`, on a lane this agent and
-session hold on an active lease, it resumes the lane (#415), at most twice per streak: the
+session hold on an active lease, it resumes the lane (#415; any other stop wakes the repo's orchestrator, #547), at most twice per streak: the
 `nudged` attentions since the lane's newest fact event (a gate's, as the derived attention key
 reads it, less a `lane.updated` that sets or lifts an `api: ` blocker) are the streak, and a fact starts a new one. It never waits: it starts `chaperone hook
 resume` detached (its own process group, stdin, stdout and stderr null) with the streak in

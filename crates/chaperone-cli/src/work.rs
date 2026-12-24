@@ -22,6 +22,7 @@ use crate::cleanup;
 use crate::cli::{ActorArgs, Format, WorkCmd};
 use crate::explain;
 use crate::lanes;
+use crate::orchestrate;
 use crate::output::{self, CliError, Meta, Outcome};
 use crate::update;
 
@@ -146,14 +147,20 @@ pub fn run(
                 repo: repo.map(resolve_repo).transpose()?,
                 cli_session_id: None,
             };
-            one(ledger.work_update(
+            let dry_run = dry(dry_run);
+            let item = ledger.work_update(
                 &actor.resolve(),
                 id,
                 &input,
                 Some(&expected_updated_at),
                 None,
-                dry(dry_run),
-            )??)
+                dry_run,
+            )??;
+            let blocks = input.status.as_deref() == Some("blocked");
+            if blocks && !dry_run && !work::api_blocked(&item) {
+                orchestrate::wake_for_lane(ledger, db, id);
+            }
+            one(item)
         }
         WorkCmd::Release { id, dry_run, actor } => {
             one(ledger.work_release(&actor.resolve(), id, None, dry(dry_run))??)
@@ -208,6 +215,10 @@ pub fn run(
             let written =
                 ledger.work_handoff(&actor, id, &input, head.as_deref(), None, dry(dry_run))??;
             let mut out = value(written)?;
+            let blocks = input.status.as_deref() == Some("blocked");
+            if !dry_run && (blocks || input.enters_ready()) {
+                orchestrate::wake_for_lane(ledger, db, id);
+            }
             let ended = input.status.as_deref().is_some_and(work::is_terminal);
             if dry_run || !(ended || input.enters_ready()) {
                 return one(out);
