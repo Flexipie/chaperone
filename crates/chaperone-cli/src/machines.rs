@@ -26,7 +26,7 @@ const READ_TIMEOUT: Duration = Duration::from_secs(20);
 const WRITE_TIMEOUT: Duration = Duration::from_secs(60);
 const ANSWER_CAP: usize = 16 << 20;
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Machines {
     /// This machine's name.
@@ -90,6 +90,10 @@ impl Machines {
         m.file = file;
         m.db = db.into();
         Ok(m)
+    }
+
+    pub fn others(&self) -> impl Iterator<Item = &str> {
+        self.remote.iter().map(|r| r.machine.as_str())
     }
 
     /// The machine called `name`, None for this one.

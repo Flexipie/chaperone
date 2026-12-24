@@ -13,7 +13,8 @@ The Rust workspace and CI are in place (`crates/chaperone-core`, `crates/chapero
 milestone 1. To build and test, see [CONTRIBUTING.md](CONTRIBUTING.md) "Setup".
 
 `chaperone` with no command opens a terminal UI (#490): the inbox of what needs you, every running lane by repo,
-the queue and a lane's page, over every machine in `machines.toml`. You answer questions and merge there; `?` lists the keys. The desktop board stays removed (#309).
+a lane's page, the queue, and what is left on each AI account, over every machine in `machines.toml`. You answer
+questions, merge, and send and order work there; `?` lists the keys. The desktop board stays removed (#309).
 
 Planning artifacts:
 

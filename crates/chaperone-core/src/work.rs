@@ -1543,7 +1543,7 @@ fn inherited_repo(
 }
 
 /// `TEAM-123`: 2 to 10 uppercase letters, a dash, digits.
-pub(crate) fn issue_key_ok(key: &str) -> bool {
+pub fn issue_key_ok(key: &str) -> bool {
     key.split_once('-').is_some_and(|(team, num)| {
         (2..=10).contains(&team.len())
             && team.chars().all(|c| c.is_ascii_uppercase())

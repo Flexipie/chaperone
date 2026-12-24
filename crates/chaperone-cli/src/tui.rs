@@ -1,6 +1,6 @@
 //! `chaperone` with no command: the terminal UI (#490). It shows the rows
-//! `inbox`, `lanes` and `lane` print and calls the writes `answer` and
-//! `merge` call.
+//! `inbox`, `lanes`, `lane`, `queue list` and `plans` print and calls the writes `answer` and
+//! `merge` call, and the queue's (#494).
 
 mod app;
 mod data;
@@ -23,12 +23,13 @@ use ratatui::crossterm::event::{
     Event,
 };
 use ratatui::crossterm::execute;
+use serde_json::Value;
 
 use crate::cli::ActorArgs;
 use crate::machines::Machines;
 use crate::output::{CliError, Outcome};
 use app::App;
-use data::{Snapshot, Want};
+use data::{Job, Read, Snapshot, Want};
 
 const SPINNER_TURN: Duration = Duration::from_millis(120);
 
@@ -37,9 +38,10 @@ enum Msg {
     Data(Box<Result<Snapshot, String>>),
     Machine(String),
     Done {
-        jump: bool,
+        aside: bool,
         result: Result<String, String>,
     },
+    Found(Read, Result<Vec<Value>, String>),
 }
 
 pub fn run(db: &Path, read_only: bool) -> Result<Outcome, CliError> {
@@ -55,7 +57,7 @@ pub fn run(db: &Path, read_only: bool) -> Result<Outcome, CliError> {
     let shown = show(&mut terminal, ledger, machines, db, read_only);
     let _ = execute!(stdout(), DisableMouseCapture, DisableBracketedPaste);
     ratatui::restore();
-    shown.map_err(failed)?;
+    finish(shown.map_err(failed)?);
     Ok(Outcome::Written)
 }
 
@@ -65,13 +67,14 @@ fn show(
     machines: Arc<Machines>,
     db: &Path,
     read_only: bool,
-) -> std::io::Result<()> {
+) -> std::io::Result<Left> {
     execute!(stdout(), EnableMouseCapture, EnableBracketedPaste)?;
     stdout().write_all(theme::ASK_BACKGROUND)?;
     stdout().flush()?;
     let (tx, rx) = mpsc::channel();
     let (want, wanted) = mpsc::channel();
     let mut app = App::of(&machines.machine);
+    app.machines = machines.clone();
     let (data, path, read) = (tx.clone(), db.to_path_buf(), machines.clone());
     thread::spawn(move || {
         data::follow(&ledger, &read, &path, &wanted, |d| {
@@ -96,16 +99,53 @@ fn show(
             }
         }
     });
-    let act = |job: data::Job| {
-        let (tx, db) = (tx.clone(), db.to_path_buf());
-        let jump = matches!(job, data::Job::Jump { .. });
+    let (jobs, todo) = mpsc::channel::<(bool, Job)>();
+    let (said, path) = (tx.clone(), db.to_path_buf());
+    let writes = thread::spawn(move || {
+        for (aside, job) in todo {
+            let result = job.run(&path, &ActorArgs::default(), read_only);
+            if said.send(Msg::Done { aside, result }).is_err() {
+                break;
+            }
+        }
+    });
+    let read = |read: Read| {
+        let (tx, db, machines) = (tx.clone(), db.to_path_buf(), machines.clone());
         thread::spawn(move || {
-            let result = job.run(&db, &ActorArgs::default(), read_only);
-            tx.send(Msg::Done { jump, result })
+            let rows = read.run(&db, &machines);
+            tx.send(Msg::Found(read, rows))
         });
     };
-    thread::spawn(move || data::follow_machines(&machines));
-    drive(terminal, &mut app, &rx, &want, act)
+    thread::spawn({
+        let machines = machines.clone();
+        move || data::follow_machines(&machines)
+    });
+    drive(terminal, &mut app, &rx, &want, &jobs, read)?;
+    Ok(Left {
+        count: app.writing.len(),
+        writes,
+        rx,
+    })
+}
+
+/// The writes under way when the screen closed.
+struct Left {
+    count: usize,
+    writes: thread::JoinHandle<()>,
+    rx: Receiver<Msg>,
+}
+
+fn finish(left: Left) {
+    if left.count == 0 {
+        return;
+    }
+    eprintln!("chaperone: finishing {} write(s), ctrl-c stops", left.count);
+    let _ = left.writes.join();
+    for msg in left.rx.try_iter() {
+        if let Msg::Done { result, .. } = msg {
+            eprintln!("chaperone: {}", result.unwrap_or_else(|why| why));
+        }
+    }
 }
 
 fn drive(
@@ -113,11 +153,13 @@ fn drive(
     app: &mut App,
     rx: &Receiver<Msg>,
     want: &mpsc::Sender<Want>,
-    act: impl Fn(data::Job),
+    jobs: &mpsc::Sender<(bool, Job)>,
+    read: impl Fn(Read),
 ) -> std::io::Result<()> {
     let start = Instant::now();
     while !app.quit {
         app.frame = (start.elapsed().as_millis() / SPINNER_TURN.as_millis()) as usize;
+        app.wants().into_iter().for_each(&read);
         terminal.draw(|f| view::draw(f, app))?;
         let idle = Duration::from_secs(if app.toast.is_some() { 1 } else { 10 });
         let mut next = match rx.recv_timeout(if app.moves() { SPINNER_TURN } else { idle }) {
@@ -128,10 +170,18 @@ fn drive(
         while let Some(msg) = next {
             let page = app.page;
             match msg {
-                Msg::Input(event) => app.on(event?).into_iter().for_each(&act),
+                Msg::Input(event) => {
+                    if let Some(job) = app.on(event?) {
+                        let _ = jobs.send((!app.busy, job));
+                    }
+                }
                 Msg::Data(data) => app.load(*data),
                 Msg::Machine(name) => app.host = name,
-                Msg::Done { jump, result } => app.done(jump, result),
+                Msg::Done { aside, result } => {
+                    app.done(aside, result);
+                    let _ = want.send(Want::Reread);
+                }
+                Msg::Found(read, rows) => app.found(read, rows),
             }
             if app.page != page {
                 let _ = want.send(Want::Page(app.page));

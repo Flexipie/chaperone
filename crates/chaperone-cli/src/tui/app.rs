@@ -1,6 +1,10 @@
 //! The screen's state, and what each key and click does to it.
 
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
+
+use chaperone_core::work::issue_key_ok;
 
 use ratatui::crossterm::event::{
     Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEventKind,
@@ -8,9 +12,9 @@ use ratatui::crossterm::event::{
 use ratatui::layout::{Position, Rect};
 use serde_json::Value;
 
-use super::data::{Job, Snapshot, str};
+use super::data::{ISSUES, Job, Read, Snapshot, str};
 use super::theme::Theme;
-use crate::machines::UNNAMED;
+use crate::machines::{Machines, UNNAMED};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Tab {
@@ -18,14 +22,19 @@ pub enum Tab {
     Inbox,
     Lanes,
     Queue,
+    Usage,
 }
 
-pub const TABS: [Tab; 3] = [Tab::Inbox, Tab::Lanes, Tab::Queue];
+pub const TABS: [Tab; 4] = [Tab::Inbox, Tab::Lanes, Tab::Queue, Tab::Usage];
+const REREAD_PLANS: Duration = Duration::from_secs(300);
+const REREAD_STATES: Duration = Duration::from_secs(30);
+const REREAD_ISSUES: Duration = Duration::from_secs(60);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Act {
     Show(Tab),
     Next,
+    Previous,
     Up,
     Down,
     PageUp,
@@ -38,6 +47,12 @@ pub enum Act {
     Answer,
     Merge,
     Jump,
+    New,
+    Earlier,
+    Later,
+    Remove,
+    Pause,
+    Limits,
     Filter,
     Repo,
     Help,
@@ -45,6 +60,11 @@ pub enum Act {
     Confirm,
     Cancel,
     Suggest,
+    Pick(usize),
+    Mark,
+    Write,
+    Fewer,
+    More,
 }
 
 pub struct Key {
@@ -86,7 +106,7 @@ pub const KEYS: &[Key] = &[
         &[KeyCode::Esc, KeyCode::Backspace],
         "esc",
         "back",
-        "go back, or clear the filter",
+        "back, or clear the filter",
     ),
     key(
         Act::Answer,
@@ -100,57 +120,119 @@ pub const KEYS: &[Key] = &[
         &[Char('m')],
         "m",
         "merge",
-        "merge the lane's PR (asks first)",
+        "merge the lane's PR (asks)",
     ),
     key(
         Act::Jump,
         &[Char('g')],
         "g",
         "terminal",
-        "go to the lane's terminal in Herdr",
+        "go to its Herdr terminal",
+    ),
+    key(
+        Act::New,
+        &[Char('n')],
+        "n",
+        "new",
+        "send issues to the queue",
+    ),
+    key(
+        Act::Earlier,
+        &[Char('K')],
+        "K",
+        "earlier",
+        "start this item earlier",
+    ),
+    key(
+        Act::Later,
+        &[Char('J')],
+        "J",
+        "later",
+        "start this item later",
+    ),
+    key(
+        Act::Remove,
+        &[Char('x')],
+        "x",
+        "remove",
+        "take it out (asks first)",
+    ),
+    key(
+        Act::Pause,
+        &[Char('p')],
+        "p",
+        "pause",
+        "pause or resume the queue",
+    ),
+    key(
+        Act::Limits,
+        &[Char('l')],
+        "l",
+        "limits",
+        "change the lanes at once",
     ),
     key(
         Act::Filter,
         &[Char('/')],
         "/",
         "filter",
-        "show only rows with this text",
+        "only rows with this text",
     ),
     key(
         Act::Repo,
         &[Char('r')],
         "r",
         "repo",
-        "show one repo, then the next",
+        "one repo, then the next",
     ),
     key(
         Act::Next,
-        &[KeyCode::Tab, KeyCode::BackTab],
+        &[KeyCode::Tab],
         "tab",
         "switch",
-        "switch between Inbox, Lanes and Queue",
+        "next view (back: ⇧tab)",
     ),
-    key(Act::Show(Tab::Inbox), &[Char('1')], "1", "", "Inbox"),
-    key(Act::Show(Tab::Lanes), &[Char('2')], "2", "", "Lanes"),
-    key(Act::Show(Tab::Queue), &[Char('3')], "3", "", "Queue"),
-    key(Act::Up, &[KeyCode::Up, Char('k')], "↑ k", "", "up"),
-    key(Act::Down, &[KeyCode::Down, Char('j')], "↓ j", "", "down"),
-    key(Act::PageUp, &[KeyCode::PageUp], "pgup", "", "a screen up"),
+    key(Act::Previous, &[KeyCode::BackTab], "", "", ""),
+    key(
+        Act::Show(Tab::Inbox),
+        &[Char('1')],
+        "1-4",
+        "",
+        "Inbox Lanes Queue Usage",
+    ),
+    key(Act::Show(Tab::Lanes), &[Char('2')], "2", "", ""),
+    key(Act::Show(Tab::Queue), &[Char('3')], "3", "", ""),
+    key(Act::Show(Tab::Usage), &[Char('4')], "4", "", ""),
+    key(
+        Act::Up,
+        &[KeyCode::Up, Char('k')],
+        "↑↓ k j",
+        "",
+        "up and down",
+    ),
+    key(Act::Down, &[KeyCode::Down, Char('j')], "↓ j", "", ""),
+    key(
+        Act::PageUp,
+        &[KeyCode::PageUp],
+        "pgup dn",
+        "",
+        "a screen up, or down",
+    ),
     key(
         Act::PageDown,
         &[KeyCode::PageDown, Char(' ')],
         "pgdn",
         "",
-        "a screen down",
-    ),
-    key(Act::First, &[KeyCode::Home], "home", "", "to the top"),
-    key(
-        Act::Last,
-        &[KeyCode::End, Char('G')],
-        "end G",
         "",
-        "to the end",
     ),
+    key(
+        Act::First,
+        &[KeyCode::Home],
+        "home end",
+        "",
+        "to the top, or the end",
+    ),
+    key(Act::Last, &[KeyCode::End, Char('G')], "end G", "", ""),
     key(Act::Help, &[Char('?')], "?", "keys", "this list"),
     key(Act::Quit, &[Char('q')], "q", "quit", "quit (ctrl-c too)"),
 ];
@@ -167,6 +249,64 @@ pub enum Dialog {
         row: Value,
         lane: Value,
     },
+    New(New),
+    Remove {
+        machine: Option<String>,
+        key: String,
+    },
+    Limits {
+        rows: Vec<Limit>,
+        selected: usize,
+    },
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Step {
+    #[default]
+    Repo,
+    Issues,
+    Label,
+    Write,
+}
+
+/// Sending work: a repo, then its issues and a label, or a line of text.
+#[derive(Default)]
+pub struct New {
+    pub step: Step,
+    pub repo: String,
+    pub machine: String,
+    pub text: Vec<char>,
+    pub at: usize,
+    pub selected: usize,
+    pub marked: Vec<String>,
+}
+
+impl New {
+    fn go(&mut self, step: Step) {
+        (self.step, self.at, self.selected) = (step, 0, 0);
+        self.text.clear();
+    }
+
+    pub fn typed(&self) -> String {
+        self.text.iter().collect::<String>().trim().to_string()
+    }
+}
+
+pub struct Limit {
+    pub machine: String,
+    /// None is the whole machine.
+    pub repo: Option<String>,
+    pub was: Option<u32>,
+    pub now: Option<u32>,
+}
+
+/// A row of the issue picker.
+pub struct Issue {
+    pub key: String,
+    pub title: String,
+    pub labels: String,
+    /// Why it cannot be sent: it is in the queue, or a lane has it.
+    pub taken: Option<&'static str>,
 }
 
 #[derive(Default)]
@@ -174,8 +314,8 @@ pub struct App {
     pub data: Option<Snapshot>,
     pub stale: Option<(String, Instant)>,
     pub tab: Tab,
-    selected: [usize; 3],
-    pub top: [usize; 3],
+    selected: [usize; 4],
+    pub top: [usize; 4],
     pub follow: bool,
     pub page: Option<i64>,
     pub page_top: usize,
@@ -195,6 +335,21 @@ pub struct App {
     pub quit: bool,
     pub machine: String,
     pub host: String,
+    pub machines: Arc<Machines>,
+    /// What `queue next` said last on each other machine, and the `error` of
+    /// a later read that failed.
+    others: HashMap<String, Value>,
+    others_read: HashMap<String, Instant>,
+    /// The jobs not done yet, in order: the machine one pauses (true) or resumes.
+    pub writing: VecDeque<Option<(String, bool)>>,
+    pub repos: Option<Result<Vec<Value>, String>>,
+    pub issues: HashMap<String, Result<Vec<Value>, String>>,
+    issues_read: HashMap<String, Instant>,
+    /// The last accounts read, and why a later read failed.
+    pub plans: Option<Vec<Value>>,
+    pub plans_error: Option<String>,
+    plans_read: Option<Instant>,
+    asked: HashSet<Read>,
 }
 
 /// A lane over all machines: each ledger counts its work ids from 1.
@@ -211,6 +366,14 @@ fn identity(row: &Value) -> [Value; 5] {
 pub fn repo_name(row: &Value) -> &str {
     let repo = str(row, "repo");
     if repo.is_empty() { "no repo" } else { repo }
+}
+
+/// Whether `text` is a whole `owner/name`.
+fn is_repo(text: &str) -> bool {
+    let ok = |c: char| c.is_ascii_alphanumeric() || "._-".contains(c);
+    let part = |p: &str| !p.is_empty() && p.chars().all(ok);
+    text.split_once('/')
+        .is_some_and(|(owner, name)| part(owner) && part(name))
 }
 
 pub fn needs_owner(row: &Value) -> bool {
@@ -230,6 +393,7 @@ impl App {
             Tab::Inbox => &d.inbox,
             Tab::Lanes => &d.lanes,
             Tab::Queue => &d.queue,
+            Tab::Usage => &[],
         })
     }
 
@@ -246,12 +410,15 @@ impl App {
             "model",
             "account",
             "machine",
+            "label",
             "waiting",
         ];
         let has = |row: &&Value| {
             let repo = self.repo.as_deref().is_none_or(|r| repo_name(row) == r);
             let mut texts = fields.iter().map(|f| str(row, f));
-            repo && texts.any(|t| t.to_lowercase().contains(&filter))
+            let titled = || self.title(str(row, "key")).to_lowercase();
+            repo && (texts.any(|t| t.to_lowercase().contains(&filter))
+                || titled().contains(&filter))
         };
         self.all(tab).iter().filter(has).collect()
     }
@@ -269,10 +436,24 @@ impl App {
 
     /// The row's machine, this one by its host name until machines.toml names it.
     pub fn machine_of<'a>(&'a self, row: &'a Value) -> &'a str {
-        match str(row, "machine") {
+        self.machine_name(str(row, "machine"))
+    }
+
+    pub fn machine_name<'a>(&'a self, machine: &'a str) -> &'a str {
+        match machine {
             UNNAMED => &self.host,
             name => name,
         }
+    }
+
+    /// This machine, then the others.
+    pub fn all_machines(&self) -> impl Iterator<Item = &str> {
+        std::iter::once(&*self.machine).chain(self.machines.others())
+    }
+
+    /// The machine a job names: none for this one.
+    fn other(&self, machine: &str) -> Option<String> {
+        (machine != self.machine).then(|| machine.into())
     }
 
     pub fn here(&self, work: i64) -> LaneId<'_> {
@@ -307,6 +488,13 @@ impl App {
             .find(|r| may && r["group"] == group && r["state"] == state)
     }
 
+    fn on_queue_stop(&self) -> bool {
+        let rows = self.rows(Tab::Inbox);
+        let row = rows.get(self.selected()).filter(|_| self.tab == Tab::Inbox);
+        self.page.is_none()
+            && row.is_some_and(|r| r["group"] == "queue" && r["state"] == "not starting")
+    }
+
     pub fn asks_of<'a>(&'a self, lane: LaneId<'_>) -> impl Iterator<Item = &'a Value> {
         let rows = self.all(Tab::Inbox).iter();
         rows.filter(move |r| lane_id(r) == Some(lane))
@@ -324,19 +512,24 @@ impl App {
 
     /// What is known of the other machines' rows on this tab, by name.
     pub fn read(&self) -> impl Iterator<Item = (&String, &Value)> {
-        let read = self.data.as_ref().map(|d| &d.read[self.tab as usize]);
+        let read = self
+            .data
+            .as_ref()
+            .and_then(|d| d.read.get(self.tab as usize));
         read.and_then(Value::as_object).into_iter().flatten()
     }
 
     pub fn offers(&self, act: Act) -> bool {
         match act {
-            Act::Open => self.page.is_none() && self.work().is_some(),
+            Act::Open => self.page.is_none() && (self.work().is_some() || self.on_queue_stop()),
             Act::Back => self.page.is_some() || self.filtered(),
             Act::Answer | Act::Merge => self.item(act).is_some(),
             Act::Jump => self
                 .work()
                 .is_some_and(|w| self.lane(self.here(w)).is_some()),
-            Act::Filter | Act::Repo => self.page.is_none(),
+            Act::Earlier | Act::Later | Act::Remove => self.queued().is_some(),
+            Act::Pause | Act::Limits => self.tab == Tab::Queue && self.data.is_some(),
+            Act::Filter | Act::Repo => self.page.is_none() && self.tab != Tab::Usage,
             _ => true,
         }
     }
@@ -348,7 +541,18 @@ impl App {
     pub fn moves(&self) -> bool {
         let working = |r: &&Value| r["agent"] == "working";
         let lanes = self.page.is_some() || self.tab == Tab::Lanes;
-        self.busy || self.data.is_none() || (lanes && self.rows(Tab::Lanes).iter().any(working))
+        let reads = match &self.dialog {
+            Some(Dialog::New(new)) => match new.step {
+                Step::Repo => self.reading(&Read::Repos),
+                Step::Issues => self.reading(&Read::Issues(new.repo.clone())),
+                _ => false,
+            },
+            _ => self.tab == Tab::Usage && self.reading_plans(),
+        };
+        self.busy
+            || reads
+            || self.data.is_none()
+            || (lanes && self.rows(Tab::Lanes).iter().any(working))
     }
 
     pub fn load(&mut self, data: Result<Snapshot, String>) {
@@ -365,8 +569,10 @@ impl App {
                 .get(self.selected[t as usize])
                 .map(|r| identity(r))
         });
+        let chosen = self.chosen();
         self.data = Some(data);
         self.stale = None;
+        self.choose(chosen);
         for (tab, was) in TABS.into_iter().zip(was) {
             let rows = self.rows(tab);
             let at = rows.iter().position(|r| Some(identity(r)) == was);
@@ -376,8 +582,19 @@ impl App {
         }
     }
 
-    pub fn done(&mut self, jump: bool, result: Result<String, String>) {
-        if !jump {
+    /// `aside`: no open dialog waits for it.
+    pub fn done(&mut self, aside: bool, result: Result<String, String>) {
+        self.others_read.clear();
+        if let (Some(Some((machine, paused))), Ok(_)) = (self.writing.pop_front(), &result) {
+            let state = match machine == self.machine {
+                true => self.data.as_mut().map(|d| &mut d.state),
+                false => self.others.get_mut(&machine),
+            };
+            if let Some(state) = state {
+                state["paused"] = paused.into();
+            }
+        }
+        if !aside {
             self.busy = false;
             if let Err(why) = result {
                 (self.error, self.dialog_top) = (Some(why), usize::MAX);
@@ -389,12 +606,25 @@ impl App {
     }
 
     pub fn on(&mut self, event: Event) -> Option<Job> {
+        let job = self.event(event)?;
+        self.writing.push_back(match &job {
+            Job::Pause(machine, pause) => {
+                let machine = machine.as_ref().unwrap_or(&self.machine);
+                Some((machine.clone(), *pause))
+            }
+            _ => None,
+        });
+        Some(job)
+    }
+
+    fn event(&mut self, event: Event) -> Option<Job> {
         match event {
             Event::Key(key) if key.kind != KeyEventKind::Release => self.key(key),
             Event::Paste(text) => {
                 for c in text.trim_end().chars() {
                     self.insert(if c.is_control() { ' ' } else { c });
                 }
+                self.pick(|_| 0);
                 None
             }
             Event::Mouse(mouse) => {
@@ -415,6 +645,9 @@ impl App {
     }
 
     fn wheel(&mut self, down: bool) -> Option<Job> {
+        if matches!(self.dialog, Some(Dialog::New(_) | Dialog::Limits { .. })) {
+            return self.pick(|at| if down { at + 3 } else { at.saturating_sub(3) });
+        }
         let top = match (&self.dialog, self.page) {
             (Some(_), _) => &mut self.dialog_top,
             (None, Some(_)) => &mut self.page_top,
@@ -438,7 +671,20 @@ impl App {
         }
         match &self.dialog {
             Some(Dialog::Answer { .. }) => return self.edit(key, ctrl),
-            Some(Dialog::Merge { .. }) => {
+            Some(Dialog::New(_)) => return self.new_key(key, ctrl),
+            Some(Dialog::Limits { .. }) => {
+                return match key.code {
+                    KeyCode::Left | Char('-' | 'h') => self.act(Act::Fewer),
+                    KeyCode::Right | Char('+' | '=' | 'l') => self.act(Act::More),
+                    KeyCode::Up | Char('k') => self.pick(|at| at.saturating_sub(1)),
+                    KeyCode::Down | Char('j') => self.pick(|at| at + 1),
+                    KeyCode::Enter => self.act(Act::Confirm),
+                    Char('p') => self.act(Act::Pause),
+                    KeyCode::Esc | Char('q') => self.act(Act::Cancel),
+                    _ => None,
+                };
+            }
+            Some(Dialog::Merge { .. } | Dialog::Remove { .. }) => {
                 return match key.code {
                     Char('y') => self.act(Act::Confirm),
                     Char('n' | 'q') | KeyCode::Esc => self.act(Act::Cancel),
@@ -470,13 +716,15 @@ impl App {
 
     fn insert(&mut self, c: char) {
         match &mut self.dialog {
-            Some(Dialog::Answer { text, at, .. }) if !self.busy => {
+            Some(Dialog::Answer { text, at, .. } | Dialog::New(New { text, at, .. }))
+                if !self.busy =>
+            {
                 text.insert(*at, c);
                 *at += 1;
             }
             None if self.typing => {
                 self.filter.push(c);
-                self.selected = [0; 3];
+                self.selected = [0; 4];
                 self.follow = true;
             }
             _ => {}
@@ -488,14 +736,24 @@ impl App {
             KeyCode::Enter => return self.act(Act::Confirm),
             KeyCode::Esc => return self.act(Act::Cancel),
             KeyCode::Tab => return self.act(Act::Suggest),
-            Char(c) if !ctrl => self.insert(c),
             _ => {}
         }
-        let Some(Dialog::Answer { text, at, .. }) = &mut self.dialog else {
-            return None;
+        self.type_into(key, ctrl);
+        None
+    }
+
+    /// The keys of every text field.
+    fn type_into(&mut self, key: KeyEvent, ctrl: bool) {
+        if let (Char(c), false) = (key.code, ctrl) {
+            return self.insert(c);
+        }
+        let Some(Dialog::Answer { text, at, .. } | Dialog::New(New { text, at, .. })) =
+            &mut self.dialog
+        else {
+            return;
         };
         if self.busy {
-            return None;
+            return;
         }
         match key.code {
             KeyCode::Backspace if *at > 0 => {
@@ -524,6 +782,51 @@ impl App {
             }
             _ => {}
         }
+    }
+
+    fn new_key(&mut self, key: KeyEvent, ctrl: bool) -> Option<Job> {
+        match key.code {
+            KeyCode::Enter => return self.act(Act::Confirm),
+            KeyCode::Esc => return self.act(Act::Cancel),
+            KeyCode::Tab => return self.act(Act::Mark),
+            KeyCode::Up => return self.pick(|at| at.saturating_sub(1)),
+            KeyCode::Down => return self.pick(|at| at + 1),
+            KeyCode::PageUp => return self.pick(|at| at.saturating_sub(10)),
+            KeyCode::PageDown => return self.pick(|at| at + 10),
+            Char('t') if ctrl => return self.act(Act::Write),
+            _ => {}
+        }
+        let was = self.typed();
+        self.type_into(key, ctrl);
+        if self.typed() != was {
+            self.pick(|_| 0);
+        }
+        None
+    }
+
+    fn typed(&self) -> String {
+        match &self.dialog {
+            Some(Dialog::New(new)) => new.typed(),
+            _ => String::new(),
+        }
+    }
+
+    /// Moves the selection of the open dialog's list.
+    fn pick(&mut self, to: impl Fn(usize) -> usize) -> Option<Job> {
+        let rows = match &self.dialog {
+            Some(Dialog::New(new)) => match new.step {
+                Step::Repo => self.repo_choices(&new.typed()).len(),
+                Step::Issues => self.issue_choices(new).len(),
+                Step::Label | Step::Write => 0,
+            },
+            Some(Dialog::Limits { rows, .. }) => rows.len(),
+            _ => return None,
+        };
+        if let Some(Dialog::New(New { selected, .. }) | Dialog::Limits { selected, .. }) =
+            &mut self.dialog
+        {
+            *selected = to(*selected).min(rows.saturating_sub(1));
+        }
         None
     }
 
@@ -539,15 +842,16 @@ impl App {
             Act::Last => self.step(|_| usize::MAX, last),
             Act::Row(at) if at == self.selected() => return self.act(Act::Open),
             Act::Row(at) => self.selected[self.tab as usize] = at.min(last),
-            Act::Next => {
-                let next = TABS[(self.tab as usize + 1) % TABS.len()];
-                return self.act(Act::Show(next));
-            }
+            Act::Next => return self.act(Act::Show(TABS[(self.tab as usize + 1) % 4])),
+            Act::Previous => return self.act(Act::Show(TABS[(self.tab as usize + 3) % 4])),
             Act::Show(tab) => (self.tab, self.page) = (tab, None),
             Act::Open | Act::Merge | Act::Jump if self.at().is_some() && self.work().is_none() => {
                 let machine = self.at()?.0;
                 let why = format!("This lane is on {machine}: open Chaperone there");
                 self.toast = Some((Err(why), Instant::now()));
+            }
+            Act::Open if self.on_queue_stop() => {
+                return self.act(Act::Show(Tab::Queue));
             }
             Act::Open if self.page.is_none() => (self.page, self.page_top) = (self.work(), 0),
             Act::Open => {}
@@ -591,8 +895,69 @@ impl App {
                 self.toast = Some((Ok("Asking Herdr".into()), Instant::now()));
                 return Some(Job::Jump { pane, workspace });
             }
+            Act::New => {
+                self.error = None;
+                self.asked.remove(&Read::Repos);
+                self.dialog = Some(Dialog::New(New::default()));
+            }
+            Act::Earlier | Act::Later | Act::Remove | Act::Pause | Act::Limits
+                if !self.offers(act) => {}
+            Act::Earlier => return self.move_item(true),
+            Act::Later => return self.move_item(false),
+            Act::Remove => {
+                let item = self.queued()?;
+                let key = str(item, "key").to_string();
+                let machine = self.other(str(item, "machine"));
+                (self.error, self.dialog_top) = (None, 0);
+                self.dialog = Some(Dialog::Remove { machine, key });
+            }
+            Act::Pause => {
+                return self.pause();
+            }
+            Act::Limits => {
+                (self.error, self.dialog_top) = (None, 0);
+                let (rows, selected) = (self.limits(), 0);
+                self.dialog = Some(Dialog::Limits { rows, selected });
+            }
+            Act::Pick(at) => {
+                self.pick(|_| at);
+                match &self.dialog {
+                    Some(Dialog::New(new)) if new.step == Step::Repo => {
+                        return self.act(Act::Confirm);
+                    }
+                    Some(Dialog::New(_)) => return self.act(Act::Mark),
+                    _ => {}
+                }
+            }
+            Act::Fewer | Act::More => {
+                if let Some(Dialog::Limits { rows, selected }) = &mut self.dialog
+                    && let Some(row) = rows.get_mut(*selected)
+                    && !self.busy
+                {
+                    row.now = match (row.now, act) {
+                        (Some(n), Act::More) => Some(n + 1),
+                        (Some(n), _) => Some(n.saturating_sub(1)),
+                        (None, Act::More) => Some(1),
+                        (None, _) => None,
+                    };
+                }
+            }
+            Act::Mark => self.mark(),
+            Act::Write => {
+                if let Some(Dialog::New(new)) = &mut self.dialog
+                    && new.step == Step::Issues
+                {
+                    self.error = (new.machine != self.machine).then(|| {
+                        format!("Its orchestrator is on {}: write to it there", new.machine)
+                    });
+                    if self.error.is_none() {
+                        new.step = Step::Write;
+                    }
+                }
+            }
             Act::Suggest => self.suggest(),
             Act::Cancel if self.busy => {}
+            Act::Cancel if self.step_back() => {}
             Act::Cancel => self.dialog = None,
             Act::Confirm if self.busy => {}
             Act::Confirm => {
@@ -607,6 +972,27 @@ impl App {
                         work: row["work_id"].as_i64()?,
                         head: str(&lane["handoff"]["handoff"], "commit").into(),
                     }),
+                    Some(Dialog::Remove { machine, key }) => Some(Job::Remove {
+                        machine: machine.clone(),
+                        key: key.clone(),
+                    }),
+                    Some(Dialog::Limits { rows, .. }) => {
+                        let changed = rows.iter().filter(|r| r.now != r.was);
+                        let changed: Vec<_> = changed
+                            .filter_map(|r| Some((self.other(&r.machine), r.repo.clone(), r.now?)))
+                            .collect();
+                        if changed.is_empty() {
+                            self.dialog = None;
+                            return None;
+                        }
+                        Some(Job::Limit(changed))
+                    }
+                    Some(Dialog::New(_)) => {
+                        self.error = None;
+                        let job = self.forward();
+                        self.busy = job.is_some();
+                        return job;
+                    }
                     _ => None,
                 };
                 (self.busy, self.error) = (job.is_some(), None);
@@ -619,6 +1005,9 @@ impl App {
     fn step(&mut self, to: impl Fn(usize) -> usize, last: usize) {
         if self.page.is_some() {
             self.page_top = to(self.page_top);
+        } else if self.tab == Tab::Usage {
+            let top = &mut self.top[Tab::Usage as usize];
+            *top = to(*top);
         } else {
             let selected = &mut self.selected[self.tab as usize];
             *selected = to(*selected).min(last);
@@ -634,7 +1023,7 @@ impl App {
         let at = repos.iter().position(|r| Some(*r) == self.repo.as_deref());
         let next = repos.get(at.map_or(0, |i| i + 1)).map(|r| r.to_string());
         self.repo = next;
-        self.selected = [0; 3];
+        self.selected = [0; 4];
         self.follow = true;
     }
 
@@ -655,6 +1044,446 @@ impl App {
             *text = next.chars().collect();
             *at = text.len();
             *suggestion += 1;
+        }
+    }
+
+    /// A machine's limits, running lanes, repos and pause: null until read.
+    pub fn state(&self, machine: &str) -> &Value {
+        let state = match machine == self.machine {
+            true => self.data.as_ref().map(|d| &d.state),
+            false => self.others.get(machine),
+        };
+        state.unwrap_or(&Value::Null)
+    }
+
+    /// Whose queue `p` pauses: the selected row's.
+    pub fn paused_machine(&self) -> String {
+        match &self.dialog {
+            Some(Dialog::Limits { rows, selected }) => rows.get(*selected).map(|r| &*r.machine),
+            _ => self.queued().map(|i| str(i, "machine")),
+        }
+        .unwrap_or(&self.machine)
+        .into()
+    }
+
+    fn pause(&mut self) -> Option<Job> {
+        let machine = self.paused_machine();
+        let other = self.other(&machine);
+        if self.state(&machine)["limits"].is_null() {
+            let why = format!("The queue of {machine} was not read yet");
+            self.toast = Some((Err(why), Instant::now()));
+            return None;
+        }
+        Some(Job::Pause(other, !self.is_paused(&machine)))
+    }
+
+    /// As last read, or as the newest write under way will leave it.
+    pub fn is_paused(&self, machine: &str) -> bool {
+        let mut newest = self.writing.iter().rev().flatten();
+        match newest.find(|(m, _)| m == machine) {
+            Some((_, pause)) => *pause,
+            None => self.state(machine)["paused"] == true,
+        }
+    }
+
+    /// The selected item of the queue, when it is on the screen.
+    pub fn queued(&self) -> Option<&Value> {
+        let shown = self.tab == Tab::Queue && self.page.is_none();
+        self.rows(Tab::Queue)
+            .get(self.selected())
+            .copied()
+            .filter(|_| shown)
+    }
+
+    /// Moves the selected item past the one shown before or after it.
+    fn move_item(&mut self, earlier: bool) -> Option<Job> {
+        let item = self.queued()?;
+        let (key, machine) = (str(item, "key").to_string(), item["machine"].clone());
+        let shown = self.rows(Tab::Queue);
+        let to = match earlier {
+            true => self.selected().checked_sub(1)?,
+            false => self.selected() + 1,
+        };
+        let past = shown.get(to).filter(|r| r["machine"] == machine)?;
+        let past = str(past, "key").to_string();
+        let other = self.other(machine.as_str().unwrap_or_default());
+        let items = &mut self.data.as_mut()?.queue;
+        let at = |items: &[Value], key: &str| {
+            let mut all = items.iter();
+            all.position(|i| i["key"] == key && i["machine"] == machine)
+        };
+        let item = items.remove(at(items, &key)?);
+        let past = at(items, &past)?;
+        let to_row = if earlier { past } else { past + 1 };
+        let next = items.get(to_row).filter(|i| i["machine"] == machine);
+        let before = next.map(|i| str(i, "key").to_string());
+        items.insert(to_row, item);
+        self.selected[Tab::Queue as usize] = to;
+        self.follow = true;
+        Some(Job::Move {
+            machine: other,
+            key,
+            before,
+        })
+    }
+
+    fn limits(&self) -> Vec<Limit> {
+        let known = |m: &&str| !self.state(m)["limits"].is_null();
+        let machines = self.all_machines().filter(known);
+        machines.flat_map(|m| self.limits_of(m)).collect()
+    }
+
+    fn limits_of(&self, machine: &str) -> Vec<Limit> {
+        let limits = &self.state(machine)["limits"];
+        let set = |v: &Value| v.as_u64().map(|n| n as u32);
+        let mut names: Vec<String> = Vec::new();
+        for repos in [&limits["repos"], &self.state(machine)["repos"]] {
+            names.extend(
+                repos
+                    .as_object()
+                    .into_iter()
+                    .flat_map(|r| r.keys().cloned()),
+            );
+        }
+        let queued = self.all(Tab::Queue).iter();
+        let queued = queued.filter(|i| str(i, "machine") == machine);
+        names.extend(queued.map(|i| str(i, "repo").to_lowercase()));
+        names.sort_unstable();
+        names.dedup();
+        let whole = set(&limits["machine"]);
+        let mut rows = vec![Limit {
+            machine: machine.into(),
+            repo: None,
+            was: whole,
+            now: whole,
+        }];
+        rows.extend(names.into_iter().map(|repo| {
+            let was = set(&limits["repos"][&repo]);
+            Limit {
+                machine: machine.into(),
+                repo: Some(repo),
+                was,
+                now: was,
+            }
+        }));
+        rows
+    }
+
+    pub fn is_on(&self, repo: &str, machine: &str) -> bool {
+        let repos = &self.state(machine)["repos"];
+        repos.get(repo.to_lowercase()).is_some()
+    }
+
+    /// Every repo known here or on GitHub that has `search` in its name, once
+    /// for each machine it may run on: the one typed in full, those switched
+    /// on, the rest, and last a typed one that is not known.
+    pub fn repo_choices<'a>(&'a self, typed: &'a str) -> Vec<(&'a str, &'a str)> {
+        let known = [Tab::Lanes, Tab::Queue].map(|t| self.all(t));
+        let known = known.into_iter().flatten().map(|r| str(r, "repo"));
+        let on = self.all_machines();
+        let on = on.filter_map(|m| self.state(m)["repos"].as_object());
+        let on = on.flat_map(|repos| repos.keys().map(String::as_str));
+        let github = self.repos.iter().flatten().flatten();
+        let github = github.map(|r| str(r, "full_name"));
+        let (mut seen, search) = (HashSet::new(), typed.to_lowercase());
+        let mut names: Vec<&str> = known
+            .chain(github)
+            .chain(on)
+            .filter(|r| !r.is_empty() && r.to_lowercase().contains(&search))
+            .filter(|r| seen.insert(r.to_lowercase()))
+            .collect();
+        let new = is_repo(typed) && !names.iter().any(|r| r.eq_ignore_ascii_case(typed));
+        names.extend(new.then_some(typed));
+        let mut choices: Vec<(&str, &str)> = names
+            .into_iter()
+            .flat_map(|r| {
+                let may = |m: &&str| self.machines.may_run(r, Some(m)).is_ok();
+                self.all_machines().filter(may).map(move |m| (r, m))
+            })
+            .collect();
+        choices.sort_by_key(|(r, m)| {
+            let place = match r.eq_ignore_ascii_case(typed) {
+                true => 2 * u8::from(new),
+                false => 1,
+            };
+            (place, !self.is_on(r, m))
+        });
+        choices
+    }
+
+    fn taken(&self, key: &str) -> Option<&'static str> {
+        let has = |tab| {
+            let mut rows = self.all(tab).iter();
+            rows.any(|r| str(r, "key").eq_ignore_ascii_case(key))
+        };
+        match (has(Tab::Queue), has(Tab::Lanes)) {
+            (true, _) => Some("in the queue"),
+            (_, true) => Some("in a lane"),
+            _ => None,
+        }
+    }
+
+    /// The open issues that have the typed text, the one with that number
+    /// first, and a typed key that is not among them.
+    pub fn issue_choices(&self, new: &New) -> Vec<Issue> {
+        let (typed, search) = (new.typed(), new.typed().to_lowercase());
+        let issue = |key: String, title: &str, labels: String| Issue {
+            taken: self.taken(&key),
+            title: title.into(),
+            key,
+            labels,
+        };
+        let open = self.issues.get(&new.repo).into_iter().flatten().flatten();
+        let mut found: Vec<Issue> = open
+            .map(|i| {
+                let names = i["labels"].as_array().into_iter().flatten();
+                let names: Vec<&str> = names.map(|l| str(l, "name")).collect();
+                let key = format!("{}#{}", new.repo, i["number"]);
+                issue(key, str(i, "title"), names.join(", "))
+            })
+            .filter(|i| {
+                let number = &i.key[new.repo.len()..];
+                let text = format!("{number} {} {}", i.title, i.labels);
+                text.to_lowercase().contains(&search)
+            })
+            .collect();
+        let number = typed.trim_start_matches('#').parse::<u32>();
+        let key = match number {
+            Ok(number) => format!("{}#{number}", new.repo),
+            Err(_) => typed.to_uppercase(),
+        };
+        if let Some(at) = found.iter().position(|i| i.key == key) {
+            found[..=at].rotate_right(1);
+        } else if number.is_ok() || issue_key_ok(&key) {
+            let cut = matches!(self.issues.get(&new.repo), Some(Ok(all)) if all.len() == ISSUES);
+            let meant = number.is_ok() && (cut || typed.starts_with('#'));
+            let at = if meant { 0 } else { found.len() };
+            let typed = issue(key, "not in the list: send this key", String::new());
+            found.insert(at, typed);
+        }
+        found
+    }
+
+    /// The title of a queued issue, once its repo's issues are read.
+    pub fn title(&self, key: &str) -> &str {
+        let Some((repo, number)) = key.split_once('#') else {
+            return "";
+        };
+        let issues = self.issues.get(repo).into_iter().flatten().flatten();
+        let number = number.parse::<u64>().ok();
+        let mut same = issues.filter(|i| i["number"].as_u64() == number);
+        same.next().map_or("", |i| str(i, "title"))
+    }
+
+    fn mark(&mut self) {
+        let Some(Dialog::New(new)) = &self.dialog else {
+            return;
+        };
+        if new.step != Step::Issues || self.busy {
+            return;
+        }
+        let Some(issue) = self.issue_choices(new).into_iter().nth(new.selected) else {
+            return;
+        };
+        self.error = issue.taken.map(|why| format!("{} is {why}", issue.key));
+        if let (Some(Dialog::New(new)), None) = (&mut self.dialog, issue.taken) {
+            match new.marked.iter().position(|k| *k == issue.key) {
+                Some(at) => drop(new.marked.remove(at)),
+                None => new.marked.push(issue.key),
+            }
+        }
+    }
+
+    /// `esc` in the dialog that sends work: one step back, or false to close it.
+    fn step_back(&mut self) -> bool {
+        let Some(Dialog::New(new)) = &mut self.dialog else {
+            return false;
+        };
+        let to = match new.step {
+            Step::Repo => return false,
+            Step::Issues => Step::Repo,
+            Step::Label | Step::Write => Step::Issues,
+        };
+        if to == Step::Repo {
+            new.marked.clear();
+        }
+        new.go(to);
+        self.error = None;
+        true
+    }
+
+    /// `↵` in the dialog that sends work.
+    fn forward(&mut self) -> Option<Job> {
+        let Some(Dialog::New(new)) = &self.dialog else {
+            return None;
+        };
+        let typed = new.typed();
+        match new.step {
+            Step::Repo => {
+                let choices = self.repo_choices(&typed);
+                let (repo, machine) = choices.get(new.selected)?;
+                let (repo, machine) = (repo.to_string(), machine.to_string());
+                self.issues_read.remove(&repo);
+                if let Some(Dialog::New(new)) = &mut self.dialog {
+                    (new.repo, new.machine) = (repo, machine);
+                    new.go(Step::Issues);
+                }
+                None
+            }
+            Step::Issues => {
+                if new.marked.is_empty() {
+                    self.mark();
+                }
+                if let Some(Dialog::New(new)) = &mut self.dialog
+                    && !new.marked.is_empty()
+                {
+                    new.go(Step::Label);
+                }
+                None
+            }
+            Step::Label => Some(Job::Send {
+                machine: self.other(&new.machine),
+                repo: new.repo.clone(),
+                keys: new.marked.clone(),
+                label: Some(typed).filter(|l| !l.is_empty()),
+            }),
+            Step::Write => (!typed.is_empty()).then(|| Job::Write {
+                repo: new.repo.clone(),
+                text: typed,
+            }),
+        }
+    }
+
+    fn reading(&self, read: &Read) -> bool {
+        self.asked.contains(read)
+            && match read {
+                Read::Repos => self.repos.is_none(),
+                Read::Issues(repo) => !self.issues.contains_key(repo),
+                Read::Plans(_) | Read::State(_) => true,
+            }
+    }
+
+    pub fn reading_plans(&self) -> bool {
+        self.asked.iter().any(|r| matches!(r, Read::Plans(_)))
+    }
+
+    /// A repo's issues when never read, or again after a while when what was
+    /// read lacks something.
+    fn issues_due(&self, repo: &str, lacks: bool) -> Option<Read> {
+        let read = self.issues_read.get(repo);
+        read.is_none_or(|t| lacks && t.elapsed() > REREAD_ISSUES)
+            .then(|| Read::Issues(repo.into()))
+    }
+
+    /// The slow reads the screen needs and nobody has asked for yet.
+    pub fn wants(&mut self) -> Vec<Read> {
+        let mut wants = Vec::new();
+        match &self.dialog {
+            Some(Dialog::New(new)) if new.step == Step::Repo => wants.push(Read::Repos),
+            Some(Dialog::New(new)) => {
+                let failed = matches!(self.issues.get(&new.repo), Some(Err(_)));
+                wants.extend(self.issues_due(&new.repo, failed));
+            }
+            _ => {}
+        }
+        if self.tab == Tab::Queue {
+            let items = self.all(Tab::Queue).iter();
+            wants.extend(items.filter_map(|i| {
+                let key = str(i, "key");
+                self.issues_due(key.split_once('#')?.0, self.title(key).is_empty())
+            }));
+        }
+        if self.tab == Tab::Queue || matches!(self.dialog, Some(Dialog::New(_))) {
+            let due = |m: &&str| {
+                let read = self.others_read.get(*m);
+                read.is_none_or(|t| t.elapsed() > REREAD_STATES)
+            };
+            let due = self.machines.others().filter(due);
+            wants.extend(due.map(|m| Read::State(m.into())));
+        }
+        if self.tab == Tab::Usage && !self.reading_plans() {
+            let due = self.plans_read.is_none_or(|t| t.elapsed() > REREAD_PLANS);
+            if self.plans.is_none() && self.plans_error.is_none() {
+                wants.push(Read::Plans(u32::MAX));
+            } else if due {
+                wants.push(Read::Plans(REREAD_PLANS.as_secs() as u32));
+            }
+        }
+        wants.retain(|w| self.asked.insert(w.clone()));
+        wants
+    }
+
+    /// The repo and machine, or the issue, under the picker's highlight.
+    fn chosen(&self) -> Option<(String, String)> {
+        let Some(Dialog::New(new)) = &self.dialog else {
+            return None;
+        };
+        self.choices(new).into_iter().nth(new.selected)
+    }
+
+    fn choices(&self, new: &New) -> Vec<(String, String)> {
+        match new.step {
+            Step::Repo => {
+                let typed = new.typed();
+                let repos = self.repo_choices(&typed).into_iter();
+                repos.map(|(r, m)| (r.into(), m.into())).collect()
+            }
+            Step::Issues => {
+                let issues = self.issue_choices(new).into_iter();
+                issues.map(|i| (i.key, String::new())).collect()
+            }
+            Step::Label | Step::Write => Vec::new(),
+        }
+    }
+
+    /// Puts the highlight back on `was` after a read changed the list. The
+    /// best match of a typed repo stays the first row, whichever that is now.
+    fn choose(&mut self, was: Option<(String, String)>) {
+        if let (Some(Dialog::New(new)), Some(was)) = (&self.dialog, was) {
+            if new.step == Step::Repo && new.selected == 0 && !new.text.is_empty() {
+                return;
+            }
+            let at = self.choices(new).iter().position(|c| *c == was);
+            let at = at.unwrap_or(new.selected);
+            self.pick(|_| at);
+        }
+    }
+
+    pub fn found(&mut self, read: Read, rows: Result<Vec<Value>, String>) {
+        let chosen = self.chosen();
+        self.keep(read, rows);
+        self.choose(chosen);
+    }
+
+    fn keep(&mut self, read: Read, rows: Result<Vec<Value>, String>) {
+        match read {
+            Read::Repos => self.repos = Some(rows),
+            Read::Issues(ref repo) => {
+                self.asked.remove(&read);
+                let repo = repo.clone();
+                self.issues_read.insert(repo.clone(), Instant::now());
+                let kept = matches!(self.issues.get(&repo), Some(Ok(_)));
+                if rows.is_ok() || !kept {
+                    self.issues.insert(repo, rows);
+                }
+            }
+            Read::State(ref machine) => {
+                self.asked.remove(&read);
+                self.others_read.insert(machine.clone(), Instant::now());
+                let state = self.others.entry(machine.clone()).or_default();
+                match rows {
+                    Ok(mut rows) => *state = rows.pop().unwrap_or_default(),
+                    Err(why) => state["error"] = why.into(),
+                }
+            }
+            Read::Plans(max_age) => {
+                self.asked.remove(&read);
+                if max_age != u32::MAX {
+                    self.plans_read = Some(Instant::now());
+                }
+                self.plans_error = rows.as_ref().err().cloned();
+                self.plans = rows.ok().or(self.plans.take());
+            }
         }
     }
 
