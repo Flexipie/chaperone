@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 use chaperone_core::child::{self, Failed};
 use chaperone_core::ledger::{Actor, Ledger, Refusal, lock_queue};
 use chaperone_core::queue::{Elsewhere, LaneThere, QueueAdd, QueueItem, QueuedThere, Spawned};
+use chaperone_core::work::repo_slug_ok;
 use serde_json::{Value, json};
 
 use crate::checks::refuse;
@@ -154,6 +155,12 @@ pub fn run(
 ) -> Result<Outcome, CliError> {
     let on = machine.as_deref();
     let remote = machines.remote(on)?;
+    let checkout = match &cmd {
+        QueueCmd::Add {
+            repo: Some(repo), ..
+        } if !repo_slug_ok(repo) => std::fs::canonicalize(repo).ok(),
+        _ => None,
+    };
     if let QueueCmd::Add { repo, .. } | QueueCmd::Limit { repo, .. } = &mut cmd {
         if remote.is_some() {
             in_repo(repo.as_deref())?;
@@ -167,12 +174,13 @@ pub fn run(
         }
     }
     let kept = |view: View<'static>| machines.ask(view, false);
-    let unchecked = match &cmd {
+    let (unchecked, held) = match &cmd {
         QueueCmd::Add { key, .. } => {
             let others = Others::for_add(ledger, machines, on, kept)?;
-            Some(others.refuse_taken(on.unwrap_or(&machines.machine), key)?)
+            let unchecked = others.refuse_taken(on.unwrap_or(&machines.machine), key)?;
+            (Some(unchecked), others.held())
         }
-        _ => None,
+        _ => (None, Elsewhere::default()),
     };
     let mut dry = |dry_run: bool| {
         if dry_run {
@@ -200,6 +208,7 @@ pub fn run(
             label,
             after,
             agent,
+            orchestrator,
             dry_run,
             actor,
         } => {
@@ -210,7 +219,12 @@ pub fn run(
                 agent,
                 after,
             };
-            let mut added = value(ledger.queue_add(&actor.resolve(), &add, dry(dry_run))??)?;
+            let dry_run = dry(dry_run);
+            let mut added = value(ledger.queue_add(&actor.resolve(), &add, dry_run)??)?;
+            if let (Some(repo), false) = (added["payload"]["repo"].as_str(), dry_run) {
+                let named = (repo, checkout.as_deref());
+                let _ = orchestrate::open_for_queue(ledger, db, named, orchestrator, &held);
+            }
             added["unchecked"] = json!(unchecked);
             one(added)
         }
@@ -233,6 +247,7 @@ pub fn run(
                 "start": start, "waiting": waiting, "running": queue.running, "limits": queue.limits,
                 "repos": queue.repos, "paused": queue.paused, "stopped": queue.stopped,
                 "stops": queue.stops, "unchecked": held.unread,
+                "orchestrators_off": ledger.orchestrators_off()?,
             }))
         }
         QueueCmd::Run { actor } => {
@@ -255,7 +270,8 @@ pub fn run(
                 Ok(swept) => swept,
                 Err(e) => json!({ "error": ErrorBody::from_cli(&e).message }),
             };
-            let orchestrators = match orchestrate::tend(ledger, db, &actor, None) {
+            let others = Others::read(ledger, false, |view| machines.ask(view, true))?;
+            let orchestrators = match orchestrate::tend(ledger, db, &actor, None, &others) {
                 Ok(rows) => json!(rows),
                 Err(e) => json!({ "error": ErrorBody::from_cli(&e).message }),
             };

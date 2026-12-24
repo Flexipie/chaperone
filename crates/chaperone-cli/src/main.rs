@@ -113,9 +113,12 @@ fn run(cli: Cli, text: bool, meta: &mut Meta) -> Result<Outcome, CliError> {
             let (ledger, typed) = (Ledger::open(&path)?, search.unwrap_or_default());
             issues::run(&ledger, &machines, repo, &typed, limit as usize, meta)
         }
-        Cmd::Draft { repo, text, file } => {
-            orchestrate::draft(&Machines::load(&path)?, repo, text, file.as_deref())
-        }
+        Cmd::Draft {
+            repo,
+            text,
+            file,
+            start,
+        } => orchestrate::draft(&path, repo, text, file.as_deref(), start),
         Cmd::Spec(cmd) => spec::run(&Ledger::open(&path)?, cmd, meta),
         Cmd::Check(cmd) => checks::check(&Ledger::open(&path)?, &path, cmd),
         Cmd::Lanes { all, repo, live } => {

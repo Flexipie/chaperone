@@ -551,6 +551,11 @@ fn keys(app: &App) -> Vec<&str> {
     items.iter().map(|i| i["key"].as_str().unwrap()).collect()
 }
 
+fn ctrl_t(app: &mut App) -> Option<Job> {
+    let key = ratatui::crossterm::event::KeyEvent::new(KeyCode::Char('t'), KeyModifiers::CONTROL);
+    app.on(Event::Key(key))
+}
+
 fn type_text(app: &mut App, text: &str) {
     for c in text.chars() {
         assert_eq!(press(app, KeyCode::Char(c)), None);
@@ -591,6 +596,7 @@ fn a_taken_issue_cannot_be_marked_and_the_marked_ones_are_sent_with_the_label() 
         repo: "o/r".into(),
         keys: vec!["o/r#2".into(), "o/r#3".into()],
         label: Some("basket".into()),
+        orchestrator: false,
     };
     assert_eq!(press(&mut app, KeyCode::Enter), Some(send));
 }
@@ -608,6 +614,7 @@ fn an_issue_queued_elsewhere_is_named_and_the_others_are_sent() {
             repo,
             keys,
             label,
+            orchestrator: false,
         }
         .run(&db, &owner(), read_only)
     };
@@ -740,6 +747,7 @@ fn text_for_no_waiting_orchestrator_is_refused_and_stays() {
         machine: None,
         repo: "o/r".into(),
         text: "faster search".into(),
+        start: false,
     };
     assert_eq!(job, Some(write));
     let busy = json!([{"name": "orch-o-r", "agent_status": "working"}]);
@@ -752,7 +760,41 @@ fn text_for_no_waiting_orchestrator_is_refused_and_stays() {
             shown.contains(why) && shown.contains("❯ faster search"),
             "{shown}"
         );
+        let none = why.starts_with("No");
+        assert_eq!(shown.contains("ctrl-t start one"), none, "{shown}");
+        let start = none.then(|| Job::Write {
+            machine: None,
+            repo: "o/r".into(),
+            text: "faster search".into(),
+            start: true,
+        });
+        assert_eq!(ctrl_t(&mut app), start);
     }
+}
+
+#[test]
+fn sending_to_a_repo_whose_orchestrator_is_off_asks_first() {
+    let mut app = queue(vec![], 1);
+    app.data.as_mut().unwrap().state["orchestrators_off"] = json!(["O/R"]);
+    for on in [false, true] {
+        pick_repo(&mut app);
+        press(&mut app, KeyCode::Enter);
+        let shown = screen(&mut app, 100, 30).join("");
+        assert!(shown.contains("orchestrator is switched off"), "{shown}");
+        let sent = match on {
+            true => ctrl_t(&mut app),
+            false => press(&mut app, KeyCode::Enter),
+        };
+        let Some(Job::Send { orchestrator, .. }) = sent else {
+            panic!("{sent:?}");
+        };
+        assert_eq!(orchestrator, on);
+        app.done(false, Ok("Sent".into()));
+    }
+    app.data.as_mut().unwrap().state["orchestrators_off"] = json!([]);
+    pick_repo(&mut app);
+    press(&mut app, KeyCode::Enter);
+    assert_eq!(ctrl_t(&mut app), None);
 }
 
 #[test]
@@ -1122,6 +1164,7 @@ fn a_repo_is_offered_once_for_each_machine_it_may_run_on() {
         machine: Some("server".into()),
         repo: "o/far".into(),
         text: "faster".into(),
+        start: false,
     };
     assert_eq!(press(&mut app, KeyCode::Enter), Some(write));
     app.done(false, Err("server: No orchestrator of o/far".into()));
@@ -1136,6 +1179,7 @@ fn a_repo_is_offered_once_for_each_machine_it_may_run_on() {
         repo: "o/far".into(),
         keys: vec!["o/far#7".into()],
         label: None,
+        orchestrator: false,
     };
     assert_eq!(press(&mut app, KeyCode::Enter), Some(sent));
 }
@@ -1220,6 +1264,7 @@ fn quitting_prints_which_issues_of_a_send_were_refused() {
         repo: "o/r".into(),
         keys: keys.iter().map(|k| k.to_string()).collect(),
         label: None,
+        orchestrator: false,
     };
     let db = std::path::PathBuf::from(db);
     send(&["o/r#1"]).run(&db, &owner(), false).unwrap();

@@ -1139,13 +1139,26 @@ impl Ui<'_> {
                             let why = format!("{} is not switched on{on}, so they wait", new.repo);
                             out.field("Then", &why);
                         }
+                        let off = app.is_off(new);
+                        if off {
+                            out.field("", "Its orchestrator is switched off");
+                        }
                         out.gap();
                         out.0
                             .push(Line::styled("A label to group them by, or none", DIM));
                         field = Some(out.input(&new.text, new.at));
                         (
                             format!("Send to the queue{}", on(app, &new.machine)),
-                            &[(Act::Confirm, "↵", "send"), (Act::Cancel, "esc", "back")],
+                            match off {
+                                true => &[
+                                    (Act::Confirm, "↵", "send"),
+                                    (Act::Write, "ctrl-t", "send and switch it on"),
+                                    (Act::Cancel, "esc", "back"),
+                                ],
+                                false => {
+                                    &[(Act::Confirm, "↵", "send"), (Act::Cancel, "esc", "back")]
+                                }
+                            },
                         )
                     }
                     Step::Write => {
@@ -1157,7 +1170,16 @@ impl Ui<'_> {
                         field = Some(out.input(&new.text, new.at));
                         (
                             format!("New work in {}{}", new.repo, on(app, &new.machine)),
-                            &[(Act::Confirm, "↵", "send"), (Act::Cancel, "esc", "back")],
+                            match app.opens_orchestrator() {
+                                true => &[
+                                    (Act::Write, "ctrl-t", "start one in Herdr and send it this"),
+                                    (Act::Confirm, "↵", "send again"),
+                                    (Act::Cancel, "esc", "back"),
+                                ],
+                                false => {
+                                    &[(Act::Confirm, "↵", "send"), (Act::Cancel, "esc", "back")]
+                                }
+                            },
                         )
                     }
                 }
@@ -1652,6 +1674,7 @@ fn state_name(row: &Value) -> &'static str {
         "not starting" => "Not started",
         "restarting" => "Restarting",
         "not cleaned up" => "Not cleaned up",
+        "no orchestrator" => "Not open",
         _ => "Needs you",
     }
 }
@@ -1663,6 +1686,7 @@ fn group(row: &Value) -> &'static str {
         ("question", _) => "Answered, not yet read",
         ("ready", _) => "Ready to merge",
         ("queue", "restarting") => "Orchestrator restarting",
+        ("queue", "no orchestrator") => "No orchestrator",
         ("queue", _) => "Queue stopped",
         (_, "not cleaned up") => "Merged, not cleaned up",
         _ => "Stuck",

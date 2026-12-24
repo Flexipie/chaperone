@@ -50,7 +50,9 @@ What each of its actions is as a command (#510):
 | `g`, go to its terminal | `herdr agent focus <pane>`, the `pane` of `lanes --live` |
 | `n`, a repo and its issues | `gh repo list`, `issues --repo <repo> [<search>]` |
 | send the marked issues | `queue [--machine <name>] add <key> --repo <repo> [--label]`, one per issue |
+| `ctrl-t` there, in a repo whose orchestrator is off | the same with `--orchestrator` (#515) |
 | `ctrl-t`, write it instead | `draft --repo <repo> "<text>"` |
+| `ctrl-t` after a refusal with none open | the same with `--start` (#515) |
 | move, remove | `queue [--machine <name>] move`, `remove` |
 | pause, lanes at once | `queue [--machine <name>] pause`, `resume`, `limit` |
 | merges GitHub made | `work sweep-merged` |
@@ -214,7 +216,7 @@ Every write except `migrate`, `hook` and `draft` also takes `--agent` and `--ses
 | `work rate` | `<id> clean\|rework\|bad [--note <one line>]` | write |
 | `escape record` | `--pr <owner/repo#N> --fix <owner/repo#N or sha> --note <line> [--reached-prod] [--revert]` | write |
 | `work board` | `[--repo <owner/name>]` | read |
-| `queue add` | `<key> [--repo] [--label] [--after <key>]... [--agent claude\|codex\|cursor] [--actor-agent]` | write |
+| `queue add` | `<key> [--repo] [--label] [--after <key>]... [--agent claude\|codex\|cursor] [--orchestrator] [--actor-agent]` | write, starts `orchestrate` |
 | `queue list` | `[--live]` | read, unpaged; each `queue` command also takes `--machine <name>` |
 | `queue next` | | read |
 | `queue move` | `<key> --before <key> \| --last` | write |
@@ -225,7 +227,7 @@ Every write except `migrate`, `hook` and `draft` also takes `--agent` and `--ses
 | `queue pause`, `queue resume` | | write |
 | `queue run` | | write, calls spawn and herdr |
 | `issues` | `[<search>] --repo <owner/name or checkout> [--limit]` | read, no cursor; calls gh or daisy-cli |
-| `draft` | `--repo <owner/name or checkout> "<text>" \| --file <path>` | write to herdr, not the ledger |
+| `draft` | `--repo <owner/name or checkout> "<text>" \| --file <path> [--start]` | write to herdr, and to the ledger only with `--start` |
 | `stats` | `--merged-since <date> \| --work <id>... [--scan-reverts]` | read (a write with `--scan-reverts`) |
 | `lanes` | `[--all] [--repo <owner/name>] [--live]` | read, unpaged; the ledger alone without `--live` |
 | `lane` | `<key or work id> [--machine <name>]` | read; a page of text unless `--format` is given |
@@ -309,6 +311,9 @@ daisy's: its last reading is old or a later one failed. Any other `kind`, no dai
 characters), with the text, and to draft the issues and file none before the owner says yes in its terminal.
 It prints `{repo, told}`. While that agent is missing or not waiting for a prompt it is
 `runtime_unavailable` with the text in `details`; for a missing one the message names `orchestrate`, which starts it.
+With `--start` (#515) a missing one is started as `orchestrate` run by hand does, also in a repo switched off, and
+gets the text in its first prompt; one that is open is told as without it. A start that fails, or would be the
+fourth in an hour, is `runtime_unavailable` too.
 
 `chaperone migrate` is the only command that creates the ledger or migrates it (`Ledger::open_and_migrate`, with a `VACUUM INTO` backup before an upgrade, #4). It creates a missing or empty file. It refuses a non-empty file whose `application_id` is not Chaperone's, a file that is not SQLite, and a version-0 file that already has tables, so it never applies 0001 over someone else's database. Every other command opens with `Ledger::open`, which never creates or migrates and refuses a mismatch with exit 3. Migration 0001 sets `PRAGMA application_id`, and open checks it, so a foreign SQLite file at version 1 is refused (#7).
 
@@ -395,8 +400,18 @@ ledger alone can start again.
   settles it or `decide` records a decision on it. `elsewhere` (#514) is what the other machines have of the
   repo, as last read: a line per machine with the age of its reading, or that it was not read and why, then its started
   lanes and its queued items, each as `<machine>:<key>` with its age. None of it is to judge here or wakes the session.
-- **The session.** `orchestrate --repo <checkout>` switches a repo on and makes one pass over it;
-  `queue run` makes the same pass over every repo switched on, before it starts lanes, and
+- **Opening by itself (#515).** `queue add`, and the UI's send, start `orchestrate --repo` for the
+  item's repo in a process of its own, on the machine whose queue has the item: the write waits for
+  nothing and does not fail when herdr is down. What that leaves undone `queue run` tries again, and
+  until it is done `inbox` has a `no orchestrator` row for the repo. An item that another machine holds, in a
+  lane or in its queue since before (#514), opens none here and is not to judge here. The checkout is the one the repo
+  is switched on with (here or by `queue on`), else the one `--repo` names, else that of a workspace
+  or pane open in herdr in a checkout whose origin is the repo; always the main checkout, never a lane's worktree. A repo switched off by `--off` gets
+  none until `queue add --orchestrator` (`ctrl-t` in the UI), `draft --start` or `orchestrate`;
+  `queue next` lists those repos as `orchestrators_off`.
+- **The session.** `orchestrate --repo <checkout>` switches a repo on and makes one pass over it,
+  after waiting up to two minutes for another pass to end;
+  `queue run` makes the same pass over every repo switched on or with queued items, before it starts lanes, and
   prints it as `orchestrators` (a list, or `{error}` when herdr cannot be read, which replaces no
   session). A pass prints `{repo, did, why}`: `started`, `woken`, `waiting`, `nothing`, `idle` or
   `failed`. A session is a tab `orchestrator` in the herdr workspace of the repo's main checkout
@@ -434,7 +449,7 @@ lanes blocked (with the blocker), whose `next_action` starts `needs you`, or sto
 lease while `claimed` or `active`, unless a check of its own runs: `running_check` of `lanes`), then what `queue run` does not start until someone acts (`queue next`'s `stops`, #489). A lane whose merge is recorded is left out, but for one that is done and that the last `work sweep-merged` could not clean up (`not cleaned up`, among the `blocked`, #523), and
 the blocker or `needs you` text of a lane with a question listed is not repeated. It prints one line per row for a person, another machine's id or key as `<machine>:<id>`, with a line for each machine not read just now, or `nothing needs you`; with
 `--json` the usual list, each row with `group` (`question`, `ready`, `blocked`, `queue`), `state` (`open`,
-`answered, not yet read`, `ready`, `blocked`, `needs you`, `stopped`, `not cleaned up`, `not starting`, `restarting`), `work_id` (not on a `queue` row), `key` and `repo`, then a question's
+`answered, not yet read`, `ready`, `blocked`, `needs you`, `stopped`, `not cleaned up`, `not starting`, `restarting`, `no orchestrator`), `work_id` (not on a `queue` row), `key` and `repo`, then a question's
 `{id, to, question, reason, recommendation, options, blocks, link, asked_at, answer}` or a lane's
 `{why, title, pr}` or a stop's `{why}`, and `machine` and `age_secs`. A question closes when its lane is done or cancelled.
 
