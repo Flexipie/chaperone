@@ -70,7 +70,7 @@ fn is_here(worktree: &str) -> bool {
     Path::new(worktree).is_absolute() && Path::new(worktree).is_dir()
 }
 
-fn beside(db: &Path, suffix: &str) -> PathBuf {
+pub(crate) fn beside(db: &Path, suffix: &str) -> PathBuf {
     let mut name = OsString::from(db);
     name.push(suffix);
     name.into()

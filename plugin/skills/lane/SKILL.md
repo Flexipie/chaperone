@@ -261,6 +261,17 @@ lane (it skips the lane you hold); run it when asked to.
 Once the lane is done, the stop hook names the lane's next queued item, if it has one:
 follow it.
 
+## The base moved
+
+`Chaperone (update): ...` says a merge left your branch in conflict, with the base commit and the files. It comes
+once per base commit, from the harness: act on it with no one's answer.
+- A lane that is ready or has its PR open first hands off `active`, `next_action` `merging the base`.
+- Commit or finish what is under way, then `git fetch origin` and `git merge <that commit>`, never a rebase. Resolve
+  each file so that both sides' behavior stays; change nothing else in the merge commit, or the review reads it as new work.
+- A lane that was building goes on where it was. Any other goes through 5 to 8 and hands off ready again. The merge
+  alone counts as no round (step 7), at the cap too.
+- Both sides cannot stay (the base removed or decided against what this lane builds on): Needs you.
+
 ## Needs you
 
 Stop and ask only when: you cannot tell what done means, or two readings lead to different

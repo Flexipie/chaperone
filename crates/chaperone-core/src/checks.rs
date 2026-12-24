@@ -887,6 +887,21 @@ impl Ledger {
         .transpose()
     }
 
+    /// The commit and `patch_id` of lane `work`'s newest complete harness review.
+    pub fn reviewed_patch(&self, work: i64) -> Result<Option<(String, String)>, LedgerError> {
+        let sql = "SELECT payload_json->>'$.head_sha', payload_json->>'$.patch_id'
+              FROM events WHERE lane_id = ?1 AND kind = 'check.finished'
+               AND payload_json->>'$.check' = 'review'
+               AND payload_json->>'$.producer.kind' = 'harness'
+               AND payload_json->>'$.complete' = 1
+              ORDER BY id DESC LIMIT 1";
+        let row: Option<(String, Option<String>)> = self
+            .conn()
+            .query_row(sql, [work], |r| Ok((r.get(0)?, r.get(1)?)))
+            .optional()?;
+        Ok(row.and_then(|(head, id)| Some((head, id?))))
+    }
+
     /// What stands for `input.tree`: the newest [`Ledger::tree_run`], and
     /// the event on `input.head` that already says it (from the same
     /// session) when there is one, which replays: so a lane that flips

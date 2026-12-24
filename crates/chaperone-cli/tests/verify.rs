@@ -1531,6 +1531,56 @@ fn a_clean_merge_from_main_carries_the_review() {
     }
 }
 
+/// A clean merge of a main that changed lines beside the lane's keeps the review (#524), as does a
+/// second one after it; one whose merge commit also edits a line is reviewed.
+#[test]
+fn a_clean_merge_of_lines_beside_the_lanes_carries_the_review() {
+    let lane = lane(claude(json!({"findings": []}), json!([])));
+    lane.answer("lane", "accept");
+    let near = |two: &str, four: &str, six: &str| format!("1\n{two}\n3\n{four}\n5\n{six}\n7\n");
+    let main = |text: String| {
+        git(&lane.wt, &["checkout", "-q", "main"], &[]);
+        git(
+            &lane.wt,
+            &["add", "near.rs"],
+            &[("near.rs", text.as_bytes())],
+        );
+        git(&lane.wt, &["commit", "-qm", "main moves"], &[]);
+        let to = ["update-ref", "refs/remotes/origin/main", "HEAD"];
+        git(&lane.wt, &to, &[]);
+        git(&lane.wt, &["checkout", "-q", "feat"], &[]);
+        git(&lane.wt, &["merge", "-q", "--no-edit", "main"], &[]);
+    };
+    let review = || {
+        let (code, out) = review_of(&lane);
+        assert_eq!(code, 0, "{out}");
+        out["payload"].clone()
+    };
+    main(near("2", "4", "6"));
+    let own = near("LANE", "4", "6");
+    git(
+        &lane.wt,
+        &["commit", "-qam", "own"],
+        &[("near.rs", own.as_bytes())],
+    );
+    review();
+    let sessions = lane.sessions();
+    for text in [near("2", "MAIN", "6"), near("2", "MAIN", "MAIN")] {
+        main(text);
+        let carried = review();
+        let row = (&carried["head_sha"], &carried["carried_by"]);
+        assert_eq!(row, (&json!(lane.head()), &json!("patch_id")));
+        assert_eq!(lane.sessions(), sessions);
+    }
+
+    main(near("2", "AGAIN", "MAIN"));
+    let edit = near("EDIT", "AGAIN", "MAIN");
+    let amend = ["commit", "-qa", "--amend", "-m", "merge"];
+    git(&lane.wt, &amend, &[("near.rs", edit.as_bytes())]);
+    assert_eq!(review()["carried_from"], Value::Null);
+    assert!(lane.sessions() > sessions);
+}
+
 /// On v21 a rebase onto a newer main that keeps the lane's patch-id
 /// carries the review and the verdict, `carried_by` `patch_id` on each
 /// step, and starts no session, nor does an amend after it (no `carried_by`

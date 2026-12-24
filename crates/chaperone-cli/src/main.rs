@@ -23,6 +23,7 @@ mod review_pr;
 mod slot;
 mod spec;
 mod tui;
+mod update;
 mod work;
 
 use std::io::{IsTerminal, Write};

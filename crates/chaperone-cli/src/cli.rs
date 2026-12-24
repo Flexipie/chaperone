@@ -859,7 +859,9 @@ pub enum WorkCmd {
     /// open item with a PR, one gh call each: a merged PR as `work merged`
     /// records it, then done, or its agent told while it runs, as `merge`
     /// does. Open PRs are left; closed ones listed. Skips an item the caller
-    /// holds. Then the herdr workspace, worktree and branch of each item done
+    /// holds. Then the agent of each open lane whose branch no longer merges
+    /// with its base is told so, once per base commit, with the files.
+    /// Then the herdr workspace, worktree and branch of each item done
     /// after its merge are removed, when the worktree is clean and at the merged
     /// head, no one is in the workspace and the repo's profile does not have
     /// `[lanes] cleanup = false`; `inbox` lists those left alone. `queue run` and the open terminal UI do this by themselves, at
