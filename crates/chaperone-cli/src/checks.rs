@@ -31,6 +31,7 @@ use chaperone_core::runner::{Agent, session_var};
 use chaperone_core::slot::{Entry, Held};
 use chaperone_core::stats::{Cohort, Merge, Reverted, reverts, same_commit};
 use chaperone_core::test_changes::{self, TestChange};
+use chaperone_core::tidy;
 use chaperone_core::usage::Roots;
 use chaperone_core::verdict;
 use chaperone_core::work::{ACCOUNTS, UpdateInput, WorkItem, is_terminal};
@@ -321,7 +322,8 @@ fn runs_tests(pipeline: &Pipeline) -> bool {
     pipeline.gates.contains_key("tests_or_no_code")
 }
 
-/// `verify`: the lane's `smoke` claim of its script first when given one, then `check run`
+/// `verify`: the tidy step first where the pipeline has one (lean6), which stops it when it
+/// lists something, then the lane's `smoke` claim of its script when given one, then `check run`
 /// diff, smoke (the base profile's `[smoke]`, unless none is declared or one is carried or
 /// skipped to the commit), review and verdict on the lane's
 /// commit under one hold of its run lock, until a step is refused or does
@@ -353,11 +355,39 @@ pub fn verify(
     };
     let send_backs = pipeline.limits.get(cases::SEND_BACKS).copied();
     let lean = review::lean(pipeline);
+    let tidies = tidy::plan(pipeline).map_err(refuse)?.is_some();
     let mut would_meet = Vec::new();
     // A spent lane's no stops verify only after `cases`, so its cases still reach the owner.
     let mut spent_no = None;
     let mut tests_from = Value::Null;
-    if let Some(script) = smoke {
+    match run_tidy(ledger, db, work, actor) {
+        Ok(None) => {}
+        Ok(Some(recorded)) => {
+            let p = &recorded["payload"];
+            let head = p["head_sha"].as_str().unwrap_or_default();
+            let items = p["items"].as_array().map_or(0, Vec::len);
+            let mut row = step_row(tidy::CHECK, head, &recorded, items == 0);
+            row["elapsed_ms"] = p["elapsed_ms"].clone();
+            let silent = no_answer(p);
+            if !silent.is_empty() {
+                row["no_answer"] = json!(silent);
+            }
+            steps.push(row);
+            if items > 0 {
+                stopped = json!({"check": tidy::CHECK, "items": p["items"], "why": format!(
+                    "{items} comment(s) or doc line(s) to fix, listed once and before the review: \
+                     `cut` or `shorten` a comment (`text` is a suggestion), correct a `stale` line \
+                     (`text` is what is true now); do all in one commit, with a trailer \
+                     `{KEPT}: <path>:<line> <why>` for each you leave, which the PR body shows; \
+                     then verify")});
+            }
+        }
+        Err(CliError::Refused(Refusal::InvalidInput(why))) => {
+            stopped = json!({"check": tidy::CHECK, "why": why});
+        }
+        Err(e) => return Err(e),
+    }
+    if let Some(script) = smoke.filter(|_| stopped.is_null()) {
         let head = lane_head(&item)?;
         let input = CheckInput {
             work,
@@ -488,6 +518,10 @@ pub fn verify(
             _ => String::new(),
         };
         let no = check == "verdict" && spent_no.is_some();
+        let nits = match check {
+            "review" if tidies => wording_nits(&recorded),
+            _ => Vec::new(),
+        };
         let mut row = step_row(check, head, &recorded, why.is_empty() && !no);
         if recorded["replayed"] == true {
             row["elapsed_ms"] = json!(step.elapsed().as_millis() as u64);
@@ -503,7 +537,20 @@ pub fn verify(
             stopped = json!({"check": check, "why": why});
             if check == "review" {
                 show_blocking(ledger, work, &mut stopped)?;
+                if !nits.is_empty() {
+                    stopped["nits"] = json!(nits);
+                }
             }
+            break;
+        }
+        if !nits.is_empty() {
+            let why = format!(
+                "nothing blocks, but {} nit(s) only a comment or doc edit answers are open, listed \
+                 once: fix them in one commit, `chaperone finding label <event> <key>` each, then \
+                 verify, which starts no review session for it",
+                nits.len()
+            );
+            stopped = json!({"check": check, "why": why, "nits": nits});
             break;
         }
     }
@@ -516,6 +563,135 @@ pub fn verify(
         json!({"work_id": work, "steps": steps, "stopped": stopped, "elapsed_ms": elapsed_ms,
                "pr_rounds": rounds}),
     )
+}
+
+const KEPT: &str = "Tidy-kept";
+const RULE_FILES: [&str; 8] = [
+    ":(glob)**/AGENTS.md",
+    ":(glob)**/CLAUDE.md",
+    "CONTRIBUTING.md",
+    "REVIEW.md",
+    ".agents/rules",
+    ".claude/rules",
+    ".cursor/rules",
+    "docs/CONTRIBUTING.md",
+];
+
+fn run_tidy(
+    ledger: &Ledger,
+    db: &Path,
+    work: i64,
+    actor: &Actor,
+) -> Result<Option<Value>, CliError> {
+    let item = ledger.work_get(work, &ledger.now()?)??;
+    let Some(planned) = tidy::plan(lane_pipeline(&item)?).map_err(refuse)? else {
+        return Ok(None);
+    };
+    let Run {
+        wt,
+        item,
+        mut input,
+    } = start_run(ledger, work, tidy::CHECK)?;
+    if !tidy::due(ledger, &input)? {
+        return Ok(None);
+    }
+    let (checkout, facts) = change(ledger, db, &wt, &item, &input.head)?;
+    input.checkout_ms = Some(checkout.ms);
+    let rules = comment_rules(&checkout.dir, &facts.base)?;
+    let started = agents(Some(ledger), &planned)?;
+    let agents = Agents::of(&started);
+    let (dir, store) = (&checkout.dir, Evidence::beside(db));
+    let recorded = tidy::record(
+        ledger, actor, input, &planned, &agents, dir, &facts, &rules, &store,
+    );
+    let recorded = serde_json::to_value(recorded??);
+    Ok(Some(
+        recorded.map_err(|e| CliError::Internal(e.to_string()))?,
+    ))
+}
+
+fn comment_rules(dir: &Path, base: &str) -> Result<String, CliError> {
+    let args = ["grep", "-nIiwE", "comments|docstrings?|(code|doc) comment"];
+    let args = [&args[..], &[base, "--"], &RULE_FILES].concat();
+    let deadline = Instant::now() + RUN_TIMEOUT;
+    match git::git(Path::new("git"), dir, &args, deadline, DIFF_BYTES) {
+        Ok((out, _)) => Ok(String::from_utf8_lossy(&out)
+            .lines()
+            .take(60)
+            .map(|l| l.chars().take(800).chain(['\n']).collect::<String>())
+            .collect()),
+        // Exit 1 with nothing on stderr: no line matches.
+        Err(git::Failure::Other(e)) if e == "git grep: " => Ok(String::new()),
+        Err(_) => Err(refuse(format!("could not read the repo's rules at {base}"))),
+    }
+}
+
+fn no_answer(p: &Value) -> Vec<&str> {
+    let rows = p["sessions"].as_array().into_iter().flatten();
+    rows.filter(|r| r["ran"] != true)
+        .filter_map(|r| r["lens"].as_str())
+        .collect()
+}
+
+/// None from a replayed or carried review: its lane was told when it ran.
+fn wording_nits(recorded: &Value) -> Vec<Value> {
+    let p = &recorded["payload"];
+    if recorded["replayed"] == true || !p["carried_from"].is_null() {
+        return Vec::new();
+    }
+    let found = p["findings"].as_array().into_iter().flatten();
+    let nits = found.filter(|f| {
+        let path = f["path"].as_str().unwrap_or_default();
+        let light = ["nit", "convention"].contains(&f["severity"].as_str().unwrap_or_default());
+        f["kind"] == "comment" || light && NOT_CODE.iter().any(|g| glob(g, path))
+    });
+    nits.map(|f| {
+        json!({"event": recorded["event_id"], "key": f["finding_key"], "title": f["title"],
+               "body": f["body"], "path": f["path"], "line": f["line"]})
+    })
+    .collect()
+}
+
+fn tidy_line(
+    ledger: &Ledger,
+    item: &WorkItem,
+    head: &str,
+    diff: &Value,
+) -> Result<String, CliError> {
+    if tidy::plan(lane_pipeline(item)?).map_err(refuse)?.is_none() {
+        return Ok(String::new());
+    }
+    let Some((p, items)) = tidy::newest(ledger, item.id)? else {
+        return Ok("- Comments and docs: not checked before the review\n".into());
+    };
+    let p = json!(p);
+    let mut line = format!(
+        "- Comments and docs: {} listed before the review",
+        items.len()
+    );
+    let silent = no_answer(&p);
+    if !silent.is_empty() {
+        line += &format!(", no answer from {}", silent.join(" and "));
+    }
+    if p["diff_cut"] == true {
+        line += ", only the start of the diff read";
+    }
+    let wt = Path::new(item.worktree_path.as_deref().unwrap_or_default());
+    let left = tidy::unchanged(wt, items);
+    if !left.is_empty() {
+        let base = diff["base"].as_str().unwrap_or_default();
+        let given = trailers(wt, base, head, KEPT)?;
+        let left = left.iter().map(|i| {
+            let at = format!("{}:{}", i.path, i.line);
+            let why = given.iter().find_map(|t| reason(t, &at));
+            format!("{} `{at}` ({})", i.kind, why.unwrap_or("no reason given"))
+        });
+        line += &format!(
+            "; left as they are: {}",
+            left.collect::<Vec<_>>().join("; ")
+        );
+    }
+    Ok(line + "\n")
 }
 
 /// What verify adds to a review that leaves findings blocking when the lane
@@ -1156,6 +1332,7 @@ fn pr_body(
         );
     }
     let work = item.id;
+    let tidied = tidy_line(ledger, item, head, diff)?;
     let mut size_why = None;
     for (p, by_lane) in ledger.lane_waivers(work)? {
         let note = p
@@ -1222,7 +1399,7 @@ fn pr_body(
     body += &format!(
         "- Risk: {tier} ({why})\n- How to revert: `git revert <the commit this PR merges as>`{undo}\n\
          - Size: {} code lines added{removed} and {} test lines in {} files{assets}{over}\n\
-         {tests}- Tests: left to CI\n- Plan check: {plan}\n- Smoke: {}\n{skips}{reviewed}- Tokens: {tokens}\n{hand}{open}\n\
+         {tests}{tidied}- Tests: left to CI\n- Plan check: {plan}\n- Smoke: {}\n{skips}{reviewed}- Tokens: {tokens}\n{hand}{open}\n\
          Made by `chaperone pr open` from the ledger.\n",
         diff["code_lines"],
         diff["test_lines"],
