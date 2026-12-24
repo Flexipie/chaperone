@@ -553,3 +553,17 @@ fn a_draft_reaches_the_orchestrator_or_comes_back_whole() {
     let empty = s.refused("chat", &["draft", "--repo", "o/r", " "]);
     assert!(empty.contains("empty"), "{empty}");
 }
+
+#[test]
+fn a_session_that_files_drafts_is_not_replaced_over_what_it_just_queued() {
+    let s = Setup::new(0);
+    s.on();
+    assert_eq!(s.did(), "idle");
+    s.lease_runs_out();
+    s.set("status", "working");
+    s.ok("owner", &["queue", "add", "o/r#8"]);
+    assert_eq!(s.did(), "waiting", "it may be filing the next draft");
+    let old = "UPDATE queue_items SET added_at = '2020-01-01T00:00:00.000Z'";
+    s.db().execute(old, []).unwrap();
+    assert_eq!(s.did(), "started", "it hangs");
+}

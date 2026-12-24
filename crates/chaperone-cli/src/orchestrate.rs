@@ -34,6 +34,9 @@ const HERDR_TIMEOUT: Duration = Duration::from_secs(70);
 struct Thing {
     id: String,
     line: String,
+    /// When it came up; empty is long ago.
+    #[serde(skip)]
+    at: String,
 }
 
 #[derive(Serialize)]
@@ -63,10 +66,11 @@ fn read(ledger: &Ledger, repo: &str) -> Result<Brief, CliError> {
     let running = running.filter(|r| r.repo.as_deref().is_some_and(ours));
     let ids: Vec<i64> = running.map(|r| r.work_id).collect();
     let mut things = Vec::new();
-    let mut thing = |id: String, line: &str| -> Result<(), CliError> {
+    let mut thing = |id: String, at: &str, line: &str| -> Result<(), CliError> {
         if !ledger.orchestrator_decided(&id)? {
             let line = unbroken(line);
-            things.push(Thing { id, line });
+            let at = at.into();
+            things.push(Thing { id, line, at });
         }
         Ok(())
     };
@@ -87,7 +91,11 @@ fn read(ledger: &Ledger, repo: &str) -> Result<Brief, CliError> {
     for q in &questions {
         match q.to.as_str() {
             "owner" => owner.push(line(&question_row(q)?, "")),
-            _ => thing(format!("question:{}", q.id), &line(&question_row(q)?, ""))?,
+            _ => thing(
+                format!("question:{}", q.id),
+                &q.asked_at,
+                &line(&question_row(q)?, ""),
+            )?,
         }
     }
     let mut lanes = Vec::new();
@@ -118,15 +126,20 @@ fn read(ledger: &Ledger, repo: &str) -> Result<Brief, CliError> {
                 risk.tier.name()
             );
             let id = format!("ready:{}:{}", w.id, w.updated_at);
-            thing(id, &line(&lane_row(&lane, "ready", Some(&why)), ""))?;
+            thing(
+                id,
+                &w.updated_at,
+                &line(&lane_row(&lane, "ready", Some(&why)), ""),
+            )?;
         } else if let Some((state, why, since)) = waits(ledger, &lane, asked)? {
             let id = format!("stuck:{}:{since}", w.id);
-            thing(id, &line(&lane_row(&lane, state, Some(&why)), ""))?;
+            thing(id, &since, &line(&lane_row(&lane, state, Some(&why)), ""))?;
         }
     }
     for (work, pr) in ledger.orchestrator_merges(repo)? {
         thing(
             format!("merged:{work}:{pr}"),
+            "",
             &format!("you merged {pr}: say why"),
         )?;
     }
@@ -135,7 +148,11 @@ fn read(ledger: &Ledger, repo: &str) -> Result<Brief, CliError> {
         let label = item.label.as_deref().map(|l| format!("  [{l}]"));
         let label = label.unwrap_or_default();
         let id = format!("queued:{}:{}", item.key, item.added_at);
-        thing(id, &format!("new in the queue  {}{label}", item.key))?;
+        thing(
+            id,
+            &item.added_at,
+            &format!("new in the queue  {}{label}", item.key),
+        )?;
         let waiting = item.waiting.as_deref().unwrap_or("may start now");
         queued.push(format!("{}{label}  {waiting}", item.key));
     }
@@ -293,11 +310,15 @@ fn tend_one(
     }
     let busy = !matches!(status, Some("idle" | "done"));
     let late = o.lease_expires_at < Some(ledger.now()?) && !open.is_empty();
+    let hour_ago = ledger.orchestrator_lease_ago()?;
+    let overdue = |t: &Thing| o.told.contains(&t.id) || t.at < hour_ago;
     let start = match &o.session {
         None if no_work => Some("it was asked for"),
         None => Some("the repo has work and no session"),
         Some(_) if status.is_none() => Some("its session is gone"),
-        Some(_) if busy && late => Some("its session is still busy an hour after its last prompt"),
+        Some(_) if busy && late && open.iter().any(overdue) => {
+            Some("its session is still busy an hour after its last prompt")
+        }
         Some(_) => None,
     };
     if let Some(why) = start {

@@ -357,7 +357,8 @@ ledger alone can start again.
   `failed`. A session is a herdr workspace labelled `orchestrator <repo>` with agent
   `orchestrator` and a session id of its own. It is prompted only when idle, with what it was not
   told yet, or once its lease (an hour from the last prompt) ran out with all that is still open.
-  It is replaced when its agent is gone, when it is busy past the lease with something open, and
+  It is replaced when its agent is gone, when it is busy past the lease with something
+  open that it was told or that came up over an hour ago (#510), and
   after a turn that ends past `--max-context` (default 150000). With no lanes and nothing queued
   it keeps its lease while its agent is open, since drafts may wait there for the owner's yes, and the
   next work wakes it; once the agent is gone the lease ends, and the next work, or `orchestrate` run by
