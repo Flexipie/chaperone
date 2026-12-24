@@ -3651,6 +3651,21 @@ fn a_tidy_item_is_settled_by_its_own_fix_or_reason() {
 }
 
 #[test]
+fn cutting_one_of_two_same_comments_leaves_the_other_open() {
+    let both = json!([ruling("c1", "cut"), ruling("c2", "cut")]);
+    let lane = tidy_lane(
+        tidied(both, json!([]), json!([])),
+        "a\n// same\nb\n// same\nc\n",
+    );
+    let open = |out: &Value| out["stopped"]["items"].as_array().map(Vec::len);
+    assert_eq!(open(&smoked(&lane)), Some(2));
+    commit_lib(&lane, "a\nb\n// same\nc\n");
+    assert_eq!(open(&smoked(&lane)), Some(1));
+    commit_lib(&lane, "a\nb\nc\n");
+    assert_eq!(smoked(&lane)["stopped"], Value::Null);
+}
+
+#[test]
 fn a_tidy_session_with_no_answer_is_named_and_stops_nothing() {
     let mut runs = tidied(json!([]), json!([]), json!([]));
     runs[1] = json!({"when": "# Tidy: lines", "exit": 1, "stderr": "down"});

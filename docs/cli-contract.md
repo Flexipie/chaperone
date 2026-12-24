@@ -1282,7 +1282,8 @@ after the last pass is listed for the owner. A session with no answer stops noth
 review that leaves nothing blocking also stops, with `nits`, while a comment or doc finding of the lane's reviews (a `comment` finding, a nit or
 convention on a Markdown or `docs/` file, or any daisy PR review finding on one) has no outcome: `finding label` `fixed`, or `wrong` or `intentional` with a
 reason that puts nothing off. The commit that fixes them carries the review (`after_review`), with no session, and the tests and the
-smoke when it changes only comments and docs. It stops at the first step that is refused
+smoke when it changes only comments and docs. A comment is told from code in Rust, Python, TOML and `.ts` files (not JSX); a Rust doc
+comment, which macros read, one a tool acts on, and any file that cannot be read for certain count as code. It stops at the first step that is refused
 `invalid_input` (nothing more written; on lean3 to lean6 a base profile with no `[tests]` is one), whose
 `tests` or `smoke` did not pass ("tests failed: <argv> exited <n>; its output: chaperone evidence show <ref>",
 "smoke failed: ..." for the smoke,

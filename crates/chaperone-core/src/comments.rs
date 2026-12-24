@@ -1,7 +1,3 @@
-const C_LIKE: [&str; 18] = [
-    "c", "cc", "cjs", "cpp", "cs", "cts", "dart", "go", "h", "java", "js", "jsx", "kt", "mjs",
-    "mts", "swift", "ts", "tsx",
-];
 /// A comment a tool acts on is code.
 const DIRECTIVES: [&str; 15] = [
     "#!", "+build", "@jsx", "@ts-", "SAFETY", "biome", "c8 ", "eslint", "go:", "istanbul", "noqa",
@@ -17,13 +13,13 @@ pub fn only_comments(path: &str, before: &str, after: &str) -> bool {
 /// `text` without its comments, each line inside a string whole.
 fn code(path: &str, text: &str) -> Option<Vec<String>> {
     let ext = path.rsplit('.').next().unwrap_or_default();
-    let rust = ext == "rs";
+    let (rust, ts) = (ext == "rs", ["ts", "mts", "cts"].contains(&ext));
     let mark = match ext {
         "py" | "toml" => "#",
-        _ if rust || C_LIKE.contains(&ext) => "//",
+        _ if rust || ts => "//",
         _ => return None,
     };
-    let (mut out, mut fence) = (Vec::new(), false);
+    let mut out = Vec::new();
     let (mut string, mut depth) = (None::<String>, 0);
     for line in text.lines() {
         let (mut kept, mut at) = (String::new(), 0);
@@ -32,7 +28,11 @@ fn code(path: &str, text: &str) -> Option<Vec<String>> {
             let rest = &line[at..];
             let mut n = c.len_utf8();
             if let Some(end) = &string {
-                let raw = rust && end != "\"";
+                let raw = rust && end != "\"" || ext == "toml" && end.starts_with('\'');
+                if end == "`" && rest.starts_with("${") && rest.find('`') < rest.find('}') {
+                    // A template in a template, or one whose end is on another line.
+                    return None;
+                }
                 if c == '\\' && !raw {
                     n += rest[n..].chars().next().map_or(0, char::len_utf8);
                 } else if rest.starts_with(end.as_str()) {
@@ -48,20 +48,23 @@ fn code(path: &str, text: &str) -> Option<Vec<String>> {
                 at += n;
                 continue;
             } else if rest.starts_with(mark) && !kept.ends_with(|c: char| !c.is_whitespace()) {
+                // Macros read a Rust doc comment: clap's help text is one.
                 let doc = rust && (rest.starts_with("///") || rest.starts_with("//!"));
-                let example = doc && (fence || rest.contains("```"));
-                fence ^= doc && rest.contains("```");
-                if example || DIRECTIVES.iter().any(|d| rest.contains(d)) {
+                if doc || DIRECTIVES.iter().any(|d| rest.contains(d)) {
                     kept += rest;
                 }
                 break;
             } else if mark == "//" && rest.starts_with("/*") {
-                if DIRECTIVES.iter().any(|d| rest.contains(d)) {
-                    kept += rest;
+                let doc = rust && (rest.starts_with("/**") || rest.starts_with("/*!"));
+                if doc || DIRECTIVES.iter().any(|d| rest.contains(d)) {
+                    return None;
                 }
                 (depth, n) = (1, 2);
                 at += n;
                 continue;
+            } else if ts && c == '/' && rest[1..].contains(['/', '*', '"', '\'', '`']) {
+                // A regex, or a division that reads like one.
+                return None;
             } else {
                 let (end, len) = opens(rest, rust, kept.chars().last());
                 n = len.unwrap_or(n);
@@ -119,7 +122,7 @@ mod tests {
             ("a.rs", "a(); // x\n/* y\n z */ b();\n", "a();\n b();\n"),
             (
                 "a.rs",
-                "/// Doc.\nfn f<'a>(c: char) { c == '\"' } // x\n",
+                "fn f<'a>(c: char) { c == '\"' } // x\n",
                 "fn f<'a>(c: char) { c == '\"' }\n",
             ),
             (
@@ -139,11 +142,20 @@ mod tests {
                 "a(r#\"\n\" // x\n\"#);\n",
                 "a(r#\"\n\" // y\n\"#);\n",
             ),
+            ("a.rs", "/// Doc.\nfn f() {}\n", "fn f() {}\n"),
+            ("a.rs", "/** Doc.\n x */\nfn f() {}\n", "fn f() {}\n"),
             (
-                "a.rs",
-                "/// ```\n/// f(1);\n/// ```\nfn f() {}\n",
-                "/// ```\n/// f(2);\n/// ```\nfn f() {}\n",
+                "a.ts",
+                "s.replace(/\\/*$/, '');\npay(1);\n",
+                "s.replace(/\\/*$/, '');\npay(2);\n",
             ),
+            ("a.ts", "q(/['\"]/); // x\n", "q(/['\"]/);\n"),
+            (
+                "a.ts",
+                "q(`a ${f(`x // y`)} b`);\n",
+                "q(`a ${f(`x // z`)} b`);\n",
+            ),
+            ("a.tsx", "<p>a // b</p>\n", "<p>a // c</p>\n"),
             ("a.ts", "q(`\n// x\n`);\n", "q(`\n// y\n`);\n"),
             ("a.ts", "// eslint-disable-next-line\na();\n", "a();\n"),
             ("a.ts", "f('http://a')\n", "f('http://b')\n"),

@@ -1,6 +1,6 @@
 //! Holds the lane until each tidy item is fixed or kept with a reason (#521).
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::path::Path;
 
@@ -549,14 +549,25 @@ pub fn record(
         !i.was.is_empty() && !past.items.iter().any(told)
     });
     let (mut open, mut kept, mut fixed) = (Vec::new(), Vec::new(), 0);
-    for i in past.items.iter().chain(&items) {
+    let reason = |i: &Item| {
         let since = whys(on.kept, i).count().saturating_sub(i.trailers);
         let mut since = whys(on.kept, i).take(since);
         let why = since.find(|w| !w.is_empty() && !defers(w));
-        if copies(&read(dir, &i.path).unwrap_or_default(), &i.was) < i.copies {
+        why.map(String::from)
+    };
+    let every = past.items.iter().chain(&items);
+    let mut every: Vec<_> = every.map(|i| (i, reason(i))).collect();
+    // One gone copy settles one item, first one with no reason to stay.
+    every.sort_by_key(|(_, why)| why.is_some());
+    let mut settled = BTreeMap::new();
+    for (i, why) in every {
+        let now = copies(&read(dir, &i.path).unwrap_or_default(), &i.was);
+        let gone: &mut usize = settled.entry((&i.path, &i.was)).or_default();
+        if now + *gone < i.copies {
+            *gone += 1;
             fixed += 1;
         } else if let Some(why) = why {
-            let kept_for = Some(cut(why, BODY_CHARS));
+            let kept_for = Some(cut(&why, BODY_CHARS));
             kept.push(Item {
                 kept: kept_for,
                 ..i.clone()
