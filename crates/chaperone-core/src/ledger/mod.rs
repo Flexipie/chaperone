@@ -337,7 +337,7 @@ pub fn lock_lane(ledger: &Path, lane: i64) -> Result<Result<File, Refusal>, Ledg
     try_lock(&lock_path(ledger, &format!(".lane-{lane}.lock")), held)
 }
 
-/// Waits for lane `lane`'s other `explain` to end. Not the run lock: no check waits for a text.
+/// Not the run lock: a verify is never refused for a text.
 pub fn lock_explain(ledger: &Path, lane: i64) -> Result<File, LedgerError> {
     let lock = File::options()
         .create(true)

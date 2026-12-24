@@ -1,4 +1,4 @@
-//! The plain-words text the merge page starts with (#531). No gate reads it.
+//! No gate reads this text (#531).
 
 use std::io;
 
@@ -14,12 +14,11 @@ use crate::work::{CI, MergePage, PEOPLE, WHAT};
 
 pub const CHECK: &str = "explain";
 
-/// The current pipeline's, whatever the lane's: a lane on an older one gets a text too.
+/// A lane on an older pipeline gets a text too.
 pub fn plan() -> Result<Planned<'static>, String> {
     review::planned(pipeline::current(), CHECK, CHECK)
 }
 
-/// Whether lane `work` has a text about commit `head`.
 pub fn written(ledger: &Ledger, work: i64, head: &str) -> Result<bool, LedgerError> {
     Ok(ledger.conn().query_row(
         "SELECT EXISTS (SELECT 1 FROM events WHERE lane_id = ?1 AND kind = 'check.finished'
@@ -31,7 +30,6 @@ pub fn written(ledger: &Ledger, work: i64, head: &str) -> Result<bool, LedgerErr
     )?)
 }
 
-/// What the session is given of the change.
 pub struct Given<'a> {
     pub goal: &'a str,
     pub page: &'a MergePage,
@@ -138,7 +136,6 @@ pub fn record(
     }
 }
 
-/// That no text was written, and `why`.
 pub fn failed(ledger: &Ledger, actor: &Actor, mut input: RunInput, why: &str) -> Checked<Recorded> {
     let why = cut(&one_line(why), NOTE_CHARS);
     input.fields.insert("reason".into(), json!("no_answer"));

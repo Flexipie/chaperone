@@ -148,7 +148,7 @@ impl Lane {
         self.run("lane", &["work", "handoff", "1", file.to_str().unwrap()])
     }
 
-    /// Sessions the fake has started, both CLIs, but the one a ready handoff starts detached.
+    /// Excludes the detached explain session a ready handoff starts, which runs on its own.
     fn sessions(&self) -> usize {
         let log =
             |cli: &str| std::fs::read_to_string(self.dir.path().join(format!("bin/{cli}.log")));
@@ -3639,7 +3639,6 @@ fn lean5_has_no_tidy_step() {
     assert_eq!(lane.prompts("# Tidy: ").len(), 0);
 }
 
-/// A verified lane whose `explain` session is `run`.
 fn explained(run: Value) -> Lane {
     let mut runs = claude(json!({"findings": []}), json!([]));
     runs.as_array_mut().unwrap().insert(0, run);
@@ -3659,8 +3658,7 @@ fn plain_words() -> Value {
     )
 }
 
-/// The ready handoff ends before its detached session does, which holds no lock a verify needs;
-/// the same commit handed off again starts no other.
+/// Holds no lock a verify needs: the detached session outlives the handoff.
 #[test]
 fn a_ready_handoff_gets_one_text_and_waits_for_none() {
     let mut run = plain_words();

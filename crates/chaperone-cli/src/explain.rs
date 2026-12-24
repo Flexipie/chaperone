@@ -1,5 +1,3 @@
-//! `chaperone explain`: the merge page's plain-words text (cli-contract.md, `explain`).
-
 use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::{Command, Stdio};

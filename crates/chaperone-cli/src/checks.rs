@@ -1569,7 +1569,6 @@ fn start_run(ledger: &Ledger, work: i64, check: &str) -> Result<Run, CliError> {
     Ok(Run { wt, item, input })
 }
 
-/// The input of a harness check of `head` that starts now.
 pub(crate) fn run_input(
     work: i64,
     check: &str,
