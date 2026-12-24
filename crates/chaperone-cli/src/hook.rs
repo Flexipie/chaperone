@@ -16,7 +16,7 @@ use chaperone_core::ledger::{Actor, Ledger};
 use chaperone_core::merge::prompt_agent;
 use chaperone_core::pipeline::sha_prefix_eq;
 use chaperone_core::usage::Roots;
-use chaperone_core::work::{UpdateInput, WorkItem, is_terminal};
+use chaperone_core::work::{UpdateInput, WorkItem, api_blocked, is_terminal};
 use serde_json::{Value, json};
 
 use crate::checks::lane_pipeline;
@@ -267,6 +267,9 @@ fn answer(event: HookEvent, db: &Path, usage: &mut Option<(i64, PathBuf)>) -> Op
             None
         }
         HookEvent::Prompt => {
+            if api_blocked(&item) {
+                let _ = ledger.work_lift_api_block(&actor, work).ok()?;
+            }
             let prompt = input["prompt"].as_str()?.trim_start();
             if let Some(id) = prompt
                 .strip_prefix("Chaperone (answer ")

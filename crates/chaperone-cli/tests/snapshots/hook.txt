@@ -9,7 +9,7 @@ Arguments:
           - pre-bash:      Deny `gh pr merge` and `chaperone work ready --yes`
           - stop:          Block a stop once the branch moved past the lane's ready handoff
           - stop-failure:  Record the API error the turn stopped on, once per error kind, and a `rate_limit` stop's Claude session id; after `server_error`, prompt the lane to carry on, twice at most until it moves
-          - prompt:        Record a prompt typed into the lane as attention `prompted`
+          - prompt:        Record a prompt typed into the lane as attention `prompted`; any prompt lifts the lane's `api: ` blocker
 
 Options:
       --db <DB>

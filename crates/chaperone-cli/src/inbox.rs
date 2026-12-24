@@ -40,27 +40,12 @@ pub fn answer(
     by: Option<&str>,
     actor: &ActorArgs,
 ) -> Result<Outcome, CliError> {
-    let actor = or_owner(actor);
-    let answered = ledger.question_answer(&actor, by, id, text)??;
+    let answered = ledger.question_answer(&actor.or_owner(), by, id, text)??;
     let told = tell(ledger, id, answered.work_id.unwrap_or_default());
     let mut out = value(answered)?;
     out["told"] = json!(told.is_ok());
     out["tell_error"] = json!(told.err());
     one(out)
-}
-
-/// The owner in a plain shell: lanes and orchestrators name themselves.
-pub(crate) fn or_owner(actor: &ActorArgs) -> Actor {
-    match actor.resolve() {
-        Actor {
-            agent: None,
-            session: None,
-        } => Actor {
-            agent: Some("owner".into()),
-            session: Some("cli".into()),
-        },
-        actor => actor,
-    }
 }
 
 /// Prompts the lane with the answer now on question `id`, when its agent

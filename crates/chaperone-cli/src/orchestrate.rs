@@ -15,7 +15,7 @@ use serde_json::{Value, json};
 
 use crate::checks::refuse;
 use crate::cli::ActorArgs;
-use crate::inbox::{lane_row, or_owner, question_line, unbroken, waits};
+use crate::inbox::{lane_row, question_line, unbroken, waits};
 use crate::lanes::herdr_agents;
 use crate::output::{CliError, ErrorBody, Outcome};
 use crate::work::{one, resolve_repo, value};
@@ -206,7 +206,7 @@ pub fn run(
     off: bool,
     actor: &ActorArgs,
 ) -> Result<Outcome, CliError> {
-    let actor = or_owner(actor);
+    let actor = actor.or_owner();
     let checkout = std::fs::canonicalize(&repo).ok().filter(|p| p.is_dir());
     let repo = resolve_repo(repo)?;
     let on = switched_on(ledger, &repo)?;
