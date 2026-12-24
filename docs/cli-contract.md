@@ -985,7 +985,8 @@ shown the smoke, and its answer (events.md, `cost`) is refused without `document
 `worse` row that no blocking finding names the function of has a `risk` raised from it. It does not run again on a
 fix: the recheck is told its bar. A fix that is the first to touch Convex gets it, as any lens no review has run. Then it writes the rulings a crash left unwritten on the
 lane's newest review, and a complete review already stored under its key (events.md;
-`<profile>` is the hash above) is printed with `replayed` true and nothing runs. A
+`<profile>` is the hash above) is printed with `replayed` true and nothing runs, unless a `[[review.required]]` lens did not read
+that commit (a lane from before #532), which then runs alone. A
 complete review by this pipeline on another commit of the same tree (an amend that kept the
 tree), or whose diff against its merge base has the same `patch_id` (a clean merge or rebase
 onto a newer base; events.md), is carried to this commit, `carried_from` (and `carried_by`
@@ -1013,7 +1014,7 @@ you", or, when that grant is due, "... and has one more by itself: <note>". On a
 reviews with one decides-the-merge session (lean1, lean2) the lane at its limit is never refused: while
 it has had fewer complete rechecks than `[limits] rechecks` (lean1 1, lean2 2) and its newest fresh review left
 a blocking finding a fix can settle (open or verified), the commit gets a recheck (below);
-a `[[review.required]]` lens reads every commit that may merge (#532): on one no complete review covers it runs again, on the whole change, beside a due recheck, else alone, as does the `convex` lens
+a `[[review.required]]` lens reads every commit that may merge (#532): on one no complete review covers it runs again, on the whole change, beside a due recheck, else (or when the commit's stored review left it out) alone, as does the `convex` lens
 when no complete review of the lane has run it. Alone it is a review with `verdict_from`, which keeps the newest review's decision and counts against no limit; while a finding of such a lens blocks, the verdict copied from a review is a no;
 otherwise the newest complete harness review is carried to it (`carried_by` `after_review`, no
 session, its `verifier` row without rulings) with `code_lines_after_review`, the code lines added

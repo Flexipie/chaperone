@@ -395,8 +395,7 @@ pub struct BaseCode {
     pub commit: String,
 }
 
-/// The [`BaseCode`] of the base branch's [`REPO_PROFILE`] for the repo
-/// `dir` is in; None when there is none. No `[diff]` names no globs.
+/// No `[diff]` names no globs.
 pub fn code_globs(bin: &Path, dir: &Path, deadline: Instant) -> Result<Option<BaseCode>, Error> {
     let Some(found) = base_profile(bin, dir, deadline)? else {
         return Ok(None);

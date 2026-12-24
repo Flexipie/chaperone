@@ -1839,8 +1839,8 @@ pub fn cases(
 /// own: they stay the original's, so none is counted twice), once: a later
 /// run on this commit replays it. Else a lane at its [`cap`] of [`fresh`]
 /// reviews with no [`extra`] round due is refused (on a [`lean`] plan a
-/// [`recheck`] is `due`, `input` keyed with its [`RECHECKED_FROM`], or only
-/// its `missing` lenses run, keyed with [`VERDICT_FROM`], or its
+/// [`recheck`] is `due`, `input` keyed with its [`RECHECKED_FROM`], or
+/// only its `missing` lenses run ([`VERDICT_FROM`]), or its
 /// newest complete review is carried instead, `after_review`), as is a
 /// tree that has had the
 /// pipeline's [`ATTEMPTS`] reviews already, since the head's newest
@@ -1985,7 +1985,7 @@ pub fn replay(
     Ok(Ok(None))
 }
 
-/// Whether each lens the repo requires read the commit of `stored`: before #532 one may not have.
+/// False only for a review from before #532.
 fn read_required(stored: &Payload, plan: &Plan<'_>) -> bool {
     let rows = stored.rest.get("lenses").and_then(Value::as_array);
     let ran = |p: &Planned<'_>| {
@@ -1997,9 +1997,8 @@ fn read_required(stored: &Payload, plan: &Plan<'_>) -> bool {
     plan.verifier.is_some() || plan.lenses.iter().filter(own).all(|p| !carried && ran(p))
 }
 
-/// The lenses beside [`LEAN`] that no complete review of `work` ran as they are now: a fix or a
-/// new rule came after it. With `again`, also each the repo's profile requires, on a commit no
-/// review covers (#532).
+/// The lenses no complete review of `work` ran as they are now; `again` adds each the repo
+/// requires, on a commit no review covers (#532).
 fn missing<'a>(
     ledger: &Ledger,
     work: i64,
