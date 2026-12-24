@@ -70,6 +70,11 @@ kinds! {
     QueueSwitched => "queue.switched",
     QueueStarted => "queue.started",
     QueueFailed => "queue.failed",
+    OrchestratorSwitched => "orchestrator.switched",
+    OrchestratorStarted => "orchestrator.started",
+    OrchestratorWoken => "orchestrator.woken",
+    OrchestratorEnded => "orchestrator.ended",
+    OrchestratorDecided => "orchestrator.decided",
 }
 
 impl EventKind {

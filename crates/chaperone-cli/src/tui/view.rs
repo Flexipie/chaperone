@@ -440,7 +440,7 @@ impl Ui<'_> {
                 out.field("Why safe", str(brief, "merge_case"));
                 out.list("By hand", &brief["check_by_hand"]);
             }
-            "queue" => out.strong("Not started", str(row, "why")),
+            "queue" => out.strong(state_name(row), str(row, "why")),
             _ => {
                 out.strong(state_name(row), str(row, "why"));
                 let next = lane.map_or("", |l| str(l, "next_action"));
@@ -1016,6 +1016,8 @@ fn state_name(row: &Value) -> &'static str {
     match str(row, "state") {
         "blocked" => "Blocked",
         "stopped" => "Stopped",
+        "not starting" => "Not started",
+        "restarting" => "Restarting",
         _ => "Needs you",
     }
 }
@@ -1026,6 +1028,7 @@ fn group(row: &Value) -> &'static str {
         ("question", "open") => "Questions",
         ("question", _) => "Answered, not yet read",
         ("ready", _) => "Ready to merge",
+        ("queue", "restarting") => "Orchestrator restarting",
         ("queue", _) => "Queue stopped",
         _ => "Stuck",
     }

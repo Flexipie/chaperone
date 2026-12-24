@@ -16,6 +16,7 @@ use crate::checks::{
     LANE_OUTCOMES, NON_BLOCKING_SEVERITIES, NOTE_CHARS, RATINGS, WAIVER_KINDS, one_line, sha_ok,
 };
 use crate::engine;
+use crate::orchestrators;
 use crate::pipeline::{REQUIRED_TRANSITIONS, Route};
 use crate::queue;
 use crate::work::{OWNER_UI, PAUSED_BY_OWNER, SPEC_BY_KEY};
@@ -471,6 +472,10 @@ fn guard(tx: &Transaction, event: &mut Event) -> Checked<()> {
         QueueAdded | QueueMoved | QueueRemoved | QueueLimited | QueueSwitched | QueueStarted
         | QueueFailed => {
             check!(queue::guard(tx, event));
+        }
+        OrchestratorSwitched | OrchestratorStarted | OrchestratorWoken | OrchestratorEnded
+        | OrchestratorDecided => {
+            check!(orchestrators::guard(tx, event));
         }
         _ => {
             if event.spec_id.is_some() {

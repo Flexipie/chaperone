@@ -12,6 +12,7 @@ use serde_json::{Value, json};
 
 use crate::checks::refuse;
 use crate::cli::QueueCmd;
+use crate::orchestrate;
 use crate::output::{CliError, ErrorBody, Meta, Outcome};
 use crate::work::{items, one, resolve_repo, sweep_due, sweep_merged};
 
@@ -72,7 +73,19 @@ pub fn run(
                 },
                 actor => actor,
             };
-            start_all(ledger, db, &actor)
+            let swept = sweep_due(db).and_then(|due| match due {
+                true => sweep_merged(ledger, &actor, "chaperone queue run"),
+                false => Ok(Value::Null),
+            });
+            let merges = match swept {
+                Ok(swept) => swept,
+                Err(e) => json!({ "error": ErrorBody::from_cli(&e).message }),
+            };
+            let orchestrators = match orchestrate::tend(ledger, db, &actor, None) {
+                Ok(rows) => json!(rows),
+                Err(e) => json!({ "error": ErrorBody::from_cli(&e).message }),
+            };
+            start_all(ledger, db, &actor, merges, orchestrators)
         }
         QueueCmd::On {
             checkout,
@@ -125,18 +138,15 @@ pub fn run(
 }
 
 /// Starts what may start, each item at most once, and reads the queue again
-/// before each: a start takes long enough for it to change. The merges
-/// GitHub made are recorded first: a lane they end makes room.
-fn start_all(ledger: &Ledger, db: &Path, actor: &Actor) -> Result<Outcome, CliError> {
+/// before each: a start takes long enough for it to change.
+fn start_all(
+    ledger: &Ledger,
+    db: &Path,
+    actor: &Actor,
+    merges: Value,
+    orchestrators: Value,
+) -> Result<Outcome, CliError> {
     let _held = lock_queue(db)??;
-    let swept = sweep_due(db).and_then(|due| match due {
-        true => sweep_merged(ledger, actor, "chaperone queue run"),
-        false => Ok(Value::Null),
-    });
-    let merges = match swept {
-        Ok(swept) => swept,
-        Err(e) => json!({ "error": ErrorBody::from_cli(&e).message }),
-    };
     let (mut started, mut failed) = (Vec::new(), Vec::new());
     let mut tried = HashSet::new();
     let stopped = loop {
@@ -178,6 +188,7 @@ fn start_all(ledger: &Ledger, db: &Path, actor: &Actor) -> Result<Outcome, CliEr
     };
     one(json!({
         "started": started, "failed": failed, "stopped": stopped, "merges": merges,
+        "orchestrators": orchestrators,
     }))
 }
 

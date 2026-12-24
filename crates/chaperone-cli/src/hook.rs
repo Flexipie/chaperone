@@ -1,7 +1,8 @@
 //! `chaperone hook <event>`: the plugin's Claude Code hooks, in a session
 //! started with `CHAPERONE_WORK`, for the lane it claimed last, else that
 //! one, on a schema 2 pipeline. Denies `gh pr merge` and `work ready
-//! --yes`, and may block a stop; anything else prints nothing.
+//! --yes`, and may block a stop; anything else prints nothing. In a repo's
+//! orchestrator session (`CHAPERONE_ORCHESTRATOR`), see [`orchestrator`].
 
 use std::ffi::OsStr;
 use std::io::Read;
@@ -73,6 +74,9 @@ fn report_usage(db: &Path, work: i64, project: PathBuf) {
 /// The hook's answer; for `stop` on a lane it reads, `usage` is set to the
 /// lane and its transcript's folder.
 fn answer(event: HookEvent, db: &Path, usage: &mut Option<(i64, PathBuf)>) -> Option<Value> {
+    if let Ok(repo) = std::env::var("CHAPERONE_ORCHESTRATOR") {
+        return orchestrator(event, db, &repo);
+    }
     let spawned: i64 = std::env::var("CHAPERONE_WORK").ok()?.parse().ok()?;
     let input: Value = match event {
         HookEvent::Resume => {
@@ -144,16 +148,7 @@ fn answer(event: HookEvent, db: &Path, usage: &mut Option<(i64, PathBuf)>) -> Op
         }
         HookEvent::PreBash => {
             let command = input["tool_input"]["command"].as_str()?;
-            // Each command a separator starts, less its leading `VAR=value`
-            // words; a command is denied by its first words only.
-            let parts = command.split(['&', '|', ';', '\n', '(', ')', '`']);
-            let parts: Vec<Vec<&str>> = parts
-                .map(|p| {
-                    p.split_whitespace()
-                        .skip_while(|w| w.contains('='))
-                        .collect()
-                })
-                .collect();
+            let parts = commands(command);
             let starts = |seq: &[&str]| parts.iter().any(|p| p.starts_with(seq));
             let ready = ["chaperone", "work", "ready"];
             let reason = if starts(&["gh", "pr", "merge"]) {
@@ -169,8 +164,7 @@ fn answer(event: HookEvent, db: &Path, usage: &mut Option<(i64, PathBuf)>) -> Op
             } else {
                 return None;
             };
-            Some(json!({"hookSpecificOutput": {"hookEventName": "PreToolUse",
-                "permissionDecision": "deny", "permissionDecisionReason": reason}}))
+            Some(deny(&reason))
         }
         HookEvent::Stop => {
             let project = input["transcript_path"].as_str().map(Path::new);
@@ -304,6 +298,55 @@ fn answer(event: HookEvent, db: &Path, usage: &mut Option<(i64, PathBuf)>) -> Op
             None
         }
     }
+}
+
+/// In the session `orchestrate` started for `repo`: only `chaperone merge`
+/// merges, and a turn that ends past the context limit ends its lease, so
+/// the next pass starts a new one.
+fn orchestrator(event: HookEvent, db: &Path, repo: &str) -> Option<Value> {
+    let input: Value = serde_json::from_reader(std::io::stdin()).ok()?;
+    match event {
+        HookEvent::PreBash => {
+            let command = input["tool_input"]["command"].as_str()?;
+            let reason =
+                "Merge with `chaperone merge --work <id>`: it keeps to the repo's risk rules.";
+            commands(command)
+                .iter()
+                .any(|p| p.starts_with(&["gh", "pr", "merge"]))
+                .then(|| deny(reason))
+        }
+        HookEvent::Stop => {
+            let path = input["transcript_path"].as_str()?;
+            let tokens = chaperone_core::usage::context(Path::new(path)).ok()??;
+            let ledger = Ledger::open(db).ok()?;
+            let all = ledger.orchestrators().ok()?;
+            let max = all.iter().find(|o| o.repo == repo)?.max_context;
+            if tokens > max.into() {
+                let actor = ActorArgs::default().resolve();
+                let why = format!("its context holds {tokens} tokens, past {max}");
+                let _ = ledger.orchestrator_end(&actor, repo, actor.session.as_deref()?, &why);
+            }
+            None
+        }
+        _ => None,
+    }
+}
+
+/// Each command a separator starts, less its leading `VAR=value` words.
+fn commands(command: &str) -> Vec<Vec<&str>> {
+    let parts = command.split(['&', '|', ';', '\n', '(', ')', '`']);
+    parts
+        .map(|p| {
+            p.split_whitespace()
+                .skip_while(|w| w.contains('='))
+                .collect()
+        })
+        .collect()
+}
+
+fn deny(reason: &str) -> Value {
+    json!({"hookSpecificOutput": {"hookEventName": "PreToolUse",
+        "permissionDecision": "deny", "permissionDecisionReason": reason}})
 }
 
 /// The answers the lane has not read, now marked read. On its own writable

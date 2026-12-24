@@ -1098,6 +1098,7 @@ pub fn merge(
     by: Option<&str>,
     actor: &Actor,
 ) -> Result<Outcome, CliError> {
+    ledger.orchestrator_holds(actor, by, work)??;
     let item = ledger.work_get(work, &ledger.now()?)??;
     let pr = item
         .pr_ref

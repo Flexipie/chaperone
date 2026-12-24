@@ -1220,10 +1220,20 @@ impl Ledger {
         Ok((after, nudges))
     }
 
+    fn newest_but_stops(&self, work: i64) -> Result<Option<i64>, LedgerError> {
+        Ok(self.conn().query_row(
+            "SELECT max(id) FROM events WHERE lane_id = ?1
+               AND json_extract(payload_json, '$.type') IS NOT 'stopped'",
+            [work],
+            |r| r.get(0),
+        )?)
+    }
+
     /// One `attention.recorded`: an intervention on lane `input.work` by the
     /// orchestrator or the owner. Without `--idempotency-key` the key covers
     /// the payload and the lane's newest fact event, so a retry replays; a
-    /// repeat with nothing new on the lane needs its own key to append.
+    /// repeat with nothing new on the lane needs its own key to append. For a
+    /// `stopped` any other event is new: the prompt that resumed the lane too.
     pub fn attention_record(&self, actor: &Actor, input: &AttentionInput) -> Checked<Recorded> {
         let kind = input.kind.as_str();
         if !ATTENTION_TYPES.contains(&kind) || !ATTENTION_BY.contains(&input.by.as_str()) {
@@ -1300,7 +1310,10 @@ impl Ledger {
             // a question and its answer keyed alike, each append.
             Some(k) => format!("attention:{work}:{kind}:{k}"),
             None => {
-                let after = crate::engine::newest_fact_event(self.conn(), work)?;
+                let after = match kind {
+                    "stopped" => self.newest_but_stops(work)?,
+                    _ => crate::engine::newest_fact_event(self.conn(), work)?,
+                };
                 let canonical =
                     canonical_string(&json!({"work": work, "payload": payload, "after": after}));
                 format!("attention:{:x}", Sha256::digest(canonical))

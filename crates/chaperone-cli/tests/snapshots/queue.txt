@@ -6,7 +6,7 @@ Commands:
   add     Put an issue at the end of the queue. Refused when it is in the queue or a lane has it
   list    Every item in order, each with why it is `waiting` (null: it may start)
   next    What `queue run` would start now, in order, and what stops it: {start, running, limits, repos, paused, stopped, stops}. A lane is running from its claim until it is merged, done or cancelled. With no machine limit set nothing may start. Starts nothing
-  run     Start what `queue next` lists, one after another, each with `spawn` from PATH. For the machine's timer (timers/). A second run at the same time is a conflict (exit 4). A start that fails is tried once more, by the next run. First it records the merges GitHub made, as `work sweep-merged` does, unless that ran by itself in the last 5 minutes
+  run     Start what `queue next` lists, one after another, each with `spawn` from PATH. For the machine's timer (timers/). A second run at the same time is a conflict (exit 4). A start that fails is tried once more, by the next run. First it records the merges GitHub made, as `work sweep-merged` does, unless that ran by itself in the last 5 minutes, then does what `orchestrate` does for each repo switched on there
   on      Let `queue run` start lanes in a repo. None is on until this is run
   off     Stop `queue run` from starting lanes in a repo
   pause   Stop `queue run` from starting anything. Running lanes go on
