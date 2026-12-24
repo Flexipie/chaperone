@@ -4,9 +4,19 @@ mod common;
 
 use chaperone_core::checks::MergedInput;
 use chaperone_core::ledger::{Ledger, Refusal};
-use chaperone_core::queue::QueueAdd;
+use chaperone_core::queue::{QueueAdd, Stop};
 use chaperone_core::work::{ClaimInput, CreateInput, UpdateInput};
-use common::{actor, assert_consistent, ledger};
+use common::{actor, assert_consistent};
+
+/// A ledger with `queue run` switched on for o/r and o/s.
+fn ledger() -> (tempfile::TempDir, std::path::PathBuf, Ledger) {
+    let (dir, path, ledger) = common::ledger();
+    for repo in ["o/r", "o/s"] {
+        let on = ledger.queue_on(&actor("q"), repo.into(), "/checkout", 9, false);
+        on.unwrap().unwrap();
+    }
+    (dir, path, ledger)
+}
 
 fn add(ledger: &Ledger, key: &str, after: &[&str]) -> Result<(), Refusal> {
     let add = QueueAdd {
@@ -236,5 +246,58 @@ fn a_lane_created_without_a_repo_counts_in_its_repo() {
     assert_eq!(why(&ledger, "o/r#2"), "");
     start("github", "o/r#1");
     assert_eq!(why(&ledger, "o/r#2"), full);
+    assert_consistent(&path);
+}
+
+#[test]
+fn a_repo_that_is_not_on_holds_its_items_and_takes_no_room() {
+    let (_dir, path, ledger) = ledger();
+    limit(&ledger, None, 1);
+    let off = ledger.queue_switch(&actor("q"), Some("O/R".into()), false, false);
+    off.unwrap().unwrap();
+    add(&ledger, "o/r#1", &[]).unwrap();
+    add(&ledger, "o/s#1", &[]).unwrap();
+    let held = why(&ledger, "o/r#1");
+    assert!(held.starts_with("o/r is not switched on"), "{held}");
+    assert_eq!(why(&ledger, "o/s#1"), "");
+    assert_consistent(&path);
+}
+
+#[test]
+fn ready_prs_at_the_cap_hold_their_repo_until_one_merges() {
+    let (_dir, path, ledger) = ledger();
+    limit(&ledger, None, 9);
+    let on = ledger.queue_on(&actor("q"), "o/r".into(), "/checkout", 1, false);
+    on.unwrap().unwrap();
+    let id = create(&ledger, "o/r#1");
+    claim(&ledger, id);
+    let opened = UpdateInput {
+        pr_ref: Some("o/r#10".into()),
+        ..UpdateInput::default()
+    };
+    let updated = ledger.work_update(&actor("w"), id, &opened, None, None, false);
+    updated.unwrap().unwrap();
+    for key in ["o/r#2", "o/r#3", "o/s#1"] {
+        add(&ledger, key, &[]).unwrap();
+    }
+    assert_eq!(why(&ledger, "o/r#2"), "");
+
+    let ready = ledger.work_ready(&actor("owner"), id, Some(true), None, None, false);
+    ready.unwrap().unwrap();
+    let full = "its ready PRs are at the cap of 1";
+    assert_eq!(why(&ledger, "o/r#2"), full);
+    assert_eq!(why(&ledger, "o/r#3"), full);
+    assert_eq!(why(&ledger, "o/s#1"), "");
+    let stops = ledger.queue().unwrap().stops;
+    let one = Stop {
+        repo: Some("o/r".into()),
+        key: None,
+        why: full.into(),
+    };
+    assert_eq!(stops, [one]);
+
+    merge(&ledger, id, "o/r#10");
+    assert_eq!(why(&ledger, "o/r#2"), "");
+    assert_eq!(ledger.queue().unwrap().stops, []);
     assert_consistent(&path);
 }

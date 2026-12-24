@@ -67,6 +67,9 @@ kinds! {
     QueueMoved => "queue.moved",
     QueueRemoved => "queue.removed",
     QueueLimited => "queue.limited",
+    QueueSwitched => "queue.switched",
+    QueueStarted => "queue.started",
+    QueueFailed => "queue.failed",
 }
 
 impl EventKind {

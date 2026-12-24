@@ -1,8 +1,9 @@
 //! The work queue: one ordered list of issues from every repo, and how many
 //! lanes may run at once. An item leaves when a lane of its key is claimed.
-//! Nothing here starts a lane.
+//! `queue run` starts the ones that wait for nothing.
 
 use std::collections::{BTreeMap, HashMap};
+use std::convert::Infallible;
 
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use serde::Serialize;
@@ -13,11 +14,14 @@ use crate::ledger::{
     Actor, Checked, Event, EventKind, Ledger, LedgerError, Mutation, Payload, Refusal,
     check_schema, exists,
 };
-use crate::spec::slice::KEY_LANES;
+use crate::spec::slice::{KEY_LANES, SPEC_FOR_KEY};
 use crate::work::{issue_key_ok, pr_ref_ok, repo_refusal, repo_slug_ok};
 
 /// The CLIs a lane may run in (`queue add --agent`).
 pub const AGENTS: &[&str] = &["claude", "codex", "cursor"];
+
+/// The failed starts after which an item waits for someone.
+const TRIES: u32 = 2;
 
 #[derive(Clone, Debug, Default)]
 pub struct QueueAdd {
@@ -40,6 +44,11 @@ pub struct QueueItem {
     pub agent: Option<String>,
     pub after: Vec<String>,
     pub added_at: String,
+    /// The parent key of the spec that has a slice for it.
+    pub spec: Option<String>,
+    /// Starts that failed, and why the last one did.
+    pub failed: u32,
+    pub error: Option<String>,
     /// Why it may not start now, None when it may.
     pub waiting: Option<String>,
 }
@@ -62,12 +71,48 @@ pub struct Limits {
     pub repos: BTreeMap<String, u32>,
 }
 
+/// A repo `queue run` may start lanes in.
+#[derive(Clone, Debug, Serialize)]
+pub struct QueueRepo {
+    pub path: String,
+    /// With this many ready PRs nothing more starts in it.
+    pub ready_cap: u32,
+    pub ready: u32,
+}
+
+/// What keeps `queue run` from starting something until someone acts.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Stop {
+    /// The repo at its cap, or the item's.
+    pub repo: Option<String>,
+    /// The item whose start failed, or the claimed lane's that has not worked since.
+    pub key: Option<String>,
+    pub why: String,
+}
+
 #[derive(Clone, Debug, Serialize)]
 pub struct Queue {
     /// In queue order.
     pub items: Vec<QueueItem>,
     pub running: Vec<Running>,
     pub limits: Limits,
+    /// The repos switched on, by `owner/name`, lowercased.
+    pub repos: BTreeMap<String, QueueRepo>,
+    pub paused: bool,
+    /// Why the last run could start nothing at all, until one starts a lane.
+    pub stopped: Option<String>,
+    /// Each stop once, however many items or runs it holds.
+    pub stops: Vec<Stop>,
+}
+
+/// What `spawn` made of an item.
+#[derive(Clone, Debug)]
+pub enum Spawned {
+    /// It says it started a lane, and why where it did.
+    Started(String),
+    /// It ran and started none.
+    Nothing(String),
+    Failed(String),
 }
 
 const MERGED: &str = "EXISTS (SELECT 1 FROM events WHERE lane_id = lanes.id AND kind = 'pr.merged'
@@ -118,6 +163,69 @@ impl Ledger {
         self.queue_write(actor, EventKind::QueueLimited, repo, fields, dry_run)
     }
 
+    /// Lets `queue run` start lanes in `repo`, whose checkout is at `path`,
+    /// while fewer than `ready_cap` of its PRs are ready.
+    pub fn queue_on(
+        &self,
+        actor: &Actor,
+        repo: String,
+        path: &str,
+        ready_cap: u32,
+        dry_run: bool,
+    ) -> Checked<Recorded> {
+        let fields = json!({ "on": true, "path": path, "ready_cap": ready_cap });
+        self.queue_write(actor, EventKind::QueueSwitched, Some(repo), fields, dry_run)
+    }
+
+    /// Switches `repo` off, or with none pauses (`on` false) or resumes the
+    /// whole queue.
+    pub fn queue_switch(
+        &self,
+        actor: &Actor,
+        repo: Option<String>,
+        on: bool,
+        dry_run: bool,
+    ) -> Checked<Recorded> {
+        let fields = json!({ "on": on });
+        self.queue_write(actor, EventKind::QueueSwitched, repo, fields, dry_run)
+    }
+
+    /// Nothing can start now, whichever item is next.
+    pub fn queue_stop(&self, actor: &Actor, why: &str) -> Checked<Recorded> {
+        let fields = json!({ "why": why });
+        self.queue_write(actor, EventKind::QueueFailed, None, fields, false)
+    }
+
+    /// Records what became of `item`'s start. The ledger decides whether a
+    /// lane started: one of its key is claimed. A lane that is there though
+    /// `spawn` started nothing is someone else's, a conflict.
+    pub fn queue_start(
+        &self,
+        actor: &Actor,
+        item: &QueueItem,
+        spawned: Spawned,
+    ) -> Checked<Recorded> {
+        let mut lane = None;
+        let plan = |conn: &Connection, _: &str| {
+            lane = open_lane(conn, &item.key)?.map(|(id, _)| id);
+            let (kind, why) = match (spawned, lane) {
+                (Spawned::Started(why), Some(_)) => (EventKind::QueueStarted, why),
+                (Spawned::Nothing(_), Some(id)) => {
+                    return conflict(format!("{} is started: work item {id}", item.key));
+                }
+                (Spawned::Started(_), None) => (
+                    EventKind::QueueFailed,
+                    "spawn said it started, but no lane was claimed".into(),
+                ),
+                (Spawned::Nothing(why) | Spawned::Failed(why), _) => (EventKind::QueueFailed, why),
+            };
+            let fields = json!({ "key": item.key, "work_id": lane, "why": why });
+            queue_event(kind, Some(item.repo.clone()), fields)
+        };
+        let (applied, _) = self.apply_planned(actor, None, None, false, plan, |_, _, _| Ok(()))?;
+        Ok(recorded(applied, lane))
+    }
+
     fn queue_write(
         &self,
         actor: &Actor,
@@ -126,18 +234,7 @@ impl Ledger {
         fields: Value,
         dry_run: bool,
     ) -> Checked<Recorded> {
-        let payload = Payload {
-            repo,
-            rest: serde_json::from_value(fields).map_err(std::io::Error::other)?,
-            ..Payload::default()
-        };
-        let event = Mutation::Event {
-            kind,
-            lane_id: None,
-            spec_id: None,
-            payload,
-        };
-        let plan = |_: &Connection, _: &str| Ok(Ok(event));
+        let plan = |_: &Connection, _: &str| queue_event(kind, repo, fields);
         let (applied, _) =
             self.apply_planned(actor, None, None, dry_run, plan, |_, _, _| Ok(()))?;
         Ok(recorded(applied, None))
@@ -171,10 +268,13 @@ impl Ledger {
                 })
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
+        let spec = SPEC_FOR_KEY.replace("?1", "queue_items.key");
         let mut items = tx
-            .prepare(
-                "SELECT key, repo, label, agent, after_json, added_at FROM queue_items ORDER BY pos",
-            )?
+            .prepare(&format!(
+                "SELECT key, repo, label, agent, after_json, added_at, failed, error,
+                   (SELECT external_key FROM specs WHERE id = ({spec}))
+                 FROM queue_items ORDER BY pos"
+            ))?
             .query_map([], |r| {
                 let after: String = r.get(4)?;
                 Ok(QueueItem {
@@ -190,11 +290,58 @@ impl Ledger {
                         )
                     })?,
                     added_at: r.get(5)?,
+                    failed: r.get(6)?,
+                    error: r.get(7)?,
+                    spec: r.get(8)?,
                     waiting: None,
                 })
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
 
+        let stop = |kind: &str| -> Result<Option<String>, LedgerError> {
+            let sql = "SELECT why FROM queue_stops WHERE kind = ?1";
+            Ok(tx.query_row(sql, [kind], |r| r.get(0)).optional()?)
+        };
+        let (paused, stopped) = (stop("paused")?.is_some(), stop("start")?);
+        let mut repos = tx
+            .prepare("SELECT lower(repo), path, ready_cap FROM queue_repos")?
+            .query_map([], |r| {
+                let repo = QueueRepo {
+                    path: r.get(1)?,
+                    ready_cap: r.get(2)?,
+                    ready: 0,
+                };
+                Ok((r.get(0)?, repo))
+            })?
+            .collect::<rusqlite::Result<BTreeMap<String, _>>>()?;
+        let Ok(()) = self.work_board_each(&self.now()?, |b| {
+            let lane = running.iter().find(|r| r.work_id == b.item.id);
+            if let Some(repo) = lane.and_then(|r| r.repo.as_ref())
+                && b.ready
+                && b.item.pr_ref.is_some()
+                && let Some(repo) = repos.get_mut(&repo.to_lowercase())
+            {
+                repo.ready += 1;
+            }
+            Ok::<_, Infallible>(())
+        })?;
+
+        let mut stops = tx
+            .prepare(
+                "SELECT l.id, l.source_id, l.repo_slug, json_extract(e.payload_json, '$.why')
+                 FROM lanes l JOIN events e ON e.kind = 'queue.failed'
+                   AND json_extract(e.payload_json, '$.work_id') = l.id AND e.at >= l.claimed_at
+                 WHERE l.status = 'claimed' GROUP BY l.id",
+            )?
+            .query_map([], |r| {
+                let (id, why): (i64, String) = (r.get(0)?, r.get(3)?);
+                Ok(Stop {
+                    key: r.get(1)?,
+                    repo: r.get(2)?,
+                    why: format!("spawn failed after work item {id} was claimed: {why}"),
+                })
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
         let mut total = running.len();
         let mut in_repo: HashMap<String, usize> = HashMap::new();
         for repo in running.iter().filter_map(|r| r.repo.as_ref()) {
@@ -207,7 +354,39 @@ impl Ledger {
                 why = why.or(uncleared(&tx, key)?.map(|w| format!("after {key}: {w}")));
             }
             let repo_limit = limits.repos.get(&item.repo.to_lowercase());
+            let mut needs = |repo: &str, key: Option<&str>, why: String| {
+                let stop = Stop {
+                    repo: Some(repo.into()),
+                    key: key.map(String::from),
+                    why: why.clone(),
+                };
+                if !stops.contains(&stop) {
+                    stops.push(stop);
+                }
+                why
+            };
+            let on = repos.get_key_value(&item.repo.to_lowercase());
             item.waiting = why
+                .or_else(|| {
+                    let error = item.error.as_ref().filter(|_| item.failed >= TRIES)?;
+                    let why = format!(
+                        "its start failed {} times: {error} (to try again: queue remove, then queue add)",
+                        item.failed
+                    );
+                    Some(needs(&item.repo, Some(&item.key), why))
+                })
+                .or_else(|| match on {
+                    None => Some(format!(
+                        "{} is not switched on: `chaperone queue on <its checkout>`",
+                        item.repo
+                    )),
+                    Some((repo, on)) if on.ready >= on.ready_cap => {
+                        let why = format!("its ready PRs are at the cap of {}", on.ready_cap);
+                        Some(needs(repo, None, why))
+                    }
+                    Some(_) => None,
+                })
+                .or_else(|| paused.then(|| "paused: `chaperone queue resume`".into()))
                 .or_else(|| match repo_limit {
                     Some(&n) if *here >= n as usize => {
                         Some(format!("{} is at its limit of {n}", item.repo))
@@ -226,12 +405,54 @@ impl Ledger {
                 total += 1;
             }
         }
+        if let Some(why) = &stopped
+            && items.iter().any(|i| i.waiting.is_none())
+        {
+            let why = why.clone();
+            stops.insert(
+                0,
+                Stop {
+                    repo: None,
+                    key: None,
+                    why,
+                },
+            );
+        }
         Ok(Queue {
             items,
             running,
             limits,
+            repos,
+            paused,
+            stopped,
+            stops,
         })
     }
+}
+
+fn queue_event(kind: EventKind, repo: Option<String>, fields: Value) -> Checked<Mutation> {
+    let payload = Payload {
+        repo,
+        rest: serde_json::from_value(fields).map_err(std::io::Error::other)?,
+        ..Payload::default()
+    };
+    Ok(Ok(Mutation::Event {
+        kind,
+        lane_id: None,
+        spec_id: None,
+        payload,
+    }))
+}
+
+/// The lane of `key` that is past `queued` and open, and its status.
+fn open_lane(conn: &Connection, key: &str) -> Result<Option<(i64, String)>, LedgerError> {
+    let sql = format!(
+        "SELECT id, status FROM lanes WHERE {KEY_LANES}
+           AND status NOT IN ('queued', 'done', 'cancelled')"
+    );
+    Ok(conn
+        .query_row(&sql, [key], |r| Ok((r.get(0)?, r.get(1)?)))
+        .optional()?)
 }
 
 /// Why blocker `key` still holds: it clears once it has a work item and
@@ -268,6 +489,13 @@ fn invalid<T>(message: String) -> Checked<T> {
     Ok(Err(Refusal::InvalidInput(message)))
 }
 
+fn conflict<T>(message: String) -> Checked<T> {
+    Ok(Err(Refusal::Conflict {
+        entity: "queue item",
+        message,
+    }))
+}
+
 /// A tracker key is stored uppercase, as `work create` stores a Linear one.
 fn parse_key(raw: &str) -> Result<String, Refusal> {
     let (raw, upper) = (raw.trim(), raw.trim().to_uppercase());
@@ -298,6 +526,12 @@ pub(crate) fn guard(conn: &Connection, event: &Event) -> Checked<()> {
         }
         return Ok(Ok(()));
     }
+    if matches!(
+        event.kind,
+        EventKind::QueueSwitched | EventKind::QueueStarted | EventKind::QueueFailed
+    ) {
+        return Ok(Ok(()));
+    }
     let Some(key) = text("key") else {
         return invalid(format!("{} needs a key", event.kind));
     };
@@ -319,26 +553,10 @@ pub(crate) fn guard(conn: &Connection, event: &Event) -> Checked<()> {
     if text("label").is_some_and(|l| !one_line(l)) {
         return invalid("--label is one non-blank line".into());
     }
-    let conflict = |message| {
-        Ok(Err(Refusal::Conflict {
-            entity: "queue item",
-            message,
-        }))
-    };
     if queued(conn, key)? {
         return conflict(format!("{key} is in the queue already"));
     }
-    let open: Option<(i64, String)> = conn
-        .query_row(
-            &format!(
-                "SELECT id, status FROM lanes WHERE {KEY_LANES}
-                   AND status NOT IN ('queued', 'done', 'cancelled')"
-            ),
-            [key],
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        )
-        .optional()?;
-    if let Some((id, status)) = open {
+    if let Some((id, status)) = open_lane(conn, key)? {
         return conflict(format!("{key} is started: work item {id} is {status}"));
     }
     let circular = exists(
@@ -363,7 +581,7 @@ pub(crate) fn fold(conn: &Connection, e: &Event) -> Result<(), LedgerError> {
     match e.kind {
         EventKind::QueueAdded => {
             conn.execute(
-                "INSERT INTO queue_items
+                "INSERT INTO queue_items (key, pos, repo, label, agent, after_json, added_at)
                  SELECT ?1, coalesce(max(pos), 0) + 1, ?2, ?3, ?4, ?5, ?6 FROM queue_items",
                 params![
                     key,
@@ -390,6 +608,41 @@ pub(crate) fn fold(conn: &Connection, e: &Event) -> Result<(), LedgerError> {
         }
         EventKind::QueueRemoved => {
             conn.execute("DELETE FROM queue_items WHERE key = ?1", [key])?;
+        }
+        EventKind::QueueSwitched => match (&p.repo, p.rest["on"] == true) {
+            (Some(repo), true) => {
+                conn.execute(
+                    "INSERT OR REPLACE INTO queue_repos VALUES (?1, ?2, ?3)",
+                    params![repo, text("path"), p.rest["ready_cap"].as_i64()],
+                )?;
+            }
+            (Some(repo), false) => {
+                conn.execute("DELETE FROM queue_repos WHERE repo = ?1", [repo])?;
+            }
+            (None, true) => {
+                conn.execute("DELETE FROM queue_stops WHERE kind = 'paused'", [])?;
+            }
+            (None, false) => {
+                conn.execute(
+                    "INSERT OR REPLACE INTO queue_stops VALUES ('paused', '', ?1)",
+                    [&e.at],
+                )?;
+            }
+        },
+        EventKind::QueueStarted => {
+            conn.execute("DELETE FROM queue_stops WHERE kind = 'start'", [])?;
+        }
+        EventKind::QueueFailed if key.is_some() => {
+            conn.execute(
+                "UPDATE queue_items SET failed = failed + 1, error = ?2 WHERE key = ?1",
+                params![key, text("why")],
+            )?;
+        }
+        EventKind::QueueFailed => {
+            conn.execute(
+                "INSERT OR REPLACE INTO queue_stops VALUES ('start', ?1, ?2)",
+                params![text("why"), e.at],
+            )?;
         }
         _ => {
             conn.execute(

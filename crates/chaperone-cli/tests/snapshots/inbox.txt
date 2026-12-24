@@ -1,4 +1,4 @@
-What needs you, across repos, one line each: open questions, answers their lane has not read yet, lanes ready to merge, then lanes blocked or stopped. From the ledger alone. Read-only
+What needs you, across repos, one line each: open questions, answers their lane has not read yet, lanes ready to merge, lanes blocked or stopped, then what `queue run` does not start until you act. From the ledger alone. Read-only
 
 Usage: chaperone inbox [OPTIONS]
 

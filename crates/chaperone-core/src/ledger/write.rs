@@ -468,7 +468,8 @@ fn guard(tx: &Transaction, event: &mut Event) -> Checked<()> {
                 ));
             }
         }
-        QueueAdded | QueueMoved | QueueRemoved | QueueLimited => {
+        QueueAdded | QueueMoved | QueueRemoved | QueueLimited | QueueSwitched | QueueStarted
+        | QueueFailed => {
             check!(queue::guard(tx, event));
         }
         _ => {

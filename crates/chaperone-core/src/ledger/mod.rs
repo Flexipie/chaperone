@@ -54,6 +54,7 @@ pub(crate) const MIGRATIONS: &[Migration] = &[
     ),
     (include_str!("../../migrations/0007_escapes.sql"), None),
     (include_str!("../../migrations/0008_queue.sql"), None),
+    (include_str!("../../migrations/0009_queue_run.sql"), None),
 ];
 
 pub const SCHEMA_VERSION: i64 = MIGRATIONS.len() as i64;
@@ -298,17 +299,31 @@ fn probe(path: &Path) -> Result<Option<(i64, bool, i64)>, LedgerError> {
 /// until the file is dropped (or the process ends), as `migrate` holds its
 /// own. Taken without waiting: a run already holding it is a conflict.
 pub fn lock_lane(ledger: &Path, lane: i64) -> Result<Result<File, Refusal>, LedgerError> {
+    let held = Refusal::Conflict {
+        entity: "work item",
+        message: format!("lane {lane} has a check run in progress; wait for it to end"),
+    };
+    try_lock(&lock_path(ledger, &format!(".lane-{lane}.lock")), held)
+}
+
+/// [`lock_lane`] for the one `queue run` at a time on the ledger.
+pub fn lock_queue(ledger: &Path) -> Result<Result<File, Refusal>, LedgerError> {
+    let held = Refusal::Conflict {
+        entity: "queue",
+        message: "another queue run is starting lanes".into(),
+    };
+    try_lock(&lock_path(ledger, ".queue.lock"), held)
+}
+
+fn try_lock(path: &Path, held: Refusal) -> Result<Result<File, Refusal>, LedgerError> {
     let lock = File::options()
         .create(true)
         .truncate(false)
         .write(true)
-        .open(lock_path(ledger, &format!(".lane-{lane}.lock")))?;
+        .open(path)?;
     match lock.try_lock() {
         Ok(()) => Ok(Ok(lock)),
-        Err(std::fs::TryLockError::WouldBlock) => Ok(Err(Refusal::Conflict {
-            entity: "work item",
-            message: format!("lane {lane} has a check run in progress; wait for it to end"),
-        })),
+        Err(std::fs::TryLockError::WouldBlock) => Ok(Err(held)),
         Err(std::fs::TryLockError::Error(e)) => Err(e.into()),
     }
 }
