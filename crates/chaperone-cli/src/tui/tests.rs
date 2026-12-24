@@ -23,6 +23,11 @@ fn question(work: i64, text: &str) -> Value {
         "asked_at": "2026-01-01T00:00:00.000Z"})
 }
 
+fn ready(work: i64) -> Value {
+    json!({"group": "ready", "state": "ready", "work_id": work, "key": format!("o/r#{work}"),
+        "repo": "o/r", "title": "t", "pr": "o/r#9"})
+}
+
 fn app(inbox: Vec<Value>, lanes: Vec<Value>) -> App {
     let mut app = App::default();
     let page = None;
@@ -115,7 +120,7 @@ fn a_question_answered_elsewhere_keeps_the_typed_text_and_shows_the_first_answer
         .question_answer(&first, None, id, "theirs")
         .unwrap()
         .unwrap();
-    app.done(job.run(&db, &owner(), false));
+    app.done(false, job.run(&db, &owner(), false));
     let shown = screen(&mut app, 100, 40).join("\n");
     assert!(shown.contains("theirs"), "{shown}");
     assert!(shown.contains("❯ mine"), "{shown}");
@@ -255,11 +260,9 @@ fn control_characters_from_a_lane_never_reach_the_terminal() {
 
 #[test]
 fn a_merge_needs_its_confirm_key_and_names_the_commit_shown() {
-    let ready = json!({"group": "ready", "state": "ready", "work_id": 1, "key": "o/r#1",
-        "repo": "o/r", "title": "t", "pr": "o/r#9"});
     let mut held = lane(1, "t", "idle");
     held["handoff"] = json!({"handoff": {"commit": "abc1234def"}});
-    let mut app = app(vec![ready], vec![held]);
+    let mut app = app(vec![ready(1)], vec![held]);
     assert_eq!(press(&mut app, KeyCode::Char('m')), None);
     assert!(screen(&mut app, 80, 24).join("").contains("abc1234"));
     assert_eq!(press(&mut app, KeyCode::Enter), None);
@@ -335,4 +338,58 @@ fn a_long_inbox_row_takes_a_second_line_only_where_there_is_room() {
         .iter()
         .find(|(area, _)| area.contains((5, at).into()));
     assert_eq!(hit.map(|h| h.1), Some(Act::Row(1)));
+}
+
+#[test]
+fn a_late_jump_never_ends_a_running_merge() {
+    let mut app = app(vec![ready(1)], vec![lane(1, "t", "idle")]);
+    press(&mut app, KeyCode::Char('m'));
+    press(&mut app, KeyCode::Char('y'));
+    app.done(true, Err("no answer in 10s".into()));
+    assert!(app.busy && app.error.is_none());
+    app.done(true, Ok("Herdr shows its terminal".into()));
+    assert!(app.busy && matches!(app.dialog, Some(Dialog::Merge { .. })));
+}
+
+#[test]
+fn a_ready_lane_with_a_question_merges_from_its_page() {
+    let mut asked = question(1, "for the orchestrator?");
+    asked["to"] = json!("orchestrator");
+    let mut app = app(vec![asked, ready(1)], vec![lane(1, "t", "idle")]);
+    app.page = Some(1);
+    press(&mut app, KeyCode::Char('m'));
+    assert!(matches!(app.dialog, Some(Dialog::Merge { .. })));
+}
+
+#[test]
+fn a_long_merge_case_hides_neither_the_commit_nor_the_warning() {
+    let mut held = lane(1, "t", "idle");
+    held["handoff"] = json!({"handoff": {"commit": "abc1234def",
+        "brief": {"merge_case": "word ".repeat(400), "check_by_hand": ["the last check"]}}});
+    let mut app = app(vec![ready(1)], vec![held]);
+    press(&mut app, KeyCode::Char('m'));
+    let shown = screen(&mut app, 80, 24).join("");
+    for part in ["abc1234", "cannot be undone", "↓ more"] {
+        assert!(shown.contains(part), "no {part}");
+    }
+    for _ in 0..30 {
+        press(&mut app, KeyCode::Down);
+        screen(&mut app, 80, 24);
+    }
+    assert!(screen(&mut app, 80, 24).join("").contains("the last check"));
+}
+
+#[test]
+fn a_queue_stop_names_its_repo_or_the_queue() {
+    let stop = |repo: Value, why: &str| json!({"group": "queue", "state": "not starting", "repo": repo, "key": null, "why": why});
+    let stops = vec![
+        stop(json!("o/shop"), "at the cap"),
+        stop(json!(null), "no agent"),
+    ];
+    let shown = screen(&mut app(stops, vec![]), 120, 24).join("\n");
+    assert!(
+        shown.contains("! shop") && shown.contains("! queue"),
+        "{shown}"
+    );
+    assert!(!shown.contains("null"), "{shown}");
 }

@@ -21,6 +21,7 @@ struct Ui<'a> {
     theme: &'a Theme,
     mouse: Position,
     hits: Vec<(Rect, Act)>,
+    dialog_top: usize,
 }
 
 enum Entry {
@@ -38,6 +39,7 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
         theme: &app.theme,
         mouse: app.mouse,
         hits: Vec::new(),
+        dialog_top: app.dialog_top,
     };
     let row = |y: u16| {
         Rect {
@@ -93,8 +95,8 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
         ui.buf.set_style(area, DIM);
         cursor = ui.dialog(app, dialog, area);
     }
-    let hits = ui.hits;
-    (app.hits, app.top, app.page_top) = (hits, top, page_top);
+    (app.dialog_top, app.hits) = (ui.dialog_top, ui.hits);
+    (app.top, app.page_top) = (top, page_top);
     (app.follow, app.height) = (false, body.height.into());
     if let Some(at) = cursor {
         frame.set_cursor_position(at);
@@ -409,7 +411,10 @@ impl Ui<'_> {
         let lane = row["work_id"].as_i64().and_then(|w| app.lane(w));
         let brief = lane.map_or(&Value::Null, |l| &l["handoff"]["handoff"]["brief"]);
         let mut out = Prose::new(width);
-        if app.page.is_none() {
+        if row["group"] == "queue" {
+            out.field("Repo", str(row, "repo"));
+            out.field("Task", str(row, "key"));
+        } else if app.page.is_none() {
             let title = lane.map_or(str(row, "title"), |l| str(l, "title"));
             out.field("Lane", &format!("{}  {title}", key(row)));
         }
@@ -435,6 +440,7 @@ impl Ui<'_> {
                 out.field("Why safe", str(brief, "merge_case"));
                 out.list("By hand", &brief["check_by_hand"]);
             }
+            "queue" => out.strong("Not started", str(row, "why")),
             _ => {
                 out.strong(state_name(row), str(row, "why"));
                 let next = lane.map_or("", |l| str(l, "next_action"));
@@ -605,10 +611,14 @@ impl Ui<'_> {
         if side.is_none() {
             facts(&mut out, story, lane);
         }
-        if let Some(row) = waiting {
-            let lines = self.item(app, row, width);
+        if waiting.is_some() {
             out.head("Waits for you");
-            out.0.extend(lines);
+        }
+        for (i, row) in app.asks_of(work).enumerate() {
+            if i > 0 {
+                out.gap();
+            }
+            out.0.extend(self.item(app, row, width));
         }
         prose(&mut out, story);
         if side.is_none() {
@@ -705,13 +715,12 @@ impl Ui<'_> {
                 }
                 Dialog::Merge { row, lane } => {
                     let handoff = &lane["handoff"]["handoff"];
-                    out.0.extend(self.item(app, row, inner));
-                    out.field("Commit", short(str(handoff, "commit")));
-                    out.gap();
                     out.strong(
                         "",
                         "This squash-merges the PR on GitHub. It cannot be undone.",
                     );
+                    out.field("Commit", short(str(handoff, "commit")));
+                    out.0.extend(self.item(app, row, inner));
                     (
                         format!("Merge {}?", str(row, "pr")),
                         &[(Act::Confirm, "y", "merge"), (Act::Cancel, "esc", "cancel")],
@@ -743,13 +752,23 @@ impl Ui<'_> {
             height: body.height.saturating_sub(2),
             ..body
         };
-        let top = if field.is_some() || app.error.is_some() {
+        let top = if field.is_some() {
             usize::MAX
         } else {
-            0
+            self.dialog_top
         };
-        let top = top.min(out.0.len().saturating_sub(text.height.into()));
+        let end = out.0.len().saturating_sub(text.height.into());
+        let top = top.min(end);
+        self.dialog_top = top;
         self.text(text, &out.0, top);
+        if top < end {
+            let y = body.bottom().saturating_sub(2);
+            let more = Span::styled("↓ more", DIM);
+            self.line(
+                Rect::new(body.x, y, body.width, 1).intersection(body),
+                vec![more],
+            );
+        }
         let foot = Rect {
             y: body.bottom().saturating_sub(1),
             height: body.height.min(1),
@@ -986,7 +1005,7 @@ fn state(waiting: Option<&Value>, lane: Option<&Value>, frame: usize) -> (&'stat
     match waiting.map(|r| (str(r, "group"), needs_owner(r))) {
         Some(("question", true)) => ("?", BOLD.fg(NEEDS)),
         Some(("ready", _)) => ("✓", BOLD.fg(GOOD)),
-        Some(("blocked", _)) => ("!", BOLD.fg(BAD)),
+        Some(("blocked" | "queue", _)) => ("!", BOLD.fg(BAD)),
         _ if agent == "working" => (spinner(frame), Style::new().fg(ACCENT)),
         Some(_) => ("?", DIM),
         None => ("○", DIM),
@@ -1007,6 +1026,7 @@ fn group(row: &Value) -> &'static str {
         ("question", "open") => "Questions",
         ("question", _) => "Answered, not yet read",
         ("ready", _) => "Ready to merge",
+        ("queue", _) => "Queue stopped",
         _ => "Stuck",
     }
 }
@@ -1074,7 +1094,11 @@ fn grouped(rows: &[&Value], name: impl Fn(&Value) -> String) -> Vec<Entry> {
 
 /// `chaperone#490` for `Flexipie/chaperone#490`, a tracker key as it is.
 fn key_of(row: &Value) -> String {
-    let key = str(row, "key");
+    let key = match (str(row, "key"), str(row, "repo")) {
+        ("", "") if row["group"] == "queue" => "queue",
+        ("", repo) if row["group"] == "queue" => repo,
+        (key, _) => key,
+    };
     match key.rsplit_once('/') {
         Some((_, name)) => name.into(),
         None if key.is_empty() => format!("work {}", row["work_id"]),

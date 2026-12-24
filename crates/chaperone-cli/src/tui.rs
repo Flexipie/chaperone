@@ -33,7 +33,11 @@ const SPINNER_TURN: Duration = Duration::from_millis(120);
 enum Msg {
     Input(std::io::Result<Event>),
     Data(Box<Result<Snapshot, String>>),
-    Done(Result<String, String>),
+    Machine(String),
+    Done {
+        jump: bool,
+        result: Result<String, String>,
+    },
 }
 
 pub fn run(db: &Path, read_only: bool) -> Result<Outcome, CliError> {
@@ -71,6 +75,8 @@ fn show(
     });
     let agents = want.clone();
     thread::spawn(move || data::follow_agents(|a| agents.send(Want::Agents(a)).is_ok()));
+    let machine = tx.clone();
+    thread::spawn(move || machine.send(Msg::Machine(data::machine())));
     let input = tx.clone();
     thread::spawn(move || {
         loop {
@@ -83,7 +89,11 @@ fn show(
     });
     let act = |job: data::Job| {
         let (tx, db) = (tx.clone(), db.to_path_buf());
-        thread::spawn(move || tx.send(Msg::Done(job.run(&db, &ActorArgs::default(), read_only))));
+        let jump = matches!(job, data::Job::Jump { .. });
+        thread::spawn(move || {
+            let result = job.run(&db, &ActorArgs::default(), read_only);
+            tx.send(Msg::Done { jump, result })
+        });
     };
     drive(terminal, &rx, &want, act)
 }
@@ -95,7 +105,6 @@ fn drive(
     act: impl Fn(data::Job),
 ) -> std::io::Result<()> {
     let (mut app, start) = (App::default(), Instant::now());
-    app.machine = data::machine();
     while !app.quit {
         app.frame = (start.elapsed().as_millis() / SPINNER_TURN.as_millis()) as usize;
         terminal.draw(|f| view::draw(f, &mut app))?;
@@ -110,7 +119,8 @@ fn drive(
             match msg {
                 Msg::Input(event) => app.on(event?).into_iter().for_each(&act),
                 Msg::Data(data) => app.load(*data),
-                Msg::Done(done) => app.done(done),
+                Msg::Machine(name) => app.machine = name,
+                Msg::Done { jump, result } => app.done(jump, result),
             }
             if app.page != page {
                 let _ = want.send(Want::Page(app.page));

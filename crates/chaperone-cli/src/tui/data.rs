@@ -156,10 +156,17 @@ impl Job {
                 let (ledger, actor) = (open("merge")?, owner.or_owner());
                 let out = checks::merge(&ledger, db, work, Some(head), None, None, &actor);
                 let out = one(out.map_err(said)?);
-                Ok(match out["merge_sha"].as_str() {
+                let mut said = match out["merge_sha"].as_str() {
                     Some(sha) => format!("Merged {} as {}", str(&out, "pr"), short(sha)),
                     None => format!("{} is in GitHub's merge queue", str(&out, "pr")),
-                })
+                };
+                if let Some(why) = out["tell_error"].as_str() {
+                    said += &format!(", but the lane was not told: {why}");
+                }
+                if let Some(why) = out["stop_error"].as_str() {
+                    said += &format!(", but its processes may still run: {why}");
+                }
+                Ok(said)
             }
             Job::Jump { pane, workspace } => {
                 let args = match &pane {

@@ -178,6 +178,7 @@ pub struct App {
     pub typing: bool,
     pub repo: Option<String>,
     pub dialog: Option<Dialog>,
+    pub dialog_top: usize,
     pub busy: bool,
     pub error: Option<String>,
     pub toast: Option<(Result<String, String>, Instant)>,
@@ -190,8 +191,8 @@ pub struct App {
     pub machine: String,
 }
 
-fn identity(row: &Value) -> (Option<i64>, Option<i64>) {
-    (row["work_id"].as_i64(), row["id"].as_i64())
+fn identity(row: &Value) -> [Value; 5] {
+    ["work_id", "id", "group", "repo", "key"].map(|f| row[f].clone())
 }
 
 pub fn repo_name(row: &Value) -> &str {
@@ -248,15 +249,27 @@ impl App {
         self.page.or_else(row)
     }
 
-    pub fn item(&self) -> Option<&Value> {
-        if self.page.is_none() && self.tab == Tab::Inbox {
-            return self.rows(Tab::Inbox).get(self.selected()).copied();
-        }
-        self.waiting(self.work()?)
+    /// The inbox row `act` acts on: the selected one, else any of its lane's.
+    fn item(&self, act: Act) -> Option<&Value> {
+        let (group, state) = match act {
+            Act::Merge => ("ready", "ready"),
+            _ => ("question", "open"),
+        };
+        let listed = self.page.is_none() && self.tab == Tab::Inbox;
+        let rows = || self.rows(Tab::Inbox).get(self.selected()).copied();
+        let selected = listed.then(rows).flatten();
+        let of_lane = self.work().into_iter().flat_map(|w| self.asks_of(w));
+        (selected.into_iter().chain(of_lane)).find(|r| r["group"] == group && r["state"] == state)
+    }
+
+    pub fn asks_of(&self, work: i64) -> impl Iterator<Item = &Value> {
+        let rows = self.all(Tab::Inbox).iter();
+        rows.filter(move |r| r["work_id"] == work)
     }
 
     pub fn waiting(&self, work: i64) -> Option<&Value> {
-        self.all(Tab::Inbox).iter().find(|r| r["work_id"] == work)
+        let owners = self.asks_of(work).find(|r| needs_owner(r));
+        owners.or_else(|| self.asks_of(work).next())
     }
 
     pub fn lane(&self, work: i64) -> Option<&Value> {
@@ -264,15 +277,10 @@ impl App {
     }
 
     pub fn offers(&self, act: Act) -> bool {
-        let is = |group: &str, state: &str| {
-            self.item()
-                .is_some_and(|r| r["group"] == group && r["state"] == state)
-        };
         match act {
             Act::Open => self.page.is_none() && self.work().is_some(),
             Act::Back => self.page.is_some() || self.filtered(),
-            Act::Answer => is("question", "open"),
-            Act::Merge => is("ready", "ready"),
+            Act::Answer | Act::Merge => self.item(act).is_some(),
             Act::Jump => self.work().is_some_and(|w| self.lane(w).is_some()),
             Act::Filter | Act::Repo => self.page.is_none(),
             _ => true,
@@ -315,17 +323,16 @@ impl App {
         }
     }
 
-    pub fn done(&mut self, done: Result<String, String>) {
-        let asked = std::mem::take(&mut self.busy);
-        match done {
-            Err(why) if asked && self.dialog.is_some() => self.error = Some(why),
-            done => {
-                if asked {
-                    self.dialog = None;
-                }
-                self.toast = Some((done, Instant::now()));
+    pub fn done(&mut self, jump: bool, result: Result<String, String>) {
+        if !jump {
+            self.busy = false;
+            if let Err(why) = result {
+                (self.error, self.dialog_top) = (Some(why), usize::MAX);
+                return;
             }
+            self.dialog = None;
         }
+        self.toast = Some((result, Instant::now()));
     }
 
     pub fn on(&mut self, event: Event) -> Option<Job> {
@@ -355,17 +362,16 @@ impl App {
     }
 
     fn wheel(&mut self, down: bool) -> Option<Job> {
-        if self.dialog.is_none() {
-            let top = match self.page {
-                Some(_) => &mut self.page_top,
-                None => &mut self.top[self.tab as usize],
-            };
-            *top = if down {
-                top.saturating_add(3)
-            } else {
-                top.saturating_sub(3)
-            };
-        }
+        let top = match (&self.dialog, self.page) {
+            (Some(_), _) => &mut self.dialog_top,
+            (None, Some(_)) => &mut self.page_top,
+            (None, None) => &mut self.top[self.tab as usize],
+        };
+        *top = if down {
+            top.saturating_add(3)
+        } else {
+            top.saturating_sub(3)
+        };
         None
     }
 
@@ -383,6 +389,8 @@ impl App {
                 return match key.code {
                     Char('y') => self.act(Act::Confirm),
                     Char('n' | 'q') | KeyCode::Esc => self.act(Act::Cancel),
+                    KeyCode::Up | Char('k') => self.wheel(false),
+                    KeyCode::Down | Char('j') => self.wheel(true),
                     _ => None,
                 };
             }
@@ -490,7 +498,7 @@ impl App {
             }
             Act::Filter => (self.typing, self.page) = (true, None),
             Act::Repo => self.next_repo(),
-            Act::Help => self.dialog = Some(Dialog::Help),
+            Act::Help => (self.dialog, self.dialog_top) = (Some(Dialog::Help), 0),
             Act::Quit => self.quit = true,
             Act::Answer | Act::Merge if !self.offers(act) => {
                 let none = if act == Act::Merge {
@@ -501,7 +509,7 @@ impl App {
                 self.toast = Some((Err(none.into()), Instant::now()));
             }
             Act::Answer => {
-                let row = self.item()?.clone();
+                let row = self.item(act)?.clone();
                 self.error = None;
                 self.dialog = Some(Dialog::Answer {
                     row,
@@ -511,9 +519,9 @@ impl App {
                 });
             }
             Act::Merge => {
-                let row = self.item()?.clone();
+                let row = self.item(act)?.clone();
                 let lane = self.lane(row["work_id"].as_i64()?)?.clone();
-                self.error = None;
+                (self.error, self.dialog_top) = (None, 0);
                 self.dialog = Some(Dialog::Merge { row, lane });
             }
             Act::Jump => {
