@@ -555,7 +555,7 @@ impl Ledger {
     ) -> Checked<Recorded> {
         if !one_line(note) {
             return invalid(format!(
-                "--reason is one non-blank line of at most {NOTE_CHARS} characters"
+                "the reason is one non-blank line of at most {NOTE_CHARS} characters"
             ));
         }
         if let Some(why) = self.lane_refusal(actor, work, check)? {

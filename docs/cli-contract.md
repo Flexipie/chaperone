@@ -1018,7 +1018,7 @@ when no complete review of the lane has run it. Alone it is a review with `verdi
 otherwise the newest complete harness review is carried to it (`carried_by` `after_review`, no
 session, its `verifier` row without rulings) with `code_lines_after_review`, the code lines added
 and removed to this one from the commit a session last reviewed (the newest complete harness review
-that is not an `after_review` carry) as `diff` counts code, after a merge of the base only in the
+that is neither an `after_review` carry nor one with `verdict_from`) as `diff` counts code, after a merge of the base only in the
 files the lane changes or changed at that commit; null when that commit is not an ancestor (after a rebase).
 `verify`'s note there says, on lean2, "fix what holds and verify, which rechecks the fix (<used> of
 <n> rechecks used)" before each recheck; on lean1 "one fix, then one recheck of it (rechecks)" before the recheck, and

@@ -453,8 +453,10 @@ pub fn open_threads(pr: &str) -> Result<(Vec<String>, Vec<String>), String> {
     if state != "OPEN" {
         return Ok((Vec::new(), Vec::new()));
     }
-    let mut people: Vec<_> = nodes.iter().filter_map(person_thread).collect();
-    people.extend(part(threads));
+    if let Some(unread) = part(threads) {
+        return Err(unread);
+    }
+    let people = nodes.iter().filter_map(person_thread).collect();
     Ok((people, nodes.iter().filter_map(bot_thread).collect()))
 }
 

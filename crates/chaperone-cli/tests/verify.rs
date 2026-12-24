@@ -3874,6 +3874,40 @@ fn a_required_review_reads_the_final_commit_alone_and_can_hold_it() {
 }
 
 #[test]
+fn a_required_review_an_older_binary_left_out_runs_on_the_same_commit() {
+    let carried = "json_set(payload_json, '$.carried_by', 'after_review', '$.carried_from', 1)";
+    let rechecked = "json_remove(payload_json, '$.lenses[0]')";
+    for (left, key) in [
+        (carried, "'carried'"),
+        (rechecked, "replace(idempotency_key, ':required', '')"),
+    ] {
+        let mut runs = tidied(json!([]), json!([]), json!([]));
+        let loss = says("# Review: loss", json!({"findings": []}));
+        runs.as_array_mut().unwrap().push(loss);
+        let lane = claimed_in("lean6", runs, &format!("{LOSS}[\"lib.rs\"]\n"));
+        lane.plan("1. do it\n");
+        for body in ["a\nb\n", "a\nb\nc\n"] {
+            commit_lib(&lane, body);
+            assert_eq!(smoked(&lane)["stopped"], Value::Null);
+        }
+        let conn = rusqlite::Connection::open(&lane.db).unwrap();
+        let sql = format!(
+            "UPDATE events SET idempotency_key = {key},
+               payload_json = json_remove({left}, '$.verdict_from')
+              WHERE payload_json->>'verdict_from' IS NOT NULL"
+        );
+        assert_eq!(conn.execute(&sql, []).unwrap(), 1);
+        for _ in 0..2 {
+            let out = smoked(&lane);
+            assert_eq!(out["stopped"], Value::Null, "{out}");
+            let asked = ["# Review and merge verdict", "# Recheck", "# Review: loss"];
+            assert_eq!(asked.map(|h| lane.prompts(h).len()), [1, 0, 3], "{left}");
+        }
+        assert_eq!(lane.handoff().0, 0);
+    }
+}
+
+#[test]
 fn lean5_has_no_tidy_step() {
     let nit = json!([{"severity": "nit", "title": "t", "body": "b", "path": "lib.rs", "line": 1,
         "kind": "comment"}]);

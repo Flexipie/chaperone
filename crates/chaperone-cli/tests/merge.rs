@@ -1420,7 +1420,9 @@ fn a_persons_open_thread_refuses_the_merge_unless_the_owner_says_why() {
     }
     let pr = json!({"state": "OPEN", "reviewThreads": {"totalCount": 101, "nodes": []}});
     lane.answers("threads.json", json!({"pullRequest": pr}));
-    lane.refused("felix", &MERGE, "only the first 0 of 101 were read");
+    for args in [&MERGE[..], &over] {
+        lane.refused("felix", args, "only the first 0 of 101 were read");
+    }
 
     lane.threads(&[asks("ana", false), asks("ben", true)]);
     lane.refused("felix", &MERGE, "unresolved on the PR: ana: why?; answer");

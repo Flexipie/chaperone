@@ -1873,14 +1873,22 @@ pub fn replay(
     if let Some(digest) = current_plan_answers(ledger.conn(), input.work)? {
         input.fields.insert("plan_answers".into(), json!(digest));
     }
+    let mut unread = false;
     if let Some(stored) = ledger.run_replay(&ledger.run_key(input)?)? {
-        return Ok(Ok(Some(stored)));
+        unread = !read_required(&stored.payload, plan);
+        if !unread {
+            return Ok(Ok(Some(stored)));
+        }
     }
     // An amend that kept the tree, or a clean merge that kept the lane's
     // diff, gets that complete review, not a new one: the lenses would only
     // word their findings anew.
     let complete = Some(("complete", rusqlite::types::Value::Integer(1)));
-    if let Some((newest, here)) = ledger.tree_stand(input, &complete)? {
+    let stand = ledger.tree_stand(input, &complete)?;
+    if let Some((newest, _)) = &stand {
+        unread = !read_required(&newest.payload, plan);
+    }
+    if let Some((newest, here)) = stand.filter(|_| !unread) {
         if let Some(here) = here {
             return Ok(Ok(Some(here)));
         }
@@ -1898,12 +1906,20 @@ pub fn replay(
     let (reviews, _) = fresh(ledger, input.work)?;
     let mut grant = None;
     if let Some(cap) = cap(ledger, input.work, plan)?
-        && reviews >= cap
+        && (unread || reviews >= cap)
     {
-        match extra(ledger, input.work)? {
+        let extra = match unread {
+            true => None,
+            false => extra(ledger, input.work)?,
+        };
+        match extra {
             Some(note) => grant = Some((cap + 1, note)),
             None if plan.verifier.is_none() => {
-                let from = match due(ledger.conn(), input.work, plan)? {
+                let due = match unread {
+                    true => None,
+                    false => due(ledger.conn(), input.work, plan)?,
+                };
+                let from = match due {
                     None if missing(ledger, input.work, plan, true)?.is_empty() => {
                         return after_review(ledger, actor, input, lines);
                     }
@@ -1966,6 +1982,18 @@ pub fn replay(
         }
     }
     Ok(Ok(None))
+}
+
+/// Whether each lens the repo requires read the commit of `stored`: before #532 one may not have.
+fn read_required(stored: &Payload, plan: &Plan<'_>) -> bool {
+    let rows = stored.rest.get("lenses").and_then(Value::as_array);
+    let ran = |p: &Planned<'_>| {
+        let ran = |l: &Value| l["lens"] == p.lens && l["ran"] == true;
+        rows.is_some_and(|rows| rows.iter().any(ran))
+    };
+    let carried = stored.rest.get("carried_by") == Some(&json!("after_review"));
+    let own = |p: &&Planned<'_>| p.lens != LEAN && backend::named(p.lens).is_none();
+    plan.verifier.is_some() || plan.lenses.iter().filter(own).all(|p| !carried && ran(p))
 }
 
 /// The lenses beside [`LEAN`] that no complete review of `work` ran as they are now: a fix or a
@@ -2677,7 +2705,11 @@ pub fn finish(
         f
     });
     input.findings = Some(Findings::List(found.collect()));
-    ledger.check_run(actor, &input)
+    let mut key = ledger.run_key(&input)?;
+    if input.fields.contains_key(VERDICT_FROM) {
+        key += ":required";
+    }
+    ledger.finish_run(actor, &input, true, &key)
 }
 
 /// One `usage.reported` for each run of session `l` that left a session
