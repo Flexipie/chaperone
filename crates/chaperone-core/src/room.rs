@@ -131,6 +131,14 @@ impl Kept {
             resets_at: last.resets_at.clone(),
         })
     }
+
+    /// Without a new read, a good reading says nothing past its reset.
+    fn last_full(&self, left: f64, model: Option<&str>) -> Option<Full> {
+        let (_, now) = now();
+        let reset = |f: &Full| f.resets_at.as_ref().is_some_and(|at| *at <= now);
+        let full = self.full(left, model);
+        full.filter(|f| self.error.is_some() || !reset(f))
+    }
 }
 
 impl Agent {
@@ -142,7 +150,7 @@ impl Agent {
         let path = dir.join(format!("{}.json", &id[..16]));
         let left = left.max(login.left);
         if !login.read {
-            return Kept::load(&path).full(left, model);
+            return Kept::load(&path).last_full(left, model);
         }
         let lock = std::fs::create_dir_all(&dir)
             .and_then(|()| File::create(path.with_extension("lock")))
@@ -171,15 +179,9 @@ fn save(path: &Path, kept: &Kept) -> io::Result<()> {
 pub fn full(home: &Path, left: f64) -> Vec<Full> {
     let files = std::fs::read_dir(home.join(DIR)).into_iter().flatten();
     let paths = files.flatten().map(|f| f.path());
-    let (_, now) = now();
     let mut all: Vec<Full> = paths
         .filter(|p| p.extension().is_some_and(|e| e == "json"))
-        .filter_map(|p| {
-            let kept = Kept::load(&p);
-            let full = kept.full(left, None)?;
-            let reset = full.resets_at.as_ref().is_some_and(|at| *at <= now);
-            (kept.error.is_some() || !reset).then_some(full)
-        })
+        .filter_map(|p| Kept::load(&p).last_full(left, None))
         .collect();
     all.sort_by(|a, b| a.login.cmp(&b.login));
     all

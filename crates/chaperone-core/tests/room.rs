@@ -37,6 +37,10 @@ impl Setup {
     }
 
     fn why(&self, left: f64, model: Option<&str>) -> Option<String> {
+        self.why_by(true, left, model)
+    }
+
+    fn why_by(&self, read: bool, left: f64, model: Option<&str>) -> Option<String> {
         let mut agent = Agent::new(
             self.dir.path().join("claude"),
             [("PATH".into(), "/usr/bin:/bin".into())],
@@ -46,7 +50,7 @@ impl Setup {
             name: Some("own".into()),
             home: self.dir.path().into(),
             left: 2.0,
-            read: true,
+            read,
         });
         agent.no_room(left, model).map(|f| f.why)
     }
@@ -149,6 +153,26 @@ fn a_reading_is_shared_and_ages_faster_near_the_limit() {
         s.why(0.0, None);
         assert_eq!(s.reads(), 2, "{used}");
     }
+}
+
+#[test]
+fn the_last_reading_alone_is_not_full_past_its_reset() {
+    let s = Setup::new();
+    s.usage(Some("98"), "");
+    s.why(0.0, None);
+    for (resets_at, error, full) in [
+        ("2999-01-01T00:00:00Z", Value::Null, true),
+        ("2026-01-01T00:00:00Z", Value::Null, false),
+        ("2026-01-01T00:00:00Z", json!("broken"), true),
+    ] {
+        let mut kept = s.kept();
+        kept["readings"][0]["windows"][0]["resets_at"] = json!(resets_at);
+        kept["error"] = error;
+        std::fs::write(s.file(), kept.to_string()).unwrap();
+        let why = s.why_by(false, 0.0, None);
+        assert_eq!(why.is_some(), full, "{kept}");
+    }
+    assert_eq!(s.reads(), 1);
 }
 
 #[test]
