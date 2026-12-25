@@ -687,3 +687,33 @@ fn clock_timed_writes_only_go_up() {
     let stale = update(21, Some("2999-01-01T00:00:00.019Z"), None);
     assert!(matches!(stale, Err(Refusal::Conflict { .. })), "{stale:?}");
 }
+
+#[test]
+fn a_ready_handoff_frees_the_lanes_place_in_the_queue_until_the_next_one() {
+    let lane = Lane::new();
+    let waits = || lane.ledger.queue().unwrap().lanes(None).waiting_for_merge;
+    let opened = UpdateInput {
+        pr_ref: Some("o/r#9".into()),
+        ..UpdateInput::default()
+    };
+    let opened = lane
+        .ledger
+        .work_update(&lane.lane, 1, &opened, None, Some(T1), false);
+    opened.unwrap().unwrap();
+    lane.stamps();
+    lane.smoke();
+    assert_eq!(waits(), 0);
+    lane.handoff("abc1234def", "review", Some(true)).unwrap();
+    assert_eq!(waits(), 1);
+    lane.handoff("abc1234def", "active", None).unwrap();
+    assert_eq!(waits(), 0);
+
+    let owner = pair("owner", "s3");
+    let ready = lane
+        .ledger
+        .work_ready(&owner, 1, Some(true), None, Some(T2), false);
+    ready.unwrap().unwrap();
+    assert_eq!(waits(), 1);
+    lane.handoff("abc1234def", "active", None).unwrap();
+    assert_eq!(waits(), 0, "marked ready by the owner, and back at work");
+}

@@ -209,16 +209,21 @@ fn read(ledger: &Ledger, repo: &str, others: &Others) -> Result<Brief, CliError>
         queued.push(format!("{}{label}  {waiting}", item.key));
     }
     let limit = |n: Option<&u32>| n.map_or("not set".into(), u32::to_string);
+    let counts = |of: Option<&str>| {
+        let n = queue.lanes(of);
+        let (working, waiting) = (n.working, n.waiting_for_merge);
+        format!("working: {working}, waiting for a merge: {waiting}")
+    };
     let mut limits = vec![
         format!(
-            "lanes at once on this machine: {}, running: {}",
+            "lanes at once on this machine: {}, {}",
             limit(queue.limits.machine.as_ref()),
-            queue.running.len()
+            counts(None)
         ),
         format!(
-            "lanes at once in this repo: {}, running: {}",
+            "lanes at once in this repo: {}, {}",
             limit(queue.limits.repos.get(&repo.to_lowercase())),
-            ids.len()
+            counts(Some(repo))
         ),
     ];
     limits.push(match queue.repos.get(&repo.to_lowercase()) {
