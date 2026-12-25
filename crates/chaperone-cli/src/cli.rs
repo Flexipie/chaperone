@@ -161,6 +161,10 @@ pub enum Cmd {
         /// owner's (default: the agent's own)
         #[arg(long, value_parser = PossibleValuesParser::new(ATTENTION_BY))]
         by: Option<String>,
+        /// The owner's words, as they typed them in this agent session's chat:
+        /// the answer is then the owner's
+        #[arg(long, value_name = "WORDS")]
+        said: Option<String>,
         #[command(flatten)]
         actor: ActorArgs,
     },
@@ -383,8 +387,8 @@ pub enum Cmd {
     },
     /// Approve the merge of a lane's PR at the commit it handed off, as the
     /// owner: the repo's orchestrator then merges that commit, and no other,
-    /// above its risk tier too, once every check passed. Only from a terminal,
-    /// outside any agent's session. A later commit needs its own approval
+    /// above its risk tier too, once every check passed. From a terminal outside
+    /// any agent's session, or with --said from one. A later commit needs its own approval
     Approve {
         #[arg(long)]
         work: i64,
@@ -395,6 +399,11 @@ pub enum Cmd {
         /// The commit you approve (default: the lane's handoff head)
         #[arg(long)]
         head: Option<String>,
+        /// The owner's words, as they typed them in this agent session's chat,
+        /// instead of a terminal: chaperone finds them there and checks that they
+        /// name this merge, or answer yes to a question that does
+        #[arg(long, value_name = "WORDS")]
+        said: Option<String>,
     },
     #[command(subcommand)]
     Pipeline(PipelineCmd),
@@ -1163,6 +1172,10 @@ pub enum CheckCmd {
         /// Why; one line, kept on the event and redacted at write
         #[arg(long)]
         reason: String,
+        /// The owner's words, as they typed them in this agent session's chat:
+        /// the waiver is then the owner's
+        #[arg(long, value_name = "WORDS")]
+        said: Option<String>,
         #[command(flatten)]
         by: ByArgs,
         #[command(flatten)]
@@ -1516,6 +1529,9 @@ pub enum QueueCmd {
         /// Start it only once you approved the orchestrator's plan
         #[arg(long, conflicts_with = "direct")]
         approve: bool,
+        /// The owner's words, as they typed them in this agent session's chat
+        #[arg(long, value_name = "WORDS")]
+        said: Option<String>,
         /// Run the real write and roll it back; meta.dry_run is true
         #[arg(long)]
         dry_run: bool,
@@ -1560,6 +1576,9 @@ pub enum QueueCmd {
         /// those with a no verdict too (default: as it was, at first 3)
         #[arg(long, value_name = "PRS", value_parser = clap::value_parser!(u32).range(1..))]
         ready: Option<u32>,
+        /// The owner's words, as they typed them in this agent session's chat
+        #[arg(long, value_name = "WORDS")]
+        said: Option<String>,
         /// Run the real write and roll it back; meta.dry_run is true
         #[arg(long)]
         dry_run: bool,
@@ -1596,6 +1615,9 @@ pub enum QueueCmd {
     /// questions as they are. For the owner, never an orchestrator
     Direct {
         key: String,
+        /// The owner's words, as they typed them in this agent session's chat
+        #[arg(long, value_name = "WORDS")]
+        said: Option<String>,
         /// Run the real write and roll it back; meta.dry_run is true
         #[arg(long)]
         dry_run: bool,

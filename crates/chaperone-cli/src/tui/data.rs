@@ -684,9 +684,11 @@ pub fn tell_orchestrator(agents: &Value, repo: &str, text: &str) -> Result<(), S
     prompt_agent(OsStr::new("herdr"), &name, &owner_asks(repo, text))
 }
 
+pub const ASKS_FOR_WORK: &str = "The owner asks for new work in ";
+
 pub fn owner_asks(repo: &str, text: &str) -> String {
     format!(
-        "The owner asks for new work in {repo}: {text}\n\
+        "{ASKS_FOR_WORK}{repo}: {text}\n\
          Draft the issue or issues it needs and show them here. File none until the owner says \
          yes in this terminal; then file all of those first, and add each with `chaperone queue add` \
          last."

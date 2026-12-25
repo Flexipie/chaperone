@@ -10,7 +10,6 @@ use chaperone_core::ledger::{Actor, Ledger, Refusal, lock_queue};
 use chaperone_core::queue::{
     Elsewhere, LaneThere, Level, Mark, QueueAdd, QueueItem, QueuedThere, Spawned,
 };
-use chaperone_core::risk::orchestrates;
 use serde_json::{Value, json};
 
 use crate::checks::refuse;
@@ -20,6 +19,7 @@ use crate::lanes::{self, in_repo};
 use crate::machines::{ALL_LANES, Asked, LANES, Machines, QUEUE, View, argv, unread};
 use crate::orchestrate;
 use crate::output::{CliError, ErrorBody, Meta, Outcome};
+use crate::said::{self, Act};
 use crate::starts;
 use crate::work::{items, one, resolve_repo, sweep_due, sweep_merged, value};
 
@@ -27,6 +27,7 @@ const SPAWN_TIMEOUT: Duration = Duration::from_secs(600);
 /// `spawn`'s exit code when it cannot start any lane now: no plan has enough left.
 const NOTHING_CAN_START: i32 = 3;
 
+type Owners<'a> = (Option<&'a str>, Actor, Act);
 type Rows = (Vec<Value>, Option<Value>);
 
 #[derive(Default)]
@@ -158,6 +159,12 @@ pub fn run(
 ) -> Result<Outcome, CliError> {
     let on = machine.as_deref();
     let remote = machines.remote(on)?;
+    let owner = match owners(&cmd)? {
+        Some((said, actor, act)) => {
+            said::owners(ledger, said, remote.is_some(), &actor, &act)?.or(Some(actor))
+        }
+        None => None,
+    };
     if let QueueCmd::Add { repo, .. } | QueueCmd::Limit { repo, .. } = &mut cmd {
         if remote.is_some() {
             in_repo(repo.as_deref())?;
@@ -211,6 +218,7 @@ pub fn run(
             orchestrator: _,
             direct,
             approve,
+            said: _,
             dry_run,
             actor,
         } => {
@@ -224,10 +232,7 @@ pub fn run(
                 after,
             };
             let dry_run = dry(dry_run);
-            let actor = actor.or_owner()?;
-            if mark.is_some() && orchestrates(&actor, None) {
-                return Err(refuse("--direct and --approve are the owner's".into()));
-            }
+            let actor = owner.map_or_else(|| actor.or_owner(), Ok)?;
             let mut added = value(ledger.queue_add(&actor, &add, dry_run)??)?;
             if let (Some((_, mark)), false) = (mark, dry_run) {
                 ledger.queue_mark(&actor, &add.key, mark, false)??;
@@ -301,10 +306,12 @@ pub fn run(
             level,
             repo,
             ready,
+            said: _,
             dry_run,
             actor,
         } => {
-            let (actor, dry_run) = (actor.or_owner()?, dry(dry_run));
+            let actor = owner.map_or_else(|| actor.or_owner(), Ok)?;
+            let dry_run = dry(dry_run);
             one(orchestrate::set_level(
                 ledger, db, &actor, repo, level, ready, dry_run,
             )?)
@@ -318,9 +325,13 @@ pub fn run(
         }
         QueueCmd::Direct {
             key,
+            said: _,
             dry_run,
             actor,
-        } => one(ledger.queue_mark(&actor.or_owner()?, &key, Mark::Direct, dry(dry_run))??),
+        } => {
+            let actor = owner.map_or_else(|| actor.or_owner(), Ok)?;
+            one(ledger.queue_mark(&actor, &key, Mark::Direct, dry(dry_run))??)
+        }
         QueueCmd::Move {
             key,
             before,
@@ -342,6 +353,73 @@ pub fn run(
             actor,
         } => one(ledger.queue_limit(&actor.or_owner()?, repo, lanes, dry(dry_run))??),
     }
+}
+
+/// Of a command that is the owner's: the words passed, who runs it and what it does.
+fn owners(cmd: &QueueCmd) -> Result<Option<Owners<'_>>, CliError> {
+    let (said, actor, what, name, must) = match cmd {
+        QueueCmd::Add {
+            key,
+            direct,
+            approve,
+            said,
+            actor,
+            ..
+        } if *direct || *approve => {
+            let mark = if *direct { "direct" } else { "approve" };
+            let what = format!("`queue add {key} --{mark}`");
+            (
+                said,
+                actor.clone().or_owner()?,
+                what,
+                key.trim().into(),
+                vec![mark.into()],
+            )
+        }
+        QueueCmd::Direct {
+            key, said, actor, ..
+        } => {
+            let what = format!("`queue direct {key}`");
+            (
+                said,
+                actor.or_owner()?,
+                what,
+                key.trim().into(),
+                vec!["direct".into()],
+            )
+        }
+        QueueCmd::Level {
+            level,
+            repo,
+            ready,
+            said,
+            actor,
+            ..
+        } => {
+            let actor = actor.or_owner()?;
+            let repo = match said {
+                Some(_) => resolve_repo(repo.clone())?,
+                None => repo.clone(),
+            };
+            let what = format!("`queue level {} {repo}`", level.name());
+            let must = [Some(level.name().into()), ready.map(|n| n.to_string())];
+            (
+                said,
+                actor,
+                what,
+                repo,
+                must.into_iter().flatten().collect(),
+            )
+        }
+        _ => return Ok(None),
+    };
+    let act = Act {
+        what,
+        names: vec![name],
+        must,
+        ..Act::default()
+    };
+    Ok(Some((said.as_deref(), actor, act)))
 }
 
 fn say_level(added: &mut Value, on: Option<&str>) {

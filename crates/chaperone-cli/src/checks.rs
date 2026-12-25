@@ -50,6 +50,7 @@ use crate::cli::{
 };
 use crate::merge::risk;
 use crate::output::{CliError, ErrorBody, Meta, Outcome};
+use crate::said;
 use crate::slot;
 use crate::work::{items, observed_head, one};
 
@@ -161,6 +162,7 @@ pub fn check(ledger: &Ledger, db: &Path, cmd: CheckCmd) -> Result<Outcome, CliEr
             lines,
             rounds,
             reason,
+            said,
             by,
             actor,
         } => {
@@ -186,7 +188,11 @@ pub fn check(ledger: &Ledger, db: &Path, cmd: CheckCmd) -> Result<Outcome, CliEr
                 })?;
             }
             let head = lane_head(&item)?;
-            let (actor, by) = (actor.resolve(), by.by.as_deref());
+            let (mut actor, mut by) = (actor.resolve(), by.by.as_deref());
+            if let Some(words) = &said {
+                let act = said::waiver(&item, kind, lines.or(rounds));
+                (actor, by) = (said::spoken(ledger, words, &act)?, None);
+            }
             let refused = match kind {
                 WaiveKind::Recheck => {
                     let plan = review::plan(lane_pipeline(&item)?).map_err(refuse)?;

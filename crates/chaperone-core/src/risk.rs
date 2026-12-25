@@ -151,8 +151,8 @@ impl Ledger {
         }
         Ok((!self.merge_approved(work, pr, oid)?).then(|| {
             format!(
-                "{why}, or approves {} for you, in a terminal of their own: `chaperone approve \
-                 --work {work} --head {oid}`",
+                "{why}, or approves {} for you: `chaperone approve --work {work} --head {oid}`, \
+                 which you run with `--said \"<their words>\"` once they said yes in this chat",
                 short(oid)
             )
         }))

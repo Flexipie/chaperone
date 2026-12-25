@@ -567,7 +567,8 @@ fn the_owners_questions_stay_the_owners() {
         let why = s.refused(&who, &["answer", id, "Yes."]);
         assert!(why.contains("the owner's"), "{why}");
     }
-    s.ok(&who, &["answer", &owners, "Yes.", "--by", "owner"]);
+    let why = s.refused(&who, &["answer", &owners, "Yes.", "--by", "owner"]);
+    assert!(why.contains("--said"), "{why}");
 }
 
 #[test]

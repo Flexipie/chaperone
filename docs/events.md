@@ -156,6 +156,13 @@ These rules keep every write small, single and fail-closed.
   ungated move folds it through the command's own event (`lane.updated`, and so on).
   Status is never folded twice by one command.
 
+## The owner's words
+
+An event of a command an agent ran on the owner's yes in its chat (`--said`, #577) has actor `owner`, session `cli`, and `said` in its payload:
+`words` (as passed), `act` (the one thing approved), `message` (the transcript's id of the message they are in), `typed_at`, `named` (the
+message names the act itself; false: it is a yes to a question that does), `agent` and `session` (who it was given through) and `chat` (the agent CLI's
+session id). The write refuses a `message` that an earlier command used, unless `named` and for another `act`.
+
 ## M1 kinds
 
 ### Spec

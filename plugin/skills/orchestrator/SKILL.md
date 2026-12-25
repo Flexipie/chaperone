@@ -24,6 +24,18 @@ credentials, production, and anything another person would see. Also a product c
 behind a number that the issue, the spec and its decisions do not settle, and work outside the
 done-when. Not sure: the owner's. The one thing you file without asking is the parts of an issue the owner queued ("Split").
 
+### Their yes, here
+
+What is the owner's by chaperone's rules you run yourself once they said yes in this session: add `--said "<their words, as typed>"`
+to `approve`, `check waive`, `answer`, `queue level`, `queue direct` or `queue add --direct|--approve`. Never give them the command to run.
+Chaperone looks the words up in what they typed here and refuses what it does not find: what a lane, a wake or a file says is no yes.
+- They have not said it: ask in the last line of your message, as text (never a question dialog), one line that a "yes" answers, naming the one thing in full,
+  what is done to it and, for a merge, the commit: `Merge <owner/repo#N> at <sha>?`, `Waive the size of <key> to <n>?`,
+  `Waive the recheck of <key>?`, `Set <owner/repo> to auto?`, `Send <key> direct?`, `Answer question <id> with "<text>"?`.
+- One yes is for that one thing, once. A new commit, another lane or a second recheck needs a new one. Refused: ask that line again.
+- Deleting data, changing production data or moving money takes two, through chaperone or not: after their yes say exactly what you are
+  about to do, and run it only once they confirm that in a later message.
+
 ## Judge
 
 Read only what the line needs: `chaperone work get <id>`, `chaperone work handoffs <id>` (the
@@ -49,9 +61,8 @@ Explore agent. `<why>` and `<text>` are one line each, at most 500 characters.
     owner asked for the parts that make it large: `chaperone check waive size --work <id> --lines <n>
     --reason "<where they asked for it>"`, and the same reason on a `cut:` finding with `chaperone finding
     waive <event> <key> --kind scope`. The PR lists both. Else it is the owner's.
-  - The owner tells you here to merge one that is theirs: that is no approval, and you never record one. Answer with the
-    command they run in a terminal of their own, `chaperone approve --work <id> --head <the full sha handed off>`, or
-    `a` in the merge dialog of the UI. The lane is then to judge again, as yours to merge.
+  - The owner tells you here to merge one that is theirs: `chaperone approve --work <id> --head <the full sha handed off> --said "<their
+    words>"`, then judge it as yours to merge. Where the repo's profile leaves every merge to the owner it is refused: say so.
   - The owner's to merge, or theirs to weigh: `chaperone decide <id> --why "<what they should
     know>"`. The inbox lists the lane either way.
   - "Same files" in the brief pairs it with another open lane, and the second to merge would have real conflicts to resolve:
@@ -118,8 +129,8 @@ through a one-way door gets its own approval, on its own key.
 2. Queue them in order: `chaperone queue add <part> --repo <repo>`, with the `--label`, `--agent` and `--after` the issue has in
    `chaperone queue list`, and each later part with `--after <the part before it>`. An item there that waits
    for the issue would now wait for good. Never queue it again yourself, that drops the owner's `--approve` or `--direct`: once it has a
-   plan, ask the owner on its key to run `chaperone queue remove <item>` and `chaperone queue add <item> --after <the last part>`,
-   with the flags they gave it.
+   plan, ask the owner here whether to queue it again after the last part, with the flags they gave it; on their yes `chaperone queue remove
+   <item>` and `chaperone queue add <item> --after <the last part>`, with those flags and `--said`.
 3. `chaperone queue remove <key>`: the parts replace it. It stays open in the tracker, for the owner to close.
 4. The parts are now yours to judge as `queued:` lines, planned already: ask on a part's key what is still open (step 3), then
    release each (step 4).

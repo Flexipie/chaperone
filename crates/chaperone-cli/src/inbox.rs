@@ -85,7 +85,17 @@ pub fn answer_here(
     by: Option<&str>,
     actor: &ActorArgs,
 ) -> Result<Outcome, CliError> {
-    let answered = ledger.question_answer(&actor.or_owner()?, by, id, text)??;
+    answer_as(ledger, id, text, by, &actor.or_owner()?)
+}
+
+pub fn answer_as(
+    ledger: &Ledger,
+    id: i64,
+    text: &str,
+    by: Option<&str>,
+    actor: &Actor,
+) -> Result<Outcome, CliError> {
+    let answered = ledger.question_answer(actor, by, id, text)??;
     let told = tell(ledger, id, answered.work_id.unwrap_or_default());
     let mut out = value(answered)?;
     out["told"] = json!(told.is_ok());
