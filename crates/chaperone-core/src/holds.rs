@@ -1,4 +1,4 @@
-//! Sessions stopped because their Claude login is full (#588): each one's newest `session.held`.
+//! Full Claude logins stop sessions: see #588.
 
 use std::path::PathBuf;
 
@@ -11,7 +11,6 @@ use crate::ledger::{Actor, Checked, EventKind, Ledger, LedgerError, Mutation};
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 pub struct Hold {
-    /// False once the session went on.
     pub on: bool,
     pub session: String,
     /// Its name in herdr.
@@ -53,7 +52,6 @@ impl Ledger {
         Ok(self.conn().query_row(sql, [by], |r| r.get(0))?)
     }
 
-    /// The newest of each session, or of `session` alone.
     pub fn session_holds(&self, session: Option<&str>) -> Result<Vec<Hold>, LedgerError> {
         let kind = EventKind::SessionHeld;
         let (from, to) = match session {

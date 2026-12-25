@@ -461,9 +461,8 @@ pub enum HookEvent {
     SessionStart,
     /// Deny `gh pr merge` and `chaperone work ready --yes`
     PreBash,
-    /// After each batch of tool calls: end the turn before the next model call
-    /// while the session's Claude login is full. `prompt` does so too, and
-    /// `stop` when it would block; `queue run` goes on with it once there is room
+    /// End the turn before the next model call while the session's Claude
+    /// login is full; `queue run` goes on with it once there is room
     ToolBatch,
     /// Block a stop once the branch moved past the lane's ready handoff, or
     /// while the lane needs someone it has not asked

@@ -78,8 +78,7 @@ const OTHER_LOGIN: &[&str] = &[
     "CLAUDE_CODE_USE_FOUNDRY",
 ];
 
-/// Ends the turn while the session's login is full. What it was sent, and what `out` asks of it,
-/// stay in its chat.
+/// Claude Code keeps what was sent, and what `out` asks, in the chat.
 fn stopped(event: HookEvent, db: &Path, input: &Value, out: Option<&Value>) -> Option<Value> {
     let asks = match event {
         HookEvent::ToolBatch | HookEvent::Prompt => input.is_object(),
@@ -97,7 +96,6 @@ fn stopped(event: HookEvent, db: &Path, input: &Value, out: Option<&Value>) -> O
         ledger.session_holds(Some(&session)).ok()?.pop()
     };
     let is_prompt = matches!(event, HookEvent::Prompt);
-    // A prompt's input names no model.
     let mut last: Option<Hold> = is_prompt.then(newest).flatten();
     let was = last.as_ref().filter(|h| h.on);
     let model = input["model"].as_str().map(String::from);

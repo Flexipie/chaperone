@@ -1,4 +1,4 @@
-//! Going on with the sessions the hook stopped because their Claude login is full (#588).
+//! Full Claude logins stop sessions: see #588.
 
 use std::ffi::OsStr;
 use std::path::Path;
@@ -21,7 +21,7 @@ use crate::work::one;
 const GO_ON: &str = "Chaperone (room): the stop for your Claude account is over. Do what you were \
     last asked, or carry on where you left off. A subagent may have been cut short, and what ran \
     in the background may have ended.";
-/// The shortest window's length, for a limit that names no reset.
+/// The length of Claude's shortest usage window.
 const LET_GO: &str = "+5 hours";
 
 pub fn on(ledger: &Ledger) -> Result<Vec<Hold>, LedgerError> {
@@ -84,7 +84,6 @@ fn one_session(
     }
 }
 
-/// Whether there is still something to go on with; a lane's lease is kept up meanwhile.
 fn keeps(ledger: &Ledger, h: &Hold) -> Result<bool, CliError> {
     let session = Some(h.session.as_str());
     let Some(work) = h.work else {

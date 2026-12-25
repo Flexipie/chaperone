@@ -272,7 +272,7 @@ pub fn no_orchestrator(db: &Path) -> Result<Option<String>, CliError> {
     Ok(full.map(|f| format!("Claude account {} has no room: {}", f.login, f.why)))
 }
 
-/// For a session that runs already. With no `model` known, a limit on one model does not count.
+/// With no `model` known, a limit on one model does not count.
 pub fn session_full(db: &Path, config_dir: Option<PathBuf>, model: Option<&str>) -> Option<Full> {
     let left = claude_left(db).unwrap_or(CLAUDE_LEFT);
     pane_login(db, None, config_dir, (left, true)).no_room(0.0, Some(model.unwrap_or_default()))

@@ -105,13 +105,11 @@ impl Lane {
         String::from_utf8(out.stdout).unwrap()
     }
 
-    /// What a new `claude /usage` prints; none fails.
     fn usage(&self, text: Option<&str>) {
         let _ = std::fs::remove_dir_all(self.dir.path().join("claude-usage"));
         self.usage_later(text);
     }
 
-    /// As [`Lane::usage`], once the last reading is too old.
     fn usage_later(&self, text: Option<&str>) {
         let at = self.dir.path().join("usage");
         match text {
@@ -136,7 +134,6 @@ impl Lane {
             .collect()
     }
 
-    /// Why a hook that ends the turn does; empty when it does not.
     fn stops(&self, event: &str, input: Value, env: &[(&str, &str)]) -> String {
         let out = self.hook_env(Some("1"), event, input, env);
         let out: Value = serde_json::from_str(&out).unwrap_or_default();
