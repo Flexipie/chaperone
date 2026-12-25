@@ -31,6 +31,7 @@ use crate::lanes::herdr_agents;
 use crate::machines::Machines;
 use crate::output::{CliError, ErrorBody, Outcome};
 use crate::queue::Others;
+use crate::timer;
 use crate::tui::{orchestrator_agent, owner_asks, tell_orchestrator};
 use crate::work::{one, resolve_repo, value};
 
@@ -473,7 +474,10 @@ pub fn set_level(
             let held = wait_for_lock(db).map_err(|e| ErrorBody::from_cli(&e).message);
             done["close_error"] = json!(held.and_then(|_held| close(&repo)).err());
         }
-        _ => wake_soon(ledger, db, &repo, false),
+        _ => {
+            wake_soon(ledger, db, &repo, false);
+            done["timer"] = json!(timer::missing());
+        }
     }
     Ok(done)
 }

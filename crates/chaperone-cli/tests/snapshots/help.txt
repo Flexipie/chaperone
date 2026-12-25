@@ -38,6 +38,7 @@ Commands:
   migrate      Create the ledger, or migrate it to this binary's version after a backup. Refuses a file that is not a Chaperone ledger
   install      Write the Claude Code plugin embedded in this binary as a marketplace in the user data dir, replacing what was there, and register it with `claude plugin marketplace add` and `claude plugin install chaperone@chaperone --scope user`. Safe to run again. Never reads the ledger
   uninstall    `claude plugin uninstall` and `claude plugin marketplace remove` for what `install` registered (a refusal of what is not there is reported, not an error), then delete the marketplace directory
+  timer        The timer that calls `queue run` every 5 minutes: a systemd user timer on Linux, a launchd agent on macOS. One it did not write is never changed
   hook         The plugin's Claude Code hook, in a session started with $CHAPERONE_WORK, for the lane it claimed last, else that one: reads the hook's JSON on stdin and prints the hook's answer, not an envelope. Nothing outside a lane on a schema 2 pipeline, but in the session `orchestrate` starts ($CHAPERONE_ORCHESTRATOR): `pre-bash` there denies a merge by gh, and `stop` ends its lease past the context limit and wakes it. The plugin's shim keeps every failure silent
   help         Print this message or the help of the given subcommand(s)
 

@@ -595,6 +595,9 @@ impl Job {
                     if let Some(why) = done["close_error"].as_str() {
                         line += &format!(", but its orchestrator may still be open: {why}");
                     }
+                    if let Some(why) = done["timer"].as_str() {
+                        line += &format!(", but {why}");
+                    }
                     told.push(line);
                 }
                 Ok(told.join(". "))

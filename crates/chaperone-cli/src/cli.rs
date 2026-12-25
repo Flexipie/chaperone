@@ -429,6 +429,8 @@ pub enum Cmd {
     /// what `install` registered (a refusal of what is not there is
     /// reported, not an error), then delete the marketplace directory
     Uninstall,
+    #[command(subcommand)]
+    Timer(TimerCmd),
     /// The plugin's Claude Code hook, in a session started with
     /// $CHAPERONE_WORK, for the lane it claimed last, else that one: reads
     /// the hook's JSON on stdin and prints the hook's answer, not an
@@ -624,7 +626,10 @@ impl Cmd {
             | Cmd::Doctor { .. }
             | Cmd::Slot(_)
             | Cmd::Install
-            | Cmd::Uninstall => None,
+            | Cmd::Uninstall
+            | Cmd::Timer(TimerCmd::Check) => None,
+            Cmd::Timer(TimerCmd::Install) => Some("timer install"),
+            Cmd::Timer(TimerCmd::Remove) => Some("timer remove"),
         }
     }
 }
@@ -1582,7 +1587,7 @@ pub enum QueueCmd {
     /// no machine limit set nothing may start. Starts nothing
     Next,
     /// Start what `queue next` lists, one after another, each with `spawn`
-    /// from PATH. For the machine's timer (timers/). A second run at the same
+    /// from PATH. For the machine's timer (`timer install`). A second run at the same
     /// time is a conflict (exit 4). A start that fails is tried once more, by
     /// the next run. First it records the merges GitHub made, as `work
     /// sweep-merged` does, unless that ran by itself in the last 5 minutes,
@@ -1707,6 +1712,20 @@ impl QueueActorArgs {
         }
         .or_owner()
     }
+}
+
+/// The timer that calls `queue run` every 5 minutes: a systemd user timer on
+/// Linux, a launchd agent on macOS. One it did not write is never changed.
+#[derive(Subcommand, Debug)]
+pub enum TimerCmd {
+    /// Safe to run again. On Linux the timer stops at logout unless lingering
+    /// is on (`loginctl enable-linger`).
+    Install,
+    /// Read-only: whether the timer runs (null when that cannot be read), and
+    /// when `queue run` last ran.
+    Check,
+    /// Safe to run again.
+    Remove,
 }
 
 /// The machine's heavy-job slots, shared by every repo and ledger: in
