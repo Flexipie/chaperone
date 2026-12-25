@@ -1386,9 +1386,8 @@ It prints what `check record` prints.
 the lane; the newest one, the owner's or the harness's extra round, is that lane's limit, in place of the pipeline's. `--rounds` is
 required with `rounds` and refused with `plan` and `size`, as `--lines` is refused with `rounds`.
 
-Every `check waive` and `check overturn` is refused to an orchestrator above the repo's tier on the
-commit the lane is on (`merge`, "Risk tiers"), but `check waive` with the owner's words (`--said`, #577), which is then the owner's, and
-`check waive size` on a lane that gave its own size reason (#525):
+`check waive` without `--said`, and every `check overturn`, is refused to an orchestrator above the repo's tier on the commit the lane is
+on (`merge`, "Risk tiers"), but `check waive size` on a lane that gave its own size reason (#525). With the owner's words (`--said`, #577) the waiver is the owner's.
 `pr open` lists what the orchestrator accepted, with its reason, under "Resolved without the owner".
 
 `check waive recheck` (#525, lean6) grants one more recheck of what still blocks, once the lane's rechecks, the one
