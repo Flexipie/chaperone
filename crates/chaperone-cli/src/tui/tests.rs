@@ -912,8 +912,14 @@ fn text_for_no_waiting_orchestrator_is_refused_and_stays() {
 fn sending_to_a_repo_that_is_not_auto_says_it_will_not_start() {
     let mut app = queue(vec![], 1);
     for (levels, says) in [
-        (json!({}), Some("level auto <its checkout>`")),
-        (json!({"o/r": "watch"}), Some("level auto o/r`")),
+        (
+            json!({}),
+            Some("is not watched, so nothing starts: s changes that"),
+        ),
+        (
+            json!({"o/r": "watch"}),
+            Some("is only watched, so nothing starts: s changes that"),
+        ),
         (Value::Null, Some("Its level was not read yet")),
         (json!({"o/r": "auto"}), None),
     ] {
@@ -1745,7 +1751,11 @@ fn a_repo_and_a_queue_stop_say_in_words_how_it_is_and_what_to_press() {
         (cap.into(), "3: m on a ready one"),
         (failed.into(), "no agent: x in the Queue"),
         (waits.into(), "m merges and a answers"),
-        ("paused: `chaperone queue resume`".into(), "p resumes it"),
+        ("paused: `chaperone queue resume`".into(), "p on this row"),
+        (
+            "question 7 waits for the owner's answer".into(),
+            "a in the Inbox",
+        ),
         (
             "no machine limit is set: `chaperone queue limit <n>`".into(),
             "l sets one",
@@ -1759,4 +1769,28 @@ fn a_repo_and_a_queue_stop_say_in_words_how_it_is_and_what_to_press() {
     }
     let lanes_own = json!({"group": "blocked", "why": "paused: `chaperone queue resume`"});
     assert_eq!(says(&lanes_own), "paused: `chaperone queue resume`");
+    let bare = json!({"group": "blocked", "state": "needs you", "why": "", "title": "t"});
+    assert_eq!(says(&bare), "", "its title is no reason");
+}
+
+#[test]
+fn a_paused_machine_names_the_key_that_resumes_it_and_not_another() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = two_machines(dir.path());
+    let mut paused = state(json!({}));
+    paused["paused"] = json!(true);
+    app.found(Read::State("server".into()), Ok(vec![paused]));
+    let line = |app: &mut App| screen(app, 120, 30)[3].clone();
+    assert!(line(&mut app).contains("p on its line under l resumes"));
+    let resume = Some(Job::Pause(Some("server".into()), false));
+    press(&mut app, KeyCode::Char('l'));
+    while app.paused_machine() != "server" {
+        press(&mut app, KeyCode::Down);
+    }
+    assert_eq!(press(&mut app, KeyCode::Char('p')), resume);
+    app.done(true, Err("no route".into()));
+    press(&mut app, KeyCode::Esc);
+    press(&mut app, KeyCode::End);
+    assert!(line(&mut app).contains("Paused, p resumes"));
+    assert_eq!(press(&mut app, KeyCode::Char('p')), resume);
 }

@@ -702,6 +702,7 @@ pub fn says(row: &Value) -> String {
     match str(row, "group") {
         "repo" => repo_says(row),
         "queue" | "" => with_key(first(&["why", "waiting"])),
+        "blocked" => str(row, "why").into(),
         _ => first(&["why", "question", "title", "state"]),
     }
 }
@@ -723,7 +724,7 @@ fn repo_says(row: &Value) -> String {
     format!("{watched}, {now}")
 }
 
-fn with_key(why: String) -> String {
+pub fn with_key(why: String) -> String {
     let keys = [
         (
             " is at off, so its queued issues do not start",
@@ -738,6 +739,10 @@ fn with_key(why: String) -> String {
             " waits for you: m merges and a answers, on the rows above",
         ),
         (
+            " waits for the owner's answer",
+            " waits for you: a in the Inbox answers it",
+        ),
+        (
             " (to try again: queue remove",
             ": x in the Queue takes it out, n sends it again",
         ),
@@ -747,7 +752,7 @@ fn with_key(why: String) -> String {
         ),
         (
             "paused: `chaperone queue",
-            "the queue is paused: p resumes it",
+            "the queue is paused: p on this row resumes it",
         ),
         (
             "no machine limit is set: `chaperone queue",

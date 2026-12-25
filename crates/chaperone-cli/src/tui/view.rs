@@ -14,7 +14,7 @@ use serde_json::Value;
 use super::app::{
     Act, App, Dialog, Issue, KEYS, Key, New, Step, Tab, lane_id, needs_owner, repo_name,
 };
-use super::data::{REPOS, age, checks_itself, count, short, str, until, works};
+use super::data::{REPOS, age, checks_itself, count, short, str, until, with_key, works};
 use super::theme::{ACCENT, BAD, BOLD, DIM, GOOD, NEEDS, Theme, spinner};
 use crate::inbox::span;
 use crate::lane::symbol;
@@ -653,10 +653,14 @@ impl Ui<'_> {
             queue["limits"]["machine"].as_u64(),
             queue["stopped"].as_str(),
         ) {
-            (true, ..) => (
-                "‖".fg(NEEDS),
-                format!("Paused, p resumes: no lane starts. {working} working{waiting}"),
-            ),
+            (true, ..) => {
+                let press = match app.paused_machine() == machine {
+                    true => "p resumes",
+                    false => "p on its line under l resumes",
+                };
+                let text = format!("Paused, {press}: no lane starts. {working} working{waiting}");
+                ("‖".fg(NEEDS), text)
+            }
             _ if queue["limits"].is_null() => (" ".into(), "not read yet".into()),
             (_, None, _) => (
                 "!".fg(BAD),
@@ -1192,9 +1196,9 @@ impl Ui<'_> {
                         if let Some(more @ 1..) = new.marked.len().checked_sub(room) {
                             out.field("", &format!("and {more} more"));
                         }
-                        let there = Some(&*new.machine).filter(|m| *m != app.machine);
                         let why = match app.level(&new.repo, &new.machine) {
-                            Some(level) => level.holds(&new.repo, there),
+                            Some(level) => (level.holds(&new.repo, None))
+                                .map(|why| with_key(why) + ", once they are in the Queue"),
                             None => Some("Its level was not read yet: they may not start".into()),
                         };
                         if let Some(why) = why {
@@ -1410,8 +1414,8 @@ impl Ui<'_> {
             ..body
         };
         if app.busy {
-            let busy = format!("{} Working", spinner(app.frame)).fg(ACCENT);
-            self.line(foot, vec![busy]);
+            let busy = vec![spinner(app.frame).fg(ACCENT), " Working".into()];
+            self.line(foot, busy);
             return None;
         }
         let mut x = foot.x;
