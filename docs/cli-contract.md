@@ -53,6 +53,11 @@ now, the row's own first; `?` lists all (#591). A click on that line opens the r
 items are told in words of its own, with the key that helps where `inbox` and `queue list` name a command. A row of a group,
 or of a `queue` or `repo` state, that this version does not know is under "Other". Words are in the terminal's own text
 colour; colour is only on symbols, bars and lines.
+Under the rows of Inbox, Lanes and Queue stand the details of the selected one, over the whole width: they get what the rows
+leave empty, and up to half of the page when the rows need more than that. Details that do not fit end in "↵ shows the rest",
+or in "…" where there is no page to open. A long title or reason takes as many lines as fit for every row, and is cut only
+when there is no room left; the names beside it stay on one line and are whole in the details. Usage has no selected row: its
+bars take the width and its texts wrap (#592).
 Once another file stands where the binary it runs was, it says that a newer chaperone is installed and how to restart (#557).
 
 What each of its actions is as a command (#510):
