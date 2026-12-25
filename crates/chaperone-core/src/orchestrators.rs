@@ -137,8 +137,7 @@ impl Ledger {
         Ok(found.optional()?)
     }
 
-    /// `default_context` tells a number the owner passed from the default it was written with; events
-    /// without it had 150,000 (#578).
+    /// Events written before `default_context` existed had 150,000 (#578).
     pub fn context_limit(&self, repo: &str) -> Result<u32, LedgerError> {
         let sql = "SELECT nullif(json_extract(payload_json, '$.max_context'),
                      coalesce(json_extract(payload_json, '$.default_context'), 150000))
@@ -340,7 +339,6 @@ impl Ledger {
         })
     }
 
-    /// One whose start failed had no chat: it has no `orchestrator.woken`.
     pub fn orchestrator_before(
         &self,
         repo: &str,
