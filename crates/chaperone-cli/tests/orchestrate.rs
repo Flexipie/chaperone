@@ -1322,7 +1322,8 @@ fn the_order_to_merge_in_is_shown_until_one_lane_is_over() {
         assert_eq!(s.events("%"), events);
     };
     refused(1, &["--before=o/r#9"], "o/r#9 not found");
-    refused(1, &["--before=o/r#1"], "would wait for itself");
+    let told = ["--before=o/r#1", "--tell=rebase"];
+    refused(1, &told, "would wait for itself");
     ok(1, &["--after=O/R#2"]);
     assert_eq!(s.order(1), "merge o/r#2 before this: why 1");
     assert_eq!(s.order(2), "merge this first, before o/r#1: why 1");
@@ -1340,4 +1341,36 @@ fn the_order_to_merge_in_is_shown_until_one_lane_is_over() {
     assert_eq!(s.order(2), "merge this first, before o/r#3: why 2");
     let id = s.ready_id(2).expect("it is to judge once o/r#1 is over");
     assert!(id.ends_with(":again") && again.ends_with(":again"));
+
+    let create = ["work", "create", "--title", "t", "--repo", "o/r"];
+    s.ok("lane", &create);
+    s.ok("lane", &["work", "claim", "5"]);
+    ok(3, &["--before=work 5"]);
+    assert_eq!(s.order(3), "merge o/r#2 before this: why 2");
+}
+
+#[test]
+fn a_busy_session_is_kept_over_a_lane_whose_turn_to_merge_just_came() {
+    let s = Setup::new(2);
+    s.on();
+    let who = s.holder();
+    s.ready(1);
+    s.ready(2);
+    let old = |work: i64| {
+        let sql = "UPDATE lanes SET updated_at = '2020-01-01T00:00:00.000Z' WHERE id = ?1";
+        assert_eq!(s.db().execute(sql, [work]).unwrap(), 1);
+    };
+    old(2);
+    for (work, args) in [(1, &[][..]), (2, &["--after=o/r#1"])] {
+        let id = s.ready_id(work).unwrap();
+        s.ok(&who, &[&["decide", &id, "--why=w"][..], args].concat());
+    }
+    assert!(s.judge().is_empty());
+    s.ok("lane", &["work", "cancel", "1", "--reason", "r"]);
+    assert!(s.ready_id(2).is_some());
+    s.set("status", "working");
+    s.lease_runs_out();
+    assert_eq!(s.did(), "waiting");
+    old(1);
+    assert_eq!(s.did(), "started", "its turn came over an hour ago");
 }

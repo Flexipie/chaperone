@@ -123,7 +123,14 @@ impl Ledger {
             Some((path, max)) => json!({ "on": true, "path": path, "max_context": max }),
             None => json!({ "on": false }),
         };
-        self.orchestrator_write(actor, EventKind::OrchestratorSwitched, repo, None, fields)
+        self.orchestrator_write(
+            actor,
+            EventKind::OrchestratorSwitched,
+            repo,
+            None,
+            fields,
+            false,
+        )
     }
 
     /// Gives `repo`'s lease to a new session, named in the answer's payload.
@@ -136,7 +143,14 @@ impl Ledger {
         why: &str,
     ) -> Checked<Recorded> {
         let fields = json!({ "replaces": replaces, "why": why });
-        self.orchestrator_write(actor, EventKind::OrchestratorStarted, repo, None, fields)
+        self.orchestrator_write(
+            actor,
+            EventKind::OrchestratorStarted,
+            repo,
+            None,
+            fields,
+            false,
+        )
     }
 
     /// `session` was prompted, with `told` open: its lease starts again.
@@ -148,7 +162,14 @@ impl Ledger {
         told: &[String],
     ) -> Checked<Recorded> {
         let fields = json!({ "session": session, "told": told });
-        self.orchestrator_write(actor, EventKind::OrchestratorWoken, repo, None, fields)
+        self.orchestrator_write(
+            actor,
+            EventKind::OrchestratorWoken,
+            repo,
+            None,
+            fields,
+            false,
+        )
     }
 
     /// `session` may act no more.
@@ -160,7 +181,14 @@ impl Ledger {
         why: &str,
     ) -> Checked<Recorded> {
         let fields = json!({ "session": session, "why": why });
-        self.orchestrator_write(actor, EventKind::OrchestratorEnded, repo, None, fields)
+        self.orchestrator_write(
+            actor,
+            EventKind::OrchestratorEnded,
+            repo,
+            None,
+            fields,
+            false,
+        )
     }
 
     /// The actor's one decision `about` a thing: a second replays the first.
@@ -171,6 +199,7 @@ impl Ledger {
         about: &str,
         why: &str,
         order: &Order,
+        dry_run: bool,
     ) -> Checked<Recorded> {
         let mut fields = json!(order);
         fields["session"] = json!(actor.session);
@@ -178,7 +207,7 @@ impl Ledger {
         fields["why"] = json!(why);
         let key = format!("decided:{about}");
         let kind = EventKind::OrchestratorDecided;
-        self.orchestrator_write(actor, kind, repo, Some(&key), fields)
+        self.orchestrator_write(actor, kind, repo, Some(&key), fields, dry_run)
     }
 
     fn orchestrator_write(
@@ -188,6 +217,7 @@ impl Ledger {
         repo: &str,
         key: Option<&str>,
         mut fields: Value,
+        dry_run: bool,
     ) -> Checked<Recorded> {
         let plan = |_: &Connection, at: &str| {
             if kind == EventKind::OrchestratorStarted {
@@ -205,7 +235,7 @@ impl Ledger {
                 payload,
             }))
         };
-        let (applied, _) = self.apply_planned(actor, key, None, false, plan, |_, _, _| Ok(()))?;
+        let (applied, _) = self.apply_planned(actor, key, None, dry_run, plan, |_, _, _| Ok(()))?;
         Ok(recorded(applied, None))
     }
 
@@ -240,10 +270,21 @@ impl Ledger {
         exists(self.conn(), sql, [about])
     }
 
-    pub fn orchestrator_held_back(&self, about: &str) -> Result<bool, LedgerError> {
-        let sql = "SELECT 1 FROM events WHERE idempotency_key = 'decided:' || ?1
-                     AND json_array_length(payload_json, '$.merge_after') > 0";
-        exists(self.conn(), sql, [about])
+    /// When the last of the lanes that the decision about a ready lane had merge
+    /// before it was over, or a later decision let this one go first; None when
+    /// it had none merge before.
+    pub fn orchestrator_released(&self, about: &str) -> Result<Option<String>, LedgerError> {
+        let sql = "SELECT max(coalesce(
+                     (SELECT max(at) FROM events WHERE lane_id = l.id AND kind = 'pr.merged'),
+                     CASE WHEN l.status IN ('done', 'cancelled') THEN l.updated_at END,
+                     (SELECT max(at) FROM events
+                       WHERE idempotency_key > 'decided:ready:' || l.id || ':'
+                         AND idempotency_key < 'decided:ready:' || l.id || ';'),
+                     d.at))
+                   FROM events d, json_each(d.payload_json, '$.merge_after') a
+                     JOIN lanes l ON l.id = a.value
+                   WHERE d.idempotency_key = 'decided:' || ?1";
+        Ok(self.conn().query_row(sql, [about], |r| r.get(0))?)
     }
 
     /// `repo`'s newest `limit` decisions, newest first.

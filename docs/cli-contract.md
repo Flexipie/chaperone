@@ -499,11 +499,11 @@ ledger alone can start again.
   heaviest pair first; also the lanes no diff check ran on yet, and those whose list cannot be read or was cut. It reads the ledger, never GitHub.
   What to do about a pair is the orchestrator's: `decide --after <key>,...` on a `queued:` id starts the item after those keys, as `queue add
   --after` does, but one whose lane is cancelled, or that leaves the queue unstarted, holds it no longer. On a `ready:` id
-  `--after` and `--before` name open lanes of the repo whose PRs merge before and after this one. That
+  `--after` and `--before` name open lanes of the repo (one with no key as `work <id>`) whose PRs merge before and after this one. That
   blocks no merge: until either lane is merged, done or cancelled, `inbox` (a ready row's `order`, null without one), `brief`'s lanes and
   the merge page's first section, `Merge order`, say `merge this first, before <key>: <why>` or `merge <key> before this: <why>`. The newest decision on two
   lanes counts. Once nothing is to merge before a lane that was decided on with `--after`, it is to judge again, its id with `:again` after it.
-  An unknown key is `not_found`; a circle, `--before` on anything but a `ready:` id, and `--after` on another
+  A refusal tells the lane nothing. An unknown key is `not_found`; a circle, `--before` on anything but a `ready:` id, and `--after` on another
   kind of id are `invalid_input`.
 
 `ask`, `inbox` and `answer` are new (#485): a lane's question, the owner's list, the one answer.

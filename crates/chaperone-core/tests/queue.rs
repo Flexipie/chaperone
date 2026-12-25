@@ -420,8 +420,14 @@ fn release(ledger: &Ledger, session: &str) {
         session: Some(session.into()),
         ..agent("orchestrator")
     };
-    let decided =
-        ledger.orchestrator_decide(&who, "o/p", &first(ledger).thing(), "w", &Order::default());
+    let decided = ledger.orchestrator_decide(
+        &who,
+        "o/p",
+        &first(ledger).thing(),
+        "w",
+        &Order::default(),
+        false,
+    );
     decided.unwrap().unwrap();
 }
 
@@ -865,7 +871,7 @@ fn an_orchestrators_order_holds_a_start_until_that_lane_is_over() {
             start_after: after.iter().map(|k| k.to_string()).collect(),
             ..Order::default()
         };
-        let decided = ledger.orchestrator_decide(&who, "o/p", &thing, "same file", &order);
+        let decided = ledger.orchestrator_decide(&who, "o/p", &thing, "same file", &order, false);
         decided.unwrap().map(drop)
     };
     for key in ["o/p#2", "o/p#3", "o/p#4"] {

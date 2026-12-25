@@ -176,14 +176,12 @@ fn read(ledger: &Ledger, repo: &str, others: &Others) -> Result<Brief, CliError>
             );
             let mut id = format!("ready:{}:{}", w.id, w.updated_at);
             let waits = orders.iter().any(|o| o.then.0 == w.id);
-            while !waits && ledger.orchestrator_held_back(&id)? {
+            let mut since = w.updated_at.clone();
+            while !waits && let Some(released) = ledger.orchestrator_released(&id)? {
                 id += ":again";
+                since = released;
             }
-            thing(
-                id,
-                &w.updated_at,
-                &line(&lane_row(&lane, "ready", Some(&why)), ""),
-            )?;
+            thing(id, &since, &line(&lane_row(&lane, "ready", Some(&why)), ""))?;
         } else if let Some((state, why, since)) = waits(ledger, &lane, asked)? {
             let id = format!("stuck:{}:{since}", w.id);
             thing(id, &since, &line(&lane_row(&lane, state, Some(&why)), ""))?;
@@ -1017,8 +1015,8 @@ pub fn decide(
         let lane = |key: &String| {
             let mut open = queue.running.iter();
             let lane = open.find(|r| {
-                let is = |of: &Option<String>, what| of.as_deref().is_some_and(|v| same(v, what));
-                is(&r.key, key) && is(&r.repo, &o.repo)
+                let name = r.key.clone().unwrap_or(format!("work {}", r.work_id));
+                same(&name, key) && r.repo.as_ref().is_some_and(|v| same(v, &o.repo))
             });
             lane.map(|r| r.work_id).ok_or_else(|| Refusal::NotFoundRef {
                 entity: "open lane of this repo",
@@ -1034,6 +1032,7 @@ pub fn decide(
         let has = |key: &&String| item.is_some_and(|i| i.after.iter().any(|k| same(k, key)));
         order.start_after = after.iter().filter(|k| !has(k)).cloned().collect();
     }
+    ledger.orchestrator_decide(&who, &o.repo, about, why, &order, true)??;
     if let Some(tell) = tell {
         let work = about
             .strip_prefix("ready:")
@@ -1062,5 +1061,5 @@ pub fn decide(
         let id = asked["event_id"].as_i64().unwrap_or_default();
         crate::inbox::answer_here(ledger, id, &tell, None, actor)?;
     }
-    one(ledger.orchestrator_decide(&who, &o.repo, about, why, &order)??)
+    one(ledger.orchestrator_decide(&who, &o.repo, about, why, &order, false)??)
 }
