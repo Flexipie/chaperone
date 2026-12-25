@@ -629,7 +629,8 @@ fn question_id(text: &str) -> Result<(Option<String>, i64), String> {
 pub struct ByArgs {
     /// Who you act as (default: owner). The orchestrator, which --agent
     /// orchestrator always is, is refused above the base profile's `[risk]
-    /// orchestrator` tier (low without one)
+    /// orchestrator` tier (low without one), but for a merge of the commit the
+    /// owner approved
     #[arg(long, value_parser = PossibleValuesParser::new(ATTENTION_BY))]
     pub by: Option<String>,
 }
