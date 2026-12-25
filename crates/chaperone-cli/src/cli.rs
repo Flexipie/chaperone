@@ -627,10 +627,9 @@ fn question_id(text: &str) -> Result<(Option<String>, i64), String> {
 /// Who the caller acts as, where the lane's risk tier limits the orchestrator.
 #[derive(Args, Debug, Clone)]
 pub struct ByArgs {
-    /// Who you act as (default: owner). The orchestrator, which --agent
-    /// orchestrator always is, is refused above the base profile's `[risk]
-    /// orchestrator` tier (low without one), but for a merge of the commit the
-    /// owner approved
+    /// Who you act as (default: owner). --agent orchestrator is always the
+    /// orchestrator, who may only merge a commit the owner approved above the
+    /// base profile's `[risk] orchestrator` tier (low without one)
     #[arg(long, value_parser = PossibleValuesParser::new(ATTENTION_BY))]
     pub by: Option<String>,
 }
