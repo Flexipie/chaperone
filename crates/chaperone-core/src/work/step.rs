@@ -34,12 +34,17 @@ pub fn step_name(step: &str, review_round: Option<i64>) -> String {
 }
 
 /// Other `next_action`s can be older than the lane's step.
-pub fn waits_for(next_action: &str) -> &str {
-    let lower = next_action.to_lowercase();
+pub fn waits_for(status: &str, blocker: Option<&str>, next_action: &str) -> String {
+    let blocked = status == "blocked";
+    let text = blocker.filter(|_| blocked).unwrap_or(next_action);
+    let lower = text.to_lowercase();
     let waits = ["needs you", "wait", "blocked", "parked"];
-    match waits.iter().any(|w| lower.starts_with(w)) {
-        true => next_action,
-        false => "",
+    if waits.iter().any(|w| lower.starts_with(w)) {
+        text.into()
+    } else if blocked {
+        format!("blocked: {text}")
+    } else {
+        String::new()
     }
 }
 

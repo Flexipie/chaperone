@@ -140,9 +140,10 @@ fn read(ledger: &Ledger, repo: &str, others: &Others) -> Result<Brief, CliError>
             continue;
         }
         let step = step_name(&lane.progress.step, lane.progress.review_round);
-        let next = w.next_action.as_deref().map(waits_for);
+        let next = w.next_action.as_deref().unwrap_or_default();
+        let next = waits_for(&w.status, w.blocker.as_deref(), next);
         lanes.push(line(
-            &lane_row(&lane, &format!("work {}  {step}", w.id), next),
+            &lane_row(&lane, &format!("work {}  {step}", w.id), Some(&next)),
             "",
         ));
         let asked = questions.iter().any(|q| q.work_id == w.id);
@@ -255,7 +256,8 @@ fn elsewhere(repo: &str, others: &Others) -> Vec<String> {
         let mut row = lane.clone();
         let step = step_name(&text(lane, "step"), lane["review_round"].as_i64());
         row["state"] = json!(format!("work {}  {step}", lane["work_id"]));
-        row["why"] = json!(waits_for(&text(lane, "next_action")));
+        let (status, next) = (text(lane, "status"), text(lane, "next_action"));
+        row["why"] = json!(waits_for(&status, lane["blocker"].as_str(), &next));
         lines.push(line(&row, ""));
     }
     for item in others.queue.0.iter().filter(ours) {

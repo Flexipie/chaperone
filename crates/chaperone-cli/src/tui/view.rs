@@ -576,7 +576,7 @@ impl Ui<'_> {
                 [
                     lane_key(row),
                     str(row, "title"),
-                    waits_for(row, waiting),
+                    &waits_for(row, waiting),
                     &step(row),
                     &age(str(row, "last_activity_at")),
                     &or(&model(row)),
@@ -1526,7 +1526,9 @@ fn facts(out: &mut Prose, s: &LaneStory, lane: Option<&Value>) {
     if !s.ready {
         out.field("Not ready", &or(&s.ready_reason));
     }
-    out.field("Next", work::waits_for(&or(&w.next_action)));
+    let next = or(&w.next_action);
+    let next = work::waits_for(&w.status, w.blocker.as_deref(), &next);
+    out.field("Next", &next);
     out.field("Model", &lane.map_or(String::new(), model));
     out.field("Account", &or(&w.account));
     out.field("Branch", &or(&w.branch));
@@ -1777,14 +1779,15 @@ fn asks(row: &Value) -> &str {
     }
 }
 
-fn waits_for<'a>(row: &'a Value, waiting: Option<&'a Value>) -> &'a str {
+fn waits_for(row: &Value, waiting: Option<&Value>) -> String {
     if let Some(waiting) = waiting.filter(|w| w["group"] == "blocked" || w["state"] == "open") {
-        return asks(waiting);
+        return asks(waiting).into();
     }
     if checks_itself(row) {
-        return str(row, "why");
+        return str(row, "why").into();
     }
-    work::waits_for(str(row, "next_action"))
+    let next = str(row, "next_action");
+    work::waits_for(str(row, "status"), row["blocker"].as_str(), next)
 }
 
 fn grouped(rows: &[&Value], name: impl Fn(&Value) -> String) -> Vec<Entry> {

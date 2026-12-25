@@ -688,6 +688,11 @@ fn a_brief_shows_the_recorded_step_of_a_lane_there() {
         waits.starts_with(&format!("{step}waiting for PR 9  ")),
         "{waits}"
     );
+    let blocked = "UPDATE lanes SET status = 'blocked', blocker = 'no key'";
+    s.sql("server", blocked);
+    let blocked = line("question 9 open");
+    let why = format!("{step}blocked: no key  ");
+    assert!(blocked.starts_with(&why), "{blocked}");
 }
 
 #[test]
