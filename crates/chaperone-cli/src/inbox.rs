@@ -24,7 +24,7 @@ use crate::work::{items, one, value};
 /// The order rows are listed in.
 const GROUPS: &[&str] = &["question", "ready", "blocked", "queue"];
 
-pub fn ask(ledger: &Ledger, args: AskArgs) -> Result<Outcome, CliError> {
+pub fn ask(ledger: &Ledger, db: &Path, args: AskArgs) -> Result<Outcome, CliError> {
     let actor = args.actor.resolve();
     let work = match (args.work, &args.key) {
         (Some(work), _) => work,
@@ -44,7 +44,11 @@ pub fn ask(ledger: &Ledger, args: AskArgs) -> Result<Outcome, CliError> {
         }),
         ..AttentionInput::default()
     };
-    one(ledger.attention_record(&actor, &input)??)
+    let asked = ledger.attention_record(&actor, &input)??;
+    if input.by == "orchestrator" {
+        orchestrate::wake_for_lane(ledger, db, work);
+    }
+    one(asked)
 }
 
 pub fn answer(

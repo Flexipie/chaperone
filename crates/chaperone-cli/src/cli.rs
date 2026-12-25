@@ -111,7 +111,8 @@ pub enum Cmd {
     /// Ask the owner or the orchestrator a question on a lane, or with --key on
     /// a queued item that has none yet: `inbox` lists it until `chaperone answer
     /// <event_id>` answers it, the lane ends, or the item leaves the queue
-    /// without one.
+    /// without one. One to the owner is one question, with one `?`: ask each by
+    /// itself.
     /// Every text is one line of at most 500 characters, redacted at write.
     /// The same question again with nothing new on the lane replays
     Ask(AskArgs),
@@ -135,6 +136,12 @@ pub enum Cmd {
         view: String,
         #[arg(last = true)]
         args: Vec<String>,
+    },
+    #[command(hide = true)]
+    WakeOrchestrator {
+        repo: String,
+        #[arg(long)]
+        turn_ended: bool,
     },
     /// Answer a question once (another answer is a conflict that shows the
     /// first; the same one again prompts a lane that has not read it), then
@@ -408,7 +415,7 @@ pub enum Cmd {
     /// envelope. Nothing outside a lane on a schema 2 pipeline, but in the
     /// session `orchestrate` starts ($CHAPERONE_ORCHESTRATOR): `pre-bash`
     /// there denies a merge by gh, and `stop` ends its lease past the
-    /// context limit. The plugin's shim keeps every failure silent
+    /// context limit and wakes it. The plugin's shim keeps every failure silent
     Hook { event: HookEvent },
 }
 
@@ -418,7 +425,8 @@ pub enum HookEvent {
     SessionStart,
     /// Deny `gh pr merge` and `chaperone work ready --yes`
     PreBash,
-    /// Block a stop once the branch moved past the lane's ready handoff
+    /// Block a stop once the branch moved past the lane's ready handoff, or
+    /// while the lane needs someone it has not asked
     Stop,
     /// Record the API error the turn stopped on, once per error kind, and a
     /// `rate_limit` stop's Claude session id; after `server_error`, prompt the
@@ -563,6 +571,7 @@ impl Cmd {
             Cmd::Ask(_) => Some("ask"),
             Cmd::Answer { .. } => Some("answer"),
             Cmd::Orchestrate { .. } => Some("orchestrate"),
+            Cmd::WakeOrchestrator { .. } => Some("wake-orchestrator"),
             Cmd::Decide { .. } => Some("decide"),
             Cmd::Draft { .. } => Some("draft"),
             Cmd::Inbox { .. } | Cmd::Brief { .. } | Cmd::Issues { .. } => None,
@@ -1693,7 +1702,8 @@ pub enum AttentionCmd {
         #[arg(long)]
         answers: Option<i64>,
         /// One line, at most 500 characters; required for answered (the
-        /// answer). Redacted at write
+        /// answer; a lane closes its own `ask` with the words its owner typed
+        /// in its chat since). Redacted at write
         #[arg(long)]
         note: Option<String>,
         #[arg(long)]
@@ -1723,7 +1733,8 @@ pub struct AskArgs {
     /// The answer you recommend, and why
     #[arg(long)]
     pub recommend: String,
-    /// One possible answer (repeat the flag for more)
+    /// One possible answer (repeat the flag for more): give them where there
+    /// are any to choose from
     #[arg(long)]
     pub option: Vec<String>,
     /// The part of the done-when that waits on the answer

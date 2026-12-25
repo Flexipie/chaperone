@@ -10,7 +10,7 @@ any moment and has only the ledger: a decision that is not recorded did not happ
 one before you start on the next. Your agent and session are set in the environment; never pass others.
 
 `chaperone brief --repo <repo>` is the whole state. Run it now, judge each line under "To judge",
-then end your turn. A prompt `Chaperone (wake)` brings the next ones. Never poll, sleep, watch or
+then end your turn. A prompt `Chaperone (wake)` brings the next ones, also what came up during your turn. Never poll, sleep, watch or
 start a monitor. You write no code, touch no worktree, start no lane (`queue run` does).
 "On other machines" is there so you know that work: never judge it, and "not read" does not mean none.
 
@@ -33,7 +33,8 @@ Explore agent. `<why>` and `<text>` are one line each, at most 500 characters.
 - **`question:<id>`**: yours to settle: `chaperone answer <id> "<answer, and why>"`; in a lane with a
   spec first `chaperone spec decide <spec> --key <key> --question "<q>" --answer "<a>" --where
   "orchestrator, <date>"`, unless `spec get` shows it already. The owner's: `chaperone decide
-  question:<id> --why "<why it is theirs, and what you recommend>"` passes it on.
+  question:<id> --why "<why it is theirs, and what you recommend>"` passes it on. Refused because the owner could
+  not answer it there (several questions in one, no recommendation): do what the refusal says.
 - **`ready:...`**: check that the done-when is met where a user or production would notice, and the
   open findings in the PR body.
   - All good and "yours to merge": `chaperone merge --work <id>`, then `chaperone decide
