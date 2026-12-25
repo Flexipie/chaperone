@@ -1,4 +1,4 @@
-//! The owner's words on the events of the command they approve (#577).
+//! Issue #577.
 
 use chaperone_core::checks::RECHECK_WAIVER;
 use chaperone_core::ledger::{Actor, Ledger};
@@ -18,7 +18,6 @@ fn said(act: &str, named: bool) -> Said {
     }
 }
 
-/// (case reuse)
 #[test]
 fn one_message_approves_one_command() {
     let dir = tempfile::tempdir().unwrap();

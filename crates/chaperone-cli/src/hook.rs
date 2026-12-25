@@ -464,7 +464,6 @@ const TOOL_PROMPTS: &[&str] = &[
     "Chaperone (",
 ];
 
-/// Whether chaperone or an orchestrator sent `prompt`, by how it starts.
 pub fn sent_by_tool(prompt: &str) -> bool {
     let others = ["Orchestrator", ASKS_FOR_WORK];
     let mut starts = TOOL_PROMPTS.iter().copied().chain(others);

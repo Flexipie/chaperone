@@ -31,7 +31,6 @@ fn in_session(marker: &str) -> bool {
     std::env::var_os(marker).is_some()
 }
 
-/// A session chaperone or `spawn` started.
 pub fn in_agent_session() -> bool {
     SESSION_MARKERS.into_iter().any(in_session)
 }

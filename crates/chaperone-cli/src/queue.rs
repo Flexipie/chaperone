@@ -355,7 +355,6 @@ pub fn run(
     }
 }
 
-/// Of a command that is the owner's: the words passed, who runs it and what it does.
 fn owners(cmd: &QueueCmd) -> Result<Option<Owners<'_>>, CliError> {
     let (said, actor, what, name, must) = match cmd {
         QueueCmd::Add {

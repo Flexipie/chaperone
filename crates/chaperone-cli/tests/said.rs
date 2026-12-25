@@ -1,4 +1,4 @@
-//! `--said` (#577): the owner's yes, read from a sample Claude Code transcript and herdr log.
+//! Sample transcript and herdr log for #577.
 
 mod common;
 
@@ -20,7 +20,6 @@ struct Chat {
 }
 
 impl Chat {
-    /// Lanes 1 and 2 with PRs o/r#11 and o/r#12, both handed off at `SHA`.
     fn new() -> Chat {
         let dir = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(dir.path().join("projects/p")).unwrap();
@@ -183,7 +182,6 @@ fn a_yes_for_one_lane_approves_no_other() {
     chat.refused(&APPROVE, "yes, o/r#12", "nor is a yes");
 }
 
-/// (case two_named)
 #[test]
 fn one_message_approves_each_merge_it_names_once() {
     let mut chat = Chat::new();
@@ -193,7 +191,6 @@ fn one_message_approves_each_merge_it_names_once() {
     chat.refused(&APPROVE, "merge o/r#11 and o/r#12", "used already");
 }
 
-/// (case prefix_name)
 #[test]
 fn a_longer_name_is_another_thing() {
     let mut chat = Chat::new();
@@ -217,7 +214,6 @@ fn a_named_merge_is_of_the_commit_the_owner_knew() {
     chat.said(&APPROVE, "merge o/r#11 at 1111111");
 }
 
-/// (case negated)
 #[test]
 fn a_no_or_a_condition_is_no_yes() {
     let mut chat = Chat::new();
@@ -234,7 +230,6 @@ fn a_no_or_a_condition_is_no_yes() {
     chat.refused(&APPROVE, "merge o/r#11", "is a question");
 }
 
-/// (case pasted)
 #[test]
 fn only_what_the_owner_typed_counts() {
     let mut chat = Chat::new();
@@ -269,7 +264,6 @@ fn what_a_tool_or_an_agent_sent_into_the_pane_is_not_the_owners() {
     chat.said(&APPROVE, text);
 }
 
-/// (cases missing_log, missing_transcript)
 #[test]
 fn what_cannot_be_read_approves_nothing() {
     let mut chat = Chat::new();
@@ -279,7 +273,6 @@ fn what_cannot_be_read_approves_nothing() {
     chat.refused(&APPROVE, "merge o/r#11", "cannot tell who typed");
 }
 
-/// (case queued)
 #[test]
 fn a_message_typed_while_the_agent_worked_has_the_time_it_was_typed() {
     let mut chat = Chat::new();
@@ -302,7 +295,6 @@ fn a_message_typed_while_the_agent_worked_has_the_time_it_was_typed() {
     chat.said(&["approve", "--work", "2"], "merge o/r#12");
 }
 
-/// (case one_way)
 #[test]
 fn a_one_way_answer_takes_a_second_yes() {
     let mut chat = Chat::new();

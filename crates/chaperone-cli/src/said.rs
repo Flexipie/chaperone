@@ -1,5 +1,4 @@
-//! `--said`: the owner's yes, found in what they typed in this agent
-//! session's chat (#577, docs/decisions/0577-the-owners-yes-in-chat.md).
+//! Issue #577; docs/decisions/0577-the-owners-yes-in-chat.md.
 
 use std::collections::HashMap;
 use std::fs::File;
@@ -35,7 +34,6 @@ const YES: &[&str] = &[
     "confirmed",
     "lgtm",
 ];
-/// A no, or a condition nothing here can check.
 const NOT_YES: &[&str] = &[
     "no", "not", "never", "dont", "wait", "stop", "hold", "cancel", "but", "if", "unless", "until",
     "after", "before", "when", "once", "first", "later", "instead", "except",
@@ -46,15 +44,11 @@ const SENDS: &[&str] = &["agent.prompt", "agent.start", ".send_", "pane.input"];
 /// Text herdr sends shows in the transcript about a second later.
 const SENT_WITHIN: &str = "-10 seconds";
 
-/// The one thing the owner's words must approve.
 #[derive(Default)]
 pub struct Act {
     pub what: String,
-    /// Any one of these names it.
     pub names: Vec<String>,
-    /// All of these say what is done to it.
     pub must: Vec<String>,
-    /// A merge's commit, and when it was handed off.
     pub commit: Option<(String, String)>,
     pub answer: Option<String>,
     /// It needs a second yes, to what the agent said it is about to do.
@@ -63,15 +57,12 @@ pub struct Act {
 
 struct Message {
     id: String,
-    /// When it was typed; none when the transcript does not say.
+    /// None when the transcript does not say.
     at: Option<String>,
     text: String,
-    /// The last question in the agent's text before it.
     asked: String,
 }
 
-/// The owner, by their words. With none, refused from an agent's session
-/// and `None` elsewhere.
 pub fn owners(
     ledger: &Ledger,
     said: Option<&str>,
@@ -95,7 +86,6 @@ pub fn owners(
     }
 }
 
-/// Finds `words` in the chat, and has every later write of `ledger` keep them.
 pub fn spoken(ledger: &Ledger, words: &str, act: &Act) -> Result<Actor, CliError> {
     let no = |why: String| {
         refuse(format!(
@@ -229,7 +219,6 @@ fn unpasted(text: &str) -> String {
     typed
 }
 
-/// When the owner typed `m`, or why it may be someone else's.
 fn typed_at(m: &Message) -> Result<String, String> {
     let unsure = |why: &str| format!("chaperone cannot tell who typed that message: {why}");
     if sent_by_tool(m.text.trim_start()) {
@@ -264,8 +253,7 @@ fn typed_at(m: &Message) -> Result<String, String> {
     }
 }
 
-/// Whether `m` approves `act` by naming it itself (`true`) or by a yes to a
-/// question that does; else why not.
+/// `true` when `m` names the act itself, not a yes to a question.
 fn approves(m: &Message, act: &Act) -> Result<bool, String> {
     let names = |text: &str| {
         act.names.iter().filter(|n| has(text, n)).any(|n| {
@@ -313,7 +301,6 @@ fn approves(m: &Message, act: &Act) -> Result<bool, String> {
     if act.answer.is_none() && names(&m.text) && (at_commit(&m.text) || since) {
         return Ok(true);
     }
-    // What a yes names beside the question is another thing.
     let asked = words(&m.asked);
     let other = |w: &String| w.contains(|c: char| c.is_ascii_digit() || c == '/');
     let bare = typed.len() <= BARE_YES_WORDS
@@ -340,7 +327,7 @@ fn words(text: &str) -> Vec<String> {
     words.filter(|w| !w.is_empty()).map(String::from).collect()
 }
 
-/// Whether `text` has `part` whole: `o/r#1` is in neither `o/r#12` nor `my-o/r#1`.
+/// `o/r#1` is in neither `o/r#12` nor `my-o/r#1`.
 fn has(text: &str, part: &str) -> bool {
     let (text, part) = (flat(text), flat(part));
     let inside = |c: char| c.is_alphanumeric() || "-_/#".contains(c);
@@ -355,19 +342,16 @@ fn has(text: &str, part: &str) -> bool {
     })
 }
 
-/// What a person calls lane `item`.
 pub fn lane_names(item: &WorkItem) -> Vec<String> {
     let ids = [format!("work {}", item.id), format!("lane {}", item.id)];
     let keys = [item.source_key.clone(), item.pr_ref.clone()];
     keys.into_iter().flatten().chain(ids).collect()
 }
 
-/// The merge of lane `work` at `head`, else at the commit it handed off.
 pub fn merge(ledger: &Ledger, work: i64, head: Option<&str>) -> Result<Act, CliError> {
     let item = ledger.work_get(work, &ledger.now()?)??;
     let handed = ledger.work_handoffs(work)?.into_iter();
     let handed = handed.filter_map(|h| Some((h.handoff.commit?, h.created_at)));
-    // Handed off again, a commit keeps its first time.
     let handed = handed.reduce(|was, now| if was.0 == now.0 { was } else { now });
     let (commit, at) = handed.ok_or_else(|| {
         Refusal::InvalidInput(format!(
@@ -385,7 +369,6 @@ pub fn merge(ledger: &Ledger, work: i64, head: Option<&str>) -> Result<Act, CliE
     })
 }
 
-/// The answer to question `id`.
 pub fn answer(ledger: &Ledger, id: i64, text: &str) -> Result<Act, CliError> {
     let asked = ledger.questions(None)?.into_iter().find(|q| q.id == id);
     let one_way = asked.is_some_and(|q| q.reason.as_deref() == Some("question.one_way"));
@@ -399,7 +382,6 @@ pub fn answer(ledger: &Ledger, id: i64, text: &str) -> Result<Act, CliError> {
     })
 }
 
-/// `check waive <kind>` of lane `item`, with its `--lines` or `--rounds`.
 pub fn waiver(item: &WorkItem, kind: WaiveKind, limit: Option<i64>) -> Act {
     let kind = kind.to_possible_value();
     let kind = kind.as_ref().map_or("check", |k| k.get_name());
