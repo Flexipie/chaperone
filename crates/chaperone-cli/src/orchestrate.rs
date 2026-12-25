@@ -1,7 +1,6 @@
 //! `chaperone brief`, `orchestrate` and `decide` (#491): one orchestrator
 //! session per repo, kept in herdr, started and woken from the ledger alone.
 
-use std::collections::HashSet;
 use std::ffi::OsStr;
 use std::fs::File;
 use std::os::unix::process::CommandExt;
@@ -14,10 +13,10 @@ use chaperone_core::child;
 use chaperone_core::git;
 use chaperone_core::ledger::{Actor, Evidence, Ledger, Refusal, lock_orchestrators};
 use chaperone_core::merge::{prompt_agent, short};
-use chaperone_core::orchestrators::{Orchestrator, Order};
+use chaperone_core::orchestrators::{MAX_CONTEXT, Orchestrator, Order, is_off};
 use chaperone_core::overlap;
 use chaperone_core::pipeline;
-use chaperone_core::queue::{Elsewhere, Mark, QueueItem, refused_plan};
+use chaperone_core::queue::{Elsewhere, Level, Mark, QueueItem, refused_plan};
 use chaperone_core::review::cut_cap;
 use chaperone_core::stats::{RECENT_LANES, measured_per_estimate};
 use chaperone_core::work::{CreateInput, step_name, waits_for};
@@ -35,7 +34,6 @@ use crate::queue::Others;
 use crate::tui::{orchestrator_agent, owner_asks, tell_orchestrator};
 use crate::work::{one, resolve_repo, value};
 
-const MAX_CONTEXT: u32 = 150_000;
 /// The lines a section of the page shows.
 const SECTION: usize = 20;
 const DECISIONS: usize = 10;
@@ -203,11 +201,13 @@ fn read(ledger: &Ledger, repo: &str, others: &Others) -> Result<Brief, CliError>
             &format!("you merged {pr}: say why"),
         )?;
     }
+    let level = queue.levels.get(&repo.to_lowercase());
+    let level = *level.unwrap_or(&Level::Off);
     let (mut queued, mut queue_is_ours) = (Vec::new(), false);
     for item in queue.items.iter().filter(|i| ours(&i.repo)) {
         let label = item.label.as_deref().map(|l| format!("  [{l}]"));
         let label = label.unwrap_or_default();
-        if !held_there(&held, item) {
+        if level == Level::Auto && !held_there(&held, item) {
             queue_is_ours = true;
             if item.stage != "ready" {
                 let plan = item
@@ -249,7 +249,10 @@ fn read(ledger: &Ledger, repo: &str, others: &Others) -> Result<Brief, CliError>
     ];
     limits.push(match queue.repos.get(&repo.to_lowercase()) {
         Some(on) => format!("ready PRs: {} of {}", on.ready, on.ready_cap),
-        None => "the queue starts nothing in this repo: it is not switched on".into(),
+        None => format!(
+            "the queue starts nothing in this repo: it is at {}",
+            level.name()
+        ),
     });
     let to_plan = |t: &Thing| t.id.starts_with("queued:") || t.id.starts_with("replan:");
     if things.iter().any(to_plan) {
@@ -429,53 +432,70 @@ pub fn run(
     db: &Path,
     repo: String,
     max_context: Option<u32>,
-    off: bool,
     actor: &ActorArgs,
 ) -> Result<Outcome, CliError> {
     let actor = actor.or_owner()?;
-    if off {
-        let repo = resolve_repo(repo)?;
-        let repo = switched_on(ledger, &repo)?.map_or(repo, |o| o.repo);
-        let _held = wait_for_lock(db)?;
-        ledger.orchestrator_switch(&actor, &repo, None)??;
-        close(&repo).map_err(CliError::Internal)?;
-        return one(json!({ "repo": repo, "did": "switched off" }));
-    }
-    let repo = switch(ledger, &actor, repo, max_context)?;
+    let repo = keep(ledger, &actor, &resolve_repo(repo)?, max_context)?;
     let mut did = tend(ledger, db, &actor, Some(&repo), true, &Others::default())?;
     one(did.pop().unwrap_or_default())
 }
 
-fn switch(
+pub fn set_level(
+    ledger: &Ledger,
+    db: &Path,
+    actor: &Actor,
+    named: String,
+    level: Level,
+    ready_cap: Option<u32>,
+    dry_run: bool,
+) -> Result<Value, CliError> {
+    let checkout = std::fs::canonicalize(&named).ok().filter(|p| p.is_dir());
+    let repo = resolve_repo(named)?;
+    let (repo, known) = match ledger.last_checkout(&repo)? {
+        Some((repo, path)) => (repo, Some(path.into())),
+        None => (repo, None),
+    };
+    let path = checkout.or(known).map(|p| main_checkout(&p));
+    let path = path.filter(|p| Path::new(p).is_dir());
+    if path.is_none() && level != Level::Off {
+        return Err(refuse(format!(
+            "no checkout of {repo} is known here: `chaperone queue level {} <its checkout>`",
+            level.name()
+        )));
+    }
+    let path = path.unwrap_or_default();
+    ledger.level_set(actor, &repo, level, &path, ready_cap, dry_run)??;
+    let mut done = json!({ "repo": repo, "level": level });
+    match level {
+        _ if dry_run => {}
+        Level::Off => {
+            // Another pass may be opening the pane now.
+            let held = wait_for_lock(db).map_err(|e| ErrorBody::from_cli(&e).message);
+            done["close_error"] = json!(held.and_then(|_held| close(&repo)).err());
+        }
+        _ => wake_soon(ledger, db, &repo, false),
+    }
+    Ok(done)
+}
+
+fn keep(
     ledger: &Ledger,
     actor: &Actor,
-    repo: String,
+    repo: &str,
     max_context: Option<u32>,
 ) -> Result<String, CliError> {
-    let checkout = std::fs::canonicalize(&repo).ok().filter(|p| p.is_dir());
-    let repo = resolve_repo(repo)?;
-    let on = switched_on(ledger, &repo)?;
-    let repo = on.as_ref().map_or(repo, |o| o.repo.clone());
-    let known = on.as_ref().map(|o| o.path.clone());
-    let path = checkout.map(|p| main_checkout(&p)).or(known);
-    let queued = || Ok::<_, CliError>(ledger.queue()?.repos.remove(&repo.to_lowercase()));
-    let path = match path {
-        Some(path) => path,
-        None => match queued()? {
-            Some(on) => main_checkout(Path::new(&on.path)),
-            None => open_checkout(&repo)
-                .map_err(CliError::Internal)?
-                .ok_or_else(|| {
-                    refuse(format!(
-                        "{repo} is not switched on and not open in herdr: pass --repo <its checkout>"
-                    ))
-                })?,
-        },
+    let on = switched_on(ledger, repo)?;
+    let was = on.as_ref().map(|o| o.max_context);
+    let known = match on {
+        Some(o) => Some((o.repo, o.path)),
+        None => ledger.last_checkout(repo)?,
     };
-    let max = max_context.or(on.as_ref().map(|o| o.max_context));
+    let (repo, path) = known.ok_or_else(|| is_off(repo))?;
+    let max = max_context.or(ledger.last_set(&repo, "max_context")?);
     let max = max.unwrap_or(MAX_CONTEXT);
-    if on.is_none_or(|o| (o.path, o.max_context) != (path.clone(), max)) {
-        ledger.orchestrator_switch(actor, &repo, Some((&path, max)))??;
+    if was != Some(max) {
+        let path = main_checkout(Path::new(&path));
+        ledger.orchestrator_keep(actor, &repo, &path, max)??;
     }
     Ok(repo)
 }
@@ -490,51 +510,6 @@ fn main_checkout(path: &Path) -> String {
     let main = listed.lines().next();
     let main = main.and_then(|l| l.strip_prefix("worktree "));
     main.map_or_else(|| path.to_string_lossy().into_owned(), String::from)
-}
-
-fn open_checkout(repo: &str) -> Result<Option<String>, String> {
-    let (workspaces, panes) = (rows("workspace")?, rows("pane")?);
-    let roots = workspaces.iter().map(|w| &w["worktree"]["repo_root"]);
-    // herdr gives a workspace its `worktree` once a lane was opened from it.
-    let dirs = roots.chain(panes.iter().map(|p| &p["cwd"]));
-    let mut seen = HashSet::new();
-    let mut dirs = dirs.filter_map(Value::as_str).filter(|d| seen.insert(*d));
-    let is = |dir: &&str| {
-        resolve_repo(dir.to_string()).is_ok_and(|origin| origin.eq_ignore_ascii_case(repo))
-    };
-    Ok(dirs.find(is).map(|dir| main_checkout(Path::new(dir))))
-}
-
-/// Runs in a process of its own, so the queue's write neither waits for it nor fails with it;
-/// `queue run` finishes what it leaves.
-pub fn open_for_queue(
-    ledger: &Ledger,
-    db: &Path,
-    actor: &Actor,
-    (repo, checkout): (&str, Option<&Path>),
-    yes: bool,
-    held: &Elsewhere,
-) -> Result<(), CliError> {
-    let queue = ledger.queue()?;
-    let ours = |i: &QueueItem| i.repo.eq_ignore_ascii_case(repo) && !held_there(held, i);
-    if !queue.items.iter().any(ours) {
-        return Ok(());
-    }
-    let off = ledger.orchestrators_off()?;
-    if !yes && off.iter().any(|r| r.eq_ignore_ascii_case(repo)) {
-        return Ok(());
-    }
-    let known =
-        switched_on(ledger, repo)?.is_some() || queue.repos.contains_key(&repo.to_lowercase());
-    let checkout = checkout.filter(|_| !known);
-    let failed = |e: std::io::Error| CliError::Internal(format!("orchestrate: {e}"));
-    let mut open = detached(db).map_err(failed)?;
-    open.args(["orchestrate", "--repo"])
-        .arg(checkout.unwrap_or(Path::new(repo)))
-        .envs(actor.agent.as_ref().map(|a| ("DAISY_AGENT", a)))
-        .envs(actor.session.as_ref().map(|s| ("DAISY_SESSION", s)));
-    open.spawn().map_err(failed)?;
-    Ok(())
 }
 
 fn detached(db: &Path) -> std::io::Result<Command> {
@@ -606,17 +581,18 @@ fn is_busy(status: Option<&str>) -> bool {
     !matches!(status, Some("idle" | "done"))
 }
 
-fn switch_on_queued(
-    ledger: &Ledger,
-    actor: &Actor,
-    held: &Elsewhere,
-) -> Result<Vec<Value>, CliError> {
-    let repos = unwatched(ledger, held)?.into_iter().filter(|(_, on)| !on);
-    let failed = repos.filter_map(|(repo, _)| {
-        let e = switch(ledger, actor, repo.clone(), None).err()?;
-        Some(json!({ "repo": repo, "did": "failed", "why": ErrorBody::from_cli(&e).message }))
+fn keep_auto(ledger: &Ledger, actor: &Actor) -> Result<Vec<Value>, CliError> {
+    let on = ledger.orchestrators()?;
+    let auto = ledger.queue()?.repos.into_keys();
+    let lacks = auto.filter(|r| !on.iter().any(|o| o.repo.eq_ignore_ascii_case(r)));
+    let kept = lacks.map(|repo| match keep(ledger, actor, &repo, None) {
+        Ok(repo) => {
+            let why = "the repo is at auto, and its orchestrator was off";
+            json!({ "repo": repo, "did": "switched on", "why": why })
+        }
+        Err(e) => json!({ "repo": repo, "did": "failed", "why": ErrorBody::from_cli(&e).message }),
     });
-    Ok(failed.collect())
+    Ok(kept.collect())
 }
 
 fn held_there(held: &Elsewhere, item: &QueueItem) -> bool {
@@ -624,21 +600,18 @@ fn held_there(held: &Elsewhere, item: &QueueItem) -> bool {
     holds.next().is_some()
 }
 
-pub fn unwatched(ledger: &Ledger, held: &Elsewhere) -> Result<Vec<(String, bool)>, CliError> {
-    let mut repos: Vec<(String, bool)> = Vec::new();
+pub fn unwatched(ledger: &Ledger, held: &Elsewhere) -> Result<Vec<String>, CliError> {
+    let mut repos: Vec<String> = Vec::new();
     let on = ledger.orchestrators()?;
-    let items = ledger.queue()?.items.into_iter();
-    for item in items.filter(|i| !held_there(held, i)) {
+    let queue = ledger.queue()?;
+    for item in queue.items.iter().filter(|i| !held_there(held, i)) {
         let ours = |r: &str| r.eq_ignore_ascii_case(&item.repo);
         let row = on.iter().find(|o| ours(&o.repo));
         let watched = row.is_some_and(|o| o.session.is_some() && o.woken_at.is_some());
-        if !watched && !repos.iter().any(|(r, _)| ours(r)) {
-            repos.push((item.repo.clone(), row.is_some()));
+        let auto = queue.repos.contains_key(&item.repo.to_lowercase());
+        if auto && !watched && !repos.iter().any(|r| ours(r)) {
+            repos.push(item.repo.clone());
         }
-    }
-    if repos.iter().any(|(_, on)| !on) {
-        let off = ledger.orchestrators_off()?;
-        repos.retain(|(r, on)| *on || !off.iter().any(|o| o.eq_ignore_ascii_case(r)));
     }
     Ok(repos)
 }
@@ -666,10 +639,7 @@ pub fn tend(
 ) -> Result<Vec<Value>, CliError> {
     let (_held, mut done) = match repo {
         Some(_) => (wait_for_lock(db)?, Vec::new()),
-        None => (
-            lock_orchestrators(db)??,
-            switch_on_queued(ledger, actor, &others.held())?,
-        ),
+        None => (lock_orchestrators(db)??, keep_auto(ledger, actor)?),
     };
     let mut on = ledger.orchestrators()?;
     on.retain(|o| repo.is_none_or(|r| o.repo.eq_ignore_ascii_case(r)));
@@ -833,7 +803,7 @@ pub fn start_with(
     repo: String,
     text: &str,
 ) -> Result<(), CliError> {
-    let repo = switch(ledger, actor, repo, None)?;
+    let repo = keep(ledger, actor, &resolve_repo(repo)?, None)?;
     let _held = wait_for_lock(db)?;
     let (agents, _) = herdr_agents().map_err(CliError::Internal)?;
     if orchestrator_agent(&agents, &repo).is_some() {
@@ -883,15 +853,19 @@ fn repo_workspace(path: &str) -> Result<String, String> {
 /// a workspace made before #512.
 fn close(repo: &str) -> Result<(), String> {
     let mark = mark(repo);
+    let marked = |row: &Value| {
+        let label = row["label"].as_str();
+        label.is_some_and(|l| l.eq_ignore_ascii_case(&mark))
+    };
     let workspaces = rows("workspace")?;
     let panes = rows("pane")?;
     let made = |p: &Value| {
         let id = p["workspace_id"].as_str().unwrap_or_default();
         let mut all = workspaces.iter();
-        all.find(|w| w["workspace_id"] == id && w["label"] == mark.as_str())
+        all.find(|w| w["workspace_id"] == id && marked(w))
             .filter(|_| p["pane_id"] == format!("{id}:p1"))
     };
-    let ours = |p: &Value| p["label"] == mark.as_str() || made(p).is_some();
+    let ours = |p: &Value| marked(p) || made(p).is_some();
     for p in panes.iter().filter(|p| ours(p)) {
         let field = |f: &str| p[f].as_str().unwrap_or_default();
         let (pane, workspace) = (field("pane_id"), field("workspace_id"));

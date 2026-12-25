@@ -220,9 +220,10 @@ pub fn rows(ledger: &Ledger, db: &Path, held: &Elsewhere) -> Result<Vec<Value>, 
             rows.push(row);
         }
     }
-    for (repo, _) in orchestrate::unwatched(ledger, held)? {
-        let why = "nobody looks at its queued items: `chaperone orchestrate --repo <its checkout>` \
-                   starts an orchestrator";
+    for repo in orchestrate::unwatched(ledger, held)? {
+        let why = format!(
+            "nobody looks at its queued items: `chaperone orchestrate --repo {repo}` starts an orchestrator"
+        );
         let state = "no orchestrator";
         rows.push(json!({"group": "queue", "state": state, "repo": repo, "why": why}));
     }

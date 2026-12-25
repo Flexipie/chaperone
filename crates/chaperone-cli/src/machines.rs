@@ -28,7 +28,7 @@ const READ_TIMEOUT: Duration = Duration::from_secs(20);
 const WRITE_TIMEOUT: Duration = Duration::from_secs(60);
 /// Longer than the gh and herdr calls of one `merge` may take together.
 const MERGE_TIMEOUT: Duration = Duration::from_secs(240);
-/// Longer than herdr may take to open an orchestrator's session.
+/// Longer than herdr may take to open an orchestrator's session, or to close it once opened.
 const START_TIMEOUT: Duration = Duration::from_secs(240);
 const ANSWER_CAP: usize = 16 << 20;
 
@@ -285,6 +285,11 @@ impl Remote {
     /// Runs a write there: its `data`, or its own refusal.
     pub fn write(&self, args: &[String]) -> Result<Value, CliError> {
         self.call(args, WRITE_TIMEOUT, "")
+    }
+
+    pub fn level(&self, args: &[String]) -> Result<Value, CliError> {
+        let unknown = ". Whether the level was set is not known. Set it again: that is safe";
+        self.call(args, START_TIMEOUT, unknown)
     }
 
     pub fn lane(&self, lane: &str) -> Result<Value, CliError> {

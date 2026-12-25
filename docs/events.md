@@ -390,7 +390,7 @@ repo stood; the write path refuses new ones (#311) and nothing reads it now. The
 | `queue.moved` | `queue move` | `key`, `before` (the key it now precedes, or null for the end) |
 | `queue.removed` | `queue remove` | `key` |
 | `queue.limited` | `queue limit` | `lanes`, `repo` (absent for the whole machine) |
-| `queue.switched` | `queue on`, `queue off`, `queue pause`, `queue resume` | `on`, `repo` (absent for the whole machine: pause is `on` false, resume `on` true); `queue on` also `path` (its checkout) and `ready_cap` |
+| `queue.switched` | `queue level`, `queue pause`, `queue resume` | `on`, `repo` (absent for the whole machine: pause is `on` false, resume `on` true); a repo at `auto` also `path` (its checkout) and `ready_cap` |
 | `queue.started` | `queue run` | `key`, `repo`, `work_id` (the lane that was claimed), `why` (it was next, how many lanes worked, not counting those that wait for their merge, and the plan `spawn` picked) |
 | `queue.marked` | `queue add --direct`, `queue add --approve`, `queue direct` | `key`, `repo`, `added_at` (of the item it marks), `mark`: `direct` (to a lane with no plan) or `approve` (only once the owner approved the plan) |
 | `queue.failed` | `queue run` | `why`; for an item's failed start `key`, `repo` and `work_id` (the lane, when `spawn` had claimed it, else null), also after its `queue.started` when the agent took no prompt (#525: `why` ends with its screen); without `key`, nothing can start now |
@@ -408,11 +408,15 @@ the item as it was queued then. The write refuses it from an orchestrator.
 
 | Kind | Command | Payload |
 | --- | --- | --- |
-| `orchestrator.switched` | `orchestrate`, `queue run`, `draft --start` | `repo`, `on`; when on also `path` (its checkout) and `max_context` (tokens) |
+| `orchestrator.switched` | `queue level`, `orchestrate --max-context`, `queue run` and `draft --start` (for a repo at `auto` that lacks one) | `repo`, `on`; when on also `path` (its checkout) and `max_context` (tokens) |
 | `orchestrator.started` | `orchestrate`, `queue run`, `wake-orchestrator`, `draft --start` | `repo`, `session` (the new one), `replaces` (the session that held the lease, or null), `why` |
 | `orchestrator.woken` | `orchestrate`, `queue run`, `wake-orchestrator`, `draft --start` | `repo`, `session`, `told` (the ids open when it was prompted) |
 | `orchestrator.ended` | `orchestrate`, `queue run`, `wake-orchestrator`, `hook stop`, `hook stop-failure` | `repo`, `session`, `why` (the repo has no work, or the context passed `max_context`) |
 | `orchestrator.decided` | `decide` | `repo`, `session`, `about` (the id `brief` shows), `why`, `order` (the queued keys put first, or empty), and since #542 `start_after` (the keys a queued item starts after), `merge_before` and `merge_after` (the work ids whose PRs merge after and before the ready lane's); each may be empty |
+
+A repo's level (#548) is these two switches read together: `auto` when its `queue.switched` is on, else `watch` when its
+`orchestrator.switched` is, else `off`. `queue level` writes the orchestrator's first on the way up and the queue's first on
+the way down, so a write cut short is never `auto`.
 
 The one orchestrator session of each repo (#491, migration 0010, ledger v10). `lane_id` and
 `spec_id` are null. They fold into `orchestrators`; `orchestrator.started` and
@@ -575,8 +579,8 @@ reasons) are reserved for a `--file` input after M1.
 | `findings` | One row per `(check_event_id, finding_key)`. `status` is one of the finding statuses (checks, above). `Ledger::blocking_findings` reads a lane's unsettled findings, a plan check's aside, from every round whose severity is not `nit`, `improvement`, `question` or `convention` (compared exactly, so an unknown or misspelt severity blocks; `convention` may block under a stricter profile later). This is not `review.previous_round_closed`, which reads every severity but only the newest round. Pipeline v20 reads neither: its `findings.open_blocking` counts the same findings of the lane's complete harness reviews only (facts for pipeline v20, below), so an earlier tree's unsettled blocker still blocks ready, and an incomplete run's, a session review's and a plan check's do not. |
 | `spec_keys` | Since ledger v3. One row per `(spec_id, key)`: the slice keys of the spec's head version, as the spec parser reads them, replaced on every `spec.created` and `spec.revised`. Keys match in any ASCII case (`COLLATE NOCASE`), so two sections naming one key in different cases are one row. `spec get --key` without `--spec` reads it. |
 | `queue_items`, `queue_limits` | Since ledger v8 (Queue, above). One row per queued key, and one per repo with a limit (`repo` empty for the machine). Both match in any ASCII case. |
-| `queue_repos`, `queue_stops` | Since ledger v9 (Queue, above). One row per repo switched on, and at most a `paused` and a `start` row. |
-| `orchestrators` | Since ledger v10 (Orchestrator, above). One row per repo switched on. `session` is null between two sessions, `woken_at` until the session's first prompt. |
+| `queue_repos`, `queue_stops` | Since ledger v9 (Queue, above). One row per repo at `auto`, and at most a `paused` and a `start` row. |
+| `orchestrators` | Since ledger v10 (Orchestrator, above). One row per repo at `watch` or `auto`. `session` is null between two sessions, `woken_at` until the session's first prompt. |
 | handoffs | A handoff is a `lane.handed_off`, or a `phase.entered` that carries `handoff`. `work handoffs`, "the latest handoff" (ready, `pr.opened.head_sha`, the `update --status done` commit) and lane-stats read both. |
 
 R5's `passed | failed`, `declined` and `ready` values, its NOT NULL `spec_id` and `pipeline_version`, and its `findings.review_event_id` name are replaced by the ones above.

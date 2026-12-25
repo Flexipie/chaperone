@@ -2,6 +2,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use chaperone_core::ledger::{Actor, Evidence, Ledger};
+use chaperone_core::queue::Level;
 use chaperone_core::work::{ClaimInput, CreateInput};
 use ratatui::Terminal;
 use ratatui::backend::TestBackend;
@@ -39,7 +40,10 @@ fn on(machine: &str, mut row: Value) -> Value {
 }
 
 fn state(repos: Value) -> Value {
-    json!({"running": [], "limits": {"machine": 4, "repos": {}}, "repos": repos, "paused": false})
+    let auto = repos.as_object().unwrap().keys();
+    let levels: Value = auto.map(|r| (r.clone(), json!("auto"))).collect();
+    json!({"running": [], "limits": {"machine": 4, "repos": {}}, "repos": repos, "levels": levels,
+        "paused": false})
 }
 
 fn rows(inbox: Vec<Value>, lanes: Vec<Value>) -> Snapshot {
@@ -704,7 +708,6 @@ fn a_taken_issue_cannot_be_marked_and_the_marked_ones_are_sent_with_the_label() 
         repo: "o/r".into(),
         keys: vec!["o/r#2".into(), "o/r#3".into()],
         label: Some("basket".into()),
-        orchestrator: false,
     };
     assert_eq!(press(&mut app, KeyCode::Enter), Some(send));
 }
@@ -722,7 +725,6 @@ fn an_issue_queued_elsewhere_is_named_and_the_others_are_sent() {
             repo,
             keys,
             label,
-            orchestrator: false,
         }
         .run(&db, &owner(), read_only)
     };
@@ -881,28 +883,27 @@ fn text_for_no_waiting_orchestrator_is_refused_and_stays() {
 }
 
 #[test]
-fn sending_to_a_repo_whose_orchestrator_is_off_asks_first() {
+fn sending_to_a_repo_that_is_not_auto_says_it_will_not_start() {
     let mut app = queue(vec![], 1);
-    app.data.as_mut().unwrap().state["orchestrators_off"] = json!(["O/R"]);
-    for on in [false, true] {
+    for (levels, says) in [
+        (json!({}), Some("level auto <its checkout>`")),
+        (json!({"o/r": "watch"}), Some("level auto o/r`")),
+        (Value::Null, Some("Its level was not read yet")),
+        (json!({"o/r": "auto"}), None),
+    ] {
+        app.data.as_mut().unwrap().state["levels"] = levels;
         pick_repo(&mut app);
         press(&mut app, KeyCode::Enter);
-        let shown = screen(&mut app, 100, 30).join("");
-        assert!(shown.contains("orchestrator is switched off"), "{shown}");
-        let sent = match on {
-            true => ctrl_t(&mut app),
-            false => press(&mut app, KeyCode::Enter),
-        };
-        let Some(Job::Send { orchestrator, .. }) = sent else {
-            panic!("{sent:?}");
-        };
-        assert_eq!(orchestrator, on);
+        let shown = screen(&mut app, 140, 30).join("");
+        assert!(
+            shown.contains(says.unwrap_or("Send to the queue")),
+            "{shown}"
+        );
+        assert_eq!(shown.contains("Then"), says.is_some(), "{shown}");
+        let sent = press(&mut app, KeyCode::Enter);
+        assert!(matches!(sent, Some(Job::Send { .. })), "{sent:?}");
         app.done(false, Ok("Sent".into()));
     }
-    app.data.as_mut().unwrap().state["orchestrators_off"] = json!([]);
-    pick_repo(&mut app);
-    press(&mut app, KeyCode::Enter);
-    assert_eq!(ctrl_t(&mut app), None);
 }
 
 #[test]
@@ -1322,6 +1323,59 @@ fn a_queue_action_goes_to_the_machine_of_its_row() {
 }
 
 #[test]
+fn a_level_is_set_here_and_on_another_machine_and_shown() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = two_machines(dir.path());
+    let server = Some("server".to_string());
+    let shown = |app: &mut App| screen(app, 140, 40).join("\n");
+    for _ in 0..2 {
+        press(&mut app, KeyCode::Down);
+    }
+    assert!(shown(&mut app).contains("o/r, its level was not read yet"));
+    press(&mut app, KeyCode::Char('s'));
+    assert!(app.dialog.is_none(), "not taken for off");
+    assert!(matches!(&app.toast, Some((Err(why), _)) if why.contains("server was not read")));
+
+    let mut there = state(json!({}));
+    there["levels"] = json!({"o/r": "watch"});
+    there["running"] = json!([{"repo": "O/Lane"}]);
+    app.found(Read::State("server".into()), Ok(vec![there]));
+    assert!(shown(&mut app).contains("o/r, watch"));
+    press(&mut app, KeyCode::Char('s'));
+    assert!(shown(&mut app).contains("o/lane on server"));
+    for key in [KeyCode::Right, KeyCode::Right, KeyCode::Up, KeyCode::Up] {
+        press(&mut app, key);
+    }
+    for _ in 0..3 {
+        press(&mut app, KeyCode::Right);
+    }
+    let set = press(&mut app, KeyCode::Enter);
+    let levels = vec![
+        (None, "o/r".to_string(), Level::Auto),
+        (server, "o/r".to_string(), Level::Auto),
+    ];
+    assert_eq!(set, Some(Job::Level(levels)));
+}
+
+#[test]
+fn a_level_set_on_the_screen_is_in_the_ledger_and_in_what_it_says() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("ledger.db");
+    let ledger = Ledger::open_and_migrate(&db).unwrap();
+    let job = |level| Job::Level(vec![(None, "o/r".into(), level)]);
+    let why = job(Level::Watch).run(&db, &owner(), false).unwrap_err();
+    assert!(why.contains("level watch <its checkout>`"), "{why}");
+
+    let who = owner().or_owner().unwrap();
+    let path = dir.path().to_str().unwrap();
+    let auto = ledger.level_set(&who, "o/r", Level::Auto, path, None, false);
+    auto.unwrap().unwrap();
+    let said = job(Level::Watch).run(&db, &owner(), false).unwrap();
+    assert_eq!(said, "o/r is at watch");
+    assert_eq!(ledger.levels().unwrap()["o/r"], Level::Watch);
+}
+
+#[test]
 fn a_repo_is_offered_once_for_each_machine_it_may_run_on() {
     let dir = tempfile::tempdir().unwrap();
     let mut app = two_machines(dir.path());
@@ -1365,7 +1419,6 @@ fn a_repo_is_offered_once_for_each_machine_it_may_run_on() {
         repo: "o/far".into(),
         keys: vec!["o/far#7".into()],
         label: None,
-        orchestrator: false,
     };
     assert_eq!(press(&mut app, KeyCode::Enter), Some(sent));
 }
@@ -1450,7 +1503,6 @@ fn quitting_prints_which_issues_of_a_send_were_refused() {
         repo: "o/r".into(),
         keys: keys.iter().map(|k| k.to_string()).collect(),
         label: None,
-        orchestrator: false,
     };
     let db = std::path::PathBuf::from(db);
     send(&["o/r#1"]).run(&db, &owner(), false).unwrap();

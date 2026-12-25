@@ -265,9 +265,9 @@ fn run(cli: Cli, text: bool, meta: &mut Meta) -> Result<Outcome, CliError> {
         Cmd::Orchestrate {
             repo,
             max_context,
-            off,
+            off: _,
             actor,
-        } => orchestrate::run(&Ledger::open(&path)?, &path, repo, max_context, off, &actor),
+        } => orchestrate::run(&Ledger::open(&path)?, &path, repo, max_context, &actor),
         Cmd::Decide {
             about,
             why,
