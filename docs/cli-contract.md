@@ -192,10 +192,14 @@ Ready is not a status (events.md, folded rows). `transition_ok(from, to)` is dai
 | `active` | `blocked`, `review`, `done`, `cancelled` |
 | `blocked` | `active`, `review`, `done`, `cancelled` |
 | `review` | `active`, `done`, `cancelled` |
-| `done`, `cancelled` | `queued` (reopen) |
+| `done`, `cancelled` | `queued` (reopen; never by a handoff) |
 
 `claim` moves `queued` to `claimed` and `release` moves it back. Moving to `blocked`
 needs `--blocker` or `--reason`.
+A handoff that would move an item out of `done` or `cancelled` is refused (`invalid_input`, nothing
+written, #552): it would open the item's old questions again, which a `lane.reopened` keeps closed.
+The error names `queue add <key>`, or says that follow-up work needs a new issue where the queue
+would refuse it too.
 `claim --worktree` takes an absolute path: every reader of `worktree_path` (`check run`,
 `verify`, `pr open`, the hooks) would resolve a relative one against its own directory,
 so a relative one is refused (`invalid_input`, nothing written).
@@ -405,17 +409,31 @@ over 500 characters. `--idempotency-key` is trimmed (blank is no key, over 200 c
 question and its answer, is a separate record. Without `--idempotency-key`, a record repeated with nothing new on the lane
 replays; a real repeat (a second nudge on a stalled lane) passes its own key. It prints
 `{event_id, work_id, kind, replayed, at, payload}`. An `answered` for a question `ask` recorded is
-refused, naming `chaperone answer`: that one reaches the lane.
+refused, naming `chaperone answer`: that one reaches the lane. The exception (#536) is the lane itself, a session that has
+held it, closing its question with what the owner typed in its chat: `--by owner --note "<the owner's words>"`. The words must
+be in a prompt the hook recorded from the owner on that lane since the question (events.md, Attention), whole words and
+in any spacing, else `invalid_input`; a question already answered is a `conflict` that shows the first
+answer. The lane is not told of it again.
+
+A question to the owner (an `asked` by `owner`, or with `question.one_way`, from `ask` or `attention record`) has to be
+answerable where it is read (#536). It is `invalid_input`, saying what is missing, without a recommendation, which only
+`ask` takes, or when its text does not have exactly one `?`: each question is asked by itself.
+
+`work handoff`, `verify` and `pr open` print `unclosed_questions`: a line for each open question of the lane that the owner has
+typed a prompt after, with the command that closes it. It is a notice and refuses nothing.
 
 `brief`, `orchestrate` and `decide` are new (#491): one orchestrator session per repo, which the
 ledger alone can start again.
 
 - **What it judges.** `brief` lists what is open, each with an id: `question:<id>` (a question to
   the orchestrator), `ready:<work>:<updated_at>`, `stuck:<work>:<since>` (`inbox`'s blocked,
-  `needs you` and stopped lanes; `<since>` is the lane's `updated_at`, the time of its stop or the end of
+  `needs you` and stopped lanes, a lane answered in the last hour that has not moved since left out of the first two; `<since>` is the lane's `updated_at`, the time of its stop or the end of
   its lease), `merged:<work>:<pr>` (its session merged the lane, in the last three days, and has not said
   why) and `queued:<key>:<added_at>`. A thing is open until the ledger
-  settles it or `decide` records a decision on it. `elsewhere` (#514) is what the other machines have of the
+  settles it or `decide` records a decision on it. A lane's line, here or in `elsewhere`, has its recorded step
+  (`lanes`' `step`, `review <round>` while in review) and its `next_action` only when that starts, in any case,
+  with `needs you`, `wait`, `blocked` or `parked`: any other can be older than the step (#545). A lane whose status is `blocked` has
+  its blocker there instead, after `blocked: ` unless it starts with one of those words. `elsewhere` (#514) is what the other machines have of the
   repo, as last read: a line per machine with the age of its reading, or that it was not read and why, then its started
   lanes and its queued items, each as `<machine>:<key>` with its age. None of it is to judge here or wakes the session.
 - **Opening by itself (#515).** `queue add`, and the UI's send, start `orchestrate --repo` for the
@@ -427,6 +445,15 @@ ledger alone can start again.
   or pane open in herdr in a checkout whose origin is the repo; always the main checkout, never a lane's worktree. A repo switched off by `--off` gets
   none until `queue add --orchestrator` (`ctrl-t` in the UI), `draft --start` or `orchestrate`;
   `queue next` lists those repos as `orchestrators_off`.
+- **Waking by itself (#547).** In a repo switched on, `ask --to orchestrator`, a handoff that is ready or
+  `blocked`, `work update --status blocked` (but for an `api: ` blocker) and `hook stop-failure` with no
+  auto-resume to come (or one whose prompt failed) start `wake-orchestrator <repo>` (internal) in a process
+  of its own, as agent `wake`, session `run`. It makes `queue run`'s pass over that repo alone, after waiting up to
+  two minutes for another pass to end. The command that started it waits for nothing and does not say when it fails:
+  the next one, or `queue run`, tells the session what that one did not. A busy session is not prompted. The end of its turn
+  (`hook stop` and `hook stop-failure` there) starts the same with `--turn-ended`, which first waits, up to
+  30 s, until herdr shows it idle, so what came up during the turn is one prompt. A lane whose lease ran out has
+  no such event: only a pass finds it.
 - **The session.** `orchestrate --repo <checkout>` switches a repo on and makes one pass over it,
   after waiting up to two minutes for another pass to end;
   `queue run` makes the same pass over every repo switched on or with queued items, before it starts lanes, and
@@ -449,7 +476,7 @@ ledger alone can start again.
 - **One at a time.** In a repo switched on, `answer`, `merge` and `decide` as the orchestrator are
   a `conflict` from any session but the one with the lease. It may not answer as itself a question
   asked of the owner, a `question.one_way`, or one it decided on without an answer: that passes it
-  to the owner (`inbox` shows it as theirs). `merge` keeps to the repo's risk rules.
+  to the owner (`inbox` shows it as theirs), and is refused for one the owner could not answer there (`attention record`, above). `merge` keeps to the repo's risk rules.
 - **Planned first (#513, [ADR 0513](decisions/0513-a-plan-is-a-spec.md)).** A queued item has a `stage`: `planning` until the repo's orchestrator decides its `queued:` id,
   `question` while a question on it is open, then `ready`, when `queue run` may start it. The plan is a spec with a section for
   the key, which `queue run` gives `spawn` as `--spec`; `decide` refuses a `queued:` id without one (`invalid_input`). The
@@ -1370,7 +1397,7 @@ and stops if the lane moved off the commit `diff` measured. Any other refusal (a
 not exist is `not_found`) or error is the command's, with its exit code, as for `check run`.
 The plan is not a step: the plan check runs before code. Like `usage report` it appends more than one event, each
 step's in its own transactions, and none of its own. It prints `{work_id, steps, stopped,
-elapsed_ms, pr_rounds}`, `pr_rounds` on a pipeline with `[limits] rechecks` and a lane that has
+elapsed_ms, pr_rounds, unclosed_questions}`, `pr_rounds` on a pipeline with `[limits] rechecks` and a lane that has
 opened a PR `rounds since pr open <n> of <rechecks>` (`n` the distinct heads `pr open` pushed after
 the one it opened the PR on, less those pushed `--ci-fix` or whose only change since the last push
 is a merge of the base branch), followed from the cap on by `; at the cap: hand off ready with what
@@ -1426,8 +1453,8 @@ repeat is left out. A PR new to the lane is `pr.opened` with
 `lane.updated` with `head_sha` the head (#388), and `reason` `ci fix` with `--ci-fix` (the push
 only fixes a red CI) or `base merge` when the head's only change since the last push is a merge of
 the base branch, which `pr open` reads from the commits (#365). A gh failure is `internal`. It prints
-`{work_id, pr, head, created, steps, pr_rounds}`, `steps` as `verify`'s without `elapsed_ms` and
-`checkout_ms`, and `pr_rounds` as `verify`'s.
+`{work_id, pr, head, created, steps, pr_rounds, unclosed_questions}`, `steps` as `verify`'s without `elapsed_ms` and
+`checkout_ms`, and `pr_rounds` and `unclosed_questions` as `verify`'s.
 
 A repo's PR rules are the `[pr]` table of the base profile (read as `check run tests` reads it, never the
 worktree): `title` (a template), `types`, `head`, `assignee` and `reviewers`, beside `flow`,
@@ -1526,8 +1553,8 @@ Claude Code's settings. They print `{dir, plugin, version, ran}` (`uninstall` wi
 `hook <event>` is the plugin's Claude Code hook (`plugin/hooks/hooks.json`, run through
 `chaperone-hook.sh`, which is silent without `$CHAPERONE_WORK` or `$CHAPERONE_ORCHESTRATOR`, without `chaperone` on `PATH` and
 when the binary fails, so it is what keeps a hook silent). With `$CHAPERONE_ORCHESTRATOR` (a repo; the
-session `orchestrate` started) only two events do anything: `pre-bash` denies `gh pr merge`, and `stop` ends the
-session's lease when the transcript's newest message leaves more than `max_context` tokens in context. Else the lane is the open lane the hook's
+session `orchestrate` started) only three events do anything: `pre-bash` denies `gh pr merge`, and `stop` and `stop-failure` end the
+session's lease when the transcript's newest message leaves more than `max_context` tokens in context, then start `wake-orchestrator` (above, "Waking by itself"). Else the lane is the open lane the hook's
 agent and session hold that they claimed last, else `$CHAPERONE_WORK` (the item the session
 started on, #387); when `$CHAPERONE_WORK` is not a number, or the lane is unknown, done, cancelled or on a pipeline before schema 2 (v20),
 it prints nothing (but `stop` on a done lane, below) and exits 0, as on most errors. It prints the hook's own JSON, not an envelope,
@@ -1538,12 +1565,12 @@ and the lane's commands, then each answer (`chaperone answer`) the lane (unless 
 that starts `gh pr merge` or `chaperone work ready` with `--yes` later in it, naming the command to
 run instead. A lane may open or edit its PR with gh when `pr open` will not; it records the PR in its ready handoff's
 `pull_request`. `stop` also blocks once (never with `stop_hook_active`) when the newest handoff is ready and
-the branch tip, read as a ready handoff reads it, is not its commit. On a done lane it blocks once, naming the first `queued` item on the lane's spec and lane key by `lane_pos` (none for a lane with no lane key), and tells the agent to branch fresh off the base and invoke `chaperone:lane` for it (#393: spawn prompts a lane with several keys for its first only). After printing its answer, `stop` records the lane session's tokens, every turn, so the lane never has to: `usage report --work <lane>`'s write, on its own writable open, reading only the folder of the hook's `transcript_path` (that session's project folder, its sessions matched by first `cwd` as always, and their subagents), since reading every transcript under `~/.claude` can pass the hook's 10 s timeout. It waits at most 5 s for it (a busy ledger is left, with whole events written, and the next turn adds the rest). Without a `transcript_path` it records nothing, any error is ignored, and with `DAISY_CLI_READONLY=1` it skips this write and stays a read. `stop-failure` records
+the branch tip, read as a ready handoff reads it, is not its commit. It blocks once too (#547) when the newest handoff is not ready and the lane needs someone (its `next_action` starts with `needs you`, or that handoff is `blocked` with neither a blocker nor a `next_action`) while no question of the lane is open or was answered after the lane's `updated_at`, and names the `ask` command to run. On a done lane it blocks once, naming the first `queued` item on the lane's spec and lane key by `lane_pos` (none for a lane with no lane key), and tells the agent to branch fresh off the base and invoke `chaperone:lane` for it (#393: spawn prompts a lane with several keys for its first only). After printing its answer, `stop` records the lane session's tokens, every turn, so the lane never has to: `usage report --work <lane>`'s write, on its own writable open, reading only the folder of the hook's `transcript_path` (that session's project folder, its sessions matched by first `cwd` as always, and their subagents), since reading every transcript under `~/.claude` can pass the hook's 10 s timeout. It waits at most 5 s for it (a busy ledger is left, with whole events written, and the next turn adds the rest). Without a `transcript_path` it records nothing, any error is ignored, and with `DAISY_CLI_READONLY=1` it skips this write and stays a read. `stop-failure` records
 `attention.recorded` type `stopped`, by `orchestrator`, its note the hook's `error`, as
 `$DAISY_AGENT` and `$DAISY_SESSION`; a repeat with no other event on the lane since (a prompt or an
 answer counts) replays. After a `server_error` (Claude Code's kind for a 5xx, a 529 overloaded and
 a network failure such as ENOTFOUND or ECONNRESET) or `overloaded`, on a lane this agent and
-session hold on an active lease, it resumes the lane (#415), at most twice per streak: the
+session hold on an active lease, it resumes the lane (#415; any other stop wakes the repo's orchestrator, #547), at most twice per streak: the
 `nudged` attentions since the lane's newest fact event (a gate's, as the derived attention key
 reads it, less a `lane.updated` that sets or lifts an `api: ` blocker) are the streak, and a fact starts a new one. It never waits: it starts `chaperone hook
 resume` detached (its own process group, stdin, stdout and stderr null) with the streak in
@@ -1558,7 +1585,7 @@ hold, first writes `lane.updated` with `changed.cli_session_id` when the id is n
 keeps the session to resume on another account (#456). Every other kind (`rate_limit`, `authentication_failed`, `billing_error`, `invalid_request`,
 `unknown`, ...) is never resumed. `resume` is hidden from `--help`. `prompt` (Claude Code's `UserPromptSubmit`) records a prompt typed
 into the lane, by herdr or by hand, as `attention.recorded` type `prompted`, its note the
-prompt's first line, control characters (a pasted tab) as spaces, cut to 500 characters, by `orchestrator` when the prompt starts with
+prompt's first line, control characters (a pasted tab) as spaces, cut to 500 characters, its `body` the whole prompt the same way, cut at a word to 4000, by `orchestrator` when the prompt starts with
 `Orchestrator` (the orchestrate skill's prefix; a best guess), else `owner`. It skips a prompt
 that is a slash command (a first word starting with `/` and holding no other `/`: the spawner's
 `/chaperone:lane`, not a pasted path) or starts with `Owner (` or `Owner check (` (an owner's

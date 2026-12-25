@@ -17,7 +17,7 @@ use crate::ledger::{
 use crate::questions::Question;
 use crate::risk::orchestrates;
 use crate::spec::slice::{KEY_LANES, SPEC_FOR_KEY};
-use crate::work::{UpdateInput, issue_key_ok, pr_ref_ok, repo_refusal, repo_slug_ok};
+use crate::work::{UpdateInput, WorkItem, issue_key_ok, pr_ref_ok, repo_refusal, repo_slug_ok};
 
 /// The CLIs a lane may run in (`queue add --agent`).
 pub const AGENTS: &[&str] = &["claude", "codex", "cursor"];
@@ -814,6 +814,20 @@ fn finished(conn: &Connection, key: &str) -> Result<Option<String>, LedgerError>
         ))
     });
     Ok(found.optional()?)
+}
+
+pub(crate) fn way_back(conn: &Connection, item: &WorkItem) -> Result<String, LedgerError> {
+    let Some(key) = item.source_key.as_ref().and_then(|k| parse_key(k).ok()) else {
+        return Ok("follow-up work needs a new issue".into());
+    };
+    let queue = || {
+        let repo = match &item.repo_slug {
+            _ if key.contains('#') => String::new(),
+            repo => format!(" --repo {}", repo.as_deref().unwrap_or("<owner/name>")),
+        };
+        format!("queue the issue again with `chaperone queue add {key}{repo}`")
+    };
+    Ok(finished(conn, &key)?.unwrap_or_else(queue))
 }
 
 fn uncleared(

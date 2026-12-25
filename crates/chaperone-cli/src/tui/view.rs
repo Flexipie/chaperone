@@ -1,6 +1,6 @@
 //! Drawing. Every row, tab and key drawn is also where a click finds it.
 
-use chaperone_core::work::{GITHUB, LaneStory, Mark, MergePage, Point};
+use chaperone_core::work::{self, GITHUB, LaneStory, Mark, MergePage, Point};
 use ratatui::Frame;
 use ratatui::buffer::Buffer;
 use ratatui::layout::{Alignment, Position, Rect};
@@ -576,7 +576,7 @@ impl Ui<'_> {
                 [
                     lane_key(row),
                     str(row, "title"),
-                    waits_for(row, waiting),
+                    &waits_for(row, waiting),
                     &step(row),
                     &age(str(row, "last_activity_at")),
                     &or(&model(row)),
@@ -1526,7 +1526,9 @@ fn facts(out: &mut Prose, s: &LaneStory, lane: Option<&Value>) {
     if !s.ready {
         out.field("Not ready", &or(&s.ready_reason));
     }
-    out.field("Next", &or(&w.next_action));
+    let next = or(&w.next_action);
+    let next = work::waits_for(&w.status, w.blocker.as_deref(), &next);
+    out.field("Next", &next);
     out.field("Model", &lane.map_or(String::new(), model));
     out.field("Account", &or(&w.account));
     out.field("Branch", &or(&w.branch));
@@ -1777,23 +1779,15 @@ fn asks(row: &Value) -> &str {
     }
 }
 
-/// What the lane asks of the owner or waits for, empty when it just works:
-/// any other `next_action` can be older than the lane's step.
-fn waits_for<'a>(row: &'a Value, waiting: Option<&'a Value>) -> &'a str {
+fn waits_for(row: &Value, waiting: Option<&Value>) -> String {
     if let Some(waiting) = waiting.filter(|w| w["group"] == "blocked" || w["state"] == "open") {
-        return asks(waiting);
+        return asks(waiting).into();
     }
     if checks_itself(row) {
-        return str(row, "why");
+        return str(row, "why").into();
     }
     let next = str(row, "next_action");
-    let lower = next.to_lowercase();
-    let waits = ["needs you", "wait", "blocked", "parked"];
-    if waits.iter().any(|w| lower.starts_with(w)) {
-        next
-    } else {
-        ""
-    }
+    work::waits_for(str(row, "status"), row["blocker"].as_str(), next)
 }
 
 fn grouped(rows: &[&Value], name: impl Fn(&Value) -> String) -> Vec<Entry> {
@@ -1871,11 +1865,7 @@ fn since(app: &App, row: &Value) -> String {
 }
 
 fn step(row: &Value) -> String {
-    match (str(row, "step"), row["review_round"].as_i64()) {
-        ("in review", Some(n)) => format!("review {n}"),
-        ("in review", None) => "review".into(),
-        (step, _) => step.into(),
-    }
+    work::step_name(str(row, "step"), row["review_round"].as_i64())
 }
 
 fn model(row: &Value) -> String {
