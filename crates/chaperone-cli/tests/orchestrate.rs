@@ -597,6 +597,7 @@ fn an_item_is_released_with_its_plan_and_a_new_session_finds_a_half_made_one() {
     s.ok("owner", &["answer", &id, "No, CSV first"]);
     assert_eq!(s.judge(), [format!("replan:{id}")]);
     assert_eq!(approve["data"]["work_id"], 1, "both are on one work item");
+    assert_eq!(s.ok("owner", &["work", "get", "1"])["spec_id"], 1);
 
     let done = s.db().execute("UPDATE lanes SET status = 'done'", []);
     assert_eq!(done.unwrap(), 1);
@@ -606,6 +607,29 @@ fn an_item_is_released_with_its_plan_and_a_new_session_finds_a_half_made_one() {
         why.contains("o/r#1 is finished: work item 1 is done"),
         "{why}"
     );
+}
+
+#[test]
+fn the_size_cap_shows_while_an_item_is_to_be_planned() {
+    let s = Setup::new(1);
+    s.on();
+    let line = || {
+        let limits = s.brief()["limits"].take();
+        let mut all = limits.as_array().unwrap().iter();
+        let line = all.find(|l| l.as_str().unwrap().starts_with("added code lines"));
+        line.map(|l| l.as_str().unwrap().to_string())
+    };
+    assert_eq!(line(), None);
+    s.queue(&["o/r#2", "--approve"]);
+    let shown = line().unwrap();
+    assert!(shown.contains(": 400 (lean6)"), "{shown}");
+    assert!(
+        shown.ends_with("no estimate to compare with yet"),
+        "{shown}"
+    );
+    let brief = s.brief();
+    let item = brief["judge"][0]["line"].as_str().unwrap();
+    assert!(item.contains("the owner approves its plan first"), "{item}");
 }
 
 #[test]

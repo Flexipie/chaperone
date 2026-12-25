@@ -402,7 +402,7 @@ impl Ledger {
         }))
     }
 
-    fn marked(&self, item: &QueueItem, mark: Mark) -> Result<bool, LedgerError> {
+    pub fn marked(&self, item: &QueueItem, mark: Mark) -> Result<bool, LedgerError> {
         let sql = "SELECT 1 FROM events WHERE idempotency_key = ?1";
         let key = mark.event_key(&item.key, &item.added_at);
         exists(self.conn(), sql, [key])
