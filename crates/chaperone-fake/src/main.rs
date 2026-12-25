@@ -11,8 +11,7 @@
 //! exit code, after its sleep. A run's `"write": {"-o": "text"}` writes
 //! the text to the path after that flag, as an agent writes its answer to
 //! a file. With no such run it exits 64. A script with `"stdin_bytes": n`
-//! reads only that much of the prompt. `/usage` prints its `"usage"` and is
-//! not logged.
+//! reads only that much of the prompt.
 
 use std::collections::BTreeMap;
 use std::io::{Read, Write};

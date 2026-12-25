@@ -27,7 +27,7 @@ pub struct Login {
     pub name: Option<String>,
     pub home: PathBuf,
     pub left: f64,
-    /// False to go by the last reading, however old, and wait for no one.
+    /// False: the last reading, however old, without the lock.
     pub read: bool,
 }
 

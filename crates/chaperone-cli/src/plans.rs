@@ -241,7 +241,7 @@ pub fn claude_left(db: &Path) -> Result<f64, CliError> {
     Ok(limit.map_or(CLAUDE_LEFT, |l| 100.0 - l))
 }
 
-/// The caller's login variables do not reach the pane, so they are dropped here.
+/// The caller's login variables do not reach the pane.
 fn pane_login(
     db: &Path,
     name: Option<String>,

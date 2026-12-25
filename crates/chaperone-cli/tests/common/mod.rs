@@ -101,7 +101,7 @@ pub fn typed_after_a_question(db: &Path) -> i64 {
     id
 }
 
-/// `Dec 29`: the day this many days from now, as `/usage` writes it.
+/// As `/usage` writes a day: `Dec 29`.
 #[allow(dead_code)]
 pub fn in_days(days: u8) -> String {
     let sql = "SELECT substr('JanFebMarAprMayJunJulAugSepOctNovDec', 3 * strftime('%m', at) - 2, 3)
