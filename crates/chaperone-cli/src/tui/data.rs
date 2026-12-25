@@ -40,6 +40,8 @@ pub struct Snapshot {
     pub inbox: Vec<Value>,
     /// `chaperone lanes`' rows, less the lanes done or not started.
     pub lanes: Vec<Value>,
+    /// Lanes merged since local midnight.
+    pub merged: Vec<Value>,
     /// `chaperone queue list`'s rows.
     pub queue: Vec<Value>,
     /// The rest of this machine's `Queue`: its limits, repos, lanes and whether it is paused.
@@ -161,6 +163,10 @@ pub fn snapshot(
     )?;
     let lanes_read = add(&mut lanes, LANES);
     lanes::sort(&mut lanes);
+    let today = ledger.day_began()?;
+    let since = |l: &&Value| str(l, "merged_at") >= &*today;
+    let mut merged: Vec<Value> = lanes.iter().filter(since).cloned().collect();
+    merged.sort_by(|a, b| str(b, "merged_at").cmp(str(a, "merged_at")));
     lanes.retain(|l| !matches!(l["lane"].as_str(), Some("done" | "queued")));
     lanes.sort_by_key(|l| str(l, "repo").to_lowercase());
     let page = page.map(|id| {
@@ -174,6 +180,7 @@ pub fn snapshot(
     Ok(Snapshot {
         inbox,
         lanes,
+        merged,
         queue,
         state,
         read: [inbox_read, lanes_read, queue_read],
@@ -782,7 +789,7 @@ pub fn short(sha: &str) -> &str {
     sha.get(..7).unwrap_or(sha)
 }
 
-fn seconds_since(at: &str) -> Option<i64> {
+pub fn seconds_since(at: &str) -> Option<i64> {
     let now = SystemTime::now().duration_since(UNIX_EPOCH);
     Some(now.map_or(0, |d| d.as_secs() as i64) - epoch(at)?)
 }

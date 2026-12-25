@@ -9,7 +9,7 @@ use ratatui::widgets::{Block, BorderType, Clear, Widget};
 use serde_json::Value;
 
 use super::app::{
-    Act, App, Dialog, Issue, KEYS, Key, New, Step, Tab, lane_id, needs_owner, repo_name,
+    Act, App, Dialog, Issue, KEYS, Key, New, Step, TABS, Tab, lane_id, needs_owner, repo_name,
 };
 use super::data::{REPOS, age, checks_itself, count, short, str, until, with_key, works};
 use super::theme::{ACCENT, BAD, BOLD, DIM, GOOD, NEEDS, Theme, spinner};
@@ -18,6 +18,8 @@ use crate::lane::symbol;
 use crate::orchestrate::ago;
 
 const WIDE: u16 = 120;
+/// Home's panels go in two columns from this width.
+const PANELS: u16 = 140;
 /// The room of `? all` in the footer, which is never left out.
 const HELP: u16 = 7;
 
@@ -28,10 +30,21 @@ struct Ui<'a> {
     hits: Vec<(Rect, Act)>,
     dialog_top: usize,
     height: usize,
-    scrolled: [bool; 4],
+    scrolled: [bool; TABS.len()],
 }
 
 const REPLACED: &str = "A newer chaperone is installed: q quits, then run chaperone again";
+
+struct Panel {
+    name: &'static str,
+    /// The page with the panel's full list.
+    opens: &'static str,
+    none: String,
+    rows: Vec<PanelRow>,
+    count: usize,
+}
+
+type PanelRow = (Span<'static>, [String; 4]);
 
 enum Entry {
     Head(String, usize),
@@ -88,6 +101,10 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     } else {
         let at = app.tab as usize;
         top[at] = match app.tab {
+            Tab::Home => {
+                ui.home(app, body);
+                0
+            }
             Tab::Inbox => ui.inbox(app, body),
             Tab::Lanes => ui.lanes(app, body),
             Tab::Queue => ui.queue(app, body),
@@ -161,6 +178,7 @@ impl Ui<'_> {
         self.rule(rule);
         let mut x = area.x + self.line(area, vec![Span::styled(" chaperone", BOLD)]) + 2;
         let tabs = [
+            (Tab::Home, "Home"),
             (Tab::Inbox, "Inbox"),
             (Tab::Lanes, "Lanes"),
             (Tab::Queue, "Queue"),
@@ -178,7 +196,7 @@ impl Ui<'_> {
                 ..area
             };
             let mut spans = vec![Span::styled(format!(" {name} "), label)];
-            if tab != Tab::Usage {
+            if !matches!(tab, Tab::Home | Tab::Usage) {
                 spans.push(Span::styled(format!("{n} "), number));
             }
             let width = self.line(place, spans);
@@ -207,7 +225,7 @@ impl Ui<'_> {
                 for (name, read) in app.read() {
                     text += &format!(", {name} {}", read_at(read));
                 }
-                if app.read().any(|(_, r)| r["error"].is_string()) {
+                if app.read().values().any(|r| r["error"].is_string()) {
                     text.insert_str(0, "! ");
                 }
                 let room = area.right().saturating_sub(x + 1);
@@ -236,7 +254,9 @@ impl Ui<'_> {
             spans.push(Span::raw("   repo "));
             spans.push(Span::raw(repo.clone()));
         }
-        spans.push(Span::raw(format!("   {shown} of {}", all.max(shown))));
+        if app.tab != Tab::Home {
+            spans.push(Span::raw(format!("   {shown} of {}", all.max(shown))));
+        }
         self.line(area, spans);
         app.typing
             .then(|| Position::new((area.x + end).min(area.right().saturating_sub(1)), area.y))
@@ -400,6 +420,142 @@ impl Ui<'_> {
         }
     }
 
+    fn home(&mut self, app: &App, area: Rect) {
+        let texts = |texts: [&str; 4]| texts.map(String::from);
+        let mut owners = app.rows(Tab::Inbox);
+        let mut repos = owners.clone();
+        owners.retain(|r| needs_owner(r));
+        repos.retain(|r| r["group"] == "repo");
+        let needs = owners.into_iter().map(|r| {
+            let (symbol, style) = state(Some(r), None, app.frame);
+            let row = texts([&key_at(app, r), asks(r), group(r), &since(app, r)]);
+            (Span::styled(symbol, style), row)
+        });
+        let lanes = app.rows(Tab::Lanes).into_iter().map(|r| {
+            let waiting = lane_id(r).and_then(|l| app.waiting(l));
+            let (symbol, style) = state(waiting, Some(r), app.frame);
+            let last = age(str(r, "last_activity_at"));
+            let row = texts([&key_at(app, r), str(r, "title"), &step(r), &last]);
+            (Span::styled(symbol, style), row)
+        });
+        let queue = app.rows(Tab::Queue).into_iter().map(|r| {
+            let (symbol, style) = queue_state(r);
+            let row = match app.title(str(r, "key")) {
+                "" => texts([&key_at(app, r), waits_short(r), "", ""]),
+                title => texts([&key_at(app, r), title, waits_short(r), ""]),
+            };
+            (Span::styled(symbol, style), row)
+        });
+        let merged = app.merged().into_iter().map(|r| {
+            let at = age(str(r, "merged_at"));
+            let row = texts([&key_at(app, r), str(r, "title"), "", &at]);
+            ("✓".fg(GOOD), row)
+        });
+        let machines = app.all_machines().map(|m| {
+            let (symbol, says) = machine_says(app, m);
+            (symbol, texts([app.machine_name(m), &says, "", ""]))
+        });
+        let repos = repos.into_iter().map(|r| {
+            let row = texts([&key_at(app, r), str(r, "says"), "", ""]);
+            ("·".into(), row)
+        });
+        let send = ". Press n to send work to the queue";
+        let most = area.height.into();
+        let machines: Vec<_> = machines.chain(repos).collect();
+        let nothing = none_of(app, "Nothing needs you", "");
+        let no_lane = none_of(app, "No lane is running", send);
+        let empty = none_of(app, "The queue is empty", send);
+        let unmerged = none_of(app, "Nothing merged yet", "");
+        let panels = [
+            Panel::of("Needs you", "1 opens Inbox", nothing, needs, most),
+            Panel::of("Lanes", "2 opens Lanes", no_lane, lanes, most),
+            Panel::of("Next in the queue", "3 opens Queue", empty, queue, most),
+            Panel::of("Merged today", "", unmerged, merged, most),
+            Panel::of(
+                "Machines and orchestrators",
+                "",
+                String::new(),
+                machines.into_iter(),
+                most,
+            ),
+        ];
+        if area.width < PANELS {
+            return self.stack(area, &panels);
+        }
+        let (left, right) = panels.split_at(2);
+        let half = area.width / 2;
+        self.stack(
+            Rect {
+                width: half - 1,
+                ..area
+            },
+            left,
+        );
+        let right_area = Rect {
+            x: area.x + half + 1,
+            width: area.width - half - 1,
+            ..area
+        };
+        self.stack(right_area, right);
+    }
+
+    fn stack(&mut self, area: Rect, panels: &[Panel]) {
+        let heads = 2 * panels.len() - 1;
+        let free = usize::from(area.height).saturating_sub(heads);
+        let one = |p: &Panel| p.rows.len().max(1);
+        let spare = panels.iter().map(one).sum::<usize>() < free;
+        let whole = |p: &Panel| {
+            if spare {
+                p.whole(area.width.into(), free)
+            } else {
+                one(p)
+            }
+        };
+        let wants: Vec<_> = panels.iter().map(|p| [one(p), whole(p)]).collect();
+        let given = by_turns(free, &wants);
+        let mut rows = area.rows();
+        for (panel, given) in panels.iter().zip(given) {
+            let shown = given.min(panel.rows.len());
+            let Some(head) = rows.next() else {
+                return;
+            };
+            self.panel_head(panel, head, panel.count - shown);
+            let lines = panel.lines(area.width.into(), given);
+            for (line, row) in lines.into_iter().zip(rows.by_ref().take(given)) {
+                self.line(row, line);
+            }
+            rows.next();
+        }
+    }
+
+    fn panel_head(&mut self, panel: &Panel, area: Rect, left_out: usize) {
+        let says = match (left_out, panel.opens) {
+            (0, opens) => opens.into(),
+            (n, "") => format!("{n} more"),
+            (n, opens) => format!("{n} more, {opens}"),
+        };
+        let name = Span::styled(format!(" {}", panel.name), BOLD);
+        let count = match panel.count {
+            0 => " ".into(),
+            n => format!("  {n} "),
+        };
+        let used = self.line(area, vec![name, Span::raw(count)]);
+        let left = usize::from(area.width - used);
+        let says = if says.is_empty() {
+            says
+        } else {
+            format!(" {says}")
+        };
+        let rule = "─".repeat(left.saturating_sub(says.chars().count()));
+        let rest = Rect {
+            x: area.x + used,
+            width: area.width - used,
+            ..area
+        };
+        let rule = Span::styled(rule, self.theme.border());
+        self.line(rest, vec![rule, Span::raw(says)]);
+    }
+
     fn inbox(&mut self, app: &App, area: Rect) -> usize {
         let mut area = area;
         let rows = app.rows(Tab::Inbox);
@@ -407,10 +563,7 @@ impl Ui<'_> {
             let none = if app.filtered() {
                 "No match in the inbox"
             } else {
-                match app.read().all(|(_, r)| read_whole(r)) {
-                    true => "Nothing needs you",
-                    false => "Nothing needs you here, but not every machine was read",
-                }
+                &*none_of(app, "Nothing needs you", "")
             };
             if rows.is_empty() {
                 self.middle(area, none);
@@ -668,12 +821,7 @@ impl Ui<'_> {
     ) -> u16 {
         let queue = app.state(machine);
         let lanes = queue["running"].as_array().map_or(&[][..], Vec::as_slice);
-        let works = |r: &&Value| r["waits_for_merge"] != true;
-        let working = lanes.iter().filter(works).count();
-        let waiting = match lanes.len() - working {
-            0 => String::new(),
-            n => format!(", {n} waiting for a merge"),
-        };
+        let (working, waiting) = running(queue);
         let (mut symbol, mut text) = match (
             app.is_paused(machine),
             queue["limits"]["machine"].as_u64(),
@@ -709,7 +857,7 @@ impl Ui<'_> {
         let mut limits = String::new();
         for (repo, n) in queue["limits"]["repos"].as_object().into_iter().flatten() {
             let of = |r: &&Value| str(r, "repo").eq_ignore_ascii_case(repo);
-            let here = lanes.iter().filter(works).filter(of);
+            let here = lanes.iter().filter(at_work).filter(of);
             let name = repo.rsplit('/').next().unwrap_or_default();
             limits += &format!("   {name} {} of {n}", here.count());
         }
@@ -801,13 +949,12 @@ impl Ui<'_> {
         });
         let place = 2 + gap;
         let free = usize::from(area.width).saturating_sub(place + key + label + 5 + 5);
-        let waits = |r: &Value| {
-            let (repo, waits) = (str(r, "repo"), waits_in_queue(r));
-            let owner = &repo[..repo.find('/').map_or(0, |at| at + 1)];
-            waits.strip_prefix(owner).unwrap_or(waits).to_string()
-        };
         let titles = widest(free, "TITLE", &|r| app.title(str(r, "key")).into());
-        let titles = share(free, titles, widest(free, "WAITS FOR", &waits));
+        let titles = share(
+            free,
+            titles,
+            widest(free, "WAITS FOR", &|r| waits_short(r).into()),
+        );
         let why = free.saturating_sub(titles);
         let columns = |c: [&str; 6], most: usize| {
             let (number, added) = (format!("{:>2}", c[0]), format!("{:>5}", c[5]));
@@ -845,7 +992,7 @@ impl Ui<'_> {
                     &key_of(row),
                     app.title(str(row, "key")),
                     str(row, "label"),
-                    &waits(row),
+                    waits_short(row),
                     &age(str(row, "added_at")),
                 ],
                 most,
@@ -1486,6 +1633,82 @@ impl Ui<'_> {
     }
 }
 
+impl Panel {
+    fn of(
+        name: &'static str,
+        opens: &'static str,
+        none: String,
+        rows: impl ExactSizeIterator<Item = PanelRow>,
+        most: usize,
+    ) -> Panel {
+        Panel {
+            name,
+            opens,
+            none,
+            count: rows.len(),
+            rows: rows.take(most).collect(),
+        }
+    }
+
+    fn whole(&self, width: usize, room: usize) -> usize {
+        let rows = self.all(width, room, |_| usize::MAX);
+        rows.iter().map(Vec::len).sum()
+    }
+
+    fn lines(&self, width: usize, room: usize) -> Vec<Vec<Span<'static>>> {
+        let rows = if self.rows.len() < room {
+            let whole = self.all(width, room, |_| usize::MAX);
+            let wants: Vec<_> = whole.iter().map(|row| [1, row.len()]).collect();
+            let given = by_turns(room, &wants);
+            self.all(width, room, |row| given[row])
+        } else {
+            self.all(width, room, |_| 1)
+        };
+        rows.into_iter().flatten().take(room).collect()
+    }
+
+    fn all(
+        &self,
+        width: usize,
+        room: usize,
+        most: impl Fn(usize) -> usize,
+    ) -> Vec<Vec<Vec<Span<'static>>>> {
+        let none = [(" ".into(), ["", &self.none, "", ""].map(String::from))];
+        let rows = match self.rows.is_empty() {
+            true => &none[..],
+            false => &self.rows,
+        };
+        let widest = |at: usize| {
+            let widths = rows.iter().map(|r| Span::raw(&*r.1[at]).width());
+            match widths.max().unwrap_or(0) {
+                0 => 0,
+                n => n + 2,
+            }
+        };
+        let name = widest(0).min(width / 2);
+        let last = widest(3);
+        let free = width.saturating_sub(3 + name + last);
+        let text = share(free, widest(1), widest(2));
+        let row = |(at, (symbol, [a, b, c, d])): (usize, &PanelRow)| {
+            let most = most(at);
+            let d = format!("{d:>0$}", last.saturating_sub(2));
+            let columns = [
+                (&**a, name, most),
+                (b, text, most),
+                (c, free - text, most),
+                (&d, last, 1),
+            ];
+            let lines = grid(&columns, 2).into_iter().enumerate();
+            let marked = lines.map(|(n, line)| {
+                let mark = if n == 0 { symbol.clone() } else { " ".into() };
+                [vec![" ".into(), mark, " ".into()], line].concat()
+            });
+            marked.collect()
+        };
+        rows.iter().take(room).enumerate().map(row).collect()
+    }
+}
+
 struct Prose(Vec<Line<'static>>, usize);
 
 const LABEL: usize = 12;
@@ -1790,11 +2013,81 @@ fn queue_state(item: &Value) -> (&'static str, Style) {
     }
 }
 
+fn at_work(lane: &&Value) -> bool {
+    lane["waits_for_merge"] != true
+}
+
+fn running(queue: &Value) -> (usize, String) {
+    let lanes = queue["running"].as_array().map_or(&[][..], Vec::as_slice);
+    let working = lanes.iter().filter(at_work).count();
+    let waiting = match lanes.len() - working {
+        0 => String::new(),
+        n => format!(", {n} waiting for a merge"),
+    };
+    (working, waiting)
+}
+
+/// Another's queue is read only while Queue is open, so show its last reading.
+fn machine_says(app: &App, machine: &str) -> (Span<'static>, String) {
+    if let Some(read) = app.read().get(machine) {
+        let lanes = app.data.iter().flat_map(|d| &d.lanes);
+        let open = lanes.filter(|l| l["machine"] == machine).count();
+        let symbol = if read_whole(read) {
+            " ".into()
+        } else {
+            "!".fg(BAD)
+        };
+        let open = match read["age_secs"].is_u64() {
+            true => format!(
+                "{open} open lane{}, read ",
+                if open == 1 { "" } else { "s" }
+            ),
+            false => String::new(),
+        };
+        return (symbol, open + &read_at(read));
+    }
+    let queue = app.state(machine);
+    let (working, waiting) = running(queue);
+    let lanes = format!("{working} working{waiting}");
+    match (
+        queue["limits"]["machine"].as_u64(),
+        queue["stopped"].as_str(),
+    ) {
+        _ if app.is_paused(machine) => ("‖".fg(NEEDS), format!("paused, no lane starts. {lanes}")),
+        (None, _) => (
+            "!".fg(BAD),
+            format!("no limit is set, so no lane starts. {lanes}"),
+        ),
+        (_, Some(why)) => (
+            "!".fg(BAD),
+            format!("{lanes}. The last start failed: {why}"),
+        ),
+        (Some(n), None) => (
+            " ".into(),
+            format!("{working} of {n} lanes working{waiting}"),
+        ),
+    }
+}
+
+fn none_of(app: &App, none: &str, then: &str) -> String {
+    match app.read().values().all(|r| read_whole(r)) {
+        _ if app.filtered() => "No match".into(),
+        true => format!("{none}{then}"),
+        false => format!("{none} here, but not every machine was read"),
+    }
+}
+
 fn waits_in_queue(item: &Value) -> &str {
     match item["waiting"].is_null() {
         true => "nothing: it starts next",
         false => str(item, "says"),
     }
+}
+
+fn waits_short(item: &Value) -> &str {
+    let (repo, waits) = (str(item, "repo"), waits_in_queue(item));
+    let owner = &repo[..repo.find('/').map_or(0, |at| at + 1)];
+    waits.strip_prefix(owner).unwrap_or(waits)
 }
 
 /// The first of `len` rows to show so that `selected` is among the `room` shown.
@@ -2119,6 +2412,21 @@ fn grid(columns: &[(&str, usize, usize)], gap: usize) -> Vec<Vec<Span<'static>>>
         columns.iter().map(of).collect()
     };
     (0..tall).map(line).collect()
+}
+
+fn by_turns(mut free: usize, wants: &[[usize; 2]]) -> Vec<usize> {
+    let mut given = vec![0; wants.len()];
+    for want in [0, 1] {
+        while free > 0
+            && let Some(at) = (0..wants.len())
+                .filter(|at| given[*at] < wants[*at][want])
+                .min_by_key(|at| given[*at])
+        {
+            given[at] += 1;
+            free -= 1;
+        }
+    }
+    given
 }
 
 fn share(free: usize, first: usize, second: usize) -> usize {
