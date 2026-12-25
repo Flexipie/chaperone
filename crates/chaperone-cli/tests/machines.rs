@@ -395,7 +395,7 @@ fn a_merge_there_follows_its_ledger_and_a_lost_one_is_safe_to_run_again() {
         "reviewThreads": {"totalCount": 0, "nodes": []}}}}});
     let gh = format!(
         "case \"$*\" in *reviewThreads*) echo '{threads}'; exit;; esac\n\
-         case $2 in view) cat {d}/pr;; graphql) echo false;;\n\
+         case $2 in view) cat {d}/pr;; graphql) echo '{{\"isMergeQueueEnabled\":false}}';;\n\
          merge) echo x >> {d}/merges; cp {d}/merged {d}/pr;; esac"
     );
     s.script("gh", &gh);

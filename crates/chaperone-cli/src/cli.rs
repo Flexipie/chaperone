@@ -352,7 +352,7 @@ pub enum Cmd {
     /// The owner's merge of the lane's PR: on a
     /// YES verdict on --head, the lane ready and GitHub's PR head still
     /// --head, `gh pr merge --squash --delete-branch --match-head-commit`
-    /// (no --delete-branch on a merge queue, which it only joins), then
+    /// (on a merge queue GitHub's `enqueuePullRequest`, which only joins it), then
     /// `pr.merged`, then the done handoff unless the lane's lease is
     /// live and its agent runs, when `herdr agent prompt` tells it to hand
     /// off done.

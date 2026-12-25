@@ -1,8 +1,4 @@
-//! `merge` through the binary, with a fake `gh` first on `PATH` that logs
-//! its argv, answers `pr view` from view.json and the merge queue question
-//! from queue, and turns it MERGED on `pr merge` unless queue is true, and
-//! a fake `herdr` that logs its argv. The gates, GitHub's head
-//! and the replay are writer.rs's tests.
+//! The gates, GitHub's head and the replay are writer.rs's tests.
 
 mod common;
 
@@ -15,20 +11,18 @@ const BIN: &str = env!("CARGO_BIN_EXE_chaperone");
 
 /// The lane's session, and its agent under a new session, are refused
 /// before any gh call; the owner's run without --head merges the handoff
-/// head with the exact argv and, the lease live, tells the lane once. A
-/// herdr that fails is reported, and the merge still succeeds. On a merge
-/// queue it joins the queue without --delete-branch and records, tells and
-/// rates nothing; a queue answer that is not true or false merges nothing.
+/// head with the exact argv and, the lease live, tells the lane once.
 #[test]
 fn merge_is_the_owners_and_defaults_to_the_handoff_head() {
     let dir = tempfile::tempdir().unwrap();
     let (db, bin) = (dir.path().join("ledger.db"), dir.path().join("bin"));
     std::fs::create_dir(&bin).unwrap();
-    let (log, view, merged, queue) = (
+    let (log, view, merged, queue, entry) = (
         dir.path().join("gh.log"),
         dir.path().join("view.json"),
         dir.path().join("merged.json"),
         dir.path().join("queue"),
+        dir.path().join("entry"),
     );
     let gh = bin.join("gh");
     let threads = json!({"data": {"p": {"pullRequest": {"state": "OPEN",
@@ -41,8 +35,10 @@ fn merge_is_the_owners_and_defaults_to_the_handoff_head() {
             "#!/bin/sh\ncase \"$*\" in *reviewThreads*) echo '{threads}'; exit;;\n\
              *pullRequests*) echo '{alone}'; exit;; esac\n\
              echo \"$*\" >> {log:?}\n\
+             case \"$*\" in *enqueuePullRequest*) cat {entry:?} && exit\n\
+             echo 'gh: Head sha was modified' >&2; exit 1;; esac\n\
              case $2 in view) cat {view:?};; graphql) cat {queue:?};;\n\
-             merge) grep -q true {queue:?} || cp {merged:?} {view:?};; esac\n"
+             merge) cp {merged:?} {view:?};; esac\n"
         ),
     )
     .unwrap();
@@ -139,17 +135,45 @@ fn merge_is_the_owners_and_defaults_to_the_handoff_head() {
     }
 
     let args = ["merge", "--work", "1", "--rating", "clean"];
-    std::fs::write(&queue, "true\n").unwrap();
+    let in_queue = |enabled: bool, joined: bool| {
+        let v = json!({"id": "PR_1", "isMergeQueueEnabled": enabled, "isInMergeQueue": joined});
+        std::fs::write(&queue, v.to_string()).unwrap();
+    };
+    let enqueued = || {
+        let log = std::fs::read_to_string(&log).unwrap();
+        let sent = log.lines().filter(|l| l.contains("enqueuePullRequest"));
+        sent.map(String::from).collect::<Vec<_>>()
+    };
+    in_queue(true, false);
+    let (ok, err) = run("owner", "owner", &args);
+    let said = err["message"].as_str().unwrap_or_default();
+    assert!(!ok && said.contains("gh: Head sha was modified"), "{err}");
+    std::fs::write(&entry, "\n").unwrap();
+    let (ok, err) = run("owner", "owner", &args);
+    assert!(!ok && err["code"] == "internal", "{err}");
+    std::fs::write(&entry, "MQE_1\n").unwrap();
     let (ok, out) = run("owner", "owner", &args);
     assert!(ok, "{out}");
+    let sent = enqueued();
+    assert_eq!(sent.len(), 3);
+    let input = "input:{pullRequestId:$id,expectedHeadOid:$head}";
+    let with = format!("-f id=PR_1 -f head={head} ");
+    assert!(
+        sent[2].contains(input) && sent[2].contains(&with),
+        "{sent:?}"
+    );
     let queued = json!({"work_id": 1, "pr": "o/r#1", "merge_sha": null, "done_by": "queued",
         "told": false, "tell_error": null, "rating": null, "warnings": []});
     assert_eq!(out, queued);
+    in_queue(true, true);
+    let (ok, out) = run("owner", "owner", &args);
+    assert!(ok && out == queued, "{out}");
+    assert_eq!(enqueued(), sent);
     assert!(!herdr_log.exists());
     std::fs::write(&queue, "null\n").unwrap();
     let (ok, err) = run("owner", "owner", &args);
     assert!(!ok && err["code"] == "internal", "{err}");
-    std::fs::write(&queue, "false\n").unwrap();
+    in_queue(false, false);
     let (ok, out) = run("owner", "owner", &args);
     assert!(ok, "{out}");
     let sha = "e".repeat(40);
@@ -170,11 +194,10 @@ fn merge_is_the_owners_and_defaults_to_the_handoff_head() {
     assert_eq!(out, done);
     let log = std::fs::read_to_string(&log).unwrap();
     let merges: Vec<_> = log.lines().filter(|l| l.starts_with("pr merge")).collect();
-    let queued = format!("pr merge 1 -R o/r --squash --match-head-commit {head}");
     let merge = format!("pr merge 1 -R o/r --squash --delete-branch --match-head-commit {head}");
-    assert_eq!(merges, [queued, merge]);
-    let asked = log.lines().filter(|l| l.starts_with("api graphql")).count();
-    assert_eq!(asked, 3);
+    assert_eq!(merges, [merge]);
+    let asked = log.lines().filter(|l| l.contains("isMergeQueueEnabled"));
+    assert_eq!(asked.count(), 6);
 }
 
 /// On v21 `work merged` asks GitHub: a PR in another repo, from a fork,
@@ -936,7 +959,7 @@ impl Risky {
              *'after: \"p2\"'*) exec cat {page:?};;\n*reviewThreads*) exec cat {threads:?};;\n*pullRequests*) exec cat {open:?};;\n\
              *statusCheckRollup*) exec cat {ci:?};;\n\
              *'actions/runs?head_sha={head}&'*) exec cat {runs:?};;\nesac\n\
-             case $2 in view) cat {view:?};; graphql) echo false;;\n\
+             case $2 in view) cat {view:?};; graphql) echo '{{\"isMergeQueueEnabled\":false}}';;\n\
              merge) cp {merged:?} {view:?};; esac\n"
         );
         for (name, script) in [("gh", &*gh), ("herdr", "#!/bin/sh\n")] {
