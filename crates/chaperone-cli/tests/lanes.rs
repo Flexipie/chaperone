@@ -447,7 +447,14 @@ fn one_lanes_page() {
     };
     handoff(json!(["which colour?"]), "needs you: a colour");
     handoff(json!(["which size?"]), "resolved: blue");
-    let ask = ["attention", "record", "--work", "11", "--by", "owner"];
+    let ask = [
+        "attention",
+        "record",
+        "--work",
+        "11",
+        "--by",
+        "orchestrator",
+    ];
     let asked = [
         "--type",
         "asked",

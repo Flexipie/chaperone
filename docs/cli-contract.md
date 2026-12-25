@@ -409,7 +409,18 @@ over 500 characters. `--idempotency-key` is trimmed (blank is no key, over 200 c
 question and its answer, is a separate record. Without `--idempotency-key`, a record repeated with nothing new on the lane
 replays; a real repeat (a second nudge on a stalled lane) passes its own key. It prints
 `{event_id, work_id, kind, replayed, at, payload}`. An `answered` for a question `ask` recorded is
-refused, naming `chaperone answer`: that one reaches the lane.
+refused, naming `chaperone answer`: that one reaches the lane. The exception (#536) is the lane itself, a session that has
+held it, closing its question with what the owner typed in its chat: `--by owner --note "<the owner's words>"`. The words must
+be in a prompt the hook recorded from the owner on that lane since the question (events.md, Attention), whole words and
+in any spacing, else `invalid_input`; a question already answered is a `conflict` that shows the first
+answer. The lane is not told of it again.
+
+A question to the owner (an `asked` by `owner`, or with `question.one_way`, from `ask` or `attention record`) has to be
+answerable where it is read (#536). It is `invalid_input`, saying what is missing, without a recommendation, which only
+`ask` takes, or when its text does not have exactly one `?`: each question is asked by itself.
+
+`work handoff`, `verify` and `pr open` print `unclosed_questions`: a line for each open question of the lane that the owner has
+typed a prompt after, with the command that closes it. It is a notice and refuses nothing.
 
 `brief`, `orchestrate` and `decide` are new (#491): one orchestrator session per repo, which the
 ledger alone can start again.
@@ -462,7 +473,7 @@ ledger alone can start again.
 - **One at a time.** In a repo switched on, `answer`, `merge` and `decide` as the orchestrator are
   a `conflict` from any session but the one with the lease. It may not answer as itself a question
   asked of the owner, a `question.one_way`, or one it decided on without an answer: that passes it
-  to the owner (`inbox` shows it as theirs). `merge` keeps to the repo's risk rules.
+  to the owner (`inbox` shows it as theirs), and is refused for one the owner could not answer there (`attention record`, above). `merge` keeps to the repo's risk rules.
 - **Planned first (#513, [ADR 0513](decisions/0513-a-plan-is-a-spec.md)).** A queued item has a `stage`: `planning` until the repo's orchestrator decides its `queued:` id,
   `question` while a question on it is open, then `ready`, when `queue run` may start it. The plan is a spec with a section for
   the key, which `queue run` gives `spawn` as `--spec`; `decide` refuses a `queued:` id without one (`invalid_input`). The
@@ -1377,7 +1388,7 @@ and stops if the lane moved off the commit `diff` measured. Any other refusal (a
 not exist is `not_found`) or error is the command's, with its exit code, as for `check run`.
 The plan is not a step: the plan check runs before code. Like `usage report` it appends more than one event, each
 step's in its own transactions, and none of its own. It prints `{work_id, steps, stopped,
-elapsed_ms, pr_rounds}`, `pr_rounds` on a pipeline with `[limits] rechecks` and a lane that has
+elapsed_ms, pr_rounds, unclosed_questions}`, `pr_rounds` on a pipeline with `[limits] rechecks` and a lane that has
 opened a PR `rounds since pr open <n> of <rechecks>` (`n` the distinct heads `pr open` pushed after
 the one it opened the PR on, less those pushed `--ci-fix` or whose only change since the last push
 is a merge of the base branch), followed from the cap on by `; at the cap: hand off ready with what
@@ -1433,8 +1444,8 @@ repeat is left out. A PR new to the lane is `pr.opened` with
 `lane.updated` with `head_sha` the head (#388), and `reason` `ci fix` with `--ci-fix` (the push
 only fixes a red CI) or `base merge` when the head's only change since the last push is a merge of
 the base branch, which `pr open` reads from the commits (#365). A gh failure is `internal`. It prints
-`{work_id, pr, head, created, steps, pr_rounds}`, `steps` as `verify`'s without `elapsed_ms` and
-`checkout_ms`, and `pr_rounds` as `verify`'s.
+`{work_id, pr, head, created, steps, pr_rounds, unclosed_questions}`, `steps` as `verify`'s without `elapsed_ms` and
+`checkout_ms`, and `pr_rounds` and `unclosed_questions` as `verify`'s.
 
 A repo's PR rules are the `[pr]` table of the base profile (read as `check run tests` reads it, never the
 worktree): `title` (a template), `types`, `head`, `assignee` and `reviewers`, beside `flow`,
@@ -1565,7 +1576,7 @@ hold, first writes `lane.updated` with `changed.cli_session_id` when the id is n
 keeps the session to resume on another account (#456). Every other kind (`rate_limit`, `authentication_failed`, `billing_error`, `invalid_request`,
 `unknown`, ...) is never resumed. `resume` is hidden from `--help`. `prompt` (Claude Code's `UserPromptSubmit`) records a prompt typed
 into the lane, by herdr or by hand, as `attention.recorded` type `prompted`, its note the
-prompt's first line, control characters (a pasted tab) as spaces, cut to 500 characters, by `orchestrator` when the prompt starts with
+prompt's first line, control characters (a pasted tab) as spaces, cut to 500 characters, its `body` the whole prompt the same way, cut at a word to 4000, by `orchestrator` when the prompt starts with
 `Orchestrator` (the orchestrate skill's prefix; a best guess), else `owner`. It skips a prompt
 that is a slash command (a first word starting with `/` and holding no other `/`: the spawner's
 `/chaperone:lane`, not a pasted path) or starts with `Owner (` or `Owner check (` (an owner's

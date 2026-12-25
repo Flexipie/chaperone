@@ -586,7 +586,7 @@ pub fn verify(
     let rounds = pr_rounds(ledger, &item, work)?;
     one(
         json!({"work_id": work, "steps": steps, "stopped": stopped, "elapsed_ms": elapsed_ms,
-               "pr_rounds": rounds}),
+               "pr_rounds": rounds, "unclosed_questions": ledger.answered_in_chat(work)?}),
     )
 }
 
@@ -1097,7 +1097,7 @@ pub fn pr_open(
     let rounds = pr_rounds(ledger, &item, work)?;
     one(
         json!({"work_id": work, "pr": pr, "head": head, "created": created, "steps": steps,
-               "pr_rounds": rounds}),
+               "pr_rounds": rounds, "unclosed_questions": ledger.answered_in_chat(work)?}),
     )
 }
 
@@ -3654,8 +3654,8 @@ pub fn attention(ledger: &Ledger, cmd: AttentionCmd) -> Result<Outcome, CliError
                 round,
                 answers,
                 note,
-                ask: None,
                 idempotency_key,
+                ..AttentionInput::default()
             };
             one(ledger.attention_record(&actor.resolve(), &input)??)
         }
