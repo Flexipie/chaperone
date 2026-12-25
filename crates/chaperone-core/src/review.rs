@@ -836,9 +836,7 @@ pub struct Lens<T = Vec<Finding>> {
     pub cost: Option<Cost>,
     /// The session's time, its fallback's included.
     pub elapsed_ms: u64,
-    /// The Claude account of `run`, if one was named.
     pub account: Option<String>,
-    /// The tries before it, each on an account that was used up.
     pub tried: Vec<Tried>,
 }
 
@@ -860,13 +858,11 @@ pub struct Fallback {
 pub struct Tried {
     pub account: Option<String>,
     pub model: Option<String>,
-    /// The CLI's line that says so.
     pub error: String,
     pub answer_ref: String,
     pub run: Run,
 }
 
-/// How the error of a session starts that found every account used up.
 pub const USED_UP: &str = "every listed Claude account is used up";
 const OWN_LOGIN: &str = "the login chaperone was started with";
 
@@ -1116,8 +1112,8 @@ fn outside_diff(read: &BTreeSet<String>, dir: &Path, files: &[ChangedFile]) -> u
         .count()
 }
 
-/// Runner `r`'s session on `prompt`: the agent that ran it, and its answer
-/// or why none. One whose Claude account is used up is asked anew on the next.
+/// Asks each Claude account in turn: one used up is asked the same prompt anew
+/// on the next.
 fn ask(r: &Runner, agents: &Agents<'_>, dir: &Path, prompt: &str, schema: &Value) -> Asked {
     let agent = match r.cli {
         Cli::Claude => agents.claude,
@@ -1237,7 +1233,6 @@ impl<T> Lens<Vec<T>> {
 }
 
 impl<T> Lens<T> {
-    /// Each run it spent: the CLI, its model, its Claude account and what it left.
     pub fn runs(&self) -> impl Iterator<Item = (Cli, &Option<String>, &Option<String>, &Run)> {
         let tried = self.tried.iter();
         let tried = tried.map(|t| (Cli::Claude, &t.model, &t.account, &t.run));
@@ -1292,8 +1287,6 @@ impl<T> Lens<T> {
     }
 }
 
-/// The error of a session of check result `p` that found every account used
-/// up and got no answer from a fallback either.
 pub fn used_up(p: &Value) -> Option<&str> {
     let many = ["lenses", "sessions"].map(|k| p[k].as_array());
     let many = many.into_iter().flatten().flatten();
@@ -2950,9 +2943,7 @@ pub fn finish(
     ledger.finish_run(actor, &input, true, &key)
 }
 
-/// One `usage.reported` for each run of session `l` that left a session
-/// id (a fallback's failed first engine and each used-up account's too), labelled with the `phase`
-/// that ran it and the run's lens, CLI and model.
+/// One `usage.reported` per run of session `l` that left a session id.
 pub(crate) fn usage<T>(
     ledger: &Ledger,
     actor: &Actor,

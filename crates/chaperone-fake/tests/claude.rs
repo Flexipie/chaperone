@@ -201,9 +201,7 @@ fn a_run_with_no_answer_says_why() {
     ));
 }
 
-/// #571: an account is used up only when the CLI's own failure says so, never
-/// by the text of an answer, a timeout or the token cap. The texts are of
-/// code.claude.com/docs/en/errors, "Usage limits".
+/// The texts are of code.claude.com/docs/en/errors, "Usage limits".
 #[test]
 fn only_the_clis_own_failure_says_an_account_is_used_up() {
     let spent = "You've hit your session limit";

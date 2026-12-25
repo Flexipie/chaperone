@@ -1193,7 +1193,9 @@ does (removed when the command ends), and reads `git diff <merge base> <commit>`
 where the lane's git config does not reach. The reviewed commit's own `.gitattributes` still
 applies: a file a rule such as `-diff` hides has no text in the diff, and the event counts
 such files in `uncounted_files`, but for assets (`[assets] globs`, as `diff` names them in
-`asset_files`), which the file list marks `asset` for the lenses to judge by name. A CLI that cannot start, a checkout that cannot be made and
+`asset_files`), which the file list marks `asset` for the lenses to judge by name. A CLI that cannot start (on the first account; a
+later one, once an earlier account is used up, leaves its session not run with `Claude account <name> did not start`,
+and the review is still recorded), a checkout that cannot be made and
 a diff past 16 MiB are `invalid_input` and write nothing beyond those leftover rulings, except a
 CLI that only sessions whose runner names a `fallback` on another CLI use (v20: `codex`): those
 sessions are answered by the fallback, and the row says so (events.md, `review`).

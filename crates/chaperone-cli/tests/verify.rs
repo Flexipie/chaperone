@@ -3147,8 +3147,7 @@ fn a_review_runs_its_pipelines_model_and_effort_and_records_them() {
 /// account no lane holds a live lease on or stopped on `rate_limit` on
 /// (until a lane is claimed onto it again), and its usage names that
 /// account; with every one busy
-/// it keeps the caller's config dir, and a bad list is refused before any
-/// session starts, without its paths.
+/// it keeps the caller's config dir.
 #[test]
 fn a_review_runs_on_an_account_no_lane_is_building_on() {
     for (case, dir) in [
@@ -3237,8 +3236,6 @@ fn a_review_runs_on_an_account_no_lane_is_building_on() {
     }
 }
 
-/// A lean4 lane whose commit its review can run on, and the environment
-/// that lists `accounts`, each a program: the fake playing its run.
 fn listed(accounts: &[(&str, Value)]) -> (Lane, String) {
     let lane = claimed_in("lean4", lean("yes", json!([]), json!([])), "");
     lane.plan("1. do it\n");
@@ -3259,7 +3256,6 @@ fn listed(accounts: &[(&str, Value)]) -> (Lane, String) {
     (lane, list.join(","))
 }
 
-/// A session of `id` that its CLI ended with `text` and 7 tokens spent.
 fn ended(id: &str, text: &str) -> Value {
     let usage = json!({"m": {"inputTokens": 3, "cacheReadInputTokens": 0,
         "cacheCreationInputTokens": 0, "outputTokens": 4}});
@@ -3278,7 +3274,6 @@ fn answers(id: &str) -> Value {
 
 const SPENT: &str = "You've hit your session limit · resets 3:45pm";
 
-/// The sessions `account`'s program was started for.
 fn calls(l: &Lane, account: &str) -> Vec<Value> {
     let log = l.dir.path().join(format!("bin/{account}.log"));
     let log = std::fs::read_to_string(log).unwrap_or_default();
@@ -3286,7 +3281,6 @@ fn calls(l: &Lane, account: &str) -> Vec<Value> {
     calls.collect()
 }
 
-/// The lane's harness usage as (account, session, tokens).
 fn spent_on(l: &Lane) -> Value {
     let conn = rusqlite::Connection::open(&l.db).unwrap();
     let sql = "SELECT json_group_array(json_array(payload_json->>'account',
@@ -3298,8 +3292,6 @@ fn spent_on(l: &Lane) -> Value {
 
 const REVIEW: [&str; 5] = ["check", "run", "review", "--work", "1"];
 
-/// #571: the review is asked anew, the same in all, on the next account; a
-/// busy one comes after the free ones.
 #[test]
 fn a_review_moves_to_the_next_account_when_one_is_used_up() {
     let (lane, list) = listed(&[
@@ -3330,8 +3322,6 @@ fn a_review_moves_to_the_next_account_when_one_is_used_up() {
     assert_eq!(lane.events("payload_json->>'type' = 'stopped'"), 0);
 }
 
-/// #571: every account used up stops the lane once, in words the inbox
-/// shows; a try that left no session id is counted too.
 #[test]
 fn a_lane_stops_when_every_account_is_used_up() {
     let bare = json!({"when": "", "stderr": format!("{SPENT}\n"), "exit": 1});
@@ -3368,8 +3358,7 @@ fn a_lane_stops_when_every_account_is_used_up() {
     );
 }
 
-/// #571: only a used-up account moves a session, and a list of one is as no
-/// list. The texts are of code.claude.com/docs/en/errors, "Usage limits".
+/// The texts are of code.claude.com/docs/en/errors, "Usage limits".
 #[test]
 fn no_other_failure_moves_a_review() {
     let busy = "API Error: Request rejected (429) · this may be a temporary capacity issue.";
@@ -3408,8 +3397,6 @@ fn no_other_failure_moves_a_review() {
     }
 }
 
-/// #571: with every listed account busy the caller's own login goes first,
-/// under its listed name and once.
 #[test]
 fn the_callers_own_login_is_tried_once() {
     let (lane, list) = listed(&[("work", answers("s2"))]);

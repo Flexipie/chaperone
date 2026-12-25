@@ -72,13 +72,8 @@ pub struct Agent {
     pub bin: PathBuf,
     /// The first line of `<bin> --version`.
     pub version: String,
-    /// Its `CHAPERONE_CLAUDE_ACCOUNTS` name, if one.
     pub account: Option<String>,
-    /// What an error or event calls it: its path, or the account's name
-    /// when the account is a program of the owner's.
     pub shown: String,
-    /// The other accounts, in the order to try them once this one is used up;
-    /// their `version` is empty.
     pub next: Vec<Agent>,
     env: Vec<(OsString, OsString)>,
 }
@@ -151,8 +146,6 @@ pub enum RunError {
         message: String,
         run: Box<Run>,
     },
-    /// The CLI's own failure says its account has nothing left: `said` is
-    /// that line, `why` the whole error.
     #[error("{why}")]
     UsedUp {
         said: String,
@@ -386,8 +379,6 @@ fn tail(err: &[u8]) -> String {
 }
 
 impl Agent {
-    /// The CLI at `bin`, started from `env` less the session's variables,
-    /// not asked anything yet.
     pub fn new(bin: PathBuf, env: impl IntoIterator<Item = (OsString, OsString)>) -> Agent {
         let env = env
             .into_iter()
@@ -403,7 +394,6 @@ impl Agent {
         }
     }
 
-    /// [`Agent::new`] with its version asked, so a missing binary fails here.
     pub fn probe(
         bin: PathBuf,
         env: impl IntoIterator<Item = (OsString, OsString)>,

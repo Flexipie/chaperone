@@ -3178,14 +3178,11 @@ pub(crate) fn executable(dir: &Path, name: &str) -> bool {
     }
 }
 
-/// The agent CLI `cli`, by its full path as a shell finds it, so the event
-/// names the binary, or the program that stands in for it on `account`; not
-/// started yet.
+/// By its full path as a shell finds it, so the event names the binary.
 fn agent(cli: Cli, account: Option<&Account>) -> Agent {
     let path = account.and_then(|a| a.path.as_ref());
     let dir = path.filter(|p| p.is_dir());
     let program = path.filter(|_| dir.is_none());
-    // As for test commands: no variable points its git elsewhere.
     let env = std::env::vars_os()
         .filter(|(k, _)| !git::repo_var(k) && (dir.is_none() || k != "CLAUDE_CONFIG_DIR"))
         .chain(dir.map(|d| ("CLAUDE_CONFIG_DIR".into(), d.into())));
@@ -3244,17 +3241,12 @@ pub(crate) fn agents<'a>(
 struct Account {
     /// None for the caller's own login when the list does not name it.
     name: Option<String>,
-    /// A config dir, or a program run in place of `claude`; none is the
-    /// caller's own login.
     path: Option<PathBuf>,
 }
 
-/// The accounts of `CHAPERONE_CLAUDE_ACCOUNTS` (`name=path`, comma separated)
-/// in the order to try them: those that are not busy
-/// ([`Ledger::accounts_busy`]), so a review does not spend a building or
-/// spent lane's account, or the caller's own when all are; then, of a list of
-/// more than one, the busy ones, which may still have room. A refused entry is
-/// named by its place, never shown: it could be a pasted key.
+/// Accounts not busy come first, so a review does not spend a building or spent
+/// lane's account; busy ones follow, as they may still have room. A refused
+/// entry is named by its place, never shown: it could be a pasted key.
 fn claude_accounts(ledger: &Ledger) -> Result<Vec<Account>, CliError> {
     let Some(list) = std::env::var_os("CHAPERONE_CLAUDE_ACCOUNTS") else {
         return Ok(Vec::new());
@@ -3320,7 +3312,6 @@ fn claude_accounts(ledger: &Ledger) -> Result<Vec<Account>, CliError> {
     Ok(free)
 }
 
-/// The config dir of a `claude` the caller starts.
 fn own_dir() -> Option<PathBuf> {
     let set = std::env::var_os("CLAUDE_CONFIG_DIR").filter(|d| !d.is_empty());
     let dir = set.map(PathBuf::from).or_else(|| {
