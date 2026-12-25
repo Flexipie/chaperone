@@ -751,7 +751,7 @@ impl Ledger {
                         return Ok(Err(Refusal::InvalidInput(format!(
                             "a handoff cannot move work item {id} out of {}: {}",
                             item.status,
-                            queue::way_back(conn, item.source_key.as_deref())?
+                            queue::way_back(conn, &item)?
                         ))));
                     }
                     if !transition_ok(&item.status, to) {

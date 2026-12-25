@@ -733,18 +733,27 @@ fn a_handoff_cannot_open_a_cancelled_item_again() {
     assert_eq!(status(), "queued");
     assert!(ledger.questions(None).unwrap().is_empty());
 
-    let input = CreateInput {
-        title: "t".into(),
-        kind: "code".into(),
-        pr_flow: "pr".into(),
-        ..CreateInput::default()
-    };
-    let manual = ledger.work_create(&actor("q"), &input, None, false);
-    let manual = manual.unwrap().unwrap().id;
-    let ended = ledger.work_cancel(&actor("w"), manual, None, None, None, false);
-    ended.unwrap().unwrap();
-    let why = handed_back(&ledger, manual).unwrap_err();
-    assert!(why.ends_with("needs a new issue"), "{why}");
+    for (key, repo, says) in [
+        (None, None, "needs a new issue"),
+        (Some("CORE-1"), Some("o/p"), "add CORE-1 --repo o/p`"),
+        (Some("CORE-2"), None, "add CORE-2 --repo <owner/name>`"),
+    ] {
+        let input = CreateInput {
+            title: "t".into(),
+            source: key.map(|_| "linear".into()),
+            source_id: key.map(String::from),
+            repo: repo.map(String::from),
+            kind: "code".into(),
+            pr_flow: "pr".into(),
+            ..CreateInput::default()
+        };
+        let made = ledger.work_create(&actor("q"), &input, None, false);
+        let id = made.unwrap().unwrap().id;
+        let ended = ledger.work_cancel(&actor("w"), id, None, None, None, false);
+        ended.unwrap().unwrap();
+        let why = handed_back(&ledger, id).unwrap_err();
+        assert!(why.ends_with(says), "{why}");
+    }
     assert_consistent(&path);
 }
 
