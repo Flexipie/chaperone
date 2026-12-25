@@ -27,7 +27,7 @@ pub use event::{
 };
 pub use evidence::{Evidence, Kept, Stored};
 use migrate::{Migration, user_version};
-pub(crate) use redact::payload as redact_payload;
+pub(crate) use redact::{payload as redact_payload, text as redact_text};
 pub(crate) use write::{
     Checked, MAX_LEASE_SECS, MIN_LEASE_SECS, canonical_at, exists, has_held, held_by, lease_held,
     owner_held,
