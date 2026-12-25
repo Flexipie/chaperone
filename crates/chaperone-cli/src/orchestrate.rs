@@ -165,8 +165,8 @@ fn read(ledger: &Ledger, repo: &str, others: &Others) -> Result<Brief, CliError>
                 risk.tier.name()
             );
             // Approved, it is another thing to judge than the one passed to the owner.
-            let since = if approved { handed } else { &w.updated_at };
-            let id = format!("ready:{}:{since}", w.id);
+            let mark = if approved { ":approved" } else { "" };
+            let id = format!("ready:{}:{}{mark}", w.id, w.updated_at);
             thing(
                 id,
                 &w.updated_at,

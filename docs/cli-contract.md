@@ -415,7 +415,7 @@ refused, naming `chaperone answer`: that one reaches the lane.
 ledger alone can start again.
 
 - **What it judges.** `brief` lists what is open, each with an id: `question:<id>` (a question to
-  the orchestrator), `ready:<work>:<updated_at>` (`ready:<work>:<head sha>` above the repo's tier once the owner approved that commit, #551), `stuck:<work>:<since>` (`inbox`'s blocked,
+  the orchestrator), `ready:<work>:<updated_at>` (with `:approved` after it above the repo's tier once the owner approved that commit, #551), `stuck:<work>:<since>` (`inbox`'s blocked,
   `needs you` and stopped lanes; `<since>` is the lane's `updated_at`, the time of its stop or the end of
   its lease), `merged:<work>:<pr>` (its session merged the lane, in the last three days, and has not said
   why) and `queued:<key>:<added_at>`. A thing is open until the ledger

@@ -1013,7 +1013,7 @@ fn a_lane_passed_to_the_owner_is_to_judge_again_once_they_approve_it() {
     }
     let out = cmd.output().unwrap();
     assert!(out.status.success(), "{out:?}");
-    let ours = format!("ready:1:{head}");
+    let ours = format!("{}:approved", theirs[0]);
     assert_eq!(s.judge(), [ours.as_str()]);
     assert!(
         line(&s).contains("approved it: yours to merge"),
@@ -1022,4 +1022,14 @@ fn a_lane_passed_to_the_owner_is_to_judge_again_once_they_approve_it() {
     );
     assert_eq!(s.did(), "woken");
     assert!(s.lines("prompts").concat().contains(&ours));
+
+    s.ok(
+        &s.holder(),
+        &["decide", &ours, "--why", "w", "--tell", "fix CI"],
+    );
+    assert!(s.judge().is_empty());
+    s.ok("lane", &["work", "handoff", "1", &file]);
+    let again = s.judge();
+    assert!(again.len() == 1 && again[0] != ours, "{again:?}");
+    assert!(again[0].ends_with(":approved"), "{again:?}");
 }
