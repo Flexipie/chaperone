@@ -1,19 +1,27 @@
 //! Each tool runs inside `bwrap`, under rules that leave it only reading; why its own read-only
 //! mode is not enough is in docs/decisions/0585-extra-reviewers.md.
 
+use std::collections::{BTreeMap, BTreeSet};
+use std::io;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 
-use crate::checks::NOTE_CHARS;
+use crate::checks::{BODY_CHARS, NON_BLOCKING_SEVERITIES, NOTE_CHARS};
 use crate::child::{self, Failed};
 use crate::ledger::{Evidence, Finding, redact_text};
-use crate::review::{self, Facts};
+use crate::pipeline::{Check, Runner};
+use crate::review::{self, Agents, Facts, Lens, Plan, Planned, Review, Ruling, SEVERITIES};
 
 pub const WAIT: Duration = Duration::from_secs(180);
+const WITH_CHECK: Duration = Duration::from_secs(300);
+/// The `lens` of the session that checks what the reviewers found, and its field of the review.
+pub const CHECK: &str = "extra_check";
+const CHECKED_PER_REVIEWER: usize = 5;
 const OUT_BYTES: usize = 16 * 1024 * 1024;
 const REPO: &str = "/repo";
 
@@ -275,6 +283,201 @@ impl Reviewer {
         }
         Ok(found)
     }
+}
+
+const CHECK_HEAD: &str = "# Check what other reviewers found
+
+Reviewers from other tools read the change below. Some of what they say is right and some is \
+not. You did not write the change or the findings. Rule on each finding under `To rule on` \
+against the code: you are in a read-only checkout of the commit. Go to the lines it names, their \
+callers and the repo's written rules, and look for the reason it is wrong.
+
+- `verified`: it holds. You can name the file and line that fails and the input that reaches it.
+- `refuted`: it is wrong. You can name the file and line that answers it.
+- `unproven`: neither, or the base already has the problem and the change neither copies nor newly \
+reaches it.
+
+`same_as`: when a finding is the same bug (the same failure at the same place, however it is \
+worded) as one under `The main review's findings`, or as another one you rule on, the other's \
+key; else null. Rule on it all the same.
+
+`why` is one or two sentences that cite the file and line. Rule once on each key. Leave out only \
+one you cannot decide. Severity, style and the work a fix takes are no reasons.";
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn confirm(
+    plan: &Plan<'_>,
+    agents: &Agents<'_>,
+    dir: &Path,
+    facts: &Facts,
+    rows: &mut [Value],
+    review: &mut Review,
+    verifier: Option<&Lens<Vec<Ruling>>>,
+    ended: Instant,
+    store: &Evidence,
+) -> io::Result<Option<Lens<Vec<Ruling>>>> {
+    let rank = |f: &Value| SEVERITIES.iter().position(|s| f["severity"] == *s);
+    let mut offered = Vec::new();
+    for row in rows.iter_mut() {
+        let Some(found) = row["findings"].as_array_mut() else {
+            continue;
+        };
+        found.sort_by_key(rank);
+        offered.extend(found.iter().take(CHECKED_PER_REVIEWER).cloned());
+        let more = found.len().saturating_sub(CHECKED_PER_REVIEWER);
+        if more > 0 {
+            row["not_checked"] = json!(more);
+        }
+    }
+    let Some(own) = plan.verifier.as_ref().or(plan.lenses.first()) else {
+        return Ok(None);
+    };
+    if offered.is_empty() || review.lenses.iter().any(|l| l.outcome.is_err()) {
+        return Ok(None);
+    }
+    let ruled = verifier.and_then(|v| v.outcome.as_ref().ok());
+    let fell = |f: &Finding| {
+        let mut ruled = ruled.into_iter().flatten();
+        ruled.any(|r| r.key == f.finding_key && r.verdict != "verified")
+    };
+    let standing: Vec<Value> = (review.found().filter(|f| !fell(f)))
+        .map(|f| json!(review::stored(f)))
+        .collect();
+    let lines = |found: &[Value]| {
+        let line = |f: &Value| {
+            let line = json!({"key": f["finding_key"], "severity": f["severity"],
+                "title": f["title"], "body": f["body"], "path": f["path"], "line": f["line"]});
+            line.to_string() + "\n"
+        };
+        review::fenced("jsonl", &found.iter().map(line).collect::<String>())
+    };
+    let shown = format!(
+        "{}\n## The main review's findings\n\n{}\n## To rule on\n\n{}",
+        review::change(facts).0,
+        lines(&standing),
+        lines(&offered)
+    );
+    let check = Check {
+        runner: own.check.runner.clone(),
+        prompt: CHECK.into(),
+        prompt_sha256: format!("{:x}", Sha256::digest(CHECK_HEAD)),
+        text: CHECK_HEAD.into(),
+    };
+    let left = WITH_CHECK.saturating_sub(ended.elapsed()).as_secs();
+    let runner = Runner {
+        timeout_secs: left as i64,
+        ..own.runner.clone()
+    };
+    let session = Planned {
+        lens: CHECK,
+        check: &check,
+        runner: &runner,
+        min_code_lines: None,
+        fallback: None,
+    };
+    let key = |f: &Value| f["finding_key"].as_str().unwrap_or_default().to_string();
+    let keys: BTreeSet<_> = offered.iter().map(key).collect();
+    let others: Vec<_> = standing
+        .iter()
+        .chain(&offered)
+        .map(|f| json!(key(f)))
+        .collect();
+    let others = [others, vec![Value::Null]].concat();
+    let schema = json!({
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["rulings"],
+        "properties": {"rulings": {"type": "array", "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["key", "verdict", "why", "same_as"],
+            "properties": {
+                "key": {"type": "string", "enum": keys},
+                "verdict": {"type": "string", "enum": ["verified", "refuted", "unproven"]},
+                "why": {"type": "string"},
+                "same_as": {"type": ["string", "null"], "enum": others},
+            },
+        }}},
+    });
+    let prompt = review::prompt(&session, &facts.goal, &Value::Null, &shown);
+    let checked = review::one(&session, agents, dir, prompt, &schema, store, |out| {
+        let rulings = review::rulings(out)?;
+        let mut ruled = BTreeSet::new();
+        for r in &rulings {
+            let known = ["verified", "refuted", "unproven"].contains(&&*r.verdict);
+            if !known || !keys.contains(&r.key) || !ruled.insert(&r.key) || r.why.trim().is_empty()
+            {
+                return Err(format!("not a ruling it may give on {:?}", r.key));
+            }
+        }
+        Ok(rulings)
+    })?;
+    for r in checked.outcome.iter().flatten() {
+        let found = rows
+            .iter_mut()
+            .filter_map(|row| row["findings"].as_array_mut());
+        let Some(f) = found.flatten().find(|f| f["finding_key"] == r.key) else {
+            continue;
+        };
+        let holds = r.verdict == "verified";
+        f["status"] = json!(if holds { "confirmed" } else { "dropped" });
+        f["reason"] = json!(review::cut(&r.why, BODY_CHARS));
+    }
+    store_confirmed(&checked, &offered, &standing, review)?;
+    Ok(Some(checked))
+}
+
+fn store_confirmed(
+    checked: &Lens<Vec<Ruling>>,
+    offered: &[Value],
+    standing: &[Value],
+    review: &mut Review,
+) -> io::Result<()> {
+    let key = |f: &Value| f["finding_key"].as_str().unwrap_or_default().to_string();
+    let mut stored_as: BTreeMap<String, String> =
+        standing.iter().map(|f| (key(f), key(f))).collect();
+    let blocks = |severity: &str| !NON_BLOCKING_SEVERITIES.contains(&severity);
+    let rulings = checked.outcome.iter().flatten();
+    for r in rulings.filter(|r| r.verdict == "verified") {
+        let Some(f) = offered.iter().find(|f| f["finding_key"] == r.key) else {
+            continue;
+        };
+        let mut f: Finding = serde_json::from_value(f.clone()).map_err(io::Error::other)?;
+        let by = f.rest.remove("found_by").unwrap_or_default();
+        let to = [Some(&r.key), r.same_as.as_ref()];
+        let to = to
+            .into_iter()
+            .flatten()
+            .find_map(|k| stored_as.get(k))
+            .cloned();
+        let to = to.unwrap_or_else(|| r.key.clone());
+        stored_as.insert(r.key.clone(), to.clone());
+        if let Some(same) = &r.same_as {
+            stored_as.entry(same.clone()).or_insert(to.clone());
+        }
+        let own = review
+            .lenses
+            .iter_mut()
+            .filter_map(|l| l.outcome.as_mut().ok());
+        let mut stored = own.flatten().chain(&mut review.raised);
+        if let Some(first) = stored.find(|f| f.finding_key == to) {
+            let lens = first.rest.get("lens").cloned().unwrap_or_default();
+            let names = first.rest.entry("found_by").or_insert(json!([lens]));
+            if let Some(names) = names.as_array_mut().filter(|n| !n.contains(&by)) {
+                names.push(by);
+            }
+            if blocks(&f.severity) && !blocks(&first.severity) {
+                let own = std::mem::replace(&mut first.severity, f.severity);
+                first.rest.entry("raised_as").or_insert(json!(own));
+            }
+            continue;
+        }
+        f.rest.remove("status");
+        f.rest.insert("lens".into(), by.clone());
+        f.rest.insert("found_by".into(), json!([by]));
+        review.raised.push(f);
+    }
+    Ok(())
 }
 
 fn cursor_answer(out: &str) -> Result<(String, Value), String> {

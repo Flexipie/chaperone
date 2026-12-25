@@ -22,7 +22,8 @@ secrets, hold `verify` up or change its verdict. The tools' own read-only modes 
 - Each tool runs in `bwrap` with its rules written by Chaperone, started in an empty folder, the checkout read-only at
   `/repo`. Where `bwrap` does not work the tool is not run, and the result says so.
 - They are no lenses: no pipeline, hash or gate knows them. What they find is in the review event's own `extra`, never in
-  `findings`, so it cannot block, whatever severity it claims.
+  `findings`, so it cannot block, whatever severity it claims. Since [ADR 0586](0586-extra-check.md) one the harness's
+  own reviewer confirms is a finding too.
 - They get 180 s after the main review, on a lane's first full review only.
 
 ## Alternatives considered

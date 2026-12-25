@@ -889,7 +889,7 @@ fn show_blocking(ledger: &Ledger, work: i64, stopped: &mut Value) -> Result<(), 
         let at = (f.check_event_id, f.finding_key.clone());
         json!({"event": f.check_event_id, "key": f.finding_key, "severity": f.severity,
                "title": f.title, "body": f.body, "path": f.path, "line": f.line,
-               "why": ruled.get(&at).or(f.reason.as_ref())})
+               "found_by": f.found_by, "why": ruled.get(&at).or(f.reason.as_ref())})
     });
     stopped["findings"] = shown.collect();
     if blocking.len() > SHOWN_FINDINGS {
@@ -946,7 +946,13 @@ fn sent_back(p: &Value, head: &str, copied: bool) -> String {
 fn step_row(check: &str, head: &str, rec: &Value, passed: bool) -> Value {
     let mut row = json!({"check": check, "head": head, "event_id": rec["event_id"],
         "replayed": rec["replayed"], "passed": passed});
-    for k in ["carried_from", "carried_by", "to_owner", "extra"] {
+    for k in [
+        "carried_from",
+        "carried_by",
+        "to_owner",
+        "extra",
+        extra::CHECK,
+    ] {
         if let Some(v) = rec["payload"].get(k) {
             row[k] = v.clone();
         }
