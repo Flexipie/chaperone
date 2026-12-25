@@ -243,7 +243,6 @@ fn only_another_binary_in_its_place_is_news_and_it_stays_on_the_screen() {
     assert!(says(&mut app));
 }
 
-/// (case tiny)
 #[test]
 fn every_column_fits_80_and_a_tiny_screen_does_not_panic() {
     let title = "東京の住所を一行で表示する、とても長い題名です";
@@ -444,7 +443,6 @@ fn a_lane_behind_its_own_check_shows_as_working() {
     assert!(app.moves());
 }
 
-/// The page without the details, which stand under its last rule but one.
 fn list_of(rows: &[String]) -> String {
     let rule = |r: &String| r.starts_with("──");
     let body = &rows[2..rows.len() - 2];
@@ -1808,7 +1806,6 @@ fn words_in_order(shown: &str) -> bool {
     })
 }
 
-/// (case wraps-with-room)
 #[test]
 fn a_long_title_and_reason_wrap_whole_in_the_list_where_there_is_room() {
     let mut waits = lane(2, "t", "idle");
@@ -1826,7 +1823,6 @@ fn a_long_title_and_reason_wrap_whole_in_the_list_where_there_is_room() {
     }
 }
 
-/// (case no-room) (case page-down) (case details-cut)
 #[test]
 fn a_full_list_keeps_one_line_a_row_beside_the_details_and_pages_by_what_it_shows() {
     let long = |n| lane(n, &format!("n{n}n {LONG}"), "idle");
@@ -1862,7 +1858,6 @@ fn a_full_list_keeps_one_line_a_row_beside_the_details_and_pages_by_what_it_show
     assert!(page[21].trim() == "…", "{page:#?}");
 }
 
-/// (case selected-lane-leaves)
 #[test]
 fn the_details_are_of_the_lane_now_selected_when_the_one_before_leaves() {
     let with_goal = |n: i64| {
@@ -1882,7 +1877,6 @@ fn the_details_are_of_the_lane_now_selected_when_the_one_before_leaves() {
     );
 }
 
-/// (case failed-read)
 #[test]
 fn why_a_machine_was_not_read_again_is_whole_and_its_items_stay() {
     let dir = tempfile::tempdir().unwrap();

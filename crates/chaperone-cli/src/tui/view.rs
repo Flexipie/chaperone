@@ -35,7 +35,6 @@ const REPLACED: &str = "A newer chaperone is installed: q quits, then run chaper
 enum Entry {
     Head(String, usize),
     Gap,
-    /// A row of the page, and which of its lines.
     Row(usize, usize),
     Keys,
 }
@@ -273,9 +272,6 @@ impl Ui<'_> {
         }
     }
 
-    /// A list, and under it what is known of its selected row. The details get
-    /// what the list leaves empty, at least half when they need it, and the
-    /// rows as many lines as then fit for all of them.
     fn list(
         &mut self,
         app: &App,
@@ -1882,8 +1878,6 @@ fn group(row: &Value) -> &'static str {
     }
 }
 
-/// Gives each row up to as many lines, of those `needs` says it has, as fit in
-/// `room` for all of them. Returns the most a row may have.
 fn give_lines(entries: &mut Vec<Entry>, room: usize, needs: impl Fn(usize) -> usize) -> usize {
     let free = room.saturating_sub(entries.len());
     if free == 0 {
@@ -2080,7 +2074,6 @@ fn fit(text: &str, width: usize, gap: usize, style: Style) -> Span<'static> {
     column
 }
 
-/// `text` in at most `most` lines, the last one cut when it needs more.
 fn lines(text: &str, width: usize, most: usize) -> Vec<String> {
     let text = clean(text);
     let mut lines = match most {
@@ -2094,8 +2087,6 @@ fn lines(text: &str, width: usize, most: usize) -> Vec<String> {
     lines.iter().map(|line| cut(line, width)).collect()
 }
 
-/// A row of columns, each a text, its width with the `gap` after it, and the
-/// most lines it may take.
 fn grid(columns: &[(&str, usize, usize)], gap: usize) -> Vec<Vec<Span<'static>>> {
     let columns = columns.iter().map(|(text, width, most)| {
         let lines = lines(text, width.saturating_sub(gap), *most);
@@ -2113,8 +2104,6 @@ fn grid(columns: &[(&str, usize, usize)], gap: usize) -> Vec<Vec<Span<'static>>>
     (0..tall).map(line).collect()
 }
 
-/// The part of `free` for the first of two columns that want `first` and
-/// `second`: what the second leaves, at least three fifths.
 fn share(free: usize, first: usize, second: usize) -> usize {
     first.min((free * 3 / 5).max(free.saturating_sub(second)))
 }
