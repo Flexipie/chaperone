@@ -55,7 +55,7 @@ Explore agent. `<why>` and `<text>` are one line each, at most 500 characters.
 - **`merged:<work id>:<PR>`**: an earlier session merged it and did not say why. Check why it was safe, then decide.
 - **`queued:...`**: plan it, then release it ("Plan a queued issue", below).
 - **`replan:<question>`**: the owner did not approve that plan. Change it in the spec as their answer says, then ask for approval again; the
-  thing closes by itself. When it becomes a split, go by "Split" instead. They want it dropped: `chaperone queue remove <key>`.
+  thing closes by itself. When it becomes a split, go by "Split" instead: always ask the owner first, before any part is filed or queued. They want it dropped: `chaperone queue remove <key>`.
 
 ## Plan a queued issue
 
@@ -95,7 +95,8 @@ No lane starts on the item until you release it. The ledger has what an earlier 
 ### Split
 
 Each part ships and can be checked alone, and together they are the issue's done-when, no more and no less. That needs no
-question. Ask first (step 3, on the issue's key) only when the split changes what is built, or when the issue's line says the
+question, but a split on a `replan:` line is always asked of the owner first, before any part is filed or queued. Any other: ask
+first (step 3, on the issue's key) only when the split changes what is built, or when the issue's line says the
 owner approves its plan: then the question names the parts. Ask it with `--reason question.scope`, never `question.one_way`, on a
 `replan:` line too: a yes to that approves the issue whole, and one released before starts at once. Until the answer comes do not
 release the issue, whatever step 4 says. Its line stays under "To judge"; once they said yes, go on here. A part that goes
