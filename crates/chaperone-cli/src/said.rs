@@ -62,7 +62,6 @@ struct Message {
     at: Option<String>,
     text: String,
     asked: String,
-    /// How many texts of the agent came before it.
     turn: usize,
 }
 
