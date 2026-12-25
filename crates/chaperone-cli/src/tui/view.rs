@@ -529,12 +529,19 @@ impl Ui<'_> {
     /// The panels under each other: by turns a line for each row, then what is
     /// left for the text that wraps.
     fn stack(&mut self, area: Rect, panels: &[Panel]) {
-        let height = usize::from(area.height);
-        let wants: Vec<_> = panels
-            .iter()
-            .map(|p| p.wants(area.width.into(), height))
-            .collect();
-        let given = by_turns(height.saturating_sub(2 * panels.len() - 1), &wants);
+        let heads = 2 * panels.len() - 1;
+        let free = usize::from(area.height).saturating_sub(heads);
+        let one = |p: &Panel| p.rows.len().max(1);
+        let spare = panels.iter().map(one).sum::<usize>() < free;
+        let whole = |p: &Panel| {
+            if spare {
+                p.whole(area.width.into(), free)
+            } else {
+                one(p)
+            }
+        };
+        let wants: Vec<_> = panels.iter().map(|p| [one(p), whole(p)]).collect();
+        let given = by_turns(free, &wants);
         let mut rows = area.rows();
         for (panel, given) in panels.iter().zip(given) {
             let shown = given.min(panel.rows.len());
@@ -1672,20 +1679,10 @@ impl Panel {
         }
     }
 
-    /// Its lines with one for each row, and with every text whole. The second
-    /// is not counted when the first already fills `room`.
-    fn wants(&self, width: usize, room: usize) -> [usize; 2] {
-        let one = self.rows.len().max(1);
-        if one >= room {
-            return [one, one];
-        }
-        [
-            one,
-            self.all(width, room, |_| usize::MAX)
-                .iter()
-                .map(Vec::len)
-                .sum(),
-        ]
+    /// How many lines it takes with every text whole.
+    fn whole(&self, width: usize, room: usize) -> usize {
+        let rows = self.all(width, room, |_| usize::MAX);
+        rows.iter().map(Vec::len).sum()
     }
 
     fn lines(&self, width: usize, room: usize) -> Vec<Vec<Span<'static>>> {
