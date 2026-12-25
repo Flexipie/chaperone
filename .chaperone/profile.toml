@@ -100,6 +100,7 @@ high = [
   "crates/chaperone-cli/src/merge.rs",
   "crates/chaperone-core/src/engine.rs",
   "crates/chaperone-core/src/ledger/projection.rs",
+  "crates/chaperone-core/src/ledger/write.rs",
   "crates/chaperone-core/src/merge.rs",
   "crates/chaperone-core/src/pipeline/eval.rs",
   "crates/chaperone-core/src/risk.rs",
