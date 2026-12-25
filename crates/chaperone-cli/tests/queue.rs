@@ -215,7 +215,7 @@ fn a_spawn_that_dies_after_the_claim_shows_until_the_lane_works() {
     std::fs::write(&handoff, active).unwrap();
     let args = ["work", "handoff", &id, handoff.to_str().unwrap()];
     m.run(&[&args[..], &["--agent", "lane", "--session", "w"]].concat());
-    assert_eq!(m.inbox(), ["nothing needs you"]);
+    assert_eq!(m.inbox(), [""; 0], "no stop is left");
 }
 
 #[test]
@@ -534,7 +534,7 @@ fn a_start_that_may_still_come_is_left_to_the_next_run() {
     assert_eq!(m.run(&["queue", "run"])["failed"], serde_json::json!([]));
     std::fs::write(m.path("log.agents"), "no socket").unwrap();
     assert_eq!(m.run(&["queue", "run"])["failed"], serde_json::json!([]));
-    assert_eq!(m.inbox(), ["nothing needs you"]);
+    assert_eq!(m.inbox(), [""; 0], "no stop is left");
     agent(&m, Some("idle"));
     assert_eq!(
         m.run(&["queue", "run"])["failed"].as_array().unwrap().len(),
