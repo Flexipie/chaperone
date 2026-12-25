@@ -1,6 +1,7 @@
 //! `stats`: R11's lane and cohort numbers, read from the log (ROADMAP item
 //! 7, R11 "First five"). Nothing is stored: one statement reads the
-//! cohort's events in lane order and every number is folded from them.
+//! cohort's events in lane order, one more per lane its spec at the claim, and
+//! every number is folded from them.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -37,7 +38,6 @@ pub const OVER_ESTIMATE: f64 = 1.5;
 pub const ESCAPE_DAYS: f64 = 14.0;
 /// R11's `lanes_peak_over_500k`.
 pub const PEAK_OVER: i64 = 500_000;
-/// The merged lanes [`Ledger::planned_sizes`] reads.
 pub const RECENT_LANES: usize = 20;
 /// What a review number needs when the cohort has no recorded review.
 const NO_REVIEW: &str = "check.finished review, local_review or pr_review";
@@ -155,9 +155,8 @@ struct Lane {
     /// The estimate held at the lane's first harness `diff`, and that
     /// diff's `code_lines`.
     size_estimate: Option<(i64, i64)>,
-    /// The newest harness `diff`'s `code_lines`.
     measured: Option<i64>,
-    /// The estimate in the lane's section of its spec, as it stood at the claim.
+    /// The spec as it stood at the claim, not its later versions.
     planned: Option<i64>,
     /// A harness `diff` has been read.
     diffed: bool,
@@ -200,7 +199,6 @@ fn add(sum: &mut Option<i64>, n: Option<i64>) {
     }
 }
 
-/// The median of measured over planned, over the plans that estimate any code.
 pub fn measured_per_estimate(sizes: &[(i64, i64)]) -> Value {
     let planned = sizes.iter().filter(|(planned, _)| *planned > 0);
     median(planned.map(|&(p, m)| m as f64 / p as f64).collect())

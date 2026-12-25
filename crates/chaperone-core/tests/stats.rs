@@ -876,7 +876,6 @@ fn estimate_against_the_first_diff() {
     assert_eq!(out["cohort"]["lanes_over_estimate"], 1);
 }
 
-/// A claimed lane of `repo` on issue `o/r#<n>`, whose spec's section for it was `plan` at the claim.
 fn planned_lane(ledger: &Ledger, repo: &str, n: usize, plan: &str) -> i64 {
     let a = actor("1");
     let key = format!("o/r#{n}");
@@ -926,7 +925,6 @@ fn harness_check(ledger: &Ledger, work: i64, mut p: Value) {
     committed(ledger.apply(&actor("h"), None, &at, event).unwrap());
 }
 
-/// The orchestrator's estimate, as the lane was claimed with it, against the newest diff.
 #[test]
 fn planned_estimate_against_the_newest_diff() {
     let (_dir, _path, ledger) = common::ledger();
