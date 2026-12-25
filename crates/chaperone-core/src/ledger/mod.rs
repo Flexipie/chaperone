@@ -192,6 +192,13 @@ impl Ledger {
             })?)
     }
 
+    /// When this machine's day began, in UTC as `now` writes it.
+    pub fn day_began(&self) -> Result<String, LedgerError> {
+        let midnight = "'now', 'localtime', 'start of day', 'utc'";
+        let sql = format!("SELECT strftime('%Y-%m-%dT%H:%M:%fZ', {midnight})");
+        Ok(self.conn.query_row(&sql, [], |r| r.get(0))?)
+    }
+
     /// The facts lane `lane_id`'s gates read, from its events. `head` is
     /// the commit being handed off (`commit.sha`).
     pub fn project(&self, lane_id: i64, head: Option<&str>) -> Result<FactBundle, LedgerError> {

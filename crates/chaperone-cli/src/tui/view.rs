@@ -9,7 +9,7 @@ use ratatui::widgets::{Block, BorderType, Clear, Widget};
 use serde_json::Value;
 
 use super::app::{
-    Act, App, Dialog, Issue, KEYS, Key, New, Step, Tab, lane_id, needs_owner, repo_name,
+    Act, App, Dialog, Issue, KEYS, Key, New, Step, TABS, Tab, lane_id, needs_owner, repo_name,
 };
 use super::data::{REPOS, age, checks_itself, count, short, str, until, with_key, works};
 use super::theme::{ACCENT, BAD, BOLD, DIM, GOOD, NEEDS, Theme, spinner};
@@ -18,6 +18,8 @@ use crate::lane::symbol;
 use crate::orchestrate::ago;
 
 const WIDE: u16 = 120;
+/// From here on Home has its panels in two columns.
+const PANELS: u16 = 140;
 /// The room of `? all` in the footer, which is never left out.
 const HELP: u16 = 7;
 
@@ -28,10 +30,23 @@ struct Ui<'a> {
     hits: Vec<(Rect, Act)>,
     dialog_top: usize,
     height: usize,
-    scrolled: [bool; 4],
+    scrolled: [bool; TABS.len()],
 }
 
 const REPLACED: &str = "A newer chaperone is installed: q quits, then run chaperone again";
+
+/// A part of Home: `none` is what it says with no row.
+struct Panel {
+    name: &'static str,
+    /// The page that has all of it.
+    opens: &'static str,
+    none: String,
+    rows: Vec<PanelRow>,
+}
+
+/// A symbol, a name, two texts that share the free width and wrap, and a last
+/// column.
+type PanelRow = (Span<'static>, [String; 4]);
 
 enum Entry {
     Head(String, usize),
@@ -88,6 +103,10 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     } else {
         let at = app.tab as usize;
         top[at] = match app.tab {
+            Tab::Home => {
+                ui.home(app, body);
+                0
+            }
             Tab::Inbox => ui.inbox(app, body),
             Tab::Lanes => ui.lanes(app, body),
             Tab::Queue => ui.queue(app, body),
@@ -161,6 +180,7 @@ impl Ui<'_> {
         self.rule(rule);
         let mut x = area.x + self.line(area, vec![Span::styled(" chaperone", BOLD)]) + 2;
         let tabs = [
+            (Tab::Home, "Home"),
             (Tab::Inbox, "Inbox"),
             (Tab::Lanes, "Lanes"),
             (Tab::Queue, "Queue"),
@@ -178,7 +198,7 @@ impl Ui<'_> {
                 ..area
             };
             let mut spans = vec![Span::styled(format!(" {name} "), label)];
-            if tab != Tab::Usage {
+            if !matches!(tab, Tab::Home | Tab::Usage) {
                 spans.push(Span::styled(format!("{n} "), number));
             }
             let width = self.line(place, spans);
@@ -207,7 +227,7 @@ impl Ui<'_> {
                 for (name, read) in app.read() {
                     text += &format!(", {name} {}", read_at(read));
                 }
-                if app.read().any(|(_, r)| r["error"].is_string()) {
+                if app.read().values().any(|r| r["error"].is_string()) {
                     text.insert_str(0, "! ");
                 }
                 let room = area.right().saturating_sub(x + 1);
@@ -236,7 +256,9 @@ impl Ui<'_> {
             spans.push(Span::raw("   repo "));
             spans.push(Span::raw(repo.clone()));
         }
-        spans.push(Span::raw(format!("   {shown} of {}", all.max(shown))));
+        if app.tab != Tab::Home {
+            spans.push(Span::raw(format!("   {shown} of {}", all.max(shown))));
+        }
         self.line(area, spans);
         app.typing
             .then(|| Position::new((area.x + end).min(area.right().saturating_sub(1)), area.y))
@@ -400,6 +422,190 @@ impl Ui<'_> {
         }
     }
 
+    fn home(&mut self, app: &App, area: Rect) {
+        let owners: Vec<_> = app
+            .rows(Tab::Inbox)
+            .into_iter()
+            .filter(|r| needs_owner(r))
+            .collect();
+        let needs = owners.into_iter().map(|r| {
+            let (symbol, style) = state(Some(r), None, app.frame);
+            let texts = [
+                key_at(app, r),
+                asks(r).into(),
+                group(r).into(),
+                since(app, r),
+            ];
+            (Span::styled(symbol, style), texts)
+        });
+        let lanes = app.rows(Tab::Lanes).into_iter().map(|r| {
+            let waiting = lane_id(r).and_then(|l| app.waiting(l));
+            let (symbol, style) = state(waiting, Some(r), app.frame);
+            let last = age(str(r, "last_activity_at"));
+            let texts = [key_at(app, r), str(r, "title").into(), step(r), last];
+            (Span::styled(symbol, style), texts)
+        });
+        let queue = app.rows(Tab::Queue).into_iter().map(|r| {
+            let (symbol, style) = queue_state(r);
+            let (title, waits) = (app.title(str(r, "key")), waits_in_queue(r));
+            let texts = match title {
+                "" => [key_at(app, r), waits.into(), String::new(), String::new()],
+                _ => [key_at(app, r), title.into(), waits.into(), String::new()],
+            };
+            (Span::styled(symbol, style), texts)
+        });
+        let merged = app.merged().into_iter().map(|r| {
+            let at = age(str(r, "merged_at"));
+            let texts = [key_at(app, r), str(r, "title").into(), String::new(), at];
+            ("✓".fg(GOOD), texts)
+        });
+        let machines = app.all_machines().map(|m| {
+            let (symbol, text) = machine_says(app, m);
+            (
+                symbol,
+                [
+                    app.machine_name(m).into(),
+                    text,
+                    String::new(),
+                    String::new(),
+                ],
+            )
+        });
+        let repos = app
+            .rows(Tab::Inbox)
+            .into_iter()
+            .filter(|r| r["group"] == "repo");
+        let repos = repos.map(|r| {
+            let texts = [
+                key_at(app, r),
+                str(r, "says").into(),
+                String::new(),
+                String::new(),
+            ];
+            ("·".into(), texts)
+        });
+        let send = ". Press n to send work to the queue";
+        let panel = |name, opens, none, rows| Panel {
+            name,
+            opens,
+            none,
+            rows,
+        };
+        let panels = [
+            panel(
+                "Needs you",
+                "1 opens Inbox",
+                none_of(app, "Nothing needs you", ""),
+                needs.collect(),
+            ),
+            panel(
+                "Lanes",
+                "2 opens Lanes",
+                none_of(app, "No lane is running", send),
+                lanes.collect(),
+            ),
+            panel(
+                "Next in the queue",
+                "3 opens Queue",
+                none_of(app, "The queue is empty", send),
+                queue.collect(),
+            ),
+            panel(
+                "Merged today",
+                "",
+                none_of(app, "Nothing merged yet", ""),
+                merged.collect(),
+            ),
+            panel(
+                "Machines and orchestrators",
+                "",
+                String::new(),
+                machines.chain(repos).collect(),
+            ),
+        ];
+        if area.width < PANELS {
+            return self.stack(area, &panels);
+        }
+        let (left, right) = panels.split_at(2);
+        let half = area.width / 2;
+        self.stack(
+            Rect {
+                width: half - 1,
+                ..area
+            },
+            left,
+        );
+        let right_area = Rect {
+            x: area.x + half + 1,
+            width: area.width - half - 1,
+            ..area
+        };
+        self.stack(right_area, right);
+    }
+
+    /// The panels under each other: by turns a line for each row, then what is
+    /// left for the text that wraps.
+    fn stack(&mut self, area: Rect, panels: &[Panel]) {
+        let height = usize::from(area.height);
+        let wants: Vec<_> = panels
+            .iter()
+            .map(|p| p.wants(area.width.into(), height))
+            .collect();
+        let mut free = height.saturating_sub(2 * panels.len() - 1);
+        let mut given = vec![0; panels.len()];
+        for want in [0, 1] {
+            while free > 0
+                && let Some(at) = (0..panels.len())
+                    .filter(|at| given[*at] < wants[*at][want])
+                    .min_by_key(|at| given[*at])
+            {
+                given[at] += 1;
+                free -= 1;
+            }
+        }
+        let mut rows = area.rows();
+        for (panel, given) in panels.iter().zip(given) {
+            let shown = given.min(panel.rows.len());
+            let Some(head) = rows.next() else {
+                return;
+            };
+            self.panel_head(panel, head, panel.rows.len() - shown);
+            let lines = panel.lines(area.width.into(), given);
+            for (line, row) in lines.into_iter().zip(rows.by_ref().take(given)) {
+                self.line(row, line);
+            }
+            rows.next();
+        }
+    }
+
+    fn panel_head(&mut self, panel: &Panel, area: Rect, left_out: usize) {
+        let says = match (left_out, panel.opens) {
+            (0, opens) => opens.into(),
+            (n, "") => format!("{n} more"),
+            (n, opens) => format!("{n} more, {opens}"),
+        };
+        let name = Span::styled(format!(" {}", panel.name), BOLD);
+        let count = match panel.rows.len() {
+            0 => " ".into(),
+            n => format!("  {n} "),
+        };
+        let used = self.line(area, vec![name, Span::raw(count)]);
+        let left = usize::from(area.width - used);
+        let says = if says.is_empty() {
+            says
+        } else {
+            format!(" {says}")
+        };
+        let rule = "─".repeat(left.saturating_sub(says.chars().count()));
+        let rest = Rect {
+            x: area.x + used,
+            width: area.width - used,
+            ..area
+        };
+        let rule = Span::styled(rule, self.theme.border());
+        self.line(rest, vec![rule, Span::raw(says)]);
+    }
+
     fn inbox(&mut self, app: &App, area: Rect) -> usize {
         let mut area = area;
         let rows = app.rows(Tab::Inbox);
@@ -407,10 +613,7 @@ impl Ui<'_> {
             let none = if app.filtered() {
                 "No match in the inbox"
             } else {
-                match app.read().all(|(_, r)| read_whole(r)) {
-                    true => "Nothing needs you",
-                    false => "Nothing needs you here, but not every machine was read",
-                }
+                &*none_of(app, "Nothing needs you", "")
             };
             if rows.is_empty() {
                 self.middle(area, none);
@@ -668,12 +871,7 @@ impl Ui<'_> {
     ) -> u16 {
         let queue = app.state(machine);
         let lanes = queue["running"].as_array().map_or(&[][..], Vec::as_slice);
-        let works = |r: &&Value| r["waits_for_merge"] != true;
-        let working = lanes.iter().filter(works).count();
-        let waiting = match lanes.len() - working {
-            0 => String::new(),
-            n => format!(", {n} waiting for a merge"),
-        };
+        let (working, waiting) = running(queue);
         let (mut symbol, mut text) = match (
             app.is_paused(machine),
             queue["limits"]["machine"].as_u64(),
@@ -709,7 +907,7 @@ impl Ui<'_> {
         let mut limits = String::new();
         for (repo, n) in queue["limits"]["repos"].as_object().into_iter().flatten() {
             let of = |r: &&Value| str(r, "repo").eq_ignore_ascii_case(repo);
-            let here = lanes.iter().filter(works).filter(of);
+            let here = lanes.iter().filter(at_work).filter(of);
             let name = repo.rsplit('/').next().unwrap_or_default();
             limits += &format!("   {name} {} of {n}", here.count());
         }
@@ -1486,6 +1684,76 @@ impl Ui<'_> {
     }
 }
 
+impl Panel {
+    /// Its lines with one for each row, and with every text whole. The second
+    /// is not counted when the first already fills `room`.
+    fn wants(&self, width: usize, room: usize) -> [usize; 2] {
+        let one = self.rows.len().max(1);
+        if one >= room {
+            return [one, one];
+        }
+        [one, self.all(width, usize::MAX).iter().map(Vec::len).sum()]
+    }
+
+    /// `room` lines: each row takes as many as all of them can have.
+    fn lines(&self, width: usize, room: usize) -> Vec<Vec<Span<'static>>> {
+        let mut rows = self.all(width, 1);
+        if rows.len() < room {
+            let whole = self.all(width, usize::MAX);
+            let tall = |most: usize| whole.iter().map(|r| r.len().min(most)).sum::<usize>();
+            let widest = whole.iter().map(Vec::len).max().unwrap_or(1);
+            if let Some(most) = (2..=widest).rev().find(|most| tall(*most) <= room) {
+                rows = self.all(width, most);
+            }
+        }
+        rows.into_iter().flatten().take(room).collect()
+    }
+
+    fn all(&self, width: usize, most: usize) -> Vec<Vec<Vec<Span<'static>>>> {
+        let none = [(
+            " ".into(),
+            [
+                String::new(),
+                self.none.clone(),
+                String::new(),
+                String::new(),
+            ],
+        )];
+        let rows = if self.rows.is_empty() {
+            &none[..]
+        } else {
+            &self.rows
+        };
+        let widest = |at: usize| {
+            let widths = rows.iter().map(|r| Span::raw(&*r.1[at]).width());
+            match widths.max().unwrap_or(0) {
+                0 => 0,
+                n => n + 2,
+            }
+        };
+        let name = widest(0).min((width / 4).max(22));
+        let last = widest(3);
+        let free = width.saturating_sub(3 + name + last);
+        let text = share(free, widest(1), widest(2));
+        let row = |(symbol, [a, b, c, d]): &PanelRow| {
+            let d = format!("{d:>0$}", last.saturating_sub(2));
+            let columns = [
+                (&**a, name, 1),
+                (b, text, most),
+                (c, free - text, most),
+                (&d, last, 1),
+            ];
+            let lines = grid(&columns, 2).into_iter().enumerate();
+            let marked = lines.map(|(n, line)| {
+                let mark = if n == 0 { symbol.clone() } else { " ".into() };
+                [vec![" ".into(), mark, " ".into()], line].concat()
+            });
+            marked.collect()
+        };
+        rows.iter().map(row).collect()
+    }
+}
+
 struct Prose(Vec<Line<'static>>, usize);
 
 const LABEL: usize = 12;
@@ -1787,6 +2055,73 @@ fn queue_state(item: &Value) -> (&'static str, Style) {
         None => ("▸", BOLD.fg(GOOD)),
         Some(why) if why.starts_with("its start failed") => ("!", BOLD.fg(BAD)),
         Some(_) => ("·", Style::new()),
+    }
+}
+
+fn at_work(lane: &&Value) -> bool {
+    lane["waits_for_merge"] != true
+}
+
+/// How many lanes of a queue work, and the words for those that wait.
+fn running(queue: &Value) -> (usize, String) {
+    let lanes = queue["running"].as_array().map_or(&[][..], Vec::as_slice);
+    let working = lanes.iter().filter(at_work).count();
+    let waiting = match lanes.len() - working {
+        0 => String::new(),
+        n => format!(", {n} waiting for a merge"),
+    };
+    (working, waiting)
+}
+
+/// A machine in one short line. Another's queue is read only while the Queue is
+/// open, so its line is what the last reading of its rows tells.
+fn machine_says(app: &App, machine: &str) -> (Span<'static>, String) {
+    if let Some(read) = app.read().get(machine) {
+        let lanes = app.data.iter().flat_map(|d| &d.lanes);
+        let open = lanes.filter(|l| l["machine"] == machine).count();
+        let symbol = if read_whole(read) {
+            " ".into()
+        } else {
+            "!".fg(BAD)
+        };
+        let open = match read["age_secs"].is_u64() {
+            true => format!(
+                "{open} open lane{}, read ",
+                if open == 1 { "" } else { "s" }
+            ),
+            false => String::new(),
+        };
+        return (symbol, open + &read_at(read));
+    }
+    let queue = app.state(machine);
+    let (working, waiting) = running(queue);
+    let lanes = format!("{working} working{waiting}");
+    match (
+        queue["limits"]["machine"].as_u64(),
+        queue["stopped"].as_str(),
+    ) {
+        _ if app.is_paused(machine) => ("‖".fg(NEEDS), format!("paused, no lane starts. {lanes}")),
+        (None, _) => (
+            "!".fg(BAD),
+            format!("no limit is set, so no lane starts. {lanes}"),
+        ),
+        (_, Some(why)) => (
+            "!".fg(BAD),
+            format!("{lanes}. The last start failed: {why}"),
+        ),
+        (Some(n), None) => (
+            " ".into(),
+            format!("{working} of {n} lanes working{waiting}"),
+        ),
+    }
+}
+
+/// That there is no row, but never as if a machine not read had none.
+fn none_of(app: &App, none: &str, then: &str) -> String {
+    match app.read().values().all(|r| read_whole(r)) {
+        _ if app.filtered() => "No match".into(),
+        true => format!("{none}{then}"),
+        false => format!("{none} here, but not every machine was read"),
     }
 }
 

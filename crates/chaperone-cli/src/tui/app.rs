@@ -1,6 +1,6 @@
 //! The screen's state, and what each key and click does to it.
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::process::Command;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -21,13 +21,14 @@ use crate::machines::{Machines, UNNAMED};
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Tab {
     #[default]
+    Home,
     Inbox,
     Lanes,
     Queue,
     Usage,
 }
 
-pub const TABS: [Tab; 4] = [Tab::Inbox, Tab::Lanes, Tab::Queue, Tab::Usage];
+pub const TABS: [Tab; 5] = [Tab::Home, Tab::Inbox, Tab::Lanes, Tab::Queue, Tab::Usage];
 const REREAD_PLANS: Duration = Duration::from_secs(300);
 const REREAD_STATES: Duration = Duration::from_secs(30);
 const REREAD_ISSUES: Duration = Duration::from_secs(60);
@@ -215,6 +216,13 @@ pub const KEYS: &[Key] = &[
     ),
     key(Act::Previous, &[KeyCode::BackTab], "", "", ""),
     key(
+        Act::Show(Tab::Home),
+        &[Char('0')],
+        "0",
+        "",
+        "Home: all at once",
+    ),
+    key(
         Act::Show(Tab::Inbox),
         &[Char('1')],
         "1-4",
@@ -344,9 +352,9 @@ pub struct App {
     pub data: Option<Snapshot>,
     pub stale: Option<(String, Instant)>,
     pub tab: Tab,
-    selected: [usize; 4],
-    pub top: [usize; 4],
-    pub scrolled: [bool; 4],
+    selected: [usize; TABS.len()],
+    pub top: [usize; TABS.len()],
+    pub scrolled: [bool; TABS.len()],
     pub page: Option<(String, i64)>,
     pub page_top: usize,
     pub pages: HashMap<(String, i64), Page>,
@@ -435,11 +443,19 @@ impl App {
             Tab::Inbox => &d.inbox,
             Tab::Lanes => &d.lanes,
             Tab::Queue => &d.queue,
-            Tab::Usage => &[],
+            Tab::Home | Tab::Usage => &[],
         })
     }
 
     pub fn rows(&self, tab: Tab) -> Vec<&Value> {
+        self.matching(self.all(tab))
+    }
+
+    pub fn merged(&self) -> Vec<&Value> {
+        self.matching(self.data.as_ref().map_or(&[], |d| &d.merged))
+    }
+
+    fn matching<'a>(&self, rows: &'a [Value]) -> Vec<&'a Value> {
         let filter = self.filter.to_lowercase();
         let fields = [
             "key",
@@ -464,7 +480,7 @@ impl App {
                 || texts.any(|t| t.to_lowercase().contains(&filter))
                 || titled().contains(&filter))
         };
-        self.all(tab).iter().filter(has).collect()
+        rows.iter().filter(has).collect()
     }
 
     pub fn count(&self, tab: Tab) -> usize {
@@ -571,13 +587,30 @@ impl App {
         rows.find(|r| lane_id(r) == Some(lane))
     }
 
-    /// What is known of the other machines' rows on this tab, by name.
-    pub fn read(&self) -> impl Iterator<Item = (&String, &Value)> {
-        let read = self
-            .data
-            .as_ref()
-            .and_then(|d| d.read.get(self.tab as usize));
-        read.and_then(Value::as_object).into_iter().flatten()
+    /// What is known of the other machines' rows on this tab, by name: on Home
+    /// the worst reading of each, as it shows the rows of all three.
+    pub fn read(&self) -> BTreeMap<&str, &Value> {
+        let reads = self.data.as_ref().map_or(&[][..], |d| match self.tab {
+            Tab::Home => &d.read[..],
+            Tab::Inbox => &d.read[..1],
+            Tab::Lanes => &d.read[1..2],
+            Tab::Queue => &d.read[2..],
+            Tab::Usage => &[],
+        });
+        let age = |r: &Value| {
+            (
+                r["error"].is_string(),
+                r["age_secs"].as_u64().unwrap_or(u64::MAX),
+            )
+        };
+        let mut worst = BTreeMap::new();
+        for (name, read) in reads.iter().filter_map(Value::as_object).flatten() {
+            let kept = worst.entry(name.as_str()).or_insert(read);
+            if age(read) > age(kept) {
+                *kept = read;
+            }
+        }
+        worst
     }
 
     pub fn has_terminal(&self, lane: LaneId) -> bool {
@@ -616,7 +649,7 @@ impl App {
     }
 
     pub fn moves(&self) -> bool {
-        let lanes = self.page.is_some() || self.tab == Tab::Lanes;
+        let lanes = self.page.is_some() || matches!(self.tab, Tab::Home | Tab::Lanes);
         let reads = match &self.dialog {
             Some(Dialog::New(new)) => match new.step {
                 Step::Repo => self.reading(&Read::Repos),
@@ -809,8 +842,8 @@ impl App {
             }
             None if self.typing => {
                 self.filter.push(c);
-                self.selected = [0; 4];
-                self.scrolled = [false; 4];
+                self.selected = Default::default();
+                self.scrolled = Default::default();
             }
             _ => {}
         }
@@ -919,6 +952,10 @@ impl App {
         let last = self.rows(self.tab).len().saturating_sub(1);
         let screen = self.height.saturating_sub(2).max(1);
         match act {
+            _ if self.tab == Tab::Home && !self.typing && act != Act::Back && !self.offers(act) => {
+                let pages = "That key works on a page: 1 Inbox, 2 Lanes, 3 Queue";
+                self.toast = Some((Err(pages.into()), Instant::now()));
+            }
             Act::Up => self.step(|at| at.saturating_sub(1), last),
             Act::Down => self.step(|at| at.saturating_add(1), last),
             Act::PageUp => self.step(|at| at.saturating_sub(screen), last),
@@ -930,8 +967,11 @@ impl App {
                 self.selected[self.tab as usize] = at.min(last);
                 self.scrolled[self.tab as usize] = false;
             }
-            Act::Next => return self.act(Act::Show(TABS[(self.tab as usize + 1) % 4])),
-            Act::Previous => return self.act(Act::Show(TABS[(self.tab as usize + 3) % 4])),
+            Act::Next => return self.act(Act::Show(TABS[(self.tab as usize + 1) % TABS.len()])),
+            Act::Previous => {
+                let before = self.tab as usize + TABS.len() - 1;
+                return self.act(Act::Show(TABS[before % TABS.len()]));
+            }
             Act::Show(tab) => (self.tab, self.page) = (tab, None),
             Act::Open if self.on_queue_stop() => {
                 return self.act(Act::Show(Tab::Queue));
@@ -1160,8 +1200,8 @@ impl App {
         let at = repos.iter().position(|r| Some(*r) == self.repo.as_deref());
         let next = repos.get(at.map_or(0, |i| i + 1)).map(|r| r.to_string());
         self.repo = next;
-        self.selected = [0; 4];
-        self.scrolled = [false; 4];
+        self.selected = Default::default();
+        self.scrolled = Default::default();
     }
 
     fn suggest(&mut self) {
@@ -1532,12 +1572,13 @@ impl App {
             }
             _ => {}
         }
-        if self.tab == Tab::Queue {
+        if matches!(self.tab, Tab::Home | Tab::Queue) {
+            let again = self.tab == Tab::Queue;
             let items = self.all(Tab::Queue).iter();
             wants.extend(items.filter_map(|i| {
                 let key = str(i, "key");
                 let repo = key.split_once('#').map_or(str(i, "repo"), |k| k.0);
-                self.issues_due(repo, self.title(key).is_empty())
+                self.issues_due(repo, again && self.title(key).is_empty())
             }));
         }
         if self.tab == Tab::Queue || matches!(self.dialog, Some(Dialog::New(_))) {
