@@ -1538,7 +1538,7 @@ pub enum QueueCmd {
     On {
         /// A path to the repo's checkout, which `spawn` gets
         checkout: PathBuf,
-        /// Start nothing more while this many of its PRs are ready to merge
+        /// Start nothing more while this many of its PRs are ready, those with a no verdict too
         #[arg(long, value_name = "PRS", default_value_t = 3, value_parser = clap::value_parser!(u32).range(1..))]
         ready: u32,
         /// Run the real write and roll it back; meta.dry_run is true

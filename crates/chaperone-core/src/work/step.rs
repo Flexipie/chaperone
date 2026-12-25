@@ -24,9 +24,7 @@ pub struct Progress {
     pub running_check: Option<String>,
 }
 
-/// Lane `w`'s progress at `now`: `merged` when its current PR merged,
-/// `ready` as the board has it, but false when the verdict on the commit
-/// handed off is no.
+/// Lane `w`'s progress at `now`: `merged` when its current PR merged.
 pub(super) fn progress(
     conn: &Connection,
     w: &WorkItem,
