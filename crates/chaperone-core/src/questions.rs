@@ -30,8 +30,7 @@ pub(crate) const CLOSED: &str = "(EXISTS (SELECT 1 FROM lanes WHERE id = q.lane_
 pub(crate) const ASKED: &str =
     "q.kind = 'attention.recorded' AND json_extract(q.payload_json, '$.type') = 'asked'";
 
-/// A prompt the owner typed into a lane: only `hook prompt` writes a `body`,
-/// so one a lane records about itself is none.
+/// Only `hook prompt` writes a `body`, so a lane's own record has none.
 const TYPED: &str = "kind = 'attention.recorded'
     AND json_extract(payload_json, '$.type') = 'prompted'
     AND json_extract(payload_json, '$.by') = 'owner'
@@ -145,8 +144,6 @@ impl Ledger {
         Ok(out)
     }
 
-    /// A line for each open question of lane `work` that the owner typed a
-    /// prompt after, with the command that closes it.
     pub fn answered_in_chat(&self, work: i64) -> Result<Vec<String>, LedgerError> {
         let mut stmt = self.conn().prepare(&format!(
             "SELECT q.id, coalesce(json_extract(q.payload_json, '$.note'),
@@ -320,7 +317,6 @@ impl Ledger {
     }
 }
 
-/// What a question to the owner lacks to be answered where it is read.
 pub(crate) fn unanswerable(question: Option<&str>, recommended: bool) -> Option<String> {
     let marks = question.unwrap_or_default().matches('?').count();
     let mut missing = Vec::new();
@@ -345,8 +341,6 @@ pub(crate) fn unanswerable(question: Option<&str>, recommended: bool) -> Option<
     })
 }
 
-/// The prompt that holds `words`, the owner's answer to question `id` as the
-/// lane quotes it: whole words the owner typed into lane `work` after it.
 pub(crate) fn chat_answer(conn: &Connection, work: i64, id: i64, words: &str) -> Checked<i64> {
     if let Some((first, _)) = first_answer(conn, id)? {
         return Ok(Err(already(id, &first)));

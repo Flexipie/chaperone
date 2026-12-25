@@ -436,7 +436,6 @@ fn the_owners_questions_stay_the_owners() {
     s.ok(&who, &["answer", &owners, "Yes.", "--by", "owner"]);
 }
 
-/// Passed on, a question is in the owner's inbox: it has to be answerable there.
 #[test]
 fn only_a_question_the_owner_can_answer_is_passed_on() {
     let s = Setup::new(1);

@@ -476,8 +476,7 @@ fn prompt_records_what_was_typed_into_the_lane() {
     );
 }
 
-/// The whole prompt is kept on one line, and a token at the cut is dropped
-/// whole, since half of one would not be redacted.
+/// A token at the cut is dropped whole: half of one would not be redacted.
 #[test]
 fn a_prompts_text_is_kept_up_to_a_word() {
     let lane = Lane::new();

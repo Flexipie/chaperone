@@ -40,7 +40,6 @@ pub fn path() -> &'static str {
     &PATH
 }
 
-/// An open question on lane 1 that its owner typed a prompt after, its id.
 #[allow(dead_code)]
 pub fn typed_after_a_question(db: &Path) -> i64 {
     use chaperone_core::checks::{AskInput, AttentionInput};

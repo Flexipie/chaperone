@@ -392,7 +392,7 @@ fn move_on(ledger: &Ledger, work: i64) -> Option<Value> {
     Some(json!({"decision": "block", "reason": reason}))
 }
 
-/// The prompt on one line, cut at a word: half a token would not be redacted.
+/// Cut at a word: half a token would not be redacted.
 fn body(prompt: &str) -> String {
     let line = unbroken(prompt);
     match line.char_indices().nth(BODY_CHARS) {
@@ -401,7 +401,7 @@ fn body(prompt: &str) -> String {
     }
 }
 
-/// How much of a prompt is kept: an answer is quoted from it.
+/// An answer is quoted from this much of a prompt.
 const BODY_CHARS: usize = 4000;
 
 /// How the prompts chaperone's own tools send start: an owner's

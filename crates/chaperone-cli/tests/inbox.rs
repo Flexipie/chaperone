@@ -110,7 +110,6 @@ impl Setup {
         self.ok("lane", &["work", "handoff", "1", file.to_str().unwrap()])
     }
 
-    /// The lane closes question `id` with `words` from its chat.
     fn closes<'a>(&self, id: &'a str, words: &'a str) -> [&'a str; 9] {
         let [a, b, c, d, e] = CLOSES;
         [a, b, c, d, e, "--answers", id, "--note", words]
@@ -256,8 +255,6 @@ fn refusals_write_nothing() {
     assert!(s.refused("owner", &answer).1.contains("closed"));
 }
 
-/// The words are the owner's own, typed after the question: the question
-/// closes with them, and the lane is not handed what it already has.
 #[test]
 fn an_answer_typed_in_the_chat_closes_its_question() {
     let s = Setup::new(1);
@@ -291,7 +288,6 @@ fn an_answer_typed_in_the_chat_closes_its_question() {
     assert!(why.contains("Yes, cut it now."), "{why}");
 }
 
-/// Text a tool, an orchestrator or the lane itself wrote is not the owner's.
 #[test]
 fn only_words_the_owner_typed_close_a_question() {
     let s = Setup::new(1);
@@ -316,7 +312,6 @@ fn only_words_the_owner_typed_close_a_question() {
     assert!(s.inbox().starts_with(&format!("question {id}")));
 }
 
-/// The first answer stands, and a question that closed with its lane takes none.
 #[test]
 fn a_chat_answer_comes_too_late_like_any_other() {
     let s = Setup::new(1);

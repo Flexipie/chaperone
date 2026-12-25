@@ -318,7 +318,6 @@ pub(crate) fn guard(conn: &Connection, event: &Event) -> Checked<()> {
         if !text("why").is_some_and(one_line) {
             return invalid("--why is one non-blank line of at most 500 characters".into());
         }
-        // A decision on an open question passes it on to the owner.
         if let Some(id) = text("about").and_then(|a| a.strip_prefix("question:")) {
             let sql = format!(
                 "SELECT json_extract(q.payload_json, '$.note'),
