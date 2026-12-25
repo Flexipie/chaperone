@@ -1417,3 +1417,29 @@ fn quitting_prints_which_issues_of_a_send_were_refused() {
         rx,
     });
 }
+
+#[test]
+fn the_queue_says_how_many_lanes_work_and_how_many_wait_for_a_merge() {
+    let line = |waits: &[Value]| {
+        let mut app = queue(vec![], 0);
+        let mut data = rows(vec![], vec![]);
+        let lane = |w: &Value| json!({"repo": "o/r", "waits_for_merge": w});
+        data.state["running"] = waits.iter().map(lane).collect();
+        data.state["limits"]["repos"] = json!({"o/r": 2});
+        app.load(Ok(data));
+        let shown = screen(&mut app, 120, 24);
+        let line = shown.iter().find(|l| l.contains("of 4 lanes"));
+        line.unwrap().trim().to_string()
+    };
+    let shown = line(&[json!(true), json!(true), json!(false)]);
+    assert!(
+        shown.contains("1 of 4 lanes working, 2 waiting for a merge"),
+        "{shown}"
+    );
+    assert!(shown.contains("r 1 of 2"), "{shown}");
+    let older = line(&[Value::Null, Value::Null]);
+    assert!(
+        older.contains("2 of 4 lanes working") && !older.contains("merge"),
+        "{older}"
+    );
+}

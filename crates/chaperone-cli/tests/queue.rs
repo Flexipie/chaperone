@@ -140,7 +140,7 @@ fn two_runs_at_once_start_an_item_once() {
 
     let ran = data(&["queue", "run"], first.wait_with_output().unwrap());
     assert_eq!(ran["started"][0]["key"], "o/r#1");
-    let why = "next in the queue, with 0 of 9 lanes running; plan: work 90% left";
+    let why = "next in the queue, with 0 of 9 lanes working; plan: work 90% left";
     assert_eq!(ran["started"][0]["why"], why);
     let checkout = std::fs::canonicalize(m.path("checkout")).unwrap();
     let call = format!(
@@ -298,12 +298,7 @@ fn a_repo_at_its_ready_cap_starts_nothing_and_says_so_once() {
     m.run(&on);
     m.run(&["queue", "add", "o/r#1", "--direct"]);
     let id = m.run(&["queue", "run"])["started"][0]["work_id"].to_string();
-    let lane = m.run(&["work", "get", &id]);
-    let at = lane["updated_at"].as_str().unwrap();
-    let pr = ["--pr", "o/r#10", "--expected-updated-at", at];
-    let who = ["--agent", "lane", "--session", "w"];
-    m.run(&[&["work", "update", &id][..], &pr, &who].concat());
-    m.run(&["work", "ready", &id, "--yes"]);
+    finish(&m, &id);
     m.run(&["queue", "add", "o/r#2", "--direct"]);
     m.run(&["queue", "add", "o/r#3", "--direct"]);
 
@@ -311,11 +306,53 @@ fn a_repo_at_its_ready_cap_starts_nothing_and_says_so_once() {
     assert_eq!(ran["started"], serde_json::json!([]));
     assert_eq!(m.calls(), 1);
     let stops = m.run(&["queue", "next"])["stops"].clone();
-    let why = "its ready PRs are at the cap of 1";
-    let one = serde_json::json!([{ "repo": "o/r", "key": null, "why": why }]);
+    let why = format!(
+        "nothing can start: no lane works, and all that is queued (2) waits for you to merge or \
+         answer; o/r: its ready PRs are at the cap of 1 (to change it: `chaperone queue level auto {} \
+         --ready <n>`)",
+        std::fs::canonicalize(&checkout).unwrap().display()
+    );
+    let one = serde_json::json!([{ "repo": null, "key": null, "why": why }]);
     assert_eq!(stops, one);
-    let row = format!("not starting  o/r  {why}");
+    let row = format!("not starting  the queue  {why}");
     assert_eq!(m.inbox()[1..], [row], "after the ready lane");
+}
+
+fn finish(m: &Machine, id: &str) {
+    let lane = m.run(&["work", "get", id]);
+    let at = lane["updated_at"].as_str().unwrap();
+    let pr = ["--pr", "o/r#10", "--expected-updated-at", at];
+    let who = ["--agent", "lane", "--session", "w"];
+    m.run(&[&["work", "update", id][..], &pr, &who].concat());
+    m.run(&["work", "ready", id, "--yes"]);
+}
+
+#[test]
+fn a_ready_lane_leaves_its_place_and_takes_it_back_when_sent_back() {
+    let m = Machine::new(&format!("{CLAIM}{STARTED}"));
+    m.run(&["queue", "limit", "1"]);
+    m.run(&["queue", "add", "o/r#1", "--direct"]);
+    let id = m.run(&["queue", "run"])["started"][0]["work_id"].to_string();
+    m.run(&["queue", "add", "o/r#2", "--direct"]);
+    m.run(&["queue", "add", "o/r#3", "--direct"]);
+    assert_eq!(m.run(&["queue", "run"])["started"], serde_json::json!([]));
+
+    finish(&m, &id);
+    let ran = m.run(&["queue", "run"]);
+    assert_eq!(ran["started"][0]["key"], "o/r#2");
+    assert_eq!(ran["started"].as_array().unwrap().len(), 1);
+    let counts = serde_json::json!({ "working": 1, "waiting_for_merge": 1 });
+    assert_eq!(m.run(&["queue", "next"])["lanes"], counts);
+    let list = m.command(&["queue", "list"]).output().unwrap();
+    let list: Value = serde_json::from_slice(&list.stdout).unwrap();
+    assert_eq!(list["meta"]["lanes"], counts);
+
+    finish(&m, "2");
+    let sent = ["--type=sent_back", "--by=owner", "--round=1"];
+    m.run(&[&["attention", "record", "--work", &id][..], &sent].concat());
+    assert_eq!(m.run(&["queue", "run"])["started"], serde_json::json!([]));
+    let waiting = m.run(&["queue", "next"])["waiting"][0].clone();
+    assert_eq!(waiting["waiting"], "the machine is at its limit of 1");
 }
 
 #[test]

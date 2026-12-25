@@ -1,9 +1,9 @@
-Set how many lanes may run at once on this machine, or in one repo
+Set how many lanes may work at once, here or in one repo; one that waits for its merge does not count
 
 Usage: chaperone queue limit [OPTIONS] <LANES>
 
 Arguments:
-  <LANES>  The most lanes that may run at once; 0 starts none
+  <LANES>  0 starts none
 
 Options:
       --db <DB>            Path to the ledger (defaults to chaperone/ledger.db in the user data dir)

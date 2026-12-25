@@ -103,6 +103,15 @@ impl Repo {
         rows.map(|r| r["work_id"].as_i64().unwrap()).collect()
     }
 
+    fn recorded(&self) -> Vec<i64> {
+        let db = rusqlite::Connection::open(self.at("ledger.db")).unwrap();
+        let sql = "SELECT lane_id FROM events WHERE kind = 'attention.recorded'
+             AND json_extract(payload_json, '$.type') = 'prompted' ORDER BY id";
+        let mut stmt = db.prepare(sql).unwrap();
+        let rows = stmt.query_map([], |r| r.get(0)).unwrap();
+        rows.map(Result::unwrap).collect()
+    }
+
     fn prompts(&self) -> Vec<String> {
         let log = std::fs::read_to_string(self.at("herdr.log")).unwrap_or_default();
         log.lines().map(String::from).collect()
@@ -125,6 +134,7 @@ fn a_lane_that_no_longer_merges_is_told_once_per_base_commit() {
     assert!(said.contains(&base) && said.contains("Conflicts: shared."));
     assert_eq!(r.told(&r.sweep()), [0i64; 0]);
     assert_eq!(r.prompts().len(), 1);
+    assert_eq!(r.recorded(), [2]);
 
     let again = r.merge("moved\n");
     let out = r.sweep();
@@ -161,6 +171,7 @@ fn a_lane_that_cannot_be_told_now_is_told_by_a_later_sweep() {
         (&out["told"], &out["errors"][0]["work_id"]),
         (&json!([]), &json!(2))
     );
+    assert_eq!(r.recorded(), [0i64; 0]);
     std::fs::remove_file(r.at("refuse")).unwrap();
     assert_eq!(r.told(&r.sweep()), [2]);
 }

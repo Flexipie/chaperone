@@ -247,6 +247,9 @@ pub fn run(
             rows.extend(theirs);
             rows.retain(|r| on.is_none_or(|on| r["machine"] == on));
             meta.source_freshness = read.map(|m| json!({ "machines": m }));
+            if on.is_none_or(|on| on == machines.machine) {
+                meta.lanes = Some(ledger.queue()?.lanes(None));
+            }
             items(rows)
         }
         QueueCmd::Next => {
@@ -255,7 +258,8 @@ pub fn run(
             let (start, waiting): (Vec<_>, Vec<_>) =
                 queue.items.iter().partition(|i| i.waiting.is_none());
             one(json!({
-                "start": start, "waiting": waiting, "running": queue.running, "limits": queue.limits,
+                "start": start, "waiting": waiting, "running": queue.running,
+                "lanes": queue.lanes(None), "limits": queue.limits,
                 "repos": queue.repos, "levels": queue.levels, "paused": queue.paused,
                 "stopped": queue.stopped, "stops": queue.stops, "unchecked": held.unread,
             }))
@@ -376,8 +380,8 @@ fn start_all(
         tried.insert(item.key.clone());
         let repo = &queue.repos[&item.repo.to_lowercase()];
         let room = format!(
-            "next in the queue, with {} of {} lanes running",
-            queue.running.len(),
+            "next in the queue, with {} of {} lanes working",
+            queue.lanes(None).working,
             queue.limits.machine.unwrap_or_default()
         );
         let spawned = match ledger.queue_reopen(actor, &item.key)? {

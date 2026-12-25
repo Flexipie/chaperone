@@ -1,9 +1,8 @@
 //! The work queue: one ordered list of issues from every repo, and how many
-//! lanes may run at once. An item leaves when a lane of its key is claimed.
+//! lanes may work at once. An item leaves when a lane of its key is claimed.
 //! `queue run` starts the ones that wait for nothing.
 
 use std::collections::{BTreeMap, HashMap};
-use std::convert::Infallible;
 
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, TransactionBehavior, params};
 use serde::Serialize;
@@ -18,7 +17,9 @@ use crate::orchestrators::MAX_CONTEXT;
 use crate::questions::Question;
 use crate::risk::orchestrates;
 use crate::spec::slice::{KEY_LANES, SPEC_FOR_KEY};
-use crate::work::{UpdateInput, WorkItem, issue_key_ok, pr_ref_ok, repo_refusal, repo_slug_ok};
+use crate::work::{
+    IS_HANDOFF, UpdateInput, WorkItem, issue_key_ok, pr_ref_ok, repo_refusal, repo_slug_ok,
+};
 
 /// The CLIs a lane may run in (`queue add --agent`).
 pub const AGENTS: &[&str] = &["claude", "codex", "cursor"];
@@ -137,14 +138,20 @@ pub struct QueueItem {
     pub waiting: Option<String>,
 }
 
-/// A lane that counts against the limits: past `queued`, and not merged,
-/// done or cancelled.
+/// It counts against the limits unless it waits for its merge.
 #[derive(Clone, Debug, Serialize)]
 pub struct Running {
     pub work_id: i64,
     pub key: Option<String>,
     pub repo: Option<String>,
     pub status: String,
+    pub waits_for_merge: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub struct LaneCounts {
+    pub working: usize,
+    pub waiting_for_merge: usize,
 }
 
 #[derive(Clone, Debug, Default, Serialize)]
@@ -189,6 +196,24 @@ pub struct Queue {
     pub stopped: Option<String>,
     /// Each stop once, however many items or runs it holds.
     pub stops: Vec<Stop>,
+}
+
+impl Queue {
+    /// Only the working ones count against the limits.
+    pub fn lanes(&self, repo: Option<&str>) -> LaneCounts {
+        let ours = |r: &&Running| {
+            repo.is_none_or(|repo| {
+                let of = r.repo.as_deref();
+                of.is_some_and(|of| of.eq_ignore_ascii_case(repo))
+            })
+        };
+        let lanes = self.running.iter().filter(ours);
+        let (waiting, working): (Vec<_>, Vec<_>) = lanes.partition(|r| r.waits_for_merge);
+        LaneCounts {
+            working: working.len(),
+            waiting_for_merge: waiting.len(),
+        }
+    }
 }
 
 /// Never stored in this machine's ledger.
@@ -278,6 +303,18 @@ const REVIEWED: &str = "(status IN ('queued', 'cancelled') AND EXISTS (SELECT 1 
     WHERE lane_id = lanes.id AND kind = 'check.finished'
       AND json_extract(payload_json, '$.check') IN ('review', 'local_review', 'pr_review')
       AND json_extract(payload_json, '$.outcome') = 'ran'))";
+
+fn sent_to_work(conn: &Connection, lane: i64) -> Result<bool, LedgerError> {
+    let sql = format!(
+        "SELECT 1 FROM events WHERE lane_id = ?1
+           AND ({IS_HANDOFF} OR kind = 'attention.recorded' AND json_extract(payload_json, '$.type')
+             IN ('asked', 'answered', 'sent_back', 'prompted'))
+           AND id > (SELECT max(id) FROM events WHERE lane_id = ?1
+             AND ({IS_HANDOFF} AND json_extract(payload_json, '$.handoff.ready') = 1
+               OR kind = 'lane.ready_overridden' AND json_extract(payload_json, '$.ready') = 1))"
+    );
+    exists(conn, &sql, [lane])
+}
 
 /// The repo of a `lanes` row.
 pub(crate) const LANE_REPO: &str = "coalesce(repo_slug, CASE source WHEN 'github'
@@ -428,7 +465,7 @@ impl Ledger {
         Ok(ids.collect::<rusqlite::Result<_>>()?)
     }
 
-    /// How many lanes may run at once in `repo`, or on the whole machine.
+    /// How many lanes may work at once in `repo`, or on the whole machine.
     pub fn queue_limit(
         &self,
         actor: &Actor,
@@ -614,7 +651,7 @@ impl Ledger {
                 (repo, lanes) => drop(limits.repos.insert(repo.to_lowercase(), lanes)),
             }
         }
-        let running = tx
+        let mut running = tx
             .prepare(&format!(
                 "SELECT id, source_id, {LANE_REPO}, status FROM lanes
                  WHERE status NOT IN ('queued', 'done', 'cancelled') AND NOT {MERGED} ORDER BY id"
@@ -625,6 +662,7 @@ impl Ledger {
                     key: r.get(1)?,
                     repo: r.get(2)?,
                     status: r.get(3)?,
+                    waits_for_merge: false,
                 })
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -655,10 +693,7 @@ impl Ledger {
             .collect::<rusqlite::Result<Vec<_>>>()?;
 
         let levels = levels(&tx)?;
-        let questions = match items.is_empty() {
-            true => Vec::new(),
-            false => self.questions(None)?,
-        };
+        let questions = self.questions(None)?;
 
         let stop = |kind: &str| -> Result<Option<String>, LedgerError> {
             let sql = "SELECT why FROM queue_stops WHERE kind = ?1";
@@ -676,17 +711,23 @@ impl Ledger {
                 Ok((r.get(0)?, repo))
             })?
             .collect::<rusqlite::Result<BTreeMap<String, _>>>()?;
-        let Ok(()) = self.work_board_each(&self.now()?, None, |b| {
-            let lane = running.iter().find(|r| r.work_id == b.item.id);
-            if let Some(repo) = lane.and_then(|r| r.repo.as_ref())
-                && b.ready
-                && b.item.pr_ref.is_some()
-                && let Some(repo) = repos.get_mut(&repo.to_lowercase())
-            {
+        self.work_board_each(&self.now()?, None, |b| {
+            let id = b.item.id;
+            let lane = running.iter_mut().find(|r| r.work_id == id);
+            let Some(lane) = lane.filter(|_| b.ready && b.item.pr_ref.is_some()) else {
+                return Ok(());
+            };
+            let repo = lane.repo.as_ref().map(|r| r.to_lowercase());
+            if let Some(repo) = repo.and_then(|r| repos.get_mut(&r)) {
                 repo.ready += 1;
             }
-            Ok::<_, Infallible>(())
-        })?;
+            let asks = questions
+                .iter()
+                .any(|q| q.work_id == id && q.answer.is_none());
+            lane.waits_for_merge =
+                lane.status != "blocked" && !asks && !sent_to_work(self.conn(), id)?;
+            Ok::<_, LedgerError>(())
+        })??;
 
         let mut stops = tx
             .prepare(&format!(
@@ -709,26 +750,41 @@ impl Ledger {
                 })
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
-        let mut total = running.len();
+        let working = running.iter().filter(|r| !r.waits_for_merge);
+        let mut total = working.clone().count();
         let mut in_repo: HashMap<String, usize> = HashMap::new();
-        for repo in running.iter().filter_map(|r| r.repo.as_ref()) {
+        for repo in working.filter_map(|r| r.repo.as_ref()) {
             *in_repo.entry(repo.to_lowercase()).or_default() += 1;
         }
+        let (mut some_for_owner, mut all_for_owner) = (false, total == 0 && !paused);
         for item in &mut items {
             let here = in_repo.entry(item.repo.to_lowercase()).or_default();
             let mut held = elsewhere.holds(&item.key, Some(&item.added_at));
             let mut why = held.next().map(|(_, what)| what);
             drop(held);
+            let (mut owners, mut behind) = (false, false);
             let level = levels.get(&item.repo.to_lowercase());
             let level = *level.unwrap_or(&Level::Off);
             if let Some(holds) = level.holds(&item.repo, None) {
                 why = why.or(Some(holds));
             } else if let Some((stage, unreleased)) = self.unreleased(item, &questions)? {
                 item.stage = stage;
+                let mut open = of_key(&questions, &item.key).filter(|q| q.answer.is_none());
+                owners = why.is_none() && stage == "question" && open.all(|q| q.to == "owner");
                 why = why.or(Some(unreleased));
             }
             for key in &item.after {
-                why = why.or(uncleared(&tx, key, elsewhere)?.map(|w| format!("after {key}: {w}")));
+                if why.is_none()
+                    && let Some(what) = uncleared(&tx, key, elsewhere)?
+                {
+                    why = Some(format!("after {key}: {what}"));
+                    let is_it = |r: &Running| {
+                        let of = r.key.as_deref();
+                        r.waits_for_merge && of.is_some_and(|of| of.eq_ignore_ascii_case(key))
+                    };
+                    owners = running.iter().any(is_it);
+                    behind = queued(&tx, key)?;
+                }
             }
             let repo_limit = limits.repos.get(&item.repo.to_lowercase());
             let mut needs = |repo: &str, key: Option<&str>, why: String| {
@@ -754,7 +810,12 @@ impl Ledger {
                 })
                 .or_else(|| {
                     let (repo, on) = on.filter(|(_, on)| on.ready >= on.ready_cap)?;
-                    let why = format!("its ready PRs are at the cap of {}", on.ready_cap);
+                    let why = format!(
+                        "its ready PRs are at the cap of {} (to change it: `chaperone queue level auto {} \
+                         --ready <n>`)",
+                        on.ready_cap, on.path
+                    );
+                    owners = true;
                     Some(needs(repo, None, why))
                 })
                 .or_else(|| paused.then(|| "paused: `chaperone queue resume`".into()))
@@ -771,10 +832,26 @@ impl Ledger {
                     }
                     Some(_) => None,
                 });
+            some_for_owner |= owners;
+            all_for_owner &= owners || behind;
             if item.waiting.is_none() {
                 *here += 1;
                 total += 1;
             }
+        }
+        if some_for_owner && all_for_owner {
+            let mut why = format!(
+                "nothing can start: no lane works, and all that is queued ({}) waits for you to merge or answer",
+                items.len()
+            );
+            for cap in stops.extract_if(.., |s| s.key.is_none()) {
+                why += &format!("; {}: {}", cap.repo.unwrap_or_default(), cap.why);
+            }
+            stops.push(Stop {
+                repo: None,
+                key: None,
+                why,
+            });
         }
         if let Some(why) = &stopped
             && items.iter().any(|i| i.waiting.is_none())
