@@ -5032,7 +5032,6 @@ fn the_repos_list_of_extra_reviewers_wins() {
     }
 }
 
-/// Tool `name` of `lane` answers with a finding on lib.rs per `(severity, title)`.
 fn finds(lane: &Lane, name: &str, found: &[(&str, &str)]) {
     let found = found.iter().map(|(severity, title)| {
         json!({"severity": severity, "title": title, "body": "b", "path": "/repo/lib.rs",
@@ -5064,7 +5063,6 @@ fn extra_key(tool: &str, title: &str) -> String {
 
 const CHECKS: &str = "# Check what other reviewers found";
 
-/// lean4 `runs` whose check of the extra findings rules each `(key, verdict, same_as)`.
 fn checking(mut runs: Value, ruled: &[(&str, &str, Option<&str>)]) -> Value {
     let rulings = ruled.iter().map(|(key, verdict, same)| {
         json!({"key": key, "verdict": verdict, "why": format!("lib.rs:1 {verdict}"),
@@ -5075,7 +5073,6 @@ fn checking(mut runs: Value, ruled: &[(&str, &str, Option<&str>)]) -> Value {
     runs
 }
 
-/// `verify` with both tools listed, once each finds what `found` says.
 fn verify_extra(lane: &Lane, home: &str, found: [&[(&str, &str)]; 2]) -> Value {
     for (name, found) in ["agy", "cursor-agent"].iter().zip(found) {
         finds(lane, name, found);
@@ -5177,7 +5174,6 @@ fn extra_findings_nothing_ruled_on_stay_unconfirmed() {
     if !boxes() {
         return;
     }
-    // No run answers the check's prompt.
     let runs = lean("yes", json!([]), json!([]));
     let (lane, home) = extra_lane(&runs, "");
     let many = ["a", "b", "c", "d", "e", "f"].map(|t| ("question", t));

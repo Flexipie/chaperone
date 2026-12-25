@@ -19,7 +19,6 @@ use crate::review::{self, Agents, Facts, Lens, Plan, Planned, Review, Ruling, SE
 
 pub const WAIT: Duration = Duration::from_secs(180);
 const WITH_CHECK: Duration = Duration::from_secs(300);
-/// The `lens` of the session that checks what the reviewers found, and its field of the review.
 pub const CHECK: &str = "extra_check";
 const CHECKED_PER_REVIEWER: usize = 5;
 const OUT_BYTES: usize = 16 * 1024 * 1024;
@@ -332,7 +331,9 @@ pub(crate) fn confirm(
     let Some(own) = plan.verifier.as_ref().or(plan.lenses.first()) else {
         return Ok(None);
     };
-    if offered.is_empty() || review.lenses.iter().any(|l| l.outcome.is_err()) {
+    let failed = review.lenses.iter().any(|l| l.outcome.is_err())
+        || verifier.is_some_and(|v| v.outcome.is_err());
+    if offered.is_empty() || failed {
         return Ok(None);
     }
     let ruled = verifier.and_then(|v| v.outcome.as_ref().ok());

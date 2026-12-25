@@ -2781,6 +2781,7 @@ pub fn record(
     };
     if !extra.is_empty() {
         let (rows, ruled) = (&mut extra, verifier.as_ref());
+        ended += Duration::from_millis(ruled.map_or(0, |v| v.elapsed_ms));
         let checked = extra::confirm(
             plan,
             agents,

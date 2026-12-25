@@ -1215,7 +1215,7 @@ caller, and rules that refuse it a shell, writes and the web. One with no `bwrap
 not run. `verify`'s review step and the event show `extra` (events.md): who answered, why one did not, and what each
 found. None of it blocks by itself (#586, [ADR 0586](decisions/0586-extra-check.md)): one session, `extra_check`, on the
 verifier's runner or a lean pipeline's own reviewer's, checks the 5 most severe findings of each reviewer against the
-code, in what is left of 300 s after the lenses. One it verifies is `confirmed`: a finding of the review like any other,
+code, in what is left of 300 s after the lenses (a verifier's own time not counted). One it verifies is `confirmed`: a finding of the review like any other,
 which blocks by its severity, with who found it in `found_by`. The same bug found twice, by two of them or by the main
 review too, is stored once and names each. One it refutes or cannot prove is `dropped`, kept in `extra` with the reason.
 One it did not rule on, all of them when it gave no answer (`extra_check` says why), stays `unconfirmed`. It does not
@@ -1523,7 +1523,7 @@ with no event, `carried_from` the passing tests commit whose result it reused (#
 refusal's message, why the step did not pass, or `the lane moved from <sha> to <sha>`. A
 `review` stop with findings still blocking adds `findings`, those the gate counts (`finding
 list`'s with `check` `review` and `blocks`), oldest first, each `{event, key, severity, title,
-body, path, line, why}` (`why` the why of the newest ruling on it, the verifier's or a recheck's, else the reason of
+body, path, line, found_by, why}` (`found_by` as `finding list` has it, `why` the why of the newest ruling on it, the verifier's or a recheck's, else the reason of
 its newest move, else null: a lean review's own finding has only its body), at
 most 20, and `more`, the count of the rest, when there are more, and `nits` (above, each
 `{event, key, title, body, path, line}`), every comment or doc finding of the lane still without an outcome, when there are some.

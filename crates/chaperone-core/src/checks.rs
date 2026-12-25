@@ -337,7 +337,7 @@ pub struct LaneFinding {
     pub body_truncated: bool,
     /// `comment`, `rule`, ... as a lean review gives it.
     pub kind: Option<String>,
-    /// The reviewers that found it, when one of another tool did (#586).
+    /// Set only when a reviewer of another tool found it too.
     pub found_by: Option<Vec<String>>,
 }
 
