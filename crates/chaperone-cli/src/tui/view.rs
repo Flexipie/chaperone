@@ -472,6 +472,7 @@ impl Ui<'_> {
             }
             "ready" => {
                 out.field("PR", str(row, "pr"));
+                out.strong("Order", str(row, "order"));
                 out.field("Why safe", str(brief, "merge_case"));
                 out.list("By hand", &brief["check_by_hand"]);
             }
@@ -1789,6 +1790,7 @@ fn two_lines(
 fn asks(row: &Value) -> &str {
     match str(row, "group") {
         "question" => str(row, "question"),
+        "ready" if !row["order"].is_null() => str(row, "order"),
         "ready" => str(row, "title"),
         _ => str(row, "why"),
     }

@@ -73,6 +73,8 @@ pub struct QueueItem {
     /// The events of that spec's versions.
     #[serde(skip)]
     planned: Vec<i64>,
+    #[serde(skip)]
+    after_for_files: Vec<String>,
     /// Starts that failed, and why the last one did.
     pub failed: u32,
     pub error: Option<String>,
@@ -239,7 +241,8 @@ impl Unprompted {
 
 const NO_PROMPT: &str = "l.status = 'claimed' AND l.last_heartbeat_at IS l.claimed_at";
 
-const MERGED: &str = "EXISTS (SELECT 1 FROM events WHERE lane_id = lanes.id AND kind = 'pr.merged'
+pub(crate) const MERGED: &str =
+    "EXISTS (SELECT 1 FROM events WHERE lane_id = lanes.id AND kind = 'pr.merged'
     AND lower(json_extract(payload_json, '$.pr')) = lower(lanes.pr_ref))";
 
 const REVIEWED: &str = "(status IN ('queued', 'cancelled') AND EXISTS (SELECT 1 FROM events
@@ -352,7 +355,7 @@ impl Ledger {
         }))
     }
 
-    fn marked(&self, item: &QueueItem, mark: Mark) -> Result<bool, LedgerError> {
+    pub fn marked(&self, item: &QueueItem, mark: Mark) -> Result<bool, LedgerError> {
         let sql = "SELECT 1 FROM events WHERE idempotency_key = ?1";
         let key = mark.event_key(&item.key, &item.added_at);
         exists(self.conn(), sql, [key])
@@ -589,7 +592,9 @@ impl Ledger {
             .prepare(&format!(
                 "SELECT key, repo, label, agent, after_json, added_at, failed, error,
                    (SELECT external_key FROM specs WHERE id = ({spec})),
-                   (SELECT json_group_array(event_id) FROM spec_versions WHERE spec_id = ({spec}))
+                   (SELECT json_group_array(event_id) FROM spec_versions WHERE spec_id = ({spec})),
+                   coalesce((SELECT json_extract(payload_json, '$.start_after') FROM events
+                     WHERE idempotency_key = 'decided:queued:' || key || ':' || added_at), '[]')
                  FROM queue_items ORDER BY pos"
             ))?
             .query_map([], |r| {
@@ -604,6 +609,7 @@ impl Ledger {
                     error: r.get(7)?,
                     spec: r.get(8)?,
                     planned: json_list(r, 9)?,
+                    after_for_files: json_list(r, 10)?,
                     stage: "ready",
                     waiting: None,
                 })
@@ -691,8 +697,12 @@ impl Ledger {
                 why = why.or(Some(unreleased));
             }
             for key in &item.after {
+                let for_files = item
+                    .after_for_files
+                    .iter()
+                    .any(|k| k.eq_ignore_ascii_case(key));
                 if why.is_none()
-                    && let Some(what) = uncleared(&tx, key, elsewhere)?
+                    && let Some(what) = uncleared(&tx, key, elsewhere, for_files)?
                 {
                     why = Some(format!("after {key}: {what}"));
                     let is_it = |r: &Running| {
@@ -915,6 +925,7 @@ fn uncleared(
     conn: &Connection,
     key: &str,
     elsewhere: &Elsewhere,
+    for_files: bool,
 ) -> Result<Option<String>, LedgerError> {
     let mut stmt = conn.prepare_cached(&format!(
         "SELECT id, status, status = 'done' OR {MERGED} FROM lanes
@@ -941,6 +952,9 @@ fn uncleared(
     if let Some((_, what)) = elsewhere.holds(key, None).next() {
         return Ok(Some(format!("still {what}")));
     }
+    if for_files {
+        return Ok(None);
+    }
     let mut why = match lanes.last() {
         Some((id, ..)) => format!("work item {id} was cancelled"),
         None => "not in the queue and never started".into(),
@@ -951,7 +965,19 @@ fn uncleared(
     Ok(Some(why))
 }
 
-fn queued(conn: &Connection, key: &str) -> Result<bool, LedgerError> {
+pub(crate) fn circular(conn: &Connection, key: &str, after: &str) -> Result<bool, LedgerError> {
+    exists(
+        conn,
+        "WITH RECURSIVE up(key) AS (
+           SELECT value FROM json_each(?2)
+           UNION
+           SELECT a.value FROM up JOIN queue_items q ON q.key = up.key, json_each(q.after_json) a)
+         SELECT 1 FROM up WHERE key = ?1 COLLATE NOCASE",
+        params![key, after],
+    )
+}
+
+pub(crate) fn queued(conn: &Connection, key: &str) -> Result<bool, LedgerError> {
     exists(conn, "SELECT 1 FROM queue_items WHERE key = ?1", [key])
 }
 
@@ -1029,16 +1055,7 @@ pub(crate) fn guard(conn: &Connection, event: &Event) -> Checked<()> {
     if let Some(why) = finished(conn, key)? {
         return conflict(why);
     }
-    let circular = exists(
-        conn,
-        "WITH RECURSIVE up(key) AS (
-           SELECT value FROM json_each(?2)
-           UNION
-           SELECT a.value FROM up JOIN queue_items q ON q.key = up.key, json_each(q.after_json) a)
-         SELECT 1 FROM up WHERE key = ?1 COLLATE NOCASE",
-        params![key, after.to_string()],
-    )?;
-    if circular {
+    if circular(conn, key, &after.to_string())? {
         return invalid(format!("{key} would wait for itself through --after"));
     }
     Ok(Ok(()))
