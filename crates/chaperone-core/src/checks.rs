@@ -804,8 +804,7 @@ impl Ledger {
         self.finish_check(actor, key, input.work, payload, false)
     }
 
-    /// Stops the lane when `recorded`, a check just run, found every Claude
-    /// account used up: after all the check writes, as a later fact ends a stop.
+    /// Called after all the check writes, as a later fact ends a stop.
     pub fn stop_used_up(&self, actor: &Actor, recorded: &Recorded) -> Checked<()> {
         let fields = Value::Object(recorded.payload.rest.clone());
         let why = review::used_up(&fields).filter(|_| !recorded.replayed);

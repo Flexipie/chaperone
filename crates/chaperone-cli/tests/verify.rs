@@ -3146,8 +3146,7 @@ fn a_review_runs_its_pipelines_model_and_effort_and_records_them() {
 /// With `CHAPERONE_CLAUDE_ACCOUNTS`, the review's Claude runs on the first
 /// account no lane holds a live lease on or stopped on `rate_limit` on
 /// (until a lane is claimed onto it again), and its usage names that
-/// account; with every one busy
-/// it keeps the caller's config dir.
+/// account.
 #[test]
 fn a_review_runs_on_an_account_no_lane_is_building_on() {
     for (case, dir) in [

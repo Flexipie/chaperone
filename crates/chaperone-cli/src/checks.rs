@@ -3188,7 +3188,7 @@ pub(crate) fn executable(dir: &Path, name: &str) -> bool {
     }
 }
 
-/// By its full path as a shell finds it, so the event names the binary.
+/// Keeps the full path, so the event names the binary.
 fn agent(cli: Cli, account: Option<&Account>) -> Agent {
     let path = account.and_then(|a| a.path.as_ref());
     let dir = path.filter(|p| p.is_dir());
