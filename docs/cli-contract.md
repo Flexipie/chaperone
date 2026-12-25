@@ -280,9 +280,9 @@ Every write except `migrate`, `hook` and `draft` also takes `--agent` and `--ses
 | `ask` | `--work <id>\|--key <queued key> --to orchestrator\|owner --reason <R12 id> "<question>" --recommend <line> [--option <line>]... --blocks <line> [--link <line>]` | write |
 | `inbox` | `[--json] [--live]` | read, unpaged, lines without `--json` |
 | `answer` | `<question id> "<text>" [--by orchestrator\|owner]` | write, calls herdr |
-| `brief` | `--repo <owner/name or checkout> [--json]` | read, lines without `--json` |
+| `brief` | `--repo <owner/name or checkout> [--json]` | read, calls herdr, lines without `--json` |
 | `orchestrate` | `--repo <owner/name or checkout> [--max-context <tokens>]` | write, calls herdr |
-| `decide` | `<id> --why <line> [--tell <line>] [--order <key>,...] [--after <key>,...] [--before <key>,...]` | write, calls herdr with `--tell` |
+| `decide` | `<id> --why <line> [--tell <line>] [--order <key>,...] [--after <key>,...] [--before <key>,...]` | write, calls herdr with `--tell` and for a `stuck:` id |
 | `finding list` | `--work <id>` | read |
 | `finding dispute` | `<event> <key> --reason <r>` | write |
 | `finding waive` | `<event> <key> --reason <r> --kind <kind> [--ref <ref>] [--by orchestrator\|owner]` | write |
@@ -447,9 +447,9 @@ ledger alone can start again.
 - **What it judges.** `brief` lists what is open, each with an id: `question:<id>` (a question to
   the orchestrator), `ready:<work>:<updated_at>` (the board's rule, so also a lane `inbox` calls `not mergeable`, #557; with `:approved` after it above the repo's tier once the owner approved that commit, #551), `stuck:<work>:<since>` (`inbox`'s other blocked,
   `needs you` and stopped lanes, a lane answered in the last hour that has not moved since left out of the first two; `<since>` is the lane's `updated_at`, the time of its stop or the end of
-  its lease), `merged:<work>:<pr>` (its session merged the lane, in the last three days, and has not said
-  why) and `queued:<key>:<added_at>`. A thing is open until the ledger
-  settles it or `decide` records a decision on it. A lane's line, here or in `elsewhere`, has its recorded step
+  its lease; also a lane whose agent is gone, below, `<since>` its `last_heartbeat_at`), `merged:<work>:<pr>` (its session merged the lane, in the last three days, and has not said
+  why) and `queued:<key>:<added_at>`. A thing is open until the ledger (for a
+  gone agent also herdr's list, below) settles it or `decide` records a decision on it. A lane's line, here or in `elsewhere`, has its recorded step
   (`lanes`' `step`, `review <round>` while in review) and its `next_action` only when that starts, in any case,
   with `needs you`, `wait`, `blocked` or `parked`: any other can be older than the step (#545). A lane whose status is `blocked` has
   its blocker there instead, after `blocked: ` unless it starts with one of those words. `elsewhere` (#514) is what the other machines have of the
@@ -468,8 +468,16 @@ ledger alone can start again.
   two minutes for another pass to end. The command that started it waits for nothing and does not say when it fails:
   the next one, or `queue run`, tells the session what that one did not. A busy session is not prompted. The end of its turn
   (`hook stop` and `hook stop-failure` there) starts the same with `--turn-ended`, which first waits, up to
-  30 s, until herdr shows it idle, so what came up during the turn is one prompt. A lane whose lease ran out has
+  30 s, until herdr shows it idle, so what came up during the turn is one prompt. A lane whose lease ran out or whose agent is gone has
   no such event: only a pass finds it.
+- **A lane whose agent is gone (#567).** A lane `claimed` or `active` under a live lease, whose agent took its first prompt and which runs
+  no check of its own, is `stuck` when herdr lists no agent of its name or in its workspace. Its line says so, and that
+  an answer reaches it only once an agent is started in it again. Before a pass wakes the session for one, it reads herdr again 5 s later: the
+  agent must be missing in both lists. `brief` and `decide` read herdr once. When herdr cannot be read, no lane is
+  called gone. It leaves the list undecided once herdr lists the lane's agent again or cannot be read, or while the lane runs
+  a check of its own. When the agent went is not known, so no busy session is replaced over it.
+  `inbox` lists it as `stopped` too, decided or not, where it reads herdr. An agent started again by hand moves no heartbeat: when it is gone again
+  under the same lease, no new item comes until the lease ends, unless `work heartbeat` ran in between.
 - **The session.** `orchestrate --repo <repo>` makes one pass over a repo at `watch` or `auto`,
   after waiting up to two minutes for another pass to end;
   `queue run` makes the same pass over every such repo, before it starts lanes, and
@@ -537,7 +545,7 @@ non-blank line of at most 500 characters. Its `event_id` is the question's id.
 `inbox` reads each machine's ledger (Machines, above) and, for its repos, the timer's record and herdr's agents (Looked after, below). It lists every repo's open lanes, in this order: open questions (the owner's,
 then the orchestrator's), answers their lane has not read, lanes ready to merge (`work board`'s rule, less those whose verdict on the commit handed off is no), then
 lanes blocked (with the blocker), ready but with such a no (`needs you`, `why` is `not mergeable: verdict no: <the verdict's why>`, #557), whose `next_action` starts `needs you`, or stopped (an API error with no fact event on the lane since, or an expired
-lease while `claimed` or `active`, unless a check of its own runs: `running_check` of `lanes`), then what `queue run` does not start until someone acts (`queue next`'s `stops`, #489), a start whose agent took no prompt among it, with its screen (#525), and the repos whose orchestrator nothing wakes, and last a line per repo (Looked after, below). A lane whose merge is recorded is left out, but for one that is done and that the last `work sweep-merged` could not clean up (`not cleaned up`, among the `blocked`, #523), and
+lease while `claimed` or `active`, unless a check of its own runs: `running_check` of `lanes`, or a gone agent, #567), then what `queue run` does not start until someone acts (`queue next`'s `stops`, #489), a start whose agent took no prompt among it, with its screen (#525), and the repos whose orchestrator nothing wakes, and last a line per repo (Looked after, below). A lane whose merge is recorded is left out, but for one that is done and that the last `work sweep-merged` could not clean up (`not cleaned up`, among the `blocked`, #523), and
 the blocker or `needs you` text of a lane with a question listed is not repeated. It prints one line per row for a person, another machine's id or key as `<machine>:<id>`, with a line for each machine not read just now, or `nothing needs you`; with
 `--json` the usual list, each row with `group` (`question`, `ready`, `blocked`, `queue`, `repo`), `state` (`open`,
 `answered, not yet read`, `ready`, `blocked`, `needs you`, `stopped`, `not cleaned up`, `not starting`, `restarting`, `no orchestrator`, `not woken`, `looked after`, `not looked after`, `not known`), `work_id` (not on a `queue` or `repo` row), `key` and `repo`, then a question's

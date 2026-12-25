@@ -15,16 +15,19 @@ use chaperone_core::ledger::{Actor, Applied, EventKind, Evidence, Ledger, Mutati
 use chaperone_core::queue::Level;
 use serde_json::{Value, json};
 
-/// `$H/status` is the live agent's; without it none lives.
 const HERDR: &str = r#"#!/bin/sh
 echo "$1 $2" >> "$H/calls"
 case "$1 $2" in
 "agent list")
   [ -e "$H/broken" ] && exit 1
+  if [ -e "$H/empty-once" ]; then rm "$H/empty-once"; echo '{"result":{"agents":[]}}'; exit; fi
+  if [ -e "$H/works-once" ]; then mv "$H/works-once" "$H/broken"; fi
   if [ -e "$H/status" ]; then
     status=$(cat "$H/status"); echo "$status" >> "$H/seen"
-    echo '{"result":{"agents":[{"name":"orch-o-r","agent_status":"'$status'"}]}}'
-  else echo '{"result":{"agents":[]}}'; fi ;;
+    orch='{"name":"orch-o-r","agent_status":"'$status'"}'
+  fi
+  rows=$(echo "$orch" | cat - "$H/agents" | grep . | paste -sd, -)
+  echo '{"result":{"agents":['"$rows"']}}' ;;
 "workspace list")
   sed -E 's/^([^ ]+) (.*) ([^ ]+)$/{"workspace_id":"\1","label":"\2","worktree":{"repo_root":"\3"}}/; s/\{"repo_root":"-"\}/null/' \
     "$H/workspaces" | paste -sd, - | sed 's/.*/{"result":{"workspaces":[&]}}/' ;;
@@ -54,6 +57,8 @@ case "$1 $2" in
 esac
 "#;
 
+const LANE: &str = r#"{"name":"lane","workspace_id":"lane","agent_status":"idle"}"#;
+
 struct Setup {
     dir: tempfile::TempDir,
 }
@@ -73,6 +78,7 @@ impl Setup {
             assert!(ran.unwrap().success());
         }
         s.set("herdr", HERDR);
+        s.set("agents", LANE);
         s.set("workspaces", "w0 r main\n");
         s.set("panes", "w0:p1 -\n");
         let mode = PermissionsExt::from_mode(0o755);
@@ -515,8 +521,9 @@ fn a_session_past_its_context_or_out_of_work_ends() {
         let line = json!({"type": "assistant", "message": {"usage": usage}});
         s.set("t.jsonl", &format!("{line}\n{{\"type\":\"user\"}}\n"));
         let input = json!({"transcript_path": transcript});
+        let who = s.holder();
         s.passes(2, || {
-            s.hook(&s.holder(), "stop", &input);
+            s.hook(&who, "stop", &input);
         });
     };
     turn_ends_at(149_990);
@@ -1408,8 +1415,9 @@ fn what_comes_up_during_a_turn_is_told_once_when_it_ends() {
     let s = Setup::new(2);
     s.on();
     let turn_ends = |event: &str| {
+        let who = s.holder();
         let (looks, idle) = (s.looks(), s.idle_looks());
-        s.hook(&s.holder(), event, &json!({"error": "rate_limit"}));
+        s.hook(&who, event, &json!({"error": "rate_limit"}));
         s.reach(Setup::looks, looks + 1);
         s.set("status", "idle");
         s.reach(Setup::idle_looks, idle + 2);
@@ -1506,9 +1514,10 @@ fn a_blocked_lane_just_answered_is_not_judged_until_it_had_time_to_go_on() {
     let id = s.ask("1", "orchestrator", "scope");
     s.blocked("1");
     s.on();
-    s.ok(&s.holder(), &["answer", &id, "Yes."]);
+    let who = s.holder();
+    s.ok(&who, &["answer", &id, "Yes."]);
     s.passes(2, || {
-        s.hook(&s.holder(), "stop", &json!({}));
+        s.hook(&who, "stop", &json!({}));
     });
     assert_eq!(s.wakes(), 0);
     let old = "UPDATE events SET at = '2020-01-02T00:00:00.000Z'
@@ -1735,4 +1744,88 @@ fn a_lane_passed_to_the_owner_is_to_judge_again_once_they_approve_it() {
         !s.inbox().contains("not woken"),
         "it was handed off just now"
     );
+}
+
+#[test]
+fn a_lane_whose_agent_is_gone_wakes_the_session_once() {
+    let s = Setup::new(1);
+    s.on();
+    s.ok("lane", &["work", "heartbeat", "1"]);
+    assert_eq!(s.did(), "nothing", "its agent runs");
+    assert!(!s.inbox().contains("its agent is gone"));
+
+    s.set("agents", "");
+    s.set("gone", "orch-o-r");
+    assert_eq!(s.did(), "failed");
+    s.unset("gone");
+    assert_eq!(s.did(), "woken");
+    let told = s.lines("prompts")[1..].join("\n");
+    assert!(told.contains("- stuck:1:"), "{told}");
+    assert!(told.contains("its agent is gone"), "{told}");
+    assert_eq!(s.did(), "nothing");
+    assert_eq!((s.wakes(), s.events("orchestrator.started")), (1, 1));
+
+    let open = s.judge();
+    assert_eq!(open.len(), 1);
+    let decide = ["decide", &open[0], "--why", "w", "--tell", "go on"];
+    s.ok(&s.holder(), &decide);
+    assert!(s.judge().is_empty(), "the answer changed the lane");
+    let gone = "stopped  o/r#1  its agent is gone";
+    assert!(s.inbox().contains(gone), "the owner still sees it");
+    assert_eq!(s.did(), "nothing");
+}
+
+#[test]
+fn a_lane_is_gone_only_when_herdr_misses_it_twice() {
+    let s = Setup::new(1);
+    s.on();
+    s.ok("lane", &["work", "heartbeat", "1"]);
+    let events = s.events("%");
+    s.set("empty-once", "");
+    assert_eq!(s.did(), "nothing");
+
+    s.set(
+        "agents",
+        &LANE.replace(r#""name":"lane""#, r#""name":"new""#),
+    );
+    assert_eq!(s.did(), "nothing", "another agent in its workspace");
+
+    s.set("agents", "");
+    s.set("works-once", "");
+    assert!(s.pass()["error"].to_string().contains("herdr"));
+    assert!(s.judge().is_empty(), "herdr cannot be read");
+    assert!(s.pass()["error"].to_string().contains("herdr"));
+    assert_eq!(s.events("%"), events);
+    s.unset("broken");
+
+    let old = "UPDATE lanes SET updated_at = '2020-01-01T00:00:00.000Z',
+         last_heartbeat_at = '2020-01-01T00:00:00.000Z'";
+    s.db().execute(old, []).unwrap();
+    s.lease_runs_out();
+    s.set("status", "working");
+    assert_eq!(s.did(), "waiting", "nobody knows that it went an hour ago");
+}
+
+#[test]
+fn a_lane_that_needs_no_agent_now_is_not_gone() {
+    let s = Setup::new(4);
+    s.set("agents", "");
+    for work in ["2", "3", "4"] {
+        s.ok("lane", &["work", "heartbeat", work]);
+    }
+    s.blocked("2");
+    let at = s.ok("lane", &["work", "get", "3"])["updated_at"].take();
+    let review = ["work", "update", "3", "--status", "review"];
+    let at = ["--expected-updated-at", at.as_str().unwrap()];
+    s.ok("lane", &[&review[..], &at].concat());
+    s.set("ledger.db.lane-4.check", "tests");
+    let check = File::open(s.path("ledger.db.lane-4.check")).unwrap();
+    check.lock().unwrap();
+    let blocked = s.ok("lane", &["work", "get", "2"])["updated_at"].take();
+    let blocked = format!("stuck:2:{}", blocked.as_str().unwrap());
+    assert_eq!(s.judge(), [blocked], "lane 1 was never prompted");
+    check.unlock().unwrap();
+    let open = s.judge();
+    assert_eq!(open.len(), 2);
+    assert!(open[1].starts_with("stuck:4:"), "{open:?}");
 }

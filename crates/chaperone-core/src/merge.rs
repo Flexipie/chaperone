@@ -383,12 +383,15 @@ pub fn agents(herdr: &OsStr) -> Result<Value, String> {
     }
 }
 
-/// Whether herdr runs no agent of the lane's name or in its workspace. A
-/// list that cannot be read shows nothing gone.
+/// A list that cannot be read shows nothing gone.
 pub fn agent_gone(herdr: &OsStr, item: &WorkItem) -> bool {
+    agents(herdr).is_ok_and(|a| !runs_agent(a.as_array().map_or(&[], Vec::as_slice), item))
+}
+
+pub fn runs_agent(agents: &[Value], item: &WorkItem) -> bool {
     let is = |v: &Value, held: &Option<String>| held.is_some() && v.as_str() == held.as_deref();
-    let of_lane = |a: &Value| is(&a["name"], &item.agent) || is(&a["workspace_id"], &item.session);
-    agents(herdr).is_ok_and(|a| !a.as_array().is_some_and(|a| a.iter().any(of_lane)))
+    let mut agents = agents.iter();
+    agents.any(|a| is(&a["name"], &item.agent) || is(&a["workspace_id"], &item.session))
 }
 
 /// `herdr agent prompt`: types `prompt` into `agent`'s pane.
