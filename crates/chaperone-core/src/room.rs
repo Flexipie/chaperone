@@ -1,5 +1,4 @@
-//! What a Claude login has used of its limits, as `claude /usage` prints it,
-//! and the one rule that says whether a session may start on it.
+//! What `claude /usage` prints, parsed into a login's limits.
 
 use std::fs::File;
 use std::io;
@@ -21,15 +20,12 @@ const KEEP_SECS: i64 = 14 * 86400;
 const READ_TIMEOUT: Duration = Duration::from_secs(30);
 const DIR: &str = "claude-usage";
 
-/// The login an [`Agent`] runs on, and the machine's limit.
 #[derive(Clone, Debug)]
 pub struct Login {
     /// The config directory, or the program that signs in.
     pub id: String,
     pub name: Option<String>,
-    /// Beside the ledger.
     pub home: PathBuf,
-    /// The percent of a window left at which it counts as full.
     pub left: f64,
 }
 
@@ -65,7 +61,6 @@ struct Kept {
     readings: Vec<Reading>,
 }
 
-/// A login without room.
 #[derive(Clone, Debug)]
 pub struct Full {
     pub login: String,
@@ -137,10 +132,7 @@ impl Kept {
 }
 
 impl Agent {
-    /// Why no session of `model` may start on this login now: a window that
-    /// applies has at most `left` percent left, or at most the machine's
-    /// limit. An unknown `model` (None) counts every window. Reads the usage
-    /// when the last reading is old; at once, one process reads for all.
+    /// Only one process reads at a time; the others use its reading.
     pub fn no_room(&self, left: f64, model: Option<&str>) -> Option<Full> {
         let login = self.login.as_ref()?;
         let dir = login.home.join(DIR);
@@ -170,8 +162,6 @@ fn save(path: &Path, kept: &Kept) -> io::Result<()> {
     std::fs::rename(tmp, path)
 }
 
-/// Each login full at its last reading, whose window has not reset since.
-/// Reads no usage.
 pub fn full(home: &Path, left: f64) -> Vec<Full> {
     let files = std::fs::read_dir(home.join(DIR)).into_iter().flatten();
     let paths = files.flatten().map(|f| f.path());
@@ -196,8 +186,7 @@ fn now() -> (i64, String) {
     read.unwrap_or_default()
 }
 
-/// What `claude`, a command with no arguments yet, says of its login's
-/// limits at `now` (RFC 3339 UTC). It costs no model call.
+/// Runs `claude /usage`, which costs no model call.
 pub fn usage(mut claude: Command, now: &str) -> Result<Vec<Window>, String> {
     claude
         .args(["-p", "--no-session-persistence", "--setting-sources", ""])
@@ -232,9 +221,8 @@ pub fn usage(mut claude: Command, now: &str) -> Result<Vec<Window>, String> {
     }
 }
 
-/// `Dec 29, 9:50pm`, `Dec 30 at 4pm` or `Jan 11` as RFC 3339: the first
-/// such time not over a day before `now`, since the tools leave out the year.
-/// `zone` is the SQLite modifier that takes the text's zone to UTC.
+/// `Dec 29, 9:50pm`-style text from `claude /usage` as RFC 3339: the first such
+/// time not over a day before `now`, as the tool omits the year.
 pub fn reset(now: &str, text: &str, zone: &str) -> Option<String> {
     let text = text.replace(',', "").replace(" at ", " ");
     let mut words = text.split_whitespace();

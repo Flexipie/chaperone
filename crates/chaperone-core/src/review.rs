@@ -254,8 +254,6 @@ pub fn needs<'a>(sessions: impl IntoIterator<Item = &'a Planned<'a>>, cli: Cli) 
     on_cli.map(|(_, alone)| alone).reduce(|a, b| a || b)
 }
 
-/// Why no account can take one of `sessions` that only Claude answers, as
-/// `first` and those after it say, and when one can.
 pub fn no_room<'a>(
     sessions: impl IntoIterator<Item = &'a Planned<'a>>,
     first: &Agent,
@@ -887,7 +885,7 @@ pub struct Fallback {
     pub account: Option<String>,
 }
 
-/// A Claude account that was used up, before its session (no `run`) or in it.
+/// Its `run` is None when it was used up before its session.
 #[derive(Debug)]
 pub struct Tried {
     pub account: Option<String>,
@@ -1146,8 +1144,6 @@ fn outside_diff(read: &BTreeSet<String>, dir: &Path, files: &[ChangedFile]) -> u
         .count()
 }
 
-/// Asks each Claude account in turn: with one used up, or without room before
-/// the session, the next is asked the same prompt anew.
 fn ask(r: &Runner, agents: &Agents<'_>, dir: &Path, prompt: &str, schema: &Value) -> Asked {
     let agent = match r.cli {
         Cli::Claude => agents.claude,

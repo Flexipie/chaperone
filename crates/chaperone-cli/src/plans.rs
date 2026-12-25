@@ -236,14 +236,13 @@ fn listed(db: &Path) -> Result<Option<Config>, CliError> {
     path.exists().then(|| config(&path)).transpose()
 }
 
-/// The percent left of a Claude limit at which a login counts as full.
 pub fn claude_left(db: &Path) -> Result<f64, CliError> {
     let limit = listed(db)?.and_then(|c| c.claude_limit);
     Ok(limit.map_or(CLAUDE_LEFT, |l| 100.0 - l))
 }
 
-/// The login a new pane's `claude` runs on: `config_dir`, or its default folder. The caller's
-/// own CLAUDE_CONFIG_DIR does not reach that pane.
+/// The caller's CLAUDE_CONFIG_DIR must not reach the pane, so it is dropped
+/// here.
 fn pane_login(
     db: &Path,
     name: Option<String>,
@@ -265,14 +264,13 @@ fn pane_login(
     Ok(agent)
 }
 
-/// Why no orchestrator may start now.
 pub fn no_orchestrator(db: &Path) -> Result<Option<String>, CliError> {
     let full = pane_login(db, None, None)?.no_room(0.0, None);
     Ok(full.map(|f| format!("Claude account {} has no room: {}", f.login, f.why)))
 }
 
-/// Where a new Claude lane may start: `Err` is why it waits, `Ok` the account to name to `spawn`
-/// when it must not choose among all that are listed.
+/// `Ok(None)` lets `spawn` choose among all listed; `Ok(Some(name))` names the
+/// account it must use.
 pub fn lane_account(db: &Path) -> Result<Result<Option<String>, String>, CliError> {
     let accounts = listed(db)?.map_or(Vec::new(), |c| c.account);
     let own = |a: &Account| a.tool == Tool::Claude && a.team_user.is_none();

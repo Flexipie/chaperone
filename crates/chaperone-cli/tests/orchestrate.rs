@@ -468,7 +468,6 @@ fn a_dead_session_is_replaced_and_acts_no_more() {
     s.ok(&s.holder(), &["answer", &b, "Yes."]);
 }
 
-/// Case orchestrator-98.
 #[test]
 fn no_session_starts_without_room_on_its_claude_account() {
     let s = Setup::new(1);

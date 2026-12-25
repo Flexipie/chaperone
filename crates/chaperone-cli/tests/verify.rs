@@ -3424,7 +3424,6 @@ fn uses(lane: &Lane, account: &str, used: u8) {
     std::fs::write(path, script.to_string()).unwrap();
 }
 
-/// Case review-moves.
 #[test]
 fn a_review_starts_no_session_on_an_account_at_the_limit() {
     let (lane, list) = listed(&[("one", answers("s1")), ("two", answers("s2"))]);
@@ -3441,7 +3440,6 @@ fn a_review_starts_no_session_on_an_account_at_the_limit() {
     assert_eq!(spent_on(&lane), json!([["two", "s2", null]]));
 }
 
-/// Cases all-full and setting.
 #[test]
 fn a_review_waits_when_no_account_has_room_and_records_no_result() {
     let (lane, list) = listed(&[("one", answers("s1")), ("two", answers("s2"))]);
@@ -3487,7 +3485,6 @@ fn a_review_waits_when_no_account_has_room_and_records_no_result() {
     assert_eq!(calls(&lane, "one").len(), 1);
 }
 
-/// Case fills-mid-review: the verifier's session finds the account full.
 #[test]
 fn an_account_that_fills_during_a_review_gets_no_more_sessions() {
     let risk = json!({"findings": [{"severity": "risk", "title": "r", "body": "b",
@@ -3498,7 +3495,6 @@ fn an_account_that_fills_during_a_review_gets_no_more_sessions() {
     let bin = lane.dir.path().join("bin");
     std::fs::rename(bin.join("claude"), bin.join("agent")).unwrap();
     std::fs::rename(bin.join("claude.json"), bin.join("agent.json")).unwrap();
-    // Each session makes the reading old, and the next one says 98%.
     let wrapper = format!(
         "#!/bin/sh\ncd {root}\nfor a; do :; done\n\
          if [ \"$a\" = /usage ]; then\n\

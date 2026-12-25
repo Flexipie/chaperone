@@ -468,7 +468,7 @@ events (`usage get`), never a stored counter. Message text never enters the payl
   `session_id`, `raw`
   (the CLI's usage object, counts only; no dollar figure: events from before #337 carry a `cost_usd` nothing reads), and labels saying what ran it: `phase` (`review`, `verdict`, `plan`, `tidy` or `explain`),
   `lens`, `cli` and `model` (the runner's), and for a Claude run started with
-  `CHAPERONE_CLAUDE_ACCOUNTS` its `account` (#456). A session moved to another account because one was used up (#571) writes one event per try,
+  `CHAPERONE_CLAUDE_ACCOUNTS` its `account` (#456). A session moved to another account because one was used up (#571) writes one event per try that ran a session (none for one passed over for lack of room, #587),
   each with the account that ran it; a try whose CLI named no session gets a `session_id` of the harness's own (`chaperone-run-...`). The token fields are R11's, read as the transcripts
   are: for Claude from the result's `modelUsage`, each count summed over its models (null when
   a model lacks it: unknown, never 0), for Codex from `turn.completed`'s `usage`. A

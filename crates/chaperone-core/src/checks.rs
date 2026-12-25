@@ -814,7 +814,6 @@ impl Ledger {
         }
     }
 
-    /// Lane `work` waits for a Claude account with room, as `why` says.
     pub fn stop_full(&self, actor: &Actor, work: i64, why: &str) -> Checked<()> {
         let stop = AttentionInput {
             work,

@@ -79,7 +79,6 @@ impl Machine {
         std::fs::set_permissions(self.path("bin/claude"), mode).unwrap();
     }
 
-    /// What `/usage` says, read at the next start: earlier readings are made old.
     fn usage(&self, used: &str) {
         let week = format!("Current week (all models): {used}% used · resets Jan 11 at 7pm (UTC)");
         std::fs::write(self.path("log.usage"), week).unwrap();
@@ -660,7 +659,6 @@ fn a_session_that_lost_its_names_is_not_the_owner() {
     assert_eq!(m.writers(before), []);
 }
 
-/// Cases lane-98, inbox-line, failed-95 and lane-reset.
 #[test]
 fn a_lane_waits_for_a_claude_account_with_room() {
     let m = Machine::new(&format!("{CLAIM}{STARTED}"));
@@ -711,7 +709,7 @@ fn a_lane_waits_for_a_claude_account_with_room() {
     assert_eq!(m.run(&["queue", "run"])["started"][0]["key"], "o/r#1");
 }
 
-/// Case two-logins. An item of another agent waits for no Claude account.
+/// An item of another agent waits for no Claude account.
 #[test]
 fn a_lane_goes_to_the_listed_account_with_room() {
     let m = Machine::new("echo '{\"status\":\"none\"}'");

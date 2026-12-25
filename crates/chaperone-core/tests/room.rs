@@ -1,6 +1,3 @@
-//! Whether a Claude login has room, with a fake `claude` that prints
-//! `usage` and logs each read.
-
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 
@@ -25,7 +22,6 @@ impl Setup {
         s
     }
 
-    /// The next read says this; None makes it fail.
     fn usage(&self, used: Option<&str>, more: &str) {
         let at = self.dir.path().join("usage");
         match used {
@@ -67,7 +63,6 @@ impl Setup {
             .unwrap()
     }
 
-    /// Makes all that was read `secs` older.
     fn later(&self, secs: i64) {
         let mut kept = self.kept();
         let back = |v: &mut Value| *v = json!(v.as_i64().unwrap() - secs);
@@ -84,7 +79,6 @@ impl Setup {
     }
 }
 
-/// Case edge-limit, and the more a lane needs.
 #[test]
 fn a_login_is_full_at_the_limit_and_for_a_lane_before_it() {
     for (used, review, lane) in [
@@ -104,7 +98,6 @@ fn a_login_is_full_at_the_limit_and_for_a_lane_before_it() {
     assert!(why.starts_with("week at 98% used, resets at 20"), "{why}");
 }
 
-/// Case other-model.
 #[test]
 fn the_week_of_a_model_counts_for_it_and_for_an_unknown_one() {
     let s = Setup::new();
@@ -118,7 +111,6 @@ fn the_week_of_a_model_counts_for_it_and_for_an_unknown_one() {
     }
 }
 
-/// Cases never-read, failed-low and failed-95, and the edge of the rule.
 #[test]
 fn a_failed_read_is_no_room_past_90_at_the_last_good_one() {
     let s = Setup::new();
@@ -139,7 +131,6 @@ fn a_failed_read_is_no_room_past_90_at_the_last_good_one() {
     }
 }
 
-/// Case shared-reading.
 #[test]
 fn a_reading_is_shared_and_ages_faster_near_the_limit() {
     for (used, fresh) in [("79", 290), ("80", 50), ("91", 20)] {
@@ -159,7 +150,6 @@ fn a_reading_is_shared_and_ages_faster_near_the_limit() {
     }
 }
 
-/// Case bounded.
 #[test]
 fn equal_readings_are_one_entry_and_old_ones_go() {
     let s = Setup::new();
