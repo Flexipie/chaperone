@@ -1714,22 +1714,17 @@ impl QueueActorArgs {
     }
 }
 
-/// The timer that calls `queue run` every 5 minutes on the default ledger:
-/// a systemd user timer on Linux, a launchd agent on macOS, for the current
-/// user only. It is the backup for what no lane reports, and cleans up after
-/// merges. One it did not write is never changed
+/// The timer that calls `queue run` every 5 minutes: a systemd user timer on
+/// Linux, a launchd agent on macOS. One it did not write is never changed.
 #[derive(Subcommand, Debug)]
 pub enum TimerCmd {
-    /// Write the timer's files and start it. Safe to run again: it brings
-    /// the files to this binary's version. On Linux a user's timer stops at
-    /// logout unless lingering is on (`loginctl enable-linger`)
+    /// Safe to run again. On Linux the timer stops at logout unless lingering
+    /// is on (`loginctl enable-linger`).
     Install,
-    /// Whether the timer runs (`active`; null when that cannot be read), what
-    /// to do when not (`todo`), its `files`, and `last_run`: when `queue run`
-    /// last ran, by the timer or by hand, and what it did or why it failed.
-    /// Read-only
+    /// Read-only: whether the timer runs (null when that cannot be read), and
+    /// when `queue run` last ran.
     Check,
-    /// Stop the timer and delete its files. Safe to run again
+    /// Safe to run again.
     Remove,
 }
 

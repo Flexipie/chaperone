@@ -1,5 +1,4 @@
-//! `timer` and the record of a `queue run` (#549) through the binary, in a
-//! temp home with stand-ins for `systemctl`, `launchctl` and `herdr`.
+//! `timer` and the run record of `queue run` (#549).
 
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
@@ -12,7 +11,6 @@ use serde_json::{Value, json};
 
 const MAC: bool = cfg!(target_os = "macos");
 
-/// `$H/active`: the timer runs. `$H/broken`: the manager cannot be reached.
 const SYSTEMCTL: &str = r#"#!/bin/sh
 [ -e "$H/broken" ] && { echo "Failed to connect to bus" >&2; exit 1; }
 case "$2" in

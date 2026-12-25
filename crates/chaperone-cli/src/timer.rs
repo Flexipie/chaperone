@@ -1,6 +1,3 @@
-//! `chaperone timer`: the user's systemd or launchd timer that calls `queue
-//! run`, and the record each run leaves beside the ledger.
-
 use std::ffi::OsStr;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
@@ -66,7 +63,7 @@ fn read(path: &Path) -> Result<Option<String>, CliError> {
     }
 }
 
-/// The timer's files that are there. One without the mark refuses them all.
+/// One without the mark refuses them all.
 fn ours(dir: &Path) -> Result<Vec<(PathBuf, String)>, CliError> {
     let mut found = Vec::new();
     for (name, _) in FILES {
@@ -103,7 +100,7 @@ fn bootout() -> Result<String, String> {
     call("launchctl", &["bootout", &format!("{}/{LABEL}", domain()?)])
 }
 
-/// Whether the timer runs, whoever installed it.
+/// Whoever installed it counts.
 fn active() -> Result<bool, String> {
     if !MAC {
         let state = systemctl(&["show", UNIT, "--property=ActiveState", "--value"])?;
@@ -199,7 +196,6 @@ fn check(dir: &Path, db: &Path) -> Result<Outcome, CliError> {
     })))
 }
 
-/// What to do when no timer runs on this machine; null when one does.
 pub fn missing() -> Option<String> {
     todo(&active())
 }
@@ -224,9 +220,8 @@ fn now() -> Result<String, LedgerError> {
     Ok(clock.query_row(sql, [], |r| r.get(0))?)
 }
 
-/// `run`, with when it ran and what came of it in `<ledger>.run`. It is
-/// written before too, so a run that was killed shows as one that never ended.
-/// A record that cannot be written never stops the run.
+/// It is written before too, so a killed run shows as one that never ended. A
+/// record that cannot be written never stops the run.
 pub fn recorded(
     db: &Path,
     run: impl FnOnce() -> Result<Outcome, CliError>,

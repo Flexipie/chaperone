@@ -1,4 +1,4 @@
-Whether the timer runs (`active`; null when that cannot be read), what to do when not (`todo`), its `files`, and `last_run`: when `queue run` last ran, by the timer or by hand, and what it did or why it failed. Read-only
+Read-only: whether the timer runs (null when that cannot be read), and when `queue run` last ran
 
 Usage: chaperone timer check [OPTIONS]
 

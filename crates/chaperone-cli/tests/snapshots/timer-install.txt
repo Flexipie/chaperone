@@ -1,4 +1,4 @@
-Write the timer's files and start it. Safe to run again: it brings the files to this binary's version. On Linux a user's timer stops at logout unless lingering is on (`loginctl enable-linger`)
+Safe to run again. On Linux the timer stops at logout unless lingering is on (`loginctl enable-linger`)
 
 Usage: chaperone timer install [OPTIONS]
 

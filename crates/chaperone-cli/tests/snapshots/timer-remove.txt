@@ -1,4 +1,4 @@
-Stop the timer and delete its files. Safe to run again
+Safe to run again
 
 Usage: chaperone timer remove [OPTIONS]
 
