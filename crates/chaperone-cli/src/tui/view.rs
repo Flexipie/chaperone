@@ -32,19 +32,21 @@ struct Ui<'a> {
     dialog_top: usize,
     height: usize,
     scrolled: [bool; TABS.len()],
+    /// The selected row's keys that work now.
+    row_keys: Vec<&'static Key>,
 }
 
 const REPLACED: &str = "A newer chaperone is installed: q quits, then run chaperone again";
 
-struct Panel {
+struct Panel<'a> {
+    pane: Pane,
     name: &'static str,
     /// The page with the panel's full list.
     opens: &'static str,
     none: String,
-    /// Those that can be on the screen: `skipped` are before them.
+    all: Vec<&'a Value>,
+    /// Those on the screen.
     rows: Vec<PanelRow>,
-    skipped: usize,
-    count: usize,
     /// Its first row's place among all of Home's.
     first: usize,
     /// The selected row, when it is here, and whether it has keys to show.
@@ -72,6 +74,7 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
         dialog_top: app.dialog_top,
         height: 0,
         scrolled: app.scrolled,
+        row_keys: offered(app, true).collect(),
     };
     let row = |y: u16| {
         Rect {
@@ -269,7 +272,7 @@ impl Ui<'_> {
     fn keys(&mut self, app: &App, area: Rect, of_row: bool) {
         let mut x = area.x + 1;
         let rest = offered(app, false).filter(|_| !of_row);
-        for key in offered(app, true).chain(rest) {
+        for key in self.row_keys.clone().into_iter().chain(rest) {
             let short = match key.act {
                 Act::Back if app.page.is_none() => "clear",
                 Act::Open => match app.opens() {
@@ -312,7 +315,9 @@ impl Ui<'_> {
         detail: &[Line],
         row: impl Fn(usize, usize) -> (Span<'static>, Vec<Vec<Span<'static>>>),
     ) -> usize {
-        add_keys(app, &mut entries);
+        if !self.row_keys.is_empty() {
+            add_keys(app, &mut entries);
+        }
         let (height, need) = (usize::from(area.height), detail.len() + 1);
         let most = give_lines(&mut entries, height - need.min(height / 2), |i| {
             row(i, usize::MAX).1.len()
@@ -434,15 +439,16 @@ impl Ui<'_> {
 
     fn home(&mut self, app: &App, area: Rect) -> usize {
         let mut first = 0;
-        let panels = PANES.map(|pane| {
-            let panel = panel(app, pane, first, area.height.into());
-            first += panel.count.max(1);
+        let mut panels = PANES.map(|pane| {
+            let keys = !self.row_keys.is_empty();
+            let panel = panel(app, pane, first, keys);
+            first += panel.all.len().max(1);
             panel
         });
         if area.width < PANELS {
-            return self.stack(app, area, &panels);
+            return self.stack(app, area, &mut panels);
         }
-        let (left, right) = panels.split_at(2);
+        let (left, right) = panels.split_at_mut(2);
         let half = area.width / 2;
         let left_area = Rect {
             width: half - 1,
@@ -457,12 +463,15 @@ impl Ui<'_> {
     }
 
     /// Returns how far the panel with the selected row is scrolled, 0 with none.
-    fn stack(&mut self, app: &App, area: Rect, panels: &[Panel]) -> usize {
+    fn stack(&mut self, app: &App, area: Rect, panels: &mut [Panel]) -> usize {
         let heads = 2 * panels.len() - 1;
         let free = usize::from(area.height).saturating_sub(heads);
         let keys = |p: &Panel| usize::from(p.on.is_some_and(|(_, keys)| keys));
-        let one = |p: &Panel| p.rows.len().max(1) + keys(p);
+        let one = |p: &Panel| p.all.len().max(1) + keys(p);
         let spare = panels.iter().map(one).sum::<usize>() < free;
+        if spare {
+            panels.iter_mut().for_each(|p| p.show(app, 0, free));
+        }
         let whole = |p: &Panel| {
             if spare {
                 p.whole(area.width.into(), free) + keys(p)
@@ -473,19 +482,22 @@ impl Ui<'_> {
         let wants: Vec<_> = panels.iter().map(|p| [one(p), whole(p)]).collect();
         let given = by_turns(free, &wants);
         let (mut rows, mut top) = (area.rows(), 0);
-        for (panel, given) in panels.iter().zip(given) {
+        for (panel, given) in panels.iter_mut().zip(given) {
             let Some(head) = rows.next() else {
                 break;
             };
             let keys = keys(panel).min(given.saturating_sub(1));
             let room = given - keys;
             let from = panel.on.map_or(0, |(on, _)| {
-                let last = app.top[Tab::Home as usize].min(panel.count.saturating_sub(room));
+                let last = app.top[Tab::Home as usize].min(panel.all.len().saturating_sub(room));
                 last.min(on).max((on + 1).saturating_sub(room))
             });
             top += from;
-            self.panel_head(panel, head, panel.count - room.min(panel.count));
-            let lines = panel.lines(area.width.into(), room, from - panel.skipped);
+            if !spare {
+                panel.show(app, from, room);
+            }
+            self.panel_head(panel, head, panel.all.len().saturating_sub(room));
+            let lines = panel.lines(area.width.into(), room);
             for (at, lines) in (from..).zip(lines) {
                 let on = panel.on.is_some_and(|(on, _)| on == at);
                 let mut place = Rect { height: 0, ..area };
@@ -524,7 +536,7 @@ impl Ui<'_> {
             (n, opens) => format!("{n} more, {opens}"),
         };
         let name = Span::styled(format!(" {}", panel.name), BOLD);
-        let count = match panel.count {
+        let count = match panel.all.len() {
             0 => " ".into(),
             n => format!("  {n} "),
         };
@@ -1615,8 +1627,8 @@ impl Ui<'_> {
     }
 }
 
-fn panel(app: &App, pane: Pane, first: usize, most: usize) -> Panel {
-    let rows = app.pane(pane);
+fn panel(app: &App, pane: Pane, first: usize, keys: bool) -> Panel<'_> {
+    let all = app.pane(pane);
     let send = ". Press n to send work to the queue";
     let (name, opens, none) = match pane {
         Pane::Needs => (
@@ -1645,20 +1657,17 @@ fn panel(app: &App, pane: Pane, first: usize, most: usize) -> Panel {
         Pane::Merged => ("Merged today", "", none_of(app, "Nothing merged yet", "")),
         Pane::Machines => ("Machines and orchestrators", "", String::new()),
     };
-    let count = rows.len();
     let on = app.selected().checked_sub(first);
-    let on = on.filter(|on| *on < count.max(1));
-    let skipped = on.map_or(0, |on| on.saturating_sub(most));
-    let shown = rows.into_iter().skip(skipped).take(2 * most);
+    let on = on.filter(|on| *on < all.len().max(1));
     Panel {
+        pane,
         name,
         opens,
         none,
-        rows: shown.map(|r| panel_row(app, pane, r)).collect(),
-        skipped,
-        count,
+        all,
+        rows: Vec::new(),
         first,
-        on: on.map(|on| (on, offered(app, true).next().is_some())),
+        on: on.map(|on| (on, keys)),
     }
 }
 
@@ -1762,28 +1771,32 @@ fn account(app: &App, row: &Value) -> ((&'static str, Style), [String; 4]) {
     (mark, [name, says, resets, read])
 }
 
-impl Panel {
+impl Panel<'_> {
+    fn show(&mut self, app: &App, from: usize, room: usize) {
+        let shown = self.all.iter().skip(from).take(room);
+        self.rows = shown.map(|r| panel_row(app, self.pane, r)).collect();
+    }
+
     fn whole(&self, width: usize, room: usize) -> usize {
-        let rows = self.all(width, room, 0, |_| usize::MAX);
+        let rows = self.grid(width, room, |_| usize::MAX);
         rows.iter().map(Vec::len).sum()
     }
 
-    /// The lines of each row, of those in `rows` from `from` on.
-    fn lines(&self, width: usize, room: usize, from: usize) -> Vec<Vec<Vec<Span<'static>>>> {
-        if self.count >= room {
-            return self.all(width, room, from, |_| 1);
+    fn lines(&self, width: usize, room: usize) -> Vec<Vec<Vec<Span<'static>>>> {
+        if self.rows.len() >= room {
+            return self.grid(width, room, |_| 1);
         }
-        let whole = self.all(width, room, 0, |_| usize::MAX);
+        let whole = self.grid(width, room, |_| usize::MAX);
         let wants: Vec<_> = whole.iter().map(|row| [1, row.len()]).collect();
         let given = by_turns(room, &wants);
-        self.all(width, room, 0, |row| given[row])
+        self.grid(width, room, |row| given[row])
     }
 
-    fn all(
+    /// The lines of each row, or of the line that says there is none.
+    fn grid(
         &self,
         width: usize,
         room: usize,
-        from: usize,
         most: impl Fn(usize) -> usize,
     ) -> Vec<Vec<Vec<Span<'static>>>> {
         let none = [(" ".into(), ["", &self.none, "", ""].map(String::from))];
@@ -1818,8 +1831,7 @@ impl Panel {
             });
             marked.collect()
         };
-        let shown = rows.iter().enumerate().skip(from).take(room);
-        shown.map(row).collect()
+        rows.iter().take(room).enumerate().map(row).collect()
     }
 }
 
@@ -2352,9 +2364,7 @@ fn offered(app: &App, of_row: bool) -> impl Iterator<Item = &'static Key> {
 
 fn add_keys(app: &App, entries: &mut Vec<Entry>) {
     let selected = |e: &Entry| matches!(e, Entry::Row(i, _) if *i == app.selected());
-    if let Some(at) = entries.iter().position(selected)
-        && offered(app, true).next().is_some()
-    {
+    if let Some(at) = entries.iter().position(selected) {
         entries.insert(at + 1, Entry::Keys);
     }
 }

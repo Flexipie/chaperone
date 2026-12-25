@@ -519,7 +519,18 @@ impl App {
     }
 
     pub fn selected_row(&self) -> Option<(Pane, &Value)> {
-        self.placed(self.tab).get(self.selected()).copied()
+        let mut at = self.selected();
+        if self.tab != Tab::Home {
+            return self.placed(self.tab).get(at).copied();
+        }
+        for pane in PANES {
+            let rows = self.pane(pane);
+            if at < rows.len().max(1) {
+                return Some((pane, rows.get(at).copied().unwrap_or(&Value::Null)));
+            }
+            at -= rows.len().max(1);
+        }
+        None
     }
 
     /// Each page's selected row: its panel, its place there and what it is.
@@ -613,7 +624,7 @@ impl App {
 
     /// The lane whose page is open, else the selected one's.
     pub fn at(&self) -> Option<LaneId<'_>> {
-        let row = || lane_id(self.rows(self.tab).get(self.selected())?);
+        let row = || lane_id(self.selected_row()?.1);
         let page = self.page.as_ref().map(|(m, work)| (m.as_str(), *work));
         page.or_else(row)
     }
