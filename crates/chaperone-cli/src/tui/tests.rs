@@ -243,6 +243,7 @@ fn only_another_binary_in_its_place_is_news_and_it_stays_on_the_screen() {
     assert!(says(&mut app));
 }
 
+/// (case tiny)
 #[test]
 fn every_column_fits_80_and_a_tiny_screen_does_not_panic() {
     let title = "東京の住所を一行で表示する、とても長い題名です";
@@ -443,29 +444,29 @@ fn a_lane_behind_its_own_check_shows_as_working() {
     assert!(app.moves());
 }
 
+/// The page without the details, which stand under its last rule but one.
+fn list_of(rows: &[String]) -> String {
+    let rule = |r: &String| r.starts_with("──");
+    let body = &rows[2..rows.len() - 2];
+    let end = body.iter().position(rule).unwrap_or(body.len());
+    body[..end].join("\n")
+}
+
 #[test]
-fn a_long_inbox_row_takes_a_second_line_only_where_there_is_room() {
-    let long = |n: i64| question(n, &format!("{} end{n}", "word ".repeat(14)));
+fn a_long_inbox_row_takes_more_lines_only_where_there_is_room() {
+    let long = |n: i64| question(n, &format!("{} end{n}", "word ".repeat(30)));
     let mut app = app(vec![long(1), long(2)], vec![]);
-    let list = |rows: &[String]| {
-        rows.iter()
-            .map(|r| r.chars().take(66).collect())
-            .collect::<Vec<String>>()
-            .join("\n")
-    };
-    let tall = list(&screen(&mut app, 120, 30));
+    let tall = list_of(&screen(&mut app, 120, 30));
     assert!(tall.contains("end1") && tall.contains("end2"), "{tall}");
-    let short = list(&screen(&mut app, 120, 9));
-    assert!(short.contains("end1") && !short.contains("end2"), "{short}");
-    let full = list(&screen(&mut app, 120, 8));
-    assert!(!full.contains("end1") && full.contains("r#2"), "{full}");
-    let at = tall.lines().position(|r| r.contains("end2")).unwrap() as u16;
-    screen(&mut app, 120, 30);
+    let at = tall.lines().position(|r| r.contains("end2")).unwrap() as u16 + 2;
     let hit = app
         .hits
         .iter()
         .find(|(area, _)| area.contains((5, at).into()));
     assert_eq!(hit.map(|h| h.1), Some(Act::Row(1)));
+    let short = list_of(&screen(&mut app, 120, 12));
+    assert!(short.contains("r#1") && short.contains("r#2"), "{short}");
+    assert!(!short.contains("end") && short.contains('…'), "{short}");
 }
 
 #[test]
@@ -1660,7 +1661,7 @@ fn a_click_on_the_last_row_shows_its_keys_and_a_second_opens_it() {
     app.tab = Tab::Lanes;
     let click = |app: &mut App| {
         let (kind, modifiers) = (MouseEventKind::Down(MouseButton::Left), KeyModifiers::NONE);
-        let (column, row) = (5, 21);
+        let (column, row) = (5, 11);
         app.on(Event::Mouse(MouseEvent {
             kind,
             column,
@@ -1672,7 +1673,7 @@ fn a_click_on_the_last_row_shows_its_keys_and_a_second_opens_it() {
     screen(&mut app, 80, 24);
     let shown = click(&mut app);
     assert!(
-        app.selected() > 0 && shown[21].contains("↵ open"),
+        app.selected() > 0 && shown[11].contains("↵ open"),
         "{shown:#?}"
     );
     let lane = app.at().map(|(_, work)| work);
@@ -1793,4 +1794,104 @@ fn a_paused_machine_names_the_key_that_resumes_it_and_not_another() {
     press(&mut app, KeyCode::End);
     assert!(line(&mut app).contains("Paused, p resumes"));
     assert_eq!(press(&mut app, KeyCode::Char('p')), resume);
+}
+
+const LONG: &str = "the basket keeps what a customer put in it before the sign-in, on each device, \
+    and the page says so in words until the order is paid or the basket is a month old";
+
+fn words_in_order(shown: &str) -> bool {
+    let mut rest = shown;
+    LONG.split_whitespace().all(|word| {
+        let at = rest.find(word);
+        rest = at.map_or("", |at| &rest[at + word.len()..]);
+        at.is_some()
+    })
+}
+
+/// (case wraps-with-room)
+#[test]
+fn a_long_title_and_reason_wrap_whole_in_the_list_where_there_is_room() {
+    let mut waits = lane(2, "t", "idle");
+    waits["next_action"] = json!(format!("waiting: {LONG}"));
+    let mut lanes = app(vec![], vec![lane(1, LONG, "idle"), waits]);
+    lanes.tab = Tab::Lanes;
+    let mut queue = queue(vec![queued("o/r#1", Some(LONG)), queued("o/r#2", None)], 0);
+    let read = Read::Issues("o/r".into());
+    queue.found(read, listed(vec![issue(2, LONG)]));
+    for app in [&mut lanes, &mut queue] {
+        let list = list_of(&screen(app, 120, 45));
+        let (first, second) = list.split_at(list.find("#2").unwrap());
+        assert!(words_in_order(first) && words_in_order(second), "{list}");
+        assert!(!list.contains('…'), "{list}");
+    }
+}
+
+/// (case no-room) (case page-down) (case details-cut)
+#[test]
+fn a_full_list_keeps_one_line_a_row_beside_the_details_and_pages_by_what_it_shows() {
+    let long = |n| lane(n, &format!("n{n}n {LONG}"), "idle");
+    let mut app = app(vec![], (1..=40).map(long).collect());
+    app.tab = Tab::Lanes;
+    let shown = |app: &mut App| -> (Vec<i64>, String) {
+        let rows = screen(app, 80, 24);
+        let list = list_of(&rows);
+        let on = (1..=40).filter(|n| list.contains(&format!("n{n}n")));
+        (on.collect(), rows.join("\n"))
+    };
+    let (first, page) = shown(&mut app);
+    assert!(page.contains("r#1  n1n") && page.contains("or the basket is a month old"));
+    press(&mut app, KeyCode::PageDown);
+    let (second, _) = shown(&mut app);
+    assert!(
+        second[0] <= first[first.len() - 1] + 1,
+        "{first:?} {second:?}"
+    );
+    press(&mut app, KeyCode::End);
+    let (last, page) = shown(&mut app);
+    assert!(last.contains(&40) && page.contains("▌  ↵ open"), "{page}");
+    assert!(page.contains("r#40  n40n"), "{page}");
+
+    let mut held = long(1);
+    held["handoff"] = json!({"handoff": {"brief": {"goal": LONG.repeat(9)}}});
+    app.load(Ok(rows(vec![], vec![held])));
+    let (_, page) = shown(&mut app);
+    assert!(page.contains("↵ shows the rest"), "{page}");
+    let mut item = queued("o/r#1", None);
+    item["after"] = json!(vec!["o/r#7"; 40]);
+    let page = screen(&mut queue(vec![item], 0), 80, 24);
+    assert!(page[21].trim() == "…", "{page:#?}");
+}
+
+/// (case selected-lane-leaves)
+#[test]
+fn the_details_are_of_the_lane_now_selected_when_the_one_before_leaves() {
+    let with_goal = |n: i64| {
+        let mut lane = lane(n, "t", "idle");
+        lane["handoff"] = json!({"handoff": {"brief": {"goal": format!("goal {n}")}}});
+        lane
+    };
+    let mut app = app(vec![], vec![with_goal(1), with_goal(2)]);
+    app.tab = Tab::Lanes;
+    press(&mut app, KeyCode::End);
+    assert!(screen(&mut app, 80, 24).join("").contains("goal 2"));
+    app.load(Ok(rows(vec![], vec![with_goal(1)])));
+    let shown = screen(&mut app, 80, 24).join("");
+    assert!(
+        shown.contains("goal 1") && !shown.contains("goal 2"),
+        "{shown}"
+    );
+}
+
+/// (case failed-read)
+#[test]
+fn why_a_machine_was_not_read_again_is_whole_and_its_items_stay() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = two_machines(dir.path());
+    let read = || Read::State("server".into());
+    app.found(read(), Ok(vec![state(json!({}))]));
+    app.found(read(), Err(LONG.into()));
+    let shown = screen(&mut app, 80, 45).join("\n");
+    let (above, list) = shown.split_at(shown.find("ISSUE").unwrap());
+    assert!(above.contains("! ") && words_in_order(above), "{shown}");
+    assert!(list.contains("r#3"), "{shown}");
 }

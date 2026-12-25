@@ -18,7 +18,6 @@ use crate::lane::symbol;
 use crate::orchestrate::ago;
 
 const WIDE: u16 = 120;
-const PROSE: usize = 100;
 /// The room of `? all` in the footer, which is never left out.
 const HELP: u16 = 7;
 
@@ -28,6 +27,7 @@ struct Ui<'a> {
     mouse: Position,
     hits: Vec<(Rect, Act)>,
     dialog_top: usize,
+    height: usize,
 }
 
 const REPLACED: &str = "A newer chaperone is installed: q quits, then run chaperone again";
@@ -35,8 +35,8 @@ const REPLACED: &str = "A newer chaperone is installed: q quits, then run chaper
 enum Entry {
     Head(String, usize),
     Gap,
-    Row(usize),
-    SecondLine(usize),
+    /// A row of the page, and which of its lines.
+    Row(usize, usize),
     Keys,
 }
 
@@ -50,6 +50,7 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
         mouse: app.mouse,
         hits: Vec::new(),
         dialog_top: app.dialog_top,
+        height: 0,
     };
     let row = |y: u16| {
         Rect {
@@ -72,6 +73,7 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
         body.height = body.height.saturating_sub(1);
     }
     let body = body.intersection(area);
+    ui.height = body.height.into();
     let last = area.height.saturating_sub(1);
     let (mut top, mut page_top) = (app.top, app.page_top);
     if app.data.is_none() {
@@ -109,9 +111,10 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
         ui.buf.set_style(area, DIM);
         cursor = ui.dialog(app, dialog, area);
     }
+    let height = ui.height;
     (app.dialog_top, app.hits) = (ui.dialog_top, ui.hits);
     (app.top, app.page_top) = (top, page_top);
-    (app.follow, app.height) = (false, body.height.into());
+    (app.follow, app.height) = (false, height);
     if let Some(at) = cursor {
         frame.set_cursor_position(at);
     }
@@ -134,17 +137,11 @@ impl Ui<'_> {
     }
 
     fn middle(&mut self, area: Rect, text: &str) {
-        let y = area.y + area.height / 3;
-        let line = Line::from(cut(&clean(text), area.width.into()));
-        line.alignment(Alignment::Center).render(
-            Rect {
-                y,
-                height: 1,
-                ..area
-            }
-            .intersection(area),
-            self.buf,
-        );
+        let rows = area.rows().skip(usize::from(area.height) / 3);
+        for (line, row) in wrap(&clean(text), area.width.into()).into_iter().zip(rows) {
+            let line = Line::from(line).alignment(Alignment::Center);
+            line.render(row, self.buf);
+        }
     }
 
     fn rule(&mut self, area: Rect) {
@@ -276,25 +273,48 @@ impl Ui<'_> {
         }
     }
 
+    /// A list, and under it what is known of its selected row. The details get
+    /// what the list leaves empty, at least half when they need it, and the
+    /// rows as many lines as then fit for all of them.
     fn list(
         &mut self,
         app: &App,
         area: Rect,
-        entries: &[Entry],
-        row: impl Fn(usize, usize, bool) -> Vec<Span<'static>>,
+        mut entries: Vec<Entry>,
+        detail: &[Line],
+        row: impl Fn(usize, usize) -> (Span<'static>, Vec<Vec<Span<'static>>>),
     ) -> usize {
+        add_keys(app, &mut entries);
+        let (height, need) = (usize::from(area.height), detail.len() + 1);
+        let most = give_lines(&mut entries, height - need.min(height / 2), |i| {
+            row(i, usize::MAX).1.len()
+        });
+        let left = height.saturating_sub(entries.len());
+        let most_under = left.max(height / 2);
+        let under = if most_under < 3 {
+            0
+        } else {
+            need.min(most_under)
+        };
+        let list = entries.len().min(height - under);
+        self.details(app, area, list, detail);
+        let area = Rect {
+            height: list as u16,
+            ..area
+        };
+        self.height = list;
         let height = usize::from(area.height);
         let mut top = app.top[app.tab as usize].min(entries.len().saturating_sub(height));
         let at = entries
             .iter()
-            .position(|e| matches!(e, Entry::Row(i) if *i == app.selected()));
+            .position(|e| matches!(e, Entry::Row(i, 0) if *i == app.selected()));
         if let Some(at) = at.filter(|_| app.follow) {
             let from = if at > 0 && matches!(entries[at - 1], Entry::Head(..)) {
                 at - 1
             } else {
                 at
             };
-            let end = at + tall(entries, at);
+            let end = at + tall(&entries, at);
             top = top.min(from).max(end.saturating_sub(height)).min(at);
         }
         let more = entries.len() > height;
@@ -318,17 +338,19 @@ impl Ui<'_> {
                     let name = Span::styled(format!(" {}", clean(name)), BOLD);
                     self.line(place, vec![name, Span::raw(format!("  {n}"))]);
                 }
-                Entry::Row(i) | Entry::SecondLine(i) => {
+                Entry::Row(i, line) => {
                     let on = *i == app.selected();
-                    let second = matches!(entry, Entry::SecondLine(_));
+                    let (symbol, lines) = row(*i, most);
                     let mut spans = vec![if on { "▌".fg(ACCENT) } else { " ".into() }];
-                    spans.extend(row(*i, usize::from(place.width).saturating_sub(2), second));
+                    spans.push(if *line == 0 { symbol } else { " ".into() });
+                    spans.push(" ".into());
+                    spans.extend(lines.into_iter().nth(*line).unwrap_or_default());
                     self.line(place, spans);
-                    if second {
+                    if *line > 0 {
                         continue;
                     }
                     let both = Rect {
-                        height: tall(entries, n) as u16,
+                        height: tall(&entries, n) as u16,
                         ..place
                     }
                     .intersection(area);
@@ -348,6 +370,31 @@ impl Ui<'_> {
             }
         }
         top
+    }
+
+    fn details(&mut self, app: &App, area: Rect, from: usize, lines: &[Line]) {
+        let mut rows = area.rows().skip(from);
+        let Some(rule) = rows.next() else {
+            return;
+        };
+        self.rule(rule);
+        let room = usize::from(area.height) - from - 1;
+        for (n, (line, row)) in lines.iter().zip(rows).enumerate() {
+            let row = Rect {
+                x: row.x + 1,
+                width: row.width.saturating_sub(2),
+                ..row
+            };
+            if n + 1 == room && lines.len() > room {
+                let rest = match app.at() {
+                    Some(_) => "↵ shows the rest",
+                    None => "…",
+                };
+                self.line(row, vec![rest.into()]);
+            } else {
+                self.buf.set_line(row.x, row.y, line, row.width);
+            }
+        }
     }
 
     fn inbox(&mut self, app: &App, area: Rect) -> usize {
@@ -370,92 +417,20 @@ impl Ui<'_> {
             area.y += 2;
             area.height = area.height.saturating_sub(2);
         }
-        let mut entries = grouped(&rows, |r| group(r).to_string());
-        add_keys(app, &mut entries);
-        let key = rows
-            .iter()
-            .map(|r| key_at(app, r).chars().count())
-            .max()
-            .unwrap_or(0)
-            .min(22);
-        let (mut list, mut detail) = (area, area);
-        let mut lines;
-        let mut room = usize::from(area.height);
-        if area.width >= WIDE {
-            list.width = area.width * 11 / 20;
-            detail.x += list.width + 2;
-            detail.width -= list.width + 3;
-            lines = self.item(app, rows[app.selected()], detail.width.into());
-            two_lines(
-                &mut entries,
-                &rows,
-                app.selected(),
-                usize::from(list.width).saturating_sub(key + 11),
-                room,
-            );
-            for y in area.rows() {
-                let bar = Span::styled("│", self.theme.border());
-                self.line(
-                    Rect {
-                        x: list.right(),
-                        width: 1,
-                        ..y
-                    },
-                    vec![bar],
-                );
-            }
-        } else {
-            detail.x += 1;
-            detail.width = detail.width.saturating_sub(2);
-            lines = self.item(app, rows[app.selected()], detail.width.into());
-            room -= (lines.len() + 1).min(room / 2);
-            two_lines(
-                &mut entries,
-                &rows,
-                app.selected(),
-                usize::from(area.width).saturating_sub(key + 11),
-                room,
-            );
-            let left = area.height.saturating_sub(entries.len() as u16);
-            let most = left.clamp(area.height / 3, area.height / 2);
-            let height = (lines.len() as u16 + 1).min(most);
-            list.height -= height;
-            self.rule(Rect {
-                y: list.bottom(),
-                height: height.min(1),
-                ..area
-            });
-            detail.y = list.bottom() + 1;
-            detail.height = height.saturating_sub(1);
-            if lines.len() > detail.height.into() && detail.height > 0 {
-                lines.truncate(usize::from(detail.height) - 1);
-                lines.push(Line::raw("↵ shows the rest"));
-            }
-        }
-        self.text(detail, &lines, 0);
-
-        self.list(app, list, &entries, |i, width, second| {
+        let entries = grouped(&rows, |r| group(r).to_string());
+        let width = usize::from(area.width);
+        let keys = rows.iter().map(|r| key_at(app, r).chars().count());
+        let key = keys.max().unwrap_or(0).min((width / 4).max(22)) + 2;
+        let detail = self.item(app, rows[app.selected()], width.saturating_sub(2));
+        self.list(app, area, entries, &detail, |i, most| {
             let row = rows[i];
             let (symbol, color) = state(Some(row), None, app.frame);
-            let width_of_text = width.saturating_sub(key + 9);
-            let tall = entries
-                .iter()
-                .any(|e| matches!(e, Entry::SecondLine(n) if *n == i));
-            let text = clean(asks(row));
-            let mut parts = wrap(&text, width_of_text).into_iter();
-            let first = parts.next().unwrap_or_default();
-            if second {
-                let rest = parts.collect::<Vec<_>>().join(" ");
-                let indent = Span::raw(" ".repeat(key + 4));
-                return vec![indent, cell(&rest, width_of_text, Style::new())];
-            }
-            let text = if tall { first } else { text };
-            vec![
-                Span::styled(format!("{symbol} "), color),
-                cell(&key_at(app, row), key + 2, Style::new()),
-                cell(&text, width_of_text, Style::new()),
-                last(&since(app, row), 5),
-            ]
+            let columns = [
+                (&*key_at(app, row), key, 1),
+                (asks(row), width.saturating_sub(key + 9), most),
+                (&*format!("{:>5}", since(app, row)), 7, 1),
+            ];
+            (Span::styled(symbol, color), grid(&columns, 2))
         })
     }
 
@@ -533,6 +508,40 @@ impl Ui<'_> {
         out.0
     }
 
+    fn lane_item(&self, app: &App, lane: &Value, width: usize) -> Vec<Line<'static>> {
+        let mut out = Prose::new(width);
+        let waiting = lane_id(lane).and_then(|l| app.waiting(l));
+        match waiting {
+            Some(row) => out.0 = self.item(app, row, width),
+            None => {
+                out.field("Lane", &format!("{}  {}", key(lane), str(lane, "title")));
+                out.field("Waits for", &waits_for(lane, None));
+            }
+        }
+        let last = age(str(lane, "last_activity_at"));
+        out.field("Step", &format!("{}, last active {last}", step(lane)));
+        if waiting.is_none_or(|w| w["group"] != "ready") {
+            out.field("PR", str(lane, "pr"));
+        }
+        let runs = [
+            &*model(lane),
+            str(lane, "account"),
+            app.machine_of(lane),
+            str(lane, "branch"),
+        ];
+        let runs: Vec<&str> = runs.into_iter().filter(|r| !r.is_empty()).collect();
+        out.field("Runs on", &runs.join(", "));
+        let handoff = &lane["handoff"]["handoff"];
+        out.field("Goal", str(&handoff["brief"], "goal"));
+        let said = str(handoff, "summary");
+        if !said.is_empty() {
+            let at = age(str(&lane["handoff"], "created_at"));
+            out.field("Handed off", &format!("{at}: {said}"));
+        }
+        out.list("Decisions", &handoff["brief"]["decisions"]);
+        out.0
+    }
+
     fn lanes(&mut self, app: &App, area: Rect) -> usize {
         let rows = app.rows(Tab::Lanes);
         if rows.is_empty() {
@@ -550,43 +559,44 @@ impl Ui<'_> {
             widths.max().unwrap_or(0).clamp(min, max) + gap
         };
         let key = widest(4, 12, &|r| lane_key(r).to_string());
-        let (model_w, account) = (widest(5, if gap == 2 { 18 } else { 10 }, &model), 8 + gap);
         let name_w = match area.width {
-            160.. => 18,
-            WIDE.. => 12,
+            160.. => 24,
+            WIDE.. => 18,
             _ => 7,
         };
+        let (model_w, account) = (
+            widest(5, name_w.max(10), &model),
+            widest(8, name_w.max(8), &|r| str(r, "account").into()),
+        );
         let machine = widest(7, name_w, &|r| app.machine_of(r).to_string());
         let (step_w, age_w, tokens) = (8 + gap, 4 + gap, 6);
         let fixed = key + step_w + age_w + model_w + account + machine + tokens + 2;
         let free = (usize::from(area.width).saturating_sub(fixed + 3)).max(4);
         let waiting = |r: &Value| app.waiting(lane_id(r)?);
-        let titles = widest(5, free.max(5), &|r| str(r, "title").to_string());
         let any_waits = rows.iter().any(|r| !waits_for(r, waiting(r)).is_empty());
-        let title = if free > 60 && any_waits {
-            titles.min(free * 3 / 5)
+        let title = if free > 40 && any_waits {
+            let titles = widest(5, free, &|r| str(r, "title").to_string());
+            let waits = widest(9, free, &|r| waits_for(r, waiting(r)));
+            share(free, titles, waits)
         } else {
             free
         };
-        let next = free - title;
-        let columns = |lane: [&str; 9]| {
-            let mut spans = vec![
-                cell(lane[0], key, Style::new()),
-                cell(lane[1], title - gap.min(title), Style::new()),
-                Span::raw(" ".repeat(gap)),
+        let columns = |lane: [&str; 9], most: usize| {
+            let widths = [
+                (key, 1),
+                (title, most),
+                (free - title, most),
+                (step_w, 1),
+                (age_w, 1),
+                (model_w, 1),
+                (account, 1),
+                (machine, 1),
+                (tokens + gap, 1),
             ];
-            if next > 0 {
-                spans.push(cell(lane[2], next - gap, Style::new()));
-                spans.push(Span::raw(" ".repeat(gap)));
-            }
-            let rest = [step_w, age_w, model_w, account, machine];
-            spans.extend(
-                rest.iter()
-                    .zip(&lane[3..])
-                    .map(|(w, t)| cell(t, *w, Style::new())),
-            );
-            spans.push(last(lane[8], tokens));
-            spans
+            let cells: Vec<_> = (lane.iter().zip(widths))
+                .map(|(text, (width, most))| (*text, width, most))
+                .collect();
+            grid(&cells, gap)
         };
         let names = [
             "LANE",
@@ -600,16 +610,21 @@ impl Ui<'_> {
             "TOKENS",
         ];
         let mut head = vec![Span::raw("   ")];
-        head.extend(columns(names).into_iter().map(Stylize::bold));
+        let named = columns(names, 1).into_iter().flatten();
+        head.extend(named.map(Stylize::bold));
         self.line(area.rows().next().unwrap_or(area), head);
         let list = Rect {
             y: area.y + 1,
             height: area.height.saturating_sub(1),
             ..area
         };
-        let mut entries = grouped(&rows, |r| repo_name(r).to_string());
-        add_keys(app, &mut entries);
-        self.list(app, list, &entries, |i, _, _| {
+        let entries = grouped(&rows, |r| repo_name(r).to_string());
+        let detail = self.lane_item(
+            app,
+            rows[app.selected()],
+            usize::from(area.width).saturating_sub(2),
+        );
+        self.list(app, list, entries, &detail, |i, most| {
             let row = rows[i];
             let waiting = waiting(row);
             let (symbol, color) = state(waiting, Some(row), app.frame);
@@ -620,23 +635,38 @@ impl Ui<'_> {
                     s.to_string()
                 }
             };
-            let mut spans = vec![Span::styled(format!("{symbol} "), color)];
-            spans.extend(columns([
-                lane_key(row),
-                str(row, "title"),
-                &waits_for(row, waiting),
-                &step(row),
-                &age(str(row, "last_activity_at")),
-                &or(&model(row)),
-                &or(str(row, "account")),
-                &cut(app.machine_of(row), machine - gap),
-                &row["tokens"].as_i64().map_or("-".into(), count),
-            ]));
-            spans
+            let waits = if title < free {
+                waits_for(row, waiting)
+            } else {
+                String::new()
+            };
+            let tokens = row["tokens"].as_i64().map_or("-".into(), count);
+            let columns = columns(
+                [
+                    lane_key(row),
+                    str(row, "title"),
+                    &waits,
+                    &step(row),
+                    &age(str(row, "last_activity_at")),
+                    &or(&model(row)),
+                    &or(str(row, "account")),
+                    app.machine_of(row),
+                    &format!("{tokens:>6}"),
+                ],
+                most,
+            );
+            (Span::styled(symbol, color), columns)
         })
     }
 
-    fn queue_state(&mut self, app: &App, machine: &str, name: usize, area: Rect) {
+    fn queue_state(
+        &mut self,
+        app: &App,
+        machine: &str,
+        name: usize,
+        area: Rect,
+        most: usize,
+    ) -> u16 {
         let queue = app.state(machine);
         let lanes = queue["running"].as_array().map_or(&[][..], Vec::as_slice);
         let works = |r: &&Value| r["waits_for_merge"] != true;
@@ -685,17 +715,17 @@ impl Ui<'_> {
             limits += &format!("   {name} {} of {n}", here.count());
         }
         let width = usize::from(area.width).saturating_sub(4 + name);
-        let text = cut(&clean(&text), width);
-        let left = width.saturating_sub(Span::raw(text.as_str()).width());
-        let spans = vec![
-            " ".into(),
-            cell(app.machine_name(machine), name, BOLD),
-            symbol,
-            " ".into(),
-            Span::raw(text),
-            Span::raw(cut(&limits, left)),
-        ];
-        self.line(area, spans);
+        let lines = lines(&(text + &limits), width, most);
+        for (n, (line, row)) in lines.iter().zip(area.rows()).enumerate() {
+            let (machine, symbol) = match n {
+                0 => (app.machine_name(machine), symbol.clone()),
+                _ => ("", " ".into()),
+            };
+            let machine = cell(machine, name, BOLD);
+            let line = Span::raw(line.clone());
+            self.line(row, vec![" ".into(), machine, symbol, " ".into(), line]);
+        }
+        lines.len() as u16
     }
 
     fn queue(&mut self, app: &App, area: Rect) -> usize {
@@ -705,10 +735,17 @@ impl Ui<'_> {
             1 => 0,
             _ => widths.max().unwrap_or(0) + 2,
         };
-        for (machine, row) in machines.iter().zip(area.rows()) {
-            self.queue_state(app, machine, name, row);
+        let most = (usize::from(area.height) / 4 / machines.len()).max(1);
+        let mut above = 0;
+        for machine in &machines {
+            let below = Rect {
+                y: area.y + above,
+                height: area.height.saturating_sub(above),
+                ..area
+            };
+            above += self.queue_state(app, machine, name, below.intersection(area), most);
         }
-        let above = machines.len() as u16 + 1;
+        above += 1;
 
         let rows = app.rows(Tab::Queue);
         let mut list = Rect {
@@ -732,38 +769,23 @@ impl Ui<'_> {
             1 + same.take_while(|i| i["key"] != row["key"]).count()
         };
         let item = rows[app.selected()];
-        if list.height >= 12 {
-            let mut out = Prose::new(usize::from(area.width).saturating_sub(2).min(PROSE));
-            out.strong(
-                "Item",
-                &format!("{}  {}", str(item, "key"), app.title(str(item, "key"))),
-            );
-            out.field("Waits for", waits_in_queue(item));
-            let level = app.level(str(item, "repo"), str(item, "machine"));
-            let level = level.map_or("its level was not read yet", Level::name);
-            out.field("Repo", &format!("{}, {level}", str(item, "repo")));
-            if let Some(secs) = item["age_secs"].as_u64() {
-                let text = format!("{}, read {} ago", str(item, "machine"), span(secs));
-                out.field("Machine", &text);
-            }
-            out.list("After", &item["after"]);
-            out.field("Spec", str(item, "spec"));
-            out.field("Agent", str(item, "agent"));
-            let height = (out.0.len() as u16 + 1).min(list.height / 2);
-            list.height -= height;
-            self.rule(Rect {
-                y: list.bottom(),
-                height: 1,
-                ..area
-            });
-            let detail = Rect {
-                x: area.x + 1,
-                y: list.bottom() + 1,
-                width: area.width.saturating_sub(2),
-                height: height - 1,
-            };
-            self.text(detail, &out.0, 0);
+        let mut out = Prose::new(usize::from(area.width).saturating_sub(2));
+        out.strong(
+            "Item",
+            &format!("{}  {}", str(item, "key"), app.title(str(item, "key"))),
+        );
+        out.field("Waits for", waits_in_queue(item));
+        let level = app.level(str(item, "repo"), str(item, "machine"));
+        let level = level.map_or("its level was not read yet", Level::name);
+        out.field("Repo", &format!("{}, {level}", str(item, "repo")));
+        if let Some(secs) = item["age_secs"].as_u64() {
+            let text = format!("{}, read {} ago", str(item, "machine"), span(secs));
+            out.field("Machine", &text);
         }
+        out.field("Label", str(item, "label"));
+        out.list("After", &item["after"]);
+        out.field("Spec", str(item, "spec"));
+        out.field("Agent", str(item, "agent"));
 
         let gap = if area.width >= WIDE { 2 } else { 1 };
         let widest = |max: usize, name: &str, text: &dyn Fn(&Value) -> String| {
@@ -773,67 +795,75 @@ impl Ui<'_> {
                 n => n.clamp(name.len().min(max), max) + gap,
             }
         };
-        let key = widest(if gap == 2 { 26 } else { 18 }, "ISSUE", &key_of);
+        let wide = usize::from(area.width) / 5;
+        let key = widest(wide.max(18), "ISSUE", &key_of);
         let label = widest(if gap == 2 { 20 } else { 10 }, "LABEL", &|r| {
             str(r, "label").into()
         });
         let place = 2 + gap;
         let free = usize::from(area.width).saturating_sub(place + key + label + 5 + 5);
-        let titles = widest(free * 3 / 5, "TITLE", &|r| app.title(str(r, "key")).into());
+        let waits = |r: &Value| {
+            let (repo, waits) = (str(r, "repo"), waits_in_queue(r));
+            let owner = &repo[..repo.find('/').map_or(0, |at| at + 1)];
+            waits.strip_prefix(owner).unwrap_or(waits).to_string()
+        };
+        let titles = widest(free, "TITLE", &|r| app.title(str(r, "key")).into());
+        let titles = share(free, titles, widest(free, "WAITS FOR", &waits));
         let why = free.saturating_sub(titles);
-        let columns = |c: [&str; 6]| {
-            let number = format!("{:>2}{}", c[0], " ".repeat(gap));
-            vec![
-                Span::raw(number),
-                fit(c[1], key, gap, Style::new()),
-                fit(c[2], titles, gap, Style::new()),
-                fit(c[3], label, gap, Style::new()),
-                cell(c[4], why, Style::new()),
-                last(c[5], 5),
-            ]
+        let columns = |c: [&str; 6], most: usize| {
+            let (number, added) = (format!("{:>2}", c[0]), format!("{:>5}", c[5]));
+            let cells = [
+                (&*number, place, 1),
+                (c[1], key, 1),
+                (c[2], titles, most),
+                (c[3], label, most),
+                (c[4], why, most),
+                (&*added, 5 + gap, 1),
+            ];
+            grid(&cells, gap)
         };
         let mut head = vec![Span::raw("   ")];
         let names = ["#", "ISSUE", "TITLE", "LABEL", "WAITS FOR", "ADDED"];
-        head.extend(columns(names).into_iter().map(Stylize::bold));
+        let named = columns(names, 1).into_iter().flatten();
+        head.extend(named.map(Stylize::bold));
         self.line(list.rows().next().unwrap_or(list), head);
         list.y += 1;
         list.height = list.height.saturating_sub(1);
         let one = machines.len() == 1 && rows.iter().all(|r| str(r, "machine") == app.machine);
-        let mut entries = match one {
-            true => (0..rows.len()).map(Entry::Row).collect(),
+        let entries = match one {
+            true => (0..rows.len()).map(|i| Entry::Row(i, 0)).collect(),
             false => grouped(&rows, |r| match r["age_secs"].as_u64() {
                 Some(secs) => format!("{}, read {} ago", str(r, "machine"), span(secs)),
                 None => app.machine_of(r).to_string(),
             }),
         };
-        add_keys(app, &mut entries);
-        self.list(app, list, &entries, |i, _, _| {
+        self.list(app, list, entries, &out.0, |i, most| {
             let row = rows[i];
             let (symbol, color) = queue_state(row);
-            let (repo, waits) = (str(row, "repo"), waits_in_queue(row));
-            let owner = &repo[..repo.find('/').map_or(0, |at| at + 1)];
-            let mut spans = vec![Span::styled(format!("{symbol} "), color)];
-            spans.extend(columns([
-                &order(row).to_string(),
-                &key_of(row),
-                app.title(str(row, "key")),
-                str(row, "label"),
-                waits.strip_prefix(owner).unwrap_or(waits),
-                &age(str(row, "added_at")),
-            ]));
-            spans
+            let columns = columns(
+                [
+                    &order(row).to_string(),
+                    &key_of(row),
+                    app.title(str(row, "key")),
+                    str(row, "label"),
+                    &waits(row),
+                    &age(str(row, "added_at")),
+                ],
+                most,
+            );
+            (Span::styled(symbol, color), columns)
         })
     }
 
     fn usage(&mut self, app: &App, area: Rect) -> usize {
         let reading = app.reading_plans();
-        let said = match (&app.plans_error, reading) {
-            (Some(why), _) => vec![" ! ".fg(BAD), Span::raw(why.clone())],
-            (None, true) => vec![
-                format!(" {} ", spinner(app.frame)).fg(ACCENT),
-                Span::raw("Asking every account what is left"),
-            ],
-            (None, false) => vec![Span::raw("   What is left on each account")],
+        let (mark, said) = match (&app.plans_error, reading) {
+            (Some(why), _) => ("!".fg(BAD), why.as_str()),
+            (None, true) => (
+                spinner(app.frame).fg(ACCENT),
+                "Asking every account what is left",
+            ),
+            (None, false) => (" ".into(), "What is left on each account"),
         };
         let width = usize::from(area.width);
         let mut out = Vec::new();
@@ -847,12 +877,20 @@ impl Ui<'_> {
         let widest = |min: usize, max: usize, widths: &mut dyn Iterator<Item = usize>| {
             widths.max().unwrap_or(0).clamp(min, max)
         };
-        let names = widest(8, 24, &mut accounts.iter().map(|r| name(r).chars().count()));
+        let names = widest(
+            8,
+            24.max(width / 5),
+            &mut accounts.iter().map(|r| name(r).chars().count()),
+        );
         let windows = |r: &Value| r["windows"].as_array().cloned().unwrap_or_default();
         let all = accounts.iter().flat_map(windows);
-        let window_w = widest(4, 16, &mut all.map(|w| str(&w, "name").chars().count()));
+        let window_w = widest(
+            4,
+            16.max(width / 8),
+            &mut all.map(|w| str(&w, "name").chars().count()),
+        );
         // A symbol, the percentage, the reset and the gaps between them.
-        let bar_w = width.saturating_sub(names + window_w + 33).clamp(4, 48);
+        let bar_w = width.saturating_sub(names + window_w + 33).max(4);
         for row in accounts {
             if !out.is_empty() {
                 out.push(Line::default());
@@ -928,18 +966,28 @@ impl Ui<'_> {
                     ]));
                 }
             }
-            let notes = Span::raw(cut(&notes.join(", "), room));
-            out.push(Line::from(vec!["   ".into(), first, "  ".into(), notes]));
+            for line in wrap(&notes.join(", "), room) {
+                let first = std::mem::replace(&mut first, Span::raw(" ".repeat(names)));
+                out.push(Line::from(vec![
+                    "   ".into(),
+                    first,
+                    "  ".into(),
+                    line.into(),
+                ]));
+            }
+        }
+        let mut head = Prose::new(width.saturating_sub(2));
+        head.point(mark, said, Style::new());
+        let above = head.0.len() as u16 + 1;
+        for (line, row) in head.0.into_iter().zip(area.rows()) {
+            self.line(row, [vec![" ".into()], line.spans].concat());
         }
         let body = Rect {
-            y: area.y + 2,
-            height: area.height.saturating_sub(2),
+            y: area.y + above,
+            height: area.height.saturating_sub(above),
             ..area
         }
         .intersection(area);
-        let said = said.into_iter();
-        let said = said.map(|s| Span::styled(cut(&clean(&s.content), width), s.style));
-        self.line(area.rows().next().unwrap_or(area), said.collect());
         if app.plans.as_ref().is_some_and(Vec::is_empty) {
             self.middle(body, "plans.toml lists no account");
         }
@@ -996,7 +1044,7 @@ impl Ui<'_> {
                 ..body
             });
         }
-        let width = usize::from(body.width).saturating_sub(1).min(PROSE);
+        let width = usize::from(body.width).saturating_sub(1);
         let mut out = Prose::new(width);
         if side.is_none() {
             out.field("Read", &read);
@@ -1834,27 +1882,29 @@ fn group(row: &Value) -> &'static str {
     }
 }
 
-/// Gives each inbox row whose text is wider than `width` a second line when
-/// all of them fit in `room` lines, else the selected one when it does.
-fn two_lines(
-    entries: &mut Vec<Entry>,
-    rows: &[&Value],
-    selected: usize,
-    width: usize,
-    room: usize,
-) {
-    let long = |i: usize| Span::raw(clean(asks(rows[i]))).width() > width;
-    let all = (0..rows.len()).filter(|i| long(*i)).count();
-    let all_fit = entries.len() + all <= room;
-    let one_fits = entries.len() < room;
+/// Gives each row up to as many lines, of those `needs` says it has, as fit in
+/// `room` for all of them. Returns the most a row may have.
+fn give_lines(entries: &mut Vec<Entry>, room: usize, needs: impl Fn(usize) -> usize) -> usize {
+    let free = room.saturating_sub(entries.len());
+    if free == 0 {
+        return 1;
+    }
+    let need = |e: &Entry| match e {
+        Entry::Row(i, _) => needs(*i),
+        _ => 1,
+    };
+    let needs: Vec<usize> = entries.iter().map(need).collect();
+    let more = |most: usize| needs.iter().map(|n| n.min(&most) - 1).sum::<usize>();
+    let widest = needs.iter().copied().max().unwrap_or(1);
+    let most = (2..=widest).rev().find(|most| more(*most) <= free);
+    let most = most.unwrap_or(1);
     for at in (0..entries.len()).rev() {
-        if let Entry::Row(i) = entries[at]
-            && long(i)
-            && (all_fit || (one_fits && i == selected))
-        {
-            entries.insert(at + 1, Entry::SecondLine(i));
+        if let Entry::Row(i, _) = entries[at] {
+            let rest = (1..needs[at].min(most)).map(|line| Entry::Row(i, line));
+            entries.splice(at + 1..at + 1, rest);
         }
     }
+    most
 }
 
 fn asks(row: &Value) -> &str {
@@ -1883,7 +1933,7 @@ fn offered(app: &App, of_row: bool) -> impl Iterator<Item = &'static Key> {
 }
 
 fn add_keys(app: &App, entries: &mut Vec<Entry>) {
-    let selected = |e: &Entry| matches!(e, Entry::Row(i) if *i == app.selected());
+    let selected = |e: &Entry| matches!(e, Entry::Row(i, _) if *i == app.selected());
     if let Some(at) = entries.iter().position(selected)
         && offered(app, true).next().is_some()
     {
@@ -1894,7 +1944,7 @@ fn add_keys(app: &App, entries: &mut Vec<Entry>) {
 fn tall(entries: &[Entry], at: usize) -> usize {
     let more = entries[at + 1..].iter();
     1 + more
-        .take_while(|e| matches!(e, Entry::SecondLine(_) | Entry::Keys))
+        .take_while(|e| matches!(e, Entry::Row(_, 1..) | Entry::Keys))
         .count()
 }
 
@@ -1906,7 +1956,7 @@ fn grouped(rows: &[&Value], name: impl Fn(&Value) -> String) -> Vec<Entry> {
             entries.push(Entry::Gap);
         }
         entries.push(Entry::Head(name(same[0]), same.len()));
-        entries.extend((at..at + same.len()).map(Entry::Row));
+        entries.extend((at..at + same.len()).map(|i| Entry::Row(i, 0)));
         at += same.len();
     }
     entries
@@ -2030,8 +2080,43 @@ fn fit(text: &str, width: usize, gap: usize, style: Style) -> Span<'static> {
     column
 }
 
-fn last(text: &str, width: usize) -> Span<'static> {
-    Span::raw(format!("{text:>width$}"))
+/// `text` in at most `most` lines, the last one cut when it needs more.
+fn lines(text: &str, width: usize, most: usize) -> Vec<String> {
+    let text = clean(text);
+    let mut lines = match most {
+        1 => vec![text],
+        _ => wrap(&text, width),
+    };
+    if lines.len() > most {
+        let rest = lines.split_off(most - 1).join(" ");
+        lines.push(rest);
+    }
+    lines.iter().map(|line| cut(line, width)).collect()
+}
+
+/// A row of columns, each a text, its width with the `gap` after it, and the
+/// most lines it may take.
+fn grid(columns: &[(&str, usize, usize)], gap: usize) -> Vec<Vec<Span<'static>>> {
+    let columns = columns.iter().map(|(text, width, most)| {
+        let lines = lines(text, width.saturating_sub(gap), *most);
+        (lines, *width)
+    });
+    let columns: Vec<_> = columns.collect();
+    let tall = columns.iter().map(|c| c.0.len()).max().unwrap_or(1);
+    let line = |n: usize| {
+        let of = |(lines, width): &(Vec<String>, usize)| {
+            let text = lines.get(n).map_or("", String::as_str);
+            fit(text, *width, gap, Style::new())
+        };
+        columns.iter().map(of).collect()
+    };
+    (0..tall).map(line).collect()
+}
+
+/// The part of `free` for the first of two columns that want `first` and
+/// `second`: what the second leaves, at least three fifths.
+fn share(free: usize, first: usize, second: usize) -> usize {
+    first.min((free * 3 / 5).max(free.saturating_sub(second)))
 }
 
 fn wrap(text: &str, width: usize) -> Vec<String> {
