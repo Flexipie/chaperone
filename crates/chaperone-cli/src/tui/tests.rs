@@ -1115,7 +1115,8 @@ fn another_machines_lane_opens_merges_and_shows_its_terminal() {
     let dir = tempfile::tempdir().unwrap();
     let mut app = two_machines(dir.path());
     let mut held = lane(1, "t", "idle");
-    held["handoff"] = json!({"handoff": {"commit": "abc1234def"}});
+    held["handoff"] =
+        json!({"handoff": {"summary": "all of it is pushed", "commit": "abc1234def"}});
     app.load(Ok(Snapshot {
         inbox: vec![on("server", ready(1)), on("laptop", question(1, "near?"))],
         lanes: vec![
@@ -1155,7 +1156,11 @@ fn another_machines_lane_opens_merges_and_shows_its_terminal() {
     app.found(read.clone(), Ok(vec![story]));
     app.found(read, Err("server did not answer: no route".into()));
     let page = shown(&mut app);
-    for part in ["work 1 on server  distant", "under 1m ago, then server did"] {
+    for part in [
+        "work 1 on server  distant",
+        "under 1m ago, then server did",
+        "all of it is pushed",
+    ] {
         assert!(page.contains(part), "no {part}: {page}");
     }
     assert!(!page.contains("near?"), "{page}");
@@ -1888,4 +1893,58 @@ fn why_a_machine_was_not_read_again_is_whole_and_its_items_stay() {
     let (above, list) = shown.split_at(shown.find("ISSUE").unwrap());
     assert!(above.contains("! ") && words_in_order(above), "{shown}");
     assert!(list.contains("r#3"), "{shown}");
+}
+
+#[test]
+fn a_refresh_keeps_the_selected_row_on_the_screen_but_never_undoes_a_scroll() {
+    let lanes = |goal: &str| {
+        let mut lanes: Vec<_> = (1..=40).map(|n| lane(n, "t", "idle")).collect();
+        lanes[39]["handoff"] = json!({"handoff": {"brief": {"goal": goal}}});
+        Ok(rows(vec![], lanes))
+    };
+    let selected = |app: &mut App| list_of(&screen(app, 80, 24)).contains("#40");
+    let mut app = App::default();
+    app.load(lanes(""));
+    app.tab = Tab::Lanes;
+    press(&mut app, KeyCode::End);
+    assert!(selected(&mut app));
+    app.load(lanes(&LONG.repeat(9)));
+    assert!(selected(&mut app), "its details grew");
+    for _ in 0..5 {
+        app.on(Event::Mouse(MouseEvent {
+            kind: MouseEventKind::ScrollUp,
+            column: 5,
+            row: 5,
+            modifiers: KeyModifiers::NONE,
+        }));
+    }
+    assert!(!selected(&mut app));
+    app.load(lanes(""));
+    assert!(!selected(&mut app), "the list was scrolled away from it");
+}
+
+#[test]
+fn a_page_down_on_usage_skips_no_line_under_a_long_reason() {
+    let mut app = queue(vec![], 0);
+    app.tab = Tab::Usage;
+    let named = |n: usize| {
+        let mut row = account(41.0);
+        row["name"] = json!(format!("n{n}n"));
+        row
+    };
+    app.found(Read::Plans(u32::MAX), Ok((0..20).map(named).collect()));
+    app.found(Read::Plans(300), Err(LONG.repeat(3)));
+    let shown = |app: &mut App| -> Vec<usize> {
+        let page = screen(app, 80, 24).join("");
+        (0..20)
+            .filter(|n| page.contains(&format!("n{n}n")))
+            .collect()
+    };
+    let first = shown(&mut app);
+    press(&mut app, KeyCode::PageDown);
+    let second = shown(&mut app);
+    assert!(
+        second[0] > 0 && second[0] <= first[first.len() - 1] + 1,
+        "{first:?} {second:?}"
+    );
 }

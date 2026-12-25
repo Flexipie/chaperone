@@ -28,6 +28,7 @@ struct Ui<'a> {
     hits: Vec<(Rect, Act)>,
     dialog_top: usize,
     height: usize,
+    follow: bool,
 }
 
 const REPLACED: &str = "A newer chaperone is installed: q quits, then run chaperone again";
@@ -50,6 +51,7 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
         hits: Vec::new(),
         dialog_top: app.dialog_top,
         height: 0,
+        follow: app.follow,
     };
     let row = |y: u16| {
         Rect {
@@ -110,10 +112,10 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
         ui.buf.set_style(area, DIM);
         cursor = ui.dialog(app, dialog, area);
     }
-    let height = ui.height;
+    let (height, follow) = (ui.height, ui.follow);
     (app.dialog_top, app.hits) = (ui.dialog_top, ui.hits);
     (app.top, app.page_top) = (top, page_top);
-    (app.follow, app.height) = (false, height);
+    (app.follow, app.height) = (follow, height);
     if let Some(at) = cursor {
         frame.set_cursor_position(at);
     }
@@ -304,14 +306,18 @@ impl Ui<'_> {
         let at = entries
             .iter()
             .position(|e| matches!(e, Entry::Row(i, 0) if *i == app.selected()));
-        if let Some(at) = at.filter(|_| app.follow) {
+        if let Some(at) = at {
             let from = if at > 0 && matches!(entries[at - 1], Entry::Head(..)) {
                 at - 1
             } else {
                 at
             };
             let end = at + tall(&entries, at);
-            top = top.min(from).max(end.saturating_sub(height)).min(at);
+            let shown = top.min(from).max(end.saturating_sub(height)).min(at);
+            self.follow = app.follow || shown == top;
+            if app.follow {
+                top = shown;
+            }
         }
         let more = entries.len() > height;
         for ((n, entry), place) in entries.iter().enumerate().skip(top).zip(area.rows()) {
@@ -529,11 +535,7 @@ impl Ui<'_> {
         out.field("Runs on", &runs.join(", "));
         let handoff = &lane["handoff"]["handoff"];
         out.field("Goal", str(&handoff["brief"], "goal"));
-        let said = str(handoff, "summary");
-        if !said.is_empty() {
-            let at = age(str(&lane["handoff"], "created_at"));
-            out.field("Handed off", &format!("{at}: {said}"));
-        }
+        out.field("Handed off", &handed_off(lane));
         out.list("Decisions", &handoff["brief"]["decisions"]);
         out.0
     }
@@ -984,6 +986,7 @@ impl Ui<'_> {
             ..area
         }
         .intersection(area);
+        self.height = body.height.into();
         if app.plans.as_ref().is_some_and(Vec::is_empty) {
             self.middle(body, "plans.toml lists no account");
         }
@@ -1054,6 +1057,11 @@ impl Ui<'_> {
                 out.gap();
             }
             out.0.extend(self.item(app, row, width));
+        }
+        let said = lane.map_or(String::new(), handed_off);
+        if !said.is_empty() {
+            out.head("Handed off");
+            out.point(" ".into(), &said, Style::new());
         }
         prose(&mut out, story);
         if side.is_none() {
@@ -1907,6 +1915,14 @@ fn asks(row: &Value) -> &str {
         "ready" if !row["order"].is_null() => str(row, "order"),
         "ready" => str(row, "title"),
         _ => str(row, "says"),
+    }
+}
+
+fn handed_off(lane: &Value) -> String {
+    let handoff = &lane["handoff"];
+    match str(&handoff["handoff"], "summary") {
+        "" => String::new(),
+        said => format!("{}: {said}", age(str(handoff, "created_at"))),
     }
 }
 

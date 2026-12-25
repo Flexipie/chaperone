@@ -732,7 +732,10 @@ impl App {
         let top = match (&self.dialog, &self.page) {
             (Some(_), _) => &mut self.dialog_top,
             (None, Some(_)) => &mut self.page_top,
-            (None, None) => &mut self.top[self.tab as usize],
+            (None, None) => {
+                self.follow = false;
+                &mut self.top[self.tab as usize]
+            }
         };
         *top = if down {
             top.saturating_add(3)
