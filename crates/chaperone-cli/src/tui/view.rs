@@ -551,18 +551,7 @@ impl Ui<'_> {
             .iter()
             .map(|p| p.wants(area.width.into(), height))
             .collect();
-        let mut free = height.saturating_sub(2 * panels.len() - 1);
-        let mut given = vec![0; panels.len()];
-        for want in [0, 1] {
-            while free > 0
-                && let Some(at) = (0..panels.len())
-                    .filter(|at| given[*at] < wants[*at][want])
-                    .min_by_key(|at| given[*at])
-            {
-                given[at] += 1;
-                free -= 1;
-            }
-        }
+        let given = by_turns(height.saturating_sub(2 * panels.len() - 1), &wants);
         let mut rows = area.rows();
         for (panel, given) in panels.iter().zip(given) {
             let shown = given.min(panel.rows.len());
@@ -1691,24 +1680,25 @@ impl Panel {
         if one >= room {
             return [one, one];
         }
-        [one, self.all(width, usize::MAX).iter().map(Vec::len).sum()]
+        [
+            one,
+            self.all(width, |_| usize::MAX).iter().map(Vec::len).sum(),
+        ]
     }
 
-    /// `room` lines: each row takes as many as all of them can have.
     fn lines(&self, width: usize, room: usize) -> Vec<Vec<Span<'static>>> {
-        let mut rows = self.all(width, 1);
-        if rows.len() < room {
-            let whole = self.all(width, usize::MAX);
-            let tall = |most: usize| whole.iter().map(|r| r.len().min(most)).sum::<usize>();
-            let widest = whole.iter().map(Vec::len).max().unwrap_or(1);
-            if let Some(most) = (2..=widest).rev().find(|most| tall(*most) <= room) {
-                rows = self.all(width, most);
-            }
-        }
+        let rows = if self.rows.len() < room {
+            let whole = self.all(width, |_| usize::MAX);
+            let wants: Vec<_> = whole.iter().map(|row| [1, row.len()]).collect();
+            let given = by_turns(room, &wants);
+            self.all(width, |row| given[row])
+        } else {
+            self.all(width, |_| 1)
+        };
         rows.into_iter().flatten().take(room).collect()
     }
 
-    fn all(&self, width: usize, most: usize) -> Vec<Vec<Vec<Span<'static>>>> {
+    fn all(&self, width: usize, most: impl Fn(usize) -> usize) -> Vec<Vec<Vec<Span<'static>>>> {
         let none = [(
             " ".into(),
             [
@@ -1734,7 +1724,8 @@ impl Panel {
         let last = widest(3);
         let free = width.saturating_sub(3 + name + last);
         let text = share(free, widest(1), widest(2));
-        let row = |(symbol, [a, b, c, d]): &PanelRow| {
+        let row = |(at, (symbol, [a, b, c, d])): (usize, &PanelRow)| {
+            let most = most(at);
             let d = format!("{d:>0$}", last.saturating_sub(2));
             let columns = [
                 (&**a, name, 1),
@@ -1749,7 +1740,7 @@ impl Panel {
             });
             marked.collect()
         };
-        rows.iter().map(row).collect()
+        rows.iter().enumerate().map(row).collect()
     }
 }
 
@@ -2460,6 +2451,23 @@ fn grid(columns: &[(&str, usize, usize)], gap: usize) -> Vec<Vec<Span<'static>>>
         columns.iter().map(of).collect()
     };
     (0..tall).map(line).collect()
+}
+
+/// Shares `free` lines: one at a time to who has fewest, up to each one's first
+/// want, then up to the second.
+fn by_turns(mut free: usize, wants: &[[usize; 2]]) -> Vec<usize> {
+    let mut given = vec![0; wants.len()];
+    for want in [0, 1] {
+        while free > 0
+            && let Some(at) = (0..wants.len())
+                .filter(|at| given[*at] < wants[*at][want])
+                .min_by_key(|at| given[*at])
+        {
+            given[at] += 1;
+            free -= 1;
+        }
+    }
+    given
 }
 
 fn share(free: usize, first: usize, second: usize) -> usize {
