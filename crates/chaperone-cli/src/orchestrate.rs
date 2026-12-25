@@ -55,7 +55,7 @@ const IDLE_TIMEOUT: Duration = Duration::from_secs(30);
 struct Thing {
     id: String,
     line: String,
-    /// When it came up; empty is long ago.
+    /// When it came up.
     #[serde(skip)]
     at: String,
 }
@@ -147,12 +147,13 @@ fn read(ledger: &Ledger, repo: &str, others: &Others) -> Result<Brief, CliError>
         }
     }
     for (key, q) in &refused {
-        let answer = q.answer.as_ref().map_or("", |a| &a.text);
+        let answered = q.answer.as_ref();
+        let (answer, at) = answered.map_or(("", &q.asked_at), |a| (&*a.text, &a.at));
         let line = format!(
             "{key}  its plan was not approved: {answer}  (asked: {})",
             q.question
         );
-        thing(format!("replan:{}", q.id), &q.asked_at, &line)?;
+        thing(format!("replan:{}", q.id), at, &line)?;
     }
     let orders = ledger.merge_orders()?;
     let mut lanes = Vec::new();
@@ -193,6 +194,9 @@ fn read(ledger: &Ledger, repo: &str, others: &Others) -> Result<Brief, CliError>
             let mut id = format!("ready:{}:{}{mark}", w.id, w.updated_at);
             let waits = orders.iter().any(|o| o.then.0 == w.id);
             let mut since = w.updated_at.clone();
+            if approved && let Some(pr) = pr {
+                since = ledger.merge_approved_at(w.id, pr, handed)?.unwrap_or(since);
+            }
             while !waits && let Some(released) = ledger.orchestrator_released(&id)? {
                 id += ":again";
                 since = released;
@@ -203,10 +207,10 @@ fn read(ledger: &Ledger, repo: &str, others: &Others) -> Result<Brief, CliError>
             thing(id, &since, &line(&lane_row(&lane, state, Some(&why)), ""))?;
         }
     }
-    for (work, pr) in ledger.orchestrator_merges(repo)? {
+    for (work, pr, at) in ledger.orchestrator_merges(repo)? {
         thing(
             format!("merged:{work}:{pr}"),
-            "",
+            &at,
             &format!("you merged {pr}: say why"),
         )?;
     }
@@ -622,6 +626,13 @@ pub fn looked_after(
     let hour_ago = ledger.orchestrator_lease_ago()?;
     let run = timer::last_run(db);
     let ran = run["ended_at"].as_str().or(run["started_at"].as_str());
+    let passes = &run["did"]["orchestrators"];
+    // Another run at the same moment does what this one could not.
+    let failed = |r: &Value| match r["code"] == "conflict" {
+        true => None,
+        false => r["error"].as_str().map(String::from),
+    };
+    let failed = failed(&run).or_else(|| failed(passes));
     let named = queue.levels.keys().cloned();
     let named = named.chain(queue.running.iter().filter_map(|r| r.repo.clone()));
     let named = named.chain(queue.items.iter().map(|i| i.repo.clone()));
@@ -630,10 +641,14 @@ pub fn looked_after(
     let mut rows = Vec::new();
     for (key, repo) in repos {
         let level = *queue.levels.get(&key).unwrap_or(&Level::Off);
+        let pass = passes.as_array().into_iter().flatten();
+        let pass = pass.filter(|p| p["did"] == "failed" && p["repo"] == repo.as_str());
+        let why = pass.filter_map(|p| p["why"].as_str()).next_back();
+        let error = failed.as_deref().or(why);
         let mut row = json!({
             "group": "repo", "state": "not looked after", "repo": repo, "level": level,
             "orchestrator": null, "woken_at": null, "told": [],
-            "timer_ran_at": ran, "timer_error": run["error"],
+            "timer_ran_at": ran, "timer_error": error,
         });
         if level != Level::Off {
             let o = on.iter().find(|o| o.repo.eq_ignore_ascii_case(&repo));
@@ -649,7 +664,7 @@ pub fn looked_after(
             row["woken_at"] = json!(o.and_then(|o| o.woken_at.as_ref()));
             row["told"] = json!(o.map_or(&[][..], |o| &o.told));
             let brief = read(ledger, &repo, others)?;
-            match needs_owner(&brief, o, session, &run, ran, &hour_ago) {
+            match needs_owner(&brief, o, session, (ran, error), &hour_ago) {
                 Some((state, why)) => {
                     rows.push(json!({ "group": "queue", "state": state, "repo": repo, "why": why }))
                 }
@@ -665,8 +680,7 @@ fn needs_owner(
     brief: &Brief,
     o: Option<&Orchestrator>,
     session: &str,
-    run: &Value,
-    ran: Option<&str>,
+    (ran, error): (Option<&str>, Option<&str>),
     hour_ago: &str,
 ) -> Option<(&'static str, String)> {
     let repo = &brief.repo;
@@ -680,12 +694,12 @@ fn needs_owner(
     let woken = o.and_then(|o| o.woken_at.as_deref());
     if brief.queue_is_ours && woken.is_none() {
         let why = format!(
-            "nobody looks at its queued items: `chaperone orchestrate --repo {repo}` starts an orchestrator"
+            "nobody looks at its queued items: `chaperone orchestrate --repo {repo}` on its machine starts an orchestrator"
         );
         return Some(("no orchestrator", why));
     }
     if !brief.no_work() && ran.is_none_or(|at| at < hour_ago) {
-        let (when, fix) = match (ran, run["error"].as_str()) {
+        let (when, fix) = match (ran, error) {
             (Some(at), _) => (format!("last ran {}", ago(at)), "install` there starts it"),
             (None, None) => ("never ran".into(), "install` there starts it"),
             (None, Some(why)) => (
@@ -699,6 +713,13 @@ fn needs_owner(
         );
         return Some(("not woken", why));
     }
+    if let Some(error) = error.filter(|_| !brief.no_work()) {
+        let why = format!(
+            "the timer on its machine runs, but cannot wake its orchestrator ({error}): \
+             `chaperone timer check` there says more"
+        );
+        return Some(("not woken", why));
+    }
     // A wake tells all that is open, so what it did not tell came up later.
     let told = o.map_or(&[][..], |o| &o.told);
     let waits = |t: &&Thing| !told.contains(&t.id) && t.at.as_str() < hour_ago;
@@ -706,7 +727,7 @@ fn needs_owner(
     (n > 0 && woken.is_none_or(|at| at < hour_ago)).then(|| {
         let why = format!(
             "{n} to judge, and its orchestrator ({session}) was not told for over an hour: \
-             `chaperone orchestrate --repo {repo}` wakes it, or starts a new one"
+             `chaperone orchestrate --repo {repo}` on its machine wakes it, or starts a new one"
         );
         ("not woken", why)
     })

@@ -235,9 +235,11 @@ pub fn recorded(
 ) -> Result<Outcome, CliError> {
     let path = beside(db, ".run");
     let started = now()?;
-    let write = |ended: Option<String>, did: &Value, error: Option<String>| {
+    let write = |ended: Option<String>, did: &Value, error: Option<ErrorBody>| {
+        let code = error.as_ref().map(|e| e.code);
+        let error = error.map(|e| e.message);
         let record = json!({
-            "started_at": started, "ended_at": ended, "did": did, "error": error,
+            "started_at": started, "ended_at": ended, "did": did, "error": error, "code": code,
         });
         replace(&path, &record).map_err(io(&path))
     };
@@ -246,7 +248,7 @@ pub fn recorded(
     let (did, error) = match &done {
         Ok(Outcome::One(did)) => (did, None),
         Ok(_) => (&Value::Null, None),
-        Err(e) => (&Value::Null, Some(ErrorBody::from_cli(e).message)),
+        Err(e) => (&Value::Null, Some(ErrorBody::from_cli(e))),
     };
     let kept = write(now().ok(), did, error);
     if let (Err(e), Ok(Outcome::One(did))) = (kept, &mut done) {

@@ -95,7 +95,10 @@ impl Machine {
     fn inbox(&self) -> Vec<String> {
         let out = self.command(&["inbox"]).output().unwrap();
         let lines = String::from_utf8(out.stdout).unwrap();
-        let lines = lines.lines().filter(|l| !l.starts_with("looked after  "));
+        let lines = lines.lines().filter(|l| {
+            let orchestrator = ["looked after  ", "not looked after  ", "not woken  "];
+            !orchestrator.iter().any(|state| l.starts_with(state))
+        });
         lines.map(String::from).collect()
     }
 
