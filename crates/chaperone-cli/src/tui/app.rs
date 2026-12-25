@@ -13,7 +13,7 @@ use ratatui::crossterm::event::{
 use ratatui::layout::{Position, Rect};
 use serde_json::{Value, json};
 
-use super::data::{Job, NONE_OPEN, Read, Snapshot, str, works};
+use super::data::{Job, NONE_OPEN, Read, Snapshot, says, str, works};
 use super::theme::Theme;
 use crate::issues;
 use crate::machines::{Machines, UNNAMED};
@@ -69,6 +69,16 @@ pub enum Act {
     Write,
     Fewer,
     More,
+}
+
+impl Act {
+    pub fn is_of_row(self) -> bool {
+        use Act::{Answer, Earlier, Jump, Later, Merge, Open, Remove};
+        matches!(
+            self,
+            Open | Answer | Merge | Jump | Earlier | Later | Remove
+        )
+    }
 }
 
 pub struct Key {
@@ -130,7 +140,7 @@ pub const KEYS: &[Key] = &[
         Act::Jump,
         &[Char('g')],
         "g",
-        "terminal",
+        "open terminal",
         "go to its Herdr terminal",
     ),
     key(
@@ -244,7 +254,7 @@ pub const KEYS: &[Key] = &[
         "to the top, or the end",
     ),
     key(Act::Last, &[KeyCode::End, Char('G')], "end G", "", ""),
-    key(Act::Help, &[Char('?')], "?", "keys", "this list"),
+    key(Act::Help, &[Char('?')], "?", "all", "all the keys"),
     key(Act::Quit, &[Char('q')], "q", "quit", "quit (ctrl-c too)"),
 ];
 
@@ -444,12 +454,14 @@ impl App {
             "machine",
             "label",
             "waiting",
+            "says",
         ];
         let has = |row: &&Value| {
             let repo = self.repo.as_deref().is_none_or(|r| repo_name(row) == r);
             let mut texts = fields.iter().map(|f| str(row, f));
             let titled = || self.title(str(row, "key")).to_lowercase();
-            repo && (texts.any(|t| t.to_lowercase().contains(&filter))
+            repo && (filter.is_empty()
+                || texts.any(|t| t.to_lowercase().contains(&filter))
                 || titled().contains(&filter))
         };
         self.all(tab).iter().filter(has).collect()
@@ -537,7 +549,7 @@ impl App {
             .find(|r| may(r) && r["group"] == group && r["state"] == state)
     }
 
-    fn on_queue_stop(&self) -> bool {
+    pub fn on_queue_stop(&self) -> bool {
         let rows = self.rows(Tab::Inbox);
         let row = rows.get(self.selected()).filter(|_| self.tab == Tab::Inbox);
         self.page.is_none()
@@ -568,17 +580,36 @@ impl App {
         read.and_then(Value::as_object).into_iter().flatten()
     }
 
+    pub fn has_terminal(&self, lane: LaneId) -> bool {
+        self.lane(lane)
+            .is_some_and(|l| l["pane"].is_string() || !str(l, "workspace").is_empty())
+    }
+
+    /// Whether `act`'s key does something now.
     pub fn offers(&self, act: Act) -> bool {
         match act {
+            _ if self.typing => act == Act::Back,
             Act::Open => self.page.is_none() && (self.at().is_some() || self.on_queue_stop()),
             Act::Back => self.page.is_some() || self.filtered(),
             Act::Answer | Act::Merge => self.item(act).is_some(),
-            Act::Jump => self.at().is_some_and(|l| self.lane(l).is_some()),
-            Act::Earlier | Act::Later | Act::Remove => self.queued().is_some(),
-            Act::Pause | Act::Limits | Act::Level => self.tab == Tab::Queue && self.data.is_some(),
+            Act::Jump => self.at().is_some_and(|l| self.has_terminal(l)),
+            Act::Earlier | Act::Later => self.neighbour(act == Act::Earlier).is_some(),
+            Act::Remove => self.queued().is_some(),
+            Act::Pause => {
+                self.on_queue() && !self.state(&self.paused_machine())["limits"].is_null()
+            }
+            Act::Limits => self.on_queue(),
+            Act::Level => {
+                let known = |i| self.level(str(i, "repo"), str(i, "machine")).is_some();
+                self.on_queue() && self.queued().is_none_or(known)
+            }
             Act::Filter | Act::Repo => self.page.is_none() && self.tab != Tab::Usage,
             _ => true,
         }
+    }
+
+    fn on_queue(&self) -> bool {
+        self.tab == Tab::Queue && self.data.is_some()
     }
 
     pub fn filtered(&self) -> bool {
@@ -603,7 +634,7 @@ impl App {
     }
 
     pub fn load(&mut self, data: Result<Snapshot, String>) {
-        let data = match data {
+        let mut data = match data {
             Ok(data) => data,
             Err(why) => {
                 let since = self.stale.take().map_or_else(Instant::now, |s| s.1);
@@ -611,6 +642,9 @@ impl App {
                 return;
             }
         };
+        for row in data.inbox.iter_mut().chain(&mut data.queue) {
+            row["says"] = says(row).into();
+        }
         let was = TABS.map(|t| {
             self.rows(t)
                 .get(self.selected[t as usize])
@@ -890,7 +924,10 @@ impl App {
             Act::First => self.step(|_| 0, last),
             Act::Last => self.step(|_| usize::MAX, last),
             Act::Row(at) if at == self.selected() => return self.act(Act::Open),
-            Act::Row(at) => self.selected[self.tab as usize] = at.min(last),
+            Act::Row(at) => {
+                self.selected[self.tab as usize] = at.min(last);
+                self.follow = true;
+            }
             Act::Next => return self.act(Act::Show(TABS[(self.tab as usize + 1) % 4])),
             Act::Previous => return self.act(Act::Show(TABS[(self.tab as usize + 3) % 4])),
             Act::Show(tab) => (self.tab, self.page) = (tab, None),
@@ -953,8 +990,7 @@ impl App {
                 self.asked.remove(&Read::Repos);
                 self.dialog = Some(Dialog::New(New::default()));
             }
-            Act::Earlier | Act::Later | Act::Remove | Act::Pause | Act::Limits | Act::Level
-                if !self.offers(act) => {}
+            Act::Pause | Act::Limits | Act::Level if !self.on_queue() => {}
             Act::Earlier => return self.move_item(true),
             Act::Later => return self.move_item(false),
             Act::Remove => {
@@ -1193,16 +1229,22 @@ impl App {
             .filter(|_| shown)
     }
 
-    /// Moves the selected item past the one shown before or after it.
-    fn move_item(&mut self, earlier: bool) -> Option<Job> {
-        let item = self.queued()?;
-        let (key, machine) = (str(item, "key").to_string(), item["machine"].clone());
-        let shown = self.rows(Tab::Queue);
+    /// The item shown before or after the selected one on its machine, and its row.
+    fn neighbour(&self, earlier: bool) -> Option<(usize, &Value)> {
+        let machine = &self.queued()?["machine"];
         let to = match earlier {
             true => self.selected().checked_sub(1)?,
             false => self.selected() + 1,
         };
-        let past = shown.get(to).filter(|r| r["machine"] == machine)?;
+        let shown = self.rows(Tab::Queue).get(to).copied();
+        Some((to, shown.filter(|r| r["machine"] == *machine)?))
+    }
+
+    /// Moves the selected item past the one shown before or after it.
+    fn move_item(&mut self, earlier: bool) -> Option<Job> {
+        let item = self.queued()?;
+        let (key, machine) = (str(item, "key").to_string(), item["machine"].clone());
+        let (to, past) = self.neighbour(earlier)?;
         let past = str(past, "key").to_string();
         let other = self.other(machine.as_str().unwrap_or_default());
         let items = &mut self.data.as_mut()?.queue;

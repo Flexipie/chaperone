@@ -6,11 +6,14 @@ use chaperone_core::queue::Level;
 use chaperone_core::work::{ClaimInput, CreateInput};
 use ratatui::Terminal;
 use ratatui::backend::TestBackend;
-use ratatui::crossterm::event::{Event, KeyCode, KeyModifiers};
+use ratatui::crossterm::event::{
+    Event, KeyCode, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
+};
+use ratatui::style::{Color, Modifier};
 use serde_json::{Value, json};
 
 use super::app::{Act, App, Dialog, Step, Tab};
-use super::data::{Binary, Job, Read, Snapshot, snapshot, tell_orchestrator};
+use super::data::{Binary, Job, Read, Snapshot, says, snapshot, tell_orchestrator};
 use super::view;
 use crate::cli::ActorArgs;
 use crate::issues::ISSUES;
@@ -240,6 +243,7 @@ fn only_another_binary_in_its_place_is_news_and_it_stays_on_the_screen() {
     assert!(says(&mut app));
 }
 
+/// (case tiny)
 #[test]
 fn every_column_fits_80_and_a_tiny_screen_does_not_panic() {
     let title = "東京の住所を一行で表示する、とても長い題名です";
@@ -452,9 +456,9 @@ fn a_long_inbox_row_takes_a_second_line_only_where_there_is_room() {
     };
     let tall = list(&screen(&mut app, 120, 30));
     assert!(tall.contains("end1") && tall.contains("end2"), "{tall}");
-    let short = list(&screen(&mut app, 120, 8));
+    let short = list(&screen(&mut app, 120, 9));
     assert!(short.contains("end1") && !short.contains("end2"), "{short}");
-    let full = list(&screen(&mut app, 120, 7));
+    let full = list(&screen(&mut app, 120, 8));
     assert!(!full.contains("end1") && full.contains("r#2"), "{full}");
     let at = tall.lines().position(|r| r.contains("end2")).unwrap() as u16;
     screen(&mut app, 120, 30);
@@ -534,7 +538,11 @@ fn a_repo_line_asks_for_nothing_and_is_not_its_repos_other_row() {
     let mut quiet = app(vec![repo.clone()], vec![]);
     assert_eq!(quiet.count(Tab::Inbox), 0);
     let shown = screen(&mut quiet, 80, 24).join("\n");
-    for text in ["Nothing needs you", "Looked after", "orchestrator idle"] {
+    for text in [
+        "Nothing needs you",
+        "Looked after",
+        "runs by itself, all quiet",
+    ] {
         assert!(shown.contains(text), "{text}: {shown}");
     }
     let why = json!({"group": "queue", "state": "not woken", "repo": "o/shop", "why": "no timer"});
@@ -1567,4 +1575,195 @@ fn the_queue_says_how_many_lanes_work_and_how_many_wait_for_a_merge() {
         older.contains("2 of 4 lanes working") && !older.contains("merge"),
         "{older}"
     );
+}
+
+/// The line under the selected row, and the bar.
+fn keys_shown(app: &mut App) -> (String, String) {
+    let shown = screen(app, 160, 24);
+    let of_row = shown.iter().rfind(|l| l.starts_with('▌')).cloned();
+    let bar = shown.last().unwrap().clone();
+    (of_row.unwrap_or_default(), bar)
+}
+
+/// (case ends)
+#[test]
+fn an_item_offers_only_the_moves_it_can_make() {
+    let item = |n: i32| queued(&format!("o/r#{n}"), None);
+    for (items, at, earlier, later) in [
+        (1, 0, false, false),
+        (2, 0, false, true),
+        (2, 1, true, false),
+    ] {
+        let mut app = queue((1..=items).map(item).collect(), 0);
+        for _ in 0..at {
+            press(&mut app, KeyCode::Down);
+        }
+        let (of_row, bar) = keys_shown(&mut app);
+        for shown in [of_row, bar] {
+            assert_eq!(shown.contains("K earlier"), earlier, "{shown}");
+            assert_eq!(shown.contains("J later"), later, "{shown}");
+            assert!(shown.contains("x remove"), "{shown}");
+        }
+    }
+}
+
+/// (case typing) (case lane-gone)
+#[test]
+fn only_keys_that_work_now_are_shown() {
+    let mut app = app(vec![question(1, "q"), ready(1)], vec![lane(1, "t", "idle")]);
+    let all = ["↵ open", "a answer", "m merge", "g open terminal"];
+    let (of_row, bar) = keys_shown(&mut app);
+    assert!(
+        all.iter().all(|k| of_row.contains(k) && bar.contains(k)),
+        "{of_row}{bar}"
+    );
+    press(&mut app, KeyCode::Char('/'));
+    let (of_row, bar) = keys_shown(&mut app);
+    assert!(!all.iter().any(|k| of_row.contains(k)), "{of_row}");
+    assert_eq!(bar.trim(), "esc clear");
+    press(&mut app, KeyCode::Enter);
+    assert!(keys_shown(&mut app).0.contains("a answer"));
+
+    app.load(Ok(rows(vec![ready(1)], vec![])));
+    let (of_row, bar) = keys_shown(&mut app);
+    for gone in ["a answer", "m merge", "g open terminal"] {
+        assert!(
+            !of_row.contains(gone) && !bar.contains(gone),
+            "{of_row}{bar}"
+        );
+    }
+    press(&mut app, KeyCode::Char('?'));
+    let (_, bar) = keys_shown(&mut app);
+    assert_eq!(bar.trim(), "", "a dialog has its own keys");
+}
+
+/// (case unread-machine)
+#[test]
+fn an_unread_machine_offers_neither_pause_nor_level_and_says_why() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = two_machines(dir.path());
+    assert!(app.offers(Act::Pause) && app.offers(Act::Level));
+    press(&mut app, KeyCode::End);
+    assert!(!app.offers(Act::Pause) && !app.offers(Act::Level));
+    for key in ['p', 's'] {
+        app.toast = None;
+        assert_eq!(press(&mut app, KeyCode::Char(key)), None);
+        assert!(matches!(&app.toast, Some((Err(why), _)) if why.contains("server was not read")));
+    }
+}
+
+/// (case bottom-row)
+#[test]
+fn a_click_on_the_last_row_shows_its_keys_and_a_second_opens_it() {
+    let lanes = (1..=40).map(|n| lane(n, "t", "idle")).collect();
+    let mut app = app(vec![], lanes);
+    app.tab = Tab::Lanes;
+    let click = |app: &mut App| {
+        let (kind, modifiers) = (MouseEventKind::Down(MouseButton::Left), KeyModifiers::NONE);
+        let (column, row) = (5, 21);
+        app.on(Event::Mouse(MouseEvent {
+            kind,
+            column,
+            row,
+            modifiers,
+        }));
+        screen(app, 80, 24)
+    };
+    screen(&mut app, 80, 24);
+    let shown = click(&mut app);
+    assert!(
+        app.selected() > 0 && shown[21].contains("↵ open"),
+        "{shown:#?}"
+    );
+    let lane = app.at().map(|(_, work)| work);
+    click(&mut app);
+    assert_eq!(app.page.map(|p| p.1), lane);
+}
+
+/// (case contrast) (case failed-read)
+#[test]
+fn no_word_is_faint_or_coloured_and_a_failed_read_has_a_sign() {
+    let mut item = queued("o/r#1", Some("the machine is at its limit of 4"));
+    item["stage"] = json!("question");
+    let mut data = rows(
+        vec![question(1, "which?"), ready(2)],
+        vec![lane(1, "t", "working"), lane(2, "t", "idle")],
+    );
+    data.queue = vec![item, queued("o/r#2", None)];
+    data.read = [(); 3].map(|()| json!({"server": {"error": "no route", "age_secs": 120}}));
+    let mut app = App::default();
+    app.load(Ok(data));
+    let failed = account(4.0);
+    app.found(Read::Plans(u32::MAX), Ok(vec![account(100.0), failed]));
+    for tab in super::app::TABS {
+        app.tab = tab;
+        let mut terminal = Terminal::new(TestBackend::new(160, 30)).unwrap();
+        terminal.draw(|f| view::draw(f, &mut app)).unwrap();
+        for cell in terminal.backend().buffer().content() {
+            let word = cell.symbol().chars().any(char::is_alphanumeric);
+            let plain = cell.fg == Color::Reset && !cell.modifier.contains(Modifier::DIM);
+            assert!(!word || plain, "{tab:?}: {cell:?}");
+        }
+    }
+    app.tab = Tab::Inbox;
+    assert!(screen(&mut app, 160, 30)[0].contains("! live, server 2m ago (no route)"));
+}
+
+#[test]
+fn a_kind_this_version_does_not_know_is_other_and_never_stuck() {
+    let row = |group: &str, state: &str| json!({"group": group, "state": state, "repo": "o/shop", "why": "a gift"});
+    for (group, state) in [("gift", "wrapped"), ("queue", "napping")] {
+        let shown = screen(&mut app(vec![row(group, state)], vec![]), 120, 24).join("\n");
+        assert!(
+            shown.contains(" Other  1") && shown.contains("shop  a gift"),
+            "{shown}"
+        );
+        assert!(
+            !shown.contains("Stuck") && !shown.contains("Queue stopped"),
+            "{shown}"
+        );
+    }
+    let bare = json!({"group": "gift", "state": "wrapped"});
+    let shown = screen(&mut app(vec![bare], vec![]), 120, 24).join("\n");
+    assert!(
+        shown.contains("wrapped") && !shown.contains("null"),
+        "{shown}"
+    );
+}
+
+#[test]
+fn a_repo_and_a_queue_stop_say_in_words_how_it_is_and_what_to_press() {
+    let repo = |level: &str, state: &str, session: &str| {
+        says(&json!({"group": "repo", "level": level, "state": state, "orchestrator": session}))
+    };
+    assert_eq!(repo("watch", "looked after", "idle"), "watched, all quiet");
+    let busy = repo("auto", "looked after", "busy");
+    assert_eq!(busy, "runs by itself, its orchestrator is at work");
+    assert!(repo("watch", "looked after", "not known").contains("Herdr does not say"));
+    assert!(repo("watch", "not looked after", "idle").contains("needs you"));
+    assert!(repo("off", "not looked after", "").contains("s in the Queue"));
+
+    let cap = "at the cap of 3 (to change it: `chaperone queue level auto /r --ready <n>`)";
+    let failed = "its start failed 2 times: no agent (to try again: queue remove, then queue add)";
+    let waits = "all that is queued (2) waits for you to merge or answer; o/r: at the cap";
+    for (why, key) in [
+        (Level::Off.holds("o/r", None).unwrap(), "s changes that"),
+        (Level::Watch.holds("o/r", None).unwrap(), "s changes that"),
+        (cap.into(), "3: m on a ready one"),
+        (failed.into(), "no agent: x in the Queue"),
+        (waits.into(), "m merges and a answers"),
+        ("paused: `chaperone queue resume`".into(), "p resumes it"),
+        (
+            "no machine limit is set: `chaperone queue limit <n>`".into(),
+            "l sets one",
+        ),
+    ] {
+        let said = says(&json!({"waiting": why}));
+        assert!(
+            said.contains(key) && !said.contains("queue level") && !said.contains('`'),
+            "{said}"
+        );
+    }
+    let lanes_own = json!({"group": "blocked", "why": "paused: `chaperone queue resume`"});
+    assert_eq!(says(&lanes_own), "paused: `chaperone queue resume`");
 }

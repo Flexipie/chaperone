@@ -693,6 +693,75 @@ pub fn owner_asks(repo: &str, text: &str) -> String {
     )
 }
 
+/// What a row of the inbox or the queue says, with the key that helps where
+/// the commands name another command.
+pub fn says(row: &Value) -> String {
+    let first = |fields: &[&str]| {
+        let mut texts = fields.iter().map(|f| str(row, f));
+        texts.find(|t| !t.is_empty()).unwrap_or_default().into()
+    };
+    match str(row, "group") {
+        "repo" => repo_says(row),
+        "queue" | "" => with_key(first(&["why", "waiting"])),
+        _ => first(&["why", "question", "title", "state"]),
+    }
+}
+
+fn repo_says(row: &Value) -> String {
+    let watched = match str(row, "level") {
+        "auto" => "runs by itself",
+        "watch" => "watched",
+        "off" => return "not watched: s in the Queue changes that".into(),
+        _ => return str(row, "why").into(),
+    };
+    let now = match (str(row, "state"), str(row, "orchestrator")) {
+        ("looked after", "busy") => "its orchestrator is at work",
+        ("looked after", "not known") => "but Herdr does not say if its orchestrator is open",
+        ("looked after", _) => "all quiet",
+        ("not looked after", _) => "but it needs you: its other row says why",
+        _ => return str(row, "why").into(),
+    };
+    format!("{watched}, {now}")
+}
+
+fn with_key(why: String) -> String {
+    let keys = [
+        (
+            " is at off, so its queued issues do not start",
+            " is not watched, so nothing starts: s changes that",
+        ),
+        (
+            " is at watch, so its queued issues do not start",
+            " is only watched, so nothing starts: s changes that",
+        ),
+        (
+            " waits for you to merge or answer",
+            " waits for you: m merges and a answers, on the rows above",
+        ),
+        (
+            " (to try again: queue remove",
+            ": x in the Queue takes it out, n sends it again",
+        ),
+        (
+            " (to change it: `chaperone queue level",
+            ": m on a ready one in the Inbox makes room",
+        ),
+        (
+            "paused: `chaperone queue",
+            "the queue is paused: p resumes it",
+        ),
+        (
+            "no machine limit is set: `chaperone queue",
+            "no limit is set, so nothing starts: l sets one",
+        ),
+    ];
+    let mut told = keys.iter().filter_map(|(command, key)| {
+        let (before, _) = why.split_once(command)?;
+        Some(format!("{before}{key}"))
+    });
+    told.next().unwrap_or(why)
+}
+
 pub fn checks_itself(row: &Value) -> bool {
     row["lane"] == "working" && row["running_check"].is_string()
 }

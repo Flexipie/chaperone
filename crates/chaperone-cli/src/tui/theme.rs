@@ -14,6 +14,7 @@ pub const ACCENT: Color = Color::Blue;
 pub const NEEDS: Color = Color::Yellow;
 pub const GOOD: Color = Color::Green;
 pub const BAD: Color = Color::Red;
+/// For what is not to be read: lines, and the page behind a dialog.
 pub const DIM: Style = Style::new().add_modifier(Modifier::DIM);
 pub const BOLD: Style = Style::new().add_modifier(Modifier::BOLD);
 
