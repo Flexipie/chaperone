@@ -199,6 +199,8 @@ pub enum Read {
     BeforeMerge(String, String),
     /// Every account, by its last reading when that is at most so many seconds old.
     Plans(u32),
+    /// Every account by its last reading: asks no tool and no machine.
+    KeptPlans,
 }
 
 impl Read {
@@ -234,10 +236,21 @@ impl Read {
                 let rows = lanes::before_merge(Some(pr), head);
                 Ok(rows.iter().map(|rows| json!(rows)).collect())
             }
-            Read::Plans(max_age) => {
+            Read::Plans(_) | Read::KeptPlans => {
+                let max_age = match self {
+                    Read::Plans(max_age) => Some(*max_age),
+                    _ => None,
+                };
+                let list = db.with_file_name("plans.toml");
+                if max_age.is_none() && !list.exists() {
+                    let list = list.display();
+                    return Err(format!(
+                        "No account is listed. Write them in {list}, as docs/cli-contract.md shows under `plans`"
+                    ));
+                }
                 let rows = Ledger::open(db)
                     .map_err(CliError::from)
-                    .and_then(|ledger| plans::run(&ledger, db, true, *max_age, false));
+                    .and_then(|ledger| plans::run(&ledger, db, true, max_age, false));
                 match rows.map_err(|e| ErrorBody::from_cli(&e).message)? {
                     Outcome::Page(page) => Ok(page.items),
                     _ => Ok(Vec::new()),

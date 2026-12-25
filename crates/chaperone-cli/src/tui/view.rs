@@ -9,7 +9,8 @@ use ratatui::widgets::{Block, BorderType, Clear, Widget};
 use serde_json::Value;
 
 use super::app::{
-    Act, App, Dialog, Issue, KEYS, Key, New, Step, TABS, Tab, lane_id, needs_owner, repo_name,
+    Act, App, Dialog, Issue, KEYS, Key, New, PANES, Pane, Step, TABS, Tab, lane_id, needs_owner,
+    repo_name,
 };
 use super::data::{REPOS, age, checks_itself, count, short, str, until, with_key, works};
 use super::theme::{ACCENT, BAD, BOLD, DIM, GOOD, NEEDS, Theme, spinner};
@@ -40,8 +41,14 @@ struct Panel {
     /// The page with the panel's full list.
     opens: &'static str,
     none: String,
+    /// Those that can be on the screen: `skipped` are before them.
     rows: Vec<PanelRow>,
+    skipped: usize,
     count: usize,
+    /// Its first row's place among all of Home's.
+    first: usize,
+    /// The selected row, when it is here, and whether it has keys to show.
+    on: Option<(usize, bool)>,
 }
 
 type PanelRow = (Span<'static>, [String; 4]);
@@ -101,10 +108,7 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     } else {
         let at = app.tab as usize;
         top[at] = match app.tab {
-            Tab::Home => {
-                ui.home(app, body);
-                0
-            }
+            Tab::Home => ui.home(app, body),
             Tab::Inbox => ui.inbox(app, body),
             Tab::Lanes => ui.lanes(app, body),
             Tab::Queue => ui.queue(app, body),
@@ -268,7 +272,13 @@ impl Ui<'_> {
         for key in offered(app, true).chain(rest) {
             let short = match key.act {
                 Act::Back if app.page.is_none() => "clear",
-                Act::Open if app.on_queue_stop() => "open the queue",
+                Act::Open => match app.opens() {
+                    Some(Tab::Inbox) => "open the inbox",
+                    Some(Tab::Lanes) => "open the lanes",
+                    Some(Tab::Queue) => "open the queue",
+                    Some(Tab::Usage) => "open usage",
+                    _ => key.short,
+                },
                 Act::Pause if app.is_paused(&app.paused_machine()) => "resume",
                 _ => key.short,
             };
@@ -348,15 +358,7 @@ impl Ui<'_> {
             };
             match entry {
                 Entry::Gap => {}
-                Entry::Keys => {
-                    self.line(place, vec!["▌".fg(ACCENT)]);
-                    let keys = Rect {
-                        x: place.x + 2,
-                        width: place.width.saturating_sub(2),
-                        ..place
-                    };
-                    self.keys(app, keys.intersection(place), true);
-                }
+                Entry::Keys => self.row_keys(app, place),
                 Entry::Head(name, n) => {
                     let name = Span::styled(format!(" {}", clean(name)), BOLD);
                     self.line(place, vec![name, Span::raw(format!("  {n}"))]);
@@ -395,6 +397,16 @@ impl Ui<'_> {
         top
     }
 
+    fn row_keys(&mut self, app: &App, place: Rect) {
+        self.line(place, vec!["▌".fg(ACCENT)]);
+        let keys = Rect {
+            x: place.x + 2,
+            width: place.width.saturating_sub(2),
+            ..place
+        };
+        self.keys(app, keys.intersection(place), true);
+    }
+
     fn details(&mut self, app: &App, area: Rect, from: usize, lines: &[Line]) {
         let mut rows = area.rows().skip(from);
         let Some(rule) = rows.next() else {
@@ -420,112 +432,89 @@ impl Ui<'_> {
         }
     }
 
-    fn home(&mut self, app: &App, area: Rect) {
-        let texts = |texts: [&str; 4]| texts.map(String::from);
-        let mut owners = app.rows(Tab::Inbox);
-        let mut repos = owners.clone();
-        owners.retain(|r| needs_owner(r));
-        repos.retain(|r| r["group"] == "repo");
-        let needs = owners.into_iter().map(|r| {
-            let (symbol, style) = state(Some(r), None, app.frame);
-            let row = texts([&key_at(app, r), asks(r), group(r), &since(app, r)]);
-            (Span::styled(symbol, style), row)
+    fn home(&mut self, app: &App, area: Rect) -> usize {
+        let mut first = 0;
+        let panels = PANES.map(|pane| {
+            let panel = panel(app, pane, first, area.height.into());
+            first += panel.count.max(1);
+            panel
         });
-        let lanes = app.rows(Tab::Lanes).into_iter().map(|r| {
-            let waiting = lane_id(r).and_then(|l| app.waiting(l));
-            let (symbol, style) = state(waiting, Some(r), app.frame);
-            let last = age(str(r, "last_activity_at"));
-            let row = texts([&key_at(app, r), str(r, "title"), &step(r), &last]);
-            (Span::styled(symbol, style), row)
-        });
-        let queue = app.rows(Tab::Queue).into_iter().map(|r| {
-            let (symbol, style) = queue_state(r);
-            let row = match app.title(str(r, "key")) {
-                "" => texts([&key_at(app, r), waits_short(r), "", ""]),
-                title => texts([&key_at(app, r), title, waits_short(r), ""]),
-            };
-            (Span::styled(symbol, style), row)
-        });
-        let merged = app.merged().into_iter().map(|r| {
-            let at = age(str(r, "merged_at"));
-            let row = texts([&key_at(app, r), str(r, "title"), "", &at]);
-            ("✓".fg(GOOD), row)
-        });
-        let machines = app.all_machines().map(|m| {
-            let (symbol, says) = machine_says(app, m);
-            (symbol, texts([app.machine_name(m), &says, "", ""]))
-        });
-        let repos = repos.into_iter().map(|r| {
-            let row = texts([&key_at(app, r), str(r, "says"), "", ""]);
-            ("·".into(), row)
-        });
-        let send = ". Press n to send work to the queue";
-        let most = area.height.into();
-        let machines: Vec<_> = machines.chain(repos).collect();
-        let nothing = none_of(app, "Nothing needs you", "");
-        let no_lane = none_of(app, "No lane is running", send);
-        let empty = none_of(app, "The queue is empty", send);
-        let unmerged = none_of(app, "Nothing merged yet", "");
-        let panels = [
-            Panel::of("Needs you", "1 opens Inbox", nothing, needs, most),
-            Panel::of("Lanes", "2 opens Lanes", no_lane, lanes, most),
-            Panel::of("Next in the queue", "3 opens Queue", empty, queue, most),
-            Panel::of("Merged today", "", unmerged, merged, most),
-            Panel::of(
-                "Machines and orchestrators",
-                "",
-                String::new(),
-                machines.into_iter(),
-                most,
-            ),
-        ];
         if area.width < PANELS {
-            return self.stack(area, &panels);
+            return self.stack(app, area, &panels);
         }
         let (left, right) = panels.split_at(2);
         let half = area.width / 2;
-        self.stack(
-            Rect {
-                width: half - 1,
-                ..area
-            },
-            left,
-        );
+        let left_area = Rect {
+            width: half - 1,
+            ..area
+        };
         let right_area = Rect {
             x: area.x + half + 1,
             width: area.width - half - 1,
             ..area
         };
-        self.stack(right_area, right);
+        self.stack(app, left_area, left) + self.stack(app, right_area, right)
     }
 
-    fn stack(&mut self, area: Rect, panels: &[Panel]) {
+    /// Returns how far the panel with the selected row is scrolled, 0 with none.
+    fn stack(&mut self, app: &App, area: Rect, panels: &[Panel]) -> usize {
         let heads = 2 * panels.len() - 1;
         let free = usize::from(area.height).saturating_sub(heads);
-        let one = |p: &Panel| p.rows.len().max(1);
+        let keys = |p: &Panel| usize::from(p.on.is_some_and(|(_, keys)| keys));
+        let one = |p: &Panel| p.rows.len().max(1) + keys(p);
         let spare = panels.iter().map(one).sum::<usize>() < free;
         let whole = |p: &Panel| {
             if spare {
-                p.whole(area.width.into(), free)
+                p.whole(area.width.into(), free) + keys(p)
             } else {
                 one(p)
             }
         };
         let wants: Vec<_> = panels.iter().map(|p| [one(p), whole(p)]).collect();
         let given = by_turns(free, &wants);
-        let mut rows = area.rows();
+        let (mut rows, mut top) = (area.rows(), 0);
         for (panel, given) in panels.iter().zip(given) {
-            let shown = given.min(panel.rows.len());
             let Some(head) = rows.next() else {
-                return;
+                break;
             };
-            self.panel_head(panel, head, panel.count - shown);
-            let lines = panel.lines(area.width.into(), given);
-            for (line, row) in lines.into_iter().zip(rows.by_ref().take(given)) {
-                self.line(row, line);
+            let keys = keys(panel).min(given.saturating_sub(1));
+            let room = given - keys;
+            let from = panel.on.map_or(0, |(on, _)| {
+                let last = app.top[Tab::Home as usize].min(panel.count.saturating_sub(room));
+                last.min(on).max((on + 1).saturating_sub(room))
+            });
+            top += from;
+            self.panel_head(panel, head, panel.count - room.min(panel.count));
+            let lines = panel.lines(area.width.into(), room, from - panel.skipped);
+            for (at, lines) in (from..).zip(lines) {
+                let on = panel.on.is_some_and(|(on, _)| on == at);
+                let mut place = Rect { height: 0, ..area };
+                for mut line in lines {
+                    let Some(row) = rows.next() else {
+                        break;
+                    };
+                    if on {
+                        line[0] = "▌".fg(ACCENT);
+                    }
+                    self.line(row, line);
+                    place.y = if place.height == 0 { row.y } else { place.y };
+                    place.height += 1;
+                }
+                if on
+                    && keys > 0
+                    && let Some(row) = rows.next()
+                {
+                    self.row_keys(app, row);
+                    place.height += 1;
+                }
+                if on {
+                    self.buf.set_style(place, self.theme.selected());
+                }
+                self.hit(place, Act::Row(panel.first + at));
             }
             rows.next();
         }
+        top
     }
 
     fn panel_head(&mut self, panel: &Panel, area: Rect, left_out: usize) {
@@ -1015,18 +1004,13 @@ impl Ui<'_> {
         let mut out = Vec::new();
         let mut machine = "";
         let accounts = app.plans.as_deref().unwrap_or_default();
-        let name = |r: &Value| match r["name"].as_str() {
-            Some(name) => format!("{} {name}", str(r, "tool")),
-            None if r["tool"].is_null() => "not reached".into(),
-            None => format!("{} (not listed)", str(r, "tool")),
-        };
         let widest = |min: usize, max: usize, widths: &mut dyn Iterator<Item = usize>| {
             widths.max().unwrap_or(0).clamp(min, max)
         };
         let names = widest(
             8,
             24.max(width / 5),
-            &mut accounts.iter().map(|r| name(r).chars().count()),
+            &mut accounts.iter().map(|r| account_name(r).chars().count()),
         );
         let windows = |r: &Value| r["windows"].as_array().cloned().unwrap_or_default();
         let all = accounts.iter().flat_map(windows);
@@ -1068,7 +1052,7 @@ impl Ui<'_> {
                     used["days"]
                 ));
             }
-            let mut first = cell(&name(row), names, Style::new());
+            let mut first = cell(&account_name(row), names, Style::new());
             let failed = row["error"].as_str();
             for w in windows(row) {
                 let left = w["left_percent"].as_f64().unwrap_or(0.0).clamp(0.0, 100.0);
@@ -1081,9 +1065,7 @@ impl Ui<'_> {
                 };
                 let (symbol, color) = match left {
                     _ if past || failed.is_some() => ("○", Style::new()),
-                    ..=10.0 => ("!", Style::new().fg(BAD)),
-                    ..=25.0 => ("▾", Style::new().fg(NEEDS)),
-                    _ => (" ", Style::new().fg(ACCENT)),
+                    left => left_mark(left),
                 };
                 let full = (left / 100.0 * bar_w as f64).round() as usize;
                 out.push(Line::from(vec![
@@ -1633,44 +1615,175 @@ impl Ui<'_> {
     }
 }
 
-impl Panel {
-    fn of(
-        name: &'static str,
-        opens: &'static str,
-        none: String,
-        rows: impl ExactSizeIterator<Item = PanelRow>,
-        most: usize,
-    ) -> Panel {
-        Panel {
-            name,
-            opens,
-            none,
-            count: rows.len(),
-            rows: rows.take(most).collect(),
+fn panel(app: &App, pane: Pane, first: usize, most: usize) -> Panel {
+    let rows = app.pane(pane);
+    let send = ". Press n to send work to the queue";
+    let (name, opens, none) = match pane {
+        Pane::Needs => (
+            "Needs you",
+            "1 opens Inbox",
+            none_of(app, "Nothing needs you", ""),
+        ),
+        Pane::Lanes => (
+            "Lanes",
+            "2 opens Lanes",
+            none_of(app, "No lane is running", send),
+        ),
+        Pane::Queue => (
+            "Next in the queue",
+            "3 opens Queue",
+            none_of(app, "The queue is empty", send),
+        ),
+        Pane::Accounts => {
+            let none = match (&app.plans_error, &app.plans) {
+                (Some(why), _) => why.clone(),
+                (None, Some(_)) => "plans.toml lists no account".into(),
+                (None, None) => "Reading the accounts".into(),
+            };
+            ("Accounts", "4 opens Usage", none)
+        }
+        Pane::Merged => ("Merged today", "", none_of(app, "Nothing merged yet", "")),
+        Pane::Machines => ("Machines and orchestrators", "", String::new()),
+    };
+    let count = rows.len();
+    let on = app.selected().checked_sub(first);
+    let on = on.filter(|on| *on < count.max(1));
+    let skipped = on.map_or(0, |on| on.saturating_sub(most));
+    let shown = rows.into_iter().skip(skipped).take(2 * most);
+    Panel {
+        name,
+        opens,
+        none,
+        rows: shown.map(|r| panel_row(app, pane, r)).collect(),
+        skipped,
+        count,
+        first,
+        on: on.map(|on| (on, offered(app, true).next().is_some())),
+    }
+}
+
+fn panel_row(app: &App, pane: Pane, r: &Value) -> PanelRow {
+    let texts = |texts: [&str; 4]| texts.map(String::from);
+    let ((symbol, style), row) = match pane {
+        Pane::Needs => {
+            let row = texts([&key_at(app, r), asks(r), group(r), &since(app, r)]);
+            (state(Some(r), None, app.frame), row)
+        }
+        Pane::Lanes => {
+            let waiting = lane_id(r).and_then(|l| app.waiting(l));
+            let last = age(str(r, "last_activity_at"));
+            let row = texts([&key_at(app, r), str(r, "title"), &step(r), &last]);
+            (state(waiting, Some(r), app.frame), row)
+        }
+        Pane::Queue => {
+            let row = match app.title(str(r, "key")) {
+                "" => texts([&key_at(app, r), waits_short(r), "", ""]),
+                title => texts([&key_at(app, r), title, waits_short(r), ""]),
+            };
+            (queue_state(r), row)
+        }
+        Pane::Accounts => account(app, r),
+        Pane::Merged => {
+            let at = age(str(r, "merged_at"));
+            let row = texts([&key_at(app, r), str(r, "title"), "", &at]);
+            (("✓", Style::new().fg(GOOD)), row)
+        }
+        Pane::Machines if r["group"] == "repo" => {
+            let row = texts([&key_at(app, r), str(r, "says"), "", ""]);
+            (("·", Style::new()), row)
+        }
+        Pane::Machines => {
+            let (symbol, says) = machine_says(app, str(r, "machine"));
+            return (symbol, texts([app.machine_of(r), &says, "", ""]));
+        }
+    };
+    (Span::styled(symbol, style), row)
+}
+
+fn account_name(row: &Value) -> String {
+    match row["name"].as_str() {
+        Some(name) => format!("{} {name}", str(row, "tool")),
+        None if row["tool"].is_null() => "not reached".into(),
+        None => format!("{} (not listed)", str(row, "tool")),
+    }
+}
+
+fn left_mark(left: f64) -> (&'static str, Style) {
+    match left {
+        ..=10.0 => ("!", Style::new().fg(BAD)),
+        ..=25.0 => ("▾", Style::new().fg(NEEDS)),
+        _ => (" ", Style::new().fg(ACCENT)),
+    }
+}
+
+/// An account on one line: what is left in each window, and when the one
+/// with the least resets.
+fn account(app: &App, row: &Value) -> ((&'static str, Style), [String; 4]) {
+    let mut least: Option<(f64, Option<String>)> = None;
+    let mut says = Vec::new();
+    for w in row["windows"].as_array().into_iter().flatten() {
+        let (name, resets) = (str(w, "name"), w["resets_at"].as_str());
+        let when = resets.and_then(until);
+        if resets.is_some() && when.is_none() {
+            says.push(format!("{name} has reset since"));
+            continue;
+        }
+        let left = w["left_percent"].as_f64().unwrap_or(0.0);
+        says.push(format!("{name} {left:.0}% left"));
+        if least.as_ref().is_none_or(|(l, _)| left < *l) {
+            least = Some((left, when));
         }
     }
+    let mut says = says.join(", ");
+    if says.is_empty() {
+        says = "not read yet: 4 reads it".into();
+    }
+    let mark = match (row["error"].as_str(), &least) {
+        (Some(why), _) => {
+            says = match row["read_at"].is_null() {
+                true => why.into(),
+                false => format!("{says}. Not read again: {why}"),
+            };
+            ("!", Style::new().fg(BAD))
+        }
+        (None, Some((left, _))) => left_mark(*left),
+        (None, None) => ("○", Style::new()),
+    };
+    let all = app.plans.iter().flatten();
+    let mut machines = all.map(|r| str(r, "machine"));
+    let machine = str(row, "machine");
+    let name = match machines.all(|m| m == machine) {
+        true => account_name(row),
+        false => format!("{machine}:{}", account_name(row)),
+    };
+    let resets = least.and_then(|(_, when)| when);
+    let resets = resets.map_or(String::new(), |when| format!("resets in {when}"));
+    let read = row["read_at"].as_str().map_or(String::new(), age);
+    (mark, [name, says, resets, read])
+}
 
+impl Panel {
     fn whole(&self, width: usize, room: usize) -> usize {
-        let rows = self.all(width, room, |_| usize::MAX);
+        let rows = self.all(width, room, 0, |_| usize::MAX);
         rows.iter().map(Vec::len).sum()
     }
 
-    fn lines(&self, width: usize, room: usize) -> Vec<Vec<Span<'static>>> {
-        let rows = if self.rows.len() < room {
-            let whole = self.all(width, room, |_| usize::MAX);
-            let wants: Vec<_> = whole.iter().map(|row| [1, row.len()]).collect();
-            let given = by_turns(room, &wants);
-            self.all(width, room, |row| given[row])
-        } else {
-            self.all(width, room, |_| 1)
-        };
-        rows.into_iter().flatten().take(room).collect()
+    /// The lines of each row, of those in `rows` from `from` on.
+    fn lines(&self, width: usize, room: usize, from: usize) -> Vec<Vec<Vec<Span<'static>>>> {
+        if self.count >= room {
+            return self.all(width, room, from, |_| 1);
+        }
+        let whole = self.all(width, room, 0, |_| usize::MAX);
+        let wants: Vec<_> = whole.iter().map(|row| [1, row.len()]).collect();
+        let given = by_turns(room, &wants);
+        self.all(width, room, 0, |row| given[row])
     }
 
     fn all(
         &self,
         width: usize,
         room: usize,
+        from: usize,
         most: impl Fn(usize) -> usize,
     ) -> Vec<Vec<Vec<Span<'static>>>> {
         let none = [(" ".into(), ["", &self.none, "", ""].map(String::from))];
@@ -1705,7 +1818,8 @@ impl Panel {
             });
             marked.collect()
         };
-        rows.iter().take(room).enumerate().map(row).collect()
+        let shown = rows.iter().enumerate().skip(from).take(room);
+        shown.map(row).collect()
     }
 }
 
