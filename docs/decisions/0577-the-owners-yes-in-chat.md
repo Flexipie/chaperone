@@ -17,7 +17,7 @@ injected text, but it marks text herdr types into the pane as typed by a person,
 - Chaperone checks only what a machine can know: a person typed the message, in this session, after the thing it approves came to be. The agent reads
   what it means. Owners answer "yes for both" or "1 yes 2 yes 3 not yet", with typos, and one message may approve several things.
 - A one-way question takes two messages, with a text of the agent's between them.
-- The words go on the events the command writes, in the same transaction that checks their message was not used before.
+- The words go on the events the command writes, in the same transaction.
 
 ## Alternatives considered
 

@@ -22,7 +22,7 @@ use std::time::{Duration, Instant};
 use rusqlite::{Connection, OpenFlags};
 
 use crate::pipeline::FactBundle;
-use crate::said::Spoken;
+use crate::said::Said;
 pub use error::LedgerError;
 pub use event::{
     Actor, Applied, Change, Event, EventKind, Finding, Findings, Mutation, Payload, Refusal,
@@ -74,7 +74,7 @@ const BUSY_GIVE_UP: Duration = Duration::from_secs(5);
 
 pub struct Ledger {
     conn: Connection,
-    pub(crate) said: RefCell<Spoken>,
+    pub(crate) said: RefCell<Option<Said>>,
 }
 
 impl Ledger {

@@ -1646,9 +1646,9 @@ accepted, the command runs as `owner`, session `cli`, with every other check as 
   a `herdr` call that sends text within 3 s (`herdr-server.log` beside `HERDR_SOCKET_PATH`, which does not name the pane) is not the owner's. With no transcript,
   or no log that reaches back to the message, chaperone cannot tell and refuses; outside herdr, only a session chaperone started needs the log.
 - What the message means is the agent's to read: chaperone does not judge the wording.
-- The message is newer than what it approves: the first handoff of the merge's commit, the question, the lane of a waiver. One typed while the
+- The message is newer than what it approves: the first handoff of the merge's commit, the question, the lane of a waiver and the last waiver of the same thing on it. One typed while the
   agent worked has the time it was typed; when the transcript leaves that unsure, it is refused.
-- One message may approve several things, each once. The same command again replays where it does without `--said`.
+- One message may approve several things. The same `approve` or `answer` again replays, as without `--said`.
 - An answer to a `question.one_way` takes a second message, typed after the agent wrote again.
 - With `--machine`, or an id on another machine, it is refused: that machine cannot read this chat.
 

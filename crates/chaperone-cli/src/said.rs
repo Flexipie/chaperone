@@ -275,13 +275,21 @@ pub fn answer(ledger: &Ledger, id: i64, text: &str) -> Result<Act, CliError> {
     })
 }
 
-pub fn waiver(item: &WorkItem, kind: WaiveKind, limit: Option<i64>) -> Act {
+pub fn waiver(
+    ledger: &Ledger,
+    item: &WorkItem,
+    kind: WaiveKind,
+    limit: Option<i64>,
+) -> Result<Act, CliError> {
     let kind = kind.to_possible_value();
     let kind = kind.as_ref().map_or("check", |k| k.get_name());
     let limit = limit.map_or(String::new(), |n| format!(" at {n}"));
-    Act {
-        what: format!("`check waive {kind}`{limit} on work {}", item.id),
-        since: Some(item.created_at.clone()),
+    let what = format!("`check waive {kind}`{limit} on work {}", item.id);
+    // One yes is one recheck.
+    let last = ledger.last_said(&what)?;
+    Ok(Act {
+        since: last.or_else(|| Some(item.created_at.clone())),
+        what,
         one_way: false,
-    }
+    })
 }

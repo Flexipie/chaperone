@@ -412,8 +412,7 @@ pub enum Cmd {
         #[arg(long)]
         head: Option<String>,
         /// The owner's words, as they typed them in this agent session's chat,
-        /// instead of a terminal: chaperone finds them there and checks that they
-        /// name this merge, or answer yes to a question that does
+        /// after this commit was handed off, instead of a terminal
         #[arg(long, value_name = "WORDS")]
         said: Option<String>,
     },

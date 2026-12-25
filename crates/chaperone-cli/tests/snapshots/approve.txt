@@ -8,5 +8,5 @@ Options:
       --format <FORMAT>    Output format: json is one {ok, data, meta} object; jsonl is one item per line followed by a trailer that is the only line with an `ok` key [default: json] [possible values: json, jsonl]
       --machine <MACHINE>  The machine whose lane it is, by its name in machines.toml (default: this one)
       --head <HEAD>        The commit you approve (default: the lane's handoff head)
-      --said <WORDS>       The owner's words, as they typed them in this agent session's chat, instead of a terminal: chaperone finds them there and checks that they name this merge, or answer yes to a question that does
+      --said <WORDS>       The owner's words, as they typed them in this agent session's chat, after this commit was handed off, instead of a terminal
   -h, --help               Print help

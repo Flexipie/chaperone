@@ -160,7 +160,7 @@ These rules keep every write small, single and fail-closed.
 
 An event of a command an agent ran on the owner's yes in its chat (`--said`, #577) has actor `owner`, session `cli`, and `said` in its payload:
 `words`, `act` (the one thing approved), `message` (the transcript's id of the message they are in), `typed_at`, `agent` and `session` (who it was
-given through) and `chat` (the agent CLI's session id). The write refuses a `message` that an earlier command used for the same `act`.
+given through) and `chat` (the agent CLI's session id).
 
 ## M1 kinds
 

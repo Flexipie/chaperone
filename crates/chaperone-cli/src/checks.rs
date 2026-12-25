@@ -196,7 +196,7 @@ pub fn check(ledger: &Ledger, db: &Path, cmd: CheckCmd) -> Result<Outcome, CliEr
             let head = lane_head(&item)?;
             let (mut actor, mut by) = (actor.resolve(), by.by.as_deref());
             if let Some(words) = &said {
-                let act = said::waiver(&item, kind, lines.or(rounds));
+                let act = said::waiver(ledger, &item, kind, lines.or(rounds))?;
                 (actor, by) = (said::spoken(ledger, words, &act)?, None);
             }
             let refused = match kind {

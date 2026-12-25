@@ -359,9 +359,12 @@ fn a_waiver_is_the_owners_with_their_words() {
         "check", "waive", "rounds", "--work", "3", "--rounds", "3", "--reason", "r",
     ];
     assert!(!chat.run("orchestrator", &rounds).0);
-    chat.types("yes", AT);
+    chat.log(&["2019-01-01T00:00:00.000000Z start"]);
+    let now = chat.ok("lane", &["work", "get", "3"])["updated_at"].clone();
+    std::thread::sleep(std::time::Duration::from_millis(5));
+    chat.types("yes", now.as_str().unwrap());
     chat.said(&rounds, "yes");
-    chat.refused(&rounds, "yes", "used already");
+    chat.refused(&rounds, "yes", "before there was this to approve");
     let owners = "actor_agent = 'owner' AND payload_json->>'$.check' = 'rounds_waiver'";
     assert_eq!(chat.count(owners), 1);
 }
