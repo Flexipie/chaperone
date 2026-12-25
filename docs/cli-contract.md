@@ -1375,7 +1375,7 @@ and stops if the lane moved off the commit `diff` measured. Any other refusal (a
 not exist is `not_found`) or error is the command's, with its exit code, as for `check run`.
 The plan is not a step: the plan check runs before code. Like `usage report` it appends more than one event, each
 step's in its own transactions, and none of its own. It prints `{work_id, steps, stopped,
-elapsed_ms, pr_rounds}`, `pr_rounds` on a pipeline with `[limits] rechecks` and a lane that has
+elapsed_ms, pr_rounds, unclosed_questions}`, `pr_rounds` on a pipeline with `[limits] rechecks` and a lane that has
 opened a PR `rounds since pr open <n> of <rechecks>` (`n` the distinct heads `pr open` pushed after
 the one it opened the PR on, less those pushed `--ci-fix` or whose only change since the last push
 is a merge of the base branch), followed from the cap on by `; at the cap: hand off ready with what
@@ -1431,8 +1431,8 @@ repeat is left out. A PR new to the lane is `pr.opened` with
 `lane.updated` with `head_sha` the head (#388), and `reason` `ci fix` with `--ci-fix` (the push
 only fixes a red CI) or `base merge` when the head's only change since the last push is a merge of
 the base branch, which `pr open` reads from the commits (#365). A gh failure is `internal`. It prints
-`{work_id, pr, head, created, steps, pr_rounds}`, `steps` as `verify`'s without `elapsed_ms` and
-`checkout_ms`, and `pr_rounds` as `verify`'s.
+`{work_id, pr, head, created, steps, pr_rounds, unclosed_questions}`, `steps` as `verify`'s without `elapsed_ms` and
+`checkout_ms`, and `pr_rounds` and `unclosed_questions` as `verify`'s.
 
 A repo's PR rules are the `[pr]` table of the base profile (read as `check run tests` reads it, never the
 worktree): `title` (a template), `types`, `head`, `assignee` and `reviewers`, beside `flow`,
