@@ -7,6 +7,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::process::{Command, Output, Stdio};
 
+use chaperone_core::ledger::{Actor, Applied, EventKind, Ledger, Mutation};
 use serde_json::{Value, json};
 
 const BIN: &str = env!("CARGO_BIN_EXE_chaperone");
@@ -442,6 +443,63 @@ fn the_inbox_lists_what_needs_the_owner_in_order() {
     );
     s.ok("lane", &["work", "claim", "3"]);
     assert!(!states().contains(&"stopped 3".to_string()));
+}
+
+#[test]
+fn a_lane_with_a_no_is_never_ready_to_merge() {
+    let s = Setup::new(1);
+    let head = format!("abc1234{}", "d".repeat(33));
+    let handoff = s.dir.path().join("handoff.json");
+    let body = json!({"summary": "s", "status": "review", "commit": head, "pull_request": "o/r#9",
+        "next_action": "needs you: review and merge o/r#9"});
+    std::fs::write(&handoff, body.to_string()).unwrap();
+    s.ok("lane", &["work", "handoff", "1", handoff.to_str().unwrap()]);
+    s.ok("owner", &["work", "ready", "1", "--yes"]);
+    let verdict = |sha: &str, decision: &str, why: &str| {
+        let ledger = Ledger::open(&s.db).unwrap();
+        let payload = json!({"check": "merge_verdict", "outcome": "ran", "head_sha": sha,
+            "decision": decision, "why": why, "producer": {"kind": "harness"}});
+        let event = Mutation::Event {
+            kind: EventKind::CheckFinished,
+            lane_id: Some(1),
+            spec_id: None,
+            payload: serde_json::from_value(payload).unwrap(),
+        };
+        let at = ledger.now().unwrap();
+        let actor = Actor {
+            agent: Some("verdict".into()),
+            session: Some("verdict".into()),
+        };
+        let applied = ledger.apply(&actor, None, &at, event).unwrap();
+        assert!(matches!(applied, Applied::Committed(_)), "{applied:?}");
+    };
+    let shown = || {
+        let row = s.ok("owner", &["inbox", "--json"])["items"][0].take();
+        let lane = s.ok("owner", &["lanes"])["items"][0].take();
+        let story = s.ok("owner", &["lane", "1", "--format", "json"]);
+        assert_eq!(row["group"] == "ready", story["ready"] == true);
+        assert_eq!(lane["step"] == "ready", story["ready"] == true);
+        [
+            &row["state"],
+            &row["why"],
+            &lane["why"],
+            &story["ready_reason"],
+        ]
+        .map(|v| v.as_str().unwrap().to_string())
+    };
+    let ready = [
+        "ready",
+        "o/r#9",
+        "review and merge o/r#9",
+        "marked ready by owner",
+    ];
+    verdict(&"e".repeat(40), "no", "an older commit");
+    assert_eq!(shown(), ready);
+    verdict(&head, "no", "it loses rows");
+    let no = "not mergeable: verdict no: it loses rows";
+    assert_eq!(shown(), ["needs you", no, no, no]);
+    verdict(&head, "yes", "fixed");
+    assert_eq!(shown(), ready);
 }
 
 #[test]

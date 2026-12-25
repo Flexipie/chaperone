@@ -48,8 +48,7 @@ pub fn waits_for(status: &str, blocker: Option<&str>, next_action: &str) -> Stri
     }
 }
 
-/// Lane `w`'s progress at `now`: `merged` when its current PR merged,
-/// `ready` as the board has it.
+/// Lane `w`'s progress at `now`: `merged` when its current PR merged.
 pub(super) fn progress(
     conn: &Connection,
     w: &WorkItem,

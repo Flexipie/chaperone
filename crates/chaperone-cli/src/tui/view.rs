@@ -29,6 +29,8 @@ struct Ui<'a> {
     dialog_top: usize,
 }
 
+const REPLACED: &str = "A newer chaperone is installed: q quits, then run chaperone again";
+
 enum Entry {
     Head(String, usize),
     Gap,
@@ -38,7 +40,8 @@ enum Entry {
 
 pub fn draw(frame: &mut Frame, app: &mut App) {
     let area = frame.area();
-    let news = app.news().cloned();
+    let replaced = app.replaced.then(|| Err(REPLACED.into()));
+    let news = app.news().cloned().or(replaced);
     let mut ui = Ui {
         buf: frame.buffer_mut(),
         theme: &app.theme,

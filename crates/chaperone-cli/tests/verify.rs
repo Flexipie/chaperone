@@ -2860,6 +2860,16 @@ fn a_lean6_lane_gets_one_more_recheck_and_then_a_granted_one() {
     }
     assert_eq!(rechecks(), 2);
     assert_eq!(lane.handoff().0, 0, "a judged commit is spent");
+    let shown = |args: &[&str], field: &str| {
+        let mut cmd = Command::new(BIN);
+        let out = cmd.arg("--db").arg(&lane.db).args(args).output().unwrap();
+        let mut out: Value = serde_json::from_slice(&out.stdout).unwrap();
+        let row = &mut out["data"]["items"][0];
+        assert_eq!(row["why"], "not mergeable: verdict no: w", "{args:?}");
+        row[field].take()
+    };
+    assert_eq!(shown(&["inbox", "--json"], "state"), "needs you");
+    assert_eq!(shown(&["lanes"], "lane"), "needs you");
 
     let third = fix(3);
     recheck(&lane, &runs, std::slice::from_ref(&r), "open", "no");

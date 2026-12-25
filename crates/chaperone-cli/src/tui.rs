@@ -31,7 +31,7 @@ use crate::cli::ActorArgs;
 use crate::machines::Machines;
 use crate::output::{CliError, Outcome};
 use app::App;
-use data::{Job, Read, Snapshot, Want};
+use data::{Binary, Job, Read, Snapshot, Want};
 pub use data::{orchestrator_agent, owner_asks, tell_orchestrator};
 
 const SPINNER_TURN: Duration = Duration::from_millis(120);
@@ -169,8 +169,10 @@ fn drive(
     read: impl Fn(Read),
 ) -> std::io::Result<()> {
     let start = Instant::now();
+    let binary = Binary::running();
     while !app.quit {
         app.frame = (start.elapsed().as_millis() / SPINNER_TURN.as_millis()) as usize;
+        app.replaced = binary.as_ref().is_some_and(Binary::replaced);
         app.wants().into_iter().for_each(&read);
         terminal.draw(|f| view::draw(f, app))?;
         let idle = Duration::from_secs(if app.toast.is_some() { 1 } else { 10 });

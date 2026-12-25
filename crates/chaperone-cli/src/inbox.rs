@@ -177,7 +177,9 @@ pub fn rows(ledger: &Ledger, db: &Path, held: &Elsewhere) -> Result<Vec<Value>, 
             continue;
         }
         let asked = questions.iter().any(|q| q.work_id == lane.item.id);
-        if lane.board.as_ref().is_some_and(|b| b.ready) {
+        if let Some(why) = &lane.refused {
+            rows.push(lane_row(&lane, "needs you", Some(why)));
+        } else if lane.board.as_ref().is_some_and(|b| b.ready) {
             let mut row = lane_row(&lane, "ready", lane.item.pr_ref.as_deref());
             row["order"] = json!(overlap::said(&orders, lane.item.id).map(|(_, text)| text));
             rows.push(row);

@@ -1601,8 +1601,8 @@ pub enum QueueCmd {
         level: Level,
         /// A path to its checkout, or owner/name once it was on here before
         repo: String,
-        /// At `auto`, start nothing more while this many of its PRs are ready
-        /// to merge (default: as it was, at first 3)
+        /// At `auto`, start nothing more while this many of its PRs are ready,
+        /// those with a no verdict too (default: as it was, at first 3)
         #[arg(long, value_name = "PRS", value_parser = clap::value_parser!(u32).range(1..))]
         ready: Option<u32>,
         /// Run the real write and roll it back; meta.dry_run is true

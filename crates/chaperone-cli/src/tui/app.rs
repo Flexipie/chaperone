@@ -355,6 +355,7 @@ pub struct App {
     pub height: usize,
     pub frame: usize,
     pub quit: bool,
+    pub replaced: bool,
     pub machine: String,
     pub host: String,
     pub machines: Arc<Machines>,
