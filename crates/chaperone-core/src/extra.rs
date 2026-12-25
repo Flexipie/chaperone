@@ -438,6 +438,19 @@ fn store_confirmed(
     let mut stored_as: BTreeMap<String, String> =
         standing.iter().map(|f| (key(f), key(f))).collect();
     let blocks = |severity: &str| !NON_BLOCKING_SEVERITIES.contains(&severity);
+    let same: BTreeMap<&str, &str> = (checked.outcome.iter().flatten())
+        .filter_map(|r| Some((r.key.as_str(), r.same_as.as_deref()?)))
+        .collect();
+    let root = |key: &str| {
+        let mut seen = vec![key];
+        while let Some(next) = same.get(seen[seen.len() - 1]) {
+            if let Some(at) = seen.iter().position(|k| k == next) {
+                return seen[at..].iter().min().unwrap_or(next).to_string();
+            }
+            seen.push(next);
+        }
+        seen[seen.len() - 1].to_string()
+    };
     let rulings = checked.outcome.iter().flatten();
     for r in rulings.filter(|r| r.verdict == "verified") {
         let Some(f) = offered.iter().find(|f| f["finding_key"] == r.key) else {
@@ -445,23 +458,13 @@ fn store_confirmed(
         };
         let mut f: Finding = serde_json::from_value(f.clone()).map_err(io::Error::other)?;
         let by = f.rest.remove("found_by").unwrap_or_default();
-        let to = [Some(&r.key), r.same_as.as_ref()];
-        let to = to
-            .into_iter()
-            .flatten()
-            .find_map(|k| stored_as.get(k))
-            .cloned();
-        let to = to.unwrap_or_else(|| r.key.clone());
-        stored_as.insert(r.key.clone(), to.clone());
-        if let Some(same) = &r.same_as {
-            stored_as.entry(same.clone()).or_insert(to.clone());
-        }
+        let to = stored_as.entry(root(&r.key)).or_insert(r.key.clone());
         let own = review
             .lenses
             .iter_mut()
             .filter_map(|l| l.outcome.as_mut().ok());
         let mut stored = own.flatten().chain(&mut review.raised);
-        if let Some(first) = stored.find(|f| f.finding_key == to) {
+        if let Some(first) = stored.find(|f| f.finding_key == *to) {
             let lens = first.rest.get("lens").cloned().unwrap_or_default();
             let names = first.rest.entry("found_by").or_insert(json!([lens]));
             if let Some(names) = names.as_array_mut().filter(|n| !n.contains(&by)) {

@@ -3071,7 +3071,9 @@ pub(crate) fn cuts(text: &str, chars: usize) -> bool {
 /// saying whether the body was.
 pub(crate) fn stored(f: &Finding) -> Finding {
     let mut rest = f.rest.clone();
-    rest.insert("body_truncated".into(), json!(cuts(&f.body, BODY_CHARS)));
+    let was_cut = rest.get("body_truncated") == Some(&json!(true));
+    let cut_now = cuts(&f.body, BODY_CHARS);
+    rest.insert("body_truncated".into(), json!(was_cut || cut_now));
     Finding {
         title: cut(&f.title, NOTE_CHARS),
         body: cut(&f.body, BODY_CHARS),

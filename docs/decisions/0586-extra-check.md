@@ -18,8 +18,8 @@ the default among them, have none.
   ruling blocks nothing: an extra reviewer has to be right before it costs the lane a fix.
 - It is no part of the review's `complete`: when it fails, the review stands as it would without extra reviewers.
 - It is given the 5 most severe findings of each reviewer, and what is left of 300 s after the lenses, a verifier's own
-  time not counted: 120 s at the least. A recheck, the same runner ruling on 1 to 5 findings, took 17 to 131 s. The check itself was not timed on a
-  real model.
+  time not counted: 120 s at the least. A recheck, the same runner ruling on 1 to 5 findings, took 17 to 131 s. The
+  check itself was not timed on a real model.
 
 ## Alternatives considered
 

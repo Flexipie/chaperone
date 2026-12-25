@@ -5034,7 +5034,7 @@ fn the_repos_list_of_extra_reviewers_wins() {
 
 fn finds(lane: &Lane, name: &str, found: &[(&str, &str)]) {
     let found = found.iter().map(|(severity, title)| {
-        json!({"severity": severity, "title": title, "body": "b", "path": "/repo/lib.rs",
+        json!({"severity": severity, "title": title, "body": "b".repeat(601), "path": "/repo/lib.rs",
             "line": 1})
     });
     let text = json!({"findings": found.collect::<Vec<_>>()}).to_string();
@@ -5110,6 +5110,7 @@ fn a_confirmed_extra_finding_blocks_and_a_dropped_one_keeps_its_reason() {
     assert_eq!(stopped.len(), 1, "{out}");
     assert_eq!(stopped[0]["title"], "real");
     assert_eq!(stopped[0]["found_by"], json!(["agy"]));
+    assert_eq!(titled(&lane, "real")["body_truncated"], true);
     let review = lane.review();
     let status = |row: usize, title: &str| {
         let found = review["extra"][row]["findings"].as_array().unwrap();
@@ -5145,6 +5146,19 @@ fn a_bug_two_reviewers_found_is_stored_once_with_both() {
             [(&*a, "verified", Some(&*c)), (&*c, "verified", None)],
             json!([]),
             json!(["agy", "cursor-agent"]),
+        ),
+        (
+            [(&*a, "verified", Some(&*c)), (&*c, "verified", Some(&*a))],
+            json!([]),
+            json!(["agy", "cursor-agent"]),
+        ),
+        (
+            [
+                (&*a, "verified", Some(&*c)),
+                (&*c, "verified", Some("MAIN")),
+            ],
+            risk("same"),
+            json!(["lean", "agy", "cursor-agent"]),
         ),
         (
             [(&*a, "verified", Some("MAIN")), (&*c, "refuted", None)],
