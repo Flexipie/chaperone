@@ -10,6 +10,7 @@ use crate::checks::{Recorded, one_line, recorded};
 use crate::ledger::{
     Actor, Checked, Event, EventKind, Ledger, LedgerError, Mutation, Payload, Refusal, exists,
 };
+use crate::questions::{ASKED, unanswerable};
 use crate::queue::{LANE_REPO, reorder};
 use crate::risk::orchestrates;
 
@@ -316,6 +317,22 @@ pub(crate) fn guard(conn: &Connection, event: &Event) -> Checked<()> {
     if event.kind == EventKind::OrchestratorDecided {
         if !text("why").is_some_and(one_line) {
             return invalid("--why is one non-blank line of at most 500 characters".into());
+        }
+        // A decision on an open question passes it on to the owner.
+        if let Some(id) = text("about").and_then(|a| a.strip_prefix("question:")) {
+            let sql = format!(
+                "SELECT json_extract(q.payload_json, '$.note'),
+                        json_extract(q.payload_json, '$.recommendation') IS NOT NULL
+                 FROM events q WHERE q.id = ?1 AND {ASKED}"
+            );
+            let asked = conn.query_row(&sql, [id], |r| Ok((r.get(0)?, r.get(1)?)));
+            let asked: Option<(Option<String>, bool)> = asked.optional()?;
+            if let Some(why) = asked.and_then(|(q, rec)| unanswerable(q.as_deref(), rec)) {
+                return invalid(format!(
+                    "{why}. Ask the owner anew with `chaperone ask --to owner`, then `chaperone \
+                     answer {id}` that you did"
+                ));
+            }
         }
         for key in order(p) {
             let sql = "SELECT 1 FROM queue_items WHERE key = ?1 AND repo = ?2 COLLATE NOCASE";

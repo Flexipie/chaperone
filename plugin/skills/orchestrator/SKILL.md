@@ -33,7 +33,8 @@ Explore agent. `<why>` and `<text>` are one line each, at most 500 characters.
 - **`question:<id>`**: yours to settle: `chaperone answer <id> "<answer, and why>"`; in a lane with a
   spec first `chaperone spec decide <spec> --key <key> --question "<q>" --answer "<a>" --where
   "orchestrator, <date>"`, unless `spec get` shows it already. The owner's: `chaperone decide
-  question:<id> --why "<why it is theirs, and what you recommend>"` passes it on.
+  question:<id> --why "<why it is theirs, and what you recommend>"` passes it on. Refused because the owner could
+  not answer it there (several questions in one, no recommendation): do what the refusal says.
 - **`ready:...`**: check that the done-when is met where a user or production would notice, and the
   open findings in the PR body.
   - All good and "yours to merge": `chaperone merge --work <id>`, then `chaperone decide

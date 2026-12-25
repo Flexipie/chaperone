@@ -1016,7 +1016,11 @@ fn pr_open_lists_the_open_questions() {
     assert_eq!(code, 0, "{out}");
     let open = ["pr", "open", "--work", "1"];
     lane.run("lane", &open);
-    assert_eq!(lane.run("lane", &open).0, 0);
+    let asked = common::typed_after_a_question(&lane.db);
+    let (code, out) = lane.run("lane", &open);
+    assert_eq!(code, 0, "{out}");
+    let unclosed = out["unclosed_questions"][0].as_str().unwrap();
+    assert!(unclosed.contains(&format!("--answers {asked} ")), "{out}");
     let body = lane.file("body.md");
     let listed = "t\n\nOpen questions at merge:\n- v7 ok? (blocks: escapes)\n- scan only? (blocks: reverts)\n\n";
     assert!(body.starts_with(listed), "{body}");

@@ -705,7 +705,7 @@ fn every_reader_of_questions_has_the_same_ones_open() {
         let input = AttentionInput {
             work,
             kind: kind.into(),
-            by: "owner".into(),
+            by: "orchestrator".into(),
             reason: answers.is_none().then(|| "question.scope".into()),
             note: Some(text.into()),
             answers,

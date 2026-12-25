@@ -20,7 +20,7 @@ Options:
       --answers <ANSWERS>
           answered only, required there: the event id of the question
       --note <NOTE>
-          One line, at most 500 characters; required for answered (the answer). Redacted at write
+          One line, at most 500 characters; required for answered (the answer; a lane closes its own `ask` with the words its owner typed in its chat since). Redacted at write
       --idempotency-key <IDEMPOTENCY_KEY>
           
       --agent <AGENT>

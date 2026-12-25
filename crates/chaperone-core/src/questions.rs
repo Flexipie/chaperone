@@ -30,6 +30,13 @@ pub(crate) const CLOSED: &str = "(EXISTS (SELECT 1 FROM lanes WHERE id = q.lane_
 pub(crate) const ASKED: &str =
     "q.kind = 'attention.recorded' AND json_extract(q.payload_json, '$.type') = 'asked'";
 
+/// A prompt the owner typed into a lane: only `hook prompt` writes a `body`,
+/// so one a lane records about itself is none.
+const TYPED: &str = "kind = 'attention.recorded'
+    AND json_extract(payload_json, '$.type') = 'prompted'
+    AND json_extract(payload_json, '$.by') = 'owner'
+    AND json_extract(payload_json, '$.body') IS NOT NULL";
+
 #[derive(Clone, Debug, Serialize)]
 pub struct Question {
     pub id: i64,
@@ -138,6 +145,27 @@ impl Ledger {
         Ok(out)
     }
 
+    /// A line for each open question of lane `work` that the owner typed a
+    /// prompt after, with the command that closes it.
+    pub fn answered_in_chat(&self, work: i64) -> Result<Vec<String>, LedgerError> {
+        let mut stmt = self.conn().prepare(&format!(
+            "SELECT q.id, coalesce(json_extract(q.payload_json, '$.note'),
+                      json_extract(q.payload_json, '$.reason'))
+             FROM events q WHERE q.lane_id = ?1 AND {ASKED} AND NOT {CLOSED} AND {ANSWER} IS NULL
+               AND EXISTS (SELECT 1 FROM events WHERE lane_id = q.lane_id AND id > q.id AND {TYPED})
+             ORDER BY q.id"
+        ))?;
+        let rows = stmt.query_map([work], |r| {
+            let (id, question): (i64, String) = (r.get(0)?, r.get(1)?);
+            Ok(format!(
+                "question {id} is still open and the owner has typed in this lane since: \
+                 {question} If that answered it: chaperone attention record --work {work} --type \
+                 answered --by owner --answers {id} --note \"<the owner's words, as typed>\""
+            ))
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
     /// The newest answer on a work item no lane has: a plan refused there is
     /// asked about again, maybe in the same words.
     pub(crate) fn answered_before_a_lane(&self, work: i64) -> Result<Option<i64>, LedgerError> {
@@ -215,10 +243,7 @@ impl Ledger {
                 if let Some((first, stored)) = first_answer(conn, id)?
                     && stored.as_ref() != Some(&key)
                 {
-                    return Ok(Err(Refusal::Conflict {
-                        entity: "question",
-                        message: format!("question {id} is already answered, {first}"),
-                    }));
+                    return Ok(Err(already(id, &first)));
                 }
                 lane = Some(work);
                 let mut payload = Payload::default();
@@ -292,6 +317,70 @@ impl Ledger {
                 |r| Ok((r.get(0)?, r.get(1)?)),
             )
             .optional()?)
+    }
+}
+
+/// What a question to the owner lacks to be answered where it is read.
+pub(crate) fn unanswerable(question: Option<&str>, recommended: bool) -> Option<String> {
+    let marks = question.unwrap_or_default().matches('?').count();
+    let mut missing = Vec::new();
+    if marks != 1 {
+        missing.push(format!(
+            "one question, with one `?` (this has {marks}): ask each question by itself, a URL \
+             goes in --link"
+        ));
+    }
+    if !recommended {
+        missing.push(
+            "a recommendation: `chaperone ask` takes it as --recommend, and each answer there is \
+             to choose from as --option"
+                .into(),
+        );
+    }
+    (!missing.is_empty()).then(|| {
+        format!(
+            "the owner answers a question where it is read. Missing: {}",
+            missing.join("; ")
+        )
+    })
+}
+
+/// The prompt that holds `words`, the owner's answer to question `id` as the
+/// lane quotes it: whole words the owner typed into lane `work` after it.
+pub(crate) fn chat_answer(conn: &Connection, work: i64, id: i64, words: &str) -> Checked<i64> {
+    if let Some((first, _)) = first_answer(conn, id)? {
+        return Ok(Err(already(id, &first)));
+    }
+    let flat = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ");
+    let words = flat(words);
+    let holds = |body: &str| {
+        let body = flat(body);
+        body.match_indices(&words).any(|(at, _)| {
+            let next = body[at + words.len()..].chars().next();
+            let sides = [body[..at].chars().next_back(), next];
+            !sides.into_iter().flatten().any(char::is_alphanumeric)
+        })
+    };
+    let mut stmt = conn.prepare(&format!(
+        "SELECT id, json_extract(payload_json, '$.body') FROM events
+         WHERE lane_id = ?1 AND id > ?2 AND {TYPED} ORDER BY id"
+    ))?;
+    let mut rows = stmt.query([work, id])?;
+    while let Some(r) = rows.next()? {
+        if holds(&r.get::<_, String>(1)?) {
+            return Ok(Ok(r.get(0)?));
+        }
+    }
+    invalid(format!(
+        "no prompt the owner typed in this lane since question {id} has the words of --note: \
+         quote them as typed, or leave the question for `chaperone answer`"
+    ))
+}
+
+fn already(id: i64, first: &str) -> Refusal {
+    Refusal::Conflict {
+        entity: "question",
+        message: format!("question {id} is already answered, {first}"),
     }
 }
 

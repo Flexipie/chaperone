@@ -436,6 +436,20 @@ fn the_owners_questions_stay_the_owners() {
     s.ok(&who, &["answer", &owners, "Yes.", "--by", "owner"]);
 }
 
+/// Passed on, a question is in the owner's inbox: it has to be answerable there.
+#[test]
+fn only_a_question_the_owner_can_answer_is_passed_on() {
+    let s = Setup::new(1);
+    let record = ["attention", "record", "--work=1", "--type=asked"];
+    let topics = ["--by=orchestrator", "--reason=question.size", "--note=a, b"];
+    let id = s.ok("lane", &[&record[..], &topics].concat())["event_id"].to_string();
+    s.on();
+    let (who, thing) = (s.holder(), format!("question:{id}"));
+    let why = s.refused(&who, &["decide", &thing, "--why", "theirs"]);
+    assert!(why.contains("--recommend") && why.contains("one question"));
+    assert_eq!(s.judge(), [thing.as_str()]);
+}
+
 /// The lane is told once whatever is run again, and a typo closes nothing.
 #[test]
 fn a_lane_is_told_once_and_only_open_things_are_decided() {

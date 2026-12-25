@@ -476,6 +476,24 @@ fn prompt_records_what_was_typed_into_the_lane() {
     );
 }
 
+/// The whole prompt is kept on one line, and a token at the cut is dropped
+/// whole, since half of one would not be redacted.
+#[test]
+fn a_prompts_text_is_kept_up_to_a_word() {
+    let lane = Lane::new();
+    let token = format!("ghp_{}", "a".repeat(36));
+    let long = format!("{}{token}", "word ".repeat(797));
+    let body = |prompt: &str| {
+        lane.hook(Some("1"), "prompt", json!({"prompt": prompt}));
+        lane.events().pop().unwrap().1["body"].take()
+    };
+    assert_eq!(
+        body(&format!("One.\nUse {token}\there.")),
+        "One. Use [redacted:github_token] here."
+    );
+    assert_eq!(body(&long), "word ".repeat(797).trim_end());
+}
+
 /// Any prompt that reaches a lane stopped on an API error lifts the block
 /// (#504), the auto-resume's too, and the inbox lists it again only when the
 /// next turn fails.

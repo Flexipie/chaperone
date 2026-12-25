@@ -111,7 +111,8 @@ pub enum Cmd {
     /// Ask the owner or the orchestrator a question on a lane, or with --key on
     /// a queued item that has none yet: `inbox` lists it until `chaperone answer
     /// <event_id>` answers it, the lane ends, or the item leaves the queue
-    /// without one.
+    /// without one. One to the owner is one question, with one `?`: ask each by
+    /// itself.
     /// Every text is one line of at most 500 characters, redacted at write.
     /// The same question again with nothing new on the lane replays
     Ask(AskArgs),
@@ -1691,7 +1692,8 @@ pub enum AttentionCmd {
         #[arg(long)]
         answers: Option<i64>,
         /// One line, at most 500 characters; required for answered (the
-        /// answer). Redacted at write
+        /// answer; a lane closes its own `ask` with the words its owner typed
+        /// in its chat since). Redacted at write
         #[arg(long)]
         note: Option<String>,
         #[arg(long)]
@@ -1721,7 +1723,8 @@ pub struct AskArgs {
     /// The answer you recommend, and why
     #[arg(long)]
     pub recommend: String,
-    /// One possible answer (repeat the flag for more)
+    /// One possible answer (repeat the flag for more): give them where there
+    /// are any to choose from
     #[arg(long)]
     pub option: Vec<String>,
     /// The part of the done-when that waits on the answer

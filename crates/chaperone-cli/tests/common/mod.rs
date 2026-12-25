@@ -39,3 +39,40 @@ pub fn path() -> &'static str {
     });
     &PATH
 }
+
+/// An open question on lane 1 that its owner typed a prompt after, its id.
+#[allow(dead_code)]
+pub fn typed_after_a_question(db: &Path) -> i64 {
+    use chaperone_core::checks::{AskInput, AttentionInput};
+    use chaperone_core::ledger::{Actor, Ledger};
+    let ledger = Ledger::open(db).unwrap();
+    let actor = Actor {
+        agent: Some("lane".into()),
+        session: Some("lane".into()),
+    };
+    let record = |input| ledger.attention_record(&actor, &input);
+    let asked = AttentionInput {
+        work: 1,
+        kind: "asked".into(),
+        by: "owner".into(),
+        reason: Some("question.scope".into()),
+        note: Some("Cut it?".into()),
+        ask: Some(AskInput {
+            recommendation: "yes".into(),
+            options: Vec::new(),
+            blocks: "all".into(),
+            link: None,
+        }),
+        ..AttentionInput::default()
+    };
+    let id = record(asked).unwrap().unwrap().event_id;
+    let typed = AttentionInput {
+        work: 1,
+        kind: "prompted".into(),
+        by: "owner".into(),
+        body: Some("Yes.".into()),
+        ..AttentionInput::default()
+    };
+    record(typed).unwrap().unwrap();
+    id
+}

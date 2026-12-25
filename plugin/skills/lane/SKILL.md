@@ -296,6 +296,9 @@ Ask each question once, `--to owner`, or `--to orchestrator` when no person has 
 chaperone ask --work $2 --to owner --reason <question.id> "<the question, readable alone>" --recommend "<your answer and why>" --option "<a>" --option "<b>" --blocks "<part of the done-when>" --link "<url or file:line>"
 ```
 
+`ask` refuses a question to the owner that cannot be answered where it is read: one question with one `?`, never
+a list of topics, and an `--option` for each answer there is to choose from.
+
 A question that waits on an act of the owner's names the exact command they run. `chaperone
 inbox` lists it by its `event_id`; never write it as `needs you:` text. While some part is not
 blocked, hand off `active`: `open_questions` one line each, `<question> (blocks: <part>)`;
@@ -308,3 +311,13 @@ When nothing left is unblocked: hand off `status` `blocked`, or `active` when th
 <event_id> open`; end the turn. The answer comes as `Chaperone (answer <event_id>), ...`, in a
 prompt or from a hook: add it to `brief.decisions`, hand off `active` with `next_action`
 `resolved: <answer>; <next step>`, go on.
+
+The owner may answer in this chat instead. Before you act on it, close the question with their words, copied as
+typed (a part that says it is enough), then go on the same way:
+
+```
+chaperone attention record --work $2 --type answered --by owner --answers <event_id> --note "<the owner's words>"
+```
+
+A handoff, `verify` or `pr open` that prints `unclosed_questions` names one the owner may have answered so: close it, or
+leave it open when they wrote about something else. Refused as already answered: the answer it shows stands.

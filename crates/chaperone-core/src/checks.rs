@@ -18,7 +18,7 @@ use crate::ledger::{
     Refusal, canonical_at, exists, has_held, redact_payload,
 };
 use crate::pipeline::{Fact, canonical_string};
-use crate::questions::{ASKED, CLOSED};
+use crate::questions::{ASKED, CLOSED, chat_answer, unanswerable};
 
 const ENTITY: &str = "work item";
 const JOB: &str = "job";
@@ -170,6 +170,9 @@ pub struct AttentionInput {
     pub note: Option<String>,
     /// `ask`'s, on `asked` only.
     pub ask: Option<AskInput>,
+    /// The whole prompt, on `prompted` from `hook prompt` only: no command
+    /// sets it, so a `prompted` with one is a prompt the hook saw.
+    pub body: Option<String>,
     pub idempotency_key: Option<String>,
 }
 
@@ -1310,8 +1313,18 @@ impl Ledger {
                  most {NOTE_CHARS} characters"
             ));
         }
+        let owners = input.by == "owner" || input.reason.as_deref() == Some("question.one_way");
+        if kind == "asked"
+            && owners
+            && let Some(why) = unanswerable(input.note.as_deref(), ask.is_some())
+        {
+            return invalid(why);
+        }
         let work = input.work;
-        let mut payload = Payload::default();
+        let mut payload = Payload {
+            body: input.body.clone(),
+            ..Payload::default()
+        };
         let fields = [
             ("type", Some(json!(kind))),
             ("by", Some(json!(input.by))),
@@ -1388,10 +1401,26 @@ impl Ledger {
                         [asked],
                     )?
                 {
-                    return invalid(format!(
-                        "question {asked} was asked with `chaperone ask`: answer it with \
-                         `chaperone answer {asked} \"<text>\"`, which reaches the lane"
-                    ));
+                    if !has_held(conn, work, actor.session.as_deref().unwrap_or_default())? {
+                        return invalid(format!(
+                            "question {asked} was asked with `chaperone ask`: answer it with \
+                             `chaperone answer {asked} \"<text>\"`, which reaches the lane"
+                        ));
+                    }
+                    if input.by != "owner" {
+                        return invalid(
+                            "a lane records only an answer its owner typed in its chat: --by owner"
+                                .into(),
+                        );
+                    }
+                    if let Err(refused) = redact_payload(&mut payload)? {
+                        return Ok(Err(refused));
+                    }
+                    let words = payload.rest["note"].as_str().unwrap_or_default();
+                    match chat_answer(conn, work, asked, words)? {
+                        Ok(prompt) => payload.rest.insert("prompt".into(), json!(prompt)),
+                        Err(refused) => return Ok(Err(refused)),
+                    };
                 }
                 Ok(Ok(check_event(EventKind::AttentionRecorded, work, payload)))
             },

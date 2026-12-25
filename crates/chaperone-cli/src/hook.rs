@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
-use chaperone_core::checks::{AttentionInput, NOTE_CHARS, line_break};
+use chaperone_core::checks::{AttentionInput, NOTE_CHARS};
 use chaperone_core::ledger::{Actor, Ledger};
 use chaperone_core::merge::prompt_agent;
 use chaperone_core::pipeline::sha_prefix_eq;
@@ -21,6 +21,7 @@ use serde_json::{Value, json};
 
 use crate::checks::lane_pipeline;
 use crate::cli::{ActorArgs, HookEvent};
+use crate::inbox::unbroken;
 use crate::work::observed_head;
 
 /// How long `stop` waits on its usage write after its answer is printed,
@@ -291,10 +292,11 @@ fn answer(event: HookEvent, db: &Path, usage: &mut Option<(i64, PathBuf)>) -> Op
                     true => "orchestrator".into(),
                     false => "owner".into(),
                 },
-                note: prompt.lines().next().map(|l| {
-                    let c = l.chars().map(|c| if line_break(c) { ' ' } else { c });
-                    c.take(NOTE_CHARS).collect()
-                }),
+                note: prompt
+                    .lines()
+                    .next()
+                    .map(|l| unbroken(l).chars().take(NOTE_CHARS).collect()),
+                body: Some(body(prompt)),
                 idempotency_key: Some(format!("prompt-{work}-{}", ledger.now().ok()?)),
                 ..AttentionInput::default()
             };
@@ -389,6 +391,18 @@ fn move_on(ledger: &Ledger, work: i64) -> Option<Value> {
     );
     Some(json!({"decision": "block", "reason": reason}))
 }
+
+/// The prompt on one line, cut at a word: half a token would not be redacted.
+fn body(prompt: &str) -> String {
+    let line = unbroken(prompt);
+    match line.char_indices().nth(BODY_CHARS) {
+        None => line,
+        Some((at, _)) => line[..at].rsplit_once(' ').map_or("", |(b, _)| b).into(),
+    }
+}
+
+/// How much of a prompt is kept: an answer is quoted from it.
+const BODY_CHARS: usize = 4000;
 
 /// How the prompts chaperone's own tools send start: an owner's
 /// answer and send-back record their own attention, `merge`'s notice is none.

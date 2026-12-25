@@ -208,6 +208,7 @@ pub fn run(
             let written =
                 ledger.work_handoff(&actor, id, &input, head.as_deref(), None, dry(dry_run))??;
             let mut out = value(written)?;
+            out["unclosed_questions"] = json!(ledger.answered_in_chat(id)?);
             let ended = input.status.as_deref().is_some_and(work::is_terminal);
             if dry_run || !(ended || input.enters_ready()) {
                 return one(out);
