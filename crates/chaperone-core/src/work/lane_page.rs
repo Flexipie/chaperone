@@ -50,7 +50,7 @@ pub struct LaneStory {
     /// The newest handoff's that states one, as `decisions` is.
     pub goal: Option<String>,
     pub ready: bool,
-    /// Why it is or is not, None for a lane off the board.
+    /// None for a lane off the board.
     pub ready_reason: Option<String>,
     pub plan: Option<Plan>,
     pub questions: Vec<Question>,

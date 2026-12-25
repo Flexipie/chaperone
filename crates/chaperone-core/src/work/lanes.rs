@@ -18,8 +18,6 @@ pub struct LaneRow {
     pub progress: Progress,
     /// None for a lane off the board (done).
     pub board: Option<BoardItem>,
-    /// Why a lane the board calls ready cannot merge: the verdict on the
-    /// commit it handed off is no.
     pub refused: Option<String>,
 }
 

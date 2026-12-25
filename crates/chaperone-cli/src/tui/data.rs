@@ -241,7 +241,7 @@ impl Read {
     }
 }
 
-/// The file this process runs, as it was when the UI opened.
+/// Identity taken when the UI opens; `replaced` compares against it.
 pub struct Binary {
     path: PathBuf,
     was: [u64; 4],
@@ -257,7 +257,7 @@ impl Binary {
         Some(Binary { path, was })
     }
 
-    /// Another file stands there now; none at all is an install under way.
+    /// No file at all is an install under way, so it does not count as replaced.
     pub fn replaced(&self) -> bool {
         identity(&self.path).is_some_and(|now| now != self.was)
     }

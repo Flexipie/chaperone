@@ -329,7 +329,6 @@ fn the_inbox_lists_what_needs_the_owner_in_order() {
     assert!(!states().contains(&"stopped 3".to_string()));
 }
 
-/// The newest verdict on the commit handed off decides; one on another commit does not.
 #[test]
 fn a_lane_with_a_no_is_never_ready_to_merge() {
     let s = Setup::new(1);
