@@ -192,7 +192,7 @@ impl Ledger {
             })?)
     }
 
-    /// When this machine's day began, in UTC as `now` writes it.
+    /// In `now`'s UTC format, so merged_at compares as text.
     pub fn day_began(&self) -> Result<String, LedgerError> {
         let midnight = "'now', 'localtime', 'start of day', 'utc'";
         let sql = format!("SELECT strftime('%Y-%m-%dT%H:%M:%fZ', {midnight})");

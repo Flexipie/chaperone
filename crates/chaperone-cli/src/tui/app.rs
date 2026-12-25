@@ -587,8 +587,7 @@ impl App {
         rows.find(|r| lane_id(r) == Some(lane))
     }
 
-    /// What is known of the other machines' rows on this tab, by name: on Home
-    /// the worst reading of each, as it shows the rows of all three.
+    /// On Home, each machine's worst of its three readings, since Home shows all three.
     pub fn read(&self) -> BTreeMap<&str, &Value> {
         let reads = self.data.as_ref().map_or(&[][..], |d| match self.tab {
             Tab::Home => &d.read[..],

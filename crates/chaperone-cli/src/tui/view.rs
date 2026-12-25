@@ -18,7 +18,7 @@ use crate::lane::symbol;
 use crate::orchestrate::ago;
 
 const WIDE: u16 = 120;
-/// From here on Home has its panels in two columns.
+/// Home's panels go in two columns from this width.
 const PANELS: u16 = 140;
 /// The room of `? all` in the footer, which is never left out.
 const HELP: u16 = 7;
@@ -35,19 +35,15 @@ struct Ui<'a> {
 
 const REPLACED: &str = "A newer chaperone is installed: q quits, then run chaperone again";
 
-/// A part of Home: `none` is what it says with no row.
 struct Panel {
     name: &'static str,
-    /// The page that has all of it.
+    /// The page with the panel's full list.
     opens: &'static str,
     none: String,
-    /// The first ones, as many as the page has lines, of `count`.
     rows: Vec<PanelRow>,
     count: usize,
 }
 
-/// A symbol, a name, two texts that share the free width and wrap, and a last
-/// column.
 type PanelRow = (Span<'static>, [String; 4]);
 
 enum Entry {
@@ -503,8 +499,6 @@ impl Ui<'_> {
         self.stack(right_area, right);
     }
 
-    /// The panels under each other: by turns a line for each row, then what is
-    /// left for the text that wraps.
     fn stack(&mut self, area: Rect, panels: &[Panel]) {
         let heads = 2 * panels.len() - 1;
         let free = usize::from(area.height).saturating_sub(heads);
@@ -1656,7 +1650,6 @@ impl Panel {
         }
     }
 
-    /// How many lines it takes with every text whole.
     fn whole(&self, width: usize, room: usize) -> usize {
         let rows = self.all(width, room, |_| usize::MAX);
         rows.iter().map(Vec::len).sum()
@@ -2024,7 +2017,6 @@ fn at_work(lane: &&Value) -> bool {
     lane["waits_for_merge"] != true
 }
 
-/// How many lanes of a queue work, and the words for those that wait.
 fn running(queue: &Value) -> (usize, String) {
     let lanes = queue["running"].as_array().map_or(&[][..], Vec::as_slice);
     let working = lanes.iter().filter(at_work).count();
@@ -2035,8 +2027,7 @@ fn running(queue: &Value) -> (usize, String) {
     (working, waiting)
 }
 
-/// A machine in one short line. Another's queue is read only while the Queue is
-/// open, so its line is what the last reading of its rows tells.
+/// Another's queue is read only while Queue is open, so show its last reading.
 fn machine_says(app: &App, machine: &str) -> (Span<'static>, String) {
     if let Some(read) = app.read().get(machine) {
         let lanes = app.data.iter().flat_map(|d| &d.lanes);
@@ -2078,7 +2069,6 @@ fn machine_says(app: &App, machine: &str) -> (Span<'static>, String) {
     }
 }
 
-/// That there is no row, but never as if a machine not read had none.
 fn none_of(app: &App, none: &str, then: &str) -> String {
     match app.read().values().all(|r| read_whole(r)) {
         _ if app.filtered() => "No match".into(),
@@ -2094,7 +2084,6 @@ fn waits_in_queue(item: &Value) -> &str {
     }
 }
 
-/// Without the owner of the repo it starts with.
 fn waits_short(item: &Value) -> &str {
     let (repo, waits) = (str(item, "repo"), waits_in_queue(item));
     let owner = &repo[..repo.find('/').map_or(0, |at| at + 1)];
@@ -2425,8 +2414,6 @@ fn grid(columns: &[(&str, usize, usize)], gap: usize) -> Vec<Vec<Span<'static>>>
     (0..tall).map(line).collect()
 }
 
-/// Shares `free` lines: one at a time to who has fewest, up to each one's first
-/// want, then up to the second.
 fn by_turns(mut free: usize, wants: &[[usize; 2]]) -> Vec<usize> {
     let mut given = vec![0; wants.len()];
     for want in [0, 1] {

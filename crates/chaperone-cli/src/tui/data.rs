@@ -40,7 +40,7 @@ pub struct Snapshot {
     pub inbox: Vec<Value>,
     /// `chaperone lanes`' rows, less the lanes done or not started.
     pub lanes: Vec<Value>,
-    /// The lanes merged since midnight here, newest first.
+    /// Lanes merged since local midnight.
     pub merged: Vec<Value>,
     /// `chaperone queue list`'s rows.
     pub queue: Vec<Value>,

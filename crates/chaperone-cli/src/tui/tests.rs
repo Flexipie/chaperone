@@ -1959,7 +1959,6 @@ fn a_page_down_on_usage_skips_no_line_under_a_long_reason() {
     );
 }
 
-/// The heads of Home's panels, by the line and column each is at.
 fn heads(shown: &[String]) -> Vec<(usize, usize)> {
     let names = [
         "Needs you",
@@ -1984,7 +1983,6 @@ fn home(inbox: Vec<Value>, lanes: Vec<Value>) -> App {
     app
 }
 
-/// (case start)
 #[test]
 fn the_ui_starts_on_home_and_the_keys_of_the_other_pages_stay() {
     let mut app = App::default();
@@ -2005,7 +2003,6 @@ fn the_ui_starts_on_home_and_the_keys_of_the_other_pages_stay() {
     }
 }
 
-/// (cases panels, empty)
 #[test]
 fn home_is_one_stack_of_panels_and_two_columns_from_140() {
     let mut app = home(vec![], vec![]);
@@ -2028,7 +2025,6 @@ fn home_is_one_stack_of_panels_and_two_columns_from_140() {
     assert!(at[1].1 == at[0].1 && at[4].1 == at[2].1, "{at:?}");
 }
 
-/// (case left-out)
 #[test]
 fn a_panel_with_more_rows_than_room_says_how_many_it_leaves_out() {
     let lanes = (1..=30).map(|n| lane(n, &format!("name{n}."), "idle"));
@@ -2047,7 +2043,6 @@ fn a_panel_with_more_rows_than_room_says_how_many_it_leaves_out() {
     }
 }
 
-/// (case wrap)
 #[test]
 fn home_shows_long_text_whole_where_there_is_room() {
     let long = format!("{}theend", "word ".repeat(40));
@@ -2058,7 +2053,6 @@ fn home_shows_long_text_whole_where_there_is_room() {
     }
 }
 
-/// (case merged-today)
 #[test]
 fn merged_today_is_what_merged_since_midnight_here() {
     let dir = tempfile::tempdir().unwrap();
@@ -2111,7 +2105,6 @@ fn merged_today_is_what_merged_since_midnight_here() {
     assert!(shown[from + 1].contains("title 1"), "{shown:#?}");
 }
 
-/// (case unread)
 #[test]
 fn home_tells_of_a_machine_when_any_of_its_three_readings_failed() {
     let dir = tempfile::tempdir().unwrap();
@@ -2143,14 +2136,12 @@ fn home_tells_of_a_machine_when_any_of_its_three_readings_failed() {
     }
 }
 
-/// (case spinner)
 #[test]
 fn a_working_lane_moves_on_home_too() {
     assert!(home(vec![], vec![lane(1, "t", "working")]).moves());
     assert!(!home(vec![], vec![lane(1, "t", "idle")]).moves());
 }
 
-/// (case dead-keys)
 #[test]
 fn a_key_that_needs_a_row_says_on_home_where_it_works() {
     let mut app = home(vec![question(1, "q"), ready(1)], vec![lane(1, "t", "idle")]);
@@ -2176,7 +2167,6 @@ fn a_key_that_needs_a_row_says_on_home_where_it_works() {
     assert!(app.toast.is_none() && !app.filtered());
 }
 
-/// (case tiny)
 #[test]
 fn home_fits_a_tiny_screen_and_prints_no_control_character() {
     let bad = "a\u{1b}[31m\nb".to_string() + &" long".repeat(30);
