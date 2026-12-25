@@ -1344,7 +1344,11 @@ fn a_level_set_on_the_screen_is_in_the_ledger_and_in_what_it_says() {
     let auto = ledger.level_set(&who, "o/r", Level::Auto, path, None, false);
     auto.unwrap().unwrap();
     let said = job(Level::Watch).run(&db, &owner(), false).unwrap();
-    assert_eq!(said, "o/r is at watch");
+    let timer = crate::timer::missing().map(|why| format!(", but {why}"));
+    assert_eq!(
+        said,
+        format!("o/r is at watch{}", timer.unwrap_or_default())
+    );
     assert_eq!(ledger.levels().unwrap()["o/r"], Level::Watch);
 }
 
