@@ -342,7 +342,6 @@ pub fn run(
     one(did.pop().unwrap_or_default())
 }
 
-/// Sets `named`'s level, a checkout or an owner/name that was on here before.
 pub fn set_level(
     ledger: &Ledger,
     db: &Path,
@@ -381,7 +380,6 @@ pub fn set_level(
     Ok(done)
 }
 
-/// Sees that the orchestrator `repo`'s level asks for is on.
 fn keep(
     ledger: &Ledger,
     actor: &Actor,
@@ -503,7 +501,6 @@ fn held_there(held: &Elsewhere, item: &QueueItem) -> bool {
     holds.next().is_some()
 }
 
-/// The repos at auto with queued items and no session told to look.
 pub fn unwatched(ledger: &Ledger, held: &Elsewhere) -> Result<Vec<String>, CliError> {
     let mut repos: Vec<String> = Vec::new();
     let on = ledger.orchestrators()?;

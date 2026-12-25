@@ -116,8 +116,7 @@ impl Ledger {
         Ok(recorded(applied, None))
     }
 
-    /// Records the orchestrator `repo`'s level asks for, with its checkout and the context past
-    /// which a session is replaced. Refused at off: this never raises a level.
+    /// Refused at off: this never raises a level.
     pub fn orchestrator_keep(
         &self,
         actor: &Actor,

@@ -44,7 +44,6 @@ impl Machine {
         m.spawn(body);
         m.run(&["migrate"]);
         m.run(&["queue", "limit", "9"]);
-        // These tests are about the lanes: the orchestrator is there, and was told.
         let ledger = Ledger::open(&m.path("ledger.db")).unwrap();
         let who = Actor {
             agent: Some("owner".into()),

@@ -338,7 +338,6 @@ pub fn run(
     }
 }
 
-/// `on` is the machine the item went to, None for this one.
 fn say_level(added: &mut Value, on: Option<&str>) {
     let level = added["level"].as_str().and_then(Level::named);
     let repo = added["payload"]["repo"].as_str().unwrap_or_default();

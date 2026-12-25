@@ -227,7 +227,7 @@ Every write except `migrate`, `hook` and `draft` also takes `--agent` and `--ses
 | `work rate` | `<id> clean\|rework\|bad [--note <one line>]` | write |
 | `escape record` | `--pr <owner/repo#N> --fix <owner/repo#N or sha> --note <line> [--reached-prod] [--revert]` | write |
 | `work board` | `[--repo <owner/name>]` | read |
-| `queue add` | `<key> [--repo] [--label] [--after <key>]... [--agent claude\|codex\|cursor] [--direct\|--approve] [--actor-agent]` | write, starts `orchestrate` |
+| `queue add` | `<key> [--repo] [--label] [--after <key>]... [--agent claude\|codex\|cursor] [--direct\|--approve] [--actor-agent]` | write, at `auto` starts `wake-orchestrator` |
 | `queue list` | `[--live]` | read, unpaged; each `queue` command also takes `--machine <name>` |
 | `queue next` | | read |
 | `queue move` | `<key> --before <key> \| --last` | write |
@@ -276,7 +276,7 @@ Every write except `migrate`, `hook` and `draft` also takes `--agent` and `--ses
 | `inbox` | `[--json] [--live]` | read, unpaged, lines without `--json` |
 | `answer` | `<question id> "<text>" [--by orchestrator\|owner]` | write, calls herdr |
 | `brief` | `--repo <owner/name or checkout> [--json]` | read, lines without `--json` |
-| `orchestrate` | `--repo <owner/name or checkout> [--max-context <tokens>] [--off]` | write, calls herdr |
+| `orchestrate` | `--repo <owner/name or checkout> [--max-context <tokens>]` | write, calls herdr |
 | `decide` | `<id> --why <line> [--tell <line>] [--order <key>,...]` | write, calls herdr with `--tell` |
 | `finding list` | `--work <id>` | read |
 | `finding dispute` | `<event> <key> --reason <r>` | write |

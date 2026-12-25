@@ -3,7 +3,7 @@ The issues to work on next, from every repo, in one order. An item leaves when a
 Usage: chaperone queue [OPTIONS] <COMMAND>
 
 Commands:
-  add     Put an issue at the end of the queue. Refused when it is in the queue, a lane has it, or its work item is done, merged or was reviewed. In a repo that is not at `auto` it does not start: `will_not_start` has the command that changes that
+  add     Put an issue at the end of the queue. Refused when it is in the queue, a lane has it or its work is over. In a repo that is not at `auto` it does not start: `will_not_start` has the command that changes that
   list    Every item in order, each with its `stage` (`planning`, `question` while one waits for its answer, `ready`) and why it is `waiting` (null: it may start). The other machines' as `inbox` shows them. `meta.lanes` is how many lanes of this machine work and how many wait for a merge
   next    What `queue run` would start now, in order, and what stops it: {start, waiting, running, lanes, limits, repos, levels, paused, stopped, stops}. A lane is running from its claim until it is merged, done or cancelled. With no machine limit set nothing may start. Starts nothing
   run     Start what `queue next` lists, one after another, each with `spawn` from PATH. For the machine's timer (timers/). A second run at the same time is a conflict (exit 4). A start that fails is tried once more, by the next run. First it records the merges GitHub made, as `work sweep-merged` does, unless that ran by itself in the last 5 minutes, then does what `orchestrate` does for each repo at `watch` or `auto`

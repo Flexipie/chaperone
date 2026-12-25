@@ -1,4 +1,4 @@
-Put an issue at the end of the queue. Refused when it is in the queue, a lane has it, or its work item is done, merged or was reviewed. In a repo that is not at `auto` it does not start: `will_not_start` has the command that changes that
+Put an issue at the end of the queue. Refused when it is in the queue, a lane has it or its work is over. In a repo that is not at `auto` it does not start: `will_not_start` has the command that changes that
 
 Usage: chaperone queue add [OPTIONS] <KEY>
 

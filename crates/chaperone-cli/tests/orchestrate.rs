@@ -179,7 +179,6 @@ impl Setup {
         options.open(path).unwrap()
     }
 
-    /// As `queue level` does, but starting no pass.
     fn level(&self, level: Level) {
         let ledger = Ledger::open(&self.path("ledger.db")).unwrap();
         let who = Actor {
@@ -229,7 +228,6 @@ impl Setup {
         );
     }
 
-    /// What the owner runs by hand, in a repo at auto.
     fn on(&self) -> Value {
         self.level(Level::Auto);
         self.ok("owner", &["orchestrate", "--repo", "o/r"])
@@ -989,7 +987,6 @@ fn a_repo_goes_on_from_its_checkout_and_back_on_by_name() {
     assert!(why.contains("level watch <its checkout>`"), "{why}");
 }
 
-/// Its queue was on and its orchestrator off, which started items unplanned.
 #[test]
 fn a_repo_that_was_on_with_its_orchestrator_off_is_auto_and_told_so_once() {
     let s = Setup::new(0);

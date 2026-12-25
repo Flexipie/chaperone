@@ -302,7 +302,6 @@ pub enum Job {
     Pause(Option<String>, bool),
     /// Lanes at once, by machine and repo; no repo is the whole machine.
     Limit(Vec<(Option<String>, Option<String>, u32)>),
-    /// What runs by itself, by machine and repo.
     Level(Vec<(Option<String>, String, Level)>),
 }
 

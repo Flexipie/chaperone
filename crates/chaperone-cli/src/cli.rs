@@ -90,8 +90,8 @@ pub enum Cmd {
         /// A file with the text, at most 64 KiB
         #[arg(long, conflicts_with = "text")]
         file: Option<PathBuf>,
-        /// When that session is not open, switch the repo on as `orchestrate`
-        /// does and start one with the text in its first prompt
+        /// When that session is not open, start one with the text in its first
+        /// prompt, unless the repo is off (`queue level`)
         #[arg(long)]
         start: bool,
     },
@@ -182,8 +182,7 @@ pub enum Cmd {
     /// new waits for its judgement, and replaces it when it is gone, past
     /// --max-context, or still busy an hour after its last prompt with
     /// something open. Each `queue run` does the same for a repo at `watch` or
-    /// `auto`; this refuses one that is off (`queue level`). Run by hand it
-    /// starts one without work too
+    /// `auto`. Run by hand it starts one without work too
     Orchestrate {
         /// owner/name or a path to its checkout
         #[arg(long)]
@@ -1480,9 +1479,8 @@ pub struct LabelArgs {
 #[derive(Subcommand, Debug)]
 pub enum QueueCmd {
     /// Put an issue at the end of the queue. Refused when it is in the queue,
-    /// a lane has it, or its work item is done, merged or was reviewed. In a repo
-    /// that is not at `auto` it does not start: `will_not_start` has the command
-    /// that changes that
+    /// a lane has it or its work is over. In a repo that is not at `auto` it does not
+    /// start: `will_not_start` has the command that changes that
     Add {
         /// owner/repo#N, or a tracker key (TEAM-123)
         key: String,

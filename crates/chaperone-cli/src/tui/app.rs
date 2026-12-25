@@ -264,7 +264,6 @@ pub enum Dialog {
         machine: Option<String>,
         key: String,
     },
-    /// Or, with `levels`, what runs by itself: each row's number is its [`Level`]'s place.
     Limits {
         rows: Vec<Limit>,
         selected: usize,
@@ -1258,7 +1257,6 @@ impl App {
         rows
     }
 
-    /// None until it was read.
     pub fn level(&self, repo: &str, machine: &str) -> Option<Level> {
         let levels = self.state(machine)["levels"].as_object()?;
         match levels.get(&repo.to_lowercase()) {

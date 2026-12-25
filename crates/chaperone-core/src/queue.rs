@@ -29,10 +29,8 @@ pub const TRIES: u32 = 2;
 
 const APPROVES: &[&str] = &["yes", "ok", "approved"];
 
-/// The ready PRs at which a repo starts nothing more, until `queue level --ready`.
 const READY_CAP: u32 = 3;
 
-/// What runs by itself in a repo on this machine.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Level {
@@ -55,7 +53,6 @@ impl Level {
         Level::ALL.into_iter().find(|l| l.name() == name)
     }
 
-    /// Why nothing queued in `repo` starts, and what changes that on `machine`, this one when None.
     pub fn holds(self, repo: &str, machine: Option<&str>) -> Option<String> {
         let on = machine.map_or(String::new(), |m| format!(" --machine {m}"));
         let repo_arg = match self {
@@ -70,7 +67,6 @@ impl Level {
     }
 }
 
-/// The level of each repo that is not off, by `owner/name`, lowercased.
 pub(crate) fn levels(conn: &Connection) -> Result<BTreeMap<String, Level>, LedgerError> {
     let mut stmt = conn.prepare(
         "SELECT lower(repo), 0 AS queue FROM orchestrators
@@ -162,7 +158,6 @@ pub struct Limits {
     pub repos: BTreeMap<String, u32>,
 }
 
-/// A repo at [`Level::Auto`].
 #[derive(Clone, Debug, Serialize)]
 pub struct QueueRepo {
     pub path: String,
@@ -187,9 +182,7 @@ pub struct Queue {
     pub items: Vec<QueueItem>,
     pub running: Vec<Running>,
     pub limits: Limits,
-    /// The repos at [`Level::Auto`], by `owner/name`, lowercased.
     pub repos: BTreeMap<String, QueueRepo>,
-    /// The level of each repo that is not off, by the same name.
     pub levels: BTreeMap<String, Level>,
     pub paused: bool,
     /// Why the last run could start nothing at all, until one starts a lane.
@@ -481,9 +474,8 @@ impl Ledger {
         levels(self.conn())
     }
 
-    /// Sets what runs by itself in `repo`, whose checkout is at `path` (not used for off). It
-    /// starts nothing more once `ready_cap` of its PRs are ready (None: as it was). Two writes:
-    /// one cut short between them never leaves the repo at auto, and the same call again ends it.
+    /// Two writes: one cut short between them never leaves the repo at auto, and the same
+    /// call again ends it.
     pub fn level_set(
         &self,
         actor: &Actor,
@@ -531,7 +523,6 @@ impl Ledger {
         Ok(Ok(()))
     }
 
-    /// Pauses (`on` false) or resumes the whole queue.
     pub fn queue_switch(&self, actor: &Actor, on: bool, dry_run: bool) -> Checked<Recorded> {
         let fields = json!({ "on": on });
         self.queue_write(actor, EventKind::QueueSwitched, None, fields, dry_run)
