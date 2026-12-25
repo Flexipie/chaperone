@@ -1,16 +1,19 @@
-//! `stats`: R11's lane and cohort numbers, read from the log (ROADMAP item
-//! 7, R11 "First five"). Nothing is stored: one statement reads the
-//! cohort's events in lane order and every number is folded from them.
+//! `stats`: R11's lane and cohort numbers, folded from the log at read time
+//! (ROADMAP item 7, R11 "First five"). Nothing is stored. A lane's spec is
+//! read as it stood at its claim, not its later versions.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
-use rusqlite::{ToSql, Transaction, TransactionBehavior};
+use rusqlite::{OptionalExtension, ToSql, Transaction, TransactionBehavior};
 use serde_json::{Map, Value, json};
 
 use crate::checks::{ATTENTION_TYPES, RATINGS};
 use crate::ledger::{Checked, Ledger, LedgerError, Refusal, canonical_at, check_schema};
 use crate::pipeline::{self, Fact, sha_prefix_eq};
+use crate::plan;
+use crate::queue::LANE_REPO;
+use crate::spec::slice::section_for;
 use crate::usage::{FRESH, SPLIT};
 use crate::work::IS_HANDOFF;
 
@@ -34,6 +37,7 @@ pub const OVER_ESTIMATE: f64 = 1.5;
 pub const ESCAPE_DAYS: f64 = 14.0;
 /// R11's `lanes_peak_over_500k`.
 pub const PEAK_OVER: i64 = 500_000;
+pub const RECENT_LANES: usize = 20;
 /// What a review number needs when the cohort has no recorded review.
 const NO_REVIEW: &str = "check.finished review, local_review or pr_review";
 /// What a token number needs when no lane in the cohort has usage.
@@ -150,6 +154,9 @@ struct Lane {
     /// The estimate held at the lane's first harness `diff`, and that
     /// diff's `code_lines`.
     size_estimate: Option<(i64, i64)>,
+    measured: Option<i64>,
+    /// The spec as it stood at the claim, not its later versions.
+    planned: Option<i64>,
     /// A harness `diff` has been read.
     diffed: bool,
     /// The newest owner size waiver: its raised limit and commit.
@@ -189,6 +196,11 @@ fn add(sum: &mut Option<i64>, n: Option<i64>) {
     if let Some(n) = n {
         *sum = Some(sum.unwrap_or(0) + n);
     }
+}
+
+pub fn measured_per_estimate(sizes: &[(i64, i64)]) -> Value {
+    let planned = sizes.iter().filter(|(planned, _)| *planned > 0);
+    median(planned.map(|&(p, m)| m as f64 / p as f64).collect())
 }
 
 fn median(mut v: Vec<f64>) -> Value {
@@ -312,6 +324,14 @@ struct Row {
 }
 
 impl Lane {
+    fn over_cap(&self) -> bool {
+        self.reviews.iter().any(|r| r.over_cap)
+    }
+
+    fn planned_size(&self) -> Option<(i64, i64)> {
+        self.planned.zip(self.measured)
+    }
+
     /// The `cut:` findings the design and tests lens raised on reviews
     /// past the cap; a carried review has none of its own.
     fn cut_findings(&self) -> usize {
@@ -525,10 +545,13 @@ impl Lane {
             "quality_gate": self.quality_gate,
             "cases": self.cases,
             "size_waiver": self.size_waiver,
-            "over_cap": self.reviews.iter().any(|r| r.over_cap),
+            "over_cap": self.over_cap(),
             "cut_findings": self.cut_findings(),
             "size_estimate": self.size_estimate.map(|(estimate, measured)| {
                 json!({ "estimate": estimate, "measured": measured })
+            }),
+            "planned_size": self.planned.map(|estimate| {
+                json!({ "estimate": estimate, "measured": self.measured })
             }),
             "merge_verdict": self.verdicts.last().map(|(head, yes)| {
                 json!({ "decision": if *yes { "yes" } else { "no" }, "head_sha": head })
@@ -732,12 +755,13 @@ impl Lane {
             }
             Some("diff")
                 if ran
-                    && !self.diffed
                     && p.pointer("/producer/kind").and_then(Value::as_str) == Some("harness") =>
             {
+                self.measured = p.get("code_lines").and_then(Value::as_i64);
+                if !self.diffed {
+                    self.size_estimate = self.estimate.zip(self.measured);
+                }
                 self.diffed = true;
-                let measured = p.get("code_lines").and_then(Value::as_i64);
-                self.size_estimate = self.estimate.zip(measured);
             }
             Some(crate::cases::CHECK)
                 if ran
@@ -974,7 +998,31 @@ impl Ledger {
                 lane.fold(&ev);
             }
         }
+        let mut at_claim = conn.prepare(
+            "SELECT v.body, l.source_id FROM lanes l JOIN spec_versions v ON v.spec_id = l.spec_id
+             WHERE l.id = ?1 AND l.source_id IS NOT NULL AND v.event_id <
+               (SELECT max(id) FROM events WHERE lane_id = l.id AND kind = 'lane.claimed')
+             ORDER BY v.version DESC LIMIT 1",
+        )?;
+        for lane in &mut lanes {
+            let row = |r: &rusqlite::Row| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?));
+            let planned = at_claim.query_row([lane.id], row).optional()?;
+            let section = planned.and_then(|(body, key)| section_for(&body, &key));
+            lane.planned = section.and_then(|(section, _)| plan::estimate(&section.body));
+        }
         Ok(lanes)
+    }
+
+    /// The planned and measured code lines of each of `repo`'s last
+    /// [`RECENT_LANES`] merged lanes that has both.
+    pub fn planned_sizes(&self, repo: &str) -> Result<Vec<(i64, i64)>, LedgerError> {
+        let recent = format!(
+            "SELECT e.lane_id FROM events e JOIN lanes ON lanes.id = e.lane_id
+             WHERE e.kind = 'pr.merged' AND {LANE_REPO} = ?1 COLLATE NOCASE
+             GROUP BY e.lane_id ORDER BY max(e.id) DESC LIMIT {RECENT_LANES}"
+        );
+        let lanes = self.load(&recent, &repo)?;
+        Ok(lanes.iter().filter_map(Lane::planned_size).collect())
     }
 }
 
@@ -1176,7 +1224,7 @@ fn summarize(lanes: &[Lane], today: f64, scanned: bool) -> Value {
         "lanes_quality_gated": count(&|l, r| r.with_pr && outcome(&l.quality_gate).as_deref() == Some("ran")),
         "quality_gate_skipped": skipped(&|l| &l.quality_gate),
         "lanes_size_waived": count(&|l, _| !l.size_waiver.is_null()),
-        "lanes_over_cap": count(&|l, _| l.reviews.iter().any(|r| r.over_cap)),
+        "lanes_over_cap": count(&|l, _| l.over_cap()),
         "lanes_with_cut_finding": count(&|l, _| l.cut_findings() > 0),
         "lanes_estimated": count(&|l, _| l.size_estimate.is_some()),
         "lanes_over_estimate": count(&|l, _| {
@@ -1185,6 +1233,12 @@ fn summarize(lanes: &[Lane], today: f64, scanned: bool) -> Value {
         "lanes_verdict_on_head": count(&|_, r| r.with_pr && r.verdict_on_head == Some(true)),
         "missing": missing,
         "sources": { "reviews": review_sources, "ready_point": ready_points },
+    });
+    let planned: Vec<_> = lanes.iter().filter_map(Lane::planned_size).collect();
+    cohort["planned_sizes"] = json!({
+        "lanes": planned.len(),
+        "over_cap": count(&|l, _| l.planned_size().is_some() && l.over_cap()),
+        "measured_per_estimate_median": measured_per_estimate(&planned),
     });
     cohort["escapes"] = escapes(false);
     cohort["reverts"] = escapes(true);

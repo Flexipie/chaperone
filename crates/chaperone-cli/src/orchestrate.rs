@@ -16,7 +16,10 @@ use chaperone_core::ledger::{Actor, Evidence, Ledger, Refusal, lock_orchestrator
 use chaperone_core::merge::{prompt_agent, short};
 use chaperone_core::orchestrators::{Orchestrator, Order};
 use chaperone_core::overlap;
-use chaperone_core::queue::{Elsewhere, QueueItem, refused_plan};
+use chaperone_core::pipeline;
+use chaperone_core::queue::{Elsewhere, Mark, QueueItem, refused_plan};
+use chaperone_core::review::cut_cap;
+use chaperone_core::stats::{RECENT_LANES, measured_per_estimate};
 use chaperone_core::work::{CreateInput, step_name, waits_for};
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -212,7 +215,14 @@ fn read(ledger: &Ledger, repo: &str, others: &Others) -> Result<Brief, CliError>
                     .as_ref()
                     .map(|s| format!("  plan so far: spec {s}"));
                 let plan = plan.unwrap_or_default();
-                let new = format!("new in the queue, to plan  {}{label}{plan}", item.key);
+                let approve = match ledger.marked(item, Mark::Approve)? {
+                    true => "  the owner approves its plan first",
+                    false => "",
+                };
+                let new = format!(
+                    "new in the queue, to plan  {}{label}{plan}{approve}",
+                    item.key
+                );
                 thing(item.thing(), &item.added_at, &new)?;
             }
         }
@@ -241,6 +251,10 @@ fn read(ledger: &Ledger, repo: &str, others: &Others) -> Result<Brief, CliError>
         Some(on) => format!("ready PRs: {} of {}", on.ready, on.ready_cap),
         None => "the queue starts nothing in this repo: it is not switched on".into(),
     });
+    let to_plan = |t: &Thing| t.id.starts_with("queued:") || t.id.starts_with("replan:");
+    if things.iter().any(to_plan) {
+        limits.push(sizes(ledger, repo)?);
+    }
     limits.extend(queue.paused.then(|| "the queue is paused".into()));
     let decided = ledger.orchestrator_decisions(repo, DECISIONS)?.into_iter();
     decisions.extend(decided.map(|d| format!("{}  {}  {}", d.at, d.about, d.why)));
@@ -259,6 +273,30 @@ fn read(ledger: &Ledger, repo: &str, others: &Others) -> Result<Brief, CliError>
         limits,
         decisions,
     })
+}
+
+fn sizes(ledger: &Ledger, repo: &str) -> Result<String, CliError> {
+    let pipeline = pipeline::current();
+    let cap = cut_cap(pipeline).map_or("no limit".into(), |n| n.to_string());
+    let sizes = ledger.planned_sizes(repo)?;
+    let recent = match sizes.len() {
+        0 => "no estimate to compare with yet".into(),
+        n => {
+            let pairs: Vec<_> = sizes.iter().map(|(p, m)| format!("{p} -> {m}")).collect();
+            let median = match measured_per_estimate(&sizes) {
+                Value::Null => String::new(),
+                times => format!(", median {times} times the estimate"),
+            };
+            format!(
+                "{n} estimated, estimate -> measured: {}{median}",
+                pairs.join(", ")
+            )
+        }
+    };
+    Ok(format!(
+        "added code lines a PR, tests apart: {cap} ({}); of the last {RECENT_LANES} merged lanes here, {recent}",
+        pipeline.id
+    ))
 }
 
 fn elsewhere(repo: &str, others: &Others) -> Vec<String> {
@@ -944,7 +982,8 @@ pub fn work_for(ledger: &Ledger, actor: &Actor, key: &str) -> Result<i64, CliErr
         reference: key.into(),
     })?;
     let key = &item.key;
-    let title = ledger.spec_slice(None, key, None)??.section.title;
+    let plan = ledger.spec_slice(None, key, None)??;
+    let title = plan.section.title;
     let known = queue
         .repos
         .get(&item.repo.to_lowercase())
@@ -966,6 +1005,7 @@ pub fn work_for(ledger: &Ledger, actor: &Actor, key: &str) -> Result<i64, CliErr
         title,
         source: Some(source.into()),
         source_id: Some(key.clone()),
+        spec: Some(plan.spec_id.to_string()),
         repo: Some(item.repo.clone()),
         idempotency_key: Some(format!("lane:{key}")),
         kind: kind.into(),
