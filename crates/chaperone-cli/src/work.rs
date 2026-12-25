@@ -254,7 +254,7 @@ pub fn run(
             patch_id,
             actor,
         } => {
-            let actor = actor.or_owner();
+            let actor = actor.or_owner()?;
             let item = ledger.work_get(id, &ledger.now()?)??;
             let stamped = item.pipeline_id.as_deref();
             if stamped.and_then(pipeline::by_id).is_some() {

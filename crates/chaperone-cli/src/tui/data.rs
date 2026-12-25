@@ -309,6 +309,7 @@ pub enum Job {
 impl Job {
     pub fn run(self, db: &Path, owner: &ActorArgs, read_only: bool) -> Result<String, String> {
         let said = |e: CliError| ErrorBody::from_cli(&e).message;
+        let who = || owner.or_owner().map_err(|e| said(e.into()));
         let open = |command| match read_only {
             true => Err(said(CliError::ReadOnly(command))),
             false => Ledger::open(db).map_err(|e| said(e.into())),
@@ -322,7 +323,7 @@ impl Job {
                 ledger: open(command)?,
                 machines: Machines::load(db).map_err(said)?,
                 machine,
-                who: owner.or_owner(),
+                who: who()?,
             })
         };
         match self {
@@ -341,7 +342,7 @@ impl Job {
                 work,
                 head,
             } => {
-                let (ledger, actor) = (open("merge")?, owner.or_owner());
+                let (ledger, actor) = (open("merge")?, who()?);
                 let machines = Machines::load(db).map_err(said)?;
                 let (out, on) = match machines.remote(machine.as_deref()).map_err(said)? {
                     Some(remote) => {
@@ -426,7 +427,14 @@ impl Job {
                 if sent > 0 && to.machines.remote(to.name()).map_err(said)?.is_none() {
                     let named = (&*repo, None);
                     let held = others.held();
-                    let _ = orchestrate::open_for_queue(&to.ledger, db, named, orchestrator, &held);
+                    let _ = orchestrate::open_for_queue(
+                        &to.ledger,
+                        db,
+                        &to.who,
+                        named,
+                        orchestrator,
+                        &held,
+                    );
                 }
                 let mut on = to.done();
                 if !unchecked.is_empty() {
@@ -457,8 +465,7 @@ impl Job {
                     Some(remote) => drop(remote.tell(&repo, &text, start).map_err(said)?),
                     None if start => {
                         let ledger = open("write to the orchestrator")?;
-                        orchestrate::start_with(&ledger, db, &owner.or_owner(), repo, &text)
-                            .map_err(said)?;
+                        orchestrate::start_with(&ledger, db, &who()?, repo, &text).map_err(said)?;
                     }
                     None => tell_orchestrator(&lanes::herdr_agents()?.0, &repo, &text)?,
                 }

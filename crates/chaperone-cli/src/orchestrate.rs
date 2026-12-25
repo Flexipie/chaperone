@@ -325,7 +325,7 @@ pub fn run(
     off: bool,
     actor: &ActorArgs,
 ) -> Result<Outcome, CliError> {
-    let actor = actor.or_owner();
+    let actor = actor.or_owner()?;
     if off {
         let repo = resolve_repo(repo)?;
         let repo = switched_on(ledger, &repo)?.map_or(repo, |o| o.repo);
@@ -403,6 +403,7 @@ fn open_checkout(repo: &str) -> Result<Option<String>, String> {
 pub fn open_for_queue(
     ledger: &Ledger,
     db: &Path,
+    actor: &Actor,
     (repo, checkout): (&str, Option<&Path>),
     yes: bool,
     held: &Elsewhere,
@@ -422,7 +423,9 @@ pub fn open_for_queue(
     let failed = |e: std::io::Error| CliError::Internal(format!("orchestrate: {e}"));
     let mut open = detached(db).map_err(failed)?;
     open.args(["orchestrate", "--repo"])
-        .arg(checkout.unwrap_or(Path::new(repo)));
+        .arg(checkout.unwrap_or(Path::new(repo)))
+        .envs(actor.agent.as_ref().map(|a| ("DAISY_AGENT", a)))
+        .envs(actor.session.as_ref().map(|s| ("DAISY_SESSION", s)));
     open.spawn().map_err(failed)?;
     Ok(())
 }
@@ -843,7 +846,7 @@ pub fn draft(
     }
     Machines::load(db)?.may_run(&repo, None)?;
     let told = if start {
-        let actor = ActorArgs::default().or_owner();
+        let actor = ActorArgs::default().or_owner()?;
         let ledger = Ledger::open(db)?;
         start_with(&ledger, db, &actor, named, text.trim())
             .map_err(|e| ErrorBody::from_cli(&e).message)

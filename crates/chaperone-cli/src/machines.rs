@@ -15,6 +15,7 @@ use chaperone_core::ledger::Refusal;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
+use crate::cli::SESSION_MARKERS;
 use crate::inbox::span;
 use crate::output::{CODES, CliError, ErrorBody};
 
@@ -360,7 +361,9 @@ impl Remote {
         let lost = |why: String| silent(why, unknown);
         let quoted: Vec<String> = args.iter().map(|a| quote(a)).collect();
         let mut env = format!("{LOCAL}=1");
-        for var in ["DAISY_AGENT", "DAISY_SESSION"] {
+        // The markers too, or a lane with no names would be the owner there.
+        let names = ["DAISY_AGENT", "DAISY_SESSION"];
+        for var in names.into_iter().chain(SESSION_MARKERS) {
             if let Ok(who) = std::env::var(var) {
                 env += &format!(" {var}={}", quote(&who));
             }

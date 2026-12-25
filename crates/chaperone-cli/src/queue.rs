@@ -228,7 +228,7 @@ pub fn run(
                 after,
             };
             let dry_run = dry(dry_run);
-            let actor = actor.resolve();
+            let actor = actor.or_owner()?;
             if mark.is_some() && orchestrates(&actor, None) {
                 return Err(refuse("--direct and --approve are the owner's".into()));
             }
@@ -238,7 +238,7 @@ pub fn run(
             }
             if let (Some(repo), false) = (added["payload"]["repo"].as_str(), dry_run) {
                 let named = (repo, checkout.as_deref());
-                let _ = orchestrate::open_for_queue(ledger, db, named, orchestrator, &held);
+                let _ = orchestrate::open_for_queue(ledger, db, &actor, named, orchestrator, &held);
             }
             added["unchecked"] = json!(unchecked);
             one(added)
@@ -302,7 +302,7 @@ pub fn run(
                 .map_err(|e| refuse(format!("{}: {e}", checkout.display())))?;
             let path = path.to_string_lossy();
             let repo = resolve_repo(path.to_string())?;
-            one(ledger.queue_on(&actor.resolve(), repo, &path, ready, dry(dry_run))??)
+            one(ledger.queue_on(&actor.or_owner()?, repo, &path, ready, dry(dry_run))??)
         }
         QueueCmd::Off {
             repo,
@@ -310,37 +310,39 @@ pub fn run(
             actor,
         } => {
             let repo = Some(resolve_repo(repo)?);
-            one(ledger.queue_switch(&actor.resolve(), repo, false, dry(dry_run))??)
+            one(ledger.queue_switch(&actor.or_owner()?, repo, false, dry(dry_run))??)
         }
         QueueCmd::Pause { dry_run, actor } => {
-            one(ledger.queue_switch(&actor.resolve(), None, false, dry(dry_run))??)
+            one(ledger.queue_switch(&actor.or_owner()?, None, false, dry(dry_run))??)
         }
         QueueCmd::Resume { dry_run, actor } => {
-            one(ledger.queue_switch(&actor.resolve(), None, true, dry(dry_run))??)
+            one(ledger.queue_switch(&actor.or_owner()?, None, true, dry(dry_run))??)
         }
         QueueCmd::Direct {
             key,
             dry_run,
             actor,
-        } => one(ledger.queue_mark(&actor.resolve(), &key, Mark::Direct, dry(dry_run))??),
+        } => one(ledger.queue_mark(&actor.or_owner()?, &key, Mark::Direct, dry(dry_run))??),
         QueueCmd::Move {
             key,
             before,
             last: _,
             dry_run,
             actor,
-        } => one(ledger.queue_move(&actor.resolve(), &key, before.as_deref(), dry(dry_run))??),
+        } => {
+            one(ledger.queue_move(&actor.or_owner()?, &key, before.as_deref(), dry(dry_run))??)
+        }
         QueueCmd::Remove {
             key,
             dry_run,
             actor,
-        } => one(ledger.queue_remove(&actor.resolve(), &key, dry(dry_run))??),
+        } => one(ledger.queue_remove(&actor.or_owner()?, &key, dry(dry_run))??),
         QueueCmd::Limit {
             lanes,
             repo,
             dry_run,
             actor,
-        } => one(ledger.queue_limit(&actor.resolve(), repo, lanes, dry(dry_run))??),
+        } => one(ledger.queue_limit(&actor.or_owner()?, repo, lanes, dry(dry_run))??),
     }
 }
 

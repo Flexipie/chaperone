@@ -125,11 +125,15 @@ impl Actor {
     /// look like a secret: both are stored on every event as they are.
     pub fn check(&self) -> Result<(), Refusal> {
         let (Some(agent), Some(session)) = (&self.agent, &self.session) else {
-            return Err(Refusal::InvalidInput(
+            let missing = match (&self.agent, &self.session) {
+                (Some(_), None) => "; the session is missing: set DAISY_SESSION",
+                (None, Some(_)) => "; the agent is missing: set DAISY_AGENT",
+                _ => "",
+            };
+            return Err(Refusal::InvalidInput(format!(
                 "a write needs an agent and a session (--agent/--session or \
-                 DAISY_AGENT/DAISY_SESSION)"
-                    .into(),
-            ));
+                 DAISY_AGENT/DAISY_SESSION){missing}"
+            )));
         };
         // First, and without the value: the messages below echo it, and
         // stderr is logged too.

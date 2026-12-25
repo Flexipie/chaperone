@@ -17,11 +17,18 @@ removed in #311.
 | `--format json\|jsonl` | `json` (default) is one object. `jsonl` is one item per line, then a trailer. |
 | `--agent`, `DAISY_AGENT` | `[a-z0-9._-]{1,40}`. Required by every write. |
 | `--session`, `DAISY_SESSION` | `[A-Za-z0-9._:-]{1,120}`. Required by every write. |
+| `CHAPERONE_WORK`, `CHAPERONE_ORCHESTRATOR` | Set in a lane's and an orchestrator's session. With either, a command that acts as the owner when no agent and no session is given refuses instead (Owner by default, below). |
 | `CHAPERONE_LOCAL=1` | Reads no other machine (Machines, below). Set for the chaperone that is run over ssh. |
 | `DAISY_CLI_READONLY=1` | Refuses every command that is not a read, `--dry-run` included (`read_only`). |
 | `--dry-run` | Validates and prints what would be written. Writes nothing. |
 
 The env names stay `DAISY_*` because `spawn` and the skills already export them.
+
+**Owner by default (#544).** With no agent and no session, `answer`, `orchestrate`, `draft --start`, `work merged`
+and the `queue` writes but `queue run` act as `owner`, session `cli`: a person in a plain terminal. Not with
+`CHAPERONE_WORK` or `CHAPERONE_ORCHESTRATOR` set, here or where a command for another machine was typed: a session that lost its names is refused (`invalid_input`).
+So is a call with only one of the two, and the message names the other. This stops a session that lost its names, not a process
+that also unsets those variables.
 
 ## The terminal UI
 
@@ -29,7 +36,7 @@ The env names stay `DAISY_*` because `spawn` and the skills already export them.
 `usage` error, exit 2. It is for people and is not part of the contract. It shows the rows of
 `inbox`, `lanes` (with herdr's agents, never GitHub), `lane`, `queue list`, `queue next` and
 `plans`, and calls the writes of `answer`, `merge` and `queue add`, `move`, `remove`, `pause`,
-`resume` and `limit` (#494), as the owner unless `DAISY_AGENT` or `DAISY_SESSION` names someone;
+`resume` and `limit` (#494), as the owner unless `DAISY_AGENT` or `DAISY_SESSION` names someone (Owner by default, above);
 `DAISY_CLI_READONLY=1` refuses them all. `plans` is asked only while Usage is open: the last
 readings first, then any older than 5 minutes. `n` lists the repos of `gh api user/repos` beside
 those the ledger knows, once per machine `[repos]` lets each run on, and the open issues of one as
@@ -489,7 +496,7 @@ the blocker or `needs you` text of a lane with a question listed is not repeated
 `owner-ui` and `orchestrator`, a session that has held the lane, and a closed question (`invalid_input`), an
 unknown id (`not_found`), and a second answer (`conflict`, the message holding the first). The same
 answer again replays and prompts a lane that has not read it, for a prompt that failed. Read as
-declared, as sessions are. With no agent and no session set it acts as `owner`, session `cli`.
+declared, as sessions are. With no agent and no session set it acts as `owner`, session `cli` (Owner by default, above).
 `--by orchestrator|owner` says whose answer it is (default: the agent's own). Then `herdr agent list`, and when the lane's agent is `idle` or `done`, `herdr
 agent prompt <agent> "Chaperone (answer <id>), from the <by>: <text> The question was: <question>"`. It prints the record with
 `told`, and `tell_error` when it did not prompt; the answer is kept either way and the lane's hook hands it over.

@@ -6,7 +6,7 @@ use chaperone_core::checks::{
     ATTENTION_BY, ATTENTION_TYPES, LANE_OUTCOMES, QUESTION_REASONS, RATINGS, WAIVER_KINDS,
 };
 use chaperone_core::cursor::DEFAULT_LIMIT;
-use chaperone_core::ledger::{Actor, KINDS, PR_FLOWS, SESSION_CHECKS};
+use chaperone_core::ledger::{Actor, KINDS, PR_FLOWS, Refusal, SESSION_CHECKS};
 use chaperone_core::queue::AGENTS;
 use chaperone_core::work::ACCOUNTS;
 use clap::builder::PossibleValuesParser;
@@ -626,6 +626,9 @@ pub struct ByArgs {
     pub by: Option<String>,
 }
 
+/// Set in the sessions lanes and orchestrators run in.
+pub const SESSION_MARKERS: [&str; 2] = ["CHAPERONE_WORK", "CHAPERONE_ORCHESTRATOR"];
+
 /// Who is acting. Every write needs the (agent, session) pair; the ledger
 /// refuses one without it.
 #[derive(Args, Debug, Clone, Default)]
@@ -639,19 +642,22 @@ pub struct ActorArgs {
 }
 
 impl ActorArgs {
-    /// `resolve`, or the owner when neither names anyone: a plain shell, as
-    /// the lanes' and the orchestrator's name themselves.
-    pub fn or_owner(&self) -> Actor {
-        match self.resolve() {
+    /// A spawned session that lost its names is refused, never the owner.
+    pub fn or_owner(&self) -> Result<Actor, Refusal> {
+        let spawned = SESSION_MARKERS
+            .iter()
+            .any(|m| std::env::var_os(m).is_some());
+        let actor = match self.resolve() {
             Actor {
                 agent: None,
                 session: None,
-            } => Actor {
+            } if !spawned => Actor {
                 agent: Some("owner".into()),
                 session: Some("cli".into()),
             },
             actor => actor,
-        }
+        };
+        actor.check().map(|()| actor)
     }
 
     /// Flags first, then the environment.
@@ -1604,6 +1610,7 @@ pub enum QueueCmd {
     },
     /// Set how many lanes may run at once on this machine, or in one repo
     Limit {
+        /// The most lanes that may run at once; 0 starts none
         lanes: u32,
         /// owner/name or a path to its checkout (default: the whole machine)
         #[arg(long)]
@@ -1628,12 +1635,12 @@ pub struct QueueActorArgs {
 }
 
 impl QueueActorArgs {
-    pub fn resolve(self) -> Actor {
+    pub fn or_owner(self) -> Result<Actor, Refusal> {
         ActorArgs {
             agent: self.actor_agent,
             session: self.session,
         }
-        .resolve()
+        .or_owner()
     }
 }
 
