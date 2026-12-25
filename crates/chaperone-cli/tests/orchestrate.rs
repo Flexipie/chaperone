@@ -211,7 +211,6 @@ impl Setup {
         String::from_utf8(out.stdout).unwrap()
     }
 
-    /// Less the line each repo has.
     fn inbox(&self) -> String {
         let inbox = self.whole_inbox();
         let needs = inbox.lines().filter(|l| !l.contains("looked after  "));

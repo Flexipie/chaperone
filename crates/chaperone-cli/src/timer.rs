@@ -192,7 +192,6 @@ fn check(dir: &Path, db: &Path) -> Result<Outcome, CliError> {
     })))
 }
 
-/// Null before the first run, only an `error` when it cannot be read.
 pub fn last_run(db: &Path) -> Value {
     let path = beside(db, ".run");
     let unread = |why: String| json!({ "error": why });

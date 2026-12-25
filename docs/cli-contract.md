@@ -534,7 +534,7 @@ ledger alone can start again.
 output), with the question as `note` and `recommendation`, `options`, `blocks` and `link`, each one
 non-blank line of at most 500 characters. Its `event_id` is the question's id.
 
-`inbox` reads each machine's ledger alone (Machines, above), every repo's open lanes, in this order: open questions (the owner's,
+`inbox` reads each machine's ledger (Machines, above) and, for its repos, the timer's record and herdr's agents (Looked after, below). It lists every repo's open lanes, in this order: open questions (the owner's,
 then the orchestrator's), answers their lane has not read, lanes ready to merge (`work board`'s rule, less those whose verdict on the commit handed off is no), then
 lanes blocked (with the blocker), ready but with such a no (`needs you`, `why` is `not mergeable: verdict no: <the verdict's why>`, #557), whose `next_action` starts `needs you`, or stopped (an API error with no fact event on the lane since, or an expired
 lease while `claimed` or `active`, unless a check of its own runs: `running_check` of `lanes`), then what `queue run` does not start until someone acts (`queue next`'s `stops`, #489), a start whose agent took no prompt among it, with its screen (#525), and the repos whose orchestrator nothing wakes, and last a line per repo (Looked after, below). A lane whose merge is recorded is left out, but for one that is done and that the last `work sweep-merged` could not clean up (`not cleaned up`, among the `blocked`, #523), and

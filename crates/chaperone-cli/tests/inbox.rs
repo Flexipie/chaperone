@@ -123,7 +123,6 @@ impl Setup {
     }
 }
 
-/// Less the line each repo has.
 fn needs(inbox: &str) -> String {
     let repo = |l: &&str| {
         !["looked after  ", "not looked after  "]

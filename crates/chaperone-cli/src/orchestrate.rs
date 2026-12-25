@@ -40,7 +40,6 @@ use crate::work::{one, resolve_repo, value};
 const SECTION: usize = 20;
 const DECISIONS: usize = 10;
 const PAIR_FILES: usize = 5;
-/// What a repo's line names of its last wake.
 const TOLD: usize = 3;
 const DRAFT_BYTES: usize = 64 * 1024;
 const HERDR_TIMEOUT: Duration = Duration::from_secs(70);
@@ -613,8 +612,6 @@ fn held_there(held: &Elsewhere, item: &QueueItem) -> bool {
     holds.next().is_some()
 }
 
-/// A line for each repo with a level, an open lane or a queued item, and what the owner has to do
-/// where one is not looked after, at most one row a repo.
 pub fn looked_after(
     ledger: &Ledger,
     db: &Path,

@@ -225,8 +225,6 @@ pub fn rows(
     Ok(rows)
 }
 
-/// Adds the other machines' rows, in the order they are listed in. Returns what
-/// [`Machines::add`] does.
 pub fn gather(rows: &mut Vec<Value>, machines: &Machines, others: Asked) -> Option<Value> {
     let read = machines.add(rows, others);
     for name in machines.others() {

@@ -475,7 +475,6 @@ fn a_hanging_machine_does_not_delay_a_list() {
     });
 }
 
-/// The server's herdr cannot be read, and its timer never ran.
 #[test]
 fn a_repo_there_is_shown_with_its_age_and_one_that_says_nothing_is_not_known() {
     let s = Setup::new(BOTH);
