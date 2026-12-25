@@ -393,7 +393,8 @@ fn keep(
         None => ledger.last_checkout(repo)?,
     };
     let (repo, path) = known.ok_or_else(|| is_off(repo))?;
-    let max = max_context.or(was).unwrap_or(MAX_CONTEXT);
+    let max = max_context.or(ledger.last_set(&repo, "max_context")?);
+    let max = max.unwrap_or(MAX_CONTEXT);
     if was != Some(max) {
         let path = main_checkout(Path::new(&path));
         ledger.orchestrator_keep(actor, &repo, &path, max)??;
@@ -754,15 +755,19 @@ fn repo_workspace(path: &str) -> Result<String, String> {
 /// a workspace made before #512.
 fn close(repo: &str) -> Result<(), String> {
     let mark = mark(repo);
+    let marked = |row: &Value| {
+        let label = row["label"].as_str();
+        label.is_some_and(|l| l.eq_ignore_ascii_case(&mark))
+    };
     let workspaces = rows("workspace")?;
     let panes = rows("pane")?;
     let made = |p: &Value| {
         let id = p["workspace_id"].as_str().unwrap_or_default();
         let mut all = workspaces.iter();
-        all.find(|w| w["workspace_id"] == id && w["label"] == mark.as_str())
+        all.find(|w| w["workspace_id"] == id && marked(w))
             .filter(|_| p["pane_id"] == format!("{id}:p1"))
     };
-    let ours = |p: &Value| p["label"] == mark.as_str() || made(p).is_some();
+    let ours = |p: &Value| marked(p) || made(p).is_some();
     for p in panes.iter().filter(|p| ours(p)) {
         let field = |f: &str| p[f].as_str().unwrap_or_default();
         let (pane, workspace) = (field("pane_id"), field("workspace_id"));

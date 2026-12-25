@@ -1102,6 +1102,20 @@ fn only_the_owner_sets_a_level_and_the_same_one_again_writes_nothing() {
 }
 
 #[test]
+fn a_repo_that_goes_back_up_keeps_its_cap_and_context() {
+    let (_dir, _path, ledger) = common::ledger();
+    level(&ledger, "O/R", Level::Auto, Some(1));
+    let kept = ledger.orchestrator_keep(&actor("q"), "o/r", "/checkout", 7);
+    kept.unwrap().unwrap();
+    for lower in [Level::Watch, Level::Off] {
+        level(&ledger, "o/r", lower, None);
+        level(&ledger, "o/r", Level::Auto, None);
+        assert_eq!(ledger.queue().unwrap().repos["o/r"].ready_cap, 1);
+        assert_eq!(ledger.orchestrators().unwrap()[0].max_context, 7);
+    }
+}
+
+#[test]
 fn no_orchestrator_is_switched_on_for_a_repo_that_went_off() {
     let (_dir, _path, ledger) = ledger();
     let keep = || {

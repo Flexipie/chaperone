@@ -498,14 +498,12 @@ impl Ledger {
                 return Ok(Err(refused));
             }
         }
+        let context = self.last_set(repo, "max_context")?.unwrap_or(MAX_CONTEXT);
         let switched = match (level, &kept) {
             (Level::Off, None) => None,
             (Level::Off, Some(_)) => Some(None),
             (_, Some(o)) if o.path == path => None,
-            (_, o) => Some(Some((
-                path,
-                o.as_ref().map_or(MAX_CONTEXT, |o| o.max_context),
-            ))),
+            _ => Some(Some((path, context))),
         };
         if let Some(on) = switched
             && let Err(refused) = self.orchestrator_switch(actor, repo, on, dry_run)?
@@ -513,7 +511,8 @@ impl Ledger {
             return Ok(Err(refused));
         }
         let was = queue.map(|q| (q.path, q.ready_cap));
-        let cap = ready_cap.or(was.as_ref().map(|q| q.1)).unwrap_or(READY_CAP);
+        let cap = ready_cap.or(self.last_set(repo, "ready_cap")?);
+        let cap = cap.unwrap_or(READY_CAP);
         if level == Level::Auto && was != Some((path.into(), cap)) {
             let on = json!({ "on": true, "path": path, "ready_cap": cap });
             if let Err(refused) = self.queue_write(actor, kind, Some(repo.into()), on, dry_run)? {

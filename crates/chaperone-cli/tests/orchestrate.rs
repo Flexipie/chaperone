@@ -696,6 +696,10 @@ fn its_session_merges_only_through_chaperone() {
 fn off_closes_the_session() {
     let s = Setup::new(1);
     s.on();
+    let panes = s.lines("panes").join("\n") + "\n";
+    assert!(panes.contains("orchestrator o/r"), "{panes}");
+    let older = panes.replace("orchestrator o/r", "orchestrator O/R");
+    s.set("panes", &older);
     s.ok("owner", &["queue", "level", "off", "O/R"]);
     assert!(!s.path("status").exists());
     assert_eq!(s.lines("panes"), ["w0:p1 -"]);

@@ -520,7 +520,7 @@ impl Job {
                     let done = match to.machines.remote(to.name()).map_err(said)? {
                         Some(remote) => {
                             let args = vec!["queue", "level", level.name(), &repo];
-                            remote.write(&as_actor(args, "--agent", &to.who))
+                            remote.level(&as_actor(args, "--agent", &to.who))
                         }
                         None => {
                             let (ledger, who) = (&to.ledger, &to.who);

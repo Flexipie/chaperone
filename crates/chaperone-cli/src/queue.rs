@@ -190,7 +190,10 @@ pub fn run(
         }
         let args = argv();
         dry(args.iter().any(|a| a == "--dry-run"));
-        let mut done = remote.write(&args)?;
+        let mut done = match cmd {
+            QueueCmd::Level { .. } => remote.level(&args)?,
+            _ => remote.write(&args)?,
+        };
         let _ = machines.refresh(QUEUE);
         if let Some(unchecked) = unchecked {
             done["unchecked"] = json!(unchecked);

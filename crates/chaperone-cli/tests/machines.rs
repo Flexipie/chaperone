@@ -513,6 +513,10 @@ fn a_level_is_set_and_opens_an_orchestrator_on_the_machine_it_names() {
     std::thread::sleep(std::time::Duration::from_millis(300));
     assert_eq!(s.started("server"), 0);
 
+    std::fs::write(s.path("cut"), "").unwrap();
+    let (_, _, why) = s.refused(&["queue", "--machine=server", "level", "auto", "o/r"]);
+    assert!(why.contains("Set it again: that is safe"), "{why}");
+    std::fs::remove_file(s.path("cut")).unwrap();
     level("auto", "o/r");
     assert_eq!(add("o/r#3"), "null");
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);

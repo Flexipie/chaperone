@@ -94,6 +94,16 @@ impl Ledger {
         Ok(found.optional()?)
     }
 
+    /// A number `repo` was last switched on with, also when it is off now.
+    pub fn last_set(&self, repo: &str, field: &str) -> Result<Option<u32>, LedgerError> {
+        let sql = "SELECT json_extract(payload_json, '$.' || ?2) AS was
+             FROM events WHERE kind IN ('queue.switched', 'orchestrator.switched')
+               AND was IS NOT NULL AND json_extract(payload_json, '$.repo') = ?1 COLLATE NOCASE
+             ORDER BY id DESC LIMIT 1";
+        let found = (self.conn()).query_row(sql, [repo, field], |r| r.get(0));
+        Ok(found.optional()?)
+    }
+
     /// The time one lease before now.
     pub fn orchestrator_lease_ago(&self) -> Result<String, LedgerError> {
         let sql = "SELECT strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-' || ?1 || ' seconds')";
