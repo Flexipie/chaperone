@@ -20,6 +20,7 @@ use crate::lanes::{self, in_repo};
 use crate::machines::{ALL_LANES, Asked, LANES, Machines, QUEUE, View, argv, unread};
 use crate::orchestrate;
 use crate::output::{CliError, ErrorBody, Meta, Outcome};
+use crate::plans::lane_account;
 use crate::starts;
 use crate::work::{items, one, resolve_repo, sweep_due, sweep_merged, value};
 
@@ -244,7 +245,9 @@ pub fn run(
         }
         QueueCmd::List { live } => {
             let others = Others::read(ledger, false, |view| machines.ask(view, live))?;
-            let mut rows = rows(ledger, &others.held())?;
+            let mut found = ledger.queue_with(&others.held())?.items;
+            hold(db, &mut found, false)?;
+            let mut rows: Vec<Value> = found.into_iter().map(value).collect::<Result<_, _>>()?;
             machines.mark_own(&mut rows);
             let (theirs, read) = others.queue;
             rows.extend(theirs);
@@ -257,7 +260,8 @@ pub fn run(
         }
         QueueCmd::Next => {
             let held = Others::read(ledger, false, kept)?.held();
-            let queue = ledger.queue_with(&held)?;
+            let mut queue = ledger.queue_with(&held)?;
+            hold(db, &mut queue.items, false)?;
             let (start, waiting): (Vec<_>, Vec<_>) =
                 queue.items.iter().partition(|i| i.waiting.is_none());
             one(json!({
@@ -356,6 +360,23 @@ pub fn rows(ledger: &Ledger, held: &Elsewhere) -> Result<Vec<Value>, CliError> {
     items.into_iter().map(value).collect()
 }
 
+pub fn on_claude(item: &QueueItem) -> bool {
+    !matches!(item.agent.as_deref(), Some("codex" | "cursor"))
+}
+
+fn hold(db: &Path, queued: &mut [QueueItem], read: bool) -> Result<Option<String>, CliError> {
+    let next = |i: &&mut QueueItem| i.waiting.is_none() && on_claude(i);
+    let mut next: Vec<_> = queued.iter_mut().filter(next).collect();
+    if next.is_empty() {
+        return Ok(None);
+    }
+    let account = lane_account(db, read)?;
+    if let Err(why) = &account {
+        next.iter_mut().for_each(|i| i.waiting = Some(why.clone()));
+    }
+    Ok(account.unwrap_or_default())
+}
+
 /// Starts what may start, each item at most once. A start takes long enough
 /// for the queue and the other machines to change.
 fn start_all(
@@ -376,7 +397,8 @@ fn start_all(
     let stopped = loop {
         let others = Others::read(ledger, false, |view| machines.ask(view, true))?;
         let held = others.held();
-        let queue = ledger.queue_with(&held)?;
+        let mut queue = ledger.queue_with(&held)?;
+        let account = hold(db, &mut queue.items, true)?;
         unchecked.extend(held.unread);
         let next = |i: &&QueueItem| i.waiting.is_none() && !tried.contains(&i.key);
         let Some(item) = queue.items.iter().find(next) else {
@@ -390,7 +412,7 @@ fn start_all(
             queue.limits.machine.unwrap_or_default()
         );
         let spawned = match ledger.queue_reopen(actor, &item.key)? {
-            Ok(()) => spawn(item, &repo.path, &room),
+            Ok(()) => spawn(item, &repo.path, &room, account.as_deref()),
             Err(refused) => Ok(Spawned::Failed(refused.to_string())),
         };
         let spawned = match spawned {
@@ -427,13 +449,21 @@ fn start_all(
 }
 
 /// Runs `spawn` for `item`. An error is why no item can start now.
-fn spawn(item: &QueueItem, checkout: &str, room: &str) -> Result<Spawned, String> {
+fn spawn(
+    item: &QueueItem,
+    checkout: &str,
+    room: &str,
+    account: Option<&str>,
+) -> Result<Spawned, String> {
     let mut cmd = Command::new("spawn");
     cmd.args(["--repo", checkout, "--no-focus"]);
     for (flag, value) in [("--agent", &item.agent), ("--spec", &item.spec)] {
         if let Some(value) = value {
             cmd.args([flag, value]);
         }
+    }
+    if let Some(account) = account.filter(|_| on_claude(item)) {
+        cmd.args(["--account", account]);
     }
     cmd.arg(&item.key).current_dir(std::env::temp_dir());
     let done = match child::run(&mut cmd, Instant::now() + SPAWN_TIMEOUT, 1 << 20) {

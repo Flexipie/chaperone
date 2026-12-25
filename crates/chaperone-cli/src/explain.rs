@@ -53,7 +53,7 @@ pub fn run(
         return crate::work::one(json!({"work_id": work, "head_sha": head, "already": true}));
     }
     let mut input = checks::run_input(work, explain::CHECK, head, String::new())?;
-    let recorded = match ask(ledger, &store, &story.item, &page, &mut input, actor) {
+    let recorded = match ask(ledger, (db, &store), &story.item, &page, &mut input, actor) {
         Ok(recorded) => recorded,
         Err(e) => explain::failed(ledger, actor, input, &ErrorBody::from_cli(&e).message)??,
     };
@@ -62,7 +62,7 @@ pub fn run(
 
 fn ask(
     ledger: &Ledger,
-    store: &Evidence,
+    (db, store): (&Path, &Evidence),
     item: &WorkItem,
     page: &MergePage,
     input: &mut RunInput,
@@ -90,7 +90,7 @@ fn ask(
         diff: &checks::diff(wt, &base, &head)?,
         skipped: &checks::skipped(&files, checks::notes(wt)?.as_ref()),
     };
-    let started = checks::agents(Some(ledger), [&planned])?;
+    let started = checks::agents(Some((ledger, db)), [&planned])?;
     let agents = Agents::of(&started);
     let input = input.clone();
     Ok(explain::record(

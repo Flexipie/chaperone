@@ -78,11 +78,14 @@ impl Setup {
             assert!(ran.unwrap().success());
         }
         s.set("herdr", HERDR);
+        s.set("claude", "#!/bin/sh\ncat \"$H/usage\"\n");
         s.set("agents", LANE);
         s.set("workspaces", "w0 r main\n");
         s.set("panes", "w0:p1 -\n");
-        let mode = PermissionsExt::from_mode(0o755);
-        std::fs::set_permissions(s.path("herdr"), mode).unwrap();
+        for tool in ["herdr", "claude"] {
+            let mode = PermissionsExt::from_mode(0o755);
+            std::fs::set_permissions(s.path(tool), mode).unwrap();
+        }
         s.ok("lane", &["migrate"]);
         for i in 1..=n {
             let (key, id) = (format!("o/r#{i}"), i.to_string());
@@ -510,6 +513,19 @@ fn a_dead_session_is_replaced_and_acts_no_more() {
     }
     assert_eq!(s.events("%"), events);
     s.ok(&s.holder(), &["answer", &b, "Yes."]);
+}
+
+#[test]
+fn no_session_starts_without_room_on_its_claude_account() {
+    let s = Setup::new(1);
+    s.set("usage", "Current week (all models): 98% used");
+    let on = s.on();
+    assert_eq!(on["did"], "waiting");
+    let why = on["why"].as_str().unwrap();
+    assert!(why.contains("has no room: week at 98% used"), "{why}");
+    let why = s.refused("chat", &["draft", "--repo", "o/r", "--start", "a map"]);
+    assert!(why.contains("has no room: week at 98% used"), "{why}");
+    assert!(!s.lines("calls").contains(&"agent start".to_string()));
 }
 
 /// The lease is written before herdr is asked for anything.

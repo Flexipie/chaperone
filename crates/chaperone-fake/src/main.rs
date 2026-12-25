@@ -26,6 +26,8 @@ struct Script {
     version: String,
     stdin_bytes: Option<u64>,
     #[serde(default)]
+    usage: String,
+    #[serde(default)]
     runs: Vec<Run>,
 }
 
@@ -55,6 +57,10 @@ fn main() -> ExitCode {
     };
     if args == ["--version"] {
         println!("{}", script.version);
+        return ExitCode::SUCCESS;
+    }
+    if args.last().is_some_and(|a| a == "/usage") {
+        println!("{}", script.usage);
         return ExitCode::SUCCESS;
     }
     let mut prompt = String::new();

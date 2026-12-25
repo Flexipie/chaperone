@@ -1791,6 +1791,7 @@ fn group(row: &Value) -> &'static str {
         ("queue", "restarting") => "Orchestrator restarting",
         ("queue", "no orchestrator") => "No orchestrator",
         ("queue", "not woken") => "Orchestrator not woken",
+        ("queue", "account full") => "Claude account full",
         ("repo", "looked after") => "Looked after",
         ("repo", "not known") => "Not known",
         ("repo", _) => "Not looked after",

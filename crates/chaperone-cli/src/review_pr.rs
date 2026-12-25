@@ -181,7 +181,7 @@ pub fn run(
         }
     }
 
-    let started = agents(Some(ledger), plan.sessions(facts.code_lines))?;
+    let started = agents(Some((ledger, db)), plan.sessions(facts.code_lines))?;
     let review = review::run(
         &plan.lenses,
         plan.disputes.is_some(),
