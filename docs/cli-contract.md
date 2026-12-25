@@ -156,8 +156,8 @@ this ledger. A key is held on another machine by a lane there past `queued` and 
   20 s before each start, and goes by the last reading of a machine that does not answer. `queue list` and
   `queue next` say it as `waiting`; `queue run` and `queue next` name each machine not read in `unchecked`.
 - An `--after` key holds while a lane of it there is neither merged nor done, or while only that queue has it. While an item has an
-  `--after`, `lanes --all` is read too, since `lanes` drops a lane done over three days ago. A key found nowhere
-  holds, unless only `decide --after` added it (#542), and `waiting` names each machine not read.
+  `--after`, `lanes --all` is read too, since `lanes` drops a lane done over three days ago. A key found nowhere holds,
+  unless only `decide --after` added it (#542), and `waiting` names each machine not read.
 - Only the machine that connects out checks. The other one cannot see its lanes and queue: `queue add` and `queue run`
   there take a key this one has, and an `--after` there on a lane of this one holds for good.
 
