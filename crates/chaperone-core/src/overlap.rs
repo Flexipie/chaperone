@@ -1,7 +1,3 @@
-//! Which open lanes change the same files, and the order their PRs merge in
-//! (#542). Both come from the ledger: each lane's newest diff check, and what
-//! the repo's orchestrator decided.
-
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::io;
@@ -35,26 +31,20 @@ impl fmt::Display for Changed {
     }
 }
 
-/// What a lane's newest diff check measured.
 #[derive(Debug)]
 pub struct Measured {
     pub head: String,
-    /// An error when the evidence store cannot give the list.
     pub files: io::Result<Vec<Changed>>,
     /// The store kept only the end of the list.
     pub cut: bool,
 }
 
-/// The files two lanes both change, as each of them changes it.
 #[derive(Debug, PartialEq)]
 pub struct Shared<'a> {
-    /// The lanes' places in the list given.
     pub lanes: (usize, usize),
     pub files: Vec<(&'a Changed, &'a Changed)>,
 }
 
-/// Each pair of `lanes` that change the same files. The pair, and in it the
-/// file, where the lane that changes less changes the most lines comes first.
 pub fn shared<'a>(lanes: &[&'a [Changed]]) -> Vec<Shared<'a>> {
     let least = |(a, b): &(&Changed, &Changed)| a.lines().min(b.lines());
     let mut pairs = Vec::new();
@@ -74,7 +64,6 @@ pub fn shared<'a>(lanes: &[&'a [Changed]]) -> Vec<Shared<'a>> {
     pairs
 }
 
-/// `first`'s PR merges before `then`'s; each is a work id and its key.
 #[derive(Clone, Debug)]
 pub struct MergeOrder {
     pub first: (i64, String),
@@ -89,7 +78,6 @@ impl MergeOrder {
     }
 }
 
-/// What `orders` say of lane `work`, and whether it merges first.
 pub fn said(orders: &[MergeOrder], work: i64) -> Option<(bool, String)> {
     let mut of: Vec<_> = orders.iter().filter(|o| o.then.0 == work).collect();
     let first = of.is_empty();
@@ -172,7 +160,6 @@ impl Ledger {
         merge_orders(self.conn())
     }
 
-    /// None when no diff check of the lane ran yet.
     pub fn lane_files(&self, store: &Evidence, work: i64) -> Result<Option<Measured>, LedgerError> {
         let sql = "SELECT json_extract(payload_json, '$.head_sha'),
                      coalesce(json_extract(payload_json, '$.evidence_ref'), ''),

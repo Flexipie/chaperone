@@ -51,15 +51,12 @@ pub struct Decision {
     pub why: String,
 }
 
-/// What a decision says of the order lanes start and merge in.
 #[derive(Clone, Debug, Default, Serialize)]
 pub struct Order {
     /// Go first among the repo's queued items, within the places those hold.
     #[serde(rename = "order")]
     pub queue: Vec<String>,
-    /// The queued item decided on starts after these keys.
     pub start_after: Vec<String>,
-    /// The ready lane decided on merges before these work ids, and after those.
     pub merge_before: Vec<i64>,
     pub merge_after: Vec<i64>,
 }
@@ -243,7 +240,6 @@ impl Ledger {
         exists(self.conn(), sql, [about])
     }
 
-    /// Whether the decision about a ready lane had others merge before it.
     pub fn orchestrator_held_back(&self, about: &str) -> Result<bool, LedgerError> {
         let sql = "SELECT 1 FROM events WHERE idempotency_key = 'decided:' || ?1
                      AND json_array_length(payload_json, '$.merge_after') > 0";

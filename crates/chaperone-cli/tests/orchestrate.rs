@@ -249,7 +249,6 @@ impl Setup {
         ids.map(|t| t["id"].as_str().unwrap().into()).collect()
     }
 
-    /// Lane `work`'s diff check, as `check run diff` records it.
     fn diff(&self, work: i64, files: &[(&str, u64)], cut: bool) {
         let row = |(path, n): &(&str, u64)| json!({"path": path, "added": n, "removed": 1});
         let list: String = files.iter().map(|f| row(f).to_string() + "\n").collect();
@@ -282,13 +281,11 @@ impl Setup {
         self.ok("owner", &["work", "ready", &id, "--yes", "--reason", "r"]);
     }
 
-    /// The id to judge lane `work`'s ready handoff by, if it is to judge.
     fn ready_id(&self, work: i64) -> Option<String> {
         let ready = format!("ready:{work}:");
         self.judge().into_iter().find(|id| id.starts_with(&ready))
     }
 
-    /// What the merge page and the inbox say of lane `work`'s place in the order.
     fn order(&self, work: i64) -> String {
         let lane = self.ok("owner", &["lane", &work.to_string(), "--format=json"]);
         let sections = lane["merge_page"]["sections"].as_array().unwrap();
