@@ -9,7 +9,7 @@ use ratatui::crossterm::event::{Event, KeyCode, KeyModifiers};
 use serde_json::{Value, json};
 
 use super::app::{Act, App, Dialog, Step, Tab};
-use super::data::{Job, Read, Snapshot, snapshot, tell_orchestrator};
+use super::data::{Binary, Job, Read, Snapshot, snapshot, tell_orchestrator};
 use super::view;
 use crate::cli::ActorArgs;
 use crate::issues::ISSUES;
@@ -200,6 +200,33 @@ fn a_failed_read_keeps_the_rows_and_never_says_nothing_needs_you() {
         shown.contains("keep it?") && shown.contains("database is locked"),
         "{shown}"
     );
+}
+
+#[test]
+fn only_another_binary_in_its_place_is_news_and_it_stays_on_the_screen() {
+    let dir = tempfile::tempdir().unwrap();
+    let (path, new) = (dir.path().join("chaperone"), dir.path().join("new"));
+    std::fs::write(&path, "one").unwrap();
+    let binary = Binary::at(path.clone()).unwrap();
+    assert!(!binary.replaced());
+    std::fs::write(&new, "two").unwrap();
+    std::fs::remove_file(&path).unwrap();
+    assert!(!binary.replaced(), "an install under way");
+    std::fs::rename(&new, &path).unwrap();
+    assert!(binary.replaced());
+
+    let mut app = app(vec![], vec![]);
+    let says = |app: &mut App| {
+        let shown = screen(app, 80, 24).join("");
+        shown.contains("A newer chaperone is installed: q quits, then run chaperone again")
+    };
+    assert!(!says(&mut app));
+    app.replaced = true;
+    assert!(says(&mut app));
+    app.done(true, Ok("Answered".into()));
+    assert!(!says(&mut app), "what an action said comes first");
+    app.toast = None;
+    assert!(says(&mut app));
 }
 
 #[test]

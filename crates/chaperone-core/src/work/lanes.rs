@@ -4,11 +4,12 @@
 use std::collections::HashMap;
 use std::convert::Infallible;
 
-use rusqlite::{ToSql, Transaction, TransactionBehavior};
+use rusqlite::{OptionalExtension, ToSql, Transaction, TransactionBehavior};
 
 use super::step::{Progress, progress};
 use super::{BoardItem, IN_REPO, SELECT, WorkItem};
 use crate::ledger::{Ledger, LedgerError, check_schema};
+use crate::pipeline::{Fact, sha_prefix_eq};
 
 pub struct LaneRow {
     pub item: WorkItem,
@@ -17,6 +18,9 @@ pub struct LaneRow {
     pub progress: Progress,
     /// None for a lane off the board (done).
     pub board: Option<BoardItem>,
+    /// Why a lane the board calls ready cannot merge: the verdict on the
+    /// commit it handed off is no.
+    pub refused: Option<String>,
 }
 
 impl Ledger {
@@ -54,14 +58,53 @@ impl Ledger {
             let item = WorkItem::from_row(r)?;
             let merged_at: Option<String> = r.get(34)?;
             let board = board.remove(&item.id);
-            let ready = board.as_ref().is_some_and(|b| b.ready);
+            let refused = self.refused(board.as_ref())?;
+            let ready = refused.is_none() && board.as_ref().is_some_and(|b| b.ready);
             out.push(LaneRow {
                 progress: progress(&tx, &item, now, merged_at.is_some(), ready)?,
                 item,
                 merged_at,
                 board,
+                refused,
             });
         }
         Ok(out)
+    }
+
+    pub(super) fn refused(&self, board: Option<&BoardItem>) -> Result<Option<String>, LedgerError> {
+        let Some(board) = board.filter(|b| b.ready) else {
+            return Ok(None);
+        };
+        let handed = board.handoff.as_ref();
+        let Some(head) = handed.and_then(|h| h.handoff.commit.as_deref()) else {
+            return Ok(None);
+        };
+        let facts = self.project(board.item.id, Some(head))?;
+        let (Fact::Str(decision), Fact::Str(sha)) =
+            (facts.get("verdict.decision"), facts.get("verdict.sha"))
+        else {
+            return Ok(None);
+        };
+        if decision != "no" || !sha_prefix_eq(sha, head, 7..=40, true) {
+            return Ok(None);
+        }
+        let why: Option<Option<String>> = self
+            .conn()
+            .query_row(
+                "SELECT payload_json->>'$.why' FROM events
+                  WHERE lane_id = ?1 AND kind = 'check.finished'
+                    AND payload_json->>'$.check' = 'merge_verdict'
+                    AND payload_json->>'$.outcome' = 'ran'
+                    AND payload_json->>'$.decision' = 'no'
+                    AND payload_json->>'$.head_sha' = ?2
+                  ORDER BY id DESC LIMIT 1",
+                rusqlite::params![board.item.id, sha],
+                |r| r.get(0),
+            )
+            .optional()?;
+        let why = why
+            .flatten()
+            .map_or(String::new(), |why| format!(": {why}"));
+        Ok(Some(format!("not mergeable: verdict no{why}")))
     }
 }

@@ -50,7 +50,7 @@ pub struct LaneStory {
     /// The newest handoff's that states one, as `decisions` is.
     pub goal: Option<String>,
     pub ready: bool,
-    /// The board's reason, None for a lane off the board.
+    /// Why it is or is not, None for a lane off the board.
     pub ready_reason: Option<String>,
     pub plan: Option<Plan>,
     pub questions: Vec<Question>,
@@ -163,7 +163,8 @@ impl Ledger {
         };
         let page = self.page_in(&tx, id)?;
         let board = self.work_board_item(id, now)?;
-        let ready = board.as_ref().is_some_and(|b| b.ready);
+        let refused = self.refused(board.as_ref().filter(|_| page.merged.is_none()))?;
+        let ready = refused.is_none() && board.as_ref().is_some_and(|b| b.ready);
         let handoffs = self.work_handoffs(id)?;
         let briefs = || {
             handoffs
@@ -181,7 +182,7 @@ impl Ledger {
             progress: progress(&tx, &item, now, page.merged.is_some(), ready)?,
             goal: briefs().map(|b| b.goal.clone()).find(|g| !g.is_empty()),
             ready,
-            ready_reason: board.map(|b| b.ready_reason),
+            ready_reason: refused.or(board.map(|b| b.ready_reason)),
             plan,
             questions: questions(&tx, id, &handoffs)?,
             decisions: briefs()

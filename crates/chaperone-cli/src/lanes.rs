@@ -372,6 +372,8 @@ fn row(l: &LaneRow, agents: Option<&[Value]>, github: &Value) -> Value {
         } else {
             ("working", String::new())
         }
+    } else if let Some(why) = &l.refused {
+        ("needs you", why.clone())
     } else if next.starts_with("reviewing") && !working && quiet {
         ("needs you", format!("stalled after PR open: {}", seen()))
     } else if working {

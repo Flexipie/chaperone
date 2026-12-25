@@ -3,8 +3,9 @@
 
 use std::collections::BTreeSet;
 use std::ffi::OsStr;
+use std::os::unix::fs::MetadataExt;
 use std::os::unix::process::CommandExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::thread;
@@ -238,6 +239,33 @@ impl Read {
             }
         }
     }
+}
+
+/// The file this process runs, as it was when the UI opened.
+pub struct Binary {
+    path: PathBuf,
+    was: [u64; 4],
+}
+
+impl Binary {
+    pub fn running() -> Option<Binary> {
+        Binary::at(std::env::current_exe().ok()?)
+    }
+
+    pub fn at(path: PathBuf) -> Option<Binary> {
+        let was = identity(&path)?;
+        Some(Binary { path, was })
+    }
+
+    /// Another file stands there now; none at all is an install under way.
+    pub fn replaced(&self) -> bool {
+        identity(&self.path).is_some_and(|now| now != self.was)
+    }
+}
+
+fn identity(path: &Path) -> Option<[u64; 4]> {
+    let m = path.metadata().ok()?;
+    Some([m.ino(), m.size(), m.mtime() as u64, m.mtime_nsec() as u64])
 }
 
 /// This machine's host name without its domain, `-` when it cannot be read.
