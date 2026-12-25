@@ -15,8 +15,8 @@ use chaperone_core::ledger::Refusal;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use crate::cli::SESSION_MARKERS;
 use crate::inbox::span;
+use crate::merge::SESSION_MARKERS;
 use crate::output::{CODES, CliError, ErrorBody};
 
 /// Set for the chaperone run over ssh: it asks no further machine.

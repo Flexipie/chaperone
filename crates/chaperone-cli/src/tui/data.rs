@@ -18,7 +18,7 @@ use chaperone_core::queue::{Level, QueueAdd};
 use chaperone_core::work::LaneStory;
 use serde_json::{Value, json};
 
-use crate::cli::{ActorArgs, approves};
+use crate::cli::ActorArgs;
 use crate::machines::{INBOX, LANES, Machines, QUEUE, View};
 use crate::output::{CliError, ErrorBody, Outcome};
 use crate::queue::Others;
@@ -410,7 +410,7 @@ impl Job {
                 head,
             } => {
                 let ledger = open("approve")?;
-                approves(work).map_err(|e| said(e.into()))?;
+                merge::approves(work).map_err(|e| said(e.into()))?;
                 let machines = Machines::load(db).map_err(said)?;
                 let on = match machines.remote(machine.as_deref()).map_err(said)? {
                     Some(remote) => {

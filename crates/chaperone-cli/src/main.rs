@@ -209,7 +209,7 @@ fn run(cli: Cli, text: bool, meta: &mut Meta) -> Result<Outcome, CliError> {
             machine,
             head,
         } => {
-            cli::approves(work)?;
+            merge::approves(work)?;
             if !(std::io::stdin().is_terminal() || machines::from_another()) {
                 return Err(CliError::from(Refusal::InvalidInput(format!(
                     "an approval is typed in a terminal, and this input is none: the owner runs \

@@ -1,4 +1,4 @@
-//! `chaperone merge`, and the risk tier `check run diff` gives a commit.
+//! `chaperone merge`, who may run it or approve, and the risk tier `check run diff` gives a commit.
 
 use std::cell::RefCell;
 use std::ffi::OsStr;
@@ -6,7 +6,7 @@ use std::path::Path;
 
 use chaperone_core::checks::THREADS_WAIVER;
 use chaperone_core::git::ChangedFile;
-use chaperone_core::ledger::{self, Actor, Ledger};
+use chaperone_core::ledger::{self, Actor, Ledger, Refusal};
 use chaperone_core::merge::{self, Done};
 use chaperone_core::risk::{Risk, Tier, orchestrates};
 use chaperone_core::tidy;
@@ -15,6 +15,7 @@ use chaperone_graph::{RiskRules, glob};
 use serde_json::{Value, json};
 
 use crate::checks::{lane_pipeline, refuse, run_diff};
+use crate::cli::ActorArgs;
 use crate::output::{CliError, Outcome};
 use crate::work::one;
 
@@ -22,6 +23,59 @@ use crate::work::one;
 const ALWAYS_HIGH: [&str; 2] = [".github/workflows/**", ".chaperone/**"];
 /// The test changes that make a commit at least medium risk; the rest, which weaken a test, high.
 const CHANGED_ONLY: [&str; 2] = ["assertion_changed", "snapshot_changed"];
+
+/// Set in the sessions lanes and orchestrators run in.
+pub const SESSION_MARKERS: [&str; 2] = ["CHAPERONE_WORK", "CHAPERONE_ORCHESTRATOR"];
+
+fn in_session(marker: &str) -> bool {
+    std::env::var_os(marker).is_some()
+}
+
+pub fn approves(work: i64) -> Result<(), Refusal> {
+    let named = ActorArgs::default().resolve();
+    if named == Actor::default() && !SESSION_MARKERS.into_iter().any(in_session) {
+        return Ok(());
+    }
+    Err(Refusal::InvalidInput(format!(
+        "only the owner approves a merge, and this is an agent's session: they run `chaperone \
+         approve --work {work}` in a terminal of their own"
+    )))
+}
+
+impl ActorArgs {
+    /// A spawned session that lost its names is refused, never the owner.
+    pub fn or_owner(&self) -> Result<Actor, Refusal> {
+        let spawned = SESSION_MARKERS.into_iter().any(in_session);
+        let actor = match self.resolve() {
+            Actor {
+                agent: None,
+                session: None,
+            } if !spawned => Actor {
+                agent: Some("owner".into()),
+                session: Some("cli".into()),
+            },
+            actor => actor,
+        };
+        actor.check().map(|()| actor)
+    }
+
+    /// In a session chaperone started, its marker decides, whatever the flags say.
+    pub fn merges(&self, by: Option<String>) -> Result<(Actor, Option<String>), Refusal> {
+        let [lane, orchestrator] = SESSION_MARKERS.map(in_session);
+        if orchestrator {
+            let who = ActorArgs::default().or_owner()?;
+            return Ok((who, Some("orchestrator".into())));
+        }
+        if lane {
+            return Err(Refusal::InvalidInput(
+                "a lane's session merges nothing: the owner does, with `chaperone merge` in a \
+                 terminal of their own"
+                    .into(),
+            ));
+        }
+        Ok((self.or_owner()?, by))
+    }
+}
 
 /// `merge`: [`merge::merge`] of the lane's PR, then its `rating`.
 /// For an orchestrator the diff is measured first, so a `[risk]` the base
