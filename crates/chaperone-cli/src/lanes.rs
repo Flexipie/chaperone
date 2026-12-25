@@ -17,6 +17,7 @@ use chaperone_core::work::{
 };
 use serde_json::{Map, Value, json};
 
+use crate::holds;
 use crate::machines::Machines;
 use crate::output::{CliError, Meta, Outcome};
 
@@ -130,6 +131,16 @@ pub fn rows(
         let of = row["work_id"].as_i64().and_then(|id| spent.get(&id));
         row["model"] = json!(of.and_then(|u| u.model.as_deref()));
         row["tokens"] = json!(of.and_then(|u| u.tokens));
+    }
+    for h in holds::on(ledger)? {
+        let its = |r: &&mut Value| h.work.is_some() && r["work_id"] == json!(h.work);
+        let next = |r: &Value| r["next_action"].as_str().unwrap_or_default().to_string();
+        let idle = |r: &Value| matches!(r["status"].as_str(), Some("claimed" | "active"));
+        let row = rows.iter_mut().find(its);
+        if let Some(row) = row.filter(|r| idle(r) && !next(r).starts_with("needs you")) {
+            row["lane"] = json!("working");
+            row["why"] = json!(format!("stopped until its account has room: {}", h.why));
+        }
     }
     Ok(rows)
 }

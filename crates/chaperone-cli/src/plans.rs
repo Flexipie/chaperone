@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use chaperone_core::child;
 use chaperone_core::ledger::{Ledger, LedgerError, Refusal};
-use chaperone_core::room::{self, LANE_LEFT, Login};
+use chaperone_core::room::{self, Full, LANE_LEFT, Login};
 use chaperone_core::runner::Agent;
 use chaperone_core::usage::PlanTokens;
 use rusqlite::Connection;
@@ -246,8 +246,8 @@ fn pane_login(
     db: &Path,
     name: Option<String>,
     config_dir: Option<PathBuf>,
-    read: bool,
-) -> Result<Agent, CliError> {
+    (left, read): (f64, bool),
+) -> Agent {
     let env = std::env::vars_os().filter(|(k, _)| {
         k != "CLAUDE_CONFIG_DIR" && !k.to_string_lossy().starts_with("ANTHROPIC_")
     });
@@ -261,15 +261,21 @@ fn pane_login(
         id: dir.canonicalize().unwrap_or(dir).display().to_string(),
         name,
         home: db.parent().unwrap_or(Path::new("")).into(),
-        left: claude_left(db)?,
+        left,
         read,
     });
-    Ok(agent)
+    agent
 }
 
 pub fn no_orchestrator(db: &Path) -> Result<Option<String>, CliError> {
-    let full = pane_login(db, None, None, true)?.no_room(0.0, None);
+    let full = pane_login(db, None, None, (claude_left(db)?, true)).no_room(0.0, None);
     Ok(full.map(|f| format!("Claude account {} has no room: {}", f.login, f.why)))
+}
+
+/// For a session that runs already. With no `model` known, a limit on one model does not count.
+pub fn session_full(db: &Path, config_dir: Option<PathBuf>, model: Option<&str>) -> Option<Full> {
+    let left = claude_left(db).unwrap_or(CLAUDE_LEFT);
+    pane_login(db, None, config_dir, (left, true)).no_room(0.0, Some(model.unwrap_or_default()))
 }
 
 /// `Ok(None)` lets `spawn` choose among all listed; `Ok(Some(name))` names the
@@ -283,9 +289,10 @@ pub fn lane_account(db: &Path, read: bool) -> Result<Result<Option<String>, Stri
     if logins.is_empty() {
         logins.push((None, None));
     }
+    let limit = (claude_left(db)?, read);
     let (mut free, mut full) = (Vec::new(), Vec::new());
     for (name, dir) in logins {
-        match pane_login(db, name.clone(), dir, read)?.no_room(LANE_LEFT, None) {
+        match pane_login(db, name.clone(), dir, limit).no_room(LANE_LEFT, None) {
             Some(f) => full.push(format!("{}: {}", f.login, f.why)),
             None => free.push(name),
         }

@@ -15,6 +15,7 @@ use serde_json::{Value, json};
 
 use crate::checks::refuse;
 use crate::cli::QueueCmd;
+use crate::holds;
 use crate::inbox::span;
 use crate::lanes::{self, in_repo};
 use crate::machines::{ALL_LANES, Asked, LANES, Machines, QUEUE, View, argv, unread};
@@ -388,6 +389,7 @@ fn start_all(
     orchestrators: Value,
 ) -> Result<Outcome, CliError> {
     let _held = lock_queue(db)??;
+    let went_on = holds::go_on(ledger, db, actor);
     let (mut started, mut failed) = (Vec::new(), Vec::new());
     let (mut tried, mut unchecked) = (HashSet::new(), BTreeSet::new());
     let prompted = match ledger.queue()?.paused {
@@ -444,7 +446,7 @@ fn start_all(
     failed.extend(unstarted);
     one(json!({
         "started": started, "failed": failed, "stopped": stopped, "merges": merges,
-        "orchestrators": orchestrators, "unchecked": unchecked,
+        "went_on": went_on, "orchestrators": orchestrators, "unchecked": unchecked,
     }))
 }
 

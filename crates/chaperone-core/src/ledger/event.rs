@@ -80,6 +80,7 @@ kinds! {
     OrchestratorPrompted => "orchestrator.prompted",
     OrchestratorOutgrown => "orchestrator.outgrown",
     OrchestratorSummarized => "orchestrator.summarized",
+    SessionHeld => "session.held",
 }
 
 impl EventKind {

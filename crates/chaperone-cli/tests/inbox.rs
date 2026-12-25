@@ -92,6 +92,7 @@ impl Setup {
     /// `hook <event>` in a session started on lane 1.
     fn hook(&self, event: &str, input: Value, env: &[(&str, &str)]) -> String {
         let mut cmd = self.command("lane", &["hook", event]);
+        cmd.env("CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG", "1");
         cmd.env("CHAPERONE_WORK", "1").envs(env.iter().copied());
         let mut child = cmd
             .stdin(Stdio::piped())

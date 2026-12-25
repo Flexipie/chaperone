@@ -26,6 +26,7 @@ use serde_json::{Value, json};
 
 use crate::checks::{refuse, text_file};
 use crate::cli::ActorArgs;
+use crate::holds;
 use crate::inbox::{lane_row, line, question_row, span, unbroken, waits};
 use crate::issues;
 use crate::lanes::herdr_agents;
@@ -965,6 +966,15 @@ fn tend_one(
             ledger.orchestrator_end(actor, &o.repo, session, why)??;
         }
         return Ok(("idle", why.into()));
+    }
+    let mut held = holds::on(ledger)?.into_iter();
+    let held = held.find(|h| Some(&h.session) == o.session.as_ref());
+    if let (Some(h), Some(_)) = (held, status) {
+        let why = format!(
+            "stopped, as Claude account {} was full: {}",
+            h.account, h.why
+        );
+        return Ok(("waiting", why));
     }
     let busy = is_busy(status);
     let late = o.lease_expires_at < Some(ledger.now()?) && !open.is_empty();

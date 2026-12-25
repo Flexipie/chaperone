@@ -19,6 +19,7 @@ const UNSURE_LEFT: f64 = 10.0;
 const KEEP_SECS: i64 = 14 * 86400;
 const READ_TIMEOUT: Duration = Duration::from_secs(30);
 const DIR: &str = "claude-usage";
+const CREDITS: &str = "paid usage credits in use";
 
 #[derive(Clone, Debug)]
 pub struct Login {
@@ -85,6 +86,7 @@ impl Kept {
         let left = self.windows().iter().map(|w| w.left_percent);
         let every = match left.fold(100.0, f64::min) {
             _ if self.error.is_some() => 30,
+            ..=5.0 => 10,
             ..=10.0 => 30,
             ..=20.0 => 60,
             _ => 300,
@@ -118,16 +120,26 @@ impl Kept {
         let spent = self.windows().iter().filter(|w| w.applies(model));
         let spent = spent.filter(|w| w.left_percent <= left || unsure(w));
         let last = spent.max_by(|a, b| a.resets_at.cmp(&b.resets_at))?;
-        let mut why = format!("{} at {}% used", last.name, 100.0 - last.left_percent);
+        let mut why = Vec::new();
+        if self.windows().iter().any(|w| w.name == CREDITS) {
+            why.push(CREDITS.to_string());
+        }
+        if last.name != CREDITS {
+            why.push(format!(
+                "{} at {}% used",
+                last.name,
+                100.0 - last.left_percent
+            ));
+        }
         if let Some(at) = &last.resets_at {
-            why += &format!(", resets at {at}");
+            why.push(format!("resets at {at}"));
         }
         if let Some(error) = &self.error {
-            why += &format!(", and cannot be read now: {error}");
+            why.push(format!("and cannot be read now: {error}"));
         }
         Some(Full {
             login: self.name.clone().unwrap_or_else(|| self.login.clone()),
-            why,
+            why: why.join(", "),
             resets_at: last.resets_at.clone(),
         })
     }
@@ -202,6 +214,15 @@ pub fn usage(mut claude: Command, now: &str) -> Result<Vec<Window>, String> {
         .env("TZ", "UTC");
     let text = child::output("claude /usage", &mut claude, READ_TIMEOUT, "")?;
     let mut windows = Vec::new();
+    // What Claude Code 2.1.358 prints instead of "using your subscription to power".
+    if text.contains("using your overages to power") {
+        windows.push(Window {
+            name: CREDITS.into(),
+            left_percent: 0.0,
+            resets_at: None,
+            one_model: false,
+        });
+    }
     for line in text.lines().filter_map(|l| l.strip_prefix("Current ")) {
         let Some((name, rest)) = line.split_once(": ") else {
             continue;
