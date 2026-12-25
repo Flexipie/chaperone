@@ -1219,7 +1219,7 @@ code, in what is left of 300 s after the lenses (a verifier's own time not count
 which blocks by its severity, with who found it in `found_by`. The same bug found twice, by two of them or by the main
 review too, is stored once and names each. One it refutes or cannot prove is `dropped`, kept in `extra` with the reason.
 One it did not rule on, all of them when it gave no answer (`extra_check` says why), stays `unconfirmed`. It does not
-run when they found nothing or the review is not complete.
+run when they found nothing, or when a lens or the verifier failed.
 
 A session, the verifier's on a dispute included, starts only on a commit the harness does not
 already know cannot pass (#176): with no harness `diff` on the commit, `uncounted_files` over 0
