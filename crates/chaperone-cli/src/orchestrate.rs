@@ -16,7 +16,7 @@ use chaperone_core::ledger::{Actor, Ledger, Refusal, lock_orchestrators};
 use chaperone_core::merge::prompt_agent;
 use chaperone_core::orchestrators::Orchestrator;
 use chaperone_core::queue::{Elsewhere, QueueItem, refused_plan};
-use chaperone_core::work::CreateInput;
+use chaperone_core::work::{CreateInput, step_name, waits_for};
 use serde::Serialize;
 use serde_json::{Value, json};
 
@@ -139,9 +139,10 @@ fn read(ledger: &Ledger, repo: &str, others: &Others) -> Result<Brief, CliError>
         if !ids.contains(&w.id) {
             continue;
         }
-        let next = w.next_action.as_deref().unwrap_or_default();
+        let step = step_name(&lane.progress.step, lane.progress.review_round);
+        let next = w.next_action.as_deref().map(waits_for);
         lanes.push(line(
-            &lane_row(&lane, &format!("work {}  {}", w.id, w.status), Some(next)),
+            &lane_row(&lane, &format!("work {}  {step}", w.id), next),
             "",
         ));
         let asked = questions.iter().any(|q| q.work_id == w.id);
@@ -252,8 +253,9 @@ fn elsewhere(repo: &str, others: &Others) -> Vec<String> {
     let text = |r: &Value, k: &str| r[k].as_str().unwrap_or_default().to_string();
     for lane in others.lanes.0.iter().filter(ours).filter(running) {
         let mut row = lane.clone();
-        row["state"] = json!(format!("work {}  {}", lane["work_id"], text(lane, "step")));
-        row["why"] = lane["next_action"].clone();
+        let step = step_name(&text(lane, "step"), lane["review_round"].as_i64());
+        row["state"] = json!(format!("work {}  {step}", lane["work_id"]));
+        row["why"] = json!(waits_for(&text(lane, "next_action")));
         lines.push(line(&row, ""));
     }
     for item in others.queue.0.iter().filter(ours) {

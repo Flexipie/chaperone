@@ -24,6 +24,27 @@ pub struct Progress {
     pub running_check: Option<String>,
 }
 
+/// A lane's step in a word or two, with its review round while in review:
+/// `review 3`.
+pub fn step_name(step: &str, review_round: Option<i64>) -> String {
+    match (step, review_round) {
+        ("in review", Some(n)) => format!("review {n}"),
+        ("in review", None) => "review".into(),
+        (step, _) => step.into(),
+    }
+}
+
+/// `next_action` when it says what the lane waits for, else empty: any other
+/// can be older than the lane's step.
+pub fn waits_for(next_action: &str) -> &str {
+    let lower = next_action.to_lowercase();
+    let waits = ["needs you", "wait", "blocked", "parked"];
+    match waits.iter().any(|w| lower.starts_with(w)) {
+        true => next_action,
+        false => "",
+    }
+}
+
 /// Lane `w`'s progress at `now`: `merged` when its current PR merged,
 /// `ready` as the board has it.
 pub(super) fn progress(

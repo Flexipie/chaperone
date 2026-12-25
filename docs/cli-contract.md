@@ -415,7 +415,9 @@ ledger alone can start again.
   `needs you` and stopped lanes; `<since>` is the lane's `updated_at`, the time of its stop or the end of
   its lease), `merged:<work>:<pr>` (its session merged the lane, in the last three days, and has not said
   why) and `queued:<key>:<added_at>`. A thing is open until the ledger
-  settles it or `decide` records a decision on it. `elsewhere` (#514) is what the other machines have of the
+  settles it or `decide` records a decision on it. A lane's line, here or in `elsewhere`, has its recorded step
+  (`lanes`' `step`, `review <round>` while in review) and its `next_action` only when that starts, in any case,
+  with `needs you`, `wait`, `blocked` or `parked`: any other can be older than the step (#545). `elsewhere` (#514) is what the other machines have of the
   repo, as last read: a line per machine with the age of its reading, or that it was not read and why, then its started
   lanes and its queued items, each as `<machine>:<key>` with its age. None of it is to judge here or wakes the session.
 - **Opening by itself (#515).** `queue add`, and the UI's send, start `orchestrate --repo` for the

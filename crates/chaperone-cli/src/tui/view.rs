@@ -1,6 +1,6 @@
 //! Drawing. Every row, tab and key drawn is also where a click finds it.
 
-use chaperone_core::work::{GITHUB, LaneStory, Mark, MergePage, Point};
+use chaperone_core::work::{self, GITHUB, LaneStory, Mark, MergePage, Point};
 use ratatui::Frame;
 use ratatui::buffer::Buffer;
 use ratatui::layout::{Alignment, Position, Rect};
@@ -1526,7 +1526,7 @@ fn facts(out: &mut Prose, s: &LaneStory, lane: Option<&Value>) {
     if !s.ready {
         out.field("Not ready", &or(&s.ready_reason));
     }
-    out.field("Next", &or(&w.next_action));
+    out.field("Next", work::waits_for(&or(&w.next_action)));
     out.field("Model", &lane.map_or(String::new(), model));
     out.field("Account", &or(&w.account));
     out.field("Branch", &or(&w.branch));
@@ -1777,8 +1777,7 @@ fn asks(row: &Value) -> &str {
     }
 }
 
-/// What the lane asks of the owner or waits for, empty when it just works:
-/// any other `next_action` can be older than the lane's step.
+/// What the lane asks of the owner or waits for, empty when it just works.
 fn waits_for<'a>(row: &'a Value, waiting: Option<&'a Value>) -> &'a str {
     if let Some(waiting) = waiting.filter(|w| w["group"] == "blocked" || w["state"] == "open") {
         return asks(waiting);
@@ -1786,14 +1785,7 @@ fn waits_for<'a>(row: &'a Value, waiting: Option<&'a Value>) -> &'a str {
     if checks_itself(row) {
         return str(row, "why");
     }
-    let next = str(row, "next_action");
-    let lower = next.to_lowercase();
-    let waits = ["needs you", "wait", "blocked", "parked"];
-    if waits.iter().any(|w| lower.starts_with(w)) {
-        next
-    } else {
-        ""
-    }
+    work::waits_for(str(row, "next_action"))
 }
 
 fn grouped(rows: &[&Value], name: impl Fn(&Value) -> String) -> Vec<Entry> {
@@ -1871,11 +1863,7 @@ fn since(app: &App, row: &Value) -> String {
 }
 
 fn step(row: &Value) -> String {
-    match (str(row, "step"), row["review_round"].as_i64()) {
-        ("in review", Some(n)) => format!("review {n}"),
-        ("in review", None) => "review".into(),
-        (step, _) => step.into(),
-    }
+    work::step_name(str(row, "step"), row["review_round"].as_i64())
 }
 
 fn model(row: &Value) -> String {
