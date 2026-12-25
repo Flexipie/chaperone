@@ -1,5 +1,3 @@
-//! Extra reviewers that do not answer: each is named with why, and the main review's result stands.
-
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::process::Command;
@@ -33,7 +31,6 @@ fn facts() -> Facts {
     }
 }
 
-/// Runs `cursor-agent` as the shell script `script` beside a main review that is done at once.
 fn row(dir: &Path, script: &str, change: impl FnOnce(&mut Reviewer)) -> Value {
     let (bin, home) = (dir.join("cursor-agent"), dir.join("home"));
     std::fs::write(&bin, format!("#!/bin/sh\ncat > /dev/null\n{script}\n")).unwrap();

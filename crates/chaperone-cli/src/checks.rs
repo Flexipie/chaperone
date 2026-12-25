@@ -2463,7 +2463,6 @@ fn test_bar(wt: &Path) -> Result<Option<String>, CliError> {
     Ok(found.and_then(|f| f.test_bar))
 }
 
-/// The base profile's `[review] extra`, else the machine's `CHAPERONE_EXTRA_REVIEWERS`.
 fn extra_reviewers(wt: &Path) -> Result<Vec<Reviewer>, CliError> {
     let found = code_globs(Path::new("git"), wt, Instant::now() + RUN_TIMEOUT)?;
     let (from, listed) = match found.and_then(|f| f.extra) {

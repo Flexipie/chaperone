@@ -4751,8 +4751,7 @@ fn a_standing_no_stays_through_a_required_rerun() {
     assert_eq!(newest(&lane, "merge_verdict")["decision"], "no", "{out}");
 }
 
-/// Whether this machine can hold a tool to reading: with no working `bwrap` (macOS, some CI
-/// runners) none is started, which the tests then expect.
+/// With no working `bwrap` (macOS, some CI runners) none is started.
 fn boxes() -> bool {
     let bwrap = Command::new("bwrap")
         .args(["--unshare-all", "--ro-bind", "/", "/", "true"])
@@ -4760,9 +4759,6 @@ fn boxes() -> bool {
     bwrap.is_ok_and(|out| out.status.success())
 }
 
-/// Fakes of `cursor-agent` and `agy`, each logged in below the returned home folder. Each raises
-/// one blocker titled by what it could reach from inside: the files of its start folder, a write
-/// to the checkout, a file of the home folder and a variable of the caller.
 fn extra_tools(lane: &Lane) -> String {
     let home = lane.dir.path().join("home");
     let agy = ".gemini/antigravity-cli/antigravity-oauth-token-unified";
@@ -4792,7 +4788,6 @@ found="{\\\"findings\\\":[{\\\"severity\\\":\\\"blocker\\\",\\\"title\\\":\\\"$t
     home.to_str().unwrap().to_string()
 }
 
-/// A lean4 lane ready to verify, its base profile's `[review]` table `rules`.
 fn extra_lane(runs: &Value, rules: &str) -> (Lane, String) {
     let lane = claimed_in("lean4", runs.clone(), rules);
     lane.plan("1. do it\n");
@@ -4802,11 +4797,8 @@ fn extra_lane(runs: &Value, rules: &str) -> (Lane, String) {
     (lane, home)
 }
 
-/// Extra reviewers answer beside the review: what each finds is kept with its name, unconfirmed,
-/// in no list of findings, and verify ends as it does without them. From inside, neither can
-/// write the checkout, read the home folder or the caller's variables, nor starts in the
-/// checkout. A replay repeats the event, and neither a later commit's carried review nor a
-/// recheck has any.
+/// From inside, neither can write the checkout, read the home folder or the caller's variables,
+/// nor start in the checkout.
 #[test]
 fn extra_reviewers_block_nothing_and_only_read() {
     let runs = lean("yes", json!([]), json!([]));
@@ -4890,8 +4882,6 @@ fn extra_reviewers_block_nothing_and_only_read() {
     assert!(review.get("extra").is_none(), "{review}");
 }
 
-/// The base profile's list wins over the machine's, an empty one too; a name Chaperone does not
-/// know is refused with the ones it does.
 #[test]
 fn the_repos_list_of_extra_reviewers_wins() {
     let runs = lean("yes", json!([]), json!([]));

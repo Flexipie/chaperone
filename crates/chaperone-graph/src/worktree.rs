@@ -390,7 +390,7 @@ pub struct BaseCode {
     /// `[review] test_bar`: the tests a change must bring, in the owner's
     /// words, which a lean review is shown.
     pub test_bar: Option<String>,
-    /// `[review] extra`: the reviewers from other tools; none leaves the choice to the machine.
+    /// Absent, the machine's `CHAPERONE_EXTRA_REVIEWERS` decides.
     pub extra: Option<Vec<String>>,
     pub hash: String,
     pub base: &'static str,

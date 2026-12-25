@@ -296,7 +296,6 @@ pub struct Plan<'a> {
     /// The pipeline names [`RECHECK_FINDINGS`].
     pub recheck_findings: bool,
     pub not_needed: Vec<(String, String)>,
-    /// The listed reviewers from other tools, for a lane's first full review.
     pub extra: Vec<Reviewer>,
 }
 

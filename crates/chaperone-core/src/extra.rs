@@ -1,6 +1,4 @@
-//! Reviewers from other command line tools, beside a lane's own review: what they find is
-//! unconfirmed and blocks nothing, and one that does not answer is named and holds nothing up.
-//! Each runs inside `bwrap`, under rules that leave it only reading; why a tool's own read-only
+//! Each tool runs inside `bwrap`, under rules that leave it only reading; why its own read-only
 //! mode is not enough is in docs/decisions/0585-extra-reviewers.md.
 
 use std::path::{Path, PathBuf};
@@ -15,21 +13,17 @@ use crate::child::{self, Failed};
 use crate::ledger::{Evidence, Finding};
 use crate::review::{self, Facts};
 
-/// How long the extra reviewers get once the main review has its answer.
 pub const WAIT: Duration = Duration::from_secs(180);
 const OUT_BYTES: usize = 16 * 1024 * 1024;
 const REPO: &str = "/repo";
 
-/// A tool Chaperone knows how to hold to reading. Paths are relative to the home folder.
 struct Tool {
     name: &'static str,
     /// Its arguments, none with a space in it.
     args: &'static str,
     logins: &'static [&'static str],
-    /// Written in the private home: the rules that leave it only reading.
     rules: &'static [(&'static str, &'static str)],
     input: fn(&str) -> String,
-    /// Its answer's text and the tokens it reports, or why it has none.
     answer: fn(&str) -> Result<(String, Value), String>,
 }
 
@@ -72,12 +66,10 @@ const TOOLS: [Tool; 2] = [
     },
 ];
 
-/// The names a list of extra reviewers may hold.
 pub fn names() -> [&'static str; 2] {
     TOOLS.each_ref().map(|t| t.name)
 }
 
-/// A listed tool as this machine has it.
 pub struct Reviewer {
     pub name: String,
     pub bin: Option<PathBuf>,
@@ -85,7 +77,6 @@ pub struct Reviewer {
     pub home: PathBuf,
 }
 
-/// What an extra reviewer is told before the change.
 const HEAD: &str = "# An extra review\n\nYou did not write the change below and owe its author \
 nothing. Its commit is checked out read-only in `/repo`: every path below is relative to that \
 folder. You can only read files, so run nothing and ask nothing. Look for what a user or \
@@ -107,7 +98,6 @@ fn prompt(facts: &Facts) -> String {
     )
 }
 
-/// `main`'s result, and a row for each of `reviewers`, run beside it and stopped `wait` after it.
 pub fn beside<T>(
     reviewers: &[Reviewer],
     dir: &Path,
@@ -194,7 +184,6 @@ impl Reviewer {
         Ok((tool, out))
     }
 
-    /// `tool` inside `bwrap`, or why this machine cannot hold it to reading.
     fn boxed(&self, tool: &Tool, dir: &Path) -> Result<Command, String> {
         let bin = self.bin.as_ref();
         let bin = bin.ok_or_else(|| format!("not run: no {} on PATH", self.name))?;

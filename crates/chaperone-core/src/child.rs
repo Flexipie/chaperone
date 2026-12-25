@@ -64,7 +64,6 @@ pub fn run_input(
     start(cmd, input, true, &|| deadline, Keep::Head(cap), None)
 }
 
-/// [`run_input`] whose `deadline` is asked for as it runs, so it may move.
 pub fn run_until(
     cmd: &mut Command,
     input: Option<&[u8]>,
