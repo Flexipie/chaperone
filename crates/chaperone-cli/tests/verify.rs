@@ -1697,7 +1697,7 @@ fn a_rebase_that_keeps_the_patch_carries_the_review_and_verdict() {
         "#!/bin/sh\necho \"$*\" >> {log:?}\n\
          case \"$*\" in *reviewThreads*) echo '{threads}'; exit;; esac\n\
          case $2 in view) cat {view:?};; \
-         graphql) echo false;; merge) cp {merged:?} {view:?};; esac\n",
+         graphql) echo '{{\"isMergeQueueEnabled\":false}}';; merge) cp {merged:?} {view:?};; esac\n",
         log = bin.join("gh.log"),
         merged = bin.join("merged.json"),
     );

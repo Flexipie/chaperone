@@ -1551,8 +1551,10 @@ recorded as merged. Then `gh pr merge <n> -R <owner/repo> --squash --delete-bran
 --match-head-commit <head>` (found on `PATH`, run in the temp dir, 30 s per call, never `--admin`
 or `--auto`), and `pr.merged` as `work merged` records it. On a repo with a merge queue
 (`gh api graphql`'s `isMergeQueueEnabled` for the PR, asked before the merge; an answer other
-than true or false is `internal`, with no merge) it drops `--delete-branch`, which gh refuses
-there, and a PR GitHub then still has open at that head is queued: it prints `merge_sha` null
+than true or false is `internal`, with no merge) it runs no `gh pr merge`, which needs the repo to
+allow auto-merge, but the GraphQL mutation `enqueuePullRequest` with `expectedHeadOid` the head (never
+`jump`), or nothing when the PR is in the queue already (`isInMergeQueue`). GitHub's refusal, a head
+that moved included, is `internal` in GitHub's words. A PR GitHub then still has open at that head is queued: it prints `merge_sha` null
 and `done_by` `queued`, records nothing, tells no lane and rates nothing (`rating` null); `work
 sweep-merged` or a later `merge` records the merge the queue makes. A PR GitHub has merged at that head is
 only recorded, so a second run merges nothing. When the lane's lease is not live it then hands
