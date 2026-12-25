@@ -1,0 +1,14 @@
+The timer that calls `queue run` every 5 minutes on the default ledger: a systemd user timer on Linux, a launchd agent on macOS, for the current user only. It is the backup for what no lane reports, and cleans up after merges. One it did not write is never changed
+
+Usage: chaperone timer [OPTIONS] <COMMAND>
+
+Commands:
+  install  Write the timer's files and start it. Safe to run again: it brings the files to this binary's version. On Linux a user's timer stops at logout unless lingering is on (`loginctl enable-linger`)
+  check    Whether the timer runs (`active`; null when that cannot be read), what to do when not (`todo`), its `files`, and `last_run`: when `queue run` last ran, by the timer or by hand, and what it did or why it failed. Read-only
+  remove   Stop the timer and delete its files. Safe to run again
+  help     Print this message or the help of the given subcommand(s)
+
+Options:
+      --db <DB>          Path to the ledger (defaults to chaperone/ledger.db in the user data dir)
+      --format <FORMAT>  Output format: json is one {ok, data, meta} object; jsonl is one item per line followed by a trailer that is the only line with an `ok` key [default: json] [possible values: json, jsonl]
+  -h, --help             Print help

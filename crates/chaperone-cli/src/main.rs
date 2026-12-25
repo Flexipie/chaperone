@@ -24,6 +24,7 @@ mod review_pr;
 mod slot;
 mod spec;
 mod starts;
+mod timer;
 mod tui;
 mod update;
 mod work;
@@ -39,7 +40,7 @@ use clap::parser::ValueSource;
 use clap::{CommandFactory, FromArgMatches};
 use serde_json::json;
 
-use cli::{Cli, Cmd, EvidenceCmd, Format, PipelineCmd, PrCmd, ReviewCmd, SlotCmd};
+use cli::{Cli, Cmd, EvidenceCmd, Format, PipelineCmd, PrCmd, QueueCmd, ReviewCmd, SlotCmd};
 use machines::Machines;
 use output::{CliError, Meta, Outcome};
 
@@ -105,8 +106,15 @@ fn run(cli: Cli, text: bool, meta: &mut Meta) -> Result<Outcome, CliError> {
         }
         Cmd::Work(cmd) => work::run(&Ledger::open(&path)?, &path, cmd, meta, cli.format),
         Cmd::Queue { machine, cmd } => {
-            let machines = Machines::load(&path)?;
-            queue::run(&Ledger::open(&path)?, &path, &machines, machine, cmd, meta)
+            let timed = matches!(cmd, QueueCmd::Run { .. }) && machine.is_none();
+            let run = || {
+                let machines = Machines::load(&path)?;
+                queue::run(&Ledger::open(&path)?, &path, &machines, machine, cmd, meta)
+            };
+            match timed {
+                true => timer::recorded(&path, run),
+                false => run(),
+            }
         }
         Cmd::Issues {
             search,
@@ -363,6 +371,7 @@ fn run(cli: Cli, text: bool, meta: &mut Meta) -> Result<Outcome, CliError> {
         Cmd::Doctor { skills, repo } => doctor::run(&skills, repo.as_deref()),
         Cmd::Install => plugin::install(Path::new("claude")),
         Cmd::Uninstall => plugin::uninstall(Path::new("claude")),
+        Cmd::Timer(cmd) => timer::run(cmd, &path),
         Cmd::Hook { event } => hook::run(event, &path),
     }
 }

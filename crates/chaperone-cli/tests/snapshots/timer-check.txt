@@ -1,0 +1,8 @@
+Whether the timer runs (`active`; null when that cannot be read), what to do when not (`todo`), its `files`, and `last_run`: when `queue run` last ran, by the timer or by hand, and what it did or why it failed. Read-only
+
+Usage: chaperone timer check [OPTIONS]
+
+Options:
+      --db <DB>          Path to the ledger (defaults to chaperone/ledger.db in the user data dir)
+      --format <FORMAT>  Output format: json is one {ok, data, meta} object; jsonl is one item per line followed by a trailer that is the only line with an `ok` key [default: json] [possible values: json, jsonl]
+  -h, --help             Print help

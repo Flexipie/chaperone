@@ -1,3 +1,4 @@
+# Written by `chaperone timer install`, which overwrites any change made here
 [Unit]
 Description=Start queued lanes every 5 minutes
 
