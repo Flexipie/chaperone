@@ -134,8 +134,7 @@ impl Ledger {
         Ok((risk.tier > risk.orchestrator).then(|| refusal(work, &risk, what)))
     }
 
-    /// [`Ledger::risk_refusal`] of the merge of `pr` at `oid`, its full head,
-    /// which the owner's approval of that commit lifts.
+    /// The owner's approval of that commit lifts it.
     pub(crate) fn merge_refusal(
         &self,
         actor: &Actor,
@@ -159,8 +158,6 @@ impl Ledger {
         }))
     }
 
-    /// Whether the owner approved the merge of lane `work`'s `pr` at `head`
-    /// (a sha or a prefix).
     pub fn merge_approved(&self, work: i64, pr: &str, head: &str) -> Result<bool, LedgerError> {
         let sql = "SELECT 1 FROM events WHERE lane_id = ?1 AND kind = 'merge.approved'
                      AND lower(payload_json->>'$.pr') = lower(?2)
@@ -169,7 +166,6 @@ impl Ledger {
         exists(self.conn(), sql, params![work, pr, head])
     }
 
-    /// Who merges lane `work`'s `pr` at `head`, by its risk and the owner's approval.
     pub fn who_merges(
         &self,
         work: i64,
@@ -194,9 +190,7 @@ impl Ledger {
         })
     }
 
-    /// The owner's approval of lane `work`'s PR at its handoff head, which
-    /// `head`, when given, has to be. The caller has checked that the owner
-    /// asks. The same approval again replays.
+    /// The caller has checked that the owner asks.
     pub fn merge_approve(&self, work: i64, head: Option<&str>) -> Checked<Recorded> {
         let invalid = |m: String| Ok(Err(Refusal::InvalidInput(m)));
         let item = match self.work_get(work, &self.now()?)? {

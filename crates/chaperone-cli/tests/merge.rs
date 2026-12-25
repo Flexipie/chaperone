@@ -1036,8 +1036,6 @@ impl Risky {
         (ok, v[if ok { "data" } else { "error" }].clone())
     }
 
-    /// `args` in a shell with `envs` and no other name or marker, in a
-    /// `terminal` or with none on its input.
     fn shell(&self, terminal: bool, envs: &[(&str, &str)], args: &[&str]) -> (bool, Value) {
         let (bin, db) = (
             self.dir.path().join("bin"),
@@ -1064,8 +1062,6 @@ impl Risky {
         (ok, v[if ok { "data" } else { "error" }].clone())
     }
 
-    /// `args` in that shell is refused, saying `why`, with nothing merged or
-    /// approved.
     fn shell_refused(&self, terminal: bool, envs: &[(&str, &str)], args: &[&str], why: &str) {
         let before = self.approvals();
         let (ok, err) = self.shell(terminal, envs, args);
@@ -1086,7 +1082,6 @@ impl Risky {
         conn.query_row(&sql, [], |r| r.get(0)).unwrap()
     }
 
-    /// Commits again and hands that off, judged yes and open on GitHub.
     fn next_commit(&mut self) {
         self.git(&["commit", "-q", "--allow-empty", "-m", "more"]);
         self.head = self.git(&["rev-parse", "HEAD"]);
@@ -1608,7 +1603,6 @@ const LANE: [(&str, &str); 3] = [
 ];
 const APPROVE: [&str; 3] = ["approve", "--work", "1"];
 
-/// A ready lane of high risk, judged yes, its checks green.
 fn high() -> Risky {
     let lane = Risky::new();
     lane.base("[risk]\nhigh = [\"lib.rs\"]\n");

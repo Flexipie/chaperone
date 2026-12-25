@@ -406,7 +406,7 @@ impl Remote {
     }
 }
 
-/// Whether another machine's chaperone runs this one, over ssh with no terminal.
+/// Set over ssh, which has no terminal: another machine's chaperone runs this one.
 pub fn from_another() -> bool {
     std::env::var_os(LOCAL).is_some()
 }

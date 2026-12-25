@@ -40,7 +40,7 @@ pub fn path() -> &'static str {
     &PATH
 }
 
-/// What marks a session an agent runs in; a lane runs these tests in one.
+/// A lane runs these tests in one: it is what they clear.
 #[allow(dead_code)]
 pub const SESSION: [&str; 4] = [
     "DAISY_AGENT",

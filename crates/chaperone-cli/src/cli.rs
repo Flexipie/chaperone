@@ -641,8 +641,6 @@ fn in_session(marker: &str) -> bool {
     std::env::var_os(marker).is_some()
 }
 
-/// Refuses an approval from where an agent may run: a session with a marker
-/// or a name.
 pub fn approves(work: i64) -> Result<(), Refusal> {
     let named = ActorArgs::default().resolve();
     if named == Actor::default() && !SESSION_MARKERS.into_iter().any(in_session) {
@@ -683,8 +681,7 @@ impl ActorArgs {
         actor.check().map(|()| actor)
     }
 
-    /// Who merges, and as what. In a session chaperone started, its marker
-    /// decides, whatever the flags say.
+    /// In a session chaperone started, its marker decides, whatever the flags say.
     pub fn merges(&self, by: Option<String>) -> Result<(Actor, Option<String>), Refusal> {
         let [lane, orchestrator] = SESSION_MARKERS.map(in_session);
         if orchestrator {

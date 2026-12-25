@@ -290,8 +290,7 @@ fn a_merge_needs_its_confirm_key_and_names_the_commit_shown() {
     assert_eq!(press(&mut app, KeyCode::Char('y')), Some(merge));
 }
 
-/// (case ui-approve) Runs itself again without the names and markers of a
-/// session this test may run in.
+/// (case ui-approve)
 #[test]
 fn a_in_the_merge_dialog_approves_the_commit_shown() {
     let name = "tui::tests::a_in_the_merge_dialog_approves_the_commit_shown";

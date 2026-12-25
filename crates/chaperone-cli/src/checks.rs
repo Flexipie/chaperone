@@ -1176,7 +1176,7 @@ pub(crate) fn request_reviewers(wt: &Path, pr: &str) -> Result<Vec<String>, Stri
     Ok(reviewers)
 }
 
-/// `approve`, once the caller has checked that the owner asks.
+/// Only once the caller has checked that the owner asks.
 pub fn approve(ledger: &Ledger, work: i64, head: Option<&str>) -> Result<Outcome, CliError> {
     one(ledger.merge_approve(work, head)??)
 }
