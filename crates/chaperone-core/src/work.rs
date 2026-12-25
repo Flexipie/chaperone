@@ -664,8 +664,8 @@ impl Ledger {
     }
 
     /// Records a handoff, as daisy's `record_handoff`: validated, owner
-    /// checked, its `status` moved by `transition_ok`, but never out of a
-    /// terminal one (which clears the holder), and its first blocker, `next_action`, PR and commit
+    /// checked, its `status` moved, never out of a terminal one (moving to
+    /// one clears the holder), and its first blocker, `next_action`, PR and commit
     /// applied to the item. One `lane.handed_off`, or for a ready or done
     /// handoff the gated `phase.entered` (or `gate.denied`).
     ///

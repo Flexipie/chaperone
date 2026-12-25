@@ -816,7 +816,6 @@ fn finished(conn: &Connection, key: &str) -> Result<Option<String>, LedgerError>
     Ok(found.optional()?)
 }
 
-/// How work on an ended item of `key` goes on.
 pub(crate) fn way_back(conn: &Connection, key: Option<&str>) -> Result<String, LedgerError> {
     let Some(key) = key.and_then(|k| parse_key(k).ok()) else {
         return Ok("follow-up work needs a new issue".into());
