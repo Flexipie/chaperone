@@ -219,6 +219,7 @@ pub fn run(
             if !dry_run && (blocks || input.enters_ready()) {
                 orchestrate::wake_for_lane(ledger, db, id);
             }
+            out["unclosed_questions"] = json!(ledger.answered_in_chat(id)?);
             let ended = input.status.as_deref().is_some_and(work::is_terminal);
             if dry_run || !(ended || input.enters_ready()) {
                 return one(out);

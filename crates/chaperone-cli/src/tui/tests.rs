@@ -108,6 +108,12 @@ fn a_question_answered_elsewhere_keeps_the_typed_text_and_shows_the_first_answer
         by: "owner".into(),
         reason: Some("question.product".into()),
         note: Some("which?".into()),
+        ask: Some(chaperone_core::checks::AskInput {
+            recommendation: "blue".into(),
+            options: Vec::new(),
+            blocks: "all".into(),
+            link: None,
+        }),
         ..Default::default()
     };
     ledger.attention_record(&me, &ask).unwrap().unwrap();

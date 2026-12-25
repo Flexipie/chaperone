@@ -123,13 +123,17 @@ impl Setup {
             "required_reviews": [], "producer": {"kind": "harness"}});
         let verdict = json!({"check": "merge_verdict", "outcome": "ran", "head_sha": head,
             "decision": "yes", "producer": {"kind": "harness"}});
+        self.checks(machine, [diff, verdict]);
+    }
+
+    fn checks<const N: usize>(&self, machine: &str, payloads: [Value; N]) {
         let who = Actor {
             agent: Some("verdict".into()),
             session: Some("verdict".into()),
         };
         let ledger = Ledger::open(&self.path(machine).join("ledger.db")).unwrap();
         let at = ledger.now().unwrap();
-        for payload in [diff, verdict] {
+        for payload in payloads {
             let check = Mutation::Event {
                 kind: EventKind::CheckFinished,
                 lane_id: Some(1),
@@ -660,6 +664,35 @@ fn a_brief_shows_the_work_there_and_leaves_it_to_that_machine() {
     s.script("herdr", "echo '{\"result\":{\"agents\":[]}}'");
     let ran = s.on("laptop", &["queue", "run"]);
     assert_eq!(ran["data"]["orchestrators"][0]["did"], "idle", "{ran}");
+}
+
+#[test]
+fn a_brief_shows_the_recorded_step_of_a_lane_there() {
+    let s = Setup::new(BOTH);
+    let review = json!({"check": "review", "outcome": "ran", "head_sha": "abc1234",
+        "complete": true, "findings": [], "producer": {"kind": "harness"}});
+    s.checks("server", [review]);
+    let line = |next: &str| {
+        let sql = format!("UPDATE lanes SET next_action = '{next}'");
+        s.sql("server", &sql);
+        s.read();
+        let brief = s.on("laptop", &["brief", "--repo=o/server", "--json"]);
+        brief["data"]["elsewhere"][1].as_str().unwrap().to_string()
+    };
+    let stale = line("step 3: plan");
+    let step = "work 1  review 1  server:o/server#1  ";
+    assert!(stale.starts_with(step), "{stale}");
+    assert!(!stale.contains("step 3"), "{stale}");
+    let waits = line("waiting for PR 9");
+    assert!(
+        waits.starts_with(&format!("{step}waiting for PR 9  ")),
+        "{waits}"
+    );
+    let blocked = "UPDATE lanes SET status = 'blocked', blocker = 'no key'";
+    s.sql("server", blocked);
+    let blocked = line("question 9 open");
+    let why = format!("{step}blocked: no key  ");
+    assert!(blocked.starts_with(&why), "{blocked}");
 }
 
 #[test]
