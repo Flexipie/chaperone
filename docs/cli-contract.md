@@ -48,6 +48,11 @@ when the lane has no agent. While it is open it also runs `work sweep-merged` in
 own (agent `ui`, session `sweep`; not with `DAISY_CLI_READONLY=1`), when one is due: `queue run` and
 every open UI share one time, kept in `<ledger>.sweep`, so none starts within 5 minutes of the last (#506).
 A sweep that fails shows nothing and the next one tries again.
+It opens on Home (`0`; #593), which is to read only: what needs the owner, the open lanes with their step, the queue in its
+order, the lanes merged since midnight by this machine's clock (by the PR each has now), and a line per machine and per repo's
+orchestrator. From 140 columns on these are in two columns, below that under each other. Each gets a line per row first, then
+the room left for text that wraps, and says how many rows are left out. Home reads what `inbox`, `lanes` and `queue list` read,
+other machines' by their last reading, and asks GitHub once for the titles of a queued repo's issues.
 The line under the selected row says what it can do and with which key, and the bar at the bottom shows the keys that work
 now, the row's own first; `?` lists all (#591). A click on that line opens the row, as one on the row does. Repos and queue
 items are told in words of its own, with the key that helps where `inbox` and `queue list` name a command. A row of a group,

@@ -447,7 +447,7 @@ impl Ui<'_> {
         });
         let queue = app.rows(Tab::Queue).into_iter().map(|r| {
             let (symbol, style) = queue_state(r);
-            let (title, waits) = (app.title(str(r, "key")), waits_in_queue(r));
+            let (title, waits) = (app.title(str(r, "key")), waits_short(r));
             let texts = match title {
                 "" => [key_at(app, r), waits.into(), String::new(), String::new()],
                 _ => [key_at(app, r), title.into(), waits.into(), String::new()],
@@ -999,13 +999,12 @@ impl Ui<'_> {
         });
         let place = 2 + gap;
         let free = usize::from(area.width).saturating_sub(place + key + label + 5 + 5);
-        let waits = |r: &Value| {
-            let (repo, waits) = (str(r, "repo"), waits_in_queue(r));
-            let owner = &repo[..repo.find('/').map_or(0, |at| at + 1)];
-            waits.strip_prefix(owner).unwrap_or(waits).to_string()
-        };
         let titles = widest(free, "TITLE", &|r| app.title(str(r, "key")).into());
-        let titles = share(free, titles, widest(free, "WAITS FOR", &waits));
+        let titles = share(
+            free,
+            titles,
+            widest(free, "WAITS FOR", &|r| waits_short(r).into()),
+        );
         let why = free.saturating_sub(titles);
         let columns = |c: [&str; 6], most: usize| {
             let (number, added) = (format!("{:>2}", c[0]), format!("{:>5}", c[5]));
@@ -1043,7 +1042,7 @@ impl Ui<'_> {
                     &key_of(row),
                     app.title(str(row, "key")),
                     str(row, "label"),
-                    &waits(row),
+                    waits_short(row),
                     &age(str(row, "added_at")),
                 ],
                 most,
@@ -2130,6 +2129,13 @@ fn waits_in_queue(item: &Value) -> &str {
         true => "nothing: it starts next",
         false => str(item, "says"),
     }
+}
+
+/// Without the owner of the repo it starts with.
+fn waits_short(item: &Value) -> &str {
+    let (repo, waits) = (str(item, "repo"), waits_in_queue(item));
+    let owner = &repo[..repo.find('/').map_or(0, |at| at + 1)];
+    waits.strip_prefix(owner).unwrap_or(waits)
 }
 
 /// The first of `len` rows to show so that `selected` is among the `room` shown.
