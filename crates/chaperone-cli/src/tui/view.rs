@@ -28,7 +28,7 @@ struct Ui<'a> {
     hits: Vec<(Rect, Act)>,
     dialog_top: usize,
     height: usize,
-    follow: bool,
+    follow: [bool; 4],
 }
 
 const REPLACED: &str = "A newer chaperone is installed: q quits, then run chaperone again";
@@ -314,10 +314,11 @@ impl Ui<'_> {
             };
             let end = at + tall(&entries, at);
             let shown = top.min(from).max(end.saturating_sub(height)).min(at);
-            self.follow = app.follow || shown == top;
-            if app.follow {
+            let follow = &mut self.follow[app.tab as usize];
+            if *follow {
                 top = shown;
             }
+            *follow = shown == top;
         }
         let more = entries.len() > height;
         for ((n, entry), place) in entries.iter().enumerate().skip(top).zip(area.rows()) {

@@ -1900,7 +1900,7 @@ fn a_refresh_keeps_the_selected_row_on_the_screen_but_never_undoes_a_scroll() {
     let lanes = |goal: &str| {
         let mut lanes: Vec<_> = (1..=40).map(|n| lane(n, "t", "idle")).collect();
         lanes[39]["handoff"] = json!({"handoff": {"brief": {"goal": goal}}});
-        Ok(rows(vec![], lanes))
+        Ok::<_, String>(rows(vec![], lanes))
     };
     let selected = |app: &mut App| list_of(&screen(app, 80, 24)).contains("#40");
     let mut app = App::default();
@@ -1921,6 +1921,13 @@ fn a_refresh_keeps_the_selected_row_on_the_screen_but_never_undoes_a_scroll() {
     assert!(!selected(&mut app));
     app.load(lanes(""));
     assert!(!selected(&mut app), "the list was scrolled away from it");
+    let mut with_inbox = lanes("").unwrap();
+    with_inbox.inbox = vec![question(1, "q")];
+    app.load(Ok(with_inbox));
+    app.tab = Tab::Inbox;
+    screen(&mut app, 80, 24);
+    app.tab = Tab::Lanes;
+    assert!(!selected(&mut app), "another tab moved it");
 }
 
 #[test]
