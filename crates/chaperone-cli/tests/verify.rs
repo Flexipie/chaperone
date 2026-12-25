@@ -3147,8 +3147,8 @@ fn a_review_runs_its_pipelines_model_and_effort_and_records_them() {
 /// account no lane holds a live lease on or stopped on `rate_limit` on
 /// (until a lane is claimed onto it again), and its usage names that
 /// account; with every one busy
-/// it keeps the caller's config dir, and a map entry that is not `name=dir`
-/// with a known name is refused before any session starts.
+/// it keeps the caller's config dir, and a bad list is refused before any
+/// session starts, without its paths.
 #[test]
 fn a_review_runs_on_an_account_no_lane_is_building_on() {
     for (case, dir) in [
@@ -3197,17 +3197,34 @@ fn a_review_runs_on_an_account_no_lane_is_building_on() {
         let diff = ["check", "run", "diff", "--work", "1"];
         assert_eq!(lane.run("lane", &diff).0, 0);
         let review = ["check", "run", "review", "--work", "1"];
-        let bad = [("CHAPERONE_CLAUDE_ACCOUNTS", "work=/a, personal=/b")];
-        let (code, err) = lane.run_env("lane", &review, &bad);
-        assert_ne!(code, 0, "{err}");
+        let root = lane.dir.path().to_str().unwrap();
+        for dir in ["a", "b"] {
+            std::fs::create_dir(lane.dir.path().join(dir)).unwrap();
+        }
+        let list = format!("work={root}/a,personal={root}/b");
+        for (bad, says) in [
+            (list.replace(',', ", "), "entry 2 is not name=path"),
+            (format!("{list},work={root}/bin"), "entry 3 lists work a"),
+            ("work=a".into(), "entry 1 (work) is not the absolute path"),
+            (format!("{list}/gone"), "entry 2 (personal) is not"),
+            (format!("work={root}/bin/agent.json"), "entry 1 (work) is"),
+            (format!("{root}/a"), "entry 1 is not name=path"),
+        ] {
+            let bad = [("CHAPERONE_CLAUDE_ACCOUNTS", bad.as_str())];
+            let (code, err) = lane.run_env("lane", &review, &bad);
+            assert_ne!(code, 0, "{err}");
+            let message = err["message"].as_str().unwrap();
+            assert!(message.contains(says), "{says}: {message}");
+            assert!(!message.contains(root), "{message}");
+        }
         assert!(!log.exists());
         let env = [
-            ("CHAPERONE_CLAUDE_ACCOUNTS", "work=/a,personal=/b"),
+            ("CHAPERONE_CLAUDE_ACCOUNTS", list.as_str()),
             ("CLAUDE_CONFIG_DIR", "/keep"),
         ];
         let (code, out) = lane.run_env("lane", &review, &env);
         assert_eq!(code, 0, "{out}");
-        let dirs = std::fs::read_to_string(&log).unwrap();
+        let dirs = std::fs::read_to_string(&log).unwrap().replace(root, "");
         assert!(
             !dirs.is_empty() && dirs.lines().all(|l| l == dir),
             "{case}: {dirs}"
@@ -3218,6 +3235,200 @@ fn a_review_runs_on_an_account_no_lane_is_building_on() {
         let named = lane.events("kind = 'usage.reported' AND payload_json->>'account' = 'work'");
         assert_eq!(named > 0, dir == "/a", "{case}");
     }
+}
+
+/// A lean4 lane whose commit its review can run on, and the environment
+/// that lists `accounts`, each a program: the fake playing its run.
+fn listed(accounts: &[(&str, Value)]) -> (Lane, String) {
+    let lane = claimed_in("lean4", lean("yes", json!([]), json!([])), "");
+    lane.plan("1. do it\n");
+    lane.commit();
+    lane.smoke();
+    let diff = ["check", "run", "diff", "--work", "1"];
+    assert_eq!(lane.run("lane", &diff).0, 0);
+    let bin = lane.dir.path().join("bin");
+    let mut list = Vec::new();
+    for (name, run) in accounts {
+        let program = bin.join(name);
+        let fake = Path::new(BIN).with_file_name("chaperone-fake");
+        std::os::unix::fs::symlink(fake, &program).unwrap();
+        let script = json!({"version": format!("1 ({name})"), "runs": [run]}).to_string();
+        std::fs::write(bin.join(format!("{name}.json")), script).unwrap();
+        list.push(format!("{name}={}", program.display()));
+    }
+    (lane, list.join(","))
+}
+
+/// A session of `id` that its CLI ended with `text` and 7 tokens spent.
+fn ended(id: &str, text: &str) -> Value {
+    let usage = json!({"m": {"inputTokens": 3, "cacheReadInputTokens": 0,
+        "cacheCreationInputTokens": 0, "outputTokens": 4}});
+    let result = json!({"type": "result", "subtype": "success", "is_error": true, "result": text,
+        "session_id": id, "modelUsage": usage});
+    json!({"when": "", "stdout": result.to_string(), "exit": 1})
+}
+
+fn answers(id: &str) -> Value {
+    let said = json!({"findings": [], "decision": "yes", "why": "w", "proven": ["p"],
+        "not_proven": []});
+    let result = json!({"type": "result", "subtype": "success", "is_error": false,
+        "structured_output": said, "session_id": id});
+    json!({"when": "", "stdout": result.to_string()})
+}
+
+const SPENT: &str = "You've hit your session limit · resets 3:45pm";
+
+/// The sessions `account`'s program was started for.
+fn calls(l: &Lane, account: &str) -> Vec<Value> {
+    let log = l.dir.path().join(format!("bin/{account}.log"));
+    let log = std::fs::read_to_string(log).unwrap_or_default();
+    let calls = log.lines().map(|c| serde_json::from_str(c).unwrap());
+    calls.collect()
+}
+
+/// The lane's harness usage as (account, session, tokens).
+fn spent_on(l: &Lane) -> Value {
+    let conn = rusqlite::Connection::open(&l.db).unwrap();
+    let sql = "SELECT json_group_array(json_array(payload_json->>'account',
+                 payload_json->>'session_id', payload_json->>'output')) FROM events
+               WHERE kind = 'usage.reported' AND payload_json->>'phase' = 'review'";
+    let rows: String = conn.query_row(sql, [], |r| r.get(0)).unwrap();
+    serde_json::from_str(&rows).unwrap()
+}
+
+const REVIEW: [&str; 5] = ["check", "run", "review", "--work", "1"];
+
+/// #571: the review is asked anew, the same in all, on the next account; a
+/// busy one comes after the free ones.
+#[test]
+fn a_review_moves_to_the_next_account_when_one_is_used_up() {
+    let (lane, list) = listed(&[
+        ("personal", answers("s2")),
+        ("work", ended("s1", SPENT)),
+        ("third", answers("s3")),
+    ]);
+    let claim = ["work", "claim", "1", "--account", "personal"];
+    assert_eq!(lane.run("lane", &claim).0, 0);
+    let list = list.split(",third").next().unwrap();
+    let env = [("CHAPERONE_CLAUDE_ACCOUNTS", list)];
+    let (code, out) = lane.run_env("lane", &REVIEW, &env);
+    assert_eq!(code, 0, "{out}");
+    let review = lane.review();
+    assert_eq!(review["complete"], true, "{review}");
+    let (first, second) = (calls(&lane, "work"), calls(&lane, "personal"));
+    assert_eq!((first.len(), second.len()), (1, 1));
+    for same in ["args", "prompt", "cwd", "env"] {
+        assert_eq!(first[0][same], second[0][same], "{same}");
+    }
+    let row = &review["lenses"][0];
+    assert_eq!(row["bin"], "personal");
+    assert_eq!(row["version"], "1 (personal)");
+    assert_eq!(row["used_up"][0]["account"], "work");
+    assert_eq!(row["used_up"][0]["error"], SPENT);
+    let want = json!([["work", "s1", 4], ["personal", "s2", null]]);
+    assert_eq!(spent_on(&lane), want);
+    assert_eq!(lane.events("payload_json->>'type' = 'stopped'"), 0);
+}
+
+/// #571: every account used up stops the lane once, in words the inbox
+/// shows; a try that left no session id is counted too.
+#[test]
+fn a_lane_stops_when_every_account_is_used_up() {
+    let bare = json!({"when": "", "stderr": format!("{SPENT}\n"), "exit": 1});
+    let (lane, list) = listed(&[("one", ended("s1", SPENT)), ("two", bare)]);
+    let env = [("CHAPERONE_CLAUDE_ACCOUNTS", list.as_str())];
+    let (_, out) = lane.run_env("lane", &["verify", "--work", "1"], &env);
+    let all =
+        format!("every listed Claude account is used up (one, two); the last one said: {SPENT}");
+    let stopped = json!({"check": "review", "why": format!("review not complete: {all}")});
+    assert_eq!(out["stopped"], stopped);
+    assert_eq!(
+        (calls(&lane, "one").len(), calls(&lane, "two").len()),
+        (1, 1)
+    );
+    let spent = spent_on(&lane);
+    assert_eq!(spent[0], json!(["one", "s1", 4]));
+    assert_eq!(
+        (&spent[1][0], spent[1][1].is_string()),
+        (&json!("two"), true)
+    );
+    let inbox = Command::new(BIN)
+        .arg("--db")
+        .arg(&lane.db)
+        .args(["inbox", "--json"])
+        .env("CHAPERONE_SLOT_DIR", lane.dir.path().join("slots"))
+        .output()
+        .unwrap();
+    let inbox: Value = serde_json::from_slice(&inbox.stdout).unwrap();
+    let rows = inbox["data"]["items"].as_array().unwrap();
+    let row = rows.iter().find(|r| r["work_id"] == 1).unwrap();
+    assert_eq!(
+        (&row["state"], &row["why"]),
+        (&json!("stopped"), &json!(all))
+    );
+}
+
+/// #571: only a used-up account moves a session, and a list of one is as no
+/// list. The texts are of code.claude.com/docs/en/errors, "Usage limits".
+#[test]
+fn no_other_failure_moves_a_review() {
+    let busy = "API Error: Request rejected (429) · this may be a temporary capacity issue.";
+    let throttled = "API Error: Server is temporarily limiting requests (not your usage limit)";
+    let gone = ended("s1", SPENT);
+    for (case, first, alone, error) in [
+        ("429", ended("s1", busy), false, busy),
+        ("throttle", ended("s1", throttled), false, throttled),
+        ("alone", gone.clone(), true, SPENT),
+        ("missing", gone, false, "Claude account two did not start: "),
+    ] {
+        let (lane, mut list) = listed(&[("one", first), ("two", answers("s2"))]);
+        if alone {
+            list = list.split(',').next().unwrap().into();
+        }
+        if case == "missing" {
+            std::fs::write(lane.dir.path().join("bin/two.json"), "").unwrap();
+        }
+        let env = [("CHAPERONE_CLAUDE_ACCOUNTS", list.as_str())];
+        let (code, out) = lane.run_env("lane", &REVIEW, &env);
+        assert_eq!(code, 0, "{case}: {out}");
+        assert!(calls(&lane, "two").is_empty(), "{case}");
+        let review = lane.review();
+        assert_eq!(review["complete"], false, "{case}");
+        let said = review["lenses"][0]["error"].as_str().unwrap();
+        let want = match case {
+            "missing" => error.into(),
+            _ => format!("the session failed (success): {error}"),
+        };
+        assert!(said.starts_with(&want), "{case}: {said}");
+        assert_eq!(
+            lane.events("payload_json->>'type' = 'stopped'"),
+            0,
+            "{case}"
+        );
+    }
+}
+
+/// #571: with every listed account busy the caller's own login goes first,
+/// under its listed name and once.
+#[test]
+fn the_callers_own_login_is_tried_once() {
+    let (lane, list) = listed(&[("work", answers("s2"))]);
+    let bin = lane.dir.path().join("bin");
+    let script = json!({"version": "1", "runs": [ended("s1", SPENT)]}).to_string();
+    std::fs::write(bin.join("claude.json"), script).unwrap();
+    assert_eq!(lane.run("other", &["work", "create", "--title", "u"]).0, 0);
+    for (who, work, account) in [("lane", "1", "personal"), ("other", "2", "work")] {
+        let claim = ["work", "claim", work, "--account", account];
+        assert_eq!(lane.run(who, &claim).0, 0);
+    }
+    let before = calls(&lane, "claude").len();
+    let list = format!("{list},personal={}", bin.join("claude").display());
+    let env = [("CHAPERONE_CLAUDE_ACCOUNTS", list.as_str())];
+    let (code, out) = lane.run_env("lane", &REVIEW, &env);
+    assert_eq!(code, 0, "{out}");
+    assert_eq!(calls(&lane, "claude").len(), before + 1);
+    let want = json!([["personal", "s1", 4], ["work", "s2", null]]);
+    assert_eq!(spent_on(&lane), want);
 }
 
 /// Makes `profile` lane `l`'s base profile, before the lane commits.

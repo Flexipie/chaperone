@@ -9,6 +9,7 @@ use chaperone_core::ledger::{Actor, Ledger};
 use chaperone_core::merge::prompt_agent;
 use chaperone_core::overlap;
 use chaperone_core::questions::Question;
+use chaperone_core::review;
 use chaperone_core::work::{LaneRow, WorkItem};
 use serde_json::{Value, json};
 
@@ -282,7 +283,10 @@ pub(crate) fn waits(
         return Ok(Some(("needs you", why.into(), w.updated_at.clone())));
     }
     if let Some((at, error)) = ledger.stopped(w.id)? {
-        let why = format!("its turn ended on {error}");
+        let why = match error.starts_with(review::USED_UP) {
+            true => error,
+            false => format!("its turn ended on {error}"),
+        };
         return Ok(Some(("stopped", why, at)));
     }
     let held = matches!(w.status.as_str(), "claimed" | "active");

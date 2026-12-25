@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 
+use crate::explain;
 use crate::ledger::projection::{UNSETTLED, project};
 use crate::ledger::{
     Actor, Applied, Checked, EventKind, Finding, Findings, Ledger, LedgerError, Mutation, Payload,
@@ -19,6 +20,7 @@ use crate::ledger::{
 };
 use crate::pipeline::{Fact, canonical_string};
 use crate::questions::{ASKED, CLOSED, chat_answer, unanswerable};
+use crate::review;
 
 const ENTITY: &str = "work item";
 const JOB: &str = "job";
@@ -800,7 +802,25 @@ impl Ledger {
         if let Some(ms) = input.checkout_ms {
             payload.rest.insert("checkout_ms".into(), json!(ms));
         }
-        self.finish_check(actor, key, input.work, payload, false)
+        let recorded = match self.finish_check(actor, key, input.work, payload, false)? {
+            Ok(recorded) => recorded,
+            Err(r) => return Ok(Err(r)),
+        };
+        let fields = Value::Object(recorded.payload.rest.clone());
+        let used_up = review::used_up(&fields).filter(|_| input.check != explain::CHECK);
+        if let Some(why) = used_up.filter(|_| !recorded.replayed) {
+            let stop = AttentionInput {
+                work: input.work,
+                kind: "stopped".into(),
+                by: "orchestrator".into(),
+                note: Some(why.into()),
+                ..AttentionInput::default()
+            };
+            if let Err(r) = self.attention_record(actor, &stop)? {
+                return Ok(Err(r));
+            }
+        }
+        Ok(Ok(recorded))
     }
 
     /// `run:<lane>:<check>:<head>:<profile or ->:<attempt>`. The attempt is

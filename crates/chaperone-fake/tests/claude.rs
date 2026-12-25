@@ -201,6 +201,55 @@ fn a_run_with_no_answer_says_why() {
     ));
 }
 
+/// #571: an account is used up only when the CLI's own failure says so, never
+/// by the text of an answer, a timeout or the token cap. The texts are of
+/// code.claude.com/docs/en/errors, "Usage limits".
+#[test]
+fn only_the_clis_own_failure_says_an_account_is_used_up() {
+    let spent = "You've hit your session limit";
+    let result = |error: bool, text: &str| {
+        json!({"type": "result", "subtype": "success", "is_error": error, "result": text})
+            .to_string()
+    };
+    let used_up = [
+        "You've hit your weekly limit · resets Mon 12:00am",
+        "You've hit your org's monthly spend limit · visit https://claude.ai/admin-settings/usage",
+        "You've hit your team's shared budget · ask your admin to raise it",
+        "API Error: 429 spend limit reached · resets Dec 1",
+        "This request exceeds your group's budget. Ask your organization's admins to raise it",
+        "Credit balance is too low",
+    ];
+    let passing = [
+        "API Error: Request rejected (429) · this may be a temporary capacity issue.",
+        "API Error: Server is temporarily limiting requests (not your usage limit)",
+        "API Error: Repeated 529 Overloaded errors.",
+        "spend limit unavailable",
+    ];
+    let said = |stdout: String, exit: u8, sleep_ms: u64| {
+        let run = json!([{"when": "", "stdout": stdout, "exit": exit, "sleep_ms": sleep_ms}]);
+        let (dir, agent) = agent(run);
+        let deadline = match sleep_ms {
+            0 => soon(),
+            _ => Instant::now() + Duration::from_millis(300),
+        };
+        let schema = json!({});
+        let got = agent.claude(&ask("x", &schema, dir.path()), deadline);
+        matches!(got.unwrap_err(), RunError::UsedUp { .. })
+    };
+    for text in used_up {
+        assert!(said(result(true, text), 1, 0), "{text}");
+    }
+    for text in passing {
+        assert!(!said(result(true, text), 1, 0), "{text}");
+    }
+    assert!(!said(result(false, spent), 0, 0));
+    assert!(!said(result(false, spent), 1, 0));
+    assert!(!said(result(true, spent), 1, 5000));
+    let over = json!({"type": "assistant", "message": {"id": "m", "model": "x",
+        "content": [{"type": "text", "text": spent}], "usage": {"output_tokens": 900_000_000}}});
+    assert!(!said(format!("{over}\n{}", result(true, spent)), 1, 0));
+}
+
 /// A CLI that is missing, or cannot say its version, is no agent; one
 /// that answers before reading its whole prompt gave no answer.
 #[test]

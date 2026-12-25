@@ -72,8 +72,14 @@ pub struct Agent {
     pub bin: PathBuf,
     /// The first line of `<bin> --version`.
     pub version: String,
-    /// The `CHAPERONE_CLAUDE_ACCOUNTS` name its config dir is, if one.
+    /// Its `CHAPERONE_CLAUDE_ACCOUNTS` name, if one.
     pub account: Option<String>,
+    /// What an error or event calls it: its path, or the account's name
+    /// when the account is a program of the owner's.
+    pub shown: String,
+    /// The other accounts, in the order to try them once this one is used up;
+    /// their `version` is empty.
+    pub next: Vec<Agent>,
     env: Vec<(OsString, OsString)>,
 }
 
@@ -143,6 +149,14 @@ pub enum RunError {
     Failed {
         subtype: String,
         message: String,
+        run: Box<Run>,
+    },
+    /// The CLI's own failure says its account has nothing left: `said` is
+    /// that line, `why` the whole error.
+    #[error("{why}")]
+    UsedUp {
+        said: String,
+        why: String,
         run: Box<Run>,
     },
     #[error("exit {code:?}: {stderr}")]
@@ -276,6 +290,31 @@ impl Stream {
         }
         out.into()
     }
+
+    fn run(self, raw: String) -> Run {
+        Run {
+            raw,
+            model_usage: self.model_usage(),
+            session_id: self.session_id,
+            read: self.read,
+        }
+    }
+}
+
+/// The line of a failure that says the account has nothing left, as
+/// code.claude.com/docs/en/errors words it under "Usage limits". A passing
+/// 429 there reads `Request rejected (429)` or `not your usage limit`.
+fn used_up(failure: &str) -> Option<&str> {
+    let after = |line: &str, start: &str, ends: &[&str]| {
+        line.split_once(start)
+            .is_some_and(|(_, rest)| ends.iter().any(|end| rest.contains(end)))
+    };
+    failure.lines().map(str::trim).find(|line| {
+        after(line, "You've hit your ", &["limit", "budget"])
+            || after(line, "Credit balance ", &["too low"])
+            || line.contains("spend limit reached")
+            || line.contains("exceeds your group's budget")
+    })
 }
 
 /// The events read of `codex exec --json`, one JSON object a line.
@@ -294,16 +333,19 @@ struct CodexEvent {
 /// A new owner-only directory for one run's files, as the agent reads
 /// the schema and writes its answer by path.
 fn scratch() -> std::io::Result<PathBuf> {
+    let dir = std::env::temp_dir().join(unique());
+    std::fs::DirBuilder::new().mode(0o700).create(&dir)?;
+    Ok(dir)
+}
+
+pub(crate) fn unique() -> String {
     static RUNS: AtomicU64 = AtomicU64::new(0);
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_nanos();
     let n = RUNS.fetch_add(1, Ordering::Relaxed);
-    let name = format!("chaperone-run-{}-{nanos}-{n}", std::process::id());
-    let dir = std::env::temp_dir().join(name);
-    std::fs::DirBuilder::new().mode(0o700).create(&dir)?;
-    Ok(dir)
+    format!("chaperone-run-{}-{nanos}-{n}", std::process::id())
 }
 
 /// A variable of the starting session, which a child the harness starts
@@ -344,37 +386,49 @@ fn tail(err: &[u8]) -> String {
 }
 
 impl Agent {
-    /// The CLI at `bin`, started from `env` less the session's variables.
-    /// Asks its version, so a missing binary fails here.
+    /// The CLI at `bin`, started from `env` less the session's variables,
+    /// not asked anything yet.
+    pub fn new(bin: PathBuf, env: impl IntoIterator<Item = (OsString, OsString)>) -> Agent {
+        let env = env
+            .into_iter()
+            .filter(|(name, _)| !session_var(name))
+            .collect();
+        Agent {
+            shown: bin.display().to_string(),
+            bin,
+            version: String::new(),
+            account: None,
+            next: Vec::new(),
+            env,
+        }
+    }
+
+    /// [`Agent::new`] with its version asked, so a missing binary fails here.
     pub fn probe(
         bin: PathBuf,
         env: impl IntoIterator<Item = (OsString, OsString)>,
         deadline: Instant,
     ) -> Result<Agent, RunError> {
-        let env = env
-            .into_iter()
-            .filter(|(name, _)| !session_var(name))
-            .collect();
-        let mut agent = Agent {
-            bin,
-            version: String::new(),
-            account: None,
-            env,
-        };
-        let done = agent.run(
-            agent.command(Path::new(".")).arg("--version"),
+        let mut agent = Agent::new(bin, env);
+        agent.version = agent.ask_version(deadline)?;
+        Ok(agent)
+    }
+
+    pub fn ask_version(&self, deadline: Instant) -> Result<String, RunError> {
+        let done = self.run(
+            self.command(Path::new(".")).arg("--version"),
             None,
             deadline,
         )?;
         let out = String::from_utf8_lossy(&done.out);
-        agent.version = out.lines().next().unwrap_or_default().trim().to_string();
-        if !done.status.success() || agent.version.is_empty() {
+        let version = out.lines().next().unwrap_or_default().trim().to_string();
+        if !done.status.success() || version.is_empty() {
             return Err(RunError::Exit {
                 code: done.status.code(),
                 stderr: tail(&done.err),
             });
         }
-        Ok(agent)
+        Ok(version)
     }
 
     fn command(&self, dir: &Path) -> Command {
@@ -402,7 +456,7 @@ impl Agent {
     fn failed(&self, e: Failed) -> RunError {
         match e {
             Failed::TimedOut => RunError::TimedOut,
-            Failed::Spawn(e) => RunError::Spawn(format!("{}: {e}", self.bin.display())),
+            Failed::Spawn(e) => RunError::Spawn(format!("{}: {e}", self.shown)),
             Failed::Wait(e) => RunError::Io(e.to_string()),
         }
     }
@@ -456,38 +510,38 @@ impl Agent {
         if done.cut {
             return Err(RunError::Output(format!("a line past {OUT_BYTES} bytes")));
         }
-        let stream = std::mem::take(&mut *stream.lock().unwrap_or_else(PoisonError::into_inner));
+        let mut stream =
+            std::mem::take(&mut *stream.lock().unwrap_or_else(PoisonError::into_inner));
         if let Some(used) = stream.over {
-            let run = Run {
-                raw: String::new(),
-                model_usage: stream.model_usage(),
-                session_id: stream.session_id,
-                read: stream.read,
-            };
             return Err(RunError::Failed {
                 subtype: "max_tokens".into(),
                 message: format!("used {used} tokens, past its cap of {cap}"),
-                run: Box::new(run),
+                run: Box::new(stream.run(String::new())),
             });
         }
-        let raw = stream.result.unwrap_or_default();
+        let raw = stream.result.take().unwrap_or_default();
         // A failure (the turns, the API) exits 1 and its
         // result still says why, and its tokens.
         let Ok(result) = serde_json::from_str::<ClaudeResult>(&raw) else {
-            return Err(match done.status.success() {
-                true => RunError::Output("not the CLI's JSON result".into()),
-                false => RunError::Exit {
-                    code: done.status.code(),
-                    stderr: tail(&done.err),
+            if done.status.success() {
+                return Err(RunError::Output("not the CLI's JSON result".into()));
+            }
+            let stderr = tail(&done.err);
+            let said = used_up(&stderr).map(String::from);
+            let code = done.status.code();
+            let exit = RunError::Exit { code, stderr };
+            return Err(match said {
+                Some(said) => RunError::UsedUp {
+                    said,
+                    why: exit.to_string(),
+                    run: Box::new(stream.run(String::from_utf8_lossy(&done.err).into())),
                 },
+                None => exit,
             });
         };
-        let run = Run {
-            raw,
-            model_usage: result.model_usage,
-            session_id: result.session_id,
-            read: stream.read,
-        };
+        let mut run = stream.run(raw);
+        let streamed = std::mem::replace(&mut run.model_usage, result.model_usage);
+        run.session_id = result.session_id;
         let subtype = result.subtype.unwrap_or_default();
         if result.is_error || subtype != "success" || !done.status.success() {
             let errors: Vec<String> = result
@@ -501,6 +555,18 @@ impl Agent {
                 (true, Some(said)) => said,
                 (true, None) => tail(&done.err),
             };
+            // Without `is_error` the text may be the model's answer.
+            let said = used_up(&message).filter(|_| result.is_error);
+            if let Some(said) = said.map(String::from) {
+                if run.model_usage.as_object().is_none_or(Map::is_empty) {
+                    run.model_usage = streamed;
+                }
+                return Err(RunError::UsedUp {
+                    said,
+                    why: format!("the session failed ({subtype}): {message}"),
+                    run: Box::new(run),
+                });
+            }
             return Err(RunError::Failed {
                 subtype,
                 message,
