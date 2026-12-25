@@ -789,7 +789,7 @@ pub fn short(sha: &str) -> &str {
     sha.get(..7).unwrap_or(sha)
 }
 
-fn seconds_since(at: &str) -> Option<i64> {
+pub fn seconds_since(at: &str) -> Option<i64> {
     let now = SystemTime::now().duration_since(UNIX_EPOCH);
     Some(now.map_or(0, |d| d.as_secs() as i64) - epoch(at)?)
 }

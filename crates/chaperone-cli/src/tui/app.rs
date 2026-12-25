@@ -13,7 +13,7 @@ use ratatui::crossterm::event::{
 use ratatui::layout::{Position, Rect};
 use serde_json::{Value, json};
 
-use super::data::{Job, NONE_OPEN, Read, Snapshot, says, str, works};
+use super::data::{Job, NONE_OPEN, Read, Snapshot, says, seconds_since, str, works};
 use super::theme::Theme;
 use crate::issues;
 use crate::machines::{Machines, UNNAMED};
@@ -386,7 +386,7 @@ pub struct App {
     pub github: Option<Vec<Vec<Point>>>,
     pub repos: Option<Result<Vec<Value>, String>>,
     pub issues: HashMap<String, Value>,
-    issues_read: HashMap<String, Instant>,
+    pub issues_read: HashMap<String, Instant>,
     /// The last accounts read, and why a later read failed.
     pub plans: Option<Vec<Value>>,
     pub plans_error: Option<String>,
@@ -1572,19 +1572,22 @@ impl App {
             _ => {}
         }
         if matches!(self.tab, Tab::Home | Tab::Queue) {
-            // Home stays open all day: it asks again only after a failed read.
-            let home = self.tab == Tab::Home;
-            let failed = |repo| self.issues.get(repo).is_some_and(|r| !r["error"].is_null());
+            // Home stays open all day: it asks again only after a failed read
+            // or for an issue queued since the last one.
+            let news = |repo: &str, item: &Value| {
+                let failed = self.issues.get(repo).is_some_and(|r| !r["error"].is_null());
+                let read = self
+                    .issues_read
+                    .get(repo)
+                    .map(|t| t.elapsed().as_secs() as i64);
+                failed || seconds_since(str(item, "added_at")) < read
+            };
             let items = self.all(Tab::Queue).iter();
             wants.extend(items.filter_map(|i| {
                 let key = str(i, "key");
                 let repo = key.split_once('#').map_or(str(i, "repo"), |k| k.0);
-                let lacks = if home {
-                    failed(repo)
-                } else {
-                    self.title(key).is_empty()
-                };
-                self.issues_due(repo, lacks)
+                let asks = self.tab == Tab::Queue || news(repo, i);
+                self.issues_due(repo, asks && self.title(key).is_empty())
             }));
         }
         if self.tab == Tab::Queue || matches!(self.dialog, Some(Dialog::New(_))) {

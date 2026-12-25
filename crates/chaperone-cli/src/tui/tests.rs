@@ -2207,3 +2207,20 @@ fn home_never_cuts_an_issue_number_while_there_is_room() {
         }
     }
 }
+
+#[test]
+fn home_asks_again_only_for_an_issue_queued_since_the_last_read() {
+    let ago = |secs| std::time::Instant::now() - std::time::Duration::from_secs(secs);
+    let dir = tempfile::tempdir().unwrap();
+    let ledger = Ledger::open_and_migrate(&dir.path().join("ledger.db")).unwrap();
+    let mut app = queue(vec![queued("o/r#7", None)], 1);
+    app.tab = Tab::Home;
+    app.issues_read.insert("o/r".into(), ago(100));
+    assert_eq!(app.wants(), [], "no title, but it was there at the read");
+    let mut new = queued("o/r#8", None);
+    new["added_at"] = json!(ledger.now().unwrap());
+    app.data.as_mut().unwrap().queue.push(new);
+    assert_eq!(app.wants(), [Read::Issues("o/r".into())]);
+    app.found(Read::Issues("o/r".into()), listed(vec![issue(1, "t")]));
+    assert_eq!(app.wants(), []);
+}
