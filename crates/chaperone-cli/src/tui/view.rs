@@ -41,7 +41,9 @@ struct Panel {
     /// The page that has all of it.
     opens: &'static str,
     none: String,
+    /// The first ones, as many as the page has lines, of `count`.
     rows: Vec<PanelRow>,
+    count: usize,
 }
 
 /// A symbol, a name, two texts that share the free width and wrap, and a last
@@ -485,42 +487,23 @@ impl Ui<'_> {
             ("·".into(), texts)
         });
         let send = ". Press n to send work to the queue";
-        let panel = |name, opens, none, rows| Panel {
-            name,
-            opens,
-            none,
-            rows,
-        };
+        let most = area.height.into();
+        let machines: Vec<_> = machines.chain(repos).collect();
+        let nothing = none_of(app, "Nothing needs you", "");
+        let no_lane = none_of(app, "No lane is running", send);
+        let empty = none_of(app, "The queue is empty", send);
+        let unmerged = none_of(app, "Nothing merged yet", "");
         let panels = [
-            panel(
-                "Needs you",
-                "1 opens Inbox",
-                none_of(app, "Nothing needs you", ""),
-                needs.collect(),
-            ),
-            panel(
-                "Lanes",
-                "2 opens Lanes",
-                none_of(app, "No lane is running", send),
-                lanes.collect(),
-            ),
-            panel(
-                "Next in the queue",
-                "3 opens Queue",
-                none_of(app, "The queue is empty", send),
-                queue.collect(),
-            ),
-            panel(
-                "Merged today",
-                "",
-                none_of(app, "Nothing merged yet", ""),
-                merged.collect(),
-            ),
-            panel(
+            Panel::of("Needs you", "1 opens Inbox", nothing, needs, most),
+            Panel::of("Lanes", "2 opens Lanes", no_lane, lanes, most),
+            Panel::of("Next in the queue", "3 opens Queue", empty, queue, most),
+            Panel::of("Merged today", "", unmerged, merged, most),
+            Panel::of(
                 "Machines and orchestrators",
                 "",
                 String::new(),
-                machines.chain(repos).collect(),
+                machines.into_iter(),
+                most,
             ),
         ];
         if area.width < PANELS {
@@ -558,7 +541,7 @@ impl Ui<'_> {
             let Some(head) = rows.next() else {
                 return;
             };
-            self.panel_head(panel, head, panel.rows.len() - shown);
+            self.panel_head(panel, head, panel.count - shown);
             let lines = panel.lines(area.width.into(), given);
             for (line, row) in lines.into_iter().zip(rows.by_ref().take(given)) {
                 self.line(row, line);
@@ -574,7 +557,7 @@ impl Ui<'_> {
             (n, opens) => format!("{n} more, {opens}"),
         };
         let name = Span::styled(format!(" {}", panel.name), BOLD);
-        let count = match panel.rows.len() {
+        let count = match panel.count {
             0 => " ".into(),
             n => format!("  {n} "),
         };
@@ -1673,6 +1656,22 @@ impl Ui<'_> {
 }
 
 impl Panel {
+    fn of(
+        name: &'static str,
+        opens: &'static str,
+        none: String,
+        rows: impl ExactSizeIterator<Item = PanelRow>,
+        most: usize,
+    ) -> Panel {
+        Panel {
+            name,
+            opens,
+            none,
+            count: rows.len(),
+            rows: rows.take(most).collect(),
+        }
+    }
+
     /// Its lines with one for each row, and with every text whole. The second
     /// is not counted when the first already fills `room`.
     fn wants(&self, width: usize, room: usize) -> [usize; 2] {
@@ -1682,23 +1681,31 @@ impl Panel {
         }
         [
             one,
-            self.all(width, |_| usize::MAX).iter().map(Vec::len).sum(),
+            self.all(width, room, |_| usize::MAX)
+                .iter()
+                .map(Vec::len)
+                .sum(),
         ]
     }
 
     fn lines(&self, width: usize, room: usize) -> Vec<Vec<Span<'static>>> {
         let rows = if self.rows.len() < room {
-            let whole = self.all(width, |_| usize::MAX);
+            let whole = self.all(width, room, |_| usize::MAX);
             let wants: Vec<_> = whole.iter().map(|row| [1, row.len()]).collect();
             let given = by_turns(room, &wants);
-            self.all(width, |row| given[row])
+            self.all(width, room, |row| given[row])
         } else {
-            self.all(width, |_| 1)
+            self.all(width, room, |_| 1)
         };
         rows.into_iter().flatten().take(room).collect()
     }
 
-    fn all(&self, width: usize, most: impl Fn(usize) -> usize) -> Vec<Vec<Vec<Span<'static>>>> {
+    fn all(
+        &self,
+        width: usize,
+        room: usize,
+        most: impl Fn(usize) -> usize,
+    ) -> Vec<Vec<Vec<Span<'static>>>> {
         let none = [(
             " ".into(),
             [
@@ -1740,7 +1747,7 @@ impl Panel {
             });
             marked.collect()
         };
-        rows.iter().enumerate().map(row).collect()
+        rows.iter().take(room).enumerate().map(row).collect()
     }
 }
 
