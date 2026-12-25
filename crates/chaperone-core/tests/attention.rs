@@ -52,7 +52,6 @@ fn each_intervention_records_once() {
         .attention_record(
             &o,
             &AttentionInput {
-                by: "owner".into(),
                 reason: Some("question.size".into()),
                 ..record(id, "asked")
             },

@@ -525,7 +525,10 @@ fn a_verify_round_records_and_prints_each_steps_time() {
     lane.commit();
     lane.answer("lane", "accept");
     lane.smoke();
+    let asked = common::typed_after_a_question(&lane.db);
     let out = lane.verify();
+    let unclosed = out["unclosed_questions"][0].as_str().unwrap();
+    assert!(unclosed.contains(&format!("--answers {asked} ")), "{out}");
     assert!(out["elapsed_ms"].is_u64(), "{out}");
     let conn = rusqlite::Connection::open(&lane.db).unwrap();
     for step in out["steps"].as_array().unwrap() {

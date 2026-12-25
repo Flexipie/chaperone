@@ -1,4 +1,4 @@
-Ask the owner or the orchestrator a question on a lane, or with --key on a queued item that has none yet: `inbox` lists it until `chaperone answer <event_id>` answers it, the lane ends, or the item leaves the queue without one. Every text is one line of at most 500 characters, redacted at write. The same question again with nothing new on the lane replays
+Ask the owner or the orchestrator a question on a lane, or with --key on a queued item that has none yet: `inbox` lists it until `chaperone answer <event_id>` answers it, the lane ends, or the item leaves the queue without one. One to the owner is one question, with one `?`: ask each by itself. Every text is one line of at most 500 characters, redacted at write. The same question again with nothing new on the lane replays
 
 Usage: chaperone ask [OPTIONS] --to <TO> --reason <REASON> --recommend <RECOMMEND> --blocks <BLOCKS> <--work <WORK>|--key <KEY>> <QUESTION>
 
@@ -13,7 +13,7 @@ Options:
       --to <TO>                Who it goes to [possible values: orchestrator, owner]
       --reason <REASON>        R12's reason id [possible values: question.done_ambiguous, question.scope, question.one_way, question.recorded_decision, question.size, question.investigation, question.verdict_no, question.product, question.seam_reject, question.overlap]
       --recommend <RECOMMEND>  The answer you recommend, and why
-      --option <OPTION>        One possible answer (repeat the flag for more)
+      --option <OPTION>        One possible answer (repeat the flag for more): give them where there are any to choose from
       --blocks <BLOCKS>        The part of the done-when that waits on the answer
       --link <LINK>            Where to read more: a URL or a file:line
       --agent <AGENT>          Your agent name, [a-z0-9._-]{1,40} (default: $DAISY_AGENT)
