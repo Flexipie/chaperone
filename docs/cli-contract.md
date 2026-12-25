@@ -1639,21 +1639,17 @@ terminal on its input (a machine asked over ssh goes by the check where it was t
 
 **The owner's yes in chat (`--said "<words>"`, #577, [ADR 0577](decisions/0577-the-owners-yes-in-chat.md)).** `approve`, `check waive`, `answer`, `queue level`,
 `queue direct` and `queue add --direct|--approve` take the owner's words as they typed them in this agent session. Found and
-sufficient, the command runs as `owner`, session `cli`, with every other check as it is, and each event it writes has them as `said` (events.md). Else it is
+accepted, the command runs as `owner`, session `cli`, with every other check as it is, and each event it writes has them as `said` (events.md). Else it is
 `invalid_input`, says why, and nothing is written.
 - They are looked up in the transcript of `CLAUDE_CODE_SESSION_ID` (under `CLAUDE_CONFIG_DIR`, else `~/.claude`), in the newest message a
   person typed that has them. A tool's result, a pasted block, a prompt that starts as chaperone's or an orchestrator's do, and one that follows
-  a `herdr` call that sends text to any pane within 10 s (`herdr-server.log` beside `HERDR_SOCKET_PATH`) is not the owner's. With no transcript,
+  a `herdr` call that sends text within 3 s (`herdr-server.log` beside `HERDR_SOCKET_PATH`, which does not name the pane) is not the owner's. With no transcript,
   or no log that reaches back to the message, chaperone cannot tell and refuses; outside herdr, only a session chaperone started needs the log.
-- The whole message counts. It names the thing (issue key or PR in full, `work <id>`, `lane <id>`, `question <id>`, the repo) and what is done to it (`merge`,
-  the waiver and its number, the level, `direct`, `approve`), or it is a short yes to the last line with a `?` in the agent's last text written before it was typed, which
-  names both. A merge's question names the commit; a message that names the merge itself without one is for a commit handed off before
-  it was typed. Every word of the message, and of the question a yes
-  answers, is a yes, one of a short list of plain words (`please`, `the`, `ahead`, ...) or part of what is named: any other (`not`, `skip`, `but`, `if`)
-  is refused, as is a message that is a question.
-- `answer`'s text is the owner's whole message, all of it beside the question's name, or what the question proposed.
-- A message is used once, or once for each thing it names itself. The same command again replays where it does without `--said`.
-- An answer other than a no to a `question.one_way` takes a second yes, after the agent wrote again.
+- What the message means is the agent's to read: chaperone does not judge the wording.
+- The message is newer than what it approves: the first handoff of the merge's commit, the question, the lane of a waiver. One typed while the
+  agent worked has the time it was typed; when the transcript leaves that unsure, it is refused.
+- One message may approve several things, each once. The same command again replays where it does without `--said`.
+- An answer to a `question.one_way` takes a second message, typed after the agent wrote again.
 - With `--machine`, or an id on another machine, it is refused: that machine cannot read this chat.
 
 Without `--said`, the three queue commands are refused in a session with `CHAPERONE_WORK` or `CHAPERONE_ORCHESTRATOR` set and to agent `orchestrator`,

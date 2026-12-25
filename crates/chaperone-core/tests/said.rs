@@ -5,13 +5,12 @@ use chaperone_core::ledger::{Actor, Ledger};
 use chaperone_core::said::Said;
 use chaperone_core::work::CreateInput;
 
-fn said(act: &str, named: bool) -> Said {
+fn said(act: &str) -> Said {
     Said {
         words: "yes".into(),
         act: act.into(),
         message: "m1".into(),
         typed_at: "2026-12-26T10:00:00.000Z".into(),
-        named,
         agent: Some("orchestrator".into()),
         session: Some("orch".into()),
         chat: "chat".into(),
@@ -19,7 +18,7 @@ fn said(act: &str, named: bool) -> Said {
 }
 
 #[test]
-fn one_message_approves_one_command() {
+fn one_message_approves_each_thing_once() {
     let dir = tempfile::tempdir().unwrap();
     let db = dir.path().join("ledger.db");
     Ledger::open_and_migrate(&db).unwrap();
@@ -39,9 +38,9 @@ fn one_message_approves_one_command() {
         let waived = ledger.limit_waive(&owner, 1, &head, RECHECK_WAIVER, None, why);
         waived.unwrap().map_err(|r| r.to_string())
     };
-    let with = |act: &str, named: bool| {
+    let with = |act: &str| {
         let ledger = Ledger::open(&db).unwrap();
-        ledger.approve_with(said(act, named));
+        ledger.approve_with(said(act));
         ledger
     };
     let ledger = Ledger::open(&db).unwrap();
@@ -50,18 +49,12 @@ fn one_message_approves_one_command() {
         .unwrap()
         .unwrap();
 
-    let first = with("a recheck", false);
+    let first = with("a recheck");
     let event = recheck(&first, "one").unwrap();
     assert_eq!(event.payload.rest["said"]["words"], "yes");
     recheck(&first, "the same command's second event").unwrap();
 
-    for (act, named) in [
-        ("a recheck", false),
-        ("a recheck", true),
-        ("another", false),
-    ] {
-        let why = recheck(&with(act, named), act).unwrap_err();
-        assert!(why.contains("used already, for: a recheck"), "{why}");
-    }
-    recheck(&with("another", true), "the message names it too").unwrap();
+    let why = recheck(&with("a recheck"), "again").unwrap_err();
+    assert!(why.contains("used already, for: a recheck"), "{why}");
+    recheck(&with("another"), "another thing").unwrap();
 }

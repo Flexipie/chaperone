@@ -13,7 +13,6 @@ pub struct Said {
     pub act: String,
     pub message: String,
     pub typed_at: String,
-    pub named: bool,
     pub agent: Option<String>,
     pub session: Option<String>,
     pub chat: String,
@@ -27,7 +26,7 @@ impl Ledger {
         self.said.replace(Some((said, None)));
     }
 
-    /// Each owner message approves one command, once.
+    /// An owner message may approve several things, each once.
     pub(crate) fn put_said(
         &self,
         tx: &Transaction,
@@ -53,8 +52,8 @@ impl Ledger {
             .query_row(
                 "SELECT payload_json->>'$.said.act' FROM events
                   WHERE id <= ?1 AND payload_json->>'$.said.message' = ?2
-                    AND (NOT ?3 OR payload_json->>'$.said.act' = ?4) LIMIT 1",
-                params![before, said.message, said.named, said.act],
+                    AND payload_json->>'$.said.act' = ?3 LIMIT 1",
+                params![before, said.message, said.act],
                 |r| r.get(0),
             )
             .optional()?;

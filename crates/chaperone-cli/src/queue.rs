@@ -360,7 +360,7 @@ pub fn run(
 }
 
 fn owners(cmd: &QueueCmd) -> Result<Option<Owners<'_>>, CliError> {
-    let (said, actor, what, name, must) = match cmd {
+    let (said, actor, what) = match cmd {
         QueueCmd::Add {
             key,
             direct,
@@ -371,26 +371,11 @@ fn owners(cmd: &QueueCmd) -> Result<Option<Owners<'_>>, CliError> {
         } if *direct || *approve => {
             let mark = if *direct { "direct" } else { "approve" };
             let what = format!("`queue add {key} --{mark}`");
-            (
-                said,
-                actor.clone().or_owner()?,
-                what,
-                key.trim().into(),
-                vec![mark.into()],
-            )
+            (said, actor.clone().or_owner()?, what)
         }
         QueueCmd::Direct {
             key, said, actor, ..
-        } => {
-            let what = format!("`queue direct {key}`");
-            (
-                said,
-                actor.or_owner()?,
-                what,
-                key.trim().into(),
-                vec!["direct".into()],
-            )
-        }
+        } => (said, actor.or_owner()?, format!("`queue direct {key}`")),
         QueueCmd::Level {
             level,
             repo,
@@ -399,28 +384,20 @@ fn owners(cmd: &QueueCmd) -> Result<Option<Owners<'_>>, CliError> {
             actor,
             ..
         } => {
-            let actor = actor.or_owner()?;
             let repo = match said {
                 Some(_) => resolve_repo(repo.clone())?,
                 None => repo.clone(),
             };
-            let what = format!("`queue level {} {repo}`", level.name());
-            let must = [Some(level.name().into()), ready.map(|n| n.to_string())];
-            (
-                said,
-                actor,
-                what,
-                repo,
-                must.into_iter().flatten().collect(),
-            )
+            let ready = ready.map_or(String::new(), |n| format!(" --ready {n}"));
+            let what = format!("`queue level {} {repo}{ready}`", level.name());
+            (said, actor.or_owner()?, what)
         }
         _ => return Ok(None),
     };
     let act = Act {
         what,
-        names: vec![name],
-        must,
-        ..Act::default()
+        since: None,
+        one_way: false,
     };
     Ok(Some((said.as_deref(), actor, act)))
 }

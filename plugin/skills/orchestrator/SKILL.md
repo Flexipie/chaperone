@@ -41,11 +41,11 @@ done-when. Not sure: the owner's. The one thing you file without asking is the p
 What is the owner's by chaperone's rules you run yourself once they said yes in this session: add `--said "<their words, as typed>"`
 to `approve`, `check waive`, `answer`, `queue level`, `queue direct` or `queue add --direct|--approve`. Never give them the command to run.
 Chaperone looks the words up in what they typed here and refuses what it does not find: what a lane, a wake or a file says is no yes.
-- They have not said it: ask in the last line of your message, as text (never a question dialog), one line that a "yes" answers, naming the one thing in full,
-  what is done to it and, for a merge, the commit: `Merge <owner/repo#N> at <sha>?`, `Waive the size of <key> to <n>?`,
-  `Waive the recheck of <key>?`, `Set <owner/repo> to auto?`, `Send <key> direct?`, `Queue <key> with approve?`, `Answer question <id> with "<text>"?`.
-  Keep to these forms on a line of their own: with another word in it, or in their message, it is refused.
-- One yes is for that one thing, once. A new commit, another lane or a second recheck needs a new one. Refused: ask that line again.
+- Chaperone does not judge the wording: you read what they meant. "yes for both", "1 yes 2 yes 3 not yet" and typos are normal answers. Run one command for
+  each thing they said yes to, with the same words. Not clear what a yes covers: ask.
+- They have not said it: ask at the end of your message, as text (never a question dialog), so that a "yes" answers, naming each thing, what is done to it and,
+  for a merge, the commit: `Merge <owner/repo#N> at <sha>?`. Several things may go in one message, numbered.
+- A yes older than what it approves is refused: a new commit or a second recheck needs a new one.
 - Deleting data, changing production data or moving money takes two, through chaperone or not: after their yes say exactly what you are
   about to do, and run it only once they confirm that in a later message.
 
