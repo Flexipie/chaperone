@@ -20,7 +20,12 @@ use crate::spec::slice::KEY_LANES;
 /// to a new session when this one is still busy.
 const LEASE_SECS: u32 = 3600;
 /// The context, in tokens, past which a session is replaced, until `orchestrate --max-context`.
-pub const MAX_CONTEXT: u32 = 150_000;
+pub const MAX_CONTEXT: u32 = 500_000;
+/// The context, in tokens, up to which a session stays while the owner chats with it.
+pub const CHAT_CONTEXT: u64 = 800_000;
+/// The owner is in a chat until this long after what they typed last.
+const CHAT_SECS: u32 = 600;
+const SUMMARY_CHARS: usize = 4000;
 /// Sessions started in one hour before the next has to wait.
 const STARTS: u32 = 3;
 /// The term of the partial index `events_orchestrator`, as it has it.
@@ -31,7 +36,6 @@ const INDEXED: &str = "kind IN ('orchestrator.started', 'orchestrator.decided')"
 pub struct Orchestrator {
     pub repo: String,
     pub path: String,
-    pub max_context: u32,
     pub session: Option<String>,
     pub lease_expires_at: Option<String>,
     pub woken_at: Option<String>,
@@ -53,6 +57,32 @@ pub struct Decision {
     pub why: String,
 }
 
+/// What a session's chat with the owner is at.
+#[derive(Clone, Debug)]
+pub struct Chat {
+    /// The owner typed in the last ten minutes.
+    pub live: bool,
+    /// The owner typed nothing since the session's summary.
+    pub summarized: bool,
+    /// When a turn last ended past the limit during a chat.
+    pub outgrown_at: Option<String>,
+}
+
+/// The repo's last session before the one it has now.
+#[derive(Clone, Debug, Serialize)]
+pub struct Before {
+    pub session: String,
+    pub summary: Option<String>,
+    pub summarized_at: Option<String>,
+}
+
+struct Noted {
+    at: String,
+    /// The end of its idempotency key: a time.
+    key: String,
+    summary: Option<String>,
+}
+
 #[derive(Clone, Debug, Default, Serialize)]
 pub struct Order {
     /// Go first among the repo's queued items, within the places those hold.
@@ -66,24 +96,23 @@ pub struct Order {
 impl Ledger {
     pub fn orchestrators(&self) -> Result<Vec<Orchestrator>, LedgerError> {
         let mut stmt = self.conn().prepare(&format!(
-            "SELECT repo, path, max_context, session, lease_expires_at, woken_at, told_json,
+            "SELECT repo, path, session, lease_expires_at, woken_at, told_json,
                (SELECT count(*) FROM events WHERE {INDEXED} AND kind = 'orchestrator.started'
                   AND json_extract(payload_json, '$.repo') = orchestrators.repo
                   AND at > strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-1 hour'))
              FROM orchestrators ORDER BY repo"
         ))?;
         let rows = stmt.query_map([], |r| {
-            let told: String = r.get(6)?;
+            let told: String = r.get(5)?;
             Ok((
                 Orchestrator {
                     repo: r.get(0)?,
                     path: r.get(1)?,
-                    max_context: r.get(2)?,
-                    session: r.get(3)?,
-                    lease_expires_at: r.get(4)?,
-                    woken_at: r.get(5)?,
+                    session: r.get(2)?,
+                    lease_expires_at: r.get(3)?,
+                    woken_at: r.get(4)?,
                     told: Vec::new(),
-                    starts: r.get(7)?,
+                    starts: r.get(6)?,
                 },
                 told,
             ))
@@ -114,6 +143,21 @@ impl Ledger {
              ORDER BY id DESC LIMIT 1";
         let found = (self.conn()).query_row(sql, [repo, field], |r| r.get(0));
         Ok(found.optional()?)
+    }
+
+    /// The context past which `repo`'s session is replaced: what the owner passed last, also
+    /// when it is off now. A number that was the default when it was written is none they passed;
+    /// events without `default_context` are from when that was 150,000 (#578).
+    pub fn context_limit(&self, repo: &str) -> Result<u32, LedgerError> {
+        let sql = "SELECT nullif(json_extract(payload_json, '$.max_context'),
+                     coalesce(json_extract(payload_json, '$.default_context'), 150000))
+             FROM events WHERE kind = 'orchestrator.switched'
+               AND json_extract(payload_json, '$.on')
+               AND json_extract(payload_json, '$.repo') = ?1 COLLATE NOCASE
+             ORDER BY id DESC LIMIT 1";
+        let passed: Option<Option<u32>> =
+            (self.conn().query_row(sql, [repo], |r| r.get(0))).optional()?;
+        Ok(passed.flatten().unwrap_or(MAX_CONTEXT))
     }
 
     /// The time one lease before now.
@@ -229,6 +273,117 @@ impl Ledger {
         self.orchestrator_write(actor, kind, repo, Some(&key), fields, dry_run)
     }
 
+    /// The owner typed into the actor's session: when, never what.
+    pub fn orchestrator_prompted(&self, actor: &Actor, repo: &str) -> Checked<Recorded> {
+        let kind = EventKind::OrchestratorPrompted;
+        self.orchestrator_note(actor, kind, repo, &self.now()?, json!({}))
+    }
+
+    /// The actor's session is past its limit, and stays for the chat it is in.
+    pub fn orchestrator_outgrown(&self, actor: &Actor, repo: &str) -> Checked<Recorded> {
+        let kind = EventKind::OrchestratorOutgrown;
+        self.orchestrator_note(actor, kind, repo, &self.now()?, json!({}))
+    }
+
+    /// What the actor's session tells the next one of its chat. Another one
+    /// replays the first until the owner types again.
+    pub fn orchestrator_summarize(
+        &self,
+        actor: &Actor,
+        repo: &str,
+        summary: &str,
+    ) -> Checked<Recorded> {
+        let session = actor.session.as_deref().unwrap_or_default();
+        let typed = self.orchestrator_noted(EventKind::OrchestratorPrompted, session)?;
+        let typed = typed.map_or(String::new(), |t| t.key);
+        let kind = EventKind::OrchestratorSummarized;
+        self.orchestrator_note(actor, kind, repo, &typed, json!({ "summary": summary }))
+    }
+
+    fn orchestrator_note(
+        &self,
+        actor: &Actor,
+        kind: EventKind,
+        repo: &str,
+        at: &str,
+        mut fields: Value,
+    ) -> Checked<Recorded> {
+        fields["session"] = json!(actor.session);
+        let session = actor.session.as_deref().unwrap_or_default();
+        let key = format!("{kind}:{session}:{at}");
+        self.orchestrator_write(actor, kind, repo, Some(&key), fields, false)
+    }
+
+    /// `session`'s newest event of `kind`.
+    fn orchestrator_noted(
+        &self,
+        kind: EventKind,
+        session: &str,
+    ) -> Result<Option<Noted>, LedgerError> {
+        let prefix = format!("{kind}:{session}:");
+        let sql = "SELECT at, substr(idempotency_key, length(?1) + 1),
+                          json_extract(payload_json, '$.summary')
+             FROM events WHERE idempotency_key >= ?1 AND idempotency_key < ?2
+             ORDER BY idempotency_key DESC LIMIT 1";
+        let end = format!("{kind}:{session};");
+        let row = |r: &rusqlite::Row| {
+            Ok(Noted {
+                at: r.get(0)?,
+                key: r.get(1)?,
+                summary: r.get(2)?,
+            })
+        };
+        Ok((self.conn().query_row(sql, [prefix, end], row)).optional()?)
+    }
+
+    pub fn orchestrator_chat(&self, session: &str) -> Result<Chat, LedgerError> {
+        let noted = |kind| self.orchestrator_noted(kind, session);
+        let (typed_at, typed) = noted(EventKind::OrchestratorPrompted)?
+            .map(|t| (t.at, t.key))
+            .unzip();
+        let sql = "SELECT coalesce(?1 > strftime('%Y-%m-%dT%H:%M:%fZ', 'now', ?2), 0)";
+        let live = params![typed_at, format!("-{CHAT_SECS} seconds")];
+        let live = self.conn().query_row(sql, live, |r| r.get(0))?;
+        let summary = noted(EventKind::OrchestratorSummarized)?;
+        Ok(Chat {
+            live,
+            summarized: summary.is_some_and(|s| s.key == typed.unwrap_or_default()),
+            outgrown_at: noted(EventKind::OrchestratorOutgrown)?.map(|m| m.at),
+        })
+    }
+
+    /// `repo`'s last session before `current` that took a prompt: one whose start failed had no chat.
+    pub fn orchestrator_before(
+        &self,
+        repo: &str,
+        current: Option<&str>,
+    ) -> Result<Option<Before>, LedgerError> {
+        let sql = format!(
+            "SELECT json_extract(s.payload_json, '$.session') AS session FROM events s
+             WHERE {INDEXED} AND kind = 'orchestrator.started'
+               AND json_extract(payload_json, '$.repo') = ?1 AND session IS NOT ?2
+               AND EXISTS (SELECT 1 FROM events w WHERE w.id > s.id
+                 AND w.kind = 'orchestrator.woken'
+                 AND json_extract(w.payload_json, '$.session')
+                   = json_extract(s.payload_json, '$.session'))
+             ORDER BY at DESC LIMIT 1"
+        );
+        let found = self
+            .conn()
+            .query_row(&sql, params![repo, current], |r| r.get(0));
+        let Some(session) = found.optional()? else {
+            return Ok(None);
+        };
+        let session: String = session;
+        let noted = self.orchestrator_noted(EventKind::OrchestratorSummarized, &session)?;
+        let (summary, summarized_at) = noted.map(|n| (n.summary, n.at)).unzip();
+        Ok(Some(Before {
+            session,
+            summary: summary.flatten(),
+            summarized_at,
+        }))
+    }
+
     fn orchestrator_write(
         &self,
         actor: &Actor,
@@ -323,7 +478,9 @@ impl Ledger {
 
 fn switched(on: Option<(&str, u32)>) -> Value {
     match on {
-        Some((path, max)) => json!({ "on": true, "path": path, "max_context": max }),
+        Some((path, max)) => json!({
+            "on": true, "path": path, "max_context": max, "default_context": MAX_CONTEXT,
+        }),
         None => json!({ "on": false }),
     }
 }
@@ -410,6 +567,14 @@ pub(crate) fn guard(conn: &Connection, event: &Event) -> Checked<()> {
     };
     if holder.as_deref() != claimed {
         return Ok(Err(held(repo, holder.as_deref())));
+    }
+    if event.kind == EventKind::OrchestratorSummarized {
+        let summary = text("summary").unwrap_or_default();
+        if summary.trim().is_empty() || summary.chars().count() > SUMMARY_CHARS {
+            return invalid(format!(
+                "the summary is 1 to {SUMMARY_CHARS} characters, not blank"
+            ));
+        }
     }
     if event.kind == EventKind::OrchestratorDecided {
         if !text("why").is_some_and(one_line) {

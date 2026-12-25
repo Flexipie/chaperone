@@ -1,0 +1,11 @@
+The orchestrator's summary of its chat with the owner, for the repo's next session: `brief` shows it there as information. Another one replays the first until the owner types again. Refused from any session but the repo's orchestrator
+
+Usage: chaperone summarize [OPTIONS] --file <FILE>
+
+Options:
+      --db <DB>            Path to the ledger (defaults to chaperone/ledger.db in the user data dir)
+      --file <FILE>        The text: at most 4000 characters. Redacted at write
+      --agent <AGENT>      Your agent name, [a-z0-9._-]{1,40} (default: $DAISY_AGENT)
+      --format <FORMAT>    Output format: json is one {ok, data, meta} object; jsonl is one item per line followed by a trailer that is the only line with an `ok` key [default: json] [possible values: json, jsonl]
+      --session <SESSION>  Your session id, [A-Za-z0-9._:-]{1,120} (default: $DAISY_SESSION)
+  -h, --help               Print help

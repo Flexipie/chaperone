@@ -153,6 +153,7 @@ fn help_matches_snapshots() {
         (&["brief"], include_str!("snapshots/brief.txt")),
         (&["orchestrate"], include_str!("snapshots/orchestrate.txt")),
         (&["decide"], include_str!("snapshots/decide.txt")),
+        (&["summarize"], include_str!("snapshots/summarize.txt")),
         (&["escape"], include_str!("snapshots/escape.txt")),
         (
             &["escape", "record"],

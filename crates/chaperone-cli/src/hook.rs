@@ -14,6 +14,7 @@ use std::time::Duration;
 use chaperone_core::checks::{AttentionInput, NOTE_CHARS};
 use chaperone_core::ledger::{Actor, Ledger};
 use chaperone_core::merge::prompt_agent;
+use chaperone_core::orchestrators::{CHAT_CONTEXT, Orchestrator};
 use chaperone_core::pipeline::sha_prefix_eq;
 use chaperone_core::usage::Roots;
 use chaperone_core::work::{HandoffInput, UpdateInput, WorkItem, api_blocked, is_terminal};
@@ -348,8 +349,8 @@ fn needs_someone(item: &WorkItem, handoff: &HandoffInput) -> bool {
 }
 
 /// In the session `orchestrate` started for `repo`: only `chaperone merge`
-/// merges, and a turn that ends past the context limit ends its lease, so
-/// the next pass starts a new one.
+/// merges, when the owner types is recorded, and a turn that ends past the
+/// context limit may end its lease, so the next pass starts a new one.
 fn orchestrator(event: HookEvent, db: &Path, repo: &str) -> Option<Value> {
     let input: Value = serde_json::from_reader(std::io::stdin()).ok()?;
     match event {
@@ -365,25 +366,57 @@ fn orchestrator(event: HookEvent, db: &Path, repo: &str) -> Option<Value> {
         // Claude Code runs the second, not the first, after an API error.
         HookEvent::Stop | HookEvent::StopFailure => {
             let ledger = Ledger::open(db).ok()?;
-            end_past_context(&ledger, &input, repo);
+            let can_ask = matches!(event, HookEvent::Stop);
+            if let Some(ask) = past_context(&ledger, &input, repo, can_ask) {
+                return Some(json!({"decision": "block", "reason": ask}));
+            }
             orchestrate::wake_soon(&ledger, db, repo, true);
+            None
+        }
+        HookEvent::Prompt => {
+            let prompt = input["prompt"].as_str()?.trim_start();
+            let start = prompt.starts_with(orchestrate::START);
+            if !start && !TOOL_PROMPTS.iter().any(|t| prompt.starts_with(t)) {
+                let actor = ActorArgs::default().resolve();
+                let _ = Ledger::open(db).ok()?.orchestrator_prompted(&actor, repo);
+            }
             None
         }
         _ => None,
     }
 }
 
-fn end_past_context(ledger: &Ledger, input: &Value, repo: &str) -> Option<()> {
+/// Past its limit the session stays for a chat, is asked for its summary, or ends; the ask, if
+/// that is due.
+fn past_context(ledger: &Ledger, input: &Value, repo: &str, can_ask: bool) -> Option<String> {
     let path = input["transcript_path"].as_str()?;
     let tokens = chaperone_core::usage::context(Path::new(path)).ok()??;
+    let max = ledger.context_limit(repo).ok()?;
+    let actor = ActorArgs::default().resolve();
+    let session = actor.session.as_deref()?;
     let all = ledger.orchestrators().ok()?;
-    let max = all.iter().find(|o| o.repo == repo)?.max_context;
-    if tokens > max.into() {
-        let actor = ActorArgs::default().resolve();
-        let why = format!("its context holds {tokens} tokens, past {max}");
-        let _ = ledger.orchestrator_end(&actor, repo, actor.session.as_deref()?, &why);
+    let holds = |o: &Orchestrator| o.repo == repo && o.session.as_deref() == Some(session);
+    if tokens <= max.into() || !all.iter().any(holds) {
+        return None;
     }
-    Some(())
+    let chat = ledger.orchestrator_chat(session).ok()?;
+    let may_stay = tokens <= CHAT_CONTEXT;
+    if chat.live && may_stay {
+        let _ = ledger.orchestrator_outgrown(&actor, repo);
+        return None;
+    }
+    if !chat.summarized && input["stop_hook_active"] != true {
+        if can_ask {
+            return Some(orchestrate::summary_ask(repo));
+        }
+        // An API error may pass, and the next turn can ask.
+        if may_stay {
+            return None;
+        }
+    }
+    let why = format!("its context holds {tokens} tokens, past {max}");
+    let _ = ledger.orchestrator_end(&actor, repo, session, &why);
+    None
 }
 
 /// Each command a separator starts, less its leading `VAR=value` words.

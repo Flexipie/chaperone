@@ -169,7 +169,8 @@ pub enum Cmd {
     /// questions, the lanes, which of them change the same files (by their
     /// newest diff check), the queue, the other machines' lanes and queues
     /// as last read, the limits and the newest decisions. At most 20 lines
-    /// each, and how many more. Read-only
+    /// each, and how many more. First what the session before this one wrote
+    /// of its chat with the owner (`summarize`), whole. Read-only
     Brief {
         /// owner/name or a path to its checkout
         #[arg(long)]
@@ -182,7 +183,8 @@ pub enum Cmd {
     /// the herdr workspace of its main checkout, opened if it is not: starts
     /// it while the repo has lanes or queued items, wakes it when something
     /// new waits for its judgement, and replaces it when it is gone, past
-    /// --max-context, or still busy an hour after its last prompt with
+    /// --max-context (once it wrote its summary, and up to 800000 not while
+    /// the owner chats with it), or still busy an hour after its last prompt with
     /// something open. Each `queue run` does the same for a repo at `watch` or
     /// `auto`. Run by hand it starts one without work too
     Orchestrate {
@@ -190,7 +192,7 @@ pub enum Cmd {
         #[arg(long)]
         repo: String,
         /// Replace the session once its context holds more tokens than this
-        /// (default: as it was, at first 150000)
+        /// (default: as it was, at first 500000)
         #[arg(long, value_name = "TOKENS")]
         max_context: Option<u32>,
         #[arg(long, hide = true, num_args = 0, default_missing_value = "", value_parser = gone_off)]
@@ -223,6 +225,17 @@ pub enum Cmd {
         /// A ready lane's PR is to merge before those of these open lanes
         #[arg(long, value_name = "KEY", value_delimiter = ',')]
         before: Vec<String>,
+        #[command(flatten)]
+        actor: ActorArgs,
+    },
+    /// The orchestrator's summary of its chat with the owner, for the repo's
+    /// next session: `brief` shows it there as information. Another one
+    /// replays the first until the owner types again. Refused from any
+    /// session but the repo's orchestrator
+    Summarize {
+        /// The text: at most 4000 characters. Redacted at write
+        #[arg(long)]
+        file: PathBuf,
         #[command(flatten)]
         actor: ActorArgs,
     },
@@ -437,8 +450,9 @@ pub enum Cmd {
     /// the hook's JSON on stdin and prints the hook's answer, not an
     /// envelope. Nothing outside a lane on a schema 2 pipeline, but in the
     /// session `orchestrate` starts ($CHAPERONE_ORCHESTRATOR): `pre-bash`
-    /// there denies a merge by gh, and `stop` ends its lease past the
-    /// context limit and wakes it. The plugin's shim keeps every failure silent
+    /// there denies a merge by gh, `prompt` records when the owner typed, and
+    /// `stop` past the context limit asks for its summary or ends its lease,
+    /// and wakes it. The plugin's shim keeps every failure silent
     Hook { event: HookEvent },
 }
 
@@ -597,6 +611,7 @@ impl Cmd {
             Cmd::Orchestrate { .. } => Some("orchestrate"),
             Cmd::WakeOrchestrator { .. } => Some("wake-orchestrator"),
             Cmd::Decide { .. } => Some("decide"),
+            Cmd::Summarize { .. } => Some("summarize"),
             Cmd::Draft { .. } => Some("draft"),
             Cmd::Inbox { .. } | Cmd::Brief { .. } | Cmd::Issues { .. } => None,
             Cmd::Escape(EscapeCmd::Record { .. }) => Some("escape record"),
