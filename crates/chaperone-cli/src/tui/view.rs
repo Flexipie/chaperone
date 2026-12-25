@@ -1,6 +1,3 @@
-//! Drawing. A click on the selected row's keys opens the row: they sit where the
-//! row below was.
-
 use chaperone_core::queue::Level;
 use chaperone_core::work::{self, GITHUB, LaneStory, Mark, MergePage, Point};
 use ratatui::Frame;
