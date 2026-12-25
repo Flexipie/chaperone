@@ -270,9 +270,8 @@ impl Ledger {
         exists(self.conn(), sql, [about])
     }
 
-    /// When the last of the lanes that the decision about a ready lane had merge
-    /// before it was over, or a later decision let this one go first; None when
-    /// it had none merge before.
+    /// When the last lane this decision put first was over, or a later decision
+    /// released it.
     pub fn orchestrator_released(&self, about: &str) -> Result<Option<String>, LedgerError> {
         let sql = "SELECT max(coalesce(
                      (SELECT max(at) FROM events WHERE lane_id = l.id AND kind = 'pr.merged'
