@@ -9,8 +9,9 @@ use crate::ledger::{Evidence, Ledger, LedgerError};
 use crate::merge::short;
 use crate::pipeline::Fact;
 use crate::risk::Merges;
-use crate::{backend, cases, explain, plan, review as reviews, tidy};
+use crate::{backend, cases, explain, overlap, plan, review as reviews, tidy};
 
+pub const ORDER: &str = "Merge order";
 pub const WHAT: &str = "What changes";
 pub const CI: &str = "CI";
 pub const WORDING: &str = "Comments and docs";
@@ -165,11 +166,17 @@ pub(super) fn merge_page(
         let name = name.into();
         Section { name, rows }
     });
+    let mut sections = Vec::from(sections);
+    if let Some((first, text)) = overlap::said(&ledger.merge_orders()?, item.id) {
+        let mark = if first { Note } else { Unchecked };
+        let (name, rows) = (ORDER.into(), vec![Point::new(mark, text)]);
+        sections.insert(0, Section { name, rows });
+    }
     Ok(MergePage {
         pr: item.pr_ref.clone(),
         merges: ledger.who_merges(item.id, item.pr_ref.as_deref(), at)?,
         head,
-        sections: sections.into(),
+        sections,
     })
 }
 

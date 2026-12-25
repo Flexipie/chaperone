@@ -54,6 +54,10 @@ Explore agent. `<why>` and `<text>` are one line each, at most 500 characters.
     `a` in the merge dialog of the UI. The lane is then to judge again, as yours to merge.
   - The owner's to merge, or theirs to weigh: `chaperone decide <id> --why "<what they should
     know>"`. The inbox lists the lane either way.
+  - "Same files" in the brief pairs it with another open lane, and the second to merge would have real conflicts to resolve:
+    say which goes first, and why, on whichever you decide: `--before <key>` or `--after <key>`. First the one that is ready, is
+    smaller or unblocks more. A line or two in a shared doc or list needs no order. The inbox and the merge page
+    show it, nothing enforces it: merge none of yours before the one you put first. After `--after` the lane comes back to you when its turn comes.
 - **`stuck:...`**: what gets the lane going, once: `chaperone decide <id> --why "<why>" --tell
   "<what to do>"`. Only the owner can: decide without `--tell`.
 - **`merged:<work id>:<PR>`**: an earlier session merged it and did not say why. Check why it was safe, then decide.
@@ -92,8 +96,10 @@ No lane starts on the item until you release it. The ledger has what an earlier 
    The owner approves the plan itself only when it goes through a one-way door (money, production data, a migration,
    deleting), or when `decide` says they want to: `--reason question.one_way`, `--option yes`, `--option "no: <what else>"`.
    Use that reason for nothing else on a queued item: any answer but a yes sends the plan back to you.
-4. Release it at once, also with questions open: `chaperone decide <id> --why "<why>" [--order <key>,<key>,...]`. `queue run`
-   starts it when the last one is answered. Order what unblocks other work first, then by the issue's priority. Never `queue
+4. Release it at once, also with questions open: `chaperone decide <id> --why "<why>" [--order <key>,<key>,...] [--after <key>,...]`. `queue run`
+   starts it when the last one is answered. Compare the plan's files with "Same files", and with the plans of the lanes not measured yet and of
+   the queued items (`chaperone spec get --key <key>`): where it would clash heavily with one (both rework the same code), add `--after <that key>`
+   and say so in `<why>`, so that they run one after the other. The rest run together. Order what unblocks other work first, then by the issue's priority. Never `queue
    move`: it moves other repos' items too.
 
 ### Split

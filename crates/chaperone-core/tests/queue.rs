@@ -4,6 +4,7 @@ mod common;
 
 use chaperone_core::checks::{AskInput, AttentionInput, MergedInput};
 use chaperone_core::ledger::{Actor, EventKind, Evidence, Ledger, Mutation, Refusal};
+use chaperone_core::orchestrators::Order;
 use chaperone_core::queue::{Elsewhere, LaneThere, Mark, QueueAdd, QueueItem, QueuedThere, Stop};
 use chaperone_core::work::{ClaimInput, CreateInput, HandoffInput, UpdateInput};
 use common::{actor, assert_consistent};
@@ -419,7 +420,14 @@ fn release(ledger: &Ledger, session: &str) {
         session: Some(session.into()),
         ..agent("orchestrator")
     };
-    let decided = ledger.orchestrator_decide(&who, "o/p", &first(ledger).thing(), "w", &[]);
+    let decided = ledger.orchestrator_decide(
+        &who,
+        "o/p",
+        &first(ledger).thing(),
+        "w",
+        &Order::default(),
+        false,
+    );
     decided.unwrap().unwrap();
 }
 
@@ -847,6 +855,59 @@ fn only_the_owner_sends_an_item_past_a_plan() {
     add(&ledger, "o/p#1", &[]).unwrap();
     assert_eq!(stage(&ledger).0, "planning", "queued again, it has no mark");
     assert_consistent(&path);
+}
+
+#[test]
+fn an_orchestrators_order_holds_a_start_until_that_lane_is_over() {
+    let (_dir, path, ledger, session) = planned_repo();
+    let who = Actor {
+        session: Some(session),
+        ..agent("orchestrator")
+    };
+    let decide = |key: &str, after: &[&str]| {
+        let mut items = ledger.queue().unwrap().items.into_iter();
+        let thing = items.find(|i| i.key == key).unwrap().thing();
+        let order = Order {
+            start_after: after.iter().map(|k| k.to_string()).collect(),
+            ..Order::default()
+        };
+        let decided = ledger.orchestrator_decide(&who, "o/p", &thing, "same file", &order, false);
+        decided.unwrap().map(drop)
+    };
+    for key in ["o/p#2", "o/p#3", "o/p#4"] {
+        add(&ledger, key, &[]).unwrap();
+    }
+    add(&ledger, "o/p#5", &["o/p#2"]).unwrap();
+    let unknown = decide("o/p#1", &["o/p#2", "o/p#9"]).unwrap_err();
+    assert!(
+        matches!(unknown, Refusal::NotFoundRef { .. }),
+        "a refused decision leaves the item to decide: {unknown}"
+    );
+    decide("o/p#1", &["O/P#2", "o/p#3"]).unwrap();
+    let circle = decide("o/p#3", &["o/p#1"]).unwrap_err();
+    assert!(
+        circle.to_string().contains("would wait for itself"),
+        "{circle}"
+    );
+    decide("o/p#5", &[]).unwrap();
+    assert_consistent(&path);
+
+    let holds = |key: &str| why(&ledger, key);
+    assert_eq!(holds("o/p#1"), "after O/P#2: still in the queue");
+    let lane = create(&ledger, "o/p#2");
+    claim(&ledger, lane);
+    let running = format!("after O/P#2: work item {lane} is claimed");
+    assert_eq!(holds("o/p#1"), running);
+    let cancelled = ledger.work_cancel(&actor("w"), lane, Some("w".into()), None, None, false);
+    cancelled.unwrap().unwrap();
+    assert_eq!(holds("o/p#1"), "after o/p#3: still in the queue");
+    let needs = format!("after o/p#2: work item {lane} was cancelled");
+    assert_eq!(holds("o/p#5"), needs, "the owner's --after needs its work");
+    ledger
+        .queue_remove(&actor("q"), "o/p#3", false)
+        .unwrap()
+        .unwrap();
+    assert_eq!(holds("o/p#1"), "");
 }
 
 fn finished(ledger: &Ledger, key: &str, pr: bool) -> i64 {

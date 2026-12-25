@@ -11,7 +11,7 @@ use std::process::{Command, Output, Stdio};
 use std::time::{Duration, Instant};
 
 use chaperone_core::checks::MergedInput;
-use chaperone_core::ledger::{Actor, EventKind, Ledger, Mutation};
+use chaperone_core::ledger::{Actor, Applied, EventKind, Evidence, Ledger, Mutation};
 use serde_json::{Value, json};
 
 /// `$H/status` is the live agent's; without it none lives.
@@ -249,6 +249,56 @@ impl Setup {
         let things = self.brief()["judge"].take();
         let ids = things.as_array().unwrap().iter();
         ids.map(|t| t["id"].as_str().unwrap().into()).collect()
+    }
+
+    fn diff(&self, work: i64, files: &[(&str, u64)], cut: bool) {
+        let row = |(path, n): &(&str, u64)| json!({"path": path, "added": n, "removed": 1});
+        let list: String = files.iter().map(|f| row(f).to_string() + "\n").collect();
+        let list = format!("{}{list}", if cut { "ded\": 3}\n" } else { "" });
+        let store = Evidence::beside(&self.path("ledger.db"));
+        let evidence = store.put(&list).unwrap().hash;
+        let payload = json!({"check": "diff", "outcome": "ran", "head_sha": format!("abc123{work}"),
+            "evidence_ref": evidence, "files_truncated": cut, "producer": {"kind": "harness"}});
+        let event = Mutation::Event {
+            kind: EventKind::CheckFinished,
+            lane_id: Some(work),
+            spec_id: None,
+            payload: serde_json::from_value(payload).unwrap(),
+        };
+        let who = Actor {
+            agent: Some("lane".into()),
+            session: Some("lane".into()),
+        };
+        let ledger = Ledger::open(&self.path("ledger.db")).unwrap();
+        let at = ledger.now().unwrap();
+        ledger.apply(&who, None, &at, event).unwrap();
+    }
+
+    fn ready(&self, work: i64) {
+        let (id, pr) = (work.to_string(), format!("o/r#9{work}"));
+        let at = self.ok("lane", &["work", "get", &id])["updated_at"].clone();
+        let update = ["work", "update", &id, "--status", "review", "--pr", &pr];
+        let at = ["--expected-updated-at", at.as_str().unwrap()];
+        self.ok("lane", &[&update[..], &at].concat());
+        self.ok("owner", &["work", "ready", &id, "--yes", "--reason", "r"]);
+    }
+
+    fn ready_id(&self, work: i64) -> Option<String> {
+        let ready = format!("ready:{work}:");
+        self.judge().into_iter().find(|id| id.starts_with(&ready))
+    }
+
+    fn order(&self, work: i64) -> String {
+        let lane = self.ok("owner", &["lane", &work.to_string(), "--format=json"]);
+        let sections = lane["merge_page"]["sections"].as_array().unwrap();
+        let page = sections.iter().find(|s| s["name"] == "Merge order");
+        let page = page.map_or("", |s| s["rows"][0]["text"].as_str().unwrap());
+        let start = format!("ready  o/r#{work}  o/r#9{work}");
+        let inbox = self.inbox();
+        let row = inbox.lines().find_map(|l| l.strip_prefix(&start)).unwrap();
+        let row = row.strip_suffix("  (t)").unwrap();
+        assert_eq!(row.trim_start(), page);
+        page.into()
     }
 
     fn db(&self) -> rusqlite::Connection {
@@ -1248,6 +1298,122 @@ fn a_session_that_lost_its_names_reaches_no_orchestrator() {
         std::thread::sleep(Duration::from_millis(10));
     }
     s.lock().lock().unwrap();
+}
+
+#[test]
+fn the_brief_lists_open_lanes_that_change_the_same_files() {
+    let s = Setup::new(5);
+    s.diff(1, &[("src/a.rs", 90)], false);
+    s.diff(1, &[("src/a.rs", 10), ("src/b.rs", 5)], false);
+    s.diff(2, &[("src/a.rs", 40)], false);
+    s.diff(3, &[("src/c.rs", 7)], false);
+    s.diff(4, &[("src/c.rs", 2)], true);
+    let same = || s.brief()["same_files"].take();
+    let cut = "o/r#4  only the end of its list of files was kept";
+    let a = "o/r#1 at abc1231 and o/r#2 at abc1232  src/a.rs (+10 -1 and +40 -1)";
+    let c = "o/r#3 at abc1233 and o/r#4 at abc1234  src/c.rs (+7 -1 and +2 -1)";
+    let none = "not measured, no diff check ran yet: o/r#5";
+    assert_eq!(same(), json!([none, cut, a, c]));
+
+    std::fs::remove_dir_all(s.path("evidence/sha256")).unwrap();
+    let lines = same();
+    let unread = lines[1].as_str().unwrap();
+    let start = "o/r#1  its list of files cannot be read: ";
+    assert!(unread.starts_with(start), "{lines}");
+}
+
+#[test]
+fn the_order_to_merge_in_is_shown_until_one_lane_is_over() {
+    let s = Setup::new(4);
+    s.on();
+    let who = s.holder();
+    for work in [1, 2, 3] {
+        s.ready(work);
+    }
+    let decide = |work: i64, args: &[&str]| {
+        let id = s.ready_id(work).unwrap();
+        let why = format!("--why=why {work}");
+        s.command(&who, &[&["decide", &id, &why][..], args].concat())
+            .output()
+            .unwrap()
+    };
+    let ok = |work, args: &[&str]| {
+        let out = decide(work, args);
+        assert!(out.status.success(), "{out:?}");
+    };
+    let refused = |work, args: &[&str], why: &str| {
+        let events = s.events("%");
+        let out = String::from_utf8(decide(work, args).stderr).unwrap();
+        assert!(out.contains(why), "{out}");
+        assert_eq!(s.events("%"), events);
+    };
+    refused(1, &["--before=o/r#9"], "o/r#9 not found");
+    let told = ["--before=o/r#1", "--tell=rebase"];
+    refused(1, &told, "would wait for itself");
+    ok(1, &["--after=O/R#2"]);
+    assert_eq!(s.order(1), "merge o/r#2 before this: why 1");
+    assert_eq!(s.order(2), "merge this first, before o/r#1: why 1");
+    assert_eq!(s.order(3), "");
+    assert_eq!(s.ready_id(1), None);
+
+    ok(2, &["--after=o/r#1", "--before=o/r#3"]);
+    assert_eq!(s.order(1), "merge this first, before o/r#2: why 2");
+    assert_eq!(s.order(2), "merge o/r#1 before this: why 2");
+    assert_eq!(s.order(3), "merge o/r#2 before this: why 2");
+    let again = s.ready_id(1).expect("nothing merges before it now");
+    refused(3, &["--before=o/r#1"], "would wait for itself");
+
+    s.ok("lane", &["work", "cancel", "1", "--reason", "r"]);
+    assert_eq!(s.order(2), "merge this first, before o/r#3: why 2");
+    let id = s.ready_id(2).expect("it is to judge once o/r#1 is over");
+    assert!(id.ends_with(":again") && again.ends_with(":again"));
+
+    let create = ["work", "create", "--title", "t", "--repo", "o/r"];
+    s.ok("lane", &create);
+    s.ok("lane", &["work", "claim", "5"]);
+    ok(3, &["--before=work 5"]);
+    assert_eq!(s.order(3), "merge o/r#2 before this: why 2");
+}
+
+#[test]
+fn a_busy_session_is_kept_over_a_lane_whose_turn_to_merge_just_came() {
+    let s = Setup::new(2);
+    s.on();
+    let who = s.holder();
+    s.ready(1);
+    s.ready(2);
+    let old = |work: i64| {
+        let sql = "UPDATE lanes SET updated_at = '2020-01-01T00:00:00.000Z' WHERE id = ?1";
+        assert_eq!(s.db().execute(sql, [work]).unwrap(), 1);
+    };
+    old(2);
+    let merged = Mutation::Event {
+        kind: EventKind::PrMerged,
+        lane_id: Some(1),
+        spec_id: None,
+        payload: serde_json::from_value(json!({"pr": "o/r#80", "merge_sha": "abc1234",
+            "head_sha": "abc1235", "merged_at": "2020-01-01T00:00:00.000Z"}))
+        .unwrap(),
+    };
+    let actor = Actor {
+        agent: Some("owner".into()),
+        session: Some("owner".into()),
+    };
+    let ledger = Ledger::open(&s.path("ledger.db")).unwrap();
+    let earlier_pr = ledger.apply(&actor, None, "2020-01-01T00:00:00.000Z", merged);
+    assert!(matches!(earlier_pr.unwrap(), Applied::Committed(_)));
+    for (work, args) in [(1, &[][..]), (2, &["--after=o/r#1"])] {
+        let id = s.ready_id(work).unwrap();
+        s.ok(&who, &[&["decide", &id, "--why=w"][..], args].concat());
+    }
+    assert!(s.judge().is_empty());
+    s.ok("lane", &["work", "cancel", "1", "--reason", "r"]);
+    assert!(s.ready_id(2).is_some());
+    s.set("status", "working");
+    s.lease_runs_out();
+    assert_eq!(s.did(), "waiting");
+    old(1);
+    assert_eq!(s.did(), "started", "its turn came over an hour ago");
 }
 
 /// (case brief-again)

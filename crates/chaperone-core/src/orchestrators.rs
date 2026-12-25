@@ -10,9 +10,11 @@ use crate::checks::{Recorded, one_line, recorded};
 use crate::ledger::{
     Actor, Checked, Event, EventKind, Ledger, LedgerError, Mutation, Payload, Refusal, exists,
 };
+use crate::overlap::{self, MergeOrder, merge_orders};
 use crate::questions::{ASKED, unanswerable};
-use crate::queue::{LANE_REPO, reorder};
+use crate::queue::{LANE_REPO, circular, queued, reorder};
 use crate::risk::orchestrates;
+use crate::spec::slice::KEY_LANES;
 
 /// From each prompt. What is still open when it runs out is told again, or
 /// to a new session when this one is still busy.
@@ -47,6 +49,16 @@ pub struct Decision {
     pub at: String,
     pub about: String,
     pub why: String,
+}
+
+#[derive(Clone, Debug, Default, Serialize)]
+pub struct Order {
+    /// Go first among the repo's queued items, within the places those hold.
+    #[serde(rename = "order")]
+    pub queue: Vec<String>,
+    pub start_after: Vec<String>,
+    pub merge_before: Vec<i64>,
+    pub merge_after: Vec<i64>,
 }
 
 impl Ledger {
@@ -111,7 +123,14 @@ impl Ledger {
             Some((path, max)) => json!({ "on": true, "path": path, "max_context": max }),
             None => json!({ "on": false }),
         };
-        self.orchestrator_write(actor, EventKind::OrchestratorSwitched, repo, None, fields)
+        self.orchestrator_write(
+            actor,
+            EventKind::OrchestratorSwitched,
+            repo,
+            None,
+            fields,
+            false,
+        )
     }
 
     /// Gives `repo`'s lease to a new session, named in the answer's payload.
@@ -124,7 +143,14 @@ impl Ledger {
         why: &str,
     ) -> Checked<Recorded> {
         let fields = json!({ "replaces": replaces, "why": why });
-        self.orchestrator_write(actor, EventKind::OrchestratorStarted, repo, None, fields)
+        self.orchestrator_write(
+            actor,
+            EventKind::OrchestratorStarted,
+            repo,
+            None,
+            fields,
+            false,
+        )
     }
 
     /// `session` was prompted, with `told` open: its lease starts again.
@@ -136,7 +162,14 @@ impl Ledger {
         told: &[String],
     ) -> Checked<Recorded> {
         let fields = json!({ "session": session, "told": told });
-        self.orchestrator_write(actor, EventKind::OrchestratorWoken, repo, None, fields)
+        self.orchestrator_write(
+            actor,
+            EventKind::OrchestratorWoken,
+            repo,
+            None,
+            fields,
+            false,
+        )
     }
 
     /// `session` may act no more.
@@ -148,24 +181,33 @@ impl Ledger {
         why: &str,
     ) -> Checked<Recorded> {
         let fields = json!({ "session": session, "why": why });
-        self.orchestrator_write(actor, EventKind::OrchestratorEnded, repo, None, fields)
+        self.orchestrator_write(
+            actor,
+            EventKind::OrchestratorEnded,
+            repo,
+            None,
+            fields,
+            false,
+        )
     }
 
     /// The actor's one decision `about` a thing: a second replays the first.
-    /// `order` goes first among the repo's queued items, within the places those hold.
     pub fn orchestrator_decide(
         &self,
         actor: &Actor,
         repo: &str,
         about: &str,
         why: &str,
-        order: &[String],
+        order: &Order,
+        dry_run: bool,
     ) -> Checked<Recorded> {
-        let fields =
-            json!({ "session": actor.session, "about": about, "why": why, "order": order });
+        let mut fields = json!(order);
+        fields["session"] = json!(actor.session);
+        fields["about"] = json!(about);
+        fields["why"] = json!(why);
         let key = format!("decided:{about}");
         let kind = EventKind::OrchestratorDecided;
-        self.orchestrator_write(actor, kind, repo, Some(&key), fields)
+        self.orchestrator_write(actor, kind, repo, Some(&key), fields, dry_run)
     }
 
     fn orchestrator_write(
@@ -175,6 +217,7 @@ impl Ledger {
         repo: &str,
         key: Option<&str>,
         mut fields: Value,
+        dry_run: bool,
     ) -> Checked<Recorded> {
         let plan = |_: &Connection, at: &str| {
             if kind == EventKind::OrchestratorStarted {
@@ -192,7 +235,7 @@ impl Ledger {
                 payload,
             }))
         };
-        let (applied, _) = self.apply_planned(actor, key, None, false, plan, |_, _, _| Ok(()))?;
+        let (applied, _) = self.apply_planned(actor, key, None, dry_run, plan, |_, _, _| Ok(()))?;
         Ok(recorded(applied, None))
     }
 
@@ -225,6 +268,23 @@ impl Ledger {
     pub fn orchestrator_decided(&self, about: &str) -> Result<bool, LedgerError> {
         let sql = "SELECT 1 FROM events WHERE idempotency_key = 'decided:' || ?1";
         exists(self.conn(), sql, [about])
+    }
+
+    /// When the last lane this decision put first was over, or a later decision
+    /// released it.
+    pub fn orchestrator_released(&self, about: &str) -> Result<Option<String>, LedgerError> {
+        let sql = "SELECT max(coalesce(
+                     (SELECT max(at) FROM events WHERE lane_id = l.id AND kind = 'pr.merged'
+                       AND lower(json_extract(payload_json, '$.pr')) = lower(l.pr_ref)),
+                     CASE WHEN l.status IN ('done', 'cancelled') THEN l.updated_at END,
+                     (SELECT max(at) FROM events
+                       WHERE idempotency_key > 'decided:ready:' || l.id || ':'
+                         AND idempotency_key < 'decided:ready:' || l.id || ';'),
+                     d.at))
+                   FROM events d, json_each(d.payload_json, '$.merge_after') a
+                     JOIN lanes l ON l.id = a.value
+                   WHERE d.idempotency_key = 'decided:' || ?1";
+        Ok(self.conn().query_row(sql, [about], |r| r.get(0))?)
     }
 
     /// `repo`'s newest `limit` decisions, newest first.
@@ -333,7 +393,7 @@ pub(crate) fn guard(conn: &Connection, event: &Event) -> Checked<()> {
                 ));
             }
         }
-        for key in order(p) {
+        for key in keys(p, "order") {
             let sql = "SELECT 1 FROM queue_items WHERE key = ?1 AND repo = ?2 COLLATE NOCASE";
             if !exists(conn, sql, params![key, repo])? {
                 return Ok(Err(Refusal::NotFoundRef {
@@ -342,12 +402,61 @@ pub(crate) fn guard(conn: &Connection, event: &Event) -> Checked<()> {
                 }));
             }
         }
+        return ordered(conn, p, text("about").unwrap_or_default());
     }
     Ok(Ok(()))
 }
 
-fn order(p: &Payload) -> Vec<&str> {
-    let keys = p.rest.get("order").and_then(Value::as_array);
+fn ordered(conn: &Connection, p: &Payload, about: &str) -> Checked<()> {
+    let circle = |what: &str| {
+        let why = format!("{what} would wait for itself through --after or --before");
+        Ok(Err(Refusal::InvalidInput(why)))
+    };
+    let after = keys(p, "start_after");
+    if !after.is_empty() {
+        let sql = format!("SELECT key FROM queue_items WHERE {THING} = ?1");
+        let item: Option<String> = conn.query_row(&sql, [about], |r| r.get(0)).optional()?;
+        let Some(item) = item else {
+            let why = format!("--after goes with a queued item or a ready lane, not {about}");
+            return Ok(Err(Refusal::InvalidInput(why)));
+        };
+        let lane = format!("SELECT 1 FROM lanes WHERE {KEY_LANES} AND status != 'cancelled'");
+        for key in after {
+            if !queued(conn, key)? && !exists(conn, &lane, [key])? {
+                return Ok(Err(Refusal::NotFoundRef {
+                    entity: "queue item or lane",
+                    reference: key.into(),
+                }));
+            }
+        }
+        if circular(conn, &item, &p.rest["start_after"].to_string())? {
+            return circle(&item);
+        }
+    }
+    let ids = |k: &str| {
+        let ids = p.rest.get(k).and_then(Value::as_array).into_iter();
+        ids.flatten().filter_map(Value::as_i64)
+    };
+    let work = about.strip_prefix("ready:").and_then(|r| r.split_once(':'));
+    let work = work.and_then(|(id, _)| id.parse().ok()).unwrap_or(0);
+    let before = ids("merge_before").map(|id| (work, id));
+    let new = before.chain(ids("merge_after").map(|id| (id, work)));
+    let new = new.map(|(first, then)| MergeOrder {
+        first: (first, String::new()),
+        then: (then, String::new()),
+        why: String::new(),
+    });
+    let new: Vec<_> = new.collect();
+    if !new.is_empty() && overlap::circular(merge_orders(conn)?, new, work) {
+        return circle(&format!("work item {work}"));
+    }
+    Ok(Ok(()))
+}
+
+const THING: &str = "'queued:' || key || ':' || added_at";
+
+fn keys<'a>(p: &'a Payload, field: &str) -> Vec<&'a str> {
+    let keys = p.rest.get(field).and_then(Value::as_array);
     keys.into_iter()
         .flatten()
         .filter_map(Value::as_str)
@@ -386,8 +495,15 @@ pub(crate) fn fold(conn: &Connection, e: &Event) -> Result<(), LedgerError> {
             [&p.repo],
         )?,
         _ => {
-            reorder(conn, p.repo.as_deref().unwrap_or_default(), &order(p))?;
-            0
+            let repo = p.repo.as_deref().unwrap_or_default();
+            reorder(conn, repo, &keys(p, "order"))?;
+            let after = p.rest.get("start_after").unwrap_or(&json!([])).to_string();
+            let sql = format!(
+                "UPDATE queue_items SET after_json = (SELECT json_group_array(value) FROM
+                   (SELECT value FROM json_each(after_json) UNION SELECT value FROM json_each(?2)))
+                 WHERE {THING} = ?1 AND ?2 != '[]'"
+            );
+            conn.execute(&sql, params![text("about"), after])?
         }
     };
     Ok(())

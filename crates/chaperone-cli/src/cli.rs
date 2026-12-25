@@ -164,7 +164,8 @@ pub enum Cmd {
     },
     /// The one page an orchestrator starts from, of one repo: what waits for
     /// its judgement (each with the id `decide` takes), the owner's open
-    /// questions, the lanes, the queue, the other machines' lanes and queues
+    /// questions, the lanes, which of them change the same files (by their
+    /// newest diff check), the queue, the other machines' lanes and queues
     /// as last read, the limits and the newest decisions. At most 20 lines
     /// each, and how many more. Read-only
     Brief {
@@ -217,6 +218,14 @@ pub enum Cmd {
         /// other repos' items keep their places
         #[arg(long, value_name = "KEY", value_delimiter = ',')]
         order: Vec<String>,
+        /// A queued item starts only once the lanes of these keys are merged,
+        /// done or cancelled; a ready lane's PR is to merge after theirs,
+        /// which the inbox and the merge page say and nothing enforces
+        #[arg(long, value_name = "KEY", value_delimiter = ',')]
+        after: Vec<String>,
+        /// A ready lane's PR is to merge before those of these open lanes
+        #[arg(long, value_name = "KEY", value_delimiter = ',')]
+        before: Vec<String>,
         #[command(flatten)]
         actor: ActorArgs,
     },
