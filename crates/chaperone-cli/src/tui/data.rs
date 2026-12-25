@@ -22,7 +22,7 @@ use crate::cli::{ActorArgs, approves};
 use crate::machines::{INBOX, LANES, Machines, QUEUE, View};
 use crate::output::{CliError, ErrorBody, Outcome};
 use crate::queue::Others;
-use crate::{checks, inbox, issues, lanes, orchestrate, plans, work};
+use crate::{checks, inbox, issues, lanes, merge, orchestrate, plans, work};
 
 const REREAD_MACHINES: Duration = Duration::from_secs(30);
 const LOOK_FOR_WRITES: Duration = Duration::from_millis(400);
@@ -388,7 +388,7 @@ impl Job {
                     None => {
                         let by = by.as_deref();
                         let out =
-                            checks::merge(&ledger, db, work, Some(head), None, None, by, &actor);
+                            merge::merge(&ledger, db, work, Some(head), None, None, by, &actor);
                         (one(out.map_err(said)?), String::new())
                     }
                 };

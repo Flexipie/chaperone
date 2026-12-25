@@ -15,6 +15,7 @@ mod issues;
 mod lane;
 mod lanes;
 mod machines;
+mod merge;
 mod orchestrate;
 mod output;
 mod plans;
@@ -192,7 +193,7 @@ fn run(cli: Cli, text: bool, meta: &mut Meta) -> Result<Outcome, CliError> {
                 return Ok(Outcome::One(merged));
             }
             let ledger = Ledger::open(&path)?;
-            checks::merge(
+            merge::merge(
                 &ledger,
                 &path,
                 work,

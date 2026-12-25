@@ -1,10 +1,9 @@
-//! `chaperone check`, `verify`, `pr open`, `merge`, `reviews`, `jobs`, `usage`, `attention` and `finding`. `reviews record` runs
+//! `chaperone check`, `verify`, `pr open`, `reviews`, `jobs`, `usage`, `attention` and `finding`. `reviews record` runs
 //! `daisy-cli reviews get`, before the
 //! write opens its transaction. `check run` reads git in the lane's
 //! worktree, and runs tests and the review's and the verdict's sessions in
 //! a checkout of its commit, before its write, under the lane's run lock.
 
-use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::{OsStr, OsString};
 use std::fs::{DirBuilder, File};
@@ -19,17 +18,17 @@ use chaperone_core::cases;
 use chaperone_core::checks::{
     ATTEMPTS_WAIVER, Attached, AttentionInput, CheckInput, EscapeInput, FindingMove, LaneFinding,
     NOTE_CHARS, RECHECK_WAIVER, ROUNDS_WAIVER, RunInput, SIZE_WAIVER, SMALL_CHANGE,
-    SMOKE_SKIP_LINES, THREADS_WAIVER, evidence_ok, line_break, sha_ok,
+    SMOKE_SKIP_LINES, evidence_ok, line_break, sha_ok,
 };
 use chaperone_core::child;
 use chaperone_core::comments::only_comments;
 use chaperone_core::git::{self, ChangedFile};
 use chaperone_core::ledger::{self, Actor, Evidence, Kept, Ledger, LedgerError, Refusal};
-use chaperone_core::merge::{self, Done};
+use chaperone_core::merge;
 use chaperone_core::pipeline::{self, Check, Cli, Fact, Pipeline};
 use chaperone_core::plan;
 use chaperone_core::review::{self, Agents, Facts, Planned, Since};
-use chaperone_core::risk::{Risk, Tier, orchestrates};
+use chaperone_core::risk::orchestrates;
 use chaperone_core::runner::{Agent, session_var};
 use chaperone_core::slot::{Entry, Held};
 use chaperone_core::stats::{Cohort, Merge, Reverted, reverts, same_commit};
@@ -37,12 +36,10 @@ use chaperone_core::test_changes::{self, TestChange};
 use chaperone_core::tidy;
 use chaperone_core::usage::Roots;
 use chaperone_core::verdict;
-use chaperone_core::work::{
-    ACCOUNTS, DEPLOY, Mark, OVERLAP, UpdateInput, WorkItem, deploy_order, is_terminal,
-};
+use chaperone_core::work::{ACCOUNTS, UpdateInput, WorkItem, is_terminal};
 use chaperone_graph::{
-    Companion, Required, ReviewNotes, RiskRules, case_catalogue, code_globs, commands_in, declares,
-    glob, pr_rules, review_notes,
+    Companion, Required, ReviewNotes, case_catalogue, code_globs, commands_in, declares, glob,
+    pr_rules, review_notes,
 };
 use clap::ValueEnum;
 use serde_json::{Map, Value, json};
@@ -51,6 +48,7 @@ use crate::cli::{
     AttentionCmd, CheckCmd, EscapeCmd, FindingCmd, JobsCmd, LabelArgs, OverturnKind, ReviewsCmd,
     RunKind, UsageCmd, WaiveKind,
 };
+use crate::merge::risk;
 use crate::output::{CliError, ErrorBody, Meta, Outcome};
 use crate::slot;
 use crate::work::{items, observed_head, one};
@@ -68,10 +66,6 @@ const NOT_CODE: [&str; 2] = ["docs/**", "**/*.md"];
 const SNAPSHOTS: [&str; 2] = ["**/*.snap", "**/__snapshots__/**"];
 /// Of a commit's test changes, the rows a payload and a refusal hold.
 const TEST_CHANGES: usize = 30;
-/// Files that are high risk whatever the base profile's `[risk]` says.
-const ALWAYS_HIGH: [&str; 2] = [".github/workflows/**", ".chaperone/**"];
-/// The test changes that make a commit at least medium risk; the rest, which weaken a test, high.
-const CHANGED_ONLY: [&str; 2] = ["assertion_changed", "snapshot_changed"];
 /// The git calls that read the lane's commit, its tree and its numstat.
 pub(crate) const RUN_TIMEOUT: Duration = Duration::from_secs(10);
 /// `check run tests`, when the profile names no `timeout_secs`.
@@ -1181,104 +1175,6 @@ pub fn approve(ledger: &Ledger, work: i64, head: Option<&str>) -> Result<Outcome
     one(ledger.merge_approve(work, head)??)
 }
 
-/// `merge`: [`merge::merge`] of the lane's PR, then its `rating`.
-/// For an orchestrator the diff is measured first, so a `[risk]` the base
-/// changed since the lane was verified holds; the same one replays.
-#[allow(clippy::too_many_arguments)]
-pub fn merge(
-    ledger: &Ledger,
-    db: &Path,
-    work: i64,
-    head: Option<String>,
-    rating: Option<String>,
-    despite: Option<&str>,
-    by: Option<&str>,
-    actor: &Actor,
-) -> Result<Outcome, CliError> {
-    ledger.orchestrator_holds(actor, by, work)??;
-    if despite.is_some() && orchestrates(actor, by) {
-        let why = "only the owner merges over people's unresolved threads";
-        return Err(refuse(why.into()));
-    }
-    let item = ledger.work_get(work, &ledger.now()?)??;
-    let pr = item
-        .pr_ref
-        .clone()
-        .ok_or_else(|| refuse(format!("work item {work} has no PR")))?;
-    if orchestrates(actor, by) {
-        let _lock = ledger::lock_lane(db, work)??;
-        let gates = ledger.lane_page(work)?.gates;
-        let handed = gates.and_then(|g| g.head).unwrap_or_default();
-        if let Outcome::One(rec) = run_diff(ledger, db, work, actor)?
-            && let Some(tip) = rec["payload"]["head_sha"].as_str()
-            && !tip.starts_with(&handed)
-        {
-            return Err(refuse(format!(
-                "the lane's branch is at {tip}, past its handoff's {handed}, so its risk cannot be \
-                 measured: only the owner merges it, with `chaperone merge --work {work}`"
-            )));
-        }
-    }
-    let tidies = tidy::plan(lane_pipeline(&item)?).map_err(refuse)?.is_some();
-    let warnings = RefCell::new(Vec::new());
-    let held = |head: &str| {
-        let open = crate::lanes::open_threads(&pr);
-        let (people, bots) = open.map_err(|e| format!("the PR's review threads: {e}"))?;
-        if tidies && !bots.is_empty() {
-            return Err(format!(
-                "comment or doc findings of review bots are open on the PR; fix each or answer why \
-                 it is wrong, and resolve its thread: {}",
-                bots.join("; ")
-            ));
-        }
-        if !people.is_empty() && despite.is_none() {
-            return Err(format!(
-                "review threads of people are unresolved on the PR: {}; answer and resolve each, or \
-                 the owner merges over them with `--despite-threads <why>`",
-                people.join("; ")
-            ));
-        }
-        let deploy = deploy_order(ledger, work, head).map_err(|e| e.to_string())?;
-        let rows = [
-            (OVERLAP, crate::lanes::overlap(Some(&pr))),
-            (DEPLOY, deploy),
-        ];
-        let warned = rows.iter().flat_map(|(name, rows)| {
-            let rows = rows.iter().filter(|r| r.mark == Mark::Unchecked);
-            rows.map(move |r| format!("{name}: {}", r.text))
-        });
-        warnings.borrow_mut().extend(warned);
-        if let Some(why) = despite.filter(|_| !people.is_empty()) {
-            let n = Some(people.len() as i64);
-            merge::done(ledger.limit_waive(actor, work, head, THREADS_WAIVER, n, why))?;
-        }
-        Ok(())
-    };
-    let (gh, herdr, head) = (OsStr::new("gh"), OsStr::new("herdr"), head.as_deref());
-    let from = "chaperone merge";
-    let merged = merge::merge(ledger, actor, gh, herdr, work, &pr, head, by, from, &held)
-        .map_err(CliError::Internal)?
-        .map_err(refuse)?;
-    let Some(merged) = merged else {
-        return one(
-            json!({"work_id": work, "pr": pr, "merge_sha": null, "done_by": "queued",
-            "told": false, "tell_error": null, "rating": null, "warnings": warnings.take()}),
-        );
-    };
-    let (done_by, told, tell_error, stopped) = match merged.done {
-        Done::Was => ("already", false, None, None),
-        Done::HandedOff(stopped) => ("merge", false, None, stopped),
-        Done::ByLane(told) => ("lane", told.is_ok(), told.err(), None),
-    };
-    if let Some(rating) = &rating {
-        ledger.lane_rate(actor, work, rating, None)??;
-    }
-    let mut out = json!({"work_id": work, "pr": pr, "merge_sha": merged.sha, "done_by": done_by,
-        "told": told, "tell_error": tell_error, "rating": rating, "warnings": warnings.take()});
-    crate::work::put_stopped(&mut out, stopped);
-    one(out)
-}
-
 /// A PR's body from ledger facts: of the lane's own words only its title,
 /// or the goal its newest handoff states. A GitHub lane's issue is closed
 /// as `#N` only when `pr` (the PR, once it exists) is in the issue's repo.
@@ -1760,7 +1656,12 @@ pub(crate) fn refuse(why: String) -> CliError {
 /// `check run diff`: the lane's commit (as a ready handoff reads it)
 /// against the merge base, committed files only. The per-file list goes to
 /// the evidence store, its totals in the payload.
-fn run_diff(ledger: &Ledger, db: &Path, work: i64, actor: &Actor) -> Result<Outcome, CliError> {
+pub(crate) fn run_diff(
+    ledger: &Ledger,
+    db: &Path,
+    work: i64,
+    actor: &Actor,
+) -> Result<Outcome, CliError> {
     let Run {
         wt,
         item,
@@ -1877,42 +1778,6 @@ fn run_diff(ledger: &Ledger, db: &Path, work: i64, actor: &Actor) -> Result<Outc
             .insert("smoke_carried_from".into(), json!(from));
     }
     one(ledger.check_run(actor, &input)??)
-}
-
-/// The tier of a commit that changes `files` and does `changes` to tests
-/// its base had, by the base profile's `[risk]`. High wins over low; a
-/// commit is low only when every file it changes is.
-fn risk(files: &[ChangedFile], changes: &[Value], rules: Option<&RiskRules>) -> Risk {
-    let (low, high) = rules.map_or((&[][..], &[][..]), |r| (&r.low, &r.high));
-    let is = |f: &ChangedFile, globs: &[String]| globs.iter().any(|g| glob(g, &f.path));
-    let always = |f: &&ChangedFile| ALWAYS_HIGH.iter().any(|g| glob(g, &f.path));
-    let mut weakened = changes
-        .iter()
-        .filter(|c| !CHANGED_ONLY.iter().any(|k| c["kind"] == *k));
-    let test = |c: &Value| {
-        let kind = c["kind"].as_str().unwrap_or_default();
-        format!("{kind} in {}", c["path"])
-    };
-    let (tier, why) = if let Some(f) = files.iter().find(always) {
-        (Tier::High, format!("{:?} is always high", f.path))
-    } else if let Some(f) = files.iter().find(|f| is(f, high)) {
-        (Tier::High, format!("{:?} is in [risk] high", f.path))
-    } else if let Some(c) = weakened.next() {
-        (Tier::High, test(c))
-    } else if let Some(c) = changes.first() {
-        (Tier::Medium, test(c))
-    } else if let Some(f) = files.iter().find(|f| !is(f, low)) {
-        (Tier::Medium, format!("{:?} is not in [risk] low", f.path))
-    } else if files.is_empty() {
-        (Tier::Medium, "no file changed".into())
-    } else {
-        (Tier::Low, "every file is in [risk] low".into())
-    };
-    Risk {
-        tier,
-        why,
-        orchestrator: rules.map_or(Tier::Low, |r| r.orchestrator),
-    }
 }
 
 /// A diff that fails or is cut changes some.
