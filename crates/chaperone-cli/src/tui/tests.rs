@@ -2191,3 +2191,19 @@ fn home_asks_github_once_for_titles_and_no_other_machine() {
     let shown = screen(&mut app, 100, 40).join("");
     assert!(shown.contains("its title"), "{shown}");
 }
+
+#[test]
+fn home_never_cuts_an_issue_number_while_there_is_room() {
+    let mut far = lane(593, &"word ".repeat(30), "idle");
+    far["key"] = json!("o/chaperone#593");
+    let longest = format!("o/{}#1234", "name-".repeat(9));
+    let mut long = lane(1234, "t", "idle");
+    long["key"] = json!(longest);
+    for (row, end) in [(on("workstation", far), "n:chaperone#593"), (long, "#1234")] {
+        let mut app = home(vec![], vec![row]);
+        for width in [80, 140, 170] {
+            let shown = screen(&mut app, width, 40).join("\n");
+            assert!(shown.contains(end), "{end} at {width}: {shown}");
+        }
+    }
+}

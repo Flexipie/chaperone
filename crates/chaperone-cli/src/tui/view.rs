@@ -1685,7 +1685,7 @@ impl Panel {
                 n => n + 2,
             }
         };
-        let name = widest(0).min((width / 4).max(22));
+        let name = widest(0).min(width / 2);
         let last = widest(3);
         let free = width.saturating_sub(3 + name + last);
         let text = share(free, widest(1), widest(2));
@@ -1693,7 +1693,7 @@ impl Panel {
             let most = most(at);
             let d = format!("{d:>0$}", last.saturating_sub(2));
             let columns = [
-                (&**a, name, 1),
+                (&**a, name, most),
                 (b, text, most),
                 (c, free - text, most),
                 (&d, last, 1),
