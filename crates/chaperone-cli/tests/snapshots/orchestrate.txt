@@ -1,13 +1,12 @@
-Keep one orchestrator session for a repo, as the tab `orchestrator` of the herdr workspace of its main checkout, opened if it is not: starts it while the repo has lanes or queued items, wakes it when something new waits for its judgement, and replaces it when it is gone, past --max-context, or still busy an hour after its last prompt with something open. The first call switches the repo on, as `queue add` does; from then on each `queue run` does the same. Run by hand it starts one without work too
+Keep one orchestrator session for a repo, as the tab `orchestrator` of the herdr workspace of its main checkout, opened if it is not: starts it while the repo has lanes or queued items, wakes it when something new waits for its judgement, and replaces it when it is gone, past --max-context, or still busy an hour after its last prompt with something open. Each `queue run` does the same for a repo at `watch` or `auto`. Run by hand it starts one without work too
 
 Usage: chaperone orchestrate [OPTIONS] --repo <REPO>
 
 Options:
       --db <DB>               Path to the ledger (defaults to chaperone/ledger.db in the user data dir)
-      --repo <REPO>           A path to the repo's checkout, or owner/name once it is switched on here or by `queue on`, or open in herdr
+      --repo <REPO>           owner/name or a path to its checkout
       --format <FORMAT>       Output format: json is one {ok, data, meta} object; jsonl is one item per line followed by a trailer that is the only line with an `ok` key [default: json] [possible values: json, jsonl]
       --max-context <TOKENS>  Replace the session once its context holds more tokens than this (default: as it was, at first 150000)
-      --off                   Switch the repo off and close the session's pane, nothing else. It stays off until this is run without --off, or `queue add --orchestrator` or `draft --start`
       --agent <AGENT>         Your agent name, [a-z0-9._-]{1,40} (default: $DAISY_AGENT)
       --session <SESSION>     Your session id, [A-Za-z0-9._:-]{1,120} (default: $DAISY_SESSION)
   -h, --help                  Print help

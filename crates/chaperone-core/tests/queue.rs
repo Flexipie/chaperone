@@ -3,24 +3,30 @@
 mod common;
 
 use chaperone_core::checks::{AskInput, AttentionInput, MergedInput};
-use chaperone_core::ledger::{Actor, EventKind, Evidence, Ledger, Mutation, Refusal};
+use chaperone_core::ledger::{Actor, Applied, EventKind, Evidence, Ledger, Mutation, Refusal};
 use chaperone_core::orchestrators::Order;
-use chaperone_core::queue::{Elsewhere, LaneThere, Mark, QueueAdd, QueueItem, QueuedThere, Stop};
+use chaperone_core::queue::{
+    Elsewhere, LaneThere, Level, Mark, QueueAdd, QueueItem, QueuedThere, Stop,
+};
 use chaperone_core::work::{ClaimInput, CreateInput, HandoffInput, UpdateInput};
 use common::{actor, assert_consistent};
+use serde_json::json;
 
 /// A ledger with `queue run` switched on for o/r and o/s.
 fn ledger() -> (tempfile::TempDir, std::path::PathBuf, Ledger) {
     let (dir, path, ledger) = common::ledger();
     for repo in ["o/r", "o/s"] {
-        let on = ledger.queue_on(&actor("q"), repo.into(), "/checkout", 9, false);
-        on.unwrap().unwrap();
-        let off = ledger.orchestrator_switch(&actor("q"), repo, None);
-        off.unwrap().unwrap();
+        level(&ledger, repo, Level::Auto, Some(9));
     }
     (dir, path, ledger)
 }
 
+fn level(ledger: &Ledger, repo: &str, level: Level, ready_cap: Option<u32>) {
+    let set = ledger.level_set(&agent("owner"), repo, level, "/checkout", ready_cap, false);
+    set.unwrap().unwrap();
+}
+
+/// Straight to a lane, but in o/p, whose items are planned first.
 fn add(ledger: &Ledger, key: &str, after: &[&str]) -> Result<(), Refusal> {
     let add = QueueAdd {
         key: key.into(),
@@ -28,6 +34,10 @@ fn add(ledger: &Ledger, key: &str, after: &[&str]) -> Result<(), Refusal> {
         ..QueueAdd::default()
     };
     let written = ledger.queue_add(&actor("q"), &add, false).unwrap();
+    if written.is_ok() && !key.starts_with("o/p#") {
+        let marked = ledger.queue_mark(&agent("owner"), key, Mark::Direct, false);
+        marked.unwrap().unwrap();
+    }
     written.map(drop)
 }
 
@@ -267,12 +277,11 @@ fn a_lane_created_without_a_repo_counts_in_its_repo() {
 fn a_repo_that_is_not_on_holds_its_items_and_takes_no_room() {
     let (_dir, path, ledger) = ledger();
     limit(&ledger, None, 1);
-    let off = ledger.queue_switch(&actor("q"), Some("O/R".into()), false, false);
-    off.unwrap().unwrap();
+    level(&ledger, "O/R", Level::Watch, None);
     add(&ledger, "o/r#1", &[]).unwrap();
     add(&ledger, "o/s#1", &[]).unwrap();
     let held = why(&ledger, "o/r#1");
-    assert!(held.starts_with("o/r is not switched on"), "{held}");
+    assert!(held.starts_with("o/r is at watch, so "), "{held}");
     assert_eq!(why(&ledger, "o/s#1"), "");
     assert_consistent(&path);
 }
@@ -281,8 +290,7 @@ fn a_repo_that_is_not_on_holds_its_items_and_takes_no_room() {
 fn ready_prs_at_the_cap_hold_their_repo_until_one_merges() {
     let (_dir, path, ledger) = ledger();
     limit(&ledger, None, 9);
-    let on = ledger.queue_on(&actor("q"), "o/r".into(), "/checkout", 1, false);
-    on.unwrap().unwrap();
+    level(&ledger, "o/r", Level::Auto, Some(1));
     let id = create(&ledger, "o/r#1");
     claim(&ledger, id);
     let opened = UpdateInput {
@@ -298,7 +306,7 @@ fn ready_prs_at_the_cap_hold_their_repo_until_one_merges() {
 
     let ready = ledger.work_ready(&actor("owner"), id, Some(true), None, None, false);
     ready.unwrap().unwrap();
-    let full = "its ready PRs are at the cap of 1 (to change it: `chaperone queue on /checkout --ready <n>`)";
+    let full = "its ready PRs are at the cap of 1 (to change it: `chaperone queue level auto /checkout --ready <n>`)";
     assert_eq!(why(&ledger, "o/r#2"), full);
     assert_eq!(why(&ledger, "o/r#3"), full);
     assert_eq!(why(&ledger, "o/s#1"), "");
@@ -398,10 +406,7 @@ fn first(ledger: &Ledger) -> QueueItem {
 fn planned_repo() -> (tempfile::TempDir, std::path::PathBuf, Ledger, String) {
     let (dir, path, ledger) = ledger();
     limit(&ledger, None, 9);
-    let on = ledger.queue_on(&actor("q"), "o/p".into(), "/c", 9, false);
-    on.unwrap().unwrap();
-    let on = ledger.orchestrator_switch(&actor("q"), "o/p", Some(("/c", 9)));
-    on.unwrap().unwrap();
+    level(&ledger, "o/p", Level::Auto, Some(9));
     let started = ledger.orchestrator_start(&actor("q"), "o/p", None, "w");
     let session = started.unwrap().unwrap().payload.rest["session"].clone();
     add(&ledger, "o/p#1", &[]).unwrap();
@@ -566,7 +571,7 @@ fn the_questions_of_an_item_taken_out_are_not_asked() {
 }
 
 #[test]
-fn a_no_still_counts_with_no_orchestrator() {
+fn a_no_still_counts_once_the_repo_is_auto_again() {
     let (_dir, _path, ledger, session) = planned_repo();
     let work = work_item(&ledger);
     let asked = ask(&ledger, work, "question.one_way", "Drop the table?");
@@ -574,24 +579,12 @@ fn a_no_still_counts_with_no_orchestrator() {
     answer(&ledger, asked, "No");
     assert_eq!(stage(&ledger).0, "planning");
 
-    let off = ledger.orchestrator_switch(&actor("q"), "o/p", None);
-    off.unwrap().unwrap();
-    assert_eq!(
-        stage(&ledger).0,
-        "planning",
-        "off does not turn a no into a yes"
-    );
-    ledger
-        .queue_remove(&actor("q"), "o/p#1", false)
-        .unwrap()
-        .unwrap();
-    add(&ledger, "o/p#1", &[]).unwrap();
-    assert_eq!(stage(&ledger).0, "ready");
-    let approve = ledger.queue_mark(&agent("owner"), "o/p#1", Mark::Approve, false);
-    approve.unwrap().unwrap();
-    let (planning, why) = stage(&ledger);
-    assert_eq!(planning, "planning");
-    assert!(why.contains("orchestrator is off"), "{why}");
+    level(&ledger, "o/p", Level::Watch, None);
+    let (ready, why) = stage(&ledger);
+    assert_eq!(ready, "ready", "nobody plans it");
+    assert!(why.contains("`chaperone queue level auto o/p`"), "{why}");
+    level(&ledger, "o/p", Level::Auto, None);
+    assert_eq!(stage(&ledger).0, "planning");
 }
 
 #[test]
@@ -835,11 +828,6 @@ fn only_the_owner_sends_an_item_past_a_plan() {
     let mark = |who: &str| ledger.queue_mark(&agent(who), "O/P#1", Mark::Direct, false);
     assert!(mark("orchestrator").unwrap().is_err());
     assert_eq!(stage(&ledger).0, "planning");
-    let off = ledger.orchestrator_switch(&actor("q"), "o/p", None);
-    off.unwrap().unwrap();
-    assert_eq!(stage(&ledger).0, "ready", "nobody plans in it");
-    let on = ledger.orchestrator_switch(&actor("q"), "o/p", Some(("/c", 9)));
-    on.unwrap().unwrap();
     ask(
         &ledger,
         work_item(&ledger),
@@ -1016,7 +1004,7 @@ fn a_queue_that_only_waits_for_the_owner_says_so_once() {
     let (_dir, _path, ledger) = ledger();
     limit(&ledger, None, 9);
     for (repo, path) in [("o/r", "/r"), ("o/s", "/s")] {
-        let on = ledger.queue_on(&actor("q"), repo.into(), path, 1, false);
+        let on = ledger.level_set(&agent("owner"), repo, Level::Auto, path, Some(1), false);
         on.unwrap().unwrap();
     }
     let all_wait = || {
@@ -1037,7 +1025,7 @@ fn a_queue_that_only_waits_for_the_owner_says_so_once() {
     assert!(all_wait(), "two repos at their cap");
     let why = ledger.queue().unwrap().stops.remove(0).why;
     assert!(
-        why.contains("queue on /r") && why.contains("queue on /s"),
+        why.contains("level auto /r") && why.contains("level auto /s"),
         "{why}"
     );
 
@@ -1053,11 +1041,10 @@ fn a_queue_that_only_waits_for_the_owner_says_so_once() {
 #[test]
 fn a_question_on_a_queued_item_is_the_owners_only_when_asked_of_them() {
     for to in ["owner", "orchestrator"] {
-        let (_dir, _path, ledger) = ledger();
+        let (_dir, _path, ledger, _) = planned_repo();
         limit(&ledger, None, 9);
-        add(&ledger, "o/r#1", &[]).unwrap();
         let asked = AttentionInput {
-            work: create(&ledger, "o/r#1"),
+            work: create(&ledger, "o/p#1"),
             kind: "asked".into(),
             by: to.into(),
             reason: Some("question.scope".into()),
@@ -1074,5 +1061,148 @@ fn a_question_on_a_queued_item_is_the_owners_only_when_asked_of_them() {
         asked.unwrap().unwrap();
         let stops = ledger.queue().unwrap().stops;
         assert_eq!(stops.len(), usize::from(to == "owner"), "{to}: {stops:?}");
+    }
+}
+
+fn level_of(ledger: &Ledger, repo: &str) -> Option<Level> {
+    let queue = ledger.queue().unwrap();
+    assert_eq!(queue.levels, ledger.levels().unwrap());
+    queue.levels.get(repo).copied()
+}
+
+fn db(path: &std::path::Path) -> rusqlite::Connection {
+    rusqlite::Connection::open(path).unwrap()
+}
+
+#[test]
+fn the_switches_of_before_read_as_a_level() {
+    let (_dir, path, ledger) = common::ledger();
+    let switched = |kind: EventKind, fields: serde_json::Value| {
+        let event = Mutation::Event {
+            kind,
+            lane_id: None,
+            spec_id: None,
+            payload: serde_json::from_value(fields).unwrap(),
+        };
+        let at = ledger.now().unwrap();
+        let applied = ledger.apply(&actor("q"), None, &at, event).unwrap();
+        assert!(matches!(applied, Applied::Committed(_)), "{applied:?}");
+    };
+    let queue = json!({"repo": "O/Queue", "on": true, "path": "/c", "ready_cap": 3});
+    let orch = |repo: &str| json!({"repo": repo, "on": true, "path": "/c", "max_context": 9});
+    switched(EventKind::QueueSwitched, queue);
+    switched(EventKind::OrchestratorSwitched, orch("O/Watched"));
+    switched(EventKind::OrchestratorSwitched, orch("o/gone"));
+    for repo in ["o/queue", "o/gone"] {
+        let off = json!({"repo": repo, "on": false});
+        switched(EventKind::OrchestratorSwitched, off);
+    }
+    assert_eq!(level_of(&ledger, "o/queue"), Some(Level::Auto));
+    assert_eq!(level_of(&ledger, "o/watched"), Some(Level::Watch));
+    assert_eq!(level_of(&ledger, "o/gone"), None);
+
+    level(&ledger, "O/Queue", Level::Auto, None);
+    assert_eq!(ledger.orchestrators().unwrap().len(), 2);
+    assert_consistent(&path);
+}
+
+#[test]
+fn a_level_cut_short_between_its_writes_is_not_auto_and_the_next_call_ends_it() {
+    let (_dir, path, ledger) = common::ledger();
+    let owner = agent("owner");
+    let set = |level| ledger.level_set(&owner, "o/r", level, "/c", None, false);
+    let cut = |on: &str| {
+        let sql = format!("CREATE TRIGGER cut BEFORE {on} BEGIN SELECT RAISE(ABORT, 'cut'); END");
+        db(&path).execute(&sql, []).unwrap();
+    };
+    let whole = || db(&path).execute("DROP TRIGGER cut", []).unwrap();
+
+    cut("INSERT ON queue_repos");
+    assert!(set(Level::Auto).is_err());
+    assert_eq!(level_of(&ledger, "o/r"), Some(Level::Watch));
+    whole();
+    set(Level::Auto).unwrap().unwrap();
+    assert_eq!(level_of(&ledger, "o/r"), Some(Level::Auto));
+
+    cut("DELETE ON orchestrators");
+    assert!(set(Level::Off).is_err());
+    assert_eq!(level_of(&ledger, "o/r"), Some(Level::Watch));
+    whole();
+    set(Level::Off).unwrap().unwrap();
+    assert_eq!(level_of(&ledger, "o/r"), None);
+    assert_consistent(&path);
+}
+
+#[test]
+fn only_the_owner_sets_a_level_and_the_same_one_again_writes_nothing() {
+    let (_dir, path, ledger, session) = planned_repo();
+    let events = || -> i64 {
+        let sql = "SELECT count(*) FROM events";
+        db(&path).query_row(sql, [], |r| r.get(0)).unwrap()
+    };
+    let orchestrator = Actor {
+        session: Some(session),
+        ..agent("orchestrator")
+    };
+    let set = ledger.level_set(&orchestrator, "o/p", Level::Off, "", None, false);
+    assert!(set.unwrap().is_err());
+    let before = events();
+    level(&ledger, "o/p", Level::Auto, None);
+    let watch = ledger.level_set(
+        &agent("owner"),
+        "o/p",
+        Level::Watch,
+        "/checkout",
+        None,
+        true,
+    );
+    watch.unwrap().unwrap();
+    assert_eq!(ledger.queue().unwrap().repos["o/p"].ready_cap, 9, "kept");
+    assert_eq!(events(), before, "nor does a dry run");
+    assert_eq!(level_of(&ledger, "o/p"), Some(Level::Auto));
+}
+
+#[test]
+fn a_repo_that_goes_back_up_keeps_its_cap_and_context() {
+    let (_dir, _path, ledger) = common::ledger();
+    level(&ledger, "O/R", Level::Auto, Some(1));
+    let kept = ledger.orchestrator_keep(&actor("q"), "o/r", "/checkout", 7);
+    kept.unwrap().unwrap();
+    for lower in [Level::Watch, Level::Off] {
+        level(&ledger, "o/r", lower, None);
+        level(&ledger, "o/r", Level::Auto, None);
+        assert_eq!(ledger.queue().unwrap().repos["o/r"].ready_cap, 1);
+        assert_eq!(ledger.orchestrators().unwrap()[0].max_context, 7);
+    }
+}
+
+#[test]
+fn no_orchestrator_is_switched_on_for_a_repo_that_went_off() {
+    let (_dir, _path, ledger) = ledger();
+    let keep = || {
+        ledger
+            .orchestrator_keep(&actor("q"), "O/R", "/c", 9)
+            .unwrap()
+    };
+    keep().unwrap();
+    level(&ledger, "o/r", Level::Off, None);
+    let refused = keep().unwrap_err().to_string();
+    assert!(
+        refused.contains("`chaperone queue level watch "),
+        "{refused}"
+    );
+    assert_eq!(level_of(&ledger, "o/r"), None);
+}
+
+#[test]
+fn a_level_does_not_change_who_may_merge() {
+    let (_dir, _path, ledger, _) = planned_repo();
+    let work = work_item(&ledger);
+    claim(&ledger, work);
+    let risk = || serde_json::to_value(ledger.risk(work, "abc1234").unwrap()).unwrap();
+    let auto = risk();
+    for lower in [Level::Watch, Level::Off] {
+        level(&ledger, "o/p", lower, None);
+        assert_eq!(risk(), auto);
     }
 }

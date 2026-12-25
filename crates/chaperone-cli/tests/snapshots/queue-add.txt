@@ -1,4 +1,4 @@
-Put an issue at the end of the queue. Refused when it is in the queue, a lane has it, or its work item is done, merged or was reviewed. A repo with no orchestrator gets one, as `orchestrate` starts it, without this waiting for it: `inbox` shows a repo that has none
+Put an issue at the end of the queue. Refused when it is in the queue, a lane has it or its work is over. In a repo that is not at `auto` it does not start: `will_not_start` has the command that changes that
 
 Usage: chaperone queue add [OPTIONS] <KEY>
 
@@ -13,7 +13,6 @@ Options:
       --label <LABEL>              A name to group items by, one line
       --after <KEY>                Wait until this key's work item is merged or done (repeat the flag for more)
       --agent <AGENT>              The CLI that runs the lane, not you: see --actor-agent [possible values: claude, codex, cursor]
-      --orchestrator               Open the repo's orchestrator also when `orchestrate --off` switched it off
       --direct                     Straight to a lane: the repo's orchestrator plans nothing first
       --approve                    Start it only once you approved the orchestrator's plan
       --dry-run                    Run the real write and roll it back; meta.dry_run is true

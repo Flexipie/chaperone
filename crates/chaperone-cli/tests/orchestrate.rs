@@ -12,6 +12,7 @@ use std::time::{Duration, Instant};
 
 use chaperone_core::checks::MergedInput;
 use chaperone_core::ledger::{Actor, Applied, EventKind, Evidence, Ledger, Mutation};
+use chaperone_core::queue::Level;
 use serde_json::{Value, json};
 
 /// `$H/status` is the live agent's; without it none lives.
@@ -180,11 +181,20 @@ impl Setup {
         options.open(path).unwrap()
     }
 
-    fn open_in_herdr(&self) -> String {
-        let root = self.path("checkout").canonicalize().unwrap();
-        let root = root.display().to_string();
-        self.set("workspaces", &format!("w0 r {root}\n"));
-        root
+    fn level(&self, level: Level) {
+        let ledger = Ledger::open(&self.path("ledger.db")).unwrap();
+        let who = Actor {
+            agent: Some("owner".into()),
+            session: Some("owner".into()),
+        };
+        let path = self.path("checkout").canonicalize().unwrap();
+        let path = path.to_str().unwrap();
+        let set = ledger.level_set(&who, "o/r", level, path, None, false);
+        set.unwrap().unwrap();
+    }
+
+    fn add(&self, key: &str) -> Value {
+        self.ok("owner", &["queue", "add", key])
     }
 
     fn switched(&self) -> Vec<Value> {
@@ -220,11 +230,9 @@ impl Setup {
         );
     }
 
-    /// What the owner runs by hand: the first call switches the repo on.
     fn on(&self) -> Value {
-        let checkout = self.path("checkout");
-        let args = ["orchestrate", "--repo", checkout.to_str().unwrap()];
-        self.ok("owner", &args)
+        self.level(Level::Auto);
+        self.ok("owner", &["orchestrate", "--repo", "o/r"])
     }
 
     /// What the timer runs.
@@ -764,7 +772,11 @@ fn its_session_merges_only_through_chaperone() {
 fn off_closes_the_session() {
     let s = Setup::new(1);
     s.on();
-    s.ok("owner", &["orchestrate", "--repo", "O/R", "--off"]);
+    let panes = s.lines("panes").join("\n") + "\n";
+    assert!(panes.contains("orchestrator o/r"), "{panes}");
+    let older = panes.replace("orchestrator o/r", "orchestrator O/R");
+    s.set("panes", &older);
+    s.ok("owner", &["queue", "level", "off", "O/R"]);
     assert!(!s.path("status").exists());
     assert_eq!(s.lines("panes"), ["w0:p1 -"]);
     assert_eq!(s.pass(), json!([]));
@@ -794,7 +806,7 @@ fn only_what_orchestrate_opened_is_closed() {
         s.set("workspaces", workspaces);
         s.set("panes", &(panes.join("\n") + "\n"));
         s.unset("created");
-        s.ok("owner", &["orchestrate", "--repo", "o/r", "--off"]);
+        s.ok("owner", &["queue", "level", "off", "o/r"]);
         (s.lines("panes"), s.lines("workspaces").pop().unwrap())
     };
     let left =
@@ -834,6 +846,14 @@ fn panes_that_cannot_be_read_open_and_close_nothing() {
     assert_eq!(on["did"], "failed");
     assert!(on["why"].to_string().contains("no panes"), "{on}");
     assert_eq!(s.lines("panes"), ["w0:p1 -"]);
+
+    let off = s.ok("owner", &["queue", "level", "off", "o/r"]);
+    assert_eq!(off["level"], "off");
+    assert!(off["close_error"].to_string().contains("no panes"), "{off}");
+    assert_eq!(s.switched().last().unwrap()["on"], false);
+    s.unset("no-panes");
+    let off = s.ok("owner", &["queue", "level", "off", "o/r"]);
+    assert_eq!(off["close_error"], Value::Null);
 }
 
 #[test]
@@ -980,23 +1000,40 @@ fn a_busy_session_is_replaced_over_a_stopped_lane_once_it_stopped_an_hour_ago() 
 }
 
 #[test]
-fn queued_work_opens_an_orchestrator_in_a_repo_never_switched_on() {
+fn only_a_repo_at_auto_opens_an_orchestrator_for_queued_work() {
     let s = Setup::new(0);
-    let root = s.open_in_herdr();
+    for (level, command) in [
+        (Level::Off, "`chaperone queue level auto <its checkout>`"),
+        (Level::Watch, "`chaperone queue level auto o/r`"),
+    ] {
+        s.level(level);
+        let added = s.add("o/r#1");
+        assert_eq!(added["level"], level.name());
+        let why = added["will_not_start"].as_str().unwrap();
+        assert!(why.contains(command), "{why}");
+        std::thread::sleep(Duration::from_millis(300));
+        s.pass();
+        assert_eq!(s.events("orchestrator.started"), 0, "{level:?}");
+        assert_eq!(s.inbox(), "nothing needs you\n", "the owner chose it");
+        assert!(s.judge().is_empty(), "nobody plans it");
+        s.ok("owner", &["queue", "remove", "o/r#1"]);
+    }
+
+    s.level(Level::Auto);
     s.ok("owner", &["queue", "add", "o/r#1", "--dry-run"]);
+    assert_eq!(s.did(), "idle", "a dry run opens nothing");
     s.queue(&["o/r#1"]);
     assert_eq!(s.lines("prompts"), ["/chaperone:orchestrator o/r"]);
-    let on = json!({"repo": "o/r", "on": true, "path": root, "max_context": 150_000});
-    assert_eq!(s.switched(), [on], "a dry run opens nothing");
-    assert_eq!(s.inbox(), "nothing needs you\n");
-
-    s.queue(&["o/r#2"]);
+    let mut second = Value::Null;
+    s.passes(1, || second = s.add("o/r#2"));
+    assert_eq!(second["level"], "auto");
+    assert_eq!(second["will_not_start"], Value::Null);
     assert_eq!(s.events("orchestrator.started"), 1);
     assert!(s.lines("prompts")[1..].concat().contains("queued:o/r#2:"));
 }
 
 #[test]
-fn a_repo_queued_from_a_lanes_worktree_opens_at_its_main_checkout() {
+fn a_repo_goes_on_from_its_checkout_and_back_on_by_name() {
     let s = Setup::new(0);
     let (main, lane) = (s.path("checkout").canonicalize().unwrap(), s.path("lane"));
     let lane = lane.to_str().unwrap();
@@ -1007,48 +1044,62 @@ fn a_repo_queued_from_a_lanes_worktree_opens_at_its_main_checkout() {
         let ran = git.args(args).current_dir(&main).status();
         assert!(ran.unwrap().success());
     }
-    s.queue(&["CORE-1", "--repo", lane]);
-    assert_eq!(s.switched()[0]["path"], json!(main));
+    let level = |level: &str, repo: &str| s.ok("owner", &["queue", "level", level, repo]);
+    let watch = ["queue", "level", "watch", "o/r"];
+    let why = s.refused("owner", &watch);
+    assert!(why.contains("level watch <its checkout>`"), "{why}");
+    let set = level("watch", lane);
+    assert_eq!(
+        (&set["repo"], &set["level"]),
+        (&json!("o/r"), &json!("watch"))
+    );
+    assert_eq!(s.switched()[0]["path"], json!(main), "never the worktree");
+    level("off", "O/R");
+    level("auto", "O/R");
+    let on = s.switched().pop().unwrap();
+    assert_eq!((&on["repo"], &on["path"]), (&json!("o/r"), &json!(main)));
+    let next = s.ok("owner", &["queue", "next"]);
+    assert_eq!(next["levels"], json!({"o/r": "auto"}));
 
-    s.ok("owner", &["orchestrate", "--repo", "o/r", "--off"]);
-    s.ok("owner", &["queue", "on", lane]);
-    s.queue(&["CORE-2", "--repo", "o/r", "--orchestrator"]);
-    assert_eq!(s.switched()[2]["path"], json!(main));
+    level("off", "o/r");
+    std::fs::rename(&main, s.path("moved")).unwrap();
+    let why = s.refused("owner", &watch);
+    assert!(why.contains("level watch <its checkout>`"), "{why}");
 }
 
 #[test]
-fn a_repo_switched_off_stays_off_until_the_owner_says_yes() {
+fn a_repo_that_was_on_with_its_orchestrator_off_is_auto_and_told_so_once() {
     let s = Setup::new(0);
-    s.open_in_herdr();
-    s.ok("owner", &["orchestrate", "--repo", "o/r", "--off"]);
-    s.ok("owner", &["queue", "add", "O/R#1"]);
-    std::thread::sleep(Duration::from_millis(300));
-    assert_eq!(s.pass(), json!([]));
-    assert_eq!(s.switched().len(), 1, "never on, and off all the same");
-    assert_eq!(s.inbox(), "nothing needs you\n", "the owner chose it");
-    let next = s.ok("owner", &["queue", "next"]);
-    assert_eq!(next["orchestrators_off"], json!(["o/r"]));
-
-    s.queue(&["o/r#2", "--orchestrator"]);
-    assert_eq!(s.events("orchestrator.started"), 1);
-    let next = s.ok("owner", &["queue", "next"]);
-    assert_eq!(next["orchestrators_off"], json!([]));
+    s.level(Level::Auto);
+    let ledger = Ledger::open(&s.path("ledger.db")).unwrap();
+    let who = Actor {
+        agent: Some("owner".into()),
+        session: Some("owner".into()),
+    };
+    let off = Mutation::Event {
+        kind: EventKind::OrchestratorSwitched,
+        lane_id: None,
+        spec_id: None,
+        payload: serde_json::from_value(json!({"repo": "o/r", "on": false})).unwrap(),
+    };
+    ledger
+        .apply(&who, None, &ledger.now().unwrap(), off)
+        .unwrap();
+    s.add("o/r#1");
+    let did = |ran: Value| -> Vec<String> {
+        let rows = ran.as_array().unwrap().iter();
+        rows.map(|r| r["did"].as_str().unwrap().into()).collect()
+    };
+    assert_eq!(did(s.pass()), ["switched on", "started"]);
+    assert_eq!(did(s.pass()), ["nothing"]);
 }
 
 #[test]
 fn what_queueing_could_not_open_is_in_the_inbox_and_opened_by_the_timer() {
     let s = Setup::new(0);
-    s.ok("owner", &["queue", "add", "o/r#1"]);
-    let failed = s.pass();
-    assert_eq!(failed[0]["did"], "failed", "{failed}");
-    let why = failed[0]["why"].as_str().unwrap();
-    assert!(why.contains("pass --repo <its checkout>"), "{why}");
-    let inbox = s.inbox();
-    assert!(inbox.starts_with("no orchestrator  o/r  "), "{inbox}");
-
-    s.open_in_herdr();
+    s.level(Level::Auto);
     s.set("no-pane", "");
-    assert_eq!(s.did(), "failed");
+    s.queue(&["o/r#1"]);
     let inbox = s.inbox();
     assert!(inbox.starts_with("no orchestrator  o/r  "), "{inbox}");
     s.unset("no-pane");
@@ -1057,17 +1108,49 @@ fn what_queueing_could_not_open_is_in_the_inbox_and_opened_by_the_timer() {
 }
 
 #[test]
+fn the_old_switches_are_refused_with_the_new_command() {
+    let s = Setup::new(0);
+    let (auto, off) = (
+        "`chaperone queue level auto ",
+        "`chaperone queue level off ",
+    );
+    for (args, new) in [
+        (&["queue", "on", "/x"][..], auto),
+        (&["queue", "add", "o/r#1", "--orchestrator"], auto),
+        (&["queue", "off", "o/r"], off),
+        (&["orchestrate", "--repo", "o/r", "--off"], off),
+    ] {
+        let out = s.command("owner", args).output().unwrap();
+        assert_eq!(out.status.code(), Some(2), "{args:?}: {out:?}");
+        let said = String::from_utf8(out.stderr).unwrap();
+        assert!(said.contains(new), "{args:?}: {said}");
+    }
+    assert_eq!(s.events("%"), 0);
+}
+
+#[test]
+fn nothing_but_the_level_switches_a_repo_on() {
+    let s = Setup::new(0);
+    s.level(Level::Watch);
+    s.level(Level::Off);
+    let start = ["draft", "--repo", "o/r", "--start", "a map"];
+    for args in [&["orchestrate", "--repo", "o/r"][..], &start] {
+        let why = s.refused("owner", args);
+        assert!(why.contains("`chaperone queue level watch "), "{why}");
+    }
+    assert_eq!(s.switched().last().unwrap()["on"], false);
+    assert!(s.lines("calls").is_empty());
+}
+
+#[test]
 fn queueing_in_a_second_repo_waits_for_the_first_ones_session() {
     let s = Setup::new(0);
-    s.open_in_herdr();
+    s.level(Level::Auto);
     let starting = s.lock();
     starting.lock().unwrap();
-    s.ok("owner", &["queue", "add", "o/r#1"]);
+    s.add("o/r#1");
     let deadline = Instant::now() + Duration::from_secs(20);
-    while s.switched().is_empty() {
-        assert!(Instant::now() < deadline);
-        std::thread::sleep(Duration::from_millis(10));
-    }
+    std::thread::sleep(Duration::from_millis(300));
     assert_eq!(s.events("orchestrator.started"), 0);
     drop(starting);
     while s.lines("prompts").is_empty() {
@@ -1079,7 +1162,7 @@ fn queueing_in_a_second_repo_waits_for_the_first_ones_session() {
 #[test]
 fn a_draft_starts_a_session_with_the_text_in_its_first_prompt() {
     let s = Setup::new(0);
-    s.open_in_herdr();
+    s.level(Level::Watch);
     let draft = |text: &str| {
         let args = ["draft", "--repo", "o/r", "--start", text];
         s.command("chat", &args).output().unwrap()
@@ -1196,7 +1279,7 @@ fn a_wake_that_fails_costs_the_lane_nothing_and_is_made_good() {
 fn a_repo_switched_off_and_a_session_with_no_work_are_left_alone() {
     let s = Setup::new(1);
     s.on();
-    s.ok("owner", &["orchestrate", "--repo", "o/r", "--off"]);
+    s.ok("owner", &["queue", "level", "off", "o/r"]);
     let calls = s.lines("calls").len();
     s.ask("1", "orchestrator", "scope");
     std::thread::sleep(Duration::from_millis(300));
@@ -1273,10 +1356,9 @@ fn a_session_that_lost_its_names_reaches_no_orchestrator() {
         cmd.env(marker, "1").output().unwrap()
     };
     let orchestrate = ["orchestrate", "--repo", "o/r"];
-    let off = ["orchestrate", "--repo", "o/r", "--off"];
     let draft = ["draft", "--repo", "o/r", "--start", "a map"];
     for marker in ["CHAPERONE_WORK", "CHAPERONE_ORCHESTRATOR"] {
-        for args in [&orchestrate[..], &off, &draft] {
+        for args in [&orchestrate[..], &draft] {
             let out = lost(marker, args);
             let err: Value = serde_json::from_slice(&out.stderr).unwrap();
             assert_eq!(err["error"]["code"], "invalid_input", "{args:?}: {err}");
@@ -1284,20 +1366,11 @@ fn a_session_that_lost_its_names_reaches_no_orchestrator() {
     }
     assert_eq!((s.lines("calls"), s.events("%")), (calls, events));
 
-    s.ok("owner", &off);
-    s.open_in_herdr();
-    let names = ["--actor-agent=a", "--session=s", "--orchestrator"];
+    let level = lost("CHAPERONE_WORK", &["queue", "level", "off", "o/r"]);
+    assert!(!level.status.success());
+    let names = ["--actor-agent=a", "--session=s"];
     let add = [&["queue", "add", "o/r#9"][..], &names].concat();
     assert!(lost("CHAPERONE_WORK", &add).status.success());
-    let deadline = Instant::now() + Duration::from_secs(20);
-    while s.switched().last().unwrap()["on"] != true {
-        assert!(
-            Instant::now() < deadline,
-            "the names given were not passed on"
-        );
-        std::thread::sleep(Duration::from_millis(10));
-    }
-    s.lock().lock().unwrap();
 }
 
 #[test]

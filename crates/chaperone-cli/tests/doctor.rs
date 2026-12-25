@@ -34,7 +34,7 @@ impl Machine {
                 .to_string(),
         );
         m.run(&["migrate"]);
-        m.run(&["queue", "on", repo.to_str().unwrap()]);
+        m.run(&["queue", "level", "auto", repo.to_str().unwrap()]);
         m
     }
 

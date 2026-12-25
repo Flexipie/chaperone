@@ -182,7 +182,7 @@ fn a_checkout_the_queue_knows_names_the_tracker() {
     }
     s.page("1", &[(1, "started", false, 1)], None, json!(60));
     s.set("gh", "#!/bin/sh\nexit 1\n");
-    s.ok(&["queue", "on", dir.to_str().unwrap()]);
+    s.ok(&["queue", "level", "auto", dir.to_str().unwrap()]);
     assert_eq!(s.keys(&[]), ["CORE-1"]);
 }
 
