@@ -94,6 +94,56 @@ const OUTCOMES: [&str; 5] = [
     "unlabelled",
 ];
 
+#[derive(Clone, Default)]
+struct ExtraReviewer {
+    runs: i64,
+    answered: i64,
+    findings: i64,
+    confirmed: i64,
+    dropped: i64,
+    tokens: BTreeMap<String, i64>,
+}
+
+impl ExtraReviewer {
+    fn of(row: &Value) -> ExtraReviewer {
+        let found = row["findings"].as_array().map_or(&[][..], |f| f);
+        let count = |status: &str| found.iter().filter(|f| f["status"] == status).count() as i64;
+        let usage = row["usage"].as_object().into_iter().flatten();
+        ExtraReviewer {
+            runs: 1,
+            answered: i64::from(row["ran"] == true),
+            findings: found.len() as i64,
+            confirmed: count("confirmed"),
+            dropped: count("dropped"),
+            tokens: usage
+                .filter_map(|(k, n)| Some((k.clone(), n.as_i64()?)))
+                .collect(),
+        }
+    }
+
+    fn add(&mut self, other: &ExtraReviewer) {
+        self.runs += other.runs;
+        self.answered += other.answered;
+        self.findings += other.findings;
+        self.confirmed += other.confirmed;
+        self.dropped += other.dropped;
+        for (k, n) in &other.tokens {
+            *self.tokens.entry(k.clone()).or_default() += n;
+        }
+    }
+
+    fn json(&self) -> Value {
+        json!({"runs": self.runs, "answered": self.answered, "findings": self.findings,
+            "confirmed": self.confirmed, "dropped": self.dropped, "tokens": self.tokens})
+    }
+}
+
+fn extra_json(by: &BTreeMap<String, ExtraReviewer>) -> Value {
+    by.iter()
+        .map(|(name, e)| (name.clone(), e.json()))
+        .collect()
+}
+
 /// How a `cases` event says a case was shown.
 const SHOWN: [&str; 4] = ["test", "run", "hand", "missing"];
 
@@ -185,6 +235,7 @@ struct Lane {
     /// The owner's newest `rated` attention's rating.
     rating: Option<String>,
     reviews: Vec<Review>,
+    extra: BTreeMap<String, ExtraReviewer>,
     settled: BTreeMap<(i64, String), Settled>,
 }
 
@@ -518,7 +569,7 @@ impl Lane {
 
     fn json(&self, row: &Row, reviews_known: bool) -> Value {
         let known = |v: Value| if reviews_known { v } else { Value::Null };
-        json!({
+        let mut lane = json!({
             "id": self.id,
             "title": self.title,
             "kind": self.kind,
@@ -569,7 +620,9 @@ impl Lane {
                 "reviews": self.review_sources(),
                 "ready_point": self.ready_point().map(|p| p.0),
             },
-        })
+        });
+        lane["extra_reviewers"] = extra_json(&self.extra);
+        lane
     }
 
     fn fold(&mut self, e: &Ev) {
@@ -677,9 +730,15 @@ impl Lane {
                     time(text("check"), p.get("elapsed_ms"));
                     time(Some("checkout"), p.get("checkout_ms"));
                     let rows = p["lenses"].as_array().into_iter().flatten();
-                    for row in rows.chain(p.get("verifier")) {
+                    let single = ["verifier", crate::extra::CHECK].map(|k| p.get(k));
+                    for row in rows.chain(single.into_iter().flatten()) {
                         time(row["lens"].as_str(), row.get("elapsed_ms"));
                     }
+                }
+                for row in p["extra"].as_array().into_iter().flatten() {
+                    let name = row["reviewer"].as_str().unwrap_or(UNKNOWN);
+                    let sum = self.extra.entry(name.into()).or_default();
+                    sum.add(&ExtraReviewer::of(row));
                 }
                 self.check(e);
             }
@@ -1088,7 +1147,11 @@ fn summarize(lanes: &[Lane], today: f64, scanned: bool) -> Value {
     let mut attention: BTreeMap<&str, i64> = BTreeMap::new();
     let mut waivers: BTreeMap<&str, i64> = BTreeMap::new();
     let mut accepted_without_ref = Vec::new();
+    let mut extra: BTreeMap<String, ExtraReviewer> = BTreeMap::new();
     for l in lanes {
+        for (name, e) in &l.extra {
+            extra.entry(name.clone()).or_default().add(e);
+        }
         for (kind, n) in &l.waivers {
             *waivers.entry(kind).or_default() += n;
         }
@@ -1240,6 +1303,7 @@ fn summarize(lanes: &[Lane], today: f64, scanned: bool) -> Value {
         "over_cap": count(&|l, _| l.planned_size().is_some() && l.over_cap()),
         "measured_per_estimate_median": measured_per_estimate(&planned),
     });
+    cohort["extra_reviewers"] = extra_json(&extra);
     cohort["escapes"] = escapes(false);
     cohort["reverts"] = escapes(true);
     cohort["ratings"] = json!(ratings);

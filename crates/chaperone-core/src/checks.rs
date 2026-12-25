@@ -337,6 +337,8 @@ pub struct LaneFinding {
     pub body_truncated: bool,
     /// `comment`, `rule`, ... as a lean review gives it.
     pub kind: Option<String>,
+    /// Set only when a reviewer of another tool is among those that found it.
+    pub found_by: Option<Vec<String>>,
 }
 
 impl LaneFinding {
@@ -969,6 +971,7 @@ impl Ledger {
             "carried_by",
             "checkout_ms",
             "extra",
+            crate::extra::CHECK,
         ] {
             fields.remove(k);
         }
@@ -1962,6 +1965,10 @@ pub(crate) fn findings_where(
                     (SELECT json_extract(j.value, '$.kind')
                        FROM events e, json_each(e.payload_json, '$.findings') j
                       WHERE e.id = f.check_event_id
+                        AND json_extract(j.value, '$.finding_key') = f.finding_key),
+                    (SELECT json_extract(j.value, '$.found_by')
+                       FROM events e, json_each(e.payload_json, '$.findings') j
+                      WHERE e.id = f.check_event_id
                         AND json_extract(j.value, '$.finding_key') = f.finding_key)
                FROM findings f WHERE lane_id = ?1 AND ({raised}) ORDER BY id",
         blocking()
@@ -1988,6 +1995,9 @@ pub(crate) fn findings_where(
             same_as: r.get(17)?,
             body_truncated: r.get(18)?,
             kind: r.get(19)?,
+            found_by: r
+                .get::<_, Option<String>>(20)?
+                .and_then(|names| serde_json::from_str(&names).ok()),
         })
     })?;
     Ok(rows.collect::<Result<_, _>>()?)

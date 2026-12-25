@@ -26,7 +26,7 @@ use crate::checks::{
     BODY_CHARS, FindingMove, NON_BLOCKING_SEVERITIES, NOTE_CHARS, PLAN_FINDINGS, Recorded,
     RunInput, blocking, findings_where, line_break,
 };
-use crate::extra::{Reviewer, WAIT, beside};
+use crate::extra::{CHECK, Reviewer, WAIT, beside, confirm};
 use crate::git::ChangedFile;
 use crate::ledger::{
     Actor, Checked, Evidence, Finding, Findings, Ledger, LedgerError, Payload, Refusal, owner_held,
@@ -1361,6 +1361,12 @@ struct Rulings {
     rulings: Vec<Ruling>,
 }
 
+pub(crate) fn rulings(answer: Value) -> Result<Vec<Ruling>, String> {
+    let said: Rulings =
+        serde_json::from_value(answer).map_err(|e| format!("not a verifier answer: {e}"))?;
+    Ok(said.rulings)
+}
+
 /// One fresh session that tries to refute every finding of the review
 /// against the code in `dir`, from the same facts as the lenses but not
 /// the goal. One session for all: they share the facts and the checkout,
@@ -1450,10 +1456,9 @@ pub fn verify(
         }}},
     });
     one(p, agents, dir, prompt, &schema, store, |out| {
-        let said: Rulings =
-            serde_json::from_value(out).map_err(|e| format!("not a verifier answer: {e}"))?;
+        let rulings = self::rulings(out)?;
         let mut ruled = BTreeSet::new();
-        for r in &said.rulings {
+        for r in &rulings {
             let fits = match r.verdict.as_str() {
                 "verified" | "refuted" => rulable.contains(r.key.as_str()),
                 "unproven" => provable.contains(r.key.as_str()),
@@ -1475,8 +1480,7 @@ pub fn verify(
                 return Err(format!("not a verifier answer: no why for {:?}", r.key));
             }
         }
-        if let Some(r) = said
-            .rulings
+        if let Some(r) = rulings
             .iter()
             .find(|r| r.same_as.as_ref().is_some_and(|to| ruled.contains(to)))
         {
@@ -1485,7 +1489,7 @@ pub fn verify(
                 r.key, r.same_as
             ));
         }
-        Ok(said.rulings)
+        Ok(rulings)
     })
 }
 
@@ -2751,8 +2755,9 @@ pub fn record(
         input.fields.insert("round".into(), json!(reviews + 1));
     }
     let extras = if reviews == 0 { &plan.extra[..] } else { &[] };
-    let (review, extra) = beside(extras, dir, facts, store, WAIT, || {
-        run(
+    let mut ended = Instant::now();
+    let (review, mut extra) = beside(extras, dir, facts, store, WAIT, || {
+        let review = run(
             &plan.lenses,
             plan.disputes.is_some(),
             !plan.recheck_findings,
@@ -2760,12 +2765,11 @@ pub fn record(
             dir,
             facts,
             store,
-        )
+        );
+        ended = Instant::now();
+        review
     });
     let mut review = review?;
-    if !extra.is_empty() {
-        input.fields.insert("extra".into(), json!(extra));
-    }
     review.skipped.extend(plan.not_needed.iter().cloned());
     let found: Vec<Finding> = review.found().cloned().collect();
     let earlier = owners(plan, earlier(ledger, input.work)?);
@@ -2775,6 +2779,28 @@ pub fn record(
         Some(p) if !idle => Some(verify(p, agents, dir, facts, &found, &earlier, store)?),
         _ => None,
     };
+    if !extra.is_empty() {
+        let (rows, ruled) = (&mut extra, verifier.as_ref());
+        ended += Duration::from_millis(ruled.map_or(0, |v| v.elapsed_ms));
+        let checked = confirm(
+            plan,
+            agents,
+            dir,
+            facts,
+            rows,
+            &mut review,
+            ruled,
+            ended,
+            store,
+        )?;
+        if let Some(l) = checked {
+            if let Err(r) = usage(ledger, actor, input.work, "review", &l)? {
+                return Ok(Err(r));
+            }
+            input.fields.insert(CHECK.into(), l.row());
+        }
+        input.fields.insert("extra".into(), json!(extra));
+    }
     let recorded = match finish(ledger, actor, input, facts, &review, verifier.as_ref())? {
         Ok(recorded) => recorded,
         Err(r) => return Ok(Err(r)),
@@ -3045,7 +3071,9 @@ pub(crate) fn cuts(text: &str, chars: usize) -> bool {
 /// saying whether the body was.
 pub(crate) fn stored(f: &Finding) -> Finding {
     let mut rest = f.rest.clone();
-    rest.insert("body_truncated".into(), json!(cuts(&f.body, BODY_CHARS)));
+    let was_cut = rest.get("body_truncated") == Some(&json!(true));
+    let cut_now = cuts(&f.body, BODY_CHARS);
+    rest.insert("body_truncated".into(), json!(was_cut || cut_now));
     Finding {
         title: cut(&f.title, NOTE_CHARS),
         body: cut(&f.body, BODY_CHARS),
