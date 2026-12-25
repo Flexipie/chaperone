@@ -254,6 +254,40 @@ pub fn needs<'a>(sessions: impl IntoIterator<Item = &'a Planned<'a>>, cli: Cli) 
     on_cli.map(|(_, alone)| alone).reduce(|a, b| a || b)
 }
 
+/// Why no account can take one of `sessions` that only Claude answers, as
+/// `first` and those after it say, and when one can.
+pub fn no_room<'a>(
+    sessions: impl IntoIterator<Item = &'a Planned<'a>>,
+    first: &Agent,
+) -> Option<String> {
+    let claude = |p: &&Planned<'_>| p.runner.cli == Cli::Claude && p.fallback.is_none();
+    let models: BTreeSet<_> = (sessions.into_iter().filter(claude))
+        .map(|p| p.runner.model.as_deref())
+        .collect();
+    models.into_iter().find_map(|model| {
+        let accounts = [first].into_iter().chain(&first.next);
+        let full = accounts.map(|a| Some((name(a), a.no_room(0.0, model)?)));
+        let full = full.collect::<Option<Vec<_>>>()?;
+        let when = full.iter().map(|(_, f)| f.resets_at.as_deref());
+        let when = when
+            .collect::<Option<Vec<_>>>()
+            .and_then(|w| w.into_iter().min());
+        let full: Vec<_> = full
+            .iter()
+            .map(|(n, f)| format!("{n}: {}", f.why))
+            .collect();
+        Some(format!(
+            "{USED_UP} ({}); nothing ran: run it again after {}",
+            full.join("; "),
+            when.unwrap_or("the reset")
+        ))
+    })
+}
+
+fn name(agent: &Agent) -> &str {
+    agent.account.as_deref().unwrap_or(OWN_LOGIN)
+}
+
 /// Each lens's check, runner and minimum diff size, or why the pipeline
 /// cannot run a review: a check is missing, or a Claude runner names no
 /// model (`claude -p` is always given one).
@@ -853,14 +887,14 @@ pub struct Fallback {
     pub account: Option<String>,
 }
 
-/// A session a Claude account could not finish: it was used up.
+/// A Claude account that was used up, before its session (no `run`) or in it.
 #[derive(Debug)]
 pub struct Tried {
     pub account: Option<String>,
     pub model: Option<String>,
     pub error: String,
     pub answer_ref: String,
-    pub run: Run,
+    pub run: Option<Run>,
 }
 
 pub const USED_UP: &str = "every listed Claude account is used up";
@@ -1063,7 +1097,7 @@ pub(crate) fn one<T>(
     };
     tried.append(&mut asked.tried);
     for t in &mut tried {
-        t.answer_ref = store.put(&t.run.raw)?.hash;
+        t.answer_ref = store.put(t.run.as_ref().map_or("", |r| &r.raw))?.hash;
     }
     let (outcome, run) = match asked.answer {
         Ok(a) => (parse(a.output), Some(a.run)),
@@ -1112,8 +1146,8 @@ fn outside_diff(read: &BTreeSet<String>, dir: &Path, files: &[ChangedFile]) -> u
         .count()
 }
 
-/// Asks each Claude account in turn: one used up is asked the same prompt anew
-/// on the next.
+/// Asks each Claude account in turn: with one used up, or without room before
+/// the session, the next is asked the same prompt anew.
 fn ask(r: &Runner, agents: &Agents<'_>, dir: &Path, prompt: &str, schema: &Value) -> Asked {
     let agent = match r.cli {
         Cli::Claude => agents.claude,
@@ -1135,12 +1169,17 @@ fn ask(r: &Runner, agents: &Agents<'_>, dir: &Path, prompt: &str, schema: &Value
     let (mut agent, mut version) = (first, first.version.clone());
     let (mut next, mut tried) = (first.next.iter(), Vec::new());
     let answer = loop {
-        let (said, mut run) = match session(r, agent, dir, prompt, schema) {
-            Err(RunError::UsedUp { said, run, .. }) if !first.next.is_empty() => (said, run),
-            other => break other.map_err(Down::from),
+        let (said, run) = match agent.no_room(0.0, r.model.as_deref()) {
+            Some(full) => (full.why, None),
+            None => match session(r, agent, dir, prompt, schema) {
+                Err(RunError::UsedUp { said, mut run, .. }) if !first.next.is_empty() => {
+                    // Its usage is counted by its session id.
+                    run.session_id.get_or_insert_with(runner::unique);
+                    (said, Some(*run))
+                }
+                other => break other.map_err(Down::from),
+            },
         };
-        // Its usage is counted by its session id.
-        run.session_id.get_or_insert_with(runner::unique);
         let Some(other) = next.next() else {
             let names = tried.iter().map(|t: &Tried| &t.account);
             let names = names.chain([&agent.account]);
@@ -1152,7 +1191,7 @@ fn ask(r: &Runner, agents: &Agents<'_>, dir: &Path, prompt: &str, schema: &Value
                     said.replace(line_break, " ")
                 ),
                 engine: true,
-                run: Some(*run),
+                run,
             });
         };
         tried.push(Tried {
@@ -1160,7 +1199,7 @@ fn ask(r: &Runner, agents: &Agents<'_>, dir: &Path, prompt: &str, schema: &Value
             model: r.model.clone(),
             error: said,
             answer_ref: String::new(),
-            run: *run,
+            run,
         });
         agent = other;
         version = match agent.ask_version(deadline(r)) {
@@ -1168,8 +1207,7 @@ fn ask(r: &Runner, agents: &Agents<'_>, dir: &Path, prompt: &str, schema: &Value
             Err(e) => {
                 version = String::new();
                 let mut down = Down::from(e);
-                let name = agent.account.as_deref().unwrap_or(OWN_LOGIN);
-                down.why = format!("Claude account {name} did not start: {}", down.why);
+                down.why = format!("Claude account {} did not start: {}", name(agent), down.why);
                 break Err(down);
             }
         };
@@ -1235,7 +1273,8 @@ impl<T> Lens<Vec<T>> {
 impl<T> Lens<T> {
     pub fn runs(&self) -> impl Iterator<Item = (Cli, &Option<String>, &Option<String>, &Run)> {
         let tried = self.tried.iter();
-        let tried = tried.map(|t| (Cli::Claude, &t.model, &t.account, &t.run));
+        let tried =
+            tried.filter_map(|t| Some((Cli::Claude, &t.model, &t.account, t.run.as_ref()?)));
         let first = self.fallback.as_ref();
         let first = first.and_then(|f| Some((f.cli, &f.model, &f.account, f.run.as_ref()?)));
         let last = self.run.as_ref();

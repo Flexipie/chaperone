@@ -11,7 +11,8 @@
 //! exit code, after its sleep. A run's `"write": {"-o": "text"}` writes
 //! the text to the path after that flag, as an agent writes its answer to
 //! a file. With no such run it exits 64. A script with `"stdin_bytes": n`
-//! reads only that much of the prompt.
+//! reads only that much of the prompt. `/usage` prints its `"usage"`, and is
+//! no call of the log.
 
 use std::collections::BTreeMap;
 use std::io::{Read, Write};
@@ -25,6 +26,8 @@ use serde_json::json;
 struct Script {
     version: String,
     stdin_bytes: Option<u64>,
+    #[serde(default)]
+    usage: String,
     #[serde(default)]
     runs: Vec<Run>,
 }
@@ -55,6 +58,10 @@ fn main() -> ExitCode {
     };
     if args == ["--version"] {
         println!("{}", script.version);
+        return ExitCode::SUCCESS;
+    }
+    if args.last().is_some_and(|a| a == "/usage") {
+        println!("{}", script.usage);
         return ExitCode::SUCCESS;
     }
     let mut prompt = String::new();

@@ -6,7 +6,7 @@ use std::process::{Command, Output};
 
 use chaperone_core::ledger::{Actor, Ledger};
 use chaperone_core::queue::Level;
-use serde_json::Value;
+use serde_json::{Value, json};
 
 /// Creates and claims the lane of its key, as the real one does.
 const CLAIM: &str = r#"for key; do :; done
@@ -41,6 +41,7 @@ impl Machine {
             assert!(Command::new("git").args(args).status().unwrap().success());
         }
         std::fs::create_dir(m.path("bin")).unwrap();
+        m.claude("cat \"$LOG.usage\"");
         m.spawn(body);
         m.run(&["migrate"]);
         m.run(&["queue", "limit", "9"]);
@@ -69,6 +70,35 @@ impl Machine {
         std::fs::write(self.path("bin/spawn"), script).unwrap();
         let mode = std::fs::Permissions::from_mode(0o755);
         std::fs::set_permissions(self.path("bin/spawn"), mode).unwrap();
+    }
+
+    fn claude(&self, body: &str) {
+        let script = format!("#!/bin/sh\n{body}\n");
+        std::fs::write(self.path("bin/claude"), script).unwrap();
+        let mode = std::fs::Permissions::from_mode(0o755);
+        std::fs::set_permissions(self.path("bin/claude"), mode).unwrap();
+    }
+
+    /// What `/usage` says, read at the next start: earlier readings are made old.
+    fn usage(&self, used: &str) {
+        let week = format!("Current week (all models): {used}% used · resets Jan 11 at 7pm (UTC)");
+        std::fs::write(self.path("log.usage"), week).unwrap();
+        self.age_readings();
+    }
+
+    fn age_readings(&self) {
+        for file in std::fs::read_dir(self.path("claude-usage"))
+            .into_iter()
+            .flatten()
+        {
+            let file = file.unwrap().path();
+            if file.extension().is_some_and(|e| e == "json") {
+                let mut kept: Value =
+                    serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+                kept["tried_at"] = 0.into();
+                std::fs::write(file, kept.to_string()).unwrap();
+            }
+        }
     }
 
     fn command(&self, args: &[&str]) -> Command {
@@ -628,4 +658,101 @@ fn a_session_that_lost_its_names_is_not_the_owner() {
         "the agent is missing: set DAISY_AGENT",
     );
     assert_eq!(m.writers(before), []);
+}
+
+/// Cases lane-98, inbox-line, failed-95 and lane-reset.
+#[test]
+fn a_lane_waits_for_a_claude_account_with_room() {
+    let m = Machine::new(&format!("{CLAIM}{STARTED}"));
+    m.run(&["queue", "add", "o/r#1", "--direct"]);
+    m.run(&["queue", "add", "o/r#2", "--direct"]);
+    m.usage("98");
+    let ran = m.run(&["queue", "run"]);
+    assert_eq!((&ran["started"], &ran["failed"]), (&json!([]), &json!([])));
+    assert_eq!(m.calls(), 0);
+    let waiting = "no Claude account has room for a lane: ";
+    for rows in [
+        &m.run(&["queue", "next"])["waiting"],
+        &m.run(&["queue", "list"])["items"],
+    ] {
+        let why = rows[0]["waiting"].as_str().unwrap();
+        assert!(
+            why.starts_with(waiting) && why.contains("week at 98% used, resets at"),
+            "{why}"
+        );
+    }
+    let inbox = m.inbox();
+    assert_eq!(inbox.len(), 1, "{inbox:?}");
+    assert!(
+        inbox[0].starts_with("account full  Claude account "),
+        "{inbox:?}"
+    );
+    assert!(
+        inbox[0].contains("2 queued item(s) and the check of 0 lane(s) wait"),
+        "{inbox:?}"
+    );
+
+    m.usage("94");
+    m.run(&["queue", "remove", "o/r#2"]);
+    m.spawn("echo '{\"status\":\"none\"}'");
+    m.run(&["queue", "run"]);
+    assert_eq!(m.calls(), 1, "under 95% it starts");
+    assert!(m.inbox().is_empty());
+
+    m.usage("95");
+    m.run(&["queue", "next"]);
+    std::fs::remove_file(m.path("log.usage")).unwrap();
+    m.age_readings();
+    let why = m.run(&["queue", "next"])["waiting"][0]["waiting"].to_string();
+    assert!(why.contains("cannot be read now"), "{why}");
+
+    m.usage("1");
+    m.spawn(&format!("{CLAIM}{STARTED}"));
+    assert_eq!(m.run(&["queue", "run"])["started"][0]["key"], "o/r#1");
+}
+
+/// Case two-logins. An item of another agent waits for no Claude account.
+#[test]
+fn a_lane_goes_to_the_listed_account_with_room() {
+    let m = Machine::new("echo '{\"status\":\"none\"}'");
+    std::fs::create_dir(m.path("two")).unwrap();
+    let two = m.path("two").display().to_string();
+    let list = |more: &str| {
+        let list = format!(
+            "machine = 'm'\n{more}[[account]]\ntool = 'claude'\nname = 'work'\n\
+             [[account]]\ntool = 'claude'\nname = 'personal'\nconfig_dir = '{two}'\n"
+        );
+        std::fs::write(m.path("plans.toml"), list).unwrap();
+    };
+    list("");
+    m.claude(
+        "used=98; [ -n \"$CLAUDE_CONFIG_DIR\" ] && used=$(cat \"$LOG.two\")\n\
+         echo \"Current week (all models): $used% used\"",
+    );
+    let set = |used: &str| {
+        std::fs::write(m.path("log.two"), used).unwrap();
+        m.age_readings();
+    };
+    set("10");
+    m.run(&["queue", "add", "o/r#1", "--direct"]);
+    m.run(&["queue", "run"]);
+    let log = || std::fs::read_to_string(m.path("log")).unwrap();
+    assert!(
+        log().trim_end().ends_with("--account personal o/r#1"),
+        "{}",
+        log()
+    );
+
+    set("98");
+    m.run(&["queue", "add", "o/r#2", "--direct", "--agent", "codex"]);
+    m.run(&["queue", "run"]);
+    assert!(
+        log().trim_end().ends_with("--agent codex o/r#2"),
+        "{}",
+        log()
+    );
+
+    list("claude_limit = 0\n");
+    let refused = m.command(&["queue", "next"]).output().unwrap();
+    assert!(String::from_utf8_lossy(&refused.stderr).contains("claude_limit is a percent"));
 }

@@ -3415,6 +3415,111 @@ fn a_lane_stops_when_every_account_is_used_up() {
     );
 }
 
+fn uses(lane: &Lane, account: &str, used: u8) {
+    let path = lane.dir.path().join(format!("bin/{account}.json"));
+    let mut script: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    script["usage"] = json!(format!(
+        "Current week (all models): {used}% used · resets Jan 11 at 7pm (UTC)"
+    ));
+    std::fs::write(path, script.to_string()).unwrap();
+}
+
+/// Case review-moves.
+#[test]
+fn a_review_starts_no_session_on_an_account_at_the_limit() {
+    let (lane, list) = listed(&[("one", answers("s1")), ("two", answers("s2"))]);
+    uses(&lane, "one", 98);
+    uses(&lane, "two", 97);
+    let env = [("CHAPERONE_CLAUDE_ACCOUNTS", list.as_str())];
+    let (code, out) = lane.run_env("lane", &REVIEW, &env);
+    assert_eq!(code, 0, "{out}");
+    let ran = (calls(&lane, "one").len(), calls(&lane, "two").len());
+    assert_eq!(ran, (0, 1));
+    let row = &lane.review()["lenses"][0];
+    assert_eq!((&row["bin"], &row["ran"]), (&json!("two"), &json!(true)));
+    assert_eq!(row["used_up"][0]["account"], "one");
+    assert_eq!(spent_on(&lane), json!([["two", "s2", null]]));
+}
+
+/// Cases all-full and setting.
+#[test]
+fn a_review_waits_when_no_account_has_room_and_records_no_result() {
+    let (lane, list) = listed(&[("one", answers("s1")), ("two", answers("s2"))]);
+    uses(&lane, "one", 90);
+    uses(&lane, "two", 98);
+    let limit = lane.db.with_file_name("plans.toml");
+    std::fs::write(&limit, "machine = 'm'\nclaude_limit = 90\n").unwrap();
+    let env = [("CHAPERONE_CLAUDE_ACCOUNTS", list.as_str())];
+    let verify = || lane.run_env("lane", &["verify", "--work", "1"], &env).1;
+    let out = verify();
+    assert_eq!(out["stopped"]["check"], "review");
+    let why = out["stopped"]["why"].as_str().unwrap();
+    for part in [
+        "every listed Claude account is used up (one: week at 90% used, resets at ",
+        "; two: week at 98% used, ",
+        "nothing ran: run it again after 20",
+    ] {
+        assert!(why.contains(part), "{part}: {why}");
+    }
+    let reviews = "kind = 'check.finished' AND payload_json->>'check' = 'review'";
+    assert_eq!(lane.events(reviews), 0);
+    let inbox = Command::new(BIN)
+        .arg("--db")
+        .arg(&lane.db)
+        .arg("inbox")
+        .env("CHAPERONE_SLOT_DIR", lane.dir.path().join("slots"))
+        .output()
+        .unwrap();
+    let inbox = String::from_utf8(inbox.stdout).unwrap();
+    let rows: Vec<&str> = inbox
+        .lines()
+        .filter(|l| !l.contains("looked after"))
+        .collect();
+    assert_eq!(rows.len(), 2, "{inbox}");
+    for (row, name) in rows.iter().zip(["one", "two"]) {
+        let starts = format!("account full  Claude account {name}  week at ");
+        assert!(row.starts_with(&starts), "{inbox}");
+        assert!(row.contains("the check of 1 lane(s) wait"), "{inbox}");
+    }
+
+    std::fs::remove_file(limit).unwrap();
+    assert_ne!(verify()["stopped"]["check"], "review");
+    assert_eq!(calls(&lane, "one").len(), 1);
+}
+
+/// Case fills-mid-review: the verifier's session finds the account full.
+#[test]
+fn an_account_that_fills_during_a_review_gets_no_more_sessions() {
+    let risk = json!({"findings": [{"severity": "risk", "title": "r", "body": "b",
+        "path": "lib.rs", "line": null}]});
+    let lane = lane(claude(risk, json!([])));
+    lane.answer("lane", "accept");
+    lane.smoke();
+    let bin = lane.dir.path().join("bin");
+    std::fs::rename(bin.join("claude"), bin.join("agent")).unwrap();
+    std::fs::rename(bin.join("claude.json"), bin.join("agent.json")).unwrap();
+    // Each session makes the reading old, and the next one says 98%.
+    let wrapper = format!(
+        "#!/bin/sh\ncd {root}\nfor a; do :; done\n\
+         if [ \"$a\" = /usage ]; then\n\
+         used=$(cat used 2>/dev/null || echo 10)\n\
+         echo \"Current week (all models): $used% used\"; exit\nfi\n\
+         [ \"$a\" = --version ] && exec bin/agent --version\n\
+         echo 98 > used\nsed -i.bak 's/\"tried_at\":[0-9]*/\"tried_at\":0/' {home}/claude-usage/*.json\n\
+         exec bin/agent \"$@\"\n",
+        root = lane.dir.path().display(),
+        home = lane.db.parent().unwrap().display(),
+    );
+    std::fs::write(bin.join("claude"), wrapper).unwrap();
+    let mode = std::os::unix::fs::PermissionsExt::from_mode(0o755);
+    std::fs::set_permissions(bin.join("claude"), mode).unwrap();
+    let (_, out) = lane.run_env("lane", &["verify", "--work", "1"], &[]);
+    let review = lane.review();
+    assert_eq!(review["complete"], false, "{out}");
+    let error = review["verifier"]["error"].as_str().unwrap();
+    assert!(error.contains("week at 98% used"), "{error}");
+}
+
 /// The texts are of code.claude.com/docs/en/errors, "Usage limits".
 #[test]
 fn no_other_failure_moves_a_review() {

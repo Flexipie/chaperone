@@ -36,6 +36,7 @@ impl Setup {
         let d = s.dir.path().display().to_string();
         s.script("herdr", "exit 1");
         s.script("gh", "exit 1");
+        s.script("claude", "exit 1");
         let ssh = format!(
             "echo \"$*\" >> {d}/calls\n[ -e {d}/down ] && {{ echo 'no route' >&2; exit 255; }}
              while [ -e {d}/hang ]; do sleep 0.1; done

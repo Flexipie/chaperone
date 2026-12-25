@@ -31,6 +31,7 @@ use crate::issues;
 use crate::lanes::herdr_agents;
 use crate::machines::Machines;
 use crate::output::{CliError, ErrorBody, Outcome};
+use crate::plans::no_orchestrator;
 use crate::queue::Others;
 use crate::timer;
 use crate::tui::{age, orchestrator_agent, owner_asks, tell_orchestrator};
@@ -877,7 +878,7 @@ pub fn tend(
         let name = agent_name(&o.repo);
         let agent = agents.iter().find(|a| a["name"] == name.as_str());
         let status = agent.map(|a| a["agent_status"].as_str().unwrap_or("unknown"));
-        match tend_one(ledger, actor, o, (status, &agents), by_hand, others) {
+        match tend_one(ledger, db, actor, o, (status, &agents), by_hand, others) {
             Ok((did, why)) => json!({ "repo": o.repo, "did": did, "why": why }),
             Err(e) => {
                 json!({ "repo": o.repo, "did": "failed", "why": ErrorBody::from_cli(&e).message })
@@ -889,6 +890,7 @@ pub fn tend(
 
 fn tend_one(
     ledger: &Ledger,
+    db: &Path,
     actor: &Actor,
     o: &Orchestrator,
     (status, agents): (Option<&str>, &[Value]),
@@ -922,6 +924,9 @@ fn tend_one(
         if o.starts_too_often() {
             let why = format!("{why}, but {} were started in the last hour", o.starts);
             return Ok(("waiting", why));
+        }
+        if let Some(full) = no_orchestrator(db)? {
+            return Ok(("waiting", format!("{why}, but {full}")));
         }
         start_session(ledger, actor, o, why, &first_prompt(&o.repo), open)?;
         return Ok(("started", why.into()));
@@ -1038,6 +1043,9 @@ pub fn start_with(
             "{} orchestrators of {repo} were started in the last hour, the most it gets",
             o.starts
         )));
+    }
+    if let Some(full) = no_orchestrator(db)? {
+        return Err(refuse(full));
     }
     let open = read(ledger, &repo, &Others::default(), None)?.judge;
     // No slash command: claude may take a long paste for text alone.

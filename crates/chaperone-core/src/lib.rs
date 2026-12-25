@@ -22,6 +22,7 @@ pub mod questions;
 pub mod queue;
 pub mod review;
 pub mod risk;
+pub mod room;
 pub mod runner;
 pub mod slot;
 pub mod spec;
