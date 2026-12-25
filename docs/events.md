@@ -403,9 +403,9 @@ the item as it was queued then. The write refuses it from an orchestrator.
 | Kind | Command | Payload |
 | --- | --- | --- |
 | `orchestrator.switched` | `orchestrate`, `queue run`, `draft --start` | `repo`, `on`; when on also `path` (its checkout) and `max_context` (tokens) |
-| `orchestrator.started` | `orchestrate`, `queue run`, `draft --start` | `repo`, `session` (the new one), `replaces` (the session that held the lease, or null), `why` |
-| `orchestrator.woken` | `orchestrate`, `queue run`, `draft --start` | `repo`, `session`, `told` (the ids open when it was prompted) |
-| `orchestrator.ended` | `orchestrate`, `queue run`, `hook stop` | `repo`, `session`, `why` (the repo has no work, or the context passed `max_context`) |
+| `orchestrator.started` | `orchestrate`, `queue run`, `wake-orchestrator`, `draft --start` | `repo`, `session` (the new one), `replaces` (the session that held the lease, or null), `why` |
+| `orchestrator.woken` | `orchestrate`, `queue run`, `wake-orchestrator`, `draft --start` | `repo`, `session`, `told` (the ids open when it was prompted) |
+| `orchestrator.ended` | `orchestrate`, `queue run`, `wake-orchestrator`, `hook stop`, `hook stop-failure` | `repo`, `session`, `why` (the repo has no work, or the context passed `max_context`) |
 | `orchestrator.decided` | `decide` | `repo`, `session`, `about` (the id `brief` shows), `why`, `order` (the queued keys put first, or empty) |
 
 The one orchestrator session of each repo (#491, migration 0010, ledger v10). `lane_id` and

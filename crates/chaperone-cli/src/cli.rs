@@ -137,6 +137,12 @@ pub enum Cmd {
         #[arg(last = true)]
         args: Vec<String>,
     },
+    #[command(hide = true)]
+    WakeOrchestrator {
+        repo: String,
+        #[arg(long)]
+        turn_ended: bool,
+    },
     /// Answer a question once (another answer is a conflict that shows the
     /// first; the same one again prompts a lane that has not read it), then
     /// prompt the lane through herdr when its agent is idle;
@@ -409,7 +415,7 @@ pub enum Cmd {
     /// envelope. Nothing outside a lane on a schema 2 pipeline, but in the
     /// session `orchestrate` starts ($CHAPERONE_ORCHESTRATOR): `pre-bash`
     /// there denies a merge by gh, and `stop` ends its lease past the
-    /// context limit. The plugin's shim keeps every failure silent
+    /// context limit and wakes it. The plugin's shim keeps every failure silent
     Hook { event: HookEvent },
 }
 
@@ -419,7 +425,8 @@ pub enum HookEvent {
     SessionStart,
     /// Deny `gh pr merge` and `chaperone work ready --yes`
     PreBash,
-    /// Block a stop once the branch moved past the lane's ready handoff
+    /// Block a stop once the branch moved past the lane's ready handoff, or
+    /// while the lane needs someone it has not asked
     Stop,
     /// Record the API error the turn stopped on, once per error kind, and a
     /// `rate_limit` stop's Claude session id; after `server_error`, prompt the
@@ -564,6 +571,7 @@ impl Cmd {
             Cmd::Ask(_) => Some("ask"),
             Cmd::Answer { .. } => Some("answer"),
             Cmd::Orchestrate { .. } => Some("orchestrate"),
+            Cmd::WakeOrchestrator { .. } => Some("wake-orchestrator"),
             Cmd::Decide { .. } => Some("decide"),
             Cmd::Draft { .. } => Some("draft"),
             Cmd::Inbox { .. } | Cmd::Brief { .. } | Cmd::Issues { .. } => None,

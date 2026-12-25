@@ -10,7 +10,7 @@ any moment and has only the ledger: a decision that is not recorded did not happ
 one before you start on the next. Your agent and session are set in the environment; never pass others.
 
 `chaperone brief --repo <repo>` is the whole state. Run it now, judge each line under "To judge",
-then end your turn. A prompt `Chaperone (wake)` brings the next ones. Never poll, sleep, watch or
+then end your turn. A prompt `Chaperone (wake)` brings the next ones, also what came up during your turn. Never poll, sleep, watch or
 start a monitor. You write no code, touch no worktree, start no lane (`queue run` does).
 "On other machines" is there so you know that work: never judge it, and "not read" does not mean none.
 

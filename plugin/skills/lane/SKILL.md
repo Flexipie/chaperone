@@ -300,7 +300,8 @@ chaperone ask --work $2 --to owner --reason <question.id> "<the question, readab
 a list of topics, and an `--option` for each answer there is to choose from.
 
 A question that waits on an act of the owner's names the exact command they run. `chaperone
-inbox` lists it by its `event_id`; never write it as `needs you:` text. While some part is not
+inbox` lists it by its `event_id`; never write it as `needs you:` text: the stop hook sends a lane back that
+needs someone and has no question open. While some part is not
 blocked, hand off `active`: `open_questions` one line each, `<question> (blocks: <part>)`;
 `blockers` one line per part, `blocked on question <event_id>: <part>` or `parked: <part>, <why
 it waits>`; `next_action` `question <event_id> open; meanwhile: <what you build>`. Keep building

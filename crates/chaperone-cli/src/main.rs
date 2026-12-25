@@ -214,7 +214,7 @@ fn run(cli: Cli, text: bool, meta: &mut Meta) -> Result<Outcome, CliError> {
         Cmd::Jobs(cmd) => checks::jobs(&Ledger::open(&path)?, cmd),
         Cmd::Usage(cmd) => checks::usage(&Ledger::open(&path)?, cmd),
         Cmd::Attention(cmd) => checks::attention(&Ledger::open(&path)?, cmd),
-        Cmd::Ask(args) => inbox::ask(&Ledger::open(&path)?, args),
+        Cmd::Ask(args) => inbox::ask(&Ledger::open(&path)?, &path, args),
         Cmd::Inbox { json, live } => {
             let machines = Machines::load(&path)?;
             inbox::inbox(&Ledger::open(&path)?, &path, &machines, json, live, meta)
@@ -231,6 +231,11 @@ fn run(cli: Cli, text: bool, meta: &mut Meta) -> Result<Outcome, CliError> {
         }
         Cmd::RereadMachines { view, args } => {
             Machines::load(&path)?.reread(&view, &args);
+            Ok(Outcome::Written)
+        }
+        Cmd::WakeOrchestrator { repo, turn_ended } => {
+            let machines = Machines::load(&path)?;
+            orchestrate::wake_now(&Ledger::open(&path)?, &path, &machines, &repo, turn_ended)?;
             Ok(Outcome::Written)
         }
         Cmd::Brief { repo, json } => {
