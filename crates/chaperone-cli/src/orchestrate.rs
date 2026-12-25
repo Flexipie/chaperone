@@ -164,17 +164,23 @@ fn read(ledger: &Ledger, repo: &str, others: &Others) -> Result<Brief, CliError>
                 .handoff
                 .as_ref()
                 .and_then(|h| h.handoff.commit.as_deref());
-            let risk = ledger.risk(w.id, handed.unwrap_or_default())?;
-            let merges = match risk.tier > risk.orchestrator {
-                true => "only the owner merges it",
-                false => "yours to merge",
+            let (pr, handed) = (w.pr_ref.as_deref(), handed.unwrap_or_default());
+            let risk = ledger.risk(w.id, handed)?;
+            let theirs = risk.tier > risk.orchestrator;
+            let approved = theirs && ledger.who_merges(w.id, pr, handed)?.by == "orchestrator";
+            let merges = match (theirs, approved) {
+                (_, true) => "the owner approved it: yours to merge",
+                (true, _) => "only the owner merges it",
+                _ => "yours to merge",
             };
             let why = format!(
                 "{}  {} risk, {merges}",
-                w.pr_ref.as_deref().unwrap_or("no PR"),
+                pr.unwrap_or("no PR"),
                 risk.tier.name()
             );
-            let mut id = format!("ready:{}:{}", w.id, w.updated_at);
+            // Approved, it is another thing to judge than the one passed to the owner.
+            let mark = if approved { ":approved" } else { "" };
+            let mut id = format!("ready:{}:{}{mark}", w.id, w.updated_at);
             let waits = orders.iter().any(|o| o.then.0 == w.id);
             let mut since = w.updated_at.clone();
             while !waits && let Some(released) = ledger.orchestrator_released(&id)? {
@@ -214,16 +220,21 @@ fn read(ledger: &Ledger, repo: &str, others: &Others) -> Result<Brief, CliError>
         queued.push(format!("{}{label}  {waiting}", item.key));
     }
     let limit = |n: Option<&u32>| n.map_or("not set".into(), u32::to_string);
+    let counts = |of: Option<&str>| {
+        let n = queue.lanes(of);
+        let (working, waiting) = (n.working, n.waiting_for_merge);
+        format!("working: {working}, waiting for a merge: {waiting}")
+    };
     let mut limits = vec![
         format!(
-            "lanes at once on this machine: {}, running: {}",
+            "lanes at once on this machine: {}, {}",
             limit(queue.limits.machine.as_ref()),
-            queue.running.len()
+            counts(None)
         ),
         format!(
-            "lanes at once in this repo: {}, running: {}",
+            "lanes at once in this repo: {}, {}",
             limit(queue.limits.repos.get(&repo.to_lowercase())),
-            ids.len()
+            counts(Some(repo))
         ),
     ];
     limits.push(match queue.repos.get(&repo.to_lowercase()) {

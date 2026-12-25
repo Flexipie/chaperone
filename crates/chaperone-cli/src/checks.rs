@@ -1176,6 +1176,11 @@ pub(crate) fn request_reviewers(wt: &Path, pr: &str) -> Result<Vec<String>, Stri
     Ok(reviewers)
 }
 
+/// Only once the caller has checked that the owner asks.
+pub fn approve(ledger: &Ledger, work: i64, head: Option<&str>) -> Result<Outcome, CliError> {
+    one(ledger.merge_approve(work, head)??)
+}
+
 /// `merge`: [`merge::merge`] of the lane's PR, then its `rating`.
 /// For an orchestrator the diff is measured first, so a `[risk]` the base
 /// changed since the lane was verified holds; the same one replays.
@@ -1210,7 +1215,7 @@ pub fn merge(
         {
             return Err(refuse(format!(
                 "the lane's branch is at {tip}, past its handoff's {handed}, so its risk cannot be \
-                 measured: only the owner merges it"
+                 measured: only the owner merges it, with `chaperone merge --work {work}`"
             )));
         }
     }

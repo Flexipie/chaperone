@@ -10,6 +10,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use chaperone_core::cursor::Page;
 use chaperone_core::ledger::{Ledger, LedgerError, Refusal, SCHEMA_VERSION};
+use chaperone_core::queue::LaneCounts;
 use serde::Serialize;
 use serde::ser::{Error as _, SerializeSeq, Serializer};
 use serde_json::{Value, json};
@@ -39,6 +40,9 @@ pub struct Meta {
     pub dry_run: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub page: Option<PageMeta>,
+    /// `queue list`'s, of this machine.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub lanes: Option<LaneCounts>,
 }
 
 impl Default for Meta {
@@ -49,6 +53,7 @@ impl Default for Meta {
             source_freshness: None,
             dry_run: None,
             page: None,
+            lanes: None,
         }
     }
 }

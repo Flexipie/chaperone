@@ -210,6 +210,7 @@ fn help_matches_snapshots() {
         (&["pr"], include_str!("snapshots/pr.txt")),
         (&["pr", "open"], include_str!("snapshots/pr-open.txt")),
         (&["merge"], include_str!("snapshots/merge.txt")),
+        (&["approve"], include_str!("snapshots/approve.txt")),
         (&["pipeline"], include_str!("snapshots/pipeline.txt")),
         (
             &["pipeline", "current"],

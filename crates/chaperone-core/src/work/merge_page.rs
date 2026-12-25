@@ -174,7 +174,7 @@ pub(super) fn merge_page(
     }
     Ok(MergePage {
         pr: item.pr_ref.clone(),
-        merges: ledger.risk(item.id, at)?.merges(),
+        merges: ledger.who_merges(item.id, item.pr_ref.as_deref(), at)?,
         head,
         sections,
     })

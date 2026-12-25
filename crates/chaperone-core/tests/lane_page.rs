@@ -184,6 +184,21 @@ fn the_step_is_what_the_ledger_recorded() {
     drop(dir);
 }
 
+/// The owner's approval is of one PR at one commit.
+#[test]
+fn an_approval_lets_the_orchestrator_merge_that_commit_only() {
+    let (_dir, _, ledger) = common::ledger();
+    let id = lane(&ledger, "o/r", Some(PRE), Some(OLD));
+    let (pr, sha) = (format!("o/r#{id}"), "a".repeat(40));
+    let by = |pr: &str, head: &str| ledger.who_merges(id, Some(pr), head).unwrap().by;
+    assert_eq!(by(&pr, &sha), "owner");
+    let approval = json!({"pr": pr, "head_sha": sha});
+    event(&ledger, "2", id, OLD, EventKind::MergeApproved, approval);
+    assert_eq!(by(&pr, &sha), "orchestrator");
+    assert_eq!(by(&pr, &"b".repeat(40)), "owner");
+    assert_eq!(by("o/r#77", &sha), "owner");
+}
+
 fn rev_parse(dir: &Path, rev: &str) -> String {
     let out = Command::new("git")
         .arg("-C")

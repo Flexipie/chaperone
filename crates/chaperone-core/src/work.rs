@@ -1422,11 +1422,11 @@ fn action(kind: EventKind, carries_handoff: bool) -> Option<&'static str> {
         PhaseEntered if carries_handoff => "handoff",
         PhaseEntered => "update",
         SpecCreated | SpecRevised | SpecApproved | GateDenied | CheckRequested | CheckFinished
-        | FindingUpdated | UsageReported | PrMerged | EscapeRecorded | AttentionRecorded
-        | DossierNoted | BacklogPrioritised | QueueAdded | QueueMoved | QueueRemoved
-        | QueueLimited | QueueSwitched | QueueStarted | QueueFailed | QueueMarked
-        | OrchestratorSwitched | OrchestratorStarted | OrchestratorWoken | OrchestratorEnded
-        | OrchestratorDecided => {
+        | FindingUpdated | UsageReported | PrMerged | MergeApproved | EscapeRecorded
+        | AttentionRecorded | DossierNoted | BacklogPrioritised | QueueAdded | QueueMoved
+        | QueueRemoved | QueueLimited | QueueSwitched | QueueStarted | QueueFailed
+        | QueueMarked | OrchestratorSwitched | OrchestratorStarted | OrchestratorWoken
+        | OrchestratorEnded | OrchestratorDecided => {
             return None;
         }
     })

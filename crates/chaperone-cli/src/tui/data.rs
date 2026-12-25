@@ -17,7 +17,7 @@ use chaperone_core::queue::QueueAdd;
 use chaperone_core::work::LaneStory;
 use serde_json::{Value, json};
 
-use crate::cli::ActorArgs;
+use crate::cli::{ActorArgs, approves};
 use crate::machines::{INBOX, LANES, Machines, QUEUE, View};
 use crate::output::{CliError, ErrorBody, Outcome};
 use crate::queue::Others;
@@ -275,6 +275,11 @@ pub enum Job {
         work: i64,
         head: String,
     },
+    Approve {
+        machine: Option<String>,
+        work: i64,
+        head: String,
+    },
     Jump {
         pane: Option<String>,
         workspace: String,
@@ -342,7 +347,8 @@ impl Job {
                 work,
                 head,
             } => {
-                let (ledger, actor) = (open("merge")?, who()?);
+                let ledger = open("merge")?;
+                let (actor, by) = owner.merges(None).map_err(|e| said(e.into()))?;
                 let machines = Machines::load(db).map_err(said)?;
                 let (out, on) = match machines.remote(machine.as_deref()).map_err(said)? {
                     Some(remote) => {
@@ -353,8 +359,9 @@ impl Job {
                         (out, format!(" on {}", machine.unwrap_or_default()))
                     }
                     None => {
+                        let by = by.as_deref();
                         let out =
-                            checks::merge(&ledger, db, work, Some(head), None, None, None, &actor);
+                            checks::merge(&ledger, db, work, Some(head), None, None, by, &actor);
                         (one(out.map_err(said)?), String::new())
                     }
                 };
@@ -369,6 +376,32 @@ impl Job {
                     said += &format!(", but its processes may still run: {why}");
                 }
                 Ok(said)
+            }
+            Job::Approve {
+                machine,
+                work,
+                head,
+            } => {
+                let ledger = open("approve")?;
+                approves(work).map_err(|e| said(e.into()))?;
+                let machines = Machines::load(db).map_err(said)?;
+                let on = match machines.remote(machine.as_deref()).map_err(said)? {
+                    Some(remote) => {
+                        let args = ["approve".into(), format!("--work={work}")];
+                        let args = [&args[..], &[format!("--head={head}")]].concat();
+                        remote.write(&args).map_err(said)?;
+                        reread(&machines, &[LANES]);
+                        format!(" on {}", machine.unwrap_or_default())
+                    }
+                    None => {
+                        checks::approve(&ledger, work, Some(&head)).map_err(said)?;
+                        String::new()
+                    }
+                };
+                Ok(format!(
+                    "Approved {}{on}: the repo's orchestrator, if it has one on, merges it once its checks pass",
+                    short(&head)
+                ))
             }
             Job::Jump { pane, workspace } => {
                 let args = match &pane {

@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 use super::app::{Act, App, Dialog, Step, Tab};
 use super::data::{Job, Read, Snapshot, snapshot, tell_orchestrator};
 use super::view;
-use crate::cli::ActorArgs;
+use crate::cli::{ActorArgs, SESSION_MARKERS};
 use crate::issues::ISSUES;
 use crate::machines::Machines;
 
@@ -294,6 +294,72 @@ fn a_merge_needs_its_confirm_key_and_names_the_commit_shown() {
         head: "abc1234def".into(),
     };
     assert_eq!(press(&mut app, KeyCode::Char('y')), Some(merge));
+}
+
+/// (case ui-approve)
+#[test]
+fn a_in_the_merge_dialog_approves_the_commit_shown() {
+    let name = "tui::tests::a_in_the_merge_dialog_approves_the_commit_shown";
+    if std::env::var_os("CHAPERONE_TEST_APPROVE").is_none() {
+        let mut again = std::process::Command::new(std::env::current_exe().unwrap());
+        again.args(["--exact", name]);
+        again.env("CHAPERONE_TEST_APPROVE", "1");
+        for var in ["DAISY_AGENT", "DAISY_SESSION"]
+            .into_iter()
+            .chain(SESSION_MARKERS)
+        {
+            again.env_remove(var);
+        }
+        let out = again.output().unwrap();
+        assert!(out.status.success(), "{out:?}");
+        return;
+    }
+    let head = "a".repeat(40);
+    let mut held = lane(1, "t", "idle");
+    held["handoff"] = json!({"handoff": {"commit": head}});
+    let mut app = app(vec![ready(1)], vec![held]);
+    press(&mut app, KeyCode::Char('m'));
+    assert!(
+        screen(&mut app, 80, 24)
+            .join("")
+            .contains("a let the orchestrator merge")
+    );
+    let job = press(&mut app, KeyCode::Char('a')).unwrap();
+    let approve = || Job::Approve {
+        machine: None,
+        work: 1,
+        head: head.clone(),
+    };
+    assert_eq!(job, approve());
+    assert_eq!(press(&mut app, KeyCode::Char('a')), None, "it is under way");
+
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("ledger.db");
+    let ledger = Ledger::open_and_migrate(&db).unwrap();
+    let me = Actor {
+        agent: Some("lane".into()),
+        session: Some("s".into()),
+    };
+    let new = CreateInput {
+        title: "t".into(),
+        kind: "code".into(),
+        pr_flow: "pr".into(),
+        ..CreateInput::default()
+    };
+    ledger.work_create(&me, &new, None, false).unwrap().unwrap();
+    let claim = ClaimInput::default();
+    let claimed = ledger.work_claim(&me, 1, &claim, None, false);
+    claimed.unwrap().unwrap();
+    let handoff = json!({"summary": "s", "commit": head, "pull_request": "o/r#9"});
+    let handoff = serde_json::from_value(handoff).unwrap();
+    let handed = ledger.work_handoff(&me, 1, &handoff, None, None, false);
+    handed.unwrap().unwrap();
+
+    let approved = || ledger.merge_approved(1, "o/r#9", &head).unwrap();
+    let refused = approve().run(&db, &owner(), true).unwrap_err();
+    assert!(refused.contains("approve") && !approved(), "{refused}");
+    let said = job.run(&db, &ActorArgs::default(), false).unwrap();
+    assert!(said.contains("Approved aaaaaaa") && approved(), "{said}");
 }
 
 /// The terminal's answer comes as keys, and `r` and `g` are keys here too.
@@ -1373,4 +1439,30 @@ fn quitting_prints_which_issues_of_a_send_were_refused() {
         writes,
         rx,
     });
+}
+
+#[test]
+fn the_queue_says_how_many_lanes_work_and_how_many_wait_for_a_merge() {
+    let line = |waits: &[Value]| {
+        let mut app = queue(vec![], 0);
+        let mut data = rows(vec![], vec![]);
+        let lane = |w: &Value| json!({"repo": "o/r", "waits_for_merge": w});
+        data.state["running"] = waits.iter().map(lane).collect();
+        data.state["limits"]["repos"] = json!({"o/r": 2});
+        app.load(Ok(data));
+        let shown = screen(&mut app, 120, 24);
+        let line = shown.iter().find(|l| l.contains("of 4 lanes"));
+        line.unwrap().trim().to_string()
+    };
+    let shown = line(&[json!(true), json!(true), json!(false)]);
+    assert!(
+        shown.contains("1 of 4 lanes working, 2 waiting for a merge"),
+        "{shown}"
+    );
+    assert!(shown.contains("r 1 of 2"), "{shown}");
+    let older = line(&[Value::Null, Value::Null]);
+    assert!(
+        older.contains("2 of 4 lanes working") && !older.contains("merge"),
+        "{older}"
+    );
 }

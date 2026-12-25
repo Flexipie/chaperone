@@ -1,4 +1,4 @@
-Every item in order, each with its `stage` (`planning`, `question` while one waits for its answer, `ready`) and why it is `waiting` (null: it may start). The other machines' as `inbox` shows them
+Every item in order, each with its `stage` (`planning`, `question` while one waits for its answer, `ready`) and why it is `waiting` (null: it may start). The other machines' as `inbox` shows them. `meta.lanes` is how many lanes of this machine work and how many wait for a merge
 
 Usage: chaperone queue list [OPTIONS]
 
