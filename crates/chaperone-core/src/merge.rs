@@ -60,7 +60,8 @@ pub fn merged_input(work: i64, pr: &str, head: String, v: &Value) -> MergedInput
 /// (default: the lane's handoff head), once the ledger and GitHub both
 /// still hold it; a PR already merged at that head is only recorded.
 /// `by` is who the caller says it acts as: an orchestrator does not merge
-/// above the repo's tier ([`crate::risk`]) or before CI has passed.
+/// above the repo's tier ([`crate::risk`]) without the owner's approval of
+/// that commit, or before CI has passed.
 /// `from` names the caller in the done handoff and the prompt; `herdr`
 /// is the CLI the prompt goes through, `held` the caller's own refusal of an
 /// open PR. `Ok(Err(why))` is a refusal,
@@ -102,11 +103,13 @@ pub fn merge(
     let doc = item.pipeline_id.as_deref().and_then(crate::pipeline::by_id);
     let yes = doc.is_some_and(|d| d.holds("verdict_is_yes", &facts) == Some(true));
     if !passed("verdict_is_yes") && !yes {
-        return not("the verdict is not YES".into());
+        return not(format!(
+            "the verdict is not YES: `chaperone lane {work} --merge` shows why"
+        ));
     }
     if !passed("verdict_on_head") {
         return not(format!(
-            "the verdict is not on the handoff head {}",
+            "the verdict is not on the handoff head {}: the lane runs `chaperone verify --work {work}`",
             short(handed)
         ));
     }
@@ -128,7 +131,9 @@ pub fn merge(
     }
     // A recorded merge is finished, whatever the lane says since.
     if page.merged.is_none() && !board.is_some_and(|b| b.ready) {
-        return not("the lane is not ready".into());
+        return not(format!(
+            "the lane is not ready: `chaperone lane {work}` says why"
+        ));
     }
     let Some((repo, n)) = pr.split_once('#') else {
         return not(format!("{pr} is not owner/repo#N"));
@@ -143,7 +148,8 @@ pub fn merge(
     let oid = v["headRefOid"].as_str().unwrap_or_default().to_string();
     if !sha_prefix_eq(head, &oid, 7..=40, false) {
         return not(format!(
-            "the PR head moved to {oid}; the verdict is on {head}"
+            "the PR head moved to {oid}; the verdict is on {head}: the lane runs `chaperone verify \
+             --work {work}` and hands off again"
         ));
     }
     // Never --admin or --auto; GitHub refuses a head that moved since.
@@ -153,14 +159,14 @@ pub fn merge(
             return not(format!("{pr} is recorded as merged but GitHub has it open"));
         }
         "OPEN" => {
-            let refused = ledger.risk_refusal(actor, by, work, handed, "merges it");
+            let refused = ledger.merge_refusal(actor, by, (work, pr), handed, &oid);
             if let Some(why) = refused.map_err(read)? {
                 return not(why);
             }
             if orchestrates(actor, by)
                 && let Some(why) = ci_refusal(&cli, repo, n, &oid)?
             {
-                return not(format!("{pr} {why}"));
+                return not(format!("{pr} {why}, with `chaperone merge --work {work}`"));
             }
             if doc.is_some()
                 && let Some(why) = unread_reviews(ledger, work, handed).map_err(read)?

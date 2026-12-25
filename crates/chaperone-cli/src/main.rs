@@ -175,6 +175,7 @@ fn run(cli: Cli, text: bool, meta: &mut Meta) -> Result<Outcome, CliError> {
             by,
             actor,
         } => {
+            let (actor, by) = actor.merges(by.by)?;
             if let Some((machines, remote)) = Machines::named(&path, machine.as_deref())? {
                 let merged = remote.merge(&machines::argv())?;
                 for view in [machines::INBOX, machines::LANES] {
@@ -190,9 +191,28 @@ fn run(cli: Cli, text: bool, meta: &mut Meta) -> Result<Outcome, CliError> {
                 head,
                 rating,
                 despite_threads.as_deref(),
-                by.by.as_deref(),
-                &actor.resolve(),
+                by.as_deref(),
+                &actor,
             )
+        }
+        Cmd::Approve {
+            work,
+            machine,
+            head,
+        } => {
+            cli::approves(work)?;
+            if !(std::io::stdin().is_terminal() || machines::from_another()) {
+                return Err(CliError::from(Refusal::InvalidInput(format!(
+                    "an approval is typed in a terminal, and this input is none: the owner runs \
+                     `chaperone approve --work {work}` in one"
+                ))));
+            }
+            if let Some((machines, remote)) = Machines::named(&path, machine.as_deref())? {
+                let approved = remote.write(&machines::argv())?;
+                let _ = machines.refresh(machines::LANES);
+                return Ok(Outcome::One(approved));
+            }
+            checks::approve(&Ledger::open(&path)?, work, head.as_deref())
         }
         Cmd::Reviews(cmd) => checks::reviews(&Ledger::open(&path)?, cmd),
         Cmd::Review(ReviewCmd::Eval {

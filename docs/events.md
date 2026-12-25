@@ -52,7 +52,7 @@ These rules keep every write small, single and fail-closed.
   so a retry of the same target and commit with no new facts replays the same denial instead of appending again, and the same command on another commit appends its own. A
   replayed denial still exits 1 with `gate_denied`.
 - **Lane commands other than `work ready` bump `updated_at`.** `gate.denied`, `check.*`,
-  `finding.updated`, `lane.ready_overridden`, `usage.reported`, `pr.merged`, `escape.recorded` and `attention.recorded` do not touch the lane row's `updated_at`, so a subagent
+  `finding.updated`, `lane.ready_overridden`, `usage.reported`, `pr.merged`, `merge.approved`, `escape.recorded` and `attention.recorded` do not touch the lane row's `updated_at`, so a subagent
   recording a check never makes the lane's next `--expected-updated-at` stale.
 - **Replays.** A retry with the same key and kind returns the stored event, even if the new
   payload differs. `work create` stores its `--idempotency-key` as `create:<key>` and shows it without the prefix, so a
@@ -289,6 +289,7 @@ A requested review with no finish projects the fact `daisy_review.state` as `run
 | --- | --- | --- |
 | `pr.opened` | `work update --pr` or `pr open` when the PR goes from null to set | `pr`, `head_sha` (the commit `pr open` opened it on, else the latest handoff's `commit`, null if none), `changed` |
 | `pr.merged` | `work merged` | `pr`, `merge_sha`, `head_sha` (the PR head that merged), `merged_at` (the forge's merge time; R11's `at`, kept apart from the envelope `at`, which is when it was recorded), `patch_id` (nullable) |
+| `merge.approved` | `approve`, or `a` in the UI's merge dialog | `pr`, `head_sha` (the commit handed off, the full sha) |
 
 It is that update's one event, in place of `lane.updated`, and `work events` shows it as `update`. When the PR first arrives in
 a handoff, the handoff's event carries `changed.pr_ref` from null, and the fact
@@ -313,6 +314,11 @@ handoff with `ready: true` or a `lane.ready_overridden` with `ready: true`, whic
 
 The `--merged-since` cohort finds merges on the partial index `events_merged` (migration 0006, ledger v6),
 `json_extract(payload_json, '$.merged_at') WHERE kind = 'pr.merged'`.
+
+`merge.approved` (#551) is the owner's yes to the merge of one PR at one commit, always by agent `owner`, session `cli`.
+`merge` reads it when the repo's orchestrator merges above its risk tier: only one with the PR's exact head counts, so a
+new commit needs its own. Keyed `approved:<lane_id>:<pr>:<head_sha>`, the PR lowercased, so the same one again replays. It
+changes no column but `head_event_id`, and is not a lane action in `work events`.
 
 ### Escapes
 

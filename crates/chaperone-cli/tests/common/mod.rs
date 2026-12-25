@@ -39,3 +39,28 @@ pub fn path() -> &'static str {
     });
     &PATH
 }
+
+/// What marks a session an agent runs in; a lane runs these tests in one.
+#[allow(dead_code)]
+pub const SESSION: [&str; 4] = [
+    "DAISY_AGENT",
+    "DAISY_SESSION",
+    "CHAPERONE_WORK",
+    "CHAPERONE_ORCHESTRATOR",
+];
+
+/// `bin args` with a terminal on its input, which `script` makes. What it
+/// prints, errors too, is this command's stdout.
+#[allow(dead_code)]
+pub fn in_terminal(bin: &str, args: &[&str]) -> Command {
+    let mut cmd = Command::new("script");
+    if cfg!(target_os = "macos") {
+        cmd.args(["-q", "/dev/null", bin]).args(args);
+    } else {
+        let words = [&[bin], args].concat();
+        let words: Vec<_> = words.iter().map(|w| format!("'{w}'")).collect();
+        cmd.args(["-qec", &words.join(" "), "/dev/null"]);
+    }
+    cmd.stdin(std::process::Stdio::null());
+    cmd
+}

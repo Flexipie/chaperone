@@ -101,7 +101,7 @@ impl Machines {
         if let Some(name) = m.repos.values().flatten().find(|n| !names.contains(n)) {
             return Err(refuse(format!("[repos] names no known machine '{name}'")));
         }
-        if std::env::var_os(LOCAL).is_some() {
+        if from_another() {
             m.remote.clear();
         }
         m.file = file;
@@ -404,6 +404,11 @@ impl Remote {
             details: Some(error["details"].clone()).filter(|d| !d.is_null()),
         }))
     }
+}
+
+/// Whether another machine's chaperone runs this one, over ssh with no terminal.
+pub fn from_another() -> bool {
+    std::env::var_os(LOCAL).is_some()
 }
 
 /// Forwards this command to another machine's chaperone.

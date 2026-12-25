@@ -24,7 +24,7 @@ removed in #311.
 
 The env names stay `DAISY_*` because `spawn` and the skills already export them.
 
-**Owner by default (#544).** With no agent and no session, `answer`, `orchestrate`, `draft --start`, `work merged`
+**Owner by default (#544).** With no agent and no session, `answer`, `merge` (#551), `orchestrate`, `draft --start`, `work merged`
 and the `queue` writes but `queue run` act as `owner`, session `cli`: a person in a plain terminal. Not with
 `CHAPERONE_WORK` or `CHAPERONE_ORCHESTRATOR` set, here or where a command for another machine was typed: a session that lost its names is refused (`invalid_input`).
 So is a call with only one of the two, and the message names the other. This stops a session that lost its names, not a process
@@ -35,7 +35,7 @@ that also unsets those variables.
 `chaperone` with no command opens it (#490) when stdin and stdout are a terminal; else it is a
 `usage` error, exit 2. It is for people and is not part of the contract. It shows the rows of
 `inbox`, `lanes` (with herdr's agents, never GitHub), `lane`, `queue list`, `queue next` and
-`plans`, and calls the writes of `answer`, `merge` and `queue add`, `move`, `remove`, `pause`,
+`plans`, and calls the writes of `answer`, `merge`, `approve` and `queue add`, `move`, `remove`, `pause`,
 `resume` and `limit` (#494), as the owner unless `DAISY_AGENT` or `DAISY_SESSION` names someone (Owner by default, above);
 `DAISY_CLI_READONLY=1` refuses them all. `plans` is asked only while Usage is open: the last
 readings first, then any older than 5 minutes. `n` lists the repos of `gh api user/repos` beside
@@ -54,6 +54,7 @@ What each of its actions is as a command (#510):
 | --- | --- |
 | the tabs, a lane's page | `inbox`, `lanes`, `queue list` and `queue next`, `plans`, `lane <key>` |
 | answer, merge | `answer`, `merge` |
+| `a` in the merge dialog (#551) | `approve [--machine <name>]` with the commit the dialog shows as `--head` |
 | `g`, go to its terminal | `herdr agent focus <pane>`, the `pane` of `lanes --live` |
 | `n`, a repo and its issues | `gh repo list`, `issues --repo <repo> [<search>]` |
 | send the marked issues | `queue [--machine <name>] add <key> --repo <repo> [--label]`, one per issue |
@@ -171,6 +172,7 @@ and is refused for a queue item it already has.
 `merge --machine <name>` (#511) runs that machine's `merge` with the same flags, for at most 240 s: its ledger, its gates
 and its handoff head decide, and nothing is recorded here. When no answer came, the message says that it is not known whether
 the PR merged. The same command again is safe: a PR GitHub has merged at that head is only recorded.
+`approve --machine <name>` (#551) is checked for a terminal and a session here, then recorded by that machine alone.
 
 ## Lists
 
@@ -202,7 +204,7 @@ so a relative one is refused (`invalid_input`, nothing written).
 
 ## Commands in M1
 
-Every write except `migrate`, `hook` and `draft` also takes `--agent` and `--session` (`queue add` takes `--actor-agent` for the first: its `--agent` is the lane's), and every write but `migrate`, `hook`, `draft`, `check record`, `check run`, `check waive`, `check overturn`, `verify`, `pr open`, `merge`, `reviews record`, `usage report`, `usage record`, `work merged`, `work sweep-merged`, `work rate`, `escape record`, `stats --scan-reverts`, `pipeline history --scan-reverts`, `queue run`, `orchestrate`, `decide`, `explain` and `attention record` takes `--dry-run`. `[x]` is optional.
+Every write except `migrate`, `hook` and `draft` also takes `--agent` and `--session` (`queue add` takes `--actor-agent` for the first: its `--agent` is the lane's; `approve` takes neither), and every write but `migrate`, `hook`, `draft`, `approve`, `check record`, `check run`, `check waive`, `check overturn`, `verify`, `pr open`, `merge`, `reviews record`, `usage report`, `usage record`, `work merged`, `work sweep-merged`, `work rate`, `escape record`, `stats --scan-reverts`, `pipeline history --scan-reverts`, `queue run`, `orchestrate`, `decide`, `explain` and `attention record` takes `--dry-run`. `[x]` is optional.
 
 | Command | Argv | Kind |
 | --- | --- | --- |
@@ -260,6 +262,7 @@ Every write except `migrate`, `hook` and `draft` also takes `--agent` and `--ses
 | `verify` | `--work <id> [--smoke <script>]` | write |
 | `pr open` | `--work <id> [--title <t>] [--draft] [--ci-fix]` | write, pushes, calls gh |
 | `merge` | `--work <id> [--machine <name>] [--head <sha>] [--rating clean\|rework\|bad] [--despite-threads <why>] [--by orchestrator\|owner]` | write, calls gh and herdr |
+| `approve` | `--work <id> [--machine <name>] [--head <sha>]`, in a terminal | write |
 | `reviews record` | `--work <id> (--job <daisy job id> \| --none <why>)` | write |
 | `reviews get` | `<job id> [--wait] [--timeout-secs <n>]` (accepted for the path swap; a recorded job answers at once) | read |
 | `review eval` | `--repos <dir> [--set <file>] [--only <name>] [--runs <n>] [--pipeline <id>]` | read, runs review sessions |
@@ -449,7 +452,8 @@ ledger alone can start again.
 - **One at a time.** In a repo switched on, `answer`, `merge` and `decide` as the orchestrator are
   a `conflict` from any session but the one with the lease. It may not answer as itself a question
   asked of the owner, a `question.one_way`, or one it decided on without an answer: that passes it
-  to the owner (`inbox` shows it as theirs). `merge` keeps to the repo's risk rules.
+  to the owner (`inbox` shows it as theirs). `merge` keeps to the repo's risk rules, and the owner's `approve` of a
+  lane it passed to them makes that lane one to judge again, under a new `ready:` id (#551).
 - **Planned first (#513, [ADR 0513](decisions/0513-a-plan-is-a-spec.md)).** A queued item has a `stage`: `planning` until the repo's orchestrator decides its `queued:` id,
   `question` while a question on it is open, then `ready`, when `queue run` may start it. The plan is a spec with a section for
   the key, which `queue run` gives `spawn` as `--spec`; `decide` refuses a `queued:` id without one (`invalid_input`). The
@@ -1476,7 +1480,8 @@ them. `merge` runs that diff first for an orchestrator, under the lane's run loc
 that refuses, its worktree gone say, refuses the merge, and so does a branch tip that is not the
 handoff head), so a `[risk]` tightened on the base after the
 lane was verified holds; the waivers read it as last measured. A head with none is medium with the limit `low`, so not measured never reads as low. Above
-it, `lane <id> is <tier> risk (<why>): only the owner merges it` is `invalid_input`, just before the
+it, `lane <id> is <tier> risk (<why>): only the owner merges it, or approves <sha> for you, ...` with the `approve`
+command is `invalid_input`, unless the owner approved that commit (below), just before the
 merge call: a merge GitHub already made is still recorded, as `work merged` and `work
 sweep-merged` record one at any tier. `--by orchestrator|owner` says who the caller acts as,
 default `owner`, and `--agent orchestrator` is the orchestrator whatever `--by` says. It is read as
@@ -1495,6 +1500,20 @@ no checks at all, a repo without CI or a push whose checks are not queued yet, i
 case: `<pr> has no checks on its head, ...: only the owner merges it`. A gh call that fails, an answer
 that is not about that head, or more than the 100 runs one call lists is `internal`, with no merge.
 The owner's merge reads no CI.
+
+`approve --work <id> [--head <sha>]` (#551) is the owner's yes to that merge: one `merge.approved` (events.md) with the
+lane's PR and the full sha of the commit it handed off, printed as `check record` prints its event. The repo's orchestrator then merges
+exactly that commit at any tier, and every other refusal stays: a verdict that is not yes, CI, a thread, a moved head.
+A commit handed off later needs its own. It is `invalid_input` with a `--head` that is not the handoff's, on a lane with no
+PR or handoff commit, on a merged PR, and where `[risk] orchestrator` is `none`, which an approval does not open.
+It is refused with `DAISY_AGENT`, `DAISY_SESSION`, `CHAPERONE_WORK` or `CHAPERONE_ORCHESTRATOR` set, and with no terminal
+on its input (a machine asked over ssh goes by the check where it was typed). What is typed in the orchestrator's session is no approval: its
+prompt hook cannot tell the owner's keys from text another session sends into that terminal.
+
+In a session with `CHAPERONE_ORCHESTRATOR` set, `merge` is the orchestrator's whatever `--agent`, `--session` or `--by`
+say, and with `CHAPERONE_WORK` set it is refused, on every lane (#551). In a session with neither, such as one the owner
+opened, `merge` goes by the names it is given, as above. All of this guards honest agents: a process that unsets those
+variables or makes itself a terminal is not stopped.
 
 `work rate <id> clean|rework|bad [--note <line>]` (#369) is the owner's rating of a merged lane:
 one `attention.recorded` with `type: rated` (events.md "Attention"), printed as `attention

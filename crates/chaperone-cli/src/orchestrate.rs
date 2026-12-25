@@ -150,17 +150,23 @@ fn read(ledger: &Ledger, repo: &str, others: &Others) -> Result<Brief, CliError>
                 .handoff
                 .as_ref()
                 .and_then(|h| h.handoff.commit.as_deref());
-            let risk = ledger.risk(w.id, handed.unwrap_or_default())?;
-            let merges = match risk.tier > risk.orchestrator {
-                true => "only the owner merges it",
-                false => "yours to merge",
+            let (pr, handed) = (w.pr_ref.as_deref(), handed.unwrap_or_default());
+            let risk = ledger.risk(w.id, handed)?;
+            let theirs = risk.tier > risk.orchestrator;
+            let approved = theirs && ledger.who_merges(w.id, pr, handed)?.by == "orchestrator";
+            let merges = match (theirs, approved) {
+                (_, true) => "the owner approved it: yours to merge",
+                (true, _) => "only the owner merges it",
+                _ => "yours to merge",
             };
             let why = format!(
                 "{}  {} risk, {merges}",
-                w.pr_ref.as_deref().unwrap_or("no PR"),
+                pr.unwrap_or("no PR"),
                 risk.tier.name()
             );
-            let id = format!("ready:{}:{}", w.id, w.updated_at);
+            // Approved, it is another thing to judge than the one passed to the owner.
+            let since = if approved { handed } else { &w.updated_at };
+            let id = format!("ready:{}:{since}", w.id);
             thing(
                 id,
                 &w.updated_at,

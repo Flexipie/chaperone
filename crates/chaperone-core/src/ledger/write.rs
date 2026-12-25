@@ -506,6 +506,12 @@ fn guard(tx: &Transaction, event: &mut Event) -> Checked<()> {
                     "pr.merged needs pr, merge_sha, head_sha and merged_at"
                 ));
             }
+            if event.kind == MergeApproved
+                && (event.payload.head_sha.is_none()
+                    || !event.payload.rest.get("pr").is_some_and(|v| v.is_string()))
+            {
+                refuse!(invalid("merge.approved needs pr and head_sha"));
+            }
             if event.kind == EscapeRecorded
                 && !["pr", "fix", "note"]
                     .iter()
@@ -2087,6 +2093,26 @@ mod tests {
                 AT,
                 None,
                 ev(EventKind::FindingUpdated, Some(1), None, Payload::default()),
+            ),
+            (
+                "merge.approved needs pr and head_sha",
+                AT,
+                None,
+                ev(EventKind::MergeApproved, Some(1), None, Payload::default()),
+            ),
+            (
+                "merge.approved needs pr and head_sha",
+                AT,
+                None,
+                ev(
+                    EventKind::MergeApproved,
+                    Some(1),
+                    None,
+                    Payload {
+                        head_sha: Some("abc1234".into()),
+                        ..Payload::default()
+                    },
+                ),
             ),
             // The host runs only handoff, and a phase.entered needs a `to`.
             (

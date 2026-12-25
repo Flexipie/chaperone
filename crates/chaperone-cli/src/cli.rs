@@ -343,7 +343,7 @@ pub enum Cmd {
     /// `pr.merged`, then the done handoff unless the lane's lease is
     /// live and its agent runs, when `herdr agent prompt` tells it to hand
     /// off done.
-    /// Refused from any session or agent that has held the lane, on
+    /// Refused from any lane's session, any session or agent that has held the lane, on
     /// a person's unresolved thread and on an unread required review; `warnings`
     /// name other open PRs on the same files and the deploy order
     Merge {
@@ -367,6 +367,21 @@ pub enum Cmd {
         by: ByArgs,
         #[command(flatten)]
         actor: ActorArgs,
+    },
+    /// Approve the merge of a lane's PR at the commit it handed off, as the
+    /// owner: the repo's orchestrator then merges that commit, and no other,
+    /// above its risk tier too, once every check passed. Only from a terminal,
+    /// outside any agent's session. A later commit needs its own approval
+    Approve {
+        #[arg(long)]
+        work: i64,
+        /// The machine whose lane it is, by its name in machines.toml
+        /// (default: this one)
+        #[arg(long)]
+        machine: Option<String>,
+        /// The commit you approve (default: the lane's handoff head)
+        #[arg(long)]
+        head: Option<String>,
     },
     #[command(subcommand)]
     Pipeline(PipelineCmd),
@@ -516,6 +531,7 @@ impl Cmd {
             Cmd::Explain { .. } => Some("explain"),
             Cmd::Pr(PrCmd::Open { .. }) => Some("pr open"),
             Cmd::Merge { .. } => Some("merge"),
+            Cmd::Approve { .. } => Some("approve"),
             Cmd::Reviews(ReviewsCmd::Record { .. }) => Some("reviews record"),
             Cmd::Review(ReviewCmd::Pr { .. }) => Some("review pr"),
             Cmd::Review(ReviewCmd::Eval { .. }) => None,
@@ -621,6 +637,23 @@ pub struct ByArgs {
 /// Set in the sessions lanes and orchestrators run in.
 pub const SESSION_MARKERS: [&str; 2] = ["CHAPERONE_WORK", "CHAPERONE_ORCHESTRATOR"];
 
+fn in_session(marker: &str) -> bool {
+    std::env::var_os(marker).is_some()
+}
+
+/// Refuses an approval from where an agent may run: a session with a marker
+/// or a name.
+pub fn approves(work: i64) -> Result<(), Refusal> {
+    let named = ActorArgs::default().resolve();
+    if named == Actor::default() && !SESSION_MARKERS.into_iter().any(in_session) {
+        return Ok(());
+    }
+    Err(Refusal::InvalidInput(format!(
+        "only the owner approves a merge, and this is an agent's session: they run `chaperone \
+         approve --work {work}` in a terminal of their own"
+    )))
+}
+
 /// Who is acting. Every write needs the (agent, session) pair; the ledger
 /// refuses one without it.
 #[derive(Args, Debug, Clone, Default)]
@@ -636,9 +669,7 @@ pub struct ActorArgs {
 impl ActorArgs {
     /// A spawned session that lost its names is refused, never the owner.
     pub fn or_owner(&self) -> Result<Actor, Refusal> {
-        let spawned = SESSION_MARKERS
-            .iter()
-            .any(|m| std::env::var_os(m).is_some());
+        let spawned = SESSION_MARKERS.into_iter().any(in_session);
         let actor = match self.resolve() {
             Actor {
                 agent: None,
@@ -650,6 +681,24 @@ impl ActorArgs {
             actor => actor,
         };
         actor.check().map(|()| actor)
+    }
+
+    /// Who merges, and as what. In a session chaperone started, its marker
+    /// decides, whatever the flags say.
+    pub fn merges(&self, by: Option<String>) -> Result<(Actor, Option<String>), Refusal> {
+        let [lane, orchestrator] = SESSION_MARKERS.map(in_session);
+        if orchestrator {
+            let who = ActorArgs::default().or_owner()?;
+            return Ok((who, Some("orchestrator".into())));
+        }
+        if lane {
+            return Err(Refusal::InvalidInput(
+                "a lane's session merges nothing: the owner does, with `chaperone merge` in a \
+                 terminal of their own"
+                    .into(),
+            ));
+        }
+        Ok((self.or_owner()?, by))
     }
 
     /// Flags first, then the environment.

@@ -1,6 +1,8 @@
 //! `brief`, `orchestrate` and `decide` (#491) through the binary, with a fake
 //! `herdr` on PATH.
 
+mod common;
+
 use std::fs::File;
 use std::io::Write;
 use std::os::unix::fs::PermissionsExt;
@@ -978,4 +980,46 @@ fn a_session_that_lost_its_names_reaches_no_orchestrator() {
         std::thread::sleep(Duration::from_millis(10));
     }
     s.lock().lock().unwrap();
+}
+
+/// (case brief-again)
+#[test]
+fn a_lane_passed_to_the_owner_is_to_judge_again_once_they_approve_it() {
+    let s = Setup::new(1);
+    let head = "a".repeat(40);
+    let handoff = json!({"summary": "s", "commit": head, "pull_request": "o/r#9"});
+    s.set("handoff", &handoff.to_string());
+    let file = s.path("handoff").display().to_string();
+    s.ok("lane", &["work", "handoff", "1", &file]);
+    s.ok("owner", &["work", "ready", "1", "--yes"]);
+    s.on();
+    s.set("status", "idle");
+    let theirs = s.judge();
+    let line = |s: &Setup| s.brief()["judge"][0]["line"].to_string();
+    assert!(
+        line(&s).contains("only the owner merges it"),
+        "{}",
+        line(&s)
+    );
+    s.ok(&s.holder(), &["decide", &theirs[0], "--why", "theirs"]);
+    assert!(s.judge().is_empty());
+    assert_eq!(s.did(), "nothing");
+
+    let db = s.path("ledger.db").display().to_string();
+    let args = ["--db", &db, "approve", "--work", "1"];
+    let mut cmd = common::in_terminal(env!("CARGO_BIN_EXE_chaperone"), &args);
+    for var in common::SESSION {
+        cmd.env_remove(var);
+    }
+    let out = cmd.output().unwrap();
+    assert!(out.status.success(), "{out:?}");
+    let ours = format!("ready:1:{head}");
+    assert_eq!(s.judge(), [ours.as_str()]);
+    assert!(
+        line(&s).contains("approved it: yours to merge"),
+        "{}",
+        line(&s)
+    );
+    assert_eq!(s.did(), "woken");
+    assert!(s.lines("prompts").concat().contains(&ours));
 }
