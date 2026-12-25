@@ -534,7 +534,9 @@ pub fn verify(
             "cases" if p["sent_back"] == true => sent_back(p, head, lean),
             _ => String::new(),
         };
-        let why = match review::used_up(p) {
+        let used_up = ledger.stopped(work)?.map(|(_, note)| note);
+        let used_up = used_up.filter(|note| note.starts_with(review::USED_UP));
+        let why = match used_up {
             Some(used_up) if !why.is_empty() => format!("{why}: {used_up}"),
             _ => why,
         };
@@ -707,7 +709,9 @@ fn run_tidy(
         &on,
         &store,
     );
-    Ok(Some(recorded??))
+    let recorded = recorded??;
+    ledger.stop_used_up(actor, &recorded)??;
+    Ok(Some(recorded))
 }
 
 /// The diff since `last`, the docs session's commit; the whole one after a rebase.
@@ -2492,7 +2496,7 @@ fn run_review(ledger: &Ledger, db: &Path, work: i64, actor: &Actor) -> Result<Ou
             let ruled = review::rule_disputes(
                 ledger, actor, &input, &plan, &agents, dir, &facts, &disputed, &store,
             );
-            ruled??;
+            ledger.stop_used_up(actor, &ruled??)??;
         }
         return one(stored);
     }
@@ -2508,7 +2512,7 @@ fn run_review(ledger: &Ledger, db: &Path, work: i64, actor: &Actor) -> Result<Ou
     let started = agents(Some(ledger), plan.sessions(facts.code_lines))?;
     let agents = Agents::of(&started);
     let store = Evidence::beside(db);
-    one(review::record(
+    let recorded = review::record(
         ledger,
         actor,
         input,
@@ -2517,7 +2521,9 @@ fn run_review(ledger: &Ledger, db: &Path, work: i64, actor: &Actor) -> Result<Ou
         &checkout.dir,
         &facts,
         &store,
-    )??)
+    )??;
+    ledger.stop_used_up(actor, &recorded)??;
+    one(recorded)
 }
 
 /// Refuses a review session on lane `work`'s commit `head` when the harness
@@ -2909,7 +2915,7 @@ fn run_verdict(ledger: &Ledger, db: &Path, work: i64, actor: &Actor) -> Result<O
     let (checkout, facts) = change(ledger, db, &wt, &item, &head)?;
     input.checkout_ms = Some(checkout.ms);
     let agents = Agents::of(&started);
-    one(verdict::record(
+    let recorded = verdict::record(
         ledger,
         actor,
         input,
@@ -2919,7 +2925,9 @@ fn run_verdict(ledger: &Ledger, db: &Path, work: i64, actor: &Actor) -> Result<O
         &facts,
         &harness,
         &store,
-    )??)
+    )??;
+    ledger.stop_used_up(actor, &recorded)??;
+    one(recorded)
 }
 
 /// `check run plan`: the pipeline must name a `plan` check, and the lane's
@@ -2993,7 +3001,7 @@ fn run_plan(
         cap: review::cut_cap(pipeline),
         catalogue: &catalogue,
     };
-    one(plan::record(
+    let recorded = plan::record(
         ledger,
         actor,
         input,
@@ -3002,7 +3010,9 @@ fn run_plan(
         &checkout.dir,
         &given,
         &store,
-    )??)
+    )??;
+    ledger.stop_used_up(actor, &recorded)??;
+    one(recorded)
 }
 
 /// Refuses a commit `head` whose `files` change code, naming up to three

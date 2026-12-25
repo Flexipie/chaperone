@@ -3290,6 +3290,64 @@ fn spent_on(l: &Lane) -> Value {
     serde_json::from_str(&rows).unwrap()
 }
 
+#[test]
+fn a_used_up_stop_outlives_the_rulings_and_names_a_dispute() {
+    let all = "every listed Claude account is used up (one, two); the last one said: ";
+    let risk = json!({"findings": [{"severity": "risk", "title": "r", "body": "b",
+        "path": "lib.rs", "line": null}]});
+    let lane = lane(claude(risk.clone(), json!([])));
+    lane.answer("lane", "accept");
+    lane.smoke();
+    let bin = lane.dir.path().join("bin");
+    let accounts = ["one", "two"].map(|name| {
+        let fake = Path::new(BIN).with_file_name("chaperone-fake");
+        std::os::unix::fs::symlink(fake, bin.join(name)).unwrap();
+        format!("{name}={}", bin.join(name).display())
+    });
+    let play = |runs: Value| {
+        for name in ["one", "two"] {
+            let script = json!({"version": "1", "runs": runs}).to_string();
+            std::fs::write(bin.join(format!("{name}.json")), script).unwrap();
+        }
+    };
+    let list = accounts.join(",");
+    let verify = || {
+        let env = [("CHAPERONE_CLAUDE_ACCOUNTS", list.as_str())];
+        let (code, out) = lane.run_env("lane", &["verify", "--work", "1"], &env);
+        assert_eq!(code, 0, "{out}");
+        out["stopped"]["why"].as_str().unwrap().to_string()
+    };
+    play(claude(risk.clone(), json!([])));
+    let why = verify();
+    assert!(why.starts_with("1 finding(s) still block"), "{why}");
+    assert!(!why.contains(all), "{why}");
+
+    let f = titled(&lane, "r");
+    let (event, found) = (f["check_event_id"].to_string(), f["finding_key"].clone());
+    let dispute = ["finding", "dispute", &event, found.as_str().unwrap()];
+    let dispute = [&dispute[..], &["--reason", "lib.rs:1"]].concat();
+    assert_eq!(lane.run("lane", &dispute).0, 0);
+    play(json!([ended("s1", SPENT)]));
+    let why = verify();
+    assert!(why.starts_with("1 finding(s) still block"), "{why}");
+    assert!(why.contains(all), "{why}");
+
+    commit_lib(&lane, "a\nc\n");
+    lane.smoke();
+    let ruling = json!([{"key": found, "verdict": "verified", "why": "lib.rs:2"}]);
+    let mut runs = claude(risk.clone(), ruling);
+    let mut design = ended("s2", SPENT);
+    design["when"] = json!("# Review: design and tests");
+    runs.as_array_mut().unwrap().insert(0, design);
+    play(runs);
+    let why = verify();
+    assert_eq!(
+        lane.events("kind = 'finding.updated' AND payload_json LIKE '%verified%'"),
+        1
+    );
+    assert!(why.contains(all), "{why}");
+}
+
 const REVIEW: [&str; 5] = ["check", "run", "review", "--work", "1"];
 
 #[test]

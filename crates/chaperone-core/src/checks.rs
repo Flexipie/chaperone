@@ -12,7 +12,6 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 
-use crate::explain;
 use crate::ledger::projection::{UNSETTLED, project};
 use crate::ledger::{
     Actor, Applied, Checked, EventKind, Finding, Findings, Ledger, LedgerError, Mutation, Payload,
@@ -802,25 +801,25 @@ impl Ledger {
         if let Some(ms) = input.checkout_ms {
             payload.rest.insert("checkout_ms".into(), json!(ms));
         }
-        let recorded = match self.finish_check(actor, key, input.work, payload, false)? {
-            Ok(recorded) => recorded,
-            Err(r) => return Ok(Err(r)),
-        };
+        self.finish_check(actor, key, input.work, payload, false)
+    }
+
+    /// Stops the lane when `recorded`, a check just run, found every Claude
+    /// account used up: after all the check writes, as a later fact ends a stop.
+    pub fn stop_used_up(&self, actor: &Actor, recorded: &Recorded) -> Checked<()> {
         let fields = Value::Object(recorded.payload.rest.clone());
-        let used_up = review::used_up(&fields).filter(|_| input.check != explain::CHECK);
-        if let Some(why) = used_up.filter(|_| !recorded.replayed) {
-            let stop = AttentionInput {
-                work: input.work,
-                kind: "stopped".into(),
-                by: "orchestrator".into(),
-                note: Some(why.into()),
-                ..AttentionInput::default()
-            };
-            if let Err(r) = self.attention_record(actor, &stop)? {
-                return Ok(Err(r));
-            }
-        }
-        Ok(Ok(recorded))
+        let why = review::used_up(&fields).filter(|_| !recorded.replayed);
+        let (Some(why), Some(work)) = (why, recorded.work_id) else {
+            return Ok(Ok(()));
+        };
+        let stop = AttentionInput {
+            work,
+            kind: "stopped".into(),
+            by: "orchestrator".into(),
+            note: Some(why.into()),
+            ..AttentionInput::default()
+        };
+        Ok(self.attention_record(actor, &stop)?.map(|_| ()))
     }
 
     /// `run:<lane>:<check>:<head>:<profile or ->:<attempt>`. The attempt is
