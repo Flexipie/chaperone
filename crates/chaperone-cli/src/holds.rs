@@ -69,15 +69,24 @@ fn one_session(
         ledger.session_hold(actor, &over)??;
         return Ok(("dropped", "its lane or its lease is over".into()));
     }
+    let mut agents = agents.as_array().into_iter().flatten();
+    let Some(agent) = agents.find(|a| a["name"] == h.agent.as_str()) else {
+        return Ok(("waiting", "herdr lists no agent of its name".into()));
+    };
+    if let Some(work) = h.work {
+        let holder = Actor {
+            agent: Some(h.agent.clone()),
+            session: Some(h.session.clone()),
+        };
+        // A done lane has no lease.
+        let _ = ledger.work_heartbeat(&holder, work, None, false)?;
+    }
     if let Some(full) = session_full(db, h.config_dir.clone(), h.model.as_deref()) {
         return Ok(("waiting", full.why));
     }
-    let mut agents = agents.as_array().into_iter().flatten();
-    let agent = agents.find(|a| a["name"] == h.agent.as_str());
-    match agent.map(|a| a["agent_status"].as_str()) {
-        None => Ok(("waiting", "herdr lists no agent of its name".into())),
-        Some(Some("blocked")) => Ok(("waiting", "its agent shows a dialog".into())),
-        Some(_) => {
+    match agent["agent_status"].as_str() {
+        Some("blocked") => Ok(("waiting", "its agent shows a dialog".into())),
+        _ => {
             prompt_agent(OsStr::new("herdr"), &h.agent, GO_ON).map_err(CliError::Internal)?;
             Ok(("prompted", "its account has room".into()))
         }
@@ -96,15 +105,7 @@ fn keeps(ledger: &Ledger, h: &Hold) -> Result<bool, CliError> {
     if is_terminal(&item.status) {
         return Ok(ledger.work_next_in_lane(work)?.is_some());
     }
-    if item.session.as_deref() != session {
-        return Ok(false);
-    }
-    let holder = Actor {
-        agent: item.agent,
-        session: item.session,
-    };
-    ledger.work_heartbeat(&holder, work, None, false)??;
-    Ok(true)
+    Ok(item.session.as_deref() == session)
 }
 
 pub fn let_go(ledger: &Ledger, work: i64, actor: &ActorArgs) -> Result<Outcome, CliError> {
@@ -121,7 +122,8 @@ pub fn let_go(ledger: &Ledger, work: i64, actor: &ActorArgs) -> Result<Outcome, 
             "work item {work} is not stopped for its Claude account"
         )));
     };
-    let until = match h.resets_at.clone() {
+    let now = ledger.now()?;
+    let until = match h.resets_at.clone().filter(|at| *at > now) {
         Some(at) => at,
         None => ledger.now_plus(LET_GO)?,
     };

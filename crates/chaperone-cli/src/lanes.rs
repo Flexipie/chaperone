@@ -132,12 +132,14 @@ pub fn rows(
         row["model"] = json!(of.and_then(|u| u.model.as_deref()));
         row["tokens"] = json!(of.and_then(|u| u.tokens));
     }
-    for h in holds::on(ledger)? {
-        let its = |r: &&mut Value| h.work.is_some() && r["work_id"] == json!(h.work);
-        let next = |r: &Value| r["next_action"].as_str().unwrap_or_default().to_string();
-        let idle = |r: &Value| matches!(r["status"].as_str(), Some("claimed" | "active"));
-        let row = rows.iter_mut().find(its);
-        if let Some(row) = row.filter(|r| idle(r) && !next(r).starts_with("needs you")) {
+    let holds = holds::on(ledger)?;
+    for (row, l) in rows.iter_mut().zip(lanes) {
+        let w = &l.item;
+        let gone = agents.is_some() && row["agent"].is_null();
+        let asks = w.next_action.as_deref().unwrap_or_default();
+        let waits = matches!(w.status.as_str(), "claimed" | "active") && w.lease_state == "active";
+        let held = holds.iter().find(|h| h.work == Some(w.id));
+        if let Some(h) = held.filter(|_| waits && !gone && !asks.starts_with("needs you")) {
             row["lane"] = json!("working");
             row["why"] = json!(format!("stopped until its account has room: {}", h.why));
         }

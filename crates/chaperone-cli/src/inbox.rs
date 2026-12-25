@@ -252,7 +252,7 @@ pub fn rows(
         ))
     };
     for f in full {
-        let of = stopped.extract_if(.., |h| h.account == f.login);
+        let of = stopped.extract_if(.., |h| h.login == f.id);
         let of = of.map(|h| key(&h)).collect::<Result<Vec<_>, _>>()?;
         let mut why = format!(
             "{}; {queued} queued item(s) and the check of {held} lane(s) wait for it",

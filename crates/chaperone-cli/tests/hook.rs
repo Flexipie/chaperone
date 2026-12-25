@@ -883,11 +883,14 @@ fn a_prompt_is_stopped_while_full_and_ends_the_hold_once_there_is_room() {
     lane.cli(&[&["answer", &id.to_string(), "Yes."][..], &owner].concat());
     let opus = "Current week (all models): 10% used\nCurrent week (Opus): 99% used";
     lane.usage(Some(opus));
-    let batch = json!({"model": "claude-opus-5-6"});
-    assert_ne!(lane.stops("tool-batch", batch, &[]), "");
-    let prompt = json!({"prompt": format!("Chaperone (answer {id}): Yes.")});
+    let said = |m: &str| json!({"type": "assistant", "message": {"model": m}}).to_string();
+    let transcript = lane.dir.path().join("t.jsonl");
+    let lines = [said("claude-opus-5-6"), said("<synthetic>")].join("\n");
+    std::fs::write(&transcript, lines).unwrap();
+    let text = format!("Chaperone (answer {id}): Yes.");
+    let prompt = json!({"prompt": text, "transcript_path": transcript});
     let why = lane.stops("prompt", prompt.clone(), &[]);
-    assert!(why.contains("Opus"), "the model of its hold: {why}");
+    assert!(why.contains("Opus"), "an idle session's model: {why}");
     let read = |(k, p): &(String, Value)| k == "attention.recorded" && p["type"] == "read";
     assert_eq!(lane.events().iter().filter(|e| read(e)).count(), 1);
     assert_eq!(lane.holds().len(), 1);

@@ -66,6 +66,8 @@ struct Kept {
 
 #[derive(Clone, Debug)]
 pub struct Full {
+    /// [`Login::id`]: the name can change between two readings.
+    pub id: String,
     pub login: String,
     pub why: String,
     pub resets_at: Option<String>,
@@ -138,6 +140,7 @@ impl Kept {
             why.push(format!("and cannot be read now: {error}"));
         }
         Some(Full {
+            id: self.login.clone(),
             login: self.name.clone().unwrap_or_else(|| self.login.clone()),
             why: why.join(", "),
             resets_at: last.resets_at.clone(),

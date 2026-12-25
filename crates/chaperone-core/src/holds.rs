@@ -17,6 +17,7 @@ pub struct Hold {
     pub agent: String,
     /// None for an orchestrator.
     pub work: Option<i64>,
+    pub login: String,
     pub account: String,
     /// None is the default one.
     pub config_dir: Option<PathBuf>,

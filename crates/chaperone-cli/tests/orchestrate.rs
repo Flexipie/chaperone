@@ -2178,3 +2178,49 @@ fn a_stopped_orchestrator_is_left_alone_and_goes_on_after_the_reset() {
     assert_eq!(s.did(), "woken");
     assert_eq!(s.holder(), who, "the same session");
 }
+
+#[test]
+fn a_stopped_lane_whose_agent_is_gone_loses_its_lease_and_needs_someone() {
+    let s = Setup::new(1);
+    s.used(98);
+    assert!(s.batch(&LANE_1, "lane"));
+    let lease = || s.ok("lane", &["work", "get", "1"])["lease_expires_at"].take();
+    let before = lease();
+    s.set("agents", "");
+    s.used(1);
+    assert_eq!(s.went_on()[0]["did"], "waiting");
+    assert_eq!(lease(), before);
+    let old = "UPDATE lanes SET lease_expires_at = '2020-01-01T00:15:00.000Z'";
+    s.db().execute(old, []).unwrap();
+    let lane = s.ok("owner", &["lanes"])["items"][0].take();
+    assert_eq!(lane["lane"], "needs you", "{lane}");
+}
+
+#[test]
+fn a_lane_let_go_after_a_reset_nobody_could_read_goes_on() {
+    let s = Setup::new(1);
+    s.used(98);
+    assert!(s.batch(&LANE_1, "lane"));
+    let sql = "UPDATE events SET payload_json = json_set(payload_json, '$.resets_at', '2020-01-01')
+         WHERE kind = 'session.held'";
+    assert_eq!(s.db().execute(sql, []).unwrap(), 1);
+    s.ok("owner", &["work", "go-on", "1"]);
+    assert!(!s.batch(&LANE_1, "lane"));
+}
+
+#[test]
+fn a_stopped_lane_stays_on_its_accounts_line_when_the_name_changes() {
+    let s = Setup::new(1);
+    s.used(98);
+    assert!(s.batch(&LANE_1, "lane"));
+    let files = std::fs::read_dir(s.path("claude-usage")).unwrap();
+    let mut files = files.map(|f| f.unwrap().path());
+    let json = |p: &PathBuf| p.extension().is_some_and(|e| e == "json");
+    let file = files.find(json).unwrap();
+    let mut kept: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    kept["name"] = json!("main");
+    std::fs::write(&file, kept.to_string()).unwrap();
+    let inbox = s.inbox();
+    assert!(inbox.contains("Claude account main"), "{inbox}");
+    assert!(inbox.contains("1 stopped session(s)"), "{inbox}");
+}

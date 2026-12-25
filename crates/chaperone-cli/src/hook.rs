@@ -1,7 +1,8 @@
 //! `chaperone hook <event>`: the plugin's Claude Code hooks, in a session
 //! started with `CHAPERONE_WORK`, for the lane it claimed last, else that
 //! one, on a schema 2 pipeline. Denies `gh pr merge` and `work ready
-//! --yes`, and may block a stop; anything else prints nothing. In a repo's
+//! --yes`, may block a stop, and ends the turn of any such session on a full Claude
+//! login ([`stopped`]); anything else prints nothing. In a repo's
 //! orchestrator session (`CHAPERONE_ORCHESTRATOR`), see [`orchestrator`].
 
 use std::ffi::OsStr;
@@ -16,7 +17,7 @@ use chaperone_core::ledger::{Actor, Ledger};
 use chaperone_core::merge::prompt_agent;
 use chaperone_core::orchestrators::{CHAT_CONTEXT, Orchestrator};
 use chaperone_core::pipeline::sha_prefix_eq;
-use chaperone_core::usage::Roots;
+use chaperone_core::usage::{Roots, last_model};
 use chaperone_core::work::{HandoffInput, UpdateInput, WorkItem, api_blocked, is_terminal};
 use serde_json::{Value, json};
 
@@ -98,8 +99,8 @@ fn stopped(event: HookEvent, db: &Path, input: &Value, out: Option<&Value>) -> O
     let is_prompt = matches!(event, HookEvent::Prompt);
     let mut last: Option<Hold> = is_prompt.then(newest).flatten();
     let was = last.as_ref().filter(|h| h.on);
-    let model = input["model"].as_str().map(String::from);
-    let model = model.or(was.and_then(|h| h.model.clone()));
+    let said = || last_model(Path::new(input["transcript_path"].as_str()?)).ok()?;
+    let model = input["model"].as_str().map(String::from).or_else(said);
     let config_dir = std::env::var_os("CLAUDE_CONFIG_DIR").map(PathBuf::from);
     let set = |k: &&str| std::env::var_os(k).is_some_and(|v| !v.is_empty());
     let full = match OTHER_LOGIN.iter().any(set) {
@@ -134,6 +135,7 @@ fn stopped(event: HookEvent, db: &Path, input: &Value, out: Option<&Value>) -> O
             None => Some(ledger.work_claimed_last(&actor).ok()?.or_else(spawned)?),
         },
         session,
+        login: full.id,
         account: full.login,
         config_dir,
         model,
