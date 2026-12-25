@@ -43,7 +43,6 @@ const PAIR_FILES: usize = 5;
 const TOLD: usize = 3;
 const DRAFT_BYTES: usize = 64 * 1024;
 const SUMMARY_BYTES: usize = 64 * 1024;
-/// How a session's first prompt starts.
 pub const START: &str = "/chaperone:orchestrator";
 const HERDR_TIMEOUT: Duration = Duration::from_secs(70);
 const GIT_TIMEOUT: Duration = Duration::from_secs(10);

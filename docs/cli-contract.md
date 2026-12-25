@@ -490,7 +490,7 @@ ledger alone can start again.
   a replacement and `queue level off` close that pane, and one of a session made before #512 in a workspace of
   that label, and nothing else. The repo's workspace stays open, with a plain tab when the session's
   was the last. It is prompted only when idle, with what it was not
-  told yet, or once its lease (an hour from the last prompt) ran out with all that is still open.
+  told yet, or once its lease (an hour from the last prompt) ran out with all that is still open, or, past its context limit, once the owner is quiet ("Handing its chat over", below).
   It is replaced when its agent is gone, when it is busy past the lease with something
   open that it was told or that came up over an hour ago (#510), and
   after a turn that ends past `--max-context` (default 500000; "Handing its chat over", below). With no lanes and nothing queued

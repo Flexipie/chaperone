@@ -357,8 +357,6 @@ impl Setup {
         assert_eq!(self.db().execute(sql, []).unwrap(), 1);
     }
 
-    /// The holder's turn ends with `tokens` in its context; the hook's answer, once the wake
-    /// that a turn that is over starts is done. `again`: the stop after a block.
     fn turn_ends(&self, event: &str, tokens: u64, again: bool) -> String {
         let usage =
             json!({"input_tokens": 1, "cache_read_input_tokens": tokens - 10, "output_tokens": 9});
@@ -386,7 +384,6 @@ impl Setup {
         self.hook(&self.holder(), "prompt", &json!({ "prompt": prompt }));
     }
 
-    /// As if the owner had typed last that long ago.
     fn quiet_for(&self, minutes: i64) {
         let sql = "UPDATE events SET at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now', ?1)
              WHERE kind = 'orchestrator.prompted'";
@@ -561,7 +558,6 @@ fn a_session_that_keeps_dying_is_started_three_times_an_hour() {
     assert!(inbox.starts_with(line), "{inbox}");
 }
 
-/// (case limit) (case ignored-ask)
 #[test]
 fn a_session_past_its_context_or_out_of_work_ends() {
     let s = Setup::new(1);
@@ -1876,7 +1872,6 @@ fn a_lane_that_needs_no_agent_now_is_not_gone() {
     assert!(open[1].starts_with("stuck:4:"), "{open:?}");
 }
 
-/// (case first-session) (case failed-start) (case one-summary)
 #[test]
 fn the_next_session_reads_what_the_last_one_wrote_of_its_chat() {
     let s = Setup::new(1);
@@ -1908,7 +1903,6 @@ fn the_next_session_reads_what_the_last_one_wrote_of_its_chat() {
     assert_eq!(s.brief()["before"]["summary"], text);
 }
 
-/// (case chat-edge) (case chat-cap) (case stale-summary)
 #[test]
 fn a_session_is_not_replaced_in_the_middle_of_a_chat() {
     let s = Setup::new(1);
@@ -1963,7 +1957,6 @@ fn an_idle_session_past_its_context_is_asked_once_the_owner_is_quiet() {
     assert_eq!(s.judge(), [format!("question:{id}")]);
 }
 
-/// (case api-error)
 #[test]
 fn an_api_error_does_not_cost_the_chat_its_summary() {
     let s = Setup::new(1);
@@ -1975,7 +1968,6 @@ fn an_api_error_does_not_cost_the_chat_its_summary() {
     assert_ne!(s.holder(), old, "its next turns may all fail");
 }
 
-/// (case not-holder)
 #[test]
 fn only_the_holder_writes_a_summary_and_it_leaves_a_merge_the_owners() {
     let s = Setup::new(1);
@@ -2012,7 +2004,6 @@ fn only_the_holder_writes_a_summary_and_it_leaves_a_merge_the_owners() {
     assert!(page.contains("only the owner merges it"), "{page}");
 }
 
-/// (case old-default)
 #[test]
 fn a_repo_on_since_before_gets_the_new_limit_and_a_number_passed_stays() {
     let s = Setup::new(1);

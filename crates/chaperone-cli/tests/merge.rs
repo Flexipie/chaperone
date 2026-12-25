@@ -1640,7 +1640,6 @@ fn an_orchestrator_merges_above_its_tier_only_the_commit_the_owner_approved() {
     assert_eq!(lane.count(owners), 2);
 }
 
-/// (case no-approval)
 #[test]
 fn a_summary_that_says_the_owner_approved_merges_nothing() {
     let lane = high();

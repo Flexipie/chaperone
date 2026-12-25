@@ -21,9 +21,7 @@ use crate::spec::slice::KEY_LANES;
 const LEASE_SECS: u32 = 3600;
 /// The context, in tokens, past which a session is replaced, until `orchestrate --max-context`.
 pub const MAX_CONTEXT: u32 = 500_000;
-/// The context, in tokens, up to which a session stays while the owner chats with it.
 pub const CHAT_CONTEXT: u64 = 800_000;
-/// The owner is in a chat until this long after what they typed last.
 const CHAT_SECS: u32 = 600;
 const SUMMARY_CHARS: usize = 4000;
 /// Sessions started in one hour before the next has to wait.
@@ -57,18 +55,13 @@ pub struct Decision {
     pub why: String,
 }
 
-/// What a session's chat with the owner is at.
 #[derive(Clone, Debug)]
 pub struct Chat {
-    /// The owner typed in the last ten minutes.
     pub live: bool,
-    /// The owner typed nothing since the session's summary.
     pub summarized: bool,
-    /// When a turn last ended past the limit during a chat.
     pub outgrown_at: Option<String>,
 }
 
-/// The repo's last session before the one it has now.
 #[derive(Clone, Debug, Serialize)]
 pub struct Before {
     pub session: String,
@@ -78,7 +71,6 @@ pub struct Before {
 
 struct Noted {
     at: String,
-    /// The end of its idempotency key: a time.
     key: String,
     summary: Option<String>,
 }
@@ -145,9 +137,8 @@ impl Ledger {
         Ok(found.optional()?)
     }
 
-    /// The context past which `repo`'s session is replaced: what the owner passed last, also
-    /// when it is off now. A number that was the default when it was written is none they passed;
-    /// events without `default_context` are from when that was 150,000 (#578).
+    /// `default_context` tells a number the owner passed from the default it was written with; events
+    /// without it had 150,000 (#578).
     pub fn context_limit(&self, repo: &str) -> Result<u32, LedgerError> {
         let sql = "SELECT nullif(json_extract(payload_json, '$.max_context'),
                      coalesce(json_extract(payload_json, '$.default_context'), 150000))
@@ -279,14 +270,12 @@ impl Ledger {
         self.orchestrator_note(actor, kind, repo, &self.now()?, json!({}))
     }
 
-    /// The actor's session is past its limit, and stays for the chat it is in.
     pub fn orchestrator_outgrown(&self, actor: &Actor, repo: &str) -> Checked<Recorded> {
         let kind = EventKind::OrchestratorOutgrown;
         self.orchestrator_note(actor, kind, repo, &self.now()?, json!({}))
     }
 
-    /// What the actor's session tells the next one of its chat. Another one
-    /// replays the first until the owner types again.
+    /// Another one replays the first until the owner types again.
     pub fn orchestrator_summarize(
         &self,
         actor: &Actor,
@@ -314,7 +303,6 @@ impl Ledger {
         self.orchestrator_write(actor, kind, repo, Some(&key), fields, false)
     }
 
-    /// `session`'s newest event of `kind`.
     fn orchestrator_noted(
         &self,
         kind: EventKind,
@@ -352,7 +340,7 @@ impl Ledger {
         })
     }
 
-    /// `repo`'s last session before `current` that took a prompt: one whose start failed had no chat.
+    /// One whose start failed had no chat: it has no `orchestrator.woken`.
     pub fn orchestrator_before(
         &self,
         repo: &str,

@@ -1,4 +1,4 @@
-The orchestrator's summary of its chat with the owner, for the repo's next session: `brief` shows it there as information. Another one replays the first until the owner types again. Refused from any session but the repo's orchestrator
+The orchestrator's summary of its chat with the owner, for the repo's next session: `brief` shows it there as information. Another one replays the first until the owner types again
 
 Usage: chaperone summarize [OPTIONS] --file <FILE>
 

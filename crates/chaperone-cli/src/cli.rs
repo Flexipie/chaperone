@@ -192,7 +192,7 @@ pub enum Cmd {
         #[arg(long)]
         repo: String,
         /// Replace the session once its context holds more tokens than this
-        /// (default: as it was, at first 500000)
+        /// (default: the last one passed, else 500000)
         #[arg(long, value_name = "TOKENS")]
         max_context: Option<u32>,
         #[arg(long, hide = true, num_args = 0, default_missing_value = "", value_parser = gone_off)]
@@ -230,8 +230,7 @@ pub enum Cmd {
     },
     /// The orchestrator's summary of its chat with the owner, for the repo's
     /// next session: `brief` shows it there as information. Another one
-    /// replays the first until the owner types again. Refused from any
-    /// session but the repo's orchestrator
+    /// replays the first until the owner types again
     Summarize {
         /// The text: at most 4000 characters. Redacted at write
         #[arg(long)]

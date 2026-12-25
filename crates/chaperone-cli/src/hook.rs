@@ -349,8 +349,7 @@ fn needs_someone(item: &WorkItem, handoff: &HandoffInput) -> bool {
 }
 
 /// In the session `orchestrate` started for `repo`: only `chaperone merge`
-/// merges, when the owner types is recorded, and a turn that ends past the
-/// context limit may end its lease, so the next pass starts a new one.
+/// merges, since it keeps to the repo's risk rules.
 fn orchestrator(event: HookEvent, db: &Path, repo: &str) -> Option<Value> {
     let input: Value = serde_json::from_reader(std::io::stdin()).ok()?;
     match event {
@@ -386,8 +385,6 @@ fn orchestrator(event: HookEvent, db: &Path, repo: &str) -> Option<Value> {
     }
 }
 
-/// Past its limit the session stays for a chat, is asked for its summary, or ends; the ask, if
-/// that is due.
 fn past_context(ledger: &Ledger, input: &Value, repo: &str, can_ask: bool) -> Option<String> {
     let path = input["transcript_path"].as_str()?;
     let tokens = chaperone_core::usage::context(Path::new(path)).ok()??;
