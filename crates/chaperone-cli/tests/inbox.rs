@@ -86,7 +86,7 @@ impl Setup {
     fn inbox(&self) -> String {
         let out: Output = self.command("owner", &["inbox"]).output().unwrap();
         assert!(out.status.success(), "{out:?}");
-        String::from_utf8(out.stdout).unwrap()
+        needs(&String::from_utf8(out.stdout).unwrap())
     }
 
     /// `hook <event>` in a session started on lane 1.
@@ -121,6 +121,20 @@ impl Setup {
         db.query_row("SELECT count(*) FROM events", [], |r| r.get(0))
             .unwrap()
     }
+}
+
+/// Less the line each repo has.
+fn needs(inbox: &str) -> String {
+    let repo = |l: &&str| {
+        !["looked after  ", "not looked after  "]
+            .iter()
+            .any(|s| l.starts_with(s))
+    };
+    inbox
+        .lines()
+        .filter(repo)
+        .map(|l| format!("{l}\n"))
+        .collect()
 }
 
 const ASK: [&str; 11] = [
@@ -427,7 +441,14 @@ fn the_inbox_lists_what_needs_the_owner_in_order() {
     s.ok("lane", &stop);
     assert_eq!(
         states(),
-        ["open 5", "ready 4", "blocked 1", "needs you 2", "stopped 3"]
+        [
+            "open 5",
+            "ready 4",
+            "blocked 1",
+            "needs you 2",
+            "stopped 3",
+            "not looked after null"
+        ]
     );
     let text = s.inbox();
     let lines: Vec<&str> = text.lines().collect();

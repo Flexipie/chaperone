@@ -143,11 +143,11 @@ pub fn snapshot(
         let read = machines.add(rows, machines.last(view, None));
         read.unwrap_or_default()
     };
-    let held = Others::read(ledger, false, |view| machines.last(view, None))?.held();
-    let mut inbox = inbox::rows(ledger, db, &held)?;
-    let inbox_read = add(&mut inbox, INBOX);
-    inbox::sort(&mut inbox);
-    let mut state = json!(ledger.queue_with(&held)?);
+    let others = Others::read(ledger, false, |view| machines.last(view, None))?;
+    let mut inbox = inbox::rows(ledger, db, &others, agents)?;
+    let inbox_read = inbox::gather(&mut inbox, machines, machines.last(INBOX, None));
+    let inbox_read = inbox_read.unwrap_or_default();
+    let mut state = json!(ledger.queue_with(&others.held())?);
     let mut queue = match state["items"].take() {
         Value::Array(items) => items,
         _ => Vec::new(),

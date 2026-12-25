@@ -95,7 +95,9 @@ impl Machine {
     fn inbox(&self) -> Vec<String> {
         let out = self.command(&["inbox"]).output().unwrap();
         let lines = String::from_utf8(out.stdout).unwrap();
-        lines.lines().map(String::from).collect()
+        // Less the line each repo has.
+        let lines = lines.lines().filter(|l| !l.starts_with("looked after  "));
+        lines.map(String::from).collect()
     }
 
     fn calls(&self) -> usize {

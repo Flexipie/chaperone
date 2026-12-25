@@ -383,8 +383,9 @@ pub fn lane_id(row: &Value) -> Option<LaneId<'_>> {
     Some((str(row, "machine"), row["work_id"].as_i64()?))
 }
 
-fn identity(row: &Value) -> [Value; 5] {
-    ["machine", "work_id", "id", "repo", "key"].map(|f| row[f].clone())
+fn identity(row: &Value) -> ([Value; 5], bool) {
+    let fields = ["machine", "work_id", "id", "repo", "key"];
+    (fields.map(|f| row[f].clone()), row["group"] == "repo")
 }
 
 pub fn repo_name(row: &Value) -> &str {
@@ -405,7 +406,10 @@ fn is_repo(text: &str) -> bool {
 }
 
 pub fn needs_owner(row: &Value) -> bool {
-    row["group"] != "question" || (row["state"] == "open" && row["to"] != "orchestrator")
+    match str(row, "group") {
+        "question" => row["state"] == "open" && row["to"] != "orchestrator",
+        group => group != "repo",
+    }
 }
 
 impl App {

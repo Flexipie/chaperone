@@ -537,12 +537,26 @@ non-blank line of at most 500 characters. Its `event_id` is the question's id.
 `inbox` reads each machine's ledger alone (Machines, above), every repo's open lanes, in this order: open questions (the owner's,
 then the orchestrator's), answers their lane has not read, lanes ready to merge (`work board`'s rule, less those whose verdict on the commit handed off is no), then
 lanes blocked (with the blocker), ready but with such a no (`needs you`, `why` is `not mergeable: verdict no: <the verdict's why>`, #557), whose `next_action` starts `needs you`, or stopped (an API error with no fact event on the lane since, or an expired
-lease while `claimed` or `active`, unless a check of its own runs: `running_check` of `lanes`), then what `queue run` does not start until someone acts (`queue next`'s `stops`, #489), a start whose agent took no prompt among it, with its screen (#525). A lane whose merge is recorded is left out, but for one that is done and that the last `work sweep-merged` could not clean up (`not cleaned up`, among the `blocked`, #523), and
+lease while `claimed` or `active`, unless a check of its own runs: `running_check` of `lanes`), then what `queue run` does not start until someone acts (`queue next`'s `stops`, #489), a start whose agent took no prompt among it, with its screen (#525), and the repos whose orchestrator nothing wakes, and last a line per repo (Looked after, below). A lane whose merge is recorded is left out, but for one that is done and that the last `work sweep-merged` could not clean up (`not cleaned up`, among the `blocked`, #523), and
 the blocker or `needs you` text of a lane with a question listed is not repeated. It prints one line per row for a person, another machine's id or key as `<machine>:<id>`, with a line for each machine not read just now, or `nothing needs you`; with
-`--json` the usual list, each row with `group` (`question`, `ready`, `blocked`, `queue`), `state` (`open`,
-`answered, not yet read`, `ready`, `blocked`, `needs you`, `stopped`, `not cleaned up`, `not starting`, `restarting`, `no orchestrator`), `work_id` (not on a `queue` row), `key` and `repo`, then a question's
+`--json` the usual list, each row with `group` (`question`, `ready`, `blocked`, `queue`, `repo`), `state` (`open`,
+`answered, not yet read`, `ready`, `blocked`, `needs you`, `stopped`, `not cleaned up`, `not starting`, `restarting`, `no orchestrator`, `not woken`, `looked after`, `not looked after`, `not known`), `work_id` (not on a `queue` or `repo` row), `key` and `repo`, then a question's
 `{id, to, question, reason, recommendation, options, blocks, link, asked_at, answer}` or a lane's
-`{why, title, pr}` or a stop's `{why}`, and `machine` and `age_secs`. A question closes when its lane is done or cancelled.
+`{why, title, pr}`, a stop's `{why}` or a repo's fields, and `machine` and `age_secs`. A question closes when its lane is done or cancelled.
+
+**Looked after (#550).** `inbox` and the terminal UI have a `repo` row for every repo with a level, an open lane or a queued item, on each machine, with
+`{level, orchestrator, woken_at, told, timer_ran_at, timer_error, why}`. `orchestrator` is `busy`, `idle`, `not open` or, when herdr cannot be read, `not known`, and null
+at `off`; `inbox` asks herdr once, and only where a repo is on. `woken_at` is its last prompt, null once its session ended, and `told` the ids that were open then
+(`brief`'s). `timer_ran_at` and `timer_error` are the last `queue run`'s (`<ledger>.run`, Timer above): both null before the first, only the error when the record cannot be read.
+`why` says all of it as text. The row is `not looked after` at `off`, which is the owner's choice and asks for nothing, or when the repo has one of these `queue` rows, the first that holds, else `looked after`:
+
+- `restarting`: its orchestrator was started three times in an hour.
+- `no orchestrator`: items queued at `auto`, and no session was woken.
+- `not woken`, `chaperone timer install`: the repo is at `watch` or `auto` and has an open lane, an item to start or something to judge, and the timer never ran or not for an hour. With a record that
+  cannot be read it is `chaperone timer check`.
+- `not woken`, `chaperone orchestrate --repo <repo>`: something to judge came up over an hour ago, and no prompt told it, nor was there any prompt in that hour.
+
+A machine whose rows have no repo, since it was never read, none is on there or its chaperone is older, has one `not known` row. `nothing needs you` counts no `repo` row.
 
 `answer` records the question's one answer, in the ledger of the machine its id names, which then tells the lane. It refuses an agent other than `owner`,
 `owner-ui` and `orchestrator`, a session that has held the lane, and a closed question (`invalid_input`), an

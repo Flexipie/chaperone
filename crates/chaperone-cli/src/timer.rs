@@ -185,15 +185,23 @@ fn check(dir: &Path, db: &Path) -> Result<Outcome, CliError> {
             files.push(json!({ "path": path, "ours": text.contains(MARK) }));
         }
     }
-    let path = beside(db, ".run");
-    let last_run = read(&path)?.map(|text| {
-        serde_json::from_str(&text)
-            .unwrap_or_else(|e| json!({ "error": format!("{}: {e}", path.display()) }))
-    });
     let active = active();
     Ok(Outcome::One(json!({
-        "active": active.as_ref().ok(), "todo": todo(&active), "files": files, "last_run": last_run,
+        "active": active.as_ref().ok(), "todo": todo(&active), "files": files,
+        "last_run": last_run(db),
     })))
+}
+
+/// Null before the first run, only an `error` when it cannot be read.
+pub fn last_run(db: &Path) -> Value {
+    let path = beside(db, ".run");
+    let unread = |why: String| json!({ "error": why });
+    match read(&path) {
+        Ok(None) => Value::Null,
+        Ok(Some(text)) => serde_json::from_str(&text)
+            .unwrap_or_else(|e| unread(format!("{}: {e}", path.display()))),
+        Err(e) => unread(ErrorBody::from_cli(&e).message),
+    }
 }
 
 pub fn missing() -> Option<String> {

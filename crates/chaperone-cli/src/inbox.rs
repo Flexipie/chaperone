@@ -9,21 +9,20 @@ use chaperone_core::ledger::{Actor, Ledger};
 use chaperone_core::merge::prompt_agent;
 use chaperone_core::overlap;
 use chaperone_core::questions::Question;
-use chaperone_core::queue::Elsewhere;
 use chaperone_core::work::{LaneRow, WorkItem};
 use serde_json::{Value, json};
 
 use crate::cleanup;
 use crate::cli::{ActorArgs, AskArgs};
 use crate::lanes::herdr_agents;
-use crate::machines::{INBOX, Machines};
+use crate::machines::{Asked, INBOX, Machines};
 use crate::orchestrate;
 use crate::output::{CliError, Meta, Outcome};
 use crate::queue::Others;
 use crate::work::{items, one, value};
 
 /// The order rows are listed in.
-const GROUPS: &[&str] = &["question", "ready", "blocked", "queue"];
+const GROUPS: &[&str] = &["question", "ready", "blocked", "queue", "repo"];
 
 pub fn ask(ledger: &Ledger, db: &Path, args: AskArgs) -> Result<Outcome, CliError> {
     let actor = args.actor.resolve();
@@ -135,14 +134,20 @@ pub fn inbox(
 ) -> Result<Outcome, CliError> {
     let others = machines.ask(INBOX, live);
     let queues = Others::read(ledger, false, |view| machines.last(view, None))?;
-    let mut rows = rows(ledger, db, &queues.held())?;
-    let unread = machines.add(&mut rows, others);
-    sort(&mut rows);
+    let agents = match ledger.orchestrators()?.is_empty() {
+        true => None,
+        false => herdr_agents().ok(),
+    };
+    let agents = agents.as_ref().and_then(|(a, _)| a.as_array());
+    let mut rows = rows(ledger, db, &queues, agents.map(Vec::as_slice))?;
+    let unread = gather(&mut rows, machines, others);
     if as_json {
         meta.source_freshness = unread.map(|m| json!({ "machines": m }));
         return items(rows);
     }
-    let mut lines: Vec<String> = rows.iter().map(|r| line(r, &machines.machine)).collect();
+    let (repos, needs): (Vec<_>, Vec<_>) = rows.iter().partition(|r| r["group"] == "repo");
+    let text = |r: &&Value| line(r, &machines.machine);
+    let mut lines: Vec<String> = needs.iter().map(text).collect();
     let mut all_read = true;
     let mut notes = Vec::new();
     for (name, m) in unread.iter().flat_map(Value::as_object).flatten() {
@@ -163,11 +168,17 @@ pub fn inbox(
         lines.push("nothing needs you".into());
     }
     lines.extend(notes);
+    lines.extend(repos.iter().map(text));
     Ok(Outcome::Lines(lines.iter().map(|l| unbroken(l)).collect()))
 }
 
 /// This ledger's rows.
-pub fn rows(ledger: &Ledger, db: &Path, held: &Elsewhere) -> Result<Vec<Value>, CliError> {
+pub fn rows(
+    ledger: &Ledger,
+    db: &Path,
+    others: &Others,
+    agents: Option<&[Value]>,
+) -> Result<Vec<Value>, CliError> {
     let mut questions = ledger.questions(None)?;
     questions.retain(|q| q.answer.as_ref().is_none_or(|a| a.unread));
     let orders = ledger.merge_orders()?;
@@ -204,37 +215,45 @@ pub fn rows(ledger: &Ledger, db: &Path, held: &Elsewhere) -> Result<Vec<Value>, 
     for q in questions {
         rows.push(question_row(&q)?);
     }
-    for stop in ledger.queue_with(held)?.stops {
+    for stop in ledger.queue_with(&others.held())?.stops {
         let mut row = value(&stop)?;
         row["group"] = json!("queue");
         row["state"] = json!("not starting");
         rows.push(row);
     }
-    for o in ledger.orchestrators()? {
-        if o.starts_too_often() {
-            let why = format!(
-                "its orchestrator was started {} times in an hour, the most it gets: see its tab in herdr",
-                o.starts
-            );
-            let row = json!({"group": "queue", "state": "restarting", "repo": o.repo, "why": why});
-            rows.push(row);
-        }
-    }
-    for repo in orchestrate::unwatched(ledger, held)? {
-        let why = format!(
-            "nobody looks at its queued items: `chaperone orchestrate --repo {repo}` starts an orchestrator"
-        );
-        let state = "no orchestrator";
-        rows.push(json!({"group": "queue", "state": state, "repo": repo, "why": why}));
-    }
+    rows.extend(orchestrate::looked_after(ledger, db, others, agents)?);
     Ok(rows)
 }
 
-pub fn sort(rows: &mut [Value]) {
+/// Adds the other machines' rows, in the order they are listed in. Returns what
+/// [`Machines::add`] does.
+pub fn gather(rows: &mut Vec<Value>, machines: &Machines, others: Asked) -> Option<Value> {
+    let read = machines.add(rows, others);
+    for name in machines.others() {
+        if !(rows.iter()).any(|r| r["group"] == "repo" && r["machine"] == name) {
+            rows.push(json!({"group": "repo", "state": "not known", "machine": name}));
+        }
+    }
+    for row in rows.iter_mut().filter(|r| r["group"] == "repo") {
+        row["why"] = json!(orchestrate::repo_line(row));
+    }
+    sort(rows);
+    read
+}
+
+fn sort(rows: &mut [Value]) {
     rows.sort_by_key(|r| {
         let group = GROUPS.iter().position(|g| r["group"] == *g);
         let group = group.unwrap_or(GROUPS.len());
-        (group, !r["answer"].is_null(), r["to"] == "orchestrator")
+        let by_state =
+            r["group"] == "repo" || r["group"] == "queue" && r["state"] != "not starting";
+        let state = by_state.then(|| r["state"].to_string());
+        (
+            group,
+            !r["answer"].is_null(),
+            r["to"] == "orchestrator",
+            state,
+        )
     });
 }
 
@@ -310,11 +329,12 @@ pub(crate) fn line(row: &Value, here: &str) -> String {
     let name = match (row["key"].as_str(), row["repo"].as_str()) {
         (Some(key), _) => key.into(),
         (None, repo) if row["group"] == "queue" => repo.unwrap_or("the queue").into(),
+        (None, repo) if row["group"] == "repo" => repo.unwrap_or("its repos").into(),
         _ => format!("work {}", row["work_id"]),
     };
     let show = |k: &str| row[k].as_str().unwrap_or_default();
     let (id, state, question) = (&row["id"], show("state"), show("question"));
-    let mut line = if row["group"] == "queue" {
+    let mut line = if row["group"] == "queue" || row["group"] == "repo" {
         format!("{state}  {at}{name}  {}", show("why"))
     } else if row["group"] != "question" {
         let order = match show("order") {

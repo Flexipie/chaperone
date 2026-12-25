@@ -337,8 +337,9 @@ impl Ui<'_> {
     }
 
     fn inbox(&mut self, app: &App, area: Rect) -> usize {
+        let mut area = area;
         let rows = app.rows(Tab::Inbox);
-        if rows.is_empty() {
+        if !app.filtered() && app.count(Tab::Inbox) == 0 || rows.is_empty() {
             let none = if app.filtered() {
                 "No match in the inbox"
             } else {
@@ -347,8 +348,13 @@ impl Ui<'_> {
                     false => "Nothing needs you here, but not every machine was read",
                 }
             };
-            self.middle(area, none);
-            return 0;
+            if rows.is_empty() {
+                self.middle(area, none);
+                return 0;
+            }
+            self.line(area, vec![Span::styled(format!(" {none}"), BOLD)]);
+            area.y += 2;
+            area.height = area.height.saturating_sub(2);
         }
         let mut entries = grouped(&rows, |r| group(r).to_string());
         let key = rows
@@ -443,7 +449,7 @@ impl Ui<'_> {
         let lane = lane_id(row).and_then(|l| app.lane(l));
         let brief = lane.map_or(&Value::Null, |l| &l["handoff"]["handoff"]["brief"]);
         let mut out = Prose::new(width);
-        if row["group"] == "queue" {
+        if row["group"] == "queue" || row["group"] == "repo" {
             out.field("Repo", str(row, "repo"));
             out.field("Task", str(row, "key"));
         } else if app.page.is_none() {
@@ -478,6 +484,7 @@ impl Ui<'_> {
                 out.list("By hand", &brief["check_by_hand"]);
             }
             "queue" => out.strong(state_name(row), str(row, "why")),
+            "repo" => out.field("Now", str(row, "why")),
             _ => {
                 out.strong(state_name(row), str(row, "why"));
                 let next = lane.map_or("", |l| str(l, "next_action"));
@@ -1681,6 +1688,7 @@ fn state(waiting: Option<&Value>, lane: Option<&Value>, frame: usize) -> (&'stat
         Some(("question", true)) => ("?", BOLD.fg(NEEDS)),
         Some(("ready", _)) => ("✓", BOLD.fg(GOOD)),
         Some(("blocked" | "queue", _)) => ("!", BOLD.fg(BAD)),
+        Some(("repo", _)) => ("·", DIM),
         _ if lane.is_some_and(works) => (spinner(frame), Style::new().fg(ACCENT)),
         Some(_) => ("?", DIM),
         None => ("○", DIM),
@@ -1769,6 +1777,7 @@ fn state_name(row: &Value) -> &'static str {
         "restarting" => "Restarting",
         "not cleaned up" => "Not cleaned up",
         "no orchestrator" => "Not open",
+        "not woken" => "Not woken",
         _ => "Needs you",
     }
 }
@@ -1781,6 +1790,10 @@ fn group(row: &Value) -> &'static str {
         ("ready", _) => "Ready to merge",
         ("queue", "restarting") => "Orchestrator restarting",
         ("queue", "no orchestrator") => "No orchestrator",
+        ("queue", "not woken") => "Orchestrator not woken",
+        ("repo", "looked after") => "Looked after",
+        ("repo", "not known") => "Not known",
+        ("repo", _) => "Not looked after",
         ("queue", _) => "Queue stopped",
         (_, "not cleaned up") => "Merged, not cleaned up",
         _ => "Stuck",
@@ -1849,6 +1862,8 @@ fn key_of(row: &Value) -> String {
     let key = match (str(row, "key"), str(row, "repo")) {
         ("", "") if row["group"] == "queue" => "queue",
         ("", repo) if row["group"] == "queue" => repo,
+        ("", "") if row["group"] == "repo" => "its repos",
+        ("", repo) if row["group"] == "repo" => repo,
         (key, _) => key,
     };
     match key.rsplit_once('/') {
