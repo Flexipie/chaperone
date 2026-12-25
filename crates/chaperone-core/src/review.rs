@@ -26,6 +26,7 @@ use crate::checks::{
     BODY_CHARS, FindingMove, NON_BLOCKING_SEVERITIES, NOTE_CHARS, PLAN_FINDINGS, Recorded,
     RunInput, blocking, findings_where, line_break,
 };
+use crate::extra::{Reviewer, WAIT, beside};
 use crate::git::ChangedFile;
 use crate::ledger::{
     Actor, Checked, Evidence, Finding, Findings, Ledger, LedgerError, Payload, Refusal, owner_held,
@@ -327,6 +328,7 @@ pub struct Plan<'a> {
     /// The pipeline names [`RECHECK_FINDINGS`].
     pub recheck_findings: bool,
     pub not_needed: Vec<(String, String)>,
+    pub extra: Vec<Reviewer>,
 }
 
 /// [`lenses`], [`verifier`] and [`ATTEMPTS`] of `pipeline`, or on a [`lean`]
@@ -359,6 +361,7 @@ pub fn plan(pipeline: &Pipeline) -> Result<Plan<'_>, String> {
         extra_rechecks: pipeline.limits.get(EXTRA_RECHECKS).copied().unwrap_or(0),
         recheck_findings: pipeline.limits.contains_key(RECHECK_FINDINGS),
         not_needed: Vec::new(),
+        extra: Vec::new(),
     })
 }
 
@@ -565,7 +568,7 @@ fn first(facts: &Facts) -> String {
 }
 
 /// Every lens's section on the base branch's `REVIEW.md`; empty with none.
-fn notes(facts: &Facts) -> String {
+pub(crate) fn notes(facts: &Facts) -> String {
     let Some(notes) = &facts.notes else {
         return String::new();
     };
@@ -2743,19 +2746,26 @@ pub fn record(
         return Ok(ruled.map(|()| recorded));
     }
     let facts = if late.is_empty() { facts } else { &whole };
+    let reviews = fresh(ledger, input.work)?;
     if plan.rounds.is_some() {
-        let round = fresh(ledger, input.work)? + 1;
-        input.fields.insert("round".into(), json!(round));
+        input.fields.insert("round".into(), json!(reviews + 1));
     }
-    let mut review = run(
-        &plan.lenses,
-        plan.disputes.is_some(),
-        !plan.recheck_findings,
-        agents,
-        dir,
-        facts,
-        store,
-    )?;
+    let extras = if reviews == 0 { &plan.extra[..] } else { &[] };
+    let (review, extra) = beside(extras, dir, facts, store, WAIT, || {
+        run(
+            &plan.lenses,
+            plan.disputes.is_some(),
+            !plan.recheck_findings,
+            agents,
+            dir,
+            facts,
+            store,
+        )
+    });
+    let mut review = review?;
+    if !extra.is_empty() {
+        input.fields.insert("extra".into(), json!(extra));
+    }
     review.skipped.extend(plan.not_needed.iter().cloned());
     let found: Vec<Finding> = review.found().cloned().collect();
     let earlier = owners(plan, earlier(ledger, input.work)?);
