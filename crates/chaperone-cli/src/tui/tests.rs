@@ -1904,10 +1904,10 @@ fn a_refresh_keeps_the_selected_row_on_the_screen_but_never_undoes_a_scroll() {
     };
     let selected = |app: &mut App| list_of(&screen(app, 80, 24)).contains("#40");
     let mut app = App::default();
+    app.load(Ok(rows(vec![], vec![lane(40, "t", "idle")])));
     app.load(lanes(""));
     app.tab = Tab::Lanes;
-    press(&mut app, KeyCode::End);
-    assert!(selected(&mut app));
+    assert!(selected(&mut app), "it moved before the tab was opened");
     app.load(lanes(&LONG.repeat(9)));
     assert!(selected(&mut app), "its details grew");
     for _ in 0..5 {

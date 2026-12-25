@@ -28,7 +28,7 @@ struct Ui<'a> {
     hits: Vec<(Rect, Act)>,
     dialog_top: usize,
     height: usize,
-    follow: [bool; 4],
+    scrolled: [bool; 4],
 }
 
 const REPLACED: &str = "A newer chaperone is installed: q quits, then run chaperone again";
@@ -51,7 +51,7 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
         hits: Vec::new(),
         dialog_top: app.dialog_top,
         height: 0,
-        follow: app.follow,
+        scrolled: app.scrolled,
     };
     let row = |y: u16| {
         Rect {
@@ -112,10 +112,10 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
         ui.buf.set_style(area, DIM);
         cursor = ui.dialog(app, dialog, area);
     }
-    let (height, follow) = (ui.height, ui.follow);
+    let (height, scrolled) = (ui.height, ui.scrolled);
     (app.dialog_top, app.hits) = (ui.dialog_top, ui.hits);
     (app.top, app.page_top) = (top, page_top);
-    (app.follow, app.height) = (follow, height);
+    (app.scrolled, app.height) = (scrolled, height);
     if let Some(at) = cursor {
         frame.set_cursor_position(at);
     }
@@ -314,11 +314,11 @@ impl Ui<'_> {
             };
             let end = at + tall(&entries, at);
             let shown = top.min(from).max(end.saturating_sub(height)).min(at);
-            let follow = &mut self.follow[app.tab as usize];
-            if *follow {
+            let scrolled = &mut self.scrolled[app.tab as usize];
+            if !*scrolled {
                 top = shown;
             }
-            *follow = shown == top;
+            *scrolled = shown != top;
         }
         let more = entries.len() > height;
         for ((n, entry), place) in entries.iter().enumerate().skip(top).zip(area.rows()) {

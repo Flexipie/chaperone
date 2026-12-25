@@ -346,7 +346,7 @@ pub struct App {
     pub tab: Tab,
     selected: [usize; 4],
     pub top: [usize; 4],
-    pub follow: [bool; 4],
+    pub scrolled: [bool; 4],
     pub page: Option<(String, i64)>,
     pub page_top: usize,
     pub pages: HashMap<(String, i64), Page>,
@@ -733,7 +733,7 @@ impl App {
             (Some(_), _) => &mut self.dialog_top,
             (None, Some(_)) => &mut self.page_top,
             (None, None) => {
-                self.follow[self.tab as usize] = false;
+                self.scrolled[self.tab as usize] = true;
                 &mut self.top[self.tab as usize]
             }
         };
@@ -810,7 +810,7 @@ impl App {
             None if self.typing => {
                 self.filter.push(c);
                 self.selected = [0; 4];
-                self.follow = [true; 4];
+                self.scrolled = [false; 4];
             }
             _ => {}
         }
@@ -928,7 +928,7 @@ impl App {
             Act::Row(at) if at == self.selected() => return self.act(Act::Open),
             Act::Row(at) => {
                 self.selected[self.tab as usize] = at.min(last);
-                self.follow[self.tab as usize] = true;
+                self.scrolled[self.tab as usize] = false;
             }
             Act::Next => return self.act(Act::Show(TABS[(self.tab as usize + 1) % 4])),
             Act::Previous => return self.act(Act::Show(TABS[(self.tab as usize + 3) % 4])),
@@ -1148,7 +1148,7 @@ impl App {
         } else {
             let selected = &mut self.selected[self.tab as usize];
             *selected = to(*selected).min(last);
-            self.follow[self.tab as usize] = true;
+            self.scrolled[self.tab as usize] = false;
         }
     }
 
@@ -1161,7 +1161,7 @@ impl App {
         let next = repos.get(at.map_or(0, |i| i + 1)).map(|r| r.to_string());
         self.repo = next;
         self.selected = [0; 4];
-        self.follow = [true; 4];
+        self.scrolled = [false; 4];
     }
 
     fn suggest(&mut self) {
@@ -1259,7 +1259,7 @@ impl App {
         let before = next.map(|i| str(i, "key").to_string());
         items.insert(to_row, item);
         self.selected[Tab::Queue as usize] = to;
-        self.follow[Tab::Queue as usize] = true;
+        self.scrolled[Tab::Queue as usize] = false;
         Some(Job::Move {
             machine: other,
             key,
