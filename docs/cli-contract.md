@@ -552,8 +552,8 @@ at `off`; `inbox` asks herdr once, and only where a repo is on. `woken_at` is it
 
 - `restarting`: its orchestrator was started three times in an hour.
 - `no orchestrator`: items queued at `auto`, and no session was woken.
-- `not woken`, `chaperone timer install`: the repo is at `watch` or `auto` and has an open lane, an item to start or something to judge, and the timer never ran or not for an hour. With a record that
-  cannot be read, or a last run with a `timer_error`, it is `chaperone timer check`.
+- `not woken`, `chaperone timer install`: the repo is at `watch` or `auto` and has an open lane, an item to start or something to judge, and the timer never ran or not for an hour.
+- `not woken`, `chaperone timer check`: the same work, and the timer's record cannot be read, or it ran within the hour with a `timer_error`.
 - `not woken`, `chaperone orchestrate --repo <repo>` on the repo's machine: something to judge came up over an hour ago, and no prompt told it, nor was there any prompt in that hour.
 
 A machine whose rows have no repo, since it was never read, none is on there or its chaperone is older, has one `not known` row. `nothing needs you` counts no `repo` row.

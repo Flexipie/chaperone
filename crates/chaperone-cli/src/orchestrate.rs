@@ -55,7 +55,6 @@ const IDLE_TIMEOUT: Duration = Duration::from_secs(30);
 struct Thing {
     id: String,
     line: String,
-    /// When it came up.
     #[serde(skip)]
     at: String,
 }

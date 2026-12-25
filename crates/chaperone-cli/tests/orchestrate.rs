@@ -1198,7 +1198,6 @@ fn a_timer_that_cannot_wake_the_orchestrator_needs_the_owner() {
     assert_eq!(s.inbox(), "nothing needs you\n", "another run wakes it");
 }
 
-/// The lane was handed off long before.
 #[test]
 fn what_came_up_just_now_has_not_waited_for_an_hour() {
     let s = Setup::new(1);
