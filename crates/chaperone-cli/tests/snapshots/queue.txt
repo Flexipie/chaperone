@@ -4,8 +4,8 @@ Usage: chaperone queue [OPTIONS] <COMMAND>
 
 Commands:
   add     Put an issue at the end of the queue. Refused when it is in the queue, a lane has it, or its work item is done, merged or was reviewed. A repo with no orchestrator gets one, as `orchestrate` starts it, without this waiting for it: `inbox` shows a repo that has none
-  list    Every item in order, each with its `stage` (`planning`, `question` while one waits for its answer, `ready`) and why it is `waiting` (null: it may start). The other machines' as `inbox` shows them
-  next    What `queue run` would start now, in order, and what stops it: {start, waiting, running, limits, repos, paused, stopped, stops}. A lane is running from its claim until it is merged, done or cancelled. With no machine limit set nothing may start. Starts nothing
+  list    Every item in order, each with its `stage` (`planning`, `question` while one waits for its answer, `ready`) and why it is `waiting` (null: it may start). The other machines' as `inbox` shows them. `meta.lanes` is how many lanes of this machine work and how many wait for a merge
+  next    What `queue run` would start now, in order, and what stops it: {start, waiting, running, lanes, limits, repos, paused, stopped, stops}. A lane is running from its claim until it is merged, done or cancelled, and counts against the limits but while it waits for its merge (`lanes`: how many work, how many wait). With no machine limit set nothing may start. Starts nothing
   run     Start what `queue next` lists, one after another, each with `spawn` from PATH. For the machine's timer (timers/). A second run at the same time is a conflict (exit 4). A start that fails is tried once more, by the next run. First it records the merges GitHub made, as `work sweep-merged` does, unless that ran by itself in the last 5 minutes, then does what `orchestrate` does for each repo switched on there or with queued items, but not for one switched off
   on      Let `queue run` start lanes in a repo. None is on until this is run
   off     Stop `queue run` from starting lanes in a repo
@@ -14,7 +14,7 @@ Commands:
   direct  Send an item straight to a lane, with no plan or with the plan and questions as they are. For the owner, never an orchestrator
   move    Move an item in front of another, or to the end
   remove  Take an item out of the queue
-  limit   Set how many lanes may run at once on this machine, or in one repo
+  limit   Set how many lanes may work at once on this machine, or in one repo. One that is ready and waits for its merge does not count
   help    Print this message or the help of the given subcommand(s)
 
 Options:

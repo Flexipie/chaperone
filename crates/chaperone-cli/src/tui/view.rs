@@ -593,7 +593,13 @@ impl Ui<'_> {
     /// How many lanes run on a machine, of how many, and what stops its queue.
     fn queue_state(&mut self, app: &App, machine: &str, name: usize, area: Rect) {
         let queue = app.state(machine);
-        let running = queue["running"].as_array().map_or(0, Vec::len);
+        let lanes = queue["running"].as_array().map_or(&[][..], Vec::as_slice);
+        let works = |r: &&Value| r["waits_for_merge"] != true;
+        let working = lanes.iter().filter(works).count();
+        let waiting = match lanes.len() - working {
+            0 => String::new(),
+            n => format!(", {n} waiting for a merge"),
+        };
         let (mut symbol, mut text) = match (
             app.is_paused(machine),
             queue["limits"]["machine"].as_u64(),
@@ -601,18 +607,21 @@ impl Ui<'_> {
         ) {
             (true, ..) => (
                 "‖".fg(NEEDS),
-                format!("Paused: no lane starts. {running} running"),
+                format!("Paused: no lane starts. {working} working{waiting}"),
             ),
             _ if queue["limits"].is_null() => (" ".into(), "not read yet".into()),
             (_, None, _) => (
                 "!".fg(BAD),
-                format!("No limit is set, so no lane starts. {running} running"),
+                format!("No limit is set, so no lane starts. {working} working{waiting}"),
             ),
             (_, Some(n), Some(why)) => (
                 "!".fg(BAD),
-                format!("{running} of {n} lanes running. The last start failed: {why}"),
+                format!("{working} of {n} lanes working{waiting}. The last start failed: {why}"),
             ),
-            (_, Some(n), None) => (" ".into(), format!("{running} of {n} lanes running")),
+            (_, Some(n), None) => (
+                " ".into(),
+                format!("{working} of {n} lanes working{waiting}"),
+            ),
         };
         if let Some(why) = queue["error"].as_str() {
             (symbol, text) = ("!".fg(BAD), format!("{text}. Not read again: {why}"));
@@ -620,7 +629,7 @@ impl Ui<'_> {
         let mut limits = String::new();
         for (repo, n) in queue["limits"]["repos"].as_object().into_iter().flatten() {
             let of = |r: &&Value| str(r, "repo").eq_ignore_ascii_case(repo);
-            let here = queue["running"].as_array().into_iter().flatten().filter(of);
+            let here = lanes.iter().filter(works).filter(of);
             let name = repo.rsplit('/').next().unwrap_or_default();
             limits += &format!("   {name} {} of {n}", here.count());
         }
