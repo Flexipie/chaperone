@@ -15,7 +15,6 @@ use chaperone_core::ledger::{Actor, Applied, EventKind, Evidence, Ledger, Mutati
 use chaperone_core::queue::Level;
 use serde_json::{Value, json};
 
-/// `$H/status` is the live orchestrator's; without it none lives. `$H/agents` has the other rows.
 const HERDR: &str = r#"#!/bin/sh
 echo "$1 $2" >> "$H/calls"
 case "$1 $2" in

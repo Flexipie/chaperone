@@ -449,7 +449,7 @@ ledger alone can start again.
   `needs you` and stopped lanes, a lane answered in the last hour that has not moved since left out of the first two; `<since>` is the lane's `updated_at`, the time of its stop or the end of
   its lease; also a lane whose agent is gone, below, `<since>` its `last_heartbeat_at`), `merged:<work>:<pr>` (its session merged the lane, in the last three days, and has not said
   why) and `queued:<key>:<added_at>`. A thing is open until the ledger
-  settles it or `decide` records a decision on it. A lane's line, here or in `elsewhere`, has its recorded step
+  settles it or `decide` records a decision on it (one for a gone agent also as below). A lane's line, here or in `elsewhere`, has its recorded step
   (`lanes`' `step`, `review <round>` while in review) and its `next_action` only when that starts, in any case,
   with `needs you`, `wait`, `blocked` or `parked`: any other can be older than the step (#545). A lane whose status is `blocked` has
   its blocker there instead, after `blocked: ` unless it starts with one of those words. `elsewhere` (#514) is what the other machines have of the
@@ -474,7 +474,8 @@ ledger alone can start again.
   no check of its own, is `stuck` when herdr lists no agent of its name or in its workspace. Its line says so, and that
   an answer reaches it only once an agent is started in it again. Before a pass wakes the session for one, it reads herdr again 5 s later: the
   agent must be missing in both lists. `brief` and `decide` read herdr once. When herdr cannot be read, no lane is
-  called gone. When the agent went is not known, so no busy session is replaced over it. `inbox` does not list it.
+  called gone. It leaves the list undecided once herdr lists the lane's agent again or cannot be read, or while the lane runs
+  a check of its own. When the agent went is not known, so no busy session is replaced over it. `inbox` does not list it.
 - **The session.** `orchestrate --repo <repo>` makes one pass over a repo at `watch` or `auto`,
   after waiting up to two minutes for another pass to end;
   `queue run` makes the same pass over every such repo, before it starts lanes, and

@@ -1,5 +1,6 @@
 //! `chaperone brief`, `orchestrate` and `decide` (#491): one orchestrator
-//! session per repo, kept in herdr, started and woken from the ledger alone.
+//! session per repo, kept in herdr, started and woken from the ledger,
+//! and for a lane whose agent is gone from herdr's list of agents.
 
 use std::collections::BTreeMap;
 use std::ffi::OsStr;

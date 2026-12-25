@@ -383,13 +383,11 @@ pub fn agents(herdr: &OsStr) -> Result<Value, String> {
     }
 }
 
-/// Whether herdr runs no agent of the lane. A list that cannot be read shows
-/// nothing gone.
+/// A list that cannot be read shows nothing gone.
 pub fn agent_gone(herdr: &OsStr, item: &WorkItem) -> bool {
     agents(herdr).is_ok_and(|a| !runs_agent(a.as_array().map_or(&[], Vec::as_slice), item))
 }
 
-/// Whether one of `agents` has the lane's name or is in its workspace.
 pub fn runs_agent(agents: &[Value], item: &WorkItem) -> bool {
     let is = |v: &Value, held: &Option<String>| held.is_some() && v.as_str() == held.as_deref();
     let mut agents = agents.iter();
