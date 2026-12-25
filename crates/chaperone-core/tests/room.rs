@@ -46,6 +46,7 @@ impl Setup {
             name: Some("own".into()),
             home: self.dir.path().into(),
             left: 2.0,
+            read: true,
         });
         agent.no_room(left, model).map(|f| f.why)
     }
@@ -148,6 +149,19 @@ fn a_reading_is_shared_and_ages_faster_near_the_limit() {
         s.why(0.0, None);
         assert_eq!(s.reads(), 2, "{used}");
     }
+}
+
+#[test]
+fn a_slow_read_counts_from_its_end() {
+    let s = Setup::new();
+    let slow = "#!/bin/sh\nsleep 2; echo broken >&2; exit 1\n";
+    std::fs::write(s.dir.path().join("claude"), slow).unwrap();
+    let start = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap();
+    s.why(0.0, None);
+    let tried = s.kept()["tried_at"].as_u64().unwrap();
+    assert!(tried >= start.as_secs() + 2, "{tried}");
 }
 
 #[test]

@@ -189,7 +189,7 @@ pub fn rows(
         db.parent().unwrap_or(Path::new("")),
         claude_left(db).unwrap_or(CLAUDE_LEFT),
     );
-    let mut held = 0;
+    let (now, mut held) = (ledger.now()?, 0);
     let mut rows = Vec::new();
     for lane in ledger.lanes(&ledger.now()?, false, None)? {
         if lane.merged_at.is_some() {
@@ -203,7 +203,9 @@ pub fn rows(
             row["order"] = json!(overlap::said(&orders, lane.item.id).map(|(_, text)| text));
             rows.push(row);
         } else if let Some((state, why, _)) = waits(ledger, &lane, asked)? {
-            if !full.is_empty() && why.starts_with(review::USED_UP) {
+            let again = why.split_once(review::RUN_AGAIN);
+            let waits = again.is_some_and(|(_, at)| *at > *now);
+            if !full.is_empty() && waits && why.starts_with(review::USED_UP) {
                 held += 1;
                 continue;
             }

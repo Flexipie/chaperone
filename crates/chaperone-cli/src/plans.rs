@@ -241,14 +241,16 @@ pub fn claude_left(db: &Path) -> Result<f64, CliError> {
     Ok(limit.map_or(CLAUDE_LEFT, |l| 100.0 - l))
 }
 
-/// The caller's CLAUDE_CONFIG_DIR must not reach the pane, so it is dropped
-/// here.
+/// The caller's login variables do not reach the pane, so they are dropped here.
 fn pane_login(
     db: &Path,
     name: Option<String>,
     config_dir: Option<PathBuf>,
+    read: bool,
 ) -> Result<Agent, CliError> {
-    let env = std::env::vars_os().filter(|(k, _)| k != "CLAUDE_CONFIG_DIR");
+    let env = std::env::vars_os().filter(|(k, _)| {
+        k != "CLAUDE_CONFIG_DIR" && !k.to_string_lossy().starts_with("ANTHROPIC_")
+    });
     let set = config_dir
         .clone()
         .map(|d| ("CLAUDE_CONFIG_DIR".into(), d.into()));
@@ -260,18 +262,19 @@ fn pane_login(
         name,
         home: db.parent().unwrap_or(Path::new("")).into(),
         left: claude_left(db)?,
+        read,
     });
     Ok(agent)
 }
 
 pub fn no_orchestrator(db: &Path) -> Result<Option<String>, CliError> {
-    let full = pane_login(db, None, None)?.no_room(0.0, None);
+    let full = pane_login(db, None, None, true)?.no_room(0.0, None);
     Ok(full.map(|f| format!("Claude account {} has no room: {}", f.login, f.why)))
 }
 
 /// `Ok(None)` lets `spawn` choose among all listed; `Ok(Some(name))` names the
 /// account it must use.
-pub fn lane_account(db: &Path) -> Result<Result<Option<String>, String>, CliError> {
+pub fn lane_account(db: &Path, read: bool) -> Result<Result<Option<String>, String>, CliError> {
     let accounts = listed(db)?.map_or(Vec::new(), |c| c.account);
     let own = |a: &Account| a.tool == Tool::Claude && a.team_user.is_none();
     let mut logins: Vec<_> = (accounts.into_iter().filter(own))
@@ -282,7 +285,7 @@ pub fn lane_account(db: &Path) -> Result<Result<Option<String>, String>, CliErro
     }
     let (mut free, mut full) = (Vec::new(), Vec::new());
     for (name, dir) in logins {
-        match pane_login(db, name.clone(), dir)?.no_room(LANE_LEFT, None) {
+        match pane_login(db, name.clone(), dir, read)?.no_room(LANE_LEFT, None) {
             Some(f) => full.push(format!("{}: {}", f.login, f.why)),
             None => free.push(name),
         }

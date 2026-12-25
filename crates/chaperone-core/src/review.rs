@@ -266,16 +266,16 @@ pub fn no_room<'a>(
         let accounts = [first].into_iter().chain(&first.next);
         let full = accounts.map(|a| Some((name(a), a.no_room(0.0, model)?)));
         let full = full.collect::<Option<Vec<_>>>()?;
-        let when = full.iter().map(|(_, f)| f.resets_at.as_deref());
-        let when = when
-            .collect::<Option<Vec<_>>>()
-            .and_then(|w| w.into_iter().min());
+        let when = full
+            .iter()
+            .filter_map(|(_, f)| f.resets_at.as_deref())
+            .min();
         let full: Vec<_> = full
             .iter()
             .map(|(n, f)| format!("{n}: {}", f.why))
             .collect();
         Some(format!(
-            "{USED_UP} ({}); nothing ran: run it again after {}",
+            "{USED_UP} ({}); nothing ran: {RUN_AGAIN}{}",
             full.join("; "),
             when.unwrap_or("the reset")
         ))
@@ -895,6 +895,7 @@ pub struct Tried {
     pub run: Option<Run>,
 }
 
+pub const RUN_AGAIN: &str = "run it again after ";
 pub const USED_UP: &str = "every listed Claude account is used up";
 const OWN_LOGIN: &str = "the login chaperone was started with";
 

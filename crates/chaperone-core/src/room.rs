@@ -27,6 +27,8 @@ pub struct Login {
     pub name: Option<String>,
     pub home: PathBuf,
     pub left: f64,
+    /// False to go by the last reading, however old, and wait for no one.
+    pub read: bool,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
@@ -138,21 +140,25 @@ impl Agent {
         let dir = login.home.join(DIR);
         let id = format!("{:x}", Sha256::digest(&login.id));
         let path = dir.join(format!("{}.json", &id[..16]));
+        let left = left.max(login.left);
+        if !login.read {
+            return Kept::load(&path).full(left, model);
+        }
         let lock = std::fs::create_dir_all(&dir)
             .and_then(|()| File::create(path.with_extension("lock")))
             .and_then(|lock| lock.lock().map(|()| lock));
         let mut kept = Kept::load(&path);
-        let (now, text) = now();
-        if kept.is_due(now) {
+        let (at, text) = now();
+        if kept.is_due(at) {
             kept.login = login.id.clone();
             kept.name = login.name.clone().or(kept.name);
             let read = usage(self.command(&std::env::temp_dir()), &text);
-            kept.add(now, read);
+            kept.add(now().0, read);
             if let Err(e) = lock.and_then(|_held| save(&path, &kept)) {
                 eprintln!("chaperone: {} not written: {e}", path.display());
             }
         }
-        kept.full(left.max(login.left), model)
+        kept.full(left, model)
     }
 }
 

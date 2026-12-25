@@ -1,5 +1,7 @@
 //! `queue` through the binary, `queue run` with a fake `spawn` on PATH.
 
+mod common;
+
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::process::{Command, Output};
@@ -80,7 +82,10 @@ impl Machine {
     }
 
     fn usage(&self, used: &str) {
-        let week = format!("Current week (all models): {used}% used · resets Jan 11 at 7pm (UTC)");
+        let week = format!(
+            "Current week (all models): {used}% used · resets {} at 7pm (UTC)",
+            common::in_days(3)
+        );
         std::fs::write(self.path("log.usage"), week).unwrap();
         self.age_readings();
     }
@@ -698,9 +703,11 @@ fn a_lane_waits_for_a_claude_account_with_room() {
     assert!(m.inbox().is_empty());
 
     m.usage("95");
-    m.run(&["queue", "next"]);
+    m.run(&["queue", "run"]);
+    assert_eq!(m.calls(), 1, "at 95% it does not");
     std::fs::remove_file(m.path("log.usage")).unwrap();
     m.age_readings();
+    m.run(&["queue", "run"]);
     let why = m.run(&["queue", "next"])["waiting"][0]["waiting"].to_string();
     assert!(why.contains("cannot be read now"), "{why}");
 

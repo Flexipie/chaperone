@@ -3419,7 +3419,8 @@ fn uses(lane: &Lane, account: &str, used: u8) {
     let path = lane.dir.path().join(format!("bin/{account}.json"));
     let mut script: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
     script["usage"] = json!(format!(
-        "Current week (all models): {used}% used · resets Jan 11 at 7pm (UTC)"
+        "Current week (all models): {used}% used · resets {} at 7pm (UTC)",
+        common::in_days(3)
     ));
     std::fs::write(path, script.to_string()).unwrap();
 }
@@ -3461,24 +3462,35 @@ fn a_review_waits_when_no_account_has_room_and_records_no_result() {
     }
     let reviews = "kind = 'check.finished' AND payload_json->>'check' = 'review'";
     assert_eq!(lane.events(reviews), 0);
-    let inbox = Command::new(BIN)
-        .arg("--db")
-        .arg(&lane.db)
-        .arg("inbox")
-        .env("CHAPERONE_SLOT_DIR", lane.dir.path().join("slots"))
-        .output()
-        .unwrap();
-    let inbox = String::from_utf8(inbox.stdout).unwrap();
-    let rows: Vec<&str> = inbox
+    let inbox = || {
+        let out = Command::new(BIN)
+            .arg("--db")
+            .arg(&lane.db)
+            .arg("inbox")
+            .env("CHAPERONE_SLOT_DIR", lane.dir.path().join("slots"))
+            .output()
+            .unwrap();
+        String::from_utf8(out.stdout).unwrap()
+    };
+    let text = inbox();
+    let rows: Vec<&str> = text
         .lines()
         .filter(|l| !l.contains("looked after"))
         .collect();
-    assert_eq!(rows.len(), 2, "{inbox}");
+    assert_eq!(rows.len(), 2, "{text}");
     for (row, name) in rows.iter().zip(["one", "two"]) {
         let starts = format!("account full  Claude account {name}  week at ");
-        assert!(row.starts_with(&starts), "{inbox}");
-        assert!(row.contains("the check of 1 lane(s) wait"), "{inbox}");
+        assert!(row.starts_with(&starts), "{text}");
+        assert!(row.contains("the check of 1 lane(s) wait"), "{text}");
     }
+
+    let past = why.rsplit_once(" 20").unwrap().0.to_string() + " 2026-01-01T00:00:00Z";
+    let stop = ["attention", "record", "--work", "1", "--type", "stopped"];
+    let stop = [&stop[..], &["--by", "orchestrator", "--note", &past]].concat();
+    assert_eq!(lane.run("lane", &stop).0, 0);
+    let text = inbox();
+    assert!(text.contains("the check of 0 lane(s)"), "{text}");
+    assert!(text.lines().any(|l| l.starts_with("stopped  ")), "{text}");
 
     std::fs::remove_file(limit).unwrap();
     assert_ne!(verify()["stopped"]["check"], "review");

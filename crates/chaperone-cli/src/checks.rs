@@ -3157,6 +3157,7 @@ fn login(account: Option<&Account>, db: &Path, left: f64) -> Login {
         name: account.and_then(|a| a.name.clone()),
         home: db.parent().unwrap_or(Path::new("")).into(),
         left,
+        read: true,
     }
 }
 

@@ -246,7 +246,7 @@ pub fn run(
         QueueCmd::List { live } => {
             let others = Others::read(ledger, false, |view| machines.ask(view, live))?;
             let mut found = ledger.queue_with(&others.held())?.items;
-            hold(db, &mut found)?;
+            hold(db, &mut found, false)?;
             let mut rows: Vec<Value> = found.into_iter().map(value).collect::<Result<_, _>>()?;
             machines.mark_own(&mut rows);
             let (theirs, read) = others.queue;
@@ -261,7 +261,7 @@ pub fn run(
         QueueCmd::Next => {
             let held = Others::read(ledger, false, kept)?.held();
             let mut queue = ledger.queue_with(&held)?;
-            hold(db, &mut queue.items)?;
+            hold(db, &mut queue.items, false)?;
             let (start, waiting): (Vec<_>, Vec<_>) =
                 queue.items.iter().partition(|i| i.waiting.is_none());
             one(json!({
@@ -364,13 +364,13 @@ pub fn on_claude(item: &QueueItem) -> bool {
     !matches!(item.agent.as_deref(), Some("codex" | "cursor"))
 }
 
-fn hold(db: &Path, queued: &mut [QueueItem]) -> Result<Option<String>, CliError> {
+fn hold(db: &Path, queued: &mut [QueueItem], read: bool) -> Result<Option<String>, CliError> {
     let next = |i: &&mut QueueItem| i.waiting.is_none() && on_claude(i);
     let mut next: Vec<_> = queued.iter_mut().filter(next).collect();
     if next.is_empty() {
         return Ok(None);
     }
-    let account = lane_account(db)?;
+    let account = lane_account(db, read)?;
     if let Err(why) = &account {
         next.iter_mut().for_each(|i| i.waiting = Some(why.clone()));
     }
@@ -398,7 +398,7 @@ fn start_all(
         let others = Others::read(ledger, false, |view| machines.ask(view, true))?;
         let held = others.held();
         let mut queue = ledger.queue_with(&held)?;
-        let account = hold(db, &mut queue.items)?;
+        let account = hold(db, &mut queue.items, true)?;
         unchecked.extend(held.unread);
         let next = |i: &&QueueItem| i.waiting.is_none() && !tried.contains(&i.key);
         let Some(item) = queue.items.iter().find(next) else {
