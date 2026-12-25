@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use chaperone_core::checks::{AttentionInput, CheckInput, FindingMove, MergedInput, SIZE_WAIVER};
 use chaperone_core::ledger::{EventKind, Ledger, Mutation, Payload, Refusal};
-use chaperone_core::stats::Cohort;
+use chaperone_core::stats::{Cohort, RECENT_LANES};
 use chaperone_core::work::{ClaimInput, CreateInput, HandoffInput, UpdateInput};
 use common::{AT, actor, committed};
 use serde_json::{Value, json};
@@ -874,6 +874,126 @@ fn estimate_against_the_first_diff() {
     );
     assert_eq!(out["cohort"]["lanes_estimated"], 3);
     assert_eq!(out["cohort"]["lanes_over_estimate"], 1);
+}
+
+/// A claimed lane of `repo` on issue `o/r#<n>`, whose spec's section for it was `plan` at the claim.
+fn planned_lane(ledger: &Ledger, repo: &str, n: usize, plan: &str) -> i64 {
+    let a = actor("1");
+    let key = format!("o/r#{n}");
+    let body = format!("## slice 1: t  ({key})\ndone when: x\n\n{plan}\n");
+    let spec = ledger.spec_create(&a, &key, None, &body, None, false);
+    let input = CreateInput {
+        title: "t".into(),
+        repo: Some(repo.into()),
+        source: Some("github".into()),
+        source_id: Some(key),
+        spec: Some(spec.unwrap().unwrap().id.to_string()),
+        lane_key: Some(format!("l{n}")),
+        kind: "code".into(),
+        pr_flow: "pr".into(),
+        ..CreateInput::default()
+    };
+    let item = ledger.work_create(&a, &input, None, false).unwrap();
+    let id = item.unwrap().id;
+    let claim = ClaimInput {
+        branch: Some("b".into()),
+        ..ClaimInput::default()
+    };
+    let item = ledger.work_claim(&a, id, &claim, None, false).unwrap();
+    let update = UpdateInput {
+        pr_ref: Some(format!("o/r#{id}")),
+        ..UpdateInput::default()
+    };
+    let version = item.unwrap().updated_at;
+    ledger
+        .work_update(&a, id, &update, Some(&version), None, false)
+        .unwrap()
+        .unwrap();
+    id
+}
+
+fn harness_check(ledger: &Ledger, work: i64, mut p: Value) {
+    p["outcome"] = json!("ran");
+    p["head_sha"] = json!(HEAD);
+    p["producer"] = json!({"kind": "harness", "bin": "chaperone", "version": "0"});
+    let event = Mutation::Event {
+        kind: EventKind::CheckFinished,
+        lane_id: Some(work),
+        spec_id: None,
+        payload: serde_json::from_value(p).unwrap(),
+    };
+    let at = ledger.now().unwrap();
+    committed(ledger.apply(&actor("h"), None, &at, event).unwrap());
+}
+
+/// The orchestrator's estimate, as the lane was claimed with it, against the newest diff.
+#[test]
+fn planned_estimate_against_the_newest_diff() {
+    let (_dir, _path, ledger) = common::ledger();
+    let plan = |n, plan: &str| planned_lane(&ledger, "o/r", n, plan);
+    let diffed = |work, n: i64| {
+        harness_check(&ledger, work, json!({"check": "diff", "code_lines": n}));
+    };
+    let grew = plan(1, "Estimated added code lines: 200");
+    diffed(grew, 300);
+    diffed(grew, 500);
+    let over = json!({"code_lines": 500, "cap": 400});
+    let review = json!({"check": "review", "complete": true, "findings": [], "over_cap": over});
+    harness_check(&ledger, grew, review);
+    let later = "## slice 1: t  (o/r#1)\nEstimated added code lines: 500\n";
+    ledger
+        .spec_update(&actor("1"), "o/r#1", later, "hindsight", None, None, false)
+        .unwrap()
+        .unwrap();
+    let small = plan(2, "Estimated added code lines: 100");
+    diffed(small, 50);
+    let docs = plan(3, "Estimated added code lines: 0");
+    diffed(docs, 0);
+    let unstated = plan(4, "size: about 200 added code lines");
+    diffed(unstated, 210);
+    let running = plan(5, "Estimated added code lines: 90");
+    let no_spec = lane(&ledger);
+    diffed(no_spec, 500);
+
+    let ids = vec![grew, small, docs, unstated, running, no_spec];
+    let out = stats(&ledger, Cohort::Work(ids));
+    let lanes = out["lanes"].as_array().unwrap().iter();
+    let got: Vec<_> = lanes.map(|l| l["planned_size"].clone()).collect();
+    assert_eq!(
+        got,
+        [
+            json!({"estimate": 200, "measured": 500}),
+            json!({"estimate": 100, "measured": 50}),
+            json!({"estimate": 0, "measured": 0}),
+            Value::Null,
+            json!({"estimate": 90, "measured": null}),
+            Value::Null,
+        ]
+    );
+    assert_eq!(
+        out["cohort"]["planned_sizes"],
+        json!({"lanes": 3, "over_cap": 1, "measured_per_estimate_median": 1.5})
+    );
+}
+
+#[test]
+fn recent_planned_sizes_are_the_repos_last_merged_lanes() {
+    let (_dir, _path, ledger) = common::ledger();
+    let merge = |repo: &str, n: usize| {
+        let estimate = format!("Estimated added code lines: {n}");
+        let id = planned_lane(&ledger, repo, n, &estimate);
+        harness_check(&ledger, id, json!({"check": "diff", "code_lines": 7}));
+        merged(&ledger, id, "2026-11-08T00:00:00.000Z");
+    };
+    merge("o/other", 100);
+    planned_lane(&ledger, "o/r", 101, "Estimated added code lines: 101");
+    assert_eq!(ledger.planned_sizes("o/r").unwrap(), []);
+    for n in 1..=RECENT_LANES + 1 {
+        merge("o/r", n);
+    }
+    let sizes = ledger.planned_sizes("O/R").unwrap();
+    let estimates: Vec<i64> = sizes.iter().map(|s| s.0).collect();
+    assert_eq!(estimates, (2..=RECENT_LANES as i64 + 1).collect::<Vec<_>>());
 }
 
 /// Ready to merge runs, per merged PR, from the first ready point while

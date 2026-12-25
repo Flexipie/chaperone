@@ -22,7 +22,7 @@ types in this session is.
 One-way doors (a migration, a backfill, a schema, money, deleting data, a user's files),
 credentials, production, and anything another person would see. Also a product choice or a rule
 behind a number that the issue, the spec and its decisions do not settle, and work outside the
-done-when. Not sure: the owner's.
+done-when. Not sure: the owner's. The one thing you file without asking is the parts of an issue the owner queued ("Split").
 
 ## Judge
 
@@ -73,11 +73,15 @@ No lane starts on the item until you release it. The ledger has what an earlier 
    ## slice 1: <title of the issue>  (<key>)
    done when: <as the issue has it, on one line>
 
-   goal, approach, files, risks, size
+   Estimated added code lines: <a bare number, tests apart>
+   size: cap <n>; <what the brief says of recent estimates>; <over the cap: the split, or why it stays whole, in one line>
+
+   goal, approach, files, risks
    ```
 
-   A clear, small issue gets a few lines and no question. More than one PR (over 400 added code lines, or parts that stand
-   alone): say the split in the plan and ask the owner about it. You file no issue without their yes.
+   The cap and how far off this repo's recent estimates were are in the brief, under "Limits". Correct your estimate by them, the
+   more so the more lanes they come from. A clear, small issue gets a few lines and no question. Over the cap: split it, or say
+   why it only makes sense whole. The estimate blocks nothing: the lane measures its own size.
 3. Ask only what changes the code and what neither the issue, the spec nor the code settles, each with your recommendation:
    `chaperone ask --key <key> --to owner --reason <question.id> "<question, readable alone>" --recommend "<answer and why>"
    --option "<a>" --option "<b>" --blocks "<part of the done-when>"`. What is yours to settle, settle in the plan.
@@ -87,6 +91,22 @@ No lane starts on the item until you release it. The ledger has what an earlier 
 4. Release it at once, also with questions open: `chaperone decide <id> --why "<why>" [--order <key>,<key>,...]`. `queue run`
    starts it when the last one is answered. Order what unblocks other work first, then by the issue's priority. Never `queue
    move`: it moves other repos' items too.
+
+### Split
+
+Each part ships and can be checked alone, and together they are the issue's done-when, no more and no less. That needs no
+question. Ask first (step 3, on the issue's key) only when the split changes what is built, or when the issue's line says the
+owner approves its plan: then the approval names the parts, and you go on after their yes.
+
+1. Keep the issue's own section, with the split in it. For each part, in order: file an issue in the same tracker (`gh issue
+   create` for GitHub), titled for what the part ships, its body the part's done-when and `Part <i> of <n> of <key>`; then at once add
+   its section (`## slice <n>: <title>  (<part's key>)`, with an estimate of its own) with `spec update`. A part that has a section is filed already: never file it twice.
+2. Queue them in order: `chaperone queue add <part> --repo <repo>`, with the `--label`, `--agent` and `--after` the issue has in
+   `chaperone queue list`, and each later part with `--after <the part before it>`. An item there that waits for the issue: `queue
+   remove` it and add it again `--after` the last part.
+3. `chaperone queue remove <key>`: the parts replace it. It stays open in the tracker, for the owner to close.
+4. The parts are now yours to judge as `queued:` lines, planned already: ask on a part's key what is still open (step 3), then
+   release each (step 4).
 
 A refusal that says an earlier session already answered or told the lane: the work is done, run
 `decide` without `--tell`. A refusal that another session is the orchestrator now: stop, end your turn.

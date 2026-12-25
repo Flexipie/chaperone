@@ -546,6 +546,29 @@ fn an_item_is_released_with_its_plan_and_a_new_session_finds_a_half_made_one() {
 }
 
 #[test]
+fn the_size_cap_shows_while_an_item_is_to_be_planned() {
+    let s = Setup::new(1);
+    s.on();
+    let line = || {
+        let limits = s.brief()["limits"].take();
+        let mut all = limits.as_array().unwrap().iter();
+        let line = all.find(|l| l.as_str().unwrap().starts_with("added code lines"));
+        line.map(|l| l.as_str().unwrap().to_string())
+    };
+    assert_eq!(line(), None);
+    s.queue(&["o/r#2", "--approve"]);
+    let shown = line().unwrap();
+    assert!(shown.contains(": 400 (lean6)"), "{shown}");
+    assert!(
+        shown.ends_with("no estimate to compare with yet"),
+        "{shown}"
+    );
+    let brief = s.brief();
+    let item = brief["judge"][0]["line"].as_str().unwrap();
+    assert!(item.contains("the owner approves its plan first"), "{item}");
+}
+
+#[test]
 fn an_orchestrators_mark_is_refused_before_anything_is_queued() {
     let s = Setup::new(1);
     s.on();
