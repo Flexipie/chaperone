@@ -7,7 +7,7 @@ Arguments:
   <TEXT>  One line, at most 500 characters. Redacted at write
 
 Options:
-      --by <BY>            Whose answer it is, for an orchestrator that passes on the owner's (default: the agent's own) [possible values: orchestrator, owner]
+      --by <BY>            Whose answer it is (default: the agent's own). An orchestrator passes on the owner's with --said [possible values: orchestrator, owner]
       --db <DB>            Path to the ledger (defaults to chaperone/ledger.db in the user data dir)
       --format <FORMAT>    Output format: json is one {ok, data, meta} object; jsonl is one item per line followed by a trailer that is the only line with an `ok` key [default: json] [possible values: json, jsonl]
       --said <WORDS>       The owner's words, as they typed them in this agent session's chat: the answer is then the owner's

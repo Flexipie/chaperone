@@ -157,8 +157,8 @@ pub enum Cmd {
         id: (Option<String>, i64),
         /// One line, at most 500 characters. Redacted at write
         text: String,
-        /// Whose answer it is, for an orchestrator that passes on the
-        /// owner's (default: the agent's own)
+        /// Whose answer it is (default: the agent's own). An orchestrator
+        /// passes on the owner's with --said
         #[arg(long, value_parser = PossibleValuesParser::new(ATTENTION_BY))]
         by: Option<String>,
         /// The owner's words, as they typed them in this agent session's chat:
@@ -1566,7 +1566,7 @@ pub enum QueueCmd {
     /// its orchestrator's pane is closed. `watch`: its orchestrator looks after
     /// the running lanes. `auto`: that, and the queued issues are planned and
     /// started within the limits. Each repo is off until this is run. Who may
-    /// merge stays with the repo's `[risk]`. For the owner, never an orchestrator
+    /// merge stays with the repo's `[risk]`. The owner's: an agent's session needs --said
     Level {
         #[arg(value_parser = PossibleValuesParser::new(Level::NAMES).map(|l| Level::named(&l).unwrap_or(Level::Off)))]
         level: Level,
@@ -1612,7 +1612,7 @@ pub enum QueueCmd {
         actor: ActorArgs,
     },
     /// Send an item straight to a lane, with no plan or with the plan and
-    /// questions as they are. For the owner, never an orchestrator
+    /// questions as they are. The owner's: an agent's session needs --said
     Direct {
         key: String,
         /// The owner's words, as they typed them in this agent session's chat

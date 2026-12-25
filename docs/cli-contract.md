@@ -512,7 +512,7 @@ ledger alone can start again.
   `yes`, `ok` or `approved` puts the item back in `planning`, whatever the answers to others, and is to judge as `replan:<question>` until the spec has changed
   since that answer and a newer one is asked, in the same words too.
   `queue add --approve` has `decide` refuse until one was asked since the item was queued. `queue add --direct` and `queue
-  direct <key>` skip all of it, open questions too, and are refused to an orchestrator. In a repo that is
+  direct <key>` skip all of it, open questions too, and are refused to an orchestrator without the owner's words (`--said`). In a repo that is
   not at `auto` nothing is planned or started, and `stage` is `ready`.
 - **Sized first (#546).** The plan's section has the line `Estimated added code lines: <n>`, the one a lane's own plan may have. While a
   `queued:` or `replan:` thing is open, `brief`'s `limits` has a line with the size cap of the pipeline a claim stamps and, of
@@ -1387,7 +1387,8 @@ the lane; the newest one, the owner's or the harness's extra round, is that lane
 required with `rounds` and refused with `plan` and `size`, as `--lines` is refused with `rounds`.
 
 Every `check waive` and `check overturn` is refused to an orchestrator above the repo's tier on the
-commit the lane is on (`merge`, "Risk tiers"), but `check waive size` on a lane that gave its own size reason (#525):
+commit the lane is on (`merge`, "Risk tiers"), but `check waive` with the owner's words (`--said`, #577), which is then the owner's, and
+`check waive size` on a lane that gave its own size reason (#525):
 `pr open` lists what the orchestrator accepted, with its reason, under "Resolved without the owner".
 
 `check waive recheck` (#525, lean6) grants one more recheck of what still blocks, once the lane's rechecks, the one
