@@ -1505,7 +1505,8 @@ reached the agent, and `tell_error` says why it did not (else null). `--rating` 
 lane as `work rate` does, and `rating` echoes it (else null). With `done_by` `merge` the output also carries `stopped` or `stop_error`, as `work handoff` to `done` does.
 
 Risk tiers (#275): an orchestrator merges only up to the tier the base profile's `[risk]
-orchestrator` names, `low` (the default) or `medium`; high is always the owner's. `none` (#519) leaves
+orchestrator` names, `low` (the default) or `medium`; above it, high included, only a commit the owner
+approved with `approve` (#551). `none` (#519) leaves
 every tier to the owner: an orchestrator's merge, and what else is held to this limit, is refused with
 `lane <id>: the repo's profile leaves every merge to the owner: only the owner merges it`. A binary
 before it refuses such a profile. The tier and that
