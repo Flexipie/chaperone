@@ -9,7 +9,7 @@ use std::process::{Command, Output, Stdio};
 use std::time::{Duration, Instant};
 
 use chaperone_core::checks::MergedInput;
-use chaperone_core::ledger::{Actor, Ledger};
+use chaperone_core::ledger::{Actor, EventKind, Ledger, Mutation};
 use serde_json::{Value, json};
 
 /// `$H/status` is the live agent's; without it none lives.
@@ -628,6 +628,49 @@ fn the_brief_is_one_page() {
     let more = "and 2 more: --json lists them";
     assert!(queue.ends_with(more), "{queue}");
     assert!(!page.contains("o/s"), "{page}");
+}
+
+#[test]
+fn the_brief_shows_a_lanes_recorded_step_and_only_a_next_action_that_waits() {
+    let s = Setup::new(1);
+    let handoff = |next: &str, blocker: Option<&str>| {
+        let mut body = json!({"summary": "s", "status": "active", "next_action": next,
+            "brief": {"goal": "g"}});
+        if let Some(blocker) = blocker {
+            body["status"] = json!("blocked");
+            body["blockers"] = json!([blocker]);
+        }
+        s.set("handoff.json", &body.to_string());
+        let file = s.path("handoff.json");
+        s.ok("lane", &["work", "handoff", "1", file.to_str().unwrap()]);
+        s.brief()["lanes"][0].as_str().unwrap().to_string()
+    };
+    let line = handoff("step 3: plan", None);
+    assert!(line.starts_with("work 1  claimed  o/r#1  "), "{line}");
+    let review = json!({"check": "review", "outcome": "ran", "head_sha": "abc1234",
+        "complete": true, "findings": [], "producer": {"kind": "harness"}});
+    let ledger = Ledger::open(&s.path("ledger.db")).unwrap();
+    let review = Mutation::Event {
+        kind: EventKind::CheckFinished,
+        lane_id: Some(1),
+        spec_id: None,
+        payload: serde_json::from_value(review).unwrap(),
+    };
+    let who = Actor {
+        agent: Some("lane".into()),
+        session: Some("lane".into()),
+    };
+    let at = ledger.now().unwrap();
+    ledger.apply(&who, None, &at, review).unwrap();
+    let line = handoff("step 3: plan", None);
+    assert!(line.starts_with("work 1  review 1  o/r#1  "), "{line}");
+    assert!(!line.contains("step 3"), "{line}");
+    let line = handoff("Needs you: pick a or b", None);
+    let waits = "work 1  review 1  o/r#1  Needs you: pick a or b  ";
+    assert!(line.starts_with(waits), "{line}");
+    let line = handoff("question 9 open", Some("no key"));
+    let blocked = "work 1  review 1  o/r#1  blocked: no key  ";
+    assert!(line.starts_with(blocked), "{line}");
 }
 
 #[test]
