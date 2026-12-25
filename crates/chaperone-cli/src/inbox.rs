@@ -10,6 +10,7 @@ use chaperone_core::merge::prompt_agent;
 use chaperone_core::overlap;
 use chaperone_core::questions::Question;
 use chaperone_core::review;
+use chaperone_core::room;
 use chaperone_core::work::{LaneRow, WorkItem};
 use serde_json::{Value, json};
 
@@ -19,7 +20,8 @@ use crate::lanes::herdr_agents;
 use crate::machines::{Asked, INBOX, Machines};
 use crate::orchestrate;
 use crate::output::{CliError, Meta, Outcome};
-use crate::queue::Others;
+use crate::plans::{CLAUDE_LEFT, claude_left};
+use crate::queue::{Others, on_claude};
 use crate::work::{items, one, value};
 
 /// The order rows are listed in.
@@ -193,6 +195,11 @@ pub fn rows(
     let mut questions = ledger.questions(None)?;
     questions.retain(|q| q.answer.as_ref().is_none_or(|a| a.unread));
     let orders = ledger.merge_orders()?;
+    let full = room::full(
+        db.parent().unwrap_or(Path::new("")),
+        claude_left(db).unwrap_or(CLAUDE_LEFT),
+    );
+    let (now, mut held) = (ledger.now()?, 0);
     let mut rows = Vec::new();
     for lane in ledger.lanes(&ledger.now()?, false, None)? {
         if lane.merged_at.is_some() {
@@ -206,6 +213,12 @@ pub fn rows(
             row["order"] = json!(overlap::said(&orders, lane.item.id).map(|(_, text)| text));
             rows.push(row);
         } else if let Some((state, why, _)) = waits(ledger, &lane, asked)? {
+            let again = why.split_once(review::RUN_AGAIN);
+            let waits = again.is_some_and(|(_, at)| *at > *now);
+            if !full.is_empty() && waits && why.starts_with(review::USED_UP) {
+                held += 1;
+                continue;
+            }
             rows.push(lane_row(&lane, state, Some(&why)));
         } else if agents.is_some_and(|agents| orchestrate::is_gone(&lane, agents)) {
             rows.push(lane_row(&lane, "stopped", Some(orchestrate::GONE)));
@@ -228,7 +241,21 @@ pub fn rows(
     for q in questions {
         rows.push(question_row(&q)?);
     }
-    for stop in ledger.queue_with(&others.held())?.stops {
+    let queue = ledger.queue_with(&others.held())?;
+    let queued = queue
+        .items
+        .iter()
+        .filter(|i| i.waiting.is_none() && on_claude(i));
+    let queued = queued.count();
+    rows.extend(full.into_iter().map(|f| {
+        let why = format!(
+            "{}; {queued} queued item(s) and the check of {held} lane(s) wait for it",
+            f.why
+        );
+        json!({"group": "queue", "state": "account full", "why": why, "repo": null,
+            "key": format!("Claude account {}", f.login)})
+    }));
+    for stop in queue.stops {
         let mut row = value(&stop)?;
         row["group"] = json!("queue");
         row["state"] = json!("not starting");

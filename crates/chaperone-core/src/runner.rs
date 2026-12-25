@@ -26,6 +26,7 @@ use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
 use crate::child::{self, Failed};
+use crate::room::Login;
 
 /// Variables of the starting session, by name and by prefix.
 const SESSION_VARS: [&str; 14] = [
@@ -75,6 +76,8 @@ pub struct Agent {
     pub account: Option<String>,
     pub shown: String,
     pub next: Vec<Agent>,
+    /// None for an agent whose usage is not asked.
+    pub login: Option<Login>,
     env: Vec<(OsString, OsString)>,
 }
 
@@ -390,6 +393,7 @@ impl Agent {
             version: String::new(),
             account: None,
             next: Vec::new(),
+            login: None,
             env,
         }
     }
@@ -421,7 +425,7 @@ impl Agent {
         Ok(version)
     }
 
-    fn command(&self, dir: &Path) -> Command {
+    pub(crate) fn command(&self, dir: &Path) -> Command {
         let mut cmd = Command::new(&self.bin);
         cmd.current_dir(dir)
             .env_clear()

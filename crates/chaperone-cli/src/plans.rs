@@ -8,8 +8,10 @@ use std::time::{Duration, Instant};
 
 use chaperone_core::child;
 use chaperone_core::ledger::{Ledger, LedgerError, Refusal};
+use chaperone_core::room::{self, LANE_LEFT, Login};
+use chaperone_core::runner::Agent;
 use chaperone_core::usage::PlanTokens;
-use rusqlite::{Connection, params};
+use rusqlite::Connection;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -18,12 +20,14 @@ use crate::output::{CliError, Outcome};
 const TOOL_TIMEOUT: Duration = Duration::from_secs(30);
 /// Another machine's `plans` waits [`TOOL_TIMEOUT`] for its own tools.
 const MACHINE_TIMEOUT: Duration = Duration::from_secs(45);
+pub const CLAUDE_LEFT: f64 = 2.0;
 const TOKEN_DAYS: u32 = 7;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Config {
     machine: String,
+    claude_limit: Option<f64>,
     #[serde(default)]
     account: Vec<Account>,
     #[serde(default)]
@@ -218,10 +222,82 @@ fn config(path: &Path) -> Result<Config, CliError> {
     if config.team_command.is_empty() && config.account.iter().any(|a| a.team_user.is_some()) {
         return Err(refuse("team_user needs a team_command".into()));
     }
+    if (config.claude_limit).is_some_and(|l| !(1.0..=100.0).contains(&l)) {
+        return Err(refuse("claude_limit is a percent from 1 to 100".into()));
+    }
     if config.remote.iter().any(|r| r.command.is_empty()) {
         return Err(refuse("a remote needs a command".into()));
     }
     Ok(config)
+}
+
+fn listed(db: &Path) -> Result<Option<Config>, CliError> {
+    let path = db.with_file_name("plans.toml");
+    path.exists().then(|| config(&path)).transpose()
+}
+
+pub fn claude_left(db: &Path) -> Result<f64, CliError> {
+    let limit = listed(db)?.and_then(|c| c.claude_limit);
+    Ok(limit.map_or(CLAUDE_LEFT, |l| 100.0 - l))
+}
+
+/// The caller's login variables do not reach the pane.
+fn pane_login(
+    db: &Path,
+    name: Option<String>,
+    config_dir: Option<PathBuf>,
+    read: bool,
+) -> Result<Agent, CliError> {
+    let env = std::env::vars_os().filter(|(k, _)| {
+        k != "CLAUDE_CONFIG_DIR" && !k.to_string_lossy().starts_with("ANTHROPIC_")
+    });
+    let set = config_dir
+        .clone()
+        .map(|d| ("CLAUDE_CONFIG_DIR".into(), d.into()));
+    let mut agent = Agent::new("claude".into(), env.chain(set));
+    let dir = config_dir.or_else(|| Some(dirs::home_dir()?.join(".claude")));
+    let dir = dir.unwrap_or_default();
+    agent.login = Some(Login {
+        id: dir.canonicalize().unwrap_or(dir).display().to_string(),
+        name,
+        home: db.parent().unwrap_or(Path::new("")).into(),
+        left: claude_left(db)?,
+        read,
+    });
+    Ok(agent)
+}
+
+pub fn no_orchestrator(db: &Path) -> Result<Option<String>, CliError> {
+    let full = pane_login(db, None, None, true)?.no_room(0.0, None);
+    Ok(full.map(|f| format!("Claude account {} has no room: {}", f.login, f.why)))
+}
+
+/// `Ok(None)` lets `spawn` choose among all listed; `Ok(Some(name))` names the
+/// account it must use.
+pub fn lane_account(db: &Path, read: bool) -> Result<Result<Option<String>, String>, CliError> {
+    let accounts = listed(db)?.map_or(Vec::new(), |c| c.account);
+    let own = |a: &Account| a.tool == Tool::Claude && a.team_user.is_none();
+    let mut logins: Vec<_> = (accounts.into_iter().filter(own))
+        .map(|a| (Some(a.name), a.config_dir))
+        .collect();
+    if logins.is_empty() {
+        logins.push((None, None));
+    }
+    let (mut free, mut full) = (Vec::new(), Vec::new());
+    for (name, dir) in logins {
+        match pane_login(db, name.clone(), dir, read)?.no_room(LANE_LEFT, None) {
+            Some(f) => full.push(format!("{}: {}", f.login, f.why)),
+            None => free.push(name),
+        }
+    }
+    Ok(match (free.is_empty(), full.is_empty()) {
+        (true, _) => Err(format!(
+            "no Claude account has room for a lane: {}",
+            full.join("; ")
+        )),
+        (false, true) => Ok(None),
+        (false, false) => Ok(free.swap_remove(0)),
+    })
 }
 
 fn keep(path: &Path, rows: &Value) -> std::io::Result<()> {
@@ -275,11 +351,8 @@ fn own(a: &Account, now: &str) -> Reading {
 
 fn claude(config_dir: Option<&Path>, clock: &Clock) -> Reading {
     let mut cmd = Command::new("claude");
-    cmd.args(["-p", "--no-session-persistence", "--setting-sources", ""])
-        .args(["--strict-mcp-config", "/usage"])
-        .current_dir(std::env::temp_dir())
-        .env_remove("CLAUDE_CONFIG_DIR")
-        .env("TZ", "UTC");
+    cmd.current_dir(std::env::temp_dir())
+        .env_remove("CLAUDE_CONFIG_DIR");
     for (key, _) in std::env::vars_os() {
         if key.to_string_lossy().starts_with("ANTHROPIC_") {
             cmd.env_remove(key);
@@ -291,33 +364,11 @@ fn claude(config_dir: Option<&Path>, clock: &Clock) -> Reading {
         }
         cmd.env("CLAUDE_CONFIG_DIR", dir);
     }
-    let text = child::output("claude /usage", &mut cmd, TOOL_TIMEOUT, "")?;
-    let mut windows = Vec::new();
-    for line in text.lines().filter_map(|l| l.strip_prefix("Current ")) {
-        let Some((name, rest)) = line.split_once(": ") else {
-            continue;
-        };
-        let used = rest.split_once("% used").and_then(|(n, _)| n.parse().ok());
-        let Some(used) = used else { continue };
-        let used: f64 = used;
-        let resets = rest.split_once("resets ").map_or("", |(_, r)| r);
-        let resets = resets.split(" (").next().unwrap_or_default();
-        let (name, one_model) = match name {
-            "session" => ("5 h", false),
-            "week (all models)" => ("week", false),
-            other => (other, true),
-        };
-        windows.push(window(
-            name,
-            100.0 - used,
-            clock.reset(resets, "+0 days"),
-            one_model,
-        ));
-    }
-    if !windows.iter().any(|w| w["name"] == "week") {
+    let windows = room::usage(cmd, &clock.now)?;
+    if !windows.iter().any(|w| w.name == "week") {
         return Err("claude /usage named no week limit; is this account signed in?".into());
     }
-    Ok(windows)
+    Ok(windows.into_iter().map(|w| json!(w)).collect())
 }
 
 /// `codex app-server` stops when its stdin closes, so the shell holds it
@@ -421,7 +472,7 @@ fn team_reading(rows: &[Value], user: &str, tool: Tool, clock: &Clock) -> Readin
         .ok_or_else(|| format!("the team command does not list {user}"))?;
     let windows: Vec<Value> = (left["Ok"].as_array().into_iter().flatten())
         .filter_map(|w| {
-            let resets = clock.reset(w["resets"].as_str().unwrap_or_default(), "utc");
+            let resets = room::reset(&clock.now, w["resets"].as_str().unwrap_or_default(), "utc");
             let one_model = w["one_model"] == true;
             Some(window(
                 w["name"].as_str()?,
@@ -500,36 +551,6 @@ impl Clock {
 
     fn age(&self, row: &Value) -> Option<i64> {
         Some((-self.until(row["read_at"].as_str()?)?).max(0))
-    }
-
-    /// `Dec 29, 9:50pm`, `Dec 30 at 4pm` or `Jan 11` as RFC 3339: the first
-    /// such time not over a day past, since the tools leave out the year.
-    /// `zone` is the SQLite modifier that takes the text's zone to UTC.
-    fn reset(&self, text: &str, zone: &str) -> Option<String> {
-        let text = text.replace(',', "").replace(" at ", " ");
-        let mut words = text.split_whitespace();
-        let month = "JanFebMarAprMayJunJulAugSepOctNovDec".find(words.next()?)? / 3 + 1;
-        let day: u32 = words.next()?.parse().ok()?;
-        let (hour, minute) = match words.next() {
-            None => (0, 0),
-            Some(time) => {
-                let (clock, pm) = match time.strip_suffix("pm") {
-                    Some(clock) => (clock, 12),
-                    None => (time.strip_suffix("am")?, 0),
-                };
-                let (h, m) = clock.split_once(':').unwrap_or((clock, "0"));
-                (h.parse::<u32>().ok()? % 12 + pm, m.parse::<u32>().ok()?)
-            }
-        };
-        let rest = format!("-{month:02}-{day:02} {hour:02}:{minute:02}");
-        let sql = "SELECT at FROM (
-               SELECT strftime('%Y-%m-%dT%H:%M:%SZ', (strftime('%Y', ?1) + n) || ?2, ?3) AS at
-               FROM (SELECT -1 AS n UNION ALL SELECT 0 UNION ALL SELECT 1))
-             WHERE at > strftime('%Y-%m-%dT%H:%M:%SZ', ?1, '-1 day') ORDER BY at LIMIT 1";
-        (self
-            .sql
-            .query_row(sql, params![self.now, rest, zone], |r| r.get(0)))
-        .ok()
     }
 }
 
@@ -615,30 +636,4 @@ fn cells(row: &Value, clock: &Clock) -> [String; 5] {
         ),
     };
     [text("machine"), account, left, tokens, read]
-}
-
-#[cfg(test)]
-mod tests {
-    use super::Clock;
-
-    #[test]
-    fn a_reset_without_a_year_is_the_next_one() {
-        let at = |now: &str, text: &str| {
-            let clock = Clock::new(now.into()).unwrap();
-            clock.reset(text, "+0 days")
-        };
-        let december = "2026-12-23T17:00:00.000Z";
-        for (text, want) in [
-            ("Dec 29, 9:50pm", Some("2026-12-29T21:50:00Z")),
-            ("Dec 30 at 12am", Some("2026-12-30T00:00:00Z")),
-            ("Dec 23 at 12:05pm", Some("2026-12-23T12:05:00Z")),
-            ("Jan 11", Some("2027-01-11T00:00:00Z")),
-            ("", None),
-            ("soon", None),
-        ] {
-            assert_eq!(at(december, text).as_deref(), want, "{text}");
-        }
-        let new_year = at("2027-01-01T00:10:00.000Z", "Dec 31 at 11:50pm");
-        assert_eq!(new_year.as_deref(), Some("2026-12-31T23:50:00Z"));
-    }
 }

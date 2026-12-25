@@ -13,7 +13,6 @@ use crate::ledger::{
     Actor, Checked, Event, EventKind, Ledger, LedgerError, Mutation, Payload, Refusal,
     check_schema, exists,
 };
-use crate::orchestrators::MAX_CONTEXT;
 use crate::questions::Question;
 use crate::risk::orchestrates;
 use crate::spec::slice::{KEY_LANES, SPEC_FOR_KEY};
@@ -501,7 +500,7 @@ impl Ledger {
                 return Ok(Err(refused));
             }
         }
-        let context = self.last_set(repo, "max_context")?.unwrap_or(MAX_CONTEXT);
+        let context = self.context_limit(repo)?;
         let switched = match (level, &kept) {
             (Level::Off, None) => None,
             (Level::Off, Some(_)) => Some(None),
