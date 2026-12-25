@@ -662,24 +662,6 @@ pub struct ByArgs {
     pub by: Option<String>,
 }
 
-/// Set in the sessions lanes and orchestrators run in.
-pub const SESSION_MARKERS: [&str; 2] = ["CHAPERONE_WORK", "CHAPERONE_ORCHESTRATOR"];
-
-fn in_session(marker: &str) -> bool {
-    std::env::var_os(marker).is_some()
-}
-
-pub fn approves(work: i64) -> Result<(), Refusal> {
-    let named = ActorArgs::default().resolve();
-    if named == Actor::default() && !SESSION_MARKERS.into_iter().any(in_session) {
-        return Ok(());
-    }
-    Err(Refusal::InvalidInput(format!(
-        "only the owner approves a merge, and this is an agent's session: they run `chaperone \
-         approve --work {work}` in a terminal of their own"
-    )))
-}
-
 /// Who is acting. Every write needs the (agent, session) pair; the ledger
 /// refuses one without it.
 #[derive(Args, Debug, Clone, Default)]
@@ -693,39 +675,6 @@ pub struct ActorArgs {
 }
 
 impl ActorArgs {
-    /// A spawned session that lost its names is refused, never the owner.
-    pub fn or_owner(&self) -> Result<Actor, Refusal> {
-        let spawned = SESSION_MARKERS.into_iter().any(in_session);
-        let actor = match self.resolve() {
-            Actor {
-                agent: None,
-                session: None,
-            } if !spawned => Actor {
-                agent: Some("owner".into()),
-                session: Some("cli".into()),
-            },
-            actor => actor,
-        };
-        actor.check().map(|()| actor)
-    }
-
-    /// In a session chaperone started, its marker decides, whatever the flags say.
-    pub fn merges(&self, by: Option<String>) -> Result<(Actor, Option<String>), Refusal> {
-        let [lane, orchestrator] = SESSION_MARKERS.map(in_session);
-        if orchestrator {
-            let who = ActorArgs::default().or_owner()?;
-            return Ok((who, Some("orchestrator".into())));
-        }
-        if lane {
-            return Err(Refusal::InvalidInput(
-                "a lane's session merges nothing: the owner does, with `chaperone merge` in a \
-                 terminal of their own"
-                    .into(),
-            ));
-        }
-        Ok((self.or_owner()?, by))
-    }
-
     /// Flags first, then the environment.
     pub fn resolve(&self) -> Actor {
         let pick = |flag: &Option<String>, var: &str| {

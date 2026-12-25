@@ -12,9 +12,10 @@ use serde_json::{Value, json};
 use super::app::{Act, App, Dialog, Step, Tab};
 use super::data::{Binary, Job, Read, Snapshot, snapshot, tell_orchestrator};
 use super::view;
-use crate::cli::{ActorArgs, SESSION_MARKERS};
+use crate::cli::ActorArgs;
 use crate::issues::ISSUES;
 use crate::machines::Machines;
+use crate::merge::SESSION_MARKERS;
 
 fn lane(work: i64, title: &str, agent: &str) -> Value {
     json!({"work_id": work, "key": format!("o/r#{work}"), "repo": "o/r", "title": title,

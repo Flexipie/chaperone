@@ -15,6 +15,7 @@ mod issues;
 mod lane;
 mod lanes;
 mod machines;
+mod merge;
 mod orchestrate;
 mod output;
 mod plans;
@@ -192,7 +193,7 @@ fn run(cli: Cli, text: bool, meta: &mut Meta) -> Result<Outcome, CliError> {
                 return Ok(Outcome::One(merged));
             }
             let ledger = Ledger::open(&path)?;
-            checks::merge(
+            merge::merge(
                 &ledger,
                 &path,
                 work,
@@ -208,13 +209,8 @@ fn run(cli: Cli, text: bool, meta: &mut Meta) -> Result<Outcome, CliError> {
             machine,
             head,
         } => {
-            cli::approves(work)?;
-            if !(std::io::stdin().is_terminal() || machines::from_another()) {
-                return Err(CliError::from(Refusal::InvalidInput(format!(
-                    "an approval is typed in a terminal, and this input is none: the owner runs \
-                     `chaperone approve --work {work}` in one"
-                ))));
-            }
+            merge::approves(work)?;
+            merge::typed(work)?;
             if let Some((machines, remote)) = Machines::named(&path, machine.as_deref())? {
                 let approved = remote.write(&machines::argv())?;
                 let _ = machines.refresh(machines::LANES);

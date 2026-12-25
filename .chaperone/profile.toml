@@ -79,7 +79,8 @@ tests = ["crates/*/tests/**"]
 # low, neither is medium, and `.github/workflows/**`, `.chaperone/**` and a weakened test are
 # high whatever this says. `orchestrator` is the highest tier an orchestrator may merge or waive
 # (low without it). Above it, it merges only a commit the owner approved (`chaperone approve`), and
-# waives nothing.
+# waives nothing. A source file in `high` that is renamed or split is renamed here too (#556).
+# `merge_page.rs` is there for `unread_reviews`, by which a merge is refused.
 [risk]
 low = [
   "docs/research/**",
@@ -91,10 +92,20 @@ low = [
   "spikes/**",
 ]
 high = [
-  "docs/cli-contract.md",
   "docs/events.md",
   "pipelines/**",
   "plugin/**",
   "crates/chaperone-core/migrations/**",
+  "crates/chaperone-cli/src/hook.rs",
+  "crates/chaperone-cli/src/merge.rs",
+  "crates/chaperone-core/src/engine.rs",
+  "crates/chaperone-core/src/ledger/projection.rs",
+  "crates/chaperone-core/src/ledger/write.rs",
+  "crates/chaperone-core/src/merge.rs",
+  "crates/chaperone-core/src/pipeline/eval.rs",
+  "crates/chaperone-core/src/risk.rs",
+  "crates/chaperone-core/src/test_changes.rs",
+  "crates/chaperone-core/src/work/merge_page.rs",
+  "crates/chaperone-graph/src/worktree.rs",
 ]
 orchestrator = "medium"
