@@ -40,7 +40,7 @@ pub enum Failed {
 /// A process the child left behind that still holds a pipe at the
 /// deadline makes the run [`Failed::TimedOut`], even after a clean exit.
 pub fn run(cmd: &mut Command, deadline: Instant, cap: usize) -> Result<Done, Failed> {
-    start(cmd, None, false, deadline, Keep::Head(cap), None)
+    start(cmd, None, false, &|| deadline, Keep::Head(cap), None)
 }
 
 /// [`run`] for an agent session, with `input` written to the child's
@@ -59,6 +59,16 @@ pub fn run_input(
     cmd: &mut Command,
     input: Option<&[u8]>,
     deadline: Instant,
+    cap: usize,
+) -> Result<Done, Failed> {
+    start(cmd, input, true, &|| deadline, Keep::Head(cap), None)
+}
+
+/// [`run_input`] whose `deadline` is asked for as it runs, so it may move.
+pub fn run_until(
+    cmd: &mut Command,
+    input: Option<&[u8]>,
+    deadline: &dyn Fn() -> Instant,
     cap: usize,
 ) -> Result<Done, Failed> {
     start(cmd, input, true, deadline, Keep::Head(cap), None)
@@ -82,7 +92,7 @@ pub fn run_watched(
         cmd,
         input,
         true,
-        deadline,
+        &|| deadline,
         Keep::Head(line_cap),
         Some(watch),
     )
@@ -96,7 +106,7 @@ pub fn run_watched(
 /// group and holds a pipe past the deadline, or past the grace after the
 /// stop, ends the wait the same way: what was read so far, also `cut`.
 pub fn run_tail(cmd: &mut Command, deadline: Instant, tail: usize) -> Result<Done, Failed> {
-    start(cmd, None, true, deadline, Keep::Tail(tail), None)
+    start(cmd, None, true, &|| deadline, Keep::Tail(tail), None)
 }
 
 /// The `name` CLI at `cmd` with `args`: its stdout, else its stderr. Run
@@ -153,11 +163,11 @@ fn start(
     cmd: &mut Command,
     input: Option<&[u8]>,
     group: bool,
-    deadline: Instant,
+    deadline: &dyn Fn() -> Instant,
     keep: Keep,
     watch: Option<Watch>,
 ) -> Result<Done, Failed> {
-    if Instant::now() >= deadline {
+    if Instant::now() >= deadline() {
         return Err(Failed::TimedOut);
     }
     if group {
@@ -253,7 +263,7 @@ fn start(
     let status = loop {
         match child.try_wait() {
             Ok(Some(status)) => break status,
-            Ok(None) if Instant::now() < deadline && !halted() => {
+            Ok(None) if Instant::now() < deadline() && !halted() => {
                 std::thread::sleep(Duration::from_millis(2))
             }
             Ok(None) => {
@@ -292,7 +302,7 @@ fn start(
     // something the child started still holds the pipe; then the deadline
     // ends the wait.
     if input.is_some() && !halted() {
-        let left = deadline.saturating_duration_since(Instant::now());
+        let left = deadline().saturating_duration_since(Instant::now());
         match written.recv_timeout(left) {
             Ok(Ok(())) => {}
             Ok(Err(e)) => return Err(Failed::Wait(e)),
@@ -301,7 +311,7 @@ fn start(
     }
     // A pipe still held at the deadline, or a reader that panicked: no
     // result for `run`, and `run_tail` keeps what was read.
-    let left = || deadline.saturating_duration_since(Instant::now());
+    let left = || deadline().saturating_duration_since(Instant::now());
     let ended = out.ended(left()) & err.ended(left());
     match keep {
         Keep::Tail(_) => Ok(tail(status, out, err, ended, !ended)),

@@ -10,6 +10,7 @@ pub mod comments;
 pub mod cursor;
 mod engine;
 pub mod explain;
+pub mod extra;
 pub mod git;
 pub mod ledger;
 pub mod merge;

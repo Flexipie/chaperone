@@ -964,6 +964,7 @@ impl Ledger {
             "redactions",
             "carried_by",
             "checkout_ms",
+            "extra",
         ] {
             fields.remove(k);
         }

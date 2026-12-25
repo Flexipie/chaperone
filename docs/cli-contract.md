@@ -962,7 +962,7 @@ the tip of another branch on origin whose `gh pr list --head <branch> --state op
 key of the ledger's lane on it in the same repo, as the layer below. A lane with no worktree, a relative or missing
 one, a git call that fails or times out (not marked retryable yet), a numstat past 16 MiB and
 a base profile that is a link or no file, is not TOML (with or without `[diff]`) or whose
-`[diff]`, `[size]`, `[assets]`, `[test_changes]`, `[risk]`, `[[companions]]`, `[[deploy]]`, `[[review.required]]` or `[review] test_bar` does not load (a required lens
+`[diff]`, `[size]`, `[assets]`, `[test_changes]`, `[risk]`, `[[companions]]`, `[[deploy]]`, `[[review.required]]`, `[review] extra` or `[review] test_bar` does not load (a required lens
 needs a `name` with no space or `:`, a non-empty `when` and a prompt; a `[[deploy]]` rule (#532) a non-empty `when` and an `order`, one line in the owner's words that the merge page and `merge` warn with when the change touches a file `when` names; a `test_bar` must be text; `[risk] orchestrator` is `none`, `low` or `medium`) are `invalid_input` and
 write nothing. So is a
 commit that breaks a companion rule of the base profile: each `[[companions]]` has a `name`
@@ -1176,6 +1176,15 @@ naming the limit and `chaperone check waive review --work <id> --reason <why>`):
 fails every time would otherwise make each rerun pay for the others again, so the owner grants
 more on the commit (counted after its newest `attempts_waiver`), waives the findings, or the lane
 pushes a commit that changes the tree.
+
+Extra reviewers (#585, [ADR 0585](decisions/0585-extra-reviewers.md)) are other tools, `cursor-agent` and `agy`, that
+review beside the lenses on a lane's first full review. The base profile lists them (`[review] extra = ["agy"]`, an empty
+list for none), else the machine does (`CHAPERONE_EXTRA_REVIEWERS=cursor-agent,agy`); another name is `invalid_input`.
+None is listed by default: **the change and what it is for go to the model of each listed tool**. They get 180 s once the
+lenses are done, then are killed. Each runs inside `bwrap`, the checkout read-only, with its own login, no variable of the
+caller, and rules that refuse it a shell, writes and the web. One with no `bwrap` (macOS), no login or not on `PATH` is
+not run. `verify`'s review step and the event show `extra` (events.md): who answered, why one did not, and what each
+found, `unconfirmed`. It blocks nothing.
 
 A session, the verifier's on a dispute included, starts only on a commit the harness does not
 already know cannot pass (#176): with no harness `diff` on the commit, `uncounted_files` over 0

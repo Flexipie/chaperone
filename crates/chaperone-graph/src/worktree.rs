@@ -390,6 +390,8 @@ pub struct BaseCode {
     /// `[review] test_bar`: the tests a change must bring, in the owner's
     /// words, which a lean review is shown.
     pub test_bar: Option<String>,
+    /// `[review] extra`: the reviewers from other tools; none leaves the choice to the machine.
+    pub extra: Option<Vec<String>>,
     pub hash: String,
     pub base: &'static str,
     pub commit: String,
@@ -474,6 +476,9 @@ pub fn code_globs(bin: &Path, dir: &Path, deadline: Instant) -> Result<Option<Ba
             )));
         }
     };
+    let extra = profile.get("review").and_then(|r| r.get("extra")).cloned();
+    let extra = extra.map(toml::Value::try_into::<Vec<String>>);
+    let extra = extra.transpose().map_err(bad)?;
     let required = profile
         .get("review")
         .and_then(|r| r.get("required"))
@@ -502,6 +507,7 @@ pub fn code_globs(bin: &Path, dir: &Path, deadline: Instant) -> Result<Option<Ba
         required,
         deploy,
         test_bar,
+        extra,
         hash: format!("{:x}", Sha256::digest(&found.text)),
         base: found.base,
         commit: found.commit,
