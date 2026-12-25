@@ -26,7 +26,7 @@ use crate::checks::{
     BODY_CHARS, FindingMove, NON_BLOCKING_SEVERITIES, NOTE_CHARS, PLAN_FINDINGS, Recorded,
     RunInput, blocking, findings_where, line_break,
 };
-use crate::extra::{self, Reviewer, WAIT, beside};
+use crate::extra::{CHECK, Reviewer, WAIT, beside, confirm};
 use crate::git::ChangedFile;
 use crate::ledger::{
     Actor, Checked, Evidence, Finding, Findings, Ledger, LedgerError, Payload, Refusal, owner_held,
@@ -2782,7 +2782,7 @@ pub fn record(
     if !extra.is_empty() {
         let (rows, ruled) = (&mut extra, verifier.as_ref());
         ended += Duration::from_millis(ruled.map_or(0, |v| v.elapsed_ms));
-        let checked = extra::confirm(
+        let checked = confirm(
             plan,
             agents,
             dir,
@@ -2797,7 +2797,7 @@ pub fn record(
             if let Err(r) = usage(ledger, actor, input.work, "review", &l)? {
                 return Ok(Err(r));
             }
-            input.fields.insert(extra::CHECK.into(), l.row());
+            input.fields.insert(CHECK.into(), l.row());
         }
         input.fields.insert("extra".into(), json!(extra));
     }
