@@ -304,7 +304,14 @@ fn start(
         let left = deadline().saturating_duration_since(Instant::now());
         match written.recv_timeout(left) {
             Ok(Ok(())) => {}
-            Ok(Err(e)) => return Err(Failed::Wait(e)),
+            Ok(Err(e)) => {
+                let _ = err.ended(left) & out.ended(left);
+                let (err, out) = (err.take().0, out.take().0);
+                let said = if err.is_empty() { out } else { err };
+                let said = String::from_utf8_lossy(&said).trim().to_string();
+                let why = format!("{status}: {said} ({e})");
+                return Err(Failed::Wait(std::io::Error::other(why)));
+            }
             Err(_) => return Err(Failed::TimedOut),
         }
     }

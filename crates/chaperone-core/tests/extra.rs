@@ -13,7 +13,7 @@ fn facts() -> Facts {
         base: "b".into(),
         head: "h".into(),
         files: Vec::new(),
-        diff: "+a\n".into(),
+        diff: "+a\n".repeat(33_000),
         goal: "g".into(),
         plan_text: None,
         smoke: Value::Null,
@@ -33,7 +33,7 @@ fn facts() -> Facts {
 
 fn row(dir: &Path, script: &str, change: impl FnOnce(&mut Reviewer)) -> Value {
     let (bin, home) = (dir.join("cursor-agent"), dir.join("home"));
-    std::fs::write(&bin, format!("#!/bin/sh\ncat > /dev/null\n{script}\n")).unwrap();
+    std::fs::write(&bin, format!("#!/bin/sh\n{script}\n")).unwrap();
     std::fs::set_permissions(&bin, PermissionsExt::from_mode(0o755)).unwrap();
     std::fs::create_dir_all(home.join(".config/cursor")).unwrap();
     std::fs::write(home.join(".config/cursor/auth.json"), "{}").unwrap();
@@ -61,9 +61,9 @@ fn a_reviewer_that_does_not_answer_is_named_and_waited_for_no_longer() {
         .output()
         .is_ok_and(|out| out.status.success());
     let started = Instant::now();
-    let ok = r#"echo '{"is_error":false,"result":"{\"findings\":[]}"}'"#;
+    let ok = r#"cat > /dev/null; echo '{"is_error":false,"result":"{\"findings\":[]}"}'"#;
     let used_up = r#"echo '{"is_error":true,"result":"You are out of usage"}'; exit 1"#;
-    let prose = r#"echo '{"is_error":false,"result":"All good."}'"#;
+    let prose = r#"cat > /dev/null; echo '{"is_error":false,"result":"All good."}'"#;
     for (script, says) in [
         ("sleep 60 & sleep 60", "no answer 1 s after the main review"),
         (used_up, "You are out of usage"),
@@ -77,6 +77,13 @@ fn a_reviewer_that_does_not_answer_is_named_and_waited_for_no_longer() {
     }
     assert!(started.elapsed() < Duration::from_secs(20));
     assert_eq!(row(dir, ok, |_| {})["ran"], boxed);
+    let secret = r#"cat > /dev/null; echo '{"is_error":false,"usage":{"inputTokens":7,"plan":"DB_PASSWORD=hunter2hunter2"},"result":"{\"findings\":[{\"severity\":\"risk\",\"title\":\"t\",\"body\":\"b\",\"path\":\"/repo/.env:DB_PASSWORD=hunter2hunter2\",\"line\":1}]}"}'"#;
+    if boxed {
+        let row = row(dir, secret, |_| {});
+        assert_eq!(row["ran"], true, "{row}");
+        assert!(!row.to_string().contains("hunter2"), "{row}");
+        assert_eq!(row["usage"], serde_json::json!({"inputTokens": 7}));
+    }
     let not_run = |change: fn(&mut Reviewer), says: &str| {
         let row = row(dir, ok, change);
         assert_eq!(row["ran"], false, "{row}");

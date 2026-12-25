@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 
 use crate::checks::NOTE_CHARS;
 use crate::child::{self, Failed};
-use crate::ledger::{Evidence, Finding};
+use crate::ledger::{Evidence, Finding, redact_text};
 use crate::review::{self, Facts};
 
 pub const WAIT: Duration = Duration::from_secs(180);
@@ -139,7 +139,10 @@ impl Reviewer {
         let mut row = json!({"reviewer": self.name, "usage": null, "findings": []});
         let said = self.ask(dir, prompt, end, wait).and_then(|(tool, out)| {
             row["answer_ref"] = json!(store.put(&out).ok().map(|kept| kept.hash));
-            let (text, usage) = (tool.answer)(&out)?;
+            let (text, mut usage) = (tool.answer)(&out)?;
+            if let Some(counts) = usage.as_object_mut() {
+                counts.retain(|_, n| n.is_number());
+            }
             row["usage"] = usage;
             self.findings(&text)
         });
@@ -267,7 +270,8 @@ impl Reviewer {
             f.rest.insert("status".into(), json!("unconfirmed"));
             let path = f.path.take().unwrap_or_default();
             let path = path.strip_prefix(REPO).unwrap_or(&path);
-            f.path = Some(path.trim_start_matches('/').into());
+            // The ledger refuses a payload whose path looks like a secret.
+            f.path = Some(redact_text(path.trim_start_matches('/')).0);
         }
         Ok(found)
     }
