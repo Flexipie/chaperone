@@ -11,18 +11,20 @@ use crate::ledger::{
     Actor, Checked, Event, EventKind, Ledger, LedgerError, Mutation, Payload, Refusal, exists,
 };
 use crate::questions::{ASKED, unanswerable};
-use crate::queue::{LANE_REPO, reorder};
+use crate::queue::{LANE_REPO, levels, reorder};
 use crate::risk::orchestrates;
 
 /// From each prompt. What is still open when it runs out is told again, or
 /// to a new session when this one is still busy.
 const LEASE_SECS: u32 = 3600;
+/// The context, in tokens, past which a session is replaced, until `orchestrate --max-context`.
+pub const MAX_CONTEXT: u32 = 150_000;
 /// Sessions started in one hour before the next has to wait.
 const STARTS: u32 = 3;
 /// The term of the partial index `events_orchestrator`, as it has it.
 const INDEXED: &str = "kind IN ('orchestrator.started', 'orchestrator.decided')";
 
-/// A repo switched on.
+/// A repo at [`Level::Watch`](crate::queue::Level::Watch) or above.
 #[derive(Clone, Debug, Serialize)]
 pub struct Orchestrator {
     pub repo: String,
@@ -82,14 +84,14 @@ impl Ledger {
         .collect()
     }
 
-    pub fn orchestrators_off(&self) -> Result<Vec<String>, LedgerError> {
-        let mut stmt = self.conn().prepare(
-            "SELECT DISTINCT json_extract(payload_json, '$.repo') COLLATE NOCASE AS name
-             FROM events WHERE kind = 'orchestrator.switched'
-               AND name NOT IN (SELECT repo FROM orchestrators)",
-        )?;
-        let rows = stmt.query_map([], |r| r.get(0))?;
-        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    /// The name and checkout `repo` was last switched on with, also when it is off now.
+    pub fn last_checkout(&self, repo: &str) -> Result<Option<(String, String)>, LedgerError> {
+        let sql = "SELECT json_extract(payload_json, '$.repo') AS name,
+                          json_extract(payload_json, '$.path') AS path
+             FROM events WHERE kind IN ('queue.switched', 'orchestrator.switched')
+               AND path IS NOT NULL AND name = ?1 COLLATE NOCASE ORDER BY id DESC LIMIT 1";
+        let found = (self.conn()).query_row(sql, [repo], |r| Ok((r.get(0)?, r.get(1)?)));
+        Ok(found.optional()?)
     }
 
     /// The time one lease before now.
@@ -98,20 +100,40 @@ impl Ledger {
         Ok(self.conn().query_row(sql, [LEASE_SECS], |r| r.get(0))?)
     }
 
-    /// Lets `queue run` keep an orchestrator for `repo`, or with `on` None
-    /// no longer; `on` is its checkout and the context, in tokens, past
-    /// which a session is replaced.
-    pub fn orchestrator_switch(
+    pub(crate) fn orchestrator_switch(
         &self,
         actor: &Actor,
         repo: &str,
         on: Option<(&str, u32)>,
+        dry_run: bool,
     ) -> Checked<Recorded> {
-        let fields = match on {
-            Some((path, max)) => json!({ "on": true, "path": path, "max_context": max }),
-            None => json!({ "on": false }),
+        let fields = switched(on);
+        let plan = |_: &Connection, _: &str| {
+            repo_event(EventKind::OrchestratorSwitched, repo, fields).map(Ok)
         };
-        self.orchestrator_write(actor, EventKind::OrchestratorSwitched, repo, None, fields)
+        let (applied, _) =
+            self.apply_planned(actor, None, None, dry_run, plan, |_, _, _| Ok(()))?;
+        Ok(recorded(applied, None))
+    }
+
+    /// Records the orchestrator `repo`'s level asks for, with its checkout and the context past
+    /// which a session is replaced. Refused at off: this never raises a level.
+    pub fn orchestrator_keep(
+        &self,
+        actor: &Actor,
+        repo: &str,
+        path: &str,
+        max_context: u32,
+    ) -> Checked<Recorded> {
+        let plan = |conn: &Connection, _: &str| {
+            if !levels(conn)?.contains_key(&repo.to_lowercase()) {
+                return Ok(Err(is_off(repo)));
+            }
+            let fields = switched(Some((path, max_context)));
+            repo_event(EventKind::OrchestratorSwitched, repo, fields).map(Ok)
+        };
+        let (applied, _) = self.apply_planned(actor, None, None, false, plan, |_, _, _| Ok(()))?;
+        Ok(recorded(applied, None))
     }
 
     /// Gives `repo`'s lease to a new session, named in the answer's payload.
@@ -180,17 +202,7 @@ impl Ledger {
             if kind == EventKind::OrchestratorStarted {
                 fields["session"] = json!(format!("orchestrator:{at}"));
             }
-            let payload = Payload {
-                repo: Some(repo.into()),
-                rest: serde_json::from_value(fields).map_err(std::io::Error::other)?,
-                ..Payload::default()
-            };
-            Ok(Ok(Mutation::Event {
-                kind,
-                lane_id: None,
-                spec_id: None,
-                payload,
-            }))
+            repo_event(kind, repo, fields).map(Ok)
         };
         let (applied, _) = self.apply_planned(actor, key, None, false, plan, |_, _, _| Ok(()))?;
         Ok(recorded(applied, None))
@@ -249,6 +261,33 @@ impl Ledger {
     }
 }
 
+fn switched(on: Option<(&str, u32)>) -> Value {
+    match on {
+        Some((path, max)) => json!({ "on": true, "path": path, "max_context": max }),
+        None => json!({ "on": false }),
+    }
+}
+
+fn repo_event(kind: EventKind, repo: &str, fields: Value) -> Result<Mutation, LedgerError> {
+    let payload = Payload {
+        repo: Some(repo.into()),
+        rest: serde_json::from_value(fields).map_err(std::io::Error::other)?,
+        ..Payload::default()
+    };
+    Ok(Mutation::Event {
+        kind,
+        lane_id: None,
+        spec_id: None,
+        payload,
+    })
+}
+
+pub fn is_off(repo: &str) -> Refusal {
+    Refusal::InvalidInput(format!(
+        "{repo} is off: `chaperone queue level watch <its checkout>` lets it have an orchestrator"
+    ))
+}
+
 /// [`Ledger::orchestrator_holds`], inside a write.
 pub(crate) fn holds(
     conn: &Connection,
@@ -303,9 +342,7 @@ pub(crate) fn guard(conn: &Connection, event: &Event) -> Checked<()> {
     let sql = "SELECT session FROM orchestrators WHERE repo = ?1";
     let row: Option<Option<String>> = conn.query_row(sql, [repo], |r| r.get(0)).optional()?;
     let Some(holder) = row else {
-        return invalid(format!(
-            "{repo} has no orchestrator: `chaperone orchestrate --repo <its checkout>`"
-        ));
+        return Ok(Err(is_off(repo)));
     };
     let claimed = match event.kind {
         EventKind::OrchestratorStarted => text("replaces"),

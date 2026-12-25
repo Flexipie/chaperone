@@ -8,10 +8,9 @@ use std::time::{Duration, Instant};
 use chaperone_core::child::{self, Failed};
 use chaperone_core::ledger::{Actor, Ledger, Refusal, lock_queue};
 use chaperone_core::queue::{
-    Elsewhere, LaneThere, Mark, QueueAdd, QueueItem, QueuedThere, Spawned,
+    Elsewhere, LaneThere, Level, Mark, QueueAdd, QueueItem, QueuedThere, Spawned,
 };
 use chaperone_core::risk::orchestrates;
-use chaperone_core::work::repo_slug_ok;
 use serde_json::{Value, json};
 
 use crate::checks::refuse;
@@ -159,12 +158,6 @@ pub fn run(
 ) -> Result<Outcome, CliError> {
     let on = machine.as_deref();
     let remote = machines.remote(on)?;
-    let checkout = match &cmd {
-        QueueCmd::Add {
-            repo: Some(repo), ..
-        } if !repo_slug_ok(repo) => std::fs::canonicalize(repo).ok(),
-        _ => None,
-    };
     if let QueueCmd::Add { repo, .. } | QueueCmd::Limit { repo, .. } = &mut cmd {
         if remote.is_some() {
             in_repo(repo.as_deref())?;
@@ -178,13 +171,12 @@ pub fn run(
         }
     }
     let kept = |view: View<'static>| machines.ask(view, false);
-    let (unchecked, held) = match &cmd {
+    let unchecked = match &cmd {
         QueueCmd::Add { key, .. } => {
             let others = Others::for_add(ledger, machines, on, kept)?;
-            let unchecked = others.refuse_taken(on.unwrap_or(&machines.machine), key)?;
-            (Some(unchecked), others.held())
+            Some(others.refuse_taken(on.unwrap_or(&machines.machine), key)?)
         }
-        _ => (None, Elsewhere::default()),
+        _ => None,
     };
     let mut dry = |dry_run: bool| {
         if dry_run {
@@ -202,6 +194,7 @@ pub fn run(
         let _ = machines.refresh(QUEUE);
         if let Some(unchecked) = unchecked {
             done["unchecked"] = json!(unchecked);
+            say_level(&mut done, on);
         }
         return Ok(Outcome::One(done));
     }
@@ -212,7 +205,7 @@ pub fn run(
             label,
             after,
             agent,
-            orchestrator,
+            orchestrator: _,
             direct,
             approve,
             dry_run,
@@ -236,10 +229,13 @@ pub fn run(
             if let (Some((_, mark)), false) = (mark, dry_run) {
                 ledger.queue_mark(&actor, &add.key, mark, false)??;
             }
-            if let (Some(repo), false) = (added["payload"]["repo"].as_str(), dry_run) {
-                let named = (repo, checkout.as_deref());
-                let _ = orchestrate::open_for_queue(ledger, db, &actor, named, orchestrator, &held);
+            let repo = added["payload"]["repo"].as_str().unwrap_or_default();
+            let level = ledger.levels()?.remove(&repo.to_lowercase());
+            if level == Some(Level::Auto) && !dry_run {
+                orchestrate::wake_soon(ledger, db, repo, false);
             }
+            added["level"] = json!(level.unwrap_or(Level::Off));
+            say_level(&mut added, None);
             added["unchecked"] = json!(unchecked);
             one(added)
         }
@@ -260,9 +256,8 @@ pub fn run(
                 queue.items.iter().partition(|i| i.waiting.is_none());
             one(json!({
                 "start": start, "waiting": waiting, "running": queue.running, "limits": queue.limits,
-                "repos": queue.repos, "paused": queue.paused, "stopped": queue.stopped,
-                "stops": queue.stops, "unchecked": held.unread,
-                "orchestrators_off": ledger.orchestrators_off()?,
+                "repos": queue.repos, "levels": queue.levels, "paused": queue.paused,
+                "stopped": queue.stopped, "stops": queue.stops, "unchecked": held.unread,
             }))
         }
         QueueCmd::Run { actor } => {
@@ -292,31 +287,24 @@ pub fn run(
             };
             start_all(ledger, db, machines, &actor, merges, orchestrators)
         }
-        QueueCmd::On {
-            checkout,
+        QueueCmd::Level {
+            level,
+            repo,
             ready,
             dry_run,
             actor,
         } => {
-            let path = std::fs::canonicalize(&checkout)
-                .map_err(|e| refuse(format!("{}: {e}", checkout.display())))?;
-            let path = path.to_string_lossy();
-            let repo = resolve_repo(path.to_string())?;
-            one(ledger.queue_on(&actor.or_owner()?, repo, &path, ready, dry(dry_run))??)
+            let (actor, dry_run) = (actor.or_owner()?, dry(dry_run));
+            one(orchestrate::set_level(
+                ledger, db, &actor, repo, level, ready, dry_run,
+            )?)
         }
-        QueueCmd::Off {
-            repo,
-            dry_run,
-            actor,
-        } => {
-            let repo = Some(resolve_repo(repo)?);
-            one(ledger.queue_switch(&actor.or_owner()?, repo, false, dry(dry_run))??)
-        }
+        QueueCmd::On { gone } | QueueCmd::Off { gone } => match gone {},
         QueueCmd::Pause { dry_run, actor } => {
-            one(ledger.queue_switch(&actor.or_owner()?, None, false, dry(dry_run))??)
+            one(ledger.queue_switch(&actor.or_owner()?, false, dry(dry_run))??)
         }
         QueueCmd::Resume { dry_run, actor } => {
-            one(ledger.queue_switch(&actor.or_owner()?, None, true, dry(dry_run))??)
+            one(ledger.queue_switch(&actor.or_owner()?, true, dry(dry_run))??)
         }
         QueueCmd::Direct {
             key,
@@ -344,6 +332,13 @@ pub fn run(
             actor,
         } => one(ledger.queue_limit(&actor.or_owner()?, repo, lanes, dry(dry_run))??),
     }
+}
+
+/// `on` is the machine the item went to, None for this one.
+fn say_level(added: &mut Value, on: Option<&str>) {
+    let level = added["level"].as_str().and_then(Level::named);
+    let repo = added["payload"]["repo"].as_str().unwrap_or_default();
+    added["will_not_start"] = json!(level.and_then(|l| l.holds(repo, on)));
 }
 
 /// This ledger's items, as `queue list` prints them.

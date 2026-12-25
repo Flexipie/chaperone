@@ -28,8 +28,7 @@ Nothing new is stored but the owner's word on an item (`queue.marked`).
 ## Consequences
 
 - `spawn` must keep creating its work item with `lane:<key>`. With another key the lane would not see the answers.
-- An item in a repo whose orchestrator is off starts with no plan, as before, unless a question on it is open, the owner
-  refused its plan, or it is marked `--approve` and not yet approved.
+- Only a repo at `auto` plans and starts its items (#548): in one at `watch` or `off` they wait with no plan.
 - Taken out and queued again, an issue is planned again: its old plan is there to start from, its old questions are
   closed.
 - A finished issue is not queued again, nor one whose cancelled lane was already reviewed (the owner's decision,

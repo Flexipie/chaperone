@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
 use chaperone_core::ledger::{Actor, EventKind, Ledger, Mutation};
+use chaperone_core::queue::Level;
 use serde_json::{Value, json};
 
 const BIN: &str = env!("CARGO_BIN_EXE_chaperone");
@@ -187,8 +188,6 @@ fn an_answer_goes_to_the_ledger_that_asked() {
 fn an_unreachable_machine_shows_its_last_rows_and_takes_no_answer() {
     let s = Setup::new(BOTH);
     let id = s.ask("server", "There?");
-    let off = ["orchestrate", "--repo", "o/server", "--off"];
-    s.run("server", "owner", &off);
     s.on("server", &["queue", "add", "o/server#2"]);
     s.down(true);
     let never = s.inbox();
@@ -470,7 +469,7 @@ fn a_hanging_machine_does_not_delay_a_list() {
 }
 
 #[test]
-fn an_orchestrator_opens_on_the_machine_the_work_goes_to() {
+fn a_level_is_set_and_opens_an_orchestrator_on_the_machine_it_names() {
     let s = Setup::new(&format!("{BOTH}[repos]\n'o/r' = ['server']\n"));
     let checkout = s.path("checkout");
     let dir = checkout.to_str().unwrap();
@@ -485,14 +484,43 @@ fn an_orchestrator_opens_on_the_machine_the_work_goes_to() {
     for args in [&["init", "-q", dir][..], &url] {
         assert!(Command::new("git").args(args).status().unwrap().success());
     }
-    s.on("server", &["queue", "on", dir]);
-    s.on("laptop", &["queue", "--machine=server", "add", "o/r#1"]);
+    s.script("herdr", "echo '{\"result\":{\"agents\":[]}}'");
+    let levels = |machine: &str| s.on(machine, &["queue", "next"])["data"]["levels"].take();
+    let level = |level: &str, repo: &str| {
+        let args = ["queue", "--machine=server", "level", level, repo];
+        let out = s.run("laptop", "owner", &args);
+        assert!(out.status.success(), "{out:?}");
+        let set: Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(set["data"]["level"], level);
+        assert_eq!(
+            (levels("server"), levels("laptop")),
+            (json!({"o/r": level}), json!({}))
+        );
+    };
+    let add = |key: &str| {
+        let mut added = s.on("laptop", &["queue", "--machine=server", "add", key]);
+        added["data"]["will_not_start"].take().to_string()
+    };
+    let at_off = add("o/r#1");
+    let command = "`chaperone queue --machine server level auto";
+    assert!(
+        at_off.contains(&format!("{command} <its checkout>`")),
+        "{at_off}"
+    );
+    level("watch", dir);
+    let at_watch = add("o/r#2");
+    assert!(at_watch.contains(&format!("{command} o/r`")), "{at_watch}");
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    assert_eq!(s.started("server"), 0);
+
+    level("auto", "o/r");
+    assert_eq!(add("o/r#3"), "null");
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
-    while s.switched("server") == 0 {
+    while s.started("server") == 0 {
         assert!(std::time::Instant::now() < deadline);
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
-    assert_eq!(s.switched("laptop"), 0);
+    assert_eq!(s.started("laptop"), 0);
 }
 
 const SHARED: &str = "[repos]\n'o/r' = ['laptop', 'server']\n";
@@ -518,7 +546,13 @@ impl Setup {
         );
         s.script("spawn", &spawn);
         s.on("laptop", &["queue", "limit", "9"]);
-        s.on("laptop", &["queue", "on", &checkout]);
+        let ledger = Ledger::open(&s.path("laptop/ledger.db")).unwrap();
+        let who = Actor {
+            agent: Some("owner".into()),
+            session: Some("owner".into()),
+        };
+        let auto = ledger.level_set(&who, "o/r", Level::Auto, &checkout, None, false);
+        auto.unwrap().unwrap();
         s
     }
 
@@ -534,9 +568,9 @@ impl Setup {
         item.unwrap_or_else(|| panic!("{key} is not queued"))["waiting"].clone()
     }
 
-    fn switched(&self, machine: &str) -> i64 {
+    fn started(&self, machine: &str) -> i64 {
         let db = rusqlite::Connection::open(self.path(machine).join("ledger.db")).unwrap();
-        let sql = "SELECT count(*) FROM events WHERE kind = 'orchestrator.switched'";
+        let sql = "SELECT count(*) FROM events WHERE kind = 'orchestrator.started'";
         db.query_row(sql, [], |r| r.get(0)).unwrap()
     }
 
@@ -643,7 +677,7 @@ fn a_brief_shows_the_work_there_and_leaves_it_to_that_machine() {
         agent: Some("owner".into()),
         session: Some("owner".into()),
     };
-    let on = ledger.orchestrator_switch(&who, "o/server", Some(("/x", 9)));
+    let on = ledger.level_set(&who, "o/server", Level::Auto, "/x", None, false);
     on.unwrap().unwrap();
     let brief = || s.on("laptop", &["brief", "--repo=o/server", "--json"])["data"].take();
     let never = brief()["elsewhere"].take();
@@ -708,17 +742,13 @@ fn a_key_another_machine_holds_opens_no_orchestrator_here() {
         add.status.success()
     });
     assert!(added, "still refused with the server down");
-    std::thread::sleep(std::time::Duration::from_millis(300));
-    s.on("laptop", &["queue", "run"]);
-    assert_eq!(s.switched("laptop"), 0);
-    assert!(!s.path("spawned").exists());
-    assert!(!s.inbox().contains("no orchestrator"));
-
-    let on = ["orchestrate", "--repo=o/r"];
-    assert!(!s.run("laptop", "owner", &on).status.success());
     s.script("herdr", "echo '{\"result\":{\"agents\":[]}}'");
+    std::thread::sleep(std::time::Duration::from_millis(300));
     let ran = s.on("laptop", &["queue", "run"]);
     assert_eq!(ran["data"]["orchestrators"][0]["did"], "idle", "{ran}");
+    assert_eq!(s.started("laptop"), 0);
+    assert!(!s.path("spawned").exists());
+    assert!(!s.inbox().contains("no orchestrator"));
 
     s.down(false);
     s.on("server", &["queue", "remove", "o/r#5"]);

@@ -5,6 +5,7 @@ use std::process::Command;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use chaperone_core::queue::Level;
 use chaperone_core::work::{LaneStory, Point};
 use ratatui::crossterm::event::{
     Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEventKind,
@@ -54,6 +55,7 @@ pub enum Act {
     Remove,
     Pause,
     Limits,
+    Level,
     Filter,
     Repo,
     Help,
@@ -173,6 +175,13 @@ pub const KEYS: &[Key] = &[
         "change the lanes at once",
     ),
     key(
+        Act::Level,
+        &[Char('s')],
+        "s",
+        "level",
+        "what a repo does by itself",
+    ),
+    key(
         Act::Filter,
         &[Char('/')],
         "/",
@@ -255,9 +264,11 @@ pub enum Dialog {
         machine: Option<String>,
         key: String,
     },
+    /// Or, with `levels`, what runs by itself: each row's number is its [`Level`]'s place.
     Limits {
         rows: Vec<Limit>,
         selected: usize,
+        levels: bool,
     },
 }
 
@@ -378,6 +389,10 @@ fn identity(row: &Value) -> [Value; 5] {
 pub fn repo_name(row: &Value) -> &str {
     let repo = str(row, "repo");
     if repo.is_empty() { "no repo" } else { repo }
+}
+
+fn not_read(machine: &str) -> String {
+    format!("The queue of {machine} was not read yet")
 }
 
 /// Whether `text` is a whole `owner/name`.
@@ -555,7 +570,7 @@ impl App {
             Act::Answer | Act::Merge => self.item(act).is_some(),
             Act::Jump => self.at().is_some_and(|l| self.lane(l).is_some()),
             Act::Earlier | Act::Later | Act::Remove => self.queued().is_some(),
-            Act::Pause | Act::Limits => self.tab == Tab::Queue && self.data.is_some(),
+            Act::Pause | Act::Limits | Act::Level => self.tab == Tab::Queue && self.data.is_some(),
             Act::Filter | Act::Repo => self.page.is_none() && self.tab != Tab::Usage,
             _ => true,
         }
@@ -932,7 +947,7 @@ impl App {
                 self.asked.remove(&Read::Repos);
                 self.dialog = Some(Dialog::New(New::default()));
             }
-            Act::Earlier | Act::Later | Act::Remove | Act::Pause | Act::Limits
+            Act::Earlier | Act::Later | Act::Remove | Act::Pause | Act::Limits | Act::Level
                 if !self.offers(act) => {}
             Act::Earlier => return self.move_item(true),
             Act::Later => return self.move_item(false),
@@ -946,10 +961,26 @@ impl App {
             Act::Pause => {
                 return self.pause();
             }
-            Act::Limits => {
+            Act::Limits | Act::Level => {
+                let levels = act == Act::Level;
                 (self.error, self.dialog_top) = (None, 0);
-                let (rows, selected) = (self.limits(), 0);
-                self.dialog = Some(Dialog::Limits { rows, selected });
+                let (rows, mut selected) = (self.limits(levels), 0);
+                if let Some(item) = self.queued().filter(|_| levels) {
+                    let (repo, machine) = (str(item, "repo"), str(item, "machine"));
+                    let same = |r: &str| r.eq_ignore_ascii_case(repo);
+                    let is =
+                        |r: &Limit| r.machine == machine && r.repo.as_deref().is_some_and(same);
+                    let Some(at) = rows.iter().position(is) else {
+                        self.toast = Some((Err(not_read(machine)), Instant::now()));
+                        return None;
+                    };
+                    selected = at;
+                }
+                self.dialog = Some(Dialog::Limits {
+                    rows,
+                    selected,
+                    levels,
+                });
             }
             Act::Pick(at) => {
                 self.pick(|_| at);
@@ -962,11 +993,18 @@ impl App {
                 }
             }
             Act::Fewer | Act::More => {
-                if let Some(Dialog::Limits { rows, selected }) = &mut self.dialog
+                if let Some(Dialog::Limits {
+                    rows,
+                    selected,
+                    levels,
+                }) = &mut self.dialog
                     && let Some(row) = rows.get_mut(*selected)
                     && !self.busy
                 {
                     row.now = match (row.now, act) {
+                        (Some(n), Act::More) if *levels && n + 1 == Level::ALL.len() as u32 => {
+                            Some(n)
+                        }
                         (Some(n), Act::More) => Some(n + 1),
                         (Some(n), _) => Some(n.saturating_sub(1)),
                         (None, Act::More) => Some(1),
@@ -1009,7 +1047,7 @@ impl App {
                         machine: machine.clone(),
                         key: key.clone(),
                     }),
-                    Some(Dialog::Limits { rows, .. }) => {
+                    Some(Dialog::Limits { rows, levels, .. }) => {
                         let changed = rows.iter().filter(|r| r.now != r.was);
                         let changed: Vec<_> = changed
                             .filter_map(|r| Some((self.other(&r.machine), r.repo.clone(), r.now?)))
@@ -1018,7 +1056,14 @@ impl App {
                             self.dialog = None;
                             return None;
                         }
-                        Some(Job::Limit(changed))
+                        Some(match levels {
+                            false => Job::Limit(changed),
+                            true => Job::Level(
+                                (changed.into_iter())
+                                    .filter_map(|(m, r, n)| Some((m, r?, Level::ALL[n as usize])))
+                                    .collect(),
+                            ),
+                        })
                     }
                     Some(Dialog::New(_)) => {
                         self.error = None;
@@ -1092,7 +1137,7 @@ impl App {
     /// Whose queue `p` pauses: the selected row's.
     pub fn paused_machine(&self) -> String {
         match &self.dialog {
-            Some(Dialog::Limits { rows, selected }) => rows.get(*selected).map(|r| &*r.machine),
+            Some(Dialog::Limits { rows, selected, .. }) => rows.get(*selected).map(|r| &*r.machine),
             _ => self.queued().map(|i| str(i, "machine")),
         }
         .unwrap_or(&self.machine)
@@ -1103,8 +1148,7 @@ impl App {
         let machine = self.paused_machine();
         let other = self.other(&machine);
         if self.state(&machine)["limits"].is_null() {
-            let why = format!("The queue of {machine} was not read yet");
-            self.toast = Some((Err(why), Instant::now()));
+            self.toast = Some((Err(not_read(&machine)), Instant::now()));
             return None;
         }
         Some(Job::Pause(other, !self.is_paused(&machine)))
@@ -1160,17 +1204,22 @@ impl App {
         })
     }
 
-    fn limits(&self) -> Vec<Limit> {
-        let known = |m: &&str| !self.state(m)["limits"].is_null();
+    fn limits(&self, levels: bool) -> Vec<Limit> {
+        let read = if levels { "levels" } else { "limits" };
+        let known = |m: &&str| !self.state(m)[read].is_null();
         let machines = self.all_machines().filter(known);
-        machines.flat_map(|m| self.limits_of(m)).collect()
+        machines.flat_map(|m| self.limits_of(m, levels)).collect()
     }
 
-    fn limits_of(&self, machine: &str) -> Vec<Limit> {
+    fn limits_of(&self, machine: &str, levels: bool) -> Vec<Limit> {
         let limits = &self.state(machine)["limits"];
         let set = |v: &Value| v.as_u64().map(|n| n as u32);
         let mut names: Vec<String> = Vec::new();
-        for repos in [&limits["repos"], &self.state(machine)["repos"]] {
+        for repos in [
+            &limits["repos"],
+            &self.state(machine)["repos"],
+            &self.state(machine)["levels"],
+        ] {
             names.extend(
                 repos
                     .as_object()
@@ -1180,7 +1229,10 @@ impl App {
         }
         let queued = self.all(Tab::Queue).iter();
         let queued = queued.filter(|i| str(i, "machine") == machine);
-        names.extend(queued.map(|i| str(i, "repo").to_lowercase()));
+        let running = self.state(machine)["running"].as_array();
+        let repos = queued.chain(running.into_iter().flatten());
+        let repos = repos.map(|i| str(i, "repo").to_lowercase());
+        names.extend(repos.filter(|r| !r.is_empty()));
         names.sort_unstable();
         names.dedup();
         let whole = set(&limits["machine"]);
@@ -1190,8 +1242,12 @@ impl App {
             was: whole,
             now: whole,
         }];
+        rows.retain(|_| !levels);
         rows.extend(names.into_iter().map(|repo| {
-            let was = set(&limits["repos"][&repo]);
+            let was = match levels {
+                true => self.level(&repo, machine).map(|l| l as u32),
+                false => set(&limits["repos"][&repo]),
+            };
             Limit {
                 machine: machine.into(),
                 repo: Some(repo),
@@ -1202,9 +1258,13 @@ impl App {
         rows
     }
 
-    pub fn is_on(&self, repo: &str, machine: &str) -> bool {
-        let repos = &self.state(machine)["repos"];
-        repos.get(repo.to_lowercase()).is_some()
+    /// None until it was read.
+    pub fn level(&self, repo: &str, machine: &str) -> Option<Level> {
+        let levels = self.state(machine)["levels"].as_object()?;
+        match levels.get(&repo.to_lowercase()) {
+            Some(level) => Level::named(level.as_str()?),
+            None => Some(Level::Off),
+        }
     }
 
     /// Every repo known here or on GitHub that has `search` in its name, once
@@ -1214,7 +1274,7 @@ impl App {
         let known = [Tab::Lanes, Tab::Queue].map(|t| self.all(t));
         let known = known.into_iter().flatten().map(|r| str(r, "repo"));
         let on = self.all_machines();
-        let on = on.filter_map(|m| self.state(m)["repos"].as_object());
+        let on = on.filter_map(|m| self.state(m)["levels"].as_object());
         let on = on.flat_map(|repos| repos.keys().map(String::as_str));
         let github = self.repos.iter().flatten().flatten();
         let github = github.map(|r| str(r, "full_name"));
@@ -1239,7 +1299,7 @@ impl App {
                 true => 2 * u8::from(new),
                 false => 1,
             };
-            (place, !self.is_on(r, m))
+            (place, self.level(r, m) != Some(Level::Auto))
         });
         choices
     }
@@ -1323,21 +1383,11 @@ impl App {
         true
     }
 
-    pub fn is_off(&self, new: &New) -> bool {
-        let off = self.state(&new.machine)["orchestrators_off"].as_array();
-        let mut off = off.into_iter().flatten().filter_map(Value::as_str);
-        off.any(|r| r.eq_ignore_ascii_case(&new.repo))
-    }
-
     pub fn opens_orchestrator(&self) -> bool {
         let Some(Dialog::New(new)) = self.dialog.as_ref().filter(|_| !self.busy) else {
             return false;
         };
-        match new.step {
-            Step::Label => self.is_off(new),
-            Step::Write => self.error.as_ref().is_some_and(|e| e.contains(NONE_OPEN)),
-            Step::Repo | Step::Issues => false,
-        }
+        new.step == Step::Write && self.error.as_ref().is_some_and(|e| e.contains(NONE_OPEN))
     }
 
     fn forward(&mut self, open: bool) -> Option<Job> {
@@ -1373,7 +1423,6 @@ impl App {
                 repo: new.repo.clone(),
                 keys: new.marked.clone(),
                 label: Some(typed).filter(|l| !l.is_empty()),
-                orchestrator: open,
             }),
             Step::Write => (!typed.is_empty()).then(|| Job::Write {
                 machine: self.other(&new.machine),

@@ -1,5 +1,6 @@
 //! The clap surface, daisy-cli's argv. Nothing here touches the ledger.
 
+use std::convert::Infallible;
 use std::path::PathBuf;
 
 use chaperone_core::checks::{
@@ -7,9 +8,9 @@ use chaperone_core::checks::{
 };
 use chaperone_core::cursor::DEFAULT_LIMIT;
 use chaperone_core::ledger::{Actor, KINDS, PR_FLOWS, Refusal, SESSION_CHECKS};
-use chaperone_core::queue::AGENTS;
+use chaperone_core::queue::{AGENTS, Level};
 use chaperone_core::work::ACCOUNTS;
-use clap::builder::PossibleValuesParser;
+use clap::builder::{PossibleValuesParser, TypedValueParser};
 use clap::{Args, Parser, Subcommand, ValueEnum};
 
 #[derive(Parser, Debug)]
@@ -180,23 +181,19 @@ pub enum Cmd {
     /// it while the repo has lanes or queued items, wakes it when something
     /// new waits for its judgement, and replaces it when it is gone, past
     /// --max-context, or still busy an hour after its last prompt with
-    /// something open. The first call switches the repo on, as `queue add`
-    /// does; from then on each `queue run` does the same. Run by hand it starts
-    /// one without work too
+    /// something open. Each `queue run` does the same for a repo at `watch` or
+    /// `auto`; this refuses one that is off (`queue level`). Run by hand it
+    /// starts one without work too
     Orchestrate {
-        /// A path to the repo's checkout, or owner/name once it is switched
-        /// on here or by `queue on`, or open in herdr
+        /// owner/name or a path to its checkout
         #[arg(long)]
         repo: String,
         /// Replace the session once its context holds more tokens than this
         /// (default: as it was, at first 150000)
         #[arg(long, value_name = "TOKENS")]
         max_context: Option<u32>,
-        /// Switch the repo off and close the session's pane, nothing else.
-        /// It stays off until this is run without --off, or `queue add
-        /// --orchestrator` or `draft --start`
-        #[arg(long, conflicts_with = "max_context")]
-        off: bool,
+        #[arg(long, hide = true, num_args = 0, default_missing_value = "", value_parser = gone_off)]
+        off: Option<Infallible>,
         #[command(flatten)]
         actor: ActorArgs,
     },
@@ -552,8 +549,8 @@ impl Cmd {
                 QueueCmd::Move { .. } => Some("queue move"),
                 QueueCmd::Remove { .. } => Some("queue remove"),
                 QueueCmd::Limit { .. } => Some("queue limit"),
-                QueueCmd::On { .. } => Some("queue on"),
-                QueueCmd::Off { .. } => Some("queue off"),
+                QueueCmd::Level { .. } => Some("queue level"),
+                QueueCmd::On { gone } | QueueCmd::Off { gone } => match *gone {},
                 QueueCmd::Pause { .. } => Some("queue pause"),
                 QueueCmd::Resume { .. } => Some("queue resume"),
                 QueueCmd::Run { .. } => Some("queue run"),
@@ -615,6 +612,14 @@ fn question_id(text: &str) -> Result<(Option<String>, i64), String> {
     };
     let id = id.parse().map_err(|_| "it is <id> or <machine>:<id>")?;
     Ok((machine, id))
+}
+
+fn gone_on(_: &str) -> Result<Infallible, String> {
+    Err("it is `chaperone queue level auto <its checkout>` now".into())
+}
+
+fn gone_off(_: &str) -> Result<Infallible, String> {
+    Err("it is `chaperone queue level off <owner/name>` now".into())
 }
 
 /// Who the caller acts as, where the lane's risk tier limits the orchestrator.
@@ -1475,9 +1480,9 @@ pub struct LabelArgs {
 #[derive(Subcommand, Debug)]
 pub enum QueueCmd {
     /// Put an issue at the end of the queue. Refused when it is in the queue,
-    /// a lane has it, or its work item is done, merged or was reviewed. A repo
-    /// with no orchestrator gets one, as `orchestrate` starts it, without this
-    /// waiting for it: `inbox` shows a repo that has none
+    /// a lane has it, or its work item is done, merged or was reviewed. In a repo
+    /// that is not at `auto` it does not start: `will_not_start` has the command
+    /// that changes that
     Add {
         /// owner/repo#N, or a tracker key (TEAM-123)
         key: String,
@@ -1495,10 +1500,8 @@ pub enum QueueCmd {
         /// The CLI that runs the lane, not you: see --actor-agent
         #[arg(long, value_parser = PossibleValuesParser::new(AGENTS))]
         agent: Option<String>,
-        /// Open the repo's orchestrator also when `orchestrate --off` switched
-        /// it off
-        #[arg(long)]
-        orchestrator: bool,
+        #[arg(long, hide = true, num_args = 0, default_missing_value = "", value_parser = gone_on)]
+        orchestrator: Option<Infallible>,
         /// Straight to a lane: the repo's orchestrator plans nothing first
         #[arg(long)]
         direct: bool,
@@ -1520,7 +1523,7 @@ pub enum QueueCmd {
         live: bool,
     },
     /// What `queue run` would start now, in order, and what stops it:
-    /// {start, waiting, running, limits, repos, paused, stopped, stops}. A lane is
+    /// {start, waiting, running, limits, repos, levels, paused, stopped, stops}. A lane is
     /// running from its claim until it is merged, done or cancelled. With no
     /// machine limit set nothing may start. Starts nothing
     Next,
@@ -1529,34 +1532,40 @@ pub enum QueueCmd {
     /// time is a conflict (exit 4). A start that fails is tried once more, by
     /// the next run. First it records the merges GitHub made, as `work
     /// sweep-merged` does, unless that ran by itself in the last 5 minutes,
-    /// then does what `orchestrate` does for each repo switched on there or
-    /// with queued items, but not for one switched off
+    /// then does what `orchestrate` does for each repo at `watch` or `auto`
     Run {
         #[command(flatten)]
         actor: ActorArgs,
     },
-    /// Let `queue run` start lanes in a repo. None is on until this is run
-    On {
-        /// A path to the repo's checkout, which `spawn` gets
-        checkout: PathBuf,
-        /// Start nothing more while this many of its PRs are ready to merge
-        #[arg(long, value_name = "PRS", default_value_t = 3, value_parser = clap::value_parser!(u32).range(1..))]
-        ready: u32,
+    /// Set what runs by itself in a repo on this machine. `off`: nothing, and
+    /// its orchestrator's pane is closed. `watch`: its orchestrator looks after
+    /// the running lanes. `auto`: that, and the queued issues are planned and
+    /// started within the limits. Each repo is off until this is run. Who may
+    /// merge stays with the repo's `[risk]`. For the owner, never an orchestrator
+    Level {
+        #[arg(value_parser = PossibleValuesParser::new(Level::NAMES).map(|l| Level::named(&l).unwrap_or(Level::Off)))]
+        level: Level,
+        /// A path to its checkout, or owner/name once it was on here before
+        repo: String,
+        /// At `auto`, start nothing more while this many of its PRs are ready
+        /// to merge (default: as it was, at first 3)
+        #[arg(long, value_name = "PRS", value_parser = clap::value_parser!(u32).range(1..))]
+        ready: Option<u32>,
         /// Run the real write and roll it back; meta.dry_run is true
         #[arg(long)]
         dry_run: bool,
         #[command(flatten)]
         actor: ActorArgs,
     },
-    /// Stop `queue run` from starting lanes in a repo
+    #[command(hide = true)]
+    On {
+        #[arg(value_parser = gone_on)]
+        gone: Infallible,
+    },
+    #[command(hide = true)]
     Off {
-        /// owner/name or a path to its checkout
-        repo: String,
-        /// Run the real write and roll it back; meta.dry_run is true
-        #[arg(long)]
-        dry_run: bool,
-        #[command(flatten)]
-        actor: ActorArgs,
+        #[arg(value_parser = gone_off)]
+        gone: Infallible,
     },
     /// Stop `queue run` from starting anything. Running lanes go on
     Pause {

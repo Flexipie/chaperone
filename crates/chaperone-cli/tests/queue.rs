@@ -4,6 +4,8 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::process::{Command, Output};
 
+use chaperone_core::ledger::{Actor, Ledger};
+use chaperone_core::queue::Level;
 use serde_json::Value;
 
 /// Creates and claims the lane of its key, as the real one does.
@@ -42,10 +44,20 @@ impl Machine {
         m.spawn(body);
         m.run(&["migrate"]);
         m.run(&["queue", "limit", "9"]);
-        m.run(&["queue", "on", checkout.to_str().unwrap()]);
-        // These tests are about the lanes; with no herdr the pane is not closed.
-        let off = m.command(&["orchestrate", "--repo", "o/r", "--off"]);
-        { off }.output().unwrap();
+        // These tests are about the lanes: the orchestrator is there, and was told.
+        let ledger = Ledger::open(&m.path("ledger.db")).unwrap();
+        let who = Actor {
+            agent: Some("owner".into()),
+            session: Some("s".into()),
+        };
+        let path = checkout.canonicalize().unwrap();
+        let path = path.to_str().unwrap();
+        let auto = ledger.level_set(&who, "o/r", Level::Auto, path, None, false);
+        auto.unwrap().unwrap();
+        let started = ledger.orchestrator_start(&who, "o/r", None, "w");
+        let session = started.unwrap().unwrap().payload.rest["session"].clone();
+        let woken = ledger.orchestrator_woken(&who, "o/r", session.as_str().unwrap(), &[]);
+        woken.unwrap().unwrap();
         m
     }
 
@@ -101,7 +113,7 @@ fn data(args: &[&str], out: Output) -> Value {
 #[test]
 fn the_agent_of_an_item_is_not_who_queued_it() {
     let m = Machine::new("");
-    let tracker = ["core-7", "--repo", "o/r", "--agent", "codex"];
+    let tracker = ["core-7", "--repo", "o/r", "--agent", "codex", "--direct"];
     m.run(&[&["queue", "add"][..], &tracker].concat());
     let next = m.run(&["queue", "next"]);
     assert_eq!(next["start"][0]["key"], "CORE-7");
@@ -112,7 +124,7 @@ fn the_agent_of_an_item_is_not_who_queued_it() {
 fn two_runs_at_once_start_an_item_once() {
     let hold = "touch \"$LOG.in\"; while [ ! -e \"$LOG.go\" ]; do sleep 0.02; done";
     let m = Machine::new(&format!("{hold}\n{CLAIM}{STARTED}"));
-    m.run(&["queue", "add", "o/r#1", "--agent", "claude"]);
+    m.run(&["queue", "add", "o/r#1", "--direct", "--agent", "claude"]);
     let first = m
         .command(&["queue", "run"])
         .stdout(std::process::Stdio::piped())
@@ -142,7 +154,7 @@ fn two_runs_at_once_start_an_item_once() {
 #[test]
 fn a_start_that_fails_twice_waits_for_someone() {
     let m = Machine::new("echo 'spawn: no wifi' >&2; exit 1");
-    m.run(&["queue", "add", "o/r#1"]);
+    m.run(&["queue", "add", "o/r#1", "--direct"]);
     assert_eq!(
         m.run(&["queue", "run"])["failed"][0]["why"],
         "spawn: no wifi"
@@ -164,7 +176,7 @@ fn a_start_that_fails_twice_waits_for_someone() {
 #[test]
 fn a_spawn_that_claimed_no_lane_did_not_start_one() {
     let m = Machine::new(STARTED);
-    m.run(&["queue", "add", "o/r#1"]);
+    m.run(&["queue", "add", "o/r#1", "--direct"]);
     let ran = m.run(&["queue", "run"]);
     assert_eq!(ran["started"], serde_json::json!([]));
     let why = "spawn said it started, but no lane was claimed";
@@ -175,11 +187,11 @@ fn a_spawn_that_claimed_no_lane_did_not_start_one() {
 fn an_item_queued_again_after_a_failed_start_can_be_claimed() {
     let keyed = CLAIM.replace("--pr-flow", "--idempotency-key \"lane:$key\" --pr-flow");
     let m = Machine::new(&keyed.replace("\"$BIN\" --db \"$DB\" work claim", "exit 1; :"));
-    m.run(&["queue", "add", "o/r#1"]);
+    m.run(&["queue", "add", "o/r#1", "--direct"]);
     assert_eq!(m.run(&["queue", "run"])["failed"][0]["key"], "o/r#1");
     m.run(&["queue", "remove", "o/r#1"]);
     assert_eq!(m.run(&["work", "get", "1"])["status"], "cancelled");
-    m.run(&["queue", "add", "o/r#1"]);
+    m.run(&["queue", "add", "o/r#1", "--direct"]);
     m.spawn(&format!("{keyed}{STARTED}"));
     let ran = m.run(&["queue", "run"]);
     assert_eq!(ran["started"][0]["work_id"], 1, "{ran}");
@@ -188,7 +200,7 @@ fn an_item_queued_again_after_a_failed_start_can_be_claimed() {
 #[test]
 fn a_spawn_that_dies_after_the_claim_shows_until_the_lane_works() {
     let m = Machine::new(&format!("{CLAIM}echo 'spawn: no pane' >&2; exit 1"));
-    m.run(&["queue", "add", "o/r#1"]);
+    m.run(&["queue", "add", "o/r#1", "--direct"]);
     let id = m.run(&["queue", "run"])["failed"][0]["work_id"].to_string();
     let why = "spawn failed after work item 1 was claimed: spawn: no pane";
     assert_eq!(m.inbox(), [format!("not starting  o/r#1  {why}")]);
@@ -210,7 +222,7 @@ fn a_queued_slice_starts_with_its_parent_spec() {
     std::fs::write(&body, "## slice 1: s  (o/r#2)\ndone when: x\n").unwrap();
     let spec = ["--parent", "o/r#1", "--file"];
     m.run(&[&["spec", "create"][..], &spec, &[body.to_str().unwrap()]].concat());
-    m.run(&["queue", "add", "o/r#2"]);
+    m.run(&["queue", "add", "o/r#2", "--direct"]);
     m.run(&["queue", "run"]);
     let log = std::fs::read_to_string(m.path("log")).unwrap();
     assert!(log.ends_with("--spec o/r#1 o/r#2\n"), "{log}");
@@ -219,8 +231,8 @@ fn a_queued_slice_starts_with_its_parent_spec() {
 #[test]
 fn what_stops_every_start_is_recorded_once_and_charged_to_no_item() {
     let m = Machine::new("echo 'spawn: no plan with 15% left' >&2; exit 3");
-    m.run(&["queue", "add", "o/r#1"]);
-    m.run(&["queue", "add", "o/r#2"]);
+    m.run(&["queue", "add", "o/r#1", "--direct"]);
+    m.run(&["queue", "add", "o/r#2", "--direct"]);
     let first = m.run(&["queue", "run"]);
     assert_eq!(first["stopped"], "spawn: no plan with 15% left");
     m.spawn("echo 'spawn: no plan with 14% left' >&2; exit 3");
@@ -242,7 +254,7 @@ fn what_stops_every_start_is_recorded_once_and_charged_to_no_item() {
 fn no_spawn_on_path_is_no_items_failure() {
     let m = Machine::new("");
     std::fs::remove_file(m.path("bin/spawn")).unwrap();
-    m.run(&["queue", "add", "o/r#1"]);
+    m.run(&["queue", "add", "o/r#1", "--direct"]);
     let stopped = m.run(&["queue", "run"])["stopped"].to_string();
     assert!(stopped.contains("spawn did not start"), "{stopped}");
     assert_eq!(m.run(&["queue", "next"])["start"][0]["failed"], 0);
@@ -257,12 +269,12 @@ fn no_spawn_on_path_is_no_items_failure() {
 fn a_run_follows_a_queue_that_changes_under_it() {
     let q = "\"$BIN\" --db \"$DB\" queue";
     let m = Machine::new(&format!("{q} remove o/r#1 >&2; echo gone >&2; exit 1"));
-    m.run(&["queue", "add", "o/r#1"]);
-    m.run(&["queue", "add", "o/r#2"]);
+    m.run(&["queue", "add", "o/r#1", "--direct"]);
+    m.run(&["queue", "add", "o/r#2", "--direct"]);
     m.run(&["queue", "run"]);
     assert_eq!(m.calls(), 2, "o/r#2 is tried after o/r#1 was removed");
 
-    m.run(&["queue", "add", "o/r#3"]);
+    m.run(&["queue", "add", "o/r#3", "--direct"]);
     m.spawn(&format!("{q} pause >&2\n{CLAIM}{STARTED}"));
     let ran = m.run(&["queue", "run"]);
     assert_eq!(ran["started"][0]["key"], "o/r#2");
@@ -275,9 +287,16 @@ fn a_run_follows_a_queue_that_changes_under_it() {
 fn a_repo_at_its_ready_cap_starts_nothing_and_says_so_once() {
     let m = Machine::new(&format!("{CLAIM}{STARTED}"));
     let checkout = m.path("checkout");
-    let on = ["queue", "on", checkout.to_str().unwrap(), "--ready", "1"];
+    let on = [
+        "queue",
+        "level",
+        "auto",
+        checkout.to_str().unwrap(),
+        "--ready",
+        "1",
+    ];
     m.run(&on);
-    m.run(&["queue", "add", "o/r#1"]);
+    m.run(&["queue", "add", "o/r#1", "--direct"]);
     let id = m.run(&["queue", "run"])["started"][0]["work_id"].to_string();
     let lane = m.run(&["work", "get", &id]);
     let at = lane["updated_at"].as_str().unwrap();
@@ -285,8 +304,8 @@ fn a_repo_at_its_ready_cap_starts_nothing_and_says_so_once() {
     let who = ["--agent", "lane", "--session", "w"];
     m.run(&[&["work", "update", &id][..], &pr, &who].concat());
     m.run(&["work", "ready", &id, "--yes"]);
-    m.run(&["queue", "add", "o/r#2"]);
-    m.run(&["queue", "add", "o/r#3"]);
+    m.run(&["queue", "add", "o/r#2", "--direct"]);
+    m.run(&["queue", "add", "o/r#3", "--direct"]);
 
     let ran = m.run(&["queue", "run"]);
     assert_eq!(ran["started"], serde_json::json!([]));
@@ -304,7 +323,7 @@ fn a_run_records_merges_first_and_starts_lanes_whatever_gh_says() {
     let took = r#""$BIN" --db "$DB" work heartbeat "$id" --agent lane --session w >&2"#;
     let m = Machine::new(&format!("{CLAIM}{took}\n{STARTED}"));
     m.run(&["queue", "limit", "1"]);
-    m.run(&["queue", "add", "o/r#1"]);
+    m.run(&["queue", "add", "o/r#1", "--direct"]);
     m.run(&["queue", "run"]);
     let due = || std::fs::remove_file(m.path("ledger.db.sweep")).unwrap();
     due();
@@ -314,7 +333,7 @@ fn a_run_records_merges_first_and_starts_lanes_whatever_gh_says() {
     let update = [&["work", "update", "1"][..], &pr, &[at.as_str().unwrap()]].concat();
     m.run(&[&update[..], &who].concat());
     m.run(&[&["work", "claim", "1", "--branch", "b"][..], &who].concat());
-    m.run(&["queue", "add", "o/r#2"]);
+    m.run(&["queue", "add", "o/r#2", "--direct"]);
 
     let gh = |body: &str| {
         std::fs::write(m.path("bin/gh"), format!("#!/bin/sh\n{body}\n")).unwrap();
@@ -340,7 +359,7 @@ fn a_run_records_merges_first_and_starts_lanes_whatever_gh_says() {
     due();
 
     m.run(&["queue", "limit", "1"]);
-    m.run(&["queue", "add", "o/r#3"]);
+    m.run(&["queue", "add", "o/r#3", "--direct"]);
     let merged = r#"{"state":"MERGED","headRefName":"b","headRefOid":"1234567abc",
         "isCrossRepository":false,"mergeCommit":{"oid":"abcdef1"},"mergedAt":"2026-12-08T10:00:00Z"}"#;
     gh(&format!("echo '{merged}'"));
@@ -368,13 +387,16 @@ esac"#;
     std::fs::set_permissions(m.path("bin/herdr"), mode).unwrap();
     agent(&m, status);
     std::fs::write(m.path("log.screen"), screen).unwrap();
-    m.run(&["queue", "add", "o/r#1"]);
+    m.run(&["queue", "add", "o/r#1", "--direct"]);
     m
 }
 
 fn agent(m: &Machine, status: Option<&str>) {
-    let agents: Vec<_> = (status.iter())
-        .map(|s| serde_json::json!({"name": "lane", "agent_status": s}))
+    let row = |name: &str, s: &str| serde_json::json!({"name": name, "agent_status": s});
+    let lane = status.map(|s| row("lane", s));
+    let agents: Vec<_> = lane
+        .into_iter()
+        .chain([row("orch-o-r", "working")])
         .collect();
     let list = serde_json::json!({"result": {"agents": agents}});
     std::fs::write(m.path("log.agents"), list.to_string()).unwrap();
@@ -489,7 +511,7 @@ const MARKERS: [&str; 2] = ["CHAPERONE_WORK", "CHAPERONE_ORCHESTRATOR"];
 /// Ordered so each write runs after the writes it depends on.
 fn typed(checkout: &str) -> [Vec<&str>; 10] {
     [
-        vec!["on", checkout],
+        vec!["level", "auto", checkout, "--ready", "2"],
         vec!["add", "o/r#1"],
         vec!["add", "o/r#2"],
         vec!["move", "o/r#2", "--before", "o/r#1"],
@@ -498,7 +520,7 @@ fn typed(checkout: &str) -> [Vec<&str>; 10] {
         vec!["limit", "4"],
         vec!["pause"],
         vec!["resume"],
-        vec!["off", "o/r"],
+        vec!["level", "off", "o/r"],
     ]
 }
 
@@ -537,8 +559,8 @@ fn a_plain_shell_writes_the_queue_as_the_owner() {
 #[test]
 fn a_session_that_lost_its_names_is_not_the_owner() {
     let m = Machine::new("");
-    m.run(&["queue", "add", "o/r#1"]);
-    m.run(&["queue", "add", "o/r#2"]);
+    m.run(&["queue", "add", "o/r#1", "--direct"]);
+    m.run(&["queue", "add", "o/r#2", "--direct"]);
     let before = m.writers(0).last().unwrap().0;
     let checkout = m.path("checkout");
     let refused = |args: &[&str], envs: &[(&str, &str)], says: &str| {

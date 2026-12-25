@@ -1,5 +1,6 @@
 //! Drawing. Every row, tab and key drawn is also where a click finds it.
 
+use chaperone_core::queue::Level;
 use chaperone_core::work::{self, GITHUB, LaneStory, Mark, MergePage, Point};
 use ratatui::Frame;
 use ratatui::buffer::Buffer;
@@ -679,7 +680,9 @@ impl Ui<'_> {
                 &format!("{}  {}", str(item, "key"), app.title(str(item, "key"))),
             );
             out.field("Waits for", waits_in_queue(item));
-            out.field("Repo", str(item, "repo"));
+            let level = app.level(str(item, "repo"), str(item, "machine"));
+            let level = level.map_or("its level was not read yet", Level::name);
+            out.field("Repo", &format!("{}, {level}", str(item, "repo")));
             if let Some(secs) = item["age_secs"].as_u64() {
                 let text = format!("{}, read {} ago", str(item, "machine"), span(secs));
                 out.field("Machine", &text);
@@ -1063,12 +1066,13 @@ impl Ui<'_> {
                         let many = app.all_machines().count() > 1;
                         for (i, (repo, machine)) in repos.iter().enumerate().skip(from).take(room) {
                             picks.push((out.0.len(), i));
-                            let (symbol, what) = if app.is_on(repo, machine) {
-                                ("●".fg(GOOD), "lanes start by themselves")
-                            } else if app.state(machine)["limits"].is_null() {
-                                (Span::styled("○", DIM), "its queue was not read yet")
-                            } else {
-                                (Span::styled("○", DIM), "not switched on: its items wait")
+                            let (symbol, what) = match app.level(repo, machine) {
+                                Some(Level::Auto) => {
+                                    ("●".fg(GOOD), "auto: lanes start by themselves")
+                                }
+                                Some(Level::Watch) => ("○".fg(GOOD), "watch: its items wait"),
+                                Some(Level::Off) => (Span::styled("○", DIM), "off: its items wait"),
+                                None => (Span::styled("○", DIM), "its level was not read yet"),
                             };
                             let name = inner.saturating_sub(4 + what.len());
                             let on = if many { app.machine_name(machine) } else { "" };
@@ -1134,15 +1138,13 @@ impl Ui<'_> {
                         if let Some(more @ 1..) = new.marked.len().checked_sub(room) {
                             out.field("", &format!("and {more} more"));
                         }
-                        let known = !app.state(&new.machine)["limits"].is_null();
-                        if known && !app.is_on(&new.repo, &new.machine) {
-                            let on = on(app, &new.machine);
-                            let why = format!("{} is not switched on{on}, so they wait", new.repo);
+                        let there = Some(&*new.machine).filter(|m| *m != app.machine);
+                        let why = match app.level(&new.repo, &new.machine) {
+                            Some(level) => level.holds(&new.repo, there),
+                            None => Some("Its level was not read yet: they may not start".into()),
+                        };
+                        if let Some(why) = why {
                             out.field("Then", &why);
-                        }
-                        let off = app.is_off(new);
-                        if off {
-                            out.field("", "Its orchestrator is switched off");
                         }
                         out.gap();
                         out.0
@@ -1150,16 +1152,7 @@ impl Ui<'_> {
                         field = Some(out.input(&new.text, new.at));
                         (
                             format!("Send to the queue{}", on(app, &new.machine)),
-                            match off {
-                                true => &[
-                                    (Act::Confirm, "↵", "send"),
-                                    (Act::Write, "ctrl-t", "send and switch it on"),
-                                    (Act::Cancel, "esc", "back"),
-                                ],
-                                false => {
-                                    &[(Act::Confirm, "↵", "send"), (Act::Cancel, "esc", "back")]
-                                }
-                            },
+                            &[(Act::Confirm, "↵", "send"), (Act::Cancel, "esc", "back")],
                         )
                     }
                     Step::Write => {
@@ -1199,19 +1192,28 @@ impl Ui<'_> {
                     ],
                 )
             }
-            Dialog::Limits { rows, selected } => {
+            Dialog::Limits {
+                rows,
+                selected,
+                levels,
+            } => {
                 let room = usize::from(area.height).saturating_sub(9).max(1);
                 let from = window(*selected, rows.len(), room);
                 for (i, row) in rows.iter().enumerate().skip(from).take(room) {
                     picks.push((out.0.len(), i));
                     let paused = app.is_paused(&row.machine);
                     let name = match &row.repo {
+                        Some(repo) if *levels => format!("{repo}{}", on(app, &row.machine)),
                         Some(repo) => format!("  {repo}"),
                         None if paused => format!("{}, paused", app.machine_name(&row.machine)),
                         None => app.machine_name(&row.machine).into(),
                     };
                     let (now, on) = (row.now, i == *selected);
-                    let now = now.map_or("no limit".into(), |n| n.to_string());
+                    let now = match now {
+                        Some(n) if *levels => Level::NAMES[n as usize].into(),
+                        Some(n) => n.to_string(),
+                        None => "no limit".into(),
+                    };
                     let style = if row.now == row.was {
                         Style::new()
                     } else {
@@ -1226,16 +1228,37 @@ impl Ui<'_> {
                         arrows[1].fg(ACCENT),
                     ]));
                 }
-                (
-                    "Lanes at once".into(),
-                    &[
-                        (Act::Fewer, "←", "fewer"),
-                        (Act::More, "→", "more"),
-                        (Act::Pause, "p", "pause or resume"),
-                        (Act::Confirm, "↵", "save"),
-                        (Act::Cancel, "esc", "cancel"),
-                    ],
-                )
+                if *levels {
+                    out.gap();
+                    for what in [
+                        "off: nothing runs by itself",
+                        "watch: its orchestrator looks after the running lanes",
+                        "auto: and queued issues are planned and started",
+                    ] {
+                        out.0.push(Line::styled(what, DIM));
+                    }
+                }
+                match levels {
+                    true => (
+                        "What runs by itself".into(),
+                        &[
+                            (Act::Fewer, "←", "less"),
+                            (Act::More, "→", "more"),
+                            (Act::Confirm, "↵", "save"),
+                            (Act::Cancel, "esc", "cancel"),
+                        ],
+                    ),
+                    false => (
+                        "Lanes at once".into(),
+                        &[
+                            (Act::Fewer, "←", "fewer"),
+                            (Act::More, "→", "more"),
+                            (Act::Pause, "p", "pause or resume"),
+                            (Act::Confirm, "↵", "save"),
+                            (Act::Cancel, "esc", "cancel"),
+                        ],
+                    ),
+                }
             }
             Dialog::Merge { row, lane } => {
                 let handoff = &lane["handoff"]["handoff"];

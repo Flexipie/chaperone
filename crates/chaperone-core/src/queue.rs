@@ -14,6 +14,7 @@ use crate::ledger::{
     Actor, Checked, Event, EventKind, Ledger, LedgerError, Mutation, Payload, Refusal,
     check_schema, exists,
 };
+use crate::orchestrators::MAX_CONTEXT;
 use crate::questions::Question;
 use crate::risk::orchestrates;
 use crate::spec::slice::{KEY_LANES, SPEC_FOR_KEY};
@@ -26,6 +27,60 @@ pub const AGENTS: &[&str] = &["claude", "codex", "cursor"];
 pub const TRIES: u32 = 2;
 
 const APPROVES: &[&str] = &["yes", "ok", "approved"];
+
+/// The ready PRs at which a repo starts nothing more, until `queue level --ready`.
+const READY_CAP: u32 = 3;
+
+/// What runs by itself in a repo on this machine.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Level {
+    Off,
+    /// Its orchestrator looks after the running lanes.
+    Watch,
+    /// And plans and starts the queued issues.
+    Auto,
+}
+
+impl Level {
+    pub const ALL: [Level; 3] = [Level::Off, Level::Watch, Level::Auto];
+    pub const NAMES: [&str; 3] = ["off", "watch", "auto"];
+
+    pub fn name(self) -> &'static str {
+        Level::NAMES[self as usize]
+    }
+
+    pub fn named(name: &str) -> Option<Level> {
+        Level::ALL.into_iter().find(|l| l.name() == name)
+    }
+
+    /// Why nothing queued in `repo` starts, and what changes that on `machine`, this one when None.
+    pub fn holds(self, repo: &str, machine: Option<&str>) -> Option<String> {
+        let on = machine.map_or(String::new(), |m| format!(" --machine {m}"));
+        let repo_arg = match self {
+            Level::Off => "<its checkout>",
+            Level::Watch => repo,
+            Level::Auto => return None,
+        };
+        Some(format!(
+            "{repo} is at {}, so its queued issues do not start: `chaperone queue{on} level auto {repo_arg}`",
+            self.name()
+        ))
+    }
+}
+
+/// The level of each repo that is not off, by `owner/name`, lowercased.
+pub(crate) fn levels(conn: &Connection) -> Result<BTreeMap<String, Level>, LedgerError> {
+    let mut stmt = conn.prepare(
+        "SELECT lower(repo), 0 AS queue FROM orchestrators
+         UNION ALL SELECT lower(repo), 1 FROM queue_repos ORDER BY queue",
+    )?;
+    let rows = stmt.query_map([], |r| {
+        let level = if r.get(1)? { Level::Auto } else { Level::Watch };
+        Ok((r.get(0)?, level))
+    })?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Mark {
@@ -100,7 +155,7 @@ pub struct Limits {
     pub repos: BTreeMap<String, u32>,
 }
 
-/// A repo `queue run` may start lanes in.
+/// A repo at [`Level::Auto`].
 #[derive(Clone, Debug, Serialize)]
 pub struct QueueRepo {
     pub path: String,
@@ -125,8 +180,10 @@ pub struct Queue {
     pub items: Vec<QueueItem>,
     pub running: Vec<Running>,
     pub limits: Limits,
-    /// The repos switched on, by `owner/name`, lowercased.
+    /// The repos at [`Level::Auto`], by `owner/name`, lowercased.
     pub repos: BTreeMap<String, QueueRepo>,
+    /// The level of each repo that is not off, by the same name.
+    pub levels: BTreeMap<String, Level>,
     pub paused: bool,
     /// Why the last run could start nothing at all, until one starts a lane.
     pub stopped: Option<String>,
@@ -325,7 +382,6 @@ impl Ledger {
         &self,
         item: &QueueItem,
         questions: &[Question],
-        off: &[String],
     ) -> Result<Option<(&'static str, String)>, LedgerError> {
         if self.marked(item, Mark::Direct)? {
             return Ok(None);
@@ -341,13 +397,6 @@ impl Ledger {
                 q.id
             );
             return Ok(Some(("planning", why)));
-        }
-        if off.iter().any(|r| r.eq_ignore_ascii_case(&item.repo)) {
-            let unasked =
-                approvals(questions, item).next().is_none() && self.marked(item, Mark::Approve)?;
-            let why = "you approve its plan first, and its orchestrator is off: `chaperone orchestrate` \
-                       or `chaperone queue direct`";
-            return Ok(unasked.then(|| ("planning", why.into())));
         }
         let released = self.orchestrator_decided(&item.thing())?;
         Ok((!released).then(|| ("planning", "being planned by its orchestrator".into())))
@@ -391,31 +440,64 @@ impl Ledger {
         self.queue_write(actor, EventKind::QueueLimited, repo, fields, dry_run)
     }
 
-    /// Lets `queue run` start lanes in `repo`, whose checkout is at `path`,
-    /// while fewer than `ready_cap` of its PRs are ready.
-    pub fn queue_on(
-        &self,
-        actor: &Actor,
-        repo: String,
-        path: &str,
-        ready_cap: u32,
-        dry_run: bool,
-    ) -> Checked<Recorded> {
-        let fields = json!({ "on": true, "path": path, "ready_cap": ready_cap });
-        self.queue_write(actor, EventKind::QueueSwitched, Some(repo), fields, dry_run)
+    pub fn levels(&self) -> Result<BTreeMap<String, Level>, LedgerError> {
+        levels(self.conn())
     }
 
-    /// Switches `repo` off, or with none pauses (`on` false) or resumes the
-    /// whole queue.
-    pub fn queue_switch(
+    /// Sets what runs by itself in `repo`, whose checkout is at `path` (not used for off). It
+    /// starts nothing more once `ready_cap` of its PRs are ready (None: as it was). Two writes:
+    /// one cut short between them never leaves the repo at auto, and the same call again ends it.
+    pub fn level_set(
         &self,
         actor: &Actor,
-        repo: Option<String>,
-        on: bool,
+        repo: &str,
+        level: Level,
+        path: &str,
+        ready_cap: Option<u32>,
         dry_run: bool,
-    ) -> Checked<Recorded> {
+    ) -> Checked<()> {
+        if orchestrates(actor, None) {
+            return invalid("only the owner sets what runs by itself in a repo".into());
+        }
+        let queue = self.queue()?.repos.remove(&repo.to_lowercase());
+        let mut kept = self.orchestrators()?.into_iter();
+        let kept = kept.find(|o| o.repo.eq_ignore_ascii_case(repo));
+        let kind = EventKind::QueueSwitched;
+        if level != Level::Auto && queue.is_some() {
+            let off = json!({ "on": false });
+            if let Err(refused) = self.queue_write(actor, kind, Some(repo.into()), off, dry_run)? {
+                return Ok(Err(refused));
+            }
+        }
+        let switched = match (level, &kept) {
+            (Level::Off, None) => None,
+            (Level::Off, Some(_)) => Some(None),
+            (_, Some(o)) if o.path == path => None,
+            (_, o) => Some(Some((
+                path,
+                o.as_ref().map_or(MAX_CONTEXT, |o| o.max_context),
+            ))),
+        };
+        if let Some(on) = switched
+            && let Err(refused) = self.orchestrator_switch(actor, repo, on, dry_run)?
+        {
+            return Ok(Err(refused));
+        }
+        let was = queue.map(|q| (q.path, q.ready_cap));
+        let cap = ready_cap.or(was.as_ref().map(|q| q.1)).unwrap_or(READY_CAP);
+        if level == Level::Auto && was != Some((path.into(), cap)) {
+            let on = json!({ "on": true, "path": path, "ready_cap": cap });
+            if let Err(refused) = self.queue_write(actor, kind, Some(repo.into()), on, dry_run)? {
+                return Ok(Err(refused));
+            }
+        }
+        Ok(Ok(()))
+    }
+
+    /// Pauses (`on` false) or resumes the whole queue.
+    pub fn queue_switch(&self, actor: &Actor, on: bool, dry_run: bool) -> Checked<Recorded> {
         let fields = json!({ "on": on });
-        self.queue_write(actor, EventKind::QueueSwitched, repo, fields, dry_run)
+        self.queue_write(actor, EventKind::QueueSwitched, None, fields, dry_run)
     }
 
     /// Nothing can start now, whichever item is next.
@@ -572,9 +654,10 @@ impl Ledger {
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
 
-        let (questions, off) = match items.is_empty() {
-            true => Default::default(),
-            false => (self.questions(None)?, self.orchestrators_off()?),
+        let levels = levels(&tx)?;
+        let questions = match items.is_empty() {
+            true => Vec::new(),
+            false => self.questions(None)?,
         };
 
         let stop = |kind: &str| -> Result<Option<String>, LedgerError> {
@@ -636,7 +719,11 @@ impl Ledger {
             let mut held = elsewhere.holds(&item.key, Some(&item.added_at));
             let mut why = held.next().map(|(_, what)| what);
             drop(held);
-            if let Some((stage, unreleased)) = self.unreleased(item, &questions, &off)? {
+            let level = levels.get(&item.repo.to_lowercase());
+            let level = *level.unwrap_or(&Level::Off);
+            if let Some(holds) = level.holds(&item.repo, None) {
+                why = why.or(Some(holds));
+            } else if let Some((stage, unreleased)) = self.unreleased(item, &questions)? {
                 item.stage = stage;
                 why = why.or(Some(unreleased));
             }
@@ -665,16 +752,10 @@ impl Ledger {
                     );
                     Some(needs(&item.repo, Some(&item.key), why))
                 })
-                .or_else(|| match on {
-                    None => Some(format!(
-                        "{} is not switched on: `chaperone queue on <its checkout>`",
-                        item.repo
-                    )),
-                    Some((repo, on)) if on.ready >= on.ready_cap => {
-                        let why = format!("its ready PRs are at the cap of {}", on.ready_cap);
-                        Some(needs(repo, None, why))
-                    }
-                    Some(_) => None,
+                .or_else(|| {
+                    let (repo, on) = on.filter(|(_, on)| on.ready >= on.ready_cap)?;
+                    let why = format!("its ready PRs are at the cap of {}", on.ready_cap);
+                    Some(needs(repo, None, why))
                 })
                 .or_else(|| paused.then(|| "paused: `chaperone queue resume`".into()))
                 .or_else(|| match repo_limit {
@@ -713,6 +794,7 @@ impl Ledger {
             running,
             limits,
             repos,
+            levels,
             paused,
             stopped,
             stops,

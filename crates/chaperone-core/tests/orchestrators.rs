@@ -3,6 +3,7 @@
 mod common;
 
 use chaperone_core::ledger::Refusal;
+use chaperone_core::queue::Level;
 use common::{actor, assert_consistent};
 
 #[test]
@@ -14,7 +15,7 @@ fn one_start_wins_and_the_log_rebuilds_the_rest() {
         started.map(|r| r.payload.rest["session"].as_str().unwrap().to_string())
     };
     assert!(matches!(start(None), Err(Refusal::InvalidInput(_))), "off");
-    let on = ledger.orchestrator_switch(&a, "o/r", Some(("/c", 9)));
+    let on = ledger.level_set(&a, "o/r", Level::Watch, "/c", None, false);
     on.unwrap().unwrap();
     let first = start(None).unwrap();
     assert!(matches!(start(None), Err(Refusal::Conflict { .. })));

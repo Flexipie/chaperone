@@ -13,7 +13,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use chaperone_core::child;
 use chaperone_core::ledger::{Actor, Evidence, Ledger, LedgerError, Refusal};
 use chaperone_core::merge::prompt_agent;
-use chaperone_core::queue::QueueAdd;
+use chaperone_core::queue::{Level, QueueAdd};
 use chaperone_core::work::LaneStory;
 use serde_json::{Value, json};
 
@@ -147,7 +147,6 @@ pub fn snapshot(
     let inbox_read = add(&mut inbox, INBOX);
     inbox::sort(&mut inbox);
     let mut state = json!(ledger.queue_with(&held)?);
-    state["orchestrators_off"] = json!(ledger.orchestrators_off()?);
     let mut queue = match state["items"].take() {
         Value::Array(items) => items,
         _ => Vec::new(),
@@ -284,7 +283,6 @@ pub enum Job {
         repo: String,
         keys: Vec<String>,
         label: Option<String>,
-        orchestrator: bool,
     },
     Write {
         machine: Option<String>,
@@ -304,6 +302,8 @@ pub enum Job {
     Pause(Option<String>, bool),
     /// Lanes at once, by machine and repo; no repo is the whole machine.
     Limit(Vec<(Option<String>, Option<String>, u32)>),
+    /// What runs by itself, by machine and repo.
+    Level(Vec<(Option<String>, String, Level)>),
 }
 
 impl Job {
@@ -383,7 +383,6 @@ impl Job {
                 repo,
                 keys,
                 label,
-                orchestrator,
             } => {
                 let to = queue("queue add", machine)?;
                 (to.machines.may_run(&repo, to.name())).map_err(said)?;
@@ -404,7 +403,6 @@ impl Job {
                     };
                     let mut words = vec!["add", key, "--repo", &repo];
                     words.extend(label_arg.as_deref());
-                    words.extend(orchestrator.then_some("--orchestrator"));
                     let free = others.refuse_taken(target, key);
                     let done = free.and_then(|not| {
                         to.write(&words, |l, who| l.queue_add(who, &add, false))?;
@@ -425,16 +423,7 @@ impl Job {
                     }
                 }
                 if sent > 0 && to.machines.remote(to.name()).map_err(said)?.is_none() {
-                    let named = (&*repo, None);
-                    let held = others.held();
-                    let _ = orchestrate::open_for_queue(
-                        &to.ledger,
-                        db,
-                        &to.who,
-                        named,
-                        orchestrator,
-                        &held,
-                    );
+                    orchestrate::wake_soon(&to.ledger, db, &repo, false);
                 }
                 let mut on = to.done();
                 if !unchecked.is_empty() {
@@ -503,7 +492,7 @@ impl Job {
             Job::Pause(machine, pause) => {
                 let to = queue("queue pause", machine)?;
                 let word = if pause { "pause" } else { "resume" };
-                to.write(&[word], |l, who| l.queue_switch(who, None, !pause, false))
+                to.write(&[word], |l, who| l.queue_switch(who, !pause, false))
                     .map_err(said)?;
                 let on = to.done();
                 Ok(match pause {
@@ -524,6 +513,31 @@ impl Job {
                     to.done();
                 }
                 Ok("Limits saved".into())
+            }
+            Job::Level(levels) => {
+                let mut told = Vec::new();
+                for (machine, repo, level) in levels {
+                    let to = queue("queue level", machine)?;
+                    let done = match to.machines.remote(to.name()).map_err(said)? {
+                        Some(remote) => {
+                            let args = vec!["queue", "level", level.name(), &repo];
+                            remote.write(&as_actor(args, "--agent", &to.who))
+                        }
+                        None => {
+                            let (ledger, who) = (&to.ledger, &to.who);
+                            let repo = repo.clone();
+                            orchestrate::set_level(ledger, db, who, repo, level, None, false)
+                        }
+                    };
+                    let on = to.done();
+                    let done = done.map_err(said)?;
+                    let mut line = format!("{repo} is at {}{on}", str(&done, "level"));
+                    if let Some(why) = done["close_error"].as_str() {
+                        line += &format!(", but its orchestrator may still be open: {why}");
+                    }
+                    told.push(line);
+                }
+                Ok(told.join(". "))
             }
         }
     }
