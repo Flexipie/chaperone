@@ -1752,6 +1752,7 @@ fn a_lane_whose_agent_is_gone_wakes_the_session_once() {
     s.on();
     s.ok("lane", &["work", "heartbeat", "1"]);
     assert_eq!(s.did(), "nothing", "its agent runs");
+    assert!(!s.inbox().contains("its agent is gone"));
 
     s.set("agents", "");
     s.set("gone", "orch-o-r");
@@ -1769,6 +1770,8 @@ fn a_lane_whose_agent_is_gone_wakes_the_session_once() {
     let decide = ["decide", &open[0], "--why", "w", "--tell", "go on"];
     s.ok(&s.holder(), &decide);
     assert!(s.judge().is_empty(), "the answer changed the lane");
+    let gone = "stopped  o/r#1  its agent is gone";
+    assert!(s.inbox().contains(gone), "the owner still sees it");
     assert_eq!(s.did(), "nothing");
 }
 

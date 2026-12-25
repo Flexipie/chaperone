@@ -93,7 +93,10 @@ fn switched_on(ledger: &Ledger, repo: &str) -> Result<Option<Orchestrator>, CliE
     Ok(all.find(|o| o.repo.eq_ignore_ascii_case(repo)))
 }
 
-fn is_gone(lane: &LaneRow, agents: &[Value]) -> bool {
+pub(crate) const GONE: &str =
+    "its agent is gone: an answer reaches it only once an agent is started in it again";
+
+pub(crate) fn is_gone(lane: &LaneRow, agents: &[Value]) -> bool {
     let w = &lane.item;
     let prompted = match w.status.as_str() {
         "claimed" => w.last_heartbeat_at != w.claimed_at,
@@ -230,9 +233,7 @@ fn read(
         } else if agents.is_some_and(|agents| is_gone(&lane, agents)) {
             let beat = w.last_heartbeat_at.as_deref().unwrap_or_default();
             let id = format!("stuck:{}:{beat}", w.id);
-            let why =
-                "its agent is gone: an answer reaches it only once an agent is started in it again";
-            let row = lane_row(&lane, "stopped", Some(why));
+            let row = lane_row(&lane, "stopped", Some(GONE));
             let counts_from = ledger.now()?;
             thing(id.clone(), &counts_from, &line(&row, ""))?;
             gone.push(id);

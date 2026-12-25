@@ -196,6 +196,8 @@ pub fn rows(
             rows.push(row);
         } else if let Some((state, why, _)) = waits(ledger, &lane, asked)? {
             rows.push(lane_row(&lane, state, Some(&why)));
+        } else if agents.is_some_and(|agents| orchestrate::is_gone(&lane, agents)) {
+            rows.push(lane_row(&lane, "stopped", Some(orchestrate::GONE)));
         }
     }
     for left in cleanup::kept(db)? {
