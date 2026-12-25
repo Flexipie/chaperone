@@ -275,7 +275,8 @@ impl Ledger {
     /// it had none merge before.
     pub fn orchestrator_released(&self, about: &str) -> Result<Option<String>, LedgerError> {
         let sql = "SELECT max(coalesce(
-                     (SELECT max(at) FROM events WHERE lane_id = l.id AND kind = 'pr.merged'),
+                     (SELECT max(at) FROM events WHERE lane_id = l.id AND kind = 'pr.merged'
+                       AND lower(json_extract(payload_json, '$.pr')) = lower(l.pr_ref)),
                      CASE WHEN l.status IN ('done', 'cancelled') THEN l.updated_at END,
                      (SELECT max(at) FROM events
                        WHERE idempotency_key > 'decided:ready:' || l.id || ':'

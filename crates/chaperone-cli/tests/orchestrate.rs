@@ -9,7 +9,7 @@ use std::process::{Command, Output, Stdio};
 use std::time::{Duration, Instant};
 
 use chaperone_core::checks::MergedInput;
-use chaperone_core::ledger::{Actor, EventKind, Evidence, Ledger, Mutation};
+use chaperone_core::ledger::{Actor, Applied, EventKind, Evidence, Ledger, Mutation};
 use serde_json::{Value, json};
 
 /// `$H/status` is the live agent's; without it none lives.
@@ -1361,6 +1361,21 @@ fn a_busy_session_is_kept_over_a_lane_whose_turn_to_merge_just_came() {
         assert_eq!(s.db().execute(sql, [work]).unwrap(), 1);
     };
     old(2);
+    let merged = Mutation::Event {
+        kind: EventKind::PrMerged,
+        lane_id: Some(1),
+        spec_id: None,
+        payload: serde_json::from_value(json!({"pr": "o/r#80", "merge_sha": "abc1234",
+            "head_sha": "abc1235", "merged_at": "2020-01-01T00:00:00.000Z"}))
+        .unwrap(),
+    };
+    let actor = Actor {
+        agent: Some("owner".into()),
+        session: Some("owner".into()),
+    };
+    let ledger = Ledger::open(&s.path("ledger.db")).unwrap();
+    let earlier_pr = ledger.apply(&actor, None, "2020-01-01T00:00:00.000Z", merged);
+    assert!(matches!(earlier_pr.unwrap(), Applied::Committed(_)));
     for (work, args) in [(1, &[][..]), (2, &["--after=o/r#1"])] {
         let id = s.ready_id(work).unwrap();
         s.ok(&who, &[&["decide", &id, "--why=w"][..], args].concat());
