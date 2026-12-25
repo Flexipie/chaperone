@@ -1,5 +1,5 @@
 //! The work queue: one ordered list of issues from every repo, and how many
-//! lanes may run at once. An item leaves when a lane of its key is claimed.
+//! lanes may work at once. An item leaves when a lane of its key is claimed.
 //! `queue run` starts the ones that wait for nothing.
 
 use std::collections::{BTreeMap, HashMap};
@@ -81,15 +81,13 @@ pub struct QueueItem {
     pub waiting: Option<String>,
 }
 
-/// A lane past `queued`, and not merged, done or cancelled. It counts against
-/// the limits unless it waits for its merge.
+/// It counts against the limits unless it waits for its merge.
 #[derive(Clone, Debug, Serialize)]
 pub struct Running {
     pub work_id: i64,
     pub key: Option<String>,
     pub repo: Option<String>,
     pub status: String,
-    /// Its PR is ready, and nothing sent the lane back to work since.
     pub waits_for_merge: bool,
 }
 
@@ -142,8 +140,7 @@ pub struct Queue {
 }
 
 impl Queue {
-    /// The lanes of `repo`, or of the whole machine. Only the working ones
-    /// count against the limits.
+    /// Only the working ones count against the limits.
     pub fn lanes(&self, repo: Option<&str>) -> LaneCounts {
         let ours = |r: &&Running| {
             repo.is_none_or(|repo| {
@@ -417,7 +414,7 @@ impl Ledger {
         Ok(ids.collect::<rusqlite::Result<_>>()?)
     }
 
-    /// How many lanes may run at once in `repo`, or on the whole machine.
+    /// How many lanes may work at once in `repo`, or on the whole machine.
     pub fn queue_limit(
         &self,
         actor: &Actor,

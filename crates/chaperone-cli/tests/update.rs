@@ -103,7 +103,6 @@ impl Repo {
         rows.map(|r| r["work_id"].as_i64().unwrap()).collect()
     }
 
-    /// The lanes whose ledger says they were prompted.
     fn recorded(&self) -> Vec<i64> {
         let db = rusqlite::Connection::open(self.at("ledger.db")).unwrap();
         let sql = "SELECT lane_id FROM events WHERE kind = 'attention.recorded'

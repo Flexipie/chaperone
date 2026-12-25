@@ -1,4 +1,4 @@
-What `queue run` would start now, in order, and what stops it: {start, waiting, running, lanes, limits, repos, paused, stopped, stops}. A lane is running from its claim until it is merged, done or cancelled, and counts against the limits but while it waits for its merge (`lanes`: how many work, how many wait). With no machine limit set nothing may start. Starts nothing
+What `queue run` would start now, in order, and what stops it: {start, waiting, running, lanes, limits, repos, paused, stopped, stops}. A lane is running from its claim until it is merged, done or cancelled. With no machine limit set nothing may start. Starts nothing
 
 Usage: chaperone queue next [OPTIONS]
 

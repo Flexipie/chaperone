@@ -788,7 +788,6 @@ fn only_the_owner_sends_an_item_past_a_plan() {
     assert_consistent(&path);
 }
 
-/// A claimed lane of `key` the owner marked ready, with a PR when `pr`.
 fn finished(ledger: &Ledger, key: &str, pr: bool) -> i64 {
     let id = create(ledger, key);
     claim(ledger, id);

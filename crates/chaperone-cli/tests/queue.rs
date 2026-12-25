@@ -299,7 +299,6 @@ fn a_repo_at_its_ready_cap_starts_nothing_and_says_so_once() {
     assert_eq!(m.inbox()[1..], [row], "after the ready lane");
 }
 
-/// The lane `id` has a PR and is ready.
 fn finish(m: &Machine, id: &str) {
     let lane = m.run(&["work", "get", id]);
     let at = lane["updated_at"].as_str().unwrap();

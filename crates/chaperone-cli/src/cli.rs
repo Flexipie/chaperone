@@ -1513,10 +1513,8 @@ pub enum QueueCmd {
     },
     /// What `queue run` would start now, in order, and what stops it:
     /// {start, waiting, running, lanes, limits, repos, paused, stopped, stops}. A
-    /// lane is running from its claim until it is merged, done or cancelled, and
-    /// counts against the limits but while it waits for its merge (`lanes`: how
-    /// many work, how many wait). With no machine limit set nothing may start.
-    /// Starts nothing
+    /// lane is running from its claim until it is merged, done or cancelled. With
+    /// no machine limit set nothing may start. Starts nothing
     Next,
     /// Start what `queue next` lists, one after another, each with `spawn`
     /// from PATH. For the machine's timer (timers/). A second run at the same
@@ -1603,10 +1601,10 @@ pub enum QueueCmd {
         #[command(flatten)]
         actor: ActorArgs,
     },
-    /// Set how many lanes may work at once on this machine, or in one repo. One
-    /// that is ready and waits for its merge does not count
+    /// Set how many lanes may work at once, here or in one repo; one that waits
+    /// for its merge does not count
     Limit {
-        /// The most lanes that may work at once; 0 starts none
+        /// 0 starts none
         lanes: u32,
         /// owner/name or a path to its checkout (default: the whole machine)
         #[arg(long)]
