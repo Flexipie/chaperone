@@ -1,9 +1,5 @@
-//! `merge` through the binary, with a fake `gh` first on `PATH` that logs
-//! its argv, answers `pr view` from view.json, the merge queue question
-//! from queue and `enqueuePullRequest` from entry (without one, a refusal),
-//! and turns the PR MERGED on `pr merge`, and a fake `herdr` that logs its
-//! argv. The gates, GitHub's head
-//! and the replay are writer.rs's tests.
+//! `merge` through the binary, with a fake `gh` and a fake `herdr` first on
+//! `PATH`. The gates, GitHub's head and the replay are writer.rs's tests.
 
 mod common;
 
@@ -17,10 +13,7 @@ const BIN: &str = env!("CARGO_BIN_EXE_chaperone");
 /// The lane's session, and its agent under a new session, are refused
 /// before any gh call; the owner's run without --head merges the handoff
 /// head with the exact argv and, the lease live, tells the lane once. A
-/// herdr that fails is reported, and the merge still succeeds. On a merge
-/// queue it only joins the queue, once, and records, tells and rates nothing;
-/// GitHub's refusal is shown in its words, and an answer without the queue or
-/// the entry is never a queued PR.
+/// herdr that fails is reported, and the merge still succeeds.
 #[test]
 fn merge_is_the_owners_and_defaults_to_the_handoff_head() {
     let dir = tempfile::tempdir().unwrap();

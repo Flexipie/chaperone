@@ -284,15 +284,11 @@ fn ci_refusal(
     })
 }
 
-/// A PR whose repo merges through a merge queue.
 struct Queue {
-    /// The PR's node id.
     id: String,
-    /// The PR is in the queue already.
     joined: bool,
 }
 
-/// The merge queue GitHub merges `repo`'s PR `n` through, if it has one.
 fn merge_queue(
     cli: &impl Fn(&[&str]) -> Result<String, String>,
     repo: &str,
@@ -323,8 +319,7 @@ fn merge_queue(
     }
 }
 
-/// Adds the PR `id` to its merge queue, if its head is still `head`. `gh pr
-/// merge` would go through auto-merge, which the repo may not allow.
+/// `gh pr merge` would go through auto-merge, which the repo may not allow.
 fn enqueue(
     cli: &impl Fn(&[&str]) -> Result<String, String>,
     id: &str,
