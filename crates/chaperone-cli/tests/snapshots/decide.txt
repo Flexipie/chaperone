@@ -11,6 +11,8 @@ Options:
       --format <FORMAT>    Output format: json is one {ok, data, meta} object; jsonl is one item per line followed by a trailer that is the only line with an `ok` key [default: json] [possible values: json, jsonl]
       --tell <TELL>        Tell the lane this first, once, as an answer reaches it: one line
       --order <KEY>        Put these queued keys first among the repo's items, in this order; other repos' items keep their places
+      --after <KEY>        A queued item starts only once the lanes of these keys are merged, done or cancelled; a ready lane's PR is to merge after theirs, which the inbox and the merge page say and nothing enforces
+      --before <KEY>       A ready lane's PR is to merge before those of these open lanes
       --agent <AGENT>      Your agent name, [a-z0-9._-]{1,40} (default: $DAISY_AGENT)
       --session <SESSION>  Your session id, [A-Za-z0-9._:-]{1,120} (default: $DAISY_SESSION)
   -h, --help               Print help

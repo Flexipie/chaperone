@@ -260,7 +260,7 @@ fn run(cli: Cli, text: bool, meta: &mut Meta) -> Result<Outcome, CliError> {
         }
         Cmd::Brief { repo, json } => {
             let machines = Machines::load(&path)?;
-            orchestrate::brief(&Ledger::open(&path)?, &machines, repo, json)
+            orchestrate::brief(&Ledger::open(&path)?, &path, &machines, repo, json)
         }
         Cmd::Orchestrate {
             repo,
@@ -273,8 +273,14 @@ fn run(cli: Cli, text: bool, meta: &mut Meta) -> Result<Outcome, CliError> {
             why,
             tell,
             order,
+            after,
+            before,
             actor,
-        } => orchestrate::decide(&Ledger::open(&path)?, &about, &why, tell, &order, &actor),
+        } => {
+            let ledger = Ledger::open(&path)?;
+            let sides = (&after[..], &before[..]);
+            orchestrate::decide(&ledger, &about, &why, tell, order, sides, &actor)
+        }
         Cmd::Escape(cmd) => checks::escape(&Ledger::open(&path)?, cmd),
         Cmd::Finding(cmd) => checks::finding(&Ledger::open(&path)?, cmd, meta),
         Cmd::Evidence(EvidenceCmd::Show { reference }) => evidence::show(&path, &reference),

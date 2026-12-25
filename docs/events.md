@@ -412,7 +412,7 @@ the item as it was queued then. The write refuses it from an orchestrator.
 | `orchestrator.started` | `orchestrate`, `queue run`, `wake-orchestrator`, `draft --start` | `repo`, `session` (the new one), `replaces` (the session that held the lease, or null), `why` |
 | `orchestrator.woken` | `orchestrate`, `queue run`, `wake-orchestrator`, `draft --start` | `repo`, `session`, `told` (the ids open when it was prompted) |
 | `orchestrator.ended` | `orchestrate`, `queue run`, `wake-orchestrator`, `hook stop`, `hook stop-failure` | `repo`, `session`, `why` (the repo has no work, or the context passed `max_context`) |
-| `orchestrator.decided` | `decide` | `repo`, `session`, `about` (the id `brief` shows), `why`, `order` (the queued keys put first, or empty) |
+| `orchestrator.decided` | `decide` | `repo`, `session`, `about` (the id `brief` shows), `why`, `order` (the queued keys put first, or empty), and since #542 `start_after` (the keys a queued item starts after), `merge_before` and `merge_after` (the work ids whose PRs merge after and before the ready lane's); each may be empty |
 
 A repo's level (#548) is these two switches read together: `auto` when its `queue.switched` is on, else `watch` when its
 `orchestrator.switched` is, else `off`. `queue level` writes the orchestrator's first on the way up and the queue's first on
@@ -423,7 +423,11 @@ The one orchestrator session of each repo (#491, migration 0010, ledger v10). `l
 `orchestrator.woken` start its lease of one hour again. The write refuses a start unless
 `replaces` still holds the lease, and every other kind but `orchestrator.switched` from a
 session that does not. `orchestrator.decided` is keyed `decided:<about>`, so a thing has one
-decision, and reorders `queue_items` within the places the repo's items hold.
+decision, and reorders `queue_items` within the places the repo's items hold. `start_after` is
+added to the item's `after_json`; the write refuses a key that is neither queued nor on a lane that
+was not cancelled, and a circle. `merge_before` and `merge_after` fold into nothing: an order is read from the events of the
+open lanes, the newest decision on a pair of lanes counts, and it ends when either is merged, done
+or cancelled. The write refuses one that would have a lane merge before itself.
 
 ### Usage
 

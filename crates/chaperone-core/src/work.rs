@@ -23,7 +23,7 @@ pub use self::lane_page::{GateRow, Gates, LanePage, LaneStory, Plan, Question};
 pub use self::lanes::LaneRow;
 pub(crate) use self::merge_page::unread_reviews;
 pub use self::merge_page::{
-    CI, DEPLOY, GITHUB, Mark, MergePage, OVERLAP, PEOPLE, Point, Section, WHAT, WORDING,
+    CI, DEPLOY, GITHUB, Mark, MergePage, ORDER, OVERLAP, PEOPLE, Point, Section, WHAT, WORDING,
     deploy_order,
 };
 pub use self::step::{Progress, step_name, waits_for};

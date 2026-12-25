@@ -14,6 +14,7 @@ pub mod git;
 pub mod ledger;
 pub mod merge;
 pub mod orchestrators;
+pub mod overlap;
 pub mod pipeline;
 pub mod plan;
 pub mod procs;
