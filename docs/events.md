@@ -52,7 +52,7 @@ These rules keep every write small, single and fail-closed.
   so a retry of the same target and commit with no new facts replays the same denial instead of appending again, and the same command on another commit appends its own. A
   replayed denial still exits 1 with `gate_denied`.
 - **Lane commands other than `work ready` bump `updated_at`.** `gate.denied`, `check.*`,
-  `finding.updated`, `lane.ready_overridden`, `usage.reported`, `pr.merged`, `escape.recorded` and `attention.recorded` do not touch the lane row's `updated_at`, so a subagent
+  `finding.updated`, `lane.ready_overridden`, `usage.reported`, `pr.merged`, `merge.approved`, `escape.recorded` and `attention.recorded` do not touch the lane row's `updated_at`, so a subagent
   recording a check never makes the lane's next `--expected-updated-at` stale.
 - **Replays.** A retry with the same key and kind returns the stored event, even if the new
   payload differs. `work create` stores its `--idempotency-key` as `create:<key>` and shows it without the prefix, so a
@@ -289,6 +289,7 @@ A requested review with no finish projects the fact `daisy_review.state` as `run
 | --- | --- | --- |
 | `pr.opened` | `work update --pr` or `pr open` when the PR goes from null to set | `pr`, `head_sha` (the commit `pr open` opened it on, else the latest handoff's `commit`, null if none), `changed` |
 | `pr.merged` | `work merged` | `pr`, `merge_sha`, `head_sha` (the PR head that merged), `merged_at` (the forge's merge time; R11's `at`, kept apart from the envelope `at`, which is when it was recorded), `patch_id` (nullable) |
+| `merge.approved` | `approve`, or `a` in the UI's merge dialog | `pr`, `head_sha` (the commit handed off, the full sha) |
 
 It is that update's one event, in place of `lane.updated`, and `work events` shows it as `update`. When the PR first arrives in
 a handoff, the handoff's event carries `changed.pr_ref` from null, and the fact
@@ -314,6 +315,11 @@ handoff with `ready: true` or a `lane.ready_overridden` with `ready: true`, whic
 The `--merged-since` cohort finds merges on the partial index `events_merged` (migration 0006, ledger v6),
 `json_extract(payload_json, '$.merged_at') WHERE kind = 'pr.merged'`.
 
+`merge.approved` (#551) is the owner's yes to the merge of one PR at one commit, always by agent `owner`, session `cli`.
+`merge` reads it when the repo's orchestrator merges above its risk tier: only one with the PR's exact head counts, so a
+new commit needs its own. Keyed `approved:<lane_id>:<pr>:<head_sha>`, the PR lowercased, so the same one again replays. It
+changes no column but `head_event_id`, and is not a lane action in `work events`.
+
 ### Escapes
 
 | Kind | Command | Payload |
@@ -336,7 +342,7 @@ escape lead) stays reserved.
 
 | Kind | Command | Payload |
 | --- | --- | --- |
-| `attention.recorded` | `attention record`, `ask`, `answer` | `type` (`asked`, `answered`, `nudged` (also `hook stop-failure`'s auto-resume, by `orchestrator`), `sent_back`, `revived`, `stopped`: the lane's turn ended on an API error, from `hook stop-failure`; `prompted`: a prompt typed into the lane, from `hook prompt`; `rated`: the owner's rating of a merged lane, from `work rate` or `merge --rating`; `read`: an answer reached the lane, from its hooks), `by` (`lane` for `read`, else `orchestrator` or `owner`: who handled it; for `asked` and `stopped`, who it goes to), `reason` (`asked` only: one of R12's question ids, below), `round` (`sent_back` only, 1 or more), `answers` (`answered` and `read`: the event id of the `asked`, on the same lane), `recommendation`, `options`, `blocks`, `link` (`asked` from `ask` only), `to_lane` (`answered` from `answer` only, true: its lane is told by prompt or hook), `prompt` (`answered` by a lane from its chat only: the event id of the `prompted` whose text holds the answer's words), `body` (`prompted` from `hook prompt` only: the whole prompt on one line, cut at a word to 4000 characters, redacted at write), `note` (one non-blank line of at most 500 characters as sent, redacted at write; the answer itself for `answered`), `rating` (`rated` only, with `by: owner`: `clean`, `rework` or `bad`) |
+| `attention.recorded` | `attention record`, `ask`, `answer`, `work sweep-merged` | `type` (`asked`, `answered`, `nudged` (also `hook stop-failure`'s auto-resume, by `orchestrator`), `sent_back`, `revived`, `stopped`: the lane's turn ended on an API error, from `hook stop-failure`; `prompted`: a prompt typed into the lane, from `hook prompt`, or `work sweep-merged`'s that its branch no longer merges (#555); `rated`: the owner's rating of a merged lane, from `work rate` or `merge --rating`; `read`: an answer reached the lane, from its hooks), `by` (`lane` for `read`, else `orchestrator` or `owner`: who handled it; for `asked` and `stopped`, who it goes to), `reason` (`asked` only: one of R12's question ids, below), `round` (`sent_back` only, 1 or more), `answers` (`answered` and `read`: the event id of the `asked`, on the same lane), `recommendation`, `options`, `blocks`, `link` (`asked` from `ask` only), `to_lane` (`answered` from `answer` only, true: its lane is told by prompt or hook), `prompt` (`answered` by a lane from its chat only: the event id of the `prompted` whose text holds the answer's words), `body` (`prompted` from `hook prompt` only: the whole prompt on one line, cut at a word to 4000 characters, redacted at write), `note` (one non-blank line of at most 500 characters as sent, redacted at write; the answer itself for `answered`), `rating` (`rated` only, with `by: owner`: `clean`, `rework` or `bad`) |
 
 One intervention on a lane by the orchestrator or the owner, or a stop (`stopped`) that needs one. It changes no column but
 `head_event_id`, is not a lane action in `work events`, and no gate reads it. Time to an
@@ -385,7 +391,7 @@ repo stood; the write path refuses new ones (#311) and nothing reads it now. The
 | `queue.removed` | `queue remove` | `key` |
 | `queue.limited` | `queue limit` | `lanes`, `repo` (absent for the whole machine) |
 | `queue.switched` | `queue on`, `queue off`, `queue pause`, `queue resume` | `on`, `repo` (absent for the whole machine: pause is `on` false, resume `on` true); `queue on` also `path` (its checkout) and `ready_cap` |
-| `queue.started` | `queue run` | `key`, `repo`, `work_id` (the lane that was claimed), `why` (it was next, how many lanes ran, and the plan `spawn` picked) |
+| `queue.started` | `queue run` | `key`, `repo`, `work_id` (the lane that was claimed), `why` (it was next, how many lanes worked, not counting those that wait for their merge, and the plan `spawn` picked) |
 | `queue.marked` | `queue add --direct`, `queue add --approve`, `queue direct` | `key`, `repo`, `added_at` (of the item it marks), `mark`: `direct` (to a lane with no plan) or `approve` (only once the owner approved the plan) |
 | `queue.failed` | `queue run` | `why`; for an item's failed start `key`, `repo` and `work_id` (the lane, when `spawn` had claimed it, else null), also after its `queue.started` when the agent took no prompt (#525: `why` ends with its screen); without `key`, nothing can start now |
 

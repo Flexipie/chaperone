@@ -4,7 +4,8 @@ use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use chaperone_core::ledger::{Ledger, LedgerError, lock_lane};
+use chaperone_core::checks::{AttentionInput, NOTE_CHARS};
+use chaperone_core::ledger::{Actor, Ledger, LedgerError, lock_lane};
 use chaperone_core::merge::{prompt_agent, short};
 use chaperone_core::{git, work::WorkItem};
 use serde_json::{Value, json};
@@ -25,7 +26,7 @@ enum Seen {
     Waits(String),
 }
 
-pub fn run(ledger: &Ledger, db: &Path) -> Result<Value, CliError> {
+pub fn run(ledger: &Ledger, db: &Path, actor: &Actor) -> Result<Value, CliError> {
     let (mut told, mut waits, mut errors) = (vec![], vec![], vec![]);
     let mut bases = HashMap::new();
     for lane in ledger.lanes(&ledger.now()?, false, None)? {
@@ -34,7 +35,7 @@ pub fn run(ledger: &Ledger, db: &Path) -> Result<Value, CliError> {
         if !started || lane.merged_at.is_some() || ledger.work_stack_parent(item.id)?.is_some() {
             continue;
         }
-        match look(db, item, &mut bases) {
+        match look(ledger, db, actor, item, &mut bases) {
             Ok(Seen::Quiet) => {}
             Ok(Seen::Told(base, files)) => {
                 told.push(json!({"work_id": item.id, "base": base, "files": files}));
@@ -50,7 +51,9 @@ pub fn run(ledger: &Ledger, db: &Path) -> Result<Value, CliError> {
 }
 
 fn look(
+    ledger: &Ledger,
     db: &Path,
+    actor: &Actor,
     item: &WorkItem,
     bases: &mut HashMap<PathBuf, Result<String, String>>,
 ) -> Result<Seen, CliError> {
@@ -106,6 +109,15 @@ fn look(
     ));
     prompt_agent(OsStr::new("herdr"), name, &prompt).map_err(CliError::Internal)?;
     std::fs::write(&file, &base).map_err(LedgerError::from)?;
+    let record = AttentionInput {
+        work: item.id,
+        kind: "prompted".into(),
+        by: "orchestrator".into(),
+        note: Some(prompt.chars().take(NOTE_CHARS).collect()),
+        idempotency_key: Some(format!("update:{base}")),
+        ..AttentionInput::default()
+    };
+    ledger.attention_record(actor, &record)??;
     Ok(Seen::Told(base, files))
 }
 

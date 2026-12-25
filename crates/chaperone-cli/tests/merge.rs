@@ -65,6 +65,7 @@ fn merge_is_the_owners_and_defaults_to_the_handoff_head() {
             .args(args)
             .args(["--agent", agent, "--session", session])
             .env("PATH", &path)
+            .env_remove("CHAPERONE_WORK")
             .output()
             .unwrap();
         let ok = out.status.success();
@@ -1025,11 +1026,86 @@ impl Risky {
         if args != ["migrate"] {
             cmd.args(["--agent", agent, "--session", agent]);
         }
+        for var in common::SESSION {
+            cmd.env_remove(var);
+        }
         let out = cmd.env("PATH", format!("{}:{path}", bin.display()));
         let out = out.output().unwrap();
         let ok = out.status.success();
         let v: Value = serde_json::from_slice(if ok { &out.stdout } else { &out.stderr }).unwrap();
         (ok, v[if ok { "data" } else { "error" }].clone())
+    }
+
+    fn shell(&self, terminal: bool, envs: &[(&str, &str)], args: &[&str]) -> (bool, Value) {
+        let (bin, db) = (
+            self.dir.path().join("bin"),
+            self.dir.path().join("ledger.db"),
+        );
+        let args = [&["--db", db.to_str().unwrap()], args].concat();
+        let mut cmd = match terminal {
+            true => common::in_terminal(BIN, &args),
+            false => {
+                let mut cmd = Command::new(BIN);
+                cmd.args(&args).stdin(std::process::Stdio::null());
+                cmd
+            }
+        };
+        for var in common::SESSION.into_iter().chain(["CHAPERONE_LOCAL"]) {
+            cmd.env_remove(var);
+        }
+        let path = format!("{}:{}", bin.display(), common::path());
+        let out = cmd.env("PATH", path).envs(envs.iter().copied()).output();
+        let out = out.unwrap();
+        let said = String::from_utf8([out.stdout, out.stderr].concat()).unwrap();
+        let v: Value = serde_json::from_str(&said[said.find('{').expect(&said)..]).expect(&said);
+        let ok = v["ok"] == true;
+        (ok, v[if ok { "data" } else { "error" }].clone())
+    }
+
+    fn shell_refused(&self, terminal: bool, envs: &[(&str, &str)], args: &[&str], why: &str) {
+        let before = self.approvals();
+        let (ok, err) = self.shell(terminal, envs, args);
+        let said = err["message"].as_str().unwrap_or_default();
+        assert!(!ok && said.contains(why), "{envs:?} {args:?}: {err}");
+        assert_eq!(self.approvals(), before, "{envs:?} {args:?}");
+        let log = std::fs::read_to_string(self.dir.path().join("gh.log")).unwrap_or_default();
+        assert!(!log.contains("pr merge"), "{log}");
+    }
+
+    fn approvals(&self) -> i64 {
+        self.count("kind = 'merge.approved'")
+    }
+
+    fn count(&self, what: &str) -> i64 {
+        let conn = rusqlite::Connection::open(self.dir.path().join("ledger.db")).unwrap();
+        let sql = format!("SELECT count(*) FROM events WHERE {what}");
+        conn.query_row(&sql, [], |r| r.get(0)).unwrap()
+    }
+
+    fn next_commit(&mut self) {
+        self.git(&["commit", "-q", "--allow-empty", "-m", "more"]);
+        self.head = self.git(&["rev-parse", "HEAD"]);
+        let handoff = self.dir.path().join("handoff.json");
+        let body = json!({"summary": "s", "commit": self.head, "pull_request": "o/r#1"});
+        std::fs::write(&handoff, body.to_string()).unwrap();
+        let (ok, out) = self.run("lane", &["work", "handoff", "1", handoff.to_str().unwrap()]);
+        assert!(ok, "{out}");
+        assert!(self.run("owner", &["work", "ready", "1", "--yes"]).0);
+        self.harness(
+            json!({"check": "merge_verdict", "outcome": "ran", "head_sha": self.head,
+            "decision": "yes"}),
+        );
+        for file in ["view.json", "merged.json", "ci.json"] {
+            let file = self.dir.path().join(file);
+            let mut v: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+            v["headRefOid"] = json!(self.head);
+            std::fs::write(&file, v.to_string()).unwrap();
+        }
+        let gh = self.dir.path().join("bin/gh");
+        let script = std::fs::read_to_string(&gh).unwrap();
+        let (from, rest) = script.split_once("head_sha=").unwrap();
+        let script = format!("{from}head_sha={}{}", self.head, &rest[40..]);
+        std::fs::write(&gh, script).unwrap();
     }
 
     /// Writes `payload` as the harness's check.
@@ -1513,4 +1589,146 @@ fn a_diff_measures_the_deploy_order_the_base_names() {
         lane.base(&bad);
         lane.refused("lane", &measure, "each [[deploy]] needs");
     }
+}
+
+const ORCHESTRATOR: [(&str, &str); 3] = [
+    ("CHAPERONE_ORCHESTRATOR", "o/r"),
+    ("DAISY_AGENT", "orchestrator"),
+    ("DAISY_SESSION", "orchestrator:1"),
+];
+const LANE: [(&str, &str); 3] = [
+    ("CHAPERONE_WORK", "7"),
+    ("DAISY_AGENT", "other"),
+    ("DAISY_SESSION", "w7"),
+];
+const APPROVE: [&str; 3] = ["approve", "--work", "1"];
+
+fn high() -> Risky {
+    let lane = Risky::new();
+    lane.base("[risk]\nhigh = [\"lib.rs\"]\n");
+    assert!(lane.run("lane", &["check", "run", "diff", "--work", "1"]).0);
+    lane
+}
+
+/// (case plain-merge)
+#[test]
+fn a_plain_terminal_merges_as_the_owner() {
+    let lane = high();
+    let (ok, out) = lane.shell(false, &[], &MERGE);
+    assert!(ok && out["merge_sha"] == "e".repeat(40), "{out}");
+    let owners = "kind = 'pr.merged' AND actor_agent = 'owner' AND actor_session = 'cli'";
+    assert_eq!(lane.count(owners), 1);
+}
+
+/// (cases approved-merge, no-approval, other-commit)
+#[test]
+fn an_orchestrator_merges_above_its_tier_only_the_commit_the_owner_approved() {
+    let mut lane = high();
+    let how = |head: &str| format!("`chaperone approve --work 1 --head {head}`");
+    lane.shell_refused(false, &ORCHESTRATOR, &MERGE, &how(&lane.head));
+    let (ok, out) = lane.shell(true, &[], &APPROVE);
+    assert!(ok && out["payload"]["head_sha"] == lane.head, "{out}");
+    assert_eq!(lane.merge_page()["merges"]["by"], "orchestrator");
+
+    lane.next_commit();
+    lane.shell_refused(false, &ORCHESTRATOR, &MERGE, &how(&lane.head));
+    assert_eq!(lane.merge_page()["merges"]["by"], "owner");
+    assert!(lane.shell(true, &[], &APPROVE).0);
+    let (ok, out) = lane.shell(false, &ORCHESTRATOR, &MERGE);
+    assert!(ok && out["merge_sha"] == "e".repeat(40), "{out}");
+    let owners = "kind = 'merge.approved' AND actor_agent = 'owner' AND actor_session = 'cli'";
+    assert_eq!(lane.count(owners), 2);
+}
+
+/// (cases renamed, lane-merge)
+#[test]
+fn a_session_does_not_merge_as_the_owner_under_another_name() {
+    let lane = high();
+    let names = ["--agent", "owner", "--session", "owner", "--by", "owner"];
+    for args in [&MERGE[..], &[&MERGE[..], &names].concat()] {
+        lane.shell_refused(false, &ORCHESTRATOR, args, "lane 1 is high risk");
+        lane.shell_refused(false, &LANE, args, "a lane's session merges nothing");
+    }
+}
+
+/// (cases session-approve, no-terminal, agent-flag)
+#[test]
+fn only_a_person_in_a_terminal_approves() {
+    let lane = high();
+    let session = "this is an agent's session";
+    for envs in [&ORCHESTRATOR[..], &LANE] {
+        lane.shell_refused(true, envs, &APPROVE, session);
+        for one in envs {
+            lane.shell_refused(true, &[*one], &APPROVE, session);
+        }
+    }
+    lane.shell_refused(false, &[], &APPROVE, "typed in a terminal");
+    let named = [&APPROVE[..], &["--agent", "owner"]].concat();
+    lane.shell_refused(true, &[], &named, "--agent");
+    lane.shell_refused(true, &ORCHESTRATOR, &named, "--agent");
+}
+
+/// (case approved-red)
+#[test]
+fn an_approval_lifts_no_other_refusal() {
+    let lane = high();
+    assert!(lane.shell(true, &[], &APPROVE).0);
+    let refused = |why: &str| lane.shell_refused(false, &ORCHESTRATOR, &MERGE, why);
+    let ci = |checks: Value| {
+        let rollup = json!({"headRefOid": lane.head, "statusCheckRollup": checks});
+        std::fs::write(lane.dir.path().join("ci.json"), rollup.to_string()).unwrap();
+    };
+    ci(json!([check("lint", "FAILURE")]));
+    refused("passed: lint (failure)");
+    ci(json!([{"name": "mac", "status": "IN_PROGRESS", "conclusion": ""}]));
+    refused("passed: mac (in_progress)");
+    ci(json!([check("test", "SUCCESS")]));
+    let by = json!({"author": {"login": "ann", "__typename": "User"}, "body": "why?"});
+    lane.threads(&[json!({"isResolved": false, "path": "lib.rs", "line": 1,
+        "comments": {"nodes": [by]}})]);
+    refused("review threads");
+    lane.threads(&[]);
+    lane.harness(
+        json!({"check": "merge_verdict", "outcome": "ran", "head_sha": lane.head,
+        "decision": "no"}),
+    );
+    refused("the verdict is not YES");
+}
+
+/// (case none-tier)
+#[test]
+fn an_approval_does_not_open_a_repo_that_leaves_every_merge_to_the_owner() {
+    let lane = high();
+    assert!(lane.shell(true, &[], &APPROVE).0);
+    lane.base("[risk]\norchestrator = \"none\"\n");
+    let merge = "with `chaperone merge --work 1`";
+    lane.shell_refused(false, &ORCHESTRATOR, &MERGE, merge);
+    lane.shell_refused(true, &[], &APPROVE, "an approval does nothing");
+}
+
+/// (case approve-edges)
+#[test]
+fn an_approval_names_the_handed_off_commit_of_an_open_pr_once() {
+    let lane = high();
+    let at = |head: &str| {
+        let args = [&APPROVE[..], &["--head", head]].concat();
+        lane.shell(true, &[], &args)
+    };
+    let (ok, err) = at(&"a".repeat(40));
+    let says = format!("--head {}`", lane.head);
+    assert!(
+        !ok && err["message"].as_str().unwrap().contains(&says),
+        "{err}"
+    );
+    assert_eq!(at(&lane.head[..7]).1["replayed"], false);
+    assert_eq!(at(&lane.head).1["replayed"], true);
+    assert_eq!(lane.approvals(), 1);
+
+    assert!(lane.run("lane", &["work", "create", "--title", "new"]).0);
+    let new = ["approve", "--work", "2"];
+    lane.shell_refused(true, &[], &new, "work item 2 has no PR and commit");
+    lane.shell_refused(true, &[], &["approve", "--work", "9"], "9 not found");
+    assert!(lane.shell(false, &[], &MERGE).0);
+    let (ok, err) = lane.shell(true, &[], &APPROVE);
+    assert!(!ok && err["message"] == "o/r#1 is merged already", "{err}");
 }

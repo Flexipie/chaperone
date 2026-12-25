@@ -4,8 +4,15 @@
 
 use rusqlite::{OptionalExtension, params};
 use serde::{Deserialize, Serialize};
+use serde_json::json;
 
-use crate::ledger::{Actor, Ledger, LedgerError, exists, has_held, held_by};
+use crate::checks::{Recorded, recorded};
+use crate::ledger::{
+    Actor, Checked, EventKind, Ledger, LedgerError, Mutation, Payload, Refusal, exists, has_held,
+    held_by,
+};
+use crate::merge::short;
+use crate::pipeline::sha_prefix_eq;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -125,6 +132,124 @@ impl Ledger {
         }
         let risk = self.risk(work, head)?;
         Ok((risk.tier > risk.orchestrator).then(|| refusal(work, &risk, what)))
+    }
+
+    /// The owner's approval of that commit lifts it.
+    pub(crate) fn merge_refusal(
+        &self,
+        actor: &Actor,
+        by: Option<&str>,
+        (work, pr): (i64, &str),
+        handed: &str,
+        oid: &str,
+    ) -> Result<Option<String>, LedgerError> {
+        let Some(why) = self.risk_refusal(actor, by, work, handed, "merges it")? else {
+            return Ok(None);
+        };
+        if self.risk(work, handed)?.orchestrator == Tier::None {
+            return Ok(Some(format!("{why}, with `chaperone merge --work {work}`")));
+        }
+        Ok((!self.merge_approved(work, pr, oid)?).then(|| {
+            format!(
+                "{why}, or approves {} for you, in a terminal of their own: `chaperone approve \
+                 --work {work} --head {oid}`",
+                short(oid)
+            )
+        }))
+    }
+
+    pub fn merge_approved(&self, work: i64, pr: &str, head: &str) -> Result<bool, LedgerError> {
+        let sql = "SELECT 1 FROM events WHERE lane_id = ?1 AND kind = 'merge.approved'
+                     AND lower(payload_json->>'$.pr') = lower(?2)
+                     AND length(?3) >= 7
+                     AND substr(payload_json->>'$.head_sha', 1, length(?3)) = ?3";
+        exists(self.conn(), sql, params![work, pr, head])
+    }
+
+    pub fn who_merges(
+        &self,
+        work: i64,
+        pr: Option<&str>,
+        head: &str,
+    ) -> Result<Merges, LedgerError> {
+        let risk = self.risk(work, head)?;
+        let approved = match pr {
+            Some(pr) if risk.orchestrator != Tier::None => self.merge_approved(work, pr, head)?,
+            _ => false,
+        };
+        Ok(match approved {
+            true => Merges {
+                by: "orchestrator".into(),
+                why: format!(
+                    "{} risk, and the owner approved {}",
+                    risk.tier.name(),
+                    short(head)
+                ),
+            },
+            false => risk.merges(),
+        })
+    }
+
+    /// The caller has checked that the owner asks.
+    pub fn merge_approve(&self, work: i64, head: Option<&str>) -> Checked<Recorded> {
+        let invalid = |m: String| Ok(Err(Refusal::InvalidInput(m)));
+        let item = match self.work_get(work, &self.now()?)? {
+            Ok(item) => item,
+            Err(refusal) => return Ok(Err(refusal)),
+        };
+        let page = self.lane_page(work)?;
+        let handed = page.gates.and_then(|g| g.head).unwrap_or_default();
+        let Some(pr) = item.pr_ref.filter(|_| !handed.is_empty()) else {
+            return invalid(format!(
+                "work item {work} has no PR and commit handed off to approve: `chaperone lane \
+                 {work}` says where it is"
+            ));
+        };
+        if page.merged.is_some() {
+            return invalid(format!("{pr} is merged already"));
+        }
+        let head = head.unwrap_or(&handed);
+        if !sha_prefix_eq(head, &handed, 7..=40, true) {
+            return invalid(format!(
+                "the lane handed off {handed}, not {head}: `chaperone approve --work {work} \
+                 --head {handed}`"
+            ));
+        }
+        let full = if head.len() > handed.len() {
+            head
+        } else {
+            &handed
+        };
+        if full.len() != 40 {
+            return invalid(format!(
+                "the lane handed off {handed}, a short sha: `chaperone approve --work {work} \
+                 --head <the PR head's full sha>`"
+            ));
+        }
+        if self.risk(work, full)?.orchestrator == Tier::None {
+            return invalid(format!(
+                "{OWNER_ONLY}, so an approval does nothing: `chaperone merge --work {work}`"
+            ));
+        }
+        let owner = Actor {
+            agent: Some("owner".into()),
+            session: Some("cli".into()),
+        };
+        let approval = Mutation::Event {
+            kind: EventKind::MergeApproved,
+            lane_id: Some(work),
+            spec_id: None,
+            payload: Payload {
+                head_sha: Some(full.into()),
+                rest: [("pr".to_string(), json!(pr))].into_iter().collect(),
+                ..Payload::default()
+            },
+        };
+        let key = format!("approved:{work}:{}:{full}", pr.to_lowercase());
+        let plan = |_: &rusqlite::Connection, _: &str| Ok(Ok(approval));
+        let (applied, _) =
+            self.apply_planned(&owner, Some(&key), None, false, plan, |_, _, _| Ok(()))?;
+        Ok(recorded(applied, Some(work)))
     }
 
     /// Why the actor may not waive a finding of lane `work`: on a high one,

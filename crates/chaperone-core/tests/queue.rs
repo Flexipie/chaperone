@@ -297,7 +297,7 @@ fn ready_prs_at_the_cap_hold_their_repo_until_one_merges() {
 
     let ready = ledger.work_ready(&actor("owner"), id, Some(true), None, None, false);
     ready.unwrap().unwrap();
-    let full = "its ready PRs are at the cap of 1";
+    let full = "its ready PRs are at the cap of 1 (to change it: `chaperone queue on /checkout --ready <n>`)";
     assert_eq!(why(&ledger, "o/r#2"), full);
     assert_eq!(why(&ledger, "o/r#3"), full);
     assert_eq!(why(&ledger, "o/s#1"), "");
@@ -847,4 +847,171 @@ fn only_the_owner_sends_an_item_past_a_plan() {
     add(&ledger, "o/p#1", &[]).unwrap();
     assert_eq!(stage(&ledger).0, "planning", "queued again, it has no mark");
     assert_consistent(&path);
+}
+
+fn finished(ledger: &Ledger, key: &str, pr: bool) -> i64 {
+    let id = create(ledger, key);
+    claim(ledger, id);
+    if pr {
+        let opened = UpdateInput {
+            pr_ref: Some(format!("o/r#{}", 100 + id)),
+            ..UpdateInput::default()
+        };
+        update(ledger, id, &opened);
+    }
+    say_ready(ledger, id);
+    id
+}
+
+fn update(ledger: &Ledger, id: i64, input: &UpdateInput) {
+    let updated = ledger.work_update(&actor("w"), id, input, None, None, false);
+    updated.unwrap().unwrap();
+}
+
+fn say_ready(ledger: &Ledger, id: i64) {
+    let ready = ledger.work_ready(&actor("owner"), id, Some(true), None, None, false);
+    ready.unwrap().unwrap();
+}
+
+fn attention(ledger: &Ledger, work: i64, kind: &str) -> i64 {
+    let input = AttentionInput {
+        work,
+        kind: kind.into(),
+        by: "orchestrator".into(),
+        reason: (kind == "asked").then(|| "question.scope".into()),
+        round: (kind == "sent_back").then_some(1),
+        ..AttentionInput::default()
+    };
+    let written = ledger.attention_record(&actor("orchestrator"), &input);
+    written.unwrap().unwrap().event_id
+}
+
+#[test]
+fn a_lane_that_waits_for_its_merge_takes_no_place_until_it_works_again() {
+    for repo in [None, Some("o/r")] {
+        let (_dir, path, ledger) = ledger();
+        limit(&ledger, None, 9);
+        limit(&ledger, repo, 1);
+        add(&ledger, "o/r#9", &[]).unwrap();
+        let full = match repo {
+            None => "the machine is at its limit of 1",
+            Some(_) => "o/r is at its limit of 1",
+        };
+        let id = finished(&ledger, "o/r#1", true);
+        let counts = |place: &str, waits: usize| {
+            assert_eq!(why(&ledger, "o/r#9"), place);
+            let lanes = ledger.queue().unwrap().lanes(Some("O/R"));
+            assert_eq!((lanes.working, lanes.waiting_for_merge), (1 - waits, waits));
+        };
+        counts("", 1);
+        attention(&ledger, id, "nudged");
+        counts("", 1);
+        for sent in ["sent_back", "prompted"] {
+            attention(&ledger, id, sent);
+            counts(full, 0);
+            say_ready(&ledger, id);
+            counts("", 1);
+        }
+
+        let question = attention(&ledger, id, "asked");
+        say_ready(&ledger, id);
+        counts(full, 0);
+        let answer = AttentionInput {
+            work: id,
+            kind: "answered".into(),
+            by: "owner".into(),
+            note: Some("yes".into()),
+            answers: Some(question),
+            ..AttentionInput::default()
+        };
+        let answered = ledger.attention_record(&actor("owner"), &answer);
+        answered.unwrap().unwrap();
+        counts(full, 0);
+        say_ready(&ledger, id);
+        counts("", 1);
+
+        let blocked = UpdateInput {
+            status: Some("blocked".into()),
+            blocker: Some("no key".into()),
+            ..UpdateInput::default()
+        };
+        update(&ledger, id, &blocked);
+        counts(full, 0);
+        assert_consistent(&path);
+    }
+}
+
+#[test]
+fn a_ready_lane_with_no_pr_keeps_its_place() {
+    let (_dir, _path, ledger) = ledger();
+    limit(&ledger, None, 1);
+    finished(&ledger, "o/r#1", false);
+    add(&ledger, "o/r#9", &[]).unwrap();
+    assert_eq!(why(&ledger, "o/r#9"), "the machine is at its limit of 1");
+}
+
+#[test]
+fn a_queue_that_only_waits_for_the_owner_says_so_once() {
+    let (_dir, _path, ledger) = ledger();
+    limit(&ledger, None, 9);
+    for (repo, path) in [("o/r", "/r"), ("o/s", "/s")] {
+        let on = ledger.queue_on(&actor("q"), repo.into(), path, 1, false);
+        on.unwrap().unwrap();
+    }
+    let all_wait = || {
+        let stops = ledger.queue().unwrap().stops;
+        let all = stops.iter().any(|s| s.why.starts_with("nothing can start"));
+        assert!(!all || stops.len() == 1, "{stops:?}");
+        all
+    };
+    finished(&ledger, "o/r#1", true);
+    let other = finished(&ledger, "o/s#1", true);
+    assert!(!all_wait(), "nothing is queued");
+
+    add(&ledger, "o/r#2", &["o/r#1"]).unwrap();
+    add(&ledger, "o/s#3", &["o/r#2"]).unwrap();
+    assert!(all_wait(), "one after a ready lane, one after that item");
+    add(&ledger, "o/r#4", &[]).unwrap();
+    add(&ledger, "o/s#4", &[]).unwrap();
+    assert!(all_wait(), "two repos at their cap");
+    let why = ledger.queue().unwrap().stops.remove(0).why;
+    assert!(
+        why.contains("queue on /r") && why.contains("queue on /s"),
+        "{why}"
+    );
+
+    add(&ledger, "o/r#5", &["o/r#99"]).unwrap();
+    assert!(!all_wait(), "the owner's merge does not free this one");
+    let removed = ledger.queue_remove(&actor("q"), "o/r#5", false);
+    removed.unwrap().unwrap();
+    assert!(all_wait());
+    attention(&ledger, other, "sent_back");
+    assert!(!all_wait(), "a lane works");
+}
+
+#[test]
+fn a_question_on_a_queued_item_is_the_owners_only_when_asked_of_them() {
+    for to in ["owner", "orchestrator"] {
+        let (_dir, _path, ledger) = ledger();
+        limit(&ledger, None, 9);
+        add(&ledger, "o/r#1", &[]).unwrap();
+        let asked = AttentionInput {
+            work: create(&ledger, "o/r#1"),
+            kind: "asked".into(),
+            by: to.into(),
+            reason: Some("question.scope".into()),
+            note: Some("which?".into()),
+            ask: Some(AskInput {
+                recommendation: "a".into(),
+                options: Vec::new(),
+                blocks: "the plan".into(),
+                link: None,
+            }),
+            ..AttentionInput::default()
+        };
+        let asked = ledger.attention_record(&actor("orchestrator"), &asked);
+        asked.unwrap().unwrap();
+        let stops = ledger.queue().unwrap().stops;
+        assert_eq!(stops.len(), usize::from(to == "owner"), "{to}: {stops:?}");
+    }
 }

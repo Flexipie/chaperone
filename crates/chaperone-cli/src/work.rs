@@ -634,7 +634,7 @@ pub fn sweep_merged(
     }
     Ok(
         json!({"recorded": recorded, "open": open, "closed": closed, "skipped": skipped,
-        "errors": errors, "updates": update::run(ledger, db)?,
+        "errors": errors, "updates": update::run(ledger, db, actor)?,
         "cleanup": cleanup::run(ledger, db)?}),
     )
 }

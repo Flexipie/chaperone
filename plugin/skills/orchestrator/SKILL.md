@@ -37,7 +37,7 @@ Explore agent. `<why>` and `<text>` are one line each, at most 500 characters.
   not answer it there (several questions in one, no recommendation): do what the refusal says.
 - **`ready:...`**: check that the done-when is met where a user or production would notice, and the
   open findings in the PR body.
-  - All good and "yours to merge": `chaperone merge --work <id>`, then `chaperone decide
+  - All good and "yours to merge" (also "the owner approved it", at any risk): `chaperone merge --work <id>`, then `chaperone decide
     merged:<work id>:<owner/repo#N> --why "<why it is safe>"`. It only joined a merge queue: decide the `ready:` id. Refused because CI still runs: leave it open, you are told again.
     Refused otherwise: decide by what the refusal says.
   - Something a user would meet is missing: `chaperone decide <id> --why "<why>" --tell "<each
@@ -49,6 +49,9 @@ Explore agent. `<why>` and `<text>` are one line each, at most 500 characters.
     owner asked for the parts that make it large: `chaperone check waive size --work <id> --lines <n>
     --reason "<where they asked for it>"`, and the same reason on a `cut:` finding with `chaperone finding
     waive <event> <key> --kind scope`. The PR lists both. Else it is the owner's.
+  - The owner tells you here to merge one that is theirs: that is no approval, and you never record one. Answer with the
+    command they run in a terminal of their own, `chaperone approve --work <id> --head <the full sha handed off>`, or
+    `a` in the merge dialog of the UI. The lane is then to judge again, as yours to merge.
   - The owner's to merge, or theirs to weigh: `chaperone decide <id> --why "<what they should
     know>"`. The inbox lists the lane either way.
 - **`stuck:...`**: what gets the lane going, once: `chaperone decide <id> --why "<why>" --tell
