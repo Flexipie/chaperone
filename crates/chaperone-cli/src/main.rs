@@ -210,12 +210,7 @@ fn run(cli: Cli, text: bool, meta: &mut Meta) -> Result<Outcome, CliError> {
             head,
         } => {
             merge::approves(work)?;
-            if !(std::io::stdin().is_terminal() || machines::from_another()) {
-                return Err(CliError::from(Refusal::InvalidInput(format!(
-                    "an approval is typed in a terminal, and this input is none: the owner runs \
-                     `chaperone approve --work {work}` in one"
-                ))));
-            }
+            merge::typed(work)?;
             if let Some((machines, remote)) = Machines::named(&path, machine.as_deref())? {
                 let approved = remote.write(&machines::argv())?;
                 let _ = machines.refresh(machines::LANES);

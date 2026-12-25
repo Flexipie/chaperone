@@ -2,6 +2,7 @@
 
 use std::cell::RefCell;
 use std::ffi::OsStr;
+use std::io::IsTerminal;
 use std::path::Path;
 
 use chaperone_core::checks::THREADS_WAIVER;
@@ -27,6 +28,9 @@ const CHANGED_ONLY: [&str; 2] = ["assertion_changed", "snapshot_changed"];
 /// Set in the sessions lanes and orchestrators run in.
 pub const SESSION_MARKERS: [&str; 2] = ["CHAPERONE_WORK", "CHAPERONE_ORCHESTRATOR"];
 
+/// Set for the chaperone run over ssh: it asks no further machine.
+pub const LOCAL: &str = "CHAPERONE_LOCAL";
+
 fn in_session(marker: &str) -> bool {
     std::env::var_os(marker).is_some()
 }
@@ -39,6 +43,21 @@ pub fn approves(work: i64) -> Result<(), Refusal> {
     Err(Refusal::InvalidInput(format!(
         "only the owner approves a merge, and this is an agent's session: they run `chaperone \
          approve --work {work}` in a terminal of their own"
+    )))
+}
+
+/// Set over ssh, which has no terminal: another machine's chaperone runs this one.
+pub fn from_another() -> bool {
+    std::env::var_os(LOCAL).is_some()
+}
+
+pub fn typed(work: i64) -> Result<(), Refusal> {
+    if std::io::stdin().is_terminal() || from_another() {
+        return Ok(());
+    }
+    Err(Refusal::InvalidInput(format!(
+        "an approval is typed in a terminal, and this input is none: the owner runs `chaperone \
+         approve --work {work}` in one"
     )))
 }
 

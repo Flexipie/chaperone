@@ -16,11 +16,9 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::inbox::span;
-use crate::merge::SESSION_MARKERS;
+use crate::merge::{LOCAL, SESSION_MARKERS, from_another};
 use crate::output::{CODES, CliError, ErrorBody};
 
-/// Set for the chaperone run over ssh: it asks no further machine.
-const LOCAL: &str = "CHAPERONE_LOCAL";
 /// This machine's name without a machines.toml.
 pub const UNNAMED: &str = "local";
 const READ_TIMEOUT: Duration = Duration::from_secs(20);
@@ -409,11 +407,6 @@ impl Remote {
             details: Some(error["details"].clone()).filter(|d| !d.is_null()),
         }))
     }
-}
-
-/// Set over ssh, which has no terminal: another machine's chaperone runs this one.
-pub fn from_another() -> bool {
-    std::env::var_os(LOCAL).is_some()
 }
 
 /// Forwards this command to another machine's chaperone.
