@@ -7,6 +7,7 @@ use std::path::Path;
 use chaperone_core::checks::{AskInput, AttentionInput, line_break};
 use chaperone_core::ledger::{Actor, Ledger};
 use chaperone_core::merge::prompt_agent;
+use chaperone_core::overlap;
 use chaperone_core::questions::Question;
 use chaperone_core::queue::Elsewhere;
 use chaperone_core::work::{LaneRow, WorkItem};
@@ -169,6 +170,7 @@ pub fn inbox(
 pub fn rows(ledger: &Ledger, db: &Path, held: &Elsewhere) -> Result<Vec<Value>, CliError> {
     let mut questions = ledger.questions(None)?;
     questions.retain(|q| q.answer.as_ref().is_none_or(|a| a.unread));
+    let orders = ledger.merge_orders()?;
     let mut rows = Vec::new();
     for lane in ledger.lanes(&ledger.now()?, false, None)? {
         if lane.merged_at.is_some() {
@@ -176,7 +178,9 @@ pub fn rows(ledger: &Ledger, db: &Path, held: &Elsewhere) -> Result<Vec<Value>, 
         }
         let asked = questions.iter().any(|q| q.work_id == lane.item.id);
         if lane.board.as_ref().is_some_and(|b| b.ready) {
-            rows.push(lane_row(&lane, "ready", lane.item.pr_ref.as_deref()));
+            let mut row = lane_row(&lane, "ready", lane.item.pr_ref.as_deref());
+            row["order"] = json!(overlap::said(&orders, lane.item.id).map(|(_, text)| text));
+            rows.push(row);
         } else if let Some((state, why, _)) = waits(ledger, &lane, asked)? {
             rows.push(lane_row(&lane, state, Some(&why)));
         }
@@ -310,8 +314,12 @@ pub(crate) fn line(row: &Value, here: &str) -> String {
     let mut line = if row["group"] == "queue" {
         format!("{state}  {at}{name}  {}", show("why"))
     } else if row["group"] != "question" {
+        let order = match show("order") {
+            "" => String::new(),
+            order => format!("  {order}"),
+        };
         let why = show("why");
-        format!("{state}  {at}{name}  {why}  ({})", show("title"))
+        format!("{state}  {at}{name}  {why}{order}  ({})", show("title"))
     } else if let Some(answer) = row["answer"]["text"].as_str() {
         format!("{state}  {at}{id}  {name}  {answer}  (asked: {question})")
     } else {

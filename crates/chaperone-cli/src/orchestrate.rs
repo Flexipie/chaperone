@@ -12,9 +12,10 @@ use std::time::{Duration, Instant};
 use chaperone_core::checks::{AskInput, AttentionInput, NOTE_CHARS};
 use chaperone_core::child;
 use chaperone_core::git;
-use chaperone_core::ledger::{Actor, Ledger, Refusal, lock_orchestrators};
-use chaperone_core::merge::prompt_agent;
-use chaperone_core::orchestrators::Orchestrator;
+use chaperone_core::ledger::{Actor, Evidence, Ledger, Refusal, lock_orchestrators};
+use chaperone_core::merge::{prompt_agent, short};
+use chaperone_core::orchestrators::{Orchestrator, Order};
+use chaperone_core::overlap;
 use chaperone_core::queue::{Elsewhere, QueueItem, refused_plan};
 use chaperone_core::work::{CreateInput, step_name, waits_for};
 use serde::Serialize;
@@ -35,6 +36,7 @@ const MAX_CONTEXT: u32 = 150_000;
 /// The lines a section of the page shows.
 const SECTION: usize = 20;
 const DECISIONS: usize = 10;
+const PAIR_FILES: usize = 5;
 const DRAFT_BYTES: usize = 64 * 1024;
 const HERDR_TIMEOUT: Duration = Duration::from_secs(70);
 const GIT_TIMEOUT: Duration = Duration::from_secs(10);
@@ -62,6 +64,7 @@ struct Brief {
     /// The questions only the owner answers.
     owner: Vec<String>,
     lanes: Vec<String>,
+    same_files: Vec<String>,
     queue: Vec<String>,
     /// Whether another machine leaves any of the queue to this one.
     #[serde(skip)]
@@ -141,6 +144,7 @@ fn read(ledger: &Ledger, repo: &str, others: &Others) -> Result<Brief, CliError>
         );
         thing(format!("replan:{}", q.id), &q.asked_at, &line)?;
     }
+    let orders = ledger.merge_orders()?;
     let mut lanes = Vec::new();
     for lane in ledger.lanes(&ledger.now()?, false, None)? {
         let w = &lane.item;
@@ -150,10 +154,9 @@ fn read(ledger: &Ledger, repo: &str, others: &Others) -> Result<Brief, CliError>
         let step = step_name(&lane.progress.step, lane.progress.review_round);
         let next = w.next_action.as_deref().unwrap_or_default();
         let next = waits_for(&w.status, w.blocker.as_deref(), next);
-        lanes.push(line(
-            &lane_row(&lane, &format!("work {}  {step}", w.id), Some(&next)),
-            "",
-        ));
+        let mut row = lane_row(&lane, &format!("work {}  {step}", w.id), Some(&next));
+        row["order"] = json!(overlap::said(&orders, w.id).map(|(_, text)| text));
+        lanes.push(line(&row, ""));
         let told = |(work, at): &(i64, String)| *work == w.id && *at > w.updated_at;
         let asked = questions.iter().any(|q| q.work_id == w.id) || answered.iter().any(told);
         if let Some(board) = lane.board.as_ref().filter(|b| b.ready) {
@@ -171,7 +174,11 @@ fn read(ledger: &Ledger, repo: &str, others: &Others) -> Result<Brief, CliError>
                 w.pr_ref.as_deref().unwrap_or("no PR"),
                 risk.tier.name()
             );
-            let id = format!("ready:{}:{}", w.id, w.updated_at);
+            let mut id = format!("ready:{}:{}", w.id, w.updated_at);
+            let waits = orders.iter().any(|o| o.then.0 == w.id);
+            while !waits && ledger.orchestrator_held_back(&id)? {
+                id += ":again";
+            }
             thing(
                 id,
                 &w.updated_at,
@@ -236,6 +243,7 @@ fn read(ledger: &Ledger, repo: &str, others: &Others) -> Result<Brief, CliError>
         judge: things,
         owner,
         lanes,
+        same_files: Vec::new(),
         queue: queued,
         queue_is_ours,
         elsewhere: elsewhere(repo, others),
@@ -281,14 +289,61 @@ fn elsewhere(repo: &str, others: &Others) -> Vec<String> {
     lines
 }
 
+fn same_files(ledger: &Ledger, db: &Path, repo: &str) -> Result<Vec<String>, CliError> {
+    let store = Evidence::beside(db);
+    let (mut names, mut lists) = (Vec::new(), Vec::new());
+    let (mut unmeasured, mut out) = (Vec::new(), Vec::new());
+    let ours = |r: &String| r.eq_ignore_ascii_case(repo);
+    let running = ledger.queue()?.running.into_iter();
+    for lane in running.filter(|r| r.repo.as_ref().is_some_and(ours)) {
+        let work = lane.work_id;
+        let name = lane.key.unwrap_or_else(|| format!("work {work}"));
+        let Some(diff) = ledger.lane_files(&store, work)? else {
+            unmeasured.push(name);
+            continue;
+        };
+        if diff.cut {
+            out.push(format!(
+                "{name}  only the end of its list of files was kept"
+            ));
+        }
+        match diff.files {
+            Ok(files) => {
+                names.push(format!("{name} at {}", short(&diff.head)));
+                lists.push(files);
+            }
+            Err(e) => out.push(format!("{name}  its list of files cannot be read: {e}")),
+        }
+    }
+    if !unmeasured.is_empty() {
+        let lanes = unmeasured.join(", ");
+        out.insert(0, format!("not measured, no diff check ran yet: {lanes}"));
+    }
+    let lists: Vec<_> = lists.iter().map(Vec::as_slice).collect();
+    out.extend(overlap::shared(&lists).iter().map(|pair| {
+        let (a, b) = (&names[pair.lanes.0], &names[pair.lanes.1]);
+        let shown = pair.files.iter().take(PAIR_FILES);
+        let shown = shown.map(|(a, b)| format!("{} ({a} and {b})", a.path));
+        let shown = shown.collect::<Vec<_>>().join(", ");
+        let more = match pair.files.len().saturating_sub(PAIR_FILES) {
+            0 => String::new(),
+            n => format!(" and {n} more"),
+        };
+        format!("{a} and {b}  {shown}{more}")
+    }));
+    Ok(out)
+}
+
 pub fn brief(
     ledger: &Ledger,
+    db: &Path,
     machines: &Machines,
     repo: String,
     as_json: bool,
 ) -> Result<Outcome, CliError> {
     let others = Others::read(ledger, true, |view| machines.ask(view, false))?;
-    let brief = read(ledger, &resolve_repo(repo)?, &others)?;
+    let mut brief = read(ledger, &resolve_repo(repo)?, &others)?;
+    brief.same_files = same_files(ledger, db, &brief.repo)?;
     if as_json {
         return one(value(brief)?);
     }
@@ -299,6 +354,7 @@ pub fn brief(
         ("To judge", judge.collect()),
         ("Questions for the owner", brief.owner),
         ("Lanes", brief.lanes),
+        ("Same files", brief.same_files),
         ("Queue", brief.queue),
         ("On other machines", brief.elsewhere),
         ("Limits", brief.limits),
@@ -921,7 +977,8 @@ pub fn decide(
     about: &str,
     why: &str,
     tell: Option<String>,
-    order: &[String],
+    order: Vec<String>,
+    (after, before): (&[String], &[String]),
     actor: &ActorArgs,
 ) -> Result<Outcome, CliError> {
     let who = actor.resolve();
@@ -944,11 +1001,38 @@ pub fn decide(
         }
         .into());
     }
-    let item = |i: &QueueItem| i.thing() == about;
-    if let Some(item) = ledger.queue()?.items.into_iter().find(item)
-        && let Some(owes) = ledger.queue_owes(&item)?
+    let queue = ledger.queue()?;
+    let item = queue.items.iter().find(|i| i.thing() == about);
+    if let Some(item) = item
+        && let Some(owes) = ledger.queue_owes(item)?
     {
         return Err(refuse(owes));
+    }
+    let mut order = Order {
+        queue: order,
+        ..Order::default()
+    };
+    let same = |a: &str, b: &str| a.eq_ignore_ascii_case(b);
+    if about.starts_with("ready:") {
+        let lane = |key: &String| {
+            let mut open = queue.running.iter();
+            let lane = open.find(|r| {
+                let is = |of: &Option<String>, what| of.as_deref().is_some_and(|v| same(v, what));
+                is(&r.key, key) && is(&r.repo, &o.repo)
+            });
+            lane.map(|r| r.work_id).ok_or_else(|| Refusal::NotFoundRef {
+                entity: "open lane of this repo",
+                reference: key.into(),
+            })
+        };
+        order.merge_after = after.iter().map(lane).collect::<Result<_, _>>()?;
+        order.merge_before = before.iter().map(lane).collect::<Result<_, _>>()?;
+    } else if !before.is_empty() {
+        let why = format!("--before goes with a ready lane, not {about}");
+        return Err(refuse(why));
+    } else {
+        let has = |key: &&String| item.is_some_and(|i| i.after.iter().any(|k| same(k, key)));
+        order.start_after = after.iter().filter(|k| !has(k)).cloned().collect();
     }
     if let Some(tell) = tell {
         let work = about
@@ -978,5 +1062,5 @@ pub fn decide(
         let id = asked["event_id"].as_i64().unwrap_or_default();
         crate::inbox::answer_here(ledger, id, &tell, None, actor)?;
     }
-    one(ledger.orchestrator_decide(&who, &o.repo, about, why, order)??)
+    one(ledger.orchestrator_decide(&who, &o.repo, about, why, &order)??)
 }

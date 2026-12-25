@@ -430,6 +430,15 @@ fn an_orchestrator_that_restarts_is_no_queue_stop() {
 }
 
 #[test]
+fn a_ready_lane_says_when_it_merges_first() {
+    let mut first = ready(1);
+    first["order"] = json!("merge this first, before o/r#2: w");
+    let shown = screen(&mut app(vec![first, ready(2)], vec![]), 160, 30);
+    let said = shown.iter().filter(|l| l.contains("merge this first"));
+    assert_eq!(said.count(), 2, "its row and its details: {shown:#?}");
+}
+
+#[test]
 fn the_selection_stays_on_a_lane_that_goes_from_stuck_to_ready() {
     let mut stuck = [2, 3, 4].map(ready);
     for row in &mut stuck {

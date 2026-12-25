@@ -278,7 +278,7 @@ Every write except `migrate`, `hook` and `draft` also takes `--agent` and `--ses
 | `answer` | `<question id> "<text>" [--by orchestrator\|owner]` | write, calls herdr |
 | `brief` | `--repo <owner/name or checkout> [--json]` | read, lines without `--json` |
 | `orchestrate` | `--repo <owner/name or checkout> [--max-context <tokens>] [--off]` | write, calls herdr |
-| `decide` | `<id> --why <line> [--tell <line>] [--order <key>,...]` | write, calls herdr with `--tell` |
+| `decide` | `<id> --why <line> [--tell <line>] [--order <key>,...] [--after <key>,...] [--before <key>,...]` | write, calls herdr with `--tell` |
 | `finding list` | `--work <id>` | read |
 | `finding dispute` | `<event> <key> --reason <r>` | write |
 | `finding waive` | `<event> <key> --reason <r> --kind <kind> [--ref <ref>] [--by orchestrator\|owner]` | write |
@@ -494,6 +494,17 @@ ledger alone can start again.
   so the lane gets it once, by its hook when busy. `--order` puts the named keys first among the
   repo's queued items, within the places those hold now. An id neither open nor told to the
   session is `not_found`.
+- **Lanes on the same files (#542).** `brief`'s `same_files` lists each pair of the repo's open lanes that change the same
+  files, with the lines each adds and removes, by the newest `check run diff` of each and the commit it measured, the
+  heaviest pair first; also the lanes no diff check ran on yet, and those whose list cannot be read or was cut. It reads the ledger, never GitHub.
+  What to do about a pair is the orchestrator's: `decide --after <key>,...` on a `queued:` id starts the item after those keys, as `queue add
+  --after` does, but one whose lane is cancelled, or that leaves the queue unstarted, holds it no longer. On a `ready:` id
+  `--after` and `--before` name open lanes of the repo whose PRs merge before and after this one. That
+  blocks no merge: until either lane is merged, done or cancelled, `inbox` (a ready row's `order`, null without one), `brief`'s lanes and
+  the merge page's first section, `Merge order`, say `merge this first, before <key>: <why>` or `merge <key> before this: <why>`. The newest decision on two
+  lanes counts. Once nothing is to merge before a lane that was decided on with `--after`, it is to judge again, its id with `:again` after it.
+  An unknown key is `not_found`; a circle, `--before` on anything but a `ready:` id, and `--after` on another
+  kind of id are `invalid_input`.
 
 `ask`, `inbox` and `answer` are new (#485): a lane's question, the owner's list, the one answer.
 `ask` appends an `asked` as `attention record` does (the same reasons, `--to` `orchestrator` or `owner`, replay and
