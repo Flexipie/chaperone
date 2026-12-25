@@ -425,66 +425,43 @@ impl Ui<'_> {
     }
 
     fn home(&mut self, app: &App, area: Rect) {
-        let owners: Vec<_> = app
-            .rows(Tab::Inbox)
-            .into_iter()
-            .filter(|r| needs_owner(r))
-            .collect();
+        let texts = |texts: [&str; 4]| texts.map(String::from);
+        let mut owners = app.rows(Tab::Inbox);
+        let mut repos = owners.clone();
+        owners.retain(|r| needs_owner(r));
+        repos.retain(|r| r["group"] == "repo");
         let needs = owners.into_iter().map(|r| {
             let (symbol, style) = state(Some(r), None, app.frame);
-            let texts = [
-                key_at(app, r),
-                asks(r).into(),
-                group(r).into(),
-                since(app, r),
-            ];
-            (Span::styled(symbol, style), texts)
+            let row = texts([&key_at(app, r), asks(r), group(r), &since(app, r)]);
+            (Span::styled(symbol, style), row)
         });
         let lanes = app.rows(Tab::Lanes).into_iter().map(|r| {
             let waiting = lane_id(r).and_then(|l| app.waiting(l));
             let (symbol, style) = state(waiting, Some(r), app.frame);
             let last = age(str(r, "last_activity_at"));
-            let texts = [key_at(app, r), str(r, "title").into(), step(r), last];
-            (Span::styled(symbol, style), texts)
+            let row = texts([&key_at(app, r), str(r, "title"), &step(r), &last]);
+            (Span::styled(symbol, style), row)
         });
         let queue = app.rows(Tab::Queue).into_iter().map(|r| {
             let (symbol, style) = queue_state(r);
-            let (title, waits) = (app.title(str(r, "key")), waits_short(r));
-            let texts = match title {
-                "" => [key_at(app, r), waits.into(), String::new(), String::new()],
-                _ => [key_at(app, r), title.into(), waits.into(), String::new()],
+            let row = match app.title(str(r, "key")) {
+                "" => texts([&key_at(app, r), waits_short(r), "", ""]),
+                title => texts([&key_at(app, r), title, waits_short(r), ""]),
             };
-            (Span::styled(symbol, style), texts)
+            (Span::styled(symbol, style), row)
         });
         let merged = app.merged().into_iter().map(|r| {
             let at = age(str(r, "merged_at"));
-            let texts = [key_at(app, r), str(r, "title").into(), String::new(), at];
-            ("✓".fg(GOOD), texts)
+            let row = texts([&key_at(app, r), str(r, "title"), "", &at]);
+            ("✓".fg(GOOD), row)
         });
         let machines = app.all_machines().map(|m| {
-            let (symbol, text) = machine_says(app, m);
-            (
-                symbol,
-                [
-                    app.machine_name(m).into(),
-                    text,
-                    String::new(),
-                    String::new(),
-                ],
-            )
+            let (symbol, says) = machine_says(app, m);
+            (symbol, texts([app.machine_name(m), &says, "", ""]))
         });
-        let repos = app
-            .rows(Tab::Inbox)
-            .into_iter()
-            .filter(|r| r["group"] == "repo");
-        let repos = repos.map(|r| {
-            let texts = [
-                key_at(app, r),
-                str(r, "says").into(),
-                String::new(),
-                String::new(),
-            ];
-            ("·".into(), texts)
+        let repos = repos.into_iter().map(|r| {
+            let row = texts([&key_at(app, r), str(r, "says"), "", ""]);
+            ("·".into(), row)
         });
         let send = ". Press n to send work to the queue";
         let most = area.height.into();
@@ -1703,19 +1680,10 @@ impl Panel {
         room: usize,
         most: impl Fn(usize) -> usize,
     ) -> Vec<Vec<Vec<Span<'static>>>> {
-        let none = [(
-            " ".into(),
-            [
-                String::new(),
-                self.none.clone(),
-                String::new(),
-                String::new(),
-            ],
-        )];
-        let rows = if self.rows.is_empty() {
-            &none[..]
-        } else {
-            &self.rows
+        let none = [(" ".into(), ["", &self.none, "", ""].map(String::from))];
+        let rows = match self.rows.is_empty() {
+            true => &none[..],
+            false => &self.rows,
         };
         let widest = |at: usize| {
             let widths = rows.iter().map(|r| Span::raw(&*r.1[at]).width());
