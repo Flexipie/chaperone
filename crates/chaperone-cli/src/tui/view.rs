@@ -1777,7 +1777,6 @@ fn asks(row: &Value) -> &str {
     }
 }
 
-/// What the lane asks of the owner or waits for, empty when it just works.
 fn waits_for<'a>(row: &'a Value, waiting: Option<&'a Value>) -> &'a str {
     if let Some(waiting) = waiting.filter(|w| w["group"] == "blocked" || w["state"] == "open") {
         return asks(waiting);

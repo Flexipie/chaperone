@@ -24,8 +24,7 @@ pub struct Progress {
     pub running_check: Option<String>,
 }
 
-/// A lane's step in a word or two, with its review round while in review:
-/// `review 3`.
+/// Display name of a lane's step; `review 3` while in review.
 pub fn step_name(step: &str, review_round: Option<i64>) -> String {
     match (step, review_round) {
         ("in review", Some(n)) => format!("review {n}"),
@@ -34,8 +33,7 @@ pub fn step_name(step: &str, review_round: Option<i64>) -> String {
     }
 }
 
-/// `next_action` when it says what the lane waits for, else empty: any other
-/// can be older than the lane's step.
+/// Other `next_action`s can be older than the lane's step.
 pub fn waits_for(next_action: &str) -> &str {
     let lower = next_action.to_lowercase();
     let waits = ["needs you", "wait", "blocked", "parked"];
