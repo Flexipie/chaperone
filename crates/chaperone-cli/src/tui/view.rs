@@ -590,7 +590,6 @@ impl Ui<'_> {
         })
     }
 
-    /// How many lanes work, of how many, how many wait for a merge, and what stops the queue.
     fn queue_state(&mut self, app: &App, machine: &str, name: usize, area: Rect) {
         let queue = app.state(machine);
         let lanes = queue["running"].as_array().map_or(&[][..], Vec::as_slice);

@@ -381,7 +381,7 @@ repo stood; the write path refuses new ones (#311) and nothing reads it now. The
 | `queue.removed` | `queue remove` | `key` |
 | `queue.limited` | `queue limit` | `lanes`, `repo` (absent for the whole machine) |
 | `queue.switched` | `queue on`, `queue off`, `queue pause`, `queue resume` | `on`, `repo` (absent for the whole machine: pause is `on` false, resume `on` true); `queue on` also `path` (its checkout) and `ready_cap` |
-| `queue.started` | `queue run` | `key`, `repo`, `work_id` (the lane that was claimed), `why` (it was next, how many lanes ran, and the plan `spawn` picked) |
+| `queue.started` | `queue run` | `key`, `repo`, `work_id` (the lane that was claimed), `why` (it was next, how many lanes worked, not counting those that wait for their merge, and the plan `spawn` picked) |
 | `queue.marked` | `queue add --direct`, `queue add --approve`, `queue direct` | `key`, `repo`, `added_at` (of the item it marks), `mark`: `direct` (to a lane with no plan) or `approve` (only once the owner approved the plan) |
 | `queue.failed` | `queue run` | `why`; for an item's failed start `key`, `repo` and `work_id` (the lane, when `spawn` had claimed it, else null), also after its `queue.started` when the agent took no prompt (#525: `why` ends with its screen); without `key`, nothing can start now |
 
