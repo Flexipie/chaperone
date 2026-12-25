@@ -585,7 +585,6 @@ impl App {
             .is_some_and(|l| l["pane"].is_string() || !str(l, "workspace").is_empty())
     }
 
-    /// Whether `act`'s key does something now.
     pub fn offers(&self, act: Act) -> bool {
         match act {
             _ if self.typing => act == Act::Back,
@@ -1229,7 +1228,6 @@ impl App {
             .filter(|_| shown)
     }
 
-    /// The item shown before or after the selected one on its machine, and its row.
     fn neighbour(&self, earlier: bool) -> Option<(usize, &Value)> {
         let machine = &self.queued()?["machine"];
         let to = match earlier {
@@ -1240,7 +1238,6 @@ impl App {
         Some((to, shown.filter(|r| r["machine"] == *machine)?))
     }
 
-    /// Moves the selected item past the one shown before or after it.
     fn move_item(&mut self, earlier: bool) -> Option<Job> {
         let item = self.queued()?;
         let (key, machine) = (str(item, "key").to_string(), item["machine"].clone());

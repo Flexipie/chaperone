@@ -693,8 +693,7 @@ pub fn owner_asks(repo: &str, text: &str) -> String {
     )
 }
 
-/// What a row of the inbox or the queue says, with the key that helps where
-/// the commands name another command.
+/// Where a row's why names a command, says the key that does it instead.
 pub fn says(row: &Value) -> String {
     let first = |fields: &[&str]| {
         let mut texts = fields.iter().map(|f| str(row, f));

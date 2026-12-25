@@ -1,6 +1,5 @@
-//! Drawing. Every row, tab and key drawn is also where a click finds it, but a
-//! click on the selected row's keys opens the row: they stand where the row
-//! below was before the first click of two.
+//! Drawing. A click on the selected row's keys opens the row: they sit where the
+//! row below was.
 
 use chaperone_core::queue::Level;
 use chaperone_core::work::{self, GITHUB, LaneStory, Mark, MergePage, Point};
@@ -248,7 +247,6 @@ impl Ui<'_> {
             .then(|| Position::new((area.x + end).min(area.right().saturating_sub(1)), area.y))
     }
 
-    /// The keys that work now: the selected row's own, and unless `of_row` the rest.
     fn keys(&mut self, app: &App, area: Rect, of_row: bool) {
         let mut x = area.x + 1;
         let rest = offered(app, false).filter(|_| !of_row);
@@ -1891,7 +1889,6 @@ fn add_keys(app: &App, entries: &mut Vec<Entry>) {
     }
 }
 
-/// The lines of the row at `at`.
 fn tall(entries: &[Entry], at: usize) -> usize {
     let more = entries[at + 1..].iter();
     1 + more

@@ -243,7 +243,6 @@ fn only_another_binary_in_its_place_is_news_and_it_stays_on_the_screen() {
     assert!(says(&mut app));
 }
 
-/// (case tiny)
 #[test]
 fn every_column_fits_80_and_a_tiny_screen_does_not_panic() {
     let title = "東京の住所を一行で表示する、とても長い題名です";
@@ -1577,7 +1576,6 @@ fn the_queue_says_how_many_lanes_work_and_how_many_wait_for_a_merge() {
     );
 }
 
-/// The line under the selected row, and the bar.
 fn keys_shown(app: &mut App) -> (String, String) {
     let shown = screen(app, 160, 24);
     let of_row = shown.iter().rfind(|l| l.starts_with('▌')).cloned();
@@ -1585,7 +1583,6 @@ fn keys_shown(app: &mut App) -> (String, String) {
     (of_row.unwrap_or_default(), bar)
 }
 
-/// (case ends)
 #[test]
 fn an_item_offers_only_the_moves_it_can_make() {
     let item = |n: i32| queued(&format!("o/r#{n}"), None);
@@ -1607,7 +1604,6 @@ fn an_item_offers_only_the_moves_it_can_make() {
     }
 }
 
-/// (case typing) (case lane-gone)
 #[test]
 fn only_keys_that_work_now_are_shown() {
     let mut app = app(vec![question(1, "q"), ready(1)], vec![lane(1, "t", "idle")]);
@@ -1637,7 +1633,6 @@ fn only_keys_that_work_now_are_shown() {
     assert_eq!(bar.trim(), "", "a dialog has its own keys");
 }
 
-/// (case unread-machine)
 #[test]
 fn an_unread_machine_offers_neither_pause_nor_level_and_says_why() {
     let dir = tempfile::tempdir().unwrap();
@@ -1652,7 +1647,6 @@ fn an_unread_machine_offers_neither_pause_nor_level_and_says_why() {
     }
 }
 
-/// (case bottom-row)
 #[test]
 fn a_click_on_the_last_row_shows_its_keys_and_a_second_opens_it() {
     let lanes = (1..=40).map(|n| lane(n, "t", "idle")).collect();
@@ -1680,7 +1674,6 @@ fn a_click_on_the_last_row_shows_its_keys_and_a_second_opens_it() {
     assert_eq!(app.page.map(|p| p.1), lane);
 }
 
-/// (case contrast) (case failed-read)
 #[test]
 fn no_word_is_faint_or_coloured_and_a_failed_read_has_a_sign() {
     let mut item = queued("o/r#1", Some("the machine is at its limit of 4"));
