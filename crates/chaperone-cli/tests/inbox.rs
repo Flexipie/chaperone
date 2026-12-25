@@ -154,6 +154,21 @@ fn an_answer_is_given_once_and_prompted() {
     assert_eq!(s.prompts().lines().count(), 1);
 }
 
+#[test]
+fn a_session_that_lost_its_names_does_not_answer_as_the_owner() {
+    let s = Setup::new(1);
+    let id = s.ask("1", "Cut the export?");
+    let before = s.events();
+    for marker in ["CHAPERONE_WORK", "CHAPERONE_ORCHESTRATOR"] {
+        let mut cmd = s.command("", &["answer", &id, "Yes."]);
+        cmd.env_remove("DAISY_AGENT").env_remove("DAISY_SESSION");
+        let out = cmd.env(marker, "1").output().unwrap();
+        let err = String::from_utf8(out.stderr).unwrap();
+        assert!(err.contains("needs an agent and a session"), "{err}");
+    }
+    assert_eq!(s.events(), before);
+}
+
 /// A working lane is not prompted: its stop hook hands the answer over once,
 /// also in a turn a stop hook continued, and only once it is marked read.
 #[test]

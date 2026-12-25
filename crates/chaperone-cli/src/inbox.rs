@@ -56,7 +56,7 @@ pub fn answer(
     actor: &ActorArgs,
 ) -> Result<Outcome, CliError> {
     if let Some(remote) = machines.remote(machine.as_deref())? {
-        let actor = actor.or_owner();
+        let actor = actor.or_owner()?;
         let mut args = vec!["answer".into()];
         for (flag, value) in [
             ("--agent", actor.agent.as_deref()),
@@ -80,7 +80,7 @@ pub fn answer_here(
     by: Option<&str>,
     actor: &ActorArgs,
 ) -> Result<Outcome, CliError> {
-    let answered = ledger.question_answer(&actor.or_owner(), by, id, text)??;
+    let answered = ledger.question_answer(&actor.or_owner()?, by, id, text)??;
     let told = tell(ledger, id, answered.work_id.unwrap_or_default());
     let mut out = value(answered)?;
     out["told"] = json!(told.is_ok());

@@ -939,3 +939,43 @@ fn a_draft_starts_a_session_with_the_text_in_its_first_prompt() {
     assert!(why.contains("3 orchestrators of o/r"), "{why}");
     assert_eq!(err["error"]["details"]["text"], "a fourth");
 }
+
+#[test]
+fn a_session_that_lost_its_names_reaches_no_orchestrator() {
+    let s = Setup::new(1);
+    s.ask("1", "orchestrator", "scope");
+    s.on();
+    s.set("status", "idle");
+    let (calls, events) = (s.lines("calls"), s.events("%"));
+    let lost = |marker: &str, args: &[&str]| {
+        let mut cmd = s.command("", args);
+        cmd.env_remove("DAISY_AGENT").env_remove("DAISY_SESSION");
+        cmd.env(marker, "1").output().unwrap()
+    };
+    let orchestrate = ["orchestrate", "--repo", "o/r"];
+    let off = ["orchestrate", "--repo", "o/r", "--off"];
+    let draft = ["draft", "--repo", "o/r", "--start", "a map"];
+    for marker in ["CHAPERONE_WORK", "CHAPERONE_ORCHESTRATOR"] {
+        for args in [&orchestrate[..], &off, &draft] {
+            let out = lost(marker, args);
+            let err: Value = serde_json::from_slice(&out.stderr).unwrap();
+            assert_eq!(err["error"]["code"], "invalid_input", "{args:?}: {err}");
+        }
+    }
+    assert_eq!((s.lines("calls"), s.events("%")), (calls, events));
+
+    s.ok("owner", &off);
+    s.open_in_herdr();
+    let names = ["--actor-agent=a", "--session=s", "--orchestrator"];
+    let add = [&["queue", "add", "o/r#9"][..], &names].concat();
+    assert!(lost("CHAPERONE_WORK", &add).status.success());
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while s.switched().last().unwrap()["on"] != true {
+        assert!(
+            Instant::now() < deadline,
+            "the names given were not passed on"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    s.lock().lock().unwrap();
+}
