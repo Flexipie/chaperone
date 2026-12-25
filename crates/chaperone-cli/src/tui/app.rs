@@ -1573,12 +1573,19 @@ impl App {
             _ => {}
         }
         if matches!(self.tab, Tab::Home | Tab::Queue) {
-            let again = self.tab == Tab::Queue;
+            // Home stays open all day: it asks again only after a failed read.
+            let home = self.tab == Tab::Home;
+            let failed = |repo| self.issues.get(repo).is_some_and(|r| !r["error"].is_null());
             let items = self.all(Tab::Queue).iter();
             wants.extend(items.filter_map(|i| {
                 let key = str(i, "key");
                 let repo = key.split_once('#').map_or(str(i, "repo"), |k| k.0);
-                self.issues_due(repo, again && self.title(key).is_empty())
+                let lacks = if home {
+                    failed(repo)
+                } else {
+                    self.title(key).is_empty()
+                };
+                self.issues_due(repo, lacks)
             }));
         }
         if self.tab == Tab::Queue || matches!(self.dialog, Some(Dialog::New(_))) {

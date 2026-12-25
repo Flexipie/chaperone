@@ -2186,3 +2186,18 @@ fn home_fits_a_tiny_screen_and_prints_no_control_character() {
         assert!(!shown.contains(char::is_control), "{shown}");
     }
 }
+
+#[test]
+fn home_asks_github_once_for_titles_and_no_other_machine() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = two_machines(dir.path());
+    app.tab = Tab::Home;
+    assert_eq!(app.wants(), [Read::Issues("o/r".into())]);
+    app.found(
+        Read::Issues("o/r".into()),
+        listed(vec![issue(1, "its title")]),
+    );
+    assert_eq!(app.wants(), []);
+    let shown = screen(&mut app, 100, 40).join("");
+    assert!(shown.contains("its title"), "{shown}");
+}
