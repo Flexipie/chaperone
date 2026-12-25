@@ -1618,7 +1618,7 @@ sufficient, the command runs as `owner`, session `cli`, with every other check a
   a `herdr` call that sends text to any pane within 10 s (`herdr-server.log` beside `HERDR_SOCKET_PATH`) is not the owner's. With no transcript,
   or no log that reaches back to the message, chaperone cannot tell and refuses; outside herdr, only a session chaperone started needs the log.
 - The whole message counts. It names the thing (issue key or PR in full, `work <id>`, `lane <id>`, `question <id>`, the repo) and what is done to it (`merge`,
-  the waiver and its number, the level, `direct`, `approve`), or it is a short yes to the last line with a `?` in the agent's text before it, which
+  the waiver and its number, the level, `direct`, `approve`), or it is a short yes to the last line with a `?` in the agent's last text written before it was typed, which
   names both. A merge's question names the commit; a message that names the merge itself without one is for a commit handed off before
   it was typed. Every word of the message, and of the question a yes
   answers, is a yes, one of a short list of plain words (`please`, `the`, `ahead`, ...) or part of what is named: any other (`not`, `skip`, `but`, `if`)

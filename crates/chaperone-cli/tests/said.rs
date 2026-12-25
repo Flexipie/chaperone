@@ -12,6 +12,7 @@ const NEXT: &str = "2222222222222222222222222222222222222222";
 /// After every handoff the tests make.
 const AT: &str = "2099-01-01T00:01:00.000Z";
 const LATER: &str = "2099-01-01T00:02:00.000Z";
+const LAST: &str = "2099-01-01T00:03:00.000Z";
 const APPROVE: [&str; 3] = ["approve", "--work", "1"];
 
 struct Chat {
@@ -59,7 +60,10 @@ impl Chat {
 
     fn asks(&mut self, text: &str) {
         let content = json!([{"type": "text", "text": text}]);
-        self.row(json!({"type": "assistant", "message": {"content": content}}));
+        let last = self.rows.iter().rev().find_map(|r| r["timestamp"].as_str());
+        let at = last.map_or("2099-01-01T00:00", |t| &t[..16]);
+        let at = format!("{at}:30.000Z");
+        self.row(json!({"type": "assistant", "timestamp": at, "message": {"content": content}}));
     }
 
     fn types(&mut self, text: &str, at: &str) {
@@ -224,6 +228,9 @@ fn a_no_or_a_condition_is_no_yes() {
     for text in [
         "nope, go fix the tests",
         "skip the merge",
+        "is it good to merge",
+        "go do more work",
+        "is o/r#11 ready to merge",
         "skip the merge of o/r#11",
         "👎 merge",
         "don’t merge o/r#11",
@@ -318,7 +325,16 @@ fn a_one_way_answer_takes_a_second_yes() {
     chat.types("yes", LATER);
     chat.refused(&answer, "yes", "takes a second yes");
     chat.asks(&format!("This drops the table.\n{asks}"));
-    chat.types("yes", LATER);
+    chat.row(
+        json!({"type": "queue-operation", "operation": "enqueue", "timestamp": LATER,
+        "content": "yes"}),
+    );
+    chat.row(
+        json!({"type": "user", "timestamp": LAST, "promptSource": "queued",
+        "origin": {"kind": "human"}, "message": {"content": "yes"}}),
+    );
+    chat.refused(&answer, "yes", "takes a second yes");
+    chat.types("yes", LAST);
     let out = chat.said(&answer, "yes");
     assert_eq!(
         (&out["payload"]["by"], &out["payload"]["note"]),
@@ -359,7 +375,7 @@ fn queue_commands_of_the_owner_take_their_words() {
         (&["queue", "add", "o/r#6", "--direct"], "o/r#6 direct"),
         (
             &["queue", "add", "o/r#7", "--approve"],
-            "add o/r#7 with approve",
+            "queue o/r#7 with approve",
         ),
         (&["queue", "level", "off", "o/r"], "set o/r to off"),
     ];

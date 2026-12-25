@@ -1,6 +1,6 @@
 //! Issue #577; docs/decisions/0577-the-owners-yes-in-chat.md.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::fs::File;
 use std::io::{self, BufRead, BufReader};
 use std::path::{Path, PathBuf};
@@ -36,10 +36,9 @@ const YES: &[&str] = &[
 ];
 /// With [`YES`], every word an approval may have beside what it names: any other may turn it around.
 const PLAIN: &[&str] = &[
-    "a", "add", "ahead", "and", "answer", "at", "commit", "do", "fine", "for", "good", "great",
-    "is", "it", "lane", "level", "looks", "more", "now", "of", "one", "perfect", "please", "pr",
-    "question", "queue", "ready", "send", "set", "sounds", "thank", "thanks", "that", "the",
-    "this", "to", "waive", "with", "work", "you",
+    "a", "ahead", "and", "answer", "at", "commit", "for", "it", "level", "now", "of", "please",
+    "pr", "question", "queue", "send", "set", "thanks", "that", "the", "this", "to", "waive",
+    "with",
 ];
 /// herdr's API methods that put text or keys into a pane.
 const SENDS: &[&str] = &["agent.prompt", "agent.start", ".send_", "pane.input"];
@@ -157,8 +156,8 @@ fn transcript(chat: &str) -> Option<PathBuf> {
 /// Claude Code marks what a person typed with the origin `human`, and what
 /// herdr typed into the pane too: [`typed_at`] tells those apart.
 fn read(path: &Path) -> io::Result<Vec<Message>> {
-    let mut turn = 0;
-    let (mut messages, mut asked, mut queued) = (Vec::new(), String::new(), HashMap::new());
+    let (mut messages, mut agent) = (Vec::new(), Vec::<(String, String)>::new());
+    let mut queued = HashMap::<String, VecDeque<String>>::new();
     for line in BufReader::new(File::open(path)?).split(b'\n') {
         let Ok(row) = serde_json::from_slice::<Value>(&line?) else {
             continue;
@@ -171,37 +170,47 @@ fn read(path: &Path) -> io::Result<Vec<Message>> {
             Some("assistant") => {
                 let said = text(&row["message"]["content"]);
                 if !said.is_empty() {
-                    turn += 1;
                     let question = said.lines().rev().find(|l| l.contains('?'));
-                    asked = question.unwrap_or_default().into();
+                    agent.push((at.unwrap_or_default(), question.unwrap_or_default().into()));
                 }
                 continue;
             }
             Some("queue-operation") if row["operation"] == "enqueue" => {
-                queued.extend(row["content"].as_str().map(|c| (c.to_string(), at)));
+                if let (Some(text), Some(at)) = (row["content"].as_str(), at) {
+                    queued.entry(text.into()).or_default().push_back(at);
+                }
                 continue;
             }
             Some("user") => {
                 let text = text(&row["message"]["content"]);
                 let at = match row["promptSource"] == "queued" {
-                    true => queued.get(&text).cloned().flatten(),
+                    true => queued.get_mut(&text).and_then(VecDeque::pop_front),
                     false => at,
                 };
                 (&row, text, at)
             }
             Some("attachment") => {
-                let queued = &row["attachment"];
-                let at = queued["timestamp"].as_str().map(String::from);
-                (queued, text(&queued["prompt"]), at)
+                let sent = &row["attachment"];
+                let at = sent["timestamp"].as_str().map(String::from);
+                let text = text(&sent["prompt"]);
+                queued.get_mut(&text).and_then(VecDeque::pop_front);
+                (sent, text, at)
             }
             _ => continue,
         };
         if from["origin"]["kind"] == "human" && !text.starts_with("<command-") {
+            // One typed while the agent worked comes after texts the owner had not seen.
+            let typed = at.as_deref().unwrap_or_default();
+            let turn = agent
+                .iter()
+                .filter(|(said, _)| said.as_str() < typed)
+                .count();
+            let asked = turn.checked_sub(1).map(|i| agent[i].1.clone());
             messages.push(Message {
                 id: row["uuid"].as_str().unwrap_or_default().into(),
                 at,
                 text: unpasted(&text),
-                asked: asked.clone(),
+                asked: asked.unwrap_or_default(),
                 turn,
             });
         }
@@ -296,7 +305,8 @@ fn approves(m: &Message, act: &Act) -> Result<bool, String> {
     let (typed, asked) = (words(&m.text), words(&m.asked));
     let yes = |w: &String| YES.contains(&w.as_str()) || act.must.contains(w);
     let other = |w: &String| w.contains(|c: char| c.is_ascii_digit() || c == '/');
-    let bare = typed.iter().any(yes) && typed.iter().all(|w| !other(w) || asked.contains(w));
+    let mut said = typed.iter().skip_while(|w| *w == "please");
+    let bare = said.next().is_some_and(yes) && typed.iter().all(|w| !other(w) || asked.contains(w));
     let answer = act.answer.as_deref().unwrap_or_default();
     let proposed = answer.is_empty() || has(&m.asked, answer);
     if bare && names(&m.asked) && at_commit(&m.asked) && proposed {
