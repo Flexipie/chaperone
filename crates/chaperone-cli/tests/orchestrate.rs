@@ -24,9 +24,9 @@ case "$1 $2" in
   if [ -e "$H/works-once" ]; then mv "$H/works-once" "$H/broken"; fi
   if [ -e "$H/status" ]; then
     status=$(cat "$H/status"); echo "$status" >> "$H/seen"
-    echo '{"name":"orch-o-r","agent_status":"'$status'"}' > "$H/orch"
-  else : > "$H/orch"; fi
-  rows=$(cat "$H/orch" "$H/agents" | paste -sd, -)
+    orch='{"name":"orch-o-r","agent_status":"'$status'"}'
+  fi
+  rows=$(echo "$orch" | cat - "$H/agents" | grep . | paste -sd, -)
   echo '{"result":{"agents":['"$rows"']}}' ;;
 "workspace list")
   sed -E 's/^([^ ]+) (.*) ([^ ]+)$/{"workspace_id":"\1","label":"\2","worktree":{"repo_root":"\3"}}/; s/\{"repo_root":"-"\}/null/' \
