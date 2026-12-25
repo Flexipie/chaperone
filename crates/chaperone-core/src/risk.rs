@@ -159,11 +159,20 @@ impl Ledger {
     }
 
     pub fn merge_approved(&self, work: i64, pr: &str, head: &str) -> Result<bool, LedgerError> {
-        let sql = "SELECT 1 FROM events WHERE lane_id = ?1 AND kind = 'merge.approved'
+        Ok(self.merge_approved_at(work, pr, head)?.is_some())
+    }
+
+    pub fn merge_approved_at(
+        &self,
+        work: i64,
+        pr: &str,
+        head: &str,
+    ) -> Result<Option<String>, LedgerError> {
+        let sql = "SELECT min(at) FROM events WHERE lane_id = ?1 AND kind = 'merge.approved'
                      AND lower(payload_json->>'$.pr') = lower(?2)
                      AND length(?3) >= 7
                      AND substr(payload_json->>'$.head_sha', 1, length(?3)) = ?3";
-        exists(self.conn(), sql, params![work, pr, head])
+        Ok((self.conn()).query_row(sql, params![work, pr, head], |r| r.get(0))?)
     }
 
     pub fn who_merges(

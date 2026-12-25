@@ -206,9 +206,36 @@ impl Setup {
             .collect()
     }
 
-    fn inbox(&self) -> String {
+    fn whole_inbox(&self) -> String {
         let out = self.command("owner", &["inbox"]).output().unwrap();
         String::from_utf8(out.stdout).unwrap()
+    }
+
+    fn inbox(&self) -> String {
+        let inbox = self.whole_inbox();
+        let needs = inbox.lines().filter(|l| !l.contains("looked after  "));
+        needs.map(|l| format!("{l}\n")).collect()
+    }
+
+    fn repo_line(&self) -> String {
+        let inbox = self.whole_inbox();
+        let mut lines = inbox.lines().filter(|l| l.contains("looked after  "));
+        let line = lines.next().unwrap().into();
+        assert_eq!(lines.next(), None);
+        line
+    }
+
+    fn timer_ran(&self, mins_ago: i64) {
+        self.timer_did(mins_ago, json!([]));
+    }
+
+    fn timer_did(&self, mins_ago: i64, orchestrators: Value) {
+        let sql = "SELECT strftime('%Y-%m-%dT%H:%M:%fZ', 'now', ?1)";
+        let ago = format!("-{mins_ago} minutes");
+        let at: String = self.db().query_row(sql, [ago], |r| r.get(0)).unwrap();
+        let run = json!({"started_at": at, "ended_at": at, "did": {"orchestrators": orchestrators},
+            "error": null});
+        self.set("ledger.db.run", &run.to_string());
     }
 
     fn ask(&self, work: &str, to: &str, reason: &str) -> String {
@@ -1108,6 +1135,155 @@ fn what_queueing_could_not_open_is_in_the_inbox_and_opened_by_the_timer() {
 }
 
 #[test]
+fn a_repo_with_work_and_no_timer_needs_the_owner() {
+    let s = Setup::new(1);
+    s.on();
+    s.timer_ran(1);
+    assert_eq!(s.inbox(), "nothing needs you\n");
+    let line = s.repo_line();
+    let whole = "looked after  o/r  at auto, orchestrator idle, woken just now with nothing open, timer ran 1m ago";
+    assert_eq!(line, whole);
+
+    s.unset("ledger.db.run");
+    let inbox = s.inbox();
+    assert!(inbox.starts_with("not woken  o/r  the timer on its machine never ran"));
+    assert!(inbox.contains("`chaperone timer install`"), "{inbox}");
+    assert_eq!(inbox.lines().count(), 1);
+    assert!(s.repo_line().starts_with("not looked after  o/r  at auto"));
+
+    s.timer_ran(59);
+    assert_eq!(s.inbox(), "nothing needs you\n");
+    s.timer_ran(61);
+    assert!(s.inbox().contains("last ran 1h ago"));
+
+    s.set("ledger.db.run", "{cut");
+    let inbox = s.inbox();
+    assert!(inbox.contains("cannot be read") && inbox.contains("`chaperone timer check`"));
+    let line = s.repo_line();
+    assert!(
+        line.contains("not known") && !line.contains("never ran"),
+        "{line}"
+    );
+
+    s.ok("owner", &["queue", "level", "off", "o/r"]);
+    assert_eq!(s.inbox(), "nothing needs you\n", "the owner chose it");
+    assert!(
+        s.repo_line()
+            .starts_with("not looked after  o/r  at off, when")
+    );
+}
+
+#[test]
+fn a_timer_that_cannot_wake_the_orchestrator_needs_the_owner() {
+    let s = Setup::new(1);
+    s.on();
+    s.set("broken", "");
+    s.pass();
+    s.unset("broken");
+    let inbox = s.inbox();
+    assert!(inbox.starts_with("not woken  o/r  the timer on its machine runs, but cannot"));
+    assert!(inbox.contains("`chaperone timer check`"), "{inbox}");
+    assert!(s.repo_line().contains("timer ran just now and failed: "));
+
+    let failed = |repo| json!([{"repo": repo, "did": "failed", "why": "no pane"}]);
+    s.timer_did(1, failed("o/r"));
+    assert!(s.inbox().contains("(no pane)"));
+    s.timer_did(1, failed("o/else"));
+    assert_eq!(s.inbox(), "nothing needs you\n");
+
+    let lock = s.lock();
+    lock.lock().unwrap();
+    assert_eq!(s.pass()["code"], "conflict");
+    drop(lock);
+    assert_eq!(s.inbox(), "nothing needs you\n", "another run wakes it");
+}
+
+#[test]
+fn what_came_up_just_now_has_not_waited_for_an_hour() {
+    let s = Setup::new(1);
+    s.on();
+    s.timer_ran(1);
+    s.set("status", "working");
+    s.ready(1);
+    let old = "UPDATE orchestrators SET woken_at = '2020-01-01T00:00:00.000Z'";
+    let old = format!("{old}; UPDATE lanes SET updated_at = '2020-01-01T00:00:00.000Z'");
+    s.db().execute_batch(&old).unwrap();
+    let not_woken = || s.inbox().contains("not woken  o/r  1 to judge");
+    assert!(not_woken());
+    let holder = s.holder();
+    let ledger = Ledger::open(&s.path("ledger.db")).unwrap();
+    let actor = Actor {
+        agent: Some("orchestrator".into()),
+        session: holder.split_once('/').map(|(_, session)| session.into()),
+    };
+    let merged = MergedInput {
+        work: 1,
+        pr: "o/r#91".into(),
+        merge_sha: "abc1234".into(),
+        head: "abc1235".into(),
+        merged_at: ledger.now().unwrap(),
+        patch_id: None,
+    };
+    ledger.work_merged(&actor, &merged).unwrap().unwrap();
+    assert_eq!(s.judge(), ["merged:1:o/r#91"]);
+    assert!(!not_woken());
+}
+
+#[test]
+fn a_repo_with_no_work_needs_no_timer() {
+    let s = Setup::new(0);
+    s.level(Level::Watch);
+    assert_eq!(s.inbox(), "nothing needs you\n");
+    let line = "looked after  o/r  at watch, orchestrator not open, not woken, timer never ran";
+    assert_eq!(s.repo_line(), line);
+}
+
+#[test]
+fn a_wake_that_waits_for_over_an_hour_needs_the_owner() {
+    let s = Setup::new(4);
+    s.on();
+    s.timer_ran(1);
+    s.set("status", "working");
+    let mut ids = Vec::new();
+    for work in ["1", "2", "3", "4"] {
+        s.passes(1, || ids.push(s.ask(work, "orchestrator", "scope")));
+    }
+    let not_woken = || {
+        let inbox = s.inbox();
+        let line = inbox.lines().find(|l| l.starts_with("not woken"));
+        line.unwrap_or_default().to_string()
+    };
+    let hours_ago = |asked: u32, woken: u32| {
+        let ago = |h| format!("strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-{h} hours')");
+        let sql = format!(
+            "UPDATE events SET at = {} WHERE kind = 'attention.recorded';
+             UPDATE orchestrators SET woken_at = {}",
+            ago(asked),
+            ago(woken)
+        );
+        s.db().execute_batch(&sql).unwrap();
+    };
+    assert_eq!(not_woken(), "", "it was asked just now");
+    hours_ago(3, 0);
+    assert_eq!(not_woken(), "", "it was prompted just now");
+    hours_ago(3, 2);
+    let why = not_woken();
+    assert!(why.starts_with("not woken  o/r  4 to judge, and its orchestrator (busy)"));
+    assert!(why.contains("`chaperone orchestrate --repo o/r`"), "{why}");
+    s.set("broken", "");
+    assert!(not_woken().contains("orchestrator (not known)"));
+    s.unset("broken");
+
+    s.set("status", "idle");
+    s.ok("owner", &["orchestrate", "--repo", "o/r"]);
+    assert_eq!(not_woken(), "");
+    let told: Vec<String> = ids[..3].iter().map(|id| format!("question {id}")).collect();
+    let told = format!("woken just now for {} and 1 more,", told.join(", "));
+    let line = s.repo_line();
+    assert!(line.contains(&told), "{line}");
+}
+
+#[test]
 fn the_old_switches_are_refused_with_the_new_command() {
     let s = Setup::new(0);
     let (auto, off) = (
@@ -1527,6 +1703,18 @@ fn a_lane_passed_to_the_owner_is_to_judge_again_once_they_approve_it() {
         "{}",
         line(&s)
     );
+    let at = s.ok("lane", &["work", "get", "1"])["updated_at"].clone();
+    let long_ago = "2020-01-01T00:00:00.000Z";
+    let sql = "UPDATE orchestrators SET woken_at = ?1";
+    s.db().execute(sql, [long_ago]).unwrap();
+    let handed_off = |at: &str| {
+        let sql = "UPDATE lanes SET updated_at = ?1";
+        s.db().execute(sql, [at]).unwrap();
+    };
+    handed_off(long_ago);
+    s.timer_ran(1);
+    assert!(!s.inbox().contains("not woken"), "it was approved just now");
+    handed_off(at.as_str().unwrap());
     assert_eq!(s.did(), "woken");
     assert!(s.lines("prompts").concat().contains(&ours));
 
@@ -1539,4 +1727,12 @@ fn a_lane_passed_to_the_owner_is_to_judge_again_once_they_approve_it() {
     let again = s.judge();
     assert!(again.len() == 1 && again[0] != ours, "{again:?}");
     assert!(again[0].ends_with(":approved"), "{again:?}");
+    let sql = "UPDATE events SET at = ?1 WHERE kind = 'merge.approved'";
+    s.db().execute(sql, [long_ago]).unwrap();
+    let sql = "UPDATE orchestrators SET woken_at = ?1";
+    s.db().execute(sql, [long_ago]).unwrap();
+    assert!(
+        !s.inbox().contains("not woken"),
+        "it was handed off just now"
+    );
 }

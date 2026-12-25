@@ -1,6 +1,7 @@
 //! `chaperone brief`, `orchestrate` and `decide` (#491): one orchestrator
 //! session per repo, kept in herdr, started and woken from the ledger alone.
 
+use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::fs::File;
 use std::os::unix::process::CommandExt;
@@ -32,13 +33,14 @@ use crate::machines::Machines;
 use crate::output::{CliError, ErrorBody, Outcome};
 use crate::queue::Others;
 use crate::timer;
-use crate::tui::{orchestrator_agent, owner_asks, tell_orchestrator};
+use crate::tui::{age, orchestrator_agent, owner_asks, tell_orchestrator};
 use crate::work::{one, resolve_repo, value};
 
 /// The lines a section of the page shows.
 const SECTION: usize = 20;
 const DECISIONS: usize = 10;
 const PAIR_FILES: usize = 5;
+const TOLD: usize = 3;
 const DRAFT_BYTES: usize = 64 * 1024;
 const HERDR_TIMEOUT: Duration = Duration::from_secs(70);
 const GIT_TIMEOUT: Duration = Duration::from_secs(10);
@@ -53,7 +55,6 @@ const IDLE_TIMEOUT: Duration = Duration::from_secs(30);
 struct Thing {
     id: String,
     line: String,
-    /// When it came up; empty is long ago.
     #[serde(skip)]
     at: String,
 }
@@ -75,6 +76,12 @@ struct Brief {
     elsewhere: Vec<String>,
     limits: Vec<String>,
     decisions: Vec<String>,
+}
+
+impl Brief {
+    fn no_work(&self) -> bool {
+        self.lanes.is_empty() && !self.queue_is_ours && self.judge.is_empty()
+    }
 }
 
 fn switched_on(ledger: &Ledger, repo: &str) -> Result<Option<Orchestrator>, CliError> {
@@ -139,12 +146,13 @@ fn read(ledger: &Ledger, repo: &str, others: &Others) -> Result<Brief, CliError>
         }
     }
     for (key, q) in &refused {
-        let answer = q.answer.as_ref().map_or("", |a| &a.text);
+        let answered = q.answer.as_ref();
+        let (answer, at) = answered.map_or(("", &q.asked_at), |a| (&*a.text, &a.at));
         let line = format!(
             "{key}  its plan was not approved: {answer}  (asked: {})",
             q.question
         );
-        thing(format!("replan:{}", q.id), &q.asked_at, &line)?;
+        thing(format!("replan:{}", q.id), at, &line)?;
     }
     let orders = ledger.merge_orders()?;
     let mut lanes = Vec::new();
@@ -185,6 +193,13 @@ fn read(ledger: &Ledger, repo: &str, others: &Others) -> Result<Brief, CliError>
             let mut id = format!("ready:{}:{}{mark}", w.id, w.updated_at);
             let waits = orders.iter().any(|o| o.then.0 == w.id);
             let mut since = w.updated_at.clone();
+            if approved && let Some(pr) = pr {
+                since = since.max(
+                    ledger
+                        .merge_approved_at(w.id, pr, handed)?
+                        .unwrap_or_default(),
+                );
+            }
             while !waits && let Some(released) = ledger.orchestrator_released(&id)? {
                 id += ":again";
                 since = released;
@@ -195,10 +210,10 @@ fn read(ledger: &Ledger, repo: &str, others: &Others) -> Result<Brief, CliError>
             thing(id, &since, &line(&lane_row(&lane, state, Some(&why)), ""))?;
         }
     }
-    for (work, pr) in ledger.orchestrator_merges(repo)? {
+    for (work, pr, at) in ledger.orchestrator_merges(repo)? {
         thing(
             format!("merged:{work}:{pr}"),
-            "",
+            &at,
             &format!("you merged {pr}: say why"),
         )?;
     }
@@ -604,20 +619,174 @@ fn held_there(held: &Elsewhere, item: &QueueItem) -> bool {
     holds.next().is_some()
 }
 
-pub fn unwatched(ledger: &Ledger, held: &Elsewhere) -> Result<Vec<String>, CliError> {
-    let mut repos: Vec<String> = Vec::new();
-    let on = ledger.orchestrators()?;
-    let queue = ledger.queue()?;
-    for item in queue.items.iter().filter(|i| !held_there(held, i)) {
-        let ours = |r: &str| r.eq_ignore_ascii_case(&item.repo);
-        let row = on.iter().find(|o| ours(&o.repo));
-        let watched = row.is_some_and(|o| o.session.is_some() && o.woken_at.is_some());
-        let auto = queue.repos.contains_key(&item.repo.to_lowercase());
-        if auto && !watched && !repos.iter().any(|r| ours(r)) {
-            repos.push(item.repo.clone());
+pub fn looked_after(
+    ledger: &Ledger,
+    db: &Path,
+    others: &Others,
+    agents: Option<&[Value]>,
+) -> Result<Vec<Value>, CliError> {
+    let (queue, on) = (ledger.queue()?, ledger.orchestrators()?);
+    let hour_ago = ledger.orchestrator_lease_ago()?;
+    let run = timer::last_run(db);
+    let ran = run["ended_at"].as_str().or(run["started_at"].as_str());
+    let passes = &run["did"]["orchestrators"];
+    // Another run at the same moment does what this one could not.
+    let failed = |r: &Value| match r["code"] == "conflict" {
+        true => None,
+        false => r["error"].as_str().map(String::from),
+    };
+    let failed = failed(&run).or_else(|| failed(passes));
+    let named = queue.levels.keys().cloned();
+    let named = named.chain(queue.running.iter().filter_map(|r| r.repo.clone()));
+    let named = named.chain(queue.items.iter().map(|i| i.repo.clone()));
+    let named = named.chain(on.iter().map(|o| o.repo.clone()));
+    let repos: BTreeMap<String, String> = named.map(|r| (r.to_lowercase(), r)).collect();
+    let mut rows = Vec::new();
+    for (key, repo) in repos {
+        let level = *queue.levels.get(&key).unwrap_or(&Level::Off);
+        let pass = passes.as_array().into_iter().flatten();
+        let pass = pass.filter(|p| p["did"] == "failed" && p["repo"] == repo.as_str());
+        let why = pass.filter_map(|p| p["why"].as_str()).next_back();
+        let error = failed.as_deref().or(why);
+        let mut row = json!({
+            "group": "repo", "state": "not looked after", "repo": repo, "level": level,
+            "orchestrator": null, "woken_at": null, "told": [],
+            "timer_ran_at": ran, "timer_error": error,
+        });
+        if level != Level::Off {
+            let o = on.iter().find(|o| o.repo.eq_ignore_ascii_case(&repo));
+            let name = agent_name(&repo);
+            let agent = agents.map(|all| all.iter().find(|a| a["name"] == name.as_str()));
+            let session = match agent {
+                None => "not known",
+                Some(None) => "not open",
+                Some(Some(a)) if is_busy(a["agent_status"].as_str()) => "busy",
+                Some(Some(_)) => "idle",
+            };
+            row["orchestrator"] = json!(session);
+            row["woken_at"] = json!(o.and_then(|o| o.woken_at.as_ref()));
+            row["told"] = json!(o.map_or(&[][..], |o| &o.told));
+            let brief = read(ledger, &repo, others)?;
+            match needs_owner(&brief, o, session, (ran, error), &hour_ago) {
+                Some((state, why)) => {
+                    rows.push(json!({ "group": "queue", "state": state, "repo": repo, "why": why }))
+                }
+                None => row["state"] = json!("looked after"),
+            }
         }
+        rows.push(row);
     }
-    Ok(repos)
+    Ok(rows)
+}
+
+fn needs_owner(
+    brief: &Brief,
+    o: Option<&Orchestrator>,
+    session: &str,
+    (ran, error): (Option<&str>, Option<&str>),
+    hour_ago: &str,
+) -> Option<(&'static str, String)> {
+    let repo = &brief.repo;
+    if let Some(o) = o.filter(|o| o.starts_too_often()) {
+        let why = format!(
+            "its orchestrator was started {} times in an hour, the most it gets: see its tab in herdr",
+            o.starts
+        );
+        return Some(("restarting", why));
+    }
+    let woken = o.and_then(|o| o.woken_at.as_deref());
+    if brief.queue_is_ours && woken.is_none() {
+        let why = format!(
+            "nobody looks at its queued items: `chaperone orchestrate --repo {repo}` on its machine starts an orchestrator"
+        );
+        return Some(("no orchestrator", why));
+    }
+    if !brief.no_work() && ran.is_none_or(|at| at < hour_ago) {
+        let (when, fix) = match (ran, error) {
+            (Some(at), _) => (format!("last ran {}", ago(at)), "install` there starts it"),
+            (None, None) => ("never ran".into(), "install` there starts it"),
+            (None, Some(why)) => (
+                format!("last ran at a time that cannot be read ({why})"),
+                "check` there says more",
+            ),
+        };
+        let why = format!(
+            "the timer on its machine {when}, so nothing wakes its orchestrator for a lane whose \
+             agent is gone or a wake that failed: `chaperone timer {fix}"
+        );
+        return Some(("not woken", why));
+    }
+    if let Some(error) = error.filter(|_| !brief.no_work()) {
+        let why = format!(
+            "the timer on its machine runs, but cannot wake its orchestrator ({error}): \
+             `chaperone timer check` there says more"
+        );
+        return Some(("not woken", why));
+    }
+    // A wake tells all that is open, so what it did not tell came up later.
+    let told = o.map_or(&[][..], |o| &o.told);
+    let waits = |t: &&Thing| !told.contains(&t.id) && t.at.as_str() < hour_ago;
+    let n = brief.judge.iter().filter(waits).count();
+    (n > 0 && woken.is_none_or(|at| at < hour_ago)).then(|| {
+        let why = format!(
+            "{n} to judge, and its orchestrator ({session}) was not told for over an hour: \
+             `chaperone orchestrate --repo {repo}` on its machine wakes it, or starts a new one"
+        );
+        ("not woken", why)
+    })
+}
+
+pub fn repo_line(row: &Value) -> String {
+    let text = |k: &str| row[k].as_str();
+    let Some(level) = text("level") else {
+        return "it was not read, no repo is on there, or its chaperone is older".into();
+    };
+    let mut line = format!("at {level}");
+    if let Some(session) = text("orchestrator") {
+        let woken = text("woken_at").map_or("not woken".into(), |at| {
+            format!("woken {} {}", ago(at), told_text(&row["told"]))
+        });
+        line += &format!(", orchestrator {session}, {woken}");
+    }
+    let error = text("timer_error");
+    line += &match (text("timer_ran_at"), error) {
+        (Some(at), None) => format!(", timer ran {}", ago(at)),
+        (Some(at), Some(why)) => format!(", timer ran {} and failed: {why}", ago(at)),
+        (None, None) => ", timer never ran".into(),
+        (None, Some(why)) => format!(", when the timer ran is not known: {why}"),
+    };
+    line
+}
+
+fn told_text(told: &Value) -> String {
+    let ids: Vec<&str> = (told.as_array().into_iter().flatten())
+        .filter_map(Value::as_str)
+        .collect();
+    let name = |id: &&str| {
+        let mut parts = id.split(':');
+        match (
+            parts.next().unwrap_or_default(),
+            parts.next().unwrap_or_default(),
+        ) {
+            ("queued", key) => format!("queued {key}"),
+            ("question", id) => format!("question {id}"),
+            ("replan", id) => format!("the plan refused in question {id}"),
+            (what, work) => format!("{what} work {work}"),
+        }
+    };
+    let shown: Vec<String> = ids.iter().take(TOLD).map(name).collect();
+    match ids.len() {
+        0 => "with nothing open".into(),
+        n if n > TOLD => format!("for {} and {} more", shown.join(", "), n - TOLD),
+        _ => format!("for {}", shown.join(", ")),
+    }
+}
+
+fn ago(at: &str) -> String {
+    match age(at) {
+        now if now == "now" => "just now".into(),
+        age => format!("{age} ago"),
+    }
 }
 
 fn wait_for_lock(db: &Path) -> Result<File, CliError> {
@@ -679,7 +848,7 @@ fn tend_one(
 ) -> Result<(&'static str, String), CliError> {
     let brief = read(ledger, &o.repo, others)?;
     let open = &brief.judge;
-    let no_work = brief.lanes.is_empty() && !brief.queue_is_ours && open.is_empty();
+    let no_work = brief.no_work();
     if no_work && !(by_hand && status.is_none()) {
         let why = "no lanes and nothing queued";
         if let (Some(session), None) = (&o.session, status) {

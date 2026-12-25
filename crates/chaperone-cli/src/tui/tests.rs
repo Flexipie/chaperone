@@ -527,6 +527,24 @@ fn an_orchestrator_that_restarts_is_no_queue_stop() {
 }
 
 #[test]
+fn a_repo_line_asks_for_nothing_and_is_not_its_repos_other_row() {
+    let repo = json!({"group": "repo", "state": "looked after", "repo": "o/shop", "level": "auto",
+        "why": "at auto, orchestrator idle"});
+    let mut quiet = app(vec![repo.clone()], vec![]);
+    assert_eq!(quiet.count(Tab::Inbox), 0);
+    let shown = screen(&mut quiet, 80, 24).join("\n");
+    for text in ["Nothing needs you", "Looked after", "orchestrator idle"] {
+        assert!(shown.contains(text), "{text}: {shown}");
+    }
+    let why = json!({"group": "queue", "state": "not woken", "repo": "o/shop", "why": "no timer"});
+    quiet.load(Ok(rows(vec![why, repo], vec![])));
+    assert_eq!((quiet.selected(), quiet.count(Tab::Inbox)), (1, 1));
+    let shown = screen(&mut quiet, 80, 24).join("\n");
+    assert!(shown.contains("Orchestrator not woken"), "{shown}");
+    assert!(!shown.contains("Nothing needs you"), "{shown}");
+}
+
+#[test]
 fn a_ready_lane_says_when_it_merges_first() {
     let mut first = ready(1);
     first["order"] = json!("merge this first, before o/r#2: w");

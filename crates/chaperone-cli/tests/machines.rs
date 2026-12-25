@@ -171,7 +171,9 @@ fn an_answer_goes_to_the_ledger_that_asked() {
         s.inbox(),
         format!(
             "question {id}  o/laptop#1  Here?  recommended: x  blocks: all\n\
-             question server:{id}  o/server#1  There?  recommended: x  blocks: all\n"
+             question server:{id}  o/server#1  There?  recommended: x  blocks: all\n\
+             not looked after  o/laptop  at off, timer never ran\n\
+             not looked after  server:o/server  at off, timer never ran\n"
         )
     );
     let (there, text) = (format!("server:{id}"), "it's $HOME; `id` \"ok\"");
@@ -214,14 +216,16 @@ fn an_unreachable_machine_shows_its_last_rows_and_takes_no_answer() {
     let fresh = views.each_ref().map(read);
     s.down(true);
     let kept = views.each_ref().map(read);
-    for ((mut old, was), (new, is)) in kept.into_iter().zip(fresh) {
-        assert_eq!((old.len(), new.len()), (1, 1));
+    for (((mut old, was), (new, is)), n) in kept.into_iter().zip(fresh).zip([2, 1, 1]) {
+        assert_eq!((old.len(), new.len()), (n, n));
         assert_eq!(
             (&was["status"], &is["status"]),
             (&json!("error"), &json!("fresh"))
         );
-        assert!(old[0]["age_secs"].is_u64() && new[0]["age_secs"].is_null());
-        old[0]["age_secs"] = Value::Null;
+        for (old, new) in old.iter_mut().zip(&new) {
+            assert!(old["age_secs"].is_u64() && new["age_secs"].is_null());
+            old["age_secs"] = Value::Null;
+        }
         assert_eq!(old, new);
     }
     let in_repo = |repo: &str| {
@@ -469,6 +473,38 @@ fn a_hanging_machine_does_not_delay_a_list() {
     until("its rows", &|| {
         inbox().contains("There?  recommended: x  blocks: all  (under 1m old)")
     });
+}
+
+#[test]
+fn a_repo_there_is_shown_with_its_age_and_one_that_says_nothing_is_not_known() {
+    let s = Setup::new(BOTH);
+    let ledger = Ledger::open(&s.path("server/ledger.db")).unwrap();
+    let who = Actor {
+        agent: Some("owner".into()),
+        session: Some("s".into()),
+    };
+    let set = ledger.level_set(&who, "o/server", Level::Watch, "/tmp", None, false);
+    set.unwrap().unwrap();
+    s.inbox();
+    s.down(true);
+    let inbox = s.inbox();
+    let line = |start: &str| {
+        let line = inbox.lines().find(|l| l.starts_with(start));
+        line.unwrap_or_else(|| panic!("no {start}: {inbox}"))
+    };
+    let why = line("not woken  server:o/server  ");
+    assert!(why.contains("never ran") && why.contains("`chaperone timer install`"));
+    let repo = line("not looked after  server:o/server  at watch, orchestrator not known, ");
+    for row in [why, repo] {
+        assert!(row.ends_with("(under 1m old)"), "{row}");
+    }
+    s.down(false);
+
+    let older = r#"echo '{"ok":true,"data":{"items":[]}}'"#;
+    s.script("server/chaperone", older);
+    let inbox = s.inbox();
+    assert!(inbox.starts_with("nothing needs you\n"), "{inbox}");
+    assert!(inbox.contains("\nnot known  server:its repos  "), "{inbox}");
 }
 
 #[test]
