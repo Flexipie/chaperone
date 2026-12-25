@@ -399,7 +399,7 @@ impl Job {
                     }
                 };
                 Ok(format!(
-                    "Approved {}{on}: the orchestrator merges it once its checks pass",
+                    "Approved {}{on}: the repo's orchestrator, if it has one on, merges it once its checks pass",
                     short(&head)
                 ))
             }
