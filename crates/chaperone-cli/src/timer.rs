@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 use crate::checks::refuse;
 use crate::cleanup::beside;
 use crate::cli::TimerCmd;
-use crate::machines::keep;
+use crate::machines::replace;
 use crate::output::{CliError, ErrorBody, Outcome};
 
 const MAC: bool = cfg!(target_os = "macos");
@@ -232,15 +232,18 @@ pub fn recorded(
         let record = json!({
             "started_at": started, "ended_at": ended, "did": did, "error": error,
         });
-        keep(&path, &record).map_err(io(&path))
+        replace(&path, &record).map_err(io(&path))
     };
     let _ = write(None, &Value::Null, None);
-    let done = run();
+    let mut done = run();
     let (did, error) = match &done {
         Ok(Outcome::One(did)) => (did, None),
         Ok(_) => (&Value::Null, None),
         Err(e) => (&Value::Null, Some(ErrorBody::from_cli(e).message)),
     };
-    let kept = write(Some(now()?), did, error);
-    done.and_then(|out| kept.map(|()| out))
+    let kept = write(now().ok(), did, error);
+    if let (Err(e), Ok(Outcome::One(did))) = (kept, &mut done) {
+        did["record_error"] = json!(ErrorBody::from_cli(&e).message);
+    }
+    done
 }

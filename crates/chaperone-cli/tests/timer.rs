@@ -1,7 +1,7 @@
 //! `timer` and the run record of `queue run` (#549).
 
 use std::os::unix::fs::PermissionsExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::time::{Duration, Instant};
 
@@ -61,8 +61,12 @@ impl Home {
     }
 
     fn command(&self, args: &[&str]) -> Command {
+        self.command_on(&self.path("ledger.db"), args)
+    }
+
+    fn command_on(&self, db: &Path, args: &[&str]) -> Command {
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_chaperone"));
-        cmd.arg("--db").arg(self.path("ledger.db")).args(args);
+        cmd.arg("--db").arg(db).args(args);
         cmd.env(
             "PATH",
             format!("{}:/usr/bin:/bin", self.path("bin").display()),
@@ -244,6 +248,27 @@ fn each_run_leaves_when_it_ran_and_what_came_of_it() {
 
     std::fs::write(h.path("ledger.db.run"), "{cut").unwrap();
     assert!(last()["error"].is_string());
+}
+
+#[test]
+fn a_record_that_cannot_be_written_takes_nothing_from_the_run() {
+    let h = Home::new();
+    let run = |db: &str| {
+        let mut cmd = h.command_on(db.as_ref(), &["queue", "run"]);
+        cmd.current_dir(h.dir.path()).output().unwrap()
+    };
+    assert!(run("ledger.db").status.success());
+    let record = h.path("ledger.db.run");
+    assert!(record.exists());
+
+    assert!(!run("typo/ledger.db").status.success());
+    assert!(!h.path("typo").exists());
+
+    std::fs::remove_file(&record).unwrap();
+    std::fs::create_dir(&record).unwrap();
+    let did = h.ok(&["queue", "run"]);
+    assert_eq!(did["started"], json!([]));
+    assert!(did["record_error"].is_string());
 }
 
 #[test]

@@ -469,8 +469,12 @@ fn now() -> u64 {
     since.unwrap_or_default().as_secs()
 }
 
-pub(crate) fn keep(path: &Path, rows: &Value) -> std::io::Result<()> {
+fn keep(path: &Path, rows: &Value) -> std::io::Result<()> {
     make_dir(path)?;
+    replace(path, rows)
+}
+
+pub(crate) fn replace(path: &Path, rows: &Value) -> std::io::Result<()> {
     let pending = path.with_extension(std::process::id().to_string());
     let mut options = std::fs::OpenOptions::new();
     options.write(true).create(true).truncate(true).mode(0o600);
