@@ -1,5 +1,3 @@
-//! Drawing. Every row, tab and key drawn is also where a click finds it.
-
 use chaperone_core::queue::Level;
 use chaperone_core::work::{self, GITHUB, LaneStory, Mark, MergePage, Point};
 use ratatui::Frame;
@@ -10,16 +8,19 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Clear, Widget};
 use serde_json::Value;
 
-use super::app::{Act, App, Dialog, Issue, KEYS, New, Step, Tab, lane_id, needs_owner, repo_name};
-use super::data::{REPOS, age, checks_itself, count, short, str, until, works};
+use super::app::{
+    Act, App, Dialog, Issue, KEYS, Key, New, Step, Tab, lane_id, needs_owner, repo_name,
+};
+use super::data::{REPOS, age, checks_itself, count, short, str, until, with_key, works};
 use super::theme::{ACCENT, BAD, BOLD, DIM, GOOD, NEEDS, Theme, spinner};
 use crate::inbox::span;
 use crate::lane::symbol;
+use crate::orchestrate::ago;
 
 const WIDE: u16 = 120;
 const PROSE: usize = 100;
-/// The room of `? keys` in the footer, which is never left out.
-const HELP: u16 = 8;
+/// The room of `? all` in the footer, which is never left out.
+const HELP: u16 = 7;
 
 struct Ui<'a> {
     buf: &'a mut Buffer,
@@ -36,6 +37,7 @@ enum Entry {
     Gap,
     Row(usize),
     SecondLine(usize),
+    Keys,
 }
 
 pub fn draw(frame: &mut Frame, app: &mut App) {
@@ -99,7 +101,9 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
         let spans = vec![format!(" {symbol} ").fg(color), Span::raw(text), " ".into()];
         ui.line(row(last.saturating_sub(1)), spans);
     }
-    ui.keys(app, row(last));
+    if app.dialog.is_none() {
+        ui.keys(app, row(last), false);
+    }
     if let Some(dialog) = &app.dialog {
         ui.hits.clear();
         ui.buf.set_style(area, DIM);
@@ -131,7 +135,7 @@ impl Ui<'_> {
 
     fn middle(&mut self, area: Rect, text: &str) {
         let y = area.y + area.height / 3;
-        let line = Line::from(cut(&clean(text), area.width.into())).style(DIM);
+        let line = Line::from(cut(&clean(text), area.width.into()));
         line.alignment(Alignment::Center).render(
             Rect {
                 y,
@@ -168,8 +172,8 @@ impl Ui<'_> {
             let on = app.tab == tab;
             let n = app.count(tab);
             let waits = tab == Tab::Inbox && n > 0;
-            let label = if on { BOLD.fg(ACCENT) } else { Style::new() };
-            let number = if waits { BOLD.fg(NEEDS) } else { DIM };
+            let label = if on { BOLD } else { Style::new() };
+            let number = if waits { BOLD } else { Style::new() };
             let place = Rect {
                 x,
                 width: area.right().saturating_sub(x),
@@ -198,19 +202,18 @@ impl Ui<'_> {
         let state = match &app.stale {
             Some((why, since)) => {
                 let text = format!("! rows are {}s old: {why} ", since.elapsed().as_secs());
-                Span::raw(cut(&clean(&text), area.right().saturating_sub(x).into())).fg(BAD)
+                Span::raw(cut(&clean(&text), area.right().saturating_sub(x).into()))
             }
             None => {
                 let mut text = String::from("live");
                 for (name, read) in app.read() {
                     text += &format!(", {name} {}", read_at(read));
                 }
-                let color = match app.read().any(|(_, r)| r["error"].is_string()) {
-                    true => Style::new().fg(BAD),
-                    false => DIM,
-                };
+                if app.read().any(|(_, r)| r["error"].is_string()) {
+                    text.insert_str(0, "! ");
+                }
                 let room = area.right().saturating_sub(x + 1);
-                Span::styled(cut(&clean(&text), room.into()) + " ", color)
+                Span::raw(cut(&clean(&text), room.into()) + " ")
             }
         };
         let left = area.right().saturating_sub(state.width() as u16).max(x);
@@ -228,45 +231,47 @@ impl Ui<'_> {
         let (shown, all) = (app.rows(app.tab).len(), app.count(app.tab));
         let mut spans = vec![" / ".fg(ACCENT), Span::raw(app.filter.clone())];
         let end = Line::from(spans.clone()).width() as u16;
-        if app.filter.is_empty() && app.typing {
-            spans.push(Span::styled("  type to filter", DIM));
+        if app.typing {
+            spans.push("  type to filter, then ↵".into());
         }
         if let Some(repo) = &app.repo {
-            spans.push(Span::styled("   repo ", DIM));
+            spans.push(Span::raw("   repo "));
             spans.push(Span::raw(repo.clone()));
         }
-        spans.push(Span::styled(
-            format!("   {shown} of {}", all.max(shown)),
-            DIM,
-        ));
+        spans.push(Span::raw(format!("   {shown} of {}", all.max(shown))));
         self.line(area, spans);
         app.typing
             .then(|| Position::new((area.x + end).min(area.right().saturating_sub(1)), area.y))
     }
 
-    fn keys(&mut self, app: &App, area: Rect) {
+    fn keys(&mut self, app: &App, area: Rect, of_row: bool) {
         let mut x = area.x + 1;
-        for key in KEYS
-            .iter()
-            .filter(|k| !k.short.is_empty() && app.offers(k.act))
-        {
+        let rest = offered(app, false).filter(|_| !of_row);
+        for key in offered(app, true).chain(rest) {
             let short = match key.act {
                 Act::Back if app.page.is_none() => "clear",
+                Act::Open if app.on_queue_stop() => "open the queue",
                 Act::Pause if app.is_paused(&app.paused_machine()) => "resume",
                 _ => key.short,
             };
             let spans = vec![
-                Span::styled(key.shown, BOLD.fg(ACCENT)),
-                Span::styled(format!(" {short}"), DIM),
+                Span::styled(key.shown, BOLD),
+                Span::raw(format!(" {short}")),
             ];
             let width = Line::from(spans.clone()).width() as u16;
-            let help = if key.act == Act::Help { 0 } else { HELP };
+            let help = if of_row || key.act == Act::Help {
+                0
+            } else {
+                HELP
+            };
             if x + width + help > area.right() {
                 continue;
             }
             let place = Rect { x, width, ..area };
             self.line(place, spans);
-            self.hit(place, key.act);
+            if !of_row {
+                self.hit(place, key.act);
+            }
             x += width + 2;
         }
     }
@@ -289,7 +294,8 @@ impl Ui<'_> {
             } else {
                 at
             };
-            top = top.min(from).max((at + 1).saturating_sub(height));
+            let end = at + tall(entries, at);
+            top = top.min(from).max(end.saturating_sub(height)).min(at);
         }
         let more = entries.len() > height;
         for ((n, entry), place) in entries.iter().enumerate().skip(top).zip(area.rows()) {
@@ -299,9 +305,18 @@ impl Ui<'_> {
             };
             match entry {
                 Entry::Gap => {}
+                Entry::Keys => {
+                    self.line(place, vec!["▌".fg(ACCENT)]);
+                    let keys = Rect {
+                        x: place.x + 2,
+                        width: place.width.saturating_sub(2),
+                        ..place
+                    };
+                    self.keys(app, keys.intersection(place), true);
+                }
                 Entry::Head(name, n) => {
                     let name = Span::styled(format!(" {}", clean(name)), BOLD);
-                    self.line(place, vec![name, Span::styled(format!("  {n}"), DIM)]);
+                    self.line(place, vec![name, Span::raw(format!("  {n}"))]);
                 }
                 Entry::Row(i) | Entry::SecondLine(i) => {
                     let on = *i == app.selected();
@@ -312,9 +327,8 @@ impl Ui<'_> {
                     if second {
                         continue;
                     }
-                    let tall = matches!(entries.get(n + 1), Some(Entry::SecondLine(_)));
                     let both = Rect {
-                        height: 1 + u16::from(tall),
+                        height: tall(entries, n) as u16,
                         ..place
                     }
                     .intersection(area);
@@ -357,6 +371,7 @@ impl Ui<'_> {
             area.height = area.height.saturating_sub(2);
         }
         let mut entries = grouped(&rows, |r| group(r).to_string());
+        add_keys(app, &mut entries);
         let key = rows
             .iter()
             .map(|r| key_at(app, r).chars().count())
@@ -414,7 +429,7 @@ impl Ui<'_> {
             detail.height = height.saturating_sub(1);
             if lines.len() > detail.height.into() && detail.height > 0 {
                 lines.truncate(usize::from(detail.height) - 1);
-                lines.push(Line::styled("↵ shows the rest", DIM));
+                lines.push(Line::raw("↵ shows the rest"));
             }
         }
         self.text(detail, &lines, 0);
@@ -422,7 +437,6 @@ impl Ui<'_> {
         self.list(app, list, &entries, |i, width, second| {
             let row = rows[i];
             let (symbol, color) = state(Some(row), None, app.frame);
-            let quiet = if needs_owner(row) { Style::new() } else { DIM };
             let width_of_text = width.saturating_sub(key + 9);
             let tall = entries
                 .iter()
@@ -433,13 +447,13 @@ impl Ui<'_> {
             if second {
                 let rest = parts.collect::<Vec<_>>().join(" ");
                 let indent = Span::raw(" ".repeat(key + 4));
-                return vec![indent, cell(&rest, width_of_text, quiet)];
+                return vec![indent, cell(&rest, width_of_text, Style::new())];
             }
             let text = if tall { first } else { text };
             vec![
                 Span::styled(format!("{symbol} "), color),
-                cell(&key_at(app, row), key + 2, quiet),
-                cell(&text, width_of_text, quiet),
+                cell(&key_at(app, row), key + 2, Style::new()),
+                cell(&text, width_of_text, Style::new()),
                 last(&since(app, row), 5),
             ]
         })
@@ -483,10 +497,21 @@ impl Ui<'_> {
                 out.field("Why safe", str(brief, "merge_case"));
                 out.list("By hand", &brief["check_by_hand"]);
             }
-            "queue" => out.strong(state_name(row), str(row, "why")),
-            "repo" => out.field("Now", str(row, "why")),
+            "queue" => out.strong(state_name(row), str(row, "says")),
+            "repo" => {
+                out.field("Now", str(row, "says"));
+                if !row["level"].is_null() {
+                    let (ran, failed) = (&row["timer_ran_at"], &row["timer_error"]);
+                    let timer = match (failed.as_str(), ran.as_str()) {
+                        (Some(why), _) => format!("failed: {why}"),
+                        (None, Some(at)) => format!("ran {}", ago(at)),
+                        (None, None) => "never ran".into(),
+                    };
+                    out.field("Timer", &timer);
+                }
+            }
             _ => {
-                out.strong(state_name(row), str(row, "why"));
+                out.strong(state_name(row), str(row, "says"));
                 let next = lane.map_or("", |l| str(l, "next_action"));
                 out.field(
                     "Next",
@@ -496,6 +521,13 @@ impl Ui<'_> {
                         next
                     },
                 );
+                let terminal = lane_id(row).is_some_and(|l| app.has_terminal(l));
+                let fix = match str(row, "state") {
+                    "not cleaned up" => "clear what it names: the next clean-up tries again",
+                    _ if terminal => "g opens its terminal, to go on there",
+                    _ => "",
+                };
+                out.field("To fix", fix);
             }
         }
         out.0
@@ -507,7 +539,7 @@ impl Ui<'_> {
             let none = if app.filtered() {
                 "No lane matches"
             } else {
-                "No lane is running"
+                "No lane is running. Press n to send work to the queue"
             };
             self.middle(area, none);
             return 0;
@@ -537,18 +569,22 @@ impl Ui<'_> {
             free
         };
         let next = free - title;
-        let columns = |lane: [&str; 9], style: Style| {
+        let columns = |lane: [&str; 9]| {
             let mut spans = vec![
-                cell(lane[0], key, style),
-                cell(lane[1], title - gap.min(title), style),
+                cell(lane[0], key, Style::new()),
+                cell(lane[1], title - gap.min(title), Style::new()),
                 Span::raw(" ".repeat(gap)),
             ];
             if next > 0 {
-                spans.push(cell(lane[2], next - gap, DIM));
+                spans.push(cell(lane[2], next - gap, Style::new()));
                 spans.push(Span::raw(" ".repeat(gap)));
             }
             let rest = [step_w, age_w, model_w, account, machine];
-            spans.extend(rest.iter().zip(&lane[3..]).map(|(w, t)| cell(t, *w, style)));
+            spans.extend(
+                rest.iter()
+                    .zip(&lane[3..])
+                    .map(|(w, t)| cell(t, *w, Style::new())),
+            );
             spans.push(last(lane[8], tokens));
             spans
         };
@@ -564,14 +600,15 @@ impl Ui<'_> {
             "TOKENS",
         ];
         let mut head = vec![Span::raw("   ")];
-        head.extend(columns(names, DIM));
+        head.extend(columns(names).into_iter().map(Stylize::bold));
         self.line(area.rows().next().unwrap_or(area), head);
         let list = Rect {
             y: area.y + 1,
             height: area.height.saturating_sub(1),
             ..area
         };
-        let entries = grouped(&rows, |r| repo_name(r).to_string());
+        let mut entries = grouped(&rows, |r| repo_name(r).to_string());
+        add_keys(app, &mut entries);
         self.list(app, list, &entries, |i, _, _| {
             let row = rows[i];
             let waiting = waiting(row);
@@ -584,20 +621,17 @@ impl Ui<'_> {
                 }
             };
             let mut spans = vec![Span::styled(format!("{symbol} "), color)];
-            spans.extend(columns(
-                [
-                    lane_key(row),
-                    str(row, "title"),
-                    &waits_for(row, waiting),
-                    &step(row),
-                    &age(str(row, "last_activity_at")),
-                    &or(&model(row)),
-                    &or(str(row, "account")),
-                    &cut(app.machine_of(row), machine - gap),
-                    &row["tokens"].as_i64().map_or("-".into(), count),
-                ],
-                Style::new(),
-            ));
+            spans.extend(columns([
+                lane_key(row),
+                str(row, "title"),
+                &waits_for(row, waiting),
+                &step(row),
+                &age(str(row, "last_activity_at")),
+                &or(&model(row)),
+                &or(str(row, "account")),
+                &cut(app.machine_of(row), machine - gap),
+                &row["tokens"].as_i64().map_or("-".into(), count),
+            ]));
             spans
         })
     }
@@ -616,14 +650,20 @@ impl Ui<'_> {
             queue["limits"]["machine"].as_u64(),
             queue["stopped"].as_str(),
         ) {
-            (true, ..) => (
-                "‖".fg(NEEDS),
-                format!("Paused: no lane starts. {working} working{waiting}"),
-            ),
+            (true, ..) => {
+                let press = match app.paused_machine() == machine {
+                    true => "p resumes",
+                    false => "p on its line under l resumes",
+                };
+                let text = format!("Paused, {press}: no lane starts. {working} working{waiting}");
+                ("‖".fg(NEEDS), text)
+            }
             _ if queue["limits"].is_null() => (" ".into(), "not read yet".into()),
             (_, None, _) => (
                 "!".fg(BAD),
-                format!("No limit is set, so no lane starts. {working} working{waiting}"),
+                format!(
+                    "No limit is set, so no lane starts: l sets one. {working} working{waiting}"
+                ),
             ),
             (_, Some(n), Some(why)) => (
                 "!".fg(BAD),
@@ -653,7 +693,7 @@ impl Ui<'_> {
             symbol,
             " ".into(),
             Span::raw(text),
-            Span::styled(cut(&limits, left), DIM),
+            Span::raw(cut(&limits, left)),
         ];
         self.line(area, spans);
     }
@@ -741,50 +781,46 @@ impl Ui<'_> {
         let free = usize::from(area.width).saturating_sub(place + key + label + 5 + 5);
         let titles = widest(free * 3 / 5, "TITLE", &|r| app.title(str(r, "key")).into());
         let why = free.saturating_sub(titles);
-        let columns = |c: [&str; 6], style: Style, why_style: Style| {
+        let columns = |c: [&str; 6]| {
             let number = format!("{:>2}{}", c[0], " ".repeat(gap));
             vec![
-                Span::styled(number, DIM),
-                fit(c[1], key, gap, style),
-                fit(c[2], titles, gap, style),
-                fit(c[3], label, gap, DIM),
-                cell(c[4], why, why_style),
+                Span::raw(number),
+                fit(c[1], key, gap, Style::new()),
+                fit(c[2], titles, gap, Style::new()),
+                fit(c[3], label, gap, Style::new()),
+                cell(c[4], why, Style::new()),
                 last(c[5], 5),
             ]
         };
         let mut head = vec![Span::raw("   ")];
         let names = ["#", "ISSUE", "TITLE", "LABEL", "WAITS FOR", "ADDED"];
-        head.extend(columns(names, DIM, DIM));
+        head.extend(columns(names).into_iter().map(Stylize::bold));
         self.line(list.rows().next().unwrap_or(list), head);
         list.y += 1;
         list.height = list.height.saturating_sub(1);
         let one = machines.len() == 1 && rows.iter().all(|r| str(r, "machine") == app.machine);
-        let entries = match one {
+        let mut entries = match one {
             true => (0..rows.len()).map(Entry::Row).collect(),
             false => grouped(&rows, |r| match r["age_secs"].as_u64() {
                 Some(secs) => format!("{}, read {} ago", str(r, "machine"), span(secs)),
                 None => app.machine_of(r).to_string(),
             }),
         };
+        add_keys(app, &mut entries);
         self.list(app, list, &entries, |i, _, _| {
             let row = rows[i];
             let (symbol, color) = queue_state(row);
-            let may_start = row["waiting"].is_null();
             let (repo, waits) = (str(row, "repo"), waits_in_queue(row));
             let owner = &repo[..repo.find('/').map_or(0, |at| at + 1)];
             let mut spans = vec![Span::styled(format!("{symbol} "), color)];
-            spans.extend(columns(
-                [
-                    &order(row).to_string(),
-                    &key_of(row),
-                    app.title(str(row, "key")),
-                    str(row, "label"),
-                    waits.strip_prefix(owner).unwrap_or(waits),
-                    &age(str(row, "added_at")),
-                ],
-                Style::new(),
-                if may_start { Style::new() } else { DIM },
-            ));
+            spans.extend(columns([
+                &order(row).to_string(),
+                &key_of(row),
+                app.title(str(row, "key")),
+                str(row, "label"),
+                waits.strip_prefix(owner).unwrap_or(waits),
+                &age(str(row, "added_at")),
+            ]));
             spans
         })
     }
@@ -795,9 +831,9 @@ impl Ui<'_> {
             (Some(why), _) => vec![" ! ".fg(BAD), Span::raw(why.clone())],
             (None, true) => vec![
                 format!(" {} ", spinner(app.frame)).fg(ACCENT),
-                Span::styled("Asking every account what is left", DIM),
+                Span::raw("Asking every account what is left"),
             ],
-            (None, false) => vec![Span::styled("   What is left on each account", DIM)],
+            (None, false) => vec![Span::raw("   What is left on each account")],
         };
         let width = usize::from(area.width);
         let mut out = Vec::new();
@@ -860,7 +896,7 @@ impl Ui<'_> {
                     None => "no reset named".into(),
                 };
                 let (symbol, color) = match left {
-                    _ if past || failed.is_some() => ("○", DIM),
+                    _ if past || failed.is_some() => ("○", Style::new()),
                     ..=10.0 => ("!", Style::new().fg(BAD)),
                     ..=25.0 => ("▾", Style::new().fg(NEEDS)),
                     _ => (" ", Style::new().fg(ACCENT)),
@@ -870,12 +906,12 @@ impl Ui<'_> {
                     Span::raw("   "),
                     std::mem::replace(&mut first, Span::raw(" ".repeat(names))),
                     Span::raw("  "),
-                    cell(str(&w, "name"), window_w + 1, DIM),
+                    cell(str(&w, "name"), window_w + 1, Style::new()),
                     Span::styled(format!("{symbol} "), color),
                     Span::styled("━".repeat(full), color),
                     Span::styled("─".repeat(bar_w - full), self.theme.border()),
                     Span::raw(format!(" {left:>3.0}%  ")),
-                    Span::styled(cut(&resets, 18), DIM),
+                    Span::raw(cut(&resets, 18)),
                 ]));
             }
             let room = width.saturating_sub(names + 7).max(8);
@@ -892,7 +928,7 @@ impl Ui<'_> {
                     ]));
                 }
             }
-            let notes = Span::styled(cut(&notes.join(", "), room), DIM);
+            let notes = Span::raw(cut(&notes.join(", "), room));
             out.push(Line::from(vec!["   ".into(), first, "  ".into(), notes]));
         }
         let body = Rect {
@@ -911,7 +947,7 @@ impl Ui<'_> {
         self.text(body, &out, top);
         if out.len() > top + usize::from(body.height) && body.height > 0 {
             let more = Rect::new(body.right() - 1, body.bottom() - 1, 1, 1);
-            self.line(more, vec![Span::styled("↓", DIM)]);
+            self.line(more, vec![Span::raw("↓")]);
         }
         top
     }
@@ -986,7 +1022,7 @@ impl Ui<'_> {
             .min(lines.len().saturating_sub(body.height.into()));
         self.text(body, &lines, top);
         if lines.len() > top + usize::from(body.height) && body.height > 0 {
-            let more = Span::styled("↓", DIM);
+            let more = Span::raw("↓");
             self.line(Rect::new(body.right(), body.bottom() - 1, 1, 1), vec![more]);
         }
         if let Some(side) = side {
@@ -1034,7 +1070,7 @@ impl Ui<'_> {
                 for (n, left) in keys[..half].iter().enumerate() {
                     let two = [Some(left), keys.get(half + n)];
                     let two = two.into_iter().flatten().flat_map(|k| {
-                        let shown = Span::styled(format!("{:<9}", k.shown), BOLD.fg(ACCENT));
+                        let shown = Span::styled(format!("{:<9}", k.shown), BOLD);
                         [shown, cell(k.long, text, Style::new()), " ".into()]
                     });
                     out.0.push(Line::from_iter(two));
@@ -1047,7 +1083,7 @@ impl Ui<'_> {
                     (spinner(app.frame), ACCENT, "its agent or check is working"),
                     ("○", Color::Reset, "idle, or not known"),
                     ("▸", GOOD, "starts next"),
-                    ("·", Color::Reset, "waits in the queue"),
+                    ("·", Color::Reset, "waits for something else"),
                     ("▾", NEEDS, "a quarter or less is left"),
                 ];
                 for two in symbols.chunks(2) {
@@ -1090,8 +1126,8 @@ impl Ui<'_> {
                                     ("●".fg(GOOD), "auto: lanes start by themselves")
                                 }
                                 Some(Level::Watch) => ("○".fg(GOOD), "watch: its items wait"),
-                                Some(Level::Off) => (Span::styled("○", DIM), "off: its items wait"),
-                                None => (Span::styled("○", DIM), "its level was not read yet"),
+                                Some(Level::Off) => (Span::raw("○"), "off: its items wait"),
+                                None => (Span::raw("○"), "its level was not read yet"),
                             };
                             let name = inner.saturating_sub(4 + what.len());
                             let on = if many { app.machine_name(machine) } else { "" };
@@ -1102,7 +1138,7 @@ impl Ui<'_> {
                                 " ".into(),
                                 cell(repo, name - on_w, Style::new()),
                                 cell(on, on_w, Style::new()),
-                                Span::styled(what, DIM),
+                                Span::raw(what),
                             ]));
                         }
                         out.fill(app.repo_choices("").len().min(room), repos.len());
@@ -1157,17 +1193,16 @@ impl Ui<'_> {
                         if let Some(more @ 1..) = new.marked.len().checked_sub(room) {
                             out.field("", &format!("and {more} more"));
                         }
-                        let there = Some(&*new.machine).filter(|m| *m != app.machine);
                         let why = match app.level(&new.repo, &new.machine) {
-                            Some(level) => level.holds(&new.repo, there),
+                            Some(level) => (level.holds(&new.repo, None))
+                                .map(|why| with_key(why) + ", once they are in the Queue"),
                             None => Some("Its level was not read yet: they may not start".into()),
                         };
                         if let Some(why) = why {
                             out.field("Then", &why);
                         }
                         out.gap();
-                        out.0
-                            .push(Line::styled("A label to group them by, or none", DIM));
+                        out.0.push(Line::raw("A label to group them by, or none"));
                         field = Some(out.input(&new.text, new.at));
                         (
                             format!("Send to the queue{}", on(app, &new.machine)),
@@ -1177,8 +1212,7 @@ impl Ui<'_> {
                     Step::Write => {
                         let what = "What should change, in your words? The repo's orchestrator \
                                         drafts the issues and files none before you say yes.";
-                        out.0
-                            .extend(wrap(what, inner).into_iter().map(|l| Line::styled(l, DIM)));
+                        out.0.extend(wrap(what, inner).into_iter().map(Line::raw));
                         out.gap();
                         field = Some(out.input(&new.text, new.at));
                         (
@@ -1236,7 +1270,7 @@ impl Ui<'_> {
                     let style = if row.now == row.was {
                         Style::new()
                     } else {
-                        BOLD.fg(ACCENT)
+                        BOLD
                     };
                     let arrows = if on { ["◂", "▸"] } else { [" ", " "] };
                     out.0.push(Line::from(vec![
@@ -1254,7 +1288,7 @@ impl Ui<'_> {
                         "watch: its orchestrator looks after the running lanes",
                         "auto: and queued issues are planned and started",
                     ] {
-                        out.0.push(Line::styled(what, DIM));
+                        out.0.push(Line::raw(what));
                     }
                 }
                 match levels {
@@ -1320,7 +1354,7 @@ impl Ui<'_> {
                 .into_iter()
                 .enumerate();
             out.0.extend(lines.map(|(i, l)| {
-                Line::from(format!("{} {l}", if i == 0 { "!" } else { " " })).fg(BAD)
+                Line::from(vec![if i == 0 { "! " } else { "  " }.fg(BAD), l.into()])
             }));
         }
         let height = (out.0.len() as u16 + 4).min(area.height);
@@ -1352,7 +1386,7 @@ impl Ui<'_> {
         self.text(text, &out.0, top);
         if top < end {
             let y = body.bottom().saturating_sub(2);
-            let more = Span::styled("↓ more", DIM);
+            let more = Span::raw("↓ more");
             self.line(
                 Rect::new(body.x, y, body.width, 1).intersection(body),
                 vec![more],
@@ -1377,16 +1411,13 @@ impl Ui<'_> {
             ..body
         };
         if app.busy {
-            let busy = format!("{} Working", spinner(app.frame)).fg(ACCENT);
-            self.line(foot, vec![busy]);
+            let busy = vec![spinner(app.frame).fg(ACCENT), " Working".into()];
+            self.line(foot, busy);
             return None;
         }
         let mut x = foot.x;
         for (act, shown, short) in buttons {
-            let spans = vec![
-                Span::styled(*shown, BOLD.fg(ACCENT)),
-                Span::styled(format!(" {short}"), DIM),
-            ];
+            let spans = vec![Span::styled(*shown, BOLD), Span::raw(format!(" {short}"))];
             let place = Rect {
                 x,
                 width: foot.right().saturating_sub(x),
@@ -1419,7 +1450,7 @@ impl Prose {
 
     fn head(&mut self, name: &str) {
         self.gap();
-        let name = Span::styled(name.to_string(), BOLD.fg(ACCENT));
+        let name = Span::styled(name.to_string(), BOLD);
         self.0.push(Line::from(name));
     }
 
@@ -1440,7 +1471,7 @@ impl Prose {
             .enumerate()
         {
             let label = if i == 0 { label } else { "" };
-            let label = Span::styled(format!("{label:<LABEL$}"), DIM);
+            let label = Span::raw(format!("{label:<LABEL$}"));
             self.0
                 .push(Line::from(vec![label, Span::styled(line, style)]));
         }
@@ -1482,7 +1513,7 @@ impl Prose {
         };
         if !text.is_empty() {
             self.0.push(Line::default());
-            self.point(mark, &text, DIM);
+            self.point(mark, &text, Style::new());
         }
     }
 
@@ -1602,7 +1633,7 @@ fn prose(out: &mut Prose, s: &LaneStory) {
         let mark = if q.open { "?".fg(NEEDS) } else { "·".into() };
         out.point(mark, &q.question, Style::new());
         for answer in &q.answers {
-            out.point(" ".into(), &format!("↳ {answer}"), DIM);
+            out.point(" ".into(), &format!("↳ {answer}"), Style::new());
         }
     }
     if !s.findings.is_empty() {
@@ -1628,7 +1659,7 @@ fn prose(out: &mut Prose, s: &LaneStory) {
         out.point(
             " ".into(),
             &format!("{}, {became}{place}{reason}", f.severity),
-            DIM,
+            Style::new(),
         );
     }
     if !s.decisions.is_empty() {
@@ -1688,10 +1719,10 @@ fn state(waiting: Option<&Value>, lane: Option<&Value>, frame: usize) -> (&'stat
         Some(("question", true)) => ("?", BOLD.fg(NEEDS)),
         Some(("ready", _)) => ("✓", BOLD.fg(GOOD)),
         Some(("blocked" | "queue", _)) => ("!", BOLD.fg(BAD)),
-        Some(("repo", _)) => ("·", DIM),
+        Some(("repo", _)) => ("·", Style::new()),
         _ if lane.is_some_and(works) => (spinner(frame), Style::new().fg(ACCENT)),
-        Some(_) => ("?", DIM),
-        None => ("○", DIM),
+        Some(("question", _)) => ("·", Style::new()),
+        _ => ("○", Style::new()),
     }
 }
 
@@ -1702,14 +1733,15 @@ fn queue_state(item: &Value) -> (&'static str, Style) {
     match item["waiting"].as_str() {
         None => ("▸", BOLD.fg(GOOD)),
         Some(why) if why.starts_with("its start failed") => ("!", BOLD.fg(BAD)),
-        Some(_) => ("·", DIM),
+        Some(_) => ("·", Style::new()),
     }
 }
 
 fn waits_in_queue(item: &Value) -> &str {
-    item["waiting"]
-        .as_str()
-        .unwrap_or("nothing: it starts next")
+    match item["waiting"].is_null() {
+        true => "nothing: it starts next",
+        false => str(item, "says"),
+    }
 }
 
 /// The first of `len` rows to show so that `selected` is among the `room` shown.
@@ -1726,7 +1758,7 @@ fn issue_line(new: &New, issue: &Issue, at: usize, width: usize) -> Line<'static
     let marked = new.marked.contains(&issue.key);
     let (mark, style) = match (marked, issue.taken) {
         (true, _) => ("✓ ".fg(GOOD), BOLD),
-        (_, Some(_)) => ("· ".into(), DIM),
+        (_, Some(_)) => ("· ".into(), Style::new()),
         _ => ("  ".into(), Style::new()),
     };
     let number = issue
@@ -1738,10 +1770,10 @@ fn issue_line(new: &New, issue: &Issue, at: usize, width: usize) -> Line<'static
     Line::from(vec![
         pointer(at == new.selected),
         mark,
-        fit(number, 11, 1, DIM),
+        fit(number, 11, 1, Style::new()),
         cell(&issue.title, width.saturating_sub(16 + side), style),
         " ".into(),
-        cell(about, side, DIM),
+        cell(about, side, Style::new()),
     ])
 }
 
@@ -1794,10 +1826,11 @@ fn group(row: &Value) -> &'static str {
         ("queue", "account full") => "Claude account full",
         ("repo", "looked after") => "Looked after",
         ("repo", "not known") => "Not known",
-        ("repo", _) => "Not looked after",
-        ("queue", _) => "Queue stopped",
-        (_, "not cleaned up") => "Merged, not cleaned up",
-        _ => "Stuck",
+        ("repo", "not looked after") => "Not looked after",
+        ("queue", "not starting") => "Queue stopped",
+        ("blocked", "not cleaned up") => "Merged, not cleaned up",
+        ("blocked", _) => "Stuck",
+        _ => "Other",
     }
 }
 
@@ -1829,7 +1862,7 @@ fn asks(row: &Value) -> &str {
         "question" => str(row, "question"),
         "ready" if !row["order"].is_null() => str(row, "order"),
         "ready" => str(row, "title"),
-        _ => str(row, "why"),
+        _ => str(row, "says"),
     }
 }
 
@@ -1842,6 +1875,27 @@ fn waits_for(row: &Value, waiting: Option<&Value>) -> String {
     }
     let next = str(row, "next_action");
     work::waits_for(str(row, "status"), row["blocker"].as_str(), next)
+}
+
+fn offered(app: &App, of_row: bool) -> impl Iterator<Item = &'static Key> {
+    let named = KEYS.iter().filter(|k| !k.short.is_empty());
+    named.filter(move |k| k.act.is_of_row() == of_row && app.offers(k.act))
+}
+
+fn add_keys(app: &App, entries: &mut Vec<Entry>) {
+    let selected = |e: &Entry| matches!(e, Entry::Row(i) if *i == app.selected());
+    if let Some(at) = entries.iter().position(selected)
+        && offered(app, true).next().is_some()
+    {
+        entries.insert(at + 1, Entry::Keys);
+    }
+}
+
+fn tall(entries: &[Entry], at: usize) -> usize {
+    let more = entries[at + 1..].iter();
+    1 + more
+        .take_while(|e| matches!(e, Entry::SecondLine(_) | Entry::Keys))
+        .count()
 }
 
 fn grouped(rows: &[&Value], name: impl Fn(&Value) -> String) -> Vec<Entry> {
@@ -1862,9 +1916,9 @@ fn grouped(rows: &[&Value], name: impl Fn(&Value) -> String) -> Vec<Entry> {
 fn key_of(row: &Value) -> String {
     let key = match (str(row, "key"), str(row, "repo")) {
         ("", "") if row["group"] == "queue" => "queue",
-        ("", repo) if row["group"] == "queue" => repo,
         ("", "") if row["group"] == "repo" => "its repos",
-        ("", repo) if row["group"] == "repo" => repo,
+        ("", "") if row["work_id"].is_null() => "-",
+        ("", repo) if row["work_id"].is_null() => repo,
         (key, _) => key,
     };
     match key.rsplit_once('/') {
@@ -1977,7 +2031,7 @@ fn fit(text: &str, width: usize, gap: usize, style: Style) -> Span<'static> {
 }
 
 fn last(text: &str, width: usize) -> Span<'static> {
-    Span::styled(format!("{text:>width$}"), DIM)
+    Span::raw(format!("{text:>width$}"))
 }
 
 fn wrap(text: &str, width: usize) -> Vec<String> {

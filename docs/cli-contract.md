@@ -48,6 +48,11 @@ when the lane has no agent. While it is open it also runs `work sweep-merged` in
 own (agent `ui`, session `sweep`; not with `DAISY_CLI_READONLY=1`), when one is due: `queue run` and
 every open UI share one time, kept in `<ledger>.sweep`, so none starts within 5 minutes of the last (#506).
 A sweep that fails shows nothing and the next one tries again.
+The line under the selected row says what it can do and with which key, and the bar at the bottom shows the keys that work
+now, the row's own first; `?` lists all (#591). A click on that line opens the row, as one on the row does. Repos and queue
+items are told in words of its own, with the key that helps where `inbox` and `queue list` name a command. A row of a group,
+or of a `queue` or `repo` state, that this version does not know is under "Other". Words are in the terminal's own text
+colour; colour is only on symbols, bars and lines.
 Once another file stands where the binary it runs was, it says that a newer chaperone is installed and how to restart (#557).
 
 What each of its actions is as a command (#510):
