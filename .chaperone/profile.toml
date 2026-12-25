@@ -79,8 +79,7 @@ tests = ["crates/*/tests/**"]
 # low, neither is medium, and `.github/workflows/**`, `.chaperone/**` and a weakened test are
 # high whatever this says. `orchestrator` is the highest tier an orchestrator may merge or waive
 # (low without it). Above it, it merges only a commit the owner approved (`chaperone approve`), and
-# waives nothing. The source files in `high` decide who may merge, what a gate refuses and what
-# tier a change has: one that is renamed or split has to be renamed here too (#556).
+# waives nothing. A source file in `high` that is renamed or split is renamed here too (#556).
 # `merge_page.rs` is there for `unread_reviews`, by which a merge is refused.
 [risk]
 low = [

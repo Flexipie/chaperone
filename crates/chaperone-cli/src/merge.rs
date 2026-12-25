@@ -1,5 +1,3 @@
-//! `chaperone merge`, who may run it or approve, and the risk tier `check run diff` gives a commit.
-
 use std::cell::RefCell;
 use std::ffi::OsStr;
 use std::io::IsTerminal;
@@ -20,15 +18,13 @@ use crate::cli::ActorArgs;
 use crate::output::{CliError, Outcome};
 use crate::work::one;
 
-/// Files that are high risk whatever the base profile's `[risk]` says.
+/// Whatever the base profile's `[risk]` says.
 const ALWAYS_HIGH: [&str; 2] = [".github/workflows/**", ".chaperone/**"];
-/// The test changes that make a commit at least medium risk; the rest, which weaken a test, high.
 const CHANGED_ONLY: [&str; 2] = ["assertion_changed", "snapshot_changed"];
 
-/// Set in the sessions lanes and orchestrators run in.
 pub const SESSION_MARKERS: [&str; 2] = ["CHAPERONE_WORK", "CHAPERONE_ORCHESTRATOR"];
 
-/// Set for the chaperone run over ssh: it asks no further machine.
+/// Set over ssh, which asks no further machine.
 pub const LOCAL: &str = "CHAPERONE_LOCAL";
 
 fn in_session(marker: &str) -> bool {
@@ -96,7 +92,6 @@ impl ActorArgs {
     }
 }
 
-/// `merge`: [`merge::merge`] of the lane's PR, then its `rating`.
 /// For an orchestrator the diff is measured first, so a `[risk]` the base
 /// changed since the lane was verified holds; the same one replays.
 #[allow(clippy::too_many_arguments)]
@@ -194,9 +189,7 @@ pub fn merge(
     one(out)
 }
 
-/// The tier of a commit that changes `files` and does `changes` to tests
-/// its base had, by the base profile's `[risk]`. High wins over low; a
-/// commit is low only when every file it changes is.
+/// Judged by the base profile's `[risk]`, not the commit's own.
 pub(crate) fn risk(files: &[ChangedFile], changes: &[Value], rules: Option<&RiskRules>) -> Risk {
     let (low, high) = rules.map_or((&[][..], &[][..]), |r| (&r.low, &r.high));
     let is = |f: &ChangedFile, globs: &[String]| globs.iter().any(|g| glob(g, &f.path));

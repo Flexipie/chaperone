@@ -1,4 +1,4 @@
-//! `chaperone check`, `verify`, `pr open`, `reviews`, `jobs`, `usage`, `attention` and `finding`. `reviews record` runs
+//! `reviews record` runs
 //! `daisy-cli reviews get`, before the
 //! write opens its transaction. `check run` reads git in the lane's
 //! worktree, and runs tests and the review's and the verdict's sessions in
