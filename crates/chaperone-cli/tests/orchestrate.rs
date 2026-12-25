@@ -1728,4 +1728,12 @@ fn a_lane_passed_to_the_owner_is_to_judge_again_once_they_approve_it() {
     let again = s.judge();
     assert!(again.len() == 1 && again[0] != ours, "{again:?}");
     assert!(again[0].ends_with(":approved"), "{again:?}");
+    let sql = "UPDATE events SET at = ?1 WHERE kind = 'merge.approved'";
+    s.db().execute(sql, [long_ago]).unwrap();
+    let sql = "UPDATE orchestrators SET woken_at = ?1";
+    s.db().execute(sql, [long_ago]).unwrap();
+    assert!(
+        !s.inbox().contains("not woken"),
+        "it was handed off just now"
+    );
 }

@@ -195,7 +195,11 @@ fn read(ledger: &Ledger, repo: &str, others: &Others) -> Result<Brief, CliError>
             let waits = orders.iter().any(|o| o.then.0 == w.id);
             let mut since = w.updated_at.clone();
             if approved && let Some(pr) = pr {
-                since = ledger.merge_approved_at(w.id, pr, handed)?.unwrap_or(since);
+                since = since.max(
+                    ledger
+                        .merge_approved_at(w.id, pr, handed)?
+                        .unwrap_or_default(),
+                );
             }
             while !waits && let Some(released) = ledger.orchestrator_released(&id)? {
                 id += ":again";
