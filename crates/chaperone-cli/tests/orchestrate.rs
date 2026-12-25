@@ -534,6 +534,7 @@ fn an_item_is_released_with_its_plan_and_a_new_session_finds_a_half_made_one() {
     s.ok("owner", &["answer", &id, "No, CSV first"]);
     assert_eq!(s.judge(), [format!("replan:{id}")]);
     assert_eq!(approve["data"]["work_id"], 1, "both are on one work item");
+    assert_eq!(s.ok("owner", &["work", "get", "1"])["spec_id"], 1);
 
     let done = s.db().execute("UPDATE lanes SET status = 'done'", []);
     assert_eq!(done.unwrap(), 1);

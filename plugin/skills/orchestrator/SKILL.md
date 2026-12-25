@@ -96,14 +96,17 @@ No lane starts on the item until you release it. The ledger has what an earlier 
 
 Each part ships and can be checked alone, and together they are the issue's done-when, no more and no less. That needs no
 question. Ask first (step 3, on the issue's key) only when the split changes what is built, or when the issue's line says the
-owner approves its plan: then the approval names the parts, and you go on after their yes.
+owner approves its plan: then the approval names the parts. Until the answer comes do not release the issue, whatever step 4
+says: released, it starts whole on their yes. It stays under "To judge"; once they said yes, go on here.
 
 1. Keep the issue's own section, with the split in it. For each part, in order: file an issue in the same tracker (`gh issue
    create` for GitHub), titled for what the part ships, its body the part's done-when and `Part <i> of <n> of <key>`; then at once add
    its section (`## slice <n>: <title>  (<part's key>)`, with an estimate of its own) with `spec update`. A part that has a section is filed already: never file it twice.
 2. Queue them in order: `chaperone queue add <part> --repo <repo>`, with the `--label`, `--agent` and `--after` the issue has in
-   `chaperone queue list`, and each later part with `--after <the part before it>`. An item there that waits for the issue: `queue
-   remove` it and add it again `--after` the last part.
+   `chaperone queue list`, and each later part with `--after <the part before it>`. An item there that waits
+   for the issue would now wait for good. Never queue it again yourself, that drops the owner's `--approve` or `--direct`: once it has a
+   plan, ask the owner on its key to run `chaperone queue remove <item>` and `chaperone queue add <item> --after <the last part>`,
+   with the flags they gave it.
 3. `chaperone queue remove <key>`: the parts replace it. It stays open in the tracker, for the owner to close.
 4. The parts are now yours to judge as `queued:` lines, planned already: ask on a part's key what is still open (step 3), then
    release each (step 4).

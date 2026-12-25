@@ -842,7 +842,8 @@ pub fn work_for(ledger: &Ledger, actor: &Actor, key: &str) -> Result<i64, CliErr
         reference: key.into(),
     })?;
     let key = &item.key;
-    let title = ledger.spec_slice(None, key, None)??.section.title;
+    let plan = ledger.spec_slice(None, key, None)??;
+    let title = plan.section.title;
     let known = queue
         .repos
         .get(&item.repo.to_lowercase())
@@ -864,6 +865,7 @@ pub fn work_for(ledger: &Ledger, actor: &Actor, key: &str) -> Result<i64, CliErr
         title,
         source: Some(source.into()),
         source_id: Some(key.clone()),
+        spec: Some(plan.spec_id.to_string()),
         repo: Some(item.repo.clone()),
         idempotency_key: Some(format!("lane:{key}")),
         kind: kind.into(),
