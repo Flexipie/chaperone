@@ -1,7 +1,7 @@
 //! `stats`: R11's lane and cohort numbers, read from the log (ROADMAP item
-//! 7, R11 "First five"). Nothing is stored: one statement reads the
-//! cohort's events in lane order, one more per lane its spec at the claim, and
-//! every number is folded from them.
+//! 7, R11 "First five"). Nothing is stored: every number is folded from one
+//! statement over the cohort's events, in lane order, and one query per lane
+//! for its spec as it stood at the claim.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
