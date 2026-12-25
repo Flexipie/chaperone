@@ -77,6 +77,9 @@ kinds! {
     OrchestratorWoken => "orchestrator.woken",
     OrchestratorEnded => "orchestrator.ended",
     OrchestratorDecided => "orchestrator.decided",
+    OrchestratorPrompted => "orchestrator.prompted",
+    OrchestratorOutgrown => "orchestrator.outgrown",
+    OrchestratorSummarized => "orchestrator.summarized",
 }
 
 impl EventKind {

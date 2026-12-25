@@ -1172,8 +1172,37 @@ fn a_repo_that_goes_back_up_keeps_its_cap_and_context() {
         level(&ledger, "o/r", lower, None);
         level(&ledger, "o/r", Level::Auto, None);
         assert_eq!(ledger.queue().unwrap().repos["o/r"].ready_cap, 1);
-        assert_eq!(ledger.orchestrators().unwrap()[0].max_context, 7);
+        assert_eq!(ledger.context_limit("o/r").unwrap(), 7);
     }
+}
+
+#[test]
+fn a_chat_and_its_summary_are_the_holders_events_and_fold_into_nothing() {
+    let (_dir, path, ledger, session) = planned_repo();
+    let who = |session: &str| Actor {
+        session: Some(session.into()),
+        ..agent("orchestrator")
+    };
+    let holder = who(&session);
+    let chat = || ledger.orchestrator_chat(&session).unwrap();
+    assert!(!chat().live && !chat().summarized && chat().outgrown_at.is_none());
+    ledger
+        .orchestrator_prompted(&holder, "o/p")
+        .unwrap()
+        .unwrap();
+    ledger
+        .orchestrator_outgrown(&holder, "o/p")
+        .unwrap()
+        .unwrap();
+    assert!(chat().live && chat().outgrown_at.is_some());
+    let summarize = |who: &Actor, text: &str| ledger.orchestrator_summarize(who, "o/p", text);
+    for (who, text) in [(&holder, " "), (&who("another"), "s")] {
+        assert!(summarize(who, text).unwrap().is_err());
+    }
+    assert!(!chat().summarized);
+    summarize(&holder, "s").unwrap().unwrap();
+    assert!(chat().summarized);
+    assert_consistent(&path);
 }
 
 #[test]

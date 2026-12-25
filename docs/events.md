@@ -408,10 +408,13 @@ the item as it was queued then. The write refuses it from an orchestrator.
 
 | Kind | Command | Payload |
 | --- | --- | --- |
-| `orchestrator.switched` | `queue level`, `orchestrate --max-context`, `queue run` and `draft --start` (for a repo at `auto` that lacks one) | `repo`, `on`; when on also `path` (its checkout) and `max_context` (tokens) |
+| `orchestrator.switched` | `queue level`, `orchestrate --max-context`, `queue run` and `draft --start` (for a repo at `auto` that lacks one) | `repo`, `on`; when on also `path` (its checkout) `max_context` (tokens) and, since #578, `default_context` (what `max_context` is when the owner passes none, in the binary that wrote it) |
 | `orchestrator.started` | `orchestrate`, `queue run`, `wake-orchestrator`, `draft --start` | `repo`, `session` (the new one), `replaces` (the session that held the lease, or null), `why` |
 | `orchestrator.woken` | `orchestrate`, `queue run`, `wake-orchestrator`, `draft --start` | `repo`, `session`, `told` (the ids open when it was prompted) |
 | `orchestrator.ended` | `orchestrate`, `queue run`, `wake-orchestrator`, `hook stop`, `hook stop-failure` | `repo`, `session`, `why` (the repo has no work, or the context passed `max_context`) |
+| `orchestrator.prompted` | `hook prompt` | `repo`, `session`: the owner typed into it. When, never what (#578) |
+| `orchestrator.outgrown` | `hook stop`, `hook stop-failure` | `repo`, `session`: a turn ended past `max_context`, and the session stayed for the chat it was in (#578) |
+| `orchestrator.summarized` | `summarize` | `repo`, `session`, `summary` (what it tells the repo's next session of its chat with the owner: at most 4000 characters, several lines) (#578) |
 | `orchestrator.decided` | `decide` | `repo`, `session`, `about` (the id `brief` shows), `why`, `order` (the queued keys put first, or empty), and since #542 `start_after` (the keys a queued item starts after), `merge_before` and `merge_after` (the work ids whose PRs merge after and before the ready lane's); each may be empty |
 
 A repo's level (#548) is these two switches read together: `auto` when its `queue.switched` is on, else `watch` when its
@@ -428,6 +431,12 @@ added to the item's `after_json`; the write refuses a key that is neither queued
 was not cancelled, and a circle. `merge_before` and `merge_after` fold into nothing: an order is read from the events of the
 open lanes, the newest decision on a pair of lanes counts, and it ends when either is merged, done
 or cancelled. The write refuses one that would have a lane merge before itself.
+
+A `max_context` equal to its event's `default_context` was not passed by the owner, and the limit is then the binary's own default
+(500,000). An event with no `default_context` is from when that was 150,000, so 150,000 there counts as not passed.
+`orchestrator.prompted`, `orchestrator.outgrown` and `orchestrator.summarized` fold into nothing. They are keyed
+`<kind>:<session>:<time>` and read by that key. For a summary the time is that of the session's newest `orchestrator.prompted`, or
+nothing, so there is one until the owner types again. An older binary that rebuilds a ledger with them fails, as on any new kind.
 
 ### Usage
 

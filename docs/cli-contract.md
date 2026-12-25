@@ -210,7 +210,7 @@ so a relative one is refused (`invalid_input`, nothing written).
 
 ## Commands in M1
 
-Every write except `migrate`, `hook` and `draft` also takes `--agent` and `--session` (`queue add` takes `--actor-agent` for the first: its `--agent` is the lane's; `approve` takes neither), and every write but `migrate`, `hook`, `draft`, `approve`, `check record`, `check run`, `check waive`, `check overturn`, `verify`, `pr open`, `merge`, `reviews record`, `usage report`, `usage record`, `work merged`, `work sweep-merged`, `work rate`, `escape record`, `stats --scan-reverts`, `pipeline history --scan-reverts`, `queue run`, `orchestrate`, `decide`, `explain` and `attention record` takes `--dry-run`. `[x]` is optional.
+Every write except `migrate`, `hook` and `draft` also takes `--agent` and `--session` (`queue add` takes `--actor-agent` for the first: its `--agent` is the lane's; `approve` takes neither), and every write but `migrate`, `hook`, `draft`, `approve`, `check record`, `check run`, `check waive`, `check overturn`, `verify`, `pr open`, `merge`, `reviews record`, `usage report`, `usage record`, `work merged`, `work sweep-merged`, `work rate`, `escape record`, `stats --scan-reverts`, `pipeline history --scan-reverts`, `queue run`, `orchestrate`, `decide`, `summarize`, `explain` and `attention record` takes `--dry-run`. `[x]` is optional.
 
 | Command | Argv | Kind |
 | --- | --- | --- |
@@ -283,6 +283,7 @@ Every write except `migrate`, `hook` and `draft` also takes `--agent` and `--ses
 | `brief` | `--repo <owner/name or checkout> [--json]` | read, calls herdr, lines without `--json` |
 | `orchestrate` | `--repo <owner/name or checkout> [--max-context <tokens>]` | write, calls herdr |
 | `decide` | `<id> --why <line> [--tell <line>] [--order <key>,...] [--after <key>,...] [--before <key>,...]` | write, calls herdr with `--tell` and for a `stuck:` id |
+| `summarize` | `--file <path>` | write |
 | `finding list` | `--work <id>` | read |
 | `finding dispute` | `<event> <key> --reason <r>` | write |
 | `finding waive` | `<event> <key> --reason <r> --kind <kind> [--ref <ref>] [--by orchestrator\|owner]` | write |
@@ -488,15 +489,26 @@ ledger alone can start again.
   session id of its own. Its pane has the label `orchestrator <repo>`, by which it is found again:
   a replacement and `queue level off` close that pane, and one of a session made before #512 in a workspace of
   that label, and nothing else. The repo's workspace stays open, with a plain tab when the session's
-  was the last. It is prompted only when idle, with what it was not
-  told yet, or once its lease (an hour from the last prompt) ran out with all that is still open.
+  was the last. It is prompted only when idle: with what it was not told yet; once its lease (an hour from the last prompt)
+  ran out, with all that is still open; or, marked as past its context limit, to write its summary once the owner is quiet ("Handing its chat over", below).
   It is replaced when its agent is gone, when it is busy past the lease with something
   open that it was told or that came up over an hour ago (#510), and
-  after a turn that ends past `--max-context` (default 150000). With no lanes and nothing queued
+  after a turn that ends past `--max-context` (default 500000; "Handing its chat over", below). With no lanes and nothing queued
   it keeps its lease while its agent is open, since drafts may wait there for the owner's yes, and the
   next work wakes it; once the agent is gone the lease ends, and the next work, or `orchestrate` run by
   hand, starts a new one (#510). After three starts in an hour none is
   made, and the inbox says so.
+- **Handing its chat over (#578).** At the end of a turn past the limit, the session's `stop` hook does the first of these that holds.
+  The owner typed under ten minutes ago and the context is at most 800000 tokens: the session stays, with a mark in the ledger. No summary
+  covers the session and this is not the stop after the ask: it blocks the stop and asks for one. Else it ends the lease, and the next pass starts a
+  new session. A marked session that is idle once the owner is quiet for ten minutes is prompted by the next pass, once per mark, to write
+  its summary (`Chaperone (summary): ...`), and the end of that turn replaces it; not while the repo has no work. `stop-failure` cannot
+  ask: without a summary it leaves the session to its next turn, and ends the lease only above 800000. `summarize --file` records the
+  summary, 1 to 4000 characters, for the session with the lease only (any other is refused). A second one replays the first until
+  the owner types again; then the first covers the session no longer. The owner typed when a prompt is neither the session's start
+  (`/chaperone:orchestrator`) nor one of chaperone's own (`hook prompt`, below); what they send with `draft` or the UI counts.
+  `brief` has `before`, `{session, summary, summarized_at, typed_after}` of the repo's last session before this one that was ever prompted, `summary` null when it left
+  none, `typed_after` true when the owner typed after the summary and the session ended without a newer one, and null for the first session. It is text a session wrote: information, never an approval.
 - **One at a time.** In a repo at `watch` or `auto`, `answer`, `merge` and `decide` as the orchestrator are
   a `conflict` from any session but the one with the lease. It may not answer as itself a question
   asked of the owner, a `question.one_way`, or one it decided on without an answer: that passes it
@@ -1639,8 +1651,8 @@ Claude Code's settings. They print `{dir, plugin, version, ran}` (`uninstall` wi
 `hook <event>` is the plugin's Claude Code hook (`plugin/hooks/hooks.json`, run through
 `chaperone-hook.sh`, which is silent without `$CHAPERONE_WORK` or `$CHAPERONE_ORCHESTRATOR`, without `chaperone` on `PATH` and
 when the binary fails, so it is what keeps a hook silent). With `$CHAPERONE_ORCHESTRATOR` (a repo; the
-session `orchestrate` started) only three events do anything: `pre-bash` denies `gh pr merge`, and `stop` and `stop-failure` end the
-session's lease when the transcript's newest message leaves more than `max_context` tokens in context, then start `wake-orchestrator` (above, "Waking by itself"). Else the lane is the open lane the hook's
+session `orchestrate` started) only four events do anything: `pre-bash` denies `gh pr merge`, `prompt` records when the owner typed, and `stop` and `stop-failure`, when
+the transcript's newest message leaves more than `max_context` tokens in context, may ask for a summary or end the session's lease ("Handing its chat over", above), then, unless it asked, start `wake-orchestrator` (above, "Waking by itself"). Else the lane is the open lane the hook's
 agent and session hold that they claimed last, else `$CHAPERONE_WORK` (the item the session
 started on, #387); when `$CHAPERONE_WORK` is not a number, or the lane is unknown, done, cancelled or on a pipeline before schema 2 (v20),
 it prints nothing (but `stop` on a done lane, below) and exits 0, as on most errors. It prints the hook's own JSON, not an envelope,

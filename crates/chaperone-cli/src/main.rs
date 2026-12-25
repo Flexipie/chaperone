@@ -285,6 +285,9 @@ fn run(cli: Cli, text: bool, meta: &mut Meta) -> Result<Outcome, CliError> {
             let sides = (&after[..], &before[..]);
             orchestrate::decide(&ledger, &about, &why, tell, order, sides, &actor)
         }
+        Cmd::Summarize { file, actor } => {
+            orchestrate::summarize(&Ledger::open(&path)?, &file, &actor)
+        }
         Cmd::Escape(cmd) => checks::escape(&Ledger::open(&path)?, cmd),
         Cmd::Finding(cmd) => checks::finding(&Ledger::open(&path)?, cmd, meta),
         Cmd::Evidence(EvidenceCmd::Show { reference }) => evidence::show(&path, &reference),

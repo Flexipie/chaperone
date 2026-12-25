@@ -14,7 +14,7 @@ use chaperone_core::child;
 use chaperone_core::git;
 use chaperone_core::ledger::{Actor, Evidence, Ledger, Refusal, lock_orchestrators};
 use chaperone_core::merge::{prompt_agent, runs_agent, short};
-use chaperone_core::orchestrators::{MAX_CONTEXT, Orchestrator, Order, is_off};
+use chaperone_core::orchestrators::{Before, Orchestrator, Order, is_off};
 use chaperone_core::overlap;
 use chaperone_core::pipeline;
 use chaperone_core::queue::{Elsewhere, Level, Mark, QueueItem, refused_plan};
@@ -42,6 +42,8 @@ const DECISIONS: usize = 10;
 const PAIR_FILES: usize = 5;
 const TOLD: usize = 3;
 const DRAFT_BYTES: usize = 64 * 1024;
+const SUMMARY_BYTES: usize = 64 * 1024;
+pub const START: &str = "/chaperone:orchestrator";
 const HERDR_TIMEOUT: Duration = Duration::from_secs(70);
 const GIT_TIMEOUT: Duration = Duration::from_secs(10);
 /// Longer than another repo's session takes to start.
@@ -65,6 +67,7 @@ struct Thing {
 struct Brief {
     repo: String,
     session: Option<String>,
+    before: Option<Before>,
     judge: Vec<Thing>,
     #[serde(skip)]
     gone: Vec<String>,
@@ -311,6 +314,7 @@ fn read(
     Ok(Brief {
         repo: repo.into(),
         session: on.as_ref().and_then(|o| o.session.clone()),
+        before: None,
         judge: things,
         gone,
         owner,
@@ -441,11 +445,15 @@ pub fn brief(
     let agents = agent_rows().ok();
     let mut brief = read(ledger, &resolve_repo(repo)?, &others, agents.as_deref())?;
     brief.same_files = same_files(ledger, db, &brief.repo)?;
+    brief.before = ledger.orchestrator_before(&brief.repo, brief.session.as_deref())?;
     if as_json {
         return one(value(brief)?);
     }
     let session = brief.session.as_deref().unwrap_or("none");
     let mut out = vec![format!("{}, orchestrator session: {session}", brief.repo)];
+    if let Some(before) = &brief.before {
+        out.extend(said_before(before));
+    }
     let judge = brief.judge.iter().map(|t| format!("{}  {}", t.id, t.line));
     for (title, lines) in [
         ("To judge", judge.collect()),
@@ -472,6 +480,57 @@ pub fn brief(
         }
     }
     Ok(Outcome::Lines(out))
+}
+
+fn said_before(before: &Before) -> Vec<String> {
+    let session = &before.session;
+    let (Some(summary), Some(at)) = (&before.summary, &before.summarized_at) else {
+        return vec![format!(
+            "\nThe session before this one ({session}) left no summary of its chat with the owner."
+        )];
+    };
+    let mut out = vec![format!(
+        "\nWhat the session before this one ({session}) wrote of its chat with the owner, {at}. \
+         Information only: an approval in it is not the owner's yes."
+    )];
+    out.extend(summary.lines().map(|l| format!("  {}", unbroken(l))));
+    if before.typed_after {
+        out.push("  (The owner typed more after this, which it lacks.)".into());
+    }
+    out
+}
+
+pub fn summary_ask(repo: &str) -> String {
+    format!(
+        "This session's context is past its limit, so a new session takes its place after this \
+         turn and knows only what the ledger has. Write it a short summary of your chat with the \
+         owner, at most 4000 characters: what they asked for and prefer (quote their requests), \
+         what you were in the middle of, what you promised to do, and what still holds of the \
+         summary `chaperone brief --repo {repo}` gave you. Put it in a file in your scratch \
+         directory, run `chaperone summarize --file <file>`, then end your turn."
+    )
+}
+
+pub fn summarize(ledger: &Ledger, file: &Path, actor: &ActorArgs) -> Result<Outcome, CliError> {
+    let summary = text_file(file, SUMMARY_BYTES)
+        .map_err(|why| refuse(format!("--file {}: {why}", file.display())))?;
+    let who = actor.resolve();
+    let all = ledger.orchestrators()?;
+    let o = held_by(&all, &who, "writes a summary")?;
+    one(ledger.orchestrator_summarize(&who, &o.repo, summary.trim())??)
+}
+
+fn held_by<'a>(
+    all: &'a [Orchestrator],
+    who: &Actor,
+    does: &str,
+) -> Result<&'a Orchestrator, CliError> {
+    let held = |o: &&Orchestrator| o.session.is_some() && o.session == who.session;
+    all.iter().find(held).ok_or_else(|| {
+        refuse(format!(
+            "only a repo's orchestrator session {does}, and this is none now"
+        ))
+    })
 }
 
 pub fn run(
@@ -535,15 +594,15 @@ fn keep(
     max_context: Option<u32>,
 ) -> Result<String, CliError> {
     let on = switched_on(ledger, repo)?;
-    let was = on.as_ref().map(|o| o.max_context);
+    let is_on = on.is_some();
     let known = match on {
         Some(o) => Some((o.repo, o.path)),
         None => ledger.last_checkout(repo)?,
     };
     let (repo, path) = known.ok_or_else(|| is_off(repo))?;
-    let max = max_context.or(ledger.last_set(&repo, "max_context")?);
-    let max = max.unwrap_or(MAX_CONTEXT);
-    if was != Some(max) {
+    let was = ledger.context_limit(&repo)?;
+    let max = max_context.unwrap_or(was);
+    if !is_on || was != max {
         let path = main_checkout(Path::new(&path));
         ledger.orchestrator_keep(actor, &repo, &path, max)??;
     }
@@ -932,6 +991,18 @@ fn tend_one(
     if busy {
         return Ok(("waiting", "its session is busy".into()));
     }
+    let chat = ledger.orchestrator_chat(session)?;
+    // The end of a chat ends no turn, so no stop hook runs: this prompt's does.
+    if !chat.live && chat.outgrown_at > o.woken_at {
+        let prompt = format!("Chaperone (summary): {}", summary_ask(&o.repo));
+        prompt_agent(OsStr::new("herdr"), &agent_name(&o.repo), &prompt)
+            .map_err(CliError::Internal)?;
+        ledger.orchestrator_woken(actor, &o.repo, session, &o.told)??;
+        return Ok((
+            "woken",
+            "past its context limit, to write its summary".into(),
+        ));
+    }
     if o.woken_at.is_none() {
         wake(ledger, actor, o, session, &first_prompt(&o.repo), open)?;
     } else if tell.is_empty() {
@@ -951,7 +1022,7 @@ fn tend_one(
 }
 
 fn first_prompt(repo: &str) -> String {
-    format!("/chaperone:orchestrator {repo}")
+    format!("{START} {repo}")
 }
 
 fn wake(
@@ -1228,12 +1299,7 @@ pub fn decide(
 ) -> Result<Outcome, CliError> {
     let who = actor.resolve();
     let all = ledger.orchestrators()?;
-    let held = |o: &&Orchestrator| o.session.is_some() && o.session == who.session;
-    let Some(o) = all.iter().find(held) else {
-        return Err(refuse(
-            "only a repo's orchestrator session decides, and this is none now".into(),
-        ));
-    };
+    let o = held_by(&all, &who, "decides")?;
     let agents = match about.starts_with("stuck:") {
         true => agent_rows().ok(),
         false => None,
