@@ -192,10 +192,14 @@ Ready is not a status (events.md, folded rows). `transition_ok(from, to)` is dai
 | `active` | `blocked`, `review`, `done`, `cancelled` |
 | `blocked` | `active`, `review`, `done`, `cancelled` |
 | `review` | `active`, `done`, `cancelled` |
-| `done`, `cancelled` | `queued` (reopen) |
+| `done`, `cancelled` | `queued` (reopen; never by a handoff) |
 
 `claim` moves `queued` to `claimed` and `release` moves it back. Moving to `blocked`
 needs `--blocker` or `--reason`.
+A handoff that would move an item out of `done` or `cancelled` is refused (`invalid_input`, nothing
+written, #552): it would open the item's old questions again, which a `lane.reopened` keeps closed.
+The error names `queue add <key>`, or says that follow-up work needs a new issue where the queue
+would refuse it too.
 `claim --worktree` takes an absolute path: every reader of `worktree_path` (`check run`,
 `verify`, `pr open`, the hooks) would resolve a relative one against its own directory,
 so a relative one is refused (`invalid_input`, nothing written).

@@ -55,6 +55,17 @@ fn claim(ledger: &Ledger, id: i64) {
     claimed.unwrap().unwrap();
 }
 
+fn handed_back(ledger: &Ledger, id: i64) -> Result<(), String> {
+    let queued = HandoffInput {
+        summary: "s".into(),
+        status: Some("queued".into()),
+        next_action: Some("n".into()),
+        ..HandoffInput::default()
+    };
+    let handed = ledger.work_handoff(&actor("w"), id, &queued, None, None, false);
+    handed.unwrap().map(drop).map_err(|r| r.to_string())
+}
+
 fn merge(ledger: &Ledger, id: i64, pr: &str) {
     let opened = UpdateInput {
         pr_ref: Some(pr.into()),
@@ -599,6 +610,11 @@ fn a_finished_issue_is_not_queued_or_opened_again() {
                 .to_string()
                 .ends_with("needs a new issue")
         );
+        assert!(
+            handed_back(&ledger, work)
+                .unwrap_err()
+                .ends_with(&why(what))
+        );
     };
     again("is merged");
     assert_eq!(status(), "cancelled");
@@ -629,6 +645,7 @@ fn a_cancelled_lane_that_was_reviewed_is_not_queued_or_opened_again() {
         let ended = ledger.work_cancel(&actor("w"), work, None, None, None, false);
         ended.unwrap().unwrap();
 
+        let handed = handed_back(&ledger, work).unwrap_err();
         let added = add(&ledger, "o/p#1", &[]);
         let reopened = ledger.queue_reopen(&actor("q"), "o/p#1").unwrap();
         let status = ledger.work_get(work, common::AT).unwrap().unwrap().status;
@@ -643,6 +660,7 @@ fn a_cancelled_lane_that_was_reviewed_is_not_queued_or_opened_again() {
         );
         assert_eq!(added.unwrap_err().to_string(), why, "{check}");
         assert_eq!(reopened.unwrap_err().to_string(), why, "{check}");
+        assert!(handed.ends_with(&why), "{check}: {handed}");
         assert_eq!(status, "cancelled", "{check}");
     }
 }
@@ -694,6 +712,49 @@ fn a_cancelled_item_opens_again_with_its_old_questions_closed() {
     let new = ask(&ledger, work, "question.scope", "Both screens?");
     assert_ne!(new, old, "the same words are a new question");
     assert_eq!(ledger.questions(None).unwrap()[0].id, new);
+}
+
+#[test]
+fn a_handoff_cannot_open_a_cancelled_item_again() {
+    let (_dir, path, ledger, _) = planned_repo();
+    let work = work_item(&ledger);
+    ask(&ledger, work, "question.scope", "Both screens?");
+    let removed = ledger.queue_remove(&actor("q"), "o/p#1", false);
+    removed.unwrap().unwrap();
+    let why = handed_back(&ledger, work).unwrap_err();
+    assert!(why.contains("`chaperone queue add o/p#1`"), "{why}");
+    let status = || ledger.work_get(work, common::AT).unwrap().unwrap().status;
+    assert_eq!(status(), "cancelled");
+    assert!(ledger.work_handoffs(work).unwrap().is_empty());
+    assert!(ledger.questions(None).unwrap().is_empty());
+
+    add(&ledger, "o/p#1", &[]).unwrap();
+    ledger.queue_reopen(&actor("q"), "o/p#1").unwrap().unwrap();
+    assert_eq!(status(), "queued");
+    assert!(ledger.questions(None).unwrap().is_empty());
+
+    for (key, repo, says) in [
+        (None, None, "needs a new issue"),
+        (Some("CORE-1"), Some("o/p"), "add CORE-1 --repo o/p`"),
+        (Some("CORE-2"), None, "add CORE-2 --repo <owner/name>`"),
+    ] {
+        let input = CreateInput {
+            title: "t".into(),
+            source: key.map(|_| "linear".into()),
+            source_id: key.map(String::from),
+            repo: repo.map(String::from),
+            kind: "code".into(),
+            pr_flow: "pr".into(),
+            ..CreateInput::default()
+        };
+        let made = ledger.work_create(&actor("q"), &input, None, false);
+        let id = made.unwrap().unwrap().id;
+        let ended = ledger.work_cancel(&actor("w"), id, None, None, None, false);
+        ended.unwrap().unwrap();
+        let why = handed_back(&ledger, id).unwrap_err();
+        assert!(why.ends_with(says), "{why}");
+    }
+    assert_consistent(&path);
 }
 
 #[test]
