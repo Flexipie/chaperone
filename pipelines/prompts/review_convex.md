@@ -18,6 +18,7 @@ lines are the before.
    `convex/`) for its words on bandwidth, documents or bytes read, limits and cost. Read those that bear on what
    you listed and judge by them; where one is stricter than this text, it wins. Of one this change
    edits, follow what it said before.
+   Grep them too for a copy of the database kept outside Convex (copy, replica, mirror, export).
 3. Read each listed function whole, with its callers and the helpers and indexes it reaches. Cost sits in
    the callers: a cheap function in a loop, on a hot table or on every screen is not cheap.
 
@@ -53,6 +54,17 @@ not show how large something grows and that decides the answer, raise a `questio
 
 `numbers` is `measured` only when the smoke shows documents or bytes read before and after for that
 function on the same data; else `estimate`, and `before` and `after` say what they are worked out from.
+
+## A copy of the database outside Convex
+
+Only when one of those documents says the team keeps such a copy, on a server of its own (a cache or a
+table inside Convex is none): for each heavy read the change adds or alters (a report, a total over a
+long period, a backfill, a cron's scan), ask whether it could run on the copy, with only the result written
+back to Convex. Go by what the document says of how fresh the copy is and what may use it. Where it
+could, raise an `improvement` of its own that names the document and the line. Never for a read that
+needs current data, must run inside a transaction (a check before a write), decides money or
+permissions, or that a screen subscribes to. The copy changes no `result`: it makes no read `worse`, and
+one that is `worse` without it still is. With no such document, say nothing of a copy.
 
 ## Findings
 

@@ -24,14 +24,14 @@ use sha2::{Digest, Sha256};
 use crate::backend::{self, Cost};
 use crate::checks::{
     BODY_CHARS, FindingMove, NON_BLOCKING_SEVERITIES, NOTE_CHARS, PLAN_FINDINGS, Recorded,
-    RunInput, blocking, findings_where,
+    RunInput, blocking, findings_where, line_break,
 };
 use crate::git::ChangedFile;
 use crate::ledger::{
     Actor, Checked, Evidence, Finding, Findings, Ledger, LedgerError, Payload, Refusal, owner_held,
 };
 use crate::pipeline::{Check, Cli, Pipeline, Runner};
-use crate::runner::{Agent, Answer, Ask, CodexAsk, Run, RunError};
+use crate::runner::{self, Agent, Answer, Ask, CodexAsk, Run, RunError};
 use crate::usage;
 use crate::work::WorkItem;
 
@@ -836,8 +836,8 @@ pub struct Lens<T = Vec<Finding>> {
     pub cost: Option<Cost>,
     /// The session's time, its fallback's included.
     pub elapsed_ms: u64,
-    /// The account a Claude run of it spent on.
-    pub claude_account: Option<String>,
+    pub account: Option<String>,
+    pub tried: Vec<Tried>,
 }
 
 /// A runner whose CLI could not start, exited non-zero or reported a failed
@@ -850,7 +850,21 @@ pub struct Fallback {
     pub error: String,
     pub answer_ref: String,
     pub run: Option<Run>,
+    pub account: Option<String>,
 }
+
+/// A session a Claude account could not finish: it was used up.
+#[derive(Debug)]
+pub struct Tried {
+    pub account: Option<String>,
+    pub model: Option<String>,
+    pub error: String,
+    pub answer_ref: String,
+    pub run: Run,
+}
+
+pub const USED_UP: &str = "every listed Claude account is used up";
+const OWN_LOGIN: &str = "the login chaperone was started with";
 
 /// Why a session gave no answer: the error, whether its engine is down
 /// (another may answer: never on a timeout or an answer it could not
@@ -859,6 +873,33 @@ struct Down {
     why: String,
     engine: bool,
     run: Option<Run>,
+}
+
+impl From<RunError> for Down {
+    fn from(e: RunError) -> Down {
+        Down {
+            why: e.to_string(),
+            engine: matches!(
+                e,
+                RunError::Spawn(_)
+                    | RunError::Exit { .. }
+                    | RunError::Failed { .. }
+                    | RunError::UsedUp { .. }
+            ),
+            run: match e {
+                RunError::Failed { run, .. } | RunError::UsedUp { run, .. } => Some(*run),
+                _ => None,
+            },
+        }
+    }
+}
+
+struct Asked {
+    bin: String,
+    version: String,
+    account: Option<String>,
+    tried: Vec<Tried>,
+    answer: Result<Answer, Down>,
 }
 
 pub struct Review {
@@ -994,9 +1035,17 @@ pub(crate) fn one<T>(
     parse: impl FnOnce(Value) -> Result<T, String>,
 ) -> io::Result<Lens<T>> {
     let started = Instant::now();
-    let first = ask(p.runner, agents, dir, &prompt, schema);
-    let (name, r, (bin, version, answer), fallback) = match (p.fallback, first) {
-        (Some((name, f)), (_, _, Err(down))) if down.engine => {
+    let mut first = ask(p.runner, agents, dir, &prompt, schema);
+    let mut tried = std::mem::take(&mut first.tried);
+    let (name, r, mut asked, fallback) = match (p.fallback, first) {
+        (
+            Some((name, f)),
+            Asked {
+                answer: Err(down),
+                account,
+                ..
+            },
+        ) if down.engine => {
             let raw = down.run.as_ref().map_or("", |r| r.raw.as_str());
             let fallback = Fallback {
                 runner: p.check.runner.clone(),
@@ -1005,38 +1054,44 @@ pub(crate) fn one<T>(
                 error: down.why,
                 answer_ref: store.put(raw)?.hash,
                 run: down.run,
+                account,
             };
             let asked = ask(f, agents, dir, &prompt, schema);
             (name, f, asked, Some(fallback))
         }
         (_, first) => (p.check.runner.as_str(), p.runner, first, None),
     };
-    let (outcome, run) = match answer {
+    tried.append(&mut asked.tried);
+    for t in &mut tried {
+        t.answer_ref = store.put(&t.run.raw)?.hash;
+    }
+    let (outcome, run) = match asked.answer {
         Ok(a) => (parse(a.output), Some(a.run)),
         Err(down) => (Err(down.why), down.run),
     };
     let elapsed_ms = started.elapsed().as_millis() as u64;
     let raw = run.as_ref().map_or("", |r| r.raw.as_str());
-    let (asked, answered) = (store.put(&prompt)?, store.put(raw)?);
+    let (given, answered) = (store.put(&prompt)?, store.put(raw)?);
     Ok(Lens {
         lens: p.lens.to_string(),
         cli: r.cli,
-        bin,
-        version,
+        bin: asked.bin,
+        version: asked.version,
         runner: name.to_string(),
         model: r.model.clone(),
         effort: r.effort.clone(),
         prompt_sha256: p.check.prompt_sha256.clone(),
-        prompt_ref: asked.hash,
+        prompt_ref: given.hash,
         answer_ref: answered.hash,
-        evidence_truncated: asked.truncated || answered.truncated,
+        evidence_truncated: given.truncated || answered.truncated,
         outcome,
         run,
         fallback,
         read_outside_diff: None,
         cost: None,
         elapsed_ms,
-        claude_account: agents.claude.ok().and_then(|a| a.account.clone()),
+        account: asked.account,
+        tried,
     })
 }
 
@@ -1057,33 +1112,90 @@ fn outside_diff(read: &BTreeSet<String>, dir: &Path, files: &[ChangedFile]) -> u
         .count()
 }
 
-/// Runner `r`'s session on `prompt`: the agent's path and version, and its
-/// answer or why none.
-fn ask(
-    r: &Runner,
-    agents: &Agents<'_>,
-    dir: &Path,
-    prompt: &str,
-    schema: &Value,
-) -> (String, String, Result<Answer, Down>) {
-    let deadline = Instant::now() + Duration::from_secs(r.timeout_secs as u64);
-    let model = r.model.as_deref();
+/// Asks each Claude account in turn: one used up is asked the same prompt anew
+/// on the next.
+fn ask(r: &Runner, agents: &Agents<'_>, dir: &Path, prompt: &str, schema: &Value) -> Asked {
     let agent = match r.cli {
         Cli::Claude => agents.claude,
         Cli::Codex => agents.codex,
     };
-    let (bin, version) = agent.map_or_else(
-        |_| Default::default(),
-        |a| (a.bin.display().to_string(), a.version.clone()),
-    );
-    let agent = match agent {
+    let first = match agent {
         Ok(agent) => agent,
         Err(why) => {
             let (why, engine, run) = (why.to_string(), true, None);
-            return (bin, version, Err(Down { why, engine, run }));
+            return Asked {
+                bin: String::new(),
+                version: String::new(),
+                account: None,
+                tried: Vec::new(),
+                answer: Err(Down { why, engine, run }),
+            };
         }
     };
-    let answer = match r.cli {
+    let (mut agent, mut version) = (first, first.version.clone());
+    let (mut next, mut tried) = (first.next.iter(), Vec::new());
+    let answer = loop {
+        let (said, mut run) = match session(r, agent, dir, prompt, schema) {
+            Err(RunError::UsedUp { said, run, .. }) if !first.next.is_empty() => (said, run),
+            other => break other.map_err(Down::from),
+        };
+        // Its usage is counted by its session id.
+        run.session_id.get_or_insert_with(runner::unique);
+        let Some(other) = next.next() else {
+            let names = tried.iter().map(|t: &Tried| &t.account);
+            let names = names.chain([&agent.account]);
+            let names: Vec<_> = names.map(|a| a.as_deref().unwrap_or(OWN_LOGIN)).collect();
+            break Err(Down {
+                why: format!(
+                    "{USED_UP} ({}); the last one said: {}",
+                    names.join(", "),
+                    said.replace(line_break, " ")
+                ),
+                engine: true,
+                run: Some(*run),
+            });
+        };
+        tried.push(Tried {
+            account: agent.account.clone(),
+            model: r.model.clone(),
+            error: said,
+            answer_ref: String::new(),
+            run: *run,
+        });
+        agent = other;
+        version = match agent.ask_version(deadline(r)) {
+            Ok(version) => version,
+            Err(e) => {
+                version = String::new();
+                let mut down = Down::from(e);
+                let name = agent.account.as_deref().unwrap_or(OWN_LOGIN);
+                down.why = format!("Claude account {name} did not start: {}", down.why);
+                break Err(down);
+            }
+        };
+    };
+    Asked {
+        bin: agent.shown.clone(),
+        version,
+        account: agent.account.clone(),
+        tried,
+        answer,
+    }
+}
+
+fn deadline(r: &Runner) -> Instant {
+    Instant::now() + Duration::from_secs(r.timeout_secs as u64)
+}
+
+fn session(
+    r: &Runner,
+    agent: &Agent,
+    dir: &Path,
+    prompt: &str,
+    schema: &Value,
+) -> Result<Answer, RunError> {
+    let model = r.model.as_deref();
+    match r.cli {
         Cli::Claude => {
             let tools: Vec<&str> = r.tools.iter().map(String::as_str).collect();
             let ask = Ask {
@@ -1096,7 +1208,7 @@ fn ask(
                 dir,
                 max_tokens: r.max_tokens.unwrap_or_default().unsigned_abs(),
             };
-            agent.claude(&ask, deadline)
+            agent.claude(&ask, deadline(r))
         }
         Cli::Codex => {
             let ask = CodexAsk {
@@ -1105,21 +1217,9 @@ fn ask(
                 model,
                 dir,
             };
-            agent.codex(&ask, deadline)
+            agent.codex(&ask, deadline(r))
         }
-    };
-    let answer = answer.map_err(|e| Down {
-        why: e.to_string(),
-        engine: matches!(
-            e,
-            RunError::Spawn(_) | RunError::Exit { .. } | RunError::Failed { .. }
-        ),
-        run: match e {
-            RunError::Failed { run, .. } => Some(*run),
-            _ => None,
-        },
-    });
-    (bin, version, answer)
+    }
 }
 
 impl<T> Lens<Vec<T>> {
@@ -1133,6 +1233,16 @@ impl<T> Lens<Vec<T>> {
 }
 
 impl<T> Lens<T> {
+    pub fn runs(&self) -> impl Iterator<Item = (Cli, &Option<String>, &Option<String>, &Run)> {
+        let tried = self.tried.iter();
+        let tried = tried.map(|t| (Cli::Claude, &t.model, &t.account, &t.run));
+        let first = self.fallback.as_ref();
+        let first = first.and_then(|f| Some((f.cli, &f.model, &f.account, f.run.as_ref()?)));
+        let last = self.run.as_ref();
+        let last = last.map(|run| (self.cli, &self.model, &self.account, run));
+        tried.chain(first).chain(last)
+    }
+
     /// What ran and what it was given and answered, whatever the answer.
     pub fn session(&self) -> Value {
         let mut row = json!({
@@ -1157,6 +1267,13 @@ impl<T> Lens<T> {
             row["fallback_error"] = json!(cut(&f.error, NOTE_CHARS));
             row["fallback_answer_ref"] = json!(f.answer_ref);
         }
+        if !self.tried.is_empty() {
+            let tried = self.tried.iter().map(|t| {
+                json!({"account": t.account, "error": cut(&t.error, NOTE_CHARS),
+                    "answer_ref": t.answer_ref})
+            });
+            row["used_up"] = tried.collect();
+        }
         if let Some(run) = &self.run {
             row["tokens"] = usage::split(self.cli == Cli::Codex, &run.model_usage).into();
         }
@@ -1168,6 +1285,16 @@ impl<T> Lens<T> {
         }
         row
     }
+}
+
+pub fn used_up(p: &Value) -> Option<&str> {
+    let many = ["lenses", "sessions"].map(|k| p[k].as_array());
+    let many = many.into_iter().flatten().flatten();
+    let rows = many.chain([&p["verifier"], &p["session"]]);
+    rows.filter(|row| row["ran"] == false)
+        .flat_map(|row| [&row["error"], &row["fallback_error"]])
+        .filter_map(Value::as_str)
+        .find(|error| error.starts_with(USED_UP))
 }
 
 /// The verifier's word on one finding, by its key.
@@ -2816,9 +2943,7 @@ pub fn finish(
     ledger.finish_run(actor, &input, true, &key)
 }
 
-/// One `usage.reported` for each run of session `l` that left a session
-/// id (a fallback's failed first engine too), labelled with the `phase`
-/// that ran it and the run's lens, CLI and model.
+/// One `usage.reported` per run of session `l` that left a session id.
 pub(crate) fn usage<T>(
     ledger: &Ledger,
     actor: &Actor,
@@ -2844,16 +2969,14 @@ fn usage_as<T>(
     labels: &Map<String, Value>,
     l: &Lens<T>,
 ) -> Checked<()> {
-    let first = l.fallback.as_ref().map(|f| (f.cli, &f.model, &f.run));
-    for (cli, model, run) in first.into_iter().chain([(l.cli, &l.model, &l.run)]) {
-        let Some(run) = run else { continue };
+    for (cli, model, account, run) in l.runs() {
         let mut labels = labels.clone();
         labels.extend([
             ("lens".into(), json!(l.lens)),
             ("cli".into(), json!(cli)),
             ("model".into(), json!(model)),
         ]);
-        if let (Cli::Claude, Some(account)) = (cli, &l.claude_account) {
+        if let Some(account) = account {
             labels.insert("account".into(), json!(account));
         }
         if let Err(r) = ledger.usage_run(actor, work, labels, run)? {

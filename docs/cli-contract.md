@@ -870,15 +870,31 @@ Switching a lane's account (#456) is that renewal: `work claim <id> --account <o
 holder writes one `lane.renewed` naming it, and `stats` files the lane's later tokens under it.
 `work get` also shows `cli_session_id`, the Claude session the lane's newest `rate_limit` stop
 left (`hook stop-failure`), for `claude --resume` on the other account; null until one.
-A review (`review pr` too), plan, verdict or dispute session (not `review eval`) started with
-`CHAPERONE_CLAUDE_ACCOUNTS` set (`name=dir`, comma separated with no spaces, each name `work` or
-`personal`, as `work=~/.claude-work,personal=~/.claude` with the dirs spelled out) runs Claude
-with `CLAUDE_CONFIG_DIR` set to the dir of the first account that is not busy: no lane on a live
+A review (`review pr` too), plan, verdict, dispute, tidy or explain session (not `review eval`) started with
+`CHAPERONE_CLAUDE_ACCOUNTS` set runs on one of the accounts it lists. An entry is `name=path`, comma
+separated with no spaces, the name of lowercase letters, digits and dashes and listed once, the path
+absolute: a directory is a config dir, given to `claude` as `CLAUDE_CONFIG_DIR`; an executable file
+(#571) is a program run in place of `claude`, with the arguments, stdin and environment `claude` would
+get. The machine's owner writes that program and it signs in as the account, so Chaperone never sees a
+key; it must pass every argument on, as they carry the session's tools, sandbox and limits. The own
+login is listed as the path `command -v claude` prints. As `work=/home/me/.claude-work,team=/opt/bin/claude-team`.
+Any other entry is refused before any session starts, by its place and name, never its path. The
+session runs on the first account that is not busy: no lane on a live
 lease runs on it (the `account` `work get` shows) and no lane stopped on `rate_limit` on it
 with no lane claimed or renewed onto it since (the stop does not say whether the 5-hour or the
 weekly limit ran out, so only a move back says it reset), so it neither spends a building lane's limit nor runs
 on a spent one; with every account busy it keeps the caller's. Its usage names that `account`
-(events.md, harness usage). Any other entry is refused before any session starts.
+(events.md, harness usage).
+
+A session that ends because its account is used up starts again from the beginning on the next listed
+account (#571), with the same prompt, arguments and token limit and a timeout of its own: the other free ones in the order
+listed, then the busy ones, each at most once. Only the CLI's own failure that says so counts (a session,
+weekly, model or spend limit, a budget or credit balance with nothing left, as
+https://code.claude.com/docs/en/errors words them under "Usage limits"); a passing 429, a timeout, the token limit or a bad
+answer is handled as without a list, and so is a list of one. A runner's Codex fallback is asked only once every account is used
+up. When no session answers, its error is `every listed Claude account is used up (<names>); the last one
+said: <text>`: `verify`'s `stopped` has it, and the lane gets one `stopped` attention that `inbox` shows
+until the lane's next fact (an `explain` session stops no lane). Nothing is remembered: the next session starts on the first account again.
 
 `check record` is new (#16, next to `reviews record`). The recorder passes its own
 `--session`. The write is refused when that session is any session that has held the
@@ -1177,7 +1193,9 @@ does (removed when the command ends), and reads `git diff <merge base> <commit>`
 where the lane's git config does not reach. The reviewed commit's own `.gitattributes` still
 applies: a file a rule such as `-diff` hides has no text in the diff, and the event counts
 such files in `uncounted_files`, but for assets (`[assets] globs`, as `diff` names them in
-`asset_files`), which the file list marks `asset` for the lenses to judge by name. A CLI that cannot start, a checkout that cannot be made and
+`asset_files`), which the file list marks `asset` for the lenses to judge by name. A CLI that cannot start (on the first account; a
+later one, once an earlier account is used up, leaves its session not run with `Claude account <name> did not start`,
+and the review is still recorded), a checkout that cannot be made and
 a diff past 16 MiB are `invalid_input` and write nothing beyond those leftover rulings, except a
 CLI that only sessions whose runner names a `fallback` on another CLI use (v20: `codex`): those
 sessions are answered by the fallback, and the row says so (events.md, `review`).
