@@ -38,7 +38,7 @@ use chaperone_core::tidy;
 use chaperone_core::usage::Roots;
 use chaperone_core::verdict;
 use chaperone_core::work::{
-    ACCOUNTS, DEPLOY, Mark, OVERLAP, UpdateInput, WorkItem, deploy_order, is_terminal,
+    DEPLOY, Mark, OVERLAP, UpdateInput, WorkItem, deploy_order, is_terminal,
 };
 use chaperone_graph::{
     Companion, Required, ReviewNotes, RiskRules, case_catalogue, code_globs, commands_in, declares,
@@ -534,6 +534,12 @@ pub fn verify(
             "cases" if p["sent_back"] == true => sent_back(p, head, lean),
             _ => String::new(),
         };
+        let used_up = ledger.stopped(work)?.map(|(_, note)| note);
+        let used_up = used_up.filter(|note| note.starts_with(review::USED_UP));
+        let why = match used_up {
+            Some(used_up) if !why.is_empty() => format!("{why}: {used_up}"),
+            _ => why,
+        };
         let no = check == "verdict" && spent_no.is_some();
         let nits = match check {
             "review" if tidies => wording_open(ledger, work)?,
@@ -703,7 +709,9 @@ fn run_tidy(
         &on,
         &store,
     );
-    Ok(Some(recorded??))
+    let recorded = recorded??;
+    ledger.stop_used_up(actor, &recorded)??;
+    Ok(Some(recorded))
 }
 
 /// The diff since `last`, the docs session's commit; the whole one after a rebase.
@@ -2488,7 +2496,7 @@ fn run_review(ledger: &Ledger, db: &Path, work: i64, actor: &Actor) -> Result<Ou
             let ruled = review::rule_disputes(
                 ledger, actor, &input, &plan, &agents, dir, &facts, &disputed, &store,
             );
-            ruled??;
+            ledger.stop_used_up(actor, &ruled??)??;
         }
         return one(stored);
     }
@@ -2504,7 +2512,7 @@ fn run_review(ledger: &Ledger, db: &Path, work: i64, actor: &Actor) -> Result<Ou
     let started = agents(Some(ledger), plan.sessions(facts.code_lines))?;
     let agents = Agents::of(&started);
     let store = Evidence::beside(db);
-    one(review::record(
+    let recorded = review::record(
         ledger,
         actor,
         input,
@@ -2513,7 +2521,9 @@ fn run_review(ledger: &Ledger, db: &Path, work: i64, actor: &Actor) -> Result<Ou
         &checkout.dir,
         &facts,
         &store,
-    )??)
+    )??;
+    ledger.stop_used_up(actor, &recorded)??;
+    one(recorded)
 }
 
 /// Refuses a review session on lane `work`'s commit `head` when the harness
@@ -2905,7 +2915,7 @@ fn run_verdict(ledger: &Ledger, db: &Path, work: i64, actor: &Actor) -> Result<O
     let (checkout, facts) = change(ledger, db, &wt, &item, &head)?;
     input.checkout_ms = Some(checkout.ms);
     let agents = Agents::of(&started);
-    one(verdict::record(
+    let recorded = verdict::record(
         ledger,
         actor,
         input,
@@ -2915,7 +2925,9 @@ fn run_verdict(ledger: &Ledger, db: &Path, work: i64, actor: &Actor) -> Result<O
         &facts,
         &harness,
         &store,
-    )??)
+    )??;
+    ledger.stop_used_up(actor, &recorded)??;
+    one(recorded)
 }
 
 /// `check run plan`: the pipeline must name a `plan` check, and the lane's
@@ -2989,7 +3001,7 @@ fn run_plan(
         cap: review::cut_cap(pipeline),
         catalogue: &catalogue,
     };
-    one(plan::record(
+    let recorded = plan::record(
         ledger,
         actor,
         input,
@@ -2998,7 +3010,9 @@ fn run_plan(
         &checkout.dir,
         &given,
         &store,
-    )??)
+    )??;
+    ledger.stop_used_up(actor, &recorded)??;
+    one(recorded)
 }
 
 /// Refuses a commit `head` whose `files` change code, naming up to three
@@ -3174,27 +3188,35 @@ pub(crate) fn executable(dir: &Path, name: &str) -> bool {
     }
 }
 
-/// The agent CLI `cli`, by its full path as a shell finds it, so the event
-/// names the binary; `config`, an account and its dir, replaces its
-/// `CLAUDE_CONFIG_DIR`.
-fn agent(cli: Cli, config: Option<&(String, PathBuf)>) -> Result<Agent, String> {
-    let bin = match cli {
+/// Keeps the full path, so the event names the binary.
+fn agent(cli: Cli, account: Option<&Account>) -> Agent {
+    let path = account.and_then(|a| a.path.as_ref());
+    let dir = path.filter(|p| p.is_dir());
+    let program = path.filter(|_| dir.is_none());
+    let env = std::env::vars_os()
+        .filter(|(k, _)| !git::repo_var(k) && (dir.is_none() || k != "CLAUDE_CONFIG_DIR"))
+        .chain(dir.map(|d| ("CLAUDE_CONFIG_DIR".into(), d.into())));
+    let found = program.cloned().or_else(|| on_path(bin(cli)));
+    let mut agent = Agent::new(found.unwrap_or(bin(cli).into()), env);
+    agent.account = account.and_then(|a| a.name.clone());
+    if let (Some(_), Some(name)) = (program, &agent.account) {
+        agent.shown = name.clone();
+    }
+    agent
+}
+
+fn bin(cli: Cli) -> &'static str {
+    match cli {
         Cli::Claude => "claude",
         Cli::Codex => "codex",
-    };
+    }
+}
+
+fn on_path(bin: &str) -> Option<PathBuf> {
     let path = std::env::var_os("PATH").unwrap_or_default();
-    let found = std::env::split_paths(&path)
+    std::env::split_paths(&path)
         .map(|d| d.join(bin))
-        .find(|p| p.is_file());
-    let deadline = Instant::now() + RUN_TIMEOUT;
-    // As for test commands: no variable points its git elsewhere.
-    let env = std::env::vars_os()
-        .filter(|(k, _)| !git::repo_var(k) && (config.is_none() || k != "CLAUDE_CONFIG_DIR"))
-        .chain(config.map(|(_, d)| ("CLAUDE_CONFIG_DIR".into(), d.into())));
-    let mut agent = Agent::probe(found.unwrap_or(bin.into()), env, deadline)
-        .map_err(|e| format!("could not start {bin}: {e}"))?;
-    agent.account = config.map(|(name, _)| name.clone());
-    Ok(agent)
+        .find(|p| p.is_file())
 }
 
 /// Each agent CLI `sessions` start, `[claude, codex]`, or why one did not:
@@ -3205,43 +3227,108 @@ pub(crate) fn agents<'a>(
     ledger: Option<&Ledger>,
     sessions: impl IntoIterator<Item = &'a Planned<'a>> + Clone,
 ) -> Result<[Result<Agent, String>; 2], CliError> {
-    let config = ledger.map(claude_config).transpose()?.flatten();
-    let start = |cli, config| match review::needs(sessions.clone(), cli) {
-        None => Ok(Err(format!("{cli:?} is not used"))),
-        Some(true) => agent(cli, config).map(Ok).map_err(refuse),
-        Some(false) => Ok(agent(cli, config)),
+    let accounts = ledger.map(claude_accounts).transpose()?.unwrap_or_default();
+    let start = |cli, accounts: &[Account]| {
+        let Some(alone) = review::needs(sessions.clone(), cli) else {
+            return Ok(Err(format!("{cli:?} is not used")));
+        };
+        let mut first = agent(cli, accounts.first());
+        let others = accounts.iter().skip(1);
+        first.next = others.map(|a| agent(cli, Some(a))).collect();
+        let version = first.ask_version(Instant::now() + RUN_TIMEOUT);
+        match version.map_err(|e| format!("could not start {}: {e}", bin(cli))) {
+            Ok(version) => {
+                first.version = version;
+                Ok(Ok(first))
+            }
+            Err(why) if alone => Err(refuse(why)),
+            Err(why) => Ok(Err(why)),
+        }
     };
-    Ok([
-        start(Cli::Claude, config.as_ref())?,
-        start(Cli::Codex, None)?,
-    ])
+    Ok([start(Cli::Claude, &accounts)?, start(Cli::Codex, &[])?])
 }
 
-/// The first `CHAPERONE_CLAUDE_ACCOUNTS` entry (`name=dir`, comma
-/// separated, each name one of [`ACCOUNTS`]) that is not busy
-/// ([`Ledger::accounts_busy`]), so a review does not spend a building or
-/// spent lane's account; none without the variable or with every account
-/// busy.
-fn claude_config(ledger: &Ledger) -> Result<Option<(String, PathBuf)>, CliError> {
-    let Some(map) = std::env::var_os("CHAPERONE_CLAUDE_ACCOUNTS") else {
-        return Ok(None);
+struct Account {
+    /// None for the caller's own login when the list does not name it.
+    name: Option<String>,
+    path: Option<PathBuf>,
+}
+
+/// Accounts not busy come first, so a review does not spend a building or spent
+/// lane's account; busy ones follow, as they may still have room. A refused
+/// entry is named by its place, never shown: it could be a pasted key.
+fn claude_accounts(ledger: &Ledger) -> Result<Vec<Account>, CliError> {
+    let Some(list) = std::env::var_os("CHAPERONE_CLAUDE_ACCOUNTS") else {
+        return Ok(Vec::new());
     };
     let busy = ledger.accounts_busy(&ledger.now()?)?;
-    let mut free = None;
-    for entry in map.to_string_lossy().split(',') {
-        let Some((name, dir)) = entry
-            .split_once('=')
-            .filter(|(n, d)| ACCOUNTS.contains(n) && !d.is_empty())
-        else {
-            return Err(refuse(format!(
-                "CHAPERONE_CLAUDE_ACCOUNTS entry {entry:?} is not name=dir with a name of {ACCOUNTS:?}"
-            )));
+    let own = own_dir();
+    let (mut free, mut later) = (Vec::new(), Vec::new());
+    let mut names = BTreeSet::new();
+    let (mut caller, mut own_listed) = (None, false);
+    for (i, entry) in list.to_string_lossy().split(',').enumerate() {
+        let bad = |why: &str| {
+            let n = i + 1;
+            refuse(format!("CHAPERONE_CLAUDE_ACCOUNTS entry {n} {why}"))
         };
-        if free.is_none() && !busy.iter().any(|b| b == name) {
-            free = Some((name.to_string(), PathBuf::from(dir)));
+        let named = |c: char| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-';
+        let Some((name, path)) = entry
+            .split_once('=')
+            .filter(|(name, _)| !name.is_empty() && name.chars().all(named))
+        else {
+            return Err(bad(
+                "is not name=path with a name of lowercase letters, digits and dashes",
+            ));
+        };
+        if !names.insert(name.to_string()) {
+            return Err(bad(&format!("lists {name} a second time")));
+        }
+        let path = PathBuf::from(path);
+        let dir = path.is_dir();
+        if !path.is_absolute() || !(dir || executable(Path::new("/"), &path.to_string_lossy())) {
+            return Err(bad(&format!(
+                "({name}) is not the absolute path of a directory or an executable file"
+            )));
+        }
+        let is_own = match dir {
+            true => own.is_some() && path.canonicalize().ok() == own,
+            false => on_path("claude").as_ref() == Some(&path),
+        };
+        // One login may be listed as a directory and as a program.
+        if is_own && std::mem::replace(&mut own_listed, true) {
+            continue;
+        }
+        let is_busy = busy.iter().any(|b| b == name);
+        let name = Some(name.to_string());
+        let path = Some(path);
+        match (is_busy, is_own) {
+            (false, _) => free.push(Account { name, path }),
+            (true, true) => caller = name,
+            (true, false) => later.push(Account { name, path }),
         }
     }
+    let own = Account {
+        name: caller,
+        path: None,
+    };
+    if free.is_empty() {
+        free.push(own);
+    } else if own.name.is_some() {
+        later.push(own);
+    }
+    if names.len() > 1 {
+        free.append(&mut later);
+    }
     Ok(free)
+}
+
+fn own_dir() -> Option<PathBuf> {
+    let set = std::env::var_os("CLAUDE_CONFIG_DIR").filter(|d| !d.is_empty());
+    let dir = set.map(PathBuf::from).or_else(|| {
+        let home = std::env::var_os("HOME")?;
+        Some(Path::new(&home).join(".claude"))
+    })?;
+    dir.canonicalize().ok()
 }
 
 /// The merge base of `head` with `base` (as `changed` names it).

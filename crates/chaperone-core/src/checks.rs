@@ -19,6 +19,7 @@ use crate::ledger::{
 };
 use crate::pipeline::{Fact, canonical_string};
 use crate::questions::{ASKED, CLOSED, chat_answer, unanswerable};
+use crate::review;
 
 const ENTITY: &str = "work item";
 const JOB: &str = "job";
@@ -801,6 +802,23 @@ impl Ledger {
             payload.rest.insert("checkout_ms".into(), json!(ms));
         }
         self.finish_check(actor, key, input.work, payload, false)
+    }
+
+    /// Called after all the check writes, as a later fact ends a stop.
+    pub fn stop_used_up(&self, actor: &Actor, recorded: &Recorded) -> Checked<()> {
+        let fields = Value::Object(recorded.payload.rest.clone());
+        let why = review::used_up(&fields).filter(|_| !recorded.replayed);
+        let (Some(why), Some(work)) = (why, recorded.work_id) else {
+            return Ok(Ok(()));
+        };
+        let stop = AttentionInput {
+            work,
+            kind: "stopped".into(),
+            by: "orchestrator".into(),
+            note: Some(why.into()),
+            ..AttentionInput::default()
+        };
+        Ok(self.attention_record(actor, &stop)?.map(|_| ()))
     }
 
     /// `run:<lane>:<check>:<head>:<profile or ->:<attempt>`. The attempt is

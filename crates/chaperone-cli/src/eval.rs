@@ -253,9 +253,7 @@ pub(crate) fn spent<'a, T: 'a>(
     let mut out: Map<String, Value> = SPLIT.iter().map(|k| (k.to_string(), Value::Null)).collect();
     out.insert("sessions".into(), json!(0));
     for l in lenses {
-        let first = l.fallback.as_ref().map(|f| (f.cli, &f.run));
-        for (cli, run) in first.into_iter().chain([(l.cli, &l.run)]) {
-            let Some(run) = run else { continue };
+        for (cli, _, _, run) in l.runs() {
             let mut one = split(cli == Cli::Codex, &run.model_usage);
             one.insert("sessions".into(), json!(1));
             add(&mut out, &one);
