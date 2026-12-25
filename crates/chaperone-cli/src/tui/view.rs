@@ -1295,7 +1295,11 @@ impl Ui<'_> {
                 }
                 (
                     format!("Merge {}{}?", str(row, "pr"), on(app, str(row, "machine"))),
-                    &[(Act::Confirm, "y", "merge"), (Act::Cancel, "esc", "cancel")],
+                    &[
+                        (Act::Confirm, "y", "merge"),
+                        (Act::Approve, "a", "let the orchestrator merge"),
+                        (Act::Cancel, "esc", "cancel"),
+                    ],
                 )
             }
         };

@@ -25,7 +25,7 @@ Options:
           Why; one line, kept on the event and redacted at write
 
       --by <BY>
-          Who you act as (default: owner). The orchestrator, which --agent orchestrator always is, is refused above the base profile's `[risk] orchestrator` tier (low without one)
+          Who you act as (default: owner). --agent orchestrator is always the orchestrator, who may only merge a commit the owner approved above the base profile's `[risk] orchestrator` tier (low without one)
           
           [possible values: orchestrator, owner]
 

@@ -133,7 +133,10 @@ fn ready_climbs_lean2_s_row() {
         );
         m.unwrap().err()
     };
-    assert_eq!(merge().as_deref(), Some("the verdict is not YES"));
+    assert_eq!(
+        merge().as_deref(),
+        Some("the verdict is not YES: `chaperone lane 1 --merge` shows why")
+    );
     // A later yes on the same head (the helper's run key would replay the no).
     let yes = json!({"decision": "yes"});
     raw(&lane.ledger, 1, "merge_verdict", "harness", yes).unwrap();

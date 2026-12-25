@@ -48,6 +48,7 @@ pub enum Act {
     Back,
     Answer,
     Merge,
+    Approve,
     Jump,
     New,
     Earlier,
@@ -729,6 +730,7 @@ impl App {
             Some(Dialog::Merge { .. } | Dialog::Remove { .. }) => {
                 return match key.code {
                     Char('y') => self.act(Act::Confirm),
+                    Char('a') => self.act(Act::Approve),
                     Char('n' | 'q') | KeyCode::Esc => self.act(Act::Cancel),
                     KeyCode::Up | Char('k') => self.wheel(false),
                     KeyCode::Down | Char('j') => self.wheel(true),
@@ -1028,6 +1030,21 @@ impl App {
             Act::Cancel if self.busy => {}
             Act::Cancel if self.step_back() => {}
             Act::Cancel => self.dialog = None,
+            Act::Approve => {
+                let Some(Dialog::Merge { row, lane }) = &self.dialog else {
+                    return None;
+                };
+                if self.busy {
+                    return None;
+                }
+                let job = Job::Approve {
+                    machine: self.other(str(row, "machine")),
+                    work: row["work_id"].as_i64()?,
+                    head: str(&lane["handoff"]["handoff"], "commit").into(),
+                };
+                (self.busy, self.error) = (true, None);
+                return Some(job);
+            }
             Act::Confirm if self.busy => {}
             Act::Confirm => {
                 let job = match &self.dialog {

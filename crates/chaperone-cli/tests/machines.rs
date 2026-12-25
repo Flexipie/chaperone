@@ -2,6 +2,8 @@
 //! the command it is given in a shell, against the server's own ledger. `--live`
 //! wherever a test needs the reading of that moment.
 
+mod common;
+
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
@@ -100,7 +102,8 @@ impl Setup {
             .env("CHAPERONE_START_WAIT", "1")
             .envs([("DAISY_AGENT", agent), ("DAISY_SESSION", agent)])
             .env_remove("DAISY_CLI_READONLY")
-            .env_remove("CHAPERONE_LOCAL");
+            .env_remove("CHAPERONE_LOCAL")
+            .env_remove("CHAPERONE_WORK");
         cmd
     }
 
@@ -759,4 +762,52 @@ fn a_key_another_machine_holds_opens_no_orchestrator_here() {
     let ran = s.on("laptop", &["queue", "run"])["data"]["orchestrators"].take();
     let why = ran[0]["why"].to_string();
     assert!(why.contains("herdr"), "it tried to open one: {ran}");
+}
+
+/// (case remote-approve)
+#[test]
+fn an_approval_for_a_lane_there_is_recorded_there_alone() {
+    let s = Setup::new(BOTH);
+    let head = "a".repeat(40);
+    let handoff = json!({"summary": "s", "commit": head, "pull_request": "o/server#9"});
+    std::fs::write(s.path("handoff"), handoff.to_string()).unwrap();
+    let file = s.path("handoff").display().to_string();
+    s.on("server", &["work", "handoff", "1", &file]);
+    let db = s.path("laptop/ledger.db").display().to_string();
+    let approve = |terminal: bool, marker: Option<&str>| {
+        let args = ["--db", &db, "approve", "--machine=server", "--work=1"];
+        let mut cmd = match terminal {
+            true => common::in_terminal(BIN, &args),
+            false => Command::new(BIN),
+        };
+        if !terminal {
+            cmd.args(args).stdin(std::process::Stdio::null());
+        }
+        for var in common::SESSION.into_iter().chain(["CHAPERONE_LOCAL"]) {
+            cmd.env_remove(var);
+        }
+        let path = std::env::var("PATH").unwrap();
+        cmd.env("PATH", format!("{}:{path}", s.dir.path().display()));
+        let out = cmd.envs(marker.map(|m| (m, "1"))).output().unwrap();
+        String::from_utf8([out.stdout, out.stderr].concat()).unwrap()
+    };
+    let approvals = |machine: &str| -> Vec<String> {
+        let db = rusqlite::Connection::open(s.path(machine).join("ledger.db")).unwrap();
+        let sql = "SELECT payload_json->>'$.head_sha' FROM events WHERE kind = 'merge.approved'";
+        let mut stmt = db.prepare(sql).unwrap();
+        let rows = stmt.query_map([], |r| r.get(0)).unwrap();
+        rows.map(Result::unwrap).collect()
+    };
+    let calls = s.calls();
+    for marker in common::SESSION {
+        let said = approve(true, Some(marker));
+        assert!(said.contains("this is an agent's session"), "{said}");
+    }
+    let said = approve(false, None);
+    assert!(said.contains("typed in a terminal"), "{said}");
+    assert_eq!(s.calls(), calls);
+    let said = approve(true, None);
+    assert!(said.contains("merge.approved"), "{said}");
+    assert_eq!(approvals("server"), [head]);
+    assert!(approvals("laptop").is_empty());
 }
