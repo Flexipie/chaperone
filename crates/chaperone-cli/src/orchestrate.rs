@@ -13,14 +13,14 @@ use chaperone_core::checks::{AskInput, AttentionInput, NOTE_CHARS};
 use chaperone_core::child;
 use chaperone_core::git;
 use chaperone_core::ledger::{Actor, Evidence, Ledger, Refusal, lock_orchestrators};
-use chaperone_core::merge::{prompt_agent, short};
+use chaperone_core::merge::{prompt_agent, runs_agent, short};
 use chaperone_core::orchestrators::{MAX_CONTEXT, Orchestrator, Order, is_off};
 use chaperone_core::overlap;
 use chaperone_core::pipeline;
 use chaperone_core::queue::{Elsewhere, Level, Mark, QueueItem, refused_plan};
 use chaperone_core::review::cut_cap;
 use chaperone_core::stats::{RECENT_LANES, measured_per_estimate};
-use chaperone_core::work::{CreateInput, step_name, waits_for};
+use chaperone_core::work::{CreateInput, LaneRow, step_name, waits_for};
 use serde::Serialize;
 use serde_json::{Value, json};
 
@@ -48,6 +48,8 @@ const GIT_TIMEOUT: Duration = Duration::from_secs(10);
 const LOCK_TIMEOUT: Duration = Duration::from_secs(120);
 /// For herdr to show that a turn is over, once the stop hook ran.
 const IDLE_TIMEOUT: Duration = Duration::from_secs(30);
+/// Before a second look at a lane that seems gone: herdr may be restarting.
+const LOOK_AGAIN: Duration = Duration::from_secs(5);
 
 /// Something that waits for the orchestrator's judgement. The id stays the
 /// same while it does, and is new when it does again.
@@ -64,6 +66,8 @@ struct Brief {
     repo: String,
     session: Option<String>,
     judge: Vec<Thing>,
+    #[serde(skip)]
+    gone: Vec<String>,
     /// The questions only the owner answers.
     owner: Vec<String>,
     lanes: Vec<String>,
@@ -89,7 +93,22 @@ fn switched_on(ledger: &Ledger, repo: &str) -> Result<Option<Orchestrator>, CliE
     Ok(all.find(|o| o.repo.eq_ignore_ascii_case(repo)))
 }
 
-fn read(ledger: &Ledger, repo: &str, others: &Others) -> Result<Brief, CliError> {
+fn is_gone(lane: &LaneRow, agents: &[Value]) -> bool {
+    let w = &lane.item;
+    let prompted = match w.status.as_str() {
+        "claimed" => w.last_heartbeat_at != w.claimed_at,
+        status => status == "active",
+    };
+    let checks = lane.progress.running_check.is_some();
+    prompted && w.lease_state == "active" && !checks && !runs_agent(agents, w)
+}
+
+fn read(
+    ledger: &Ledger,
+    repo: &str,
+    others: &Others,
+    agents: Option<&[Value]>,
+) -> Result<Brief, CliError> {
     let on = switched_on(ledger, repo)?;
     let repo = on.as_ref().map_or(repo, |o| &o.repo);
     let held = others.held();
@@ -155,7 +174,7 @@ fn read(ledger: &Ledger, repo: &str, others: &Others) -> Result<Brief, CliError>
         thing(format!("replan:{}", q.id), at, &line)?;
     }
     let orders = ledger.merge_orders()?;
-    let mut lanes = Vec::new();
+    let (mut lanes, mut gone) = (Vec::new(), Vec::new());
     for lane in ledger.lanes(&ledger.now()?, false, None)? {
         let w = &lane.item;
         if !ids.contains(&w.id) {
@@ -208,6 +227,15 @@ fn read(ledger: &Ledger, repo: &str, others: &Others) -> Result<Brief, CliError>
         } else if let Some((state, why, since)) = waits(ledger, &lane, asked)? {
             let id = format!("stuck:{}:{since}", w.id);
             thing(id, &since, &line(&lane_row(&lane, state, Some(&why)), ""))?;
+        } else if agents.is_some_and(|agents| is_gone(&lane, agents)) {
+            let beat = w.last_heartbeat_at.as_deref().unwrap_or_default();
+            let id = format!("stuck:{}:{beat}", w.id);
+            let why =
+                "its agent is gone: an answer reaches it only once an agent is started in it again";
+            let row = lane_row(&lane, "stopped", Some(why));
+            let counts_from = ledger.now()?;
+            thing(id.clone(), &counts_from, &line(&row, ""))?;
+            gone.push(id);
         }
     }
     for (work, pr, at) in ledger.orchestrator_merges(repo)? {
@@ -283,6 +311,7 @@ fn read(ledger: &Ledger, repo: &str, others: &Others) -> Result<Brief, CliError>
         repo: repo.into(),
         session: on.as_ref().and_then(|o| o.session.clone()),
         judge: things,
+        gone,
         owner,
         lanes,
         same_files: Vec::new(),
@@ -408,7 +437,8 @@ pub fn brief(
     as_json: bool,
 ) -> Result<Outcome, CliError> {
     let others = Others::read(ledger, true, |view| machines.ask(view, false))?;
-    let mut brief = read(ledger, &resolve_repo(repo)?, &others)?;
+    let agents = agent_rows().ok();
+    let mut brief = read(ledger, &resolve_repo(repo)?, &others, agents.as_deref())?;
     brief.same_files = same_files(ledger, db, &brief.repo)?;
     if as_json {
         return one(value(brief)?);
@@ -666,7 +696,7 @@ pub fn looked_after(
             row["orchestrator"] = json!(session);
             row["woken_at"] = json!(o.and_then(|o| o.woken_at.as_ref()));
             row["told"] = json!(o.map_or(&[][..], |o| &o.told));
-            let brief = read(ledger, &repo, others)?;
+            let brief = read(ledger, &repo, others, None)?;
             match needs_owner(&brief, o, session, (ran, error), &hour_ago) {
                 Some((state, why)) => {
                     rows.push(json!({ "group": "queue", "state": state, "repo": repo, "why": why }))
@@ -801,6 +831,15 @@ fn wait_for_lock(db: &Path) -> Result<File, CliError> {
     }
 }
 
+fn agent_rows() -> Result<Vec<Value>, CliError> {
+    match herdr_agents().map_err(CliError::Internal)? {
+        (Value::Array(rows), _) => Ok(rows),
+        _ => Err(CliError::Internal(
+            "herdr agent list: no agents in its answer".into(),
+        )),
+    }
+}
+
 /// Only a pass over one repo waits for another pass to end.
 pub fn tend(
     ledger: &Ledger,
@@ -820,15 +859,24 @@ pub fn tend(
         return Ok(done);
     }
     // Failing here judges no session gone.
-    let (agents, _) = herdr_agents().map_err(CliError::Internal)?;
-    let agents = agents
-        .as_array()
-        .ok_or_else(|| CliError::Internal("herdr agent list: no agents in its answer".into()))?;
+    let mut agents = agent_rows()?;
+    let seems_gone = |o: &Orchestrator| {
+        let brief = read(ledger, &o.repo, others, Some(&agents));
+        brief.is_ok_and(|b| {
+            let mut open = b.judge.iter().map(|t| &t.id);
+            open.any(|id| b.gone.contains(id) && !o.told.contains(id))
+        })
+    };
+    if on.iter().any(seems_gone) {
+        std::thread::sleep(LOOK_AGAIN);
+        let newer = agent_rows()?;
+        agents = [newer, agents].concat();
+    }
     done.extend(on.iter().map(|o| {
         let name = agent_name(&o.repo);
         let agent = agents.iter().find(|a| a["name"] == name.as_str());
         let status = agent.map(|a| a["agent_status"].as_str().unwrap_or("unknown"));
-        match tend_one(ledger, actor, o, status, by_hand, others) {
+        match tend_one(ledger, actor, o, (status, &agents), by_hand, others) {
             Ok((did, why)) => json!({ "repo": o.repo, "did": did, "why": why }),
             Err(e) => {
                 json!({ "repo": o.repo, "did": "failed", "why": ErrorBody::from_cli(&e).message })
@@ -842,11 +890,11 @@ fn tend_one(
     ledger: &Ledger,
     actor: &Actor,
     o: &Orchestrator,
-    status: Option<&str>,
+    (status, agents): (Option<&str>, &[Value]),
     by_hand: bool,
     others: &Others,
 ) -> Result<(&'static str, String), CliError> {
-    let brief = read(ledger, &o.repo, others)?;
+    let brief = read(ledger, &o.repo, others, Some(agents))?;
     let open = &brief.judge;
     let no_work = brief.no_work();
     if no_work && !(by_hand && status.is_none()) {
@@ -990,7 +1038,7 @@ pub fn start_with(
             o.starts
         )));
     }
-    let open = read(ledger, &repo, &Others::default())?.judge;
+    let open = read(ledger, &repo, &Others::default(), None)?.judge;
     // No slash command: claude may take a long paste for text alone.
     let prompt = format!(
         "Invoke the skill chaperone:orchestrator with the argument {repo} and act as it says. \
@@ -1185,7 +1233,11 @@ pub fn decide(
             "only a repo's orchestrator session decides, and this is none now".into(),
         ));
     };
-    let brief = read(ledger, &o.repo, &Others::default())?;
+    let agents = match about.starts_with("stuck:") {
+        true => agent_rows().ok(),
+        false => None,
+    };
+    let brief = read(ledger, &o.repo, &Others::default(), agents.as_deref())?;
     let open = brief.judge.iter().find(|t| t.id == about);
     if open.is_none()
         && !o.told.iter().any(|t| t == about)
