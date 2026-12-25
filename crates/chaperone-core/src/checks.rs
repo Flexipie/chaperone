@@ -808,9 +808,13 @@ impl Ledger {
     pub fn stop_used_up(&self, actor: &Actor, recorded: &Recorded) -> Checked<()> {
         let fields = Value::Object(recorded.payload.rest.clone());
         let why = review::used_up(&fields).filter(|_| !recorded.replayed);
-        let (Some(why), Some(work)) = (why, recorded.work_id) else {
-            return Ok(Ok(()));
-        };
+        match (why, recorded.work_id) {
+            (Some(why), Some(work)) => self.stop_full(actor, work, why),
+            _ => Ok(Ok(())),
+        }
+    }
+
+    pub fn stop_full(&self, actor: &Actor, work: i64, why: &str) -> Checked<()> {
         let stop = AttentionInput {
             work,
             kind: "stopped".into(),

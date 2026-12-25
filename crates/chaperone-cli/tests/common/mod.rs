@@ -100,3 +100,12 @@ pub fn typed_after_a_question(db: &Path) -> i64 {
     record(typed).unwrap().unwrap();
     id
 }
+
+/// As `/usage` writes a day: `Dec 29`.
+#[allow(dead_code)]
+pub fn in_days(days: u8) -> String {
+    let sql = "SELECT substr('JanFebMarAprMayJunJulAugSepOctNovDec', 3 * strftime('%m', at) - 2, 3)
+        || ' ' || strftime('%d', at) FROM (SELECT datetime('now', '+' || ?1 || ' days') AS at)";
+    let sqlite = rusqlite::Connection::open_in_memory().unwrap();
+    sqlite.query_row(sql, [days], |r| r.get(0)).unwrap()
+}

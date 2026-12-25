@@ -1,4 +1,4 @@
-The plugin's Claude Code hook, in a session started with $CHAPERONE_WORK, for the lane it claimed last, else that one: reads the hook's JSON on stdin and prints the hook's answer, not an envelope. Nothing outside a lane on a schema 2 pipeline, but in the session `orchestrate` starts ($CHAPERONE_ORCHESTRATOR): `pre-bash` there denies a merge by gh, and `stop` ends its lease past the context limit and wakes it. The plugin's shim keeps every failure silent
+The plugin's Claude Code hook, in a session started with $CHAPERONE_WORK, for the lane it claimed last, else that one: reads the hook's JSON on stdin and prints the hook's answer, not an envelope. Nothing outside a lane on a schema 2 pipeline, but in the session `orchestrate` starts ($CHAPERONE_ORCHESTRATOR): `pre-bash` there denies a merge by gh, `prompt` records when the owner typed, and `stop` past the context limit asks for its summary or ends its lease, and wakes it. The plugin's shim keeps every failure silent
 
 Usage: chaperone hook [OPTIONS] <EVENT>
 

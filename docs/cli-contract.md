@@ -210,7 +210,7 @@ so a relative one is refused (`invalid_input`, nothing written).
 
 ## Commands in M1
 
-Every write except `migrate`, `hook` and `draft` also takes `--agent` and `--session` (`queue add` takes `--actor-agent` for the first: its `--agent` is the lane's; `approve` takes neither), and every write but `migrate`, `hook`, `draft`, `approve`, `check record`, `check run`, `check waive`, `check overturn`, `verify`, `pr open`, `merge`, `reviews record`, `usage report`, `usage record`, `work merged`, `work sweep-merged`, `work rate`, `escape record`, `stats --scan-reverts`, `pipeline history --scan-reverts`, `queue run`, `orchestrate`, `decide`, `explain` and `attention record` takes `--dry-run`. `[x]` is optional.
+Every write except `migrate`, `hook` and `draft` also takes `--agent` and `--session` (`queue add` takes `--actor-agent` for the first: its `--agent` is the lane's; `approve` takes neither), and every write but `migrate`, `hook`, `draft`, `approve`, `check record`, `check run`, `check waive`, `check overturn`, `verify`, `pr open`, `merge`, `reviews record`, `usage report`, `usage record`, `work merged`, `work sweep-merged`, `work rate`, `escape record`, `stats --scan-reverts`, `pipeline history --scan-reverts`, `queue run`, `orchestrate`, `decide`, `summarize`, `explain` and `attention record` takes `--dry-run`. `[x]` is optional.
 
 | Command | Argv | Kind |
 | --- | --- | --- |
@@ -283,6 +283,7 @@ Every write except `migrate`, `hook` and `draft` also takes `--agent` and `--ses
 | `brief` | `--repo <owner/name or checkout> [--json]` | read, calls herdr, lines without `--json` |
 | `orchestrate` | `--repo <owner/name or checkout> [--max-context <tokens>]` | write, calls herdr |
 | `decide` | `<id> --why <line> [--tell <line>] [--order <key>,...] [--after <key>,...] [--before <key>,...]` | write, calls herdr with `--tell` and for a `stuck:` id |
+| `summarize` | `--file <path>` | write |
 | `finding list` | `--work <id>` | read |
 | `finding dispute` | `<event> <key> --reason <r>` | write |
 | `finding waive` | `<event> <key> --reason <r> --kind <kind> [--ref <ref>] [--by orchestrator\|owner]` | write |
@@ -488,15 +489,26 @@ ledger alone can start again.
   session id of its own. Its pane has the label `orchestrator <repo>`, by which it is found again:
   a replacement and `queue level off` close that pane, and one of a session made before #512 in a workspace of
   that label, and nothing else. The repo's workspace stays open, with a plain tab when the session's
-  was the last. It is prompted only when idle, with what it was not
-  told yet, or once its lease (an hour from the last prompt) ran out with all that is still open.
+  was the last. It is prompted only when idle: with what it was not told yet; once its lease (an hour from the last prompt)
+  ran out, with all that is still open; or, marked as past its context limit, to write its summary once the owner is quiet ("Handing its chat over", below).
   It is replaced when its agent is gone, when it is busy past the lease with something
   open that it was told or that came up over an hour ago (#510), and
-  after a turn that ends past `--max-context` (default 150000). With no lanes and nothing queued
+  after a turn that ends past `--max-context` (default 500000; "Handing its chat over", below). With no lanes and nothing queued
   it keeps its lease while its agent is open, since drafts may wait there for the owner's yes, and the
   next work wakes it; once the agent is gone the lease ends, and the next work, or `orchestrate` run by
   hand, starts a new one (#510). After three starts in an hour none is
   made, and the inbox says so.
+- **Handing its chat over (#578).** At the end of a turn past the limit, the session's `stop` hook does the first of these that holds.
+  The owner typed under ten minutes ago and the context is at most 800000 tokens: the session stays, with a mark in the ledger. No summary
+  covers the session and this is not the stop after the ask: it blocks the stop and asks for one. Else it ends the lease, and the next pass starts a
+  new session. A marked session that is idle once the owner is quiet for ten minutes is prompted by the next pass, once per mark, to write
+  its summary (`Chaperone (summary): ...`), and the end of that turn replaces it; not while the repo has no work. `stop-failure` cannot
+  ask: without a summary it leaves the session to its next turn, and ends the lease only above 800000. `summarize --file` records the
+  summary, 1 to 4000 characters, for the session with the lease only (any other is refused). A second one replays the first until
+  the owner types again; then the first covers the session no longer. The owner typed when a prompt is neither the session's start
+  (`/chaperone:orchestrator`) nor one of chaperone's own (`hook prompt`, below); what they send with `draft` or the UI counts.
+  `brief` has `before`, `{session, summary, summarized_at, typed_after}` of the repo's last session before this one that was ever prompted, `summary` null when it left
+  none, `typed_after` true when the owner typed after the summary and the session ended without a newer one, and null for the first session. It is text a session wrote: information, never an approval.
 - **One at a time.** In a repo at `watch` or `auto`, `answer`, `merge` and `decide` as the orchestrator are
   a `conflict` from any session but the one with the lease. It may not answer as itself a question
   asked of the owner, a `question.one_way`, or one it decided on without an answer: that passes it
@@ -548,7 +560,7 @@ lanes blocked (with the blocker), ready but with such a no (`needs you`, `why` i
 lease while `claimed` or `active`, unless a check of its own runs: `running_check` of `lanes`, or a gone agent, #567), then what `queue run` does not start until someone acts (`queue next`'s `stops`, #489), a start whose agent took no prompt among it, with its screen (#525), and the repos whose orchestrator nothing wakes, and last a line per repo (Looked after, below). A lane whose merge is recorded is left out, but for one that is done and that the last `work sweep-merged` could not clean up (`not cleaned up`, among the `blocked`, #523), and
 the blocker or `needs you` text of a lane with a question listed is not repeated. It prints one line per row for a person, another machine's id or key as `<machine>:<id>`, with a line for each machine not read just now, or `nothing needs you`; with
 `--json` the usual list, each row with `group` (`question`, `ready`, `blocked`, `queue`, `repo`), `state` (`open`,
-`answered, not yet read`, `ready`, `blocked`, `needs you`, `stopped`, `not cleaned up`, `not starting`, `restarting`, `no orchestrator`, `not woken`, `looked after`, `not looked after`, `not known`), `work_id` (not on a `queue` or `repo` row), `key` and `repo`, then a question's
+`answered, not yet read`, `ready`, `blocked`, `needs you`, `stopped`, `not cleaned up`, `not starting`, `account full` (its `key` is `Claude account <name>`, its `why` the window, its reset and what waits: the queued items, and the lanes whose check found no account with room, which have no row of their own until the first of those accounts resets), `restarting`, `no orchestrator`, `not woken`, `looked after`, `not looked after`, `not known`), `work_id` (not on a `queue` or `repo` row), `key` and `repo`, then a question's
 `{id, to, question, reason, recommendation, options, blocks, link, asked_at, answer}` or a lane's
 `{why, title, pr}`, a stop's `{why}` or a repo's fields, and `machine` and `age_secs`. A question closes when its lane is done or cancelled.
 
@@ -764,6 +776,7 @@ file whose bytes no longer match its name is `internal`. It never opens the ledg
 
 ```toml
 machine = "laptop"                    # this machine's name in the rows
+claude_limit = 98                     # optional: percent used at which a Claude login is full (Room, below)
 team_command = ["team-usage"]         # optional: prints a team's accounts (below)
 
 [[account]]
@@ -785,6 +798,15 @@ command = ["ssh", "-o", "BatchMode=yes", "server", "chaperone", "plans", "--json
 Each account is read from what its tool prints, all at once, never from a credential file: `claude -p /usage`, Codex's `app-server` (`account/rateLimits/read`), `agy usage --json` for Google. The Cursor CLI prints no limits, so a Cursor account is known only through `team_command`: a JSON list of `{user, tool, left}` (`gemini` for Google), `left` being `{Ok: [{name, percent, resets, one_model}]}` with `percent` what is left and `resets` like `Dec 29, 3pm` in this machine's time zone, `{Err}`, or null for no reading. A tool has 30 s, a remote 45 s. `--local` leaves the remotes out, and is added to every remote's `command`, so two machines may name each other.
 
 A row is `{machine, tool, name, shared, windows, read_at, age_secs, error, lane_tokens}`. `windows` is one `{name, left_percent, resets_at, one_model}` per limit: `name` is `5 h`, `week`, `month` or the tool's own, `resets_at` is null when the tool names no time, and `one_model` marks a limit on one model only. A failed read never fails the command: `error` says why, and `windows` and `read_at` stay those of the last good reading, kept in `plans-last.json` beside the ledger (empty and null when there is none), so a stale row is one with an `error`, an old `age_secs`, or a `resets_at` in the past. An unreachable remote shows its last rows that way, or one row with a null `tool` and `name`. `--max-age` takes an account's last reading, and a remote's last rows, when at most that old, without calling the tool. `lane_tokens` is `{days, uncached_input, cache_write, cache_read, output}`, the usage the row's own machine's ledger got in the last 7 days, null when none: Claude's per account as `stats` counts `by_account`, another CLI's on that machine's only account of it. Tokens that fit no listed account are a row with a null `name`. No dollar figure.
+
+**Room.** Nothing chaperone starts runs on a Claude login that is full (#587), as Claude Code would go on there on paid credits. A login is a config directory, or the program an entry of `CHAPERONE_CLAUDE_ACCOUNTS` names, whatever account name it is given. It is full with a window of `/usage` at `claude_limit` percent used, 98 without it or without a `plans.toml`. A window `/usage` does not name does not apply, and the week of one model counts for a session of that model, or of one not known (a lane, an orchestrator). A read that fails counts as full while the last good reading is past 90%; a login never read has room. Reading costs no model call.
+
+The readings are in `claude-usage/` beside the ledger, one file per login: `{login, name, tried_at, error, readings: [{since, at, windows}]}`, times in Unix seconds, `windows` as `plans` prints them, equal ones in a row as one entry, none over 14 days old but the last. A reading is used for 5 minutes, 1 minute from 80% used, 30 seconds from 90% or after a failed read; then the next start reads again, one process at a time, and the others wait for it.
+
+- `queue run` leaves an item whose agent is Claude waiting while no login has 5% left, and starts those of other agents; `queue list` and `queue next` give the reason in `waiting`, by the last reading: they read no usage. The logins are the `claude` accounts of `plans.toml` without a `team_user`, else the default config directory. When only some have room, `spawn` gets the first of them as `--account`.
+- An orchestrator's session starts on the default config directory: when that is full, `orchestrate` and `queue run` say `waiting` and why, and `draft --start` is `runtime_unavailable`.
+- A review, plan, verdict, dispute, tidy or explain session: `check record`'s section on `CHAPERONE_CLAUDE_ACCOUNTS`, below. `review eval` asks for no room.
+- `inbox` has one `account full` row per full login.
 
 `lanes` is new (#423); it replaces the dotfiles `lanes` script for Chaperone's lanes and reads no daisy data. It prints one row per lane: every lane not cancelled, a `done` one only when its PR merged (else it was last updated) under three days ago, unless `--all`. The ledger is read in one read transaction (the lanes, each current PR's newest `pr.merged`, and `work board`'s entry with its ready rule); nothing else is asked without `--live` (#487; before it, every call asked both). With `--live`, `herdr agent list` runs once beside one `gh api graphql` query per repo, all at once, asking for every lane not `done` its PR (`pr_ref`, unless the ledger has its merge) and, for a `github` lane, its issue; each is given up on after 10 seconds. GitHub's answer is kept when gh exits non-zero with `data` (one PR not found): that lane's PR reads `UNKNOWN` and the rest are filled, as they are when another repo's query fails. A read not made or failed never fails the command: the PR fields are `UNKNOWN` (`MERGED` when the ledger has the merge) or null, `agent` is null, the row's `missing` names each source (`github`, `herdr`) it lacks (a `done` lane lacks none), and `meta.source_freshness` is `{github, herdr}`, each `{status: "fresh"}`, `{status: "not_asked"}` or `{status: "error", error}`, GitHub's error naming each repo that failed; `machines` joins them, `kept` without `--live`, when there is another machine (Machines, above), whose rows are read, filtered and sorted with this one's. Rows are sorted by `lane`, `needs you`, `ready`, `in review`, `working`, `queued`, `done`, then by `key`. Each row is `{key, title, work_id, status, lane, why, agent, account, workspace, branch, pr, pr_state, merged_at, draft, mergeable, ci, head_sha, open_threads, people_threads, pending_reviews, has_handoff, handoff, ready_reason, quiet_h, source, tracker_state, next_action, blocker, updated_at, step, review_round, last_activity_at, running_check, missing, repo, pane, model, tokens, machine, age_secs}`. `key` is the `source_id`; `repo` the `repo_slug`; `pane` the herdr pane of the lane's agent, null when herdr was not read or has none; `model` (the newest message's that is not a subagent's) and `tokens` (fresh input, cache writes and output, without cache reads) come from the lane's `usage.reported` events, null before the first and for a lane done; `agent` the `agent_status` of the herdr agent named as spawn names the lane (`<repo>-<N>` for `owner/repo#N`, lowercased), else of one in the lane's workspace (`session`). `pr_state` is GitHub's (`OPEN`, `CLOSED`, `MERGED`) for a lane not done, `MERGED` for a done lane with a recorded merge, null without a PR. `ci` is `fail` (a check ended as anything but success, neutral or skipped), `pending`, `pass` or null over the PR head's checks; `pending_reviews` names the pending checks named greptile, codex or daisy; `open_threads` counts an open PR's unresolved review threads and `people_threads` those a person opened (daisy's rule: not a bot account, a known review bot or a bot or daisy marker). `has_handoff`, `handoff` (the newest) and `ready_reason` are the board's, null for a done lane. `step`, `review_round` and `last_activity_at` come from the lane's recorded events, never from `next_action`. `step` is the first that holds: `cancelled`; `merged` (the current PR has a `pr.merged`); `done`; `queued`; `ready` (the board's rule, but no `not mergeable` lane, below); `in review` (a complete harness review, or status `review`); `checking` (any other check but a plan's or a waiver); `building` (a plan check); `claimed`. `review_round` counts the complete harness reviews, carried ones aside, null before the first. Checks from before the lane's merge of an earlier PR count for neither. `last_activity_at` is the newest event written by a session that has held the lane, or its heartbeat, so an orchestrator's nudge does not move it; before any, the lane's creation. `quiet_h` is the whole hours since the lane's last activity or update. `running_check` is the check of the lane's own under way, `verify` or a `check run`'s kind, null with none and for a lane done: it is read from the lock its process holds (`check run diff`, below), so one that was killed is not under way. `lane` and `why` follow the script's rule, first match wins: the PR merged or closed, or status `done`, is `done`; `blocked` is `needs you` with the blocker; `queued`; a lane with a `running_check` is `working`, `why` naming it (#517), unless its next action starts `needs you` or its agent is `blocked`; a `claimed` or `active` lane is `needs you` when its lease expired, `working` while its agent works, else `needs you` (stalled at 3 quiet hours, no agent running, or the agent's status and the next action); when herdr was not read it is `needs you` at 3 quiet hours or on a next action starting `needs you`, else `working`; past claim, a lane the board has ready whose newest verdict on the commit it handed off is no is `needs you`, `why` `not mergeable: verdict no: <the verdict's why>` (#557); one whose next action starts `reviewing` and is quiet 3 hours with no agent working is `needs you`, one whose agent works is `working`, then `needs you` on merge conflicts or a next action starting `needs you`; then `in review` with no open PR, off the board, by the override, with no handoff or while the board is not ready (its `ready_reason`), or with a thread from people or a daisy check pending; else `ready`. The script's daisy fields (local and PR review scores, daisy threads, Linear state) and its stacked `prs` are not emitted: a Chaperone lane has one PR.
 
@@ -894,7 +916,13 @@ https://code.claude.com/docs/en/errors words them under "Usage limits"); a passi
 answer is handled as without a list, and so is a list of one. A runner's Codex fallback is asked only once every account is used
 up. When no session answers, its error is `every listed Claude account is used up (<names>); the last one
 said: <text>`: `verify`'s `stopped` has it, and the lane gets one `stopped` attention that `inbox` shows
-until the lane's next fact (an `explain` session stops no lane). Nothing is remembered: the next session starts on the first account again.
+until the lane's next fact (an `explain` session stops no lane). The next session starts on the first account again.
+
+Before each session its account is asked for room (Room, under `plans`), the caller's own login too when no list is set: a full one is
+passed over as a used-up one is, with no session started. When a session that only Claude answers has no account with room as the run
+begins, the run is refused `invalid_input` before any session: `every listed Claude account is used up (<name>: <window and
+reset>; ...); nothing ran: run it again after <time>`. No result is recorded and no attempt counts; `verify` says it in `stopped`, and
+the lane gets the same `stopped` attention.
 
 `check record` is new (#16, next to `reviews record`). The recorder passes its own
 `--session`. The write is refused when that session is any session that has held the
@@ -1560,8 +1588,10 @@ recorded as merged. Then `gh pr merge <n> -R <owner/repo> --squash --delete-bran
 --match-head-commit <head>` (found on `PATH`, run in the temp dir, 30 s per call, never `--admin`
 or `--auto`), and `pr.merged` as `work merged` records it. On a repo with a merge queue
 (`gh api graphql`'s `isMergeQueueEnabled` for the PR, asked before the merge; an answer other
-than true or false is `internal`, with no merge) it drops `--delete-branch`, which gh refuses
-there, and a PR GitHub then still has open at that head is queued: it prints `merge_sha` null
+than true or false is `internal`, with no merge) it runs no `gh pr merge`, which needs the repo to
+allow auto-merge, but the GraphQL mutation `enqueuePullRequest` with `expectedHeadOid` the head (never
+`jump`), or nothing when the PR is in the queue already (`isInMergeQueue`). GitHub's refusal, a head
+that moved included, is `internal` in GitHub's words. A PR GitHub then still has open at that head is queued: it prints `merge_sha` null
 and `done_by` `queued`, records nothing, tells no lane and rates nothing (`rating` null); `work
 sweep-merged` or a later `merge` records the merge the queue makes. A PR GitHub has merged at that head is
 only recorded, so a second run merges nothing. When the lane's lease is not live it then hands
@@ -1646,8 +1676,8 @@ Claude Code's settings. They print `{dir, plugin, version, ran}` (`uninstall` wi
 `hook <event>` is the plugin's Claude Code hook (`plugin/hooks/hooks.json`, run through
 `chaperone-hook.sh`, which is silent without `$CHAPERONE_WORK` or `$CHAPERONE_ORCHESTRATOR`, without `chaperone` on `PATH` and
 when the binary fails, so it is what keeps a hook silent). With `$CHAPERONE_ORCHESTRATOR` (a repo; the
-session `orchestrate` started) only three events do anything: `pre-bash` denies `gh pr merge`, and `stop` and `stop-failure` end the
-session's lease when the transcript's newest message leaves more than `max_context` tokens in context, then start `wake-orchestrator` (above, "Waking by itself"). Else the lane is the open lane the hook's
+session `orchestrate` started) only four events do anything: `pre-bash` denies `gh pr merge`, `prompt` records when the owner typed, and `stop` and `stop-failure`, when
+the transcript's newest message leaves more than `max_context` tokens in context, may ask for a summary or end the session's lease ("Handing its chat over", above), then, unless it asked, start `wake-orchestrator` (above, "Waking by itself"). Else the lane is the open lane the hook's
 agent and session hold that they claimed last, else `$CHAPERONE_WORK` (the item the session
 started on, #387); when `$CHAPERONE_WORK` is not a number, or the lane is unknown, done, cancelled or on a pipeline before schema 2 (v20),
 it prints nothing (but `stop` on a done lane, below) and exits 0, as on most errors. It prints the hook's own JSON, not an envelope,

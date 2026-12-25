@@ -30,6 +30,7 @@ use chaperone_core::pipeline::{self, Check, Cli, Fact, Pipeline};
 use chaperone_core::plan;
 use chaperone_core::review::{self, Agents, Facts, Planned, Since};
 use chaperone_core::risk::orchestrates;
+use chaperone_core::room::Login;
 use chaperone_core::runner::{Agent, session_var};
 use chaperone_core::slot::{Entry, Held};
 use chaperone_core::stats::{Cohort, Merge, Reverted, reverts, same_commit};
@@ -51,6 +52,7 @@ use crate::cli::{
 };
 use crate::merge::risk;
 use crate::output::{CliError, ErrorBody, Meta, Outcome};
+use crate::plans::claude_left;
 use crate::slot;
 use crate::work::{items, observed_head, one};
 
@@ -144,7 +146,7 @@ pub fn check(ledger: &Ledger, db: &Path, cmd: CheckCmd) -> Result<Outcome, CliEr
             let name = name.as_ref().map_or("check", |v| v.get_name());
             let _lock = ledger.lock_check(db, work, name)??;
             let _ = sweep(ledger, db);
-            match (kind, file) {
+            let ran = match (kind, file) {
                 (RunKind::Plan, Some(file)) => run_plan(ledger, db, work, &file, &actor),
                 (RunKind::Plan, None) | (_, Some(_)) => Err(refuse(
                     "--file <plan> goes with plan, and is required there".into(),
@@ -154,7 +156,11 @@ pub fn check(ledger: &Ledger, db: &Path, cmd: CheckCmd) -> Result<Outcome, CliEr
                 (RunKind::Smoke, None) => run_tests(ledger, db, work, &actor, "smoke"),
                 (RunKind::Review, None) => run_review(ledger, db, work, &actor),
                 (RunKind::Verdict, None) => run_verdict(ledger, db, work, &actor),
+            };
+            if let Err(CliError::Refused(Refusal::InvalidInput(why))) = &ran {
+                no_room_stops(ledger, &actor, work, why)?;
             }
+            ran
         }
         CheckCmd::Waive {
             kind,
@@ -583,12 +589,20 @@ pub fn verify(
     if let Some(no) = spent_no.filter(|_| stopped.is_null()) {
         stopped = no;
     }
+    no_room_stops(ledger, actor, work, stopped["why"].as_str().unwrap_or(""))?;
     let elapsed_ms = round.elapsed().as_millis() as u64;
     let rounds = pr_rounds(ledger, &item, work)?;
     one(
         json!({"work_id": work, "steps": steps, "stopped": stopped, "elapsed_ms": elapsed_ms,
                "pr_rounds": rounds, "unclosed_questions": ledger.answered_in_chat(work)?}),
     )
+}
+
+fn no_room_stops(ledger: &Ledger, actor: &Actor, work: i64, why: &str) -> Result<(), CliError> {
+    if why.starts_with(review::USED_UP) {
+        ledger.stop_full(actor, work, why)??;
+    }
+    Ok(())
 }
 
 const KEPT: &str = "Tidy-kept";
@@ -684,7 +698,9 @@ fn run_tidy(
     let unread = unread_by_docs(&checkout.dir, past.docs_at.as_deref(), &facts)?;
     let kept = trailers(&wt, &facts.base, &input.head, KEPT)?;
     let runs = second || past.passes == 0;
-    let started = runs.then(|| agents(Some(ledger), &planned)).transpose()?;
+    let started = runs
+        .then(|| agents(Some((ledger, db)), &planned))
+        .transpose()?;
     let agents = started.as_ref().map(Agents::of);
     let on = tidy::Change {
         dir: &checkout.dir,
@@ -2356,7 +2372,7 @@ fn run_review(ledger: &Ledger, db: &Path, work: i64, actor: &Actor) -> Result<Ou
             can_pass(ledger, &wt, work, &input.head, pipeline)?;
             let (checkout, facts) = change(ledger, db, &wt, &item, &input.head)?;
             input.checkout_ms = Some(checkout.ms);
-            let started = agents(Some(ledger), plan.sessions(facts.code_lines))?;
+            let started = agents(Some((ledger, db)), plan.sessions(facts.code_lines))?;
             let agents = Agents::of(&started);
             let (dir, store) = (&checkout.dir, Evidence::beside(db));
             let ruled = review::rule_disputes(
@@ -2375,7 +2391,7 @@ fn run_review(ledger: &Ledger, db: &Path, work: i64, actor: &Actor) -> Result<Ou
         facts.cases = review::cases(ledger, &Evidence::beside(db), work, &input.head)?;
         facts.test_bar = bar;
     }
-    let started = agents(Some(ledger), plan.sessions(facts.code_lines))?;
+    let started = agents(Some((ledger, db)), plan.sessions(facts.code_lines))?;
     let agents = Agents::of(&started);
     plan.extra = extra_reviewers(&wt)?;
     let store = Evidence::beside(db);
@@ -2805,7 +2821,7 @@ fn run_verdict(ledger: &Ledger, db: &Path, work: i64, actor: &Actor) -> Result<O
     if pipeline.limits.contains_key(cases::SEND_BACKS) {
         harness.shown["cases"] = json!(cases::shown(ledger, &store, work, &head)?);
     }
-    let started = agents(Some(ledger), [&planned])?;
+    let started = agents(Some((ledger, db)), [&planned])?;
     let (checkout, facts) = change(ledger, db, &wt, &item, &head)?;
     input.checkout_ms = Some(checkout.ms);
     let agents = Agents::of(&started);
@@ -2883,7 +2899,7 @@ fn run_plan(
     if let Some(stored) = plan::replay(ledger, actor, &mut input, key, &kept.stored.hash)?? {
         return one(stored);
     }
-    let started = agents(Some(ledger), [&planned])?;
+    let started = agents(Some((ledger, db)), [&planned])?;
     let base = merge_base(&wt, &base, &head)?;
     let checkout = lane_checkout(db, &wt, work, &head, Instant::now() + CHECKOUT_TIMEOUT)?;
     input.checkout_ms = Some(checkout.ms);
@@ -3118,10 +3134,13 @@ fn on_path(bin: &str) -> Option<PathBuf> {
 /// cannot start is refused, one whose every session falls back is kept as
 /// its error, and one none starts is not asked.
 pub(crate) fn agents<'a>(
-    ledger: Option<&Ledger>,
+    ledger: Option<(&Ledger, &Path)>,
     sessions: impl IntoIterator<Item = &'a Planned<'a>> + Clone,
 ) -> Result<[Result<Agent, String>; 2], CliError> {
-    let accounts = ledger.map(claude_accounts).transpose()?.unwrap_or_default();
+    let accounts = ledger.map(|(l, _)| claude_accounts(l)).transpose()?;
+    let accounts = accounts.unwrap_or_default();
+    let left = ledger.map(|(_, db)| Ok::<_, CliError>((db, claude_left(db)?)));
+    let left = left.transpose()?;
     let start = |cli, accounts: &[Account]| {
         let Some(alone) = review::needs(sessions.clone(), cli) else {
             return Ok(Err(format!("{cli:?} is not used")));
@@ -3129,6 +3148,15 @@ pub(crate) fn agents<'a>(
         let mut first = agent(cli, accounts.first());
         let others = accounts.iter().skip(1);
         first.next = others.map(|a| agent(cli, Some(a))).collect();
+        if let (Cli::Claude, Some((db, left))) = (cli, left) {
+            first.login = Some(login(accounts.first(), db, left));
+            for (agent, account) in first.next.iter_mut().zip(accounts.iter().skip(1)) {
+                agent.login = Some(login(Some(account), db, left));
+            }
+            if let Some(why) = review::no_room(sessions.clone(), &first) {
+                return Err(refuse(why));
+            }
+        }
         let version = first.ask_version(Instant::now() + RUN_TIMEOUT);
         match version.map_err(|e| format!("could not start {}: {e}", bin(cli))) {
             Ok(version) => {
@@ -3140,6 +3168,26 @@ pub(crate) fn agents<'a>(
         }
     };
     Ok([start(Cli::Claude, &accounts)?, start(Cli::Codex, &[])?])
+}
+
+fn login(account: Option<&Account>, db: &Path, left: f64) -> Login {
+    let path = account.and_then(|a| a.path.clone());
+    let path = path.filter(|p| on_path(bin(Cli::Claude)).as_ref() != Some(p));
+    let id = match path {
+        Some(path) => path
+            .canonicalize()
+            .ok()
+            .filter(|p| p.is_dir())
+            .or(Some(path)),
+        None => own_dir(),
+    };
+    Login {
+        id: id.unwrap_or_default().display().to_string(),
+        name: account.and_then(|a| a.name.clone()),
+        home: db.parent().unwrap_or(Path::new("")).into(),
+        left,
+        read: true,
+    }
 }
 
 struct Account {

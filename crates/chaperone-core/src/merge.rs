@@ -177,14 +177,18 @@ pub fn merge(
                 return not(why);
             }
             let queue = merge_queue(&cli, repo, n)?;
-            let mut squash = vec!["--squash", "--delete-branch", "--match-head-commit", &oid];
-            // gh refuses --delete-branch when the queue merges.
-            squash.retain(|f| !queue || *f != "--delete-branch");
-            let merge = cli(&[["pr", "merge", n, "-R", repo].as_slice(), &squash].concat());
+            let merge = match &queue {
+                Some(Queue { joined: true, .. }) => Ok(()),
+                Some(Queue { id, .. }) => enqueue(&cli, id, &oid),
+                None => {
+                    let squash = ["--squash", "--delete-branch", "--match-head-commit", &oid];
+                    cli(&[&["pr", "merge", n, "-R", repo], &squash[..]].concat()).map(drop)
+                }
+            };
             // gh can fail after GitHub merged (say, deleting the branch).
             v = match (view(), &merge) {
                 (Ok(v), _) => v,
-                (Err(e), Ok(_)) if queue => return Err(format!("Queued on GitHub; {e}")),
+                (Err(e), Ok(_)) if queue.is_some() => return Err(format!("Queued on GitHub; {e}")),
                 (Err(e), Ok(_)) => {
                     return Err(format!(
                         "Merged on GitHub; {e} (run merge again to record it)"
@@ -194,7 +198,7 @@ pub fn merge(
             };
             if v["state"] != "MERGED" || v["headRefOid"] != oid.as_str() {
                 merge?;
-                if queue && v["state"] == "OPEN" && v["headRefOid"] == oid.as_str() {
+                if queue.is_some() && v["state"] == "OPEN" && v["headRefOid"] == oid.as_str() {
                     return Ok(Ok(None));
                 }
                 return Err(format!("Not merged yet: GitHub has {pr} queued or open."));
@@ -280,27 +284,57 @@ fn ci_refusal(
     })
 }
 
-/// Whether GitHub merges `repo`'s PR `n` through a merge queue.
+struct Queue {
+    id: String,
+    joined: bool,
+}
+
 fn merge_queue(
     cli: &impl Fn(&[&str]) -> Result<String, String>,
     repo: &str,
     n: &str,
-) -> Result<bool, String> {
+) -> Result<Option<Queue>, String> {
     let (owner, name) = repo.split_once('/').unwrap_or((repo, ""));
     let query = "query($o:String!,$r:String!,$n:Int!){repository(owner:$o,name:$r)\
-                 {pullRequest(number:$n){isMergeQueueEnabled}}}";
-    let jq = ".data.repository.pullRequest.isMergeQueueEnabled";
+                 {pullRequest(number:$n){id isMergeQueueEnabled isInMergeQueue}}}";
+    let jq = ".data.repository.pullRequest";
     let (o, r, num) = (format!("o={owner}"), format!("r={name}"), format!("n={n}"));
     let q = format!("query={query}");
     let args = [
         "api", "graphql", "-f", &q, "-f", &o, "-f", &r, "-F", &num, "--jq", jq,
     ];
-    match cli(&args)?.trim() {
-        "true" => Ok(true),
-        "false" => Ok(false),
-        other => Err(format!(
-            "gh api graphql: merge queue is {other:?}, not true or false"
+    let out = cli(&args)?;
+    let v: Value = serde_json::from_str(&out).unwrap_or_default();
+    let is = |key: &str| v[key].as_bool();
+    match (is("isMergeQueueEnabled"), is("isInMergeQueue"), &v["id"]) {
+        (Some(false), ..) => Ok(None),
+        (Some(true), Some(joined), Value::String(id)) => Ok(Some(Queue {
+            id: id.clone(),
+            joined,
+        })),
+        _ => Err(format!(
+            "gh api graphql: no answer on the merge queue: {:?}",
+            out.trim()
         )),
+    }
+}
+
+/// `gh pr merge` would go through auto-merge, which the repo may not allow.
+fn enqueue(
+    cli: &impl Fn(&[&str]) -> Result<String, String>,
+    id: &str,
+    head: &str,
+) -> Result<(), String> {
+    let q = "query=mutation($id:ID!,$head:GitObjectID!){enqueuePullRequest(input:\
+             {pullRequestId:$id,expectedHeadOid:$head}){mergeQueueEntry{id}}}";
+    let (id, head) = (format!("id={id}"), format!("head={head}"));
+    let jq = ".data.enqueuePullRequest.mergeQueueEntry.id";
+    let out = cli(&[
+        "api", "graphql", "-f", q, "-f", &id, "-f", &head, "--jq", jq,
+    ])?;
+    match out.trim() {
+        "" | "null" => Err("gh api graphql: GitHub gave no merge queue entry".into()),
+        _ => Ok(()),
     }
 }
 
