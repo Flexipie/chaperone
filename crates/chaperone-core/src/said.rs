@@ -5,7 +5,7 @@ use serde::Serialize;
 use serde_json::json;
 
 use crate::checks::invalid;
-use crate::ledger::{Checked, Ledger, Mutation};
+use crate::ledger::{Checked, Ledger, Mutation, exists};
 
 #[derive(Clone, Debug, Serialize)]
 pub struct Said {
@@ -28,11 +28,20 @@ impl Ledger {
     }
 
     /// Each owner message approves one command, once.
-    pub(crate) fn put_said(&self, tx: &Transaction, mut mutation: Mutation) -> Checked<Mutation> {
+    pub(crate) fn put_said(
+        &self,
+        tx: &Transaction,
+        key: Option<&str>,
+        mut mutation: Mutation,
+    ) -> Checked<Mutation> {
         let mut spoken = self.said.borrow_mut();
         let Some((said, before)) = spoken.as_mut() else {
             return Ok(Ok(mutation));
         };
+        let replays = "SELECT 1 FROM events WHERE idempotency_key = ?1";
+        if exists(tx, replays, [key])? {
+            return Ok(Ok(mutation));
+        }
         let before = match before {
             Some(id) => *id,
             None => {

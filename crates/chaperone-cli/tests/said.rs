@@ -116,6 +116,10 @@ impl Chat {
         conn.query_row(&sql, [], |r| r.get(0)).unwrap()
     }
 
+    fn approvals(&self) -> i64 {
+        self.count("kind = 'merge.approved'")
+    }
+
     fn ask(&self, reason: &str) -> String {
         let asked = [
             "ask",
@@ -167,7 +171,7 @@ fn a_typed_yes_to_the_question_approves_that_merge() {
     let owners = "kind = 'merge.approved' AND actor_agent = 'owner' AND actor_session = 'cli'";
     assert_eq!(chat.count(owners), 1);
 
-    chat.refused(&APPROVE, "yes", "used already");
+    assert_eq!(chat.said(&APPROVE, "yes")["replayed"], true);
     chat.hand_off("1", "o/r#11", NEXT);
     chat.refused(&APPROVE, "yes", "nor is a yes to a question that does");
 }
@@ -188,7 +192,7 @@ fn one_message_approves_each_merge_it_names_once() {
     chat.types("merge o/r#11 and o/r#12", AT);
     chat.said(&APPROVE, "merge o/r#11 and o/r#12");
     chat.said(&["approve", "--work", "2"], "merge o/r#11 and o/r#12");
-    chat.refused(&APPROVE, "merge o/r#11 and o/r#12", "used already");
+    assert_eq!(chat.approvals(), 2);
 }
 
 #[test]
@@ -197,7 +201,7 @@ fn a_longer_name_is_another_thing() {
     for (i, other) in ["o/r#110", "my-o/r#11", "work 12"].iter().enumerate() {
         let text = format!("merge {other}");
         chat.types(&text, &format!("2099-01-01T00:0{}:00.000Z", i + 1));
-        chat.refused(&APPROVE, &text, "nor is a yes");
+        chat.refused(&APPROVE, &text, "Not approved");
     }
 }
 
@@ -218,6 +222,10 @@ fn a_named_merge_is_of_the_commit_the_owner_knew() {
 fn a_no_or_a_condition_is_no_yes() {
     let mut chat = Chat::new();
     for text in [
+        "nope, go fix the tests",
+        "skip the merge",
+        "skip the merge of o/r#11",
+        "👎 merge",
         "don’t merge o/r#11",
         "yes, but fix the test",
         "ok if CI is green",
@@ -226,6 +234,9 @@ fn a_no_or_a_condition_is_no_yes() {
         chat.types(text, AT);
         chat.refused(&APPROVE, text, "so it is no plain yes");
     }
+    chat.asks("Should I skip the merge of o/r#11 at 1111111?");
+    chat.types("yes", LATER);
+    chat.refused(&APPROVE, "yes", "the question before it has \"should\"");
     chat.types("merge o/r#11?", LATER);
     chat.refused(&APPROVE, "merge o/r#11", "is a question");
 }
@@ -304,7 +315,9 @@ fn a_one_way_answer_takes_a_second_yes() {
     chat.asks(&asks);
     chat.types("yes", AT);
     chat.refused(&answer, "yes", "takes a second yes");
-    chat.asks(&format!("This drops the table. {asks}"));
+    chat.types("yes", LATER);
+    chat.refused(&answer, "yes", "takes a second yes");
+    chat.asks(&format!("This drops the table.\n{asks}"));
     chat.types("yes", LATER);
     let out = chat.said(&answer, "yes");
     assert_eq!(
@@ -326,10 +339,15 @@ fn an_answer_is_what_the_owner_typed_or_was_asked() {
         "Keep it",
         "so it is no plain yes",
     );
-    chat.said(
-        &["answer", &id, "Keep it, but rename it"],
-        "Keep it, but rename it",
-    );
+    for text in ["don't drop it", "drop it only after the backup"] {
+        let text = format!("question {id}: {text}");
+        chat.types(&text, AT);
+        chat.refused(&["answer", &id, "drop it"], &text, "so it is no plain yes");
+    }
+    let text = format!("question {id}: Keep it, but rename it");
+    chat.types(&text, LATER);
+    let out = chat.said(&["answer", &id, "Keep it, but rename it"], &text);
+    assert_eq!(out["payload"]["said"]["named"], true);
 }
 
 #[test]

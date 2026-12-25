@@ -14,8 +14,8 @@ injected text, but it marks text herdr types into the pane as typed by a person,
 - The words are looked up in the session's transcript, and the time of their message in herdr's server log, which has a line for each API
   call. In the log and transcripts of 2026-12-25, text sent by `agent.prompt` shows in the transcript 0.3 to 1.1 s after that line. A message within 10 s
   after a call that sends text to any pane is refused, and so is one the log does not reach back to.
-- The message itself, or the agent's question it answers, names the thing, the act and a merge's commit. Plain word rules decide: a message
-  they do not understand is refused and the agent asks again, which costs the owner one word.
+- The message itself, or the agent's question it answers, names the thing, the act and a merge's commit. Only words on a short list may stand beside
+  what is named, in the message and in the question: one with any other word is refused and the agent asks again, which costs the owner one word.
 - The words go on the events the command writes, in the same transaction that checks their message was not used before.
 
 ## Alternatives considered

@@ -1620,10 +1620,12 @@ sufficient, the command runs as `owner`, session `cli`, with every other check a
 - The whole message counts. It names the thing (issue key or PR in full, `work <id>`, `lane <id>`, `question <id>`, the repo) and what is done to it (`merge`,
   the waiver and its number, the level, `direct`, `approve`), or it is a short yes to the last line with a `?` in the agent's text before it, which
   names both. A merge's question names the commit; a message that names the merge itself without one is for a commit handed off before
-  it was typed. A question, a no or a condition in the message (`not`, `but`, `if`, `after`, ...) approves nothing.
-- `answer`'s text is what the owner typed, or what the question proposed.
-- A message is used once, or once for each thing it names itself.
-- An answer other than a no to a `question.one_way` takes a second yes, to a later question of the agent's.
+  it was typed. Every word of the message, and of the question a yes
+  answers, is a yes, one of a short list of plain words (`please`, `the`, `ahead`, ...) or part of what is named: any other (`not`, `skip`, `but`, `if`)
+  is refused, as is a message that is a question.
+- `answer`'s text is the owner's whole message, all of it beside the question's name, or what the question proposed.
+- A message is used once, or once for each thing it names itself. The same command again replays where it does without `--said`.
+- An answer other than a no to a `question.one_way` takes a second yes, after the agent wrote again.
 - With `--machine`, or an id on another machine, it is refused: that machine cannot read this chat.
 
 Without `--said`, the three queue commands are refused in a session with `CHAPERONE_WORK` or `CHAPERONE_ORCHESTRATOR` set and to agent `orchestrator`,

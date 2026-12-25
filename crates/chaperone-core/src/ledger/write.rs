@@ -186,7 +186,7 @@ impl Ledger {
             None => write_clock(&tx)?,
         };
         let planned = match plan(&tx, &at)? {
-            Ok(mutation) => self.put_said(&tx, mutation)?,
+            Ok(mutation) => self.put_said(&tx, key, mutation)?,
             refused => refused,
         };
         let applied = match planned {

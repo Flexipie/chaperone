@@ -34,11 +34,13 @@ const YES: &[&str] = &[
     "confirmed",
     "lgtm",
 ];
-const NOT_YES: &[&str] = &[
-    "no", "not", "never", "dont", "wait", "stop", "hold", "cancel", "but", "if", "unless", "until",
-    "after", "before", "when", "once", "first", "later", "instead", "except",
+/// With [`YES`], every word an approval may have beside what it names: any other may turn it around.
+const PLAIN: &[&str] = &[
+    "a", "add", "ahead", "and", "answer", "at", "commit", "do", "fine", "for", "good", "great",
+    "is", "it", "lane", "level", "looks", "more", "now", "of", "one", "perfect", "please", "pr",
+    "question", "queue", "ready", "send", "set", "sounds", "thank", "thanks", "that", "the",
+    "this", "to", "waive", "with", "work", "you",
 ];
-const BARE_YES_WORDS: usize = 10;
 /// herdr's API methods that put text or keys into a pane.
 const SENDS: &[&str] = &["agent.prompt", "agent.start", ".send_", "pane.input"];
 /// Text herdr sends shows in the transcript about a second later.
@@ -61,6 +63,8 @@ struct Message {
     at: Option<String>,
     text: String,
     asked: String,
+    /// How many texts of the agent came before it.
+    turn: usize,
 }
 
 pub fn owners(
@@ -108,7 +112,9 @@ pub fn spoken(ledger: &Ledger, words: &str, act: &Act) -> Result<Actor, CliError
         Ok((approves(m, act)?, typed_at))
     };
     let (named, typed_at) = check(&messages[found]).map_err(no)?;
-    if act.twice && (named || !messages[..found].iter().any(|m| check(m).is_ok())) {
+    let turn = messages[found].turn;
+    let mut before = messages[..found].iter().filter(|m| m.turn < turn);
+    if act.twice && (named || !before.any(|m| check(m).is_ok())) {
         return Err(no(
             "this one deletes, changes production data or moves money, so it takes a second yes: \
              say what you are about to do and have the owner confirm it in a later message"
@@ -151,6 +157,7 @@ fn transcript(chat: &str) -> Option<PathBuf> {
 /// Claude Code marks what a person typed with the origin `human`, and what
 /// herdr typed into the pane too: [`typed_at`] tells those apart.
 fn read(path: &Path) -> io::Result<Vec<Message>> {
+    let mut turn = 0;
     let (mut messages, mut asked, mut queued) = (Vec::new(), String::new(), HashMap::new());
     for line in BufReader::new(File::open(path)?).split(b'\n') {
         let Ok(row) = serde_json::from_slice::<Value>(&line?) else {
@@ -164,6 +171,7 @@ fn read(path: &Path) -> io::Result<Vec<Message>> {
             Some("assistant") => {
                 let said = text(&row["message"]["content"]);
                 if !said.is_empty() {
+                    turn += 1;
                     let question = said.lines().rev().find(|l| l.contains('?'));
                     asked = question.unwrap_or_default().into();
                 }
@@ -194,6 +202,7 @@ fn read(path: &Path) -> io::Result<Vec<Message>> {
                 at,
                 text: unpasted(&text),
                 asked: asked.clone(),
+                turn,
             });
         }
     }
@@ -264,32 +273,15 @@ fn approves(m: &Message, act: &Act) -> Result<bool, String> {
     };
     if let Some(answer) = &act.answer {
         if names(&m.text) && has(&m.text, answer) {
-            return Ok(true);
+            let rest = flat(&m.text).replacen(&flat(answer), " ", 1);
+            return plain(&rest, act, "the owner's message").map(|()| true);
         }
         if names(&m.asked) && flat(&m.text) == flat(answer) {
             return Ok(false);
         }
     }
-    let typed = words(&m.text);
-    if let Some(no) = typed
-        .iter()
-        .find(|w| NOT_YES.contains(&&***w) || w.ends_with("n't"))
-    {
-        return Err(format!(
-            "the owner's message has \"{no}\" in it, so it is no plain yes"
-        ));
-    }
-    if m.text.contains('?') {
-        return Err("the owner's message is a question".into());
-    }
-    let shas = |text: &str| -> Vec<String> {
-        let sha = |w: &String| {
-            (7..=40).contains(&w.len())
-                && w.chars().all(|c| c.is_ascii_hexdigit())
-                && w.contains(|c: char| c.is_ascii_digit())
-        };
-        words(text).into_iter().filter(sha).collect()
-    };
+    plain(&m.text, act, "the owner's message")?;
+    let shas = |text: &str| -> Vec<String> { words(text).into_iter().filter(|w| sha(w)).collect() };
     let at_commit = |text: &str| {
         act.commit.as_ref().is_none_or(|(sha, _)| {
             let named = shas(text);
@@ -301,18 +293,44 @@ fn approves(m: &Message, act: &Act) -> Result<bool, String> {
     if act.answer.is_none() && names(&m.text) && (at_commit(&m.text) || since) {
         return Ok(true);
     }
-    let asked = words(&m.asked);
+    let (typed, asked) = (words(&m.text), words(&m.asked));
+    let yes = |w: &String| YES.contains(&w.as_str()) || act.must.contains(w);
     let other = |w: &String| w.contains(|c: char| c.is_ascii_digit() || c == '/');
-    let bare = typed.len() <= BARE_YES_WORDS
-        && typed
-            .iter()
-            .any(|w| YES.contains(&w.as_str()) || act.must.contains(w))
-        && typed.iter().all(|w| !other(w) || asked.contains(w));
-    let proposed = act.answer.as_ref().is_none_or(|a| has(&m.asked, a));
+    let bare = typed.iter().any(yes) && typed.iter().all(|w| !other(w) || asked.contains(w));
+    let answer = act.answer.as_deref().unwrap_or_default();
+    let proposed = answer.is_empty() || has(&m.asked, answer);
     if bare && names(&m.asked) && at_commit(&m.asked) && proposed {
-        return Ok(false);
+        let question = flat(&m.asked).replacen('?', " ", 1);
+        let question = match answer {
+            "" => question,
+            answer => question.replacen(&flat(answer), " ", 1),
+        };
+        return plain(&question, act, "the question before it").map(|()| false);
     }
     Err("the owner's message neither names that nor is a yes to a question that does".into())
+}
+
+fn plain(text: &str, act: &Act, whose: &str) -> Result<(), String> {
+    if text.contains('?') {
+        return Err(format!("{whose} is a question"));
+    }
+    let own: Vec<_> = act.names.iter().flat_map(|n| words(n)).collect();
+    let known = |w: &String| {
+        [YES, PLAIN].iter().any(|l| l.contains(&w.as_str()))
+            || act.must.contains(w)
+            || own.contains(w)
+            || w.contains('#')
+            || sha(w)
+    };
+    match words(text).iter().find(|w| !known(w)) {
+        Some(w) => Err(format!("{whose} has \"{w}\" in it, so it is no plain yes")),
+        None => Ok(()),
+    }
+}
+
+fn sha(w: &str) -> bool {
+    let digit = w.contains(|c: char| c.is_ascii_digit());
+    (7..=40).contains(&w.len()) && digit && w.chars().all(|c| c.is_ascii_hexdigit())
 }
 
 fn flat(text: &str) -> String {
@@ -323,7 +341,7 @@ fn flat(text: &str) -> String {
 fn words(text: &str) -> Vec<String> {
     let text = flat(text);
     let words = text.split([' ', ',', ';', '!', '(', ')']);
-    let words = words.map(|w| w.trim_matches(|c: char| !c.is_alphanumeric()));
+    let words = words.map(|w| w.trim_matches(|c: char| c.is_ascii_punctuation()));
     words.filter(|w| !w.is_empty()).map(String::from).collect()
 }
 
