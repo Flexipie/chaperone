@@ -34,7 +34,6 @@ const REREAD_STATES: Duration = Duration::from_secs(30);
 const REREAD_ISSUES: Duration = Duration::from_secs(60);
 const REREAD_KEPT_PLANS: Duration = Duration::from_secs(60);
 
-/// The panels of Home, in the order the selection walks them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Pane {
     Needs,
@@ -412,9 +411,7 @@ pub struct App {
     pub plans: Option<Vec<Value>>,
     pub plans_error: Option<String>,
     plans_read: Option<Instant>,
-    /// When Home last read what is kept of the accounts.
     kept_plans_read: Option<Instant>,
-    /// A row per machine, for Home.
     machine_rows: Vec<Value>,
     asked: HashSet<Read>,
 }
@@ -481,7 +478,6 @@ impl App {
         }
     }
 
-    /// The rows of one of Home's panels.
     pub fn pane(&self, pane: Pane) -> Vec<&Value> {
         let inbox = || self.rows(Tab::Inbox).into_iter();
         match pane {
@@ -498,8 +494,7 @@ impl App {
         }
     }
 
-    /// A page's rows with their panel: Home's are those of all its panels,
-    /// an empty one with a null row, so that it can be selected too.
+    /// An empty panel gets a null row, so that it can be selected.
     fn placed(&self, tab: Tab) -> Vec<(Pane, &Value)> {
         let of = |pane, rows: Vec<_>| rows.into_iter().map(move |row| (pane, row));
         let home = PANES.into_iter().flat_map(|pane| {
@@ -533,7 +528,6 @@ impl App {
         None
     }
 
-    /// Each page's selected row: its panel, its place there and what it is.
     fn held(&self) -> [Option<(Pane, usize, Identity)>; TABS.len()] {
         TABS.map(|tab| {
             let (rows, at) = (self.placed(tab), self.selected[tab as usize]);
@@ -543,8 +537,6 @@ impl App {
         })
     }
 
-    /// Selects the same rows again after a read. One that is gone leaves the
-    /// selection at its place in its panel.
     fn hold(&mut self, was: [Option<(Pane, usize, Identity)>; TABS.len()]) {
         for (tab, was) in TABS.into_iter().zip(was) {
             let rows = self.placed(tab);
@@ -670,7 +662,6 @@ impl App {
             .find(|r| may(r) && r["group"] == group && r["state"] == state)
     }
 
-    /// The page `enter` goes to from a row that is not a lane's.
     pub fn opens(&self) -> Option<Tab> {
         let (pane, row) = self.selected_row().filter(|_| self.page.is_none())?;
         if row["group"] == "queue" && row["state"] == "not starting" {

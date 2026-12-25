@@ -32,7 +32,6 @@ struct Ui<'a> {
     dialog_top: usize,
     height: usize,
     scrolled: [bool; TABS.len()],
-    /// The selected row's keys that work now.
     row_keys: Vec<&'static Key>,
 }
 
@@ -45,11 +44,8 @@ struct Panel<'a> {
     opens: &'static str,
     none: String,
     all: Vec<&'a Value>,
-    /// Those on the screen.
     rows: Vec<PanelRow>,
-    /// Its first row's place among all of Home's.
     first: usize,
-    /// The selected row, when it is here, and whether it has keys to show.
     on: Option<(usize, bool)>,
 }
 
@@ -462,7 +458,6 @@ impl Ui<'_> {
         self.stack(app, left_area, left) + self.stack(app, right_area, right)
     }
 
-    /// Returns how far the panel with the selected row is scrolled, 0 with none.
     fn stack(&mut self, app: &App, area: Rect, panels: &mut [Panel]) -> usize {
         let heads = 2 * panels.len() - 1;
         let free = usize::from(area.height).saturating_sub(heads);
@@ -1725,8 +1720,6 @@ fn left_mark(left: f64) -> (&'static str, Style) {
     }
 }
 
-/// An account on one line: what is left in each window, and when the one
-/// with the least resets.
 fn account(app: &App, row: &Value) -> ((&'static str, Style), [String; 4]) {
     let mut least: Option<(f64, Option<String>)> = None;
     let mut says = Vec::new();
@@ -1792,7 +1785,6 @@ impl Panel<'_> {
         self.grid(width, room, |row| given[row])
     }
 
-    /// The lines of each row, or of the line that says there is none.
     fn grid(
         &self,
         width: usize,

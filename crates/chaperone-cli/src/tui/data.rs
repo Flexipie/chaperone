@@ -199,7 +199,6 @@ pub enum Read {
     BeforeMerge(String, String),
     /// Every account, by its last reading when that is at most so many seconds old.
     Plans(u32),
-    /// Every account by its last reading: asks no tool and no machine.
     KeptPlans,
 }
 

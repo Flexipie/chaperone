@@ -286,7 +286,6 @@ fn a_missing_or_unknown_list_is_refused() {
     refused("No such file");
 }
 
-/// A lane's reading (`claude-usage/`) counts as this account's when it is the newer one.
 #[test]
 fn a_newer_reading_by_a_lane_is_used_without_asking_claude() {
     let s = Setup::new(&format!("{WORK}config_dir = '/nowhere/claude'\n"));

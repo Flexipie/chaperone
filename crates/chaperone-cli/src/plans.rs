@@ -84,7 +84,6 @@ impl Tool {
 /// An account's windows, or why they could not be read.
 type Reading = Result<Vec<Value>, String>;
 
-/// `max_age` none asks nothing: every account by its last reading.
 pub fn run(
     ledger: &Ledger,
     db: &Path,

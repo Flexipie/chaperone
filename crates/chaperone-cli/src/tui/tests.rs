@@ -2142,8 +2142,6 @@ fn a_working_lane_moves_on_home_too() {
     assert!(!home(vec![], vec![lane(1, "t", "idle")]).moves());
 }
 
-/// Home with a row in every panel: two questions, one of a lane that is ready
-/// too, and a merged lane.
 fn full_home() -> App {
     let repo = json!({"group": "repo", "state": "looked after", "level": "watch", "repo": "o/r"});
     let inbox = vec![question(1, "which?"), ready(2), repo];
