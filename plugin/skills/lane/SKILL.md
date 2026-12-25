@@ -75,7 +75,11 @@ When the change will touch Convex (a function, index or cron under `convex/`, or
 one), the plan also has a `Convex cost` part, by the repo's own documents on Convex cost and limits
 where it has them. For each query, mutation, action, cron and subscription it adds or alters: documents
 and bytes read and written per run at the worst size production can reach, how often it runs and
-what wakes it, now and after. The bar is better, or no worse. Where it costs more, name the cost,
+what wakes it, now and after. When the repo's documents say a copy of the database is kept outside Convex, say
+of each heavy read (a report, a total over a long period, a backfill, a cron's scan) whether it could run
+there, by what they say of its freshness and use, with only the result written back; never one that needs
+current data, must run inside a transaction, decides money or permissions, or that a screen subscribes
+to. With no such copy, say nothing of one. The bar is better, or no worse. Where it costs more, name the cost,
 why the issue needs it and the cheaper way you ruled out: `verify` reviews this beside the main review
 (lean6), and a regression the plan does not name blocks.
 
