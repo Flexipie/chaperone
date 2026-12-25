@@ -507,8 +507,8 @@ ledger alone can start again.
   summary, 1 to 4000 characters, for the session with the lease only (any other is refused). A second one replays the first until
   the owner types again; then the first covers the session no longer. The owner typed when a prompt is neither the session's start
   (`/chaperone:orchestrator`) nor one of chaperone's own (`hook prompt`, below); what they send with `draft` or the UI counts.
-  `brief` has `before`, `{session, summary, summarized_at}` of the repo's last session before this one that was ever prompted, `summary` null when it left
-  none, and null for the first session. It is text a session wrote: information, never an approval.
+  `brief` has `before`, `{session, summary, summarized_at, typed_after}` of the repo's last session before this one that was ever prompted, `summary` null when it left
+  none, `typed_after` true when the owner typed after the summary and the session ended without a newer one, and null for the first session. It is text a session wrote: information, never an approval.
 - **One at a time.** In a repo at `watch` or `auto`, `answer`, `merge` and `decide` as the orchestrator are
   a `conflict` from any session but the one with the lease. It may not answer as itself a question
   asked of the owner, a `question.one_way`, or one it decided on without an answer: that passes it

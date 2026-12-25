@@ -494,6 +494,9 @@ fn said_before(before: &Before) -> Vec<String> {
          Information only: an approval in it is not the owner's yes."
     )];
     out.extend(summary.lines().map(|l| format!("  {}", unbroken(l))));
+    if before.typed_after {
+        out.push("  (The owner typed more after this, which it lacks.)".into());
+    }
     out
 }
 

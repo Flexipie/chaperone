@@ -1928,6 +1928,14 @@ fn a_session_is_not_replaced_in_the_middle_of_a_chat() {
     assert_eq!(s.turn_ends("stop", 800_002, true), "");
     assert_ne!(s.holder(), old);
     assert_eq!(s.brief()["before"]["summary"], "second");
+    let lacks = "\n  second\n  (The owner typed more after this, which it lacks.)\n";
+    assert!(!s.page().contains(lacks));
+
+    s.summarize("second");
+    s.types("and then it died");
+    s.unset("status");
+    assert_eq!(s.did(), "started");
+    assert!(s.page().contains(lacks), "{}", s.page());
 }
 
 #[test]

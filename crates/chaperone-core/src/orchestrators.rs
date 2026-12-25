@@ -67,6 +67,7 @@ pub struct Before {
     pub session: String,
     pub summary: Option<String>,
     pub summarized_at: Option<String>,
+    pub typed_after: bool,
 }
 
 struct Noted {
@@ -363,7 +364,9 @@ impl Ledger {
         let session: String = session;
         let noted = self.orchestrator_noted(EventKind::OrchestratorSummarized, &session)?;
         let (summary, summarized_at) = noted.map(|n| (n.summary, n.at)).unzip();
+        let typed_after = summary.is_some() && !self.orchestrator_chat(&session)?.summarized;
         Ok(Some(Before {
+            typed_after,
             session,
             summary: summary.flatten(),
             summarized_at,
