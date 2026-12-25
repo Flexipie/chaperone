@@ -160,7 +160,7 @@ pub fn run(
 ) -> Result<Outcome, CliError> {
     let on = machine.as_deref();
     let remote = machines.remote(on)?;
-    let owner = match owners(&cmd)? {
+    let owner = match owners(ledger, &cmd)? {
         Some((said, actor, act)) => {
             said::owners(ledger, said, remote.is_some(), &actor, &act)?.or(Some(actor))
         }
@@ -359,7 +359,8 @@ pub fn run(
     }
 }
 
-fn owners(cmd: &QueueCmd) -> Result<Option<Owners<'_>>, CliError> {
+fn owners<'a>(ledger: &Ledger, cmd: &'a QueueCmd) -> Result<Option<Owners<'a>>, CliError> {
+    let mut since = None;
     let (said, actor, what) = match cmd {
         QueueCmd::Add {
             key,
@@ -373,9 +374,17 @@ fn owners(cmd: &QueueCmd) -> Result<Option<Owners<'_>>, CliError> {
             let what = format!("`queue add {key} --{mark}`");
             (said, actor.clone().or_owner()?, what)
         }
+        QueueCmd::Add { said: Some(_), .. } => {
+            return Err(refuse("--said goes with --direct or --approve".into()));
+        }
         QueueCmd::Direct {
             key, said, actor, ..
-        } => (said, actor.or_owner()?, format!("`queue direct {key}`")),
+        } => {
+            let mut items = ledger.queue()?.items.into_iter();
+            let item = items.find(|i| i.key.eq_ignore_ascii_case(key));
+            since = item.map(|i| i.added_at);
+            (said, actor.or_owner()?, format!("`queue direct {key}`"))
+        }
         QueueCmd::Level {
             level,
             repo,
@@ -396,7 +405,7 @@ fn owners(cmd: &QueueCmd) -> Result<Option<Owners<'_>>, CliError> {
     };
     let act = Act {
         what,
-        since: None,
+        since,
         one_way: false,
     };
     Ok(Some((said.as_deref(), actor, act)))

@@ -1650,12 +1650,13 @@ terminal on its input (a machine asked over ssh goes by the check where it was t
 `queue direct` and `queue add --direct|--approve` take the owner's words as they typed them in this agent session. Found and
 accepted, the command runs as `owner`, session `cli`, with every other check as it is, and each event it writes has them as `said` (events.md). Else it is
 `invalid_input`, says why, and nothing is written.
-- They are looked up in the transcript of `CLAUDE_CODE_SESSION_ID` (under `CLAUDE_CONFIG_DIR`, else `~/.claude`), in the newest message a
-  person typed that has them. A tool's result, a pasted block, a prompt that starts as chaperone's or an orchestrator's do, and one that follows
+- They are looked up, as whole words, in the transcript of `CLAUDE_CODE_SESSION_ID` (under `CLAUDE_CONFIG_DIR`, else `~/.claude`), in the newest message a
+  person typed that has them (a later prompt of chaperone's with the same words does not hide it). A tool's result, a pasted block, a prompt that starts as chaperone's or an orchestrator's do, and one that follows
   a `herdr` call that sends text within 3 s (`herdr-server.log` beside `HERDR_SOCKET_PATH`, which does not name the pane) is not the owner's. With no transcript,
   or no log that reaches back to the message, chaperone cannot tell and refuses; outside herdr, only a session chaperone started needs the log.
 - What the message means is the agent's to read: chaperone does not judge the wording.
-- The message is newer than what it approves: the first handoff of the merge's commit, the question, the lane of a waiver and the last waiver of the same thing on it. One typed while the
+- The message is newer than what it approves: the first handoff of the merge's commit, the question, the lane of a waiver and the last waiver of the same check on it (at any limit), the queued item
+  of `queue direct`. `queue level` and `queue add` approve nothing that was there before, so any message of the session may do. One typed while the
   agent worked has the time it was typed; when the transcript leaves that unsure, it is refused.
 - One message may approve several things. The same `approve` or `answer` again replays, as without `--said`.
 - An answer to a `question.one_way` takes a second message, typed after the agent wrote again.

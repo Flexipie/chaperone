@@ -202,6 +202,8 @@ fn a_yes_older_than_the_commits_handoff_does_not_approve_it() {
     chat.refused(&APPROVE, "yes", "herdr's log begins after it");
     chat.log(&["2019-01-01T00:00:00.000000Z start"]);
     chat.refused(&APPROVE, "yes", "before there was this to approve");
+    chat.types("yesterday's looks wrong", AT);
+    chat.refused(&APPROVE, "yes", "before there was this to approve");
 }
 
 #[test]
@@ -230,6 +232,7 @@ fn what_a_tool_or_an_agent_sent_into_the_pane_is_not_the_owners() {
         chat.refused(&APPROVE, text, "put that message there");
     }
     chat.types(text, AT);
+    chat.types(&format!("Chaperone (wake): {text}"), LATER);
     let start = "2099-01-01T00:00:00.000000Z start";
     let sent = "2099-01-01T00:00:59.100000Z event=\"api.request.start\" method=\"agent.prompt\"";
     chat.log(&[start, sent]);
@@ -263,10 +266,20 @@ fn a_queued_message_counts_only_when_its_time_is_sure() {
     chat.delivers("ok", LAST);
     chat.refused(&other, "ok", "when it was typed is not sure");
 
+    let textless = |at| json!({"type": "queue-operation", "operation": "enqueue", "timestamp": at});
+    chat.queues("ok", AT);
+    chat.row(textless(LATER));
+    chat.delivers("ok", LAST);
+    chat.refused(&other, "ok", "when it was typed is not sure");
+    chat.row(textless(LATER));
+    chat.delivers("fine", LAST);
+    let out = chat.said(&other, "fine");
+    assert_eq!(out["payload"]["said"]["typed_at"], LATER);
+
     let mid_turn = json!({"type": "queued_command", "prompt": "ok", "timestamp": AT,
         "origin": {"kind": "human"}});
     chat.row(json!({"type": "attachment", "timestamp": LATER, "attachment": mid_turn}));
-    chat.said(&other, "ok");
+    chat.said(&APPROVE, "ok");
 }
 
 #[test]
@@ -308,7 +321,12 @@ fn an_answer_of_the_owners_takes_words_newer_than_the_question() {
 #[test]
 fn queue_commands_of_the_owner_take_their_words() {
     let mut chat = Chat::new();
+    chat.types("yes", "2020-01-01T00:01:00.000Z");
+    chat.log(&["2019-01-01T00:00:00.000000Z start"]);
+    chat.refused(&["queue", "add", "o/r#5"], "yes", "goes with --direct");
     chat.ok("orchestrator", &["queue", "add", "o/r#5"]);
+    let direct = ["queue", "direct", "o/r#5"];
+    chat.refused(&direct, "yes", "before there was this to approve");
     let commands: [(&[&str], &str); 4] = [
         (&["queue", "direct", "o/r#5"], "send o/r#5 direct"),
         (&["queue", "add", "o/r#6", "--direct"], "o/r#6 direct"),
@@ -364,7 +382,10 @@ fn a_waiver_is_the_owners_with_their_words() {
     std::thread::sleep(std::time::Duration::from_millis(5));
     chat.types("yes", now.as_str().unwrap());
     chat.said(&rounds, "yes");
+    let mut more = rounds;
+    more[6] = "4";
     chat.refused(&rounds, "yes", "before there was this to approve");
+    chat.refused(&more, "yes", "before there was this to approve");
     let owners = "actor_agent = 'owner' AND payload_json->>'$.check' = 'rounds_waiver'";
     assert_eq!(chat.count(owners), 1);
 }

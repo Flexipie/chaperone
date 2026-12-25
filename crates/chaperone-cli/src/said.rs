@@ -75,11 +75,12 @@ pub fn spoken(ledger: &Ledger, words: &str, act: &Act) -> Result<Actor, CliError
     })?;
     let (messages, spoke) = read(&path).map_err(|e| no(format!("{}: {e}", path.display())))?;
     let words = flat(words);
-    let found = messages
-        .iter()
-        .rposition(|m| flat(&m.text).contains(&words));
-    let found = found
-        .filter(|_| !words.is_empty())
+    let last = |from_tool| {
+        let mut newest = messages.iter();
+        newest.rposition(|m| sent(m) == from_tool && has(&flat(&m.text), &words))
+    };
+    let found = last(false)
+        .or_else(|| last(true))
         .ok_or_else(|| no("no message the owner typed in this session has those words".into()))?;
     let newer = |m: &Message| {
         let at = typed_at(m)?;
@@ -135,6 +136,8 @@ fn transcript(chat: &str) -> Option<PathBuf> {
 fn read(path: &Path) -> io::Result<(Vec<Message>, Vec<String>)> {
     let (mut messages, mut spoke) = (Vec::new(), Vec::new());
     let mut queued = HashMap::<String, Vec<String>>::new();
+    // Claude Code writes some of these rows without the text.
+    let mut textless = Vec::new();
     for line in BufReader::new(File::open(path)?).split(b'\n') {
         let Ok(row) = serde_json::from_slice::<Value>(&line?) else {
             continue;
@@ -150,8 +153,9 @@ fn read(path: &Path) -> io::Result<(Vec<Message>, Vec<String>)> {
                 continue;
             }
             Some("queue-operation") if row["operation"] == "enqueue" => {
-                if let (Some(text), Some(at)) = (row["content"].as_str(), at) {
-                    queued.entry(text.into()).or_default().push(at);
+                match row["content"].as_str() {
+                    Some(text) => queued.entry(text.into()).or_default().extend(at),
+                    None => textless.extend(at),
                 }
                 continue;
             }
@@ -159,10 +163,11 @@ fn read(path: &Path) -> io::Result<(Vec<Message>, Vec<String>)> {
                 let text = text(&row["message"]["content"]);
                 let at = match row["promptSource"] == "queued" {
                     // One taken back leaves its time behind: of two, neither is sure.
-                    true => match queued.remove(&text).as_deref() {
-                        Some([at]) => Some(at.clone()),
-                        _ => None,
-                    },
+                    true => {
+                        let mut times = queued.remove(&text).unwrap_or_default();
+                        times.append(&mut textless);
+                        times.pop().filter(|_| times.is_empty())
+                    }
                     false => at,
                 };
                 (&row, text, at)
@@ -208,7 +213,7 @@ fn unpasted(text: &str) -> String {
 
 fn typed_at(m: &Message) -> Result<String, String> {
     let unsure = |why: &str| format!("chaperone cannot tell who typed that message: {why}");
-    if sent_by_tool(m.text.trim_start()) {
+    if sent(m) {
         return Err("chaperone or an orchestrator put that message there, not the owner".into());
     }
     let at =
@@ -240,6 +245,20 @@ fn typed_at(m: &Message) -> Result<String, String> {
         )),
         false => Ok(at),
     }
+}
+
+fn sent(m: &Message) -> bool {
+    sent_by_tool(m.text.trim_start())
+}
+
+/// Whole words: "ok" is not in "looks".
+fn has(text: &str, words: &str) -> bool {
+    let inside = |c: Option<char>| c.is_some_and(char::is_alphanumeric);
+    !words.is_empty()
+        && text.match_indices(words).any(|(at, _)| {
+            let after = &text[at + words.len()..];
+            !inside(text[..at].chars().next_back()) && !inside(after.chars().next())
+        })
 }
 
 fn flat(text: &str) -> String {
@@ -283,13 +302,12 @@ pub fn waiver(
 ) -> Result<Act, CliError> {
     let kind = kind.to_possible_value();
     let kind = kind.as_ref().map_or("check", |k| k.get_name());
-    let limit = limit.map_or(String::new(), |n| format!(" at {n}"));
-    let what = format!("`check waive {kind}`{limit} on work {}", item.id);
-    // One yes is one recheck.
+    let what = format!("`check waive {kind}` on work {}", item.id);
+    // One yes is one recheck, or one raise of a limit.
     let last = ledger.last_said(&what)?;
     Ok(Act {
         since: last.or_else(|| Some(item.created_at.clone())),
-        what,
+        what: limit.map_or(what.clone(), |n| format!("{what} at {n}")),
         one_way: false,
     })
 }

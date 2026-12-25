@@ -28,9 +28,10 @@ impl Ledger {
         }
     }
 
-    /// When the owner's words last approved `act`.
+    /// When the owner's words last approved `act`, at any limit.
     pub fn last_said(&self, act: &str) -> Result<Option<String>, LedgerError> {
-        let sql = "SELECT max(at) FROM events WHERE payload_json->>'$.said.act' = ?1";
+        let sql = "SELECT max(at) FROM events WHERE payload_json->>'$.said.act' = ?1
+             OR payload_json->>'$.said.act' LIKE ?1 || ' at %'";
         Ok(self.conn().query_row(sql, [act], |r| r.get(0))?)
     }
 }
