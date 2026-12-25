@@ -453,7 +453,7 @@ fn list_of(rows: &[String]) -> String {
 }
 
 #[test]
-fn a_long_inbox_row_takes_more_lines_only_where_there_is_room() {
+fn a_long_inbox_row_takes_a_second_line_only_where_there_is_room() {
     let long = |n: i64| question(n, &format!("{} end{n}", "word ".repeat(30)));
     let mut app = app(vec![long(1), long(2)], vec![]);
     let tall = list_of(&screen(&mut app, 120, 30));
