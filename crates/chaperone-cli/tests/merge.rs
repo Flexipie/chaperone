@@ -1398,10 +1398,9 @@ fn an_orchestrator_merges_only_on_green_ci() {
     }
     let mut mac = check("mac", "CANCELLED");
     mac["detailsUrl"] = json!("https://github.com/o/r/actions/runs/7/job/70");
-    let cancelled =
-        json!({"id": 7, "name": "ci", "status": "completed", "conclusion": "cancelled"});
+    let cancelled = json!({"id": 7, "name": "ci", "status": "completed", "conclusion": "failure"});
     runs(1, json!([cancelled]));
-    let red = format!("passed: mac (cancelled), workflow ci (cancelled){tail}");
+    let red = format!("passed: mac (cancelled), workflow ci (failure){tail}");
     rollup(&lane.head, json!([ok, mac]));
     lane.refused("orchestrator", &MERGE, "gh api ");
     write("job.json", json!({"lost": false}));

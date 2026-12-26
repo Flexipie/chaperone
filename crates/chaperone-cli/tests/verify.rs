@@ -6045,7 +6045,7 @@ fn the_end_of_a_green_verify_starts_no_turn_while_ci_is_waited_for() {
     assert_eq!(ends(), "", "it waits no more");
 }
 
-const LOST: &str = "COMPLETED CANCELLED";
+const LOST: &str = "COMPLETED FAILURE";
 
 impl Lane {
     /// `test` passed and `mac` was cancelled after `steps` steps.

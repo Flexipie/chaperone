@@ -294,9 +294,7 @@ fn ci_refusal(
     let of_lost = |c: &Value| {
         let run = c["id"].to_string();
         let mut lost = lost.iter();
-        lost.any(|(url, id, _)| {
-            c["detailsUrl"] == *url || c["conclusion"] == "cancelled" && run == *id
-        })
+        lost.any(|(url, id, _)| c["detailsUrl"] == *url || run == *id)
     };
     let not_passed = |list: &[Value], what: &str| -> Vec<(bool, String)> {
         let said = |c| first(c, &["conclusion", "state", "status"]).to_lowercase();
