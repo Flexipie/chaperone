@@ -285,9 +285,17 @@ fn a_session_with_no_answer_is_no_review_and_attempts_run_out() {
     let Refusal::InvalidInput(said) = reviewed(&env, &ledger, "2", "3").unwrap_err() else {
         panic!("not a refusal of the input");
     };
-    assert!(
-        said.contains("has had 2 reviews by this pipeline, its limit review_attempts"),
-        "{said}"
+    let head = "2".repeat(40);
+    assert_eq!(
+        said,
+        format!(
+            "the tree {} of commit {head} has had 2 reviews by this pipeline, its limit \
+             review_attempts; the owner can grant more with `chaperone check waive review \
+             --work 1 --reason <why>`, which you run with `--said \"<their words>\"` once they \
+             said yes in this chat, or waive the findings, or the lane can push a commit that \
+             fixes the findings",
+            "3".repeat(40)
+        )
     );
     let owner = Actor {
         agent: Some("owner".into()),

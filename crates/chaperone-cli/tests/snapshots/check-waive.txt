@@ -32,9 +32,6 @@ Options:
       --reason <REASON>
           Why; one line, kept on the event and redacted at write
 
-      --said <WORDS>
-          The owner's words, as they typed them in this agent session's chat: the waiver is then the owner's
-
       --by <BY>
           Who you act as (default: owner). --agent orchestrator is always the orchestrator, who may only merge a commit the owner approved above the base profile's `[risk] orchestrator` tier (low without one)
           
@@ -45,6 +42,9 @@ Options:
 
       --session <SESSION>
           Your session id, [A-Za-z0-9._:-]{1,120} (default: $DAISY_SESSION)
+
+      --said <WORDS>
+          The owner's words, as they typed them in this agent session's chat: the command then runs as the owner
 
   -h, --help
           Print help (see a summary with '-h')

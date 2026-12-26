@@ -237,7 +237,8 @@ impl Ledger {
         }
         if self.risk(work, full)?.orchestrator == Tier::None {
             return invalid(format!(
-                "{OWNER_ONLY}, so an approval does nothing: `chaperone merge --work {work}`"
+                "{OWNER_ONLY}, so an approval does nothing: `chaperone merge --work {work}`, \
+                 with `--said \"<their words>\"` once they said yes in this chat"
             ));
         }
         let owner = Actor {

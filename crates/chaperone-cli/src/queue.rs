@@ -1,6 +1,7 @@
 //! `chaperone queue ...`: runs a parsed command against the ledger's queue.
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::ffi::OsStr;
 use std::io::{IsTerminal, Read};
 use std::path::Path;
 use std::process::Command;
@@ -8,13 +9,15 @@ use std::time::{Duration, Instant};
 
 use chaperone_core::child::{self, Failed};
 use chaperone_core::ledger::{Actor, Ledger, Refusal, lock_queue};
+use chaperone_core::merge::agents;
+use chaperone_core::pipeline::sha_prefix_eq;
 use chaperone_core::queue::{
     Elsewhere, LaneThere, Level, Mark, QueueAdd, QueueItem, QueuedThere, SourceText, Spawned,
 };
 use chaperone_core::work::issue_key_ok;
 use serde_json::{Value, json};
 
-use crate::checks::{daisy, daisy_here, refuse};
+use crate::checks::{daisy, daisy_here, harness_git, refuse};
 use crate::cli::QueueCmd;
 use crate::holds;
 use crate::inbox::span;
@@ -24,16 +27,15 @@ use crate::orchestrate;
 use crate::output::{CliError, ErrorBody, Meta, Outcome};
 use crate::plans::lane_account;
 use crate::quiet;
-use crate::said::{self, Act};
 use crate::starts;
-use crate::work::{items, one, resolve_repo, sweep_due, sweep_merged, value};
+use crate::work::{items, observed_head, one, resolve_repo, sweep_due, sweep_merged, value};
 
+const STATUS_TIMEOUT: Duration = Duration::from_secs(30);
 const SPAWN_TIMEOUT: Duration = Duration::from_secs(600);
 /// `spawn`'s exit code when it cannot start any lane now: no plan has enough left.
 const NOTHING_CAN_START: i32 = 3;
 const STDIN_CAP: u64 = 1 << 20;
 
-type Owners<'a> = (Option<&'a str>, Actor, Act);
 type Rows = (Vec<Value>, Option<Value>);
 
 #[derive(Default)]
@@ -165,12 +167,6 @@ pub fn run(
 ) -> Result<Outcome, CliError> {
     let on = machine.as_deref();
     let remote = machines.remote(on)?;
-    let owner = match owners(ledger, &cmd)? {
-        Some((said, actor, act)) => {
-            said::owners(ledger, said, remote.is_some(), &actor, &act)?.or(Some(actor))
-        }
-        None => None,
-    };
     if let QueueCmd::Add { repo, .. } | QueueCmd::Limit { repo, .. } = &mut cmd {
         if remote.is_some() {
             in_repo(repo.as_deref())?;
@@ -239,7 +235,6 @@ pub fn run(
             orchestrator: _,
             direct,
             approve,
-            said: _,
             dry_run,
             actor,
         } => {
@@ -254,7 +249,7 @@ pub fn run(
                 source_text: text,
             };
             let dry_run = dry(dry_run);
-            let actor = owner.map_or_else(|| actor.or_owner(), Ok)?;
+            let actor = actor.or_owner()?;
             let mut added = value(ledger.queue_add(&actor, &add, dry_run)??)?;
             if let (Some((_, mark)), false) = (mark, dry_run) {
                 ledger.queue_mark(&actor, &add.key, mark, false)??;
@@ -336,11 +331,10 @@ pub fn run(
             level,
             repo,
             ready,
-            said: _,
             dry_run,
             actor,
         } => {
-            let actor = owner.map_or_else(|| actor.or_owner(), Ok)?;
+            let actor = actor.or_owner()?;
             let dry_run = dry(dry_run);
             one(orchestrate::set_level(
                 ledger, db, &actor, repo, level, ready, dry_run,
@@ -349,11 +343,10 @@ pub fn run(
         QueueCmd::On { gone } | QueueCmd::Off { gone } => match gone {},
         QueueCmd::Pause {
             orchestrator,
-            said: _,
             dry_run,
             actor,
         } => {
-            let actor = owner.map_or_else(|| actor.or_owner(), Ok)?;
+            let actor = actor.or_owner()?;
             let dry_run = dry(dry_run);
             match orchestrator {
                 Some(repo) => one(orchestrate::pause(ledger, db, &actor, repo, true, dry_run)?),
@@ -362,11 +355,10 @@ pub fn run(
         }
         QueueCmd::Resume {
             orchestrator,
-            said: _,
             dry_run,
             actor,
         } => {
-            let actor = owner.map_or_else(|| actor.or_owner(), Ok)?;
+            let actor = actor.or_owner()?;
             let dry_run = dry(dry_run);
             match orchestrator {
                 Some(repo) => one(orchestrate::pause(
@@ -377,11 +369,10 @@ pub fn run(
         }
         QueueCmd::Direct {
             key,
-            said: _,
             dry_run,
             actor,
         } => {
-            let actor = owner.map_or_else(|| actor.or_owner(), Ok)?;
+            let actor = actor.or_owner()?;
             one(ledger.queue_mark(&actor, &key, Mark::Direct, dry(dry_run))??)
         }
         QueueCmd::Move {
@@ -405,84 +396,6 @@ pub fn run(
             actor,
         } => one(ledger.queue_limit(&actor.or_owner()?, repo, lanes, dry(dry_run))??),
     }
-}
-
-fn owners<'a>(ledger: &Ledger, cmd: &'a QueueCmd) -> Result<Option<Owners<'a>>, CliError> {
-    let mut since = None;
-    let (said, actor, what) = match cmd {
-        QueueCmd::Add {
-            key,
-            direct,
-            approve,
-            said,
-            actor,
-            ..
-        } if *direct || *approve => {
-            let mark = if *direct { "direct" } else { "approve" };
-            let what = format!("`queue add {key} --{mark}`");
-            (said, actor.clone().or_owner()?, what)
-        }
-        QueueCmd::Add { said: Some(_), .. } => {
-            return Err(refuse("--said goes with --direct or --approve".into()));
-        }
-        QueueCmd::Direct {
-            key, said, actor, ..
-        } => {
-            let mut items = ledger.queue()?.items.into_iter();
-            let item = items.find(|i| i.key.eq_ignore_ascii_case(key));
-            since = item.map(|i| i.added_at);
-            (said, actor.or_owner()?, format!("`queue direct {key}`"))
-        }
-        QueueCmd::Level {
-            level,
-            repo,
-            ready,
-            said,
-            actor,
-            ..
-        } => {
-            let repo = match said {
-                Some(_) => resolve_repo(repo.clone())?,
-                None => repo.clone(),
-            };
-            let ready = ready.map_or(String::new(), |n| format!(" --ready {n}"));
-            let what = format!("`queue level {} {repo}{ready}`", level.name());
-            (said, actor.or_owner()?, what)
-        }
-        QueueCmd::Pause {
-            orchestrator: Some(repo),
-            said,
-            actor,
-            ..
-        }
-        | QueueCmd::Resume {
-            orchestrator: Some(repo),
-            said,
-            actor,
-            ..
-        } => {
-            let repo = match said {
-                Some(_) => resolve_repo(repo.clone())?,
-                None => repo.clone(),
-            };
-            let mut all = ledger.orchestrators()?.into_iter();
-            let on = all.find(|o| o.repo.eq_ignore_ascii_case(&repo));
-            since = on.and_then(|o| o.paused_at.or(o.resumed_at));
-            let word = match cmd {
-                QueueCmd::Pause { .. } => "pause",
-                _ => "resume",
-            };
-            let what = format!("`queue {word} --orchestrator {repo}`");
-            (said, actor.or_owner()?, what)
-        }
-        _ => return Ok(None),
-    };
-    let act = Act {
-        what,
-        since,
-        one_way: false,
-    };
-    Ok(Some((said.as_deref(), actor, act)))
 }
 
 fn say_level(added: &mut Value, on: Option<&str>) {
@@ -592,6 +505,45 @@ fn hold(db: &Path, queued: &mut [QueueItem], read: bool) -> Result<Option<String
     Ok(account.unwrap_or_default())
 }
 
+fn settle(ledger: &Ledger, actor: &Actor) -> Result<Vec<Value>, CliError> {
+    let quiet = ledger.now_plus(&format!("-{} seconds", starts::quiet_secs()))?;
+    let lanes = ledger.queue()?.running.into_iter();
+    let lanes = lanes.filter_map(|l| Some((l.work_id, l.told?)));
+    let lanes: Vec<_> = lanes.filter(|(_, t)| t.settled || t.at <= quiet).collect();
+    if lanes.is_empty() {
+        return Ok(Vec::new());
+    }
+    let agents = agents(OsStr::new("herdr")).unwrap_or_default();
+    let mut done = Vec::new();
+    for (id, told) in lanes {
+        let lane = ledger.work_get(id, &ledger.now()?)??;
+        let (wt, name) = (lane.worktree_path.as_deref(), lane.agent.as_deref());
+        let Ok(Some(head)) = observed_head(wt, lane.branch.as_deref()) else {
+            continue;
+        };
+        let same = sha_prefix_eq(&told.commit, &head, 7..=40, false);
+        let mut listed = agents.as_array().into_iter().flatten();
+        let agent = listed.find(|a| name.is_some() && a["name"].as_str() == name);
+        let status = agent.and_then(|a| a["agent_status"].as_str());
+        let clean = || {
+            let until = Instant::now() + STATUS_TIMEOUT;
+            let status = harness_git(Path::new(wt?), &["status", "--porcelain"], until);
+            status.ok().filter(|(out, _)| out.is_empty())
+        };
+        let turns = match told.settled {
+            true => !same || status == Some("working"),
+            false => same && matches!(status, Some("idle" | "done")) && clean().is_some(),
+        };
+        if !turns {
+            continue;
+        }
+        if ledger.queue_settle(actor, id, &told, &head)?.is_ok() {
+            done.push(json!({ "work_id": id, "waits_for_merge": !told.settled }));
+        }
+    }
+    Ok(done)
+}
+
 /// Starts what may start, each item at most once. A start takes long enough
 /// for the queue and the other machines to change.
 fn start_all(
@@ -605,6 +557,7 @@ fn start_all(
 ) -> Result<Outcome, CliError> {
     let _held = lock_queue(db)??;
     let went_on = holds::go_on(ledger, db, actor);
+    let settled = settle(ledger, actor)?;
     let (mut started, mut failed) = (Vec::new(), Vec::new());
     let (mut tried, mut unchecked) = (HashSet::new(), BTreeSet::new());
     let prompted = match ledger.queue()?.paused {
@@ -664,7 +617,8 @@ fn start_all(
     failed.extend(unstarted);
     one(json!({
         "started": started, "failed": failed, "stopped": stopped, "merges": merges,
-        "went_on": went_on, "quiet": quiet, "orchestrators": orchestrators, "unchecked": unchecked,
+        "went_on": went_on, "settled": settled, "quiet": quiet, "orchestrators": orchestrators,
+        "unchecked": unchecked,
     }))
 }
 

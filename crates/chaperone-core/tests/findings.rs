@@ -4,9 +4,10 @@
 
 mod common;
 
-use chaperone_core::checks::{FindingMove, Recorded};
+use chaperone_core::checks::{FindingMove, Recorded, SIZE_WAIVER};
 use chaperone_core::ledger::{Actor, EventKind, Ledger, Mutation, Payload, Refusal};
 use chaperone_core::pipeline::Fact;
+use chaperone_core::said::Said;
 use chaperone_core::work::{ClaimInput, CreateInput};
 use common::{actor, count, read_only};
 use serde_json::json;
@@ -507,4 +508,43 @@ fn the_lane_labels_a_finding_it_leaves_open() {
     );
     assert_eq!(n.fixed_in, None);
     common::assert_consistent(&path);
+}
+
+/// #631: the owner's words pass the countersign other sessions need.
+#[test]
+fn the_owners_words_dispute_and_countersign() {
+    let (_dir, _path, ledger) = common::ledger();
+    let (lane, check) = review(&ledger, &["blocker:a", "blocker:b"]);
+    let owner = Actor {
+        agent: Some("owner".into()),
+        session: Some("cli".into()),
+    };
+    let to = |key: &str, status: &str| {
+        let waived = status == "waived";
+        let input = FindingMove {
+            check_event_id: check,
+            finding_key: key.into(),
+            status: status.into(),
+            reason: Some("r".into()),
+            waiver_kind: waived.then(|| "accepted".into()),
+            ..FindingMove::default()
+        };
+        ledger.finding_update(&owner, &input, false).unwrap()
+    };
+    let note = ledger.limit_waive(&owner, lane, "abc1234", SIZE_WAIVER, Some(900), "r");
+    note.unwrap().unwrap();
+    let refused = |m: Result<Recorded, Refusal>| m.unwrap_err().to_string();
+    assert!(refused(to("b", "disputed")).contains("only the lane"));
+    assert!(refused(to("a", "waived")).contains("countersigned"));
+    ledger.approve_with(Said {
+        words: "yes".into(),
+        act: "both".into(),
+        message: "m".into(),
+        typed_at: "2099-01-01T00:00:00.000Z".into(),
+        agent: None,
+        session: None,
+        chat: "c".into(),
+    });
+    to("b", "disputed").unwrap();
+    to("a", "waived").unwrap();
 }

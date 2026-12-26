@@ -302,7 +302,7 @@ pub fn run(
             // The group makes exactly one of the three true.
             let ready = (!clear).then_some(yes);
             let dry_run = dry(dry_run);
-            let (actor, by) = (actor.resolve(), by.by.as_deref());
+            let (actor, by) = (actor.resolve(), by.resolve());
             let gates = ledger.lane_page(id)?.gates;
             let head = gates.and_then(|g| g.head).unwrap_or_default();
             let what = "overrides its ready";

@@ -1,4 +1,4 @@
-Overturn a lane's size reason: the lane may not write one again. The owner's: refused from any session that has held the lane
+Overturn a lane's size reason: the lane may not write one again. The owner's: refused without --said from any session that has held the lane
 
 Usage: chaperone check overturn [OPTIONS] --work <WORK> --reason <REASON> <KIND>
 
@@ -33,6 +33,9 @@ Options:
 
       --session <SESSION>
           Your session id, [A-Za-z0-9._:-]{1,120} (default: $DAISY_SESSION)
+
+      --said <WORDS>
+          The owner's words, as they typed them in this agent session's chat: the command then runs as the owner
 
   -h, --help
           Print help (see a summary with '-h')

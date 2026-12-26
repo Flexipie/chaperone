@@ -1,6 +1,8 @@
 //! `finding dispute` and `finding waive` through the binary: the lane
 //! disputes, the owner waives, and each refuses the other's session.
 
+mod common;
+
 use std::process::Command;
 
 use chaperone_core::checks::SIZE_WAIVER;
@@ -16,7 +18,11 @@ fn the_lane_disputes_and_the_owner_waives() {
     let db = path.to_str().unwrap();
     // The envelope: stdout's on success, stderr's on a refusal.
     let run = |session: &str, args: &[&str]| -> Value {
-        let out = Command::new(BIN)
+        let mut cmd = Command::new(BIN);
+        for var in common::SESSION {
+            cmd.env_remove(var);
+        }
+        let out = cmd
             .args(["--db", db])
             .args(args)
             .args(["--session", session])
