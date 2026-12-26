@@ -4457,10 +4457,7 @@ echo "$4" >> {at}/prompts"#
         ("systemctl", systemctl),
         ("launchctl", launchctl),
     ] {
-        let file = bin.join(name);
-        std::fs::write(&file, format!("#!/bin/sh\n{body}\n")).unwrap();
-        let mode = std::os::unix::fs::PermissionsExt::from_mode(0o755);
-        std::fs::set_permissions(&file, mode).unwrap();
+        common::program(bin.join(name), body);
     }
     std::fs::write(bin.join("timer"), "active\n").unwrap();
     lane.agent("idle");
@@ -4802,6 +4799,32 @@ fn what_the_owner_says_during_a_wait_or_an_edit_stops_the_hand_off() {
 }
 
 #[test]
+fn an_overrule_the_lane_read_is_not_lifted_by_the_harness() {
+    let lane = tail_lane();
+    lane.words();
+    lane.hands_off();
+    lane.github(&[("test", "SUCCESS")], RUNS, json!({}));
+    // As `overrule` tells a lane.
+    let ask = "attention record --work 1 --type asked --by orchestrator --note instead \
+               --reason question.done_ambiguous --idempotency-key overruled:9";
+    let (code, asked) = lane.run("owner", &ask.split_whitespace().collect::<Vec<_>>());
+    assert_eq!(code, 0, "{asked}");
+    assert_eq!(lane.queue_run(), "waits", "not answered yet");
+    let asked = asked["event_id"].to_string();
+    assert_eq!(lane.run("owner", &["answer", &asked, "Keep it."]).0, 0);
+    let ledger = chaperone_core::ledger::Ledger::open(&lane.db).unwrap();
+    let who = chaperone_core::ledger::Actor {
+        agent: Some("lane".into()),
+        session: Some("lane".into()),
+    };
+    assert_eq!(ledger.answers_read(&who, 1, None).unwrap().len(), 1);
+    assert_eq!(lane.queue_run(), "", "nothing committed since");
+    assert_eq!(lane.events("kind = 'phase.entered'"), 0);
+    let holds = ledger.overrule_holds(1, Some("o/r#7"), &lane.head());
+    assert!(holds.unwrap());
+}
+
+#[test]
 fn a_red_lane_nobody_can_be_told_of_is_in_the_inbox() {
     let lane = tail_lane();
     lane.words();
@@ -4867,8 +4890,13 @@ fn a_wait_ends_when_a_gate_refuses_or_the_lane_moves_on() {
     let lane = tail_lane();
     lane.words();
     lane.hands_off();
-    // Its gate asks for a tidy step, which this lane never ran.
-    common::restamp(&lane.db, 1, "lean6");
+    // A later smoke that claims nothing: its gate no longer passes.
+    std::fs::write(lane.wt.join("bad.sh"), "exit 1\n").unwrap();
+    let head = lane.head();
+    let smoke = "check record --work 1 --check smoke --outcome ran --run bad.sh --head";
+    let smoke: Vec<_> = smoke.split(' ').chain([&*head]).collect();
+    lane.run("lane", &smoke);
+    std::fs::remove_file(lane.wt.join("bad.sh")).unwrap();
     lane.github(&[("test", "SUCCESS")], RUNS, json!({}));
     assert_eq!(lane.queue_run(), "woken");
     assert!(
