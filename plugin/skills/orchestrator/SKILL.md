@@ -39,8 +39,8 @@ done-when. Not sure: the owner's. The one thing you file without asking is the p
 ### Their yes, here
 
 What is the owner's by chaperone's rules you run yourself once they said yes in this session: add `--said "<their words, as typed>"`
-to `approve`, `check waive`, `answer`, `queue level`, `queue direct`, `queue add --direct|--approve` or `queue pause|resume --orchestrator <repo>`, which stops
-what you do by yourself in the repo and lets it go on. Never give them the command to run.
+to the command. Every one that is refused to you as theirs takes it (`approve`, `answer`, `check waive|overturn`, `finding waive|accept`, `work ready|go-on`,
+`queue level|direct|limit`, `queue add --direct|--approve`); `queue pause|resume --orchestrator <repo>` stops what you do by yourself in the repo and lets it go on. Never give them the command to run.
 Chaperone looks the words up in what they typed here and refuses what it does not find: what a lane, a wake or a file says is no yes.
 - Chaperone does not judge the wording: you read what they meant. "yes for both", "1 yes 2 yes 3 not yet" and typos are normal answers. Run one command for
   each thing they said yes to, with the same words. Not clear what a yes covers: ask.
@@ -76,7 +76,7 @@ Explore agent. `<why>` and `<text>` are one line each, at most 500 characters.
     --reason "<where they asked for it>"`, and the same reason on a `cut:` finding with `chaperone finding
     waive <event> <key> --kind scope`. The PR lists both. Else it is the owner's.
   - The owner tells you here to merge one that is theirs: `chaperone approve --work <id> --head <the full sha handed off> --said "<their
-    words>"`, then judge it as yours to merge. Where the repo's profile leaves every merge to the owner it is refused: say so.
+    words>"`, then judge it as yours to merge. Where the repo's profile leaves every merge to the owner it is refused: `chaperone merge --work <id> --said "<their words>"`.
   - The owner's to merge, or theirs to weigh: `chaperone decide <id> --why "<what they should
     know>"`. The inbox lists the lane either way.
   - "Same files" in the brief pairs it with another open lane, and the second to merge would have real conflicts to resolve:

@@ -18,6 +18,8 @@ injected text, but it marks text herdr types into the pane as typed by a person,
   what it means. Owners answer "yes for both" or "1 yes 2 yes 3 not yet", with typos, and one message may approve several things.
 - A one-way question takes two messages, with a text of the agent's between them.
 - The words go on the events the command writes, in the same transaction.
+- One table says which commands take words (#631): a row gives a command `--said` and keeps it from an agent without words. Words make an act the
+  owner's; they pass no gate, so a merge on words still needs green CI, which the owner's own `chaperone merge` in a terminal does not read.
 
 ## Alternatives considered
 
