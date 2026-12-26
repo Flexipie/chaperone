@@ -1274,7 +1274,10 @@ fn outside_fix(found: &mut [Finding], facts: &Facts, own_lines: bool) {
         fix.extend(added_lines(&facts.diff));
     }
     // The stand-in reviews the whole change, on a recheck too.
-    let of_fix = |f: &&mut Finding| f.rest.get("lens") != Some(&json!(STAND_IN));
+    let of_fix = |f: &&mut Finding| {
+        let by = f.rest.get("found_by").and_then(Value::as_array);
+        !by.is_some_and(|by| by.contains(&json!(STAND_IN)))
+    };
     for f in found.iter_mut().filter(of_fix) {
         let at = f.path.clone().zip(f.rest["line"].as_u64());
         let quiet = NON_BLOCKING_SEVERITIES.contains(&f.severity.as_str());
