@@ -146,7 +146,9 @@ fn is_idle(table: &[Proc], p: &Proc) -> bool {
     // It can be a script: `python3 -I /usr/local/bin/claude`.
     let agent = |p: &Proc| {
         let mut words = p.command.split(' ').take(3).enumerate();
-        words.any(|(n, w)| (n == 0 || w.starts_with('/')) && is(w, AGENTS))
+        words.any(|(n, w)| {
+            (n == 0 || w.starts_with('/')) && (is(w, AGENTS) || is(w, &["cursor-agent"]))
+        })
     };
     let first = p.command.split(' ').next().unwrap_or_default();
     let shell = is(first, &["sh", "bash", "zsh", "fish"]);
@@ -293,8 +295,9 @@ mod tests {
             run(5, 3, false, "/bin/bash -c cargo build"),
             run(6, 5, false, "cargo build"),
             run(7, 2, true, "cargo test claude"),
+            run(8, 2, true, "/usr/bin/cursor-agent"),
         ];
         let idle = table.iter().filter(|p| is_idle(&table, p));
-        assert_eq!(idle.map(|p| p.pid).collect::<Vec<_>>(), [2, 3, 4]);
+        assert_eq!(idle.map(|p| p.pid).collect::<Vec<_>>(), [2, 3, 4, 8]);
     }
 }

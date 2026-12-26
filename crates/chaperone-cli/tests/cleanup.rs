@@ -374,7 +374,9 @@ fn a_lane_that_ended_without_a_pr_is_removed_once_the_base_has_its_commit() {
         m.git("repo", &["update-ref", "refs/remotes/origin/main", "b-1"]);
         std::fs::write(m.at("wt/notes"), "mine").unwrap();
         m.stays("uncommitted changes: notes");
-        std::fs::remove_file(m.at("wt/notes")).unwrap();
+        std::fs::rename(m.at("wt/notes"), m.at("wt/smoke-1.sh")).unwrap();
+        m.stays("uncommitted changes: smoke-1.sh");
+        std::fs::remove_file(m.at("wt/smoke-1.sh")).unwrap();
         m.removed();
     }
 }

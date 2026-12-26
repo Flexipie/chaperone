@@ -161,7 +161,8 @@ fn clean(ledger: &Ledger, wt: &Path, lanes: &[EndedWorktree]) -> Result<Cleaned,
     ];
     let status = read(&status)?;
     let entries = status.split('\0').filter(|e| !e.is_empty());
-    let (smokes, changed): (Vec<_>, Vec<_>) = entries.partition(|e| is_smoke(e));
+    let (smokes, changed): (Vec<_>, Vec<_>) =
+        entries.partition(|e| is_smoke(e) && lanes.iter().all(|l| l.merged.is_some()));
     if let Some(first) = changed.first() {
         let more = match changed.len() {
             1 => String::new(),
