@@ -177,7 +177,7 @@ fn pr_open_creates_the_pr_from_ledger_facts() {
     );
     let body = "t\n\n- Risk: medium (\"lib.rs\" is not in [risk] low)\n\
          - How to revert: `git revert <the commit this PR merges as>`\n- Size: 1 code lines added, 0 removed, and 0 test lines in 1 files\n\
-         - Comments and docs: not checked\n- Tests: left to CI\n\
+         - Comments and docs: not checked\n- Second review: none, as no whole review ran\n- Tests: left to CI\n\
          - Plan check: none\n- Smoke: none\n- Tokens: none recorded\n\nMade by `chaperone pr open` from the ledger.\n";
     assert_eq!(lane.patch(), json!({ "body": body }));
     assert_eq!(lane.opened(), std::slice::from_ref(&head));
@@ -197,10 +197,11 @@ fn pr_open_creates_the_pr_from_ledger_facts() {
 }
 
 #[test]
-fn pr_open_names_the_extra_reviewers_that_did_not_answer() {
+fn pr_open_says_which_model_gave_the_second_review() {
     let lane = lane(&[], "");
     let review = |extra: Value| {
-        let p = json!({"check": "review", "producer": {"kind": "harness"}, "extra": extra});
+        let p = json!({"check": "review", "producer": {"kind": "harness"}, "complete": true,
+            "round": 1, "extra": extra});
         let conn = rusqlite::Connection::open(&lane.db).unwrap();
         let sql = "INSERT INTO events (lane_id, kind, payload_json, at) VALUES
             (1, 'check.finished', ?1, '2026-12-26T00:00:00.000Z')";
@@ -208,17 +209,20 @@ fn pr_open_names_the_extra_reviewers_that_did_not_answer() {
         lane.run("lane", &["pr", "open", "--work", "1"]);
         lane.file("body.md")
     };
-    let body = review(json!([{"reviewer": "agy", "ran": true}]));
-    assert!(!body.contains("Extra reviewers"), "{body}");
+    let neon = json!({"reviewer": "agy", "model": "gemini-4-neon-high", "ran": true});
+    let body = review(json!([neon]));
+    let line = "\n- Second review: by gemini-4-neon-high (agy)\n";
+    assert!(body.contains(line), "{body}");
+    let body = review(Value::Null);
+    let line = "\n- Second review: none; no second reviewer is set up\n";
+    assert!(body.contains(line), "{body}");
     let body = review(json!([
         {"reviewer": "agy", "ran": false, "skipped": "no answer in its last 3 runs"},
         {"reviewer": "cursor-agent", "ran": false, "error": "exit 1: the tool's words"},
     ]));
-    let line = "\n- Extra reviewers: agy skipped, no answer in its last 3 runs; cursor-agent did not answer\n";
+    let line = "\n- Second review: none; agy skipped, no answer in its last 3 runs; cursor-agent did not answer\n";
     assert!(body.contains(line), "{body}");
     assert!(!body.contains("the tool's words"), "{body}");
-    let body = review(json!([{"reviewer": "agy", "ran": true}]));
-    assert!(!body.contains("Extra reviewers"), "{body}");
 }
 
 #[test]
@@ -448,7 +452,8 @@ fn pr_open_counts_added_lines_and_refuses_no_size() {
     // The fake's first `pr create` opens #7 and fails.
     assert_eq!((code, &err["code"]), (1, &json!("internal")), "{err}");
     let size = "- Size: 51 code lines added, 400 removed, and 0 test lines in 3 files\n\
-                - Comments and docs: not checked\n- Tests: left to CI\n";
+                - Comments and docs: not checked\n- Second review: none, as no whole review ran\n\
+                - Tests: left to CI\n";
     assert!(
         lane.file("body.md").contains(size),
         "{}",

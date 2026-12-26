@@ -26,7 +26,7 @@ use crate::checks::{
     BODY_CHARS, COMPLETE_REVIEWS, FindingMove, NON_BLOCKING_SEVERITIES, NOTE_CHARS, Recorded,
     RunInput, line_break,
 };
-use crate::extra::{CHECK, LIMIT, Reviewer, beside, confirm};
+use crate::extra::{CHECK, LIMIT, Reviewer, SECOND, beside, confirm, stand_in};
 use crate::git::ChangedFile;
 use crate::ledger::{
     Actor, Checked, Evidence, Finding, Findings, Ledger, LedgerError, Payload, Refusal,
@@ -243,6 +243,8 @@ pub struct Plan<'a> {
     pub settles_risks: bool,
     pub not_needed: Vec<(String, String)>,
     pub extra: Vec<Reviewer>,
+    /// Reviews when none of `extra` answered.
+    pub second: Option<Planned<'a>>,
 }
 
 /// The review `pipeline` runs, or why it cannot: it names no [`LEAN`] check,
@@ -261,6 +263,10 @@ pub fn plan(pipeline: &Pipeline) -> Result<Plan<'_>, String> {
         settles_risks: pipeline.settles_risks(),
         not_needed: Vec::new(),
         extra: Vec::new(),
+        second: match pipeline.checks.contains_key(SECOND) {
+            true => Some(planned(pipeline, SECOND, SECOND)?),
+            false => None,
+        },
     })
 }
 
@@ -2112,7 +2118,7 @@ fn after_review(
 
 /// The SQL condition on an event that is one of lane `?1`'s [`fresh`] reviews,
 /// since the claim that stamped its pipeline.
-const FRESH: &str = "lane_id = ?1 AND kind = 'check.finished'
+pub(crate) const FRESH: &str = "lane_id = ?1 AND kind = 'check.finished'
     AND json_extract(payload_json, '$.check') = 'review'
     AND json_extract(payload_json, '$.producer.kind') = 'harness'
     AND json_extract(payload_json, '$.complete') = 1
@@ -2366,10 +2372,22 @@ fn checked(
     plan: &Plan<'_>,
     claude: &Agent,
     (dir, facts, store): (&Path, &Facts, &Evidence),
-    extra: &mut [Value],
+    extra: &mut Vec<Value>,
     review: &mut Review,
 ) -> Checked<()> {
-    if extra.is_empty() || !review.answered() {
+    if !review.answered() {
+        return Ok(Ok(()));
+    }
+    let fresh = input.fields.contains_key("round");
+    let silent = fresh && extra.iter().all(|row| row["ran"] != true);
+    if let Some(second) = plan.second.as_ref().filter(|_| silent) {
+        let (session, row) = stand_in(second, claude, dir, facts, store)?;
+        if let Err(r) = usage(ledger, actor, input.work, "review", &session)? {
+            return Ok(Err(r));
+        }
+        extra.push(row);
+    }
+    if extra.is_empty() {
         return Ok(Ok(()));
     }
     if let Some(l) = confirm(plan, claude, dir, facts, extra, review, store)? {

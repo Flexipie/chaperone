@@ -8,7 +8,7 @@ use std::process::Command;
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
-use rusqlite::OptionalExtension;
+use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
@@ -16,12 +16,16 @@ use crate::checks::{BODY_CHARS, NON_BLOCKING_SEVERITIES, NOTE_CHARS};
 use crate::child::{self, Done, Failed};
 use crate::ledger::{Evidence, Finding, Ledger, LedgerError, redact_text};
 use crate::pipeline::{Check, Runner};
-use crate::review::{self, Facts, Lens, Plan, Planned, Review, Ruling, SEVERITIES};
+use crate::queue::LANE_REPO;
+use crate::review::{self, FRESH, Facts, Lens, Plan, Planned, Review, Ruling, SEVERITIES};
 use crate::runner::Agent;
 
 pub const LIMIT: Duration = Duration::from_secs(20 * 60);
 const CHECK_SECS: i64 = 300;
 pub const CHECK: &str = "extra_check";
+/// The pipeline's check that reviews when no extra reviewer answered (#715).
+pub const SECOND: &str = "second_review";
+const STAND_IN: &str = "claude";
 const CHECKED_PER_REVIEWER: usize = 5;
 const OUT_BYTES: usize = 16 * 1024 * 1024;
 const REPO: &str = "/repo";
@@ -75,6 +79,13 @@ const TOOLS: [Tool; 2] = [
     },
 ];
 
+impl Tool {
+    fn model(&self) -> Option<&'static str> {
+        let mut args = self.args.split(' ').skip_while(|a| *a != "--model");
+        args.nth(1)
+    }
+}
+
 pub fn names() -> [&'static str; 2] {
     TOOLS.each_ref().map(|t| t.name)
 }
@@ -85,6 +96,8 @@ pub struct Reviewer {
     pub bwrap: Option<PathBuf>,
     pub home: PathBuf,
     pub resting: Option<Resting>,
+    /// One more try after a failure that was not its time limit.
+    pub again: bool,
 }
 
 pub struct Resting {
@@ -92,10 +105,10 @@ pub struct Resting {
     pub since: String,
 }
 
-/// Its last three runs on this ledger, in any repo, gave no answer and the newest is under a day
+/// Its last three runs on this ledger, in any repo, gave no answer and the newest is under an hour
 /// old. A skipped row is no run.
 pub fn resting(ledger: &Ledger, name: &str) -> Result<Option<Resting>, LedgerError> {
-    let sql = "SELECT max(at), strftime('%Y-%m-%dT%H:%M:%fZ', max(at), '+1 day') AS until FROM (
+    let sql = "SELECT max(at), strftime('%Y-%m-%dT%H:%M:%fZ', max(at), '+1 hour') AS until FROM (
                  SELECT at, row.value->>'$.ran' AS ran
                    FROM events, json_each(payload_json, '$.extra') AS row
                   WHERE kind = 'check.finished' AND json_extract(payload_json, '$.check') = 'review'
@@ -114,24 +127,124 @@ pub fn resting(ledger: &Ledger, name: &str) -> Result<Option<Resting>, LedgerErr
     Ok(found.optional()?)
 }
 
-/// For the PR body, never the tool's own words.
-pub fn unanswered(ledger: &Ledger, work: i64) -> Result<Vec<String>, LedgerError> {
-    let sql = "SELECT row.value->>'$.reviewer', row.value->>'$.skipped'
-                 FROM events, json_each(payload_json, '$.extra') AS row
-                WHERE row.value->>'$.ran' = 0 AND events.id = (
-                  SELECT max(id) FROM events WHERE lane_id = ?1 AND kind = 'check.finished'
-                     AND json_extract(payload_json, '$.check') = 'review'
-                     AND json_extract(payload_json, '$.producer.kind') = 'harness'
-                     AND json_extract(payload_json, '$.extra') IS NOT NULL)";
-    let mut rows = ledger.conn().prepare(sql)?;
-    let rows = rows.query_map([work], |r| {
-        let (name, skipped): (String, Option<String>) = (r.get(0)?, r.get(1)?);
-        Ok(match skipped {
-            Some(why) => format!("{name} skipped, {why}"),
-            None => format!("{name} did not answer"),
-        })
-    })?;
-    Ok(rows.collect::<Result<_, _>>()?)
+/// A reviewer whose last three runs or more gave no answer.
+pub struct Silent {
+    /// Of its third miss since it last answered, so one outage is one thing to decide.
+    pub id: String,
+    pub at: String,
+    pub said: String,
+}
+
+/// Those whose third miss was on a lane of `repo`: one orchestrator hears of each.
+pub fn silent(ledger: &Ledger, repo: &str) -> Result<Vec<Silent>, LedgerError> {
+    let mut stmt = ledger.conn().prepare(&format!(
+        "WITH runs AS (
+           SELECT events.id, at, lane_id, row.value->>'$.ran' AS ran
+             FROM events, json_each(payload_json, '$.extra') AS row
+            WHERE kind = 'check.finished' AND json_extract(payload_json, '$.check') = 'review'
+              AND json_extract(payload_json, '$.producer.kind') = 'harness'
+              AND row.value->>'$.reviewer' = ?1 AND row.value->>'$.skipped' IS NULL
+         ), missed AS (
+           SELECT * FROM runs WHERE id > coalesce((SELECT max(id) FROM runs WHERE ran = 1), 0)
+         )
+         SELECT third.id, third.at, (SELECT count(*) FROM missed), (SELECT min(at) FROM missed)
+           FROM (SELECT * FROM missed ORDER BY id LIMIT 1 OFFSET 2) AS third
+           JOIN lanes ON lanes.id = third.lane_id
+          WHERE {LANE_REPO} = ?2 COLLATE NOCASE"
+    ))?;
+    let mut out = Vec::new();
+    for name in names() {
+        let row = stmt.query_row(params![name, repo], |r| {
+            let (id, at, n, since): (i64, _, i64, String) =
+                (r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?);
+            Ok(Silent {
+                id: format!("resting:{id}:{name}"),
+                at,
+                said: format!(
+                    "extra reviewer {name} gave no answer in {n} runs since {since}: it is skipped \
+                     for an hour after each miss, then tried again"
+                ),
+            })
+        });
+        out.extend(row.optional()?);
+    }
+    Ok(out)
+}
+
+const WAIVED: &str = "lane_id = ?1 AND kind = 'check.finished'
+    AND json_extract(payload_json, '$.check') = 'second_review_waiver'";
+
+/// Whether a second model answered lane `work`'s newest whole review, or that was waived since. A
+/// recheck's rows do not count: they saw the fix alone.
+pub(crate) fn settled(conn: &Connection, work: i64) -> Result<bool, LedgerError> {
+    let sql = format!(
+        "WITH newest AS (SELECT id, payload_json FROM events WHERE {FRESH} ORDER BY id DESC LIMIT 1)
+         SELECT EXISTS (SELECT 1 FROM newest, json_each(newest.payload_json, '$.extra') AS row
+                         WHERE row.value->>'$.ran' = 1)
+             OR EXISTS (SELECT 1 FROM events WHERE {WAIVED}
+                         AND id > (SELECT id FROM newest))"
+    );
+    Ok(conn.query_row(&sql, [work], |r| r.get(0))?)
+}
+
+/// What the PR body and the merge page say, never in a tool's own words.
+pub struct Second {
+    pub answered: bool,
+    pub said: String,
+}
+
+pub fn second(ledger: &Ledger, work: i64) -> Result<Second, LedgerError> {
+    let newest = format!(
+        "SELECT id, json_extract(payload_json, '$.extra') FROM events
+          WHERE {FRESH} ORDER BY id DESC LIMIT 1"
+    );
+    let row = |r: &rusqlite::Row<'_>| Ok((r.get(0)?, r.get(1)?));
+    let newest: Option<(i64, Option<String>)> =
+        ledger.conn().query_row(&newest, [work], row).optional()?;
+    let Some((id, rows)) = newest else {
+        return Ok(Second {
+            answered: false,
+            said: "none, as no whole review ran".into(),
+        });
+    };
+    let rows: Vec<Value> =
+        serde_json::from_str(rows.as_deref().unwrap_or("[]")).map_err(io::Error::other)?;
+    let (mut by, mut silent) = (Vec::new(), Vec::new());
+    for row in &rows {
+        let name = row["reviewer"].as_str().unwrap_or_default();
+        let who = match row["model"].as_str() {
+            Some(model) => format!("{model} ({name})"),
+            None => name.to_string(),
+        };
+        match (row["ran"] == true, row["skipped"].as_str()) {
+            (true, _) => by.push(who),
+            (_, Some(why)) => silent.push(format!("{who} skipped, {why}")),
+            _ => silent.push(format!("{who} did not answer")),
+        }
+    }
+    let answered = !by.is_empty();
+    let mut said = vec![match answered {
+        true => format!("by {}", by.join(" and ")),
+        false => "none".into(),
+    }];
+    if rows.is_empty() {
+        said.push("no second reviewer is set up".into());
+    }
+    said.append(&mut silent);
+    let waived = format!(
+        "SELECT coalesce(actor_agent, 'unknown'), payload_json->>'$.note' FROM events
+          WHERE {WAIVED} AND id > ?2 ORDER BY id DESC LIMIT 1"
+    );
+    let waived: Option<(String, String)> = (ledger.conn())
+        .query_row(&waived, [work, id], |r| Ok((r.get(0)?, r.get(1)?)))
+        .optional()?;
+    if let Some((who, why)) = waived.filter(|_| !answered) {
+        said.push(format!("{who} decided to go on without one: {why}"));
+    }
+    Ok(Second {
+        answered,
+        said: said.join("; "),
+    })
 }
 
 const HEAD: &str = "# An extra review\n\nYou did not write the change below and owe its author \
@@ -195,8 +308,29 @@ impl Reviewer {
         end: &OnceLock<Instant>,
         limit: Duration,
     ) -> Value {
+        let first = self.run(dir, prompt, store, end, limit);
+        let failed = first["error"].is_string() && first["timed_out"] != true;
+        if !self.again || !failed || end.get().is_some() {
+            return first;
+        }
+        let mut second = self.run(dir, prompt, store, end, limit);
+        second["first_error"] = first["error"].clone();
+        second
+    }
+
+    fn run(
+        &self,
+        dir: &Path,
+        prompt: &str,
+        store: &Evidence,
+        end: &OnceLock<Instant>,
+        limit: Duration,
+    ) -> Value {
         let started = Instant::now();
         let mut row = json!({"reviewer": self.name, "usage": null, "findings": []});
+        if let Some(model) = self.tool().and_then(Tool::model) {
+            row["model"] = json!(model);
+        }
         if let Some(rest) = &self.resting {
             row["ran"] = json!(false);
             row["skipped"] = json!(rest.why);
@@ -240,6 +374,10 @@ impl Reviewer {
         row
     }
 
+    fn tool(&self) -> Option<&'static Tool> {
+        TOOLS.iter().find(|t| t.name == self.name)
+    }
+
     fn ask(
         &self,
         dir: &Path,
@@ -247,8 +385,7 @@ impl Reviewer {
         end: &OnceLock<Instant>,
         limit: Duration,
     ) -> Result<(&'static Tool, Done), String> {
-        let tool = TOOLS.iter().find(|t| t.name == self.name);
-        let tool = tool.ok_or("not a tool Chaperone knows")?;
+        let tool = self.tool().ok_or("not a tool Chaperone knows")?;
         let mut cmd = self.boxed(tool, dir)?;
         let input = (tool.input)(prompt);
         let last = Instant::now() + limit;
@@ -337,19 +474,44 @@ impl Reviewer {
         let answer = objects
             .next_back()
             .ok_or("its answer has no findings JSON")?;
-        let mut found = review::findings(&self.name, answer)?;
-        for f in &mut found {
-            *f = review::stored(f);
-            f.rest.remove("lens");
-            f.rest.insert("found_by".into(), json!(self.name));
-            f.rest.insert("status".into(), json!("unconfirmed"));
-            let path = f.path.take().unwrap_or_default();
-            let path = path.strip_prefix(REPO).unwrap_or(&path);
-            // The ledger refuses a payload whose path looks like a secret.
-            f.path = Some(redact_text(path.trim_start_matches('/')).0);
-        }
-        Ok(found)
+        findings(&self.name, answer)
     }
+}
+
+/// The findings of `answer`, as `extra_check` gets them.
+fn findings(by: &str, answer: Value) -> Result<Vec<Finding>, String> {
+    let mut found = review::findings(by, answer)?;
+    for f in &mut found {
+        *f = review::stored(f);
+        f.rest.remove("lens");
+        f.rest.insert("found_by".into(), json!(by));
+        f.rest.insert("status".into(), json!("unconfirmed"));
+        let path = f.path.take().unwrap_or_default();
+        let path = path.strip_prefix(REPO).unwrap_or(&path);
+        // The ledger refuses a payload whose path looks like a secret.
+        f.path = Some(redact_text(path.trim_start_matches('/')).0);
+    }
+    Ok(found)
+}
+
+/// The pipeline's own [`SECOND`] session on what the extra reviewers were given, as a row of theirs.
+pub fn stand_in(
+    p: &Planned<'_>,
+    claude: &Agent,
+    dir: &Path,
+    facts: &Facts,
+    store: &Evidence,
+) -> io::Result<(Lens, Value)> {
+    let given = review::smoke(&facts.smoke) + &review::material(facts).0;
+    let prompt = review::prompt(p, &facts.goal, &Value::Null, &given);
+    let session = review::one(p, claude, dir, prompt, &review::schema(), store, |out| {
+        findings(STAND_IN, out)
+    })?;
+    let mut row = session.session();
+    row["reviewer"] = json!(STAND_IN);
+    row["usage"] = row["tokens"].take();
+    row["findings"] = json!(session.outcome.as_deref().unwrap_or_default());
+    Ok((session, row))
 }
 
 const CHECK_HEAD: &str = "# Check what other reviewers found

@@ -95,6 +95,7 @@ fn lane_page_reads_handoff_and_gates() {
             ("review_complete", false),
             ("fixed_or_spent", false),
             ("no_open_risks", false),
+            ("second_review", false),
             ("smoke_or_no_code", false),
             ("tests_or_no_code", false),
             ("yes_or_spent", false),

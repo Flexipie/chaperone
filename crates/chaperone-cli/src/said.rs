@@ -6,7 +6,9 @@ use std::io::{self, BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
-use chaperone_core::checks::{ATTEMPTS_WAIVER, RECHECK_WAIVER, ROUNDS_WAIVER, SIZE_WAIVER};
+use chaperone_core::checks::{
+    ATTEMPTS_WAIVER, RECHECK_WAIVER, ROUNDS_WAIVER, SECOND_REVIEW_WAIVER, SIZE_WAIVER,
+};
 use chaperone_core::ledger::{Actor, EventKind, Ledger, LedgerError, Refusal};
 use chaperone_core::questions::{Answer, Question};
 use chaperone_core::risk::orchestrates;
@@ -713,6 +715,7 @@ fn act(ledger: &Ledger, cmd: &Cmd, typed: &str) -> Result<Act, CliError> {
                 WaiveKind::Rounds => ROUNDS_WAIVER.0,
                 WaiveKind::Review => ATTEMPTS_WAIVER.0,
                 WaiveKind::Recheck => RECHECK_WAIVER.0,
+                WaiveKind::SecondReview => SECOND_REVIEW_WAIVER.0,
             };
             let fields = json!({"check": check, "reason": "overturned"});
             let overturned = ledger.last_at((EventKind::CheckFinished, Some(*work), fields))?;

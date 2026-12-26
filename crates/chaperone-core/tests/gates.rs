@@ -3,7 +3,7 @@
 
 mod gated;
 
-use chaperone_core::checks::{CheckInput, FindingMove};
+use chaperone_core::checks::{CheckInput, FindingMove, SECOND_REVIEW_WAIVER};
 use chaperone_core::ledger::{Applied, EventKind, Mutation, Refusal};
 use chaperone_core::pipeline::{self, Denied, Fact, FactBundle, Phase, Route};
 use gated::*;
@@ -486,4 +486,66 @@ fn merge_head_is_a_prefix_of_the_handoff_head() {
         let says = format!("--head {head} is not a commit sha: give the full sha");
         assert_eq!(merge(head), says);
     }
+}
+
+#[test]
+fn a_high_risk_change_needs_a_second_model_or_a_decision() {
+    let second = denied("second_review", &["commit.risk", "review.second"]);
+    let past = denied("smoke_or_no_code", &SMOKE);
+    let lane_at = |risk: Value| {
+        let lane = Gated::on("lean7", "code");
+        let mut diff = json!({"code_lines": 5, "changes_code": true, "uncounted_files": 0});
+        if !risk.is_null() {
+            diff["risk"] = json!({"tier": risk, "why": "w", "orchestrator": "low"});
+        }
+        for head in [HEAD, OTHER] {
+            lane.run("diff", head, diff.clone());
+        }
+        lane
+    };
+    let review = |lane: &Gated, head: &str, fields: Value| {
+        let id = lane.run("review", head, fields).event_id;
+        lane.rule(&lane.owner, id, "correctness-blocker", "refuted");
+        lane.rule(&lane.owner, id, "correctness-risk", "waived");
+        id
+    };
+    let fresh = |round: i64, ran: bool| json!({"complete": true, "round": round, "extra": [{"reviewer": "agy", "ran": ran}]});
+    for risk in [Value::Null, json!("low"), json!("medium")] {
+        let lane = lane_at(risk);
+        review(&lane, HEAD, json!({"complete": true, "round": 1}));
+        assert_eq!(lane.ready(HEAD), past);
+    }
+
+    let lane = lane_at(json!("high"));
+    let first = review(&lane, HEAD, fresh(1, true));
+    assert_eq!(lane.ready(HEAD), past);
+    let recheck = json!({"complete": true, "rechecked_from": first,
+        "extra": [{"reviewer": "agy", "ran": false}]});
+    review(&lane, OTHER, recheck);
+    assert_eq!(lane.ready(OTHER), past, "the recheck follows the answer");
+
+    let lane = lane_at(json!("high"));
+    let first = review(&lane, HEAD, fresh(1, false));
+    assert_eq!(lane.ready(HEAD), second);
+    let recheck = json!({"complete": true, "rechecked_from": first,
+        "extra": [{"reviewer": "agy", "ran": true}]});
+    review(&lane, OTHER, recheck);
+    assert_eq!(lane.ready(OTHER), second, "it saw the fix alone");
+    let bare = raw(
+        &lane.ledger,
+        1,
+        "second_review_waiver",
+        "session",
+        json!({}),
+    );
+    refused(bare, "`check waive second-review`'s, with its reason");
+    let waive = |who| {
+        let ledger = &lane.ledger;
+        ledger.limit_waive(who, 1, OTHER, SECOND_REVIEW_WAIVER, None, "read by hand")
+    };
+    refused(waive(&lane.lane).unwrap(), "has held lane");
+    waive(&lane.owner).unwrap().unwrap();
+    assert_eq!(lane.ready(OTHER), past);
+    review(&lane, HEAD, fresh(2, false));
+    assert_eq!(lane.ready(HEAD), second, "a newer whole review");
 }
