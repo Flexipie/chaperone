@@ -20,6 +20,7 @@ use serde_json::{Map, Value, json};
 use crate::holds;
 use crate::machines::Machines;
 use crate::output::{CliError, Meta, Outcome};
+use crate::quiet::Watch;
 
 /// How long each GitHub query may take; they run at once.
 const READ_TIMEOUT: Duration = Duration::from_secs(10);
@@ -27,6 +28,7 @@ const READ_TIMEOUT: Duration = Duration::from_secs(10);
 /// Lane states in the order rows are sorted.
 const ORDER: &[&str] = &[
     "needs you",
+    "quiet",
     "ready",
     "in review",
     "working",
@@ -132,7 +134,7 @@ pub fn rows(
         row["model"] = json!(of.and_then(|u| u.model.as_deref()));
         row["tokens"] = json!(of.and_then(|u| u.tokens));
     }
-    let holds = holds::on(ledger)?;
+    let (holds, watch) = (holds::on(ledger)?, Watch::new(ledger, agents)?);
     for (row, l) in rows.iter_mut().zip(lanes) {
         let w = &l.item;
         let gone = agents.is_some() && row["agent"].is_null();
@@ -142,6 +144,12 @@ pub fn rows(
         if let Some(h) = held.filter(|_| waits && !gone && !asks.starts_with("needs you")) {
             row["lane"] = json!("working");
             row["why"] = json!(format!("stopped until its account has room: {}", h.why));
+        }
+        let quiet = watch.quiet(ledger, l)?.filter(|_| row["lane"] != "done");
+        row["quiet_since"] = json!(quiet.as_ref().map(|q| &q.since));
+        if let Some(quiet) = quiet {
+            row["lane"] = json!("quiet");
+            row["why"] = json!(quiet.why);
         }
     }
     Ok(rows)

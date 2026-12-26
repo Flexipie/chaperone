@@ -25,6 +25,26 @@ secrets, hold `verify` up or change its verdict. The tools' own read-only modes 
   `findings`, so it cannot block, whatever severity it claims. Since [ADR 0586](0586-extra-check.md) one the harness's
   own reviewer confirms is a finding too.
 - They get 180 s after the main review, on a lane's first full review only.
+- `agy` runs at `--effort low` (#614, below).
+- One with no answer in its last three runs on a machine is skipped there for a day, then tried once (#614). An error at the
+  start counts as no answer. What a stopped one printed is kept as evidence.
+
+## Why `agy` did not answer (#614)
+
+It answered none of its first six real reviews, each stopped after 290 to 339 s. Run on 2026-12-26 (`agy` 1.6.4) with the
+harness's own command on two merged diffs of this repo, it neither hung nor waited for a login or a permission: at its default
+effort it goes on reading files and thinking, up to 126 s in one turn.
+
+| Diff | Where | Effort | Answer |
+| --- | --- | --- | --- |
+| #611, 106 KB | `bwrap` | default | none in 600 s (25 turns, 59 files read) |
+| #611, 106 KB | no `bwrap` | default | none in 420 s |
+| #611, 106 KB | `bwrap` | medium | 296 s, and none in 240 s on a second run |
+| #611, 106 KB | `bwrap` | low | 94 s, 71 s |
+| #611, 106 KB | no `bwrap` | low | 104 s |
+| #608, 44 KB | `bwrap` | low | 69 s |
+
+Low is the only effort that fits the wait. How much it finds beside the default is not measured.
 
 ## Alternatives considered
 

@@ -117,10 +117,7 @@ impl Machine {
             .env("LOG", self.path("log"))
             .env("CHAPERONE_START_WAIT", "1")
             .env("CHAPERONE_DAISY_CLI", self.path("daisy"))
-            .env(
-                "PATH",
-                format!("{}:/usr/bin:/bin", self.path("bin").display()),
-            );
+            .env("PATH", common::bare_path(&self.path("bin")));
         cmd
     }
 

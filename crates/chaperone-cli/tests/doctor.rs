@@ -1,3 +1,5 @@
+mod common;
+
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::process::Command;
@@ -61,10 +63,7 @@ impl Machine {
             .env_remove("CHAPERONE_WORK")
             .env("HOME", self.path("home"))
             .env_remove("CLAUDE_CONFIG_DIR")
-            .env(
-                "PATH",
-                format!("{}:/usr/bin:/bin", self.path("bin").display()),
-            )
+            .env("PATH", common::bare_path(&self.path("bin")))
             .output()
             .unwrap();
         let body = if out.status.success() {

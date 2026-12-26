@@ -1265,14 +1265,16 @@ impl Ledger {
     }
 
     /// The event lane `work` last moved on and the `nudged` attentions recorded
-    /// after it: the hook's auto-resume streak (#415).
+    /// after it, less a quiet lane's: the hook's auto-resume streak (#415).
     pub fn nudge_streak(&self, work: i64) -> Result<(Option<i64>, i64), LedgerError> {
         let after = crate::engine::newest_move(self.conn(), work)?;
+        let quiet = format!("attention:{work}:nudged:{}*", crate::work::QUIET_KEY);
         let nudges = self.conn().query_row(
             "SELECT count(*) FROM events WHERE lane_id = ?1 AND id > ?2
                AND kind = 'attention.recorded'
-               AND json_extract(payload_json, '$.type') = 'nudged'",
-            params![work, after.unwrap_or(0)],
+               AND json_extract(payload_json, '$.type') = 'nudged'
+               AND coalesce(idempotency_key, '') NOT GLOB ?3",
+            params![work, after.unwrap_or(0), quiet],
             |r| r.get(0),
         )?;
         Ok((after, nudges))
