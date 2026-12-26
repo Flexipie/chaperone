@@ -283,7 +283,7 @@ pub enum Cmd {
         /// (default: today)
         #[arg(long)]
         day: Option<String>,
-        /// What another machine's report asks this one: the days between these UTC times
+        /// What another machine's report asks this one, as UTC time boundaries
         #[arg(
             long,
             hide = true,

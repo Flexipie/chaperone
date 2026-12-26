@@ -70,8 +70,7 @@ fn day_of(conn: &Connection, start: &str, end: &str) -> Result<Option<Day>, Ledg
 }
 
 impl Ledger {
-    /// A local day, by default today, and the UTC midnights around it and each of the seven days
-    /// before it, the oldest first.
+    /// UTC midnights bounding a local day (default today) and the seven days before it.
     pub fn report_ends(&self, day: Option<&str>) -> Checked<(String, Vec<String>)> {
         let sql = "SELECT d, strftime('%Y-%m-%dT%H:%M:%fZ', d, n.value || ' days', 'utc'),
                 julianday(d, 'utc') <= julianday('now')
@@ -93,7 +92,7 @@ impl Ledger {
         Ok(Err(Refusal::InvalidInput(format!("--day {day:?} {why}"))))
     }
 
-    /// What this ledger has of each day between two of `ends` (cli-contract.md, `report`).
+    /// Contract: cli-contract.md, `report`.
     pub fn day_reports(&self, ends: &[String]) -> Checked<Vec<Value>> {
         let tx = Transaction::new_unchecked(self.conn(), TransactionBehavior::Deferred)?;
         check_schema(&tx)?;

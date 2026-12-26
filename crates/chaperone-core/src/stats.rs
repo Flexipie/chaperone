@@ -263,7 +263,6 @@ pub fn measured_per_estimate(sizes: &[(i64, i64)]) -> Value {
     median(planned.map(|&(p, m)| m as f64 / p as f64).collect())
 }
 
-/// Null for no values.
 pub fn median(mut v: Vec<f64>) -> Value {
     if v.is_empty() {
         return Value::Null;
