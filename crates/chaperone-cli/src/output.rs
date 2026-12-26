@@ -211,7 +211,7 @@ const HINTS: &[(&str, &str)] = &[
     (
         "findings.open_blocking",
         "fix each finding `chaperone finding list --work {work}` shows with `blocks` true and \
-         commit, then `chaperone verify --work {work}`; one the lane cannot fix: \
+         commit, then `chaperone verify --work {work}`; one the lane cannot fix, on v21 and lean1 only: \
          `chaperone finding waive <event> <key> --kind deferred --ref <rule or issue> --reason <why>`",
     ),
     (

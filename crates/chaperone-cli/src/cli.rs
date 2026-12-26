@@ -1486,11 +1486,11 @@ pub enum FindingCmd {
     Dispute(FindingArgs),
     /// Stop an open, verified or disputed finding blocking, or (scope only)
     /// release an accepted plan finding: the owner's, or a fresh agent's
-    /// (--kind). The lane itself only defers (--kind deferred, with --ref the
-    /// repo rule or follow-up issue) an open or verified review finding it
-    /// cannot fix in the lane, never one titled owner: or overturned. Never
-    /// waive a finding where a gate fails open on a path a lane can reach:
-    /// fix it or ask the owner
+    /// (--kind). The lane itself waives nothing, but on v21 and lean1 defers
+    /// (--kind deferred, with --ref the repo rule or follow-up issue) an open
+    /// or verified review finding it cannot fix in the lane, never one titled
+    /// owner: or overturned. Never waive a finding where a gate fails open on
+    /// a path a lane can reach: fix it or ask the owner
     Waive(WaiveArgs),
     /// Say the lane will act on an open plan check finding, and how. Only
     /// from a session that has held the lane; the review is shown it

@@ -687,7 +687,7 @@ redacted. A move the table does not allow, the wrong session or a bad reason is
 refused as `finding <event>/<key> is already <status>`, not replayed. Both print
 `{event_id, work_id, kind, replayed, at, payload}`.
 
-The lane itself may make one `waive` (#340): `--kind deferred`, with `--ref` the repo rule that
+The lane itself may make one `waive` (#340), on v21 and lean1 only: `--kind deferred`, with `--ref` the repo rule that
 forbids the edit or the follow-up issue, on an `open` or `verified` finding of a harness review
 it cannot fix in this lane. Refused on a disputed one (it waits for its ruling), another check's,
 and one that is the owner's (titled `owner:`, overturned, or disputed twice); on a pipeline with
