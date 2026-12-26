@@ -32,6 +32,7 @@ pub mod spec;
 pub mod stats;
 pub mod test_changes;
 pub mod tidy;
+pub mod unreliable;
 pub mod usage;
 pub mod verdict;
 pub mod work;

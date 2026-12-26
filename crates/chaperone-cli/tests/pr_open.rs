@@ -257,6 +257,27 @@ fn pr_open_names_the_extra_reviewers_that_did_not_answer() {
     assert!(!body.contains("Extra reviewers"), "{body}");
 }
 
+#[test]
+fn pr_open_names_the_unreliable_tests() {
+    let lane = lane(&[], "");
+    let ran = |names: Value| {
+        let p = json!({"check": "tests", "producer": {"kind": "harness"}, "outcome": "ran",
+            "head_sha": "a".repeat(40), "result": "pass", "unreliable": names});
+        let conn = rusqlite::Connection::open(&lane.db).unwrap();
+        let sql = "INSERT INTO events (lane_id, kind, payload_json, at) VALUES
+            (1, 'check.finished', ?1, '2026-12-26T00:00:00.000Z')";
+        conn.execute(sql, [p.to_string()]).unwrap();
+        lane.run("lane", &["pr", "open", "--work", "1"]);
+        lane.file("body.md")
+    };
+    let body = ran(json!([]));
+    assert!(!body.contains("Unreliable"), "{body}");
+    let body = ran(json!(["it::flaky", "slow"]));
+    let line = "\n- Tests: left to CI\n- Unreliable tests (failed, then passed when run once more by \
+                themselves): `it::flaky` on aaaaaaa; `slow` on aaaaaaa\n";
+    assert!(body.contains(line), "{body}");
+}
+
 /// `lane` with `feat` rebuilt on a branch `lower`, pushed when `push`.
 fn stacked(create: &[&str], push: &[&str]) -> Lane {
     let lane = lane(create, "");
