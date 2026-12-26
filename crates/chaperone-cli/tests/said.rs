@@ -835,6 +835,10 @@ fn every_command_of_the_owner_runs_on_the_answer_to_its_question_alone() {
 
     let question = chat.ask("question.scope");
     chat.takes_an_answer(&["answer", &question, "Keep it"]);
+    let question = chat.ask("question.product");
+    let choice = ["answer", &question, "Cut it.", "--why", "nobody uses it"];
+    let choice = chat.ok("orchestrator", &choice)["event_id"].to_string();
+    chat.takes_an_answer(&["overrule", &choice, "Keep it."]);
 
     let hold = Hold {
         on: true,

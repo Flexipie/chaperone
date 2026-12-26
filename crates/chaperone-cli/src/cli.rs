@@ -265,7 +265,7 @@ pub enum Cmd {
     /// Overrule a choice an orchestrator made for the owner, once: its lane is
     /// told what to do instead as `answer` tells it. With no lane left to
     /// tell, the repo's orchestrator judges what follows. The owner's: an agent's
-    /// session needs --said
+    /// session needs --said or --asked
     Overrule {
         /// The choice's id, as `inbox` and `brief` show it: `<machine>:<id>`
         /// for one on another machine

@@ -616,7 +616,8 @@ ledger alone can start again.
   asked of the owner (but a lane's `question.product` or `question.scope`, below), a `question.one_way`, or one it decided on without an answer: that passes it
   to the owner (`inbox` shows it as theirs), and is refused for one the owner could not answer there (`attention record`, above). `merge` keeps to the repo's risk rules, and the owner's `approve` of a
   lane it passed to them makes that lane one to judge again, under a new `ready:` id (#551).
-- **Chosen for the owner (#590).** While a repo's orchestrator is on and not paused, a lane's `question.product` or `question.scope` asked of the owner is
+- **Chosen for the owner (#590).** While a repo's orchestrator is on and not paused, a lane's `question.product` or `question.scope` asked of the owner, with no command
+  (`ask ... -- <command>`: one with a command is always the owner's, whatever its reason and `--to`), is
   the orchestrator's to answer (`to` is `orchestrator`, and it is woken), with `--why`: the answer is then a choice made for the owner. `--why` marks any other answer
   of its own so, also one to a question it asked itself (`ask --to orchestrator`, with `--key` on a queued item). `brief` (`choices`) lists all of the repo's and `inbox` the first 20 of each repo, newest first with the overruled ones last, in `inbox` as rows with `group` `choice`, `state` `chosen` or
   `overruled` and `{id, repo, work_id, key, question, choice, why, chosen_at, instead, overruled_at}`. They ask for nothing.
@@ -1740,7 +1741,7 @@ accepted, the command runs as `owner`, session `cli`, with every other check as 
 - With `--machine`, or an id on another machine, it is refused: that machine cannot read this chat. Run it in a session there.
 - The gates stay. `merge` with words reads the PR's CI, as an orchestrator's does: a red check, a missing verdict or a moved head still refuses.
   `merge --despite-threads` also needs words typed after each unresolved thread of a person was opened.
-- On a finding, words count as the owner's from any session: they accept or dispute one, and countersign a waiver.
+- On a finding, words count as the owner's from any session: they dispute one, and countersign a waiver.
 
 **The owner's answer to a question (`--asked <question id>`, #632).** In place of `--said`, each of these commands takes the id of the question that asked for it
 with `ask ... -- <command>`. The command then runs the same way, and `said` on its events names the question. It is `invalid_input`, with nothing written, unless:
