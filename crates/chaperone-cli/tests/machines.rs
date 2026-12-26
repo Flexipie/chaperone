@@ -1280,6 +1280,21 @@ fn no_command_of_the_owners_runs_for_a_nameless_call_over_ssh() {
         let said = s.nameless("server", false, &[SSH], args);
         let why = format!("`{name}` came over ssh with no name");
         assert!(said.contains(&why), "{name}: {said}");
+        let takes_words = [
+            "answer",
+            "overrule",
+            "merge",
+            "work merged",
+            "work go-on",
+            "queue direct",
+            "queue limit",
+            "queue level",
+        ];
+        assert_eq!(
+            said.contains("--said"),
+            takes_words.contains(&name),
+            "{said}"
+        );
     }
     assert_eq!(s.events("server"), before);
     assert!(!s.path("gh.log").exists());

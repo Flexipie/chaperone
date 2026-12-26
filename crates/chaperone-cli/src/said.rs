@@ -403,6 +403,7 @@ pub fn hint(e: CliError, name: Option<&str>, asked: &Asked) -> CliError {
                     ". The owner's words go with `chaperone answer <machine>:<id> \"<answer>\" \
                      --said \"<their words>\"`, run where they typed them"
                 }
+                Some("queue add" | "queue pause" | "queue resume") => "",
                 _ if owners => {
                     ". What the owner typed in this session's chat goes with `--said \"<their words>\"`"
                 }
