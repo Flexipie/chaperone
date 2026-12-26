@@ -780,7 +780,8 @@ fn a_question_with_a_command_is_the_owners_while_an_orchestrator_runs() {
 fn a_choice_is_listed_and_overruled_once_and_its_lane_is_told() {
     let s = Setup::new(1);
     s.on();
-    let asked = s.ask("1", "owner", "product");
+    let mut asked = String::new();
+    s.passes(1, || asked = s.ask("1", "owner", "product"));
     let who = s.holder();
     let answer = ["answer", &asked, "Cut it.", "--why", "nobody uses it"];
     let id = s.ok(&who, &answer)["event_id"].to_string();
@@ -811,8 +812,10 @@ fn a_choice_is_listed_and_overruled_once_and_its_lane_is_told() {
     assert_eq!(s.events("%"), events, "a refusal writes nothing");
 
     let done = s.ok("owner", &["overrule", &id, "Keep it."]);
+    s.reach(Setup::wakes, 2);
+    s.lock().lock().unwrap();
     assert_eq!(done["told"], true, "{done}");
-    let told = s.lines("prompts").pop().unwrap();
+    let told = s.lines("prompts").join("\n");
     assert!(told.contains("from the owner: Keep it."), "{told}");
     assert!(told.contains("overruled: Cut it."), "{told}");
     assert_eq!(
