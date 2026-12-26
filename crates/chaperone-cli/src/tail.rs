@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 use std::ffi::OsStr;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant};
 
@@ -26,8 +26,12 @@ const LOG_LINES: usize = 12;
 const LINE_CHARS: usize = 200;
 
 // GitHub lists a job with `needs` only once it can start; its workflow run is unfinished until then.
-const FIELDS: &str = "state mergeable headRefOid commits(last: 1) { nodes { commit {
-  checkSuites(first: 100) { nodes { status conclusion workflowRun { databaseId } } }
+const FIELDS: &str = "state mergeable headRefOid
+  baseRef { branchProtectionRule { requiredStatusCheckContexts } rules(first: 100) { nodes {
+    parameters { ... on RequiredStatusChecksParameters { requiredStatusChecks { context } } } } } }
+  commits(last: 1) { nodes { commit {
+  checkSuites(first: 100) { nodes { status conclusion
+    workflowRun { databaseId workflow { databaseId } } } }
   statusCheckRollup { contexts(first: 100) { totalCount nodes { __typename
     ... on CheckRun { name status conclusion databaseId } ... on StatusContext { context state } } } } } } }";
 
@@ -71,6 +75,12 @@ pub fn start(
         let why = format!("the lane is {status}: hand off `active` first, then verify again");
         return Err(("pr open", why));
     }
+    if let Some(id) = open_question(ledger, work, actor).map_err(failed)? {
+        let why = format!("question {id} is open: verify again once its answer is read");
+        return Err(("pr open", why));
+    }
+    let aside = smoke.map(|script| set_aside(item, script));
+    let aside = aside.transpose().map_err(failed)?.flatten();
     if waits || ready {
         let is = if waits {
             "waiting for CI"
@@ -79,37 +89,48 @@ pub fn start(
         };
         return Ok(json!({"did": "nothing", "why": format!("{head} is already {is}")}));
     }
-    if let Some(script) = smoke {
-        remove_untracked(item, script).map_err(failed)?;
-    }
-    let opened = pr_open(
-        ledger,
-        db,
-        work,
-        (title, false, ci_fix),
-        Path::new("gh"),
-        actor,
-    );
-    let Outcome::One(opened) = opened.map_err(failed)? else {
-        return Err(("pr open", "it printed no result".into()));
+    let open = || -> Result<Value, CliError> {
+        let how = (title, false, ci_fix);
+        let Outcome::One(opened) = pr_open(ledger, db, work, how, Path::new("gh"), actor)? else {
+            return Err(CliError::Internal("it printed no result".into()));
+        };
+        ledger.wait_for_ci(actor, work, Some(head), None)??;
+        Ok(json!({"did": "waits for CI", "pr": opened["pr"], "created": opened["created"]}))
     };
-    let waits = ledger.wait_for_ci(actor, work, Some(head), None);
-    waits
-        .map_err(CliError::from)
-        .and_then(|w| Ok(w?))
-        .map_err(failed)?;
-    Ok(json!({"did": "waits for CI", "pr": opened["pr"], "created": opened["created"]}))
+    open().map_err(|e| {
+        // The same command, run again, needs it.
+        let back = aside.map_or(Ok(()), |(file, text)| std::fs::write(file, text));
+        let (check, why) = failed(e);
+        let lost = back.map_or_else(
+            |e| format!(" (the smoke script is lost: {e})"),
+            |()| String::new(),
+        );
+        (check, why + &lost)
+    })
 }
 
-/// The smoke's script, whose text `verify` stored: `pr open` needs a clean worktree.
-fn remove_untracked(item: &WorkItem, script: &Path) -> Result<(), CliError> {
-    let wt = Path::new(item.worktree_path.as_deref().unwrap_or_default());
-    let args = ["status", "--porcelain", "--", &script.to_string_lossy()];
-    let (status, _) = harness_git(wt, &args, Instant::now() + GIT_TIMEOUT)?;
-    if status.starts_with("?? ") {
-        std::fs::remove_file(wt.join(script)).map_err(LedgerError::from)?;
+/// Removes the smoke's untracked script, as `pr open` needs a clean worktree.
+fn set_aside(item: &WorkItem, script: &Path) -> Result<Option<(PathBuf, Vec<u8>)>, CliError> {
+    if !changed(item, &["--", &script.to_string_lossy()])?.starts_with("?? ") {
+        return Ok(None);
     }
-    Ok(())
+    let file = Path::new(item.worktree_path.as_deref().unwrap_or_default()).join(script);
+    let text = std::fs::read(&file).map_err(LedgerError::from)?;
+    std::fs::remove_file(&file).map_err(LedgerError::from)?;
+    Ok(Some((file, text)))
+}
+
+fn changed(item: &WorkItem, only: &[&str]) -> Result<String, CliError> {
+    let wt = Path::new(item.worktree_path.as_deref().unwrap_or_default());
+    let args = [&["status", "--porcelain"], only].concat();
+    Ok(harness_git(wt, &args, Instant::now() + GIT_TIMEOUT)?.0)
+}
+
+/// One with no answer, or whose answer the lane has not read.
+fn open_question(ledger: &Ledger, work: i64, actor: &Actor) -> Result<Option<i64>, CliError> {
+    let mut asked = ledger.questions(Some((work, actor)))?.into_iter();
+    let open = asked.find(|q| q.work_id == work && q.answer.as_ref().is_none_or(|a| a.unread));
+    Ok(open.map(|q| q.id))
 }
 
 pub fn run(ledger: &Ledger, db: &Path) -> Value {
@@ -163,6 +184,15 @@ fn one_lane(
         Some(Err(why)) => Ci::Waits(why.clone()),
         None => Ci::Waits("its PR was not read".into()),
     };
+    let ci = match ci {
+        Ci::Green(_) if let Some(q) = open_question(ledger, id, &holder)? => {
+            Ci::Waits(format!("CI is green, but question {q} is open"))
+        }
+        Ci::Green(_) if !changed(item, &[])?.is_empty() => {
+            Ci::Waits("CI is green, but the worktree has uncommitted changes".into())
+        }
+        ci => ci,
+    };
     let (why, job) = match ci {
         Ci::Green(note) => {
             let input = HandoffInput {
@@ -180,10 +210,10 @@ fn one_lane(
             }
         }
         Ci::Waits(why) if wait.mins < CI_MINS => return Ok(("waits", why)),
-        Ci::Waits(why) => (format!("not done after {} minutes: {why}", wait.mins), None),
+        Ci::Waits(why) => (format!("not done after {CI_MINS} minutes: {why}"), None),
         Ci::Red(why, job) => (why, job),
     };
-    wake(ledger, item, &holder, (pr, &wait.head), &why, job)
+    wake(ledger, item, &holder, (pr, &wait), &why, job)
 }
 
 fn judge(pr: &Value, wait: &CiWait) -> Ci {
@@ -220,12 +250,33 @@ fn judge(pr: &Value, wait: &CiWait) -> Ci {
     let suites = commit["checkSuites"]["nodes"].as_array();
     let runs = suites.into_iter().flatten();
     let runs: Vec<_> = runs.filter(|s| s["workflowRun"].is_object()).collect();
-    // A run that could not start lists no check; one a newer push or event replaced is cancelled.
-    let failed = |s: &&&Value| check_state(s) == "fail" && s["conclusion"] != "CANCELLED";
+    // A run that never started lists no check. One cancelled for a newer of its workflow is not red.
+    let of = |s: &Value| {
+        let run = &s["workflowRun"];
+        (
+            run["workflow"]["databaseId"].as_i64(),
+            run["databaseId"].as_i64(),
+        )
+    };
+    let replaced = |s: &Value| runs.iter().any(|n| of(n).0 == of(s).0 && of(n).1 > of(s).1);
+    let failed =
+        |s: &&&Value| check_state(s) == "fail" && !(s["conclusion"] == "CANCELLED" && replaced(s));
     if let Some(run) = runs.iter().find(failed) {
         let how = run["conclusion"].as_str().unwrap_or("unknown");
         return Ci::Red(format!("CI is red: a workflow run ended as {how}"), None);
     }
+    let rules = pr["baseRef"]["rules"]["nodes"].as_array();
+    let rules = rules.into_iter().flatten();
+    let by_rule = rules.filter_map(|r| r["parameters"]["requiredStatusChecks"].as_array());
+    let by_rule = by_rule.flatten().filter_map(|c| c["context"].as_str());
+    let protected = &pr["baseRef"]["branchProtectionRule"]["requiredStatusCheckContexts"];
+    let protected = protected.as_array().into_iter().flatten();
+    let required: Vec<_> = protected.filter_map(Value::as_str).chain(by_rule).collect();
+    let listed = |name: &str| {
+        nodes
+            .iter()
+            .any(|c| c["name"] == name || c["context"] == name)
+    };
     let pending = named("pending");
     if !pending.is_empty() {
         Ci::Waits(format!("{pending} not finished"))
@@ -235,10 +286,12 @@ fn judge(pr: &Value, wait: &CiWait) -> Ci {
         Ci::Waits(format!("of its checks, {part}"))
     } else if pr["mergeable"] != "MERGEABLE" {
         Ci::Waits("GitHub has not said yet whether it merges with its base".into())
+    } else if let Some(name) = required.iter().find(|name| !listed(name)) {
+        Ci::Waits(format!("the required check {name} is not there yet"))
+    } else if required.is_empty() && wait.mins < NO_CI_MINS {
+        Ci::Waits("its base requires no check, so more may still come".into())
     } else if !nodes.is_empty() {
         Ci::Green("")
-    } else if wait.mins < NO_CI_MINS {
-        Ci::Waits("the PR has no checks yet".into())
     } else {
         Ci::Green(" (the PR has no checks)")
     }
@@ -249,7 +302,7 @@ fn wake(
     ledger: &Ledger,
     item: &WorkItem,
     holder: &Actor,
-    (pr, head): (&str, &str),
+    (pr, wait): (&str, &CiWait),
     why: &str,
     job: Option<i64>,
 ) -> Result<(&'static str, String), CliError> {
@@ -257,12 +310,16 @@ fn wake(
     let name = item.agent.as_deref().unwrap_or_default();
     let mut agents = agents.as_array().into_iter().flatten();
     let status = agents.find(|a| a["name"] == name);
-    match status.map(|a| a["agent_status"].as_str()) {
-        None => return Ok(("waits", format!("{why}; no agent {name} runs to be told"))),
-        Some(Some("blocked")) => {
-            return Ok(("waits", format!("{why}; agent {name} shows a dialog")));
+    let untold = match status.map(|a| a["agent_status"].as_str()) {
+        None => Some(format!("{why}; no agent {name} runs to be told")),
+        Some(Some("blocked")) => Some(format!("{why}; agent {name} shows a dialog")),
+        Some(_) => None,
+    };
+    if let Some(why) = untold {
+        if wait.untold.as_ref().is_none_or(|(said, _)| *said != why) {
+            ledger.wait_for_ci(holder, item.id, Some(&wait.head), Some(&why))??;
         }
-        Some(_) => {}
+        return Ok(("waits", why));
     }
     let log = job.map_or(String::new(), |job| {
         let log = log_end(pr, job).unwrap_or_else(|e| format!("not read, {e}"));
@@ -272,11 +329,11 @@ fn wake(
     let prompt = format!(
         "Chaperone (ci): {pr} at {} was not handed off ready: {why}. Nothing waits for its CI any \
          more; go on from here.{log}",
-        short(head)
+        short(&wait.head)
     );
     let prompt = prompt.replace(char::is_control, " ");
     if let Err(e) = prompt_agent(OsStr::new("herdr"), name, &prompt) {
-        ledger.wait_for_ci(holder, item.id, Some(head), None)??;
+        ledger.wait_for_ci(holder, item.id, Some(&wait.head), None)??;
         return Err(CliError::Internal(e));
     }
     Ok(("woken", why.into()))

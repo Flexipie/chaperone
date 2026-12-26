@@ -22,6 +22,8 @@ pub struct CiWait {
     pub event: i64,
     pub head: String,
     pub mins: i64,
+    /// Why it cannot end green, and since when, while no agent could be told.
+    pub untold: Option<(String, String)>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -166,22 +168,28 @@ pub(super) fn ci_wait(
         return Ok(None);
     }
     let mut stmt = conn.prepare_cached(
-        "SELECT id, head, (unixepoch(?2) - unixepoch(at)) / 60
+        "SELECT c.id, head, (unixepoch(?2) - unixepoch(c.at)) / 60, u.payload_json->>'$.reason', u.at
            FROM (SELECT id, at, payload_json->>'$.ci_wait' AS head FROM events
                   WHERE lane_id = ?1 AND kind = 'lane.updated'
                     AND json_type(payload_json, '$.ci_wait') IS NOT NULL
+                    AND (payload_json->>'$.ci_wait' IS NULL OR payload_json->>'$.reason' IS NULL)
                   ORDER BY id DESC LIMIT 1) AS c
+           LEFT JOIN events u ON u.id = (SELECT max(id) FROM events
+             WHERE lane_id = ?1 AND id > c.id AND kind = 'lane.updated'
+               AND payload_json->>'$.ci_wait' IS NOT NULL)
           WHERE head IS NOT NULL AND NOT EXISTS (SELECT 1 FROM events
             WHERE lane_id = ?1 AND id > c.id
-              AND (kind IN ('lane.handed_off', 'phase.entered', 'lane.released',
-                            'lane.cancelled', 'lane.reopened', 'pr.merged')
-                OR idempotency_key GLOB 'attention:*:prompted:update:*'))",
+              AND (kind IN ('lane.handed_off', 'phase.entered', 'lane.cancelled',
+                            'lane.reopened', 'pr.merged')
+                OR (kind = 'attention.recorded'
+                  AND payload_json->>'$.type' IN ('answered', 'prompted', 'sent_back'))))",
     )?;
     let found = stmt.query_row(params![w.id, now], |r| {
         Ok(CiWait {
             event: r.get(0)?,
             head: r.get(1)?,
             mins: r.get(2)?,
+            untold: r.get::<_, Option<String>>(3)?.zip(r.get(4)?),
         })
     });
     Ok(found.optional()?)

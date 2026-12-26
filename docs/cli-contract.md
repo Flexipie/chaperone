@@ -660,7 +660,7 @@ lanes blocked (with the blocker), ready but with such a no (`needs you`, `why` i
 lease while `claimed` or `active`, unless a check of its own runs: `running_check` of `lanes`, or a gone agent, #567), or `quiet` after its prompt where the repo has no orchestrator or a paused one (Quiet lanes, above), then what `queue run` does not start until someone acts (`queue next`'s `stops`, #489), a start whose agent took no prompt among it, with its screen (#525), and the repos whose orchestrator nothing wakes, and last a line per repo (Looked after, below). A lane whose merge is recorded is left out, but for one that is done and that the last `work sweep-merged` could not clean up (`not cleaned up`, among the `blocked`, #523), and
 the blocker or `needs you` text of a lane with a question listed is not repeated. It prints one line per row for a person, another machine's id or key as `<machine>:<id>`, with a line for each machine not read just now, or `nothing needs you`; with
 `--json` the usual list, each row with `group` (`question`, `ready`, `blocked`, `queue`, `repo`), `state` (`open`,
-`answered, not yet read`, `ready`, `blocked`, `needs you`, `stopped`, `quiet`, `not cleaned up`, `not starting`, `account full` (its `key` is `Claude account <name>`, its `why` the window, its reset and what waits: the queued items, and the lanes whose check found no account with room, which have no row of their own until the first of those accounts resets, and the sessions stopped for it), `restarting`, `no orchestrator`, `not woken`, `looked after`, `not looked after`, `not known`), `work_id` (not on a `queue` or `repo` row), `key` and `repo`, then a question's
+`answered, not yet read`, `ready`, `blocked`, `needs you`, `red CI`, `stopped`, `quiet`, `not cleaned up`, `not starting`, `account full` (its `key` is `Claude account <name>`, its `why` the window, its reset and what waits: the queued items, and the lanes whose check found no account with room, which have no row of their own until the first of those accounts resets, and the sessions stopped for it), `restarting`, `no orchestrator`, `not woken`, `looked after`, `not looked after`, `not known`), `work_id` (not on a `queue` or `repo` row), `key` and `repo`, then a question's
 `{id, to, question, reason, recommendation, options, blocks, link, asked_at, answer}` or a lane's
 `{why, title, pr}`, a stop's `{why}` or a repo's fields, and `machine` and `age_secs`. A question closes when its lane is done or cancelled.
 
@@ -1621,20 +1621,21 @@ the base branch, which `pr open` reads from the commits (#365). A gh failure is 
 
 `verify --hand-off` (#645) takes a green lane to ready with no turn of its session. It is refused before any step when no timer
 runs on this machine (`timer check`). Once every step passed it removes the `--smoke` script if git does not track it (its text
-is in the claim's evidence), runs `pr open` (with `--title` and `--ci-fix`) and records on a `lane.updated` that the head waits
+is in the claim's evidence, and it is put back when `pr open` fails), runs `pr open` (with `--title` and `--ci-fix`) and records on a `lane.updated` that the head waits
 for CI (`ci_wait`, events.md). `hand_off` is then `{did: "waits for CI", pr, created}`, or `{did: "nothing", why}` when
-the head already waits, or was handed off ready and the lane is still in `review` (moved out of it, the head waits again). A refusal is in `stopped`, its `check` `words` (none are stored) or `pr open` (a `blocked` lane hands off `active` first).
+the head already waits, or was handed off ready and the lane is still in `review` (moved out of it, the head waits again). A refusal is in `stopped`, its `check` `words` (none are stored) or `pr open` (a `blocked` lane hands off `active` first; a question of the lane is open, or its answer not read).
 Each `queue run` looks once at each such lane, with one GitHub query per repo, and prints `ci`, `{work_id, pr, did, why}` each
 (or `{error}`), `did` being:
-- `handed off`: GitHub says that head merges with the base, and every check and workflow run on it passed (a cancelled run
-  counts only by its checks) or the PR has had no check for 10 minutes
-  (`next_action` then says so). It is `work handoff` as the lane's own session, through every gate, with the stored words.
+- `handed off`: GitHub says that head merges with the base, every check and workflow run on it passed (a cancelled run that a
+  newer one of its workflow replaced counts only by its checks), and each check the base requires, by branch protection or a
+  ruleset, is among them. Where it requires none, only 10 minutes after the push, also with no check at all
+  (`next_action` then says so). The worktree is clean and no question of the lane is open. It is `work handoff` as the lane's own session, through every gate, with the stored words.
 - `woken`: a check or workflow run failed, the base conflicts, the PR was closed, the ready handoff was refused, or it is not done 60 minutes after
   the push. The wait's end is recorded, then the lane's agent is prompted once (`Chaperone (ci): ...`) with the reason and
-  the last lines of the failed job's log. While herdr lists no agent of its name, or one that shows a dialog, it `waits`; a prompt that fails
-  starts the wait again.
-- `ended`: the lane's branch has moved on. Any handoff, a release, a cancel, a merge or the prompt that the base moved
-  (`Chaperone (update)`) ends the wait too.
+  the last lines of the failed job's log. While herdr lists no agent of its name, or one that shows a dialog, it `waits`, and `inbox` lists the lane as `red CI`
+  with the reason; a prompt that fails starts the wait again.
+- `ended`: the lane's branch has moved on. Any handoff, a cancel, a merge, an answer (an overrule too), a send-back or a
+  recorded prompt (typed, or that the base moved) ends the wait too: the lane then verifies again.
 - `waits`: anything else, also when GitHub could not be read; `failed`: an error, tried again at the next run.
 
 A repo's PR rules are the `[pr]` table of the base profile (read as `check run tests` reads it, never the

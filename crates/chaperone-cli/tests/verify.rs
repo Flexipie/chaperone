@@ -4593,10 +4593,12 @@ impl Lane {
             })
             .collect();
         let mut pr = json!({"state": "OPEN", "mergeable": "MERGEABLE", "headRefOid": self.head(),
+        "baseRef": {"branchProtectionRule": {"requiredStatusCheckContexts": ["test"]},
+            "rules": {"nodes": []}},
         "commits": {"nodes": [{"commit": {
             "checkSuites": {"nodes": [{"status": "QUEUED", "workflowRun": null},
                 {"status": suite.split(' ').next(), "conclusion": suite.split(' ').nth(1),
-                        "workflowRun": {"databaseId": 1}}]},
+                        "workflowRun": {"databaseId": 1, "workflow": {"databaseId": 5}}}]},
             "statusCheckRollup": {"contexts": {"totalCount": checks.len(), "nodes": checks}},
         }}]}});
         for (key, value) in change.as_object().unwrap() {
@@ -4781,8 +4783,26 @@ fn a_ci_not_known_to_be_green_is_waited_for() {
     assert_eq!(lane.queue_run(), "waits", "it may conflict");
     std::fs::remove_file(lane.dir.path().join("bin/pr.json")).unwrap();
     assert_eq!(lane.queue_run(), "waits", "GitHub gave no answer");
-    lane.github(&[], RUNS, json!({}));
+    lane.github(&[("lint", "SUCCESS")], RUNS, json!({}));
+    assert_eq!(lane.queue_run(), "waits", "a required check is not there");
+    let rule = json!({"parameters": {"requiredStatusChecks": [{"context": "verdict"}]}});
+    let rule =
+        json!({"branchProtectionRule": null, "rules": {"nodes": [{"parameters": {}}, rule]}});
+    lane.github(green, RUNS, json!({"baseRef": rule}));
+    assert_eq!(
+        lane.queue_run(),
+        "waits",
+        "one a ruleset requires is not there"
+    );
+    let free = json!({"baseRef": {"branchProtectionRule": null, "rules": {"nodes": []}}});
+    lane.github(green, RUNS, free.clone());
     lane.later(9);
+    assert_eq!(
+        lane.queue_run(),
+        "waits",
+        "none is required, so more may come"
+    );
+    lane.github(&[], RUNS, free);
     assert_eq!(lane.queue_run(), "waits", "no check yet");
     assert_eq!(lane.events("kind = 'phase.entered'"), 0);
     assert_eq!(lane.told(), [""; 0]);
@@ -4790,6 +4810,137 @@ fn a_ci_not_known_to_be_green_is_waited_for() {
     assert_eq!(lane.queue_run(), "handed off");
     let next = lane.last_handoff()["next_action"].take();
     assert!(next.as_str().unwrap().contains("has no checks"), "{next}");
+}
+
+#[test]
+fn a_cancelled_run_is_red_unless_a_newer_one_replaced_it() {
+    let lane = tail_lane();
+    lane.words();
+    lane.hands_off();
+    let run = |id: i64, how: &str| {
+        json!({"status": "COMPLETED", "conclusion": how,
+            "workflowRun": {"databaseId": id, "workflow": {"databaseId": 5}}})
+    };
+    let suites = |runs: Value| {
+        lane.github(&[("test", "SUCCESS")], RUNS, json!({}));
+        let file = lane.dir.path().join("bin/pr.json");
+        let mut answer: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+        answer["data"]["p0"]["pullRequest"]["commits"]["nodes"][0]["commit"]["checkSuites"]["nodes"] =
+            runs;
+        std::fs::write(file, answer.to_string()).unwrap();
+    };
+    suites(json!([run(2, "CANCELLED"), run(1, "SUCCESS")]));
+    assert_eq!(lane.queue_run(), "woken");
+    assert!(
+        lane.told()[0].contains("ended as CANCELLED"),
+        "{:?}",
+        lane.told()
+    );
+    lane.hands_off();
+    suites(json!([run(1, "CANCELLED"), run(2, "SUCCESS")]));
+    assert_eq!(lane.queue_run(), "handed off");
+}
+
+#[test]
+fn what_the_owner_says_during_a_wait_or_an_edit_stops_the_hand_off() {
+    let green = |lane: &Lane| lane.github(&[("test", "SUCCESS")], RUNS, json!({}));
+    let record = |lane: &Lane, who: &str, args: &str| {
+        let args = format!("attention record --work 1 --note n {args}");
+        let (code, out) = lane.run(who, &args.split_whitespace().collect::<Vec<_>>());
+        assert_eq!(code, 0, "{out}");
+        out["event_id"].to_string()
+    };
+    for by in ["owner", "orchestrator"] {
+        let lane = tail_lane();
+        lane.words();
+        lane.hands_off();
+        green(&lane);
+        record(&lane, "lane", &format!("--type prompted --by {by}"));
+        assert_eq!(lane.queue_run(), "", "{by}");
+        assert_eq!(lane.events("kind = 'phase.entered'"), 0);
+    }
+
+    let lane = tail_lane();
+    lane.words();
+    lane.hands_off();
+    green(&lane);
+    std::fs::write(lane.wt.join("lib.rs"), "half done\n").unwrap();
+    assert_eq!(lane.queue_run(), "waits", "uncommitted");
+    git(&lane.wt, &["checkout", "-q", "lib.rs"], &[]);
+    let ask = "--type asked --by orchestrator --reason question.scope";
+    let asked = record(&lane, "lane", ask);
+    assert_eq!(lane.queue_run(), "waits", "an open question");
+    let answer = format!("--type answered --by orchestrator --answers {asked}");
+    record(&lane, "lane", &answer);
+    assert_eq!(lane.queue_run(), "", "its answer");
+    assert_eq!(lane.events("kind = 'phase.entered'"), 0);
+
+    record(&lane, "lane", &format!("{ask} --idempotency-key again"));
+    let out = lane.hands_off();
+    let why = out["stopped"]["why"].as_str().unwrap();
+    assert!(why.contains("is open: verify again"), "{out}");
+    assert_eq!(lane.told(), [""; 0]);
+}
+
+#[test]
+fn a_red_lane_nobody_can_be_told_of_is_in_the_inbox() {
+    let lane = tail_lane();
+    lane.words();
+    lane.hands_off();
+    lane.agent("");
+    let red = || -> Vec<Value> {
+        let mut inbox = Command::new(BIN);
+        let bin = lane.dir.path().join("bin");
+        inbox.env("PATH", format!("{}:{}", bin.display(), common::path()));
+        inbox.env("CHAPERONE_SLOT_DIR", lane.dir.path().join("slots"));
+        let out = inbox
+            .arg("--db")
+            .arg(&lane.db)
+            .args(["inbox", "--json"])
+            .output();
+        let out: Value = serde_json::from_slice(&out.unwrap().stdout).unwrap();
+        let rows = out["data"]["items"]
+            .as_array()
+            .unwrap_or_else(|| panic!("{out}"));
+        rows.iter()
+            .filter(|r| r["state"] == "red CI")
+            .cloned()
+            .collect()
+    };
+    lane.github(&[("test", "")], "IN_PROGRESS", json!({}));
+    lane.queue_run();
+    assert_eq!(red(), [Value::Null; 0]);
+    lane.github(&[("test", "FAILURE")], RUNS, json!({}));
+    assert_eq!(lane.queue_run(), "waits");
+    let events = lane.events("1");
+    assert_eq!(lane.queue_run(), "waits");
+    assert_eq!(lane.events("1"), events, "said once");
+    let rows = red();
+    assert_eq!(rows.len(), 1);
+    let why = rows[0]["why"].as_str().unwrap();
+    assert!(why.contains("CI is red: test; no agent lane runs"), "{why}");
+    lane.agent("idle");
+    assert_eq!(lane.queue_run(), "woken");
+    assert_eq!(red(), [Value::Null; 0]);
+}
+
+#[test]
+fn a_failed_pr_open_keeps_the_smoke_script_for_the_same_command_again() {
+    let lane = unsmoked_tail_lane();
+    lane.words();
+    std::fs::write(lane.wt.join("s.sh"), "echo it ran\n").unwrap();
+    let origin = lane.dir.path().join("origin.git");
+    let away = lane.dir.path().join("away.git");
+    std::fs::rename(&origin, &away).unwrap();
+    let args = ["verify", "--work", "1", "--smoke", "s.sh", "--hand-off"];
+    let out = lane.run("lane", &args).1;
+    assert_eq!(out["stopped"]["check"], "pr open", "{out}");
+    let text = std::fs::read_to_string(lane.wt.join("s.sh")).unwrap();
+    assert_eq!(text, "echo it ran\n");
+    std::fs::rename(&away, &origin).unwrap();
+    let out = lane.run("lane", &args).1;
+    assert_eq!(out["hand_off"]["did"], "waits for CI", "{out}");
+    assert!(!lane.wt.join("s.sh").exists());
 }
 
 #[test]

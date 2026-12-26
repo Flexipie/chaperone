@@ -646,7 +646,8 @@ impl Ledger {
         Ok(words.map_err(std::io::Error::other)?)
     }
 
-    /// `head` starts the wait for its CI; None ends it, for `reason`.
+    /// `head` starts the wait for its CI, or with `reason` says why it cannot end green; None
+    /// ends it, for `reason`.
     pub fn wait_for_ci(
         &self,
         actor: &Actor,
