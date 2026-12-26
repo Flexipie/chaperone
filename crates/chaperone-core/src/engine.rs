@@ -87,7 +87,7 @@ pub(crate) fn deny(conn: &Connection, lane_id: i64, entered: &mut Event) -> Chec
 }
 
 /// Sets `merged_without_verdict` on a passed done whose pipeline's
-/// `pr_merged` holds and its `verdict_yes_on_head` does not (v21 on).
+/// `pr_merged` holds and its `verdict_yes_on_head` does not.
 fn mark_merge_without_verdict(
     conn: &Connection,
     lane_id: i64,

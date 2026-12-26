@@ -542,7 +542,6 @@ fn a_finding_moves_on_the_owners_words_in_the_lanes_own_session() {
         "review",
         &[("a", "blocker"), ("b", "blocker"), ("q", "question")],
     );
-    let plan = chat.raise("plan_check", &[("p", "blocker")]);
     let waive = ["--reason", "r", "--kind", "accepted"];
     let waive = [&["finding", "waive", &review, "a"][..], &waive].concat();
     let (ok, why) = chat.lane(&waive);
@@ -555,11 +554,7 @@ fn a_finding_moves_on_the_owners_words_in_the_lanes_own_session() {
         "{why}"
     );
     chat.takes_words(&overturn);
-    for (to, event, key) in [
-        ("dispute", &review, "b"),
-        ("accept", &plan, "p"),
-        ("answer", &review, "q"),
-    ] {
+    for (to, event, key) in [("dispute", &review, "b"), ("answer", &review, "q")] {
         chat.takes_words(&["finding", to, event, key, "--reason", "r"]);
     }
 }

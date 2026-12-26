@@ -9,7 +9,8 @@ use serde_json::{Value, json};
 use crate::checks::{BODY_CHARS, NOTE_CHARS, Recorded, RunInput};
 use crate::ledger::{Actor, Checked, Evidence, Ledger, LedgerError};
 use crate::pipeline;
-use crate::review::{self, Agents, PROMPT_DIFF_BYTES, Planned, cut, fenced};
+use crate::review::{self, PROMPT_DIFF_BYTES, Planned, cut, fenced};
+use crate::runner::Agent;
 use crate::work::{CI, MergePage, ORDER, PEOPLE, WHAT};
 
 pub const CHECK: &str = "explain";
@@ -97,7 +98,7 @@ pub fn record(
     actor: &Actor,
     mut input: RunInput,
     planned: &Planned<'_>,
-    agents: &Agents<'_>,
+    claude: &Agent,
     given: &Given<'_>,
     store: &Evidence,
 ) -> Checked<Recorded> {
@@ -116,7 +117,7 @@ pub fn record(
     );
     let prompt = review::prompt(planned, given.goal, &Value::Null, &change);
     let dir = std::env::temp_dir();
-    let session = review::one(planned, agents, &dir, prompt, &schema(), store, said)?;
+    let session = review::one(planned, claude, &dir, prompt, &schema(), store, said)?;
     if let Err(r) = review::usage(ledger, actor, input.work, CHECK, &session)? {
         return Ok(Err(r));
     }

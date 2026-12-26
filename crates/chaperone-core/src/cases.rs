@@ -146,9 +146,8 @@ pub fn on_head(ledger: &Ledger, work: i64, head: &str) -> Result<Option<Payload>
 /// `would_meet` is empty. Else one harness `cases`: `cases`, `would_meet`,
 /// `to_owner` (each `hand` case with its why, each `missing` one and each
 /// `would_meet` item, at most 20, each cut to 500 characters), `sent_back`
-/// (something is missing, or would be met unless the verdict is `copied`
-/// from the review, which no new smoke reopens, and fewer than `send_backs`
-/// earlier `cases` sent the lane back) and `result` `fail` when sent back,
+/// (something is missing, and fewer than `send_backs` earlier `cases` sent
+/// the lane back) and `result` `fail` when sent back,
 /// else `pass`. Keyed by the run key and a digest of those fields, so the
 /// same reads replay and a new smoke appends.
 pub fn record(
@@ -158,7 +157,6 @@ pub fn record(
     send_backs: i64,
     cases: Vec<Value>,
     would_meet: &[String],
-    copied: bool,
 ) -> Checked<Option<Recorded>> {
     if cases.is_empty() && would_meet.is_empty() {
         return Ok(Ok(None));
@@ -184,7 +182,7 @@ pub fn record(
         params![input.work, CHECK],
         |r| r.get(0),
     )?;
-    let sent_back = (missing || !copied && !would_meet.is_empty()) && earlier < send_backs;
+    let sent_back = missing && earlier < send_backs;
     let to_owner: Vec<_> = to_owner
         .iter()
         .take(BRIEF_ITEMS)

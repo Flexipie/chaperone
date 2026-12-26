@@ -328,7 +328,7 @@ Every write except `migrate`, `hook` and `draft` also takes `--agent` and `--ses
 | `reviews record` | `--work <id> (--job <daisy job id> \| --none <why>)` | write |
 | `reviews get` | `<job id> [--wait] [--timeout-secs <n>]` (accepted for the path swap; a recorded job answers at once) | read |
 | `review eval` | `--repos <dir> [--set <file>] [--only <name>] [--runs <n>] [--pipeline <id>]` | read, runs review sessions |
-| `review pr` | `<owner/repo#N> [--reviewer codex] [--json]`, run in a clone of the repo; text without `--json` | write (its sessions' usage), runs review sessions, calls gh |
+| `review pr` | `<owner/repo#N> [--json]`, run in a clone of the repo; text without `--json` | write (its sessions' usage), runs review sessions, calls gh |
 | `jobs get` | `<job id>` | read |
 | `usage report` | `--work <id> [--claude-dir <dir>] [--codex-dir <dir>]` | write |
 | `usage record` | `--work <id> --cli agy --model <m> --file <path>` | write |
@@ -344,7 +344,6 @@ Every write except `migrate`, `hook` and `draft` also takes `--agent` and `--ses
 | `finding list` | `--work <id>` | read |
 | `finding dispute` | `<event> <key> --reason <r> [--said <words>]` | write |
 | `finding waive` | `<event> <key> --reason <r> --kind <kind> [--ref <ref>] [--by orchestrator\|owner] [--said <words>]` | write |
-| `finding accept` | `<event> <key> --reason <r> [--said <words>]` | write |
 | `finding answer` | `<event> <key> --reason <r> [--said <words>]` | write |
 | `finding label` | `<event> <key> --outcome wrong\|intentional\|did_not_matter\|fixed [--commit <sha>] --reason <r>` | write |
 | `finding overturn` | `<event> <key> --reason <r> [--said <words>]` | write |
@@ -434,12 +433,12 @@ that enters ready and gives no `summary` or no `brief` takes theirs before anyth
 
 `work merged` is new (#59). `/merge` runs it after the merge, from any session (it skips the
 holder rule, and that record leaves `updated_at` alone, as `check record` does; the `done` handoff it may
-then write on a v21 item, below, moves it). It appends one
+then write on a claimed item, below, moves it). It appends one
 `pr.merged` (events.md, PR). It refuses (`invalid_input`, nothing written) a `--pr` that is not
 `owner/repo#N` or that the item has never held, a PR already merged on another item, a sha that
 is not 7 to 40 lowercase hex digits, and a `--merged-at` that is not RFC 3339 UTC with
 milliseconds (GitHub's `mergedAt`, `2026-11-05T10:00:00Z`, is passed as
-`2026-11-05T10:00:00.000Z`); off v21 those three flags are required. On a v21 item (#308) it
+`2026-11-05T10:00:00.000Z`); on an item never claimed those three flags are required. On a claimed item (#308), one whose pipeline is gone included (#647), it
 asks GitHub every time, held PR or not, once the ref is `owner/repo#N`: one `gh pr view <n> -R
 <owner/repo> --json state,headRefName,headRefOid,isCrossRepository,mergeCommit,mergedAt` (a gh
 failure is `internal`). On an item with a `pr_ref`, any other PR is refused before gh. A PR not in the item's `repo`, with its head in another repository, whose
@@ -451,7 +450,7 @@ other refusal leaves `pr_ref` as it was. The owner (agent `owner`, or no agent a
 as `owner`, session `cli`; never one that has held the item) may name a PR of another branch, or another PR than
 the item's (#506): it is recorded and made the item's `pr_ref`, under the holder rule: over another pair's live lease it is refused with nothing written. Any other agent is
 refused as above. The same PR again replays. It prints `{event_id, work_id, kind, replayed, at,
-payload}`. On a v21 item that is not done or cancelled, and that the caller's own (agent, session) does not hold, it
+payload}`. On a claimed item that is not done or cancelled, and that the caller's own (agent, session) does not hold, it
 then does what `merge` does (#523): it tells the live agent to hand off done, or hands the item off `done` itself
 when no live lease holds it or its agent is gone, and adds `done_by` (`merged` when this run handed off),
 `told`, `tell_error` and `stopped` or `stop_error`, as `sweep-merged` has them, or `done_error` when that
@@ -471,7 +470,7 @@ open item (not done or cancelled, all pages) with a `pr_ref`, and asks GitHub fo
 with one `gh api graphql` query per repo (#656; the fields `work merged` reads, 10 seconds a query). A PR
 found `CLOSED` is asked for again only after an hour, as it can be opened again; until then it is listed
 `closed` as last read. When each was read is kept in `<ledger>.closed`; without that file all are asked for. A PR `MERGED` is recorded as `work merged`
-records it on v21 (the same repo, fork and branch checks), then, as `merge` does, the item is
+records it on a claimed item (the same repo, fork and branch checks), then, as `merge` does, the item is
 handed off `done` when no live lease holds it, else its agent is told through `herdr agent
 prompt`; when that prompt fails and `herdr agent list` has no agent of the lane's name or in its
 workspace (`session`), it is handed off `done` over the lease (#506). A list that cannot be read shows no agent gone. `OPEN` (a queued PR too) writes nothing, and `CLOSED` is listed only. An item the
@@ -701,14 +700,10 @@ no other path gets past it.
 `finding dispute` and `finding waive` are new (M2 PR 14). Each appends one `finding.updated`
 (events.md, finding statuses) on the finding's own lane, addressed as the ledger addresses it:
 `<event>` is the id of the `check.finished` that raised it (`work events`) and `<key>` its key
-there (its `id` in `reviews get`). `dispute` moves an `open` or `verified` finding to `disputed`
-and only a session that has held the lane may; it still blocks until a session that never has
-rules on it: on a pipeline with the limit `dispute_attempts` (v21 on; on v20 the owner
-waives it), the verifier at the next `check run review` (so `verify`, #339) rules it
-`refuted` (the dispute holds) or `verified` (it blocks again), inside a fresh review, or on a
-tree whose review replays as a harness `dispute_ruling` (events.md). Not one titled `owner:`
-(a one-way door or a gate that fails open, as the lenses title them), one the owner moved to
-`verified`, or one disputed again after its ruling: those are the owner's. `waive` moves an `open`, `verified` or `disputed` finding to `waived` and is the
+there (its `id` in `reviews get`). `dispute` moves an `open` or `verified` finding of a daisy
+`pr_review` to `disputed`, and only a session that has held the lane may, or any with the owner's `--said`; the owner waives or
+overturns it. A finding of a harness review takes neither move from the lane, on any pipeline
+(`invalid_input`), without `--said`: it fixes the finding, or leaves it open for the owner. `waive` moves an `open`, `verified` or `disputed` finding to `waived` and is the
 owner's: refused without `--said` from any session that has held the lane, as `work ready` is. `--reason` is
 required, one non-blank line of at most 500 characters (as `attention record --note`), and
 redacted. A move the table does not allow, the wrong session or a bad reason is
@@ -716,18 +711,6 @@ redacted. A move the table does not allow, the wrong session or a bad reason is
 `<event>/<key>`; nothing is written. The same move again (a retry after a lost answer) is
 refused as `finding <event>/<key> is already <status>`, not replayed. Both print
 `{event_id, work_id, kind, replayed, at, payload}`.
-
-The lane itself may make one `waive` (#340): `--kind deferred`, with `--ref` the repo rule that
-forbids the edit or the follow-up issue, on an `open` or `verified` finding of a harness review
-it cannot fix in this lane. Refused on a disputed one (it waits for its ruling), another check's,
-and one that is the owner's (titled `owner:`, overturned, or disputed twice); on a pipeline with
-`rechecks` (lean1), also one whose review no complete recheck has ruled on (`rechecked_from`; for a finding a
-recheck raised, a later recheck of the same fresh review),
-so the lane defers only what the recheck of its fix left open; on a pipeline with a `review_spent`
-gate (lean2) the lane may neither defer nor dispute a review finding, which would spend its
-rechecks unfixed. It stops blocking,
-a lane's deferral never reopens its own NO verdict, `pr open` lists it under "Resolved without
-the owner", and `finding overturn` makes it block again.
 
 `finding waive` takes `--kind` (#235), required: `fixed`, `disproved`, `scope`, `deferred` or
 `accepted`, and `--ref`, what backs it (the commit and test, the file:line, the owner text or
@@ -738,33 +721,21 @@ kinds. So the orchestrator, which wants the lane through, is never the only judg
 fresh agent that never saw the lane, and that agent judges and writes the waiver under its own
 session. The ledger reads sessions as they are declared, as it does for the owner's
 independence, so it cannot tell a real fresh agent from a made-up id; it refuses one that has
-touched the lane. `--kind scope` also releases an `accepted` plan check finding whose work
-moved to another issue, with `--ref` naming it; no other kind may, nor one with no `--ref`. Waiving it changes the plan
-answers the review is shown, so the next `verify` reviews the head again; a blocker an
-earlier review raised on that point is a review finding and is waived on its own. Never waive
+touched the lane. Never waive
 a finding where a gate fails open on a path a lane can reach: fix it or ask the owner. An
 `accepted` waiver with no `--ref` is listed in `stats` (`accepted_without_ref`).
 
 On a lane whose newest `diff` is high risk (#275, `check run diff`), a `finding waive` of any kind
 from a session that has not held the lane needs `--by owner`, and `--agent orchestrator` is refused
-with it too; the lane's own deferral keeps the rules above. On a low or medium lane, or one with no
+with it too. On a low or medium lane, or one with no
 tier measured, `--by` changes nothing. One exception (#525): on a lane that gave its own size reason (`check waive
 size`, not overturned) the orchestrator may waive a `cut:` finding at any tier.
 
-`finding accept` is new (#221): the lane's answer to a finding of its harness plan check, the
-other being `finding dispute`. It moves an `open` plan check finding to `accepted`, only from a
-session that has held the lane, and is refused on any other check's finding. `--reason` is
-required as for `dispute` (how the lane will act on it) and the review lenses are shown it. It
-prints as `dispute` does. `finding answer` makes the `open` to `answered` move on a
-`question`, from any session, with the answer as `--reason`: how the lane answers a plan
-check's question. While a finding of the lane's newest plan check (a replayed older plan is
-carried, so it is the newest again) is `open`, `check run
-diff` and `check run review` (so `verify`) are refused (events.md, plan findings); on a
-pipeline whose `plan_answer_all` limit is 0 (lean1, #377) only an `open` `blocker` or
-`question` is, and `pr open` lists the rest under "Plan check findings left unanswered".
+`finding answer` makes the `open` to `answered` move on a `question`, from any session, with the
+answer as `--reason`.
 
 `finding label` is new (#326): the lane's outcome on a finding it leaves unfixed, so `stats`
-can tell a noisy lens from a lane that did not read the finding. It appends a
+can tell a noisy review from a lane that did not read the finding. It appends a
 `finding.updated` that keeps the finding's status and carries `label`: `wrong` (it does not
 hold), `intentional` (real, left as it is on purpose) or `did_not_matter` (real, not worth a
 change), with `--reason` as for `dispute`. On lean6 a comment or doc finding takes no `did_not_matter`, and no
@@ -781,14 +752,13 @@ prints as `dispute` does.
 
 `finding overturn` is new (#339): the owner's answer to a stop the lane resolved without
 them. It moves a `refuted` or `waived` finding to `verified`, so it blocks again, refused from
-any session that has held the lane, and the verifier never rules on its dispute again. It
-prints as `dispute` does. `pr open` lists under "Resolved without the owner" each dispute the
-verifier upheld and each `deferred` waiver (its ref and reason), with `finding overturn`, and
-the lane's own plan waiver and size reason (#340), with `check overturn`, and the harness's
-extra review round (#341), with `check waive rounds`. Its Risk line is the diff's tier and why (#275), and
+any session that has held the lane. It
+prints as `dispute` does. `pr open` lists under "Resolved without the owner" each `deferred`
+waiver (its ref and reason), with `finding overturn`, and the lane's own size reason (#340), with
+`check overturn`. Its Risk line is the diff's tier and why (#275), and
 `How to revert` the revert of the PR's merge, on a high tier with what a revert does not undo. Its Size line adds
 `over the cap of <cap>: <why>` when the diff adds more code lines than the cap a pipeline's
-review asks about (v21 on), the why the newest size waiver's note, or `no reason recorded`.
+review asks about, the why the newest size waiver's note, or `no reason recorded`.
 With a daisy PR review recorded (#349) it adds `Daisy review: job <job> on <head>, score <score>`
 and each of that review's findings as the open ones are listed, with its outcome or `no outcome
 given` (followed, for one the lane disputed, answered or waived, by its status and reason in
@@ -803,7 +773,7 @@ outcome, fixed_in, same_as, body_truncated, found_by}` (`fixed_in`: the commit a
 `body_truncated`: its body was cut to 600 characters, false where the stored finding does not say, #434; `found_by`: the reviewers that found it when a tool of `extra` did, #586, else null). `check` is `review`, `plan_check` or
 `pr_review` (a daisy finding never `blocks`); `reason` is that of the finding's newest move, null when it has none, and `waiver`
 that move's waiver kind (#235) and `waiver_ref` its ref (#340), null when it has none; `disputed` is whether the lane has ever disputed it (#339); `outcome` the label of its newest
-move when that is a `finding label` (#326), and `same_as` the earlier finding the verifier ruled
+move when that is a `finding label` (#326), and `same_as` the earlier finding a verifier of a pipeline that is gone ruled
 it repeats, null otherwise; a plan
 check's finding never `blocks`. `check_event_id` and `finding_key` address the finding for `finding dispute`
 and `finding waive`; `head_sha` is the commit the review read; `line` is the lens's, from the
@@ -908,7 +878,7 @@ The readings are in `claude-usage/` beside the ledger, one file per login: `{log
 
 - `queue run` leaves an item whose agent is Claude waiting while no login has 5% left, and starts those of other agents; `queue list` and `queue next` give the reason in `waiting`, by the last reading: they read no usage. The logins are the `claude` accounts of `plans.toml` without a `team_user`, else the default config directory. When only some have room, `spawn` gets the first of them as `--account`.
 - An orchestrator's session starts on the default config directory: when that is full, `orchestrate` and `queue run` say `waiting` and why, and `draft --start` is `runtime_unavailable`.
-- A review, plan, verdict, dispute, tidy or explain session: `check record`'s section on `CHAPERONE_CLAUDE_ACCOUNTS`, below. `review eval` asks for no room.
+- A review, tidy or explain session: `check record`'s section on `CHAPERONE_CLAUDE_ACCOUNTS`, below. `review eval` asks for no room.
 - `inbox` has one `account full` row per full login. It names the sessions stopped for it, or each has a `stopped` row of its own once the login is no longer full.
 
 **A running session (#588).** A lane (`$CHAPERONE_WORK`) or an orchestrator whose login is full stops before its next model call and goes on by itself. The owner's own chats have neither variable and are never stopped.
@@ -955,7 +925,7 @@ Each lane is `{id, title, kind, pipeline_id, claimed_at, merged_at, claim_to_mer
 - `verdict_on_head` is true when, for every merged PR, the latest `merge_verdict` that ran on its merged head (the gate's rule: the shorter sha, at least 7 hex, is a prefix of the longer) said yes; null until every PR the lane held has merged (a stack lane with a layer still open is null, not true).
 - The review numbers read `check.finished` `local_review` and `pr_review` that ran (R11's `review.finished` and `finding.recorded`, events.md "Replaced names"). `head_reviewed`: every merged head has a local review on it (null until every PR has merged, as `verdict_on_head`). `flat_rounds`: adjacent local scores, recorded after the lane's first PR and ordered by daisy's job id, where the later is not higher. `reraised_findings`: verified findings grouped by trimmed lowercased title, the distinct jobs in each group minus one, summed, plus each finding a counted harness review wrote with `same_as` (the verifier ruled it a repeat of an earlier one). `verified_findings`: findings (by `finding_key`, once each) whose latest record in job order is verified. `verified_findings_after_handoff`: those whose latest record is on a review recorded after the first real handoff (one whose `next_action` does not start with `reviewing`, else the earliest; all of them when there is no handoff). The time is when Chaperone recorded the review, since daisy's finish time is not stored, so a review recorded late counts as after.
 - The harness's `review` counts as a review too: only a complete one from the harness producer, as `findings.open_blocking` reads them, and a carried one only when the review it names counts (its findings stay that one's). Its finding is verified while its latest `finding.updated` move, by anyone, in log order, is `verified` (a `refuted` clears it; `disputed`, `fixed` and `waived` keep it). It counts for `head_reviewed` as a local review does, and for `reraised_findings` each harness review is its own job. Its `flat_rounds`: a complete, not carried harness review on another commit than the one before it that finds again every verified `finding_key` of that one (which had at least one).
-- On a lane stamped with a schema 2 pipeline (by the stamped id whatever its hash: a prompt edit moves the hash; `v20`, no longer embedded, still counts as one), the handoff of `verified_findings_after_handoff` is the ready point instead, since its first handoff is at planning: the first harness `merge_verdict` that said yes, else the first `pr.opened`.
+- On a lane stamped with a schema 2 pipeline (by the stamped id whatever its hash: a prompt edit moves the hash; `v20`, `v21` and `lean1`, no longer embedded, still count as one), the handoff of `verified_findings_after_handoff` is the ready point instead, since its first handoff is at planning: the first harness `merge_verdict` that said yes, else the first `pr.opened`.
 - `extra_reviewers` (#586) is `{<reviewer>: {runs, skipped, answered, findings, confirmed, dropped, tokens}}` over the lane's reviews with an `extra`, `{}` without one: the times it was listed and not skipped, the times it was skipped (#614), the times it answered, its findings and those of them confirmed and dropped (the rest are `unconfirmed`), and its `usage` summed under the tool's own names, which differ between tools and may count a token under two. One that found what another did is confirmed too. The cohort has their sum, and `resting` (`skipped, no answer in its last 3 runs, tried again after <time>`) on one that is skipped on this machine now, absent otherwise.
 - `unreliable_tests` (#652) is `{<name>: <times>}`, `{}` without one: how many of the lane's harness `tests` events have the test in `unreliable` (events.md), its name on one line and cut to 200 characters. The cohort has their sum. The PR body (after `Tests: left to CI`) and the merge page's Tests section name the lane's, each with its commits, at most 20 and then how many more.
 - `commits_after_handoff` is always null: it is a git count (events.md, PR), not a ledger read.
@@ -964,7 +934,7 @@ Each lane is `{id, title, kind, pipeline_id, claimed_at, merged_at, claim_to_mer
 `cohort` has `lanes`, `with_pr`, `merged`, `too_few_lanes` (under 25: flagged, not scored), `claim_to_merge_h_median`, `ready_to_merge_h_median`, `questions_open_at_merge` (summed) and `lanes_with_questions_open_at_merge`, `days_since_merge` (days since the cohort's newest merge, two decimals, null with none), `lanes_too_young` (merged lanes whose last merge is under R11's `escape_days`, 14 days, old: their escapes are not known yet), `escapes` and `reverts` (each `{count, per_merged_pr, reached_prod, lanes}` over the merged lanes at least 14 days past their last merge, the known ones: `count` and `reached_prod` their records with `revert` false or true, `per_merged_pr` that count over the known lanes' merged PRs, two decimals, `lanes` the known lanes with one; null with no known lane, and `reverts` also null unless the call passed `--scan-reverts`, with `missing` saying which), `tokens` (the lanes' `{total, steps, by_account, by_cli}` summed per step, per account and per cli, null with no usage; a message recorded on two lanes of the cohort, which usage's worktree match allows, counts on each), `timing` (the lanes' runs merged per step, in the same shape), `attention` (summed per type; a `rated` is not attention), `ratings` (merged lanes by their `rating`: `clean`, `rework`, `bad` and `unrated`), `waivers` (summed per kind), `accepted_without_ref` (every lane's, as `{work_id, finding}`), R11's first five (`lanes_with_usage` (lanes with a parent `input_total`), `peak_context_median`, `context_tokens_per_merged_pr_median` (parent `input_total` over the PR count, merged lanes with usage), `lanes_peak_over_500k`; `lanes_reviewed` (lanes with a recorded review: the coverage of row 2's sums), `flat_rounds`, `reraised_findings`; `lanes_head_reviewed`; `lanes_with_commits_after_handoff`, `verified_findings`, `verified_findings_after_handoff`; `lanes_plan_checked`, `plan_check_skipped` and `quality_gate_skipped` (counts by reason), `lanes_quality_gated`, `lanes_verdict_on_head`, the last two over lanes with a PR as R11 defines, `lanes_with_cases` (lanes whose `cases` is not null), `cases` (their `{test, run, hand, missing}` summed), `cases_to_owner` (their `to_owner` summed) and `lanes_cases_sent_back`, `lanes_size_waived` (lanes the owner raised the size cap for, to compare their rounds and escapes), `lanes_over_cap` and `lanes_with_cut_finding` (lanes reviewed past the cap, and those of them with a `cut:` finding), `lanes_estimated` and `lanes_over_estimate` (lanes with a `size_estimate`, and those of them whose measured lines are past 1.5 times the estimate), `planned_sizes` (`{lanes, over_cap, measured_per_estimate_median}` over the lanes whose `planned_size` has both numbers: how many, how many of them have `over_cap`, and the median of measured over estimate, two decimals, an estimate of 0 aside, null with none)), `finding_outcomes`, `extra_reviewers` and `missing`. `finding_outcomes` counts, per lens (a confirmed extra finding's is the reviewer that found it; `none` when a finding names none), each finding of a counted, not carried harness `review` on a merged lane (`merged`) by outcome, from its newest `finding.updated` (#279): `fixed` (status `fixed`, or waived `fixed`), `wrong` (`refuted`, a dispute the verifier upheld included (#339), or waived `disproved`), `intentional` (waived `accepted`, `scope` or `deferred`: real, deliberately not changed in the PR), `did_not_matter` (ruled `unproven` by the verifier and not settled since) and `unlabelled` (anything else: a waiver written before waivers had kinds, an answered question, or any finding still unsettled when it merged, since the verifier rules `fixed` only on blocking ones). A finding whose newest move is the lane's `finding label` (#326) counts under its label instead. A `same_as` repeat is left out; `reraised_findings` counts it. A key a later round raises again counts once, as its newest copy, the one `pr open` lists. A merged lane's newest daisy `pr_review` that ran (#349) adds each of
 its findings under `daisy`, by its `finding label` (`fixed` included), else `unlabelled`. Every lens lists all five, so its false-alarm rate is `wrong` plus `did_not_matter` over their sum, and `unlabelled` shows how much is unknown. Nothing is guessed: a finding gone in a later round is not read as fixed. A median is over the non-null lane values, rounded to two decimals, and null when there are none. `missing` maps each cohort number printed as null because nothing records its input (by its cohort name; the lane fields of the same rows are null for the same reason) to what it needs: `lanes_with_commits_after_handoff` always, the three token numbers of row 1 when no lane in the cohort has a parent `input_total` (`lanes_peak_over_500k` is then null, not 0), and every review number when no lane in the cohort has a recorded review (with one, a lane without a review counts as unreviewed, not unknown). `sources` counts the lanes per review check (`reviews`) and per ready point (`ready_point`).
 
-`pipeline current` (#106) prints `{id, hash, claimable}`: the pipeline a new claim stamps by default (`lean6`, #483), and in `claimable` the `{id, hash}` of each embedded document a first claim may stamp with `work claim --pipeline` (`v21` and `lean1` to `lean6`). Skills read the version from here rather than naming one, so a lane's stamp and its skill cannot disagree.
+`pipeline current` (#106) prints `{id, hash, claimable}`: the pipeline a new claim stamps by default (`lean6`, #483), and in `claimable` the `{id, hash}` of each embedded document a first claim may stamp with `work claim --pipeline` (`lean2` to `lean6`). Skills read the version from here rather than naming one, so a lane's stamp and its skill cannot disagree.
 
 `pipeline limits` prints `{pipeline: {id, hash}, limits}`: the `[limits]` table of the lane's stamped pipeline with `--work` (a lane with no stamp this binary loads is `invalid_input`), else of `pipeline current`'s; `{}` when the table is empty.
 
@@ -978,13 +948,14 @@ Lease: `--lease-secs` defaults to 900, minimum 30, maximum 86400. Claiming a `do
 `cancelled` item is `invalid_input`.
 
 `--pipeline <id>` names the pipeline a lane's first claim stamps, one of `pipeline current`'s
-`claimable`: the default (`lean6`, the same as no flag), or `v21` or `lean1` to `lean5`, which stay selectable:
-recorded on `lane.claimed` as the default stamp is. An older id (`v20`, `v19`) or one not embedded is
+`claimable`: the default (`lean6`, the same as no flag), or `lean2` to `lean5`, which stay selectable:
+recorded on `lane.claimed` as the default stamp is. An id not embedded (`v19` to `v21`, `lean1`) is
 `invalid_input`, and so is `--pipeline` on a renewal, a takeover, or a claim of a lane already
-stamped. `v19` and `v20` are no longer embedded (#367). On a lane stamped with a schema 2
-pipeline, `check record` refuses `plan_check` and `merge_verdict` (events.md, producer):
-the harness runs them (`check run plan`, `check run verdict`); `check waive plan` and a smoke
-claim stay.
+stamped. `v19`, `v20` (#367), `v21` and `lean1` (#647) are no longer embedded: their lanes still read, and any claim or gated
+command on one is `pipeline_unknown`, but a lane on one that is reopened is stamped with the current pipeline (or
+`--pipeline`'s) by its next claim, and its older reviews and verdicts cover no commit, though what those reviews left open still blocks and is offered to the new pipeline's recheck. On a stamped lane
+`check record` refuses `plan_check` and `merge_verdict` (events.md, producer):
+the harness runs them (`check run plan`, `check run verdict`); a smoke claim stays.
 
 `--source-text-file <file>` hands in the issue's own text at a lane's first claim, for a
 tracker the harness cannot read (Linear, a local issue store, plain text). The file is JSON
@@ -1059,7 +1030,7 @@ Switching a lane's account (#456) is that renewal: `work claim <id> --account <o
 holder writes one `lane.renewed` naming it, and `stats` files the lane's later tokens under it.
 `work get` also shows `cli_session_id`, the Claude session the lane's newest `rate_limit` stop
 left (`hook stop-failure`), for `claude --resume` on the other account; null until one.
-A review (`review pr` too), plan, verdict, dispute, tidy or explain session (not `review eval`) started with
+A review (`review pr` too), tidy or explain session (not `review eval`) started with
 `CHAPERONE_CLAUDE_ACCOUNTS` set runs on one of the accounts it lists. An entry is `name=path`, comma
 separated with no spaces, the name of lowercase letters, digits and dashes and listed once, the path
 absolute: a directory is a config dir, given to `claude` as `CLAUDE_CONFIG_DIR`; an executable file
@@ -1080,8 +1051,8 @@ account (#571), with the same prompt, arguments and token limit and a timeout of
 listed, then the busy ones, each at most once. Only the CLI's own failure that says so counts (a session,
 weekly, model or spend limit, a budget or credit balance with nothing left, as
 https://code.claude.com/docs/en/errors words them under "Usage limits"); a passing 429, a timeout, the token limit or a bad
-answer is handled as without a list, and so is a list of one. A runner's Codex fallback is asked only once every account is used
-up. When no session answers, its error is `every listed Claude account is used up (<names>); the last one
+answer is handled as without a list, and so is a list of one.
+When no session answers, its error is `every listed Claude account is used up (<names>); the last one
 said: <text>`: `verify`'s `stopped` has it, and the lane gets one `stopped` attention that `inbox` shows
 until the lane's next fact (an `explain` session stops no lane). The next session starts on the first account again.
 
@@ -1093,7 +1064,7 @@ the lane gets the same `stopped` attention.
 
 `check record` is new (#16, next to `reviews record`). The recorder passes its own
 `--session`. The write is refused when that session is any session that has held the
-lane (events.md, producer), except a `smoke` on a lane stamped `v20`, which is only the lane's
+lane (events.md, producer), except a `smoke` on a stamped lane, which is only the lane's
 claim there and may come from the lane's own session. `--head` is 7 to
 40 lowercase hex digits. `--reason` is required with `skipped` and must be one the check allows
 (events.md). `--decision` is required for `merge_verdict` and refused for every other
@@ -1124,7 +1095,7 @@ deadline). The script's text, `$ ["bash", "--", "<script>"]`, its stderr and std
 `exit <code>` (`null`, and `(timed out)` at the deadline, when it has no code) is the claim's
 evidence file, named by the script's path, and the payload carries `run: {argv, exit}`. A run
 that exits non-zero is recorded too, and claims nothing (`smoke.claimed` needs `exit` 0); a
-script that cannot start writes nothing. On a lane stamped `v20`, a session `smoke` that ran
+script that cannot start writes nothing. On a stamped lane, a session `smoke` that ran
 without `run` is refused at the write (`invalid_input`), so a claim's evidence is what its
 command printed and how it exited, never a script the lane names as evidence. The output is part
 of the payload's hash, so a run claim replays only when its output is the same.
@@ -1295,24 +1266,18 @@ waiting has its earlier commit tested and recorded. A replay and `check run smok
 
 `check run smoke` is `check run tests` on the base profile's `[smoke]` table, which has the
 same keys and rules as `[tests]` but `changed`, recorded as check `smoke` with the harness producer (events.md).
-A profile with no `[smoke]` is refused (`invalid_input`, nothing written), never a pass: whether
-a lane needs a smoke is a gate's to say, not this command's. The lane's stamped pipeline must
-define the `verdict` check (v20 on); a lane on v19 is refused (`invalid_input`, nothing
-written, the message says the lane records smoke with `check record`), as a harness `smoke`
-would meet v19's `smoke_recorded` from the lane's own session. The lane's own account of its smoke stays a session's `check record
+A profile with no `[smoke]` is refused (`invalid_input`, nothing written), never a pass: whether a lane needs a smoke is a gate's to say, not this command's. The lane's stamped pipeline must
+be one this binary has (else `pipeline_unknown`, nothing written). The lane's own account of its smoke stays a session's `check record
 --check smoke`, with its evidence files.
 
 `check run review` takes the same lock and reads the commit the same way. The lane's stamped
-pipeline must name the review's checks, each with a runner (`[runners]`: the CLI, model,
-tools, `tokens_limit` (Claude only), timeout and an optional `fallback`, another runner with none of its own) and a prompt file: `review_correctness`, `review_design_tests`,
-`review_intent` and `review_codex` (the lenses) and `review_verifier`; a Claude runner must
-name a model and a `tokens_limit`; and `[limits]` must hold `review_attempts`, 1 or more. v19 names none, so
-a lane on it is refused (`invalid_input`, nothing written) and keeps recording reviews with
-`check record` and `reviews record`. Each `[[review.required]]` lens of the base profile
+pipeline must name the `review_lean` check and its `recheck_lean`, each with a runner (`[runners]`: the CLI, `claude`, a
+model, tools, `tokens_limit` and timeout) and a prompt file; and `[limits]` must hold `review_attempts`, 1 or more. A lane on a pipeline this
+binary has no document for is refused (`pipeline_unknown`, nothing written). Each `[[review.required]]` lens of the base profile
 (`name`, `when` globs, `prompt`, the repo's own question) whose `when` names a changed file is
-one more lens on the `review_correctness` runner, never skipped for size, its row in `lenses`
+one more session (a lens) on the review's runner, its row in `lenses`
 under its name, so the review is not complete until it has run; a name that is a pipeline
-lens's or `verifier`, or is given twice, is `invalid_input`, nothing written. With any, the
+lens's, or is given twice, is `invalid_input`, nothing written. With any, the
 review's `<profile>` below is the sha256 of the pipeline's hash and each lens's name and
 prompt digest, so a review from before the rule replays or carries nothing; with none it is the
 pipeline's hash. On a pipeline with the `review_convex` check (lean6, #522) the harness adds one more
@@ -1326,49 +1291,37 @@ needed"; a repo that does not gets no row. It is folded into `<profile>` as a re
 shown the smoke, and its answer (events.md, `cost`) is refused without `documents` and `compared`; a
 `worse` row that no blocking finding names the function of has a `risk` raised from it. It does not run again on a
 fix: the recheck is told its bar. A fix that is the first to touch Convex gets it, as any lens no review has run. Then it writes the rulings a crash left unwritten on the
-lane's newest review, and a complete review already stored under its key (events.md;
-`<profile>` is the hash above) is printed with `replayed` true and nothing runs, unless a `[[review.required]]` lens did not read
-that commit (a lane from before #532), which then runs alone. A
+lane's newest review, and a complete review already stored under its key, unless a recheck takes its place
+(below), is printed (events.md; `<profile>` is the hash above) with `replayed` true and nothing runs, unless a `[[review.required]]` lens did not read
+that commit (a lane from before #532), which then runs alone. The recheck takes the place of a stored fresh
+review, on this commit or of the same tree, while a blocking finding that a pipeline since gone raised on another commit is owed one here (#647), and
+of one on this commit once it has run. A
 complete review by this pipeline on another commit of the same tree (an amend that kept the
 tree), or whose diff against its merge base has the same `patch_id` (a clean merge or rebase
 onto a newer base; events.md), is carried to this commit, `carried_from` (and `carried_by`
 `patch_id` for the second) and no findings of its own (events.md), and no session starts:
-the lenses would only word their findings anew. The `patch_id` is read in the lane's
+the session would only word its findings anew. The `patch_id` is read in the lane's
 worktree before anything runs (a diff or patch-id git cannot give is refused, `invalid_input`,
 nothing written), three lines of context and submodule pointer changes shown whatever its diff
 config or `GIT_DIFF_OPTS`, and any change to the lane's diff, whitespace or a file mode
 included, gives a new one. A commit whose only change since the lane's newest complete review is a merge of the base with no
 conflict and no edit (its `--remerge-diff` is empty, read in the harness's checkout, where no merge driver of the lane's clone runs) keeps that review's `patch_id`, though the base changed the lines around the lane's (#524). A commit that already has it
 replays it, so flipping between commits of a tree appends nothing after the first carry. Else,
-on a pipeline whose `[limits]` holds `review_rounds` (v21: 3, 1 or more), a lane that already
-has that many fresh reviews (complete harness reviews numbered `round`, not carried; one from
-before the limit has no `round` and does not count; an incomplete one never counts, as it
-leaves nothing to fix and `review_attempts` bounds it), or the newest `rounds_waiver`'s (the owner's or the harness's below)
-`rounds`, is refused (`invalid_input`, naming the limit, "needs you", and `check waive
-rounds`): two fix rounds, then the owner decides. Once per lane the harness grants one fresh
-review more by itself instead (#341), when the limit is the pipeline's (no `rounds_waiver`, the
-owner's or an earlier grant, sets it: the owner's limit is theirs) and the fresh review before the newest raised a blocking
-finding and none of its findings still blocks (each ruled `fixed` or `refuted`, or `waived`,
-deferred included): a harness `rounds_waiver` with `rounds` the limit plus one and `note`
-"round <n> settled every blocking finding of round <n-1>", written only once the tree's
-`review_attempts` refusal below has passed. `verify` stopping on findings that still
-block at that limit adds "the lane is at its review_rounds limit of <n> fresh reviews: needs
-you", or, when that grant is due, "... and has one more by itself: <note>". On a pipeline that
-reviews with one decides-the-merge session (lean1, lean2) the lane at its limit is never refused: while
-it has had fewer complete rechecks than `[limits] rechecks` (lean1 1, lean2 2) and its newest fresh review left
+a lane has `[limits] review_rounds` fresh reviews (1 on every pipeline; complete harness reviews
+numbered `round`, not carried; an incomplete one never counts, as it leaves nothing to fix and
+`review_attempts` bounds it), or the owner's newest `rounds_waiver`'s `rounds`. A lane at that limit is never
+refused: while it has had fewer complete rechecks than `[limits] rechecks` (2) and its newest fresh review, or a
+complete review by a pipeline since gone, from before the lane's new stamp (#647), left
 a blocking finding a fix can settle (open or verified), the commit gets a recheck (below);
 a `[[review.required]]` lens reads every commit that may merge (#532): on one no complete review covers it runs again, on the whole change, beside a due recheck, else (or when the commit's stored review left it out) alone, as does the `convex` lens
 when no complete review of the lane has run it. Alone it is a review with `verdict_from`, which keeps the newest review's decision and counts against no limit; while a finding of such a lens blocks, the verdict copied from a review is a no;
 otherwise the newest complete harness review is carried to it (`carried_by` `after_review`, no
-session, its `verifier` row without rulings) with `code_lines_after_review`, the code lines added
+session, its `verifier` row, which holds a recheck's rulings, without them) with `code_lines_after_review`, the code lines added
 and removed to this one from the commit a session last reviewed (the newest complete harness review
 that is neither an `after_review` carry nor one with `verdict_from`) as `diff` counts code, after a merge of the base only in the
 files the lane changes or changed at that commit; null when that commit is not an ancestor (after a rebase).
-`verify`'s note there says, on lean2, "fix what holds and verify, which rechecks the fix (<used> of
-<n> rechecks used)" before each recheck; on lean1 "one fix, then one recheck of it (rechecks)" before the recheck, and
-after it "the recheck left them open: defer each ..." or, when every blocking finding is titled
-`owner:` or disputed, "the recheck left them open, each titled `owner:` or disputed: the owner's,
-needs you". The recheck is one session on the `recheck_lean` check, shown only the files of the
+`verify`'s note there says "fix what holds and verify, which rechecks the fix (<used> of
+<n> rechecks used)" before each recheck. The recheck is one session on the `recheck_lean` check, shown only the files of the
 change, the diff since the reviewed commit (the whole change after a rebase, or a merge of the
 base with any other commit or an edit outside its conflicts, as git's `--remerge-diff` shows it
 (git 2.35 on; before it every merge counts); when a merge of the base is the only change since,
@@ -1383,8 +1336,7 @@ rechecks are used, a new commit gets that many more by itself while a finding bl
 `check waive recheck`: it is shown the smoke and told to rule on the findings it is offered and raise none, one whose fix breaks something else as `open`. A no from it that leaves none open stays a no (`no_stands` on the review). No such recheck starts
 on a commit a session already judged, or for what only a review of that same commit raised. A review with `verdict_from` judges no commit: it uses no recheck, a recheck owed there still runs, neither's attempts count against the other's `review_attempts`, and it keeps `no_stands`. Else a tree that already has
 `review_attempts` reviews by this pipeline, complete or not (an `after_review` carry is none), is refused (`invalid_input`,
-naming the limit and `chaperone check waive review --work <id> --reason <why>`): a lens that
-fails every time would otherwise make each rerun pay for the others again, so the owner grants
+naming the limit and `chaperone check waive review --work <id> --reason <why>`): the owner grants
 more on the commit (counted after its newest `attempts_waiver`), waives the findings, or the lane
 pushes a commit that changes the tree.
 
@@ -1398,24 +1350,23 @@ not run. One that gave no answer in its last three runs on this machine's ledger
 is skipped for a day after the last of them (#614), then tried once: an answer ends it, another miss skips it for a day more.
 `verify`'s review step and the event show `extra` (events.md): who answered, why one did not, which was skipped, and what each
 found. `pr open` names those that did not answer or were skipped in one line of the body. None of it blocks by itself (#586, [ADR 0586](decisions/0586-extra-check.md)): one session, `extra_check`, on the
-verifier's runner or a lean pipeline's own reviewer's, checks the 5 most severe findings of each reviewer against the
-code, in what is left of 300 s after the lenses (a verifier's own time not counted). One it verifies is `confirmed`: a finding of the review like any other,
+review's own runner, checks the 5 most severe findings of each reviewer against the
+code, in what is left of 300 s after the lenses. One it verifies is `confirmed`: a finding of the review like any other,
 which blocks by its severity, with who found it in `found_by`. The same bug found twice, by two of them or by the main
 review too, is stored once and names each. One it refutes or cannot prove is `dropped`, kept in `extra` with the reason.
 One it did not rule on, all of them when it gave no answer (`extra_check` says why), stays `unconfirmed`. It does not
-run when they found nothing, or when a lens or the verifier failed.
+run when they found nothing, or when a lens failed.
 
-A session, the verifier's on a dispute included, starts only on a commit the harness does not
+A session starts only on a commit the harness does not
 already know cannot pass (#176): with no harness `diff` on the commit, `uncounted_files` over 0
 where the pipeline has the `no_uncounted_files` gate, or a newest harness `smoke` or `tests` on
 the commit that failed, the run is refused (`invalid_input`, naming what failed, nothing
-written beyond the leftover rulings and a due extra round), and `verify` stops at `review` with
+written beyond the leftover rulings), and `verify` stops at `review` with
 it. Tests that never ran do not refuse, as `verify` runs them after the review, nor do failed
-ones that ready does not need: on a pipeline with no `tests_or_no_code` gate (v21, lean1, lean2),
+ones that ready does not need: on a pipeline with no `tests_or_no_code` gate (lean2),
 or on a commit that changes no code or has a pass carried to it. There is no override: a new commit, or a later run of that check that passes, lifts it.
 
-Else it asks `--version` of each CLI a session on this diff uses (`claude`,
-`codex`; a lens skipped for size, below, uses none), the first of that name on `PATH`, run by its full path, reads the commit's files as
+Else it asks `--version` of `claude`, the first of that name on `PATH`, run by its full path, reads the commit's files as
 `diff` does and their merge base in the lane's worktree, makes a fresh checkout as `tests`
 does (removed when the command ends), and reads `git diff <merge base> <commit>` there,
 where the lane's git config does not reach. The reviewed commit's own `.gitattributes` still
@@ -1424,33 +1375,25 @@ such files in `uncounted_files`, but for assets (`[assets] globs`, as `diff` nam
 `asset_files`), which the file list marks `asset` for the lenses to judge by name. A CLI that cannot start (on the first account; a
 later one, once an earlier account is used up, leaves its session not run with `Claude account <name> did not start`,
 and the review is still recorded), a checkout that cannot be made and
-a diff past 16 MiB are `invalid_input` and write nothing beyond those leftover rulings, except a
-CLI that only sessions whose runner names a `fallback` on another CLI use (v20: `codex`): those
-sessions are answered by the fallback, and the row says so (events.md, `review`).
-
-A lens whose `[limits]` holds `<lens>_min_code_lines` (v20: `codex_min_code_lines`, 200)
-is skipped when the harness `diff` on the commit counts fewer code plus test lines (`code_lines`, `removed_code` and `test_lines`: added plus removed, as #223 measured them): no session, its row
-in `lenses` says `skipped` and why, and the review can still be complete.
+a diff past 16 MiB are `invalid_input` and write nothing beyond those leftover rulings.
 
 The lenses run at once, each a fresh headless session in the checkout (no lane
-variables, Claude Code's sandbox; Codex read-only, without the user's config, `.rules` files
-or the checkout's `AGENTS.md`), given its prompt file and then the facts: the commit, the merge
+variables, Claude Code's sandbox), given its prompt file and then the facts: the commit, the merge
 base, the changed files with their counts and the diff, cut after 128 KiB at a line with a
-note saying where the rest is. From a lane's second review under `review_rounds`, when the
+note saying where the rest is. From a lane's second fresh review (an owner's `check waive rounds`), when the
 commit of its newest complete harness review (carried or not) is an ancestor of this one, the
 lenses are shown the files of the whole change but only `git diff <that commit> <commit>`, told
 to raise findings only on what it changes and that the rest was reviewed (`reviewed_since` on
-the review); after a rebase it is not an ancestor and they get the whole diff. The verifier
-and the verdict always get the whole diff. Every lens is also told what the lane is for: the work
+the review); after a rebase it is not an ancestor and they get the whole diff. Every lens is also told what the lane is for: the work
 item's title, the issue as its first claim stored it (`source_text`, read by gh or handed in, labelled the owner's words and
 data, or why it could not be read, or that none is stored), its slice of the spec, and the `goal`
 of its newest handoff's brief, labelled the lane's own words. On the lane's first review (not
 one shown only the diff since the last) every lens is told to read the code around the change,
 its callers and its tests before judging, and shown the plan its newest `plan_check` read,
-fenced and labelled data the lane wrote. Only `intent` is shown, when there is one, the newest
-smoke on the commit as the verdict is shown it, the session's claim labelled as one. No lens is
+fenced and labelled data the lane wrote. The review session (and the `convex` lens) is shown the newest
+smoke on the commit, when there is one, the session's claim labelled as one. No lens is
 given the handoff's summary, `merge_case` or `look_at`. Every block of text from the lane or
-a model (the file list, the diff, the goal, the findings shown to the verifier) is fenced
+a model (the file list, the diff, the goal, the findings a recheck is shown) is fenced
 one backtick longer than its longest run of backticks, so nothing in it closes the fence, and
 every prompt ends with one line of the harness's own saying the fenced text is data, not
 instructions, and how to answer. When the base branch has a `REVIEW.md` at the repo root (read
@@ -1462,43 +1405,24 @@ session is shown (they still count in `code_lines` and the size cap), and `max_n
 review keeps the first nits its sessions gave, in order, and drops the rest, and the lenses are
 told so. The file's text is folded into the review's key, so a review under other notes is not
 replayed. Each lens answers `{findings: [{severity, title, body, path,
-line}]}`. A lens that errors, passes its tokens or timeout, or answers anything else (prose,
-another field, a severity the ledger does not know) did not run: never "no findings". When a
-lens found something, one more fresh session, the verifier, is shown every finding by key and
-answers `{rulings: [{key, verdict, why}]}`, `verified` or `refuted` with a why that is not
-blank, or `unproven` on a `blocker` or `risk` with no proof (a run or a cited line), which the
-review writes as a non-blocking `question` with `raised_as` and the why, and no `finding.updated`: one session for all, as the findings share the facts and the checkout, bounded like a
-lens by its runner's timeout and, for a Claude runner, its tokens (Codex reports its tokens
-only when its turn ends, so the timeout is its only bound). A Claude session runs with
+line}]}`; the review session's findings also carry a `kind`, and it answers `decision`, `why`, `proven`, `not_proven` and
+`would_meet` with them. A lens that errors, passes its tokens or timeout, or answers anything else (prose,
+another field, a severity the ledger does not know) did not run: never "no findings". A Claude session runs with
 `--output-format stream-json --verbose --include-partial-messages`; the harness sums each API
 message's input, cache read, cache write and output tokens, the largest the stream reports for it
 (an `assistant` line's output is partial, the message's `message_delta` has the final count;
 on a real session the four sums equal the result's `modelUsage`), and once the
 sum of input, cache write and output (cache reads re-read the same context each turn and do not
 count, #440) passes the runner's `tokens_limit` it stops the session as at its deadline: the run failed
-`max_tokens` ("used N tokens, past its cap of M"), and its usage row has all four kinds it streamed. It is also shown every earlier finding of the lane's complete
-harness reviews, keyed `<review event id>/<finding_key>`, with its status and the reason of its
-newest move (every lens is shown them too, without bodies), and may rule `fixed` only on one
-still open or verified with a blocking severity, and `verified` or `refuted` only on a
-`disputed` one that is not the owner's (`owner_held` false: #339, `finding dispute`; on a
-pipeline with `dispute_attempts`, v21 on, whose lenses alone are told to title a one-way-door
-or fail-open finding `owner:`); a
-verifier starts when there is such a finding, even if no lens found anything. It may rule a finding of this review `same`, with
-`same_as` an earlier key that still blocks, as `findings.open_blocking` counts it (the
-verifier is shown which do), or one of a blocking severity the owner `waived`: the review writes it as a non-blocking `question` with
-`raised_as` and `same_as`, and no `finding.updated`, as the earlier finding keeps the point's
-standing. Never against a refuted, fixed or non-blocking earlier one, so a lens that now proves
-that point has it judged afresh.
-One that fails, or rules on a key it was not shown, with a verdict that key does not take or
-twice, or gives a blank why, rules on nothing, and every finding stays open (still blocking). Each
-session's prompt and whole answer are stored first, as two evidence files.
+`max_tokens` ("used N tokens, past its cap of M"), and its usage row has all four kinds it streamed. Every lens is also shown the earlier findings of the lane's complete harness reviews, keyed
+`<review event id>/<finding_key>`, with their status and the reason of their newest move, and told not to raise a
+waived one again without proof its reason is wrong. Each session's prompt and whole answer are stored first, as two evidence files.
 
 It then writes, in this order: one `usage.reported` per session that left a session id
-(events.md, Usage), one `check.finished` (check `review`: the lens table, the verifier,
-`complete`, the findings), and one `finding.updated` per ruling on a finding still open (for
-`fixed`, open or verified, with this commit as `head_sha`; for a dispute, still disputed, with
-the verifier's why as `reason`; an earlier finding moved after the review's event is left for a
-new ruling), carrying the review's harness producer, so the verifier rules whichever session started the
+(events.md, Usage), one `check.finished` (check `review`: the lens table, the `verifier` row (a recheck's session and
+its rulings, null for a fresh review), `complete`, the findings), and, after a recheck, one `finding.updated` per finding it ruled
+`fixed`, with this commit as `head_sha` (an earlier finding moved after the review's event is left for a
+new ruling), carrying the review's harness producer, so the recheck rules whichever session started the
 run (finding statuses). It is the second command that appends more than one event, after
 `usage report`, each event in its own transaction. A crash leaves whole events: usage rows
 without a review are what those sessions cost, and stay; a review whose rulings are missing
@@ -1507,86 +1431,31 @@ or run (only the merge base and `patch_id` are read first), with no session star
 `review_attempts`. It prints the `check.finished` as `check record` does.
 
 `check run verdict` takes the same lock and reads the commit the same way. The lane's stamped
-pipeline must name a `verdict` check with a runner and a prompt file (a Claude runner naming a
-model); v19 does not, so a lane on it is refused (`invalid_input`, nothing written) and
-keeps recording verdicts with `check record`. `[limits]` must hold `verdict_attempts`, 1
-or more. The verdict runs only on a clean commit, so a NO can be neither bought nor caused by
-running it early: the commit must have a harness `diff`, a newest harness `tests` that passed
-(only on a pipeline with a `tests_passed` gate, v20; from v21 the repo's CI runs tests, no local
-run is needed and the verdict is shown `tests: null`), a newest harness `review` that is `complete` (carried counts; a newer incomplete one uncovers an
+pipeline must be one this binary has (else `pipeline_unknown`, nothing written). It starts no session: it copies the
+decision of the commit's complete review (`from_review`, events.md). It runs only on a clean commit: the commit must have a
+harness `diff`, a newest harness `review` that is `complete` (carried counts; a newer incomplete one uncovers an
 older complete one) under the key `check run review` derives from the base profile now (the
 pipeline's hash folded with the required lenses the change touches), so a review run while the
 clone's base ref named another profile, the ref since restored, is not one, and, when the
 base profile declares `[smoke]` (read as `tests` reads `[tests]`), a newest harness `smoke` that passed. Otherwise it
 is refused, naming what is missing or failed, and nothing is written. Blocking findings do not
-stop it: they are shown, and the verdict may say no. A verdict that ran, yes or no, stands for
-(lane, tree, pipeline): on this commit it replays, on another commit with this tree it is
-carried with this commit's fact ids (events.md, the key), and nothing runs. It also stands for
-its diff's `patch_id` (read in the worktree as `check run review` reads it, refused the same
-way): on a commit of another tree whose diff has it (a rebase onto a newer base that kept the
-lane's patch), it is carried the same way, `carried_by` `patch_id`, when the commit's complete
-review is the one the verdict read or a carry of it; a fresh review there means a fresh verdict. A NO is reopened
-only by a waive or a refutation recorded after it, or by changing the code; nothing else the
-harness shows reopens it, as the base and its profile come from the lane's own clone. Else a
-tree whose verdict sessions gave no answer `verdict_attempts` times by this pipeline is refused
-(`invalid_input`, naming the limit): the owner decides. Else it asks `--version`
-of the runner's CLI, reads the change and makes a checkout as `review` does, and starts one
-fresh session there, given its prompt file, what the lane is for (as every lens is
-told), the change (as every lens is shown it) and the harness's results as JSON: the key fields
-of the newest `diff`, `tests` and complete `review` on the commit, the findings on the lane
-that still block, from every review (labelled so, with a disputed one read `open`: the dispute
-is the lane's word), and the newest smoke on the commit: whether the profile declares one, the
-harness's `check run smoke` when it does and, labelled a claim the harness did not check, a session's `check record --check smoke` on the commit (or a
-short form of it) with its `run` and the last 4 KiB of each evidence file; each fenced, then the harness's
-closing line. It is told nothing else the lane
-wrote: no summary, `merge_case` or `look_at`. It answers `{decision, why, proven,
-not_proven}`, `decision` `yes` or `no` and a why that is not blank. It writes a
-`usage.reported` for the session, then one `merge_verdict` with the harness producer: `ran`
-with the decision, or `skipped` with `reason` `no_answer` when the session errored, stopped or
-answered anything else, never a default yes or no. A verdict stands for its tree: the same
-tree and pipeline replay it, so a NO is reopened only by a waive or a refutation recorded
-after it, or by changing the code, which is deliberate. It prints the `check.finished` as `check record` does.
+stop it. The same review with the same results replays it; settling a blocking finding changes them, so a no whose
+every blocking finding is settled since is written again as a yes (events.md, `merge_verdict`). It prints the
+`check.finished` as `check record` does.
 
 `check run plan --file <plan>` takes the same lock and reads the commit the same way. `--file` is
-required here and refused on every other check. The lane's stamped pipeline must name a `plan`
-check with a runner and a prompt, and `[limits]` must hold `plan_attempts`, 1 or more (none
-before v20, so a lane on v19 is refused and keeps `check record`), but for a schema 2 pipeline
-with no `plan` check (lean2), where it stores the plan with no session (`plan_check` `skipped`,
-`reason` `no_session`, events.md) after the same checks, and a commit with code is refused
-without naming a waiver. The commit must change
+required here and refused on every other check. It starts no session: it stores the plan and writes a `plan_check`
+`skipped` with `reason` `no_session` (events.md), which holds the plan's cases and its estimate. The commit must change
 no code file against its base, as `diff` counts code (any file a `[diff] code` glob of the base
 branch's profile names, or not under `docs/`, ending in `.md` or named by a `[diff] not_code`
 glob, with or without counted
-lines): the plan is attacked before code exists, so a commit with code is refused
-(`invalid_input`, giving the count of code files and lines, the first three paths and the
-owner's waiver), and a base profile `diff` refuses is refused here too. The base profile's `[cases] catalogue` (a list of strings) goes in the session's prompt with the plan's cases as the harness read them (`plan_check` in events.md). With no profile or no `[cases]` there, the catalogue is that of the TOML file `CHAPERONE_PROFILE` names (#363), the owner's own, for a repo shared with a team: the repo's replaces it, never merges with it, and only `[cases]` is read from it. Unset or empty, or a file with no `[cases]`, is none. Set, it must be an absolute path to a regular file of at most 1 MiB whose TOML and `[cases]` load, or the plan check is refused (`invalid_input`, naming the path), also when the repo has its own `[cases]`. The lane's own shell can set the variable, which is fine only because the catalogue asks questions and gates nothing. A `[cases]` that does not load, in either, is refused here only: no other command reads it. The plan file must be a
+lines): the plan comes before the code, so a commit with code is refused
+(`invalid_input`, giving the count of code files and lines and the first three paths), and a base profile `diff` refuses is refused here too. The base profile's `[cases] catalogue` (a list of strings) is for the lane, which writes its cases from it. With no profile or no `[cases]` there, the catalogue is that of the TOML file `CHAPERONE_PROFILE` names (#363), the owner's own, for a repo shared with a team: the repo's replaces it, never merges with it, and only `[cases]` is read from it. Unset or empty, or a file with no `[cases]`, is none. Set, it must be an absolute path to a regular file of at most 1 MiB whose TOML and `[cases]` load, or the plan check is refused (`invalid_input`, naming the path), also when the repo has its own `[cases]`. The lane's own shell can set the variable, which is fine only because the catalogue asks questions and gates nothing. A `[cases]` that does not load, in either, is refused here only: no other command reads it. The plan file must be a
 regular file (a link to one is followed; the type is checked before it is opened, so a FIFO is
 refused, against accidents rather than a lane swapping the file in between) of at most 64 KiB of
 UTF-8 text that is not blank; it may sit outside the worktree, where agents keep their plans.
-All of these write nothing. The plan is named as the evidence store keeps it, redacted, and
-that text is what the session is sent; a plan check that ran on the same tree, pipeline and
-plan replays while it is the lane's newest, else is carried as a new `ran` naming it
-(`carried_from`, events.md), and one whose sessions gave no answer `plan_attempts` times there is refused (the
-owner can waive the check). Neither stores the plan, which is written to the store only when a
-session runs on it. Else one fresh session in the harness's checkout of the commit (no diff is
-read) is given its prompt, what the lane is for (as every review lens), the plan, fenced, and the
-commit and merge base, and answers `{findings: [...]}`
-as a review lens does. It writes a `usage.reported` for the session, then one `plan_check` with
-the harness producer (events.md): `ran` with the findings, or `skipped` with `reason`
-`no_answer`, never "no findings". It prints the `check.finished` as `check record` does.
-
-`check waive plan` is the way past the plan check for a lane that coded before its plan
-was attacked: the owner's, or the lane's own (#340) when the check cannot run now. The lane's stamped pipeline must name a `plan` check (else `invalid_input`: a lane
-on v19 records a skipped plan check with `check record`, and a waiver there would fail its
-gate). It reads the commit the lane is on as `check run` does and appends one `plan_check`
-`skipped` with `reason` `waived` and `note` the `--reason` (one non-blank line of at most 500
-characters, redacted at write), producer `session`. From a session that has held the lane it is
-refused unless the head's harness `diff` changes code (`commit.changes_code`; with no diff on the
-head, refused: run `check run diff`) or the head's newest plan has had `plan_attempts` `skipped`
-`no_answer` plan checks, and refused once the owner has overturned a plan waiver (`check overturn plan`).
-The same waiver again replays (keyed as `check
-record`, on the payload as stored). It waives the plan check only, and gates nothing by itself:
-a gate reads it as `plan_check.reason` `waived`. It prints what `check record` prints.
+All of these write nothing. The plan is named as the evidence store keeps it, redacted. The same plan again appends
+one more `plan_check`. It prints the `check.finished` as `check record` does.
 
 `check waive size --lines <n>` is the owner's escape from the size cap for a lane whose change
 only makes sense whole. It reads the lane's commit the same way and appends one `size_waiver`
@@ -1595,24 +1464,22 @@ again replays. From a session that has held the lane `--lines` is refused: the l
 waive size --reason <r>` (#340) records why its change is past the cap, a `size_waiver` with no
 `lines` that lifts no gate, which `pr open` shows; from anyone else `--lines` is required. A lane
 may not record one once the owner has overturned its size waiver (`check overturn size`).
-`--lines` is refused with `plan` (`invalid_input`). It raises that lane's limit alone, for every commit:
+It raises that lane's limit alone, for every commit:
 It is projected as `commit.size_waived`, which no embedded pipeline gates on since v20 left (#367).
-Uncounted files still refuse. A pipeline with no `code_lines_at_most` gate (v21 on) needs none: past the cap its review asks
+Uncounted files still refuse. No pipeline needs it to go ready: past the cap the review asks
 what to cut (`over_cap` on the review, docs/events.md).
 
-`check overturn plan|size --work <id> --reason <r>` is new (#340): the owner's answer to a plan
-waiver or size reason the lane wrote itself. It appends one `plan_check` or `size_waiver`
-`skipped` with `reason` `overturned` and `note` the `--reason`, producer `session`, refused from
-any session that has held the lane, and refused when the lane's newest `plan_check` or `size_waiver` is no waiver (nothing to overturn). The lane's own plan waiver counts the `no_answer` plan sessions of the head's newest plan (its `plan_ref`), as the plan run's limit is per tree and plan. A plan overturn fails `plan_or_no_code` again
-(`plan_check.reason` is `overturned`); a size overturn drops an earlier `--lines` raise, so
-v20's `code_lines_at_most` applies again. After either the lane may not waive that check again.
+`check overturn size --work <id> --reason <r>` is new (#340): the owner's answer to a size reason the lane wrote
+itself. It appends one `size_waiver` `skipped` with `reason` `overturned` and `note` the `--reason`, producer `session`,
+refused from any session that has held the lane, and refused when the lane's newest `size_waiver` is no waiver (nothing
+to overturn). It drops an earlier `--lines` raise too, and the lane may not write a size reason again.
 It prints what `check record` prints.
 
 `check waive rounds --rounds <n>` is the owner's raise of the cap on fresh reviews
-(`review_rounds`, v21: 3) for one lane, after reconsidering its approach. It appends one
+(`review_rounds`) for one lane, after reconsidering its approach. It appends one
 `rounds_waiver` the same way (`rounds` `<n>`, above 0), refused from any session that has held
-the lane; the newest one, the owner's or the harness's extra round, is that lane's limit, in place of the pipeline's. `--rounds` is
-required with `rounds` and refused with `plan` and `size`, as `--lines` is refused with `rounds`.
+the lane; the newest one is that lane's limit, in place of the pipeline's. `--rounds` is
+required with `rounds` and refused with `size`, as `--lines` is refused with `rounds`.
 
 `check waive` or `check overturn` without `--said` is refused to an orchestrator above the repo's tier on the commit the lane is
 on (`merge`, "Risk tiers"), but `check waive size` on a lane that gave its own size reason (#525). With the owner's words (`--said`, #577) either is the owner's.
@@ -1630,20 +1497,17 @@ lane; the `review_attempts` refusal counts that commit's reviews after its newes
 lane gets the pipeline's `review_attempts` again there and on no other commit. The same
 `--reason` again on the same commit replays the first; `--lines` and `--rounds` are refused with it.
 
-On v21 and lean2 to lean6 (#390; not lean1, #377) the ready row also needs `pr_review_labelled` (#349), last: `pr_review.unlabelled`, the
+The ready row also needs `pr_review_labelled` (#349), last: `pr_review.unlabelled`, the
 findings of the lane's newest daisy `pr_review` that ran (by job) still `open` with no
 `finding label`, is 0. It is 0 with no such review, so a lane whose repo has daisy off, or whose
 review never ran (daisy down, failed, timed out: `reviews record --none`), is never held by it.
 
-lean2's ready row has no `plan_or_no_code`, and takes `fixed_or_spent` (`no_blocking_findings`, or
-`review_spent`: `review.spent`, events.md) in place of `no_blocking_findings` and `yes_or_spent`
-in place of `verdict_is_yes`, so a lane out of rechecks is ready with its no on the head; its
-done row needs `stamp_ok` and `done_verdict`. lean3's (and lean4's to lean6's) ready row is lean2's plus
+lean2's ready and done rows are under Commands and transitions, below. lean3's (and lean4's to lean6's) ready row is lean2's plus
 `tests_or_no_code` (`commit.changes_code` false, or `tests.passed` or `tests.carried`, events.md),
 and its `smoke_ok` also takes `smoke_carried` (`smoke.carried`) or `smoke_skipped`
 (`smoke.skipped`, under its limit `smoke_skip_lines` = 20), #406.
 
-On v21 `done_verdict` is also met by `pr_merged`: the lane's current PR has a `pr.merged`
+`done_verdict` is also met by `pr_merged`: the lane's current PR has a `pr.merged`
 (`pr.merged`), so after an owner merge with no verdict on the head the lane still hands off done.
 That `phase.entered` carries `merged_without_verdict: true` (events.md, Engine).
 
@@ -1676,13 +1540,13 @@ comment, which macros read, one a tool acts on, and any file that cannot be read
 the argv as JSON, the last command run (the run stops at the first that fails, and at its `[rerun]` when that fails too); "did not exit
 (timed out or killed)" for no exit; "the commands changed the checkout" when the last command exited
 0; `<ref>` the run's `evidence_ref` (#425)), whose `review` is not
-complete or leaves blocking findings as the gate counts them (`findings.open_blocking`, complete
-harness reviews only, so a plan check's finding does not stop it; the verdict does not run), or
+complete or leaves blocking findings as the gate counts them (`findings.open_blocking`, complete harness
+reviews only; the verdict does not run), or
 whose verdict is not yes. On a pipeline with a `review_spent` gate (lean2) a lane whose reviews are
 spent (`review.spent`, events.md) goes on to the verdict with findings still blocking, and a no
 there says "the verdict is not yes; the lane's reviews are spent: open the PR and hand off ready,
 which lists what is still open", and "or first fix what holds: one more fix is still rechecked" while a new commit would get a recheck. When the review was only carried to the commit, the `verdict` row has `not_judged` and the
-why ends "nobody judged <commit>: this repeats the verdict on <the commit a session last read>" (#525), or "nobody judged <commit> but its required reviews: the rest repeats ..." after a review with `verdict_from`. A no whose review raised blocking findings that are all waived, refuted or fixed since, with none left blocking on the lane, is recorded yes there (but not with `no_stands`), its why naming each (events.md, `merge_verdict`). On a pipeline with the limit `send_backs` (v21) a last step follows a
+why ends "nobody judged <commit>: this repeats the verdict on <the commit a session last read>" (#525), or "nobody judged <commit> but its required reviews: the rest repeats ..." after a review with `verdict_from`. A no whose review raised blocking findings that are all waived, refuted or fixed since, with none left blocking on the lane, is recorded yes there (but not with `no_stands`), its why naming each (events.md, `merge_verdict`). On a pipeline with the limit `send_backs` a last step follows a
 yes: `cases` (events.md), written only when the plan named cases or the verdict named items a
 user or production would meet (`would_meet`). It stops, with a why that names each and says to
 print a line that is just `case <id>` in a smoke recorded with `--run` (no commit needed) and verify again, when a
@@ -1709,7 +1573,7 @@ with no event, `carried_from` the passing tests commit whose result it reused (#
 refusal's message, why the step did not pass, or `the lane moved from <sha> to <sha>`. A
 `review` stop with findings still blocking adds `findings`, those the gate counts (`finding
 list`'s with `check` `review` and `blocks`), oldest first, each `{event, key, severity, title,
-body, path, line, found_by, why}` (`found_by` as `finding list` has it, `why` the why of the newest ruling on it, the verifier's or a recheck's, else the reason of
+body, path, line, found_by, why}` (`found_by` as `finding list` has it, `why` the why of the newest ruling on it, a recheck's, else the reason of
 its newest move, else null: a lean review's own finding has only its body), at
 most 20, and `more`, the count of the rest, when there are more, and `nits` (above, each
 `{event, key, title, body, path, line}`), every comment or doc finding of the lane still without an outcome, when there are some.
@@ -1722,8 +1586,7 @@ milliseconds this `verify` spent on it; the top-level `elapsed_ms` is the whole 
 lane's branch, with any change or untracked file, or not at that branch's tip; a lane with no PR
 whose `work update` the ledger would refuse (a dry run); a lane that moves while it runs; a
 `check run diff` past the pipeline's `[limits] code_lines` (the number `code_lines_at_most`
-reads; added code lines) unless the owner's size waiver covers it (`commit.size_waived`) or the
-pipeline has no `code_lines_at_most` gate (v21 on, whose review asks what to cut instead), with an uncounted file (an asset is none) or missing a count (no limit, no refusal); a base that is no
+reads; added code lines) on a pipeline with a `code_lines_at_most` gate, which none has now (the review asks what to cut instead), with an uncounted file (an asset is none) or missing a count (no limit, no refusal); a base that is no
 `origin/` branch; and `check run tests` that did not pass. Diff and tests run as `check run`
 runs them, so a pass on the same tree replays. A lane with no PR first asks `gh pr list --head
 <branch>` for an open one a run opened and never recorded. Then `git push origin
@@ -1747,7 +1610,7 @@ review of the lane, whichever round raised them (#326), that still block, under 
 still open:`, then those open, verified or disputed that do not block (on lean6 not the comment and doc findings, which the `Comments and docs` line counts as fixed or lists with the reason each was kept): severity, title, path and line, then the lane's outcome and reason (`finding
 label`), or `no outcome given` for one with none, a verified or disputed one followed by its
 status and newest reason in brackets when that move gave one. Each key shows once, its newest copy deciding (a lens raises the same
-point again under the same key, so a settled newer copy settles it), and a verifier `same_as`
+point again under the same key, so a settled newer copy settles it), and an old verifier's `same_as`
 repeat is left out. A PR new to the lane is `pr.opened` with
 `head_sha` the head, as `work update --pr` records it; a push to a PR the lane holds is
 `lane.updated` with `head_sha` the head (#388), and `reason` `ci fix` with `--ci-fix` (the push
@@ -1901,7 +1764,7 @@ when the binary fails, so it is what keeps a hook silent). With `$CHAPERONE_ORCH
 session `orchestrate` started) only five events do anything: `tool-batch` (Room, above), `pre-bash` denies `gh pr merge`, `prompt` records when the owner typed, and `stop` and `stop-failure`, when
 the transcript's newest answer (not Claude Code's own `<synthetic>` messages, as after an API error) leaves more than `max_context` tokens in context, may ask for a summary or end the session's lease ("Handing its chat over", above), then, unless it asked, start `wake-orchestrator` (above, "Waking by itself"). Else the lane is the open lane the hook's
 agent and session hold that they claimed last, else `$CHAPERONE_WORK` (the item the session
-started on, #387); when `$CHAPERONE_WORK` is not a number, or the lane is unknown, done, cancelled or on a pipeline before schema 2 (v20),
+started on, #387); when `$CHAPERONE_WORK` is not a number, or the lane is unknown, done, cancelled or on a pipeline this binary has no document for,
 it prints nothing (but `stop` on a done lane, below, and the `continue: false` of `tool-batch` and `prompt` on a full login, whatever the lane's state) and exits 0, as on most errors. It prints the hook's own JSON, not an envelope,
 and opens the ledger read-only for every event but `stop-failure` and `prompt` (and `stop`'s usage write, an answer's `read`, below, and the `session.held` of any that stops a session on a full login, Room above). `session-start` prints `additionalContext`: the lane's id, title,
 status, pipeline, branch, head, PR, the ready gates not passing yet (as the lane page reads them)
@@ -1995,31 +1858,26 @@ binary refuses a set that has `known`, `noise`, `body` or a `bug` list). For eac
 lenses of the pipeline `--pipeline` names (default: the one a claim stamps, `pipeline current`;
 an id this binary lacks, or one that cannot review, is refused), and the `[[review.required]]` lenses the clone's base profile requires of the change, run in a fresh checkout of `head` fetched from
 `<--repos>/<repo name>` (`--repos` relative to the caller's directory; `checkouts/eval-<pid>-<name>` beside the ledger, removed after),
-with the entry's goal (and `body`) for every lens, no smoke, plan or earlier findings, and lenses
-skipped for size as a lane's are; then the verifier on what they found. On lean1 the one
-session reviews with no verifier, so every finding of a blocking severity stands. A finding stands
-when its severity blocks and the verifier did not rule it `refuted` or `unproven`. A
+with the entry's goal (and `body`) for every lens, no smoke, plan or earlier findings.
+A finding stands when its severity blocks. A
 standing finding one of the entry's `known` matches (as `bug` matches) is listed under
 `known` with that one's `what` and not scored. The rest decide the run: `hit` (a standing
 finding on one of a bug's `paths` whose title or body has one of its `words`, any case, for
 any of the entry's bugs), `miss`,
-`false_alarm` (a clean entry with a standing finding), `convention` (a clean entry whose
-standing findings are all the `design_tests` lens's), `clean`, `skipped` (no clone, a
+`false_alarm` (a clean entry with a standing finding), `clean`, `skipped` (no clone, a
 commit the clone lacks, or no merge base) or `error` (a session did not run; an agent binary
 missing at its spawn is tried once more after 2 s, as for every harness session). Each entry is reviewed `--runs`
 times (default 1) in one checkout. `data` is `{pipeline: {id, hash}, runs, entries: [{name,
-run, outcome, why?, merge_base?, findings, known, bug, found, noise, standing, fallbacks, tokens}], per_entry: {name: {outcome: k}},
+run, outcome, why?, merge_base?, findings, known, bug, found, noise, standing, tokens}], per_entry: {name: {outcome: k}},
 totals, tokens, score, mean, unused_known}`: a row per entry per run (`run` from 1, `bug` the `what` of each of the
 entry's bugs, `[]` for a clean one, `found` how many of them a finding matched, `noise` how many
-of the rest of the standing findings a `noise` matches, `standing` every standing finding, `fallbacks` the sessions another engine answered, a lane review's
-`fallback_from`, `tokens` what that run's sessions used: `uncached_input`, `cache_write`,
-`cache_read` and `output` summed over its lens, fallback and verifier sessions, null when none
-reported it (Codex reports no `cache_write`), and `sessions`; a `skipped` row has none),
-top-level `tokens` the same summed over every row, `per_entry` each entry's outcomes as k of `runs` and its `fallbacks` when
-any, `totals` over every row with `fallbacks` summed, and
+of the rest of the standing findings a `noise` matches, `standing` every standing finding, `tokens` what that run's sessions used: `uncached_input`, `cache_write`,
+`cache_read` and `output` summed over its sessions, null when none
+reported it, and `sessions`; a `skipped` row has none),
+top-level `tokens` the same summed over every row, `per_entry` each entry's outcomes as k of `runs`, `totals` over every row, and
 `bugs`, `found`, `noise` and `standing` summed over the rows reviewed (not `skipped` or
 `error`), `score`
-hit plus clean over the rows scored (`convention`, `skipped` and `error` are not), and
+hit plus clean over the rows scored (`skipped` and `error` are not), and
 `mean` the score of one run, (hit + clean) / rows scored x entries not skipped, to two
 decimals; `unused_known` lists `{name, what}` for each `known` that matched in no run of an
 entry with a run that was reviewed (not `error`), so a matcher worded out of date shows. It never opens the ledger; prompts and
@@ -2044,8 +1902,7 @@ checkout, `checkouts/pr-<pid>` beside the ledger, removed after; the repo's test
 required lenses, assets and size cap), but no plan, cases, smoke or earlier findings: it is told no
 lane made the change, so that they are missing is no finding. What the change is for is the text
 of the issues the pull request closes (at most 10), fenced as the owner's words, then its own title
-and body, fenced as its author's claims. `--reviewer codex` runs every session on Codex, on its default
-model, instead of the pipeline's runner.
+and body, fenced as its author's claims.
 
 It prints text: the decision and why, each finding whole, what was proven and not, and the
 tokens. `--json` prints `data` as `{pr, title, base, head, pipeline: {id, hash}, decision, why,
@@ -2070,29 +1927,18 @@ Each command is one transaction that appends one event (events.md, write rules).
 | `work update --status cancelled`, `work cancel` | ungated | `lane.cancelled` |
 | `work update`, any other change | ungated | `lane.updated`, or `pr.opened` when the PR goes from null to set |
 | `work claim`, `release`, `ready` | ungated | the matching `lane.*` kind |
-| `finding dispute`, `finding waive`, `finding accept`, `finding answer`, `finding label`, `finding overturn` | ungated | `finding.updated` |
+| `finding dispute`, `finding waive`, `finding answer`, `finding label`, `finding overturn` | ungated | `finding.updated` |
 | `work heartbeat` | none | none |
 | `migrate` | none | none (schema only) |
 
 A gated command on a lane with no stamp (never claimed) is denied with gate `stamp_ok` and fact path `lane.pipeline_hash`. It is never ungated and never falls back to the latest pipeline. A gated command whose route has no matching transition is denied the same way, never passed.
 
-`handoff` is the M1 gated transition. Its requires list is per route in
-`pipelines/v19.toml` (#105). A handoff with `ready: true` on
-`code_pr` or `direct` needs a `plan_check`, a `quality_gate`, a `merge_verdict` with
-decision `yes` on the handed-off sha, and from v19: on a `code` lane a `smoke` and a
-`kept_tests` check recorded (ran, or skipped with an allowed reason; denied as
-`smoke_ok`, `kept_tests_ok`), and at most 3 review rounds, `local_review`s that ran plus
-`review_round`s (denied as `rounds_at_most`). These v19 gates are on ready only: the
-done handoff below is unchanged, so they do not bind a lane that goes to done, nor a
-`no_pr` code lane, which has no ready row. No gate reads CI. The handed-off sha is
+`handoff` is the M1 gated transition. Its requires list is per route in the lane's pipeline
+(`pipelines/`). No gate reads CI. The handed-off sha is
 `handoff.commit`, or for `update --status done` the commit of the lane's latest
 handoff. The two shas match when the shorter, at least 7 hex characters, is a prefix of
 the longer, whichever side it is on. A
-handoff to `done` or `update --status done`, on every route, needs the plan check and
-quality gate (a lane that changes no code may skip them with an allowed reason), and on
-a `code` lane the same YES verdict on the handed-off sha; a `docs`, `measure` or
-`investigation` lane needs no verdict and no `commit`. A `code` lane without that verdict
-is denied as `done_verdict`. A handoff with `ready: true` on `investigation` or `no_pr` is always
+handoff to `done` or `update --status done`, on every route, needs `done_verdict` (below). A handoff with `ready: true` on `investigation` or `no_pr` is always
 denied: an investigation hands off `needs you`, never ready (R7). `phase.entered.to` is `done` for a handoff to `done`
 or `update --status done`, else `ready`, and `phase.entered.status` is the status the
 command asked for, not R7's mapping from `to`. Ready comes from a
@@ -2104,30 +1950,27 @@ missing fact fails closed. The route comes from `work create`'s `--kind` and `--
 denial exits 1 with `gate_denied`, names the failing gate id on stderr, and leaves the
 lane where it was.
 
-**Pipeline v20** (`pipelines/v20.toml`, for lanes already stamped with it) gates the same two `handoff` rows on harness facts only (events.md,
-facts for pipeline v20), each about the handed-off commit. It has no other transition:
-the write runs only `handoff`, so v19's other 20 rows could never run. The ready row's
-gates, in the order a denial names the first that fails:
+Each pipeline gates its two `handoff` rows on harness facts only (events.md,
+pipeline facts), each about the handed-off commit. It has no other transition:
+the write runs only `handoff`. lean2's ready row's
+gates, in the order a denial names the first that fails (`check waive`, above, says what lean3 to lean6 add):
 
 | Gate | Holds when | Facts a denial lists |
 | --- | --- | --- |
-| `stamp_ok` | the lane is stamped `v20` | `pipeline.id` |
+| `stamp_ok` | the lane is stamped with this pipeline | `pipeline.id` |
 | `no_uncounted_files` | a harness `diff` on the commit has no file git counts no lines of, but assets (`asset_files`) | `commit.uncounted_files` |
-| `code_lines_at_most` | to v20 only: that diff adds at most 400 code lines (removed lines and test lines, `[size] tests`, not counted), or at most the owner's `check waive size --lines` for the lane | `commit.code_lines`, `commit.size_waived` |
-| `tests_passed` | to v20 only: the newest harness `tests` on the commit passed. v21 leaves the repo's tests to its CI, so `verify` and `pr open` run none | `tests.passed` |
 | `review_complete` | a complete harness review covers the commit (one carried to it from a commit with the same tree or `patch_id` counts) | `review.complete` |
-| `no_blocking_findings` | no complete harness review on the lane, of any tree, has a finding open, verified or disputed of severity `blocker`, `risk` or another blocking one; refuted, waived, fixed and answered findings, incomplete and session reviews' and the plan check's never count | `findings.open_blocking` |
-| `plan_or_no_code` | the diff changes no code, or the plan check ran (`check run plan`, before code) or the owner waived it (`check waive plan`) | `commit.changes_code`, `plan_check.outcome`, `plan_check.reason` |
+| `fixed_or_spent` | the lane's reviews are spent (`review.spent`), or no complete harness review on the lane, of any tree, has a finding open, verified or disputed of severity `blocker`, `risk` or another blocking one; refuted, waived, fixed and answered findings, incomplete and session reviews' and the plan check's never count | `findings.open_blocking` |
 | `smoke_or_no_code` | the diff changes no code, or the newest harness smoke on the commit passed, or the harness ran none there and a session's smoke claim on it ran with evidence (and, when it carries a `run`, exited 0) | `commit.changes_code`, `smoke.passed`, `smoke.claimed` |
-| `verdict_is_yes` | the newest harness verdict says `yes` | `verdict.decision` |
+| `yes_or_spent` | the newest harness verdict says `yes`, or the lane's reviews are spent | `verdict.decision`, `review.spent` |
 | `verdict_on_head` | that verdict is on the commit (a carried verdict is on the amend it was carried to) | `verdict.sha`, `commit.sha` |
 
-The done row (every route) needs `stamp_ok`, `plan_or_no_code` and `done_verdict`: the
+The done row (every route) needs `stamp_ok` and `done_verdict`: the PR merged (`pr.merged`), the
 diff changes no code, or a harness `yes` on the commit (`commit.changes_code`,
 `verdict.decision`, `verdict.sha`, `commit.sha`). Whether a lane changes code is the
-harness diff's word, not its declared kind, so every v20 lane needs a harness `diff` on
+harness diff's word, not its declared kind, so every lane needs a harness `diff` on
 the commit to be ready or done, and a docs lane whose diff touches code climbs the full
-row. Ready is derived on the board as for v19: a later fact that breaks a gate (a newer
+row. Ready is derived on the board: a later fact that breaks a gate (a newer
 `no` verdict, a newer failing run) takes ready back with no write.
 
 `usage report` is new (#59). It reads the transcripts that started in the lane's

@@ -82,7 +82,7 @@ fn setup(dir: &Path) -> (PathBuf, PathBuf, PathBuf) {
             &["work", "create", "--title", "t", "--repo", repo],
         );
         let claimed = run(&db, &bin, &["work", "claim", id, "--branch", "b"]);
-        common::restamp(&db, id.parse().unwrap(), "v20");
+        common::unstamp(&db, id.parse().unwrap());
         let pr = format!("{repo}#{id}");
         let updated = claimed["updated_at"].as_str().unwrap();
         let update = [

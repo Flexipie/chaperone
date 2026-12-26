@@ -1046,9 +1046,7 @@ impl Ledger {
             if lanes.last().is_none_or(|l| l.id != id) {
                 let pipeline_id: Option<String> = r.get(3)?;
                 let id_str = pipeline_id.as_deref().unwrap_or_default();
-                let schema = pipeline::by_id(id_str).map(|p| p.schema);
-                // v20 left this binary (#367); its lanes keep schema 2's ready point.
-                let schema2 = schema.is_some_and(|s| s >= 2) || id_str == "v20";
+                let schema2 = pipeline::schema_2(id_str);
                 lanes.push(Lane {
                     id,
                     title: r.get(1)?,

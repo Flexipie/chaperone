@@ -15,7 +15,7 @@ use chaperone_core::ledger::{Actor, Ledger, Refusal, take_sweep};
 use chaperone_core::work::{
     BRIEF_ITEMS, ClaimInput, CreateInput, HandoffInput, UpdateInput, Words, WorkFilter, WorkItem,
 };
-use chaperone_core::{cases, git, merge, pipeline, procs, review, work};
+use chaperone_core::{cases, git, merge, procs, review, work};
 use serde::Serialize;
 use serde_json::{Value, json};
 
@@ -287,14 +287,13 @@ pub fn run(
         } => {
             let actor = actor.or_owner()?;
             let item = ledger.work_get(id, &ledger.now()?)??;
-            let stamped = item.pipeline_id.as_deref();
-            if stamped.and_then(pipeline::by_id).is_some() {
+            if item.pipeline_id.is_some() {
                 let recorded = merged_on_github(ledger, &actor, &item, pr.trim(), patch_id)??;
                 return one(tell(ledger, &actor, &item, recorded)?);
             }
             let input = {
                 let given = |flag: &str, v: Option<String>| {
-                    v.ok_or_else(|| refuse(format!("{flag} is required off v21")))
+                    v.ok_or_else(|| refuse(format!("{flag} is required on a lane never claimed")))
                 };
                 MergedInput {
                     work: id,
@@ -789,12 +788,8 @@ fn sweep_one(
     })
 }
 
-/// A v21 lane's merge as GitHub shows it (#308): the PR must be in the
-/// lane's repo, not from a fork, from the lane's branch and merged, and its
-/// merge commit, head and time are GitHub's. A lane with a `pr_ref` records
-/// only that PR. A lane with none takes the PR as its `pr_ref` only once the
-/// ledger refuses it for never held alone, so any other refusal leaves it.
-/// The owner may name a PR of any branch, which becomes the lane's.
+/// A stamped lane's merge, as GitHub shows it (#308); the owner may name a PR
+/// of any branch.
 fn merged_on_github(
     ledger: &Ledger,
     actor: &Actor,
