@@ -1064,8 +1064,10 @@ pub enum WorkCmd {
     /// Then the herdr workspace, worktree and branch of each item done
     /// after its merge, or done or cancelled without a PR, are removed, ignored files too, when the
     /// worktree is clean and at the merged head (without a PR: at a commit that is on the base or
-    /// on a branch still at origin), no agent works in the workspace, it is not focused in the
-    /// first hour, and the repo's profile does not have
+    /// on a branch still at origin), no other worktree and no file git was told to leave out of
+    /// `status` (skip-worktree, assume-unchanged) is in it, no agent or other process works in it
+    /// or in the workspace, it is not focused in the
+    /// first hour, no lane started in it again meanwhile, and the repo's profile does not have
     /// `[lanes] cleanup = false`; `inbox` lists those left alone. Last, an item that has waited 30
     /// minutes for a person or a merge gives back its builds (`targets/lane-<id>` beside the
     /// ledger, and a `target` in its worktree that cargo made and git ignores), but not while a
