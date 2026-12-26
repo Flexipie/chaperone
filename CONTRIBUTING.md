@@ -58,6 +58,9 @@ that stays only in this file is the last resort.
 | A performance budget | The table in the R14 note updated, with the measurement in the PR. |
 | A review prompt, model or lens | `chaperone review eval --repos <clones> --runs 3` with main's build and with the PR's, both `mean`s in the PR. The change is rejected only if its `mean` is 2 or more below main's. A comparison where either eval's `totals` has any `fallbacks` is not valid. |
 
+No test reaches GitHub (#623). `.cargo/test-runner` puts a `gh` that fails first on every test's `PATH`,
+so a test of a command that calls `gh` brings its own, put before that `PATH`.
+
 The five layers and their time limits:
 
 | Layer | PR budget |
