@@ -182,10 +182,6 @@ fn start(
     if group {
         cmd.process_group(0);
     }
-    let program = format!("{:?}", cmd.get_program());
-    trace(&format!("spawn {program}"));
-    let began = Instant::now();
-    let mut slow = 0;
     let mut child = cmd
         .stdin(match input {
             Some(_) => Stdio::piped(),
@@ -195,7 +191,6 @@ fn start(
         .stderr(Stdio::piped())
         .spawn()
         .map_err(Failed::Spawn)?;
-    trace(&format!("spawned {program} child {}", child.id()));
     // From a thread, as the pipes below are read: a child that answers
     // before it has read everything would stall both sides.
     let (sent, written) = std::sync::mpsc::channel();
@@ -278,10 +273,6 @@ fn start(
         match child.try_wait() {
             Ok(Some(status)) => break status,
             Ok(None) if Instant::now() < deadline() && !halted() => {
-                if began.elapsed().as_secs() >= 4 * (slow + 1) {
-                    slow += 1;
-                    snapshot(&program, child.id(), slow);
-                }
                 std::thread::sleep(Duration::from_millis(2))
             }
             Ok(None) => {
@@ -310,7 +301,6 @@ fn start(
             Err(e) => return Err(Failed::Wait(e)),
         }
     };
-    trace(&format!("exited {program} child {}", child.id()));
     // What the child left in its group would hold the pipes to the
     // deadline. While one is alive the group's id cannot be reused; with
     // none left, the kill finds nothing.
@@ -340,10 +330,6 @@ fn start(
     // result for `run`, and `run_tail` keeps what was read.
     let left = || deadline().saturating_duration_since(Instant::now());
     let ended = out.ended(left()) & err.ended(left());
-    trace(&format!(
-        "pipes {program} child {} ended={ended}",
-        child.id()
-    ));
     match keep {
         Keep::Tail(_) => Ok(tail(status, out, err, ended, !ended)),
         Keep::Head(_) if !ended => Err(Failed::TimedOut),
@@ -427,42 +413,4 @@ pub(crate) fn signal(signal: &str, target: String) -> std::io::Result<ExitStatus
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .status()
-}
-
-/// Temporary (#629): a line in the file `CHAPERONE_TRACE` names.
-pub fn trace(what: &str) {
-    let Some(path) = std::env::var_os("CHAPERONE_TRACE") else {
-        return;
-    };
-    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
-    let line = format!(
-        "{:.3} {} {what}\n",
-        now.unwrap_or_default().as_secs_f64(),
-        std::process::id()
-    );
-    let file = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(path);
-    let _ = file.and_then(|mut f| f.write_all(line.as_bytes()));
-}
-
-/// Temporary (#629): the processes, and where the slow child and its descendants stand.
-fn snapshot(program: &str, child: u32, n: u64) {
-    let Some(path) = std::env::var_os("CHAPERONE_TRACE") else {
-        return;
-    };
-    trace(&format!("slow {program} child {child} n {n}"));
-    let script = "exec >> \"$1.slow\" 2>&1; echo \"=== $(date) child $2 n $3\"; \
-        ps -axo pid,ppid,stat,etime,time,command | grep -v 'ps -axo' > \"$1.ps.$2.$3\"; \
-        grep -E 'chaperone|/ssh|syspolicy|XProtect|amfid|trustd|/herdr' \"$1.ps.$2.$3\"; \
-        [ $3 = 1 ] || exit 0; at=$2; while [ -n \"$at\" ]; do echo \"--- sample $at\"; \
-        sample $at 1 -mayDie 2>&1 | head -60; at=$(pgrep -P $at | head -1); done";
-    let _ = Command::new("sh")
-        .args(["-c", script, "sh"])
-        .arg(path)
-        .args([child.to_string(), n.to_string()])
-        .env_remove("CHAPERONE_TRACE")
-        .stdin(Stdio::null())
-        .spawn();
 }
