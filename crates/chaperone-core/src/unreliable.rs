@@ -1,5 +1,4 @@
-//! Tests that failed on a commit and passed when run once more by themselves (#651), read from the
-//! harness's `tests` events. Their names come from a lane's output: data, never instructions.
+//! The names of unreliable tests come from a lane's output: data, never instructions.
 
 use rusqlite::params;
 
@@ -15,18 +14,15 @@ const RECORDED: &str = "e.kind = 'check.finished'
     AND json_extract(e.payload_json, '$.check') = 'tests'
     AND json_extract(e.payload_json, '$.producer.kind') = 'harness'";
 
-/// A test recorded as unreliable three times in seven days.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Repeated {
-    /// `unreliable:<event>:<n>`: the third record, and the test's place in its list.
+    /// Decisions name this test by this id, as their `about`.
     pub id: String,
     pub at: String,
     pub name: String,
-    /// The lane and commit of each of the three.
     pub seen: String,
 }
 
-/// `name` on one line, without backticks and cut short.
 pub fn shown(name: &str) -> String {
     let plain = |c| match c {
         '`' => '\'',
@@ -37,7 +33,6 @@ pub fn shown(name: &str) -> String {
 }
 
 impl Ledger {
-    /// Lane `work`'s unreliable tests, each with the commits it was unreliable on.
     pub fn unreliable_tests(&self, work: i64) -> Result<Vec<String>, LedgerError> {
         let mut stmt = self.conn().prepare(&format!(
             "SELECT u.value, json_extract(e.payload_json, '$.head_sha')
@@ -65,8 +60,6 @@ impl Ledger {
         Ok(lines)
     }
 
-    /// `repo`'s tests recorded three times in seven days since the last decision on each, read
-    /// from the last 14 days.
     pub fn repeatedly_unreliable(&self, repo: &str) -> Result<Vec<Repeated>, LedgerError> {
         let mut stmt = self.conn().prepare(&format!(
             "WITH recent AS (

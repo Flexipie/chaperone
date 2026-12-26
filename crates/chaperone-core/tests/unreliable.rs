@@ -1,5 +1,3 @@
-//! A test recorded as unreliable three times in seven days, until someone decides on it.
-
 mod common;
 
 use chaperone_core::ledger::Ledger;
@@ -18,7 +16,6 @@ struct Setup {
 }
 
 impl Setup {
-    /// Work ids 1 and 2 are lanes of o/r, 3 is one of o/other.
     fn new() -> Setup {
         let (dir, path, ledger) = common::ledger();
         for key in ["o/r#1", "O/r#2", "o/other#1"] {

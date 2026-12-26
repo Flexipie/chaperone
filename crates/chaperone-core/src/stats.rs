@@ -195,7 +195,6 @@ struct Lane {
     cli_sessions: BTreeSet<(String, String)>,
     /// Per step (a check, a lens, `checkout`), each run's `elapsed_ms`.
     timing: BTreeMap<String, Vec<i64>>,
-    /// Each unreliable test's name to the harness `tests` runs that recorded it.
     unreliable: BTreeMap<String, i64>,
     /// The sum and the largest of the parent's `input_total`.
     context: Option<i64>,
