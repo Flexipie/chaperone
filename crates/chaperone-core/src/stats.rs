@@ -17,6 +17,10 @@ use crate::spec::slice::section_for;
 use crate::usage::{FRESH, SPLIT};
 use crate::work::IS_HANDOFF;
 
+mod report;
+
+pub use report::TIMES;
+
 /// Which lanes `stats` reads.
 #[derive(Clone, Debug)]
 pub enum Cohort {

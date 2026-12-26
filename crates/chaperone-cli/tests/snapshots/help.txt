@@ -21,6 +21,7 @@ Commands:
   evidence     Print a text a check or a session stored, by its sha256
   slot         Run a heavy job in one of the machine's shared slots
   stats        Numbers of merged lanes: time, tokens, checks, attention
+  report       One day of this machine on one page
   lanes        Every lane in one row, those that need you first
   plans        What is left on each AI account
   lane         One lane's page, or with --merge the page before its merge

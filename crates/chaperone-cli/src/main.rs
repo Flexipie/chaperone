@@ -24,6 +24,7 @@ mod plans;
 mod plugin;
 mod queue;
 mod quiet;
+mod report;
 mod review_pr;
 mod said;
 mod slot;
@@ -353,6 +354,7 @@ fn run(cli: Cli, text: bool, meta: &mut Meta) -> Result<Outcome, CliError> {
             }
             Ok(Outcome::One(ledger.stats(&cohort, scan_reverts)??))
         }
+        Cmd::Report { day } => report::run(&Ledger::open(&path)?, &path, day.as_deref(), text),
         Cmd::Pipeline(PipelineCmd::Current) => {
             let p = pipeline::current();
             let claimable: Vec<_> = pipeline::claimable()
