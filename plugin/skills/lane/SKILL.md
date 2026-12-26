@@ -8,8 +8,8 @@ allowed-tools: Bash(chaperone pipeline limits *)
 
 # Lane
 
-Task `$0`, work item `$2`. Work in this worktree only, as `$DAISY_AGENT` and `$DAISY_SESSION`, the pair the
-spawner set.
+Task `$0`, work item `$2`. Work in this worktree only. Every write acts as `$DAISY_AGENT` and
+`$DAISY_SESSION`; never pass others.
 
 Limits (an error means the lane is not claimed yet: run this again after step 1):
 
