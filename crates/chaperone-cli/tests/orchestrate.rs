@@ -365,7 +365,7 @@ impl Setup {
         self.turn_ends_on(event, tokens, again, 0)
     }
 
-    /// With `errors` messages of Claude Code's own after the answer, as an API error leaves.
+    /// What an API error leaves after the answer: Claude Code's own messages.
     fn turn_ends_on(&self, event: &str, tokens: u64, again: bool, errors: usize) -> String {
         let usage =
             json!({"input_tokens": 1, "cache_read_input_tokens": tokens - 10, "output_tokens": 9});
