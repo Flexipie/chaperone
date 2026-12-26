@@ -5294,6 +5294,7 @@ fn a_finding_raised_again_is_new_unless_the_first_is_waived_or_open() {
     let new = extra_key("agy", "new");
     for (case, ruled, beside, stored, stops) in [
         ("waived-as-fixed-again", "", "", vec!["again"], true),
+        ("waived-question-again", "", "", vec!["again"], true),
         ("waived-nit-again", "", "", vec!["again"], true),
         ("repeat-of-refuted", "", "refuted", vec!["again"], true),
         ("waived-again", "", "", vec![], false),
@@ -5303,8 +5304,16 @@ fn a_finding_raised_again_is_new_unless_the_first_is_waived_or_open() {
         ("fixed-in-this-run", "fixed", "", vec!["again"], true),
         ("fixed-came-back", "fixed", "", vec!["again"], true),
     ] {
-        let no = lean("no", risk("r"), json!([]));
-        let first = checking(no.clone(), &[(&*real, "verified", None)]);
+        let question = case == "waived-question-again";
+        let mut main = risk("r");
+        if question {
+            let asks = json!({"severity": "question", "title": "real", "body": "b",
+                "path": "lib.rs", "line": 1, "kind": "behaviour"});
+            main.as_array_mut().unwrap().push(asks);
+        }
+        let no = lean("no", main, json!([]));
+        let verdict = if question { "refuted" } else { "verified" };
+        let first = checking(no.clone(), &[(&*real, verdict, None)]);
         let (lane, home) = extra_lane(&first, "");
         let nit = case == "waived-nit-again";
         finds(&lane, "agy", &[(if nit { "nit" } else { "risk" }, "real")]);
@@ -5312,7 +5321,7 @@ fn a_finding_raised_again_is_new_unless_the_first_is_waived_or_open() {
         let asked = &lane.prompts(CHECKS)[0];
         assert!(!asked.contains("earlier review findings"), "no-earlier");
         let (r, f) = (titled(&lane, "r"), titled(&lane, "real"));
-        assert_eq!(f["blocks"], !nit, "no-earlier");
+        assert_eq!(f["blocks"], !nit && !question, "no-earlier");
 
         let mut rulings = vec![(&r, "fixed"), (&f, ruled)];
         if ruled.is_empty() {

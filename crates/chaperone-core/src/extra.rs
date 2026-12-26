@@ -728,7 +728,7 @@ fn store_confirmed<'a>(
         let mut f: Finding = serde_json::from_value(f.clone()).map_err(io::Error::other)?;
         let first = earlier.iter().find(|f| f.finding_key == root);
         let settles =
-            |e: &&Finding| review::waived(e) && (light(&f.severity) || !light(&e.severity));
+            |e: &&Finding| review::waived(e) && (light(&f.severity) || blocks(&e.severity));
         if let Some(first) = first.filter(|e| settles(e) || review::blocks(e)) {
             repeats.insert(r.key.clone(), first);
             continue;
