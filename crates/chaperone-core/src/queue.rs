@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 use crate::checks::{NOTE_CHARS, Recorded, check_event, line_break, one_line, recorded};
 use crate::ledger::{
     Actor, Checked, Event, EventKind, Ledger, LedgerError, Mutation, Payload, Refusal,
-    check_schema, exists,
+    check_schema, exists, running_check,
 };
 use crate::questions::Question;
 use crate::risk::orchestrates;
@@ -723,6 +723,18 @@ impl Ledger {
         Ok(recorded(applied, Some(lane.work_id)))
     }
 
+    fn mid_task(&self, work: i64) -> Result<bool, LedgerError> {
+        let cut_off = "SELECT 1 FROM events WHERE id = (SELECT max(id) FROM events
+             WHERE lane_id = ?1 AND kind = 'attention.recorded'
+               AND json_extract(payload_json, '$.type')
+                 IN ('answered', 'sent_back', 'prompted', 'nudged', 'stopped'))
+           AND json_extract(payload_json, '$.type') = 'stopped'";
+        let mut holds = self.session_holds(None)?.into_iter();
+        Ok(holds.any(|h| h.on && h.work == Some(work))
+            || running_check(self.conn(), work)?.is_some()
+            || exists(self.conn(), cut_off, [work])?)
+    }
+
     /// Records that finished lane `work` is done with what it was `told`, or, once settled,
     /// that its branch moved.
     pub fn queue_settle(
@@ -870,6 +882,9 @@ impl Ledger {
             let word = last_word(self.conn(), id)?;
             lane.waits_for_merge = word.as_ref().is_none_or(|(_, _, kind)| kind == "settled");
             let commit = b.handoff.and_then(|h| h.handoff.commit);
+            if !lane.waits_for_merge && self.mid_task(id)? {
+                return Ok(());
+            }
             lane.told = word
                 .filter(|(_, _, kind)| kind != "handoff")
                 .zip(commit)

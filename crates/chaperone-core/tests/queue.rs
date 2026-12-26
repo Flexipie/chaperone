@@ -3,6 +3,7 @@
 mod common;
 
 use chaperone_core::checks::{AskInput, AttentionInput, MergedInput};
+use chaperone_core::holds::Hold;
 use chaperone_core::ledger::{Actor, Applied, EventKind, Evidence, Ledger, Mutation, Refusal};
 use chaperone_core::orchestrators::Order;
 use chaperone_core::queue::{
@@ -1103,6 +1104,55 @@ fn a_finished_lane_done_with_what_it_was_told_waits_for_its_merge_again() {
     let ledger_told = || ledger.queue().unwrap().running.remove(1).told;
     attention(&ledger, other, "prompted");
     assert!(ledger_told().is_none(), "no commit was handed off");
+}
+
+#[test]
+fn a_finished_lane_cut_off_in_what_it_was_told_is_not_done_with_it() {
+    let (_dir, path, ledger) = ledger();
+    let id = create(&ledger, "o/r#1");
+    claim(&ledger, id);
+    let handoff = HandoffInput {
+        summary: "s".into(),
+        status: Some("active".into()),
+        next_action: Some("n".into()),
+        commit: Some("abc1234".into()),
+        ..HandoffInput::default()
+    };
+    let handed = ledger.work_handoff(&actor("w"), id, &handoff, None, None, false);
+    handed.unwrap().unwrap();
+    let opened = UpdateInput {
+        pr_ref: Some("o/r#101".into()),
+        ..UpdateInput::default()
+    };
+    update(&ledger, id, &opened);
+    say_ready(&ledger, id);
+    attention(&ledger, id, "prompted");
+    assert!(told(&ledger).is_some());
+
+    attention(&ledger, id, "stopped");
+    assert!(told(&ledger).is_none(), "its turn ended on an error");
+    attention(&ledger, id, "nudged");
+    assert!(told(&ledger).is_some(), "it was resumed");
+
+    let check = ledger.lock_check(&path, id, "verify").unwrap().unwrap();
+    assert!(told(&ledger).is_none(), "its check runs");
+    drop(check);
+    assert!(told(&ledger).is_some());
+
+    let hold = |on| {
+        let hold = Hold {
+            on,
+            session: "w".into(),
+            work: Some(id),
+            ..Hold::default()
+        };
+        ledger.session_hold(&actor("w"), &hold).unwrap().unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    };
+    hold(true);
+    assert!(told(&ledger).is_none(), "its account is full");
+    hold(false);
+    assert!(told(&ledger).is_some());
 }
 
 #[test]
