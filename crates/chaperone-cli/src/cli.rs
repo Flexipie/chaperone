@@ -462,6 +462,10 @@ pub enum Cmd {
     /// and what the verdict says a user would meet goes to the owner.
     /// Prints each step and where and why it stopped. The plan is not a step
     ///
+    /// Where the base profile's `[ci] tests` names the CI jobs that run the full tests, a commit
+    /// that only merges the base, with no conflict, onto one whose tests passed runs none here:
+    /// its ready handoff needs the PR's CI green on it, those jobs passed
+    ///
     /// With CHAPERONE_CLAUDE_ACCOUNTS set (`name=path,name=path`), its Claude sessions, and those
     /// of `check run`, `explain` and `review pr`, run on the first account no lane is using, and
     /// start again on the next when one is used up. A path is absolute: a config dir, or a program
@@ -1003,7 +1007,8 @@ pub enum WorkCmd {
     /// commit, pull_request, brief). Its status moves the item; a terminal status
     /// clears the holder. A ready or done handoff runs the handoff gate; a
     /// done or cancelled one stops what still runs in the lane's worktree. A ready one asks the
-    /// profile's `[pr] reviewers` not asked yet; the same again retries when that failed
+    /// profile's `[pr] reviewers` not asked yet; the same again retries when that failed. One
+    /// whose tests `verify` left to CI is refused until the PR's CI is green on its commit
     Handoff {
         id: i64,
         /// Path to the handoff JSON, or - for stdin; omit to read stdin

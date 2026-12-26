@@ -362,12 +362,21 @@ fn tests(
     head: &str,
 ) -> Result<Vec<Point>, LedgerError> {
     let facts = ledger.project(work, Some(head))?;
+    let left_to_ci = facts.get("tests.left_to_ci") == &Fact::Bool(true);
     let ran = match facts.get("tests.passed") {
+        Fact::Bool(true) if left_to_ci => Point::new(
+            Good,
+            "the tests passed in CI on this commit, which only merges the base",
+        ),
         Fact::Bool(true) => Point::new(Good, "the tests passed on this commit"),
         Fact::Bool(false) => Point::new(Bad, "the tests failed on this commit"),
         _ if facts.get("tests.carried") == &Fact::Bool(true) => {
             Point::new(Good, "the tests passed; no code changed since")
         }
+        _ if left_to_ci => Point::new(
+            Unchecked,
+            "the tests are left to CI: this commit only merges the base",
+        ),
         _ => Point::new(Unchecked, "the harness ran no tests on this commit"),
     };
     let mut out = vec![ran];

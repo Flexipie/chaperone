@@ -277,6 +277,22 @@ fn comments_and_docs_are_checked_only_as_far_as_the_check_read() {
 }
 
 #[test]
+fn tests_left_to_ci_are_unchecked_until_ci_passed_them() {
+    let (before, head) = ("a".repeat(40), "b".repeat(40));
+    let lane = Lane::new(&head);
+    lane.check("tests", &before, json!({"result": "fail"}));
+    let left = json!({"tests_left_to_ci": {"from": before, "jobs": ["test"]}});
+    lane.check("diff", &head, left);
+    let no_run = "ran no tests on this commit";
+    says(&lane.page(), "Tests", Mark::Unchecked, no_run);
+    lane.check("tests", &before, json!({"result": "pass"}));
+    says(&lane.page(), "Tests", Mark::Unchecked, "left to CI");
+    let ci = json!({"result": "pass", "ci": {"pr": "o/r#7", "jobs": ["test"]}});
+    lane.check("tests", &head, ci);
+    says(&lane.page(), "Tests", Mark::Ok, "the tests passed in CI");
+}
+
+#[test]
 fn unreliable_tests_of_every_commit_are_named() {
     let (first, head) = ("a".repeat(40), "b".repeat(40));
     let lane = Lane::new(&head);

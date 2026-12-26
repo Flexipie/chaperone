@@ -275,6 +275,9 @@ The harness adds each case verify could not see shown, and each `owner:` finding
 ruled fixed, to `check_by_hand` and says so in `next_action`; never repeat them yourself. With
 the verdict `no`, the `merge_case` says what is still open and why the fixes ran out.
 
+A tests step of verify with `left_to_ci` ran no tests: the commit only merges the base, and the
+handoff is refused until the PR's CI is green on it. Red: step 7. Not finished: watch it, then hand off again.
+
 A `gate_denied` names the first gate that fails: go back to the step that passes it (5 for a
 smoke or a commit verify has not run on, which fails `no_uncounted_files` first; 6 for findings
 or a verdict; 7 for an outside review finding with no outcome). A `reviewers` `error` in its

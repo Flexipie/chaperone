@@ -28,6 +28,7 @@ use crate::lane_settings;
 use crate::lanes;
 use crate::orchestrate;
 use crate::output::{self, CliError, Meta, Outcome};
+use crate::tail;
 use crate::update;
 
 /// How long `work merged` waits for `gh pr view`.
@@ -420,6 +421,9 @@ pub(crate) fn hand_off(
         && let Some(at) = head.clone().or_else(|| input.commit.clone())
     {
         to_owner(ledger, id, &at, &mut input)?;
+        if !dry_run {
+            tail::tests_by_ci(ledger, id, input.pull_request.as_deref(), &at, actor)?;
+        }
     }
     let written = ledger.work_handoff(actor, id, &input, head.as_deref(), None, dry_run)??;
     let mut out = value(written)?;

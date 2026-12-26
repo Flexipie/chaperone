@@ -108,7 +108,7 @@ keys); without it this machine is `local`. A remote's rows are its last reading,
 | `work update` | `<id> --expected-updated-at <t> [--status] [--reason] [--blocker] [--next-action] [--pr] [--branch] [--base-sha] [--spec] [--lane] [--lane-pos] [--repo]` | write |
 | `work heartbeat` | `<id>` | write, no event |
 | `work cancel` | `<id> [--reason] [--expected-updated-at]` | destructive |
-| `work handoff` | `<id> [<file>] [--stdin]` | write |
+| `work handoff` | `<id> [<file>] [--stdin]` | write; a ready one may call gh |
 | `work words` | `<id> [<file>]` | write |
 | `work handoffs` | `<id>` | read |
 | `work events` | `<id>` | read |

@@ -399,6 +399,10 @@ pub fn verify(
                     "carried_from": tests_from, "passed": true}));
                 continue;
             }
+            if facts.get("tests.left_to_ci") == &Fact::Bool(true) {
+                steps.push(json!({"check": "tests", "head": from, "left_to_ci": tests_from}));
+                continue;
+            }
             if no_code {
                 continue;
             }
@@ -437,7 +441,8 @@ pub fn verify(
         let head = p["head_sha"].as_str().unwrap_or_default();
         from.get_or_insert_with(|| head.into());
         if check == "diff" {
-            tests_from = p["tests_carried_from"].clone();
+            let left = p["tests_left_to_ci"].get("from");
+            tests_from = left.unwrap_or(&p["tests_carried_from"]).clone();
         }
         if check == "verdict" {
             would_meet = serde_json::from_value(p["would_meet"].clone()).unwrap_or_default();
@@ -1709,11 +1714,19 @@ pub(crate) fn run_diff(
     input.evidence_ref = Some(stored.hash);
     if let Some(from) = verdict::passing_tests(ledger, work)?
         && from != input.head
-        && no_code_since(&wt, &from, &input.head, globs, not_code, &[])
     {
-        input
-            .fields
-            .insert("tests_carried_from".into(), json!(from));
+        let jobs = found.as_ref().map_or(&[][..], |f| &f.ci_tests);
+        if no_code_since(&wt, &from, &input.head, globs, not_code, &[]) {
+            input
+                .fields
+                .insert("tests_carried_from".into(), json!(from));
+        } else if !jobs.is_empty() && !code.is_empty() {
+            let merged = merge_base(&wt, &base, &input.head)?;
+            if remerge(&wt, &from, &merged, &input.head)?.is_some_and(|diff| diff.is_empty()) {
+                let left = json!({"from": from, "jobs": jobs});
+                input.fields.insert("tests_left_to_ci".into(), left);
+            }
+        }
     }
     let declared = declares(Path::new("git"), &wt, "smoke", Instant::now() + RUN_TIMEOUT)?;
     if let Some(from) = verdict::passing_smoke(ledger, work, declared)?
