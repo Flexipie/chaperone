@@ -6,13 +6,17 @@ use std::ffi::OsString;
 use std::io::Write;
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::process::ExitStatusExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::time::Instant;
 
-use chaperone_core::ledger::Refusal;
-use chaperone_core::slot::{self, Entry, Held, LONG_WAIT, Queue};
+use chaperone_core::ledger::{Ledger, Refusal};
+use chaperone_core::slot::{self, Entry, Held, LONG_WAIT, Queue, Rule};
+use chaperone_core::work::WorkItem;
 use serde_json::{Value, json};
 
+use crate::cli::ActorArgs;
+use crate::hook;
 use crate::output::{CliError, Outcome};
 
 /// $CHAPERONE_SLOT_DIR, else chaperone/slots in the user data dir.
@@ -62,9 +66,30 @@ fn on(path: &OsString, program: &str) -> bool {
     })
 }
 
-/// `slot run`: the command in a slot, one at a time on `repo`, then this
-/// process exits with its code; inside a slot already, the command at once.
-pub fn run(command: &[String], repo: Option<String>) -> Result<Infallible, CliError> {
+const REPO: &str = "CHAPERONE_SLOT_REPO";
+
+/// For a smoke, which runs without its session's variables.
+pub fn repo_env(lane: &WorkItem) -> Option<(OsString, OsString)> {
+    Some((REPO.into(), lane.repo_slug.as_ref()?.into()))
+}
+
+fn own_lane(db: &Path) -> Option<WorkItem> {
+    let spawned = hook::spawned()?;
+    let ledger = Ledger::open_read_only(db).ok()?;
+    hook::lane_now(&ledger, &ActorArgs::default().resolve(), spawned)
+}
+
+fn record(db: &Path, lane: &WorkItem, wait_ms: u64, run_ms: u64) {
+    if std::env::var_os("DAISY_CLI_READONLY").is_some_and(|v| v == "1") {
+        return;
+    }
+    if let Ok(ledger) = Ledger::open(db) {
+        let actor = ActorArgs::default().resolve();
+        let _ = ledger.slot_ran(&actor, lane.id, wait_ms, run_ms);
+    }
+}
+
+pub fn run(db: &Path, command: &[String], repo: Option<String>) -> Result<Infallible, CliError> {
     let path = search_path();
     if !command[0].contains('/') && !on(&path, &command[0]) {
         return Err(Refusal::InvalidInput(format!(
@@ -78,19 +103,31 @@ pub fn run(command: &[String], repo: Option<String>) -> Result<Infallible, CliEr
     let held = match inherited() {
         Some(_) => None,
         None => {
-            let lane = std::env::var("DAISY_AGENT").unwrap_or_else(|_| "-".into());
+            let lane = own_lane(db);
+            let name = std::env::var("DAISY_AGENT").unwrap_or_else(|_| "-".into());
+            let of_lane = || lane.as_ref()?.repo_slug.clone();
+            let of_smoke = || std::env::var(REPO).ok();
+            let queued = Instant::now();
             let held = take(&Entry {
-                repo,
-                ..Entry::new(lane, command.join(" "))
+                repo: repo.or_else(of_lane).or_else(of_smoke),
+                rule: Some(Rule::Shares),
+                ..Entry::new(name, command.join(" "))
             })?;
             cmd.env("CHAPERONE_SLOT", held.n.to_string());
-            Some(held)
+            Some((held, lane, queued.elapsed()))
         }
     };
+    let started = Instant::now();
     let status = cmd
         .status()
         .map_err(|e| CliError::from(Refusal::InvalidInput(format!("{}: {e}", command[0]))))?;
-    drop(held);
+    let ran = started.elapsed();
+    if let Some((held, lane, waited)) = held {
+        drop(held);
+        if let Some(lane) = lane {
+            record(db, &lane, waited.as_millis() as u64, ran.as_millis() as u64);
+        }
+    }
     std::process::exit(
         status
             .code()
