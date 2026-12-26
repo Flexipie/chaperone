@@ -72,9 +72,13 @@ impl Others {
         db: &Path,
         machines: &Machines,
         on: Option<&str>,
+        after: bool,
         ask: impl Fn(View<'static>) -> Asked,
     ) -> Result<Others, CliError> {
-        let mut others = Others::read(ledger, db, true, ask)?;
+        let mut others = Others::read(ledger, db, true, &ask)?;
+        if after && others.all_lanes.1.is_none() {
+            others.all_lanes = ask(ALL_LANES).join();
+        }
         if machines.remote(on)?.is_some() {
             let open = ledger.lanes(&ledger.now()?, false, None)?;
             let mut lanes = lanes::rows(ledger, &open, None, &Value::Null)?;
@@ -193,8 +197,8 @@ pub fn run(
     let kept = |view: View<'static>| machines.ask(view, false);
     let mut held = Elsewhere::default();
     let unchecked = match &cmd {
-        QueueCmd::Add { key, .. } => {
-            let others = Others::for_add(ledger, db, machines, on, kept)?;
+        QueueCmd::Add { key, after, .. } => {
+            let others = Others::for_add(ledger, db, machines, on, !after.is_empty(), kept)?;
             held = others.held();
             Some(others.refuse_taken(on.unwrap_or(&machines.machine), key)?)
         }
@@ -230,7 +234,7 @@ pub fn run(
         if let Some(unchecked) = unchecked {
             done["unchecked"] = json!(unchecked);
             say_level(&mut done, on);
-            say_unseen(&mut done, on);
+            say_unseen(&mut done, &[], on);
             if done.get("no_text").is_none_or(|v| !v.is_null()) {
                 say_unread(&mut done, text_unread, on);
             }
@@ -286,7 +290,7 @@ pub fn run(
             let mut unseen = ledger.queue_unseen(after, &held)?;
             unseen.retain(|key| !key.contains('#'));
             added["unseen"] = json!(unseen);
-            say_unseen(&mut added, None);
+            say_unseen(&mut added, &held.unread, None);
             one(added)
         }
         QueueCmd::List { live } => {
@@ -522,15 +526,16 @@ fn say_level(added: &mut Value, on: Option<&str>) {
     added["will_not_start"] = json!(level.and_then(|l| l.holds(repo, on)));
 }
 
-fn say_unseen(added: &mut Value, on: Option<&str>) {
+fn say_unseen(added: &mut Value, unread: &[String], on: Option<&str>) {
     let item = added["payload"]["key"].as_str().unwrap_or_default();
     let here = on.unwrap_or("this machine");
+    let unread: String = unread.iter().map(|why| format!("; {why}")).collect();
     let unseen = added["unseen"].as_array().into_iter().flatten();
     let said: Vec<Value> = (unseen.filter_map(Value::as_str))
         .map(|key| {
             let how = unafter(item, key, on);
             json!(format!(
-                "after {key}: {here} has no lane of it, so {item} waits until one it can read is merged ({how})"
+                "after {key}: {here} knows no lane of it{unread}; {item} waits until one it can read is merged ({how})"
             ))
         })
         .collect();

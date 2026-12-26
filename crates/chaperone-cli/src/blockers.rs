@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::path::Path;
 use std::thread;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 use chaperone_core::child;
 use chaperone_core::ledger::Ledger;
@@ -14,7 +14,7 @@ use serde_json::{Value, json};
 
 use crate::cleanup::beside;
 use crate::inbox::span;
-use crate::machines::replace;
+use crate::machines::{now, replace};
 use crate::output::CliError;
 
 const FILE: &str = ".github";
@@ -132,9 +132,4 @@ fn read(key: &str) -> Result<(bool, String), String> {
     };
     let completed = v["state"] == "closed" && v["state_reason"] == "completed";
     Ok((merged || completed, is))
-}
-
-fn now() -> u64 {
-    let since = SystemTime::now().duration_since(UNIX_EPOCH);
-    since.unwrap_or_default().as_secs()
 }

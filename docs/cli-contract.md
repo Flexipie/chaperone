@@ -214,7 +214,8 @@ another reason, a pull request closed without a merge, or since how long GitHub 
 about again after 15 minutes at the earliest, a failed read by the next run, a completed one never. The answers are in
 `<ledger>.github`, which every other command and the UI only read; a key no queued item waits for leaves it. Answers that could
 not be kept are named in the run's `unchecked`. A tracker key is never asked about: `queue add` names each such `--after` key that
-the item's machine finds nowhere in `unseen`, and says it in `unchecked` with the command that drops the wait.
+the item's machine finds nowhere in `unseen`, and says it in `unchecked` with each machine not read and the command that drops the wait.
+In another machine's row that command has its `--machine`, so it works where it is read.
 
 `answer <machine>:<id>` and `queue --machine <name> <command>` (but `list`, which is a read) run on that machine alone, as this
 command's agent and session, for at most 60 s. Its refusal is passed through, the message starting with its name.

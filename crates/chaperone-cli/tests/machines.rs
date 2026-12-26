@@ -741,13 +741,58 @@ fn a_wait_the_other_machine_cannot_see_is_said_at_the_add() {
     };
     let said = add("CORE-2", "CORE-1");
     for part in [
-        "after CORE-1: server has no lane of it",
+        "after CORE-1: server knows no lane of it; CORE-2 waits",
         "`chaperone queue --machine server remove CORE-2 --after CORE-1`",
     ] {
         assert!(said.contains(part), "no {part}: {said}");
     }
     let seen = add("CORE-3", "CORE-2");
-    assert!(!seen.contains("has no lane"), "{seen}");
+    assert!(!seen.contains("knows no lane"), "{seen}");
+}
+
+#[test]
+fn the_command_for_an_item_there_works_from_here() {
+    let s = Setup::shared("");
+    let ledger = Ledger::open(&s.path("server/ledger.db")).unwrap();
+    let who = Actor {
+        agent: Some("owner".into()),
+        session: Some("owner".into()),
+    };
+    let auto = ledger.level_set(&who, "o/r", Level::Auto, "/x", None, false);
+    auto.unwrap().unwrap();
+    let add = ["queue", "add", "o/r#2", "--after=o/x#1", "--direct"];
+    s.on("server", &add);
+    let list = ["queue", "list", "--live", "--machine=server"];
+    let row = || s.on("laptop", &list)["data"]["items"][0].take();
+    let why = row()["waiting"].to_string();
+    let how = "`chaperone queue --machine server remove o/r#2 --after o/x#1`";
+    assert!(why.contains(how), "{why}");
+    let words: Vec<&str> = how.trim_matches('`').split(' ').skip(1).collect();
+    s.on("laptop", &words);
+    assert_eq!(row()["after"], json!([]));
+}
+
+#[test]
+fn a_wait_for_a_lane_done_long_ago_there_is_not_called_unknown() {
+    let s = Setup::shared("");
+    let lane = "UPDATE lanes SET source_id = 'CORE-1', source = 'linear', status = 'done',
+        updated_at = '2026-01-01T00:00:00.000Z'";
+    s.sql("server", lane);
+    let add = |key: &str| {
+        let add = ["queue", "add", key, "--repo=o/r", "--title=t"];
+        let added = s.on(
+            "laptop",
+            &[&add[..], &["--after=CORE-1", "--dry-run"]].concat(),
+        );
+        added["data"]["unchecked"].to_string()
+    };
+    std::fs::write(s.path("hang"), "").unwrap();
+    let never = add("CORE-2");
+    let unread = "this machine knows no lane of it; server not read: never read; CORE-2 waits";
+    assert!(never.contains(unread), "{never}");
+    std::fs::remove_file(s.path("hang")).unwrap();
+    s.on("laptop", &["lanes", "--all", "--live"]);
+    assert!(!add("CORE-3").contains("knows no lane"));
 }
 
 #[test]
