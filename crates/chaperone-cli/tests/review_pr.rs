@@ -5,21 +5,10 @@ mod common;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+use common::git;
 use serde_json::{Value, json};
 
 const BIN: &str = env!("CARGO_BIN_EXE_chaperone");
-
-fn git(wt: &Path, args: &[&str]) -> String {
-    let out = Command::new("git")
-        .arg("-C")
-        .arg(wt)
-        .args(["-c", "user.name=t", "-c", "user.email=t@t"])
-        .args(args)
-        .output()
-        .unwrap();
-    assert!(out.status.success(), "git {args:?}: {out:?}");
-    String::from_utf8(out.stdout).unwrap().trim().to_string()
-}
 
 fn commit(wt: &Path, file: &str) -> String {
     std::fs::write(wt.join(file), "fn f() {}\n").unwrap();
