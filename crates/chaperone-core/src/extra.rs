@@ -25,7 +25,7 @@ const CHECK_SECS: i64 = 300;
 pub const CHECK: &str = "extra_check";
 /// The pipeline's check that reviews when no extra reviewer answered (#715).
 pub const SECOND: &str = "second_review";
-const STAND_IN: &str = "claude";
+pub(crate) const STAND_IN: &str = "claude";
 const CHECKED_PER_REVIEWER: usize = 5;
 const OUT_BYTES: usize = 16 * 1024 * 1024;
 const REPO: &str = "/repo";
@@ -171,20 +171,48 @@ pub fn silent(ledger: &Ledger, repo: &str) -> Result<Vec<Silent>, LedgerError> {
     Ok(out)
 }
 
-const WAIVED: &str = "lane_id = ?1 AND kind = 'check.finished'
-    AND json_extract(payload_json, '$.check') = 'second_review_waiver'";
+/// On a review that showed the whole change, not only the diff since the last.
+const WHOLE: &str = "json_extract(payload_json, '$.reviewed_since') IS NULL";
 
-/// Whether a second model answered lane `work`'s newest whole review, or that was waived since. A
-/// recheck's rows do not count: they saw the fix alone.
+/// Lane `work`'s newest whole review (0 for none) and the `extra` rows of those that were shown
+/// the whole change since: its own, and the [`stand_in`]'s on a later review.
+fn whole(conn: &Connection, work: i64) -> Result<(i64, Vec<Value>), LedgerError> {
+    let sql = format!("SELECT coalesce(max(id), 0) FROM events WHERE {FRESH} AND {WHOLE}");
+    let id: i64 = conn.query_row(&sql, [work], |r| r.get(0))?;
+    let mut stmt = conn.prepare(
+        "SELECT row.value FROM events, json_each(payload_json, '$.extra') AS row
+          WHERE lane_id = ?1 AND kind = 'check.finished'
+            AND json_extract(payload_json, '$.check') = 'review'
+            AND json_extract(payload_json, '$.producer.kind') = 'harness'
+            AND json_extract(payload_json, '$.complete') = 1
+            AND (events.id = ?2 OR events.id > ?2 AND row.value->>'$.reviewer' = ?3)
+          ORDER BY events.id",
+    )?;
+    let rows = stmt.query_map(params![work, id, STAND_IN], |r| r.get::<_, String>(0))?;
+    let mut out = Vec::new();
+    for row in rows {
+        out.push(serde_json::from_str(&row?).map_err(io::Error::other)?);
+    }
+    Ok((id, out))
+}
+
+fn waived(
+    conn: &Connection,
+    work: i64,
+    since: i64,
+) -> Result<Option<(String, String)>, LedgerError> {
+    let sql = "SELECT coalesce(actor_agent, 'unknown'), payload_json->>'$.note' FROM events
+          WHERE lane_id = ?1 AND kind = 'check.finished' AND id > ?2
+            AND json_extract(payload_json, '$.check') = 'second_review_waiver'
+          ORDER BY id DESC LIMIT 1";
+    let row = |r: &rusqlite::Row<'_>| Ok((r.get(0)?, r.get(1)?));
+    Ok(conn.query_row(sql, [work, since], row).optional()?)
+}
+
+/// Whether a second model that saw the whole change of lane `work` answered, or that was waived.
 pub(crate) fn settled(conn: &Connection, work: i64) -> Result<bool, LedgerError> {
-    let sql = format!(
-        "WITH newest AS (SELECT id, payload_json FROM events WHERE {FRESH} ORDER BY id DESC LIMIT 1)
-         SELECT EXISTS (SELECT 1 FROM newest, json_each(newest.payload_json, '$.extra') AS row
-                         WHERE row.value->>'$.ran' = 1)
-             OR EXISTS (SELECT 1 FROM events WHERE {WAIVED}
-                         AND id > (SELECT id FROM newest))"
-    );
-    Ok(conn.query_row(&sql, [work], |r| r.get(0))?)
+    let (id, rows) = whole(conn, work)?;
+    Ok(rows.iter().any(|row| row["ran"] == true) || waived(conn, work, id)?.is_some())
 }
 
 /// What the PR body and the merge page say, never in a tool's own words.
@@ -194,21 +222,13 @@ pub struct Second {
 }
 
 pub fn second(ledger: &Ledger, work: i64) -> Result<Second, LedgerError> {
-    let newest = format!(
-        "SELECT id, json_extract(payload_json, '$.extra') FROM events
-          WHERE {FRESH} ORDER BY id DESC LIMIT 1"
-    );
-    let row = |r: &rusqlite::Row<'_>| Ok((r.get(0)?, r.get(1)?));
-    let newest: Option<(i64, Option<String>)> =
-        ledger.conn().query_row(&newest, [work], row).optional()?;
-    let Some((id, rows)) = newest else {
+    let (id, rows) = whole(ledger.conn(), work)?;
+    if id == 0 && rows.is_empty() {
         return Ok(Second {
             answered: false,
             said: "none, as no whole review ran".into(),
         });
-    };
-    let rows: Vec<Value> =
-        serde_json::from_str(rows.as_deref().unwrap_or("[]")).map_err(io::Error::other)?;
+    }
     let (mut by, mut silent) = (Vec::new(), Vec::new());
     for row in &rows {
         let name = row["reviewer"].as_str().unwrap_or_default();
@@ -231,13 +251,7 @@ pub fn second(ledger: &Ledger, work: i64) -> Result<Second, LedgerError> {
         said.push("no second reviewer is set up".into());
     }
     said.append(&mut silent);
-    let waived = format!(
-        "SELECT coalesce(actor_agent, 'unknown'), payload_json->>'$.note' FROM events
-          WHERE {WAIVED} AND id > ?2 ORDER BY id DESC LIMIT 1"
-    );
-    let waived: Option<(String, String)> = (ledger.conn())
-        .query_row(&waived, [work, id], |r| Ok((r.get(0)?, r.get(1)?)))
-        .optional()?;
+    let waived = waived(ledger.conn(), work, id)?;
     if let Some((who, why)) = waived.filter(|_| !answered) {
         said.push(format!("{who} decided to go on without one: {why}"));
     }
@@ -494,7 +508,7 @@ fn findings(by: &str, answer: Value) -> Result<Vec<Finding>, String> {
     Ok(found)
 }
 
-/// The pipeline's own [`SECOND`] session on what the extra reviewers were given, as a row of theirs.
+/// The pipeline's own [`SECOND`] session on the whole change, as a row of the extra reviewers'.
 pub fn stand_in(
     p: &Planned<'_>,
     claude: &Agent,

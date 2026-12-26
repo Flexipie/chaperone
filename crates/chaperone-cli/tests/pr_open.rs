@@ -213,7 +213,7 @@ fn pr_open_says_which_model_gave_the_second_review() {
     let body = review(json!([neon]));
     let line = "\n- Second review: by gemini-4-neon-high (agy)\n";
     assert!(body.contains(line), "{body}");
-    let body = review(Value::Null);
+    let body = review(json!([]));
     let line = "\n- Second review: none; no second reviewer is set up\n";
     assert!(body.contains(line), "{body}");
     let body = review(json!([

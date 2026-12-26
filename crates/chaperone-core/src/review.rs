@@ -26,7 +26,7 @@ use crate::checks::{
     BODY_CHARS, COMPLETE_REVIEWS, FindingMove, NON_BLOCKING_SEVERITIES, NOTE_CHARS, Recorded,
     RunInput, line_break,
 };
-use crate::extra::{CHECK, LIMIT, Reviewer, SECOND, beside, confirm, stand_in};
+use crate::extra::{CHECK, LIMIT, Reviewer, SECOND, STAND_IN, beside, confirm, settled, stand_in};
 use crate::git::ChangedFile;
 use crate::ledger::{
     Actor, Checked, Evidence, Finding, Findings, Ledger, LedgerError, Payload, Refusal,
@@ -1273,7 +1273,9 @@ fn outside_fix(found: &mut [Finding], facts: &Facts, own_lines: bool) {
     if own_lines {
         fix.extend(added_lines(&facts.diff));
     }
-    for f in found {
+    // The stand-in reviews the whole change, on a recheck too.
+    let of_fix = |f: &&mut Finding| f.rest.get("lens") != Some(&json!(STAND_IN));
+    for f in found.iter_mut().filter(of_fix) {
         let at = f.path.clone().zip(f.rest["line"].as_u64());
         let quiet = NON_BLOCKING_SEVERITIES.contains(&f.severity.as_str());
         if !quiet && !at.is_some_and(|at| fix.contains(&at)) {
@@ -2378,9 +2380,19 @@ fn checked(
     if !review.answered() {
         return Ok(Ok(()));
     }
-    let fresh = input.fields.contains_key("round");
-    let silent = fresh && extra.iter().all(|row| row["ran"] != true);
-    if let Some(second) = plan.second.as_ref().filter(|_| silent) {
+    let mut facts = facts;
+    // Never what the main review found before.
+    let whole = Facts {
+        since: None,
+        earlier: String::new(),
+        ..facts.clone()
+    };
+    let answered = match input.fields.contains_key("round") && facts.since.is_none() {
+        true => extra.iter().any(|row| row["ran"] == true),
+        false => settled(ledger.conn(), input.work)?,
+    };
+    if let Some(second) = plan.second.as_ref().filter(|_| !answered) {
+        facts = &whole;
         let (session, row) = stand_in(second, claude, dir, facts, store)?;
         if let Err(r) = usage(ledger, actor, input.work, "review", &session)? {
             return Ok(Err(r));

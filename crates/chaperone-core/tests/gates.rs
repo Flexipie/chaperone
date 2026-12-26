@@ -548,4 +548,12 @@ fn a_high_risk_change_needs_a_second_model_or_a_decision() {
     assert_eq!(lane.ready(OTHER), past);
     review(&lane, HEAD, fresh(2, false));
     assert_eq!(lane.ready(HEAD), second, "a newer whole review");
+    let mut since = fresh(3, true);
+    since["reviewed_since"] = json!(HEAD);
+    review(&lane, OTHER, since);
+    assert_eq!(lane.ready(OTHER), second, "it saw the diff since the last");
+    let recheck = json!({"complete": true, "rechecked_from": first,
+        "extra": [{"reviewer": "claude", "ran": true}]});
+    review(&lane, HEAD, recheck);
+    assert_eq!(lane.ready(HEAD), past, "the stand-in saw the whole change");
 }

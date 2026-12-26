@@ -4799,6 +4799,38 @@ fn a_high_risk_change_nobody_answered_on_waits_for_the_owner() {
 }
 
 #[test]
+fn a_fix_that_makes_the_change_high_risk_gets_the_whole_change_reviewed() {
+    let runs = lean("no", risk("main found it"), json!([]));
+    let (lane, home) = extra_lane(&runs, "[risk]\nhigh = [\"new.rs\"]\n");
+    verify_listed(&lane, &home, "");
+    assert_eq!(lane.prompts(SECOND).len(), 0, "medium");
+    let r = titled(&lane, "main found it");
+    git(&lane.wt, &["add", "new.rs"], &[("new.rs", b"x\n")]);
+    git(&lane.wt, &["commit", "-qm", "fix"], &[]);
+    lane.smoke();
+    let lost = json!([{"severity": "risk", "title": "lost", "body": "b", "path": "lib.rs",
+        "line": null, "yes_is_bug": false}]);
+    let key = found_key("claude", "lib.rs", "lost");
+    let runs = checking(seconded(runs, lost), &[(&*key, "verified", None)]);
+    recheck_raising(&lane, &runs, &[(&r, "fixed")], json!([]), "yes");
+    let out = verify_listed(&lane, &home, "");
+    let asked = lane.prompts(SECOND);
+    assert_eq!(asked.len(), 1);
+    assert!(asked[0].contains("\n+b\n") && asked[0].contains("\n+x\n"));
+    assert!(!asked[0].contains("main found it"), "{}", asked[0]);
+    let stopped = &out["stopped"]["findings"][0];
+    assert_eq!(
+        (&stopped["title"], &stopped["severity"]),
+        (&json!("lost"), &json!("risk"))
+    );
+    let page = merge_page(&lane);
+    assert!(
+        page.contains("second review: by claude-sonnet-5-6 (claude)"),
+        "{page}"
+    );
+}
+
+#[test]
 fn a_missing_second_review_is_shown_and_holds_no_other_change() {
     let (lane, home) = extra_lane(&clean(), "");
     assert_eq!(verify_listed(&lane, &home, "")["stopped"], Value::Null);
