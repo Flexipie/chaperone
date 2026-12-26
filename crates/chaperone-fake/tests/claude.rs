@@ -41,6 +41,7 @@ fn probe(dir: &Path, script: Option<Value>) -> Result<Agent, RunError> {
         "CHAPERONE_WORK",
         "CLAUDECODE",
         "CLAUDE_CODE_MESSAGING_TOKEN",
+        "CODEX_HOME",
         "CODEX_THREAD_ID",
         "HERDR_PANE_ID",
     ];

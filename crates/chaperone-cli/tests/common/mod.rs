@@ -9,8 +9,6 @@ use std::sync::LazyLock;
 #[allow(unused_imports)]
 pub use program::{boxed_program, program};
 
-/// Restamps lane `id` in the ledger at `db` with `pipeline`, as a lane
-/// claimed while it was the default.
 /// A retired pipeline this binary no longer carries gets a made-up hash.
 #[allow(dead_code)]
 pub fn restamp(db: &Path, id: i64, pipeline: &str) {

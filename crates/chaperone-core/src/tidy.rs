@@ -22,14 +22,11 @@ const DOCS: &str = "tidy_docs";
 /// What is added after the last pass is the owner's to read.
 pub const PASSES: &str = "tidy_passes";
 
-pub fn plan(pipeline: &Pipeline) -> Result<Option<[Planned<'_>; 2]>, String> {
-    if !pipeline.checks.contains_key(COMMENTS) {
-        return Ok(None);
-    }
-    Ok(Some([
+pub fn plan(pipeline: &Pipeline) -> Result<[Planned<'_>; 2], String> {
+    Ok([
         review::planned(pipeline, COMMENTS, COMMENTS)?,
         review::planned(pipeline, DOCS, DOCS)?,
-    ]))
+    ])
 }
 
 #[derive(Default)]
