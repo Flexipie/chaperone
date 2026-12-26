@@ -4864,6 +4864,16 @@ fn an_answer_from_before_the_change_was_high_risk_does_not_count() {
     let lost = json!([{"severity": "risk", "title": "lost", "body": "b", "path": "lib.rs",
         "line": null, "yes_is_bug": false}]);
     let key = found_key("claude", "lib.rs", "lost");
+    let (before, after) = match boxes() {
+        true => (
+            "by cursor-agent",
+            "cursor-agent answered before the change was high risk",
+        ),
+        false => (
+            "none; cursor-agent did not answer",
+            "cursor-agent did not answer",
+        ),
+    };
     for ruled in ["refuted", "verified"] {
         let runs = checking(seconded(clean(), lost.clone()), &[(&*key, ruled, None)]);
         let (lane, home) = extra_lane(&runs, "[risk]\nhigh = [\"new.rs\"]\n");
@@ -4872,7 +4882,8 @@ fn an_answer_from_before_the_change_was_high_risk_does_not_count() {
         common::boxed_program(&lane.dir.path().join("bin/cursor-agent"), &answers);
         let out = verify_listed(&lane, &home, "cursor-agent");
         assert_eq!(out["stopped"], Value::Null, "{out}");
-        assert!(merge_page(&lane).contains("second review: by cursor-agent"));
+        let page = merge_page(&lane);
+        assert!(page.contains(&format!("second review: {before}")), "{page}");
 
         git(&lane.wt, &["add", "new.rs"], &[("new.rs", b"x\n")]);
         git(&lane.wt, &["commit", "-qm", "more"], &[]);
@@ -4884,9 +4895,8 @@ fn an_answer_from_before_the_change_was_high_risk_does_not_count() {
         let mains = lane.prompts("# Review and merge verdict").len();
         assert_eq!((mains, lane.prompts("# Recheck the fix").len()), (1, 0));
         let page = merge_page(&lane);
-        let said = "second review: by claude-sonnet-5-6 (claude); cursor-agent answered before \
-                    the change was high risk";
-        assert!(page.contains(said), "{page}");
+        let said = format!("second review: by claude-sonnet-5-6 (claude); {after}");
+        assert!(page.contains(&said), "{page}");
         if ruled == "verified" {
             assert_eq!(out["stopped"]["findings"][0]["title"], "lost", "{out}");
             continue;
