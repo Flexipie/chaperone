@@ -9,7 +9,7 @@ use std::path::Path;
 
 use chaperone_core::ledger::{Applied, EventKind, Ledger, Mutation, Payload, Refusal};
 use chaperone_core::runner::Run;
-use chaperone_core::usage::Roots;
+use chaperone_core::usage::{Roots, context};
 use chaperone_core::work::{ClaimInput, CreateInput};
 use common::{actor, count, read_only};
 use serde_json::{Map, Value, json};
@@ -481,4 +481,17 @@ fn a_harness_session_is_one_row() {
         ),
         (&json!(2), &json!(14), &json!(169))
     );
+}
+
+#[test]
+fn claude_codes_own_messages_do_not_count_as_context() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("s.jsonl");
+    let mut own = assistant("msg_own", u(0, 0, 0, 0), Some("stop_sequence"));
+    own["message"]["model"] = json!("<synthetic>");
+    write_lines(&path, &[own.clone(), own.clone()]);
+    assert_eq!(context(&path).unwrap(), None);
+    let real = assistant("msg_a", u(2, 100, 10, 50), Some("end_turn"));
+    write_lines(&path, &[real, own.clone(), own]);
+    assert_eq!(context(&path).unwrap(), Some(162));
 }

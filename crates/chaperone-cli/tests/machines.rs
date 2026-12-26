@@ -67,8 +67,11 @@ impl Setup {
 
     fn script(&self, name: &str, body: &str) {
         let path = self.path(name);
-        std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
-        std::fs::set_permissions(&path, PermissionsExt::from_mode(0o755)).unwrap();
+        // A command in the background may be starting the old script: "Text file busy".
+        let new = path.with_extension("new");
+        std::fs::write(&new, format!("#!/bin/sh\n{body}\n")).unwrap();
+        std::fs::set_permissions(&new, PermissionsExt::from_mode(0o755)).unwrap();
+        std::fs::rename(&new, &path).unwrap();
     }
 
     fn config(&self, machine: &str, text: &str) {

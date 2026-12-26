@@ -1789,7 +1789,7 @@ Claude Code's settings. They print `{dir, plugin, version, ran}` (`uninstall` wi
 `chaperone-hook.sh`, which is silent without `$CHAPERONE_WORK` or `$CHAPERONE_ORCHESTRATOR`, without `chaperone` on `PATH` and
 when the binary fails, so it is what keeps a hook silent). With `$CHAPERONE_ORCHESTRATOR` (a repo; the
 session `orchestrate` started) only five events do anything: `tool-batch` (Room, above), `pre-bash` denies `gh pr merge`, `prompt` records when the owner typed, and `stop` and `stop-failure`, when
-the transcript's newest message leaves more than `max_context` tokens in context, may ask for a summary or end the session's lease ("Handing its chat over", above), then, unless it asked, start `wake-orchestrator` (above, "Waking by itself"). Else the lane is the open lane the hook's
+the transcript's newest answer (not Claude Code's own `<synthetic>` messages, as after an API error) leaves more than `max_context` tokens in context, may ask for a summary or end the session's lease ("Handing its chat over", above), then, unless it asked, start `wake-orchestrator` (above, "Waking by itself"). Else the lane is the open lane the hook's
 agent and session hold that they claimed last, else `$CHAPERONE_WORK` (the item the session
 started on, #387); when `$CHAPERONE_WORK` is not a number, or the lane is unknown, done, cancelled or on a pipeline before schema 2 (v20),
 it prints nothing (but `stop` on a done lane, below, and the `continue: false` of `tool-batch` and `prompt` on a full login, whatever the lane's state) and exits 0, as on most errors. It prints the hook's own JSON, not an envelope,
