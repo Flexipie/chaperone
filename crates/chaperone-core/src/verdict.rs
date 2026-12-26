@@ -366,7 +366,17 @@ pub fn from_review(
     input.check = EVENT_CHECK.into();
     input.profile = Some(pipeline.hash.clone());
     let review = harness.read["review"].as_i64().unwrap_or_default();
-    let key = format!("{}:{review}:{}", ledger.run_key(&input)?, harness.sha256);
+    let mut key = format!("{}:{review}:{}", ledger.run_key(&input)?, harness.sha256);
+    let lists_cuts = crate::cases::send_backs(pipeline) == 0;
+    let waived: i64 = ledger.conn().query_row(
+        "SELECT count(*) FROM findings
+          WHERE lane_id = ?1 AND status = 'waived' AND title LIKE 'cut:%'",
+        [input.work],
+        |r| r.get(0),
+    )?;
+    if lists_cuts && waived > 0 {
+        key += &format!(":cuts{waived}");
+    }
     if let Some(stored) = ledger.run_replay(&key)? {
         return Ok(Ok(stored));
     }
@@ -404,8 +414,6 @@ pub fn from_review(
         .iter()
         .find_map(|k| p.rest.get(*k).and_then(Value::as_i64))
         .unwrap_or(review);
-    let meets = said["would_meet"].as_array().is_some_and(|m| !m.is_empty());
-    let lists_cuts = crate::cases::send_backs(pipeline) == 0 && !meets;
     if said["decision"] == "no"
         && !p.rest.contains_key(review::NO_STANDS)
         && harness.shown["blocking_findings"] == json!([])
@@ -451,8 +459,8 @@ fn prefix_why(said: &mut Value, prefix: &str) {
 
 /// Each blocking finding of review `id` on lane `work` as `"<title>"
 /// <status>` (a waiver with its kind), when there is one and each is
-/// waived (not `accepted`), refuted or fixed; else none. With `lists_cuts` a `cut:` one the
-/// harness made an `improvement` counts as settled too.
+/// waived (not `accepted`), refuted or fixed; else none. With `lists_cuts`, when no other
+/// finding blocked, the same of each `cut:` one the harness made an `improvement`.
 fn settled(
     ledger: &Ledger,
     work: i64,
@@ -477,19 +485,25 @@ fn settled(
             r.get::<_, Option<String>>(2)?,
         ))
     })?;
-    let mut settled = Vec::new();
+    let (mut settled, mut blocked, mut open_cut) = (Vec::new(), false, false);
     for row in rows {
-        let item = match row? {
+        let row = row?;
+        let cut = lists_cuts && row.0.starts_with("cut:");
+        blocked |= !cut;
+        let item = match row {
             (t, s, Some(kind)) if s == "waived" && kind != "accepted" => {
                 format!("{t:?} waived ({kind})")
             }
             (t, s, _) if s == "refuted" || s == "fixed" => format!("{t:?} {s}"),
-            (t, ..) if lists_cuts && t.starts_with("cut:") => format!("{t:?} listed, as size"),
+            _ if cut => {
+                open_cut = true;
+                continue;
+            }
             _ => return Ok(None),
         };
         settled.push(item);
     }
-    Ok((!settled.is_empty()).then_some(settled))
+    Ok((!settled.is_empty() && (blocked || !open_cut)).then_some(settled))
 }
 
 #[cfg(test)]

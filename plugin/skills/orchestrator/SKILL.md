@@ -78,6 +78,9 @@ newest is last), `chaperone spec get --key <key>`, the issue, the code. `<why>` 
   - A finding still blocks, and the fix for it is on a commit nobody judged (`verify` says so) or is
     one small commit away: once per lane, `chaperone check waive recheck --work <id> --reason "<why one
     more settles it>"`, then `decide` with `--tell` to verify (after the fix). Another is the owner's.
+  - The review said no over size alone (its why, with only `cut:` findings) on a lane after `lean7`, and the issue or
+    the owner asked for the parts that make it large: `chaperone finding waive <event> <key> --kind scope --reason
+    "<where they asked for it>"` on each, then `chaperone check run verdict --work <id>`. Else it is the owner's.
   - The owner tells you here to merge one that is theirs: `chaperone approve --work <id> --head <the full sha handed off> --said "<their
     words>"`, then judge it as yours to merge. Where the repo's profile leaves every merge to the owner it is refused: `chaperone merge --work <id> --said "<their words>"`.
   - The owner's to merge, or theirs to weigh: `chaperone decide <id> --why "<what they should know>"`.

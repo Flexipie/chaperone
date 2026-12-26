@@ -751,23 +751,27 @@ fn size_and_cases_are_listed_and_stop_nothing_on_lean8() {
     assert_eq!(stored, (&json!("improvement"), &json!("risk")));
     let missing = json!(["gone (run): no case line in the smoke"]);
     assert_eq!(step(&out, "cases")["to_owner"], missing);
-    let waive = ["check", "waive", "size", "--work", "1", "--reason", "r"];
-    let (code, err) = lane.run("lane", &waive);
+    let size = ["check", "waive", "size", "--work", "1", "--reason", "r"];
+    let (code, err) = lane.run("lane", &size);
     let why = err["message"].as_str().unwrap();
     assert!(code == 1 && why.contains("nothing to waive"), "{err}");
     let (code, err) = lane.handoff();
     assert_eq!(code, 0, "{err}");
     assert_eq!(lane.last_handoff()["brief"]["check_by_hand"], missing);
 
-    let (lane, out) = over(risk("cut: the helper"), "no");
-    assert_eq!(out["stopped"], Value::Null, "{out}");
-    let verdict = newest(&lane, "merge_verdict");
-    assert_eq!(verdict["decision"], "yes");
-    let why = verdict["why"].as_str().unwrap();
-    assert!(
-        why.contains("The review said no") && why.contains("listed, as size"),
-        "{why}"
-    );
+    let (lane, out) = over(risks(&["cut: the helper", "cut: the flag"]), "no");
+    let why = out["stopped"]["why"].as_str().unwrap();
+    assert!(why.contains("open the PR and hand off ready"), "{why}");
+    assert_eq!(lane.handoff().0, 0);
+    let decision = || {
+        lane.verify();
+        newest(&lane, "merge_verdict")["decision"].clone()
+    };
+    assert_eq!(decision(), "no");
+    waive(&lane, &titled(&lane, "cut: the helper"), "scope");
+    assert_eq!(decision(), "no");
+    waive(&lane, &titled(&lane, "cut: the flag"), "scope");
+    assert_eq!(decision(), "yes");
 
     let (_, out) = over(risks(&["cut: the helper", "loses a row"]), "no");
     let why = out["stopped"]["why"].as_str().unwrap();
