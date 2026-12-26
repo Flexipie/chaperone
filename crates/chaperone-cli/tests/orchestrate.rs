@@ -36,6 +36,7 @@ case "$1 $2" in
   if [ -e "$H/no-panes" ]; then echo '{"result":{}}'; exit; fi
   sed -E 's/^([^:]+)(:[^ ]+) (.*)$/{"pane_id":"\1\2","workspace_id":"\1","label":"\3"}/; s/"-"}/null}/' \
     "$H/panes" | paste -sd, - | sed 's/.*/{"result":{"panes":[&]}}/' ;;
+"pane process-info") cat "$H/group" ;;
 "pane rename") [ -e "$H/no-mark" ] && exit 1; sed -i.bak "s,^$3 .*,$3 $4," "$H/panes" ;;
 "pane close")
   sed -i.bak "/^$3 /d" "$H/panes"
@@ -330,6 +331,22 @@ impl Setup {
         let file = File::open(self.path(name)).unwrap();
         file.lock().unwrap();
         file
+    }
+
+    fn runs(&self, more: &str) {
+        self.set("agents", &LANE.replace('}', r#","pane_id":"w1:p2"}"#));
+        self.set(
+            "group",
+            r#"{"result":{"process_info":{"foreground_processes":[{"name":"claude","pid":11}]}}}"#,
+        );
+        self.set(
+            "table",
+            &format!("11 10 501 11 pts/1 50:00 claude\n12 11 501 11 pts/1 49:00 bun mcp\n{more}"),
+        );
+        common::program(self.path("ps"), "cat \"$H/table\"");
+        let sql = "UPDATE lanes SET worktree_path = ?1";
+        let wt = self.path("checkout");
+        self.db().execute(sql, [wt.to_str().unwrap()]).unwrap();
     }
 
     fn nudge(&self) -> Value {
@@ -763,7 +780,8 @@ fn a_question_with_a_command_is_the_owners_while_an_orchestrator_runs() {
 fn a_choice_is_listed_and_overruled_once_and_its_lane_is_told() {
     let s = Setup::new(1);
     s.on();
-    let asked = s.ask("1", "owner", "product");
+    let mut asked = String::new();
+    s.passes(1, || asked = s.ask("1", "owner", "product"));
     let who = s.holder();
     let answer = ["answer", &asked, "Cut it.", "--why", "nobody uses it"];
     let id = s.ok(&who, &answer)["event_id"].to_string();
@@ -794,8 +812,10 @@ fn a_choice_is_listed_and_overruled_once_and_its_lane_is_told() {
     assert_eq!(s.events("%"), events, "a refusal writes nothing");
 
     let done = s.ok("owner", &["overrule", &id, "Keep it."]);
+    s.reach(Setup::wakes, 2);
+    s.lock().lock().unwrap();
     assert_eq!(done["told"], true, "{done}");
-    let told = s.lines("prompts").pop().unwrap();
+    let told = s.lines("prompts").join("\n");
     assert!(told.contains("from the owner: Keep it."), "{told}");
     assert!(told.contains("overruled: Cut it."), "{told}");
     assert_eq!(
@@ -2937,6 +2957,76 @@ fn a_quiet_lane_is_prompted_once() {
     assert!(row["quiet_since"].is_string(), "{row}");
 }
 
+const COMMAND: &str = "20 11 501 20 ? 31:02 /bin/bash -c source /h/.claude/shell-snapshots/s.sh \
+     && eval 'cargo test' < /dev/null && pwd -P";
+
+#[test]
+fn a_lane_with_nothing_running_is_prompted_after_10_minutes_and_once() {
+    let s = Setup::new(1);
+    s.ok("lane", &["work", "heartbeat", "1"]);
+    s.runs("");
+    s.silent(9);
+    assert_eq!(s.nudge(), json!([]));
+    s.silent(1);
+    let did = s.nudge();
+    assert_eq!(did[0]["did"], "prompted", "{did}");
+    let why = did[0]["why"].as_str().unwrap();
+    assert!(why.contains("nothing it started still runs"), "{why}");
+    let told = s.nudges().concat();
+    assert!(told.contains("nothing for 10 minutes"), "{told}");
+    assert!(
+        told.contains("Nothing you started is still running"),
+        "{told}"
+    );
+    s.silent(20);
+    assert_eq!(
+        s.nudge(),
+        json!([]),
+        "the 30 minutes start no second prompt"
+    );
+    s.silent(9);
+    assert!(!s.inbox().contains("quiet"), "{}", s.inbox());
+    s.silent(1);
+    assert!(s.inbox().contains("quiet  o/r#1"), "{}", s.inbox());
+    assert_eq!(s.nudges().len(), 1);
+}
+
+#[test]
+fn a_lane_whose_command_runs_or_may_run_keeps_30_minutes() {
+    type Breaks = fn(&Setup);
+    let cases: [(&str, Breaks, &str); 6] = [
+        ("a command", |_| (), "has run for 31m: `cargo test`"),
+        (
+            "herdr's pane is not read",
+            |s| s.unset("group"),
+            "If you wait for",
+        ),
+        ("ps fails", |s| s.unset("table"), "If you wait for"),
+        ("another agent", |s| s.set("group", "{}"), "If you wait for"),
+        ("no pane", |s| s.set("agents", LANE), "If you wait for"),
+        (
+            "no worktree",
+            |s| {
+                let sql = "UPDATE lanes SET worktree_path = NULL";
+                s.db().execute(sql, []).unwrap();
+            },
+            "If you wait for",
+        ),
+    ];
+    for (what, breaks, says) in cases {
+        let s = Setup::new(1);
+        s.ok("lane", &["work", "heartbeat", "1"]);
+        s.runs(if what == "a command" { COMMAND } else { "" });
+        breaks(&s);
+        s.silent(29);
+        assert_eq!(s.nudge(), json!([]), "{what}");
+        s.silent(1);
+        assert_eq!(s.nudge()[0]["did"], "prompted", "{what}");
+        let told = s.nudges().concat();
+        assert!(told.contains(says), "{what}: {told}");
+    }
+}
+
 #[test]
 fn a_lane_that_only_answers_its_prompt_is_the_owners_and_one_that_goes_on_is_not() {
     let s = Setup::new(1);
@@ -3056,6 +3146,7 @@ fn a_lane_that_waits_for_something_is_not_quiet() {
     for (what, set) in waits {
         let s = Setup::new(1);
         s.ok("lane", &["work", "heartbeat", "1"]);
+        s.runs("");
         let _held = set(&s);
         s.silent(31);
         s.nudge();
