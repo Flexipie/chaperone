@@ -1,5 +1,5 @@
-# lean6 (2026-12-23, #483) goes once no lane is on it: new claims get lean7 (#649). lean2 to lean5, which it grew from, are gone since
-# #648 (their files are in git at 8ca0d3c). Edited in place: the stamped hash records what a lane
+# lean6 (2026-12-23, #483) goes once no lane is on it: new claims get lean7 (#649).
+# Edited in place: the stamped hash records what a lane
 # ran. A change to compare in `stats` gets a new id, as `stats` groups lanes by id. Why its rules
 # are there:
 # - No plan check session: its 358 accepted findings left no traceable code change. The lane writes

@@ -691,7 +691,6 @@ fn run_tidy(
     Ok(Some(recorded))
 }
 
-/// A smoke skip stands for its own commit only, so the harness's commit needs its own.
 fn keep_skip(
     ledger: &Ledger,
     work: i64,
@@ -720,7 +719,6 @@ fn keep_skip(
     Ok(())
 }
 
-/// None on a merge: one of the base alone counts as no round, and a commit on top would make it one.
 fn commit_cuts(
     wt: &Path,
     item: &WorkItem,

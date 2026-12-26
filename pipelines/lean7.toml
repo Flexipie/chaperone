@@ -1,5 +1,5 @@
-# lean7 (#649) is lean6, whose reasons are in lean6.toml, but tidy holds no lane: with no `tidy_passes`
-# limit the harness commits the cuts before the review, which rules on what it cannot prove.
+# With no `tidy_passes` limit the harness commits tidy's cuts before the review, which rules on what it
+# cannot prove. Why the other rules are there: lean6.toml.
 
 schema = 2
 id = "lean7"
@@ -151,7 +151,6 @@ id = "smoke_claimed"
 fn = "eq"
 args = { field = "smoke.claimed", value = true }
 
-# A harness smoke that failed is not outvoted by a claim.
 [[gate]]
 id = "smoke_claim_only"
 fn = "all"

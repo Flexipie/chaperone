@@ -1,4 +1,4 @@
-//! The harness cuts the comments, or on a pipeline with [`PASSES`] holds the lane until each item is settled.
+//! On a pipeline with [`PASSES`] the lane holds until each item is settled.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;
@@ -70,7 +70,6 @@ pub fn past(ledger: &Ledger, work: i64) -> Result<Past, LedgerError> {
         let cut = listed::<Item>(&payload, "cut")?;
         for i in &cut {
             let text = i.was.lines().map(|l| format!("+ {l}\n")).collect();
-            // One that comes back is ruled on again.
             past.seen.remove(&digest(&i.path, text));
         }
         let left = listed::<Item>(&payload, "items")?.into_iter();
