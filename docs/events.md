@@ -272,6 +272,7 @@ Below, "claim" is a session's `smoke`, "daisy" both daisy reviews, any other che
 | `facts`, `facts_sha256`, `smoke_declared` | `merge_verdict` | Ids of the `diff` and `review` read; digest of what they said; the base profile has `[smoke]` |
 | `items` | `tidy` | This pass's: `{kind, path, line, end, text, why, was, copies, trailers}`, `kind` `cut`, `shorten` or `stale` |
 | `open`, `kept`, `fixed` | `tidy` | Every pass's items now: still to do, kept (with the reason, `kept`), and a count |
+| `cut`, `commit` | `tidy` | Not on `lean6`: this pass's items the harness took out, in no `open`; the commit it made of them on top of `head_sha`, absent with none. A `verify` on either commit replays the event |
 | `seen`, `comments_seen` | `tidy` | Digests of the comments this pass ruled on; the count |
 | `unread`, `docs_unread` | `tidy` | Comments no pass read, `<path>:<line>`; whether the docs pass missed some of the change |
 | `sessions` | `tidy` | Session rows, `[]` when none ran |

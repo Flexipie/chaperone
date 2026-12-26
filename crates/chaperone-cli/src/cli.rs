@@ -450,9 +450,10 @@ pub enum Cmd {
     },
     /// Run every check on a lane's commit, up to the first that stops it
     ///
-    /// First `tidy`: the comments the change adds that should go or
-    /// shrink and the doc lines it made false, until each is fixed or kept
-    /// with a reason (once more after the review, on what is new). Then `check run` diff, smoke (where the base profile declares `[smoke]`
+    /// First `tidy`: it commits its cuts of comments that restate the code,
+    /// and hands the first review the doc lines the change made false (on
+    /// lean6 it stops until the lane has fixed each, or kept it with a
+    /// reason, and runs again after the review). Then `check run` diff, smoke (where the base profile declares `[smoke]`
     /// and no smoke is carried to the commit), review, tests and verdict on
     /// the lane's commit in that order, under one hold of the lane's run lock
     /// (a second run is a conflict, exit 4), stopping at the first step
@@ -461,6 +462,14 @@ pub enum Cmd {
     /// Then `cases`: a plan case no smoke showed sends the lane back once,
     /// and what the verdict says a user would meet goes to the owner.
     /// Prints each step and where and why it stopped. The plan is not a step
+    ///
+    /// A cut is a whole comment the change added, between statements, without which the file's code
+    /// is the same; the later steps run on the commit made of them. Nothing is cut with an
+    /// uncommitted change in a tracked file, on a merge commit, once the lane is handed off ready,
+    /// with no git identity, where `commit.gpgsign` is on or while a git command holds the index
+    /// lock, which the harness holds meanwhile: a `git add` or `git commit` at that moment fails and
+    /// can be run again. The trailer `Tidy-kept: <path>:<line> <why>` on a commit keeps the comment
+    /// on that line, also one put back after its cut; a why that puts it off does not
     ///
     /// With `[ci] tests` in the base profile, a clean merge of the base onto a commit whose tests
     /// passed runs none here: its ready handoff waits on CI (#653)
@@ -920,7 +929,7 @@ pub enum WorkCmd {
         #[arg(long)]
         takeover: bool,
         /// At the first claim, stamp this embedded pipeline, one of `pipeline
-        /// current`'s `claimable` (default lean6)
+        /// current`'s `claimable` (default lean7)
         #[arg(long)]
         pipeline: Option<String>,
         /// At the first claim, the issue's text as JSON {title, body}, at most
