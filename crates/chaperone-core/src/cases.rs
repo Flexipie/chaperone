@@ -18,7 +18,7 @@ use crate::work::BRIEF_ITEMS;
 
 /// The harness check `verify` writes after a yes verdict.
 pub const CHECK: &str = "cases";
-/// The pipeline limit that turns the step on and caps a lane's send-backs.
+/// The pipeline limit on a lane's send-backs.
 pub const SEND_BACKS: &str = "send_backs";
 
 /// The cases of lane `work`'s newest plan check, each `{id, how, why?,
@@ -141,7 +141,7 @@ pub fn on_head(ledger: &Ledger, work: i64, head: &str) -> Result<Option<Payload>
     )
 }
 
-/// `verify`'s step after a yes verdict on a pipeline with [`SEND_BACKS`]:
+/// `verify`'s step after a yes verdict:
 /// nothing when the lane has no `cases` ([`shown`]) and the verdict's
 /// `would_meet` is empty. Else one harness `cases`: `cases`, `would_meet`,
 /// `to_owner` (each `hand` case with its why, each `missing` one and each

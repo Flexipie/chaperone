@@ -14,7 +14,7 @@ use gated::*;
 use serde_json::json;
 
 #[test]
-fn a_first_claim_stamps_the_default_or_another_claimable_pipeline_only() {
+fn a_first_claim_stamps_the_embedded_pipeline_only() {
     let (_dir, ledger) = open();
     lane(&ledger, 1, None).unwrap();
     let item = ledger.work_get(1, &ledger.now().unwrap()).unwrap().unwrap();
@@ -22,20 +22,20 @@ fn a_first_claim_stamps_the_default_or_another_claimable_pipeline_only() {
     let stamp = (item.pipeline_id.as_deref(), item.pipeline_hash.as_deref());
     assert_eq!(stamp, (Some("lean6"), Some(lean6.hash.as_str())));
     assert_eq!(item.route.as_deref(), Some("code_pr"));
-    // One that left this binary is refused; naming lean2 stamps it.
-    for (id, older) in [(2, "v20"), (3, "v19"), (4, "v21"), (5, "lean1")] {
+    // One that left this binary is refused; naming lean6 stamps it.
+    for (id, older) in [(2, "v19"), (3, "v21"), (4, "lean1"), (5, "lean5")] {
         refused(
             lane(&ledger, id, Some(older)),
-            r#"one of ["lean2", "lean3", "lean4", "lean5", "lean6"] (default lean6)"#,
+            r#"one of ["lean6"] (default lean6)"#,
         );
     }
-    lane(&ledger, 6, Some("lean2")).unwrap();
+    lane(&ledger, 6, Some("lean6")).unwrap();
     let item = ledger.work_get(6, &ledger.now().unwrap()).unwrap().unwrap();
-    assert_eq!(item.pipeline_id.as_deref(), Some("lean2"));
+    assert_eq!(item.pipeline_id.as_deref(), Some("lean6"));
     // The stamp is the first claim's: a renewal or a later claim may not name one.
     let me = pair("lane", "s1");
     let again = ClaimInput {
-        pipeline: Some("lean2".into()),
+        pipeline: Some("lean6".into()),
         ..ClaimInput::default()
     };
     refused(
@@ -45,7 +45,7 @@ fn a_first_claim_stamps_the_default_or_another_claimable_pipeline_only() {
     ledger.work_release(&me, 6, None, false).unwrap().unwrap();
     refused(
         ledger.work_claim(&me, 6, &again, None, false).unwrap(),
-        "is stamped lean2",
+        "is stamped lean6",
     );
 }
 
@@ -54,10 +54,8 @@ fn a_first_claim_stamps_the_default_or_another_claimable_pipeline_only() {
 /// claim stays writable.
 #[test]
 fn harness_checks_are_the_harness_s_on_a_stamped_lane() {
-    let (dir, ledger) = open();
-    let db = dir.path().join("ledger.db");
+    let (_dir, ledger) = open();
     lane(&ledger, 1, None).unwrap();
-    restamp(&db, 1, "lean2");
     let fresh = pair("fresh", "s2");
     let record = |work: i64, check: &str, outcome: &str, reason: Option<&str>| {
         let input = CheckInput {
@@ -112,7 +110,6 @@ fn the_lane_records_its_own_smoke_claim_on_a_harness_lane_only() {
     let db = dir.path().join("ledger.db");
     lane(&ledger, 1, None).unwrap();
     lane(&ledger, 2, None).unwrap();
-    restamp(&db, 1, "lean2");
     rusqlite::Connection::open(&db)
         .unwrap()
         .execute("UPDATE lanes SET pipeline_id = 'v19' WHERE id = 2", [])
@@ -156,6 +153,8 @@ fn ready_on_a_code_lane_needs_each_harness_fact_in_turn() {
     let lane = Gated::new("code");
     let binary = json!({"code_lines": 1, "changes_code": true, "uncounted_files": 1});
     lane.run("diff", THIRD, binary);
+    assert_eq!(lane.ready(THIRD), denied("tidy_done", &["tidy.open"]));
+    lane.run("tidy", THIRD, json!({"open": []}));
     let uncounted = denied("no_uncounted_files", &["commit.uncounted_files"]);
     assert_eq!(lane.ready(THIRD), uncounted);
     lane.diff(HEAD, 400, true);
@@ -301,7 +300,7 @@ fn a_carried_review_passes_on_the_amend() {
     lane.rule(&lane.owner, review, "correctness-blocker", "refuted");
     lane.diff(AMEND, 10, true);
     // Carried as `check run review` carries a complete review of the tree.
-    let plan = review::plan(pipeline::by_id("lean2").unwrap()).unwrap();
+    let plan = review::plan(pipeline::by_id("lean6").unwrap()).unwrap();
     let carried = review::replay(&lane.ledger, &lane.owner, &mut lane.amend(), &plan);
     let carried = carried.unwrap().unwrap().unwrap();
     assert_eq!(carried.payload.rest["carried_from"], json!(review));
@@ -358,7 +357,6 @@ fn a_session_verdict_is_no_harness_fact() {
     lane.ledger.check_record(&fresh, &input).unwrap().unwrap();
     let claimed = (lane.ledger).work_claim(&lane.lane, 1, &ClaimInput::default(), None, false);
     claimed.unwrap().unwrap();
-    restamp(&lane.db(), 1, "lean2");
     lane.diff(HEAD, 10, true);
     let review = lane.run("review", HEAD, json!({"complete": true})).event_id;
     for key in ["correctness-blocker", "correctness-risk"] {

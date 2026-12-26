@@ -1510,10 +1510,7 @@ fn a_smoke_claim_runs_its_command() {
     let dir = tempfile::tempdir().unwrap();
     let base = setup(dir.path());
     let (db, wt) = (dir.path().join("ledger.db"), dir.path().join("wt"));
-    let id = lane(
-        &db,
-        &["--pipeline", "lean2", "--worktree", wt.to_str().unwrap()],
-    );
+    let id = lane(&db, &["--worktree", wt.to_str().unwrap()]);
     std::fs::write(wt.join("smoke.sh"), "echo hello from smoke\n").unwrap();
     std::fs::write(wt.join("bad.sh"), "echo boom\nexit 3\n").unwrap();
     // Named like a bash option, it still runs as a script.
@@ -1990,7 +1987,7 @@ fn a_smoke_takes_no_slot() {
         &[],
     );
     git(&wt2, &["remote", "set-head", "origin", "-d"], &[]);
-    let claim = ["--pipeline", "lean2", "--worktree", wt2.to_str().unwrap()];
+    let claim = ["--worktree", wt2.to_str().unwrap()];
     let id = lane(&db, &[&claim[..], &["--branch", "feat"]].concat());
     let mut smoke = on_slots(&db, "smoke", &id, "1");
     let _held = hold(&db, "99");

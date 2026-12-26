@@ -28,7 +28,7 @@ pub struct Harness {
     /// `review` on the commit, and the lane's findings that still block.
     /// Nothing in it names the commit it judges (`smoke.from` names an
     /// earlier one), so the same results on an amended commit read the
-    /// same. On a pipeline with `send_backs` the caller adds the plan's
+    /// same. The caller adds the plan's
     /// `cases` ([`crate::cases::shown`]).
     pub shown: Value,
     /// The sha256 of `shown`'s canonical JSON, less the smoke claims and
@@ -352,8 +352,7 @@ pub(crate) fn said_fields(said: &Said) -> [(String, Value); 6] {
 /// `harness` read (`from_review`, a carried one's copied with it). On a
 /// review carried `after_review` (commits no one reviewed): the same
 /// decision with `after_review`, and the reviewed commit and its decision in
-/// `why`. Where the reviews run out by themselves (a `review_spent` gate), a
-/// no is recorded yes once every blocking finding of the fresh review it
+/// `why`. A no is recorded yes once every blocking finding of the fresh review it
 /// came from is `settled` and the lane has none left, its why naming each. Keyed by the run key, the
 /// review and the harness digest, which lists the blocking findings, so the
 /// same reads replay and a settled finding does not.
@@ -406,7 +405,6 @@ pub fn from_review(
         .find_map(|k| p.rest.get(*k).and_then(Value::as_i64))
         .unwrap_or(review);
     if said["decision"] == "no"
-        && pipeline.gates.contains_key("review_spent")
         && !p.rest.contains_key(review::NO_STANDS)
         && harness.shown["blocking_findings"] == json!([])
         && let Some(settled) = settled(ledger, input.work, fresh)?

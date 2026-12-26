@@ -308,6 +308,17 @@ pub fn session_var(name: &OsStr) -> bool {
     SESSION_VARS.contains(&&*name) || SESSION_PREFIXES.iter().any(|p| name.starts_with(p))
 }
 
+/// How Codex logs in: a repo's own command that calls it needs them (#648).
+pub fn codex_login(name: &OsStr) -> bool {
+    const LOGIN: [&str; 4] = [
+        "CODEX_ACCESS_TOKEN",
+        "CODEX_API_KEY",
+        "CODEX_CA_CERTIFICATE",
+        "CODEX_HOME",
+    ];
+    LOGIN.iter().any(|n| name == *n)
+}
+
 /// `go` once more after [`RESPAWN_WAIT`] when its spawn found no binary,
 /// so nothing had started.
 fn respawn<T>(mut go: impl FnMut() -> Result<T, Failed>) -> Result<T, Failed> {

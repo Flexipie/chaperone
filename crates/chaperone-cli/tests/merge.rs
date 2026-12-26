@@ -1019,7 +1019,6 @@ impl Risky {
             let (ok, out) = lane.run(who, args);
             assert!(ok, "{args:?}: {out}");
         }
-        common::restamp(&lane.dir.path().join("ledger.db"), 1, "lean2");
         lane.harness(
             json!({"check": "merge_verdict", "outcome": "ran", "head_sha": lane.head,
             "decision": "yes"}),
@@ -1298,9 +1297,10 @@ fn an_orchestrator_merges_no_lane_that_has_not_answered_an_overruled_choice() {
     let smoke: Vec<_> = smoke.split(' ').chain([&*lane.head]).collect();
     let (ok, out) = lane.run("lane", &smoke);
     assert!(ok, "{out}");
-    for check in ["plan_check", "review"] {
+    for check in ["plan_check", "review", "tidy", "tests"] {
         lane.harness(
-            json!({"check": check, "outcome": "ran", "head_sha": lane.head, "complete": true}),
+            json!({"check": check, "outcome": "ran", "head_sha": lane.head, "complete": true,
+            "open": [], "result": "pass"}),
         );
     }
     let handoff = lane.dir.path().join("handoff.json");
@@ -1578,7 +1578,6 @@ fn the_merge_page_says_what_github_has_and_when_it_cannot_be_read() {
 #[test]
 fn a_bots_open_doc_thread_holds_the_merge() {
     let lane = Risky::new();
-    common::restamp(&lane.dir.path().join("ledger.db"), 1, "lean6");
     let threads = lane.dir.path().join("threads.json");
     let thread = |resolved: bool, path: &str, line: &str| {
         let comment = json!({"author": {"__typename": "Bot", "login": "coderabbitai"},

@@ -8,7 +8,6 @@ use chaperone_core::git::ChangedFile;
 use chaperone_core::ledger::{self, Actor, Ledger, Refusal};
 use chaperone_core::merge::{self, Done};
 use chaperone_core::risk::{Risk, Tier, orchestrates};
-use chaperone_core::tidy;
 use chaperone_core::work::{DEPLOY, Mark, OVERLAP, deploy_order};
 use chaperone_graph::{RiskRules, glob};
 use serde_json::{Value, json};
@@ -138,14 +137,14 @@ pub fn merge(
             )));
         }
     }
-    let tidies = tidy::plan(lane_pipeline(&item)?).map_err(refuse)?.is_some();
+    lane_pipeline(&item)?;
     let warnings = RefCell::new(Vec::new());
     let held = |head: &str| {
         let open = crate::lanes::open_threads(&pr);
         let (people, bots) = open.map_err(|e| format!("the PR's review threads: {e}"))?;
         let unseen = said::unseen(&people);
         let people: Vec<_> = people.into_iter().map(|(says, _)| says).collect();
-        if tidies && !bots.is_empty() {
+        if !bots.is_empty() {
             return Err(format!(
                 "comment or doc findings of review bots are open on the PR; fix each or answer why \
                  it is wrong, and resolve its thread: {}",

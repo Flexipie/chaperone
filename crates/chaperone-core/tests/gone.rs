@@ -1,5 +1,5 @@
-//! A lane stamped with a pipeline that left this binary (v21, lean1): no gate
-//! gets looser, and one cancelled then reopened runs on a current pipeline.
+//! A lane stamped with a pipeline that left this binary (v21, lean1 to lean5): no gate
+//! gets looser, and one cancelled then reopened runs on the current pipeline.
 
 mod common;
 mod gated;
@@ -62,7 +62,16 @@ fn unknown(r: Result<impl std::fmt::Debug, Refusal>, id: &str) {
 
 #[test]
 fn only_the_harness_records_the_checks_of_a_gone_pipeline() {
-    for id in ["v20", "v21", "lean1", "never-was"] {
+    for id in [
+        "v20",
+        "v21",
+        "lean1",
+        "lean2",
+        "lean3",
+        "lean4",
+        "lean5",
+        "never-was",
+    ] {
         let lane = gone(id);
         for check in ["diff", "tests", "review", "merge_verdict", "plan_check"] {
             let session = raw(
@@ -112,7 +121,7 @@ fn a_gone_pipeline_takes_no_claim_and_no_gated_move() {
 
 #[test]
 fn the_lane_takes_no_review_finding_out_of_the_recheck() {
-    for id in ["v21", "lean1", "lean2", "lean6"] {
+    for id in ["v21", "lean2", "lean5", "lean6"] {
         let lane = gone(id);
         let review = lane.run("review", HEAD, json!({"complete": true})).event_id;
         for (status, kind) in [("disputed", None), ("waived", Some("deferred"))] {
@@ -131,38 +140,40 @@ fn the_lane_takes_no_review_finding_out_of_the_recheck() {
     }
 }
 
-/// The next claim after the reopen stamps the current pipeline or the one it
-/// names, once; until then the lane keeps the old stamp and its rules.
+/// The next claim after the reopen stamps the current pipeline, named or not, once; until then the lane keeps the old stamp and its rules.
 #[test]
 fn a_reopened_lane_of_a_gone_pipeline_is_stamped_again() {
-    for (asked, id) in [(None, "lean6"), (Some("lean5"), "lean5")] {
-        let lane = gone("lean1");
+    for (asked, id) in [(None, "lean5"), (Some("lean6"), "lean1")] {
+        let lane = gone(id);
         to_status(&lane, "cancelled").unwrap();
         to_status(&lane, "queued").unwrap();
-        assert_eq!(stamp(&lane).0, "lean1");
+        assert_eq!(stamp(&lane).0, id);
         let session = raw(&lane.ledger, 1, "review", "session", json!({}));
         refused(session, "harness runs");
-        refused(claim(&lane, Some("v21")), "--pipeline names one of");
+        refused(claim(&lane, Some(id)), "--pipeline names one of");
         claim(&lane, asked).unwrap();
-        let hash = pipeline::by_id(id).unwrap().hash.clone();
-        assert_eq!(stamp(&lane), (id.into(), hash));
+        let hash = pipeline::current().hash.clone();
+        assert_eq!(stamp(&lane), ("lean6".into(), hash));
         // The reopen is spent: gone again, the lane is refused.
-        stamp_as(&lane, "lean1");
+        stamp_as(&lane, id);
         lane.ledger
             .work_release(&lane.lane, 1, None, false)
             .unwrap()
             .unwrap();
-        unknown(claim(&lane, None), "lean1");
+        unknown(claim(&lane, None), id);
     }
 }
 
 #[test]
 fn a_reopened_lane_of_a_known_pipeline_keeps_it() {
-    let lane = Gated::on("lean2", "code");
+    let lane = Gated::on("lean6", "code");
+    let db = rusqlite::Connection::open(lane.db()).unwrap();
+    let set = "UPDATE lanes SET pipeline_hash = 'old'";
+    db.execute(set, []).unwrap();
     to_status(&lane, "cancelled").unwrap();
     to_status(&lane, "queued").unwrap();
     claim(&lane, None).unwrap();
-    assert_eq!(stamp(&lane).0, "lean2");
+    assert_eq!(stamp(&lane), ("lean6".into(), "old".into()));
 }
 
 /// Neither the reviews nor the verdict of the pipeline that is gone count on

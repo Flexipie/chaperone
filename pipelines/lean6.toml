@@ -1,15 +1,33 @@
-# lean6 (2026-12-23, #483) is the default; lean2 to lean5 stay
-# selectable with `work claim --pipeline <id>`. It is lean5 (lean4.toml says why each of its
-# rules is there) with a tidy step before the review: one session rules on each comment the
-# change adds, one finds the docs, agent rules and doc comments it made false, and the lane gets
-# both as one list. Each item and each comment or doc finding of a review is fixed or kept with a
-# reason before the lane is ready (#521); a second pass reads what the first did not. Its review
-# is also asked for a helper that already does what an added function does. Measured on the change #483 names, 2026-12-24: Haiku found
-# 17 or more of its 21 comment findings in each of 3 runs, Sonnet both stale docs in most runs,
-# Haiku at most one. The step's median was 61 s over 17 runs, 52 to 78 s but for one of 146 s, so
-# it does not always meet #483's one minute; `tidy_timeout` is the bound on a session.
-# `explain` runs on any pipeline (#531); no gate reads its text.
-# A new id, not lean5 edited, so `stats` keeps the two apart. Edited in place.
+# lean6 (2026-12-23, #483) is the one pipeline: lean2 to lean5, which it grew from, are gone since
+# #648 (their files are in git at 8ca0d3c). Edited in place: the stamped hash records what a lane
+# ran. A change to compare in `stats` gets a new id, as `stats` groups lanes by id. Why its rules
+# are there:
+# - No plan check session: its 358 accepted findings left no traceable code change. The lane writes
+#   its acceptance cases in its plan before any code, and each is shown before ready (`send_backs`).
+# - One review session that decides, hunting correctness, the one lens that earned its cost (about
+#   97 behaviour fixes) and the kinds of bug the outside reviewer kept catching
+#   (docs/research/r389-review-replay.md). `test` and `comment` findings never block.
+# - Two rechecked fixes (`rechecks`), then ready with what is left listed for the owner at merge:
+#   lanes with 4 or more review rounds burned 51% of tokens. `extra_rechecks` (#525) is one more,
+#   only for a commit no session judged.
+# - A recheck sees the smoke and may raise a `blocker` or `risk` on the fix's own lines (#435): the
+#   bugs a fix brought were most of what the outside reviewer still found. No code reads its limit
+#   `recheck_findings` since #648; it stays because removing it would move the hash.
+# - The outside PR review is handled in the lane's own rounds (#390, `pr_review_labelled`): as
+#   send-backs it was 0.67 per lane.
+# - `[tests]` runs once on the commit that would go ready (#405): 4 of 5 merge queue ejections were
+#   a test the lane never ran. A later commit with no code carries the pass.
+# - A smoke carries over a commit with no code or only test files, and may be skipped under
+#   `smoke_skip_lines` (#406): it was 12% of check time.
+# - Opus 5.6 at effort high (#481): it found 18 of 20 of evals/review.toml's repeated bugs, Opus
+#   5.5 at xhigh 1 of 10, at 6.4M tokens, not 36.2M.
+# - A tidy step before the review (#483): one session rules on each comment the change adds, one
+#   finds the docs, agent rules and doc comments it made false. Each item, and each comment or doc
+#   finding of a review, is fixed or kept with a reason before ready (#521); a second pass reads
+#   what the first did not. On the change #483 names, Haiku found 17 or more of its 21 comment
+#   findings in each of 3 runs, and Sonnet both stale docs in most runs, Haiku at most one. The
+#   median was 61 s over 17 runs; `tidy_timeout` bounds a session.
+# - `explain` (#531) writes the merge page's text; no gate reads it.
 
 schema = 2
 id = "lean6"

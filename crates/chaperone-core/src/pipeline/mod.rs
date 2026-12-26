@@ -246,24 +246,12 @@ const PROMPT_FILES: &[(&str, &str)] = &[
         include_str!("../../../../pipelines/prompts/explain.md"),
     ),
     (
-        "recheck_lean.lean2.md",
-        include_str!("../../../../pipelines/prompts/recheck_lean.lean2.md"),
-    ),
-    (
         "recheck_lean.lean4.md",
         include_str!("../../../../pipelines/prompts/recheck_lean.lean4.md"),
     ),
     (
         "review_convex.md",
         include_str!("../../../../pipelines/prompts/review_convex.md"),
-    ),
-    (
-        "review_lean.lean2.md",
-        include_str!("../../../../pipelines/prompts/review_lean.lean2.md"),
-    ),
-    (
-        "review_lean.lean4.md",
-        include_str!("../../../../pipelines/prompts/review_lean.lean4.md"),
     ),
     (
         "review_lean.lean6.md",
@@ -279,47 +267,32 @@ const PROMPT_FILES: &[(&str, &str)] = &[
     ),
 ];
 
-/// The documents this binary can load, oldest first; a lane stamped with
-/// any other id is `pipeline_unknown`.
-static KNOWN: LazyLock<Vec<Pipeline>> = LazyLock::new(|| {
-    [
-        include_str!("../../../../pipelines/lean2.toml"),
-        include_str!("../../../../pipelines/lean3.toml"),
-        include_str!("../../../../pipelines/lean4.toml"),
-        include_str!("../../../../pipelines/lean5.toml"),
-        include_str!("../../../../pipelines/lean6.toml"),
-    ]
-    .iter()
-    .map(|src| {
-        Pipeline::load_with_prompts(src, PROMPT_FILES)
-            .expect("embedded pipelines load (*_loads_with_pinned_hash)")
-    })
-    .collect()
+static CURRENT: LazyLock<Pipeline> = LazyLock::new(|| {
+    let src = include_str!("../../../../pipelines/lean6.toml");
+    Pipeline::load_with_prompts(src, PROMPT_FILES)
+        .expect("the embedded pipeline loads (lean6_loads_with_pinned_hash)")
 });
-
-/// Where [`current`] is in [`KNOWN`].
-const DEFAULT: usize = 4;
 
 /// The pipeline a new claim stamps.
 pub fn current() -> &'static Pipeline {
-    &KNOWN[DEFAULT]
+    &CURRENT
 }
 
 /// The embedded documents a first claim may stamp (`work claim --pipeline`):
-/// every one, [`current`] among them.
+/// [`current`] alone. A lane stamped with any other id is `pipeline_unknown`.
 pub fn claimable() -> &'static [Pipeline] {
-    &KNOWN
+    std::slice::from_ref(current())
 }
 
 /// This binary's document with pipeline id `id`, whatever hash the lane
 /// was stamped with: an id names one document, and its hash moves with its
 /// prompts, so the stamped hash is the record of what the lane ran.
 pub fn by_id(id: &str) -> Option<&'static Pipeline> {
-    KNOWN.iter().find(|p| p.id == id)
+    claimable().iter().find(|p| p.id == id)
 }
 
 /// The schema 2 pipelines that left this binary: done lanes keep their ids.
-const RETIRED: [&str; 3] = ["v20", "v21", "lean1"];
+const RETIRED: [&str; 7] = ["v20", "v21", "lean1", "lean2", "lean3", "lean4", "lean5"];
 
 /// Whether the harness ran the checks of the pipeline `id`, gone from this
 /// binary or not.
@@ -362,14 +335,6 @@ mod tests {
 
     use super::*;
 
-    const LEAN2: &str = include_str!("../../../../pipelines/lean2.toml");
-    const LEAN2_HASH: &str = "a071b1d80ba7723c945b1a37ca91298e107ba5caabc068f380a99a29d251a01f";
-    const LEAN3: &str = include_str!("../../../../pipelines/lean3.toml");
-    const LEAN3_HASH: &str = "db0902cb4f651960550671c6d4fb829bb8e4efae536071b74b454033e3b3b414";
-    const LEAN4: &str = include_str!("../../../../pipelines/lean4.toml");
-    const LEAN4_HASH: &str = "514de25edc20e6527d5855524a45028fd2242af9826fc15794d581197db789c5";
-    const LEAN5: &str = include_str!("../../../../pipelines/lean5.toml");
-    const LEAN5_HASH: &str = "50fe2efab1aca4c44f97ea457c8ec65a1b00483f9d1f4ea3519eecaf226ff1d5";
     const LEAN6: &str = include_str!("../../../../pipelines/lean6.toml");
     const LEAN6_HASH: &str = "a441df2839f07c2b912027ad096cc5d1481dd3cc83e4de3dcb0013606ffcf141";
 
@@ -405,7 +370,7 @@ requires = ["a"]
     /// Every check's text is its prompt file's, and every prompt file is a check's.
     #[test]
     fn every_prompt_file_is_a_checks() {
-        let checks = || KNOWN.iter().flat_map(|p| &p.checks);
+        let checks = || current().checks.iter();
         for (name, check) in checks() {
             let file = PROMPT_FILES.iter().find(|(f, _)| *f == check.prompt);
             assert_eq!(check.text, file.unwrap().1, "{name}");
@@ -414,95 +379,29 @@ requires = ["a"]
             checks().map(|(_, c)| c.prompt.as_str()).collect();
         assert_eq!(named.len(), PROMPT_FILES.len());
         // Only the gated handoff runs, so there is no other row.
-        let mut rows = KNOWN.iter().flat_map(|p| &p.transitions);
+        let mut rows = current().transitions.iter();
         assert!(rows.all(|t| t.id == "handoff"));
     }
 
     #[test]
     fn by_id_finds_each_embedded_id() {
-        assert_eq!(by_id("lean2").unwrap().hash, LEAN2_HASH);
+        assert_eq!(by_id("lean6").unwrap().hash, LEAN6_HASH);
         assert!(RETIRED.iter().all(|id| by_id(id).is_none()));
         assert_eq!(current().id, "lean6");
         let ids: Vec<_> = claimable().iter().map(|p| &p.id).collect();
-        assert_eq!(ids, ["lean2", "lean3", "lean4", "lean5", "lean6"]);
+        assert_eq!(ids, ["lean6"]);
     }
 
-    /// lean2 reviews with one session and rechecks a fix twice; its ready row
-    /// takes a spent review's no and has the outside reviewer's gate.
-    #[test]
-    fn lean2_loads_with_pinned_hash() {
-        let p = Pipeline::load_with_prompts(LEAN2, PROMPT_FILES).unwrap();
-        assert_eq!((p.id.as_str(), p.hash.as_str()), ("lean2", LEAN2_HASH));
-        let review = crate::review::plan(&p).unwrap();
-        assert_eq!((review.attempts, review.rounds), (2, Some(1)));
-        assert_eq!(review.recheck.map(|(_, n)| n), Some(2));
-        assert_eq!(p.limits["code_lines"], 400);
-        assert!(p.gates.contains_key("review_spent"));
-        assert!(!p.gates.contains_key("plan_ok"));
-        assert!(p.gates.contains_key("pr_review_labelled"));
-    }
-
-    /// lean3 is lean2 with the tests gate in its ready row, and a smoke carried or skipped.
-    #[test]
-    fn lean3_loads_with_pinned_hash() {
-        let p = Pipeline::load_with_prompts(LEAN3, PROMPT_FILES).unwrap();
-        assert_eq!((p.id.as_str(), p.hash.as_str()), ("lean3", LEAN3_HASH));
-        assert!(p.gates.contains_key("tests_or_no_code"));
-        assert_eq!(p.runners["lean"].effort, None);
-    }
-
-    /// lean4 is lean3 with its reviewer at xhigh effort and twice the time,
-    /// its own prompts, and rechecks that raise findings.
-    #[test]
-    fn lean4_loads_with_pinned_hash() {
-        let p = Pipeline::load_with_prompts(LEAN4, PROMPT_FILES).unwrap();
-        assert_eq!((p.id.as_str(), p.hash.as_str()), ("lean4", LEAN4_HASH));
-        let lean = &p.runners["lean"];
-        assert_eq!(
-            (lean.effort.as_deref(), lean.timeout_secs),
-            (Some("xhigh"), 1800)
-        );
-        let review = crate::review::plan(&p).unwrap();
-        let prompts = (
-            review.lenses[0].check.prompt.as_str(),
-            review.recheck.as_ref().unwrap().0.check.prompt.as_str(),
-        );
-        assert_eq!(prompts, ("review_lean.lean4.md", "recheck_lean.lean4.md"));
-        assert!(review.recheck_findings);
-        let lean3 = Pipeline::load_with_prompts(LEAN3, PROMPT_FILES).unwrap();
-        assert!(!crate::review::plan(&lean3).unwrap().recheck_findings);
-    }
-
-    /// lean5 is lean4 with its reviewer on Opus 5.6 at high effort, and
-    /// nothing else that the hash covers.
-    #[test]
-    fn lean5_loads_with_pinned_hash() {
-        let p = Pipeline::load_with_prompts(LEAN5, PROMPT_FILES).unwrap();
-        assert_eq!((p.id.as_str(), p.hash.as_str()), ("lean5", LEAN5_HASH));
-        let edited = LEAN4
-            .replace("\"lean4\"", "\"lean5\"")
-            .replace("\"claude-opus-5-5\"", "\"claude-opus-5-6\"")
-            .replace("\"xhigh\"", "\"high\"");
-        assert_eq!(hash(&edited), LEAN5_HASH);
-    }
-
+    /// The hash of every open lane's stamp: only a change of behaviour moves it.
     #[test]
     fn lean6_loads_with_pinned_hash() {
         let p = Pipeline::load_with_prompts(LEAN6, PROMPT_FILES).unwrap();
         assert_eq!((p.id.as_str(), p.hash.as_str()), ("lean6", LEAN6_HASH));
-        assert!(crate::tidy::plan(&p).unwrap().is_some());
+        let review = crate::review::plan(&p).unwrap();
+        assert_eq!((review.attempts, review.rounds), (2, 1));
+        assert_eq!((review.recheck.1, review.extra_rechecks), (2, 1));
+        assert!(crate::tidy::plan(&p).is_ok());
         assert!(crate::explain::plan().unwrap().runner.tools.is_empty());
-        let lean5 = by_id("lean5").unwrap();
-        assert!(crate::tidy::plan(lean5).unwrap().is_none());
-        let requires = |p: &Pipeline| {
-            let rows = p.transitions.iter().map(|t| t.requires.clone());
-            rows.collect::<Vec<_>>()
-        };
-        let mut ours = requires(&p);
-        let new = ["tidy_done", "wording_settled"];
-        assert!(new.iter().all(|g| ours[0].contains(&g.to_string())));
-        ours[0].retain(|g| !new.contains(&g.as_str()));
-        assert_eq!(ours, requires(lean5));
     }
 
     #[test]
@@ -526,23 +425,23 @@ requires = ["a"]
 
     #[test]
     fn hash_ignores_comments_key_order_defaults_published_and_cohort() {
-        let base = hash(LEAN2);
+        let base = hash(LEAN6);
         // Move the first gate to the end of the gates.
-        let first = LEAN2.find("[[gate]]").unwrap();
-        let second = first + 1 + LEAN2[first + 1..].find("[[gate]]").unwrap();
+        let first = LEAN6.find("[[gate]]").unwrap();
+        let second = first + 1 + LEAN6[first + 1..].find("[[gate]]").unwrap();
         let end = "# --- the gated handoff";
         let moved = format!(
             "{}{}",
-            &LEAN2[..first],
-            LEAN2[second..].replacen(end, &format!("{}{end}", &LEAN2[first..second]), 1)
+            &LEAN6[..first],
+            LEAN6[second..].replacen(end, &format!("{}{end}", &LEAN6[first..second]), 1)
         );
-        assert_ne!(moved, LEAN2);
+        assert_ne!(moved, LEAN6);
         assert_eq!(hash(&moved), base);
 
-        let edited = LEAN2
+        let edited = LEAN6
             .replace("# --- gates", "# --- gates, reworded")
             .replace("schema = 2\n", "schema = 2\n# a new comment\n")
-            .replace("2026-12-02T12:00:00Z", "2026-12-03T00:00:00Z")
+            .replace("2026-12-23T12:00:00Z", "2026-12-24T00:00:00Z")
             .replace("target_lanes = 25", "target_lanes = 40")
             .replace(
                 r#"args = { left = "verdict.sha", right = "commit.sha","#,
@@ -557,24 +456,24 @@ requires = ["a"]
                 r#"routes = ["code_pr", "direct", "no_pr", "investigation"]"#,
                 r#"routes = ["investigation", "no_pr", "direct", "code_pr"]"#,
             );
-        assert_ne!(edited, LEAN2);
+        assert_ne!(edited, LEAN6);
         assert_eq!(hash(&edited), base);
     }
 
     #[test]
     fn hash_changes_on_argument_limit_or_requires_order_edit() {
-        let base = hash(LEAN2);
-        let arg = LEAN2.replace(
+        let base = hash(LEAN6);
+        let arg = LEAN6.replace(
             r#"args = { field = "verdict.decision", value = "yes" }"#,
             r#"args = { field = "verdict.decision", value = "Yes" }"#,
         );
-        let limit = LEAN2.replace("\ncode_lines = 400", "\ncode_lines = 750");
-        let order = LEAN2.replace(
+        let limit = LEAN6.replace("\ncode_lines = 400", "\ncode_lines = 750");
+        let order = LEAN6.replace(
             r#"requires = ["stamp_ok", "done_verdict"]"#,
             r#"requires = ["done_verdict", "stamp_ok"]"#,
         );
         for edited in [arg, limit, order] {
-            assert_ne!(edited, LEAN2);
+            assert_ne!(edited, LEAN6);
             assert_ne!(hash(&edited), base);
         }
     }

@@ -36,7 +36,7 @@ pub const CHECKS: &[(&str, &[&str])] = &[
     ("review_round", &[]),
 ];
 
-/// The smoke skip a pipeline with limit [`SMOKE_SKIP_LINES`] takes in place of a new smoke.
+/// The smoke skip under limit [`SMOKE_SKIP_LINES`], in place of a new smoke.
 pub const SMALL_CHANGE: &str = "small_change";
 /// The code lines since the lane's last passing smoke that a [`SMALL_CHANGE`] skip stays under.
 pub const SMOKE_SKIP_LINES: &str = "smoke_skip_lines";
@@ -1867,8 +1867,7 @@ pub(crate) fn findings_where(
 pub(crate) fn tidies(conn: &Connection, id: i64) -> Result<bool, LedgerError> {
     let sql = "SELECT pipeline_id FROM lanes WHERE id = ?1";
     let id: Option<String> = conn.query_row(sql, [id], |r| r.get(0))?;
-    let doc = id.and_then(|id| crate::pipeline::by_id(&id));
-    Ok(doc.is_some_and(|d| d.limits.contains_key(crate::tidy::PASSES)))
+    Ok(id.is_some_and(|id| crate::pipeline::by_id(&id).is_some()))
 }
 
 /// The SQL condition on a `findings` row that still blocks: unsettled and

@@ -92,11 +92,6 @@ impl Lane {
 }
 
 fn lane(create: &[&str], pr: &str) -> Lane {
-    lane_on("lean2", create, pr)
-}
-
-/// [`lane`] on `pipeline`.
-fn lane_on(pipeline: &str, create: &[&str], pr: &str) -> Lane {
     let dir = tempfile::tempdir().unwrap();
     let (db, wt, bin) = (
         dir.path().join("ledger.db"),
@@ -162,7 +157,6 @@ fn lane_on(pipeline: &str, create: &[&str], pr: &str) -> Lane {
     let create = [&["work", "create", "--title", "t"], create].concat();
     assert_eq!(lane.run("lane", &create).0, 0);
     assert_eq!(lane.run("lane", &claim).0, 0);
-    common::restamp(&lane.db, 1, pipeline);
     lane
 }
 
@@ -198,7 +192,8 @@ fn pr_open_creates_the_pr_from_ledger_facts() {
         [list, create, base, list, EDIT].concat()
     );
     let body = "t\n\n- Risk: medium (\"lib.rs\" is not in [risk] low)\n\
-         - How to revert: `git revert <the commit this PR merges as>`\n- Size: 1 code lines added, 0 removed, and 0 test lines in 1 files\n- Tests: left to CI\n\
+         - How to revert: `git revert <the commit this PR merges as>`\n- Size: 1 code lines added, 0 removed, and 0 test lines in 1 files\n\
+         - Comments and docs: not checked\n- Tests: left to CI\n\
          - Plan check: none\n- Smoke: none\n- Tokens: none recorded\n\nMade by `chaperone pr open` from the ledger.\n";
     assert_eq!(lane.patch(), json!({ "body": body }));
     assert_eq!(lane.opened(), std::slice::from_ref(&head));
@@ -448,7 +443,7 @@ fn pr_open_lists_the_test_changes() {
 
 #[test]
 fn pr_open_counts_added_lines_and_refuses_no_size() {
-    let lane = lane_on("lean2", &[], "");
+    let lane = lane(&[], "");
     let old = "x\n".repeat(400);
     git(
         &lane.wt,
@@ -469,7 +464,7 @@ fn pr_open_counts_added_lines_and_refuses_no_size() {
     // The fake's first `pr create` opens #7 and fails.
     assert_eq!((code, &err["code"]), (1, &json!("internal")), "{err}");
     let size = "- Size: 51 code lines added, 400 removed, and 0 test lines in 3 files\n\
-                - Tests: left to CI\n";
+                - Comments and docs: not checked\n- Tests: left to CI\n";
     assert!(
         lane.file("body.md").contains(size),
         "{}",
@@ -554,7 +549,7 @@ fn pr_open_counts_added_lines_and_refuses_no_size() {
 
 #[test]
 fn pr_open_lists_the_findings_that_do_not_block() {
-    let lane = lane_on("lean2", &[], "");
+    let lane = lane(&[], "");
     let head = git(&lane.wt, &["rev-parse", "HEAD"], &[]);
     let ledger = Ledger::open(&lane.db).unwrap();
     let harness = json!({"kind": "harness", "bin": "chaperone", "version": "0"});
@@ -716,7 +711,7 @@ fn pr_open_lists_the_findings_that_do_not_block() {
 /// and after a record of none, why.
 #[test]
 fn pr_open_shows_the_daisy_review() {
-    let lane = lane_on("lean2", &[], "");
+    let lane = lane(&[], "");
     let head = git(&lane.wt, &["rev-parse", "HEAD"], &[]);
     let open = ["pr", "open", "--work", "1"];
     lane.run("lane", &open);
@@ -809,7 +804,7 @@ fn pr_open_closes_a_github_lanes_issue() {
 /// hand"; one the recheck left open is not.
 #[test]
 fn pr_open_lists_the_cases_to_check_by_hand() {
-    let lane = lane_on("lean2", &[], "");
+    let lane = lane(&[], "");
     let head = git(&lane.wt, &["rev-parse", "HEAD"], &[]);
     let cases = json!([{"id": "e", "how": "test", "shown": "test"},
         {"id": "s", "how": "hand", "why": "a screen", "shown": "hand"},
@@ -1059,7 +1054,7 @@ fn pr_open_shows_the_words_the_lane_stored() {
 
 #[test]
 fn pr_open_lists_what_was_fixed_and_what_was_kept() {
-    let lane = lane_on("lean6", &[], "");
+    let lane = lane(&[], "");
     let head = git(&lane.wt, &["rev-parse", "HEAD"], &[]);
     let kept = json!({"kind": "cut", "path": "lib.rs", "line": 1, "end": 1, "text": "",
         "why": "w", "was": "// a", "kept": "a vendor rule"});
@@ -1089,11 +1084,11 @@ fn pr_open_lists_what_was_fixed_and_what_was_kept() {
     assert!(body.contains(line), "{body}");
 }
 
-/// A lean2 lane hands off ready with what its rechecks left open: the body
+/// A lane hands off ready with what its rechecks left open: the body
 /// lists each finding still blocking and the verdict's no with its why.
 #[test]
 fn pr_open_lists_the_findings_still_blocking_and_a_no() {
-    let lane = lane_on("lean2", &[], "");
+    let lane = lane(&[], "");
     let head = git(&lane.wt, &["rev-parse", "HEAD"], &[]);
     let ledger = Ledger::open(&lane.db).unwrap();
     let harness = json!({"kind": "harness", "bin": "chaperone", "version": "0"});
@@ -1138,7 +1133,7 @@ fn pr_open_lists_the_findings_still_blocking_and_a_no() {
 /// and from the cap on the lane is told to hand off ready.
 #[test]
 fn pr_open_counts_rounds_since_the_pr_opened_against_the_rechecks() {
-    let lane = lane_on("lean2", &[], "");
+    let lane = lane(&[], "");
     let open = ["pr", "open", "--work", "1"];
     lane.run("lane", &open);
     let rounds = |n: usize, extra: &[&str]| {
@@ -1228,7 +1223,7 @@ fn unfetchable(lane: &Lane) {
 /// is deleted, every check and the smoke skip refuse. Restored, they pass.
 #[test]
 fn a_forged_base_ref_is_fetched_back_or_refused() {
-    let lane = lane_on("lean4", &["--repo", "o/r"], "");
+    let lane = lane(&["--repo", "o/r"], "");
     let (main, head) = (
         git(&lane.wt, &["rev-parse", "main"], &[]),
         git(&lane.wt, &["rev-parse", "feat"], &[]),
