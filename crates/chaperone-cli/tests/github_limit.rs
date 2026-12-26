@@ -1,6 +1,3 @@
-//! GitHub's limit through the binary, with a fake `gh` that logs its calls and refuses while
-//! `refuse` holds the words to refuse with.
-
 mod common;
 
 use std::os::unix::fs::PermissionsExt;
@@ -80,18 +77,15 @@ impl Setup {
         serde_json::from_slice(text).unwrap_or_else(|_| panic!("{out:?}"))
     }
 
-    /// By GraphQL.
     fn merged(&self) -> Value {
         self.run(&["work", "merged", "1", "--pr", "o/r#10"])["error"].take()
     }
 
-    /// The repo's profile, by REST.
     fn profile(&self) -> String {
         let said = self.run(&["issues", "--repo", "o/r"]);
         said["error"]["message"].as_str().unwrap().into()
     }
 
-    /// Since the last time it was asked.
     fn calls(&self) -> Vec<String> {
         let calls = std::fs::read_to_string(self.path("calls")).unwrap_or_default();
         self.set("calls", "");

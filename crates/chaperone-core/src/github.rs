@@ -1,5 +1,4 @@
-//! What the processes on one machine share of GitHub, in files beside the ledger: how long its
-//! limit on the login lasts, and recent answers.
+//! GitHub's limits and recent answers, which the processes on one machine share beside the ledger.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -36,7 +35,6 @@ pub enum Api {
 }
 
 impl Api {
-    /// None for a command that is not `gh` or that no limit holds.
     pub(crate) fn of(cmd: &Command) -> Option<Api> {
         if Path::new(cmd.get_program()).file_name()? != "gh" {
             return None;
@@ -53,9 +51,8 @@ impl Api {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 struct Wait {
-    /// Seconds since the epoch.
     until: u64,
-    /// Refusals in a row whose reset GitHub did not say; 0 when it did.
+    /// Refusals in a row that GitHub gave no reset for.
     unknown: u32,
 }
 
@@ -76,25 +73,21 @@ impl Wait {
 
 type Waits = BTreeMap<Api, Wait>;
 
-/// Without it nothing is kept or shared.
 pub fn beside(ledger: &Path) {
     let _ = LEDGER.set(ledger.to_path_buf());
 }
 
-/// In GitHub's words or in this module's.
 pub fn is_limit(said: &str) -> bool {
     let lower = said.to_lowercase();
     lower.contains("rate limit") && lower.contains("exceeded")
         || [USED_UP, REFUSES].iter().any(|ours| said.contains(ours))
 }
 
-/// Why nothing may be asked of `api` now.
 pub fn waits(api: Api) -> Option<String> {
     let wait = kept::<Waits>(LIMITS).remove(&api)?;
     wait.is_on().then(|| wait.says())
 }
 
-/// GitHub refused a call to `api`: how long everyone waits, and why.
 pub fn refused(api: Api) -> String {
     let _one = WRITES.lock().unwrap_or_else(PoisonError::into_inner);
     let mut all = kept::<Waits>(LIMITS);
@@ -129,7 +122,7 @@ pub(crate) fn answered(api: Api) {
     }
 }
 
-/// GitHub also refuses with points left, by a limit whose end it does not say (r84).
+/// GitHub also refuses with points left, by a limit whose end it does not say.
 fn reset(api: Api) -> Option<u64> {
     let mut gh = Command::new("gh");
     gh.args(["api", "rate_limit"])
@@ -142,14 +135,12 @@ fn reset(api: Api) -> Option<u64> {
     wait.is_on().then_some(until)
 }
 
-/// The answer to `query` that any process read at most `max_age` seconds ago, and its age.
 pub fn shared(query: &str, max_age: u64) -> Option<(Value, u64)> {
     let (at, answer) = kept::<BTreeMap<String, (u64, Value)>>(ANSWERS).remove(query)?;
     let age = now().checked_sub(at).filter(|age| *age <= max_age)?;
     Some((answer, age))
 }
 
-/// Drops what is older than `max_age`.
 pub fn share(query: &str, answer: &Value, max_age: u64) {
     let _one = WRITES.lock().unwrap_or_else(PoisonError::into_inner);
     let (mut all, now) = (kept::<BTreeMap<String, (u64, Value)>>(ANSWERS), now());
