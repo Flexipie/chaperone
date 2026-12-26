@@ -274,14 +274,9 @@ fn run(cli: Cli, text: bool, asked: &Asked, meta: &mut Meta) -> Result<Outcome, 
             runs,
             pipeline,
         }) => eval::run(&path, &set, &repos, only, runs.into(), pipeline),
-        Cmd::Review(ReviewCmd::Pr {
-            pr,
-            reviewer,
-            json,
-            actor,
-        }) => {
+        Cmd::Review(ReviewCmd::Pr { pr, json, actor }) => {
             let (ledger, actor) = (open(&path)?, actor.resolve());
-            review_pr::run(&ledger, &path, &pr, reviewer, json, &actor)
+            review_pr::run(&ledger, &path, &pr, json, &actor)
         }
         Cmd::Jobs(cmd) => checks::jobs(&open(&path)?, cmd),
         Cmd::Usage(cmd) => checks::usage(&open(&path)?, cmd),
