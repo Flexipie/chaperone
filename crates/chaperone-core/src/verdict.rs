@@ -368,14 +368,14 @@ pub fn from_review(
     let review = harness.read["review"].as_i64().unwrap_or_default();
     let mut key = format!("{}:{review}:{}", ledger.run_key(&input)?, harness.sha256);
     let lists_cuts = crate::cases::send_backs(pipeline) == 0;
-    let waived: i64 = ledger.conn().query_row(
-        "SELECT count(*) FROM findings
-          WHERE lane_id = ?1 AND status = 'waived' AND title LIKE 'cut:%'",
+    let moved: Option<i64> = ledger.conn().query_row(
+        "SELECT max(event_id) FROM findings
+          WHERE lane_id = ?1 AND title LIKE 'cut:%' AND event_id != check_event_id",
         [input.work],
         |r| r.get(0),
     )?;
-    if lists_cuts && waived > 0 {
-        key += &format!(":cuts{waived}");
+    if let Some(moved) = moved.filter(|_| lists_cuts) {
+        key += &format!(":cuts{moved}");
     }
     if let Some(stored) = ledger.run_replay(&key)? {
         return Ok(Ok(stored));

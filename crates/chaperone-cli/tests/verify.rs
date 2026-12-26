@@ -770,6 +770,16 @@ fn size_and_cases_are_listed_and_stop_nothing_on_lean8() {
     assert_eq!(decision(), "no");
     waive(&lane, &titled(&lane, "cut: the flag"), "scope");
     assert_eq!(decision(), "yes");
+    let f = titled(&lane, "cut: the flag");
+    let (event, key) = (f["check_event_id"].to_string(), f["finding_key"].clone());
+    let overturn = ["finding", "overturn", &event, key.as_str().unwrap()];
+    let overturn = [&overturn[..], &["--reason", "split it"]].concat();
+    assert_eq!(lane.run("owner", &overturn).0, 0);
+    assert_eq!(decision(), "no");
+    let again = ["finding", "waive", &event, key.as_str().unwrap()];
+    let again = [&again[..], &["--kind", "scope", "--reason", "r"]].concat();
+    assert_eq!(lane.run("boss", &again).0, 0);
+    assert_eq!(decision(), "yes");
 
     let (_, out) = over(risks(&["cut: the helper", "loses a row"]), "no");
     let why = out["stopped"]["why"].as_str().unwrap();
