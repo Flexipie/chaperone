@@ -1759,8 +1759,8 @@ the base branch, which `pr open` reads from the commits (#365). A gh failure is 
 `verify --hand-off` (#645) takes a green lane to ready with no turn of its session. It is refused before any step when no timer
 runs on this machine (`timer check`). Once every step passed it removes the `--smoke` script if git does not track it (its text
 is in the claim's evidence), runs `pr open` (with `--title` and `--ci-fix`) and records on a `lane.updated` that the head waits
-for CI (`ci_wait`, events.md). `hand_off` is then `{did: "waits for CI", pr, created}`, or `{did: "nothing", why}` when the head already waits or was
-handed off ready and the lane is still in `review`. A refusal is in `stopped`, its `check` `words` (none are stored) or `pr open` (a `blocked` lane hands off `active` first).
+for CI (`ci_wait`, events.md). `hand_off` is then `{did: "waits for CI", pr, created}`, or `{did: "nothing", why}` when
+the head already waits, or was handed off ready and the lane is still in `review` (moved out of it, the head waits again). A refusal is in `stopped`, its `check` `words` (none are stored) or `pr open` (a `blocked` lane hands off `active` first).
 Each `queue run` looks once at each such lane, with one GitHub query per repo, and prints `ci`, `{work_id, pr, did, why}` each
 (or `{error}`), `did` being:
 - `handed off`: GitHub says that head merges with the base, and every check and workflow run on it passed (a cancelled run
