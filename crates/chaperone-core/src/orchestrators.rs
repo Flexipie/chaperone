@@ -605,10 +605,12 @@ pub(crate) fn brake(
     mutation: &Mutation,
     merged: bool,
 ) -> Result<Option<Refusal>, LedgerError> {
-    use EventKind::{OrchestratorOutgrown, OrchestratorPrompted, OrchestratorSummarized};
+    use EventKind::{
+        OrchestratorOutgrown, OrchestratorPrompted, OrchestratorSummarized, SessionHeld,
+    };
     match mutation {
         Mutation::Event {
-            kind: OrchestratorPrompted | OrchestratorOutgrown | OrchestratorSummarized,
+            kind: OrchestratorPrompted | OrchestratorOutgrown | OrchestratorSummarized | SessionHeld,
             ..
         } => Ok(None),
         _ if merged => Ok(None),

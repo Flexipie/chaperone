@@ -2343,6 +2343,23 @@ fn a_stopped_orchestrator_is_left_alone_and_goes_on_after_the_reset() {
 }
 
 #[test]
+fn a_paused_orchestrator_stops_for_its_account_and_goes_on_only_once_resumed() {
+    let s = Setup::new(1);
+    s.on();
+    let who = s.holder();
+    s.ok("owner", &PAUSE);
+    s.used(98);
+    assert!(s.batch(&[("CHAPERONE_ORCHESTRATOR", "o/r")], &who));
+    assert_eq!(s.events("session.held"), 1);
+    s.used(1);
+    let prompts = s.lines("prompts").len();
+    assert_eq!(s.went_on()[0]["did"], "waiting");
+    assert_eq!(s.lines("prompts").len(), prompts);
+    s.passes(1, || drop(s.ok("owner", &RESUME)));
+    assert_eq!(s.went_on()[0]["did"], "prompted");
+}
+
+#[test]
 fn a_stopped_lane_whose_agent_is_gone_loses_its_lease_and_needs_someone() {
     let s = Setup::new(1);
     s.used(98);
