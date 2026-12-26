@@ -854,7 +854,6 @@ fn an_approval_for_a_lane_there_is_recorded_there_alone() {
     assert!(approvals("laptop").is_empty());
 }
 
-/// (case remote)
 #[test]
 fn an_answer_for_a_lane_there_is_the_owners_only_when_they_typed_it_here() {
     let s = Setup::new(BOTH);

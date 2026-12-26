@@ -1,4 +1,4 @@
-Set what runs by itself in a repo on this machine. `off`: nothing, and its orchestrator's pane is closed. `watch`: its orchestrator looks after the running lanes. `auto`: that, and the queued issues are planned and started within the limits. Each repo is off until this is run. Who may merge stays with the repo's `[risk]`. The owner's: an agent's session needs --said
+Set what runs by itself in a repo on this machine. `off`: nothing, and its orchestrator's pane is closed. `watch`: its orchestrator looks after the running lanes. `auto`: that, and the queued issues are planned and started within the limits. Each repo is off until this is run. Who may merge stays with the repo's `[risk]`. The owner's: an agent's session needs --said or --asked
 
 Usage: chaperone queue level [OPTIONS] <LEVEL> <REPO>
 

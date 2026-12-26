@@ -192,7 +192,6 @@ pub fn check(db: &Path, cmd: &Cmd, asked: &Asked) -> Result<(), CliError> {
     Ok(())
 }
 
-/// The yes is read on this machine, so the command runs on it.
 fn here(db: &Path, cmd: &Cmd) -> Result<(), CliError> {
     let machine = match cmd {
         Cmd::Queue { machine, .. } | Cmd::Merge { machine, .. } | Cmd::Approve { machine, .. } => {
@@ -211,7 +210,7 @@ fn here(db: &Path, cmd: &Cmd) -> Result<(), CliError> {
     Ok(())
 }
 
-/// What the command after `ask ... --` does: the owner reads it beside the lane's question.
+/// The owner reads it beside the lane's question.
 pub fn asks_for(
     ledger: &Ledger,
     db: &Path,
@@ -243,7 +242,6 @@ fn says_yes(option: &str) -> bool {
     first.is_some_and(|w| w.eq_ignore_ascii_case("yes"))
 }
 
-/// The owner's yes to `act` as the answer to `q`, or why it is none.
 fn yes<'a>(q: &'a Question, act: &Act, used: &Option<String>) -> Result<&'a Answer, String> {
     let id = q.id;
     match &q.act {

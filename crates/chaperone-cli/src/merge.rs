@@ -43,7 +43,6 @@ fn outside_a_session() -> bool {
     ActorArgs::default().resolve() == Actor::default() && !in_agent_session()
 }
 
-/// `place`, when the owner types there.
 pub fn typed_from(place: &str) -> Option<String> {
     if from_another() {
         return std::env::var(FROM).ok();

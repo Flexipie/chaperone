@@ -1,4 +1,4 @@
-Send an item straight to a lane, with no plan or with the plan and questions as they are. The owner's: an agent's session needs --said
+Send an item straight to a lane, with no plan or with the plan and questions as they are. The owner's: an agent's session needs --said or --asked
 
 Usage: chaperone queue direct [OPTIONS] <KEY>
 

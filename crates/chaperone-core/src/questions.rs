@@ -158,7 +158,6 @@ impl Ledger {
         Ok(out)
     }
 
-    /// What `who` asked itself, on the open lanes it holds.
     pub fn asked_by(&self, who: &Actor) -> Result<Vec<Question>, LedgerError> {
         let mut asked = self.questions(Some((0, who)))?;
         asked.retain(|q| q.asker == *who);
@@ -184,8 +183,7 @@ impl Ledger {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
-    /// The newest answer on work item `work`; without `to_lane`, only while no lane has it. A plan
-    /// refused there, or a command a yes let run, is asked about again, maybe in the same words.
+    /// A plan refused before a lane has the item, or a command a yes let run, is asked about again, maybe in the same words.
     pub(crate) fn newest_answer(
         &self,
         work: i64,
@@ -202,7 +200,7 @@ impl Ledger {
     /// The one answer to question `id`. `by` says whose it is, an
     /// orchestrator passing on the owner's; default, the actor's own. The
     /// same answer again replays, so a prompt that failed can be sent again.
-    /// `from` is where the owner typed it, None when that is not known.
+    /// `from` is where the owner typed it.
     pub fn question_answer(
         &self,
         actor: &Actor,

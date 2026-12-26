@@ -94,7 +94,7 @@ fn finish(result: Result<Outcome, CliError>, meta: &Meta, format: Format, starte
 
 fn braked(cmd: &Cmd, db: &Path, asked: &Asked) -> Result<(), CliError> {
     let passes = matches!(cmd, Cmd::Migrate | Cmd::Hook { .. } | Cmd::Summarize { .. });
-    if passes || cmd.write_name().is_none() || !merge::in_agent_session() || asked.yes() {
+    if passes || cmd.write_name().is_none() || !merge::in_agent_session() || asked.said.is_some() {
         return Ok(());
     }
     let who = cli::ActorArgs::default().resolve();

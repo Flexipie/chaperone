@@ -118,7 +118,7 @@ These rules keep every write small, single and fail-closed.
   without one it uses `attention:` plus the
   sha256 of the lane id, its canonical payload and the id of the lane's newest event that is
   not a `gate.denied`, `usage.reported`, `pr.merged` or `attention.recorded` (the anchor the
-  denial key uses; for a `question.one_way` on a `queued` item its newest `answered`, when later), so a retry replays and the same record after new lane activity appends.
+  denial key uses; for a `question.one_way` on a `queued` item, and for any question with an `act`, its newest `answered`, when later), so a retry replays and the same record after new lane activity appends.
 - **Small payloads.** No secrets (redacted at write, [R13](research/r13-security-and-trust.md)),
   no blobs. Evidence files sit beside the ledger at `evidence/sha256/<first two hex>/<hash>`
   (the directories 0700, each file 0600), and the payload carries only the hash

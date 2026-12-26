@@ -5,7 +5,7 @@ Usage: chaperone queue pause [OPTIONS]
 Options:
       --db <DB>              Path to the ledger (defaults to chaperone/ledger.db in the user data dir)
       --machine <MACHINE>    The machine whose queue it is, by its name in machines.toml (default: this one; `list` then shows every machine's)
-      --orchestrator <REPO>  Only this repo's orchestrator: owner/name or a path to its checkout. The owner's: an agent's session needs --said
+      --orchestrator <REPO>  Only this repo's orchestrator: owner/name or a path to its checkout. The owner's: an agent's session needs --said or --asked
       --dry-run              Run the real write and roll it back; meta.dry_run is true
       --format <FORMAT>      Output format: json is one {ok, data, meta} object; jsonl is one item per line followed by a trailer that is the only line with an `ok` key [default: json] [possible values: json, jsonl]
       --agent <AGENT>        Your agent name, [a-z0-9._-]{1,40} (default: $DAISY_AGENT)

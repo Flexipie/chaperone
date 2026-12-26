@@ -697,7 +697,6 @@ fn words_do_not_undo_what_was_decided_after_them() {
 
 const YES_OR_NO: [&str; 2] = ["yes, do it", "no"];
 
-/// What a yes to a question lets the lane run (#632).
 impl Chat {
     fn asks_to(&self, reason: &str, options: &[&str], command: &[&str]) -> (bool, Value) {
         let ask = ["ask", "--work", "1", "--to", "owner", "--reason", reason];
@@ -764,7 +763,6 @@ impl Chat {
     }
 }
 
-/// (case each-command, case other-question)
 #[test]
 fn every_command_of_the_owner_runs_on_the_answer_to_its_question_alone() {
     let chat = Chat::new();
@@ -860,7 +858,6 @@ fn every_command_of_the_owner_runs_on_the_answer_to_its_question_alone() {
     chat.takes_an_answer(&["work", "rate", "1", "clean"]);
 }
 
-/// (case self-named)
 #[test]
 fn only_an_answer_the_owner_gave_themselves_opens_a_command() {
     let mut chat = Chat::new();
@@ -885,7 +882,6 @@ fn only_an_answer_the_owner_gave_themselves_opens_a_command() {
     assert!(ok, "{out}");
 }
 
-/// (case other-session, case closed)
 #[test]
 fn a_question_opens_its_command_to_the_lane_that_asked_alone() {
     let chat = Chat::new();
@@ -907,7 +903,6 @@ fn a_question_opens_its_command_to_the_lane_that_asked_alone() {
     not_its_own("lane");
 }
 
-/// (case no-option)
 #[test]
 fn of_the_options_only_the_yes_opens_the_command() {
     let chat = Chat::new();
@@ -935,7 +930,6 @@ fn of_the_options_only_the_yes_opens_the_command() {
     assert_eq!(chat.count("1"), before);
 }
 
-/// (case moved)
 #[test]
 fn an_answer_opens_nothing_that_came_after_it_and_nothing_twice() {
     let chat = Chat::new();
@@ -963,7 +957,6 @@ fn an_answer_opens_nothing_that_came_after_it_and_nothing_twice() {
     chat.opens_nothing(&waive, &id, "before there was this to approve");
 }
 
-/// (case no-act, case not-owners)
 #[test]
 fn a_question_without_the_command_or_the_answer_opens_nothing() {
     let chat = Chat::new();
@@ -986,7 +979,6 @@ fn a_question_without_the_command_or_the_answer_opens_nothing() {
     assert_eq!(chat.count("1"), before);
 }
 
-/// (case one-way)
 #[test]
 fn a_one_way_act_takes_a_second_answer_or_words_after_the_first() {
     let mut chat = Chat::new();

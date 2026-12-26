@@ -1,4 +1,4 @@
-Let a lane that stopped because its Claude account is full go on now, on paid credits if need be, until that limit resets (5 hours when no time is known), and prompt it. The owner's: an agent's session needs --said
+Let a lane that stopped because its Claude account is full go on now, on paid credits if need be, until that limit resets (5 hours when no time is known), and prompt it. The owner's: an agent's session needs --said or --asked
 
 Usage: chaperone work go-on [OPTIONS] <ID>
 

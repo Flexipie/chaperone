@@ -12,7 +12,6 @@ pub struct Said {
     pub act: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub message: Option<String>,
-    /// The question their answer to which these words are (#632).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub question: Option<i64>,
     pub typed_at: String,
