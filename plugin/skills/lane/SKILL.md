@@ -25,7 +25,8 @@ gates; `chaperone work handoffs $2` (the newest is last) and `$G/plan.md` hold t
 
 - Merge, push to the base branch, push the branch yourself (but as step 7 says),
   `--no-verify`, amend or rebase after `pr open` (it pushes without force). The owner merges.
-  Only when they tell you to in this chat: `chaperone merge --work $2 --said "<their words, as typed>"`.
+  Only when they tell you to in this chat: `chaperone merge --work $2 --said "<their words, as typed>"`,
+  or answered yes to your question that has that command: with `--asked <event_id>` ("Needs you").
 - `check record` anything but the smoke claim or its skip (step 5). Overturns, disputes and
   waivers (but step 4's `check waive size`) are the owner's, except as `findings.md` lets
   v21 and lean1 lanes. Once they said yes to one in this chat you run it with `--said`

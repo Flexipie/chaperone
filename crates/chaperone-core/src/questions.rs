@@ -200,7 +200,6 @@ impl Ledger {
     /// The one answer to question `id`. `by` says whose it is, an
     /// orchestrator passing on the owner's; default, the actor's own. The
     /// same answer again replays, so a prompt that failed can be sent again.
-    /// `from` is where the owner typed it.
     pub fn question_answer(
         &self,
         actor: &Actor,
