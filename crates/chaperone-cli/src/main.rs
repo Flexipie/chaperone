@@ -358,7 +358,14 @@ fn run(cli: Cli, text: bool, meta: &mut Meta) -> Result<Outcome, CliError> {
             }
             Ok(Outcome::One(ledger.stats(&cohort, scan_reverts)??))
         }
-        Cmd::Report { day } => report::run(&Ledger::open(&path)?, &path, day.as_deref(), text),
+        Cmd::Report { day, ends } => {
+            let ledger = Ledger::open(&path)?;
+            if !ends.is_empty() {
+                let days = report::own_days(&ledger, &path, &ends)?;
+                return Ok(Outcome::One(json!({ "days": days })));
+            }
+            report::run(&ledger, &path, day.as_deref(), text)
+        }
         Cmd::Pipeline(PipelineCmd::Current) => {
             let p = pipeline::current();
             let claimable: Vec<_> = pipeline::claimable()
