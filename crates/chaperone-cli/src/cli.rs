@@ -1689,8 +1689,8 @@ pub enum QueueCmd {
     /// the next run. First it records the merges GitHub made, as `work
     /// sweep-merged` does, unless that ran by itself in the last 5 minutes,
     /// hands off or wakes each lane that waits for its CI (`verify --hand-off`, printed as
-    /// `ci`), prompts each lane that went quiet (idle, nothing recorded for 30
-    /// minutes) once, then does what `orchestrate` does for each repo at `watch` or `auto`
+    /// `ci`), prompts each lane that went quiet (idle, nothing recorded for 10
+    /// minutes with none of its commands running, else for 30) once, then does what `orchestrate` does for each repo at `watch` or `auto`
     #[command(hide = true)]
     Run {
         #[command(flatten)]

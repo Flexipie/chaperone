@@ -2,17 +2,21 @@
 //! watcher), stopped when it hands off done or cancelled.
 
 use std::collections::HashSet;
+use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant};
 
 use serde::Serialize;
+use serde_json::Value;
 
 use crate::child;
-use crate::ledger::Ledger;
+use crate::ledger::{Ledger, redact_text};
+use crate::review::cut;
 
 const LIST_TIMEOUT: Duration = Duration::from_secs(10);
 const LIST_CAP: usize = 4 << 20;
+const COMMAND_CHARS: usize = 80;
 
 pub struct Proc {
     pub pid: u32,
@@ -21,6 +25,7 @@ pub struct Proc {
     pub pgid: u32,
     /// It has a controlling terminal: the owner's shell, or what they started from one.
     pub tty: bool,
+    pub secs: Option<u64>,
     pub command: String,
     pub cwd: Option<PathBuf>,
 }
@@ -30,6 +35,71 @@ pub struct Stopped {
     pub pid: u32,
     pub cwd: String,
     pub command: String,
+}
+
+/// What an idle agent's own commands do.
+#[derive(Debug, PartialEq)]
+pub enum Left {
+    Nothing,
+    Command { text: String, secs: u64 },
+    Unknown,
+}
+
+pub fn agent_left(herdr: &OsStr, pane: &str, worktree: &Path) -> Result<Left, String> {
+    let args = ["pane", "process-info", "--pane", pane];
+    let out = child::cli("herdr", herdr, &args, LIST_TIMEOUT, "")?;
+    let v: Value = serde_json::from_str(&out).map_err(|e| format!("herdr pane: {e}"))?;
+    let group = v["result"]["process_info"]["foreground_processes"].as_array();
+    let claude = group
+        .into_iter()
+        .flatten()
+        .filter(|p| p["name"] == "claude");
+    let agents: Vec<u32> = claude
+        .filter_map(|p| p["pid"].as_u64()?.try_into().ok())
+        .collect();
+    let read = || -> std::io::Result<Left> {
+        let worktree = worktree.canonicalize()?;
+        let mut table = processes()?;
+        cwds(&mut table)?;
+        Ok(left_by(&table, &agents, &worktree))
+    };
+    read().map_err(|e| e.to_string())
+}
+
+/// Claude Code runs a command in a shell of its own process group, with no terminal, that loads
+/// a file under `shell-snapshots`. Its MCP servers stay in its own group.
+fn left_by(table: &[Proc], agents: &[u32], worktree: &Path) -> Left {
+    let Some(agent) = table.iter().find(|p| agents.contains(&p.pid)) else {
+        return Left::Unknown;
+    };
+    let left = || table.iter().filter(|p| p.pgid != agent.pgid);
+    let own = || left().filter(|p| agents.contains(&p.ppid));
+    let commands = own().filter_map(|p| Some((p.secs?, shell_command(&p.command)?)));
+    if let Some((secs, text)) = commands.max_by_key(|(secs, _)| *secs) {
+        let text = cut(&redact_text(&text).0, COMMAND_CHARS);
+        return Left::Command { text, secs };
+    }
+    let under = |p: &Proc| p.cwd.as_deref().is_some_and(|c| c.starts_with(worktree));
+    if own().next().is_some() || left().any(|p| !p.tty && under(p)) {
+        return Left::Unknown;
+    }
+    Left::Nothing
+}
+
+fn shell_command(line: &str) -> Option<String> {
+    let (_, line) = line.split_once("shell-snapshots")?;
+    let (_, line) = line.split_once("&& eval '")?;
+    let (text, _) = line.rsplit_once("' ")?;
+    Some(text.replace(r#"'"'"'"#, "'"))
+}
+
+/// `ps`'s `[[days-]hours:]minutes:seconds`.
+fn etime(text: &str) -> Option<u64> {
+    let (days, time) = text.split_once('-').unwrap_or(("0", text));
+    let (rest, secs) = time.rsplit_once(':')?;
+    let (hours, mins) = rest.rsplit_once(':').unwrap_or(("0", rest));
+    let n = |part: &str| part.parse::<u64>().ok();
+    Some(((n(days)? * 24 + n(hours)?) * 60 + n(mins)?) * 60 + n(secs)?)
 }
 
 /// The processes a lane left in `worktree`, seen from `me`, the call that
@@ -145,7 +215,12 @@ fn list(cmd: &mut Command) -> std::io::Result<String> {
 }
 
 fn processes() -> std::io::Result<Vec<Proc>> {
-    let out = list(Command::new("ps").args(["-A", "-o", "pid=,ppid=,uid=,pgid=,tty=,command="]))?;
+    let out = list(Command::new("ps").args([
+        "-A",
+        "-ww",
+        "-o",
+        "pid=,ppid=,uid=,pgid=,tty=,etime=,command=",
+    ]))?;
     Ok(out
         .lines()
         .filter_map(|line| {
@@ -153,6 +228,7 @@ fn processes() -> std::io::Result<Vec<Proc>> {
             let mut num = || f.next()?.parse().ok();
             let (pid, ppid, uid, pgid) = (num()?, num()?, num()?, num()?);
             let tty = !f.next()?.starts_with('?');
+            let secs = etime(f.next()?);
             let command = f.collect::<Vec<_>>().join(" ");
             Some(Proc {
                 pid,
@@ -160,6 +236,7 @@ fn processes() -> std::io::Result<Vec<Proc>> {
                 uid,
                 pgid,
                 tty,
+                secs,
                 command,
                 cwd: None,
             })
@@ -212,6 +289,7 @@ mod tests {
             uid,
             pgid,
             tty,
+            secs: Some(u64::from(pid)),
             command: format!("cmd{pid}"),
             cwd,
         }
@@ -249,5 +327,85 @@ mod tests {
         };
         assert_eq!(picked(13), [20, 21, 22, 23]);
         assert!(picked(99).is_empty());
+    }
+
+    fn shell(pid: u32, command: &str) -> Proc {
+        Proc {
+            command: format!(
+                "/bin/bash -c source /h/.claude/shell-snapshots/s.sh 2>/dev/null || true && \
+                 {{ 'eval' 'x' || :; }} && eval '{command}' < /dev/null && pwd -P >| /tmp/c"
+            ),
+            ..p(pid, 11, pid, 501, "/elsewhere")
+        }
+    }
+
+    fn left(more: Vec<Proc>) -> Left {
+        let mut table = vec![
+            p(10, 5, 10, 501, "/x/wt"),
+            p(11, 10, 10, 501, "/x/wt"),
+            p(12, 11, 10, 501, "/x/wt"),
+            p(31, 5, 31, 501, "/x/wt"),
+            p(60, 1, 60, 501, "/x/wt2"),
+        ];
+        table.extend(more);
+        left_by(&table, &[10, 11], Path::new("/x/wt"))
+    }
+
+    #[test]
+    fn an_agent_with_only_its_servers_left_nothing() {
+        assert_eq!(left(vec![]), Left::Nothing);
+    }
+
+    #[test]
+    fn the_longest_command_is_named() {
+        let quoted = r#"echo '"'"'a'"'"' && make"#;
+        let found = left(vec![shell(40, "sleep 9"), shell(41, quoted)]);
+        let text = "echo 'a' && make".into();
+        assert_eq!(found, Left::Command { text, secs: 41 });
+    }
+
+    #[test]
+    fn a_command_with_a_heredoc_has_no_input_redirect() {
+        let mut heredoc = shell(40, "cat <<X it X");
+        heredoc.command = heredoc.command.replace(" < /dev/null", "");
+        let text = "cat <<X it X".into();
+        assert_eq!(left(vec![heredoc]), Left::Command { text, secs: 40 });
+    }
+
+    #[test]
+    fn a_commands_secret_is_redacted_before_it_is_cut() {
+        let token = format!("ghp_{}", "a1B2".repeat(9));
+        let Left::Command { text, .. } =
+            left(vec![shell(40, &format!("{} {token}", "x".repeat(65)))])
+        else {
+            panic!("no command");
+        };
+        assert!(text.chars().count() <= COMMAND_CHARS, "{text}");
+        assert!(
+            text.contains(" [redacted") && !text.contains("ghp_"),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn what_cannot_be_told_is_not_nothing() {
+        let mut no_time = shell(40, "make");
+        no_time.secs = None;
+        for (what, more) in [
+            ("a child that is no command", p(40, 11, 40, 501, "/")),
+            ("a command with no time", no_time),
+            ("left by a shell that ended", p(40, 1, 39, 501, "/x/wt/a")),
+        ] {
+            assert_eq!(left(vec![more]), Left::Unknown, "{what}");
+        }
+        let table = [p(12, 1, 12, 501, "/")];
+        assert_eq!(left_by(&table, &[11], Path::new("/x/wt")), Left::Unknown);
+        assert_eq!(left_by(&table, &[], Path::new("/x/wt")), Left::Unknown);
+    }
+
+    #[test]
+    fn etime_reads_each_of_its_forms() {
+        let read = ["00:07", "31:02", "02:00:01", "1-01:00:00", "-"].map(etime);
+        assert_eq!(read, [Some(7), Some(1862), Some(7201), Some(90000), None]);
     }
 }

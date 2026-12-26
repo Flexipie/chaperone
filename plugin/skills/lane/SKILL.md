@@ -165,7 +165,7 @@ In every step, put a time limit on each background command you wait for, also on
 the background: a turn that waits for one that hangs never goes on. `timeout 15m <command>`, or
 `perl -e 'alarm shift; exec @ARGV' 900 <command>` where there is no `timeout`; for the watches of step 7
 `timeout 90m`. Only `verify` needs none: it limits its own steps. `Chaperone (quiet): ...` says you were idle
-for 30 minutes with nothing recorded: do what it says.
+with nothing recorded, for 10 minutes with nothing running or for 30: do what it says.
 
 ## 6. Verify
 
