@@ -454,13 +454,16 @@ pub fn read(dir: &Path, path: &str) -> Option<String> {
 }
 
 /// Elsewhere a formatter may join the lines a comment kept apart, and its check fail.
-fn between_statements(path: &str, above: &str, below: &str) -> bool {
+fn between_statements(path: &str, before: &[&str], below: &str) -> bool {
     if path.ends_with(".py") || path.ends_with(".toml") {
-        return !above.ends_with([',', '(', '[', '{', '\\']) && !below.starts_with([')', ']', '}']);
+        let count = |of: [char; 3]| before.iter().map(|l| l.matches(of).count()).sum::<usize>();
+        return count(['(', '[', '{']) == count([')', ']', '}']);
     }
+    let mut above = before.iter().rev().map(|l| l.trim());
+    let above = above.find(|l| !l.is_empty()).unwrap_or_default();
     let block = above.ends_with('{') && !above.ends_with("=> {") && !above.ends_with("| {");
     let begins = below.is_empty() || below.starts_with("//") || below.ends_with([';', '{', '(']);
-    let goes_on = below.starts_with(['.', '?', '&', '|', '+', '-', '*', '/', '=', ':'])
+    let goes_on = below.starts_with(['.', '?', '&', '|', '+', '-', '*', '/', '=', ':', ')', ']'])
         && !below.starts_with("//")
         || below.starts_with("else");
     let pinned = above.starts_with("//") || above.contains(" // ");
@@ -483,9 +486,7 @@ pub fn uncommented(path: &str, text: &str, cuts: &[&Item]) -> (String, Vec<Item>
         let below = lines.get(to).map_or("", |l| l.trim());
         let opens = above.ends_with(['{', '(', '[']);
         let closes = below.starts_with(['}', ')', ']']);
-        let before = lines[..from].iter().rev().map(|l| l.trim());
-        let before = before.clone().find(|l| !l.is_empty()).unwrap_or_default();
-        if opens && closes || !between_statements(path, before, below) {
+        if opens && closes || !between_statements(path, &lines[..from], below) {
             continue;
         }
         let blank = if !last && below.is_empty() && (above.is_empty() || opens) {
@@ -871,9 +872,12 @@ mod tests {
             ("a.rs", "    a,\n// x\n    b,\n"),
             ("a.rs", "    a\n// x\n        && b;\n"),
             ("a.rs", "    a,\n// x\n);\n"),
+            ("a.rs", "    S {}\n// x\n);\n"),
             ("a.rs", "let s = S {\n// x\n    a: 1,\n};\n"),
             ("a.rs", "let s = if c {\n// x\n    a\n} else {\n    b\n};\n"),
             ("a.py", "f(a,\n# x\nb)\n"),
+            ("a.py", "q = (a\n# x\n    .b())\n"),
+            ("a.py", "q = [a\n# x\n    for a in b]\n"),
             ("a.toml", "a = [\n# x\n1]\n"),
         ] {
             assert_eq!(cut(path, text, &[(2, 2)]), text);
