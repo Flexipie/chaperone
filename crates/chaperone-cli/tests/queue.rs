@@ -437,7 +437,9 @@ fn a_run_records_merges_first_and_starts_lanes_whatever_gh_says() {
     m.run(&["queue", "add", "o/r#3", "--direct"]);
     let merged = r#"{"state":"MERGED","headRefName":"b","headRefOid":"1234567abc",
         "isCrossRepository":false,"mergeCommit":{"oid":"abcdef1"},"mergedAt":"2026-12-08T10:00:00Z"}"#;
-    gh(&format!("echo '{merged}'"));
+    gh(&format!(
+        "echo '{{\"data\":{{\"p0\":{{\"pullRequest\":{merged}}}}}}}'"
+    ));
     m.run(&["work", "cancel", "2", "--agent", "lane", "--session", "w"]);
     let ran = m.run(&["queue", "run"]);
     assert_eq!(ran["merges"]["recorded"][0]["done_by"], "sweep", "{ran}");

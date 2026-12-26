@@ -283,17 +283,28 @@ pub enum Cmd {
         #[command(flatten)]
         actor: ActorArgs,
     },
-    /// One day of this machine on one page, as text: how long its merged lanes
-    /// waited, were built, checked and merged, then what cost time or failed: silent lanes,
-    /// lanes with many rounds, failed starts, ended orchestrators, the extra
-    /// reviewers, refused and slow commands. At most five of each; with `--format
-    /// json` (or jsonl) all of them, as {ok, data, meta}. What nothing recorded is
-    /// not known, never 0. Read-only
+    /// One day of every machine in machines.toml on one page, as text: how long
+    /// the merged lanes waited, were built, checked and merged, then what cost time or
+    /// failed: silent lanes, lanes with many rounds, failed starts, ended orchestrators,
+    /// the extra reviewers, refused and slow commands. Each number is followed by the day
+    /// before's and the median of the seven days before, and `! WORSE` when it is well above
+    /// both. The other machines are asked at once, for at most 20 s; one that cannot be read
+    /// is named as not read. At most five of each; with `--format json` (or jsonl) all of
+    /// them, as {ok, data, meta}. What nothing recorded is not known, never 0. Read-only
     Report {
         /// YYYY-MM-DD, from midnight to midnight by this machine's clock
         /// (default: today)
         #[arg(long)]
         day: Option<String>,
+        /// What another machine's report asks this one, as UTC time boundaries
+        #[arg(
+            long,
+            hide = true,
+            value_delimiter = ',',
+            num_args = 1,
+            conflicts_with = "day"
+        )]
+        ends: Vec<String>,
     },
     /// Every lane's row, needs-you first: the work item, its lane state and
     /// why, its step and last activity, and its newest handoff, from the
@@ -518,7 +529,7 @@ pub enum PrCmd {
     /// tests (a pass on the same tree replays), refused past the
     /// pipeline's code line limit, with a file git counts no lines of, or
     /// when the tests fail. Then `git push origin <commit>:refs/heads/<branch>`
-    /// and `gh pr create`, or `gh pr edit` when the lane holds a PR or gh
+    /// and `gh pr create`, or an edit when the lane holds a PR or gh
     /// lists one for the branch, with a body made from ledger facts; a PR
     /// new to the ledger is recorded as `pr.opened` on that commit
     Open {
@@ -961,9 +972,9 @@ pub enum WorkCmd {
         actor: ActorArgs,
     },
     /// Record the merges GitHub made (say, by its merge queue) on every
-    /// open item with a PR, one gh call each: a merged PR as `work merged`
+    /// open item with a PR, one gh call per repo: a merged PR as `work merged`
     /// records it, then done, or its agent told while it runs, as `merge`
-    /// does. Open PRs are left; closed ones listed. Skips an item the caller
+    /// does. Open PRs are left; closed ones listed, and asked for once an hour. Skips an item the caller
     /// holds. Then the agent of each open lane whose branch no longer merges
     /// with its base is told so, once per base commit, with the files.
     /// Then the herdr workspace, worktree and branch of each item done

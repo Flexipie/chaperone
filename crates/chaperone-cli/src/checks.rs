@@ -981,14 +981,7 @@ fn step_row(check: &str, head: &str, rec: &Value, passed: bool) -> Value {
     row
 }
 
-/// `pr open`: under the lane's run lock, on a clean worktree at the tip of
-/// the lane's branch, `check run` diff on that commit, refused with an
-/// uncounted file. Then the push of that commit and `gh pr create`, or `gh pr edit` on the PR the
-/// lane holds or gh lists for the branch, with [`pr_body`]; a PR new to the
-/// ledger is `pr.opened` on the commit. The base profile's [`chaperone_graph::PrRules`]
-/// hold: a title that fits, the head lines first in the body, and the
-/// assignee set when the PR is first recorded. Reviewers wait for the
-/// ready handoff ([`request_reviewers`]).
+/// A PR new to the ledger is `pr.opened` on the commit.
 pub fn pr_open(
     ledger: &Ledger,
     db: &Path,
@@ -1108,25 +1101,38 @@ pub fn pr_open(
         &["push", "origin", &push],
         Instant::now() + FORGE_TIMEOUT,
     )?;
-    let mut args = match held.as_deref().and_then(|pr| pr.rsplit_once('#')) {
-        Some((repo, n)) => vec!["pr", "edit", n, "--repo", repo],
-        None => vec!["pr", "create", "--base", base, "--head", &branch],
-    };
     let title = title.or(held.is_none().then(|| item.title.clone()));
-    if let Some(title) = &title {
-        args.extend(["--title", title]);
-    }
-    if let (None, Some(assignee)) = (&item.pr_ref, &rules.assignee) {
-        let assign = if listed.is_some() {
-            "--add-assignee"
-        } else {
-            "--assignee"
+    let assignee = rules.assignee.as_ref().filter(|_| item.pr_ref.is_none());
+    let on = held.as_deref().and_then(|pr| pr.rsplit_once('#'));
+    let out = if let (Some((repo, n)), None) = (on, assignee) {
+        // By REST: `gh pr edit` spends several GraphQL requests.
+        let mut fields = json!({ "body": body });
+        if let Some(title) = title {
+            fields["title"] = json!(title);
+        }
+        let path = format!("repos/{repo}/pulls/{n}");
+        let args = ["api", &path, "-X", "PATCH", "--silent", "--input", "-"];
+        gh(&args, Some(fields.to_string().as_bytes()))?
+    } else {
+        let mut args = match on {
+            Some((repo, n)) => vec!["pr", "edit", n, "--repo", repo],
+            None => vec!["pr", "create", "--base", base, "--head", &branch],
         };
-        args.extend([assign, assignee]);
-    }
-    args.extend(["--body-file", "-"]);
-    args.extend((draft && held.is_none()).then_some("--draft"));
-    let out = gh(&args, Some(body.as_bytes()))?;
+        if let Some(title) = &title {
+            args.extend(["--title", title]);
+        }
+        if let Some(assignee) = assignee {
+            let assign = if listed.is_some() {
+                "--add-assignee"
+            } else {
+                "--assignee"
+            };
+            args.extend([assign, assignee]);
+        }
+        args.extend(["--body-file", "-"]);
+        args.extend((draft && held.is_none()).then_some("--draft"));
+        gh(&args, Some(body.as_bytes()))?
+    };
     let pr = match held {
         Some(pr) => pr,
         None => pr_of(&out)
@@ -2202,17 +2208,28 @@ fn on_origin(wt: &Path, branch: &str) -> Result<Option<String>, CliError> {
     Ok(found.map_err(refuse)?.map(|_| full))
 }
 
+/// gh fills `{owner}/{repo}` from the worktree. Encoded, as gh also replaces the `:repo` of a plain `head=o:repo-x`.
+fn open_prs_on(slug: Option<&str>, branch: &str) -> String {
+    let slug = slug.unwrap_or("{owner}/{repo}");
+    let owner = slug.split('/').next().unwrap_or_default();
+    let encoded = |b: u8| match b {
+        b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'/' => {
+            char::from(b).to_string()
+        }
+        _ => format!("%{b:02X}"),
+    };
+    let branch: String = branch.bytes().map(encoded).collect();
+    format!("repos/{slug}/pulls?state=open&head={owner}%3A{branch}")
+}
+
 /// The base branch of the open PR on `branch`, None when it has none.
 fn open_pr_base(wt: &Path, item: &WorkItem, branch: &str) -> Result<Option<String>, CliError> {
-    let jq = ".[0].baseRefName // \"\"";
-    let failed = |why: &str| CliError::Internal(format!("gh pr list: {why}"));
+    // Costs no GraphQL points.
+    let path = open_prs_on(item.repo_slug.as_deref(), branch);
+    let failed = |why: &str| CliError::Internal(format!("gh api {path}: {why}"));
     let mut cmd = Command::new("gh");
-    cmd.args(["pr", "list", "--head", branch, "--state", "open"]);
-    cmd.args(["--json", "baseRefName", "--jq", jq])
-        .current_dir(wt);
-    if let Some(slug) = &item.repo_slug {
-        cmd.args(["--repo", slug]);
-    }
+    cmd.args(["api", &path, "--jq", ".[0].base.ref // \"\""]);
+    cmd.current_dir(wt);
     let deadline = Instant::now() + FORGE_TIMEOUT;
     let base = match child::run_input(&mut cmd, None, deadline, 4096) {
         Ok(done) if done.status.success() => String::from_utf8_lossy(&done.out).trim().to_string(),
@@ -4187,5 +4204,13 @@ mod tests {
             matches!(refused, Err(CliError::Refused(Refusal::InvalidInput(_)))),
             "{refused:?}"
         );
+    }
+
+    #[test]
+    fn a_branch_name_reaches_github_as_it_is() {
+        let on = |branch| open_prs_on(Some("o/r"), branch);
+        assert_eq!(on("repo-x"), "repos/o/r/pulls?state=open&head=o%3Arepo-x");
+        let odd = "repos/o/r/pulls?state=open&head=o%3Aa/b%23c%26d%2B%7Brepo%7D";
+        assert_eq!(on("a/b#c&d+{repo}"), odd);
     }
 }
