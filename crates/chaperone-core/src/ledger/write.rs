@@ -186,7 +186,10 @@ impl Ledger {
             None => write_clock(&tx)?,
         };
         let applied = match plan(&tx, &at)? {
-            Ok(mutation) => write(&tx, actor, key, &at, mutation)?,
+            Ok(mut mutation) => {
+                self.put_said(&mut mutation);
+                write(&tx, actor, key, &at, mutation)?
+            }
             Err(r) => Applied::Refused(r),
         };
         if matches!(applied, Applied::Refused(_)) {

@@ -1,4 +1,4 @@
-Send an item straight to a lane, with no plan or with the plan and questions as they are. For the owner, never an orchestrator
+Send an item straight to a lane, with no plan or with the plan and questions as they are. The owner's: an agent's session needs --said
 
 Usage: chaperone queue direct [OPTIONS] <KEY>
 
@@ -7,9 +7,10 @@ Arguments:
 
 Options:
       --db <DB>            Path to the ledger (defaults to chaperone/ledger.db in the user data dir)
-      --dry-run            Run the real write and roll it back; meta.dry_run is true
       --machine <MACHINE>  The machine whose queue it is, by its name in machines.toml (default: this one; `list` then shows every machine's)
-      --agent <AGENT>      Your agent name, [a-z0-9._-]{1,40} (default: $DAISY_AGENT)
+      --said <WORDS>       The owner's words, as they typed them in this agent session's chat
+      --dry-run            Run the real write and roll it back; meta.dry_run is true
       --format <FORMAT>    Output format: json is one {ok, data, meta} object; jsonl is one item per line followed by a trailer that is the only line with an `ok` key [default: json] [possible values: json, jsonl]
+      --agent <AGENT>      Your agent name, [a-z0-9._-]{1,40} (default: $DAISY_AGENT)
       --session <SESSION>  Your session id, [A-Za-z0-9._:-]{1,120} (default: $DAISY_SESSION)
   -h, --help               Print help

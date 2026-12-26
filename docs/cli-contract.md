@@ -249,14 +249,14 @@ Every write except `migrate`, `hook` and `draft` also takes `--agent` and `--ses
 | `work rate` | `<id> clean\|rework\|bad [--note <one line>]` | write |
 | `escape record` | `--pr <owner/repo#N> --fix <owner/repo#N or sha> --note <line> [--reached-prod] [--revert]` | write |
 | `work board` | `[--repo <owner/name>]` | read |
-| `queue add` | `<key> [--repo] [--label] [--after <key>]... [--agent claude\|codex\|cursor] [--direct\|--approve] [--actor-agent]` | write, at `auto` starts `wake-orchestrator` |
+| `queue add` | `<key> [--repo] [--label] [--after <key>]... [--agent claude\|codex\|cursor] [--direct\|--approve] [--said <words>] [--actor-agent]` | write, at `auto` starts `wake-orchestrator` |
 | `queue list` | `[--live]` | read, unpaged; each `queue` command also takes `--machine <name>` |
 | `queue next` | | read |
 | `queue move` | `<key> --before <key> \| --last` | write |
 | `queue remove` | `<key>` | write |
-| `queue direct` | `<key>` | write |
+| `queue direct` | `<key> [--said <words>]` | write |
 | `queue limit` | `<lanes> [--repo]` | write |
-| `queue level` | `off\|watch\|auto <owner/name or checkout> [--ready <PRs>]` | write, starts `wake-orchestrator`; at `off` calls herdr |
+| `queue level` | `off\|watch\|auto <owner/name or checkout> [--ready <PRs>] [--said <words>]` | write, starts `wake-orchestrator`; at `off` calls herdr |
 | `queue pause`, `queue resume` | | write |
 | `queue run` | | write, calls spawn and herdr |
 | `issues` | `[<search>] --repo <owner/name or checkout> [--limit]` | read, no cursor; calls gh or daisy-cli |
@@ -278,14 +278,14 @@ Every write except `migrate`, `hook` and `draft` also takes `--agent` and `--ses
 | `spec decide` | `<spec> [--slice <n>] [--key <k>] --question <q> --answer <a> [--where <w>]` | write |
 | `check record` | `--work <id> --check plan_check\|quality_gate\|merge_verdict\|smoke\|kept_tests\|review_round\|size_waiver\|rounds_waiver\|attempts_waiver\|recheck_waiver\|threads_waiver --head <sha> --outcome ran\|skipped [--reason <r>] [--decision yes\|no] [--findings <n>] [--evidence <file>]... [--run <script>] [--note <text>]` (a `size_waiver`, `rounds_waiver` or `recheck_waiver` is refused here, having no `--lines`, `--rounds` or reason: `check waive` records them; an `attempts_waiver` here is `check waive review`'s, from a session that never held the lane) | write |
 | `check run` | `diff\|tests\|review\|verdict\|plan\|smoke --work <id> [--file <plan>]` | write |
-| `check waive` | `plan --work <id> --reason <r>`, `size --work <id> [--lines <n>] --reason <r>`, `rounds --work <id> --rounds <n> --reason <r>`, `review --work <id> --reason <r>`, `recheck --work <id> --reason <r>`; each also takes `[--by orchestrator\|owner]` | write |
+| `check waive` | `plan --work <id> --reason <r>`, `size --work <id> [--lines <n>] --reason <r>`, `rounds --work <id> --rounds <n> --reason <r>`, `review --work <id> --reason <r>`, `recheck --work <id> --reason <r>`; each also takes `[--by orchestrator\|owner] [--said <words>]` | write |
 | `check overturn` | `plan\|size --work <id> --reason <r> [--by orchestrator\|owner]` | write |
 | `check list` | `--work <id>` | read |
 | `check prune` | | read, removes directories |
 | `verify` | `--work <id> [--smoke <script>]` | write |
 | `pr open` | `--work <id> [--title <t>] [--draft] [--ci-fix]` | write, pushes, calls gh |
 | `merge` | `--work <id> [--machine <name>] [--head <sha>] [--rating clean\|rework\|bad] [--despite-threads <why>] [--by orchestrator\|owner]` | write, calls gh and herdr |
-| `approve` | `--work <id> [--machine <name>] [--head <sha>]`, in a terminal | write |
+| `approve` | `--work <id> [--machine <name>] [--head <sha>]`, in a terminal, or with `--said <words>` | write |
 | `reviews record` | `--work <id> (--job <daisy job id> \| --none <why>)` | write |
 | `reviews get` | `<job id> [--wait] [--timeout-secs <n>]` (accepted for the path swap; a recorded job answers at once) | read |
 | `review eval` | `--repos <dir> [--set <file>] [--only <name>] [--runs <n>] [--pipeline <id>]` | read, runs review sessions |
@@ -297,7 +297,7 @@ Every write except `migrate`, `hook` and `draft` also takes `--agent` and `--ses
 | `attention record` | `--work <id> --type asked\|answered\|nudged\|sent_back\|revived\|stopped\|prompted --by orchestrator\|owner [--reason <R12 id>] [--round <k>] [--answers <event id>] [--note <one line>] [--idempotency-key]` | write |
 | `ask` | `--work <id>\|--key <queued key> --to orchestrator\|owner --reason <R12 id> "<question>" --recommend <line> [--option <line>]... --blocks <line> [--link <line>]` | write |
 | `inbox` | `[--json] [--live]` | read, unpaged, lines without `--json` |
-| `answer` | `<question id> "<text>" [--by orchestrator\|owner]` | write, calls herdr |
+| `answer` | `<question id> "<text>" [--by orchestrator\|owner] [--said <words>]` | write, calls herdr |
 | `brief` | `--repo <owner/name or checkout> [--json]` | read, calls herdr, lines without `--json` |
 | `orchestrate` | `--repo <owner/name or checkout> [--max-context <tokens>]` | write, calls herdr |
 | `decide` | `<id> --why <line> [--tell <line>] [--order <key>,...] [--after <key>,...] [--before <key>,...]` | write, calls herdr with `--tell` and for a `stuck:` id |
@@ -542,7 +542,7 @@ ledger alone can start again.
   `yes`, `ok` or `approved` puts the item back in `planning`, whatever the answers to others, and is to judge as `replan:<question>` until the spec has changed
   since that answer and a newer one is asked, in the same words too.
   `queue add --approve` has `decide` refuse until one was asked since the item was queued. `queue add --direct` and `queue
-  direct <key>` skip all of it, open questions too, and are refused to an orchestrator. In a repo that is
+  direct <key>` skip all of it, open questions too, and are refused to an orchestrator without the owner's words (`--said`). In a repo that is
   not at `auto` nothing is planned or started, and `stage` is `ready`.
 - **Sized first (#546).** The plan's section has the line `Estimated added code lines: <n>`, the one a lane's own plan may have. While a
   `queued:` or `replan:` thing is open, `brief`'s `limits` has a line with the size cap of the pipeline a claim stamps and, of
@@ -601,7 +601,7 @@ A machine whose rows have no repo, since it was never read, none is on there or 
 unknown id (`not_found`), and a second answer (`conflict`, the message holding the first). The same
 answer again replays and prompts a lane that has not read it, for a prompt that failed. Read as
 declared, as sessions are. With no agent and no session set it acts as `owner`, session `cli` (Owner by default, above).
-`--by orchestrator|owner` says whose answer it is (default: the agent's own). Then `herdr agent list`, and when the lane's agent is `idle` or `done`, `herdr
+`--by orchestrator|owner` says whose answer it is (default: the agent's own); an orchestrator passes on the owner's only with `--said` (`approve`, below). Then `herdr agent list`, and when the lane's agent is `idle` or `done`, `herdr
 agent prompt <agent> "Chaperone (answer <id>), from the <by>: <text> The question was: <question>"`. It prints the record with
 `told`, and `tell_error` when it did not prompt; the answer is kept either way and the lane's hook hands it over.
 
@@ -1448,8 +1448,8 @@ It prints what `check record` prints.
 the lane; the newest one, the owner's or the harness's extra round, is that lane's limit, in place of the pipeline's. `--rounds` is
 required with `rounds` and refused with `plan` and `size`, as `--lines` is refused with `rounds`.
 
-Every `check waive` and `check overturn` is refused to an orchestrator above the repo's tier on the
-commit the lane is on (`merge`, "Risk tiers"), but `check waive size` on a lane that gave its own size reason (#525):
+`check waive` without `--said`, and every `check overturn`, is refused to an orchestrator above the repo's tier on the commit the lane is
+on (`merge`, "Risk tiers"), but `check waive size` on a lane that gave its own size reason (#525). With the owner's words (`--said`, #577) the waiver is the owner's.
 `pr open` lists what the orchestrator accepted, with its reason, under "Resolved without the owner".
 
 `check waive recheck` (#525, lean6) grants one more recheck of what still blocks, once the lane's rechecks, the one
@@ -1668,9 +1668,27 @@ lane's PR and the full sha of the commit it handed off, printed as `check record
 exactly that commit at any tier, and every other refusal stays: a verdict that is not yes, CI, a thread, a moved head.
 A commit handed off later needs its own. It is `invalid_input` with a `--head` that is not the handoff's, on a lane with no
 PR or handoff commit, on a merged PR, and where `[risk] orchestrator` is `none`, which an approval does not open.
-It is refused with `DAISY_AGENT`, `DAISY_SESSION`, `CHAPERONE_WORK` or `CHAPERONE_ORCHESTRATOR` set, and with no terminal
-on its input (a machine asked over ssh goes by the check where it was typed). What is typed in the orchestrator's session is no approval: its
-prompt hook cannot tell the owner's keys from text another session sends into that terminal.
+Without `--said` it is refused with `DAISY_AGENT`, `DAISY_SESSION`, `CHAPERONE_WORK` or `CHAPERONE_ORCHESTRATOR` set, and with no
+terminal on its input (a machine asked over ssh goes by the check where it was typed).
+
+**The owner's yes in chat (`--said "<words>"`, #577, [ADR 0577](decisions/0577-the-owners-yes-in-chat.md)).** `approve`, `check waive`, `answer`, `queue level`,
+`queue direct` and `queue add --direct|--approve` take the owner's words as they typed them in this agent session. Found and
+accepted, the command runs as `owner`, session `cli`, with every other check as it is, and each event it writes has them as `said` (events.md). Else it is
+`invalid_input`, says why, and nothing is written.
+- They are looked up, as whole words, in the transcript of `CLAUDE_CODE_SESSION_ID` (under `CLAUDE_CONFIG_DIR`, else `~/.claude`), in the newest message a
+  person typed that has them (a later prompt of chaperone's with the same words does not hide it). A tool's result, a pasted block, a prompt that starts as chaperone's or an orchestrator's do, and one that follows
+  a `herdr` call that sends text within 3 s (`herdr-server.log` beside `HERDR_SOCKET_PATH`, which does not name the pane) is not the owner's. With no transcript,
+  or no log that reaches back to the message, chaperone cannot tell and refuses; outside herdr, only a session chaperone started needs the log.
+- What the message means is the agent's to read: chaperone does not judge the wording.
+- The message is newer than what it approves: the first handoff of the merge's commit, the question, the lane of a waiver and the last waiver of the same check on it (at any limit), the queued item
+  of `queue direct`. `queue level` and `queue add` approve nothing that was there before, so any message of the session may do. One typed while the
+  agent worked has the time it was typed; when the transcript leaves that unsure, it is refused.
+- One message may approve several things. The same `approve` or `answer` again replays, as without `--said`.
+- An answer to a `question.one_way` takes a second message, typed after the agent wrote again.
+- With `--machine`, or an id on another machine, it is refused: that machine cannot read this chat.
+
+Without `--said`, the three queue commands are refused in a session with `CHAPERONE_WORK` or `CHAPERONE_ORCHESTRATOR` set and to agent `orchestrator`,
+also for another machine, and `answer --by owner` to agent `orchestrator`.
 
 In a session with `CHAPERONE_ORCHESTRATOR` set, `merge` is the orchestrator's whatever `--agent`, `--session` or `--by`
 say, and with `CHAPERONE_WORK` set it is refused, on every lane (#551). In a session with neither, such as one the owner

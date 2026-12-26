@@ -22,6 +22,7 @@ mod plans;
 mod plugin;
 mod queue;
 mod review_pr;
+mod said;
 mod slot;
 mod spec;
 mod starts;
@@ -33,7 +34,7 @@ mod work;
 use std::io::{IsTerminal, Write};
 use std::path::{Path, PathBuf};
 
-use chaperone_core::ledger::{Ledger, Refusal, SCHEMA_VERSION};
+use chaperone_core::ledger::{Actor, Ledger, Refusal, SCHEMA_VERSION};
 use chaperone_core::pipeline;
 use chaperone_core::stats::{self, Cohort};
 use clap::error::ErrorKind;
@@ -208,7 +209,15 @@ fn run(cli: Cli, text: bool, meta: &mut Meta) -> Result<Outcome, CliError> {
             work,
             machine,
             head,
+            said,
         } => {
+            if said.is_some() {
+                let ledger = Ledger::open(&path)?;
+                let act = said::merge(&ledger, work, head.as_deref())?;
+                let (said, there) = (said.as_deref(), machine.is_some());
+                said::owners(&ledger, said, there, &Actor::default(), &act)?;
+                return checks::approve(&ledger, work, head.as_deref());
+            }
             merge::approves(work)?;
             merge::typed(work)?;
             if let Some((machines, remote)) = Machines::named(&path, machine.as_deref())? {
@@ -247,11 +256,18 @@ fn run(cli: Cli, text: bool, meta: &mut Meta) -> Result<Outcome, CliError> {
             id,
             text,
             by,
+            said,
             actor,
         } => {
             let machines = Machines::load(&path)?;
-            let by = by.as_deref();
-            inbox::answer(&Ledger::open(&path)?, &machines, id, &text, by, &actor)
+            let ledger = Ledger::open(&path)?;
+            if said.is_some() {
+                let (there, id) = (id.0.is_some(), id.1);
+                let act = said::answer(&ledger, id, &text)?;
+                let owner = said::owners(&ledger, said.as_deref(), there, &actor.resolve(), &act)?;
+                return inbox::answer_as(&ledger, id, &text, None, &owner.unwrap_or_default());
+            }
+            inbox::answer(&ledger, &machines, id, &text, by.as_deref(), &actor)
         }
         Cmd::RereadMachines { view, args } => {
             Machines::load(&path)?.reread(&view, &args);

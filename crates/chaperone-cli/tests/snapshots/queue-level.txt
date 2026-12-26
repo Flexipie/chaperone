@@ -1,4 +1,4 @@
-Set what runs by itself in a repo on this machine. `off`: nothing, and its orchestrator's pane is closed. `watch`: its orchestrator looks after the running lanes. `auto`: that, and the queued issues are planned and started within the limits. Each repo is off until this is run. Who may merge stays with the repo's `[risk]`. For the owner, never an orchestrator
+Set what runs by itself in a repo on this machine. `off`: nothing, and its orchestrator's pane is closed. `watch`: its orchestrator looks after the running lanes. `auto`: that, and the queued issues are planned and started within the limits. Each repo is off until this is run. Who may merge stays with the repo's `[risk]`. The owner's: an agent's session needs --said
 
 Usage: chaperone queue level [OPTIONS] <LEVEL> <REPO>
 
@@ -10,8 +10,9 @@ Options:
       --db <DB>            Path to the ledger (defaults to chaperone/ledger.db in the user data dir)
       --machine <MACHINE>  The machine whose queue it is, by its name in machines.toml (default: this one; `list` then shows every machine's)
       --ready <PRS>        At `auto`, start nothing more while this many of its PRs are ready, those with a no verdict too (default: as it was, at first 3)
-      --dry-run            Run the real write and roll it back; meta.dry_run is true
       --format <FORMAT>    Output format: json is one {ok, data, meta} object; jsonl is one item per line followed by a trailer that is the only line with an `ok` key [default: json] [possible values: json, jsonl]
+      --said <WORDS>       The owner's words, as they typed them in this agent session's chat
+      --dry-run            Run the real write and roll it back; meta.dry_run is true
       --agent <AGENT>      Your agent name, [a-z0-9._-]{1,40} (default: $DAISY_AGENT)
       --session <SESSION>  Your session id, [A-Za-z0-9._:-]{1,120} (default: $DAISY_SESSION)
   -h, --help               Print help

@@ -1,4 +1,4 @@
-Approve the merge of a lane's PR at the commit it handed off, as the owner: the repo's orchestrator then merges that commit, and no other, above its risk tier too, once every check passed. Only from a terminal, outside any agent's session. A later commit needs its own approval
+Approve the merge of a lane's PR at the commit it handed off, as the owner: the repo's orchestrator then merges that commit, and no other, above its risk tier too, once every check passed. From a terminal outside any agent's session, or with --said from one. A later commit needs its own approval
 
 Usage: chaperone approve [OPTIONS] --work <WORK>
 
@@ -8,4 +8,5 @@ Options:
       --format <FORMAT>    Output format: json is one {ok, data, meta} object; jsonl is one item per line followed by a trailer that is the only line with an `ok` key [default: json] [possible values: json, jsonl]
       --machine <MACHINE>  The machine whose lane it is, by its name in machines.toml (default: this one)
       --head <HEAD>        The commit you approve (default: the lane's handoff head)
+      --said <WORDS>       The owner's words, as they typed them in this agent session's chat, after this commit was handed off, instead of a terminal
   -h, --help               Print help

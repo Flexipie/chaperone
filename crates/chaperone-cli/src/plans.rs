@@ -562,18 +562,18 @@ fn remote(r: &Remote) -> Result<Vec<Value>, String> {
 }
 
 /// SQLite's date functions around one `now` (RFC 3339 UTC).
-struct Clock {
+pub(crate) struct Clock {
     now: String,
     sql: Connection,
 }
 
 impl Clock {
-    fn new(now: String) -> Result<Clock, LedgerError> {
+    pub(crate) fn new(now: String) -> Result<Clock, LedgerError> {
         let sql = Connection::open_in_memory()?;
         Ok(Clock { now, sql })
     }
 
-    fn shift(&self, by: &str) -> Result<String, LedgerError> {
+    pub(crate) fn shift(&self, by: &str) -> Result<String, LedgerError> {
         let sql = "SELECT strftime('%Y-%m-%dT%H:%M:%fZ', ?1, ?2)";
         Ok(self.sql.query_row(sql, [&self.now, by], |r| r.get(0))?)
     }

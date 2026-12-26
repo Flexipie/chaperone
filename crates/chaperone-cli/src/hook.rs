@@ -24,6 +24,7 @@ use crate::checks::lane_pipeline;
 use crate::cli::{ActorArgs, HookEvent};
 use crate::inbox::unbroken;
 use crate::orchestrate;
+use crate::tui::ASKS_FOR_WORK;
 use crate::work::observed_head;
 
 /// How long `stop` waits on its usage write after its answer is printed,
@@ -492,6 +493,12 @@ const TOOL_PROMPTS: &[&str] = &[
     "<task-notification>",
     "Chaperone (",
 ];
+
+pub fn sent_by_tool(prompt: &str) -> bool {
+    let others = ["Orchestrator", ASKS_FOR_WORK];
+    let mut starts = TOOL_PROMPTS.iter().copied().chain(others);
+    starts.any(|t| prompt.starts_with(t))
+}
 
 /// `/chaperone:lane ...`, not a pasted `/Users/me/x.rs`.
 fn slash_command(prompt: &str) -> bool {
