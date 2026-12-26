@@ -1080,6 +1080,29 @@ fn the_owners_words_here_answer_a_question_there() {
 }
 
 #[test]
+fn a_lost_reply_for_a_queued_item_there_is_safe_to_run_again() {
+    let s = Setup::new(BOTH);
+    let create = ["work", "create", "--title=t", "--source=github"];
+    s.on(
+        "server",
+        &[&create[..], &["--source-id=o/server#2"]].concat(),
+    );
+    let ask = [&["ask", "--work=2"], &ASK[2..], &["Keep it?"]].concat();
+    let there = format!("server:{}", s.on("server", &ask)["data"]["event_id"]);
+    let answer = ["answer", &there, "Yes"];
+    s.chat(&[(true, "keep it", TYPED)]);
+    let real = std::fs::read_to_string(s.path("server/chaperone.body")).unwrap();
+    let lost = "case \"$*\" in *--said-stdin*) exec >/dev/null;; esac";
+    s.script("server/chaperone", &format!("{lost}\n{real}"));
+    let (_, why) = s.pass_on(&answer, "keep it").unwrap_err();
+    assert!(why.contains("run the same again"), "{why}");
+    s.script("server/chaperone", &real);
+    let again = s.pass_on(&answer, "keep it").unwrap();
+    assert_eq!(again["replayed"], true, "{again}");
+    assert_eq!(s.answers_there().len(), 1);
+}
+
+#[test]
 fn words_that_do_not_answer_a_question_there_are_never_sent() {
     let s = Setup::new(BOTH);
     let id = s.ask("server", "Keep it?");

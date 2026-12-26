@@ -245,7 +245,7 @@ impl Read {
                 if max_age.is_none() && !list.exists() {
                     let list = list.display();
                     return Err(format!(
-                        "No account is listed. Write them in {list}, as docs/cli-contract.md shows under `plans`"
+                        "No account is listed. Write them in {list}, as `chaperone plans --help` says"
                     ));
                 }
                 let rows = Ledger::open(db)

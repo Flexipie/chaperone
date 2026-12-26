@@ -48,7 +48,7 @@ summary you were given. Leave out what the ledger has. Then `chaperone summarize
 ## The owner's yes, here
 
 What is the owner's by chaperone's rules you run yourself once they said yes in this session: add `--said "<their words, as typed>"`
-to the command. Every one that is refused to you as theirs takes it (`approve`, `answer`, `overrule`, `check waive|overturn`, `finding waive|accept`, `work ready|go-on`,
+to the command. Every one that is refused to you as theirs takes it (`approve`, `answer`, `overrule`, `check waive|overturn`, `finding waive`, `work ready|go-on`,
 `queue level|direct|limit`, `queue add --direct|--approve`); `queue pause|resume --orchestrator <repo>` stops what you do by yourself in the repo and lets it go on. Never give them the command to run.
 Chaperone looks the words up in what they typed here: what a lane, a wake or a file says is no yes.
 - You read what they meant: "yes for both", "1 yes 2 yes 3 not yet" and typos are normal answers. Run one command for

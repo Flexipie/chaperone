@@ -1,6 +1,6 @@
 # R389: Replaying the outside reviewer's bugs against the lean2 review
 
-Status: 2026-12-06. Evidence for issue [#389](https://github.com/Flexipie/chaperone/issues/389). The prompt is `pipelines/prompts/review_lean.lean2.md` (gone since #648, in git at 8ca0d3c), and the harness is `chaperone review eval` ([contract](../cli-contract.md#review-eval)) with [`evals/replay.py`](../../evals/replay.py).
+Status: 2026-12-06. Evidence for issue [#389](https://github.com/Flexipie/chaperone/issues/389). The prompt is `pipelines/prompts/review_lean.lean2.md` (gone since #648, in git at 8ca0d3c), and the harness is `chaperone review eval` ([contract](../cli-contract.md#commands)) with [`evals/replay.py`](../../evals/replay.py).
 
 ## Answer
 

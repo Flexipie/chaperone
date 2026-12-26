@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 use chaperone_core::git::{changed_files, commit_files, git_bin, head};
 use chaperone_core::ledger::{EventKind, Evidence, Ledger, Mutation};
 use chaperone_core::pipeline::Phase;
-use chaperone_core::work::{ClaimInput, CreateInput, HandoffInput, UpdateInput};
+use chaperone_core::work::{Brief, ClaimInput, CreateInput, HandoffInput, UpdateInput, Words};
 use common::actor;
 use serde_json::{Value, json};
 
@@ -312,4 +312,37 @@ fn commit_files_are_the_commits_own() {
     git(empty.path(), &["init", "-q", "-b", "main"]);
     let e = head(&bin, empty.path(), deadline).unwrap_err();
     assert!(e.starts_with("git rev-parse:"), "{e}");
+}
+
+#[test]
+fn words_of_before_a_reopen_are_not_the_lanes() {
+    let dir = tempfile::tempdir().unwrap();
+    let ledger = Ledger::open_and_migrate(&dir.path().join("l.db")).unwrap();
+    let (a, id) = (actor("1"), lane(&ledger, "o/r", None, None));
+    let say = |summary: &str| {
+        let words = Words {
+            summary: summary.into(),
+            brief: Brief {
+                goal: "g".into(),
+                merge_case: "m".into(),
+                ..Brief::default()
+            },
+            commit: None,
+        };
+        ledger.work_words(&a, id, &words, false).unwrap().unwrap();
+    };
+    let said = || ledger.lane_words(id).unwrap().map(|w| w.summary);
+    say("old");
+    assert_eq!(said().as_deref(), Some("old"));
+    let cancelled = ledger.work_cancel(&a, id, None, None, None, false);
+    cancelled.unwrap().unwrap();
+    let reopen = UpdateInput {
+        status: Some("queued".into()),
+        ..UpdateInput::default()
+    };
+    let reopened = ledger.work_update(&a, id, &reopen, None, None, false);
+    reopened.unwrap().unwrap();
+    assert_eq!(said(), None);
+    say("new");
+    assert_eq!(said().as_deref(), Some("new"));
 }

@@ -2295,6 +2295,7 @@ fn state_name(row: &Value) -> &'static str {
     match str(row, "state") {
         "blocked" => "Blocked",
         "stopped" => "Stopped",
+        "red CI" => "Red CI",
         "quiet" => "Quiet",
         "not starting" => "Not started",
         "restarting" => "Restarting",

@@ -1,6 +1,6 @@
 The timer that calls `queue run` every 5 minutes
 
-The timer that calls `queue run` every 5 minutes: a systemd user timer on Linux, a launchd agent on macOS. One it did not write is never changed.
+The timer that calls `queue run` every 5 minutes: a systemd user timer on Linux, a launchd agent on macOS. Its runs use the default ledger, whatever --db says. On macOS `remove`, and an `install` that changes the file, stop a run under way. One it did not write is never changed.
 
 Usage: chaperone timer [OPTIONS] <COMMAND>
 

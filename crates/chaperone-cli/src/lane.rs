@@ -1,6 +1,3 @@
-//! `chaperone lane <key or work id>`: one lane's story from the ledger, as
-//! a page of text or as JSON (cli-contract.md, `lane`).
-
 use std::fmt::Write;
 use std::path::Path;
 

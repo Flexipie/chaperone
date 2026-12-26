@@ -53,6 +53,8 @@ use crate::output::{CliError, ErrorBody, Meta, Outcome};
 use crate::plans::claude_left;
 use crate::said;
 use crate::slot;
+use crate::tail;
+use crate::timer;
 use crate::work::{items, observed_head, one};
 use crate::worktree::{
     Companion, Required, Rerun, ReviewNotes, case_catalogue, code_globs, commands_in, declares,
@@ -84,6 +86,7 @@ const TESTS_TIMEOUT: Duration = Duration::from_secs(1800);
 pub(crate) const CHECKOUT_TIMEOUT: Duration = Duration::from_secs(600);
 /// `pr open`'s push and each of its gh calls.
 pub(crate) const FORGE_TIMEOUT: Duration = Duration::from_secs(120);
+/// Of `pr open`'s `git status`: a large repo under load passed 10 s (#333).
 const STATUS_TIMEOUT: Duration = FORGE_TIMEOUT;
 /// Of each test command's stdout and stderr, the end kept as evidence.
 const TAIL_BYTES: usize = 16 * 1024;
@@ -316,9 +319,16 @@ pub fn verify(
     db: &Path,
     work: i64,
     smoke: Option<PathBuf>,
+    tail: Option<(Option<String>, bool)>,
     actor: &Actor,
 ) -> Result<Outcome, CliError> {
-    let _lock = ledger.lock_check(db, work, "verify")??;
+    if let Some(why) = tail.as_ref().and_then(|_| timer::missing()) {
+        return Err(refuse(format!(
+            "--hand-off is `queue run`'s to finish: {why}"
+        )));
+    }
+    let since = ledger.newest_event()?;
+    let lock = ledger.lock_check(db, work, "verify")??;
     let round = Instant::now();
     let _ = sweep(ledger, db);
     let mut from = None::<String>;
@@ -336,7 +346,7 @@ pub fn verify(
     let mut tests_from = Value::Null;
     let (tidied, mut stopped) = tidy_step(ledger, db, work, actor, false)?;
     let mut steps = Vec::from_iter(tidied);
-    if let Some(script) = smoke.filter(|_| stopped.is_null()) {
+    if let Some(script) = smoke.as_ref().filter(|_| stopped.is_null()) {
         let head = lane_head(&item)?;
         let input = CheckInput {
             work,
@@ -350,7 +360,7 @@ pub fn verify(
             small_change: None,
         };
         let step = Instant::now();
-        match record(ledger, db, input, &[], Some(&script), actor) {
+        match record(ledger, db, input, &[], Some(script), actor) {
             Ok(Outcome::One(recorded)) => {
                 let exit = &recorded["payload"]["run"]["exit"];
                 let mut row = step_row("smoke", &head, &recorded, *exit == 0);
@@ -534,12 +544,29 @@ pub fn verify(
         stopped = no;
     }
     no_room_stops(ledger, actor, work, stopped["why"].as_str().unwrap_or(""))?;
+    // `pr open` takes it itself.
+    drop(lock);
+    let mut handed = Value::Null;
+    if let (Some(pr), Some(head), true) = (tail, &from, stopped.is_null()) {
+        match tail::start(
+            ledger,
+            db,
+            &item,
+            pr,
+            smoke.as_deref(),
+            (head, since),
+            actor,
+        ) {
+            Ok(done) => handed = done,
+            Err((check, why)) => stopped = json!({"check": check, "why": why}),
+        }
+    }
     let elapsed_ms = round.elapsed().as_millis() as u64;
     let rounds = pr_rounds(ledger, &item, work)?;
     one(
         json!({"work_id": work, "steps": steps, "stopped": stopped, "elapsed_ms": elapsed_ms,
                "pr_rounds": rounds, "unclosed_questions": ledger.answered_in_chat(work)?,
-               "words": ask_words(ledger, work)?}),
+               "words": ask_words(ledger, work)?, "hand_off": handed}),
     )
 }
 
@@ -1660,6 +1687,7 @@ fn forge_tip(slug: &str, branch: Option<&str>) -> Result<(String, String), CliEr
 /// matches is pinned ([`git::pin`]), so nothing the lane does to the ref
 /// later in this process counts. The forge's repo is the ledger's, as the
 /// clone's config is the lane's to edit; an item without one is not checked.
+/// Not caught: a `gh` or binary the lane, the same user, put on its own `PATH` (#262).
 pub(crate) fn real_base(
     slug: Option<&str>,
     wt: &Path,
@@ -2473,7 +2501,8 @@ fn edited(
 
 /// One of the machine's heavy slots for lane `work`, one at a time on its
 /// `repo` (none inside a slot already), the slot number its commands run
-/// inside, and the event's `slot`.
+/// inside, and the event's `slot`. Taken before the deadline is set, so the wait
+/// is not timed (#306).
 fn test_slot(
     actor: &Actor,
     work: i64,
@@ -2952,7 +2981,8 @@ fn no_code(
 
 /// The file `CHAPERONE_PROFILE` names and its text, none when it is unset
 /// or empty: a regular file of at most [`USER_PROFILE_BYTES`], by an
-/// absolute path, so the directory it is run from never picks the file.
+/// absolute path, so the directory it is run from never picks the file. The lane's own shell
+/// can set it: fine only while what is read from it (`[cases]`) gates nothing (#363).
 fn user_profile() -> Result<Option<(PathBuf, String)>, CliError> {
     let path = std::env::var_os("CHAPERONE_PROFILE").filter(|p| !p.is_empty());
     let Some(path) = path.map(PathBuf::from) else {
@@ -3593,6 +3623,7 @@ fn run_one(
     env: &[(OsString, OsString)],
     deadline: Instant,
 ) -> Result<(Option<i32>, String), CliError> {
+    // Checked first: nice's own exit of 126 or 127 would read as a failed run (#306).
     if !executable(dir, &argv[0]) {
         return Err(refuse(format!(
             "could not start {argv:?}: not an executable file"

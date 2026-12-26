@@ -382,6 +382,23 @@ fn the_same_answer_prompts_again_until_it_is_read() {
 }
 
 #[test]
+fn an_answer_is_listed_as_unread_only_once_a_lane_has_the_item() {
+    let s = Setup::new(0);
+    let create = ["work", "create", "--title=t", "--source=github"];
+    s.ok("owner", &[&create[..], &["--source-id=o/r#1"]].concat());
+    let at = s.ok("owner", &["work", "get", "1"])["updated_at"].take();
+    let at = format!("--expected-updated-at={}", at.as_str().unwrap());
+    let needs = "--next-action=needs you: cut the export?";
+    s.ok("owner", &["work", "update", "1", &at, needs]);
+    let id = s.ask("1", "Cut the export?");
+    assert!(s.inbox().starts_with(&format!("question {id}  o/r#1")));
+    s.ok("owner", &["answer", &id, "Yes, cut."]);
+    assert_eq!(s.inbox(), "nothing needs you\n");
+    s.ok("lane", &["work", "claim", "1"]);
+    assert!(s.inbox().starts_with(&format!("{UNREAD}  {id}  o/r#1")));
+}
+
+#[test]
 fn a_session_that_lost_the_lane_does_not_take_its_answer() {
     let s = Setup::new(1);
     let id = s.ask("1", "Cut the export?");

@@ -26,7 +26,10 @@ pub use self::merge_page::{
     CI, DEPLOY, GITHUB, Mark, MergePage, ORDER, OVERLAP, PEOPLE, Point, Section, WHAT, WORDING,
     deploy_order,
 };
-pub use self::step::{Nudged, Progress, QUIET_KEY, QUIET_MINS, step_name, waits_for};
+pub use self::step::{
+    CI_MINS, CiWait, Nudged, Progress, QUIET_KEY, QUIET_MINS, WAITS_FOR_CI, may_wait_for_ci,
+    step_name, waits_for,
+};
 use crate::cursor::{self, Cursor, Page};
 use crate::engine;
 use crate::ledger::{
@@ -43,7 +46,8 @@ const DEFAULT_LEASE_SECS: i64 = 900;
 /// Daisy's `tool` on handoff and event rows.
 const TOOL: &str = "chaperone";
 /// The owner's pause agent (the removed board's), and the blocker it
-/// writes: the one update it may make over another pair's live lease (cli-contract, `work update`).
+/// writes: the one update it may make over another pair's live lease (#119). It moves `updated_at`,
+/// so the lane's next `--expected-updated-at` is stale and it reads the pause.
 pub const OWNER_UI: &str = "owner-ui";
 pub const PAUSED_BY_OWNER: &str = "paused by owner";
 /// The Claude accounts a lane may run on (`work claim --account`).
@@ -632,6 +636,8 @@ impl Ledger {
                 "SELECT json_extract(payload_json, '$.words') FROM events
                  WHERE lane_id = ?1 AND kind = 'lane.updated'
                    AND json_extract(payload_json, '$.words') IS NOT NULL
+                   AND id > coalesce((SELECT max(id) FROM events
+                     WHERE lane_id = ?1 AND kind = 'lane.reopened'), 0)
                  ORDER BY id DESC LIMIT 1",
                 [id],
                 |r| r.get(0),
@@ -639,6 +645,45 @@ impl Ledger {
             .optional()?;
         let words = newest.map(|w| serde_json::from_str(&w)).transpose();
         Ok(words.map_err(std::io::Error::other)?)
+    }
+
+    /// `head` starts the wait for its CI, which what came after event `from` ends, or with
+    /// `reason` says why it cannot end green; None ends it, for `reason`.
+    pub fn wait_for_ci(
+        &self,
+        actor: &Actor,
+        id: i64,
+        head: Option<&str>,
+        from: Option<i64>,
+        reason: Option<&str>,
+    ) -> Checked<WorkItem> {
+        self.write_lane(actor, id, None, false, |_, item| {
+            if let Err(r) = check_owner(item, actor) {
+                return Ok(Err(r));
+            }
+            let mut p = Payload::default();
+            p.rest.insert("ci_wait".into(), json!(head));
+            if let Some(from) = from {
+                p.rest.insert("from".into(), json!(from));
+            }
+            if let Some(reason) = reason {
+                p.rest.insert("reason".into(), json!(reason));
+            }
+            Ok(Ok(lane_event(EventKind::LaneUpdated, id, p)))
+        })
+    }
+
+    pub fn newest_event(&self) -> Result<i64, LedgerError> {
+        let sql = "SELECT coalesce(max(id), 0) FROM events";
+        Ok(self.conn().query_row(sql, [], |r| r.get(0))?)
+    }
+
+    pub fn ends_ci_wait(&self, work: i64, from: i64) -> Result<bool, LedgerError> {
+        step::ends_ci_wait(self.conn(), work, from)
+    }
+
+    pub fn ci_wait(&self, item: &WorkItem) -> Result<Option<CiWait>, LedgerError> {
+        step::ci_wait(self.conn(), item, &self.now()?)
     }
 
     /// Drops a blocker [`api_blocked`] finds, by the lane's holder only. A
@@ -763,6 +808,7 @@ impl Ledger {
                     p.rest.insert("past_lease".into(), json!(gone));
                 }
                 if let Some(to) = input.status.as_ref().filter(|s| **s != item.status) {
+                    // It would open the old questions again; `lane.reopened` does not (#552).
                     if is_terminal(&item.status) {
                         return Ok(Err(Refusal::InvalidInput(format!(
                             "a handoff cannot move work item {id} out of {}: {}",
@@ -797,8 +843,7 @@ impl Ledger {
                     }
                 }
                 p.rest.insert("handoff".into(), stored);
-                // Ready and done are gated (cli-contract.md, commands and
-                // transitions); a needs-you or progress handoff is not.
+                // A needs-you or progress handoff is not gated, so it always reaches the owner (#18).
                 let done = input.status.as_deref() == Some("done");
                 if done || input.enters_ready() {
                     let to = if done { Phase::Done } else { Phase::Ready };
@@ -835,7 +880,7 @@ impl Ledger {
     /// The owner's override of ready: `Some(true)` ready, `Some(false)` not,
     /// `None` back to the handoffs. One `lane.ready_overridden`, which
     /// leaves `updated_at` alone. Refused from any session that has held
-    /// the lane (cli-contract.md).
+    /// the lane.
     pub fn work_ready(
         &self,
         actor: &Actor,
@@ -1283,7 +1328,7 @@ pub(crate) fn handoff_at(r: &Row, base: usize) -> Result<Handoff, LedgerError> {
 /// ready handoff only exists past the `handoff` gate; the board then asks
 /// the gate again, so a later record can unsay it). Daisy also wants a
 /// review on the PR head and no open thread from a person; the ledger sees
-/// neither, so callers check them (cli-contract.md).
+/// neither, nor a commit pushed after that handoff with no check on it, so callers check them.
 fn ready_rule(
     item: &WorkItem,
     handoff: Option<&Handoff>,

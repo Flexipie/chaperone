@@ -92,7 +92,7 @@ impl Ledger {
         Ok(Err(Refusal::InvalidInput(format!("--day {day:?} {why}"))))
     }
 
-    /// Contract: cli-contract.md, `report`.
+    /// One object per day between two of `ends`, the oldest first.
     pub fn day_reports(&self, ends: &[String]) -> Checked<Vec<Value>> {
         let tx = Transaction::new_unchecked(self.conn(), TransactionBehavior::Deferred)?;
         check_schema(&tx)?;
@@ -274,6 +274,7 @@ fn activity(conn: &Connection, lane: &Lane, day: &Day) -> Result<Activity, Ledge
         }
         let at_work = !ready && matches!(status.as_str(), "claimed" | "active" | "review");
         did.waits(Wait::NotAtWork, !at_work, at);
+        // Another session's write, a nudge say, does not end the lane's silence (#620).
         if sessions.contains(&session) {
             did.busy.push((from, at));
             last_own = Some(at);

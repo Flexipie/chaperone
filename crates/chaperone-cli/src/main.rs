@@ -32,6 +32,7 @@ mod said;
 mod slot;
 mod spec;
 mod starts;
+mod tail;
 mod timer;
 mod tui;
 mod update;
@@ -198,8 +199,16 @@ fn run(cli: Cli, text: bool, asked: &Asked, meta: &mut Meta) -> Result<Outcome, 
             max_age,
             local,
         } => plans::run(&open(&path)?, &path, json, Some(max_age), local),
-        Cmd::Verify { work, smoke, actor } => {
-            checks::verify(&open(&path)?, &path, work, smoke, &actor.resolve())
+        Cmd::Verify {
+            work,
+            smoke,
+            hand_off,
+            title,
+            ci_fix,
+            actor,
+        } => {
+            let tail = hand_off.then_some((title, ci_fix));
+            checks::verify(&open(&path)?, &path, work, smoke, tail, &actor.resolve())
         }
         Cmd::Pr(PrCmd::Open {
             work,
@@ -274,8 +283,14 @@ fn run(cli: Cli, text: bool, asked: &Asked, meta: &mut Meta) -> Result<Outcome, 
         Cmd::Inbox {
             question: Some(id), ..
         } => {
-            let answer = open(&path)?.stored_answer(id)?;
-            Ok(Outcome::One(json!({ "id": id, "answer": answer })))
+            let ledger = open(&path)?;
+            let answer = ledger.stored_answer(id)?;
+            let asked = ledger.questions(None)?.into_iter().find(|q| q.id == id);
+            let unread = asked.filter(|q| q.answer.as_ref().is_some_and(|a| a.unread));
+            let (asked_at, reason) = unread.map(|q| (q.asked_at, q.reason)).unzip();
+            Ok(Outcome::One(
+                json!({ "id": id, "answer": answer, "asked_at": asked_at, "reason": reason }),
+            ))
         }
         Cmd::Inbox { json, live, .. } => {
             let machines = Machines::load(&path)?;
