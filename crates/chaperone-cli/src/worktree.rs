@@ -54,18 +54,49 @@ pub struct Rerun {
 
 impl Rerun {
     pub fn name<'a>(&self, line: &'a str) -> Option<&'a str> {
-        let (before, after) = self.failed.split_once("{name}")?;
-        let mut parts = before.split('*');
-        let mut rest = line.trim().strip_prefix(parts.next()?)?;
-        for part in parts {
-            rest = &rest[rest.find(part)? + part.len()..];
-        }
-        let name = match after {
-            "" => rest,
-            _ => rest.split_once(after)?.0,
-        };
-        Some(name.trim()).filter(|n| !n.is_empty())
+        failed_name(&self.failed, line)
     }
+}
+
+pub fn failed_name<'a>(failed: &str, line: &'a str) -> Option<&'a str> {
+    let (before, after) = failed.split_once("{name}")?;
+    let mut parts = before.split('*');
+    let mut rest = line.trim().strip_prefix(parts.next()?)?;
+    for part in parts {
+        rest = &rest[rest.find(part)? + part.len()..];
+    }
+    let name = match after {
+        "" => rest,
+        _ => rest.split_once(after)?.0,
+    };
+    Some(name.trim()).filter(|n| !n.is_empty())
+}
+
+/// What the PR's CI may fail on through no fault of the change.
+#[derive(Debug, Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Flakes {
+    /// Names of checks, as GitHub lists them.
+    pub jobs: Vec<String>,
+    pub tests: Vec<String>,
+    /// How the line of every failed test, and of no other, reads in a job's log, as `[rerun] failed`.
+    pub failed: String,
+}
+
+pub fn flakes(bin: &Path, dir: &Path, deadline: Instant) -> Result<Flakes, Error> {
+    let Some(found) = base_profile(bin, dir, deadline)? else {
+        return Ok(Flakes::default());
+    };
+    let bad = |why: &str| Error::Invalid(format!("profile {}: {why}", found.at()));
+    let mut profile: toml::Table = toml::from_str(&found.text).map_err(|e| bad(e.message()))?;
+    let flakes = profile.remove("flakes").map(toml::Value::try_into);
+    let flakes: Flakes = (flakes.transpose())
+        .map_err(|e| bad(&format!("[flakes] {}", e.message())))?
+        .unwrap_or_default();
+    if !flakes.tests.is_empty() && !flakes.failed.contains("{name}") {
+        return Err(bad("[flakes] tests need a failed with a {name}"));
+    }
+    Ok(flakes)
 }
 
 #[derive(Debug)]
@@ -173,6 +204,17 @@ pub fn declares(bin: &Path, dir: &Path, table: &str, deadline: Instant) -> Resul
             e.message()
         ))),
     }
+}
+
+pub fn outside_review(bin: &Path, dir: &Path, deadline: Instant) -> Result<bool, Error> {
+    let Some(found) = base_profile(bin, dir, deadline)? else {
+        return Ok(false);
+    };
+    let bad =
+        |e: toml::de::Error| Error::Invalid(format!("profile {}: {}", found.at(), e.message()));
+    let profile: toml::Table = toml::from_str(&found.text).map_err(bad)?;
+    let daisy = profile.get("review").and_then(|r| r.get("daisy"));
+    Ok(daisy.and_then(toml::Value::as_bool) == Some(true))
 }
 
 pub fn cleans_up(bin: &Path, dir: &Path, deadline: Instant) -> Result<bool, Error> {
@@ -786,6 +828,26 @@ mod tests {
                 panic!("loaded: {rerun}");
             };
             assert!(why.contains(named), "{why}");
+        }
+
+        let known = || {
+            flakes(
+                Path::new("git"),
+                wt,
+                Instant::now() + Duration::from_secs(5),
+            )
+        };
+        for (table, named) in [
+            ("tests = [\"t\"]", "tests need a failed with a {name}"),
+            ("test = [\"t\"]", "[flakes] unknown field `test`"),
+        ] {
+            commit(&format!("{PROFILE}[flakes]\n{table}\n"));
+            run(&["update-ref", "refs/remotes/origin/main", "HEAD"]);
+            let Err(Error::Invalid(why)) = known() else {
+                panic!("loaded: {table}");
+            };
+            assert!(why.contains(named), "{why}");
+            assert!(rules().is_ok(), "only the rerun reads it");
         }
 
         // A link is not followed: its target would be the lane's to choose.
