@@ -265,10 +265,7 @@ fn blocking_read_and_round() {
 }
 
 /// A move carrying the harness's producer (`check run review`'s recheck) is
-/// made by the binary, so the lane's own session may write it; it makes the
-/// recheck's moves, `fixed` and `refuted`, on a harness review's findings only. The
-/// same move without it, any other move or one on another check's finding is
-/// refused.
+/// made by the binary, so the lane's own session may write it.
 #[test]
 fn the_harness_rules_from_the_lanes_session() {
     let (_dir, path, ledger) = common::ledger();

@@ -463,7 +463,7 @@ pub fn verify(
                 .get("findings.open_blocking")
             {
                 Fact::Int(0) => String::new(),
-                // No fix is left to answer them: a risk waits for a decision, else the verdict goes on the head.
+                // A risk still open waits for a decision; the verdict does not go on the head.
                 Fact::Int(_) if spent(head)? => risks_left(ledger, pipeline, work, head)?,
                 Fact::Int(n) => {
                     format!("{n} finding(s) still block{}", at_cap(ledger, &item, work)?)

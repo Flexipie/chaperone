@@ -239,7 +239,6 @@ pub struct Plan<'a> {
     pub rounds: i64,
     pub recheck: (Planned<'a>, i64),
     pub extra_rechecks: i64,
-    /// [`Pipeline::settles_risks`].
     pub settles_risks: bool,
     pub not_needed: Vec<(String, String)>,
     pub extra: Vec<Reviewer>,
@@ -656,7 +655,7 @@ struct Item {
 
 /// A lens's answer as findings, or why it is none: anything but the
 /// schema's shape and words. Each is keyed `<lens>-<12 hex of its path and
-/// title>` (a `question` whose yes is a bug is a `risk`), so a finding the lens words the same on another run keeps its
+/// title>`, so a finding the lens words the same on another run keeps its
 /// key; a repeat in one answer takes `-2`, `-3` by its place.
 pub fn findings(lens: &str, output: Value) -> Result<Vec<Finding>, String> {
     let said: Said =
@@ -1106,8 +1105,7 @@ pub(crate) fn rulings(answer: Value) -> Result<Vec<Ruling>, String> {
 }
 
 /// A finding it leaves out stays open. With `raises`, one it raises off the lines the diff adds
-/// is a `question` with `outside_fix` (with `own_lines`, off those the whole change adds); a
-/// blocker on those lines makes its decision no. Only one the lane labelled `wrong` is `disproved`.
+/// is a `question` with `outside_fix`; a blocker on those lines makes its decision no.
 #[allow(clippy::too_many_arguments)]
 pub fn recheck(
     p: &Planned<'_>,
@@ -1856,8 +1854,7 @@ fn due(
     Ok(open(conn, work, Some(id), not_on)?.then_some(id))
 }
 
-/// The newest `wrong` label of the lane on an open review finding that blocks (its proof, #706),
-/// when no complete recheck was shown it: one rules on it, on a judged commit too.
+/// The newest proof (a `wrong` label) no complete recheck has ruled on (#706).
 fn proof(conn: &Connection, work: i64) -> Result<Option<i64>, LedgerError> {
     let sql = format!(
         "SELECT max(e.id) FROM findings f JOIN events e ON e.id = f.event_id
@@ -2437,7 +2434,7 @@ pub(crate) fn stored(f: &Finding) -> Finding {
     }
 }
 
-/// Moves each finding review `id`'s recheck ruled `fixed`, or `disproved` (to `refuted`), a
+/// Moves each finding review `id`'s recheck ruled `fixed` or `disproved`, a
 /// `finding.updated` with the review's harness producer on the review its key
 /// names (`<review>/<key>`), on this review's commit. One no longer open or
 /// verified is skipped: ruled already (a rerun after a crash), or moved by

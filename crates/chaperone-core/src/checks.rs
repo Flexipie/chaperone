@@ -312,7 +312,6 @@ pub struct LaneFinding {
     pub waiver: Option<String>,
     /// That waiver's ref, when it has one.
     pub waiver_ref: Option<String>,
-    /// The agent whose decision that waiver is.
     pub waived_by: Option<String>,
     /// Counted by the `no_blocking_findings` gate.
     pub blocks: bool,
@@ -334,7 +333,7 @@ pub struct LaneFinding {
 }
 
 impl LaneFinding {
-    /// A review's finding of a severity that blocks, but one on the change's size.
+    /// A review finding that blocks, but not a `cut:` size finding.
     pub fn risk(&self) -> bool {
         self.check == "review"
             && !NON_BLOCKING_SEVERITIES.contains(&self.severity.as_str())

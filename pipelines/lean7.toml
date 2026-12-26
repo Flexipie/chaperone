@@ -131,7 +131,7 @@ id = "fixed_or_spent"
 fn = "any"
 args = { of = ["no_blocking_findings", "review_spent"] }
 
-# A risk is never just left, however many rechecks are used (#706). A `cut:` finding is none.
+# A risk is never just left, however many rechecks are used (#706).
 [[gate]]
 id = "no_open_risks"
 fn = "eq"

@@ -511,7 +511,7 @@ fn store_confirmed(
         };
         let mut f: Finding = serde_json::from_value(f.clone()).map_err(io::Error::other)?;
         let by = f.rest.remove("found_by").unwrap_or_default();
-        // Asked, and confirmed to fail: a risk (#706).
+        // #706: a confirmed question is a risk.
         if f.severity == "question" {
             f.severity = "risk".into();
             f.rest.insert("raised_as".into(), json!("question"));

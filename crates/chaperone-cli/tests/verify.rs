@@ -2117,7 +2117,6 @@ fn a_recheck_disproves_only_what_the_lane_gave_proof_on() {
     lane.smoke();
     recheck_raising(&lane, &runs, &[(&r, "disproved")], json!([]), "yes");
     assert_eq!(lane.verify()["stopped"]["why"], "review not complete");
-    // `b` is the change's own line, not the fix's; `a` is the base's.
     let raised = json!([blocker_at("own", 2), blocker_at("base", 1)]);
     recheck_raising(&lane, &runs, &[(&r, "fixed")], raised, "yes");
     lane.verify();
@@ -2155,7 +2154,7 @@ fn a_question_whose_yes_is_a_bug_is_a_risk() {
     assert_eq!((answer("loses a row?"), answer("wanted here?")), (1, 0));
 }
 
-/// #706. With no `[risk]` in its profile the lane is of medium risk.
+/// #706.
 #[test]
 fn a_risk_no_recheck_is_left_for_waits_for_who_may_decide() {
     for (title, high) in [("r", false), ("r", true), ("owner: drops a table", false)] {

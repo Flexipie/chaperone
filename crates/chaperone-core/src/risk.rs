@@ -289,7 +289,8 @@ impl Ledger {
 
     /// Why the actor may not waive a finding of lane `work`: on a high one,
     /// anyone but the lane, whose deferral has its own rules, needs to
-    /// declare itself the owner. An `owner:` one no revert undoes, so it is the owner's at any risk.
+    /// declare itself the owner. An `owner:` finding is the
+    /// owner's to waive at any risk: no revert undoes it.
     pub fn finding_waive_refusal(
         &self,
         actor: &Actor,
