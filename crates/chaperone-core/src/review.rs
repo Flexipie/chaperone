@@ -1573,6 +1573,7 @@ pub fn replay(
     plan: &Plan<'_>,
 ) -> Checked<Option<Recorded>> {
     let lines = input.fields.remove(AFTER_REVIEW_LINES);
+    let mut unanswered = false;
     let newest: Option<(i64, String)> = ledger
         .conn()
         .query_row(
@@ -1584,6 +1585,8 @@ pub fn replay(
         .optional()?;
     if let Some((id, payload)) = newest {
         let payload: Payload = serde_json::from_str(&payload).map_err(io::Error::other)?;
+        unanswered = payload.head_sha.as_ref() == Some(&input.head)
+            && payload.rest.get("complete") == Some(&json!(false));
         if let Err(r) = rule(ledger, actor, id, &payload)? {
             return Ok(Err(r));
         }
@@ -1614,7 +1617,7 @@ pub fn replay(
     let stored = stored.filter(|r| !(is_fresh(r) && (unruled_on || rechecked)));
     if let Some(stored) = stored.filter(|r| !(owed && unjudged(r))) {
         unread = !read_required(&stored.payload, plan);
-        if !unread {
+        if !unread && !unanswered {
             return Ok(Ok(Some(stored)));
         }
     }
@@ -1629,7 +1632,8 @@ pub fn replay(
         unread = !read_required(&newest.payload, plan);
     }
     if let Some((newest, here)) = stand.filter(|_| !unread) {
-        if let Some(here) = here {
+        // The gate reads the commit's newest review: a session with no answer hides this one.
+        if let Some(here) = here.filter(|_| !unanswered) {
             return Ok(Ok(Some(here)));
         }
         input
@@ -1715,6 +1719,10 @@ fn read_required(stored: &Payload, plan: &Plan<'_>) -> bool {
         rows.is_some_and(|rows| rows.iter().any(ran))
     };
     let carried = stored.rest.get("carried_by") == Some(&json!("after_review"));
+    // One on a proof starts them only on a commit they have not read.
+    if stored.rest.contains_key(PROOF) && !carried {
+        return true;
+    }
     let own = |p: &&Planned<'_>| p.lens != LEAN && backend::named(p.lens).is_none();
     plan.lenses.iter().filter(own).all(|p| !carried && ran(p))
 }
@@ -2180,7 +2188,9 @@ pub fn record(
 ) -> Checked<Recorded> {
     let mut input = input;
     let from = input.fields.get(RECHECKED_FROM).and_then(Value::as_i64);
-    let late = missing(ledger, input.work, plan, from.is_some())?;
+    let proof = proof(ledger.conn(), input.work)?;
+    let same = proof.is_some() && judged(ledger.conn(), input.work, &input.head)?;
+    let late = missing(ledger, input.work, plan, from.is_some() && !same)?;
     // A late lens reads the whole change: no review showed it any of it.
     let whole = Facts {
         since: None,
@@ -2199,7 +2209,6 @@ pub fn record(
             let review = f.finding_key.split_once('/').map(|(id, _)| id.parse());
             review.is_some_and(|id| id.is_ok_and(|id: i64| id >= from || id < stamped))
         };
-        let proof = proof(ledger.conn(), input.work)?;
         if let Some(id) = proof {
             input.fields.insert(PROOF.into(), json!(id));
         }
@@ -2208,7 +2217,6 @@ pub fn record(
             .filter(|f| fixable(f) && since(f))
             .collect();
         let left = rechecks(ledger, input.work)? < *limit;
-        let same = proof.is_some() && judged(ledger.conn(), input.work, &input.head)?;
         let raises = left && !same;
         let lenses = plan
             .lenses

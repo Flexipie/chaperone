@@ -2106,6 +2106,42 @@ fn a_proof_gets_one_recheck_on_the_same_commit_and_settles_nothing_itself() {
     assert_eq!((rechecks().len(), lane.handoff().0), (3, 0));
 }
 
+/// #706.
+#[test]
+fn a_proof_on_a_commit_the_required_reviews_read_starts_none_of_them() {
+    let mut runs = lean("no", risk("r"), json!([]));
+    let loss = says("# Review: loss", json!({"findings": []}));
+    runs.as_array_mut().unwrap().insert(0, loss);
+    let lane = required_lane(&runs);
+    let asked = || ["# Recheck the fix", "# Review: loss"].map(|h| lane.prompts(h).len());
+    smoked(&lane);
+    let r = titled(&lane, "r");
+    assert_eq!(prove(&lane, &r, "lib.rs:1 stops it").0, 0);
+    recheck(&lane, &runs, std::slice::from_ref(&r), "disproved", "yes");
+    for _ in 0..2 {
+        assert_eq!(smoked(&lane)["stopped"], Value::Null);
+        assert_eq!(asked(), [1, 1]);
+    }
+    assert_eq!(lane.handoff().0, 0);
+}
+
+/// #706.
+#[test]
+fn a_waive_after_a_proof_recheck_with_no_answer_lets_the_lane_go_on() {
+    let lane = lane(lean("yes", risk("r"), json!([])));
+    lane.smoke();
+    lane.verify();
+    let r = titled(&lane, "r");
+    assert_eq!(prove(&lane, &r, "lib.rs:1 stops it").0, 0);
+    assert_eq!(lane.verify()["stopped"]["why"], "review not complete");
+    waive(&lane, &r, "accepted");
+    let sessions = lane.sessions();
+    let out = lane.verify();
+    assert_eq!(out["stopped"], Value::Null, "{out}");
+    assert_eq!(lane.sessions(), sessions, "the complete review stands");
+    assert_eq!(lane.handoff().0, 0);
+}
+
 #[test]
 fn a_recheck_disproves_only_what_the_lane_gave_proof_on() {
     let runs = lean("no", risk("r"), json!([]));
@@ -2203,6 +2239,21 @@ fn a_risk_no_recheck_is_left_for_waits_for_who_may_decide() {
             .concat();
             lane.run(who, &args)
         };
+        let other = [
+            "finding",
+            "waive",
+            &event,
+            key,
+            "--kind",
+            "disproved",
+            "--ref",
+            "a.rs:1",
+            "--reason",
+            "r",
+        ];
+        let (code, refused) = lane.run("other", &other);
+        assert_eq!(code, 1, "{refused}");
+        assert!(refused.to_string().contains("only the owner"), "{refused}");
         assert_eq!(waive("orchestrator").0, i32::from(owners), "{title} {high}");
         if owners {
             assert_eq!(waive("owner").0, 0);
@@ -3198,7 +3249,7 @@ fn waive(l: &Lane, f: &Value, kind: &str) {
     let event = f["check_event_id"].to_string();
     let key = f["finding_key"].as_str().unwrap();
     let args = [
-        "finding", "waive", &event, key, "--kind", kind, "--reason", "r",
+        "finding", "waive", &event, key, "--kind", kind, "--reason", "r", "--by", "owner",
     ];
     assert_eq!(l.run("owner", &args).0, 0);
 }
