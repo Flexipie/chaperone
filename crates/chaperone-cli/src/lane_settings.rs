@@ -5,11 +5,11 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use chaperone_core::git::{self, Failure};
-use chaperone_graph::{ClaudeTools, claude_tools};
 use serde_json::{Map, Value, json};
 
 use crate::output::{CliError, ErrorBody};
 use crate::plans::lane_claude;
+use crate::worktree::{ClaudeTools, claude_tools};
 
 const FILE: &str = ".claude/settings.local.json";
 const OURS: &str = "chaperone-lane-settings.json";
