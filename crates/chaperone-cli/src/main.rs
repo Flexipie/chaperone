@@ -55,6 +55,7 @@ use said::{Asked, open};
 
 fn main() {
     let started = Instant::now();
+    chaperone_core::child::trace(&format!("begin {:?}", std::env::args().collect::<Vec<_>>()));
     let meta = Meta::default();
     let parsed = cli::command().try_get_matches().and_then(|m| {
         let default = m.value_source("format") == Some(ValueSource::DefaultValue);
@@ -89,6 +90,7 @@ fn finish(result: Result<Outcome, CliError>, meta: &Meta, format: Format, starte
         std::io::stderr().write_all(text.as_bytes())
     };
     counts::record(result.as_ref().err(), started.elapsed());
+    chaperone_core::child::trace("end");
     std::process::exit(code);
 }
 

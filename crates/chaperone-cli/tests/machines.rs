@@ -69,7 +69,9 @@ impl Setup {
         let path = self.path(name);
         // A command in the background may be starting the old script: "Text file busy".
         let new = path.with_extension("new");
-        std::fs::write(&new, format!("#!/bin/sh\n{body}\n")).unwrap();
+        let trace = "[ -z \"$CHAPERONE_TRACE\" ] || perl -MTime::HiRes=time -e \
+            'printf \"%.3f %d script %s\\n\", time, getppid, shift' \"$0\" >> \"$CHAPERONE_TRACE\"";
+        std::fs::write(&new, format!("#!/bin/sh\n{trace}\n{body}\n")).unwrap();
         std::fs::set_permissions(&new, PermissionsExt::from_mode(0o755)).unwrap();
         std::fs::rename(&new, &path).unwrap();
     }
