@@ -264,14 +264,13 @@ pub struct WorkFilter {
     pub include_terminal: bool,
 }
 
-/// The worktree of a lane that is over, from [`Ledger::work_ended_worktrees`].
 pub struct EndedWorktree {
     pub work_id: i64,
     pub branch: Option<String>,
     pub worktree: String,
     /// The PR head that merged, None for a lane that ended without a PR.
     pub merged: Option<String>,
-    /// Whole minutes since the merge, or since the lane without a PR ended.
+    /// Since the merge, or since a lane without a PR ended.
     pub ended_mins: i64,
 }
 
@@ -1208,8 +1207,7 @@ impl Ledger {
         exists(self.conn(), &sql, [id])
     }
 
-    /// Of each lane done after its merge, and each done or cancelled one that never had a PR: the
-    /// oldest end first, without a worktree an open lane also names.
+    /// The worktrees of lanes whose work is over: done after a merge, or ended without a PR.
     pub fn work_ended_worktrees(&self, now: &str) -> Result<Vec<EndedWorktree>, LedgerError> {
         let mut stmt = self.conn().prepare(
             "SELECT l.id, l.branch, l.worktree_path, json_extract(e.payload_json, '$.head_sha'),
@@ -1236,7 +1234,6 @@ impl Ledger {
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
-    /// Every lane's worktree, ended lanes' too, each once.
     pub fn work_worktrees(&self) -> Result<Vec<String>, LedgerError> {
         let sql = "SELECT DISTINCT rtrim(worktree_path, '/') FROM lanes
                    WHERE worktree_path IS NOT NULL";

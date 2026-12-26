@@ -121,7 +121,6 @@ fn look(
     Ok(Seen::Told(base, files))
 }
 
-/// The name at origin of `base`, one of [`git::BASES`].
 pub fn base_branch(wt: &Path, base: &str, until: Instant) -> Result<String, CliError> {
     let full = git::base_ref(base);
     let (name, _) = harness_git(wt, &["rev-parse", "--abbrev-ref", &full], until)?;

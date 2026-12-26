@@ -62,7 +62,6 @@ impl Merged {
         std::fs::write(self.at(&format!("pr-{n}.json")), view.to_string()).unwrap();
     }
 
-    /// Its `work` commit is nowhere else.
     fn without_pr(status: &str) -> Merged {
         let m = Merged::no_lane();
         m.git(".", &["init", "-q", "--bare", "origin"]);
@@ -79,7 +78,6 @@ impl Merged {
         self.ok("x", &[&claim[..], &["--branch", branch]].concat());
     }
 
-    /// Lane 1 waits for a person since `secs` ago, with both its builds.
     fn waiting(secs: i64) -> Merged {
         let m = Merged::no_lane();
         m.claim("b-1");
@@ -109,7 +107,6 @@ impl Merged {
         self.ok("sweep", &["work", "sweep-merged"])["builds"].take()
     }
 
-    /// The worktree's and the harness's.
     fn has_builds(&self) -> [bool; 2] {
         ["wt/target/debug", "targets/lane-1/debug"].map(|p| self.at(p).exists())
     }

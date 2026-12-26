@@ -642,7 +642,6 @@ fn the_disk_and_what_lanes_take_of_it_are_shown_as_they_are_now() {
     s.db.execute(sql, [wt.to_str().unwrap()]).unwrap();
     let bin = s.dir.path().join("bin");
     fs::create_dir(&bin).unwrap();
-    // A build that changes a folder meanwhile makes du fail with its sizes printed.
     let du = "shift 2; for p; do case $p in */wt) kb=12582912;; *) kb=7340032;; esac; \
               printf '%s\\t%s\\n' $kb $p; done; exit 1";
     common::program(bin.join("du"), du);

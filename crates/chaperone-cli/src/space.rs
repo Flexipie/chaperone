@@ -1,5 +1,3 @@
-//! What lanes' worktrees and builds take on this machine's disk, for `chaperone report`.
-
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant};
@@ -15,7 +13,6 @@ const TIMEOUT: Duration = Duration::from_secs(10);
 const FULL_PCT: u64 = 85;
 const KB_PER_GB: f64 = 1024.0 * 1024.0;
 
-/// Null for what could not be read.
 pub fn read(ledger: &Ledger, db: &Path) -> Value {
     let (Ok(worktrees), Ok(db)) = (ledger.work_worktrees(), std::path::absolute(db)) else {
         return Value::Null;
@@ -46,8 +43,7 @@ pub fn read(ledger: &Ledger, db: &Path) -> Value {
     })
 }
 
-/// KB of each folder, None unless all were read. A running build that changes one makes du fail
-/// with every size printed.
+/// A build that changes a folder while du runs makes du fail, with every size still printed.
 fn sizes(folders: &[PathBuf], until: Instant) -> Option<Vec<(u64, PathBuf)>> {
     if folders.is_empty() {
         return Some(Vec::new());
@@ -61,7 +57,6 @@ fn sizes(folders: &[PathBuf], until: Instant) -> Option<Vec<(u64, PathBuf)>> {
     (sizes.len() == folders.len()).then_some(sizes)
 }
 
-/// The fullest disk under `paths`: percent used and KB free.
 fn disk<'a>(paths: impl Iterator<Item = &'a PathBuf>, until: Instant) -> Option<(u64, u64)> {
     let out = run("df", "-Pk", paths, until)?;
     let line = |l: &str| {

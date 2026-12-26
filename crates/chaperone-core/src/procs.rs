@@ -1,7 +1,3 @@
-//! The processes in a lane's worktree: those it left running (a dev server, a
-//! watcher), stopped when it hands off done or cancelled, and those that
-//! keep its builds.
-
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -130,7 +126,7 @@ pub fn stop_left(worktree: &Path) -> std::io::Result<Vec<Stopped>> {
         .collect())
 }
 
-/// A process at work in `worktree`, a real path: any in it but the lane's idle session.
+/// `worktree` must be a real path, since process cwds are compared by prefix as given.
 pub fn busy_in(worktree: &Path) -> std::io::Result<Option<String>> {
     let mut table = processes()?;
     cwds(&mut table)?;
@@ -141,8 +137,7 @@ pub fn busy_in(worktree: &Path) -> std::io::Result<Option<String>> {
     Ok(busy.map(|p| p.command.clone()))
 }
 
-/// A shell, an agent or an agent's own helper, each with its terminal. What an agent's tool starts
-/// has no terminal, and a build typed into a shell is none of the three.
+/// Only a process with a terminal can be idle: an agent's tool starts without one.
 fn is_idle(table: &[Proc], p: &Proc) -> bool {
     let is = |w: &str, names: &[&str]| {
         let name = w.rsplit('/').next().unwrap_or(w);

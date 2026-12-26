@@ -22,7 +22,6 @@ const REMOVE_TIMEOUT: Duration = Duration::from_secs(600);
 const FOCUS_MINS: i64 = 60;
 const WAITED_MINS: i64 = 30;
 const CARGO_TAG: &[u8] = b"Signature: 8a477f597d28d172789f06886806bc55";
-/// A build folder on its way out, in `targets/` beside the ledger.
 const GONE: &str = "gone-";
 
 enum Cleaned {
@@ -227,8 +226,7 @@ fn clean(ledger: &Ledger, wt: &Path, lanes: &[EndedWorktree]) -> Result<Cleaned,
     Ok(Cleaned::Removed)
 }
 
-/// Whether the base has `sha`, or a branch that is at origin now: the local ref of one deleted there
-/// stays until a prune.
+/// A local ref of a branch deleted at origin stays until a prune, so only one still at origin counts.
 fn held(wt: &Path, sha: &str, until: Instant) -> Result<bool, CliError> {
     let read = |args: &[&str]| harness_git(wt, args, until).map(|(out, _)| out);
     if let Some((_, base)) = git::base_commit(Path::new("git"), wt, until).ok().flatten()
@@ -246,8 +244,7 @@ fn held(wt: &Path, sha: &str, until: Instant) -> Result<bool, CliError> {
     Ok(known.lines().any(|k| there.lines().any(|t| t == k)))
 }
 
-/// The build folders of each lane that has waited long enough for a person or a merge:
-/// `{removed: [path], kept: [{work_id, why}]}`.
+/// Printed by `work sweep-merged`; `kept` also holds `{path, why}` for a folder that could not be removed.
 pub fn builds(ledger: &Ledger, db: &Path) -> Result<Value, CliError> {
     let db = std::path::absolute(db).map_err(LedgerError::from)?;
     let targets = db.with_file_name("targets");
@@ -344,12 +341,10 @@ fn give_back(ledger: &Ledger, db: &Path, lane: &WorkItem) -> Result<Vec<PathBuf>
     Ok(builds)
 }
 
-/// Not a symlink to one.
 fn is_folder(path: &Path) -> bool {
     path.symlink_metadata().is_ok_and(|m| m.is_dir())
 }
 
-/// Whether the linked worktree `wt` has a `target` that cargo made and git ignores whole.
 fn is_cargos(wt: &Path, until: Instant) -> Result<bool, CliError> {
     let target = wt.join("target");
     let tag = std::fs::read(target.join("CACHEDIR.TAG")).unwrap_or_default();
