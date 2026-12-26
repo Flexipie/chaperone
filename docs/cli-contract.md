@@ -499,9 +499,9 @@ ledger alone can start again.
   `inbox` lists it as `stopped` too, decided or not, where it reads herdr. An agent started again by hand moves no heartbeat: when it is gone again
   under the same lease, no new item comes until the lease ends, unless `work heartbeat` ran in between.
 - **Paused by the owner (#589).** `queue pause --orchestrator <repo>` stops what the repo's orchestrator does by itself, at once and until `queue resume
-  --orchestrator <repo>`, also over a replaced session and a change of level. No pass wakes or starts its session (`did` is `paused`), and each command that writes is
+  --orchestrator <repo>`, also over a replaced session and a change of level. No pass wakes or starts its session (`did` is `paused`), and each command that writes, but those named below, is
   a `conflict` (exit 4) that says so in a session `orchestrate` started for the repo, whatever machine it is for: a merge under way too, up to the moment GitHub is
-  told. Reads go on, and so do the chat with the owner, `summarize` and a command with `--said` (`approve`, below). `draft --start` still opens a session, for the owner's own text. The
+  told. Reads go on, and so do the chat with the owner, `migrate`, `hook`, `summarize` and a command with `--said` (`approve`, below). `draft --start` still opens a session, for the owner's own text. The
   repo's lanes go on, and items released before still start: `queue pause` or `queue level` stops those. It prints the event with a `note`: a merge already handed to
   GitHub cannot be called back. `inbox` lists what waits (`paused`, "Looked after"), and `brief` says it under its limits. After a
   resume the session is told all that is still open, also what it was told before the pause, and the hour after which a busy session is replaced counts from then.

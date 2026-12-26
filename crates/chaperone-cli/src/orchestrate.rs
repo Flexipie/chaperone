@@ -999,7 +999,7 @@ fn tend_one(
     by_hand: bool,
     others: &Others,
 ) -> Result<(&'static str, String), CliError> {
-    // Read anew before each act: the owner may pause it while a pass runs.
+    // The owner may pause it while a pass runs.
     let paused = || -> Result<Option<(&'static str, String)>, CliError> {
         let at = switched_on(ledger, &o.repo)?.and_then(|o| o.paused_at);
         Ok(at.map(|at| ("paused", format!("the owner paused it {}", ago(&at)))))
