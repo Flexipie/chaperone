@@ -16,7 +16,8 @@ use crate::checks::{BODY_CHARS, NON_BLOCKING_SEVERITIES, NOTE_CHARS};
 use crate::child::{self, Done, Failed};
 use crate::ledger::{Evidence, Finding, Ledger, LedgerError, redact_text};
 use crate::pipeline::{Check, Runner};
-use crate::review::{self, Agents, Facts, Lens, Plan, Planned, Review, Ruling, SEVERITIES};
+use crate::review::{self, Facts, Lens, Plan, Planned, Review, Ruling, SEVERITIES};
+use crate::runner::Agent;
 
 pub const WAIT: Duration = Duration::from_secs(180);
 const WITH_CHECK: Duration = Duration::from_secs(300);
@@ -369,12 +370,11 @@ one you cannot decide. Severity, style and the work a fix takes are no reasons."
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn confirm(
     plan: &Plan<'_>,
-    agents: &Agents<'_>,
+    claude: &Agent,
     dir: &Path,
     facts: &Facts,
     rows: &mut [Value],
     review: &mut Review,
-    verifier: Option<&Lens<Vec<Ruling>>>,
     ended: Instant,
     store: &Evidence,
 ) -> io::Result<Option<Lens<Vec<Ruling>>>> {
@@ -391,22 +391,14 @@ pub(crate) fn confirm(
             row["not_checked"] = json!(more);
         }
     }
-    let Some(own) = plan.verifier.as_ref().or(plan.lenses.first()) else {
+    let Some(own) = plan.lenses.first() else {
         return Ok(None);
     };
-    let failed = review.lenses.iter().any(|l| l.outcome.is_err())
-        || verifier.is_some_and(|v| v.outcome.is_err());
+    let failed = review.lenses.iter().any(|l| l.outcome.is_err());
     if offered.is_empty() || failed {
         return Ok(None);
     }
-    let ruled = verifier.and_then(|v| v.outcome.as_ref().ok());
-    let fell = |f: &Finding| {
-        let mut ruled = ruled.into_iter().flatten();
-        ruled.any(|r| r.key == f.finding_key && r.verdict != "verified")
-    };
-    let standing: Vec<Value> = (review.found().filter(|f| !fell(f)))
-        .map(|f| json!(review::stored(f)))
-        .collect();
+    let standing: Vec<Value> = (review.found()).map(|f| json!(review::stored(f))).collect();
     let lines = |found: &[Value]| {
         let line = |f: &Value| {
             let line = json!({"key": f["finding_key"], "severity": f["severity"],
@@ -436,8 +428,6 @@ pub(crate) fn confirm(
         lens: CHECK,
         check: &check,
         runner: &runner,
-        min_code_lines: None,
-        fallback: None,
     };
     let key = |f: &Value| f["finding_key"].as_str().unwrap_or_default().to_string();
     let keys: BTreeSet<_> = offered.iter().map(key).collect();
@@ -464,7 +454,7 @@ pub(crate) fn confirm(
         }}},
     });
     let prompt = review::prompt(&session, &facts.goal, &Value::Null, &shown);
-    let checked = review::one(&session, agents, dir, prompt, &schema, store, |out| {
+    let checked = review::one(&session, claude, dir, prompt, &schema, store, |out| {
         let rulings = review::rulings(out)?;
         let mut ruled = BTreeSet::new();
         for r in &rulings {

@@ -1,4 +1,4 @@
-Run a pipeline's review lenses and verifier (lean1: its one session) on each entry of a set of past changes, in a fresh checkout of its head, and print per entry and run hit, miss, false_alarm, clean, convention (a clean entry with only design_tests findings, not scored), skipped (not on this machine) or error (a session did not run), each entry's k of N runs, totals, the score and its mean per run. Never opens the ledger
+Run a pipeline's review on each entry of a set of past changes, in a fresh checkout of its head, and print per entry and run hit, miss, false_alarm, clean, skipped (not on this machine) or error (a session did not run), each entry's k of N runs, totals, the score and its mean per run. Never opens the ledger
 
 Usage: chaperone review eval [OPTIONS] --repos <REPOS>
 

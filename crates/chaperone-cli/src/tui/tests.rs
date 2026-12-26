@@ -158,7 +158,7 @@ fn a_question_answered_elsewhere_keeps_the_typed_text_and_shows_the_first_answer
         session: Some("phone".into()),
     };
     ledger
-        .question_answer(&first, None, id, "theirs", None)
+        .question_answer(&first, None, id, "theirs", None, None)
         .unwrap()
         .unwrap();
     app.done(false, job.run(&db, &owner(), false));
@@ -2536,4 +2536,36 @@ fn the_queue_shows_the_title_an_item_was_queued_with() {
     let mut app = queue(vec![row], 1);
     let shown = screen(&mut app, 120, 24).join("");
     assert!(shown.contains("seats"), "{shown}");
+}
+
+#[test]
+fn what_was_chosen_for_the_owner_is_overruled_from_the_inbox() {
+    let chosen = |id: i64, state: &str| {
+        json!({"group": "choice", "state": state, "id": id, "work_id": 1, "key": "o/r#1",
+            "repo": "o/r", "choice": format!("Cut {id}."), "why": "nobody uses it",
+            "chosen_at": "2026-01-01T00:00:00.000Z"})
+    };
+    let mut app = app(vec![chosen(7, "chosen"), chosen(8, "overruled")], vec![]);
+    assert_eq!(app.count(Tab::Inbox), 0, "none of it waits for the owner");
+    let shown = screen(&mut app, 100, 40).join("\n");
+    for text in [
+        "Nothing needs you",
+        "Chosen for you",
+        "Cut 7.",
+        "nobody uses it",
+    ] {
+        assert!(shown.contains(text), "{text}: {shown}");
+    }
+    press(&mut app, KeyCode::Char('o'));
+    assert_eq!(
+        press(&mut app, KeyCode::Enter),
+        None,
+        "no words, no overruling"
+    );
+    type_text(&mut app, "Keep it.");
+    let job = press(&mut app, KeyCode::Enter);
+    assert!(
+        matches!(&job, Some(Job::Overrule { id: 7, text, .. }) if text == "Keep it."),
+        "{job:?}"
+    );
 }

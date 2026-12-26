@@ -14,6 +14,7 @@ use crate::pipeline::{self, Fact, sha_prefix_eq};
 use crate::plan;
 use crate::queue::LANE_REPO;
 use crate::spec::slice::section_for;
+use crate::unreliable::shown;
 use crate::usage::{FRESH, SPLIT};
 use crate::work::IS_HANDOFF;
 
@@ -194,6 +195,7 @@ struct Lane {
     cli_sessions: BTreeSet<(String, String)>,
     /// Per step (a check, a lens, `checkout`), each run's `elapsed_ms`.
     timing: BTreeMap<String, Vec<i64>>,
+    unreliable: BTreeMap<String, i64>,
     /// The sum and the largest of the parent's `input_total`.
     context: Option<i64>,
     peak: Option<i64>,
@@ -631,6 +633,7 @@ impl Lane {
             },
         });
         lane["extra_reviewers"] = extra_json(&self.extra);
+        lane["unreliable_tests"] = json!(self.unreliable);
         lane
     }
 
@@ -832,6 +835,14 @@ impl Lane {
                     self.size_estimate = self.estimate.zip(self.measured);
                 }
                 self.diffed = true;
+            }
+            Some("tests")
+                if p.pointer("/producer/kind").and_then(Value::as_str) == Some("harness") =>
+            {
+                let names = p["unreliable"].as_array().into_iter().flatten();
+                for name in names.filter_map(Value::as_str) {
+                    *self.unreliable.entry(shown(name)).or_default() += 1;
+                }
             }
             Some(crate::cases::CHECK)
                 if ran
@@ -1035,9 +1046,7 @@ impl Ledger {
             if lanes.last().is_none_or(|l| l.id != id) {
                 let pipeline_id: Option<String> = r.get(3)?;
                 let id_str = pipeline_id.as_deref().unwrap_or_default();
-                let schema = pipeline::by_id(id_str).map(|p| p.schema);
-                // v20 left this binary (#367); its lanes keep schema 2's ready point.
-                let schema2 = schema.is_some_and(|s| s >= 2) || id_str == "v20";
+                let schema2 = pipeline::schema_2(id_str);
                 lanes.push(Lane {
                     id,
                     title: r.get(1)?,
@@ -1166,7 +1175,11 @@ fn summarize(lanes: &[Lane], today: f64, scanned: bool) -> Value {
     let mut waivers: BTreeMap<&str, i64> = BTreeMap::new();
     let mut accepted_without_ref = Vec::new();
     let mut extra: BTreeMap<String, ExtraReviewer> = BTreeMap::new();
+    let mut unreliable: BTreeMap<&str, i64> = BTreeMap::new();
     for l in lanes {
+        for (name, n) in &l.unreliable {
+            *unreliable.entry(name).or_default() += n;
+        }
         for (name, e) in &l.extra {
             extra.entry(name.clone()).or_default().add(e);
         }
@@ -1322,6 +1335,7 @@ fn summarize(lanes: &[Lane], today: f64, scanned: bool) -> Value {
         "measured_per_estimate_median": measured_per_estimate(&planned),
     });
     cohort["extra_reviewers"] = extra_json(&extra);
+    cohort["unreliable_tests"] = json!(unreliable);
     cohort["escapes"] = escapes(false);
     cohort["reverts"] = escapes(true);
     cohort["ratings"] = json!(ratings);

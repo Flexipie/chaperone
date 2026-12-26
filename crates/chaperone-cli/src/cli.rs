@@ -149,7 +149,8 @@ pub enum Cmd {
     /// What needs you, across repos, one line each: open questions, answers
     /// their lane has not read yet, lanes ready to merge, lanes blocked or
     /// stopped, what `queue run` does not start until you act and orchestrators
-    /// nothing wakes, then a line per repo: whether it is looked after. From this
+    /// nothing wakes, then the newest choices orchestrators made for you
+    /// (`overrule`) and a line per repo: whether it is looked after. From this
     /// machine's ledger and that of each other machine in machines.toml, over
     /// ssh: its rows as last read, with their age, while a new reading for the
     /// next call is taken in the background. Read-only
@@ -190,6 +191,10 @@ pub enum Cmd {
         /// passes on the owner's with --said
         #[arg(long, value_parser = PossibleValuesParser::new(ATTENTION_BY))]
         by: Option<String>,
+        /// An orchestrator's: this is a choice made for the owner, for this
+        /// reason. `brief` and `inbox` list it, and `overrule` changes it
+        #[arg(long, value_name = "REASON")]
+        why: Option<String>,
         #[command(flatten)]
         actor: ActorArgs,
     },
@@ -197,8 +202,8 @@ pub enum Cmd {
     /// its judgement (each with the id `decide` takes), the owner's open
     /// questions, the lanes, which of them change the same files (by their
     /// newest diff check), the queue, the other machines' lanes and queues
-    /// as last read, the limits and the newest decisions. At most 20 lines
-    /// each, and how many more. First what the session before this one wrote
+    /// as last read, the limits, what was chosen for the owner and the newest
+    /// decisions. At most 20 lines each, and how many more. First what the session before this one wrote
     /// of its chat with the owner (`summarize`), whole. Read-only
     Brief {
         /// owner/name or a path to its checkout
@@ -254,6 +259,21 @@ pub enum Cmd {
         /// A ready lane's PR is to merge before those of these open lanes
         #[arg(long, value_name = "KEY", value_delimiter = ',')]
         before: Vec<String>,
+        #[command(flatten)]
+        actor: ActorArgs,
+    },
+    /// Overrule a choice an orchestrator made for the owner, once: its lane is
+    /// told what to do instead as `answer` tells it. With no lane left to
+    /// tell, the repo's orchestrator judges what follows. The owner's: an agent's
+    /// session needs --said
+    Overrule {
+        /// The choice's id, as `inbox` and `brief` show it: `<machine>:<id>`
+        /// for one on another machine
+        #[arg(value_parser = question_id)]
+        id: (Option<String>, i64),
+        /// What to do instead: one line, at most 500 characters. Redacted at
+        /// write
+        instead: String,
         #[command(flatten)]
         actor: ActorArgs,
     },
@@ -668,6 +688,7 @@ impl Cmd {
             Cmd::Orchestrate { .. } => Some("orchestrate"),
             Cmd::WakeOrchestrator { .. } => Some("wake-orchestrator"),
             Cmd::Decide { .. } => Some("decide"),
+            Cmd::Overrule { .. } => Some("overrule"),
             Cmd::Summarize { .. } => Some("summarize"),
             Cmd::Draft { .. } => Some("draft"),
             Cmd::Inbox { .. } | Cmd::Brief { .. } | Cmd::Issues { .. } => None,
@@ -680,7 +701,6 @@ impl Cmd {
             }) => Some("pipeline history --scan-reverts"),
             Cmd::Finding(FindingCmd::Dispute(_)) => Some("finding dispute"),
             Cmd::Finding(FindingCmd::Waive(_)) => Some("finding waive"),
-            Cmd::Finding(FindingCmd::Accept(_)) => Some("finding accept"),
             Cmd::Finding(FindingCmd::Answer(_)) => Some("finding answer"),
             Cmd::Finding(FindingCmd::Label(_)) => Some("finding label"),
             Cmd::Finding(FindingCmd::Overturn(_)) => Some("finding overturn"),
@@ -834,7 +854,7 @@ pub enum WorkCmd {
         #[arg(long)]
         takeover: bool,
         /// At the first claim, stamp this embedded pipeline, one of `pipeline
-        /// current`'s `claimable` (default lean6; v21 and lean1 to lean5 stay
+        /// current`'s `claimable` (default lean6; lean2 to lean5 stay
         /// selectable)
         #[arg(long)]
         pipeline: Option<String>,
@@ -958,23 +978,24 @@ pub enum WorkCmd {
     Handoffs { id: i64 },
     /// The item's ledger, oldest first
     Events { id: i64 },
-    /// Record that one of the item's PRs merged (for /merge). On v21 it
-    /// asks GitHub, then the item is done, or its agent told while it runs, as
+    /// Record that one of the item's PRs merged (for /merge). It asks
+    /// GitHub for a claimed item, then the item is done, or its agent told while it runs, as
     /// `merge` does, unless the caller holds it. The same PR again replays and
     /// tells no one twice. The owner may name a PR from another branch, and it
     /// becomes the item's
     Merged {
         id: i64,
-        /// owner/repo#N, a PR the item has held (on v21, from its branch)
+        /// owner/repo#N, a PR the item has held, or one from its branch
         #[arg(long)]
         pr: String,
-        /// The merge commit on the base (off v21; v21 reads GitHub's)
+        /// The merge commit on the base (an item never claimed only; else GitHub's)
         #[arg(long)]
         merge_sha: Option<String>,
-        /// The PR head that was merged (off v21)
+        /// The PR head that was merged (an item never claimed only)
         #[arg(long)]
         head: Option<String>,
-        /// When the forge merged it, RFC 3339 UTC with milliseconds (off v21)
+        /// When the forge merged it, RFC 3339 UTC with milliseconds (an item
+        /// never claimed only)
         #[arg(long)]
         merged_at: Option<String>,
         /// git patch-id of the merged diff
@@ -1188,7 +1209,7 @@ pub enum SpecCmd {
 #[derive(Subcommand, Debug)]
 pub enum CheckCmd {
     /// Record one check result on a work item. Refused from any session
-    /// that has held it, except a smoke claim on a v20 lane: pass your own
+    /// that has held it, except a lane's own smoke claim: pass your own
     /// --session. The same result again replays and writes nothing
     Record {
         #[arg(long)]
@@ -1218,7 +1239,7 @@ pub enum CheckCmd {
         /// smoke that ran only: a script, by the --evidence file rules, that
         /// the CLI runs with bash in the worktree's root; the claim keeps
         /// the script, its output and exit code as its evidence file.
-        /// Required for a smoke that ran on a v20 lane
+        /// Required for a smoke that ran on a claimed lane
         #[arg(long, conflicts_with = "evidence")]
         run: Option<PathBuf>,
         /// A smoke skipped for small_change only, required there: why the last
@@ -1242,21 +1263,17 @@ pub enum CheckCmd {
         #[command(flatten)]
         actor: ActorArgs,
     },
-    /// Waive a check the harness runs for a lane that cannot pass it now:
-    /// the plan check of a lane that coded before its plan was attacked,
-    /// or the size cap of a lane whose change only makes sense whole.
-    /// The lane writes its own plan waiver only when the check cannot run
-    /// (the head's harness diff changes code, or its plan sessions used
-    /// plan_attempts with no answer) and its size reason (no --lines); the
-    /// owner can overturn either. rounds, review, and --lines, are the
-    /// owner's. The orchestrator may waive recheck once a lane, and accept
+    /// Waive a limit for a lane that cannot stay in it, as the size cap of
+    /// one whose change only makes sense whole. The lane writes its own size
+    /// reason (no --lines), which the owner can overturn. rounds, review, and
+    /// --lines, are the owner's. The orchestrator may waive recheck once a lane, and accept
     /// (--lines) a size the lane gave its reason for, at any risk tier
     Waive {
         kind: WaiveKind,
         #[arg(long)]
         work: i64,
-        /// For size only: the lane's raised `code_lines` limit, the owner's
-        /// (v20's gate reads it); the lane's own size reason has none
+        /// For size only: the lane's raised `code_lines` limit, the owner's;
+        /// the lane's own size reason has none
         #[arg(long)]
         lines: Option<i64>,
         /// For rounds only, and required there: the lane's raised `review_rounds` limit
@@ -1270,9 +1287,8 @@ pub enum CheckCmd {
         #[command(flatten)]
         actor: ActorArgs,
     },
-    /// Overturn a plan waiver or a size reason: the plan gate fails again,
-    /// v20's size gate applies again, and the lane may not write that waiver
-    /// again. The owner's: refused without --said or --asked from any session that has held the lane
+    /// Overturn a lane's size reason: the lane may not write one again. The
+    /// owner's: refused without --said or --asked from any session that has held the lane
     Overturn {
         kind: OverturnKind,
         #[arg(long)]
@@ -1302,11 +1318,9 @@ pub enum CheckCmd {
 /// The checks the owner may waive
 #[derive(ValueEnum, Clone, Copy, Debug)]
 pub enum WaiveKind {
-    /// The plan check, on the commit the lane is on (none before v20)
-    Plan,
-    /// The `code_lines` cap, raised to --lines for this lane alone (v20's gate reads it)
+    /// The `code_lines` cap, raised to --lines for this lane alone
     Size,
-    /// The `review_rounds` cap on fresh reviews, raised to --rounds for this lane alone (v21 on)
+    /// The `review_rounds` cap on fresh reviews, raised to --rounds for this lane alone
     Rounds,
     /// The `review_attempts` cap on the commit the lane is on: its reviews count from here
     Review,
@@ -1318,8 +1332,6 @@ pub enum WaiveKind {
 /// The waivers the owner may overturn
 #[derive(ValueEnum, Clone, Copy, Debug)]
 pub enum OverturnKind {
-    /// The plan check's waiver
-    Plan,
     /// The size waiver or reason
     Size,
 }
@@ -1333,32 +1345,27 @@ pub enum RunKind {
     /// the commit the harness makes and removes each run; the checkout
     /// must stay at the commit and clean
     Tests,
-    /// The review lenses on the commit's diff (one with a minimum the diff is
-    /// under is skipped), in that checkout, each on
-    /// the CLI its pipeline runner names, then a verifier that tries to
-    /// refute each finding; the lane's pipeline names them (none before v20)
+    /// One fresh session on the commit's diff in that checkout, which also
+    /// decides whether it should merge, beside one for each review the base
+    /// profile requires; after a fix, a session that rechecks what was open
     Review,
-    /// One fresh session on whether the commit should merge, from the
-    /// change, the lane's goal and the harness's own diff, tests and
-    /// complete review of it; a verdict stands for its tree, so the same
-    /// tree and results replay it, yes or no (none before v20)
+    /// The decision of the commit's complete review, written as its verdict;
+    /// it starts no session
     Verdict,
-    /// One fresh session attacking the plan in --file, before any code: a
-    /// commit that changes a code file is refused (the owner can waive the
-    /// check); the same plan on the same tree replays (none before v20)
+    /// Stores the plan in --file and its cases, before any code: a commit
+    /// that changes a code file is refused; the same plan again replays
     Plan,
     /// The base branch profile's `[smoke]` commands, run as `tests` runs
-    /// its; no `[smoke]` table is refused, never a pass (none before v20)
+    /// its; no `[smoke]` table is refused, never a pass
     Smoke,
 }
 
 /// The harness review itself, outside any lane
 #[derive(Subcommand, Debug)]
 pub enum ReviewCmd {
-    /// Run a pipeline's review lenses and verifier (lean1: its one session) on each entry
+    /// Run a pipeline's review on each entry
     /// of a set of past changes, in a fresh checkout of its head, and print
-    /// per entry and run hit, miss, false_alarm, clean, convention (a clean
-    /// entry with only design_tests findings, not scored), skipped (not on
+    /// per entry and run hit, miss, false_alarm, clean, skipped (not on
     /// this machine) or error (a session did not run), each entry's k of N
     /// runs, totals, the score and its mean per run. Never opens the ledger
     Eval {
@@ -1390,21 +1397,12 @@ pub enum ReviewCmd {
     Pr {
         /// owner/repo#N
         pr: String,
-        /// Run the same review on this CLI, for a second opinion
-        #[arg(long, value_enum)]
-        reviewer: Option<Reviewer>,
         /// The review as the usual envelope, not text
         #[arg(long)]
         json: bool,
         #[command(flatten)]
         actor: ActorArgs,
     },
-}
-
-/// The CLI that runs `review pr` instead of the pipeline's own.
-#[derive(ValueEnum, Clone, Copy, Debug)]
-pub enum Reviewer {
-    Codex,
 }
 
 /// Daisy's review jobs, as recorded in the ledger. The worker stays in
@@ -1491,35 +1489,28 @@ pub enum UsageCmd {
     Get { id: i64 },
 }
 
-/// A lane's review and plan check findings: list them, the lane disputes
-/// or accepts one, the owner waives one
+/// A lane's review findings: list them, the lane labels or disputes one,
+/// the owner waives one
 #[derive(Subcommand, Debug)]
 pub enum FindingCmd {
     /// Every finding of the lane's complete harness reviews, of any commit,
-    /// and of its newest plan check, oldest first, with the reason of each
-    /// one's newest move; blocks is true for those the no_blocking_findings
+    /// and of an old lane's newest plan check, oldest first, with the reason
+    /// of each one's newest move; blocks is true for those the no_blocking_findings
     /// gate counts
     List {
         #[arg(long)]
         work: i64,
     },
-    /// Say an open or verified finding is wrong, citing the file:line, repo
-    /// rule or task text that answers it. Only from a session that has held
-    /// the lane; it blocks until the verifier rules on it at the next
-    /// verify, or, for one titled owner:, overturned or disputed again, the
-    /// owner
+    /// Say an open finding of a daisy review is wrong, citing the file:line,
+    /// repo rule or task text that answers it. Only from a session that has
+    /// held the lane; a harness review's finding is fixed or left open for
+    /// the owner
     Dispute(FindingArgs),
-    /// Stop an open, verified or disputed finding blocking, or (scope only)
-    /// release an accepted plan finding: the owner's, or a fresh agent's
-    /// (--kind). The lane itself only defers (--kind deferred, with --ref the
-    /// repo rule or follow-up issue) an open or verified review finding it
-    /// cannot fix in the lane, never one titled owner: or overturned. Never
+    /// Stop an open, verified or disputed finding blocking: the owner's, or a
+    /// fresh agent's (--kind), never the lane's. Never
     /// waive a finding where a gate fails open on a path a lane can reach:
     /// fix it or ask the owner
     Waive(WaiveArgs),
-    /// Say the lane will act on an open plan check finding, and how. Only
-    /// from a session that has held the lane; the review is shown it
-    Accept(FindingArgs),
     /// Answer an open question finding, as anyone may
     Answer(FindingArgs),
     /// Give an open review finding that does not block its outcome: left
@@ -1527,8 +1518,7 @@ pub enum FindingCmd {
     /// lane; it keeps the finding's status, and `pr open` lists the outcome
     Label(LabelArgs),
     /// Make a refuted or waived finding block again, as verified. Refused
-    /// without --said or --asked from any session that has held the lane: the owner's. The verifier
-    /// never rules on its dispute again
+    /// without --said or --asked from any session that has held the lane: the owner's
     Overturn(FindingArgs),
 }
 
@@ -1556,7 +1546,7 @@ pub struct WaiveArgs {
     pub finding: FindingArgs,
     /// fixed and disproved need --ref. scope, deferred and accepted are
     /// countersigned: written by a fresh session, one with no event on the
-    /// lane but its own such waivers; or deferred by the lane, with --ref
+    /// lane but its own such waivers
     #[arg(long, value_parser = PossibleValuesParser::new(WAIVER_KINDS))]
     pub kind: String,
     /// The commit and test, the file:line, the owner text or the follow-up

@@ -1,52 +1,26 @@
-//! `check run verdict`: one fresh headless session decides whether the
-//! lane's commit should merge, in the harness's checkout of it, from facts
-//! the harness gathered or holds: the change (as the review shows it) and
-//! the harness's own results on it. Of what the lane wrote it is shown only
-//! what the change is for (as every review lens is) and a session's smoke
-//! claim, labelled as one; never the lane's summary, merge case or what to
-//! look at.
-//!
-//! A decision stands for the tree it judged: the same tree and pipeline
-//! replay it, yes or no, and start no session, so a verdict cannot be run
-//! again until it says yes. A NO is reopened only by a waive or a
-//! refutation recorded after it, or by changing the code. The one
-//! exception, either way: a smoke after the lane's one send-back
-//! ([`crate::cases`]) gets one fresh session ([`replay`]). It is a
-//! `merge_verdict` with the harness producer, so the facts and gates that
-//! read verdicts read it.
+//! The merge verdict: the review session's own decision ([`from_review`]),
+//! recorded on the commit as a `merge_verdict` with the harness producer
+//! beside the harness's results it was read with ([`harness`]), so the facts
+//! and gates that read verdicts read it. No session runs for it.
 
 use std::io;
-use std::path::Path;
 
 use rusqlite::{OptionalExtension, params};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
-use crate::checks::{BODY_CHARS, NOTE_CHARS, Recorded, RunInput, SMALL_CHANGE, session_of};
-use crate::ledger::{Actor, Checked, Evidence, Ledger, LedgerError, Payload, Refusal, projection};
+use crate::checks::{BODY_CHARS, NOTE_CHARS, Recorded, RunInput, SMALL_CHANGE};
+use crate::ledger::{Actor, Checked, Evidence, Ledger, LedgerError, Payload, projection};
 use crate::pipeline::{Fact, Pipeline, canonical_string};
-use crate::review::{self, Agents, Facts, Planned, TRAILER, cut, cuts, fenced};
+use crate::review::{self, cut, cuts};
 
-/// The pipeline's check that names the verdict's runner and prompt.
-pub const CHECK: &str = "verdict";
-/// The event's check: the session verdict's, with the harness producer.
+/// The event's check, with the harness producer.
 pub const EVENT_CHECK: &str = "merge_verdict";
 /// Of `proven` and `not_proven`, the items kept.
 const ITEMS: usize = 20;
 /// Of each file a smoke claim attached, the end shown.
 const CLAIM_BYTES: usize = 4 * 1024;
-
-/// The limit on verdict sessions that gave no answer on one tree,
-/// pipeline and set of facts: each costs its runner's budget.
-pub const ATTEMPTS: &str = "verdict_attempts";
-
-/// The verdict's check and runner and its [`ATTEMPTS`], or why the
-/// pipeline cannot run one.
-pub fn plan(pipeline: &Pipeline) -> Result<(Planned<'_>, i64), String> {
-    let planned = review::planned(pipeline, "verdict", CHECK)?;
-    Ok((planned, review::limit(pipeline, ATTEMPTS)?))
-}
 
 /// The harness's own results on one commit, as the verdict is shown them.
 pub struct Harness {
@@ -58,24 +32,20 @@ pub struct Harness {
     /// `cases` ([`crate::cases::shown`]).
     pub shown: Value,
     /// The sha256 of `shown`'s canonical JSON, less the smoke claims and
-    /// `cases`: kept on the event as information, never a reason for a new
-    /// session (but [`replay`]'s one exception).
+    /// `cases`: kept on the event as information.
     pub sha256: String,
     /// The ids of the events it was read from.
     pub read: Value,
 }
 
 /// What the harness holds on lane `work`'s commit `head`, or what it still
-/// lacks there: a verdict runs only on a clean commit, with a `diff`, a
-/// newest `tests` that passed when the pipeline gates on them (`tests_gated`;
-/// else none is needed and `tests` shows null) and a `complete` review (a carried one
+/// lacks there: a verdict needs a clean commit, with a `diff` and a `complete` review (a carried one
 /// counts) keyed `review_key`, the key [`review::Plan::require`] gives the
 /// lenses the base profile requires now, and when the base profile declares a smoke (`smoke_declared`)
 /// a newest harness smoke that passed; when it does not, no harness smoke
 /// is read. So a NO cannot be caused by running the verdict early.
 /// Blocking findings do not stop it: they are shown. The smoke is shown as [`smoke`] reads it; the lane's claim is
-/// left out of the digest, so a new claim cannot buy a new session but
-/// once after a send-back ([`replay`]).
+/// left out of the digest.
 pub fn harness(
     ledger: &Ledger,
     store: &Evidence,
@@ -83,24 +53,13 @@ pub fn harness(
     head: &str,
     review_key: &str,
     smoke_declared: bool,
-    tests_gated: bool,
 ) -> Result<Result<Harness, &'static str>, LedgerError> {
     let Some(diff) = newest(ledger, work, "diff", head)? else {
         return Ok(Err("diff"));
     };
     let passed = |p: &Payload| p.rest.get("result") == Some(&json!("pass"));
-    let tests = match tests_gated {
-        false => None,
-        true => match newest(ledger, work, "tests", head)? {
-            None => return Ok(Err("tests")),
-            Some(t) if !passed(&t.1) => return Ok(Err("tests that pass (the newest failed)")),
-            t => t,
-        },
-    };
-    let answers = review::current_plan_answers(ledger.conn(), work)?;
     let review = newest(ledger, work, "review", head)?.filter(|(_, p)| {
         p.rest.get("complete") == Some(&json!(true))
-            && p.rest.get("plan_answers").and_then(Value::as_str) == answers.as_deref()
             && p.rest.get("profile").and_then(Value::as_str) == Some(review_key)
     });
     let Some(review) = review else {
@@ -123,19 +82,11 @@ pub fn harness(
             .map(|k| (k.to_string(), p.rest.get(*k).cloned()));
         Value::Object(got.map(|(k, v)| (k, v.unwrap_or(Value::Null))).collect())
     };
-    // Once each. A disputed finding reads open: the dispute is the lane's
-    // word, not a harness fact, so it neither steers nor buys a session.
+    // Once each.
     let mut blocking: Vec<_> = ledger
         .blocking_findings(work)?
         .into_iter()
-        .map(|f| {
-            let status = if f.status == "disputed" {
-                "open".into()
-            } else {
-                f.status
-            };
-            (f.finding_key, f.severity, status, f.title)
-        })
+        .map(|f| (f.finding_key, f.severity, f.status, f.title))
         .collect();
     blocking.sort();
     blocking.dedup();
@@ -144,7 +95,6 @@ pub fn harness(
     });
     let mut shown = json!({
         "diff": pick(&diff.1, &["files", "added", "removed", "code_lines", "removed_code", "test_lines", "changes_code", "uncounted_files", "asset_files"]),
-        "tests": tests.as_ref().map(|t| ran(&t.1)),
         // From the lens rows: a review carried to an amend has no
         // findings of its own.
         "review": {"complete": true, "findings": found(&review.1)},
@@ -162,7 +112,7 @@ pub fn harness(
     }
     Ok(Ok(Harness {
         sha256: format!("{:x}", Sha256::digest(canonical_string(&hashed))),
-        read: json!({"diff": diff.0, "tests": tests.map(|t| t.0), "review": review.0}),
+        read: json!({"diff": diff.0, "review": review.0}),
         shown,
     }))
 }
@@ -255,8 +205,8 @@ fn ran(p: &Payload) -> Value {
     json!({"result": field("result"), "timed_out": field("timed_out"), "commands": commands.collect::<Vec<_>>()})
 }
 
-/// The newest smoke on lane `work`'s commit `head`, as the verdict and the
-/// intent lens are shown it: `harness`, what `check run smoke` ran, and
+/// The newest smoke on lane `work`'s commit `head`, as the
+/// review is shown it: `harness`, what `check run smoke` ran, and
 /// `lane_claim`, what a session recorded with `check record --check smoke`
 /// (on `head` or a short form of it) and the end of each evidence file it
 /// attached, read from `store`; null for none. Where `head` carries an earlier
@@ -320,28 +270,6 @@ fn smoke_on(
     Ok(json!({"harness": harness, "lane_claim": claim}))
 }
 
-/// The verdict's prompt: its check's prompt, what the change is for, the
-/// change, the harness's results, then the harness's line saying the
-/// fenced text is data.
-pub fn prompt(p: &Planned<'_>, goal: &str, change: &str, harness: &Value) -> String {
-    let results = serde_json::to_string_pretty(harness).unwrap_or_default();
-    format!(
-        "{}\n\n## What the change is for\n\n{}\n{change}\n## The harness's results\n\n\
-         The harness ran `diff`, `tests`, `review` and `smoke.harness` itself on this commit. \
-         `blocking_findings` are the findings on this lane that still block, from every review, \
-         not only this commit's; a disputed one reads open, as a dispute is the lane's word. \
-         `tests` null means the lane's pipeline leaves the repo's tests to its CI: no local \
-         run is expected, so it is neither a test that did not run nor an unshown claim. \
-         `smoke.declared` says whether the base profile declares a smoke; `smoke.lane_claim` is \
-         what a session recorded it ran and saw, a claim the harness did not check. `cases`, \
-         when present, is each case the plan named and how the harness saw it shown. null is \
-         none.\n\n{}\n{TRAILER}",
-        p.check.text,
-        fenced("", goal),
-        fenced("json", &results),
-    )
-}
-
 /// The verdict's answer.
 pub fn schema() -> Value {
     let list = json!({"type": "array", "items": {"type": "string"}});
@@ -384,167 +312,6 @@ pub fn said(output: Value) -> Result<Said, String> {
     Ok(said)
 }
 
-/// The start of `check run verdict`, before anything is run: `input` keyed
-/// for a verdict by the pipeline `hash`, then the verdict that stands for
-/// the tree. A verdict that ran, yes or no, stands for (lane, tree,
-/// pipeline), and for a diff with `input`'s `patch_id`: on this commit it
-/// replays; on another (an amend that kept the tree, or a rebase that kept
-/// the patch whose review is the one the verdict read) it is carried, a new
-/// event on this commit with the same decision, this commit's `facts` and
-/// `carried_from` (`carried_by` `patch_id` for a rebase), so a gate
-/// comparing the verdict's commit with the head reads this one, and no
-/// session starts. What the harness shows the verdict does not reopen it: the
-/// lane's clone can move the base and its profile. A NO is reopened only
-/// by [`reopened`]. The one exception, yes or no: the harness sent the lane
-/// back (`cases`) after the session that decided, and a smoke was recorded
-/// on the commit after that (`looks_again`); a send-back is capped per
-/// lane, so the lane buys at most that one session. Then, or with no
-/// verdict yet, a tree whose sessions gave no answer `attempts` times is
-/// refused: the owner decides.
-pub fn replay(
-    ledger: &Ledger,
-    actor: &Actor,
-    input: &mut RunInput,
-    (hash, attempts): (&str, i64),
-    harness: &Harness,
-) -> Checked<Option<Recorded>> {
-    input.check = EVENT_CHECK.into();
-    input.profile = Some(hash.into());
-    let other_tree = |r: &Recorded| r.payload.rest.get("tree") != Some(&json!(input.tree));
-    let mut stand = ledger.tree_stand(input, &None)?;
-    if let Some((newest, _)) = &stand
-        && other_tree(newest)
-        && !same_review(ledger, newest, harness)?
-    {
-        let patch_id = input.fields.remove("patch_id");
-        stand = ledger.tree_stand(input, &None)?;
-        input
-            .fields
-            .extend(patch_id.map(|p| ("patch_id".into(), p)));
-    }
-    if let Some((newest, here)) = stand {
-        let no = newest.payload.rest.get("decision") == Some(&json!("no"));
-        if !(no && reopened(ledger, input.work, &newest)?
-            || looks_again(ledger, input.work, &newest, &input.head)?)
-        {
-            if let Some(here) = here {
-                return Ok(Ok(Some(here)));
-            }
-            input.fields.insert("facts".into(), harness.read.clone());
-            if other_tree(&newest) {
-                input.fields.insert("carried_by".into(), json!("patch_id"));
-            }
-            return Ok(ledger.carry(actor, input, newest)?.map(Some));
-        }
-    }
-    let failed = ledger.no_answers(input, &None)?;
-    if failed >= attempts {
-        return Ok(Err(Refusal::InvalidInput(format!(
-            "the tree {} has had {failed} verdict sessions with no answer by this pipeline, its \
-             limit {ATTEMPTS}; the owner decides whether it merges",
-            input.tree
-        ))));
-    }
-    Ok(Ok(None))
-}
-
-fn same_review(ledger: &Ledger, verdict: &Recorded, head: &Harness) -> Result<bool, LedgerError> {
-    let session = |facts: Option<&Value>| -> Result<Option<i64>, LedgerError> {
-        let sql = "SELECT coalesce(json_extract(payload_json, '$.carried_from'), id) FROM events
-                     WHERE id = ?1 AND kind = 'check.finished'";
-        let id = facts.and_then(|f| f["review"].as_i64());
-        Ok(ledger
-            .conn()
-            .query_row(sql, [id], |r| r.get(0))
-            .optional()?)
-    };
-    let read = session(verdict.payload.rest.get("facts"))?;
-    Ok(read.is_some() && read == session(Some(&head.read))?)
-}
-
-/// Whether a `cases` that sent lane `work` back came after the session
-/// that decided `newest`, and a smoke on `head` after that.
-fn looks_again(
-    ledger: &Ledger,
-    work: i64,
-    newest: &Recorded,
-    head: &str,
-) -> Result<bool, LedgerError> {
-    let found: i64 = ledger.conn().query_row(
-        "SELECT count(*) FROM events WHERE lane_id = ?1 AND kind = 'check.finished'
-           AND json_extract(payload_json, '$.check') = 'smoke'
-           AND substr(?2, 1, length(json_extract(payload_json, '$.head_sha')))
-             = json_extract(payload_json, '$.head_sha')
-           AND id > (SELECT min(id) FROM events WHERE lane_id = ?1 AND kind = 'check.finished'
-             AND json_extract(payload_json, '$.check') = 'cases'
-             AND json_extract(payload_json, '$.sent_back') = 1 AND id > ?3)",
-        params![work, head, session_of(newest)],
-        |r| r.get(0),
-    )?;
-    Ok(found > 0)
-}
-
-/// Whether a NO, `newest` on its tree, is reopened: a finding of the lane
-/// raised before the session that decided it was waived or refuted by an
-/// event after `newest`, by the verifier or a session that never held the
-/// lane (its own deferral, #340, does not count). A finding raised later
-/// (another tree's review) does not count either, so the lane cannot
-/// reopen its own NO.
-pub fn reopened(ledger: &Ledger, work: i64, newest: &Recorded) -> Result<bool, LedgerError> {
-    let found: i64 = ledger.conn().query_row(
-        "SELECT count(*) FROM events e WHERE lane_id = ?1 AND kind = 'finding.updated' AND id > ?2
-           AND json_extract(payload_json, '$.status') IN ('waived', 'refuted')
-           AND json_extract(payload_json, '$.check_event_id') < ?3
-           AND (json_extract(payload_json, '$.producer.kind') IS 'harness'
-                OR NOT EXISTS (SELECT 1 FROM events c WHERE c.lane_id = ?1
-                     AND c.kind IN ('lane.claimed', 'lane.taken_over')
-                     AND c.actor_session = e.actor_session))",
-        params![work, newest.event_id, session_of(newest)],
-        |r| r.get(0),
-    )?;
-    Ok(found > 0)
-}
-
-/// `check run verdict` once [`replay`] answered none: the session in `dir`,
-/// a checkout of the commit, then its usage row, then one `merge_verdict`:
-/// `ran` with the decision, or `skipped` with `reason` `no_answer` when the
-/// session errored, stopped or answered outside the schema, which never
-/// reads as a decision. Model text is cut: `why` to 600 characters, each
-/// of at most 20 `proven`, `not_proven` and `would_meet` items to 500.
-#[allow(clippy::too_many_arguments)]
-pub fn record(
-    ledger: &Ledger,
-    actor: &Actor,
-    mut input: RunInput,
-    p: &Planned<'_>,
-    agents: &Agents<'_>,
-    dir: &Path,
-    facts: &Facts,
-    harness: &Harness,
-    store: &Evidence,
-) -> Checked<Recorded> {
-    let (change, diff_cut) = review::change(facts);
-    let prompt = prompt(p, &facts.goal, &change, &harness.shown);
-    let session = review::one(p, agents, dir, prompt, &schema(), store, said)?;
-    if let Err(r) = review::usage(ledger, actor, input.work, "verdict", &session)? {
-        return Ok(Err(r));
-    }
-    input.fields.extend(read(harness));
-    input.fields.extend([
-        ("base".into(), json!(facts.base)),
-        ("diff_cut".into(), json!(diff_cut)),
-        ("session".into(), session.session()),
-    ]);
-    match &session.outcome {
-        Ok(said) => input.fields.extend(said_fields(said)),
-        Err(_) => {
-            input.fields.insert("reason".into(), json!("no_answer"));
-        }
-    }
-    let key = ledger.tree_key(&input, &harness.sha256)?;
-    ledger.finish_run(actor, &input, session.outcome.is_ok(), &key)
-}
-
 /// What a `merge_verdict` keeps of the [`Harness`] it was given.
 fn read(harness: &Harness) -> [(String, Value); 3] {
     [
@@ -580,8 +347,7 @@ pub(crate) fn said_fields(said: &Said) -> [(String, Value); 6] {
     ]
 }
 
-/// `check run verdict` on a pipeline with no verdict check whose review
-/// decides ([`review::lean`]): no session, one harness `merge_verdict` on
+/// `check run verdict`: no session, one harness `merge_verdict` on
 /// `input.head` with the decision of the complete review on that head that
 /// `harness` read (`from_review`, a carried one's copied with it). On a
 /// review carried `after_review` (commits no one reviewed): the same
@@ -747,7 +513,7 @@ mod tests {
         assert_eq!(said["why_truncated"], json!(true));
     }
 
-    /// A ledger with v21 lane 1 claimed by [`me`].
+    /// A ledger with lane 1 claimed by [`me`].
     fn lane() -> (tempfile::TempDir, Ledger) {
         let dir = tempfile::tempdir().unwrap();
         let ledger = Ledger::open_and_migrate(&dir.path().join("ledger.db")).unwrap();
@@ -760,11 +526,7 @@ mod tests {
         };
         let item = ledger.work_create(&me(), &input, None, false);
         item.unwrap().unwrap();
-        let v21 = ClaimInput {
-            pipeline: Some("v21".into()),
-            ..ClaimInput::default()
-        };
-        let claim = ledger.work_claim(&me(), 1, &v21, None, false);
+        let claim = ledger.work_claim(&me(), 1, &ClaimInput::default(), None, false);
         claim.unwrap().unwrap();
         (dir, ledger)
     }
@@ -800,12 +562,10 @@ mod tests {
         ledger.check_run(&me(), &input).unwrap().unwrap();
     }
 
-    /// Diff, tests and a complete review on `head`.
+    /// Diff and a complete review on `head`.
     fn all(ledger: &Ledger, head: &str) {
         measured(ledger, "diff", head, json!({"files": 1, "code_lines": 4}));
-        let t = json!({"result": "pass", "commands": [{"argv": ["t"], "exit": 0, "ms": 3}]});
-        measured(ledger, "tests", head, t);
-        let review = json!({"complete": true, "lenses": [{"lens": "correctness", "findings": 1}]});
+        let review = json!({"complete": true, "lenses": [{"lens": "lean", "findings": 1}]});
         measured(ledger, "review", head, review);
     }
 
@@ -834,18 +594,14 @@ mod tests {
         assert_eq!(written.payload.rest["producer"]["kind"], "harness");
     }
 
-    /// A verdict needs the commit's diff, tests and a complete review; the
+    /// A verdict needs the commit's diff and a complete review; the
     /// facts never name the commit, so an amend's same results (its review
     /// raising the same finding again) read the same.
     #[test]
-    fn the_facts_need_diff_tests_and_a_complete_review() {
+    fn the_facts_need_diff_and_a_complete_review() {
         let (dir, ledger) = lane();
         let store = Evidence::beside(&dir.path().join("ledger.db"));
-        let lacks = |head: &str| {
-            harness(&ledger, &store, 1, head, "p", false, true)
-                .unwrap()
-                .err()
-        };
+        let lacks = |head: &str| harness(&ledger, &store, 1, head, "p", false).unwrap().err();
         assert_eq!(lacks("abc1234"), Some("diff"));
         measured(
             &ledger,
@@ -853,14 +609,6 @@ mod tests {
             "abc1234",
             json!({"files": 1, "code_lines": 4}),
         );
-        assert_eq!(lacks("abc1234"), Some("tests"));
-        measured(&ledger, "tests", "abc1234", json!({"result": "fail"}));
-        assert_eq!(
-            lacks("abc1234"),
-            Some("tests that pass (the newest failed)")
-        );
-        let pass = json!({"result": "pass", "commands": [{"argv": ["t"], "exit": 0, "ms": 3}]});
-        measured(&ledger, "tests", "abc1234", pass);
         assert_eq!(
             lacks("abc1234"),
             Some("complete review by the lenses the base profile requires now")
@@ -871,238 +619,38 @@ mod tests {
             Some("complete review by the lenses the base profile requires now")
         );
         all(&ledger, "abc1234");
-        let first = harness(&ledger, &store, 1, "abc1234", "p", false, true)
+        let first = harness(&ledger, &store, 1, "abc1234", "p", false)
             .unwrap()
             .unwrap();
         let want = json!({
             "diff": {"files": 1, "added": null, "removed": null, "code_lines": 4,
                      "removed_code": null, "test_lines": null, "changes_code": null, "uncounted_files": null, "asset_files": null},
-            "tests": {"result": "pass", "timed_out": null, "commands": [{"argv": ["t"], "exit": 0}]},
             "review": {"complete": true, "findings": 1},
             "blocking_findings": [{"key": "k", "severity": "blocker", "status": "open", "title": "T"}],
             "smoke": {"harness": null, "lane_claim": null, "declared": false},
         });
         assert_eq!(first.shown, want);
-        assert_eq!(first.read, json!({"diff": 3, "tests": 5, "review": 7}));
+        assert_eq!(first.read, json!({"diff": 3, "review": 5}));
         all(&ledger, "fed4321");
-        let amend = harness(&ledger, &store, 1, "fed4321", "p", false, true)
+        let amend = harness(&ledger, &store, 1, "fed4321", "p", false)
             .unwrap()
             .unwrap();
         assert_eq!(
             (&amend.sha256, amend.read["diff"].clone()),
-            (&first.sha256, json!(8))
-        );
-        // The lane's dispute is its word: the facts read the finding open.
-        let dispute = crate::checks::FindingMove {
-            check_event_id: 7,
-            finding_key: "k".into(),
-            status: "disputed".into(),
-            reason: Some("it is fine".into()),
-            ..Default::default()
-        };
-        ledger
-            .finding_update(&me(), &dispute, false)
-            .unwrap()
-            .unwrap();
-        let disputed = harness(&ledger, &store, 1, "fed4321", "p", false, true)
-            .unwrap()
-            .unwrap();
-        assert_eq!(disputed.sha256, first.sha256);
-        assert_eq!(disputed.shown["blocking_findings"][0]["status"], "open");
-    }
-
-    /// A verdict that ran stands for (lane, tree, pipeline): it replays on
-    /// its commit and is carried once to an amend, whatever the facts show
-    /// now. A NO is reopened only by a waive or refutation, after it, of a
-    /// finding raised before it; a YES never is. Sessions that gave no
-    /// answer count per tree, up to the limit.
-    #[test]
-    fn a_verdict_stands_for_its_tree() {
-        let (dir, ledger) = lane();
-        let store = Evidence::beside(&dir.path().join("ledger.db"));
-        all(&ledger, "abc1234");
-        let facts = harness(&ledger, &store, 1, "abc1234", "p", false, true)
-            .unwrap()
-            .unwrap();
-        let fields = |f: Value| f.as_object().cloned().unwrap_or_default();
-        let replay_on = |head: &str, profile: &str, attempts: i64, facts: &Harness| {
-            let mut input = run("", head, json!({}));
-            let got = replay(&ledger, &me(), &mut input, (profile, attempts), facts);
-            (input, got.unwrap())
-        };
-        let (mut input, none) = replay_on("abc1234", "p", 2, &facts);
-        assert!(none.unwrap().is_none());
-        assert_eq!(input.check, EVENT_CHECK);
-        input.fields = fields(json!({"reason": "no_answer"}));
-        let k = ledger.tree_key(&input, &facts.sha256).unwrap();
-        ledger
-            .finish_run(&me(), &input, false, &k)
-            .unwrap()
-            .unwrap();
-        assert!(replay_on("abc1234", "p", 2, &facts).1.unwrap().is_none());
-        let Err(Refusal::InvalidInput(why)) = replay_on("fed4321", "p", 1, &facts).1 else {
-            unreachable!("past verdict_attempts, on any commit of the tree, is refused");
-        };
-        assert!(
-            why.contains("its limit verdict_attempts; the owner decides"),
-            "{why}"
-        );
-        input.fields = fields(json!({"decision": "no", "facts_sha256": facts.sha256}));
-        let k = ledger.tree_key(&input, &facts.sha256).unwrap();
-        let no = ledger.finish_run(&me(), &input, true, &k).unwrap().unwrap();
-
-        // Other facts (a moved base, another profile) change nothing.
-        let other = Harness {
-            sha256: "0".repeat(64),
-            shown: Value::Null,
-            read: facts.read.clone(),
-        };
-        let again = replay_on("abc1234", "p", 2, &other).1.unwrap().unwrap();
-        assert_eq!((again.replayed, again.event_id), (true, no.event_id));
-        let carried = replay_on("fed4321", "p", 2, &facts).1.unwrap().unwrap();
-        let p = &carried.payload;
-        assert_eq!(
-            (p.head_sha.as_deref(), &p.rest["decision"]),
-            (Some("fed4321"), &json!("no"))
-        );
-        assert_eq!(
-            (&p.rest["carried_from"], &p.rest["tree"], &p.rest["facts"]),
-            (&json!(no.event_id), &json!(TREE), &facts.read)
-        );
-        let none = replay_on("abc1234", "q", 2, &facts).1.unwrap();
-        assert!(none.is_none());
-
-        // The lane's own deferral (#340) does not reopen its NO; the owner
-        // overturns it, then waives the finding the NO saw: one new session
-        // may run; its YES then stands, and a later waive does not reopen a YES.
-        let owner = Actor {
-            agent: Some("owner".into()),
-            session: Some("o".into()),
-        };
-        let waive = |status: &str, kind: &str| crate::checks::FindingMove {
-            check_event_id: 5,
-            finding_key: "k".into(),
-            status: status.into(),
-            reason: Some("not this PR".into()),
-            head_sha: None,
-            waiver_kind: (!kind.is_empty()).then(|| kind.into()),
-            waiver_ref: (!kind.is_empty()).then(|| "t.rs:1".into()),
-        };
-        let mv = |who: &Actor, status: &str, kind: &str| {
-            let moved = ledger.finding_update(who, &waive(status, kind), false);
-            moved.unwrap().unwrap();
-        };
-        mv(&me(), "waived", "deferred");
-        assert!(replay_on("abc1234", "p", 2, &facts).1.unwrap().is_some());
-        mv(&owner, "verified", "");
-        mv(&owner, "waived", "disproved");
-        assert!(replay_on("abc1234", "p", 2, &facts).1.unwrap().is_none());
-        input.fields = fields(json!({"decision": "yes"}));
-        let k = ledger.tree_key(&input, &facts.sha256).unwrap();
-        let yes = ledger.finish_run(&me(), &input, true, &k).unwrap().unwrap();
-        let stands = replay_on("abc1234", "p", 2, &facts).1.unwrap().unwrap();
-        assert_eq!(stands.event_id, yes.event_id);
-    }
-
-    /// A verdict is carried to another tree with its `patch_id` only when
-    /// the head's review is the one it read: a fresh review there (main
-    /// added a required lens) gets a fresh verdict.
-    #[test]
-    fn a_verdict_carries_by_patch_id_only_with_its_review() {
-        let (dir, ledger) = lane();
-        let store = Evidence::beside(&dir.path().join("ledger.db"));
-        all(&ledger, "abc1234");
-        let facts = harness(&ledger, &store, 1, "abc1234", "p", false, true)
-            .unwrap()
-            .unwrap();
-        let patch = json!({"patch_id": "f".repeat(64)});
-        let mut input = run(EVENT_CHECK, "abc1234", patch.clone());
-        input.fields.extend([
-            ("decision".into(), json!("yes")),
-            ("facts".into(), facts.read.clone()),
-        ]);
-        let k = ledger.tree_key(&input, &facts.sha256).unwrap();
-        let yes = ledger.finish_run(&me(), &input, true, &k).unwrap().unwrap();
-        let replay_on = |facts: &Harness| {
-            let mut input = run("", "fed4321", patch.clone());
-            input.tree = "0ther".into();
-            replay(&ledger, &me(), &mut input, ("p", 2), facts)
-                .unwrap()
-                .unwrap()
-        };
-        measured(&ledger, "review", "fed4321", json!({"complete": true}));
-        let mut fresh = Harness {
-            sha256: facts.sha256.clone(),
-            shown: Value::Null,
-            read: facts.read.clone(),
-        };
-        let sql = "SELECT max(id) FROM events WHERE payload_json->>'check' = 'review'";
-        let review: i64 = ledger.conn().query_row(sql, [], |r| r.get(0)).unwrap();
-        assert!(review > yes.event_id);
-        fresh.read["review"] = json!(review);
-        assert!(replay_on(&fresh).is_none());
-        let carried = replay_on(&facts).unwrap().payload.rest;
-        assert_eq!(
-            (
-                &carried["carried_from"],
-                &carried["carried_by"],
-                &carried["decision"]
-            ),
-            (&json!(yes.event_id), &json!("patch_id"), &json!("yes"))
-        );
-    }
-
-    /// A NO on this tree stands though a newer verdict with its `patch_id`
-    /// read another review: going back to the tree starts no session.
-    #[test]
-    fn a_no_on_the_tree_stands_past_a_patch_verdict_of_another_review() {
-        let (dir, ledger) = lane();
-        let store = Evidence::beside(&dir.path().join("ledger.db"));
-        all(&ledger, "abc1234");
-        let facts = harness(&ledger, &store, 1, "abc1234", "p", false, true)
-            .unwrap()
-            .unwrap();
-        let verdict = |head: &str, tree: &str, decision: &str, read: &Value| {
-            let fields = json!({"patch_id": "f".repeat(64), "decision": decision, "facts": read});
-            let mut input = run(EVENT_CHECK, head, fields);
-            input.tree = tree.into();
-            let k = ledger.tree_key(&input, "d").unwrap();
-            ledger.finish_run(&me(), &input, true, &k).unwrap().unwrap()
-        };
-        let no = verdict("abc1234", TREE, "no", &facts.read);
-        measured(&ledger, "review", "fed4321", json!({"complete": true}));
-        let sql = "SELECT max(id) FROM events WHERE payload_json->>'check' = 'review'";
-        let mut read = facts.read.clone();
-        read["review"] = json!(
-            ledger
-                .conn()
-                .query_row(sql, [], |r| r.get::<_, i64>(0))
-                .unwrap()
-        );
-        verdict("fed4321", "0ther", "yes", &read);
-        let mut input = run("", "abc9999", json!({"patch_id": "f".repeat(64)}));
-        let back = replay(&ledger, &me(), &mut input, ("p", 2), &facts);
-        let back = back.unwrap().unwrap().unwrap().payload.rest;
-        assert_eq!(
-            (
-                &back["decision"],
-                &back["carried_from"],
-                back.get("carried_by")
-            ),
-            (&json!("no"), &json!(no.event_id), None)
+            (&first.sha256, json!(6))
         );
     }
 
     /// A session's smoke claim is shown with the end of each file it
     /// attached, labelled a claim, and leaves the digest as it was; when
     /// the profile declares a smoke the harness's own result is needed and
-    /// is a fact like the tests, else it is not read.
+    /// is a fact, else it is not read.
     #[test]
     fn a_smoke_claim_is_shown_not_hashed() {
         let (dir, ledger) = lane();
         let store = Evidence::beside(&dir.path().join("ledger.db"));
         all(&ledger, "abc1234");
-        let before = harness(&ledger, &store, 1, "abc1234", "p", false, true)
+        let before = harness(&ledger, &store, 1, "abc1234", "p", false)
             .unwrap()
             .unwrap();
         let log = format!("{}SAW", "x".repeat(5000));
@@ -1130,7 +678,7 @@ mod tests {
             .check_record_with(&fresh, &claim, &[file], false)
             .unwrap()
             .unwrap();
-        let claimed = harness(&ledger, &store, 1, "abc1234", "p", false, true)
+        let claimed = harness(&ledger, &store, 1, "abc1234", "p", false)
             .unwrap()
             .unwrap();
         let shown = &claimed.shown["smoke"]["lane_claim"];
@@ -1140,7 +688,7 @@ mod tests {
         assert_eq!(claimed.sha256, before.sha256);
         // A profile that declares a smoke needs a passing harness one; one
         // that does not leaves it out of the facts.
-        let declared = |on: bool| harness(&ledger, &store, 1, "abc1234", "p", on, true).unwrap();
+        let declared = |on: bool| harness(&ledger, &store, 1, "abc1234", "p", on).unwrap();
         let missing = "smoke (the base profile declares [smoke])";
         assert_eq!(declared(true).err(), Some(missing));
         measured(&ledger, "smoke", "abc1234", json!({"result": "fail"}));

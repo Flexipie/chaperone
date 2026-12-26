@@ -26,11 +26,11 @@ fn limits_are_the_lanes_pipelines() {
     run(&["work", "create", "--title", "u"]);
     run(&["work", "claim", "1"]);
     run(&["work", "claim", "2"]);
-    common::restamp(&db, 1, "v21");
-    let v21 = run(&["pipeline", "limits", "--work", "1"]);
-    assert_eq!(v21["pipeline"]["id"], "v21");
-    assert_eq!(v21["limits"]["review_rounds"], 3);
+    common::restamp(&db, 1, "lean4");
+    let lean4 = run(&["pipeline", "limits", "--work", "1"]);
+    assert_eq!(lean4["pipeline"]["id"], "lean4");
+    assert_eq!(lean4["limits"].get("tidy_passes"), None);
     let lean6 = run(&["pipeline", "limits", "--work", "2"]);
     assert_eq!(lean6["pipeline"]["id"], "lean6");
-    assert_eq!(lean6["limits"]["review_rounds"], 1);
+    assert_eq!(lean6["limits"]["tidy_passes"], 2);
 }
