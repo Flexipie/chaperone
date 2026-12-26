@@ -1,6 +1,5 @@
 /// A comment a tool acts on, or a licence, is code. In lower case.
-const DIRECTIVES: [&str; 71] = [
-    " ty:",
+const DIRECTIVES: [&str; 89] = [
     "#!",
     "#:schema",
     "(c) ",
@@ -9,6 +8,7 @@ const DIRECTIVES: [&str; 71] = [
     "<reference",
     "@flow",
     "@generated",
+    "@internal",
     "@jest-environment",
     "@jsx",
     "@preserve",
@@ -17,14 +17,20 @@ const DIRECTIVES: [&str; 71] = [
     "@vitest-environment",
     "__pure__",
     "all rights reserved",
+    "apache-",
+    "ast-grep",
+    "autoflake",
     "biome",
+    "bsd-",
     "c8 ",
     "codeql",
     "coding:",
     "coding=",
     "copyright",
     "cspell",
+    "cython",
     "deno-",
+    "distutils",
     "dprint",
     "eslint",
     "fall through",
@@ -33,12 +39,16 @@ const DIRECTIVES: [&str; 71] = [
     "fallthrough",
     "flake8",
     "fmt:",
+    "free software",
     "gitleaks",
     "go:",
+    "gpl-",
     "isort",
     "istanbul",
+    "lcov",
     "lgtm",
     "licen",
+    "mpl-",
     "mypy",
     "no_side_effects",
     "noinspection",
@@ -47,6 +57,7 @@ const DIRECTIVES: [&str; 71] = [
     "nosec",
     "nosemgrep",
     "nosonar",
+    "oxfmt",
     "oxlint",
     "permission is hereby granted",
     "pragma",
@@ -54,6 +65,7 @@ const DIRECTIVES: [&str; 71] = [
     "public domain",
     "pylint",
     "pyre-",
+    "pyrefly",
     "pyright",
     "pytype",
     "redistribution",
@@ -61,11 +73,17 @@ const DIRECTIVES: [&str; 71] = [
     "renovate:",
     "ruff",
     "safety",
+    "skipcq",
+    "software is provided",
     "sourcemappingurl",
     "spdx",
     "stylelint",
     "tslint",
+    "turbopack",
+    "ty: ignore",
+    "ty:ignore",
     "type:",
+    "typos:",
     "v8 ",
     "warrant",
     "webpack",
@@ -99,7 +117,15 @@ fn code(path: &str, text: &str) -> Option<(Vec<String>, i64)> {
         _ if rust || ts => "//",
         _ => return None,
     };
+    // A comment ends at these too, but `lines` does not.
+    if text
+        .replace("\r\n", "\n")
+        .contains(['\r', '\u{2028}', '\u{2029}'])
+    {
+        return None;
+    }
     let mut out = Vec::new();
+    let mut continues = false;
     let (mut string, mut depth) = (None::<String>, 0);
     let (mut raw, mut fields, mut script, mut open) = (false, false, false, 0);
     for line in text.lines() {
@@ -109,6 +135,9 @@ fn code(path: &str, text: &str) -> Option<(Vec<String>, i64)> {
             script = line.trim_end() != "# ///";
             out.push(line.to_string());
             continue;
+        }
+        if continues && (line.trim().is_empty() || line.trim_start().starts_with('#')) {
+            return None;
         }
         let (mut kept, mut at) = (String::new(), 0);
         if depth > 0 && directive(line) {
@@ -127,15 +156,22 @@ fn code(path: &str, text: &str) -> Option<(Vec<String>, i64)> {
                 } else if fields && c == '{' && !field_ends(&rest[1..], end) {
                     return None;
                 }
-                if c == '\\' && !raw {
+                if c == '\\' && !raw && !(fields && rest[1..].starts_with('{')) {
                     n += rest[n..].chars().next().map_or(0, char::len_utf8);
                 } else if rest.starts_with(end.as_str()) {
                     n = end.len();
+                    if !rust && n == 3 && rest[n..].starts_with(&end[..1]) {
+                        return None;
+                    }
                     string = None;
                 }
             } else if depth > 0 {
-                if rest.starts_with("*/") {
+                if let Some(after) = rest.strip_prefix("*/") {
                     (depth, n) = (depth - 1, 2);
+                    let glued = |c: Option<char>| c.is_some_and(|c| !c.is_whitespace());
+                    if depth == 0 && glued(kept.chars().last()) && glued(after.chars().next()) {
+                        return None;
+                    }
                 } else if rust && rest.starts_with("/*") {
                     (depth, n) = (depth + 1, 2);
                 }
@@ -180,6 +216,7 @@ fn code(path: &str, text: &str) -> Option<(Vec<String>, i64)> {
             at += n;
         }
         let long = |end: &String| rust || end.len() == 3 || end == "`";
+        continues = ext == "py" && string.is_none() && kept.ends_with('\\');
         if !string.iter().all(long) {
             return None;
         }
@@ -196,11 +233,19 @@ fn code(path: &str, text: &str) -> Option<(Vec<String>, i64)> {
 
 /// Whether the f-string field `rest` starts in closes on its line, before the string's own `end`.
 fn field_ends(rest: &str, end: &str) -> bool {
-    let mut depth = 1;
+    let (mut depth, mut inner) = (1, None);
     for (i, c) in rest.char_indices() {
-        depth += i32::from(c == '{') - i32::from(c == '}');
-        if depth == 0 || rest[i..].starts_with(end) {
-            return depth == 0;
+        if c == '\\' || rest[i..].starts_with(end) {
+            return false;
+        }
+        match inner {
+            Some(q) if q == c => inner = None,
+            Some(_) => {}
+            None if c == '"' || c == '\'' => inner = Some(c),
+            None => depth += i32::from(c == '{') - i32::from(c == '}'),
+        }
+        if depth == 0 {
+            return true;
         }
     }
     false
@@ -221,11 +266,7 @@ fn opens(rest: &str, rust: bool, before: Option<char>) -> (Option<String>, Optio
         }
         if let Some(after) = rest.strip_prefix('\'') {
             let from = if after.starts_with('\\') { 2 } else { 1 };
-            let end = after
-                .char_indices()
-                .skip(from)
-                .take(9)
-                .find(|(_, c)| *c == '\'');
+            let end = after.char_indices().skip(from).find(|(_, c)| *c == '\'');
             let one = end.filter(|(i, _)| from == 2 || after[..*i].chars().count() == 1);
             return (None, one.map(|(i, _)| i + 2));
         }
@@ -346,6 +387,30 @@ mod tests {
                 "s = f\"{d[\"a # x\"]}\"\n",
                 "s = f\"{d[\"a # y\"]}\"\n",
             ),
+            ("a.py", "x = 1 \\\n# c\n-1\n", "x = 1 \\\n-1\n"),
+            (
+                "a.rs",
+                "let a = ['\\u{10_FFFF}', '\"']; p(\" // x\");\n",
+                "let a = ['\\u{10_FFFF}', '\"']; p(\" // y\");\n",
+            ),
+            ("a.ts", "a -/* n */-b;\n", "a --b;\n"),
+            (
+                "a.toml",
+                "a = [\"\"\"x\"\"\"\", \" # b\"]\n",
+                "a = [\"\"\"x\"\"\"\", \" # c\"]\n",
+            ),
+            (
+                "a.py",
+                "s = f\"{'}' + \" # x\"}\"\n",
+                "s = f\"{'}' + \" # y\"}\"\n",
+            ),
+            (
+                "a.py",
+                "s = rf\"\\{d[\" # x\"]}\"\n",
+                "s = rf\"\\{d[\" # y\"]}\"\n",
+            ),
+            ("a.py", "# x\ry = 1\n", "# x\ry = 2\n"),
+            ("a.ts", "// x\u{2028}pay(1)\n", "// x\u{2028}pay(2)\n"),
             ("a.ts", "s = 'a\\\n// x\\\nb';\n", "s = 'a\\\nb';\n"),
             ("a.rs", "a();\n// x\nb(\"\n", "a();\nb(\"\n"),
             (
@@ -364,6 +429,9 @@ mod tests {
             "renovate: x",
             "NOSONAR",
             "Safety: x",
+            "ty:ignore",
+            "turbopackIgnore: true",
+            "GPL-3.0-or-later",
             "Licensed under the MIT terms",
             "Permission is hereby granted, free of charge",
         ] {

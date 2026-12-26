@@ -3670,6 +3670,10 @@ fn a_kept_comment_is_not_cut() {
     smoked(&lane);
     assert_eq!(lib(&lane), moved);
 
+    let block = "a;\n/*\n x is it\n */\nb;\n";
+    let lane = cut_lane(cut(), "a;\n");
+    assert_eq!(kept(&lane, block, "2 a tool reads it"), block);
+
     // Restored after its cut, further down, and named by the line it was cut from.
     let lane = cut_lane(cut(), text);
     smoked(&lane);
@@ -3684,13 +3688,20 @@ fn a_kept_comment_is_not_cut() {
 fn a_cut_never_overwrites_what_the_lane_does_meanwhile() {
     let text = "a;\n// x\nb;\n";
     let edit = "printf 'mine;\\n' >> lib.rs";
+    let staged = "printf 'mine;\\n' >> lib.rs; PATH=${PATH#*:} git add lib.rs";
     let commit = "PATH=${PATH#*:} git commit -q --allow-empty -m mine";
+    let switch = "PATH=${PATH#*:} git switch -q -c other";
+    let with_edit = "a;\n// x\nb;\nmine;\n";
     for (at, does, left, commits) in [
-        ("--get commit.gpgsign", edit, "a;\n// x\nb;\nmine;\n", 0),
-        ("add -- lib.rs", edit, "a;\nb;\nmine;\n", 0),
-        ("write-tree", edit, "a;\nb;\nmine;\n", 1),
-        ("add -- lib.rs", commit, text, 1),
-        ("commit-tree", commit, "a;\nb;\n", 1),
+        ("--get commit.gpgsign", edit, with_edit, 0),
+        ("write-tree", edit, with_edit, 0),
+        ("write-tree", staged, with_edit, 0),
+        ("update-ref", edit, "a;\nb;\nmine;\n", 1),
+        ("update-ref", commit, text, 1),
+        ("update-ref", staged, "a;\nb;\nmine;\n", 1),
+        ("hash-object", commit, text, 1),
+        ("commit-tree", commit, text, 1),
+        ("commit-tree", switch, text, 0),
     ] {
         let lane = cut_lane(
             tidied(json!([ruling("c1", "cut")]), json!([]), json!([])),
@@ -3703,7 +3714,7 @@ fn a_cut_never_overwrites_what_the_lane_does_meanwhile() {
         );
         let shim = format!(
             "case \" $* \" in *\" {at} \"*) if [ ! -e '{once}' ]; then : > '{once}'; \
-             (cd '{wt}' && {does}); fi;; esac\nPATH=${{PATH#*:}} exec git \"$@\"\n",
+             (unset GIT_INDEX_FILE; cd '{wt}' && {does}); fi;; esac\nPATH=${{PATH#*:}} exec git \"$@\"\n",
             once = once.display(),
             wt = lane.wt.display()
         );
@@ -3714,13 +3725,15 @@ fn a_cut_never_overwrites_what_the_lane_does_meanwhile() {
         let range = format!("{head}..HEAD");
         let since = said(&lane, &["rev-list", "--count", &range]);
         assert_eq!(since, commits.to_string(), "{at}: {does}");
-        assert_eq!(
-            said(&lane, &["diff", "--cached", "--name-only"]),
-            "",
-            "{at}"
-        );
+        let index = said(&lane, &["diff", "--cached", "--name-only"]);
+        let theirs = if does == staged { "lib.rs" } else { "" };
+        assert_eq!(index, theirs, "{at}: {does}");
         let cut = newest(&lane, "tidy")["cut"].as_array().unwrap().len();
-        assert_eq!(cut, usize::from(at == "write-tree"), "{at}: {does}");
+        assert_eq!(
+            cut,
+            usize::from(at == "update-ref" && does != commit),
+            "{at}: {does}"
+        );
     }
 }
 

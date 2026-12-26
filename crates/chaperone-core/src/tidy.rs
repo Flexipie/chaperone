@@ -551,6 +551,7 @@ pub type Apply<'a> = dyn Fn(&[Item]) -> Option<(String, Vec<Item>)> + 'a;
 
 pub struct Held {
     pub path: String,
+    pub line: usize,
     pub text: String,
     pub why: String,
 }
@@ -562,7 +563,7 @@ pub struct Change<'a> {
     pub unread: Option<&'a str>,
     /// The lane's `Tidy-kept` trailers, newest first.
     pub kept: &'a [String],
-    /// The lines those trailers name, each read at its own commit, where the harness makes the cuts.
+    /// The same trailers, each with the file on its own commit, where the harness makes the cuts.
     pub held: &'a [Held],
     pub apply: Option<&'a Apply<'a>>,
 }
@@ -685,7 +686,15 @@ pub fn record(
         why.map(String::from)
     };
     let reason = |i: &Item| {
-        let names = |h: &&Held| h.path == i.path && i.was.lines().any(|l| l == h.text);
+        let names = |h: &&Held| {
+            let (lines, was): (Vec<_>, Vec<_>) = (
+                h.text.lines().map(str::trim).collect(),
+                i.was.lines().collect(),
+            );
+            let mut at = lines.windows(was.len().max(1)).enumerate();
+            let on = |n: usize| (n + 1..=n + was.len()).contains(&h.line);
+            h.path == i.path && at.any(|(n, w)| w == was && on(n))
+        };
         let mut held = on.held.iter().filter(names).map(|h| &h.why);
         let before = past.cut.iter().map(|(_, c)| c);
         let mut before = before.filter(|c| c.path == i.path && c.was == i.was);

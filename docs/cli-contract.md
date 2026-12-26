@@ -1545,10 +1545,10 @@ change added and is a whole comment, and without which the file's code is the sa
 proven the same way before the branch moves to it, and runs no git hook. A cut that a formatter could answer by joining lines
 (one not between whole statements: a block's only line, or inside an argument list, a literal or an expression) is not made. A comment that comes back after its cut is ruled on again.
 The trailer `Tidy-kept: <path>:<line> <why>` keeps a comment from the cut, before it is made or on the commit that puts the comment back: `<line>` is
-one of its lines on that commit, or the one it was cut from, and the why is held to the same rule as on `lean6`. Nothing is committed while a
+any of its lines on that commit, or the one it was cut from, and the why is held to the same rule as on `lean6`. Nothing is committed while a
 tracked file has an uncommitted change (an untracked one, as the smoke script, is no matter), on another branch than the lane's, on a merge commit (a merge of the base alone counts as no round), on a lane whose status is `review`,
-in a repo that signs its commits (`commit.gpgsign`), or with no git identity. Before each write, also when it puts a file back, the harness checks that the file still
-holds what it read or wrote there, and before a cut that the branch has not moved, so an edit the lane makes meanwhile is never written over. The `tidy` row's `commit` names the new commit, which every later step runs on; a smoke skip that stood on the
+in a repo that signs its commits (`commit.gpgsign`), or with no git identity. The commit is made and proven on an index of the harness's own before any file is written. Before each write, also when it puts a file back, the harness checks that the file still
+holds what it read or wrote there, and before a cut and before the branch moves that the lane is still on that branch and commit, so an edit the lane makes meanwhile is not written over. The `tidy` row's `commit` names the new commit, which every later step runs on; a smoke skip that stood on the
 one before is recorded on it again. The merge page and the PR body list each line cut. The stale lines and the cuts not made are shown to the lane's first review, which raises those that
 hold as its own findings; what a later pass finds, and each `shorten`, is listed on the merge page.
 

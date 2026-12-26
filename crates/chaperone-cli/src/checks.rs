@@ -773,10 +773,6 @@ fn commit_cuts(
         return None;
     }
     let paths: Vec<_> = files.iter().map(|(path, ..)| *path).collect();
-    let on_paths = |args: &[&str]| {
-        let args = [&["--literal-pathspecs"], args, &["--"], &paths[..]].concat();
-        git(&args)
-    };
     // The lane may edit the file meanwhile: only the text expected there is written over.
     let swap = |path: &str, from: &str, to: &str| {
         let at = wt.join(path);
@@ -789,14 +785,32 @@ fn commit_cuts(
         }
         wrote.ok()
     };
-    let mut staged = false;
-    let mut commit = || {
-        for (path, before, after) in &files {
-            here().then(|| swap(path, before, after))??;
+    let own = PathBuf::from(git(&["rev-parse", "--absolute-git-dir"])?.trim());
+    let (cut, index) = (own.join("chaperone-cut"), own.join("chaperone-index"));
+    let on_index = |args: &[&str]| {
+        let ran = git::git_on(&index, wt, args, Instant::now() + RUN_TIMEOUT, 1024 * 1024).ok();
+        ran.and_then(|(out, cut)| String::from_utf8(out).ok().filter(|_| !cut))
+    };
+    let entry = |path: &str, after: &str| {
+        std::fs::write(&cut, after).ok()?;
+        let filter = format!("--path={path}");
+        let blob = git(&["hash-object", "-w", &filter, "--", cut.to_str()?])?;
+        let mode = git(&["--literal-pathspecs", "ls-tree", head, "--", path])?;
+        Some(format!(
+            "{},{},{path}",
+            mode.split(' ').next()?,
+            blob.trim()
+        ))
+    };
+    let commit = || {
+        on_index(&["read-tree", head])?;
+        let mut entries = Vec::new();
+        for (path, _, after) in &files {
+            let entry = entry(path, after)?;
+            on_index(&["update-index", "--cacheinfo", &entry])?;
+            entries.push(entry);
         }
-        staged = true;
-        on_paths(&["add"])?;
-        let tree = git(&["write-tree"])?;
+        let tree = on_index(&["write-tree"])?;
         let message = "cut comments that restate the code";
         let commit = git(&["commit-tree", tree.trim(), "-p", head, "-m", message])?;
         let commit = commit.trim();
@@ -809,19 +823,34 @@ fn commit_cuts(
         if changed != paths || !same {
             return None;
         }
-        git(&["update-ref", "-m", message, &branch, commit, head])?;
+        for (path, before, after) in &files {
+            here().then(|| swap(path, before, after))??;
+        }
+        let no_hook = [
+            "-c",
+            "core.hooksPath=/dev/null",
+            "update-ref",
+            "-m",
+            message,
+        ];
+        here().then(|| git(&[&no_hook[..], &[&branch, commit, head]].concat()))??;
+        for ((path, before, _), entry) in files.iter().zip(&entries) {
+            // Else the lane has staged an edit of its own.
+            if holds("", path, before) {
+                git(&["update-index", "--cacheinfo", entry]);
+            }
+        }
         Some(commit.to_string())
     };
     let commit = commit();
+    let _ = std::fs::remove_file(&cut);
+    let _ = std::fs::remove_file(&index);
     if commit.is_none() {
         for (path, before, after) in &files {
             // A commit the lane made meanwhile may hold the cut already.
             if holds("HEAD", path, before) {
                 swap(path, after, before);
             }
-        }
-        if staged {
-            on_paths(&["reset", "-q"]);
         }
     }
     Some((commit?, made))
@@ -1931,7 +1960,6 @@ fn trailers(wt: &Path, base: &str, head: &str, key: &str) -> Result<Vec<String>,
     Ok(log.lines().map(|l| l.trim().into()).collect())
 }
 
-/// The line each `Tidy-kept` trailer names, as it is on the trailer's own commit.
 fn held_lines(wt: &Path, facts: &Facts, head: &str) -> Result<Vec<tidy::Held>, CliError> {
     let range = format!("{}..{head}", git::base_rev(&facts.base));
     let format = format!("--format=%x00%H%n%(trailers:key={KEPT},valueonly,unfold)");
@@ -1958,15 +1986,12 @@ fn held_lines(wt: &Path, facts: &Facts, head: &str) -> Result<Vec<tidy::Held>, C
             let Some((path, line, why)) = named else {
                 continue;
             };
-            let text = text_at(wt, sha, path).unwrap_or_default();
-            let text = text.lines().nth(line.saturating_sub(1)).unwrap_or_default();
-            if text.contains(char::is_alphanumeric) {
-                held.push(tidy::Held {
-                    path: path.clone(),
-                    text: text.trim().into(),
-                    why: why.into(),
-                });
-            }
+            held.push(tidy::Held {
+                path: path.clone(),
+                line,
+                text: text_at(wt, sha, path).unwrap_or_default(),
+                why: why.into(),
+            });
         }
     }
     Ok(held)
