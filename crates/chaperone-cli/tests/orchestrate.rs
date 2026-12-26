@@ -826,29 +826,60 @@ fn a_choice_on_a_queued_item_is_overruled_before_its_lane_starts() {
 }
 
 #[test]
-fn a_ready_lane_with_an_overruled_choice_is_not_to_merge_until_it_hands_off_again() {
+fn a_ready_lane_with_an_overruled_choice_is_not_to_merge_until_a_new_handoff_or_approval() {
     let s = Setup::new(1);
     s.on();
-    let asked = s.ask("1", "owner", "product");
-    let answer = ["answer", &asked, "Cut it.", "--why", "w"];
-    let id = s.ok(&s.holder(), &answer)["event_id"].to_string();
-    s.ready(1);
-    let held = || (s.brief()["judge"].to_string()).contains("not to merge until");
+    let hand_off = || {
+        let handoff = json!({"summary": "s", "commit": "a".repeat(40), "pull_request": "o/r#9"});
+        s.set("handoff", &handoff.to_string());
+        let file = s.path("handoff").display().to_string();
+        s.ok("lane", &["work", "handoff", "1", &file]);
+        s.ok("owner", &["work", "ready", "1", "--yes"]);
+    };
+    let overruled = |question: &str| {
+        let ask = [
+            "ask",
+            "--work=1",
+            "--to=orchestrator",
+            "--reason=question.product",
+        ];
+        let ask = [&ask[..], &[question, "--recommend=yes", "--blocks=all"]].concat();
+        let asked = s.ok("lane", &ask)["event_id"].to_string();
+        let answer = ["answer", &asked, "Cut it.", "--why", "w"];
+        let id = s.ok(&s.holder(), &answer)["event_id"].to_string();
+        s.passes(1, || drop(s.ok("owner", &["overrule", &id, "Keep it."])));
+    };
+    let line = || s.brief()["judge"].to_string();
+    let held = || line().contains("not to merge until");
+
+    hand_off();
     assert!(!held());
-    s.passes(1, || drop(s.ok("owner", &["overrule", &id, "Keep it."])));
+    overruled("Cut the export?");
     assert!(held());
     let at = s.ok("lane", &["work", "get", "1"])["updated_at"].clone();
-    let active = [
+    let update = [
         "work",
         "update",
         "1",
-        "--status",
-        "active",
+        "--branch",
+        "b",
         "--expected-updated-at",
     ];
-    s.ok("lane", &[&active[..], &[at.as_str().unwrap()]].concat());
-    s.ready(1);
+    s.ok("lane", &[&update[..], &[at.as_str().unwrap()]].concat());
+    assert!(held(), "another write of the lane's is no handoff");
+    hand_off();
     assert!(!held());
+
+    overruled("Cut the import?");
+    assert!(held());
+    let db = s.path("ledger.db").display().to_string();
+    let args = ["--db", &db, "approve", "--work", "1"];
+    let mut cmd = common::in_terminal(env!("CARGO_BIN_EXE_chaperone"), &args);
+    for var in common::SESSION {
+        cmd.env_remove(var);
+    }
+    assert!(cmd.output().unwrap().status.success());
+    assert!(line().contains("approved it: yours to merge"), "{}", line());
 }
 
 #[test]

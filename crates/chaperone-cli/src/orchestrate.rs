@@ -208,7 +208,13 @@ fn read(
             let risk = ledger.risk(w.id, handed)?;
             let theirs = risk.tier > risk.orchestrator;
             let approved = theirs && ledger.who_merges(w.id, pr, handed)?.by == "orchestrator";
-            let overruled = ledger.overruled_since(w.id, &w.updated_at)?;
+            let approved_at = match pr {
+                Some(pr) if approved => ledger.merge_approved_at(w.id, pr, handed)?,
+                _ => None,
+            };
+            let approved_at = approved_at.unwrap_or_default();
+            let handed_at = (board.handoff.as_ref()).map_or(&w.updated_at, |h| &h.created_at);
+            let overruled = ledger.overruled_since(w.id, handed_at.max(&approved_at))?;
             let merges = match (theirs, approved) {
                 _ if overruled => {
                     "the owner overruled a choice on it since: not to merge until it hands off again"
@@ -226,14 +232,7 @@ fn read(
             let mark = if approved { ":approved" } else { "" };
             let mut id = format!("ready:{}:{}{mark}", w.id, w.updated_at);
             let waits = orders.iter().any(|o| o.then.0 == w.id);
-            let mut since = w.updated_at.clone();
-            if approved && let Some(pr) = pr {
-                since = since.max(
-                    ledger
-                        .merge_approved_at(w.id, pr, handed)?
-                        .unwrap_or_default(),
-                );
-            }
+            let mut since = w.updated_at.clone().max(approved_at);
             while !waits && let Some(released) = ledger.orchestrator_released(&id)? {
                 id += ":again";
                 since = released;

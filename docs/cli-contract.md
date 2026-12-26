@@ -584,7 +584,7 @@ ledger alone can start again.
   `overrule <id>` is the owner's alone, once per choice: the same words replay, others are a `conflict`. Its lane is told as by `decide --tell`: a question that names the
   choice, with the owner's words as its answer, which a queued item's lane reads when it starts. It prints the event with `told` and `tell_error`. A lane that is merged, done or
   cancelled is not told, nor one that ended before it read the answer: `overruled:<choice>:unheard` is then the orchestrator's to judge, else `overruled:<choice>`, to correct the plan
-  reviewers read. A ready lane overruled since its handoff is said to be not to merge, in its `ready:` line, until it hands off again; `merge` itself checks nothing new.
+  reviewers read. A ready lane overruled since its handoff is said to be not to merge, in its `ready:` line, until it hands off again or the owner approves it after that; `merge` itself checks nothing new.
 - **Planned first (#513, [ADR 0513](decisions/0513-a-plan-is-a-spec.md)).** A queued item has a `stage`: `planning` until the repo's orchestrator decides its `queued:` id,
   `question` while a question on it is open, then `ready`, when `queue run` may start it. The plan is a spec with a section for
   the key, which `queue run` gives `spawn` as `--spec`; `decide` refuses a `queued:` id without one (`invalid_input`). The
