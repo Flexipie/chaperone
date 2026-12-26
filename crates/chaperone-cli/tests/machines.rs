@@ -4,7 +4,6 @@
 
 mod common;
 
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
@@ -66,12 +65,7 @@ impl Setup {
     }
 
     fn script(&self, name: &str, body: &str) {
-        let path = self.path(name);
-        // A command in the background may be starting the old script: "Text file busy".
-        let new = path.with_extension("new");
-        std::fs::write(&new, format!("#!/bin/sh\n{body}\n")).unwrap();
-        std::fs::set_permissions(&new, PermissionsExt::from_mode(0o755)).unwrap();
-        std::fs::rename(&new, &path).unwrap();
+        common::program(self.path(name), body);
     }
 
     fn config(&self, machine: &str, text: &str) {
@@ -870,14 +864,28 @@ fn a_key_another_machine_holds_opens_no_orchestrator_here() {
     s.read();
     assert_eq!(s.refused(&["queue", "add", "o/r#5"]).1, "conflict");
     s.down(true);
+    let looked = s.path("looked");
+    let agents = r#"echo '{"result":{"agents":[]}}'"#;
+    s.script(
+        "herdr",
+        &format!("echo x >> {}\n{agents}", looked.display()),
+    );
     let added = (0..100).any(|_| {
         s.read();
+        let _ = std::fs::remove_file(&looked);
         let add = s.run("laptop", "owner", &["queue", "add", "o/r#5"]);
         add.status.success()
     });
     assert!(added, "still refused with the server down");
-    s.script("herdr", "echo '{\"result\":{\"agents\":[]}}'");
-    std::thread::sleep(std::time::Duration::from_millis(300));
+    // The add starts a pass in the background, which asks herdr under this lock.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while !looked.exists() {
+        assert!(std::time::Instant::now() < deadline, "no pass ran");
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    let pass = std::fs::File::open(s.path("laptop/ledger.db.orchestrators.lock")).unwrap();
+    pass.lock().unwrap();
+    drop(pass);
     let ran = s.on("laptop", &["queue", "run"]);
     assert_eq!(ran["data"]["orchestrators"][0]["did"], "idle", "{ran}");
     assert_eq!(s.started("laptop"), 0);
