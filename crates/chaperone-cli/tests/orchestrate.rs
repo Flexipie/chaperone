@@ -2051,7 +2051,6 @@ fn a_repo_on_since_before_gets_the_new_limit_and_a_number_passed_stays() {
 }
 
 impl Setup {
-    /// As its own session runs a command: with the marker `orchestrate` sets.
     fn by_itself(&self, who: &str, args: &[&str]) -> Command {
         let mut cmd = self.command(who, args);
         cmd.env("CHAPERONE_ORCHESTRATOR", "o/r");
