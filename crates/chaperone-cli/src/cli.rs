@@ -477,9 +477,14 @@ pub enum Cmd {
         smoke: Option<PathBuf>,
         /// Once every step passed, `pr open`; then `queue run` hands the lane
         /// off ready when the PR's CI is green, and prompts the lane when it is red,
-        /// the base conflicts, a gate refuses or 60 minutes passed. Needs
+        /// the base conflicts, a gate refuses or 60 minutes passed (`inbox` has it as `red CI`
+        /// while no agent can be told). Green is every check the base requires there and
+        /// passed, or, where it requires none, those there 10 minutes after the push. An
+        /// answer, a prompt, a send-back or a handoff since `verify` began refuses or ends it.
+        /// An open question or an uncommitted change holds it back. No lane an overrule holds
+        /// is handed off: only its own handoff lifts that. Needs
         /// the lane's `work words` and this machine's timer (`timer install`).
-        /// Removes an untracked `--smoke` script first, its text kept as evidence
+        /// Removes an untracked `--smoke` script first, and puts it back if `pr open` fails
         #[arg(long)]
         hand_off: bool,
         /// `pr open`'s
@@ -1674,7 +1679,8 @@ pub enum QueueCmd {
     /// time is a conflict (exit 4). A start that fails is tried once more, by
     /// the next run. First it records the merges GitHub made, as `work
     /// sweep-merged` does, unless that ran by itself in the last 5 minutes,
-    /// prompts each lane that went quiet (idle, nothing recorded for 30
+    /// hands off or wakes each lane that waits for its CI (`verify --hand-off`, printed as
+    /// `ci`), prompts each lane that went quiet (idle, nothing recorded for 30
     /// minutes) once, then does what `orchestrate` does for each repo at `watch` or `auto`
     #[command(hide = true)]
     Run {
