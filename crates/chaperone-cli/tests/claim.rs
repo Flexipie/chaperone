@@ -1,5 +1,4 @@
-//! `work claim` through the binary: with a fake `gh` first on `PATH` that logs
-//! its argv and answers issue o/r#1 only, and with the test runner's, which fails.
+//! `work claim`. A test that brings no `gh` of its own gets the runner's, which fails.
 
 use std::process::Command;
 

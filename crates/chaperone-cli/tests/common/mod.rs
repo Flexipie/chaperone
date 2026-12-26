@@ -40,7 +40,7 @@ pub fn path() -> &'static str {
     &PATH
 }
 
-/// `bin` and the system's directories alone, with the tools that fail between them.
+/// The tools in `.cargo/no-network` fail on purpose, so no test reaches the network through them (#623).
 #[allow(dead_code)]
 pub fn bare_path(bin: &Path) -> String {
     let fail = concat!(env!("CARGO_MANIFEST_DIR"), "/../../.cargo/no-network");
