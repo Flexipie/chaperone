@@ -4511,9 +4511,8 @@ fn tail_lane() -> Lane {
     lane
 }
 
-/// Verified all the same: only the ready gate asks for a smoke.
 fn unsmoked_tail_lane() -> Lane {
-    let lane = claimed(claude(json!({"findings": []}), json!([])));
+    let lane = claimed_on(clean(), "");
     let bin = lane.dir.path().join("bin");
     let at = bin.display();
     let gh = format!(
@@ -4550,7 +4549,6 @@ echo "$4" >> {at}/prompts"#
     git(&lane.wt, &["push", "-q", "origin", "main"], &[]);
     lane.plan("1. do it\n");
     lane.commit();
-    lane.answer("lane", "accept");
     lane
 }
 
@@ -4789,9 +4787,11 @@ fn a_ci_not_known_to_be_green_is_waited_for() {
 
 #[test]
 fn a_wait_ends_when_a_gate_refuses_or_the_lane_moves_on() {
-    let lane = unsmoked_tail_lane();
+    let lane = tail_lane();
     lane.words();
     lane.hands_off();
+    // Its gate asks for a tidy step, which this lane never ran.
+    common::restamp(&lane.db, 1, "lean6");
     lane.github(&[("test", "SUCCESS")], RUNS, json!({}));
     assert_eq!(lane.queue_run(), "woken");
     assert!(
