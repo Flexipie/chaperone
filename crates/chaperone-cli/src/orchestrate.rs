@@ -28,7 +28,7 @@ use crate::checks::{refuse, text_file};
 use crate::cli::ActorArgs;
 use crate::holds;
 use crate::inbox::{
-    CHOICES, answer_as, choice_row, lane_row, line, question_row, span, there, unbroken, waits,
+    answer_as, choice_row, lane_row, line, question_row, span, there, unbroken, waits,
 };
 use crate::issues;
 use crate::lanes::herdr_agents;
@@ -208,7 +208,11 @@ fn read(
             let risk = ledger.risk(w.id, handed)?;
             let theirs = risk.tier > risk.orchestrator;
             let approved = theirs && ledger.who_merges(w.id, pr, handed)?.by == "orchestrator";
+            let overruled = ledger.overruled_since(w.id, &w.updated_at)?;
             let merges = match (theirs, approved) {
+                _ if overruled => {
+                    "the owner overruled a choice on it since: not to merge until it hands off again"
+                }
                 (_, true) => "the owner approved it: yours to merge",
                 (true, _) => "only the owner merges it",
                 _ => "yours to merge",
@@ -254,12 +258,17 @@ fn read(
             &format!("you merged {pr}: say why"),
         )?;
     }
-    for (id, at, chose, instead) in ledger.overrules_untold(repo)? {
-        let line = format!(
-            "the owner overruled what you chose (\"{chose}\"), and its lane was over before it \
-             was told: {instead}"
-        );
-        thing(format!("overruled:{id}"), &at, &line)?;
+    for (id, at, chose, instead, unheard) in ledger.overrules(repo)? {
+        let (mark, heard) = match unheard {
+            true => (":unheard", "its lane was over before it was told"),
+            false => (
+                "",
+                "its lane is told: correct the plan where it says otherwise",
+            ),
+        };
+        let line =
+            format!("the owner overruled what you chose (\"{chose}\"): {instead}  ({heard})");
+        thing(format!("overruled:{id}{mark}"), &at, &line)?;
     }
     let level = queue.levels.get(&repo.to_lowercase());
     let level = *level.unwrap_or(&Level::Off);
@@ -340,9 +349,7 @@ fn read(
         queue_is_ours,
         elsewhere: elsewhere(repo, others),
         limits,
-        choices: (ledger.choices(Some(repo), CHOICES)?.iter())
-            .map(|c| Ok(line(&choice_row(c)?, "")))
-            .collect::<Result<_, CliError>>()?,
+        choices: Vec::new(),
         decisions,
     })
 }
@@ -464,6 +471,9 @@ pub fn brief(
     let agents = agent_rows().ok();
     let mut brief = read(ledger, &resolve_repo(repo)?, &others, agents.as_deref())?;
     brief.same_files = same_files(ledger, db, &brief.repo)?;
+    let choices = ledger.choices(Some(&brief.repo), usize::MAX >> 1)?;
+    let choices = choices.iter().map(|c| Ok(line(&choice_row(c)?, "")));
+    brief.choices = choices.collect::<Result<_, CliError>>()?;
     brief.before = ledger.orchestrator_before(&brief.repo, brief.session.as_deref())?;
     if as_json {
         return one(value(brief)?);
@@ -1384,7 +1394,7 @@ pub(crate) fn herdr(args: &[&str]) -> Result<Value, String> {
 pub fn decide(
     ledger: &Ledger,
     about: &str,
-    (why, chose): (&str, Option<String>),
+    why: &str,
     tell: Option<String>,
     order: Vec<String>,
     (after, before): (&[String], &[String]),
@@ -1416,19 +1426,8 @@ pub fn decide(
     {
         return Err(refuse(owes));
     }
-    let work = (about.strip_prefix("ready:"))
-        .or_else(|| about.strip_prefix("stuck:"))
-        .or_else(|| about.strip_prefix("merged:"))
-        .and_then(|rest| rest.split_once(':')?.0.parse().ok());
-    if chose.is_some() && work.is_none() && item.is_none() {
-        let why = format!("--chose goes with a lane or a queued item, not {about}");
-        return Err(refuse(why));
-    }
     let mut order = Order {
         queue: order,
-        work_id: work.filter(|_| chose.is_some()),
-        key: item.filter(|_| chose.is_some()).map(|i| i.key.clone()),
-        chose,
         ..Order::default()
     };
     let same = |a: &str, b: &str| a.eq_ignore_ascii_case(b);
@@ -1455,8 +1454,10 @@ pub fn decide(
     }
     ledger.orchestrator_decide(&who, &o.repo, about, why, &order, true)??;
     if let Some(tell) = tell {
-        let work = work
-            .filter(|_| !about.starts_with("merged:"))
+        let work = about
+            .strip_prefix("ready:")
+            .or_else(|| about.strip_prefix("stuck:"))
+            .and_then(|rest| rest.split_once(':')?.0.parse().ok())
             .ok_or_else(|| refuse(format!("--tell goes with a lane, not {about}")))?;
         let what = open.map_or(about, |t| &t.line);
         tell_lane(ledger, &who, work, about, what, &tell)?;
@@ -1509,18 +1510,10 @@ pub fn overrule(
     let who = actor.or_owner()?;
     let choice = ledger.choice(id)??;
     ledger.orchestrator_overrule(&who, &choice, instead, None, true)??;
-    let queue = ledger.queue()?;
-    let key = choice.key.as_deref().unwrap_or_default();
-    let queued = queue.items.iter().any(|i| i.key.eq_ignore_ascii_case(key));
     let mut open = ledger.lanes(&ledger.now()?, false, None)?.into_iter();
-    let open = open.find(|l| {
-        Some(l.item.id) == choice.work_id && l.item.status != "done" && l.merged_at.is_none()
-    });
-    let work = match open {
-        Some(lane) => Some(lane.item.id),
-        None if queued => Some(work_for(ledger, &who, key)?),
-        None => None,
-    };
+    let open = open
+        .find(|l| l.item.id == choice.work_id && l.item.status != "done" && l.merged_at.is_none());
+    let work = open.map(|l| l.item.id);
     let (mut question, mut told) = (None, Value::Null);
     if let Some(work) = work {
         let what = format!(
@@ -1538,8 +1531,8 @@ pub fn overrule(
         (question, told) = (Some(id), answer);
     }
     let done = ledger.orchestrator_overrule(&who, &choice, instead, question, false)??;
+    wake_soon(ledger, db, &choice.repo, false);
     if work.is_none() {
-        wake_soon(ledger, db, &choice.repo, false);
         told = json!({"told": false, "tell_error": "its lane is over: the repo's orchestrator \
             judges what follows, if it has one on"});
     }

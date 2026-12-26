@@ -327,7 +327,7 @@ Every write except `migrate`, `hook` and `draft` also takes `--agent` and `--ses
 | `overrule` | `<choice id> "<what to do instead>" [--said <words>]` | write, calls herdr; with no lane left to tell starts `wake-orchestrator` |
 | `brief` | `--repo <owner/name or checkout> [--json]` | read, calls herdr, lines without `--json` |
 | `orchestrate` | `--repo <owner/name or checkout> [--max-context <tokens>]` | write, calls herdr |
-| `decide` | `<id> --why <line> [--tell <line>] [--chose <line>] [--order <key>,...] [--after <key>,...] [--before <key>,...]` | write, calls herdr with `--tell` and for a `stuck:` id |
+| `decide` | `<id> --why <line> [--tell <line>] [--order <key>,...] [--after <key>,...] [--before <key>,...]` | write, calls herdr with `--tell` and for a `stuck:` id |
 | `summarize` | `--file <path>` | write |
 | `finding list` | `--work <id>` | read |
 | `finding dispute` | `<event> <key> --reason <r>` | write |
@@ -505,7 +505,7 @@ ledger alone can start again.
   the orchestrator), `ready:<work>:<updated_at>` (the board's rule, so also a lane `inbox` calls `not mergeable`, #557; with `:approved` after it above the repo's tier once the owner approved that commit, #551), `stuck:<work>:<since>` (`inbox`'s other blocked,
   `needs you` and stopped lanes, a lane answered in the last hour that has not moved since left out of the first two; `<since>` is the lane's `updated_at`, the time of its stop or the end of
   its lease; also a lane whose agent is gone, below, `<since>` its `last_heartbeat_at`), `merged:<work>:<pr>` (its session merged the lane, in the last three days, and has not said
-  why), `overruled:<choice>` (the owner overruled it and no lane was told, below) and `queued:<key>:<added_at>`. A thing is open until the ledger (for a
+  why), `overruled:<choice>` (the owner overruled it, below) and `queued:<key>:<added_at>`. A thing is open until the ledger (for a
   gone agent also herdr's list, below) settles it or `decide` records a decision on it. A lane's line, here or in `elsewhere`, has its recorded step
   (`lanes`' `step`, `review <round>` while in review) and its `next_action` only when that starts, in any case,
   with `needs you`, `wait`, `blocked` or `parked`: any other can be older than the step (#545). A lane whose status is `blocked` has
@@ -579,11 +579,12 @@ ledger alone can start again.
   lane it passed to them makes that lane one to judge again, under a new `ready:` id (#551).
 - **Chosen for the owner (#590).** While a repo's orchestrator is on and not paused, a lane's `question.product` or `question.scope` asked of the owner is
   the orchestrator's to answer (`to` is `orchestrator`, and it is woken), with `--why`: the answer is then a choice made for the owner. `--why` marks any other answer
-  of its own so, and `decide --chose "<choice>"` one on a lane or a queued item. `brief` (`choices`) lists the repo's newest 20 and `inbox` this ledger's, newest first (in `inbox` the overruled ones last), as rows with `group` `choice`, `state` `chosen` or
-  `overruled` and `{id, repo, work_id, key, about, choice, why, chosen_at, instead, overruled_at}`. They ask for nothing.
+  of its own so, also one to a question it asked itself (`ask --to orchestrator`, with `--key` on a queued item). `brief` (`choices`) lists all of the repo's and `inbox` the first 20 of each repo, newest first with the overruled ones last, in `inbox` as rows with `group` `choice`, `state` `chosen` or
+  `overruled` and `{id, repo, work_id, key, question, choice, why, chosen_at, instead, overruled_at}`. They ask for nothing.
   `overrule <id>` is the owner's alone, once per choice: the same words replay, others are a `conflict`. Its lane is told as by `decide --tell`: a question that names the
   choice, with the owner's words as its answer, which a queued item's lane reads when it starts. It prints the event with `told` and `tell_error`. A lane that is merged, done or
-  cancelled is not told, nor one that ended before it read the answer: `overruled:<choice>` is then the orchestrator's to judge.
+  cancelled is not told, nor one that ended before it read the answer: `overruled:<choice>:unheard` is then the orchestrator's to judge, else `overruled:<choice>`, to correct the plan
+  reviewers read. A ready lane overruled since its handoff is said to be not to merge, in its `ready:` line, until it hands off again; `merge` itself checks nothing new.
 - **Planned first (#513, [ADR 0513](decisions/0513-a-plan-is-a-spec.md)).** A queued item has a `stage`: `planning` until the repo's orchestrator decides its `queued:` id,
   `question` while a question on it is open, then `ready`, when `queue run` may start it. The plan is a spec with a section for
   the key, which `queue run` gives `spawn` as `--spec`; `decide` refuses a `queued:` id without one (`invalid_input`). The

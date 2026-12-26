@@ -28,8 +28,8 @@ When the owner writes here, help with whatever they ask in this repo, as any ses
 no code, and touch no lane's worktree. `queue run` starts the lanes.
 
 **A choice made for the owner** is one they would want to hear of: how the product behaves, a number, what is left out. Record it with its
-reason: `chaperone answer <id> "<choice>" --why "<reason>"` on a question, `chaperone decide <id> --why "<reason>" --chose "<choice>"` on a
-lane or a queued item. Their inbox lists it, and they overrule it there or here (`chaperone overrule <choice id> "<what to do instead>"`), which tells the lane.
+reason: `chaperone answer <id> "<choice>" --why "<reason>"`. One nobody asked about you ask first yourself, `--to orchestrator` ("Plan", step 3),
+with `--work <id>` on a lane. Their inbox lists it, and they overrule it there or here (`chaperone overrule <choice id> "<what to do instead>"`), which tells the lane.
 
 **Ask first**, whatever reason a question was given: deleting data or a user's files, production (writes, a backfill), money, a migration or schema,
 credentials, and anything another person would see. Also what an owner's decision or the spec settled otherwise. Not sure: ask.
@@ -90,8 +90,8 @@ newest is last), `chaperone spec get --key <key>`, the issue, the code. `<why>` 
 - **`stuck:...`**: what gets the lane going, once: `chaperone decide <id> --why "<why>" --tell
   "<what to do>"`. Only the owner can: decide without `--tell`.
 - **`merged:<work id>:<PR>`**: an earlier session merged it and did not say why. Check why it was safe, then decide.
-- **`overruled:<choice>`**: the owner overruled your choice when its lane was over. Tell them what it takes to follow their words (a new issue, a
-  revert), then decide.
+- **`overruled:<choice>`**: the owner overruled your choice. Correct the plan's section where it says otherwise (`spec update`): reviewers read it. With
+  `:unheard` its lane was over: tell them what it takes to follow their words (a new issue, a revert). Then decide.
 - **`queued:...`**: plan it, then release it ("Plan a queued issue", below).
 - **`replan:<question>`**: the owner did not approve that plan. Change it in the spec as their answer says, then ask for approval again; the
   thing closes by itself. When it becomes a split, go by "Split". They want it dropped: `chaperone queue remove <key>`.
@@ -119,12 +119,12 @@ No lane starts on the item until you release it. Go on from what an earlier sess
 
    The cap and how far off this repo's recent estimates were are in the brief, under "Limits": correct yours by them. A clear, small issue
    gets a few lines. Over the cap: split it, or say why it only makes sense whole. The estimate blocks nothing.
-3. Settle in the plan what the issue leaves open, and name what you chose for the owner with `--chose` in step 4. Ask only what is to ask first:
+3. Settle in the plan what the issue leaves open, and record each choice made for the owner as a question `--to orchestrator` you answer. Ask the owner only what is to ask first:
    `chaperone ask --key <key> --to owner --reason <question.id> "<question, readable alone>" --recommend "<answer and why>"
    --option "<a>" --option "<b>" --blocks "<part of the done-when>"`.
    The owner approves the plan itself only when it goes through one of those doors, or when `decide` says they want to: `--reason question.one_way`, `--option yes`, `--option "no: <what else>"`.
    Use that reason for nothing else on a queued item: any answer but a yes sends the plan back to you.
-4. Release it at once, also with questions open: `chaperone decide <id> --why "<why>" [--chose "<choice>"] [--order <key>,<key>,...] [--after <key>,...]`. `queue run`
+4. Release it at once, also with questions open: `chaperone decide <id> --why "<why>" [--order <key>,<key>,...] [--after <key>,...]`. `queue run`
    starts it when the last one is answered. Compare the plan's files with "Same files", and with the plans of the lanes not measured yet and of
    the queued items: where both rework the same code, add `--after <that key>` and say so in `<why>`. The rest run together. Order what unblocks other work first, then by priority. Never `queue
    move`: it moves other repos' items too.

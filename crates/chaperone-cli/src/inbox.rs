@@ -29,7 +29,7 @@ use crate::work::{items, one, value};
 
 /// The order rows are listed in.
 const GROUPS: &[&str] = &["question", "ready", "blocked", "queue", "choice", "repo"];
-pub const CHOICES: usize = 20;
+const CHOICES: usize = 20;
 
 pub fn ask(ledger: &Ledger, db: &Path, args: AskArgs) -> Result<Outcome, CliError> {
     let actor = args.actor.resolve();

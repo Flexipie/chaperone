@@ -767,10 +767,10 @@ fn an_overruled_choice_no_lane_heard_of_is_the_orchestrators_to_judge() {
     let stop = s.hook_in(&[("CHAPERONE_WORK", "3")], "lane", "stop", &json!({}));
     assert!(stop.contains("Keep it."), "{stop}");
     assert_eq!(overrule(&unread), false);
-    let of = |id: &str| format!("overruled:{id}");
+    let of = |id: &str| format!("overruled:{id}:unheard");
     let judged = |s: &Setup| {
         let mut ids = s.judge();
-        ids.retain(|id| id.starts_with("overruled:"));
+        ids.retain(|id| id.ends_with(":unheard"));
         ids
     };
     assert_eq!(
@@ -795,16 +795,60 @@ fn a_choice_on_a_queued_item_is_overruled_before_its_lane_starts() {
     s.on();
     s.queue(&["o/r#1"]);
     s.plan("o/r#1");
-    let thing = s.judge().remove(0);
-    let decide = ["decide", &thing, "--why", "smaller", "--chose", "CSV only"];
-    let id = s.ok(&s.holder(), &decide)["event_id"].to_string();
+    let choose = |question: &str, choice: &str| {
+        let ask = [
+            "ask",
+            "--key",
+            "o/r#1",
+            "--to=orchestrator",
+            "--reason=question.product",
+        ];
+        let ask = [&ask[..], &[question, "--recommend=yes", "--blocks=all"]].concat();
+        let asked = s.ok(&s.holder(), &ask)["event_id"].to_string();
+        let answer = ["answer", &asked, choice, "--why", "smaller"];
+        s.ok(&s.holder(), &answer)["event_id"].to_string()
+    };
+    let id = choose("Which formats?", "CSV only");
+    choose("How many rows?", "At most 100");
     let done = s.ok("owner", &["overrule", &id, "JSON too."]);
     let why = done["tell_error"].as_str().unwrap();
     assert!(why.contains("has not started"), "{why}");
     let inbox = s.ok("owner", &["inbox", "--json"]);
-    let told = rows(&inbox, "question")[0];
-    assert_eq!(told["answer"]["text"], "JSON too.");
-    assert_eq!(rows(&inbox, "choice")[0]["key"], "o/r#1");
+    let told = rows(&inbox, "question");
+    assert!(told.iter().any(|q| q["answer"]["text"] == "JSON too."));
+    let states: Vec<_> = rows(&inbox, "choice").iter().map(|c| &c["state"]).collect();
+    assert_eq!(states, ["chosen", "overruled"], "each by itself");
+    let line = s.brief()["judge"].to_string();
+    assert!(
+        line.contains(&format!("overruled:{id}")) && line.contains("correct the plan"),
+        "{line}"
+    );
+}
+
+#[test]
+fn a_ready_lane_with_an_overruled_choice_is_not_to_merge_until_it_hands_off_again() {
+    let s = Setup::new(1);
+    s.on();
+    let asked = s.ask("1", "owner", "product");
+    let answer = ["answer", &asked, "Cut it.", "--why", "w"];
+    let id = s.ok(&s.holder(), &answer)["event_id"].to_string();
+    s.ready(1);
+    let held = || (s.brief()["judge"].to_string()).contains("not to merge until");
+    assert!(!held());
+    s.passes(1, || drop(s.ok("owner", &["overrule", &id, "Keep it."])));
+    assert!(held());
+    let at = s.ok("lane", &["work", "get", "1"])["updated_at"].clone();
+    let active = [
+        "work",
+        "update",
+        "1",
+        "--status",
+        "active",
+        "--expected-updated-at",
+    ];
+    s.ok("lane", &[&active[..], &[at.as_str().unwrap()]].concat());
+    s.ready(1);
+    assert!(!held());
 }
 
 #[test]

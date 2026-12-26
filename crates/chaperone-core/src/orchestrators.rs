@@ -79,9 +79,9 @@ pub struct Before {
 pub struct Choice {
     pub id: i64,
     pub repo: String,
-    pub work_id: Option<i64>,
+    pub work_id: i64,
     pub key: Option<String>,
-    pub about: String,
+    pub question: i64,
     pub choice: String,
     pub why: String,
     pub chosen_at: String,
@@ -109,13 +109,6 @@ pub struct Order {
     pub start_after: Vec<String>,
     pub merge_before: Vec<i64>,
     pub merge_after: Vec<i64>,
-    /// The lane's `work_id`, or a queued item's `key`, goes with what was chosen for the owner.
-    #[serde(rename = "what", skip_serializing_if = "Option::is_none")]
-    pub chose: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub work_id: Option<i64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub key: Option<String>,
 }
 
 impl Ledger {
@@ -505,6 +498,7 @@ impl Ledger {
         Ok(self.conn().query_row(sql, [about], |r| r.get(0))?)
     }
 
+    /// Of each repo the newest `limit`, those not overruled first.
     pub fn choices(&self, repo: Option<&str>, limit: usize) -> Result<Vec<Choice>, LedgerError> {
         self.chosen(None, repo, limit)
     }
@@ -524,27 +518,21 @@ impl Ledger {
         limit: usize,
     ) -> Result<Vec<Choice>, LedgerError> {
         let mut stmt = self.conn().prepare(&format!(
-            "WITH made AS (
-               SELECT id, at, payload_json AS p, lane_id AS work,
-                 'question:' || json_extract(payload_json, '$.answers') AS about,
-                 json_extract(payload_json, '$.note') AS choice
-               FROM events
-               WHERE idempotency_key >= 'attention:choice:' AND idempotency_key < 'attention:choice;'
-               UNION ALL
-               SELECT id, at, payload_json, coalesce(json_extract(payload_json, '$.work_id'),
-                   (SELECT max(id) FROM lanes
-                    WHERE source_id = json_extract(payload_json, '$.key') COLLATE NOCASE)),
-                 json_extract(payload_json, '$.about'), json_extract(payload_json, '$.what')
-               FROM events WHERE {INDEXED} AND kind = 'orchestrator.decided'
-                 AND json_extract(payload_json, '$.what') IS NOT NULL)
-             SELECT m.id, coalesce(json_extract(m.p, '$.repo'), {LANE_REPO}, '') AS of_repo, m.work,
-               coalesce(source_id, json_extract(m.p, '$.key')), m.about, m.choice,
-               json_extract(m.p, '$.why'), m.at, json_extract(o.payload_json, '$.note'), o.at
-             FROM made m LEFT JOIN lanes ON lanes.id = m.work
-             LEFT JOIN events o ON o.idempotency_key >= 'overruled:' || m.id || ':'
-               AND o.idempotency_key < 'overruled:' || m.id || ';'
-             WHERE (?1 IS NULL OR m.id = ?1) AND (?2 IS NULL OR of_repo = ?2 COLLATE NOCASE)
-             ORDER BY m.id DESC LIMIT ?3"
+            "SELECT id, repo, work, key, question, choice, why, at, instead, overruled_at FROM (
+               SELECT a.id, coalesce({LANE_REPO}, '') AS repo, lanes.id AS work, source_id AS key,
+                 json_extract(a.payload_json, '$.answers') AS question,
+                 json_extract(a.payload_json, '$.note') AS choice,
+                 json_extract(a.payload_json, '$.why') AS why, a.at,
+                 json_extract(o.payload_json, '$.note') AS instead, o.at AS overruled_at,
+                 row_number() OVER (PARTITION BY lower(coalesce({LANE_REPO}, ''))
+                   ORDER BY o.id IS NOT NULL, a.id DESC) AS place
+               FROM events a JOIN lanes ON lanes.id = a.lane_id
+               LEFT JOIN events o ON o.idempotency_key >= 'overruled:' || a.id || ':'
+                 AND o.idempotency_key < 'overruled:' || a.id || ';'
+               WHERE a.idempotency_key >= 'attention:choice:'
+                 AND a.idempotency_key < 'attention:choice;' AND (?1 IS NULL OR a.id = ?1))
+             WHERE (?2 IS NULL OR repo = ?2 COLLATE NOCASE) AND place <= ?3
+             ORDER BY overruled_at IS NOT NULL, id DESC"
         ))?;
         let rows = stmt.query_map(params![id, repo, limit as i64], |r| {
             Ok(Choice {
@@ -552,7 +540,7 @@ impl Ledger {
                 repo: r.get(1)?,
                 work_id: r.get(2)?,
                 key: r.get(3)?,
-                about: r.get(4)?,
+                question: r.get(4)?,
                 choice: r.get(5)?,
                 why: r.get(6)?,
                 chosen_at: r.get(7)?,
@@ -582,27 +570,36 @@ impl Ledger {
         self.orchestrator_write(actor, kind, &choice.repo, Some(&key), fields, dry_run)
     }
 
-    /// Overruled choices no lane was told of: none was left, or it ended before it read them.
-    pub fn overrules_untold(
+    /// `repo`'s overruled choices, as (id, when, what it was, the owner's words, whether no lane
+    /// heard of it: none was left, or it ended before it read them).
+    #[allow(clippy::type_complexity)]
+    pub fn overrules(
         &self,
         repo: &str,
-    ) -> Result<Vec<(i64, String, String, String)>, LedgerError> {
+    ) -> Result<Vec<(i64, String, String, String, bool)>, LedgerError> {
         let mut stmt = self.conn().prepare(&format!(
-            "SELECT json_extract(e.payload_json, '$.choice') AS choice, e.at,
-               json_extract(e.payload_json, '$.what'), json_extract(e.payload_json, '$.note')
-             FROM events e
-             WHERE e.idempotency_key >= 'overruled:' AND e.idempotency_key < 'overruled;'
-               AND json_extract(e.payload_json, '$.repo') = ?1 COLLATE NOCASE
-               AND NOT EXISTS (SELECT 1 FROM events
-                 WHERE idempotency_key = 'decided:overruled:' || choice)
-               AND (json_extract(e.payload_json, '$.question') IS NULL
+            "SELECT json_extract(e.payload_json, '$.choice'), e.at,
+               json_extract(e.payload_json, '$.what'), json_extract(e.payload_json, '$.note'),
+               json_extract(e.payload_json, '$.question') IS NULL
                  OR EXISTS (SELECT 1 FROM events q
                    WHERE q.id = json_extract(e.payload_json, '$.question') AND {CLOSED}
                      AND NOT EXISTS (SELECT 1 FROM events WHERE idempotency_key
-                       = 'attention:' || q.lane_id || ':read:' || q.id)))"
+                       = 'attention:' || q.lane_id || ':read:' || q.id))
+             FROM events e
+             WHERE e.idempotency_key >= 'overruled:' AND e.idempotency_key < 'overruled;'
+               AND json_extract(e.payload_json, '$.repo') = ?1 COLLATE NOCASE"
         ))?;
-        let rows = stmt.query_map([repo], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?;
+        let rows = stmt.query_map([repo], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+        })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Whether the owner overruled a choice on lane `work` after `at`.
+    pub fn overruled_since(&self, work: i64, at: &str) -> Result<bool, LedgerError> {
+        let sql = "SELECT 1 FROM events WHERE lane_id = ?1 AND at > ?2
+             AND idempotency_key LIKE 'attention:' || ?1 || ':asked:overruled:%'";
+        exists(self.conn(), sql, params![work, at])
     }
 
     /// `repo`'s newest `limit` decisions, newest first.
@@ -826,9 +823,6 @@ pub(crate) fn guard(conn: &Connection, event: &Event) -> Checked<()> {
     if event.kind == EventKind::OrchestratorDecided {
         if !text("why").is_some_and(one_line) {
             return invalid("--why is one non-blank line of at most 500 characters".into());
-        }
-        if text("what").is_some_and(|what| !one_line(what)) {
-            return invalid("--chose is one non-blank line of at most 500 characters".into());
         }
         if let Some(id) = text("about").and_then(|a| a.strip_prefix("question:")) {
             let sql = format!(

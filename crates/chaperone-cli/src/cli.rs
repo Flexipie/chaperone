@@ -222,10 +222,6 @@ pub enum Cmd {
         /// Tell the lane this first, once, as an answer reaches it: one line
         #[arg(long)]
         tell: Option<String>,
-        /// What you chose for the owner on a lane or a queued item, one line:
-        /// listed with --why as the reason, for them to `overrule`
-        #[arg(long, value_name = "CHOICE")]
-        chose: Option<String>,
         /// Put these queued keys first among the repo's items, in this order;
         /// other repos' items keep their places
         #[arg(long, value_name = "KEY", value_delimiter = ',')]

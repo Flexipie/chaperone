@@ -10,7 +10,6 @@ Options:
       --why <WHY>          One line, at most 500 characters. Redacted at write
       --format <FORMAT>    Output format: json is one {ok, data, meta} object; jsonl is one item per line followed by a trailer that is the only line with an `ok` key [default: json] [possible values: json, jsonl]
       --tell <TELL>        Tell the lane this first, once, as an answer reaches it: one line
-      --chose <CHOICE>     What you chose for the owner on a lane or a queued item, one line: listed with --why as the reason, for them to `overrule`
       --order <KEY>        Put these queued keys first among the repo's items, in this order; other repos' items keep their places
       --after <KEY>        A queued item starts only once the lanes of these keys are merged, done or cancelled; a ready lane's PR is to merge after theirs, which the inbox and the merge page say and nothing enforces
       --before <KEY>       A ready lane's PR is to merge before those of these open lanes

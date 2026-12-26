@@ -325,7 +325,6 @@ fn run(cli: Cli, text: bool, meta: &mut Meta) -> Result<Outcome, CliError> {
             about,
             why,
             tell,
-            chose,
             order,
             after,
             before,
@@ -333,7 +332,7 @@ fn run(cli: Cli, text: bool, meta: &mut Meta) -> Result<Outcome, CliError> {
         } => {
             let ledger = Ledger::open(&path)?;
             let sides = (&after[..], &before[..]);
-            orchestrate::decide(&ledger, &about, (&why, chose), tell, order, sides, &actor)
+            orchestrate::decide(&ledger, &about, &why, tell, order, sides, &actor)
         }
         Cmd::Overrule {
             id,
