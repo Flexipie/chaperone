@@ -467,6 +467,8 @@ pub struct BaseCode {
     /// `[review] test_bar`: the tests a change must bring, in the owner's
     /// words, which a lean review is shown.
     pub test_bar: Option<String>,
+    /// `[review] test_proof`, on when absent: a test the harness proved to prove nothing blocks.
+    pub test_proof: bool,
     /// Absent, the machine's `CHAPERONE_EXTRA_REVIEWERS` decides; with neither, none: the change
     /// and what it is for go to the model of each tool listed (#585).
     pub extra: Option<Vec<String>>,
@@ -553,6 +555,16 @@ pub fn code_globs(bin: &Path, dir: &Path, deadline: Instant) -> Result<Option<Ba
             )));
         }
     };
+    let test_proof = match profile.get("review").and_then(|r| r.get("test_proof")) {
+        None => true,
+        Some(toml::Value::Boolean(on)) => *on,
+        Some(_) => {
+            let at = found.at();
+            return Err(Error::Invalid(format!(
+                "profile {at}: [review] test_proof must be true or false"
+            )));
+        }
+    };
     let extra = profile.get("review").and_then(|r| r.get("extra")).cloned();
     let extra = extra.map(toml::Value::try_into::<Vec<String>>);
     let extra = extra.transpose().map_err(bad)?;
@@ -584,6 +596,7 @@ pub fn code_globs(bin: &Path, dir: &Path, deadline: Instant) -> Result<Option<Ba
         required,
         deploy,
         test_bar,
+        test_proof,
         extra,
         hash: format!("{:x}", Sha256::digest(&found.text)),
         base: found.base,

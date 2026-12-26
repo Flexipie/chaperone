@@ -260,6 +260,13 @@ fn done_when(
         let about = line.and_then(|l| l.split_once(") "));
         about.map_or(id.to_string(), |(_, about)| about.trim().to_string())
     };
+    let passed = is("tests.passed") || is("tests.carried");
+    let checked = cases::on_head(ledger, work, head)?;
+    let gone = |id: &str| {
+        let mut cases = checked.iter().flat_map(|p| p.rest.get("cases"));
+        let null = |c: &Value| c["id"] == id && c.get("test") == Some(&Value::Null);
+        cases.any(|c| c.as_array().is_some_and(|c| c.iter().any(null)))
+    };
     match cases::shown(ledger, store, work, head) {
         Err(LedgerError::Io(e)) => {
             let why = format!("what the smoke showed cannot be read: {e}");
@@ -274,7 +281,20 @@ fn done_when(
         }
         Ok(cases) => out.extend(cases.iter().map(|c| {
             let (mark, how) = match str(c, "shown") {
-                "test" => (Good, "a test, as the plan says".into()),
+                "test" => match c.get("test").map(Value::as_str) {
+                    None => (
+                        Unchecked,
+                        "a test, as the plan says; no review looked for it".into(),
+                    ),
+                    Some(Some(test)) if !gone(str(c, "id")) => match passed {
+                        true => (Good, format!("the test {test}")),
+                        false => (
+                            Unchecked,
+                            format!("the test {test}, not passed on this commit"),
+                        ),
+                    },
+                    Some(_) => (Unchecked, "no test or smoke shows it".into()),
+                },
                 "run" => (Good, "the smoke".into()),
                 "hand" => (Unchecked, format!("check by hand: {}", str(c, "why"))),
                 _ => (Unchecked, "not shown by the smoke".into()),

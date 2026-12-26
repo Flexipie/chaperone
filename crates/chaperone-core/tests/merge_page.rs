@@ -373,3 +373,32 @@ fn a_cost_review_is_ok_only_for_the_commit_it_read() {
     lane.check("review", &head, json!({"complete": true, "lenses": []}));
     says(&lane.page(), part, Mark::Unchecked, code);
 }
+
+#[test]
+fn a_case_is_ok_only_with_a_named_test_that_passed() {
+    let head = "a".repeat(40);
+    let lane = Lane::new(&head);
+    let case = |id: &str| json!({"id": id, "how": "test"});
+    let cases = json!([case("seen"), case("none"), case("lost")]);
+    lane.check("plan_check", &head, json!({"cases": cases}));
+    lane.check("tests", &head, json!({"result": "pass"}));
+    let part = "Done when";
+    let unasked = "seen [a test, as the plan says; no review looked for it]";
+    says(&lane.page(), part, Mark::Unchecked, unasked);
+
+    let named = json!([{"id": "seen", "test": "it::sees"}, {"id": "lost", "test": "it::was"}]);
+    let review = json!({"complete": true, "lenses": [], "findings": [], "case_tests": named});
+    lane.check("review", &head, review);
+    let lost = json!({"id": "lost", "how": "test", "shown": "test", "test": null});
+    lane.check("cases", &head, json!({"cases": [lost]}));
+    let page = lane.page();
+    says(&page, part, Mark::Ok, "seen [the test it::sees]");
+    for id in ["none", "lost"] {
+        let said = format!("{id} [no test or smoke shows it]");
+        says(&page, part, Mark::Unchecked, &said);
+    }
+
+    lane.check("tests", &head, json!({"result": "fail"}));
+    let failed = "seen [the test it::sees, not passed on this commit]";
+    says(&lane.page(), part, Mark::Unchecked, failed);
+}

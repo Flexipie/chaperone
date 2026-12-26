@@ -1337,6 +1337,7 @@ fn a_bad_required_lens_is_refused() {
         rule("lean", "p", any),
         rule("loss", "p", any) + &rule("loss", "q", any),
         "[review]\ntest_bar = 1\n".into(),
+        "[review]\ntest_proof = 1\n".into(),
     ];
     for rules in bad {
         // The plan check reads the profile too, so the lane commits unplanned.
@@ -1354,7 +1355,8 @@ fn a_bad_required_lens_is_refused() {
             [
                 "[[review.required]]",
                 "unknown field `runner`",
-                "test_bar is not text"
+                "test_bar is not text",
+                "test_proof must be true or false"
             ]
             .iter()
             .any(|w| why.contains(w)),
@@ -6043,4 +6045,230 @@ fn the_end_of_a_green_verify_starts_no_turn_while_ci_is_waited_for() {
     lane.github(&[("test", "SUCCESS")], RUNS, json!({}));
     assert_eq!(lane.queue_run(), "handed off");
     assert_eq!(ends(), "", "it waits no more");
+}
+
+const RUNNER: &[u8] = b"[ $# = 0 ] && set -- $(ls tests)\nbad=0\nfor t; do\n\
+    [ -f tests/$t ] || { echo no test $t; exit 4; }\n\
+    sh tests/$t || { echo FAIL $t; bad=1; }\ndone\nexit $bad\n";
+const RERUN: &str = "[rerun]\ncommand = [\"sh\", \"run.sh\"]\nfailed = \"FAIL {name}\"\n";
+const USELESS: (&str, &[u8]) = ("tests/useless", b"true # useless\n");
+
+/// A lane on a base with [`RUNNER`], the test `old` (it needs lib.rs's `a`), the test `idle`
+/// (it needs nothing) and the profile `rules`; its commit adds a line to lib.rs, and `files`.
+fn with_tests(claude: Value, rules: &str, files: &[(&str, &[u8])]) -> Lane {
+    let lane = claimed_on(claude, "");
+    git(&lane.wt, &["checkout", "-q", "main"], &[]);
+    let base: &[(&str, &[u8])] = &[
+        ("run.sh", RUNNER),
+        ("tests/old", b"grep -q a lib.rs # old\n"),
+        ("tests/idle", b"true # idle\n"),
+    ];
+    git(&lane.wt, &["add", "."], base);
+    git(&lane.wt, &["commit", "-qm", "tests"], &[]);
+    let tests = "[tests]\ncommands = [[\"sh\", \"run.sh\"]]\n[size]\ntests = [\"tests/**\"]\n";
+    base_profile(&lane, &format!("{tests}{rules}"));
+    lane.plan("1. do it\n");
+    add_files(&lane, &[&[("lib.rs", &b"a\nb\n"[..])], files].concat());
+    lane.smoke();
+    lane
+}
+
+fn add_files(l: &Lane, files: &[(&str, &[u8])]) {
+    git(&l.wt, &["add", "lib.rs", "tests"], files);
+    git(&l.wt, &["commit", "-qm", "files"], &[]);
+}
+
+/// A finding that `test` proves nothing, with the edit of lib.rs that shows it.
+fn claim(test: &str, old: &str, other: Value) -> Value {
+    json!({"severity": "risk", "title": test, "body": "b", "path": format!("tests/{test}"),
+        "line": 1, "kind": "test", "breaks": {"test": test, "path": "lib.rs", "old": old,
+        "new": "z", "other": other}})
+}
+
+/// The result of each claim the newest review tried.
+fn proofs(l: &Lane) -> Vec<(String, String)> {
+    let review = l.review();
+    let claims = review["test_proofs"]["claims"].as_array().unwrap().iter();
+    let text = |v: &Value| v.as_str().unwrap().to_string();
+    claims
+        .map(|c| (text(&c["test"]), text(&c["result"])))
+        .collect()
+}
+
+#[test]
+fn a_test_proven_to_prove_nothing_blocks_until_it_is_gone() {
+    let runs = lean(
+        "yes",
+        json!([claim("useless", "b", Value::Null)]),
+        json!([]),
+    );
+    let lane = with_tests(runs.clone(), RERUN, &[USELESS]);
+    let out = lane.verify();
+    assert_eq!(out["stopped"]["check"], "review", "{out}");
+    let shown = &out["stopped"]["findings"][0];
+    assert_eq!(shown["severity"], "risk");
+    let said = "Proven: with `b` made `z` in lib.rs, useless still passes. b";
+    assert_eq!(shown["body"], said);
+    assert!(lane.prompts("# Review and merge")[0].contains("`sh run.sh <test>`"));
+
+    // The fix brings another one, which its recheck raises.
+    let useless = titled(&lane, "useless");
+    git(&lane.wt, &["rm", "-q", "tests/useless"], &[]);
+    add_files(&lane, &[("tests/empty", b"true # empty\n")]);
+    lane.smoke();
+    let mut empty = claim("empty", "b", Value::Null);
+    empty.as_object_mut().unwrap().remove("kind");
+    recheck_raising(&lane, &runs, &[(&useless, "fixed")], json!([empty]), "yes");
+    let out = lane.verify();
+    assert_eq!(out["stopped"]["findings"][0]["title"], "empty", "{out}");
+    let prompt = &lane.prompts("# Recheck the fix")[0];
+    assert!(prompt.contains("starts with `Proven:` is `fixed` only when"));
+
+    let empty = titled(&lane, "empty");
+    git(&lane.wt, &["rm", "-q", "tests/empty"], &[]);
+    git(&lane.wt, &["commit", "-qm", "gone"], &[]);
+    lane.smoke();
+    recheck_raising(&lane, &runs, &[(&empty, "fixed")], json!([]), "yes");
+    let out = lane.verify();
+    assert_eq!(out["stopped"], Value::Null, "{out}");
+    assert_eq!(lane.handoff().0, 0);
+}
+
+#[test]
+fn a_claim_the_run_does_not_prove_blocks_nothing() {
+    let mut in_a_test = claim("useless", "true", Value::Null);
+    in_a_test["breaks"]["path"] = json!("tests/useless");
+    let mut outside = claim("useless", "keep", Value::Null);
+    outside["breaks"]["path"] = json!("../../outside");
+    let found = json!([
+        claim("good", "b", Value::Null),
+        claim("useless", "not there", Value::Null),
+        claim("ghost", "b", Value::Null),
+        in_a_test,
+        outside,
+        claim("useless", "b", Value::Null),
+    ]);
+    let good: (&str, &[u8]) = ("tests/good", b"grep -q b lib.rs # good\n");
+    let lane = with_tests(lean("yes", found, json!([])), RERUN, &[good, USELESS]);
+    let kept = lane.dir.path().join("outside");
+    std::fs::write(&kept, "keep").unwrap();
+    let out = lane.verify();
+    assert_eq!(out["stopped"], Value::Null, "{out}");
+    let results: Vec<_> = proofs(&lane).into_iter().map(|(_, r)| r).collect();
+    let note = "not_proven";
+    assert_eq!(results, ["wrong", note, note, note, note, note]);
+    assert_eq!(std::fs::read_to_string(&kept).unwrap(), "keep");
+    let findings = lane.findings();
+    assert!(findings.iter().all(|f| f["title"] != "good"));
+    let bodies: Vec<_> = findings.iter().map(|f| f["body"].to_string()).collect();
+    for why in [
+        "the old text must be there once",
+        "named no failed test",
+        "is to test code",
+        "../../outside is not a file of the commit",
+        "only the first 5 claims are tried",
+    ] {
+        assert!(bodies.iter().any(|b| b.contains(why)), "{why}: {bodies:?}");
+    }
+    assert!(findings.iter().all(|f| f["severity"] == "improvement"));
+}
+
+#[test]
+fn a_test_the_base_had_blocks_only_when_the_change_broke_it() {
+    let found = json!([
+        claim("old", "a", Value::Null),
+        claim("idle", "a", Value::Null)
+    ]);
+    let lane = with_tests(
+        lean("yes", found, json!([])),
+        RERUN,
+        &[("tests/old", b"true # old\n")],
+    );
+    let out = lane.verify();
+    let blocking = out["stopped"]["findings"].as_array().unwrap();
+    assert_eq!(blocking.len(), 1, "{out}");
+    let body = blocking[0]["body"].as_str().unwrap();
+    assert!(body.contains("old still passes, and before this change it failed"));
+    let row = |test: &str, result: &str| (test.to_string(), result.to_string());
+    assert_eq!(
+        proofs(&lane),
+        [row("old", "proven"), row("idle", "not_proven")]
+    );
+}
+
+#[test]
+fn a_copy_of_a_test_blocks_only_when_both_fail_together() {
+    let found = json!([
+        claim("twin", "a", json!("old")),
+        claim("apart", "b", json!("old")),
+        claim("old", "a", json!("twin")),
+    ]);
+    let files: &[(&str, &[u8])] = &[
+        ("tests/twin", b"grep -q a lib.rs # twin\n"),
+        ("tests/apart", b"grep -q b lib.rs # apart\n"),
+    ];
+    let lane = with_tests(lean("yes", found, json!([])), RERUN, files);
+    let out = lane.verify();
+    let blocking = out["stopped"]["findings"].as_array().unwrap();
+    assert_eq!(blocking.len(), 1, "{out}");
+    let body = blocking[0]["body"].as_str().unwrap();
+    assert!(body.contains("old fails as twin does"), "{body}");
+    let results: Vec<_> = proofs(&lane).into_iter().map(|(_, r)| r).collect();
+    assert_eq!(results, ["proven", "not_proven", "not_proven"]);
+}
+
+#[test]
+fn a_repo_that_cannot_prove_or_switched_it_off_is_never_blocked() {
+    let found = json!([claim("useless", "b", Value::Null)]);
+    let blind = "[ $1 = chaperone_no_such_test ] || sh run.sh $1";
+    let blind = format!(
+        "[tests]\ncommands = [[\"sh\", \"-c\", \"{blind}\", \"sh\"]]\n\
+         [rerun]\ncommand = [\"sh\", \"-c\", \"{blind}\", \"sh\"]\nfailed = \"FAIL {{name}}\"\n"
+    );
+    let off = format!("{RERUN}[review]\ntest_proof = false\n");
+    for (rules, asked) in [("", false), (&*off, false), (&*blind, true)] {
+        let runs = lean("yes", found.clone(), json!([]));
+        let lane = match asked {
+            true => {
+                let lane = with_tests(runs, "", &[USELESS]);
+                base_profile(&lane, rules);
+                lane.smoke();
+                lane
+            }
+            false => with_tests(runs, rules, &[USELESS]),
+        };
+        let out = lane.verify();
+        assert_eq!(out["stopped"], Value::Null, "{rules}: {out}");
+        let prompt = &lane.prompts("# Review and merge")[0];
+        assert_eq!(prompt.contains("## Tests that prove nothing"), asked);
+        assert_eq!(lane.review().get("test_proofs").is_some(), asked);
+        let f = titled(&lane, "useless");
+        assert_eq!(f["severity"], "improvement");
+        let why = "passes when it runs no test";
+        assert_eq!(f["body"].as_str().unwrap().contains(why), asked, "{f}");
+    }
+}
+
+#[test]
+fn a_case_no_test_shows_goes_to_the_owner() {
+    let mut runs = lean("yes", json!([]), json!([]));
+    let mut said: Value = serde_json::from_str(runs[0]["stdout"].as_str().unwrap()).unwrap();
+    said["structured_output"]["case_tests"] = json!([{"id": "seen", "test": "old"},
+        {"id": "none", "test": null}, {"id": "lost", "test": "never_written"}]);
+    runs[0]["stdout"] = json!(said.to_string());
+    let lane = claimed_on(runs, "");
+    lane.plan("- case seen (test): x\n- case none (test): y\n- case lost (test): z\n");
+    add_files(
+        &lane,
+        &[("lib.rs", b"a\nb\n"), ("tests/old", b"true # old\n")],
+    );
+    lane.smoke();
+    let out = lane.verify();
+    assert_eq!(out["stopped"], Value::Null, "{out}");
+    let owner = json!([
+        "none (test): no test shows it",
+        "lost (test): no test shows it"
+    ]);
+    assert_eq!(step(&out, "cases")["to_owner"], owner);
+    assert!(lane.prompts("# Review and merge")[0].contains("Answer `case_tests`"));
 }

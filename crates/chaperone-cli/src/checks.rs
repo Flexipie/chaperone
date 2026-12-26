@@ -30,7 +30,7 @@ use chaperone_core::ledger::{self, Actor, Evidence, Kept, Ledger, LedgerError, R
 use chaperone_core::merge;
 use chaperone_core::pipeline::{self, Check, Fact, Pipeline};
 use chaperone_core::plan;
-use chaperone_core::review::{self, Facts, Planned, Since};
+use chaperone_core::review::{self, Breaks, Facts, Planned, Proof, Since};
 use chaperone_core::risk::{Tier, orchestrates};
 use chaperone_core::room::Login;
 use chaperone_core::runner::{Agent, codex_login, session_var};
@@ -58,8 +58,8 @@ use crate::tail;
 use crate::timer;
 use crate::work::{items, observed_head, one};
 use crate::worktree::{
-    Companion, Required, Rerun, ReviewNotes, case_catalogue, code_globs, commands_in, declares,
-    pr_rules, review_notes,
+    BaseTests, Companion, Required, Rerun, ReviewNotes, Tests, case_catalogue, code_globs,
+    commands_in, declares, pr_rules, review_notes,
 };
 
 /// Where spawn and the skills call daisy (R15); `CHAPERONE_DAISY_CLI`
@@ -1058,8 +1058,15 @@ fn run_cases(
     send_backs: i64,
     would_meet: &[String],
 ) -> Result<Option<Outcome>, CliError> {
-    let Run { input, .. } = start_run(ledger, work, cases::CHECK)?;
-    let shown = cases::shown(ledger, &Evidence::beside(db), work, &input.head)?;
+    let Run { wt, input, .. } = start_run(ledger, work, cases::CHECK)?;
+    let mut shown = cases::shown(ledger, &Evidence::beside(db), work, &input.head)?;
+    for c in &mut shown {
+        if let Some(test) = c["test"].as_str()
+            && holding(&wt, &["--name-only"], &input.head, test)?.is_empty()
+        {
+            c["test"] = Value::Null;
+        }
+    }
     let recorded = cases::record(ledger, actor, input, send_backs, shown, would_meet)??;
     recorded.map(one).transpose()
 }
@@ -2490,19 +2497,7 @@ fn run_tests(
     let name = format!("lane-{work}");
     let checkout = lane_checkout(&db, &wt, &name, &input.head, deadline)?;
     input.checkout_ms = Some(checkout.ms);
-    let mut env: Vec<_> = tests
-        .target_dir
-        .as_ref()
-        .map(|var| {
-            let lane_target = home.join("targets").join(format!("lane-{work}"));
-            (OsString::from(var), lane_target.into_os_string())
-        })
-        .into_iter()
-        .collect();
-    env.extend(
-        slot.as_ref()
-            .map(|(n, _, _)| ("CHAPERONE_SLOT".into(), n.into())),
-    );
+    let mut env = test_env(tests, home, work, slot.as_ref().map(|(n, _, _)| &**n));
     if check == "smoke" {
         env.extend(slot::repo_env(&item));
     }
@@ -2580,6 +2575,20 @@ fn run_tests(
     one(ledger.check_run(actor, &input)??)
 }
 
+fn test_env(
+    tests: &Tests,
+    home: &Path,
+    work: i64,
+    slot: Option<&str>,
+) -> Vec<(OsString, OsString)> {
+    let target = tests.target_dir.as_ref().map(|var| {
+        let lane_target = home.join("targets").join(format!("lane-{work}"));
+        (OsString::from(var), lane_target.into_os_string())
+    });
+    let slot = slot.map(|n| ("CHAPERONE_SLOT".into(), n.into()));
+    target.into_iter().chain(slot).collect()
+}
+
 /// The first of the failed tests `names` that the lane's diff added or
 /// changed, or that no source file is seen to define.
 fn edited(
@@ -2592,15 +2601,10 @@ fn edited(
     const WHOLE: [&str; 3] = ["--unified=1000000", "--src-prefix=a/", "--dst-prefix=b/"];
     let (base, _) = changed(ledger, wt, item, head)?;
     let patch = diff_of(wt, &WHOLE, &merge_base(wt, &base, head)?, head, &[])?;
-    let args = ["hash-object", "-t", "tree", "--stdin"];
-    let (empty, _) = harness_git(wt, &args, Instant::now() + RUN_TIMEOUT)?;
     for name in names {
         let mut yes = test_changes::edited(&patch, name);
         if yes.is_none() {
-            let last = name.rsplit([':', '>']).next().unwrap_or_default().trim();
-            let holding = format!("-S{last}");
-            let options = [&WHOLE[..], &[&holding]].concat();
-            let holds = diff_of(wt, &options, empty.trim(), head, &[])?;
+            let holds = holding(wt, &WHOLE, head, name)?;
             yes = test_changes::edited(&holds, name).map(|_| false);
         }
         if yes != Some(false) {
@@ -2608,6 +2612,19 @@ fn edited(
         }
     }
     Ok(None)
+}
+
+fn own_name(test: &str) -> &str {
+    test.rsplit([':', '>']).next().unwrap_or_default().trim()
+}
+
+/// The files of `commit` that hold `test`'s own name, as a diff that adds them.
+fn holding(wt: &Path, options: &[&str], commit: &str, test: &str) -> Result<String, CliError> {
+    let args = ["hash-object", "-t", "tree", "--stdin"];
+    let (empty, _) = harness_git(wt, &args, Instant::now() + RUN_TIMEOUT)?;
+    let named = format!("-S{}", own_name(test));
+    let options = [options, &[&named]].concat();
+    diff_of(wt, &options, empty.trim(), commit, &[])
 }
 
 /// One of the machine's heavy slots for lane `work`, one at a time on its
@@ -2654,7 +2671,8 @@ fn run_review(
     let mut plan = review::plan(pipeline).map_err(refuse)?;
     let (base, files) = changed(ledger, &wt, &item, &input.head)?;
     let (required, not_needed) = extra_lenses(pipeline, &wt, &input.head, &files)?;
-    let bar = test_bar(&wt)?;
+    let globs = code_globs(Path::new("git"), &wt, Instant::now() + RUN_TIMEOUT)?;
+    let bar = globs.as_ref().and_then(|g| g.test_bar.clone());
     let notes = notes(&wt)?.map(|n| n.text);
     plan.require(pipeline, &required, bar.as_deref(), notes.as_deref());
     plan.not_needed = not_needed;
@@ -2677,6 +2695,25 @@ fn run_review(
     let claude = claude(Some((ledger, db)), &plan.lenses)?;
     plan.extra = extra_reviewers(Some(ledger), &wt)?;
     let store = Evidence::beside(db);
+    let prover = globs.filter(|g| g.test_proof).and_then(|g| {
+        // A profile with no tests to run is the tests step's to refuse.
+        let base = commands_in(Path::new("git"), &wt, "tests", Instant::now() + RUN_TIMEOUT);
+        let BaseTests { tests, rerun, .. } = base.ok()?;
+        Some(Prover {
+            db,
+            wt: &wt,
+            item: &item,
+            actor,
+            base: facts.base.clone(),
+            head: facts.head.clone(),
+            test_files: g.tests,
+            tests,
+            rerun: rerun?,
+        })
+    });
+    facts.rerun = prover.as_ref().map(|p| p.rerun.command.join(" "));
+    let prove = prover.map(|p| move |claims: &[Breaks]| p.prove(claims));
+    plan.prove = prove.as_ref().map(|p| p as &review::Prove<'_>);
     let recorded = review::record(
         ledger,
         actor,
@@ -2690,6 +2727,207 @@ fn run_review(
     )??;
     ledger.stop_used_up(actor, &recorded)??;
     one(recorded)
+}
+
+/// For one review's claims, their builds included; past it the rest are not proven.
+const PROOF_TIMEOUT: Duration = Duration::from_secs(1200);
+/// A name no test has: a command that passes on it cannot show that a test ran.
+const NO_TEST: &str = "chaperone_no_such_test";
+
+/// Tries the review's claims that a test proves nothing (#731). The edit is the
+/// session's own text: written to one tracked file of a throwaway checkout, never run.
+struct Prover<'a> {
+    db: &'a Path,
+    wt: &'a Path,
+    item: &'a WorkItem,
+    actor: &'a Actor,
+    base: String,
+    head: String,
+    /// The profile's `[size] tests`.
+    test_files: Vec<String>,
+    tests: Tests,
+    rerun: Rerun,
+}
+
+/// Where the claims are tried.
+struct Bench {
+    checkout: Checkout,
+    env: Vec<(OsString, OsString)>,
+    deadline: Instant,
+    text: String,
+}
+
+impl Prover<'_> {
+    fn prove(&self, claims: &[Breaks]) -> (Vec<Proof>, Value) {
+        let started = Instant::now();
+        let (mut proofs, mut text) = (Vec::new(), String::new());
+        let ended = self.try_all(claims, &mut proofs, &mut text);
+        let why = match ended {
+            Ok(()) => format!("only the first {} claims are tried", review::CLAIMS),
+            Err(e) => ErrorBody::from_cli(&e).message,
+        };
+        proofs.resize(claims.len(), Proof::Unproven(why));
+        let rows = claims.iter().zip(&proofs).map(|(c, proof)| {
+            let (result, why) = match proof {
+                Proof::Proven(why) => ("proven", why),
+                Proof::Wrong(why) => ("wrong", why),
+                Proof::Unproven(why) => ("not_proven", why),
+            };
+            json!({"test": c.test, "other": c.other, "path": c.path, "result": result, "why": why})
+        });
+        let rows: Vec<_> = rows.collect();
+        let kept = Evidence::beside(self.db).put(&text).ok();
+        let row = json!({"claims": rows, "elapsed_ms": started.elapsed().as_millis() as u64,
+            "evidence_ref": kept.map(|k| k.hash)});
+        (proofs, row)
+    }
+
+    fn try_all(
+        &self,
+        claims: &[Breaks],
+        proofs: &mut Vec<Proof>,
+        text: &mut String,
+    ) -> Result<(), CliError> {
+        let work = self.item.id;
+        let slot = test_slot(self.actor, work, self.item.repo_slug.clone())?;
+        let deadline = Instant::now() + PROOF_TIMEOUT;
+        let db = std::path::absolute(self.db).map_err(LedgerError::from)?;
+        let home = db.parent().unwrap_or(Path::new("/"));
+        let name = format!("lane-{work}");
+        let mut bench = Bench {
+            checkout: lane_checkout(&db, self.wt, &name, &self.head, deadline)?,
+            env: test_env(&self.tests, home, work, Some(&slot.0)),
+            deadline,
+            text: String::new(),
+        };
+        let mut tried = || {
+            if self.run(&mut bench, &[NO_TEST])?.passed {
+                return Err(refuse(
+                    "the `[rerun]` command passes when it runs no test, so a pass shows nothing"
+                        .into(),
+                ));
+            }
+            for claim in claims.iter().take(review::CLAIMS) {
+                proofs.push(self.one(&mut bench, claim)?);
+            }
+            Ok(())
+        };
+        let ended = tried();
+        *text = bench.text;
+        ended
+    }
+
+    fn one(&self, bench: &mut Bench, c: &Breaks) -> Result<Proof, CliError> {
+        let names: Vec<&str> = [&*c.test].into_iter().chain(c.other.as_deref()).collect();
+        let failed = match self.broken(bench, &self.head, c, &names)? {
+            Ok(failed) => failed,
+            Err(why) => return Ok(Proof::Unproven(why)),
+        };
+        let shown = |t: &str| t.chars().take(120).collect::<String>();
+        let edit = format!(
+            "with `{}` made `{}` in {}",
+            shown(&c.old),
+            shown(&c.new),
+            c.path
+        );
+        let had = !holding(&bench.checkout.dir, &["--name-only"], &self.base, &c.test)?.is_empty();
+        let fails = failed.contains(&c.test);
+        Ok(match &c.other {
+            None if fails => Proof::Wrong(format!("{edit}, {} fails", c.test)),
+            None if !failed.is_empty() => {
+                Proof::Unproven(format!("{edit}, another test failed: {failed:?}"))
+            }
+            None if !had => Proof::Proven(format!("{edit}, {} still passes", c.test)),
+            None => match self.broken(bench, &self.base, c, &names)? {
+                Ok(before) if before.contains(&c.test) => Proof::Proven(format!(
+                    "{edit}, {} still passes, and before this change it failed",
+                    c.test
+                )),
+                _ => Proof::Unproven(format!(
+                    "{edit}, {} still passes, but it is not new and was not seen to fail with \
+                     that edit before this change",
+                    c.test
+                )),
+            },
+            Some(_) if had => Proof::Unproven(format!("{} is not new", c.test)),
+            Some(other) if fails && other != &c.test && failed.contains(other) => {
+                Proof::Proven(format!("{edit}, {other} fails as {} does", c.test))
+            }
+            Some(other) => {
+                Proof::Unproven(format!("{edit}, {} and {other} did not both fail", c.test))
+            }
+        })
+    }
+
+    /// Those of the tests `names` that fail on `commit` with `c`'s edit made; or why that is
+    /// not known.
+    fn broken(
+        &self,
+        bench: &mut Bench,
+        commit: &str,
+        c: &Breaks,
+        names: &[&str],
+    ) -> Result<Result<BTreeSet<String>, String>, CliError> {
+        let args = ["checkout", "-q", "--force", "--detach", commit];
+        harness_git(&bench.checkout.dir, &args, bench.deadline)?;
+        if let Err(why) = self.edit(&bench.checkout.dir, c) {
+            return Ok(Err(why));
+        }
+        let ran = self.run(bench, names)?;
+        let failed = ran.text.lines().filter_map(|l| self.rerun.name(l));
+        let failed: BTreeSet<_> = failed.map(String::from).collect();
+        Ok(match (ran.passed, ran.timed_out, failed.is_empty()) {
+            (true, ..) => Ok(BTreeSet::new()),
+            (_, true, _) => Err("the time ran out".into()),
+            (_, _, true) => Err(format!(
+                "with the edit in {} the run failed and named no failed test: it did not build, \
+                 or no test has that name",
+                c.path
+            )),
+            _ => Ok(failed),
+        })
+    }
+
+    fn run(&self, bench: &mut Bench, names: &[&str]) -> Result<Ran, CliError> {
+        let names = names.iter().map(|n| n.to_string());
+        let argv: Vec<_> = self.rerun.command.iter().cloned().chain(names).collect();
+        let (dir, env) = (&bench.checkout.dir, bench.env.clone());
+        let ran = run_commands(&[argv], dir, env, bench.deadline, None)?;
+        bench.text += &ran.text;
+        Ok(ran)
+    }
+
+    fn edit(&self, dir: &Path, c: &Breaks) -> Result<(), String> {
+        let unread = |e| format!("{} cannot be read: {e}", c.path);
+        let root = dir.canonicalize().map_err(unread)?;
+        let file = root.join(&c.path).canonicalize().map_err(unread)?;
+        let rel = file.strip_prefix(&root).ok().and_then(Path::to_str);
+        let kept = |rel: &&str| {
+            let args = ["cat-file", "-e", &format!("HEAD:{rel}")];
+            harness_git(dir, &args, Instant::now() + RUN_TIMEOUT).is_ok()
+        };
+        let Some(rel) = rel.filter(kept) else {
+            return Err(format!("{} is not a file of the commit", c.path));
+        };
+        let text = std::fs::read_to_string(&file).map_err(unread)?;
+        let mut found = text.match_indices(&c.old);
+        let at = match (found.next(), found.next()) {
+            (Some((at, _)), None) if !c.old.is_empty() && c.old != c.new => at,
+            _ => {
+                return Err(format!(
+                    "its edit does not fit {rel}: the old text must be there once, and change"
+                ));
+            }
+        };
+        let own = match text.find("#[cfg(test)]") {
+            Some(module) => at > module,
+            None => text.contains(own_name(&c.test)),
+        };
+        if own || self.test_files.iter().any(|g| glob(g, rel)) {
+            return Err(format!("its edit in {rel} is to test code"));
+        }
+        std::fs::write(&file, text.replacen(&c.old, &c.new, 1)).map_err(unread)
+    }
 }
 
 /// Tests that never ran do not refuse: `verify` runs them after the review, so no decision is
@@ -3461,6 +3699,7 @@ fn change(
         since: None,
         cases: String::new(),
         test_bar: None,
+        rerun: None,
         stack,
         skipped,
         max_nits: notes.as_ref().and_then(|n| n.max_nits),

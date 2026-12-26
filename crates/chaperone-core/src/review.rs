@@ -129,6 +129,8 @@ pub struct Facts {
     pub cases: String,
     /// The base profile's `[review] test_bar`, the lean session's.
     pub test_bar: Option<String>,
+    /// The base profile's `[rerun]` command, where a claim on a test can be proven.
+    pub rerun: Option<String>,
     /// The stack layer below the change, its base: its branch and, when the
     /// ledger has it, its tracker key.
     pub stack: Option<String>,
@@ -192,6 +194,93 @@ fn test_bar(facts: &Facts) -> String {
     format!("\n## The repo's test bar\n\n{bar}")
 }
 
+/// The claims on tests one review has tried, the first ones given.
+pub const CLAIMS: usize = 5;
+
+/// The section on tests that prove nothing, only where the harness can prove one does (#731).
+fn claims(facts: &Facts) -> String {
+    let Some(command) = &facts.rerun else {
+        return String::new();
+    };
+    format!(
+        "\n## Tests that prove nothing\n\nThe harness can prove that a test proves nothing, and one it \
+         proved blocks. Look for a test the change adds that cannot fail, or that shows nothing \
+         another test does not, and for one the base had that the change made unable to fail. \
+         Raise each as a finding of its own on the test's path and line, a `risk` (of kind \
+         `test`, where a finding has a kind), with `breaks`:\n\n\
+         - `test`: its name as the runner prints it; the harness runs `{command} <test>`.\n\
+         - `path`, `old`, `new`: one small edit to code that is not a test, after which the \
+         behaviour the test names is broken and the code still builds. `old` is copied exactly \
+         and is in the file once.\n\
+         - `other`: null; or, for a test that shows nothing another one does not, the other's \
+         name, when the edit fails both and you can name no edit that fails this one alone.\n\n\
+         The harness makes the edit in a checkout of its own and runs those tests alone. A test \
+         that still passes, or a pair that fails together, blocks as a `risk`. A test that fails \
+         by itself drops your finding. Anything else leaves it a note. The first {CLAIMS} are \
+         tried. `breaks` is null on every other finding.\n"
+    )
+}
+
+/// A claim that `test` proves nothing, and the edit that shows it.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Breaks {
+    pub test: String,
+    pub path: String,
+    pub old: String,
+    pub new: String,
+    pub other: Option<String>,
+}
+
+/// What came of a claim, each with its why.
+#[derive(Clone, Debug)]
+pub enum Proof {
+    Proven(String),
+    Wrong(String),
+    Unproven(String),
+}
+
+/// Tries claims in order: a [`Proof`] for each, and the review's `test_proofs`.
+pub type Prove<'a> = dyn Fn(&[Breaks]) -> (Vec<Proof>, Value) + 'a;
+
+/// Only a proven claim blocks; a wrong one is dropped, any other stays a note.
+fn settle(plan: &Plan<'_>, input: &mut RunInput, review: &mut Review) {
+    let claim = |f: &Finding| serde_json::from_value(f.rest.get("breaks")?.clone()).ok();
+    let claimed = review.found().filter_map(|f| {
+        let breaks: Breaks = claim(f)?;
+        Some((f.finding_key.clone(), breaks))
+    });
+    let (keys, claims): (Vec<_>, Vec<_>) = claimed.unzip();
+    let Some(prove) = plan
+        .prove
+        .filter(|_| !claims.is_empty() && review.answered())
+    else {
+        return;
+    };
+    let (proofs, row) = prove(&claims);
+    input.fields.insert("test_proofs".into(), row);
+    let proofs: BTreeMap<_, _> = keys.into_iter().zip(proofs).collect();
+    let own = review.lenses.iter_mut();
+    let own = own.filter_map(|l| l.outcome.as_mut().ok());
+    for found in own.chain([&mut review.raised]) {
+        found.retain_mut(|f| match proofs.get(&f.finding_key) {
+            Some(Proof::Wrong(_)) => false,
+            Some(Proof::Proven(why)) => {
+                f.severity = "risk".into();
+                f.body = format!("Proven: {why}. {}", f.body);
+                f.rest.insert("raised_as".into(), json!("improvement"));
+                f.rest.insert("proven".into(), json!(true));
+                true
+            }
+            Some(Proof::Unproven(why)) => {
+                f.body = format!("Not proven: {why}. {}", f.body);
+                true
+            }
+            None => true,
+        });
+    }
+}
+
 /// A lens as the pipeline defines it.
 #[derive(Clone, Copy, Debug)]
 pub struct Planned<'a> {
@@ -243,6 +332,7 @@ pub struct Plan<'a> {
     pub settles_risks: bool,
     pub not_needed: Vec<(String, String)>,
     pub extra: Vec<Reviewer>,
+    pub prove: Option<&'a Prove<'a>>,
 }
 
 /// The review `pipeline` runs, or why it cannot: it names no [`LEAN`] check,
@@ -261,6 +351,7 @@ pub fn plan(pipeline: &Pipeline) -> Result<Plan<'_>, String> {
         settles_risks: pipeline.settles_risks(),
         not_needed: Vec::new(),
         extra: Vec::new(),
+        prove: None,
     })
 }
 
@@ -591,11 +682,30 @@ pub fn schema() -> Value {
     })
 }
 
-/// The [`LEAN`] session's answer: [`schema`]'s findings, each with its
-/// `kind`, and the verdict's fields.
-fn lean_schema() -> Value {
-    let mut lean = crate::verdict::schema();
+/// [`schema`]'s findings, each with [`Breaks`] or null where `facts` say one can be proven.
+fn found_schema(facts: &Facts) -> Value {
     let mut found = schema()["properties"]["findings"].clone();
+    if facts.rerun.is_some() {
+        let text = json!({"type": "string"});
+        found["items"]["properties"]["breaks"] = json!({
+            "type": ["object", "null"],
+            "additionalProperties": false,
+            "required": ["test", "path", "old", "new", "other"],
+            "properties": {"test": text, "path": text, "old": text, "new": text,
+                "other": {"type": ["string", "null"]}},
+        });
+        if let Some(required) = found["items"]["required"].as_array_mut() {
+            required.push(json!("breaks"));
+        }
+    }
+    found
+}
+
+/// The [`LEAN`] session's answer: [`found_schema`]'s findings, each with its
+/// `kind`, the verdict's fields, and [`CaseTest`]s when `facts.cases` asks for them.
+fn lean_schema(facts: &Facts) -> Value {
+    let mut lean = crate::verdict::schema();
+    let mut found = found_schema(facts);
     found["items"]["properties"]["kind"] = json!({"type": "string", "enum": KINDS});
     if let Some(required) = found["items"]["required"].as_array_mut() {
         required.push(json!("kind"));
@@ -603,8 +713,37 @@ fn lean_schema() -> Value {
     lean["properties"]["findings"] = found;
     if let Some(required) = lean["required"].as_array_mut() {
         required.push(json!("findings"));
+        if facts.cases.contains(ASKS_CASE_TESTS) {
+            required.push(json!("case_tests"));
+        }
+    }
+    if facts.cases.contains(ASKS_CASE_TESTS) {
+        lean["properties"]["case_tests"] = json!({"type": "array", "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["id", "test"],
+            "properties": {"id": {"type": "string"}, "test": {"type": ["string", "null"]}},
+        }});
     }
     lean
+}
+
+/// The test that shows a plan's `test` case, as the review found it.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CaseTest {
+    pub id: String,
+    pub test: Option<String>,
+}
+
+const ASKS_CASE_TESTS: &str = "Answer `case_tests` with one row for each `test` case: its `id`, \
+and as `test` the name of the kept test that shows it, as the test's file writes it, or null when \
+none does.";
+
+struct LeanSaid {
+    found: Vec<Finding>,
+    said: crate::verdict::Said,
+    case_tests: Option<Vec<CaseTest>>,
 }
 
 /// The [`LEAN`] session's answer as [`findings`], each with its `kind` (a
@@ -612,16 +751,24 @@ fn lean_schema() -> Value {
 /// `raised_as`), and its decision ([`crate::verdict::said`]), or why it is
 /// none: without either, or a finding without a known kind, it never reads
 /// as no findings, or as yes or no.
-fn lean_said(output: Value) -> Result<(Vec<Finding>, crate::verdict::Said), String> {
+fn lean_said(output: Value) -> Result<LeanSaid, String> {
     let Value::Object(mut said) = output else {
         return Err("not a lean answer: not an object".into());
     };
     let mut items = said.remove("findings").unwrap_or_default();
+    let case_tests = said.remove("case_tests").map(serde_json::from_value);
+    let case_tests = case_tests.transpose();
+    let case_tests = case_tests.map_err(|e| format!("not a lean answer: case_tests: {e}"))?;
     let mut kinds = Vec::new();
     for item in items.as_array_mut().into_iter().flatten() {
         let kind = item.as_object_mut().and_then(|i| i.remove("kind"));
         match kind.as_ref().and_then(Value::as_str) {
-            Some(k) if KINDS.contains(&k) => kinds.push(k.to_string()),
+            Some(k) if KINDS.contains(&k) => {
+                if k != "test" {
+                    item.as_object_mut().and_then(|i| i.remove("breaks"));
+                }
+                kinds.push(k.to_string());
+            }
             _ => {
                 return Err(format!(
                     "not a lean answer: a finding's kind is not one of {KINDS:?}"
@@ -642,7 +789,11 @@ fn lean_said(output: Value) -> Result<(Vec<Finding>, crate::verdict::Said), Stri
         }
         f.rest.insert("kind".into(), json!(kind));
     }
-    Ok((found, crate::verdict::said(Value::Object(said))?))
+    Ok(LeanSaid {
+        found,
+        said: crate::verdict::said(Value::Object(said))?,
+        case_tests,
+    })
 }
 
 #[derive(Deserialize)]
@@ -661,6 +812,8 @@ struct Item {
     line: Option<u64>,
     #[serde(default)]
     yes_is_bug: bool,
+    #[serde(default)]
+    breaks: Option<Breaks>,
 }
 
 /// A lens's answer as findings, or why it is none: anything but the
@@ -689,6 +842,12 @@ pub fn findings(lens: &str, output: Value) -> Result<Vec<Finding>, String> {
         if severity == "question" && f.yes_is_bug {
             severity = "risk".into();
             rest.insert("raised_as".into(), json!("question"));
+        }
+        if let Some(breaks) = f.breaks {
+            let raised_as = std::mem::replace(&mut severity, "improvement".into());
+            rest.insert("raised_as".into(), json!(raised_as));
+            rest.insert("kind".into(), json!("test"));
+            rest.insert("breaks".into(), json!(breaks));
         }
         out.push(Finding {
             finding_key: key,
@@ -784,6 +943,7 @@ pub struct Review {
     pub diff_cut: bool,
     /// What a [`recheck`] raised on its fix.
     pub raised: Vec<Finding>,
+    pub case_tests: Option<Vec<CaseTest>>,
 }
 
 impl Review {
@@ -812,14 +972,14 @@ pub fn run(
         false => "",
     };
     let change = change + owner + QUESTIONS;
-    let (schema, lean_schema, cost_schema) = (schema(), lean_schema(), backend::schema());
-    let said = std::sync::OnceLock::new();
+    let (schema, lean_schema, cost_schema) = (schema(), lean_schema(facts), backend::schema());
+    let (said, case_tests) = (OnceLock::new(), OnceLock::new());
     let mut lenses: Vec<Lens> = std::thread::scope(|s| {
         let threads: Vec<_> = planned
             .iter()
             .map(|p| {
                 let asks = match p.lens {
-                    LEAN => over_cap(facts) + &test_bar(facts) + &facts.cases,
+                    LEAN => over_cap(facts) + &test_bar(facts) + &claims(facts) + &facts.cases,
                     _ => String::new(),
                 };
                 let prompt = prompt(p, &facts.goal, &facts.smoke, &(change.clone() + &asks));
@@ -829,13 +989,14 @@ pub fn run(
                     _ if costs => &cost_schema,
                     _ => &schema,
                 };
-                let said = &said;
+                let (said, case_tests) = (&said, &case_tests);
                 s.spawn(move || {
                     let mut cost = None;
                     let parse = |out| match p.lens {
-                        LEAN => lean_said(out).map(|(found, s)| {
-                            let _ = said.set(s);
-                            found
+                        LEAN => lean_said(out).map(|lean| {
+                            let _ = said.set(lean.said);
+                            let _ = case_tests.set(lean.case_tests);
+                            lean.found
                         }),
                         _ if costs => backend::said(p.lens, out).map(|(found, c)| {
                             cost = Some(c);
@@ -878,6 +1039,7 @@ pub fn run(
         diff_bytes: facts.since.as_ref().map_or(&facts.diff, |s| &s.diff).len(),
         diff_cut,
         raised: Vec::new(),
+        case_tests: case_tests.into_inner().flatten(),
     })
 }
 
@@ -1175,7 +1337,7 @@ pub fn recheck(
     verdicts.extend((!proofs.is_empty()).then_some("disproved"));
     let mut schema = crate::verdict::schema();
     if raises {
-        let mut found = self::schema()["properties"]["findings"].clone();
+        let mut found = found_schema(facts);
         found["items"]["properties"]["severity"]["enum"] = json!(RAISED);
         found["items"]["properties"]["yes_is_bug"]["enum"] = json!([false]);
         schema["properties"]["findings"] = found;
@@ -1206,8 +1368,8 @@ pub fn recheck(
             let items = json!({"findings": out.remove("findings")});
             found = self::findings("recheck", items)?;
         }
-        for f in &mut found {
-            if !RAISED.contains(&f.severity.as_str()) {
+        for f in &found {
+            if !RAISED.contains(&f.severity.as_str()) && !f.rest.contains_key("breaks") {
                 return Err(format!(
                     "not a recheck answer: a finding is {:?}",
                     f.severity
@@ -1255,6 +1417,7 @@ pub fn recheck(
         diff_bytes: facts.since.as_ref().map_or(&facts.diff, |s| &s.diff).len(),
         diff_cut,
         raised: raised.into_inner().unwrap_or_default(),
+        case_tests: None,
     };
     Ok((review, v))
 }
@@ -1270,7 +1433,9 @@ fn outside_fix(found: &mut [Finding], facts: &Facts, own_lines: bool) {
     for f in found {
         let at = f.path.clone().zip(f.rest["line"].as_u64());
         let quiet = NON_BLOCKING_SEVERITIES.contains(&f.severity.as_str());
-        if !quiet && !at.is_some_and(|at| fix.contains(&at)) {
+        // The harness ran it on the base too: the change did it, wherever the test is.
+        let proven = f.rest.contains_key("proven");
+        if !quiet && !proven && !at.is_some_and(|at| fix.contains(&at)) {
             let own = std::mem::replace(&mut f.severity, "question".into());
             f.rest.entry("raised_as").or_insert(json!(own));
             f.rest.insert("outside_fix".into(), json!(true));
@@ -1554,7 +1719,11 @@ pub fn cases(
                      must survive, each with `how` it is shown and `shown`, what the harness saw \
                      on this commit: `test` (a kept test), `run` (a smoke on this commit printed \
                      `case <id>`), `hand` (only a person can check it; `why` says so) or \
-                     `missing` (a run case no smoke printed).\n\n{}",
+                     `missing` (a run case no smoke printed).{}\n\n{}",
+                    match shown.iter().any(|c| c["how"] == "test") {
+                        true => format!(" {ASKS_CASE_TESTS}"),
+                        false => String::new(),
+                    },
                     fenced("jsonl", &lines)
                 ),
             }
@@ -2255,6 +2424,14 @@ pub fn record(
             bars += " Rule on the findings below alone and raise none. \
                      A finding whose fix breaks something else is `open`, with what it breaks as \
                      the why, and the decision is `no`.\n";
+        } else if facts.rerun.is_some() {
+            bars += &claims(facts);
+            bars += "\nSuch a test is the one thing on tests you raise here, and only one the fix \
+                     adds or makes unable to fail.\n";
+        }
+        if answers.iter().any(|f| f.body.starts_with("Proven: ")) {
+            bars += "\nA finding below that starts with `Proven:` is `fixed` only when its test is \
+                     gone, or would now fail with the edit it shows.\n";
         }
         let unchanged = facts.since.as_ref().is_some_and(|s| s.diff.is_empty());
         let extras = match raises && !unchanged {
@@ -2288,6 +2465,7 @@ pub fn record(
             input.fields.insert(NO_STANDS.into(), json!(true));
         }
         if v.outcome.is_ok() {
+            settle(plan, &mut input, &mut review);
             let on = (dir, facts, store);
             if let Err(r) = checked(
                 ledger,
@@ -2321,6 +2499,7 @@ pub fn record(
     });
     let mut review = review?;
     review.skipped.extend(plan.not_needed.iter().cloned());
+    settle(plan, &mut input, &mut review);
     let on = (dir, facts, store);
     if let Err(r) = checked(
         ledger,
@@ -2446,6 +2625,9 @@ pub fn finish(
     if let Some(said) = &review.said {
         let said = Map::from_iter(crate::verdict::said_fields(said));
         input.fields.insert("verdict".into(), Value::Object(said));
+    }
+    if let Some(tests) = &review.case_tests {
+        input.fields.insert("case_tests".into(), json!(tests));
     }
     if let Some(since) = &facts.since {
         let last = json!(since.last);
@@ -2612,6 +2794,7 @@ transition = [{ id = "handoff", routes = ["code_pr"], to = "done", requires = ["
             since: None,
             cases: String::new(),
             test_bar: None,
+            rerun: None,
             stack: None,
             notes: None,
             max_nits: None,
@@ -2919,7 +3102,7 @@ transition = [{ id = "handoff", routes = ["code_pr"], to = "done", requires = ["
             with("question", "q", "test"),
             with("risk", "b", "behaviour"),
         ]));
-        let (found, _) = lean_said(said).unwrap();
+        let found = lean_said(said).unwrap().found;
         let got: Vec<_> = found
             .iter()
             .map(|f| {
@@ -2953,7 +3136,7 @@ transition = [{ id = "handoff", routes = ["code_pr"], to = "done", requires = ["
         assert!(lean_said(json!({"findings": []})).is_err());
         let yes = json!({"findings": [], "decision": "yes", "why": "w", "proven": [],
             "not_proven": []});
-        let (found, said) = lean_said(yes).unwrap();
+        let LeanSaid { found, said, .. } = lean_said(yes).unwrap();
         assert!(found.is_empty() && said.decision == "yes");
         let p = crate::pipeline::current();
         let mut plan = plan(p).unwrap();

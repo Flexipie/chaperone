@@ -28,6 +28,7 @@ fn facts() -> Facts {
         since: None,
         cases: String::new(),
         test_bar: None,
+        rerun: None,
         stack: None,
         notes: None,
         max_nits: None,

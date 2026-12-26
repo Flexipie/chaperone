@@ -297,6 +297,7 @@ pub(crate) fn facts(
         since: None,
         cases: String::new(),
         test_bar: found.and_then(|f| f.test_bar),
+        rerun: None,
         stack: None,
     })
 }

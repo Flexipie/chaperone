@@ -12,7 +12,7 @@ use sha2::{Digest, Sha256};
 use crate::checks::{NOTE_CHARS, Recorded, RunInput};
 use crate::ledger::{Actor, Checked, Evidence, Ledger, LedgerError, Payload};
 use crate::pipeline::{Fact, canonical_string};
-use crate::review::cut;
+use crate::review::{CaseTest, cut};
 use crate::verdict;
 use crate::work::BRIEF_ITEMS;
 
@@ -28,7 +28,8 @@ pub const SEND_BACKS: &str = "send_backs";
 /// smoke claim on `head` whose `--run` exited 0, its output after the last
 /// line naming its own argv, so the script's text stored before it never
 /// shows a case. An evidence file the store cannot read is an error, never
-/// "no line".
+/// "no line". A `test` case has the `test` the newest review that was asked
+/// named for it, null for none; no such key where no review was asked.
 pub fn shown(
     ledger: &Ledger,
     store: &Evidence,
@@ -57,6 +58,7 @@ pub fn shown(
         },
         false => String::new(),
     };
+    let tests = named_tests(ledger, work)?;
     Ok(cases
         .into_iter()
         .map(|mut c| {
@@ -65,10 +67,33 @@ pub fn shown(
                 "run" if !names(&out, id) => "missing",
                 how => how,
             };
+            let asked = tests.as_ref().filter(|_| shown == "test");
+            let test = asked.map(|tests| {
+                let named = tests.iter().find(|t| t.id.trim().eq_ignore_ascii_case(id));
+                let test = named.and_then(|t| t.test.as_deref());
+                json!(test.filter(|t| !t.trim().is_empty()))
+            });
             c["shown"] = json!(shown);
+            if let Some(test) = test {
+                c["test"] = test;
+            }
             c
         })
         .collect())
+}
+
+fn named_tests(ledger: &Ledger, work: i64) -> Result<Option<Vec<CaseTest>>, LedgerError> {
+    let sql = "SELECT payload_json->'$.case_tests' FROM events
+                WHERE lane_id = ?1 AND kind = 'check.finished'
+                  AND payload_json->>'$.check' = 'review'
+                  AND payload_json->>'$.producer.kind' = 'harness'
+                  AND payload_json->>'$.complete' = 1
+                  AND payload_json->>'$.case_tests' IS NOT NULL
+                ORDER BY id DESC LIMIT 1";
+    let named = ledger.conn().query_row(sql, [work], |r| r.get(0));
+    let named: Option<String> = named.optional()?;
+    let named = named.map(|n| serde_json::from_str(&n).map_err(io::Error::other));
+    Ok(named.transpose()?)
 }
 
 /// The smoke output on lane `work`'s commit `head` that can show a case.
@@ -164,6 +189,9 @@ pub fn record(
             (Some("missing"), _) => {
                 missing = true;
                 to_owner.push(format!("{id} (run): no case line in the smoke"));
+            }
+            (Some("test"), _) if c.get("test") == Some(&Value::Null) => {
+                to_owner.push(format!("{id} (test): no test shows it"));
             }
             _ => {}
         }
