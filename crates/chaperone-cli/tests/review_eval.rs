@@ -355,11 +355,7 @@ fn an_entry_body_is_fenced_owner_text() {
 
 #[test]
 fn an_extra_reviewer_is_scored_beside_the_main_review() {
-    let boxes = Command::new("bwrap")
-        .args(["--unshare-all", "--ro-bind", "/", "/", "true"])
-        .output()
-        .is_ok_and(|out| out.status.success());
-    if !boxes {
+    if !common::boxes() {
         return;
     }
     let dir = tempfile::tempdir().unwrap();

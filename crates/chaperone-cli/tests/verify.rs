@@ -11,6 +11,7 @@ use std::process::{Command, Stdio};
 
 use chaperone_core::ledger::lock_lane;
 use chaperone_core::review;
+use common::boxes;
 use common::git_with as git;
 use serde_json::{Value, json};
 
@@ -4577,14 +4578,6 @@ fn a_standing_no_stays_through_a_required_rerun() {
     assert_eq!(newest(&lane, "merge_verdict")["decision"], "no", "{out}");
 }
 
-/// With no working `bwrap` (macOS, some CI runners) none is started.
-fn boxes() -> bool {
-    let bwrap = Command::new("bwrap")
-        .args(["--unshare-all", "--ro-bind", "/", "/", "true"])
-        .output();
-    bwrap.is_ok_and(|out| out.status.success())
-}
-
 fn extra_tools(lane: &Lane) -> String {
     let home = lane.dir.path().join("home");
     let agy = ".gemini/antigravity-cli/antigravity-oauth-token-unified";
@@ -5073,6 +5066,80 @@ fn on_a_recheck_an_extra_reviewer_sees_the_fix_and_blocks_only_on_its_lines() {
             (&json!(severity), &json!(n == 1))
         );
         r = titled(&lane, "r");
+    }
+}
+
+/// What a recheck's second reviewer finds again, by what became of the first finding.
+#[test]
+fn a_finding_raised_again_is_new_only_when_the_first_was_fixed() {
+    if !boxes() {
+        return;
+    }
+    let (real, again) = (extra_key("agy", "real"), extra_key("agy", "again"));
+    let new = extra_key("agy", "new");
+    for (case, ruled, beside, stored, stops) in [
+        ("waived-again", "", false, vec![], false),
+        ("new-beside-waived", "", true, vec!["new"], true),
+        ("open-again", "open", false, vec![], true),
+        ("fixed-in-this-run", "fixed", false, vec!["again"], true),
+        ("fixed-came-back", "fixed", false, vec!["again"], true),
+    ] {
+        let no = lean("no", risk("r"), json!([]));
+        let first = checking(no.clone(), &[(&*real, "verified", None)]);
+        let (lane, home) = extra_lane(&first, "");
+        finds(&lane, "agy", &[("risk", "real")]);
+        verify_agy(&lane, &home);
+        let asked = &lane.prompts(CHECKS)[0];
+        assert!(!asked.contains("earlier review findings"), "no-earlier");
+        let (r, f) = (titled(&lane, "r"), titled(&lane, "real"));
+        assert_eq!(f["blocks"], true, "no-earlier");
+
+        let mut rulings = vec![(&r, "fixed"), (&f, ruled)];
+        if ruled.is_empty() {
+            waive(&lane, &f, "accepted");
+            rulings.pop();
+        }
+        if case == "fixed-came-back" {
+            commit_lib(&lane, "one\n");
+            lane.smoke();
+            recheck_raising(&lane, &no, &[(&r, "open"), (&f, "fixed")], json!([]), "no");
+            finds(&lane, "agy", &[]);
+            verify_agy(&lane, &home);
+            assert_eq!(titled(&lane, "real")["status"], "fixed");
+            rulings.pop();
+        }
+        commit_lib(&lane, "two\n");
+        lane.smoke();
+        let first = key(&f);
+        let mut said = vec![(&*again, "verified", Some(&*first))];
+        let mut found = vec![("risk", "again")];
+        if beside {
+            said.push((&*new, "verified", None));
+            found.push(("risk", "new"));
+        }
+        recheck_raising(&lane, &checking(no, &said), &rulings, json!([]), "yes");
+        finds(&lane, "agy", &found);
+        let out = verify_agy(&lane, &home);
+
+        let review = lane.review();
+        let titles = review["findings"].as_array().unwrap().iter();
+        let titles: Vec<_> = titles.map(|f| f["title"].as_str().unwrap()).collect();
+        assert_eq!(titles, stored, "{case}: {review}");
+        assert_eq!(out["stopped"]["check"] == "review", stops, "{case}: {out}");
+        let row = &review["extra"][0]["findings"][0];
+        let (status, same) = match case {
+            "waived-again" | "new-beside-waived" => ("dropped", json!(first)),
+            "open-again" => ("confirmed", json!(first)),
+            _ => ("confirmed", Value::Null),
+        };
+        assert_eq!(
+            (&row["status"], &row["same_as"]),
+            (&json!(status), &same),
+            "{case}"
+        );
+        let asked = lane.prompts(CHECKS);
+        let shown = asked[asked.len() - 1].contains(&format!("\"key\":\"{first}\""));
+        assert!(shown, "{case}: {}", asked[asked.len() - 1]);
     }
 }
 

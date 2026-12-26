@@ -371,6 +371,11 @@ key; else null. Rule on it all the same.
 `why` is one or two sentences that cite the file and line. Rule once on each key. Leave out only \
 one you cannot decide. Severity, style and the work a fix takes are no reasons.";
 
+const REPEATS: &str = "\n`same_as` may name one of these too, by its `key`, when a finding is that \
+same failure at the same place. It is null when this commit makes a settled one new, and for a bug \
+that is only like it or near it.\n";
+
+#[allow(clippy::too_many_arguments)]
 pub fn confirm(
     plan: &Plan<'_>,
     claude: &Agent,
@@ -378,6 +383,7 @@ pub fn confirm(
     facts: &Facts,
     rows: &mut [Value],
     review: &mut Review,
+    earlier: &[Finding],
     store: &Evidence,
 ) -> io::Result<Option<Lens<Vec<Ruling>>>> {
     let rank = |f: &Value| SEVERITIES.iter().position(|s| f["severity"] == *s);
@@ -408,8 +414,12 @@ pub fn confirm(
         };
         review::fenced("jsonl", &found.iter().map(line).collect::<String>())
     };
+    let known = match earlier {
+        [] => String::new(),
+        _ => review::earlier_section(earlier) + REPEATS,
+    };
     let shown = format!(
-        "{}\n## The main review's findings\n\n{}\n## To rule on\n\n{}",
+        "{}{known}\n## The main review's findings\n\n{}\n## To rule on\n\n{}",
         review::lens_change(facts).0,
         lines(&standing),
         lines(&offered)
@@ -435,6 +445,7 @@ pub fn confirm(
         .iter()
         .chain(&offered)
         .map(|f| json!(key(f)))
+        .chain(earlier.iter().map(|f| json!(f.finding_key)))
         .collect();
     let others = [others, vec![Value::Null]].concat();
     let schema = json!({
@@ -466,6 +477,7 @@ pub fn confirm(
         }
         Ok(rulings)
     })?;
+    let repeats = store_confirmed(&checked, &offered, &standing, earlier, review)?;
     for r in checked.outcome.iter().flatten() {
         let found = rows
             .iter_mut()
@@ -473,20 +485,30 @@ pub fn confirm(
         let Some(f) = found.flatten().find(|f| f["finding_key"] == r.key) else {
             continue;
         };
-        let holds = r.verdict == "verified";
+        let mut holds = r.verdict == "verified";
+        let mut why = r.why.clone();
+        if let Some(first) = repeats.get(&r.key) {
+            f["same_as"] = json!(first.finding_key);
+            if review::settled(first) {
+                holds = false;
+                why = format!("{} before: {why}", review::status(first));
+            }
+        }
         f["status"] = json!(if holds { "confirmed" } else { "dropped" });
-        f["reason"] = json!(review::cut(&r.why, BODY_CHARS));
+        f["reason"] = json!(review::cut(&why, BODY_CHARS));
     }
-    store_confirmed(&checked, &offered, &standing, review)?;
     Ok(Some(checked))
 }
 
-fn store_confirmed(
+/// The confirmed findings an `earlier` one already answers for are not stored but returned, by key.
+fn store_confirmed<'a>(
     checked: &Lens<Vec<Ruling>>,
     offered: &[Value],
     standing: &[Value],
+    earlier: &'a [Finding],
     review: &mut Review,
-) -> io::Result<()> {
+) -> io::Result<BTreeMap<String, &'a Finding>> {
+    let mut repeats = BTreeMap::new();
     let key = |f: &Value| f["finding_key"].as_str().unwrap_or_default().to_string();
     let mut stored_as: BTreeMap<String, String> =
         standing.iter().map(|f| (key(f), key(f))).collect();
@@ -509,6 +531,12 @@ fn store_confirmed(
         let Some(f) = offered.iter().find(|f| f["finding_key"] == r.key) else {
             continue;
         };
+        let root = root(&r.key);
+        let first = earlier.iter().find(|f| f.finding_key == root);
+        if let Some(first) = first.filter(|f| review::settled(f) || review::blocks(f)) {
+            repeats.insert(r.key.clone(), first);
+            continue;
+        }
         let mut f: Finding = serde_json::from_value(f.clone()).map_err(io::Error::other)?;
         let by = f.rest.remove("found_by").unwrap_or_default();
         // #706: a confirmed question is a risk.
@@ -516,7 +544,7 @@ fn store_confirmed(
             f.severity = "risk".into();
             f.rest.insert("raised_as".into(), json!("question"));
         }
-        let to = stored_as.entry(root(&r.key)).or_insert(r.key.clone());
+        let to = stored_as.entry(root).or_insert(r.key.clone());
         let own = review
             .lenses
             .iter_mut()
@@ -539,7 +567,7 @@ fn store_confirmed(
         f.rest.insert("found_by".into(), json!([by]));
         review.raised.push(f);
     }
-    Ok(())
+    Ok(repeats)
 }
 
 fn late(limit: Duration) -> String {
@@ -568,4 +596,18 @@ fn agy_answer(out: &str) -> Result<(String, Value), String> {
     }
     let text = result["response"].as_str().unwrap_or_default();
     Ok((text.to_string(), result["usage"].clone()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_model_and_the_time_limit_change_only_on_purpose() {
+        let agy = TOOLS.iter().find(|t| t.name == "agy").unwrap();
+        let args: Vec<_> = agy.args.split(' ').collect();
+        let model = args.iter().position(|a| *a == "--model").unwrap();
+        assert_eq!(args[model + 1], "gemini-4-neon-high");
+        assert_eq!(LIMIT, Duration::from_secs(1200));
+    }
 }
