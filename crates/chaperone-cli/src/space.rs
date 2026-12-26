@@ -43,7 +43,7 @@ pub fn read(ledger: &Ledger, db: &Path) -> Value {
     })
 }
 
-/// A build that changes a folder while du runs makes du fail, with every size still printed.
+// A build that changes a folder while du runs makes du fail, with every size still printed.
 fn sizes(folders: &[PathBuf], until: Instant) -> Option<Vec<(u64, PathBuf)>> {
     if folders.is_empty() {
         return Some(Vec::new());
