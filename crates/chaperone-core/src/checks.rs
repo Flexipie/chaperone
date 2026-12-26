@@ -187,7 +187,6 @@ pub struct MergedInput {
     pub patch_id: Option<String>,
 }
 
-/// [`Ledger::escape_record`]'s input: a later fix of the merged PR `pr` caused.
 /// `revert` is the revert scan's, never a flag.
 #[derive(Clone, Debug, Default)]
 pub struct EscapeInput {

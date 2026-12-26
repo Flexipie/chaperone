@@ -148,8 +148,6 @@ fn the_scan_records_each_revert_once() {
     assert_eq!(plain["cohort"]["reverts"], Value::Null);
 }
 
-/// A merge already holding a revert recorded by hand, under another fix,
-/// is not recorded again by the scan, and keeps what the hand recorded.
 #[test]
 fn the_scan_leaves_a_revert_recorded_by_hand() {
     let dir = tempfile::tempdir().unwrap();

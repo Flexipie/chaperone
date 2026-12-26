@@ -1457,7 +1457,6 @@ pub struct Merge {
 }
 
 impl Ledger {
-    /// Every `pr.merged` of `lanes`.
     pub fn merges(&self, lanes: &[i64]) -> Result<Vec<Merge>, LedgerError> {
         let mut stmt = self.conn().prepare(
             "SELECT json_extract(e.payload_json, '$.pr'), json_extract(e.payload_json, '$.merge_sha'),
