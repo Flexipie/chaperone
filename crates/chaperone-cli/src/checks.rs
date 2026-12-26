@@ -28,7 +28,7 @@ use chaperone_core::git::{self, ChangedFile};
 use chaperone_core::github;
 use chaperone_core::ledger::{self, Actor, Evidence, Kept, Ledger, LedgerError, Refusal};
 use chaperone_core::merge;
-use chaperone_core::pipeline::{self, Check, Fact, Pipeline};
+use chaperone_core::pipeline::{self, Check, Fact, FactBundle, Pipeline};
 use chaperone_core::plan;
 use chaperone_core::review::{self, Facts, Planned, Since};
 use chaperone_core::risk::{Tier, orchestrates};
@@ -394,18 +394,14 @@ pub fn verify(
         }
         if check == "tests" {
             let facts = ledger.project(work, from.as_deref())?;
-            let no_code = facts.get("commit.changes_code") == &Fact::Bool(false);
-            if facts.get("tests.carried") == &Fact::Bool(true) {
-                let head = from.as_deref().unwrap_or_default();
-                steps.push(json!({"check": "tests", "head": head,
-                    "carried_from": tests_from, "passed": true}));
-                continue;
-            }
-            if facts.get("tests.left_to_ci") == &Fact::Bool(true) {
-                steps.push(json!({"check": "tests", "head": from, "left_to_ci": tests_from}));
-                continue;
-            }
-            if no_code {
+            if !runs_tests(&facts) {
+                if facts.get("tests.carried") == &Fact::Bool(true) {
+                    let head = from.as_deref().unwrap_or_default();
+                    steps.push(json!({"check": "tests", "head": head,
+                        "carried_from": tests_from, "passed": true}));
+                } else if facts.get("tests.left_to_ci") == &Fact::Bool(true) {
+                    steps.push(json!({"check": "tests", "head": from, "left_to_ci": tests_from}));
+                }
                 continue;
             }
         }
@@ -424,11 +420,8 @@ pub fn verify(
         let ran = match check {
             "diff" => run_diff(ledger, db, work, actor),
             "review" => run_review(ledger, db, work, actor, &|| {
-                let due = ledger.project(work, from.as_deref()).is_ok_and(|f| {
-                    f.get("tests.carried") != &Fact::Bool(true)
-                        && f.get("commit.changes_code") != &Fact::Bool(false)
-                });
-                if due {
+                let facts = ledger.project(work, from.as_deref());
+                if facts.is_ok_and(|f| runs_tests(&f)) {
                     beside.set(Some(run_tests(ledger, db, work, actor, "tests")));
                 }
             }),
@@ -586,6 +579,13 @@ pub fn verify(
                "pr_rounds": rounds, "unclosed_questions": ledger.answered_in_chat(work)?,
                "words": ask_words(ledger, work)?, "hand_off": handed}),
     )
+}
+
+fn runs_tests(facts: &FactBundle) -> bool {
+    let is = |fact: &str| facts.get(fact) == &Fact::Bool(true);
+    !is("tests.carried")
+        && !is("tests.left_to_ci")
+        && facts.get("commit.changes_code") != &Fact::Bool(false)
 }
 
 pub(crate) fn ask_words(ledger: &Ledger, work: i64) -> Result<Option<String>, CliError> {

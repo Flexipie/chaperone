@@ -5304,6 +5304,28 @@ fn queue_run_hands_off_a_merge_of_the_base_on_green_ci() {
 }
 
 #[test]
+fn a_first_review_starts_no_tests_left_to_ci() {
+    let lane = claimed_on(clean(), CI);
+    lane.plan("1. do it\n");
+    lane.commit();
+    assert_eq!(
+        lane.run("lane", &["check", "run", "tests", "--work", "1"])
+            .0,
+        0
+    );
+    let before = lane.head();
+    merge_main(&lane, "main.rs");
+    lane.smoke();
+    let home = extra_tools(&lane);
+    finds_after(&lane, "agy", "", &[]);
+    let out = verify_agy(&lane, &home);
+    assert_eq!(out["stopped"], Value::Null, "{out}");
+    assert_eq!(lane.sessions(), 1);
+    assert_eq!(step(&out, "tests")["left_to_ci"], json!(before), "{out}");
+    assert_eq!(lane.events("payload_json->>'check' = 'tests'"), 1);
+}
+
+#[test]
 fn any_other_merge_runs_the_tests_here() {
     let lane = claimed_on(clean(), "");
     lane.plan("1. do it\n");
