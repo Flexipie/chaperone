@@ -862,6 +862,50 @@ fn base_merge_rounds() {
     assert_eq!(cohort["lanes_with_base_merge_round"], 1);
 }
 
+/// A lane's verify rounds are the commits with a tidy; a second pass on one adds none.
+#[test]
+fn verify_rounds_and_tokens_by_pipeline() {
+    let (_dir, path, ledger) = common::ledger();
+    let tidy = |work: i64, head: &str| {
+        let p = json!({"check": "tidy", "outcome": "ran", "head_sha": head,
+            "producer": {"kind": "harness", "bin": "chaperone", "version": "0"}, "open": []});
+        let event = Mutation::Event {
+            kind: EventKind::CheckFinished,
+            lane_id: Some(work),
+            spec_id: None,
+            payload: serde_json::from_value(p).unwrap(),
+        };
+        let now = ledger.now().unwrap();
+        committed(ledger.apply(&actor("h"), None, &now, event).unwrap());
+    };
+    let lanes = [lane(&ledger), lane(&ledger), lane(&ledger)];
+    for (work, heads) in [(lanes[0], &["a", "a", "b", "c"][..]), (lanes[1], &["a"])] {
+        for head in heads {
+            tidy(work, &head.repeat(40));
+        }
+        usage(
+            &ledger,
+            work,
+            &format!("m{work}"),
+            "harness",
+            100,
+            json!({}),
+        );
+    }
+    for (work, id) in lanes.iter().zip(["lean6", "lean7", "lean7"]) {
+        common::restamp(&path, *work, id, None);
+    }
+    let out = stats(&ledger, Cohort::Work(lanes.to_vec()));
+    let of = |i: usize| out["lanes"][i]["verify_rounds"].clone();
+    assert_eq!([of(0), of(1), of(2)], [json!(3), json!(1), Value::Null]);
+    let by = &out["cohort"]["pipelines"];
+    assert_eq!(by["lean6"]["verify_rounds_median"], 3.0);
+    let lean7 = &by["lean7"];
+    let read = (&lean7["lanes"], &lean7["verify_rounds_median"]);
+    assert_eq!(read, (&json!(2), &json!(1.0)));
+    assert_eq!(lean7["tokens_median"]["output"], 3.0);
+}
+
 /// A lane's estimate is held against its first harness diff: past
 /// `OVER_ESTIMATE` times it counts as over; a later bigger diff, or a
 /// lane diffed before it stated one, does not move the figure, and the

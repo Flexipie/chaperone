@@ -432,9 +432,10 @@ pub enum Cmd {
     },
     /// Run every check on a lane's commit, up to the first that stops it
     ///
-    /// First `tidy`: the comments the change adds that should go or
-    /// shrink and the doc lines it made false, until each is fixed or kept
-    /// with a reason (once more after the review, on what is new). Then `check run` diff, smoke (where the base profile declares `[smoke]`
+    /// First `tidy`: it commits its cuts of comments that restate the code,
+    /// and hands the first review the doc lines the change made false (on
+    /// lean6 it stops until the lane has fixed each, or kept it with a
+    /// reason, and runs again after the review). Then `check run` diff, smoke (where the base profile declares `[smoke]`
     /// and no smoke is carried to the commit), review, tests and verdict on
     /// the lane's commit in that order, under one hold of the lane's run lock
     /// (a second run is a conflict, exit 4), stopping at the first step
@@ -880,7 +881,7 @@ pub enum WorkCmd {
         #[arg(long)]
         takeover: bool,
         /// At the first claim, stamp this embedded pipeline, one of `pipeline
-        /// current`'s `claimable` (default lean6)
+        /// current`'s `claimable` (default lean7)
         #[arg(long)]
         pipeline: Option<String>,
         /// At the first claim, the issue's text as JSON {title, body}, at most

@@ -1,4 +1,5 @@
-//! Holds the lane until each tidy item is fixed or kept with a reason (#521).
+//! The comments and docs a change leaves behind. The harness cuts the comments itself (#649), or, on a
+//! pipeline with [`PASSES`], holds the lane until each item is fixed or kept with a reason (#521).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;
@@ -10,6 +11,7 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 use crate::checks::{BODY_CHARS, Recorded, RunInput};
+use crate::comments::only_comments;
 use crate::ledger::{Actor, Checked, Evidence, Ledger, LedgerError, Payload};
 use crate::pipeline::Pipeline;
 use crate::review::{self, Facts, PROMPT_DIFF_BYTES, Planned, TRAILER, cut, fenced};
@@ -21,6 +23,11 @@ const COMMENTS: &str = "tidy_comments";
 const DOCS: &str = "tidy_docs";
 /// What is added after the last pass is the owner's to read.
 pub const PASSES: &str = "tidy_passes";
+
+/// Whether the harness makes the cuts and no item holds the lane.
+pub fn applies(pipeline: &Pipeline) -> bool {
+    !pipeline.limits.contains_key(PASSES)
+}
 
 pub fn plan(pipeline: &Pipeline) -> Result<[Planned<'_>; 2], String> {
     Ok([
@@ -34,6 +41,7 @@ pub struct Past {
     pub passes: i64,
     pub docs_at: Option<String>,
     items: Vec<Item>,
+    cut: Vec<(String, Item)>,
     seen: BTreeSet<String>,
     pub newest: Option<Recorded>,
 }
@@ -61,6 +69,9 @@ pub fn past(ledger: &Ledger, work: i64) -> Result<Past, LedgerError> {
         }
         past.items.extend(listed::<Item>(&payload, "items")?);
         past.seen.extend(listed::<String>(&payload, "seen")?);
+        let commit = made(&payload).unwrap_or_default();
+        let cut = listed::<Item>(&payload, "cut")?.into_iter();
+        past.cut.extend(cut.map(|i| (commit.to_string(), i)));
         past.newest = Some(Recorded {
             event_id,
             work_id: Some(work),
@@ -71,6 +82,11 @@ pub fn past(ledger: &Ledger, work: i64) -> Result<Past, LedgerError> {
         });
     }
     Ok(past)
+}
+
+/// The commit the harness made of the cuts of tidy event `p`.
+pub fn made(p: &Payload) -> Option<&str> {
+    p.rest.get("commit").and_then(Value::as_str)
 }
 
 pub fn listed<T: DeserializeOwned>(p: &Payload, key: &str) -> Result<Vec<T>, LedgerError> {
@@ -106,6 +122,13 @@ pub fn page(ledger: &Ledger, work: i64, head: &str) -> Result<Vec<(Mark, String)
     let mut out = Vec::new();
     let mut fixed = 0;
     let past = past(ledger, work)?;
+    for (commit, i) in &past.cut {
+        for (n, line) in (i.line..).zip(i.was.lines()) {
+            let commit = crate::merge::short(commit);
+            let what = format!("cut by the harness in {commit}: {}:{n}: {line}", i.path);
+            out.push((Mark::Note, what));
+        }
+    }
     if let Some(p) = past.newest.map(|n| n.payload) {
         fixed += p.rest.get("fixed").and_then(Value::as_u64).unwrap_or(0);
         for (key, mark) in [("open", Mark::Bad), ("kept", Mark::Note)] {
@@ -114,6 +137,11 @@ pub fn page(ledger: &Ledger, work: i64, head: &str) -> Result<Vec<(Mark, String)
                     .kept
                     .as_deref()
                     .map_or(String::new(), |k| format!(": {k}"));
+                let mark = match i.kind.as_str() {
+                    _ if !p.rest.contains_key("cut") => mark,
+                    "shorten" => Mark::Note,
+                    _ => Mark::Unchecked,
+                };
                 out.push((
                     mark,
                     format!("{key}: {} {}:{}{why}", i.kind, i.path, i.line),
@@ -136,11 +164,11 @@ pub fn page(ledger: &Ledger, work: i64, head: &str) -> Result<Vec<(Mark, String)
             let docs = "what the last commits made false in the docs was not checked";
             out.push((Mark::Unchecked, docs.into()));
         }
-        let at = p.head_sha.unwrap_or_default();
+        let at = made(&p).or(p.head_sha.as_deref()).unwrap_or_default();
         if at != head || !p.rest.contains_key("open") {
             let after = format!(
                 "checked at {}, not the commits after it",
-                crate::merge::short(&at)
+                crate::merge::short(at)
             );
             out.push((Mark::Unchecked, after));
         }
@@ -414,12 +442,96 @@ fn item(kind: &str, path: &str, (line, end): (u64, u64), text: &str, why: &str) 
     }
 }
 
-fn read(dir: &Path, path: &str) -> Option<String> {
+pub fn read(dir: &Path, path: &str) -> Option<String> {
     let dir = dir.canonicalize().ok()?;
     let at = dir.join(path).canonicalize().ok()?;
     let inside = at.starts_with(&dir) && at.is_file();
     inside.then(|| std::fs::read_to_string(at).ok()).flatten()
 }
+
+/// `text` without those of `cuts` that are whole comment lines, and the ones taken out. One
+/// whose removal changes the code, or could make a formatter join the lines around it, stays.
+pub fn uncommented(path: &str, text: &str, cuts: &[&Item]) -> (String, Vec<Item>) {
+    let mut cuts = cuts.to_vec();
+    cuts.sort_by_key(|i| std::cmp::Reverse(i.line));
+    let (mut text, mut made) = (text.to_string(), Vec::new());
+    for i in cuts {
+        let mut lines: Vec<_> = text.split_inclusive('\n').collect();
+        let (from, to) = (i.line.saturating_sub(1) as usize, i.end as usize);
+        if from >= to || to > lines.len() {
+            continue;
+        }
+        let last = to == lines.len();
+        let above = from.checked_sub(1).map_or("", |n| lines[n].trim());
+        let below = lines.get(to).map_or("", |l| l.trim());
+        let opens = above.ends_with(['{', '(', '[']);
+        let closes = below.starts_with(['}', ')', ']']);
+        let joins = ["=> {", "| {", "(", "["].iter().any(|e| above.ends_with(e));
+        if joins || opens && closes || below.starts_with('.') {
+            continue;
+        }
+        let blank = if !last && below.is_empty() && (above.is_empty() || opens) {
+            from..to + 1
+        } else if from > 0 && above.is_empty() && (last || closes) {
+            from - 1..to
+        } else {
+            from..to
+        };
+        lines.drain(blank);
+        let left = lines.concat();
+        if only_comments(path, &text, &left) {
+            text = left;
+            made.push(i.clone());
+        }
+    }
+    (text, made)
+}
+
+/// The first review's section on what tidy listed and nobody settled, `dir` its checkout.
+pub fn doubts(ledger: &Ledger, work: i64, dir: &Path) -> Result<String, LedgerError> {
+    let newest = past(ledger, work)?.newest.map(|n| n.payload);
+    let Some(p) = newest.filter(|p| p.rest.contains_key("cut")) else {
+        return Ok(String::new());
+    };
+    let mut rows = String::new();
+    for i in listed::<Item>(&p, "open")? {
+        let text = read(dir, &i.path).unwrap_or_default();
+        if i.kind != "shorten" && copies(&text, &i.was) > 0 {
+            let line = quoted(&text, &i.was, i.line);
+            let row = json!({"kind": i.kind, "path": i.path, "line": line, "text": i.was,
+                "why": i.why, "now": i.text});
+            rows += &format!("{row}\n");
+        }
+    }
+    if rows.is_empty() {
+        return Ok(rows);
+    }
+    Ok(format!(
+        "\n## Lines a quick check doubts\n\nA smaller check read this change before you. Each `stale` \
+         line below it takes for one the change made false (`now` is what it says is true), each `cut` \
+         one for a comment that only restates the code. It is often wrong: read each line, raise the ones \
+         that hold as findings of your own (`rule` for a doc, `comment` for a comment), and leave out the \
+         rest.\n\n{}",
+        fenced("jsonl", &rows)
+    ))
+}
+
+/// The comments of the change no pass has ruled on.
+pub fn unread(facts: &Facts, past: &Past) -> Vec<Block> {
+    let diff = review::without(&facts.diff, &facts.skipped);
+    let given: BTreeSet<_> = past
+        .items
+        .iter()
+        .map(|i| words(&i.text))
+        .filter(|w| !w.is_empty())
+        .collect();
+    let mut blocks = blocks(review::whole_lines(&diff, PROMPT_DIFF_BYTES));
+    blocks.retain(|b| !past.seen.contains(&digest(b)) && !given.contains(&words(&b.text)));
+    blocks
+}
+
+/// Commits the cuts given that hold: the commit and those it made. None left the lane as it was.
+pub type Apply<'a> = dyn Fn(&[Item]) -> Option<(String, Vec<Item>)> + 'a;
 
 pub struct Change<'a> {
     pub dir: &'a Path,
@@ -428,6 +540,8 @@ pub struct Change<'a> {
     pub unread: Option<&'a str>,
     /// The lane's `Tidy-kept` trailers, newest first.
     pub kept: &'a [String],
+    /// None where the lane makes the cuts.
+    pub apply: Option<&'a Apply<'a>>,
 }
 
 /// `ran`, or `skipped` with `reason` `no_answer` when a session gave none.
@@ -445,14 +559,11 @@ pub fn record(
     let Change { dir, facts, .. } = *on;
     let diff = review::without(&facts.diff, &facts.skipped);
     let shown = review::whole_lines(&diff, PROMPT_DIFF_BYTES);
-    let given: BTreeSet<_> = past
-        .items
+    let mut blocks = unread(facts, &past);
+    let added = blocks
         .iter()
-        .map(|i| words(&i.text))
-        .filter(|w| !w.is_empty())
-        .collect();
-    let mut blocks = blocks(shown);
-    blocks.retain(|b| !past.seen.contains(&digest(b)) && !given.contains(&words(&b.text)));
+        .filter(|b| b.text.lines().all(|l| l.starts_with('+')));
+    let added: BTreeSet<_> = added.map(|b| (b.path.clone(), b.line)).collect();
     let paths: BTreeSet<_> = blocks.iter().map(|b| b.path.as_str()).collect();
     let others = facts.files.iter().map(|f| f.path.clone());
     let others: Vec<_> = others.filter(|p| !paths.contains(p.as_str())).collect();
@@ -544,6 +655,11 @@ pub fn record(
         let told = |p: &Item| p.path == i.path && p.was == i.was;
         !i.was.is_empty() && !past.items.iter().any(told)
     });
+    let ours = |i: &&Item| i.kind == "cut" && added.contains(&(i.path.clone(), i.line));
+    let cuts: Vec<_> = items.iter().filter(ours).cloned().collect();
+    let applied = on.apply.filter(|_| !cuts.is_empty());
+    let (commit, done) = applied.and_then(|apply| apply(&cuts)).unzip();
+    let done: Vec<Item> = done.unwrap_or_default();
     let (mut open, mut kept, mut fixed) = (Vec::new(), Vec::new(), 0);
     let reason = |i: &Item| {
         let since = whys(on.kept, i).count().saturating_sub(i.trailers);
@@ -551,7 +667,8 @@ pub fn record(
         let why = since.find(|w| !w.is_empty() && !defers(w));
         why.map(String::from)
     };
-    let every = past.items.iter().chain(&items);
+    let gone = |i: &&Item| done.contains(i) || past.cut.iter().any(|(_, c)| c == *i);
+    let every = past.items.iter().chain(&items).filter(|i| !gone(i));
     let mut every: Vec<_> = every.map(|i| (i, reason(i))).collect();
     // Items with a reason sort last: a gone copy settles one without first.
     every.sort_by_key(|(_, why)| why.is_some());
@@ -588,6 +705,12 @@ pub fn record(
         ("sessions".into(), json!(rows)),
         ("diff_cut".into(), json!(shown.len() < diff.len())),
     ]);
+    if on.apply.is_some() {
+        input.fields.insert("cut".into(), json!(done));
+    }
+    if let Some(commit) = commit {
+        input.fields.insert("commit".into(), json!(commit));
+    }
     if !ran {
         input.fields.insert("reason".into(), json!("no_answer"));
     }
@@ -691,6 +814,53 @@ mod tests {
         assert_eq!(quoted(text, "the rule", 5), 5);
         assert_eq!(quoted(text, "not there", 4), 4);
         assert_eq!(quoted(text, "", 4), 4);
+    }
+
+    #[test]
+    fn only_whole_comment_lines_are_cut() {
+        let cut = |path: &str, text: &str, at: &[(u64, u64)]| {
+            let items: Vec<_> = at.iter().map(|at| item("cut", path, *at, "", "")).collect();
+            uncommented(path, text, &items.iter().collect::<Vec<_>>()).0
+        };
+        for (path, text, at, left) in [
+            ("a.rs", "a();\n// x\n// y\nb();\n", (2, 3), "a();\nb();\n"),
+            ("a.rs", "a();\n\n// x\n\nb();\n", (3, 3), "a();\n\nb();\n"),
+            (
+                "a.rs",
+                "f() {\n    // x\n\n    b();\n}\n",
+                (2, 2),
+                "f() {\n    b();\n}\n",
+            ),
+            ("a.rs", "a();\n\n// x\n}\n", (3, 3), "a();\n}\n"),
+            (
+                "a.py",
+                "x = 1\r\n# x\r\ny = 2\r\n",
+                (2, 2),
+                "x = 1\r\ny = 2\r\n",
+            ),
+        ] {
+            assert_eq!(cut(path, text, &[at]), left, "{text}");
+        }
+        for (path, text) in [
+            ("a.rs", "a();\nb(); // x\nc();\n"),
+            ("a.rs", "a();\n/// x\nfn b() {}\n"),
+            ("a.rs", "a();\n// SAFETY: x\nb();\n"),
+            ("a.py", "a()\n# pylint: disable=x\nb()\n"),
+            ("a.ts", "a();\n/// <reference types=\"x\" />\nb();\n"),
+            ("a.sh", "a\n# x\nb\n"),
+            ("a.rs", "s = \"\n// x\n\";\n"),
+            ("a.rs", "f() {\n// x\n}\n"),
+            ("a.rs", "A => {\n// x\nb()\n}\n"),
+            ("a.rs", "a\n// x\n.b();\n"),
+        ] {
+            assert_eq!(cut(path, text, &[(2, 2)]), text);
+        }
+        let both = cut(
+            "a.rs",
+            "// x\na();\nb(); // y\n// z\nc();\n",
+            &[(1, 1), (3, 3), (4, 4)],
+        );
+        assert_eq!(both, "a();\nb(); // y\nc();\n");
     }
 
     #[test]

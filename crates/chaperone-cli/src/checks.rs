@@ -523,7 +523,7 @@ pub fn verify(
             stopped = json!({"check": check, "why": why, "nits": nits});
             break;
         }
-        if check == "review" {
+        if check == "review" && !tidy::applies(pipeline) {
             let (row, stop) = tidy_step(ledger, db, work, actor, true)?;
             steps.extend(row);
             stopped = stop;
@@ -591,13 +591,17 @@ fn tidy_step(
     let p = &recorded["payload"];
     let head = p["head_sha"].as_str().unwrap_or_default();
     let open = p["open"].as_array().map_or(0, Vec::len);
-    let mut row = step_row(tidy::CHECK, head, &recorded, open == 0);
+    let holds = open > 0 && p["cut"].is_null();
+    let mut row = step_row(tidy::CHECK, head, &recorded, !holds);
     row["elapsed_ms"] = p["elapsed_ms"].clone();
+    if let Some(commit) = p.get("commit") {
+        row["commit"] = commit.clone();
+    }
     let silent = no_answer(p);
     if !silent.is_empty() {
         row["no_answer"] = json!(silent);
     }
-    if open == 0 {
+    if !holds {
         return Ok((Some(row), Value::Null));
     }
     let why = format!(
@@ -610,7 +614,7 @@ fn tidy_step(
     Ok((Some(row), stopped))
 }
 
-/// A step on the same commit replays its newest pass.
+/// A step on the same commit, or on the one the harness made of it, replays its newest pass.
 fn run_tidy(
     ledger: &Ledger,
     db: &Path,
@@ -628,7 +632,8 @@ fn run_tidy(
     } = start_run(ledger, work, tidy::CHECK)?;
     let past = tidy::past(ledger, work)?;
     let here = past.newest.clone().filter(|n| {
-        n.payload.head_sha.as_deref() == Some(&input.head) && n.payload.rest.contains_key("open")
+        let on = [n.payload.head_sha.as_deref(), tidy::made(&n.payload)];
+        on.contains(&Some(&input.head)) && n.payload.rest.contains_key("open")
     });
     if let Some(here) = &here {
         let left = |key: &str| {
@@ -650,16 +655,23 @@ fn run_tidy(
     let rules = comment_rules(&checkout.dir, &facts.base)?;
     let unread = unread_by_docs(&checkout.dir, past.docs_at.as_deref(), &facts)?;
     let kept = trailers(&wt, &facts.base, &input.head, KEPT)?;
-    let runs = second || past.passes == 0;
+    let applies = tidy::applies(pipeline);
+    let runs = match applies {
+        true => unread.is_some() || !tidy::unread(&facts, &past).is_empty(),
+        false => second || past.passes == 0,
+    };
     let started = runs
         .then(|| claude(Some((ledger, db)), &planned))
         .transpose()?;
+    let judged = input.head.clone();
+    let apply = |cuts: &[tidy::Item]| commit_cuts(&wt, &item, &judged, cuts);
     let on = tidy::Change {
         dir: &checkout.dir,
         facts: &facts,
         rules: &rules,
         unread: unread.as_deref(),
         kept: &kept,
+        apply: applies.then_some(&apply),
     };
     let store = Evidence::beside(db);
     let recorded = tidy::record(
@@ -674,7 +686,107 @@ fn run_tidy(
     );
     let recorded = recorded??;
     ledger.stop_used_up(actor, &recorded)??;
+    if let Some(commit) = tidy::made(&recorded.payload) {
+        keep_skip(ledger, work, &judged, commit, actor)?;
+    }
     Ok(Some(recorded))
+}
+
+/// A smoke skip stands for its own commit only, so one that stands on `judged` is recorded on the
+/// harness's `commit` of comment cuts too.
+fn keep_skip(
+    ledger: &Ledger,
+    work: i64,
+    judged: &str,
+    commit: &str,
+    actor: &Actor,
+) -> Result<(), CliError> {
+    let facts = ledger.project(work, Some(judged))?;
+    if facts.get("smoke.skipped") != &Fact::Bool(true) {
+        return Ok(());
+    }
+    let skips = verdict::smoke_skips(ledger, work)?.into_iter().rev();
+    let mut on = skips.filter(|(sha, _)| judged.starts_with(sha.as_str()));
+    let input = CheckInput {
+        work,
+        check: "smoke".into(),
+        head: commit.into(),
+        outcome: "skipped".into(),
+        reason: Some(SMALL_CHANGE.into()),
+        decision: None,
+        findings: None,
+        run: None,
+        small_change: on.next().map(|(_, small)| small),
+    };
+    ledger.check_record(actor, &input)??;
+    Ok(())
+}
+
+/// Commits those of `cuts` that hold on top of `head`, in the lane's worktree: the commit and the
+/// cuts in it. None, with every file as it was, when none holds, a tracked file has an uncommitted
+/// change, the lane is handed off ready, `head` is a merge (one of the base alone counts as no
+/// round) or a git call fails.
+fn commit_cuts(
+    wt: &Path,
+    item: &WorkItem,
+    head: &str,
+    cuts: &[tidy::Item],
+) -> Option<(String, Vec<tidy::Item>)> {
+    let git = |args: &[&str]| {
+        let ran = harness_git(wt, args, Instant::now() + RUN_TIMEOUT).ok();
+        ran.filter(|(_, cut)| !cut).map(|(out, _)| out)
+    };
+    let branch = format!("refs/heads/{}", item.branch.as_deref()?);
+    let on = git(&["symbolic-ref", "HEAD"])?.trim() == branch;
+    let clean = git(&["status", "--porcelain", "--untracked-files=no"])?.is_empty();
+    let merge = git(&["rev-parse", "--verify", "--quiet", &format!("{head}^2")]).is_some();
+    if !on || !clean || merge || item.status == "review" {
+        return None;
+    }
+    let mut by_path: BTreeMap<&str, Vec<&tidy::Item>> = BTreeMap::new();
+    for i in cuts {
+        by_path.entry(&i.path).or_default().push(i);
+    }
+    let (mut files, mut made) = (Vec::new(), Vec::new());
+    for (path, cuts) in by_path {
+        let before = tidy::read(wt, path)?;
+        let (after, cut) = tidy::uncommented(path, &before, &cuts);
+        if !cut.is_empty() {
+            files.push((path, before, after));
+            made.extend(cut);
+        }
+    }
+    if files.is_empty() {
+        return None;
+    }
+    let paths: Vec<_> = files.iter().map(|(path, ..)| *path).collect();
+    let add = [&["--literal-pathspecs", "add", "--"], &paths[..]].concat();
+    let commit = || {
+        for (path, _, after) in &files {
+            std::fs::write(wt.join(path), after).ok()?;
+        }
+        git(&add)?;
+        let tree = git(&["write-tree"])?;
+        let message = "cut comments that restate the code";
+        let commit = git(&["commit-tree", tree.trim(), "-p", head, "-m", message])?;
+        let commit = commit.trim();
+        let changed = git(&["diff", "--name-only", "--no-renames", "-z", head, commit])?;
+        let changed: Vec<_> = changed.split_terminator('\0').collect();
+        let same = paths.iter().all(|path| same_code(wt, head, commit, path));
+        if changed != paths || !same {
+            return None;
+        }
+        git(&["update-ref", "-m", message, &branch, commit, head])?;
+        Some(commit.to_string())
+    };
+    let commit = commit();
+    if commit.is_none() {
+        for (path, before, _) in &files {
+            let _ = std::fs::write(wt.join(path), before);
+        }
+        git(&add);
+    }
+    Some((commit?, made))
 }
 
 /// The diff since `last`, the docs session's commit; the whole one after a rebase.
@@ -2299,6 +2411,7 @@ fn run_review(ledger: &Ledger, db: &Path, work: i64, actor: &Actor) -> Result<Ou
     let recheck = input.fields.contains_key(review::RECHECKED_FROM);
     facts.since = since(ledger, &checkout.dir, work, &facts, recheck)?;
     facts.cases = review::cases(ledger, &Evidence::beside(db), work, &input.head)?;
+    facts.cases += &tidy::doubts(ledger, work, &checkout.dir)?;
     facts.test_bar = bar;
     let claude = claude(Some((ledger, db)), &plan.lenses)?;
     plan.extra = extra_reviewers(ledger, &wt)?;

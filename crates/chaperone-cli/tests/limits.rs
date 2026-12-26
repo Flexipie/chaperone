@@ -24,7 +24,7 @@ fn limits_are_the_lanes_pipelines() {
     run(&["migrate"]);
     run(&["work", "create", "--title", "t"]);
     run(&["work", "claim", "1"]);
-    let lean6 = run(&["pipeline", "limits", "--work", "1"]);
-    assert_eq!(lean6["pipeline"]["id"], "lean6");
-    assert_eq!(lean6["limits"]["tidy_passes"], 2);
+    let lean7 = run(&["pipeline", "limits", "--work", "1"]);
+    assert_eq!(lean7["pipeline"]["id"], "lean7");
+    assert_eq!(lean7["limits"]["tidy_tokens"], 300_000);
 }

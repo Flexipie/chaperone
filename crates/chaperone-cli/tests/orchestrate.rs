@@ -1125,7 +1125,7 @@ fn the_size_cap_shows_while_an_item_is_to_be_planned() {
     assert_eq!(line(), None);
     s.queue(&["o/r#2", "--approve"]);
     let shown = line().unwrap();
-    assert!(shown.contains(": 400 (lean6)"), "{shown}");
+    assert!(shown.contains(": 400 (lean7)"), "{shown}");
     assert!(
         shown.ends_with("no estimate to compare with yet"),
         "{shown}"

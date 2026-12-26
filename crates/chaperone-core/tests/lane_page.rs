@@ -91,7 +91,6 @@ fn lane_page_reads_handoff_and_gates() {
         passed,
         [
             ("stamp_ok", true),
-            ("tidy_done", false),
             ("no_uncounted_files", false),
             ("review_complete", false),
             ("fixed_or_spent", false),
