@@ -900,8 +900,6 @@ fn a_choice_on_a_queued_item_is_overruled_before_its_lane_starts() {
     let why = done["tell_error"].as_str().unwrap();
     assert!(why.contains("has not started"), "{why}");
     let inbox = s.ok("owner", &["inbox", "--json"]);
-    let told = rows(&inbox, "question");
-    assert!(told.iter().any(|q| q["answer"]["text"] == "JSON too."));
     let states: Vec<_> = rows(&inbox, "choice").iter().map(|c| &c["state"]).collect();
     assert_eq!(states, ["chosen", "overruled"], "each by itself");
     let line = s.brief()["judge"].to_string();
@@ -909,6 +907,10 @@ fn a_choice_on_a_queued_item_is_overruled_before_its_lane_starts() {
         line.contains(&format!("overruled:{id}")) && line.contains("correct the plan"),
         "{line}"
     );
+    s.ok("lane", &["work", "claim", "1"]);
+    let inbox = s.ok("owner", &["inbox", "--json"]);
+    let told = rows(&inbox, "question");
+    assert!(told.iter().any(|q| q["answer"]["text"] == "JSON too."));
 }
 
 #[test]
