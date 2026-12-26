@@ -38,13 +38,19 @@ pub fn run(ledger: &Ledger, cmd: SpecCmd, meta: &mut Meta) -> Result<Outcome, Cl
             let spec = spec.as_deref();
             let got = match &key {
                 Some(key) => ledger.spec_slice(spec, key, version)?.map(|s| value(&s)),
-                None => ledger
-                    .spec_get(spec.unwrap_or_default(), version)?
-                    .map(|s| spec_out(&s)),
+                None => match ledger.spec_get(spec.unwrap_or_default(), version)? {
+                    Err(Refusal::NotFoundRef {
+                        entity: "spec",
+                        reference,
+                    }) => ledger
+                        .spec_slice(None, &reference, version)?
+                        .map(|s| value(&s)),
+                    got => got.map(|s| spec_out(&s)),
+                },
             };
             return Ok(Outcome::One(match got {
                 Err(Refusal::NotFoundRef {
-                    entity: "spec" | "spec with a slice for",
+                    entity: "spec with a slice for",
                     reference,
                 }) => json!({ "found": false, "key": reference }),
                 got => {

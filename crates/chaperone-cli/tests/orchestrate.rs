@@ -1638,9 +1638,21 @@ fn an_issue_with_no_spec_is_a_normal_answer() {
         (&spec["found"], &spec["version"]),
         (&json!(true), &json!(1))
     );
+    s.set(
+        "two.md",
+        "## slice 1: Import it  (o/r#5)\ndone when: it imports\n",
+    );
+    let file = s.path("two.md");
+    let create = ["spec", "create", "--parent", "o/r#4", "--file"];
+    s.ok("lane", &[&create[..], &[file.to_str().unwrap()]].concat());
+    let slice = s.ok("lane", &["spec", "get", "o/r#5"]);
+    assert_eq!(slice, s.ok("lane", &["spec", "get", "--key", "o/r#5"]));
+    assert_eq!(slice["parent_key"], "o/r#4");
+
     for never in [
         &["spec", "get", "99"][..],
         &["spec", "get", "1", "--version", "9"],
+        &["spec", "get", "o/r#8", "--key", "o/r#5"],
     ] {
         let out = s.command("lane", never).output().unwrap();
         let err: Value = serde_json::from_slice(&out.stderr).unwrap();

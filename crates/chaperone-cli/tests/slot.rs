@@ -192,6 +192,11 @@ fn a_program_is_found_in_the_cargo_folder() {
     assert_eq!(says(&["sh", "-c", "only-cargo-has"]), found);
     assert_eq!(says(&["both-have"]), format!("both-have of {first}\n"));
 
+    std::fs::write(d.join("script"), "").unwrap();
+    let denied = run_in(&[d.join("script").to_str().unwrap()]);
+    let err = String::from_utf8(denied.stderr).unwrap();
+    assert!(err.contains("Permission denied"), "{err}");
+
     let mut holder = run(d, "until [ -e go ]; do sleep 0.05; done");
     until(d, |held, _| held.len() == 1);
     let out = run_in(&["nowhere"]);

@@ -3,7 +3,7 @@ A spec with its slices and decisions parsed from the body. With --key, that slic
 Usage: chaperone spec get [OPTIONS] [SPEC]
 
 Arguments:
-  [SPEC]  The spec id or its parent key (any case)
+  [SPEC]  The spec id or its parent key (any case); a slice's key is read as --key
 
 Options:
       --db <DB>            Path to the ledger (defaults to chaperone/ledger.db in the user data dir)

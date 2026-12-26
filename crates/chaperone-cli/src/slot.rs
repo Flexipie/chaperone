@@ -6,7 +6,7 @@ use std::ffi::OsString;
 use std::io::Write;
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::process::ExitStatusExt;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::Command;
 
 use chaperone_core::ledger::Refusal;
@@ -55,22 +55,18 @@ fn search_path() -> OsString {
     std::env::join_paths(std::env::split_paths(&path).chain(cargo)).unwrap_or(path)
 }
 
-fn starts(program: &str, path: &OsString) -> bool {
-    let runs = |p: &Path| {
-        p.metadata()
-            .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
-    };
-    match program.contains('/') {
-        true => runs(Path::new(program)),
-        false => std::env::split_paths(path).any(|dir| runs(&dir.join(program))),
-    }
+fn on(path: &OsString, program: &str) -> bool {
+    std::env::split_paths(path).any(|dir| {
+        let file = dir.join(program).metadata();
+        file.is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+    })
 }
 
 /// `slot run`: the command in a slot, one at a time on `repo`, then this
 /// process exits with its code; inside a slot already, the command at once.
 pub fn run(command: &[String], repo: Option<String>) -> Result<Infallible, CliError> {
     let path = search_path();
-    if !starts(&command[0], &path) {
+    if !command[0].contains('/') && !on(&path, &command[0]) {
         return Err(Refusal::InvalidInput(format!(
             "{}: no such program on the PATH or in ~/.cargo/bin; install it, or name it by its full path",
             command[0]
