@@ -88,7 +88,7 @@ pub fn bare_path(bin: &Path) -> String {
     format!("{}:{fail}:/usr/bin:/bin", bin.display())
 }
 
-/// What puts a command in a session. `.cargo/test-runner` unsets them before a test starts (#685).
+/// `.cargo/test-runner` unsets these before a test starts (#685).
 #[allow(dead_code)]
 pub const SESSION: [&str; 4] = [
     "DAISY_AGENT",
