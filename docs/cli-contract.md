@@ -684,7 +684,7 @@ waives it), the verifier at the next `check run review` (so `verify`, #339) rule
 tree whose review replays as a harness `dispute_ruling` (events.md). Not one titled `owner:`
 (a one-way door or a gate that fails open, as the lenses title them), one the owner moved to
 `verified`, or one disputed again after its ruling: those are the owner's. `waive` moves an `open`, `verified` or `disputed` finding to `waived` and is the
-owner's: refused without `--said` from any session that has held the lane, as `work ready` is. `--reason` is
+owner's: refused without `--said` or `--asked` from any session that has held the lane, as `work ready` is. `--reason` is
 required, one non-blank line of at most 500 characters (as `attention record --note`), and
 redacted. A move the table does not allow, the wrong session or a bad reason is
 `invalid_input`, and an unknown finding is `not_found` with `details.reference`
@@ -846,7 +846,7 @@ given), a ref that is not 12 to 64 lowercase hex digits (a check's event id, say
 says what was passed and where the ref is) or a prefix two files share is `invalid_input`, and a
 file whose bytes no longer match its name is `internal`. It never opens the ledger.
 
-`work ready` is the owner's override. Without the owner's words (`--said`) it is refused (`invalid_input`) from any session that has held the lane, the same honor-system rule as `check record`, and to an orchestrator above the repo's tier (`merge`, "Risk tiers"; the tier is the newest handoff's commit's). It answers daisy's way: `{id, ready, ready_reason}` from the board (read for that item only), or `{id, ready_override, on_board: false}` for a done or cancelled item.
+`work ready` is the owner's override. Without the owner's yes (`--said` or `--asked`) it is refused (`invalid_input`) from any session that has held the lane, the same honor-system rule as `check record`, and to an orchestrator above the repo's tier (`merge`, "Risk tiers"; the tier is the newest handoff's commit's). It answers daisy's way: `{id, ready, ready_reason}` from the board (read for that item only), or `{id, ready_override, on_board: false}` for a done or cancelled item.
 
 `work board` is daisy's board shape, `{specs, other}`, one read statement. Its rows are written as they are read to an unlinked, owner-only temp file, so the CLI never holds the whole board; stdout gets the file once the read has ended, so a slow or stalled reader never holds a WAL snapshot, and a ledger error leaves stdout empty. It needs a writable temp dir (`TMPDIR`); without one it fails `internal` with `temp file: ...`. Every open item (not `done` or `cancelled`) is under `other`, ordered by `lane_key`, `lane_pos`, `id`; `specs` stays empty until items are grouped by spec. `--repo` keeps the items of one `repo_slug`, in any case; one that is not `owner/name` is `invalid_input`, on `lanes` too. Each entry is `{item, handoff, ready_override, ready, ready_reason}`: `item` is `work get`'s, `handoff` the newest `work handoffs` row or null, and `ready_override` the newest `work ready` as `{ready, reason, by, at}`, null when there is none or it was cleared. The ready rule is daisy's first steps: the override wins (`marked ready by <agent>: <reason>`); else an item not in `review` is not ready (`status is <s>, not review`); else it is ready only when its newest handoff says ready (`the lane says ready`, else `the lane has not said ready`). A ready handoff exists only past the `handoff` gate, so a later `needs you` handoff unsays it. Ready is also derived at read time: for an item the rule would call ready on the lane's word, the board evaluates the `handoff` gate again on the handoff's `commit` with the facts the lane's events project now, so a record written after the handoff (a NO verdict on that commit, say) unsays it as `the lane said ready, but <gate> no longer holds`. Every gate of the lane's ready row is asked, so a verdict recorded on a newer commit (even a yes) or a review round past the cap unsays it too, and a lane stamped with a pipeline this binary cannot load reads `the lane said ready, but this binary does not know pipeline <id>`. That read writes nothing (no `gate.denied`), leaves the lane's `phase` alone, runs only for those items, and makes no git call. The override is not re-evaluated. Daisy's further steps, a finished review on the PR head and no open thread from a person, need the PR and are the caller's to check; the board does not notice commits pushed after the gated handoff unless a check was recorded on them. `lanes` checks threads for every repo but the review on the head only for repos daisy does not review, so before it reads this board for a daisy-reviewed repo it has to check the review on the head there too. Daisy's other board fields (`pr_head`, `pr_state`, `pr_review`, `local_review`, `linear_outbox`, `threads`, `threads_checked`, `needs_you`) are not emitted.
 
@@ -1588,8 +1588,8 @@ It prints what `check record` prints.
 the lane; the newest one, the owner's or the harness's extra round, is that lane's limit, in place of the pipeline's. `--rounds` is
 required with `rounds` and refused with `plan` and `size`, as `--lines` is refused with `rounds`.
 
-`check waive` or `check overturn` without `--said` is refused to an orchestrator above the repo's tier on the commit the lane is
-on (`merge`, "Risk tiers"), but `check waive size` on a lane that gave its own size reason (#525). With the owner's words (`--said`, #577) either is the owner's.
+`check waive` or `check overturn` without `--said` or `--asked` is refused to an orchestrator above the repo's tier on the commit the lane is
+on (`merge`, "Risk tiers"), but `check waive size` on a lane that gave its own size reason (#525). With the owner's yes (`--said`, #577, or `--asked`, #632) either is the owner's.
 `pr open` lists what the orchestrator accepted, with its reason, under "Resolved without the owner".
 
 `check waive recheck` (#525, lean6) grants one more recheck of what still blocks, once the lane's rechecks, the one
@@ -1803,7 +1803,7 @@ to start, waits for approval or has jobs still behind `needs` has no check to sh
 no checks at all, a repo without CI or a push whose checks are not queued yet, is refused as its own
 case: `<pr> has no checks on its head, ...: only the owner merges it, with` and that command. A gh call that fails, an answer
 that is not about that head, or more than the 100 runs one call lists is `internal`, with no merge.
-The owner's own merge reads no CI; one on their words in a chat (`--said`) reads it as an orchestrator's does.
+The owner's own merge reads no CI; one an agent runs on their yes (`--said` or `--asked`) reads it as an orchestrator's does.
 
 `approve --work <id> [--head <sha>]` (#551) is the owner's yes to that merge: one `merge.approved` (events.md) with the
 lane's PR and the full sha of the commit it handed off, printed as `check record` prints its event. The repo's orchestrator then merges
