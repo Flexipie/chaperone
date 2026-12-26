@@ -2555,6 +2555,8 @@ fn a_lane_that_stays_quiet_wakes_its_orchestrator_once() {
         ("nothing".into(), 1, 1)
     );
     assert!(!s.inbox().contains("quiet"), "the orchestrator has it");
+    s.ok("owner", &PAUSE);
+    assert!(s.inbox().contains("quiet  o/r#1"), "{}", s.inbox());
 }
 
 #[test]

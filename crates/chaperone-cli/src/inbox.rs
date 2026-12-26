@@ -205,7 +205,8 @@ pub fn rows(
         claude_left(db).unwrap_or(CLAUDE_LEFT),
     );
     let (now, mut held) = (ledger.now()?, 0);
-    let (watch, on) = (Watch::new(ledger, agents)?, ledger.orchestrators()?);
+    let (watch, mut on) = (Watch::new(ledger, agents)?, ledger.orchestrators()?);
+    on.retain(|o| o.paused_at.is_none());
     let queue = ledger.queue_with(&others.held())?;
     let is_on = |work: i64| {
         let lane = queue.running.iter().find(|r| r.work_id == work);
