@@ -1,24 +1,15 @@
 //! Needs the workspace built (`cargo nextest run --workspace` builds
 //! `chaperone-fake`).
 
+mod common;
+
 use std::path::Path;
 use std::process::Command;
 
+use common::git;
 use serde_json::{Value, json};
 
 const BIN: &str = env!("CARGO_BIN_EXE_chaperone");
-
-fn git(wt: &Path, args: &[&str]) -> String {
-    let out = Command::new("git")
-        .arg("-C")
-        .arg(wt)
-        .args(["-c", "user.name=t", "-c", "user.email=t@t"])
-        .args(args)
-        .output()
-        .unwrap();
-    assert!(out.status.success(), "git {args:?}");
-    String::from_utf8(out.stdout).unwrap().trim().to_string()
-}
 
 /// A Claude session's answer to the prompt that has `when` in it.
 fn says(when: &str, answer: Value) -> Value {

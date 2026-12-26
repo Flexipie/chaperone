@@ -1,6 +1,8 @@
 //! `work handoff` through the binary: the CLI reads the lane's commit in
 //! its worktree and the write compares the handoff with it.
 
+mod common;
+
 use std::process::Command;
 
 use serde_json::Value;
@@ -15,15 +17,7 @@ fn a_ready_handoff_is_checked_against_the_worktree() {
     let (wt, db) = (dir.path().join("wt"), dir.path().join("ledger.db"));
     std::fs::create_dir(&wt).unwrap();
     let (wt, db) = (wt.to_str().unwrap(), db.to_str().unwrap());
-    let git = |args: &[&str]| {
-        let out = Command::new("git")
-            .args(["-C", wt, "-c", "user.name=t", "-c", "user.email=t@t"])
-            .args(args)
-            .output()
-            .unwrap();
-        assert!(out.status.success(), "git {args:?}");
-        String::from_utf8(out.stdout).unwrap().trim().to_string()
-    };
+    let git = |args: &[&str]| common::git(wt.as_ref(), args);
     git(&["init", "-q", "-b", "feat"]);
     git(&["commit", "-q", "--allow-empty", "-m", "one"]);
     let head = git(&["rev-parse", "HEAD"]);
