@@ -734,6 +734,32 @@ fn a_question_the_orchestrator_asks_the_owner_stays_theirs() {
 }
 
 #[test]
+fn a_question_with_a_command_is_the_owners_while_an_orchestrator_runs() {
+    let s = Setup::new(1);
+    s.on();
+    let plain = s.ask("1", "owner", "scope");
+    for to in ["owner", "orchestrator"] {
+        let ask = ["ask", "--work=1", "--to", to, "--reason=question.scope"];
+        let rest = ["Four?", "--recommend=yes", "--blocks=all"];
+        let command = ["--", "queue", "limit", "4"];
+        let id = s.ok("lane", &[&ask[..], &rest, &command].concat())["event_id"].take();
+        let row = |id: &Value| {
+            let inbox = s.ok("owner", &["inbox", "--json"]);
+            let mut found = rows(&inbox, "question").into_iter();
+            found.find(|r| r["id"] == *id).unwrap()["to"].clone()
+        };
+        assert_eq!(row(&id), "owner", "--to {to}");
+        assert_eq!(s.judge(), [format!("question:{plain}")]);
+        let answer = ["answer", &id.to_string(), "yes", "--why", "w"];
+        let why = s.refused(&s.holder(), &answer);
+        assert!(why.contains("the owner's to answer"), "{why}");
+    }
+    let choice = s.ok(&s.holder(), &["answer", &plain, "Cut it.", "--why", "w"]);
+    assert_eq!(choice["payload"]["why"], "w");
+    assert_eq!(choice["payload"]["from"], Value::Null);
+}
+
+#[test]
 fn a_choice_is_listed_and_overruled_once_and_its_lane_is_told() {
     let s = Setup::new(1);
     s.on();

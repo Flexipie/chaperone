@@ -1,4 +1,4 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::time::Duration;
 
@@ -216,4 +216,40 @@ fn a_usage_error_before_db_is_counted_beside_that_ledger() {
     }
     let row = row("work get", "usage", "UnknownArgument", 2);
     assert_eq!(s.rows_without_hour("failed"), [row]);
+}
+
+#[test]
+fn a_test_without_db_leaves_the_users_ledger_alone() {
+    let own_home = PathBuf::from(std::env::var_os("HOME").unwrap());
+    let started_from = std::env::current_exe().unwrap();
+    let folder = |path: &Path| path.parent().unwrap().canonicalize().unwrap();
+    assert_eq!(folder(&own_home), folder(&started_from));
+
+    let dir = tempfile::tempdir().unwrap();
+    let data = match cfg!(target_os = "macos") {
+        true => "Library/Application Support",
+        false => ".local/share",
+    };
+    let user = dir.path().join("user");
+    let [users, xdg, tests] = [
+        user.join(data),
+        dir.path().join("xdg"),
+        dir.path().join("deps/test-home").join(data),
+    ]
+    .map(|data| data.join("chaperone"));
+    for folder in [&users, &xdg, &tests] {
+        std::fs::create_dir_all(folder).unwrap();
+        Ledger::open_and_migrate(&folder.join("ledger.db")).unwrap();
+    }
+    let bin = dir.path().join("deps/chaperone");
+    std::os::unix::fs::symlink(env!("CARGO_BIN_EXE_chaperone"), &bin).unwrap();
+
+    let runner = concat!(env!("CARGO_MANIFEST_DIR"), "/../../.cargo/test-runner");
+    let mut cmd = Command::new(runner);
+    cmd.arg(bin).args(["work", "get", "--colour"]);
+    cmd.env("HOME", &user)
+        .env("XDG_DATA_HOME", dir.path().join("xdg"));
+    failed(cmd.output().unwrap(), 2);
+    let counted = [&users, &xdg, &tests].map(|folder| folder.join("ledger.db.counts").exists());
+    assert_eq!(counted, [false, false, true]);
 }

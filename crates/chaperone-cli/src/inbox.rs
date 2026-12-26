@@ -26,6 +26,7 @@ use crate::output::{CliError, Meta, Outcome};
 use crate::plans::{CLAUDE_LEFT, claude_left};
 use crate::queue::{Others, on_claude};
 use crate::quiet::Watch;
+use crate::said;
 use crate::work::{items, one, value};
 
 /// The order rows are listed in.
@@ -38,8 +39,13 @@ pub fn ask(ledger: &Ledger, db: &Path, args: AskArgs) -> Result<Outcome, CliErro
         (Some(work), _) => work,
         (None, key) => orchestrate::work_for(ledger, &actor, key.as_deref().unwrap_or_default())?,
     };
+    let act = match args.command.is_empty() {
+        true => None,
+        false => Some(said::asks_for(ledger, db, &args.command, &args.option)?),
+    };
     let input = AttentionInput {
         work,
+        act,
         kind: "asked".into(),
         by: args.to,
         reason: Some(args.reason),
@@ -61,6 +67,7 @@ pub fn ask(ledger: &Ledger, db: &Path, args: AskArgs) -> Result<Outcome, CliErro
     one(asked)
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn answer(
     ledger: &Ledger,
     machines: &Machines,
@@ -68,12 +75,13 @@ pub fn answer(
     text: &str,
     by: Option<&str>,
     why: Option<&str>,
+    from: Option<&str>,
     actor: &ActorArgs,
 ) -> Result<Outcome, CliError> {
     let flags = [("--by", by), ("--why", why)];
-    match there(machines, machine, "answer", (id, text), &flags, actor)? {
+    match there(machines, machine, "answer", (id, text), &flags, from, actor)? {
         Some(answered) => Ok(answered),
-        None => answer_as(ledger, id, text, by, why, &actor.or_owner()?),
+        None => answer_as(ledger, id, text, by, why, from, &actor.or_owner()?),
     }
 }
 
@@ -83,6 +91,7 @@ pub fn there(
     command: &str,
     (id, text): (i64, &str),
     flags: &[(&str, Option<&str>)],
+    from: Option<&str>,
     actor: &ActorArgs,
 ) -> Result<Option<Outcome>, CliError> {
     let Some(remote) = machines.remote(machine.as_deref())? else {
@@ -98,7 +107,7 @@ pub fn there(
         args.extend(value.map(|v| format!("{flag}={v}")));
     }
     args.extend(["--".into(), id.to_string(), text.into()]);
-    let done = remote.write(&args)?;
+    let done = remote.answer(&args, from)?;
     let _ = machines.refresh(INBOX);
     Ok(Some(Outcome::One(done)))
 }
@@ -109,9 +118,10 @@ pub fn answer_as(
     text: &str,
     by: Option<&str>,
     why: Option<&str>,
+    from: Option<&str>,
     actor: &Actor,
 ) -> Result<Outcome, CliError> {
-    let answered = ledger.question_answer(actor, by, id, text, why)??;
+    let answered = ledger.question_answer(actor, by, id, text, why, from)??;
     let told = tell(ledger, id, answered.work_id.unwrap_or_default());
     let mut out = value(answered)?;
     out["told"] = json!(told.is_ok());
@@ -479,6 +489,7 @@ pub(crate) fn line(row: &Value, here: &str) -> String {
             ("recommended: ", show("recommendation")),
             ("options: ", &options.join(" | ")),
             ("blocks: ", show("blocks")),
+            ("a yes lets it run: ", show("act")),
             ("", show("link")),
         ] {
             if !text.is_empty() {

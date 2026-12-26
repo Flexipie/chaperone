@@ -48,10 +48,22 @@ pub fn command() -> Command {
 fn takes_said(at: Command, path: &&str) -> Command {
     let (name, rest) = path.split_once(' ').unwrap_or((path, ""));
     at.mut_subcommand(name, |c| match rest {
-        "" => c.arg(Arg::new("said").long("said").value_name("WORDS").help(
-            "The owner's words, as they typed them in this agent session's chat: the command \
-             then runs as the owner",
-        )),
+        "" => c
+            .arg(Arg::new("said").long("said").value_name("WORDS").help(
+                "The owner's words, as they typed them in this agent session's chat: the command \
+                 then runs as the owner",
+            ))
+            .arg(
+                Arg::new("asked")
+                    .long("asked")
+                    .value_name("QUESTION")
+                    .value_parser(clap::value_parser!(i64))
+                    .conflicts_with("said")
+                    .help(
+                        "In place of --said, the id of the question this session asked with this \
+                         command (`ask ... -- <command>`) and the owner answered with a yes",
+                    ),
+            ),
         rest => takes_said(c, &rest),
     })
 }
@@ -253,7 +265,7 @@ pub enum Cmd {
     /// Overrule a choice an orchestrator made for the owner, once: its lane is
     /// told what to do instead as `answer` tells it. With no lane left to
     /// tell, the repo's orchestrator judges what follows. The owner's: an agent's
-    /// session needs --said
+    /// session needs --said or --asked
     Overrule {
         /// The choice's id, as `inbox` and `brief` show it: `<machine>:<id>`
         /// for one on another machine
@@ -428,8 +440,8 @@ pub enum Cmd {
     /// `pr.merged`, then the done handoff unless the lane's lease is
     /// live and its agent runs, when `herdr agent prompt` tells it to hand
     /// off done.
-    /// Refused without --said from any lane's session and any session or agent that has
-    /// held the lane, with --said until CI has passed; and always on
+    /// Refused without --said or --asked from any lane's session and any session or agent that has
+    /// held the lane, with either until CI has passed; and always on
     /// a person's unresolved thread and on an unread required review; `warnings`
     /// name other open PRs on the same files and the deploy order
     Merge {
@@ -457,7 +469,7 @@ pub enum Cmd {
     /// Approve the merge of a lane's PR at the commit it handed off, as the
     /// owner: the repo's orchestrator then merges that commit, and no other,
     /// above its risk tier too, once every check passed. From a terminal outside
-    /// any agent's session, or with --said from one. A later commit needs its own approval
+    /// any agent's session, or with --said or --asked from one. A later commit needs its own approval
     Approve {
         #[arg(long)]
         work: i64,
@@ -1009,14 +1021,14 @@ pub enum WorkCmd {
     },
     /// Let a lane that stopped because its Claude account is full go on now, on
     /// paid credits if need be, until that limit resets (5 hours when no time is
-    /// known), and prompt it. The owner's: an agent's session needs --said
+    /// known), and prompt it. The owner's: an agent's session needs --said or --asked
     GoOn {
         id: i64,
         #[command(flatten)]
         actor: ActorArgs,
     },
     /// The owner's rating of a merged item; the newest stands. Refused
-    /// without --said from any session or agent that has held it
+    /// without --said or --asked from any session or agent that has held it
     Rate {
         id: i64,
         #[arg(value_parser = PossibleValuesParser::new(RATINGS))]
@@ -1028,7 +1040,7 @@ pub enum WorkCmd {
         actor: ActorArgs,
     },
     /// Override whether the item is ready: --yes, --no, or --clear to go
-    /// back to its handoffs. Refused without --said from any session that has held it
+    /// back to its handoffs. Refused without --said or --asked from any session that has held it
     #[command(group = clap::ArgGroup::new("verdict").required(true).args(["yes", "no", "clear"]))]
     Ready {
         id: i64,
@@ -1276,7 +1288,7 @@ pub enum CheckCmd {
         actor: ActorArgs,
     },
     /// Overturn a lane's size reason: the lane may not write one again. The
-    /// owner's: refused without --said from any session that has held the lane
+    /// owner's: refused without --said or --asked from any session that has held the lane
     Overturn {
         kind: OverturnKind,
         #[arg(long)]
@@ -1506,7 +1518,7 @@ pub enum FindingCmd {
     /// lane; it keeps the finding's status, and `pr open` lists the outcome
     Label(LabelArgs),
     /// Make a refuted or waived finding block again, as verified. Refused
-    /// without --said from any session that has held the lane: the owner's
+    /// without --said or --asked from any session that has held the lane: the owner's
     Overturn(FindingArgs),
 }
 
@@ -1639,7 +1651,7 @@ pub enum QueueCmd {
     /// its orchestrator's pane is closed. `watch`: its orchestrator looks after
     /// the running lanes. `auto`: that, and the queued issues are planned and
     /// started within the limits. Each repo is off until this is run. Who may
-    /// merge stays with the repo's `[risk]`. The owner's: an agent's session needs --said
+    /// merge stays with the repo's `[risk]`. The owner's: an agent's session needs --said or --asked
     Level {
         #[arg(value_parser = PossibleValuesParser::new(Level::NAMES).map(|l| Level::named(&l).unwrap_or(Level::Off)))]
         level: Level,
@@ -1671,7 +1683,7 @@ pub enum QueueCmd {
     /// --orchestrator`. Its lanes go on, and items it released still start
     Pause {
         /// Only this repo's orchestrator: owner/name or a path to its checkout.
-        /// The owner's: an agent's session needs --said
+        /// The owner's: an agent's session needs --said or --asked
         #[arg(long, value_name = "REPO")]
         orchestrator: Option<String>,
         /// Run the real write and roll it back; meta.dry_run is true
@@ -1683,7 +1695,7 @@ pub enum QueueCmd {
     /// Undo `queue pause`, or the pause of one repo's --orchestrator
     Resume {
         /// Only this repo's orchestrator: owner/name or a path to its checkout.
-        /// The owner's: an agent's session needs --said
+        /// The owner's: an agent's session needs --said or --asked
         #[arg(long, value_name = "REPO")]
         orchestrator: Option<String>,
         /// Run the real write and roll it back; meta.dry_run is true
@@ -1693,7 +1705,7 @@ pub enum QueueCmd {
         actor: ActorArgs,
     },
     /// Send an item straight to a lane, with no plan or with the plan and
-    /// questions as they are. The owner's: an agent's session needs --said
+    /// questions as they are. The owner's: an agent's session needs --said or --asked
     Direct {
         key: String,
         /// Run the real write and roll it back; meta.dry_run is true
@@ -1878,6 +1890,10 @@ pub struct AskArgs {
     /// Where to read more: a URL or a file:line
     #[arg(long)]
     pub link: Option<String>,
+    /// The command of the owner's that their yes lets this session run, as it will run it, with
+    /// `--asked <event_id>` then added. They see what it does
+    #[arg(last = true, value_name = "COMMAND")]
+    pub command: Vec<String>,
     #[command(flatten)]
     pub actor: ActorArgs,
 }

@@ -539,11 +539,12 @@ fn the_owners_words_dispute_and_countersign() {
     ledger.approve_with(Said {
         words: "yes".into(),
         act: "both".into(),
-        message: "m".into(),
+        message: Some("m".into()),
+        question: None,
         typed_at: "2099-01-01T00:00:00.000Z".into(),
         agent: None,
         session: None,
-        chat: "c".into(),
+        chat: Some("c".into()),
     });
     to("b", "disputed").unwrap();
     to("a", "waived").unwrap();

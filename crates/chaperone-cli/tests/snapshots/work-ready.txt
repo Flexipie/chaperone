@@ -1,4 +1,4 @@
-Override whether the item is ready: --yes, --no, or --clear to go back to its handoffs. Refused without --said from any session that has held it
+Override whether the item is ready: --yes, --no, or --clear to go back to its handoffs. Refused without --said or --asked from any session that has held it
 
 Usage: chaperone work ready [OPTIONS] <--yes|--no|--clear> <ID>
 
@@ -17,4 +17,5 @@ Options:
       --agent <AGENT>      Your agent name, [a-z0-9._-]{1,40} (default: $DAISY_AGENT)
       --session <SESSION>  Your session id, [A-Za-z0-9._:-]{1,120} (default: $DAISY_SESSION)
       --said <WORDS>       The owner's words, as they typed them in this agent session's chat: the command then runs as the owner
+      --asked <QUESTION>   In place of --said, the id of the question this session asked with this command (`ask ... -- <command>`) and the owner answered with a yes
   -h, --help               Print help

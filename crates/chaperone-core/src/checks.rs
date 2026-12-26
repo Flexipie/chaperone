@@ -164,6 +164,8 @@ pub struct AttentionInput {
     pub note: Option<String>,
     /// `ask`'s, on `asked` only.
     pub ask: Option<AskInput>,
+    /// What a yes to the question lets the lane run (#632).
+    pub act: Option<String>,
     /// The whole prompt, on `prompted` from `hook prompt` only: no command
     /// sets it, so a `prompted` with one is a prompt the hook saw.
     pub body: Option<String>,
@@ -1229,6 +1231,7 @@ impl Ledger {
             ("options", ask.map(|a| json!(a.options))),
             ("blocks", ask.map(|a| json!(a.blocks))),
             ("link", ask.and_then(|a| a.link.as_ref()).map(|l| json!(l))),
+            ("act", input.act.as_ref().map(|a| json!(a))),
         ];
         for (k, v) in fields {
             if let Some(v) = v {
@@ -1252,7 +1255,8 @@ impl Ledger {
                     _ => crate::engine::newest_fact_event(self.conn(), work)?,
                 };
                 let after = match input.reason.as_deref() {
-                    Some("question.one_way") => after.max(self.answered_before_a_lane(work)?),
+                    _ if input.act.is_some() => after.max(self.newest_answer(work, true)?),
+                    Some("question.one_way") => after.max(self.newest_answer(work, false)?),
                     _ => after,
                 };
                 let canonical =
