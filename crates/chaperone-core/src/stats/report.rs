@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use serde_json::{Value, json};
 
-use super::{ExtraReviewer, Lane, UNKNOWN, median};
+use super::{ExtraReviewer, Lane, UNKNOWN};
 use crate::ledger::{Checked, Ledger, LedgerError, Refusal, check_schema, running_check};
 use crate::work::IS_HANDOFF;
 
@@ -20,7 +20,6 @@ pub const TIMES: [&str; 5] = [
 ];
 
 struct Day {
-    name: String,
     start: String,
     end: String,
     from: f64,
@@ -53,40 +52,68 @@ fn payload(text: String) -> Result<Value, LedgerError> {
     Ok(serde_json::from_str(&text).map_err(std::io::Error::other)?)
 }
 
-fn day_of(conn: &Connection, day: Option<&str>) -> Checked<Day> {
-    let sql = "SELECT d, strftime(f, d, 'utc'), strftime(f, d, '+1 day', 'utc'),
-            julianday(d, 'utc'), julianday(d, '+1 day', 'utc'), julianday('now')
-        FROM (SELECT coalesce(?1, date('now', 'localtime')) AS d, '%Y-%m-%dT%H:%M:%fZ' AS f)
-        WHERE date(d) IS d";
+fn day_of(conn: &Connection, start: &str, end: &str) -> Result<Option<Day>, LedgerError> {
+    let sql = "SELECT julianday(?1), julianday(?2), julianday('now')
+        FROM (SELECT '%Y-%m-%dT%H:%M:%fZ' AS f)
+        WHERE strftime(f, ?1) IS ?1 AND strftime(f, ?2) IS ?2 AND ?1 < ?2";
     let read = |r: &rusqlite::Row| {
-        let (end, now): (f64, f64) = (r.get(4)?, r.get(5)?);
+        let (until, now): (f64, f64) = (r.get(1)?, r.get(2)?);
         Ok(Day {
-            name: r.get(0)?,
-            start: r.get(1)?,
-            end: r.get(2)?,
-            from: r.get(3)?,
-            until: end.min(now),
-            today: now < end,
+            start: start.into(),
+            end: end.into(),
+            from: r.get(0)?,
+            until: until.min(now),
+            today: now < until,
         })
     };
-    let why = match conn.query_row(sql, [day], read).optional()? {
-        Some(day) if day.from <= day.until => return Ok(Ok(day)),
-        Some(_) => "has not begun",
-        None => "is not a day as YYYY-MM-DD",
-    };
-    let day = day.unwrap_or_default();
-    Ok(Err(Refusal::InvalidInput(format!("--day {day:?} {why}"))))
+    Ok(conn.query_row(sql, [start, end], read).optional()?)
 }
 
 impl Ledger {
-    /// One local day of this machine, by default today (cli-contract.md, `report`).
-    pub fn day_report(&self, day: Option<&str>) -> Checked<Value> {
+    /// UTC midnights bounding a local day (default today) and the seven days before it.
+    pub fn report_ends(&self, day: Option<&str>) -> Checked<(String, Vec<String>)> {
+        let sql = "SELECT d, strftime('%Y-%m-%dT%H:%M:%fZ', d, n.value || ' days', 'utc'),
+                julianday(d, 'utc') <= julianday('now')
+            FROM (SELECT coalesce(?1, date('now', 'localtime')) AS d),
+                 json_each('[-7, -6, -5, -4, -3, -2, -1, 0, 1]') n
+            WHERE date(d) IS d ORDER BY n.value";
+        let mut stmt = self.conn().prepare(sql)?;
+        let rows = stmt.query_map([day], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+        let rows: Vec<(String, String, bool)> = rows.collect::<Result<_, _>>()?;
+        let why = match rows.first() {
+            Some((day, _, true)) => {
+                let day = day.clone();
+                return Ok(Ok((day, rows.into_iter().map(|r| r.1).collect())));
+            }
+            Some(_) => "has not begun",
+            None => "is not a day as YYYY-MM-DD",
+        };
+        let day = day.unwrap_or_default();
+        Ok(Err(Refusal::InvalidInput(format!("--day {day:?} {why}"))))
+    }
+
+    /// Contract: cli-contract.md, `report`.
+    pub fn day_reports(&self, ends: &[String]) -> Checked<Vec<Value>> {
         let tx = Transaction::new_unchecked(self.conn(), TransactionBehavior::Deferred)?;
         check_schema(&tx)?;
-        let day = match day_of(&tx, day)? {
-            Ok(day) => day,
-            Err(refused) => return Ok(Err(refused)),
+        let mut days = Vec::new();
+        let refused = || {
+            let why = format!("--ends {ends:?} are not two or more UTC times, the oldest first");
+            Ok(Err(Refusal::InvalidInput(why)))
         };
+        if ends.len() < 2 {
+            return refused();
+        }
+        for pair in ends.windows(2) {
+            let Some(day) = day_of(&tx, &pair[0], &pair[1])? else {
+                return refused();
+            };
+            days.push(self.day_report(&tx, &day)?);
+        }
+        Ok(Ok(days))
+    }
+
+    fn day_report(&self, tx: &Connection, day: &Day) -> Result<Value, LedgerError> {
         let lanes = self.load(
             "SELECT id FROM lanes WHERE created_at < ?1 ->> 1
                AND (updated_at >= ?1 ->> 0 OR status NOT IN ('done', 'cancelled'))
@@ -108,7 +135,7 @@ impl Ledger {
                     Ok(json!({"work_id": lane.id, "key": key, "repo": repo, "title": lane.title}))
                 },
             )?;
-            let did = activity(&tx, lane, &day)?;
+            let did = activity(tx, lane, day)?;
             let silences = did.silences(*claimed, day.until);
             let mins = |(from, to): &(f64, f64)| minutes(*from, *to);
 
@@ -143,7 +170,7 @@ impl Ledger {
                     before.map(mins).fold(0.0, f64::max)
                 });
                 let times = [
-                    took(queued_at(&tx, lane.id)?, Some(*claimed)),
+                    took(queued_at(tx, lane.id)?, Some(*claimed)),
                     took(Some(*claimed), did.first_verify),
                     took(did.first_verify, ready),
                     took(Some(0.0), lane.ready_wait),
@@ -159,31 +186,14 @@ impl Ledger {
             rows.sort_by_key(|r| r.0);
             rows.into_iter().map(|r| r.1).collect()
         };
-        let mut report = of_the_day(&tx, &day)?;
-        report["day"] = json!(day.name);
+        let mut report = of_the_day(tx, day)?;
         report["start"] = json!(day.start);
         report["end"] = json!(day.end);
-        report["times"] = TIMES
-            .iter()
-            .map(|t| (t.to_string(), time(&merged, t)))
-            .collect();
         report["lanes"] = json!(merged);
         report["silent_lanes"] = worst_first(silent);
         report["many_rounds"] = worst_first(many);
-        Ok(Ok(report))
+        Ok(report)
     }
-}
-
-fn time(merged: &[Value], name: &str) -> Value {
-    let known = merged.iter().filter_map(|l| Some((l[name].as_f64()?, l)));
-    let known: Vec<(f64, &Value)> = known.collect();
-    let worst = known.iter().max_by(|a, b| a.0.total_cmp(&b.0));
-    json!({
-        "known": known.len(),
-        "median": median(known.iter().map(|k| k.0).collect()),
-        "worst": worst.map(|w| w.0),
-        "worst_lane": worst.map(|w| json!({"work_id": w.1["work_id"], "key": w.1["key"]})),
-    })
 }
 
 fn queued_at(conn: &Connection, lane: i64) -> Result<Option<f64>, LedgerError> {
@@ -330,8 +340,7 @@ fn of_the_day(conn: &Connection, day: &Day) -> Result<Value, LedgerError> {
     }
     let extra = extra.into_iter().map(|(name, (sum, took))| {
         json!({"reviewer": name, "runs": sum.runs, "answered": sum.answered,
-            "findings": sum.findings, "confirmed": sum.confirmed,
-            "worst_min": took.iter().copied().reduce(f64::max), "median_min": median(took)})
+            "findings": sum.findings, "confirmed": sum.confirmed, "took_min": took})
     });
     let extra: Vec<Value> = extra.collect();
     Ok(json!({"failed_starts": failed, "ended_orchestrators": ended, "extra_reviewers": extra}))

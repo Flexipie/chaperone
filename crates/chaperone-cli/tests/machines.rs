@@ -898,3 +898,151 @@ fn an_issues_text_reaches_another_machine_on_stdin_alone() {
         "{why}"
     );
 }
+
+fn merged_lanes(s: &Setup, machine: &str, day: &str, minutes_to_merge: &[i64]) {
+    let db = rusqlite::Connection::open(s.path(machine).join("ledger.db")).unwrap();
+    for min in minutes_to_merge {
+        let at = |min: i64| format!("{day}T20:{min:02}:00.000Z");
+        let sql =
+            "INSERT INTO lanes (title, source, source_id, repo_slug, kind, pr_flow, pipeline_id,
+                status, head_event_id, created_at, updated_at)
+            VALUES ('t', 'github', ?2, 'o/r', 'code', 'pr', 'lean6', 'done', 0, ?1, ?1)";
+        db.execute(sql, [&at(0), &format!("o/{machine}#{min}")])
+            .unwrap();
+        let lane = db.last_insert_rowid();
+        let pr = format!("o/r#{lane}");
+        let ready = json!({"handoff": {"ready": true}, "changed": {"status": {"to": "review"},
+            "pr_ref": {"to": pr}}});
+        let merged = json!({"pr": pr, "head_sha": "a", "merged_at": at(*min)});
+        for (at, kind, payload) in [
+            (
+                at(0),
+                "lane.claimed",
+                json!({"changed": {"status": {"to": "claimed"}}}),
+            ),
+            (at(*min), "lane.handed_off", ready),
+            (at(*min), "pr.merged", merged),
+        ] {
+            let sql = "INSERT INTO events (lane_id, kind, actor_session, payload_json, at)
+                VALUES (?1, ?2, 's', ?3, ?4)";
+            db.execute(sql, rusqlite::params![lane, kind, payload.to_string(), at])
+                .unwrap();
+        }
+    }
+}
+
+fn report(s: &Setup) -> (Value, String) {
+    let day = ["report", "--day=2026-06-10"];
+    let run = |args: &[&str]| {
+        let out = s
+            .command("laptop", "owner", args)
+            .env("TZ", "UTC")
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+        String::from_utf8(out.stdout).unwrap()
+    };
+    let json = run(&[&day[..], &["--format=json"]].concat());
+    let mut json: Value = serde_json::from_str(&json).unwrap();
+    (json["data"].take(), run(&day))
+}
+
+#[test]
+fn a_report_is_over_the_lanes_of_every_machine() {
+    let s = Setup::new(BOTH);
+    let nine_hours_ahead = format!(
+        "TZ=XYZ-9 exec '{BIN}' --db {}/ledger.db \"$@\"",
+        s.path("server").display()
+    );
+    s.script("server/chaperone", &nine_hours_ahead);
+    merged_lanes(&s, "laptop", "2026-06-10", &[10]);
+    merged_lanes(&s, "server", "2026-06-10", &[20, 30, 40]);
+    merged_lanes(&s, "server", "2026-06-09", &[12]);
+    let (r, page) = report(&s);
+    assert_eq!(
+        (&r["machines"], &r["not_read"]),
+        (&json!(["laptop", "server"]), &json!([]))
+    );
+    let silence = &r["times"]["longest_silence_min"];
+    assert_eq!(
+        (&silence["median"], &silence["worst"]),
+        (&json!(25.0), &json!(40.0))
+    );
+    assert_eq!(silence["compared"]["median"]["day_before"], 12.0);
+    assert!(
+        page.contains("server:o/server#40  (4 of 4 known)"),
+        "{page}"
+    );
+    assert!(page.contains("Machines: laptop, server\n"), "{page}");
+}
+
+#[test]
+fn commands_are_summed_over_machines_and_compared_when_the_same_ones_counted() {
+    let s = Setup::new(BOTH);
+    let count = |machine: &str, day: &str, count: u64| {
+        let dir = s.path(machine).join("ledger.db.counts");
+        std::fs::create_dir_all(&dir).unwrap();
+        let row = json!({"hour": 9, "command": "work get", "code": "not_found", "reason": "a", "count": count});
+        let slow = json!({"hour": 9, "command": "verify", "count": 1, "longest_ms": count * 1000, "total_ms": count * 1000});
+        let day_of = json!({"failed": [row], "slow": [slow]}).to_string();
+        std::fs::write(dir.join(format!("2026-06-{day}.json")), day_of).unwrap();
+    };
+    for day in ["08", "09", "10"] {
+        count("laptop", day, 3);
+    }
+    count("server", "10", 40);
+    let r = report(&s).0;
+    assert_eq!(r["refused"][0]["count"], 43);
+    assert_eq!(
+        r["refused"][0]["compared"]["count"]["day_before"],
+        Value::Null
+    );
+    let slow = &r["slow_commands"][0];
+    assert_eq!(
+        (&slow["longest_ms"], &slow["total_ms"]),
+        (&json!(40_000), &json!(43_000))
+    );
+    count("server", "08", 1);
+    count("server", "09", 1);
+    let r = report(&s).0;
+    let compared = &r["refused"][0]["compared"]["count"];
+    assert_eq!(
+        (&compared["day_before"], &compared["worse"]),
+        (&json!(4.0), &json!(true))
+    );
+}
+
+#[test]
+fn a_machine_a_report_cannot_read_is_named() {
+    let s = Setup::new(BOTH);
+    merged_lanes(&s, "laptop", "2026-06-10", &[10]);
+    merged_lanes(&s, "server", "2026-06-10", &[20]);
+    let usage = r#"{"ok": false, "error": {"code": "usage", "message": "unexpected argument"}}"#;
+    let update = "server: its chaperone has no such report: update chaperone there";
+    s.down(true);
+    let mut expected = "server did not answer: no route";
+    for there in [
+        None,
+        Some(format!("echo '{usage}' >&2; exit 2")),
+        Some(r#"echo '{"ok": true, "data": {"days": [{"lanes": []}]}}'"#.to_string()),
+    ] {
+        if let Some(there) = there {
+            s.script("server/chaperone", &there);
+        }
+        let (r, page) = report(&s);
+        assert_eq!(
+            r["not_read"],
+            json!([{"machine": "server", "why": expected}])
+        );
+        assert_eq!(
+            (&r["machines"], &r["counts"]["lanes"]),
+            (&json!(["laptop"]), &json!(1))
+        );
+        let line = format!("NOT READ, in no number here: {expected}\n");
+        assert!(page.contains(&line), "{page}");
+        if expected != update {
+            s.down(false);
+            expected = update;
+        }
+    }
+}
