@@ -169,6 +169,18 @@ impl Machines {
         Asked(self.remote.iter().map(ask).collect())
     }
 
+    pub fn ask_unkept(
+        &self,
+        args: &[String],
+    ) -> Vec<(String, JoinHandle<Result<Value, CliError>>)> {
+        let read = |r: &Remote| {
+            let (remote, args) = (r.clone(), args.to_vec());
+            let read = std::thread::spawn(move || remote.call(&args, READ_TIMEOUT, ""));
+            (r.machine.clone(), read)
+        };
+        self.remote.iter().map(read).collect()
+    }
+
     /// Every other machine's rows of `view` as last read. `unread` is why no
     /// new reading was started.
     pub fn last(&self, view: View, unread: Option<std::io::Error>) -> Asked {
