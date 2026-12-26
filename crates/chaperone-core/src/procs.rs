@@ -196,15 +196,22 @@ pub fn stop_left(worktree: &Path) -> std::io::Result<Vec<Stopped>> {
         .collect())
 }
 
-/// `worktree` must be a real path, since process cwds are compared by prefix as given.
-pub fn busy_in(worktree: &Path) -> std::io::Result<Option<String>> {
+/// A process at work in `worktree`, or in a pane whose shell is one of `shells`, whatever its
+/// folder. `worktree` must be a real path, since process cwds are compared by prefix as given.
+pub fn busy_in(worktree: &Path, shells: &[u32]) -> std::io::Result<Option<String>> {
     let mut table = processes()?;
     cwds(&mut table)?;
-    let mut inside = table
-        .iter()
-        .filter(|p| p.cwd.as_deref().is_some_and(|c| c.starts_with(worktree)));
+    let mut inside = table.iter().filter(|p| {
+        p.cwd.as_deref().is_some_and(|c| c.starts_with(worktree))
+            || line(&table, p).any(|up| shells.contains(&up.pid))
+    });
     let busy = inside.find(|p| !is_idle(&table, p));
     Ok(busy.map(|p| p.command.clone()))
+}
+
+fn line<'a>(table: &'a [Proc], p: &'a Proc) -> impl Iterator<Item = &'a Proc> {
+    let up = |p: &&Proc| table.iter().find(|up| up.pid == p.ppid);
+    std::iter::successors(Some(p), up).take(table.len())
 }
 
 /// Only a process with a terminal can be idle: an agent's tool starts without one.
@@ -222,9 +229,7 @@ fn is_idle(table: &[Proc], p: &Proc) -> bool {
     };
     let first = p.command.split(' ').next().unwrap_or_default();
     let shell = is(first, &["sh", "bash", "zsh", "fish"]);
-    let up = |p: &&Proc| table.iter().find(|up| up.pid == p.ppid);
-    let mut line = std::iter::successors(Some(p), up).take(table.len());
-    p.tty && (shell || line.any(agent))
+    p.tty && (shell || line(table, p).any(agent))
 }
 
 fn list(cmd: &mut Command) -> std::io::Result<String> {
