@@ -1,5 +1,7 @@
 //! `work claim`. A test that brings no `gh` of its own gets the runner's, which fails.
 
+mod common;
+
 use std::process::Command;
 
 use serde_json::{Value, json};
@@ -22,16 +24,13 @@ fn the_first_claim_stores_the_issue_text() {
     std::fs::create_dir(&bin).unwrap();
     let gh = bin.join("gh");
     let issue = r#"{"title":"ISSUE","body":"done when: X","url":"u"}"#;
-    std::fs::write(
+    common::program(
         &gh,
         format!(
-            "#!/bin/sh\necho \"$*\" >> {log:?}\n\
+            "echo \"$*\" >> {log:?}\n\
              [ \"$3\" = 1 ] && echo '{issue}' && exit 0\necho 'no such issue' >&2\nexit 1\n"
         ),
-    )
-    .unwrap();
-    let mode = std::os::unix::fs::PermissionsExt::from_mode(0o755);
-    std::fs::set_permissions(&gh, mode).unwrap();
+    );
     let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
     let call = |args: &[&str]| {
         Command::new(BIN)

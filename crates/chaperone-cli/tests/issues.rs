@@ -1,4 +1,5 @@
-use std::os::unix::fs::PermissionsExt;
+mod common;
+
 use std::path::PathBuf;
 use std::process::Command;
 
@@ -24,9 +25,7 @@ impl Setup {
             dir: tempfile::tempdir().unwrap(),
         };
         for (name, body) in [("daisy", DAISY), ("gh", GH), ("herdr", "exit 1")] {
-            s.set(name, &format!("#!/bin/sh\n{body}\n"));
-            let mode = PermissionsExt::from_mode(0o755);
-            std::fs::set_permissions(s.path(name), mode).unwrap();
+            common::program(s.path(name), body);
         }
         s.ok(&["migrate"]);
         s
@@ -182,7 +181,7 @@ fn a_checkout_the_queue_knows_names_the_tracker() {
         assert!(ran.unwrap().success(), "{args:?}");
     }
     s.page("1", &[(1, "started", false, 1)], None, json!(60));
-    s.set("gh", "#!/bin/sh\nexit 1\n");
+    common::program(s.path("gh"), "exit 1");
     s.ok(&["queue", "level", "auto", dir.to_str().unwrap()]);
     assert_eq!(s.keys(&[]), ["CORE-1"]);
 }

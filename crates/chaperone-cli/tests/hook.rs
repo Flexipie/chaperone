@@ -29,10 +29,8 @@ impl Lane {
         let bin = lane.dir.path().join("bin");
         std::fs::create_dir(&bin).unwrap();
         let d = lane.dir.path().display();
-        let claude = format!("#!/bin/sh\necho x >> {d}/reads\ncat {d}/usage\n");
-        std::fs::write(bin.join("claude"), claude).unwrap();
-        let mode = std::os::unix::fs::PermissionsExt::from_mode(0o755);
-        std::fs::set_permissions(bin.join("claude"), mode).unwrap();
+        let claude = format!("echo x >> {d}/reads\ncat {d}/usage\n");
+        common::program(bin.join("claude"), claude);
         lane.cli(&["migrate"]);
         lane.cli(&["work", "create", "--title", "t"]);
         lane.cli(&["work", "claim", "1"]);
@@ -383,12 +381,10 @@ impl Resumes<'_> {
         std::fs::create_dir_all(&bin).unwrap();
         let log = lane.dir.path().join("herdr.log");
         let stub = format!(
-            "#!/bin/sh\necho \"$*\" >> {}\nexit ${{HERDR_EXIT:-0}}\n",
+            "echo \"$*\" >> {}\nexit ${{HERDR_EXIT:-0}}\n",
             log.display()
         );
-        std::fs::write(bin.join("herdr"), stub).unwrap();
-        let mode = std::os::unix::fs::PermissionsExt::from_mode(0o755);
-        std::fs::set_permissions(bin.join("herdr"), mode).unwrap();
+        common::program(bin.join("herdr"), stub);
         let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
         Resumes { lane, path, log }
     }
@@ -647,9 +643,7 @@ fn the_shim_is_silent_unless_chaperone_answers() {
     let shim = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugin/hooks/chaperone-hook.sh");
     let dir = tempfile::tempdir().unwrap();
     let fake = dir.path().join("chaperone");
-    std::fs::write(&fake, "#!/bin/sh\ncat\necho err >&2\nexit $FAKE_EXIT\n").unwrap();
-    let mode = std::os::unix::fs::PermissionsExt::from_mode(0o755);
-    std::fs::set_permissions(&fake, mode).unwrap();
+    common::program(&fake, "cat\necho err >&2\nexit $FAKE_EXIT\n");
     let with = format!("{}:/usr/bin:/bin", dir.path().display());
     for (work, path, exit, want) in [
         (None, with.as_str(), "0", ""),

@@ -1013,8 +1013,7 @@ fn tests_ignore_the_lane_repos_hooks_and_replace_refs() {
         ),
     );
     let hook = wt.join(".git/hooks/post-checkout");
-    std::fs::write(&hook, "#!/bin/sh\ntouch hooked\n").unwrap();
-    std::fs::set_permissions(&hook, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    common::program(&hook, "touch hooked\n");
     let (feat, main) = (
         git(&wt, &["rev-parse", "feat"], &[]),
         git(&wt, &["rev-parse", "main~1"], &[]),
@@ -1161,8 +1160,7 @@ fn tests_fail_closed() {
 fn rerun_lane(dir: &Path) -> (std::path::PathBuf, std::path::PathBuf, String) {
     let (db, wt) = (dir.join("ledger.db"), dir.join("wt"));
     setup(dir);
-    let runner = r#"#!/bin/sh
-at=$1; shift
+    let runner = r#"at=$1; shift
 echo "run $*" >> "$at/calls"
 list=fails; [ $# = 0 ] || list=again
 [ ! -e "$at/slow" ] || [ $# = 0 ] || sleep 20
@@ -1177,7 +1175,6 @@ exit $bad
         &["add", "."],
         &[("tests/it.rs", tests), ("run.sh", runner.as_bytes())],
     );
-    git(&wt, &["update-index", "--chmod=+x", "run.sh"], &[]);
     let base = rerun_profile(dir, "[\"true\"]");
     git(
         &wt,
@@ -1201,7 +1198,7 @@ exit $bad
 }
 
 fn rerun_profile(dir: &Path, last: &str) -> String {
-    let runner = format!("\"./run.sh\", \"{}\"", dir.display());
+    let runner = format!("\"sh\", \"run.sh\", \"{}\"", dir.display());
     format!(
         "[tests]\ncommands = [[{runner}], {last}]\n[rerun]\ncommand = [{runner}]\nfailed = \"FAIL [*] * {{name}}\"\n"
     )
@@ -1923,9 +1920,7 @@ fn one_run_at_a_time_per_repo() {
     base_tests(&wt, Some(r#"commands = [["true"]]"#));
     let main = git(&wt, &["rev-parse", "refs/remotes/origin/main"], &[]);
     let gh = dir.path().join("gh");
-    std::fs::write(&gh, format!("#!/bin/sh\necho main {main}\n")).unwrap();
-    let mode = std::os::unix::fs::PermissionsExt::from_mode(0o755);
-    std::fs::set_permissions(&gh, mode).unwrap();
+    common::program(&gh, format!("echo main {main}\n"));
     let id = run(&db, &["work", "create", "--title", "t", "--repo", "o/r"]).1["id"].to_string();
     let claim = ["work", "claim", &id, "--worktree", wt.to_str().unwrap()];
     assert_eq!(run(&db, &[&claim[..], &["--branch", "feat"]].concat()).0, 0);
@@ -2005,11 +2000,8 @@ fn a_relative_path_entry_is_the_checkouts() {
     let dir = tempfile::tempdir().unwrap();
     let (db, wt, id) = tests_lane(dir.path());
     std::fs::create_dir(wt.join("bin")).unwrap();
-    std::fs::write(wt.join("bin/tool"), "#!/bin/sh\ntrue\n").unwrap();
-    use std::os::unix::fs::PermissionsExt;
-    let exec = std::fs::Permissions::from_mode(0o755);
-    std::fs::set_permissions(wt.join("bin/tool"), exec).unwrap();
-    git(&wt, &["add", "bin/tool"], &[]);
+    common::program(wt.join("bin/tool"), "true");
+    git(&wt, &["add", "bin"], &[]);
     git(&wt, &["commit", "-qm", "tool"], &[]);
     base_tests(&wt, Some(r#"commands = [["tool"]]"#));
     let path = format!("bin:{}", std::env::var("PATH").unwrap());

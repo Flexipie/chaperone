@@ -1,6 +1,7 @@
 //! The scripted agent itself, started as a test starts it, through
 //! `child::run_input`; and how a child in its own group ends.
 
+use std::path::Path;
 use std::process::Command;
 use std::time::{Duration, Instant};
 
@@ -191,4 +192,42 @@ fn run_tail_keeps_what_it_read_from_a_pipe_held_past_the_deadline() {
             .arg(pid(&dir).to_string())
             .status();
     }
+}
+
+/// macOS holds up the first start of every new executable file, so a test makes a program only
+/// with `common/program.rs` (#629).
+#[test]
+fn no_test_writes_an_executable_of_its_own() {
+    let crates = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    let (mut dirs, mut read, mut own) = (vec![crates], 0, Vec::new());
+    while let Some(dir) = dirs.pop() {
+        for entry in std::fs::read_dir(&dir).unwrap() {
+            let path = entry.unwrap().path();
+            let at = path.display().to_string();
+            if path.is_dir() {
+                dirs.push(path);
+                continue;
+            }
+            if !at.contains("/tests/") || !at.ends_with(".rs") || at.ends_with("/program.rs") {
+                continue;
+            }
+            read += 1;
+            // In two parts, or this file would name itself.
+            let signs = [
+                concat!("#!", "/"),
+                concat!("set_", "permissions"),
+                concat!("\"ch", "mod\""),
+                concat!("fs::", "copy("),
+                concat!(".mo", "de("),
+            ];
+            let text = std::fs::read_to_string(&path).unwrap();
+            for (n, line) in text.lines().enumerate() {
+                if signs.iter().any(|sign| line.contains(sign)) {
+                    own.push(format!("{at}:{}: {}", n + 1, line.trim()));
+                }
+            }
+        }
+    }
+    assert!(read > 40, "only {read} test files found");
+    assert!(own.is_empty(), "use `program`: {own:#?}");
 }

@@ -5,7 +5,6 @@ mod common;
 
 use std::fs::File;
 use std::io::Write;
-use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::process::{Command, Output, Stdio};
 use std::time::{Duration, Instant};
@@ -16,8 +15,7 @@ use chaperone_core::ledger::{Actor, Applied, EventKind, Evidence, Ledger, Mutati
 use chaperone_core::queue::Level;
 use serde_json::{Value, json};
 
-const HERDR: &str = r#"#!/bin/sh
-echo "$1 $2" >> "$H/calls"
+const HERDR: &str = r#"echo "$1 $2" >> "$H/calls"
 if [ -e "$H/during $1 $2" ]; then sh "$H/during $1 $2"; rm "$H/during $1 $2"; fi
 case "$1 $2" in
 "agent list")
@@ -79,15 +77,11 @@ impl Setup {
             let ran = git.args(args).current_dir(&checkout).status();
             assert!(ran.unwrap().success());
         }
-        s.set("herdr", HERDR);
-        s.set("claude", "#!/bin/sh\ncat \"$H/usage\"\n");
+        common::program(s.path("herdr"), HERDR);
+        common::program(s.path("claude"), "cat \"$H/usage\"");
         s.set("agents", LANE);
         s.set("workspaces", "w0 r main\n");
         s.set("panes", "w0:p1 -\n");
-        for tool in ["herdr", "claude"] {
-            let mode = PermissionsExt::from_mode(0o755);
-            std::fs::set_permissions(s.path(tool), mode).unwrap();
-        }
         s.ok("lane", &["migrate"]);
         for i in 1..=n {
             let (key, id) = (format!("o/r#{i}"), i.to_string());

@@ -1,6 +1,5 @@
 mod common;
 
-use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::process::Command;
 
@@ -25,8 +24,7 @@ impl Merged {
             ),
         ] {
             let file = m.at("bin").join(name);
-            std::fs::write(&file, format!("#!/bin/sh\n{body}\n")).unwrap();
-            std::fs::set_permissions(file, PermissionsExt::from_mode(0o755)).unwrap();
+            common::program(&file, body);
         }
         std::fs::create_dir(m.at("repo")).unwrap();
         m.git("repo", &["init", "-q", "-b", "main"]);

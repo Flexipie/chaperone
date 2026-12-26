@@ -109,15 +109,8 @@ fn setup() -> Setup {
     for name in ["gh", "herdr"] {
         let f = bin.join(name);
         let d = dir.path().join(name).display().to_string();
-        let script =
-            format!("#!/bin/sh\necho \"$*\" >> {d}.log\ncat {d}.json\nexit $(cat {d}.exit)\n");
-        std::fs::write(&f, script).unwrap();
-        let mode = std::os::unix::fs::PermissionsExt::from_mode(0o755);
-        std::fs::set_permissions(&f, mode).unwrap();
-        // macOS checks a new script on its first run, for longer than the
-        // 10 s `lanes --live` waits when many tests start at once.
-        Command::new(&f).output().unwrap();
-        std::fs::remove_file(format!("{d}.log")).unwrap();
+        let script = format!("echo \"$*\" >> {d}.log\ncat {d}.json\nexit $(cat {d}.exit)\n");
+        common::program(&f, script);
     }
     let s = Setup { _dir: dir, db, bin };
     let migrate = Command::new(BIN)

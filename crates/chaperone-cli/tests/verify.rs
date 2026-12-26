@@ -307,12 +307,9 @@ fn a_ready_handoff_wakes_the_orchestrator() {
     .unwrap();
     let (herdr, prompts) = (lane.dir.path().join("bin/herdr"), lane.dir.path().join("p"));
     let agents = json!({"result": {"agents": [{"name": "orch-o-r", "agent_status": "idle"}]}});
-    let stub = format!(
-        "#!/bin/sh\n[ \"$2\" = list ] && echo '{agents}' && exit\necho \"$4\" >> {prompts:?}\n"
-    );
-    std::fs::write(&herdr, stub).unwrap();
-    let mode = std::os::unix::fs::PermissionsExt::from_mode(0o755);
-    std::fs::set_permissions(&herdr, mode).unwrap();
+    let stub =
+        format!("[ \"$2\" = list ] && echo '{agents}' && exit\necho \"$4\" >> {prompts:?}\n");
+    common::program(&herdr, stub);
 
     assert_eq!(lane.handoff().0, 0);
     let woken = || lane.events("kind = 'orchestrator.woken'");
@@ -408,9 +405,7 @@ fn a_lane_with_no_tests_gate_gets_a_verdict_with_no_local_test_run() {
     // A profile with no reviewers asks gh nothing.
     let log = lane.dir.path().join("gh.log");
     let gh = lane.dir.path().join("bin/gh");
-    std::fs::write(&gh, format!("#!/bin/sh\necho \"$*\" >> {log:?}\n")).unwrap();
-    let mode = std::os::unix::fs::PermissionsExt::from_mode(0o755);
-    std::fs::set_permissions(&gh, mode).unwrap();
+    common::program(&gh, format!("echo \"$*\" >> {log:?}\n"));
     let file = lane.dir.path().join("handoff.json");
     let json = json!({"summary": "s", "status": "review", "ready": true,
         "commit": lane.head(), "pull_request": "o/r#7"});
@@ -533,15 +528,13 @@ fn a_ready_handoff_requests_the_reviewers_once() {
     };
     view(vec![json!({"login": "core"})]);
     let script = format!(
-        "#!/bin/sh\necho \"$*\" >> {log:?}\ncase $2 in\nview) cat {view:?};;\n\
+        "echo \"$*\" >> {log:?}\ncase $2 in\nview) cat {view:?};;\n\
          edit) test ! -e {fail:?} || {{ echo down >&2; exit 1; }};;\nesac\n",
         log = bin.join("gh.log"),
         view = bin.join("view.json"),
         fail = bin.join("FAIL_GH"),
     );
-    std::fs::write(&gh, script).unwrap();
-    let mode = std::os::unix::fs::PermissionsExt::from_mode(0o755);
-    std::fs::set_permissions(&gh, mode).unwrap();
+    common::program(&gh, script);
     std::fs::write(bin.join("FAIL_GH"), "").unwrap();
     lane.plan("1. do it\n");
     lane.commit();
@@ -1225,17 +1218,15 @@ fn a_rebase_that_keeps_the_patch_carries_the_review() {
     let threads = json!({"data": {"p": {"pullRequest": {"state": "OPEN",
         "reviewThreads": {"totalCount": 0, "nodes": []}}}}});
     let gh = format!(
-        "#!/bin/sh\necho \"$*\" >> {log:?}\n\
+        "echo \"$*\" >> {log:?}\n\
          case \"$*\" in *reviewThreads*) echo '{threads}'; exit;; esac\n\
          case $2 in view) cat {view:?};; \
          graphql) echo '{{\"isMergeQueueEnabled\":false}}';; merge) cp {merged:?} {view:?};; esac\n",
         log = bin.join("gh.log"),
         merged = bin.join("merged.json"),
     );
-    for (cli, body) in [("gh", gh.as_str()), ("herdr", "#!/bin/sh\n")] {
-        std::fs::write(bin.join(cli), body).unwrap();
-        let chmod = Command::new("chmod").arg("+x").arg(bin.join(cli)).status();
-        assert!(chmod.unwrap().success());
+    for (cli, body) in [("gh", gh.as_str()), ("herdr", "")] {
+        common::program(bin.join(cli), body);
     }
     let file = lane.dir.path().join("handoff.json");
     let ready = json!({"summary": "s", "status": "review", "ready": true, "commit": rebased,
@@ -1270,16 +1261,14 @@ fn a_review_whose_patch_id_diff_fails_is_refused() {
     let lane = lane(clean());
     lane.smoke();
     // The fake's directory is first on PATH; the shim drops it to find git.
-    let shim = "#!/bin/sh\ncase \" $* \" in *' --binary '*) exit 1;; esac\n\
+    let shim = "case \" $* \" in *' --binary '*) exit 1;; esac\n\
                 PATH=${PATH#*:} exec git \"$@\"\n";
     assert_eq!(
         lane.run("lane", &["check", "run", "diff", "--work", "1"]).0,
         0
     );
     let bin = lane.dir.path().join("bin/git");
-    std::fs::write(&bin, shim).unwrap();
-    let chmod = Command::new("chmod").arg("+x").arg(&bin).status();
-    assert!(chmod.unwrap().success());
+    common::program(&bin, shim);
     let before = lane.events("1 = 1");
     let (code, err) = lane.run("lane", &["check", "run", "review", "--work", "1"]);
     let why = err["message"].as_str().unwrap();
@@ -2440,13 +2429,11 @@ fn a_review_runs_on_an_account_no_lane_is_building_on() {
         std::fs::rename(bin.join("claude.json"), bin.join("agent.json")).unwrap();
         let log = bin.join("config.log");
         let wrapper = format!(
-            "#!/bin/sh\necho \"$CLAUDE_CONFIG_DIR\" >> {}\nexec {} \"$@\"\n",
+            "echo \"$CLAUDE_CONFIG_DIR\" >> {}\nexec {} \"$@\"\n",
             log.display(),
             bin.join("agent").display()
         );
-        std::fs::write(bin.join("claude"), wrapper).unwrap();
-        let mode = std::os::unix::fs::PermissionsExt::from_mode(0o755);
-        std::fs::set_permissions(bin.join("claude"), mode).unwrap();
+        common::program(bin.join("claude"), wrapper);
         lane.plan("1. do it\n");
         lane.commit();
         lane.smoke();
@@ -2740,7 +2727,7 @@ fn an_account_that_fills_during_a_verify_gets_no_more_sessions() {
     std::fs::rename(bin.join("claude"), bin.join("agent")).unwrap();
     std::fs::rename(bin.join("claude.json"), bin.join("agent.json")).unwrap();
     let wrapper = format!(
-        "#!/bin/sh\ncd {root}\nfor a; do :; done\n\
+        "cd {root}\nfor a; do :; done\n\
          if [ \"$a\" = /usage ]; then\n\
          used=$(cat used 2>/dev/null || echo 10)\n\
          echo \"Current week (all models): $used% used\"; exit\nfi\n\
@@ -2750,9 +2737,7 @@ fn an_account_that_fills_during_a_verify_gets_no_more_sessions() {
         root = lane.dir.path().display(),
         home = lane.db.parent().unwrap().display(),
     );
-    std::fs::write(bin.join("claude"), wrapper).unwrap();
-    let mode = std::os::unix::fs::PermissionsExt::from_mode(0o755);
-    std::fs::set_permissions(bin.join("claude"), mode).unwrap();
+    common::program(bin.join("claude"), wrapper);
     let (_, out) = lane.run_env("lane", &["verify", "--work", "1"], &[]);
     assert!(out.to_string().contains("week at 98% used"), "{out}");
     assert_eq!(lane.events("payload_json->>'check' = 'tidy'"), 1);
@@ -4140,9 +4125,7 @@ found="{\\\"findings\\\":[{\\\"severity\\\":\\\"blocker\\\",\\\"title\\\":\\\"$t
     let agy = r#"printf '%s\n' '{"event":"init","init":{"agent":"extra-reviewer"}}' "{\"event\":\"result\",\"result\":{\"status\":\"SUCCESS\",\"response\":\"$found\"}}""#;
     for (tool, says) in [("cursor-agent", cursor), ("agy", agy)] {
         let bin = lane.dir.path().join("bin").join(tool);
-        std::fs::write(&bin, format!("#!/bin/sh\n{reach}{says}\n")).unwrap();
-        let mode = std::os::unix::fs::PermissionsExt::from_mode(0o755);
-        std::fs::set_permissions(&bin, mode).unwrap();
+        common::boxed_program(&bin, &format!("{reach}{says}"));
     }
     home.to_str().unwrap().to_string()
 }
@@ -4293,7 +4276,7 @@ fn finds(lane: &Lane, name: &str, found: &[(&str, &str)]) {
         _ => vec![json!({"is_error": false, "result": text, "usage": {"inputTokens": 7}})],
     };
     let says: String = says.iter().map(|l| format!("{l}\n")).collect();
-    let script = format!("#!/bin/sh\ncat > /dev/null\ncat <<'END'\n{says}END\n");
+    let script = format!("cat > /dev/null\ncat <<'END'\n{says}END\n");
     std::fs::write(lane.dir.path().join("bin").join(name), script).unwrap();
 }
 

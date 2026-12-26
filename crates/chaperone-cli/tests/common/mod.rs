@@ -1,8 +1,13 @@
 //! Shared by the CLI's integration tests.
 
+mod program;
+
 use std::path::Path;
 use std::process::Command;
 use std::sync::LazyLock;
+
+#[allow(unused_imports)]
+pub use program::{boxed_program, program};
 
 /// Restamps lane `id` in the ledger at `db` with `pipeline`, as a lane
 /// claimed while it was the default.
