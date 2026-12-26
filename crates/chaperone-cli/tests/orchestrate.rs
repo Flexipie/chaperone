@@ -1107,6 +1107,8 @@ fn a_test_unreliable_three_times_wakes_the_session_until_it_decides() {
     assert_eq!(s.did(), "woken");
     let told = s.lines("prompts").join("\n");
     assert!(told.contains("unreliable test `it::flaky`"), "{told}");
+    let line = s.repo_line();
+    assert!(line.contains("for an unreliable test"), "{line}");
     let id = s.judge().remove(0);
     s.ok(&s.holder(), &["decide", &id, "--why", "filed as o/r#9"]);
     assert!(s.judge().is_empty());

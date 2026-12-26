@@ -926,6 +926,7 @@ fn names(ids: &[&str]) -> String {
             ("queued", key) => format!("queued {key}"),
             ("question", id) => format!("question {id}"),
             ("replan", id) => format!("the plan refused in question {id}"),
+            ("unreliable", _) => "an unreliable test".into(),
             (what, work) => format!("{what} work {work}"),
         }
     };
