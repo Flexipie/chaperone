@@ -1,13 +1,28 @@
+One lane's page, or with --merge the page before its merge
+
 One lane's page, as text: goal, step, PR, tokens, questions and answers, decisions, findings and what became of them, checks and plan, from the ledger alone. With `--format json` (or jsonl), the same as {ok, data, meta}. Read-only
 
 Usage: chaperone lane [OPTIONS] <LANE>
 
 Arguments:
-  <LANE>  The work id, or the tracker key in any case (owner/repo#N, CORE-123): of several lanes on one key, the newest not cancelled
+  <LANE>
+          The work id, or the tracker key in any case (owner/repo#N, CORE-123): of several lanes on one key, the newest not cancelled
 
 Options:
-      --db <DB>            Path to the ledger (defaults to chaperone/ledger.db in the user data dir)
-      --merge              Only the page to read before its merge: what changes, what was checked and what was not, and who merges; asks GitHub for CI and unresolved comments
-      --format <FORMAT>    Output format: json is one {ok, data, meta} object; jsonl is one item per line followed by a trailer that is the only line with an `ok` key [default: json] [possible values: json, jsonl]
-      --machine <MACHINE>  The machine whose lane it is, by its name in machines.toml (default: this one)
-  -h, --help               Print help
+      --db <DB>
+          Path to the ledger (defaults to chaperone/ledger.db in the user data dir)
+
+      --merge
+          Only the page to read before its merge: what changes, what was checked and what was not, and who merges; asks GitHub for CI and unresolved comments
+
+      --format <FORMAT>
+          Output format: json is one {ok, data, meta} object; jsonl is one item per line followed by a trailer that is the only line with an `ok` key
+          
+          [default: json]
+          [possible values: json, jsonl]
+
+      --machine <MACHINE>
+          The machine whose lane it is, by its name in machines.toml (default: this one)
+
+  -h, --help
+          Print help (see a summary with '-h')

@@ -116,13 +116,11 @@ impl ActorArgs {
 
 /// For an orchestrator the diff is measured first, so a `[risk]` the base
 /// changed since the lane was verified holds; the same one replays.
-#[allow(clippy::too_many_arguments)]
 pub fn merge(
     ledger: &Ledger,
     db: &Path,
     work: i64,
     head: Option<String>,
-    rating: Option<String>,
     despite: Option<&str>,
     by: Option<&str>,
     actor: &Actor,
@@ -204,7 +202,7 @@ pub fn merge(
     let Some(merged) = merged else {
         return one(
             json!({"work_id": work, "pr": pr, "merge_sha": null, "done_by": "queued",
-            "told": false, "tell_error": null, "rating": null, "warnings": warnings.take()}),
+            "told": false, "tell_error": null, "warnings": warnings.take()}),
         );
     };
     let (done_by, told, tell_error, stopped) = match merged.done {
@@ -212,11 +210,8 @@ pub fn merge(
         Done::HandedOff(stopped) => ("merge", false, None, stopped),
         Done::ByLane(told) => ("lane", told.is_ok(), told.err(), None),
     };
-    if let Some(rating) = &rating {
-        ledger.lane_rate(actor, work, rating, None)??;
-    }
     let mut out = json!({"work_id": work, "pr": pr, "merge_sha": merged.sha, "done_by": done_by,
-        "told": told, "tell_error": tell_error, "rating": rating, "warnings": warnings.take()});
+        "told": told, "tell_error": tell_error, "warnings": warnings.take()});
     crate::work::put_stopped(&mut out, stopped);
     one(out)
 }

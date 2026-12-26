@@ -17,9 +17,7 @@ Options:
       --agent <AGENT>              The CLI that runs the lane, not you: see --actor-agent [possible values: claude, codex, cursor]
       --direct                     Straight to a lane: the repo's orchestrator plans nothing first
       --approve                    Start it only once you approved the orchestrator's plan
-      --dry-run                    Run the real write and roll it back; meta.dry_run is true
       --actor-agent <ACTOR_AGENT>  Your agent name, [a-z0-9._-]{1,40} (default: $DAISY_AGENT)
-      --session <SESSION>          Your session id, [A-Za-z0-9._:-]{1,120} (default: $DAISY_SESSION)
       --said <WORDS>               The owner's words, as they typed them in this agent session's chat: the command then runs as the owner
       --asked <QUESTION>           In place of --said, the id of the question this session asked with this command (`ask ... -- <command>`) and the owner answered with a yes
   -h, --help                       Print help

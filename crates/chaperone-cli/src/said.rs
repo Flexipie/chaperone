@@ -301,7 +301,7 @@ pub fn asks_for(
     Ok(shown(&act(ledger, &cmd, &typed)?.what, &typed))
 }
 
-/// What a yes allows, with the flags `what` leaves out: a waiver's kind, a merge's rating.
+/// What a yes allows, with the flags `what` leaves out: a waiver's kind, why a merge goes over threads.
 fn shown(what: &str, typed: &str) -> String {
     match what.contains(typed) {
         true => what.into(),
