@@ -9,11 +9,12 @@ use std::time::{Duration, Instant};
 use chaperone_core::child;
 use chaperone_core::ledger::{Actor, Ledger, LedgerError, lock_lane};
 use chaperone_core::merge::{prompt_agent, short};
-use chaperone_core::pipeline::sha_prefix_eq;
+use chaperone_core::pipeline::{Fact, sha_prefix_eq};
+use chaperone_core::verdict;
 use chaperone_core::work::{CI_MINS, CiWait, HandoffInput, WorkItem, may_wait_for_ci};
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 
-use crate::checks::{ask_words, harness_git, pr_open, rewrite_body};
+use crate::checks::{ask_words, harness_git, pr_of, pr_open, refuse, rewrite_body, run_input};
 use crate::lanes::{check_state, herdr_agents, part, pulls};
 use crate::output::{CliError, ErrorBody, Outcome};
 use crate::update::MERGE_ONLY;
@@ -208,7 +209,7 @@ fn one_lane(
     }
     let pr = item.pr_ref.as_deref().unwrap_or_default();
     let ci = match read.get(pr) {
-        Some(Ok(read)) => judge(read, &wait),
+        Some(Ok(read)) => judge(read, &wait.head, wait.mins, &[]),
         Some(Err(why)) => Ci::Waits(why.clone()),
         None => Ci::Waits("its PR was not read".into()),
     };
@@ -261,7 +262,54 @@ fn one_lane(
     wake(ledger, item, &holder, (pr, &wait), &why, job)
 }
 
-fn judge(pr: &Value, wait: &CiWait) -> Ci {
+/// Records the pass of the tests left to CI on `head` (#653); refuses while CI is not
+/// known to be green there.
+pub fn tests_by_ci(
+    ledger: &Ledger,
+    work: i64,
+    pr: Option<&str>,
+    (head, done): (&str, bool),
+    actor: &Actor,
+) -> Result<(), CliError> {
+    let Ok(item) = ledger.work_get(work, &ledger.now()?)? else {
+        return Ok(());
+    };
+    let facts = ledger.project(work, Some(head))?;
+    let is = |fact: &str| facts.get(fact) == &Fact::Bool(true);
+    if !is("tests.left_to_ci") || done && (is("tests.passed") || is("pr.merged")) {
+        return Ok(());
+    }
+    let Some((_, diff)) = verdict::newest(ledger, work, "diff", head)? else {
+        return Err(refuse(format!("{head} is no whole commit id")));
+    };
+    let jobs = &diff.rest["tests_left_to_ci"]["jobs"];
+    let names: Vec<String> = serde_json::from_value(jobs.clone())
+        .map_err(|e| CliError::Internal(format!("tests_left_to_ci of {head}: {e}")))?;
+    let not_ready = |why: String| {
+        refuse(format!(
+            "the tests of {head}, which only merges the base, are left to CI: {why}"
+        ))
+    };
+    let named = pr.map(|pr| pr_of(pr).unwrap_or_else(|| pr.into()));
+    let pr = item.pr_ref.or(named);
+    let pr = pr.ok_or_else(|| not_ready("open the PR first".into()))?;
+    let read = pulls(std::slice::from_ref(&pr), FIELDS, 0).remove(&pr);
+    let read = read.unwrap_or_else(|| Err("its PR was not read".into()));
+    match judge(&read.map_err(not_ready)?, head, NO_CI_MINS, &names) {
+        Ci::Green(_) => {}
+        Ci::Waits(why) | Ci::Red(why, _) => return Err(not_ready(why)),
+    }
+    let tree = diff.rest["tree"].as_str().unwrap_or_default();
+    let mut input = run_input(work, "tests", head.into(), tree.into())?;
+    input.fields = Map::from_iter([
+        ("result".into(), json!("pass")),
+        ("ci".into(), json!({"pr": pr, "jobs": names})),
+    ]);
+    ledger.check_run(actor, &input)??;
+    Ok(())
+}
+
+fn judge(pr: &Value, head: &str, mins: i64, tests: &[String]) -> Ci {
     let commit = &pr["commits"]["nodes"][0]["commit"];
     let checks = &commit["statusCheckRollup"]["contexts"];
     let suites = commit["checkSuites"]["nodes"].as_array();
@@ -302,7 +350,7 @@ fn judge(pr: &Value, wait: &CiWait) -> Ci {
         state => return Ci::Waits(format!("the PR is {}", state.unwrap_or("unknown"))),
     }
     let on = pr["headRefOid"].as_str().unwrap_or("no commit");
-    if on != wait.head {
+    if on != head {
         return Ci::Waits(format!("GitHub has the PR at {}", short(on)));
     }
     if pr["mergeable"] == "CONFLICTING" {
@@ -344,6 +392,12 @@ fn judge(pr: &Value, wait: &CiWait) -> Ci {
             .iter()
             .any(|c| c["name"] == name || c["context"] == name)
     };
+    // Unlike `check_state`, no skipped job.
+    let passed = |job: &str| {
+        let ran = |c: &&Value| c["conclusion"] == "SUCCESS" || c["state"] == "SUCCESS";
+        let mut ran = nodes.iter().copied().filter(ran);
+        ran.any(|c| c["name"] == job || c["context"] == job)
+    };
     let pending = named("pending");
     if !pending.is_empty() {
         Ci::Waits(format!("{pending} not finished"))
@@ -355,8 +409,13 @@ fn judge(pr: &Value, wait: &CiWait) -> Ci {
         Ci::Waits("GitHub has not said yet whether it merges with its base".into())
     } else if let Some(name) = required.iter().find(|name| !listed(name)) {
         Ci::Waits(format!("the required check {name} is not there yet"))
-    } else if required.is_empty() && wait.mins < NO_CI_MINS {
+    } else if required.is_empty() && mins < NO_CI_MINS {
         Ci::Waits("its base requires no check, so more may still come".into())
+    } else if let Some(job) = tests.iter().find(|job| !passed(job)) {
+        Ci::Red(
+            format!("its job {job} did not run and pass"),
+            Failed::default(),
+        )
     } else if !nodes.is_empty() {
         Ci::Green("")
     } else {
