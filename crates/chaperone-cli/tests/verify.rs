@@ -6148,11 +6148,36 @@ fn a_ready_lanes_job_that_never_got_a_machine_is_rerun_too() {
     lane.cancelled(8, green, LOST, json!({}));
     assert_eq!(lane.queue_run(), "", "it ran");
     lane.cancelled(0, green, LOST, json!({}));
+    let updated = || lane.run("lane", &["work", "get", "1"]).1["updated_at"].take();
+    let at = updated();
     assert_eq!(lane.queue_run(), "reran");
     assert_eq!(lane.gh_calls("run rerun 1 --failed --repo o/r"), 1);
+    assert_eq!(updated(), at, "what was decided about it stands");
     std::fs::remove_file(lane.dir.path().join("bin/pr.json")).unwrap();
     assert_eq!(lane.queue_run(), "", "GitHub gave no answer");
     assert_eq!(lane.row()["step"], "ready");
     assert_eq!(lane.events("kind = 'lane.handed_off'"), handoffs);
     assert_eq!(lane.told(), [""; 0]);
+}
+
+#[test]
+fn a_lost_job_of_a_lane_handed_off_by_hand_is_rerun() {
+    let lane = Lane::waits_on("");
+    let file = lane.dir.path().join("ready.json");
+    let ready = json!({"status": "review", "ready": true, "commit": &lane.head()[..7],
+        "pull_request": "o/r#7"});
+    std::fs::write(&file, ready.to_string()).unwrap();
+    let (code, out) = lane.run("lane", &["work", "handoff", "1", file.to_str().unwrap()]);
+    assert_eq!(code, 0, "{out}");
+    lane.cancelled(0, &[("test", "SUCCESS")], LOST, json!({}));
+    assert_eq!(lane.queue_run(), "reran");
+}
+
+#[test]
+fn a_lane_the_owner_marked_ready_still_waits_for_its_ci() {
+    let lane = Lane::waits_on("");
+    let (code, out) = lane.run("owner", &["work", "ready", "1", "--yes"]);
+    assert_eq!(code, 0, "{out}");
+    lane.github(&[("test", "SUCCESS")], RUNS, json!({}));
+    assert_eq!(lane.queue_run(), "handed off");
 }

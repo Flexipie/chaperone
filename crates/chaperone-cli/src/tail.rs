@@ -174,7 +174,7 @@ pub fn run(ledger: &Ledger, db: &Path) -> Value {
         let mut done = Vec::new();
         for lane in &lanes {
             let w = &lane.item;
-            let went = match lane.progress.step == "ready" {
+            let went = match lane.progress.ci_wait.is_none() {
                 true => ready_lane(ledger, db, lane, &read).transpose(),
                 false => Some(one_lane(ledger, db, w, &read)),
             };
@@ -205,7 +205,11 @@ fn ready_lane(
     let Some(Ok(read)) = read.get(pr) else {
         return Ok(None);
     };
-    let Ci::Lost(lost) = judge(read, head, 0) else {
+    let on = read["headRefOid"].as_str().unwrap_or_default();
+    if !sha_prefix_eq(head, on, 7..=40, false) {
+        return Ok(None);
+    }
+    let Ci::Lost(lost) = judge(read, on, 0) else {
         return Ok(None);
     };
     let Ok(_lock) = lock_lane(db, item.id)? else {
@@ -215,7 +219,7 @@ fn ready_lane(
         agent: item.agent.clone(),
         session: item.session.clone(),
     };
-    rerun_lost(ledger, item, &holder, (pr, head, None), &lost).map(Some)
+    rerun_lost(ledger, item, &holder, (pr, on, None), &lost).map(Some)
 }
 
 fn one_lane(
