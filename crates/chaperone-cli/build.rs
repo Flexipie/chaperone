@@ -1,6 +1,4 @@
-//! The commit this binary is built from, as `CHAPERONE_GIT_SHA` (empty
-//! outside a git checkout). And every file under the repo's
-//! `plugin/` with whether it is executable, as `OUT_DIR/plugin.rs`, for
+//! Embeds every file under `plugin/`, with whether it is executable, for
 //! `chaperone install`.
 
 use std::os::unix::fs::PermissionsExt;
