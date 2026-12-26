@@ -79,6 +79,15 @@ pub(crate) fn spec_for_key(conn: &Connection, key: &str) -> Result<Option<i64>, 
         .optional()?)
 }
 
+pub(crate) fn heading(conn: &Connection, key: &str) -> Result<Option<String>, LedgerError> {
+    let Some(id) = spec_for_key(conn, key)? else {
+        return Ok(None);
+    };
+    let spec = super::read(conn, id, None)?;
+    let section = spec.and_then(|s| section_for(&s.body, key));
+    Ok(section.map(|(section, _)| section.title))
+}
+
 pub(crate) const SPEC_FOR_KEY: &str =
     "SELECT s.id FROM spec_keys k JOIN specs s ON s.id = k.spec_id
     WHERE k.key = ?1 ORDER BY s.updated_at DESC, s.id DESC LIMIT 1";

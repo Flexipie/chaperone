@@ -1,6 +1,7 @@
 //! `chaperone queue ...`: runs a parsed command against the ledger's queue.
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::io::{IsTerminal, Read};
 use std::path::Path;
 use std::process::Command;
 use std::time::{Duration, Instant};
@@ -8,11 +9,12 @@ use std::time::{Duration, Instant};
 use chaperone_core::child::{self, Failed};
 use chaperone_core::ledger::{Actor, Ledger, Refusal, lock_queue};
 use chaperone_core::queue::{
-    Elsewhere, LaneThere, Level, Mark, QueueAdd, QueueItem, QueuedThere, Spawned,
+    Elsewhere, LaneThere, Level, Mark, QueueAdd, QueueItem, QueuedThere, SourceText, Spawned,
 };
+use chaperone_core::work::issue_key_ok;
 use serde_json::{Value, json};
 
-use crate::checks::refuse;
+use crate::checks::{daisy, daisy_here, refuse};
 use crate::cli::QueueCmd;
 use crate::holds;
 use crate::inbox::span;
@@ -28,6 +30,7 @@ use crate::work::{items, one, resolve_repo, sweep_due, sweep_merged, value};
 const SPAWN_TIMEOUT: Duration = Duration::from_secs(600);
 /// `spawn`'s exit code when it cannot start any lane now: no plan has enough left.
 const NOTHING_CAN_START: i32 = 3;
+const STDIN_CAP: u64 = 1 << 20;
 
 type Owners<'a> = (Option<&'a str>, Actor, Act);
 type Rows = (Vec<Value>, Option<Value>);
@@ -187,6 +190,15 @@ pub fn run(
         }
         _ => None,
     };
+    let (text, text_unread) = match &cmd {
+        QueueCmd::Add {
+            key,
+            title,
+            source_text_stdin,
+            ..
+        } => issue_text(key, given(title.as_deref(), *source_text_stdin)?)?,
+        _ => (None, None),
+    };
     let mut dry = |dry_run: bool| {
         if dry_run {
             meta.dry_run = Some(true);
@@ -201,12 +213,16 @@ pub fn run(
         dry(args.iter().any(|a| a == "--dry-run"));
         let mut done = match cmd {
             QueueCmd::Level { .. } => remote.level(&args)?,
+            QueueCmd::Add { .. } => remote.queue_add(&args, text.as_ref())?,
             _ => remote.write(&args)?,
         };
         let _ = machines.refresh(QUEUE);
         if let Some(unchecked) = unchecked {
             done["unchecked"] = json!(unchecked);
             say_level(&mut done, on);
+            if done.get("no_text").is_none_or(|v| !v.is_null()) {
+                say_unread(&mut done, text_unread, on);
+            }
         }
         return Ok(Outcome::One(done));
     }
@@ -216,6 +232,8 @@ pub fn run(
             repo,
             label,
             after,
+            title: _,
+            source_text_stdin: _,
             agent,
             orchestrator: _,
             direct,
@@ -232,6 +250,7 @@ pub fn run(
                 label,
                 agent,
                 after,
+                source_text: text,
             };
             let dry_run = dry(dry_run);
             let actor = owner.map_or_else(|| actor.or_owner(), Ok)?;
@@ -246,6 +265,10 @@ pub fn run(
             }
             added["level"] = json!(level.unwrap_or(Level::Off));
             say_level(&mut added, None);
+            say_unread(&mut added, text_unread, None);
+            if let Some(text) = added.pointer_mut("/payload/source_text") {
+                text.as_object_mut().map(|t| t.remove("body"));
+            }
             added["unchecked"] = json!(unchecked);
             one(added)
         }
@@ -418,6 +441,84 @@ fn say_level(added: &mut Value, on: Option<&str>) {
     added["will_not_start"] = json!(level.and_then(|l| l.holds(repo, on)));
 }
 
+fn say_unread(added: &mut Value, why: Option<String>, on: Option<&str>) {
+    let text = |k: &str| added["payload"][k].as_str().unwrap_or_default();
+    let how = give_title(text("key"), text("repo"), on);
+    let why = why.map(|why| {
+        format!(
+            "the issue's title and text were not read ({why}). Where daisy cannot read them either, its lane \
+             starts only once a plan names it, and its reviewers do not get the text. {how}"
+        )
+    });
+    added["no_text"] = json!(why);
+}
+
+fn give_title(key: &str, repo: &str, on: Option<&str>) -> String {
+    let queue = on.map_or("chaperone queue".into(), |m| {
+        format!("chaperone queue --machine {m}")
+    });
+    format!(
+        "To give them: `{queue} remove {key}`, then `{queue} add {key} --repo {repo} --title \"<title>\"`, \
+         or `--source-text-stdin` for both"
+    )
+}
+
+fn given(title: Option<&str>, stdin: bool) -> Result<Option<SourceText>, CliError> {
+    if !stdin {
+        return Ok(title.map(|title| SourceText {
+            title: title.into(),
+            body: None,
+        }));
+    }
+    let bad = |why: String| refuse(format!("--source-text-stdin: {why}"));
+    let input = std::io::stdin();
+    if input.is_terminal() {
+        return Err(bad("stdin is a terminal; pipe the JSON in".into()));
+    }
+    let mut raw = Vec::new();
+    let read = input.take(STDIN_CAP + 1).read_to_end(&mut raw);
+    read.map_err(|e| bad(e.to_string()))?;
+    if raw.len() as u64 > STDIN_CAP {
+        return Err(bad(format!("over {STDIN_CAP} bytes")));
+    }
+    let text = serde_json::from_slice(&raw).map_err(|e| bad(e.to_string()))?;
+    Ok(Some(text))
+}
+
+/// A GitHub issue has neither: `spawn` reads it.
+pub fn issue_text(
+    key: &str,
+    given: Option<SourceText>,
+) -> Result<(Option<SourceText>, Option<String>), CliError> {
+    let key = key.trim().to_uppercase();
+    if key.contains('#') && given.is_some() {
+        return Err(refuse(
+            "--title and --source-text-stdin go with a tracker key: a GitHub issue is read when its lane starts"
+                .into(),
+        ));
+    }
+    if given.is_some() || !issue_key_ok(&key) {
+        return Ok((given, None));
+    }
+    if !daisy_here() {
+        return Ok((None, Some("daisy is not on this machine".into())));
+    }
+    let read = match daisy(&["linear", "get", &key]) {
+        Ok(read) => read,
+        Err(e) => return Ok((None, Some(ErrorBody::from_cli(&e).message))),
+    };
+    let data = &read["data"];
+    let issue = data.get("issue").unwrap_or(data);
+    let body = issue["description"].as_str().or(issue["body"].as_str());
+    let title = issue["title"].as_str().filter(|t| !t.trim().is_empty());
+    let text = title.map(|title| SourceText {
+        title: title.into(),
+        body: Some(body.unwrap_or_default().into()),
+    });
+    let why = text.is_none().then(|| "daisy has no title for it".into());
+    Ok((text, why))
+}
+
 /// This ledger's items, as `queue list` prints them.
 pub fn rows(ledger: &Ledger, held: &Elsewhere) -> Result<Vec<Value>, CliError> {
     let items = ledger.queue_with(held)?.items;
@@ -477,7 +578,10 @@ fn start_all(
             queue.limits.machine.unwrap_or_default()
         );
         let spawned = match ledger.queue_reopen(actor, &item.key)? {
-            Ok(()) => spawn(item, &repo.path, &room, account.as_deref()),
+            Ok(()) => {
+                let text = ledger.queue_text(&item.key)?;
+                spawn(item, text, &repo.path, &room, account.as_deref())
+            }
             Err(refused) => Ok(Spawned::Failed(refused.to_string())),
         };
         let spawned = match spawned {
@@ -516,6 +620,7 @@ fn start_all(
 /// Runs `spawn` for `item`. An error is why no item can start now.
 fn spawn(
     item: &QueueItem,
+    text: Option<SourceText>,
     checkout: &str,
     room: &str,
     account: Option<&str>,
@@ -530,8 +635,27 @@ fn spawn(
     if let Some(account) = account.filter(|_| on_claude(item)) {
         cmd.args(["--account", account]);
     }
+    let mut input = None;
+    if !item.key.contains('#') {
+        match &item.title {
+            Some(title) => drop(cmd.args(["--title", &format!("{}={title}", item.key)])),
+            None if daisy_here() => {}
+            None => {
+                return Ok(Spawned::Failed(format!(
+                    "{} has no title, and daisy is not on this machine to read it. {}",
+                    item.key,
+                    give_title(&item.key, &item.repo, None)
+                )));
+            }
+        }
+        if let Some(text) = text.filter(|t| t.body.is_some()) {
+            cmd.arg("--source-text-stdin");
+            input = Some(json!(text).to_string());
+        }
+    }
     cmd.arg(&item.key).current_dir(std::env::temp_dir());
-    let done = match child::run(&mut cmd, Instant::now() + SPAWN_TIMEOUT, 1 << 20) {
+    let input = input.as_ref().map(String::as_bytes);
+    let done = match child::run_fed(&mut cmd, input, Instant::now() + SPAWN_TIMEOUT, 1 << 20) {
         Ok(done) => done,
         Err(Failed::Spawn(e)) => return Err(format!("spawn did not start: {e}")),
         Err(Failed::TimedOut) => {

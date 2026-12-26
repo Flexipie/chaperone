@@ -59,7 +59,10 @@ use crate::work::{items, observed_head, one};
 
 /// Where spawn and the skills call daisy (R15); `CHAPERONE_DAISY_CLI`
 /// overrides it.
+#[cfg(not(test))]
 const DAISY_CLI: &str = "/Applications/daisy.app/Contents/MacOS/daisy-cli";
+#[cfg(test)]
+const DAISY_CLI: &str = "/nonexistent/daisy-cli";
 const DAISY_TIMEOUT: Duration = Duration::from_secs(30);
 /// Not code: docs and Markdown, unless the base profile's `[diff] code`
 /// names the file. A lock file is code: a dependency bump changes what
@@ -3915,10 +3918,18 @@ fn daisy_review(job: i64) -> Result<Value, CliError> {
     Ok(answer["data"].take())
 }
 
+fn daisy_cli() -> std::ffi::OsString {
+    std::env::var_os("CHAPERONE_DAISY_CLI").unwrap_or_else(|| DAISY_CLI.into())
+}
+
+pub(crate) fn daisy_here() -> bool {
+    Path::new(&daisy_cli()).is_file()
+}
+
 /// Daisy's exit 5 and `not_found` pass through; its other exit codes never
 /// become Chaperone's (3 is this ledger's schema).
 pub(crate) fn daisy(args: &[&str]) -> Result<Value, CliError> {
-    let bin = std::env::var_os("CHAPERONE_DAISY_CLI").unwrap_or_else(|| DAISY_CLI.into());
+    let bin = daisy_cli();
     let failed = |message: String, details: Value| {
         CliError::Passed(ErrorBody {
             code: "internal",
