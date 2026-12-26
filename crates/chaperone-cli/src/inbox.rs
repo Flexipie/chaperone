@@ -343,7 +343,6 @@ pub fn rows(
     Ok(rows)
 }
 
-/// Puts in `rows` what GitHub's merge queue says of each lane handed off for review.
 fn merge_queues(rows: &mut Vec<Value>, lanes: &[LaneRow]) {
     let open = |l: &&LaneRow| {
         let pr = l.item.pr_ref.as_deref().is_some_and(pr_ref_ok);

@@ -1,6 +1,3 @@
-//! GitHub's merge queue (#719) through the binary, with a fake `gh` that prints view-<N>.json for PR N and
-//! queue<cursor>.json for a page of the queue, or fails while there is no file, and logs its calls.
-
 mod common;
 
 use std::path::PathBuf;
@@ -25,7 +22,6 @@ fn queued(position: i64, state: &str) -> Value {
 const LATER: &str = "2099-01-01T00:00:00Z";
 
 impl Setup {
-    /// Lane 1 of o/r, handed off with the PR o/r#9 and ready.
     fn new() -> Setup {
         let dir = tempfile::tempdir().unwrap();
         let s = Setup { dir };
@@ -80,7 +76,6 @@ impl Setup {
         self.ok(&["work", "handoff", "1", &file]);
     }
 
-    /// PR 9 as GitHub has it now, None for a failing read, and no answer kept from before.
     fn pr(&self, view: Option<Value>) {
         let _ = std::fs::remove_file(self.path("ledger.db.github-read"));
         let _ = std::fs::remove_file(self.path("view-9.json"));
@@ -89,7 +84,6 @@ impl Setup {
         }
     }
 
-    /// `[group, state, why]` of each inbox row but the repos' own.
     fn inbox(&self) -> Vec<[String; 3]> {
         let mut rows = self.ok(&["inbox", "--json"])["data"]["items"].take();
         let rows = rows.as_array_mut().unwrap();

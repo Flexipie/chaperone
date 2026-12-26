@@ -30,7 +30,8 @@ laptop alone, so a personal repo cannot land on the shared server by mistake.
 
 ## Consequences
 
-- A list opens as fast as the laptop's ledger alone. Its server rows are as old as the last call that read them, so the
+- A list never waits for the server. `inbox` waits for GitHub, 10 s at most, when a lane is in review and no answer from
+  the last minute is kept (#719); any other opens as fast as the laptop's ledger alone. Its server rows are as old as the last call that read them, so the
   first list after a quiet night shows last evening's, says so, and the next one is new.
 - `--live` waits up to 20 s. `CHAPERONE_LOCAL=1` reads the laptop alone.
 - The two binaries may differ in version. A command the server's does not have counts as a failed read, with its message.

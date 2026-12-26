@@ -514,8 +514,6 @@ fn row(l: &LaneRow, agents: Option<&[Value]>, github: &Value) -> Value {
     })
 }
 
-/// The lane state and why of an open PR that is in its repo's merge queue, or was thrown out of it since the
-/// lane's newest handoff. `pr` has the fields of [`MERGE_QUEUE`].
 pub fn merge_queue(l: &LaneRow, pr: &Value) -> Option<(&'static str, String)> {
     if pr["state"] != "OPEN" {
         return None;
@@ -556,7 +554,6 @@ fn one_line(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-/// `lanes --merge-queue`: the merge queue of `repo`, else of each repo with a lane on any machine.
 pub fn merge_queues(
     ledger: &Ledger,
     machines: &Machines,
@@ -630,7 +627,7 @@ pub fn merge_queues(
     crate::work::items(rows)
 }
 
-/// A repo's merge queue and the answer's age, null for a repo with none. GitHub gives that of the default branch.
+/// GitHub's merge queue is that of the default branch.
 fn read_queue(repo: &str) -> Result<(Value, u64), String> {
     let key = format!("merge queue of {}", repo.to_lowercase());
     if let Some(kept) = github::shared(&key, SHARED_SECS) {

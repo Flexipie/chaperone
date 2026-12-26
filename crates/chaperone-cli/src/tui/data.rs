@@ -37,7 +37,7 @@ pub const REPOS: usize = 100;
 
 #[derive(Default)]
 pub struct Snapshot {
-    /// `chaperone inbox --json`'s rows.
+    /// `chaperone inbox --json`'s rows, less what it reads of GitHub's merge queue.
     pub inbox: Vec<Value>,
     /// `chaperone lanes`' rows, less the lanes done or not started.
     pub lanes: Vec<Value>,
