@@ -178,7 +178,7 @@ fn pr_open_creates_the_pr_from_ledger_facts() {
     let body = "t\n\n- Risk: medium (\"lib.rs\" is not in [risk] low)\n\
          - How to revert: `git revert <the commit this PR merges as>`\n- Size: 1 code lines added, 0 removed, and 0 test lines in 1 files\n\
          - Comments and docs: not checked\n- Tests: left to CI\n\
-         - Plan check: none\n- Smoke: none\n- Tokens: none recorded\n\nMade by `chaperone pr open` from the ledger.\n";
+         - Smoke: none\n- Tokens: none recorded\n\nMade by `chaperone pr open` from the ledger.\n";
     assert_eq!(lane.patch(), json!({ "body": body }));
     assert_eq!(lane.opened(), std::slice::from_ref(&head));
 
@@ -350,6 +350,7 @@ fn a_layer_with_no_pr_diffs_against_its_ledger_parent() {
 #[test]
 fn pr_open_refuses_what_cannot_pass() {
     let lane = lane(&[], "");
+    common::restamp(&lane.db, 1, "lean7");
     let refused = |says: &str| {
         let (code, err) = lane.run("lane", &["pr", "open", "--work", "1"]);
         assert_eq!((code, &err["code"]), (1, &json!("invalid_input")), "{err}");
@@ -428,6 +429,7 @@ fn pr_open_lists_the_test_changes() {
 #[test]
 fn pr_open_counts_added_lines_and_refuses_no_size() {
     let lane = lane(&[], "");
+    common::restamp(&lane.db, 1, "lean7");
     let old = "x\n".repeat(400);
     git(
         &lane.wt,
@@ -1322,4 +1324,26 @@ fn an_unreachable_forge_refuses() {
     let args = ["check", "run", "diff", "--work", "1"];
     refused(&lane, &args, &["o/r", "run again"]);
     assert_eq!(lane.file("gh.log").matches("api graphql").count(), 3);
+}
+
+#[test]
+fn the_size_past_the_cap_is_a_line_with_no_reason_asked() {
+    let lane = lane(&[], "");
+    let size = |lines: usize| {
+        let big = "z\n".repeat(lines);
+        git(&lane.wt, &["add", "big.rs"], &[("big.rs", big.as_bytes())]);
+        git(&lane.wt, &["commit", "-qm", "big"], &[]);
+        lane.run("lane", &["pr", "open", "--work", "1"]);
+        let body = lane.file("body.md");
+        let line = body.lines().find(|l| l.starts_with("- Size: "));
+        line.unwrap().to_string()
+    };
+    // `lib.rs` adds one.
+    let at = size(399);
+    assert!(
+        at.ends_with("400 code lines added, 0 removed, and 0 test lines in 2 files"),
+        "{at}"
+    );
+    let past = size(400);
+    assert!(past.ends_with("in 2 files, over the cap of 400"), "{past}");
 }

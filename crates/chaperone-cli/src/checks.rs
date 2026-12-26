@@ -193,6 +193,15 @@ pub fn check(ledger: &Ledger, db: &Path, cmd: CheckCmd) -> Result<Outcome, CliEr
                 (_, _, Some(_)) => return Err(refuse("--rounds goes with rounds only".into())),
             };
             let item = ledger.work_get(work, &ledger.now()?)??;
+            let lists = |p: &&Pipeline| cases::send_backs(p) == 0;
+            let pipeline = pipeline::by_id(item.pipeline_id.as_deref().unwrap_or_default());
+            if let (WaiveKind::Size, Some(p)) = (kind, pipeline.filter(lists)) {
+                return Err(refuse(format!(
+                    "lane {work} is on {}, where size blocks nothing: there is nothing to waive; \
+                     the PR and the merge page show it",
+                    p.id
+                )));
+            }
             let head = lane_head(&item)?;
             let (actor, by) = (actor.resolve(), by.resolve());
             let refused = match kind {
@@ -338,7 +347,7 @@ pub fn verify(
         let facts = ledger.project(work, Some(head))?;
         Ok(facts.get("review.spent") == &Fact::Bool(true))
     };
-    let send_backs = review::limit(pipeline, cases::SEND_BACKS).map_err(refuse)?;
+    let send_backs = cases::send_backs(pipeline);
     let mut would_meet = Vec::new();
     // A spent lane's no stops verify only after `cases`, so its cases still reach the owner.
     let mut spent_no = None;
@@ -1386,15 +1395,6 @@ fn pr_body(
         let local = pr_repo.is_some_and(|r| r.eq_ignore_ascii_case(repo));
         body += &format!("Closes {}#{n}\n\n", if local { "" } else { repo });
     }
-    let facts = ledger.project(item.id, Some(head))?;
-    let plan = match (
-        facts.get("plan_check.outcome"),
-        facts.get("plan_check.reason"),
-    ) {
-        (Fact::Str(outcome), Fact::Str(reason)) => format!("{outcome} ({reason})"),
-        (Fact::Str(outcome), _) => outcome.clone(),
-        _ => "none".into(),
-    };
     if let Some(c) = cases::on_head(ledger, item.id, head)? {
         let items = c.rest.get("to_owner").and_then(Value::as_array);
         for i in items.into_iter().flatten() {
@@ -1482,7 +1482,8 @@ fn pr_body(
         ),
     };
     let tidied = tidy_lines(ledger, item, head)?;
-    let cap = review::cut_cap(lane_pipeline(item)?);
+    let pipeline = lane_pipeline(item)?;
+    let cap = review::cut_cap(pipeline);
     // Every round's, the newest copy of a key (a lens's repeat of a point)
     // deciding; a `same_as` repeat leaves the point to its original.
     let mut seen = BTreeSet::new();
@@ -1588,8 +1589,11 @@ fn pr_body(
     };
     let over = cap.filter(|cap| diff["code_lines"].as_i64().is_some_and(|n| n > *cap));
     let over = over.map_or_else(String::new, |cap| {
-        let why = size_why.unwrap_or_else(|| "no reason recorded".into());
-        format!(", over the cap of {cap}: {why}")
+        let why = match cases::send_backs(pipeline) {
+            0 => String::new(),
+            _ => format!(": {}", size_why.as_deref().unwrap_or("no reason recorded")),
+        };
+        format!(", over the cap of {cap}{why}")
     });
     let [tier, why] = ["tier", "why"].map(|k| diff["risk"][k].as_str().unwrap_or_default());
     let undo = match tier {
@@ -1602,7 +1606,7 @@ fn pr_body(
     body += &format!(
         "- Risk: {tier} ({why})\n- How to revert: `git revert <the commit this PR merges as>`{undo}\n\
          - Size: {} code lines added{removed} and {} test lines in {} files{assets}{over}\n\
-         {tests}{tidied}{costs}{extras}- Tests: left to CI\n{unreliable}- Plan check: {plan}\n- Smoke: {}\n{skips}{reviewed}- Tokens: {tokens}\n{hand}{open}\n\
+         {tests}{tidied}{costs}{extras}- Tests: left to CI\n{unreliable}- Smoke: {}\n{skips}{reviewed}- Tokens: {tokens}\n{hand}{open}\n\
          Made by `chaperone pr open` from the ledger.\n",
         diff["code_lines"],
         diff["test_lines"],

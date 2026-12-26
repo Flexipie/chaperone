@@ -232,6 +232,8 @@ pub struct Plan<'a> {
     pub rounds: i64,
     pub recheck: (Planned<'a>, i64),
     pub extra_rechecks: i64,
+    /// Whether a `cut:` finding past the size cap blocks as any other.
+    pub cuts_block: bool,
     pub not_needed: Vec<(String, String)>,
     pub extra: Vec<Reviewer>,
 }
@@ -249,6 +251,7 @@ pub fn plan(pipeline: &Pipeline) -> Result<Plan<'_>, String> {
             limit(pipeline, RECHECKS)?,
         ),
         extra_rechecks: limit(pipeline, EXTRA_RECHECKS)?,
+        cuts_block: crate::cases::send_backs(pipeline) > 0,
         not_needed: Vec::new(),
         extra: Vec::new(),
     })
@@ -1428,7 +1431,7 @@ pub fn source_text(ledger: &Ledger, work: i64) -> Result<Value, LedgerError> {
     }))
 }
 
-/// The plan the lane's newest plan check read, for its first review.
+/// The lane's newest plan, for its first review.
 pub fn plan_text(
     ledger: &Ledger,
     store: &Evidence,
@@ -1437,11 +1440,13 @@ pub fn plan_text(
     let plan: Option<String> = ledger
         .conn()
         .query_row(
-            "SELECT json_extract(payload_json, '$.plan_ref') FROM events
-             WHERE lane_id = ?1 AND kind = 'check.finished'
-               AND json_extract(payload_json, '$.check') = 'plan_check'
-               AND json_extract(payload_json, '$.plan_ref') IS NOT NULL
-             ORDER BY id DESC LIMIT 1",
+            &format!(
+                "SELECT json_extract(payload_json, '$.plan_ref') FROM events
+                 WHERE lane_id = ?1 AND {}
+                   AND json_extract(payload_json, '$.plan_ref') IS NOT NULL
+                 ORDER BY id DESC LIMIT 1",
+                crate::plan::STORED
+            ),
             [work],
             |r| r.get(0),
         )
@@ -1459,8 +1464,11 @@ pub fn cases(
     let newest: Option<String> = ledger
         .conn()
         .query_row(
-            "SELECT payload_json FROM events WHERE lane_id = ?1 AND kind = 'check.finished'
-               AND json_extract(payload_json, '$.check') = 'plan_check' ORDER BY id DESC LIMIT 1",
+            &format!(
+                "SELECT payload_json FROM events WHERE lane_id = ?1 AND {}
+                 ORDER BY id DESC LIMIT 1",
+                crate::plan::STORED
+            ),
             [work],
             |r| r.get(0),
         )
@@ -1481,7 +1489,8 @@ pub fn cases(
             if p.outcome.as_deref() == Some("ran")
                 || text(&p, "reason") == crate::plan::NO_SESSION =>
         {
-            let who = match p.outcome.as_deref() == Some("ran") {
+            let own = p.check.as_deref() == Some(crate::plan::EVENT_CHECK);
+            let who = match p.outcome.as_deref() == Some("ran") && !own {
                 true => "The plan check ran and named",
                 false => "The lane's plan named",
             };
@@ -2179,6 +2188,9 @@ pub fn record(
         review
     });
     let mut review = review?;
+    if !plan.cuts_block && facts.over_cap.is_some() {
+        list_cuts(&mut review);
+    }
     review.skipped.extend(plan.not_needed.iter().cloned());
     if !extra.is_empty() {
         let rows = &mut extra;
@@ -2192,6 +2204,18 @@ pub fn record(
         input.fields.insert("extra".into(), json!(extra));
     }
     finish(ledger, actor, input, facts, &review, None)
+}
+
+/// The [`LEAN`] session's blocking `cut:` findings written `improvement`, with `raised_as`: its
+/// prompt asks for each as a `risk`.
+fn list_cuts(review: &mut Review) {
+    let lean = review.lenses.iter_mut().filter(|l| l.lens == LEAN);
+    let found = lean.filter_map(|l| l.outcome.as_mut().ok()).flatten();
+    let blocks = |f: &&mut Finding| !NON_BLOCKING_SEVERITIES.contains(&f.severity.as_str());
+    for f in found.filter(|f| f.title.starts_with("cut:")).filter(blocks) {
+        let raised_as = std::mem::replace(&mut f.severity, "improvement".into());
+        f.rest.insert("raised_as".into(), json!(raised_as));
+    }
 }
 
 /// Writes what the sessions did: a `usage.reported` for each that left a

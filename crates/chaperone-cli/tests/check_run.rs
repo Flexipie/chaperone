@@ -407,7 +407,7 @@ fn test_files_are_test_lines() {
     );
     assert_eq!(events(&db), before);
 
-    let bare = lane(&db, &[]);
+    let bare = lane(&db, &["--pipeline", "lean7"]);
     let waive = [
         "check", "waive", "size", "--work", &bare, "--lines", "5", "--reason", "r",
     ];

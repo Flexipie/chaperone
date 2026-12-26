@@ -1,6 +1,6 @@
 //! The plan's cases at `verify` (#360): how each was shown on the lane's
-//! commit, and the harness `cases` check that sends the lane back once to
-//! show what is missing, then lists what is still not shown for the owner.
+//! commit, and the harness `cases` check that lists what is not shown for the
+//! owner, on lean6 and lean7 after it sent the lane back once to show it.
 //! It never refuses ready.
 
 use std::io;
@@ -11,16 +11,23 @@ use sha2::{Digest, Sha256};
 
 use crate::checks::{NOTE_CHARS, Recorded, RunInput};
 use crate::ledger::{Actor, Checked, Evidence, Ledger, LedgerError, Payload};
-use crate::pipeline::{Fact, canonical_string};
+use crate::pipeline::{Fact, Pipeline, canonical_string};
+use crate::plan;
 use crate::review::cut;
 use crate::verdict;
 use crate::work::BRIEF_ITEMS;
 
 /// The harness check `verify` writes after a yes verdict.
 pub const CHECK: &str = "cases";
-pub const SEND_BACKS: &str = "send_backs";
+const SEND_BACKS: &str = "send_backs";
 
-/// The cases of lane `work`'s newest plan check, each `{id, how, why?,
+/// How often `verify` sends a lane of `pipeline` back to show a case. At 0 a size past the cap
+/// holds nothing either (#650).
+pub fn send_backs(pipeline: &Pipeline) -> i64 {
+    pipeline.limits.get(SEND_BACKS).copied().unwrap_or(0)
+}
+
+/// The cases of lane `work`'s newest plan, each `{id, how, why?,
 /// shown}`: `shown` is `how` for `test` and `hand`; for `run`, `run` when
 /// a smoke on `head`, or on the commit a smoke carried or skipped on it
 /// stands for (`smoke.from`), printed a line `case <id>` (`names`), else
@@ -38,10 +45,11 @@ pub fn shown(
     let cases: Option<Option<String>> = ledger
         .conn()
         .query_row(
-            "SELECT json_extract(payload_json, '$.cases') FROM events
-             WHERE lane_id = ?1 AND kind = 'check.finished'
-               AND json_extract(payload_json, '$.check') = 'plan_check'
-             ORDER BY id DESC LIMIT 1",
+            &format!(
+                "SELECT json_extract(payload_json, '$.cases') FROM events
+                 WHERE lane_id = ?1 AND {} ORDER BY id DESC LIMIT 1",
+                plan::STORED
+            ),
             [work],
             |r| r.get(0),
         )

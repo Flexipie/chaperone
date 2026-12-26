@@ -5,7 +5,7 @@ Usage: chaperone check waive [OPTIONS] --work <WORK> --reason <REASON> <KIND>
 Arguments:
   <KIND>
           Possible values:
-          - size:    The `code_lines` cap, raised to --lines for this lane alone
+          - size:    The `code_lines` cap, raised to --lines for this lane alone; on lean6 and lean7 only, as size blocks nothing on a later pipeline
           - rounds:  The `review_rounds` cap on fresh reviews, raised to --rounds for this lane alone
           - review:  The `review_attempts` cap on the commit the lane is on: its reviews count from here
           - recheck: One more recheck of a fix, once the lane's are used and a finding still blocks: on its next commit, of the open findings alone (the orchestrator's once, else the owner's)

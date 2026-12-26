@@ -857,6 +857,9 @@ impl Lane {
                     self.quality_gate = v;
                 }
             }
+            Some(crate::plan::EVENT_CHECK) => {
+                self.estimate = p.get("estimate").and_then(Value::as_i64);
+            }
             Some("diff")
                 if ran
                     && p.pointer("/producer/kind").and_then(Value::as_str) == Some("harness") =>

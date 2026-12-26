@@ -93,8 +93,8 @@ pub(super) fn progress(
 ) -> Result<Progress, LedgerError> {
     let (planned, checked, reviews): (bool, bool, i64) = conn
         .prepare_cached(
-            "SELECT coalesce(max(c = 'plan_check'), 0),
-                    coalesce(max(c != 'plan_check' AND c NOT LIKE '%waiver'), 0),
+            "SELECT coalesce(max(c IN ('plan', 'plan_check')), 0),
+                    coalesce(max(c NOT IN ('plan', 'plan_check') AND c NOT LIKE '%waiver'), 0),
                     count(*) FILTER (WHERE c = 'review' AND p->>'$.producer.kind' = 'harness'
                       AND p->>'complete' = 1 AND p->>'carried_from' IS NULL)
                FROM (SELECT payload_json->>'check' AS c, payload_json AS p FROM events

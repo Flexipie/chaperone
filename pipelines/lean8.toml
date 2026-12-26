@@ -1,0 +1,260 @@
+# With no `send_backs` limit a verify round stops a lane only for the change itself (#650): a plan case no
+# smoke showed and a size past `code_lines` are listed in the PR and on the merge page. Why the other
+# rules are there: lean7.toml and lean6.toml.
+
+schema = 2
+id = "lean8"
+published = "2026-12-26T18:00:00Z"
+
+[cohort]
+target_lanes = 25
+
+[limits]
+code_lines = 400
+sha_min = 7
+sha_max = 40
+review_attempts = 2
+review_rounds = 1
+rechecks = 2
+extra_rechecks = 1
+lean_tokens = 2_100_000
+lean_timeout = 1800
+smoke_skip_lines = 20
+recheck_findings = 1
+tidy_tokens = 300_000
+tidy_timeout = 180
+convex_tokens = 1_000_000
+convex_timeout = 1200
+explain_tokens = 300_000
+explain_timeout = 180
+
+[runners.lean]
+cli = "claude"
+model = "claude-opus-5-6"
+effort = "high"
+tools = ["Read", "Grep", "Glob"]
+tokens_limit = "lean_tokens"
+timeout_limit = "lean_timeout"
+
+[runners.tidy_comments]
+cli = "claude"
+model = "claude-haiku-5-5"
+effort = "low"
+tokens_limit = "tidy_tokens"
+timeout_limit = "tidy_timeout"
+
+[runners.tidy_docs]
+cli = "claude"
+model = "claude-sonnet-5-6"
+effort = "low"
+tools = ["Read", "Grep", "Glob"]
+tokens_limit = "tidy_tokens"
+timeout_limit = "tidy_timeout"
+
+[runners.convex]
+cli = "claude"
+model = "claude-opus-5-6"
+effort = "medium"
+tools = ["Read", "Grep", "Glob"]
+tokens_limit = "convex_tokens"
+timeout_limit = "convex_timeout"
+
+[runners.explain]
+cli = "claude"
+model = "claude-sonnet-5-6"
+effort = "medium"
+tokens_limit = "explain_tokens"
+timeout_limit = "explain_timeout"
+
+[checks.tidy_comments]
+runner = "tidy_comments"
+prompt = "tidy_comments.md"
+
+[checks.tidy_docs]
+runner = "tidy_docs"
+prompt = "tidy_docs.md"
+
+[checks.explain]
+runner = "explain"
+prompt = "explain.md"
+
+[checks.review_lean]
+runner = "lean"
+prompt = "review_lean.lean6.md"
+
+[checks.recheck_lean]
+runner = "lean"
+prompt = "recheck_lean.lean4.md"
+
+# Only when the change touches the repo's Convex functions or a client's use of them (#522).
+[checks.review_convex]
+runner = "convex"
+prompt = "review_convex.md"
+
+# The engine found this document by the lane's id, so the id is the stamp.
+[[gate]]
+id = "stamp_ok"
+fn = "eq"
+args = { field = "pipeline.id", value = "lean8" }
+
+# Absent without a harness diff on the commit, so it also requires one. A file git counts no
+# lines of (binary, or hidden by `-diff`) is in no line total.
+[[gate]]
+id = "no_uncounted_files"
+fn = "eq"
+args = { field = "commit.uncounted_files", value = 0 }
+
+[[gate]]
+id = "no_code_change"
+fn = "eq"
+args = { field = "commit.changes_code", value = false }
+
+[[gate]]
+id = "review_complete"
+fn = "eq"
+args = { field = "review.complete", value = true }
+
+# No review of the whole change will run for the lane again: a new commit only gets the lenses
+# the repo requires, or carries its newest review.
+[[gate]]
+id = "review_spent"
+fn = "eq"
+args = { field = "review.spent", value = true }
+
+[[gate]]
+id = "no_blocking_findings"
+fn = "eq"
+args = { field = "findings.open_blocking", value = 0 }
+
+[[gate]]
+id = "fixed_or_spent"
+fn = "any"
+args = { of = ["no_blocking_findings", "review_spent"] }
+
+[[gate]]
+id = "smoke_passed"
+fn = "eq"
+args = { field = "smoke.passed", value = true }
+
+[[gate]]
+id = "smoke_harness_ran"
+fn = "present"
+args = { field = "smoke.passed" }
+
+[[gate]]
+id = "no_harness_smoke"
+fn = "not"
+args = { of = "smoke_harness_ran" }
+
+[[gate]]
+id = "smoke_claimed"
+fn = "eq"
+args = { field = "smoke.claimed", value = true }
+
+[[gate]]
+id = "smoke_claim_only"
+fn = "all"
+args = { of = ["no_harness_smoke", "smoke_claimed"] }
+
+# The newest harness diff names a commit whose smoke passed, and nothing between them is code
+# but test files.
+[[gate]]
+id = "smoke_carried"
+fn = "eq"
+args = { field = "smoke.carried", value = true }
+
+# The lane's newest smoke on the commit is a skip under `smoke_skip_lines` from a commit whose
+# smoke passed.
+[[gate]]
+id = "smoke_skipped"
+fn = "eq"
+args = { field = "smoke.skipped", value = true }
+
+[[gate]]
+id = "smoke_ok"
+fn = "any"
+args = { of = ["smoke_passed", "smoke_claim_only", "smoke_carried", "smoke_skipped"] }
+
+[[gate]]
+id = "smoke_or_no_code"
+fn = "any"
+args = { of = ["no_code_change", "smoke_ok"] }
+
+[[gate]]
+id = "tests_passed"
+fn = "eq"
+args = { field = "tests.passed", value = true }
+
+# The newest harness diff names a commit whose newest tests passed, and nothing between them
+# is code.
+[[gate]]
+id = "tests_carried"
+fn = "eq"
+args = { field = "tests.carried", value = true }
+
+[[gate]]
+id = "tests_ok"
+fn = "any"
+args = { of = ["tests_passed", "tests_carried"] }
+
+[[gate]]
+id = "tests_or_no_code"
+fn = "any"
+args = { of = ["no_code_change", "tests_ok"] }
+
+[[gate]]
+id = "verdict_is_yes"
+fn = "eq"
+args = { field = "verdict.decision", value = "yes" }
+
+[[gate]]
+id = "yes_or_spent"
+fn = "any"
+args = { of = ["verdict_is_yes", "review_spent"] }
+
+[[gate]]
+id = "verdict_on_head"
+fn = "sha_same_commit"
+args = { left = "verdict.sha", right = "commit.sha", min_limit = "sha_min", max_limit = "sha_max" }
+
+[[gate]]
+id = "verdict_yes_on_head"
+fn = "all"
+args = { of = ["verdict_is_yes", "verdict_on_head"] }
+
+[[gate]]
+id = "pr_review_labelled"
+fn = "eq"
+args = { field = "pr_review.unlabelled", value = 0 }
+
+[[gate]]
+id = "wording_settled"
+fn = "eq"
+args = { field = "findings.open_wording", value = 0 }
+
+[[gate]]
+id = "pr_merged"
+fn = "eq"
+args = { field = "pr.merged", value = true }
+
+[[gate]]
+id = "done_verdict"
+fn = "any"
+args = { of = ["no_code_change", "verdict_yes_on_head", "pr_merged"] }
+
+# `work update --status done` enters done too. The first gate that does not hold is the denial.
+[[transition]]
+id = "handoff"
+routes = ["code_pr", "direct"]
+to = "ready"
+requires = [
+  "stamp_ok", "no_uncounted_files", "review_complete", "fixed_or_spent", "smoke_or_no_code",
+  "tests_or_no_code", "yes_or_spent", "verdict_on_head", "pr_review_labelled",
+  "wording_settled",
+]
+
+[[transition]]
+id = "handoff"
+routes = ["code_pr", "direct", "no_pr", "investigation"]
+to = "done"
+requires = ["stamp_ok", "done_verdict"]

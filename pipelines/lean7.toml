@@ -1,3 +1,4 @@
+# lean7 (#649) goes once no lane is on it: new claims get lean8 (#650).
 # With no `tidy_passes` limit the harness commits tidy's cuts before the review, which rules on what it
 # cannot prove. Why the other rules are there: lean6.toml.
 
