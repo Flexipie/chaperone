@@ -28,8 +28,8 @@ fn git(wt: &Path, args: &[&str], files: &[(&str, &[u8])]) -> String {
     String::from_utf8(out.stdout).unwrap().trim().to_string()
 }
 
-const BASE_OF: &str = "-X GET -f state=open -F ";
-const BASE_JQ: &str = "--jq .[0].base.ref // \"\"\n";
+const BASE: &str = "api repos/{owner}/{repo}/pulls?state=open&head={owner}%3Afeat \
+                    --jq .[0].base.ref // \"\"\n";
 const EDIT: &str = "api repos/o/r/pulls/7 -X PATCH --silent --input -\n";
 
 struct Lane {
@@ -133,8 +133,8 @@ fn lane_on(pipeline: &str, create: &[&str], pr: &str) -> Lane {
              echo $b $(git -C {origin:?} rev-parse $b);;\n\
              list) \
              cat {opened:?} 2>/dev/null;;\n\
-             repos/*/pulls) [ -e {moves:?} ] && git -C {wt:?} update-ref refs/remotes/origin/main feat\n\
-             b=${{8#*:}}; f={base:?}; [ $b = feat ] || f=$f-$b\n\
+             repos/*/pulls\\?*) [ -e {moves:?} ] && git -C {wt:?} update-ref refs/remotes/origin/main feat\n\
+             b=${{2##*%3A}}; f={base:?}; [ $b = feat ] || f=$f-$b\n\
              if [ -e $f ]; then cat $f; grep -qx fail $f && exit 1; elif [ $b = feat ]; then echo main; fi;;\n\
              repos/*/pulls/7) cat > {patch:?};;\n\
              create) cat > {body:?}; echo https://github.com/o/r/pull/7 > {opened:?}; exit 1;;\n\
@@ -207,8 +207,7 @@ fn pr_open_creates_the_pr_from_ledger_facts() {
         (&out["pr"], &out["head"], &out["created"]),
         (&json!("o/r#7"), &json!(head), &json!(false))
     );
-    let base = format!("api repos/{{owner}}/{{repo}}/pulls {BASE_OF}head={{owner}}:feat {BASE_JQ}");
-    let base = base.as_str();
+    let base = BASE;
     assert_eq!(
         lane.file("gh.log"),
         [list, create, base, list, EDIT].concat()
@@ -998,8 +997,7 @@ fn pr_open_follows_the_base_profiles_pr_rules() {
     std::fs::write(lane.dir.path().join("title"), format!("{title}\n")).unwrap();
     assert_eq!(run(&[]).0, 0);
     let view = "pr view 7 --repo o/r --json title --jq .title\n";
-    let base = format!("api repos/{{owner}}/{{repo}}/pulls {BASE_OF}head={{owner}}:feat {BASE_JQ}");
-    let log = [list, &create, &base, list, &recovered, view, &base, EDIT].concat();
+    let log = [list, &create, BASE, list, &recovered, view, BASE, EDIT].concat();
     assert_eq!(lane.file("gh.log"), log);
     let led = "linear: [CORE-12](https://l/CORE-12)\n\nt\n\nTracker: CORE-12\n\n- Risk";
     assert!(
@@ -1379,7 +1377,7 @@ fn a_forged_layer_ref_is_fetched_back_or_refused() {
     assert_eq!(got, json!(["refs/remotes/origin/lower", 1, 1]));
     assert!(
         lane.file("gh.log")
-            .contains("api repos/o/r/pulls -X GET -f state=open -F head=o:feat ")
+            .contains("api repos/o/r/pulls?state=open&head=o%3Afeat ")
     );
     unfetchable(&lane);
     forge(&lane, "lower", "feat");

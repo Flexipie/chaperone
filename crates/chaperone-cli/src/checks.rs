@@ -2180,17 +2180,29 @@ fn on_origin(wt: &Path, branch: &str) -> Result<Option<String>, CliError> {
     Ok(found.map_err(refuse)?.map(|_| full))
 }
 
+/// The REST path of the open PRs on `branch`; gh fills in `{owner}/{repo}` from the worktree.
+/// Encoded, as gh also replaces the `:repo` of a plain `head=o:repo-x`.
+fn open_prs_on(slug: Option<&str>, branch: &str) -> String {
+    let slug = slug.unwrap_or("{owner}/{repo}");
+    let owner = slug.split('/').next().unwrap_or_default();
+    let encoded = |b: u8| match b {
+        b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'/' => {
+            char::from(b).to_string()
+        }
+        _ => format!("%{b:02X}"),
+    };
+    let branch: String = branch.bytes().map(encoded).collect();
+    format!("repos/{slug}/pulls?state=open&head={owner}%3A{branch}")
+}
+
 /// The base branch of the open PR on `branch`, None when it has none.
 fn open_pr_base(wt: &Path, item: &WorkItem, branch: &str) -> Result<Option<String>, CliError> {
-    // By REST, which costs no GraphQL points; gh fills in `{owner}/{repo}` from the worktree.
-    let slug = item.repo_slug.as_deref().unwrap_or("{owner}/{repo}");
-    let owner = slug.split('/').next().unwrap_or_default();
-    let path = format!("repos/{slug}/pulls");
+    // By REST, which costs no GraphQL points.
+    let path = open_prs_on(item.repo_slug.as_deref(), branch);
     let failed = |why: &str| CliError::Internal(format!("gh api {path}: {why}"));
     let mut cmd = Command::new("gh");
-    cmd.args(["api", &path, "-X", "GET", "-f", "state=open", "-F"]);
-    cmd.arg(format!("head={owner}:{branch}"));
-    cmd.args(["--jq", ".[0].base.ref // \"\""]).current_dir(wt);
+    cmd.args(["api", &path, "--jq", ".[0].base.ref // \"\""]);
+    cmd.current_dir(wt);
     let deadline = Instant::now() + FORGE_TIMEOUT;
     let base = match child::run_input(&mut cmd, None, deadline, 4096) {
         Ok(done) if done.status.success() => String::from_utf8_lossy(&done.out).trim().to_string(),
@@ -4076,5 +4088,13 @@ mod tests {
             matches!(refused, Err(CliError::Refused(Refusal::InvalidInput(_)))),
             "{refused:?}"
         );
+    }
+
+    #[test]
+    fn a_branch_name_reaches_github_as_it_is() {
+        let on = |branch| open_prs_on(Some("o/r"), branch);
+        assert_eq!(on("repo-x"), "repos/o/r/pulls?state=open&head=o%3Arepo-x");
+        let odd = "repos/o/r/pulls?state=open&head=o%3Aa/b%23c%26d%2B%7Brepo%7D";
+        assert_eq!(on("a/b#c&d+{repo}"), odd);
     }
 }
