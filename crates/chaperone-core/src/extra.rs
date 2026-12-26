@@ -563,8 +563,8 @@ key; else null. Rule on it all the same.
 one you cannot decide. Severity, style and the work a fix takes are no reasons.";
 
 const REPEATS: &str = "\n`same_as` may name one of these too, by its `key`, when a finding is that \
-same failure at the same place. It is null when this commit makes a waived one new, and for a bug \
-that is only like it or near it.\n";
+same failure at the same place. It is null when this commit makes a waived one new, when you can \
+show that the `reason` it was waived for is wrong, and for a bug that is only like it or near it.\n";
 
 #[allow(clippy::too_many_arguments)]
 pub fn confirm(
@@ -704,7 +704,9 @@ fn store_confirmed<'a>(
     let mut stored_as: BTreeMap<String, String> =
         standing.iter().map(|f| (key(f), key(f))).collect();
     let blocks = |severity: &str| !NON_BLOCKING_SEVERITIES.contains(&severity);
+    let light = |severity: &str| severity != "question" && !blocks(severity);
     let same: BTreeMap<&str, &str> = (checked.outcome.iter().flatten())
+        .filter(|r| r.verdict == "verified")
         .filter_map(|r| Some((r.key.as_str(), r.same_as.as_deref()?)))
         .collect();
     let root = |key: &str| {
@@ -723,12 +725,15 @@ fn store_confirmed<'a>(
             continue;
         };
         let root = root(&r.key);
+        let mut f: Finding = serde_json::from_value(f.clone()).map_err(io::Error::other)?;
         let first = earlier.iter().find(|f| f.finding_key == root);
-        if let Some(first) = first.filter(|f| review::waived(f) || review::blocks(f)) {
+        // Who waived a nit did not decide on a bug.
+        let settles =
+            |e: &&Finding| review::waived(e) && (light(&f.severity) || !light(&e.severity));
+        if let Some(first) = first.filter(|e| settles(e) || review::blocks(e)) {
             repeats.insert(r.key.clone(), first);
             continue;
         }
-        let mut f: Finding = serde_json::from_value(f.clone()).map_err(io::Error::other)?;
         let by = f.rest.remove("found_by").unwrap_or_default();
         // #706: a confirmed question is a risk.
         if f.severity == "question" {

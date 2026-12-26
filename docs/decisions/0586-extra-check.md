@@ -22,7 +22,9 @@ the default among them, have none.
   stopped (#714). A recheck, the same runner ruling on 1 to 5 findings, took 17 to 131 s.
 - It is shown the lane's earlier findings and what became of them, and may rule a finding the same as one of them (#766).
   The same as a waived one is dropped, the same as one that still blocks adds none. The same as any other is a new
-  finding: a fixed bug that is back has to block, and so has one an earlier recheck was wrong to refute.
+  finding: a fixed bug that is back has to block, and so has one an earlier recheck was wrong to refute. A waived nit,
+  improvement or convention does not settle a blocker, risk or question, nor does a waiver as `fixed` settle a bug that
+  is there. Only a `verified` ruling's `same_as` counts.
 - On a recheck a confirmed finding blocks only on the lines a recheck's own findings may block on (#714).
 
 ## Alternatives considered

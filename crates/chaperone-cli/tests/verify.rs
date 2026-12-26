@@ -3252,6 +3252,8 @@ fn waive(l: &Lane, f: &Value, kind: &str) {
     let args = [
         "finding", "waive", &event, key, "--kind", kind, "--reason", "r", "--by", "owner",
     ];
+    let claims = ["fixed", "disproved"].contains(&kind);
+    let args = [&args[..], if claims { &["--ref", "lib.rs:1"] } else { &[] }].concat();
     assert_eq!(l.run("owner", &args).0, 0);
 }
 
@@ -5291,26 +5293,31 @@ fn a_finding_raised_again_is_new_unless_the_first_is_waived_or_open() {
     let (real, again) = (extra_key("agy", "real"), extra_key("agy", "again"));
     let new = extra_key("agy", "new");
     for (case, ruled, beside, stored, stops) in [
-        ("waived-again", "", false, vec![], false),
-        ("new-beside-waived", "", true, vec!["new"], true),
-        ("open-again", "open", false, vec![], true),
-        ("refuted-again", "disproved", false, vec!["again"], true),
-        ("fixed-in-this-run", "fixed", false, vec!["again"], true),
-        ("fixed-came-back", "fixed", false, vec!["again"], true),
+        ("waived-as-fixed-again", "", "", vec!["again"], true),
+        ("waived-nit-again", "", "", vec!["again"], true),
+        ("repeat-of-refuted", "", "refuted", vec!["again"], true),
+        ("waived-again", "", "", vec![], false),
+        ("new-beside-waived", "", "verified", vec!["new"], true),
+        ("open-again", "open", "", vec![], true),
+        ("refuted-again", "disproved", "", vec!["again"], true),
+        ("fixed-in-this-run", "fixed", "", vec!["again"], true),
+        ("fixed-came-back", "fixed", "", vec!["again"], true),
     ] {
         let no = lean("no", risk("r"), json!([]));
         let first = checking(no.clone(), &[(&*real, "verified", None)]);
         let (lane, home) = extra_lane(&first, "");
-        finds(&lane, "agy", &[("risk", "real")]);
+        let nit = case == "waived-nit-again";
+        finds(&lane, "agy", &[(if nit { "nit" } else { "risk" }, "real")]);
         verify_agy(&lane, &home);
         let asked = &lane.prompts(CHECKS)[0];
         assert!(!asked.contains("earlier review findings"), "no-earlier");
         let (r, f) = (titled(&lane, "r"), titled(&lane, "real"));
-        assert_eq!(f["blocks"], true, "no-earlier");
+        assert_eq!(f["blocks"], !nit, "no-earlier");
 
         let mut rulings = vec![(&r, "fixed"), (&f, ruled)];
         if ruled.is_empty() {
-            waive(&lane, &f, "accepted");
+            let fixed = case == "waived-as-fixed-again";
+            waive(&lane, &f, if fixed { "fixed" } else { "accepted" });
             rulings.pop();
         }
         if ruled == "disproved" {
@@ -5329,9 +5336,16 @@ fn a_finding_raised_again_is_new_unless_the_first_is_waived_or_open() {
         lane.smoke();
         let first = key(&f);
         let mut said = vec![(&*again, "verified", Some(&*first))];
-        let mut found = vec![("risk", "again")];
-        if beside {
-            said.push((&*new, "verified", None));
+        let mut found = vec![(if nit { "question" } else { "risk" }, "again")];
+        if beside == "refuted" {
+            said = vec![
+                (&*again, "verified", Some(&*new)),
+                (&*new, "refuted", Some(&*first)),
+            ];
+        } else if !beside.is_empty() {
+            said.push((&*new, beside, None));
+        }
+        if !beside.is_empty() {
             found.push(("risk", "new"));
         }
         recheck_raising(&lane, &checking(no, &said), &rulings, json!([]), "yes");

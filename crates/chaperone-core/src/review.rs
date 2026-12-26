@@ -1336,8 +1336,9 @@ fn status(f: &Finding) -> &str {
         .unwrap_or_default()
 }
 
+/// Waived, but not as `fixed`: that is a claim about the code, which finding it again disproves.
 pub(crate) fn waived(f: &Finding) -> bool {
-    status(f) == "waived"
+    status(f) == "waived" && f.rest.get("waiver") != Some(&json!("fixed"))
 }
 
 /// Whether an earlier finding still blocks, as the gate counts it.
