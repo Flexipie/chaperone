@@ -481,7 +481,9 @@ pub enum Cmd {
     ///
     /// With `[ci] tests` in the base profile, a clean merge of the base onto a commit whose tests
     /// passed runs none here: its ready handoff waits on CI (#653). Not in a lane that changes
-    /// `.github/`, as GitHub runs the PR's own workflows
+    /// `.github/`, `.config/` or a path `[ci] config` names (globs), as GitHub runs the PR's own
+    /// workflows and test config. An older chaperone refuses a profile with `config`: update each
+    /// machine first
     ///
     /// With CHAPERONE_CLAUDE_ACCOUNTS set (`name=path,name=path`), its Claude sessions, and those
     /// of `check run`, `explain` and `review pr`, run on the first account no lane is using, and
