@@ -282,6 +282,7 @@ fn run(cli: Cli, text: bool, asked: &Asked, meta: &mut Meta) -> Result<Outcome, 
             text,
             by,
             why,
+            said_stdin: _,
             actor,
         } => {
             let machines = Machines::load(&path)?;

@@ -195,6 +195,8 @@ pub enum Cmd {
         /// reason. `brief` and `inbox` list it, and `overrule` changes it
         #[arg(long, value_name = "REASON")]
         why: Option<String>,
+        #[arg(long, hide = true)]
+        said_stdin: bool,
         #[command(flatten)]
         actor: ActorArgs,
     },

@@ -61,7 +61,7 @@ that stays only in this file is the last resort.
 No test reaches the network (#623). `.cargo/test-runner` puts a `gh`, a `claude` and an `ssh` that fail
 first on every test's `PATH`, so a test of a command that calls one brings its own, put before that
 `PATH`; a test that sets a whole `PATH` takes `common::bare_path`. The runner also unsets
-`CHAPERONE_EXTRA_REVIEWERS`, by which a test would start the machine's real reviewers.
+`CHAPERONE_EXTRA_REVIEWERS`, by which a test would start the machine's real reviewers, and `SSH_CONNECTION`, by which `answer` is refused (#682).
 
 No test writes in the user's data folder (#670). The runner sets `HOME` to `test-home`, beside the test's
 binary in the build directory, and unsets `XDG_DATA_HOME`, so a chaperone a test starts without `--db`

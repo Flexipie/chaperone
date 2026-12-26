@@ -19,6 +19,7 @@ removed in #311.
 | `--session`, `DAISY_SESSION` | `[A-Za-z0-9._:-]{1,120}`. Required by every write. |
 | `CHAPERONE_WORK`, `CHAPERONE_ORCHESTRATOR` | Set in a lane's and an orchestrator's session. With either, a command that acts as the owner when no agent and no session is given refuses instead (Owner by default, below). |
 | `CHAPERONE_LOCAL=1` | Reads no other machine (Machines, below). Set for the chaperone that is run over ssh. |
+| `SSH_CONNECTION` | With it set, `answer` with no name and no terminal is refused (`answer`, below). |
 | `DAISY_CLI_READONLY=1` | Refuses every command that is not a read, `--dry-run` included (`read_only`). |
 | `--dry-run` | Validates and prints what would be written. Writes nothing. |
 
@@ -703,6 +704,9 @@ agent prompt <agent> "Chaperone (answer <id>), from the <by>: <text> The questio
 `told`, and `tell_error` when it did not prompt; the answer is kept either way and the lane's hook hands it over.
 An answer typed in a terminal or the UI, outside any agent's session (the check of `approve`), is recorded with `from` (events.md). For another machine's
 question, the machine it is typed on checks that and passes it in `CHAPERONE_FROM`.
+With no agent, no session and no terminal on its input, and `SSH_CONNECTION` set, `answer` is `invalid_input` (#682): an agent's `ssh <host> chaperone answer`
+would count as the owner's. It says to name the agent and session, to pass the owner's words with `--said`, or to use a terminal (`ssh -t`). The link between
+chaperone's machines (`CHAPERONE_LOCAL`) is not refused. A session started from an ssh login has the variable too. A forced terminal (`ssh -tt`) cannot be told from the owner's own.
 
 `work update` keeps daisy's owner rule (a live lease held by another pair refuses everyone
 else) with one exception, the owner's pause (#119; the removed board sent it): agent `owner-ui` may move
@@ -1738,7 +1742,13 @@ accepted, the command runs as `owner`, session `cli`, with every other check as 
   agent worked has the time it was typed; when the transcript leaves that unsure, it is refused.
 - One message may approve several things. The same `approve` or `answer` again replays, as without `--said`.
 - An answer to a `question.one_way` takes a second message, typed after the agent wrote again.
-- With `--machine`, or an id on another machine, it is refused: that machine cannot read this chat. Run it in a session there.
+- `answer <machine>:<id>` (#682) checks the words here, by the same rules, against the question as that machine's `inbox` lists it (its text, reason and `asked_at`), read
+  first. Refused here, or with that machine not read or not listing the question (never asked, its lane ended, or its answer read), nothing is sent to be written. Else that machine gets the words on stdin
+  (`--said-stdin`, which it takes only over the link), checks again that they are for this answer and newer than its question, and records the answer as the owner's, `said.machine` naming the machine
+  that checked them. For a one-way question both yeses are typed in this chat. `typed_at` is this machine's clock and `asked_at` the other's: no difference between them is allowed for.
+  An older chaperone there refuses: `update chaperone on <machine>`, and nothing was answered.
+- Every other command with `--machine` or an id on another machine is refused with `--said` or `--asked`, and so is `answer` with `--asked`: `merge`, `approve`, `overrule` and the `queue` commands.
+  That machine cannot read this chat or this ledger. Run it in a session there.
 - The gates stay. `merge` with words reads the PR's CI, as an orchestrator's does: a red check, a missing verdict or a moved head still refuses.
   `merge --despite-threads` also needs words typed after each unresolved thread of a person was opened.
 - On a finding, words count as the owner's from any session: they dispute one, and countersign a waiver.
