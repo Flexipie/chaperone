@@ -348,6 +348,43 @@ fn a_nudge_ends_no_silence_and_a_running_check_does() {
 }
 
 #[test]
+fn a_reopened_lane_can_be_silent_again() {
+    let s = Setup::new();
+    let to = |status: &str| json!({"changed": {"status": {"to": status}}});
+    let asked = s.lane("08:00");
+    let ready = s.lane("08:00");
+    s.own(
+        asked,
+        "08:10",
+        "attention.recorded",
+        json!({"type": "asked"}),
+    );
+    s.handoff(ready, "08:10", "review", true);
+    for lane in [asked, ready] {
+        s.own(lane, "08:20", "lane.cancelled", to("cancelled"));
+        s.own(lane, "10:00", "lane.reopened", to("queued"));
+        s.own(lane, "11:00", "lane.claimed", to("claimed"));
+        s.own(lane, "11:45", "lane.cancelled", to("cancelled"));
+    }
+    assert_eq!(
+        silent(&s.day()),
+        [(asked, 45.0, false), (ready, 45.0, false)]
+    );
+}
+
+#[test]
+fn a_ready_handoff_after_the_merge_has_no_wait_for_it() {
+    let s = Setup::new();
+    let lane = s.lane("08:00");
+    s.handoff(lane, "10:07", "review", true);
+    let p = json!({"pr": "o/r#1", "head_sha": "a", "merged_at": at("10:05")});
+    s.event(Some(lane), "owner", "10:10", "pr.merged", p);
+    let r = s.day();
+    assert_eq!(r["lanes"][0]["ready_to_merged_min"], Value::Null);
+    assert_eq!(r["times"]["ready_to_merged_min"]["known"], 0);
+}
+
+#[test]
 fn lists_what_failed_ended_and_took_rounds_that_day() {
     let s = Setup::new();
     let reviewed = s.lane("08:00");

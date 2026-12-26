@@ -146,7 +146,7 @@ impl Ledger {
                     took(queued_at(&tx, lane.id)?, Some(*claimed)),
                     took(Some(*claimed), did.first_verify),
                     took(did.first_verify, ready),
-                    lane.ready_wait.map(|days| minutes(0.0, days)),
+                    took(Some(0.0), lane.ready_wait),
                     silence,
                 ];
                 for (name, time) in TIMES.iter().zip(times) {
@@ -244,6 +244,12 @@ fn activity(conn: &Connection, lane: &Lane, day: &Day) -> Result<Activity, Ledge
                 let mut reviews = lane.reviews.iter().filter(|v| v.check == "review");
                 round = reviews.any(|v| v.event == id && !v.carried);
                 did.review_rounds += i64::from(round);
+            }
+            ("lane.reopened", _) => {
+                ready = false;
+                let asked = |wait: &Wait, _: &mut f64| matches!(wait, Wait::Question(_));
+                let closed = did.waits.extract_if(asked);
+                did.busy.extend(closed.map(|(_, since)| (since, at)));
             }
             ("lane.ready_overridden", _) => ready = p["ready"] == true,
             ("pr.merged", _) => ready = true,
