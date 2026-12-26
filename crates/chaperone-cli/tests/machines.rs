@@ -770,6 +770,12 @@ fn the_command_for_an_item_there_works_from_here() {
     let words: Vec<&str> = how.trim_matches('`').split(' ').skip(1).collect();
     s.on("laptop", &words);
     assert_eq!(row()["after"], json!([]));
+
+    let both = "`chaperone queue remove o/r#2`, then `chaperone queue add o/r#2`";
+    let failed = format!("UPDATE queue_items SET failed = 2, error = 'To give them: {both}'");
+    s.sql("server", &failed);
+    let why = row()["waiting"].to_string();
+    assert!(why.contains(both), "both halves name one machine: {why}");
 }
 
 #[test]
