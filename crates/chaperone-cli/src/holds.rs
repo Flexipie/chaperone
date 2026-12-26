@@ -73,11 +73,14 @@ fn one_session(
     let Some(agent) = agents.find(|a| a["name"] == h.agent.as_str()) else {
         return Ok(("waiting", "herdr lists no agent of its name".into()));
     };
+    let holder = Actor {
+        agent: Some(h.agent.clone()),
+        session: Some(h.session.clone()),
+    };
+    if ledger.orchestrator_brake(&holder)?.is_some() {
+        return Ok(("waiting", "the owner paused it".into()));
+    }
     if let Some(work) = h.work {
-        let holder = Actor {
-            agent: Some(h.agent.clone()),
-            session: Some(h.session.clone()),
-        };
         let _ = ledger.work_heartbeat(&holder, work, None, false)?;
     }
     if let Some(full) = session_full(db, h.config_dir.clone(), h.model.as_deref()) {

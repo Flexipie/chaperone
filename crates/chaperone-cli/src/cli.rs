@@ -1543,6 +1543,13 @@ pub enum QueueCmd {
         /// for more)
         #[arg(long, value_name = "KEY")]
         after: Vec<String>,
+        /// The issue's title, for a tracker key this machine's daisy app cannot read
+        #[arg(long, value_name = "TEXT", conflicts_with = "source_text_stdin")]
+        title: Option<String>,
+        /// Read the issue's title and text from stdin, as JSON {"title", "body"}: its
+        /// lane starts and its reviewers read it on a machine without daisy
+        #[arg(long)]
+        source_text_stdin: bool,
         /// The CLI that runs the lane, not you: see --actor-agent
         #[arg(long, value_parser = PossibleValuesParser::new(AGENTS))]
         agent: Option<String>,
@@ -1620,16 +1627,33 @@ pub enum QueueCmd {
         #[arg(value_parser = gone_off)]
         gone: Infallible,
     },
-    /// Stop `queue run` from starting anything. Running lanes go on
+    /// Stop `queue run` from starting anything. Running lanes go on. With
+    /// --orchestrator, stop only what that repo's orchestrator does by itself:
+    /// it is not woken and what it writes is refused, until `queue resume
+    /// --orchestrator`. Its lanes go on, and items it released still start
     Pause {
+        /// Only this repo's orchestrator: owner/name or a path to its checkout.
+        /// The owner's: an agent's session needs --said
+        #[arg(long, value_name = "REPO")]
+        orchestrator: Option<String>,
+        /// The owner's words, as they typed them in this agent session's chat
+        #[arg(long, value_name = "WORDS", requires = "orchestrator")]
+        said: Option<String>,
         /// Run the real write and roll it back; meta.dry_run is true
         #[arg(long)]
         dry_run: bool,
         #[command(flatten)]
         actor: ActorArgs,
     },
-    /// Undo `queue pause`
+    /// Undo `queue pause`, or the pause of one repo's --orchestrator
     Resume {
+        /// Only this repo's orchestrator: owner/name or a path to its checkout.
+        /// The owner's: an agent's session needs --said
+        #[arg(long, value_name = "REPO")]
+        orchestrator: Option<String>,
+        /// The owner's words, as they typed them in this agent session's chat
+        #[arg(long, value_name = "WORDS", requires = "orchestrator")]
+        said: Option<String>,
         /// Run the real write and roll it back; meta.dry_run is true
         #[arg(long)]
         dry_run: bool,

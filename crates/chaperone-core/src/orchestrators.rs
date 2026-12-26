@@ -40,6 +40,8 @@ pub struct Orchestrator {
     pub told: Vec<String>,
     /// Sessions started in the last hour.
     pub starts: u32,
+    pub paused_at: Option<String>,
+    pub resumed_at: Option<String>,
 }
 
 impl Orchestrator {
@@ -106,6 +108,8 @@ impl Ledger {
                     woken_at: r.get(4)?,
                     told: Vec::new(),
                     starts: r.get(6)?,
+                    paused_at: None,
+                    resumed_at: None,
                 },
                 told,
             ))
@@ -113,7 +117,17 @@ impl Ledger {
         rows.map(|row| {
             let (row, told) = row?;
             let told = serde_json::from_str(&told).map_err(std::io::Error::other)?;
-            Ok(Orchestrator { told, ..row })
+            let (paused_at, resumed_at) = match last_pause(self.conn(), &row.repo)? {
+                Some((at, true)) => (Some(at), None),
+                Some((at, false)) => (None, Some(at)),
+                None => (None, None),
+            };
+            Ok(Orchestrator {
+                told,
+                paused_at,
+                resumed_at,
+                ..row
+            })
         })
         .collect()
     }
@@ -185,6 +199,24 @@ impl Ledger {
         };
         let (applied, _) = self.apply_planned(actor, None, None, false, plan, |_, _, _| Ok(()))?;
         Ok(recorded(applied, None))
+    }
+
+    /// The owner's brake on what `repo`'s orchestrator does by itself, or its end.
+    pub fn orchestrator_pause(
+        &self,
+        actor: &Actor,
+        repo: &str,
+        on: bool,
+        dry_run: bool,
+    ) -> Checked<Recorded> {
+        let key = format!("{}{}:{on}", pause_keys(repo), self.now()?);
+        let kind = EventKind::OrchestratorPaused;
+        self.orchestrator_write(actor, kind, repo, Some(&key), json!({ "on": on }), dry_run)
+    }
+
+    /// Why `actor` may do nothing now: it is the orchestrator of a repo the owner paused.
+    pub fn orchestrator_brake(&self, actor: &Actor) -> Result<Option<Refusal>, LedgerError> {
+        paused(self.conn(), actor)
     }
 
     /// Gives `repo`'s lease to a new session, named in the answer's payload.
@@ -512,12 +544,78 @@ pub(crate) fn holds(
         .query_row(&sql, [work], |r| Ok((r.get(0)?, r.get(1)?)))
         .optional()?;
     let Some((repo, holder)) = row else {
-        return Ok(Ok(false));
+        let sql = format!("SELECT {LANE_REPO} FROM lanes WHERE id = ?1");
+        let repo: Option<Option<String>> = conn.query_row(&sql, [work], |r| r.get(0)).optional()?;
+        let was = started_for(conn, actor)?.zip(repo.flatten());
+        return Ok(match was {
+            Some((was, repo)) if was.eq_ignore_ascii_case(&repo) => Err(is_off(&repo)),
+            _ => Ok(false),
+        });
     };
     Ok(match holder == actor.session {
         true => Ok(true),
         false => Err(held(&repo, holder.as_deref())),
     })
+}
+
+fn pause_keys(repo: &str) -> String {
+    format!("{}:{}:", EventKind::OrchestratorPaused, repo.to_lowercase())
+}
+
+fn last_pause(conn: &Connection, repo: &str) -> Result<Option<(String, bool)>, LedgerError> {
+    let sql = "SELECT at, json_extract(payload_json, '$.on') FROM events
+         WHERE idempotency_key >= ?1 AND idempotency_key < ?1 || ';' ORDER BY +id DESC LIMIT 1";
+    let row = |r: &rusqlite::Row| Ok((r.get(0)?, r.get(1)?));
+    Ok(conn.query_row(sql, [pause_keys(repo)], row).optional()?)
+}
+
+fn started_for(conn: &Connection, actor: &Actor) -> Result<Option<String>, LedgerError> {
+    let session = actor.session.as_deref().unwrap_or_default();
+    let Some(at) = session.strip_prefix("orchestrator:") else {
+        return Ok(None);
+    };
+    let sql = format!(
+        "SELECT json_extract(payload_json, '$.repo') FROM events
+         WHERE {INDEXED} AND kind = 'orchestrator.started' AND at = ?1
+           AND json_extract(payload_json, '$.session') = ?2"
+    );
+    Ok(conn
+        .query_row(&sql, [at, session], |r| r.get(0))
+        .optional()?)
+}
+
+fn paused(conn: &Connection, actor: &Actor) -> Result<Option<Refusal>, LedgerError> {
+    let Some(repo) = started_for(conn, actor)? else {
+        return Ok(None);
+    };
+    let last = last_pause(conn, &repo)?;
+    Ok(last.filter(|(_, on)| *on).map(|(at, _)| Refusal::Conflict {
+        entity: "orchestrator",
+        message: format!(
+            "the owner paused {repo}'s orchestrator at {at}: it does nothing by itself until they \
+             resume it, so end your turn. What they ask for here still runs with `--said \"<their \
+             words>\"` where a command takes it, `chaperone queue resume --orchestrator {repo}` too"
+        ),
+    }))
+}
+
+pub(crate) fn brake(
+    conn: &Connection,
+    actor: &Actor,
+    mutation: &Mutation,
+    merged: bool,
+) -> Result<Option<Refusal>, LedgerError> {
+    use EventKind::{
+        OrchestratorOutgrown, OrchestratorPrompted, OrchestratorSummarized, SessionHeld,
+    };
+    match mutation {
+        Mutation::Event {
+            kind: OrchestratorPrompted | OrchestratorOutgrown | OrchestratorSummarized | SessionHeld,
+            ..
+        } => Ok(None),
+        _ if merged => Ok(None),
+        _ => paused(conn, actor),
+    }
 }
 
 fn held(repo: &str, holder: Option<&str>) -> Refusal {
@@ -550,6 +648,15 @@ pub(crate) fn guard(conn: &Connection, event: &Event) -> Checked<()> {
     let Some(holder) = row else {
         return Ok(Err(is_off(repo)));
     };
+    if event.kind == EventKind::OrchestratorPaused {
+        let on = p.rest["on"] == true;
+        let was = last_pause(conn, repo)?.is_some_and(|(_, on)| on);
+        let state = if on { "paused already" } else { "not paused" };
+        return match on == was {
+            true => invalid(format!("{repo}'s orchestrator is {state}")),
+            false => Ok(Ok(())),
+        };
+    }
     let claimed = match event.kind {
         EventKind::OrchestratorStarted => text("replaces"),
         _ => text("session"),

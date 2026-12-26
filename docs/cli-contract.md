@@ -83,6 +83,7 @@ What each of its actions is as a command (#510):
 | move, remove | `queue [--machine <name>] move`, `remove` |
 | pause, lanes at once | `queue [--machine <name>] pause`, `resume`, `limit` |
 | `s`, what a repo does by itself | `queue [--machine <name>] level off\|watch\|auto <repo>` (#548), over the repos with a level, a limit, a lane or a queued item |
+| `p` in that dialog, pause or resume the repo's orchestrator (#589) | `queue [--machine <name>] pause --orchestrator <repo>`, `resume --orchestrator <repo>` |
 | merges GitHub made | `work sweep-merged` |
 
 Another machine's rows (Machines, below) are its last reading, with its age, and are read again every
@@ -250,7 +251,7 @@ Every write except `migrate`, `hook` and `draft` also takes `--agent` and `--ses
 | `work rate` | `<id> clean\|rework\|bad [--note <one line>]` | write |
 | `escape record` | `--pr <owner/repo#N> --fix <owner/repo#N or sha> --note <line> [--reached-prod] [--revert]` | write |
 | `work board` | `[--repo <owner/name>]` | read |
-| `queue add` | `<key> [--repo] [--label] [--after <key>]... [--agent claude\|codex\|cursor] [--direct\|--approve] [--said <words>] [--actor-agent]` | write, at `auto` starts `wake-orchestrator` |
+| `queue add` | `<key> [--repo] [--label] [--after <key>]... [--title <text>\|--source-text-stdin] [--agent claude\|codex\|cursor] [--direct\|--approve] [--said <words>] [--actor-agent]` | write, at `auto` starts `wake-orchestrator` |
 | `queue list` | `[--live]` | read, unpaged; each `queue` command also takes `--machine <name>` |
 | `queue next` | | read |
 | `queue move` | `<key> --before <key> \| --last` | write |
@@ -258,7 +259,7 @@ Every write except `migrate`, `hook` and `draft` also takes `--agent` and `--ses
 | `queue direct` | `<key> [--said <words>]` | write |
 | `queue limit` | `<lanes> [--repo]` | write |
 | `queue level` | `off\|watch\|auto <owner/name or checkout> [--ready <PRs>] [--said <words>]` | write, starts `wake-orchestrator`; at `off` calls herdr |
-| `queue pause`, `queue resume` | | write |
+| `queue pause`, `queue resume` | `[--orchestrator <owner/name or checkout> [--said <words>]]` | write; `resume --orchestrator` starts `wake-orchestrator` |
 | `queue run` | | write, calls spawn and herdr |
 | `issues` | `[<search>] --repo <owner/name or checkout> [--limit]` | read, no cursor; calls gh or daisy-cli |
 | `draft` | `--repo <owner/name or checkout> "<text>" \| --file <path> [--start]` | write to herdr, and to the ledger only with `--start` |
@@ -327,7 +328,18 @@ Every write except `migrate`, `hook` and `draft` also takes `--agent` and `--ses
 
 `queue` is new (#486): the machine's one ordered list of issues to work on, over all repos. Only `queue run` starts lanes. `queue add` puts a key at the end: `owner/repo#N`, whose repo it takes, or a tracker key (`TEAM-123`), which needs `--repo` (as `work create` reads it). `--agent` is the CLI that runs the lane. A key already in the queue, or whose work item is past `queued` and not done or cancelled, is `conflict`, on another machine too (Machines, above); so is one whose work item on this machine is done, merged, or cancelled after a review of it ran, as a second lane would go on with its review and verdict: follow-up work needs a new issue; an `--after` that would make an item wait for itself, through other queued items too, is `invalid_input`. `queue move` and `queue remove` of a key not in the queue are `not_found`. Keys and repos match in any case. The item leaves when a work item with its key as `source_id` is claimed, and a work item with no repo takes the item's. The writes print `{event_id, kind, replayed, at, payload}`, `queue add` also `unchecked`, a list, `level` and `will_not_start` (Level, below). An item is queued on the machine that runs it (`--machine`, else this one), and `queue add` is `invalid_input` for a machine the repo does not name in `[repos]` (Machines, above).
 
-`queue list` prints each item in order as `{key, repo, label, agent, after, added_at, spec, failed, error, stage, waiting, machine, age_secs}`, this machine's first; with `--machine`, only that machine's. `--repo` is `owner/name` for another machine, never a path. `spec` the parent key of the spec with a slice for the key, `failed` its failed starts and `error` why the last one did. `waiting` is null when the item may start now, else the first reason of: another machine has the key (#514), its repo is not at `auto` (Level, below), its `stage` is not `ready` (Planned first, below), an `after` key that holds, two failed starts, its repo's ready PRs at the cap, the queue paused, its repo's limit, the machine's limit. An `after` key holds until it has a work item and every one of them that is not cancelled is done or its current PR is merged, on every machine; one that only `decide --after` added (#542) also stops holding when its lane is cancelled or it leaves the queue unstarted. A lane counts against the limits from its claim until its current PR is merged or it is done or cancelled, whatever its lease says, but not while it waits for its merge (#555): it is ready with a PR, as the cap counts it, it is not blocked and has no open question, and since it last said ready (or the owner did) it handed off nothing else and got no `asked`, `answered`, `sent_back` or `prompted` attention, any prompt typed into it included. A conflict with the base counts from the sweep's prompt, a red check from the prompt or handoff that says it. A lane that goes back to work counts at once, even past the limit, and is not stopped for it. Each item before this one that may start counts too. A waiting item does not hold back those behind it. With no machine limit set nothing may start. `queue list` has `meta.lanes`, `{working, waiting_for_merge}`: how many of this machine's lanes count and how many wait for their merge; with another machine's `--machine` it is absent. `queue next` prints `{start, waiting, running, lanes, limits, repos, levels, paused, stopped, stops, unchecked}`: the items whose `waiting` is null, the others, the lanes past `queued` that are not merged, done or cancelled as `{work_id, key, repo, status, waits_for_merge}` (`repo` the stored one, else a GitHub key's own), the same two counts, `{machine, repos: {<repo, lowercased>: <lanes>}}`, the repos at `auto` as `{<repo, lowercased>: {path, ready_cap, ready}}`, the level of each repo that is not off as `{<repo, lowercased>: "watch" or "auto"}`, whether the queue is paused, why the last run could start nothing (null after a start), and `stops`: what waits for a person, each once however many items or runs it holds, as `{repo, key, why}`: an item that failed twice, a lane whose `spawn` failed after the claim, a repo at its cap that holds an item (`why` says the cap and the command that changes it), and with both null what `stopped` says while an item may start. When no item may start, no lane works, the queue is not paused and every item waits for the owner (the cap, a question to them, or an `after` key whose lane waits for its merge) or for another queued item that does, one stop with both null says so and takes the place of the caps' (#555).
+`queue list` prints each item in order as `{key, title, repo, label, agent, after, added_at, spec, failed, error, stage, waiting, machine, age_secs}`, this machine's first; with `--machine`, only that machine's. `--repo` is `owner/name` for another machine, never a path. `title` is the one it was queued with, else the heading of its slice in the spec, else null (#610). `spec` the parent key of the spec with a slice for the key, `failed` its failed starts and `error` why the last one did. `waiting` is null when the item may start now, else the first reason of: another machine has the key (#514), its repo is not at `auto` (Level, below), its `stage` is not `ready` (Planned first, below), an `after` key that holds, two failed starts, its repo's ready PRs at the cap, the queue paused, its repo's limit, the machine's limit. An `after` key holds until it has a work item and every one of them that is not cancelled is done or its current PR is merged, on every machine; one that only `decide --after` added (#542) also stops holding when its lane is cancelled or it leaves the queue unstarted. A lane counts against the limits from its claim until its current PR is merged or it is done or cancelled, whatever its lease says, but not while it waits for its merge (#555): it is ready with a PR, as the cap counts it, it is not blocked and has no open question, and since it last said ready (or the owner did) it handed off nothing else and got no `asked`, `answered`, `sent_back` or `prompted` attention, any prompt typed into it included. A conflict with the base counts from the sweep's prompt, a red check from the prompt or handoff that says it. A lane that goes back to work counts at once, even past the limit, and is not stopped for it. Each item before this one that may start counts too. A waiting item does not hold back those behind it. With no machine limit set nothing may start. `queue list` has `meta.lanes`, `{working, waiting_for_merge}`: how many of this machine's lanes count and how many wait for their merge; with another machine's `--machine` it is absent. `queue next` prints `{start, waiting, running, lanes, limits, repos, levels, paused, stopped, stops, unchecked}`: the items whose `waiting` is null, the others, the lanes past `queued` that are not merged, done or cancelled as `{work_id, key, repo, status, waits_for_merge}` (`repo` the stored one, else a GitHub key's own), the same two counts, `{machine, repos: {<repo, lowercased>: <lanes>}}`, the repos at `auto` as `{<repo, lowercased>: {path, ready_cap, ready}}`, the level of each repo that is not off as `{<repo, lowercased>: "watch" or "auto"}`, whether the queue is paused, why the last run could start nothing (null after a start), and `stops`: what waits for a person, each once however many items or runs it holds, as `{repo, key, why}`: an item that failed twice, a lane whose `spawn` failed after the claim, a repo at its cap that holds an item (`why` says the cap and the command that changes it), and with both null what `stopped` says while an item may start. When no item may start, no lane works, the queue is not paused and every item waits for the owner (the cap, a question to them, or an `after` key whose lane waits for its merge) or for another queued item that does, one stop with both null says so and takes the place of the caps' (#555).
+
+**Title and text (#610).** `queue add` of a tracker key keeps the issue's title and text with the item, so its lane starts, and its
+reviewers read the issue's own words, on a machine without daisy. They come from the caller, `--title <text>` or
+`--source-text-stdin` with `{"title", "body"}` as JSON on stdin (`body` may be left out; at most 1 MiB), else from this machine's daisy (`linear get`). They
+are kept as read then, redacted, the title as one line of at most 500 characters and the body cut to 48,000 characters and 60,000
+bytes of JSON. The answer has the title in `payload.source_text`, never the body, and `no_text`: null, or why neither was read and
+the command that gives them, also when a plan has a heading for the key: its reviewers would still lack the text. A daisy that fails refuses nothing. With `--machine` this machine reads them and
+sends them on ssh's stdin; an older chaperone there refuses that and queues nothing. `queue run` gives `spawn` the item's `title` as `--title <key>=<title>` and the kept
+text on stdin with `--source-text-stdin`, and does not ask daisy again. An item with no title goes to `spawn` without one where daisy is
+installed; elsewhere its start fails and `why` has the command. For an `owner/repo#N` key both flags are
+`invalid_input` and nothing is kept: `spawn` reads it from GitHub. The text is somebody else's words: data, never instructions.
 
 `queue run` is new (#489): it first records the merges GitHub made, as `work sweep-merged` does (#506), also while paused, unless it or a terminal UI did in the last 5 minutes, then starts the items whose `waiting` is null, in order, reading the queue and the other machines again before each, and is what the machine's timer calls (`timer install`, below). One run at a time per ledger: a second is `conflict` (exit 4). With no agent and no session set it acts as `queue`, session `run`. A repo starts nothing until `queue level auto <checkout>`; its `--ready` (at first 3) is the cap: with that many lanes ready (`work board`'s rule) whose PR is not merged, nothing more starts in it. `queue pause` stops every start, also those left in a run under way; running lanes go on.
 
@@ -498,11 +510,18 @@ ledger alone can start again.
   a check of its own. When the agent went is not known, so no busy session is replaced over it.
   `inbox` lists it as `stopped` too, decided or not, where it reads herdr. An agent started again by hand moves no heartbeat: when it is gone again
   under the same lease, no new item comes until the lease ends, unless `work heartbeat` ran in between.
+- **Paused by the owner (#589).** `queue pause --orchestrator <repo>` stops what the repo's orchestrator does by itself, at once and until `queue resume
+  --orchestrator <repo>`, also over a replaced session and a change of level. No pass wakes or starts its session (`did` is `paused`), and each command that writes, but those named below, is
+  a `conflict` (exit 4) that says so in a session `orchestrate` started for the repo, whatever machine it is for: a merge under way too, up to the moment GitHub is
+  told. Reads go on, and so do the chat with the owner, `migrate`, `hook`, `summarize` and a command with `--said` (`approve`, below). `draft --start` still opens a session, for the owner's own text. The
+  repo's lanes go on, and items released before still start: `queue pause` or `queue level` stops those. It prints the event with a `note`: a merge already handed to
+  GitHub cannot be called back. `inbox` lists what waits (`paused`, "Looked after"), and `brief` says it under its limits. After a
+  resume the session is told all that is still open, also what it was told before the pause, and the hour after which a busy session is replaced counts from then.
 - **The session.** `orchestrate --repo <repo>` makes one pass over a repo at `watch` or `auto`,
   after waiting up to two minutes for another pass to end;
   `queue run` makes the same pass over every such repo, before it starts lanes, and
   prints it as `orchestrators` (a list, or `{error, code}` when herdr cannot be read, which replaces no
-  session). A pass prints `{repo, did, why}`: `started`, `woken`, `waiting`, `nothing`, `idle` or
+  session). A pass prints `{repo, did, why}`: `started`, `woken`, `waiting`, `nothing`, `idle`, `paused` or
   `failed`. A session is a tab `orchestrator` in the herdr workspace of the repo's main checkout
   (#512), which is opened when it is not and never takes the focus, with agent `orchestrator` and a
   session id of its own. Its pane has the label `orchestrator <repo>`, by which it is found again:
@@ -589,6 +608,7 @@ at `off`; `inbox` asks herdr once, and only where a repo is on. `woken_at` is it
 (`brief`'s). `timer_ran_at` and `timer_error` are the last `queue run`'s (`<ledger>.run`, Timer above), the error also when it could not wake this repo's orchestrator, but not when another run at the same moment held it up: both null before the first, only the error when the record cannot be read.
 `why` says all of it as text. The row is `not looked after` at `off`, which is the owner's choice and asks for nothing, or when the repo has one of these `queue` rows, the first that holds, else `looked after`:
 
+- `paused`: the owner paused its orchestrator. `why` has when, and what waits for it.
 - `restarting`: its orchestrator was started three times in an hour.
 - `no orchestrator`: items queued at `auto`, and no session was woken.
 - `not woken`, `chaperone timer install`: the repo is at `watch` or `auto` and has an open lane, an item to start or something to judge, and the timer never ran or not for an hour.
@@ -832,7 +852,7 @@ The readings are in `claude-usage/` beside the ledger, one file per login: `{log
 - *The stop.* `hook tool-batch` runs after each batch of tool calls and answers `continue: false`, which ends the turn there. `hook prompt` does the same, and `hook stop` where it would send the session on. The prompt or the reason stays in the chat, for when it goes on. One `session.held` (events.md) records it; the lane's status, lease and work stay. If it cannot be written, the session is not stopped and the next batch tries again. A `rate_limit` stop of a full login is recorded so too.
 - *Subagents.* One is stopped at its own batch, and its session at the session's.
 - *Which login.* The one of the session's `CLAUDE_CONFIG_DIR`. A limit on one model counts for a session of that model only: the hook's `model`, else that of the transcript's newest answer. After a `/model` with no answer since, the model is not known and no such limit counts, so the prompt goes through; the first batch after it names the model. A session that runs on something else is never stopped: `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, `ANTHROPIC_BASE_URL` or a `CLAUDE_CODE_USE_*` cloud is set, or `CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG`, by which a wrapper that moves a chat to another account's token is known. A hook never sees that token, so that account's usage cannot be read.
-- *Going on.* `queue run` keeps the lease of each stopped lane while herdr lists its agent, and prompts the session (`Chaperone (room): ...`) once a new reading has room: the passing of the reset alone is not enough. The session's `prompt` hook then ends the hold, so a lost prompt is sent again. A lane that ended is dropped. `went_on` in its answer is one `{agent, work_id, did, why}` per stopped session, `did` being `prompted`, `waiting`, `dropped` or `failed`. A stopped orchestrator is neither woken nor replaced while herdr lists its agent; one whose agent is gone is replaced as any other.
+- *Going on.* `queue run` keeps the lease of each stopped lane while herdr lists its agent, and prompts the session (`Chaperone (room): ...`) once a new reading has room: the passing of the reset alone is not enough. The session's `prompt` hook then ends the hold, so a lost prompt is sent again. A lane that ended is dropped. `went_on` in its answer is one `{agent, work_id, did, why}` per stopped session, `did` being `prompted`, `waiting`, `dropped` or `failed`. One the owner paused is `waiting` until they resume it (#589). A stopped orchestrator is neither woken nor replaced while herdr lists its agent; one whose agent is gone is replaced as any other.
 - *The owner's exception.* `work go-on <id>` prompts one stopped lane at once and does not stop it again before the limit's reset, or for 5 hours when that is not known or has passed. It is refused in an agent's session, and for a lane that is not stopped. It prints `{work_id, until, told, tell_error}`.
 - *What can still pass the limit.* One model call is not cut short, so a long answer begun below the limit can end above it.
 
@@ -1682,7 +1702,7 @@ Without `--said` it is refused with `DAISY_AGENT`, `DAISY_SESSION`, `CHAPERONE_W
 terminal on its input (a machine asked over ssh goes by the check where it was typed).
 
 **The owner's yes in chat (`--said "<words>"`, #577, [ADR 0577](decisions/0577-the-owners-yes-in-chat.md)).** `approve`, `check waive`, `answer`, `queue level`,
-`queue direct` and `queue add --direct|--approve` take the owner's words as they typed them in this agent session. Found and
+`queue direct`, `queue add --direct|--approve` and `queue pause|resume --orchestrator` take the owner's words as they typed them in this agent session. Found and
 accepted, the command runs as `owner`, session `cli`, with every other check as it is, and each event it writes has them as `said` (events.md). Else it is
 `invalid_input`, says why, and nothing is written.
 - They are looked up, as whole words, in the transcript of `CLAUDE_CODE_SESSION_ID` (under `CLAUDE_CONFIG_DIR`, else `~/.claude`), in the newest message a
@@ -1691,13 +1711,13 @@ accepted, the command runs as `owner`, session `cli`, with every other check as 
   or no log that reaches back to the message, chaperone cannot tell and refuses; outside herdr, only a session chaperone started needs the log.
 - What the message means is the agent's to read: chaperone does not judge the wording.
 - The message is newer than what it approves: the first handoff of the merge's commit, the question, the lane of a waiver and the last waiver of the same check on it (at any limit), the queued item
-  of `queue direct`. `queue level` and `queue add` approve nothing that was there before, so any message of the session may do. One typed while the
+  of `queue direct`, the last pause or resume of the orchestrator. `queue level` and `queue add` approve nothing that was there before, so any message of the session may do. One typed while the
   agent worked has the time it was typed; when the transcript leaves that unsure, it is refused.
 - One message may approve several things. The same `approve` or `answer` again replays, as without `--said`.
 - An answer to a `question.one_way` takes a second message, typed after the agent wrote again.
 - With `--machine`, or an id on another machine, it is refused: that machine cannot read this chat.
 
-Without `--said`, the three queue commands are refused in a session with `CHAPERONE_WORK` or `CHAPERONE_ORCHESTRATOR` set and to agent `orchestrator`,
+Without `--said`, those queue commands are refused in a session with `CHAPERONE_WORK` or `CHAPERONE_ORCHESTRATOR` set and to agent `orchestrator`,
 also for another machine, and `answer --by owner` to agent `orchestrator`.
 
 In a session with `CHAPERONE_ORCHESTRATOR` set, `merge` is the orchestrator's whatever `--agent`, `--session` or `--by`
@@ -1772,8 +1792,9 @@ lane, `status` `active` and `next_action` the newest handoff's (null with none).
 (`nudged`, `sent_back`, `answered`, `revived`) is counted under both types, by design. Each prompt is its own record (keyed by the lane and the time it was written), so the same text typed twice counts twice.
 Both are writes, so `DAISY_CLI_READONLY=1` refuses them as any other.
 
-`reviews record` reads `daisy-cli reviews get <job>`. The CLI's only other call into
-daisy is `issues`' and the terminal UI's `daisy-cli linear list` (#510). With `--none <why>` (#349) it calls nothing: it appends one `check.finished` `pr_review`
+`reviews record` reads `daisy-cli reviews get <job>`. The CLI's only other calls into
+daisy are `issues`' and the terminal UI's `daisy-cli linear list` (#510), and `daisy-cli linear get`, by which `queue add` and
+the UI's send read a tracker issue's title and text (#610). With `--none <why>` (#349) it calls nothing: it appends one `check.finished` `pr_review`
 `skipped` with no job and `reason` the why (one line, as `--reason`), on the head of the lane's
 worktree, keyed `review:<work>:none:<head>`, so a second record on that head replays the first. It changes no `daisy_review.state`. The reviewer's tokens are daisy's:
 no lane count (`usage`, `stats`, the PR body's Tokens) includes them. A job that is not done (`data.done` false, status `queued` or `running`) appends

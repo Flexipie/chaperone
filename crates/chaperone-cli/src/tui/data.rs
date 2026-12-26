@@ -14,14 +14,14 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use chaperone_core::child;
 use chaperone_core::ledger::{Actor, Evidence, Ledger, LedgerError, Refusal};
 use chaperone_core::merge::prompt_agent;
-use chaperone_core::queue::{Level, QueueAdd};
+use chaperone_core::queue::{Level, QueueAdd, SourceText};
 use chaperone_core::work::LaneStory;
 use serde_json::{Value, json};
 
 use crate::cli::ActorArgs;
 use crate::machines::{INBOX, LANES, Machines, QUEUE, View};
 use crate::output::{CliError, ErrorBody, Outcome};
-use crate::queue::Others;
+use crate::queue::{Others, issue_text};
 use crate::{checks, inbox, issues, lanes, merge, orchestrate, plans, work};
 
 const REREAD_MACHINES: Duration = Duration::from_secs(30);
@@ -352,6 +352,7 @@ pub enum Job {
         key: String,
     },
     Pause(Option<String>, bool),
+    Orchestrator(Option<String>, String, bool),
     /// Lanes at once, by machine and repo; no repo is the whole machine.
     Limit(Vec<(Option<String>, Option<String>, u32)>),
     Level(Vec<(Option<String>, String, Level)>),
@@ -467,14 +468,14 @@ impl Job {
                 (to.machines.may_run(&repo, to.name())).map_err(said)?;
                 let label_arg = label.as_ref().map(|l| format!("--label={l}"));
                 let (mut sent, mut refused) = (0, Vec::new());
-                let mut unchecked = BTreeSet::new();
+                let (mut unchecked, mut unread) = (BTreeSet::new(), Vec::new());
                 let others = Others::for_add(&to.ledger, &to.machines, to.name(), |view| {
                     to.machines.last(view, None)
                 });
                 let others = others.map_err(said)?;
                 let target = to.name().unwrap_or(&to.machines.machine);
                 for key in &keys {
-                    let add = QueueAdd {
+                    let mut add = QueueAdd {
                         key: key.clone(),
                         repo: Some(repo.clone()),
                         label: label.clone(),
@@ -484,7 +485,11 @@ impl Job {
                     words.extend(label_arg.as_deref());
                     let free = others.refuse_taken(target, key);
                     let done = free.and_then(|not| {
-                        to.write(&words, |l, who| l.queue_add(who, &add, false))?;
+                        let (text, why) = issue_text(key, None)?;
+                        unread.extend(why.map(|why| format!("{key}: {why}")));
+                        add.source_text = text.clone();
+                        let here = |l: &Ledger, who: &Actor| l.queue_add(who, &add, false);
+                        to.write_with(&words, text.as_ref(), here)?;
                         Ok(not)
                     });
                     match done {
@@ -508,6 +513,9 @@ impl Job {
                 if !unchecked.is_empty() {
                     let unchecked: Vec<String> = unchecked.into_iter().collect();
                     on += &format!(" (not checked: {})", unchecked.join("; "));
+                }
+                if sent > 0 && !unread.is_empty() {
+                    on += &format!(" (title and text not read: {})", unread.join("; "));
                 }
                 match (sent, refused.join("; ")) {
                     (0, why) => Err(why),
@@ -579,6 +587,28 @@ impl Job {
                     false => format!("Resumed{on}"),
                 })
             }
+            Job::Orchestrator(machine, repo, pause) => {
+                let word = if pause { "pause" } else { "resume" };
+                let to = queue("queue pause", machine)?;
+                match to.machines.remote(to.name()).map_err(said)? {
+                    Some(remote) => {
+                        let args = vec!["queue", word, "--orchestrator", &repo];
+                        let done = remote.write(&as_actor(args, "--agent", &to.who));
+                        reread(&to.machines, &[INBOX]);
+                        done
+                    }
+                    None => orchestrate::pause(&to.ledger, db, &to.who, repo.clone(), pause, false),
+                }
+                .map_err(said)?;
+                let on = to.name().map_or(String::new(), |m| format!(" on {m}"));
+                Ok(match pause {
+                    true => format!(
+                        "Paused the orchestrator of {repo}{on}. Its lanes go on, and a merge \
+                         already handed to GitHub cannot be called back"
+                    ),
+                    false => format!("Resumed the orchestrator of {repo}{on}"),
+                })
+            }
             Job::Limit(limits) => {
                 for (machine, repo, lanes) in limits {
                     let to = queue("queue limit", machine)?;
@@ -644,6 +674,15 @@ impl Queue {
         words: &[&str],
         here: impl FnOnce(&Ledger, &Actor) -> Result<Result<T, Refusal>, LedgerError>,
     ) -> Result<(), CliError> {
+        self.write_with(words, None, here)
+    }
+
+    fn write_with<T>(
+        &self,
+        words: &[&str],
+        text: Option<&SourceText>,
+        here: impl FnOnce(&Ledger, &Actor) -> Result<Result<T, Refusal>, LedgerError>,
+    ) -> Result<(), CliError> {
         let Some(remote) = self.machines.remote(self.name())? else {
             here(&self.ledger, &self.who)??;
             return Ok(());
@@ -653,7 +692,8 @@ impl Queue {
             "add" => "--actor-agent",
             _ => "--agent",
         };
-        remote.write(&as_actor(args, agent, &self.who)).map(drop)
+        let args = as_actor(args, agent, &self.who);
+        remote.queue_add(&args, text).map(drop)
     }
 
     /// Reads the other machine's rows again, so the screen shows the write.
@@ -770,6 +810,10 @@ pub fn with_key(why: String) -> String {
         (
             " (to change it: `chaperone queue level",
             ": m on a ready one in the Inbox makes room",
+        ),
+        (
+            ": `chaperone queue resume --orchestrator",
+            ": s in the Queue, then p on the repo, lets it go on",
         ),
         (
             "paused: `chaperone queue",

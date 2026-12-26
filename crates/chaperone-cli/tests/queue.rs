@@ -116,6 +116,7 @@ impl Machine {
             .env("DB", self.path("ledger.db"))
             .env("LOG", self.path("log"))
             .env("CHAPERONE_START_WAIT", "1")
+            .env("CHAPERONE_DAISY_CLI", self.path("daisy"))
             .env("PATH", common::bare_path(&self.path("bin")));
         cmd
     }
@@ -758,4 +759,149 @@ fn a_lane_goes_to_the_listed_account_with_room() {
     list("claude_limit = 0\n");
     let refused = m.command(&["queue", "next"]).output().unwrap();
     assert!(String::from_utf8_lossy(&refused.stderr).contains("claude_limit is a percent"));
+}
+
+const CLAIM_LINEAR: &str = r#"for key; do :; done
+cat >"$LOG.text"
+id=$("$BIN" --db "$DB" work create --source linear --source-id "$key" --title t --kind code \
+  --pr-flow pr --agent lane --session w | sed -n 's/^ *"id": \([0-9]*\).*/\1/p')
+"$BIN" --db "$DB" work claim "$id" --agent lane --session w --source-text-file "$LOG.text" >&2 || exit 1
+"#;
+
+impl Machine {
+    fn add_text(&self, key: &str, text: &Value) -> Value {
+        let args = ["queue", "add", key, "--repo=o/r", "--direct"];
+        let mut cmd = self.command(&[&args[..], &["--source-text-stdin"]].concat());
+        std::fs::write(self.path("text"), text.to_string()).unwrap();
+        cmd.stdin(std::fs::File::open(self.path("text")).unwrap());
+        data(&args, cmd.output().unwrap())
+    }
+
+    fn log(&self) -> String {
+        std::fs::read_to_string(self.path("log")).unwrap_or_default()
+    }
+
+    fn claimed_text(&self) -> Value {
+        let db = rusqlite::Connection::open(self.path("ledger.db")).unwrap();
+        let sql = "SELECT json_extract(payload_json, '$.source_text') FROM events
+                   WHERE kind = 'lane.claimed'";
+        let text: String = db.query_row(sql, [], |r| r.get(0)).unwrap();
+        serde_json::from_str(&text).unwrap()
+    }
+}
+
+#[test]
+fn a_tracker_issue_starts_with_its_title_and_text_and_no_daisy() {
+    let m = Machine::new(&format!("{CLAIM_LINEAR}{STARTED}"));
+    let text = json!({"title": "seats = 2", "body": "é\n\"quoted\" $HOME"});
+    let added = m.add_text("core-7", &text);
+    assert_eq!(added["no_text"], Value::Null);
+    let kept = &added["payload"]["source_text"];
+    assert_eq!(kept, &json!({"title": "seats = 2"}), "the body is long");
+    let item = m.run(&["queue", "list"])["items"][0].clone();
+    assert_eq!(item["title"], "seats = 2");
+
+    let ran = m.run(&["queue", "run"]);
+    assert_eq!(ran["started"][0]["key"], "CORE-7", "{ran}");
+    let args = "--title CORE-7=seats = 2 --source-text-stdin CORE-7\n";
+    assert!(m.log().ends_with(args), "{}", m.log());
+    let got = std::fs::read_to_string(m.path("log.text")).unwrap();
+    assert_eq!(serde_json::from_str::<Value>(&got).unwrap(), text);
+    assert_eq!(m.claimed_text()["body"], text["body"]);
+}
+
+#[test]
+fn a_text_too_long_for_a_claim_is_cut_at_a_character() {
+    let m = Machine::new(&format!("{CLAIM_LINEAR}{STARTED}"));
+    let body = "京".repeat(60_000);
+    m.add_text("CORE-7", &json!({"title": "t", "body": body}));
+    let ran = m.run(&["queue", "run"]);
+    assert_eq!(ran["started"][0]["key"], "CORE-7", "{ran}");
+    let kept = m.claimed_text()["body"].as_str().unwrap().to_string();
+    assert!(kept.len() > 50_000 && body.starts_with(&kept));
+}
+
+#[test]
+fn an_issue_nobody_gave_a_title_for_fails_and_says_how_to_give_one() {
+    let m = Machine::new(STARTED);
+    let how = "`chaperone queue add CORE-7 --repo o/r --title \"<title>\"`";
+    let add = ["queue", "add", "CORE-7", "--repo", "o/r", "--direct"];
+    let warned = m.run(&add)["no_text"].to_string().replace("\\\"", "\"");
+    assert!(warned.contains(how), "{warned}");
+    let why = m.run(&["queue", "run"])["failed"][0]["why"].clone();
+    assert!(why.as_str().unwrap().contains(how), "{why}");
+    assert_eq!(m.calls(), 0);
+
+    m.run(&["queue", "remove", "CORE-7"]);
+    let titled = [&add[..], &["--title", "seats"]].concat();
+    assert_eq!(m.run(&titled)["no_text"], Value::Null);
+    m.run(&["queue", "run"]);
+    let log = m.log();
+    assert!(log.ends_with("--title CORE-7=seats CORE-7\n"), "{log}");
+}
+
+#[test]
+fn daisy_is_read_when_the_issue_is_queued_and_its_failure_refuses_nothing() {
+    let m = Machine::new(STARTED);
+    let daisy = |body: &str| {
+        std::fs::write(m.path("daisy"), format!("#!/bin/sh\n{body}\n")).unwrap();
+        let mode = std::fs::Permissions::from_mode(0o755);
+        std::fs::set_permissions(m.path("daisy"), mode).unwrap();
+    };
+    let add = |key| m.run(&["queue", "add", key, "--repo", "o/r"])["no_text"].clone();
+    daisy(
+        r#"[ "$*" = "linear get CORE-1" ] && echo '{"ok":true,"data":{"issue":{"title":"one","description":"d"}}}'"#,
+    );
+    assert_eq!(add("CORE-1"), Value::Null);
+    daisy("echo 'no socket' >&2; exit 1");
+    let why = add("CORE-2").to_string();
+    assert!(why.contains("no socket"), "{why}");
+    let items = m.run(&["queue", "list"])["items"].clone();
+    assert_eq!(items[0]["title"], "one");
+    assert_eq!(items[1]["title"], Value::Null);
+}
+
+#[test]
+fn a_github_issue_is_still_read_by_spawn_alone() {
+    let m = Machine::new("cat >\"$LOG.text\"");
+    let body = m.path("spec.md");
+    std::fs::write(&body, "## slice 1: s  (o/r#2)\ndone when: x\n").unwrap();
+    let spec = ["--parent", "o/r#1", "--file"];
+    m.run(&[&["spec", "create"][..], &spec, &[body.to_str().unwrap()]].concat());
+    let add = ["queue", "add", "o/r#2", "--direct"];
+    let titled = [&add[..], &["--title", "t"]].concat();
+    let refused = m.command(&titled).output().unwrap();
+    assert!(!refused.status.success(), "{refused:?}");
+    assert_eq!(m.run(&add)["no_text"], Value::Null);
+    m.run(&["queue", "run"]);
+    let log = m.log();
+    assert!(log.ends_with("--no-focus --spec o/r#1 o/r#2\n"), "{log}");
+    assert_eq!(std::fs::read(m.path("log.text")).unwrap(), b"");
+}
+
+#[test]
+fn a_spawn_that_reads_no_text_keeps_its_own_reason() {
+    let m = Machine::new("exec <&-; echo 'spawn: no plan' >&2; sleep 0.2; exit 3");
+    let body = "x".repeat(48_000);
+    m.add_text(
+        "CORE-7",
+        &json!({"title": "t", "body": body.replace('x', "\"")}),
+    );
+    assert_eq!(m.run(&["queue", "run"])["stopped"], "spawn: no plan");
+}
+
+#[test]
+fn a_planned_issue_starts_under_its_heading_and_is_told_to_lack_its_text() {
+    let m = Machine::new(STARTED);
+    let body = m.path("spec.md");
+    std::fs::write(&body, "## slice 1: seats  (CORE-7)\ndone when: x\n").unwrap();
+    let spec = ["--parent", "CORE-1", "--file"];
+    m.run(&[&["spec", "create"][..], &spec, &[body.to_str().unwrap()]].concat());
+    let add = ["queue", "add", "CORE-7", "--repo", "o/r", "--direct"];
+    let why = m.run(&add)["no_text"].to_string();
+    assert!(why.contains("--source-text-stdin"), "{why}");
+    m.run(&["queue", "run"]);
+    let log = m.log();
+    let args = "--spec CORE-1 --title CORE-7=seats CORE-7\n";
+    assert!(log.ends_with(args), "{log}");
 }
