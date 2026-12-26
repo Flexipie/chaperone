@@ -1461,6 +1461,11 @@ pub enum ReviewCmd {
         /// Review each entry this many times
         #[arg(long, default_value_t = 1, value_parser = clap::value_parser!(u16).range(1..))]
         runs: u16,
+        /// Also the extra reviewers the entry's repo or this machine lists:
+        /// `with_extra` has the score with what they find that is confirmed,
+        /// and each one's findings, time and tokens
+        #[arg(long)]
+        extra: bool,
         /// The pipeline whose review runs, by id; the one a claim stamps when
         /// absent
         #[arg(long)]

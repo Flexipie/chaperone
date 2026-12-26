@@ -13,6 +13,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::path::Path;
+use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
 use rusqlite::{Connection, OptionalExtension, params};
@@ -24,7 +25,7 @@ use crate::backend::{self, Cost};
 use crate::checks::{
     BODY_CHARS, FindingMove, NON_BLOCKING_SEVERITIES, NOTE_CHARS, Recorded, RunInput, line_break,
 };
-use crate::extra::{CHECK, Reviewer, WAIT, beside, confirm};
+use crate::extra::{CHECK, LIMIT, Reviewer, beside, confirm};
 use crate::git::ChangedFile;
 use crate::ledger::{
     Actor, Checked, Evidence, Finding, Findings, Ledger, LedgerError, Payload, Refusal,
@@ -380,7 +381,7 @@ pub fn change(facts: &Facts) -> (String, bool) {
 
 /// What a lens is shown: [`change`], or from the lane's second fresh review
 /// on, the files of the whole change and the diff since the last review.
-fn lens_change(facts: &Facts) -> (String, bool) {
+pub(crate) fn lens_change(facts: &Facts) -> (String, bool) {
     let Some(Since { last, diff, .. }) = &facts.since else {
         return change(facts);
     };
@@ -395,6 +396,11 @@ fn lens_change(facts: &Facts) -> (String, bool) {
          checkout as you need.\n\n"
     );
     with_diff(facts, last, &title, diff)
+}
+
+pub(crate) fn material(facts: &Facts) -> (String, bool) {
+    let (change, cut) = lens_change(facts);
+    (change + &first(facts) + &notes(facts) + &facts.earlier, cut)
 }
 
 /// On a review of the whole change (a lane's first, and any not shown only
@@ -420,7 +426,7 @@ fn first(facts: &Facts) -> String {
 }
 
 /// Every lens's section on the base branch's `REVIEW.md`; empty with none.
-pub(crate) fn notes(facts: &Facts) -> String {
+fn notes(facts: &Facts) -> String {
     let Some(notes) = &facts.notes else {
         return String::new();
     };
@@ -531,22 +537,27 @@ pub fn prompt(p: &Planned<'_>, goal: &str, smoke: &Value, change: &str) -> Strin
     if !goal.is_empty() {
         prompt += &format!("## What the change is for\n\n{}\n", fenced("", goal));
     }
-    if ([LEAN, "recheck"].contains(&p.lens) || backend::named(p.lens).is_some())
-        && smoke
-            .as_object()
-            .is_some_and(|o| o.values().any(|v| !v.is_null()))
-    {
-        let shown = serde_json::to_string_pretty(smoke).unwrap_or_default();
-        prompt += &format!(
-            "## The smoke this commit is judged on\n\n`harness` is what the harness ran on \
-             this commit and `lane_claim` what a session recorded it ran and saw, a claim the \
-             harness did not check; null is none. `from`, when present, is the smoke of the \
-             earlier `commit` that stands for this one: carried, as no code changed since, or \
-             skipped from, as `lane_claim.small_change` says with its note.\n\n{}\n",
-            fenced("json", &shown)
-        );
+    if [LEAN, "recheck"].contains(&p.lens) || backend::named(p.lens).is_some() {
+        prompt += &self::smoke(smoke);
     }
     prompt + change + "\n" + TRAILER
+}
+
+/// Empty when there is none.
+pub(crate) fn smoke(smoke: &Value) -> String {
+    let some = |o: &Map<String, Value>| o.values().any(|v| !v.is_null());
+    if !smoke.as_object().is_some_and(some) {
+        return String::new();
+    }
+    let shown = serde_json::to_string_pretty(smoke).unwrap_or_default();
+    format!(
+        "## The smoke this commit is judged on\n\n`harness` is what the harness ran on \
+         this commit and `lane_claim` what a session recorded it ran and saw, a claim the \
+         harness did not check; null is none. `from`, when present, is the smoke of the \
+         earlier `commit` that stands for this one: carried, as no code changed since, or \
+         skipped from, as `lane_claim.small_change` says with its note.\n\n{}\n",
+        fenced("json", &shown)
+    )
 }
 
 /// The answer every lens gives, `line` null when there is none.
@@ -763,6 +774,10 @@ impl Review {
         let lenses = self.lenses.iter().filter_map(|l| l.outcome.as_ref().ok());
         lenses.flatten().chain(&self.raised)
     }
+
+    fn answered(&self) -> bool {
+        self.lenses.iter().all(|l| l.outcome.is_ok())
+    }
 }
 
 /// Fails only when the store does: a lens's own failure is its outcome.
@@ -773,12 +788,12 @@ pub fn run(
     facts: &Facts,
     store: &Evidence,
 ) -> io::Result<Review> {
-    let (change, diff_cut) = lens_change(facts);
+    let (change, diff_cut) = material(facts);
     let owner = match planned.iter().any(|p| p.lens == LEAN) {
         true => OWNER_FINDINGS,
         false => "",
     };
-    let change = change + &first(facts) + &notes(facts) + &facts.earlier + owner;
+    let change = change + owner;
     let (schema, lean_schema, cost_schema) = (schema(), lean_schema(), backend::schema());
     let said = std::sync::OnceLock::new();
     let mut lenses: Vec<Lens> = std::thread::scope(|s| {
@@ -1154,10 +1169,6 @@ pub fn recheck(
         required.push(json!("rulings"));
     }
     let (said, raised) = (std::sync::OnceLock::new(), std::sync::OnceLock::new());
-    let fix = added_lines(match &facts.since {
-        Some(s) if !s.base_merge => &s.diff,
-        _ => &facts.diff,
-    });
     let v = one(p, claude, dir, prompt, &schema, store, |out| {
         let Value::Object(mut out) = out else {
             return Err("not a recheck answer: not an object".into());
@@ -1174,14 +1185,8 @@ pub fn recheck(
                     f.severity
                 ));
             }
-            let line = f.rest["line"].as_u64();
-            let at = f.path.clone().zip(line);
-            if !at.is_some_and(|at| fix.contains(&at)) {
-                let raised_as = std::mem::replace(&mut f.severity, "question".into());
-                f.rest.insert("raised_as".into(), json!(raised_as));
-                f.rest.insert("outside_fix".into(), json!(true));
-            }
         }
+        outside_fix(&mut found, facts);
         let rulings = json!({"rulings": out.remove("rulings")});
         let Rulings { rulings } =
             serde_json::from_value(rulings).map_err(|e| format!("not a recheck answer: {e}"))?;
@@ -1221,6 +1226,22 @@ pub fn recheck(
         raised: raised.into_inner().unwrap_or_default(),
     };
     Ok((review, v))
+}
+
+fn outside_fix(found: &mut [Finding], facts: &Facts) {
+    let fix = added_lines(match &facts.since {
+        Some(s) if !s.base_merge => &s.diff,
+        _ => &facts.diff,
+    });
+    for f in found {
+        let at = f.path.clone().zip(f.rest["line"].as_u64());
+        let quiet = NON_BLOCKING_SEVERITIES.contains(&f.severity.as_str());
+        if !quiet && !at.is_some_and(|at| fix.contains(&at)) {
+            let own = std::mem::replace(&mut f.severity, "question".into());
+            f.rest.entry("raised_as").or_insert(json!(own));
+            f.rest.insert("outside_fix".into(), json!(true));
+        }
+    }
 }
 
 /// The severities a [`recheck`] raises.
@@ -2102,7 +2123,8 @@ pub(crate) fn quiet() -> String {
 /// then one `finding.updated` per finding ruled fixed.
 /// Keyed with [`RECHECKED_FROM`], the one [`recheck`] session instead, on
 /// the findings a fix can settle of that review and of its rechecks, with
-/// no `round`.
+/// no `round`. `meanwhile` runs while an extra reviewer may still read, once
+/// the main review says yes and raised nothing that holds the lane.
 #[allow(clippy::too_many_arguments)]
 pub fn record(
     ledger: &Ledger,
@@ -2113,6 +2135,7 @@ pub fn record(
     dir: &Path,
     facts: &Facts,
     store: &Evidence,
+    meanwhile: &dyn Fn(),
 ) -> Checked<Recorded> {
     let mut input = input;
     let from = input.fields.get(RECHECKED_FROM).and_then(Value::as_i64);
@@ -2151,15 +2174,42 @@ pub fn record(
                      A finding whose fix breaks something else is `open`, with what it breaks as \
                      the why, and the decision is `no`.\n";
         }
-        let (mut review, v) = recheck(p, claude, dir, facts, &answers, raises, &bars, store)?;
-        let no = review.said.as_ref().is_some_and(|s| s.decision == "no");
+        let unchanged = facts.since.as_ref().is_some_and(|s| s.diff.is_empty());
+        let extras = match raises && !unchanged {
+            true => &plan.extra[..],
+            false => &[],
+        };
         let fixed =
             |r: &[Ruling]| r.len() == answers.len() && r.iter().all(|r| r.verdict == "fixed");
+        let (ran, mut extra) = beside(extras, dir, facts, store, LIMIT, |end| {
+            let (mut review, v) = recheck(p, claude, dir, facts, &answers, raises, &bars, store)?;
+            if !late.is_empty() {
+                review.lenses = run(&late, claude, dir, &whole, store)?.lenses;
+            }
+            let settled = v.outcome.as_ref().ok().map(|r| fixed(r));
+            go_on(extras, &review, settled, end, meanwhile);
+            Ok((review, v))
+        });
+        let (mut review, v) = ran?;
+        let no = review.said.as_ref().is_some_and(|s| s.decision == "no");
         if !raises && no && v.outcome.as_ref().is_ok_and(|r| fixed(r)) {
             input.fields.insert(NO_STANDS.into(), json!(true));
         }
-        if !late.is_empty() {
-            review.lenses = run(&late, claude, dir, &whole, store)?.lenses;
+        if v.outcome.is_ok() {
+            let on = (dir, facts, store);
+            if let Err(r) = checked(
+                ledger,
+                actor,
+                &mut input,
+                plan,
+                claude,
+                on,
+                &mut extra,
+                &mut review,
+            )? {
+                return Ok(Err(r));
+            }
+            outside_fix(&mut review.raised, facts);
         }
         let recorded = match finish(ledger, actor, input, facts, &review, Some(&v))? {
             Ok(recorded) => recorded,
@@ -2171,27 +2221,76 @@ pub fn record(
     let facts = if late.is_empty() { facts } else { &whole };
     let reviews = fresh(ledger, input.work)?;
     input.fields.insert("round".into(), json!(reviews + 1));
-    let extras = if reviews == 0 { &plan.extra[..] } else { &[] };
-    let mut ended = Instant::now();
-    let (review, mut extra) = beside(extras, dir, facts, store, WAIT, || {
-        let review = run(&plan.lenses, claude, dir, facts, store);
-        ended = Instant::now();
-        review
+    let extras = &plan.extra[..];
+    let (review, mut extra) = beside(extras, dir, facts, store, LIMIT, |end| {
+        let review = run(&plan.lenses, claude, dir, facts, store)?;
+        go_on(extras, &review, Some(true), end, meanwhile);
+        Ok(review)
     });
     let mut review = review?;
     review.skipped.extend(plan.not_needed.iter().cloned());
-    if !extra.is_empty() {
-        let rows = &mut extra;
-        let checked = confirm(plan, claude, dir, facts, rows, &mut review, ended, store)?;
-        if let Some(l) = checked {
-            if let Err(r) = usage(ledger, actor, input.work, "review", &l)? {
-                return Ok(Err(r));
-            }
-            input.fields.insert(CHECK.into(), l.row());
-        }
-        input.fields.insert("extra".into(), json!(extra));
+    let on = (dir, facts, store);
+    if let Err(r) = checked(
+        ledger,
+        actor,
+        &mut input,
+        plan,
+        claude,
+        on,
+        &mut extra,
+        &mut review,
+    )? {
+        return Ok(Err(r));
     }
     finish(ledger, actor, input, facts, &review, None)
+}
+
+/// After the main review, beside the `extras`: an incomplete one (`settled` none, or a lens that
+/// failed) stops them, one that holds the lane only waits for them. `settled` is whether a recheck
+/// ruled every finding fixed.
+fn go_on(
+    extras: &[Reviewer],
+    review: &Review,
+    settled: Option<bool>,
+    end: &OnceLock<Instant>,
+    meanwhile: &dyn Fn(),
+) {
+    if settled.is_none() || !review.answered() {
+        let _ = end.set(Instant::now());
+        return;
+    }
+    let yes = review.said.as_ref().is_some_and(|s| s.decision == "yes");
+    let quiet =
+        |f: &Finding| f.severity != "nit" && NON_BLOCKING_SEVERITIES.contains(&&*f.severity);
+    let reads = extras.iter().any(|r| r.resting.is_none());
+    if reads && yes && settled == Some(true) && review.found().all(quiet) {
+        meanwhile();
+    }
+}
+
+/// Puts what the extra reviewers of a complete `review` found through [`confirm`].
+#[allow(clippy::too_many_arguments)]
+fn checked(
+    ledger: &Ledger,
+    actor: &Actor,
+    input: &mut RunInput,
+    plan: &Plan<'_>,
+    claude: &Agent,
+    (dir, facts, store): (&Path, &Facts, &Evidence),
+    extra: &mut [Value],
+    review: &mut Review,
+) -> Checked<()> {
+    if extra.is_empty() || !review.answered() {
+        return Ok(Ok(()));
+    }
+    if let Some(l) = confirm(plan, claude, dir, facts, extra, review, store)? {
+        if let Err(r) = usage(ledger, actor, input.work, "review", &l)? {
+            return Ok(Err(r));
+        }
+        input.fields.insert(CHECK.into(), l.row());
+    }
+    input.fields.insert("extra".into(), json!(extra));
+    Ok(Ok(()))
 }
 
 /// Writes what the sessions did: a `usage.reported` for each that left a
@@ -2219,8 +2318,7 @@ pub fn finish(
     {
         return Ok(Err(r));
     }
-    let complete = review.lenses.iter().all(|l| l.outcome.is_ok())
-        && recheck.is_none_or(|v| v.outcome.is_ok());
+    let complete = review.answered() && recheck.is_none_or(|v| v.outcome.is_ok());
     let mut verified = Value::Null;
     if let Some(v) = recheck {
         verified = v.row();

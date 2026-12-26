@@ -8,17 +8,19 @@ use std::path::Path;
 use std::time::Instant;
 
 use chaperone_core::checks::NON_BLOCKING_SEVERITIES;
+use chaperone_core::extra::{LIMIT, beside, confirm};
 use chaperone_core::git::{self, ChangedFile};
 use chaperone_core::ledger::{Evidence, Finding};
 use chaperone_core::pipeline::{self, Pipeline};
-use chaperone_core::review::{self, Facts, Lens};
+use chaperone_core::review::{self, Facts, Lens, Review};
 use chaperone_core::runner::Agent;
 use chaperone_core::usage::{SPLIT, split};
 use serde::{Deserialize, Deserializer};
 use serde_json::{Map, Value, json};
 
 use crate::checks::{
-    CHECKOUT_TIMEOUT, Checkout, claude, commit_files, diff, extra_lenses, refuse, skipped,
+    CHECKOUT_TIMEOUT, Checkout, claude, commit_files, diff, extra_lenses, extra_reviewers, refuse,
+    skipped,
 };
 use crate::output::{CliError, Outcome};
 use crate::worktree::{code_globs, review_notes};
@@ -90,7 +92,7 @@ pub fn run(
     set: &Path,
     repos: &Path,
     only: Option<String>,
-    runs: usize,
+    (runs, extra): (usize, bool),
     pipeline: Option<String>,
 ) -> Result<Outcome, CliError> {
     let text = std::fs::read_to_string(set)
@@ -162,7 +164,8 @@ pub fn run(
         for n in 1..=runs {
             let (outcome, mut row) = match (&checkout, &base) {
                 (Some(c), Ok((base, moved))) => {
-                    let mut out = review_one(pipeline, &claude, (&clone, &c.dir), e, base, &store)?;
+                    let mut out =
+                        review_one(pipeline, &claude, (&clone, &c.dir), e, base, &store, extra)?;
                     if *moved {
                         out.1["merge_base"] = json!(base);
                     }
@@ -305,6 +308,7 @@ fn review_one(
     e: &Entry,
     base: &str,
     store: &Evidence,
+    extra: bool,
 ) -> Result<(&'static str, Value), CliError> {
     let (base, files) = commit_files(dir, Some(base), &e.head)?;
     let goal = match &e.body {
@@ -317,7 +321,17 @@ fn review_one(
     let (test_bar, notes) = (facts.test_bar.as_deref(), facts.notes.as_deref());
     plan.require(pipeline, &required, test_bar, notes);
     let io = |e: std::io::Error| CliError::Internal(e.to_string());
-    let review = review::run(&plan.lenses, claude, dir, &facts, store).map_err(io)?;
+    if extra {
+        plan.extra = extra_reviewers(None, clone)?;
+    }
+    let (review, mut rows) = beside(&plan.extra, dir, &facts, store, LIMIT, |end| {
+        let review = review::run(&plan.lenses, claude, dir, &facts, store)?;
+        if review.lenses.iter().any(|l| l.outcome.is_err()) {
+            let _ = end.set(Instant::now());
+        }
+        Ok(review)
+    });
+    let mut review = review.map_err(io)?;
     let tokens = spent(&review.lenses);
     for l in &review.lenses {
         if let Err(why) = &l.outcome {
@@ -325,13 +339,23 @@ fn review_one(
             return Ok(("error", json!({ "why": why, "tokens": tokens })));
         }
     }
-    let standing: Vec<_> = review
-        .found()
-        .filter(|f| !NON_BLOCKING_SEVERITIES.contains(&f.severity.as_str()))
-        .collect();
-    let (outcome, mut row) = score(e, &standing);
+    let (outcome, mut row) = score(e, &standing(&review));
     row["tokens"] = json!(tokens);
+    if extra {
+        let checked = confirm(&plan, claude, dir, &facts, &mut rows, &mut review, store);
+        let checked = checked.map_err(io)?;
+        let (outcome, mut with) = score(e, &standing(&review));
+        with["outcome"] = json!(outcome);
+        with["check_tokens"] = json!(spent(&checked));
+        with["reviewers"] = json!(rows);
+        row["with_extra"] = with;
+    }
     Ok((outcome, row))
+}
+
+fn standing(review: &Review) -> Vec<&Finding> {
+    let blocks = |f: &&Finding| !NON_BLOCKING_SEVERITIES.contains(&f.severity.as_str());
+    review.found().filter(blocks).collect()
 }
 
 /// `e`'s outcome and row from its `standing` findings: a `known` match is
@@ -478,7 +502,8 @@ mod tests {
         ] {
             std::fs::write(&set, format!("{head}{bad}\n")).unwrap();
             let db = dir.path().join("ledger.db");
-            let Err(CliError::Refused(why)) = run(&db, &set, dir.path(), None, 1, None) else {
+            let Err(CliError::Refused(why)) = run(&db, &set, dir.path(), None, (1, false), None)
+            else {
                 panic!("{bad} was not refused");
             };
             assert!(why.to_string().contains("no paths or no words"), "{why}");

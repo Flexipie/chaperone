@@ -271,8 +271,9 @@ fn run(cli: Cli, text: bool, asked: &Asked, meta: &mut Meta) -> Result<Outcome, 
             repos,
             only,
             runs,
+            extra,
             pipeline,
-        }) => eval::run(&path, &set, &repos, only, runs.into(), pipeline),
+        }) => eval::run(&path, &set, &repos, only, (runs.into(), extra), pipeline),
         Cmd::Review(ReviewCmd::Pr { pr, json, actor }) => {
             let (ledger, actor) = (open(&path)?, actor.resolve());
             review_pr::run(&ledger, &path, &pr, json, &actor)

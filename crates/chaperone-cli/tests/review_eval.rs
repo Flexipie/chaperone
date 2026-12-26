@@ -352,3 +352,94 @@ fn an_entry_body_is_fenced_owner_text() {
         plain[0]
     );
 }
+
+/// The main review's own score stays; a repo whose profile lists no extra reviewer gets none.
+#[test]
+fn an_extra_reviewer_is_scored_beside_the_main_review() {
+    let boxes = Command::new("bwrap")
+        .args(["--unshare-all", "--ro-bind", "/", "/", "true"])
+        .output()
+        .is_ok_and(|out| out.status.success());
+    if !boxes {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let (bin, home) = (dir.path().join("bin"), dir.path().join("home"));
+    std::fs::create_dir_all(&bin).unwrap();
+    let agy = home.join(".gemini/antigravity-cli");
+    std::fs::create_dir_all(&agy).unwrap();
+    for file in ["", "-session"] {
+        let name = format!("antigravity-oauth-token-unified{file}");
+        std::fs::write(agy.join(name), "x").unwrap();
+    }
+    let mut set = String::new();
+    for (name, profile) in [("open", ""), ("shut", "extra = []\n")] {
+        let repo = dir.path().join("repos").join(name);
+        std::fs::create_dir_all(repo.join(".chaperone")).unwrap();
+        git(&repo, &["init", "-q", "-b", "main"]);
+        let profile = format!("[review]\ndaisy = false\n{profile}");
+        std::fs::write(repo.join(".chaperone/profile.toml"), profile).unwrap();
+        git(&repo, &["add", "."]);
+        git(&repo, &["commit", "-qm", "base"]);
+        git(&repo, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
+        let base = git(&repo, &["rev-parse", "HEAD"]);
+        std::fs::write(repo.join("a.rs"), "fn a() {}\n").unwrap();
+        git(&repo, &["add", "."]);
+        git(&repo, &["commit", "-qm", "head"]);
+        let head = git(&repo, &["rev-parse", "HEAD"]);
+        set += &format!(
+            "[[entry]]\nname = \"{name}\"\nrepo = \"o/{name}\"\nbase = \"{base}\"\nhead = \"{head}\"\n\
+             goal = \"g\"\nbug = {{ paths = [\"a.rs\"], words = [\"overflow\"], what = \"w\" }}\n"
+        );
+    }
+    std::fs::write(dir.path().join("set.toml"), set).unwrap();
+    let found = risk("/repo/a.rs", "Overflow in a");
+    let key = chaperone_core::review::findings("agy", found.clone()).unwrap();
+    let answer = json!({"event": "result", "result": {"status": "SUCCESS",
+        "response": found.to_string(), "usage": {"total_tokens": 40}}});
+    let init = json!({"event": "init", "init": {"agent": "extra-reviewer"}});
+    let script = format!("cat > /dev/null\ncat <<'END'\n{init}\n{answer}\nEND");
+    common::boxed_program(&bin.join("agy"), &script);
+    let ruling = json!({"rulings": [{"key": key[0].finding_key, "verdict": "verified",
+        "why": "a.rs:1", "same_as": null}]});
+    let claude = json!([
+        says("# Check what other reviewers found", ruling),
+        says("# Review", lean(None))
+    ]);
+    let fake = Path::new(BIN).with_file_name("chaperone-fake");
+    std::os::unix::fs::symlink(&fake, bin.join("claude")).unwrap();
+    let script = json!({"version": "1 (fake)", "runs": claude}).to_string();
+    std::fs::write(bin.join("claude.json"), script).unwrap();
+    let path = std::env::var("PATH").unwrap();
+    let out = Command::new(BIN)
+        .current_dir(dir.path())
+        .args(["--db", "ledger.db", "review", "eval", "--repos", "repos"])
+        .args(["--set", "set.toml", "--extra"])
+        .env("PATH", format!("{}:{path}", bin.display()))
+        .env("HOME", &home)
+        .env("CHAPERONE_EXTRA_REVIEWERS", "agy")
+        .output()
+        .unwrap();
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{err}");
+    let out: Value = serde_json::from_slice(&out.stdout).unwrap();
+    let rows = &out["data"]["entries"];
+    assert_eq!(
+        (&rows[0]["outcome"], &rows[1]["outcome"]),
+        (&json!("miss"), &json!("miss"))
+    );
+    let (open, shut) = (&rows[0]["with_extra"], &rows[1]["with_extra"]);
+    assert_eq!(
+        (&open["outcome"], &open["found"]),
+        (&json!("hit"), &json!(1)),
+        "{open}"
+    );
+    assert_eq!(open["check_tokens"]["sessions"], 1);
+    let agy = &open["reviewers"][0];
+    assert_eq!(agy["usage"]["total_tokens"], 40);
+    assert_eq!(agy["findings"][0]["status"], "confirmed");
+    assert_eq!(
+        (&shut["outcome"], &shut["reviewers"]),
+        (&json!("miss"), &json!([]))
+    );
+}
