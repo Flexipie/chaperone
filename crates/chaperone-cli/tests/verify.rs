@@ -452,7 +452,10 @@ fn a_lane_lists_its_checks_and_a_denied_handoff_names_its_command() {
     assert_eq!(err["details"]["gate"], "done_verdict", "{err}");
     let hint = err["details"]["hint"].as_str().unwrap();
     for command in [
+        "PR not merged yet: hand off `review`",
         "`chaperone work merged 1 --pr",
+        "no code changed: `chaperone check run diff --work 1`",
+        "work dropped: `chaperone work cancel 1 --reason",
         "`chaperone verify --work 1`",
     ] {
         assert!(hint.contains(command), "{err}");
@@ -5125,10 +5128,40 @@ fn a_confirmed_extra_finding_blocks_and_a_dropped_one_keeps_its_reason() {
     let out = lane.run("lane", &["stats", "--work", "1"]).1;
     let cohort = &out["cohort"]["extra_reviewers"];
     assert_eq!(*cohort, out["lanes"][0]["extra_reviewers"]);
-    let agy = json!({"runs": 1, "answered": 1, "findings": 2, "confirmed": 1, "dropped": 1,
+    let agy = json!({"runs": 1, "skipped": 0, "answered": 1, "findings": 2, "confirmed": 1, "dropped": 1,
         "tokens": {"total_tokens": 40}});
     assert_eq!(cohort["agy"], agy);
     assert_eq!(cohort["cursor-agent"]["dropped"], 1);
+}
+
+#[test]
+fn a_reviewer_that_missed_three_runs_is_skipped_and_said_to_be() {
+    if !boxes() {
+        return;
+    }
+    let runs = lean("yes", json!([]), json!([]));
+    let (lane, home) = extra_lane(&runs, "");
+    let conn = rusqlite::Connection::open(&lane.db).unwrap();
+    let miss = json!({"check": "review", "producer": {"kind": "harness"},
+        "extra": [{"reviewer": "agy", "ran": false, "error": "no answer"}]});
+    for _ in 0..3 {
+        let sql = "INSERT INTO events (lane_id, kind, payload_json, at) VALUES
+            (9, 'check.finished', ?1, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))";
+        conn.execute(sql, [miss.to_string()]).unwrap();
+    }
+    let out = verify_extra(&lane, &home, [&[("risk", "never raised")], &[]]);
+    let steps = out["steps"].as_array().unwrap();
+    let step = steps.iter().find(|s| s["check"] == "review").unwrap();
+    let agy = &step["extra"][0];
+    let why = agy["skipped"].as_str().unwrap();
+    assert!(why.starts_with("no answer in its last 3 runs"), "{agy}");
+    assert!(agy["since"].is_string() && agy.get("elapsed_ms").is_none());
+    assert_eq!((&agy["ran"], &agy["findings"]), (&json!(false), &json!([])));
+    assert_eq!(step["extra"][1]["ran"], true, "{step}");
+    let stats = lane.run("lane", &["stats", "--work", "1"]).1;
+    let agy = &stats["cohort"]["extra_reviewers"]["agy"];
+    assert_eq!((&agy["runs"], &agy["skipped"]), (&json!(0), &json!(1)));
+    assert_eq!(agy["resting"], format!("skipped, {why}"));
 }
 
 #[test]

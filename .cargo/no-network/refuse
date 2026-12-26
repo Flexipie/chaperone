@@ -1,0 +1,3 @@
+#!/bin/sh
+echo "no test reaches the network: this one brought no ${0##*/} of its own" >&2
+exit 97

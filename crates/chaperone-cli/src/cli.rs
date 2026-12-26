@@ -681,7 +681,7 @@ fn question_id(text: &str) -> Result<(Option<String>, i64), String> {
 }
 
 fn gone_on(_: &str) -> Result<Infallible, String> {
-    Err("it is `chaperone queue level auto <its checkout>` now".into())
+    Err("it is `chaperone queue level auto <its checkout>` now, its cap `--ready <PRS>`".into())
 }
 
 fn gone_off(_: &str) -> Result<Infallible, String> {
@@ -709,7 +709,7 @@ impl ByArgs {
 #[derive(Args, Debug, Clone, Default)]
 pub struct ActorArgs {
     /// Your agent name, [a-z0-9._-]{1,40} (default: $DAISY_AGENT)
-    #[arg(long, global = true)]
+    #[arg(long, alias = "actor-agent", global = true)]
     pub agent: Option<String>,
     /// Your session id, [A-Za-z0-9._:-]{1,120} (default: $DAISY_SESSION)
     #[arg(long, global = true)]
@@ -1059,9 +1059,10 @@ pub enum SpecCmd {
     /// A spec with its slices and decisions parsed from the body. With
     /// --key, that slice alone: its section, its decisions and the
     /// spec-wide ones, and its siblings with their work item status and PR.
-    /// --key without a spec finds the spec that has the slice
+    /// --key without a spec finds the spec that has the slice. A key with no
+    /// spec is no error: `found` is false
     Get {
-        /// The spec id or its parent key (any case)
+        /// The spec id, its parent key or a slice's key (any case)
         #[arg(required_unless_present = "key")]
         spec: Option<String>,
         /// An older version (default: the newest)
@@ -1600,7 +1601,8 @@ pub enum QueueCmd {
     /// time is a conflict (exit 4). A start that fails is tried once more, by
     /// the next run. First it records the merges GitHub made, as `work
     /// sweep-merged` does, unless that ran by itself in the last 5 minutes,
-    /// then does what `orchestrate` does for each repo at `watch` or `auto`
+    /// prompts each lane that went quiet (idle, nothing recorded for 30
+    /// minutes) once, then does what `orchestrate` does for each repo at `watch` or `auto`
     Run {
         #[command(flatten)]
         actor: ActorArgs,
@@ -1627,12 +1629,12 @@ pub enum QueueCmd {
     },
     #[command(hide = true)]
     On {
-        #[arg(value_parser = gone_on)]
+        #[arg(value_parser = gone_on, num_args = 0.., allow_hyphen_values = true, default_value = "")]
         gone: Infallible,
     },
     #[command(hide = true)]
     Off {
-        #[arg(value_parser = gone_off)]
+        #[arg(value_parser = gone_off, num_args = 0.., allow_hyphen_values = true, default_value = "")]
         gone: Infallible,
     },
     /// Stop `queue run` from starting anything. Running lanes go on. With

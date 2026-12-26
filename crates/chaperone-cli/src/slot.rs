@@ -2,7 +2,9 @@
 //! (`chaperone_core::slot`), and the slot `check run tests` takes.
 
 use std::convert::Infallible;
+use std::ffi::OsString;
 use std::io::Write;
+use std::os::unix::fs::PermissionsExt;
 use std::os::unix::process::ExitStatusExt;
 use std::path::PathBuf;
 use std::process::Command;
@@ -46,11 +48,33 @@ pub fn take(entry: &Entry) -> Result<Held, CliError> {
     Ok(slot::take(&dir()?, entry, tell)??)
 }
 
+/// An agent's shell often lacks `~/.cargo/bin`.
+fn search_path() -> OsString {
+    let path = std::env::var_os("PATH").unwrap_or_else(|| "/usr/bin:/bin".into());
+    let cargo = dirs::home_dir().map(|h| h.join(".cargo/bin"));
+    std::env::join_paths(std::env::split_paths(&path).chain(cargo)).unwrap_or(path)
+}
+
+fn on(path: &OsString, program: &str) -> bool {
+    std::env::split_paths(path).any(|dir| {
+        let file = dir.join(program).metadata();
+        file.is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+    })
+}
+
 /// `slot run`: the command in a slot, one at a time on `repo`, then this
 /// process exits with its code; inside a slot already, the command at once.
 pub fn run(command: &[String], repo: Option<String>) -> Result<Infallible, CliError> {
+    let path = search_path();
+    if !command[0].contains('/') && !on(&path, &command[0]) {
+        return Err(Refusal::InvalidInput(format!(
+            "{}: no such program on the PATH or in ~/.cargo/bin; install it, or name it by its full path",
+            command[0]
+        ))
+        .into());
+    }
     let mut cmd = Command::new(&command[0]);
-    cmd.args(&command[1..]);
+    cmd.args(&command[1..]).env("PATH", path);
     let held = match inherited() {
         Some(_) => None,
         None => {
@@ -72,6 +96,11 @@ pub fn run(command: &[String], repo: Option<String>) -> Result<Infallible, CliEr
             .code()
             .unwrap_or_else(|| 128 + status.signal().unwrap_or(0)),
     )
+}
+
+pub fn waiting() -> Result<Vec<String>, CliError> {
+    let queue = slot::list(&dir()?)?;
+    Ok(queue.waiting.into_iter().map(|e| e.lane).collect())
 }
 
 /// `slot list`: {limit, held, waiting}, each row its entry and `secs`.

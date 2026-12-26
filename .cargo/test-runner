@@ -1,0 +1,11 @@
+#!/bin/sh
+# Cargo and nextest start every binary through this. A test (under deps/, in newer cargo build/*/out/)
+# finds the failing tools of no-network before the real ones, and starts none of the machine's own extra
+# reviewers (#623).
+case $1 in
+*/deps/* | */build/*/out/*)
+	PATH="${0%/*}/no-network:$PATH" && export PATH
+	unset CHAPERONE_EXTRA_REVIEWERS
+	;;
+esac
+exec "$@"

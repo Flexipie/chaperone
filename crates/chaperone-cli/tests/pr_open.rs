@@ -207,6 +207,31 @@ fn pr_open_creates_the_pr_from_ledger_facts() {
     assert_eq!(lane.opened(), [head]);
 }
 
+#[test]
+fn pr_open_names_the_extra_reviewers_that_did_not_answer() {
+    let lane = lane(&[], "");
+    let review = |extra: Value| {
+        let p = json!({"check": "review", "producer": {"kind": "harness"}, "extra": extra});
+        let conn = rusqlite::Connection::open(&lane.db).unwrap();
+        let sql = "INSERT INTO events (lane_id, kind, payload_json, at) VALUES
+            (1, 'check.finished', ?1, '2026-12-26T00:00:00.000Z')";
+        conn.execute(sql, [p.to_string()]).unwrap();
+        lane.run("lane", &["pr", "open", "--work", "1"]);
+        lane.file("body.md")
+    };
+    let body = review(json!([{"reviewer": "agy", "ran": true}]));
+    assert!(!body.contains("Extra reviewers"), "{body}");
+    let body = review(json!([
+        {"reviewer": "agy", "ran": false, "skipped": "no answer in its last 3 runs"},
+        {"reviewer": "cursor-agent", "ran": false, "error": "exit 1: the tool's words"},
+    ]));
+    let line = "\n- Extra reviewers: agy skipped, no answer in its last 3 runs; cursor-agent did not answer\n";
+    assert!(body.contains(line), "{body}");
+    assert!(!body.contains("the tool's words"), "{body}");
+    let body = review(json!([{"reviewer": "agy", "ran": true}]));
+    assert!(!body.contains("Extra reviewers"), "{body}");
+}
+
 /// `lane` with `feat` rebuilt on a branch `lower`, pushed when `push`.
 fn stacked(create: &[&str], push: &[&str]) -> Lane {
     let lane = lane(create, "");

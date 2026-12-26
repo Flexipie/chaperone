@@ -1404,6 +1404,10 @@ fn pr_body(
     let work = item.id;
     let costs = backend::lines(ledger, work)?;
     let costs: String = costs.iter().map(|l| format!("- {l}\n")).collect();
+    let extras = match extra::unanswered(ledger, work)? {
+        silent if silent.is_empty() => String::new(),
+        silent => format!("- Extra reviewers: {}\n", silent.join("; ")),
+    };
     let mut size_why = None;
     for (p, by_lane) in ledger.lane_waivers(work)? {
         let note = p
@@ -1473,7 +1477,7 @@ fn pr_body(
     body += &format!(
         "- Risk: {tier} ({why})\n- How to revert: `git revert <the commit this PR merges as>`{undo}\n\
          - Size: {} code lines added{removed} and {} test lines in {} files{assets}{over}\n\
-         {tests}{tidied}{costs}- Tests: left to CI\n- Plan check: {plan}\n- Smoke: {}\n{skips}{reviewed}- Tokens: {tokens}\n{hand}{open}\n\
+         {tests}{tidied}{costs}{extras}- Tests: left to CI\n- Plan check: {plan}\n- Smoke: {}\n{skips}{reviewed}- Tokens: {tokens}\n{hand}{open}\n\
          Made by `chaperone pr open` from the ledger.\n",
         diff["code_lines"],
         diff["test_lines"],
@@ -2403,7 +2407,7 @@ fn run_review(ledger: &Ledger, db: &Path, work: i64, actor: &Actor) -> Result<Ou
     }
     let started = agents(Some((ledger, db)), plan.sessions(facts.code_lines))?;
     let agents = Agents::of(&started);
-    plan.extra = extra_reviewers(&wt)?;
+    plan.extra = extra_reviewers(ledger, &wt)?;
     let store = Evidence::beside(db);
     let recorded = review::record(
         ledger,
@@ -2489,7 +2493,7 @@ fn test_bar(wt: &Path) -> Result<Option<String>, CliError> {
     Ok(found.and_then(|f| f.test_bar))
 }
 
-fn extra_reviewers(wt: &Path) -> Result<Vec<Reviewer>, CliError> {
+fn extra_reviewers(ledger: &Ledger, wt: &Path) -> Result<Vec<Reviewer>, CliError> {
     let found = code_globs(Path::new("git"), wt, Instant::now() + RUN_TIMEOUT)?;
     let (from, listed) = match found.and_then(|f| f.extra) {
         Some(listed) => ("[review] extra", listed),
@@ -2506,14 +2510,17 @@ fn extra_reviewers(wt: &Path) -> Result<Vec<Reviewer>, CliError> {
         return Err(refuse(format!("{from} names {name:?}, not one of {known}")));
     }
     let home = PathBuf::from(std::env::var_os("HOME").unwrap_or_default());
-    let reviewer = |name: String| Reviewer {
-        bin: on_path(&name),
-        bwrap: on_path("bwrap"),
-        home: home.clone(),
-        name,
+    let reviewer = |name: String| {
+        Ok(Reviewer {
+            bin: on_path(&name),
+            bwrap: on_path("bwrap"),
+            home: home.clone(),
+            resting: extra::resting(ledger, &name)?,
+            name,
+        })
     };
     let names = BTreeSet::from_iter(listed).into_iter();
-    Ok(names.map(reviewer).collect())
+    names.map(reviewer).collect()
 }
 
 /// The base branch's `REVIEW.md`.
