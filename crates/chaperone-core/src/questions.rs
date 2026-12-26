@@ -172,7 +172,7 @@ impl Ledger {
         Ok(out)
     }
 
-    /// The first answer to question `id`, also once its lane has read it.
+    /// Returns the first answer, also after its lane has read it.
     pub fn stored_answer(&self, id: i64) -> Result<Option<String>, LedgerError> {
         Ok(first_answer(self.conn(), id)?.map(|(first, _)| first))
     }
