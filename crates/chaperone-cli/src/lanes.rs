@@ -22,7 +22,7 @@ use crate::tui::age;
 
 /// How long each GitHub query may take; they run at once.
 const READ_TIMEOUT: Duration = Duration::from_secs(10);
-/// `lanes --live` takes an answer another process read this lately.
+/// `lanes --live`, `lanes --merge-queue` and `inbox` take an answer another process read this lately.
 pub const SHARED_SECS: u64 = 60;
 const QUEUE_PAGES: usize = 5;
 pub const MERGING: &str = "merging";
