@@ -261,7 +261,10 @@ fn help_matches_snapshots() {
 /// no terminal codes.
 #[test]
 fn no_command_without_a_terminal_is_a_usage_error() {
+    let home = tempfile::tempdir().unwrap();
     let out = Command::new(env!("CARGO_BIN_EXE_chaperone"))
+        .env("HOME", home.path())
+        .env_remove("XDG_DATA_HOME")
         .output()
         .unwrap();
     assert_eq!(out.status.code(), Some(2));

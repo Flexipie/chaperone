@@ -136,6 +136,29 @@ Daisy's ten codes, plus two from the engine and `doctor`'s `drift`.
 | `pipeline_unknown` | 1 | `pipeline_id`, `pipeline_hash` | Claim or transition on a pipeline id this binary has no document for. Writes nothing. |
 | `drift` | 1 | `findings` | `doctor` only: each finding as `{file, line, kind, message}`. Without `--skills` `line` is null, and `file` too for a login. |
 
+## Failed and slow commands
+
+Every command that fails, a usage error too, and every command that takes 1 second or more is counted in
+`<ledger>.counts/<day>.json` beside the ledger (#619), one file per UTC day:
+
+```json
+{"failed": [{"hour": 5, "command": "work get", "code": "not_found", "reason": "work item not found", "count": 2}],
+ "slow": [{"hour": 5, "command": "verify", "count": 1, "longest_ms": 61200, "total_ms": 61200}]}
+```
+
+`hour` is in UTC, so a reader can cut its own day. The same failure again in that hour raises `count`. A command that
+works in under a second writes nothing. `command` is the subcommand's name, empty when none was given. Past 300
+`failed` rows in a day a new `reason` is `other`. Files older than 30 days go when a new day's file is made.
+
+- **No arguments.** `reason` is the failed gate, what was not found, the kind of a usage error or, of any other
+  message, up to 12 of its plain words before the first `: `, with `_` for each value, quoted text and anything on the
+  command line.
+- **It never holds a command up.** The count is written after the command's output, without a lock and without opening
+  the ledger. When two commands write at once one count can be lost; the file stays whole. When it cannot be
+  written, or there is no ledger file, nothing is counted and the command's output and exit code are the same.
+- **Read-only.** It is no ledger write, so it also happens under `DAISY_CLI_READONLY=1`.
+- **Not timed:** `slot run` once its command has started (the time is that command's), `hook` and the terminal UI.
+
 ## Machines
 
 Each machine has its own ledger, and nothing is synced ([ADR 0492](decisions/0492-two-machines-read-over-ssh.md)).
