@@ -3516,6 +3516,22 @@ fn one_verify_takes_the_lanes_smoke_script_to_the_result() {
     assert_eq!(lane.handoff().0, 0);
 }
 
+#[test]
+fn a_missing_smoke_names_the_script_and_the_skip() {
+    let lane = claimed_on(lean("yes", json!([]), json!([])), "");
+    lane.plan("1. do it\n");
+    lane.commit();
+    let out = lane.verify();
+    let why = out["stopped"]["why"].as_str().unwrap();
+    for want in [
+        "verify --smoke <script>",
+        "under 20 changed code lines",
+        "small_change",
+    ] {
+        assert!(why.contains(want), "{want}: {why}");
+    }
+}
+
 /// Where the base profile declares `[smoke]`, verify runs it after diff: a failing one stops
 /// verify before the review; a commit that carries a passing one, or skips from it, runs none.
 #[test]
@@ -4018,6 +4034,11 @@ fn a_wording_finding_holds_the_lane_until_it_has_an_outcome() {
     let nits = out["stopped"]["nits"].as_array().unwrap();
     let titles: Vec<_> = nits.iter().map(|n| n["title"].as_str().unwrap()).collect();
     assert_eq!(titles, ["restates", "old name"]);
+    let why = out["stopped"]["why"].as_str().unwrap();
+    assert!(
+        why.contains("--outcome fixed --commit <sha> --reason"),
+        "{why}"
+    );
 
     let head = commit_lib(&lane, "a\nb2\n");
     let out = smoked(&lane);
@@ -5203,6 +5224,211 @@ impl Lane {
     }
 }
 
+const CI: &str = "[ci]\ntests = [\"test\"]\n";
+
+fn merged_tail_lane() -> (Lane, String) {
+    let lane = tail_lane_on(CI);
+    lane.smoke();
+    assert_eq!(lane.verify()["stopped"], Value::Null);
+    let before = lane.head();
+    merge_main(&lane, "main.rs");
+    lane.smoke();
+    std::fs::remove_file(lane.wt.join("smoke.sh")).unwrap();
+    (lane, before)
+}
+
+#[test]
+fn a_clean_merge_of_the_base_is_ready_once_ci_passed_its_tests() {
+    let (lane, before) = merged_tail_lane();
+    let ran = || lane.events("payload_json->>'check' = 'tests'");
+    let left = |out: Value| {
+        assert_eq!(out["stopped"], Value::Null, "{out}");
+        assert_eq!(step(&out, "tests")["left_to_ci"], json!(before), "{out}");
+    };
+    left(lane.verify());
+    assert_eq!(ran(), 1);
+    let refused = |says: &str| {
+        let (code, err) = lane.handoff();
+        let why = err["message"].as_str().unwrap_or_default();
+        assert!(code == 1 && why.contains(says), "{says}: {err}");
+        assert_eq!(ran(), 1, "{says}");
+    };
+    refused("open the PR first");
+    let (code, out) = lane.run("lane", &["pr", "open", "--work", "1"]);
+    assert_eq!(code, 0, "{out}");
+    refused("gh gave no o/r#7");
+    let green: &[(&str, &str)] = &[("test", "SUCCESS"), ("lint", "SUCCESS")];
+    lane.github(&[("test", "")], "IN_PROGRESS", json!({}));
+    refused("test not finished");
+    lane.github(&[("test", "FAILURE")], RUNS, json!({}));
+    refused("CI is red: test");
+    let file = lane.dir.path().join("done.json");
+    let done = json!({"summary": "s", "status": "done", "commit": lane.head()});
+    std::fs::write(&file, done.to_string()).unwrap();
+    let done = ["work", "handoff", "1", file.to_str().unwrap()];
+    let (code, err) = lane.run("lane", &done);
+    let why = err["message"].as_str().unwrap_or_default();
+    assert!(code == 1 && why.contains("CI is red: test"), "{err}");
+    lane.github(green, RUNS, json!({"headRefOid": before}));
+    refused("GitHub has the PR at");
+    lane.github(&[("test", "SKIPPED"), ("lint", "SUCCESS")], RUNS, json!({}));
+    refused("its job test did not run and pass");
+    let free = json!({"baseRef": {"branchProtectionRule": null, "rules": {"nodes": []}}});
+    lane.github(&[("lint", "SUCCESS")], RUNS, free);
+    refused("its job test did not run and pass");
+
+    lane.github(green, RUNS, json!({}));
+    let (code, out) = lane.handoff();
+    assert_eq!((code, ran()), (0, 2), "{out}");
+    let tests = newest(&lane, "tests");
+    assert_eq!(
+        (&tests["head_sha"], &tests["result"], &tests["ci"]),
+        (
+            &json!(lane.head()),
+            &json!("pass"),
+            &json!({"pr": "o/r#7", "jobs": ["test"]})
+        )
+    );
+    left(lane.verify());
+    assert_eq!(ran(), 2);
+    lane.github(green, RUNS, json!({"state": "MERGED"}));
+    let (code, out) = lane.run("lane", &done);
+    assert_eq!(code, 0, "{out}");
+}
+
+#[test]
+fn a_pr_named_by_url_is_read_and_an_unknown_item_is_not_found() {
+    let (lane, _) = merged_tail_lane();
+    assert_eq!(lane.verify()["stopped"], Value::Null);
+    lane.github(&[("test", "SUCCESS")], RUNS, json!({}));
+    let file = lane.dir.path().join("handoff.json");
+    let json = json!({"summary": "s", "status": "review", "ready": true, "commit": lane.head(),
+        "pull_request": "https://github.com/o/r/pull/7"});
+    std::fs::write(&file, json.to_string()).unwrap();
+    let hand_off = |id| lane.run("lane", &["work", "handoff", id, file.to_str().unwrap()]);
+    assert_eq!(hand_off("999").1["code"], "not_found");
+    let (code, out) = hand_off("1");
+    assert_eq!(code, 0, "{out}");
+    assert_eq!(newest(&lane, "tests")["ci"]["pr"], "o/r#7");
+}
+
+#[test]
+fn queue_run_hands_off_a_merge_of_the_base_on_green_ci() {
+    let (lane, _) = merged_tail_lane();
+    lane.words();
+    assert_eq!(lane.hands_off()["hand_off"]["did"], "waits for CI");
+    lane.github(&[("test", "")], "IN_PROGRESS", json!({}));
+    assert_eq!(lane.queue_run(), "waits");
+    lane.github(&[("test", "SUCCESS")], RUNS, json!({}));
+    assert_eq!(lane.queue_run(), "handed off");
+    assert_eq!(newest(&lane, "tests")["ci"]["pr"], "o/r#7");
+}
+
+#[test]
+fn a_first_review_starts_no_tests_left_to_ci() {
+    let lane = claimed_on(clean(), CI);
+    lane.plan("1. do it\n");
+    lane.commit();
+    assert_eq!(
+        lane.run("lane", &["check", "run", "tests", "--work", "1"])
+            .0,
+        0
+    );
+    let before = lane.head();
+    merge_main(&lane, "main.rs");
+    lane.smoke();
+    let home = extra_tools(&lane);
+    finds_after(&lane, "agy", "", &[]);
+    let out = verify_agy(&lane, &home);
+    assert_eq!(out["stopped"], Value::Null, "{out}");
+    assert_eq!(lane.sessions(), 1);
+    assert_eq!(step(&out, "tests")["left_to_ci"], json!(before), "{out}");
+    assert_eq!(lane.events("payload_json->>'check' = 'tests'"), 1);
+}
+
+#[test]
+fn any_other_merge_runs_the_tests_here() {
+    let lane = claimed_on(clean(), "");
+    lane.plan("1. do it\n");
+    lane.commit();
+    lane.smoke();
+    assert_eq!(lane.verify()["stopped"], Value::Null);
+    merge_main(&lane, "main.rs");
+    lane.smoke();
+    let out = lane.verify();
+    assert_eq!(out["stopped"], Value::Null, "{out}");
+    assert_eq!(step(&out, "tests")["passed"], true, "no [ci]: {out}");
+    assert_eq!(lane.events("payload_json->>'check' = 'tests'"), 2);
+
+    let check = |lane: &Lane, check: &str| {
+        let (code, out) = lane.run("lane", &["check", "run", check, "--work", "1"]);
+        assert_eq!(code, 0, "{out}");
+        out["payload"].clone()
+    };
+    const WORKFLOW: &str = ".github/workflows/ci.yml";
+    for case in [
+        "clean",
+        "the base's workflow",
+        "the lane's workflow",
+        "no pass",
+        "untested commit",
+        "edited",
+        "conflict",
+        "octopus",
+        "another branch",
+    ] {
+        let lane = claimed_on(clean(), CI);
+        lane.plan("1. do it\n");
+        git(&lane.wt, &["checkout", "-qb", "topic"], &[]);
+        git(&lane.wt, &["add", "."], &[("topic.rs", b"TOPIC\n")]);
+        git(&lane.wt, &["commit", "-qm", "topic"], &[]);
+        git(&lane.wt, &["checkout", "-q", "feat"], &[]);
+        if case == "the lane's workflow" {
+            git(&lane.wt, &["add", "."], &[(WORKFLOW, b"LANE\n")]);
+        }
+        lane.commit();
+        if case != "no pass" {
+            assert_eq!(check(&lane, "tests")["result"], "pass");
+        }
+        let before = lane.head();
+        if case == "untested commit" {
+            commit_lib(&lane, "a\nb\nc\n");
+        }
+        if case == "conflict" {
+            git(&lane.wt, &["checkout", "-q", "main"], &[]);
+            commit_lib(&lane, "a\nMAIN\n");
+            let main = ["update-ref", "refs/remotes/origin/main", "HEAD"];
+            git(&lane.wt, &main, &[]);
+            git(&lane.wt, &["checkout", "-q", "feat"], &[]);
+            let mut merge = Command::new("git");
+            merge.arg("-C").arg(&lane.wt).args(["merge", "main"]);
+            assert!(!merge.output().unwrap().status.success());
+            commit_lib(&lane, "a\nMAIN\nb\n");
+        } else if case == "the base's workflow" {
+            merge_main(&lane, WORKFLOW);
+        } else {
+            merge_main(&lane, "main.rs");
+        }
+        if case == "octopus" {
+            git(&lane.wt, &["reset", "-q", "--hard", &before], &[]);
+            let both = ["merge", "-q", "--no-edit", "main", "topic"];
+            git(&lane.wt, &both, &[]);
+        }
+        if case == "another branch" {
+            git(&lane.wt, &["merge", "-q", "--no-edit", "topic"], &[]);
+        }
+        if case == "edited" {
+            let fix: &[(&str, &[u8])] = &[("lib.rs", b"a\nb\nfix\n")];
+            git(&lane.wt, &["commit", "-qa", "--amend", "-m", "merge"], fix);
+        }
+        let left = match case {
+            "clean" | "the base's workflow" => json!({"from": before, "jobs": ["test"]}),
+            _ => Value::Null,
+        };
+        assert_eq!(check(&lane, "diff")["tests_left_to_ci"], left, "{case}");
+    }
+}
+
 #[test]
 fn a_green_ci_hands_the_lane_off_with_no_turn_of_its_session() {
     let lane = unsmoked_tail_lane();
@@ -5281,7 +5507,7 @@ fn a_lane_is_woken_once_when_its_ci_cannot_end_green() {
             &[("test", "")],
             json!({"mergeable": "CONFLICTING"}),
             0,
-            &["conflicts with its base"],
+            &["conflicts with its base", "never a rebase", "verify again"],
         ),
         (
             &[("test", "")],

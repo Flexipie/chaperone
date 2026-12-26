@@ -19,6 +19,8 @@ use crate::work::observed_head;
 
 const GIT_TIMEOUT: Duration = Duration::from_secs(60);
 const FILES: usize = 10;
+pub const MERGE_ONLY: &str = "never a rebase. Keep both sides' behavior and change nothing else in \
+                              the merge commit, or the review reads it as new work";
 
 enum Seen {
     Quiet,
@@ -102,9 +104,11 @@ fn look(
     let named = files[..files.len().min(FILES)].join(", ");
     let prompt = unbroken(&format!(
         "Chaperone (update): the base branch is at {base}, and your branch at {} no longer merges \
-         with it. Conflicts: {named}{more}. Merge {base} in once, as \"The base moved\" in the \
-         chaperone:lane skill says, and go back to where you were: a ready lane verifies and hands \
-         off ready again. Nobody has to answer this.",
+         with it. Conflicts: {named}{more}. If you are ready or have a PR open, first hand off \
+         `active`, next_action `merging the base`. Finish what is under way, then `git fetch \
+         origin` and `git merge {base}`, {MERGE_ONLY}. Then go back to \
+         where you were: a lane past building verifies and hands off ready again. Ask only if \
+         both sides cannot stay; else nobody has to answer this.",
         short(&head)
     ));
     prompt_agent(OsStr::new("herdr"), name, &prompt).map_err(CliError::Internal)?;

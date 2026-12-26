@@ -11,54 +11,31 @@ background: false
 
 Find where the system first went wrong, prove it, and fix it there with the least code.
 
-## Input
-
 $ARGUMENTS
 
-The symptom (error, failing command, ticket text), the worktree, and whether you may
-fix (`--fix`) or only report. No `--fix`: report only, change nothing.
+That is the symptom, the worktree, and whether you may fix (`--fix`). Without `--fix`, change nothing.
 
-## 0. Cheap first
+- Cheap first: read the error and the code it names, the repo's known flakes, and whether the check also
+  fails on the base branch (in a separate worktree, never by switching this one). When that proves the
+  cause, go straight to the fix.
+- Else get one command that shows the bug red: deterministic, fast, already run at least once, against the
+  local setup. No such command, no hypotheses: report what you tried and stop. Then cut inputs and steps
+  until removing any more makes the bug go away.
+- Rank hypotheses, each with the result that would disprove it, and test the cheapest first, one at a
+  time. Ask why until the answer is a wrong decision in the code, not a consequence of one. Revert what a
+  disproved one made you change. Two fixes on one premise failed: test the premise before a third.
+- Stop and report when three hypotheses are disproved, or the fix would touch more than 5 files.
 
-One read-only pass: read the error, the stack and the code it names. Check the repo's
-known flakes if it documents them, and whether the same check fails on the base branch, in a separate worktree; never switch this one. If this pass names the cause and a narrow fix with
-evidence, skip to step 4.
+The fix goes in the shared function every caller goes through, not a guard in each. Fix the same fault next
+to it inside the task and list the rest. Keep one test that fails without the fix, seen red on the unfixed
+code, if the repo's test bar allows it. Show the command green, remove your debug output, and commit with a
+short plain message naming the root cause.
 
-## 1. A loop that shows the bug
-
-Build one command you have already run at least once that shows the bug red: the
-smoke, the failing test, or a CLI or HTTP call against the local setup. It must be
-deterministic, fast and runnable by an agent. No loop, no hypotheses: if you can't make
-one after a real attempt, report what you tried and stop.
-
-## 2. Shrink it
-
-Cut inputs, steps and data until removing anything more makes the bug go away. The
-smallest failing case usually points at the cause.
-
-## 3. Hypotheses
-
-Write ranked hypotheses, each with the result that would disprove it. Test the
-cheapest first, one at a time, with tagged debug output (`[diag]`). Ask "why" until the
-answer is a wrong decision in the code, not a consequence of an earlier one.
-
-- A hypothesis the result disproved: revert anything it motivated.
-- Two fixes on the same premise failed: write the premise down and test it before a third.
-- Three hypotheses disproved, or the fix would touch more than 5 files: stop and report.
-
-## 4. Fix (only with `--fix`)
-
-Fix at the root cause, in the shared function every caller goes through rather than a
-guard in each caller. Look for the same fault next to it; fix instances inside the task,
-list the rest. Keep one test that fails without the fix, if the repo's test bar allows a
-bug-fix test; show it red on the unfixed code. Re-run the loop from step 1 and show it
-green. Remove all `[diag]` output. Commit with a short plain message naming the root cause.
-
-## Report
+Report:
 
 ```
 root cause: <file:line> <the wrong decision, one line>
-evidence: <the loop command> red before, green after (or: not fixed)
+evidence: <the command> red before, green after (or: not fixed)
 fix: <commit sha, what changed> | not fixed: <why>
 same fault elsewhere: <file:line list, or none>
 rejected: <one bigger fix you didn't make, and why>
