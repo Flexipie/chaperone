@@ -278,12 +278,13 @@ fn run(cli: Cli, text: bool, asked: &Asked, meta: &mut Meta) -> Result<Outcome, 
             id,
             text,
             by,
+            why,
             actor,
         } => {
             let machines = Machines::load(&path)?;
             let ledger = open(&path)?;
-            let by = said::by(by.as_deref());
-            inbox::answer(&ledger, &machines, id, &text, by, &actor)
+            let (by, why) = (said::by(by.as_deref()), why.as_deref());
+            inbox::answer(&ledger, &machines, id, &text, by, why, &actor)
         }
         Cmd::RereadMachines { view, args } => {
             Machines::load(&path)?.reread(&view, &args);
@@ -315,6 +316,10 @@ fn run(cli: Cli, text: bool, asked: &Asked, meta: &mut Meta) -> Result<Outcome, 
             let ledger = open(&path)?;
             let sides = (&after[..], &before[..]);
             orchestrate::decide(&ledger, &about, &why, tell, order, sides, &actor)
+        }
+        Cmd::Overrule { id, instead, actor } => {
+            let machines = Machines::load(&path)?;
+            orchestrate::overrule(&open(&path)?, &path, &machines, id, &instead, &actor)
         }
         Cmd::Summarize { file, actor } => orchestrate::summarize(&open(&path)?, &file, &actor),
         Cmd::Escape(cmd) => checks::escape(&open(&path)?, cmd),

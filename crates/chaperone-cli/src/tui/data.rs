@@ -316,6 +316,11 @@ pub enum Job {
         id: i64,
         text: String,
     },
+    Overrule {
+        machine: Option<String>,
+        id: i64,
+        text: String,
+    },
     Merge {
         machine: Option<String>,
         work: i64,
@@ -382,11 +387,22 @@ impl Job {
             Job::Answer { machine, id, text } => {
                 let ledger = open("answer")?;
                 let machines = Machines::load(db).map_err(said)?;
-                let out = inbox::answer(&ledger, &machines, (machine, id), &text, None, owner)
-                    .map_err(said)?;
+                let out =
+                    inbox::answer(&ledger, &machines, (machine, id), &text, None, None, owner)
+                        .map_err(said)?;
                 Ok(match one(out)["tell_error"].as_str() {
                     None => "Answered, and the lane was told".into(),
                     Some(why) => format!("Answered, not yet read: {why}"),
+                })
+            }
+            Job::Overrule { machine, id, text } => {
+                let ledger = open("overrule")?;
+                let machines = Machines::load(db).map_err(said)?;
+                let to = (machine, id);
+                let out = orchestrate::overrule(&ledger, db, &machines, to, &text, owner);
+                Ok(match one(out.map_err(said)?)["tell_error"].as_str() {
+                    None => "Overruled, and the lane was told".into(),
+                    Some(why) => format!("Overruled. The lane was not told yet: {why}"),
                 })
             }
             Job::Merge {

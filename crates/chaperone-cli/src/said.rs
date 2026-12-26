@@ -43,6 +43,7 @@ pub const OWNERS: &[&str] = &[
     "finding overturn",
     "finding waive",
     "merge",
+    "overrule",
     "queue add",
     "queue direct",
     "queue level",
@@ -165,7 +166,7 @@ pub fn check(db: &Path, cmd: &Cmd, asked: &Asked) -> Result<(), CliError> {
         Cmd::Queue { machine, .. } | Cmd::Merge { machine, .. } | Cmd::Approve { machine, .. } => {
             machine.as_deref()
         }
-        Cmd::Answer { id, .. } => id.0.as_deref(),
+        Cmd::Answer { id, .. } | Cmd::Overrule { id, .. } => id.0.as_deref(),
         _ => None,
     };
     if machine.is_some() && !matches!(Machines::named(db, machine), Ok(None)) {
@@ -450,6 +451,10 @@ fn act(ledger: &Ledger, cmd: &Cmd, typed: &str) -> Result<Act, CliError> {
             let what = format!("the answer \"{text}\" to question {id}");
             (what, asked.map(|q| q.asked_at))
         }
+        Cmd::Overrule { id, instead, .. } => (
+            format!("\"{instead}\" instead of choice {}", id.1),
+            Some(ledger.choice(id.1)??.chosen_at),
+        ),
         Cmd::Check(CheckCmd::Waive {
             kind,
             work,

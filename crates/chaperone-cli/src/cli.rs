@@ -140,7 +140,8 @@ pub enum Cmd {
     /// What needs you, across repos, one line each: open questions, answers
     /// their lane has not read yet, lanes ready to merge, lanes blocked or
     /// stopped, what `queue run` does not start until you act and orchestrators
-    /// nothing wakes, then a line per repo: whether it is looked after. From this
+    /// nothing wakes, then the newest choices orchestrators made for you
+    /// (`overrule`) and a line per repo: whether it is looked after. From this
     /// machine's ledger and that of each other machine in machines.toml, over
     /// ssh: its rows as last read, with their age, while a new reading for the
     /// next call is taken in the background. Read-only
@@ -183,6 +184,10 @@ pub enum Cmd {
         /// passes on the owner's with --said
         #[arg(long, value_parser = PossibleValuesParser::new(ATTENTION_BY))]
         by: Option<String>,
+        /// An orchestrator's: this is a choice made for the owner, for this
+        /// reason. `brief` and `inbox` list it, and `overrule` changes it
+        #[arg(long, value_name = "REASON")]
+        why: Option<String>,
         #[command(flatten)]
         actor: ActorArgs,
     },
@@ -192,8 +197,8 @@ pub enum Cmd {
     /// its judgement (each with the id `decide` takes), the owner's open
     /// questions, the lanes, which of them change the same files (by their
     /// newest diff check), the queue, the other machines' lanes and queues
-    /// as last read, the limits and the newest decisions. At most 20 lines
-    /// each, and how many more. First what the session before this one wrote
+    /// as last read, the limits, what was chosen for the owner and the newest
+    /// decisions. At most 20 lines each, and how many more. First what the session before this one wrote
     /// of its chat with the owner (`summarize`), whole. Read-only
     Brief {
         /// owner/name or a path to its checkout
@@ -251,6 +256,23 @@ pub enum Cmd {
         /// A ready lane's PR is to merge before those of these open lanes
         #[arg(long, value_name = "KEY", value_delimiter = ',')]
         before: Vec<String>,
+        #[command(flatten)]
+        actor: ActorArgs,
+    },
+    /// Change a choice an orchestrator made for you
+    ///
+    /// Overrule a choice an orchestrator made for the owner, once: its lane is
+    /// told what to do instead as `answer` tells it. With no lane left to
+    /// tell, the repo's orchestrator judges what follows. The owner's: an agent's
+    /// session needs --said
+    Overrule {
+        /// The choice's id, as `inbox` and `brief` show it: `<machine>:<id>`
+        /// for one on another machine
+        #[arg(value_parser = question_id)]
+        id: (Option<String>, i64),
+        /// What to do instead: one line, at most 500 characters. Redacted at
+        /// write
+        instead: String,
         #[command(flatten)]
         actor: ActorArgs,
     },
@@ -684,6 +706,7 @@ impl Cmd {
             Cmd::Orchestrate { .. } => Some("orchestrate"),
             Cmd::WakeOrchestrator { .. } => Some("wake-orchestrator"),
             Cmd::Decide { .. } => Some("decide"),
+            Cmd::Overrule { .. } => Some("overrule"),
             Cmd::Summarize { .. } => Some("summarize"),
             Cmd::Draft { .. } => Some("draft"),
             Cmd::Inbox { .. } | Cmd::Brief { .. } | Cmd::Issues { .. } => None,

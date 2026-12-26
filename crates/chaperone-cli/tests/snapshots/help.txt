@@ -17,6 +17,7 @@ Commands:
   brief        The one page of a repo an orchestrator starts from
   orchestrate  Keep one orchestrator session for a repo
   decide       The orchestrator's decision on something `brief` lists
+  overrule     Change a choice an orchestrator made for you
   finding      List, dispute, label, answer or waive a lane's findings
   evidence     Print a text a check or a session stored, by its sha256
   slot         Run a heavy job in one of the machine's shared slots

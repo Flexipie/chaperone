@@ -677,7 +677,7 @@ fn a_session_past_its_context_or_out_of_work_ends() {
 #[test]
 fn the_owners_questions_stay_the_owners() {
     let s = Setup::new(1);
-    let owners = s.ask("1", "owner", "scope");
+    let owners = s.ask("1", "owner", "recorded_decision");
     let one_way = s.ask("1", "orchestrator", "one_way");
     let passed_on = s.ask("1", "orchestrator", "size");
     s.on();
@@ -694,6 +694,279 @@ fn the_owners_questions_stay_the_owners() {
     }
     let why = s.refused(&who, &["answer", &owners, "Yes.", "--by", "owner"]);
     assert!(why.contains("--said"), "{why}");
+}
+
+fn rows<'a>(inbox: &'a Value, group: &str) -> Vec<&'a Value> {
+    let rows = inbox["items"].as_array().unwrap().iter();
+    rows.filter(|r| r["group"] == group).collect()
+}
+
+#[test]
+fn a_product_question_is_the_orchestrators_only_while_it_is_there_to_choose() {
+    let s = Setup::new(1);
+    let id = s.ask("1", "owner", "product");
+    let to = || s.ok("owner", &["inbox", "--json"])["items"][0]["to"].take();
+    assert_eq!(to(), "owner", "the repo is off");
+    s.on();
+    let thing = format!("question:{id}");
+    assert_eq!((to(), s.judge()), (json!("orchestrator"), vec![thing]));
+    s.ok("owner", &PAUSE);
+    assert_eq!(to(), "owner");
+    assert!(s.judge().is_empty());
+    s.passes(1, || drop(s.ok("owner", &RESUME)));
+
+    let why = s.refused(&s.holder(), &["answer", &id, "Cut it."]);
+    assert!(why.contains("--why"), "{why}");
+    s.passes(1, || drop(s.ask("1", "owner", "scope")));
+}
+
+#[test]
+fn a_question_the_orchestrator_asks_the_owner_stays_theirs() {
+    let s = Setup::new(0);
+    s.on();
+    s.queue(&["o/r#1"]);
+    s.plan("o/r#1");
+    let ask = [
+        "ask",
+        "--key",
+        "o/r#1",
+        "--to=owner",
+        "--reason=question.scope",
+    ];
+    let ask = [&ask[..], &["CSV too?", "--recommend=yes", "--blocks=all"]].concat();
+    let id = s.ok(&s.holder(), &ask)["event_id"].to_string();
+    let why = s.refused(&s.holder(), &["answer", &id, "Yes.", "--why", "w"]);
+    assert!(why.contains("the owner's"), "{why}");
+}
+
+#[test]
+fn a_choice_is_listed_and_overruled_once_and_its_lane_is_told() {
+    let s = Setup::new(1);
+    s.on();
+    let asked = s.ask("1", "owner", "product");
+    let who = s.holder();
+    let answer = ["answer", &asked, "Cut it.", "--why", "nobody uses it"];
+    let id = s.ok(&who, &answer)["event_id"].to_string();
+    let row = |s: &Setup| rows(&s.ok("owner", &["inbox", "--json"]), "choice")[0].clone();
+    let chosen = row(&s);
+    assert_eq!(
+        [
+            &chosen["choice"],
+            &chosen["why"],
+            &chosen["key"],
+            &chosen["state"]
+        ],
+        ["Cut it.", "nobody uses it", "o/r#1", "chosen"]
+    );
+    let choices = s.brief()["choices"].take();
+    let line = choices[0].as_str().unwrap();
+    assert!(
+        line.contains("Cut it.") && line.contains("nobody uses it"),
+        "{line}"
+    );
+
+    let events = s.events("%");
+    for who in [&who, "lane"] {
+        s.refused(who, &["overrule", &id, "Keep it."]);
+    }
+    let other = s.refused("owner", &["overrule", &asked, "Keep it."]);
+    assert!(other.contains("not found"), "{other}");
+    assert_eq!(s.events("%"), events, "a refusal writes nothing");
+
+    let done = s.ok("owner", &["overrule", &id, "Keep it."]);
+    assert_eq!(done["told"], true, "{done}");
+    let told = s.lines("prompts").pop().unwrap();
+    assert!(told.contains("from the owner: Keep it."), "{told}");
+    assert!(told.contains("overruled: Cut it."), "{told}");
+    assert_eq!(
+        [&row(&s)["state"], &row(&s)["instead"]],
+        ["overruled", "Keep it."]
+    );
+    let events = s.events("%");
+    s.ok("owner", &["overrule", &id, "Keep it."]);
+    let twice = s.refused("owner", &["overrule", &id, "Halve it."]);
+    assert!(
+        twice.contains("already overruled") && twice.contains("Keep it."),
+        "{twice}"
+    );
+    assert_eq!(s.events("%"), events);
+}
+
+#[test]
+fn an_overruled_choice_no_lane_heard_of_is_the_orchestrators_to_judge() {
+    let s = Setup::new(3);
+    s.on();
+    let who = s.holder();
+    let choose = |work: &str| {
+        let asked = s.ask(work, "orchestrator", "size");
+        let answer = ["answer", &asked, "Cut it.", "--why", "w"];
+        s.ok(&who, &answer)["event_id"].to_string()
+    };
+    let [merged, unread, heard] = ["1", "2", "3"].map(choose);
+    s.ready(1);
+    let ledger = Ledger::open(&s.path("ledger.db")).unwrap();
+    let merge = MergedInput {
+        work: 1,
+        pr: "o/r#91".into(),
+        merge_sha: "abc1234".into(),
+        head: "abc1235".into(),
+        merged_at: ledger.now().unwrap(),
+        patch_id: None,
+    };
+    let owner = Actor {
+        agent: Some("owner".into()),
+        session: Some("owner".into()),
+    };
+    ledger.work_merged(&owner, &merge).unwrap().unwrap();
+    let mut done = Value::Null;
+    s.passes(1, || {
+        done = s.ok("owner", &["overrule", &merged, "Keep it."])
+    });
+    assert_eq!(
+        (&done["told"], &done["payload"]["question"]),
+        (&json!(false), &Value::Null)
+    );
+
+    s.set("agents", &LANE.replace("idle", "working"));
+    let overrule = |id: &str| s.ok("owner", &["overrule", id, "Keep it."])["told"].take();
+    assert_eq!(overrule(&heard), false);
+    let stop = s.hook_in(&[("CHAPERONE_WORK", "3")], "lane", "stop", &json!({}));
+    assert!(stop.contains("Keep it."), "{stop}");
+    assert_eq!(overrule(&unread), false);
+    let of = |id: &str| format!("overruled:{id}:unheard");
+    let judged = |s: &Setup| {
+        let mut ids = s.judge();
+        ids.retain(|id| id.ends_with(":unheard"));
+        ids
+    };
+    assert_eq!(
+        judged(&s),
+        [of(&merged)],
+        "the lanes of the others still run"
+    );
+    for work in ["2", "3"] {
+        s.ok("lane", &["work", "cancel", work, "--reason", "r"]);
+    }
+    assert_eq!(judged(&s), [of(&merged), of(&unread)]);
+    s.ok(
+        &s.holder(),
+        &["decide", &of(&merged), "--why", "a follow-up"],
+    );
+    assert_eq!(judged(&s), [of(&unread)]);
+}
+
+#[test]
+fn a_choice_on_a_queued_item_is_overruled_before_its_lane_starts() {
+    let s = Setup::new(0);
+    s.on();
+    s.queue(&["o/r#1"]);
+    s.plan("o/r#1");
+    let choose = |question: &str, choice: &str| {
+        let ask = [
+            "ask",
+            "--key",
+            "o/r#1",
+            "--to=orchestrator",
+            "--reason=question.product",
+        ];
+        let ask = [&ask[..], &[question, "--recommend=yes", "--blocks=all"]].concat();
+        let asked = s.ok(&s.holder(), &ask)["event_id"].to_string();
+        let answer = ["answer", &asked, choice, "--why", "smaller"];
+        s.ok(&s.holder(), &answer)["event_id"].to_string()
+    };
+    let id = choose("Which formats?", "CSV only");
+    choose("How many rows?", "At most 100");
+    let done = s.ok("owner", &["overrule", &id, "JSON too."]);
+    let why = done["tell_error"].as_str().unwrap();
+    assert!(why.contains("has not started"), "{why}");
+    let inbox = s.ok("owner", &["inbox", "--json"]);
+    let told = rows(&inbox, "question");
+    assert!(told.iter().any(|q| q["answer"]["text"] == "JSON too."));
+    let states: Vec<_> = rows(&inbox, "choice").iter().map(|c| &c["state"]).collect();
+    assert_eq!(states, ["chosen", "overruled"], "each by itself");
+    let line = s.brief()["judge"].to_string();
+    assert!(
+        line.contains(&format!("overruled:{id}")) && line.contains("correct the plan"),
+        "{line}"
+    );
+}
+
+#[test]
+fn a_ready_lane_with_an_overruled_choice_is_not_to_merge_until_a_new_handoff_or_approval() {
+    let s = Setup::new(1);
+    s.on();
+    let hand_off = || {
+        let handoff = json!({"summary": "s", "commit": "a".repeat(40), "pull_request": "o/r#9"});
+        s.set("handoff", &handoff.to_string());
+        let file = s.path("handoff").display().to_string();
+        s.ok("lane", &["work", "handoff", "1", &file]);
+        s.ok("owner", &["work", "ready", "1", "--yes"]);
+    };
+    let overruled = |question: &str| {
+        let ask = [
+            "ask",
+            "--work=1",
+            "--to=orchestrator",
+            "--reason=question.product",
+        ];
+        let ask = [&ask[..], &[question, "--recommend=yes", "--blocks=all"]].concat();
+        let asked = s.ok("lane", &ask)["event_id"].to_string();
+        let answer = ["answer", &asked, "Cut it.", "--why", "w"];
+        let id = s.ok(&s.holder(), &answer)["event_id"].to_string();
+        s.passes(1, || drop(s.ok("owner", &["overrule", &id, "Keep it."])));
+    };
+    let line = || s.brief()["judge"].to_string();
+    let held = || line().contains("not to merge until");
+
+    hand_off();
+    assert!(!held());
+    overruled("Cut the export?");
+    assert!(held());
+    let at = s.ok("lane", &["work", "get", "1"])["updated_at"].clone();
+    let update = [
+        "work",
+        "update",
+        "1",
+        "--branch",
+        "b",
+        "--expected-updated-at",
+    ];
+    s.ok("lane", &[&update[..], &[at.as_str().unwrap()]].concat());
+    assert!(held(), "another write of the lane's is no handoff");
+    hand_off();
+    assert!(held(), "it handed off before it read the words");
+    let stop = s.hook_in(&[("CHAPERONE_WORK", "1")], "lane", "stop", &json!({}));
+    assert!(stop.contains("Keep it."), "{stop}");
+    assert!(held(), "it read them after that handoff");
+    hand_off();
+    assert!(!held());
+
+    let db = s.path("ledger.db").display().to_string();
+    let approve = || {
+        let args = ["--db", &db, "approve", "--work", "1"];
+        let mut cmd = common::in_terminal(env!("CARGO_BIN_EXE_chaperone"), &args);
+        for var in common::SESSION {
+            cmd.env_remove(var);
+        }
+        assert!(cmd.output().unwrap().status.success());
+    };
+    approve();
+    overruled("Cut the import?");
+    assert!(held(), "approved before that");
+    approve();
+    assert!(line().contains("approved it: yours to merge"), "{}", line());
+
+    let sql = "INSERT INTO events (lane_id, kind, at, payload_json)
+        SELECT 1, 'check.finished', at, json_object('check', 'diff', 'head_sha', ?1,
+          'producer', json_object('kind', 'harness'),
+          'risk', json_object('tier', 'low', 'why', 'w', 'orchestrator', 'low'))
+        FROM events ORDER BY id DESC LIMIT 1";
+    s.db().execute(sql, ["a".repeat(40)]).unwrap();
+    overruled("Cut the undo?");
+    let id = s.ready_id(1).unwrap();
+    assert!(held() && id.ends_with(":overruled"), "{id}");
+    approve();
+    assert!(!held() && s.ready_id(1).unwrap() != id);
 }
 
 #[test]

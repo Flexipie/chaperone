@@ -304,7 +304,7 @@ The `--merged-since` cohort finds merges on the partial index `events_merged` (m
 
 `merge.approved` (#551) is the owner's yes to the merge of one PR at one commit, always by agent `owner`, session `cli`.
 `merge` reads it when the repo's orchestrator merges above its risk tier: only one with the PR's exact head counts, so a
-new commit needs its own. Keyed `approved:<lane_id>:<pr>:<head_sha>`, the PR lowercased, so the same one again replays. It
+new commit needs its own. Keyed `approved:<lane_id>:<pr>:<head_sha>`, the PR lowercased, so the same one again replays; after an overruled choice on the lane `:<event id>` of the `asked` that took it there follows, so that the owner can approve the commit again (#590). It
 changes no column but `head_event_id`, and is not a lane action in `work events`.
 
 ### Escapes
@@ -329,7 +329,7 @@ escape lead) stays reserved.
 
 | Kind | Command | Payload |
 | --- | --- | --- |
-| `attention.recorded` | `attention record`, `ask`, `answer`, `work sweep-merged`, `queue run` | `type` (`asked`, `answered`, `nudged` (also `hook stop-failure`'s auto-resume and `queue run`'s prompt to a quiet lane (#612), by `orchestrator`), `sent_back`, `revived`, `stopped`: the lane's turn ended on an API error, from `hook stop-failure`, or a harness session of its found every listed Claude account used up, from the `check run` or `verify` that ran it, its `note` that sentence (#571); `prompted`: a prompt typed into the lane, from `hook prompt`, or `work sweep-merged`'s that its branch no longer merges (#555); `rated`: the owner's rating of a merged lane, from `work rate`; `read`: an answer reached the lane, from its hooks; `settled`: a finished lane is done with what it was told, its head still the commit it handed off, and `resumed`: after that its branch moved or its agent works again, both from `queue run` (#628)), `by` (`lane` for `read`, `harness` for `settled` and `resumed`, else `orchestrator` or `owner`: who handled it; for `asked` and `stopped`, who it goes to), `reason` (`asked` only: one of R12's question ids, below), `round` (`sent_back` only, 1 or more), `answers` (`answered` and `read`: the event id of the `asked`, on the same lane), `after` (`settled` and `resumed`: the event id of what it was told, or of the `settled`), `commit` (the same two: the branch's head), `recommendation`, `options`, `blocks`, `link` (`asked` from `ask` only), `to_lane` (`answered` from `answer` only, true: its lane is told by prompt or hook), `prompt` (`answered` by a lane from its chat only: the event id of the `prompted` whose text holds the answer's words), `body` (`prompted` from `hook prompt` only: the whole prompt on one line, cut at a word to 4000 characters, redacted at write), `note` (one non-blank line of at most 500 characters as sent, redacted at write; the answer itself for `answered`), `rating` (`rated` only, with `by: owner`: `clean`, `rework` or `bad`) |
+| `attention.recorded` | `attention record`, `ask`, `answer`, `work sweep-merged`, `queue run` | `type` (`asked`, `answered`, `nudged` (also `hook stop-failure`'s auto-resume and `queue run`'s prompt to a quiet lane (#612), by `orchestrator`), `sent_back`, `revived`, `stopped`: the lane's turn ended on an API error, from `hook stop-failure`, or a harness session of its found every listed Claude account used up, from the `check run` or `verify` that ran it, its `note` that sentence (#571); `prompted`: a prompt typed into the lane, from `hook prompt`, or `work sweep-merged`'s that its branch no longer merges (#555); `rated`: the owner's rating of a merged lane, from `work rate`; `read`: an answer reached the lane, from its hooks; `settled`: a finished lane is done with what it was told, its head still the commit it handed off, and `resumed`: after that its branch moved or its agent works again, both from `queue run` (#628)), `by` (`lane` for `read`, `harness` for `settled` and `resumed`, else `orchestrator` or `owner`: who handled it; for `asked` and `stopped`, who it goes to), `reason` (`asked` only: one of R12's question ids, below), `round` (`sent_back` only, 1 or more), `answers` (`answered` and `read`: the event id of the `asked`, on the same lane), `after` (`settled` and `resumed`: the event id of what it was told, or of the `settled`), `commit` (the same two: the branch's head), `recommendation`, `options`, `blocks`, `link` (`asked` from `ask` only), `to_lane` (`answered` from `answer` only, true: its lane is told by prompt or hook), `why` (`answered` from `answer --why` only: the orchestrator's reason, which makes the answer a choice made for the owner; its key starts `attention:choice:` (#590)), `prompt` (`answered` by a lane from its chat only: the event id of the `prompted` whose text holds the answer's words), `body` (`prompted` from `hook prompt` only: the whole prompt on one line, cut at a word to 4000 characters, redacted at write), `note` (one non-blank line of at most 500 characters as sent, redacted at write; the answer itself for `answered`), `rating` (`rated` only, with `by: owner`: `clean`, `rework` or `bad`) |
 
 One intervention on a lane by the orchestrator or the owner, or a stop (`stopped`) that needs one;
 `settled` and `resumed` are neither, only `queue run`'s record of whether a finished lane holds a place. It changes no column but
@@ -408,6 +408,7 @@ the item as it was queued then. The write refuses it from an orchestrator.
 | `orchestrator.summarized` | `summarize` | `repo`, `session`, `summary` (what it tells the repo's next session of its chat with the owner: at most 4000 characters, several lines) (#578) |
 | `orchestrator.paused` | `queue pause --orchestrator`, `queue resume --orchestrator` | `repo`, `on`: true when the owner paused its orchestrator, false when they let it go on (#589) |
 | `orchestrator.decided` | `decide` | `repo`, `session`, `about` (the id `brief` shows), `why`, `order` (the queued keys put first, or empty), and since #542 `start_after` (the keys a queued item starts after), `merge_before` and `merge_after` (the work ids whose PRs merge after and before the ready lane's); each may be empty |
+| `orchestrator.overruled` | `overrule` | `repo`, `choice` (the event id of the answer), `what` (the choice, as it was), `note` (the owner's words for what to do instead), `question` (the `asked` whose answer takes them to the lane, null when no lane was left) (#590) |
 
 A repo's level (#548) is these two switches read together: `auto` when its `queue.switched` is on, else `watch` when its
 `orchestrator.switched` is, else `off`. `queue level` writes the orchestrator's first on the way up and the queue's first on
@@ -416,7 +417,7 @@ the way down, so a write cut short is never `auto`.
 The one orchestrator session of each repo (#491, migration 0010, ledger v10). `lane_id` and
 `spec_id` are null. They fold into `orchestrators`; `orchestrator.started` and
 `orchestrator.woken` start its lease of one hour again. The write refuses a start unless
-`replaces` still holds the lease, and every other kind but `orchestrator.switched` and `orchestrator.paused` from a
+`replaces` still holds the lease, and every other kind but `orchestrator.switched`, `orchestrator.paused` and `orchestrator.overruled` from a
 session that does not. `orchestrator.decided` is keyed `decided:<about>`, so a thing has one
 decision, and reorders `queue_items` within the places the repo's items hold. `start_after` is
 added to the item's `after_json`; the write refuses a key that is neither queued nor on a lane that
@@ -434,6 +435,9 @@ nothing, so there is one until the owner types again. An older binary that rebui
 level was since. While that is `on`, the write refuses every event and heartbeat of a session that `orchestrator.started` names for the repo, the one with the
 lease or an earlier one, but `orchestrator.prompted`, `orchestrator.outgrown`, `orchestrator.summarized` and `session.held`, and the record of a merge GitHub made for it already. It refuses a pause of a repo that is off or
 paused already, and a resume of one that is not paused.
+
+`orchestrator.overruled` folds into nothing: it is keyed `overruled:<choice>:<sha256 of the words>` and read by that key. The write takes it from the owner alone, whoever
+holds the lease and also for a repo that is off, and refuses a second one on a choice with other words.
 
 ### Sessions
 

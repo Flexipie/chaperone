@@ -318,7 +318,9 @@ prod data, a user's files, money); the plan departs from a recorded decision; a 
 cannot pass after a real attempt; or a refusal only the owner can lift.
 
 Ask each question once, `--to owner`, or `--to orchestrator` when no person has to decide
-(`chaperone ask --help` lists the reasons):
+(`chaperone ask --help` lists the reasons). Anything that touches data, production, money, a migration, credentials or
+what other people see is always `--to owner --reason question.one_way`: a product or scope question goes to the
+orchestrator, also when you ask the owner:
 
 ```
 chaperone ask --work $2 --to owner --reason <question.id> "<the question, readable alone>" --recommend "<your answer and why>" --option "<a>" --option "<b>" --blocks "<part of the done-when>" --link "<url or file:line>"

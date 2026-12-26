@@ -1,6 +1,6 @@
 What needs you, across repos and machines
 
-What needs you, across repos, one line each: open questions, answers their lane has not read yet, lanes ready to merge, lanes blocked or stopped, what `queue run` does not start until you act and orchestrators nothing wakes, then a line per repo: whether it is looked after. From this machine's ledger and that of each other machine in machines.toml, over ssh: its rows as last read, with their age, while a new reading for the next call is taken in the background. Read-only
+What needs you, across repos, one line each: open questions, answers their lane has not read yet, lanes ready to merge, lanes blocked or stopped, what `queue run` does not start until you act and orchestrators nothing wakes, then the newest choices orchestrators made for you (`overrule`) and a line per repo: whether it is looked after. From this machine's ledger and that of each other machine in machines.toml, over ssh: its rows as last read, with their age, while a new reading for the next call is taken in the background. Read-only
 
 Usage: chaperone inbox [OPTIONS]
 

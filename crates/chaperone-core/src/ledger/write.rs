@@ -485,7 +485,8 @@ fn guard(tx: &Transaction, event: &mut Event) -> Checked<()> {
         OrchestratorPrompted
         | OrchestratorOutgrown
         | OrchestratorSummarized
-        | OrchestratorPaused => {
+        | OrchestratorPaused
+        | OrchestratorOverruled => {
             check!(orchestrators::guard(tx, event));
         }
         SessionHeld => {}
