@@ -271,6 +271,12 @@ pub(crate) fn project(
             "tests.carried",
             from.is_some_and(|sha| tests_on.get(sha) == Some(&true)),
         );
+        let left = field("diff", "tests_left_to_ci").and_then(|l| l["from"].as_str());
+        let ran_here = on_head.contains_key("tests") && field("tests", "ci").is_none();
+        f.set(
+            "tests.left_to_ci",
+            !ran_here && left.is_some_and(|sha| tests_on.get(sha) == Some(&true)),
+        );
         f.set("smoke.claimed", claim.as_ref().is_some_and(claim_ok));
         let smokes = smokes(conn, lane_id, false)?;
         let passed = |sha: &&str| smokes.iter().any(|(s, ok)| s == sha && *ok);
