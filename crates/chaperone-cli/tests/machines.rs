@@ -486,7 +486,8 @@ fn a_repo_there_is_shown_with_its_age_and_one_that_says_nothing_is_not_known() {
     };
     let set = ledger.level_set(&who, "o/server", Level::Watch, "/tmp", None, false);
     set.unwrap().unwrap();
-    s.inbox();
+    let first = s.inbox();
+    assert!(!first.contains("not read  server"), "{first}");
     s.down(true);
     let inbox = s.inbox();
     let line = |start: &str| {

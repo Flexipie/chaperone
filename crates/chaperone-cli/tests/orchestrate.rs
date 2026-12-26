@@ -1260,8 +1260,12 @@ fn a_timer_that_cannot_wake_the_orchestrator_needs_the_owner() {
     let lock = s.lock();
     lock.lock().unwrap();
     assert_eq!(s.pass()["code"], "conflict");
-    drop(lock);
     assert_eq!(s.inbox(), "nothing needs you\n", "another run wakes it");
+    s.set("broken", "");
+    s.pass();
+    s.unset("broken");
+    let inbox = s.inbox();
+    assert!(inbox.starts_with("not woken  o/r  "), "{inbox}");
 }
 
 #[test]

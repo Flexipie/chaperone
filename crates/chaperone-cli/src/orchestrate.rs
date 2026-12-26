@@ -913,7 +913,13 @@ pub fn tend(
 ) -> Result<Vec<Value>, CliError> {
     let (_held, mut done) = match repo {
         Some(_) => (wait_for_lock(db)?, Vec::new()),
-        None => (lock_orchestrators(db)??, keep_auto(ledger, actor)?),
+        None => {
+            let held = lock_orchestrators(db)?;
+            if held.is_err() {
+                agent_rows()?;
+            }
+            (held?, keep_auto(ledger, actor)?)
+        }
     };
     let mut on = ledger.orchestrators()?;
     on.retain(|o| repo.is_none_or(|r| o.repo.eq_ignore_ascii_case(r)));
