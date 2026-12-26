@@ -1900,7 +1900,7 @@ fn a_rechecks_stray_answer_is_none() {
 
 #[test]
 fn a_lane_is_ready_with_what_two_rechecks_left_open() {
-    let runs = lean("no", risks(&["r", "w"]), json!([]));
+    let runs = lean("no", risks(&["cut: r", "w"]), json!([]));
     let lane = claimed_on(runs.clone(), "");
     lane.plan("1. do it\n- case seen (run): x\n");
     let plan = newest(&lane, "plan_check");
@@ -1918,7 +1918,7 @@ fn a_lane_is_ready_with_what_two_rechecks_left_open() {
     assert!(why.as_str().unwrap().starts_with(note), "{why}");
     assert!(lane.prompts("# Review and merge verdict")[0].contains("The lane's plan named"));
     waive(&lane, &titled(&lane, "w"), "scope");
-    let f = titled(&lane, "r");
+    let f = titled(&lane, "cut: r");
     for (body, used) in [("a\nfix\n", 1), ("a\nfix\nagain\n", 2)] {
         commit_lib(&lane, body);
         lane.smoke();
@@ -1936,7 +1936,7 @@ fn a_lane_is_ready_with_what_two_rechecks_left_open() {
     let why = lane.verify()["stopped"]["why"].clone();
     let spent = "the verdict is not yes; the lane's reviews are spent";
     assert!(why.as_str().unwrap().starts_with(spent), "{why}");
-    assert_eq!(titled(&lane, "r")["blocks"], true);
+    assert_eq!(titled(&lane, "cut: r")["blocks"], true);
     assert_eq!(newest(&lane, "merge_verdict")["decision"], "no");
     assert_eq!(lane.handoff().0, 0);
 }
@@ -2034,8 +2034,8 @@ fn a_recheck_raises_the_fixs_own_bug_and_leaves_it_to_the_owner() {
     lane.smoke();
     recheck_raising(&lane, &runs, &[(&b, "open")], json!([]), "no");
     let why = lane.verify()["stopped"]["why"].clone();
-    let spent = "the verdict is not yes; the lane's reviews are spent";
-    assert!(why.as_str().unwrap().starts_with(spent), "{why}");
+    let next = "1 risk(s) are still open: one more fix is still rechecked, or prove one wrong";
+    assert!(why.as_str().unwrap().starts_with(next), "{why}");
     let prompt = &lane.prompts("# Recheck the fix")[1];
     assert!(
         prompt.contains(&key(&b)) && !prompt.contains(&key(&r)),
@@ -2044,15 +2044,241 @@ fn a_recheck_raises_the_fixs_own_bug_and_leaves_it_to_the_owner() {
     assert_eq!(lane.sessions(), 3);
     assert_eq!(titled(&lane, "b")["blocks"], true);
     refused(&b);
-    assert_eq!(lane.handoff().0, 0);
+    let denied = lane.handoff();
+    let gate = denied.1.to_string().contains("no_open_risks");
+    assert!(denied.0 == 1 && gate, "{denied:?}");
     waive(&lane, &b, "scope");
-    assert_eq!(titled(&lane, "b")["blocks"], false);
+    let left = titled(&lane, "b");
+    assert_eq!(
+        (&left["blocks"], &left["waived_by"]),
+        (&json!(false), &json!("owner"))
+    );
+    lane.verify();
+    assert_eq!(lane.handoff().0, 0);
+}
+
+fn prove(l: &Lane, f: &Value, proof: &str) -> (i32, Value) {
+    let event = f["check_event_id"].to_string();
+    let key = f["finding_key"].as_str().unwrap();
+    let args = ["finding", "label", &event, key, "--outcome", "wrong"];
+    l.run("lane", &[&args[..], &["--reason", proof]].concat())
+}
+
+/// #706.
+#[test]
+fn a_proof_gets_one_recheck_on_the_same_commit_and_settles_nothing_itself() {
+    let runs = lean("no", risk("r"), json!([]));
+    let lane = lane(runs.clone());
+    lane.smoke();
+    let rechecks = || lane.prompts("# Recheck the fix");
+    let stop = || lane.verify()["stopped"].clone();
+    assert_eq!(stop()["check"], "review");
+    let r = titled(&lane, "r");
+    assert_eq!(prove(&lane, &r, "lib.rs:1 stops it").0, 0);
+    let labelled = titled(&lane, "r");
+    assert_eq!(
+        (&labelled["blocks"], &labelled["outcome"]),
+        (&json!(true), &json!("wrong"))
+    );
+    assert_eq!(lane.handoff().0, 1, "the lane's word alone");
+
+    assert_eq!(stop()["why"], "review not complete");
+    recheck(&lane, &runs, std::slice::from_ref(&r), "open", "no");
+    assert_eq!(stop()["findings"][0]["why"], "lib.rs:2 answers it");
+    let asked = rechecks();
+    assert_eq!(asked.len(), 2, "one gave no answer");
+    let shown = [
+        r#""lane_says_wrong":"lib.rs:1 stops it""#,
+        "No code changed since the last review",
+        "raise none",
+    ];
+    assert!(shown.iter().all(|s| asked[1].contains(s)), "{}", asked[1]);
+    stop();
+    assert_eq!(rechecks().len(), 2, "the same proof is not ruled on again");
+
+    assert_eq!(prove(&lane, &r, "tests/a.rs shows it").0, 0);
+    recheck(&lane, &runs, std::slice::from_ref(&r), "disproved", "yes");
+    assert_eq!(stop(), Value::Null);
+    let r = titled(&lane, "r");
+    let ruled = (&r["status"], &r["blocks"], &r["reason"]);
+    let why = json!("lib.rs:2 answers it");
+    assert_eq!(ruled, (&json!("refuted"), &json!(false), &why));
+    assert_eq!((rechecks().len(), lane.handoff().0), (3, 0));
+}
+
+/// #706.
+#[test]
+fn a_proof_on_a_commit_the_required_reviews_read_starts_none_of_them() {
+    let mut runs = lean("no", risk("r"), json!([]));
+    let loss = says("# Review: loss", json!({"findings": []}));
+    runs.as_array_mut().unwrap().insert(0, loss);
+    let lane = required_lane(&runs);
+    let asked = || ["# Recheck the fix", "# Review: loss"].map(|h| lane.prompts(h).len());
+    smoked(&lane);
+    let r = titled(&lane, "r");
+    assert_eq!(prove(&lane, &r, "lib.rs:1 stops it").0, 0);
+    recheck(&lane, &runs, std::slice::from_ref(&r), "disproved", "yes");
+    for _ in 0..2 {
+        assert_eq!(smoked(&lane)["stopped"], Value::Null);
+        assert_eq!(asked(), [1, 1]);
+    }
+    assert_eq!(lane.handoff().0, 0);
+}
+
+/// #706.
+#[test]
+fn a_waive_after_a_proof_recheck_with_no_answer_lets_the_lane_go_on() {
+    let lane = lane(lean("yes", risk("r"), json!([])));
+    lane.smoke();
+    lane.verify();
+    let r = titled(&lane, "r");
+    assert_eq!(prove(&lane, &r, "lib.rs:1 stops it").0, 0);
+    assert_eq!(lane.verify()["stopped"]["why"], "review not complete");
+    waive(&lane, &r, "accepted");
+    let sessions = lane.sessions();
+    let out = lane.verify();
+    assert_eq!(out["stopped"], Value::Null, "{out}");
+    assert_eq!(lane.sessions(), sessions, "the complete review stands");
+    assert_eq!(lane.handoff().0, 0);
+}
+
+#[test]
+fn a_recheck_disproves_only_what_the_lane_gave_proof_on() {
+    let runs = lean("no", risk("r"), json!([]));
+    let lane = lane(runs.clone());
+    lane.smoke();
+    lane.verify();
+    let r = titled(&lane, "r");
+    commit_lib(&lane, "a\nb\nfix\n");
+    lane.smoke();
+    recheck_raising(&lane, &runs, &[(&r, "disproved")], json!([]), "yes");
+    assert_eq!(lane.verify()["stopped"]["why"], "review not complete");
+    let raised = json!([blocker_at("own", 2), blocker_at("base", 1)]);
+    recheck_raising(&lane, &runs, &[(&r, "fixed")], raised, "yes");
+    lane.verify();
+    let severity = |title: &str| titled(&lane, title)["severity"].clone();
+    assert_eq!(
+        (severity("own"), severity("base")),
+        (json!("blocker"), json!("question"))
+    );
+}
+
+/// #706.
+#[test]
+fn a_question_whose_yes_is_a_bug_is_a_risk() {
+    let ask = |title: &str, bug: bool| {
+        json!({"severity": "question", "title": title, "body": "b", "path": "lib.rs", "line": 1,
+            "kind": "behaviour", "yes_is_bug": bug})
+    };
+    let found = json!([ask("loses a row?", true), ask("wanted here?", false)]);
+    let lane = lane(lean("yes", found, json!([])));
+    lane.smoke();
+    let out = lane.verify();
+    assert_eq!(out["stopped"]["findings"].as_array().unwrap().len(), 1);
+    assert_eq!(out["stopped"]["findings"][0]["title"], "loses a row?");
+    assert_eq!(lane.review()["findings"][0]["raised_as"], "question");
+    let answer = |title: &str| {
+        let f = titled(&lane, title);
+        let event = f["check_event_id"].to_string();
+        let key = f["finding_key"].as_str().unwrap();
+        lane.run(
+            "lane",
+            &["finding", "answer", &event, key, "--reason", "no"],
+        )
+        .0
+    };
+    assert_eq!((answer("loses a row?"), answer("wanted here?")), (1, 0));
+}
+
+/// #706.
+#[test]
+fn a_risk_no_recheck_is_left_for_waits_for_who_may_decide() {
+    for (title, high) in [("r", false), ("r", true), ("owner: drops a table", false)] {
+        let rules = if high {
+            "[risk]\nhigh = [\"lib.rs\"]\n"
+        } else {
+            ""
+        };
+        let runs = lean("no", risk(title), json!([]));
+        let lane = lane_on(runs.clone(), rules);
+        lane.smoke();
+        lane.verify();
+        let r = titled(&lane, title);
+        let one_way = title.starts_with("owner:");
+        assert_eq!(prove(&lane, &r, "lib.rs:1").0, i32::from(one_way));
+        for n in 1..=3 {
+            commit_lib(&lane, &format!("a\n{}", "fix\n".repeat(n)));
+            lane.smoke();
+            match n {
+                3 => recheck(&lane, &runs, std::slice::from_ref(&r), "open", "no"),
+                _ => recheck_raising(&lane, &runs, &[(&r, "open")], json!([]), "no"),
+            }
+            lane.verify();
+        }
+        let sessions = lane.sessions();
+        let out = lane.verify();
+        let owners = high || one_way;
+        let who = if owners { "owner" } else { "orchestrator" };
+        let why = out["stopped"]["why"].as_str().unwrap();
+        let asks = why.contains(&format!(
+            "ask --work 1 --to {who} --reason question.verdict_no"
+        ));
+        assert!(asks && why.contains("finding waive") == owners, "{why}");
+        assert_eq!(lane.sessions(), sessions);
+        let denied = lane.handoff().1.to_string();
+        assert!(denied.contains("no_open_risks"), "{denied}");
+
+        let event = r["check_event_id"].to_string();
+        let key = r["finding_key"].as_str().unwrap();
+        let waive = |who: &str| {
+            let args = ["finding", "waive", &event, key, "--kind", "accepted"];
+            let args = [
+                &args[..],
+                &["--reason", "rare, a retry heals it", "--by", who],
+            ]
+            .concat();
+            lane.run(who, &args)
+        };
+        let other = [
+            "finding",
+            "waive",
+            &event,
+            key,
+            "--kind",
+            "disproved",
+            "--ref",
+            "a.rs:1",
+            "--reason",
+            "r",
+        ];
+        let (code, refused) = lane.run("other", &other);
+        assert_eq!(code, 1, "{refused}");
+        assert!(refused.to_string().contains("only the owner"), "{refused}");
+        assert_eq!(waive("orchestrator").0, i32::from(owners), "{title} {high}");
+        if owners {
+            assert_eq!(waive("owner").0, 0);
+        }
+        let stopped = lane.verify()["stopped"].clone();
+        let spent = "the verdict is not yes; the lane's reviews are spent";
+        assert!(
+            stopped["why"].as_str().unwrap().starts_with(spent),
+            "{stopped}"
+        );
+        assert_eq!(lane.handoff().0, 0);
+        let mut page = Command::new(BIN);
+        let page = page.arg("--db").arg(&lane.db);
+        let page = page.args(["lane", "1", "--merge"]);
+        let page = page.env("PATH", lane.dir.path().join("bin")).output();
+        let page = String::from_utf8(page.unwrap().stdout).unwrap();
+        let row = format!("{title} (risk): waived by {who} (accepted), rare, a retry heals it");
+        assert!(page.contains(&row), "{page}");
+    }
 }
 
 #[test]
 fn a_lean6_lane_gets_one_more_recheck_and_then_a_granted_one() {
     let runs = tidied(json!([]), json!([]), risks(&["r", "w"]));
-    let lane = tidy_lane(runs.clone(), "a\nb\n");
+    let lane = held_lane(runs.clone(), "a\nb\n");
     assert_eq!(smoked(&lane)["stopped"]["check"], "review");
     let (r, w) = (titled(&lane, "r"), titled(&lane, "w"));
     let rechecks = || lane.prompts("# Recheck the fix").len();
@@ -2163,26 +2389,30 @@ fn the_last_recheck_sees_the_smoke_and_its_no_stands() {
         }
         commit_lib(&lane, "a\nfix\nfix\nfix\n");
         recheck(&lane, &runs, std::slice::from_ref(&r), "fixed", decision);
-        let out = smoked(&lane);
+        let mut out = smoked(&lane);
         let prompt = &lane.prompts("# Recheck the fix")[2];
         assert!(prompt.contains("## The smoke this commit is judged on"));
         assert_eq!(titled(&lane, "r")["status"], "fixed");
+        if left_out {
+            let why = out["stopped"]["why"].as_str().unwrap();
+            assert!(why.contains("no recheck is left"), "{why}");
+            waive(&lane, &titled(&lane, "w"), "scope");
+            out = smoked(&lane);
+            assert_eq!(out["stopped"], Value::Null, "its no was about w");
+            continue;
+        }
         assert_eq!(
             newest(&lane, "merge_verdict")["decision"],
             decision,
             "{out}"
         );
-        if left_out {
-            waive(&lane, &titled(&lane, "w"), "scope");
-            assert_eq!(smoked(&lane)["stopped"], Value::Null, "its no was about w");
-        }
     }
 }
 
 /// #365.
 #[test]
 fn a_merge_of_main_uses_no_recheck() {
-    let runs = lean("no", risk("r"), json!([]));
+    let runs = lean("no", risk("cut: r"), json!([]));
     let lane = claimed_on(runs.clone(), "");
     lane.plan("1. do it\n");
     git(&lane.wt, &["add", "own.rs"], &[("own.rs", b"LANE\n")]);
@@ -2190,7 +2420,7 @@ fn a_merge_of_main_uses_no_recheck() {
     lane.smoke();
     assert_eq!(lane.verify()["stopped"]["check"], "review");
     let first = lane.head();
-    let r = titled(&lane, "r");
+    let r = titled(&lane, "cut: r");
     let raised = json!([blocker_at("m", 2)]);
     recheck_raising(&lane, &runs, &[(&r, "open")], raised, "no");
     let conflict = |main: &str, other: &str, resolved: &str| {
@@ -2993,7 +3223,7 @@ fn a_no_is_yes_only_when_it_had_blockers_and_all_are_settled() {
 /// owner waived stays no while the first review's blocker is still open.
 #[test]
 fn a_no_stays_no_while_an_earlier_rounds_blocker_is_open() {
-    let lane = claimed_on(lean("no", risk("x"), json!([])), "");
+    let lane = claimed_on(lean("no", risk("cut: x"), json!([])), "");
     lane.plan("1. do it\n");
     lane.commit();
     lane.smoke();
@@ -3019,7 +3249,7 @@ fn waive(l: &Lane, f: &Value, kind: &str) {
     let event = f["check_event_id"].to_string();
     let key = f["finding_key"].as_str().unwrap();
     let args = [
-        "finding", "waive", &event, key, "--kind", kind, "--reason", "r",
+        "finding", "waive", &event, key, "--kind", kind, "--reason", "r", "--by", "owner",
     ];
     assert_eq!(l.run("owner", &args).0, 0);
 }
@@ -3346,11 +3576,15 @@ fn tidy_lane(runs: Value, lib: &str) -> Lane {
     lane
 }
 
-fn held_lane(runs: Value, lib: &str) -> Lane {
-    let lane = tidy_lane(runs, lib);
+fn on_lean6(lane: &Lane) {
     let db = rusqlite::Connection::open(&lane.db).unwrap();
     db.execute("UPDATE lanes SET pipeline_id = 'lean6'", [])
         .unwrap();
+}
+
+fn held_lane(runs: Value, lib: &str) -> Lane {
+    let lane = tidy_lane(runs, lib);
+    on_lean6(&lane);
     lane
 }
 
@@ -3864,6 +4098,7 @@ fn a_required_review_reads_the_final_commit_alone_and_can_hold_it() {
     runs.as_array_mut().unwrap().push(loss(json!([])));
     let lane = claimed_on(runs.clone(), &format!("{LOSS}[\"lib.rs\"]\n"));
     lane.plan("1. do it\n");
+    on_lean6(&lane);
     let first = commit_lib(&lane, "a\nb\n");
     assert_eq!(smoked(&lane)["stopped"], Value::Null);
     let asked = || {
@@ -4233,6 +4468,7 @@ fn a_required_rerun_and_a_last_recheck_do_not_count_against_each_other() {
     };
     let runs = with(tidied(json!([]), json!([]), risks(&["r"])), json!([]));
     let lane = required_lane(&runs);
+    on_lean6(&lane);
     let asked = |l: &Lane| ["# Recheck the fix", "# Review: loss"].map(|h| l.prompts(h).len());
     let why = |out: &Value| out["stopped"]["why"].as_str().unwrap().to_string();
     let fix = |l: &Lane, n: usize| commit_lib(l, &format!("a\n{}", "fix\n".repeat(n)));
@@ -4555,7 +4791,7 @@ fn a_confirmed_extra_finding_blocks_and_a_dropped_one_keeps_its_reason() {
     let runs = checking(lean("yes", json!([]), json!([])), &ruled);
     let (lane, home) = extra_lane(&runs, "");
     let found: [&[_]; 2] = [
-        &[("risk", "real"), ("blocker", "wrong")],
+        &[("question", "real"), ("blocker", "wrong")],
         &[("risk", "shaky")],
     ];
     let out = verify_extra(&lane, &home, found);
@@ -4563,6 +4799,7 @@ fn a_confirmed_extra_finding_blocks_and_a_dropped_one_keeps_its_reason() {
     let stopped = out["stopped"]["findings"].as_array().unwrap();
     assert_eq!(stopped.len(), 1, "{out}");
     assert_eq!(stopped[0]["title"], "real");
+    assert_eq!(stopped[0]["severity"], "risk", "a confirmed question");
     assert_eq!(stopped[0]["found_by"], json!(["agy"]));
     assert_eq!(titled(&lane, "real")["body_truncated"], true);
     let review = lane.review();
@@ -4706,7 +4943,11 @@ fn tail_lane() -> Lane {
 }
 
 fn unsmoked_tail_lane() -> Lane {
-    let lane = claimed_on(clean(), "");
+    tail_lane_on("")
+}
+
+fn tail_lane_on(rules: &str) -> Lane {
+    let lane = claimed_on(clean(), rules);
     let bin = lane.dir.path().join("bin");
     let at = bin.display();
     let gh = format!(
@@ -4714,8 +4955,10 @@ fn unsmoked_tail_lane() -> Lane {
 case "$1 $2" in
 "pr create") cat > /dev/null; [ ! -e {at}/during ] || sh {at}/during; echo https://github.com/o/r/pull/7;;
 "api graphql") cat {at}/pr.json;;
-"api repos/o/r/pulls/7") cat > /dev/null;;
-"run view") printf 'test\tRun\t2026-01-01T00:00:00.0Z \033[31mFAIL\033[0m it_broke\n';;
+"api repos/o/r/pulls/7") cat > /dev/null; [ ! -e {at}/nopatch ] || exit 1;;
+"run view") [ ! -e {at}/log ] || exec cat {at}/log
+  printf 'test\tRun\t2026-01-01T00:00:00.0Z \033[31mFAIL\033[0m it_broke\n';;
+"run rerun") [ ! -e {at}/norerun ] || {{ echo no rights >&2; exit 1; }};;
 esac"#
     );
     let herdr = format!(
@@ -4780,7 +5023,8 @@ impl Lane {
             .map(|(name, said)| match *said {
                 "" => json!({"name": name, "status": "IN_PROGRESS", "conclusion": null}),
                 _ => json!({"name": name, "status": "COMPLETED", "conclusion": said,
-                    "databaseId": 42}),
+                    "databaseId": 42,
+                    "checkSuite": {"workflowRun": {"databaseId": 1, "workflow": {"databaseId": 5}}}}),
             })
             .collect();
         let mut pr = json!({"state": "OPEN", "mergeable": "MERGEABLE", "headRefOid": self.head(),
@@ -5449,4 +5693,234 @@ fn a_blocked_lane_is_refused_and_a_reopened_one_waits_again() {
     assert_eq!(lane.run("lane", &claim).0, 0);
     lane.words();
     assert_eq!(lane.hands_off()["hand_off"]["did"], "waits for CI");
+}
+
+const FLAKES: &str = "[flakes]\njobs = [\"lint\"]\ntests = [\"a::slow\", \"b::net\"]\n\
+                      failed = \"FAIL [*] {name}\"\n";
+const RAN_RED: &str = "COMPLETED FAILURE";
+
+impl Lane {
+    fn waits_on(rules: &str) -> Lane {
+        let lane = tail_lane_on(rules);
+        lane.words();
+        lane.smoke();
+        std::fs::remove_file(lane.wt.join("smoke.sh")).unwrap();
+        assert_eq!(lane.hands_off()["hand_off"]["did"], "waits for CI");
+        lane
+    }
+
+    fn log(&self, lines: &[&str]) {
+        let line = |l: &&str| format!("test\tRun\t2026-01-01T00:00:00.0Z {l}\n");
+        let log: String = lines.iter().map(line).collect();
+        std::fs::write(self.dir.path().join("bin/log"), log).unwrap();
+    }
+
+    fn gh_calls(&self, of: &str) -> usize {
+        let asked = std::fs::read_to_string(self.dir.path().join("bin/gh.log")).unwrap();
+        asked.lines().filter(|l| l.starts_with(of)).count()
+    }
+}
+
+#[test]
+fn a_known_flake_is_rerun_once_before_its_lane_is_woken() {
+    let lane = Lane::waits_on(FLAKES);
+    let red: &[(&str, &str)] = &[("test", "SUCCESS"), ("lint", "FAILURE")];
+    lane.github(red, "IN_PROGRESS", json!({}));
+    assert_eq!(lane.queue_run(), "waits", "GitHub reruns no unfinished run");
+    assert_eq!(lane.gh_calls("run rerun"), 0);
+    lane.later(50);
+    lane.github(red, RAN_RED, json!({}));
+    assert_eq!(lane.queue_run(), "reran");
+    assert_eq!(lane.gh_calls("run rerun 1 --failed --repo o/r"), 1);
+    assert_eq!(lane.told(), [""; 0]);
+
+    lane.later(50);
+    lane.github(&[("lint", "")], "IN_PROGRESS", json!({}));
+    assert_eq!(
+        lane.queue_run(),
+        "waits",
+        "the rerun has its own 60 minutes"
+    );
+    let events = lane.events("1");
+    lane.github(red, RAN_RED, json!({}));
+    assert_eq!(lane.queue_run(), "woken");
+    assert_ne!(lane.events("1"), events);
+    let told = lane.told();
+    assert!(
+        told[0].contains("CI is red: lint; known flakes were rerun once on it: lint"),
+        "{told:?}"
+    );
+    assert_eq!(lane.hands_off()["hand_off"]["did"], "waits for CI");
+    assert_eq!(
+        lane.queue_run(),
+        "woken",
+        "once per head, also in a new wait"
+    );
+    assert_eq!(lane.gh_calls("run rerun"), 1);
+
+    let lane = Lane::waits_on(FLAKES);
+    lane.github(red, RAN_RED, json!({}));
+    assert_eq!(lane.queue_run(), "reran");
+    lane.github(&[("test", "SUCCESS"), ("lint", "SUCCESS")], RUNS, json!({}));
+    let nopatch = lane.dir.path().join("bin/nopatch");
+    std::fs::write(&nopatch, "").unwrap();
+    assert_eq!(lane.queue_run(), "waits", "the PR does not name the rerun");
+    std::fs::remove_file(nopatch).unwrap();
+    assert_eq!(lane.queue_run(), "handed off");
+    let said = "- Known flakes that failed in CI on ";
+    assert_eq!(lane.gh_calls(said), 2, "tried, then written");
+    assert_eq!(lane.told(), [""; 0]);
+}
+
+#[test]
+fn only_known_flakes_are_rerun() {
+    let flaky = "FAIL [ 0.1s] a::slow";
+    let test: &[(&str, &str)] = &[("test", "FAILURE")];
+    type Case<'a> = (
+        &'a str,
+        &'a [(&'a str, &'a str)],
+        &'a [&'a str],
+        &'a str,
+        &'a str,
+    );
+    let cases: [Case; 7] = [
+        (
+            FLAKES,
+            test,
+            &["PASS [ 0.1s] c", flaky, "FAIL [ 2s] b::net", flaky],
+            "reran",
+            "",
+        ),
+        (
+            FLAKES,
+            test,
+            &[flaky, "FAIL [ 0.1s] a::real"],
+            "woken",
+            "CI is red: test. ",
+        ),
+        (
+            FLAKES,
+            test,
+            &["error: could not compile"],
+            "woken",
+            "CI is red: test. ",
+        ),
+        (
+            FLAKES,
+            &[("lint", "FAILURE"), ("doc", "FAILURE")],
+            &["error"],
+            "woken",
+            "lint, doc. ",
+        ),
+        ("", test, &[flaky], "woken", "CI is red: test. "),
+        (
+            "[flakes]\njob = []\n",
+            test,
+            &[flaky],
+            "woken",
+            "[flakes] unknown field `job`",
+        ),
+        (
+            FLAKES,
+            &[("test", "FAILURE"), ("lint", "FAILURE")],
+            &[flaky],
+            "reran",
+            "",
+        ),
+    ];
+    for (rules, checks, log, did, says) in cases {
+        let lane = Lane::waits_on(rules);
+        lane.log(log);
+        lane.github(checks, RAN_RED, json!({}));
+        assert_eq!(lane.queue_run(), did, "{rules} {checks:?} {log:?}");
+        assert_eq!(lane.gh_calls("run rerun"), usize::from(did == "reran"));
+        let told = lane.told().concat();
+        assert!(told.contains(says), "{says}: {told}");
+    }
+}
+
+#[test]
+fn a_flake_that_cannot_be_read_or_rerun_wakes_the_lane_with_why() {
+    let lane = Lane::waits_on(FLAKES);
+    let bin = lane.dir.path().join("bin");
+    std::fs::create_dir(bin.join("log")).unwrap();
+    lane.github(&[("test", "FAILURE")], "IN_PROGRESS", json!({}));
+    assert_eq!(
+        lane.queue_run(),
+        "waits",
+        "its log may come with the run's end"
+    );
+    lane.github(&[("test", "FAILURE")], RAN_RED, json!({}));
+    assert_eq!(lane.queue_run(), "woken");
+    let told = lane.told().concat();
+    assert!(told.contains("the log of test was not read"), "{told}");
+    assert_eq!(lane.gh_calls("run rerun"), 0);
+
+    let lane = Lane::waits_on(FLAKES);
+    lane.github(&[("lint", "FAILURE")], "IN_PROGRESS", json!({}));
+    lane.later(60);
+    assert_eq!(lane.queue_run(), "woken");
+    let told = lane.told().concat();
+    assert!(told.contains("a workflow run is not finished"), "{told}");
+
+    let lane = Lane::waits_on(FLAKES);
+    std::fs::write(lane.dir.path().join("bin/norerun"), "").unwrap();
+    lane.github(&[("lint", "FAILURE")], RAN_RED, json!({}));
+    assert_eq!(lane.queue_run(), "woken");
+    let told = lane.told().concat();
+    assert!(
+        told.contains("not rerun: gh run rerun: no rights"),
+        "{told}"
+    );
+    assert_eq!(lane.queue_run(), "");
+    assert_eq!(lane.gh_calls("run rerun"), 1);
+}
+
+#[test]
+fn the_end_of_a_green_verify_starts_no_turn_while_ci_is_waited_for() {
+    let lane = tail_lane_on("[review]\ndaisy = true\n");
+    lane.words();
+    let out = lane.dir.path().join("task.output");
+    let ends_with = |daisy: &std::path::Path| {
+        let file = out.display();
+        let prompt = format!("<task-notification>\n<output-file>{file}</output-file>");
+        let mut hook = Command::new(BIN);
+        hook.arg("--db").arg(&lane.db).args(["hook", "prompt"]);
+        hook.env("DAISY_AGENT", "lane").env("DAISY_SESSION", "lane");
+        hook.env("CHAPERONE_DAISY_CLI", daisy);
+        hook.env("CHAPERONE_WORK", "1")
+            .stdin(std::process::Stdio::piped());
+        let mut hook = hook.stdout(std::process::Stdio::piped()).spawn().unwrap();
+        let input = json!({"prompt": prompt}).to_string();
+        std::io::Write::write_all(&mut hook.stdin.take().unwrap(), input.as_bytes()).unwrap();
+        String::from_utf8(hook.wait_with_output().unwrap().stdout).unwrap()
+    };
+    let ends = || ends_with(Path::new("/nonexistent/daisy-cli"));
+    let verify = || {
+        let data = lane.hands_off();
+        let text = serde_json::to_string_pretty(&json!({"data": data, "ok": true})).unwrap();
+        std::fs::write(
+            &out,
+            format!("chaperone: waits for a heavy slot\n{text}\n\n[exited with code 0]\n"),
+        )
+        .unwrap();
+        data
+    };
+    assert!(!verify()["stopped"].is_null(), "no smoke yet");
+    assert_eq!(ends(), "");
+    lane.smoke();
+    std::fs::remove_file(lane.wt.join("smoke.sh")).unwrap();
+    assert_eq!(verify()["hand_off"]["did"], "waits for CI");
+    assert!(ends().contains(r#""decision":"block""#), "{}", ends());
+    assert_eq!(
+        ends_with(Path::new(BIN)),
+        "",
+        "it starts the outside review"
+    );
+    std::fs::write(&out, "another task\n").unwrap();
+    assert_eq!(ends(), "");
+    verify();
+    lane.github(&[("test", "SUCCESS")], RUNS, json!({}));
+    assert_eq!(lane.queue_run(), "handed off");
+    assert_eq!(ends(), "", "it waits no more");
 }

@@ -6,14 +6,14 @@ use rusqlite::{OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
-use crate::checks::{Recorded, recorded};
+use crate::checks::{Recorded, pipeline_of, recorded};
 use crate::ledger::{
     Actor, Checked, EventKind, Ledger, LedgerError, Mutation, Payload, Refusal, exists, has_held,
     held_by,
 };
 use crate::merge::short;
 use crate::orchestrators::OVERRULE_OF;
-use crate::pipeline::sha_prefix_eq;
+use crate::pipeline::{Pipeline, sha_prefix_eq};
 use crate::work::IS_HANDOFF;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -289,7 +289,9 @@ impl Ledger {
 
     /// Why the actor may not waive a finding of lane `work`: on a high one,
     /// anyone but the lane, whose deferral has its own rules, needs to
-    /// declare itself the owner.
+    /// declare itself the owner. Below it a risk is the orchestrator's too, and no other session's,
+    /// on a pipeline that settles risks (#706). An `owner:` finding is the
+    /// owner's to waive at any risk: no revert undoes it.
     pub fn finding_waive_refusal(
         &self,
         actor: &Actor,
@@ -306,11 +308,34 @@ impl Ledger {
         if cut && orchestrates(actor, by) && self.size_reason(work)? {
             return Ok(None);
         }
+        let one_way = exists(
+            self.conn(),
+            "SELECT 1 FROM findings WHERE check_event_id = ?1 AND finding_key = ?2
+               AND title LIKE 'owner:%'",
+            params![event, key],
+        )?;
         let risk = self.risk(work, "")?;
         let owner = by == Some("owner") && !orchestrates(actor, by);
         let session = actor.session.as_deref().unwrap_or_default();
-        if risk.tier < Tier::High || owner || has_held(self.conn(), work, session)? {
+        if owner || has_held(self.conn(), work, session)? {
             return Ok(None);
+        }
+        if risk.tier < Tier::High && !one_way {
+            let mut found = self.lane_findings(work)?.into_iter();
+            let risky = found
+                .any(|f| f.check_event_id == event && f.finding_key == key && f.risk())
+                && pipeline_of(self.conn(), work)?.is_some_and(Pipeline::settles_risks);
+            return Ok((risky && !orchestrates(actor, by)).then(|| {
+                format!(
+                    "finding {event}/{key} is a risk: only the owner waives it, with --by owner, \
+                     or the orchestrator, with --by orchestrator"
+                )
+            }));
+        }
+        if one_way {
+            return Ok(Some(format!(
+                "finding {event}/{key} is an `owner:` one: only the owner waives it, with --by owner"
+            )));
         }
         let what = "waives its findings, with --by owner";
         Ok(Some(refusal(work, &risk, what)))

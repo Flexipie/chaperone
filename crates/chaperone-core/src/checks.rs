@@ -16,7 +16,7 @@ use crate::ledger::{
     Actor, Applied, Checked, EventKind, Finding, Findings, Ledger, LedgerError, Mutation, Payload,
     Refusal, canonical_at, exists, has_held, redact_payload,
 };
-use crate::pipeline::{Fact, canonical_string};
+use crate::pipeline::{Fact, Pipeline, canonical_string};
 use crate::questions::{ASKED, CLOSED, chat_answer, unanswerable};
 use crate::review;
 
@@ -312,6 +312,7 @@ pub struct LaneFinding {
     pub waiver: Option<String>,
     /// That waiver's ref, when it has one.
     pub waiver_ref: Option<String>,
+    pub waived_by: Option<String>,
     /// Counted by the `no_blocking_findings` gate.
     pub blocks: bool,
     /// The lane has disputed it.
@@ -332,6 +333,13 @@ pub struct LaneFinding {
 }
 
 impl LaneFinding {
+    /// A review finding that blocks, but not a `cut:` size finding.
+    pub fn risk(&self) -> bool {
+        self.check == "review"
+            && !NON_BLOCKING_SEVERITIES.contains(&self.severity.as_str())
+            && !self.title.starts_with("cut:")
+    }
+
     /// Its fix is a comment or doc edit, not code (#521).
     pub fn wording(&self) -> bool {
         let light = ["nit", "convention"].contains(&self.severity.as_str());
@@ -1596,14 +1604,23 @@ impl Ledger {
                 |r| r.get(0),
             )
             .optional()?;
-        if let Some(lane) = self.finding_lane(input.check_event_id, &input.finding_key)?
-            && tidies(self.conn(), lane)?
-        {
+        if let Some(lane) = self.finding_lane(input.check_event_id, &input.finding_key)? {
             let ours = |f: &&LaneFinding| {
                 f.check_event_id == input.check_event_id && f.finding_key == input.finding_key
             };
             let found = self.lane_findings(lane)?;
-            let wording = found.iter().find(ours).is_some_and(LaneFinding::wording);
+            let found = found.iter().find(ours);
+            let pipeline = pipeline_of(self.conn(), lane)?;
+            let proves = outcome == "wrong" && pipeline.is_some_and(Pipeline::settles_risks);
+            let proves = |f: &LaneFinding| proves && f.risk() && !f.title.starts_with("owner:");
+            if found.is_some_and(|f| f.blocks && !proves(f)) {
+                return invalid(
+                    "a lane fixes a finding that blocks; from lean7 on it may label a risk `wrong`, \
+                     with the proof the next recheck rules on, but an `owner:` one is the owner's"
+                        .into(),
+                );
+            }
+            let wording = pipeline.is_some() && found.is_some_and(LaneFinding::wording);
             let put_off = input.reason.as_deref().is_some_and(crate::tidy::defers);
             if wording && outcome != "fixed" && (put_off || outcome == "did_not_matter") {
                 return invalid(
@@ -1741,6 +1758,8 @@ pub(crate) fn findings_where(
                       WHERE id = f.event_id AND kind = 'finding.updated'),
                     (SELECT json_extract(payload_json, '$.waiver.ref') FROM events
                       WHERE id = f.event_id AND kind = 'finding.updated'),
+                    (SELECT actor_agent FROM events WHERE id = f.event_id
+                      AND kind = 'finding.updated' AND f.status = 'waived'),
                     EXISTS (SELECT 1 FROM events WHERE lane_id = ?1 AND kind = 'finding.updated'
                       AND json_extract(payload_json, '$.check_event_id') = f.check_event_id
                       AND json_extract(payload_json, '$.finding_key') = f.finding_key
@@ -1785,24 +1804,28 @@ pub(crate) fn findings_where(
             reason: r.get(11)?,
             waiver: r.get(12)?,
             waiver_ref: r.get(13)?,
-            disputed: r.get(14)?,
-            outcome: r.get(15)?,
-            fixed_in: r.get(16)?,
-            same_as: r.get(17)?,
-            body_truncated: r.get(18)?,
-            kind: r.get(19)?,
+            waived_by: r.get(14)?,
+            disputed: r.get(15)?,
+            outcome: r.get(16)?,
+            fixed_in: r.get(17)?,
+            same_as: r.get(18)?,
+            body_truncated: r.get(19)?,
+            kind: r.get(20)?,
             found_by: r
-                .get::<_, Option<String>>(20)?
+                .get::<_, Option<String>>(21)?
                 .and_then(|names| serde_json::from_str(&names).ok()),
         })
     })?;
     Ok(rows.collect::<Result<_, _>>()?)
 }
 
-pub(crate) fn tidies(conn: &Connection, id: i64) -> Result<bool, LedgerError> {
+pub(crate) fn pipeline_of(
+    conn: &Connection,
+    id: i64,
+) -> Result<Option<&'static Pipeline>, LedgerError> {
     let sql = "SELECT pipeline_id FROM lanes WHERE id = ?1";
     let id: Option<String> = conn.query_row(sql, [id], |r| r.get(0))?;
-    Ok(id.is_some_and(|id| crate::pipeline::by_id(&id).is_some()))
+    Ok(id.and_then(|id| crate::pipeline::by_id(&id)))
 }
 
 /// The SQL condition on a `findings` row that still blocks: unsettled and

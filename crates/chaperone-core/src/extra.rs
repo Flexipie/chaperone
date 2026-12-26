@@ -511,6 +511,11 @@ fn store_confirmed(
         };
         let mut f: Finding = serde_json::from_value(f.clone()).map_err(io::Error::other)?;
         let by = f.rest.remove("found_by").unwrap_or_default();
+        // #706: a confirmed question is a risk.
+        if f.severity == "question" {
+            f.severity = "risk".into();
+            f.rest.insert("raised_as".into(), json!("question"));
+        }
         let to = stored_as.entry(root(&r.key)).or_insert(r.key.clone());
         let own = review
             .lenses
