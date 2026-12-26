@@ -278,7 +278,11 @@ pub fn rows(
         }
     }
     for q in questions {
-        rows.push(question_row(&q)?);
+        let item = ledger.work_get(q.work_id, &now)?;
+        let queued = item.is_ok_and(|w| w.status == "queued");
+        if q.answer.is_none() || !queued {
+            rows.push(question_row(&q)?);
+        }
     }
     let queued = queue
         .items
