@@ -158,7 +158,7 @@ fn a_question_answered_elsewhere_keeps_the_typed_text_and_shows_the_first_answer
         session: Some("phone".into()),
     };
     ledger
-        .question_answer(&first, None, id, "theirs")
+        .question_answer(&first, None, id, "theirs", None)
         .unwrap()
         .unwrap();
     app.done(false, job.run(&db, &owner(), false));

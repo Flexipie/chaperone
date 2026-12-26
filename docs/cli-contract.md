@@ -268,22 +268,22 @@ Every write except `migrate`, `hook` and `draft` also takes `--agent` and `--ses
 | `work handoff` | `<id> [<file>] [--stdin]` | write |
 | `work handoffs` | `<id>` | read |
 | `work events` | `<id>` | read |
-| `work ready` | `<id> [--yes] [--no] [--clear] [--reason] [--by orchestrator\|owner] [--said <words>]` | write |
-| `work merged` | `<id> --pr <owner/repo#N> --merge-sha <sha> --head <sha> --merged-at <t> [--patch-id <hex>] [--said <words>]` | write |
+| `work ready` | `<id> [--yes] [--no] [--clear] [--reason] [--by orchestrator\|owner] [--said <words>\|--asked <question id>]` | write |
+| `work merged` | `<id> --pr <owner/repo#N> --merge-sha <sha> --head <sha> --merged-at <t> [--patch-id <hex>] [--said <words>\|--asked <question id>]` | write |
 | `work sweep-merged` | | write |
-| `work go-on` | `<id> [--said <words>]` | write |
-| `work rate` | `<id> clean\|rework\|bad [--note <one line>] [--said <words>]` | write |
+| `work go-on` | `<id> [--said <words>\|--asked <question id>]` | write |
+| `work rate` | `<id> clean\|rework\|bad [--note <one line>] [--said <words>\|--asked <question id>]` | write |
 | `escape record` | `--pr <owner/repo#N> --fix <owner/repo#N or sha> --note <line> [--reached-prod] [--revert]` | write |
 | `work board` | `[--repo <owner/name>]` | read |
-| `queue add` | `<key> [--repo] [--label] [--after <key>]... [--title <text>\|--source-text-stdin] [--agent claude\|codex\|cursor] [--direct\|--approve] [--said <words>] [--actor-agent]` | write, at `auto` starts `wake-orchestrator` |
+| `queue add` | `<key> [--repo] [--label] [--after <key>]... [--title <text>\|--source-text-stdin] [--agent claude\|codex\|cursor] [--direct\|--approve] [--said <words>\|--asked <question id>] [--actor-agent]` | write, at `auto` starts `wake-orchestrator` |
 | `queue list` | `[--live]` | read, unpaged; each `queue` command also takes `--machine <name>` |
 | `queue next` | | read |
 | `queue move` | `<key> --before <key> \| --last` | write |
 | `queue remove` | `<key>` | write |
-| `queue direct` | `<key> [--said <words>]` | write |
-| `queue limit` | `<lanes> [--repo] [--said <words>]` | write |
-| `queue level` | `off\|watch\|auto <owner/name or checkout> [--ready <PRs>] [--said <words>]` | write, starts `wake-orchestrator`; at `off` calls herdr |
-| `queue pause`, `queue resume` | `[--orchestrator <owner/name or checkout> [--said <words>]]` | write; `resume --orchestrator` starts `wake-orchestrator` |
+| `queue direct` | `<key> [--said <words>\|--asked <question id>]` | write |
+| `queue limit` | `<lanes> [--repo] [--said <words>\|--asked <question id>]` | write |
+| `queue level` | `off\|watch\|auto <owner/name or checkout> [--ready <PRs>] [--said <words>\|--asked <question id>]` | write, starts `wake-orchestrator`; at `off` calls herdr |
+| `queue pause`, `queue resume` | `[--orchestrator <owner/name or checkout> [--said <words>\|--asked <question id>]]` | write; `resume --orchestrator` starts `wake-orchestrator` |
 | `queue run` | | write, calls spawn and herdr |
 | `issues` | `[<search>] --repo <owner/name or checkout> [--limit]` | read, no cursor; calls gh or daisy-cli |
 | `draft` | `--repo <owner/name or checkout> "<text>" \| --file <path> [--start]` | write to herdr, and to the ledger only with `--start` |
@@ -305,14 +305,14 @@ Every write except `migrate`, `hook` and `draft` also takes `--agent` and `--ses
 | `spec decide` | `<spec> [--slice <n>] [--key <k>] --question <q> --answer <a> [--where <w>]` | write |
 | `check record` | `--work <id> --check plan_check\|quality_gate\|merge_verdict\|smoke\|kept_tests\|review_round\|size_waiver\|rounds_waiver\|attempts_waiver\|recheck_waiver\|threads_waiver --head <sha> --outcome ran\|skipped [--reason <r>] [--decision yes\|no] [--findings <n>] [--evidence <file>]... [--run <script>] [--note <text>]` (a `size_waiver`, `rounds_waiver` or `recheck_waiver` is refused here, having no `--lines`, `--rounds` or reason: `check waive` records them; an `attempts_waiver` here is `check waive review`'s, from a session that never held the lane) | write |
 | `check run` | `diff\|tests\|review\|verdict\|plan\|smoke --work <id> [--file <plan>]` | write |
-| `check waive` | `plan --work <id> --reason <r>`, `size --work <id> [--lines <n>] --reason <r>`, `rounds --work <id> --rounds <n> --reason <r>`, `review --work <id> --reason <r>`, `recheck --work <id> --reason <r>`; each also takes `[--by orchestrator\|owner] [--said <words>]` | write |
-| `check overturn` | `plan\|size --work <id> --reason <r> [--by orchestrator\|owner] [--said <words>]` | write |
+| `check waive` | `plan --work <id> --reason <r>`, `size --work <id> [--lines <n>] --reason <r>`, `rounds --work <id> --rounds <n> --reason <r>`, `review --work <id> --reason <r>`, `recheck --work <id> --reason <r>`; each also takes `[--by orchestrator\|owner] [--said <words>\|--asked <question id>]` | write |
+| `check overturn` | `plan\|size --work <id> --reason <r> [--by orchestrator\|owner] [--said <words>\|--asked <question id>]` | write |
 | `check list` | `--work <id>` | read |
 | `check prune` | | read, removes directories |
 | `verify` | `--work <id> [--smoke <script>]` | write |
 | `pr open` | `--work <id> [--title <t>] [--draft] [--ci-fix]` | write, pushes, calls gh |
-| `merge` | `--work <id> [--machine <name>] [--head <sha>] [--rating clean\|rework\|bad] [--despite-threads <why>] [--by orchestrator\|owner] [--said <words>]` | write, calls gh and herdr |
-| `approve` | `--work <id> [--machine <name>] [--head <sha>]`, in a terminal, or with `--said <words>` | write |
+| `merge` | `--work <id> [--machine <name>] [--head <sha>] [--rating clean\|rework\|bad] [--despite-threads <why>] [--by orchestrator\|owner] [--said <words>\|--asked <question id>]` | write, calls gh and herdr |
+| `approve` | `--work <id> [--machine <name>] [--head <sha>]`, in a terminal, or with `--said <words>\|--asked <question id>` | write |
 | `reviews record` | `--work <id> (--job <daisy job id> \| --none <why>)` | write |
 | `reviews get` | `<job id> [--wait] [--timeout-secs <n>]` (accepted for the path swap; a recorded job answers at once) | read |
 | `review eval` | `--repos <dir> [--set <file>] [--only <name>] [--runs <n>] [--pipeline <id>]` | read, runs review sessions |
@@ -322,20 +322,20 @@ Every write except `migrate`, `hook` and `draft` also takes `--agent` and `--ses
 | `usage record` | `--work <id> --cli agy --model <m> --file <path>` | write |
 | `usage get` | `<id>` | read |
 | `attention record` | `--work <id> --type asked\|answered\|nudged\|sent_back\|revived\|stopped\|prompted --by orchestrator\|owner [--reason <R12 id>] [--round <k>] [--answers <event id>] [--note <one line>] [--idempotency-key]` | write |
-| `ask` | `--work <id>\|--key <queued key> --to orchestrator\|owner --reason <R12 id> "<question>" --recommend <line> [--option <line>]... --blocks <line> [--link <line>]` | write |
+| `ask` | `--work <id>\|--key <queued key> --to orchestrator\|owner --reason <R12 id> "<question>" --recommend <line> [--option <line>]... --blocks <line> [--link <line>] [-- <command>]` | write |
 | `inbox` | `[--json] [--live]` | read, unpaged, lines without `--json` |
-| `answer` | `<question id> "<text>" [--by orchestrator\|owner] [--said <words>]` | write, calls herdr |
+| `answer` | `<question id> "<text>" [--by orchestrator\|owner] [--said <words>\|--asked <question id>]` | write, calls herdr |
 | `brief` | `--repo <owner/name or checkout> [--json]` | read, calls herdr, lines without `--json` |
 | `orchestrate` | `--repo <owner/name or checkout> [--max-context <tokens>]` | write, calls herdr |
 | `decide` | `<id> --why <line> [--tell <line>] [--order <key>,...] [--after <key>,...] [--before <key>,...]` | write, calls herdr with `--tell` and for a `stuck:` id |
 | `summarize` | `--file <path>` | write |
 | `finding list` | `--work <id>` | read |
-| `finding dispute` | `<event> <key> --reason <r> [--said <words>]` | write |
-| `finding waive` | `<event> <key> --reason <r> --kind <kind> [--ref <ref>] [--by orchestrator\|owner] [--said <words>]` | write |
-| `finding accept` | `<event> <key> --reason <r> [--said <words>]` | write |
-| `finding answer` | `<event> <key> --reason <r> [--said <words>]` | write |
+| `finding dispute` | `<event> <key> --reason <r> [--said <words>\|--asked <question id>]` | write |
+| `finding waive` | `<event> <key> --reason <r> --kind <kind> [--ref <ref>] [--by orchestrator\|owner] [--said <words>\|--asked <question id>]` | write |
+| `finding accept` | `<event> <key> --reason <r> [--said <words>\|--asked <question id>]` | write |
+| `finding answer` | `<event> <key> --reason <r> [--said <words>\|--asked <question id>]` | write |
 | `finding label` | `<event> <key> --outcome wrong\|intentional\|did_not_matter\|fixed [--commit <sha>] --reason <r>` | write |
-| `finding overturn` | `<event> <key> --reason <r> [--said <words>]` | write |
+| `finding overturn` | `<event> <key> --reason <r> [--said <words>\|--asked <question id>]` | write |
 | `evidence show` | `<sha256 or prefix>` | read, no ledger |
 | `slot run` | `[--kind heavy] [--repo <repo>] -- <command>...` | no ledger, no envelope once the command starts |
 | `slot list` | | read, no ledger |
@@ -624,6 +624,9 @@ ledger alone can start again.
 `ask` appends an `asked` as `attention record` does (the same reasons, `--to` `orchestrator` or `owner`, replay and
 output), with the question as `note` and `recommendation`, `options`, `blocks` and `link`, each one
 non-blank line of at most 500 characters. Its `event_id` is the question's id.
+`-- <command>` (#632) is a command of the owner's (`--asked`, below) that a yes lets the session run, as it will run it. Chaperone stores what it does in its own
+words as `act`, which the inbox, `brief` and the UI show beside the question. Any other command is `invalid_input`, and so are options of which not exactly one
+starts with the word "yes". Once a question with a command is answered, the same one again is a new question.
 
 `inbox` reads each machine's ledger (Machines, above) and, for its repos, the timer's record and herdr's agents (Looked after, below). It lists every repo's open lanes, in this order: open questions (the owner's,
 then the orchestrator's), answers their lane has not read, lanes ready to merge (`work board`'s rule, less those whose verdict on the commit handed off is no), then
@@ -632,7 +635,7 @@ lease while `claimed` or `active`, unless a check of its own runs: `running_chec
 the blocker or `needs you` text of a lane with a question listed is not repeated. It prints one line per row for a person, another machine's id or key as `<machine>:<id>`, with a line for each machine not read just now, or `nothing needs you`; with
 `--json` the usual list, each row with `group` (`question`, `ready`, `blocked`, `queue`, `repo`), `state` (`open`,
 `answered, not yet read`, `ready`, `blocked`, `needs you`, `stopped`, `quiet`, `not cleaned up`, `not starting`, `account full` (its `key` is `Claude account <name>`, its `why` the window, its reset and what waits: the queued items, and the lanes whose check found no account with room, which have no row of their own until the first of those accounts resets, and the sessions stopped for it), `restarting`, `no orchestrator`, `not woken`, `looked after`, `not looked after`, `not known`), `work_id` (not on a `queue` or `repo` row), `key` and `repo`, then a question's
-`{id, to, question, reason, recommendation, options, blocks, link, asked_at, answer}` or a lane's
+`{id, to, question, reason, recommendation, options, blocks, link, act, asked_at, answer}` or a lane's
 `{why, title, pr}`, a stop's `{why}` or a repo's fields, and `machine` and `age_secs`. A question closes when its lane is done or cancelled.
 
 **Looked after (#550).** `inbox` and the terminal UI have a `repo` row for every repo with a level, an open lane or a queued item, on each machine, with
@@ -658,6 +661,8 @@ declared, as sessions are. With no agent and no session set it acts as `owner`, 
 `--by orchestrator|owner` says whose answer it is (default: the agent's own); an orchestrator passes on the owner's only with `--said` (`approve`, below). Then `herdr agent list`, and when the lane's agent is `idle` or `done`, `herdr
 agent prompt <agent> "Chaperone (answer <id>), from the <by>: <text> The question was: <question>"`. It prints the record with
 `told`, and `tell_error` when it did not prompt; the answer is kept either way and the lane's hook hands it over.
+An answer typed in a terminal or the UI, outside any agent's session (the check of `approve`), is recorded with `from` (events.md). For another machine's
+question, the machine it is typed on checks that and passes it in `CHAPERONE_FROM`.
 
 `work update` keeps daisy's owner rule (a live lease held by another pair refuses everyone
 else) with one exception, the owner's pause (#119; the removed board sent it): agent `owner-ui` may move
@@ -1831,7 +1836,20 @@ accepted, the command runs as `owner`, session `cli`, with every other check as 
   `merge --despite-threads` also needs words typed after each unresolved thread of a person was opened.
 - On a finding, words count as the owner's from any session: they accept or dispute one, and countersign a waiver.
 
-Without `--said`, in a session with `CHAPERONE_WORK` or `CHAPERONE_ORCHESTRATOR` set and to agent `orchestrator`, `work go-on` and those `queue` commands but
+**The owner's answer to a question (`--asked <question id>`, #632).** In place of `--said`, each of these commands takes the id of the question that asked for it
+with `ask ... -- <command>`. The command then runs the same way, and `said` on its events names the question. It is `invalid_input`, with nothing written, unless:
+- this agent and session asked that question, on an open lane they hold;
+- the question's `act` is what the command does now: the same finding, commit or number;
+- the owner answered it themselves: in the UI, in their own terminal (`from`), or by `answer --said`. An answer of an orchestrator, of a session that only names
+  itself `owner`, or one the lane recorded with `attention record` does not count;
+- the answer is not one of the question's options other than the yes. Any other text is the lane's to read, as with `--said`;
+- the answer is newer than what it approves, as with `--said`, and that act did not run on a yes of the owner's since. `merge` and `approve` name the commit, so
+  the same one may run again.
+
+A one-way act (a question asked as `question.one_way`, or an answer to one) takes a second yes: a question with the same command, asked after the first was
+answered. For an answer to a one-way question, words typed after that first answer and a text of the agent's do too (`--said`).
+
+Without `--said` or `--asked`, in a session with `CHAPERONE_WORK` or `CHAPERONE_ORCHESTRATOR` set and to agent `orchestrator`, `work go-on` and those `queue` commands but
 `queue limit` are refused, also for another machine; so is `finding waive --by owner` in such a session, and `answer --by owner` to agent `orchestrator`.
 The others go on without words where their own rules let an agent run them (`queue limit` and `finding answer` always do), and a refusal about
 who asks says in such a session how to pass the words.

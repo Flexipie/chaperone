@@ -50,6 +50,10 @@ pub struct Question {
     pub options: Vec<String>,
     pub blocks: Option<String>,
     pub link: Option<String>,
+    /// What a yes lets the lane run, in chaperone's words (#632).
+    pub act: Option<String>,
+    #[serde(skip)]
+    asker: Actor,
     pub asked_at: String,
     pub answer: Option<Answer>,
 }
@@ -61,6 +65,9 @@ pub struct Answer {
     pub text: String,
     pub by: String,
     pub at: String,
+    /// The owner gave it themselves (#632).
+    #[serde(skip)]
+    pub owners: bool,
     /// `chaperone answer` wrote it and the lane has not read it. An answer
     /// `attention record` wrote is one its caller already gave the lane.
     pub unread: bool,
@@ -86,7 +93,8 @@ impl Ledger {
                     EXISTS (SELECT 1 FROM events WHERE lane_id = q.lane_id AND id > a.id
                       AND kind = 'attention.recorded'
                       AND json_extract(payload_json, '$.type') = 'read'
-                      AND json_extract(payload_json, '$.answers') = q.id), {OWNERS}, a.id
+                      AND json_extract(payload_json, '$.answers') = q.id), {OWNERS}, a.id,
+                    q.actor_agent, q.actor_session
              FROM lanes l JOIN events q ON q.lane_id = l.id AND {ASKED}
              LEFT JOIN events a ON a.id = {ANSWER}
              WHERE NOT {CLOSED}
@@ -115,6 +123,7 @@ impl Ledger {
                         text: text(&a, "note").unwrap_or_default(),
                         by: text(&a, "by").unwrap_or_default(),
                         at: r.get(6)?,
+                        owners: a["by"] == "owner" && !(a["from"].is_null() && a["said"].is_null()),
                         unread: a["to_lane"] == true && !r.get::<_, bool>(8)?,
                     })
                 }
@@ -137,11 +146,23 @@ impl Ledger {
                     .collect(),
                 blocks: text(&asked, "blocks"),
                 link: text(&asked, "link"),
+                act: text(&asked, "act"),
+                asker: Actor {
+                    agent: r.get(11)?,
+                    session: r.get(12)?,
+                },
                 asked_at: r.get(4)?,
                 answer,
             });
         }
         Ok(out)
+    }
+
+    /// What `who` asked itself, on the open lanes it holds.
+    pub fn asked_by(&self, who: &Actor) -> Result<Vec<Question>, LedgerError> {
+        let mut asked = self.questions(Some((0, who)))?;
+        asked.retain(|q| q.asker == *who);
+        Ok(asked)
     }
 
     pub fn answered_in_chat(&self, work: i64) -> Result<Vec<String>, LedgerError> {
@@ -163,24 +184,32 @@ impl Ledger {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
-    /// The newest answer on a work item no lane has: a plan refused there is
-    /// asked about again, maybe in the same words.
-    pub(crate) fn answered_before_a_lane(&self, work: i64) -> Result<Option<i64>, LedgerError> {
+    /// The newest answer on work item `work`; without `to_lane`, only while no lane has it. A plan
+    /// refused there, or a command a yes let run, is asked about again, maybe in the same words.
+    pub(crate) fn newest_answer(
+        &self,
+        work: i64,
+        to_lane: bool,
+    ) -> Result<Option<i64>, LedgerError> {
         let sql = "SELECT max(e.id) FROM events e JOIN lanes l ON l.id = e.lane_id
-             WHERE l.id = ?1 AND l.status = 'queued' AND e.kind = 'attention.recorded'
+             WHERE l.id = ?1 AND (?2 OR l.status = 'queued') AND e.kind = 'attention.recorded'
                AND json_extract(e.payload_json, '$.type') = 'answered'";
-        Ok(self.conn().query_row(sql, [work], |r| r.get(0))?)
+        Ok(self
+            .conn()
+            .query_row(sql, params![work, to_lane], |r| r.get(0))?)
     }
 
     /// The one answer to question `id`. `by` says whose it is, an
     /// orchestrator passing on the owner's; default, the actor's own. The
     /// same answer again replays, so a prompt that failed can be sent again.
+    /// `from` is where the owner typed it, None when that is not known.
     pub fn question_answer(
         &self,
         actor: &Actor,
         by: Option<&str>,
         id: i64,
         text: &str,
+        from: Option<&str>,
     ) -> Checked<Recorded> {
         let own = match actor.agent.as_deref() {
             Some("owner" | OWNER_UI) => "owner",
@@ -257,6 +286,8 @@ impl Ledger {
                     ("note".into(), json!(text)),
                     ("to_lane".into(), json!(true)),
                 ]);
+                let from = from.map(|from| ("from".into(), json!(from)));
+                payload.rest.extend(from);
                 Ok(Ok(check_event(EventKind::AttentionRecorded, work, payload)))
             },
             |_, _, _| Ok(()),

@@ -854,6 +854,55 @@ fn an_approval_for_a_lane_there_is_recorded_there_alone() {
     assert!(approvals("laptop").is_empty());
 }
 
+/// (case remote)
+#[test]
+fn an_answer_for_a_lane_there_is_the_owners_only_when_they_typed_it_here() {
+    let s = Setup::new(BOTH);
+    let db = s.path("laptop/ledger.db").display().to_string();
+    let answer = |terminal: bool, text: &str| {
+        let ask = [
+            "ask",
+            "--work=1",
+            "--to=owner",
+            "--reason=question.scope",
+            "May I?",
+        ];
+        let rest = [
+            "--recommend=yes",
+            "--blocks=all",
+            "--",
+            "queue",
+            "limit",
+            text,
+        ];
+        let asked = s.on("server", &[&ask[..], &rest].concat());
+        let id = format!("server:{}", asked["data"]["event_id"]);
+        let args = ["--db", &db, "answer", &id, "yes"];
+        let mut cmd = match terminal {
+            true => common::in_terminal(BIN, &args),
+            false => Command::new(BIN),
+        };
+        if !terminal {
+            cmd.args(args).stdin(std::process::Stdio::null());
+        }
+        for var in common::SESSION.into_iter().chain(["CHAPERONE_LOCAL"]) {
+            cmd.env_remove(var);
+        }
+        let path = std::env::var("PATH").unwrap();
+        cmd.env("PATH", format!("{}:{path}", s.dir.path().display()));
+        let out = cmd.output().unwrap();
+        assert!(out.status.success(), "{out:?}");
+        let ledger = rusqlite::Connection::open(s.path("server/ledger.db")).unwrap();
+        let sql = "SELECT payload_json->>'$.from' FROM events
+             WHERE payload_json->>'$.type' = 'answered' ORDER BY id DESC LIMIT 1";
+        ledger
+            .query_row(sql, [], |r| r.get::<_, Option<String>>(0))
+            .unwrap()
+    };
+    assert_eq!(answer(true, "4").as_deref(), Some("terminal"));
+    assert_eq!(answer(false, "5"), None);
+}
+
 #[test]
 fn an_issues_text_reaches_another_machine_on_stdin_alone() {
     let s = Setup::new(&format!("{BOTH}[repos]\n'o/r' = ['server']\n"));

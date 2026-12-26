@@ -615,6 +615,7 @@ impl Ui<'_> {
                     out.field(label, &format!("- {}", option.as_str().unwrap_or_default()));
                 }
                 out.field("Blocks", str(row, "blocks"));
+                out.field("Yes runs", str(row, "act"));
                 out.field("Link", str(row, "link"));
                 out.field("Answer", str(&row["answer"], "text"));
             }

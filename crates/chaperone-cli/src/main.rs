@@ -94,7 +94,7 @@ fn finish(result: Result<Outcome, CliError>, meta: &Meta, format: Format, starte
 
 fn braked(cmd: &Cmd, db: &Path, asked: &Asked) -> Result<(), CliError> {
     let passes = matches!(cmd, Cmd::Migrate | Cmd::Hook { .. } | Cmd::Summarize { .. });
-    if passes || cmd.write_name().is_none() || !merge::in_agent_session() || asked.said.is_some() {
+    if passes || cmd.write_name().is_none() || !merge::in_agent_session() || asked.yes() {
         return Ok(());
     }
     let who = cli::ActorArgs::default().resolve();
@@ -243,7 +243,7 @@ fn run(cli: Cli, text: bool, asked: &Asked, meta: &mut Meta) -> Result<Outcome, 
             machine,
             head,
         } => {
-            if asked.said.is_none() {
+            if !asked.yes() {
                 merge::approves(work)?;
                 merge::typed(work)?;
             }
@@ -288,7 +288,8 @@ fn run(cli: Cli, text: bool, asked: &Asked, meta: &mut Meta) -> Result<Outcome, 
             let machines = Machines::load(&path)?;
             let ledger = open(&path)?;
             let by = said::by(by.as_deref());
-            inbox::answer(&ledger, &machines, id, &text, by, &actor)
+            let from = merge::typed_from("terminal");
+            inbox::answer(&ledger, &machines, id, &text, by, from.as_deref(), &actor)
         }
         Cmd::RereadMachines { view, args } => {
             Machines::load(&path)?.reread(&view, &args);

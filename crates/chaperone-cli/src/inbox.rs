@@ -25,6 +25,7 @@ use crate::output::{CliError, Meta, Outcome};
 use crate::plans::{CLAUDE_LEFT, claude_left};
 use crate::queue::{Others, on_claude};
 use crate::quiet::Watch;
+use crate::said;
 use crate::work::{items, one, value};
 
 /// The order rows are listed in.
@@ -36,8 +37,13 @@ pub fn ask(ledger: &Ledger, db: &Path, args: AskArgs) -> Result<Outcome, CliErro
         (Some(work), _) => work,
         (None, key) => orchestrate::work_for(ledger, &actor, key.as_deref().unwrap_or_default())?,
     };
+    let act = match args.command.is_empty() {
+        true => None,
+        false => Some(said::asks_for(ledger, db, &args.command, &args.option)?),
+    };
     let input = AttentionInput {
         work,
+        act,
         kind: "asked".into(),
         by: args.to,
         reason: Some(args.reason),
@@ -63,6 +69,7 @@ pub fn answer(
     (machine, id): (Option<String>, i64),
     text: &str,
     by: Option<&str>,
+    from: Option<&str>,
     actor: &ActorArgs,
 ) -> Result<Outcome, CliError> {
     if let Some(remote) = machines.remote(machine.as_deref())? {
@@ -76,11 +83,11 @@ pub fn answer(
             args.extend(value.map(|v| format!("{flag}={v}")));
         }
         args.extend(["--".into(), id.to_string(), text.into()]);
-        let answered = remote.write(&args)?;
+        let answered = remote.answer(&args, from)?;
         let _ = machines.refresh(INBOX);
         return Ok(Outcome::One(answered));
     }
-    answer_here(ledger, id, text, by, actor)
+    answer_here(ledger, id, text, by, from, actor)
 }
 
 pub fn answer_here(
@@ -88,9 +95,10 @@ pub fn answer_here(
     id: i64,
     text: &str,
     by: Option<&str>,
+    from: Option<&str>,
     actor: &ActorArgs,
 ) -> Result<Outcome, CliError> {
-    answer_as(ledger, id, text, by, &actor.or_owner()?)
+    answer_as(ledger, id, text, by, from, &actor.or_owner()?)
 }
 
 pub fn answer_as(
@@ -98,9 +106,10 @@ pub fn answer_as(
     id: i64,
     text: &str,
     by: Option<&str>,
+    from: Option<&str>,
     actor: &Actor,
 ) -> Result<Outcome, CliError> {
-    let answered = ledger.question_answer(actor, by, id, text)??;
+    let answered = ledger.question_answer(actor, by, id, text, from)??;
     let told = tell(ledger, id, answered.work_id.unwrap_or_default());
     let mut out = value(answered)?;
     out["told"] = json!(told.is_ok());
@@ -444,6 +453,7 @@ pub(crate) fn line(row: &Value, here: &str) -> String {
             ("recommended: ", show("recommendation")),
             ("options: ", &options.join(" | ")),
             ("blocks: ", show("blocks")),
+            ("a yes lets it run: ", show("act")),
             ("", show("link")),
         ] {
             if !text.is_empty() {

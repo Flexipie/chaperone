@@ -48,10 +48,22 @@ pub fn command() -> Command {
 fn takes_said(at: Command, path: &&str) -> Command {
     let (name, rest) = path.split_once(' ').unwrap_or((path, ""));
     at.mut_subcommand(name, |c| match rest {
-        "" => c.arg(Arg::new("said").long("said").value_name("WORDS").help(
-            "The owner's words, as they typed them in this agent session's chat: the command \
-             then runs as the owner",
-        )),
+        "" => c
+            .arg(Arg::new("said").long("said").value_name("WORDS").help(
+                "The owner's words, as they typed them in this agent session's chat: the command \
+                 then runs as the owner",
+            ))
+            .arg(
+                Arg::new("asked")
+                    .long("asked")
+                    .value_name("QUESTION")
+                    .value_parser(clap::value_parser!(i64))
+                    .conflicts_with("said")
+                    .help(
+                        "In place of --said, the id of the question this session asked with this \
+                         command (`ask ... -- <command>`) and the owner answered with a yes",
+                    ),
+            ),
         rest => takes_said(c, &rest),
     })
 }
@@ -1870,6 +1882,11 @@ pub struct AskArgs {
     /// Where to read more: a URL or a file:line
     #[arg(long)]
     pub link: Option<String>,
+    /// The command of the owner's that their yes lets this session run, as it will run it, with
+    /// `--asked <event_id>` then added. They see what it does. The one --option that starts with
+    /// "yes" is that yes
+    #[arg(last = true, value_name = "COMMAND")]
+    pub command: Vec<String>,
     #[command(flatten)]
     pub actor: ActorArgs,
 }

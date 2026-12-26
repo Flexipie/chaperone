@@ -9,4 +9,5 @@ Options:
       --machine <MACHINE>  The machine whose lane it is, by its name in machines.toml (default: this one)
       --head <HEAD>        The commit you approve (default: the lane's handoff head)
       --said <WORDS>       The owner's words, as they typed them in this agent session's chat: the command then runs as the owner
+      --asked <QUESTION>   In place of --said, the id of the question this session asked with this command (`ask ... -- <command>`) and the owner answered with a yes
   -h, --help               Print help

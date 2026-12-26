@@ -10,11 +10,16 @@ use crate::ledger::{EventKind, Ledger, LedgerError, Mutation};
 pub struct Said {
     pub words: String,
     pub act: String,
-    pub message: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
+    /// The question their answer to which these words are (#632).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub question: Option<i64>,
     pub typed_at: String,
     pub agent: Option<String>,
     pub session: Option<String>,
-    pub chat: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub chat: Option<String>,
 }
 
 impl Ledger {

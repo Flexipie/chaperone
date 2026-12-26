@@ -322,9 +322,11 @@ chaperone ask --work $2 --to owner --reason <question.id> "<the question, readab
 a list of topics, and an `--option` for each answer there is to choose from.
 
 A question that waits on an act of the owner's asks for their yes and names what it is done to (the finding,
-the commit, the number), never a command for them to run. Once they typed the yes in this chat, run it yourself with
-`--said "<their words, as typed>"`: every command that is the owner's takes it, and refuses words it does not find here or that
-are older than what they approve. `chaperone
+the commit, the number), never a command for them to run. End that `ask` with `-- <the command you will run>`, one `--option` starting
+with "yes": the owner sees what it does. Answered with a yes (`Chaperone (answer <event_id>), from the owner: ...`), run that
+command with `--asked <event_id>`; a one-way one needs a second such question, asked after the first answer. When they typed the
+yes in this chat instead, run it with `--said "<their words, as typed>"`. Every command that is the owner's takes either, and refuses
+a yes that is not theirs, is for something else or is older than what it approves. `chaperone
 inbox` lists it by its `event_id`; never write it as `needs you:` text: the stop hook sends a lane back that
 needs someone and has no question open. While some part is not
 blocked, hand off `active`: `open_questions` one line each, `<question> (blocks: <part>)`;

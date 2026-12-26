@@ -270,7 +270,10 @@ fn answer(
             let parts = commands(command);
             let starts = |seq: &[&str]| parts.iter().any(|p| p.starts_with(seq));
             let ready = ["chaperone", "work", "ready"];
-            let said = |arg: &&str| *arg == "--said" || arg.starts_with("--said=");
+            let said = |arg: &&str| {
+                let flag = arg.split('=').next();
+                matches!(flag, Some("--said" | "--asked"))
+            };
             let reason = if starts(&["gh", "pr", "merge"]) {
                 format!(
                     "The owner merges. Once they said yes in this chat: `chaperone merge --work \
