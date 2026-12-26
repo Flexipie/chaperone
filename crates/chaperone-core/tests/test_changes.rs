@@ -3,7 +3,7 @@
 use std::path::Path;
 use std::process::Command;
 
-use chaperone_core::test_changes::{SOURCES, TestChange, scan};
+use chaperone_core::test_changes::{SOURCES, TestChange, edited, scan};
 
 type Files<'a> = &'a [(&'a str, &'a str)];
 
@@ -364,4 +364,73 @@ fn a_moved_test_is_not_a_removed_one() {
         ),
         ["skip_added a.js:1 works"]
     );
+}
+
+/// Whether a commit from the file `old` to `new` edits the test `name`.
+fn edits(path: &str, old: &str, new: &str, name: &str) -> Option<bool> {
+    edited(&patch(&[(path, old)], &[(path, new)]), name)
+}
+
+/// case neighbour, case lane-helper, case unknown-test: a failed test is
+/// the lane's when a line of it or of a helper in its file changed, not
+/// when another test was added, changed or removed; a name the file does
+/// not define is not known.
+#[test]
+fn an_edited_test_is_told_from_its_neighbours() {
+    let at = |new: &str, name| edits("tests/it.rs", RS, new, name);
+    let body = RS.replace("1 + 1", "1 + 2");
+    assert_eq!(at(&body, "adds"), Some(true));
+    assert_eq!(at(&body, "it::adds"), Some(true));
+    assert_eq!(at(&body, "lists"), Some(false));
+    assert_eq!(at(&body, "it::shows"), Some(false));
+    for unknown in ["adds::case_1", "it::re_adds", "sum", "helper"] {
+        assert_eq!(at(&body, unknown), None, "{unknown}");
+    }
+    let marked = RS.replace("#[test]\nfn adds", "#[test]\n#[ignore]\nfn adds");
+    assert_eq!(at(&marked, "adds"), Some(true));
+    assert_eq!(at(&marked, "shows"), Some(false));
+
+    let helper = RS.replace("n > 0", "n > 1");
+    assert_eq!(at(&helper, "lists"), Some(true));
+
+    let new = "/// More.\n#[test]\nfn new() {\n    let n = 1;\n    assert_eq!(n, 1);\n}\n\n";
+    let added = RS.replace("#[test]\nfn adds", &format!("{new}#[test]\nfn adds"));
+    for (old, now) in [(RS, &*added), (&added, RS)] {
+        assert_eq!(edits("tests/it.rs", old, now, "adds"), Some(false));
+        assert_eq!(edits("tests/it.rs", old, now, "shows"), Some(false));
+    }
+    assert_eq!(at(&added, "new"), Some(true));
+    assert_eq!(at(RS, "adds"), None);
+}
+
+/// In a source file only its `#[cfg(test)]` module is the test's file: the
+/// code above it is what the test is for.
+#[test]
+fn code_above_the_test_module_is_not_the_tests() {
+    let tests = "    fn two() -> u32 {\n        2\n    }\n\n    #[test]\n    fn adds() {\n        assert_eq!(add(), two());\n    }\n";
+    let file = |sum: &str, tests: &str| {
+        format!("fn add() -> u32 {{\n    {sum}\n}}\n\n#[cfg(test)]\nmod tests {{\n{tests}}}\n")
+    };
+    let old = file("1 + 1", tests);
+    let at = |new: &str| edits("src/lib.rs", &old, new, "tests::adds");
+    assert_eq!(at(&file("2", tests)), Some(false));
+    assert_eq!(at(&file("1 + 1", &tests.replace("  2", "  3"))), Some(true));
+}
+
+#[test]
+fn an_edited_vitest_test_is_named_by_its_title() {
+    let test = |title: &str, n: u32| {
+        format!("  it('{title}', () => {{\n    expect(add()).toBe({n});\n  }});\n")
+    };
+    let file = |one: u32, two: u32| {
+        format!(
+            "describe('sums', () => {{\n{}\n{}}});\n",
+            test("adds one", one),
+            test("adds two", two)
+        )
+    };
+    let at = |name| edits("src/a.test.ts", &file(1, 2), &file(1, 3), name);
+    assert_eq!(at("src/a.test.ts > sums > adds one"), Some(false));
+    assert_eq!(at("src/a.test.ts > sums > adds two"), Some(true));
+    assert_eq!(at("src/a.test.ts > sums > adds 3"), None);
 }

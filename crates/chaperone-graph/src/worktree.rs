@@ -49,11 +49,43 @@ pub struct Tests {
     pub timeout_secs: Option<u64>,
 }
 
+/// `[rerun]`, a table of its own as `[size]` is: how the failed tests of one
+/// `[tests]` command run once more by themselves.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Rerun {
+    /// Starts with the argv of the command it reruns; each failed test's
+    /// name is added as an argument of its own.
+    pub command: Vec<String>,
+    /// How a failed test's line reads: `*` is any text, `{name}` the name.
+    pub failed: String,
+}
+
+impl Rerun {
+    /// The name in `line`, when it reads as a failed test's. Each `*` takes
+    /// as little as it can, and text after the name is not read past `failed`.
+    pub fn name<'a>(&self, line: &'a str) -> Option<&'a str> {
+        let (before, after) = self.failed.split_once("{name}")?;
+        let mut parts = before.split('*');
+        let mut rest = line.trim().strip_prefix(parts.next()?)?;
+        for part in parts {
+            rest = &rest[rest.find(part)? + part.len()..];
+        }
+        let name = match after {
+            "" => rest,
+            _ => rest.split_once(after)?.0,
+        };
+        Some(name.trim()).filter(|n| !n.is_empty())
+    }
+}
+
 /// The `[tests]` or `[smoke]` of a base branch's profile, the sha256 of the profile's
 /// text, and the base and the commit it was read at.
 #[derive(Debug)]
 pub struct BaseTests {
     pub tests: Tests,
+    /// With `[tests]` only.
+    pub rerun: Option<Rerun>,
     pub hash: String,
     pub base: &'static str,
     pub commit: String,
@@ -63,7 +95,9 @@ pub struct BaseTests {
 /// [`REPO_PROFILE`] for the repo `dir` is in, never the worktree's copy.
 /// No profile, no such table, no command, a timeout out of range or a
 /// `target_dir` that is no plain variable name (or is `PATH` or `HOME`)
-/// refuses, so "not run" never reads as a pass.
+/// refuses, so "not run" never reads as a pass. So does, with `[tests]`, a
+/// `[rerun]` whose `command` starts with none of its commands or whose
+/// `failed` has no `{name}`.
 pub fn commands_in(
     bin: &Path,
     dir: &Path,
@@ -114,8 +148,25 @@ pub fn commands_in(
             "[{table}] target_dir must be a variable name, [A-Z_][A-Z0-9_]*, not PATH or HOME"
         ));
     }
+    let rerun = (table == "tests")
+        .then(|| profile.remove("rerun"))
+        .flatten();
+    let rerun: Option<Rerun> = match rerun.map(toml::Value::try_into).transpose() {
+        Ok(r) => r,
+        Err(e) => return bad(&format!("[rerun] {}", e.message())),
+    };
+    if let Some(r) = &rerun {
+        let mut commands = tests.commands.iter().chain(&tests.changed);
+        if !commands.any(|c| r.command.starts_with(c)) {
+            return bad("[rerun] command must start with one of the [tests] commands");
+        }
+        if !r.failed.contains("{name}") {
+            return bad("[rerun] failed must have a {name}");
+        }
+    }
     Ok(BaseTests {
         tests,
+        rerun,
         hash: format!("{:x}", Sha256::digest(&found.text)),
         base: found.base,
         commit: found.commit,
@@ -648,6 +699,48 @@ mod tests {
 
     const PROFILE: &str = "[tests]\ncommands = [[\"command\"]]\n";
 
+    /// The lines nextest, vitest, pytest and cargo print for a failed test.
+    #[test]
+    fn a_failed_line_gives_its_name() {
+        let nextest = "* [*] (*) * {name}";
+        for (failed, line, name) in [
+            (
+                nextest,
+                "        FAIL [   0.006s] (2/4) a::it b::adds",
+                Some("b::adds"),
+            ),
+            (
+                nextest,
+                "     SIGABRT [   1.1s] ( 4/40) a adds",
+                Some("adds"),
+            ),
+            (nextest, "error: test run failed", None),
+            (
+                "FAIL {name}",
+                " FAIL  src/a.test.ts > sums > adds one",
+                Some("src/a.test.ts > sums > adds one"),
+            ),
+            (
+                "FAILED {name} - ",
+                "FAILED t/a.py::adds - AssertionError",
+                Some("t/a.py::adds"),
+            ),
+            (
+                "test {name} ... FAILED",
+                "test b::adds ... FAILED",
+                Some("b::adds"),
+            ),
+            ("test {name} ... FAILED", "test b::adds ... ok", None),
+            ("FAIL {name}", "FAIL ", None),
+        ] {
+            let rerun = Rerun {
+                command: Vec::new(),
+                failed: failed.into(),
+            };
+            assert_eq!(rerun.name(line), name, "{failed}: {line}");
+        }
+    }
+
     /// The repo's profile is its base branch's: an edit in the worktree or
     /// a later commit does not change it, and a broken one or a link
     /// refuses by name.
@@ -709,6 +802,25 @@ mod tests {
             panic!("a [smoke] changed loaded");
         };
         assert!(why.ends_with("[smoke] has no changed"), "{why}");
+
+        for (rerun, named) in [
+            (
+                "command = [\"t\"]\nfailed = \"{name}\"",
+                "must start with one",
+            ),
+            (
+                "command = [\"command\"]\nfailed = \"FAIL\"",
+                "must have a {name}",
+            ),
+            ("command = [\"command\"]", "[rerun] missing field `failed`"),
+        ] {
+            commit(&format!("{PROFILE}[rerun]\n{rerun}\n"));
+            run(&["update-ref", "refs/remotes/origin/main", "HEAD"]);
+            let Err(Error::Invalid(why)) = rules() else {
+                panic!("loaded: {rerun}");
+            };
+            assert!(why.contains(named), "{why}");
+        }
 
         // A link is not followed: its target would be the lane's to choose.
         std::fs::remove_file(wt.join(REPO_PROFILE)).unwrap();

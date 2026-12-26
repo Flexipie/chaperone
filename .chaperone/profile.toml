@@ -65,10 +65,20 @@ kind = "chaperone"
 commands = [
   ["cargo", "fmt", "--check"],
   ["cargo", "clippy", "--workspace", "--all-targets", "--locked", "--", "-D", "warnings"],
-  ["cargo", "nextest", "run", "--workspace", "--locked"],
+  ["cargo", "nextest", "run", "--workspace", "--locked", "--no-fail-fast", "--status-level=fail"],
   ["env", "RUSTDOCFLAGS=-D warnings", "cargo", "doc", "-p", "chaperone-core", "--no-deps", "--locked"],
 ]
 target_dir = "CARGO_TARGET_DIR"
+
+# The failed tests of the command `command` starts with run once more by themselves (#651),
+# unless the lane's diff added or changed one. `--status-level=fail` above leaves only failed
+# tests' lines to read, whatever their status (FAIL, SIGABRT, TIMEOUT).
+[rerun]
+command = [
+  "cargo", "nextest", "run", "--workspace", "--locked", "--no-fail-fast", "--status-level=fail",
+  "--", "--exact",
+]
+failed = "* [*] (*) * {name}"
 
 # Test files: `check run diff` counts their lines as `test_lines`, which the size cap
 # leaves out. Tests inside a source file still count as code.

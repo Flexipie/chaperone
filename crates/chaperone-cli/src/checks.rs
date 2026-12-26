@@ -40,8 +40,8 @@ use chaperone_core::usage::Roots;
 use chaperone_core::verdict;
 use chaperone_core::work::{UpdateInput, WorkItem, is_terminal};
 use chaperone_graph::{
-    Companion, Required, ReviewNotes, case_catalogue, code_globs, commands_in, declares, glob,
-    pr_rules, review_notes,
+    Companion, Required, Rerun, ReviewNotes, case_catalogue, code_globs, commands_in, declares,
+    glob, pr_rules, review_notes,
 };
 use clap::ValueEnum;
 use serde_json::{Map, Value, json};
@@ -85,6 +85,8 @@ pub(crate) const FORGE_TIMEOUT: Duration = Duration::from_secs(120);
 const STATUS_TIMEOUT: Duration = FORGE_TIMEOUT;
 /// Of each test command's stdout and stderr, the end kept as evidence.
 const TAIL_BYTES: usize = 16 * 1024;
+/// And the end read for the names of failed tests.
+const NAMES_BYTES: usize = 4 * 1024 * 1024;
 /// A plan file: a document a person reads, far above any real one.
 const PLAN_BYTES: usize = 64 * 1024;
 /// A `CHAPERONE_PROFILE` file past this is refused, as the repo's profile is.
@@ -961,8 +963,10 @@ fn step_row(check: &str, head: &str, rec: &Value, passed: bool) -> Value {
         "to_owner",
         "extra",
         extra::CHECK,
+        "unreliable",
     ] {
-        if let Some(v) = rec["payload"].get(k) {
+        let shown = rec["payload"].get(k).filter(|v| **v != json!([]));
+        if let Some(v) = shown {
             row[k] = v.clone();
         }
     }
@@ -2228,7 +2232,7 @@ fn run_tests(
         return one(stored);
     }
     let slot = (check == "tests")
-        .then(|| test_slot(actor, work, item.repo_slug))
+        .then(|| test_slot(actor, work, item.repo_slug.clone()))
         .transpose()?;
     let tests = &base.tests;
     let timeout = tests
@@ -2266,7 +2270,9 @@ fn run_tests(
         }
         None => &tests.commands[..],
     };
-    let ran = run_commands(commands, &checkout.dir, env, deadline)?;
+    let edited = |names: &BTreeSet<String>| edited(ledger, &wt, &item, &input.head, names);
+    let rerun = base.rerun.as_ref().map(|r| (r, &edited as &Edited));
+    let ran = run_commands(commands, &checkout.dir, env, deadline, rerun)?;
     let mut after = Map::from_iter(
         ["dirty", "head_moved", "ignored_files", "status_cut"].map(|k| (k.into(), Value::Null)),
     );
@@ -2315,11 +2321,43 @@ fn run_tests(
             "full"
         };
         input.fields.insert("scope".into(), json!(scope));
+        let unreliable = json!(ran.unreliable);
+        input.fields.insert("unreliable".into(), unreliable);
     }
     if let Some((_, from, _)) = selected {
         input.fields.insert("changed_base".into(), json!(from));
     }
     one(ledger.check_run(actor, &input)??)
+}
+
+/// The first of the failed tests `names` that the lane's diff added or
+/// changed, or that no source file is seen to define.
+fn edited(
+    ledger: &Ledger,
+    wt: &Path,
+    item: &WorkItem,
+    head: &str,
+    names: &BTreeSet<String>,
+) -> Result<Option<String>, CliError> {
+    const WHOLE: [&str; 3] = ["--unified=1000000", "--src-prefix=a/", "--dst-prefix=b/"];
+    let (base, _) = changed(ledger, wt, item, head)?;
+    let patch = diff_of(wt, &WHOLE, &merge_base(wt, &base, head)?, head, &[])?;
+    let args = ["hash-object", "-t", "tree", "--stdin"];
+    let (empty, _) = harness_git(wt, &args, Instant::now() + RUN_TIMEOUT)?;
+    for name in names {
+        let mut yes = test_changes::edited(&patch, name);
+        if yes.is_none() {
+            let last = name.rsplit([':', '>']).next().unwrap_or_default().trim();
+            let holding = format!("-S{last}");
+            let options = [&WHOLE[..], &[&holding]].concat();
+            let holds = diff_of(wt, &options, empty.trim(), head, &[])?;
+            yes = test_changes::edited(&holds, name).map(|_| false);
+        }
+        if yes != Some(false) {
+            return Ok(Some(name.clone()));
+        }
+    }
+    Ok(None)
 }
 
 /// One of the machine's heavy slots for lane `work`, one at a time on its
@@ -3055,7 +3093,8 @@ fn run_script(
 ) -> Result<((Attached, Kept), Value), CliError> {
     let dir = Path::new(wt.unwrap_or_default());
     let deadline = Instant::now() + TESTS_TIMEOUT;
-    let ran = run_commands(std::slice::from_ref(&argv), dir, Vec::new(), deadline)?;
+    let argvs = std::slice::from_ref(&argv);
+    let ran = run_commands(argvs, dir, Vec::new(), deadline, None)?;
     let exit = ran.commands[0]["exit"].clone();
     let end = if ran.timed_out { " (timed out)" } else { "" };
     let text = format!("{}\n{}\nexit {exit}{end}\n", read.text, ran.text);
@@ -3579,18 +3618,26 @@ struct Ran {
     timed_out: bool,
     /// Some command's output lost its start.
     cut: bool,
+    /// The tests that failed, then passed on their second run.
+    unreliable: BTreeSet<String>,
 }
+
+/// [`edited`], for the failed tests of a run.
+type Edited<'a> = dyn Fn(&BTreeSet<String>) -> Result<Option<String>, CliError> + 'a;
 
 /// Each argv in order in `dir`, until one fails, with stdin empty and the
 /// environment less the session's variables and those that point git at
 /// another repository, plus `target` (the variable and the lane's build
 /// directory), under `nice -n 10`. Only the end of each stream is kept
-/// while it runs.
+/// while it runs. The failed tests of the command `rerun` names run once
+/// more by themselves, unless one is the lane's own ([`Edited`]), and a
+/// pass goes on to the next command.
 fn run_commands(
     commands: &[Vec<String>],
     dir: &Path,
     extra: Vec<(OsString, OsString)>,
     deadline: Instant,
+    rerun: Option<(&Rerun, &Edited)>,
 ) -> Result<Ran, CliError> {
     let mut env: Vec<(OsString, OsString)> = std::env::vars_os()
         .filter(|(k, _)| !session_var(k) && !git::repo_var(k))
@@ -3602,50 +3649,99 @@ fn run_commands(
         passed: true,
         timed_out: false,
         cut: false,
+        unreliable: BTreeSet::new(),
     };
     for argv in commands {
-        if !executable(dir, &argv[0]) {
-            return Err(refuse(format!(
-                "could not start {argv:?}: not an executable file"
-            )));
+        let (exit, printed) = run_one(&mut ran, argv, dir, &env, deadline)?;
+        if exit == Some(0) {
+            continue;
         }
-        let started = Instant::now();
-        let mut cmd = Command::new("nice");
-        cmd.args(["-n", "10"])
-            .args(argv)
-            .current_dir(dir)
-            .env_clear()
-            .envs(env.iter().cloned());
-        ran.text += &format!("$ {argv:?}\n");
-        // A command killed by a signal has no exit code: a failure.
-        let exit = match child::run_tail(&mut cmd, deadline, TAIL_BYTES) {
-            Ok(done) => {
-                ran.text += &String::from_utf8_lossy(&done.err);
-                ran.text += &String::from_utf8_lossy(&done.out);
-                ran.cut |= done.cut;
-                ran.timed_out |= done.timed_out;
-                done.status.code().filter(|_| !done.timed_out)
+        let rerun = rerun.filter(|(r, _)| exit.is_some() && r.command.starts_with(argv));
+        if let Some((rerun, edited)) = rerun {
+            let names = printed.lines().filter_map(|l| rerun.name(l));
+            let names: BTreeSet<String> = names.map(Into::into).collect();
+            let why = match names.is_empty() {
+                true => Some("no failed test's name was read".into()),
+                false => match edited(&names) {
+                    Ok(own) => own.map(|own| format!("the lane's diff may have changed {own}")),
+                    Err(e) => Some(format!(
+                        "no diff to judge them by: {}",
+                        ErrorBody::from_cli(&e).message
+                    )),
+                },
+            };
+            if let Some(why) = why {
+                ran.text += &format!("no second run of the failed tests: {why}\n");
+            } else {
+                let again: Vec<_> = rerun.command.iter().chain(&names).cloned().collect();
+                if run_one(&mut ran, &again, dir, &env, deadline)?.0 == Some(0) {
+                    ran.unreliable.extend(names);
+                    continue;
+                }
             }
-            Err(child::Failed::TimedOut) => {
-                ran.timed_out = true;
-                None
-            }
-            Err(child::Failed::Spawn(e)) => {
-                return Err(refuse(format!("could not start {argv:?}: {e}")));
-            }
-            Err(child::Failed::Wait(e)) => {
-                return Err(CliError::Internal(format!("{argv:?}: {e}")));
-            }
-        };
-        let ms = started.elapsed().as_millis() as u64;
-        ran.commands
-            .push(json!({"argv": argv, "exit": exit, "ms": ms}));
-        if exit != Some(0) {
-            ran.passed = false;
-            break;
         }
+        ran.passed = false;
+        break;
     }
     Ok(ran)
+}
+
+/// Runs `argv` for [`run_commands`] and adds its row and the end of its
+/// output to `ran`. Its exit code, none when it was killed or timed out,
+/// and what it printed, empty when that lost its start.
+fn run_one(
+    ran: &mut Ran,
+    argv: &[String],
+    dir: &Path,
+    env: &[(OsString, OsString)],
+    deadline: Instant,
+) -> Result<(Option<i32>, String), CliError> {
+    if !executable(dir, &argv[0]) {
+        return Err(refuse(format!(
+            "could not start {argv:?}: not an executable file"
+        )));
+    }
+    let started = Instant::now();
+    let mut cmd = Command::new("nice");
+    cmd.args(["-n", "10"])
+        .args(argv)
+        .current_dir(dir)
+        .env_clear()
+        .envs(env.iter().cloned());
+    ran.text += &format!("$ {argv:?}\n");
+    let mut printed = String::new();
+    // A command killed by a signal has no exit code: a failure.
+    let exit = match child::run_tail(&mut cmd, deadline, NAMES_BYTES) {
+        Ok(done) => {
+            for stream in [&done.err, &done.out] {
+                let end = stream.len().saturating_sub(TAIL_BYTES);
+                ran.text += &String::from_utf8_lossy(&stream[end..]);
+                ran.cut |= end > 0;
+                printed += &String::from_utf8_lossy(stream);
+                printed.push('\n');
+            }
+            if done.cut {
+                printed.clear();
+            }
+            ran.cut |= done.cut;
+            ran.timed_out |= done.timed_out;
+            done.status.code().filter(|_| !done.timed_out)
+        }
+        Err(child::Failed::TimedOut) => {
+            ran.timed_out = true;
+            None
+        }
+        Err(child::Failed::Spawn(e)) => {
+            return Err(refuse(format!("could not start {argv:?}: {e}")));
+        }
+        Err(child::Failed::Wait(e)) => {
+            return Err(CliError::Internal(format!("{argv:?}: {e}")));
+        }
+    };
+    let ms = started.elapsed().as_millis() as u64;
+    ran.commands
+        .push(json!({"argv": argv, "exit": exit, "ms": ms}));
+    Ok((exit, printed))
 }
 
 pub fn reviews(ledger: &Ledger, cmd: ReviewsCmd) -> Result<Outcome, CliError> {

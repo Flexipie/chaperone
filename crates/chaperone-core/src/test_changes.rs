@@ -4,6 +4,7 @@
 //! their formatters lay code out; no git, no I/O.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::ops::RangeInclusive;
 
 use serde::Serialize;
 
@@ -161,6 +162,81 @@ pub fn scan(patch: &str) -> Vec<TestChange> {
     }
     found.sort();
     found
+}
+
+/// Whether `patch`, one of whole files with no renames, changes the test a
+/// runner names `name` (its path ends in the function or the title), None
+/// when no file of [`SOURCES`] in it has that test. A line of a helper in
+/// the test's file (in Rust, its `#[cfg(test)]` module) is a change to it;
+/// one of another test is not.
+pub fn edited(patch: &str, name: &str) -> Option<bool> {
+    let lines = parse(patch);
+    let (old, new) = (side(&lines, '-'), side(&lines, '+'));
+    let named = |f: &Func| {
+        let before = name.strip_suffix(f.name).filter(|_| !f.name.is_empty());
+        before.is_some_and(|b| !b.ends_with(ident))
+    };
+    let source = |f: &Func| SOURCES.iter().any(|g| f.path.ends_with(&g[1..]));
+    let mut found = (new.funcs.iter())
+        .filter(|f| f.test && source(f) && named(f))
+        .peekable();
+    found.peek()?;
+    let spans = |side: &Side, sign, path: &str| -> Vec<_> {
+        let tests = side.funcs.iter().filter(|f| f.test && f.path == path);
+        tests.map(|f| (named(f), span(&lines, f, sign))).collect()
+    };
+    Some(found.any(|f| {
+        let from = module(&lines, f);
+        [('-', &old), ('+', &new)].into_iter().any(|(sign, side)| {
+            let spans = spans(side, sign, f.path);
+            let within = |at, own| spans.iter().any(|(n, s)| *n == own && s.contains(&at));
+            lines.iter().enumerate().any(|(at, l)| {
+                l.sign == sign
+                    && l.path == f.path
+                    && l.text.contains(char::is_alphanumeric)
+                    && (within(at, true) || (at >= from && !within(at, false)))
+            })
+        })
+    }))
+}
+
+/// The lines of `f` on its side of the patch, from its attributes and
+/// comments to the line that closes it.
+fn span(lines: &[Line], f: &Func, sign: char) -> RangeInclusive<usize> {
+    let shown = |at: &usize| [' ', sign].contains(&lines[*at].sign);
+    let start = (0..f.head).rev().filter(shown).take_while(|at| {
+        let text = lines[*at].text.trim();
+        lines[*at].path == f.path && !text.is_empty() && !text.ends_with(['{', '}', ';'])
+    });
+    let start = start.last().unwrap_or(f.head);
+    if lines[f.head].text.trim_end().ends_with(['}', ';']) {
+        return start..=f.head;
+    }
+    let mut after = (f.head + 1..lines.len()).filter(shown);
+    let end = after.find(|at| {
+        let text = lines[*at].text.trim_start();
+        lines[*at].text.len() - text.len() <= f.indent && text.starts_with(['}', ')'])
+    });
+    start..=end.unwrap_or(f.head)
+}
+
+/// Where the `#[cfg(test)]` module `f` is in starts, else 0: its whole file.
+fn module(lines: &[Line], f: &Func) -> usize {
+    let mut above = (0..f.head)
+        .rev()
+        .filter(|at| lines[*at].sign != '-' && lines[*at].path == f.path)
+        .peekable();
+    while let Some(at) = above.next() {
+        let opens = lines[at].text.starts_with("mod ") && lines[at].text.ends_with('{');
+        if opens
+            && above
+                .peek()
+                .is_some_and(|up| lines[*up].text == "#[cfg(test)]")
+        {
+            return at;
+        }
+    }
+    0
 }
 
 /// Where each of `old`'s functions is in `new`: the same line when the
