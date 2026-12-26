@@ -81,12 +81,10 @@ pub struct Choice {
     pub repo: String,
     pub work_id: Option<i64>,
     pub key: Option<String>,
-    /// The id `brief` had for the thing.
     pub about: String,
     pub choice: String,
     pub why: String,
     pub chosen_at: String,
-    /// The owner's words for what to do instead.
     pub instead: Option<String>,
     pub overruled_at: Option<String>,
 }
@@ -111,7 +109,7 @@ pub struct Order {
     pub start_after: Vec<String>,
     pub merge_before: Vec<i64>,
     pub merge_after: Vec<i64>,
-    /// What was chosen for the owner, who may overrule it; and the lane, or a queued item's key.
+    /// The lane's `work_id`, or a queued item's `key`, goes with what was chosen for the owner.
     #[serde(rename = "what", skip_serializing_if = "Option::is_none")]
     pub chose: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -507,7 +505,6 @@ impl Ledger {
         Ok(self.conn().query_row(sql, [about], |r| r.get(0))?)
     }
 
-    /// The newest `limit` choices orchestrators made for the owner, newest first: of `repo`, or all.
     pub fn choices(&self, repo: Option<&str>, limit: usize) -> Result<Vec<Choice>, LedgerError> {
         self.chosen(None, repo, limit)
     }
@@ -566,8 +563,8 @@ impl Ledger {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
-    /// The owner's words over a choice, once. `question` is the one that takes them to its lane,
-    /// none when no lane is left to tell.
+    /// The owner's words over a choice, once: a second is refused. `question` is none when no lane is
+    /// left to tell.
     pub fn orchestrator_overrule(
         &self,
         actor: &Actor,
@@ -585,8 +582,7 @@ impl Ledger {
         self.orchestrator_write(actor, kind, &choice.repo, Some(&key), fields, dry_run)
     }
 
-    /// `repo`'s overruled choices no lane was told of, as (choice, when, what it was, the owner's
-    /// words): there was none left, or it ended before it read them.
+    /// Overruled choices no lane was told of: none was left, or it ended before it read them.
     pub fn overrules_untold(
         &self,
         repo: &str,

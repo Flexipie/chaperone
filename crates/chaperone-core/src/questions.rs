@@ -20,8 +20,7 @@ use crate::work::OWNER_UI;
 const ANSWER: &str = "(SELECT min(id) FROM events WHERE lane_id = q.lane_id AND id > q.id
     AND kind = 'attention.recorded' AND json_extract(payload_json, '$.type') = 'answered'
     AND json_extract(payload_json, '$.answers') = q.id)";
-/// Whether question `q` is the owner's: a one-way door, passed on by the repo's orchestrator, or
-/// asked of them, but for a lane's on product or scope while that orchestrator is there to choose.
+/// Whether question `q` is the owner's: a lane's on product or scope goes to a running orchestrator.
 static OWNERS: LazyLock<String> = LazyLock::new(|| {
     format!(
         "(json_extract(q.payload_json, '$.reason') = 'question.one_way'
@@ -188,7 +187,6 @@ impl Ledger {
     /// The one answer to question `id`. `by` says whose it is, an
     /// orchestrator passing on the owner's; default, the actor's own. The
     /// same answer again replays, so a prompt that failed can be sent again.
-    /// `why` marks an orchestrator's as a choice made for the owner.
     pub fn question_answer(
         &self,
         actor: &Actor,

@@ -86,7 +86,6 @@ struct Brief {
     /// Nothing here is this one's to judge.
     elsewhere: Vec<String>,
     limits: Vec<String>,
-    /// What it chose for the owner, who may overrule each.
     choices: Vec<String>,
     decisions: Vec<String>,
 }
@@ -1465,8 +1464,7 @@ pub fn decide(
     one(ledger.orchestrator_decide(&who, &o.repo, about, why, &order, false)??)
 }
 
-/// A question and its answer, so that the lane gets it once, by its hook if it is busy, however
-/// often this is run. Gives the question's id, and the answer.
+/// Asks and answers the lane once however often it is run, by its hook if it is busy.
 fn tell_lane(
     ledger: &Ledger,
     who: &Actor,

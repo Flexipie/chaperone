@@ -29,7 +29,6 @@ use crate::work::{items, one, value};
 
 /// The order rows are listed in.
 const GROUPS: &[&str] = &["question", "ready", "blocked", "queue", "choice", "repo"];
-/// The newest choices shown.
 pub const CHOICES: usize = 20;
 
 pub fn ask(ledger: &Ledger, db: &Path, args: AskArgs) -> Result<Outcome, CliError> {
@@ -77,7 +76,6 @@ pub fn answer(
     }
 }
 
-/// `command` run on the machine the id names, none for this one.
 pub fn there(
     machines: &Machines,
     machine: Option<String>,

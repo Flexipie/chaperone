@@ -655,7 +655,6 @@ impl App {
         story.or(page.error.as_deref().map(Err))
     }
 
-    /// The inbox row `act` acts on: the selected one, else any of its lane's, but for a choice.
     fn item(&self, act: Act) -> Option<&Value> {
         let (group, state) = match act {
             Act::Merge => ("ready", "ready"),
