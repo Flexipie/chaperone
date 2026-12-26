@@ -98,12 +98,18 @@ pub(crate) fn claude_projects(
     Ok(())
 }
 
-/// The tokens in the context after the newest message of the Claude session
+/// Claude Code's own messages, as after an API error, name `<synthetic>` and count 0 tokens.
+fn answered(d: &Value) -> bool {
+    let model = d["message"]["model"].as_str();
+    d["type"] == "assistant" && !model.is_some_and(|m| m.starts_with('<'))
+}
+
+/// The tokens in the context after the newest answer in the Claude session
 /// whose transcript is at `path`; None before its first.
 pub fn context(path: &Path) -> io::Result<Option<u64>> {
     let mut tokens = None;
     lines(path, |line| {
-        let usage = parse(line, b"\"usage\"").filter(|d| d["type"] == "assistant");
+        let usage = parse(line, b"\"usage\"").filter(answered);
         let usage = usage.map(|d| d["message"]["usage"].clone());
         if let Some(Value::Object(usage)) = usage {
             let counts = [
@@ -127,10 +133,9 @@ pub fn last_model(path: &Path) -> io::Result<Option<String>> {
         if parse(line, b"<command-name>/model<").is_some_and(|d| d["type"] != "assistant") {
             model = None;
         }
-        let said = parse(line, b"\"model\"").filter(|d| d["type"] == "assistant");
+        let said = parse(line, b"\"model\"").filter(answered);
         let said = said.and_then(|d| d["message"]["model"].as_str().map(String::from));
-        // Claude Code's own messages name `<synthetic>`.
-        model = said.filter(|m| !m.starts_with('<')).or(model.take());
+        model = said.or(model.take());
         true
     })?;
     Ok(model)
