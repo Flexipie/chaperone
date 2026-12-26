@@ -888,6 +888,52 @@ fn a_lane_goes_to_the_listed_account_with_room() {
     assert!(String::from_utf8_lossy(&refused.stderr).contains("claude_limit is a percent"));
 }
 
+#[test]
+fn an_item_that_waits_for_an_account_takes_no_place() {
+    let of_repo = ["queue", "limit", "1", "--repo", "o/r"];
+    for (limit, claude) in [
+        (&["queue", "limit", "1"][..], &["o/r#1"][..]),
+        (&of_repo, &["o/r#1"]),
+        (&["queue", "limit", "2"], &["o/r#1", "o/r#2"]),
+    ] {
+        let m = Machine::new("echo '{\"status\":\"none\"}'");
+        m.run(limit);
+        for key in claude {
+            m.run(&["queue", "add", key, "--direct"]);
+        }
+        m.run(&["queue", "add", "o/r#9", "--direct", "--agent", "codex"]);
+        let run_and_next = |used: &str| {
+            m.usage(used);
+            m.run(&["queue", "run"]);
+            let log = std::fs::read_to_string(m.path("log")).unwrap_or_default();
+            std::fs::write(m.path("log"), "").unwrap();
+            let spawned = log.lines().map(|l| l.rsplit(' ').next().unwrap().into());
+            let next = m.run(&["queue", "next"]);
+            let rows = |of: &str, field: &str| -> Vec<String> {
+                let rows = next[of].as_array().unwrap().iter();
+                rows.map(|r| r[field].as_str().unwrap().into()).collect()
+            };
+            assert_eq!(rows("start", "key"), spawned.collect::<Vec<String>>());
+            (
+                rows("start", "key"),
+                rows("waiting", "key"),
+                rows("waiting", "waiting"),
+            )
+        };
+
+        let (start, waiting, why) = run_and_next("98");
+        assert_eq!(start, ["o/r#9"], "{limit:?}: {why:?}");
+        assert_eq!(waiting, claude);
+        let account = "no Claude account has room for a lane: ";
+        assert!(why.iter().all(|w| w.starts_with(account)), "{why:?}");
+
+        let (start, waiting, why) = run_and_next("10");
+        assert_eq!(start, claude, "{limit:?}: {why:?}");
+        assert_eq!(waiting, ["o/r#9"]);
+        assert!(why[0].contains("is at its limit of"), "{why:?}");
+    }
+}
+
 const CLAIM_LINEAR: &str = r#"for key; do :; done
 cat >"$LOG.text"
 id=$("$BIN" --db "$DB" work create --source linear --source-id "$key" --title t --kind code \
