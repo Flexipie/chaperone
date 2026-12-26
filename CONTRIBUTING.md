@@ -68,6 +68,10 @@ binary in the build directory, and unsets `XDG_DATA_HOME`, so a chaperone a test
 uses the default ledger there. Tests that run at once share that folder: one that needs files in it sets a
 `HOME` of its own.
 
+No test runs as the session that started it (#685). The runner unsets `CHAPERONE_WORK`,
+`CHAPERONE_ORCHESTRATOR`, `DAISY_AGENT`, `DAISY_SESSION` and `CLAUDE_CODE_SESSION_ID`, so a test gives the
+same result inside a lane's session as outside it; one that needs any of them sets it itself.
+
 The five layers and their time limits:
 
 | Layer | PR budget |
