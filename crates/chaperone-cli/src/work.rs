@@ -22,6 +22,7 @@ use crate::cleanup;
 use crate::cli::{ActorArgs, Format, WorkCmd};
 use crate::explain;
 use crate::holds;
+use crate::lane_settings;
 use crate::lanes;
 use crate::orchestrate;
 use crate::output::{self, CliError, Meta, Outcome};
@@ -111,7 +112,17 @@ pub fn run(
                     .flatten(),
                 account,
             };
-            one(ledger.work_claim(&actor.resolve(), id, &input, None, dry(dry_run))??)
+            let dry_run = dry(dry_run);
+            let item = ledger.work_claim(&actor.resolve(), id, &input, None, dry_run)??;
+            let worktree = item.worktree_path.as_deref().map(Path::new);
+            let settings = worktree
+                .filter(|wt| !dry_run && wt.is_absolute() && wt.is_dir())
+                .map(|wt| lane_settings::write(db, wt));
+            let mut out = value(item)?;
+            if let Some(Err(why)) = settings {
+                out["settings_warning"] = json!(why);
+            }
+            Ok(Outcome::One(out))
         }
         WorkCmd::Heartbeat { id, dry_run, actor } => {
             one(ledger.work_heartbeat(&actor.resolve(), id, None, dry(dry_run))??)

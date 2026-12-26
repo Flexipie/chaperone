@@ -159,6 +159,33 @@ pub fn cleans_up(bin: &Path, dir: &Path, deadline: Instant) -> Result<bool, Erro
     }
 }
 
+/// `[claude]` of a base branch's profile: what a lane's Claude session keeps
+/// of the user's own set-up. By default nothing.
+#[derive(Debug, Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ClaudeTools {
+    pub mcp_servers: Vec<String>,
+    /// `<plugin>@<marketplace>`.
+    pub plugins: Vec<String>,
+    pub skills: Vec<String>,
+    /// Whether the skills Claude Code ships with load.
+    pub bundled_skills: bool,
+}
+
+/// The [`ClaudeTools`] of the base branch's [`REPO_PROFILE`], the default when
+/// it has none.
+pub fn claude_tools(bin: &Path, dir: &Path, deadline: Instant) -> Result<ClaudeTools, Error> {
+    let Some(found) = base_profile(bin, dir, deadline)? else {
+        return Ok(ClaudeTools::default());
+    };
+    let bad = |e: toml::de::Error| {
+        Error::Invalid(format!("profile {}: [claude] {}", found.at(), e.message()))
+    };
+    let mut profile: toml::Table = toml::from_str(&found.text).map_err(bad)?;
+    let tools = profile.remove("claude").map(toml::Value::try_into);
+    Ok(tools.transpose().map_err(bad)?.unwrap_or_default())
+}
+
 /// The `[pr]` rules of a base branch's profile that `chaperone pr open`
 /// keeps to. Its other keys (`flow`, `create`, `address`, `merge`,
 /// `stack`) are accepted and not read.

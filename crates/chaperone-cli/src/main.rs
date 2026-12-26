@@ -14,6 +14,7 @@ mod hook;
 mod inbox;
 mod issues;
 mod lane;
+mod lane_settings;
 mod lanes;
 mod machines;
 mod merge;

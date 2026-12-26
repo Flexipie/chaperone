@@ -937,6 +937,31 @@ any other name is refused before anything is written. It goes in the claim's pay
 `lane.claimed` or `lane.taken_over`'s, or a `lane.renewed`'s since that named one; null when it
 named none, so a renewal without `--account` keeps it and a takeover without one clears it.
 
+`work claim` (#641) also writes `.claude/settings.local.json` in the worktree it is given, so that each Claude
+session started there, on any account, has only Chaperone's plugin and the tool servers, plugins and skills the
+repo ships. The user's other sessions do not read it, and nothing under a Claude config dir is changed. What a
+lane keeps of the user's own is in `[claude]` of `.chaperone/profile.toml` on the base branch, each key optional:
+
+```toml
+[claude]
+mcp_servers = ["sentry"]         # by the name `claude mcp list` shows
+plugins = ["name@marketplace"]   # as in `enabledPlugins`
+skills = ["merge"]               # by the folder's name; a claude.ai one is `anthropic-skills:<name>`
+bundled_skills = true            # the skills Claude Code ships with; false when unset
+```
+
+A key the file has already is kept as it is, so a claim after the profile changed adds what it lacks and takes
+nothing back: to start over, delete the file and claim again. The skills and plugins switched off are those found
+at the claim in `~/.claude`, `$CLAUDE_CONFIG_DIR` and each `config_dir` of `plans.toml`. The path is added to the
+clone's `info/exclude`. A file that cannot be written never refuses the claim: `settings_warning` in its output
+says why, and the lane then loads all the user has. That is so when the path is not a linked worktree (the user's
+own sessions would read the file), git tracks the file, it is behind a symlink, or the profile or a settings file
+does not load. A session already open when the lane is claimed keeps what it started with.
+
+Claude Code sets what cannot be kept by name: a claude.ai connector, and a server that a plugin brings (the
+plugin's skills and hooks load). A server Claude Code itself adds, or one the user's own `allowedMcpServers`
+names, still loads. Codex and Cursor have no such file, so their lanes start with all the user has.
+
 Switching a lane's account (#456) is that renewal: `work claim <id> --account <other>` as the
 holder writes one `lane.renewed` naming it, and `stats` files the lane's later tokens under it.
 `work get` also shows `cli_session_id`, the Claude session the lane's newest `rate_limit` stop

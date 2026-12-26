@@ -281,6 +281,16 @@ pub fn claude_left(db: &Path) -> Result<f64, CliError> {
     Ok(limit.map_or(CLAUDE_LEFT, |l| 100.0 - l))
 }
 
+/// The config dir of every Claude account a lane here may start on or move to.
+pub fn claude_dirs(db: &Path) -> Result<Vec<PathBuf>, CliError> {
+    let accounts = listed(db)?.map_or(Vec::new(), |c| c.account);
+    let accounts = accounts.into_iter().filter(Account::is_own_claude);
+    let set = std::env::var_os("CLAUDE_CONFIG_DIR").filter(|d| !d.is_empty());
+    let home = dirs::home_dir().map(|h| h.join(".claude"));
+    let own = set.map(PathBuf::from).into_iter().chain(home);
+    Ok(accounts.filter_map(|a| a.config_dir).chain(own).collect())
+}
+
 fn login_id(config_dir: Option<PathBuf>) -> String {
     let dir = config_dir.or_else(|| Some(dirs::home_dir()?.join(".claude")));
     let dir = dir.unwrap_or_default();

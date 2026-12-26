@@ -105,6 +105,10 @@ delete, skip or weaken a test to get green on a real failure. Verify's `diff` st
 removed test, a removed or changed assertion, a new skip or a changed snapshot until a lane
 commit has the trailer `Test-change: <path> <why>` for its file; the PR body shows the reason.
 
+The session has only the tool servers and skills the base profile's `[claude]` names, Chaperone's and the
+repo's. One the task needs and the session lacks goes in the next handoff's `blockers`, with the profile
+line that adds it (`[claude] mcp_servers = ["<name>"]`, or `plugins`, `skills`, `bundled_skills`).
+
 The smallest complete change. A bug whose cause is not plain: invoke `chaperone:diagnose` with
 the symptom, the failing command and `--fix`. Commit with short plain messages; leave the tree
 clean. Write no comment the repo's rules do not keep, and cut those you touch. Verify's `diff`
