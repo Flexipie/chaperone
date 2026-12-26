@@ -459,8 +459,8 @@ pr, merge_sha, done_by, told, tell_error}], open: [{work_id, pr}], closed: [..],
 The sweep then looks for lanes the base has left behind (#524), after the merges are recorded. For each open item past `queued` with a
 worktree here, no recorded merge and no open item below it in its stack, it fetches the clone's default branch (once per clone) and asks
 `git merge-tree` (git 2.38 on) which files conflict with the tip of the item's branch; neither the worktree nor its index is touched. A lane with
-conflicts is told through `herdr agent prompt`, as `Chaperone (update): ...` with the base commit and the files (10 at most), and takes the base in itself (the
-lane skill, "The base moved"). It is told once per base commit: the last one is kept in `<ledger>.lane-<id>.base`, written once the prompt was
+conflicts is told through `herdr agent prompt`, as `Chaperone (update): ...` with the base commit and the files (10 at most), what the merge may and may not do, and what comes after it, and takes the base in
+itself. It is told once per base commit: the last one is kept in `<ledger>.lane-<id>.base`, written once the prompt was
 sent, and the prompt is recorded as `attention.recorded` type `prompted`, by `orchestrator` (#555). It adds `updates: {told: [{work_id, base, files}], waits: [{work_id, why}], errors: [{work_id, error}]}`. `waits` is looked at again at the
 next sweep: a check of the lane runs, or its agent is busy or gone. A fetch, a git call or a prompt that fails is that lane's `errors` entry, never read as
 no conflict, and is tried again by the next sweep.

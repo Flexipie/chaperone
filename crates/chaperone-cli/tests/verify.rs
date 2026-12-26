@@ -4116,6 +4116,21 @@ fn one_verify_takes_the_lanes_smoke_script_to_the_result() {
     assert_eq!(lane.handoff().0, 0);
 }
 
+/// A lane refused for want of a smoke is told of the skip only where its pipeline takes one.
+#[test]
+fn a_missing_smoke_names_the_skip_where_there_is_one() {
+    for (pipeline, skips) in [("lean4", true), ("lean2", false)] {
+        let lane = claimed_in(pipeline, lean("yes", json!([]), json!([])), "");
+        lane.plan("1. do it\n");
+        lane.commit();
+        let out = lane.verify();
+        let why = out["stopped"]["why"].as_str().unwrap();
+        assert!(why.contains("verify --smoke <script>"), "{why}");
+        let named = why.contains("under 20 changed code lines") && why.contains("small_change");
+        assert_eq!(named, skips, "{pipeline}: {why}");
+    }
+}
+
 /// Where the base profile declares `[smoke]`, verify runs it after diff: a failing one stops
 /// verify before the review; a commit that carries a passing one, or skips from it, runs none.
 #[test]

@@ -132,6 +132,7 @@ fn a_lane_that_no_longer_merges_is_told_once_per_base_commit() {
     let said = prompts[0].strip_prefix("agent prompt lane-2 Chaperone (update): ");
     let said = said.unwrap();
     assert!(said.contains(&base) && said.contains("Conflicts: shared."));
+    assert!(said.contains(&format!("`git merge {base}`, never a rebase")));
     assert_eq!(r.told(&r.sweep()), [0i64; 0]);
     assert_eq!(r.prompts().len(), 1);
     assert_eq!(r.recorded(), [2]);

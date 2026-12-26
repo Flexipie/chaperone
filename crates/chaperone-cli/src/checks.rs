@@ -2527,12 +2527,23 @@ fn can_pass(
     {
         true => (
             "smoke.passed",
-            "a harness smoke that passed (`check run smoke`; the base profile declares `[smoke]`)",
+            "a harness smoke that passed (`check run smoke`; the base profile declares `[smoke]`)"
+                .into(),
         ),
-        false => (
-            "smoke.claimed",
-            "a smoke claim (`check record --check smoke --run <script>`)",
-        ),
+        false => {
+            let skip = pipeline.limits.get(SMOKE_SKIP_LINES).map(|n| {
+                format!(
+                    ", or, under {n} changed code lines since the last passing smoke, `chaperone \
+                     check record --work {work} --check smoke --head {head} --outcome skipped \
+                     --reason small_change --note \"<why that smoke still shows the change>\"`"
+                )
+            });
+            let claim = "a smoke claim (`chaperone verify --smoke <script>`";
+            (
+                "smoke.claimed",
+                format!("{claim}{})", skip.unwrap_or_default()),
+            )
+        }
     };
     match facts.get(fact) {
         Fact::Bool(true) => Ok(()),
