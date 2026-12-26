@@ -130,8 +130,6 @@ impl CliError {
     }
 }
 
-/// What the caller may have meant where clap has no tip: the command of that
-/// name further up, else the subcommands or the flags there are.
 fn nearest(e: &clap::Error) -> Option<String> {
     let typed = match e.kind() {
         ErrorKind::InvalidSubcommand => ContextKind::InvalidSubcommand,

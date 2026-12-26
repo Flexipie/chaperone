@@ -164,8 +164,6 @@ fn a_failing_command_frees_its_slot() {
     assert!(out.status.success(), "{out:?}");
 }
 
-/// A program only in `~/.cargo/bin` runs, from a shell in the slot too; the
-/// PATH's own goes first; one that is nowhere is refused without a wait.
 #[test]
 fn a_program_is_found_in_the_cargo_folder() {
     let dir = tempfile::tempdir().unwrap();
