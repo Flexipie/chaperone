@@ -108,7 +108,7 @@ keys); without it this machine is `local`. A remote's rows are its last reading,
 | `work update` | `<id> --expected-updated-at <t> [--status] [--reason] [--blocker] [--next-action] [--pr] [--branch] [--base-sha] [--spec] [--lane] [--lane-pos] [--repo]` | write |
 | `work heartbeat` | `<id>` | write, no event |
 | `work cancel` | `<id> [--reason] [--expected-updated-at]` | destructive |
-| `work handoff` | `<id> [<file>] [--stdin]` | write |
+| `work handoff` | `<id> [<file>] [--stdin]` | write; a ready or done one may call gh |
 | `work words` | `<id> [<file>]` | write |
 | `work handoffs` | `<id>` | read |
 | `work events` | `<id>` | read |
@@ -127,7 +127,7 @@ keys); without it this machine is `local`. A remote's rows are its last reading,
 | `queue limit` | `<lanes> [--repo] [--said <words>\|--asked <question id>]` | write |
 | `queue level` | `off\|watch\|auto <owner/name or checkout> [--ready <PRs>] [--said <words>\|--asked <question id>]` | write, starts `wake-orchestrator`; at `off` calls herdr |
 | `queue pause`, `queue resume` | `[--orchestrator <owner/name or checkout> [--said <words>\|--asked <question id>]]` | write; `resume --orchestrator` starts `wake-orchestrator` |
-| `queue run` | | write, calls spawn, herdr and gh (hands off lanes that wait for CI, reruns known flakes) |
+| `queue run` | | write, calls spawn, herdr and gh (hands off lanes that wait for CI, reruns known flakes, and jobs that never got a machine there and on ready lanes) |
 | `issues` | `[<search>] --repo <owner/name or checkout> [--limit]` | read, no cursor; calls gh or daisy-cli |
 | `draft` | `--repo <owner/name or checkout> "<text>" \| --file <path> [--start]` | write to herdr, and to the ledger only with `--start` |
 | `stats` | `--merged-since <date> \| --work <id>... [--scan-reverts]` | read (a write with `--scan-reverts`) |

@@ -347,3 +347,23 @@ fn words_of_before_a_reopen_are_not_the_lanes() {
     say("new");
     assert_eq!(said().as_deref(), Some("new"));
 }
+
+#[test]
+fn a_rerun_of_a_lost_job_counts_on_its_head_and_leaves_updated_at() {
+    let (_dir, _, ledger) = common::ledger();
+    let id = lane(&ledger, "o/r", Some(PRE), Some(OLD));
+    let updated = || {
+        let item = ledger.work_get(id, &ledger.now().unwrap());
+        item.unwrap().unwrap().updated_at
+    };
+    let at = updated();
+    std::thread::sleep(Duration::from_millis(2));
+    for from in [None, Some(1)] {
+        let sent = ledger.rerun_lost(&actor("1"), id, "aaaaaaa", from, "mac");
+        sent.unwrap().unwrap();
+    }
+    ledger.rebuild().unwrap();
+    assert_eq!(updated(), at);
+    assert_eq!(ledger.lost_reruns(id, "aaaaaaa").unwrap(), (2, 0));
+    assert_eq!(ledger.lost_reruns(id, "bbbbbbb").unwrap(), (0, 0));
+}

@@ -19,9 +19,10 @@ use chaperone_core::work::LaneStory;
 use serde_json::{Value, json};
 
 use crate::cli::ActorArgs;
+use crate::inbox::PrStates;
 use crate::machines::{INBOX, LANES, Machines, QUEUE, View};
 use crate::merge::typed_from;
-use crate::output::{CliError, ErrorBody, Outcome};
+use crate::output::{CliError, ErrorBody, Meta, Outcome};
 use crate::queue::{Others, issue_text};
 use crate::{checks, inbox, issues, lanes, merge, orchestrate, plans, work};
 
@@ -29,6 +30,7 @@ const REREAD_MACHINES: Duration = Duration::from_secs(30);
 const LOOK_FOR_WRITES: Duration = Duration::from_millis(400);
 const REREAD_FOR_LEASES: Duration = Duration::from_secs(30);
 const LOOK_FOR_AGENTS: Duration = Duration::from_secs(3);
+const LOOK_FOR_PRS: Duration = Duration::from_secs(30);
 const LOOK_FOR_SWEEPS: Duration = Duration::from_secs(30);
 const CLI_TIMEOUT: Duration = Duration::from_secs(10);
 const GITHUB_TIMEOUT: Duration = Duration::from_secs(30);
@@ -37,7 +39,7 @@ pub const REPOS: usize = 100;
 
 #[derive(Default)]
 pub struct Snapshot {
-    /// `chaperone inbox --json`'s rows, this machine's less what it reads of GitHub's merge queue.
+    /// `chaperone inbox --json`'s rows.
     pub inbox: Vec<Value>,
     /// `chaperone lanes`' rows, less the lanes done or not started.
     pub lanes: Vec<Value>,
@@ -56,6 +58,7 @@ pub struct Snapshot {
 pub enum Want {
     Page(Option<i64>),
     Agents(Option<Vec<Value>>),
+    Prs(PrStates),
     Reread,
 }
 
@@ -66,7 +69,7 @@ pub fn follow(
     wanted: &Receiver<Want>,
     send: impl Fn(Result<Snapshot, String>) -> bool,
 ) {
-    let (mut page, mut agents) = (None, None);
+    let (mut page, mut agents, mut prs) = (None, None, PrStates::new());
     let (mut seen, mut read) = (None, Instant::now());
     let mut others = None;
     loop {
@@ -75,7 +78,7 @@ pub fn follow(
         let wrote = before_read.is_none() || seen != before_read || others != kept;
         if wrote || read.elapsed() > REREAD_FOR_LEASES {
             (seen, others, read) = (before_read, kept, Instant::now());
-            let snapshot = snapshot(ledger, machines, db, page, agents.as_deref());
+            let snapshot = snapshot(ledger, machines, db, page, agents.as_deref(), &prs);
             if !send(snapshot.map_err(|e| ErrorBody::from_cli(&e).message)) {
                 return;
             }
@@ -85,6 +88,7 @@ pub fn follow(
             match want {
                 Want::Page(id) => page = id,
                 Want::Agents(found) => agents = found,
+                Want::Prs(found) => prs = found,
                 Want::Reread => {}
             }
             seen = None;
@@ -107,6 +111,39 @@ pub fn follow_agents(send: impl Fn(Option<Vec<Value>>) -> bool) {
             }
         }
         thread::sleep(LOOK_FOR_AGENTS);
+    }
+}
+
+pub fn follow_prs(db: &Path, send: impl Fn(PrStates) -> bool) {
+    let Ok(ledger) = Ledger::open(db) else {
+        return;
+    };
+    let mut last = PrStates::new();
+    loop {
+        let lanes = ledger.now().and_then(|now| ledger.lanes(&now, false, None));
+        if let Ok(mut prs) = lanes.map(|lanes| inbox::pr_states(&lanes)) {
+            keep_known(&mut prs, &last);
+            if prs != last {
+                last.clone_from(&prs);
+                if !send(prs) {
+                    return;
+                }
+            }
+        }
+        thread::sleep(LOOK_FOR_PRS);
+    }
+}
+
+pub fn keep_known(prs: &mut PrStates, last: &PrStates) {
+    for (pr, read) in prs {
+        if let (Err(why), Some(Ok(known))) = (&*read, last.get(pr)) {
+            let mut known = known.clone();
+            let since = known["unread_since"].as_u64().unwrap_or_else(now);
+            let secs = now().saturating_sub(since);
+            known["unread_since"] = json!(since);
+            known["unread"] = json!(format!("not read for {}: {why}", inbox::span(secs)));
+            *read = Ok(known);
+        }
     }
 }
 
@@ -140,14 +177,17 @@ pub fn snapshot(
     db: &Path,
     page: Option<i64>,
     agents: Option<&[Value]>,
+    prs: &PrStates,
 ) -> Result<Snapshot, CliError> {
     let now = ledger.now()?;
+    let own = ledger.lanes(&now, false, None)?;
     let add = |rows: &mut Vec<Value>, view| {
         let read = machines.add(rows, machines.last(view, None));
         read.unwrap_or_default()
     };
     let others = Others::read(ledger, db, false, |view| machines.last(view, None))?;
     let mut inbox = inbox::rows(ledger, db, &others, agents)?;
+    inbox::merge_queues(&mut inbox, &own, prs);
     let inbox_read = inbox::gather(&mut inbox, machines, machines.last(INBOX, None));
     let inbox_read = inbox_read.unwrap_or_default();
     let mut state = json!(ledger.queue_with(&others.held())?);
@@ -156,12 +196,7 @@ pub fn snapshot(
         _ => Vec::new(),
     };
     let queue_read = add(&mut queue, QUEUE);
-    let mut lanes = lanes::rows(
-        ledger,
-        &ledger.lanes(&now, false, None)?,
-        agents,
-        &Value::Null,
-    )?;
+    let mut lanes = lanes::rows(ledger, &own, agents, &Value::Null)?;
     let lanes_read = add(&mut lanes, LANES);
     lanes::sort(&mut lanes);
     let today = ledger.day_began()?;
@@ -201,6 +236,8 @@ pub enum Read {
     /// Every account, by its last reading when that is at most so many seconds old.
     Plans(u32),
     KeptPlans,
+    /// What `lanes --merge-queue` says, each repo with the time (`at`) of its reading.
+    MergeQueues,
 }
 
 impl Read {
@@ -235,6 +272,26 @@ impl Read {
             Read::BeforeMerge(pr, head) => {
                 let rows = lanes::before_merge(Some(pr), head);
                 Ok(rows.iter().map(|rows| json!(rows)).collect())
+            }
+            Read::MergeQueues => {
+                let mut meta = Meta::default();
+                let read = Ledger::open(db).map_err(CliError::from);
+                let read = read.and_then(|ledger| {
+                    lanes::merge_queues(&ledger, machines, false, None, false, &mut meta)
+                });
+                let rows = match read.map_err(|e| ErrorBody::from_cli(&e).message)? {
+                    Outcome::Page(page) => page.items,
+                    _ => Vec::new(),
+                };
+                let mut repos = meta.source_freshness.unwrap_or_default()["merge_queues"].take();
+                for read in repos
+                    .as_object_mut()
+                    .into_iter()
+                    .flat_map(|r| r.values_mut())
+                {
+                    read["at"] = json!(read["age_secs"].as_u64().map(|age| now() - age));
+                }
+                Ok(vec![json!({ "rows": rows, "repos": repos })])
             }
             Read::Plans(_) | Read::KeptPlans => {
                 let max_age = match self {
@@ -865,9 +922,13 @@ pub fn short(sha: &str) -> &str {
     sha.get(..7).unwrap_or(sha)
 }
 
-pub fn seconds_since(at: &str) -> Option<i64> {
+pub fn now() -> u64 {
     let now = SystemTime::now().duration_since(UNIX_EPOCH);
-    Some(now.map_or(0, |d| d.as_secs() as i64) - epoch(at)?)
+    now.map_or(0, |d| d.as_secs())
+}
+
+pub fn seconds_since(at: &str) -> Option<i64> {
+    Some(now() as i64 - epoch(at)?)
 }
 
 /// `2h 10m` until `at`, `3d 4h` when it is days away; none when it is past.

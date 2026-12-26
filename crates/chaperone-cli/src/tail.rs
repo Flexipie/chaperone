@@ -9,17 +9,23 @@ use std::time::{Duration, Instant};
 use chaperone_core::child;
 use chaperone_core::ledger::{Actor, Ledger, LedgerError, lock_lane};
 use chaperone_core::merge::{prompt_agent, short};
-use chaperone_core::pipeline::sha_prefix_eq;
-use chaperone_core::work::{CI_MINS, CiWait, HandoffInput, WorkItem, may_wait_for_ci};
-use serde_json::{Value, json};
+use chaperone_core::pipeline::{Fact, sha_prefix_eq};
+use chaperone_core::verdict;
+use chaperone_core::work::{CI_MINS, CiWait, HandoffInput, LaneRow, WorkItem, may_wait_for_ci};
+use serde_json::{Map, Value, json};
 
-use crate::checks::{ask_words, harness_git, pr_open, rewrite_body};
-use crate::lanes::{check_state, herdr_agents, part, pulls};
+use crate::checks::{ask_words, harness_git, pr_of, pr_open, refuse, rewrite_body, run_input};
+use crate::lanes::{check_state, herdr_agents, no_machine, part, pulls};
 use crate::output::{CliError, ErrorBody, Outcome};
+use crate::update::MERGE_ONLY;
 use crate::work::{hand_off, observed_head};
 use crate::worktree::{Flakes, failed_name, flakes};
 
 const NO_CI_MINS: i64 = 10;
+/// Reruns on one head as soon as GitHub gave up again; later ones wait `LOST_MINS`, so the
+/// wait never reaches [`CI_MINS`].
+const LOST_RERUNS: i64 = 5;
+const LOST_MINS: i64 = 45;
 const GIT_TIMEOUT: Duration = Duration::from_secs(30);
 const LOG_TIMEOUT: Duration = Duration::from_secs(60);
 const LOG_BYTES: usize = 16 << 20;
@@ -34,7 +40,7 @@ const FIELDS: &str = "state mergeable headRefOid
   checkSuites(first: 100) { nodes { status conclusion
     workflowRun { databaseId workflow { databaseId } } } }
   statusCheckRollup { contexts(first: 100) { totalCount nodes { __typename
-    ... on CheckRun { name status conclusion databaseId
+    ... on CheckRun { name status conclusion databaseId steps(first: 1) { totalCount }
       checkSuite { workflowRun { databaseId workflow { databaseId } } } }
     ... on StatusContext { context state } } } } } } }";
 
@@ -45,6 +51,7 @@ enum Ci {
     Green(&'static str),
     Waits(String),
     Red(String, Failed),
+    Lost(Failed),
 }
 
 #[derive(Default)]
@@ -163,14 +170,18 @@ fn open_question(ledger: &Ledger, work: i64, actor: &Actor) -> Result<Option<i64
 pub fn run(ledger: &Ledger, db: &Path) -> Value {
     let done = || -> Result<Vec<Value>, CliError> {
         let mut lanes = ledger.lanes(&ledger.now()?, false, None)?;
-        lanes.retain(|l| l.progress.ci_wait.is_some());
+        lanes.retain(|l| l.progress.ci_wait.is_some() || l.progress.step == "ready");
         let prs = lanes.iter().filter_map(|l| l.item.pr_ref.clone());
         let read = pulls(&prs.collect::<Vec<_>>(), FIELDS, 0);
         let mut done = Vec::new();
         for lane in &lanes {
             let w = &lane.item;
-            let (did, why) = one_lane(ledger, db, w, &read)
-                .unwrap_or_else(|e| ("failed", ErrorBody::from_cli(&e).message));
+            let went = match lane.progress.ci_wait.is_none() {
+                true => ready_lane(ledger, db, lane, &read).transpose(),
+                false => Some(one_lane(ledger, db, w, &read)),
+            };
+            let Some(went) = went else { continue };
+            let (did, why) = went.unwrap_or_else(|e| ("failed", ErrorBody::from_cli(&e).message));
             done.push(json!({"work_id": w.id, "pr": w.pr_ref, "did": did, "why": why}));
         }
         Ok(done)
@@ -179,6 +190,38 @@ pub fn run(ledger: &Ledger, db: &Path) -> Value {
         |e| json!({"error": ErrorBody::from_cli(&e).message}),
         Value::from,
     )
+}
+
+fn ready_lane(
+    ledger: &Ledger,
+    db: &Path,
+    lane: &LaneRow,
+    read: &BTreeMap<String, Result<Value, String>>,
+) -> Result<Option<(&'static str, String)>, CliError> {
+    let item = &lane.item;
+    let handoff = lane.board.as_ref().and_then(|b| b.handoff.as_ref());
+    let head = handoff.and_then(|h| h.handoff.commit.as_deref());
+    let (Some(pr), Some(head)) = (item.pr_ref.as_deref(), head) else {
+        return Ok(None);
+    };
+    let Some(Ok(read)) = read.get(pr) else {
+        return Ok(None);
+    };
+    let on = read["headRefOid"].as_str().unwrap_or_default();
+    if !sha_prefix_eq(head, on, 7..=40, false) {
+        return Ok(None);
+    }
+    let Ci::Lost(lost) = judge(read, on, 0, &[]) else {
+        return Ok(None);
+    };
+    let Ok(_lock) = lock_lane(db, item.id)? else {
+        return Ok(None);
+    };
+    let holder = Actor {
+        agent: item.agent.clone(),
+        session: item.session.clone(),
+    };
+    rerun_lost(ledger, item, &holder, (pr, on, None), &lost).map(Some)
 }
 
 fn one_lane(
@@ -207,7 +250,7 @@ fn one_lane(
     }
     let pr = item.pr_ref.as_deref().unwrap_or_default();
     let ci = match read.get(pr) {
-        Some(Ok(read)) => judge(read, &wait),
+        Some(Ok(read)) => judge(read, &wait.head, wait.mins, &[]),
         Some(Err(why)) => Ci::Waits(why.clone()),
         None => Ci::Waits("its PR was not read".into()),
     };
@@ -230,6 +273,7 @@ fn one_lane(
         ci => ci,
     };
     let mut job = None;
+    let late = |why: &str| format!("not done after {CI_MINS} minutes: {why}");
     let why = match ci {
         Ci::Green(note) => {
             let input = HandoffInput {
@@ -246,8 +290,15 @@ fn one_lane(
                 Err(e) => return Err(e),
             }
         }
+        Ci::Lost(lost) => {
+            let at = (pr, &*wait.head, Some(wait.from));
+            match rerun_lost(ledger, item, &holder, at, &lost)? {
+                ("waits", why) if wait.mins >= CI_MINS => late(&why),
+                did => return Ok(did),
+            }
+        }
         Ci::Waits(why) if wait.mins < CI_MINS => return Ok(("waits", why)),
-        Ci::Waits(why) => format!("not done after {CI_MINS} minutes: {why}"),
+        Ci::Waits(why) => late(&why),
         Ci::Red(why, failed) => {
             job = failed.jobs.first().and_then(|j| j.id);
             match rerun(ledger, item, &holder, (pr, &wait), &failed) {
@@ -260,7 +311,59 @@ fn one_lane(
     wake(ledger, item, &holder, (pr, &wait), &why, job)
 }
 
-fn judge(pr: &Value, wait: &CiWait) -> Ci {
+/// Records the pass of the tests left to CI on `head` (#653); refuses while CI is not
+/// known to be green there.
+pub fn tests_by_ci(
+    ledger: &Ledger,
+    work: i64,
+    pr: Option<&str>,
+    (head, done): (&str, bool),
+    actor: &Actor,
+) -> Result<(), CliError> {
+    let Ok(item) = ledger.work_get(work, &ledger.now()?)? else {
+        return Ok(());
+    };
+    let facts = ledger.project(work, Some(head))?;
+    let is = |fact: &str| facts.get(fact) == &Fact::Bool(true);
+    if !is("tests.left_to_ci") || done && (is("tests.passed") || is("pr.merged")) {
+        return Ok(());
+    }
+    let Some((_, diff)) = verdict::newest(ledger, work, "diff", head)? else {
+        return Err(refuse(format!("{head} is no whole commit id")));
+    };
+    let jobs = &diff.rest["tests_left_to_ci"]["jobs"];
+    let names: Vec<String> = serde_json::from_value(jobs.clone())
+        .map_err(|e| CliError::Internal(format!("tests_left_to_ci of {head}: {e}")))?;
+    let not_ready = |why: String| {
+        refuse(format!(
+            "the tests of {head}, which only merges the base, are left to CI: {why}"
+        ))
+    };
+    let named = pr.map(|pr| pr_of(pr).unwrap_or_else(|| pr.into()));
+    let pr = item.pr_ref.or(named);
+    let pr = pr.ok_or_else(|| not_ready("open the PR first".into()))?;
+    let read = pulls(std::slice::from_ref(&pr), FIELDS, 0).remove(&pr);
+    let read = read.unwrap_or_else(|| Err("its PR was not read".into()));
+    match judge(&read.map_err(not_ready)?, head, NO_CI_MINS, &names) {
+        Ci::Green(_) => {}
+        Ci::Waits(why) | Ci::Red(why, _) => return Err(not_ready(why)),
+        Ci::Lost(lost) => {
+            let names: Vec<_> = lost.jobs.iter().map(|j| &*j.name).collect();
+            let why = format!("{} never got a machine yet", names.join(", "));
+            return Err(not_ready(why));
+        }
+    }
+    let tree = diff.rest["tree"].as_str().unwrap_or_default();
+    let mut input = run_input(work, "tests", head.into(), tree.into())?;
+    input.fields = Map::from_iter([
+        ("result".into(), json!("pass")),
+        ("ci".into(), json!({"pr": pr, "jobs": names})),
+    ]);
+    ledger.check_run(actor, &input)??;
+    Ok(())
+}
+
+fn judge(pr: &Value, head: &str, mins: i64, tests: &[String]) -> Ci {
     let commit = &pr["commits"]["nodes"][0]["commit"];
     let checks = &commit["statusCheckRollup"]["contexts"];
     let suites = commit["checkSuites"]["nodes"].as_array();
@@ -301,25 +404,31 @@ fn judge(pr: &Value, wait: &CiWait) -> Ci {
         state => return Ci::Waits(format!("the PR is {}", state.unwrap_or("unknown"))),
     }
     let on = pr["headRefOid"].as_str().unwrap_or("no commit");
-    if on != wait.head {
+    if on != head {
         return Ci::Waits(format!("GitHub has the PR at {}", short(on)));
     }
     if pr["mergeable"] == "CONFLICTING" {
-        let why = "it conflicts with its base: \"The base moved\" in the chaperone:lane skill";
-        return Ci::Red(why.into(), Failed::default());
+        let why = "it conflicts with its base: hand off `active`, `git fetch origin` and merge the \
+                   base branch";
+        let why = format!("{why}, {MERGE_ONLY}, then verify again");
+        return Ci::Red(why, Failed::default());
     }
     let running = runs.iter().any(|s| check_state(s) == "pending");
+    let job = |c: &&Value| Job {
+        name: c["name"].as_str().unwrap_or_default().into(),
+        id: c["databaseId"].as_i64(),
+        run: ids(&c["checkSuite"]["workflowRun"]).1,
+    };
     let red = nodes.iter().filter(|c| check_state(c) == "fail");
-    let jobs: Vec<_> = red
-        .map(|c| Job {
-            name: c["name"].as_str().unwrap_or_default().into(),
-            id: c["databaseId"].as_i64(),
-            run: ids(&c["checkSuite"]["workflowRun"]).1,
-        })
-        .collect();
+    let jobs: Vec<_> = red.map(job).collect();
     if !jobs.is_empty() {
         let why = format!("CI is red: {}", named("fail"));
         return Ci::Red(why, Failed { jobs, running });
+    }
+    let lost: Vec<_> = nodes.iter().filter(|c| no_machine(c)).map(job).collect();
+    if !lost.is_empty() {
+        let jobs = lost;
+        return Ci::Lost(Failed { jobs, running });
     }
     // A run that never started lists no check.
     let failed =
@@ -341,6 +450,12 @@ fn judge(pr: &Value, wait: &CiWait) -> Ci {
             .iter()
             .any(|c| c["name"] == name || c["context"] == name)
     };
+    // Unlike `check_state`, no skipped job.
+    let passed = |job: &str| {
+        let ran = |c: &&Value| c["conclusion"] == "SUCCESS" || c["state"] == "SUCCESS";
+        let mut ran = nodes.iter().copied().filter(ran);
+        ran.any(|c| c["name"] == job || c["context"] == job)
+    };
     let pending = named("pending");
     if !pending.is_empty() {
         Ci::Waits(format!("{pending} not finished"))
@@ -352,8 +467,13 @@ fn judge(pr: &Value, wait: &CiWait) -> Ci {
         Ci::Waits("GitHub has not said yet whether it merges with its base".into())
     } else if let Some(name) = required.iter().find(|name| !listed(name)) {
         Ci::Waits(format!("the required check {name} is not there yet"))
-    } else if required.is_empty() && wait.mins < NO_CI_MINS {
+    } else if required.is_empty() && mins < NO_CI_MINS {
         Ci::Waits("its base requires no check, so more may still come".into())
+    } else if let Some(job) = tests.iter().find(|job| !passed(job)) {
+        Ci::Red(
+            format!("its job {job} did not run and pass"),
+            Failed::default(),
+        )
     } else if !nodes.is_empty() {
         Ci::Green("")
     } else {
@@ -405,13 +525,46 @@ fn rerun(
         .map_err(CliError::from)
         .and_then(|done| done.map_err(CliError::from))
         .map_err(|e| not_sent(said(e)))?;
+    gh_rerun(pr, runs).map_err(not_sent)?;
+    Ok(Some(("reran", names)))
+}
+
+fn rerun_lost(
+    ledger: &Ledger,
+    item: &WorkItem,
+    holder: &Actor,
+    (pr, head, from): (&str, &str, Option<i64>),
+    lost: &Failed,
+) -> Result<(&'static str, String), CliError> {
+    let names: Vec<_> = lost.jobs.iter().map(|j| &*j.name).collect();
+    let names = names.join(", ");
+    let waits = |why: String| Ok(("waits", format!("{names} never got a machine; {why}")));
+    if lost.running {
+        return waits("a workflow run is not finished".into());
+    }
+    let (sent, mins) = ledger.lost_reruns(item.id, head)?;
+    if sent >= LOST_RERUNS && mins < LOST_MINS {
+        let next = LOST_MINS - mins;
+        return waits(format!(
+            "GitHub has none after {sent} reruns, the next in {next} minutes"
+        ));
+    }
+    let runs: BTreeSet<_> = lost.jobs.iter().filter_map(|j| j.run).collect();
+    if let Err(why) = gh_rerun(pr, runs) {
+        return waits(format!("not rerun: {why}"));
+    }
+    ledger.rerun_lost(holder, item.id, head, from, &names)??;
+    Ok(("reran", names))
+}
+
+fn gh_rerun(pr: &str, runs: BTreeSet<i64>) -> Result<(), String> {
     let repo = pr.split('#').next().unwrap_or_default();
     for run in runs {
         let run = run.to_string();
         let args = ["run", "rerun", &run, "--failed", "--repo", repo];
-        child::cli("gh", OsStr::new("gh"), &args, LOG_TIMEOUT, "").map_err(not_sent)?;
+        child::cli("gh", OsStr::new("gh"), &args, LOG_TIMEOUT, "")?;
     }
-    Ok(Some(("reran", names)))
+    Ok(())
 }
 
 fn say_reruns(

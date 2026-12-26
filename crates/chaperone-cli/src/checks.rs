@@ -28,7 +28,7 @@ use chaperone_core::git::{self, ChangedFile};
 use chaperone_core::github;
 use chaperone_core::ledger::{self, Actor, Evidence, Kept, Ledger, LedgerError, Refusal};
 use chaperone_core::merge;
-use chaperone_core::pipeline::{self, Check, Fact, Pipeline};
+use chaperone_core::pipeline::{self, Check, Fact, FactBundle, Pipeline};
 use chaperone_core::plan;
 use chaperone_core::review::{self, Breaks, Edit, Facts, Planned, Proof, Since};
 use chaperone_core::risk::{Tier, orchestrates};
@@ -394,14 +394,14 @@ pub fn verify(
         }
         if check == "tests" {
             let facts = ledger.project(work, from.as_deref())?;
-            let no_code = facts.get("commit.changes_code") == &Fact::Bool(false);
-            if facts.get("tests.carried") == &Fact::Bool(true) {
-                let head = from.as_deref().unwrap_or_default();
-                steps.push(json!({"check": "tests", "head": head,
-                    "carried_from": tests_from, "passed": true}));
-                continue;
-            }
-            if no_code {
+            if !runs_tests(&facts) {
+                if facts.get("tests.carried") == &Fact::Bool(true) {
+                    let head = from.as_deref().unwrap_or_default();
+                    steps.push(json!({"check": "tests", "head": head,
+                        "carried_from": tests_from, "passed": true}));
+                } else if facts.get("tests.left_to_ci") == &Fact::Bool(true) {
+                    steps.push(json!({"check": "tests", "head": from, "left_to_ci": tests_from}));
+                }
                 continue;
             }
         }
@@ -420,11 +420,8 @@ pub fn verify(
         let ran = match check {
             "diff" => run_diff(ledger, db, work, actor),
             "review" => run_review(ledger, db, work, actor, &|| {
-                let due = ledger.project(work, from.as_deref()).is_ok_and(|f| {
-                    f.get("tests.carried") != &Fact::Bool(true)
-                        && f.get("commit.changes_code") != &Fact::Bool(false)
-                });
-                if due {
+                let facts = ledger.project(work, from.as_deref());
+                if facts.is_ok_and(|f| runs_tests(&f)) {
                     beside.set(Some(run_tests(ledger, db, work, actor, "tests")));
                 }
             }),
@@ -450,7 +447,8 @@ pub fn verify(
         let head = p["head_sha"].as_str().unwrap_or_default();
         from.get_or_insert_with(|| head.into());
         if check == "diff" {
-            tests_from = p["tests_carried_from"].clone();
+            let left = p["tests_left_to_ci"].get("from");
+            tests_from = left.unwrap_or(&p["tests_carried_from"]).clone();
         }
         if check == "verdict" {
             would_meet = serde_json::from_value(p["would_meet"].clone()).unwrap_or_default();
@@ -532,6 +530,7 @@ pub fn verify(
             if check == "review" {
                 show_blocking(ledger, work, &mut stopped)?;
                 if !nits.is_empty() {
+                    stopped["why"] = json!(format!("{why}; in the same commit, {NITS}"));
                     stopped["nits"] = json!(nits);
                 }
             }
@@ -539,9 +538,8 @@ pub fn verify(
         }
         if !nits.is_empty() {
             let why = format!(
-                "nothing blocks, but {} comment or doc finding(s) are open: fix each, or keep it \
-                 with the reason it is wrong, in one commit; `chaperone finding label <event> \
-                 <key>` each; then verify, which starts no new review of the whole change",
+                "nothing blocks, but {} comment or doc finding(s) are open: in one commit, {NITS}; \
+                 then verify, which starts no new review of the whole change",
                 nits.len()
             );
             stopped = json!({"check": check, "why": why, "nits": nits});
@@ -583,6 +581,13 @@ pub fn verify(
     )
 }
 
+fn runs_tests(facts: &FactBundle) -> bool {
+    let is = |fact: &str| facts.get(fact) == &Fact::Bool(true);
+    !is("tests.carried")
+        && !is("tests.left_to_ci")
+        && facts.get("commit.changes_code") != &Fact::Bool(false)
+}
+
 pub(crate) fn ask_words(ledger: &Ledger, work: i64) -> Result<Option<String>, CliError> {
     Ok(ledger.lane_words(work)?.is_none().then(|| {
         format!(
@@ -601,6 +606,9 @@ fn no_room_stops(ledger: &Ledger, actor: &Actor, work: i64, why: &str) -> Result
     Ok(())
 }
 
+const NITS: &str = "fix each of the `nits`, or keep it where it is wrong, and label it: `chaperone \
+                    finding label <event> <key> --outcome fixed --commit <sha> --reason <what>`, \
+                    or `--outcome wrong|intentional --reason <why it is wrong>`";
 const KEPT: &str = "Tidy-kept";
 const RULE_FILES: [&str; 8] = [
     ":(glob)**/AGENTS.md",
@@ -2011,11 +2019,33 @@ pub(crate) fn run_diff(
     input.evidence_ref = Some(stored.hash);
     if let Some(from) = verdict::passing_tests(ledger, work)?
         && from != input.head
-        && no_code_since(&wt, &from, &input.head, globs, not_code, &[])
     {
-        input
-            .fields
-            .insert("tests_carried_from".into(), json!(from));
+        let jobs = found.as_ref().map_or(&[][..], |f| &f.ci_tests);
+        if no_code_since(&wt, &from, &input.head, globs, not_code, &[]) {
+            input
+                .fields
+                .insert("tests_carried_from".into(), json!(from));
+        } else if !jobs.is_empty() && !code.is_empty() {
+            let merged = merge_base(&wt, &base, &input.head)?;
+            // GitHub runs a PR's own workflows: a lane that changed one could weaken its jobs.
+            let since = found.as_ref().map_or(&*merged, |f| &f.commit);
+            let range = format!("{since}...{}", input.head);
+            let args = [
+                "diff",
+                "--name-only",
+                "--no-renames",
+                &range,
+                "--",
+                ".github",
+            ];
+            let (own, _) = harness_git(&wt, &args, Instant::now() + RUN_TIMEOUT)?;
+            if own.is_empty()
+                && remerge(&wt, &from, &merged, &input.head)?.is_some_and(|diff| diff.is_empty())
+            {
+                let left = json!({"from": from, "jobs": jobs});
+                input.fields.insert("tests_left_to_ci".into(), left);
+            }
+        }
     }
     let declared = declares(Path::new("git"), &wt, "smoke", Instant::now() + RUN_TIMEOUT)?;
     if let Some(from) = verdict::passing_smoke(ledger, work, declared)?
@@ -2971,12 +3001,20 @@ fn can_pass(ledger: &Ledger, wt: &Path, work: i64, head: &str) -> Result<(), Cli
     {
         true => (
             "smoke.passed",
-            "a harness smoke that passed (`check run smoke`; the base profile declares `[smoke]`)",
+            "a harness smoke that passed (`check run smoke`; the base profile declares `[smoke]`)"
+                .into(),
         ),
-        false => (
-            "smoke.claimed",
-            "a smoke claim (`check record --check smoke --run <script>`)",
-        ),
+        false => {
+            let item = ledger.work_get(work, &ledger.now()?)??;
+            let n = review::limit(lane_pipeline(&item)?, SMOKE_SKIP_LINES).map_err(refuse)?;
+            let lacks = format!(
+                "a smoke claim (`chaperone verify --smoke <script>`, or, under {n} changed code \
+                 lines since the last passing smoke, `chaperone check record --work {work} --check \
+                 smoke --head {head} --outcome skipped --reason small_change --note \"<why that \
+                 smoke still shows the change>\"`)"
+            );
+            ("smoke.claimed", lacks)
+        }
     };
     match facts.get(fact) {
         Fact::Bool(true) => Ok(()),
