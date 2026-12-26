@@ -673,7 +673,6 @@ impl Ledger {
         })
     }
 
-    /// Starts the wait on the same head again, for the rerun of its known flakes `names`.
     pub fn rerun_ci(
         &self,
         actor: &Actor,
@@ -693,7 +692,6 @@ impl Ledger {
         })
     }
 
-    /// Each head whose known flakes were rerun, with their names.
     pub fn ci_reruns(&self, id: i64) -> Result<Vec<(String, String)>, LedgerError> {
         let mut stmt = self.conn().prepare_cached(
             "SELECT payload_json->>'$.ci_wait', payload_json->>'$.reran' FROM events

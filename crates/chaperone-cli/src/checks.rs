@@ -1069,7 +1069,6 @@ pub fn pr_open(
     )
 }
 
-/// Writes the body of the open `pr` again, from the ledger as it is now.
 pub(crate) fn rewrite_body(
     ledger: &Ledger,
     db: &Path,

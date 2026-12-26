@@ -5381,7 +5381,11 @@ fn the_end_of_a_green_verify_starts_no_turn_while_ci_is_waited_for() {
     let verify = || {
         let data = lane.hands_off();
         let text = serde_json::to_string_pretty(&json!({"data": data, "ok": true})).unwrap();
-        std::fs::write(&out, format!("chaperone: waits for a heavy slot\n{text}\n")).unwrap();
+        std::fs::write(
+            &out,
+            format!("chaperone: waits for a heavy slot\n{text}\n\n[exited with code 0]\n"),
+        )
+        .unwrap();
         data
     };
     assert!(!verify()["stopped"].is_null(), "no smoke yet");

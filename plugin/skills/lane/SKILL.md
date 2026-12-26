@@ -21,7 +21,7 @@ lane's status, head, PR and failing gates; `chaperone work handoffs $2` (the new
 
 ## Never
 
-- Merge, push to the base branch, push the branch yourself (but as step 7 says),
+- Merge, push to the base branch, push the branch yourself (but as step 6 says),
   `--no-verify`, amend or rebase after `pr open` (it pushes without force). The owner merges.
   Only when they tell you to in this chat: `chaperone merge --work $2 --said "<their words, as typed>"`,
   or answered yes to your question that has that command: with `--asked <event_id>` ("Needs you").
@@ -163,7 +163,7 @@ kill `slot run` itself. Then stop any the lane started earlier.
 
 In every step, put a time limit on each background command you wait for, also one that a tool moved to
 the background: a turn that waits for one that hangs never goes on. `timeout 15m <command>`, or
-`perl -e 'alarm shift; exec @ARGV' 900 <command>` where there is no `timeout`; for the watches of step 7
+`perl -e 'alarm shift; exec @ARGV' 900 <command>` where there is no `timeout`; for the watch of step 8
 `timeout 90m`. Only `verify` needs none: it limits its own steps. `Chaperone (quiet): ...` says you were idle
 for 30 minutes with nothing recorded: do what it says.
 
@@ -219,9 +219,10 @@ no watch, no poll, no handoff of your own. A handoff, an answer or a prompt ends
 
 It prompts you only when it cannot: `Chaperone (ci): <PR> at <commit> was not handed off ready: <why>`. Nothing waits
 for CI any more, so each of these ends in 6 again:
-- `CI is red`: the prompt has the end of the first failed job's log, `gh run view <run> --log-failed` the rest. A known flake
-  (`[flakes]` in the base profile) already got its one rerun on this commit, so what is red now is real: fix, commit,
-  5, then 6 with `--ci-fix`. Only when the prompt says a known flake was not rerun: `gh run rerun <run> --failed` once, then 6. Still red after two fixes: Needs you, with the check name and its log's tail.
+- `CI is red`: the prompt has the end of the first failed job's log, `gh run view <run> --log-failed` the rest. When every
+  failed job was a known flake (`[flakes]` in the base profile), the harness reran them once on this commit, and the prompt
+  says so, or why it did not. Not rerun: `gh run rerun <run> --failed` once, then 6. Else fix what is real
+  (a known flake can stand beside it), commit, 5, then 6 with `--ci-fix`. Still red after two fixes: Needs you, with the check name and its log's tail.
 - it conflicts with its base: "The base moved".
 - the ready handoff was refused: go back to the step that passes the gate it names (step 8).
 - `not done after 60 minutes`: `gh pr checks <n>` shows what still runs. Verify again to wait once more, then Needs you.

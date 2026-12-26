@@ -1,7 +1,7 @@
 //! `chaperone hook <event>`: the plugin's Claude Code hooks, in a session
 //! started with `CHAPERONE_WORK`, for the lane it claimed last, else that
 //! one, on a schema 2 pipeline. Denies `gh pr merge` and `work ready
-//! --yes`, may block a stop or the end of a green `verify --hand-off`, and ends a full-login session's turn
+//! --yes`, may block a stop or a prompt, and ends a full-login session's turn
 //! ([`stopped`]); anything else prints nothing. In a repo's
 //! orchestrator session (`CHAPERONE_ORCHESTRATOR`), see [`orchestrator`].
 
@@ -474,8 +474,7 @@ fn answer(
     }
 }
 
-/// Whether the prompt is the end of a background `verify --hand-off` of `work` that left the lane
-/// waiting for CI: no turn has anything to do for it (#646).
+/// No turn has anything to do for it (#646).
 fn verify_waits(prompt: &str, work: i64) -> Option<bool> {
     let ended = prompt.strip_prefix("<task-notification>")?;
     let (_, file) = ended.split_once("<output-file>")?;
@@ -483,8 +482,9 @@ fn verify_waits(prompt: &str, work: i64) -> Option<bool> {
     let mut text = String::new();
     let file = std::fs::File::open(file).ok()?;
     file.take(VERIFY_BYTES).read_to_string(&mut text).ok()?;
-    // What waits for a slot is printed before it.
-    let out: Value = serde_json::from_str(&text[text.find("{\n")?..]).ok()?;
+    // The wait for a slot is printed before it, and Claude Code adds its exit after it.
+    let mut out = serde_json::Deserializer::from_str(&text[text.find("{\n")?..]).into_iter();
+    let out: Value = out.next()?.ok()?;
     let data = &out["data"];
     Some(data["work_id"] == work && data["hand_off"]["did"] == "waits for CI")
 }

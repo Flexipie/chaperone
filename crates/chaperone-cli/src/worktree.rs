@@ -72,7 +72,7 @@ pub fn failed_name<'a>(failed: &str, line: &'a str) -> Option<&'a str> {
     Some(name.trim()).filter(|n| !n.is_empty())
 }
 
-/// What the PR's CI may fail on through no fault of the change; its own table, as `[rerun]` is.
+/// What the PR's CI may fail on through no fault of the change.
 #[derive(Debug, Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Flakes {

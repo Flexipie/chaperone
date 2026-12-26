@@ -50,7 +50,7 @@ enum Ci {
 #[derive(Default)]
 struct Failed {
     jobs: Vec<Job>,
-    /// A workflow run is not finished: more may fail, and GitHub reruns only a finished one.
+    /// GitHub reruns only a finished run.
     running: bool,
 }
 
@@ -355,8 +355,6 @@ fn judge(pr: &Value, wait: &CiWait) -> Ci {
     }
 }
 
-/// Reruns the failed jobs, once per head, when each is a known flake of the base branch's
-/// profile; None when one is not, an error when that cannot be read or done.
 fn rerun(
     ledger: &Ledger,
     db: &Path,
@@ -415,7 +413,6 @@ fn rerun(
     Ok(Some(("reran", names)))
 }
 
-/// The job's name, or its tests', when it failed on known flakes alone.
 fn flake(known: &Flakes, pr: &str, job: &Job) -> Result<Option<String>, String> {
     if known.jobs.contains(&job.name) {
         return Ok(Some(job.name.clone()));
@@ -484,7 +481,6 @@ fn wake(
     Ok(("woken", why.into()))
 }
 
-/// What the job's failed steps printed, and whether its start is cut off.
 fn log(pr: &str, job: i64) -> Result<(Vec<String>, bool), String> {
     let repo = pr.split('#').next().unwrap_or_default();
     let mut gh = Command::new("gh");
