@@ -310,9 +310,6 @@ fn lane_head(item: &WorkItem) -> Result<String, CliError> {
     })
 }
 
-/// `verify`: each step in order, until one is refused or does not pass, or the lane moves off
-/// the diff's commit. The verdict runs only after a complete review that leaves no finding
-/// blocking, or once the lane's reviews are spent.
 pub fn verify(
     ledger: &Ledger,
     db: &Path,
@@ -2320,9 +2317,8 @@ fn run_review(ledger: &Ledger, db: &Path, work: i64, actor: &Actor) -> Result<Ou
     one(recorded)
 }
 
-/// Refuses a review session on lane `work`'s commit `head` when the harness holds that it
-/// cannot pass as it is, so running early causes no decision. Tests that never ran do not
-/// refuse: `verify` runs them after the review.
+/// Tests that never ran do not refuse: `verify` runs them after the review, so no decision is
+/// caused by running early.
 fn can_pass(ledger: &Ledger, wt: &Path, work: i64, head: &str) -> Result<(), CliError> {
     let facts = ledger.project(work, Some(head))?;
     let Fact::Bool(changes_code) = *facts.get("commit.changes_code") else {
@@ -2419,8 +2415,7 @@ pub(crate) fn skipped(files: &[ChangedFile], notes: Option<&ReviewNotes>) -> Vec
     files.iter().filter(named).map(|f| f.path.clone()).collect()
 }
 
-/// The diff from the lane's last reviewed commit to the head in the checkout `dir`; on a
-/// `recheck` of a [`base_merge`], of the lane's own files. None when the whole change is shown.
+/// On a `recheck` of a [`base_merge`], only the lane's own files.
 fn since(
     ledger: &Ledger,
     dir: &Path,
@@ -3309,8 +3304,7 @@ struct Ran {
 
 type Edited<'a> = dyn Fn(&BTreeSet<String>) -> Result<Option<String>, CliError> + 'a;
 
-/// Each argv in order in `dir`, until one fails, with `target` (the variable and the lane's
-/// build directory) in its environment. Only the end of each stream is kept while it runs.
+/// Only the end of each stream is kept while it runs.
 fn run_commands(
     commands: &[Vec<String>],
     dir: &Path,

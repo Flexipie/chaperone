@@ -140,9 +140,8 @@ pub fn on_head(ledger: &Ledger, work: i64, head: &str) -> Result<Option<Payload>
     )
 }
 
-/// One harness `cases` event, or nothing when the lane has no `cases` ([`shown`]) and the
-/// verdict's `would_meet` is empty. Keyed by the run key and a digest of its fields, so the
-/// same reads replay and a new smoke appends.
+/// Keyed by the run key and a digest of its fields, so the same reads replay and a new smoke
+/// appends.
 pub fn record(
     ledger: &Ledger,
     actor: &Actor,

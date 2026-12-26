@@ -278,8 +278,7 @@ pub fn current() -> &'static Pipeline {
     &CURRENT
 }
 
-/// The embedded documents a first claim may stamp (`work claim --pipeline`). A lane stamped
-/// with any other id is `pipeline_unknown`.
+/// A lane stamped with any other id is `pipeline_unknown`.
 pub fn claimable() -> &'static [Pipeline] {
     std::slice::from_ref(current())
 }

@@ -223,8 +223,8 @@ fn name(agent: &Agent) -> &str {
     agent.account.as_deref().unwrap_or(OWN_LOGIN)
 }
 
-/// The sessions a pipeline runs for a review. Its hash is the run's identity: a changed prompt
-/// or model is another run, and [`Plan::require`] folds in the repo's required lenses.
+/// Its hash is the run's identity: a changed prompt or model is another run, and
+/// [`Plan::require`] folds in the repo's required lenses.
 pub struct Plan<'a> {
     pub lenses: Vec<Planned<'a>>,
     pub hash: String,
@@ -765,8 +765,7 @@ impl Review {
     }
 }
 
-/// Runs every lens at once in `dir`, the checkout of `facts.head`, and stores each one's prompt
-/// and answer in `store`. Fails only when the store does: a lens's own failure is its outcome.
+/// Fails only when the store does: a lens's own failure is its outcome.
 pub fn run(
     planned: &[Planned<'_>],
     claude: &Agent,
@@ -1085,11 +1084,8 @@ pub(crate) fn rulings(answer: Value) -> Result<Vec<Ruling>, String> {
     Ok(said.rulings)
 }
 
-/// One fresh session on a lane's fix, shown only the diff since the reviewed commit (of a
-/// [`Since::base_merge`], the lane's own files') and `findings`, which it rules `fixed` or
-/// `open`; one it leaves out stays open. With `raises` it may raise blockers and risks on the
-/// fix (the review's `raised`): one off the lines the diff adds is a `question` with
-/// `outside_fix`, and a blocker on one makes its decision no.
+/// A finding it leaves out stays open. With `raises`, one it raises off the lines the diff adds
+/// is a `question` with `outside_fix`; a blocker on those lines makes its decision no.
 #[allow(clippy::too_many_arguments)]
 pub fn recheck(
     p: &Planned<'_>,
@@ -1453,8 +1449,7 @@ pub fn plan_text(
     Ok(plan.map(|h| store.get(&h)).transpose()?)
 }
 
-/// The [`LEAN`] session's section on lane `work`'s newest plan check and how the harness sees
-/// each case of the plan shown on `head` ([`crate::cases::shown`], whose read error is this one's).
+/// Its read error is [`crate::cases::shown`]'s.
 pub fn cases(
     ledger: &Ledger,
     store: &Evidence,
@@ -2076,7 +2071,6 @@ fn newest_reviewed(
     Ok(ledger.conn().query_row(&sql, [work], row).optional()?)
 }
 
-/// Lane `work`'s limit on fresh reviews: its newest `rounds_waiver`'s, else `plan`'s.
 pub fn cap(ledger: &Ledger, work: i64, plan: &Plan<'_>) -> Result<i64, LedgerError> {
     cap_in(ledger.conn(), work, plan)
 }

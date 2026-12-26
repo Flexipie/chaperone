@@ -301,8 +301,8 @@ pub(crate) fn unique() -> String {
     format!("chaperone-run-{}-{nanos}-{n}", std::process::id())
 }
 
-/// A variable of the starting session, which a child the harness starts
-/// must not inherit. Lossy, so a name that is not UTF-8 is still matched.
+/// A variable of the starting session, which no child the harness starts
+/// inherits, but [`codex_login`]'s for a repo's own command. Lossy, so a name that is not UTF-8 is still matched.
 pub fn session_var(name: &OsStr) -> bool {
     let name = name.to_string_lossy();
     SESSION_VARS.contains(&&*name) || SESSION_PREFIXES.iter().any(|p| name.starts_with(p))

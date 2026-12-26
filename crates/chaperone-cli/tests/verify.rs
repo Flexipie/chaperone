@@ -2204,7 +2204,7 @@ fn the_last_recheck_sees_the_smoke_and_its_no_stands() {
     }
 }
 
-/// #365: a merge of main uses no recheck; a fix in the merge commit does.
+/// #365.
 #[test]
 fn a_merge_of_main_uses_no_recheck() {
     let runs = lean("no", risk("r"), json!([]));
@@ -3053,7 +3053,6 @@ fn waive(l: &Lane, f: &Value, kind: &str) {
     assert_eq!(l.run("owner", &args).0, 0);
 }
 
-/// A smoke skip is refused for the lane's first smoke and at 20 code lines since the last passing one.
 #[test]
 fn a_lane_carries_or_skips_a_smoke() {
     let lane = claimed_on(lean("yes", json!([]), json!([])), "");
