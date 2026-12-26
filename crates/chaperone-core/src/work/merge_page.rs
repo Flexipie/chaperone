@@ -7,7 +7,7 @@ use super::{Handoff, Plan, WorkItem};
 use crate::checks::LaneFinding;
 use crate::ledger::{Evidence, Ledger, LedgerError};
 use crate::merge::short;
-use crate::pipeline::Fact;
+use crate::pipeline::{Fact, by_id};
 use crate::risk::Merges;
 use crate::{backend, cases, explain, overlap, plan, review as reviews, tidy};
 
@@ -137,6 +137,7 @@ pub(super) fn merge_page(
     ];
     let said = said.into_iter().filter(|(_, text)| !text.is_empty());
     what.extend(said.map(|(who, text)| Point::new(Note, format!("{who}: {text}"))));
+    what.extend(over_cap(&checks, item, at));
 
     let by_hand = brief.check_by_hand.iter();
     let mut by_hand: Vec<Point> = by_hand.map(|c| Point::new(Unchecked, c)).collect();
@@ -228,6 +229,13 @@ fn explained(checks: &Checks, work: i64, head: &str) -> Vec<Point> {
         Point::new(Note, format!("merge it: {merge}")),
     ]);
     out
+}
+
+fn over_cap(checks: &Checks, item: &WorkItem, head: &str) -> Option<Point> {
+    let cap = reviews::cut_cap(by_id(item.pipeline_id.as_deref()?)?)?;
+    let lines = checks.on("diff", head)?["code_lines"].as_i64()?;
+    let size = format!("size: {lines} code lines added, over the cap of {cap}");
+    (lines > cap).then(|| Point::new(Note, size))
 }
 
 fn done_when(

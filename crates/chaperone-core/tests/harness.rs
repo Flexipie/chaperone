@@ -18,15 +18,15 @@ fn a_first_claim_stamps_the_embedded_pipeline_only() {
     let (_dir, ledger) = open();
     lane(&ledger, 1, None).unwrap();
     let item = ledger.work_get(1, &ledger.now().unwrap()).unwrap().unwrap();
-    let lean7 = pipeline::current();
+    let lean8 = pipeline::current();
     let stamp = (item.pipeline_id.as_deref(), item.pipeline_hash.as_deref());
-    assert_eq!(stamp, (Some("lean7"), Some(lean7.hash.as_str())));
+    assert_eq!(stamp, (Some("lean8"), Some(lean8.hash.as_str())));
     assert_eq!(item.route.as_deref(), Some("code_pr"));
     // One that left this binary is refused; naming lean6 stamps it.
     for (id, older) in [(2, "v19"), (3, "v21"), (4, "lean1"), (5, "lean5")] {
         refused(
             lane(&ledger, id, Some(older)),
-            r#"one of ["lean7", "lean6"] (default lean7)"#,
+            r#"one of ["lean8", "lean7", "lean6"] (default lean8)"#,
         );
     }
     lane(&ledger, 6, Some("lean6")).unwrap();

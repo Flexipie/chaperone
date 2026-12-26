@@ -366,7 +366,17 @@ pub fn from_review(
     input.check = EVENT_CHECK.into();
     input.profile = Some(pipeline.hash.clone());
     let review = harness.read["review"].as_i64().unwrap_or_default();
-    let key = format!("{}:{review}:{}", ledger.run_key(&input)?, harness.sha256);
+    let mut key = format!("{}:{review}:{}", ledger.run_key(&input)?, harness.sha256);
+    let lists_cuts = crate::cases::send_backs(pipeline) == 0;
+    let waived: i64 = ledger.conn().query_row(
+        "SELECT count(*) FROM findings
+          WHERE lane_id = ?1 AND status = 'waived' AND title LIKE 'cut:%'",
+        [input.work],
+        |r| r.get(0),
+    )?;
+    if lists_cuts && waived > 0 {
+        key += &format!(":cuts{waived}");
+    }
     if let Some(stored) = ledger.run_replay(&key)? {
         return Ok(Ok(stored));
     }
@@ -407,7 +417,7 @@ pub fn from_review(
     if said["decision"] == "no"
         && !p.rest.contains_key(review::NO_STANDS)
         && harness.shown["blocking_findings"] == json!([])
-        && let Some(settled) = settled(ledger, input.work, fresh)?
+        && let Some(settled) = settled(ledger, input.work, fresh, lists_cuts)?
     {
         said["decision"] = json!("yes");
         let prefix = format!(
@@ -449,35 +459,51 @@ fn prefix_why(said: &mut Value, prefix: &str) {
 
 /// Each blocking finding of review `id` on lane `work` as `"<title>"
 /// <status>` (a waiver with its kind), when there is one and each is
-/// waived (not `accepted`), refuted or fixed; else none.
-fn settled(ledger: &Ledger, work: i64, id: i64) -> Result<Option<Vec<String>>, LedgerError> {
+/// waived (not `accepted`), refuted or fixed; else none. With `lists_cuts`, `cut:`
+/// findings the harness stored as `improvement` count too.
+fn settled(
+    ledger: &Ledger,
+    work: i64,
+    id: i64,
+    lists_cuts: bool,
+) -> Result<Option<Vec<String>>, LedgerError> {
     let sql = format!(
         "SELECT title, status, (SELECT json_extract(payload_json, '$.waiver.kind') FROM events
                                  WHERE id = f.event_id AND kind = 'finding.updated')
            FROM findings f WHERE lane_id = ?1 AND check_event_id = ?2
-            AND severity NOT IN ({}) ORDER BY id",
+            AND (severity NOT IN ({}) OR (?3 AND title LIKE 'cut:%' AND EXISTS (
+              SELECT 1 FROM events e, json_each(e.payload_json, '$.findings') j
+               WHERE e.id = f.check_event_id AND j.value->>'$.finding_key' = f.finding_key
+                 AND j.value->>'$.raised_as' IS NOT NULL))) ORDER BY id",
         review::quiet()
     );
     let mut stmt = ledger.conn().prepare(&sql)?;
-    let rows = stmt.query_map(params![work, id], |r| {
+    let rows = stmt.query_map(params![work, id, lists_cuts], |r| {
         Ok((
             r.get::<_, String>(0)?,
             r.get::<_, String>(1)?,
             r.get::<_, Option<String>>(2)?,
         ))
     })?;
-    let mut settled = Vec::new();
+    let (mut settled, mut blocked, mut open_cut) = (Vec::new(), false, false);
     for row in rows {
-        let item = match row? {
+        let row = row?;
+        let cut = lists_cuts && row.0.starts_with("cut:");
+        blocked |= !cut;
+        let item = match row {
             (t, s, Some(kind)) if s == "waived" && kind != "accepted" => {
                 format!("{t:?} waived ({kind})")
             }
             (t, s, _) if s == "refuted" || s == "fixed" => format!("{t:?} {s}"),
+            _ if cut => {
+                open_cut = true;
+                continue;
+            }
             _ => return Ok(None),
         };
         settled.push(item);
     }
-    Ok((!settled.is_empty()).then_some(settled))
+    Ok((!settled.is_empty() && (blocked || !open_cut)).then_some(settled))
 }
 
 #[cfg(test)]

@@ -391,6 +391,7 @@ fn a_waiver_is_the_owners_with_their_words() {
         "lane",
         &[&claim[..], &["--worktree", at, "--branch", "feat"]].concat(),
     );
+    common::restamp(&chat.path("ledger.db"), 3, "lean7");
 
     let rounds = [
         "check", "waive", "rounds", "--work", "3", "--rounds", "3", "--reason", "r",
@@ -819,6 +820,7 @@ fn every_command_of_the_owner_runs_on_the_answer_to_its_question_alone() {
     chat.ok("lane", &["work", "create", "--title", "t"]);
     let claim = ["work", "claim", "3", "--worktree", at, "--branch", "feat"];
     chat.ok("lane", &claim);
+    common::restamp(&chat.path("ledger.db"), 3, "lean7");
     let size = ["size", "--work", "3", "--reason", "r"];
     let waive = [&["check", "waive"], &size[..], &["--lines", "900"]].concat();
     chat.takes_an_answer(&waive);

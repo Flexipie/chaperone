@@ -1,4 +1,4 @@
-# lean6 (2026-12-23, #483) goes once no lane is on it: new claims get lean7 (#649).
+# lean6 (2026-12-23, #483) goes once no lane is on it: new claims get lean8 (#650).
 # Edited in place: the stamped hash records what a lane
 # ran. A change to compare in `stats` gets a new id, as `stats` groups lanes by id. Why its rules
 # are there:

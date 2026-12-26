@@ -1,6 +1,6 @@
 //! `check run plan`: the lane's plan kept before any code exists, with the
 //! size it estimates and the cases its change must survive, as a harness
-//! `plan_check` the review and `verify`'s cases read.
+//! `plan` the review and `verify`'s cases read.
 
 use serde::Serialize;
 use serde_json::{Map, json};
@@ -9,7 +9,10 @@ use crate::checks::{Recorded, RunInput};
 use crate::ledger::{Actor, Checked, Evidence, Kept, Ledger};
 
 /// The event's check, with the harness producer.
-pub const EVENT_CHECK: &str = "plan_check";
+pub const EVENT_CHECK: &str = "plan";
+
+pub(crate) const STORED: &str = "kind = 'check.finished'
+    AND json_extract(payload_json, '$.check') IN ('plan', 'plan_check')";
 
 /// The line a plan states its size on, lowercased.
 const ESTIMATE: &str = "estimated added code lines:";
@@ -78,13 +81,8 @@ pub fn cases(plan: &str) -> Vec<Case> {
         .collect()
 }
 
-/// The reason of a plan stored with no session.
 pub const NO_SESSION: &str = "no_session";
 
-/// `check run plan`: the
-/// plan written to `store` and one `plan_check` `skipped` with reason
-/// [`NO_SESSION`], its `plan_ref`, `estimate` and `cases`, which the review
-/// and `verify`'s cases read as a plan check's. No session, no findings.
 pub fn keep(
     ledger: &Ledger,
     actor: &Actor,
@@ -97,13 +95,12 @@ pub fn keep(
     input.check = EVENT_CHECK.into();
     input.profile = Some(hash.into());
     input.fields = Map::from_iter([
-        ("reason".into(), json!(NO_SESSION)),
         ("plan_ref".into(), json!(plan.stored.hash)),
         ("estimate".into(), json!(estimate(&plan.text))),
         ("cases".into(), json!(cases(&plan.text))),
     ]);
     let key = ledger.tree_key(&input, &plan.stored.hash)?;
-    ledger.finish_run(actor, &input, false, &key)
+    ledger.finish_run(actor, &input, true, &key)
 }
 
 #[cfg(test)]

@@ -237,6 +237,12 @@ fn claimed_on(claude: Value, rules: &str) -> Lane {
     lane
 }
 
+fn on_lean7(claude: Value, rules: &str) -> Lane {
+    let lane = claimed_on(claude, rules);
+    common::restamp(&lane.db, 1, "lean7");
+    lane
+}
+
 /// Each step as (check, passed, replayed).
 fn steps(out: &Value) -> Vec<(String, bool, bool)> {
     let steps = out["steps"].as_array().unwrap().iter();
@@ -709,12 +715,9 @@ fn a_review_stop_shows_the_owners_overturn_over_an_older_ruling() {
     assert_eq!(out["stopped"]["findings"][0]["why"], "it is one", "{out}");
 }
 
-/// A diff past the cap reaches the review, which records it over the cap and
-/// is asked what to cut; its `cut:` finding stops verify there, as any
-/// blocking finding does.
 #[test]
 fn an_over_cap_diff_reaches_review_and_a_cut_blocks() {
-    let lane = claimed_on(lean("no", risk("cut: the helper"), json!([])), "");
+    let lane = on_lean7(lean("no", risk("cut: the helper"), json!([])), "");
     lane.plan("1. do it\n");
     commit_lib(&lane, &format!("a\n{}", "b\n".repeat(401)));
     lane.smoke();
@@ -725,6 +728,53 @@ fn an_over_cap_diff_reaches_review_and_a_cut_blocks() {
     assert_eq!(lane.review()["over_cap"], over);
     let prompt = &lane.prompts("## Over the size cap")[0];
     assert!(prompt.contains("`cut: <what>`"), "{prompt}");
+}
+
+#[test]
+fn size_and_cases_are_listed_and_stop_nothing_on_lean8() {
+    let over = |found: Value, decision: &str| {
+        let lane = claimed_on(lean(decision, found, json!([])), "");
+        lane.plan("- case gone (run): x\n");
+        commit_lib(&lane, &format!("a\n{}", "b\n".repeat(401)));
+        lane.smoke();
+        let out = lane.verify();
+        (lane, out)
+    };
+    let (lane, out) = over(risk("cut: the helper"), "yes");
+    assert_eq!(out["stopped"], Value::Null, "{out}");
+    assert!(lane.prompts("## Over the size cap")[0].contains("`cut: <what>`"));
+    let review = lane.review();
+    let cut = &review["findings"][0];
+    let stored = (&cut["severity"], &cut["raised_as"]);
+    assert_eq!(stored, (&json!("improvement"), &json!("risk")));
+    let missing = json!(["gone (run): no case line in the smoke"]);
+    assert_eq!(step(&out, "cases")["to_owner"], missing);
+    let size = ["check", "waive", "size", "--work", "1", "--reason", "r"];
+    let (code, err) = lane.run("lane", &size);
+    let why = err["message"].as_str().unwrap();
+    assert!(code == 1 && why.contains("nothing to waive"), "{err}");
+    let (code, err) = lane.handoff();
+    assert_eq!(code, 0, "{err}");
+    assert_eq!(lane.last_handoff()["brief"]["check_by_hand"], missing);
+
+    let (lane, out) = over(risks(&["cut: the helper", "cut: the flag"]), "no");
+    let why = out["stopped"]["why"].as_str().unwrap();
+    assert!(why.contains("open the PR and hand off ready"), "{why}");
+    assert_eq!(lane.handoff().0, 0);
+    let decision = || {
+        lane.verify();
+        newest(&lane, "merge_verdict")["decision"].clone()
+    };
+    assert_eq!(decision(), "no");
+    waive(&lane, &titled(&lane, "cut: the helper"), "scope");
+    assert_eq!(decision(), "no");
+    waive(&lane, &titled(&lane, "cut: the flag"), "scope");
+    assert_eq!(decision(), "yes");
+
+    let (_, out) = over(risks(&["cut: the helper", "loses a row"]), "no");
+    let why = out["stopped"]["why"].as_str().unwrap();
+    assert!(why.starts_with("1 finding(s) still block"), "{why}");
+    assert_eq!(out["stopped"]["findings"][0]["title"], "loses a row");
 }
 
 /// While another run holds the lane's lock, verify is a conflict and
@@ -768,7 +818,7 @@ fn a_plan_check_reads_the_cases() {
     assert_ne!(code, 0);
     let why = err["message"].as_str().unwrap();
     assert!(why.contains("[cases]"), "{err}");
-    assert_eq!(lane.events("payload_json->>'check' = 'plan_check'"), 0);
+    assert_eq!(lane.events("payload_json->>'check' = 'plan'"), 0);
     let (code, out) = lane.run("lane", &["check", "run", "diff", "--work", "1"]);
     assert_eq!(code, 0, "{out}");
 }
@@ -798,7 +848,7 @@ fn a_bad_owners_own_file_refuses_the_plan_check() {
         assert_eq!((code, &err["code"]), (1, &json!("invalid_input")), "{err}");
         assert!(err["message"].as_str().unwrap().contains(bad), "{err}");
     }
-    assert_eq!(lane.events("payload_json->>'check' = 'plan_check'"), 0);
+    assert_eq!(lane.events("payload_json->>'check' = 'plan'"), 0);
     let diff = ["check", "run", "diff", "--work", "1"];
     let (code, out) = lane.run_env("lane", &diff, &[("CHAPERONE_PROFILE", missing)]);
     assert_eq!(code, 0, "{out}");
@@ -814,7 +864,7 @@ fn a_bad_owners_own_file_refuses_the_plan_check() {
 /// back again: they go to the owner.
 #[test]
 fn a_missing_run_case_sends_the_lane_back_once() {
-    let lane = claimed_on(clean(), "");
+    let lane = on_lean7(clean(), "");
     lane.plan("1. do it\n- case gone (run): x\n- case other (run): y\n");
     lane.commit();
     std::fs::write(lane.wt.join("seen.txt"), "case gone\n").unwrap();
@@ -886,7 +936,7 @@ fn a_missing_run_case_sends_the_lane_back_once() {
 /// too, each once, and a `next_action` that says check by hand is kept.
 #[test]
 fn a_case_that_cannot_run_goes_to_the_owner() {
-    let lane = claimed_on(clean(), "");
+    let lane = on_lean7(clean(), "");
     let plan =
         "- case screen (hand: a simulator screen)\n- case gone (run): x\n- case edge (test): y\n";
     lane.plan(plan);
@@ -993,7 +1043,7 @@ fn a_ready_handoff_takes_the_stored_words() {
 #[test]
 fn a_harness_smoke_shows_a_run_case() {
     let rules = "[smoke]\ncommands = [[\"sh\", \"-c\", \"echo case gone; : case other\"]]\n";
-    let lane = claimed_on(clean(), rules);
+    let lane = on_lean7(clean(), rules);
     lane.plan("- case gone (run): x\n- case other (run): y\n");
     lane.commit();
     let (code, out) = lane.run("lane", &["check", "run", "smoke", "--work", "1"]);
@@ -1015,7 +1065,7 @@ fn a_would_meet_item_goes_straight_to_the_owner() {
     said["would_meet"] = json!(["a user sees an empty list"]);
     let runs = json!([says("# Review and merge verdict", said)]);
     let run = |plan: &str| {
-        let lane = claimed_on(runs.clone(), "");
+        let lane = on_lean7(runs.clone(), "");
         lane.plan(plan);
         lane.commit();
         lane.smoke();
@@ -1795,7 +1845,7 @@ fn reopened(fix: bool, waived: bool) -> (Lane, Value, Value) {
     let claim = ["work", "claim", "1", "--branch", "feat", "--worktree"];
     let wt = lane.wt.to_str().unwrap();
     let (code, out) = lane.run("lane", &[&claim[..], &[wt]].concat());
-    assert_eq!((code, &out["pipeline_id"]), (0, &json!("lean7")), "{out}");
+    assert_eq!((code, &out["pipeline_id"]), (0, &json!("lean8")), "{out}");
     let runs = lean("yes", json!([]), json!([]));
     script(&lane, &runs);
     if fix {
@@ -1903,12 +1953,9 @@ fn a_lane_is_ready_with_what_two_rechecks_left_open() {
     let runs = lean("no", risks(&["r", "w"]), json!([]));
     let lane = claimed_on(runs.clone(), "");
     lane.plan("1. do it\n- case seen (run): x\n");
-    let plan = newest(&lane, "plan_check");
-    let kept = (&plan["outcome"], &plan["reason"], &plan["cases"][0]["id"]);
-    assert_eq!(
-        kept,
-        (&json!("skipped"), &json!("no_session"), &json!("seen"))
-    );
+    let plan = newest(&lane, "plan");
+    let kept = (&plan["outcome"], &plan["cases"][0]["id"]);
+    assert_eq!(kept, (&json!("ran"), &json!("seen")));
     assert_eq!(lane.sessions(), 0);
     lane.commit();
     lane.claim("echo case seen\n");
@@ -1928,8 +1975,10 @@ fn a_lane_is_ready_with_what_two_rechecks_left_open() {
         let why = out["stopped"]["why"].as_str().unwrap();
         match used {
             1 => assert!(why.contains("(1 of 2 rechecks used,"), "{why}"),
-            // The cases step still runs after a spent no, and sends back the unshown case.
-            _ => assert_eq!(out["stopped"]["check"], "cases", "{out}"),
+            _ => {
+                let unshown = json!(["seen (run): no case line in the smoke"]);
+                assert_eq!(step(&out, "cases")["to_owner"], unshown);
+            }
         }
     }
     lane.claim("echo case seen\n");

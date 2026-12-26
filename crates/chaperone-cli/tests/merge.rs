@@ -1446,6 +1446,7 @@ fn an_orchestrator_merges_only_on_green_ci() {
 #[test]
 fn an_orchestrator_waives_up_to_the_repos_tier() {
     let lane = Risky::new();
+    common::restamp(&lane.dir.path().join("ledger.db"), 1, "lean7");
     let calls = [
         &["check", "waive", "rounds", "--work", "1", "--rounds", "4"][..],
         &["check", "waive", "review", "--work", "1"],

@@ -459,8 +459,9 @@ pub enum Cmd {
     /// (a second run is a conflict, exit 4), stopping at the first step
     /// refused or not passed; the verdict runs only after a complete review
     /// that leaves no finding blocking, and a review stop lists them (also the comment and doc findings with no outcome).
-    /// Then `cases`: a plan case no smoke showed sends the lane back once,
-    /// and what the verdict says a user would meet goes to the owner.
+    /// Then `cases`: a plan case no smoke showed and what the verdict says a
+    /// user would meet go to the owner (on lean6 and lean7 such a case first
+    /// sends the lane back once).
     /// Prints each step and where and why it stopped. The plan is not a step
     ///
     /// A cut is a whole comment the change added, between statements, without which the file's code
@@ -926,7 +927,7 @@ pub enum WorkCmd {
         #[arg(long)]
         takeover: bool,
         /// At the first claim, stamp this embedded pipeline, one of `pipeline
-        /// current`'s `claimable` (default lean7)
+        /// current`'s `claimable` (default lean8)
         #[arg(long)]
         pipeline: Option<String>,
         /// At the first claim, the issue's text as JSON {title, body}, at most
@@ -1335,9 +1336,9 @@ pub enum CheckCmd {
         #[command(flatten)]
         actor: ActorArgs,
     },
-    /// Waive a limit for a lane that cannot stay in it, as the size cap of
-    /// one whose change only makes sense whole. The lane writes its own size
-    /// reason (no --lines), which the owner can overturn. rounds, review, and
+    /// Waive a limit for a lane that cannot stay in it, as on lean6 and lean7 the
+    /// size cap of one whose change only makes sense whole. There the lane writes its own
+    /// size reason (no --lines), which the owner can overturn. rounds, review, and
     /// --lines, are the owner's. The orchestrator may waive recheck once a lane, and accept
     /// (--lines) a size the lane gave its reason for, at any risk tier
     Waive {
@@ -1393,7 +1394,8 @@ pub enum CheckCmd {
 /// The checks the owner may waive
 #[derive(ValueEnum, Clone, Copy, Debug)]
 pub enum WaiveKind {
-    /// The `code_lines` cap, raised to --lines for this lane alone
+    /// The `code_lines` cap, raised to --lines for this lane alone; on lean6 and lean7 only, as
+    /// size blocks nothing on a later pipeline
     Size,
     /// The `review_rounds` cap on fresh reviews, raised to --rounds for this lane alone
     Rounds,

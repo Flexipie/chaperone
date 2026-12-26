@@ -208,7 +208,7 @@ fn session_start_names_the_lane_and_what_is_missing() {
         .unwrap();
     for want in [
         "work 1",
-        "pipeline lean7",
+        "pipeline lean8",
         "smoke_or_no_code",
         "verify --work 1",
     ] {

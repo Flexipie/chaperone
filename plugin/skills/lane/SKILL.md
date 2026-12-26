@@ -26,7 +26,7 @@ lane's status, head, PR and failing gates; `chaperone work handoffs $2` (the new
   Only when they tell you to in this chat: `chaperone merge --work $2 --said "<their words, as typed>"`,
   or answered yes to your question that has that command: with `--asked <event_id>` ("Needs you").
 - `check record` anything but the smoke claim or its skip (step 5). Overturns, disputes and
-  waivers (but step 4's `check waive size`) are the owner's. Once they said yes to one in this
+  waivers are the owner's. Once they said yes to one in this
   chat you run it with `--said`, or to your question that has the command with `--asked` ("Needs you"). Editing `.chaperone/profile.toml` changes
   nothing: checks read the base branch's.
 
@@ -122,11 +122,10 @@ clean. Write no comment the repo's rules do not keep, and cut those you touch. V
 step (step 6) measures the commit and refuses a companion doc the change must update, with the
 fix. `uncounted_files` over 0 never goes ready (a binary an `[assets]` glob of the base profile
 names is `asset_files` instead, and passes). `code_lines` counts added lines, not removed ones
-or test files. Past the limit the review asks what to cut or split, and a `cut:` finding blocks
-like any other. Cut only what the done-when does not need, or split a piece that stands alone
-into its own PR; when the change only makes sense whole, `chaperone check waive size --work $2
---reason "<why>"` (no `--lines`), which the PR body shows. Never get under by compressing code,
-removing checks or dropping behavior.
+or test files. Past the limit the review asks what to cut or split; the PR and the merge page show the
+size, and it blocks nothing (on `lean6` and `lean7` a `cut:` finding blocks like any other). Cut only
+what the done-when does not need, or split a piece that stands alone into its own PR. Never get under
+by compressing code, removing checks or dropping behavior.
 
 ## 5. Smoke, on the commit you will hand off
 
@@ -180,7 +179,7 @@ handoff use it. Store it again, whole, when a fix makes it untrue; the newest st
 runs. Exit 4: another run holds the lane; wait for it, never start a second. Its `stopped`, by
 `check`:
 - `null`: every step passed. Go to 7.
-- On `lean7` tidy stops nothing: the harness commits its comment cuts on your branch itself (the `tidy` row's `commit`),
+- On every pipeline but `lean6` tidy stops nothing: the harness commits its comment cuts on your branch itself (the `tidy` row's `commit`),
   so read `git rev-parse HEAD` again after every verify, and leave no uncommitted edit in a tracked file, or it cuts nothing. To keep a comment it cut wrongly, put it back with the trailer
   `Tidy-kept: <path>:<line> <why>` on that commit.
 - `tidy`, on `lean6` only (before the smoke, and once more after the review): do each of `stopped.items` in one
@@ -201,8 +200,8 @@ runs. Exit 4: another run holds the lane; wait for it, never start a second. Its
   finding holds, fix it, then 5 and verify. Else go to 7, then hand off ready ("nobody judged
   <commit>" in it: say so in the `merge_case`); the PR body lists
   what is still open and the owner judges it at merge.
-- `tests`, `smoke` or `cases`: the `why` names the command and its output, or the cases to
-  show and how. A test or smoke failure: run only that command locally (`chaperone slot run
+- `tests`, `smoke` or `cases` (`lean6` and `lean7` only; later a case no smoke showed goes to the owner):
+  the `why` names the command and its output, or the cases to show and how. A test or smoke failure: run only that command locally (`chaperone slot run
   --`), fix, commit, back to 5; verify runs the tests step once more on the fix.
 - Any other `why` says what to do: do it, or Needs you if only the owner can. Never a commit
   only to get another review.

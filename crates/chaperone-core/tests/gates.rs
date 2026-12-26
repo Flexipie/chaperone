@@ -125,7 +125,7 @@ fn stamp_ok_denies_another_stamp() {
         fact_paths: vec!["pipeline.id".into()],
     };
     for p in pipeline::claimable() {
-        for stamp in ["v21", "lean5", "lean6", "lean7"] {
+        for stamp in ["v21", "lean5", "lean6", "lean7", "lean8"] {
             let passes = stamp == p.id;
             let mut facts = FactBundle::default();
             facts.set("pipeline.id", stamp);
@@ -291,7 +291,7 @@ fn a_daisy_doc_finding_is_not_put_off_on_lean6() {
 
 #[test]
 fn tidy_holds_lean6_only() {
-    for (id, held) in [("lean6", true), ("lean7", false)] {
+    for (id, held) in [("lean6", true), ("lean7", false), ("lean8", false)] {
         let lane = Gated::on(id, "code");
         let diff = json!({"code_lines": 5, "changes_code": true, "uncounted_files": 0});
         lane.run("diff", HEAD, diff);

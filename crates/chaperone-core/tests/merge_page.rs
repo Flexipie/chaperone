@@ -236,6 +236,21 @@ fn a_page_opens_when_what_the_smoke_printed_is_gone() {
 }
 
 #[test]
+fn a_size_past_the_cap_is_a_line_and_at_the_cap_none() {
+    let head = "a".repeat(40);
+    let lane = Lane::new(&head);
+    lane.check("diff", &head, json!({"code_lines": 400}));
+    let sized = |page: &MergePage| {
+        let mut rows = rows(page, "What changes").iter();
+        rows.any(|r| r.text.starts_with("size: "))
+    };
+    assert!(!sized(&lane.page()));
+    lane.check("diff", &head, json!({"code_lines": 401}));
+    let size = "size: 401 code lines added, over the cap of 400";
+    says(&lane.page(), "What changes", Mark::Note, size);
+}
+
+#[test]
 fn comments_and_docs_are_checked_only_as_far_as_the_check_read() {
     let (first, head) = ("a".repeat(40), "b".repeat(40));
     let lane = Lane::new(&head);
