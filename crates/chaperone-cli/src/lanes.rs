@@ -496,14 +496,16 @@ pub fn fill(page: &mut MergePage) {
     }
 }
 
-pub fn open_threads(pr: &str) -> Result<(Vec<String>, Vec<String>), String> {
+/// What people's unresolved threads say and when each was opened, then what the bots' say.
+#[allow(clippy::type_complexity)]
+pub fn open_threads(pr: &str) -> Result<(Vec<(String, Option<String>)>, Vec<String>), String> {
     let (mut after, mut all) = (Value::Null, Vec::new());
     loop {
         let mut repo = read_repo(Some(pr), |n| {
             format!(
                 "pullRequest(number: {n}) {{ state
   reviewThreads(first: 100, after: {after}) {{ totalCount pageInfo {{ endCursor }} nodes {{ isResolved
-    comments(first: 1) {{ nodes {{ author {{ __typename login }} body path diffHunk }} }} }} }} }}"
+    comments(first: 1) {{ nodes {{ author {{ __typename login }} body path diffHunk publishedAt }} }} }} }} }}"
             )
         })?;
         let mut pr = repo["pullRequest"].take();
@@ -536,12 +538,16 @@ fn part(of: &Value) -> Option<String> {
     (read < all as usize).then(|| format!("only the first {read} of {all} were read"))
 }
 
-fn person_thread(thread: &Value) -> Option<String> {
+fn person_thread(thread: &Value) -> Option<(String, Option<String>)> {
     let c = &thread["comments"]["nodes"][0];
     let said = c["body"].as_str().unwrap_or("unknown");
     let who = c["author"]["login"].as_str().unwrap_or("unknown");
     let ours = thread["isResolved"] == false && by_person(c);
-    ours.then(|| format!("{who}: {}", said.lines().next().unwrap_or_default()))
+    let opened = c["publishedAt"].as_str().map(String::from);
+    ours.then(|| {
+        let line = said.lines().next().unwrap_or_default();
+        (format!("{who}: {line}"), opened)
+    })
 }
 
 fn bot_thread(thread: &Value) -> Option<String> {
@@ -688,7 +694,7 @@ fn on_pr(pr: Option<&str>, head: &str) -> (Vec<Point>, Vec<Point>) {
         n => Point::new(Mark::Note, format!("{n} passed")),
     });
     let threads_read = nodes(threads);
-    let open = threads_read.iter().filter_map(person_thread);
+    let open = threads_read.iter().filter_map(person_thread).map(|t| t.0);
     let open = open.chain(threads_read.iter().filter_map(bot_thread));
     let mut people: Vec<_> = open.map(|t| Point::new(Mark::Bad, t)).collect();
     people.extend(part(threads));

@@ -6,16 +6,15 @@ use std::path::Path;
 use chaperone_core::holds::Hold;
 use chaperone_core::ledger::{Actor, Ledger, LedgerError};
 use chaperone_core::merge::prompt_agent;
-use chaperone_core::risk::orchestrates;
 use chaperone_core::work::is_terminal;
 use serde_json::{Value, json};
 
 use crate::checks::refuse;
 use crate::cli::ActorArgs;
 use crate::lanes::herdr_agents;
-use crate::merge::in_agent_session;
 use crate::output::{CliError, ErrorBody, Outcome};
 use crate::plans::session_full;
+use crate::said;
 use crate::work::one;
 
 const GO_ON: &str = "Chaperone (room): the stop for your Claude account is over. Do what you were \
@@ -112,11 +111,8 @@ fn keeps(ledger: &Ledger, h: &Hold) -> Result<bool, CliError> {
 
 pub fn let_go(ledger: &Ledger, work: i64, actor: &ActorArgs) -> Result<Outcome, CliError> {
     let actor = actor.or_owner()?;
-    if in_agent_session() || orchestrates(&actor, None) || !ledger.is_owner(&actor, work)? {
-        return Err(refuse(format!(
-            "only the owner lets a lane go on past its account's limit: they run `chaperone work \
-             go-on {work}` in a terminal of their own"
-        )));
+    if !ledger.is_owner(&actor, work)? {
+        return Err(said::refusal("work go-on"));
     }
     let mut holds = on(ledger)?.into_iter();
     let Some(h) = holds.find(|h| h.work == Some(work)) else {

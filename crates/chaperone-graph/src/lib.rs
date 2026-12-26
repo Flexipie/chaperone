@@ -7,7 +7,7 @@ mod worktree;
 
 pub use entry::glob;
 pub use worktree::{
-    BaseCode, BaseTests, Companion, Deploy, Error, PrRules, REPO_PROFILE, Required, ReviewNotes,
-    RiskRules, Tests, case_catalogue, cleans_up, code_globs, commands_in, declares, pr_rules,
-    profile_text, review_notes,
+    BaseCode, BaseTests, Companion, Deploy, Error, PrRules, REPO_PROFILE, Required, Rerun,
+    ReviewNotes, RiskRules, Tests, case_catalogue, cleans_up, code_globs, commands_in, declares,
+    pr_rules, profile_text, review_notes,
 };

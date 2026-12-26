@@ -163,10 +163,14 @@ pub fn merge(
             if let Some(why) = refused.map_err(read)? {
                 return not(why);
             }
-            if orchestrates(actor, by)
+            let words = ledger.said.borrow().is_some();
+            if (words || orchestrates(actor, by))
                 && let Some(why) = ci_refusal(&cli, repo, n, &oid)?
             {
-                return not(format!("{pr} {why}, with `chaperone merge --work {work}`"));
+                return not(format!(
+                    "{pr} {why}, with `chaperone merge --work {work}` typed in a terminal: \
+                     `--said` passes no CI"
+                ));
             }
             if doc.is_some()
                 && let Some(why) = unread_reviews(ledger, work, handed).map_err(read)?

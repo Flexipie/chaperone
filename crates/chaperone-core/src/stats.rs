@@ -707,7 +707,9 @@ impl Lane {
                 self.rating = text("rating").map(Into::into);
             }
             "attention.recorded" => {
-                if let Some(kind) = text("type").filter(|t| *t != "read") {
+                if let Some(kind) =
+                    text("type").filter(|t| !matches!(*t, "read" | "settled" | "resumed"))
+                {
                     *self.attention.entry(kind.into()).or_default() += 1;
                 }
                 if let Some(round) = p.get("round").and_then(Value::as_i64) {
