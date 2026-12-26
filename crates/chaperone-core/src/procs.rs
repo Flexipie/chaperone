@@ -1,5 +1,6 @@
-//! The processes a lane left running in its worktree (a dev server, a
-//! watcher), stopped when it hands off done or cancelled.
+//! The processes in a lane's worktree: those it left running (a dev server, a
+//! watcher), stopped when it hands off done or cancelled, and those that
+//! keep its builds.
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -10,6 +11,7 @@ use serde::Serialize;
 
 use crate::child;
 use crate::ledger::Ledger;
+use crate::queue::AGENTS;
 
 const LIST_TIMEOUT: Duration = Duration::from_secs(10);
 const LIST_CAP: usize = 4 << 20;
@@ -126,6 +128,36 @@ pub fn stop_left(worktree: &Path) -> std::io::Result<Vec<Stopped>> {
             command: p.command.clone(),
         })
         .collect())
+}
+
+/// A process at work in `worktree`, a real path: any in it but the lane's idle session.
+pub fn busy_in(worktree: &Path) -> std::io::Result<Option<String>> {
+    let mut table = processes()?;
+    cwds(&mut table)?;
+    let mut inside = table
+        .iter()
+        .filter(|p| p.cwd.as_deref().is_some_and(|c| c.starts_with(worktree)));
+    let busy = inside.find(|p| !is_idle(&table, p));
+    Ok(busy.map(|p| p.command.clone()))
+}
+
+/// A shell, an agent or an agent's own helper, each with its terminal. What an agent's tool starts
+/// has no terminal, and a build typed into a shell is none of the three.
+fn is_idle(table: &[Proc], p: &Proc) -> bool {
+    let is = |w: &str, names: &[&str]| {
+        let name = w.rsplit('/').next().unwrap_or(w);
+        names.contains(&name.trim_start_matches('-'))
+    };
+    // It can be a script: `python3 -I /usr/local/bin/claude`.
+    let agent = |p: &Proc| {
+        let mut words = p.command.split(' ').take(3).enumerate();
+        words.any(|(n, w)| (n == 0 || w.starts_with('/')) && is(w, AGENTS))
+    };
+    let first = p.command.split(' ').next().unwrap_or_default();
+    let shell = is(first, &["sh", "bash", "zsh", "fish"]);
+    let up = |p: &&Proc| table.iter().find(|up| up.pid == p.ppid);
+    let mut line = std::iter::successors(Some(p), up).take(table.len());
+    p.tty && (shell || line.any(agent))
 }
 
 fn list(cmd: &mut Command) -> std::io::Result<String> {
@@ -249,5 +281,25 @@ mod tests {
         };
         assert_eq!(picked(13), [20, 21, 22, 23]);
         assert!(picked(99).is_empty());
+    }
+
+    #[test]
+    fn an_idle_session_is_not_at_work_and_a_tool_or_a_typed_build_is() {
+        let run = |pid, ppid, tty, command: &str| Proc {
+            tty,
+            command: command.into(),
+            ..p(pid, ppid, pid, 501, "/x/wt")
+        };
+        let table = [
+            run(1, 0, false, "/sbin/init"),
+            run(2, 1, true, "-bash"),
+            run(3, 2, true, "python3 -I /usr/local/bin/claude --settings x"),
+            run(4, 3, true, "node mcp-server.js"),
+            run(5, 3, false, "/bin/bash -c cargo build"),
+            run(6, 5, false, "cargo build"),
+            run(7, 2, true, "cargo test claude"),
+        ];
+        let idle = table.iter().filter(|p| is_idle(&table, p));
+        assert_eq!(idle.map(|p| p.pid).collect::<Vec<_>>(), [2, 3, 4]);
     }
 }

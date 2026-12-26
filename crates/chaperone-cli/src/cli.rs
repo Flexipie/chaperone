@@ -345,7 +345,9 @@ pub enum Cmd {
     /// One day of every machine in machines.toml on one page, as text: how long
     /// the merged lanes waited, were built, checked and merged, then what cost time or
     /// failed: silent lanes, lanes with many rounds, failed starts, ended orchestrators,
-    /// the extra reviewers, refused and slow commands. Each number is followed by the day
+    /// the extra reviewers, refused and slow commands. First, as it is now, how full each
+    /// machine's disk is (`! NEARLY FULL` over 85 %) and what lanes' worktrees, with
+    /// their own builds, and the harness's check builds take of it. Each number is followed by the day
     /// before's and the median of the seven days before, and `! WORSE` when it is well above
     /// both. The other machines are asked at once, for at most 20 s; one that cannot be read
     /// is named as not read. At most five of each; with `--format json` (or jsonl) all of
@@ -1067,10 +1069,15 @@ pub enum WorkCmd {
     /// holds. Then the agent of each open lane whose branch no longer merges
     /// with its base is told so, once per base commit, with the files.
     /// Then the herdr workspace, worktree and branch of each item done
-    /// after its merge are removed, ignored files too, when the worktree is clean and at the merged
-    /// head, no one is in the workspace and the repo's profile does not have
-    /// `[lanes] cleanup = false`; `inbox` lists those left alone. `queue run` and the open terminal UI do this by themselves, at
-    /// most once in 5 minutes between them
+    /// after its merge, or done or cancelled without a PR, are removed, ignored files too, when the
+    /// worktree is clean and at the merged head (without a PR: at a commit that is on the base or
+    /// on a branch still at origin), no agent works in the workspace, it is not focused in the
+    /// first hour, and the repo's profile does not have
+    /// `[lanes] cleanup = false`; `inbox` lists those left alone. Last, an item that has waited 30
+    /// minutes for a person or a merge gives back its builds (`targets/lane-<id>` beside the
+    /// ledger, and a `target` in its worktree that cargo made and git ignores), but not while a
+    /// check, an agent or another process runs there, nor with `cleanup = false`. `queue run` and
+    /// the open terminal UI do this by themselves, at most once in 5 minutes between them
     #[command(hide = true)]
     SweepMerged {
         #[command(flatten)]

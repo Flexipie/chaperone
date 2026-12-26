@@ -1,3 +1,5 @@
+mod common;
+
 use std::fs;
 use std::path::PathBuf;
 use std::process::Command;
@@ -625,4 +627,48 @@ fn ends_that_are_no_ascending_utc_times_are_refused() {
     }
     let days = s.json(&["--ends", &format!("{one},{two}")])["days"].take();
     assert_eq!(days.as_array().unwrap().len(), 1);
+}
+
+#[test]
+fn the_disk_and_what_lanes_take_of_it_are_shown_as_they_are_now() {
+    let s = Setup::new();
+    let lane = s.lane("08:00");
+    s.handoff(lane, "08:10", "cancelled", false);
+    let wt = s.dir.path().join("wt");
+    fs::create_dir(&wt).unwrap();
+    fs::write(wt.join(".git"), "gitdir: elsewhere").unwrap();
+    fs::create_dir_all(s.dir.path().join("targets/lane-1")).unwrap();
+    let sql = "UPDATE lanes SET worktree_path = ?1";
+    s.db.execute(sql, [wt.to_str().unwrap()]).unwrap();
+    let bin = s.dir.path().join("bin");
+    fs::create_dir(&bin).unwrap();
+    // A build that changes a folder meanwhile makes du fail with its sizes printed.
+    let du = "shift 2; for p; do case $p in */wt) kb=12582912;; *) kb=7340032;; esac; \
+              printf '%s\\t%s\\n' $kb $p; done; exit 1";
+    common::program(bin.join("du"), du);
+    let read = |full: &str| {
+        let df = format!(
+            "printf 'Filesystem 1024-blocks Used Available Capacity Mounted on\\n\
+                          /dev/a 9 9 104857600 {full} /a b\\n/dev/c 9 9 9 12%% /\\n'"
+        );
+        common::program(bin.join("df"), if full.is_empty() { "exit 1" } else { &df });
+        let path = format!("{}:{}", bin.display(), common::path());
+        let args = ["--day", DAY];
+        let run = |cmd: &mut Command| cmd.env("PATH", &path).output().unwrap().stdout;
+        let r: Value =
+            serde_json::from_slice(&run(s.command(&args).args(["--format", "json"]))).unwrap();
+        let page = String::from_utf8(run(&mut s.command(&args))).unwrap();
+        (r["data"]["space"][0].clone(), page)
+    };
+    let (space, page) = read("86%%");
+    let expected = json!({"machine": "local", "full_pct": 86, "free_gb": 100.0, "nearly_full": true,
+        "worktrees_gb": 12.0, "builds_gb": 7.0});
+    assert_eq!(space, expected);
+    let shown = "local: 86 % full, 100 GB free ! NEARLY FULL; lanes' worktrees 12 GB, \
+                 check builds 7 GB\n";
+    assert!(page.contains(shown), "{page}");
+    assert!(!read("85%%").1.contains("NEARLY FULL"));
+    let (space, page) = read("");
+    assert_eq!(space["full_pct"], Value::Null);
+    assert!(page.contains("local: not known how full;"), "{page}");
 }
