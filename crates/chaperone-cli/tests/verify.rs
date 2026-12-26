@@ -3286,6 +3286,22 @@ fn one_verify_takes_the_lanes_smoke_script_to_the_result() {
     assert_eq!(lane.handoff().0, 0);
 }
 
+#[test]
+fn a_missing_smoke_names_the_script_and_the_skip() {
+    let lane = claimed_on(lean("yes", json!([]), json!([])), "");
+    lane.plan("1. do it\n");
+    lane.commit();
+    let out = lane.verify();
+    let why = out["stopped"]["why"].as_str().unwrap();
+    for want in [
+        "verify --smoke <script>",
+        "under 20 changed code lines",
+        "small_change",
+    ] {
+        assert!(why.contains(want), "{want}: {why}");
+    }
+}
+
 /// Where the base profile declares `[smoke]`, verify runs it after diff: a failing one stops
 /// verify before the review; a commit that carries a passing one, or skips from it, runs none.
 #[test]
@@ -3784,6 +3800,11 @@ fn a_wording_finding_holds_the_lane_until_it_has_an_outcome() {
     let nits = out["stopped"]["nits"].as_array().unwrap();
     let titles: Vec<_> = nits.iter().map(|n| n["title"].as_str().unwrap()).collect();
     assert_eq!(titles, ["restates", "old name"]);
+    let why = out["stopped"]["why"].as_str().unwrap();
+    assert!(
+        why.contains("--outcome fixed --commit <sha> --reason"),
+        "{why}"
+    );
 
     let head = commit_lib(&lane, "a\nb2\n");
     let out = smoked(&lane);
@@ -4917,7 +4938,7 @@ fn a_lane_is_woken_once_when_its_ci_cannot_end_green() {
             &[("test", "")],
             json!({"mergeable": "CONFLICTING"}),
             0,
-            &["conflicts with its base"],
+            &["conflicts with its base", "never a rebase", "verify again"],
         ),
         (
             &[("test", "")],
