@@ -1238,6 +1238,42 @@ fn an_orchestrator_merges_up_to_the_repos_tier() {
     assert!(log.is_err(), "{log:?}");
 }
 
+#[test]
+fn a_pause_stops_a_merge_under_way_before_github_is_told() {
+    let lane = Risky::new();
+    lane.base("[risk]\norchestrator = \"medium\"\n");
+    let db = lane.dir.path().join("ledger.db");
+    let ledger = chaperone_core::ledger::Ledger::open(&db).unwrap();
+    let owner = chaperone_core::ledger::Actor {
+        agent: Some("owner".into()),
+        session: Some("cli".into()),
+    };
+    let watch = chaperone_core::queue::Level::Watch;
+    let on = ledger.level_set(&owner, "o/r", watch, "/c", None, false);
+    on.unwrap().unwrap();
+    let started = ledger.orchestrator_start(&owner, "o/r", None, "w");
+    let started = json!(started.unwrap().unwrap());
+    let session = started["payload"]["session"].as_str().unwrap();
+
+    let gh = lane.dir.path().join("bin/gh");
+    let was = std::fs::read_to_string(&gh).unwrap();
+    let pause = format!(
+        "#!/bin/sh\ncase \"$*\" in *reviewThreads*) env -u CHAPERONE_ORCHESTRATOR {BIN:?} --db {db:?} \
+         queue pause --orchestrator o/r --agent owner --session cli >/dev/null;; esac\n"
+    );
+    std::fs::write(&gh, was.replacen("#!/bin/sh\n", &pause, 1)).unwrap();
+    let envs = [
+        ("CHAPERONE_ORCHESTRATOR", "o/r"),
+        ("DAISY_AGENT", "orchestrator"),
+        ("DAISY_SESSION", session),
+    ];
+    let (ok, err) = lane.shell(false, &envs, &MERGE);
+    let said = err["message"].as_str().unwrap_or_default();
+    assert!(!ok && said.contains("the owner paused"), "{err}");
+    let log = std::fs::read_to_string(lane.dir.path().join("gh.log")).unwrap();
+    assert!(!log.contains("pr merge"), "{log}");
+}
+
 /// An orchestrator merges only when every check and workflow run on the PR
 /// head finished and passed: one that did not is named, a run that never
 /// started a job too, none at all is its own refusal, and an answer that is

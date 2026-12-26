@@ -231,6 +231,9 @@ fn write(
             "at {at} is not RFC 3339 UTC with milliseconds"
         ))));
     }
+    if let Some(refused) = orchestrators::brake(tx, actor, &mutation)? {
+        return Ok(Applied::Refused(refused));
+    }
     let applied = match mutation {
         Mutation::Heartbeat { lane_id } => {
             if key.is_some() {
@@ -483,7 +486,10 @@ fn guard(tx: &Transaction, event: &mut Event) -> Checked<()> {
         | OrchestratorDecided => {
             check!(orchestrators::guard(tx, event));
         }
-        OrchestratorPrompted | OrchestratorOutgrown | OrchestratorSummarized => {
+        OrchestratorPrompted
+        | OrchestratorOutgrown
+        | OrchestratorSummarized
+        | OrchestratorPaused => {
             check!(orchestrators::guard(tx, event));
         }
         _ => {

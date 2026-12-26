@@ -321,11 +321,33 @@ pub fn run(
             )?)
         }
         QueueCmd::On { gone } | QueueCmd::Off { gone } => match gone {},
-        QueueCmd::Pause { dry_run, actor } => {
-            one(ledger.queue_switch(&actor.or_owner()?, false, dry(dry_run))??)
+        QueueCmd::Pause {
+            orchestrator,
+            said: _,
+            dry_run,
+            actor,
+        } => {
+            let actor = owner.map_or_else(|| actor.or_owner(), Ok)?;
+            let dry_run = dry(dry_run);
+            match orchestrator {
+                Some(repo) => one(orchestrate::pause(ledger, db, &actor, repo, true, dry_run)?),
+                None => one(ledger.queue_switch(&actor, false, dry_run)??),
+            }
         }
-        QueueCmd::Resume { dry_run, actor } => {
-            one(ledger.queue_switch(&actor.or_owner()?, true, dry(dry_run))??)
+        QueueCmd::Resume {
+            orchestrator,
+            said: _,
+            dry_run,
+            actor,
+        } => {
+            let actor = owner.map_or_else(|| actor.or_owner(), Ok)?;
+            let dry_run = dry(dry_run);
+            match orchestrator {
+                Some(repo) => one(orchestrate::pause(
+                    ledger, db, &actor, repo, false, dry_run,
+                )?),
+                None => one(ledger.queue_switch(&actor, true, dry_run)??),
+            }
         }
         QueueCmd::Direct {
             key,
@@ -399,6 +421,32 @@ fn owners<'a>(ledger: &Ledger, cmd: &'a QueueCmd) -> Result<Option<Owners<'a>>, 
             };
             let ready = ready.map_or(String::new(), |n| format!(" --ready {n}"));
             let what = format!("`queue level {} {repo}{ready}`", level.name());
+            (said, actor.or_owner()?, what)
+        }
+        QueueCmd::Pause {
+            orchestrator: Some(repo),
+            said,
+            actor,
+            ..
+        }
+        | QueueCmd::Resume {
+            orchestrator: Some(repo),
+            said,
+            actor,
+            ..
+        } => {
+            let repo = match said {
+                Some(_) => resolve_repo(repo.clone())?,
+                None => repo.clone(),
+            };
+            let mut all = ledger.orchestrators()?.into_iter();
+            let on = all.find(|o| o.repo.eq_ignore_ascii_case(&repo));
+            since = on.and_then(|o| o.paused_at.or(o.resumed_at));
+            let word = match cmd {
+                QueueCmd::Pause { .. } => "pause",
+                _ => "resume",
+            };
+            let what = format!("`queue {word} --orchestrator {repo}`");
             (said, actor.or_owner()?, what)
         }
         _ => return Ok(None),

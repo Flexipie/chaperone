@@ -421,6 +421,7 @@ the item as it was queued then. The write refuses it from an orchestrator.
 | `orchestrator.prompted` | `hook prompt` | `repo`, `session`: the owner typed into it. When, never what (#578) |
 | `orchestrator.outgrown` | `hook stop`, `hook stop-failure` | `repo`, `session`: a turn ended past `max_context`, and the session stayed for the chat it was in (#578) |
 | `orchestrator.summarized` | `summarize` | `repo`, `session`, `summary` (what it tells the repo's next session of its chat with the owner: at most 4000 characters, several lines) (#578) |
+| `orchestrator.paused` | `queue pause --orchestrator`, `queue resume --orchestrator` | `repo`, `on`: true when the owner paused its orchestrator, false when they let it go on (#589) |
 | `orchestrator.decided` | `decide` | `repo`, `session`, `about` (the id `brief` shows), `why`, `order` (the queued keys put first, or empty), and since #542 `start_after` (the keys a queued item starts after), `merge_before` and `merge_after` (the work ids whose PRs merge after and before the ready lane's); each may be empty |
 
 A repo's level (#548) is these two switches read together: `auto` when its `queue.switched` is on, else `watch` when its
@@ -430,7 +431,7 @@ the way down, so a write cut short is never `auto`.
 The one orchestrator session of each repo (#491, migration 0010, ledger v10). `lane_id` and
 `spec_id` are null. They fold into `orchestrators`; `orchestrator.started` and
 `orchestrator.woken` start its lease of one hour again. The write refuses a start unless
-`replaces` still holds the lease, and every other kind but `orchestrator.switched` from a
+`replaces` still holds the lease, and every other kind but `orchestrator.switched` and `orchestrator.paused` from a
 session that does not. `orchestrator.decided` is keyed `decided:<about>`, so a thing has one
 decision, and reorders `queue_items` within the places the repo's items hold. `start_after` is
 added to the item's `after_json`; the write refuses a key that is neither queued nor on a lane that
@@ -443,6 +444,11 @@ A `max_context` equal to its event's `default_context` was not passed by the own
 `orchestrator.prompted`, `orchestrator.outgrown` and `orchestrator.summarized` fold into nothing. They are keyed
 `<kind>:<session>:<time>` and read by that key. For a summary the time is that of the session's newest `orchestrator.prompted`, or
 nothing, so there is one until the owner types again. An older binary that rebuilds a ledger with them fails, as on any new kind.
+
+`orchestrator.paused` folds into nothing too: it is keyed `orchestrator.paused:<repo, lowercased>:<time>:<on>`, and the newest of a repo counts, whatever its
+level was since. While that is `on`, the write refuses every event and heartbeat of a session that `orchestrator.started` names for the repo, the one with the
+lease or an earlier one, but `orchestrator.prompted`, `orchestrator.outgrown` and `orchestrator.summarized`. It refuses a pause of a repo that is off or
+paused already, and a resume of one that is not paused.
 
 ### Usage
 

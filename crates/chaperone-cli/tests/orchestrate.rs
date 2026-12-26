@@ -2049,3 +2049,138 @@ fn a_repo_on_since_before_gets_the_new_limit_and_a_number_passed_stays() {
     assert!(s.asked(150_001));
     assert!(!s.asked(150_000));
 }
+
+impl Setup {
+    /// As its own session runs a command: with the marker `orchestrate` sets.
+    fn by_itself(&self, who: &str, args: &[&str]) -> Command {
+        let mut cmd = self.command(who, args);
+        cmd.env("CHAPERONE_ORCHESTRATOR", "o/r");
+        cmd
+    }
+
+    fn braked(&self, who: &str, args: &[&str], why: &str) {
+        let events = self.events("%");
+        for mut cmd in [self.command(who, args), self.by_itself(who, args)] {
+            let out = cmd.output().unwrap();
+            let said = String::from_utf8(out.stderr).unwrap();
+            assert!(
+                !out.status.success() && said.contains(why),
+                "{args:?}: {said}"
+            );
+        }
+        assert_eq!(self.events("%"), events, "{args:?}");
+    }
+}
+
+const PAUSE: [&str; 4] = ["queue", "pause", "--orchestrator", "o/r"];
+const RESUME: [&str; 4] = ["queue", "resume", "--orchestrator", "o/r"];
+
+#[test]
+fn a_paused_orchestrator_does_nothing_by_itself_until_it_is_resumed() {
+    let s = Setup::new(3);
+    let a = s.ask("1", "orchestrator", "scope");
+    s.on();
+    let holder = s.holder();
+    let prompts = s.lines("prompts");
+    let paused = s.ok("owner", &PAUSE);
+    assert!(paused["note"].as_str().unwrap().contains("GitHub"));
+
+    let mut b = String::new();
+    s.passes(1, || b = s.ask("2", "orchestrator", "scope"));
+    s.passes(1, || s.blocked("3"));
+    assert_eq!(s.did(), "paused");
+    let by_hand = s.ok("owner", &["orchestrate", "--repo", "o/r"]);
+    assert_eq!(by_hand["did"], "paused");
+    assert_eq!(s.lines("prompts"), prompts);
+
+    s.set("plan.md", "## slice 1: t  (o/r#7)\ndone when: d\n");
+    let plan = s.path("plan.md").display().to_string();
+    let why = "the owner paused o/r's orchestrator";
+    let about = format!("question:{a}");
+    let ask = ["ask", "--work=1", "--to=owner", "--reason=question.scope"];
+    let ask = [&ask[..], &["Cut it?", "--recommend=yes", "--blocks=all"]].concat();
+    for args in [
+        &["answer", &a, "Yes."][..],
+        &["decide", &about, "--why", "w"],
+        &["spec", "create", "--parent", "o/r#7", "--file", &plan],
+        &["queue", "limit", "2"],
+        &["work", "heartbeat", "1"],
+        &ask,
+    ] {
+        s.braked(&holder, args, why);
+    }
+    for args in [&["merge", "--work", "1"][..], &["queue", "run"], &RESUME] {
+        let out = s.by_itself(&holder, args).output().unwrap();
+        let said = String::from_utf8(out.stderr).unwrap();
+        assert!(
+            !out.status.success() && said.contains(why),
+            "{args:?}: {said}"
+        );
+    }
+    s.types("what did you do so far?");
+    s.summarize("Asked: what was done.");
+
+    let inbox = s.inbox();
+    let waits = format!("waiting for it: question {a}, question {b}, stuck work 3: `chaperone");
+    let row = inbox.lines().find(|l| l.starts_with("paused  o/r  "));
+    assert!(row.is_some_and(|r| r.contains(&waits)), "{inbox}");
+    assert!(s.page().contains("the owner paused this orchestrator"));
+
+    s.passes(1, || drop(s.ok("owner", &RESUME)));
+    let told = s.lines("prompts")[prompts.len()..].join("\n");
+    for open in [&about, &format!("question:{b}"), &"stuck:3:".into()] {
+        assert!(told.contains(open.as_str()), "{open}: {told}");
+    }
+    assert!(!s.inbox().contains("paused"));
+    s.ok(&holder, &["answer", &a, "Yes."]);
+    assert_eq!(s.did(), "nothing", "all of it was told once");
+}
+
+#[test]
+fn a_replaced_session_is_paused_too_and_acts_no_more_once_the_repo_is_off() {
+    let s = Setup::new(1);
+    let a = s.ask("1", "orchestrator", "scope");
+    s.on();
+    let old = s.holder();
+    s.unset("status");
+    assert_eq!(s.did(), "started");
+    let new = s.holder();
+    s.ok("owner", &PAUSE);
+    for who in [&old, &new] {
+        s.braked(who, &["queue", "limit", "2"], "the owner paused");
+    }
+    s.passes(1, || drop(s.ok("owner", &RESUME)));
+    s.level(Level::Off);
+    for who in [&old, &new] {
+        for args in [&["answer", &a, "Yes."][..], &["merge", "--work", "1"]] {
+            s.braked(who, args, "o/r is off");
+        }
+    }
+}
+
+#[test]
+fn a_session_busy_in_the_chat_that_resumes_it_is_kept() {
+    let s = Setup::new(1);
+    s.ask("1", "orchestrator", "scope");
+    s.on();
+    let holder = s.holder();
+    s.set("status", "working");
+    s.lease_runs_out();
+    s.ok("owner", &PAUSE);
+    s.passes(1, || drop(s.ok("owner", &RESUME)));
+    assert_eq!(s.did(), "waiting");
+    assert_eq!(s.holder(), holder);
+}
+
+#[test]
+fn only_a_repo_that_is_on_is_paused_and_only_once() {
+    let s = Setup::new(0);
+    assert!(s.refused("owner", &PAUSE).contains("o/r is off"));
+    s.level(Level::Watch);
+    assert!(s.refused("owner", &RESUME).contains("is not paused"));
+    s.ok("owner", &[&PAUSE[..], &["--dry-run"]].concat());
+    s.ok("owner", &["queue", "pause", "--orchestrator", "O/R"]);
+    assert!(s.refused("owner", &PAUSE).contains("is paused already"));
+    assert_eq!(s.events("orchestrator.paused"), 1);
+    assert_eq!(s.ok("owner", &["queue", "next"])["paused"], false);
+}

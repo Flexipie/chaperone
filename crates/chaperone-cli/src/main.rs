@@ -78,6 +78,21 @@ fn finish(result: Result<Outcome, CliError>, meta: &Meta, format: Format) -> ! {
     std::process::exit(code);
 }
 
+fn braked(cmd: &Cmd, db: &Path) -> Result<(), CliError> {
+    let passes = matches!(cmd, Cmd::Hook { .. } | Cmd::Summarize { .. });
+    let said = || std::env::args().any(|a| a == "--said" || a.starts_with("--said="));
+    if passes || cmd.write_name().is_none() || !merge::in_agent_session() || said() {
+        return Ok(());
+    }
+    let Ok(ledger) = Ledger::open_read_only(db) else {
+        return Ok(());
+    };
+    let who = cli::ActorArgs::default().resolve();
+    ledger
+        .orchestrator_brake(&who)?
+        .map_or(Ok(()), |r| Err(r.into()))
+}
+
 /// `text`: no `--format` was given, so a command with a text page prints it.
 fn run(cli: Cli, text: bool, meta: &mut Meta) -> Result<Outcome, CliError> {
     let read_only = std::env::var_os("DAISY_CLI_READONLY").is_some_and(|v| v == "1");
@@ -91,6 +106,9 @@ fn run(cli: Cli, text: bool, meta: &mut Meta) -> Result<Outcome, CliError> {
         Some(path) => path,
         None => default_db()?,
     };
+    if let Some(cmd) = &cli.cmd {
+        braked(cmd, &path)?;
+    }
     let Some(cmd) = cli.cmd else {
         if !(std::io::stdin().is_terminal() && std::io::stdout().is_terminal()) {
             let why = "a command is required: the UI opens only in a terminal";

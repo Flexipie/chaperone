@@ -34,3 +34,36 @@ fn one_start_wins_and_the_log_rebuilds_the_rest() {
     assert_eq!(row.told, told);
     assert_consistent(&path);
 }
+
+#[test]
+fn a_pause_holds_over_a_rebuild_until_the_newest_word_is_resume() {
+    let (_dir, path, ledger) = common::ledger();
+    let owner = actor("owner");
+    let on = ledger.level_set(&owner, "o/r", Level::Watch, "/c", None, false);
+    on.unwrap().unwrap();
+    let start = ledger.orchestrator_start(&owner, "o/r", None, "w").unwrap();
+    let mut orchestrator = actor("orchestrator");
+    let session = &start.unwrap().payload.rest["session"];
+    orchestrator.session = session.as_str().map(String::from);
+    let limit = |who| ledger.queue_limit(who, None, 2, false).unwrap().map(drop);
+    let pause = |on| ledger.orchestrator_pause(&owner, "O/r", on, false).unwrap();
+
+    limit(&orchestrator).unwrap();
+    pause(true).unwrap();
+    ledger.rebuild().unwrap();
+    assert!(matches!(
+        limit(&orchestrator),
+        Err(Refusal::Conflict { .. })
+    ));
+    limit(&owner).unwrap();
+    ledger
+        .orchestrator_prompted(&orchestrator, "o/r")
+        .unwrap()
+        .unwrap();
+    assert!(pause(true).is_err());
+    pause(false).unwrap();
+    limit(&orchestrator).unwrap();
+    let row = ledger.orchestrators().unwrap().remove(0);
+    assert!(row.paused_at.is_none() && row.resumed_at.is_some());
+    assert_consistent(&path);
+}

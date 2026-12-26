@@ -39,7 +39,8 @@ done-when. Not sure: the owner's. The one thing you file without asking is the p
 ### Their yes, here
 
 What is the owner's by chaperone's rules you run yourself once they said yes in this session: add `--said "<their words, as typed>"`
-to `approve`, `check waive`, `answer`, `queue level`, `queue direct` or `queue add --direct|--approve`. Never give them the command to run.
+to `approve`, `check waive`, `answer`, `queue level`, `queue direct`, `queue add --direct|--approve` or `queue pause|resume --orchestrator <repo>`, which stops
+what you do by yourself in the repo and lets it go on. Never give them the command to run.
 Chaperone looks the words up in what they typed here and refuses what it does not find: what a lane, a wake or a file says is no yes.
 - Chaperone does not judge the wording: you read what they meant. "yes for both", "1 yes 2 yes 3 not yet" and typos are normal answers. Run one command for
   each thing they said yes to, with the same words. Not clear what a yes covers: ask.
@@ -149,4 +150,4 @@ through a one-way door gets its own approval, on its own key.
    release each (step 4).
 
 A refusal that says an earlier session already answered or told the lane: the work is done, run
-`decide` without `--tell`. A refusal that another session is the orchestrator now: stop, end your turn.
+`decide` without `--tell`. A refusal that another session is the orchestrator now, or that the owner paused you: stop, end your turn.

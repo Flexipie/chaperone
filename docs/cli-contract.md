@@ -83,6 +83,7 @@ What each of its actions is as a command (#510):
 | move, remove | `queue [--machine <name>] move`, `remove` |
 | pause, lanes at once | `queue [--machine <name>] pause`, `resume`, `limit` |
 | `s`, what a repo does by itself | `queue [--machine <name>] level off\|watch\|auto <repo>` (#548), over the repos with a level, a limit, a lane or a queued item |
+| `p` in that dialog, pause or resume the repo's orchestrator (#589) | `queue [--machine <name>] pause --orchestrator <repo>`, `resume --orchestrator <repo>` |
 | merges GitHub made | `work sweep-merged` |
 
 Another machine's rows (Machines, below) are its last reading, with its age, and are read again every
@@ -257,7 +258,7 @@ Every write except `migrate`, `hook` and `draft` also takes `--agent` and `--ses
 | `queue direct` | `<key> [--said <words>]` | write |
 | `queue limit` | `<lanes> [--repo]` | write |
 | `queue level` | `off\|watch\|auto <owner/name or checkout> [--ready <PRs>] [--said <words>]` | write, starts `wake-orchestrator`; at `off` calls herdr |
-| `queue pause`, `queue resume` | | write |
+| `queue pause`, `queue resume` | `[--orchestrator <owner/name or checkout> [--said <words>]]` | write; `resume --orchestrator` starts `wake-orchestrator` |
 | `queue run` | | write, calls spawn and herdr |
 | `issues` | `[<search>] --repo <owner/name or checkout> [--limit]` | read, no cursor; calls gh or daisy-cli |
 | `draft` | `--repo <owner/name or checkout> "<text>" \| --file <path> [--start]` | write to herdr, and to the ledger only with `--start` |
@@ -497,11 +498,18 @@ ledger alone can start again.
   a check of its own. When the agent went is not known, so no busy session is replaced over it.
   `inbox` lists it as `stopped` too, decided or not, where it reads herdr. An agent started again by hand moves no heartbeat: when it is gone again
   under the same lease, no new item comes until the lease ends, unless `work heartbeat` ran in between.
+- **Paused by the owner (#589).** `queue pause --orchestrator <repo>` stops what the repo's orchestrator does by itself, at once and until `queue resume
+  --orchestrator <repo>`, also over a replaced session and a change of level. No pass wakes or starts its session (`did` is `paused`), and each command that writes is
+  a `conflict` (exit 4) that says so in a session `orchestrate` started for the repo, whatever machine it is for: a merge under way too, up to the moment GitHub is
+  told. Reads go on, and so do the chat with the owner, `summarize` and a command with `--said` (`approve`, below). `draft --start` still opens a session, for the owner's own text. The
+  repo's lanes go on, and items released before still start: `queue pause` or `queue level` stops those. It prints the event with a `note`: a merge already handed to
+  GitHub cannot be called back. `inbox` lists what waits (`paused`, "Looked after"), and `brief` says it under its limits. After a
+  resume the session is told all that is still open, also what it was told before the pause, and the hour after which a busy session is replaced counts from then.
 - **The session.** `orchestrate --repo <repo>` makes one pass over a repo at `watch` or `auto`,
   after waiting up to two minutes for another pass to end;
   `queue run` makes the same pass over every such repo, before it starts lanes, and
   prints it as `orchestrators` (a list, or `{error, code}` when herdr cannot be read, which replaces no
-  session). A pass prints `{repo, did, why}`: `started`, `woken`, `waiting`, `nothing`, `idle` or
+  session). A pass prints `{repo, did, why}`: `started`, `woken`, `waiting`, `nothing`, `idle`, `paused` or
   `failed`. A session is a tab `orchestrator` in the herdr workspace of the repo's main checkout
   (#512), which is opened when it is not and never takes the focus, with agent `orchestrator` and a
   session id of its own. Its pane has the label `orchestrator <repo>`, by which it is found again:
@@ -588,6 +596,7 @@ at `off`; `inbox` asks herdr once, and only where a repo is on. `woken_at` is it
 (`brief`'s). `timer_ran_at` and `timer_error` are the last `queue run`'s (`<ledger>.run`, Timer above), the error also when it could not wake this repo's orchestrator, but not when another run at the same moment held it up: both null before the first, only the error when the record cannot be read.
 `why` says all of it as text. The row is `not looked after` at `off`, which is the owner's choice and asks for nothing, or when the repo has one of these `queue` rows, the first that holds, else `looked after`:
 
+- `paused`: the owner paused its orchestrator. `why` has when, and what waits for it.
 - `restarting`: its orchestrator was started three times in an hour.
 - `no orchestrator`: items queued at `auto`, and no session was woken.
 - `not woken`, `chaperone timer install`: the repo is at `watch` or `auto` and has an open lane, an item to start or something to judge, and the timer never ran or not for an hour.
@@ -1672,7 +1681,7 @@ Without `--said` it is refused with `DAISY_AGENT`, `DAISY_SESSION`, `CHAPERONE_W
 terminal on its input (a machine asked over ssh goes by the check where it was typed).
 
 **The owner's yes in chat (`--said "<words>"`, #577, [ADR 0577](decisions/0577-the-owners-yes-in-chat.md)).** `approve`, `check waive`, `answer`, `queue level`,
-`queue direct` and `queue add --direct|--approve` take the owner's words as they typed them in this agent session. Found and
+`queue direct`, `queue add --direct|--approve` and `queue pause|resume --orchestrator` take the owner's words as they typed them in this agent session. Found and
 accepted, the command runs as `owner`, session `cli`, with every other check as it is, and each event it writes has them as `said` (events.md). Else it is
 `invalid_input`, says why, and nothing is written.
 - They are looked up, as whole words, in the transcript of `CLAUDE_CODE_SESSION_ID` (under `CLAUDE_CONFIG_DIR`, else `~/.claude`), in the newest message a
@@ -1681,13 +1690,13 @@ accepted, the command runs as `owner`, session `cli`, with every other check as 
   or no log that reaches back to the message, chaperone cannot tell and refuses; outside herdr, only a session chaperone started needs the log.
 - What the message means is the agent's to read: chaperone does not judge the wording.
 - The message is newer than what it approves: the first handoff of the merge's commit, the question, the lane of a waiver and the last waiver of the same check on it (at any limit), the queued item
-  of `queue direct`. `queue level` and `queue add` approve nothing that was there before, so any message of the session may do. One typed while the
+  of `queue direct`, the last pause or resume of the orchestrator. `queue level` and `queue add` approve nothing that was there before, so any message of the session may do. One typed while the
   agent worked has the time it was typed; when the transcript leaves that unsure, it is refused.
 - One message may approve several things. The same `approve` or `answer` again replays, as without `--said`.
 - An answer to a `question.one_way` takes a second message, typed after the agent wrote again.
 - With `--machine`, or an id on another machine, it is refused: that machine cannot read this chat.
 
-Without `--said`, the three queue commands are refused in a session with `CHAPERONE_WORK` or `CHAPERONE_ORCHESTRATOR` set and to agent `orchestrator`,
+Without `--said`, those queue commands are refused in a session with `CHAPERONE_WORK` or `CHAPERONE_ORCHESTRATOR` set and to agent `orchestrator`,
 also for another machine, and `answer --by owner` to agent `orchestrator`.
 
 In a session with `CHAPERONE_ORCHESTRATOR` set, `merge` is the orchestrator's whatever `--agent`, `--session` or `--by`

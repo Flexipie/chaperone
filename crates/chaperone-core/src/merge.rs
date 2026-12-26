@@ -177,6 +177,9 @@ pub fn merge(
                 return not(why);
             }
             let queue = merge_queue(&cli, repo, n)?;
+            if let Some(paused) = ledger.orchestrator_brake(actor).map_err(read)? {
+                return not(paused.to_string());
+            }
             let merge = match &queue {
                 Some(Queue { joined: true, .. }) => Ok(()),
                 Some(Queue { id, .. }) => enqueue(&cli, id, &oid),
