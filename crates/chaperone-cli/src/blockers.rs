@@ -1,5 +1,4 @@
-//! What GitHub says of the issues queued items wait for and no machine has a lane of (#613). Only
-//! `queue run` asks; the answers stay beside the ledger for every other reader.
+//! What GitHub says of issues queued items wait for and no lane covers (#613); only `queue run` asks.
 
 use std::collections::BTreeMap;
 use std::ffi::OsStr;
@@ -21,16 +20,14 @@ use crate::output::CliError;
 const FILE: &str = ".github";
 const TIMEOUT: Duration = Duration::from_secs(20);
 const AT_ONCE: usize = 8;
-/// An open issue is not asked about again sooner.
 const ASK_EVERY: u64 = 15 * 60;
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 struct Issue {
-    /// When GitHub last answered, in seconds since the epoch.
+    /// Seconds since the epoch.
     at: Option<u64>,
     completed: bool,
     is: String,
-    /// The first failed read since that answer, and why the last one failed.
     failed: Option<(u64, String)>,
 }
 
@@ -56,7 +53,7 @@ impl Issue {
     }
 }
 
-/// A file that is not there or cannot be read is no answer: its keys hold and are asked again.
+/// An unreadable or missing file is no answer, so its waits hold.
 fn stored(db: &Path) -> Issues {
     let text = std::fs::read(beside(db, FILE)).unwrap_or_default();
     serde_json::from_slice(&text).unwrap_or_default()
@@ -68,8 +65,6 @@ pub fn kept(db: &Path) -> BTreeMap<String, Option<String>> {
     issues.map(|(key, i)| (key, i.holds(now))).collect()
 }
 
-/// Asks about each key that is due and forgets those nobody waits for. Returns why the answers
-/// were not kept.
 pub fn ask(ledger: &Ledger, db: &Path, held: &Elsewhere) -> Result<Option<String>, CliError> {
     let items = ledger.queue()?.items;
     let keys = items.iter().flat_map(|i| i.firm_waits());
@@ -117,7 +112,6 @@ pub fn ask(ledger: &Ledger, db: &Path, held: &Elsewhere) -> Result<Option<String
         .map(|e| format!("what GitHub said was not kept: {}: {e}", path.display())))
 }
 
-/// Whether the work is done, and what GitHub says it is.
 fn read(key: &str) -> Result<(bool, String), String> {
     let path = format!("repos/{}", key.replacen('#', "/issues/", 1));
     let out = child::cli("gh", OsStr::new("gh"), &["api", &path], TIMEOUT, "");

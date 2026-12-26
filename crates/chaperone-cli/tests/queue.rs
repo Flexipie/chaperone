@@ -931,14 +931,12 @@ fn a_planned_issue_starts_under_its_heading_and_is_told_to_lack_its_text() {
     assert!(log.ends_with(args), "{log}");
 }
 
-/// Seconds since the epoch, `mins` ago.
 fn ago(mins: u64) -> u64 {
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
     now.unwrap().as_secs() - mins * 60
 }
 
 impl Machine {
-    /// A `gh` that logs its calls and answers `body`; None fails.
     fn gh(&self, body: Option<Value>) {
         let answer = match body {
             Some(body) => format!("echo '{body}'"),
@@ -950,7 +948,6 @@ impl Machine {
         std::fs::set_permissions(self.path("bin/gh"), mode).unwrap();
     }
 
-    /// What `gh api` was asked since the last call of this.
     fn asked(&self) -> String {
         let log = std::fs::read_to_string(self.path("log.gh")).unwrap_or_default();
         let _ = std::fs::remove_file(self.path("log.gh"));

@@ -1102,11 +1102,9 @@ pub(crate) fn way_back(conn: &Connection, item: &WorkItem) -> Result<String, Led
 enum Seen {
     Cleared,
     Holds(String),
-    /// Why, as far as this ledger knows.
     Nowhere(String),
 }
 
-/// The command that drops `item`'s wait for `after`, on the machine `on`.
 pub fn unafter(item: &str, after: &str, on: Option<&str>) -> String {
     let on = on.map_or(String::new(), |m| format!(" --machine {m}"));
     format!("to drop the wait: `chaperone queue{on} remove {item} --after {after}`")

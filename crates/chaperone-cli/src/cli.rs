@@ -1553,8 +1553,9 @@ pub enum QueueCmd {
         /// A name to group items by, one line
         #[arg(long)]
         label: Option<String>,
-        /// Wait until this key's work item is merged or done (repeat the flag
-        /// for more)
+        /// Wait until this key's work item is merged or done, or, for a GitHub key
+        /// with no lane anywhere, until GitHub calls it completed or merged (repeat
+        /// the flag for more)
         #[arg(long, value_name = "KEY")]
         after: Vec<String>,
         /// The issue's title, for a tracker key this machine's daisy app cannot read

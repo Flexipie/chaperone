@@ -522,7 +522,6 @@ fn say_level(added: &mut Value, on: Option<&str>) {
     added["will_not_start"] = json!(level.and_then(|l| l.holds(repo, on)));
 }
 
-/// The machine that took the item says which waits it has no lane for.
 fn say_unseen(added: &mut Value, on: Option<&str>) {
     let item = added["payload"]["key"].as_str().unwrap_or_default();
     let here = on.unwrap_or("this machine");
