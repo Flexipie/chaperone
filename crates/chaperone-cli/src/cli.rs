@@ -1590,7 +1590,8 @@ pub enum QueueCmd {
     /// time is a conflict (exit 4). A start that fails is tried once more, by
     /// the next run. First it records the merges GitHub made, as `work
     /// sweep-merged` does, unless that ran by itself in the last 5 minutes,
-    /// then does what `orchestrate` does for each repo at `watch` or `auto`
+    /// prompts each lane that went quiet (idle, nothing recorded for 30
+    /// minutes) once, then does what `orchestrate` does for each repo at `watch` or `auto`
     Run {
         #[command(flatten)]
         actor: ActorArgs,
