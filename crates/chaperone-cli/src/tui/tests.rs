@@ -2482,3 +2482,12 @@ fn a_quiet_lane_never_reads_as_in_review() {
     assert!(shown.contains("quiet for 45m"), "{shown}");
     assert!(!shown.contains("review"), "{shown}");
 }
+
+#[test]
+fn the_queue_shows_the_title_an_item_was_queued_with() {
+    let mut row = queued("CORE-7", None);
+    row["title"] = json!("seats");
+    let mut app = queue(vec![row], 1);
+    let shown = screen(&mut app, 120, 24).join("");
+    assert!(shown.contains("seats"), "{shown}");
+}

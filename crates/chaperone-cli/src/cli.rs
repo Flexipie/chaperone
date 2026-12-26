@@ -1543,6 +1543,13 @@ pub enum QueueCmd {
         /// for more)
         #[arg(long, value_name = "KEY")]
         after: Vec<String>,
+        /// The issue's title, for a tracker key this machine's daisy app cannot read
+        #[arg(long, value_name = "TEXT", conflicts_with = "source_text_stdin")]
+        title: Option<String>,
+        /// Read the issue's title and text from stdin, as JSON {"title", "body"}: its
+        /// lane starts and its reviewers read it on a machine without daisy
+        #[arg(long)]
+        source_text_stdin: bool,
         /// The CLI that runs the lane, not you: see --actor-agent
         #[arg(long, value_parser = PossibleValuesParser::new(AGENTS))]
         agent: Option<String>,

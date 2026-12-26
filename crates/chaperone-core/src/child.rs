@@ -43,6 +43,16 @@ pub fn run(cmd: &mut Command, deadline: Instant, cap: usize) -> Result<Done, Fai
     start(cmd, None, false, &|| deadline, Keep::Head(cap), None)
 }
 
+/// A child that fails before it has read all of it is [`Done`], with its own error.
+pub fn run_fed(
+    cmd: &mut Command,
+    input: Option<&[u8]>,
+    deadline: Instant,
+    cap: usize,
+) -> Result<Done, Failed> {
+    start(cmd, input, false, &|| deadline, Keep::Head(cap), None)
+}
+
 /// [`run`] for an agent session, with `input` written to the child's
 /// stdin, which is then closed: a prompt too long for an argument. A
 /// child that exits before it has read all of it is a [`Failed::Wait`],
@@ -304,6 +314,7 @@ fn start(
         let left = deadline().saturating_duration_since(Instant::now());
         match written.recv_timeout(left) {
             Ok(Ok(())) => {}
+            Ok(Err(_)) if !group && !status.success() => {}
             Ok(Err(e)) => {
                 let _ = err.ended(left) & out.ended(left);
                 let (err, out) = (err.take().0, out.take().0);

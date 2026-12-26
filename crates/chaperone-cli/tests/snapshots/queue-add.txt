@@ -12,6 +12,8 @@ Options:
       --format <FORMAT>            Output format: json is one {ok, data, meta} object; jsonl is one item per line followed by a trailer that is the only line with an `ok` key [default: json] [possible values: json, jsonl]
       --label <LABEL>              A name to group items by, one line
       --after <KEY>                Wait until this key's work item is merged or done (repeat the flag for more)
+      --title <TEXT>               The issue's title, for a tracker key this machine's daisy app cannot read
+      --source-text-stdin          Read the issue's title and text from stdin, as JSON {"title", "body"}: its lane starts and its reviewers read it on a machine without daisy
       --agent <AGENT>              The CLI that runs the lane, not you: see --actor-agent [possible values: claude, codex, cursor]
       --direct                     Straight to a lane: the repo's orchestrator plans nothing first
       --approve                    Start it only once you approved the orchestrator's plan

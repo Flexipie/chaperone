@@ -1552,8 +1552,18 @@ impl App {
         found
     }
 
-    /// The title of a queued issue, once its repo's issues are read.
     pub fn title(&self, key: &str) -> &str {
+        let queued = || self.data.iter().flat_map(|d| &d.queue);
+        match self.read_title(key) {
+            "" => (queued().filter(|i| issues::same(i, key)))
+                .map(|i| str(i, "title"))
+                .find(|t| !t.is_empty())
+                .unwrap_or_default(),
+            read => read,
+        }
+    }
+
+    fn read_title(&self, key: &str) -> &str {
         let all = self
             .issues
             .values()
@@ -1705,7 +1715,7 @@ impl App {
                 let key = str(i, "key");
                 let repo = key.split_once('#').map_or(str(i, "repo"), |k| k.0);
                 let asks = self.tab == Tab::Queue || news(repo, i);
-                self.issues_due(repo, asks && self.title(key).is_empty())
+                self.issues_due(repo, asks && self.read_title(key).is_empty())
             }));
         }
         if self.tab == Tab::Queue || matches!(self.dialog, Some(Dialog::New(_))) {

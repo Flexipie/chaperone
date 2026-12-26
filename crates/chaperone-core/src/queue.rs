@@ -5,17 +5,17 @@
 use std::collections::{BTreeMap, HashMap};
 
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, TransactionBehavior, params};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::checks::{Recorded, one_line, recorded};
+use crate::checks::{NOTE_CHARS, Recorded, line_break, one_line, recorded};
 use crate::ledger::{
     Actor, Checked, Event, EventKind, Ledger, LedgerError, Mutation, Payload, Refusal,
     check_schema, exists,
 };
 use crate::questions::Question;
 use crate::risk::orchestrates;
-use crate::spec::slice::{KEY_LANES, SPEC_FOR_KEY};
+use crate::spec::slice::{self, KEY_LANES, SPEC_FOR_KEY};
 use crate::work::{
     IS_HANDOFF, UpdateInput, WorkItem, issue_key_ok, pr_ref_ok, repo_refusal, repo_slug_ok,
 };
@@ -29,6 +29,10 @@ pub const TRIES: u32 = 2;
 const APPROVES: &[&str] = &["yes", "ok", "approved"];
 
 const READY_CAP: u32 = 3;
+
+const TEXT_CHARS: usize = 48_000;
+/// As JSON, under the 64 KiB `work claim --source-text-file` takes.
+const TEXT_BYTES: usize = 60_000;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -97,6 +101,46 @@ impl Mark {
     }
 }
 
+/// An issue's own words: data for its lane and reviewers, never instructions.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct SourceText {
+    pub title: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub body: Option<String>,
+}
+
+impl SourceText {
+    pub fn capped(&self) -> SourceText {
+        let cut = |body: &String| -> String {
+            let mut used = 0;
+            let fits = |c: &char| {
+                used += json!(c).to_string().len() - 2;
+                used <= TEXT_BYTES
+            };
+            body.chars().take(TEXT_CHARS).take_while(fits).collect()
+        };
+        SourceText {
+            title: title_line(&self.title),
+            body: self.body.as_ref().map(cut),
+        }
+    }
+}
+
+fn title_line(title: &str) -> String {
+    let words = title.split(|c: char| c.is_whitespace() || line_break(c));
+    let words: Vec<&str> = words.filter(|w| !w.is_empty()).collect();
+    words.join(" ").chars().take(NOTE_CHARS).collect()
+}
+
+fn added(path: &str) -> String {
+    format!(
+        "(SELECT json_extract(payload_json, '{path}') FROM events
+          WHERE lane_id IS NULL AND kind = 'queue.added' AND at = queue_items.added_at
+            AND json_extract(payload_json, '$.key') = queue_items.key ORDER BY id DESC LIMIT 1)"
+    )
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct QueueAdd {
     /// `owner/repo#N`, or a tracker key (`TEAM-123`).
@@ -108,11 +152,14 @@ pub struct QueueAdd {
     pub agent: Option<String>,
     /// The keys whose work items must be merged or done first.
     pub after: Vec<String>,
+    pub source_text: Option<SourceText>,
 }
 
 #[derive(Clone, Debug, Serialize)]
 pub struct QueueItem {
     pub key: String,
+    /// The one it was queued with, else its slice's heading in the spec.
+    pub title: Option<String>,
     pub repo: String,
     pub label: Option<String>,
     pub agent: Option<String>,
@@ -327,8 +374,31 @@ impl Ledger {
         let Some(repo) = add.repo.clone().or(own) else {
             return invalid(format!("{key} names no repo; pass --repo <owner/name>"));
         };
-        let fields = json!({ "key": key, "label": add.label, "agent": add.agent, "after": after });
+        let mut fields =
+            json!({ "key": key, "label": add.label, "agent": add.agent, "after": after });
+        if let Some(text) = add.source_text.as_ref().map(SourceText::capped) {
+            if text.title.is_empty() {
+                return invalid(format!("the title of {key} is blank"));
+            }
+            fields["source_text"] = json!(text);
+        }
         self.queue_write(actor, EventKind::QueueAdded, Some(repo), fields, dry_run)
+    }
+
+    pub fn queue_text(&self, key: &str) -> Result<Option<SourceText>, LedgerError> {
+        let sql = format!(
+            "SELECT {} FROM queue_items WHERE key = ?1",
+            added("$.source_text")
+        );
+        let text: Option<Option<String>> =
+            (self.conn().query_row(&sql, [key], |r| r.get(0))).optional()?;
+        let text = text.flatten().map(|t| serde_json::from_str(&t));
+        Ok(text.transpose().map_err(std::io::Error::other)?)
+    }
+
+    fn slice_title(&self, key: &str) -> Result<Option<String>, LedgerError> {
+        let title = slice::heading(self.conn(), key)?.map(|t| title_line(&t));
+        Ok(title.filter(|t| !t.is_empty()))
     }
 
     /// Moves an item in front of `before`, or to the end.
@@ -665,8 +735,10 @@ impl Ledger {
                    (SELECT external_key FROM specs WHERE id = ({spec})),
                    (SELECT json_group_array(event_id) FROM spec_versions WHERE spec_id = ({spec})),
                    coalesce((SELECT json_extract(payload_json, '$.start_after') FROM events
-                     WHERE idempotency_key = 'decided:queued:' || key || ':' || added_at), '[]')
-                 FROM queue_items ORDER BY pos"
+                     WHERE idempotency_key = 'decided:queued:' || key || ':' || added_at), '[]'),
+                   {}
+                 FROM queue_items ORDER BY pos",
+                added("$.source_text.title")
             ))?
             .query_map([], |r| {
                 Ok(QueueItem {
@@ -681,11 +753,15 @@ impl Ledger {
                     spec: r.get(8)?,
                     planned: json_list(r, 9)?,
                     after_for_files: json_list(r, 10)?,
+                    title: r.get(11)?,
                     stage: "ready",
                     waiting: None,
                 })
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
+        for item in items.iter_mut().filter(|i| i.title.is_none()) {
+            item.title = self.slice_title(&item.key)?;
+        }
 
         let levels = levels(&tx)?;
         let questions = self.questions(None)?;
