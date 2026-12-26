@@ -166,8 +166,6 @@ struct Lane {
 }
 
 impl Lane {
-    /// A lane's linked worktree `wt` of `main`, whose base profile is `profile`,
-    /// and a user with a server, two plugins and three skills of their own.
     fn new(profile: &str) -> Lane {
         let lane = Lane {
             dir: tempfile::tempdir().unwrap(),
@@ -258,7 +256,6 @@ impl Lane {
         Some(serde_json::from_slice(&text).unwrap())
     }
 
-    /// A claim that succeeds and says `why` it wrote no settings.
     fn warns(&self, dir: &str, why: &str) {
         let out = self.claim(dir);
         assert_eq!(out["status"], "claimed");

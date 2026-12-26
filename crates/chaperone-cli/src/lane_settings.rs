@@ -1,5 +1,4 @@
-//! `.claude/settings.local.json` in a lane's worktree: it switches off the
-//! user's own tool servers, plugins and skills for the lane's Claude sessions.
+//! Switches off the user's own tool servers, plugins and skills for a lane's Claude sessions.
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -17,8 +16,6 @@ const TIMEOUT: Duration = Duration::from_secs(5);
 /// The marketplace name Claude Code gives the claude.ai account's plugins.
 const SYNCED: &str = "@synced";
 
-/// Writes the file for the lane in `wt`, keeping every key it has. An error is
-/// why the lane's session starts with all the user has.
 pub fn write(db: &Path, wt: &Path) -> Result<(), String> {
     settle(db, wt)
         .map_err(|why| format!("{FILE} not written, so the lane loads all your tools: {why}"))
@@ -78,8 +75,6 @@ fn settle(db: &Path, wt: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// The settings that leave a session Chaperone's plugin, what the repo at
-/// `root` ships and what `keep` names.
 fn lean(root: &Path, keep: &ClaudeTools, dirs: &[PathBuf]) -> Result<Map<String, Value>, String> {
     let repo = object(&root.join(".claude/settings.json"))?;
     let servers = object(&root.join(".mcp.json"))?;
@@ -135,7 +130,6 @@ fn lean(root: &Path, keep: &ClaudeTools, dirs: &[PathBuf]) -> Result<Map<String,
     Ok(lean)
 }
 
-/// Adds what `from` has and `into` does not, one level into objects.
 fn fill(into: &mut Map<String, Value>, from: Map<String, Value>) {
     for (key, new) in from {
         match (into.get_mut(&key), new) {
@@ -160,7 +154,6 @@ fn enabled(settings: &Map<String, Value>) -> impl Iterator<Item = &String> {
         .map(|(n, _)| n)
 }
 
-/// The JSON object in `file`, empty when there is no file.
 fn object(file: &Path) -> Result<Map<String, Value>, String> {
     let bad = |e: String| format!("{}: {e}", file.display());
     match std::fs::read(file) {
@@ -170,7 +163,6 @@ fn object(file: &Path) -> Result<Map<String, Value>, String> {
     }
 }
 
-/// The names of the folders in `dir` but hidden ones, none when it is not there.
 fn folders(dir: &Path) -> Result<Vec<String>, String> {
     let bad = |e: std::io::Error| format!("{}: {e}", dir.display());
     let entries = match std::fs::read_dir(dir) {

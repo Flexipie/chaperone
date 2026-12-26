@@ -159,8 +159,7 @@ pub fn cleans_up(bin: &Path, dir: &Path, deadline: Instant) -> Result<bool, Erro
     }
 }
 
-/// `[claude]` of a base branch's profile: what a lane's Claude session keeps
-/// of the user's own set-up. By default nothing.
+/// What a lane's Claude session keeps of the user's own set-up.
 #[derive(Debug, Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct ClaudeTools {
@@ -168,12 +167,9 @@ pub struct ClaudeTools {
     /// `<plugin>@<marketplace>`.
     pub plugins: Vec<String>,
     pub skills: Vec<String>,
-    /// Whether the skills Claude Code ships with load.
     pub bundled_skills: bool,
 }
 
-/// The [`ClaudeTools`] of the base branch's [`REPO_PROFILE`], the default when
-/// it has none.
 pub fn claude_tools(bin: &Path, dir: &Path, deadline: Instant) -> Result<ClaudeTools, Error> {
     let Some(found) = base_profile(bin, dir, deadline)? else {
         return Ok(ClaudeTools::default());
