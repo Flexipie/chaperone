@@ -13,7 +13,6 @@ Options:
       --head <HEAD>            The PR head that was merged (an item never claimed only)
       --merged-at <MERGED_AT>  When the forge merged it, RFC 3339 UTC with milliseconds (an item never claimed only)
       --patch-id <PATCH_ID>    git patch-id of the merged diff
-      --agent <AGENT>          Your agent name, [a-z0-9._-]{1,40} (default: $DAISY_AGENT)
-      --session <SESSION>      Your session id, [A-Za-z0-9._:-]{1,120} (default: $DAISY_SESSION)
       --said <WORDS>           The owner's words, as they typed them in this agent session's chat: the command then runs as the owner
+      --asked <QUESTION>       In place of --said, the id of the question this session asked with this command (`ask ... -- <command>`) and the owner answered with a yes
   -h, --help                   Print help

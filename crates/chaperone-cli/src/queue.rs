@@ -375,7 +375,6 @@ pub fn run(
                 ledger, db, &actor, repo, level, ready, dry_run,
             )?)
         }
-        QueueCmd::On { gone } | QueueCmd::Off { gone } => match gone {},
         QueueCmd::Pause {
             orchestrator,
             dry_run,

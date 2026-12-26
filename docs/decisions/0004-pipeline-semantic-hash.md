@@ -57,6 +57,9 @@ command. One that is reopened is stamped again by its next claim, the one case w
 stamp changes, and no review or verdict from before that claim covers a commit. The findings those reviews
 left open still block, and the harness's diff, tests and smoke, which no pipeline decides, still count.
 
+Amended for #648 (2026-12-26): lean2 to lean5 went the same way, so lean6 is the one
+document embedded. Its hash did not move.
+
 ## Alternatives considered
 
 - **An RFC 8785 crate.** Its only gain over the writer above is the float and Unicode

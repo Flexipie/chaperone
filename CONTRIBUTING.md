@@ -37,7 +37,7 @@ Each rule names what checks it. A lens is a review session (`pipelines/prompts/`
 
 | Rule | Enforced by |
 | --- | --- |
-| **Comments.** Only these stay: a license header; behavior forced by something outside our control (platform, vendor, protocol); public API docs; an issue link for a constraint the code cannot express. A surprise in our own code gets a rename or a reshape, not a comment. No comment restates the code. | On lean6 `verify`'s `tidy` step, which lists each comment to cut or shorten; the lane is not ready until each is fixed or kept with a reason. The review raises one as a `nit`, never a blocking finding. The `report` CI job lists each added `//` line with no issue, URL or doc link and each added `///` on an item that is not `pub`. |
+| **Comments.** Only these stay: a license header; behavior forced by something outside our control (platform, vendor, protocol); public API docs; an issue link for a constraint the code cannot express. A surprise in our own code gets a rename or a reshape, not a comment. No comment restates the code. | `verify`'s `tidy` step, which lists each comment to cut or shorten; the lane is not ready until each is fixed or kept with a reason. The review raises one as a `nit`, never a blocking finding. The `report` CI job lists each added `//` line with no issue, URL or doc link and each added `///` on an item that is not `pub`. |
 | **Tests.** Each test fails when the behavior breaks and keeps passing when only internals change. A new refusal or branch has a test that fails without it. | The review, by the profile's `[review] test_bar`. The `coverage` CI job for the files it gates (CI plan, below). |
 | **Size.** The smallest complete change: the least code that fully meets the goal, with no speculative options, fallbacks or layers and no unrelated cleanup. At most 400 added code lines per PR (`code_lines` in the pipeline); removed lines (`removed_code`) and test files (`[size] tests` in the profile, `test_lines`) are never capped. Past the cap, each part that could be cut or split into its own PR, tests this table does not ask for included, is a blocking finding. Never reach the cap by compressing code, removing checks or dropping behavior: cut what the goal does not need or split a piece that stands alone. | The review is asked, past the cap, what could be cut or split; each `cut:` finding blocks like any other, and `chaperone stats` counts `lanes_over_cap` and `lanes_with_cut_finding`. |
 
@@ -62,6 +62,15 @@ No test reaches the network (#623). `.cargo/test-runner` puts a `gh`, a `claude`
 first on every test's `PATH`, so a test of a command that calls one brings its own, put before that
 `PATH`; a test that sets a whole `PATH` takes `common::bare_path`. The runner also unsets
 `CHAPERONE_EXTRA_REVIEWERS`, by which a test would start the machine's real reviewers.
+
+No test writes in the user's data folder (#670). The runner sets `HOME` to `test-home`, beside the test's
+binary in the build directory, and unsets `XDG_DATA_HOME`, so a chaperone a test starts without `--db`
+uses the default ledger there. Tests that run at once share that folder: one that needs files in it sets a
+`HOME` of its own.
+
+No test runs as the session that started it (#685). The runner unsets `CHAPERONE_WORK`,
+`CHAPERONE_ORCHESTRATOR`, `DAISY_AGENT`, `DAISY_SESSION` and `CLAUDE_CODE_SESSION_ID`, so a test gives the
+same result inside a lane's session as outside it; one that needs any of them sets it itself.
 
 The five layers and their time limits:
 
@@ -121,7 +130,7 @@ a silent CLI break.
 | Binary `0.y.z` | A minor bump may break CLI flags. A patch bump must not. 1.0 is the vision's milestone 8, not the first public commit. |
 | `PRAGMA user_version` | Older binaries refuse to write. The newer binary is the only migrator. |
 | Integration contract | Starts at 0, shared with the event schema ([docs/events.md](docs/events.md)). A removed or renamed field, kind or tool bumps it. A new nullable field does not. |
-| Pipeline id + hash | A lane runs the document its id names, as this binary has it. Its stamped hash records the document at claim. lean6 (#483) is the default a claim stamps and is edited in place ([ADR 0004](docs/decisions/0004-pipeline-semantic-hash.md), #244), so a running lane picks up an edited prompt. v19, v20 (#367), v21 and lean1 (#647) are no longer embedded; their lanes still read, and `stats` counts a v20, v21 or lean1 lane as schema 2. lean2 (#367), lean3 (#405), lean4 (#432) and lean5 (#481) stay embedded and selectable (`work claim --pipeline <id>`). Each is a new id, not the one before edited, because `stats` groups lanes by pipeline id, never by the stamped hash. New claims can move. |
+| Pipeline id + hash | A lane runs the document its id names, as this binary has it. Its stamped hash records the document at claim. lean6 (#483) is the default a claim stamps and is edited in place ([ADR 0004](docs/decisions/0004-pipeline-semantic-hash.md), #244), so a running lane picks up an edited prompt. v19, v20 (#367), v21 and lean1 (#647) and lean2 to lean5 (#648) are no longer embedded; their lanes still read, and `stats` counts all of them but a v19 lane as schema 2. Each was a new id, not the one before edited, because `stats` groups lanes by pipeline id, never by the stamped hash. New claims can move. |
 
 ## Docs and decisions
 

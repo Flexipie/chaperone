@@ -615,6 +615,7 @@ impl Ui<'_> {
                     out.field(label, &format!("- {}", option.as_str().unwrap_or_default()));
                 }
                 out.field("Blocks", str(row, "blocks"));
+                out.field("Yes runs", str(row, "act"));
                 out.field("Link", str(row, "link"));
                 out.field("Answer", str(&row["answer"], "text"));
             }
@@ -623,6 +624,11 @@ impl Ui<'_> {
                 out.strong("Order", str(row, "order"));
                 out.field("Why safe", str(brief, "merge_case"));
                 out.list("By hand", &brief["check_by_hand"]);
+            }
+            "choice" => {
+                out.strong("Chosen", str(row, "choice"));
+                out.field("Why", str(row, "why"));
+                out.field("You said", str(row, "instead"));
             }
             "queue" => out.strong(state_name(row), str(row, "says")),
             "repo" => {
@@ -1289,14 +1295,23 @@ impl Ui<'_> {
                 out.0.extend(lines);
                 out.gap();
                 field = Some(out.input(text, *at));
-                (
-                    format!("Answer {}", key(row)),
-                    &[
-                        (Act::Confirm, "↵", "send"),
-                        (Act::Suggest, "tab", "fill in a suggestion"),
+                if row["group"] == "choice" {
+                    let title = format!("What to do instead, on {}", key(row));
+                    let buttons = &[
+                        (Act::Confirm, "↵", "overrule"),
                         (Act::Cancel, "esc", "cancel"),
-                    ],
-                )
+                    ];
+                    (title, buttons)
+                } else {
+                    (
+                        format!("Answer {}", key(row)),
+                        &[
+                            (Act::Confirm, "↵", "send"),
+                            (Act::Suggest, "tab", "fill in a suggestion"),
+                            (Act::Cancel, "esc", "cancel"),
+                        ],
+                    )
+                }
             }
             Dialog::New(new) => {
                 let room = usize::from(area.height).saturating_sub(12).max(1);
@@ -2126,7 +2141,7 @@ fn state(waiting: Option<&Value>, lane: Option<&Value>, frame: usize) -> (&'stat
         Some(("blocked" | "queue", _)) => ("!", BOLD.fg(BAD)),
         Some(("repo", _)) => ("·", Style::new()),
         _ if lane.is_some_and(works) => (spinner(frame), Style::new().fg(ACCENT)),
-        Some(("question", _)) => ("·", Style::new()),
+        Some(("question" | "choice", _)) => ("·", Style::new()),
         _ => ("○", Style::new()),
     }
 }
@@ -2297,6 +2312,8 @@ fn group(row: &Value) -> &'static str {
         ("question", "open") if row["to"] == "orchestrator" => "With the orchestrator",
         ("question", "open") => "Questions",
         ("question", _) => "Answered, not yet read",
+        ("choice", "overruled") => "Chosen for you, overruled",
+        ("choice", _) => "Chosen for you",
         ("ready", _) => "Ready to merge",
         ("queue", "restarting") => "Orchestrator restarting",
         ("queue", "paused") => "Orchestrator paused",
@@ -2342,6 +2359,7 @@ fn asks(row: &Value) -> &str {
         "question" => str(row, "question"),
         "ready" if !row["order"].is_null() => str(row, "order"),
         "ready" => str(row, "title"),
+        "choice" => str(row, "choice"),
         _ => str(row, "says"),
     }
 }
@@ -2457,7 +2475,8 @@ fn lane_key(row: &Value) -> &str {
 
 fn since(app: &App, row: &Value) -> String {
     let lane = || app.lane(lane_id(row)?).map(|l| str(l, "updated_at"));
-    age(row["asked_at"].as_str().or_else(lane).unwrap_or_default())
+    let at = row["asked_at"].as_str().or(row["chosen_at"].as_str());
+    age(at.or_else(lane).unwrap_or_default())
 }
 
 fn step(row: &Value) -> String {

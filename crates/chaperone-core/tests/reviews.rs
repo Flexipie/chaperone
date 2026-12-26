@@ -1,9 +1,7 @@
 //! The access rule (R13) through `reviews record`: daisy's review text,
 //! whatever it says, never becomes a verdict.
 
-use chaperone_core::checks::CheckInput;
-use chaperone_core::ledger::Actor;
-use chaperone_core::ledger::{Ledger, Refusal};
+use chaperone_core::ledger::{Actor, Applied, EventKind, Ledger, Mutation, Payload, Refusal};
 use chaperone_core::pipeline::Fact;
 use chaperone_core::work::{ClaimInput, CreateInput};
 use serde_json::{Value, json};
@@ -85,10 +83,10 @@ fn review_from_another_lane_refused() {
     ] {
         let r = ledger.review_record(&lane, 1, job, &bad).unwrap();
         assert!(matches!(r, Err(Refusal::InvalidInput(_))), "{r:?}");
-        assert!(matches!(
-            ledger.review_get(job).unwrap(),
-            Err(Refusal::NotFound { .. })
-        ));
+        let db = rusqlite::Connection::open(dir.path().join("ledger.db")).unwrap();
+        let stored = "SELECT count(*) FROM events WHERE kind LIKE 'check.%'";
+        let stored: i64 = db.query_row(stored, [], |r| r.get(0)).unwrap();
+        assert_eq!(stored, 0);
     }
     // Repo ignores case; a PR job has no branch and the lane no pr_ref yet.
     let mut pr = with(10, "source", json!("pr"));
@@ -105,17 +103,20 @@ fn review_from_another_lane_refused() {
 fn local_review_round_counts_review_rounds() {
     let dir = tempfile::tempdir().unwrap();
     let (ledger, _) = lane(&dir);
-    let round = CheckInput {
-        work: 1,
-        check: "review_round".into(),
-        head: "abc1234".into(),
-        outcome: "ran".into(),
-        ..CheckInput::default()
+    let round = Mutation::Event {
+        kind: EventKind::CheckFinished,
+        lane_id: Some(1),
+        spec_id: None,
+        payload: Payload {
+            check: Some("review_round".into()),
+            head_sha: Some("abc1234".into()),
+            outcome: Some("ran".into()),
+            ..Payload::default()
+        },
     };
-    ledger
-        .check_record(&pair("reviewer", "s2"), &round)
-        .unwrap()
-        .unwrap();
+    let at = ledger.now().unwrap();
+    let old = ledger.apply(&pair("reviewer", "s2"), None, &at, round);
+    assert!(matches!(old, Ok(Applied::Committed(_))), "{old:?}");
     ledger
         .review_record(&pair("daisy", "w"), 1, 7, &view(7, true, "reviewed"))
         .unwrap()

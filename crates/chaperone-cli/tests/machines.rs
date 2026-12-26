@@ -4,7 +4,6 @@
 
 mod common;
 
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
@@ -66,12 +65,7 @@ impl Setup {
     }
 
     fn script(&self, name: &str, body: &str) {
-        let path = self.path(name);
-        // A command in the background may be starting the old script: "Text file busy".
-        let new = path.with_extension("new");
-        std::fs::write(&new, format!("#!/bin/sh\n{body}\n")).unwrap();
-        std::fs::set_permissions(&new, PermissionsExt::from_mode(0o755)).unwrap();
-        std::fs::rename(&new, &path).unwrap();
+        common::program(self.path(name), body);
     }
 
     fn config(&self, machine: &str, text: &str) {
@@ -870,14 +864,28 @@ fn a_key_another_machine_holds_opens_no_orchestrator_here() {
     s.read();
     assert_eq!(s.refused(&["queue", "add", "o/r#5"]).1, "conflict");
     s.down(true);
+    let looked = s.path("looked");
+    let agents = r#"echo '{"result":{"agents":[]}}'"#;
+    s.script(
+        "herdr",
+        &format!("echo x >> {}\n{agents}", looked.display()),
+    );
     let added = (0..100).any(|_| {
         s.read();
+        let _ = std::fs::remove_file(&looked);
         let add = s.run("laptop", "owner", &["queue", "add", "o/r#5"]);
         add.status.success()
     });
     assert!(added, "still refused with the server down");
-    s.script("herdr", "echo '{\"result\":{\"agents\":[]}}'");
-    std::thread::sleep(std::time::Duration::from_millis(300));
+    // The add starts a pass in the background, which asks herdr under this lock.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while !looked.exists() {
+        assert!(std::time::Instant::now() < deadline, "no pass ran");
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    let pass = std::fs::File::open(s.path("laptop/ledger.db.orchestrators.lock")).unwrap();
+    pass.lock().unwrap();
+    drop(pass);
     let ran = s.on("laptop", &["queue", "run"]);
     assert_eq!(ran["data"]["orchestrators"][0]["did"], "idle", "{ran}");
     assert_eq!(s.started("laptop"), 0);
@@ -937,6 +945,54 @@ fn an_approval_for_a_lane_there_is_recorded_there_alone() {
     assert!(said.contains("merge.approved"), "{said}");
     assert_eq!(approvals("server"), [head]);
     assert!(approvals("laptop").is_empty());
+}
+
+#[test]
+fn an_answer_for_a_lane_there_is_the_owners_only_when_they_typed_it_here() {
+    let s = Setup::new(BOTH);
+    let db = s.path("laptop/ledger.db").display().to_string();
+    let answer = |terminal: bool, text: &str| {
+        let ask = [
+            "ask",
+            "--work=1",
+            "--to=owner",
+            "--reason=question.scope",
+            "May I?",
+        ];
+        let rest = [
+            "--recommend=yes",
+            "--blocks=all",
+            "--",
+            "queue",
+            "limit",
+            text,
+        ];
+        let asked = s.on("server", &[&ask[..], &rest].concat());
+        let id = format!("server:{}", asked["data"]["event_id"]);
+        let args = ["--db", &db, "answer", &id, "yes"];
+        let mut cmd = match terminal {
+            true => common::in_terminal(BIN, &args),
+            false => Command::new(BIN),
+        };
+        if !terminal {
+            cmd.args(args).stdin(std::process::Stdio::null());
+        }
+        for var in common::SESSION.into_iter().chain(["CHAPERONE_LOCAL"]) {
+            cmd.env_remove(var);
+        }
+        let path = std::env::var("PATH").unwrap();
+        cmd.env("PATH", format!("{}:{path}", s.dir.path().display()));
+        let out = cmd.output().unwrap();
+        assert!(out.status.success(), "{out:?}");
+        let ledger = rusqlite::Connection::open(s.path("server/ledger.db")).unwrap();
+        let sql = "SELECT payload_json->>'$.from' FROM events
+             WHERE payload_json->>'$.type' = 'answered' ORDER BY id DESC LIMIT 1";
+        ledger
+            .query_row(sql, [], |r| r.get::<_, Option<String>>(0))
+            .unwrap()
+    };
+    assert_eq!(answer(true, "4").as_deref(), Some("terminal"));
+    assert_eq!(answer(false, "5"), None);
 }
 
 #[test]

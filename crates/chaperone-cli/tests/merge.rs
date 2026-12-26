@@ -5,6 +5,7 @@ mod common;
 use std::process::Command;
 
 use chaperone_core::ledger::{Actor, Applied, EventKind, Ledger, Mutation};
+use common::git;
 use serde_json::{Value, json};
 
 const BIN: &str = env!("CARGO_BIN_EXE_chaperone");
@@ -29,10 +30,10 @@ fn merge_is_the_owners_and_defaults_to_the_handoff_head() {
         "reviewThreads": {"totalCount": 0, "nodes": []}}}}});
     let alone = json!({"data": {"p": {"pullRequest": {"number": 1, "files": {"nodes": []}},
         "pullRequests": {"nodes": []}}}});
-    std::fs::write(
+    common::program(
         &gh,
         format!(
-            "#!/bin/sh\ncase \"$*\" in *reviewThreads*) echo '{threads}'; exit;;\n\
+            "case \"$*\" in *reviewThreads*) echo '{threads}'; exit;;\n\
              *pullRequests*) echo '{alone}'; exit;; esac\n\
              echo \"$*\" >> {log:?}\n\
              case \"$*\" in *enqueuePullRequest*) cat {entry:?} && exit\n\
@@ -40,19 +41,14 @@ fn merge_is_the_owners_and_defaults_to_the_handoff_head() {
              case $2 in view) cat {view:?};; graphql) cat {queue:?};;\n\
              merge) cp {merged:?} {view:?};; esac\n"
         ),
-    )
-    .unwrap();
+    );
     let herdr_log = dir.path().join("herdr.log");
     let herdr = bin.join("herdr");
     let fake_herdr = |exit: u8| {
-        let body = format!("#!/bin/sh\necho \"$*\" >> {herdr_log:?}\necho down >&2\nexit {exit}\n");
-        std::fs::write(&herdr, body).unwrap();
+        let body = format!("echo \"$*\" >> {herdr_log:?}\necho down >&2\nexit {exit}\n");
+        common::program(&herdr, body);
     };
     fake_herdr(0);
-    for f in [&gh, &herdr] {
-        let mode = std::os::unix::fs::PermissionsExt::from_mode(0o755);
-        std::fs::set_permissions(f, mode).unwrap();
-    }
     let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
     let run = |agent: &str, session: &str, args: &[&str]| -> (bool, Value) {
         let out = Command::new(BIN)
@@ -134,7 +130,7 @@ fn merge_is_the_owners_and_defaults_to_the_handoff_head() {
         assert!(!log.exists());
     }
 
-    let args = ["merge", "--work", "1", "--rating", "clean"];
+    let args = ["merge", "--work", "1"];
     let in_queue = |enabled: bool, joined: bool| {
         let v = json!({"id": "PR_1", "isMergeQueueEnabled": enabled, "isInMergeQueue": joined});
         std::fs::write(&queue, v.to_string()).unwrap();
@@ -163,7 +159,7 @@ fn merge_is_the_owners_and_defaults_to_the_handoff_head() {
         "{sent:?}"
     );
     let queued = json!({"work_id": 1, "pr": "o/r#1", "merge_sha": null, "done_by": "queued",
-        "told": false, "tell_error": null, "rating": null, "warnings": []});
+        "told": false, "tell_error": null, "warnings": []});
     assert_eq!(out, queued);
     in_queue(true, true);
     let (ok, out) = run("owner", "owner", &args);
@@ -178,7 +174,7 @@ fn merge_is_the_owners_and_defaults_to_the_handoff_head() {
     assert!(ok, "{out}");
     let sha = "e".repeat(40);
     let mut done = json!({"work_id": 1, "pr": "o/r#1", "merge_sha": sha, "done_by": "lane",
-        "told": true, "tell_error": null, "rating": "clean", "warnings": []});
+        "told": true, "tell_error": null, "warnings": []});
     assert_eq!(out, done);
     let told = format!(
         "agent prompt lane Owner (chaperone merge): merged o/r#1 as {sha} (work merged \
@@ -190,7 +186,6 @@ fn merge_is_the_owners_and_defaults_to_the_handoff_head() {
     assert!(ok, "{out}");
     done["told"] = json!(false);
     done["tell_error"] = json!("herdr agent prompt: down");
-    done["rating"] = json!(null);
     assert_eq!(out, done);
     let log = std::fs::read_to_string(&log).unwrap();
     let merges: Vec<_> = log.lines().filter(|l| l.starts_with("pr merge")).collect();
@@ -211,13 +206,7 @@ fn work_merged_records_what_github_shows() {
     std::fs::create_dir(&bin).unwrap();
     let gh = bin.join("gh");
     let log = dir.path().join("gh.log");
-    std::fs::write(
-        &gh,
-        format!("#!/bin/sh\necho \"$*\" >> {log:?}\ncat {view:?}\n"),
-    )
-    .unwrap();
-    let mode = std::os::unix::fs::PermissionsExt::from_mode(0o755);
-    std::fs::set_permissions(&gh, mode).unwrap();
+    common::program(&gh, format!("echo \"$*\" >> {log:?}\ncat {view:?}\n"));
     let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
     let run = |args: &[&str]| -> (bool, Value) {
         let out = Command::new(BIN)
@@ -337,9 +326,7 @@ fn a_lane_split_off_without_a_repo_records_its_merge() {
     );
     std::fs::create_dir(&bin).unwrap();
     let gh = bin.join("gh");
-    std::fs::write(&gh, format!("#!/bin/sh\ncat {view:?}\n")).unwrap();
-    let mode = std::os::unix::fs::PermissionsExt::from_mode(0o755);
-    std::fs::set_permissions(&gh, mode).unwrap();
+    common::program(&gh, format!("cat {view:?}\n"));
     let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
     let run = |session: &str, args: &[&str]| -> (bool, Value) {
         let out = Command::new(BIN)
@@ -502,18 +489,13 @@ fn sweep_merged_records_what_github_merged() {
         (
             "gh",
             format!(
-                "#!/bin/sh\necho \"$*\" >> {log:?}\n{}\n",
+                "echo \"$*\" >> {log:?}\n{}\n",
                 common::gh_views(&views.join("view"))
             ),
         ),
-        (
-            "herdr",
-            format!("#!/bin/sh\necho \"$*\" >> {herdr_log:?}\n"),
-        ),
+        ("herdr", format!("echo \"$*\" >> {herdr_log:?}\n")),
     ] {
-        std::fs::write(bin.join(name), body).unwrap();
-        let mode = std::os::unix::fs::PermissionsExt::from_mode(0o755);
-        std::fs::set_permissions(bin.join(name), mode).unwrap();
+        common::program(bin.join(name), body);
     }
     let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
     let run = |who: &str, args: &[&str]| -> (bool, Value) {
@@ -562,7 +544,7 @@ fn sweep_merged_records_what_github_merged() {
             assert!(run(who, &args).0, "{args:?}");
         }
         if n == 1 {
-            assert!(run(who, &["work", "release", &id]).0);
+            common::let_go(&db, who, &id);
         }
     }
     let sha = "e".repeat(40);
@@ -680,7 +662,7 @@ fn sweep_merged_records_what_github_merged() {
     assert_eq!(events(2), events_2);
     assert_eq!(before, [events(3), events(4), events(5), events(6)]);
 
-    assert!(run("lane-2", &["work", "release", "2"]).0);
+    common::let_go(&db, "lane-2", "2");
     let (ok, last) = run("sweep", &["work", "sweep-merged"]);
     assert!(ok, "{last}");
     assert_eq!(ids(&last["recorded"]), [2]);
@@ -711,9 +693,7 @@ impl Merges {
                 ),
             ),
         ] {
-            std::fs::write(bin.join(name), format!("#!/bin/sh\n{body}\n")).unwrap();
-            let mode = std::os::unix::fs::PermissionsExt::from_mode(0o755);
-            std::fs::set_permissions(bin.join(name), mode).unwrap();
+            common::program(bin.join(name), body);
         }
         let m = Merges { dir };
         m.ok("o", &["migrate"]);
@@ -912,7 +892,7 @@ fn only_the_owner_records_a_pr_of_another_branch() {
         "lane-2",
         &["work", "handoff", "2", handoff.to_str().unwrap()],
     );
-    m.ok("lane-2", &["work", "release", "2"]);
+    common::let_go(&m.dir.path().join("ledger.db"), "lane-2", "2");
     m.github(2, "CLOSED", "b-2");
     m.github(9, "OPEN", "other");
     let (ok, why) = record("owner", "2", "o/r#9");
@@ -928,7 +908,7 @@ fn only_the_owner_records_a_pr_of_another_branch() {
     assert!(!ok && why.contains("lane-2"), "its lease is live: {why}");
     assert_eq!((rows(), m.merges()), before);
     m.set_pr("lane-2", "2", "o/r#2");
-    m.ok("lane-2", &["work", "release", "2"]);
+    common::let_go(&m.dir.path().join("ledger.db"), "lane-2", "2");
     m.github(2, "CLOSED", "b-2");
     let (ok, why) = record("lane-2", "2", "o/r#9");
     assert!(!ok && why == "o/r#9 is not the lane's PR o/r#2", "{why}");
@@ -944,15 +924,6 @@ fn only_the_owner_records_a_pr_of_another_branch() {
     }
 }
 
-fn git_in(wt: &std::path::Path, args: &[&str]) -> String {
-    let mut cmd = Command::new("git");
-    let cmd = cmd.env("PATH", common::path()).arg("-C").arg(wt);
-    let cmd = cmd.args(["-c", "user.name=t", "-c", "user.email=t@t"]);
-    let out = cmd.args(args).output().unwrap();
-    assert!(out.status.success(), "git {args:?}: {out:?}");
-    String::from_utf8(out.stdout).unwrap().trim().to_string()
-}
-
 struct Risky {
     dir: tempfile::TempDir,
     head: String,
@@ -965,14 +936,14 @@ impl Risky {
         for d in [&wt, &bin] {
             std::fs::create_dir(d).unwrap();
         }
-        git_in(&wt, &["init", "-q", "-b", "main"]);
-        git_in(&wt, &["commit", "-q", "--allow-empty", "-m", "base"]);
-        git_in(&wt, &["update-ref", "refs/remotes/origin/main", "main"]);
-        git_in(&wt, &["checkout", "-qb", "feat"]);
+        git(&wt, &["init", "-q", "-b", "main"]);
+        git(&wt, &["commit", "-q", "--allow-empty", "-m", "base"]);
+        git(&wt, &["update-ref", "refs/remotes/origin/main", "main"]);
+        git(&wt, &["checkout", "-qb", "feat"]);
         std::fs::write(wt.join("lib.rs"), "a\n").unwrap();
-        git_in(&wt, &["add", "."]);
-        git_in(&wt, &["commit", "-qm", "feat"]);
-        let head = git_in(&wt, &["rev-parse", "HEAD"]);
+        git(&wt, &["add", "."]);
+        git(&wt, &["commit", "-qm", "feat"]);
+        let head = git(&wt, &["rev-parse", "HEAD"]);
         let file = |name: &str| dir.path().join(name);
         let (log, view, merged) = (file("gh.log"), file("view.json"), file("merged.json"));
         for (file, state) in [(&view, "OPEN"), (&merged, "MERGED")] {
@@ -987,17 +958,15 @@ impl Risky {
         let (threads, open) = (file("threads.json"), file("open.json"));
         let page = file("page.json");
         let gh = format!(
-            "#!/bin/sh\necho \"$*\" >> {log:?}\ncase \"$*\" in\n\
+            "echo \"$*\" >> {log:?}\ncase \"$*\" in\n\
              *'after: \"p2\"'*) exec cat {page:?};;\n*reviewThreads*) exec cat {threads:?};;\n*pullRequests*) exec cat {open:?};;\n\
              *statusCheckRollup*) exec cat {ci:?};;\n\
              *'actions/runs?head_sha={head}&'*) exec cat {runs:?};;\nesac\n\
              case $2 in view) cat {view:?};; graphql) echo '{{\"isMergeQueueEnabled\":false}}';;\n\
              merge) cp {merged:?} {view:?};; esac\n"
         );
-        for (name, script) in [("gh", &*gh), ("herdr", "#!/bin/sh\n")] {
-            std::fs::write(bin.join(name), script).unwrap();
-            let mode = std::os::unix::fs::PermissionsExt::from_mode(0o755);
-            std::fs::set_permissions(bin.join(name), mode).unwrap();
+        for (name, script) in [("gh", &*gh), ("herdr", "")] {
+            common::program(bin.join(name), script);
         }
         let lane = Risky { dir, head };
         lane.threads(&[]);
@@ -1019,7 +988,6 @@ impl Risky {
             let (ok, out) = lane.run(who, args);
             assert!(ok, "{args:?}: {out}");
         }
-        common::restamp(&lane.dir.path().join("ledger.db"), 1, "lean2");
         lane.harness(
             json!({"check": "merge_verdict", "outcome": "ran", "head_sha": lane.head,
             "decision": "yes"}),
@@ -1057,7 +1025,7 @@ impl Risky {
     }
 
     fn git(&self, args: &[&str]) -> String {
-        git_in(&self.dir.path().join("wt"), args)
+        git(&self.dir.path().join("wt"), args)
     }
 
     /// Moves the base to a commit whose profile is `profile`.
@@ -1157,10 +1125,10 @@ impl Risky {
             std::fs::write(&file, v.to_string()).unwrap();
         }
         let gh = self.dir.path().join("bin/gh");
-        let script = std::fs::read_to_string(&gh).unwrap();
+        let script = std::fs::read_to_string(gh.with_extension("body")).unwrap();
         let (from, rest) = script.split_once("head_sha=").unwrap();
         let script = format!("{from}head_sha={}{}", self.head, &rest[40..]);
-        std::fs::write(&gh, script).unwrap();
+        common::program(&gh, script);
     }
 
     /// Writes `payload` as the harness's check.
@@ -1271,6 +1239,51 @@ fn an_orchestrator_merges_up_to_the_repos_tier() {
 }
 
 #[test]
+fn an_orchestrator_merges_no_lane_that_has_not_answered_an_overruled_choice() {
+    let lane = Risky::new();
+    lane.base("[risk]\norchestrator = \"medium\"\n");
+    assert!(lane.run("lane", &["check", "run", "diff", "--work", "1"]).0);
+    // As `overrule` tells a lane.
+    let ask = "attention record --work 1 --type asked --by orchestrator --note instead \
+        --reason question.done_ambiguous --idempotency-key overruled:9";
+    let (ok, asked) = lane.run("owner", &ask.split_whitespace().collect::<Vec<_>>());
+    assert!(ok, "{asked}");
+    let asked = asked["event_id"].to_string();
+    assert!(lane.run("owner", &["answer", &asked, "Keep it."]).0);
+
+    let held = "it has not handed off since it read that";
+    lane.refused("orchestrator", &MERGE, held);
+    let db = lane.dir.path().join("ledger.db");
+    let ledger = chaperone_core::ledger::Ledger::open(&db).unwrap();
+    let who = chaperone_core::ledger::Actor {
+        agent: Some("lane".into()),
+        session: Some("lane".into()),
+    };
+    assert_eq!(ledger.answers_read(&who, 1, None).unwrap().len(), 1);
+    lane.refused("orchestrator", &MERGE, held);
+    std::fs::write(lane.dir.path().join("wt/smoke.sh"), "echo works").unwrap();
+    let smoke = "check record --work 1 --check smoke --outcome ran --run smoke.sh --head";
+    let smoke: Vec<_> = smoke.split(' ').chain([&*lane.head]).collect();
+    let (ok, out) = lane.run("lane", &smoke);
+    assert!(ok, "{out}");
+    for check in ["plan_check", "review", "tidy", "tests"] {
+        lane.harness(
+            json!({"check": check, "outcome": "ran", "head_sha": lane.head, "complete": true,
+            "open": [], "result": "pass"}),
+        );
+    }
+    let handoff = lane.dir.path().join("handoff.json");
+    let ready = json!({"summary": "s", "status": "review", "ready": true, "commit": lane.head,
+        "pull_request": "o/r#1"});
+    std::fs::write(&handoff, ready.to_string()).unwrap();
+    let (ok, out) = lane.run("lane", &["work", "handoff", "1", handoff.to_str().unwrap()]);
+    assert!(ok, "{out}");
+    assert_eq!(lane.count("kind = 'phase.entered'"), 1, "a ready handoff");
+    let (ok, out) = lane.run("orchestrator", &MERGE);
+    assert!(ok && out["merge_sha"] == "e".repeat(40), "{out}");
+}
+
+#[test]
 fn a_pause_stops_a_merge_under_way_before_github_is_told() {
     let (lane, (ok, err)) = merge_paused_during("*reviewThreads*");
     let said = err["message"].as_str().unwrap_or_default();
@@ -1290,11 +1303,11 @@ fn a_merge_github_made_is_recorded_though_the_pause_came_meanwhile() {
 fn a_merge_is_recorded_though_rest_refused_to_delete_its_branch() {
     let lane = Risky::new();
     let gh = lane.dir.path().join("bin/gh");
-    let was = std::fs::read_to_string(&gh).unwrap();
+    let was = std::fs::read_to_string(gh.with_extension("body")).unwrap();
     let refused = "; echo 'failed to delete remote branch feat: HTTP 403: API rate limit exceeded \
                    for user ID 1. (https://api.github.com/repos/o/r/git/refs/heads/feat)' >&2\n\
                    exit 1;; esac\n";
-    std::fs::write(&gh, was.replacen(";; esac\n", refused, 1)).unwrap();
+    common::program(&gh, was.replacen(";; esac\n", refused, 1));
     let (ok, out) = lane.run("owner", &MERGE);
     assert!(ok && out["merge_sha"] == "e".repeat(40), "{out}");
     assert_eq!(lane.count("kind = 'pr.merged'"), 1);
@@ -1323,12 +1336,12 @@ fn merge_paused_during(call: &str) -> (Risky, (bool, Value)) {
     let session = started["payload"]["session"].as_str().unwrap();
 
     let gh = lane.dir.path().join("bin/gh");
-    let was = std::fs::read_to_string(&gh).unwrap();
+    let was = std::fs::read_to_string(gh.with_extension("body")).unwrap();
     let pause = format!(
-        "#!/bin/sh\ncase \"$*\" in {call}) env -u CHAPERONE_ORCHESTRATOR {BIN:?} --db {db:?} \
+        "case \"$*\" in {call}) env -u CHAPERONE_ORCHESTRATOR {BIN:?} --db {db:?} \
          queue pause --orchestrator o/r --agent owner --session cli >/dev/null;; esac\n"
     );
-    std::fs::write(&gh, was.replacen("#!/bin/sh\n", &pause, 1)).unwrap();
+    common::program(&gh, pause + &was);
     let envs = [
         ("CHAPERONE_ORCHESTRATOR", "o/r"),
         ("DAISY_AGENT", "orchestrator"),
@@ -1508,8 +1521,8 @@ fn the_merge_page_says_what_github_has_and_when_it_cannot_be_read() {
         let pr = json!({"headRefOid": head, "reviewThreads": threads, "commits": {"nodes": [
             {"commit": {"statusCheckRollup": {"contexts": checks}}}]}});
         let answer = json!({"data": {"p": {"pullRequest": pr}}});
-        let gh = format!("#!/bin/sh\ncat <<'E'\n{answer}\nE\n");
-        std::fs::write(lane.dir.path().join("bin/gh"), gh).unwrap();
+        let gh = format!("cat <<'E'\n{answer}\nE\n");
+        common::program(lane.dir.path().join("bin/gh"), gh);
         lane.merge_page()
     };
     let page = github(&lane.head);
@@ -1534,7 +1547,6 @@ fn the_merge_page_says_what_github_has_and_when_it_cannot_be_read() {
 #[test]
 fn a_bots_open_doc_thread_holds_the_merge() {
     let lane = Risky::new();
-    common::restamp(&lane.dir.path().join("ledger.db"), 1, "lean6");
     let threads = lane.dir.path().join("threads.json");
     let thread = |resolved: bool, path: &str, line: &str| {
         let comment = json!({"author": {"__typename": "Bot", "login": "coderabbitai"},

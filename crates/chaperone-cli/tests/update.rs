@@ -1,6 +1,5 @@
 mod common;
 
-use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::process::Command;
 
@@ -24,8 +23,7 @@ impl Repo {
         .replace("$1 $2 =", "\"$1$2\" =");
         for (name, body) in [("gh", "echo '{\"state\": \"OPEN\"}'"), ("herdr", &herdr)] {
             let file = r.at("bin").join(name);
-            std::fs::write(&file, format!("#!/bin/sh\n{body}\n")).unwrap();
-            std::fs::set_permissions(file, PermissionsExt::from_mode(0o755)).unwrap();
+            common::program(&file, body);
         }
         r.git(".", &["init", "-q", "--bare", "-b", "main", "origin"]);
         r.git(".", &["clone", "-q", "origin", "main"]);
@@ -59,12 +57,7 @@ impl Repo {
     }
 
     fn git(&self, dir: &str, args: &[&str]) -> String {
-        let mut cmd = Command::new("git");
-        cmd.env("PATH", common::path()).arg("-C").arg(self.at(dir));
-        cmd.args(["-c", "user.name=t", "-c", "user.email=t@t"]);
-        let out = cmd.args(args).output().unwrap();
-        assert!(out.status.success(), "git {args:?}: {out:?}");
-        String::from_utf8(out.stdout).unwrap().trim().to_string()
+        common::git(&self.at(dir), args)
     }
 
     fn commit(&self, dir: &str, file: &str, text: &str) {

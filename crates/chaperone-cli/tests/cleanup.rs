@@ -1,6 +1,5 @@
 mod common;
 
-use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::process::Command;
 
@@ -25,8 +24,7 @@ impl Merged {
             ),
         ] {
             let file = m.at("bin").join(name);
-            std::fs::write(&file, format!("#!/bin/sh\n{body}\n")).unwrap();
-            std::fs::set_permissions(file, PermissionsExt::from_mode(0o755)).unwrap();
+            common::program(&file, body);
         }
         std::fs::create_dir(m.at("repo")).unwrap();
         m.git("repo", &["init", "-q", "-b", "main"]);
@@ -51,7 +49,7 @@ impl Merged {
         let pr = format!("o/r#{n}");
         let update = ["work", "update", &id, "--pr", &pr, "--expected-updated-at"];
         self.ok("lane", &[&update[..], &[at.as_str().unwrap()]].concat());
-        self.ok("lane", &["work", "release", &id]);
+        common::let_go(&self.at("ledger.db"), "lane", &id);
         let view = json!({"state": "MERGED", "headRefName": branch, "isCrossRepository": false,
             "headRefOid": self.git(wt, &["rev-parse", "HEAD"]),
             "mergeCommit": {"oid": "e".repeat(40)}, "mergedAt": "2026-12-08T10:00:00Z"});
@@ -82,12 +80,7 @@ impl Merged {
     }
 
     fn git(&self, dir: &str, args: &[&str]) -> String {
-        let mut cmd = Command::new("git");
-        cmd.env("PATH", common::path()).arg("-C").arg(self.at(dir));
-        cmd.args(["-c", "user.name=t", "-c", "user.email=t@t"]);
-        let out = cmd.args(args).output().unwrap();
-        assert!(out.status.success(), "git {args:?}: {out:?}");
-        String::from_utf8(out.stdout).unwrap().trim().to_string()
+        common::git(&self.at(dir), args)
     }
 
     fn commit(&self, dir: &str, name: &str) {

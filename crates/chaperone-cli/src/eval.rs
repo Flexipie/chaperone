@@ -317,15 +317,7 @@ fn review_one(
     let (test_bar, notes) = (facts.test_bar.as_deref(), facts.notes.as_deref());
     plan.require(pipeline, &required, test_bar, notes);
     let io = |e: std::io::Error| CliError::Internal(e.to_string());
-    let review = review::run(
-        &plan.lenses,
-        !plan.recheck_findings,
-        claude,
-        dir,
-        &facts,
-        store,
-    )
-    .map_err(io)?;
+    let review = review::run(&plan.lenses, claude, dir, &facts, store).map_err(io)?;
     let tokens = spent(&review.lenses);
     for l in &review.lenses {
         if let Err(why) = &l.outcome {

@@ -98,7 +98,7 @@ pub fn merge(
     let item = done(ledger.work_get(work, &now))?;
     let board = ledger.work_board_item(work, &now).map_err(read)?;
     let not = |why: String| Ok(Err(why));
-    // A ready row may take a no (lean2's `yes_or_spent`): the merge never does.
+    // A ready row may take a no (`yes_or_spent`): the merge never does.
     let facts = ledger.project(work, Some(handed)).map_err(read)?;
     let doc = item.pipeline_id.as_deref().and_then(crate::pipeline::by_id);
     let yes = doc.is_some_and(|d| d.holds("verdict_is_yes", &facts) == Some(true));
@@ -183,6 +183,14 @@ pub fn merge(
             let queue = merge_queue(&cli, repo, n)?;
             if let Some(paused) = ledger.orchestrator_brake(actor).map_err(read)? {
                 return not(paused.to_string());
+            }
+            let holds = || ledger.overrule_holds(work, Some(pr), &oid);
+            if orchestrates(actor, by) && holds().map_err(read)? {
+                return not(format!(
+                    "the owner overruled a choice on lane {work}, and it has not handed off since it \
+                     read that: not to merge until it does, or the owner approves {} after it",
+                    short(&oid)
+                ));
             }
             let merge = match &queue {
                 Some(Queue { joined: true, .. }) => Ok(()),

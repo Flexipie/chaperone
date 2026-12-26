@@ -166,7 +166,6 @@ pub fn run(
     let claude = claude(Some((ledger, db)), &plan.lenses)?;
     let review = review::run(
         &plan.lenses,
-        !plan.recheck_findings,
         &claude,
         &checkout.dir,
         &facts,

@@ -1,11 +1,14 @@
 //! Shared by the CLI's integration tests.
 
+mod program;
+
 use std::path::Path;
 use std::process::Command;
 use std::sync::LazyLock;
 
-/// Restamps lane `id` in the ledger at `db` with `pipeline`, as a lane
-/// claimed while it was the default: a claim stamps lean2, lean1 or v21 now.
+#[allow(unused_imports)]
+pub use program::{boxed_program, program};
+
 /// A retired pipeline this binary no longer carries gets a made-up hash.
 #[allow(dead_code)]
 pub fn restamp(db: &Path, id: i64, pipeline: &str) {
@@ -17,6 +20,26 @@ pub fn restamp(db: &Path, id: i64, pipeline: &str) {
             rusqlite::params![pipeline, doc.map_or("retired", |d| &d.hash), id],
         )
         .unwrap();
+}
+
+#[allow(dead_code)]
+pub fn let_go(db: &Path, who: &str, id: &str) {
+    let run = |args: &[&str]| -> serde_json::Value {
+        let out = Command::new(env!("CARGO_BIN_EXE_chaperone"))
+            .arg("--db")
+            .arg(db)
+            .args(args)
+            .args(["--agent", who, "--session", who])
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{args:?}: {out:?}");
+        serde_json::from_slice(&out.stdout).unwrap()
+    };
+    let at = run(&["work", "cancel", id])["data"]["updated_at"].take();
+    let at = at.as_str().unwrap();
+    let reopen = ["work", "update", id, "--status", "queued"];
+    let item = run(&[&reopen[..], &["--expected-updated-at", at]].concat());
+    assert_eq!(item["data"]["session"], serde_json::Value::Null);
 }
 
 #[allow(dead_code)]
@@ -48,6 +71,25 @@ pub fn path() -> &'static str {
 }
 
 #[allow(dead_code)]
+pub fn git(dir: &Path, args: &[&str]) -> String {
+    let mut cmd = Command::new("git");
+    cmd.env("PATH", path()).arg("-C").arg(dir);
+    cmd.args(["-c", "user.name=t", "-c", "user.email=t@t"]);
+    let out = cmd.args(args).output().unwrap();
+    assert!(out.status.success(), "git {args:?}: {out:?}");
+    String::from_utf8(out.stdout).unwrap().trim().to_string()
+}
+
+#[allow(dead_code)]
+pub fn git_with(dir: &Path, args: &[&str], files: &[(&str, &[u8])]) -> String {
+    for (path, bytes) in files {
+        std::fs::create_dir_all(dir.join(path).parent().unwrap()).unwrap();
+        std::fs::write(dir.join(path), bytes).unwrap();
+    }
+    git(dir, args)
+}
+
+#[allow(dead_code)]
 pub fn gh_views(views: &Path) -> String {
     let views = views.display();
     format!(
@@ -69,7 +111,7 @@ pub fn bare_path(bin: &Path) -> String {
     format!("{}:{fail}:/usr/bin:/bin", bin.display())
 }
 
-/// A lane runs these tests in one: it is what they clear.
+/// `.cargo/test-runner` unsets these before a test starts (#685).
 #[allow(dead_code)]
 pub const SESSION: [&str; 4] = [
     "DAISY_AGENT",

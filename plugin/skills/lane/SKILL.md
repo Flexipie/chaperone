@@ -1,7 +1,7 @@
 ---
 name: lane
-description: Take one Chaperone task from claim to a ready handoff (lean6 by default, lean2 to lean5 when claimed so), then hand off done after the owner merges
-argument-hint: "<task key> --work <N> [--pipeline lean2|lean3|lean4|lean5]"
+description: Take one Chaperone task from claim to a ready handoff, then hand off done after the owner merges
+argument-hint: "<task key> --work <N>"
 disable-model-invocation: true
 allowed-tools: Bash(chaperone pipeline limits *)
 ---
@@ -16,20 +16,18 @@ Limits (an error means the lane is not claimed yet: run this again after step 1)
 !`chaperone pipeline limits --work $2 --format jsonl || true`
 
 For `$G` below, write out the path `git rev-parse --absolute-git-dir` prints (a shell
-variable does not last between calls); the plan and handoff JSON live there. The steps are
-those of lean3 to lean6. On lean2 verify runs no `[tests]` and ready needs none (run the tests that
-touch the change yourself, leave the rest to CI), and no smoke carries or is skipped: every new commit
-that changes code needs its own. At start and after a compaction the SessionStart hook shows the
+variable does not last between calls); the plan and handoff JSON live there. At start and after a compaction the SessionStart hook shows the
 lane's status, head, PR and failing gates; `chaperone work handoffs $2` (the newest is last) and `$G/plan.md` hold the rest.
 
 ## Never
 
 - Merge, push to the base branch, push the branch yourself (but as step 7 says),
   `--no-verify`, amend or rebase after `pr open` (it pushes without force). The owner merges.
-  Only when they tell you to in this chat: `chaperone merge --work $2 --said "<their words, as typed>"`.
+  Only when they tell you to in this chat: `chaperone merge --work $2 --said "<their words, as typed>"`,
+  or answered yes to your question that has that command: with `--asked <event_id>` ("Needs you").
 - `check record` anything but the smoke claim or its skip (step 5). Overturns, disputes and
   waivers (but step 4's `check waive size`) are the owner's. Once they said yes to one in this
-  chat you run it with `--said` ("Needs you"). Editing `.chaperone/profile.toml` changes
+  chat you run it with `--said`, or to your question that has the command with `--asked` ("Needs you"). Editing `.chaperone/profile.toml` changes
   nothing: checks read the base branch's.
 
 ## 1. Claim
@@ -87,8 +85,8 @@ of each heavy read (a report, a total over a long period, a backfill, a cron's s
 there, by what they say of its freshness and use, with only the result written back; never one that needs
 current data, must run inside a transaction, decides money or permissions, or that a screen subscribes
 to. With no such copy, say nothing of one. The bar is better, or no worse. Where it costs more, name the cost,
-why the issue needs it and the cheaper way you ruled out: `verify` reviews this beside the main review
-(lean6), and a regression the plan does not name blocks.
+why the issue needs it and the cheaper way you ruled out: `verify` reviews this beside the main review,
+and a regression the plan does not name blocks.
 
 `chaperone check run plan --work $2 --file "$G/plan.md"` stores the plan and its cases; the
 review reads them. Run it again only after a real change to the plan, before any code. If it
@@ -182,7 +180,7 @@ handoff use it. Store it again, whole, when a fix makes it untrue; the newest st
 runs. Exit 4: another run holds the lane; wait for it, never start a second. Its `stopped`, by
 `check`:
 - `null`: every step passed. Go to 7.
-- `tidy` (lean6, before the smoke, and once more after the review): do each of `stopped.items` in one
+- `tidy` (before the smoke, and once more after the review): do each of `stopped.items` in one
   commit: `cut` or `shorten` the comment (`text` is a suggestion, keep what is around it
   whole), correct each `stale` line. Keep one only when it is wrong, with the trailer
   `Tidy-kept: <path>:<line> <why>`, one line, on that commit; the PR body shows it. A why that
@@ -190,9 +188,9 @@ runs. Exit 4: another run holds the lane; wait for it, never start a second. Its
 - `review`, "N finding(s) still block": weigh each finding in `stopped.findings` (past 20,
   `chaperone finding list --work $2` shows the rest) (`judgement.md`, "Weighing a finding") and
   fix every one that holds in one go; then 5 and verify, which rechecks the fix (and may raise
-  new findings on the fix's own lines, which the next fix answers). Up to `rechecks` fixes, and on lean6 `extra_rechecks` more: one
+  new findings on the fix's own lines, which the next fix answers). Up to `rechecks` fixes, and `extra_rechecks` more: one
   last fix, whose recheck raises nothing new.
-  "review not complete": verify again. `stopped.nits` (lean6), beside findings or alone: a
+  "review not complete": verify again. `stopped.nits`, beside findings or alone: a
   comment or doc edit answers each. Do them in the same commit, `chaperone finding label <event>
   <key>` each (`--outcome fixed --commit <sha>`, or `wrong` or `intentional` with why it is wrong), and verify; no
   review session but a required review runs for them.
@@ -235,7 +233,7 @@ output, not its exit (red and none both exit 1):
   production would meet (commit, 5, 6, `pr open`) and label it with `chaperone finding label
   <event> <key> --outcome fixed --commit <sha> --reason "<one line>"`; label any other
   `--outcome wrong|intentional|did_not_matter`, and once the rounds are spent, each still open
-  `intentional` with the reason `fix rounds spent`, but on lean6 never one on a doc: it takes
+  `intentional` with the reason `fix rounds spent`, but never one on a doc: it takes
   neither that reason nor `did_not_matter`, so fix it or say why it is wrong (`chaperone finding
   list --work $2` shows each one's event and key). Then `pr open` again so the body shows them. The orchestrator does
   not relay these findings back as a send-back.
@@ -251,8 +249,8 @@ output, not its exit (red and none both exit 1):
   (the owner's or the orchestrator's, step 9 too); each push for one of them is a round. A
   push that only fixes a red CI (`pr open --ci-fix`) and a flake rerun are not, nor is a merge
   of the base branch with no other commit, for verify's rechecks too. `verify` and `pr open`
-  print the count as `pr_rounds`. At `rechecks` rounds, fix nothing more but a red CI and,
-  on lean6, what is open on a comment or doc: go to 8
+  print the count as `pr_rounds`. At `rechecks` rounds, fix nothing more but a red CI and
+  what is open on a comment or doc: go to 8
   with what is still open in the `summary` and `merge_case`, and never ask the owner to waive or
   for another round. A CI still red after two fixes: Needs you, with the check name and its
   log's tail. Else go to 8.
@@ -318,7 +316,9 @@ prod data, a user's files, money); the plan departs from a recorded decision; a 
 cannot pass after a real attempt; or a refusal only the owner can lift.
 
 Ask each question once, `--to owner`, or `--to orchestrator` when no person has to decide
-(`chaperone ask --help` lists the reasons):
+(`chaperone ask --help` lists the reasons). Anything that touches data, production, money, a migration, credentials or
+what other people see is always `--to owner --reason question.one_way`: a product or scope question goes to the
+orchestrator, also when you ask the owner:
 
 ```
 chaperone ask --work $2 --to owner --reason <question.id> "<the question, readable alone>" --recommend "<your answer and why>" --option "<a>" --option "<b>" --blocks "<part of the done-when>" --link "<url or file:line>"
@@ -328,9 +328,11 @@ chaperone ask --work $2 --to owner --reason <question.id> "<the question, readab
 a list of topics, and an `--option` for each answer there is to choose from.
 
 A question that waits on an act of the owner's asks for their yes and names what it is done to (the finding,
-the commit, the number), never a command for them to run. Once they typed the yes in this chat, run it yourself with
-`--said "<their words, as typed>"`: every command that is the owner's takes it, and refuses words it does not find here or that
-are older than what they approve. `chaperone
+the commit, the number), never a command for them to run. End that `ask` with `-- <the command you will run>`, one `--option` starting
+with "yes": the owner sees what it does. Answered with a yes (`Chaperone (answer <event_id>), from the owner: ...`), run that
+command with `--asked <event_id>`; a one-way one needs a second such question, asked after the first answer. When they typed the
+yes in this chat instead, run it with `--said "<their words, as typed>"`. Every command that is the owner's takes either, and refuses
+a yes that is not theirs, is for something else or is older than what it approves. `chaperone
 inbox` lists it by its `event_id`; never write it as `needs you:` text: the stop hook sends a lane back that
 needs someone and has no question open. While some part is not
 blocked, hand off `active`: `open_questions` one line each, `<question> (blocks: <part>)`;

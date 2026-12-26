@@ -5,21 +5,10 @@ mod common;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+use common::git;
 use serde_json::{Value, json};
 
 const BIN: &str = env!("CARGO_BIN_EXE_chaperone");
-
-fn git(wt: &Path, args: &[&str]) -> String {
-    let out = Command::new("git")
-        .arg("-C")
-        .arg(wt)
-        .args(["-c", "user.name=t", "-c", "user.email=t@t"])
-        .args(args)
-        .output()
-        .unwrap();
-    assert!(out.status.success(), "git {args:?}: {out:?}");
-    String::from_utf8(out.stdout).unwrap().trim().to_string()
-}
 
 fn commit(wt: &Path, file: &str) -> String {
     std::fs::write(wt.join(file), "fn f() {}\n").unwrap();
@@ -58,12 +47,10 @@ impl Demo {
         git(dir.path(), &args);
         std::fs::create_dir(clone.join("src")).unwrap();
         let gh = format!(
-            "#!/bin/sh\ncase \"$*\" in *--jq*) echo 'main {tip}';; *) cat {}/pull.json;; esac\n",
+            "case \"$*\" in *--jq*) echo 'main {tip}';; *) cat {}/pull.json;; esac\n",
             bin.display()
         );
-        std::fs::write(bin.join("gh"), gh).unwrap();
-        let mode = std::os::unix::fs::PermissionsExt::from_mode(0o755);
-        std::fs::set_permissions(bin.join("gh"), mode).unwrap();
+        common::program(bin.join("gh"), gh);
         let fake = Path::new(BIN).with_file_name("chaperone-fake");
         assert!(fake.is_file(), "no {}: build the workspace", fake.display());
         std::os::unix::fs::symlink(&fake, bin.join("claude")).unwrap();

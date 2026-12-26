@@ -301,11 +301,22 @@ pub(crate) fn unique() -> String {
     format!("chaperone-run-{}-{nanos}-{n}", std::process::id())
 }
 
-/// A variable of the starting session, which a child the harness starts
-/// must not inherit. Lossy, so a name that is not UTF-8 is still matched.
+/// A variable of the starting session, which no child the harness starts
+/// inherits, but [`codex_login`]'s for a repo's own command. Lossy, so a name that is not UTF-8 is still matched.
 pub fn session_var(name: &OsStr) -> bool {
     let name = name.to_string_lossy();
     SESSION_VARS.contains(&&*name) || SESSION_PREFIXES.iter().any(|p| name.starts_with(p))
+}
+
+/// How Codex logs in: a repo's own command that calls it needs them (#648).
+pub fn codex_login(name: &OsStr) -> bool {
+    const LOGIN: [&str; 4] = [
+        "CODEX_ACCESS_TOKEN",
+        "CODEX_API_KEY",
+        "CODEX_CA_CERTIFICATE",
+        "CODEX_HOME",
+    ];
+    LOGIN.iter().any(|n| name == *n)
 }
 
 /// `go` once more after [`RESPAWN_WAIT`] when its spawn found no binary,
