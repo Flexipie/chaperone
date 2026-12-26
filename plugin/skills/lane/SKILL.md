@@ -193,6 +193,9 @@ runs. Exit 4: another run holds the lane; wait for it, never start a second. Its
   fix every one that holds in one go; then 5 and verify, which rechecks the fix (and may raise
   new findings on the fix's own lines, which the next fix answers). Up to `rechecks` fixes, and `extra_rechecks` more: one
   last fix, whose recheck raises nothing new.
+  On `lean7` a risk is never just left: one that is wrong you prove, `chaperone finding label <event> <key>
+  --outcome wrong --reason "<file:line, test or run>"`, then verify, with no commit needed: the recheck rules on the
+  proof. One it keeps, with no recheck left, waits for a decision: ask as the `why` says, then Needs you.
   "review not complete": verify again. `stopped.nits`, beside findings or alone: a
   comment or doc edit answers each. Do them in the same commit, `chaperone finding label <event>
   <key>` each (`--outcome fixed --commit <sha>`, or `wrong` or `intentional` with why it is wrong), and verify; no

@@ -220,7 +220,7 @@ This guards honest agents: names and sessions are read as declared, and a proces
 | `finding dispute`, `finding label`, `check waive size` with no `--lines` | only a session that has held the lane |
 | the other `check waive` and `check overturn`, `work ready` | never a session that has held the lane; an orchestrator up to the repo's tier (`check waive size` on a lane that gave its own size reason: any tier) |
 | `check waive recheck` | never a session that has held the lane; an orchestrator once per lane, at any tier |
-| `finding waive` | never a session that has held the lane; an orchestrator below high risk (a `cut:` finding whose size the lane gave its reason for: any) |
+| `finding waive` | never a session that has held the lane; an orchestrator below high risk, but no `owner:` finding (a `cut:` finding whose size the lane gave its reason for: any) |
 | `finding overturn`, `work rate` | never a session that has held the lane |
 | `merge` | never a lane; an orchestrator up to the repo's tier, or a commit the owner approved, with every CI check passed |
 | `approve` | the owner, in a terminal |

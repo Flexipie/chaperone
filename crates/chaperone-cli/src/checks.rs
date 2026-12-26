@@ -30,7 +30,7 @@ use chaperone_core::merge;
 use chaperone_core::pipeline::{self, Check, Fact, Pipeline};
 use chaperone_core::plan;
 use chaperone_core::review::{self, Facts, Planned, Since};
-use chaperone_core::risk::orchestrates;
+use chaperone_core::risk::{Tier, orchestrates};
 use chaperone_core::room::Login;
 use chaperone_core::runner::{Agent, codex_login, session_var};
 use chaperone_core::slot::{Entry, Held};
@@ -463,8 +463,8 @@ pub fn verify(
                 .get("findings.open_blocking")
             {
                 Fact::Int(0) => String::new(),
-                // No fix is left to answer them: the verdict goes on the head.
-                Fact::Int(_) if spent(head)? => String::new(),
+                // No fix is left to answer them: a risk waits for a decision, else the verdict goes on the head.
+                Fact::Int(_) if spent(head)? => risks_left(ledger, pipeline, work, head)?,
                 Fact::Int(n) => {
                     format!("{n} finding(s) still block{}", at_cap(ledger, &item, work)?)
                 }
@@ -964,6 +964,9 @@ fn tidy_lines(ledger: &Ledger, item: &WorkItem, head: &str) -> Result<String, Cl
     Ok(format!("- Comments and docs: {}\n", rows.join("; ")))
 }
 
+const PROVE: &str = "prove one wrong with `chaperone finding label <event> <key> --outcome wrong \
+     --reason \"<the file:line, test or run that shows it>\"`, which the next verify rules on";
+
 /// What verify adds to a review that leaves findings blocking when the lane
 /// is at its limit on fresh reviews: no fix round is left.
 fn at_cap(ledger: &Ledger, item: &WorkItem, work: i64) -> Result<String, CliError> {
@@ -984,10 +987,52 @@ fn at_cap(ledger: &Ledger, item: &WorkItem, work: i64) -> Result<String, CliErro
             "; the lane is at its {rounds} limit of {cap} fresh reviews: needs you"
         ));
     }
+    let last = match plan.settles_risks {
+        true => {
+            &format!("or {PROVE}; after the last recheck a risk still open waits for a decision")
+        }
+        false => "after the last the lane hands off ready with what is still open",
+    };
     Ok(format!(
         "; fix what holds and verify, which rechecks the fix ({used} of {limit} {} used, and once more past that for a fix no session read); \
-         after the last the lane hands off ready with what is still open",
+         {last}",
         review::RECHECKS
+    ))
+}
+
+fn risks_left(
+    ledger: &Ledger,
+    pipeline: &Pipeline,
+    work: i64,
+    head: &str,
+) -> Result<String, CliError> {
+    let found = ledger.lane_findings(work)?;
+    let left: Vec<_> = found.iter().filter(|f| f.blocks && f.risk()).collect();
+    if left.is_empty() || !pipeline.settles_risks() {
+        return Ok(String::new());
+    }
+    let n = left.len();
+    if review::rechecks_next(ledger, work, &review::plan(pipeline).map_err(refuse)?)? {
+        return Ok(format!(
+            "{n} risk(s) are still open: one more fix is still rechecked, or {PROVE}; what is open \
+             after that waits for a decision"
+        ));
+    }
+    let one_way = left.iter().any(|f| f.title.starts_with("owner:"));
+    let owners = one_way || ledger.risk(work, head)?.tier == Tier::High;
+    let (who, act) = match owners {
+        true => (
+            "owner",
+            " --option \"yes, leave it\" --option \"no\" -- chaperone finding waive <event> <key> \
+             --kind accepted --reason \"<why>\"",
+        ),
+        false => ("orchestrator", ""),
+    };
+    Ok(format!(
+        "{n} risk(s) are still open and no recheck is left. A lane leaves none by itself: the {who} \
+         decides. Ask once for each: `chaperone ask --work {work} --to {who} --reason \
+         question.verdict_no \"<the risk, and may it stay?>\" --recommend \"<your answer and why>\" \
+         --blocks ready{act}`; once it is waived, verify again"
     ))
 }
 
@@ -1527,9 +1572,19 @@ fn pr_body(
     if let Some(why) = none {
         open += &format!("\nNo daisy review of the head: {why}\n");
     }
-    let mut resolved = String::new();
+    let (mut resolved, mut left) = (String::new(), String::new());
     for f in ledger.lane_findings(item.id)? {
+        let risk = f.risk();
         let why = f.reason.unwrap_or_default();
+        if let Some(who) = f.waived_by.filter(|_| risk) {
+            let kind = f.waiver.unwrap_or_default();
+            let at = f.waiver_ref.map_or_else(String::new, |r| format!(" {r}"));
+            left += &format!(
+                "- {}: {}: {kind}{at}, decided by {who}: {why} (`chaperone finding overturn {} {} --reason <why>` reopens it)\n",
+                f.severity, f.title, f.check_event_id, f.finding_key
+            );
+            continue;
+        }
         let how = match (f.status.as_str(), f.waiver.as_deref()) {
             ("waived", Some("deferred")) => format!(
                 "deferred, still open: {}: {why}",
@@ -1541,6 +1596,9 @@ fn pr_body(
             "- {}: {}: {how} (`chaperone finding overturn {} {} --reason <why>` reopens it)\n",
             f.severity, f.title, f.check_event_id, f.finding_key
         );
+    }
+    if !left.is_empty() {
+        open += &format!("\nRisks left by decision:\n{left}");
     }
     let work = item.id;
     let costs = backend::lines(ledger, work)?;

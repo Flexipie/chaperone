@@ -216,6 +216,11 @@ const HINTS: &[(&str, &str)] = &[
          stays open for the owner",
     ),
     (
+        "findings.open_risks",
+        "`chaperone verify --work {work}` lists each risk still open and says who decides one no \
+         recheck is left for",
+    ),
+    (
         "smoke.",
         "`chaperone verify --work {work} --smoke <script>`, without `--smoke` where the base \
          profile declares `[smoke]`",

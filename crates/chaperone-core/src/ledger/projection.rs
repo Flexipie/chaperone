@@ -216,7 +216,7 @@ pub(crate) fn project(
         |r| r.get(0),
     )?;
     f.set("pr_review.unlabelled", unlabelled);
-    if crate::checks::tidies(conn, lane_id)? {
+    if crate::checks::pipeline_of(conn, lane_id)?.is_some() {
         let raised = format!("{COMPLETE_REVIEWS} OR check_event_id = {NEWEST_PR_REVIEW}");
         let found = findings_where(conn, lane_id, &raised)?.into_iter();
         let open = found.filter(|f| f.wording() && f.status == "open" && f.outcome.is_none());
@@ -304,15 +304,20 @@ pub(crate) fn project(
             // Every complete harness review's, so a blocker that a later
             // tree's review does not raise again still blocks until settled.
             let mut stmt = conn.prepare(&format!(
-                "SELECT check_event_id FROM findings WHERE lane_id = ?1 AND {}",
+                "SELECT check_event_id, title LIKE 'cut:%' FROM findings
+                  WHERE lane_id = ?1 AND {}",
                 blocking()
             ))?;
-            let reviews = stmt.query_map([lane_id], |r| r.get::<_, i64>(0))?;
-            let mut open = 0;
-            for review in reviews {
-                open += i64::from(complete.contains(&review?));
+            let reviews = stmt.query_map([lane_id], |r| Ok((r.get::<_, i64>(0)?, r.get(1)?)))?;
+            let (mut open, mut risks) = (0, 0);
+            for row in reviews {
+                let (review, size): (_, bool) = row?;
+                let counts = complete.contains(&review);
+                open += i64::from(counts);
+                risks += i64::from(counts && !size);
             }
-            f.set("findings.open_blocking", open);
+            f.set("findings.open_blocking", open)
+                .set("findings.open_risks", risks);
         }
         if let Some(plan) = doc.and_then(|d| crate::review::plan(d).ok()) {
             f.set(

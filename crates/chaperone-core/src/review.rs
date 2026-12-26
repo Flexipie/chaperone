@@ -22,7 +22,8 @@ use sha2::{Digest, Sha256};
 
 use crate::backend::{self, Cost};
 use crate::checks::{
-    BODY_CHARS, FindingMove, NON_BLOCKING_SEVERITIES, NOTE_CHARS, Recorded, RunInput, line_break,
+    BODY_CHARS, COMPLETE_REVIEWS, FindingMove, NON_BLOCKING_SEVERITIES, NOTE_CHARS, Recorded,
+    RunInput, line_break,
 };
 use crate::extra::{CHECK, Reviewer, WAIT, beside, confirm};
 use crate::git::ChangedFile;
@@ -44,6 +45,7 @@ pub const RECHECKS: &str = "rechecks";
 /// commit no session judged; they raise nothing (#525).
 pub const EXTRA_RECHECKS: &str = "extra_rechecks";
 const RECHECK_CHECK: &str = "recheck_lean";
+const PROOF: &str = "proof";
 /// A recheck's field: the fresh review whose findings it rules on.
 pub const RECHECKED_FROM: &str = "rechecked_from";
 /// A last recheck's field: its no is about no finding it was offered, so settling them all
@@ -89,6 +91,11 @@ const OWNER_FINDINGS: &str = "\n## Findings only the owner settles\n\nTitle a fi
 `owner: <what>` when it is on a one-way door (money, a migration or schema, production data, \
 deleting anything) or on a gate or check that fails open on a path a lane can reach. A lane \
 may not defer one, and no agent rules on its dispute: the owner does.\n";
+
+const QUESTIONS: &str = "\n## Questions\n\nEach finding says `yes_is_bug`: true on a `question` whose \
+\"yes\" would mean the change does something wrong for a user or production. The harness keeps such a \
+one as a `risk`, which blocks until it is fixed, disproved or decided. False on every other finding, \
+a question of taste, wording, size or scope included.\n";
 
 /// What the harness gathered about the commit under review.
 #[derive(Clone)]
@@ -232,6 +239,8 @@ pub struct Plan<'a> {
     pub rounds: i64,
     pub recheck: (Planned<'a>, i64),
     pub extra_rechecks: i64,
+    /// [`Pipeline::settles_risks`].
+    pub settles_risks: bool,
     pub not_needed: Vec<(String, String)>,
     pub extra: Vec<Reviewer>,
 }
@@ -249,6 +258,7 @@ pub fn plan(pipeline: &Pipeline) -> Result<Plan<'_>, String> {
             limit(pipeline, RECHECKS)?,
         ),
         extra_rechecks: limit(pipeline, EXTRA_RECHECKS)?,
+        settles_risks: pipeline.settles_risks(),
         not_needed: Vec::new(),
         extra: Vec::new(),
     })
@@ -554,13 +564,14 @@ pub fn schema() -> Value {
     let finding = json!({
         "type": "object",
         "additionalProperties": false,
-        "required": ["severity", "title", "body", "path", "line"],
+        "required": ["severity", "title", "body", "path", "line", "yes_is_bug"],
         "properties": {
             "severity": {"type": "string", "enum": SEVERITIES},
             "title": {"type": "string"},
             "body": {"type": "string"},
             "path": {"type": "string"},
             "line": {"type": ["integer", "null"]},
+            "yes_is_bug": {"type": "boolean"},
         },
     });
     json!({
@@ -618,7 +629,7 @@ fn lean_said(output: Value) -> Result<(Vec<Finding>, crate::verdict::Said), Stri
         };
         if let Some(to) = to.filter(|_| !NON_BLOCKING_SEVERITIES.contains(&f.severity.as_str())) {
             let raised_as = std::mem::replace(&mut f.severity, to.into());
-            f.rest.insert("raised_as".into(), json!(raised_as));
+            f.rest.entry("raised_as").or_insert(json!(raised_as));
         }
         f.rest.insert("kind".into(), json!(kind));
     }
@@ -639,11 +650,13 @@ struct Item {
     body: String,
     path: String,
     line: Option<u64>,
+    #[serde(default)]
+    yes_is_bug: bool,
 }
 
 /// A lens's answer as findings, or why it is none: anything but the
 /// schema's shape and words. Each is keyed `<lens>-<12 hex of its path and
-/// title>`, so a finding the lens words the same on another run keeps its
+/// title>` (a `question` whose yes is a bug is a `risk`), so a finding the lens words the same on another run keeps its
 /// key; a repeat in one answer takes `-2`, `-3` by its place.
 pub fn findings(lens: &str, output: Value) -> Result<Vec<Finding>, String> {
     let said: Said =
@@ -661,13 +674,20 @@ pub fn findings(lens: &str, output: Value) -> Result<Vec<Finding>, String> {
             n += 1;
             key = format!("{first}-{n}");
         }
+        let mut rest =
+            Map::from_iter([("lens".into(), json!(lens)), ("line".into(), json!(f.line))]);
+        let mut severity = f.severity;
+        if severity == "question" && f.yes_is_bug {
+            severity = "risk".into();
+            rest.insert("raised_as".into(), json!("question"));
+        }
         out.push(Finding {
             finding_key: key,
-            severity: f.severity,
+            severity,
             title: f.title,
             body: f.body,
             path: Some(f.path),
-            rest: Map::from_iter([("lens".into(), json!(lens)), ("line".into(), json!(f.line))]),
+            rest,
         });
     }
     Ok(out)
@@ -778,7 +798,7 @@ pub fn run(
         true => OWNER_FINDINGS,
         false => "",
     };
-    let change = change + &first(facts) + &notes(facts) + &facts.earlier + owner;
+    let change = change + &first(facts) + &notes(facts) + &facts.earlier + owner + QUESTIONS;
     let (schema, lean_schema, cost_schema) = (schema(), lean_schema(), backend::schema());
     let said = std::sync::OnceLock::new();
     let mut lenses: Vec<Lens> = std::thread::scope(|s| {
@@ -1063,7 +1083,8 @@ pub fn used_up(p: &Value) -> Option<&str> {
 pub struct Ruling {
     pub key: String,
     /// A [`recheck`]'s, on an earlier finding (keyed `<review>/<key>`):
-    /// `fixed`, the status it moves to, or `open`, which moves none. The
+    /// `fixed`, the status it moves to, `disproved`, which refutes it, or
+    /// `open`, which moves none. The
     /// extra reviewers' check answers `verified`, `refuted` or `unproven`,
     /// and `same_as` the finding a point repeats.
     pub verdict: String,
@@ -1085,7 +1106,8 @@ pub(crate) fn rulings(answer: Value) -> Result<Vec<Ruling>, String> {
 }
 
 /// A finding it leaves out stays open. With `raises`, one it raises off the lines the diff adds
-/// is a `question` with `outside_fix`; a blocker on those lines makes its decision no.
+/// is a `question` with `outside_fix` (with `own_lines`, off those the whole change adds); a
+/// blocker on those lines makes its decision no. Only one the lane labelled `wrong` is `disproved`.
 #[allow(clippy::too_many_arguments)]
 pub fn recheck(
     p: &Planned<'_>,
@@ -1094,6 +1116,7 @@ pub fn recheck(
     facts: &Facts,
     findings: &[Finding],
     raises: bool,
+    own_lines: bool,
     bars: &str,
     store: &Evidence,
 ) -> io::Result<(Review, Lens<Vec<Ruling>>)> {
@@ -1120,8 +1143,11 @@ pub fn recheck(
     let lines: String = findings
         .iter()
         .map(|f| {
-            let line = json!({"key": f.finding_key, "severity": f.severity, "title": f.title,
+            let mut line = json!({"key": f.finding_key, "severity": f.severity, "title": f.title,
                 "body": f.body, "path": f.path});
+            if proven(f) {
+                line["lane_says_wrong"] = f.rest["reason"].clone();
+            }
             line.to_string() + "\n"
         })
         .collect();
@@ -1131,10 +1157,15 @@ pub fn recheck(
     );
     let prompt = prompt(p, "", &facts.smoke, &shown);
     let keys: BTreeSet<_> = findings.iter().map(|f| f.finding_key.as_str()).collect();
+    let proofs = findings.iter().filter(|f| proven(f));
+    let proofs: BTreeSet<_> = proofs.map(|f| f.finding_key.as_str()).collect();
+    let mut verdicts = vec!["fixed", "open"];
+    verdicts.extend((!proofs.is_empty()).then_some("disproved"));
     let mut schema = crate::verdict::schema();
     if raises {
         let mut found = self::schema()["properties"]["findings"].clone();
         found["items"]["properties"]["severity"]["enum"] = json!(RAISED);
+        found["items"]["properties"]["yes_is_bug"]["enum"] = json!([false]);
         schema["properties"]["findings"] = found;
         if let Some(required) = schema["required"].as_array_mut() {
             required.push(json!("findings"));
@@ -1146,7 +1177,7 @@ pub fn recheck(
         "required": ["key", "verdict", "why"],
         "properties": {
             "key": {"type": "string", "enum": keys},
-            "verdict": {"type": "string", "enum": ["fixed", "open"]},
+            "verdict": {"type": "string", "enum": verdicts},
             "why": {"type": "string"},
         },
     }});
@@ -1154,10 +1185,13 @@ pub fn recheck(
         required.push(json!("rulings"));
     }
     let (said, raised) = (std::sync::OnceLock::new(), std::sync::OnceLock::new());
-    let fix = added_lines(match &facts.since {
+    let mut fix = added_lines(match &facts.since {
         Some(s) if !s.base_merge => &s.diff,
         _ => &facts.diff,
     });
+    if own_lines {
+        fix.extend(added_lines(&facts.diff));
+    }
     let v = one(p, claude, dir, prompt, &schema, store, |out| {
         let Value::Object(mut out) = out else {
             return Err("not a recheck answer: not an object".into());
@@ -1187,7 +1221,10 @@ pub fn recheck(
             serde_json::from_value(rulings).map_err(|e| format!("not a recheck answer: {e}"))?;
         let mut ruled = BTreeSet::new();
         for r in &rulings {
-            let fits = keys.contains(r.key.as_str()) && ["fixed", "open"].contains(&&*r.verdict);
+            let fits = match r.verdict.as_str() {
+                "disproved" => proofs.contains(r.key.as_str()),
+                v => keys.contains(r.key.as_str()) && ["fixed", "open"].contains(&v),
+            };
             if !fits || r.same_as.is_some() || !ruled.insert(&r.key) {
                 return Err(format!(
                     "a ruling on {:?}, no finding offered or one ruled twice",
@@ -1272,6 +1309,10 @@ fn blocks(f: &Finding) -> bool {
     f.rest.get("blocks") == Some(&Value::Bool(true))
 }
 
+fn proven(f: &Finding) -> bool {
+    f.rest.get("label") == Some(&json!("wrong"))
+}
+
 /// One a fix can settle: it blocks, not disputed (no move goes to fixed).
 fn fixable(f: &Finding) -> bool {
     blocks(f) && status(f) != "disputed"
@@ -1296,6 +1337,7 @@ pub fn earlier(ledger: &Ledger, work: i64) -> Result<Vec<Finding>, LedgerError> 
                 ("raised_on".into(), json!(f.head_sha)),
                 ("status".into(), json!(f.status)),
                 ("reason".into(), json!(f.reason)),
+                ("label".into(), json!(f.outcome)),
                 ("waiver".into(), json!(f.waiver)),
                 ("blocks".into(), json!(f.blocks)),
             ]),
@@ -1553,12 +1595,15 @@ pub fn replay(
     // Of a commit only carried to, or read by its required lenses alone, a recheck may still be
     // owed (a grant): not for what a review of this commit raised, which nothing answered yet.
     let after = json!("after_review");
+    let proof = proof(ledger.conn(), input.work)?;
     let owed = match due(ledger.conn(), input.work, plan, Some(&input.head))? {
+        Some(_) if proof.is_some() => true,
         Some(from) => open(ledger.conn(), input.work, Some(from), Some(&input.head))?,
         None => false,
     };
     let unjudged = |r: &Recorded| {
-        r.payload.rest.get("carried_by") == Some(&after)
+        proof.is_some()
+            || r.payload.rest.get("carried_by") == Some(&after)
             || r.payload.rest.contains_key(VERDICT_FROM)
     };
     // A fresh review rules on nothing a pipeline that is gone left open
@@ -1599,7 +1644,11 @@ pub fn replay(
         }
         return Ok(ledger.carry(actor, input, newest)?.map(Some));
     }
-    if unread || unruled_on || fresh(ledger, input.work)? >= cap(ledger, input.work, plan)? {
+    if unread
+        || unruled_on
+        || owed && proof.is_some()
+        || fresh(ledger, input.work)? >= cap(ledger, input.work, plan)?
+    {
         let due = match unread {
             true => None,
             false => due(ledger.conn(), input.work, plan, Some(&input.head))?,
@@ -1635,13 +1684,15 @@ pub fn replay(
              AND kind = 'check.finished'
              AND json_extract(payload_json, '$.check') = 'attempts_waiver'
              AND json_extract(payload_json, '$.head_sha') = ?4), 0)
+           AND id > ?6
            AND (json_extract(payload_json, '$.verdict_from') IS NOT NULL) = ?5",
         params![
             input.work,
             input.tree,
             &plan.hash,
             input.head,
-            input.fields.contains_key(VERDICT_FROM)
+            input.fields.contains_key(VERDICT_FROM),
+            proof.unwrap_or(0)
         ],
         |r| r.get(0),
     )?;
@@ -1792,15 +1843,31 @@ fn due(
         let Some(head) = head.filter(|_| used < more) else {
             return Ok(None);
         };
-        if judged(conn, work, head)? {
-            return Ok(None);
+        if proof(conn, work)?.is_none() {
+            if judged(conn, work, head)? {
+                return Ok(None);
+            }
+            not_on = Some(head);
         }
-        not_on = Some(head);
     }
     let Some(id) = newest_fresh(conn, work)? else {
         return Ok(None);
     };
     Ok(open(conn, work, Some(id), not_on)?.then_some(id))
+}
+
+/// The newest `wrong` label of the lane on an open review finding that blocks (its proof, #706),
+/// when no complete recheck was shown it: one rules on it, on a judged commit too.
+fn proof(conn: &Connection, work: i64) -> Result<Option<i64>, LedgerError> {
+    let sql = format!(
+        "SELECT max(e.id) FROM findings f JOIN events e ON e.id = f.event_id
+          WHERE f.lane_id = ?1 AND {COMPLETE_REVIEWS} AND f.status = 'open'
+            AND f.severity NOT IN ({}) AND e.payload_json->>'$.label' = 'wrong'
+            AND e.id > (SELECT coalesce(max(payload_json->>'$.{PROOF}'), 0) FROM events
+              WHERE lane_id = ?1 AND kind = 'check.finished' AND payload_json->>'$.complete' = 1)",
+        quiet()
+    );
+    Ok(conn.query_row(&sql, [work], |r| r.get(0))?)
 }
 
 /// The id of the claim that stamped lane `work`'s pipeline.
@@ -2135,11 +2202,17 @@ pub fn record(
             let review = f.finding_key.split_once('/').map(|(id, _)| id.parse());
             review.is_some_and(|id| id.is_ok_and(|id: i64| id >= from || id < stamped))
         };
+        let proof = proof(ledger.conn(), input.work)?;
+        if let Some(id) = proof {
+            input.fields.insert(PROOF.into(), json!(id));
+        }
         let answers: Vec<_> = earlier(ledger, input.work)?
             .into_iter()
             .filter(|f| fixable(f) && since(f))
             .collect();
-        let raises = rechecks(ledger, input.work)? < *limit;
+        let left = rechecks(ledger, input.work)? < *limit;
+        let same = proof.is_some() && judged(ledger.conn(), input.work, &input.head)?;
+        let raises = left && !same;
         let lenses = plan
             .lenses
             .iter()
@@ -2147,14 +2220,31 @@ pub fn record(
         let costs = lenses.filter_map(|l| backend::named(l.lens));
         let mut bars: String = costs.map(backend::Backend::recheck).collect();
         if !raises {
-            bars += "\nThe lane's rechecks are used: rule on the findings below alone and raise none. \
+            bars += match same {
+                true => {
+                    "\nNo code changed since the last review: the lane gave its proof that a finding \
+                         is wrong."
+                }
+                false => "\nThe lane's rechecks are used.",
+            };
+            bars += " Rule on the findings below alone and raise none. \
                      A finding whose fix breaks something else is `open`, with what it breaks as \
                      the why, and the decision is `no`.\n";
         }
-        let (mut review, v) = recheck(p, claude, dir, facts, &answers, raises, &bars, store)?;
+        let (mut review, v) = recheck(
+            p,
+            claude,
+            dir,
+            facts,
+            &answers,
+            raises,
+            plan.settles_risks,
+            &bars,
+            store,
+        )?;
         let no = review.said.as_ref().is_some_and(|s| s.decision == "no");
         let fixed =
-            |r: &[Ruling]| r.len() == answers.len() && r.iter().all(|r| r.verdict == "fixed");
+            |r: &[Ruling]| r.len() == answers.len() && r.iter().all(|r| r.verdict != "open");
         if !raises && no && v.outcome.as_ref().is_ok_and(|r| fixed(r)) {
             input.fields.insert(NO_STANDS.into(), json!(true));
         }
@@ -2274,6 +2364,9 @@ pub fn finish(
     } else if input.fields.contains_key(RECHECKED_FROM) && ledger.run_replay(&key)?.is_some() {
         key += ":recheck";
     }
+    if let Some(id) = input.fields.get(PROOF) {
+        key += &format!(":proof{id}");
+    }
     ledger.finish_run(actor, &input, true, &key)
 }
 
@@ -2344,7 +2437,7 @@ pub(crate) fn stored(f: &Finding) -> Finding {
     }
 }
 
-/// Moves each finding review `id`'s recheck ruled `fixed`, a
+/// Moves each finding review `id`'s recheck ruled `fixed`, or `disproved` (to `refuted`), a
 /// `finding.updated` with the review's harness producer on the review its key
 /// names (`<review>/<key>`), on this review's commit. One no longer open or
 /// verified is skipped: ruled already (a rerun after a crash), or moved by
@@ -2354,7 +2447,7 @@ fn rule(ledger: &Ledger, actor: &Actor, id: i64, payload: &Payload) -> Checked<(
     let rulings = verifier.and_then(|v| v.get("rulings")).cloned();
     let rulings: Vec<Ruling> =
         serde_json::from_value(rulings.unwrap_or(json!([]))).map_err(io::Error::other)?;
-    for r in rulings.into_iter().filter(|r| r.verdict == "fixed") {
+    for r in rulings.into_iter().filter(|r| r.verdict != "open") {
         let Some((Ok(review), key)) = r.key.split_once('/').map(|(n, k)| (n.parse(), k)) else {
             return Err(io::Error::other(format!("a ruling on {:?}", r.key)).into());
         };
@@ -2363,13 +2456,16 @@ fn rule(ledger: &Ledger, actor: &Actor, id: i64, payload: &Payload) -> Checked<(
             params![review, key],
             |row| Ok((row.get(0)?, row.get(1)?)),
         )?;
-        if moved > id || !matches!(status.as_str(), "open" | "verified") {
+        let disproved = r.verdict == "disproved";
+        let movable = status == "open" || status == "verified" && !disproved;
+        if moved > id || !movable {
             continue;
         }
         let input = FindingMove {
             check_event_id: review,
             finding_key: key.into(),
-            status: r.verdict,
+            status: if disproved { "refuted" } else { "fixed" }.into(),
+            reason: disproved.then(|| cut(&r.why.replace(line_break, " "), NOTE_CHARS)),
             head_sha: payload.head_sha.clone(),
             ..FindingMove::default()
         };

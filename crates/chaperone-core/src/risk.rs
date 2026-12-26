@@ -289,7 +289,7 @@ impl Ledger {
 
     /// Why the actor may not waive a finding of lane `work`: on a high one,
     /// anyone but the lane, whose deferral has its own rules, needs to
-    /// declare itself the owner.
+    /// declare itself the owner. An `owner:` one no revert undoes, so it is the owner's at any risk.
     pub fn finding_waive_refusal(
         &self,
         actor: &Actor,
@@ -306,11 +306,22 @@ impl Ledger {
         if cut && orchestrates(actor, by) && self.size_reason(work)? {
             return Ok(None);
         }
+        let one_way = exists(
+            self.conn(),
+            "SELECT 1 FROM findings WHERE check_event_id = ?1 AND finding_key = ?2
+               AND title LIKE 'owner:%'",
+            params![event, key],
+        )?;
         let risk = self.risk(work, "")?;
         let owner = by == Some("owner") && !orchestrates(actor, by);
         let session = actor.session.as_deref().unwrap_or_default();
-        if risk.tier < Tier::High || owner || has_held(self.conn(), work, session)? {
+        if risk.tier < Tier::High && !one_way || owner || has_held(self.conn(), work, session)? {
             return Ok(None);
+        }
+        if one_way {
+            return Ok(Some(format!(
+                "finding {event}/{key} is an `owner:` one: only the owner waives it, with --by owner"
+            )));
         }
         let what = "waives its findings, with --by owner";
         Ok(Some(refusal(work, &risk, what)))

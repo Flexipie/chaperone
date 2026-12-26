@@ -1545,8 +1545,8 @@ pub enum FindingCmd {
     },
     /// Say an open finding of a daisy review is wrong, citing the file:line,
     /// repo rule or task text that answers it. Only from a session that has
-    /// held the lane; a harness review's finding is fixed or left open for
-    /// the owner
+    /// held the lane; a harness review's finding is fixed, or proven wrong
+    /// with `label`
     Dispute(FindingArgs),
     /// Stop an open, verified or disputed finding blocking: the owner's, or a
     /// fresh agent's (--kind), never the lane's. Never
@@ -1556,7 +1556,8 @@ pub enum FindingCmd {
     /// Answer an open question finding, as anyone may
     Answer(FindingArgs),
     /// Give an open review finding that does not block its outcome: left
-    /// unfixed, or fixed in a commit. Only from a session that has held the
+    /// unfixed, or fixed in a commit; or say with `wrong` that a risk does not
+    /// hold: it blocks until a recheck rules on the proof in --reason. Only from a session that has held the
     /// lane; it keeps the finding's status, and `pr open` lists the outcome
     Label(LabelArgs),
     /// Make a refuted or waived finding block again, as verified. Refused
@@ -1596,7 +1597,7 @@ pub struct WaiveArgs {
     #[arg(long = "ref", value_name = "REF")]
     pub reference: Option<String>,
     /// Who you act as. On a high-risk lane any session but the lane's own
-    /// needs `owner` here, and --agent orchestrator is refused with it too,
+    /// needs `owner` here, as an `owner:` finding does on any lane, and --agent orchestrator is refused with it too,
     /// but on a `cut:` finding of a lane that gave its own size reason
     #[arg(long, value_parser = PossibleValuesParser::new(ATTENTION_BY))]
     pub by: Option<String>,
