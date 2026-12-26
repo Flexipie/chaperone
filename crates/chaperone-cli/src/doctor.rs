@@ -15,10 +15,9 @@ use chaperone_core::ledger::STATUSES;
 use chaperone_core::pipeline;
 use chaperone_core::work::{Brief, HandoffInput, LookAt, Smoke, Verification};
 use clap::error::{ContextKind, ContextValue, ErrorKind};
-use clap::{CommandFactory, Parser};
 use serde_json::{Value, json};
 
-use crate::cli::Cli;
+use crate::cli;
 use crate::output::{CliError, Outcome};
 
 /// For every git call of one run, together.
@@ -64,7 +63,7 @@ pub fn run(dirs: &[PathBuf], repo: Option<&Path>) -> Result<Outcome, CliError> {
             .map(|p| p.id.as_str())
             .collect(),
     };
-    let top: BTreeSet<String> = Cli::command()
+    let top: BTreeSet<String> = cli::command()
         .get_subcommands()
         .map(|c| c.get_name().to_string())
         .collect();
@@ -391,7 +390,7 @@ fn tokens(s: &str) -> (Vec<Option<String>>, bool) {
 fn check_argv(path: &Path, line: usize, toks: &[Option<String>], whole: bool, scan: &mut Scan) {
     let argv =
         std::iter::once("chaperone").chain(toks.iter().map(|t| t.as_deref().unwrap_or(DUMMY)));
-    if let Err(e) = Cli::try_parse_from(argv) {
+    if let Err(e) = cli::command().try_get_matches_from(argv) {
         let kind = match e.kind() {
             ErrorKind::InvalidSubcommand => Some(("command", ContextKind::InvalidSubcommand)),
             ErrorKind::UnknownArgument => Some(("flag", ContextKind::InvalidArg)),

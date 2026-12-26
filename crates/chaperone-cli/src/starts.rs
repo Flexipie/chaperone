@@ -19,6 +19,11 @@ use crate::output::CliError;
 const QUIET_SECS: u64 = 120;
 const HERDR_TIMEOUT: Duration = Duration::from_secs(30);
 
+pub fn quiet_secs() -> u64 {
+    let secs = std::env::var("CHAPERONE_START_WAIT").ok();
+    secs.and_then(|s| s.parse().ok()).unwrap_or(QUIET_SECS)
+}
+
 fn status<'a>(agents: &'a Value, lane: &Unprompted) -> Option<&'a str> {
     let agent = agents.as_array()?.iter().find(|a| a["name"] == lane.agent);
     agent.map(|a| a["agent_status"].as_str().unwrap_or("unknown"))
@@ -50,8 +55,7 @@ pub fn watch(
     actor: &Actor,
     prompted: &HashSet<i64>,
 ) -> Result<Vec<Value>, CliError> {
-    let secs = std::env::var("CHAPERONE_START_WAIT").ok();
-    let secs = secs.and_then(|s| s.parse().ok()).unwrap_or(QUIET_SECS);
+    let secs = quiet_secs();
     let (mut quiet, mut left, mut failed) = (HashMap::new(), HashSet::new(), Vec::new());
     loop {
         let mut lanes = ledger.queue_unprompted()?;

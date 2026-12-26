@@ -4,12 +4,11 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use chaperone_core::ledger::{LedgerError, Refusal};
-use clap::CommandFactory;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::cleanup::beside;
-use crate::cli::Cli;
+use crate::cli;
 use crate::machines::replace;
 use crate::output::{CliError, ErrorBody};
 
@@ -153,7 +152,7 @@ pub fn between(db: &Path, start: &str, end: &str) -> Value {
 }
 
 fn called() -> Option<(String, PathBuf)> {
-    let parsed = Cli::command().ignore_errors(true).try_get_matches().ok()?;
+    let parsed = cli::command().ignore_errors(true).try_get_matches().ok()?;
     let mut names = Vec::new();
     let mut at = &parsed;
     while let Some((name, sub)) = at.subcommand() {

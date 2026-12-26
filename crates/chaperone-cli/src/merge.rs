@@ -16,6 +16,7 @@ use serde_json::{Value, json};
 use crate::checks::{lane_pipeline, refuse, run_diff};
 use crate::cli::ActorArgs;
 use crate::output::{CliError, Outcome};
+use crate::said;
 use crate::work::one;
 
 /// Whatever the base profile's `[risk]` says.
@@ -56,8 +57,8 @@ pub fn typed(work: i64) -> Result<(), Refusal> {
         return Ok(());
     }
     Err(Refusal::InvalidInput(format!(
-        "an approval is typed in a terminal, and this input is none: the owner runs `chaperone \
-         approve --work {work}` in one"
+        "an approval is typed in a terminal, and this input is none: an agent passes the words \
+         the owner typed in its chat, `chaperone approve --work {work} --said \"<their words>\"`"
     )))
 }
 
@@ -80,6 +81,9 @@ impl ActorArgs {
 
     /// In a session chaperone started, its marker decides, whatever the flags say.
     pub fn merges(&self, by: Option<String>) -> Result<(Actor, Option<String>), Refusal> {
+        if let Some(owner) = said::owner() {
+            return Ok((owner, None));
+        }
         let [lane, orchestrator] = SESSION_MARKERS.map(in_session);
         if orchestrator {
             let who = ActorArgs::default().or_owner()?;
@@ -87,8 +91,8 @@ impl ActorArgs {
         }
         if lane {
             return Err(Refusal::InvalidInput(
-                "a lane's session merges nothing: the owner does, with `chaperone merge` in a \
-                 terminal of their own"
+                "a lane's session merges nothing on its own: once the owner said yes in this \
+                 chat, run it with `--said \"<their words>\"`"
                     .into(),
             ));
         }
@@ -111,7 +115,8 @@ pub fn merge(
 ) -> Result<Outcome, CliError> {
     ledger.orchestrator_holds(actor, by, work)??;
     if despite.is_some() && orchestrates(actor, by) {
-        let why = "only the owner merges over people's unresolved threads";
+        let why = "only the owner merges over people's unresolved threads: once they said yes in \
+                   this chat, run it with `--said \"<their words>\"`";
         return Err(refuse(why.into()));
     }
     let item = ledger.work_get(work, &ledger.now()?)??;
@@ -138,6 +143,8 @@ pub fn merge(
     let held = |head: &str| {
         let open = crate::lanes::open_threads(&pr);
         let (people, bots) = open.map_err(|e| format!("the PR's review threads: {e}"))?;
+        let unseen = said::unseen(&people);
+        let people: Vec<_> = people.into_iter().map(|(says, _)| says).collect();
         if tidies && !bots.is_empty() {
             return Err(format!(
                 "comment or doc findings of review bots are open on the PR; fix each or answer why \
@@ -150,6 +157,13 @@ pub fn merge(
                 "review threads of people are unresolved on the PR: {}; answer and resolve each, or \
                  the owner merges over them with `--despite-threads <why>`",
                 people.join("; ")
+            ));
+        }
+        if !unseen.is_empty() {
+            return Err(format!(
+                "the owner typed that before these review threads were opened: {}. Tell them what \
+                 the threads say, and pass what they type then",
+                unseen.join("; ")
             ));
         }
         let deploy = deploy_order(ledger, work, head).map_err(|e| e.to_string())?;

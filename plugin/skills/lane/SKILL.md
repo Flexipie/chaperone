@@ -25,9 +25,11 @@ gates; `chaperone work handoffs $2` (the newest is last) and `$G/plan.md` hold t
 
 - Merge, push to the base branch, push the branch yourself (but as step 7 says),
   `--no-verify`, amend or rebase after `pr open` (it pushes without force). The owner merges.
+  Only when they tell you to in this chat: `chaperone merge --work $2 --said "<their words, as typed>"`.
 - `check record` anything but the smoke claim or its skip (step 5). Overturns, disputes and
   waivers (but step 4's `check waive size`) are the owner's, except as `findings.md` lets
-  v21 and lean1 lanes. Editing `.chaperone/profile.toml` changes nothing: checks read the
+  v21 and lean1 lanes. Once they said yes to one in this chat you run it with `--said`
+  ("Needs you"). Editing `.chaperone/profile.toml` changes nothing: checks read the
   base branch's.
 
 ## 1. Claim
@@ -315,7 +317,10 @@ chaperone ask --work $2 --to owner --reason <question.id> "<the question, readab
 `ask` refuses a question to the owner that cannot be answered where it is read: one question with one `?`, never
 a list of topics, and an `--option` for each answer there is to choose from.
 
-A question that waits on an act of the owner's names the exact command they run. `chaperone
+A question that waits on an act of the owner's asks for their yes and names what it is done to (the finding,
+the commit, the number), never a command for them to run. Once they typed the yes in this chat, run it yourself with
+`--said "<their words, as typed>"`: every command that is the owner's takes it, and refuses words it does not find here or that
+are older than what they approve. `chaperone
 inbox` lists it by its `event_id`; never write it as `needs you:` text: the stop hook sends a lane back that
 needs someone and has no question open. While some part is not
 blocked, hand off `active`: `open_questions` one line each, `<question> (blocks: <part>)`;

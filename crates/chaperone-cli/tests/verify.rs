@@ -3766,6 +3766,26 @@ fn a_lean3_lane_runs_the_tests_on_the_ready_head() {
     assert_eq!((tests_ran(), lane.handoff().0), (3, 0));
 }
 
+#[test]
+fn verify_names_an_unreliable_test() {
+    let lane = claimed_in("lean3", lean("yes", json!([]), json!([])), "");
+    git(&lane.wt, &["checkout", "-q", "main"], &[]);
+    let test = b"#[test]\nfn adds() {\n    one();\n}\n";
+    git(&lane.wt, &["add", "."], &[("tests/it.rs", test)]);
+    git(&lane.wt, &["commit", "-qm", "test"], &[]);
+    let runner = r#""sh", "-c", "[ $# = 1 ] || { echo FAIL adds; exit 1; }", "sh""#;
+    let rerun = format!("[rerun]\ncommand = [{runner}]\nfailed = \"FAIL {{name}}\"\n");
+    base_profile(&lane, &format!("[tests]\ncommands = [[{runner}]]\n{rerun}"));
+    lane.plan("1. do it\n");
+    lane.commit();
+    lane.smoke();
+    let out = lane.verify();
+    assert_eq!(out["stopped"], Value::Null, "{out}");
+    let row = &out["steps"][2];
+    let got = (&row["check"], &row["passed"], &row["unreliable"]);
+    assert_eq!(got, (&json!("tests"), &json!(true), &json!(["adds"])));
+}
+
 /// Lane 241 (#407): a lean2 review says no on two risks and the owner
 /// waives both. Verify on the same commit records the verdict yes, naming
 /// both, and so does a later commit, carried with no session; the lane
