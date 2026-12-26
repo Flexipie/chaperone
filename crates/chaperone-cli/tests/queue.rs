@@ -18,6 +18,8 @@ id=$("$BIN" --db "$DB" work create --source github --source-id "$key" --title t 
 "#;
 const STARTED: &str = r#"echo '{"status":"started","why":"work 90% left"}'"#;
 
+const TOOK: &str = r#""$BIN" --db "$DB" work heartbeat "$id" --agent lane --session w >&2"#;
+
 struct Machine {
     dir: tempfile::TempDir,
 }
@@ -391,13 +393,13 @@ fn a_ready_lane_leaves_its_place_and_takes_it_back_when_sent_back() {
     m.run(&[&["attention", "record", "--work", &id][..], &sent].concat());
     assert_eq!(m.run(&["queue", "run"])["started"], serde_json::json!([]));
     let waiting = m.run(&["queue", "next"])["waiting"][0].clone();
-    assert_eq!(waiting["waiting"], "the machine is at its limit of 1");
+    let full = "the machine is at its limit of 1: o/r#1 works";
+    assert_eq!(waiting["waiting"], full);
 }
 
 #[test]
 fn a_run_records_merges_first_and_starts_lanes_whatever_gh_says() {
-    let took = r#""$BIN" --db "$DB" work heartbeat "$id" --agent lane --session w >&2"#;
-    let m = Machine::new(&format!("{CLAIM}{took}\n{STARTED}"));
+    let m = Machine::new(&format!("{CLAIM}{TOOK}\n{STARTED}"));
     m.run(&["queue", "limit", "1"]);
     m.run(&["queue", "add", "o/r#1", "--direct"]);
     m.run(&["queue", "run"]);
@@ -465,6 +467,117 @@ esac"#;
     std::fs::write(m.path("log.screen"), screen).unwrap();
     m.run(&["queue", "add", "o/r#1", "--direct"]);
     m
+}
+
+fn ready_in_a_worktree() -> Machine {
+    let m = started(Some("working"), "");
+    let wt = m.path("wt");
+    let at = wt.to_str().unwrap();
+    assert!(
+        Command::new("git")
+            .args(["init", "-qb", "b", at])
+            .status()
+            .unwrap()
+            .success()
+    );
+    commit(&m);
+    let claim = CLAIM.replace(
+        "--session w >&2",
+        &format!("--session w --worktree {at} --branch b >&2"),
+    );
+    m.spawn(&format!("{claim}{TOOK}\n{STARTED}"));
+    m.run(&["queue", "limit", "1"]);
+    m.run(&["queue", "run"]);
+    let handoff =
+        json!({"summary": "s", "status": "active", "next_action": "n", "commit": head(&m)});
+    std::fs::write(m.path("handoff.json"), handoff.to_string()).unwrap();
+    let file = m.path("handoff.json");
+    let who = ["--agent", "lane", "--session", "w"];
+    m.run(&[&["work", "handoff", "1", file.to_str().unwrap()][..], &who].concat());
+    finish(&m, "1");
+    m
+}
+
+fn git(m: &Machine, args: &[&str]) -> String {
+    let user = ["-c", "user.name=t", "-c", "user.email=t@t"];
+    let out = Command::new("git")
+        .arg("-C")
+        .arg(m.path("wt"))
+        .args(user)
+        .args(args)
+        .output();
+    let out = out.unwrap();
+    assert!(out.status.success(), "{args:?}: {out:?}");
+    String::from_utf8(out.stdout).unwrap().trim().into()
+}
+
+fn commit(m: &Machine) {
+    git(m, &["commit", "-q", "--allow-empty", "-m", "c"]);
+}
+
+fn head(m: &Machine) -> String {
+    git(m, &["rev-parse", "HEAD"])
+}
+
+fn settled(m: &Machine) -> Value {
+    m.run(&["queue", "run"])["settled"].clone()
+}
+
+fn waits(m: &Machine) -> bool {
+    m.run(&["queue", "next"])["running"][0]["waits_for_merge"] == true
+}
+
+fn a_while_after(m: &Machine, prompt: &str) {
+    prompted(m, prompt);
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+}
+
+#[test]
+fn a_finished_lane_keeps_its_place_only_while_it_does_what_it_was_told() {
+    let m = ready_in_a_worktree();
+    let (waits_again, works) = (
+        json!([{ "work_id": 1, "waits_for_merge": true }]),
+        json!([{ "work_id": 1, "waits_for_merge": false }]),
+    );
+    assert!(waits(&m));
+
+    prompted(&m, "Orchestrator: add a line to the PR");
+    agent(&m, Some("idle"));
+    assert_eq!(settled(&m), json!([]), "it may not have started on it");
+    a_while_after(&m, "Orchestrator: and another");
+    for status in [Some("working"), Some("blocked"), Some("napping"), None] {
+        agent(&m, status);
+        assert_eq!(settled(&m), json!([]), "{status:?}");
+    }
+    std::fs::write(m.path("log.agents"), "no socket").unwrap();
+    assert_eq!(settled(&m), json!([]));
+    agent(&m, Some("done"));
+    std::fs::write(m.path("wt/half"), "done").unwrap();
+    assert_eq!(settled(&m), json!([]), "it left work uncommitted");
+    std::fs::remove_file(m.path("wt/half")).unwrap();
+    assert!(!waits(&m));
+    m.run(&["queue", "add", "o/r#2", "--direct"]);
+    m.spawn(&format!("{CLAIM}{TOOK}\n{STARTED}"));
+    let ran = m.run(&["queue", "run"]);
+    assert_eq!(ran["settled"], waits_again);
+    assert_eq!(ran["started"][0]["key"], "o/r#2");
+    assert!(waits(&m));
+    assert_eq!(settled(&m), json!([]), "once");
+
+    commit(&m);
+    assert_eq!(settled(&m), works);
+    assert!(!waits(&m));
+    assert_eq!(settled(&m), json!([]));
+}
+
+#[test]
+fn a_finished_lane_that_committed_what_it_was_told_keeps_its_place() {
+    let m = ready_in_a_worktree();
+    a_while_after(&m, "Orchestrator: fix the typo");
+    commit(&m);
+    agent(&m, Some("idle"));
+    assert_eq!(settled(&m), json!([]));
+    assert!(!waits(&m));
 }
 
 fn agent(m: &Machine, status: Option<&str>) {
