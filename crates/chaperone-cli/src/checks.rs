@@ -2852,15 +2852,15 @@ impl Prover<'_> {
         let had = self.broken(bench, &self.base, None, test, &[test])?.is_ok();
         Ok(match &c.other {
             Some(_) if had => Proof::Unproven(format!("{test} is not new")),
-            Some(other) => Proof::Proven(format!("with {made}, {test} and {other} fail together")),
-            None if !had => Proof::Proven(format!("with {made}, {test} still passes")),
+            Some(other) => Proof::Proven(format!("{test} and {other} fail together with {made}")),
+            None if !had => Proof::Proven(format!("{test} still passes with {made}")),
             None => match self.broken(bench, &self.base, edits.first(), test, &[test])? {
                 Ok(before) if before.contains(test) => Proof::Proven(format!(
-                    "with {made}, {test} still passes, and before this change it failed"
+                    "{test} still passes, and before this change it failed, with {made}"
                 )),
                 _ => Proof::Unproven(format!(
-                    "with {made}, {test} still passes, but it is not new and was not seen to \
-                     fail with that edit before this change"
+                    "{test} still passes, but it is not new and was not seen to fail before \
+                     this change, with {made}"
                 )),
             },
         })

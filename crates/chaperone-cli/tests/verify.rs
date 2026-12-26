@@ -6107,7 +6107,7 @@ fn a_test_proven_to_prove_nothing_blocks_until_it_is_gone() {
     assert_eq!(out["stopped"]["check"], "review", "{out}");
     let shown = &out["stopped"]["findings"][0];
     assert_eq!(shown["severity"], "risk");
-    let said = "Proven: with `b` made `z` in lib.rs, useless still passes. b";
+    let said = "Proven: useless still passes with `b` made `z` in lib.rs. b";
     assert_eq!(shown["body"], said);
     assert!(lane.prompts("# Review and merge")[0].contains("`sh run.sh <test>`"));
 
@@ -6199,7 +6199,7 @@ fn a_test_the_base_had_blocks_only_when_the_change_broke_it() {
 fn a_copy_of_a_test_blocks_only_when_no_edit_fails_it_alone() {
     let copy = |test: &str, old: [&str; 2], other: &str| {
         let mut claim = claim(test, old[0], json!(other));
-        let second = json!({"path": "lib.rs", "old": old[1], "new": "y"});
+        let second = json!({"path": "lib.rs", "old": old[1], "new": "y".repeat(900)});
         let edits = claim["breaks"]["edits"].as_array_mut().unwrap();
         edits.push(second);
         claim
@@ -6222,7 +6222,10 @@ fn a_copy_of_a_test_blocks_only_when_no_edit_fails_it_alone() {
     let blocking = out["stopped"]["findings"].as_array().unwrap();
     assert_eq!(blocking.len(), 1, "{out}");
     let body = blocking[0]["body"].as_str().unwrap();
-    assert!(body.contains("twin and old fail together"), "{body}");
+    assert!(
+        body.starts_with("Proven: twin and old fail together"),
+        "{body}"
+    );
     let results: Vec<_> = proofs(&lane).into_iter().map(|(_, r)| r).collect();
     let note = "not_proven";
     assert_eq!(results, ["proven", "wrong", note, note]);
