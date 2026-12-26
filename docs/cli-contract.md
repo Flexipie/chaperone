@@ -1543,9 +1543,12 @@ after the review, the comments no pass has ruled on and the diff the docs sessio
 change added and is a whole comment, and without which the file's code is the same (told as below), goes in one commit on the lane's branch, in its worktree and under its git identity,
 "cut comments that restate the code"; a blank line the cut leaves doubled, or at the edge of a block, goes with it. The commit is
 proven the same way before the branch moves to it, and runs no git hook. A cut that a formatter could answer by joining lines
-(one not between whole statements: a block's only line, or inside an argument list, a literal or an expression) is not made. A comment that comes back after its cut is ruled on again. Nothing is committed while a
-tracked file has an uncommitted change (an untracked one, as the smoke script, is no matter), on another branch than the lane's, on a merge commit (a merge of the base alone counts as no round), on a lane whose status is `review`, or
-with no git identity. The `tidy` row's `commit` names the new commit, which every later step runs on; a smoke skip that stood on the
+(one not between whole statements: a block's only line, or inside an argument list, a literal or an expression) is not made. A comment that comes back after its cut is ruled on again.
+The trailer `Tidy-kept: <path>:<line> <why>` keeps a comment from the cut, before it is made or on the commit that puts the comment back: `<line>` is
+one of its lines on that commit, or the one it was cut from, and the why is held to the same rule as on `lean6`. Nothing is committed while a
+tracked file has an uncommitted change (an untracked one, as the smoke script, is no matter), on another branch than the lane's, on a merge commit (a merge of the base alone counts as no round), on a lane whose status is `review`,
+in a repo that signs its commits (`commit.gpgsign`), or with no git identity. Before each write, also when it puts a file back, the harness checks that the file still
+holds what it read or wrote there, and before a cut that the branch has not moved, so an edit the lane makes meanwhile is never written over. The `tidy` row's `commit` names the new commit, which every later step runs on; a smoke skip that stood on the
 one before is recorded on it again. The merge page and the PR body list each line cut. The stale lines and the cuts not made are shown to the lane's first review, which raises those that
 hold as its own findings; what a later pass finds, and each `shorten`, is listed on the merge page.
 
@@ -1559,7 +1562,7 @@ review that leaves nothing blocking also stops, with `nits`, while a comment or 
 convention on a Markdown or `docs/` file, or any daisy PR review finding on one) has no outcome: `finding label` `fixed`, or `wrong` or `intentional` with a
 reason that puts nothing off. The commit that fixes them carries the review (`after_review`), with no session but one of each `[[review.required]]` lens, and the tests and the
 smoke when it changes only comments and docs. A comment is told from code in Rust, Python, TOML and `.ts` files (not JSX); a Rust doc
-comment, which macros read, one a tool acts on, and any file that cannot be read for certain count as code. It stops at the first step that is refused
+comment, which macros read, one a tool acts on, a licence, and any file that cannot be read for certain count as code. It stops at the first step that is refused
 `invalid_input` (nothing more written; a base profile with no `[tests]` is one), whose
 `tests` or `smoke` did not pass ("tests failed: <argv> exited <n>; its output: chaperone evidence show <ref>",
 "smoke failed: ..." for the smoke,

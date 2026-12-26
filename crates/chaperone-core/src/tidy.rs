@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 use crate::checks::{BODY_CHARS, Recorded, RunInput};
-use crate::comments::only_comments;
+use crate::comments::{only_comments, open_brackets};
 use crate::ledger::{Actor, Checked, Evidence, Ledger, LedgerError, Payload};
 use crate::pipeline::Pipeline;
 use crate::review::{self, Facts, PROMPT_DIFF_BYTES, Planned, TRAILER, cut, fenced};
@@ -141,7 +141,7 @@ pub fn page(ledger: &Ledger, work: i64, head: &str) -> Result<Vec<(Mark, String)
                     .as_deref()
                     .map_or(String::new(), |k| format!(": {k}"));
                 let mark = match i.kind.as_str() {
-                    _ if !p.rest.contains_key("cut") => mark,
+                    _ if key == "kept" || !p.rest.contains_key("cut") => mark,
                     "shorten" => Mark::Note,
                     _ => Mark::Unchecked,
                 };
@@ -455,8 +455,7 @@ pub fn read(dir: &Path, path: &str) -> Option<String> {
 /// Elsewhere a formatter may join the lines a comment kept apart, and its check fail.
 fn between_statements(path: &str, before: &[&str], below: &str) -> bool {
     if path.ends_with(".py") || path.ends_with(".toml") {
-        let count = |of: [char; 3]| before.iter().map(|l| l.matches(of).count()).sum::<usize>();
-        return count(['(', '[', '{']) == count([')', ']', '}']);
+        return open_brackets(path, &before.concat()) == Some(0);
     }
     let mut above = before.iter().rev().map(|l| l.trim());
     let above = above.find(|l| !l.is_empty()).unwrap_or_default();
@@ -550,6 +549,12 @@ pub fn unread(facts: &Facts, past: &Past) -> Vec<Block> {
 
 pub type Apply<'a> = dyn Fn(&[Item]) -> Option<(String, Vec<Item>)> + 'a;
 
+pub struct Held {
+    pub path: String,
+    pub text: String,
+    pub why: String,
+}
+
 pub struct Change<'a> {
     pub dir: &'a Path,
     pub facts: &'a Facts,
@@ -557,6 +562,8 @@ pub struct Change<'a> {
     pub unread: Option<&'a str>,
     /// The lane's `Tidy-kept` trailers, newest first.
     pub kept: &'a [String],
+    /// The lines those trailers name, each read at its own commit, where the harness makes the cuts.
+    pub held: &'a [Held],
     pub apply: Option<&'a Apply<'a>>,
 }
 
@@ -671,18 +678,28 @@ pub fn record(
         let told = |p: &Item| p.path == i.path && p.was == i.was;
         !i.was.is_empty() && !past.items.iter().any(told)
     });
-    let ours = |i: &&Item| i.kind == "cut" && added.contains(&(i.path.clone(), i.line));
-    let cuts: Vec<_> = items.iter().filter(ours).cloned().collect();
-    let applied = on.apply.filter(|_| !cuts.is_empty());
-    let (commit, done) = applied.and_then(|apply| apply(&cuts)).unzip();
-    let done: Vec<Item> = done.unwrap_or_default();
-    let (mut open, mut kept, mut fixed) = (Vec::new(), Vec::new(), 0);
-    let reason = |i: &Item| {
+    let given = |i: &Item| {
         let since = whys(on.kept, i).count().saturating_sub(i.trailers);
         let mut since = whys(on.kept, i).take(since);
         let why = since.find(|w| !w.is_empty() && !defers(w));
         why.map(String::from)
     };
+    let reason = |i: &Item| {
+        let names = |h: &&Held| h.path == i.path && i.was.lines().any(|l| l == h.text);
+        let mut held = on.held.iter().filter(names).map(|h| &h.why);
+        let before = past.cut.iter().map(|(_, c)| c);
+        let mut before = before.filter(|c| c.path == i.path && c.was == i.was);
+        let why = given(i).or_else(|| before.find_map(given));
+        why.or_else(|| held.find(|w| !w.is_empty() && !defers(w)).cloned())
+    };
+    let ours = |i: &&Item| {
+        i.kind == "cut" && added.contains(&(i.path.clone(), i.line)) && reason(i).is_none()
+    };
+    let cuts: Vec<_> = items.iter().filter(ours).cloned().collect();
+    let applied = on.apply.filter(|_| !cuts.is_empty());
+    let (commit, done) = applied.and_then(|apply| apply(&cuts)).unzip();
+    let done: Vec<Item> = done.unwrap_or_default();
+    let (mut open, mut kept, mut fixed) = (Vec::new(), Vec::new(), 0);
     let left = items.iter().filter(|i| !done.contains(i));
     let every = past.items.iter().chain(left);
     let mut every: Vec<_> = every.map(|i| (i, reason(i))).collect();
@@ -875,6 +892,7 @@ mod tests {
             ("a.rs", "let s = S {\n// x\n    a: 1,\n};\n"),
             ("a.rs", "let s = if c {\n// x\n    a\n} else {\n    b\n};\n"),
             ("a.py", "f(a,\n# x\nb)\n"),
+            ("a.py", "q = f(a, # 1)\n# x\nb)\n"),
             ("a.py", "q = (a\n# x\n    .b())\n"),
             ("a.py", "q = [a\n# x\n    for a in b]\n"),
             ("a.toml", "a = [\n# x\n1]\n"),

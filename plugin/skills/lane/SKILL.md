@@ -181,7 +181,8 @@ runs. Exit 4: another run holds the lane; wait for it, never start a second. Its
 `check`:
 - `null`: every step passed. Go to 7.
 - On `lean7` tidy stops nothing: the harness commits its comment cuts on your branch itself (the `tidy` row's `commit`),
-  so read `git rev-parse HEAD` again after every verify, and leave no uncommitted edit in a tracked file, or it cuts nothing.
+  so read `git rev-parse HEAD` again after every verify, and leave no uncommitted edit in a tracked file, or it cuts nothing. To keep a comment it cut wrongly, put it back with the trailer
+  `Tidy-kept: <path>:<line> <why>` on that commit.
 - `tidy`, on `lean6` only (before the smoke, and once more after the review): do each of `stopped.items` in one
   commit: `cut` or `shorten` the comment (`text` is a suggestion, keep what is around it
   whole), correct each `stale` line. Keep one only when it is wrong, with the trailer

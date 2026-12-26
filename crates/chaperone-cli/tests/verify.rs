@@ -3645,6 +3645,104 @@ fn a_cut_leaves_an_uncommitted_edit_and_a_ready_lane_alone() {
 }
 
 #[test]
+fn a_kept_comment_is_not_cut() {
+    let cut = || tidied(json!([ruling("c1", "cut")]), json!([]), json!([]));
+    let kept = |lane: &Lane, body: &str, why: &str| {
+        let trailer = format!("c\n\nTidy-kept: lib.rs:{why}");
+        let body = [("lib.rs", body.as_bytes())];
+        git(&lane.wt, &["commit", "-qam", &trailer], &body);
+        smoked(lane);
+        lib(lane)
+    };
+    let text = "a;\n// x\nb;\n";
+    let lane = cut_lane(cut(), "a;\n");
+    assert_eq!(kept(&lane, text, "2 a tool reads it"), text);
+    let tidy = newest(&lane, "tidy");
+    assert_eq!(tidy["kept"][0]["kept"], "a tool reads it", "{tidy}");
+    assert_eq!((&tidy["cut"], &tidy["open"]), (&json!([]), &json!([])));
+    let mut page = Command::new(BIN);
+    let page = page.arg("--db").arg(&lane.db);
+    let page = page.args(["lane", "1", "--merge"]).output().unwrap();
+    let page = String::from_utf8(page.stdout).unwrap();
+    assert!(page.contains("· kept: cut lib.rs:2: a tool"), "{page}");
+    let moved = "a;\nc;\n// x\nb;\n";
+    commit_lib(&lane, moved);
+    smoked(&lane);
+    assert_eq!(lib(&lane), moved);
+
+    // Restored after its cut, further down, and named by the line it was cut from.
+    let lane = cut_lane(cut(), text);
+    smoked(&lane);
+    assert_eq!(lib(&lane), "a;\nb;\n");
+    assert_eq!(kept(&lane, moved, "2 a tool reads it"), moved);
+
+    let lane = cut_lane(cut(), "a;\n");
+    assert_eq!(kept(&lane, text, "2 later"), "a;\nb;\n");
+}
+
+#[test]
+fn a_cut_never_overwrites_what_the_lane_does_meanwhile() {
+    let text = "a;\n// x\nb;\n";
+    let edit = "printf 'mine;\\n' >> lib.rs";
+    let commit = "PATH=${PATH#*:} git commit -q --allow-empty -m mine";
+    for (at, does, left, commits) in [
+        ("--get commit.gpgsign", edit, "a;\n// x\nb;\nmine;\n", 0),
+        ("add -- lib.rs", edit, "a;\nb;\nmine;\n", 0),
+        ("write-tree", edit, "a;\nb;\nmine;\n", 1),
+        ("add -- lib.rs", commit, text, 1),
+        ("commit-tree", commit, "a;\nb;\n", 1),
+    ] {
+        let lane = cut_lane(
+            tidied(json!([ruling("c1", "cut")]), json!([]), json!([])),
+            text,
+        );
+        let head = said(&lane, &["rev-parse", "HEAD"]);
+        let (bin, once) = (
+            lane.dir.path().join("bin/git"),
+            lane.dir.path().join("once"),
+        );
+        let shim = format!(
+            "case \" $* \" in *\" {at} \"*) if [ ! -e '{once}' ]; then : > '{once}'; \
+             (cd '{wt}' && {does}); fi;; esac\nPATH=${{PATH#*:}} exec git \"$@\"\n",
+            once = once.display(),
+            wt = lane.wt.display()
+        );
+        common::program(&bin, &shim);
+        smoked(&lane);
+        assert!(once.exists(), "{at}: never reached");
+        assert_eq!(lib(&lane), left, "{at}: {does}");
+        let range = format!("{head}..HEAD");
+        let since = said(&lane, &["rev-list", "--count", &range]);
+        assert_eq!(since, commits.to_string(), "{at}: {does}");
+        assert_eq!(
+            said(&lane, &["diff", "--cached", "--name-only"]),
+            "",
+            "{at}"
+        );
+        let cut = newest(&lane, "tidy")["cut"].as_array().unwrap().len();
+        assert_eq!(cut, usize::from(at == "write-tree"), "{at}: {does}");
+    }
+}
+
+#[test]
+fn a_repo_that_signs_gets_its_cuts_as_findings() {
+    let text = "a;\n// x\nb;\n";
+    let lane = cut_lane(
+        tidied(json!([ruling("c1", "cut")]), json!([]), json!([])),
+        text,
+    );
+    git(&lane.wt, &["config", "commit.gpgsign", "true"], &[]);
+    let head = said(&lane, &["rev-parse", "HEAD"]);
+    smoked(&lane);
+    assert_eq!(
+        (said(&lane, &["rev-parse", "HEAD"]), lib(&lane)),
+        (head, text.into())
+    );
+    let prompt = &lane.prompts("# Review and merge verdict")[0];
+    assert!(prompt.contains(r#""kind":"cut","line":2"#), "{prompt}");
+}
+
+#[test]
 fn a_smoke_skip_stands_on_the_harness_commit() {
     let lane = cut_lane(tidied(json!([]), json!([]), json!([])), "a\nb\n");
     assert_eq!(smoked(&lane)["stopped"], Value::Null);
