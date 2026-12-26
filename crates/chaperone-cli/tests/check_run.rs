@@ -1173,6 +1173,160 @@ fn tests_fail_closed() {
     assert_eq!(payload(r#"commands = [["true"]]"#)["result"], "pass");
 }
 
+fn rerun_lane(dir: &Path) -> (std::path::PathBuf, std::path::PathBuf, String) {
+    let (db, wt) = (dir.join("ledger.db"), dir.join("wt"));
+    setup(dir);
+    let runner = r#"#!/bin/sh
+at=$1; shift
+echo "run $*" >> "$at/calls"
+list=fails; [ $# = 0 ] || list=again
+[ ! -e "$at/slow" ] || [ $# = 0 ] || sleep 20
+bad=0
+for t in $(cat "$at/$list" 2>/dev/null); do echo "  FAIL [0.1s] it $t"; bad=1; done
+[ ! -e "$at/long" ] || [ $# != 0 ] || head -c 40000 /dev/zero | tr '\\0' 'x'
+exit $bad
+"#;
+    let tests = b"#[test]\nfn flaky() {\n    one();\n}\n\n#[test]\nfn steady() {\n    two();\n}\n";
+    git(
+        &wt,
+        &["add", "."],
+        &[("tests/it.rs", tests), ("run.sh", runner.as_bytes())],
+    );
+    git(&wt, &["update-index", "--chmod=+x", "run.sh"], &[]);
+    let base = rerun_profile(dir, "[\"true\"]");
+    git(
+        &wt,
+        &["add", ".chaperone"],
+        &[(".chaperone/profile.toml", base.as_bytes())],
+    );
+    git(&wt, &["commit", "-qm", "tests"], &[]);
+    git(
+        &wt,
+        &["update-ref", "refs/remotes/origin/main", "HEAD"],
+        &[],
+    );
+    git(&wt, &["checkout", "-qfb", "feat"], &[]);
+    git(&wt, &["add", "."], &[("lib.rs", b"a\nc\n")]);
+    git(&wt, &["commit", "-qm", "feat"], &[]);
+    let id = lane(
+        &db,
+        &["--worktree", wt.to_str().unwrap(), "--branch", "feat"],
+    );
+    (db, wt, id)
+}
+
+fn rerun_profile(dir: &Path, last: &str) -> String {
+    let runner = format!("\"./run.sh\", \"{}\"", dir.display());
+    format!(
+        "[tests]\ncommands = [[{runner}], {last}]\n[rerun]\ncommand = [{runner}]\nfailed = \"FAIL [*] * {{name}}\"\n"
+    )
+}
+
+#[test]
+fn failed_tests_run_once_more() {
+    let dir = tempfile::tempdir().unwrap();
+    let (db, wt, id) = rerun_lane(dir.path());
+    let tests = ["check", "run", "tests", "--work", &id];
+    let set = |name: &str, text: &str| std::fs::write(dir.path().join(name), text).unwrap();
+    let calls = || std::fs::read_to_string(dir.path().join("calls")).unwrap();
+    set("fails", "it::steady flaky");
+    set("again", "flaky");
+    let p = run(&db, &tests).1["payload"].clone();
+    let got = (&p["result"], &p["unreliable"], calls());
+    let both = "run \nrun flaky it::steady\n";
+    assert_eq!(got, (&json!("fail"), &json!([]), both.into()));
+
+    set("again", "");
+    set("long", "");
+    let passed = run(&db, &tests).1;
+    let p = &passed["payload"];
+    let names = json!(["flaky", "it::steady"]);
+    assert_eq!((&p["result"], &p["unreliable"]), (&json!("pass"), &names));
+    assert_eq!(p["head_sha"], git(&wt, &["rev-parse", "feat"], &[]));
+    let exits: Vec<_> = p["commands"].as_array().unwrap().iter().collect();
+    let exits: Vec<_> = exits.iter().map(|c| &c["exit"]).collect();
+    assert_eq!(exits, [&json!(1), &json!(0), &json!(0)]);
+    assert_eq!(p["output_truncated"], true);
+    let kept = Evidence::beside(&db)
+        .get(p["evidence_ref"].as_str().unwrap())
+        .unwrap();
+    assert!(kept.len() < 20_000, "{}", kept.len());
+
+    let before = calls();
+    let again = run(&db, &tests).1;
+    assert_eq!(
+        (&again["replayed"], &again["payload"]["unreliable"]),
+        (&json!(true), &names)
+    );
+    assert_eq!(calls(), before);
+}
+
+#[test]
+fn a_failure_that_may_be_the_lanes_fails() {
+    let dir = tempfile::tempdir().unwrap();
+    let (db, wt, id) = rerun_lane(dir.path());
+    let set = |name: &str, text: &str| std::fs::write(dir.path().join(name), text).unwrap();
+    let ran = || {
+        set("calls", "");
+        let p = run(&db, &["check", "run", "tests", "--work", &id]).1["payload"].clone();
+        let calls = std::fs::read_to_string(dir.path().join("calls")).unwrap();
+        let kept = Evidence::beside(&db).get(p["evidence_ref"].as_str().unwrap());
+        assert_eq!(
+            (&p["result"], &p["unreliable"]),
+            (&json!("fail"), &json!([]))
+        );
+        (calls.lines().count(), kept.unwrap(), p)
+    };
+    let base = |profile: &str| {
+        git(&wt, &["checkout", "-q", "main"], &[]);
+        git(
+            &wt,
+            &["commit", "-qam", "profile"],
+            &[(".chaperone/profile.toml", profile.as_bytes())],
+        );
+        git(
+            &wt,
+            &["update-ref", "refs/remotes/origin/main", "HEAD"],
+            &[],
+        );
+        git(&wt, &["checkout", "-q", "feat"], &[]);
+    };
+    set("fails", "steady it::made_by_a_macro");
+    let (calls, why, _) = ran();
+    assert_eq!(calls, 1);
+    assert!(
+        why.contains("may have changed it::made_by_a_macro"),
+        "{why}"
+    );
+    set("fails", "");
+    let bad = r#"["sh", "-c", "echo 'FAIL [1s] it steady'; exit 1"]"#;
+    base(&rerun_profile(dir.path(), bad));
+    let (calls, why, _) = ran();
+    assert_eq!((calls, why.contains("second run")), (1, false), "{why}");
+
+    let runner = rerun_profile(dir.path(), r#"["true"]"#);
+    base(&runner.replace("FAIL [*]", "BAD [*]"));
+    set("fails", "steady");
+    let (calls, why, _) = ran();
+    assert_eq!(calls, 1);
+    assert!(why.contains("no failed test's name was read"), "{why}");
+
+    base(&runner.replace("[rerun]", "timeout_secs = 5\n[rerun]"));
+    set("slow", "");
+    let (calls, _, p) = ran();
+    assert_eq!((calls, &p["timed_out"]), (2, &json!(true)));
+
+    let own = b"#[test]\nfn flaky() {\n    one();\n}\n\n#[test]\nfn steady() {\n    three();\n}\n";
+    git(&wt, &["commit", "-qam", "own"], &[("tests/it.rs", own)]);
+    set("fails", "flaky steady");
+    let (calls, why, _) = ran();
+    assert_eq!(calls, 1);
+    assert!(
+        why.contains("the lane's diff may have changed steady"),
+        "{why}"
+    );
+}
+
 /// Nothing a run's commands write into the harness's repository reaches a
 /// later run: a first run turns on a sparse checkout that would leave out
 /// the file the second commit's test needs, and the second still fails.

@@ -2,16 +2,16 @@
 //! lanes may work at once. An item leaves when a lane of its key is claimed.
 //! `queue run` starts the ones that wait for nothing.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::checks::{NOTE_CHARS, Recorded, line_break, one_line, recorded};
+use crate::checks::{NOTE_CHARS, Recorded, check_event, line_break, one_line, recorded};
 use crate::ledger::{
     Actor, Checked, Event, EventKind, Ledger, LedgerError, Mutation, Payload, Refusal,
-    check_schema, exists,
+    check_schema, exists, running_check,
 };
 use crate::questions::Question;
 use crate::risk::orchestrates;
@@ -190,6 +190,17 @@ pub struct Running {
     pub repo: Option<String>,
     pub status: String,
     pub waits_for_merge: bool,
+    #[serde(skip)]
+    pub told: Option<Told>,
+}
+
+/// What a finished lane was last told after it said ready.
+#[derive(Clone, Debug)]
+pub struct Told {
+    pub event: i64,
+    pub at: String,
+    pub commit: String,
+    pub settled: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -348,16 +359,46 @@ const REVIEWED: &str = "(status IN ('queued', 'cancelled') AND EXISTS (SELECT 1 
       AND json_extract(payload_json, '$.check') IN ('review', 'local_review', 'pr_review')
       AND json_extract(payload_json, '$.outcome') = 'ran'))";
 
-fn sent_to_work(conn: &Connection, lane: i64) -> Result<bool, LedgerError> {
+fn last_word(conn: &Connection, lane: i64) -> Result<Option<(i64, String, String)>, LedgerError> {
     let sql = format!(
-        "SELECT 1 FROM events WHERE lane_id = ?1
+        "SELECT id, at, iif({IS_HANDOFF}, 'handoff', json_extract(payload_json, '$.type'))
+         FROM events WHERE lane_id = ?1
            AND ({IS_HANDOFF} OR kind = 'attention.recorded' AND json_extract(payload_json, '$.type')
-             IN ('asked', 'answered', 'sent_back', 'prompted'))
+             IN ('asked', 'answered', 'sent_back', 'prompted', 'settled', 'resumed'))
            AND id > (SELECT max(id) FROM events WHERE lane_id = ?1
              AND ({IS_HANDOFF} AND json_extract(payload_json, '$.handoff.ready') = 1
-               OR kind = 'lane.ready_overridden' AND json_extract(payload_json, '$.ready') = 1))"
+               OR kind = 'lane.ready_overridden' AND json_extract(payload_json, '$.ready') = 1))
+         ORDER BY ({IS_HANDOFF}) DESC, id DESC LIMIT 1"
     );
-    exists(conn, &sql, [lane])
+    let word = |r: &Row| Ok((r.get(0)?, r.get(1)?, r.get(2)?));
+    Ok(conn.query_row(&sql, [lane], word).optional()?)
+}
+
+struct Place {
+    repo: Option<String>,
+    key: String,
+    starts: bool,
+}
+
+fn full<'a>(what: &str, limit: u32, places: impl Iterator<Item = &'a Place>) -> Option<String> {
+    let (starts, works): (Vec<_>, Vec<_>) = places.partition(|p| p.starts);
+    if starts.len() + works.len() < limit as usize {
+        return None;
+    }
+    let mut why = format!("{what} is at its limit of {limit}");
+    let mut before = ": ";
+    for (held, one, more) in [
+        (works, "works", "work"),
+        (starts, "starts first", "start first"),
+    ] {
+        let keys: Vec<_> = held.iter().map(|p| p.key.as_str()).collect();
+        if !keys.is_empty() {
+            let does = if keys.len() == 1 { one } else { more };
+            why += &format!("{before}{} {does}", keys.join(", "));
+            before = "; ";
+        }
+    }
+    Some(why)
 }
 
 /// The repo of a `lanes` row.
@@ -711,6 +752,45 @@ impl Ledger {
         Ok(recorded(applied, Some(lane.work_id)))
     }
 
+    fn mid_task(&self, work: i64) -> Result<bool, LedgerError> {
+        let cut_off = "SELECT 1 FROM events WHERE id = (SELECT max(id) FROM events
+             WHERE lane_id = ?1 AND kind = 'attention.recorded'
+                 AND json_extract(payload_json, '$.type')
+                   IN ('answered', 'sent_back', 'prompted', 'nudged', 'stopped')
+               OR idempotency_key >= 'session.held:' AND idempotency_key < 'session.held;'
+                 AND json_extract(payload_json, '$.work') = ?1)
+           AND json_extract(payload_json, '$.type') = 'stopped'";
+        let mut holds = self.session_holds(None)?.into_iter();
+        Ok(holds.any(|h| h.on && h.work == Some(work))
+            || running_check(self.conn(), work)?.is_some()
+            || exists(self.conn(), cut_off, [work])?)
+    }
+
+    pub fn queue_settle(
+        &self,
+        actor: &Actor,
+        work: i64,
+        told: &Told,
+        head: &str,
+    ) -> Checked<Recorded> {
+        let plan = |conn: &Connection, _: &str| {
+            if last_word(conn, work)?.is_none_or(|(event, _, _)| event != told.event) {
+                return conflict(format!("work item {work} was told something else since"));
+            }
+            let kind = if told.settled { "resumed" } else { "settled" };
+            let mut payload = Payload::default();
+            payload.rest.extend([
+                ("type".into(), json!(kind)),
+                ("by".into(), json!("harness")),
+                ("commit".into(), json!(head)),
+                ("after".into(), json!(told.event)),
+            ]);
+            Ok(Ok(check_event(EventKind::AttentionRecorded, work, payload)))
+        };
+        let (applied, _) = self.apply_planned(actor, None, None, false, plan, |_, _, _| Ok(()))?;
+        Ok(recorded(applied, Some(work)))
+    }
+
     fn queue_write(
         &self,
         actor: &Actor,
@@ -754,6 +834,7 @@ impl Ledger {
                     repo: r.get(2)?,
                     status: r.get(3)?,
                     waits_for_merge: false,
+                    told: None,
                 })
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -824,8 +905,24 @@ impl Ledger {
             let asks = questions
                 .iter()
                 .any(|q| q.work_id == id && q.answer.is_none());
-            lane.waits_for_merge =
-                lane.status != "blocked" && !asks && !sent_to_work(self.conn(), id)?;
+            if lane.status == "blocked" || asks {
+                return Ok(());
+            }
+            let word = last_word(self.conn(), id)?;
+            lane.waits_for_merge = word.as_ref().is_none_or(|(_, _, kind)| kind == "settled");
+            let commit = b.handoff.and_then(|h| h.handoff.commit);
+            if !lane.waits_for_merge && self.mid_task(id)? {
+                return Ok(());
+            }
+            lane.told = word
+                .filter(|(_, _, kind)| kind != "handoff")
+                .zip(commit)
+                .map(|((event, at, kind), commit)| Told {
+                    event,
+                    at,
+                    commit,
+                    settled: kind == "settled",
+                });
             Ok::<_, LedgerError>(())
         })??;
 
@@ -851,14 +948,15 @@ impl Ledger {
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         let working = running.iter().filter(|r| !r.waits_for_merge);
-        let mut total = working.clone().count();
-        let mut in_repo: HashMap<String, usize> = HashMap::new();
-        for repo in working.filter_map(|r| r.repo.as_ref()) {
-            *in_repo.entry(repo.to_lowercase()).or_default() += 1;
-        }
-        let (mut some_for_owner, mut all_for_owner) = (false, total == 0 && !paused);
+        let mut places: Vec<_> = working
+            .map(|r| Place {
+                repo: r.repo.clone(),
+                key: (r.key.clone()).unwrap_or_else(|| format!("work item {}", r.work_id)),
+                starts: false,
+            })
+            .collect();
+        let (mut some_for_owner, mut all_for_owner) = (false, places.is_empty() && !paused);
         for item in &mut items {
-            let here = in_repo.entry(item.repo.to_lowercase()).or_default();
             let mut held = elsewhere.holds(&item.key, Some(&item.added_at));
             let mut why = held.next().map(|(_, what)| what);
             drop(held);
@@ -920,24 +1018,25 @@ impl Ledger {
                     Some(needs(repo, None, why))
                 })
                 .or_else(|| paused.then(|| "paused: `chaperone queue resume`".into()))
-                .or_else(|| match repo_limit {
-                    Some(&n) if *here >= n as usize => {
-                        Some(format!("{} is at its limit of {n}", item.repo))
-                    }
-                    _ => None,
+                .or_else(|| {
+                    let of = |p: &&Place| {
+                        let repo = p.repo.as_deref();
+                        repo.is_some_and(|r| r.eq_ignore_ascii_case(&item.repo))
+                    };
+                    full(&item.repo, *repo_limit?, places.iter().filter(of))
                 })
                 .or_else(|| match limits.machine {
                     None => Some("no machine limit is set: `chaperone queue limit <n>`".into()),
-                    Some(n) if total >= n as usize => {
-                        Some(format!("the machine is at its limit of {n}"))
-                    }
-                    Some(_) => None,
+                    Some(n) => full("the machine", n, places.iter()),
                 });
             some_for_owner |= owners;
             all_for_owner &= owners || behind;
             if item.waiting.is_none() {
-                *here += 1;
-                total += 1;
+                places.push(Place {
+                    repo: Some(item.repo.clone()),
+                    key: item.key.clone(),
+                    starts: true,
+                });
             }
         }
         if some_for_owner && all_for_owner {
