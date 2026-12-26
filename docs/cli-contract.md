@@ -133,7 +133,7 @@ keys); without it this machine is `local`. A remote's rows are its last reading,
 | `draft` | `--repo <owner/name or checkout> "<text>" \| --file <path> [--start]` | write to herdr, and to the ledger only with `--start` |
 | `stats` | `--merged-since <date> \| --work <id>... [--scan-reverts]` | read (a write with `--scan-reverts`) |
 | `report` | `[--day <YYYY-MM-DD>]` | read; a page of text unless `--format` is given |
-| `lanes` | `[--all] [--repo <owner/name>] [--live]` | read, unpaged; the ledger alone without `--live` |
+| `lanes` | `[--all] [--repo <owner/name>] [--live\|--merge-queue]` | read, unpaged; the ledger alone without either; lines with `--merge-queue` and no `--format` |
 | `lane` | `<key or work id> [--merge] [--machine <name>]` | read; a page of text unless `--format` is given; with `--merge` calls gh |
 | `explain` | `<work id> [--missing]` | write, runs one session |
 | `plans` | `[--json] [--max-age <secs>] [--local]` | read, unpaged, lines without `--json`; calls each AI tool, keeps the last readings beside the ledger |
@@ -163,7 +163,7 @@ keys); without it this machine is `local`. A remote's rows are its last reading,
 | `usage report` | `--work <id> [--claude-dir <dir>] [--codex-dir <dir>]` | write |
 | `attention record` | `--work <id> --type asked\|answered\|nudged\|sent_back\|revived\|stopped\|prompted --by orchestrator\|owner [--reason <R12 id>] [--round <k>] [--answers <event id>] [--note <one line>] [--idempotency-key]` | write |
 | `ask` | `--work <id>\|--key <queued key> --to orchestrator\|owner --reason <R12 id> "<question>" --recommend <line> [--option <line>]... --blocks <line> [--link <line>] [-- <command>]` | write |
-| `inbox` | `[--json] [--live]` | read, unpaged, lines without `--json` |
+| `inbox` | `[--json] [--live]` | read, unpaged, lines without `--json`; asks GitHub for the merge queue state of lanes in review |
 | `answer` | `<question id> "<text>" [--by orchestrator\|owner] [--said <words>\|--asked <question id>\|--why <reason>]` | write, calls herdr |
 | `overrule` | `<choice id> "<what to do instead>" [--said <words>\|--asked <question id>]` | write, calls herdr, starts `wake-orchestrator` |
 | `brief` | `--repo <owner/name or checkout> [--json]` | read, calls herdr, lines without `--json` |

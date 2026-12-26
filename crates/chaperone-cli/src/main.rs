@@ -174,9 +174,17 @@ fn run(cli: Cli, text: bool, asked: &Asked, meta: &mut Meta) -> Result<Outcome, 
         } => orchestrate::draft(&path, repo, text, file.as_deref(), start),
         Cmd::Spec(cmd) => spec::run(&open(&path)?, cmd, meta),
         Cmd::Check(cmd) => checks::check(&open(&path)?, &path, cmd),
-        Cmd::Lanes { all, repo, live } => {
+        Cmd::Lanes {
+            all,
+            repo,
+            merge_queue,
+            live,
+        } => {
             let machines = Machines::load(&path)?;
             let ledger = open(&path)?;
+            if merge_queue {
+                return lanes::merge_queues(&ledger, &machines, all, repo.as_deref(), text, meta);
+            }
             lanes::run(&ledger, &machines, all, repo.as_deref(), live, meta)
         }
         Cmd::Lane {

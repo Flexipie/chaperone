@@ -154,8 +154,9 @@ pub enum Cmd {
     /// their lane has not read yet, lanes ready to merge, lanes blocked or
     /// stopped, what `queue run` does not start until you act and orchestrators
     /// nothing wakes, then the newest choices orchestrators made for you
-    /// (`overrule`) and a line per repo: whether it is looked after. From this
-    /// machine's ledger and that of each other machine in machines.toml, over
+    /// (`overrule`) and a line per repo: whether it is looked after. A lane
+    /// whose PR is in GitHub's merge queue says its position, one thrown out of
+    /// it the reason. From this machine's ledger and that of each other machine in machines.toml, over
     /// ssh: its rows as last read, with their age, while a new reading for the
     /// next call is taken in the background. Read-only
     ///
@@ -381,6 +382,12 @@ pub enum Cmd {
         /// Only lanes in this repo (owner/name, any case)
         #[arg(long)]
         repo: Option<String>,
+        /// Instead of the lanes, the PRs in GitHub's merge queue of --repo, or of each repo these
+        /// lanes are in, on any machine, `*` before your own and those of lanes. Of the default
+        /// branch; a repo with no merge queue is left out. Lines, or with `--format json` (or
+        /// jsonl) the envelope
+        #[arg(long, conflicts_with = "live")]
+        merge_queue: bool,
         /// Also ask herdr for each lane's agent and GitHub for each open
         /// lane's PR and issue (one query per repo, all at once). A source
         /// that has not answered in 10 s is given up on: its lanes name it in
