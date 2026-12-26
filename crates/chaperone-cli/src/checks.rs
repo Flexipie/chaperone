@@ -18,8 +18,8 @@ use chaperone_core::backend::{self, BACKENDS};
 use chaperone_core::cases;
 use chaperone_core::checks::{
     ATTEMPTS_WAIVER, Attached, AttentionInput, CheckInput, EscapeInput, FindingMove, LaneFinding,
-    NOTE_CHARS, RECHECK_WAIVER, ROUNDS_WAIVER, RunInput, SIZE_WAIVER, SMALL_CHANGE,
-    SMOKE_SKIP_LINES, evidence_ok, line_break, sha_ok,
+    NOTE_CHARS, RECHECK_WAIVER, ROUNDS_WAIVER, RunInput, SECOND_REVIEW_WAIVER, SIZE_WAIVER,
+    SMALL_CHANGE, SMOKE_SKIP_LINES, evidence_ok, line_break, sha_ok,
 };
 use chaperone_core::child;
 use chaperone_core::comments::only_comments;
@@ -187,6 +187,7 @@ pub fn check(ledger: &Ledger, db: &Path, cmd: CheckCmd) -> Result<Outcome, CliEr
                 (WaiveKind::Rounds, None, Some(n)) => (ROUNDS_WAIVER, Some(n)),
                 (WaiveKind::Review, None, None) => (ATTEMPTS_WAIVER, None),
                 (WaiveKind::Recheck, None, None) => (RECHECK_WAIVER, None),
+                (WaiveKind::SecondReview, None, None) => (SECOND_REVIEW_WAIVER, None),
                 (WaiveKind::Rounds, _, None) => {
                     return Err(refuse("check waive rounds needs --rounds".into()));
                 }
@@ -343,7 +344,7 @@ pub fn verify(
     let mut would_meet = Vec::new();
     // A spent lane's no stops verify only after `cases`, so its cases still reach the owner.
     let mut spent_no = None;
-    let mut alone = false;
+    let mut alone = None;
     let mut tests_from = Value::Null;
     let beside = Cell::new(None);
     let (tidied, mut stopped) = tidy_step(ledger, db, work, actor, false)?;
@@ -454,16 +455,21 @@ pub fn verify(
             would_meet = serde_json::from_value(p["would_meet"].clone()).unwrap_or_default();
         }
         if check == "review" {
-            alone = p.get(review::VERDICT_FROM).is_some();
+            alone = p
+                .get(review::VERDICT_FROM)
+                .map(|_| match p["lenses"] == json!([]) {
+                    true => "second review",
+                    false => "required reviews",
+                });
         }
         let mut unjudged = String::new();
         if p["after_review"] == true {
             let read = review::reviewed(ledger, work)?.unwrap_or_default();
             unjudged = match alone {
-                false => format!("; nobody judged {head}: this repeats the verdict on {read}"),
-                true => format!(
-                    "; nobody judged {head} but its required reviews: the rest repeats the \
-                     verdict on {read}"
+                None => format!("; nobody judged {head}: this repeats the verdict on {read}"),
+                Some(read_by) => format!(
+                    "; nobody judged {head} but its {read_by}: the rest repeats the verdict on \
+                     {read}"
                 ),
             };
         }
@@ -550,6 +556,9 @@ pub fn verify(
             steps.extend(row);
             stopped = stop;
         }
+    }
+    if let Some(head) = from.as_deref().filter(|_| stopped.is_null()) {
+        stopped = no_second(ledger, pipeline, work, head)?;
     }
     if let Some(no) = spent_no.filter(|_| stopped.is_null()) {
         stopped = no;
@@ -1055,6 +1064,31 @@ fn risks_left(
          question.verdict_no \"<the risk, and may it stay?>\" --recommend \"<your answer and why>\" \
          --blocks ready{act}`; once it is waived, verify again"
     ))
+}
+
+/// `verify`'s stop on a high-risk change no second model answered on: the owner decides.
+fn no_second(
+    ledger: &Ledger,
+    pipeline: &Pipeline,
+    work: i64,
+    head: &str,
+) -> Result<Value, CliError> {
+    let facts = ledger.project(work, Some(head))?;
+    let high = facts.get("commit.risk") == &Fact::Str(Tier::High.name().into());
+    let missing = facts.get("review.second") == &Fact::Bool(false);
+    if !high || !missing || !pipeline.checks.contains_key(extra::SECOND) {
+        return Ok(Value::Null);
+    }
+    let said = extra::second(ledger, work)?.said;
+    let why = format!(
+        "a high-risk change needs an answer from a second model (second review: {said}). The owner \
+         decides whether it goes on without one. Ask once: `chaperone ask --work {work} --to owner \
+         --reason question.verdict_no \"<what the change does, and may it go on with no second \
+         review?>\" --recommend \"<your answer and why>\" --option \"yes, go on without it\" \
+         --option \"no\" --blocks ready -- chaperone check waive second-review --work {work} \
+         --reason \"<why>\"`; once it is waived, verify again"
+    );
+    Ok(json!({"check": extra::SECOND, "why": why}))
 }
 
 /// `verify`'s last step: [`cases::record`] on the lane's commit.
@@ -1660,10 +1694,7 @@ fn pr_body(
     let work = item.id;
     let costs = backend::lines(ledger, work)?;
     let costs: String = costs.iter().map(|l| format!("- {l}\n")).collect();
-    let extras = match extra::unanswered(ledger, work)? {
-        silent if silent.is_empty() => String::new(),
-        silent => format!("- Extra reviewers: {}\n", silent.join("; ")),
-    };
+    let second = extra::second(ledger, work)?.said;
     let mut size_why = None;
     if let Some((p, by_lane)) = ledger.size_waiver(work)?
         && !p.rest.contains_key("reason")
@@ -1717,7 +1748,7 @@ fn pr_body(
     body += &format!(
         "- Risk: {tier} ({why})\n- How to revert: `git revert <the commit this PR merges as>`{undo}\n\
          - Size: {} code lines added{removed} and {} test lines in {} files{assets}{over}\n\
-         {tests}{tidied}{costs}{extras}- Tests: left to CI\n{unreliable}{flakes}- Plan check: {plan}\n- Smoke: {}\n{skips}{reviewed}- Tokens: {tokens}\n{hand}{open}\n\
+         {tests}{tidied}{costs}- Second review: {second}\n- Tests: left to CI\n{unreliable}{flakes}- Plan check: {plan}\n- Smoke: {}\n{skips}{reviewed}- Tokens: {tokens}\n{hand}{open}\n\
          Made by `chaperone pr open` from the ledger.\n",
         diff["code_lines"],
         diff["test_lines"],
@@ -2696,6 +2727,9 @@ fn run_review(
     let notes = notes(&wt)?.map(|n| n.text);
     plan.require(pipeline, &required, bar.as_deref(), notes.as_deref());
     plan.not_needed = not_needed;
+    if ledger.risk(work, &input.head)?.tier == Tier::High {
+        plan.second = review::second(pipeline).map_err(refuse)?;
+    }
     insert_patch_id(ledger, db, &wt, &base, &mut input)?;
     let lines = after_review_lines(ledger, &wt, work, (&base, &files), &input.head)?;
     input
@@ -2714,6 +2748,9 @@ fn run_review(
     facts.test_bar = bar;
     let claude = claude(Some((ledger, db)), &plan.lenses)?;
     plan.extra = extra_reviewers(Some(ledger), &wt)?;
+    for reviewer in &mut plan.extra {
+        reviewer.again = plan.second.is_some();
+    }
     let store = Evidence::beside(db);
     let recorded = review::record(
         ledger,
@@ -2819,6 +2856,7 @@ pub(crate) fn extra_reviewers(
                 Some(ledger) => extra::resting(ledger, &name)?,
                 None => None,
             },
+            again: false,
             name,
         })
     };

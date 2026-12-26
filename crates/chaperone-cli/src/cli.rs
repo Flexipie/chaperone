@@ -499,7 +499,7 @@ pub enum Cmd {
         /// Once every step passed, `pr open`; then `queue run` hands the lane
         /// off ready when the PR's CI is green, and prompts the lane when it is red (but
         /// reruns known flakes once per commit: `jobs`, `tests` and `failed` in the base profile's
-        /// `[flakes]`),
+        /// `[flakes]`, and a job that never got a machine until it gets one),
         /// the base conflicts, a gate refuses or 60 minutes passed (`inbox` has it as `red CI`
         /// while no agent can be told). Green is every check the base requires there and
         /// passed, or, where it requires none, those there 10 minutes after the push. An
@@ -1335,9 +1335,10 @@ pub enum CheckCmd {
     },
     /// Waive a limit for a lane that cannot stay in it, as the size cap of
     /// one whose change only makes sense whole. The lane writes its own size
-    /// reason (no --lines), which the owner can overturn. rounds, review, and
-    /// --lines, are the owner's. The orchestrator may waive recheck once a lane, and accept
-    /// (--lines) a size the lane gave its reason for, at any risk tier
+    /// reason (no --lines), which the owner can overturn. rounds, review,
+    /// second-review, and --lines, are the owner's. The orchestrator may waive
+    /// recheck once a lane, and accept (--lines) a size the lane gave its
+    /// reason for, at any risk tier
     Waive {
         kind: WaiveKind,
         #[arg(long)]
@@ -1400,6 +1401,9 @@ pub enum WaiveKind {
     /// One more recheck of a fix, once the lane's are used and a finding still blocks: on its
     /// next commit, of the open findings alone (the orchestrator's once, else the owner's)
     Recheck,
+    /// The answer of a second model on a high-risk change, when none gave one: it goes on
+    /// without, until its next whole review. An agent needs the owner's words (--said, --asked)
+    SecondReview,
 }
 
 /// The waivers the owner may overturn

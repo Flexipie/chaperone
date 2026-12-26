@@ -69,7 +69,7 @@ A lane is a work item. `changed` is `{column: {from, to}}`, the lane columns the
 | `lane.claimed` | `work claim` | `lease_secs`, `lease_expires_at`, `changed`, optional `account`; on the first claim the stamp `pipeline_id`, `pipeline_hash`, `route`, and optional `source_text`: `{title, body, from}`, from gh also `author` and `created_at` (`harness`: read by gh, as is one with no `from`; `caller`: `--source-text-file`) or `{error}` |
 | `lane.renewed` | `work claim` by the holder | `lease_secs`, `lease_expires_at`, optional `account`, `changed` |
 | `lane.taken_over` | `work claim` | `from {agent, session}`, `reason` (`lease expired` with `expired_at`, or `forced` with `live_until`), `lease_secs`, `lease_expires_at`, optional `account`, `changed` |
-| `lane.updated` | `work update`, `work words`, `pr open`, `verify --hand-off`, `queue run`, `hook`, `slot run` | `changed`, optional `reason`, `head_sha` (the commit `pr open` pushed; `reason` is then `ci fix` or `base merge` when it was only that), `words {summary, brief, commit}` (`work words` only), `ci_wait` (the head whose CI `queue run` waits for, with `from`, the newest event when its `verify` began, or with `reason` when it cannot end green and no agent could be told, or with `from` and `reran`, the names of the known flakes `queue run` reruns on it, once per head; null when the wait ended, with its `reason`), `slot_run {wait_ms, run_ms}` (`slot run` only, once its command ended: the wait for the slot, and the command) |
+| `lane.updated` | `work update`, `work words`, `pr open`, `verify --hand-off`, `queue run`, `hook`, `slot run` | `changed`, optional `reason`, `head_sha` (the commit `pr open` pushed; `reason` is then `ci fix` or `base merge` when it was only that), `words {summary, brief, commit}` (`work words` only), `ci_wait` (the head whose CI `queue run` waits for, with `from`, the newest event when its `verify` began, or with `reason` when it cannot end green and no agent could be told, or with `from` and `reran`, the names of the known flakes `queue run` reruns on it, once per head; null when the wait ended, with its `reason`), `slot_run {wait_ms, run_ms}` (`slot run` only, once its command ended: the wait for the slot, and the command), `no_machine {head, jobs}` (the jobs GitHub cancelled on that head before any machine took them, which `queue run` reran; with `ci_wait` and `from` on a lane that waits for CI; it leaves `updated_at`) |
 | `lane.reopened` | `work update --status queued`, `queue run`, `ask --key` | `changed`, `reason` |
 | `lane.cancelled` | `work cancel`, `queue remove` | `changed`, `reason` |
 | `lane.released` | none since #635 | `changed` (holder cleared, `claimed` to `queued`) |
@@ -216,7 +216,7 @@ cache in `uncached_input`.
 
 | `producer` | Who | Checks |
 | --- | --- | --- |
-| `{kind: "session", agent, session}` | `check record`, `check waive`, `check overturn`, `merge --despite-threads`; not a session that has held the lane, but for its own `smoke` and size reason | `smoke` (the claim), `size_waiver`, `rounds_waiver`, `attempts_waiver`, `recheck_waiver`, `threads_waiver`; `plan_check` and `merge_verdict` only on a lane with no pipeline |
+| `{kind: "session", agent, session}` | `check record`, `check waive`, `check overturn`, `merge --despite-threads`; not a session that has held the lane, but for its own `smoke` and size reason | `smoke` (the claim), `size_waiver`, `rounds_waiver`, `attempts_waiver`, `recheck_waiver`, `second_review_waiver`, `threads_waiver`; `plan_check` and `merge_verdict` only on a lane with no pipeline |
 | `{kind: "harness", bin, version}` | This binary, whoever starts it; `version` ends in `+<commit>` on a build from git | `diff`, `tests`, `smoke`, `review`, `merge_verdict`, `plan_check`, `cases`, `tidy`, `explain` |
 | `{kind: "daisy_worker", job}` | `reviews record --job` | `local_review`, `pr_review` |
 | none | `reviews record --none` | `pr_review` |
@@ -294,10 +294,10 @@ Below, "claim" is a session's `smoke`, "daisy" both daisy reviews, any other che
 | `patch_id` | `review` | Id of the lane's own diff; the same id carries the review |
 | `rechecked_from`, `no_stands` | `review` | The fresh review whose findings it rules on; true when its no outlives settling them |
 | `proof` | `review` | The `finding.updated` of the newest `wrong` label on a risk its recheck was shown |
-| `verdict_from` | `review` | Only late or required lenses ran: the review whose `verdict` it keeps |
+| `verdict_from` | `review` | Only late or required lenses ran, or the stand-in a high-risk change still owed (`lenses` empty): the review whose `verdict` it keeps |
 | `carried_from`, `carried_by` | `review` | No session ran: the event whose findings and rulings count; why, `patch_id` or `after_review` (absent on the same tree) |
 | `code_lines_after_review` | `review` | Code lines changed since a session read the change; null after a rebase |
-| `extra` | `review` | None when the main session did not answer. A row per extra reviewer: `reviewer`, `ran`, `error`, `skipped`, `since`, `elapsed_ms`, `answer_ref`, `timed_out`, `usage`, `not_checked`, `findings` (each with `found_by`, `reason`, `status` `unconfirmed`, `confirmed` or `dropped`) |
+| `extra` | `review` | None when the main session did not answer. A row per extra reviewer: `reviewer`, `model` (when its command names one), `ran`, `error`, `first_error` (of a try before this one), `skipped`, `since`, `elapsed_ms`, `answer_ref`, `timed_out`, `usage`, `not_checked`, `findings` (each with `found_by`, `reason`, `status` `unconfirmed`, `confirmed` or `dropped`). On a high-risk change none of them answered on, also `claude`, with the fields of its session row |
 | `extra_check` | `review` | The session row of the check of those findings |
 | `job`, `review` | daisy | Daisy's job id; its `status`, `phase`, `source`, `pr_ref`, `branch`, `repo` |
 | `score`, `verdict` | daisy | Daisy's, when it ran |

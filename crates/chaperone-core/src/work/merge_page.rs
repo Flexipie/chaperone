@@ -10,7 +10,7 @@ use crate::merge::short;
 use crate::pipeline::Fact;
 use crate::risk::Merges;
 use crate::why::{self, Why};
-use crate::{backend, cases, explain, overlap, plan, review as reviews, tidy};
+use crate::{backend, cases, explain, extra, overlap, plan, review as reviews, tidy};
 
 pub const ORDER: &str = "Merge order";
 pub const WHY: &str = "Why this exists";
@@ -152,11 +152,15 @@ pub(super) fn merge_page(
     required.extend(backend::points(ledger, item.id, head.as_deref())?);
     let done = done_when(ledger, store, item.id, plan, at)?;
     let passes = done.first().is_some_and(|smoke| smoke.mark == Good);
+    let mut reviewed = review(&checks, at);
+    let second = extra::second(ledger, item.id)?;
+    let mark = if second.answered { Good } else { Unchecked };
+    reviewed.push(Point::new(mark, format!("second review: {}", second.said)));
     let sections = [
         (WHY, exists(ledger, &checks, item, at, passes)?),
         (WHAT, what),
         ("Done when", done),
-        ("Review", review(&checks, at)),
+        ("Review", reviewed),
         ("Findings", found(&checks, findings)),
         (WORDING, tidied),
         ("Tests", tests(ledger, &checks, item.id, at)?),

@@ -213,13 +213,18 @@ fn agents() -> Value {
 #[test]
 fn one_read_each_and_the_lane_states() {
     let s = setup();
+    let mut lost = pr("OPEN", "MERGEABLE", json!([]));
+    lost["pullRequest"]["commits"]["nodes"][0]["commit"]["statusCheckRollup"]["contexts"]["nodes"] = json!([
+        {"name": "test", "status": "COMPLETED", "conclusion": "SUCCESS"},
+        {"name": "mac", "status": "COMPLETED", "conclusion": "CANCELLED", "steps": {"totalCount": 0},
+            "checkSuite": {"workflowRun": {"databaseId": 1}}}]);
     let gh = json!({"data": {
         "i1": {"issue": {"state": "OPEN"}},
         "p3": pr("MERGED", "UNKNOWN", json!([])),
         "p4": pr("OPEN", "CONFLICTING", json!([])),
         "p5": pr("OPEN", "MERGEABLE", json!([thread(false, "User", "ann"),
             thread(false, "User", "coderabbitai"), thread(true, "User", "bob")])),
-        "p6": pr("OPEN", "MERGEABLE", json!([])),
+        "p6": lost,
     }});
     let before = s.ledger();
     let (rows, meta) = s.lanes(false, (&gh, 0), (&agents(), 0));
@@ -269,6 +274,11 @@ fn one_read_each_and_the_lane_states() {
     );
     assert_eq!(got("o/r#5", "pending_reviews"), json!(["daisy review"]));
     assert_eq!(got("o/r#5", "ci"), "pending");
+    assert_eq!(
+        got("o/r#6", "ci"),
+        "pending",
+        "a job that never got a machine"
+    );
     assert_eq!(lane("o/r#6"), (json!("needs you"), json!("pick a name")));
     assert_eq!(lane("o/r#7"), (json!("queued"), json!("")));
     assert_eq!(got("o/r#7", "agent"), Value::Null);

@@ -171,6 +171,15 @@ fn a_thrown_out_lane_that_is_not_ready_is_shown_too() {
 }
 
 #[test]
+fn a_queued_lane_that_is_not_ready_waits_for_the_queue_and_not_for_the_owner() {
+    let s = Setup::new();
+    s.ok(&["work", "ready", "1", "--no", "--reason", "r"]);
+    s.pr(Some(queued(2, "QUEUED")));
+    let why = "position 2 in the merge queue, waiting";
+    assert_eq!(s.inbox(), [["ready", "merging", why]]);
+}
+
+#[test]
 fn the_queue_of_a_repo_is_shown_in_order_and_read_once() {
     let s = Setup::new();
     s.queue(
