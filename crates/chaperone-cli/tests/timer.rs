@@ -1,5 +1,7 @@
 //! `timer` and the run record of `queue run` (#549).
 
+mod common;
+
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
@@ -67,10 +69,7 @@ impl Home {
     fn command_on(&self, db: &Path, args: &[&str]) -> Command {
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_chaperone"));
         cmd.arg("--db").arg(db).args(args);
-        cmd.env(
-            "PATH",
-            format!("{}:/usr/bin:/bin", self.path("bin").display()),
-        );
+        cmd.env("PATH", common::bare_path(&self.path("bin")));
         cmd.env("H", self.dir.path()).env("HOME", self.dir.path());
         cmd.envs([("DAISY_AGENT", "owner"), ("DAISY_SESSION", "s")]);
         for unset in ["XDG_CONFIG_HOME", "XDG_DATA_HOME", "DAISY_CLI_READONLY"] {

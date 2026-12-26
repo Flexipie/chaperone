@@ -40,6 +40,13 @@ pub fn path() -> &'static str {
     &PATH
 }
 
+/// `bin` and the system's directories alone, with the tools that fail between them.
+#[allow(dead_code)]
+pub fn bare_path(bin: &Path) -> String {
+    let fail = concat!(env!("CARGO_MANIFEST_DIR"), "/../../.cargo/no-network");
+    format!("{}:{fail}:/usr/bin:/bin", bin.display())
+}
+
 /// A lane runs these tests in one: it is what they clear.
 #[allow(dead_code)]
 pub const SESSION: [&str; 4] = [

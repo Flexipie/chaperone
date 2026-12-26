@@ -1,3 +1,0 @@
-#!/bin/sh
-echo "no test reaches GitHub: this one brought no gh of its own" >&2
-exit 97

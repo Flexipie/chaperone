@@ -116,10 +116,7 @@ impl Machine {
             .env("DB", self.path("ledger.db"))
             .env("LOG", self.path("log"))
             .env("CHAPERONE_START_WAIT", "1")
-            .env(
-                "PATH",
-                format!("{}:/usr/bin:/bin", self.path("bin").display()),
-            );
+            .env("PATH", common::bare_path(&self.path("bin")));
         cmd
     }
 

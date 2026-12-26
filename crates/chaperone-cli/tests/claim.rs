@@ -180,6 +180,6 @@ fn a_test_that_brings_no_gh_reads_no_issue() {
     run(&[&["work", "create", "--title", "t"][..], &of].concat());
     run(&["work", "claim", "1"]);
     let events = run(&["work", "events", "1"]);
-    let refused = "gh issue view: no test reaches GitHub: this one brought no gh of its own";
+    let refused = "gh issue view: no test reaches the network: this one brought no gh of its own";
     assert!(events.contains(refused), "{events}");
 }
