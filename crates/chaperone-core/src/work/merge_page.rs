@@ -218,8 +218,9 @@ fn exists(
         on.find(|p| p["outcome"] == "ran" && sha.starts_with(str(p, "head_sha")))
     };
     let same = |before: &&str| {
-        let failed = newest(before).and_then(smoke_run);
-        failed.is_some() && failed == passed.and_then(newest).and_then(smoke_run)
+        let failed = newest(before).and_then(|p| smoke_run(p, false));
+        let passes = passed.and_then(newest).and_then(|p| smoke_run(p, true));
+        failed.is_some() && failed == passes
     };
     out.push(match before.filter(same) {
         Some(sha) => Point::new(
@@ -237,7 +238,16 @@ fn exists(
     Ok(out)
 }
 
-fn smoke_run(p: &Value) -> Option<Vec<&Value>> {
+fn smoke_run(p: &Value, passed: bool) -> Option<Vec<&Value>> {
+    let ended = match (p["run"]["exit"].as_i64(), str(p, "result")) {
+        (Some(exit), _) => exit == 0,
+        (None, "pass") => true,
+        (None, "fail") if p["timed_out"] != true => false,
+        _ => return None,
+    };
+    if ended != passed {
+        return None;
+    }
     match &p["run"]["script"] {
         Value::Null => {
             let commands = list(p, "commands").map(|c| &c["argv"]);

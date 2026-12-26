@@ -530,6 +530,13 @@ fn a_cause_is_checked_only_when_the_same_smoke_failed_before_and_passes_now() {
     assumed(&lane);
     lane.check("smoke", &earlier, script(0, "s1"));
     checked(&lane);
+    lane.check("smoke", &base, script(0, "s1"));
+    assumed(&lane);
+
+    lane.check("smoke", &base, script(1, "s1"));
+    lane.check("smoke", &head, ran("pass", "the profile's"));
+    lane.check("smoke", &head, script(1, "s1"));
+    assumed(&lane);
 }
 
 #[test]
