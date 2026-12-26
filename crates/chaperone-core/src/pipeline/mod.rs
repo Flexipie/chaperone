@@ -237,6 +237,11 @@ impl Pipeline {
     pub fn load_with_prompts(src: &str, prompts: &[(&str, &str)]) -> Result<Self, PipelineError> {
         load::load(src, prompts)
     }
+
+    /// Whether a lane is ready only once each risk is fixed, disproved or left by a decision (#706).
+    pub fn settles_risks(&self) -> bool {
+        self.gates.contains_key("no_open_risks")
+    }
 }
 
 /// The prompt files a schema 2 check names, as this binary carries them.
@@ -248,6 +253,10 @@ const PROMPT_FILES: &[(&str, &str)] = &[
     (
         "recheck_lean.lean4.md",
         include_str!("../../../../pipelines/prompts/recheck_lean.lean4.md"),
+    ),
+    (
+        "recheck_lean.lean7.md",
+        include_str!("../../../../pipelines/prompts/recheck_lean.lean7.md"),
     ),
     (
         "review_convex.md",
@@ -337,8 +346,8 @@ mod tests {
 
     const LEAN6: &str = include_str!("../../../../pipelines/lean6.toml");
     const LEAN6_HASH: &str = "a441df2839f07c2b912027ad096cc5d1481dd3cc83e4de3dcb0013606ffcf141";
-    const LEAN7_HASH: &str = "a9475349b744106f0ab2e36c40b6a0c039c5a2a268e6a2ed7bd500860f4d99d7";
-    const LEAN8_HASH: &str = "9f5ca5c3299249390a4b7bfe4232932a49866f28aac71b3d56f584a24299a463";
+    const LEAN7_HASH: &str = "a5077d98bd64986972e3750aa9a45fc396571f3c7b5d8f946c4fda556c89deca";
+    const LEAN8_HASH: &str = "6faa571946e7b2b2f99af881eca1583d115233e9b89985fa5f806d012b1ee669";
 
     const MINI: &str = r#"
 schema = 1
