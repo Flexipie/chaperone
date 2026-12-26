@@ -5315,8 +5315,6 @@ fn extra_findings_nothing_ruled_on_stay_unconfirmed() {
     assert!(lane.review().get("extra_check").is_none());
 }
 
-/// [`lane`] with its words stored and smoke claimed, `origin` a bare repo, and fakes of `gh`, `herdr`
-/// and `systemctl` that answer from the files in `bin` and log what they were asked.
 fn tail_lane() -> Lane {
     let lane = unsmoked_tail_lane();
     lane.smoke();
@@ -5390,7 +5388,6 @@ impl Lane {
         out
     }
 
-    /// GitHub's answer for the PR: each check as (name, conclusion), and its workflow run's status.
     fn github(&self, checks: &[(&str, &str)], suite: &str, change: Value) {
         let checks: Vec<_> = checks
             .iter()
@@ -5413,7 +5410,6 @@ impl Lane {
         std::fs::write(self.dir.path().join("bin/pr.json"), answer).unwrap();
     }
 
-    /// What `queue run` did with the lane's wait, empty with none.
     fn queue_run(&self) -> String {
         let (code, out) = self.run("owner", &["queue", "run"]);
         assert_eq!(code, 0, "{out}");
@@ -5493,7 +5489,6 @@ fn a_green_ci_hands_the_lane_off_with_no_turn_of_its_session() {
     assert_eq!(lane.queue_run(), "waits");
     assert_eq!(lane.told(), [""; 0], "it is not quiet");
 
-    // Its session is not needed.
     lane.agent("");
     lane.github(&[("test", "SUCCESS"), ("lint", "SKIPPED")], RUNS, json!({}));
     assert_eq!(lane.queue_run(), "handed off");

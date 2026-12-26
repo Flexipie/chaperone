@@ -153,7 +153,6 @@ pub(super) fn progress(
     })
 }
 
-/// The newest one, unless the lane went on since: by a handoff, or by the prompt that its base moved.
 pub(super) fn ci_wait(
     conn: &Connection,
     w: &WorkItem,

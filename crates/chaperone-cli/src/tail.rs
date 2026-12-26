@@ -18,7 +18,6 @@ use crate::lanes::{check_state, herdr_agents, part, pulls};
 use crate::output::{CliError, ErrorBody, Outcome};
 use crate::work::{hand_off, observed_head};
 
-/// A repo whose PR has no check for so long has no CI.
 const NO_CI_MINS: i64 = 10;
 const GIT_TIMEOUT: Duration = Duration::from_secs(30);
 const LOG_TIMEOUT: Duration = Duration::from_secs(60);
@@ -38,8 +37,6 @@ enum Ci {
     Red(String, Option<i64>),
 }
 
-/// Opens the PR on `head`, which `verify` passed, and leaves its CI to `queue run`. An error is
-/// the step that refused and why.
 pub fn start(
     ledger: &Ledger,
     db: &Path,
@@ -107,7 +104,6 @@ fn remove_untracked(item: &WorkItem, script: &Path) -> Result<(), CliError> {
     Ok(())
 }
 
-/// Looks once at each lane that waits for CI.
 pub fn run(ledger: &Ledger, db: &Path) -> Value {
     let done = || -> Result<Vec<Value>, CliError> {
         let mut lanes = ledger.lanes(&ledger.now()?, false, None)?;
@@ -291,7 +287,6 @@ fn log_end(pr: &str, job: i64) -> Result<String, String> {
     Ok(lines[lines.len().saturating_sub(LOG_LINES)..].join(" / "))
 }
 
-/// Without the terminal's colour codes.
 fn plain(text: &str) -> String {
     let mut parts = text.split("\x1b[");
     let first = parts.next().unwrap_or_default().to_string();

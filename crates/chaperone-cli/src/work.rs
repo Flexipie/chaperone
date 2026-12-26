@@ -403,7 +403,6 @@ pub(crate) fn hand_off(
     {
         input.or_words(words);
     }
-    // Only a handoff that enters ready is checked against the worktree.
     let head = if input.enters_ready() {
         // An unknown item is the write's to refuse.
         let item = ledger.work_get(id, &ledger.now()?)?.ok();
@@ -414,7 +413,6 @@ pub(crate) fn hand_off(
     } else {
         None
     };
-    // With no worktree to read, the gate checks the handoff's commit.
     if input.enters_ready()
         && let Some(at) = head.clone().or_else(|| input.commit.clone())
     {
