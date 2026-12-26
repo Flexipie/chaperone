@@ -13,7 +13,7 @@ use chaperone_core::overlap;
 use chaperone_core::questions::Question;
 use chaperone_core::review;
 use chaperone_core::room;
-use chaperone_core::work::{LaneRow, WorkItem};
+use chaperone_core::work::{LaneRow, WorkItem, is_terminal};
 use serde_json::{Value, json};
 
 use crate::cleanup;
@@ -268,7 +268,7 @@ pub fn rows(
         let Ok(w) = ledger.work_get(id, &ledger.now()?)? else {
             continue;
         };
-        if w.status == "done" {
+        if is_terminal(&w.status) {
             let why = format!(
                 "{} ({})",
                 left["why"].as_str().unwrap_or_default(),

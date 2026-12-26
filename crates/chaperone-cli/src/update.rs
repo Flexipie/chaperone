@@ -121,6 +121,12 @@ fn look(
     Ok(Seen::Told(base, files))
 }
 
+pub fn base_branch(wt: &Path, base: &str, until: Instant) -> Result<String, CliError> {
+    let full = git::base_ref(base);
+    let (name, _) = harness_git(wt, &["rev-parse", "--abbrev-ref", &full], until)?;
+    Ok(name.trim().trim_start_matches("origin/").into())
+}
+
 fn fetched(wt: &Path) -> Result<String, CliError> {
     let until = Instant::now() + GIT_TIMEOUT;
     let read = || -> Result<(&str, String), CliError> {
@@ -129,9 +135,7 @@ fn fetched(wt: &Path) -> Result<String, CliError> {
             .flatten()
             .ok_or_else(|| CliError::Internal(format!("no base branch in {}", wt.display())))
     };
-    let full = git::base_ref(read()?.0);
-    let (name, _) = harness_git(wt, &["rev-parse", "--abbrev-ref", &full], until)?;
-    let branch = name.trim().trim_start_matches("origin/");
+    let branch = base_branch(wt, read()?.0, until)?;
     let refspec = format!("+refs/heads/{branch}:refs/remotes/origin/{branch}");
     let fetch = ["fetch", "-q", "--no-tags", "origin", &refspec];
     harness_git(wt, &fetch, until)?;

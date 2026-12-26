@@ -264,13 +264,14 @@ pub struct WorkFilter {
     pub include_terminal: bool,
 }
 
-/// A merged lane's worktree, from [`Ledger::work_merged_worktrees`].
-pub struct MergedWorktree {
+pub struct EndedWorktree {
     pub work_id: i64,
     pub branch: Option<String>,
     pub worktree: String,
-    /// The PR head that merged.
-    pub head: String,
+    /// The PR head that merged, None for a lane that ended without a PR.
+    pub merged: Option<String>,
+    /// Since the merge, or since a lane without a PR ended.
+    pub ended_mins: i64,
 }
 
 impl Ledger {
@@ -1206,26 +1207,38 @@ impl Ledger {
         exists(self.conn(), &sql, [id])
     }
 
-    /// Oldest merge first, without a worktree an open lane also names.
-    pub fn work_merged_worktrees(&self) -> Result<Vec<MergedWorktree>, LedgerError> {
+    /// The worktrees of lanes whose work is over: done after a merge, or ended without a PR.
+    pub fn work_ended_worktrees(&self, now: &str) -> Result<Vec<EndedWorktree>, LedgerError> {
         let mut stmt = self.conn().prepare(
-            "SELECT l.id, l.branch, l.worktree_path, json_extract(e.payload_json, '$.head_sha')
-             FROM lanes l JOIN events e ON e.lane_id = l.id AND e.kind = 'pr.merged'
+            "SELECT l.id, l.branch, l.worktree_path, json_extract(e.payload_json, '$.head_sha'),
+                    (unixepoch(?1) - unixepoch(coalesce(e.at, l.updated_at))) / 60
+             FROM lanes l LEFT JOIN events e ON e.lane_id = l.id AND e.kind = 'pr.merged'
                AND lower(json_extract(e.payload_json, '$.pr')) = lower(l.pr_ref)
-             WHERE l.status = 'done' AND l.worktree_path IS NOT NULL
+             WHERE l.worktree_path IS NOT NULL
+               AND ((l.status = 'done' AND e.id IS NOT NULL)
+                 OR (l.status IN ('done', 'cancelled') AND l.pr_ref IS NULL))
                AND NOT EXISTS (SELECT 1 FROM lanes o
                  WHERE o.id != l.id AND rtrim(o.worktree_path, '/') = rtrim(l.worktree_path, '/')
                    AND o.status NOT IN ('done', 'cancelled'))
-             ORDER BY e.id",
+             ORDER BY coalesce(e.id, l.head_event_id)",
         )?;
-        let rows = stmt.query_map([], |r| {
-            Ok(MergedWorktree {
+        let rows = stmt.query_map([now], |r| {
+            Ok(EndedWorktree {
                 work_id: r.get(0)?,
                 branch: r.get(1)?,
                 worktree: r.get(2)?,
-                head: r.get(3)?,
+                merged: r.get(3)?,
+                ended_mins: r.get(4)?,
             })
         })?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    pub fn work_worktrees(&self) -> Result<Vec<String>, LedgerError> {
+        let sql = "SELECT DISTINCT rtrim(worktree_path, '/') FROM lanes
+                   WHERE worktree_path IS NOT NULL";
+        let mut stmt = self.conn().prepare(sql)?;
+        let rows = stmt.query_map([], |r| r.get(0))?;
         Ok(rows.collect::<Result<_, _>>()?)
     }
 

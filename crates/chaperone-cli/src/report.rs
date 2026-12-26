@@ -9,6 +9,7 @@ use serde_json::{Value, json};
 use crate::counts;
 use crate::machines::Machines;
 use crate::output::{self, CliError, ErrorBody, Outcome};
+use crate::space;
 
 const SHOWN: usize = 5;
 const WIDTH: usize = 110;
@@ -88,6 +89,11 @@ pub fn run(ledger: &Ledger, db: &Path, day: Option<&str>, text: bool) -> Result<
     let (name, ends) = ledger.report_ends(day)??;
     let others = machines.ask_unkept(&["report".into(), format!("--ends={}", ends.join(","))]);
     let mut read = vec![(machines.machine.clone(), own_days(ledger, db, &ends)?)];
+    let on = |machine: &str, mut space: Value| {
+        space["machine"] = json!(machine);
+        space
+    };
+    let mut spaces = vec![on(&machines.machine, space::read(ledger, db))];
     let mut not_read = Vec::new();
     for (machine, answer) in others {
         let old = format!("{machine}: its chaperone has no such report: update chaperone there");
@@ -98,6 +104,7 @@ pub fn run(ledger: &Ledger, db: &Path, day: Option<&str>, text: bool) -> Result<
                     if days.len() == ends.len() - 1
                         && days.iter().all(|d| d["lanes"].is_array()) =>
                 {
+                    spaces.push(on(&machine, answer["space"].take()));
                     read.push((machine, days));
                     continue;
                 }
@@ -122,6 +129,7 @@ pub fn run(ledger: &Ledger, db: &Path, day: Option<&str>, text: bool) -> Result<
     report["day"] = json!(name);
     report["machines"] = read.iter().map(|(m, _)| m.as_str()).collect();
     report["not_read"] = json!(not_read);
+    report["space"] = json!(spaces);
     Ok(match text {
         true => output::write_text(&page(&report)),
         false => Outcome::One(report),
@@ -315,6 +323,7 @@ fn page(r: &Value) -> String {
     for m in not_read {
         let _ = writeln!(out, "NOT READ, in no number here: {}", said(&m["why"]));
     }
+    disks(&mut out, r);
     let _ = write!(
         out,
         "Each number: that day (the day before, the median of the seven days before).\n\
@@ -427,6 +436,33 @@ fn page(r: &Value) -> String {
         let _ = writeln!(out, "\nRefused and slow commands: {note}");
     }
     out
+}
+
+fn disks(out: &mut String, r: &Value) {
+    let gb = |v: &Value| match v.as_f64() {
+        Some(gb) => format!("{gb} GB"),
+        None => "not known".into(),
+    };
+    let _ = writeln!(out, "\nDisk, now:");
+    for s in r["space"].as_array().into_iter().flatten() {
+        let full = match s["full_pct"].as_u64() {
+            Some(pct) => format!("{pct} % full, {} free", gb(&s["free_gb"])),
+            None => "not known how full".into(),
+        };
+        let mark = if s["nearly_full"] == true {
+            " ! NEARLY FULL"
+        } else {
+            ""
+        };
+        let _ = writeln!(
+            out,
+            "  {}: {full}{mark}; lanes' worktrees {}, check builds {}",
+            said(&s["machine"]),
+            gb(&s["worktrees_gb"]),
+            gb(&s["builds_gb"])
+        );
+    }
+    out.push('\n');
 }
 
 fn section(out: &mut String, title: &str, r: &Value, list: &str, line: impl Fn(&Value) -> String) {

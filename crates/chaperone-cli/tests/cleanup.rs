@@ -3,6 +3,7 @@ mod common;
 use std::path::PathBuf;
 use std::process::Command;
 
+use chaperone_core::ledger::lock_lane;
 use serde_json::{Value, json};
 
 struct Merged {
@@ -11,6 +12,12 @@ struct Merged {
 
 impl Merged {
     fn new() -> Merged {
+        let m = Merged::no_lane();
+        m.lane(1, "wt", "b-1");
+        m
+    }
+
+    fn no_lane() -> Merged {
         let m = Merged {
             dir: tempfile::tempdir().unwrap(),
         };
@@ -34,7 +41,6 @@ impl Merged {
         m.git("repo", &["worktree", "add", "-q", "-b", "b-1", "../wt"]);
         m.commit("wt", "work");
         m.ok("o", &["migrate"]);
-        m.lane(1, "wt", "b-1");
         m.herdr(false, "idle");
         m
     }
@@ -54,6 +60,62 @@ impl Merged {
             "headRefOid": self.git(wt, &["rev-parse", "HEAD"]),
             "mergeCommit": {"oid": "e".repeat(40)}, "mergedAt": "2026-12-08T10:00:00Z"});
         std::fs::write(self.at(&format!("pr-{n}.json")), view.to_string()).unwrap();
+    }
+
+    fn without_pr(status: &str) -> Merged {
+        let m = Merged::no_lane();
+        m.git(".", &["init", "-q", "--bare", "origin"]);
+        m.git("repo", &["remote", "add", "origin", "../origin"]);
+        m.claim("b-1");
+        m.sql(&format!("UPDATE lanes SET status = '{status}'"));
+        m
+    }
+
+    fn claim(&self, branch: &str) {
+        self.ok("x", &["work", "create", "--title", "t", "--repo", "o/r"]);
+        let wt = self.at("wt");
+        let claim = ["work", "claim", "1", "--worktree", wt.to_str().unwrap()];
+        self.ok("x", &[&claim[..], &["--branch", branch]].concat());
+    }
+
+    fn waiting(secs: i64) -> Merged {
+        let m = Merged::no_lane();
+        m.claim("b-1");
+        m.sql("UPDATE lanes SET next_action = 'needs you: look'");
+        m.idle(secs);
+        std::fs::create_dir_all(m.at("wt/target/debug")).unwrap();
+        let tag = "Signature: 8a477f597d28d172789f06886806bc55\n# by cargo";
+        std::fs::write(m.at("wt/target/CACHEDIR.TAG"), tag).unwrap();
+        std::fs::create_dir_all(m.at("targets/lane-1/debug")).unwrap();
+        m
+    }
+
+    fn idle(&self, secs: i64) {
+        let at = format!("strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-{secs} seconds')");
+        self.sql(&format!("UPDATE events SET at = {at}"));
+        self.sql(&format!(
+            "UPDATE lanes SET created_at = {at}, updated_at = {at}, last_heartbeat_at = {at}"
+        ));
+    }
+
+    fn sql(&self, sql: &str) {
+        let db = rusqlite::Connection::open(self.at("ledger.db")).unwrap();
+        db.execute_batch(sql).unwrap();
+    }
+
+    fn builds(&self) -> Value {
+        self.ok("sweep", &["work", "sweep-merged"])["builds"].take()
+    }
+
+    fn has_builds(&self) -> [bool; 2] {
+        ["wt/target/debug", "targets/lane-1/debug"].map(|p| self.at(p).exists())
+    }
+
+    fn keeps_builds(&self, why: &str) {
+        let out = self.builds();
+        assert_eq!(self.has_builds(), [true; 2], "{out}");
+        let said = out["kept"][0]["why"].as_str().unwrap_or_default();
+        assert!(said.contains(why), "{out}");
     }
 
     fn at(&self, path: &str) -> PathBuf {
@@ -195,7 +257,7 @@ fn a_locked_worktree_is_kept() {
 fn it_waits_for_the_owner_and_the_agent_to_leave() {
     let m = Merged::new();
     m.herdr(true, "idle");
-    m.waits("its workspace is focused");
+    m.stays("its workspace is focused");
     m.herdr(false, "working");
     m.waits("its agent is working");
     m.herdr(false, "blocked");
@@ -292,4 +354,162 @@ fn the_main_checkout_is_never_removed() {
     assert_eq!(out["waits"][0]["why"], "it is the repo's main checkout");
     assert!(m.at("repo/base").exists());
     assert_eq!(m.inbox(), [""; 0]);
+}
+
+#[test]
+fn a_focused_workspace_holds_a_lane_for_an_hour_after_its_end() {
+    let m = Merged::new();
+    m.herdr(true, "idle");
+    m.idle(59 * 60);
+    m.stays("its workspace is focused");
+    m.idle(60 * 60);
+    m.removed();
+}
+
+#[test]
+fn a_lane_that_ended_without_a_pr_is_removed_once_the_base_has_its_commit() {
+    for status in ["done", "cancelled"] {
+        let m = Merged::without_pr(status);
+        m.stays("it is at");
+        m.git("repo", &["update-ref", "refs/remotes/origin/main", "b-1"]);
+        std::fs::write(m.at("wt/notes"), "mine").unwrap();
+        m.stays("uncommitted changes: notes");
+        std::fs::rename(m.at("wt/notes"), m.at("wt/smoke-1.sh")).unwrap();
+        m.stays("uncommitted changes: smoke-1.sh");
+        std::fs::remove_file(m.at("wt/smoke-1.sh")).unwrap();
+        m.removed();
+    }
+}
+
+#[test]
+fn a_commit_no_branch_or_base_has_keeps_a_lane_without_a_pr() {
+    let m = Merged::without_pr("cancelled");
+    m.git("repo", &["update-ref", "refs/remotes/origin/main", "b-1"]);
+    m.commit("wt", "later");
+    m.git("wt", &["checkout", "-q", "--detach", "HEAD~1"]);
+    m.stays("its branch b-1 is at");
+    m.git("repo", &["update-ref", "refs/remotes/origin/main", "b-1"]);
+    m.git("wt", &["checkout", "-q", "b-1"]);
+    m.git("wt", &["checkout", "-q", "--detach"]);
+    m.commit("wt", "detached");
+    m.stays("neither on the base nor pushed");
+}
+
+#[test]
+fn a_pushed_commit_counts_only_while_its_branch_is_at_origin() {
+    let m = Merged::without_pr("cancelled");
+    m.git("wt", &["push", "-q", "origin", "b-1"]);
+    m.git("origin", &["branch", "-D", "b-1"]);
+    assert!(
+        !m.git("repo", &["branch", "-r", "--list", "origin/b-1"])
+            .is_empty()
+    );
+    m.stays("neither on the base nor pushed");
+    std::fs::rename(m.at("origin"), m.at("gone")).unwrap();
+    m.stays("git ls-remote");
+    std::fs::rename(m.at("gone"), m.at("origin")).unwrap();
+    m.git("wt", &["push", "-q", "origin", "b-1"]);
+    m.removed();
+}
+
+#[test]
+fn the_local_base_branch_outlives_a_lane_that_was_on_it() {
+    let m = Merged::no_lane();
+    m.git("repo", &["checkout", "-q", "--detach"]);
+    m.git("wt", &["checkout", "-q", "main"]);
+    m.claim("main");
+    m.sql("UPDATE lanes SET status = 'done'");
+    let out = m.sweep();
+    assert_eq!(out["removed"][0]["work_id"], 1, "{out}");
+    assert!(!m.git("repo", &["branch", "--list", "main"]).is_empty());
+}
+
+#[test]
+fn a_lane_gives_back_its_builds_after_30_minutes_of_waiting() {
+    let m = Merged::waiting(29 * 60 + 30);
+    assert_eq!(m.builds(), json!({"removed": [], "kept": []}));
+    assert_eq!(m.has_builds(), [true; 2]);
+    m.idle(30 * 60);
+    let out = m.builds();
+    assert_eq!(out["removed"].as_array().unwrap().len(), 2, "{out}");
+    assert!(!m.at("wt/target").exists());
+    assert_eq!(std::fs::read_dir(m.at("targets")).unwrap().count(), 0);
+    assert_eq!(m.git("wt", &["status", "--porcelain"]), "");
+    assert!(m.at("wt/work").exists());
+}
+
+#[test]
+fn a_lane_waits_for_an_answer_only_until_it_has_one() {
+    let m = Merged::waiting(0);
+    m.sql("UPDATE lanes SET next_action = 'step 4'");
+    let ask = |question: &str| {
+        let ask = ["ask", "--work", "1", "--to", "orchestrator", question];
+        let why = ["--reason", "question.scope", "--recommend", "a"];
+        m.ok("x", &[&ask[..], &why, &["--blocks", "all"]].concat())
+    };
+    let id = ask("a or b?")["event_id"].to_string();
+    m.ok("orchestrator", &["answer", &id, "a"]);
+    m.idle(60 * 60);
+    m.builds();
+    assert_eq!(m.has_builds(), [true; 2]);
+
+    ask("c or d?");
+    m.idle(60 * 60);
+    m.builds();
+    assert_eq!(m.has_builds(), [false; 2]);
+}
+
+#[test]
+fn a_check_an_agent_or_a_process_at_work_keeps_the_builds() {
+    let m = Merged::waiting(60 * 60);
+    let check = lock_lane(&m.at("ledger.db"), 1).unwrap().unwrap();
+    m.keeps_builds("lane 1 has a check run in progress");
+    drop(check);
+    m.herdr(false, "working");
+    m.keeps_builds("its agent is working");
+    std::fs::write(m.at("agent.json"), "{}").unwrap();
+    m.keeps_builds("herdr agent list");
+    m.herdr(false, "idle");
+    let mut build = Command::new("sleep");
+    let mut build = build.arg("60").current_dir(m.at("wt")).spawn().unwrap();
+    m.keeps_builds("a process runs in its worktree: sleep 60");
+    build.kill().unwrap();
+    build.wait().unwrap();
+    m.builds();
+    assert_eq!(m.has_builds(), [false; 2]);
+}
+
+#[test]
+fn a_target_that_is_not_only_cargos_output_stays() {
+    let m = Merged::waiting(60 * 60);
+    std::fs::rename(m.at("wt/target"), m.at("outside")).unwrap();
+    std::os::unix::fs::symlink(m.at("outside"), m.at("wt/target")).unwrap();
+    m.builds();
+    assert_eq!(m.has_builds(), [true, false]);
+    std::fs::remove_file(m.at("wt/target")).unwrap();
+    std::fs::rename(m.at("outside"), m.at("wt/target")).unwrap();
+
+    m.git("wt", &["add", "-f", "target/CACHEDIR.TAG"]);
+    m.git("wt", &["commit", "-qm", "tracked"]);
+    m.builds();
+    assert!(m.has_builds()[0]);
+    m.git("wt", &["reset", "-q", "HEAD~1"]);
+
+    let tag = m.at("wt/target/CACHEDIR.TAG");
+    std::fs::rename(&tag, m.at("tag")).unwrap();
+    m.builds();
+    assert!(m.has_builds()[0]);
+    std::fs::rename(m.at("tag"), tag).unwrap();
+    m.builds();
+    assert!(!m.has_builds()[0]);
+}
+
+#[test]
+fn a_build_folder_a_stopped_sweep_left_is_removed() {
+    let m = Merged::no_lane();
+    std::fs::create_dir_all(m.at("targets/gone-7-1-0/debug")).unwrap();
+    std::fs::create_dir_all(m.at("targets/other")).unwrap();
+    m.builds();
+    assert!(!m.at("targets/gone-7-1-0").exists());
+    assert!(m.at("targets/other").exists());
 }
