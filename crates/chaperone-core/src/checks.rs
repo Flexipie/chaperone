@@ -754,7 +754,7 @@ impl Ledger {
     /// or a review that is not complete runs again, and a run back on an earlier commit after another
     /// appends, as `check record`'s flip back does. Read before the write
     /// lock; the lane's run lock keeps two runs from reading it at once.
-    /// For [`FITS`], see [`Ledger::fits_attempt`].
+    /// For [`FITS`], see `fits_attempt`.
     pub fn run_key(&self, input: &RunInput) -> Result<String, LedgerError> {
         let attempt: i64 = if input.check == FITS {
             self.fits_attempt(input)?
