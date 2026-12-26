@@ -2128,7 +2128,6 @@ impl Fits {
     fn check(&self, id: &str, flags: &[&str]) -> (i32, Value) {
         let mut cmd = on_slots(&self.db, "fits", id, "1");
         cmd.args(flags);
-        // The user's own rules for a merge do not reach the harness's.
         let config = self.dir.path().join("gitconfig");
         let rules = "[merge]\nverifySignatures = true\nff = only\n[commit]\ngpgSign = true\n";
         std::fs::write(&config, rules).unwrap();
