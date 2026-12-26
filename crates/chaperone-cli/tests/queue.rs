@@ -1052,3 +1052,144 @@ fn a_planned_issue_starts_under_its_heading_and_is_told_to_lack_its_text() {
     let args = "--spec CORE-1 --title CORE-7=seats CORE-7\n";
     assert!(log.ends_with(args), "{log}");
 }
+
+fn ago(mins: u64) -> u64 {
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+    now.unwrap().as_secs() - mins * 60
+}
+
+impl Machine {
+    fn gh(&self, body: Option<Value>) {
+        let answer = match body {
+            Some(body) => format!("echo '{body}'"),
+            None => "echo 'gh: no route\nto host' >&2; exit 1".into(),
+        };
+        let script = format!("#!/bin/sh\necho \"$@\" >>\"$LOG.gh\"\n{answer}\n");
+        std::fs::write(self.path("bin/gh"), script).unwrap();
+        let mode = std::fs::Permissions::from_mode(0o755);
+        std::fs::set_permissions(self.path("bin/gh"), mode).unwrap();
+    }
+
+    fn asked(&self) -> String {
+        let log = std::fs::read_to_string(self.path("log.gh")).unwrap_or_default();
+        let _ = std::fs::remove_file(self.path("log.gh"));
+        let api = log.lines().filter(|l| l.starts_with("api "));
+        api.map(|l| format!("{l}\n")).collect()
+    }
+
+    fn waiting(&self) -> String {
+        let items = self.run(&["queue", "list"])["items"].take();
+        items[0]["waiting"].as_str().unwrap_or_default().into()
+    }
+
+    fn answers(&self, edit: impl Fn(&mut Value)) {
+        let file = self.path("ledger.db.github");
+        let mut kept = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+        edit(&mut kept);
+        std::fs::write(file, kept.to_string()).unwrap();
+    }
+}
+
+fn after_an_issue_elsewhere() -> Machine {
+    let m = Machine::new(&format!("{CLAIM}{STARTED}"));
+    m.gh(Some(json!({"state": "open", "state_reason": null})));
+    m.run(&["queue", "add", "o/r#2", "--after", "O/x#1", "--direct"]);
+    m
+}
+
+const ASKED: &str = "api repos/o/x/issues/1\n";
+
+#[test]
+fn an_item_after_an_issue_done_elsewhere_starts_once_github_says_so() {
+    let m = after_an_issue_elsewhere();
+    let drop = "(to drop the wait: `chaperone queue remove o/r#2 --after O/x#1`)";
+    let never = "after O/x#1: not in the queue and never started";
+    let not_asked = format!("{never}; the next `queue run` asks GitHub {drop}");
+    assert_eq!(m.waiting(), not_asked);
+    assert_eq!(m.asked(), "", "only `queue run` asks");
+
+    assert_eq!(m.run(&["queue", "run"])["started"], json!([]));
+    assert_eq!(m.asked(), ASKED);
+    assert_eq!(m.waiting(), format!("{never}; open on GitHub {drop}"));
+    m.gh(Some(
+        json!({"state": "closed", "state_reason": "completed"}),
+    ));
+    m.answers(|kept| kept["o/x#1"]["at"] = json!(ago(14)));
+    assert_eq!(m.run(&["queue", "run"])["started"], json!([]));
+    assert_eq!(m.asked(), "", "asked 14 minutes ago");
+    m.answers(|kept| kept["o/x#1"]["at"] = json!(ago(15)));
+    m.run(&["queue", "pause"]);
+    m.run(&["queue", "run"]);
+    m.run(&["queue", "resume"]);
+    assert_eq!((m.asked().as_str(), m.waiting().as_str()), (ASKED, ""));
+    m.gh(None);
+    m.answers(|kept| kept["o/x#1"]["at"] = json!(ago(60)));
+    let ran = m.run(&["queue", "run"]);
+    assert_eq!(ran["started"][0]["key"], "o/r#2", "{ran}");
+    assert_eq!(m.asked(), "", "completed is not asked again");
+    m.run(&["queue", "run"]);
+    m.answers(|kept| assert_eq!(*kept, json!({}), "nobody waits for it"));
+}
+
+#[test]
+fn an_issue_github_does_not_call_completed_holds_and_says_what_it_is() {
+    let pr = |merged_at: Value| json!({"state": "closed", "state_reason": null, "pull_request": {"merged_at": merged_at}});
+    for (answer, says) in [
+        (
+            json!({"state": "closed", "state_reason": "not_planned"}),
+            "closed on GitHub as not planned",
+        ),
+        (
+            pr(Value::Null),
+            "a pull request closed on GitHub without a merge",
+        ),
+        (json!({}), "GitHub not read for under 1m: gh api"),
+        (pr(json!("2026-12-26T08:06:55Z")), ""),
+    ] {
+        let m = after_an_issue_elsewhere();
+        m.gh(Some(answer));
+        let started = m.run(&["queue", "run"])["started"].take();
+        assert_eq!(started[0].is_null(), !says.is_empty(), "{started}");
+        if !says.is_empty() {
+            let why = m.waiting();
+            assert!(
+                why.contains(says) && why.contains("--after O/x#1`"),
+                "{why}"
+            );
+        }
+    }
+}
+
+#[test]
+fn an_unreachable_github_holds_and_says_since_when() {
+    let m = after_an_issue_elsewhere();
+    m.gh(None);
+    std::fs::write(m.path("ledger.db.github"), "{cut").unwrap();
+    assert!(m.waiting().contains("the next `queue run` asks GitHub"));
+    assert_eq!(m.run(&["queue", "run"])["started"], json!([]));
+    let failed = "GitHub not read for under 1m: gh api repos/o/x/issues/1: gh: no route to host (";
+    assert!(m.waiting().contains(failed), "{}", m.waiting());
+    m.answers(|kept| {
+        kept["o/x#1"] = json!({"at": ago(200), "completed": false, "is": "open on GitHub",
+            "failed": [ago(130), "x"]});
+    });
+    m.run(&["queue", "run"]);
+    let both = "; open on GitHub; GitHub not read for 2h: gh api";
+    assert!(m.waiting().contains(both), "{}", m.waiting());
+}
+
+#[test]
+fn a_tracker_key_nobody_has_is_said_at_the_add_and_never_asked_about() {
+    let m = after_an_issue_elsewhere();
+    let add = ["queue", "add", "core-2", "--repo=o/r", "--title=t"];
+    let added = m.run(&[&add[..], &["--after=core-1", "--after=o/x#1"]].concat());
+    let said = added["unchecked"].as_array().unwrap();
+    assert_eq!(said.len(), 1, "{said:?}");
+    let how = "`chaperone queue remove CORE-2 --after CORE-1`";
+    assert!(said[0].as_str().unwrap().contains(how), "{said:?}");
+    m.run(&["queue", "run"]);
+    assert_eq!(m.asked(), ASKED);
+    m.run(&["queue", "remove", "CORE-2", "--after", "core-1"]);
+    let items = m.run(&["queue", "list"])["items"].take();
+    assert_eq!(items[1]["after"], json!(["o/x#1"]));
+}

@@ -1,6 +1,7 @@
 //! chaperone: the lane CLI, with daisy-cli's argv, envelope and exit codes
 //! (docs/cli-contract.md), so a skill switches by changing the binary path.
 
+mod blockers;
 mod checks;
 mod cleanup;
 mod cli;

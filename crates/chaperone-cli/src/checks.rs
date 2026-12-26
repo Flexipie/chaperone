@@ -580,8 +580,20 @@ pub fn verify(
     let rounds = pr_rounds(ledger, &item, work)?;
     one(
         json!({"work_id": work, "steps": steps, "stopped": stopped, "elapsed_ms": elapsed_ms,
-               "pr_rounds": rounds, "unclosed_questions": ledger.answered_in_chat(work)?}),
+               "pr_rounds": rounds, "unclosed_questions": ledger.answered_in_chat(work)?,
+               "words": ask_words(ledger, work)?}),
     )
+}
+
+pub(crate) fn ask_words(ledger: &Ledger, work: i64) -> Result<Option<String>, CliError> {
+    Ok(ledger.lane_words(work)?.is_none().then(|| {
+        format!(
+            "The lane has not said what its PR needs. Store it now, `verify` does not wait for \
+             it: `chaperone work words {work} <file>`, JSON with `summary` (what changed and what \
+             proves it) and `brief` {{`goal`, `merge_case`, `decisions`, `look_at`, \
+             `check_by_hand`}}. `pr open` and the ready handoff use it."
+        )
+    }))
 }
 
 fn no_room_stops(ledger: &Ledger, actor: &Actor, work: i64, why: &str) -> Result<(), CliError> {
@@ -1159,9 +1171,8 @@ pub fn approve(ledger: &Ledger, work: i64, head: Option<&str>) -> Result<Outcome
     one(ledger.merge_approve(work, head)??)
 }
 
-/// A PR's body from ledger facts: of the lane's own words only its title,
-/// or the goal its newest handoff states. A GitHub lane's issue is closed
-/// as `#N` only when `pr` (the PR, once it exists) is in the issue's repo.
+/// A GitHub lane's issue is closed as `#N` only when `pr` (the PR, once it
+/// exists) is in the issue's repo.
 fn pr_body(
     ledger: &Ledger,
     db: &Path,
@@ -1173,7 +1184,29 @@ fn pr_body(
     let handoff = ledger.work_handoffs(item.id)?.pop().map(|h| h.handoff);
     let (brief, questions) = handoff.map_or((None, vec![]), |h| (h.brief, h.open_questions));
     let goal = brief.map(|b| b.goal).filter(|g| !g.is_empty());
-    let mut body = goal.unwrap_or(item.title.clone()) + "\n\n";
+    let mut hand = String::new();
+    let mut body = match ledger.lane_words(item.id)? {
+        None => goal.unwrap_or(item.title.clone()) + "\n\n",
+        Some(words) => {
+            let brief = words.brief;
+            let mut said = format!("{}\n\n{}\n\n", brief.goal, words.summary);
+            if !brief.decisions.is_empty() {
+                let lines: Vec<String> =
+                    brief.decisions.iter().map(|d| format!("- {d}\n")).collect();
+                said += &format!("Decisions:\n{}\n", lines.concat());
+            }
+            for i in &brief.check_by_hand {
+                hand += &format!("- {i}\n");
+            }
+            if let Some(at) = words.commit.filter(|at| at != head) {
+                said += &format!(
+                    "The lane wrote this at {}, before the head.\n\n",
+                    merge::short(&at)
+                );
+            }
+            said
+        }
+    };
     if !questions.is_empty() {
         let lines: Vec<String> = questions.iter().map(|q| format!("- {q}\n")).collect();
         body += &format!("Open questions at merge:\n{}\n", lines.concat());
@@ -1200,7 +1233,6 @@ fn pr_body(
         (Fact::Str(outcome), _) => outcome.clone(),
         _ => "none".into(),
     };
-    let mut hand = String::new();
     if let Some(c) = cases::on_head(ledger, item.id, head)? {
         let items = c.rest.get("to_owner").and_then(Value::as_array);
         for i in items.into_iter().flatten() {

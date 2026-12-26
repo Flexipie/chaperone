@@ -281,6 +281,22 @@ fn pre_bash_denies_what_the_binary_owns() {
 }
 
 #[test]
+fn verify_asks_for_the_lanes_words_until_they_are_stored() {
+    let lane = Lane::new();
+    let verify = json!({"tool_input": {"command": "chaperone verify --work 1 --smoke s.sh"}});
+    let out = &lane.json("pre-bash", verify.clone())["hookSpecificOutput"];
+    let ask = out["additionalContext"].as_str().unwrap();
+    assert!(ask.contains("chaperone work words 1 "), "{ask}");
+    assert_eq!(out["permissionDecision"], Value::Null);
+
+    let file = lane.dir.path().join("words.json");
+    let words = json!({"summary": "s", "brief": {"goal": "g", "merge_case": "m"}});
+    std::fs::write(&file, words.to_string()).unwrap();
+    lane.cli(&["work", "words", "1", file.to_str().unwrap()]);
+    assert_eq!(lane.hook(Some("1"), "pre-bash", verify), "");
+}
+
+#[test]
 fn pre_bash_lets_the_lane_open_its_pr_but_not_merge_it() {
     for pipeline in ["lean2", "lean6"] {
         let lane = Lane::on(pipeline);

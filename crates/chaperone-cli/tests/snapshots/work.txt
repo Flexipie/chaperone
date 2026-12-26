@@ -10,6 +10,7 @@ Commands:
   release       Give the item up: clears the holder; claimed goes back to queued
   cancel        Cancel an item (a status, not a delete)
   handoff       Record a structured handoff (JSON: summary, status, changed_files, verification, smoke, blockers, open_questions, next_action, commit, pull_request, brief). Its status moves the item; a terminal status clears the holder. A ready or done handoff runs the handoff gate; a done or cancelled one stops what still runs in the lane's worktree
+  words         Store the lane's own summary and brief before `verify` (JSON, as a ready handoff has them); the newest stand
   handoffs      Every handoff on an item, oldest first
   events        The item's ledger, oldest first
   merged        Record that one of the item's PRs merged (for /merge). It asks GitHub for a claimed item, then the item is done, or its agent told while it runs, as `merge` does, unless the caller holds it. The same PR again replays and tells no one twice. The owner may name a PR from another branch, and it becomes the item's

@@ -13,10 +13,12 @@ use chaperone_core::merge::agents;
 use chaperone_core::pipeline::sha_prefix_eq;
 use chaperone_core::queue::{
     Elsewhere, LaneThere, Level, Mark, QueueAdd, QueueItem, QueuedThere, SourceText, Spawned,
+    unafter,
 };
 use chaperone_core::work::issue_key_ok;
 use serde_json::{Value, json};
 
+use crate::blockers;
 use crate::checks::{daisy, daisy_here, harness_git, refuse};
 use crate::cli::QueueCmd;
 use crate::holds;
@@ -43,11 +45,13 @@ pub struct Others {
     pub queue: Rows,
     pub lanes: Rows,
     all_lanes: Rows,
+    issues: BTreeMap<String, Option<String>>,
 }
 
 impl Others {
     pub fn read(
         ledger: &Ledger,
+        db: &Path,
         lanes: bool,
         ask: impl Fn(View<'static>) -> Asked,
     ) -> Result<Others, CliError> {
@@ -60,17 +64,23 @@ impl Others {
             queue: queue.join(),
             lanes: lanes.map(Asked::join).unwrap_or_default(),
             all_lanes: all_lanes.map(Asked::join).unwrap_or_default(),
+            issues: blockers::kept(db),
         })
     }
 
     /// For another machine that is this one too: it cannot look here itself.
     pub fn for_add(
         ledger: &Ledger,
+        db: &Path,
         machines: &Machines,
         on: Option<&str>,
+        after: bool,
         ask: impl Fn(View<'static>) -> Asked,
     ) -> Result<Others, CliError> {
-        let mut others = Others::read(ledger, true, ask)?;
+        let mut others = Others::read(ledger, db, true, &ask)?;
+        if after && others.all_lanes.1.is_none() {
+            others.all_lanes = ask(ALL_LANES).join();
+        }
         if machines.remote(on)?.is_some() {
             let open = ledger.lanes(&ledger.now()?, false, None)?;
             let mut lanes = lanes::rows(ledger, &open, None, &Value::Null)?;
@@ -108,6 +118,7 @@ impl Others {
                 })
                 .collect(),
             unread: unread.into_values().filter_map(Result::err).collect(),
+            issues: self.issues.clone(),
         }
     }
 
@@ -180,9 +191,11 @@ pub fn run(
         }
     }
     let kept = |view: View<'static>| machines.ask(view, false);
+    let mut held = Elsewhere::default();
     let unchecked = match &cmd {
-        QueueCmd::Add { key, .. } => {
-            let others = Others::for_add(ledger, machines, on, kept)?;
+        QueueCmd::Add { key, after, .. } => {
+            let others = Others::for_add(ledger, db, machines, on, !after.is_empty(), kept)?;
+            held = others.held();
             Some(others.refuse_taken(on.unwrap_or(&machines.machine), key)?)
         }
         _ => None,
@@ -217,6 +230,7 @@ pub fn run(
         if let Some(unchecked) = unchecked {
             done["unchecked"] = json!(unchecked);
             say_level(&mut done, on);
+            say_unseen(&mut done, &[], on);
             if done.get("no_text").is_none_or(|v| !v.is_null()) {
                 say_unread(&mut done, text_unread, on);
             }
@@ -266,10 +280,16 @@ pub fn run(
                 text.as_object_mut().map(|t| t.remove("body"));
             }
             added["unchecked"] = json!(unchecked);
+            let after: Vec<String> = serde_json::from_value(added["payload"]["after"].clone())
+                .map_err(|e| CliError::Internal(e.to_string()))?;
+            let mut unseen = ledger.queue_unseen(after, &held)?;
+            unseen.retain(|key| !key.contains('#'));
+            added["unseen"] = json!(unseen);
+            say_unseen(&mut added, &held.unread, None);
             one(added)
         }
         QueueCmd::List { live } => {
-            let others = Others::read(ledger, false, |view| machines.ask(view, live))?;
+            let others = Others::read(ledger, db, false, |view| machines.ask(view, live))?;
             let mut found = ledger.queue_with(&others.held())?.items;
             hold(db, &mut found, false)?;
             let mut rows: Vec<Value> = found.into_iter().map(value).collect::<Result<_, _>>()?;
@@ -284,7 +304,7 @@ pub fn run(
             items(rows)
         }
         QueueCmd::Next => {
-            let held = Others::read(ledger, false, kept)?.held();
+            let held = Others::read(ledger, db, false, kept)?.held();
             let mut queue = ledger.queue_with(&held)?;
             hold(db, &mut queue.items, false)?;
             let (start, waiting): (Vec<_>, Vec<_>) =
@@ -317,7 +337,9 @@ pub fn run(
                 Err(e) => json!({ "error": ErrorBody::from_cli(&e).message }),
             };
             let quiet = quiet::nudge(ledger, &actor);
-            let others = Others::read(ledger, false, |view| machines.ask(view, true))?;
+            let mut others = Others::read(ledger, db, false, |view| machines.ask(view, true))?;
+            let asked = blockers::ask(ledger, db, &others.held())?;
+            others.issues = blockers::kept(db);
             let orchestrators = match orchestrate::tend(ledger, db, &actor, None, false, &others) {
                 Ok(rows) => json!(rows),
                 Err(e) => {
@@ -325,7 +347,13 @@ pub fn run(
                     json!({ "error": e.message, "code": e.code })
                 }
             };
-            start_all(ledger, db, machines, &actor, merges, quiet, orchestrators)
+            let mut ran = start_all(ledger, db, machines, &actor, merges, quiet, orchestrators)?;
+            if let (Outcome::One(ran), Some(why)) = (&mut ran, asked)
+                && let Some(unchecked) = ran["unchecked"].as_array_mut()
+            {
+                unchecked.push(json!(why));
+            }
+            Ok(ran)
         }
         QueueCmd::Level {
             level,
@@ -386,9 +414,16 @@ pub fn run(
         }
         QueueCmd::Remove {
             key,
+            after,
             dry_run,
             actor,
-        } => one(ledger.queue_remove(&actor.or_owner()?, &key, dry(dry_run))??),
+        } => {
+            let (actor, dry_run) = (actor.or_owner()?, dry(dry_run));
+            one(match after.is_empty() {
+                true => ledger.queue_remove(&actor, &key, dry_run)??,
+                false => ledger.queue_unafter(&actor, &key, &after, dry_run)??,
+            })
+        }
         QueueCmd::Limit {
             lanes,
             repo,
@@ -402,6 +437,24 @@ fn say_level(added: &mut Value, on: Option<&str>) {
     let level = added["level"].as_str().and_then(Level::named);
     let repo = added["payload"]["repo"].as_str().unwrap_or_default();
     added["will_not_start"] = json!(level.and_then(|l| l.holds(repo, on)));
+}
+
+fn say_unseen(added: &mut Value, unread: &[String], on: Option<&str>) {
+    let item = added["payload"]["key"].as_str().unwrap_or_default();
+    let here = on.unwrap_or("this machine");
+    let unread: String = unread.iter().map(|why| format!("; {why}")).collect();
+    let unseen = added["unseen"].as_array().into_iter().flatten();
+    let said: Vec<Value> = (unseen.filter_map(Value::as_str))
+        .map(|key| {
+            let how = unafter(item, key, on);
+            json!(format!(
+                "after {key}: {here} knows no lane of it{unread}; {item} waits until one it can read is merged ({how})"
+            ))
+        })
+        .collect();
+    if let Some(unchecked) = added["unchecked"].as_array_mut() {
+        unchecked.extend(said);
+    }
 }
 
 fn say_unread(added: &mut Value, why: Option<String>, on: Option<&str>) {
@@ -565,7 +618,7 @@ fn start_all(
         false => starts::retry(ledger)?,
     };
     let stopped = loop {
-        let others = Others::read(ledger, false, |view| machines.ask(view, true))?;
+        let others = Others::read(ledger, db, false, |view| machines.ask(view, true))?;
         let held = others.held();
         let mut queue = ledger.queue_with(&held)?;
         let account = hold(db, &mut queue.items, true)?;

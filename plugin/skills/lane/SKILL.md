@@ -51,11 +51,12 @@ tracker's tool otherwise), `chaperone spec get --key $0` (`found` false: it has 
 `chaperone lane $2`. A section with an approach is the plan the repo's orchestrator made before this lane
 started, and an answered question there is a decision, the owner's or the orchestrator's: both go in
 `brief.decisions`, and neither is asked again. Then hand
-off progress with the goal: the review and the PR body read `brief.goal` from the newest
-handoff.
+off progress with the goal: the review reads `brief.goal` from the newest handoff, and so does the PR body
+until the lane stores its words (step 6).
 
 Every handoff is `chaperone work handoff $2 "$G/handoff.json"`. Each one replaces the last:
-always write `summary`, `status`, `next_action` and the whole `brief`. Here: `status`
+always write `summary`, `status`, `next_action` and the whole `brief` (a ready handoff may leave
+`summary` and `brief` to the stored words, step 8). Here: `status`
 `active`, `next_action` `step 3: plan` (`step 4: implement` for a docs-only lane, which skips
 step 3), `brief` `{goal, decisions}`. Hand off again only at a stop that needs someone (Needs
 you), at ready (8) and done (9), and as step 9 says.
@@ -172,6 +173,10 @@ for 30 minutes with nothing recorded: do what it says.
 
 Not while an open question is unanswered (Needs you).
 
+First say what only you can, while you still have it: `chaperone work words $2 "$G/words.json"`, with
+`{"summary": .., "brief": {..}}` as step 8 has them (goal and `merge_case` required). `pr open` and the ready
+handoff use it. Store it again, whole, when a fix makes it untrue; the newest stands.
+
 `chaperone verify --work $2` (plus `--smoke smoke-$2.sh` for the lane's own smoke, step 5) with
 `run_in_background: true`, then end the turn (it can take 45 minutes). Never commit while it
 runs. Exit 4: another run holds the lane; wait for it, never start a second. Its `stopped`, by
@@ -265,6 +270,7 @@ On the commit verify last ran on (`git rev-parse HEAD` is its `head`):
   "check_by_hand": ["<what only a person can check>"]}}
 ```
 
+Leave out `summary` and `brief` when the stored words (step 6) still hold: the handoff takes them.
 Each `brief` list holds at most 20 entries, each text in it at most 500 characters (`path` 300).
 
 The harness adds each case verify could not see shown, and each `owner:` finding the recheck

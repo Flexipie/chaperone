@@ -475,7 +475,7 @@ fn guard(tx: &Transaction, event: &mut Event) -> Checked<()> {
             }
         }
         QueueAdded | QueueMoved | QueueRemoved | QueueLimited | QueueSwitched | QueueStarted
-        | QueueFailed | QueueMarked => {
+        | QueueFailed | QueueMarked | QueueUnafter => {
             check!(queue::guard(tx, event));
         }
         OrchestratorSwitched | OrchestratorStarted | OrchestratorWoken | OrchestratorEnded
