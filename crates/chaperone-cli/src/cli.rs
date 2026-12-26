@@ -310,8 +310,6 @@ pub enum Cmd {
         #[command(flatten)]
         actor: ActorArgs,
     },
-    #[command(subcommand, hide = true)]
-    Escape(EscapeCmd),
     #[command(subcommand)]
     Finding(FindingCmd),
     #[command(subcommand)]
@@ -670,26 +668,6 @@ pub enum PipelineCmd {
         #[arg(long)]
         work: Option<i64>,
     },
-    /// Each version of the pipeline changelog (`## vN <time>` in
-    /// <dotfiles>/claude/pipeline-changelog.md), newest first, with its
-    /// entry, engine ids and `stats`' cohort numbers over its lanes: the
-    /// `(ledger only)` version the lane's pipeline_id names, else the
-    /// first `pipeline vN` a handoff summary names, else the version
-    /// active at the lane's first claim
-    History {
-        /// The dotfiles checkout (default: ~/dotfiles)
-        #[arg(long)]
-        dotfiles: Option<PathBuf>,
-        /// Only lanes in this repo (owner/repo, any case)
-        #[arg(long)]
-        repo: Option<String>,
-        /// First record each revert of a merged lane's PR, as `stats
-        /// --scan-reverts`
-        #[arg(long)]
-        scan_reverts: bool,
-        #[command(flatten)]
-        actor: ActorArgs,
-    },
 }
 
 impl Cmd {
@@ -758,13 +736,9 @@ impl Cmd {
             Cmd::Summarize { .. } => Some("summarize"),
             Cmd::Draft { .. } => Some("draft"),
             Cmd::Inbox { .. } | Cmd::Brief { .. } | Cmd::Issues { .. } => None,
-            Cmd::Escape(EscapeCmd::Record { .. }) => Some("escape record"),
             Cmd::Stats {
                 scan_reverts: true, ..
             } => Some("stats --scan-reverts"),
-            Cmd::Pipeline(PipelineCmd::History {
-                scan_reverts: true, ..
-            }) => Some("pipeline history --scan-reverts"),
             Cmd::Finding(FindingCmd::Dispute(_)) => Some("finding dispute"),
             Cmd::Finding(FindingCmd::Waive(_)) => Some("finding waive"),
             Cmd::Finding(FindingCmd::Answer(_)) => Some("finding answer"),
@@ -1943,32 +1917,6 @@ pub struct AskArgs {
     pub command: Vec<String>,
     #[command(flatten)]
     pub actor: ActorArgs,
-}
-
-/// Later fixes of what a merged lane's PR broke
-#[derive(Subcommand, Debug)]
-pub enum EscapeCmd {
-    /// Record that a later fix (a PR or a commit) fixed what a merged PR
-    /// broke, on the lane that merged it. The same PR and fix again replays
-    Record {
-        /// The merged PR that caused it, owner/repo#N
-        #[arg(long)]
-        pr: String,
-        /// The fix: owner/repo#N or a commit
-        #[arg(long)]
-        fix: String,
-        /// One line, at most 500 characters. Redacted at write
-        #[arg(long)]
-        note: String,
-        /// The fault reached production
-        #[arg(long)]
-        reached_prod: bool,
-        /// The fix is a revert of the merged PR, counted under reverts
-        #[arg(long)]
-        revert: bool,
-        #[command(flatten)]
-        actor: ActorArgs,
-    },
 }
 
 /// Print a text a check or a session stored, by its sha256

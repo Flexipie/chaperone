@@ -44,8 +44,8 @@ use clap::ValueEnum;
 use serde_json::{Map, Value, json};
 
 use crate::cli::{
-    AttentionCmd, CheckCmd, EscapeCmd, FindingCmd, LabelArgs, OverturnKind, ReviewsCmd, RunKind,
-    UsageCmd, WaiveKind,
+    AttentionCmd, CheckCmd, FindingCmd, LabelArgs, OverturnKind, ReviewsCmd, RunKind, UsageCmd,
+    WaiveKind,
 };
 use crate::entry::glob;
 use crate::merge::risk;
@@ -3727,25 +3727,6 @@ pub fn attention(ledger: &Ledger, cmd: AttentionCmd) -> Result<Outcome, CliError
             one(ledger.attention_record(&actor.resolve(), &input)??)
         }
     }
-}
-
-pub fn escape(ledger: &Ledger, cmd: EscapeCmd) -> Result<Outcome, CliError> {
-    let EscapeCmd::Record {
-        pr,
-        fix,
-        note,
-        reached_prod,
-        revert,
-        actor,
-    } = cmd;
-    let input = EscapeInput {
-        pr,
-        fix,
-        note,
-        reached_prod,
-        revert,
-    };
-    one(ledger.escape_record(&actor.resolve(), &input)??)
 }
 
 /// Records, as `escape.recorded` with `revert`, each commit on a merged

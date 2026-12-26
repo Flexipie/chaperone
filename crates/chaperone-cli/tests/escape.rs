@@ -6,6 +6,8 @@ mod common;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+use chaperone_core::checks::EscapeInput;
+use chaperone_core::ledger::{Actor, Ledger};
 use serde_json::{Value, json};
 
 const BIN: &str = env!("CARGO_BIN_EXE_chaperone");
@@ -146,47 +148,29 @@ fn the_scan_records_each_revert_once() {
     assert_eq!(plain["cohort"]["reverts"], Value::Null);
 }
 
-/// `pipeline history --repo o/r --scan-reverts` scans only that repo's
-/// merges and prints the version's reverts; a merge already holding a
-/// revert recorded by hand, under another fix, is not recorded again.
+/// A merge already holding a revert recorded by hand, under another fix,
+/// is not recorded again by the scan, and keeps what the hand recorded.
 #[test]
-fn pipeline_history_scans_its_repo() {
+fn the_scan_leaves_a_revert_recorded_by_hand() {
     let dir = tempfile::tempdir().unwrap();
     let (db, bin, log) = setup(dir.path());
-    let manual = [
-        "escape",
-        "record",
-        "--pr",
-        "o/r#2",
-        "--fix",
-        "o/r#5",
-        "--note",
-        "reverted, it reached users",
-        "--reached-prod",
-        "--revert",
-    ];
-    run(&db, &bin, &manual);
-    let dotfiles = concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../chaperone-core/tests/fixtures/dotfiles"
-    );
-    let history = [
-        "pipeline",
-        "history",
-        "--dotfiles",
-        dotfiles,
-        "--repo",
-        "o/r",
-        "--scan-reverts",
-    ];
-    let out = run(&db, &bin, &history);
-    let versions = out["versions"].as_array().unwrap();
-    let row = versions
-        .iter()
-        .find(|v| v["lane_ids"] == json!([1, 2]))
-        .unwrap();
+    let by_hand = EscapeInput {
+        pr: "o/r#2".into(),
+        fix: "o/r#5".into(),
+        note: "reverted, it reached users".into(),
+        reached_prod: true,
+        revert: true,
+    };
+    let actor = Actor {
+        agent: Some("o".into()),
+        session: Some("o".into()),
+    };
+    let ledger = Ledger::open(&db).unwrap();
+    ledger.escape_record(&actor, &by_hand).unwrap().unwrap();
+    let scan = ["stats", "--work", "1", "--work", "2", "--scan-reverts"];
+    let out = run(&db, &bin, &scan);
     let reverts = json!({"count": 2, "per_merged_pr": 1.0, "reached_prod": 1, "lanes": [1, 2]});
-    assert_eq!(row["cohort"]["reverts"], reverts);
+    assert_eq!(out["cohort"]["reverts"], reverts);
     assert_eq!(std::fs::read_to_string(&log).unwrap(), CALL);
     assert_eq!(notes(&db, 2), ["reverted, it reached users"]);
 }
