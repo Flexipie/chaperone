@@ -2454,3 +2454,26 @@ fn a_prompt_that_fails_does_not_end_the_run() {
     s.silent(30);
     assert!(s.inbox().contains("quiet  o/r#1"), "{}", s.inbox());
 }
+
+#[test]
+fn a_prompted_lane_is_late_only_from_when_it_was_quiet_again() {
+    let s = Setup::new(1);
+    s.on();
+    s.ok("lane", &["work", "heartbeat", "1"]);
+    s.silent(30);
+    assert_eq!(s.did(), "nothing");
+    s.silent(95);
+    s.set("agents", &LANE.replace("idle", "working"));
+    let woken = "UPDATE orchestrators SET woken_at = '2020-01-01T00:00:00.000Z'";
+    s.db().execute(woken, []).unwrap();
+    assert!(!s.inbox().contains("not woken"), "{}", s.inbox());
+
+    s.records(EventKind::UsageReported, json!({"message_id": "m"}));
+    s.set("agents", LANE);
+    s.silent(35);
+    assert_eq!(s.judge().len(), 1);
+    s.lease_runs_out();
+    s.set("status", "working");
+    assert_eq!(s.did(), "waiting", "it came up five minutes ago");
+    assert!(!s.inbox().contains("not woken"), "{}", s.inbox());
+}

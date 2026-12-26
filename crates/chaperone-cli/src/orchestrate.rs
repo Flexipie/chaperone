@@ -239,9 +239,13 @@ fn read(
         } else if let Some((state, why, since)) = waits(ledger, &lane, asked)? {
             let id = format!("stuck:{}:{since}", w.id);
             thing(id, &since, &line(&lane_row(&lane, state, Some(&why)), ""))?;
-        } else if let Some((why, since)) = watch.stays_quiet(ledger, &lane)? {
-            let id = format!("stuck:{}:{since}", w.id);
-            thing(id, &since, &line(&lane_row(&lane, "quiet", Some(&why)), ""))?;
+        } else if let Some((why, nudged)) = watch.stays_quiet(ledger, &lane)? {
+            let id = format!("stuck:{}:{}", w.id, nudged.due);
+            thing(
+                id,
+                &nudged.late_at,
+                &line(&lane_row(&lane, "quiet", Some(&why)), ""),
+            )?;
         } else if agents.is_some_and(|agents| is_gone(&lane, agents)) {
             let beat = w.last_heartbeat_at.as_deref().unwrap_or_default();
             let id = format!("stuck:{}:{beat}", w.id);
@@ -765,7 +769,7 @@ pub fn looked_after(
             row["orchestrator"] = json!(session);
             row["woken_at"] = json!(o.and_then(|o| o.woken_at.as_ref()));
             row["told"] = json!(o.map_or(&[][..], |o| &o.told));
-            let brief = read(ledger, &repo, others, None)?;
+            let brief = read(ledger, &repo, others, agents)?;
             match needs_owner(&brief, o, session, (ran, error), &hour_ago) {
                 Some((state, why)) => {
                     rows.push(json!({ "group": "queue", "state": state, "repo": repo, "why": why }))

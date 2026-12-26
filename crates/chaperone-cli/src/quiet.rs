@@ -5,7 +5,7 @@ use std::ffi::OsStr;
 use chaperone_core::checks::AttentionInput;
 use chaperone_core::ledger::{Actor, Ledger};
 use chaperone_core::merge::{done, prompt_agent};
-use chaperone_core::work::{LaneRow, QUIET_KEY, QUIET_MINS, step_name};
+use chaperone_core::work::{LaneRow, Nudged, QUIET_KEY, QUIET_MINS, step_name};
 use serde_json::{Value, json};
 
 use crate::holds;
@@ -76,16 +76,17 @@ impl<'a> Watch<'a> {
         }))
     }
 
-    pub fn stays_quiet(
+    pub fn stays_quiet<'l>(
         &self,
         ledger: &Ledger,
-        lane: &LaneRow,
-    ) -> Result<Option<(String, String)>, CliError> {
-        let Some(nudged) = lane.progress.nudged.as_ref().filter(|n| n.late) else {
+        lane: &'l LaneRow,
+    ) -> Result<Option<(String, &'l Nudged)>, CliError> {
+        let nudged = lane.progress.nudged.as_ref();
+        let Some(nudged) = nudged.filter(|n| n.late && self.agents.is_some()) else {
             return Ok(None);
         };
         let quiet = self.quiet(ledger, lane)?;
-        Ok(quiet.map(|q| (q.why, nudged.due.clone())))
+        Ok(quiet.map(|q| (q.why, nudged)))
     }
 }
 

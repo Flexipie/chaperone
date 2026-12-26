@@ -17,6 +17,7 @@ pub struct Nudged {
     pub since: String,
     pub mins: i64,
     pub due: String,
+    pub late_at: String,
     pub late: bool,
 }
 
@@ -99,18 +100,27 @@ pub(super) fn progress(
         _ if planned => "building",
         _ => "claimed",
     };
-    let (last_activity_at, quiet_h, idle_mins) = conn
+    let after = format!("+{QUIET_MINS} minutes");
+    let (last_activity_at, quiet_h, idle_mins, idle_at): (_, _, _, String) = conn
         .prepare_cached(
             "SELECT at, CAST((julianday(?2) - julianday(max(at, ?3))) * 24 AS INTEGER),
-                    (unixepoch(?2) - unixepoch(at)) / 60
+                    (unixepoch(?2) - unixepoch(at)) / 60,
+                    strftime('%Y-%m-%dT%H:%M:%fZ', at, ?6)
                FROM (SELECT max(coalesce(?4, ?5), coalesce((SELECT at FROM events
                  WHERE lane_id = ?1 AND actor_session IN (SELECT actor_session FROM events
                    WHERE lane_id = ?1 AND kind IN ('lane.claimed', 'lane.taken_over'))
                  ORDER BY id DESC LIMIT 1), ?5)) AS at)",
         )?
         .query_row(
-            params![w.id, now, w.updated_at, w.last_heartbeat_at, w.created_at],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            params![
+                w.id,
+                now,
+                w.updated_at,
+                w.last_heartbeat_at,
+                w.created_at,
+                after
+            ],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
         )?;
     Ok(Progress {
         step: step.into(),
@@ -122,15 +132,20 @@ pub(super) fn progress(
             false => running_check(conn, w.id)?,
         },
         idle_mins,
-        nudged: nudged(conn, w.id, now)?,
+        nudged: nudged(conn, w.id, now, &idle_at)?,
     })
 }
 
 /// The hooks report usage after any turn, so that alone ends no silence.
-fn nudged(conn: &Connection, work: i64, now: &str) -> Result<Option<Nudged>, LedgerError> {
+fn nudged(
+    conn: &Connection,
+    work: i64,
+    now: &str,
+    idle_at: &str,
+) -> Result<Option<Nudged>, LedgerError> {
     let key = format!("attention:{work}:nudged:{QUIET_KEY}");
     let mut stmt = conn.prepare_cached(
-        "SELECT since, (unixepoch(?3) - unixepoch(since)) / 60, due, due <= ?3
+        "SELECT since, (unixepoch(?3) - unixepoch(since)) / 60, due, max(due, ?5), max(due, ?5) <= ?3
            FROM (SELECT id, substr(idempotency_key, length(?2) + 1) AS since,
                         strftime('%Y-%m-%dT%H:%M:%fZ', at, ?4) AS due
                    FROM events WHERE idempotency_key >= ?2 AND idempotency_key < ?2 || ';'
@@ -141,12 +156,13 @@ fn nudged(conn: &Connection, work: i64, now: &str) -> Result<Option<Nudged>, Led
                 WHERE lane_id = ?1 AND kind IN ('lane.claimed', 'lane.taken_over')))",
     )?;
     let after = format!("+{QUIET_MINS} minutes");
-    let found = stmt.query_row(params![work, key, now, after], |r| {
+    let found = stmt.query_row(params![work, key, now, after, idle_at], |r| {
         Ok(Nudged {
             since: r.get(0)?,
             mins: r.get(1)?,
             due: r.get(2)?,
-            late: r.get(3)?,
+            late_at: r.get(3)?,
+            late: r.get(4)?,
         })
     });
     Ok(found.optional()?)

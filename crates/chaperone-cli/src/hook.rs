@@ -598,7 +598,7 @@ const BODY_CHARS: usize = 4000;
 /// How the prompts chaperone's own tools send start: an owner's
 /// answer and send-back record their own attention, `merge`'s notice is none.
 /// Claude Code injects `<task-notification>` when a background task ends;
-/// Auto-resume and quiet-lane prompts are recorded as `nudged`; an answer is its own record.
+/// `Chaperone (` starts the auto-resume and a quiet lane's prompt, recorded as `nudged`, or an answer.
 const TOOL_PROMPTS: &[&str] = &[
     "Owner (",
     "Owner check (",
