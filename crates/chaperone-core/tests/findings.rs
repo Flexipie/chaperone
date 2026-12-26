@@ -264,11 +264,6 @@ fn blocking_read_and_round() {
     common::assert_consistent(&path);
 }
 
-/// A move carrying the harness's producer (`check run review`'s recheck) is
-/// made by the binary, so the lane's own session may write it; it makes the
-/// recheck's one move, `fixed`, on a harness review's findings only. The
-/// same move without it, any other move or one on another check's finding is
-/// refused.
 #[test]
 fn the_harness_rules_from_the_lanes_session() {
     let (_dir, path, ledger) = common::ledger();
@@ -308,16 +303,20 @@ fn the_harness_rules_from_the_lanes_session() {
     common::committed(rule(check, "d", "fixed").unwrap());
     for (check, key, to) in [
         (check, "c", "verified"),
-        (check, "c", "refuted"),
+        (local, "a", "refuted"),
         (local, "a", "fixed"),
     ] {
         let refused = format!("{:?}", rule(check, key, to).unwrap());
         let said = format!("session s1 has held lane 1; a finding goes {to}");
         assert!(refused.contains(&said), "{refused}");
     }
-    let blocking = ledger.blocking_findings(1).unwrap();
-    let got: Vec<_> = blocking.iter().map(|f| &*f.finding_key).collect();
-    assert_eq!(got, ["a", "c"]);
+    let blocking = || {
+        let found = ledger.blocking_findings(1).unwrap().into_iter();
+        found.map(|f| f.finding_key).collect::<Vec<_>>()
+    };
+    assert_eq!(blocking(), ["a", "c"]);
+    common::committed(rule(check, "c", "refuted").unwrap());
+    assert_eq!(blocking(), ["a"]);
     common::assert_consistent(&path);
 }
 
@@ -432,13 +431,14 @@ fn the_lane_labels_a_finding_it_leaves_open() {
     let db = read_only(&path);
     let events = || count(&db, "SELECT count(*) FROM events");
     let not_one = "the lane labels an open harness review finding that does not block";
+    let blocks = "a lane fixes a finding that blocks";
     for (who, at, outcome, reason, said) in [
         ("1", (local, "l"), "wrong", "r", not_one),
-        ("1", (check, "b"), "wrong", "r", not_one),
+        ("1", (check, "b"), "intentional", "r", blocks),
         ("1", (check, "s"), "wrong", "r", not_one),
         ("1", (check, "d"), "wrong", "r", not_one),
         ("1", (check, "n"), "nope", "r", "outcome is one of"),
-        ("1", (check, "b"), "fixed@abc1234", "r", not_one),
+        ("1", (check, "b"), "fixed@abc1234", "r", blocks),
         ("1", (check, "n"), "fixed", "r", "names its commit"),
         ("1", (check, "n"), "fixed@HEAD", "r", "names its commit"),
         ("1", (check, "n"), "wrong@abc1234", "r", "names its commit"),
@@ -466,6 +466,7 @@ fn the_lane_labels_a_finding_it_leaves_open() {
     for extra in [
         json!({"status": "fixed", "head_sha": "abc1234"}),
         json!({"status": "open", "waiver": {"kind": "deferred", "ref": "#9"}}),
+        json!({"status": "open", "finding_key": "b", "label": "intentional"}),
     ] {
         let mut p = json!({"check_event_id": check, "finding_key": "n", "label": "wrong",
             "reason": "r"});
@@ -503,6 +504,10 @@ fn the_lane_labels_a_finding_it_leaves_open() {
         ("open", Some("did_not_matter"), Some("a wording choice"))
     );
     assert_eq!(n.fixed_in, None);
+    label("1", (check, "b"), "wrong", "x.rs:1 stops it").unwrap();
+    let b = ledger.lane_findings(1).unwrap();
+    let b = b.into_iter().find(|f| f.finding_key == "b").unwrap();
+    assert_eq!((b.outcome.as_deref(), b.blocks), (Some("wrong"), true));
     common::assert_consistent(&path);
 }
 

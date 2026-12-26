@@ -1,4 +1,4 @@
-Stop an open, verified or disputed finding blocking: the owner's, or a fresh agent's (--kind), never the lane's. Never waive a finding where a gate fails open on a path a lane can reach: fix it or ask the owner
+Stop an open, verified or disputed finding blocking: the owner's, the orchestrator's or, but for a review's risk from lean7 on, a session's with no event on the lane (--kind), never the lane's. Never waive a finding where a gate fails open on a path a lane can reach: fix it or ask the owner
 
 Usage: chaperone finding waive [OPTIONS] --reason <REASON> --kind <KIND> <EVENT> <KEY>
 
@@ -12,7 +12,7 @@ Options:
       --format <FORMAT>   Output format: json is one {ok, data, meta} object; jsonl is one item per line followed by a trailer that is the only line with an `ok` key [default: json] [possible values: json, jsonl]
       --kind <KIND>       fixed and disproved need --ref. scope, deferred and accepted are countersigned: written by a fresh session, one with no event on the lane but its own such waivers [possible values: fixed, disproved, scope, deferred, accepted]
       --ref <REF>         The commit and test, the file:line, the owner text or the follow-up issue; one line of at most 500 characters
-      --by <BY>           Who you act as. On a high-risk lane any session but the lane's own needs `owner` here, and --agent orchestrator is refused with it too, but on a `cut:` finding of a lane that gave its own size reason [possible values: orchestrator, owner]
+      --by <BY>           Who you act as. A review's risk from lean7 on needs `owner` or `orchestrator` here; on a high-risk lane any session but the lane's own needs `owner`, as an `owner:` finding does on any lane, and --agent orchestrator is refused with it too, but on a `cut:` finding of a lane that gave its own size reason [possible values: orchestrator, owner]
       --said <WORDS>      The owner's words, as they typed them in this agent session's chat: the command then runs as the owner
       --asked <QUESTION>  In place of --said, the id of the question this session asked with this command (`ask ... -- <command>`) and the owner answered with a yes
   -h, --help              Print help

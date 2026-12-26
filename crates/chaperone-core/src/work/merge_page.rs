@@ -342,6 +342,10 @@ fn found(checks: &Checks, findings: &[LaneFinding]) -> Vec<Point> {
             if let Some(sha) = &f.fixed_in {
                 text += &format!(" in {}", short(sha));
             }
+            if let Some(who) = &f.waived_by {
+                let kind = f.waiver.as_deref().unwrap_or("no kind");
+                text += &format!(" by {who} ({kind})");
+            }
             if let Some(why) = &f.reason {
                 text += &format!(", {why}");
             }
