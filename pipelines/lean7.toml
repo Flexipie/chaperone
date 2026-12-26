@@ -84,7 +84,7 @@ prompt = "review_lean.lean6.md"
 
 [checks.recheck_lean]
 runner = "lean"
-prompt = "recheck_lean.lean4.md"
+prompt = "recheck_lean.lean7.md"
 
 # Only when the change touches the repo's Convex functions or a client's use of them (#522).
 [checks.review_convex]
@@ -130,6 +130,12 @@ args = { field = "findings.open_blocking", value = 0 }
 id = "fixed_or_spent"
 fn = "any"
 args = { of = ["no_blocking_findings", "review_spent"] }
+
+# A risk is never just left, however many rechecks are used (#706).
+[[gate]]
+id = "no_open_risks"
+fn = "eq"
+args = { field = "findings.open_risks", value = 0 }
 
 [[gate]]
 id = "smoke_passed"
@@ -248,7 +254,7 @@ id = "handoff"
 routes = ["code_pr", "direct"]
 to = "ready"
 requires = [
-  "stamp_ok", "no_uncounted_files", "review_complete", "fixed_or_spent", "smoke_or_no_code",
+  "stamp_ok", "no_uncounted_files", "review_complete", "fixed_or_spent", "no_open_risks", "smoke_or_no_code",
   "tests_or_no_code", "yes_or_spent", "verdict_on_head", "pr_review_labelled",
   "wording_settled",
 ]

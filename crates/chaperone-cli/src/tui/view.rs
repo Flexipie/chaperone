@@ -2325,7 +2325,7 @@ fn group(row: &Value) -> &'static str {
         ("repo", "not known") => "Not known",
         ("repo", "not looked after") => "Not looked after",
         ("queue", "not starting") => "Queue stopped",
-        ("blocked", "not cleaned up") => "Merged, not cleaned up",
+        ("blocked", "not cleaned up") => "Ended, not cleaned up",
         ("blocked", _) => "Stuck",
         _ => "Other",
     }

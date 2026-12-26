@@ -128,7 +128,7 @@ keys); without it this machine is `local`. A remote's rows are its last reading,
 | `queue limit` | `<lanes> [--repo] [--said <words>\|--asked <question id>]` | write |
 | `queue level` | `off\|watch\|auto <owner/name or checkout> [--ready <PRs>] [--said <words>\|--asked <question id>]` | write, starts `wake-orchestrator`; at `off` calls herdr |
 | `queue pause`, `queue resume` | `[--orchestrator <owner/name or checkout> [--said <words>\|--asked <question id>]]` | write; `resume --orchestrator` starts `wake-orchestrator` |
-| `queue run` | | write, calls spawn and herdr |
+| `queue run` | | write, calls spawn, herdr and gh (hands off lanes that wait for CI, reruns known flakes) |
 | `issues` | `[<search>] --repo <owner/name or checkout> [--limit]` | read, no cursor; calls gh or daisy-cli |
 | `draft` | `--repo <owner/name or checkout> "<text>" \| --file <path> [--start]` | write to herdr, and to the ledger only with `--start` |
 | `stats` | `--merged-since <date> \| --work <id>... [--scan-reverts]` | read (a write with `--scan-reverts`) |
@@ -220,7 +220,7 @@ This guards honest agents: names and sessions are read as declared, and a proces
 | `finding dispute`, `finding label`, `check waive size` with no `--lines` | only a session that has held the lane |
 | the other `check waive` and `check overturn`, `work ready` | never a session that has held the lane; an orchestrator up to the repo's tier (`check waive size` on a lane that gave its own size reason: any tier) |
 | `check waive recheck` | never a session that has held the lane; an orchestrator once per lane, at any tier |
-| `finding waive` | never a session that has held the lane; an orchestrator below high risk (a `cut:` finding whose size the lane gave its reason for: any) |
+| `finding waive` | never a session that has held the lane; an orchestrator below high risk, but no `owner:` finding; from lean7 on a risk by no one but the owner or that orchestrator (a `cut:` finding whose size the lane gave its reason for: any) |
 | `finding overturn`, `work rate` | never a session that has held the lane |
 | `merge` | never a lane; an orchestrator up to the repo's tier, or a commit the owner approved, with every CI check passed |
 | `approve` | the owner, in a terminal |
