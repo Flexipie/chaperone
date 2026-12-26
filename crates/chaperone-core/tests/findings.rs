@@ -701,8 +701,7 @@ fn the_lane_labels_a_finding_it_leaves_open() {
     common::assert_consistent(&path);
 }
 
-/// #631: the owner's words move a finding from any session, also one that has
-/// events on the lane, which no other session's countersign may.
+/// #631: the owner's words pass the countersign other sessions need.
 #[test]
 fn the_owners_words_accept_and_countersign() {
     let (_dir, _path, ledger) = common::ledger();

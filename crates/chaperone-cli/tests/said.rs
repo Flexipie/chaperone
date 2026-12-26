@@ -492,7 +492,6 @@ impl Chat {
         (ok, out.to_string())
     }
 
-    /// In the lane's own session: words older than the act do not do, the ones typed since do.
     fn takes_words(&mut self, args: &[&str]) {
         let before = self.count("1");
         let with = |words| [args, &["--said", words]].concat();
@@ -519,7 +518,6 @@ fn spoken() -> Chat {
     chat
 }
 
-/// (cases each-command, old-yes, used-yes)
 #[test]
 fn a_finding_moves_on_the_owners_words_in_the_lanes_own_session() {
     let mut chat = spoken();
@@ -549,7 +547,6 @@ fn a_finding_moves_on_the_owners_words_in_the_lanes_own_session() {
     }
 }
 
-/// (case used-yes)
 #[test]
 fn a_yes_to_a_waiver_is_used_up_once_it_is_overturned() {
     let mut chat = Chat::new();
@@ -573,7 +570,6 @@ fn a_yes_to_a_waiver_is_used_up_once_it_is_overturned() {
     chat.refused(&waive, "yes", "before there was this to approve");
 }
 
-/// (case no-words)
 #[test]
 fn what_is_kept_for_the_owner_is_refused_without_words() {
     let chat = Chat::new();
@@ -600,7 +596,6 @@ fn what_is_kept_for_the_owner_is_refused_without_words() {
     assert_eq!(chat.count("1"), before);
 }
 
-/// (cases agent-goes-on, unknown-finding, not-owners)
 #[test]
 fn an_agent_goes_on_without_words_where_it_may_today() {
     let mut chat = spoken();

@@ -41,7 +41,6 @@ impl Ledger {
         Ok(self.conn().query_row(sql, [id], |r| r.get(0))?)
     }
 
-    /// When an event of that kind, on that lane if one is given, last had `value` in `field`.
     /// An empty `value` is a field that is not there.
     pub fn last_at(
         &self,

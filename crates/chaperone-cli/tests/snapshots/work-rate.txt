@@ -1,4 +1,4 @@
-The owner's rating of a merged item; the newest stands. Refused from any session or agent that has held it
+The owner's rating of a merged item; the newest stands. Refused without --said from any session or agent that has held it
 
 Usage: chaperone work rate [OPTIONS] <ID> <RATING>
 

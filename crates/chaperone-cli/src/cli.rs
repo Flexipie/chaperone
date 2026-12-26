@@ -41,7 +41,6 @@ pub struct Cli {
     pub cmd: Option<Cmd>,
 }
 
-/// [`Cli`]'s surface, with `--said` on each of [`said::OWNERS`].
 pub fn command() -> Command {
     said::OWNERS.iter().fold(Cli::command(), takes_said)
 }
@@ -386,7 +385,8 @@ pub enum Cmd {
     /// `pr.merged`, then the done handoff unless the lane's lease is
     /// live and its agent runs, when `herdr agent prompt` tells it to hand
     /// off done.
-    /// Refused from any lane's session, any session or agent that has held the lane, on
+    /// Refused without --said from any lane's session and any session or agent that has
+    /// held the lane, with --said until CI has passed; and always on
     /// a person's unresolved thread and on an unread required review; `warnings`
     /// name other open PRs on the same files and the deploy order
     Merge {
@@ -717,7 +717,6 @@ pub struct ActorArgs {
 }
 
 impl ActorArgs {
-    /// The owner once their words were found, else the flags, then the environment.
     pub fn resolve(&self) -> Actor {
         if let Some(owner) = said::owner() {
             return owner;
@@ -959,7 +958,7 @@ pub enum WorkCmd {
         actor: ActorArgs,
     },
     /// The owner's rating of a merged item; the newest stands. Refused
-    /// from any session or agent that has held it
+    /// without --said from any session or agent that has held it
     Rate {
         id: i64,
         #[arg(value_parser = PossibleValuesParser::new(RATINGS))]
@@ -971,7 +970,7 @@ pub enum WorkCmd {
         actor: ActorArgs,
     },
     /// Override whether the item is ready: --yes, --no, or --clear to go
-    /// back to its handoffs. Refused from any session that has held it
+    /// back to its handoffs. Refused without --said from any session that has held it
     #[command(group = clap::ArgGroup::new("verdict").required(true).args(["yes", "no", "clear"]))]
     Ready {
         id: i64,
@@ -1223,7 +1222,7 @@ pub enum CheckCmd {
     },
     /// Overturn a plan waiver or a size reason: the plan gate fails again,
     /// v20's size gate applies again, and the lane may not write that waiver
-    /// again. The owner's: refused from any session that has held the lane
+    /// again. The owner's: refused without --said from any session that has held the lane
     Overturn {
         kind: OverturnKind,
         #[arg(long)]
@@ -1478,7 +1477,7 @@ pub enum FindingCmd {
     /// lane; it keeps the finding's status, and `pr open` lists the outcome
     Label(LabelArgs),
     /// Make a refuted or waived finding block again, as verified. Refused
-    /// from any session that has held the lane: the owner's. The verifier
+    /// without --said from any session that has held the lane: the owner's. The verifier
     /// never rules on its dispute again
     Overturn(FindingArgs),
 }

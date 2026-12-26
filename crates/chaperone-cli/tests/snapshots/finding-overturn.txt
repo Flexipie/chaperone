@@ -1,4 +1,4 @@
-Make a refuted or waived finding block again, as verified. Refused from any session that has held the lane: the owner's. The verifier never rules on its dispute again
+Make a refuted or waived finding block again, as verified. Refused without --said from any session that has held the lane: the owner's. The verifier never rules on its dispute again
 
 Usage: chaperone finding overturn [OPTIONS] --reason <REASON> <EVENT> <KEY>
 

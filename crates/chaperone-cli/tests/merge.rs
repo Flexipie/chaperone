@@ -1820,7 +1820,6 @@ fn an_approval_names_the_handed_off_commit_of_an_open_pr_once() {
     assert!(!ok && err["message"] == "o/r#1 is merged already", "{err}");
 }
 
-/// (cases lane-merge, red-ci)
 #[test]
 fn a_lanes_session_merges_on_the_owners_words_but_never_past_red_ci() {
     let lane = high();

@@ -28,12 +28,9 @@ const SENDS: &[&str] = &["agent.prompt", "agent.start", ".send_", "pane.input"];
 /// The log names no pane. Text herdr sends shows in the transcript 0.3 to 1.1 s after its line.
 const SENT_WITHIN: &str = "-3 seconds";
 
-/// Set once the owner's words were found: this process then acts as the owner.
 static SPOKEN: OnceLock<Said> = OnceLock::new();
 
-/// Every command that is refused in an agent's session as the owner's, always or in some states.
-/// A row gives it `--said`, and keeps it from an agent without words unless [`open_to_agents`]
-/// says otherwise; [`act`] says what its words approve.
+/// Commands only the owner runs; [`open_to_agents`] says which an agent may run without words.
 pub const OWNERS: &[&str] = &[
     "answer",
     "approve",
@@ -57,10 +54,8 @@ pub const OWNERS: &[&str] = &[
     "work ready",
 ];
 
-/// How a refusal says that it is about who asks, not about what is asked.
 const WHOSE: &[&str] = &["the owner", "has held", "only the lane"];
 
-/// What was typed beside the command's own arguments.
 pub struct Asked {
     pub said: Option<String>,
     who: ActorArgs,
@@ -107,7 +102,6 @@ pub fn owner() -> Option<Actor> {
     })
 }
 
-/// Who the caller acts as: the owner once their words were found.
 pub fn by(by: Option<&str>) -> Option<&str> {
     SPOKEN.get().map_or(by, |_| Some("owner"))
 }
@@ -127,7 +121,6 @@ pub fn refusal(what: &str) -> CliError {
     ))
 }
 
-/// Before `cmd` runs: the owner's words are found, or it needs none.
 pub fn check(db: &Path, cmd: &Cmd, asked: &Asked) -> Result<(), CliError> {
     let Some(words) = &asked.said else {
         let name = cmd.write_name().filter(|n| OWNERS.contains(n));
@@ -160,7 +153,6 @@ pub fn check(db: &Path, cmd: &Cmd, asked: &Asked) -> Result<(), CliError> {
     Ok(())
 }
 
-/// A refusal the owner may lift says how, in an agent's session.
 pub fn hint(e: CliError, name: Option<&str>, asked: &Asked) -> CliError {
     let owners = name.is_some_and(|n| OWNERS.contains(&n));
     let whose = |why: &str| WHOSE.iter().any(|w| why.contains(w)) && !why.contains("--said");
@@ -176,7 +168,7 @@ pub fn hint(e: CliError, name: Option<&str>, asked: &Asked) -> CliError {
     }
 }
 
-/// Whether an agent may run one of [`OWNERS`] without words: what else refuses it then says so.
+/// Which of [`OWNERS`] an agent may run without words, by the command's own rules.
 fn open_to_agents(cmd: &Cmd) -> bool {
     match cmd {
         Cmd::Answer { .. } | Cmd::Approve { .. } | Cmd::Merge { .. } | Cmd::Check(_) => true,
