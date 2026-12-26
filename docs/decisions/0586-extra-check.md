@@ -13,7 +13,8 @@ the default among them, have none.
 ## Decision
 
 - One session, `extra_check`, rules on the extra findings on every pipeline: the verifier's runner, or on a lean one its
-  reviewer's. It starts only when an extra reviewer found something, so without one nothing changes.
+  reviewer's. It starts only when an extra reviewer found something, so without one nothing changes, except on a
+  high-risk change, where a Claude session stands in for them ([ADR 0585](0585-extra-reviewers.md), #715).
 - Only `verified` makes a finding of the review. `refuted` and `unproven` are dropped with the reason, and one with no
   ruling blocks nothing: an extra reviewer has to be right before it costs the lane a fix.
 - It is no part of the review's `complete`: when it fails, the review stands as it would without extra reviewers.

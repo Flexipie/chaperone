@@ -628,6 +628,15 @@ fn what_is_kept_for_the_owner_is_refused_without_words() {
         &["work", "rate", "1", "clean"],
         &["finding", "overturn", &event, "a", "--reason", "r"],
         &["merge", "--work", "1"],
+        &[
+            "check",
+            "waive",
+            "second-review",
+            "--work",
+            "1",
+            "--reason",
+            "r",
+        ],
         &APPROVE,
     ] {
         let (ok, why) = chat.lane(args);
@@ -822,6 +831,13 @@ fn every_command_of_the_owner_runs_on_the_answer_to_its_question_alone() {
     let size = ["size", "--work", "3", "--reason", "r"];
     let waive = [&["check", "waive"], &size[..], &["--lines", "900"]].concat();
     chat.takes_an_answer(&waive);
+    let second = ["second-review", "--work", "3", "--reason", "r"];
+    let second = [&["check", "waive"], &second[..]].concat();
+    let before = chat.count("1");
+    let (ok, why) = chat.run_with("other", &second, &WORK);
+    assert!(!ok && why.to_string().contains("--asked"), "{why}");
+    assert_eq!(chat.count("1"), before);
+    chat.takes_an_answer(&second);
     chat.takes_an_answer(&[&["check", "overturn"], &size[..]].concat());
 
     let ledger = Ledger::open(&chat.path("ledger.db")).unwrap();

@@ -11,6 +11,7 @@ use std::time::{Duration, Instant};
 
 use chaperone_core::checks::{AskInput, AttentionInput, NOTE_CHARS};
 use chaperone_core::child;
+use chaperone_core::extra;
 use chaperone_core::git;
 use chaperone_core::ledger::{Actor, Evidence, Ledger, Refusal, lock_orchestrators};
 use chaperone_core::merge::{prompt_agent, runs_agent, short};
@@ -290,6 +291,9 @@ fn read(
             test.name, test.seen
         );
         thing(test.id, &test.at, &line)?;
+    }
+    for reviewer in extra::silent(ledger, repo)? {
+        thing(reviewer.id, &reviewer.at, &reviewer.said)?;
     }
     let level = queue.levels.get(&repo.to_lowercase());
     let level = *level.unwrap_or(&Level::Off);
@@ -954,6 +958,7 @@ fn names(ids: &[&str]) -> String {
             ("replan", id) => format!("the plan refused in question {id}"),
             ("overruled", id) => format!("overruled choice {id}"),
             ("unreliable", _) => "an unreliable test".into(),
+            ("resting", _) => "a reviewer that does not answer".into(),
             (what, work) => format!("{what} work {work}"),
         }
     };

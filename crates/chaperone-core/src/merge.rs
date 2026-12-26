@@ -242,7 +242,7 @@ pub fn merge(
 /// it, a neutral or skipped one passes), each named, or no check at all. A run
 /// that never started its jobs, or has jobs still to start, shows only as a
 /// run. An answer without the checks of `head`, or without all its runs, is an
-/// error.
+/// error. A job that never got a machine, alone, is a wait (#725).
 fn ci_refusal(
     cli: &impl Fn(&[&str]) -> Result<String, String>,
     repo: &str,
@@ -261,7 +261,7 @@ fn ci_refusal(
     };
     // GitHub lists a run once, as its latest attempt.
     let path = format!("repos/{repo}/actions/runs?head_sha={head}&per_page=100");
-    let jq = "{total: .total_count, runs: [.workflow_runs[] | {name, status, conclusion}]}";
+    let jq = "{total: .total_count, runs: [.workflow_runs[] | {id, name, status, conclusion}]}";
     let v = read(&["api", &path, "--jq", jq])?;
     let runs = match v["runs"].as_array() {
         Some(runs) if v["total"] == runs.len() => runs,
@@ -278,15 +278,42 @@ fn ci_refusal(
         let said = said.find(|s| !s.is_empty());
         said.unwrap_or("unknown").to_string()
     };
-    let not_passed = |list: &[Value], what: &str| -> Vec<String> {
+    let mut lost = Vec::new();
+    for c in checks.iter().filter(|c| c["conclusion"] == "CANCELLED") {
+        let url = c["detailsUrl"].as_str().unwrap_or_default();
+        let ids = url.split_once("/actions/runs/").map(|(_, ids)| ids);
+        let Some((run, job)) = ids.and_then(|ids| ids.split_once("/job/")) else {
+            continue;
+        };
+        let path = format!("repos/{repo}/actions/jobs/{job}");
+        let jq = "{lost: (.runner_id == 0 and (.steps | length) == 0)}";
+        if read(&["api", &path, "--jq", jq])?["lost"] == true {
+            lost.push((url, run, first(c, &["name"])));
+        }
+    }
+    let of_lost = |c: &Value| {
+        let run = c["id"].to_string();
+        let mut lost = lost.iter();
+        lost.any(|(url, id, _)| c["detailsUrl"] == *url || run == *id)
+    };
+    let not_passed = |list: &[Value], what: &str| -> Vec<(bool, String)> {
         let said = |c| first(c, &["conclusion", "state", "status"]).to_lowercase();
         list.iter()
-            .map(|c| (first(c, &["name", "context"]), said(c)))
-            .filter(|(_, said)| !["success", "neutral", "skipped"].contains(&said.as_str()))
-            .map(|(name, said)| format!("{what}{name} ({said})"))
+            .map(|c| (first(c, &["name", "context"]), said(c), of_lost(c)))
+            .filter(|(_, said, _)| !["success", "neutral", "skipped"].contains(&said.as_str()))
+            .map(|(name, said, lost)| (lost, format!("{what}{name} ({said})")))
             .collect()
     };
     let named = [not_passed(checks, ""), not_passed(runs, "workflow ")].concat();
+    if !named.is_empty() && named.iter().all(|(lost, _)| *lost) {
+        let names: Vec<_> = lost.iter().map(|(.., name)| &**name).collect();
+        return Ok(Some(format!(
+            "waits for CI: {} never got a machine, and `chaperone queue run` reruns it: leave it \
+             open, or the owner merges",
+            names.join(", ")
+        )));
+    }
+    let named: Vec<_> = named.into_iter().map(|(_, named)| named).collect();
     Ok(match (named.is_empty(), checks.is_empty()) {
         (false, _) => Some(format!(
             "has checks that have not passed: {}: rerun it, or the owner merges",
