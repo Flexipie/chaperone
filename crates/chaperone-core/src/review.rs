@@ -1719,7 +1719,6 @@ fn read_required(stored: &Payload, plan: &Plan<'_>) -> bool {
         rows.is_some_and(|rows| rows.iter().any(ran))
     };
     let carried = stored.rest.get("carried_by") == Some(&json!("after_review"));
-    // One on a proof starts them only on a commit they have not read.
     if stored.rest.contains_key(PROOF) && !carried {
         return true;
     }
@@ -2443,8 +2442,7 @@ pub(crate) fn stored(f: &Finding) -> Finding {
 }
 
 /// Moves each finding review `id`'s recheck ruled `fixed` or `disproved`, a
-/// `finding.updated` with the review's harness producer on the review its key
-/// names (`<review>/<key>`), on this review's commit. One no longer open or
+/// `finding.updated` with the review's harness producer. One no longer open or
 /// verified is skipped: ruled already (a rerun after a crash), or moved by
 /// its lane or the owner since.
 fn rule(ledger: &Ledger, actor: &Actor, id: i64, payload: &Payload) -> Checked<()> {

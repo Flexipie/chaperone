@@ -264,8 +264,6 @@ fn blocking_read_and_round() {
     common::assert_consistent(&path);
 }
 
-/// A move carrying the harness's producer (`check run review`'s recheck) is
-/// made by the binary, so the lane's own session may write it.
 #[test]
 fn the_harness_rules_from_the_lanes_session() {
     let (_dir, path, ledger) = common::ledger();

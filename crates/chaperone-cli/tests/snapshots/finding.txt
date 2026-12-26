@@ -7,7 +7,7 @@ Usage: chaperone finding [OPTIONS] <COMMAND>
 Commands:
   list      Every finding of the lane's complete harness reviews, of any commit, of its newest daisy PR review and of an old lane's newest plan check, oldest first, with the reason of each one's newest move; blocks is true for those the no_blocking_findings gate counts
   dispute   Say an open finding of a daisy review is wrong, citing the file:line, repo rule or task text that answers it. Only from a session that has held the lane; a harness review's finding is fixed, or proven wrong with `label`
-  waive     Stop an open, verified or disputed finding blocking: the owner's, or a fresh agent's (--kind), never the lane's. Never waive a finding where a gate fails open on a path a lane can reach: fix it or ask the owner
+  waive     Stop an open, verified or disputed finding blocking: the owner's, the orchestrator's or, but for a review's risk from lean7 on, a session's with no event on the lane (--kind), never the lane's. Never waive a finding where a gate fails open on a path a lane can reach: fix it or ask the owner
   answer    Answer an open question finding, as anyone may
   label     Give an open review finding that does not block its outcome: left unfixed, or fixed in a commit; or say with `wrong` that a risk does not hold: it blocks until a recheck rules on the proof in --reason. Only from a session that has held the lane; it keeps the finding's status, and `pr open` lists the outcome
   overturn  Make a refuted or waived finding block again, as verified. Refused without --said or --asked from any session that has held the lane: the owner's
