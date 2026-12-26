@@ -918,7 +918,7 @@ recorded on `lane.claimed` as the default stamp is. An id not embedded (`v19` to
 `invalid_input`, and so is `--pipeline` on a renewal, a takeover, or a claim of a lane already
 stamped. `v19`, `v20` (#367), `v21` and `lean1` (#647) are no longer embedded: their lanes still read, and any claim or gated
 command on one is `pipeline_unknown`, but a lane on one that is reopened is stamped with the current pipeline (or
-`--pipeline`'s) by its next claim, and its older reviews count for no gate. On a stamped lane
+`--pipeline`'s) by its next claim, and its older reviews and verdicts cover no commit, though what those reviews left open still blocks and is offered to the new pipeline's recheck. On a stamped lane
 `check record` refuses `plan_check` and `merge_verdict` (events.md, producer):
 the harness runs them (`check run plan`, `check run verdict`); a smoke claim stays.
 

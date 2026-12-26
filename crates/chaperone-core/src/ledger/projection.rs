@@ -56,15 +56,10 @@ pub(crate) fn project(
         f.set("commit.sha", head);
     }
 
-    // What the harness checked before the claim that stamped the pipeline ran
-    // under another one, gone since.
+    let stamped = crate::review::stamped(conn, lane_id)?;
     let mut stmt = conn.prepare(&format!(
         "SELECT {EVENT_COLUMNS} FROM events
-         WHERE lane_id = ?1 AND kind != 'usage.reported'
-           AND (kind != 'check.finished' OR payload_json->>'$.producer.kind' IS NOT 'harness'
-             OR id > (SELECT coalesce(max(id), 0) FROM events WHERE lane_id = ?1
-                        AND payload_json->>'$.pipeline_hash' IS NOT NULL))
-         ORDER BY id"
+         WHERE lane_id = ?1 AND kind != 'usage.reported' ORDER BY id"
     ))?;
     let mut rows = stmt.query([lane_id])?;
     let (mut smoke, mut kept, mut rounds) = (false, false, 0);
@@ -98,6 +93,11 @@ pub(crate) fn project(
             let check = p.check.clone().unwrap_or_default();
             if harness && check == "review" && p.rest.get("complete") == Some(&json!(true)) {
                 complete.insert(e.id);
+            }
+            // Another pipeline's, gone since (#647): its review covers no
+            // commit, but what that review left open still blocks.
+            if harness && e.id < stamped && matches!(&*check, "review" | "merge_verdict") {
+                continue;
             }
             if let Some(sha) = p
                 .head_sha

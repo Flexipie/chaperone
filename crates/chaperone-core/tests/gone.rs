@@ -221,3 +221,23 @@ fn a_gone_pipelines_events_still_rebuild() {
     assert_eq!(read(status), "accepted");
     common::assert_consistent(&lane.db());
 }
+
+#[test]
+fn a_new_stamp_keeps_the_diff_and_the_old_reviews_open_blockers() {
+    let lane = gone("v21");
+    let diff = json!({"files": 1, "code_lines": 3, "changes_code": true, "uncounted_files": 0});
+    let first = lane.run("diff", HEAD, diff.clone());
+    lane.run("review", HEAD, json!({"complete": true, "round": 1}));
+    to_status(&lane, "cancelled").unwrap();
+    to_status(&lane, "queued").unwrap();
+    claim(&lane, None).unwrap();
+    // The same commit replays the diff, which is read as the new pipeline's.
+    let again = lane.run("diff", HEAD, diff);
+    assert_eq!((again.replayed, again.event_id), (true, first.event_id));
+    lane.run("review", HEAD, json!({"complete": true, "round": 1}));
+    let facts = lane.ledger.project(1, Some(HEAD)).unwrap();
+    assert_eq!(facts.get("commit.changes_code"), &Fact::Bool(true));
+    assert_eq!(facts.get("review.complete"), &Fact::Bool(true));
+    // The blocker and the risk of each of the two reviews.
+    assert_eq!(facts.get("findings.open_blocking"), &Fact::Int(4));
+}

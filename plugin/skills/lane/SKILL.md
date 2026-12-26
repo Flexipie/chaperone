@@ -32,7 +32,7 @@ lane's status, head, PR and failing gates; `chaperone work handoffs $2` (the new
 
 ## 1. Claim
 
-`chaperone work get $2`. Never claimed (`pipeline_id` null):
+`chaperone work get $2`. Never claimed (`pipeline_id` null), or `queued` with no holder (reopened):
 `chaperone work claim $2 --worktree "$(git rev-parse --show-toplevel)" --branch "$(git branch --show-current)" --lease-secs 86400`,
 plus `--pipeline <id>` when the arguments name one. Claimed by your `agent` and `session` for
 this worktree and branch: if `lease_state` is not `active`, `chaperone work heartbeat $2`.

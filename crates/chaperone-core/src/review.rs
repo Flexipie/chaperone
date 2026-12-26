@@ -1845,19 +1845,32 @@ fn due(
     Ok(open(conn, work, id, not_on)?.then_some(id))
 }
 
-/// Whether the fresh review `id`, or a recheck of it, left a finding that blocks and a fix can
-/// settle; with `not_on`, one no review of that commit raised.
+/// The id of the claim that stamped lane `work`'s pipeline.
+pub(crate) fn stamped(conn: &Connection, work: i64) -> Result<i64, LedgerError> {
+    let sql = "SELECT coalesce(max(id), 0) FROM events WHERE lane_id = ?1
+                 AND payload_json->>'$.pipeline_hash' IS NOT NULL";
+    Ok(conn.query_row(sql, [work], |r| r.get(0))?)
+}
+
+/// Whether the fresh review `id`, a recheck of it, or a complete review by a pipeline that is
+/// gone (before the lane's stamp, #647) left a finding that blocks and a fix can settle; with
+/// `not_on`, one no review of that commit raised.
 fn open(conn: &Connection, work: i64, id: i64, not_on: Option<&str>) -> Result<bool, LedgerError> {
     let sql = format!(
         "SELECT EXISTS (SELECT 1 FROM findings WHERE lane_id = ?1
            AND check_event_id IN (SELECT ?2 UNION SELECT id FROM events WHERE {RECHECK}
-             AND json_extract(payload_json, '$.rechecked_from') = ?2)
+             AND json_extract(payload_json, '$.rechecked_from') = ?2
+             UNION SELECT id FROM events WHERE lane_id = ?1 AND id < ?4
+               AND kind = 'check.finished' AND payload_json->>'$.check' = 'review'
+               AND payload_json->>'$.producer.kind' = 'harness'
+               AND payload_json->>'$.complete' = 1)
            AND (?3 IS NULL OR NOT EXISTS (SELECT 1 FROM events WHERE id = check_event_id
              AND substr(payload_json->>'$.head_sha', 1, length(?3)) = ?3))
            AND status IN ('open', 'verified') AND severity NOT IN ({}))",
         quiet()
     );
-    Ok(conn.query_row(&sql, params![work, id, not_on], |r| r.get(0))?)
+    let stamped = stamped(conn, work)?;
+    Ok(conn.query_row(&sql, params![work, id, not_on, stamped], |r| r.get(0))?)
 }
 
 fn newest_fresh(conn: &Connection, work: i64) -> Result<Option<i64>, LedgerError> {
@@ -2151,10 +2164,12 @@ pub fn record(
         return finish(ledger, actor, input, &whole, &review, None);
     }
     if let (Some((p, _)), Some(from)) = (&plan.recheck, from) {
-        // Its review's, and its rechecks', the only reviews since.
+        let stamped = stamped(ledger.conn(), input.work)?;
+        // Its review's, and its rechecks', the only reviews since, and those
+        // of a pipeline that is gone.
         let since = |f: &Finding| {
             let review = f.finding_key.split_once('/').map(|(id, _)| id.parse());
-            review.is_some_and(|id| id.is_ok_and(|id: i64| id >= from))
+            review.is_some_and(|id| id.is_ok_and(|id: i64| id >= from || id < stamped))
         };
         let answers: Vec<_> = earlier(ledger, input.work)?
             .into_iter()
