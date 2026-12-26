@@ -11,7 +11,7 @@ Arguments:
           - verdict: The decision of the commit's complete review, written as its verdict; it starts no session
           - plan:    Stores the plan in --file and its cases, before any code: a commit that changes a code file is refused; the same plan again is stored again
           - smoke:   The base branch profile's `[smoke]` commands, run as `tests` runs its but in no slot (a heavy one is written as `chaperone slot run -- ...`); no `[smoke]` table is refused, never a pass
-          - fits:    The base branch profile's `[fits]` commands, run as `tests` runs its but on the merge of the commit and the base as GitHub has it now. A pass, a failure and a conflict each stand for those two commits and replay; no `[fits]` table is refused, never a pass
+          - fits:    The base branch profile's `[fits]` commands, run as `tests` runs its but on the merge of the commit and the base as GitHub has it now. A pass, a failure and a conflict each stand for those two commits and replay (a failure until --again; one whose command was killed or timed out runs again by itself); no `[fits]` table is refused, never a pass
 
 Options:
       --db <DB>
@@ -28,6 +28,9 @@ Options:
           
           [default: json]
           [possible values: json, jsonl]
+
+      --again
+          For fits only: run a pair that failed again, as after a full disk or a missing tool
 
   -h, --help
           Print help (see a summary with '-h')

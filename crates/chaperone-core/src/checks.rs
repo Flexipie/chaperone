@@ -120,6 +120,8 @@ pub struct RunInput {
     pub started: Option<Instant>,
     /// How long its harness checkout took; none when it built none.
     pub checkout_ms: Option<u64>,
+    /// [`FITS`] only: run a failed one again.
+    pub again: bool,
 }
 
 /// The check of a lane's commit merged with its base.
@@ -752,24 +754,46 @@ impl Ledger {
     /// or a review that is not complete runs again, and a run back on an earlier commit after another
     /// appends, as `check record`'s flip back does. Read before the write
     /// lock; the lane's run lock keeps two runs from reading it at once.
-    /// For [`FITS`], only a timed-out run on the same commit and profile counts.
+    /// For [`FITS`], see [`Ledger::fits_attempt`].
     pub fn run_key(&self, input: &RunInput) -> Result<String, LedgerError> {
-        let attempt: i64 = self.conn().query_row(
+        let attempt: i64 = if input.check == FITS {
+            self.fits_attempt(input)?
+        } else {
+            self.conn().query_row(
             "SELECT coalesce(max(id), 0) FROM events WHERE lane_id = ?1 AND kind = 'check.finished'
                AND json_extract(payload_json, '$.check') = ?2
-               AND CASE WHEN ?2 = 'fits' THEN json_extract(payload_json, '$.head_sha') IS ?3
-                 AND json_extract(payload_json, '$.profile') IS ?4
-                 AND json_extract(payload_json, '$.timed_out') IS 1
-               ELSE NOT (json_extract(payload_json, '$.head_sha') IS ?3
+               AND NOT (json_extract(payload_json, '$.head_sha') IS ?3
                  AND json_extract(payload_json, '$.profile') IS ?4
                  AND json_extract(payload_json, '$.result') IS NOT 'fail'
-                 AND json_extract(payload_json, '$.complete') IS NOT 0) END",
+                 AND json_extract(payload_json, '$.complete') IS NOT 0)",
             params![input.work, input.check, input.head, input.profile],
             |r| r.get(0),
-        )?;
+        )?
+        };
         let (work, check, head) = (input.work, &input.check, &input.head);
         let profile = input.profile.as_deref().unwrap_or("-");
         Ok(format!("run:{work}:{check}:{head}:{profile}:{attempt}"))
+    }
+
+    /// The run before the newest one on `input`'s commit and profile (0 for none), so the newest
+    /// replays; the newest itself when its command never exited, or failed and `again` is set.
+    fn fits_attempt(&self, input: &RunInput) -> Result<i64, LedgerError> {
+        Ok(self.conn().query_row(
+            "SELECT coalesce(max(id), 0) FROM (
+               SELECT id, payload_json AS p, max(id) OVER () AS newest FROM events
+                WHERE lane_id = ?1 AND kind = 'check.finished' AND payload_json->>'$.check' = ?2
+                  AND payload_json->>'$.head_sha' = ?3 AND payload_json->>'$.profile' = ?4)
+              WHERE id < newest OR json_type(p, '$.commands[#-1].exit') = 'null'
+                 OR (?5 AND p->>'$.result' = 'fail')",
+            params![
+                input.work,
+                input.check,
+                input.head,
+                input.profile,
+                input.again
+            ],
+            |r| r.get(0),
+        )?)
     }
 
     /// The lane's newest harness `input.check` that ran on `input.tree`, or

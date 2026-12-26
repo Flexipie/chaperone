@@ -248,7 +248,7 @@ Below, "claim" is a session's `smoke`, "daisy" both daisy reviews, any other che
 | `test_changes`, `test_changes_list`, `test_changes_truncated` | `diff` | Changes to tests the base had: the count, the first 30 as `{kind, path, line, name, reason}`, whether more |
 | `risk` | `diff` | `{tier, why, orchestrator}`: the tier, what decided it, the highest tier an orchestrator may act on |
 | `required_reviews`, `deploy_order` | `diff` | The `[[review.required]]` names and `[[deploy]]` orders the change calls for |
-| `result` | `tests`, `smoke`, `cases`, `fits` | `pass` or `fail`; on `cases`, `fail` when sent back; on `fits` also `conflict`, with no command run. A `fits` result stands for its `head_sha` and `base`, unless it `timed_out` |
+| `result` | `tests`, `smoke`, `cases`, `fits` | `pass` or `fail`; on `cases`, `fail` when sent back; on `fits` also `conflict`, with no command run. A `fits` result stands for its `head_sha` and `base` (a `fail` until `--again`), unless its last command's `exit` is null |
 | `commands` | `tests`, `smoke`, `fits` | `{argv, exit, ms}` of each that ran, reruns included; `exit` null when killed or timed out |
 | `timed_out`, `output_truncated` | `tests`, `smoke`, `fits` | Past `timeout_secs`; some output was not kept |
 | `dirty`, `head_moved`, `status_cut`, `ignored_files` | `tests`, `smoke`, `fits` | The checkout afterwards: the first three fail the run, the last is a count; null after a failed command |
@@ -268,7 +268,7 @@ Below, "claim" is a session's `smoke`, "daisy" both daisy reviews, any other che
 | `would_meet` | `cases`, `merge_verdict` | Not proven, and a user would meet it |
 | `to_owner`, `sent_back` | `cases` | What the owner checks; whether a missing case stopped `verify` |
 | `decision` | `merge_verdict` | `yes` or `no` |
-| `why` | `fits` | The last 40 lines of the failed command's output, or the files in conflict; none on a pass or when the commands only changed the checkout |
+| `why` | `fits` | The last 40 lines of the failed command's stderr, then of its stdout, or the files in conflict; none on a pass or when the commands only changed the checkout |
 | `why`, `why_truncated`, `proven`, `not_proven` | `merge_verdict` | The review's words: `why` cut to 600 characters, each list to 20 items of 500 |
 | `from_review`, `after_review` | `merge_verdict` | The review it copies; whether that review judged only an earlier commit |
 | `facts`, `facts_sha256`, `smoke_declared` | `merge_verdict` | Ids of the `diff` and `review` read; digest of what they said; the base profile has `[smoke]` |

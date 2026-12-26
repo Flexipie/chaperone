@@ -2125,8 +2125,9 @@ impl Fits {
         id
     }
 
-    fn check(&self, id: &str) -> (i32, Value) {
+    fn check(&self, id: &str, flags: &[&str]) -> (i32, Value) {
         let mut cmd = on_slots(&self.db, "fits", id, "1");
+        cmd.args(flags);
         let path = format!("{}:{}", self.dir.path().display(), common::path());
         let out = cmd.env("PATH", path).output().unwrap();
         let ok = out.status.success();
@@ -2136,7 +2137,7 @@ impl Fits {
     }
 
     fn fits(&self, id: &str) -> Value {
-        let (code, data) = self.check(id);
+        let (code, data) = self.check(id, &[]);
         assert_eq!(code, 0, "{data}");
         assert!(
             !self
@@ -2195,7 +2196,7 @@ fn fits_reads_the_base_from_github() {
     f.push(&[("lib.rs", b"a\nb\n")]);
     git(&f.wt, &["remote", "set-url", "origin", "/nonexistent"], &[]);
     let before = events(&f.db);
-    let (code, err) = f.check(&id);
+    let (code, err) = f.check(&id, &[]);
     let got = (code, &err["code"], events(&f.db));
     assert_eq!(got, (1, &json!("invalid_input"), before), "{err}");
     assert!(err["message"].as_str().unwrap().contains("after a fetch"));
@@ -2212,29 +2213,51 @@ fn a_conflict_with_the_base_is_a_result() {
         (&p["result"], &p["commands"]),
         (&json!("conflict"), &json!([]))
     );
-    assert_eq!(p["why"], "files in conflict:\nlib.rs");
+    assert_eq!(p["why"], "files in conflict:\nlib.rs\n");
     assert_eq!(f.fits(&id)["event_id"], data["event_id"]);
 }
 
+/// A command that never exited says nothing about the pair, so it runs again; a failure does only
+/// with `--again`, and then the newer result is the one that replays.
 #[test]
-fn only_a_timed_out_fits_runs_again() {
-    let f = Fits::new("commands = [[\"sleep\", \"20\"]]\ntimeout_secs = 3");
-    let id = f.lane("feat", &[("new", b"x\n")]);
-    let first = f.fits(&id);
-    let p = &first["payload"];
-    assert_eq!(
-        (&p["result"], &p["timed_out"]),
-        (&json!("fail"), &json!(true))
+fn a_failed_fits_runs_again_when_asked() {
+    for unfinished in [
+        "commands = [[\"sleep\", \"20\"]]\ntimeout_secs = 3",
+        r#"commands = [["sh", "-c", "kill -9 $$"]]"#,
+    ] {
+        let f = Fits::new(unfinished);
+        let id = f.lane("feat", &[("new", b"x\n")]);
+        let p = f.fits(&id)["payload"].take();
+        let got = (&p["result"], &p["commands"][0]["exit"]);
+        assert_eq!(got, (&json!("fail"), &Value::Null), "{unfinished}");
+        assert_eq!(f.fits(&id)["replayed"], false, "{unfinished}");
+    }
+
+    let flag = tempfile::NamedTempFile::new().unwrap();
+    let noise = "for i in $(seq 50); do echo step; done";
+    let script = format!(
+        "echo no space >&2; {noise}; test ! -e {}",
+        flag.path().display()
     );
-    let again = f.fits(&id);
-    assert_eq!(again["replayed"], false);
+    let f = Fits::new(&format!("commands = [{}]", json!(["sh", "-c", script])));
+    let id = f.lane("feat", &[("new", b"x\n")]);
+    let failed = f.fits(&id);
+    let why = failed["payload"]["why"].as_str().unwrap();
+    assert!(why.starts_with("no space\nstep\n"), "{why}");
+    drop(flag);
+    assert_eq!(f.fits(&id)["event_id"], failed["event_id"]);
+    let (code, passed) = f.check(&id, &["--again"]);
+    assert_eq!((code, &passed["payload"]["result"]), (0, &json!("pass")));
+    assert_eq!(f.fits(&id)["event_id"], passed["event_id"]);
+    let (_, again) = f.check(&id, &["--again"]);
+    assert_eq!(again["event_id"], passed["event_id"]);
 }
 
 #[test]
 fn fits_needs_a_table_and_a_repo() {
     let f = Fits::new("commands = []");
     let id = f.lane("feat", &[("new", b"x\n")]);
-    let (code, err) = f.check(&id);
+    let (code, err) = f.check(&id, &[]);
     assert_eq!(code, 1);
     assert!(
         err["message"]
@@ -2251,7 +2274,7 @@ fn fits_needs_a_table_and_a_repo() {
     let conn = rusqlite::Connection::open(&f.db).unwrap();
     conn.execute("UPDATE lanes SET repo_slug = NULL", [])
         .unwrap();
-    let (code, err) = f.check(&id);
+    let (code, err) = f.check(&id, &[]);
     assert_eq!(code, 1, "{err}");
     assert!(err["message"].as_str().unwrap().contains("has no repo"));
 }

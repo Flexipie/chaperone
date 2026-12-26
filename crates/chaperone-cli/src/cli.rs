@@ -1330,6 +1330,9 @@ pub enum CheckCmd {
         /// The plan file, for plan only: regular UTF-8 text of at most 64 KiB
         #[arg(long)]
         file: Option<PathBuf>,
+        /// For fits only: run a pair that failed again, as after a full disk or a missing tool
+        #[arg(long)]
+        again: bool,
         #[command(flatten)]
         actor: ActorArgs,
     },
@@ -1438,7 +1441,8 @@ pub enum RunKind {
     Smoke,
     /// The base branch profile's `[fits]` commands, run as `tests` runs its but on the merge of
     /// the commit and the base as GitHub has it now. A pass, a failure and a conflict each stand
-    /// for those two commits and replay; no `[fits]` table is refused, never a pass
+    /// for those two commits and replay (a failure until --again; one whose command was killed
+    /// or timed out runs again by itself); no `[fits]` table is refused, never a pass
     Fits,
 }
 

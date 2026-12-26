@@ -92,7 +92,7 @@ const STATUS_TIMEOUT: Duration = FORGE_TIMEOUT;
 /// Of each test command's stdout and stderr, the end kept as evidence.
 const TAIL_BYTES: usize = 16 * 1024;
 const NAMES_BYTES: usize = 4 * 1024 * 1024;
-/// Of a failed `fits`, the last lines its `why` holds.
+/// Of a failed `fits`, the last lines of stderr and of stdout its `why` holds.
 const WHY_LINES: usize = 40;
 /// A plan file: a document a person reads, far above any real one.
 const PLAN_BYTES: usize = 64 * 1024;
@@ -152,8 +152,12 @@ pub fn check(ledger: &Ledger, db: &Path, cmd: CheckCmd) -> Result<Outcome, CliEr
             kind,
             work,
             file,
+            again,
             actor,
         } => {
+            if again && !matches!(kind, RunKind::Fits) {
+                return Err(refuse("--again goes with fits only".into()));
+            }
             let actor = actor.resolve();
             let name = kind.to_possible_value();
             let name = name.as_ref().map_or("check", |v| v.get_name());
@@ -165,9 +169,9 @@ pub fn check(ledger: &Ledger, db: &Path, cmd: CheckCmd) -> Result<Outcome, CliEr
                     "--file <plan> goes with plan, and is required there".into(),
                 )),
                 (RunKind::Diff, None) => run_diff(ledger, db, work, &actor),
-                (RunKind::Tests, None) => run_tests(ledger, db, work, &actor, "tests"),
-                (RunKind::Smoke, None) => run_tests(ledger, db, work, &actor, "smoke"),
-                (RunKind::Fits, None) => run_tests(ledger, db, work, &actor, FITS),
+                (RunKind::Tests, None) => run_tests(ledger, db, work, &actor, "tests", false),
+                (RunKind::Smoke, None) => run_tests(ledger, db, work, &actor, "smoke", false),
+                (RunKind::Fits, None) => run_tests(ledger, db, work, &actor, FITS, again),
                 (RunKind::Review, None) => run_review(ledger, db, work, &actor, &|| ()),
                 (RunKind::Verdict, None) => run_verdict(ledger, db, work, &actor),
             };
@@ -426,13 +430,13 @@ pub fn verify(
             "review" => run_review(ledger, db, work, actor, &|| {
                 let facts = ledger.project(work, from.as_deref());
                 if facts.is_ok_and(|f| runs_tests(&f)) {
-                    beside.set(Some(run_tests(ledger, db, work, actor, "tests")));
+                    beside.set(Some(run_tests(ledger, db, work, actor, "tests", false)));
                 }
             }),
             "verdict" => run_verdict(ledger, db, work, actor),
             "tests" | "smoke" => {
                 let ran = beside.take();
-                ran.unwrap_or_else(|| run_tests(ledger, db, work, actor, check))
+                ran.unwrap_or_else(|| run_tests(ledger, db, work, actor, check, false))
             }
             _ => match run_cases(ledger, db, work, actor, send_backs, &would_meet).transpose() {
                 Some(ran) => ran,
@@ -2513,13 +2517,15 @@ fn open_pr_base(wt: &Path, item: &WorkItem, branch: &str) -> Result<Option<Strin
 /// failed: the tests did not pass on that tree. No profile or table, a
 /// checkout that cannot be made or a command that cannot start writes
 /// nothing. `fits` runs on the merge of that commit and the lane's base as
-/// GitHub has it, and any result but a timeout replays for the two.
+/// GitHub has it, and any result but of a command that never
+/// exited replays for the two, unless a failed one is to run `again`.
 fn run_tests(
     ledger: &Ledger,
     db: &Path,
     work: i64,
     actor: &Actor,
     check: &str,
+    again: bool,
 ) -> Result<Outcome, CliError> {
     let Run {
         wt,
@@ -2533,6 +2539,7 @@ fn run_tests(
         .transpose()?;
     if let Some(onto) = &onto {
         input.profile = Some(format!("{}+{onto}", base.hash));
+        input.again = again;
     }
     // The merge base joins the run key: a moved base selects other tests.
     let selected = match &base.tests.changed {
@@ -2600,8 +2607,10 @@ fn run_tests(
     let ran = if conflicts.is_empty() {
         run_commands(commands, &checkout.dir, env, deadline, rerun)?
     } else {
+        let text = format!("files in conflict:\n{}\n", conflicts.join("\n"));
         Ran {
-            text: format!("files in conflict:\n{}\n", conflicts.join("\n")),
+            why: text.clone(),
+            text,
             ..Ran::default()
         }
     };
@@ -2667,9 +2676,7 @@ fn run_tests(
     if let Some(onto) = onto {
         input.fields.insert("base".into(), json!(onto));
         if !ran.passed {
-            let lines: Vec<_> = ran.text.lines().collect();
-            let end = &lines[lines.len().saturating_sub(WHY_LINES)..];
-            input.fields.insert("why".into(), json!(end.join("\n")));
+            input.fields.insert("why".into(), json!(ran.why));
         }
     }
     one(ledger.check_run(actor, &input)??)
@@ -3831,6 +3838,8 @@ struct Ran {
     text: String,
     passed: bool,
     timed_out: bool,
+    /// The last lines of each stream of the last command.
+    why: String,
     /// Some command's output lost its start.
     cut: bool,
     unreliable: BTreeSet<String>,
@@ -3853,6 +3862,7 @@ fn run_commands(
     let mut ran = Ran {
         commands: Vec::new(),
         text: String::new(),
+        why: String::new(),
         passed: true,
         timed_out: false,
         cut: false,
@@ -3914,13 +3924,20 @@ fn run_one(
         .env_clear()
         .envs(env.iter().cloned());
     ran.text += &format!("$ {argv:?}\n");
+    ran.why.clear();
     let mut printed = String::new();
     // A command killed by a signal has no exit code: a failure.
     let exit = match child::run_tail(&mut cmd, deadline, NAMES_BYTES) {
         Ok(done) => {
             for stream in [&done.err, &done.out] {
                 let end = stream.len().saturating_sub(TAIL_BYTES);
-                ran.text += &String::from_utf8_lossy(&stream[end..]);
+                let kept = String::from_utf8_lossy(&stream[end..]);
+                let lines: Vec<_> = kept.lines().collect();
+                for line in &lines[lines.len().saturating_sub(WHY_LINES)..] {
+                    ran.why += line;
+                    ran.why.push('\n');
+                }
+                ran.text += &kept;
                 ran.cut |= end > 0;
                 printed += &String::from_utf8_lossy(stream);
                 printed.push('\n');
