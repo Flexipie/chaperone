@@ -817,8 +817,7 @@ fn at_cap(ledger: &Ledger, item: &WorkItem, work: i64) -> Result<String, CliErro
     ))
 }
 
-/// `verify`'s last step: [`cases::record`] on the lane's commit with the
-/// verdict's `would_meet`; none when it writes nothing.
+/// `verify`'s last step: [`cases::record`] on the lane's commit.
 fn run_cases(
     ledger: &Ledger,
     db: &Path,
@@ -876,7 +875,6 @@ fn failed(check: &str, p: &Value) -> String {
     format!("{check} failed: {what}; its output: chaperone evidence show {output}")
 }
 
-/// Why `verify` stops at a `cases` `p` that sent the lane back on `head`.
 fn sent_back(p: &Value, head: &str) -> String {
     let cases = p["cases"].as_array().into_iter().flatten();
     let missing: Vec<_> = cases
@@ -2240,14 +2238,9 @@ fn test_slot(
     Ok((held.n.to_string(), Some(held), fields))
 }
 
-/// `check run review`: the lane's pipeline's session and the reviews the
-/// repo requires (`review::record`) in the harness's checkout of the lane's commit, on
-/// the files `diff` counts and the diff from their merge base, with the
-/// lane's goal from the ledger. First the rulings a crash left unwritten
-/// (`review::replay`); then a complete review of the commit replays
-/// before anything runs, and one of its tree or of its diff's patch-id
-/// (read in the worktree) is carried. A CLI that cannot start, a checkout that
-/// cannot be made and a diff past 16 MiB write nothing more.
+/// `check run review`: the lane's reviews (`review::record`) in the harness's
+/// checkout of the lane's commit, on the files `diff` counts. A diff past
+/// 16 MiB writes nothing.
 fn run_review(ledger: &Ledger, db: &Path, work: i64, actor: &Actor) -> Result<Outcome, CliError> {
     let Run {
         wt,
@@ -2300,11 +2293,8 @@ fn run_review(ledger: &Ledger, db: &Path, work: i64, actor: &Actor) -> Result<Ou
 /// do not refuse, as `verify` runs them after the review, nor do failed ones
 /// the ready gate does not need (a pipeline with no tests gate, no code
 /// changed, or a pass carried to it).
-/// The session decides the merge, so it also needs a smoke
-/// on a commit that changes code: a harness smoke that passed when the base
-/// profile declares `[smoke]`, else the lane's smoke claim, or one carried
-/// or skipped to it (`smoke.from`), as the ready gate reads them. So
-/// a decision cannot be caused by running early.
+/// A code change also needs its smoke, so a decision cannot be caused by
+/// running early.
 fn can_pass(
     ledger: &Ledger,
     wt: &Path,
@@ -2648,9 +2638,7 @@ fn insert_patch_id(
     Ok(())
 }
 
-/// `check run verdict`: the decision of the review on the lane's commit,
-/// written as its verdict (`verdict::from_review`); it starts nothing. A
-/// commit without a harness `diff` and a complete `review` writes nothing;
+/// A commit without a harness `diff` and a complete `review` writes nothing;
 /// its tests are left to the repo's CI.
 fn run_verdict(ledger: &Ledger, db: &Path, work: i64, actor: &Actor) -> Result<Outcome, CliError> {
     let Run { wt, item, input } = start_run(ledger, work, verdict::EVENT_CHECK)?;
@@ -2685,11 +2673,7 @@ fn run_verdict(ledger: &Ledger, db: &Path, work: i64, actor: &Actor) -> Result<O
     )??)
 }
 
-/// `check run plan`: the lane's commit must change no code file against its
-/// base, as `diff` counts code, or the run is refused; so is a base profile
-/// whose `[cases]` does not load, or a bad [`user_profile`]
-/// (`case_catalogue`). The plan file is read here and stored as evidence,
-/// redacted, with no session on it (`plan::keep`).
+/// The plan is stored, redacted, before any code is written.
 fn run_plan(
     ledger: &Ledger,
     db: &Path,
@@ -2712,8 +2696,7 @@ fn run_plan(
     one(plan::keep(ledger, actor, input, hash, &kept, &store)??)
 }
 
-/// Refuses a commit `head` whose `files` change code, naming up to three
-/// of them: the plan is stored before any code.
+/// The plan is stored before any code.
 fn no_code(
     files: &[ChangedFile],
     globs: &[String],
@@ -2903,8 +2886,6 @@ fn on_path(bin: &str) -> Option<PathBuf> {
         .find(|p| p.is_file())
 }
 
-/// The Claude CLI `sessions` run on, with the accounts it moves on to.
-/// Refused when it cannot start, or no account has room.
 pub(crate) fn claude<'a>(
     ledger: Option<(&Ledger, &Path)>,
     sessions: impl IntoIterator<Item = &'a Planned<'a>>,

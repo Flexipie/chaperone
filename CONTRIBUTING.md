@@ -37,8 +37,8 @@ Each rule names what checks it. A lens is a review session (`pipelines/prompts/`
 
 | Rule | Enforced by |
 | --- | --- |
-| **Comments.** Only these stay: a license header; behavior forced by something outside our control (platform, vendor, protocol); public API docs; an issue link for a constraint the code cannot express. A surprise in our own code gets a rename or a reshape, not a comment. No comment restates the code. | On lean6 `verify`'s `tidy` step, which lists each comment to cut or shorten; the lane is not ready until each is fixed or kept with a reason. The `design_tests` and `codex` lenses, as a `nit` (`convention` when it would mislead a public API's caller) the lane deletes or shortens, never a blocking finding. The `report` CI job lists each added `//` line with no issue, URL or doc link and each added `///` on an item that is not `pub`. |
-| **Tests.** Each test fails when the behavior breaks and keeps passing when only internals change. A new refusal or branch has a test that fails without it. | The `design_tests` lens. The `coverage` CI job for the files it gates (CI plan, below). |
+| **Comments.** Only these stay: a license header; behavior forced by something outside our control (platform, vendor, protocol); public API docs; an issue link for a constraint the code cannot express. A surprise in our own code gets a rename or a reshape, not a comment. No comment restates the code. | On lean6 `verify`'s `tidy` step, which lists each comment to cut or shorten; the lane is not ready until each is fixed or kept with a reason. The review raises one as a `nit`, never a blocking finding. The `report` CI job lists each added `//` line with no issue, URL or doc link and each added `///` on an item that is not `pub`. |
+| **Tests.** Each test fails when the behavior breaks and keeps passing when only internals change. A new refusal or branch has a test that fails without it. | The review, by the profile's `[review] test_bar`. The `coverage` CI job for the files it gates (CI plan, below). |
 | **Size.** The smallest complete change: the least code that fully meets the goal, with no speculative options, fallbacks or layers and no unrelated cleanup. At most 400 added code lines per PR (`code_lines` in the pipeline); removed lines (`removed_code`) and test files (`[size] tests` in the profile, `test_lines`) are never capped. Past the cap, each part that could be cut or split into its own PR, tests this table does not ask for included, is a blocking finding. Never reach the cap by compressing code, removing checks or dropping behavior: cut what the goal does not need or split a piece that stands alone. | The review is asked, past the cap, what could be cut or split; each `cut:` finding blocks like any other, and `chaperone stats` counts `lanes_over_cap` and `lanes_with_cut_finding`. |
 
 When an agent repeats a mistake whose rule exists here but nothing enforces it,
@@ -56,7 +56,7 @@ that stays only in this file is the last resort.
 | An event kind | `docs/events.md` and the enum updated together. The drift test passes. |
 | A CLI flag | The `--help` snapshot updated in the same commit. |
 | A performance budget | The table in the R14 note updated, with the measurement in the PR. |
-| A review prompt, model or lens | `chaperone review eval --repos <clones> --runs 3` with main's build and with the PR's, both `mean`s in the PR. The change is rejected only if its `mean` is 2 or more below main's. A comparison where either eval's `totals` has any `fallbacks` is not valid. |
+| A review prompt, model or lens | `chaperone review eval --repos <clones> --runs 3` with main's build and with the PR's, both `mean`s in the PR. The change is rejected only if its `mean` is 2 or more below main's. |
 
 No test reaches the network (#623). `.cargo/test-runner` puts a `gh`, a `claude` and an `ssh` that fail
 first on every test's `PATH`, so a test of a command that calls one brings its own, put before that

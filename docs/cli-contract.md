@@ -846,7 +846,7 @@ The readings are in `claude-usage/` beside the ledger, one file per login: `{log
 
 - `queue run` leaves an item whose agent is Claude waiting while no login has 5% left, and starts those of other agents; `queue list` and `queue next` give the reason in `waiting`, by the last reading: they read no usage. The logins are the `claude` accounts of `plans.toml` without a `team_user`, else the default config directory. When only some have room, `spawn` gets the first of them as `--account`.
 - An orchestrator's session starts on the default config directory: when that is full, `orchestrate` and `queue run` say `waiting` and why, and `draft --start` is `runtime_unavailable`.
-- A review, plan, verdict, dispute, tidy or explain session: `check record`'s section on `CHAPERONE_CLAUDE_ACCOUNTS`, below. `review eval` asks for no room.
+- A review, tidy or explain session: `check record`'s section on `CHAPERONE_CLAUDE_ACCOUNTS`, below. `review eval` asks for no room.
 - `inbox` has one `account full` row per full login. It names the sessions stopped for it, or each has a `stopped` row of its own once the login is no longer full.
 
 **A running session (#588).** A lane (`$CHAPERONE_WORK`) or an orchestrator whose login is full stops before its next model call and goes on by itself. The owner's own chats have neither variable and are never stopped.
@@ -952,7 +952,7 @@ Switching a lane's account (#456) is that renewal: `work claim <id> --account <o
 holder writes one `lane.renewed` naming it, and `stats` files the lane's later tokens under it.
 `work get` also shows `cli_session_id`, the Claude session the lane's newest `rate_limit` stop
 left (`hook stop-failure`), for `claude --resume` on the other account; null until one.
-A review (`review pr` too), plan, verdict, dispute, tidy or explain session (not `review eval`) started with
+A review (`review pr` too), tidy or explain session (not `review eval`) started with
 `CHAPERONE_CLAUDE_ACCOUNTS` set runs on one of the accounts it lists. An entry is `name=path`, comma
 separated with no spaces, the name of lowercase letters, digits and dashes and listed once, the path
 absolute: a directory is a config dir, given to `claude` as `CLAUDE_CONFIG_DIR`; an executable file
@@ -973,8 +973,8 @@ account (#571), with the same prompt, arguments and token limit and a timeout of
 listed, then the busy ones, each at most once. Only the CLI's own failure that says so counts (a session,
 weekly, model or spend limit, a budget or credit balance with nothing left, as
 https://code.claude.com/docs/en/errors words them under "Usage limits"); a passing 429, a timeout, the token limit or a bad
-answer is handled as without a list, and so is a list of one. A runner's Codex fallback is asked only once every account is used
-up. When no session answers, its error is `every listed Claude account is used up (<names>); the last one
+answer is handled as without a list, and so is a list of one.
+When no session answers, its error is `every listed Claude account is used up (<names>); the last one
 said: <text>`: `verify`'s `stopped` has it, and the lane gets one `stopped` attention that `inbox` shows
 until the lane's next fact (an `explain` session stops no lane). The next session starts on the first account again.
 
@@ -1757,18 +1757,16 @@ any of the entry's bugs), `miss`,
 commit the clone lacks, or no merge base) or `error` (a session did not run; an agent binary
 missing at its spawn is tried once more after 2 s, as for every harness session). Each entry is reviewed `--runs`
 times (default 1) in one checkout. `data` is `{pipeline: {id, hash}, runs, entries: [{name,
-run, outcome, why?, merge_base?, findings, known, bug, found, noise, standing, fallbacks, tokens}], per_entry: {name: {outcome: k}},
+run, outcome, why?, merge_base?, findings, known, bug, found, noise, standing, tokens}], per_entry: {name: {outcome: k}},
 totals, tokens, score, mean, unused_known}`: a row per entry per run (`run` from 1, `bug` the `what` of each of the
 entry's bugs, `[]` for a clean one, `found` how many of them a finding matched, `noise` how many
-of the rest of the standing findings a `noise` matches, `standing` every standing finding, `fallbacks` the sessions another engine answered, a lane review's
-`fallback_from`, `tokens` what that run's sessions used: `uncached_input`, `cache_write`,
+of the rest of the standing findings a `noise` matches, `standing` every standing finding, `tokens` what that run's sessions used: `uncached_input`, `cache_write`,
 `cache_read` and `output` summed over its sessions, null when none
-reported it (Codex reports no `cache_write`), and `sessions`; a `skipped` row has none),
-top-level `tokens` the same summed over every row, `per_entry` each entry's outcomes as k of `runs` and its `fallbacks` when
-any, `totals` over every row with `fallbacks` summed, and
+reported it, and `sessions`; a `skipped` row has none),
+top-level `tokens` the same summed over every row, `per_entry` each entry's outcomes as k of `runs`, `totals` over every row, and
 `bugs`, `found`, `noise` and `standing` summed over the rows reviewed (not `skipped` or
 `error`), `score`
-hit plus clean over the rows scored (`convention`, `skipped` and `error` are not), and
+hit plus clean over the rows scored (`skipped` and `error` are not), and
 `mean` the score of one run, (hit + clean) / rows scored x entries not skipped, to two
 decimals; `unused_known` lists `{name, what}` for each `known` that matched in no run of an
 entry with a run that was reviewed (not `error`), so a matcher worded out of date shows. It never opens the ledger; prompts and

@@ -1,5 +1,5 @@
-//! `hook` through the binary, on lane 1 claimed on lean2, and the plugin's
-//! shim. The stop hook's test is verify.rs's, on a lane verify made ready.
+//! `hook` through the binary and the plugin's shim. The stop hook's test is
+//! verify.rs's, on a lane verify made ready.
 
 mod common;
 
@@ -233,7 +233,6 @@ fn a_lane_stamped_with_an_older_hash_keeps_working() {
     assert_eq!(limits["limits"]["code_lines"], 400);
     let renewed = lane.cli(&["work", "claim", "1"]);
     assert_eq!(renewed["pipeline_hash"], "older");
-    // The engine runs the pipeline's gates: denied past `stamp_ok`, not `pipeline_unknown`.
     let handoff = lane.dir.path().join("handoff.json");
     let ready = json!({"summary": "s", "status": "review", "ready": true, "commit": "abc1234"});
     std::fs::write(&handoff, ready.to_string()).unwrap();
@@ -279,8 +278,6 @@ fn pre_bash_denies_what_the_binary_owns() {
     }
 }
 
-/// A lane opens or edits its PR with gh when `pr
-/// open` will not; it still never merges it.
 #[test]
 fn pre_bash_lets_the_lane_open_its_pr_but_not_merge_it() {
     for pipeline in ["lean2", "lean6"] {

@@ -83,7 +83,6 @@ impl Bug {
     }
 }
 
-/// What an entry scores; the first four are scored.
 const OUTCOMES: [&str; 6] = ["hit", "miss", "false_alarm", "clean", "skipped", "error"];
 
 pub fn run(
@@ -231,8 +230,7 @@ fn add(total: &mut Map<String, Value>, part: &Map<String, Value>) {
     }
 }
 
-/// The [`SPLIT`] the sessions of `lenses` used, and how many there were,
-/// those that moved to another account included.
+/// The [`SPLIT`] the sessions of `lenses` used, and how many there were.
 pub(crate) fn spent<'a, T: 'a>(
     lenses: impl IntoIterator<Item = &'a Lens<T>>,
 ) -> Map<String, Value> {
@@ -271,9 +269,7 @@ fn base(clone: &Path, e: &Entry) -> Result<(String, bool), String> {
     Ok((found, moved))
 }
 
-/// What a review with no lane is shown of commit `head`, checked out in
-/// `dir`: the test bar of the `clone`'s base profile and the base's
-/// `REVIEW.md`, and no plan or smoke.
+/// What a review with no lane is shown of `head`: no plan or smoke.
 pub(crate) fn facts(
     (clone, dir): (&Path, &Path),
     base: String,
@@ -304,7 +300,6 @@ pub(crate) fn facts(
     })
 }
 
-/// The review of `e` in `dir`, and its score.
 fn review_one(
     pipeline: &'static Pipeline,
     claude: &Agent,
@@ -405,8 +400,6 @@ mod tests {
         review::findings(lens, said).unwrap().remove(0)
     }
 
-    /// A `known` drops what it matches; a clean entry left with a finding is
-    /// `false_alarm`.
     #[test]
     fn known_findings() {
         let toml = r#"

@@ -186,7 +186,6 @@ fn the_tier_comes_from_the_base_profile() {
 /// A new lane claimed with these flags; its id.
 fn lane(db: &Path, claim: &[&str]) -> String {
     let id = run(db, &["work", "create", "--title", "t"]).1["id"].to_string();
-    // `--pipeline` here names another stamp to restamp.
     let stamp = claim.iter().position(|a| *a == "--pipeline");
     let mut args = claim.to_vec();
     if let Some(i) = stamp {
@@ -1352,8 +1351,6 @@ fn smoke_evidence_stays_in_the_worktree() {
     assert_eq!((events(&db), in_store()), before);
 }
 
-/// A smoke claim on a stamped lane runs its command: `--run` keeps the script,
-/// the output and the exit code, a failing run's too. The script alone as `--evidence` is refused, writing nothing.
 #[test]
 fn a_smoke_claim_runs_its_command() {
     let dir = tempfile::tempdir().unwrap();

@@ -200,12 +200,6 @@ fn merge_is_the_owners_and_defaults_to_the_handoff_head() {
     assert_eq!(asked.count(), 6);
 }
 
-/// On a stamped lane `work merged` asks GitHub: a PR in another repo, from a fork,
-/// from another branch or not merged is refused, each saying which; else the merge is GitHub's (not the
-/// flags'), and a lane with no PR takes it as its `pr_ref`; a lane with one
-/// refuses any other. Bad input makes no gh call, and a gh that fails is
-/// `internal`. A lane whose pipeline is gone asks GitHub too; one never
-/// stamped takes the merge's flags, all required.
 #[test]
 fn work_merged_records_what_github_shows() {
     let dir = tempfile::tempdir().unwrap();
@@ -921,7 +915,6 @@ fn git_in(wt: &std::path::Path, args: &[&str]) -> String {
     String::from_utf8(out.stdout).unwrap().trim().to_string()
 }
 
-/// Lane 1 on lean2, ready with a YES on its worktree's commit, and a fake `gh`.
 struct Risky {
     dir: tempfile::TempDir,
     head: String,

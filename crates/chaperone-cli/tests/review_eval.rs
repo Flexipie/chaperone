@@ -1,6 +1,5 @@
-//! `review eval` through the binary, with `chaperone-fake` as
-//! `claude`. The fake is the workspace's binary beside this one, so these
-//! tests need the workspace built (`cargo nextest run --workspace` builds it).
+//! Needs the workspace built (`cargo nextest run --workspace` builds
+//! `chaperone-fake`).
 
 use std::path::Path;
 use std::process::Command;
@@ -35,7 +34,6 @@ fn risk(path: &str, title: &str) -> Value {
         "line": null}]})
 }
 
-/// The one review's answer, with one behaviour risk or none.
 fn lean(found: Option<(&str, &str)>) -> Value {
     let mut said = found.map_or(json!({"findings": []}), |(path, title)| risk(path, title));
     if found.is_some() {
@@ -47,8 +45,6 @@ fn lean(found: Option<(&str, &str)>) -> Value {
     said
 }
 
-/// Each entry's head adds its own file to a demo clone; the review is shown
-/// an entry's goal, so its fake answer is keyed on it.
 #[test]
 fn each_outcome_is_scored() {
     let dir = tempfile::tempdir().unwrap();
@@ -169,7 +165,6 @@ fn each_outcome_is_scored() {
     );
     let (_, older) = eval("set.toml", &["--only", "hit", "--pipeline", "lean2"]);
     assert_eq!(older["score"], "1/1", "{older}");
-    // An id this binary lacks is refused.
     for id in ["nope", "v21"] {
         let (ok, err) = eval("set.toml", &["--pipeline", id]);
         assert!(!ok && err["code"] == "invalid_input", "{err}");

@@ -19,8 +19,6 @@ pub fn restamp(db: &Path, id: i64, pipeline: &str) {
         .unwrap();
 }
 
-/// Takes lane `id`'s stamp off, as a lane no pipeline was ever stamped on:
-/// it records a merge from the flags and a smoke's evidence files.
 #[allow(dead_code)]
 pub fn unstamp(db: &Path, id: i64) {
     let db = rusqlite::Connection::open(db).unwrap();

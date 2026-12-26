@@ -1,5 +1,4 @@
-//! `review pr` through the binary, with `chaperone-fake` as `claude`
-//! and a script as `gh`. Needs the workspace built, as `review_eval`.
+//! Needs the workspace built, as `review_eval`.
 
 mod common;
 

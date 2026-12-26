@@ -719,12 +719,10 @@ fn sweep_one(ledger: &Ledger, actor: &Actor, item: &WorkItem, pr: &str) -> Resul
     })
 }
 
-/// A stamped lane's merge as GitHub shows it (#308): the PR must be in the
-/// lane's repo, not from a fork, from the lane's branch and merged, and its
-/// merge commit, head and time are GitHub's. A lane with a `pr_ref` records
-/// only that PR. A lane with none takes the PR as its `pr_ref` only once the
-/// ledger refuses it for never held alone, so any other refusal leaves it.
-/// The owner may name a PR of any branch, which becomes the lane's.
+/// A stamped lane's merge, as GitHub shows it (#308). A lane with no `pr_ref`
+/// takes the PR as its own only once the ledger refuses it for never held
+/// alone, so any other refusal leaves it. The owner may name a PR of any
+/// branch, which becomes the lane's.
 fn merged_on_github(
     ledger: &Ledger,
     actor: &Actor,

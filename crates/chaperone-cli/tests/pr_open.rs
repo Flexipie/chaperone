@@ -1,9 +1,3 @@
-//! `pr open` through the binary on a lane whose `origin` is a local
-//! bare repo, with a fake `gh` first on `PATH` that logs its argv and keeps
-//! the body it was given. Its `pr create` opens #7 and then fails, as a run
-//! that opened a PR and never recorded it; `pr list` lists #7 once opened.
-//! `api graphql` answers with the bare origin's branches, as the forge.
-
 mod common;
 
 use std::path::{Path, PathBuf};
@@ -79,11 +73,6 @@ impl Lane {
     }
 }
 
-/// Lane 1 on lean2 on branch `feat`, one commit (one code line) past `main`
-/// on `origin`; the base profile's test fails when a file `FAIL` exists.
-/// `create` adds to `work create`,
-/// `pr` to the base profile. The fake's `gh api user` is `me`, and its
-/// `gh pr view` title the file `title`.
 fn lane(create: &[&str], pr: &str) -> Lane {
     lane_on("lean2", create, pr)
 }
@@ -411,10 +400,6 @@ fn pr_open_lists_the_test_changes() {
     assert!(body.contains(line), "{err} {body}");
 }
 
-/// The size counts added code lines and is the review's question,
-/// never a refusal: a cleanup removing 400 lines opens its PR, and so does a
-/// diff past the cap with an asset, which its Size line counts; a binary no
-/// `[assets]` glob names still refuses.
 #[test]
 fn pr_open_counts_added_lines_and_refuses_no_size() {
     let lane = lane_on("lean2", &[], "");
@@ -521,12 +506,6 @@ fn pr_open_counts_added_lines_and_refuses_no_size() {
     );
 }
 
-/// Two complete harness reviews of lane 1: the first on an older commit
-/// raises a blocking risk, a nit and an improvement, the second on `head` that improvement
-/// and the question an unproven risk is written as, and a nit and a risk the
-/// owner waives. The body lists every round's open findings that do not
-/// block, a key raised in both rounds once, each with the lane's outcome:
-/// the first round's nit too, though the second does not raise it (#326).
 #[test]
 fn pr_open_lists_the_findings_that_do_not_block() {
     let lane = lane_on("lean2", &[], "");
@@ -606,7 +585,6 @@ fn pr_open_lists_the_findings_that_do_not_block() {
         .collect();
     assert_eq!(lane.run("owner", &waive).0, 0);
     let at = "2026-11-27T00:00:01.000Z";
-    // The owner confirms `i` with no reason and `n` with one; the lane labels neither.
     let owner = Actor {
         agent: Some("owner".into()),
         session: Some("owner".into()),
@@ -623,7 +601,6 @@ fn pr_open_lists_the_findings_that_do_not_block() {
         let applied = ledger.apply(&owner, None, at, m).unwrap();
         assert!(matches!(applied, Applied::Committed(_)), "{applied:?}");
     }
-    // A fresh session defers the first round's risk.
     let defer = [
         "finding",
         "waive",
@@ -808,7 +785,6 @@ fn pr_open_lists_the_cases_to_check_by_hand() {
     ledger
         .apply(&actor, None, "2026-11-27T00:00:00.000Z", m)
         .unwrap();
-    // A verdict copied past its one review says which commit it read.
     let why = "Reviewed at abc, which said no; commits after it are not rechecked. w";
     let p = json!({"check": "merge_verdict", "outcome": "ran", "head_sha": head,
         "decision": "yes", "after_review": true, "why": why,
