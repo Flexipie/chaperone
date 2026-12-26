@@ -628,7 +628,7 @@ the blocker or `needs you` text of a lane with a question listed is not repeated
 **Looked after (#550).** `inbox` and the terminal UI have a `repo` row for every repo with a level, an open lane or a queued item, on each machine, with
 `{level, orchestrator, woken_at, told, timer_ran_at, timer_error, why}`. `orchestrator` is `busy`, `idle`, `not open` or, when herdr cannot be read, `not known`, and null
 at `off`; `inbox` asks herdr once, and only where a repo is on. `woken_at` is its last prompt, null once its session ended, and `told` the ids that were open then
-(`brief`'s). `timer_ran_at` and `timer_error` are the last `queue run`'s (`<ledger>.run`, Timer above), the error also when it could not wake this repo's orchestrator, but not when another run at the same moment held it up: both null before the first, only the error when the record cannot be read.
+(`brief`'s). `timer_ran_at` and `timer_error` are the last `queue run`'s (`<ledger>.run`, Timer above), the error also when it could not wake this repo's orchestrator, but not when another run at the same moment held it up and herdr could be read: both null before the first, only the error when the record cannot be read.
 `why` says all of it as text. The row is `not looked after` at `off`, which is the owner's choice and asks for nothing, or when the repo has one of these `queue` rows, the first that holds, else `looked after`:
 
 - `paused`: the owner paused its orchestrator. `why` has when, and what waits for it.
