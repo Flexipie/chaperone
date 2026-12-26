@@ -2383,15 +2383,25 @@ fn home_reads_accounts_without_asking_and_says_how_to_list_one() {
     let asked = dir.path().join("asked");
     let list = format!(
         "machine = 'mac'\n[[account]]\ntool = 'claude'\nname = 'work'\nconfig_dir = '/nowhere'\n\
-         [[remote]]\nmachine = 'server'\ncommand = ['touch', '{}']\n",
+         [[remote]]\nmachine = 'server'\ncommand = ['sh', '-c', 'touch {}; echo no route >&2; exit 1']\n",
         asked.display()
     );
     std::fs::write(dir.path().join("plans.toml"), list).unwrap();
     let read = Read::KeptPlans.run(&db, &machines).unwrap();
-    assert_eq!((read.len(), &read[0]["error"]), (1, &Value::Null));
+    assert!(read.len() == 2 && read.iter().all(|r| r["error"].is_null()));
     assert!(!asked.exists() && !dir.path().join("plans-last.json").exists());
-
+    let line = |app: &mut App| {
+        let shown = screen(app, 120, 40);
+        let row = shown.iter().find(|l| l.contains(" server "));
+        row.unwrap_or_else(|| panic!("{shown:#?}")).clone()
+    };
     app.found(Read::KeptPlans, Ok(read));
+    assert!(line(&mut app).contains("not read yet: 4 reads it"));
+    Read::Plans(300).run(&db, &machines).unwrap();
+    assert!(asked.exists());
+    app.found(Read::KeptPlans, Read::KeptPlans.run(&db, &machines));
+    assert!(line(&mut app).contains("! server"), "{}", line(&mut app));
+    assert!(line(&mut app).contains("no route"), "{}", line(&mut app));
     app.tab = Tab::Usage;
     assert_eq!(app.wants(), [Read::Plans(300)], "Usage asks the tools");
 }

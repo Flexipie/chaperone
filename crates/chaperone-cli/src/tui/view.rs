@@ -1755,6 +1755,7 @@ fn account(app: &App, row: &Value) -> ((&'static str, Style), [String; 4]) {
     let mut machines = all.map(|r| str(r, "machine"));
     let machine = str(row, "machine");
     let name = match machines.all(|m| m == machine) {
+        _ if row["tool"].is_null() => machine.into(),
         true => account_name(row),
         false => format!("{machine}:{}", account_name(row)),
     };

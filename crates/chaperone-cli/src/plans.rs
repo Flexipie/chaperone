@@ -220,22 +220,22 @@ pub fn run(
     for (r, answer) in config.remote.iter().zip(remotes) {
         match answer {
             Some(Ok(answer)) => rows.extend(answer),
-            None => rows.extend(of(r)),
-            Some(Err(error)) => {
+            unread => {
                 let mut old = of(r);
                 if old.is_empty() {
                     old.push(row(&r.machine, None, None));
                 }
-                for row in &mut old {
-                    row["error"] = json!(error);
+                if let Some(Err(error)) = unread {
+                    for row in &mut old {
+                        row["error"] = json!(error);
+                    }
                 }
                 rows.extend(old);
             }
         }
     }
     let unasked: Vec<Value> = unasked.iter().flat_map(of).collect();
-    let read = rows.iter().filter(|r| !r["tool"].is_null());
-    let known: Vec<&Value> = read.chain(&unasked).collect();
+    let known: Vec<&Value> = rows.iter().chain(&unasked).collect();
     if max_age.is_some()
         && let Err(e) = keep(&kept, &json!(known))
     {
