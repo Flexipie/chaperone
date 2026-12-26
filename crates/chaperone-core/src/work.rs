@@ -2045,8 +2045,8 @@ mod tests {
     }
 
     /// The first claim stamps the newest pipeline and the route the lane's
-    /// kind and flow pick, over any stamp the caller passed. A release and
-    /// re-claim keeps it, no other kind may carry one, and a lane stamped
+    /// kind and flow pick, over any stamp the caller passed. A claim after
+    /// an older binary's `lane.released` keeps it, no other kind may carry one, and a lane stamped
     /// with a pipeline this binary cannot load refuses claim, renewal and
     /// takeover and writes nothing.
     #[test]
