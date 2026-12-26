@@ -1,9 +1,10 @@
 //! Issue #577; docs/events.md.
 
+use rusqlite::params;
 use serde::Serialize;
 use serde_json::json;
 
-use crate::ledger::{Ledger, LedgerError, Mutation};
+use crate::ledger::{EventKind, Ledger, LedgerError, Mutation};
 
 #[derive(Clone, Debug, Serialize)]
 pub struct Said {
@@ -33,5 +34,22 @@ impl Ledger {
         let sql = "SELECT max(at) FROM events WHERE payload_json->>'$.said.act' = ?1
              OR payload_json->>'$.said.act' LIKE ?1 || ' at %'";
         Ok(self.conn().query_row(sql, [act], |r| r.get(0))?)
+    }
+
+    pub fn event_at(&self, id: i64) -> Result<Option<String>, LedgerError> {
+        let sql = "SELECT max(at) FROM events WHERE id = ?1";
+        Ok(self.conn().query_row(sql, [id], |r| r.get(0))?)
+    }
+
+    /// An empty value in `fields` is a field that is not there.
+    pub fn last_at(
+        &self,
+        (kind, lane, fields): (EventKind, Option<i64>, serde_json::Value),
+    ) -> Result<Option<String>, LedgerError> {
+        let sql = "SELECT max(at) FROM events WHERE kind = ?1 AND (?2 IS NULL OR lane_id = ?2)
+             AND NOT EXISTS (SELECT 1 FROM json_each(?3) f
+               WHERE lower(coalesce(payload_json->>('$.' || f.key), '')) != lower(f.value))";
+        let args = params![kind.to_string(), lane, fields.to_string()];
+        Ok(self.conn().query_row(sql, args, |r| r.get(0))?)
     }
 }

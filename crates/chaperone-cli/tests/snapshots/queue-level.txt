@@ -11,5 +11,5 @@ Options:
       --machine <MACHINE>  The machine whose queue it is, by its name in machines.toml (default: this one; `list` then shows every machine's)
       --ready <PRS>        At `auto`, start nothing more while this many of its PRs are ready, those with a no verdict too (default: as it was, at first 3)
       --format <FORMAT>    Output format: json is one {ok, data, meta} object; jsonl is one item per line followed by a trailer that is the only line with an `ok` key [default: json] [possible values: json, jsonl]
-      --said <WORDS>       The owner's words, as they typed them in this agent session's chat
+      --said <WORDS>       The owner's words, as they typed them in this agent session's chat: the command then runs as the owner
   -h, --help               Print help

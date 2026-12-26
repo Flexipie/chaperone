@@ -10,4 +10,5 @@ Options:
       --db <DB>          Path to the ledger (defaults to chaperone/ledger.db in the user data dir)
       --reason <REASON>  Why; kept on the event and redacted at write
       --format <FORMAT>  Output format: json is one {ok, data, meta} object; jsonl is one item per line followed by a trailer that is the only line with an `ok` key [default: json] [possible values: json, jsonl]
+      --said <WORDS>     The owner's words, as they typed them in this agent session's chat: the command then runs as the owner
   -h, --help             Print help

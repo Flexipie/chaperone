@@ -1,4 +1,4 @@
-Overturn a plan waiver or a size reason: the plan gate fails again, v20's size gate applies again, and the lane may not write that waiver again. The owner's: refused from any session that has held the lane
+Overturn a plan waiver or a size reason: the plan gate fails again, v20's size gate applies again, and the lane may not write that waiver again. The owner's: refused without --said from any session that has held the lane
 
 Usage: chaperone check overturn [OPTIONS] --work <WORK> --reason <REASON> <KIND>
 
@@ -28,6 +28,9 @@ Options:
           Who you act as (default: owner). --agent orchestrator is always the orchestrator, who may only merge a commit the owner approved above the base profile's `[risk] orchestrator` tier (low without one)
           
           [possible values: orchestrator, owner]
+
+      --said <WORDS>
+          The owner's words, as they typed them in this agent session's chat: the command then runs as the owner
 
   -h, --help
           Print help (see a summary with '-h')

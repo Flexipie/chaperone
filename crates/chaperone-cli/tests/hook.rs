@@ -266,6 +266,8 @@ fn pre_bash_denies_what_the_binary_owns() {
     for (command, reason) in [
         ("cd wt && GH_DEBUG=1 gh pr merge 5 --squash", merge),
         ("chaperone work ready 1 --yes;", ready),
+        ("chaperone work ready 1 --yes --said \"yes\"", ""),
+        ("chaperone work ready 1 --yes --said=yes", ""),
         ("gh pr view \"$PR\" | grep merge", ""),
         ("echo gh pr create", ""),
         ("git commit -m \"no gh pr create here\"", ""),

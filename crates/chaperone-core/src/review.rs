@@ -2136,7 +2136,8 @@ pub fn replay(
                 return Ok(Err(Refusal::InvalidInput(format!(
                     "lane {} has had {reviews} fresh reviews, its limit {ROUNDS} {cap}: needs you; the \
              owner can reconsider the approach, waive the findings, or raise the limit for this \
-             lane with `chaperone check waive rounds --work {} --rounds <n>`",
+             lane with `chaperone check waive rounds --work {} --rounds <n>`, which you run with \
+             `--said \"<their words>\"` once they said yes in this chat",
                     input.work, input.work
                 ))));
             }
@@ -2166,7 +2167,8 @@ pub fn replay(
         return Ok(Err(Refusal::InvalidInput(format!(
             "the tree {} of commit {} has had {done} reviews by this pipeline, its limit \
              {ATTEMPTS}; the owner can grant more with `chaperone check waive review --work {} \
-             --reason <why>`, or waive the findings, or the lane can push a commit that fixes \
+             --reason <why>`, which you run with `--said \"<their words>\"` once they said yes in \
+             this chat, or waive the findings, or the lane can push a commit that fixes \
              the findings",
             input.tree, input.head, input.work
         ))));

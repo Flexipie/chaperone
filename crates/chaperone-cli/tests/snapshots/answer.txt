@@ -27,7 +27,7 @@ Options:
           [possible values: json, jsonl]
 
       --said <WORDS>
-          The owner's words, as they typed them in this agent session's chat: the answer is then the owner's
+          The owner's words, as they typed them in this agent session's chat: the command then runs as the owner
 
   -h, --help
           Print help (see a summary with '-h')

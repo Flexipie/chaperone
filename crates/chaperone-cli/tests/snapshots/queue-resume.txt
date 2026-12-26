@@ -7,5 +7,5 @@ Options:
       --machine <MACHINE>    The machine whose queue it is, by its name in machines.toml (default: this one; `list` then shows every machine's)
       --orchestrator <REPO>  Only this repo's orchestrator: owner/name or a path to its checkout. The owner's: an agent's session needs --said
       --format <FORMAT>      Output format: json is one {ok, data, meta} object; jsonl is one item per line followed by a trailer that is the only line with an `ok` key [default: json] [possible values: json, jsonl]
-      --said <WORDS>         The owner's words, as they typed them in this agent session's chat
+      --said <WORDS>         The owner's words, as they typed them in this agent session's chat: the command then runs as the owner
   -h, --help                 Print help

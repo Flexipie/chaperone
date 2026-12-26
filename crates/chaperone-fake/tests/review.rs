@@ -601,8 +601,9 @@ fn a_verifier_that_fails_leaves_findings_open() {
         format!(
             "the tree {} of commit {head} has had 2 reviews by this pipeline, its limit \
              review_attempts; the owner can grant more with `chaperone check waive review \
-             --work 1 --reason <why>`, or waive the findings, or the lane can push a commit \
-             that fixes the findings",
+             --work 1 --reason <why>`, which you run with `--said \"<their words>\"` once they \
+             said yes in this chat, or waive the findings, or the lane can push a commit that \
+             fixes the findings",
             "3".repeat(40)
         )
     );

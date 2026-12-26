@@ -12,8 +12,8 @@ Commands:
   handoff   Record a structured handoff (JSON: summary, status, changed_files, verification, smoke, blockers, open_questions, next_action, commit, pull_request, brief). Its status moves the item; a terminal status clears the holder. A ready or done handoff runs the handoff gate; a done or cancelled one stops what still runs in the lane's worktree
   handoffs  Every handoff on an item, oldest first
   merged    Record that one of the item's PRs merged (for /merge). On v21 it asks GitHub, then the item is done, or its agent told while it runs, as `merge` does, unless the caller holds it. The same PR again replays and tells no one twice. The owner may name a PR from another branch, and it becomes the item's
-  go-on     Let a lane that stopped because its Claude account is full go on now, on paid credits if need be, until that limit resets (5 hours when no time is known), and prompt it. The owner's: refused in any agent's session
-  rate      The owner's rating of a merged item; the newest stands. Refused from any session or agent that has held it
+  go-on     Let a lane that stopped because its Claude account is full go on now, on paid credits if need be, until that limit resets (5 hours when no time is known), and prompt it. The owner's: an agent's session needs --said
+  rate      The owner's rating of a merged item; the newest stands. Refused without --said from any session or agent that has held it
   get       One item with its lease state and, as `slice`, its slice of the spec (null without one)
   list      List items, newest activity first; done and cancelled hidden unless --all
   help      Print this message or the help of the given subcommand(s)

@@ -13,4 +13,5 @@ Options:
       --head <HEAD>            The PR head that was merged (off v21)
       --merged-at <MERGED_AT>  When the forge merged it, RFC 3339 UTC with milliseconds (off v21)
       --patch-id <PATCH_ID>    git patch-id of the merged diff
+      --said <WORDS>           The owner's words, as they typed them in this agent session's chat: the command then runs as the owner
   -h, --help                   Print help
