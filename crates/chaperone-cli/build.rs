@@ -1,5 +1,5 @@
-//! Embeds every file under `plugin/`, with whether it is executable, for
-//! `chaperone install`.
+//! `CHAPERONE_GIT_SHA`, the commit this binary is built from (empty outside a
+//! git checkout), and every file under `plugin/`, for `chaperone install`.
 
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
