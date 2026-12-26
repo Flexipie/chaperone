@@ -1056,10 +1056,11 @@ fn waiver(tx: &Connection, lane_id: i64, session: &str, p: &Payload, to: &str) -
         }
         return Ok(Ok(()));
     }
-    // The orchestrator wants the lane through, so it is never the only judge (#235).
+    // The owner's words countersign it (#631).
     if p.rest.contains_key("said") {
         return Ok(Ok(()));
     }
+    // The orchestrator wants the lane through, so it is never the only judge (#235).
     if exists(
         tx,
         "SELECT 1 FROM events WHERE lane_id = ?1 AND actor_session = ?2

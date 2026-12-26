@@ -148,8 +148,8 @@ keys); without it this machine is `local`. A remote's rows are its last reading,
 | `spec decide` | `<spec> [--slice <n>] [--key <k>] --question <q> --answer <a> [--where <w>]` | write |
 | `check record` | `--work <id> --check plan_check\|merge_verdict\|smoke --head <sha> --outcome ran\|skipped [--reason <r>] [--decision yes\|no] [--findings <n>] [--evidence <file>]... [--run <script>] [--note <text>]` (waivers are `check waive`'s and `merge`'s) | write |
 | `check run` | `diff\|tests\|review\|verdict\|plan\|smoke --work <id> [--file <plan>]` | write |
-| `check waive` | `plan --work <id> --reason <r>`, `size --work <id> [--lines <n>] --reason <r>`, `rounds --work <id> --rounds <n> --reason <r>`, `review --work <id> --reason <r>`, `recheck --work <id> --reason <r>`; each also takes `[--by orchestrator\|owner] [--said <words>\|--asked <question id>]` | write |
-| `check overturn` | `plan\|size --work <id> --reason <r> [--by orchestrator\|owner] [--said <words>\|--asked <question id>]` | write |
+| `check waive` | `size --work <id> [--lines <n>] --reason <r>`, `rounds --work <id> --rounds <n> --reason <r>`, `review --work <id> --reason <r>`, `recheck --work <id> --reason <r>`; each also takes `[--by orchestrator\|owner] [--said <words>\|--asked <question id>]` | write |
+| `check overturn` | `size --work <id> --reason <r> [--by orchestrator\|owner] [--said <words>\|--asked <question id>]` | write |
 | `check list` | `--work <id>` | read |
 | `check prune` | | read, removes directories |
 | `verify` | `--work <id> [--smoke <script>]` | write |
@@ -184,7 +184,7 @@ keys); without it this machine is `local`. A remote's rows are its last reading,
 | `timer install` | | no ledger, writes the timer's files, calls systemctl or launchctl |
 | `timer check` | | read, no ledger, calls systemctl or launchctl |
 | `timer remove` | | no ledger, deletes the timer's files, calls systemctl or launchctl |
-| `hook` | `session-start\|resume\|pre-bash\|tool-batch\|stop\|stop-failure\|prompt` (stdin: the hook's JSON) | read; `stop-failure` and `prompt` write, as do `session-start` and `stop` that hand over an answer, and any that stops a session for its account |
+| `hook` | `session-start\|resume\|pre-bash\|tool-batch\|stop\|stop-failure\|prompt` (stdin: the hook's JSON) | read; `stop-failure`, `resume` and `prompt` write, as do `session-start` and `stop` that hand over an answer, and any that stops a session for its account |
 | `reread-machines`, `wake-orchestrator` | | internal: other commands start them as processes of their own |
 
 ## Values
@@ -214,6 +214,7 @@ This guards honest agents: names and sessions are read as declared, and a proces
 | `work update`, `work handoff` and the other writes of a held lane | the pair with its live lease, else `conflict` |
 | `finding dispute`, `finding label`, `check waive size` with no `--lines` | only a session that has held the lane |
 | the other `check waive` and `check overturn`, `work ready` | never a session that has held the lane; an orchestrator up to the repo's tier (`check waive size` on a lane that gave its own size reason: any tier) |
+| `check waive recheck` | never a session that has held the lane; an orchestrator once per lane, at any tier |
 | `finding waive` | never a session that has held the lane; an orchestrator below high risk (a `cut:` finding whose size the lane gave its reason for: any) |
 | `finding overturn`, `work rate` | never a session that has held the lane |
 | `merge` | never a lane; an orchestrator up to the repo's tier, or a commit the owner approved, with every CI check passed |
