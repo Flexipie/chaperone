@@ -1068,8 +1068,7 @@ fn the_owners_words_here_answer_a_question_there() {
 
     let there = format!("server:{}", s.ask("server", "And this?"));
     let answer = ["answer", &there, "Yes"];
-    let real = std::fs::read_to_string(s.path("server/chaperone")).unwrap();
-    let real = real.trim_start_matches("#!/bin/sh\n").to_string();
+    let real = std::fs::read_to_string(s.path("server/chaperone.body")).unwrap();
     let lost = "case \"$*\" in *--said-stdin*) exec >/dev/null;; esac";
     s.script("server/chaperone", &format!("{lost}\n{real}"));
     let (code, _) = s.pass_on(&answer, "keep that tabel").unwrap_err();
