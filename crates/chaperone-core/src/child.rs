@@ -19,7 +19,8 @@ pub struct Done {
     pub status: ExitStatus,
     /// At most the cap's bytes of stdout.
     pub out: Vec<u8>,
-    /// For [`run_tail`] and [`run_until`], either stream lost its start.
+    /// Stdout went past the cap; for [`run_tail`] and [`run_until`], either
+    /// stream lost its start.
     pub cut: bool,
     pub err: Vec<u8>,
     /// [`run_tail`] and [`run_until`] only: the streams hold what it printed before the deadline.
