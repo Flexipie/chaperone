@@ -155,8 +155,6 @@ fn prompt(facts: &Facts) -> String {
     )
 }
 
-/// Each reviewer has `limit` from its start, beside `main`, which sets its argument to stop them,
-/// as its error does.
 pub fn beside<T>(
     reviewers: &[Reviewer],
     dir: &Path,

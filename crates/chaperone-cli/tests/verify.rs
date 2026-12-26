@@ -4726,7 +4726,6 @@ fn finds(lane: &Lane, name: &str, found: &[(&str, &str)]) {
     finds_after(lane, name, "", found);
 }
 
-/// `first` runs in the box before it answers.
 fn finds_after(lane: &Lane, name: &str, first: &str, found: &[(&str, &str)]) {
     let found = found.iter().map(|(severity, title)| {
         json!({"severity": severity, "title": title, "body": "b".repeat(601), "path": "/repo/lib.rs",
@@ -4947,8 +4946,6 @@ fn verify_agy(lane: &Lane, home: &str) -> Value {
     out
 }
 
-/// It answers only once the tests, which remake their own checkout, have run, and can still read
-/// the commit then.
 #[test]
 fn tests_do_not_wait_for_an_extra_reviewer_and_its_answer_is_stored_whatever_they_say() {
     if !boxes() {
@@ -5029,14 +5026,12 @@ fn on_a_recheck_an_extra_reviewer_sees_the_fix_and_blocks_only_on_its_lines() {
     finds(&lane, "agy", &[]);
     verify_agy(&lane, &home);
     let mut r = titled(&lane, "r");
-    // Exits 7 unless it is shown the last commit's diff alone.
     let fix = r"grep -qF '\n+fix 0\n' /tmp/prompt && ! grep -qF '\n+b\n' /tmp/prompt || exit 7";
     let (off, on) = (extra_key("agy", "off"), extra_key("agy", "on"));
     let bodies = ["a\nb\nfix 0\n", "new\nb\nfix 0\n", "new\nb\nfix 0\nmore\n"];
     for (n, body) in bodies.iter().enumerate() {
         commit_lib(&lane, body);
         lane.smoke();
-        // Line 1 is the base's own until the second fix changes it.
         let key = if n == 0 { &off } else { &on };
         let runs = checking(no.clone(), &[(&**key, "verified", None)]);
         recheck_raising(&lane, &runs, &[(&r, "open")], json!([]), "no");

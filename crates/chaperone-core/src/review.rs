@@ -552,7 +552,6 @@ pub fn prompt(p: &Planned<'_>, goal: &str, smoke: &Value, change: &str) -> Strin
     prompt + change + "\n" + TRAILER
 }
 
-/// Empty when there is none.
 pub(crate) fn smoke(smoke: &Value) -> String {
     let some = |o: &Map<String, Value>| o.values().any(|v| !v.is_null());
     if !smoke.as_object().is_some_and(some) {
@@ -2195,7 +2194,7 @@ pub(crate) fn quiet() -> String {
 /// Keyed with [`RECHECKED_FROM`], the one [`recheck`] session instead, on
 /// the findings a fix can settle of that review and of its rechecks, with
 /// no `round`. `meanwhile` runs while an extra reviewer may still read, once
-/// the main review says yes and raised nothing that holds the lane.
+/// the main review does not hold the lane.
 #[allow(clippy::too_many_arguments)]
 pub fn record(
     ledger: &Ledger,
@@ -2339,9 +2338,7 @@ pub fn record(
     finish(ledger, actor, input, facts, &review, None)
 }
 
-/// After the main review, beside the `extras`: an incomplete one (`settled` none, or a lens that
-/// failed) stops them, one that holds the lane only waits for them. `settled` is whether a recheck
-/// left no finding open.
+/// An incomplete main review stops the extra reviewers; one that holds the lane only waits for them.
 fn go_on(
     extras: &[Reviewer],
     review: &Review,
@@ -2362,7 +2359,6 @@ fn go_on(
     }
 }
 
-/// Puts what the extra reviewers of a complete `review` found through [`confirm`].
 #[allow(clippy::too_many_arguments)]
 fn checked(
     ledger: &Ledger,

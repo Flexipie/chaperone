@@ -353,7 +353,6 @@ fn an_entry_body_is_fenced_owner_text() {
     );
 }
 
-/// The main review's own score stays; a repo whose profile lists no extra reviewer gets none.
 #[test]
 fn an_extra_reviewer_is_scored_beside_the_main_review() {
     let boxes = Command::new("bwrap")

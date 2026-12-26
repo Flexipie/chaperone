@@ -457,7 +457,8 @@ pub enum Cmd {
     /// lean6 it stops until the lane has fixed each, or kept it with a
     /// reason, and runs again after the review). Then `check run` diff, smoke (where the base profile declares `[smoke]`
     /// and no smoke is carried to the commit), review, tests and verdict on
-    /// the lane's commit in that order, under one hold of the lane's run lock
+    /// the lane's commit in that order (the tests already run while an extra
+    /// reviewer still reads, when the main review holds nothing), under one hold of the lane's run lock
     /// (a second run is a conflict, exit 4), stopping at the first step
     /// refused or not passed; the verdict runs only after a complete review
     /// that leaves no finding blocking, and a review stop lists them (also the comment and doc findings with no outcome).

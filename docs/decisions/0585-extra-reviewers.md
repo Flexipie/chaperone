@@ -7,7 +7,7 @@ Evidence: issue [#585](https://github.com/Flexipie/chaperone/issues/585); real r
 ## Context
 
 A second opinion from another tool's model is worth having only if it cannot hurt: it may not write, run commands, read
-secrets, hold `verify` up or change its verdict. The tools' own read-only modes were tried first:
+secrets, hold `verify` up past its own time limit or change its verdict. The tools' own read-only modes were tried first:
 
 - `cursor-agent --mode ask` still offers a shell, web fetch, web search and subagents. Deny rules in its
   `cli-config.json` refused each of them, a subagent's shell too. Its `--sandbox enabled` does not start inside `bwrap`.

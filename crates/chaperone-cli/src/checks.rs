@@ -3504,12 +3504,10 @@ fn diff_of(
     }
 }
 
-/// The name of the checkout sessions read ends in it: a review's tests remake the other one while
-/// an extra reviewer still reads.
+/// A review's tests remake the other checkout while an extra reviewer still reads.
 const BESIDE: &str = "-review";
 
-/// The harness's fresh checkout of the lane's commit, `checkouts/<name>` beside the ledger, which
-/// the lane's lock keeps to one run.
+/// One checkout per `name`, which the lane's run lock keeps to one run.
 fn lane_checkout(
     db: &Path,
     wt: &Path,
