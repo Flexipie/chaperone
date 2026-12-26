@@ -508,6 +508,10 @@ fn the_lane_labels_a_finding_it_leaves_open() {
         ("open", Some("did_not_matter"), Some("a wording choice"))
     );
     assert_eq!(n.fixed_in, None);
+    label("1", (check, "b"), "wrong", "x.rs:1 stops it").unwrap();
+    let b = ledger.lane_findings(1).unwrap();
+    let b = b.into_iter().find(|f| f.finding_key == "b").unwrap();
+    assert_eq!((b.outcome.as_deref(), b.blocks), (Some("wrong"), true));
     common::assert_consistent(&path);
 }
 
