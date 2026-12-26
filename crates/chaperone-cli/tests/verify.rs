@@ -237,7 +237,6 @@ fn claimed_on(claude: Value, rules: &str) -> Lane {
     lane
 }
 
-/// [`claimed_on`] on lean7, which still sends a lane back for its cases and its size.
 fn on_lean7(claude: Value, rules: &str) -> Lane {
     let lane = claimed_on(claude, rules);
     common::restamp(&lane.db, 1, "lean7");
@@ -717,8 +716,7 @@ fn a_review_stop_shows_the_owners_overturn_over_an_older_ruling() {
 }
 
 /// A diff past the cap reaches the review, which records it over the cap and
-/// is asked what to cut; on lean7 its `cut:` finding stops verify there, as any
-/// blocking finding does.
+/// is asked what to cut.
 #[test]
 fn an_over_cap_diff_reaches_review_and_a_cut_blocks() {
     let lane = on_lean7(lean("no", risk("cut: the helper"), json!([])), "");
@@ -734,8 +732,6 @@ fn an_over_cap_diff_reaches_review_and_a_cut_blocks() {
     assert!(prompt.contains("`cut: <what>`"), "{prompt}");
 }
 
-/// On lean8 the `cut:` finding and a case no smoke showed are listed and send nothing back, and
-/// there is no size to waive; another finding of the same review still blocks.
 #[test]
 fn size_and_cases_are_listed_and_stop_nothing_on_lean8() {
     let over = |found: Value, decision: &str| {
@@ -1967,7 +1963,6 @@ fn a_lane_is_ready_with_what_two_rechecks_left_open() {
         let why = out["stopped"]["why"].as_str().unwrap();
         match used {
             1 => assert!(why.contains("(1 of 2 rechecks used,"), "{why}"),
-            // The cases step still runs after a spent no, and lists the unshown case.
             _ => {
                 let unshown = json!(["seen (run): no case line in the smoke"]);
                 assert_eq!(step(&out, "cases")["to_owner"], unshown);

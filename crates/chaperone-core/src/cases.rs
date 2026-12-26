@@ -1,6 +1,6 @@
 //! The plan's cases at `verify` (#360): how each was shown on the lane's
-//! commit, and the harness `cases` check that lists what is not shown for the
-//! owner, on lean6 and lean7 after it sent the lane back once to show it.
+//! commit, and the harness `cases` check; on lean6 and lean7 it first sends the
+//! lane back once.
 //! It never refuses ready.
 
 use std::io;
@@ -21,8 +21,7 @@ use crate::work::BRIEF_ITEMS;
 pub const CHECK: &str = "cases";
 const SEND_BACKS: &str = "send_backs";
 
-/// How often `verify` sends a lane of `pipeline` back to show a case. At 0 a size past the cap
-/// holds nothing either (#650).
+/// At 0 a size past the cap holds nothing either.
 pub fn send_backs(pipeline: &Pipeline) -> i64 {
     pipeline.limits.get(SEND_BACKS).copied().unwrap_or(0)
 }

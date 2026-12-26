@@ -208,7 +208,7 @@ struct Lane {
     quality_gate: Value,
     /// The newest harness `cases`, counted, with the lane's `sent_back`.
     cases: Value,
-    /// The newest plan check's `estimate` of its added code lines.
+    /// The newest stored plan's `estimate` of its added code lines.
     estimate: Option<i64>,
     /// The estimate held at the lane's first harness `diff`, and that
     /// diff's `code_lines`.

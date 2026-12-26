@@ -102,7 +102,7 @@ pub struct Facts {
     /// What the change is for, as the ledger holds it ([`goal`]): every
     /// lens's.
     pub goal: String,
-    /// The plan the lane's plan check read ([`plan_text`]), shown on its
+    /// The lane's newest stored plan ([`plan_text`]), shown on its
     /// first review only.
     pub plan_text: Option<String>,
     /// The newest smoke on the commit (`verdict::smoke`).
@@ -232,7 +232,6 @@ pub struct Plan<'a> {
     pub rounds: i64,
     pub recheck: (Planned<'a>, i64),
     pub extra_rechecks: i64,
-    /// Whether a `cut:` finding past the size cap blocks as any other.
     pub cuts_block: bool,
     pub not_needed: Vec<(String, String)>,
     pub extra: Vec<Reviewer>,
@@ -1431,7 +1430,6 @@ pub fn source_text(ledger: &Ledger, work: i64) -> Result<Value, LedgerError> {
     }))
 }
 
-/// The lane's newest plan, for its first review.
 pub fn plan_text(
     ledger: &Ledger,
     store: &Evidence,
@@ -2206,8 +2204,7 @@ pub fn record(
     finish(ledger, actor, input, facts, &review, None)
 }
 
-/// The [`LEAN`] session's blocking `cut:` findings written `improvement`, with `raised_as`: its
-/// prompt asks for each as a `risk`.
+/// Its prompt asks for each `cut:` as a `risk`, so the blocking ones are stored as `improvement`.
 fn list_cuts(review: &mut Review) {
     let lean = review.lenses.iter_mut().filter(|l| l.lens == LEAN);
     let found = lean.filter_map(|l| l.outcome.as_mut().ok()).flatten();

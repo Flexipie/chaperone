@@ -414,7 +414,6 @@ requires = ["a"]
         assert!(crate::explain::plan().unwrap().runner.tools.is_empty());
     }
 
-    /// Every gate, check and other limit of lean7 is lean8's too.
     #[test]
     fn lean8_is_lean7_with_no_send_back() {
         let lean7 = include_str!("../../../../pipelines/lean7.toml")

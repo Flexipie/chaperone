@@ -2978,7 +2978,7 @@ fn no_code(
     let (n, some) = (code.len(), code[..code.len().min(3)].join(", "));
     Err(refuse(format!(
         "commit {head} changes code against its base ({n} code file(s), {lines} lines: \
-         {some}): the plan check runs before any code. Go on without it: the review and verify \
+         {some}): the plan is stored before any code. Go on without it: the review and verify \
          then have no cases to hold."
     )))
 }

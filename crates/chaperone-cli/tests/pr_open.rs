@@ -1338,7 +1338,6 @@ fn the_size_past_the_cap_is_a_line_with_no_reason_asked() {
         let line = body.lines().find(|l| l.starts_with("- Size: "));
         line.unwrap().to_string()
     };
-    // `lib.rs` adds one.
     let at = size(399);
     assert!(
         at.ends_with("400 code lines added, 0 removed, and 0 test lines in 2 files"),

@@ -1336,9 +1336,9 @@ pub enum CheckCmd {
         #[command(flatten)]
         actor: ActorArgs,
     },
-    /// Waive a limit for a lane that cannot stay in it, as the size cap of
-    /// one whose change only makes sense whole. The lane writes its own size
-    /// reason (no --lines), which the owner can overturn. rounds, review, and
+    /// Waive a limit for a lane that cannot stay in it, as on lean6 and lean7 the
+    /// size cap of one whose change only makes sense whole. There the lane writes its own
+    /// size reason (no --lines), which the owner can overturn. rounds, review, and
     /// --lines, are the owner's. The orchestrator may waive recheck once a lane, and accept
     /// (--lines) a size the lane gave its reason for, at any risk tier
     Waive {

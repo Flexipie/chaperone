@@ -11,7 +11,6 @@ use crate::ledger::{Actor, Checked, Evidence, Kept, Ledger};
 /// The event's check, with the harness producer.
 pub const EVENT_CHECK: &str = "plan";
 
-/// The SQL condition on an event that is a lane's plan, `plan_check` before #650.
 pub(crate) const STORED: &str = "kind = 'check.finished'
     AND json_extract(payload_json, '$.check') IN ('plan', 'plan_check')";
 
@@ -82,12 +81,11 @@ pub fn cases(plan: &str) -> Vec<Case> {
         .collect()
 }
 
-/// The reason of a plan stored as a skipped `plan_check`, before #650.
 pub const NO_SESSION: &str = "no_session";
 
 /// `check run plan`: the
-/// plan written to `store` and one [`EVENT_CHECK`], its `plan_ref`, `estimate`
-/// and `cases`, which the review and `verify`'s cases read.
+/// plan written to `store` and one [`EVENT_CHECK`], which the review and
+/// `verify`'s cases read.
 pub fn keep(
     ledger: &Ledger,
     actor: &Actor,

@@ -1,6 +1,5 @@
-# With no `send_backs` limit a verify round stops a lane only for the change itself (#650): a plan case no
-# smoke showed and a size past `code_lines` are listed in the PR and on the merge page. Why the other
-# rules are there: lean7.toml and lean6.toml.
+# With no `send_backs` limit a verify round stops a lane only for the change itself (#650): a case no
+# smoke showed and a size past `code_lines` are listed, not sent back. The other rules: lean6.toml.
 
 schema = 2
 id = "lean8"
