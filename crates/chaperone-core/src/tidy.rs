@@ -1,5 +1,4 @@
-//! The comments and docs a change leaves behind. The harness cuts the comments itself (#649), or, on a
-//! pipeline with [`PASSES`], holds the lane until each item is fixed or kept with a reason (#521).
+//! The harness cuts the comments, or on a pipeline with [`PASSES`] holds the lane until each item is settled.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;
@@ -24,7 +23,6 @@ const DOCS: &str = "tidy_docs";
 /// What is added after the last pass is the owner's to read.
 pub const PASSES: &str = "tidy_passes";
 
-/// Whether the harness makes the cuts and no item holds the lane.
 pub fn applies(pipeline: &Pipeline) -> bool {
     !pipeline.limits.contains_key(PASSES)
 }
@@ -84,7 +82,6 @@ pub fn past(ledger: &Ledger, work: i64) -> Result<Past, LedgerError> {
     Ok(past)
 }
 
-/// The commit the harness made of the cuts of tidy event `p`.
 pub fn made(p: &Payload) -> Option<&str> {
     p.rest.get("commit").and_then(Value::as_str)
 }
@@ -449,8 +446,7 @@ pub fn read(dir: &Path, path: &str) -> Option<String> {
     inside.then(|| std::fs::read_to_string(at).ok()).flatten()
 }
 
-/// `text` without those of `cuts` that are whole comment lines, and the ones taken out. One
-/// whose removal changes the code, or could make a formatter join the lines around it, stays.
+/// A cut that could make a formatter join the lines around it is not made: its check would fail.
 pub fn uncommented(path: &str, text: &str, cuts: &[&Item]) -> (String, Vec<Item>) {
     let mut cuts = cuts.to_vec();
     cuts.sort_by_key(|i| std::cmp::Reverse(i.line));
@@ -487,7 +483,6 @@ pub fn uncommented(path: &str, text: &str, cuts: &[&Item]) -> (String, Vec<Item>
     (text, made)
 }
 
-/// The first review's section on what tidy listed and nobody settled, `dir` its checkout.
 pub fn doubts(ledger: &Ledger, work: i64, dir: &Path) -> Result<String, LedgerError> {
     let newest = past(ledger, work)?.newest.map(|n| n.payload);
     let Some(p) = newest.filter(|p| p.rest.contains_key("cut")) else {
@@ -516,7 +511,6 @@ pub fn doubts(ledger: &Ledger, work: i64, dir: &Path) -> Result<String, LedgerEr
     ))
 }
 
-/// The comments of the change no pass has ruled on.
 pub fn unread(facts: &Facts, past: &Past) -> Vec<Block> {
     let diff = review::without(&facts.diff, &facts.skipped);
     let given: BTreeSet<_> = past
@@ -530,7 +524,6 @@ pub fn unread(facts: &Facts, past: &Past) -> Vec<Block> {
     blocks
 }
 
-/// Commits the cuts given that hold: the commit and those it made. None left the lane as it was.
 pub type Apply<'a> = dyn Fn(&[Item]) -> Option<(String, Vec<Item>)> + 'a;
 
 pub struct Change<'a> {
@@ -540,7 +533,6 @@ pub struct Change<'a> {
     pub unread: Option<&'a str>,
     /// The lane's `Tidy-kept` trailers, newest first.
     pub kept: &'a [String],
-    /// None where the lane makes the cuts.
     pub apply: Option<&'a Apply<'a>>,
 }
 

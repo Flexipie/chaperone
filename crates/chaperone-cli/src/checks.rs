@@ -614,7 +614,6 @@ fn tidy_step(
     Ok((Some(row), stopped))
 }
 
-/// A step on the same commit, or on the one the harness made of it, replays its newest pass.
 fn run_tidy(
     ledger: &Ledger,
     db: &Path,
@@ -692,8 +691,7 @@ fn run_tidy(
     Ok(Some(recorded))
 }
 
-/// A smoke skip stands for its own commit only, so one that stands on `judged` is recorded on the
-/// harness's `commit` of comment cuts too.
+/// A smoke skip stands for its own commit only, so the harness's commit needs its own.
 fn keep_skip(
     ledger: &Ledger,
     work: i64,
@@ -722,10 +720,7 @@ fn keep_skip(
     Ok(())
 }
 
-/// Commits those of `cuts` that hold on top of `head`, in the lane's worktree: the commit and the
-/// cuts in it. None, with every file as it was, when none holds, a tracked file has an uncommitted
-/// change, the lane is handed off ready, `head` is a merge (one of the base alone counts as no
-/// round) or a git call fails.
+/// None on a merge: one of the base alone counts as no round, and a commit on top would make it one.
 fn commit_cuts(
     wt: &Path,
     item: &WorkItem,

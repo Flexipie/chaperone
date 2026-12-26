@@ -3346,7 +3346,6 @@ fn tidy_lane(runs: Value, lib: &str) -> Lane {
     lane
 }
 
-/// [`tidy_lane`] on lean6, which holds the lane until each item is settled.
 fn held_lane(runs: Value, lib: &str) -> Lane {
     let lane = tidy_lane(runs, lib);
     let db = rusqlite::Connection::open(&lane.db).unwrap();
@@ -3504,7 +3503,6 @@ fn a_tidy_session_with_no_answer_is_named_and_stops_nothing() {
     assert_eq!(said, (&json!("skipped"), &json!("no_answer")));
 }
 
-/// [`tidy_lane`] with a git identity of its own, which the harness commits under.
 fn cut_lane(runs: Value, lib: &str) -> Lane {
     let lane = tidy_lane(runs, lib);
     for (key, value) in [("user.name", "Lane"), ("user.email", "lane@t")] {

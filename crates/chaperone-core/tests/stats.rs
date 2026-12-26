@@ -862,7 +862,6 @@ fn base_merge_rounds() {
     assert_eq!(cohort["lanes_with_base_merge_round"], 1);
 }
 
-/// A lane's verify rounds are the commits with a tidy; a second pass on one adds none.
 #[test]
 fn verify_rounds_and_tokens_by_pipeline() {
     let (_dir, path, ledger) = common::ledger();

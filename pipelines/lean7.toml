@@ -1,10 +1,5 @@
-# lean7 (2026-12-26, #649) is lean6, whose reasons are in lean6.toml, but for tidy, which holds no
-# lane. A new id, as `stats` compares lanes by it; lean6 goes once no lane is on it. What differs:
-# - The harness commits tidy's comment cuts itself, before the review, so the review reads the
-#   result. No `tidy_passes` limit is what says so: the comments no pass has ruled on are read once
-#   on each commit, and none after the review.
-# - No `tidy_done` gate. What tidy says is false now, and a cut the harness cannot prove leaves the
-#   code as it was, go to the first review, which rules on them.
+# lean7 (#649) is lean6, whose reasons are in lean6.toml, but tidy holds no lane: with no `tidy_passes`
+# limit the harness commits the cuts before the review, which rules on what it cannot prove.
 
 schema = 2
 id = "lean7"
@@ -32,8 +27,6 @@ convex_tokens = 1_000_000
 convex_timeout = 1200
 explain_tokens = 300_000
 explain_timeout = 180
-
-# --- runners and checks ----------------------------------------------------
 
 [runners.lean]
 cli = "claude"
@@ -93,13 +86,10 @@ prompt = "review_lean.lean6.md"
 runner = "lean"
 prompt = "recheck_lean.lean4.md"
 
-# Beside review_lean, only when the change touches the repo's Convex functions or a client's use of
-# them (#522).
+# Only when the change touches the repo's Convex functions or a client's use of them (#522).
 [checks.review_convex]
 runner = "convex"
 prompt = "review_convex.md"
-
-# --- gates -------------------------------------------------------------------
 
 # The engine found this document by the lane's id, so the id is the stamp.
 [[gate]]
@@ -161,8 +151,7 @@ id = "smoke_claimed"
 fn = "eq"
 args = { field = "smoke.claimed", value = true }
 
-# The lane's claim stands in only when the harness ran no smoke on the commit: a harness
-# smoke that failed is not outvoted by a claim.
+# A harness smoke that failed is not outvoted by a claim.
 [[gate]]
 id = "smoke_claim_only"
 fn = "all"
@@ -254,12 +243,7 @@ id = "done_verdict"
 fn = "any"
 args = { of = ["no_code_change", "verdict_yes_on_head", "pr_merged"] }
 
-# --- the gated handoff -------------------------------------------------------
-
-# A handoff with ready: true enters ready; a handoff to done, or `work update --status
-# done`, enters done. Any phase. An investigation or no_pr lane has no ready row, so it is
-# denied. The first gate that does not hold is the denial. A verdict on the head is always
-# needed, a `no` once the review is spent.
+# `work update --status done` enters done too. The first gate that does not hold is the denial.
 [[transition]]
 id = "handoff"
 routes = ["code_pr", "direct"]

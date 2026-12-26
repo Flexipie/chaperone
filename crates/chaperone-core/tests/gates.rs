@@ -289,7 +289,6 @@ fn a_daisy_doc_finding_is_not_put_off_on_lean6() {
     assert_eq!(open(), Fact::Int(0));
 }
 
-/// No tidy item, and no tidy at all, holds a lean7 lane; lean6 still needs its items settled.
 #[test]
 fn tidy_holds_lean6_only() {
     for (id, held) in [("lean6", true), ("lean7", false)] {

@@ -228,7 +228,6 @@ struct Lane {
     after_review_lines: Option<i64>,
     /// Rechecks of a merge of the base, which no cap counts.
     base_merge_rounds: i64,
-    /// The commits `verify` ran on: its first step records a `tidy` on each (#483).
     verified: BTreeSet<String>,
     /// Handoffs in log order: `at` and whether it is a real one (its
     /// `next_action` does not start with `reviewing`).
@@ -367,8 +366,6 @@ fn spent_json(
         "by_cli": by(clis)})
 }
 
-/// Per pipeline id, its lanes and the medians a pipeline is compared by: a lane's verify rounds and
-/// its tokens, over the lanes that recorded each.
 fn by_pipeline(lanes: &[Lane]) -> Value {
     let mut by: BTreeMap<&str, Vec<&Lane>> = BTreeMap::new();
     for l in lanes {
@@ -419,7 +416,7 @@ impl Lane {
         self.reviews.iter().any(|r| r.over_cap)
     }
 
-    /// None before the pipelines with a tidy step, whose rounds nothing recorded.
+    /// None is not zero rounds: older pipelines recorded no tidy.
     fn verify_rounds(&self) -> Option<usize> {
         Some(self.verified.len()).filter(|n| *n > 0)
     }
