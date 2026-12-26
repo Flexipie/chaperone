@@ -47,6 +47,12 @@ struct Account {
     team_user: Option<String>,
 }
 
+impl Account {
+    fn is_own_claude(&self) -> bool {
+        self.tool == Tool::Claude && self.team_user.is_none()
+    }
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Remote {
@@ -82,7 +88,7 @@ pub fn run(
     ledger: &Ledger,
     db: &Path,
     as_json: bool,
-    max_age: u32,
+    max_age: Option<u32>,
     local: bool,
 ) -> Result<Outcome, CliError> {
     let mut config = config(&db.with_file_name("plans.toml"))?;
@@ -91,12 +97,36 @@ pub fn run(
         false => Vec::new(),
     };
     let kept = db.with_file_name("plans-last.json");
-    let last: Vec<Value> = std::fs::read(&kept)
+    let mut last: Vec<Value> = std::fs::read(&kept)
         .ok()
         .and_then(|b| serde_json::from_slice(&b).ok())
         .unwrap_or_default();
     let clock = Clock::new(ledger.now()?)?;
-    let recent = |r: &&Value| max_age > 0 && clock.age(r).is_some_and(|a| a <= max_age.into());
+    for a in config.account.iter().filter(|a| a.is_own_claude()) {
+        let home = db.parent().unwrap_or(Path::new(""));
+        let Some((at, windows)) = room::last(home, &login_id(a.config_dir.clone())) else {
+            continue;
+        };
+        let mut shared = row(&config.machine, Some("claude"), Some(&a.name));
+        shared["windows"] = json!(windows);
+        shared["read_at"] = json!(clock.epoch(at));
+        let same = |r: &Value| {
+            ["machine", "tool", "name"]
+                .iter()
+                .all(|k| r[k] == shared[k])
+        };
+        let older = |r: &Value| {
+            clock
+                .age(r)
+                .is_none_or(|age| Some(age) > clock.age(&shared))
+        };
+        if last.iter().filter(|r| same(r)).all(older) {
+            last.retain(|r| !same(r));
+            last.push(shared);
+        }
+    }
+    let max = max_age.unwrap_or(0);
+    let recent = |r: &&Value| max > 0 && clock.age(r).is_some_and(|a| a <= max.into());
     let earlier = |tool: &str, name: &str| {
         let same = |r: &&Value| {
             r["machine"] == config.machine.as_str() && r["tool"] == tool && r["name"] == name
@@ -109,7 +139,9 @@ pub fn run(
     };
 
     let (readings, remotes) = std::thread::scope(|s| {
-        let is_due = |a: &&Account| earlier(a.tool.names()[0], &a.name).filter(recent).is_none();
+        let is_due = |a: &&Account| {
+            max_age.is_some() && earlier(a.tool.names()[0], &a.name).filter(recent).is_none()
+        };
         let team = (config.account.iter().filter(is_due))
             .any(|a| a.team_user.is_some())
             .then(|| s.spawn(|| team(&config.team_command)));
@@ -117,7 +149,10 @@ pub fn run(
             .map(|a| (is_due(&a) && a.team_user.is_none()).then(|| s.spawn(|| own(a, &clock.now))))
             .collect();
         let remotes: Vec<_> = (config.remote.iter())
-            .map(|r| (!of(r).iter().any(|r| recent(&r))).then(|| s.spawn(|| remote(r))))
+            .map(|r| {
+                let due = max_age.is_some() && !of(r).iter().any(|r| recent(&r));
+                due.then(|| s.spawn(|| remote(r)))
+            })
             .collect();
         let team = team.map(|t| joined(t.join()));
         let readings: Vec<Option<Reading>> = (config.account.iter().zip(own))
@@ -156,10 +191,13 @@ pub fn run(
             }
             (other, old) => {
                 if let Some(old) = old {
-                    row["windows"] = old["windows"].clone();
-                    row["read_at"] = old["read_at"].clone();
+                    for kept in ["windows", "read_at", "error"] {
+                        row[kept] = old[kept].clone();
+                    }
                 }
-                row["error"] = json!(other.and_then(Result::err));
+                if let Some(Err(why)) = other {
+                    row["error"] = json!(why);
+                }
             }
         }
         rows.push(row);
@@ -182,23 +220,25 @@ pub fn run(
     for (r, answer) in config.remote.iter().zip(remotes) {
         match answer {
             Some(Ok(answer)) => rows.extend(answer),
-            None => rows.extend(of(r)),
-            Some(Err(error)) => {
+            unread => {
                 let mut old = of(r);
                 if old.is_empty() {
                     old.push(row(&r.machine, None, None));
                 }
-                for row in &mut old {
-                    row["error"] = json!(error);
+                if let Some(Err(error)) = unread {
+                    for row in &mut old {
+                        row["error"] = json!(error);
+                    }
                 }
                 rows.extend(old);
             }
         }
     }
     let unasked: Vec<Value> = unasked.iter().flat_map(of).collect();
-    let read = rows.iter().filter(|r| !r["tool"].is_null());
-    let known: Vec<&Value> = read.chain(&unasked).collect();
-    if let Err(e) = keep(&kept, &json!(known)) {
+    let known: Vec<&Value> = rows.iter().chain(&unasked).collect();
+    if max_age.is_some()
+        && let Err(e) = keep(&kept, &json!(known))
+    {
         eprintln!("chaperone: {} not written: {e}", kept.display());
     }
     for row in &mut rows {
@@ -241,6 +281,12 @@ pub fn claude_left(db: &Path) -> Result<f64, CliError> {
     Ok(limit.map_or(CLAUDE_LEFT, |l| 100.0 - l))
 }
 
+fn login_id(config_dir: Option<PathBuf>) -> String {
+    let dir = config_dir.or_else(|| Some(dirs::home_dir()?.join(".claude")));
+    let dir = dir.unwrap_or_default();
+    dir.canonicalize().unwrap_or(dir).display().to_string()
+}
+
 /// The caller's login variables do not reach the pane.
 fn pane_login(
     db: &Path,
@@ -255,10 +301,8 @@ fn pane_login(
         .clone()
         .map(|d| ("CLAUDE_CONFIG_DIR".into(), d.into()));
     let mut agent = Agent::new("claude".into(), env.chain(set));
-    let dir = config_dir.or_else(|| Some(dirs::home_dir()?.join(".claude")));
-    let dir = dir.unwrap_or_default();
     agent.login = Some(Login {
-        id: dir.canonicalize().unwrap_or(dir).display().to_string(),
+        id: login_id(config_dir),
         name,
         home: db.parent().unwrap_or(Path::new("")).into(),
         left: claude_left(db)?,
@@ -276,8 +320,7 @@ pub fn no_orchestrator(db: &Path) -> Result<Option<String>, CliError> {
 /// account it must use.
 pub fn lane_account(db: &Path, read: bool) -> Result<Result<Option<String>, String>, CliError> {
     let accounts = listed(db)?.map_or(Vec::new(), |c| c.account);
-    let own = |a: &Account| a.tool == Tool::Claude && a.team_user.is_none();
-    let mut logins: Vec<_> = (accounts.into_iter().filter(own))
+    let mut logins: Vec<_> = (accounts.into_iter().filter(Account::is_own_claude))
         .map(|a| (Some(a.name), a.config_dir))
         .collect();
     if logins.is_empty() {

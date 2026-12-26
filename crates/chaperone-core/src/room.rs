@@ -146,8 +146,7 @@ impl Agent {
     pub fn no_room(&self, left: f64, model: Option<&str>) -> Option<Full> {
         let login = self.login.as_ref()?;
         let dir = login.home.join(DIR);
-        let id = format!("{:x}", Sha256::digest(&login.id));
-        let path = dir.join(format!("{}.json", &id[..16]));
+        let path = kept_at(&login.home, &login.id);
         let left = left.max(login.left);
         if !login.read {
             return Kept::load(&path).last_full(left, model);
@@ -168,6 +167,18 @@ impl Agent {
         }
         kept.full(left, model)
     }
+}
+
+fn kept_at(home: &Path, login: &str) -> PathBuf {
+    let id = format!("{:x}", Sha256::digest(login));
+    home.join(DIR).join(format!("{}.json", &id[..16]))
+}
+
+/// The last good reading kept of the login with this [`Login::id`], and when
+/// it was read in Unix seconds.
+pub fn last(home: &Path, login: &str) -> Option<(i64, Vec<Window>)> {
+    let last = Kept::load(&kept_at(home, login)).readings.pop()?;
+    Some((last.at, last.windows))
 }
 
 fn save(path: &Path, kept: &Kept) -> io::Result<()> {

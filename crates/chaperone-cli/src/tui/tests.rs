@@ -12,7 +12,7 @@ use ratatui::crossterm::event::{
 use ratatui::style::{Color, Modifier};
 use serde_json::{Value, json};
 
-use super::app::{Act, App, Dialog, Step, Tab};
+use super::app::{Act, App, Dialog, PANES, Pane, Step, Tab};
 use super::data::{Binary, Job, Read, Snapshot, says, snapshot, tell_orchestrator};
 use super::view;
 use crate::cli::ActorArgs;
@@ -2142,29 +2142,268 @@ fn a_working_lane_moves_on_home_too() {
     assert!(!home(vec![], vec![lane(1, "t", "idle")]).moves());
 }
 
+fn full_home() -> App {
+    let repo = json!({"group": "repo", "state": "looked after", "level": "watch", "repo": "o/r"});
+    let inbox = vec![question(1, "which?"), ready(2), repo];
+    let mut data = rows(inbox, vec![lane(1, "one", "idle"), lane(2, "two", "idle")]);
+    for row in &mut data.lanes {
+        row["pane"] = json!("p1");
+    }
+    data.queue = vec![queued("o/r#7", None), queued("o/r#8", None)];
+    data.merged = vec![lane(3, "three", "idle")];
+    let mut app = App::default();
+    app.load(Ok(data));
+    app.found(Read::KeptPlans, Ok(vec![account(41.0)]));
+    app
+}
+
+fn go_to(app: &mut App, pane: Pane) {
+    press(app, KeyCode::Home);
+    while app.selected_row().unwrap().0 != pane {
+        press(app, KeyCode::Down);
+    }
+}
+
 #[test]
-fn a_key_that_needs_a_row_says_on_home_where_it_works() {
-    let mut app = home(vec![question(1, "q"), ready(1)], vec![lane(1, "t", "idle")]);
-    for key in ['a', 'm', 'g', 'p', 'l'] {
-        app.toast = None;
-        assert_eq!(press(&mut app, KeyCode::Char(key)), None);
-        assert!(app.dialog.is_none());
-        let shown = screen(&mut app, 80, 24).join("");
-        assert!(
-            shown.contains("That key works on a page: 1 Inbox"),
-            "{shown}"
-        );
+fn the_arrows_walk_every_panel_of_home_an_empty_one_too() {
+    for (mut app, rows) in [(home(vec![], vec![]), 6), (full_home(), 10)] {
+        let mut seen = vec![];
+        for _ in 0..rows {
+            let shown = screen(&mut app, 80, 40);
+            assert!(shown.iter().any(|l| l.starts_with('▌')), "{shown:#?}");
+            seen.push(app.selected_row().unwrap().0);
+            press(&mut app, KeyCode::Down);
+        }
+        assert_eq!(app.selected(), rows - 1, "it stops at the last row");
+        seen.dedup();
+        assert_eq!(seen, PANES);
+        for _ in 0..rows {
+            press(&mut app, KeyCode::Up);
+        }
+        assert_eq!(app.selected(), 0);
     }
-    app.toast = None;
-    for key in [
-        KeyCode::Char('/'),
-        KeyCode::Down,
-        KeyCode::Enter,
-        KeyCode::Esc,
+}
+
+#[test]
+fn enter_on_home_opens_the_lane_over_it_or_the_page_that_has_the_row() {
+    for (pane, work) in [(Pane::Needs, 1), (Pane::Lanes, 1), (Pane::Merged, 3)] {
+        let mut app = full_home();
+        go_to(&mut app, pane);
+        press(&mut app, KeyCode::Enter);
+        assert_eq!(app.page, Some((String::new(), work)), "{pane:?}");
+        press(&mut app, KeyCode::Esc);
+        assert_eq!((app.tab, app.page.is_none()), (Tab::Home, true));
+        assert_eq!(app.selected_row().unwrap().0, pane);
+    }
+    for (pane, down, tab, at) in [
+        (Pane::Queue, 1, Tab::Queue, 1),
+        (Pane::Accounts, 0, Tab::Usage, 0),
+        (Pane::Machines, 0, Tab::Queue, 0),
+        (Pane::Machines, 1, Tab::Inbox, 2),
     ] {
-        press(&mut app, key);
+        let mut app = full_home();
+        go_to(&mut app, pane);
+        (0..down).for_each(|_| drop(press(&mut app, KeyCode::Down)));
+        press(&mut app, KeyCode::Enter);
+        assert_eq!((app.tab, app.selected()), (tab, at), "{pane:?}");
     }
-    assert!(app.toast.is_none() && !app.filtered());
+    let mut none = home(vec![], vec![]);
+    go_to(&mut none, Pane::Merged);
+    press(&mut none, KeyCode::Enter);
+    assert!(none.tab == Tab::Home && matches!(none.toast, Some((Err(_), _))));
+}
+
+#[test]
+fn a_row_on_home_is_acted_on_there() {
+    for pane in [Pane::Needs, Pane::Lanes] {
+        let mut app = full_home();
+        go_to(&mut app, pane);
+        assert_eq!(press(&mut app, KeyCode::Char('m')), None);
+        assert!(app.dialog.is_none(), "lane 1 is not ready");
+        press(&mut app, KeyCode::Char('a'));
+        type_text(&mut app, "blue");
+        let job = press(&mut app, KeyCode::Enter);
+        assert!(matches!(job, Some(Job::Answer { id: 10, .. })), "{job:?}");
+        app.done(false, Ok("Answered".into()));
+        let job = press(&mut app, KeyCode::Char('g'));
+        assert!(matches!(job, Some(Job::Jump { .. })), "{job:?}");
+        press(&mut app, KeyCode::Down);
+        press(&mut app, KeyCode::Char('m'));
+        let job = press(&mut app, KeyCode::Char('y'));
+        assert!(matches!(job, Some(Job::Merge { work: 2, .. })), "{job:?}");
+        assert_eq!(app.tab, Tab::Home);
+    }
+    let mut app = full_home();
+    press(&mut app, KeyCode::Char('n'));
+    assert!(matches!(app.dialog, Some(Dialog::New(_))) && app.tab == Tab::Home);
+    press(&mut app, KeyCode::Esc);
+    for key in ['p', 'l', 's'] {
+        assert_eq!(press(&mut app, KeyCode::Char(key)), None);
+        let shown = screen(&mut app, 80, 24).join("");
+        assert!(shown.contains("works on the Queue page: 3"), "{shown}");
+    }
+}
+
+#[test]
+fn a_queue_item_on_home_moves_only_among_the_items() {
+    let mut app = full_home();
+    go_to(&mut app, Pane::Queue);
+    assert_eq!(press(&mut app, KeyCode::Char('K')), None, "a lane is above");
+    let first = |app: &App| app.pane(Pane::Queue)[0]["key"].clone();
+    assert_eq!(first(&app), "o/r#7");
+    let job = press(&mut app, KeyCode::Char('J'));
+    assert!(matches!(job, Some(Job::Move { before: None, .. })));
+    assert_eq!(first(&app), "o/r#8");
+    let selected = app.selected_row().unwrap().1;
+    assert_eq!(selected["key"], "o/r#7", "the item stays selected");
+    assert_eq!(press(&mut app, KeyCode::Char('J')), None);
+    press(&mut app, KeyCode::Char('x'));
+    assert!(matches!(&app.dialog, Some(Dialog::Remove { key, .. }) if key == "o/r#7"));
+}
+
+#[test]
+fn a_refresh_keeps_the_row_selected_in_its_own_panel_of_home() {
+    let lanes = || vec![lane(1, "one", "idle"), lane(2, "two", "idle")];
+    let mut app = home(vec![ready(2)], lanes());
+    go_to(&mut app, Pane::Lanes);
+    press(&mut app, KeyCode::Down);
+    let at = |app: &App| {
+        let (pane, row) = app.selected_row().unwrap();
+        (pane, row["work_id"].as_i64())
+    };
+    assert_eq!(at(&app), (Pane::Lanes, Some(2)));
+    app.load(Ok(rows(vec![question(1, "q"), ready(2)], lanes())));
+    assert_eq!(at(&app), (Pane::Lanes, Some(2)));
+    app.load(Ok(rows(vec![question(1, "q")], lanes()[..1].to_vec())));
+    assert_eq!(at(&app), (Pane::Lanes, Some(1)), "its place in its panel");
+    app.load(Ok(rows(vec![], vec![])));
+    assert_eq!(at(&app), (Pane::Lanes, None));
+    go_to(&mut app, Pane::Machines);
+    app.found(Read::KeptPlans, Ok(vec![account(1.0), account(2.0)]));
+    assert_eq!(app.selected_row().unwrap().0, Pane::Machines);
+}
+
+#[test]
+fn the_selected_row_of_a_long_panel_is_on_the_screen_and_a_second_click_opens_it() {
+    let lanes = (1..=200).map(|n| lane(n, &format!("name{n}."), "idle"));
+    let mut app = home(vec![question(1, "which?")], lanes.collect());
+    for (width, height) in [(80, 24), (170, 24)] {
+        go_to(&mut app, Pane::Lanes);
+        for n in 1..=200 {
+            let shown = screen(&mut app, width, height);
+            let at = shown.iter().position(|l| l.contains(&format!("name{n}.")));
+            let at = at.unwrap_or_else(|| panic!("{n}: {shown:#?}"));
+            assert!(shown[at].starts_with('▌'), "{shown:#?}");
+            assert!(shown[at + 1].contains("↵ open"), "{shown:#?}");
+            let listed = shown.iter().filter(|l| l.contains("name")).count();
+            let more = format!("{} more, 2 opens", 200 - listed);
+            assert!(shown.join("").contains(&more), "{more}: {shown:#?}");
+            press(&mut app, KeyCode::Down);
+        }
+        press(&mut app, KeyCode::Up);
+        press(&mut app, KeyCode::Up);
+        let shown = screen(&mut app, width, height);
+        let row = shown.iter().position(|l| l.contains("name197.")).unwrap();
+        for _ in 0..2 {
+            assert!(app.page.is_none());
+            app.on(Event::Mouse(MouseEvent {
+                kind: MouseEventKind::Down(MouseButton::Left),
+                column: 5,
+                row: row as u16,
+                modifiers: KeyModifiers::NONE,
+            }));
+            screen(&mut app, width, height);
+        }
+        assert_eq!(app.page.take().map(|p| p.1), Some(197));
+    }
+}
+
+#[test]
+fn home_says_what_is_left_on_each_account_and_never_a_guess() {
+    let with = |name: &str, change: &dyn Fn(&mut Value)| {
+        let mut row = account(41.0);
+        row["name"] = json!(name);
+        change(&mut row);
+        row
+    };
+    let mut app = full_home();
+    app.found(
+        Read::KeptPlans,
+        Ok(vec![
+            with("two", &|r| {
+                let five =
+                    json!({"name": "5 h", "left_percent": 8, "resets_at": "2999-01-01T00:00:00Z"});
+                r["windows"].as_array_mut().unwrap().push(five);
+            }),
+            with("past", &|r| {
+                r["windows"][0]["resets_at"] = json!("2026-01-01T00:00:00Z")
+            }),
+            with("failed", &|r| r["error"] = json!("no route")),
+            with("never", &|r| {
+                (r["windows"], r["read_at"]) = (json!([]), Value::Null)
+            }),
+        ]),
+    );
+    let shown = screen(&mut app, 120, 50);
+    let line = |name: &str| shown.iter().find(|l| l.contains(name)).unwrap();
+    let two = line("claude two");
+    assert!(two.contains("! claude two"), "{two}");
+    assert!(two.contains("week 41% left, 5 h 8% left"), "{two}");
+    assert!(two.contains("resets in"), "{two}");
+    assert!(line("claude past").contains("week has reset since"));
+    let failed = line("claude failed");
+    assert!(
+        failed.contains("41% left. Not read again: no route"),
+        "{failed}"
+    );
+    assert!(line("claude never").contains("not read yet: 4 reads it"));
+}
+
+#[test]
+fn home_reads_accounts_without_asking_and_says_how_to_list_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("ledger.db");
+    let mut app = home(vec![], vec![]);
+    assert!(
+        screen(&mut app, 80, 40)
+            .join("")
+            .contains("Reading the accounts")
+    );
+    assert_eq!(app.wants(), [Read::KeptPlans]);
+    let machines = Machines::load(&db).unwrap();
+    app.found(Read::KeptPlans, Read::KeptPlans.run(&db, &machines));
+    assert_eq!(app.wants(), [], "not again at once");
+    let shown = screen(&mut app, 170, 40).join("");
+    assert!(
+        shown.contains("No account is listed. Write them in"),
+        "{shown}"
+    );
+
+    Ledger::open_and_migrate(&db).unwrap();
+    let asked = dir.path().join("asked");
+    let list = format!(
+        "machine = 'mac'\n[[account]]\ntool = 'claude'\nname = 'work'\nconfig_dir = '/nowhere'\n\
+         [[remote]]\nmachine = 'server'\ncommand = ['sh', '-c', 'touch {}; echo no route >&2; exit 1']\n",
+        asked.display()
+    );
+    std::fs::write(dir.path().join("plans.toml"), list).unwrap();
+    let read = Read::KeptPlans.run(&db, &machines).unwrap();
+    assert!(read.len() == 2 && read.iter().all(|r| r["error"].is_null()));
+    assert!(!asked.exists() && !dir.path().join("plans-last.json").exists());
+    let line = |app: &mut App| {
+        let shown = screen(app, 120, 40);
+        let row = shown.iter().find(|l| l.contains(" server "));
+        row.unwrap_or_else(|| panic!("{shown:#?}")).clone()
+    };
+    app.found(Read::KeptPlans, Ok(read));
+    assert!(line(&mut app).contains("not read yet: 4 reads it"));
+    Read::Plans(300).run(&db, &machines).unwrap();
+    assert!(asked.exists());
+    app.found(Read::KeptPlans, Read::KeptPlans.run(&db, &machines));
+    assert!(line(&mut app).contains("! server"), "{}", line(&mut app));
+    assert!(line(&mut app).contains("no route"), "{}", line(&mut app));
+    app.tab = Tab::Usage;
+    assert_eq!(app.wants(), [Read::Plans(300)], "Usage asks the tools");
 }
 
 #[test]
@@ -2172,8 +2411,12 @@ fn home_fits_a_tiny_screen_and_prints_no_control_character() {
     let bad = "a\u{1b}[31m\nb".to_string() + &" long".repeat(30);
     let mut app = home(vec![question(1, &bad)], vec![lane(1, &bad, "working")]);
     for (width, height) in [(1, 1), (20, 5), (80, 3), (80, 24), (170, 9)] {
-        let shown = screen(&mut app, width, height).join("");
-        assert!(!shown.contains(char::is_control), "{shown}");
+        for _ in 0..6 {
+            let shown = screen(&mut app, width, height).join("");
+            assert!(!shown.contains(char::is_control), "{shown}");
+            press(&mut app, KeyCode::Down);
+        }
+        press(&mut app, KeyCode::Home);
     }
 }
 
@@ -2182,6 +2425,7 @@ fn home_asks_github_once_for_titles_and_no_other_machine() {
     let dir = tempfile::tempdir().unwrap();
     let mut app = two_machines(dir.path());
     app.tab = Tab::Home;
+    app.found(Read::KeptPlans, Ok(vec![]));
     assert_eq!(app.wants(), [Read::Issues("o/r".into())]);
     app.found(
         Read::Issues("o/r".into()),
@@ -2215,6 +2459,7 @@ fn home_asks_again_only_for_an_issue_queued_since_the_last_read() {
     let ledger = Ledger::open_and_migrate(&dir.path().join("ledger.db")).unwrap();
     let mut app = queue(vec![queued("o/r#7", None)], 1);
     app.tab = Tab::Home;
+    app.found(Read::KeptPlans, Ok(vec![]));
     app.issues_read.insert("o/r".into(), ago(100));
     assert_eq!(app.wants(), [], "no title, but it was there at the read");
     let mut new = queued("o/r#8", None);

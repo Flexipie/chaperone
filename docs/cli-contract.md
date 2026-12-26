@@ -38,8 +38,9 @@ that also unsets those variables.
 `plans`, and calls the writes of `answer`, `merge`, `approve` and `queue add`, `move`, `remove`, `pause`,
 `resume`, `limit` and `level` (#494), as the owner unless `DAISY_AGENT` or `DAISY_SESSION` names someone (Owner by default, above),
 but `approve` is refused with either or a session marker set, and `merge` in a marked session is as under `merge`, below;
-`DAISY_CLI_READONLY=1` refuses them all. `plans` is asked only while Usage is open: the last
-readings first, then any older than 5 minutes. `n` lists the repos of `gh api user/repos` beside
+`DAISY_CLI_READONLY=1` refuses them all. `plans` asks the tools only while Usage is open: the last
+readings first, then any older than 5 minutes. Home shows the last readings with their age, read again each minute, and asks
+no tool and no machine for them (#594). `n` lists the repos of `gh api user/repos` beside
 those the ledger knows, once per machine `[repos]` lets each run on, and the open issues of one as
 `issues` reads them, on this machine whichever one they are sent to. A line of text typed there is
 `draft`'s; for a repo on another machine it is that machine's `draft`, run there (#511).
@@ -48,9 +49,11 @@ when the lane has no agent. While it is open it also runs `work sweep-merged` in
 own (agent `ui`, session `sweep`; not with `DAISY_CLI_READONLY=1`), when one is due: `queue run` and
 every open UI share one time, kept in `<ledger>.sweep`, so none starts within 5 minutes of the last (#506).
 A sweep that fails shows nothing and the next one tries again.
-It opens on Home (`0`; #593), which is to read only: what needs the owner, the open lanes with their step, the queue in its
-order, the lanes merged since midnight by this machine's clock (by the PR each has now), and a line per machine and per repo's
-orchestrator. From 140 columns on these are in two columns, below that under each other. Each gets a line per row first, then
+It opens on Home (`0`; #593): what needs the owner, the open lanes with their step, the queue in its
+order, what is left on each account, the lanes merged since midnight by this machine's clock (by the PR each has now), and a
+line per machine and per repo's orchestrator. Up and down go through the rows of all panels, an empty panel being one row
+(#594). A row's keys work there as on its own page; `p`, `l` and `s` work only on Queue. `enter` opens a lane's page
+over Home, and for any other row the page that has it. From 140 columns on these are in two columns, below that under each other. Each gets a line per row first, then
 the room left for text that wraps, and says how many rows are left out. Home reads what `inbox`, `lanes` and `queue list` read,
 other machines' by their last reading, and asks GitHub for the titles of a queued repo's issues once, and again after a failed read or for an issue queued since.
 The line under the selected row says what it can do and with which key, and the bar at the bottom shows the keys that work
@@ -812,7 +815,7 @@ command = ["ssh", "-o", "BatchMode=yes", "server", "chaperone", "plans", "--json
 
 Each account is read from what its tool prints, all at once, never from a credential file: `claude -p /usage`, Codex's `app-server` (`account/rateLimits/read`), `agy usage --json` for Google. The Cursor CLI prints no limits, so a Cursor account is known only through `team_command`: a JSON list of `{user, tool, left}` (`gemini` for Google), `left` being `{Ok: [{name, percent, resets, one_model}]}` with `percent` what is left and `resets` like `Dec 29, 3pm` in this machine's time zone, `{Err}`, or null for no reading. A tool has 30 s, a remote 45 s. `--local` leaves the remotes out, and is added to every remote's `command`, so two machines may name each other.
 
-A row is `{machine, tool, name, shared, windows, read_at, age_secs, error, lane_tokens}`. `windows` is one `{name, left_percent, resets_at, one_model}` per limit: `name` is `5 h`, `week`, `month` or the tool's own, `resets_at` is null when the tool names no time, and `one_model` marks a limit on one model only. A failed read never fails the command: `error` says why, and `windows` and `read_at` stay those of the last good reading, kept in `plans-last.json` beside the ledger (empty and null when there is none), so a stale row is one with an `error`, an old `age_secs`, or a `resets_at` in the past. An unreachable remote shows its last rows that way, or one row with a null `tool` and `name`. `--max-age` takes an account's last reading, and a remote's last rows, when at most that old, without calling the tool. `lane_tokens` is `{days, uncached_input, cache_write, cache_read, output}`, the usage the row's own machine's ledger got in the last 7 days, null when none: Claude's per account as `stats` counts `by_account`, another CLI's on that machine's only account of it. Tokens that fit no listed account are a row with a null `name`. No dollar figure.
+A row is `{machine, tool, name, shared, windows, read_at, age_secs, error, lane_tokens}`. `windows` is one `{name, left_percent, resets_at, one_model}` per limit: `name` is `5 h`, `week`, `month` or the tool's own, `resets_at` is null when the tool names no time, and `one_model` marks a limit on one model only. A failed read never fails the command: `error` says why, and `windows` and `read_at` stay those of the last good reading, kept in `plans-last.json` beside the ledger (empty and null when there is none), so a stale row is one with an `error`, an old `age_secs`, or a `resets_at` in the past. An unreachable remote shows its last rows that way, or one row with a null `tool` and `name`. `--max-age` takes an account's last reading, and a remote's last rows, when at most that old, without calling the tool, with the `error` of a read that failed since. A Claude account's last reading is the one a lane made (Room, below) when that is newer. `lane_tokens` is `{days, uncached_input, cache_write, cache_read, output}`, the usage the row's own machine's ledger got in the last 7 days, null when none: Claude's per account as `stats` counts `by_account`, another CLI's on that machine's only account of it. Tokens that fit no listed account are a row with a null `name`. No dollar figure.
 
 **Room.** Nothing chaperone starts runs on a Claude login that is full (#587), as Claude Code would go on there on paid credits. A login is a config directory, or the program an entry of `CHAPERONE_CLAUDE_ACCOUNTS` names, whatever account name it is given. It is full with a window of `/usage` at `claude_limit` percent used, 98 without it or without a `plans.toml`. A window `/usage` does not name does not apply, and the week of one model counts for a session of that model, or of one not known (a lane, an orchestrator). A read that fails counts as full while the last good reading is past 90%; a login never read has room. Reading costs no model call.
 

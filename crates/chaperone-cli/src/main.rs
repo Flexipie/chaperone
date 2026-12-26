@@ -159,7 +159,7 @@ fn run(cli: Cli, text: bool, meta: &mut Meta) -> Result<Outcome, CliError> {
             json,
             max_age,
             local,
-        } => plans::run(&Ledger::open(&path)?, &path, json, max_age, local),
+        } => plans::run(&Ledger::open(&path)?, &path, json, Some(max_age), local),
         Cmd::Verify { work, smoke, actor } => {
             checks::verify(&Ledger::open(&path)?, &path, work, smoke, &actor.resolve())
         }

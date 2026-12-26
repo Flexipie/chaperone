@@ -32,6 +32,26 @@ pub const TABS: [Tab; 5] = [Tab::Home, Tab::Inbox, Tab::Lanes, Tab::Queue, Tab::
 const REREAD_PLANS: Duration = Duration::from_secs(300);
 const REREAD_STATES: Duration = Duration::from_secs(30);
 const REREAD_ISSUES: Duration = Duration::from_secs(60);
+const REREAD_KEPT_PLANS: Duration = Duration::from_secs(60);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Pane {
+    Needs,
+    Lanes,
+    Queue,
+    Accounts,
+    Merged,
+    Machines,
+}
+
+pub const PANES: [Pane; 6] = [
+    Pane::Needs,
+    Pane::Lanes,
+    Pane::Queue,
+    Pane::Accounts,
+    Pane::Merged,
+    Pane::Machines,
+];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Act {
@@ -391,6 +411,8 @@ pub struct App {
     pub plans: Option<Vec<Value>>,
     pub plans_error: Option<String>,
     plans_read: Option<Instant>,
+    kept_plans_read: Option<Instant>,
+    machine_rows: Vec<Value>,
     asked: HashSet<Read>,
 }
 
@@ -401,8 +423,10 @@ pub fn lane_id(row: &Value) -> Option<LaneId<'_>> {
     Some((str(row, "machine"), row["work_id"].as_i64()?))
 }
 
-fn identity(row: &Value) -> ([Value; 5], bool) {
-    let fields = ["machine", "work_id", "id", "repo", "key"];
+type Identity = ([Value; 7], bool);
+
+fn identity(row: &Value) -> Identity {
+    let fields = ["machine", "work_id", "id", "repo", "key", "tool", "name"];
     (fields.map(|f| row[f].clone()), row["group"] == "repo")
 }
 
@@ -448,11 +472,85 @@ impl App {
     }
 
     pub fn rows(&self, tab: Tab) -> Vec<&Value> {
-        self.matching(self.all(tab))
+        match tab {
+            Tab::Home => self.placed(tab).into_iter().map(|(_, row)| row).collect(),
+            _ => self.matching(self.all(tab)),
+        }
     }
 
-    pub fn merged(&self) -> Vec<&Value> {
-        self.matching(self.data.as_ref().map_or(&[], |d| &d.merged))
+    pub fn pane(&self, pane: Pane) -> Vec<&Value> {
+        let inbox = || self.rows(Tab::Inbox).into_iter();
+        match pane {
+            Pane::Needs => inbox().filter(|r| needs_owner(r)).collect(),
+            Pane::Lanes => self.rows(Tab::Lanes),
+            Pane::Queue => self.rows(Tab::Queue),
+            Pane::Accounts if self.plans_error.is_some() => Vec::new(),
+            Pane::Accounts => self.plans.iter().flatten().collect(),
+            Pane::Merged => self.matching(self.data.as_ref().map_or(&[], |d| &d.merged)),
+            Pane::Machines => {
+                let repos = inbox().filter(|r| r["group"] == "repo");
+                self.machine_rows.iter().chain(repos).collect()
+            }
+        }
+    }
+
+    /// An empty panel gets a null row, so that it can be selected.
+    fn placed(&self, tab: Tab) -> Vec<(Pane, &Value)> {
+        let of = |pane, rows: Vec<_>| rows.into_iter().map(move |row| (pane, row));
+        let home = PANES.into_iter().flat_map(|pane| {
+            let mut rows = self.pane(pane);
+            if rows.is_empty() {
+                rows.push(&Value::Null);
+            }
+            of(pane, rows)
+        });
+        match tab {
+            Tab::Home => home.collect(),
+            Tab::Inbox => of(Pane::Needs, self.rows(tab)).collect(),
+            Tab::Lanes => of(Pane::Lanes, self.rows(tab)).collect(),
+            Tab::Queue => of(Pane::Queue, self.rows(tab)).collect(),
+            Tab::Usage => Vec::new(),
+        }
+    }
+
+    pub fn selected_row(&self) -> Option<(Pane, &Value)> {
+        let mut at = self.selected();
+        if self.tab != Tab::Home {
+            return self.placed(self.tab).get(at).copied();
+        }
+        for pane in PANES {
+            let rows = self.pane(pane);
+            if at < rows.len().max(1) {
+                return Some((pane, rows.get(at).copied().unwrap_or(&Value::Null)));
+            }
+            at -= rows.len().max(1);
+        }
+        None
+    }
+
+    fn held(&self) -> [Option<(Pane, usize, Identity)>; TABS.len()] {
+        TABS.map(|tab| {
+            let (rows, at) = (self.placed(tab), self.selected[tab as usize]);
+            let (pane, row) = *rows.get(at)?;
+            let first = rows.iter().position(|r| r.0 == pane)?;
+            Some((pane, at - first, identity(row)))
+        })
+    }
+
+    fn hold(&mut self, was: [Option<(Pane, usize, Identity)>; TABS.len()]) {
+        for (tab, was) in TABS.into_iter().zip(was) {
+            let rows = self.placed(tab);
+            let at = was.and_then(|(pane, place, row)| {
+                let first = rows.iter().position(|r| r.0 == pane)?;
+                let end = rows.iter().rposition(|r| r.0 == pane)?;
+                let same = |r: &(Pane, &Value)| r.0 == pane && identity(r.1) == row;
+                let same = rows.iter().position(same);
+                Some(same.unwrap_or((first + place).min(end)))
+            });
+            let last = rows.len().saturating_sub(1);
+            let selected = &mut self.selected[tab as usize];
+            *selected = at.unwrap_or(*selected).min(last);
+        }
     }
 
     fn matching<'a>(&self, rows: &'a [Value]) -> Vec<&'a Value> {
@@ -518,7 +616,7 @@ impl App {
 
     /// The lane whose page is open, else the selected one's.
     pub fn at(&self) -> Option<LaneId<'_>> {
-        let row = || lane_id(self.rows(self.tab).get(self.selected())?);
+        let row = || lane_id(self.selected_row()?.1);
         let page = self.page.as_ref().map(|(m, work)| (m.as_str(), *work));
         page.or_else(row)
     }
@@ -554,9 +652,8 @@ impl App {
             Act::Merge => ("ready", "ready"),
             _ => ("question", "open"),
         };
-        let listed = self.page.is_none() && self.tab == Tab::Inbox;
-        let rows = || self.rows(Tab::Inbox).get(self.selected()).copied();
-        let selected = listed.then(rows).flatten();
+        let selected = self.selected_row().filter(|_| self.page.is_none());
+        let selected = selected.map(|(_, row)| row);
         let of_lane = self.at().into_iter().flat_map(|l| self.asks_of(l));
         // Another machine's inbox and lanes are read apart: a merge needs both.
         let may =
@@ -565,11 +662,23 @@ impl App {
             .find(|r| may(r) && r["group"] == group && r["state"] == state)
     }
 
-    pub fn on_queue_stop(&self) -> bool {
-        let rows = self.rows(Tab::Inbox);
-        let row = rows.get(self.selected()).filter(|_| self.tab == Tab::Inbox);
-        self.page.is_none()
-            && row.is_some_and(|r| r["group"] == "queue" && r["state"] == "not starting")
+    pub fn opens(&self) -> Option<Tab> {
+        let (pane, row) = self.selected_row().filter(|_| self.page.is_none())?;
+        if row["group"] == "queue" && row["state"] == "not starting" {
+            return Some(Tab::Queue);
+        }
+        if self.tab != Tab::Home || lane_id(row).is_some() {
+            return None;
+        }
+        match pane {
+            Pane::Needs => Some(Tab::Inbox),
+            Pane::Lanes => Some(Tab::Lanes),
+            Pane::Queue => Some(Tab::Queue),
+            Pane::Accounts => Some(Tab::Usage),
+            Pane::Merged => None,
+            Pane::Machines if row["group"] == "repo" => Some(Tab::Inbox),
+            Pane::Machines => Some(Tab::Queue),
+        }
     }
 
     pub fn asks_of<'a>(&'a self, lane: LaneId<'_>) -> impl Iterator<Item = &'a Value> {
@@ -620,7 +729,7 @@ impl App {
     pub fn offers(&self, act: Act) -> bool {
         match act {
             _ if self.typing => act == Act::Back,
-            Act::Open => self.page.is_none() && (self.at().is_some() || self.on_queue_stop()),
+            Act::Open => self.page.is_none() && (self.at().is_some() || self.opens().is_some()),
             Act::Back => self.page.is_some() || self.filtered(),
             Act::Answer | Act::Merge => self.item(act).is_some(),
             Act::Jump => self.at().is_some_and(|l| self.has_terminal(l)),
@@ -676,22 +785,13 @@ impl App {
         for row in data.inbox.iter_mut().chain(&mut data.queue) {
             row["says"] = says(row).into();
         }
-        let was = TABS.map(|t| {
-            self.rows(t)
-                .get(self.selected[t as usize])
-                .map(|r| identity(r))
-        });
-        let chosen = self.chosen();
+        let (was, chosen) = (self.held(), self.chosen());
+        let machines = self.all_machines().map(|m| json!({ "machine": m }));
+        self.machine_rows = machines.collect();
         self.data = Some(data);
         self.stale = None;
         self.choose(chosen);
-        for (tab, was) in TABS.into_iter().zip(was) {
-            let rows = self.rows(tab);
-            let at = rows.iter().position(|r| Some(identity(r)) == was);
-            let last = rows.len().saturating_sub(1);
-            let selected = &mut self.selected[tab as usize];
-            *selected = at.unwrap_or(*selected).min(last);
-        }
+        self.hold(was);
     }
 
     /// `aside`: no open dialog waits for it.
@@ -951,9 +1051,17 @@ impl App {
         let last = self.rows(self.tab).len().saturating_sub(1);
         let screen = self.height.saturating_sub(2).max(1);
         match act {
-            _ if self.tab == Tab::Home && !self.typing && act != Act::Back && !self.offers(act) => {
-                let pages = "That key works on a page: 1 Inbox, 2 Lanes, 3 Queue";
-                self.toast = Some((Err(pages.into()), Instant::now()));
+            _ if self.tab == Tab::Home
+                && self.page.is_none()
+                && !self.typing
+                && act != Act::Back
+                && !self.offers(act) =>
+            {
+                let why = match act.is_of_row() {
+                    true => "Not on this row: the bar below shows the keys that work on it",
+                    false => "That key works on the Queue page: 3 opens it",
+                };
+                self.toast = Some((Err(why.into()), Instant::now()));
             }
             Act::Up => self.step(|at| at.saturating_sub(1), last),
             Act::Down => self.step(|at| at.saturating_add(1), last),
@@ -962,18 +1070,21 @@ impl App {
             Act::First => self.step(|_| 0, last),
             Act::Last => self.step(|_| usize::MAX, last),
             Act::Row(at) if at == self.selected() => return self.act(Act::Open),
-            Act::Row(at) => {
-                self.selected[self.tab as usize] = at.min(last);
-                self.scrolled[self.tab as usize] = false;
-            }
+            Act::Row(at) => self.select(at.min(last)),
             Act::Next => return self.act(Act::Show(TABS[(self.tab as usize + 1) % TABS.len()])),
             Act::Previous => {
                 let before = self.tab as usize + TABS.len() - 1;
                 return self.act(Act::Show(TABS[before % TABS.len()]));
             }
             Act::Show(tab) => (self.tab, self.page) = (tab, None),
-            Act::Open if self.on_queue_stop() => {
-                return self.act(Act::Show(Tab::Queue));
+            Act::Open if self.opens().is_some() => {
+                let (tab, row) = (self.opens()?, identity(self.selected_row()?.1));
+                let rows = self.rows(tab);
+                let same = rows.iter().position(|r| identity(r) == row);
+                self.act(Act::Show(tab));
+                if let Some(at) = same {
+                    self.select(at);
+                }
             }
             Act::Open if self.page.is_none() => {
                 let lane = self.at().map(|(machine, work)| (machine.into(), work));
@@ -1185,9 +1296,17 @@ impl App {
             let top = &mut self.top[Tab::Usage as usize];
             *top = to(*top);
         } else {
-            let selected = &mut self.selected[self.tab as usize];
-            *selected = to(*selected).min(last);
-            self.scrolled[self.tab as usize] = false;
+            self.select(to(self.selected()).min(last));
+        }
+    }
+
+    fn select(&mut self, at: usize) {
+        let pane = |app: &App| app.selected_row().map(|(pane, _)| pane);
+        let was = pane(self);
+        self.selected[self.tab as usize] = at;
+        self.scrolled[self.tab as usize] = false;
+        if pane(self) != was {
+            self.top[self.tab as usize] = 0;
         }
     }
 
@@ -1263,11 +1382,8 @@ impl App {
 
     /// The selected item of the queue, when it is on the screen.
     pub fn queued(&self) -> Option<&Value> {
-        let shown = self.tab == Tab::Queue && self.page.is_none();
-        self.rows(Tab::Queue)
-            .get(self.selected())
-            .copied()
-            .filter(|_| shown)
+        let (pane, item) = self.selected_row()?;
+        (pane == Pane::Queue && self.page.is_none() && !item.is_null()).then_some(item)
     }
 
     fn neighbour(&self, earlier: bool) -> Option<(usize, &Value)> {
@@ -1276,8 +1392,8 @@ impl App {
             true => self.selected().checked_sub(1)?,
             false => self.selected() + 1,
         };
-        let shown = self.rows(Tab::Queue).get(to).copied();
-        Some((to, shown.filter(|r| r["machine"] == *machine)?))
+        let (pane, row) = *self.placed(self.tab).get(to)?;
+        (pane == Pane::Queue && row["machine"] == *machine).then_some((to, row))
     }
 
     fn move_item(&mut self, earlier: bool) -> Option<Job> {
@@ -1297,8 +1413,7 @@ impl App {
         let next = items.get(to_row).filter(|i| i["machine"] == machine);
         let before = next.map(|i| str(i, "key").to_string());
         items.insert(to_row, item);
-        self.selected[Tab::Queue as usize] = to;
-        self.scrolled[Tab::Queue as usize] = false;
+        self.select(to);
         Some(Job::Move {
             machine: other,
             key,
@@ -1539,12 +1654,15 @@ impl App {
             && match read {
                 Read::Repos => self.repos.is_none(),
                 Read::Issues(repo) => !self.issues.contains_key(repo),
-                Read::Plans(_) | Read::State(_) | Read::Lane(..) | Read::BeforeMerge(..) => true,
+                Read::Plans(_) | Read::KeptPlans => true,
+                Read::State(_) | Read::Lane(..) | Read::BeforeMerge(..) => true,
             }
     }
 
     pub fn reading_plans(&self) -> bool {
-        self.asked.iter().any(|r| matches!(r, Read::Plans(_)))
+        self.asked
+            .iter()
+            .any(|r| matches!(r, Read::Plans(_) | Read::KeptPlans))
     }
 
     /// A repo's issues when never read, or again after a while when what was
@@ -1605,13 +1723,19 @@ impl App {
                 wants.push(Read::Lane(machine, work));
             }
         }
+        let due = |read: Option<Instant>, every| read.is_none_or(|t| t.elapsed() > every);
         if self.tab == Tab::Usage && !self.reading_plans() {
-            let due = self.plans_read.is_none_or(|t| t.elapsed() > REREAD_PLANS);
             if self.plans.is_none() && self.plans_error.is_none() {
                 wants.push(Read::Plans(u32::MAX));
-            } else if due {
+            } else if due(self.plans_read, REREAD_PLANS) {
                 wants.push(Read::Plans(REREAD_PLANS.as_secs() as u32));
             }
+        }
+        if self.tab == Tab::Home
+            && !self.reading_plans()
+            && due(self.kept_plans_read, REREAD_KEPT_PLANS)
+        {
+            wants.push(Read::KeptPlans);
         }
         wants.retain(|w| self.asked.insert(w.clone()));
         wants
@@ -1654,9 +1778,10 @@ impl App {
     }
 
     pub fn found(&mut self, read: Read, rows: Result<Vec<Value>, String>) {
-        let chosen = self.chosen();
+        let (was, chosen) = (self.held(), self.chosen());
         self.keep(read, rows);
         self.choose(chosen);
+        self.hold(was);
     }
 
     fn keep(&mut self, read: Read, rows: Result<Vec<Value>, String>) {
@@ -1700,10 +1825,12 @@ impl App {
                 let read = |v| serde_json::from_value(v).unwrap_or_default();
                 self.github = rows.ok().map(|rows| rows.into_iter().map(read).collect());
             }
-            Read::Plans(max_age) => {
+            Read::Plans(_) | Read::KeptPlans => {
                 self.asked.remove(&read);
-                if max_age != u32::MAX {
-                    self.plans_read = Some(Instant::now());
+                match read {
+                    Read::KeptPlans => self.kept_plans_read = Some(Instant::now()),
+                    Read::Plans(u32::MAX) => {}
+                    _ => self.plans_read = Some(Instant::now()),
                 }
                 self.plans_error = rows.as_ref().err().cloned();
                 self.plans = rows.ok().or(self.plans.take());
