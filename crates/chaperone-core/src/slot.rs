@@ -1,7 +1,7 @@
 //! The machine's heavy-job slots: files in one directory every repo and
 //! ledger shares, each held by an OS file lock the kernel releases when its
-//! holder dies, so no crash leaves the queue stuck. Waiters queue first come
-//! first served by ticket; only the first live one takes a free slot.
+//! holder dies, so no crash leaves the queue stuck. A free slot goes to the
+//! live waiter [`Queue::next`] names.
 
 use std::fs::File;
 use std::io::{Read, Seek, Write};
@@ -26,9 +26,29 @@ pub struct Entry {
     pub command: String,
     pub pid: u32,
     pub since_ms: u64,
-    /// One slot at a time per repo; none is never held back by a repo.
+    /// None counts as a repo that holds no slot.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub repo: Option<String>,
+    /// None, as an older chaperone writes it: waits while its repo holds any slot.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rule: Option<Rule>,
+}
+
+/// What a job does while its repo holds a slot.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Rule {
+    /// Waits while a job of its repo that is not [`Rule::Shares`] holds one.
+    Alone,
+    /// Takes another once no job of another repo could.
+    Shares,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Turn {
+    First,
+    AfterOtherRepos,
+    HeldBack,
 }
 
 impl Entry {
@@ -40,15 +60,19 @@ impl Entry {
             pid: std::process::id(),
             since_ms: now_ms(),
             repo: None,
+            rule: None,
         }
     }
 }
 
-/// The slots held, by number, and the live waiters in queue order.
+/// The slots held, by number, and the live waiters in queue order; as a
+/// waiter is told it, only those ahead of it.
 #[derive(Debug, Default, PartialEq)]
 pub struct Queue {
     pub held: Vec<(u32, Entry)>,
     pub waiting: Vec<Entry>,
+    /// Those behind the waiter this is told to that go before it.
+    pub let_first: Vec<Entry>,
 }
 
 impl Queue {
@@ -63,9 +87,10 @@ impl Queue {
         let mut line = format!(
             "chaperone: {} waits for a heavy slot{}{}, held by {}",
             entry.lane,
-            match &entry.repo {
-                Some(repo) => format!(" (one at a time on {repo})"),
-                None => String::new(),
+            match (&entry.repo, entry.rule) {
+                (Some(repo), Some(Rule::Shares)) => format!(" (on {repo})"),
+                (Some(repo), _) => format!(" (one at a time on {repo})"),
+                (None, _) => String::new(),
             },
             if long { " for 10 minutes or more" } else { "" },
             if held.is_empty() {
@@ -78,14 +103,31 @@ impl Queue {
             let ahead: Vec<_> = self.waiting.iter().map(who).collect();
             line += &format!("; behind {}", ahead.join(", "));
         }
+        if !self.let_first.is_empty() {
+            let first: Vec<_> = self.let_first.iter().map(who).collect();
+            line += &format!("; lets {} go first", first.join(", "));
+        }
         line
     }
 
-    /// Whether `entry` may take a free slot: its repo holds none, and each
-    /// live waiter ahead of it is held back by its own repo.
-    fn takes(&self, entry: &Entry) -> bool {
-        let busy = |e: &Entry| e.repo.is_some() && self.held.iter().any(|(_, h)| h.repo == e.repo);
-        !busy(entry) && self.waiting.iter().all(busy)
+    /// The index in `waiting` of the one that takes the next free slot: the
+    /// first whose repo holds none, else the first its rule does not hold back.
+    pub fn next(&self) -> Option<usize> {
+        let turns = self.waiting.iter().map(|e| self.turn(e)).enumerate();
+        let may = turns.filter(|(_, turn)| *turn != Turn::HeldBack);
+        may.min_by_key(|(_, turn)| *turn).map(|(i, _)| i)
+    }
+
+    fn turn(&self, entry: &Entry) -> Turn {
+        let same = |h: &&Entry| entry.repo.is_some() && h.repo == entry.repo;
+        let mut own = self.held.iter().map(|(_, h)| h).filter(same).peekable();
+        let shares = |h: &Entry| h.rule == Some(Rule::Shares);
+        match entry.rule {
+            _ if own.peek().is_none() => Turn::First,
+            Some(Rule::Shares) => Turn::AfterOtherRepos,
+            Some(Rule::Alone) if own.all(shares) => Turn::AfterOtherRepos,
+            _ => Turn::HeldBack,
+        }
     }
 }
 
@@ -114,10 +156,9 @@ pub fn limit(dir: &Path) -> Result<Result<NonZeroU32, Refusal>, LedgerError> {
 }
 
 /// Waits its turn for a slot in `dir`, below its [`limit`] read again on
-/// each try and while a slot is held for its repo, then holds it for
-/// `entry`, since the time it is taken. `waiting` is told the queue each
-/// time those holding or ahead change, and with `true` once after
-/// [`LONG_WAIT`].
+/// each try, then holds it for `entry`, since the time it is taken.
+/// `waiting` is told the queue each time those holding or going before it
+/// change, and with `true` once after [`LONG_WAIT`].
 pub fn take(
     dir: &Path,
     entry: &Entry,
@@ -134,12 +175,16 @@ pub fn take(
         };
         // Waiters first: a taker writes its slot entry before it drops its
         // wait file, so it is seen in one or the other.
-        let ahead = live_waiters(dir, &ticket)?;
-        let queue = Queue {
+        let others = live_waiters(dir)?;
+        let me = others.iter().filter(|(name, _)| *name < ticket).count();
+        let others = others.into_iter().filter(|(name, _)| *name != ticket);
+        let mut queue = Queue {
             held: held(dir)?,
-            waiting: ahead,
+            waiting: others.map(|(_, e)| e).collect(),
+            ..Queue::default()
         };
-        if queue.takes(entry) && queue.held.len() < limit.get() as usize {
+        queue.waiting.insert(me, entry.clone());
+        if queue.next() == Some(me) && queue.held.len() < limit.get() as usize {
             for n in 0..limit.get() {
                 let mut slot = open(&dir.join(format!("slot-{n}")))?;
                 if lock(&slot)? {
@@ -160,6 +205,11 @@ pub fn take(
                 }
             }
         }
+        let mut behind = queue.waiting.split_off(me);
+        if queue.turn(entry) == Turn::AfterOtherRepos {
+            behind.retain(|e| queue.turn(e) == Turn::First);
+            queue.let_first = behind;
+        }
         let waited = now_ms().saturating_sub(entry.since_ms);
         let late = !long && waited >= LONG_WAIT.as_millis() as u64;
         if told.as_ref() != Some(&queue) || late {
@@ -178,7 +228,8 @@ pub fn list(dir: &Path) -> Result<Queue, LedgerError> {
     }
     Ok(Queue {
         held: held(dir)?,
-        waiting: live_waiters(dir, "")?,
+        waiting: live_waiters(dir)?.into_iter().map(|(_, e)| e).collect(),
+        ..Queue::default()
     })
 }
 
@@ -218,12 +269,12 @@ fn enqueue(dir: &Path, entry: &Entry) -> Result<(File, String), LedgerError> {
     Ok((file, ticket))
 }
 
-/// The live waiters with a ticket before `before` (all of them for ""),
-/// in order; a wait file whose lock can be taken has no live waiter.
-fn live_waiters(dir: &Path, before: &str) -> Result<Vec<Entry>, LedgerError> {
+/// The live waiters by ticket, in order; a wait file whose lock can be
+/// taken has no live waiter.
+fn live_waiters(dir: &Path) -> Result<Vec<(String, Entry)>, LedgerError> {
     let mut names: Vec<String> = std::fs::read_dir(dir)?
         .filter_map(|e| e.ok()?.file_name().into_string().ok())
-        .filter(|n| n.starts_with("wait-") && (before.is_empty() || n.as_str() < before))
+        .filter(|n| n.starts_with("wait-"))
         .collect();
     names.sort();
     let mut live = Vec::new();
@@ -238,7 +289,7 @@ fn live_waiters(dir: &Path, before: &str) -> Result<Vec<Entry>, LedgerError> {
                 _ => {}
             }
         } else if let Some(entry) = read_entry(&mut file)? {
-            live.push(entry);
+            live.push((name, entry));
         }
     }
     Ok(live)
@@ -265,6 +316,7 @@ fn held(dir: &Path) -> Result<Vec<(u32, Entry)>, LedgerError> {
                 pid: 0,
                 since_ms: 0,
                 repo: None,
+                rule: None,
             });
             held.push((n, entry));
         }

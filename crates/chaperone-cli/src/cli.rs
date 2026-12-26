@@ -1841,11 +1841,13 @@ pub enum TimerCmd {
 ///
 /// The machine's heavy-job slots, shared by every repo and ledger: in
 /// $CHAPERONE_SLOT_DIR, else chaperone/slots in the user data dir, at most
-/// the number in its `limit` file (default 2). Never reads the ledger
+/// the number in its `limit` file (default 2)
 #[derive(Subcommand, Debug)]
 pub enum SlotCmd {
     /// Run the command in a slot: at once when one is free, else after those
-    /// queued before it, saying on stderr whom it waits for. The slot is freed
+    /// queued before it, saying on stderr whom it waits for. While its repo
+    /// holds a slot, it lets the jobs of other repos go first. In a lane's
+    /// session, the lane records how long it waited and ran. The slot is freed
     /// when the command ends or this process dies, but killing this process
     /// leaves the command running: stop it by a `trap` of its own. Inside a slot
     /// ($CHAPERONE_SLOT set) it runs at once. Prints no envelope once the
@@ -1853,7 +1855,7 @@ pub enum SlotCmd {
     Run {
         #[arg(long, value_enum, default_value_t = SlotKind::Heavy)]
         kind: SlotKind,
-        /// Wait while a slot is held for this repo too: one at a time per repo
+        /// The repo the job counts for [default: that of the session's lane]
         #[arg(long)]
         repo: Option<String>,
         #[arg(last = true, required = true, value_name = "COMMAND")]

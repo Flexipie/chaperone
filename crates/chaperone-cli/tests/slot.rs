@@ -4,7 +4,7 @@ use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
-use serde_json::Value;
+use serde_json::{Value, json};
 
 const BIN: &str = env!("CARGO_BIN_EXE_chaperone");
 
@@ -270,4 +270,93 @@ fn a_slot_holder_runs_slot_run_at_once() {
     .unwrap();
     assert!(out.status.success(), "{out:?}");
     assert_eq!(String::from_utf8(out.stdout).unwrap(), "0\n");
+}
+
+/// Lane 1 on o/a, held by lane-a's session s1, in the ledger beside `dir`.
+fn lane(dir: &Path) -> impl Fn(&[&str]) -> Command {
+    let db = dir.join("ledger.db").display().to_string();
+    let dir = dir.to_path_buf();
+    let on = move |args: &[&str]| {
+        let mut cmd = chaperone(&dir, &[&["--db", &db], args].concat());
+        cmd.env("DAISY_SESSION", "s1").env("CHAPERONE_WORK", "1");
+        cmd
+    };
+    let create = ["work", "create", "--title", "t", "--repo", "o/a"];
+    for args in [&["migrate"][..], &create, &["work", "claim", "1"]] {
+        let out = on(args).output().unwrap();
+        assert!(out.status.success(), "{out:?}");
+    }
+    on
+}
+
+fn data(mut cmd: Command) -> Value {
+    let out = cmd.output().unwrap();
+    assert!(out.status.success(), "{out:?}");
+    serde_json::from_slice::<Value>(&out.stdout).unwrap()["data"].take()
+}
+
+/// A lane's job counts for the lane's repo, `--repo` wins, and outside a
+/// lane, or with no ledger to read it from, a job has none.
+#[test]
+fn a_lanes_job_counts_for_its_repo() {
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    let on = lane(d);
+    let list = [BIN, "slot", "list"];
+    let repo = |mut cmd: Command| {
+        data({
+            cmd.args(list);
+            cmd
+        })["held"][0]["repo"]
+            .take()
+    };
+    assert_eq!(repo(on(&["slot", "run", "--"])), "o/a");
+    assert_eq!(repo(on(&["slot", "run", "--repo", "o/x", "--"])), "o/x");
+    let mut outside = on(&["slot", "run", "--"]);
+    outside.env_remove("CHAPERONE_WORK");
+    assert_eq!(repo(outside), Value::Null);
+    let mut unknown = on(&["slot", "run", "--"]);
+    unknown
+        .env("CHAPERONE_WORK", "9")
+        .env("DAISY_SESSION", "s9");
+    assert_eq!(repo(unknown), Value::Null);
+    let mut no_ledger = chaperone(d, &["--db", "/nowhere/l.db", "slot", "run", "--"]);
+    no_ledger.env("CHAPERONE_WORK", "1");
+    assert_eq!(repo(no_ledger), Value::Null);
+}
+
+/// The lane's wait and run are in `stats`; a write that is refused, or a
+/// read-only session, leaves the command's own exit code and no record.
+#[test]
+fn a_lanes_wait_and_run_are_recorded_apart() {
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    let on = lane(d);
+    std::fs::write(d.join("limit"), "1").unwrap();
+    let timing = || data(on(&["stats", "--work", "1"]))["lanes"][0]["timing"].take();
+    let fails = ["slot", "run", "--", "sh", "-c", "exit 3"];
+
+    let mut read_only = on(&fails);
+    read_only.env("DAISY_CLI_READONLY", "1");
+    assert_eq!(read_only.output().unwrap().status.code(), Some(3));
+    let mut other = on(&fails);
+    other.env("DAISY_SESSION", "s2");
+    assert_eq!(other.output().unwrap().status.code(), Some(3));
+    assert_eq!(timing(), Value::Null);
+
+    let mut holder = run(d, "until [ -e go ]; do sleep 0.05; done");
+    until(d, |held, _| held.len() == 1);
+    let script = "sleep 0.3; exit 3";
+    let mut waits = on(&["slot", "run", "--", "sh", "-c", script]);
+    let mut waits = waits.stderr(Stdio::null()).spawn().unwrap();
+    until(d, |_, waiting| waiting.len() == 1);
+    std::thread::sleep(Duration::from_millis(1000));
+    std::fs::write(d.join("go"), "").unwrap();
+    assert!(holder.wait().unwrap().success());
+    assert_eq!(waits.wait().unwrap().code(), Some(3));
+    let timing = timing();
+    let ms = |step: &str| timing[step]["total_ms"].as_i64().unwrap();
+    assert_eq!(timing["slot_wait"]["runs"], json!(1), "{timing}");
+    assert!(ms("slot_wait") >= 1000, "{timing}");
+    assert!((300..1000).contains(&ms("slot_run")), "{timing}");
 }

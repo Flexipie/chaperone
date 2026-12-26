@@ -354,7 +354,7 @@ fn run(cli: Cli, text: bool, asked: &Asked, meta: &mut Meta) -> Result<Outcome, 
             kind: _,
             repo,
             command,
-        }) => match slot::run(&command, repo)? {},
+        }) => match slot::run(&path, &command, repo)? {},
         Cmd::Slot(SlotCmd::List) => slot::list(),
         Cmd::Stats {
             merged_since,

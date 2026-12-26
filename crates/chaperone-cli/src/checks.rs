@@ -33,7 +33,7 @@ use chaperone_core::review::{self, Facts, Planned, Since};
 use chaperone_core::risk::orchestrates;
 use chaperone_core::room::Login;
 use chaperone_core::runner::{Agent, codex_login, session_var};
-use chaperone_core::slot::{Entry, Held};
+use chaperone_core::slot::{Entry, Held, Rule};
 use chaperone_core::stats::{Cohort, Merge, Reverted, reverts, same_commit};
 use chaperone_core::test_changes::{self, TestChange};
 use chaperone_core::tidy;
@@ -2516,6 +2516,7 @@ fn test_slot(
     let command = format!("check run tests --work {work}");
     let held = slot::take(&Entry {
         repo,
+        rule: Some(Rule::Alone),
         ..Entry::new(actor.agent.clone().unwrap_or_else(|| "-".into()), command)
     })?;
     let wait_ms = started.elapsed().as_millis() as u64;

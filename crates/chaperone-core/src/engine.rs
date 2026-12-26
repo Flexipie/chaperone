@@ -143,7 +143,7 @@ pub(crate) fn decide(
 }
 
 /// The lane's newest event a gate could read: not a denial, and not usage,
-/// a merge or an attention record, which are no gate's fact. Anchors the
+/// a merge, an attention record or a `slot run`, which are no gate's fact. Anchors the
 /// denial key and the derived attention key, so a retry with nothing new on
 /// the lane replays.
 pub(crate) fn newest_fact_event(conn: &Connection, lane_id: i64) -> rusqlite::Result<Option<i64>> {
@@ -164,7 +164,8 @@ fn newest_fact(conn: &Connection, lane_id: i64, and: &str) -> rusqlite::Result<O
     conn.query_row(
         &format!(
             "SELECT id FROM events WHERE lane_id = ?1 AND kind NOT IN
-               ('gate.denied', 'usage.reported', 'pr.merged', 'attention.recorded') {and}
+               ('gate.denied', 'usage.reported', 'pr.merged', 'attention.recorded')
+               AND payload_json->>'$.slot_run' IS NULL {and}
              ORDER BY id DESC LIMIT 1"
         ),
         [lane_id],

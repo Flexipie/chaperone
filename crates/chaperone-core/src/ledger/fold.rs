@@ -154,9 +154,10 @@ fn fold_lane(conn: &Connection, e: &Event) -> Result<(), LedgerError> {
             params![e.lane_id, p.to],
         )?)?;
     }
+    let keeps_updated_at = e.kind.keeps_updated_at() || p.rest.contains_key(crate::work::SLOT_RUN);
     one(conn.execute(
         "UPDATE lanes SET head_event_id = ?2, updated_at = iif(?4, updated_at, ?3) WHERE id = ?1",
-        params![e.lane_id, e.id, e.at, e.kind.keeps_updated_at()],
+        params![e.lane_id, e.id, e.at, keeps_updated_at],
     )?)?;
     match e.kind {
         EventKind::LaneClaimed => queue::claimed(conn, e.lane_id)?,
