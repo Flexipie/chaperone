@@ -194,8 +194,7 @@ fn run_tail_keeps_what_it_read_from_a_pipe_held_past_the_deadline() {
     }
 }
 
-/// macOS holds up the first start of every new executable file, so a test makes a program only
-/// with `common/program.rs` (#629).
+/// macOS holds up the first start of every new executable file (#629).
 #[test]
 fn no_test_writes_an_executable_of_its_own() {
     let crates = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");

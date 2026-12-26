@@ -4,8 +4,7 @@
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 
-/// `script`, for `sh`, as the program at `path`, new or in place of the last one: a link to one
-/// file of the repo, which runs the `.body` beside the link. Never write to `path` itself.
+/// A link to one file of the repo, which runs the `.body` beside the link. Never write to `path` itself.
 #[allow(dead_code)]
 pub fn program(path: impl AsRef<Path>, script: impl AsRef<str>) {
     let one = concat!(
@@ -22,8 +21,7 @@ pub fn program(path: impl AsRef<Path>, script: impl AsRef<str>) {
     }
 }
 
-/// [`program`] in a file of its own, for one that only `bwrap` starts: it shows no `.body`, and
-/// macOS has none.
+/// A real file, for a program that only `bwrap` starts: in there the `.body` beside a link is hidden.
 #[allow(dead_code)]
 pub fn boxed_program(path: &Path, script: &str) {
     std::fs::write(path, format!("#!/bin/sh\n{script}\n")).unwrap();
