@@ -466,6 +466,7 @@ fn the_lane_labels_a_finding_it_leaves_open() {
     for extra in [
         json!({"status": "fixed", "head_sha": "abc1234"}),
         json!({"status": "open", "waiver": {"kind": "deferred", "ref": "#9"}}),
+        json!({"status": "open", "finding_key": "b", "label": "intentional"}),
     ] {
         let mut p = json!({"check_event_id": check, "finding_key": "n", "label": "wrong",
             "reason": "r"});
