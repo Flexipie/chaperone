@@ -391,7 +391,6 @@ impl Resumes<'_> {
         );
     }
 
-    /// What `stop-failure` gives the resume it starts now, with no wait.
     fn streak(&self) -> String {
         let ledger = Ledger::open(&self.lane.db).unwrap();
         let (after, nudges) = ledger.nudge_streak(1).unwrap();
