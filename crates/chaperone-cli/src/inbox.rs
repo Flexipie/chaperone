@@ -25,6 +25,7 @@ use crate::orchestrate;
 use crate::output::{CliError, Meta, Outcome};
 use crate::plans::{CLAUDE_LEFT, claude_left};
 use crate::queue::{Others, on_claude};
+use crate::quiet::Watch;
 use crate::work::{items, one, value};
 
 /// The order rows are listed in.
@@ -160,7 +161,9 @@ pub fn inbox(
 ) -> Result<Outcome, CliError> {
     let others = machines.ask(INBOX, live);
     let queues = Others::read(ledger, false, |view| machines.last(view, None))?;
-    let agents = match ledger.orchestrators()?.is_empty() {
+    let lanes = ledger.lanes(&ledger.now()?, false, None)?;
+    let nudged = lanes.iter().any(|l| l.progress.nudged.is_some());
+    let agents = match ledger.orchestrators()?.is_empty() && !nudged {
         true => None,
         false => herdr_agents().ok(),
     };
@@ -214,6 +217,14 @@ pub fn rows(
         claude_left(db).unwrap_or(CLAUDE_LEFT),
     );
     let (now, mut held) = (ledger.now()?, 0);
+    let (watch, mut on) = (Watch::new(ledger, agents)?, ledger.orchestrators()?);
+    on.retain(|o| o.paused_at.is_none());
+    let queue = ledger.queue_with(&others.held())?;
+    let is_on = |work: i64| {
+        let lane = queue.running.iter().find(|r| r.work_id == work);
+        let repo = lane.and_then(|r| r.repo.as_deref());
+        repo.is_some_and(|repo| on.iter().any(|o| o.repo.eq_ignore_ascii_case(repo)))
+    };
     let mut rows = Vec::new();
     for lane in ledger.lanes(&ledger.now()?, false, None)? {
         if lane.merged_at.is_some() {
@@ -234,6 +245,10 @@ pub fn rows(
                 continue;
             }
             rows.push(lane_row(&lane, state, Some(&why)));
+        } else if let Some((why, _)) = watch.stays_quiet(ledger, &lane)? {
+            if !is_on(lane.item.id) {
+                rows.push(lane_row(&lane, "quiet", Some(&why)));
+            }
         } else if agents.is_some_and(|agents| orchestrate::is_gone(&lane, agents)) {
             rows.push(lane_row(&lane, "stopped", Some(orchestrate::GONE)));
         }
@@ -255,7 +270,6 @@ pub fn rows(
     for q in questions {
         rows.push(question_row(&q)?);
     }
-    let queue = ledger.queue_with(&others.held())?;
     let queued = queue
         .items
         .iter()

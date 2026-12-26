@@ -104,7 +104,7 @@ No lane starts on the item until you release it. Go on from what an earlier sess
 1. Read the issue and the code it touches, or have an Explore agent do it and return at most a page: what
    exists (`file:line`), the approach, files, risks, size in added code lines, and what the issue leaves open.
 2. Write the plan to a file in your scratch directory and store it: `chaperone spec create --parent <key> --file <file>`. When `spec get
-   --key` has a section for the key already, change only that section: `chaperone spec update <spec> --file <file> --reason "<why>"
+   --key` has a section for the key already (`found` true), change only that section: `chaperone spec update <spec> --file <file> --reason "<why>"
    --expected-version <n>`.
 
    ```

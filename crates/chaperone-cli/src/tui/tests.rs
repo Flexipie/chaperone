@@ -2517,6 +2517,19 @@ fn home_asks_again_only_for_an_issue_queued_since_the_last_read() {
 }
 
 #[test]
+fn a_quiet_lane_never_reads_as_in_review() {
+    let mut quiet = lane(1, "t", "idle");
+    quiet["lane"] = json!("quiet");
+    quiet["why"] = json!("quiet for 45m");
+    quiet["quiet_since"] = json!("2026-01-01T00:00:00.000Z");
+    let mut app = app(vec![], vec![quiet]);
+    app.tab = Tab::Lanes;
+    let shown = screen(&mut app, 160, 30).join("\n");
+    assert!(shown.contains("quiet for 45m"), "{shown}");
+    assert!(!shown.contains("review"), "{shown}");
+}
+
+#[test]
 fn the_queue_shows_the_title_an_item_was_queued_with() {
     let mut row = queued("CORE-7", None);
     row["title"] = json!("seats");
