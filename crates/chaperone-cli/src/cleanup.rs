@@ -49,9 +49,7 @@ pub fn run(ledger: &Ledger, db: &Path) -> Result<Value, CliError> {
             Err(e) => kept.push(row(Some(ErrorBody::from_cli(&e).message))),
         }
     }
-    let pending = beside(db, &format!(".kept.{}", std::process::id()));
-    std::fs::write(&pending, json!(kept).to_string()).map_err(LedgerError::from)?;
-    std::fs::rename(pending, beside(db, ".kept")).map_err(LedgerError::from)?;
+    write_beside(db, ".kept", &json!(kept))?;
     Ok(json!({"removed": removed, "waits": waits, "kept": kept}))
 }
 
@@ -68,6 +66,14 @@ pub fn kept(db: &Path) -> Result<Vec<Value>, CliError> {
 
 fn is_here(worktree: &str) -> bool {
     Path::new(worktree).is_absolute() && Path::new(worktree).is_dir()
+}
+
+/// Whole or not at all: a reader never sees half of it.
+pub(crate) fn write_beside(db: &Path, suffix: &str, v: &Value) -> Result<(), CliError> {
+    let pending = beside(db, &format!("{suffix}.{}", std::process::id()));
+    std::fs::write(&pending, v.to_string()).map_err(LedgerError::from)?;
+    std::fs::rename(pending, beside(db, suffix)).map_err(LedgerError::from)?;
+    Ok(())
 }
 
 pub(crate) fn beside(db: &Path, suffix: &str) -> PathBuf {

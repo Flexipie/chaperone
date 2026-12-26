@@ -440,8 +440,10 @@ handoff failed; the merge is recorded either way. An agent the prompt reached is
 
 `work sweep-merged` is new (#409): it records the merges GitHub made without `merge` (its
 merge queue), so the lane skill and the orchestrator can run it from any session. It reads every
-open item (not done or cancelled, all pages) with a `pr_ref`, in turn, and makes at most one
-`gh pr view` per item (the fields `work merged` reads). A PR `MERGED` is recorded as `work merged`
+open item (not done or cancelled, all pages) with a `pr_ref`, and asks GitHub for all their PRs
+with one `gh api graphql` query per repo (#656; the fields `work merged` reads, 10 seconds a query). A PR
+found `CLOSED` is asked for again only after an hour, as it can be opened again; until then it is listed
+`closed` as last read. When each was read is kept in `<ledger>.closed`; without that file all are asked for. A PR `MERGED` is recorded as `work merged`
 records it on v21 (the same repo, fork and branch checks), then, as `merge` does, the item is
 handed off `done` when no live lease holds it, else its agent is told through `herdr agent
 prompt`; when that prompt fails and `herdr agent list` has no agent of the lane's name or in its
@@ -1065,15 +1067,15 @@ lane is on (the tip of its `branch`, else `HEAD`, as a ready handoff reads it, w
 that commit's numstat against the merge base (committed files only, no renames; the bases are
 read as remote-tracking refs, so a local branch named `origin/main` is never taken for one) and
 its tree, those two within one 10 s deadline. A stack's layer is measured against the layer
-below: when the lane's `branch` is on origin, `gh pr list --head <branch> --state open` (in the
-worktree, within 120 s) names its PR's base, and a base other than `main` or `master` is the
+below: when the lane's `branch` is on origin, `gh api repos/<repo_slug>/pulls` with `state=open` and
+`head=<owner>:<branch>` (REST, which costs no GraphQL points, #656; in the worktree, within 120 s) names its PR's base, and a base other than `main` or `master` is the
 base, as `refs/remotes/origin/<base>`; a gh call that fails is `internal`, and such a base this
 clone has not fetched is refused naming `git fetch origin <base>`. A branch not on origin makes
 no gh call. With no open PR, the layer below is the lane's stack parent in the ledger (the
 nearest lower `lane_pos` on its spec and lane key, not done or cancelled, with a branch), as
 `refs/remotes/origin/<its branch>`, refused naming `git fetch origin <branch>` while this clone
 does not have it; with none, the nearest commit of `git rev-list <head>` not on the base that is
-the tip of another branch on origin whose `gh pr list --head <branch> --state open` names a PR
+the tip of another branch on origin for which the same call names a PR
 (no gh call when no such tip exists). The review prompt names that branch, with the tracker
 key of the ledger's lane on it in the same repo, as the layer below. A lane with no worktree, a relative or missing
 one, a git call that fails or times out (not marked retryable yet), a numstat past 16 MiB and
@@ -1121,9 +1123,8 @@ commit, or it has none, the harness runs `git fetch origin <default branch>` onc
 and compares again. Still different, or no answer from the forge, is `invalid_input` naming both
 commits or the failure, and nothing is written: run it again once the ref or the network is
 right. A base that matched is read at that commit until the command ends, wherever its ref moves
-meanwhile. A stack's layer has the branch below it compared the same way, and its `gh pr list`
-calls name `repo_slug`. An item with no `repo_slug` is not compared: its base is whatever the
-clone's ref says. The harness's git calls ignore the clone's replace refs and `info/grafts`,
+meanwhile. A stack's layer has the branch below it compared the same way. An item with no `repo_slug` is not compared: its base is whatever the
+clone's ref says, and gh takes the repo from the worktree. The harness's git calls ignore the clone's replace refs and `info/grafts`,
 which would fake the history a merge base is found in. The lane runs as the same user, so a `gh` or a binary it replaced on its own
 `PATH` is outside what this catches.
 
@@ -1632,8 +1633,9 @@ runs them, so a pass on the same tree replays. A lane with no PR first asks `gh 
 <branch>` for an open one a run opened and never recorded. Then `git push origin
 <head>:refs/heads/<branch>`, and `gh` (found on `PATH`, run in the worktree, 120 s per call,
 the body on stdin): `gh pr create --base <base> --head <branch> --title <t> --body-file -
-[--draft]` (the title defaults to the item's), or for a held or listed PR `gh pr edit <n> --repo
-<owner/repo> [--title <t>] --body-file -`. The body is ledger facts only: the newest handoff's
+[--draft]` (the title defaults to the item's), or for a held or listed PR a REST `PATCH` of
+`repos/<owner/repo>/pulls/<n>` with the body and, when given, the title (`gh pr edit` spends GraphQL
+points, so it runs only when the assignee is set, #656). The body is ledger facts only: the newest handoff's
 goal or the title, the tracker key, for a GitHub lane (`source_id` `owner/repo#N`) `Closes
 #N` when the PR is in the issue's repo, else (another repo, or no PR yet) `Closes
 owner/repo#N`, the diff's code lines and files (and how many are assets, when any), the test commands that

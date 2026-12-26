@@ -18,7 +18,7 @@ impl Merged {
         std::fs::create_dir(m.at("bin")).unwrap();
         let at = m.dir.path().display();
         for (name, body) in [
-            ("gh", format!("cat {at}/pr-$3.json")),
+            ("gh", common::gh_views(&m.at("pr"))),
             (
                 "herdr",
                 format!("[ $2 = list ] && exec cat {at}/$1.json\necho \"$*\" >> {at}/herdr.log"),

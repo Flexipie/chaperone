@@ -40,6 +40,23 @@ pub fn path() -> &'static str {
     &PATH
 }
 
+/// The body of a fake `gh` that has PR n of any repo in `<views>-<n>.json`, for
+/// `pr view` and, by alias, for a GraphQL query, where one it lacks is null and an error.
+#[allow(dead_code)]
+pub fn gh_views(views: &Path) -> String {
+    let views = views.display();
+    format!(
+        r#"[ "$2" = graphql ] || exec cat {views}-$3.json
+out= bad=0
+for a in $(echo "$4" | sed -n 's/^\(p[0-9]*\):.*pullRequest(number: \([0-9]*\)).*/\1:\2/p'); do
+v=$(cat {views}-${{a#*:}}.json 2>/dev/null) || {{ v=null bad=1; }}
+out="$out,\"${{a%%:*}}\":{{\"pullRequest\":$v}}"
+done
+echo "{{\"data\":{{${{out#,}}}}}}"
+[ $bad = 0 ] || {{ echo "gh: Could not resolve to a PullRequest" >&2; exit 1; }}"#
+    )
+}
+
 /// The tools in `.cargo/no-network` fail on purpose, so no test reaches the network through them (#623).
 #[allow(dead_code)]
 pub fn bare_path(bin: &Path) -> String {
