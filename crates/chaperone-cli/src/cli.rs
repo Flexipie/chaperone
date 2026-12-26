@@ -469,6 +469,9 @@ pub enum HookEvent {
     SessionStart,
     /// Deny `gh pr merge` and `chaperone work ready --yes`
     PreBash,
+    /// End the turn before the next model call while the session's Claude
+    /// login is full; `queue run` goes on with it once there is room
+    ToolBatch,
     /// Block a stop once the branch moved past the lane's ready handoff, or
     /// while the lane needs someone it has not asked
     Stop,
@@ -583,6 +586,7 @@ impl Cmd {
             Cmd::Work(WorkCmd::Ready { .. }) => Some("work ready"),
             Cmd::Work(WorkCmd::Merged { .. }) => Some("work merged"),
             Cmd::Work(WorkCmd::SweepMerged { .. }) => Some("work sweep-merged"),
+            Cmd::Work(WorkCmd::GoOn { .. }) => Some("work go-on"),
             Cmd::Work(WorkCmd::Rate { .. }) => Some("work rate"),
             Cmd::Work(
                 WorkCmd::Get { .. }
@@ -924,6 +928,14 @@ pub enum WorkCmd {
     /// `[lanes] cleanup = false`; `inbox` lists those left alone. `queue run` and the open terminal UI do this by themselves, at
     /// most once in 5 minutes between them
     SweepMerged {
+        #[command(flatten)]
+        actor: ActorArgs,
+    },
+    /// Let a lane that stopped because its Claude account is full go on now, on
+    /// paid credits if need be, until that limit resets (5 hours when no time is
+    /// known), and prompt it. The owner's: refused in any agent's session
+    GoOn {
+        id: i64,
         #[command(flatten)]
         actor: ActorArgs,
     },

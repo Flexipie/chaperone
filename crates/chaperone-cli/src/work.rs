@@ -21,6 +21,7 @@ use crate::checks::refuse;
 use crate::cleanup;
 use crate::cli::{ActorArgs, Format, WorkCmd};
 use crate::explain;
+use crate::holds;
 use crate::lanes;
 use crate::orchestrate;
 use crate::output::{self, CliError, Meta, Outcome};
@@ -281,6 +282,7 @@ pub fn run(
             let from = "chaperone work sweep-merged";
             one(sweep_merged(ledger, db, &actor.resolve(), from)?)
         }
+        WorkCmd::GoOn { id, actor } => holds::let_go(ledger, id, &actor),
         WorkCmd::Rate {
             id,
             rating,

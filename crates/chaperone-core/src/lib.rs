@@ -12,6 +12,7 @@ mod engine;
 pub mod explain;
 pub mod extra;
 pub mod git;
+pub mod holds;
 pub mod ledger;
 pub mod merge;
 pub mod orchestrators;
