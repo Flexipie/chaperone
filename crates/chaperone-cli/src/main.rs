@@ -244,7 +244,7 @@ fn run(cli: Cli, text: bool, asked: &Asked, meta: &mut Meta) -> Result<Outcome, 
             machine,
             head,
         } => {
-            if asked.said.is_none() {
+            if !asked.yes() {
                 merge::approves(work)?;
                 merge::typed(work)?;
             }
@@ -284,7 +284,9 @@ fn run(cli: Cli, text: bool, asked: &Asked, meta: &mut Meta) -> Result<Outcome, 
             let machines = Machines::load(&path)?;
             let ledger = open(&path)?;
             let (by, why) = (said::by(by.as_deref()), why.as_deref());
-            inbox::answer(&ledger, &machines, id, &text, by, why, &actor)
+            let from = merge::typed_from("terminal");
+            let from = from.as_deref();
+            inbox::answer(&ledger, &machines, id, &text, by, why, from, &actor)
         }
         Cmd::RereadMachines { view, args } => {
             Machines::load(&path)?.reread(&view, &args);

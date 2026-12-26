@@ -11,4 +11,5 @@ Options:
       --repo <REPO>        owner/name or a path to its checkout (default: the whole machine)
       --format <FORMAT>    Output format: json is one {ok, data, meta} object; jsonl is one item per line followed by a trailer that is the only line with an `ok` key [default: json] [possible values: json, jsonl]
       --said <WORDS>       The owner's words, as they typed them in this agent session's chat: the command then runs as the owner
+      --asked <QUESTION>   In place of --said, the id of the question this session asked with this command (`ask ... -- <command>`) and the owner answered with a yes
   -h, --help               Print help

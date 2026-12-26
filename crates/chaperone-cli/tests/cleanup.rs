@@ -82,12 +82,7 @@ impl Merged {
     }
 
     fn git(&self, dir: &str, args: &[&str]) -> String {
-        let mut cmd = Command::new("git");
-        cmd.env("PATH", common::path()).arg("-C").arg(self.at(dir));
-        cmd.args(["-c", "user.name=t", "-c", "user.email=t@t"]);
-        let out = cmd.args(args).output().unwrap();
-        assert!(out.status.success(), "git {args:?}: {out:?}");
-        String::from_utf8(out.stdout).unwrap().trim().to_string()
+        common::git(&self.at(dir), args)
     }
 
     fn commit(&self, dir: &str, name: &str) {

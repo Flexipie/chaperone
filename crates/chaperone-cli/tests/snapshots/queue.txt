@@ -8,10 +8,10 @@ Commands:
   add     Put an issue at the end of the queue. Refused when it is in the queue, a lane has it or its work is over. In a repo that is not at `auto` it does not start: `will_not_start` has the command that changes that
   list    Every item in order, each with its `stage` (`planning`, `question` while one waits for its answer, `ready`) and why it is `waiting` (null: it may start). The other machines' as `inbox` shows them. `meta.lanes` is how many lanes of this machine work and how many wait for a merge
   next    What `queue run` would start now, in order, and what stops it: {start, waiting, running, lanes, limits, repos, levels, paused, stopped, stops}. A lane is running from its claim until it is merged, done or cancelled. With no machine limit set nothing may start. Starts nothing
-  level   Set what runs by itself in a repo on this machine. `off`: nothing, and its orchestrator's pane is closed. `watch`: its orchestrator looks after the running lanes. `auto`: that, and the queued issues are planned and started within the limits. Each repo is off until this is run. Who may merge stays with the repo's `[risk]`. The owner's: an agent's session needs --said
+  level   Set what runs by itself in a repo on this machine. `off`: nothing, and its orchestrator's pane is closed. `watch`: its orchestrator looks after the running lanes. `auto`: that, and the queued issues are planned and started within the limits. Each repo is off until this is run. Who may merge stays with the repo's `[risk]`. The owner's: an agent's session needs --said or --asked
   pause   Stop `queue run` from starting anything. Running lanes go on. With --orchestrator, stop only what that repo's orchestrator does by itself: it is not woken and what it writes is refused, until `queue resume --orchestrator`. Its lanes go on, and items it released still start
   resume  Undo `queue pause`, or the pause of one repo's --orchestrator
-  direct  Send an item straight to a lane, with no plan or with the plan and questions as they are. The owner's: an agent's session needs --said
+  direct  Send an item straight to a lane, with no plan or with the plan and questions as they are. The owner's: an agent's session needs --said or --asked
   move    Move an item in front of another, or to the end
   remove  Take an item out of the queue, or with --after only a wait of it
   limit   Set how many lanes may work at once, here or in one repo; one that waits for its merge does not count

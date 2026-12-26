@@ -2,11 +2,14 @@ Ask the owner or the orchestrator a question on a lane
 
 Ask the owner or the orchestrator a question on a lane, or with --key on a queued item that has none yet: `inbox` lists it until `chaperone answer <event_id>` answers it, the lane ends, or the item leaves the queue without one. One to the owner is one question, with one `?`: ask each by itself. Every text is one line of at most 500 characters, redacted at write. The same question again with nothing new on the lane replays
 
-Usage: chaperone ask [OPTIONS] --to <TO> --reason <REASON> --recommend <RECOMMEND> --blocks <BLOCKS> <--work <WORK>|--key <KEY>> <QUESTION>
+Usage: chaperone ask [OPTIONS] --to <TO> --reason <REASON> --recommend <RECOMMEND> --blocks <BLOCKS> <--work <WORK>|--key <KEY>> <QUESTION> [-- <COMMAND>...]
 
 Arguments:
   <QUESTION>
           The question, readable with no other context
+
+  [COMMAND]...
+          The command of the owner's that their yes lets this session run, as it will run it, with `--asked <event_id>` then added. They see what it does
 
 Options:
       --db <DB>

@@ -1,6 +1,6 @@
 Merge a lane's PR
 
-The owner's merge of the lane's PR: on a YES verdict on --head, the lane ready and GitHub's PR head still --head, `gh pr merge --squash --delete-branch --match-head-commit` (on a merge queue GitHub's `enqueuePullRequest`, which only joins it), then `pr.merged`, then the done handoff unless the lane's lease is live and its agent runs, when `herdr agent prompt` tells it to hand off done. Refused without --said from any lane's session and any session or agent that has held the lane, with --said until CI has passed; and always on a person's unresolved thread and on an unread required review; `warnings` name other open PRs on the same files and the deploy order
+The owner's merge of the lane's PR: on a YES verdict on --head, the lane ready and GitHub's PR head still --head, `gh pr merge --squash --delete-branch --match-head-commit` (on a merge queue GitHub's `enqueuePullRequest`, which only joins it), then `pr.merged`, then the done handoff unless the lane's lease is live and its agent runs, when `herdr agent prompt` tells it to hand off done. Refused without --said or --asked from any lane's session and any session or agent that has held the lane, with either until CI has passed; and always on a person's unresolved thread and on an unread required review; `warnings` name other open PRs on the same files and the deploy order
 
 Usage: chaperone merge [OPTIONS] --work <WORK>
 
@@ -33,6 +33,9 @@ Options:
 
       --said <WORDS>
           The owner's words, as they typed them in this agent session's chat: the command then runs as the owner
+
+      --asked <QUESTION>
+          In place of --said, the id of the question this session asked with this command (`ask ... -- <command>`) and the owner answered with a yes
 
   -h, --help
           Print help (see a summary with '-h')

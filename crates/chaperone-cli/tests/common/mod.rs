@@ -5,7 +5,7 @@ use std::process::Command;
 use std::sync::LazyLock;
 
 /// Restamps lane `id` in the ledger at `db` with `pipeline`, as a lane
-/// claimed while it was the default: a claim stamps lean2, lean1 or v21 now.
+/// claimed while it was the default.
 /// A retired pipeline this binary no longer carries gets a made-up hash.
 #[allow(dead_code)]
 pub fn restamp(db: &Path, id: i64, pipeline: &str) {
@@ -65,6 +65,25 @@ pub fn path() -> &'static str {
         }
     });
     &PATH
+}
+
+#[allow(dead_code)]
+pub fn git(dir: &Path, args: &[&str]) -> String {
+    let mut cmd = Command::new("git");
+    cmd.env("PATH", path()).arg("-C").arg(dir);
+    cmd.args(["-c", "user.name=t", "-c", "user.email=t@t"]);
+    let out = cmd.args(args).output().unwrap();
+    assert!(out.status.success(), "git {args:?}: {out:?}");
+    String::from_utf8(out.stdout).unwrap().trim().to_string()
+}
+
+#[allow(dead_code)]
+pub fn git_with(dir: &Path, args: &[&str], files: &[(&str, &[u8])]) -> String {
+    for (path, bytes) in files {
+        std::fs::create_dir_all(dir.join(path).parent().unwrap()).unwrap();
+        std::fs::write(dir.join(path), bytes).unwrap();
+    }
+    git(dir, args)
 }
 
 #[allow(dead_code)]

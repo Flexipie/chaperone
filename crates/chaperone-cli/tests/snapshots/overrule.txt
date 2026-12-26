@@ -1,6 +1,6 @@
 Change a choice an orchestrator made for you
 
-Overrule a choice an orchestrator made for the owner, once: its lane is told what to do instead as `answer` tells it. With no lane left to tell, the repo's orchestrator judges what follows. The owner's: an agent's session needs --said
+Overrule a choice an orchestrator made for the owner, once: its lane is told what to do instead as `answer` tells it. With no lane left to tell, the repo's orchestrator judges what follows. The owner's: an agent's session needs --said or --asked
 
 Usage: chaperone overrule [OPTIONS] <ID> <INSTEAD>
 
@@ -23,6 +23,9 @@ Options:
 
       --said <WORDS>
           The owner's words, as they typed them in this agent session's chat: the command then runs as the owner
+
+      --asked <QUESTION>
+          In place of --said, the id of the question this session asked with this command (`ask ... -- <command>`) and the owner answered with a yes
 
   -h, --help
           Print help (see a summary with '-h')

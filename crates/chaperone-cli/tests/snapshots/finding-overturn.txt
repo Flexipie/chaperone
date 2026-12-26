@@ -1,4 +1,4 @@
-Make a refuted or waived finding block again, as verified. Refused without --said from any session that has held the lane: the owner's
+Make a refuted or waived finding block again, as verified. Refused without --said or --asked from any session that has held the lane: the owner's
 
 Usage: chaperone finding overturn [OPTIONS] --reason <REASON> <EVENT> <KEY>
 
@@ -7,8 +7,9 @@ Arguments:
   <KEY>    The finding's key in that check (its id in `daisy-cli reviews get`)
 
 Options:
-      --db <DB>          Path to the ledger (defaults to chaperone/ledger.db in the user data dir)
-      --reason <REASON>  Why; kept on the event and redacted at write
-      --format <FORMAT>  Output format: json is one {ok, data, meta} object; jsonl is one item per line followed by a trailer that is the only line with an `ok` key [default: json] [possible values: json, jsonl]
-      --said <WORDS>     The owner's words, as they typed them in this agent session's chat: the command then runs as the owner
-  -h, --help             Print help
+      --db <DB>           Path to the ledger (defaults to chaperone/ledger.db in the user data dir)
+      --reason <REASON>   Why; kept on the event and redacted at write
+      --format <FORMAT>   Output format: json is one {ok, data, meta} object; jsonl is one item per line followed by a trailer that is the only line with an `ok` key [default: json] [possible values: json, jsonl]
+      --said <WORDS>      The owner's words, as they typed them in this agent session's chat: the command then runs as the owner
+      --asked <QUESTION>  In place of --said, the id of the question this session asked with this command (`ask ... -- <command>`) and the owner answered with a yes
+  -h, --help              Print help
