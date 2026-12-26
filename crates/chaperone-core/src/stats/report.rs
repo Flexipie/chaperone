@@ -11,12 +11,14 @@ use crate::work::IS_HANDOFF;
 const SILENT_MINS: f64 = 30.0;
 const MANY_ROUNDS: i64 = 3;
 /// Also the JSON keys of `times` and of each lane row; renaming one changes the output.
-pub const TIMES: [&str; 5] = [
+pub const TIMES: [&str; 7] = [
     "queue_min",
     "building_min",
     "verify_to_ready_min",
     "ready_to_merged_min",
     "longest_silence_min",
+    "slot_wait_min",
+    "slot_run_min",
 ];
 
 struct Day {
@@ -169,12 +171,18 @@ impl Ledger {
                     let before = silences.iter().filter(|s| s.0 < ready);
                     before.map(mins).fold(0.0, f64::max)
                 });
+                let in_slots = |step: &str| {
+                    let ms: i64 = lane.timing.get(step)?.iter().sum();
+                    Some(minutes(0.0, ms as f64 / 86_400_000.0))
+                };
                 let times = [
                     took(queued_at(tx, lane.id)?, Some(*claimed)),
                     took(Some(*claimed), did.first_verify),
                     took(did.first_verify, ready),
                     took(Some(0.0), lane.ready_wait),
                     silence,
+                    in_slots("slot_wait"),
+                    in_slots("slot_run"),
                 ];
                 for (name, time) in TIMES.iter().zip(times) {
                     row[name] = json!(time);
