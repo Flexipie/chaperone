@@ -4881,6 +4881,13 @@ fn a_clean_merge_of_the_base_is_ready_once_ci_passed_its_tests() {
     refused("test not finished");
     lane.github(&[("test", "FAILURE")], RUNS, json!({}));
     refused("CI is red: test");
+    let file = lane.dir.path().join("done.json");
+    let done = json!({"summary": "s", "status": "done", "commit": lane.head()});
+    std::fs::write(&file, done.to_string()).unwrap();
+    let done = ["work", "handoff", "1", file.to_str().unwrap()];
+    let (code, err) = lane.run("lane", &done);
+    let why = err["message"].as_str().unwrap_or_default();
+    assert!(code == 1 && why.contains("CI is red: test"), "{err}");
     lane.github(green, RUNS, json!({"headRefOid": before}));
     refused("GitHub has the PR at");
     lane.github(&[("test", "SKIPPED"), ("lint", "SUCCESS")], RUNS, json!({}));
@@ -4903,6 +4910,9 @@ fn a_clean_merge_of_the_base_is_ready_once_ci_passed_its_tests() {
     );
     left(lane.verify());
     assert_eq!(ran(), 2);
+    lane.github(green, RUNS, json!({"state": "MERGED"}));
+    let (code, out) = lane.run("lane", &done);
+    assert_eq!(code, 0, "{out}");
 }
 
 #[test]
@@ -4952,9 +4962,27 @@ fn any_other_merge_runs_the_tests_here() {
         assert_eq!(code, 0, "{out}");
         out["payload"].clone()
     };
-    for case in ["clean", "no pass", "untested commit", "edited", "conflict"] {
+    const WORKFLOW: &str = ".github/workflows/ci.yml";
+    for case in [
+        "clean",
+        "the base's workflow",
+        "the lane's workflow",
+        "no pass",
+        "untested commit",
+        "edited",
+        "conflict",
+        "octopus",
+        "another branch",
+    ] {
         let lane = claimed_on(clean(), CI);
         lane.plan("1. do it\n");
+        git(&lane.wt, &["checkout", "-qb", "topic"], &[]);
+        git(&lane.wt, &["add", "."], &[("topic.rs", b"TOPIC\n")]);
+        git(&lane.wt, &["commit", "-qm", "topic"], &[]);
+        git(&lane.wt, &["checkout", "-q", "feat"], &[]);
+        if case == "the lane's workflow" {
+            git(&lane.wt, &["add", "."], &[(WORKFLOW, b"LANE\n")]);
+        }
         lane.commit();
         if case != "no pass" {
             assert_eq!(check(&lane, "tests")["result"], "pass");
@@ -4973,15 +5001,25 @@ fn any_other_merge_runs_the_tests_here() {
             merge.arg("-C").arg(&lane.wt).args(["merge", "main"]);
             assert!(!merge.output().unwrap().status.success());
             commit_lib(&lane, "a\nMAIN\nb\n");
+        } else if case == "the base's workflow" {
+            merge_main(&lane, WORKFLOW);
         } else {
             merge_main(&lane, "main.rs");
+        }
+        if case == "octopus" {
+            git(&lane.wt, &["reset", "-q", "--hard", &before], &[]);
+            let both = ["merge", "-q", "--no-edit", "main", "topic"];
+            git(&lane.wt, &both, &[]);
+        }
+        if case == "another branch" {
+            git(&lane.wt, &["merge", "-q", "--no-edit", "topic"], &[]);
         }
         if case == "edited" {
             let fix: &[(&str, &[u8])] = &[("lib.rs", b"a\nb\nfix\n")];
             git(&lane.wt, &["commit", "-qa", "--amend", "-m", "merge"], fix);
         }
         let left = match case {
-            "clean" => json!({"from": before, "jobs": ["test"]}),
+            "clean" | "the base's workflow" => json!({"from": before, "jobs": ["test"]}),
             _ => Value::Null,
         };
         assert_eq!(check(&lane, "diff")["tests_left_to_ci"], left, "{case}");

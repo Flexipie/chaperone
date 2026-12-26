@@ -239,13 +239,15 @@ pub fn tests_by_ci(
     ledger: &Ledger,
     work: i64,
     pr: Option<&str>,
-    head: &str,
+    (head, done): (&str, bool),
     actor: &Actor,
 ) -> Result<(), CliError> {
     let Ok(item) = ledger.work_get(work, &ledger.now()?)? else {
         return Ok(());
     };
-    if ledger.project(work, Some(head))?.get("tests.left_to_ci") != &Fact::Bool(true) {
+    let facts = ledger.project(work, Some(head))?;
+    let is = |fact: &str| facts.get(fact) == &Fact::Bool(true);
+    if !is("tests.left_to_ci") || done && (is("tests.passed") || is("pr.merged")) {
         return Ok(());
     }
     let Some((_, diff)) = verdict::newest(ledger, work, "diff", head)? else {

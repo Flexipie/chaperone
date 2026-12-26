@@ -243,7 +243,7 @@ Below, "claim" is a session's `smoke`, "daisy" both daisy reviews, any other che
 | `changes_code` | `diff` | A code file changed, tests included |
 | `files_truncated` | `diff` | The evidence kept only the list's end |
 | `tests_carried_from`, `smoke_carried_from` | `diff` | The earlier commit whose pass stands: since then, code changed only in comments (for smoke, or in tests) |
-| `tests_left_to_ci` | `diff` | `{from, jobs}` on a commit that only merges the base, with no conflict: the commit before it, whose tests passed, and the `[ci] tests` jobs that must pass on this one |
+| `tests_left_to_ci` | `diff` | `{from, jobs}` on a commit that only merges the base, with no conflict, in a lane that changes nothing in `.github/`: the commit before it, whose tests passed, and the `[ci] tests` jobs that must pass on this one |
 | `test_changes`, `test_changes_list`, `test_changes_truncated` | `diff` | Changes to tests the base had: the count, the first 30 as `{kind, path, line, name, reason}`, whether more |
 | `risk` | `diff` | `{tier, why, orchestrator}`: the tier, what decided it, the highest tier an orchestrator may act on |
 | `required_reviews`, `deploy_order` | `diff` | The `[[review.required]]` names and `[[deploy]]` orders the change calls for |

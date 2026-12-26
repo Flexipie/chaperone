@@ -1910,7 +1910,21 @@ pub(crate) fn run_diff(
                 .insert("tests_carried_from".into(), json!(from));
         } else if !jobs.is_empty() && !code.is_empty() {
             let merged = merge_base(&wt, &base, &input.head)?;
-            if remerge(&wt, &from, &merged, &input.head)?.is_some_and(|diff| diff.is_empty()) {
+            // GitHub runs a PR's own workflows: a lane that changed one could weaken its jobs.
+            let since = found.as_ref().map_or(&*merged, |f| &f.commit);
+            let range = format!("{since}...{}", input.head);
+            let args = [
+                "diff",
+                "--name-only",
+                "--no-renames",
+                &range,
+                "--",
+                ".github",
+            ];
+            let (own, _) = harness_git(&wt, &args, Instant::now() + RUN_TIMEOUT)?;
+            if own.is_empty()
+                && remerge(&wt, &from, &merged, &input.head)?.is_some_and(|diff| diff.is_empty())
+            {
                 let left = json!({"from": from, "jobs": jobs});
                 input.fields.insert("tests_left_to_ci".into(), left);
             }

@@ -472,7 +472,8 @@ pub enum Cmd {
     /// on that line, also one put back after its cut; a why that puts it off does not
     ///
     /// With `[ci] tests` in the base profile, a clean merge of the base onto a commit whose tests
-    /// passed runs none here: its ready handoff waits on CI (#653)
+    /// passed runs none here: its ready handoff waits on CI (#653). Not in a lane that changes
+    /// `.github/`, as GitHub runs the PR's own workflows
     ///
     /// With CHAPERONE_CLAUDE_ACCOUNTS set (`name=path,name=path`), its Claude sessions, and those
     /// of `check run`, `explain` and `review pr`, run on the first account no lane is using, and
@@ -1015,8 +1016,8 @@ pub enum WorkCmd {
     /// commit, pull_request, brief). Its status moves the item; a terminal status
     /// clears the holder. A ready or done handoff runs the handoff gate; a
     /// done or cancelled one stops what still runs in the lane's worktree. A ready one asks the
-    /// profile's `[pr] reviewers` not asked yet; the same again retries when that failed. One
-    /// whose tests `verify` left to CI is refused until the PR's CI is green on its commit
+    /// profile's `[pr] reviewers` not asked yet; the same again retries when that failed. A ready
+    /// or done one whose tests `verify` left to CI is refused until the PR's CI is green on its commit
     Handoff {
         id: i64,
         /// Path to the handoff JSON, or - for stdin; omit to read stdin
