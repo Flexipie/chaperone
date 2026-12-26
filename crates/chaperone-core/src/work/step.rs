@@ -12,6 +12,18 @@ pub const QUIET_MINS: i64 = 30;
 
 pub const QUIET_KEY: &str = "quiet:";
 
+/// How long a pushed head waits for CI before its lane is woken.
+pub const CI_MINS: i64 = 60;
+pub const WAITS_FOR_CI: &str = "waiting for CI";
+
+/// A head `verify --hand-off` pushed, which `queue run` hands off once its CI is green.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CiWait {
+    pub event: i64,
+    pub head: String,
+    pub mins: i64,
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Nudged {
     pub since: String,
@@ -23,7 +35,7 @@ pub struct Nudged {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Progress {
-    /// `queued`, `claimed`, `building`, `checking`, `in review`, `ready`,
+    /// `queued`, `claimed`, `building`, `checking`, `in review`, `waiting for CI`, `ready`,
     /// `merged`, `done` (with no merge) or `cancelled`.
     pub step: String,
     /// The complete reviews of the current PR's work, None before the first.
@@ -40,6 +52,8 @@ pub struct Progress {
     pub idle_mins: i64,
     #[serde(skip)]
     pub nudged: Option<Nudged>,
+    #[serde(skip)]
+    pub ci_wait: Option<CiWait>,
 }
 
 /// Display name of a lane's step; `review 3` while in review.
@@ -89,12 +103,14 @@ pub(super) fn progress(
         .query_row(params![w.id, w.pr_ref], |r| {
             Ok((r.get(0)?, r.get(1)?, r.get(2)?))
         })?;
+    let ci_wait = ci_wait(conn, w, now)?;
     let step = match w.status.as_str() {
         "cancelled" => "cancelled",
         _ if merged => "merged",
         "done" => "done",
         "queued" => "queued",
         _ if ready => "ready",
+        _ if ci_wait.as_ref().is_some_and(|c| c.mins < CI_MINS) => WAITS_FOR_CI,
         s if reviews > 0 || s == "review" => "in review",
         _ if checked => "checking",
         _ if planned => "building",
@@ -133,7 +149,39 @@ pub(super) fn progress(
         },
         idle_mins,
         nudged: nudged(conn, w.id, now, &idle_at)?,
+        ci_wait,
     })
+}
+
+/// The newest one, unless the lane went on since: by a handoff, or by the prompt that its base moved.
+pub(super) fn ci_wait(
+    conn: &Connection,
+    w: &WorkItem,
+    now: &str,
+) -> Result<Option<CiWait>, LedgerError> {
+    if !matches!(w.status.as_str(), "claimed" | "active" | "review") {
+        return Ok(None);
+    }
+    let mut stmt = conn.prepare_cached(
+        "SELECT id, head, (unixepoch(?2) - unixepoch(at)) / 60
+           FROM (SELECT id, at, payload_json->>'$.ci_wait' AS head FROM events
+                  WHERE lane_id = ?1 AND kind = 'lane.updated'
+                    AND json_type(payload_json, '$.ci_wait') IS NOT NULL
+                  ORDER BY id DESC LIMIT 1) AS c
+          WHERE head IS NOT NULL AND NOT EXISTS (SELECT 1 FROM events
+            WHERE lane_id = ?1 AND id > c.id
+              AND (kind IN ('lane.handed_off', 'phase.entered', 'lane.released',
+                            'lane.cancelled', 'lane.reopened', 'pr.merged')
+                OR idempotency_key GLOB 'attention:*:prompted:update:*'))",
+    )?;
+    let found = stmt.query_row(params![w.id, now], |r| {
+        Ok(CiWait {
+            event: r.get(0)?,
+            head: r.get(1)?,
+            mins: r.get(2)?,
+        })
+    });
+    Ok(found.optional()?)
 }
 
 /// The hooks report usage after any turn, so that alone ends no silence.

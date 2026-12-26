@@ -5314,3 +5314,350 @@ fn extra_findings_nothing_ruled_on_stay_unconfirmed() {
     assert_eq!(lane.prompts(CHECKS).len(), 0);
     assert!(lane.review().get("extra_check").is_none());
 }
+
+/// [`lane`] with its words stored and smoke claimed, `origin` a bare repo, and fakes of `gh`, `herdr`
+/// and `systemctl` that answer from the files in `bin` and log what they were asked.
+fn tail_lane() -> Lane {
+    let lane = unsmoked_tail_lane();
+    lane.smoke();
+    std::fs::remove_file(lane.wt.join("smoke.sh")).unwrap();
+    lane
+}
+
+/// Verified all the same: only the ready gate asks for a smoke.
+fn unsmoked_tail_lane() -> Lane {
+    let lane = claimed(claude(json!({"findings": []}), json!([])));
+    let bin = lane.dir.path().join("bin");
+    let at = bin.display();
+    let gh = format!(
+        r#"echo "$*" >> {at}/gh.log
+case "$1 $2" in
+"pr create") cat > /dev/null; echo https://github.com/o/r/pull/7;;
+"api graphql") cat {at}/pr.json;;
+"api repos/o/r/pulls/7") cat > /dev/null;;
+"run view") printf 'test\tRun\t2026-01-01T00:00:00.0Z \033[31mFAIL\033[0m it_broke\n';;
+esac"#
+    );
+    let herdr = format!(
+        r#"[ "$2" = list ] && exec cat {at}/agents.json
+echo "$4" >> {at}/prompts"#
+    );
+    let systemctl = format!("cat {at}/timer");
+    for (name, body) in [("gh", gh), ("herdr", herdr), ("systemctl", systemctl)] {
+        let file = bin.join(name);
+        std::fs::write(&file, format!("#!/bin/sh\n{body}\n")).unwrap();
+        let mode = std::os::unix::fs::PermissionsExt::from_mode(0o755);
+        std::fs::set_permissions(&file, mode).unwrap();
+    }
+    std::fs::write(bin.join("timer"), "active\n").unwrap();
+    lane.agent("idle");
+    let origin = lane.dir.path().join("origin.git");
+    let origin = origin.to_str().unwrap();
+    git(
+        &lane.wt,
+        &["init", "-q", "--bare", "-b", "main", origin],
+        &[],
+    );
+    git(&lane.wt, &["remote", "add", "origin", origin], &[]);
+    git(&lane.wt, &["push", "-q", "origin", "main"], &[]);
+    lane.plan("1. do it\n");
+    lane.commit();
+    lane.answer("lane", "accept");
+    lane
+}
+
+const RUNS: &str = "COMPLETED";
+
+impl Lane {
+    fn agent(&self, status: &str) {
+        let agent = json!([{"name": "lane", "agent_status": status}]);
+        let agents = if status.is_empty() { json!([]) } else { agent };
+        let list = json!({"result": {"agents": agents}}).to_string();
+        std::fs::write(self.dir.path().join("bin/agents.json"), list).unwrap();
+    }
+
+    fn words(&self) {
+        let file = self.dir.path().join("words.json");
+        let words = json!({"summary": "stored", "brief": {"goal": "g", "merge_case": "m"}});
+        std::fs::write(&file, words.to_string()).unwrap();
+        let args = ["work", "words", "1", file.to_str().unwrap()];
+        assert_eq!(self.run("lane", &args).0, 0);
+    }
+
+    fn hands_off(&self) -> Value {
+        let (code, out) = self.run("lane", &["verify", "--work", "1", "--hand-off"]);
+        assert_eq!(code, 0, "{out}");
+        out
+    }
+
+    /// GitHub's answer for the PR: each check as (name, conclusion), and its workflow run's status.
+    fn github(&self, checks: &[(&str, &str)], suite: &str, change: Value) {
+        let checks: Vec<_> = checks
+            .iter()
+            .map(|(name, said)| match *said {
+                "" => json!({"name": name, "status": "IN_PROGRESS", "conclusion": null}),
+                _ => json!({"name": name, "status": "COMPLETED", "conclusion": said,
+                    "databaseId": 42}),
+            })
+            .collect();
+        let mut pr = json!({"state": "OPEN", "mergeable": "MERGEABLE", "headRefOid": self.head(),
+        "commits": {"nodes": [{"commit": {
+            "checkSuites": {"nodes": [{"status": "QUEUED", "workflowRun": null},
+                {"status": suite, "workflowRun": {"databaseId": 1}}]},
+            "statusCheckRollup": {"contexts": {"totalCount": checks.len(), "nodes": checks}},
+        }}]}});
+        for (key, value) in change.as_object().unwrap() {
+            pr[key] = value.clone();
+        }
+        let answer = json!({"data": {"p0": {"pullRequest": pr}}}).to_string();
+        std::fs::write(self.dir.path().join("bin/pr.json"), answer).unwrap();
+    }
+
+    /// What `queue run` did with the lane's wait, empty with none.
+    fn queue_run(&self) -> String {
+        let (code, out) = self.run("owner", &["queue", "run"]);
+        assert_eq!(code, 0, "{out}");
+        assert!(out["ci"].is_array(), "{out}");
+        out["ci"][0]["did"].as_str().unwrap_or_default().into()
+    }
+
+    fn told(&self) -> Vec<String> {
+        let prompts = std::fs::read_to_string(self.dir.path().join("bin/prompts"));
+        prompts
+            .unwrap_or_default()
+            .lines()
+            .map(String::from)
+            .collect()
+    }
+
+    fn later(&self, mins: i64) {
+        let ago =
+            |at: &str| format!("{at} = strftime('%Y-%m-%dT%H:%M:%fZ', {at}, '-{mins} minutes')");
+        let sql = format!(
+            "UPDATE events SET {}; UPDATE lanes SET {}, {}, {}",
+            ago("at"),
+            ago("last_heartbeat_at"),
+            ago("claimed_at"),
+            ago("created_at")
+        );
+        rusqlite::Connection::open(&self.db)
+            .unwrap()
+            .execute_batch(&sql)
+            .unwrap();
+    }
+
+    fn row(&self) -> Value {
+        let mut lanes = Command::new(BIN);
+        let out = lanes.arg("--db").arg(&self.db).arg("lanes").output();
+        let mut out: Value = serde_json::from_slice(&out.unwrap().stdout).unwrap();
+        out["data"]["items"][0].take()
+    }
+}
+
+#[test]
+fn a_green_ci_hands_the_lane_off_with_no_turn_of_its_session() {
+    let lane = unsmoked_tail_lane();
+    lane.words();
+    std::fs::write(lane.wt.join("s.sh"), "echo it ran\n").unwrap();
+    let args = ["verify", "--work", "1", "--smoke", "s.sh", "--hand-off"];
+    let out = lane.run("lane", &args).1;
+    assert_eq!(out["stopped"], Value::Null, "{out}");
+    assert!(!lane.wt.join("s.sh").exists());
+    assert_eq!(out["hand_off"]["did"], "waits for CI", "{out}");
+    assert_eq!(out["hand_off"]["pr"], "o/r#7");
+    let origin = lane.dir.path().join("origin.git");
+    assert_eq!(git(&origin, &["rev-parse", "feat"], &[]), lane.head());
+
+    let events = lane.events("1");
+    assert_eq!(lane.hands_off()["hand_off"]["did"], "nothing");
+    assert_eq!(lane.events("1"), events);
+    let asked = std::fs::read_to_string(lane.dir.path().join("bin/gh.log")).unwrap();
+    assert_eq!(asked.matches("pr create").count(), 1);
+    assert!(!asked.contains("PATCH"), "{asked}");
+
+    lane.github(
+        &[("test", ""), ("lint", "SUCCESS")],
+        "IN_PROGRESS",
+        json!({}),
+    );
+    lane.later(31);
+    let row = lane.row();
+    assert_eq!(
+        (&row["step"], &row["lane"], &row["why"]),
+        (
+            &json!("waiting for CI"),
+            &json!("working"),
+            &json!("waiting for CI")
+        )
+    );
+    assert_eq!(lane.queue_run(), "waits");
+    assert_eq!(lane.told(), [""; 0], "it is not quiet");
+
+    // Its session is not needed.
+    lane.agent("");
+    lane.github(&[("test", "SUCCESS"), ("lint", "SKIPPED")], RUNS, json!({}));
+    assert_eq!(lane.queue_run(), "handed off");
+    let handoff = lane.last_handoff();
+    assert_eq!(
+        (
+            &handoff["summary"],
+            &handoff["commit"],
+            &handoff["pull_request"]
+        ),
+        (&json!("stored"), &json!(lane.head()), &json!("o/r#7"))
+    );
+    assert_eq!(handoff["next_action"], "needs you: review and merge o/r#7");
+    assert_eq!(lane.row()["step"], "ready");
+    assert_eq!(lane.queue_run(), "");
+    assert_eq!(lane.hands_off()["hand_off"]["did"], "nothing");
+    assert_eq!(lane.events("kind = 'phase.entered'"), 1);
+    assert_eq!(lane.told(), [""; 0]);
+}
+
+#[test]
+fn a_lane_is_woken_once_when_its_ci_cannot_end_green() {
+    type Case = (
+        &'static [(&'static str, &'static str)],
+        Value,
+        i64,
+        &'static [&'static str],
+    );
+    let cases: [Case; 4] = [
+        (
+            &[("test", "FAILURE"), ("lint", "")],
+            json!({}),
+            0,
+            &["CI is red: test", "FAIL it_broke"],
+        ),
+        (
+            &[("test", "")],
+            json!({"mergeable": "CONFLICTING"}),
+            0,
+            &["conflicts with its base"],
+        ),
+        (
+            &[("test", "")],
+            json!({"state": "CLOSED"}),
+            0,
+            &["was closed"],
+        ),
+        (
+            &[("test", "")],
+            json!({}),
+            60,
+            &["not done after 60 minutes: test not finished"],
+        ),
+    ];
+    for (checks, change, mins, says) in cases {
+        let lane = tail_lane();
+        lane.words();
+        lane.hands_off();
+        lane.github(checks, "IN_PROGRESS", change);
+        if mins > 0 {
+            lane.later(mins - 1);
+            assert_eq!(lane.queue_run(), "waits");
+            lane.later(1);
+        }
+        lane.agent("");
+        assert_eq!(lane.queue_run(), "waits", "{says:?}: nobody to tell");
+        lane.agent("idle");
+        assert_eq!(lane.queue_run(), "woken", "{says:?}");
+        assert_eq!(lane.queue_run(), "");
+        let told = lane.told();
+        assert_eq!(told.len(), 1, "{told:?}");
+        assert!(told[0].starts_with("Chaperone (ci): o/r#7 at "), "{told:?}");
+        for part in says {
+            assert!(told[0].contains(part), "{part}: {told:?}");
+        }
+        assert_eq!(lane.events("kind = 'phase.entered'"), 0);
+        assert_ne!(lane.row()["step"], "waiting for CI");
+        // The lane may wait again on the same head, as after a rerun.
+        assert_eq!(lane.hands_off()["hand_off"]["did"], "waits for CI");
+    }
+}
+
+#[test]
+fn a_ci_not_known_to_be_green_is_waited_for() {
+    let lane = tail_lane();
+    lane.words();
+    lane.hands_off();
+    let green: &[(&str, &str)] = &[("test", "SUCCESS")];
+    lane.github(green, RUNS, json!({"headRefOid": "0123456789"}));
+    assert_eq!(lane.queue_run(), "waits", "another head's checks");
+    lane.github(green, "IN_PROGRESS", json!({}));
+    assert_eq!(lane.queue_run(), "waits", "a job that is not listed yet");
+    std::fs::remove_file(lane.dir.path().join("bin/pr.json")).unwrap();
+    assert_eq!(lane.queue_run(), "waits", "GitHub gave no answer");
+    lane.github(&[], RUNS, json!({}));
+    lane.later(9);
+    assert_eq!(lane.queue_run(), "waits", "no check yet");
+    assert_eq!(lane.events("kind = 'phase.entered'"), 0);
+    assert_eq!(lane.told(), [""; 0]);
+    lane.later(1);
+    assert_eq!(lane.queue_run(), "handed off");
+    let next = lane.last_handoff()["next_action"].take();
+    assert!(next.as_str().unwrap().contains("has no checks"), "{next}");
+}
+
+#[test]
+fn a_wait_ends_when_a_gate_refuses_or_the_lane_moves_on() {
+    let lane = unsmoked_tail_lane();
+    lane.words();
+    lane.hands_off();
+    lane.github(&[("test", "SUCCESS")], RUNS, json!({}));
+    assert_eq!(lane.queue_run(), "woken");
+    assert!(
+        lane.told()[0].contains("the ready handoff was refused"),
+        "{:?}",
+        lane.told()
+    );
+    assert_eq!(lane.events("kind = 'phase.entered'"), 0);
+
+    let lane = tail_lane();
+    lane.words();
+    lane.hands_off();
+    lane.github(&[("test", "SUCCESS")], RUNS, json!({}));
+    commit_lib(&lane, "a\nb\nc\n");
+    assert_eq!(lane.queue_run(), "ended");
+    assert_eq!(lane.queue_run(), "");
+    assert_eq!(lane.events("kind = 'phase.entered'"), 0);
+    assert_eq!(lane.told(), [""; 0]);
+
+    let lane = tail_lane();
+    lane.words();
+    lane.hands_off();
+    lane.github(&[], RUNS, json!({"mergeable": "CONFLICTING"}));
+    let told = "attention record --work 1 --type prompted --by orchestrator --note n \
+                --idempotency-key update:abc";
+    let told: Vec<_> = told.split_whitespace().collect();
+    assert_eq!(lane.run("owner", &told).0, 0);
+    assert_eq!(lane.queue_run(), "", "the update prompt said it");
+    assert_eq!(lane.told(), [""; 0]);
+}
+
+#[test]
+fn a_hand_off_nothing_would_finish_is_refused() {
+    let lane = tail_lane();
+    let out = lane.hands_off();
+    assert_eq!(out["stopped"]["check"], "words", "{out}");
+    assert!(
+        out["stopped"]["why"]
+            .as_str()
+            .unwrap()
+            .contains("work words 1")
+    );
+    lane.words();
+    std::fs::write(lane.dir.path().join("bin/timer"), "inactive\n").unwrap();
+    let events = lane.events("1");
+    let (code, err) = lane.run("lane", &["verify", "--work", "1", "--hand-off"]);
+    assert_eq!(code, 1, "{err}");
+    assert!(
+        err["message"]
+            .as_str()
+            .unwrap()
+            .contains("chaperone timer install"),
+        "{err}"
+    );
+    assert_eq!(lane.events("1"), events);
+    assert!(!lane.dir.path().join("bin/gh.log").exists());
+}

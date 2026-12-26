@@ -32,6 +32,7 @@ mod said;
 mod slot;
 mod spec;
 mod starts;
+mod tail;
 mod timer;
 mod tui;
 mod update;
@@ -197,8 +198,16 @@ fn run(cli: Cli, text: bool, asked: &Asked, meta: &mut Meta) -> Result<Outcome, 
             max_age,
             local,
         } => plans::run(&open(&path)?, &path, json, Some(max_age), local),
-        Cmd::Verify { work, smoke, actor } => {
-            checks::verify(&open(&path)?, &path, work, smoke, &actor.resolve())
+        Cmd::Verify {
+            work,
+            smoke,
+            hand_off,
+            title,
+            ci_fix,
+            actor,
+        } => {
+            let tail = hand_off.then_some((title, ci_fix));
+            checks::verify(&open(&path)?, &path, work, smoke, tail, &actor.resolve())
         }
         Cmd::Pr(PrCmd::Open {
             work,

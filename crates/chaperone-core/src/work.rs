@@ -26,7 +26,9 @@ pub use self::merge_page::{
     CI, DEPLOY, GITHUB, Mark, MergePage, ORDER, OVERLAP, PEOPLE, Point, Section, WHAT, WORDING,
     deploy_order,
 };
-pub use self::step::{Nudged, Progress, QUIET_KEY, QUIET_MINS, step_name, waits_for};
+pub use self::step::{
+    CI_MINS, CiWait, Nudged, Progress, QUIET_KEY, QUIET_MINS, WAITS_FOR_CI, step_name, waits_for,
+};
 use crate::cursor::{self, Cursor, Page};
 use crate::engine;
 use crate::ledger::{
@@ -632,6 +634,8 @@ impl Ledger {
                 "SELECT json_extract(payload_json, '$.words') FROM events
                  WHERE lane_id = ?1 AND kind = 'lane.updated'
                    AND json_extract(payload_json, '$.words') IS NOT NULL
+                   AND id > coalesce((SELECT max(id) FROM events
+                     WHERE lane_id = ?1 AND kind = 'lane.reopened'), 0)
                  ORDER BY id DESC LIMIT 1",
                 [id],
                 |r| r.get(0),
@@ -639,6 +643,31 @@ impl Ledger {
             .optional()?;
         let words = newest.map(|w| serde_json::from_str(&w)).transpose();
         Ok(words.map_err(std::io::Error::other)?)
+    }
+
+    /// `head` starts the wait for its CI; None ends it, for `reason`.
+    pub fn wait_for_ci(
+        &self,
+        actor: &Actor,
+        id: i64,
+        head: Option<&str>,
+        reason: Option<&str>,
+    ) -> Checked<WorkItem> {
+        self.write_lane(actor, id, None, false, |_, item| {
+            if let Err(r) = check_owner(item, actor) {
+                return Ok(Err(r));
+            }
+            let mut p = Payload::default();
+            p.rest.insert("ci_wait".into(), json!(head));
+            if let Some(reason) = reason {
+                p.rest.insert("reason".into(), json!(reason));
+            }
+            Ok(Ok(lane_event(EventKind::LaneUpdated, id, p)))
+        })
+    }
+
+    pub fn ci_wait(&self, item: &WorkItem) -> Result<Option<CiWait>, LedgerError> {
+        step::ci_wait(self.conn(), item, &self.now()?)
     }
 
     /// Drops a blocker [`api_blocked`] finds, by the lane's holder only. A

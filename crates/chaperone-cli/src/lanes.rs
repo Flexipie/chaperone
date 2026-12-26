@@ -14,7 +14,7 @@ use chaperone_core::ledger::Ledger;
 use chaperone_core::merge;
 use chaperone_core::tidy;
 use chaperone_core::work::{
-    GITHUB, LaneRow, Mark, MergePage, Point, pr_ref_ok, repo_refusal, repo_slug_ok,
+    GITHUB, LaneRow, Mark, MergePage, Point, WAITS_FOR_CI, pr_ref_ok, repo_refusal, repo_slug_ok,
 };
 use serde_json::{Map, Value, json};
 
@@ -420,6 +420,8 @@ fn row(l: &LaneRow, agents: Option<&[Value]>, github: &Value) -> Value {
         ("queued", String::new())
     } else if let Some(check) = checking {
         ("working", format!("its {check} is running"))
+    } else if l.progress.step == WAITS_FOR_CI && !asks_owner {
+        ("working", WAITS_FOR_CI.into())
     } else if matches!(w.status.as_str(), "claimed" | "active") {
         if w.lease_state == "expired" {
             ("needs you", format!("lease expired, no update for {q}h"))
@@ -499,7 +501,7 @@ fn row(l: &LaneRow, agents: Option<&[Value]>, github: &Value) -> Value {
     })
 }
 
-fn check_state(c: &Value) -> &'static str {
+pub fn check_state(c: &Value) -> &'static str {
     let said = c["conclusion"].as_str().or(c["state"].as_str());
     match said.unwrap_or_default() {
         "SUCCESS" | "NEUTRAL" | "SKIPPED" => "pass",
@@ -556,7 +558,7 @@ pub fn open_threads(pr: &str) -> Result<(Vec<(String, Option<String>)>, Vec<Stri
 }
 
 /// That GitHub's answer holds only the first of a list's nodes.
-fn part(of: &Value) -> Option<String> {
+pub fn part(of: &Value) -> Option<String> {
     let read = of["nodes"].as_array().map_or(0, Vec::len);
     let all = of["totalCount"].as_u64().unwrap_or(0);
     (read < all as usize).then(|| format!("only the first {read} of {all} were read"))

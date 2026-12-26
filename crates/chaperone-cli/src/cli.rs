@@ -396,6 +396,19 @@ pub enum Cmd {
         /// claims nothing (exits other than 0) stops verify there
         #[arg(long)]
         smoke: Option<PathBuf>,
+        /// Once every step passed, `pr open`; then `queue run` hands the lane
+        /// off ready when the PR's CI is green, and prompts the lane when it is red,
+        /// the base conflicts, a gate refuses or 60 minutes passed. Needs
+        /// the lane's `work words` and this machine's timer (`timer install`).
+        /// Removes an untracked `--smoke` script first, its text kept as evidence
+        #[arg(long)]
+        hand_off: bool,
+        /// `pr open`'s
+        #[arg(long, requires = "hand_off")]
+        title: Option<String>,
+        /// `pr open`'s
+        #[arg(long, requires = "hand_off")]
+        ci_fix: bool,
         #[command(flatten)]
         actor: ActorArgs,
     },
