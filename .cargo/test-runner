@@ -1,6 +1,10 @@
 #!/bin/sh
-# Cargo and nextest start every binary through this. A test (under deps/) finds no-gh/gh before the real one (#623).
+# Cargo and nextest start every binary through this. A test (under deps/) finds no-gh/gh before the
+# real one, and starts none of the machine's own extra reviewers (#623).
 case $1 in
-*/deps/*) PATH="${0%/*}/no-gh:$PATH" && export PATH ;;
+*/deps/*)
+	PATH="${0%/*}/no-gh:$PATH" && export PATH
+	unset CHAPERONE_EXTRA_REVIEWERS
+	;;
 esac
 exec "$@"
