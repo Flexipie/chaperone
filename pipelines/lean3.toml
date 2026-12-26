@@ -1,4 +1,4 @@
-# lean3 (2026-12-10, #405, part of #404) is the default; lean2, lean1 and v21 stay selectable
+# lean3 (2026-12-10, #405, part of #404) was the default until lean4 (#432) and stays selectable
 # with `work claim --pipeline <id>`. It is lean2 (lean2.toml says why each of its rules is
 # there) plus one run of the base profile's `[tests]` on the commit that would go ready. A new
 # id, not lean2 edited, so `stats` keeps the two apart. What differs:

@@ -1,7 +1,7 @@
 ---
 name: lane
-description: Take one Chaperone task from claim to a ready handoff (lean6 by default, v21 or lean1 to lean5 when claimed so), then hand off done after the owner merges
-argument-hint: "<task key> --work <N> [--pipeline v21|lean1|lean2|lean3|lean4|lean5]"
+description: Take one Chaperone task from claim to a ready handoff (lean6 by default, lean2 to lean5 when claimed so), then hand off done after the owner merges
+argument-hint: "<task key> --work <N> [--pipeline lean2|lean3|lean4|lean5]"
 disable-model-invocation: true
 allowed-tools: Bash(chaperone pipeline limits *)
 ---
@@ -17,9 +17,10 @@ Limits (an error means the lane is not claimed yet: run this again after step 1)
 
 For `$G` below, write out the path `git rev-parse --absolute-git-dir` prints (a shell
 variable does not last between calls); the plan and handoff JSON live there. The steps are
-those of lean3 to lean6; on lean2, v21 or lean1 also read `findings.md` beside this file. At start
-and after a compaction the SessionStart hook shows the lane's status, head, PR and failing
-gates; `chaperone work handoffs $2` (the newest is last) and `$G/plan.md` hold the rest.
+those of lean3 to lean6. On lean2 verify runs no `[tests]` and ready needs none (run the tests that
+touch the change yourself, leave the rest to CI), and no smoke carries or is skipped: every new commit
+that changes code needs its own. At start and after a compaction the SessionStart hook shows the
+lane's status, head, PR and failing gates; `chaperone work handoffs $2` (the newest is last) and `$G/plan.md` hold the rest.
 
 ## Never
 
@@ -27,14 +28,13 @@ gates; `chaperone work handoffs $2` (the newest is last) and `$G/plan.md` hold t
   `--no-verify`, amend or rebase after `pr open` (it pushes without force). The owner merges.
   Only when they tell you to in this chat: `chaperone merge --work $2 --said "<their words, as typed>"`.
 - `check record` anything but the smoke claim or its skip (step 5). Overturns, disputes and
-  waivers (but step 4's `check waive size`) are the owner's, except as `findings.md` lets
-  v21 and lean1 lanes. Once they said yes to one in this chat you run it with `--said`
-  ("Needs you"). Editing `.chaperone/profile.toml` changes nothing: checks read the
-  base branch's.
+  waivers (but step 4's `check waive size`) are the owner's. Once they said yes to one in this
+  chat you run it with `--said` ("Needs you"). Editing `.chaperone/profile.toml` changes
+  nothing: checks read the base branch's.
 
 ## 1. Claim
 
-`chaperone work get $2`. Never claimed (`pipeline_id` null):
+`chaperone work get $2`. Never claimed (`pipeline_id` null), or `queued` with no holder (reopened):
 `chaperone work claim $2 --worktree "$(git rev-parse --show-toplevel)" --branch "$(git branch --show-current)" --lease-secs 86400`,
 plus `--pipeline <id>` when the arguments name one. When the stop hook sent this session on from the lane's
 last item, go on. Else a person started it, with all their tools, as a spawner claims first, and the claim
@@ -51,11 +51,12 @@ tracker's tool otherwise), `chaperone spec get --key $0` (`found` false: it has 
 `chaperone lane $2`. A section with an approach is the plan the repo's orchestrator made before this lane
 started, and an answered question there is a decision, the owner's or the orchestrator's: both go in
 `brief.decisions`, and neither is asked again. Then hand
-off progress with the goal: the review and the PR body read `brief.goal` from the newest
-handoff.
+off progress with the goal: the review reads `brief.goal` from the newest handoff, and so does the PR body
+until the lane stores its words (step 6).
 
 Every handoff is `chaperone work handoff $2 "$G/handoff.json"`. Each one replaces the last:
-always write `summary`, `status`, `next_action` and the whole `brief`. Here: `status`
+always write `summary`, `status`, `next_action` and the whole `brief` (a ready handoff may leave
+`summary` and `brief` to the stored words, step 8). Here: `status`
 `active`, `next_action` `step 3: plan` (`step 4: implement` for a docs-only lane, which skips
 step 3), `brief` `{goal, decisions}`. Hand off again only at a stop that needs someone (Needs
 you), at ready (8) and done (9), and as step 9 says.
@@ -172,6 +173,10 @@ for 30 minutes with nothing recorded: do what it says.
 
 Not while an open question is unanswered (Needs you).
 
+First say what only you can, while you still have it: `chaperone work words $2 "$G/words.json"`, with
+`{"summary": .., "brief": {..}}` as step 8 has them (goal and `merge_case` required). `pr open` and the ready
+handoff use it. Store it again, whole, when a fix makes it untrue; the newest stands.
+
 `chaperone verify --work $2` (plus `--smoke smoke-$2.sh` for the lane's own smoke, step 5) with
 `run_in_background: true`, then end the turn (it can take 45 minutes). Never commit while it
 runs. Exit 4: another run holds the lane; wait for it, never start a second. Its `stopped`, by
@@ -265,6 +270,7 @@ On the commit verify last ran on (`git rev-parse HEAD` is its `head`):
   "check_by_hand": ["<what only a person can check>"]}}
 ```
 
+Leave out `summary` and `brief` when the stored words (step 6) still hold: the handoff takes them.
 Each `brief` list holds at most 20 entries, each text in it at most 500 characters (`path` 300).
 
 The harness adds each case verify could not see shown, and each `owner:` finding the recheck
@@ -312,7 +318,9 @@ prod data, a user's files, money); the plan departs from a recorded decision; a 
 cannot pass after a real attempt; or a refusal only the owner can lift.
 
 Ask each question once, `--to owner`, or `--to orchestrator` when no person has to decide
-(`chaperone ask --help` lists the reasons):
+(`chaperone ask --help` lists the reasons). Anything that touches data, production, money, a migration, credentials or
+what other people see is always `--to owner --reason question.one_way`: a product or scope question goes to the
+orchestrator, also when you ask the owner:
 
 ```
 chaperone ask --work $2 --to owner --reason <question.id> "<the question, readable alone>" --recommend "<your answer and why>" --option "<a>" --option "<b>" --blocks "<part of the done-when>" --link "<url or file:line>"

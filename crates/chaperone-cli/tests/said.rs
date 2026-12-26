@@ -458,6 +458,22 @@ fn only_the_owner_pauses_an_orchestrator_and_lets_it_go_on() {
     assert_eq!(chat.count(owners), 2);
 }
 
+#[test]
+fn a_choice_is_overruled_with_words_newer_than_it() {
+    let mut chat = Chat::new();
+    chat.log(&["2019-01-01T00:00:00.000000Z start"]);
+    let asked = chat.ask("question.scope");
+    let answer = ["answer", &asked, "Cut it.", "--why", "nobody uses it"];
+    let id = chat.ok("orchestrator", &answer)["event_id"].to_string();
+    let overrule = ["overrule", &id, "Keep it."];
+    assert!(!chat.run("orchestrator", &overrule).0);
+    chat.types("no keep it", "2020-01-01T00:01:00.000Z");
+    chat.refused(&overrule, "no keep it", "before there was this to approve");
+    chat.types("no, keep it", AT);
+    let out = chat.said(&overrule, "no, keep it");
+    assert_eq!(out["payload"]["said"]["words"], "no, keep it");
+}
+
 const WORK: [(&str, &str); 1] = [("CHAPERONE_WORK", "1")];
 const OLD: &str = "2020-01-01T00:01:00.000Z";
 
@@ -542,7 +558,6 @@ fn a_finding_moves_on_the_owners_words_in_the_lanes_own_session() {
         "review",
         &[("a", "blocker"), ("b", "blocker"), ("q", "question")],
     );
-    let plan = chat.raise("plan_check", &[("p", "blocker")]);
     let waive = ["--reason", "r", "--kind", "accepted"];
     let waive = [&["finding", "waive", &review, "a"][..], &waive].concat();
     let (ok, why) = chat.lane(&waive);
@@ -555,11 +570,7 @@ fn a_finding_moves_on_the_owners_words_in_the_lanes_own_session() {
         "{why}"
     );
     chat.takes_words(&overturn);
-    for (to, event, key) in [
-        ("dispute", &review, "b"),
-        ("accept", &plan, "p"),
-        ("answer", &review, "q"),
-    ] {
+    for (to, event, key) in [("dispute", &review, "b"), ("answer", &review, "q")] {
         chat.takes_words(&["finding", to, event, key, "--reason", "r"]);
     }
 }

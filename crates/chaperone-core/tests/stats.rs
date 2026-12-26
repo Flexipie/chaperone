@@ -48,7 +48,18 @@ fn lane(ledger: &Ledger) -> i64 {
     id
 }
 
-fn check(ledger: &Ledger, work: i64, check: &str, decision: Option<&str>, findings: Option<u64>) {
+/// A session's check on a v19 lane, as it was recorded then: a stamped lane
+/// refuses it now, so the lane has no stamp while it is written.
+fn check(
+    (path, ledger): (&std::path::Path, &Ledger),
+    work: i64,
+    check: &str,
+    decision: Option<&str>,
+    findings: Option<u64>,
+) {
+    let db = rusqlite::Connection::open(path).unwrap();
+    db.execute("UPDATE lanes SET pipeline_id = NULL WHERE id = ?1", [work])
+        .unwrap();
     let input = CheckInput {
         work,
         check: check.into(),
@@ -62,6 +73,7 @@ fn check(ledger: &Ledger, work: i64, check: &str, decision: Option<&str>, findin
         .check_record(&actor("check"), &input)
         .unwrap()
         .unwrap();
+    common::restamp(path, work, "v19", Some("retired"));
 }
 
 fn merged(ledger: &Ledger, work: i64, merged_at: &str) {
@@ -150,9 +162,9 @@ fn a_lane_folds_from_its_events() {
         20,
         json!({"lens": "verdict", "session_id": "v1"}),
     );
-    check(&ledger, id, "plan_check", None, Some(2));
-    check(&ledger, id, "quality_gate", None, Some(0));
-    check(&ledger, id, "merge_verdict", Some("yes"), None);
+    check((&path, &ledger), id, "plan_check", None, Some(2));
+    check((&path, &ledger), id, "quality_gate", None, Some(0));
+    check((&path, &ledger), id, "merge_verdict", Some("yes"), None);
     let waived = ledger.limit_waive(
         &actor("owner"),
         id,
@@ -232,7 +244,7 @@ fn a_lane_folds_from_its_events() {
     assert_eq!(lane["quality_gate"]["outcome"], "ran");
     assert_eq!(lane["size_waiver"], json!({"lines": 500, "head_sha": HEAD}));
     // The owner's overturn drops the raise (#340).
-    let overturn = ledger.check_overturn(&actor("owner"), id, HEAD, "size_waiver", "split");
+    let overturn = ledger.size_overturn(&actor("owner"), id, HEAD, "split");
     overturn.unwrap().unwrap();
     let after = stats(&ledger, Cohort::Work(vec![id]));
     assert_eq!(after["lanes"][0]["size_waiver"], Value::Null);
@@ -272,8 +284,7 @@ fn a_lane_folds_from_its_events() {
 fn without_reviews_review_numbers_are_null_and_named() {
     let (_dir, path, ledger) = common::ledger();
     let id = lane(&ledger);
-    common::restamp(&path, id, "v19", Some("retired"));
-    check(&ledger, id, "merge_verdict", Some("no"), None);
+    check((&path, &ledger), id, "merge_verdict", Some("no"), None);
     merged(&ledger, id, "2026-11-06T10:00:00.000Z");
     let out = stats(&ledger, Cohort::MergedSince("2026-11-06".into()));
     let lane = &out["lanes"][0];
@@ -373,8 +384,6 @@ fn a_v20_lane_reads_the_harness_review() {
         .work_claim(&lane, id, &ClaimInput::default(), None, false)
         .unwrap()
         .unwrap();
-    // Claimed on v20, which this binary no longer carries.
-    common::restamp(&path, id, "v20", Some("older"));
     let handoff = HandoffInput {
         summary: "planning".into(),
         ..HandoffInput::default()
@@ -384,20 +393,25 @@ fn a_v20_lane_reads_the_harness_review() {
         .unwrap()
         .unwrap();
     let harness = json!({"kind": "harness", "bin": "chaperone", "version": "0"});
-    let apply = |who: &str, kind, payload: Value| {
+    // The log as v20's binary left it: today's rules refuse some of its moves.
+    let db = rusqlite::Connection::open(&path).unwrap();
+    let apply = |who: &str, kind: EventKind, payload: Value| {
         std::thread::sleep(Duration::from_millis(2));
-        let event = Mutation::Event {
-            kind,
-            lane_id: Some(id),
-            spec_id: None,
-            payload: serde_json::from_value(payload).unwrap(),
-        };
-        committed(
-            ledger
-                .apply(&actor(who), None, &ledger.now().unwrap(), event)
-                .unwrap(),
+        let by = actor(who);
+        db.execute(
+            "INSERT INTO events (lane_id, kind, actor_agent, actor_session, payload_json, at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            rusqlite::params![
+                id,
+                kind.as_str(),
+                by.agent,
+                by.session,
+                payload.to_string(),
+                ledger.now().unwrap()
+            ],
         )
-        .id
+        .unwrap();
+        db.last_insert_rowid()
     };
     let review = |head: &str, complete: bool, keys: &[&str]| {
         let mut findings: Vec<Value> = keys
@@ -438,10 +452,12 @@ fn a_v20_lane_reads_the_harness_review() {
     let last = review(HEAD, true, &["k1"]);
     mv("h", last, "k1", "verified");
     mv("owner", last, "k1", "waived");
-    ledger
-        .plan_waive(&actor("owner"), id, HEAD, "coded first", 2)
-        .unwrap()
-        .unwrap();
+    apply(
+        "owner",
+        EventKind::CheckFinished,
+        json!({"check": "plan_check", "outcome": "skipped", "head_sha": HEAD,
+            "producer": {"kind": "session"}, "reason": "waived", "note": "coded first"}),
+    );
     apply(
         "h",
         EventKind::CheckFinished,
@@ -465,6 +481,8 @@ fn a_v20_lane_reads_the_harness_review() {
     );
     plan(json!([]), None);
     plan(Value::Null, Some(a));
+    ledger.rebuild().unwrap();
+    common::restamp(&path, id, "v20", Some("older"));
 
     let out = stats(&ledger, Cohort::Work(vec![id]));
     let l = &out["lanes"][0];
@@ -775,6 +793,26 @@ fn over_cap_lanes_and_their_cut_findings() {
     );
     assert_eq!(out["cohort"]["lanes_over_cap"], 2);
     assert_eq!(out["cohort"]["lanes_with_cut_finding"], 1);
+}
+
+#[test]
+fn unreliable_tests_are_counted_by_name() {
+    let (_dir, _path, ledger) = common::ledger();
+    let ran = |work: i64, names: Value| {
+        let p = json!({"check": "tests", "result": "pass", "unreliable": names});
+        harness_check(&ledger, work, p);
+    };
+    let (a, b, none) = (lane(&ledger), lane(&ledger), lane(&ledger));
+    ran(a, json!(["x", "y"]));
+    ran(a, json!(["x"]));
+    ran(b, json!(["x"]));
+    ran(none, json!([]));
+    let out = stats(&ledger, Cohort::Work(vec![a, b, none]));
+    let lanes = out["lanes"].as_array().unwrap().iter();
+    let lanes: Vec<_> = lanes.map(|l| l["unreliable_tests"].clone()).collect();
+    assert_eq!(lanes, [json!({"x": 2, "y": 1}), json!({"x": 1}), json!({})]);
+    let all = &out["cohort"]["unreliable_tests"];
+    assert_eq!(all, &json!({"x": 3, "y": 1}));
 }
 
 /// A lane's rechecks of a merge of its base count apart (#365): not a carry

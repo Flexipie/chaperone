@@ -4,17 +4,18 @@
 use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::io::{IsTerminal, Read};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use chaperone_core::checks::{MergedInput, Recorded, never_held};
 use chaperone_core::child;
 use chaperone_core::cursor::{MAX_LIMIT, Page};
+use chaperone_core::github::{self, Api, is_limit};
 use chaperone_core::ledger::{Actor, Ledger, Refusal, take_sweep};
 use chaperone_core::work::{
-    BRIEF_ITEMS, ClaimInput, CreateInput, HandoffInput, UpdateInput, WorkFilter, WorkItem,
+    BRIEF_ITEMS, ClaimInput, CreateInput, HandoffInput, UpdateInput, Words, WorkFilter, WorkItem,
 };
-use chaperone_core::{cases, git, merge, pipeline, procs, review, work};
+use chaperone_core::{cases, git, merge, procs, review, work};
 use serde::Serialize;
 use serde_json::{Value, json};
 
@@ -202,14 +203,14 @@ pub fn run(
             dry_run,
             actor,
         } => {
-            let raw = match file.filter(|f| f.as_os_str() != "-") {
-                Some(path) => std::fs::read_to_string(&path).map_err(|e| {
-                    Refusal::InvalidInput(format!("could not read {}: {e}", path.display()))
-                })?,
-                None => read_stdin()?,
-            };
+            let raw = read_json(file)?;
             let mut input: HandoffInput = serde_json::from_str(&raw)
                 .map_err(|e| Refusal::InvalidInput(format!("handoff JSON: {e}")))?;
+            if input.enters_ready()
+                && let Some(words) = ledger.lane_words(id)?
+            {
+                input.or_words(words);
+            }
             // Only a handoff that enters ready is checked against the worktree.
             let head = if input.enters_ready() {
                 // An unknown item is the write's to refuse.
@@ -261,6 +262,19 @@ pub fn run(
             };
             one(out)
         }
+        WorkCmd::Words {
+            id,
+            file,
+            dry_run,
+            actor,
+        } => {
+            let mut words: Words = serde_json::from_str(&read_json(file)?)
+                .map_err(|e| Refusal::InvalidInput(format!("words JSON: {e}")))?;
+            let item = ledger.work_get(id, &ledger.now()?)??;
+            words.commit = observed_head(item.worktree_path.as_deref(), item.branch.as_deref())?;
+            ledger.work_words(&actor.resolve(), id, &words, dry(dry_run))??;
+            one(json!({"work_id": id, "commit": words.commit}))
+        }
         WorkCmd::Handoffs { id } => items(ledger.work_handoffs(id)?),
         WorkCmd::Merged {
             id,
@@ -273,14 +287,13 @@ pub fn run(
         } => {
             let actor = actor.or_owner()?;
             let item = ledger.work_get(id, &ledger.now()?)??;
-            let stamped = item.pipeline_id.as_deref();
-            if stamped.and_then(pipeline::by_id).is_some() {
+            if item.pipeline_id.is_some() {
                 let recorded = merged_on_github(ledger, &actor, &item, pr.trim(), patch_id)??;
                 return one(tell(ledger, &actor, &item, recorded)?);
             }
             let input = {
                 let given = |flag: &str, v: Option<String>| {
-                    v.ok_or_else(|| refuse(format!("{flag} is required off v21")))
+                    v.ok_or_else(|| refuse(format!("{flag} is required on a lane never claimed")))
                 };
                 MergedInput {
                     work: id,
@@ -393,6 +406,15 @@ pub fn run(
                 has_more: page.has_more,
             }))
         }
+    }
+}
+
+fn read_json(file: Option<PathBuf>) -> Result<String, CliError> {
+    match file.filter(|f| f.as_os_str() != "-") {
+        Some(path) => Ok(std::fs::read_to_string(&path).map_err(|e| {
+            Refusal::InvalidInput(format!("could not read {}: {e}", path.display()))
+        })?),
+        None => read_stdin(),
     }
 }
 
@@ -638,6 +660,7 @@ pub fn sweep_merged(
         }
     }
     let pulls = lanes::pulls(&asked, PULL_FIELDS);
+    let mut waits = None;
     let (mut recorded, mut open, mut closed, mut skipped, mut errors) =
         (vec![], vec![], vec![], vec![], vec![]);
     for item in lanes {
@@ -670,13 +693,16 @@ pub fn sweep_merged(
                 closed.push(entry);
             }
             Seen::Skipped(why) => skipped.push(json!({"work_id": id, "pr": pr, "why": why})),
+            Seen::Failed(error) if is_limit(&error) => {
+                waits = github::waits(Api::Graphql).or(Some(error));
+            }
             Seen::Failed(error) => errors.push(json!({"work_id": id, "pr": pr, "error": error})),
         }
     }
     cleanup::write_beside(db, ".closed", &json!(shut))?;
     Ok(
         json!({"recorded": recorded, "open": open, "closed": closed, "skipped": skipped,
-        "errors": errors, "updates": update::run(ledger, db, actor)?,
+        "errors": errors, "waits": waits, "updates": update::run(ledger, db, actor)?,
         "cleanup": cleanup::run(ledger, db)?}),
     )
 }
@@ -762,12 +788,8 @@ fn sweep_one(
     })
 }
 
-/// A v21 lane's merge as GitHub shows it (#308): the PR must be in the
-/// lane's repo, not from a fork, from the lane's branch and merged, and its
-/// merge commit, head and time are GitHub's. A lane with a `pr_ref` records
-/// only that PR. A lane with none takes the PR as its `pr_ref` only once the
-/// ledger refuses it for never held alone, so any other refusal leaves it.
-/// The owner may name a PR of any branch, which becomes the lane's.
+/// A stamped lane's merge, as GitHub shows it (#308); the owner may name a PR
+/// of any branch.
 fn merged_on_github(
     ledger: &Ledger,
     actor: &Actor,

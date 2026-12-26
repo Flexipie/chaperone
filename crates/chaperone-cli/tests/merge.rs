@@ -200,13 +200,8 @@ fn merge_is_the_owners_and_defaults_to_the_handoff_head() {
     assert_eq!(asked.count(), 6);
 }
 
-/// On v21 `work merged` asks GitHub: a PR in another repo, from a fork,
-/// from another branch or not merged is refused, each saying which; else the merge is GitHub's (not the
-/// flags'), and a lane with no PR takes it as its `pr_ref`; a lane with one
-/// refuses any other. Bad input makes no gh call, and a gh that fails is
-/// `internal`. lean1 asks GitHub too; off both the merge's flags are required.
 #[test]
-fn work_merged_on_v21_records_what_github_shows() {
+fn work_merged_records_what_github_shows() {
     let dir = tempfile::tempdir().unwrap();
     let (db, bin, view) = (
         dir.path().join("ledger.db"),
@@ -246,13 +241,13 @@ fn work_merged_on_v21_records_what_github_shows() {
     ] {
         assert!(run(args).0, "{args:?}");
     }
-    common::restamp(&db, 2, "v20");
+    common::unstamp(&db, 2);
     let (ok, err) = run(&["work", "merged", "2", "--pr", "o/r#9"]);
     assert!(
-        !ok && err["message"] == "--merge-sha is required off v21",
+        !ok && err["message"] == "--merge-sha is required on a lane never claimed",
         "{err}"
     );
-    common::restamp(&db, 2, "lean1");
+    common::restamp(&db, 2, "v21");
     let (ok, err) = run(&["work", "merged", "2", "--pr", "o/r"]);
     assert!(
         !ok && err["message"] == "--pr must be owner/repo#N, got o/r",
@@ -958,7 +953,6 @@ fn git_in(wt: &std::path::Path, args: &[&str]) -> String {
     String::from_utf8(out.stdout).unwrap().trim().to_string()
 }
 
-/// Lane 1 on v21, ready with a YES on its worktree's commit, and a fake `gh`.
 struct Risky {
     dir: tempfile::TempDir,
     head: String,
@@ -1025,7 +1019,7 @@ impl Risky {
             let (ok, out) = lane.run(who, args);
             assert!(ok, "{args:?}: {out}");
         }
-        common::restamp(&lane.dir.path().join("ledger.db"), 1, "v21");
+        common::restamp(&lane.dir.path().join("ledger.db"), 1, "lean2");
         lane.harness(
             json!({"check": "merge_verdict", "outcome": "ran", "head_sha": lane.head,
             "decision": "yes"}),
@@ -1277,6 +1271,50 @@ fn an_orchestrator_merges_up_to_the_repos_tier() {
 }
 
 #[test]
+fn an_orchestrator_merges_no_lane_that_has_not_answered_an_overruled_choice() {
+    let lane = Risky::new();
+    lane.base("[risk]\norchestrator = \"medium\"\n");
+    assert!(lane.run("lane", &["check", "run", "diff", "--work", "1"]).0);
+    // As `overrule` tells a lane.
+    let ask = "attention record --work 1 --type asked --by orchestrator --note instead \
+        --reason question.done_ambiguous --idempotency-key overruled:9";
+    let (ok, asked) = lane.run("owner", &ask.split_whitespace().collect::<Vec<_>>());
+    assert!(ok, "{asked}");
+    let asked = asked["event_id"].to_string();
+    assert!(lane.run("owner", &["answer", &asked, "Keep it."]).0);
+
+    let held = "it has not handed off since it read that";
+    lane.refused("orchestrator", &MERGE, held);
+    let db = lane.dir.path().join("ledger.db");
+    let ledger = chaperone_core::ledger::Ledger::open(&db).unwrap();
+    let who = chaperone_core::ledger::Actor {
+        agent: Some("lane".into()),
+        session: Some("lane".into()),
+    };
+    assert_eq!(ledger.answers_read(&who, 1, None).unwrap().len(), 1);
+    lane.refused("orchestrator", &MERGE, held);
+    std::fs::write(lane.dir.path().join("wt/smoke.sh"), "echo works").unwrap();
+    let smoke = "check record --work 1 --check smoke --outcome ran --run smoke.sh --head";
+    let smoke: Vec<_> = smoke.split(' ').chain([&*lane.head]).collect();
+    let (ok, out) = lane.run("lane", &smoke);
+    assert!(ok, "{out}");
+    for check in ["plan_check", "review"] {
+        lane.harness(
+            json!({"check": check, "outcome": "ran", "head_sha": lane.head, "complete": true}),
+        );
+    }
+    let handoff = lane.dir.path().join("handoff.json");
+    let ready = json!({"summary": "s", "status": "review", "ready": true, "commit": lane.head,
+        "pull_request": "o/r#1"});
+    std::fs::write(&handoff, ready.to_string()).unwrap();
+    let (ok, out) = lane.run("lane", &["work", "handoff", "1", handoff.to_str().unwrap()]);
+    assert!(ok, "{out}");
+    assert_eq!(lane.count("kind = 'phase.entered'"), 1, "a ready handoff");
+    let (ok, out) = lane.run("orchestrator", &MERGE);
+    assert!(ok && out["merge_sha"] == "e".repeat(40), "{out}");
+}
+
+#[test]
 fn a_pause_stops_a_merge_under_way_before_github_is_told() {
     let (lane, (ok, err)) = merge_paused_during("*reviewThreads*");
     let said = err["message"].as_str().unwrap_or_default();
@@ -1290,6 +1328,26 @@ fn a_merge_github_made_is_recorded_though_the_pause_came_meanwhile() {
     let (lane, (ok, out)) = merge_paused_during("'pr merge '*");
     assert!(ok && out["merge_sha"] == "e".repeat(40), "{out}");
     assert_eq!(lane.count("kind = 'pr.merged'"), 1);
+}
+
+#[test]
+fn a_merge_is_recorded_though_rest_refused_to_delete_its_branch() {
+    let lane = Risky::new();
+    let gh = lane.dir.path().join("bin/gh");
+    let was = std::fs::read_to_string(&gh).unwrap();
+    let refused = "; echo 'failed to delete remote branch feat: HTTP 403: API rate limit exceeded \
+                   for user ID 1. (https://api.github.com/repos/o/r/git/refs/heads/feat)' >&2\n\
+                   exit 1;; esac\n";
+    std::fs::write(&gh, was.replacen(";; esac\n", refused, 1)).unwrap();
+    let (ok, out) = lane.run("owner", &MERGE);
+    assert!(ok && out["merge_sha"] == "e".repeat(40), "{out}");
+    assert_eq!(lane.count("kind = 'pr.merged'"), 1);
+    let kept = std::fs::read(lane.dir.path().join("ledger.db.github-limit")).unwrap();
+    let kept: Value = serde_json::from_slice(&kept).unwrap();
+    assert!(
+        kept["core"].is_object() && kept["graphql"].is_null(),
+        "{kept}"
+    );
 }
 
 fn merge_paused_during(call: &str) -> (Risky, (bool, Value)) {
@@ -1423,8 +1481,7 @@ fn an_orchestrator_waives_up_to_the_repos_tier() {
         &["check", "waive", "rounds", "--work", "1", "--rounds", "4"][..],
         &["check", "waive", "review", "--work", "1"],
         &["check", "waive", "size", "--work", "1", "--lines", "900"],
-        &["check", "waive", "plan", "--work", "1"],
-        &["check", "overturn", "plan", "--work", "1"],
+        &["check", "overturn", "size", "--work", "1"],
         &["work", "ready", "1", "--yes"],
     ];
     let calls = calls.map(|c| [c, &["--reason", "r"]].concat());

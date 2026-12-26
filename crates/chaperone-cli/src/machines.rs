@@ -2,8 +2,7 @@
 //! those whose own chaperone it runs over ssh.
 
 use std::collections::BTreeMap;
-use std::io::{ErrorKind, Write};
-use std::os::unix::fs::OpenOptionsExt;
+use std::io::ErrorKind;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -12,6 +11,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use chaperone_core::child::{self, Failed};
 use chaperone_core::ledger::Refusal;
+pub(crate) use chaperone_core::ledger::replace;
 use chaperone_core::queue::SourceText;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -278,6 +278,14 @@ impl Asked {
                 (Vec::new(), json!({ "status": "error", "error": error }))
             });
             mark(&mut found, &name, fresh["age_secs"].as_u64());
+            for row in &mut found {
+                if let Some(why) = row["waiting"].as_str() {
+                    let there =
+                        format!("to drop the wait: `chaperone queue --machine {name} remove ");
+                    row["waiting"] =
+                        json!(why.replace("to drop the wait: `chaperone queue remove ", &there));
+                }
+            }
             rows.append(&mut found);
             freshness[name] = fresh;
         }
@@ -507,7 +515,7 @@ fn make_dir(kept: &Path) -> std::io::Result<()> {
     }
 }
 
-fn now() -> u64 {
+pub(crate) fn now() -> u64 {
     let since = SystemTime::now().duration_since(UNIX_EPOCH);
     since.unwrap_or_default().as_secs()
 }
@@ -515,14 +523,4 @@ fn now() -> u64 {
 fn keep(path: &Path, rows: &Value) -> std::io::Result<()> {
     make_dir(path)?;
     replace(path, rows)
-}
-
-pub(crate) fn replace(path: &Path, rows: &Value) -> std::io::Result<()> {
-    let pending = path.with_extension(std::process::id().to_string());
-    let mut options = std::fs::OpenOptions::new();
-    options.write(true).create(true).truncate(true).mode(0o600);
-    options
-        .open(&pending)?
-        .write_all(rows.to_string().as_bytes())?;
-    std::fs::rename(pending, path)
 }

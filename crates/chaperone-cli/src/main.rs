@@ -1,6 +1,7 @@
 //! chaperone: the lane CLI, with daisy-cli's argv, envelope and exit codes
 //! (docs/cli-contract.md), so a skill switches by changing the binary path.
 
+mod blockers;
 mod checks;
 mod cleanup;
 mod cli;
@@ -40,6 +41,7 @@ use std::io::{IsTerminal, Write};
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
+use chaperone_core::github;
 use chaperone_core::ledger::{Ledger, Refusal, SCHEMA_VERSION};
 use chaperone_core::pipeline;
 use chaperone_core::stats::{self, Cohort};
@@ -120,6 +122,7 @@ fn run(cli: Cli, text: bool, asked: &Asked, meta: &mut Meta) -> Result<Outcome, 
         Some(path) => path,
         None => default_db()?,
     };
+    github::beside(&path);
     if let Some(cmd) = &cli.cmd {
         braked(cmd, &path, asked)?;
         said::check(&path, cmd, asked)?;
@@ -262,14 +265,9 @@ fn run(cli: Cli, text: bool, asked: &Asked, meta: &mut Meta) -> Result<Outcome, 
             runs,
             pipeline,
         }) => eval::run(&path, &set, &repos, only, runs.into(), pipeline),
-        Cmd::Review(ReviewCmd::Pr {
-            pr,
-            reviewer,
-            json,
-            actor,
-        }) => {
+        Cmd::Review(ReviewCmd::Pr { pr, json, actor }) => {
             let (ledger, actor) = (open(&path)?, actor.resolve());
-            review_pr::run(&ledger, &path, &pr, reviewer, json, &actor)
+            review_pr::run(&ledger, &path, &pr, json, &actor)
         }
         Cmd::Jobs(cmd) => checks::jobs(&open(&path)?, cmd),
         Cmd::Usage(cmd) => checks::usage(&open(&path)?, cmd),
@@ -283,12 +281,13 @@ fn run(cli: Cli, text: bool, asked: &Asked, meta: &mut Meta) -> Result<Outcome, 
             id,
             text,
             by,
+            why,
             actor,
         } => {
             let machines = Machines::load(&path)?;
             let ledger = open(&path)?;
-            let by = said::by(by.as_deref());
-            inbox::answer(&ledger, &machines, id, &text, by, &actor)
+            let (by, why) = (said::by(by.as_deref()), why.as_deref());
+            inbox::answer(&ledger, &machines, id, &text, by, why, &actor)
         }
         Cmd::RereadMachines { view, args } => {
             Machines::load(&path)?.reread(&view, &args);
@@ -321,6 +320,10 @@ fn run(cli: Cli, text: bool, asked: &Asked, meta: &mut Meta) -> Result<Outcome, 
             let ledger = open(&path)?;
             let sides = (&after[..], &before[..]);
             orchestrate::decide(&ledger, &about, &why, tell, order, sides, &actor)
+        }
+        Cmd::Overrule { id, instead, actor } => {
+            let machines = Machines::load(&path)?;
+            orchestrate::overrule(&open(&path)?, &path, &machines, id, &instead, &actor)
         }
         Cmd::Summarize { file, actor } => orchestrate::summarize(&open(&path)?, &file, &actor),
         Cmd::Escape(cmd) => checks::escape(&open(&path)?, cmd),

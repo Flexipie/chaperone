@@ -1,5 +1,5 @@
-//! `hook` through the binary, on lane 1 claimed on v21, and the plugin's
-//! shim. The stop hook's test is verify.rs's, on a lane verify made ready.
+//! `hook` through the binary and the plugin's shim. The stop hook's test is
+//! verify.rs's, on a lane verify made ready.
 
 mod common;
 
@@ -19,7 +19,7 @@ struct Lane {
 
 impl Lane {
     fn new() -> Lane {
-        Lane::on("v21")
+        Lane::on("lean2")
     }
 
     fn on(pipeline: &str) -> Lane {
@@ -210,8 +210,8 @@ fn session_start_names_the_lane_and_what_is_missing() {
         .unwrap();
     for want in [
         "work 1",
-        "pipeline v21",
-        "plan_or_no_code",
+        "pipeline lean2",
+        "smoke_or_no_code",
         "verify --work 1",
     ] {
         assert!(context.contains(want), "{want}: {context}");
@@ -221,19 +221,18 @@ fn session_start_names_the_lane_and_what_is_missing() {
 /// An install that edits a prompt of the id edited in place moves its hash
 /// (#244): a lane stamped before it still loads by id, and keeps the hash it ran.
 #[test]
-fn a_lane_stamped_with_an_older_v21_hash_keeps_working() {
+fn a_lane_stamped_with_an_older_hash_keeps_working() {
     let lane = Lane::new();
     let db = rusqlite::Connection::open(&lane.db).unwrap();
     db.execute("UPDATE lanes SET pipeline_hash = 'older' WHERE id = 1", [])
         .unwrap();
     let out = lane.json("session-start", json!({"source": "startup"}));
     let context = out["hookSpecificOutput"]["additionalContext"].as_str();
-    assert!(context.unwrap().contains("plan_or_no_code"), "{out}");
+    assert!(context.unwrap().contains("smoke_or_no_code"), "{out}");
     let limits = lane.cli(&["pipeline", "limits", "--work", "1"]);
     assert_eq!(limits["limits"]["code_lines"], 400);
     let renewed = lane.cli(&["work", "claim", "1"]);
     assert_eq!(renewed["pipeline_hash"], "older");
-    // The engine runs v21's gates: denied past `stamp_ok`, not `pipeline_unknown`.
     let handoff = lane.dir.path().join("handoff.json");
     let ready = json!({"summary": "s", "status": "review", "ready": true, "commit": "abc1234"});
     std::fs::write(&handoff, ready.to_string()).unwrap();
@@ -281,11 +280,25 @@ fn pre_bash_denies_what_the_binary_owns() {
     }
 }
 
-/// From v21, and on lean1 and lean2, a lane opens or edits its PR with gh when `pr
-/// open` will not; it still never merges it.
 #[test]
-fn pre_bash_on_v21_lets_the_lane_open_its_pr_but_not_merge_it() {
-    for pipeline in ["v21", "lean1", "lean2"] {
+fn verify_asks_for_the_lanes_words_until_they_are_stored() {
+    let lane = Lane::new();
+    let verify = json!({"tool_input": {"command": "chaperone verify --work 1 --smoke s.sh"}});
+    let out = &lane.json("pre-bash", verify.clone())["hookSpecificOutput"];
+    let ask = out["additionalContext"].as_str().unwrap();
+    assert!(ask.contains("chaperone work words 1 "), "{ask}");
+    assert_eq!(out["permissionDecision"], Value::Null);
+
+    let file = lane.dir.path().join("words.json");
+    let words = json!({"summary": "s", "brief": {"goal": "g", "merge_case": "m"}});
+    std::fs::write(&file, words.to_string()).unwrap();
+    lane.cli(&["work", "words", "1", file.to_str().unwrap()]);
+    assert_eq!(lane.hook(Some("1"), "pre-bash", verify), "");
+}
+
+#[test]
+fn pre_bash_lets_the_lane_open_its_pr_but_not_merge_it() {
+    for pipeline in ["lean2", "lean6"] {
         let lane = Lane::on(pipeline);
         let bash = |command: &str| json!({"tool_input": {"command": command}});
         for command in ["gh pr create --fill", "gh pr edit 5 --title x"] {
@@ -679,7 +692,7 @@ fn stop_reports_the_lanes_usage() {
     let cwd = wt.to_str().unwrap();
     lane.cli(&["work", "create", "--title", "u"]);
     lane.cli(&["work", "claim", "2", "--worktree", cwd]);
-    common::restamp(&lane.db, 2, "v21");
+    common::restamp(&lane.db, 2, "lean2");
     lane.cli(&["work", "cancel", "1"]);
     let usage = json!({"input_tokens": 5, "cache_read_input_tokens": 7,
         "cache_creation_input_tokens": 1, "output_tokens": 2});

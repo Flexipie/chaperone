@@ -27,7 +27,9 @@ use serde_json::{Value, json};
 use crate::checks::{refuse, text_file};
 use crate::cli::ActorArgs;
 use crate::holds;
-use crate::inbox::{lane_row, line, question_row, span, unbroken, waits};
+use crate::inbox::{
+    answer_as, choice_row, lane_row, line, question_row, span, there, unbroken, waits,
+};
 use crate::issues;
 use crate::lanes::herdr_agents;
 use crate::machines::Machines;
@@ -85,6 +87,7 @@ struct Brief {
     /// Nothing here is this one's to judge.
     elsewhere: Vec<String>,
     limits: Vec<String>,
+    choices: Vec<String>,
     decisions: Vec<String>,
 }
 
@@ -209,7 +212,16 @@ fn read(
             let risk = ledger.risk(w.id, handed)?;
             let theirs = risk.tier > risk.orchestrator;
             let approved = theirs && ledger.who_merges(w.id, pr, handed)?.by == "orchestrator";
+            let approved_at = match pr {
+                Some(pr) => ledger.merge_approved_at(w.id, pr, handed)?,
+                None => None,
+            };
+            let approved_at = approved_at.unwrap_or_default();
+            let overruled = ledger.overrule_holds(w.id, pr, handed)?;
             let merges = match (theirs, approved) {
+                _ if overruled => {
+                    "the owner overruled a choice on it: not to merge until it has read that and hands off again"
+                }
                 (_, true) => "the owner approved it: yours to merge",
                 (true, _) => "only the owner merges it",
                 _ => "yours to merge",
@@ -220,17 +232,14 @@ fn read(
                 risk.tier.name()
             );
             // Approved, it is another thing to judge than the one passed to the owner.
-            let mark = if approved { ":approved" } else { "" };
+            let mark = match approved {
+                _ if overruled => ":overruled",
+                true => ":approved",
+                false => "",
+            };
             let mut id = format!("ready:{}:{}{mark}", w.id, w.updated_at);
             let waits = orders.iter().any(|o| o.then.0 == w.id);
-            let mut since = w.updated_at.clone();
-            if approved && let Some(pr) = pr {
-                since = since.max(
-                    ledger
-                        .merge_approved_at(w.id, pr, handed)?
-                        .unwrap_or_default(),
-                );
-            }
+            let mut since = w.updated_at.clone().max(approved_at);
             while !waits && let Some(released) = ledger.orchestrator_released(&id)? {
                 id += ":again";
                 since = released;
@@ -261,6 +270,26 @@ fn read(
             &at,
             &format!("you merged {pr}: say why"),
         )?;
+    }
+    for (id, at, chose, instead, unheard) in ledger.overrules(repo)? {
+        let (mark, heard) = match unheard {
+            true => (":unheard", "its lane was over before it was told"),
+            false => (
+                "",
+                "its lane is told: correct the plan where it says otherwise",
+            ),
+        };
+        let line =
+            format!("the owner overruled what you chose (\"{chose}\"): {instead}  ({heard})");
+        thing(format!("overruled:{id}{mark}"), &at, &line)?;
+    }
+    for test in ledger.repeatedly_unreliable(repo)? {
+        let line = format!(
+            "unreliable test `{}`: three times in seven days it failed, then passed when run once \
+             more by itself: {}",
+            test.name, test.seen
+        );
+        thing(test.id, &test.at, &line)?;
     }
     let level = queue.levels.get(&repo.to_lowercase());
     let level = *level.unwrap_or(&Level::Off);
@@ -341,6 +370,7 @@ fn read(
         queue_is_ours,
         elsewhere: elsewhere(repo, others),
         limits,
+        choices: Vec::new(),
         decisions,
     })
 }
@@ -458,10 +488,13 @@ pub fn brief(
     repo: String,
     as_json: bool,
 ) -> Result<Outcome, CliError> {
-    let others = Others::read(ledger, true, |view| machines.ask(view, false))?;
+    let others = Others::read(ledger, db, true, |view| machines.ask(view, false))?;
     let agents = agent_rows().ok();
     let mut brief = read(ledger, &resolve_repo(repo)?, &others, agents.as_deref())?;
     brief.same_files = same_files(ledger, db, &brief.repo)?;
+    let choices = ledger.choices(Some(&brief.repo), usize::MAX >> 1)?;
+    let choices = choices.iter().map(|c| Ok(line(&choice_row(c)?, "")));
+    brief.choices = choices.collect::<Result<_, CliError>>()?;
     brief.before = ledger.orchestrator_before(&brief.repo, brief.session.as_deref())?;
     if as_json {
         return one(value(brief)?);
@@ -480,6 +513,7 @@ pub fn brief(
         ("Queue", brief.queue),
         ("On other machines", brief.elsewhere),
         ("Limits", brief.limits),
+        ("Chosen for the owner", brief.choices),
         ("Newest decisions", brief.decisions),
     ] {
         if title == "On other machines" && lines.is_empty() {
@@ -718,7 +752,7 @@ pub fn wake_now(
         }
         std::thread::sleep(Duration::from_secs(1));
     }
-    let others = Others::read(ledger, false, |view| machines.ask(view, true))?;
+    let others = Others::read(ledger, db, false, |view| machines.ask(view, true))?;
     tend(ledger, db, &actor, Some(repo), false, &others)?;
     Ok(())
 }
@@ -918,6 +952,8 @@ fn names(ids: &[&str]) -> String {
             ("queued", key) => format!("queued {key}"),
             ("question", id) => format!("question {id}"),
             ("replan", id) => format!("the plan refused in question {id}"),
+            ("overruled", id) => format!("overruled choice {id}"),
+            ("unreliable", _) => "an unreliable test".into(),
             (what, work) => format!("{what} work {work}"),
         }
     };
@@ -1452,26 +1488,84 @@ pub fn decide(
             .and_then(|rest| rest.split_once(':')?.0.parse().ok())
             .ok_or_else(|| refuse(format!("--tell goes with a lane, not {about}")))?;
         let what = open.map_or(about, |t| &t.line);
-        let asked = AttentionInput {
-            work,
-            kind: "asked".into(),
-            by: "orchestrator".into(),
-            reason: Some("question.done_ambiguous".into()),
-            note: Some(what.chars().take(NOTE_CHARS).collect()),
-            ask: Some(AskInput {
-                recommendation: "what the orchestrator says".into(),
-                options: Vec::new(),
-                blocks: "the lane".into(),
-                link: None,
-            }),
-            idempotency_key: Some(about.into()),
-            ..AttentionInput::default()
-        };
-        // A question and its answer, so that the lane gets it once, by its
-        // hook if it is busy, however often this is run.
-        let asked = value(ledger.attention_record(&who, &asked)??)?;
-        let id = asked["event_id"].as_i64().unwrap_or_default();
-        crate::inbox::answer_here(ledger, id, &tell, None, actor)?;
+        tell_lane(ledger, &who, work, about, what, &tell)?;
     }
     one(ledger.orchestrator_decide(&who, &o.repo, about, why, &order, false)??)
+}
+
+/// A busy lane gets the answer by its hook.
+fn tell_lane(
+    ledger: &Ledger,
+    who: &Actor,
+    work: i64,
+    key: &str,
+    what: &str,
+    tell: &str,
+) -> Result<(i64, Value), CliError> {
+    let asked = AttentionInput {
+        work,
+        kind: "asked".into(),
+        by: "orchestrator".into(),
+        reason: Some("question.done_ambiguous".into()),
+        note: Some(what.chars().take(NOTE_CHARS).collect()),
+        ask: Some(AskInput {
+            recommendation: "what the answer says".into(),
+            options: Vec::new(),
+            blocks: "the lane".into(),
+            link: None,
+        }),
+        idempotency_key: Some(key.into()),
+        ..AttentionInput::default()
+    };
+    let id = ledger.attention_record(who, &asked)??.event_id;
+    match answer_as(ledger, id, tell, None, None, who)? {
+        Outcome::One(answer) => Ok((id, answer)),
+        _ => Ok((id, Value::Null)),
+    }
+}
+
+pub fn overrule(
+    ledger: &Ledger,
+    db: &Path,
+    machines: &Machines,
+    (machine, id): (Option<String>, i64),
+    instead: &str,
+    actor: &ActorArgs,
+) -> Result<Outcome, CliError> {
+    if let Some(done) = there(machines, machine, "overrule", (id, instead), &[], actor)? {
+        return Ok(done);
+    }
+    let who = actor.or_owner()?;
+    let choice = ledger.choice(id)??;
+    ledger.orchestrator_overrule(&who, &choice, instead, None, true)??;
+    let mut open = ledger.lanes(&ledger.now()?, false, None)?.into_iter();
+    let open = open
+        .find(|l| l.item.id == choice.work_id && l.item.status != "done" && l.merged_at.is_none());
+    let work = open.map(|l| l.item.id);
+    let (mut question, mut told) = (None, Value::Null);
+    if let Some(work) = work {
+        let what = format!(
+            "What replaces the orchestrator's choice, which the owner overruled: {}",
+            choice.choice
+        );
+        let (id, answer) = tell_lane(
+            ledger,
+            &who,
+            work,
+            &format!("overruled:{id}"),
+            &what,
+            instead,
+        )?;
+        (question, told) = (Some(id), answer);
+    }
+    let done = ledger.orchestrator_overrule(&who, &choice, instead, question, false)??;
+    wake_soon(ledger, db, &choice.repo, false);
+    if work.is_none() {
+        told = json!({"told": false, "tell_error": "its lane is over: the repo's orchestrator \
+            judges what follows, if it has one on"});
+    }
+    let mut out = value(done)?;
+    out["told"] = told["told"].take();
+    out["tell_error"] = told["tell_error"].take();
+    one(out)
 }

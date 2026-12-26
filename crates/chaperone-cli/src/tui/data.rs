@@ -145,7 +145,7 @@ pub fn snapshot(
         let read = machines.add(rows, machines.last(view, None));
         read.unwrap_or_default()
     };
-    let others = Others::read(ledger, false, |view| machines.last(view, None))?;
+    let others = Others::read(ledger, db, false, |view| machines.last(view, None))?;
     let mut inbox = inbox::rows(ledger, db, &others, agents)?;
     let inbox_read = inbox::gather(&mut inbox, machines, machines.last(INBOX, None));
     let inbox_read = inbox_read.unwrap_or_default();
@@ -316,6 +316,11 @@ pub enum Job {
         id: i64,
         text: String,
     },
+    Overrule {
+        machine: Option<String>,
+        id: i64,
+        text: String,
+    },
     Merge {
         machine: Option<String>,
         work: i64,
@@ -382,11 +387,22 @@ impl Job {
             Job::Answer { machine, id, text } => {
                 let ledger = open("answer")?;
                 let machines = Machines::load(db).map_err(said)?;
-                let out = inbox::answer(&ledger, &machines, (machine, id), &text, None, owner)
-                    .map_err(said)?;
+                let out =
+                    inbox::answer(&ledger, &machines, (machine, id), &text, None, None, owner)
+                        .map_err(said)?;
                 Ok(match one(out)["tell_error"].as_str() {
                     None => "Answered, and the lane was told".into(),
                     Some(why) => format!("Answered, not yet read: {why}"),
+                })
+            }
+            Job::Overrule { machine, id, text } => {
+                let ledger = open("overrule")?;
+                let machines = Machines::load(db).map_err(said)?;
+                let to = (machine, id);
+                let out = orchestrate::overrule(&ledger, db, &machines, to, &text, owner);
+                Ok(match one(out.map_err(said)?)["tell_error"].as_str() {
+                    None => "Overruled, and the lane was told".into(),
+                    Some(why) => format!("Overruled. The lane was not told yet: {why}"),
                 })
             }
             Job::Merge {
@@ -469,9 +485,10 @@ impl Job {
                 let label_arg = label.as_ref().map(|l| format!("--label={l}"));
                 let (mut sent, mut refused) = (0, Vec::new());
                 let (mut unchecked, mut unread) = (BTreeSet::new(), Vec::new());
-                let others = Others::for_add(&to.ledger, &to.machines, to.name(), |view| {
-                    to.machines.last(view, None)
-                });
+                let others =
+                    Others::for_add(&to.ledger, db, &to.machines, to.name(), false, |view| {
+                        to.machines.last(view, None)
+                    });
                 let others = others.map_err(said)?;
                 let target = to.name().unwrap_or(&to.machines.machine);
                 for key in &keys {

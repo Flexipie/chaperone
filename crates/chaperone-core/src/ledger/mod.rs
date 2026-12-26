@@ -16,6 +16,7 @@ use std::cell::{Cell, RefCell};
 use std::ffi::OsString;
 use std::fs::File;
 use std::io::{Read, Seek, Write};
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -32,7 +33,6 @@ use migrate::{Migration, user_version};
 pub(crate) use redact::{payload as redact_payload, text as redact_text};
 pub(crate) use write::{
     Checked, MAX_LEASE_SECS, MIN_LEASE_SECS, canonical_at, exists, has_held, held_by, lease_held,
-    owner_held,
 };
 pub use write::{KINDS, PR_FLOWS, SESSION_CHECKS, SOURCES, SPEC_BODY_MAX_BYTES, STATUSES};
 
@@ -459,7 +459,18 @@ fn try_lock(path: &Path, held: Refusal) -> Result<Result<File, Refusal>, LedgerE
     }
 }
 
-fn lock_path(path: &Path, suffix: &str) -> PathBuf {
+/// Readers see the old file or the new one, never a part.
+pub fn replace(path: &Path, value: &serde_json::Value) -> std::io::Result<()> {
+    let pending = path.with_extension(std::process::id().to_string());
+    let mut options = File::options();
+    options.write(true).create(true).truncate(true).mode(0o600);
+    options
+        .open(&pending)?
+        .write_all(value.to_string().as_bytes())?;
+    std::fs::rename(pending, path)
+}
+
+pub(crate) fn lock_path(path: &Path, suffix: &str) -> PathBuf {
     let mut name = OsString::from(path.as_os_str());
     name.push(suffix);
     name.into()

@@ -1,4 +1,4 @@
-//! A code lane on a harness pipeline (v21 on), for the tests of its gates:
+//! A code lane on a harness pipeline, for the tests of its gates:
 //! harness events written through the core functions `check run` calls,
 //! and the handoffs the gates judge.
 
@@ -9,7 +9,7 @@ use chaperone_core::checks::{Attached, CheckInput, FindingMove, Recorded, RunInp
 use chaperone_core::ledger::{
     Actor, Applied, EventKind, Finding, Findings, Ledger, Mutation, Payload, Refusal,
 };
-use chaperone_core::pipeline::{self, Fact, Pipeline};
+use chaperone_core::pipeline::{self, Fact};
 use chaperone_core::work::{ClaimInput, CreateInput, HandoffInput};
 use serde_json::{Map, Value, json};
 
@@ -47,7 +47,7 @@ pub fn lane(ledger: &Ledger, id: i64, stamp: Option<&str>) -> Result<(), Refusal
 }
 
 /// Restamps lane `id` in the ledger at `db` with `pipeline`, as a lane
-/// claimed while it was the default: a claim stamps lean2, lean1 or v21 now.
+/// claimed while it was the default.
 pub fn restamp(db: &std::path::Path, id: i64, pipeline: &str) {
     let p = pipeline::by_id(pipeline).unwrap();
     rusqlite::Connection::open(db)
@@ -120,8 +120,8 @@ pub const OTHER: &str = "def5678def5678def5678def5678def5678def56";
 pub const AMEND: &str = "0123456789abcdef0123456789abcdef01234567";
 pub const THIRD: &str = "fedcba9876543210fedcba9876543210fedcba98";
 
-/// Lane 1 of `kind` on v21, claimed by the lane session `s1`; `owner` has
-/// never held it, as the verifier or the owner.
+/// Lane 1 of `kind` on lean2, claimed by the lane session `s1`; `owner` has
+/// never held it.
 pub struct Gated {
     pub _dir: tempfile::TempDir,
     pub ledger: Ledger,
@@ -131,7 +131,7 @@ pub struct Gated {
 
 impl Gated {
     pub fn new(kind: &str) -> Gated {
-        Gated::on("v21", kind)
+        Gated::on("lean2", kind)
     }
 
     /// Lane 1 of `kind`, claimed and stamped `pipeline`.
@@ -172,11 +172,14 @@ impl Gated {
         }
     }
 
-    /// The pipeline lane 1 is stamped with.
-    pub fn pipeline(&self) -> &'static Pipeline {
+    /// The hash lane 1 is stamped with, of a pipeline this binary has or not.
+    fn hash(&self) -> Option<String> {
         let now = self.ledger.now().unwrap();
-        let item = self.ledger.work_get(1, &now).unwrap().unwrap();
-        pipeline::by_id(item.pipeline_id.as_deref().unwrap()).unwrap()
+        self.ledger
+            .work_get(1, &now)
+            .unwrap()
+            .unwrap()
+            .pipeline_hash
     }
 
     /// `finding list` marks as blocking exactly what the gate counts on
@@ -214,7 +217,7 @@ impl Gated {
         }
         // As `check run review` and `verdict` key them: by the pipeline.
         if matches!(check, "review" | "merge_verdict") {
-            input.profile = Some(self.pipeline().hash.clone());
+            input.profile = self.hash();
         }
         self.ledger.check_run(&self.owner, &input).unwrap().unwrap()
     }
@@ -328,11 +331,8 @@ pub fn denied(gate: &str, fact_paths: &[&str]) -> Result<i64, Refusal> {
     })
 }
 
-pub const PLAN: [&str; 3] = [
-    "commit.changes_code",
-    "plan_check.outcome",
-    "plan_check.reason",
-];
+pub const FIXED: [&str; 2] = ["findings.open_blocking", "review.spent"];
+pub const YES: [&str; 2] = ["verdict.decision", "review.spent"];
 pub const SMOKE: [&str; 3] = ["commit.changes_code", "smoke.passed", "smoke.claimed"];
 pub const DONE: [&str; 5] = [
     "commit.changes_code",

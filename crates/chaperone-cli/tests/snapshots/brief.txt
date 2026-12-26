@@ -1,4 +1,4 @@
-The one page an orchestrator starts from, of one repo: what waits for its judgement (each with the id `decide` takes), the owner's open questions, the lanes, which of them change the same files (by their newest diff check), the queue, the other machines' lanes and queues as last read, the limits and the newest decisions. At most 20 lines each, and how many more. First what the session before this one wrote of its chat with the owner (`summarize`), whole. Read-only
+The one page an orchestrator starts from, of one repo: what waits for its judgement (each with the id `decide` takes), the owner's open questions, the lanes, which of them change the same files (by their newest diff check), the queue, the other machines' lanes and queues as last read, the limits, what was chosen for the owner and the newest decisions. At most 20 lines each, and how many more. First what the session before this one wrote of its chat with the owner (`summarize`), whole. Read-only
 
 Usage: chaperone brief [OPTIONS] --repo <REPO>
 

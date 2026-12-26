@@ -141,7 +141,10 @@ fn a_blocker_holds_until_its_work_items_are_merged_or_done() {
     let held = |why_not: &str| {
         assert_eq!(why(&ledger, "o/r#2"), format!("after o/r#1: {why_not}"));
     };
-    held("not in the queue and never started");
+    let drop = "(to drop the wait: `chaperone queue remove o/r#2 --after o/r#1`)";
+    held(&format!(
+        "not in the queue and never started; the next `queue run` asks GitHub {drop}"
+    ));
     add(&ledger, "o/r#1", &[]).unwrap();
     held("still in the queue");
 
@@ -151,7 +154,9 @@ fn a_blocker_holds_until_its_work_items_are_merged_or_done() {
     cancelled.unwrap().unwrap();
     let removed = ledger.queue_remove(&actor("q"), "o/r#1", false);
     removed.unwrap().unwrap();
-    held(&format!("work item {first} was cancelled"));
+    held(&format!(
+        "work item {first} was cancelled; the next `queue run` asks GitHub {drop}"
+    ));
 
     let (second, third) = (create(&ledger, "O/R#1"), create(&ledger, "o/r#1"));
     claim(&ledger, second);
@@ -161,6 +166,35 @@ fn a_blocker_holds_until_its_work_items_are_merged_or_done() {
     claim(&ledger, third);
     merge(&ledger, third, "o/r#11");
     assert_eq!(why(&ledger, "o/r#2"), "");
+    assert_consistent(&path);
+}
+
+#[test]
+fn a_wait_alone_is_dropped_and_the_item_stays_as_it_was() {
+    let (_dir, path, ledger) = ledger();
+    limit(&ledger, None, 9);
+    add(&ledger, "o/r#2", &["o/r#1", "CORE-1", "o/r#9"]).unwrap();
+    add(&ledger, "o/r#3", &[]).unwrap();
+    let before = first(&ledger);
+    let drop = |key: &str, after: &[&str]| {
+        let after: Vec<String> = after.iter().map(|k| k.to_string()).collect();
+        let dropped = ledger.queue_unafter(&actor("q"), key, &after, false);
+        dropped.unwrap().map(|_| ()).map_err(|r| r.to_string())
+    };
+    let not_waited_for = drop("o/r#2", &["o/r#1", "o/r#7"]).unwrap_err();
+    assert!(not_waited_for.contains("o/r#7"), "{not_waited_for}");
+    assert!(drop("o/r#8", &["o/r#1"]).unwrap_err().contains("o/r#8"));
+    assert_eq!(first(&ledger).after, before.after, "refused whole");
+
+    drop("O/R#2", &["O/r#1", "core-1"]).unwrap();
+    let after = first(&ledger);
+    assert_eq!(after.after, ["o/r#9"]);
+    assert_eq!(
+        (after.key.as_str(), after.added_at),
+        ("o/r#2", before.added_at)
+    );
+    drop("o/r#2", &["o/r#9"]).unwrap();
+    assert_eq!(why(&ledger, "o/r#2"), "", "still marked direct");
     assert_consistent(&path);
 }
 
@@ -361,7 +395,7 @@ fn an_item_another_machine_has_waits_and_takes_no_slot() {
             there("o/r#3", "done", false),
         ],
         queued: vec![queued("o/r#2", &added_at), queued("o/r#3", "9999")],
-        unread: vec![],
+        ..Elsewhere::default()
     };
     let items = ledger.queue_with(&elsewhere).unwrap().items;
     let waiting: Vec<_> = items.iter().map(|i| i.waiting.as_deref()).collect();
@@ -392,7 +426,17 @@ fn a_blocker_clears_only_when_no_machine_has_it_open() {
         ..Elsewhere::default()
     };
     let never = "after o/r#1: not in the queue and never started; server not read: no route";
-    assert_eq!(why(&unread), never);
+    assert!(why(&unread).starts_with(never), "{}", why(&unread));
+    let github = |is: Option<&str>, lanes: &[LaneThere]| Elsewhere {
+        lanes: lanes.to_vec(),
+        issues: [("o/r#1".into(), is.map(String::from))].into(),
+        ..Elsewhere::default()
+    };
+    assert_eq!(why(&github(None, &[])), "", "completed");
+    let holds = why(&github(Some("open on GitHub"), &[]));
+    assert!(holds.contains("never started; open on GitHub (to drop"));
+    let there_wins = github(None, std::slice::from_ref(&active));
+    assert_eq!(why(&there_wins), open);
 
     let id = create(&ledger, "o/r#1");
     claim(&ledger, id);
@@ -488,7 +532,7 @@ fn ask(ledger: &Ledger, work: i64, reason: &str, question: &str) -> i64 {
 }
 
 fn answer(ledger: &Ledger, id: i64, text: &str) {
-    let answered = ledger.question_answer(&agent("owner"), None, id, text);
+    let answered = ledger.question_answer(&agent("owner"), None, id, text, None);
     answered.unwrap().unwrap();
 }
 
@@ -690,7 +734,7 @@ fn a_lane_cancelled_by_its_handoff_opens_again_with_its_old_questions_closed() {
     add(&ledger, "o/p#1", &[]).unwrap();
     ledger.queue_reopen(&actor("q"), "o/p#1").unwrap().unwrap();
     assert!(ledger.questions(None).unwrap().is_empty());
-    let late = ledger.question_answer(&agent("owner"), None, old, "Yes");
+    let late = ledger.question_answer(&agent("owner"), None, old, "Yes", None);
     assert!(late.unwrap().is_err());
 }
 
@@ -709,7 +753,7 @@ fn a_cancelled_item_opens_again_with_its_old_questions_closed() {
     assert!(ledger.questions(None).unwrap().is_empty());
     assert_eq!(stage(&ledger).0, "ready");
     let late = ledger
-        .question_answer(&agent("owner"), None, old, "Yes")
+        .question_answer(&agent("owner"), None, old, "Yes", None)
         .unwrap();
     assert!(
         late.unwrap_err()
@@ -816,7 +860,7 @@ fn every_reader_of_questions_has_the_same_ones_open() {
         }
         assert!(inbox().is_empty(), "{reopened}");
         assert!(page().is_empty(), "{reopened}: {:?}", page());
-        let late = ledger.question_answer(&agent("owner"), None, asked, "Yes");
+        let late = ledger.question_answer(&agent("owner"), None, asked, "Yes", None);
         assert!(late.unwrap().is_err(), "{reopened}");
         assert!(
             record("answered", "Far", Some(recorded)).is_err(),
@@ -896,8 +940,12 @@ fn an_orchestrators_order_holds_a_start_until_that_lane_is_over() {
     let cancelled = ledger.work_cancel(&actor("w"), lane, Some("w".into()), None, None, false);
     cancelled.unwrap().unwrap();
     assert_eq!(holds("o/p#1"), "after o/p#3: still in the queue");
-    let needs = format!("after o/p#2: work item {lane} was cancelled");
-    assert_eq!(holds("o/p#5"), needs, "the owner's --after needs its work");
+    let needs = format!("after o/p#2: work item {lane} was cancelled; ");
+    let why_not = holds("o/p#5");
+    assert!(
+        why_not.starts_with(&needs),
+        "the owner's --after needs its work: {why_not}"
+    );
     ledger
         .queue_remove(&actor("q"), "o/p#3", false)
         .unwrap()

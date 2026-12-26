@@ -159,7 +159,7 @@ fn setup() -> Setup {
     s.cli("wS", &["work", "cancel", "10", "--reason", "r"]);
     let conn = rusqlite::Connection::open(&s.db).unwrap();
     for (n, ago) in [(8, "-3 days', '+1 minute"), (9, "-3 days', '-1 minute")] {
-        common::restamp(&s.db, n, "v20");
+        common::unstamp(&s.db, n);
         let at: String = conn
             .query_row(
                 &format!("SELECT strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '{ago}')"),
@@ -561,4 +561,39 @@ fn model_tokens_and_pane() {
     assert_eq!(of("o/r#1"), json!(["o/r", "new", 963, "wX:p2"]));
     assert_eq!(of("o/r#2"), json!(["o/r", null, null, null]));
     assert_eq!(of("o/r#8"), json!(["o/r", null, null, null]));
+}
+
+#[test]
+fn a_recent_answer_is_shared_with_its_age_and_a_partial_one_is_not() {
+    let s = setup();
+    let asked = || {
+        let calls = s.log("gh");
+        calls.iter().filter(|l| l.starts_with("api ")).count()
+    };
+    let conflicts = json!({"data": {"p4": pr("OPEN", "CONFLICTING", json!([]))}});
+    s.lanes(false, (&conflicts, 1), (&agents(), 0));
+    s.lanes(false, (&conflicts, 0), (&agents(), 0));
+    assert_eq!(asked(), 2);
+
+    let kept = s.db.with_file_name("ledger.db.github-read");
+    let age = |secs: u64| {
+        let text = std::fs::read(&kept).unwrap();
+        let mut all: Value = serde_json::from_slice(&text).unwrap();
+        for (_, answer) in all.as_object_mut().unwrap() {
+            answer[0] = json!(answer[0].as_u64().unwrap() - secs);
+        }
+        std::fs::write(&kept, all.to_string()).unwrap();
+    };
+    age(30);
+    let down = json!("gh: HTTP 502");
+    let (rows, meta) = s.lanes(true, (&down, 1), (&agents(), 0));
+    assert_eq!(asked(), 2);
+    assert_eq!(rows["o/r#4"]["why"], "merge conflicts");
+    let github = &meta["source_freshness"]["github"];
+    assert_eq!(github["status"], "fresh");
+    assert!((30..60).contains(&github["age_secs"].as_u64().unwrap()));
+    age(60);
+    let (_, meta) = s.lanes(false, (&down, 1), (&agents(), 0));
+    assert_eq!(asked(), 3);
+    assert_eq!(meta["source_freshness"]["github"]["status"], "error");
 }

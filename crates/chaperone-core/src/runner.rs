@@ -1,5 +1,5 @@
 //! Headless agent runs for the checks the harness runs itself: one fresh
-//! `claude -p` or `codex exec` session per question, answering in JSON
+//! `claude -p` session per question, answering in JSON
 //! under a schema.
 //!
 //! The agent binary and the environment are the caller's arguments, never
@@ -14,8 +14,6 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::{OsStr, OsString};
-use std::io::Read;
-use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -46,13 +44,6 @@ const SESSION_VARS: [&str; 14] = [
     "TMUX_PANE",
 ];
 const SESSION_PREFIXES: [&str; 5] = ["ATUIN_", "CHAPERONE_", "CODEX_", "DAISY_", "HERDR_"];
-/// Kept of the prefixes above: how Codex logs in.
-const SESSION_KEEP: [&str; 4] = [
-    "CODEX_ACCESS_TOKEN",
-    "CODEX_API_KEY",
-    "CODEX_CA_CERTIFICATE",
-    "CODEX_HOME",
-];
 /// An answer past this is refused, not cut: half a JSON object is none.
 const OUT_BYTES: usize = 16 * 1024 * 1024;
 /// Of a failed run's stderr, its end.
@@ -97,34 +88,22 @@ pub struct Ask<'a> {
     pub max_tokens: u64,
 }
 
-/// One question for Codex, which takes no tool list and no token cap: the
-/// deadline is its only bound. With no `model`, Codex picks its default.
-pub struct CodexAsk<'a> {
-    pub prompt: &'a str,
-    pub schema: &'a Value,
-    pub model: Option<&'a str>,
-    pub dir: &'a Path,
-}
-
 /// What a session left behind, answered or not: a failed run still cost.
 #[derive(Debug, PartialEq)]
 pub struct Run {
     /// The CLI's whole result, for the evidence store.
     pub raw: String,
-    /// Claude's `modelUsage` (tokens per model), or the `usage`
-    /// of Codex's turn (tokens only).
+    /// Claude's `modelUsage` (tokens per model).
     pub model_usage: Value,
     pub session_id: Option<String>,
-    /// The paths the session's tools named to read: Claude's `Read`
-    /// `file_path` and `Grep` `path`, each word of a Codex command. Some
-    /// are no file; the reader checks them against the checkout.
+    /// The paths the session's tools named to read: `Read`'s `file_path`
+    /// and `Grep`'s `path`. Some are no file; the reader checks them against the checkout.
     pub read: BTreeSet<String>,
 }
 
 #[derive(Debug)]
 pub struct Answer {
-    /// The answer: Claude Code checks it against the schema, Codex hands
-    /// the schema to the model.
+    /// The answer, which Claude Code checked against the schema.
     pub output: Value,
     pub run: Run,
 }
@@ -140,8 +119,7 @@ pub enum RunError {
     #[error("{0}")]
     Io(String),
     /// The CLI's own result says it failed: `subtype` is its word
-    /// (`error_max_turns`, or `success` on an API error; Codex's
-    /// `turn.failed`), `message` what it gave as the reason. Or the harness
+    /// (`error_max_turns`, or `success` on an API error), `message` what it gave as the reason. Or the harness
     /// stopped it past its tokens: `max_tokens`.
     #[error("the session failed ({subtype}): {message}")]
     Failed {
@@ -313,27 +291,6 @@ fn used_up(failure: &str) -> Option<&str> {
     })
 }
 
-/// The events read of `codex exec --json`, one JSON object a line.
-#[derive(Deserialize)]
-struct CodexEvent {
-    #[serde(rename = "type")]
-    kind: String,
-    thread_id: Option<String>,
-    usage: Option<Value>,
-    /// `{"message": ...}` on `turn.failed`; any other shape still fails.
-    error: Option<Value>,
-    /// On `item.completed`, a `command` when the item ran one.
-    item: Option<Value>,
-}
-
-/// A new owner-only directory for one run's files, as the agent reads
-/// the schema and writes its answer by path.
-fn scratch() -> std::io::Result<PathBuf> {
-    let dir = std::env::temp_dir().join(unique());
-    std::fs::DirBuilder::new().mode(0o700).create(&dir)?;
-    Ok(dir)
-}
-
 pub(crate) fn unique() -> String {
     static RUNS: AtomicU64 = AtomicU64::new(0);
     let nanos = SystemTime::now()
@@ -348,8 +305,7 @@ pub(crate) fn unique() -> String {
 /// must not inherit. Lossy, so a name that is not UTF-8 is still matched.
 pub fn session_var(name: &OsStr) -> bool {
     let name = name.to_string_lossy();
-    SESSION_VARS.contains(&&*name)
-        || (SESSION_PREFIXES.iter().any(|p| name.starts_with(p)) && !SESSION_KEEP.contains(&&*name))
+    SESSION_VARS.contains(&&*name) || SESSION_PREFIXES.iter().any(|p| name.starts_with(p))
 }
 
 /// `go` once more after [`RESPAWN_WAIT`] when its spawn found no binary,
@@ -362,16 +318,6 @@ fn respawn<T>(mut go: impl FnMut() -> Result<T, Failed>) -> Result<T, Failed> {
         }
         done => done,
     }
-}
-
-/// `schema` with each of its properties required: Codex refuses one with an
-/// optional property.
-fn strict(schema: &Value) -> Value {
-    let mut strict = schema.clone();
-    if let Some(properties) = schema["properties"].as_object() {
-        strict["required"] = properties.keys().cloned().collect();
-    }
-    strict
 }
 
 /// The end of a failed run's stderr.
@@ -571,108 +517,5 @@ impl Agent {
             .structured_output
             .ok_or_else(|| RunError::Output("no structured_output".into()))?;
         Ok(Answer { output, run })
-    }
-
-    /// One fresh Codex session answering `ask`, the prompt on stdin, in
-    /// Codex's read-only sandbox and stored nowhere. It loads neither the
-    /// user's `config.toml` (its MCP servers run outside the sandbox), any
-    /// `.rules` file, nor the `AGENTS.md` of the directory it runs in (the
-    /// commit under review would steer its own reviewer); the login still
-    /// comes from `CODEX_HOME`. It reports no cache writes.
-    pub fn codex(&self, ask: &CodexAsk<'_>, deadline: Instant) -> Result<Answer, RunError> {
-        let dir = scratch().map_err(|e| RunError::Io(e.to_string()))?;
-        let answer = self.codex_in(&dir, ask, deadline);
-        let _ = std::fs::remove_dir_all(&dir);
-        answer
-    }
-
-    fn codex_in(
-        &self,
-        dir: &Path,
-        ask: &CodexAsk<'_>,
-        deadline: Instant,
-    ) -> Result<Answer, RunError> {
-        let (schema, last) = (dir.join("schema.json"), dir.join("last.json"));
-        let strict = strict(ask.schema).to_string();
-        std::fs::write(&schema, strict).map_err(|e| RunError::Io(e.to_string()))?;
-        let mut cmd = self.command(ask.dir);
-        cmd.args(["exec", "--json", "--ephemeral", "--ignore-user-config"])
-            .args(["--ignore-rules", "-s", "read-only"])
-            .args(["-c", "project_doc_max_bytes=0"]);
-        if let Some(model) = ask.model {
-            cmd.args(["-m", model]);
-        }
-        cmd.arg("--output-schema")
-            .arg(&schema)
-            .arg("-o")
-            .arg(&last)
-            .arg("-");
-        let done = self.run(&mut cmd, Some(ask.prompt.as_bytes()), deadline)?;
-        let raw = String::from_utf8_lossy(&done.out).into_owned();
-        let (mut session_id, mut model_usage, mut failed) = (None, Value::Null, None);
-        let mut read = BTreeSet::new();
-        for event in raw
-            .lines()
-            .filter_map(|l| serde_json::from_str::<CodexEvent>(l).ok())
-        {
-            match event.kind.as_str() {
-                "thread.started" => session_id = event.thread_id,
-                "turn.completed" => model_usage = event.usage.unwrap_or_default(),
-                "item.completed" => {
-                    let command = event.item.as_ref().and_then(|i| i["command"].as_str());
-                    let words = command.into_iter().flat_map(|c| {
-                        c.split(|ch: char| ch.is_whitespace() || "'\"`;|&()<>".contains(ch))
-                    });
-                    read.extend(words.filter(|w| !w.is_empty()).map(String::from));
-                }
-                "turn.failed" => {
-                    let said = event.error.as_ref().and_then(|e| e["message"].as_str());
-                    failed = Some(said.unwrap_or("no message").to_string());
-                }
-                _ => {}
-            }
-        }
-        let run = Run {
-            raw,
-            model_usage,
-            session_id,
-            read,
-        };
-        if let Some(message) = failed {
-            return Err(RunError::Failed {
-                subtype: "turn.failed".into(),
-                message,
-                run: Box::new(run),
-            });
-        }
-        if !done.status.success() {
-            return Err(RunError::Exit {
-                code: done.status.code(),
-                stderr: tail(&done.err),
-            });
-        }
-        // Missing, empty, cut or not JSON: the session left no answer.
-        let mut text = String::new();
-        std::fs::File::open(&last)
-            .and_then(|f| f.take(OUT_BYTES as u64 + 1).read_to_string(&mut text))
-            .map_err(|e| RunError::Output(format!("no last message: {e}")))?;
-        if text.len() > OUT_BYTES {
-            return Err(RunError::Output(format!("past {OUT_BYTES} bytes")));
-        }
-        let output = serde_json::from_str(&text)
-            .map_err(|e| RunError::Output(format!("the last message is not JSON: {e}")))?;
-        Ok(Answer { output, run })
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn codex_is_given_no_optional_property() {
-        let properties = serde_json::json!({"a": {}, "b": {}});
-        let schema = serde_json::json!({"required": ["a"], "properties": properties});
-        assert_eq!(strict(&schema)["required"], serde_json::json!(["a", "b"]));
     }
 }

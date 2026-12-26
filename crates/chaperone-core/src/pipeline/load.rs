@@ -41,9 +41,8 @@ struct RawRunner {
     effort: Option<String>,
     #[serde(default)]
     tools: Vec<String>,
-    tokens_limit: Option<String>,
+    tokens_limit: String,
     timeout_limit: String,
-    fallback: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -153,8 +152,7 @@ pub(super) fn load(src: &str, prompts: &[(&str, &str)]) -> Result<Pipeline, Pipe
 /// The levels `claude --effort` takes.
 const EFFORTS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
 
-/// Each runner with its two limits resolved, both at least 1, and its
-/// fallback another runner that has none.
+/// Each runner with its two limits resolved, both at least 1.
 fn runners(
     raw: BTreeMap<String, RawRunner>,
     limits: &BTreeMap<String, i64>,
@@ -170,13 +168,10 @@ fn runners(
             Some(n) => Err(bad(format!("limit {limit} is {n}, not at least 1"))),
             None => Err(bad(format!("unknown limit {limit}"))),
         };
-        if let Some(e) = &r.effort {
-            if r.cli != Cli::Claude {
-                return Err(bad("effort is a claude runner's".into()));
-            }
-            if !EFFORTS.contains(&e.as_str()) {
-                return Err(bad(format!("effort {e} is not one of {EFFORTS:?}")));
-            }
+        if let Some(e) = &r.effort
+            && !EFFORTS.contains(&e.as_str())
+        {
+            return Err(bad(format!("effort {e} is not one of {EFFORTS:?}")));
         }
         // Their order and repeats are not behaviour, so not the hash's.
         let mut tools = r.tools;
@@ -187,20 +182,10 @@ fn runners(
             model: r.model,
             effort: r.effort,
             tools,
-            max_tokens: r.tokens_limit.as_deref().map(limit).transpose()?,
+            max_tokens: limit(&r.tokens_limit)?,
             timeout_secs: limit(&r.timeout_limit)?,
-            fallback: r.fallback,
         };
         runners.insert(name, runner);
-    }
-    for (name, r) in &runners {
-        let Some(to) = &r.fallback else { continue };
-        if to == name || runners.get(to).is_none_or(|f| f.fallback.is_some()) {
-            return Err(PipelineError::BadRunner {
-                runner: name.clone(),
-                message: format!("fallback {to} is not another runner without a fallback"),
-            });
-        }
     }
     Ok(runners)
 }

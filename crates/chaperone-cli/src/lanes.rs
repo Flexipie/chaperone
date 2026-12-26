@@ -9,6 +9,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use chaperone_core::child;
+use chaperone_core::github;
 use chaperone_core::ledger::Ledger;
 use chaperone_core::merge;
 use chaperone_core::tidy;
@@ -24,6 +25,8 @@ use crate::quiet::Watch;
 
 /// How long each GitHub query may take; they run at once.
 const READ_TIMEOUT: Duration = Duration::from_secs(10);
+/// `lanes --live` takes an answer another process read this lately.
+const SHARED_SECS: u64 = 60;
 
 /// Lane states in the order rows are sorted.
 const ORDER: &[&str] = &[
@@ -96,7 +99,7 @@ pub fn run(
     let ((agents, herdr), (github, gh)) = if live {
         thread::scope(|s| {
             let agents = s.spawn(herdr_agents);
-            let github = freshness(github(&lanes));
+            let github = github(&lanes);
             let agents = agents.join().unwrap_or(Err("herdr read failed".into()));
             (freshness(agents), github)
         })
@@ -185,20 +188,25 @@ pub(crate) fn herdr_agents() -> Read {
 
 /// What each lane [`asks`], one GraphQL query per repo, all at once. What a repo answered is kept when
 /// another's read fails.
-fn github(lanes: &[LaneRow]) -> Read {
-    let (data, errors) = by_repo(lanes.iter().flat_map(asks).map(|(alias, what, r)| {
+fn github(lanes: &[LaneRow]) -> (Value, Value) {
+    let asks = lanes.iter().flat_map(asks).map(|(alias, what, r)| {
         let fields = if what == "issue" { "state" } else { PR_FIELDS };
         (alias, what, r, fields)
-    }));
+    });
+    let (data, errors, age) = by_repo(asks, SHARED_SECS);
     let errors: Vec<_> = errors.iter().map(|(r, e)| format!("{r}: {e}")).collect();
     let error = (!errors.is_empty()).then(|| errors.join("; "));
-    Ok((data.into(), error))
+    let (data, mut fresh) = freshness(Ok((data.into(), error)));
+    if age > 0 {
+        fresh["age_secs"] = json!(age);
+    }
+    (data, fresh)
 }
 
 pub fn pulls(prs: &[String], fields: &str) -> BTreeMap<String, Result<Value, String>> {
     let asks = prs.iter().enumerate();
     let asks = asks.map(|(i, pr)| (format!("p{i}"), "pullRequest", pr.as_str(), fields));
-    let (mut data, errors) = by_repo(asks);
+    let (mut data, errors, _) = by_repo(asks, 0);
     let mut read = |(i, pr): (usize, &String)| {
         let found = data.get_mut(&format!("p{i}"));
         let found = found.map_or(Value::Null, |repo| repo["pullRequest"].take());
@@ -216,7 +224,8 @@ pub fn pulls(prs: &[String], fields: &str) -> BTreeMap<String, Result<Value, Str
 
 fn by_repo<'a>(
     asks: impl Iterator<Item = (String, &'a str, &'a str, &'a str)>,
-) -> (Map<String, Value>, BTreeMap<String, String>) {
+    max_age: u64,
+) -> (Map<String, Value>, BTreeMap<String, String>, u64) {
     let mut queries: BTreeMap<String, String> = BTreeMap::new();
     for (alias, what, r, fields) in asks {
         let Some((repo, n)) = r.rsplit_once('#') else {
@@ -229,25 +238,40 @@ fn by_repo<'a>(
             json!(name),
         );
     }
-    let (mut data, mut errors) = (Map::new(), BTreeMap::new());
+    let (mut data, mut errors, mut oldest) = (Map::new(), BTreeMap::new(), 0);
     thread::scope(|s| {
         let reads: Vec<_> = queries
             .iter()
-            .map(|(repo, query)| (repo, s.spawn(move || graphql(query))))
+            .map(|(repo, query)| (repo, s.spawn(move || shared(query, max_age))))
             .collect();
         for (repo, read) in reads {
             let error = match read.join().unwrap_or(Err("the read failed".into())) {
-                Ok((Value::Object(found), error)) => {
+                Ok(((Value::Object(found), error), age)) => {
                     data.extend(found);
+                    oldest = oldest.max(age);
                     error
                 }
-                Ok((_, error)) => error,
+                Ok(((_, error), _)) => error,
                 Err(error) => Some(error),
             };
             errors.extend(error.map(|e| (repo.clone(), e)));
         }
     });
-    (data, errors)
+    (data, errors, oldest)
+}
+
+fn shared(query: &str, max_age: u64) -> Result<((Value, Option<String>), u64), String> {
+    if max_age == 0 {
+        return Ok((graphql(query)?, 0));
+    }
+    if let Some((data, age)) = github::shared(query, max_age) {
+        return Ok(((data, None), age));
+    }
+    let read = graphql(query)?;
+    if read.1.is_none() {
+        github::share(query, &read.0, max_age);
+    }
+    Ok((read, 0))
 }
 
 /// What to ask GitHub about a lane not done: the query alias, the field and
