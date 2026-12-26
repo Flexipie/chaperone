@@ -74,7 +74,6 @@ pub fn run(command: &[String], repo: Option<String>) -> Result<Infallible, CliEr
     )
 }
 
-/// The lanes that wait for a slot.
 pub fn waiting() -> Result<Vec<String>, CliError> {
     let queue = slot::list(&dir()?)?;
     Ok(queue.waiting.into_iter().map(|e| e.lane).collect())

@@ -297,7 +297,6 @@ impl Setup {
         ids.map(|t| t["id"].as_str().unwrap().into()).collect()
     }
 
-    /// As if all that is recorded was `mins` minutes earlier.
     fn silent(&self, mins: i64) {
         let ago = |at: &str| format!("strftime('%Y-%m-%dT%H:%M:%fZ', {at}, '-{mins} minutes')");
         let (beat, claimed, made) = (
@@ -338,7 +337,6 @@ impl Setup {
         file
     }
 
-    /// What `queue run` did about quiet lanes.
     fn nudge(&self) -> Value {
         self.ok("queue", &["queue", "run"])["quiet"].take()
     }

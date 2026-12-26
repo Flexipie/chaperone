@@ -1,4 +1,4 @@
-//! Lanes whose agent is idle and that record nothing: see #612.
+//! See #612.
 
 use std::ffi::OsStr;
 
@@ -20,11 +20,8 @@ pub struct Quiet {
     pub why: String,
 }
 
-/// What tells a quiet lane from one that waits for something.
 pub struct Watch<'a> {
-    /// None when herdr was not read: only a lane `queue run` found quiet is then.
     agents: Option<&'a [Value]>,
-    /// None when the slots could not be read: no lane is then called quiet.
     slots: Option<Vec<String>>,
     waiting: Vec<i64>,
 }
@@ -79,7 +76,6 @@ impl<'a> Watch<'a> {
         }))
     }
 
-    /// Why a lane that its nudge did not get going needs someone, and since when.
     pub fn stays_quiet(
         &self,
         ledger: &Ledger,
@@ -93,7 +89,6 @@ impl<'a> Watch<'a> {
     }
 }
 
-/// Prompts each lane that went quiet, once per silence.
 pub fn nudge(ledger: &Ledger, actor: &Actor) -> Value {
     let done = || -> Result<Vec<Value>, CliError> {
         let mut lanes = ledger.lanes(&ledger.now()?, false, None)?;
@@ -124,7 +119,7 @@ pub fn nudge(ledger: &Ledger, actor: &Actor) -> Value {
     )
 }
 
-/// False when another run has nudged it. Recorded first, so that no lane is prompted twice.
+/// Recorded before the prompt, so no lane is prompted twice.
 fn nudge_one(
     ledger: &Ledger,
     actor: &Actor,

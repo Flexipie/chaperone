@@ -10,16 +10,12 @@ use crate::ledger::{LedgerError, running_check};
 /// A lane is quiet once it recorded nothing for so long, and stays quiet so long after its nudge.
 pub const QUIET_MINS: i64 = 30;
 
-/// Starts the idempotency key of a quiet lane's nudge, before when the silence began.
 pub const QUIET_KEY: &str = "quiet:";
 
-/// The nudge of a silence that has not ended.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Nudged {
-    /// When the silence began.
     pub since: String,
     pub mins: i64,
-    /// [`QUIET_MINS`] after the nudge.
     pub due: String,
     pub late: bool,
 }
@@ -39,7 +35,6 @@ pub struct Progress {
     /// `verify`, or a `check run`'s kind, whose process holds the lane's
     /// check lock.
     pub running_check: Option<String>,
-    /// Whole minutes from the last activity to `now`.
     #[serde(skip)]
     pub idle_mins: i64,
     #[serde(skip)]
