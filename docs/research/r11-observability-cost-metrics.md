@@ -186,7 +186,7 @@ The report procedure, in order:
 8. A definition break gets a new series id, and the old number is kept under the old id. Known breaks: `pr_first_score` (v1 is after a local pre-review, v2 onward is the first PR review before fixes), transcript reconstruction versus `usage.reported`, even-split stack sessions versus `lane_id`, live thread lookup versus `pr.threads_observed` at merge, and any classifier id change.
 9. Credit a version with the metric its changelog named. Other moves are described and not claimed.
 10. `open_to_merge_h` is printed. It mostly records when a person merged. It is not evidence for a process change.
-11. Escape leads are listed. `confirmed_escapes` is the compared number, and it is null until `escape.judged` exists. R2's criterion 9 is "stay 0 confirmed", with leads explicitly not the metric. Shipped instead (#276): `escape record` and `stats --scan-reverts` write `escape.recorded`, and `stats` counts cohort `escapes` and `reverts` ([events.md](../events.md) "Escapes").
+11. Escape leads are listed. `confirmed_escapes` is the compared number, and it is null until `escape.judged` exists. R2's criterion 9 is "stay 0 confirmed", with leads explicitly not the metric. Shipped instead (#276): `stats --scan-reverts` writes `escape.recorded`, and `stats` counts cohort `escapes` and `reverts` ([events.md](../events.md) "Escapes").
 12. An experiment compares `arm` values assigned on `lane.claimed`, same repo, same agent, overlapping code-line bands, and only once each arm has 25 lanes or the report says it cannot. Both arms use the same host predicates (R7), so the diff of the two pipeline documents is the thing a move can be blamed on.
 13. A reviewer change (R2 names v2, v4, v9, v16) splits score and finding metrics by `reviewer_version`. The lifetime actionable rate is not a per-version number.
 14. Dollar columns also group by `model` and `price_id`.
@@ -364,7 +364,7 @@ Not in `lane-stats`. Each one closes a gap R2 names, or is required to keep the 
 
 ## First five
 
-Implement these queries, and the events they need, before the rest of the catalog. `lane.claimed.pipeline_hash` ships with them. Poll turns wait for milestone 2 (R2: hold the line at 6.7 per lane, do not spend a criterion on it). Escape leads wait until someone writes `escape.judged`. Shipped instead (#276): `escape record` and `stats --scan-reverts` write `escape.recorded`, and `stats` counts cohort `escapes` and `reverts` ([events.md](../events.md) "Escapes").
+Implement these queries, and the events they need, before the rest of the catalog. `lane.claimed.pipeline_hash` ships with them. Poll turns wait for milestone 2 (R2: hold the line at 6.7 per lane, do not spend a criterion on it). Escape leads wait until someone writes `escape.judged`. Shipped instead (#276): `stats --scan-reverts` writes `escape.recorded`, and `stats` counts cohort `escapes` and `reverts` ([events.md](../events.md) "Escapes").
 
 | # | Metric | v16 baseline (R2) | Pass on the next powered cohort | Events |
 |---|---|---|---|---|

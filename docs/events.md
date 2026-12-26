@@ -120,7 +120,7 @@ A handoff can set the PR first: then its `changed.pr_ref.from` is null and there
 
 | Kind | Command | Payload |
 | --- | --- | --- |
-| `escape.recorded` | `escape record`, `stats --scan-reverts`, `pipeline history --scan-reverts` | `pr` (the merged PR that broke it), `fix` (the PR or commit that fixed it), `note` (a scanned revert's commit subject), `reached_prod`, `revert` |
+| `escape.recorded` | `stats --scan-reverts` | `pr` (the merged PR that broke it), `fix` (the PR or commit that fixed it), `note` (a scanned revert's commit subject), `reached_prod`, `revert` (a scan writes false and true; an older event, recorded by hand, can hold either) |
 
 ### Attention
 

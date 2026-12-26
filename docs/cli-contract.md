@@ -27,7 +27,7 @@ Flags follow the binary's `0.y.z` and payloads the contract number, 0 for now ([
 - `--dry-run` is on the writes of `queue` (but `run`), `spec` and `finding`, and on `work create`, `claim`, `update`,
   `heartbeat`, `cancel`, `handoff`, `words` and `ready`.
 - Hidden from help, still working: `check overturn`, `check prune`, `work heartbeat`, `work ready`, `work sweep-merged`,
-  `work events`, `work board`, `summarize`, `queue run`, `spec list`, `escape record`, `review eval`, `review pr`, `explain`,
+  `work events`, `work board`, `summarize`, `queue run`, `spec list`, `review eval`, `review pr`, `explain`,
   `pipeline`, `hook`, `usage report`, and `--agent`, `--session` and `--dry-run`.
 
 ## Envelope
@@ -117,7 +117,6 @@ keys); without it this machine is `local`. A remote's rows are its last reading,
 | `work sweep-merged` | | write |
 | `work go-on` | `<id> [--said <words>\|--asked <question id>]` | write |
 | `work rate` | `<id> clean\|rework\|bad [--note <one line>] [--said <words>\|--asked <question id>]` | write |
-| `escape record` | `--pr <owner/repo#N> --fix <owner/repo#N or sha> --note <line> [--reached-prod] [--revert]` | write |
 | `work board` | `[--repo <owner/name>]` | read |
 | `queue add` | `<key> [--repo] [--label] [--after <key>]... [--title <text>\|--source-text-stdin] [--agent claude\|codex\|cursor] [--direct\|--approve] [--said <words>\|--asked <question id>] [--actor-agent]` | write, at `auto` starts `wake-orchestrator` |
 | `queue list` | `[--live]` | read, unpaged; each `queue` command also takes `--machine <name>` |
@@ -139,7 +138,6 @@ keys); without it this machine is `local`. A remote's rows are its last reading,
 | `plans` | `[--json] [--max-age <secs>] [--local]` | read, unpaged, lines without `--json`; calls each AI tool, keeps the last readings beside the ledger |
 | `pipeline current` | | read, no ledger |
 | `pipeline limits` | `[--work <id>]` | read (the ledger only with `--work`) |
-| `pipeline history` | `[--dotfiles <dir>] [--repo <owner/repo>] [--scan-reverts]` | read (a write with `--scan-reverts`) |
 | `doctor` | | read |
 | `spec create` | `--parent <key> --file <path\|-> [--title]` | write |
 | `spec get` | `[<spec>] [--key <slice key>] [--version <n>]` | read |
