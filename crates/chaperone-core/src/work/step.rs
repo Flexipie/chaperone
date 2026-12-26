@@ -19,7 +19,8 @@ pub const WAITS_FOR_CI: &str = "waiting for CI";
 /// A head `verify --hand-off` pushed, which `queue run` hands off once its CI is green.
 #[derive(Clone, Debug, PartialEq)]
 pub struct CiWait {
-    pub event: i64,
+    /// The event it counts from: the newest when its `verify` began.
+    pub from: i64,
     pub head: String,
     pub mins: i64,
     /// Why it cannot end green, and since when, while no agent could be told.
@@ -159,6 +160,17 @@ pub fn may_wait_for_ci(status: &str) -> bool {
     matches!(status, "claimed" | "active" | "review")
 }
 
+/// What the owner, the orchestrator or a handoff changes on a lane that waits for CI.
+const ENDS_WAIT: &str = "(kind IN ('lane.handed_off', 'phase.entered', 'lane.cancelled',
+      'lane.reopened', 'pr.merged')
+    OR (kind = 'attention.recorded'
+      AND payload_json->>'$.type' IN ('answered', 'prompted', 'sent_back')))";
+
+pub(super) fn ends_ci_wait(conn: &Connection, work: i64, from: i64) -> Result<bool, LedgerError> {
+    let sql = format!("SELECT 1 FROM events WHERE lane_id = ?1 AND id > ?2 AND {ENDS_WAIT}");
+    Ok(conn.prepare_cached(&sql)?.exists([work, from])?)
+}
+
 pub(super) fn ci_wait(
     conn: &Connection,
     w: &WorkItem,
@@ -168,8 +180,9 @@ pub(super) fn ci_wait(
         return Ok(None);
     }
     let mut stmt = conn.prepare_cached(
-        "SELECT c.id, head, (unixepoch(?2) - unixepoch(c.at)) / 60, u.payload_json->>'$.reason', u.at
-           FROM (SELECT id, at, payload_json->>'$.ci_wait' AS head FROM events
+        "SELECT since, head, (unixepoch(?2) - unixepoch(c.at)) / 60, u.payload_json->>'$.reason', u.at
+           FROM (SELECT id, at, payload_json->>'$.ci_wait' AS head,
+                        coalesce(payload_json->>'$.from', id) AS since FROM events
                   WHERE lane_id = ?1 AND kind = 'lane.updated'
                     AND json_type(payload_json, '$.ci_wait') IS NOT NULL
                     AND (payload_json->>'$.ci_wait' IS NULL OR payload_json->>'$.reason' IS NULL)
@@ -177,22 +190,21 @@ pub(super) fn ci_wait(
            LEFT JOIN events u ON u.id = (SELECT max(id) FROM events
              WHERE lane_id = ?1 AND id > c.id AND kind = 'lane.updated'
                AND payload_json->>'$.ci_wait' IS NOT NULL)
-          WHERE head IS NOT NULL AND NOT EXISTS (SELECT 1 FROM events
-            WHERE lane_id = ?1 AND id > c.id
-              AND (kind IN ('lane.handed_off', 'phase.entered', 'lane.cancelled',
-                            'lane.reopened', 'pr.merged')
-                OR (kind = 'attention.recorded'
-                  AND payload_json->>'$.type' IN ('answered', 'prompted', 'sent_back'))))",
+          WHERE head IS NOT NULL",
     )?;
     let found = stmt.query_row(params![w.id, now], |r| {
         Ok(CiWait {
-            event: r.get(0)?,
+            from: r.get(0)?,
             head: r.get(1)?,
             mins: r.get(2)?,
             untold: r.get::<_, Option<String>>(3)?.zip(r.get(4)?),
         })
     });
-    Ok(found.optional()?)
+    let found = found.optional()?;
+    Ok(match found {
+        Some(wait) if ends_ci_wait(conn, w.id, wait.from)? => None,
+        found => found,
+    })
 }
 
 /// The hooks report usage after any turn, so that alone ends no silence.

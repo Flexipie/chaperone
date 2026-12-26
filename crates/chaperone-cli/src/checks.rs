@@ -326,6 +326,7 @@ pub fn verify(
             "--hand-off is `queue run`'s to finish: {why}"
         )));
     }
+    let since = ledger.newest_event()?;
     let lock = ledger.lock_check(db, work, "verify")??;
     let round = Instant::now();
     let _ = sweep(ledger, db);
@@ -546,7 +547,15 @@ pub fn verify(
     drop(lock);
     let mut handed = Value::Null;
     if let (Some(pr), Some(head), true) = (tail, &from, stopped.is_null()) {
-        match tail::start(ledger, db, &item, pr, smoke.as_deref(), head, actor) {
+        match tail::start(
+            ledger,
+            db,
+            &item,
+            pr,
+            smoke.as_deref(),
+            (head, since),
+            actor,
+        ) {
             Ok(done) => handed = done,
             Err((check, why)) => stopped = json!({"check": check, "why": why}),
         }

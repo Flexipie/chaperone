@@ -646,13 +646,14 @@ impl Ledger {
         Ok(words.map_err(std::io::Error::other)?)
     }
 
-    /// `head` starts the wait for its CI, or with `reason` says why it cannot end green; None
-    /// ends it, for `reason`.
+    /// `head` starts the wait for its CI, which what came after event `from` ends, or with
+    /// `reason` says why it cannot end green; None ends it, for `reason`.
     pub fn wait_for_ci(
         &self,
         actor: &Actor,
         id: i64,
         head: Option<&str>,
+        from: Option<i64>,
         reason: Option<&str>,
     ) -> Checked<WorkItem> {
         self.write_lane(actor, id, None, false, |_, item| {
@@ -661,11 +662,23 @@ impl Ledger {
             }
             let mut p = Payload::default();
             p.rest.insert("ci_wait".into(), json!(head));
+            if let Some(from) = from {
+                p.rest.insert("from".into(), json!(from));
+            }
             if let Some(reason) = reason {
                 p.rest.insert("reason".into(), json!(reason));
             }
             Ok(Ok(lane_event(EventKind::LaneUpdated, id, p)))
         })
+    }
+
+    pub fn newest_event(&self) -> Result<i64, LedgerError> {
+        let sql = "SELECT coalesce(max(id), 0) FROM events";
+        Ok(self.conn().query_row(sql, [], |r| r.get(0))?)
+    }
+
+    pub fn ends_ci_wait(&self, work: i64, from: i64) -> Result<bool, LedgerError> {
+        step::ends_ci_wait(self.conn(), work, from)
     }
 
     pub fn ci_wait(&self, item: &WorkItem) -> Result<Option<CiWait>, LedgerError> {

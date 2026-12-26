@@ -4437,7 +4437,7 @@ fn unsmoked_tail_lane() -> Lane {
     let gh = format!(
         r#"echo "$*" >> {at}/gh.log
 case "$1 $2" in
-"pr create") cat > /dev/null; echo https://github.com/o/r/pull/7;;
+"pr create") cat > /dev/null; [ ! -e {at}/during ] || sh {at}/during; echo https://github.com/o/r/pull/7;;
 "api graphql") cat {at}/pr.json;;
 "api repos/o/r/pulls/7") cat > /dev/null;;
 "run view") printf 'test\tRun\t2026-01-01T00:00:00.0Z \033[31mFAIL\033[0m it_broke\n';;
@@ -4445,7 +4445,7 @@ esac"#
     );
     let herdr = format!(
         r#"[ "$2" = list ] && exec cat {at}/agents.json
-[ -e {at}/refuse ] && exit 1
+[ -e {at}/refuse ] && {{ sh {at}/refuse; exit 1; }}
 echo "$4" >> {at}/prompts"#
     );
     let systemctl = format!("cat {at}/timer");
@@ -4737,6 +4737,17 @@ fn a_cancelled_run_is_red_unless_a_newer_one_replaced_it() {
         json!({"status": "COMPLETED", "conclusion": how,
             "workflowRun": {"databaseId": id, "workflow": {"databaseId": 5}}})
     };
+    let job = |run: i64, name: &str, how: &str| {
+        json!({"name": name, "status": "COMPLETED", "conclusion": how, "databaseId": 42,
+            "checkSuite": {"workflowRun": {"databaseId": run, "workflow": {"databaseId": 5}}}})
+    };
+    let jobs = |jobs: Value| {
+        let file = lane.dir.path().join("bin/pr.json");
+        let mut answer: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+        answer["data"]["p0"]["pullRequest"]["commits"]["nodes"][0]["commit"]["statusCheckRollup"]
+            ["contexts"] = json!({"totalCount": jobs.as_array().unwrap().len(), "nodes": jobs});
+        std::fs::write(file, answer.to_string()).unwrap();
+    };
     let suites = |runs: Value| {
         lane.github(&[("test", "SUCCESS")], RUNS, json!({}));
         let file = lane.dir.path().join("bin/pr.json");
@@ -4754,7 +4765,30 @@ fn a_cancelled_run_is_red_unless_a_newer_one_replaced_it() {
     );
     lane.hands_off();
     suites(json!([run(1, "CANCELLED"), run(2, "SUCCESS")]));
+    jobs(json!([
+        job(1, "test", "SUCCESS"),
+        job(1, "lint", "CANCELLED")
+    ]));
+    assert_eq!(
+        lane.queue_run(),
+        "waits",
+        "the newer run has not listed `test`"
+    );
+    jobs(json!([
+        job(1, "test", "CANCELLED"),
+        job(1, "lint", "FAILURE"),
+        job(2, "test", "SUCCESS")
+    ]));
     assert_eq!(lane.queue_run(), "handed off");
+    let lane = tail_lane();
+    lane.words();
+    lane.hands_off();
+    lane.github(
+        &[("test", "SUCCESS"), ("lint", "CANCELLED")],
+        RUNS,
+        json!({}),
+    );
+    assert_eq!(lane.queue_run(), "woken", "no newer run");
 }
 
 #[test]
@@ -4971,6 +5005,95 @@ fn a_workflow_that_could_not_start_is_red_and_a_lost_prompt_is_sent_again() {
     let told = lane.told();
     assert_eq!(told.len(), 1, "{told:?}");
     assert!(told[0].contains("ended as STARTUP_FAILURE"), "{told:?}");
+    assert_eq!(lane.events("kind = 'phase.entered'"), 0);
+
+    lane.hands_off();
+    std::fs::write(
+        lane.dir.path().join("bin/refuse"),
+        lane.says("lane", PROMPTED),
+    )
+    .unwrap();
+    assert_eq!(lane.queue_run(), "failed");
+    assert_eq!(lane.queue_run(), "", "told while the prompt failed");
+    assert_eq!(lane.told().len(), 1);
+}
+
+const PROMPTED: &str = "attention record --work 1 --type prompted --by owner --note n";
+
+impl Lane {
+    /// A shell line that runs `args` on this ledger.
+    fn says(&self, who: &str, args: &str) -> String {
+        let db = self.db.display();
+        format!("{BIN} --db {db} {args} --agent {who} --session {who}\n")
+    }
+}
+
+#[test]
+fn what_the_lane_is_told_while_verify_runs_stops_the_hand_off() {
+    let ask = "attention record --work 1 --type asked --by orchestrator --note q";
+    let id = r#"id=$(sed -n 's/.*"event_id": *\([0-9]*\).*/\1/p' id)"#;
+    for (kind, said) in [
+        ("prompted", vec![PROMPTED]),
+        (
+            "sent_back",
+            vec!["attention record --work 1 --type sent_back --by owner --round 1 --note n"],
+        ),
+        (
+            "answered",
+            vec![
+                "ask",
+                "attention record --work 1 --type answered --by owner --note a --answers $id",
+            ],
+        ),
+        ("overruled", vec!["overrule", "answer $id Keep-it."]),
+    ] {
+        let lane = unsmoked_tail_lane();
+        lane.words();
+        let mut script = format!("set -e; cd {}\n", lane.dir.path().display());
+        for args in said {
+            let key = match args {
+                "ask" => "--reason question.scope",
+                "overrule" => "--reason question.done_ambiguous --idempotency-key overruled:9",
+                _ => {
+                    script += &lane.says(if kind == "overruled" { "owner" } else { "lane" }, args);
+                    continue;
+                }
+            };
+            let asks = lane.says("lane", &format!("{ask} {key}"));
+            script += &format!("{} > id\n{id}\n", asks.trim_end());
+        }
+        if kind == "overruled" {
+            let read = "echo '{\"prompt\":\"Chaperone (answer '$id'), from the owner: no\"}'";
+            let db = lane.db.display();
+            script += &format!(
+                "{read} | DAISY_AGENT=lane DAISY_SESSION=lane CHAPERONE_WORK=1 {BIN} --db {db} hook prompt\n"
+            );
+        }
+        std::fs::write(lane.wt.join("s.sh"), script).unwrap();
+        let args = ["verify", "--work", "1", "--smoke", "s.sh", "--hand-off"];
+        let out = lane.run("lane", &args).1;
+        assert_eq!(out["stopped"]["check"], "pr open", "{kind}: {out}");
+        let why = out["stopped"]["why"].as_str().unwrap();
+        assert!(why.contains("while verify ran"), "{kind}: {out}");
+        assert!(!lane.dir.path().join("bin/gh.log").exists(), "{kind}");
+        if kind == "overruled" {
+            let read = "idempotency_key GLOB 'attention:1:read:*'";
+            assert_eq!(lane.events(read), 1, "the lane read it");
+        }
+        std::fs::remove_file(lane.wt.join("s.sh")).unwrap();
+        assert_eq!(lane.hands_off()["hand_off"]["did"], "waits for CI");
+    }
+
+    let lane = tail_lane();
+    lane.words();
+    std::fs::write(
+        lane.dir.path().join("bin/during"),
+        lane.says("lane", PROMPTED),
+    )
+    .unwrap();
+    lane.hands_off();
+    lane.github(&[("test", "SUCCESS")], RUNS, json!({}));
+    assert_eq!(lane.queue_run(), "", "told while the PR opened");
     assert_eq!(lane.events("kind = 'phase.entered'"), 0);
 }
 

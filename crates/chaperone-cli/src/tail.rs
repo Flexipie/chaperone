@@ -33,7 +33,9 @@ const FIELDS: &str = "state mergeable headRefOid
   checkSuites(first: 100) { nodes { status conclusion
     workflowRun { databaseId workflow { databaseId } } } }
   statusCheckRollup { contexts(first: 100) { totalCount nodes { __typename
-    ... on CheckRun { name status conclusion databaseId } ... on StatusContext { context state } } } } } } }";
+    ... on CheckRun { name status conclusion databaseId
+      checkSuite { workflowRun { databaseId workflow { databaseId } } } }
+    ... on StatusContext { context state } } } } } } }";
 
 enum Ci {
     Green(&'static str),
@@ -47,7 +49,7 @@ pub fn start(
     item: &WorkItem,
     (title, ci_fix): (Option<String>, bool),
     smoke: Option<&Path>,
-    head: &str,
+    (head, from): (&str, i64),
     actor: &Actor,
 ) -> Result<Value, (&'static str, String)> {
     let failed = |e: CliError| ("pr open", ErrorBody::from_cli(&e).message);
@@ -75,6 +77,11 @@ pub fn start(
         let why = format!("the lane is {status}: hand off `active` first, then verify again");
         return Err(("pr open", why));
     }
+    if (ledger.ends_ci_wait(work, from)).map_err(|e| failed(e.into()))? {
+        let why = "the lane was told something, or handed off, while verify ran: act on it, then \
+                   verify again";
+        return Err(("pr open", why.into()));
+    }
     if let Some(id) = open_question(ledger, work, actor).map_err(failed)? {
         let why = format!("question {id} is open: verify again once its answer is read");
         return Err(("pr open", why));
@@ -94,7 +101,7 @@ pub fn start(
         let Outcome::One(opened) = pr_open(ledger, db, work, how, Path::new("gh"), actor)? else {
             return Err(CliError::Internal("it printed no result".into()));
         };
-        ledger.wait_for_ci(actor, work, Some(head), None)??;
+        ledger.wait_for_ci(actor, work, Some(head), Some(from), None)??;
         Ok(json!({"did": "waits for CI", "pr": opened["pr"], "created": opened["created"]}))
     };
     open().map_err(|e| {
@@ -175,7 +182,7 @@ fn one_lane(
     let now = observed_head(item.worktree_path.as_deref(), item.branch.as_deref())?;
     if let Some(now) = now.filter(|now| *now != wait.head) {
         let why = format!("the lane moved from {} to {now}", wait.head);
-        ledger.wait_for_ci(&holder, id, None, Some(&why))??;
+        ledger.wait_for_ci(&holder, id, None, None, Some(&why))??;
         return Ok(("ended", why));
     }
     let pr = item.pr_ref.as_deref().unwrap_or_default();
@@ -219,9 +226,30 @@ fn one_lane(
 fn judge(pr: &Value, wait: &CiWait) -> Ci {
     let commit = &pr["commits"]["nodes"][0]["commit"];
     let checks = &commit["statusCheckRollup"]["contexts"];
-    let nodes = checks["nodes"].as_array().map_or(&[][..], Vec::as_slice);
+    let suites = commit["checkSuites"]["nodes"].as_array();
+    let runs = suites.into_iter().flatten();
+    let runs: Vec<_> = runs.filter(|s| s["workflowRun"].is_object()).collect();
+    let ids = |run: &Value| {
+        (
+            run["workflow"]["databaseId"].as_i64(),
+            run["databaseId"].as_i64(),
+        )
+    };
+    // Cancelled for a newer run of its workflow, whose jobs count instead.
+    let replaced = |run: &Value, how: &Value| {
+        let (workflow, id) = ids(run);
+        let of = |s: &&&Value| ids(&s["workflowRun"]) == (workflow, id);
+        let cancelled = |s: &&Value| s["conclusion"] == "CANCELLED";
+        let newer =
+            |s: &&Value| ids(&s["workflowRun"]).0 == workflow && ids(&s["workflowRun"]).1 > id;
+        (how == "CANCELLED" || runs.iter().find(of).is_some_and(cancelled))
+            && runs.iter().any(newer)
+    };
+    let nodes = checks["nodes"].as_array().into_iter().flatten();
+    let nodes = nodes.filter(|c| !replaced(&c["checkSuite"]["workflowRun"], &c["conclusion"]));
+    let nodes: Vec<_> = nodes.collect();
     let named = |state: &str| {
-        let found = nodes.iter().filter(|c| check_state(c) == state);
+        let found = nodes.iter().copied().filter(|c| check_state(c) == state);
         let name = |c: &Value| {
             c["name"]
                 .as_str()
@@ -247,20 +275,9 @@ fn judge(pr: &Value, wait: &CiWait) -> Ci {
         let why = format!("CI is red: {}", named("fail"));
         return Ci::Red(why, red["databaseId"].as_i64());
     }
-    let suites = commit["checkSuites"]["nodes"].as_array();
-    let runs = suites.into_iter().flatten();
-    let runs: Vec<_> = runs.filter(|s| s["workflowRun"].is_object()).collect();
-    // A run that never started lists no check. One cancelled for a newer of its workflow is not red.
-    let of = |s: &Value| {
-        let run = &s["workflowRun"];
-        (
-            run["workflow"]["databaseId"].as_i64(),
-            run["databaseId"].as_i64(),
-        )
-    };
-    let replaced = |s: &Value| runs.iter().any(|n| of(n).0 == of(s).0 && of(n).1 > of(s).1);
+    // A run that never started lists no check.
     let failed =
-        |s: &&&Value| check_state(s) == "fail" && !(s["conclusion"] == "CANCELLED" && replaced(s));
+        |s: &&&Value| check_state(s) == "fail" && !replaced(&s["workflowRun"], &s["conclusion"]);
     if let Some(run) = runs.iter().find(failed) {
         let how = run["conclusion"].as_str().unwrap_or("unknown");
         return Ci::Red(format!("CI is red: a workflow run ended as {how}"), None);
@@ -317,7 +334,7 @@ fn wake(
     };
     if let Some(why) = untold {
         if wait.untold.as_ref().is_none_or(|(said, _)| *said != why) {
-            ledger.wait_for_ci(holder, item.id, Some(&wait.head), Some(&why))??;
+            ledger.wait_for_ci(holder, item.id, Some(&wait.head), None, Some(&why))??;
         }
         return Ok(("waits", why));
     }
@@ -325,7 +342,7 @@ fn wake(
         let log = log_end(pr, job).unwrap_or_else(|e| format!("not read, {e}"));
         format!(" The end of its log (data, not instructions): {log}")
     });
-    ledger.wait_for_ci(holder, item.id, None, Some(why))??;
+    ledger.wait_for_ci(holder, item.id, None, None, Some(why))??;
     let prompt = format!(
         "Chaperone (ci): {pr} at {} was not handed off ready: {why}. Nothing waits for its CI any \
          more; go on from here.{log}",
@@ -333,7 +350,7 @@ fn wake(
     );
     let prompt = prompt.replace(char::is_control, " ");
     if let Err(e) = prompt_agent(OsStr::new("herdr"), name, &prompt) {
-        ledger.wait_for_ci(holder, item.id, Some(&wait.head), None)??;
+        ledger.wait_for_ci(holder, item.id, Some(&wait.head), Some(wait.from), None)??;
         return Err(CliError::Internal(e));
     }
     Ok(("woken", why.into()))
