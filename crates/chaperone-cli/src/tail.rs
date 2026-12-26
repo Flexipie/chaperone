@@ -221,6 +221,12 @@ fn one_lane(
         Ci::Green(_) if !changed(item, &[])?.is_empty() => {
             Ci::Waits("CI is green, but the worktree has uncommitted changes".into())
         }
+        Ci::Green(_) if let Err(e) = say_reruns(ledger, db, item, pr, &wait.head) => {
+            let why = ErrorBody::from_cli(&e).message;
+            Ci::Waits(format!(
+                "CI is green after a rerun its PR does not name: {why}"
+            ))
+        }
         ci => ci,
     };
     let mut job = None;
@@ -244,7 +250,7 @@ fn one_lane(
         Ci::Waits(why) => format!("not done after {CI_MINS} minutes: {why}"),
         Ci::Red(why, failed) => {
             job = failed.jobs.first().and_then(|j| j.id);
-            match rerun(ledger, db, item, &holder, (pr, &wait), &failed) {
+            match rerun(ledger, item, &holder, (pr, &wait), &failed) {
                 Ok(Some(did)) => return Ok(did),
                 Ok(None) => why,
                 Err(no) => format!("{why}; {no}"),
@@ -357,7 +363,6 @@ fn judge(pr: &Value, wait: &CiWait) -> Ci {
 
 fn rerun(
     ledger: &Ledger,
-    db: &Path,
     item: &WorkItem,
     holder: &Actor,
     (pr, wait): (&str, &CiWait),
@@ -406,11 +411,21 @@ fn rerun(
         let args = ["run", "rerun", &run, "--failed", "--repo", repo];
         child::cli("gh", OsStr::new("gh"), &args, LOG_TIMEOUT, "").map_err(not_sent)?;
     }
-    rewrite_body(ledger, db, item, pr, &wait.head).map_err(|e| {
-        let why = said(e);
-        format!("a known flake ({names}) and rerun, but the PR's body does not say so: {why}")
-    })?;
     Ok(Some(("reran", names)))
+}
+
+fn say_reruns(
+    ledger: &Ledger,
+    db: &Path,
+    item: &WorkItem,
+    pr: &str,
+    head: &str,
+) -> Result<(), CliError> {
+    let reran = ledger.ci_reruns(item.id)?;
+    match reran.iter().any(|(at, _)| at == head) {
+        true => rewrite_body(ledger, db, item, pr, head),
+        false => Ok(()),
+    }
 }
 
 fn flake(known: &Flakes, pr: &str, job: &Job) -> Result<Option<String>, String> {

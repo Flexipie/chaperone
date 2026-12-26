@@ -4443,7 +4443,7 @@ fn tail_lane_on(rules: &str) -> Lane {
 case "$1 $2" in
 "pr create") cat > /dev/null; [ ! -e {at}/during ] || sh {at}/during; echo https://github.com/o/r/pull/7;;
 "api graphql") cat {at}/pr.json;;
-"api repos/o/r/pulls/7") cat > /dev/null;;
+"api repos/o/r/pulls/7") cat > /dev/null; [ ! -e {at}/nopatch ] || exit 1;;
 "run view") [ ! -e {at}/log ] || exec cat {at}/log
   printf 'test\tRun\t2026-01-01T00:00:00.0Z \033[31mFAIL\033[0m it_broke\n';;
 "run rerun") [ ! -e {at}/norerun ] || {{ echo no rights >&2; exit 1; }};;
@@ -5220,8 +5220,6 @@ fn a_known_flake_is_rerun_once_before_its_lane_is_woken() {
     lane.github(red, RAN_RED, json!({}));
     assert_eq!(lane.queue_run(), "reran");
     assert_eq!(lane.gh_calls("run rerun 1 --failed --repo o/r"), 1);
-    let said = "- Known flakes that failed in CI on ";
-    assert_eq!(lane.gh_calls(said), 1, "the PR's body");
     assert_eq!(lane.told(), [""; 0]);
 
     lane.later(50);
@@ -5252,7 +5250,13 @@ fn a_known_flake_is_rerun_once_before_its_lane_is_woken() {
     lane.github(red, RAN_RED, json!({}));
     assert_eq!(lane.queue_run(), "reran");
     lane.github(&[("test", "SUCCESS"), ("lint", "SUCCESS")], RUNS, json!({}));
+    let nopatch = lane.dir.path().join("bin/nopatch");
+    std::fs::write(&nopatch, "").unwrap();
+    assert_eq!(lane.queue_run(), "waits", "the PR does not name the rerun");
+    std::fs::remove_file(nopatch).unwrap();
     assert_eq!(lane.queue_run(), "handed off");
+    let said = "- Known flakes that failed in CI on ";
+    assert_eq!(lane.gh_calls(said), 2, "tried, then written");
     assert_eq!(lane.told(), [""; 0]);
 }
 
@@ -5362,15 +5366,16 @@ fn a_flake_that_cannot_be_read_or_rerun_wakes_the_lane_with_why() {
 
 #[test]
 fn the_end_of_a_green_verify_starts_no_turn_while_ci_is_waited_for() {
-    let lane = unsmoked_tail_lane();
+    let lane = tail_lane_on("[review]\ndaisy = true\n");
     lane.words();
     let out = lane.dir.path().join("task.output");
-    let ends = || {
+    let ends_with = |daisy: &std::path::Path| {
         let file = out.display();
         let prompt = format!("<task-notification>\n<output-file>{file}</output-file>");
         let mut hook = Command::new(BIN);
         hook.arg("--db").arg(&lane.db).args(["hook", "prompt"]);
         hook.env("DAISY_AGENT", "lane").env("DAISY_SESSION", "lane");
+        hook.env("CHAPERONE_DAISY_CLI", daisy);
         hook.env("CHAPERONE_WORK", "1")
             .stdin(std::process::Stdio::piped());
         let mut hook = hook.stdout(std::process::Stdio::piped()).spawn().unwrap();
@@ -5378,6 +5383,7 @@ fn the_end_of_a_green_verify_starts_no_turn_while_ci_is_waited_for() {
         std::io::Write::write_all(&mut hook.stdin.take().unwrap(), input.as_bytes()).unwrap();
         String::from_utf8(hook.wait_with_output().unwrap().stdout).unwrap()
     };
+    let ends = || ends_with(Path::new("/nonexistent/daisy-cli"));
     let verify = || {
         let data = lane.hands_off();
         let text = serde_json::to_string_pretty(&json!({"data": data, "ok": true})).unwrap();
@@ -5394,6 +5400,11 @@ fn the_end_of_a_green_verify_starts_no_turn_while_ci_is_waited_for() {
     std::fs::remove_file(lane.wt.join("smoke.sh")).unwrap();
     assert_eq!(verify()["hand_off"]["did"], "waits for CI");
     assert!(ends().contains(r#""decision":"block""#), "{}", ends());
+    assert_eq!(
+        ends_with(Path::new(BIN)),
+        "",
+        "it starts the outside review"
+    );
     std::fs::write(&out, "another task\n").unwrap();
     assert_eq!(ends(), "");
     verify();

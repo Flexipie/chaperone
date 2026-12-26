@@ -10,7 +10,7 @@ use std::io::Read;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use chaperone_core::checks::{AttentionInput, NOTE_CHARS};
 use chaperone_core::holds::Hold;
@@ -22,7 +22,7 @@ use chaperone_core::usage::{Roots, last_model};
 use chaperone_core::work::{HandoffInput, UpdateInput, WorkItem, api_blocked, is_terminal};
 use serde_json::{Value, json};
 
-use crate::checks::{ask_words, lane_pipeline};
+use crate::checks::{ask_words, daisy_here, lane_pipeline};
 use crate::cli::{ActorArgs, HookEvent};
 use crate::inbox::unbroken;
 use crate::merge::in_agent_session;
@@ -30,6 +30,7 @@ use crate::orchestrate;
 use crate::plans::session_full;
 use crate::tui::ASKS_FOR_WORK;
 use crate::work::observed_head;
+use crate::worktree::outside_review;
 
 /// How long `stop` waits on its usage write after its answer is printed,
 /// inside the hook's timeout.
@@ -43,6 +44,7 @@ const RESUMED: &[&str] = &["server_error", "overloaded"];
 /// is the bound. `CHAPERONE_RESUME_WAIT` overrides both, for tests.
 const RESUME_WAITS: [u64; 2] = [60, 180];
 
+const PROFILE_DEADLINE: Duration = Duration::from_secs(5);
 const VERIFY_BYTES: u64 = 1 << 20;
 
 pub fn run(event: HookEvent, db: &Path) -> ! {
@@ -445,7 +447,10 @@ fn answer(
             {
                 let _ = ledger.answers_read(&actor, work, Some(id));
             }
-            if verify_waits(prompt, work) == Some(true) && ledger.ci_wait(&item).ok()?.is_some() {
+            if verify_waits(prompt, work) == Some(true)
+                && ledger.ci_wait(&item).ok()?.is_some()
+                && !starts_review(&item)
+            {
                 let reason = "verify passed: the harness waits for the PR's CI and hands off";
                 return Some(json!({"decision": "block", "reason": reason}));
             }
@@ -487,6 +492,13 @@ fn verify_waits(prompt: &str, work: i64) -> Option<bool> {
     let out: Value = out.next()?.ok()?;
     let data = &out["data"];
     Some(data["work_id"] == work && data["hand_off"]["did"] == "waits for CI")
+}
+
+/// The lane starts the outside review in that turn; so also when the profile cannot be read.
+fn starts_review(item: &WorkItem) -> bool {
+    let wt = Path::new(item.worktree_path.as_deref().unwrap_or_default());
+    let deadline = Instant::now() + PROFILE_DEADLINE;
+    daisy_here() && outside_review(Path::new("git"), wt, deadline).unwrap_or(true)
 }
 
 fn needs_someone(item: &WorkItem, handoff: &HandoffInput) -> bool {

@@ -206,6 +206,18 @@ pub fn declares(bin: &Path, dir: &Path, table: &str, deadline: Instant) -> Resul
     }
 }
 
+/// `[review] daisy`: the lane waits for the outside review of its PR.
+pub fn outside_review(bin: &Path, dir: &Path, deadline: Instant) -> Result<bool, Error> {
+    let Some(found) = base_profile(bin, dir, deadline)? else {
+        return Ok(false);
+    };
+    let bad =
+        |e: toml::de::Error| Error::Invalid(format!("profile {}: {}", found.at(), e.message()));
+    let profile: toml::Table = toml::from_str(&found.text).map_err(bad)?;
+    let daisy = profile.get("review").and_then(|r| r.get("daisy"));
+    Ok(daisy.and_then(toml::Value::as_bool) == Some(true))
+}
+
 pub fn cleans_up(bin: &Path, dir: &Path, deadline: Instant) -> Result<bool, Error> {
     let Some(found) = base_profile(bin, dir, deadline)? else {
         return Ok(true);
