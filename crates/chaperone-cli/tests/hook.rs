@@ -210,7 +210,7 @@ fn session_start_names_the_lane_and_what_is_missing() {
         "work 1",
         "pipeline lean7",
         "smoke_or_no_code",
-        "verify --work 1 --smoke <script>",
+        "verify --work 1 --hand-off --smoke <script>",
     ] {
         assert!(context.contains(want), "{want}: {context}");
     }
