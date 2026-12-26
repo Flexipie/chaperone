@@ -663,8 +663,7 @@ impl App {
         };
         let selected = self.selected_row().filter(|_| self.page.is_none());
         let selected = selected.map(|(_, row)| row);
-        let lane = self.at().filter(|_| act != Act::Overrule);
-        let of_lane = lane.into_iter().flat_map(|l| self.asks_of(l));
+        let of_lane = self.at().into_iter().flat_map(|l| self.asks_of(l));
         // Another machine's inbox and lanes are read apart: a merge needs both.
         let may =
             |r: &Value| act != Act::Merge || lane_id(r).is_some_and(|l| self.lane(l).is_some());
@@ -693,12 +692,12 @@ impl App {
 
     pub fn asks_of<'a>(&'a self, lane: LaneId<'_>) -> impl Iterator<Item = &'a Value> {
         let rows = self.all(Tab::Inbox).iter();
-        rows.filter(move |r| lane_id(r) == Some(lane))
+        rows.filter(move |r| lane_id(r) == Some(lane) && r["group"] != "choice")
     }
 
     pub fn waiting<'a>(&'a self, lane: LaneId<'_>) -> Option<&'a Value> {
         let owners = self.asks_of(lane).find(|r| needs_owner(r));
-        owners.or_else(|| self.asks_of(lane).find(|r| r["group"] != "choice"))
+        owners.or_else(|| self.asks_of(lane).next())
     }
 
     pub fn lane(&self, lane: LaneId) -> Option<&Value> {

@@ -168,7 +168,7 @@ impl Ledger {
         pr: &str,
         head: &str,
     ) -> Result<Option<String>, LedgerError> {
-        let sql = "SELECT min(at) FROM events WHERE lane_id = ?1 AND kind = 'merge.approved'
+        let sql = "SELECT max(at) FROM events WHERE lane_id = ?1 AND kind = 'merge.approved'
                      AND lower(payload_json->>'$.pr') = lower(?2)
                      AND length(?3) >= 7
                      AND substr(payload_json->>'$.head_sha', 1, length(?3)) = ?3";
@@ -254,7 +254,10 @@ impl Ledger {
                 ..Payload::default()
             },
         };
-        let key = format!("approved:{work}:{}:{full}", pr.to_lowercase());
+        let mut key = format!("approved:{work}:{}:{full}", pr.to_lowercase());
+        if let Some(id) = self.newest_overrule(work)? {
+            key += &format!(":{id}");
+        }
         let plan = |_: &rusqlite::Connection, _: &str| Ok(Ok(approval));
         let (applied, _) =
             self.apply_planned(&owner, Some(&key), None, false, plan, |_, _, _| Ok(()))?;

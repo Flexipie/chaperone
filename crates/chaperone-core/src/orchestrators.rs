@@ -89,6 +89,9 @@ pub struct Choice {
     pub overruled_at: Option<String>,
 }
 
+const OVERRULE_OF: &str =
+    "lane_id = ?1 AND idempotency_key LIKE 'attention:' || ?1 || ':asked:overruled:%'";
+
 /// Whether the orchestrator of `o.repo` is paused.
 pub(crate) const PAUSED: &str = "coalesce((SELECT json_extract(payload_json, '$.on') FROM events
     WHERE idempotency_key >= 'orchestrator.paused:' || lower(o.repo) || ':'
@@ -594,9 +597,13 @@ impl Ledger {
     }
 
     pub fn overruled_since(&self, work: i64, at: &str) -> Result<bool, LedgerError> {
-        let sql = "SELECT 1 FROM events WHERE lane_id = ?1 AND at > ?2
-             AND idempotency_key LIKE 'attention:' || ?1 || ':asked:overruled:%'";
-        exists(self.conn(), sql, params![work, at])
+        let sql = format!("SELECT 1 FROM events WHERE {OVERRULE_OF} AND at > ?2");
+        exists(self.conn(), &sql, params![work, at])
+    }
+
+    pub(crate) fn newest_overrule(&self, work: i64) -> Result<Option<i64>, LedgerError> {
+        let sql = format!("SELECT max(id) FROM events WHERE {OVERRULE_OF}");
+        Ok(self.conn().query_row(&sql, [work], |r| r.get(0))?)
     }
 
     /// `repo`'s newest `limit` decisions, newest first.

@@ -870,16 +870,32 @@ fn a_ready_lane_with_an_overruled_choice_is_not_to_merge_until_a_new_handoff_or_
     hand_off();
     assert!(!held());
 
-    overruled("Cut the import?");
-    assert!(held());
     let db = s.path("ledger.db").display().to_string();
-    let args = ["--db", &db, "approve", "--work", "1"];
-    let mut cmd = common::in_terminal(env!("CARGO_BIN_EXE_chaperone"), &args);
-    for var in common::SESSION {
-        cmd.env_remove(var);
-    }
-    assert!(cmd.output().unwrap().status.success());
+    let approve = || {
+        let args = ["--db", &db, "approve", "--work", "1"];
+        let mut cmd = common::in_terminal(env!("CARGO_BIN_EXE_chaperone"), &args);
+        for var in common::SESSION {
+            cmd.env_remove(var);
+        }
+        assert!(cmd.output().unwrap().status.success());
+    };
+    approve();
+    overruled("Cut the import?");
+    assert!(held(), "approved before that");
+    approve();
     assert!(line().contains("approved it: yours to merge"), "{}", line());
+
+    let sql = "INSERT INTO events (lane_id, kind, at, payload_json)
+        SELECT 1, 'check.finished', at, json_object('check', 'diff', 'head_sha', ?1,
+          'producer', json_object('kind', 'harness'),
+          'risk', json_object('tier', 'low', 'why', 'w', 'orchestrator', 'low'))
+        FROM events ORDER BY id DESC LIMIT 1";
+    s.db().execute(sql, ["a".repeat(40)]).unwrap();
+    overruled("Cut the undo?");
+    let id = s.ready_id(1).unwrap();
+    assert!(held() && id.ends_with(":overruled"), "{id}");
+    approve();
+    assert!(!held() && s.ready_id(1).unwrap() != id);
 }
 
 #[test]

@@ -502,7 +502,7 @@ typed a prompt after, with the command that closes it. It is a notice and refuse
 ledger alone can start again.
 
 - **What it judges.** `brief` lists what is open, each with an id: `question:<id>` (a question to
-  the orchestrator), `ready:<work>:<updated_at>` (the board's rule, so also a lane `inbox` calls `not mergeable`, #557; with `:approved` after it above the repo's tier once the owner approved that commit, #551), `stuck:<work>:<since>` (`inbox`'s other blocked,
+  the orchestrator), `ready:<work>:<updated_at>` (the board's rule, so also a lane `inbox` calls `not mergeable`, #557; with `:approved` after it above the repo's tier once the owner approved that commit, #551, or `:overruled` while an overruled choice holds it, below), `stuck:<work>:<since>` (`inbox`'s other blocked,
   `needs you` and stopped lanes, a lane answered in the last hour that has not moved since left out of the first two; `<since>` is the lane's `updated_at`, the time of its stop or the end of
   its lease; also a lane whose agent is gone, below, `<since>` its `last_heartbeat_at`), `merged:<work>:<pr>` (its session merged the lane, in the last three days, and has not said
   why), `overruled:<choice>` (the owner overruled it, below) and `queued:<key>:<added_at>`. A thing is open until the ledger (for a

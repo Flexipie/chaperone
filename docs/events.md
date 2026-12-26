@@ -323,7 +323,7 @@ The `--merged-since` cohort finds merges on the partial index `events_merged` (m
 
 `merge.approved` (#551) is the owner's yes to the merge of one PR at one commit, always by agent `owner`, session `cli`.
 `merge` reads it when the repo's orchestrator merges above its risk tier: only one with the PR's exact head counts, so a
-new commit needs its own. Keyed `approved:<lane_id>:<pr>:<head_sha>`, the PR lowercased, so the same one again replays. It
+new commit needs its own. Keyed `approved:<lane_id>:<pr>:<head_sha>`, the PR lowercased, so the same one again replays; after an overruled choice on the lane `:<event id>` of the `asked` that took it there follows, so that the owner can approve the commit again (#590). It
 changes no column but `head_event_id`, and is not a lane action in `work events`.
 
 ### Escapes
