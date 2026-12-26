@@ -230,8 +230,8 @@ new ledger with ten lanes on real open PRs of two repos.
 | the UI's merge dialog, `lane <id> --merge` | 2 | 2 | measured |
 | `check run diff`, branch pushed | 2 | 1 | measured |
 | `verify`, branch pushed | 6 to 8 | 1 | read in the code: the base's tip, and before also a `gh pr list` each time a step measures the diff |
-| `pr open` on a PR the lane holds | about 10 | 1, or 2 with a `[pr]` title rule | before: sampled on #615; now: read in the code |
-| `pr open` that creates the PR | about 10 | about 10 | sampled on #615 |
+| `pr open` on a PR the lane holds | 5 | 1 | before: 5 requests measured on #669, at a point each; now: read in the code. A `[pr]` title rule adds 1 to both |
+| `pr open` that creates the PR | 5 | 5 | 5 requests measured on #669, at a point each; the sample on #615 saw 10 calls |
 | `merge` by an orchestrator | 8 | 7 | read in the code, without what `gh pr merge` spends inside, which was not measured |
 | a claim, a ready handoff | 1 each | 1 each | read in the code |
 
@@ -244,13 +244,13 @@ ledger: 8 new PRs). `merge` is taken at 9 an hour, from the transcripts, and the
 | --- | ---: | ---: | ---: |
 | `queue run` and the UI, one sweep per 5 minutes between them | 12 | 120 | 24 |
 | `verify` (at 8 before) | 42 | 336 | 42 |
-| `pr open` (8 new PRs, 12 edits) | 20 | 200 | 92 |
+| `pr open` (8 new PRs, 12 edits) | 20 | 100 | 52 |
 | `merge` | 9 | 72 | 63 |
 | merge dialog | 9 | 18 | 18 |
 | `lanes --live` | 12 | 120 | 120 |
 | claims and ready handoffs | 16 | 16 | 16 |
 | `brief` | 26 | 0 | 0 |
-| **Total** | | **882** | **375** |
+| **Total** | | **782** | **335** |
 
 - So chaperone's own commands did not use up the 5,000 points alone. #623 found the test suite calling the real GitHub,
   now stopped, and the agents' own `gh` calls share the limit (above: about 22 an hour per lane).
