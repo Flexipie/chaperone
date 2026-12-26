@@ -48,6 +48,7 @@ pub struct Rerun {
     /// Each failed test's name is added as an argument of its own. The command it reruns must run
     /// every test whatever fails (`--no-fail-fast`): only the tests it named run again (#651).
     pub command: Vec<String>,
+    /// How a failed test's line reads: `*` is any text, `{name}` the name.
     pub failed: String,
 }
 
@@ -222,8 +223,11 @@ pub fn claude_tools(bin: &Path, dir: &Path, deadline: Instant) -> Result<ClaudeT
 #[derive(Debug, Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct PrRules {
+    /// A template: `{type}` is one of `types`, `{key}` the lane's tracker key, `{text}` the
+    /// lane's words, the rest literal.
     pub title: Option<String>,
     pub types: Vec<String>,
+    /// The body's first lines, `{key}` filled.
     pub head: Vec<String>,
     /// Set when the PR is first recorded.
     pub assignee: Option<String>,
