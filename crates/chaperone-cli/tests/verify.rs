@@ -6521,10 +6521,15 @@ fn add_files(l: &Lane, files: &[(&str, &[u8])]) {
 /// that makes a new test see lib.rs's `b`.
 fn claim(test: &str, old: &str, other: Value) -> Value {
     let sees = json!({"path": format!("tests/{test}"), "old": "true", "new": "grep -q b lib.rs"});
+    let mut edits = vec![json!({"path": "lib.rs", "old": old, "new": "z"})];
     let shows = if other.is_null() { sees } else { Value::Null };
+    if other.is_null() {
+        let second = if old == "a" { "b" } else { "a" };
+        edits.push(json!({"path": "lib.rs", "old": second, "new": "y"}));
+    }
     json!({"severity": "risk", "title": test, "body": "b", "path": format!("tests/{test}"),
         "line": 1, "kind": "test", "breaks": {"test": test, "other": other, "shows": shows,
-        "edits": [{"path": "lib.rs", "old": old, "new": "z"}]}})
+        "edits": edits}})
 }
 
 /// The result of each claim the newest review tried.
@@ -6549,8 +6554,9 @@ fn a_test_proven_to_prove_nothing_blocks_until_it_is_gone() {
     assert_eq!(out["stopped"]["check"], "review", "{out}");
     let shown = &out["stopped"]["findings"][0];
     assert_eq!(shown["severity"], "risk");
-    let said = "Proven: useless still passes with `b` made `z` in lib.rs, and fails there once it \
-                has `true` made `grep -q b lib.rs` in tests/useless. b";
+    let said = "Proven: useless still passes with `b` made `z` in lib.rs, and with `a` made `y` in \
+                lib.rs, and fails there once it has `true` made `grep -q b lib.rs` in \
+                tests/useless. b";
     assert_eq!(shown["body"], said);
     assert!(lane.prompts("# Review and merge")[0].contains("`sh run.sh <test>`"));
 
@@ -6614,8 +6620,9 @@ fn a_claim_the_run_does_not_prove_blocks_nothing() {
     assert!(findings.iter().all(|f| f["severity"] == "improvement"));
 }
 
+/// The sound test `sees_a` passes with the first edit, which it never claimed to see.
 #[test]
-fn a_no_that_rests_on_claims_no_run_proves_is_a_yes() {
+fn a_claim_that_shows_too_little_blocks_nothing_and_a_no_stands() {
     let with = |shows: Value| {
         let mut claim = claim("useless", "b", Value::Null);
         claim["breaks"]["shows"] = shows;
@@ -6623,28 +6630,21 @@ fn a_no_that_rests_on_claims_no_run_proves_is_a_yes() {
     };
     let shows = |path: &str, old: &str, new: &str| json!({"path": path, "old": old, "new": new});
     let found = json!([
+        claim("sees_a", "b", Value::Null),
         with(Value::Null),
         with(shows("tests/useless", "true", "grep -q a lib.rs")),
         with(shows("tests/useless", "true", "false")),
         with(shows("lib.rs", "a", "c")),
     ]);
-    for would_meet in [json!([]), json!(["it is slow"])] {
-        let mut runs = lean("no", found.clone(), would_meet.clone());
-        let mut said: Value = serde_json::from_str(runs[0]["stdout"].as_str().unwrap()).unwrap();
-        said["structured_output"]["would_meet"] = would_meet.clone();
-        runs[0]["stdout"] = json!(said.to_string());
-        let lane = with_tests(runs, RERUN, &[USELESS]);
-        let out = lane.verify();
-        let results: Vec<_> = proofs(&lane).into_iter().map(|(_, r)| r).collect();
-        assert_eq!(results, ["not_proven"; 4]);
-        let stands = would_meet != json!([]);
-        let stopped = if stands {
-            json!("verdict")
-        } else {
-            Value::Null
-        };
-        assert_eq!(out["stopped"]["check"], stopped, "{out}");
-    }
+    let sees_a: (&str, &[u8]) = ("tests/sees_a", b"true && grep -q a lib.rs\n");
+    let lane = with_tests(lean("no", found, json!([])), RERUN, &[USELESS, sees_a]);
+    let out = lane.verify();
+    let results: Vec<_> = proofs(&lane).into_iter().map(|(_, r)| r).collect();
+    let note = "not_proven";
+    assert_eq!(results, ["wrong", note, note, note, note]);
+    assert_eq!(out["stopped"]["check"], "verdict", "{out}");
+    let prompt = &lane.prompts("# Review and merge")[0];
+    assert!(prompt.contains("Decide as if these findings were not there"));
 }
 
 #[test]

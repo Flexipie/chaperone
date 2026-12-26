@@ -209,19 +209,20 @@ fn claims(facts: &Facts) -> String {
          Raise each as a finding of its own on the test's path and line, a `risk` of kind \
          `test`, with `breaks`:\n\n\
          - `test`: its name as the runner prints it; the harness runs `{command} <test>`.\n\
-         - `edits`: one small edit to code that is not a test (`path`, `old`, `new`), after which \
-         the behaviour the test names is broken and the code still builds. `old` is copied \
-         exactly and is in the file once.\n\
+         - `edits`: two or three small edits to code that is not a test (`path`, `old`, `new`), \
+         each to another part of what the test runs, after which the code still builds and gives a \
+         wrong result for the test's own input. The first breaks the behaviour the test names; one \
+         is the edit most likely to fail the test. `old` is copied exactly and is in the file once.\n\
          - `other`: null; or, for a test that shows nothing another one does not, the other's \
-         name. Then give two or three edits, each to another part of what the test reaches, the \
-         one most likely to fail this test and not the other among them.\n\
+         name. Then one is the edit most likely to fail this test and not the other.\n\
          - `shows`: for a test the change adds, with `other` null, one small change to its own \
-         code (`path`, `old`, `new`) after which it passes, and fails once the edit is made too: \
+         code (`path`, `old`, `new`) after which it passes, and fails once the first edit is made too: \
          it shows that the edit breaks something the test could see. Else null.\n\n\
          The harness makes each edit in a checkout of its own and runs those tests alone. A test \
-         that still passes where `shows` has it fail, or a pair that fails together on every edit, blocks as a `risk`. A \
+         that still passes on every edit, where `shows` has it fail, or a pair that fails together on every edit, blocks as a `risk`. A \
          test that fails by itself drops your finding. Anything else leaves it a note. The first {CLAIMS} are \
-         tried. `breaks` is null on every other finding.\n"
+         tried. `breaks` is null on every other finding. \
+         Decide as if these findings were not there: none is a reason for a `no`.\n"
     )
 }
 

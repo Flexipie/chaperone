@@ -452,8 +452,7 @@ fn prefix_why(said: &mut Value, prefix: &str) {
 
 /// Each blocking finding of review `id` on lane `work` as `"<title>"
 /// <status>` (a waiver with its kind), when there is one and each is
-/// waived (not `accepted`), refuted or fixed; else none. A claim on a test that the harness did
-/// not prove is settled too, unless the review names something a user would meet.
+/// waived (not `accepted`), refuted or fixed; else none.
 fn settled(ledger: &Ledger, work: i64, id: i64) -> Result<Option<Vec<String>>, LedgerError> {
     let sql = format!(
         "SELECT title, status, (SELECT json_extract(payload_json, '$.waiver.kind') FROM events
@@ -480,18 +479,6 @@ fn settled(ledger: &Ledger, work: i64, id: i64) -> Result<Option<Vec<String>>, L
             _ => return Ok(None),
         };
         settled.push(item);
-    }
-    let sql = "SELECT c.value->>'what', c.value->>'result'
-                 FROM events e, json_each(e.payload_json, '$.test_proofs.claims') c
-                WHERE e.id = ?1 AND c.value->>'result' != 'proven'
-                  AND coalesce(json_array_length(e.payload_json, '$.verdict.would_meet'), 0) = 0";
-    let mut stmt = ledger.conn().prepare(sql)?;
-    for row in stmt.query_map([id], |r| Ok((r.get(0)?, r.get(1)?)))? {
-        let (test, result): (String, String) = row?;
-        settled.push(format!(
-            "the claim on {test:?} {}",
-            result.replace('_', " ")
-        ));
     }
     Ok((!settled.is_empty()).then_some(settled))
 }

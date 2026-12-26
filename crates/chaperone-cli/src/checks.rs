@@ -2887,9 +2887,8 @@ impl Prover<'_> {
     fn one(&self, bench: &mut Bench, c: &Breaks) -> Result<Proof, CliError> {
         let test = &c.test;
         let names: Vec<&str> = [&**test].into_iter().chain(c.other.as_deref()).collect();
-        let edits = match (&c.other, &c.edits[..]) {
-            (None, [first, ..]) => std::slice::from_ref(first),
-            (Some(other), [a, b, ..]) if a != b && other != test => {
+        let edits = match &c.edits[..] {
+            [a, b, ..] if a != b && c.other.as_ref() != Some(test) => {
                 &c.edits[..c.edits.len().min(3)]
             }
             _ => return Ok(Proof::Unproven("the claim has too few edits to try".into())),
