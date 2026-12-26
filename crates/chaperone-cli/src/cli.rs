@@ -1044,7 +1044,7 @@ pub enum SpecCmd {
     /// --key without a spec finds the spec that has the slice. A key with no
     /// spec is no error: `found` is false
     Get {
-        /// The spec id or its parent key (any case); a slice's key is read as --key
+        /// The spec id, its parent key or a slice's key (any case)
         #[arg(required_unless_present = "key")]
         spec: Option<String>,
         /// An older version (default: the newest)
