@@ -446,6 +446,22 @@ fn the_page_says_why_the_work_exists_and_who_said_so() {
         assert_eq!(only.mark, Mark::Unchecked);
         assert!(only.text.starts_with("not known: nobody recorded it"));
     }
+    for (body, want) in [
+        (
+            "Text with `<!--` is cut. It must\nstay.\n\nMore.",
+            "Text with `<!--` is cut. It must stay.",
+        ),
+        (
+            "```\n<!-- shown\n```\nis lost.",
+            "``` <!-- shown ``` is lost.",
+        ),
+        (
+            "<!-- a --> <!-- b\n\ndone when: c --> Drafts get lost.",
+            "Drafts get lost.",
+        ),
+    ] {
+        assert_eq!(rows(&issue(body), WHY)[0].text, want);
+    }
     let long = &rows(&issue(&"é ".repeat(600)), WHY)[0].text.clone();
     assert!(
         long.chars().count() <= 500 && long.ends_with(" ..."),

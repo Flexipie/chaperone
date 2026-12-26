@@ -102,12 +102,7 @@ fn link(item: &WorkItem) -> Option<String> {
 }
 
 fn first_words(body: &str) -> Option<String> {
-    let mut body = body.to_string();
-    while let Some(start) = body.find("<!--") {
-        let end = body[start..].find("-->").map(|len| start + len + 3);
-        body.replace_range(start..end.unwrap_or(body.len()), "");
-    }
-    let done_when = |line: &&str| {
+    let done_when = |line: &str| {
         let line = line.trim_start_matches(|c: char| !c.is_alphanumeric());
         line.to_lowercase()
             .replace('-', " ")
@@ -122,8 +117,21 @@ fn first_words(body: &str) -> Option<String> {
         n.is_some_and(|rest| rest.starts_with(" of "))
     };
     let mut paragraphs = vec![String::new()];
-    for line in body.lines().take_while(|l| !done_when(l)) {
-        let line = line.trim();
+    let (mut comment, mut code) = (false, false);
+    for line in body.lines() {
+        let mut line = line.trim();
+        while comment || !code && line.starts_with("<!--") {
+            let end = line.split_once("-->");
+            comment = end.is_none();
+            line = end.map_or("", |(_, rest)| rest.trim());
+            if comment {
+                break;
+            }
+        }
+        if done_when(line) {
+            break;
+        }
+        code ^= line.starts_with("```") || line.starts_with("~~~");
         if line.is_empty() || heading(line) {
             paragraphs.push(String::new());
         } else if let Some(last) = paragraphs.last_mut() {
