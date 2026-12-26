@@ -4,12 +4,14 @@
 
 use std::ffi::OsStr;
 use std::io::{Read, Write};
-use std::os::unix::process::CommandExt;
+use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Receiver;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
+
+use crate::github::{self, Api};
 
 /// How long an agent has to stop its tools before its group is killed.
 pub(crate) const GRACE: Duration = Duration::from_secs(2);
@@ -169,6 +171,35 @@ enum Keep {
 }
 
 fn start(
+    cmd: &mut Command,
+    input: Option<&[u8]>,
+    group: bool,
+    deadline: &dyn Fn() -> Instant,
+    keep: Keep,
+    watch: Option<Watch>,
+) -> Result<Done, Failed> {
+    let Some(api) = Api::of(cmd) else {
+        return start_any(cmd, input, group, deadline, keep, watch);
+    };
+    if let Some(why) = github::waits(api) {
+        return Ok(Done {
+            status: ExitStatus::from_raw(1 << 8),
+            out: Vec::new(),
+            cut: false,
+            err: why.into_bytes(),
+            timed_out: false,
+        });
+    }
+    let mut done = start_any(cmd, input, group, deadline, keep, watch)?;
+    if done.status.success() {
+        github::answered(api);
+    } else if github::is_limit(&String::from_utf8_lossy(&done.err)) {
+        done.err = github::refused(api).into_bytes();
+    }
+    Ok(done)
+}
+
+fn start_any(
     cmd: &mut Command,
     input: Option<&[u8]>,
     group: bool,

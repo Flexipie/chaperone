@@ -8,6 +8,7 @@ use std::process::Command;
 use std::time::{Duration, Instant};
 
 use chaperone_core::child::{self, Failed};
+use chaperone_core::github::{self, Api};
 use chaperone_core::ledger::{Actor, Ledger, Refusal, lock_queue};
 use chaperone_core::merge::agents;
 use chaperone_core::pipeline::sha_prefix_eq;
@@ -119,6 +120,7 @@ impl Others {
                 .collect(),
             unread: unread.into_values().filter_map(Result::err).collect(),
             issues: self.issues.clone(),
+            github: github::waits(Api::Graphql),
         }
     }
 
@@ -650,6 +652,14 @@ fn start_all(
                 break Some(why);
             }
         };
+        if let Spawned::Failed(why) = &spawned
+            && github::is_limit(why)
+            && ledger.queue()?.items.iter().any(|i| i.key == item.key)
+        {
+            let why = github::refused(Api::Graphql);
+            unchecked.insert(format!("{} not started: {why}", item.key));
+            continue;
+        }
         let row = match ledger.queue_start(actor, item, spawned)? {
             Ok(row) => row,
             Err(refused) => {

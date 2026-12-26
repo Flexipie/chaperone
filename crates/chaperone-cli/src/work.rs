@@ -10,6 +10,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use chaperone_core::checks::{MergedInput, Recorded, never_held};
 use chaperone_core::child;
 use chaperone_core::cursor::{MAX_LIMIT, Page};
+use chaperone_core::github::{self, Api, is_limit};
 use chaperone_core::ledger::{Actor, Ledger, Refusal, take_sweep};
 use chaperone_core::work::{
     BRIEF_ITEMS, ClaimInput, CreateInput, HandoffInput, UpdateInput, Words, WorkFilter, WorkItem,
@@ -660,6 +661,7 @@ pub fn sweep_merged(
         }
     }
     let pulls = lanes::pulls(&asked, PULL_FIELDS);
+    let mut waits = None;
     let (mut recorded, mut open, mut closed, mut skipped, mut errors) =
         (vec![], vec![], vec![], vec![], vec![]);
     for item in lanes {
@@ -692,13 +694,16 @@ pub fn sweep_merged(
                 closed.push(entry);
             }
             Seen::Skipped(why) => skipped.push(json!({"work_id": id, "pr": pr, "why": why})),
+            Seen::Failed(error) if is_limit(&error) => {
+                waits = github::waits(Api::Graphql).or(Some(error));
+            }
             Seen::Failed(error) => errors.push(json!({"work_id": id, "pr": pr, "error": error})),
         }
     }
     cleanup::write_beside(db, ".closed", &json!(shut))?;
     Ok(
         json!({"recorded": recorded, "open": open, "closed": closed, "skipped": skipped,
-        "errors": errors, "updates": update::run(ledger, db, actor)?,
+        "errors": errors, "waits": waits, "updates": update::run(ledger, db, actor)?,
         "cleanup": cleanup::run(ledger, db)?}),
     )
 }

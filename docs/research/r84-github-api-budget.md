@@ -257,3 +257,10 @@ ledger: 8 new PRs). `merge` is taken at 9 an hour, from the transcripts, and the
 - `brief` failed on the limit in #615, but the command makes no request. What failed there was not reproduced.
 - A second machine sweeps for its own ledger, so it adds a sweep row of its own.
 - The overlap query of a merge (100 PRs by 100 files) costs 1 point, so it is unchanged.
+
+## Refused with points left, 2026-12-26 (#624)
+
+`gh issue create` and `spawn`'s `gh issue view` failed with "GraphQL: API rate limit already exceeded for user ID ...", and
+within a minute `gh api rate_limit` said 4,807 of 5,000 GraphQL points were left. It was not reproduced. The same was seen on
+2026-11-06 (above), where a secondary limit was the likely cause; that `rate_limit` read just after a reset is possible too.
+So chaperone trusts the reset only when `rate_limit` says none are left, and otherwise waits 2 minutes, then longer each time.
