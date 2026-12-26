@@ -23,9 +23,5 @@ Options:
           One line, at most 500 characters; required for answered (the answer; a lane closes its own `ask` with the words its owner typed in its chat since). Redacted at write
       --idempotency-key <IDEMPOTENCY_KEY>
           
-      --agent <AGENT>
-          Your agent name, [a-z0-9._-]{1,40} (default: $DAISY_AGENT)
-      --session <SESSION>
-          Your session id, [A-Za-z0-9._:-]{1,120} (default: $DAISY_SESSION)
   -h, --help
           Print help

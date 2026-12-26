@@ -1,4 +1,4 @@
-//! `usage report` and `usage get` against transcripts built in a temp dir:
+//! `usage report` against transcripts built in a temp dir:
 //! one event per final message, a rerun writes nothing, sums keep R11's
 //! null rule, and a subagent's description is redacted at write.
 
@@ -481,78 +481,6 @@ fn a_harness_session_is_one_row() {
         ),
         (&json!(2), &json!(14), &json!(169))
     );
-}
-
-/// An agy run's result is one `side` row: written once, replayed after,
-/// its counts and conversation id kept and its response dropped.
-#[test]
-fn agy_run_is_recorded_once() {
-    let (_dir, path, ledger) = common::ledger();
-    let id = lane(&ledger, None);
-    let out = json!({"conversation_id": "c1", "status": "SUCCESS", "response": "secret prose",
-        "num_turns": 1, "usage": {"input_tokens": 100, "output_tokens": 20,
-        "thinking_tokens": 15, "cache_read_tokens": 1000, "total_tokens": 120}});
-    let record = || {
-        let got = ledger.usage_record(&actor("1"), id, "agy", "helium", &out);
-        got.unwrap().unwrap()["written"].clone()
-    };
-    assert_eq!([record(), record()], [json!(true), json!(false)]);
-    let db = read_only(&path);
-    assert_eq!(count(&db, USAGE), 1);
-    let text: String = db
-        .query_row(
-            "SELECT payload_json FROM events WHERE kind = 'usage.reported'",
-            [],
-            |r| r.get(0),
-        )
-        .unwrap();
-    assert!(!text.contains("secret prose"), "{text}");
-    let payload: Value = serde_json::from_str(&text).unwrap();
-    let want = json!({"source": "side", "origin": "record", "cli": "agy", "model": "helium",
-        "session_id": "c1", "message_id": "agy:c1", "raw": out["usage"],
-        "uncached_input": 100, "cache_read": 1000, "cache_write": null, "output": 20,
-        "reasoning": 15, "input_includes_cache": false, "output_includes_reasoning": true,
-        "input_total": 1100, "output_total": 20});
-    assert_eq!(payload, want);
-    let got = ledger.usage_get(id).unwrap().unwrap();
-    assert_eq!(got["totals"]["side"]["input_total"], 1100);
-    assert_eq!(got["sources"][0]["cli"], "agy");
-}
-
-/// An unknown lane, no conversation id, no usage object, or a usage value
-/// that is not a count is refused and writes nothing.
-#[test]
-fn agy_record_refusals_write_nothing() {
-    let (_dir, path, ledger) = common::ledger();
-    let id = lane(&ledger, None);
-    let usage = json!({"input_tokens": 1});
-    let cases = [
-        (id + 1, json!({"conversation_id": "c", "usage": usage})),
-        (id, json!({"usage": usage})),
-        (id, json!({"conversation_id": "", "usage": usage})),
-        (id, json!({"conversation_id": "c"})),
-        (
-            id,
-            json!({"conversation_id": "c", "usage": {"note": "text"}}),
-        ),
-        (
-            id,
-            json!({"conversation_id": "c", "usage": {"input_tokens": -1}}),
-        ),
-    ];
-    for (work, out) in cases {
-        let got = ledger
-            .usage_record(&actor("1"), work, "agy", "m", &out)
-            .unwrap();
-        assert!(
-            matches!(
-                got,
-                Err(Refusal::NotFound { .. } | Refusal::InvalidInput(_))
-            ),
-            "{out}: {got:?}"
-        );
-    }
-    assert_eq!(count(&read_only(&path), USAGE), 0);
 }
 
 #[test]

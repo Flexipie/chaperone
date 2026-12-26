@@ -5,16 +5,14 @@ Usage: chaperone check record [OPTIONS] --work <WORK> --check <CHECK> --head <HE
 Options:
       --db <DB>              Path to the ledger (defaults to chaperone/ledger.db in the user data dir)
       --work <WORK>          
-      --check <CHECK>        [possible values: plan_check, quality_gate, merge_verdict, smoke, kept_tests, review_round, size_waiver, rounds_waiver, attempts_waiver, recheck_waiver, threads_waiver]
+      --check <CHECK>        [possible values: plan_check, merge_verdict, smoke]
       --format <FORMAT>      Output format: json is one {ok, data, meta} object; jsonl is one item per line followed by a trailer that is the only line with an `ok` key [default: json] [possible values: json, jsonl]
       --head <HEAD>          The commit checked, 7 to 40 lowercase hex digits
       --outcome <OUTCOME>    [possible values: ran, skipped]
       --reason <REASON>      Why it was skipped; required with skipped, from the check's list
       --decision <DECISION>  merge_verdict only, required there [possible values: yes, no]
-      --findings <FINDINGS>  Findings raised; plan_check and quality_gate that ran only, required there
+      --findings <FINDINGS>  Findings raised; a plan_check that ran only, required there
       --evidence <EVIDENCE>  smoke only: a text file the smoke wrote or showed, inside the lane's worktree (a relative path is read from its root), not under .git or .chaperone, at most 1 MiB; repeat for up to 12
       --run <RUN>            smoke that ran only: a script, by the --evidence file rules, that the CLI runs with bash in the worktree's root; the claim keeps the script, its output and exit code as its evidence file. Required for a smoke that ran on a claimed lane
       --note <NOTE>          A smoke skipped for small_change only, required there: why the last passing smoke still shows the change, one line of at most 500 characters
-      --agent <AGENT>        Your agent name, [a-z0-9._-]{1,40} (default: $DAISY_AGENT)
-      --session <SESSION>    Your session id, [A-Za-z0-9._:-]{1,120} (default: $DAISY_SESSION)
   -h, --help                 Print help

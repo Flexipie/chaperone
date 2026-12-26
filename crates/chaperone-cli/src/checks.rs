@@ -48,8 +48,8 @@ use clap::ValueEnum;
 use serde_json::{Map, Value, json};
 
 use crate::cli::{
-    AttentionCmd, CheckCmd, EscapeCmd, FindingCmd, JobsCmd, LabelArgs, OverturnKind, ReviewsCmd,
-    RunKind, UsageCmd, WaiveKind,
+    AttentionCmd, CheckCmd, EscapeCmd, FindingCmd, LabelArgs, OverturnKind, ReviewsCmd, RunKind,
+    UsageCmd, WaiveKind,
 };
 use crate::merge::risk;
 use crate::output::{CliError, ErrorBody, Meta, Outcome};
@@ -3526,13 +3526,6 @@ pub fn reviews(ledger: &Ledger, cmd: ReviewsCmd) -> Result<Outcome, CliError> {
             let why = none.unwrap_or_default();
             one(ledger.review_none(&actor.resolve(), work, &head, &why)??)
         }
-        ReviewsCmd::Get { job, .. } => one(ledger.review_get(job)??),
-    }
-}
-
-pub fn jobs(ledger: &Ledger, cmd: JobsCmd) -> Result<Outcome, CliError> {
-    match cmd {
-        JobsCmd::Get { id } => one(ledger.job_get(id)??),
     }
 }
 
@@ -3739,22 +3732,6 @@ pub fn usage(ledger: &Ledger, cmd: UsageCmd) -> Result<Outcome, CliError> {
             };
             one(ledger.usage_report(&actor.resolve(), work, &roots)??)
         }
-        UsageCmd::Record {
-            work,
-            cli,
-            model,
-            file,
-            actor,
-        } => {
-            let out = std::fs::read(&file)
-                .map_err(|e| format!("could not read {}: {e}", file.display()))
-                .and_then(|b| {
-                    serde_json::from_slice(&b).map_err(|e| format!("{}: {e}", file.display()))
-                })
-                .map_err(Refusal::InvalidInput)?;
-            one(ledger.usage_record(&actor.resolve(), work, &cli, &model, &out)??)
-        }
-        UsageCmd::Get { id } => one(ledger.usage_get(id)??),
     }
 }
 

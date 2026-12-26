@@ -1,18 +1,39 @@
+Answer a question and prompt its lane
+
 Answer a question once (another answer is a conflict that shows the first; the same one again prompts a lane that has not read it), then prompt the lane through herdr when its agent is idle; else the lane's next session-start or stop hook hands it over. For the owner (the default with no agent and session set) or an orchestrator
 
 Usage: chaperone answer [OPTIONS] <ID> <TEXT>
 
 Arguments:
-  <ID>    The question's id, as `inbox` shows it: `<machine>:<id>` for one on another machine, whose ledger takes the answer
-  <TEXT>  One line, at most 500 characters. Redacted at write
+  <ID>
+          The question's id, as `inbox` shows it: `<machine>:<id>` for one on another machine, whose ledger takes the answer
+
+  <TEXT>
+          One line, at most 500 characters. Redacted at write
 
 Options:
-      --by <BY>            Whose answer it is (default: the agent's own). An orchestrator passes on the owner's with --said [possible values: orchestrator, owner]
-      --db <DB>            Path to the ledger (defaults to chaperone/ledger.db in the user data dir)
-      --format <FORMAT>    Output format: json is one {ok, data, meta} object; jsonl is one item per line followed by a trailer that is the only line with an `ok` key [default: json] [possible values: json, jsonl]
-      --why <REASON>       An orchestrator's: this is a choice made for the owner, for this reason. `brief` and `inbox` list it, and `overrule` changes it
-      --agent <AGENT>      Your agent name, [a-z0-9._-]{1,40} (default: $DAISY_AGENT)
-      --session <SESSION>  Your session id, [A-Za-z0-9._:-]{1,120} (default: $DAISY_SESSION)
-      --said <WORDS>       The owner's words, as they typed them in this agent session's chat: the command then runs as the owner
-      --asked <QUESTION>   In place of --said, the id of the question this session asked with this command (`ask ... -- <command>`) and the owner answered with a yes
-  -h, --help               Print help
+      --by <BY>
+          Whose answer it is (default: the agent's own). An orchestrator passes on the owner's with --said
+          
+          [possible values: orchestrator, owner]
+
+      --db <DB>
+          Path to the ledger (defaults to chaperone/ledger.db in the user data dir)
+
+      --format <FORMAT>
+          Output format: json is one {ok, data, meta} object; jsonl is one item per line followed by a trailer that is the only line with an `ok` key
+          
+          [default: json]
+          [possible values: json, jsonl]
+
+      --why <REASON>
+          An orchestrator's: this is a choice made for the owner, for this reason. `brief` and `inbox` list it, and `overrule` changes it
+
+      --said <WORDS>
+          The owner's words, as they typed them in this agent session's chat: the command then runs as the owner
+
+      --asked <QUESTION>
+          In place of --said, the id of the question this session asked with this command (`ask ... -- <command>`) and the owner answered with a yes
+
+  -h, --help
+          Print help (see a summary with '-h')

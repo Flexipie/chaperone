@@ -1,10 +1,24 @@
+What needs you, across repos and machines
+
 What needs you, across repos, one line each: open questions, answers their lane has not read yet, lanes ready to merge, lanes blocked or stopped, what `queue run` does not start until you act and orchestrators nothing wakes, then the newest choices orchestrators made for you (`overrule`) and a line per repo: whether it is looked after. From this machine's ledger and that of each other machine in machines.toml, over ssh: its rows as last read, with their age, while a new reading for the next call is taken in the background. Read-only
 
 Usage: chaperone inbox [OPTIONS]
 
 Options:
-      --db <DB>          Path to the ledger (defaults to chaperone/ledger.db in the user data dir)
-      --json             The rows as the usual envelope, not lines
-      --format <FORMAT>  Output format: json is one {ok, data, meta} object; jsonl is one item per line followed by a trailer that is the only line with an `ok` key [default: json] [possible values: json, jsonl]
-      --live             Wait for a new reading of the other machines, 20 s at most
-  -h, --help             Print help
+      --db <DB>
+          Path to the ledger (defaults to chaperone/ledger.db in the user data dir)
+
+      --json
+          The rows as the usual envelope, not lines
+
+      --format <FORMAT>
+          Output format: json is one {ok, data, meta} object; jsonl is one item per line followed by a trailer that is the only line with an `ok` key
+          
+          [default: json]
+          [possible values: json, jsonl]
+
+      --live
+          Wait for a new reading of the other machines, 20 s at most
+
+  -h, --help
+          Print help (see a summary with '-h')

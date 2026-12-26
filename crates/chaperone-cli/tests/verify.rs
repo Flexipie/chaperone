@@ -2156,7 +2156,7 @@ fn a_lean6_lane_gets_one_more_recheck_and_then_a_granted_one() {
     let record =
         format!("check record --work 1 --check recheck_waiver --head {fourth} --outcome ran");
     let record: Vec<_> = record.split(' ').collect();
-    assert_eq!(lane.run("orchestrator", &record).0, 1, "only `check waive`");
+    assert_eq!(lane.run("orchestrator", &record).0, 2, "only `check waive`");
     assert_eq!(grant("orchestrator").0, 0);
     let again = grant("owner");
     assert!(again.1.contains("used 3 of its 4 rechecks"), "{again:?}");
@@ -2430,7 +2430,7 @@ fn a_review_runs_on_an_account_no_lane_is_building_on() {
                 if case == "work back" {
                     assert_eq!(lane.run("third", &["work", "create", "--title", "v"]).0, 0);
                     claim("third", "3", "work");
-                    assert_eq!(lane.run("third", &["work", "release", "3"]).0, 0);
+                    common::let_go(&lane.db, "third", "3");
                 }
             }
             _ => {}
