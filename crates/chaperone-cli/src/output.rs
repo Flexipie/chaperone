@@ -212,8 +212,8 @@ const HINTS: &[(&str, &str)] = &[
     (
         "findings.open_blocking",
         "fix each finding `chaperone finding list --work {work}` shows with `blocks` true and \
-         commit, then `chaperone verify --work {work}`; one the lane cannot fix \
-         stays open for the owner, and a risk on lean7 waits for a recheck's ruling or a decision",
+         commit, then `chaperone verify --work {work}`, which says what becomes of one the lane \
+         cannot fix",
     ),
     (
         "findings.open_risks",
