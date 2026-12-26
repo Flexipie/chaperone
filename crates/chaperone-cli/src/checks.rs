@@ -3507,7 +3507,7 @@ fn diff_of(
 /// A review's tests remake the other checkout while an extra reviewer still reads.
 const BESIDE: &str = "-review";
 
-/// One checkout per `name`, which the lane's run lock keeps to one run.
+/// Only the lane's run lock keeps one run to each checkout.
 fn lane_checkout(
     db: &Path,
     wt: &Path,

@@ -2193,8 +2193,7 @@ pub(crate) fn quiet() -> String {
 /// then one `finding.updated` per finding ruled fixed.
 /// Keyed with [`RECHECKED_FROM`], the one [`recheck`] session instead, on
 /// the findings a fix can settle of that review and of its rechecks, with
-/// no `round`. `meanwhile` runs while an extra reviewer may still read, once
-/// the main review does not hold the lane.
+/// no `round`.
 #[allow(clippy::too_many_arguments)]
 pub fn record(
     ledger: &Ledger,
