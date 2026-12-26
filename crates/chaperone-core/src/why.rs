@@ -102,6 +102,11 @@ fn link(item: &WorkItem) -> Option<String> {
 }
 
 fn first_words(body: &str) -> Option<String> {
+    let mut body = body.to_string();
+    while let Some(start) = body.find("<!--") {
+        let end = body[start..].find("-->").map(|len| start + len + 3);
+        body.replace_range(start..end.unwrap_or(body.len()), "");
+    }
     let done_when = |line: &&str| {
         let line = line.trim_start_matches(|c: char| !c.is_alphanumeric());
         line.to_lowercase()
@@ -130,7 +135,7 @@ fn first_words(body: &str) -> Option<String> {
         }
     }
     let mut said = paragraphs.into_iter();
-    let text = said.find(|p| !p.is_empty() && !p.starts_with("<!--") && !part(p))?;
+    let text = said.find(|p| !p.is_empty() && !part(p))?;
     Some(match cuts(&text, NOTE_CHARS) {
         true => cut(&text, NOTE_CHARS - 4) + " ...",
         false => text,

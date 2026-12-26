@@ -435,6 +435,8 @@ fn the_page_says_why_the_work_exists_and_who_said_so() {
         "Part 1 of 2 of o/r#1\n\n**Done when:** x\n\nlater",
         "Part 1 of 2 of o/r#1\n\nDone-when: x",
         "## Done-when\n\n- x",
+        "<!-- a template\n\nsay why -->\n\ndone when: x",
+        "<!-- never closed\n\nsay why",
         "done when: x",
     ] {
         let page = issue(nothing);
