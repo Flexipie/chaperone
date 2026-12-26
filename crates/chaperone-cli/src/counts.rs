@@ -1,0 +1,230 @@
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use chaperone_core::ledger::{LedgerError, Refusal};
+use clap::CommandFactory;
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+
+use crate::cleanup::beside;
+use crate::cli::Cli;
+use crate::machines::replace;
+use crate::output::{CliError, ErrorBody};
+
+const SLOW: Duration = Duration::from_secs(1);
+const MAX_FAILED_ROWS: usize = 300;
+const MAX_WORDS: usize = 12;
+const MAX_WORD_CHARS: usize = 24;
+
+#[derive(Default, Serialize, Deserialize)]
+struct Day {
+    failed: Vec<Failed>,
+    slow: Vec<Slow>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct Failed {
+    hour: u8,
+    command: String,
+    code: String,
+    reason: String,
+    count: u64,
+}
+
+#[derive(Serialize, Deserialize)]
+struct Slow {
+    hour: u8,
+    command: String,
+    count: u64,
+    longest_ms: u64,
+    total_ms: u64,
+}
+
+/// Counts a command that failed or was slow. It takes no lock and opens no
+/// ledger, and what goes wrong here is dropped.
+pub fn record(error: Option<&CliError>, took: Duration) {
+    if error.is_some() || took >= SLOW {
+        let _ = add(error, took);
+    }
+}
+
+fn add(error: Option<&CliError>, took: Duration) -> Option<()> {
+    let (command, db) = called()?;
+    if !db.is_file() {
+        return None;
+    }
+    let slow = took >= SLOW && !command.is_empty();
+    if error.is_none() && !slow {
+        return None;
+    }
+    let sql = "SELECT strftime('%Y-%m-%d', 'now'), strftime('%H', 'now') + 0,
+        strftime('%Y-%m-%d', 'now', '-29 days')";
+    let clock = rusqlite::Connection::open_in_memory().ok()?;
+    let (today, hour, oldest): (String, u8, String) = clock
+        .query_row(sql, [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+        .ok()?;
+
+    let dir = beside(&db, ".counts");
+    let file = dir.join(format!("{today}.json"));
+    let mut day = match std::fs::read(&file) {
+        Ok(text) => serde_json::from_slice(&text).unwrap_or_default(),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            let _ = std::fs::create_dir(&dir);
+            remove_before(&dir, &oldest);
+            Day::default()
+        }
+        Err(_) => return None,
+    };
+    if let Some(error) = error {
+        let code = ErrorBody::from_cli(error).code;
+        day.fail(hour, &command, code, reason(error, &command));
+    }
+    if slow {
+        day.slow(hour, &command, took.as_millis() as u64);
+    }
+    replace(&file, &json!(day)).ok()
+}
+
+fn called() -> Option<(String, PathBuf)> {
+    let parsed = Cli::command().ignore_errors(true).try_get_matches().ok()?;
+    let mut names = Vec::new();
+    let mut at = &parsed;
+    while let Some((name, sub)) = at.subcommand() {
+        names.push(name);
+        at = sub;
+    }
+    let db = parsed.get_one::<PathBuf>("db").cloned();
+    Some((names.join(" "), db.or_else(|| crate::default_db().ok())?))
+}
+
+fn remove_before(dir: &Path, oldest: &str) {
+    for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        if entry.file_name().to_string_lossy().as_ref() < oldest {
+            let _ = std::fs::remove_file(entry.path());
+        }
+    }
+}
+
+impl Day {
+    fn fail(&mut self, hour: u8, command: &str, code: &str, mut reason: String) {
+        let same = |f: &Failed, reason: &str| {
+            f.hour == hour && f.command == command && f.code == code && f.reason == reason
+        };
+        if self.failed.len() >= MAX_FAILED_ROWS && !self.failed.iter().any(|f| same(f, &reason)) {
+            reason = "other".into();
+        }
+        match self.failed.iter_mut().find(|f| same(f, &reason)) {
+            Some(row) => row.count += 1,
+            None => self.failed.push(Failed {
+                hour,
+                command: command.into(),
+                code: code.into(),
+                reason,
+                count: 1,
+            }),
+        }
+    }
+
+    fn slow(&mut self, hour: u8, command: &str, ms: u64) {
+        let same = |s: &&mut Slow| s.hour == hour && s.command == command;
+        match self.slow.iter_mut().find(same) {
+            Some(row) => {
+                row.count += 1;
+                row.longest_ms = row.longest_ms.max(ms);
+                row.total_ms += ms;
+            }
+            None => self.slow.push(Slow {
+                hour,
+                command: command.into(),
+                count: 1,
+                longest_ms: ms,
+                total_ms: ms,
+            }),
+        }
+    }
+}
+
+fn reason(error: &CliError, command: &str) -> String {
+    match error {
+        CliError::Usage { kind, .. } => kind.clone(),
+        CliError::ReadOnly(_) => "read-only".into(),
+        CliError::Drift(_) => "findings".into(),
+        CliError::Refused(refusal) => match refusal {
+            Refusal::GateDenied { gate, .. } => format!("gate {gate}"),
+            Refusal::NotFound { entity, .. } | Refusal::NotFoundRef { entity, .. } => {
+                format!("{entity} not found")
+            }
+            Refusal::LeaseHeld { .. } => "lease held".into(),
+            Refusal::PipelineUnknown { .. } => "pipeline unknown".into(),
+            Refusal::InvalidInput(message) | Refusal::Conflict { message, .. } => {
+                fixed_words(message, &typed_values(command))
+            }
+        },
+        CliError::Ledger(error) => match error {
+            LedgerError::Missing(_) => "no ledger".into(),
+            LedgerError::NotALedger(_) => "not a ledger".into(),
+            LedgerError::SchemaMismatch { found, supported } if found > supported => {
+                "newer ledger".into()
+            }
+            LedgerError::SchemaMismatch { .. } => "older ledger".into(),
+            LedgerError::Sqlite(e) => match e.sqlite_error_code() {
+                Some(code) => format!("sqlite {code:?}"),
+                None => "sqlite".into(),
+            },
+            LedgerError::Io(e) => format!("io {:?}", e.kind()),
+        },
+        CliError::Internal(message) | CliError::Passed(ErrorBody { message, .. }) => {
+            fixed_words(message, &typed_values(command))
+        }
+    }
+}
+
+fn typed_values(command: &str) -> Vec<String> {
+    let value = |arg: String| match arg.split_once('=') {
+        Some((option, value)) if option.starts_with('-') => Some(value.to_string()),
+        _ if arg.starts_with('-') && !arg.contains(char::is_whitespace) => None,
+        _ => Some(arg),
+    };
+    std::env::args_os()
+        .skip(1)
+        .filter_map(|arg| value(arg.to_string_lossy().trim().to_string()))
+        .filter(|arg| !arg.is_empty() && !command.split(' ').any(|name| name == arg))
+        .collect()
+}
+
+fn fixed_words(message: &str, typed: &[String]) -> String {
+    let mut text = message.to_string();
+    for value in typed.iter().filter(|v| v.contains(char::is_whitespace)) {
+        text = text.replace(value.as_str(), "_");
+    }
+    let mut words: Vec<&str> = Vec::new();
+    let mut quote = None;
+    for word in text.lines().next().unwrap_or_default().split_whitespace() {
+        let bare = word.trim_matches(|c| "()[],.;:".contains(c));
+        let mut rest = bare;
+        if quote.is_none() {
+            quote = bare.chars().next().filter(|c| "'\"`".contains(*c));
+            rest = &bare[quote.map_or(0, char::len_utf8)..];
+        }
+        let quoted = quote.is_some();
+        if quote.is_some_and(|q| rest.ends_with(q)) {
+            quote = None;
+        }
+        let fixed = !quoted && is_plain(bare) && !typed.iter().any(|v| v == bare);
+        match fixed {
+            true => words.push(bare),
+            false if words.last() != Some(&"_") => words.push("_"),
+            false => {}
+        }
+        if words.len() == MAX_WORDS || (quote.is_none() && word.ends_with(':')) {
+            break;
+        }
+    }
+    words.join(" ")
+}
+
+fn is_plain(word: &str) -> bool {
+    let lower = |c: char| c.is_ascii_lowercase() || "-_'".contains(c);
+    word.len() <= MAX_WORD_CHARS
+        && (word.chars().all(lower) || word.chars().all(|c| c.is_ascii_uppercase()))
+}

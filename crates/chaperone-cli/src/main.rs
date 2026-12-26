@@ -4,6 +4,7 @@
 mod checks;
 mod cleanup;
 mod cli;
+mod counts;
 mod doctor;
 mod eval;
 mod evidence;
@@ -34,6 +35,7 @@ mod work;
 
 use std::io::{IsTerminal, Write};
 use std::path::{Path, PathBuf};
+use std::time::Instant;
 
 use chaperone_core::ledger::{Actor, Ledger, Refusal, SCHEMA_VERSION};
 use chaperone_core::pipeline;
@@ -48,6 +50,7 @@ use machines::Machines;
 use output::{CliError, Meta, Outcome};
 
 fn main() {
+    let started = Instant::now();
     let meta = Meta::default();
     let parsed = Cli::command().try_get_matches().and_then(|m| {
         let default = m.value_source("format") == Some(ValueSource::DefaultValue);
@@ -57,16 +60,16 @@ fn main() {
         Ok(parsed) => parsed,
         Err(e) => match e.kind() {
             ErrorKind::DisplayHelp | ErrorKind::DisplayVersion => e.exit(),
-            _ => finish(Err(CliError::from_clap(&e)), &meta, Format::Json),
+            _ => finish(Err(CliError::from_clap(&e)), &meta, Format::Json, started),
         },
     };
     let format = cli.format;
     let mut meta = meta;
     let result = run(cli, no_format, &mut meta);
-    finish(result, &meta, format)
+    finish(result, &meta, format, started)
 }
 
-fn finish(result: Result<Outcome, CliError>, meta: &Meta, format: Format) -> ! {
+fn finish(result: Result<Outcome, CliError>, meta: &Meta, format: Format, started: Instant) -> ! {
     let (text, code) = match &result {
         Ok(outcome) => (output::render_ok(outcome, meta, format), 0),
         Err(e) => (output::render_err(e, meta), output::exit_code(e)),
@@ -76,6 +79,7 @@ fn finish(result: Result<Outcome, CliError>, meta: &Meta, format: Format) -> ! {
     } else {
         std::io::stderr().write_all(text.as_bytes())
     };
+    counts::record(result.as_ref().err(), started.elapsed());
     std::process::exit(code);
 }
 

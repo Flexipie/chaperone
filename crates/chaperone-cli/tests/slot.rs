@@ -10,6 +10,8 @@ fn chaperone(dir: &Path, args: &[&str]) -> Command {
     let mut cmd = Command::new(BIN);
     cmd.args(args)
         .env("CHAPERONE_SLOT_DIR", dir)
+        .env("HOME", dir)
+        .env_remove("XDG_DATA_HOME")
         .env("DAISY_AGENT", "lane-a")
         .env_remove("CHAPERONE_SLOT");
     cmd
