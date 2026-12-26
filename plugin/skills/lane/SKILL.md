@@ -75,7 +75,7 @@ The smallest complete change, in commits with short plain messages. A bug whose 
 Keep a test only if it would fail without the change and the repo's bar asks for it. Never delete, skip or weaken one to get
 green on a real failure. Run only the tests that touch the change, as `chaperone slot run -- <command>`; verify
 runs the full `[tests]`. `brief.decisions` says which you ran and why. Lint, format, type and
-chaperone's own checks need none. A slot wait of 10 minutes or more goes in `blockers`.
+chaperone's own checks need no slot. A slot wait of 10 minutes or more goes in `blockers`.
 
 Past `code_lines` (added lines, tests not counted) cut what the done-when does not need, or split off a piece that stands alone.
 When it only makes sense whole: `chaperone check waive size --work $2 --reason "<why>"`. Never compress code or drop
