@@ -106,6 +106,8 @@ what changed and what proves it; `goal`, `merge_case` (why it is safe to merge, 
 (`[{path, line, why}]`) and `check_by_hand` (only a person can). Store it again, whole, when a fix makes it untrue.
 Then `chaperone verify --work $2`, plus `--smoke smoke-$2.sh` for your own smoke, with `run_in_background: true`, then end the turn (up to 45 minutes). Commit nothing while it runs. `stopped` null: go to 7.
 Else do all its `why` says in one commit and verify again. Beyond the `why`:
+- On lean7 the harness commits its comment cuts itself, unless a tracked file has an uncommitted edit: read HEAD again after
+  each verify. Put a wrong cut back with the trailer `Tidy-kept: <path>:<line> <why>`.
 - Weigh each finding (`judgement.md`) and fix every one that holds.
 - `tests` or `smoke` failed: run only the command it names until it passes.
 - "review not complete": verify again. Never commit only to get another review.

@@ -1795,7 +1795,7 @@ fn reopened(fix: bool, waived: bool) -> (Lane, Value, Value) {
     let claim = ["work", "claim", "1", "--branch", "feat", "--worktree"];
     let wt = lane.wt.to_str().unwrap();
     let (code, out) = lane.run("lane", &[&claim[..], &[wt]].concat());
-    assert_eq!((code, &out["pipeline_id"]), (0, &json!("lean6")), "{out}");
+    assert_eq!((code, &out["pipeline_id"]), (0, &json!("lean7")), "{out}");
     let runs = lean("yes", json!([]), json!([]));
     script(&lane, &runs);
     if fix {
@@ -3362,6 +3362,14 @@ fn tidy_lane(runs: Value, lib: &str) -> Lane {
     lane
 }
 
+fn held_lane(runs: Value, lib: &str) -> Lane {
+    let lane = tidy_lane(runs, lib);
+    let db = rusqlite::Connection::open(&lane.db).unwrap();
+    db.execute("UPDATE lanes SET pipeline_id = 'lean6'", [])
+        .unwrap();
+    lane
+}
+
 fn smoked(l: &Lane) -> Value {
     std::fs::write(l.wt.join("smoke.sh"), "true\n").unwrap();
     let (code, out) = l.run("lane", &["verify", "--work", "1", "--smoke", "smoke.sh"]);
@@ -3380,7 +3388,7 @@ fn a_tidy_item_holds_the_lane_until_it_is_fixed_or_kept() {
         line("/etc/hosts", 1)
     ]);
     let rulings = json!([ruling("c1", "cut"), ruling("c2", "keep")]);
-    let lane = tidy_lane(
+    let lane = held_lane(
         tidied(rulings, lines, json!([])),
         "a\n// b is two\nb\n// kept\nc\n",
     );
@@ -3441,7 +3449,7 @@ fn a_tidy_item_holds_the_lane_until_it_is_fixed_or_kept() {
 #[test]
 fn a_tidy_item_is_settled_by_its_own_fix_or_reason() {
     let runs = |found: Value| tidied(found, json!([]), json!([]));
-    let lane = tidy_lane(
+    let lane = held_lane(
         runs(json!([ruling("c1", "cut"), ruling("c2", "keep")])),
         "a\n// same\nb\n// same\nc\n",
     );
@@ -3469,7 +3477,7 @@ fn a_tidy_item_is_settled_by_its_own_fix_or_reason() {
 #[test]
 fn cutting_one_of_two_same_comments_leaves_the_other_open() {
     let both = json!([ruling("c1", "cut"), ruling("c2", "cut")]);
-    let lane = tidy_lane(
+    let lane = held_lane(
         tidied(both, json!([]), json!([])),
         "a\n// same\nb\n// same\nc\n",
     );
@@ -3485,7 +3493,7 @@ fn cutting_one_of_two_same_comments_leaves_the_other_open() {
 fn one_line_listed_twice_is_settled_by_one_fix() {
     let line = |now: &str| json!({"path": "lib.rs", "line": 1, "quote": "a", "now": now});
     let twice = json!([line("x"), line("y")]);
-    let lane = tidy_lane(tidied(json!([]), twice, json!([])), "a\nb\n");
+    let lane = held_lane(tidied(json!([]), twice, json!([])), "a\nb\n");
     let out = smoked(&lane);
     assert_eq!(
         out["stopped"]["items"].as_array().unwrap().len(),
@@ -3509,6 +3517,273 @@ fn a_tidy_session_with_no_answer_is_named_and_stops_nothing() {
     let tidy = newest(&lane, "tidy");
     let said = (&tidy["outcome"], &tidy["reason"]);
     assert_eq!(said, (&json!("skipped"), &json!("no_answer")));
+}
+
+fn cut_lane(runs: Value, lib: &str) -> Lane {
+    let lane = tidy_lane(runs, lib);
+    for (key, value) in [("user.name", "Lane"), ("user.email", "lane@t")] {
+        git(&lane.wt, &["config", key, value], &[]);
+    }
+    lane
+}
+
+fn said(lane: &Lane, args: &[&str]) -> String {
+    let out = Command::new("git")
+        .arg("-C")
+        .arg(&lane.wt)
+        .args(args)
+        .output();
+    let out = out.unwrap();
+    assert!(out.status.success(), "{args:?}: {out:?}");
+    String::from_utf8(out.stdout).unwrap().trim().into()
+}
+
+fn lib(lane: &Lane) -> String {
+    std::fs::read_to_string(lane.wt.join("lib.rs")).unwrap()
+}
+
+#[test]
+fn the_harness_commits_its_cuts_and_the_review_reads_them() {
+    let lines = json!([{"path": "lib.rs", "line": 1, "quote": "a", "now": "it is c"}]);
+    let rulings = json!([
+        ruling("c1", "cut"),
+        ruling("c2", "cut"),
+        ruling("c3", "shorten"),
+        ruling("c4", "cut")
+    ]);
+    let text = "a;\n// b is two\nb;\n/// Doc.\nc;\n// long\nd;\ne(); // e\n";
+    let lane = cut_lane(tidied(rulings, lines, json!([])), text);
+    let judged = said(&lane, &["rev-parse", "HEAD"]);
+    let out = smoked(&lane);
+    assert_eq!(out["stopped"], Value::Null, "{out}");
+    let head = said(&lane, &["rev-parse", "HEAD"]);
+    assert_eq!(said(&lane, &["rev-parse", "HEAD~1"]), judged);
+    assert_eq!(out["steps"][0]["commit"], json!(head), "{out}");
+    let later = out["steps"].as_array().unwrap()[1..].iter();
+    assert!(later.into_iter().all(|s| s["head"] == json!(head)), "{out}");
+    let show = ["show", "--format=%an %ae %cn", "--stat", "--oneline"];
+    let shown = said(&lane, &[&show[..], &["--format=%an %ae %cn"]].concat());
+    assert!(shown.starts_with("Lane lane@t Lane"), "{shown}");
+    assert!(shown.contains("1 file changed, 1 deletion(-)"), "{shown}");
+    assert_eq!(lib(&lane), text.replace("// b is two\n", ""));
+    assert_eq!(said(&lane, &["status", "--porcelain"]), "?? smoke.sh");
+
+    let prompt = &lane.prompts("# Review and merge verdict")[0];
+    let doubts = prompt
+        .split("## Lines a quick check doubts")
+        .nth(1)
+        .unwrap();
+    for (part, there) in [
+        (r#""kind":"stale","line":1"#, true),
+        ("/// Doc.", true),
+        ("e(); // e", true),
+        ("// long", false),
+        ("b is two", false),
+    ] {
+        let rows = doubts.split("```").nth(1).unwrap();
+        assert_eq!(rows.contains(part), there, "{part}: {rows}");
+    }
+    let page = Command::new(BIN)
+        .arg("--db")
+        .arg(&lane.db)
+        .args(["lane", "1", "--merge"])
+        .output();
+    let page = String::from_utf8(page.unwrap().stdout).unwrap();
+    for part in ["lib.rs:2: // b is two", "open: shorten lib.rs:6"] {
+        assert!(page.contains(part), "{part}: {page}");
+    }
+
+    let sessions = lane.prompts("# Tidy: ").len();
+    let out = smoked(&lane);
+    assert_eq!(out["steps"][0]["replayed"], true, "{out}");
+    assert_eq!(lane.prompts("# Tidy: ").len(), sessions);
+    assert_eq!(said(&lane, &["rev-parse", "HEAD"]), head);
+    assert_eq!(lane.handoff().0, 0);
+}
+
+#[test]
+fn a_comment_a_fix_adds_is_cut_before_its_recheck() {
+    let blocker = json!([{"severity": "blocker", "title": "t", "body": "b", "path": "lib.rs",
+        "line": 1, "kind": "behaviour"}]);
+    let lane = cut_lane(tidied(json!([]), json!([]), blocker), "a\nb\n");
+    assert_eq!(smoked(&lane)["stopped"]["check"], "review");
+    script(
+        &lane,
+        &tidied(json!([ruling("c1", "cut")]), json!([]), json!([])),
+    );
+    commit_lib(&lane, "a;\n// new\nfixed;\n");
+    let out = smoked(&lane);
+    assert_eq!(lib(&lane), "a;\nfixed;\n", "{out}");
+    let head = said(&lane, &["rev-parse", "HEAD"]);
+    assert_eq!(newest(&lane, "review")["head_sha"], json!(head));
+    assert!(!lane.review()["rechecked_from"].is_null());
+
+    commit_lib(&lane, "a;\n// new\nfixed;\nc;\n");
+    smoked(&lane);
+    assert_eq!(
+        lib(&lane),
+        "a;\nfixed;\nc;\n",
+        "one that comes back is cut again"
+    );
+}
+
+#[test]
+fn a_cut_leaves_an_uncommitted_edit_and_a_ready_lane_alone() {
+    let cut = || tidied(json!([ruling("c1", "cut")]), json!([]), json!([]));
+    let lane = cut_lane(cut(), "a;\n// x\nb;\n");
+    let head = said(&lane, &["rev-parse", "HEAD"]);
+    std::fs::write(lane.wt.join("lib.rs"), "a;\n// x\nmine;\n").unwrap();
+    let out = smoked(&lane);
+    assert_eq!(out["stopped"], Value::Null, "{out}");
+    assert_eq!(lib(&lane), "a;\n// x\nmine;\n");
+    assert_eq!(said(&lane, &["rev-parse", "HEAD"]), head);
+
+    let lane = cut_lane(tidied(json!([]), json!([]), json!([])), "a\nb\n");
+    assert_eq!(smoked(&lane)["stopped"], Value::Null);
+    assert_eq!(lane.handoff().0, 0);
+    script(&lane, &cut());
+    let head = commit_lib(&lane, "a;\n// x\nb;\n");
+    smoked(&lane);
+    assert_eq!(said(&lane, &["rev-parse", "HEAD"]), head);
+    assert_eq!(newest(&lane, "tidy")["cut"], json!([]));
+
+    let lane = cut_lane(cut(), "a;\n// x\nb;\n");
+    git(&lane.wt, &["checkout", "-q", "main"], &[]);
+    git(&lane.wt, &["add", "o.rs"], &[("o.rs", b"o\n")]);
+    git(&lane.wt, &["commit", "-qm", "o"], &[]);
+    let main = ["update-ref", "refs/remotes/origin/main", "HEAD"];
+    git(&lane.wt, &main, &[]);
+    git(&lane.wt, &["checkout", "-q", "feat"], &[]);
+    git(&lane.wt, &["merge", "-q", "--no-edit", "main"], &[]);
+    let head = said(&lane, &["rev-parse", "HEAD"]);
+    smoked(&lane);
+    assert_eq!(said(&lane, &["rev-parse", "HEAD"]), head);
+}
+
+#[test]
+fn a_kept_comment_is_not_cut() {
+    let cut = || tidied(json!([ruling("c1", "cut")]), json!([]), json!([]));
+    let kept = |lane: &Lane, body: &str, why: &str| {
+        let trailer = format!("c\n\nTidy-kept: lib.rs:{why}");
+        let body = [("lib.rs", body.as_bytes())];
+        git(&lane.wt, &["commit", "-qam", &trailer], &body);
+        smoked(lane);
+        lib(lane)
+    };
+    let text = "a;\n// x\nb;\n";
+    let lane = cut_lane(cut(), "a;\n");
+    assert_eq!(kept(&lane, text, "2 a tool reads it"), text);
+    let tidy = newest(&lane, "tidy");
+    assert_eq!(tidy["kept"][0]["kept"], "a tool reads it", "{tidy}");
+    assert_eq!((&tidy["cut"], &tidy["open"]), (&json!([]), &json!([])));
+    let mut page = Command::new(BIN);
+    let page = page.arg("--db").arg(&lane.db);
+    let page = page.args(["lane", "1", "--merge"]).output().unwrap();
+    let page = String::from_utf8(page.stdout).unwrap();
+    assert!(page.contains("· kept: cut lib.rs:2: a tool"), "{page}");
+    let moved = "a;\nc;\n// x\nb;\n";
+    commit_lib(&lane, moved);
+    smoked(&lane);
+    assert_eq!(lib(&lane), moved);
+
+    let block = "a;\n/*\n x is it\n */\nb;\n";
+    let lane = cut_lane(cut(), "a;\n");
+    assert_eq!(kept(&lane, block, "2 a tool reads it"), block);
+
+    // Restored after its cut, further down, and named by the line it was cut from.
+    let lane = cut_lane(cut(), text);
+    smoked(&lane);
+    assert_eq!(lib(&lane), "a;\nb;\n");
+    assert_eq!(kept(&lane, moved, "2 a tool reads it"), moved);
+
+    let lane = cut_lane(cut(), "a;\n");
+    assert_eq!(kept(&lane, text, "2 later"), "a;\nb;\n");
+}
+
+#[test]
+fn a_cut_never_overwrites_what_the_lane_does_meanwhile() {
+    let text = "a;\n// x\nb;\n";
+    let edit = "printf 'mine;\\n' >> lib.rs";
+    let staged = "printf 'mine;\\n' >> lib.rs; PATH=${PATH#*:} git add lib.rs";
+    let commit = "PATH=${PATH#*:} git commit -q --allow-empty -m mine";
+    let switch = "PATH=${PATH#*:} git switch -q -c other";
+    let locked = ": > \"$(PATH=${PATH#*:} git rev-parse --absolute-git-dir)/index.lock\"";
+    let with_edit = "a;\n// x\nb;\nmine;\n";
+    for (at, does, left, commits) in [
+        ("--get commit.gpgsign", edit, with_edit, 0),
+        ("--get commit.gpgsign", staged, with_edit, 0),
+        ("--get commit.gpgsign", commit, text, 1),
+        ("--get commit.gpgsign", locked, text, 0),
+        ("write-tree", edit, with_edit, 0),
+        ("update-ref", edit, "a;\nb;\nmine;\n", 1),
+        ("update-ref", commit, "a;\nb;\n", 1),
+        ("update-ref", switch, "a;\nb;\n", 1),
+    ] {
+        let lane = cut_lane(
+            tidied(json!([ruling("c1", "cut")]), json!([]), json!([])),
+            text,
+        );
+        let head = said(&lane, &["rev-parse", "HEAD"]);
+        let (bin, once) = (
+            lane.dir.path().join("bin/git"),
+            lane.dir.path().join("once"),
+        );
+        let shim = format!(
+            "case \" $* \" in *\" {at} \"*) if [ ! -e '{once}' ]; then : > '{once}'; \
+             (unset GIT_INDEX_FILE; cd '{wt}' && {does}); fi;; esac\nPATH=${{PATH#*:}} exec git \"$@\"\n",
+            once = once.display(),
+            wt = lane.wt.display()
+        );
+        common::program(&bin, &shim);
+        smoked(&lane);
+        assert!(once.exists(), "{at}: never reached");
+        assert_eq!(lib(&lane), left, "{at}: {does}");
+        let range = format!("{head}..HEAD");
+        let since = said(&lane, &["rev-list", "--count", &range]);
+        assert_eq!(since, commits.to_string(), "{at}: {does}");
+        let index = said(&lane, &["diff", "--cached", "--name-only"]);
+        let theirs = if does == staged { "lib.rs" } else { "" };
+        assert_eq!(index, theirs, "{at}: {does}");
+        let cut = newest(&lane, "tidy")["cut"].as_array().unwrap().len();
+        assert_eq!(cut, usize::from(at == "update-ref"), "{at}: {does}");
+    }
+}
+
+#[test]
+fn a_repo_that_signs_gets_its_cuts_as_findings() {
+    let text = "a;\n// x\nb;\n";
+    let lane = cut_lane(
+        tidied(json!([ruling("c1", "cut")]), json!([]), json!([])),
+        text,
+    );
+    git(&lane.wt, &["config", "commit.gpgsign", "true"], &[]);
+    let head = said(&lane, &["rev-parse", "HEAD"]);
+    smoked(&lane);
+    assert_eq!(
+        (said(&lane, &["rev-parse", "HEAD"]), lib(&lane)),
+        (head, text.into())
+    );
+    let prompt = &lane.prompts("# Review and merge verdict")[0];
+    assert!(prompt.contains(r#""kind":"cut","line":2"#), "{prompt}");
+}
+
+#[test]
+fn a_smoke_skip_stands_on_the_harness_commit() {
+    let lane = cut_lane(tidied(json!([]), json!([]), json!([])), "a\nb\n");
+    assert_eq!(smoked(&lane)["stopped"], Value::Null);
+    script(
+        &lane,
+        &tidied(json!([ruling("c1", "cut")]), json!([]), json!([])),
+    );
+    let head = commit_lib(&lane, "a;\n// x\nc;\n");
+    let skip = "check record --work 1 --check smoke --outcome skipped --reason small_change";
+    let skip: Vec<_> = skip.split(' ').collect();
+    let args = [&skip[..], &["--head", &head, "--note", "one line"]].concat();
+    assert_eq!(lane.run("lane", &args).0, 0);
+    let out = lane.verify();
+    assert_eq!(out["stopped"], Value::Null, "{out}");
+    assert_ne!(said(&lane, &["rev-parse", "HEAD"]), head);
+    assert_eq!(lane.handoff().0, 0);
 }
 
 #[test]

@@ -208,7 +208,7 @@ fn session_start_names_the_lane_and_what_is_missing() {
         .unwrap();
     for want in [
         "work 1",
-        "pipeline lean6",
+        "pipeline lean7",
         "smoke_or_no_code",
         "verify --work 1 --smoke <script>",
     ] {
@@ -244,7 +244,10 @@ fn a_lane_stamped_with_an_older_hash_keeps_working() {
         .output()
         .unwrap();
     let err: Value = serde_json::from_slice(&out.stderr).unwrap();
-    assert_eq!(err["error"]["details"]["gate"], "tidy_done", "{err}");
+    assert_eq!(
+        err["error"]["details"]["gate"], "no_uncounted_files",
+        "{err}"
+    );
 }
 
 #[test]
