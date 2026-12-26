@@ -1819,3 +1819,42 @@ fn an_approval_names_the_handed_off_commit_of_an_open_pr_once() {
     let (ok, err) = lane.shell(true, &[], &APPROVE);
     assert!(!ok && err["message"] == "o/r#1 is merged already", "{err}");
 }
+
+/// (cases lane-merge, red-ci)
+#[test]
+fn a_lanes_session_merges_on_the_owners_words_but_never_past_red_ci() {
+    let lane = high();
+    let dir = lane.dir.path();
+    let at = "2099-01-01T00:01:00.000Z";
+    let typed = json!({"type": "user", "uuid": "m0", "timestamp": at, "promptSource": "typed",
+        "origin": {"kind": "human"}, "message": {"content": "merge it"}});
+    std::fs::create_dir_all(dir.join("projects/p")).unwrap();
+    std::fs::write(dir.join("projects/p/chat.jsonl"), typed.to_string()).unwrap();
+    std::fs::write(
+        dir.join("herdr-server.log"),
+        "2099-01-01T00:00:00.000000Z start",
+    )
+    .unwrap();
+    let (config, socket) = (dir.to_str().unwrap(), dir.join("herdr.sock"));
+    let chat = [
+        ("CLAUDE_CONFIG_DIR", config),
+        ("CLAUDE_CODE_SESSION_ID", "chat"),
+        ("HERDR_SOCKET_PATH", socket.to_str().unwrap()),
+    ];
+    let envs = [&LANE[..], &chat].concat();
+    let words = [&MERGE[..], &["--said", "merge it"]].concat();
+    lane.shell_refused(false, &envs, &MERGE, "a lane's session merges nothing");
+    let ci = |conclusion: &str| {
+        let checks = json!([check("lint", conclusion)]);
+        let rollup = json!({"headRefOid": lane.head, "statusCheckRollup": checks});
+        std::fs::write(dir.join("ci.json"), rollup.to_string()).unwrap();
+    };
+    ci("FAILURE");
+    lane.shell_refused(false, &envs, &words, "words in a chat pass no CI");
+    ci("SUCCESS");
+    let (ok, out) = lane.shell(false, &envs, &words);
+    assert!(ok && out["merge_sha"] == "e".repeat(40), "{out}");
+    let owners = "kind = 'pr.merged' AND actor_agent = 'owner'
+         AND payload_json->>'$.said.words' = 'merge it'";
+    assert_eq!(lane.count(owners), 1);
+}

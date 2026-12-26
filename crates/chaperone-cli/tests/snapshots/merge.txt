@@ -13,4 +13,5 @@ Options:
       --by <BY>                Who you act as (default: owner). --agent orchestrator is always the orchestrator, who may only merge a commit the owner approved above the base profile's `[risk] orchestrator` tier (low without one) [possible values: orchestrator, owner]
       --agent <AGENT>          Your agent name, [a-z0-9._-]{1,40} (default: $DAISY_AGENT)
       --session <SESSION>      Your session id, [A-Za-z0-9._:-]{1,120} (default: $DAISY_SESSION)
+      --said <WORDS>           The owner's words, as they typed them in this agent session's chat: the command then runs as the owner
   -h, --help                   Print help

@@ -35,5 +35,8 @@ Options:
       --session <SESSION>
           Your session id, [A-Za-z0-9._:-]{1,120} (default: $DAISY_SESSION)
 
+      --said <WORDS>
+          The owner's words, as they typed them in this agent session's chat: the command then runs as the owner
+
   -h, --help
           Print help (see a summary with '-h')

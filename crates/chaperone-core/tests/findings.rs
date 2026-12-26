@@ -4,10 +4,11 @@
 
 mod common;
 
-use chaperone_core::checks::{FindingMove, Recorded};
+use chaperone_core::checks::{FindingMove, Recorded, SIZE_WAIVER};
 use chaperone_core::ledger::{Actor, EventKind, Ledger, Mutation, Payload, Refusal};
 use chaperone_core::pipeline::Fact;
 use chaperone_core::review;
+use chaperone_core::said::Said;
 use chaperone_core::work::{ClaimInput, CreateInput};
 use common::{actor, count, read_only};
 use serde_json::json;
@@ -698,4 +699,49 @@ fn the_lane_labels_a_finding_it_leaves_open() {
     );
     assert_eq!(n.fixed_in, None);
     common::assert_consistent(&path);
+}
+
+/// #631: the owner's words move a finding from any session, also one that has
+/// events on the lane, which no other session's countersign may.
+#[test]
+fn the_owners_words_accept_and_countersign() {
+    let (_dir, _path, ledger) = common::ledger();
+    let (lane, check) = review(&ledger, &["blocker:a", "blocker:b"]);
+    let plan = plan_check(
+        &ledger,
+        json!({"outcome": "ran", "findings": [
+            {"finding_key": "p", "severity": "blocker", "title": "t", "body": "b"}]}),
+    );
+    let owner = Actor {
+        agent: Some("owner".into()),
+        session: Some("cli".into()),
+    };
+    let to = |check: i64, key: &str, status: &str| {
+        let waived = status == "waived";
+        let input = FindingMove {
+            check_event_id: check,
+            finding_key: key.into(),
+            status: status.into(),
+            reason: Some("r".into()),
+            waiver_kind: waived.then(|| "accepted".into()),
+            ..FindingMove::default()
+        };
+        ledger.finding_update(&owner, &input, false).unwrap()
+    };
+    let note = ledger.limit_waive(&owner, lane, "abc1234", SIZE_WAIVER, Some(900), "r");
+    note.unwrap().unwrap();
+    let refused = |m: Result<Recorded, Refusal>| m.unwrap_err().to_string();
+    assert!(refused(to(plan, "p", "accepted")).contains("only the lane"));
+    assert!(refused(to(check, "a", "waived")).contains("countersigned"));
+    ledger.approve_with(Said {
+        words: "yes".into(),
+        act: "both".into(),
+        message: "m".into(),
+        typed_at: "2099-01-01T00:00:00.000Z".into(),
+        agent: None,
+        session: None,
+        chat: "c".into(),
+    });
+    to(plan, "p", "accepted").unwrap();
+    to(check, "a", "waived").unwrap();
 }

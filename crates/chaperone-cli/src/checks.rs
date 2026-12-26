@@ -172,7 +172,6 @@ pub fn check(ledger: &Ledger, db: &Path, cmd: CheckCmd) -> Result<Outcome, CliEr
             lines,
             rounds,
             reason,
-            said,
             by,
             actor,
         } => {
@@ -198,11 +197,7 @@ pub fn check(ledger: &Ledger, db: &Path, cmd: CheckCmd) -> Result<Outcome, CliEr
                 })?;
             }
             let head = lane_head(&item)?;
-            let (mut actor, mut by) = (actor.resolve(), by.by.as_deref());
-            if let Some(words) = &said {
-                let act = said::waiver(ledger, &item, kind, lines.or(rounds))?;
-                (actor, by) = (said::spoken(ledger, words, &act)?, None);
-            }
+            let (actor, by) = (actor.resolve(), by.resolve());
             let refused = match kind {
                 WaiveKind::Recheck => {
                     let plan = review::plan(lane_pipeline(&item)?).map_err(refuse)?;
@@ -233,7 +228,7 @@ pub fn check(ledger: &Ledger, db: &Path, cmd: CheckCmd) -> Result<Outcome, CliEr
                 OverturnKind::Size => SIZE_WAIVER.0,
             };
             let head = lane_head(&ledger.work_get(work, &ledger.now()?)??)?;
-            let (actor, by) = (actor.resolve(), by.by.as_deref());
+            let (actor, by) = (actor.resolve(), by.resolve());
             let what = "overturns its waivers";
             if let Some(why) = ledger.risk_refusal(&actor, by, work, &head, what)? {
                 return Err(refuse(why));
@@ -3792,7 +3787,7 @@ pub fn finding(ledger: &Ledger, cmd: FindingCmd, meta: &mut Meta) -> Result<Outc
     let (status, args, waiver) = match cmd {
         FindingCmd::Dispute(args) => ("disputed", args, None),
         FindingCmd::Waive(w) => {
-            let (actor, by) = (w.finding.actor.resolve(), w.by.as_deref());
+            let (actor, by) = (w.finding.actor.resolve(), said::by(w.by.as_deref()));
             if let Some(lane) = ledger.finding_lane(w.finding.event, &w.finding.key)?
                 && let Some(why) = ledger.finding_waive_refusal(
                     &actor,

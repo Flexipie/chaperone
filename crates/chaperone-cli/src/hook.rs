@@ -267,15 +267,20 @@ fn answer(
             let parts = commands(command);
             let starts = |seq: &[&str]| parts.iter().any(|p| p.starts_with(seq));
             let ready = ["chaperone", "work", "ready"];
+            let said = |arg: &&str| *arg == "--said" || arg.starts_with("--said=");
             let reason = if starts(&["gh", "pr", "merge"]) {
-                "The owner merges, with `chaperone merge`.".to_string()
+                format!(
+                    "The owner merges. Once they said yes in this chat: `chaperone merge --work \
+                     {work} --said \"<their words>\"`."
+                )
             } else if parts
                 .iter()
-                .any(|p| p.starts_with(&ready) && p.contains(&"--yes"))
+                .any(|p| p.starts_with(&ready) && p.contains(&"--yes") && !p.iter().any(said))
             {
                 format!(
                     "`work ready --yes` is the owner's override. Run `chaperone verify --work \
-                     {work}` and hand off ready."
+                     {work}` and hand off ready, or once they said yes in this chat add `--said \
+                     \"<their words>\"`."
                 )
             } else {
                 return None;

@@ -5,7 +5,8 @@ mod common;
 use std::path::PathBuf;
 use std::process::Command;
 
-use chaperone_core::ledger::{Actor, Ledger};
+use chaperone_core::holds::Hold;
+use chaperone_core::ledger::{Actor, EventKind, Ledger, Mutation};
 use chaperone_core::queue::Level;
 use serde_json::{Value, json};
 
@@ -390,6 +391,18 @@ fn a_waiver_is_the_owners_with_their_words() {
     chat.refused(&more, "yes", "before there was this to approve");
     let owners = "actor_agent = 'owner' AND payload_json->>'$.check' = 'rounds_waiver'";
     assert_eq!(chat.count(owners), 1);
+
+    let size = ["size", "--work", "3", "--reason", "r"];
+    chat.said(
+        &[&["check", "waive"], &size[..], &["--lines", "900"]].concat(),
+        "yes",
+    );
+    let overturn = [&["check", "overturn"], &size[..]].concat();
+    let (ok, why) = chat.run_with("lane", &overturn, &WORK);
+    assert!(!ok && why.to_string().contains("--said"), "{why}");
+    chat.refused(&overturn, "yes", "before there was this to approve");
+    chat.types("no, take that back", LAST);
+    chat.said(&overturn, "no, take that back");
 }
 
 #[test]
@@ -438,4 +451,204 @@ fn only_the_owner_pauses_an_orchestrator_and_lets_it_go_on() {
     let owners = "kind = 'orchestrator.paused' AND actor_agent = 'owner'
          AND payload_json->>'$.said.words' IS NOT NULL";
     assert_eq!(chat.count(owners), 2);
+}
+
+const WORK: [(&str, &str); 1] = [("CHAPERONE_WORK", "1")];
+const OLD: &str = "2020-01-01T00:01:00.000Z";
+
+impl Chat {
+    fn event(&self, kind: EventKind, lane: Option<i64>, payload: Value) -> String {
+        let who = Actor {
+            agent: Some("daisy".into()),
+            session: Some("job".into()),
+        };
+        let event = Mutation::Event {
+            kind,
+            lane_id: lane,
+            spec_id: None,
+            payload: serde_json::from_value(payload).unwrap(),
+        };
+        let ledger = Ledger::open(&self.path("ledger.db")).unwrap();
+        let now = ledger.now().unwrap();
+        ledger.apply(&who, None, &now, event).unwrap();
+        let conn = rusqlite::Connection::open(self.path("ledger.db")).unwrap();
+        let sql = "SELECT max(id) FROM events";
+        let id: i64 = conn.query_row(sql, [], |r| r.get(0)).unwrap();
+        id.to_string()
+    }
+
+    fn raise(&self, check: &str, findings: &[(&str, &str)]) -> String {
+        let findings: Vec<_> = findings
+            .iter()
+            .map(|(k, s)| json!({"finding_key": k, "severity": s, "title": "t", "body": "b"}))
+            .collect();
+        let payload = json!({"check": check, "outcome": "ran", "head_sha": SHA,
+            "producer": {"kind": "harness"}, "findings": findings});
+        self.event(EventKind::CheckFinished, Some(1), payload)
+    }
+
+    fn lane(&self, args: &[&str]) -> (bool, String) {
+        let (ok, out) = self.run_with("lane", args, &WORK);
+        (ok, out.to_string())
+    }
+
+    /// In the lane's own session: words older than the act do not do, the ones typed since do.
+    fn takes_words(&mut self, args: &[&str]) {
+        let before = self.count("1");
+        let with = |words| [args, &["--said", words]].concat();
+        let (ok, why) = self.lane(&with("old yes"));
+        assert!(
+            !ok && why.contains("before there was this"),
+            "{args:?}: {why}"
+        );
+        assert_eq!(self.count("1"), before, "{args:?}");
+        let (ok, out) = self.lane(&with("new yes"));
+        assert!(ok, "{args:?}: {out}");
+        let owners = "actor_agent = 'owner' AND actor_session = 'cli'
+             AND payload_json->>'$.said.agent' = 'lane'
+             AND id = (SELECT max(id) FROM events)";
+        assert_eq!(self.count(owners), 1, "{args:?}: {out}");
+    }
+}
+
+fn spoken() -> Chat {
+    let mut chat = Chat::new();
+    chat.log(&["2019-01-01T00:00:00.000000Z start"]);
+    chat.types("old yes", OLD);
+    chat.types("new yes", AT);
+    chat
+}
+
+/// (cases each-command, old-yes, used-yes)
+#[test]
+fn a_finding_moves_on_the_owners_words_in_the_lanes_own_session() {
+    let mut chat = spoken();
+    let review = chat.raise(
+        "review",
+        &[("a", "blocker"), ("b", "blocker"), ("q", "question")],
+    );
+    let plan = chat.raise("plan_check", &[("p", "blocker")]);
+    let waive = ["--reason", "r", "--kind", "accepted"];
+    let waive = [&["finding", "waive", &review, "a"][..], &waive].concat();
+    let (ok, why) = chat.lane(&waive);
+    assert!(!ok && why.contains("--said"), "{why}");
+    chat.takes_words(&waive);
+    let overturn = ["finding", "overturn", &review, "a", "--reason", "r"];
+    let (ok, why) = chat.lane(&overturn);
+    assert!(
+        !ok && why.contains("has held") && why.contains("--said"),
+        "{why}"
+    );
+    chat.takes_words(&overturn);
+    for (to, event, key) in [
+        ("dispute", &review, "b"),
+        ("accept", &plan, "p"),
+        ("answer", &review, "q"),
+    ] {
+        chat.takes_words(&["finding", to, event, key, "--reason", "r"]);
+    }
+}
+
+/// (case used-yes)
+#[test]
+fn a_yes_to_a_waiver_is_used_up_once_it_is_overturned() {
+    let mut chat = Chat::new();
+    let event = chat.raise("review", &[("a", "blocker")]);
+    let get = |id: &str| chat.ok("lane", &["work", "get", id])["updated_at"].clone();
+    get("1");
+    std::thread::sleep(std::time::Duration::from_millis(5));
+    let ledger = Ledger::open(&chat.path("ledger.db")).unwrap();
+    let now = ledger.now().unwrap();
+    chat.log(&["2019-01-01T00:00:00.000000Z start"]);
+    chat.types("yes", &now);
+    std::thread::sleep(std::time::Duration::from_millis(5));
+    let waive = [
+        "finding", "waive", &event, "a", "--reason", "r", "--kind", "accepted",
+    ];
+    chat.said(&waive, "yes");
+    chat.ok(
+        "fresh",
+        &["finding", "overturn", &event, "a", "--reason", "r"],
+    );
+    chat.refused(&waive, "yes", "before there was this to approve");
+}
+
+/// (case no-words)
+#[test]
+fn what_is_kept_for_the_owner_is_refused_without_words() {
+    let chat = Chat::new();
+    let event = chat.raise("review", &[("a", "blocker")]);
+    let by = ["--reason", "r", "--kind", "accepted", "--by", "owner"];
+    let before = chat.count("1");
+    for args in [
+        &[&["finding", "waive", &event, "a"][..], &by].concat()[..],
+        &["work", "go-on", "1"],
+        &["queue", "direct", "o/r#5"],
+        &["queue", "add", "o/r#5", "--approve"],
+        &["queue", "level", "off", "o/r"],
+        &["queue", "pause", "--orchestrator", "o/r"],
+        &["work", "ready", "1", "--yes"],
+        &["work", "rate", "1", "clean"],
+        &["finding", "overturn", &event, "a", "--reason", "r"],
+        &["merge", "--work", "1"],
+        &APPROVE,
+    ] {
+        let (ok, why) = chat.lane(args);
+        assert!(!ok && why.contains("--said"), "{args:?}: {why}");
+        assert!(!why.contains("terminal"), "{args:?}: {why}");
+    }
+    assert_eq!(chat.count("1"), before);
+}
+
+/// (cases agent-goes-on, unknown-finding, not-owners)
+#[test]
+fn an_agent_goes_on_without_words_where_it_may_today() {
+    let mut chat = spoken();
+    let event = chat.raise("review", &[("q", "question")]);
+    let answer = ["finding", "answer", &event, "q", "--reason", "r"];
+    for args in [&answer[..], &["queue", "limit", "2"]] {
+        let (ok, out) = chat.lane(args);
+        assert!(ok, "{args:?}: {out}");
+        assert_eq!(chat.count("actor_agent = 'owner'"), 0, "{args:?}");
+    }
+    chat.takes_words(&["queue", "limit", "3"]);
+
+    let unknown = [
+        "finding", "waive", "999", "x", "--reason", "r", "--kind", "accepted",
+    ];
+    let before = chat.count("1");
+    for (args, why) in [
+        (&unknown[..], "finding 999/x"),
+        (&["queue", "pause"], "goes with --orchestrator"),
+        (&["queue", "add", "o/r#8"], "goes with --direct"),
+    ] {
+        let (ok, out) = chat.lane(&[args, &["--said", "new yes"]].concat());
+        assert!(!ok && out.contains(why), "{args:?}: {out}");
+    }
+    assert_eq!(chat.count("1"), before);
+}
+
+#[test]
+fn a_lanes_own_state_changes_on_the_owners_words() {
+    let mut chat = spoken();
+    chat.takes_words(&["work", "ready", "1", "--yes"]);
+    let hold = Hold {
+        on: true,
+        session: "lane".into(),
+        agent: "lane".into(),
+        work: Some(1),
+        ..Hold::default()
+    };
+    let (ok, why) = chat.lane(&["work", "go-on", "1", "--said", "new yes"]);
+    assert!(!ok && why.contains("is not stopped"), "{why}");
+    let lane = Actor {
+        agent: Some("lane".into()),
+        session: Some("lane".into()),
+    };
+    let ledger = Ledger::open(&chat.path("ledger.db")).unwrap();
+    ledger.session_hold(&lane, &hold).unwrap().unwrap();
+    chat.takes_words(&["work", "go-on", "1"]);
+    let merged = json!({"pr": "o/r#11", "head_sha": SHA, "merge_sha": SHA, "merged_at": OLD});
+    chat.event(EventKind::PrMerged, Some(1), merged);
+    chat.takes_words(&["work", "rate", "1", "clean"]);
 }
