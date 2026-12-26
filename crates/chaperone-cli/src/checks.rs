@@ -22,6 +22,7 @@ use chaperone_core::checks::{
 };
 use chaperone_core::child;
 use chaperone_core::comments::only_comments;
+use chaperone_core::extra::{self, Reviewer};
 use chaperone_core::git::{self, ChangedFile};
 use chaperone_core::ledger::{self, Actor, Evidence, Kept, Ledger, LedgerError, Refusal};
 use chaperone_core::merge;
@@ -52,6 +53,7 @@ use crate::cli::{
 use crate::merge::risk;
 use crate::output::{CliError, ErrorBody, Meta, Outcome};
 use crate::plans::claude_left;
+use crate::said;
 use crate::slot;
 use crate::work::{items, observed_head, one};
 
@@ -167,6 +169,7 @@ pub fn check(ledger: &Ledger, db: &Path, cmd: CheckCmd) -> Result<Outcome, CliEr
             lines,
             rounds,
             reason,
+            said,
             by,
             actor,
         } => {
@@ -192,7 +195,11 @@ pub fn check(ledger: &Ledger, db: &Path, cmd: CheckCmd) -> Result<Outcome, CliEr
                 })?;
             }
             let head = lane_head(&item)?;
-            let (actor, by) = (actor.resolve(), by.by.as_deref());
+            let (mut actor, mut by) = (actor.resolve(), by.by.as_deref());
+            if let Some(words) = &said {
+                let act = said::waiver(ledger, &item, kind, lines.or(rounds))?;
+                (actor, by) = (said::spoken(ledger, words, &act)?, None);
+            }
             let refused = match kind {
                 WaiveKind::Recheck => {
                     let plan = review::plan(lane_pipeline(&item)?).map_err(refuse)?;
@@ -888,7 +895,7 @@ fn show_blocking(ledger: &Ledger, work: i64, stopped: &mut Value) -> Result<(), 
         let at = (f.check_event_id, f.finding_key.clone());
         json!({"event": f.check_event_id, "key": f.finding_key, "severity": f.severity,
                "title": f.title, "body": f.body, "path": f.path, "line": f.line,
-               "why": ruled.get(&at).or(f.reason.as_ref())})
+               "found_by": f.found_by, "why": ruled.get(&at).or(f.reason.as_ref())})
     });
     stopped["findings"] = shown.collect();
     if blocking.len() > SHOWN_FINDINGS {
@@ -945,7 +952,13 @@ fn sent_back(p: &Value, head: &str, copied: bool) -> String {
 fn step_row(check: &str, head: &str, rec: &Value, passed: bool) -> Value {
     let mut row = json!({"check": check, "head": head, "event_id": rec["event_id"],
         "replayed": rec["replayed"], "passed": passed});
-    for k in ["carried_from", "carried_by", "to_owner"] {
+    for k in [
+        "carried_from",
+        "carried_by",
+        "to_owner",
+        "extra",
+        extra::CHECK,
+    ] {
         if let Some(v) = rec["payload"].get(k) {
             row[k] = v.clone();
         }
@@ -2392,6 +2405,7 @@ fn run_review(ledger: &Ledger, db: &Path, work: i64, actor: &Actor) -> Result<Ou
     }
     let started = agents(Some((ledger, db)), plan.sessions(facts.code_lines))?;
     let agents = Agents::of(&started);
+    plan.extra = extra_reviewers(&wt)?;
     let store = Evidence::beside(db);
     let recorded = review::record(
         ledger,
@@ -2475,6 +2489,33 @@ fn can_pass(
 fn test_bar(wt: &Path) -> Result<Option<String>, CliError> {
     let found = code_globs(Path::new("git"), wt, Instant::now() + RUN_TIMEOUT)?;
     Ok(found.and_then(|f| f.test_bar))
+}
+
+fn extra_reviewers(wt: &Path) -> Result<Vec<Reviewer>, CliError> {
+    let found = code_globs(Path::new("git"), wt, Instant::now() + RUN_TIMEOUT)?;
+    let (from, listed) = match found.and_then(|f| f.extra) {
+        Some(listed) => ("[review] extra", listed),
+        None => {
+            let listed = std::env::var("CHAPERONE_EXTRA_REVIEWERS").unwrap_or_default();
+            let names = listed.split(',').map(str::trim).filter(|n| !n.is_empty());
+            let names = names.map(String::from).collect();
+            ("CHAPERONE_EXTRA_REVIEWERS", names)
+        }
+    };
+    let known = extra::names();
+    if let Some(name) = listed.iter().find(|n| !known.contains(&n.as_str())) {
+        let known = known.join(", ");
+        return Err(refuse(format!("{from} names {name:?}, not one of {known}")));
+    }
+    let home = PathBuf::from(std::env::var_os("HOME").unwrap_or_default());
+    let reviewer = |name: String| Reviewer {
+        bin: on_path(&name),
+        bwrap: on_path("bwrap"),
+        home: home.clone(),
+        name,
+    };
+    let names = BTreeSet::from_iter(listed).into_iter();
+    Ok(names.map(reviewer).collect())
 }
 
 /// The base branch's `REVIEW.md`.

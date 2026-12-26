@@ -31,18 +31,18 @@ fn in_session(marker: &str) -> bool {
     std::env::var_os(marker).is_some()
 }
 
-pub fn in_any_session() -> bool {
+pub fn in_agent_session() -> bool {
     SESSION_MARKERS.into_iter().any(in_session)
 }
 
 pub fn approves(work: i64) -> Result<(), Refusal> {
     let named = ActorArgs::default().resolve();
-    if named == Actor::default() && !in_any_session() {
+    if named == Actor::default() && !in_agent_session() {
         return Ok(());
     }
     Err(Refusal::InvalidInput(format!(
-        "only the owner approves a merge, and this is an agent's session: they run `chaperone \
-         approve --work {work}` in a terminal of their own"
+        "only the owner approves a merge, and this is an agent's session: once they said yes in \
+         this chat, pass their words, `chaperone approve --work {work} --said \"<their words>\"`"
     )))
 }
 
@@ -64,7 +64,7 @@ pub fn typed(work: i64) -> Result<(), Refusal> {
 impl ActorArgs {
     /// A spawned session that lost its names is refused, never the owner.
     pub fn or_owner(&self) -> Result<Actor, Refusal> {
-        let spawned = in_any_session();
+        let spawned = in_agent_session();
         let actor = match self.resolve() {
             Actor {
                 agent: None,

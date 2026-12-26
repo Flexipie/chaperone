@@ -111,6 +111,7 @@ impl Machine {
             .arg(self.path("ledger.db"))
             .args(args)
             .envs([("DAISY_AGENT", "owner"), ("DAISY_SESSION", "s")])
+            .env_remove("CHAPERONE_WORK")
             .env("BIN", env!("CARGO_BIN_EXE_chaperone"))
             .env("DB", self.path("ledger.db"))
             .env("LOG", self.path("log"))

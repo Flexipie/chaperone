@@ -65,6 +65,7 @@ impl Setup {
             .env("H", self.dir.path())
             .env("CHAPERONE_DAISY_CLI", self.path("daisy"))
             .envs([("DAISY_AGENT", "a"), ("DAISY_SESSION", "s")])
+            .env_remove("CHAPERONE_WORK")
             .env_remove("DAISY_CLI_READONLY")
             .output()
             .unwrap();

@@ -197,6 +197,12 @@ impl Ledger {
             return invalid("an answer is one non-blank line of at most 500 characters".into());
         }
         let by = by.unwrap_or(own);
+        if by == "owner" && own != by {
+            return invalid(format!(
+                "question {id}: the owner's answer goes with their words, from the chat they typed \
+                 them in: `chaperone answer {id} \"<answer>\" --said \"<their words>\"`"
+            ));
+        }
         let digest = Sha256::digest(format!("{by}:{text}"));
         let key = format!("attention:answer:{id}:{digest:x}");
         let mut lane = None;

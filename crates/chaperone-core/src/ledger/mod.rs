@@ -12,6 +12,7 @@ pub(crate) mod projection;
 mod redact;
 mod write;
 
+use std::cell::RefCell;
 use std::ffi::OsString;
 use std::fs::File;
 use std::io::{Read, Seek, Write};
@@ -21,13 +22,14 @@ use std::time::{Duration, Instant};
 use rusqlite::{Connection, OpenFlags};
 
 use crate::pipeline::FactBundle;
+use crate::said::Said;
 pub use error::LedgerError;
 pub use event::{
     Actor, Applied, Change, Event, EventKind, Finding, Findings, Mutation, Payload, Refusal,
 };
 pub use evidence::{Evidence, Kept, Stored};
 use migrate::{Migration, user_version};
-pub(crate) use redact::payload as redact_payload;
+pub(crate) use redact::{payload as redact_payload, text as redact_text};
 pub(crate) use write::{
     Checked, MAX_LEASE_SECS, MIN_LEASE_SECS, canonical_at, exists, has_held, held_by, lease_held,
     owner_held,
@@ -72,6 +74,7 @@ const BUSY_GIVE_UP: Duration = Duration::from_secs(5);
 
 pub struct Ledger {
     conn: Connection,
+    pub(crate) said: RefCell<Option<Said>>,
 }
 
 impl Ledger {
@@ -84,7 +87,10 @@ impl Ledger {
         owner_only(path)?;
         apply_pragmas(&mut conn)?;
         check_schema(&conn)?;
-        Ok(Self { conn })
+        Ok(Self {
+            conn,
+            said: RefCell::default(),
+        })
     }
 
     /// Opens an existing ledger for reading only, with [`Ledger::open`]'s
@@ -95,7 +101,10 @@ impl Ledger {
         read_pragmas(&mut conn)?;
         conn.pragma_update(None, "query_only", "ON")?;
         check_schema(&conn)?;
-        Ok(Self { conn })
+        Ok(Self {
+            conn,
+            said: RefCell::default(),
+        })
     }
 
     /// `PRAGMA data_version`: it changes when another connection commits.
@@ -178,7 +187,10 @@ impl Ledger {
         migrate::migrate(&conn, migrations)?;
         drop(lock);
         std::fs::create_dir_all(dir.join("evidence").join("sha256"))?;
-        Ok(Self { conn })
+        Ok(Self {
+            conn,
+            said: RefCell::default(),
+        })
     }
 
     /// The CLI's clock, RFC 3339 UTC with milliseconds, the form `apply`
@@ -190,6 +202,13 @@ impl Ledger {
             .query_row("SELECT strftime('%Y-%m-%dT%H:%M:%fZ', 'now')", [], |r| {
                 r.get(0)
             })?)
+    }
+
+    /// In `now`'s UTC format, so merged_at compares as text.
+    pub fn day_began(&self) -> Result<String, LedgerError> {
+        let midnight = "'now', 'localtime', 'start of day', 'utc'";
+        let sql = format!("SELECT strftime('%Y-%m-%dT%H:%M:%fZ', {midnight})");
+        Ok(self.conn.query_row(&sql, [], |r| r.get(0))?)
     }
 
     /// The facts lane `lane_id`'s gates read, from its events. `head` is

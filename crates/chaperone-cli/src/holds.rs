@@ -13,7 +13,7 @@ use serde_json::{Value, json};
 use crate::checks::refuse;
 use crate::cli::ActorArgs;
 use crate::lanes::herdr_agents;
-use crate::merge::in_any_session;
+use crate::merge::in_agent_session;
 use crate::output::{CliError, ErrorBody, Outcome};
 use crate::plans::session_full;
 use crate::work::one;
@@ -110,7 +110,7 @@ fn keeps(ledger: &Ledger, h: &Hold) -> Result<bool, CliError> {
 
 pub fn let_go(ledger: &Ledger, work: i64, actor: &ActorArgs) -> Result<Outcome, CliError> {
     let actor = actor.or_owner()?;
-    if in_any_session() || orchestrates(&actor, None) || !ledger.is_owner(&actor, work)? {
+    if in_agent_session() || orchestrates(&actor, None) || !ledger.is_owner(&actor, work)? {
         return Err(refuse(format!(
             "only the owner lets a lane go on past its account's limit: they run `chaperone work \
              go-on {work}` in a terminal of their own"

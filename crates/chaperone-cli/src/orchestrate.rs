@@ -874,7 +874,7 @@ fn told_text(told: &Value) -> String {
     }
 }
 
-fn ago(at: &str) -> String {
+pub(crate) fn ago(at: &str) -> String {
     match age(at) {
         now if now == "now" => "just now".into(),
         age => format!("{age} ago"),

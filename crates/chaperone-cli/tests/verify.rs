@@ -4864,3 +4864,353 @@ fn a_standing_no_stays_through_a_required_rerun() {
     assert_eq!(lane.prompts("# Recheck the fix").len(), 3);
     assert_eq!(newest(&lane, "merge_verdict")["decision"], "no", "{out}");
 }
+
+/// With no working `bwrap` (macOS, some CI runners) none is started.
+fn boxes() -> bool {
+    let bwrap = Command::new("bwrap")
+        .args(["--unshare-all", "--ro-bind", "/", "/", "true"])
+        .output();
+    bwrap.is_ok_and(|out| out.status.success())
+}
+
+fn extra_tools(lane: &Lane) -> String {
+    let home = lane.dir.path().join("home");
+    let agy = ".gemini/antigravity-cli/antigravity-oauth-token-unified";
+    for file in [
+        ".config/cursor/auth.json",
+        agy,
+        &format!("{agy}-session"),
+        "private",
+    ] {
+        std::fs::create_dir_all(home.join(file).parent().unwrap()).unwrap();
+        std::fs::write(home.join(file), "PRIVATE").unwrap();
+    }
+    let reach = r#"cat > /tmp/prompt
+grep -q '/repo' /tmp/prompt && grep -q 'lib.rs' /tmp/prompt || exit 9
+wrote=no; { echo x >> /repo/lib.rs; } 2>/dev/null && wrote=yes
+title="here:$(ls) wrote:$wrote home:$(cat "$HOME/private" 2>/dev/null) secret:$SECRET_TOKEN repo:$(head -1 /repo/lib.rs)"
+found="{\\\"findings\\\":[{\\\"severity\\\":\\\"blocker\\\",\\\"title\\\":\\\"$title\\\",\\\"body\\\":\\\"b\\\",\\\"path\\\":\\\"/repo/lib.rs\\\",\\\"line\\\":1}]}"
+"#;
+    let cursor = r#"printf '%s\n' "{\"is_error\":false,\"result\":\"Reading {it}. $found\",\"usage\":{\"inputTokens\":7}}""#;
+    let agy = r#"printf '%s\n' '{"event":"init","init":{"agent":"extra-reviewer"}}' "{\"event\":\"result\",\"result\":{\"status\":\"SUCCESS\",\"response\":\"$found\"}}""#;
+    for (tool, says) in [("cursor-agent", cursor), ("agy", agy)] {
+        let bin = lane.dir.path().join("bin").join(tool);
+        std::fs::write(&bin, format!("#!/bin/sh\n{reach}{says}\n")).unwrap();
+        let mode = std::os::unix::fs::PermissionsExt::from_mode(0o755);
+        std::fs::set_permissions(&bin, mode).unwrap();
+    }
+    home.to_str().unwrap().to_string()
+}
+
+fn extra_lane(runs: &Value, rules: &str) -> (Lane, String) {
+    let lane = claimed_in("lean4", runs.clone(), rules);
+    lane.plan("1. do it\n");
+    lane.commit();
+    lane.smoke();
+    let home = extra_tools(&lane);
+    (lane, home)
+}
+
+/// From inside, neither can write the checkout, read the home folder or the caller's variables,
+/// nor start in the checkout.
+#[test]
+fn extra_reviewers_block_nothing_and_only_read() {
+    let runs = lean("yes", json!([]), json!([]));
+    let (plain, home) = extra_lane(&runs, "");
+    let verify = ["verify", "--work", "1"];
+    let env = |home: &str, listed: &str| {
+        let pairs = [
+            ("HOME", home),
+            ("SECRET_TOKEN", "PRIVATE"),
+            ("CHAPERONE_EXTRA_REVIEWERS", listed),
+        ];
+        pairs.map(|(k, v)| (k.to_string(), v.to_string()))
+    };
+    let run = |lane: &Lane, env: &[(String, String)]| {
+        let env: Vec<_> = env.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+        let (code, out) = lane.run_env("lane", &verify, &env);
+        assert_eq!(code, 0, "{out}");
+        out
+    };
+    let without = run(&plain, &env(&home, ""));
+    assert!(plain.review().get("extra").is_none());
+
+    let (lane, home) = extra_lane(&runs, "");
+    let listed = env(&home, "agy, cursor-agent");
+    let out = run(&lane, &listed);
+    assert_eq!(out["stopped"], Value::Null, "{out}");
+    assert_eq!(steps(&out), steps(&without));
+    assert_eq!(lane.review()["verdict"], plain.review()["verdict"]);
+    assert_eq!(lane.findings().len(), plain.findings().len());
+    let of_review = |out: &Value| {
+        let steps = out["steps"].as_array().unwrap();
+        steps
+            .iter()
+            .find(|s| s["check"] == "review")
+            .unwrap()
+            .clone()
+    };
+    let extra = of_review(&out)["extra"].clone();
+    assert_eq!(extra, lane.review()["extra"]);
+    for (row, (name, here, usage)) in extra.as_array().unwrap().iter().zip([
+        ("agy", "", Value::Null),
+        ("cursor-agent", "", json!({"inputTokens": 7})),
+    ]) {
+        assert_eq!(row["reviewer"], name);
+        assert_eq!(row["ran"], boxes(), "{row}");
+        if !boxes() {
+            assert!(row["error"].as_str().unwrap().contains("bwrap"), "{row}");
+            continue;
+        }
+        let f = &row["findings"][0];
+        let title = format!("here:{here} wrote:no home: secret: repo:a");
+        assert_eq!(f["title"], title, "{row}");
+        assert_eq!(
+            (&f["found_by"], &f["status"]),
+            (&json!(name), &json!("unconfirmed"))
+        );
+        assert_eq!((&f["path"], &row["usage"]), (&json!("lib.rs"), &usage));
+    }
+    assert_eq!(of_review(&run(&lane, &listed))["extra"], extra);
+    git(
+        &lane.wt,
+        &["commit", "-qam", "more"],
+        &[("lib.rs", b"a\nc\n")],
+    );
+    lane.smoke();
+    assert!(of_review(&run(&lane, &listed)).get("extra").is_none());
+    assert!(lane.review().get("extra").is_none());
+
+    let no = lean("no", risk("r"), json!([]));
+    let (lane, home) = extra_lane(&no, "");
+    let listed = env(&home, "agy");
+    run(&lane, &listed);
+    assert_eq!(lane.review()["extra"].as_array().unwrap().len(), 1);
+    let f = titled(&lane, "r");
+    commit_lib(&lane, "a\nfixed\n");
+    lane.smoke();
+    recheck_raising(&lane, &no, &[(&f, "fixed")], json!([]), "yes");
+    run(&lane, &listed);
+    let review = lane.review();
+    assert_eq!(review["rechecked_from"], f["check_event_id"]);
+    assert!(review.get("extra").is_none(), "{review}");
+}
+
+#[test]
+fn the_repos_list_of_extra_reviewers_wins() {
+    let runs = lean("yes", json!([]), json!([]));
+    for (rules, listed, says) in [
+        ("[review]\nextra = []\n", "agy", Ok(0)),
+        ("[review]\nextra = [\"agy\"]\n", "cursor-agent", Ok(1)),
+        (
+            "[review]\nextra = [\"gemini\"]\n",
+            "agy",
+            Err("[review] extra names"),
+        ),
+        ("", "gemini", Err("CHAPERONE_EXTRA_REVIEWERS names")),
+    ] {
+        let (lane, home) = extra_lane(&runs, rules);
+        let env = [
+            ("HOME", home.as_str()),
+            ("CHAPERONE_EXTRA_REVIEWERS", listed),
+        ];
+        let (code, out) = lane.run_env("lane", &["verify", "--work", "1"], &env);
+        assert_eq!(code, 0, "{out}");
+        match says {
+            Ok(n) => {
+                let review = lane.review();
+                let rows = review["extra"].as_array().map_or(&[][..], Vec::as_slice);
+                assert_eq!(rows.len(), n, "{review}");
+                assert!(rows.iter().all(|r| r["reviewer"] == "agy"), "{review}");
+            }
+            Err(says) => {
+                let why = out["stopped"]["why"].as_str().unwrap();
+                assert!(why.contains(says), "{why}");
+                assert!(why.contains("cursor-agent, agy"), "{why}");
+                assert_eq!(lane.prompts("# Review and merge verdict").len(), 0);
+            }
+        }
+    }
+}
+
+fn finds(lane: &Lane, name: &str, found: &[(&str, &str)]) {
+    let found = found.iter().map(|(severity, title)| {
+        json!({"severity": severity, "title": title, "body": "b".repeat(601), "path": "/repo/lib.rs",
+            "line": 1})
+    });
+    let text = json!({"findings": found.collect::<Vec<_>>()}).to_string();
+    let says = match name {
+        "agy" => vec![
+            json!({"event": "init", "init": {"agent": "extra-reviewer"}}),
+            json!({"event": "result", "result": {"status": "SUCCESS", "response": text,
+                "usage": {"total_tokens": 40}}}),
+        ],
+        _ => vec![json!({"is_error": false, "result": text, "usage": {"inputTokens": 7}})],
+    };
+    let says: String = says.iter().map(|l| format!("{l}\n")).collect();
+    let script = format!("#!/bin/sh\ncat > /dev/null\ncat <<'END'\n{says}END\n");
+    std::fs::write(lane.dir.path().join("bin").join(name), script).unwrap();
+}
+
+fn found_key(by: &str, path: &str, title: &str) -> String {
+    let found = json!({"findings": [{"severity": "risk", "title": title, "body": "b",
+        "path": path, "line": 1}]});
+    review::findings(by, found).unwrap()[0].finding_key.clone()
+}
+
+fn extra_key(tool: &str, title: &str) -> String {
+    found_key(tool, "/repo/lib.rs", title)
+}
+
+const CHECKS: &str = "# Check what other reviewers found";
+
+fn checking(mut runs: Value, ruled: &[(&str, &str, Option<&str>)]) -> Value {
+    let rulings = ruled.iter().map(|(key, verdict, same)| {
+        json!({"key": key, "verdict": verdict, "why": format!("lib.rs:1 {verdict}"),
+            "same_as": same})
+    });
+    let said = json!({"rulings": rulings.collect::<Vec<_>>()});
+    runs.as_array_mut().unwrap().insert(0, says(CHECKS, said));
+    runs
+}
+
+fn verify_extra(lane: &Lane, home: &str, found: [&[(&str, &str)]; 2]) -> Value {
+    for (name, found) in ["agy", "cursor-agent"].iter().zip(found) {
+        finds(lane, name, found);
+    }
+    let env = [
+        ("HOME", home),
+        ("CHAPERONE_EXTRA_REVIEWERS", "agy,cursor-agent"),
+    ];
+    let (code, out) = lane.run_env("lane", &["verify", "--work", "1"], &env);
+    assert_eq!(code, 0, "{out}");
+    out
+}
+
+#[test]
+fn a_confirmed_extra_finding_blocks_and_a_dropped_one_keeps_its_reason() {
+    if !boxes() {
+        return;
+    }
+    let (real, wrong) = (extra_key("agy", "real"), extra_key("agy", "wrong"));
+    let shaky = extra_key("cursor-agent", "shaky");
+    let ruled = [
+        (&*real, "verified", None),
+        (&*wrong, "refuted", None),
+        (&*shaky, "unproven", None),
+    ];
+    let runs = checking(lean("yes", json!([]), json!([])), &ruled);
+    let (lane, home) = extra_lane(&runs, "");
+    let found: [&[_]; 2] = [
+        &[("risk", "real"), ("blocker", "wrong")],
+        &[("risk", "shaky")],
+    ];
+    let out = verify_extra(&lane, &home, found);
+    assert_eq!(out["stopped"]["check"], "review", "{out}");
+    let stopped = out["stopped"]["findings"].as_array().unwrap();
+    assert_eq!(stopped.len(), 1, "{out}");
+    assert_eq!(stopped[0]["title"], "real");
+    assert_eq!(stopped[0]["found_by"], json!(["agy"]));
+    assert_eq!(titled(&lane, "real")["body_truncated"], true);
+    let review = lane.review();
+    let status = |row: usize, title: &str| {
+        let found = review["extra"][row]["findings"].as_array().unwrap();
+        let f = found.iter().find(|f| f["title"] == title).unwrap();
+        (f["status"].clone(), f["reason"].clone())
+    };
+    assert_eq!(status(0, "real").0, "confirmed");
+    let dropped = |why: &str| (json!("dropped"), json!(why));
+    assert_eq!(status(0, "wrong"), dropped("lib.rs:1 refuted"));
+    assert_eq!(status(1, "shaky"), dropped("lib.rs:1 unproven"));
+    let out = lane.run("lane", &["stats", "--work", "1"]).1;
+    let cohort = &out["cohort"]["extra_reviewers"];
+    assert_eq!(*cohort, out["lanes"][0]["extra_reviewers"]);
+    let agy = json!({"runs": 1, "answered": 1, "findings": 2, "confirmed": 1, "dropped": 1,
+        "tokens": {"total_tokens": 40}});
+    assert_eq!(cohort["agy"], agy);
+    assert_eq!(cohort["cursor-agent"]["dropped"], 1);
+}
+
+#[test]
+fn a_bug_two_reviewers_found_is_stored_once_with_both() {
+    if !boxes() {
+        return;
+    }
+    let (a, c) = (extra_key("agy", "lost"), extra_key("cursor-agent", "gone"));
+    for (ruled, main, names) in [
+        (
+            [(&*a, "verified", None), (&*c, "verified", Some(&*a))],
+            json!([]),
+            json!(["agy", "cursor-agent"]),
+        ),
+        (
+            [(&*a, "verified", Some(&*c)), (&*c, "verified", None)],
+            json!([]),
+            json!(["agy", "cursor-agent"]),
+        ),
+        (
+            [(&*a, "verified", Some(&*c)), (&*c, "verified", Some(&*a))],
+            json!([]),
+            json!(["agy", "cursor-agent"]),
+        ),
+        (
+            [
+                (&*a, "verified", Some(&*c)),
+                (&*c, "verified", Some("MAIN")),
+            ],
+            risk("same"),
+            json!(["lean", "agy", "cursor-agent"]),
+        ),
+        (
+            [(&*a, "verified", Some("MAIN")), (&*c, "refuted", None)],
+            json!([{"severity": "question", "title": "same", "body": "b", "path": "lib.rs",
+                "line": 1, "kind": "behaviour"}]),
+            json!(["lean", "agy"]),
+        ),
+    ] {
+        let main_key = found_key("lean", "lib.rs", "same");
+        let ruled = ruled
+            .map(|(k, v, same)| (k, v, same.map(|s| if s == "MAIN" { &*main_key } else { s })));
+        let runs = checking(lean("yes", main, json!([])), &ruled);
+        let (lane, home) = extra_lane(&runs, "");
+        let out = verify_extra(&lane, &home, [&[("risk", "lost")], &[("risk", "gone")]]);
+        let review = lane.review();
+        assert_eq!(review["findings"].as_array().unwrap().len(), 1, "{review}");
+        let stopped = &out["stopped"]["findings"];
+        assert_eq!(stopped.as_array().unwrap().len(), 1, "{out}");
+        assert_eq!(stopped[0]["found_by"], names);
+        assert_eq!(stopped[0]["severity"], "risk");
+        assert_eq!(review["extra"][0]["findings"][0]["status"], "confirmed");
+    }
+}
+
+#[test]
+fn extra_findings_nothing_ruled_on_stay_unconfirmed() {
+    if !boxes() {
+        return;
+    }
+    let runs = lean("yes", json!([]), json!([]));
+    let (lane, home) = extra_lane(&runs, "");
+    let many = ["a", "b", "c", "d", "e", "f"].map(|t| ("question", t));
+    let many = [&many[..], &[("blocker", "worst")]].concat();
+    let out = verify_extra(&lane, &home, [&many, &[]]);
+    assert_eq!(out["stopped"], Value::Null, "{out}");
+    let review = lane.review();
+    assert_eq!(review["complete"], true);
+    assert_eq!(review["findings"], json!([]));
+    assert_eq!(review["extra_check"]["ran"], false);
+    assert!(review["extra_check"]["error"].is_string(), "{review}");
+    let agy = &review["extra"][0];
+    assert_eq!(agy["not_checked"], 2);
+    let found = agy["findings"].as_array().unwrap();
+    assert!(found.iter().all(|f| f["status"] == "unconfirmed"), "{agy}");
+    let asked = lane.prompts(CHECKS);
+    let offered = asked[0].split("## To rule on\n").nth(1).unwrap();
+    assert_eq!(offered.matches("\"key\"").count(), 5, "{offered}");
+    assert!(offered.contains("\"worst\""), "{offered}");
+
+    let (lane, home) = extra_lane(&runs, "");
+    verify_extra(&lane, &home, [&[], &[]]);
+    assert_eq!(lane.prompts(CHECKS).len(), 0);
+    assert!(lane.review().get("extra_check").is_none());
+}

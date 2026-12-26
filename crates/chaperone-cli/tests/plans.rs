@@ -285,3 +285,31 @@ fn a_missing_or_unknown_list_is_refused() {
     std::fs::remove_file(s.path("plans.toml")).unwrap();
     refused("No such file");
 }
+
+#[test]
+fn a_newer_reading_by_a_lane_is_used_without_asking_claude() {
+    let s = Setup::new(&format!("{WORK}config_dir = '/nowhere/claude'\n"));
+    std::fs::create_dir(s.path("claude-usage")).unwrap();
+    // The start of `printf /nowhere/claude | sha256sum`.
+    let file = s.path("claude-usage/8c29d86930ea6d72.json");
+    let lane_read = |secs_ago: u64, left: u32| {
+        let now = std::time::UNIX_EPOCH.elapsed().unwrap().as_secs();
+        let window =
+            json!({"name": "week", "left_percent": left, "resets_at": null, "one_model": false});
+        let at = now - secs_ago;
+        let kept = json!({"login": "/nowhere/claude", "name": null, "tried_at": at, "error": null,
+            "readings": [{"since": at, "at": at, "windows": [window]}]});
+        std::fs::write(&file, kept.to_string()).unwrap();
+    };
+    lane_read(60, 30);
+    assert_eq!(
+        lefts(&s.rows(&["--max-age", "300"])[0]),
+        [("week", 30.0, false)]
+    );
+    lane_read(200, 70);
+    assert_eq!(
+        lefts(&s.rows(&["--max-age", "300"])[0]),
+        [("week", 30.0, false)]
+    );
+    assert_eq!(s.calls("claude"), 0);
+}

@@ -58,6 +58,7 @@ impl Machine {
             .arg(self.path("ledger.db"))
             .args(args)
             .envs([("DAISY_AGENT", "owner"), ("DAISY_SESSION", "s")])
+            .env_remove("CHAPERONE_WORK")
             .env("HOME", self.path("home"))
             .env_remove("CLAUDE_CONFIG_DIR")
             .env(

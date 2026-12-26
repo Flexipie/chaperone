@@ -24,9 +24,10 @@ use serde_json::{Value, json};
 use crate::checks::lane_pipeline;
 use crate::cli::{ActorArgs, HookEvent};
 use crate::inbox::unbroken;
-use crate::merge::in_any_session;
+use crate::merge::in_agent_session;
 use crate::orchestrate;
 use crate::plans::session_full;
+use crate::tui::ASKS_FOR_WORK;
 use crate::work::observed_head;
 
 /// How long `stop` waits on its usage write after its answer is printed,
@@ -55,7 +56,7 @@ pub fn run(event: HookEvent, db: &Path) -> ! {
 }
 
 fn input(event: HookEvent) -> Option<Value> {
-    if !in_any_session() {
+    if !in_agent_session() {
         return None;
     }
     if let HookEvent::Resume = event {
@@ -604,6 +605,12 @@ const TOOL_PROMPTS: &[&str] = &[
     "<task-notification>",
     "Chaperone (",
 ];
+
+pub fn sent_by_tool(prompt: &str) -> bool {
+    let others = ["Orchestrator", ASKS_FOR_WORK];
+    let mut starts = TOOL_PROMPTS.iter().copied().chain(others);
+    starts.any(|t| prompt.starts_with(t))
+}
 
 /// `/chaperone:lane ...`, not a pasted `/Users/me/x.rs`.
 fn slash_command(prompt: &str) -> bool {

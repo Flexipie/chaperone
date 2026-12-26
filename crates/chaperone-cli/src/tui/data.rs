@@ -40,6 +40,8 @@ pub struct Snapshot {
     pub inbox: Vec<Value>,
     /// `chaperone lanes`' rows, less the lanes done or not started.
     pub lanes: Vec<Value>,
+    /// Lanes merged since local midnight.
+    pub merged: Vec<Value>,
     /// `chaperone queue list`'s rows.
     pub queue: Vec<Value>,
     /// The rest of this machine's `Queue`: its limits, repos, lanes and whether it is paused.
@@ -161,6 +163,10 @@ pub fn snapshot(
     )?;
     let lanes_read = add(&mut lanes, LANES);
     lanes::sort(&mut lanes);
+    let today = ledger.day_began()?;
+    let since = |l: &&Value| str(l, "merged_at") >= &*today;
+    let mut merged: Vec<Value> = lanes.iter().filter(since).cloned().collect();
+    merged.sort_by(|a, b| str(b, "merged_at").cmp(str(a, "merged_at")));
     lanes.retain(|l| !matches!(l["lane"].as_str(), Some("done" | "queued")));
     lanes.sort_by_key(|l| str(l, "repo").to_lowercase());
     let page = page.map(|id| {
@@ -174,6 +180,7 @@ pub fn snapshot(
     Ok(Snapshot {
         inbox,
         lanes,
+        merged,
         queue,
         state,
         read: [inbox_read, lanes_read, queue_read],
@@ -192,6 +199,7 @@ pub enum Read {
     BeforeMerge(String, String),
     /// Every account, by its last reading when that is at most so many seconds old.
     Plans(u32),
+    KeptPlans,
 }
 
 impl Read {
@@ -227,10 +235,21 @@ impl Read {
                 let rows = lanes::before_merge(Some(pr), head);
                 Ok(rows.iter().map(|rows| json!(rows)).collect())
             }
-            Read::Plans(max_age) => {
+            Read::Plans(_) | Read::KeptPlans => {
+                let max_age = match self {
+                    Read::Plans(max_age) => Some(*max_age),
+                    _ => None,
+                };
+                let list = db.with_file_name("plans.toml");
+                if max_age.is_none() && !list.exists() {
+                    let list = list.display();
+                    return Err(format!(
+                        "No account is listed. Write them in {list}, as docs/cli-contract.md shows under `plans`"
+                    ));
+                }
                 let rows = Ledger::open(db)
                     .map_err(CliError::from)
-                    .and_then(|ledger| plans::run(&ledger, db, true, *max_age, false));
+                    .and_then(|ledger| plans::run(&ledger, db, true, max_age, false));
                 match rows.map_err(|e| ErrorBody::from_cli(&e).message)? {
                     Outcome::Page(page) => Ok(page.items),
                     _ => Ok(Vec::new()),
@@ -684,13 +703,88 @@ pub fn tell_orchestrator(agents: &Value, repo: &str, text: &str) -> Result<(), S
     prompt_agent(OsStr::new("herdr"), &name, &owner_asks(repo, text))
 }
 
+pub const ASKS_FOR_WORK: &str = "The owner asks for new work in ";
+
 pub fn owner_asks(repo: &str, text: &str) -> String {
     format!(
-        "The owner asks for new work in {repo}: {text}\n\
+        "{ASKS_FOR_WORK}{repo}: {text}\n\
          Draft the issue or issues it needs and show them here. File none until the owner says \
          yes in this terminal; then file all of those first, and add each with `chaperone queue add` \
          last."
     )
+}
+
+/// Where a row's why names a command, says the key that does it instead.
+pub fn says(row: &Value) -> String {
+    let first = |fields: &[&str]| {
+        let mut texts = fields.iter().map(|f| str(row, f));
+        texts.find(|t| !t.is_empty()).unwrap_or_default().into()
+    };
+    match str(row, "group") {
+        "repo" => repo_says(row),
+        "queue" | "" => with_key(first(&["why", "waiting"])),
+        "blocked" => str(row, "why").into(),
+        _ => first(&["why", "question", "title", "state"]),
+    }
+}
+
+fn repo_says(row: &Value) -> String {
+    let watched = match str(row, "level") {
+        "auto" => "runs by itself",
+        "watch" => "watched",
+        "off" => return "not watched: s in the Queue changes that".into(),
+        _ => return str(row, "why").into(),
+    };
+    let now = match (str(row, "state"), str(row, "orchestrator")) {
+        ("looked after", "busy") => "its orchestrator is at work",
+        ("looked after", "not known") => "but Herdr does not say if its orchestrator is open",
+        ("looked after", _) => "all quiet",
+        ("not looked after", _) => "but it needs you: its other row says why",
+        _ => return str(row, "why").into(),
+    };
+    format!("{watched}, {now}")
+}
+
+pub fn with_key(why: String) -> String {
+    let keys = [
+        (
+            " is at off, so its queued issues do not start",
+            " is not watched, so nothing starts: s changes that",
+        ),
+        (
+            " is at watch, so its queued issues do not start",
+            " is only watched, so nothing starts: s changes that",
+        ),
+        (
+            " waits for you to merge or answer",
+            " waits for you: m merges and a answers, on the rows above",
+        ),
+        (
+            " waits for the owner's answer",
+            " waits for you: a in the Inbox answers it",
+        ),
+        (
+            " (to try again: queue remove",
+            ": x in the Queue takes it out, n sends it again",
+        ),
+        (
+            " (to change it: `chaperone queue level",
+            ": m on a ready one in the Inbox makes room",
+        ),
+        (
+            "paused: `chaperone queue",
+            "the queue is paused: p on this row resumes it",
+        ),
+        (
+            "no machine limit is set: `chaperone queue",
+            "no limit is set, so nothing starts: l sets one",
+        ),
+    ];
+    let mut told = keys.iter().filter_map(|(command, key)| {
+        let (before, _) = why.split_once(command)?;
+        Some(format!("{before}{key}"))
+    });
+    told.next().unwrap_or(why)
 }
 
 pub fn checks_itself(row: &Value) -> bool {
@@ -709,7 +803,7 @@ pub fn short(sha: &str) -> &str {
     sha.get(..7).unwrap_or(sha)
 }
 
-fn seconds_since(at: &str) -> Option<i64> {
+pub fn seconds_since(at: &str) -> Option<i64> {
     let now = SystemTime::now().duration_since(UNIX_EPOCH);
     Some(now.map_or(0, |d| d.as_secs() as i64) - epoch(at)?)
 }

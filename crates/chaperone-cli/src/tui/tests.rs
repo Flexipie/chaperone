@@ -6,11 +6,14 @@ use chaperone_core::queue::Level;
 use chaperone_core::work::{ClaimInput, CreateInput};
 use ratatui::Terminal;
 use ratatui::backend::TestBackend;
-use ratatui::crossterm::event::{Event, KeyCode, KeyModifiers};
+use ratatui::crossterm::event::{
+    Event, KeyCode, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
+};
+use ratatui::style::{Color, Modifier};
 use serde_json::{Value, json};
 
-use super::app::{Act, App, Dialog, Step, Tab};
-use super::data::{Binary, Job, Read, Snapshot, snapshot, tell_orchestrator};
+use super::app::{Act, App, Dialog, PANES, Pane, Step, Tab};
+use super::data::{Binary, Job, Read, Snapshot, says, snapshot, tell_orchestrator};
 use super::view;
 use crate::cli::ActorArgs;
 use crate::issues::ISSUES;
@@ -58,6 +61,7 @@ fn rows(inbox: Vec<Value>, lanes: Vec<Value>) -> Snapshot {
 
 fn app(inbox: Vec<Value>, lanes: Vec<Value>) -> App {
     let mut app = App::default();
+    app.tab = Tab::Inbox;
     app.load(Ok(rows(inbox, lanes)));
     app
 }
@@ -124,6 +128,7 @@ fn a_question_answered_elsewhere_keeps_the_typed_text_and_shows_the_first_answer
     ledger.attention_record(&me, &ask).unwrap().unwrap();
     let machines = Machines::load(&db).unwrap();
     let mut app = App::of(&machines.machine);
+    app.tab = Tab::Inbox;
     app.load(snapshot(&ledger, &machines, &db, None, None).map_err(|_| "read".into()));
 
     press(&mut app, KeyCode::Char('a'));
@@ -440,29 +445,28 @@ fn a_lane_behind_its_own_check_shows_as_working() {
     assert!(app.moves());
 }
 
+fn list_of(rows: &[String]) -> String {
+    let rule = |r: &String| r.starts_with("──");
+    let body = &rows[2..rows.len() - 2];
+    let end = body.iter().position(rule).unwrap_or(body.len());
+    body[..end].join("\n")
+}
+
 #[test]
 fn a_long_inbox_row_takes_a_second_line_only_where_there_is_room() {
-    let long = |n: i64| question(n, &format!("{} end{n}", "word ".repeat(14)));
+    let long = |n: i64| question(n, &format!("{} end{n}", "word ".repeat(30)));
     let mut app = app(vec![long(1), long(2)], vec![]);
-    let list = |rows: &[String]| {
-        rows.iter()
-            .map(|r| r.chars().take(66).collect())
-            .collect::<Vec<String>>()
-            .join("\n")
-    };
-    let tall = list(&screen(&mut app, 120, 30));
+    let tall = list_of(&screen(&mut app, 120, 30));
     assert!(tall.contains("end1") && tall.contains("end2"), "{tall}");
-    let short = list(&screen(&mut app, 120, 8));
-    assert!(short.contains("end1") && !short.contains("end2"), "{short}");
-    let full = list(&screen(&mut app, 120, 7));
-    assert!(!full.contains("end1") && full.contains("r#2"), "{full}");
-    let at = tall.lines().position(|r| r.contains("end2")).unwrap() as u16;
-    screen(&mut app, 120, 30);
+    let at = tall.lines().position(|r| r.contains("end2")).unwrap() as u16 + 2;
     let hit = app
         .hits
         .iter()
         .find(|(area, _)| area.contains((5, at).into()));
     assert_eq!(hit.map(|h| h.1), Some(Act::Row(1)));
+    let short = list_of(&screen(&mut app, 120, 12));
+    assert!(short.contains("r#1") && short.contains("r#2"), "{short}");
+    assert!(!short.contains("end") && short.contains('…'), "{short}");
 }
 
 #[test]
@@ -534,7 +538,11 @@ fn a_repo_line_asks_for_nothing_and_is_not_its_repos_other_row() {
     let mut quiet = app(vec![repo.clone()], vec![]);
     assert_eq!(quiet.count(Tab::Inbox), 0);
     let shown = screen(&mut quiet, 80, 24).join("\n");
-    for text in ["Nothing needs you", "Looked after", "orchestrator idle"] {
+    for text in [
+        "Nothing needs you",
+        "Looked after",
+        "runs by itself, all quiet",
+    ] {
         assert!(shown.contains(text), "{text}: {shown}");
     }
     let why = json!({"group": "queue", "state": "not woken", "repo": "o/shop", "why": "no timer"});
@@ -576,6 +584,7 @@ fn the_same_work_id_on_two_machines_is_two_lanes() {
         on("server", row)
     };
     let mut app = App::of("laptop");
+    app.tab = Tab::Inbox;
     let read = json!({"server": {"status": "kept", "error": null, "age_secs": 120}});
     let item = json!({"key": "o/r#7", "repo": "o/r", "waiting": "the machine's limit"});
     app.load(Ok(Snapshot {
@@ -587,7 +596,7 @@ fn the_same_work_id_on_two_machines_is_two_lanes() {
         queue: vec![on("laptop", item.clone()), far(item)],
         read: [read.clone(), read.clone(), read],
         state: Value::Null,
-        page: None,
+        ..Snapshot::default()
     }));
     let shown = screen(&mut app, 120, 24).join("\n");
     for part in [
@@ -905,8 +914,14 @@ fn text_for_no_waiting_orchestrator_is_refused_and_stays() {
 fn sending_to_a_repo_that_is_not_auto_says_it_will_not_start() {
     let mut app = queue(vec![], 1);
     for (levels, says) in [
-        (json!({}), Some("level auto <its checkout>`")),
-        (json!({"o/r": "watch"}), Some("level auto o/r`")),
+        (
+            json!({}),
+            Some("is not watched, so nothing starts: s changes that"),
+        ),
+        (
+            json!({"o/r": "watch"}),
+            Some("is only watched, so nothing starts: s changes that"),
+        ),
         (Value::Null, Some("Its level was not read yet")),
         (json!({"o/r": "auto"}), None),
     ] {
@@ -1103,7 +1118,8 @@ fn another_machines_lane_opens_merges_and_shows_its_terminal() {
     let dir = tempfile::tempdir().unwrap();
     let mut app = two_machines(dir.path());
     let mut held = lane(1, "t", "idle");
-    held["handoff"] = json!({"handoff": {"commit": "abc1234def"}});
+    held["handoff"] =
+        json!({"handoff": {"summary": "all of it is pushed", "commit": "abc1234def"}});
     app.load(Ok(Snapshot {
         inbox: vec![on("server", ready(1)), on("laptop", question(1, "near?"))],
         lanes: vec![
@@ -1143,7 +1159,11 @@ fn another_machines_lane_opens_merges_and_shows_its_terminal() {
     app.found(read.clone(), Ok(vec![story]));
     app.found(read, Err("server did not answer: no route".into()));
     let page = shown(&mut app);
-    for part in ["work 1 on server  distant", "under 1m ago, then server did"] {
+    for part in [
+        "work 1 on server  distant",
+        "under 1m ago, then server did",
+        "all of it is pushed",
+    ] {
         assert!(page.contains(part), "no {part}: {page}");
     }
     assert!(!page.contains("near?"), "{page}");
@@ -1567,4 +1587,885 @@ fn the_queue_says_how_many_lanes_work_and_how_many_wait_for_a_merge() {
         older.contains("2 of 4 lanes working") && !older.contains("merge"),
         "{older}"
     );
+}
+
+fn keys_shown(app: &mut App) -> (String, String) {
+    let shown = screen(app, 160, 24);
+    let of_row = shown.iter().rfind(|l| l.starts_with('▌')).cloned();
+    let bar = shown.last().unwrap().clone();
+    (of_row.unwrap_or_default(), bar)
+}
+
+#[test]
+fn an_item_offers_only_the_moves_it_can_make() {
+    let item = |n: i32| queued(&format!("o/r#{n}"), None);
+    for (items, at, earlier, later) in [
+        (1, 0, false, false),
+        (2, 0, false, true),
+        (2, 1, true, false),
+    ] {
+        let mut app = queue((1..=items).map(item).collect(), 0);
+        for _ in 0..at {
+            press(&mut app, KeyCode::Down);
+        }
+        let (of_row, bar) = keys_shown(&mut app);
+        for shown in [of_row, bar] {
+            assert_eq!(shown.contains("K earlier"), earlier, "{shown}");
+            assert_eq!(shown.contains("J later"), later, "{shown}");
+            assert!(shown.contains("x remove"), "{shown}");
+        }
+    }
+}
+
+#[test]
+fn only_keys_that_work_now_are_shown() {
+    let mut app = app(vec![question(1, "q"), ready(1)], vec![lane(1, "t", "idle")]);
+    let all = ["↵ open", "a answer", "m merge", "g open terminal"];
+    let (of_row, bar) = keys_shown(&mut app);
+    assert!(
+        all.iter().all(|k| of_row.contains(k) && bar.contains(k)),
+        "{of_row}{bar}"
+    );
+    press(&mut app, KeyCode::Char('/'));
+    let (of_row, bar) = keys_shown(&mut app);
+    assert!(!all.iter().any(|k| of_row.contains(k)), "{of_row}");
+    assert_eq!(bar.trim(), "esc clear");
+    press(&mut app, KeyCode::Enter);
+    assert!(keys_shown(&mut app).0.contains("a answer"));
+
+    app.load(Ok(rows(vec![ready(1)], vec![])));
+    let (of_row, bar) = keys_shown(&mut app);
+    for gone in ["a answer", "m merge", "g open terminal"] {
+        assert!(
+            !of_row.contains(gone) && !bar.contains(gone),
+            "{of_row}{bar}"
+        );
+    }
+    press(&mut app, KeyCode::Char('?'));
+    let (_, bar) = keys_shown(&mut app);
+    assert_eq!(bar.trim(), "", "a dialog has its own keys");
+}
+
+#[test]
+fn an_unread_machine_offers_neither_pause_nor_level_and_says_why() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = two_machines(dir.path());
+    assert!(app.offers(Act::Pause) && app.offers(Act::Level));
+    press(&mut app, KeyCode::End);
+    assert!(!app.offers(Act::Pause) && !app.offers(Act::Level));
+    for key in ['p', 's'] {
+        app.toast = None;
+        assert_eq!(press(&mut app, KeyCode::Char(key)), None);
+        assert!(matches!(&app.toast, Some((Err(why), _)) if why.contains("server was not read")));
+    }
+}
+
+#[test]
+fn a_click_on_the_last_row_shows_its_keys_and_a_second_opens_it() {
+    let lanes = (1..=40).map(|n| lane(n, "t", "idle")).collect();
+    let mut app = app(vec![], lanes);
+    app.tab = Tab::Lanes;
+    let click = |app: &mut App| {
+        let (kind, modifiers) = (MouseEventKind::Down(MouseButton::Left), KeyModifiers::NONE);
+        let (column, row) = (5, 11);
+        app.on(Event::Mouse(MouseEvent {
+            kind,
+            column,
+            row,
+            modifiers,
+        }));
+        screen(app, 80, 24)
+    };
+    screen(&mut app, 80, 24);
+    let shown = click(&mut app);
+    assert!(
+        app.selected() > 0 && shown[11].contains("↵ open"),
+        "{shown:#?}"
+    );
+    let lane = app.at().map(|(_, work)| work);
+    click(&mut app);
+    assert_eq!(app.page.map(|p| p.1), lane);
+}
+
+#[test]
+fn no_word_is_faint_or_coloured_and_a_failed_read_has_a_sign() {
+    let mut item = queued("o/r#1", Some("the machine is at its limit of 4"));
+    item["stage"] = json!("question");
+    let mut data = rows(
+        vec![question(1, "which?"), ready(2)],
+        vec![lane(1, "t", "working"), lane(2, "t", "idle")],
+    );
+    data.queue = vec![item, queued("o/r#2", None)];
+    data.read = [(); 3].map(|()| json!({"server": {"error": "no route", "age_secs": 120}}));
+    let mut app = App::default();
+    app.load(Ok(data));
+    let failed = account(4.0);
+    app.found(Read::Plans(u32::MAX), Ok(vec![account(100.0), failed]));
+    for tab in super::app::TABS {
+        app.tab = tab;
+        let mut terminal = Terminal::new(TestBackend::new(160, 30)).unwrap();
+        terminal.draw(|f| view::draw(f, &mut app)).unwrap();
+        for cell in terminal.backend().buffer().content() {
+            let word = cell.symbol().chars().any(char::is_alphanumeric);
+            let plain = cell.fg == Color::Reset && !cell.modifier.contains(Modifier::DIM);
+            assert!(!word || plain, "{tab:?}: {cell:?}");
+        }
+    }
+    app.tab = Tab::Inbox;
+    assert!(screen(&mut app, 160, 30)[0].contains("! live, server 2m ago (no route)"));
+}
+
+#[test]
+fn a_kind_this_version_does_not_know_is_other_and_never_stuck() {
+    let row = |group: &str, state: &str| json!({"group": group, "state": state, "repo": "o/shop", "why": "a gift"});
+    for (group, state) in [("gift", "wrapped"), ("queue", "napping")] {
+        let shown = screen(&mut app(vec![row(group, state)], vec![]), 120, 24).join("\n");
+        assert!(
+            shown.contains(" Other  1") && shown.contains("shop  a gift"),
+            "{shown}"
+        );
+        assert!(
+            !shown.contains("Stuck") && !shown.contains("Queue stopped"),
+            "{shown}"
+        );
+    }
+    let bare = json!({"group": "gift", "state": "wrapped"});
+    let shown = screen(&mut app(vec![bare], vec![]), 120, 24).join("\n");
+    assert!(
+        shown.contains("wrapped") && !shown.contains("null"),
+        "{shown}"
+    );
+}
+
+#[test]
+fn a_repo_and_a_queue_stop_say_in_words_how_it_is_and_what_to_press() {
+    let repo = |level: &str, state: &str, session: &str| {
+        says(&json!({"group": "repo", "level": level, "state": state, "orchestrator": session}))
+    };
+    assert_eq!(repo("watch", "looked after", "idle"), "watched, all quiet");
+    let busy = repo("auto", "looked after", "busy");
+    assert_eq!(busy, "runs by itself, its orchestrator is at work");
+    assert!(repo("watch", "looked after", "not known").contains("Herdr does not say"));
+    assert!(repo("watch", "not looked after", "idle").contains("needs you"));
+    assert!(repo("off", "not looked after", "").contains("s in the Queue"));
+
+    let cap = "at the cap of 3 (to change it: `chaperone queue level auto /r --ready <n>`)";
+    let failed = "its start failed 2 times: no agent (to try again: queue remove, then queue add)";
+    let waits = "all that is queued (2) waits for you to merge or answer; o/r: at the cap";
+    for (why, key) in [
+        (Level::Off.holds("o/r", None).unwrap(), "s changes that"),
+        (Level::Watch.holds("o/r", None).unwrap(), "s changes that"),
+        (cap.into(), "3: m on a ready one"),
+        (failed.into(), "no agent: x in the Queue"),
+        (waits.into(), "m merges and a answers"),
+        ("paused: `chaperone queue resume`".into(), "p on this row"),
+        (
+            "question 7 waits for the owner's answer".into(),
+            "a in the Inbox",
+        ),
+        (
+            "no machine limit is set: `chaperone queue limit <n>`".into(),
+            "l sets one",
+        ),
+    ] {
+        let said = says(&json!({"waiting": why}));
+        assert!(
+            said.contains(key) && !said.contains("queue level") && !said.contains('`'),
+            "{said}"
+        );
+    }
+    let lanes_own = json!({"group": "blocked", "why": "paused: `chaperone queue resume`"});
+    assert_eq!(says(&lanes_own), "paused: `chaperone queue resume`");
+    let bare = json!({"group": "blocked", "state": "needs you", "why": "", "title": "t"});
+    assert_eq!(says(&bare), "", "its title is no reason");
+}
+
+#[test]
+fn a_paused_machine_names_the_key_that_resumes_it_and_not_another() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = two_machines(dir.path());
+    let mut paused = state(json!({}));
+    paused["paused"] = json!(true);
+    app.found(Read::State("server".into()), Ok(vec![paused]));
+    let line = |app: &mut App| screen(app, 120, 30)[3].clone();
+    assert!(line(&mut app).contains("p on its line under l resumes"));
+    let resume = Some(Job::Pause(Some("server".into()), false));
+    press(&mut app, KeyCode::Char('l'));
+    while app.paused_machine() != "server" {
+        press(&mut app, KeyCode::Down);
+    }
+    assert_eq!(press(&mut app, KeyCode::Char('p')), resume);
+    app.done(true, Err("no route".into()));
+    press(&mut app, KeyCode::Esc);
+    press(&mut app, KeyCode::End);
+    assert!(line(&mut app).contains("Paused, p resumes"));
+    assert_eq!(press(&mut app, KeyCode::Char('p')), resume);
+}
+
+const LONG: &str = "the basket keeps what a customer put in it before the sign-in, on each device, \
+    and the page says so in words until the order is paid or the basket is a month old";
+
+fn words_in_order(shown: &str) -> bool {
+    let mut rest = shown;
+    LONG.split_whitespace().all(|word| {
+        let at = rest.find(word);
+        rest = at.map_or("", |at| &rest[at + word.len()..]);
+        at.is_some()
+    })
+}
+
+#[test]
+fn a_long_title_and_reason_wrap_whole_in_the_list_where_there_is_room() {
+    let mut waits = lane(2, "t", "idle");
+    waits["next_action"] = json!(format!("waiting: {LONG}"));
+    let mut lanes = app(vec![], vec![lane(1, LONG, "idle"), waits]);
+    lanes.tab = Tab::Lanes;
+    let mut queue = queue(vec![queued("o/r#1", Some(LONG)), queued("o/r#2", None)], 0);
+    let read = Read::Issues("o/r".into());
+    queue.found(read, listed(vec![issue(2, LONG)]));
+    for app in [&mut lanes, &mut queue] {
+        let list = list_of(&screen(app, 120, 45));
+        let (first, second) = list.split_at(list.find("#2").unwrap());
+        assert!(words_in_order(first) && words_in_order(second), "{list}");
+        assert!(!list.contains('…'), "{list}");
+    }
+}
+
+#[test]
+fn a_full_list_keeps_one_line_a_row_beside_the_details_and_pages_by_what_it_shows() {
+    let long = |n| lane(n, &format!("n{n}n {LONG}"), "idle");
+    let mut app = app(vec![], (1..=40).map(long).collect());
+    app.tab = Tab::Lanes;
+    let shown = |app: &mut App| -> (Vec<i64>, String) {
+        let rows = screen(app, 80, 24);
+        let list = list_of(&rows);
+        let on = (1..=40).filter(|n| list.contains(&format!("n{n}n")));
+        (on.collect(), rows.join("\n"))
+    };
+    let (first, page) = shown(&mut app);
+    assert!(page.contains("r#1  n1n") && page.contains("or the basket is a month old"));
+    press(&mut app, KeyCode::PageDown);
+    let (second, _) = shown(&mut app);
+    assert!(
+        second[0] <= first[first.len() - 1] + 1,
+        "{first:?} {second:?}"
+    );
+    press(&mut app, KeyCode::End);
+    let (last, page) = shown(&mut app);
+    assert!(last.contains(&40) && page.contains("▌  ↵ open"), "{page}");
+    assert!(page.contains("r#40  n40n"), "{page}");
+
+    let mut held = long(1);
+    held["handoff"] = json!({"handoff": {"brief": {"goal": LONG.repeat(9)}}});
+    app.load(Ok(rows(vec![], vec![held])));
+    let (_, page) = shown(&mut app);
+    assert!(page.contains("↵ shows the rest"), "{page}");
+    let mut item = queued("o/r#1", None);
+    item["after"] = json!(vec!["o/r#7"; 40]);
+    let page = screen(&mut queue(vec![item], 0), 80, 24);
+    assert!(page[21].trim() == "…", "{page:#?}");
+}
+
+#[test]
+fn the_details_are_of_the_lane_now_selected_when_the_one_before_leaves() {
+    let with_goal = |n: i64| {
+        let mut lane = lane(n, "t", "idle");
+        lane["handoff"] = json!({"handoff": {"brief": {"goal": format!("goal {n}")}}});
+        lane
+    };
+    let mut app = app(vec![], vec![with_goal(1), with_goal(2)]);
+    app.tab = Tab::Lanes;
+    press(&mut app, KeyCode::End);
+    assert!(screen(&mut app, 80, 24).join("").contains("goal 2"));
+    app.load(Ok(rows(vec![], vec![with_goal(1)])));
+    let shown = screen(&mut app, 80, 24).join("");
+    assert!(
+        shown.contains("goal 1") && !shown.contains("goal 2"),
+        "{shown}"
+    );
+}
+
+#[test]
+fn why_a_machine_was_not_read_again_is_whole_and_its_items_stay() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = two_machines(dir.path());
+    let read = || Read::State("server".into());
+    app.found(read(), Ok(vec![state(json!({}))]));
+    app.found(read(), Err(LONG.into()));
+    let shown = screen(&mut app, 80, 45).join("\n");
+    let (above, list) = shown.split_at(shown.find("ISSUE").unwrap());
+    assert!(above.contains("! ") && words_in_order(above), "{shown}");
+    assert!(list.contains("r#3"), "{shown}");
+}
+
+#[test]
+fn a_refresh_keeps_the_selected_row_on_the_screen_but_never_undoes_a_scroll() {
+    let lanes = |goal: &str| {
+        let mut lanes: Vec<_> = (1..=40).map(|n| lane(n, "t", "idle")).collect();
+        lanes[39]["handoff"] = json!({"handoff": {"brief": {"goal": goal}}});
+        Ok::<_, String>(rows(vec![], lanes))
+    };
+    let selected = |app: &mut App| list_of(&screen(app, 80, 24)).contains("#40");
+    let mut app = App::default();
+    app.load(Ok(rows(vec![], vec![lane(40, "t", "idle")])));
+    app.load(lanes(""));
+    app.tab = Tab::Lanes;
+    assert!(selected(&mut app), "it moved before the tab was opened");
+    app.load(lanes(&LONG.repeat(9)));
+    assert!(selected(&mut app), "its details grew");
+    for _ in 0..5 {
+        app.on(Event::Mouse(MouseEvent {
+            kind: MouseEventKind::ScrollUp,
+            column: 5,
+            row: 5,
+            modifiers: KeyModifiers::NONE,
+        }));
+    }
+    assert!(!selected(&mut app));
+    app.load(lanes(""));
+    assert!(!selected(&mut app), "the list was scrolled away from it");
+    let mut with_inbox = lanes("").unwrap();
+    with_inbox.inbox = vec![question(1, "q")];
+    app.load(Ok(with_inbox));
+    app.tab = Tab::Inbox;
+    screen(&mut app, 80, 24);
+    app.tab = Tab::Lanes;
+    assert!(!selected(&mut app), "another tab moved it");
+}
+
+#[test]
+fn a_page_down_on_usage_skips_no_line_under_a_long_reason() {
+    let mut app = queue(vec![], 0);
+    app.tab = Tab::Usage;
+    let named = |n: usize| {
+        let mut row = account(41.0);
+        row["name"] = json!(format!("n{n}n"));
+        row
+    };
+    app.found(Read::Plans(u32::MAX), Ok((0..20).map(named).collect()));
+    app.found(Read::Plans(300), Err(LONG.repeat(3)));
+    let shown = |app: &mut App| -> Vec<usize> {
+        let page = screen(app, 80, 24).join("");
+        (0..20)
+            .filter(|n| page.contains(&format!("n{n}n")))
+            .collect()
+    };
+    let first = shown(&mut app);
+    press(&mut app, KeyCode::PageDown);
+    let second = shown(&mut app);
+    assert!(
+        second[0] > 0 && second[0] <= first[first.len() - 1] + 1,
+        "{first:?} {second:?}"
+    );
+}
+
+fn heads(shown: &[String]) -> Vec<(usize, usize)> {
+    let names = [
+        "Needs you",
+        "Lanes ",
+        "Next in the queue",
+        "Merged today",
+        "Machines and orchestrators",
+    ];
+    let place = |name: &&str| {
+        let found = shown.iter().enumerate().skip(2);
+        let mut found = found.filter_map(|(y, l)| Some((y, l[..l.find(*name)?].chars().count())));
+        found
+            .next()
+            .unwrap_or_else(|| panic!("no {name}: {shown:#?}"))
+    };
+    names.iter().map(place).collect()
+}
+
+fn home(inbox: Vec<Value>, lanes: Vec<Value>) -> App {
+    let mut app = app(inbox, lanes);
+    app.tab = Tab::Home;
+    app
+}
+
+#[test]
+fn the_ui_starts_on_home_and_the_keys_of_the_other_pages_stay() {
+    let mut app = App::default();
+    app.load(Ok(rows(vec![], vec![])));
+    assert_eq!(app.tab, Tab::Home);
+    let pages = [Tab::Inbox, Tab::Lanes, Tab::Queue, Tab::Usage, Tab::Home];
+    for (key, tab) in ['1', '2', '3', '4', '0'].into_iter().zip(pages) {
+        press(&mut app, KeyCode::Char(key));
+        assert_eq!(app.tab, tab);
+    }
+    for tab in pages {
+        press(&mut app, KeyCode::Tab);
+        assert_eq!(app.tab, tab);
+    }
+    for tab in pages[..4].iter().rev() {
+        press(&mut app, KeyCode::BackTab);
+        assert_eq!(app.tab, *tab);
+    }
+}
+
+#[test]
+fn home_is_one_stack_of_panels_and_two_columns_from_140() {
+    let mut app = home(vec![], vec![]);
+    for width in [80, 139] {
+        let shown = screen(&mut app, width, 40);
+        let at = heads(&shown);
+        assert!(at.is_sorted_by(|a, b| a.0 < b.0 && a.1 == b.1), "{at:?}");
+        for none in [
+            "Nothing needs you",
+            "No lane is running. Press n",
+            "The queue is empty. Press n",
+            "Nothing merged yet",
+            "0 of 4 lanes working",
+        ] {
+            assert!(shown.join("").contains(none), "{none}: {shown:#?}");
+        }
+    }
+    let at = heads(&screen(&mut app, 140, 40));
+    assert!(at[0].0 == at[2].0 && at[0].1 < at[2].1, "{at:?}");
+    assert!(at[1].1 == at[0].1 && at[4].1 == at[2].1, "{at:?}");
+}
+
+#[test]
+fn a_panel_with_more_rows_than_room_says_how_many_it_leaves_out() {
+    let lanes = (1..=30).map(|n| lane(n, &format!("name{n}."), "idle"));
+    let mut app = home(vec![question(1, "which?")], lanes.collect());
+    for (width, height) in [(80, 24), (170, 24)] {
+        let shown = screen(&mut app, width, height);
+        let head = shown.iter().find(|l| l.contains(" Lanes  30 ")).unwrap();
+        let more = head.split(" more, 2 opens").next().unwrap();
+        let more: usize = more.rsplit(' ').next().unwrap().parse().unwrap();
+        let listed = shown.iter().filter(|l| l.contains("name")).count();
+        assert_eq!(listed + more, 30, "{shown:#?}");
+        assert!(
+            listed > 1 && shown.join("").contains("which?"),
+            "{shown:#?}"
+        );
+    }
+}
+
+#[test]
+fn home_shows_long_text_whole_where_there_is_room() {
+    let long = format!("{}theend", "word ".repeat(40));
+    let mut app = home(vec![question(1, &long)], vec![lane(1, &long, "idle")]);
+    for width in [80, 140] {
+        let shown = screen(&mut app, width, 50).join("\n");
+        assert_eq!(shown.matches("theend").count(), 2, "{shown}");
+    }
+}
+
+#[test]
+fn merged_today_is_what_merged_since_midnight_here() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("ledger.db");
+    let ledger = Ledger::open_and_migrate(&db).unwrap();
+    let me = Actor {
+        agent: Some("lane".into()),
+        session: Some("s".into()),
+    };
+    let day = ledger.day_began().unwrap();
+    assert!(day <= ledger.now().unwrap());
+    let long_ago = "2020-01-01T00:00:00.000Z";
+    for (n, merged_at) in [(1, Some(&*day)), (2, Some(long_ago)), (3, None)] {
+        let new = CreateInput {
+            title: format!("title {n}"),
+            kind: "code".into(),
+            pr_flow: "pr".into(),
+            ..CreateInput::default()
+        };
+        ledger.work_create(&me, &new, None, false).unwrap().unwrap();
+        let claim = ClaimInput::default();
+        let claimed = ledger.work_claim(&me, n, &claim, None, false);
+        claimed.unwrap().unwrap();
+        let pr = format!("o/r#{n}");
+        let handoff = json!({"summary": "s", "commit": "a".repeat(40), "pull_request": pr});
+        let handoff = serde_json::from_value(handoff).unwrap();
+        let handed = ledger.work_handoff(&me, n, &handoff, None, None, false);
+        handed.unwrap().unwrap();
+        if let Some(at) = merged_at {
+            let merged = chaperone_core::checks::MergedInput {
+                work: n,
+                pr,
+                merge_sha: "b".repeat(40),
+                head: "a".repeat(40),
+                merged_at: at.into(),
+                patch_id: None,
+            };
+            ledger.work_merged(&me, &merged).unwrap().unwrap();
+        }
+    }
+    let machines = Machines::load(&db).unwrap();
+    let read = snapshot(&ledger, &machines, &db, None, None);
+    let read = read.unwrap_or_else(|_| panic!("read"));
+    let titles: Vec<_> = read.merged.iter().map(|r| &r["title"]).collect();
+    assert_eq!(titles, ["title 1"]);
+    let mut app = App::of(&machines.machine);
+    app.load(Ok(read));
+    let shown = screen(&mut app, 80, 40);
+    let from = heads(&shown)[3].0;
+    assert!(shown[from + 1].contains("title 1"), "{shown:#?}");
+}
+
+#[test]
+fn home_tells_of_a_machine_when_any_of_its_three_readings_failed() {
+    let dir = tempfile::tempdir().unwrap();
+    let fine = json!({"server": {"status": "kept", "error": null, "age_secs": 120}});
+    let failed = json!({"server": {"status": "error", "error": "no route", "age_secs": 9000}});
+    for bad in 0..3 {
+        let mut app = two_machines(dir.path());
+        app.tab = Tab::Home;
+        let mut read = [fine.clone(), fine.clone(), fine.clone()];
+        let lanes = vec![on("server", lane(1, "far", "idle"))];
+        let data = |read| Snapshot {
+            read,
+            ..rows(vec![], lanes.clone())
+        };
+        app.load(Ok(data(read.clone())));
+        let shown = screen(&mut app, 100, 40).join("\n");
+        assert!(shown.contains("1 open lane, read 2m ago"), "{shown}");
+        assert!(!shown.contains("not every machine"), "{shown}");
+        read[bad] = failed.clone();
+        app.load(Ok(data(read)));
+        let shown = screen(&mut app, 100, 40).join("\n");
+        for part in [
+            "Nothing needs you here, but not every",
+            "! server",
+            "(no route)",
+        ] {
+            assert!(shown.contains(part), "{part}: {shown}");
+        }
+    }
+}
+
+#[test]
+fn a_working_lane_moves_on_home_too() {
+    assert!(home(vec![], vec![lane(1, "t", "working")]).moves());
+    assert!(!home(vec![], vec![lane(1, "t", "idle")]).moves());
+}
+
+fn full_home() -> App {
+    let repo = json!({"group": "repo", "state": "looked after", "level": "watch", "repo": "o/r"});
+    let inbox = vec![question(1, "which?"), ready(2), repo];
+    let mut data = rows(inbox, vec![lane(1, "one", "idle"), lane(2, "two", "idle")]);
+    for row in &mut data.lanes {
+        row["pane"] = json!("p1");
+    }
+    data.queue = vec![queued("o/r#7", None), queued("o/r#8", None)];
+    data.merged = vec![lane(3, "three", "idle")];
+    let mut app = App::default();
+    app.load(Ok(data));
+    app.found(Read::KeptPlans, Ok(vec![account(41.0)]));
+    app
+}
+
+fn go_to(app: &mut App, pane: Pane) {
+    press(app, KeyCode::Home);
+    while app.selected_row().unwrap().0 != pane {
+        press(app, KeyCode::Down);
+    }
+}
+
+#[test]
+fn the_arrows_walk_every_panel_of_home_an_empty_one_too() {
+    for (mut app, rows) in [(home(vec![], vec![]), 6), (full_home(), 10)] {
+        let mut seen = vec![];
+        for _ in 0..rows {
+            let shown = screen(&mut app, 80, 40);
+            assert!(shown.iter().any(|l| l.starts_with('▌')), "{shown:#?}");
+            seen.push(app.selected_row().unwrap().0);
+            press(&mut app, KeyCode::Down);
+        }
+        assert_eq!(app.selected(), rows - 1, "it stops at the last row");
+        seen.dedup();
+        assert_eq!(seen, PANES);
+        for _ in 0..rows {
+            press(&mut app, KeyCode::Up);
+        }
+        assert_eq!(app.selected(), 0);
+    }
+}
+
+#[test]
+fn enter_on_home_opens_the_lane_over_it_or_the_page_that_has_the_row() {
+    for (pane, work) in [(Pane::Needs, 1), (Pane::Lanes, 1), (Pane::Merged, 3)] {
+        let mut app = full_home();
+        go_to(&mut app, pane);
+        press(&mut app, KeyCode::Enter);
+        assert_eq!(app.page, Some((String::new(), work)), "{pane:?}");
+        press(&mut app, KeyCode::Esc);
+        assert_eq!((app.tab, app.page.is_none()), (Tab::Home, true));
+        assert_eq!(app.selected_row().unwrap().0, pane);
+    }
+    for (pane, down, tab, at) in [
+        (Pane::Queue, 1, Tab::Queue, 1),
+        (Pane::Accounts, 0, Tab::Usage, 0),
+        (Pane::Machines, 0, Tab::Queue, 0),
+        (Pane::Machines, 1, Tab::Inbox, 2),
+    ] {
+        let mut app = full_home();
+        go_to(&mut app, pane);
+        (0..down).for_each(|_| drop(press(&mut app, KeyCode::Down)));
+        press(&mut app, KeyCode::Enter);
+        assert_eq!((app.tab, app.selected()), (tab, at), "{pane:?}");
+    }
+    let mut none = home(vec![], vec![]);
+    go_to(&mut none, Pane::Merged);
+    press(&mut none, KeyCode::Enter);
+    assert!(none.tab == Tab::Home && matches!(none.toast, Some((Err(_), _))));
+}
+
+#[test]
+fn a_row_on_home_is_acted_on_there() {
+    for pane in [Pane::Needs, Pane::Lanes] {
+        let mut app = full_home();
+        go_to(&mut app, pane);
+        assert_eq!(press(&mut app, KeyCode::Char('m')), None);
+        assert!(app.dialog.is_none(), "lane 1 is not ready");
+        press(&mut app, KeyCode::Char('a'));
+        type_text(&mut app, "blue");
+        let job = press(&mut app, KeyCode::Enter);
+        assert!(matches!(job, Some(Job::Answer { id: 10, .. })), "{job:?}");
+        app.done(false, Ok("Answered".into()));
+        let job = press(&mut app, KeyCode::Char('g'));
+        assert!(matches!(job, Some(Job::Jump { .. })), "{job:?}");
+        press(&mut app, KeyCode::Down);
+        press(&mut app, KeyCode::Char('m'));
+        let job = press(&mut app, KeyCode::Char('y'));
+        assert!(matches!(job, Some(Job::Merge { work: 2, .. })), "{job:?}");
+        assert_eq!(app.tab, Tab::Home);
+    }
+    let mut app = full_home();
+    press(&mut app, KeyCode::Char('n'));
+    assert!(matches!(app.dialog, Some(Dialog::New(_))) && app.tab == Tab::Home);
+    press(&mut app, KeyCode::Esc);
+    for key in ['p', 'l', 's'] {
+        assert_eq!(press(&mut app, KeyCode::Char(key)), None);
+        let shown = screen(&mut app, 80, 24).join("");
+        assert!(shown.contains("works on the Queue page: 3"), "{shown}");
+    }
+}
+
+#[test]
+fn a_queue_item_on_home_moves_only_among_the_items() {
+    let mut app = full_home();
+    go_to(&mut app, Pane::Queue);
+    assert_eq!(press(&mut app, KeyCode::Char('K')), None, "a lane is above");
+    let first = |app: &App| app.pane(Pane::Queue)[0]["key"].clone();
+    assert_eq!(first(&app), "o/r#7");
+    let job = press(&mut app, KeyCode::Char('J'));
+    assert!(matches!(job, Some(Job::Move { before: None, .. })));
+    assert_eq!(first(&app), "o/r#8");
+    let selected = app.selected_row().unwrap().1;
+    assert_eq!(selected["key"], "o/r#7", "the item stays selected");
+    assert_eq!(press(&mut app, KeyCode::Char('J')), None);
+    press(&mut app, KeyCode::Char('x'));
+    assert!(matches!(&app.dialog, Some(Dialog::Remove { key, .. }) if key == "o/r#7"));
+}
+
+#[test]
+fn a_refresh_keeps_the_row_selected_in_its_own_panel_of_home() {
+    let lanes = || vec![lane(1, "one", "idle"), lane(2, "two", "idle")];
+    let mut app = home(vec![ready(2)], lanes());
+    go_to(&mut app, Pane::Lanes);
+    press(&mut app, KeyCode::Down);
+    let at = |app: &App| {
+        let (pane, row) = app.selected_row().unwrap();
+        (pane, row["work_id"].as_i64())
+    };
+    assert_eq!(at(&app), (Pane::Lanes, Some(2)));
+    app.load(Ok(rows(vec![question(1, "q"), ready(2)], lanes())));
+    assert_eq!(at(&app), (Pane::Lanes, Some(2)));
+    app.load(Ok(rows(vec![question(1, "q")], lanes()[..1].to_vec())));
+    assert_eq!(at(&app), (Pane::Lanes, Some(1)), "its place in its panel");
+    app.load(Ok(rows(vec![], vec![])));
+    assert_eq!(at(&app), (Pane::Lanes, None));
+    go_to(&mut app, Pane::Machines);
+    app.found(Read::KeptPlans, Ok(vec![account(1.0), account(2.0)]));
+    assert_eq!(app.selected_row().unwrap().0, Pane::Machines);
+}
+
+#[test]
+fn the_selected_row_of_a_long_panel_is_on_the_screen_and_a_second_click_opens_it() {
+    let lanes = (1..=200).map(|n| lane(n, &format!("name{n}."), "idle"));
+    let mut app = home(vec![question(1, "which?")], lanes.collect());
+    for (width, height) in [(80, 24), (170, 24)] {
+        go_to(&mut app, Pane::Lanes);
+        for n in 1..=200 {
+            let shown = screen(&mut app, width, height);
+            let at = shown.iter().position(|l| l.contains(&format!("name{n}.")));
+            let at = at.unwrap_or_else(|| panic!("{n}: {shown:#?}"));
+            assert!(shown[at].starts_with('▌'), "{shown:#?}");
+            assert!(shown[at + 1].contains("↵ open"), "{shown:#?}");
+            let listed = shown.iter().filter(|l| l.contains("name")).count();
+            let more = format!("{} more, 2 opens", 200 - listed);
+            assert!(shown.join("").contains(&more), "{more}: {shown:#?}");
+            press(&mut app, KeyCode::Down);
+        }
+        press(&mut app, KeyCode::Up);
+        press(&mut app, KeyCode::Up);
+        let shown = screen(&mut app, width, height);
+        let row = shown.iter().position(|l| l.contains("name197.")).unwrap();
+        for _ in 0..2 {
+            assert!(app.page.is_none());
+            app.on(Event::Mouse(MouseEvent {
+                kind: MouseEventKind::Down(MouseButton::Left),
+                column: 5,
+                row: row as u16,
+                modifiers: KeyModifiers::NONE,
+            }));
+            screen(&mut app, width, height);
+        }
+        assert_eq!(app.page.take().map(|p| p.1), Some(197));
+    }
+}
+
+#[test]
+fn home_says_what_is_left_on_each_account_and_never_a_guess() {
+    let with = |name: &str, change: &dyn Fn(&mut Value)| {
+        let mut row = account(41.0);
+        row["name"] = json!(name);
+        change(&mut row);
+        row
+    };
+    let mut app = full_home();
+    app.found(
+        Read::KeptPlans,
+        Ok(vec![
+            with("two", &|r| {
+                let five =
+                    json!({"name": "5 h", "left_percent": 8, "resets_at": "2999-01-01T00:00:00Z"});
+                r["windows"].as_array_mut().unwrap().push(five);
+            }),
+            with("past", &|r| {
+                r["windows"][0]["resets_at"] = json!("2026-01-01T00:00:00Z")
+            }),
+            with("failed", &|r| r["error"] = json!("no route")),
+            with("never", &|r| {
+                (r["windows"], r["read_at"]) = (json!([]), Value::Null)
+            }),
+        ]),
+    );
+    let shown = screen(&mut app, 120, 50);
+    let line = |name: &str| shown.iter().find(|l| l.contains(name)).unwrap();
+    let two = line("claude two");
+    assert!(two.contains("! claude two"), "{two}");
+    assert!(two.contains("week 41% left, 5 h 8% left"), "{two}");
+    assert!(two.contains("resets in"), "{two}");
+    assert!(line("claude past").contains("week has reset since"));
+    let failed = line("claude failed");
+    assert!(
+        failed.contains("41% left. Not read again: no route"),
+        "{failed}"
+    );
+    assert!(line("claude never").contains("not read yet: 4 reads it"));
+}
+
+#[test]
+fn home_reads_accounts_without_asking_and_says_how_to_list_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("ledger.db");
+    let mut app = home(vec![], vec![]);
+    assert!(
+        screen(&mut app, 80, 40)
+            .join("")
+            .contains("Reading the accounts")
+    );
+    assert_eq!(app.wants(), [Read::KeptPlans]);
+    let machines = Machines::load(&db).unwrap();
+    app.found(Read::KeptPlans, Read::KeptPlans.run(&db, &machines));
+    assert_eq!(app.wants(), [], "not again at once");
+    let shown = screen(&mut app, 170, 40).join("");
+    assert!(
+        shown.contains("No account is listed. Write them in"),
+        "{shown}"
+    );
+
+    Ledger::open_and_migrate(&db).unwrap();
+    let asked = dir.path().join("asked");
+    let list = format!(
+        "machine = 'mac'\n[[account]]\ntool = 'claude'\nname = 'work'\nconfig_dir = '/nowhere'\n\
+         [[remote]]\nmachine = 'server'\ncommand = ['sh', '-c', 'touch {}; echo no route >&2; exit 1']\n",
+        asked.display()
+    );
+    std::fs::write(dir.path().join("plans.toml"), list).unwrap();
+    let read = Read::KeptPlans.run(&db, &machines).unwrap();
+    assert!(read.len() == 2 && read.iter().all(|r| r["error"].is_null()));
+    assert!(!asked.exists() && !dir.path().join("plans-last.json").exists());
+    let line = |app: &mut App| {
+        let shown = screen(app, 120, 40);
+        let row = shown.iter().find(|l| l.contains(" server "));
+        row.unwrap_or_else(|| panic!("{shown:#?}")).clone()
+    };
+    app.found(Read::KeptPlans, Ok(read));
+    assert!(line(&mut app).contains("not read yet: 4 reads it"));
+    Read::Plans(300).run(&db, &machines).unwrap();
+    assert!(asked.exists());
+    app.found(Read::KeptPlans, Read::KeptPlans.run(&db, &machines));
+    assert!(line(&mut app).contains("! server"), "{}", line(&mut app));
+    assert!(line(&mut app).contains("no route"), "{}", line(&mut app));
+    app.tab = Tab::Usage;
+    assert_eq!(app.wants(), [Read::Plans(300)], "Usage asks the tools");
+}
+
+#[test]
+fn home_fits_a_tiny_screen_and_prints_no_control_character() {
+    let bad = "a\u{1b}[31m\nb".to_string() + &" long".repeat(30);
+    let mut app = home(vec![question(1, &bad)], vec![lane(1, &bad, "working")]);
+    for (width, height) in [(1, 1), (20, 5), (80, 3), (80, 24), (170, 9)] {
+        for _ in 0..6 {
+            let shown = screen(&mut app, width, height).join("");
+            assert!(!shown.contains(char::is_control), "{shown}");
+            press(&mut app, KeyCode::Down);
+        }
+        press(&mut app, KeyCode::Home);
+    }
+}
+
+#[test]
+fn home_asks_github_once_for_titles_and_no_other_machine() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = two_machines(dir.path());
+    app.tab = Tab::Home;
+    app.found(Read::KeptPlans, Ok(vec![]));
+    assert_eq!(app.wants(), [Read::Issues("o/r".into())]);
+    app.found(
+        Read::Issues("o/r".into()),
+        listed(vec![issue(1, "its title")]),
+    );
+    assert_eq!(app.wants(), []);
+    let shown = screen(&mut app, 100, 40).join("");
+    assert!(shown.contains("its title"), "{shown}");
+}
+
+#[test]
+fn home_never_cuts_an_issue_number_while_there_is_room() {
+    let mut far = lane(593, &"word ".repeat(30), "idle");
+    far["key"] = json!("o/chaperone#593");
+    let longest = format!("o/{}#1234", "name-".repeat(9));
+    let mut long = lane(1234, "t", "idle");
+    long["key"] = json!(longest);
+    for (row, end) in [(on("workstation", far), "n:chaperone#593"), (long, "#1234")] {
+        let mut app = home(vec![], vec![row]);
+        for width in [80, 140, 170] {
+            let shown = screen(&mut app, width, 40).join("\n");
+            assert!(shown.contains(end), "{end} at {width}: {shown}");
+        }
+    }
+}
+
+#[test]
+fn home_asks_again_only_for_an_issue_queued_since_the_last_read() {
+    let ago = |secs| std::time::Instant::now() - std::time::Duration::from_secs(secs);
+    let dir = tempfile::tempdir().unwrap();
+    let ledger = Ledger::open_and_migrate(&dir.path().join("ledger.db")).unwrap();
+    let mut app = queue(vec![queued("o/r#7", None)], 1);
+    app.tab = Tab::Home;
+    app.found(Read::KeptPlans, Ok(vec![]));
+    app.issues_read.insert("o/r".into(), ago(100));
+    assert_eq!(app.wants(), [], "no title, but it was there at the read");
+    let mut new = queued("o/r#8", None);
+    new["added_at"] = json!(ledger.now().unwrap());
+    app.data.as_mut().unwrap().queue.push(new);
+    assert_eq!(app.wants(), [Read::Issues("o/r".into())]);
+    app.found(Read::Issues("o/r".into()), listed(vec![issue(1, "t")]));
+    assert_eq!(app.wants(), []);
 }
