@@ -206,7 +206,6 @@ pub fn declares(bin: &Path, dir: &Path, table: &str, deadline: Instant) -> Resul
     }
 }
 
-/// `[review] daisy`: the lane waits for the outside review of its PR.
 pub fn outside_review(bin: &Path, dir: &Path, deadline: Instant) -> Result<bool, Error> {
     let Some(found) = base_profile(bin, dir, deadline)? else {
         return Ok(false);

@@ -479,7 +479,7 @@ fn answer(
     }
 }
 
-/// No turn has anything to do for it (#646).
+/// Such an end needs no turn, unless the lane starts its outside review in it (#646).
 fn verify_waits(prompt: &str, work: i64) -> Option<bool> {
     let ended = prompt.strip_prefix("<task-notification>")?;
     let (_, file) = ended.split_once("<output-file>")?;
@@ -494,7 +494,7 @@ fn verify_waits(prompt: &str, work: i64) -> Option<bool> {
     Some(data["work_id"] == work && data["hand_off"]["did"] == "waits for CI")
 }
 
-/// The lane starts the outside review in that turn; so also when the profile cannot be read.
+/// A profile that cannot be read counts as one that asks for the review: the turn is not blocked.
 fn starts_review(item: &WorkItem) -> bool {
     let wt = Path::new(item.worktree_path.as_deref().unwrap_or_default());
     let deadline = Instant::now() + PROFILE_DEADLINE;
