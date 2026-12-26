@@ -2469,3 +2469,12 @@ fn home_asks_again_only_for_an_issue_queued_since_the_last_read() {
     app.found(Read::Issues("o/r".into()), listed(vec![issue(1, "t")]));
     assert_eq!(app.wants(), []);
 }
+
+#[test]
+fn the_queue_shows_the_title_an_item_was_queued_with() {
+    let mut row = queued("CORE-7", None);
+    row["title"] = json!("seats");
+    let mut app = queue(vec![row], 1);
+    let shown = screen(&mut app, 120, 24).join("");
+    assert!(shown.contains("seats"), "{shown}");
+}

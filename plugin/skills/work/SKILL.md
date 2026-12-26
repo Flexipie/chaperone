@@ -14,6 +14,8 @@ Each command prints JSON; `--help` has the rest. `<repo>` is `owner/name` or a p
   machine `chaperone queue --machine <name> add ...`. A refusal names the machines the repo may run on, or the one
   that has the issue already. `unchecked` names each machine that could not be checked: tell the owner.
   When `will_not_start` is not null, tell the owner what it says: the repo is not at `auto`.
+  When `no_title` is not null, this machine could not read the tracker issue. If you can read it another way, remove it
+  and add it again with `--source-text-stdin` and its `{"title", "body"}` as JSON on stdin.
   The orchestrator plans each item before a lane starts; `stage` in `queue list` says `planning`, `question` or
   `ready`. When the owner says so, `--direct` (or `chaperone queue direct <key>` later) skips the plan, and
   `--approve` starts it only once they approved the plan.

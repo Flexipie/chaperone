@@ -101,6 +101,7 @@ impl Setup {
             .args(args)
             .env("PATH", format!("{}:{path}", self.dir.path().display()))
             .env("CHAPERONE_START_WAIT", "1")
+            .env("CHAPERONE_DAISY_CLI", self.path("daisy"))
             .envs([("DAISY_AGENT", agent), ("DAISY_SESSION", agent)])
             .env_remove("DAISY_CLI_READONLY")
             .env_remove("CHAPERONE_LOCAL")
@@ -847,4 +848,49 @@ fn an_approval_for_a_lane_there_is_recorded_there_alone() {
     assert!(said.contains("merge.approved"), "{said}");
     assert_eq!(approvals("server"), [head]);
     assert!(approvals("laptop").is_empty());
+}
+
+#[test]
+fn an_issues_text_reaches_another_machine_on_stdin_alone() {
+    let s = Setup::new(&format!("{BOTH}[repos]\n'o/r' = ['server']\n"));
+    s.script(
+        "daisy",
+        r#"echo '{"ok":true,"data":{"title":"its title","body":"its text"}}'"#,
+    );
+    let add = ["queue", "--machine=server", "add", "CORE-7", "--repo=o/r"];
+    assert_eq!(s.on("laptop", &add)["data"]["no_title"], Value::Null);
+    let given = [&add[..3], &["CORE-8", "--repo=o/r", "--title", "a title"]].concat();
+    s.on("laptop", &given);
+    let calls = std::fs::read_to_string(s.path("calls")).unwrap();
+    assert!(
+        !calls.contains("its t") && !calls.contains("a title"),
+        "{calls}"
+    );
+    let items = s.on("server", &["queue", "list"])["data"]["items"].take();
+    assert_eq!(items[0]["title"], "its title");
+    assert_eq!(items[1]["title"], "a title");
+    let ledger = Ledger::open(&s.path("server/ledger.db")).unwrap();
+    let text = ledger.queue_text("CORE-7").unwrap().unwrap();
+    assert_eq!(text.body.as_deref(), Some("its text"));
+
+    let older = "error: unexpected argument '--source-text-stdin' found";
+    let error = json!({"ok": false, "error": {"code": "usage", "message": older}});
+    s.script(
+        "server/chaperone",
+        &format!(
+            "echo '{}' >&2; exit 2",
+            error.to_string().replace('\'', "'\\''")
+        ),
+    );
+    let (_, _, why) = s.refused(&[&add[..3], &["CORE-9", "--repo=o/r"]].concat());
+    assert!(why.contains("update chaperone on server"), "{why}");
+    std::fs::remove_file(s.path("daisy")).unwrap();
+    let answer = json!({"ok": true, "data": {"payload": {"key": "CORE-9", "repo": "o/r"}}});
+    s.script("server/chaperone", &format!("echo '{answer}'"));
+    let added = s.on("laptop", &[&add[..3], &["CORE-9", "--repo=o/r"]].concat());
+    let why = added["data"]["no_title"].to_string();
+    assert!(
+        why.contains("chaperone queue --machine server add CORE-9"),
+        "{why}"
+    );
 }

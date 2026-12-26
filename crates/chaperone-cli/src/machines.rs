@@ -12,6 +12,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use chaperone_core::child::{self, Failed};
 use chaperone_core::ledger::Refusal;
+use chaperone_core::queue::SourceText;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -29,6 +30,7 @@ const MERGE_TIMEOUT: Duration = Duration::from_secs(240);
 /// Longer than herdr may take to open an orchestrator's session, or to close it once opened.
 const START_TIMEOUT: Duration = Duration::from_secs(240);
 const ANSWER_CAP: usize = 16 << 20;
+const STDIN_FLAG: &str = "--source-text-stdin";
 
 #[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -285,6 +287,30 @@ impl Remote {
         self.call(args, WRITE_TIMEOUT, "")
     }
 
+    /// `queue add` there. The text goes on stdin: any user of that machine can
+    /// read a process's arguments.
+    pub fn queue_add(&self, args: &[String], text: Option<&SourceText>) -> Result<Value, CliError> {
+        let Some(text) = text else {
+            return self.write(args);
+        };
+        let mut args = args.to_vec();
+        let at = args.iter().position(|a| a == "add").map_or(0, |at| at + 1);
+        args.insert(at, STDIN_FLAG.into());
+        let input = json!(text.capped()).to_string();
+        let added = self.call_fed(&args, Some(input.as_bytes()), WRITE_TIMEOUT, "");
+        added.map_err(|e| match e {
+            CliError::Passed(mut e) if e.code == "usage" && e.message.contains(STDIN_FLAG) => {
+                e.message = format!(
+                    "{0}: its chaperone is too old to take the issue's title and text, and nothing \
+                     was queued: update chaperone on {0}",
+                    self.machine
+                );
+                CliError::Passed(e)
+            }
+            e => e,
+        })
+    }
+
     pub fn level(&self, args: &[String]) -> Result<Value, CliError> {
         let unknown = ". Whether the level was set is not known. Set it again: that is safe";
         self.call(args, START_TIMEOUT, unknown)
@@ -352,6 +378,16 @@ impl Remote {
     }
 
     fn call(&self, args: &[String], limit: Duration, unknown: &str) -> Result<Value, CliError> {
+        self.call_fed(args, None, limit, unknown)
+    }
+
+    fn call_fed(
+        &self,
+        args: &[String],
+        input: Option<&[u8]>,
+        limit: Duration,
+        unknown: &str,
+    ) -> Result<Value, CliError> {
         let name = &self.machine;
         let silent = |why: String, unknown: &str| {
             CliError::Passed(ErrorBody {
@@ -375,7 +411,7 @@ impl Remote {
         cmd.args(["-o", "BatchMode=yes", "-o", "ConnectTimeout=5", "--"])
             .arg(&self.ssh)
             .arg(format!("env {env} chaperone {}", quoted.join(" ")));
-        let out = child::run(&mut cmd, Instant::now() + limit, ANSWER_CAP);
+        let out = child::run_fed(&mut cmd, input, Instant::now() + limit, ANSWER_CAP);
         let out = out.map_err(|e| match e {
             Failed::Spawn(e) => silent(format!("ssh did not start: {e}"), ""),
             Failed::TimedOut => lost(format!("nothing in {}s", limit.as_secs())),
@@ -409,12 +445,16 @@ impl Remote {
     }
 }
 
-/// Forwards this command to another machine's chaperone.
+/// Forwards this command to another machine's chaperone, less the issue's
+/// title and text, which [`Remote::queue_add`] sends.
 pub fn argv() -> Vec<String> {
     let (mut args, mut words) = (Vec::new(), std::env::args().skip(1));
     while let Some(word) = words.next() {
         match word.split_once('=').map_or(&*word, |(flag, _)| flag) {
-            "--db" | "--machine" | "--format" => drop((!word.contains('=')).then(|| words.next())),
+            "--db" | "--machine" | "--format" | "--title" => {
+                drop((!word.contains('=')).then(|| words.next()))
+            }
+            STDIN_FLAG => {}
             _ => args.push(word),
         }
     }

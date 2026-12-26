@@ -6,7 +6,7 @@ use chaperone_core::checks::{AskInput, AttentionInput, MergedInput};
 use chaperone_core::ledger::{Actor, Applied, EventKind, Evidence, Ledger, Mutation, Refusal};
 use chaperone_core::orchestrators::Order;
 use chaperone_core::queue::{
-    Elsewhere, LaneThere, Level, Mark, QueueAdd, QueueItem, QueuedThere, Stop,
+    Elsewhere, LaneThere, Level, Mark, QueueAdd, QueueItem, QueuedThere, SourceText, Stop,
 };
 use chaperone_core::work::{ClaimInput, CreateInput, HandoffInput, UpdateInput};
 use common::{actor, assert_consistent};
@@ -1234,4 +1234,55 @@ fn a_level_does_not_change_who_may_merge() {
         level(&ledger, "o/p", lower, None);
         assert_eq!(risk(), auto);
     }
+}
+
+fn add_text(ledger: &Ledger, title: &str, body: &str) -> Result<(), Refusal> {
+    let add = QueueAdd {
+        key: "core-7".into(),
+        repo: Some("o/r".into()),
+        source_text: Some(SourceText {
+            title: title.into(),
+            body: Some(body.into()),
+        }),
+        ..QueueAdd::default()
+    };
+    let added = ledger.queue_add(&actor("q"), &add, false).unwrap();
+    added.map(drop)
+}
+
+#[test]
+fn an_item_keeps_the_title_and_text_it_was_queued_with_last() {
+    let (_dir, path, ledger) = ledger();
+    add_text(&ledger, "old", "old body").unwrap();
+    ledger
+        .queue_remove(&actor("q"), "CORE-7", false)
+        .unwrap()
+        .unwrap();
+    let token = format!("ghp_{}", "a".repeat(36));
+    add_text(&ledger, "two\nlines\0", &format!("use {token}")).unwrap();
+    assert_eq!(first(&ledger).title.as_deref(), Some("two lines"));
+    let text = ledger.queue_text("CORE-7").unwrap().unwrap();
+    assert_eq!(text.body.unwrap(), "use [redacted:github_token]");
+    assert_consistent(&path);
+
+    let blank = add_text(&ledger, " \n", "b").unwrap_err();
+    assert!(blank.to_string().contains("blank"), "{blank}");
+}
+
+#[test]
+fn an_item_queued_without_a_title_has_its_slices_heading() {
+    let (_dir, path, ledger) = ledger();
+    let add = QueueAdd {
+        key: "CORE-7".into(),
+        repo: Some("o/r".into()),
+        ..QueueAdd::default()
+    };
+    ledger.queue_add(&actor("q"), &add, false).unwrap().unwrap();
+    assert_eq!(first(&ledger).title, None);
+    assert_eq!(ledger.queue_text("CORE-7").unwrap(), None);
+    let body = "## slice 1: seats  (CORE-7)\ndone when: x\n";
+    let spec = ledger.spec_create(&actor("q"), "CORE-1", None, body, None, false);
+    spec.unwrap().unwrap();
+    assert_eq!(first(&ledger).title.as_deref(), Some("seats"));
+    assert_consistent(&path);
 }

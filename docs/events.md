@@ -392,7 +392,7 @@ repo stood; the write path refuses new ones (#311) and nothing reads it now. The
 
 | Kind | Command | Payload |
 | --- | --- | --- |
-| `queue.added` | `queue add` | `key` (`owner/repo#N`, or a tracker key, uppercase), `repo`, `label` and `agent` (`claude`, `codex` or `cursor`), each null when not given, `after` (the keys it waits for) |
+| `queue.added` | `queue add` | `key` (`owner/repo#N`, or a tracker key, uppercase), `repo`, `label` and `agent` (`claude`, `codex` or `cursor`), each null when not given, `after` (the keys it waits for), and since #610 `source_text` for a tracker key whose title was read: `{title, body}`, no `body` when only the title was given |
 | `queue.moved` | `queue move` | `key`, `before` (the key it now precedes, or null for the end) |
 | `queue.removed` | `queue remove` | `key` |
 | `queue.limited` | `queue limit` | `lanes`, `repo` (absent for the whole machine) |
