@@ -201,63 +201,9 @@ pub fn run(
             actor,
         } => {
             let raw = read_json(file)?;
-            let mut input: HandoffInput = serde_json::from_str(&raw)
+            let input: HandoffInput = serde_json::from_str(&raw)
                 .map_err(|e| Refusal::InvalidInput(format!("handoff JSON: {e}")))?;
-            if input.enters_ready()
-                && let Some(words) = ledger.lane_words(id)?
-            {
-                input.or_words(words);
-            }
-            // Only a handoff that enters ready is checked against the worktree.
-            let head = if input.enters_ready() {
-                // An unknown item is the write's to refuse.
-                let item = ledger.work_get(id, &ledger.now()?)?.ok();
-                let (wt, branch) = item
-                    .map(|i| (i.worktree_path, i.branch))
-                    .unwrap_or_default();
-                observed_head(wt.as_deref(), branch.as_deref())?
-            } else {
-                None
-            };
-            // With no worktree to read, the gate checks the handoff's commit.
-            if input.enters_ready()
-                && let Some(at) = head.clone().or_else(|| input.commit.clone())
-            {
-                to_owner(ledger, id, &at, &mut input)?;
-            }
-            let actor = actor.resolve();
-            let written =
-                ledger.work_handoff(&actor, id, &input, head.as_deref(), None, dry(dry_run))??;
-            let mut out = value(written)?;
-            let blocks = input.status.as_deref() == Some("blocked");
-            if !dry_run && (blocks || input.enters_ready()) {
-                orchestrate::wake_for_lane(ledger, db, id);
-            }
-            out["unclosed_questions"] = json!(ledger.answered_in_chat(id)?);
-            let ended = input.status.as_deref().is_some_and(work::is_terminal);
-            if dry_run || !(ended || input.enters_ready()) {
-                return one(out);
-            }
-            let item = ledger.work_get(id, &ledger.now()?)??;
-            if ended {
-                put_stopped(
-                    &mut out,
-                    procs::stop_in(ledger, id, item.worktree_path.as_deref()),
-                );
-                return one(out);
-            }
-            let _ = explain::start(db, id, &actor);
-            let wt = item.worktree_path.as_deref().map(Path::new);
-            let wt = wt.filter(|wt| wt.is_absolute());
-            let url = input.pull_request.as_deref().and_then(crate::checks::pr_of);
-            let (Some(pr), Some(wt)) = (item.pr_ref.or(url), wt) else {
-                return one(out);
-            };
-            out["reviewers"] = match crate::checks::request_reviewers(wt, &pr) {
-                Ok(requested) => json!({"requested": requested}),
-                Err(error) => json!({"error": error}),
-            };
-            one(out)
+            hand_off(ledger, db, id, input, dry(dry_run), &actor.resolve())
         }
         WorkCmd::Words {
             id,
@@ -445,6 +391,67 @@ pub(crate) fn items(v: Vec<impl Serialize>) -> Result<Outcome, CliError> {
         next_cursor: None,
         has_more: false,
     }))
+}
+
+pub(crate) fn hand_off(
+    ledger: &Ledger,
+    db: &Path,
+    id: i64,
+    mut input: HandoffInput,
+    dry_run: bool,
+    actor: &Actor,
+) -> Result<Outcome, CliError> {
+    if input.enters_ready()
+        && let Some(words) = ledger.lane_words(id)?
+    {
+        input.or_words(words);
+    }
+    let head = if input.enters_ready() {
+        // An unknown item is the write's to refuse.
+        let item = ledger.work_get(id, &ledger.now()?)?.ok();
+        let (wt, branch) = item
+            .map(|i| (i.worktree_path, i.branch))
+            .unwrap_or_default();
+        observed_head(wt.as_deref(), branch.as_deref())?
+    } else {
+        None
+    };
+    if input.enters_ready()
+        && let Some(at) = head.clone().or_else(|| input.commit.clone())
+    {
+        to_owner(ledger, id, &at, &mut input)?;
+    }
+    let written = ledger.work_handoff(actor, id, &input, head.as_deref(), None, dry_run)??;
+    let mut out = value(written)?;
+    let blocks = input.status.as_deref() == Some("blocked");
+    if !dry_run && (blocks || input.enters_ready()) {
+        orchestrate::wake_for_lane(ledger, db, id);
+    }
+    out["unclosed_questions"] = json!(ledger.answered_in_chat(id)?);
+    let ended = input.status.as_deref().is_some_and(work::is_terminal);
+    if dry_run || !(ended || input.enters_ready()) {
+        return one(out);
+    }
+    let item = ledger.work_get(id, &ledger.now()?)??;
+    if ended {
+        put_stopped(
+            &mut out,
+            procs::stop_in(ledger, id, item.worktree_path.as_deref()),
+        );
+        return one(out);
+    }
+    let _ = explain::start(db, id, actor);
+    let wt = item.worktree_path.as_deref().map(Path::new);
+    let wt = wt.filter(|wt| wt.is_absolute());
+    let url = input.pull_request.as_deref().and_then(crate::checks::pr_of);
+    let (Some(pr), Some(wt)) = (item.pr_ref.or(url), wt) else {
+        return one(out);
+    };
+    out["reviewers"] = match crate::checks::request_reviewers(wt, &pr) {
+        Ok(requested) => json!({"requested": requested}),
+        Err(error) => json!({"error": error}),
+    };
+    one(out)
 }
 
 /// A ready handoff's `brief.check_by_hand` with each `owner:` finding a

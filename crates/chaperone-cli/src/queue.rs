@@ -31,6 +31,7 @@ use crate::output::{CliError, ErrorBody, Meta, Outcome};
 use crate::plans::lane_account;
 use crate::quiet;
 use crate::starts;
+use crate::tail;
 use crate::work::{items, observed_head, one, resolve_repo, sweep_due, sweep_merged, value};
 
 const STATUS_TIMEOUT: Duration = Duration::from_secs(30);
@@ -338,6 +339,7 @@ pub fn run(
                 Ok(swept) => swept,
                 Err(e) => json!({ "error": ErrorBody::from_cli(&e).message }),
             };
+            let ci = tail::run(ledger, db);
             let quiet = quiet::nudge(ledger, &actor);
             let mut others = Others::read(ledger, db, false, |view| machines.ask(view, true))?;
             let asked = blockers::ask(ledger, db, &others.held())?;
@@ -350,6 +352,9 @@ pub fn run(
                 }
             };
             let mut ran = start_all(ledger, db, machines, &actor, merges, quiet, orchestrators)?;
+            if let Outcome::One(ran) = &mut ran {
+                ran["ci"] = ci;
+            }
             if let (Outcome::One(ran), Some(why)) = (&mut ran, asked)
                 && let Some(unchecked) = ran["unchecked"].as_array_mut()
             {

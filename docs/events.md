@@ -69,7 +69,7 @@ A lane is a work item. `changed` is `{column: {from, to}}`, the lane columns the
 | `lane.claimed` | `work claim` | `lease_secs`, `lease_expires_at`, `changed`, optional `account`; on the first claim the stamp `pipeline_id`, `pipeline_hash`, `route`, and optional `source_text`: `{title, body, from}` (`harness`: read by gh, as is one with no `from`; `caller`: `--source-text-file`) or `{error}` |
 | `lane.renewed` | `work claim` by the holder | `lease_secs`, `lease_expires_at`, optional `account`, `changed` |
 | `lane.taken_over` | `work claim` | `from {agent, session}`, `reason` (`lease expired` with `expired_at`, or `forced` with `live_until`), `lease_secs`, `lease_expires_at`, optional `account`, `changed` |
-| `lane.updated` | `work update`, `work words`, `pr open`, `hook` | `changed`, optional `reason`, `head_sha` (the commit `pr open` pushed; `reason` is then `ci fix` or `base merge` when it was only that), `words {summary, brief, commit}` (`work words` only) |
+| `lane.updated` | `work update`, `work words`, `pr open`, `verify --hand-off`, `queue run`, `hook` | `changed`, optional `reason`, `head_sha` (the commit `pr open` pushed; `reason` is then `ci fix` or `base merge` when it was only that), `words {summary, brief, commit}` (`work words` only), `ci_wait` (the head whose CI `queue run` waits for, with `from`, the newest event when its `verify` began, or with `reason` when it cannot end green and no agent could be told; null when the wait ended, with its `reason`) |
 | `lane.reopened` | `work update --status queued`, `queue run`, `ask --key` | `changed`, `reason` |
 | `lane.cancelled` | `work cancel`, `queue remove` | `changed`, `reason` |
 | `lane.released` | none since #635 | `changed` (holder cleared, `claimed` to `queued`) |

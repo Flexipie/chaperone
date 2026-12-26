@@ -395,6 +395,10 @@ pub(crate) fn waits(
         let why = needs.trim_start_matches(':').trim_start();
         return Ok(Some(("needs you", why.into(), w.updated_at.clone())));
     }
+    let untold = ledger.ci_wait(w)?.and_then(|c| c.untold);
+    if let Some((why, at)) = untold {
+        return Ok(Some(("red CI", why, at)));
+    }
     if let Some((at, error)) = ledger.stopped(w.id)? {
         let why = match error.starts_with(review::USED_UP) {
             true => error,

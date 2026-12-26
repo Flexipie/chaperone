@@ -53,6 +53,8 @@ use crate::output::{CliError, ErrorBody, Meta, Outcome};
 use crate::plans::claude_left;
 use crate::said;
 use crate::slot;
+use crate::tail;
+use crate::timer;
 use crate::work::{items, observed_head, one};
 use crate::worktree::{
     Companion, Required, Rerun, ReviewNotes, case_catalogue, code_globs, commands_in, declares,
@@ -317,9 +319,16 @@ pub fn verify(
     db: &Path,
     work: i64,
     smoke: Option<PathBuf>,
+    tail: Option<(Option<String>, bool)>,
     actor: &Actor,
 ) -> Result<Outcome, CliError> {
-    let _lock = ledger.lock_check(db, work, "verify")??;
+    if let Some(why) = tail.as_ref().and_then(|_| timer::missing()) {
+        return Err(refuse(format!(
+            "--hand-off is `queue run`'s to finish: {why}"
+        )));
+    }
+    let since = ledger.newest_event()?;
+    let lock = ledger.lock_check(db, work, "verify")??;
     let round = Instant::now();
     let _ = sweep(ledger, db);
     let mut from = None::<String>;
@@ -337,7 +346,7 @@ pub fn verify(
     let mut tests_from = Value::Null;
     let (tidied, mut stopped) = tidy_step(ledger, db, work, actor, false)?;
     let mut steps = Vec::from_iter(tidied);
-    if let Some(script) = smoke.filter(|_| stopped.is_null()) {
+    if let Some(script) = smoke.as_ref().filter(|_| stopped.is_null()) {
         let head = lane_head(&item)?;
         let input = CheckInput {
             work,
@@ -351,7 +360,7 @@ pub fn verify(
             small_change: None,
         };
         let step = Instant::now();
-        match record(ledger, db, input, &[], Some(&script), actor) {
+        match record(ledger, db, input, &[], Some(script), actor) {
             Ok(Outcome::One(recorded)) => {
                 let exit = &recorded["payload"]["run"]["exit"];
                 let mut row = step_row("smoke", &head, &recorded, *exit == 0);
@@ -535,12 +544,29 @@ pub fn verify(
         stopped = no;
     }
     no_room_stops(ledger, actor, work, stopped["why"].as_str().unwrap_or(""))?;
+    // `pr open` takes it itself.
+    drop(lock);
+    let mut handed = Value::Null;
+    if let (Some(pr), Some(head), true) = (tail, &from, stopped.is_null()) {
+        match tail::start(
+            ledger,
+            db,
+            &item,
+            pr,
+            smoke.as_deref(),
+            (head, since),
+            actor,
+        ) {
+            Ok(done) => handed = done,
+            Err((check, why)) => stopped = json!({"check": check, "why": why}),
+        }
+    }
     let elapsed_ms = round.elapsed().as_millis() as u64;
     let rounds = pr_rounds(ledger, &item, work)?;
     one(
         json!({"work_id": work, "steps": steps, "stopped": stopped, "elapsed_ms": elapsed_ms,
                "pr_rounds": rounds, "unclosed_questions": ledger.answered_in_chat(work)?,
-               "words": ask_words(ledger, work)?}),
+               "words": ask_words(ledger, work)?, "hand_off": handed}),
     )
 }
 

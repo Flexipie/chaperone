@@ -153,7 +153,7 @@ keys); without it this machine is `local`. A remote's rows are its last reading,
 | `check overturn` | `size --work <id> --reason <r> [--by orchestrator\|owner] [--said <words>\|--asked <question id>]` | write |
 | `check list` | `--work <id>` | read |
 | `check prune` | | read, removes directories |
-| `verify` | `--work <id> [--smoke <script>]` | write |
+| `verify` | `--work <id> [--smoke <script>] [--hand-off [--title <t>] [--ci-fix]]` | write; with `--hand-off` pushes, calls gh |
 | `pr open` | `--work <id> [--title <t>] [--draft] [--ci-fix]` | write, pushes, calls gh |
 | `merge` | `--work <id> [--machine <name>] [--head <sha>] [--despite-threads <why>] [--by orchestrator\|owner] [--said <words>\|--asked <question id>]` | write, calls gh and herdr |
 | `approve` | `--work <id> [--machine <name>] [--head <sha>]`, in a terminal, or with `--said <words>\|--asked <question id>` | write |
