@@ -1,4 +1,4 @@
-Send an item straight to a lane, with no plan or with the plan and questions as they are. The owner's: an agent's session needs --said
+Send an item straight to a lane, with no plan or with the plan and questions as they are. The owner's: an agent's session needs --said or --asked
 
 Usage: chaperone queue direct [OPTIONS] <KEY>
 
@@ -13,4 +13,5 @@ Options:
       --format <FORMAT>    Output format: json is one {ok, data, meta} object; jsonl is one item per line followed by a trailer that is the only line with an `ok` key [default: json] [possible values: json, jsonl]
       --session <SESSION>  Your session id, [A-Za-z0-9._:-]{1,120} (default: $DAISY_SESSION)
       --said <WORDS>       The owner's words, as they typed them in this agent session's chat: the command then runs as the owner
+      --asked <QUESTION>   In place of --said, the id of the question this session asked with this command (`ask ... -- <command>`) and the owner answered with a yes
   -h, --help               Print help

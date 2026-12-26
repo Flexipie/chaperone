@@ -8,7 +8,7 @@ Commands:
   waive     Stop an open, verified or disputed finding blocking: the owner's, or a fresh agent's (--kind), never the lane's. Never waive a finding where a gate fails open on a path a lane can reach: fix it or ask the owner
   answer    Answer an open question finding, as anyone may
   label     Give an open review finding that does not block its outcome: left unfixed, or fixed in a commit. Only from a session that has held the lane; it keeps the finding's status, and `pr open` lists the outcome
-  overturn  Make a refuted or waived finding block again, as verified. Refused without --said from any session that has held the lane: the owner's
+  overturn  Make a refuted or waived finding block again, as verified. Refused without --said or --asked from any session that has held the lane: the owner's
   help      Print this message or the help of the given subcommand(s)
 
 Options:

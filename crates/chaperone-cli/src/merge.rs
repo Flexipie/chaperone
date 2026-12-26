@@ -28,6 +28,9 @@ pub const SESSION_MARKERS: [&str; 2] = ["CHAPERONE_WORK", "CHAPERONE_ORCHESTRATO
 /// Set over ssh, which asks no further machine.
 pub const LOCAL: &str = "CHAPERONE_LOCAL";
 
+/// Where the owner typed the answer a machine is told over ssh (#632).
+pub const FROM: &str = "CHAPERONE_FROM";
+
 fn in_session(marker: &str) -> bool {
     std::env::var_os(marker).is_some()
 }
@@ -36,9 +39,20 @@ pub fn in_agent_session() -> bool {
     SESSION_MARKERS.into_iter().any(in_session)
 }
 
+fn outside_a_session() -> bool {
+    ActorArgs::default().resolve() == Actor::default() && !in_agent_session()
+}
+
+pub fn typed_from(place: &str) -> Option<String> {
+    if from_another() {
+        return std::env::var(FROM).ok();
+    }
+    let owners = outside_a_session() && std::io::stdin().is_terminal();
+    owners.then(|| place.into())
+}
+
 pub fn approves(work: i64) -> Result<(), Refusal> {
-    let named = ActorArgs::default().resolve();
-    if named == Actor::default() && !in_agent_session() {
+    if outside_a_session() {
         return Ok(());
     }
     Err(Refusal::InvalidInput(format!(

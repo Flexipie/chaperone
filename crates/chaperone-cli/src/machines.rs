@@ -17,7 +17,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::inbox::span;
-use crate::merge::{LOCAL, SESSION_MARKERS, from_another};
+use crate::merge::{FROM, LOCAL, SESSION_MARKERS, from_another};
 use crate::output::{CODES, CliError, ErrorBody};
 
 /// This machine's name without a machines.toml.
@@ -307,6 +307,10 @@ impl Remote {
         self.call(args, WRITE_TIMEOUT, "")
     }
 
+    pub fn answer(&self, args: &[String], from: Option<&str>) -> Result<Value, CliError> {
+        self.call_fed(args, from, None, WRITE_TIMEOUT, "")
+    }
+
     /// The text goes on stdin: any user of that machine can read a process's arguments.
     pub fn queue_add(&self, args: &[String], text: Option<&SourceText>) -> Result<Value, CliError> {
         let Some(text) = text else {
@@ -316,7 +320,7 @@ impl Remote {
         let at = args.iter().position(|a| a == "add").map_or(0, |at| at + 1);
         args.insert(at, STDIN_FLAG.into());
         let input = json!(text.capped()).to_string();
-        let added = self.call_fed(&args, Some(input.as_bytes()), WRITE_TIMEOUT, "");
+        let added = self.call_fed(&args, None, Some(input.as_bytes()), WRITE_TIMEOUT, "");
         added.map_err(|e| match e {
             CliError::Passed(mut e) if e.code == "usage" && e.message.contains(STDIN_FLAG) => {
                 e.message = format!(
@@ -397,12 +401,13 @@ impl Remote {
     }
 
     fn call(&self, args: &[String], limit: Duration, unknown: &str) -> Result<Value, CliError> {
-        self.call_fed(args, None, limit, unknown)
+        self.call_fed(args, None, None, limit, unknown)
     }
 
     fn call_fed(
         &self,
         args: &[String],
+        from: Option<&str>,
         input: Option<&[u8]>,
         limit: Duration,
         unknown: &str,
@@ -419,6 +424,9 @@ impl Remote {
         let lost = |why: String| silent(why, unknown);
         let quoted: Vec<String> = args.iter().map(|a| quote(a)).collect();
         let mut env = format!("{LOCAL}=1");
+        if let Some(from) = from {
+            env += &format!(" {FROM}={}", quote(from));
+        }
         // The markers too, or a lane with no names would be the owner there.
         let names = ["DAISY_AGENT", "DAISY_SESSION"];
         for var in names.into_iter().chain(SESSION_MARKERS) {

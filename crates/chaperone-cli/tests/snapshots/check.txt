@@ -6,7 +6,7 @@ Commands:
   record    Record one check result on a work item. Refused from any session that has held it, except a lane's own smoke claim: pass your own --session. The same result again replays and writes nothing
   run       Run one check on the lane's commit in its worktree and record the result as the harness's. One run per lane at a time: a second is a conflict (exit 4). A run that fails records nothing; the same tree again replays
   waive     Waive a limit for a lane that cannot stay in it, as the size cap of one whose change only makes sense whole. The lane writes its own size reason (no --lines), which the owner can overturn. rounds, review, and --lines, are the owner's. The orchestrator may waive recheck once a lane, and accept (--lines) a size the lane gave its reason for, at any risk tier
-  overturn  Overturn a lane's size reason: the lane may not write one again. The owner's: refused without --said from any session that has held the lane
+  overturn  Overturn a lane's size reason: the lane may not write one again. The owner's: refused without --said or --asked from any session that has held the lane
   list      Every check recorded on a lane, waivers, smokes and verdicts included, oldest first, each with its commit, time and who recorded it; findings is a count
   prune     Remove the build directories and checkouts beside the ledger of lanes that are done, cancelled, merged or not in the ledger, as every `check run` and `verify` does first; a lane whose run is in progress is skipped. Writes nothing to the ledger
   help      Print this message or the help of the given subcommand(s)

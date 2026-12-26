@@ -1518,7 +1518,7 @@ fn tell_lane(
         ..AttentionInput::default()
     };
     let id = ledger.attention_record(who, &asked)??.event_id;
-    match answer_as(ledger, id, tell, None, None, who)? {
+    match answer_as(ledger, id, tell, None, None, None, who)? {
         Outcome::One(answer) => Ok((id, answer)),
         _ => Ok((id, Value::Null)),
     }
@@ -1532,7 +1532,15 @@ pub fn overrule(
     instead: &str,
     actor: &ActorArgs,
 ) -> Result<Outcome, CliError> {
-    if let Some(done) = there(machines, machine, "overrule", (id, instead), &[], actor)? {
+    if let Some(done) = there(
+        machines,
+        machine,
+        "overrule",
+        (id, instead),
+        &[],
+        None,
+        actor,
+    )? {
         return Ok(done);
     }
     let who = actor.or_owner()?;
