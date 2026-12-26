@@ -274,7 +274,7 @@ pub enum Cmd {
     /// the merged lanes waited, were built, checked and merged, then what cost time or
     /// failed: silent lanes, lanes with many rounds, failed starts, ended orchestrators,
     /// the extra reviewers, refused and slow commands. Each number is followed by the day
-    /// before's and the median of the seven days before, and `! WORSE` when it is worse than
+    /// before's and the median of the seven days before, and `! WORSE` when it is well above
     /// both. The other machines are asked at once, for at most 20 s; one that cannot be read
     /// is named as not read. At most five of each; with `--format json` (or jsonl) all of
     /// them, as {ok, data, meta}. What nothing recorded is not known, never 0. Read-only
