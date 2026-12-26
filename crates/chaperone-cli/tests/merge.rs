@@ -1261,9 +1261,23 @@ fn an_orchestrator_merges_no_lane_that_has_not_answered_an_overruled_choice() {
     };
     assert_eq!(ledger.answers_read(&who, 1, None).unwrap().len(), 1);
     lane.refused("orchestrator", &MERGE, held);
+    std::fs::write(lane.dir.path().join("wt/smoke.sh"), "echo works").unwrap();
+    let smoke = "check record --work 1 --check smoke --outcome ran --run smoke.sh --head";
+    let smoke: Vec<_> = smoke.split(' ').chain([&*lane.head]).collect();
+    let (ok, out) = lane.run("lane", &smoke);
+    assert!(ok, "{out}");
+    for check in ["plan_check", "review"] {
+        lane.harness(
+            json!({"check": check, "outcome": "ran", "head_sha": lane.head, "complete": true}),
+        );
+    }
     let handoff = lane.dir.path().join("handoff.json");
+    let ready = json!({"summary": "s", "status": "review", "ready": true, "commit": lane.head,
+        "pull_request": "o/r#1"});
+    std::fs::write(&handoff, ready.to_string()).unwrap();
     let (ok, out) = lane.run("lane", &["work", "handoff", "1", handoff.to_str().unwrap()]);
     assert!(ok, "{out}");
+    assert_eq!(lane.count("kind = 'phase.entered'"), 1, "a ready handoff");
     let (ok, out) = lane.run("orchestrator", &MERGE);
     assert!(ok && out["merge_sha"] == "e".repeat(40), "{out}");
 }

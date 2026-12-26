@@ -14,6 +14,7 @@ use crate::ledger::{
 use crate::merge::short;
 use crate::orchestrators::OVERRULE_OF;
 use crate::pipeline::sha_prefix_eq;
+use crate::work::IS_HANDOFF;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -190,8 +191,7 @@ impl Ledger {
              WHERE asked > coalesce((SELECT max(id) FROM events WHERE {APPROVAL_OF}), 0)
                AND NOT EXISTS (SELECT 1 FROM events
                  WHERE idempotency_key = 'attention:' || ?1 || ':read:' || asked
-                   AND id < (SELECT max(id) FROM events
-                     WHERE lane_id = ?1 AND kind = 'lane.handed_off'))"
+                   AND id < (SELECT max(id) FROM events WHERE lane_id = ?1 AND {IS_HANDOFF}))"
         );
         exists(self.conn(), &sql, params![work, pr, head])
     }
