@@ -562,7 +562,7 @@ pub enum PrCmd {
     /// tests (a pass on the same tree replays), refused past the
     /// pipeline's code line limit, with a file git counts no lines of, or
     /// when the tests fail. Then `git push origin <commit>:refs/heads/<branch>`
-    /// and `gh pr create`, or `gh pr edit` when the lane holds a PR or gh
+    /// and `gh pr create`, or an edit when the lane holds a PR or gh
     /// lists one for the branch, with a body made from ledger facts; a PR
     /// new to the ledger is recorded as `pr.opened` on that commit
     Open {
@@ -978,9 +978,9 @@ pub enum WorkCmd {
         actor: ActorArgs,
     },
     /// Record the merges GitHub made (say, by its merge queue) on every
-    /// open item with a PR, one gh call each: a merged PR as `work merged`
+    /// open item with a PR, one gh call per repo: a merged PR as `work merged`
     /// records it, then done, or its agent told while it runs, as `merge`
-    /// does. Open PRs are left; closed ones listed. Skips an item the caller
+    /// does. Open PRs are left; closed ones listed, and asked for once an hour. Skips an item the caller
     /// holds. Then the agent of each open lane whose branch no longer merges
     /// with its base is told so, once per base commit, with the files.
     /// Then the herdr workspace, worktree and branch of each item done
