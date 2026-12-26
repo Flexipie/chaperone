@@ -127,7 +127,7 @@ Daisy's ten codes, plus two from the engine and `doctor`'s `drift`.
 | `busy` | 1 | | `retryable: true`. `SQLITE_BUSY` after the 5 s busy timeout. |
 | `conflict` | 4 | `entity` (or `by`, `until` for a held lease) | Pass `--takeover` for a lease. |
 | `schema_mismatch` | 3 | `found`, `supported`, `hint` | Newer file: refused, upgrade the binary. Older or missing file: `hint` says run `chaperone migrate`. Foreign file (wrong `application_id`): refused. |
-| `usage` | 2 | `kind`, `help` | |
+| `usage` | 2 | `kind`, `help` | The message names the nearest valid flag or subcommand, else lists those there are (#617). |
 | `db` | 1 | | |
 | `internal` | 1 | | |
 | `runtime_unavailable` | 5 | `job_id`, `poll`, or `machine`, or `repo`, `text` | `retryable: true`. |
@@ -135,6 +135,29 @@ Daisy's ten codes, plus two from the engine and `doctor`'s `drift`.
 | `gate_denied` | 1 | `transition`, `gate`, `fact_paths`, `hint` | One `gate.denied` was appended. The failing gate id is also on stderr's message. `hint` (#294) names the command that passes the gate, fixed text chosen by the facts the gate read; the message ends with it. Null when no command does (an unstamped lane). |
 | `pipeline_unknown` | 1 | `pipeline_id`, `pipeline_hash` | Claim or transition on a pipeline id this binary has no document for. Writes nothing. |
 | `drift` | 1 | `findings` | `doctor` only: each finding as `{file, line, kind, message}`. Without `--skills` `line` is null, and `file` too for a login. |
+
+## Failed and slow commands
+
+Every command that fails, a usage error too, and every command that takes 1 second or more is counted in
+`<ledger>.counts/<day>.json` beside the ledger (#619), one file per UTC day:
+
+```json
+{"failed": [{"hour": 5, "command": "work get", "code": "not_found", "reason": "work item not found", "count": 2}],
+ "slow": [{"hour": 5, "command": "verify", "count": 1, "longest_ms": 61200, "total_ms": 61200}]}
+```
+
+`hour` is in UTC, so a reader can cut its own day. The same failure again in that hour raises `count`. A command that
+works in under a second writes nothing. `command` is the subcommand's name, empty when none was given. Past 300
+`failed` rows in a day a new `reason` is `other`. Files older than 30 days go when a new day's file is made.
+
+- **No arguments.** `reason` is the failed gate, what was not found, the kind of a usage error or, of any other
+  message, up to 12 of its plain words before the first `: `, with `_` for each value, quoted text and anything on the
+  command line.
+- **It never holds a command up.** The count is written after the command's output, without a lock and without opening
+  the ledger. When two commands write at once one count can be lost; the file stays whole. When it cannot be
+  written, or there is no ledger file, nothing is counted and the command's output and exit code are the same.
+- **Read-only.** It is no ledger write, so it also happens under `DAISY_CLI_READONLY=1`.
+- **Not timed:** `slot run` once its command has started (the time is that command's), `hook` and the terminal UI.
 
 ## Machines
 
@@ -229,7 +252,7 @@ so a relative one is refused (`invalid_input`, nothing written).
 
 ## Commands in M1
 
-Every write except `migrate`, `hook` and `draft` also takes `--agent` and `--session` (`queue add` takes `--actor-agent` for the first: its `--agent` is the lane's; `approve` takes neither), and every write but `migrate`, `hook`, `draft`, `approve`, `check record`, `check run`, `check waive`, `check overturn`, `verify`, `pr open`, `merge`, `reviews record`, `usage report`, `usage record`, `work merged`, `work sweep-merged`, `work rate`, `escape record`, `stats --scan-reverts`, `pipeline history --scan-reverts`, `queue run`, `orchestrate`, `decide`, `summarize`, `explain` and `attention record` takes `--dry-run`. `[x]` is optional.
+Every write except `migrate`, `hook` and `draft` also takes `--agent` and `--session` (`--actor-agent` is the first by another name; `queue add` takes only that one: its `--agent` is the lane's; `approve` takes neither), and every write but `migrate`, `hook`, `draft`, `approve`, `check record`, `check run`, `check waive`, `check overturn`, `verify`, `pr open`, `merge`, `reviews record`, `usage report`, `usage record`, `work merged`, `work sweep-merged`, `work rate`, `escape record`, `stats --scan-reverts`, `pipeline history --scan-reverts`, `queue run`, `orchestrate`, `decide`, `summarize`, `explain` and `attention record` takes `--dry-run`. `[x]` is optional.
 
 | Command | Argv | Kind |
 | --- | --- | --- |
@@ -325,6 +348,8 @@ Every write except `migrate`, `hook` and `draft` also takes `--agent` and `--ses
 `work create --kind` and `--pr-flow` are Chaperone's two additions to daisy's argv (#7). Both are optional and stored on `lane.created`. `--kind` defaults to `code` and `--pr-flow` to `pr`, so a skill that passes neither gets the strictest route. #14 reads them at the first claim, when the route is stamped.
 
 `work create` with no `--repo` takes the repo of the lane the creating (agent, session) holds, else of a lane in the same `--spec`, else of one with the same `--lane` key in the same spec (or, with no `--spec`, in none: a key is unique only per spec), newest first, so a lane split off by another can record its merge (#385). With nothing to take it stores none, and `work update --repo` gives the lane one later. `--repo` is `owner/name`, or a path to a git checkout, whose `origin` remote URL (`https://host/owner/name.git`, `git@host:owner/name.git`, `ssh://...`) gives the `owner/name` stored; anything else is `invalid_input` (#417). A lane's repo is set once: `--repo` naming another is `invalid_input`, unless the stored one is not `owner/name` (a path stored before #417), which `work update --repo` corrects once.
+
+`spec get` of a key that has no spec, as `--key` or as `<spec>`, is no error (#617): `data` is `{found: false, key}`, exit 0. With one, `found` is true beside the rest; `<spec>` that is no parent but a slice's key prints that slice, as `--key` does. A numeric spec id, a `--version`, or with both given the spec or its slice, that does not exist is `not_found`.
 
 `queue` is new (#486): the machine's one ordered list of issues to work on, over all repos. Only `queue run` starts lanes. `queue add` puts a key at the end: `owner/repo#N`, whose repo it takes, or a tracker key (`TEAM-123`), which needs `--repo` (as `work create` reads it). `--agent` is the CLI that runs the lane. A key already in the queue, or whose work item is past `queued` and not done or cancelled, is `conflict`, on another machine too (Machines, above); so is one whose work item on this machine is done, merged, or cancelled after a review of it ran, as a second lane would go on with its review and verdict: follow-up work needs a new issue; an `--after` that would make an item wait for itself, through other queued items too, is `invalid_input`. `queue move` and `queue remove` of a key not in the queue are `not_found`. Keys and repos match in any case. The item leaves when a work item with its key as `source_id` is claimed, and a work item with no repo takes the item's. The writes print `{event_id, kind, replayed, at, payload}`, `queue add` also `unchecked`, a list, `level` and `will_not_start` (Level, below). An item is queued on the machine that runs it (`--machine`, else this one), and `queue add` is `invalid_input` for a machine the repo does not name in `[repos]` (Machines, above).
 
@@ -605,7 +630,7 @@ the blocker or `needs you` text of a lane with a question listed is not repeated
 **Looked after (#550).** `inbox` and the terminal UI have a `repo` row for every repo with a level, an open lane or a queued item, on each machine, with
 `{level, orchestrator, woken_at, told, timer_ran_at, timer_error, why}`. `orchestrator` is `busy`, `idle`, `not open` or, when herdr cannot be read, `not known`, and null
 at `off`; `inbox` asks herdr once, and only where a repo is on. `woken_at` is its last prompt, null once its session ended, and `told` the ids that were open then
-(`brief`'s). `timer_ran_at` and `timer_error` are the last `queue run`'s (`<ledger>.run`, Timer above), the error also when it could not wake this repo's orchestrator, but not when another run at the same moment held it up: both null before the first, only the error when the record cannot be read.
+(`brief`'s). `timer_ran_at` and `timer_error` are the last `queue run`'s (`<ledger>.run`, Timer above), the error also when it could not wake this repo's orchestrator, but not when another run at the same moment held it up and herdr could be read: both null before the first, only the error when the record cannot be read.
 `why` says all of it as text. The row is `not looked after` at `off`, which is the owner's choice and asks for nothing, or when the repo has one of these `queue` rows, the first that holds, else `looked after`:
 
 - `paused`: the owner paused its orchestrator. `why` has when, and what waits for it.
@@ -782,7 +807,8 @@ waiter's own as ` (one at a time on <repo>)`), and once more with ` for 10 minut
 minutes. It then runs the command with `CHAPERONE_SLOT=<n>`; `slot run` with `CHAPERONE_SLOT` set
 runs at once and takes nothing, so a command inside a slot never waits on its own slot. Once the
 command starts nothing but the command writes to stdout: `slot run` exits with its code, or 128
-plus the signal that killed it. A command that cannot start is `invalid_input`. Killing `slot run`
+plus the signal that killed it. The command's PATH ends with `~/.cargo/bin` (#617). A
+command that cannot start is `invalid_input`, before any wait when it is a name on none of that PATH. Killing `slot run`
 alone frees the slot while the command may run on: stop a heavy job by its own `trap` inside the
 slot, never by killing the wrapper. `--kind` has one value, `heavy`. `slot list` prints
 `{limit, held, waiting}`: `held` each `{slot, lane, command, pid, since_ms, secs}`, `since_ms` when
@@ -882,7 +908,7 @@ Each lane is `{id, title, kind, pipeline_id, claimed_at, merged_at, claim_to_mer
 - The review numbers read `check.finished` `local_review` and `pr_review` that ran (R11's `review.finished` and `finding.recorded`, events.md "Replaced names"). `head_reviewed`: every merged head has a local review on it (null until every PR has merged, as `verdict_on_head`). `flat_rounds`: adjacent local scores, recorded after the lane's first PR and ordered by daisy's job id, where the later is not higher. `reraised_findings`: verified findings grouped by trimmed lowercased title, the distinct jobs in each group minus one, summed, plus each finding a counted harness review wrote with `same_as` (the verifier ruled it a repeat of an earlier one). `verified_findings`: findings (by `finding_key`, once each) whose latest record in job order is verified. `verified_findings_after_handoff`: those whose latest record is on a review recorded after the first real handoff (one whose `next_action` does not start with `reviewing`, else the earliest; all of them when there is no handoff). The time is when Chaperone recorded the review, since daisy's finish time is not stored, so a review recorded late counts as after.
 - The harness's `review` counts as a review too: only a complete one from the harness producer, as `findings.open_blocking` reads them, and a carried one only when the review it names counts (its findings stay that one's). Its finding is verified while its latest `finding.updated` move, by anyone, in log order, is `verified` (a `refuted` clears it; `disputed`, `fixed` and `waived` keep it). It counts for `head_reviewed` as a local review does, and for `reraised_findings` each harness review is its own job. Its `flat_rounds`: a complete, not carried harness review on another commit than the one before it that finds again every verified `finding_key` of that one (which had at least one).
 - On a lane stamped with a schema 2 pipeline (by the stamped id whatever its hash: a prompt edit moves the hash; `v20`, no longer embedded, still counts as one), the handoff of `verified_findings_after_handoff` is the ready point instead, since its first handoff is at planning: the first harness `merge_verdict` that said yes, else the first `pr.opened`.
-- `extra_reviewers` (#586) is `{<reviewer>: {runs, answered, findings, confirmed, dropped, tokens}}` over the lane's reviews with an `extra`, `{}` without one: the times it was listed and the times it answered, its findings and those of them confirmed and dropped (the rest are `unconfirmed`), and its `usage` summed under the tool's own names, which differ between tools and may count a token under two. One that found what another did is confirmed too. The cohort has their sum.
+- `extra_reviewers` (#586) is `{<reviewer>: {runs, skipped, answered, findings, confirmed, dropped, tokens}}` over the lane's reviews with an `extra`, `{}` without one: the times it was listed and not skipped, the times it was skipped (#614), the times it answered, its findings and those of them confirmed and dropped (the rest are `unconfirmed`), and its `usage` summed under the tool's own names, which differ between tools and may count a token under two. One that found what another did is confirmed too. The cohort has their sum, and `resting` (`skipped, no answer in its last 3 runs, tried again after <time>`) on one that is skipped on this machine now, absent otherwise.
 - `commits_after_handoff` is always null: it is a git count (events.md, PR), not a ledger read.
 - `sources` names where the numbers came from: `reviews`, the checks its reviews came from (`local_review`, `pr_review`, `review`), and `ready_point`, which point the after-handoff count used (`handoff`, `verdict`, `pr_opened`, or null with none). `tokens.steps` is keyed by its step.
 
@@ -1303,8 +1329,10 @@ list for none), else the machine does (`CHAPERONE_EXTRA_REVIEWERS=cursor-agent,a
 None is listed by default: **the change and what it is for go to the model of each listed tool**. They get 180 s once the
 lenses are done, then are killed. Each runs inside `bwrap`, the checkout read-only, with its own login, no variable of the
 caller, and rules that refuse it a shell, writes and the web. One with no `bwrap` (macOS), no login or not on `PATH` is
-not run. `verify`'s review step and the event show `extra` (events.md): who answered, why one did not, and what each
-found. None of it blocks by itself (#586, [ADR 0586](decisions/0586-extra-check.md)): one session, `extra_check`, on the
+not run. One that gave no answer in its last three runs on this machine's ledger, over all its repos and whatever the reason,
+is skipped for a day after the last of them (#614), then tried once: an answer ends it, another miss skips it for a day more.
+`verify`'s review step and the event show `extra` (events.md): who answered, why one did not, which was skipped, and what each
+found. `pr open` names those that did not answer or were skipped in one line of the body. None of it blocks by itself (#586, [ADR 0586](decisions/0586-extra-check.md)): one session, `extra_check`, on the
 verifier's runner or a lean pipeline's own reviewer's, checks the 5 most severe findings of each reviewer against the
 code, in what is left of 300 s after the lenses (a verifier's own time not counted). One it verifies is `confirmed`: a finding of the review like any other,
 which blocks by its severity, with who found it in `found_by`. The same bug found twice, by two of them or by the main

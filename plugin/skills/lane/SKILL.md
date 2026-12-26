@@ -45,7 +45,7 @@ Anything else: Needs you.
 ## 2. Understand
 
 Read `${CLAUDE_SKILL_DIR}/judgement.md`, then the task (`gh issue view` for a GitHub key, the
-tracker's tool otherwise), `chaperone spec get --key $0` (it may be `not_found`) and the questions of
+tracker's tool otherwise), `chaperone spec get --key $0` (`found` false: it has none) and the questions of
 `chaperone lane $2`. A section with an approach is the plan the repo's orchestrator made before this lane
 started, and an answered question there is a decision, the owner's or the orchestrator's: both go in
 `brief.decisions`, and neither is asked again. Then hand

@@ -1,5 +1,4 @@
-//! `work claim` through the binary, with a fake `gh` first on `PATH` that
-//! logs its argv and answers issue o/r#1 only.
+//! `work claim`. A test that brings no `gh` of its own gets the runner's, which fails.
 
 use std::process::Command;
 
@@ -411,4 +410,27 @@ fn a_claim_that_cannot_read_what_to_keep_writes_no_settings() {
     lane.put("home/.claude/settings.json", "{");
     lane.warns("wt", "settings.json");
     assert_eq!(lane.settings("wt"), None);
+}
+
+#[test]
+fn a_test_that_brings_no_gh_reads_no_issue() {
+    let dir = tempfile::tempdir().unwrap();
+    let run = |args: &[&str]| {
+        let out = Command::new(BIN)
+            .arg("--db")
+            .arg(dir.path().join("ledger.db"))
+            .args(args)
+            .envs([("DAISY_AGENT", "lane"), ("DAISY_SESSION", "lane")])
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{args:?}: {out:?}");
+        String::from_utf8(out.stdout).unwrap()
+    };
+    run(&["migrate"]);
+    let of = ["--source", "github", "--source-id", "o/r#1"];
+    run(&[&["work", "create", "--title", "t"][..], &of].concat());
+    run(&["work", "claim", "1"]);
+    let events = run(&["work", "events", "1"]);
+    let refused = "gh issue view: no test reaches the network: this one brought no gh of its own";
+    assert!(events.contains(refused), "{events}");
 }

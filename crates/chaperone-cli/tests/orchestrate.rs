@@ -1261,8 +1261,12 @@ fn a_timer_that_cannot_wake_the_orchestrator_needs_the_owner() {
     let lock = s.lock();
     lock.lock().unwrap();
     assert_eq!(s.pass()["code"], "conflict");
-    drop(lock);
     assert_eq!(s.inbox(), "nothing needs you\n", "another run wakes it");
+    s.set("broken", "");
+    s.pass();
+    s.unset("broken");
+    let inbox = s.inbox();
+    assert!(inbox.starts_with("not woken  o/r  "), "{inbox}");
 }
 
 #[test]
@@ -1616,6 +1620,49 @@ fn a_session_that_lost_its_names_reaches_no_orchestrator() {
     let names = ["--actor-agent=a", "--session=s"];
     let add = [&["queue", "add", "o/r#9"][..], &names].concat();
     assert!(lost("CHAPERONE_WORK", &add).status.success());
+}
+
+#[test]
+fn an_issue_with_no_spec_is_a_normal_answer() {
+    let s = Setup::new(0);
+    s.level(Level::Auto);
+    s.queue(&["o/r#1"]);
+    let judge = s.brief()["judge"].to_string();
+    assert!(judge.contains("to plan  o/r#1"), "{judge}");
+    let by_key = ["spec", "get", "--key", "o/r#1"];
+    let none = json!({"found": false, "key": "o/r#1"});
+    assert_eq!(s.ok("lane", &by_key), none);
+    assert_eq!(s.ok("lane", &["spec", "get", "o/r#1"]), none);
+
+    s.plan("o/r#1");
+    let slice = s.ok("lane", &by_key);
+    assert_eq!(slice["found"], true);
+    assert_eq!(slice["section"]["key"], "o/r#1");
+    let spec = s.ok("lane", &["spec", "get", "o/r#1"]);
+    assert_eq!(
+        (&spec["found"], &spec["version"]),
+        (&json!(true), &json!(1))
+    );
+    s.set(
+        "two.md",
+        "## slice 1: Import it  (o/r#5)\ndone when: it imports\n",
+    );
+    let file = s.path("two.md");
+    let create = ["spec", "create", "--parent", "o/r#4", "--file"];
+    s.ok("lane", &[&create[..], &[file.to_str().unwrap()]].concat());
+    let slice = s.ok("lane", &["spec", "get", "o/r#5"]);
+    assert_eq!(slice, s.ok("lane", &["spec", "get", "--key", "o/r#5"]));
+    assert_eq!(slice["parent_key"], "o/r#4");
+
+    for never in [
+        &["spec", "get", "99"][..],
+        &["spec", "get", "1", "--version", "9"],
+        &["spec", "get", "o/r#8", "--key", "o/r#5"],
+    ] {
+        let out = s.command("lane", never).output().unwrap();
+        let err: Value = serde_json::from_slice(&out.stderr).unwrap();
+        assert_eq!(err["error"]["code"], "not_found", "{never:?}: {err}");
+    }
 }
 
 #[test]
