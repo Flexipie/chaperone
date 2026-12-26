@@ -2,7 +2,7 @@ What is left on each AI account
 
 What is left on each AI account in plans.toml (beside the ledger), on this machine and the others it names: per window the percentage left and when it resets, how old the reading is, and the tokens lanes spent on it in the last 7 days. An account that cannot be read says why and keeps its last reading. Reads only what each tool prints, never a credential file
 
-plans.toml has `machine` (this one's name), `claude_limit` (the percent used at which a Claude login is full and no session goes on there, 98 when unset) and `team_command`. Each `[[account]]` has `tool` (claude, codex, cursor or google), `name` (for claude, what `work claim --account` takes), `config_dir` (claude only), `shared` and `team_user` (read from team_command). Each `[[remote]]` has `machine` and `command`, its `plans --json`
+plans.toml has `machine` (this one's name), `claude_limit` (the percent used at which a Claude login is full and no session goes on there, 98 when unset) and `team_command`. Each `[[account]]` has `tool` (claude, codex, cursor or google), `name` (for claude, what `work claim --account` takes), `config_dir` (claude only), `shared` and `team_user` (read from team_command). Each `[[remote]]` has `machine` and `command`, its `plans --json`. `[lane_tools]` is in `work claim --help`
 
 Usage: chaperone plans [OPTIONS]
 

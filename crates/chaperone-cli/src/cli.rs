@@ -395,7 +395,8 @@ pub enum Cmd {
     /// Claude login is full and no session goes on there, 98 when unset) and `team_command`. Each
     /// `[[account]]` has `tool` (claude, codex, cursor or google), `name` (for claude, what
     /// `work claim --account` takes), `config_dir` (claude only), `shared` and `team_user` (read
-    /// from team_command). Each `[[remote]]` has `machine` and `command`, its `plans --json`
+    /// from team_command). Each `[[remote]]` has `machine` and `command`, its `plans --json`.
+    /// `[lane_tools]` is in `work claim --help`
     Plans {
         /// The {ok, data, meta} object instead of lines
         #[arg(long)]
