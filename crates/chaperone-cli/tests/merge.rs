@@ -951,7 +951,7 @@ impl Risky {
                 "mergeCommit": {"oid": "e".repeat(40)}});
             std::fs::write(file, pr.to_string()).unwrap();
         }
-        let (ci, runs) = (file("ci.json"), file("runs.json"));
+        let (ci, runs, job) = (file("ci.json"), file("runs.json"), file("job.json"));
         let rollup = json!({"headRefOid": head, "statusCheckRollup": [check("test", "SUCCESS")]});
         std::fs::write(&ci, rollup.to_string()).unwrap();
         std::fs::write(&runs, r#"{"total": 0, "runs": []}"#).unwrap();
@@ -961,7 +961,8 @@ impl Risky {
             "echo \"$*\" >> {log:?}\ncase \"$*\" in\n\
              *'after: \"p2\"'*) exec cat {page:?};;\n*reviewThreads*) exec cat {threads:?};;\n*pullRequests*) exec cat {open:?};;\n\
              *statusCheckRollup*) exec cat {ci:?};;\n\
-             *'actions/runs?head_sha={head}&'*) exec cat {runs:?};;\nesac\n\
+             *'actions/runs?head_sha={head}&'*) exec cat {runs:?};;\n\
+             *actions/jobs/*) exec cat {job:?};;\nesac\n\
              case $2 in view) cat {view:?};; graphql) echo '{{\"isMergeQueueEnabled\":false}}';;\n\
              merge) cp {merged:?} {view:?};; esac\n"
         );
@@ -1395,6 +1396,25 @@ fn an_orchestrator_merges_only_on_green_ci() {
         rollup(&lane.head, checks);
         lane.refused("orchestrator", &MERGE, &why);
     }
+    let mut mac = check("mac", "CANCELLED");
+    mac["detailsUrl"] = json!("https://github.com/o/r/actions/runs/7/job/70");
+    let cancelled = json!({"id": 7, "name": "ci", "status": "completed", "conclusion": "failure"});
+    runs(1, json!([cancelled]));
+    let red = format!("passed: mac (cancelled), workflow ci (failure){tail}");
+    rollup(&lane.head, json!([ok, mac]));
+    lane.refused("orchestrator", &MERGE, "gh api ");
+    write("job.json", json!({"lost": false}));
+    lane.refused("orchestrator", &MERGE, &red);
+    write("job.json", json!({"lost": true}));
+    let waits = "o/r#1 waits for CI: mac never got a machine, and `chaperone queue run` reruns it";
+    lane.refused("orchestrator", &MERGE, waits);
+    rollup(&lane.head, json!([check("lint", "FAILURE"), mac]));
+    lane.refused(
+        "orchestrator",
+        &MERGE,
+        "passed: lint (failure), mac (cancelled)",
+    );
+    runs(0, json!([]));
     rollup(&"a".repeat(40), json!([ok]));
     lane.refused("orchestrator", &MERGE, "no answer on the checks of");
     std::fs::remove_file(lane.dir.path().join("ci.json")).unwrap();
@@ -1514,8 +1534,11 @@ fn the_merge_page_says_what_github_has_and_when_it_cannot_be_read() {
         json!({"isResolved": resolved, "comments": {"nodes": [
             {"author": {"__typename": kind, "login": login}, "body": "why?\nmore"}]}})
     };
+    let mut arm = check("arm", "CANCELLED");
+    arm["steps"] = json!({"totalCount": 0});
+    arm["checkSuite"] = json!({"workflowRun": {"databaseId": 1}});
     let github = |head: &str| {
-        let checks = json!({"totalCount": 101, "nodes": [check("lint", "FAILURE"), check("mac", "STALE"),
+        let checks = json!({"totalCount": 101, "nodes": [check("lint", "FAILURE"), check("mac", "STALE"), arm,
             check("test", "SUCCESS"), {"context": "deploy", "state": "PENDING"}]});
         let threads = json!({"totalCount": 3, "nodes": [thread("ana", "User", false),
             thread("ben", "User", true), thread("cursor", "Bot", false)]});
@@ -1529,8 +1552,9 @@ fn the_merge_page_says_what_github_has_and_when_it_cannot_be_read() {
     let page = github(&lane.head);
     let ci = json!([{"mark": "bad", "text": "lint did not pass"},
         {"mark": "bad", "text": "mac did not pass"},
+        {"mark": "unchecked", "text": "arm never got a machine: `queue run` reruns it"},
         {"mark": "unchecked", "text": "deploy has not finished"},
-        {"mark": "unchecked", "text": "only the first 4 of 101 were read"},
+        {"mark": "unchecked", "text": "only the first 5 of 101 were read"},
         {"mark": "note", "text": "1 passed"}]);
     assert_eq!(section(&page, "CI"), ci);
     let people = json!([{"mark": "bad", "text": "ana: why?"}]);

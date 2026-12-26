@@ -18,8 +18,8 @@ use chaperone_core::backend::{self, BACKENDS};
 use chaperone_core::cases;
 use chaperone_core::checks::{
     ATTEMPTS_WAIVER, Attached, AttentionInput, CheckInput, EscapeInput, FindingMove, LaneFinding,
-    NOTE_CHARS, RECHECK_WAIVER, ROUNDS_WAIVER, RunInput, SIZE_WAIVER, SMALL_CHANGE,
-    SMOKE_SKIP_LINES, evidence_ok, line_break, sha_ok,
+    NOTE_CHARS, RECHECK_WAIVER, ROUNDS_WAIVER, RunInput, SECOND_REVIEW_WAIVER, SIZE_WAIVER,
+    SMALL_CHANGE, SMOKE_SKIP_LINES, evidence_ok, line_break, sha_ok,
 };
 use chaperone_core::child;
 use chaperone_core::comments::only_comments;
@@ -28,7 +28,7 @@ use chaperone_core::git::{self, ChangedFile};
 use chaperone_core::github;
 use chaperone_core::ledger::{self, Actor, Evidence, Kept, Ledger, LedgerError, Refusal};
 use chaperone_core::merge;
-use chaperone_core::pipeline::{self, Check, Fact, Pipeline};
+use chaperone_core::pipeline::{self, Check, Fact, FactBundle, Pipeline};
 use chaperone_core::plan;
 use chaperone_core::review::{self, Facts, Planned, Since};
 use chaperone_core::risk::{Tier, orchestrates};
@@ -187,6 +187,7 @@ pub fn check(ledger: &Ledger, db: &Path, cmd: CheckCmd) -> Result<Outcome, CliEr
                 (WaiveKind::Rounds, None, Some(n)) => (ROUNDS_WAIVER, Some(n)),
                 (WaiveKind::Review, None, None) => (ATTEMPTS_WAIVER, None),
                 (WaiveKind::Recheck, None, None) => (RECHECK_WAIVER, None),
+                (WaiveKind::SecondReview, None, None) => (SECOND_REVIEW_WAIVER, None),
                 (WaiveKind::Rounds, _, None) => {
                     return Err(refuse("check waive rounds needs --rounds".into()));
                 }
@@ -352,7 +353,7 @@ pub fn verify(
     let mut would_meet = Vec::new();
     // A spent lane's no stops verify only after `cases`, so its cases still reach the owner.
     let mut spent_no = None;
-    let mut alone = false;
+    let mut alone = None;
     let mut tests_from = Value::Null;
     let beside = Cell::new(None);
     let (tidied, mut stopped) = tidy_step(ledger, db, work, actor, false)?;
@@ -403,14 +404,14 @@ pub fn verify(
         }
         if check == "tests" {
             let facts = ledger.project(work, from.as_deref())?;
-            let no_code = facts.get("commit.changes_code") == &Fact::Bool(false);
-            if facts.get("tests.carried") == &Fact::Bool(true) {
-                let head = from.as_deref().unwrap_or_default();
-                steps.push(json!({"check": "tests", "head": head,
-                    "carried_from": tests_from, "passed": true}));
-                continue;
-            }
-            if no_code {
+            if !runs_tests(&facts) {
+                if facts.get("tests.carried") == &Fact::Bool(true) {
+                    let head = from.as_deref().unwrap_or_default();
+                    steps.push(json!({"check": "tests", "head": head,
+                        "carried_from": tests_from, "passed": true}));
+                } else if facts.get("tests.left_to_ci") == &Fact::Bool(true) {
+                    steps.push(json!({"check": "tests", "head": from, "left_to_ci": tests_from}));
+                }
                 continue;
             }
         }
@@ -429,11 +430,8 @@ pub fn verify(
         let ran = match check {
             "diff" => run_diff(ledger, db, work, actor),
             "review" => run_review(ledger, db, work, actor, &|| {
-                let due = ledger.project(work, from.as_deref()).is_ok_and(|f| {
-                    f.get("tests.carried") != &Fact::Bool(true)
-                        && f.get("commit.changes_code") != &Fact::Bool(false)
-                });
-                if due {
+                let facts = ledger.project(work, from.as_deref());
+                if facts.is_ok_and(|f| runs_tests(&f)) {
                     beside.set(Some(run_tests(ledger, db, work, actor, "tests")));
                 }
             }),
@@ -459,22 +457,28 @@ pub fn verify(
         let head = p["head_sha"].as_str().unwrap_or_default();
         from.get_or_insert_with(|| head.into());
         if check == "diff" {
-            tests_from = p["tests_carried_from"].clone();
+            let left = p["tests_left_to_ci"].get("from");
+            tests_from = left.unwrap_or(&p["tests_carried_from"]).clone();
         }
         if check == "verdict" {
             would_meet = serde_json::from_value(p["would_meet"].clone()).unwrap_or_default();
         }
         if check == "review" {
-            alone = p.get(review::VERDICT_FROM).is_some();
+            alone = p
+                .get(review::VERDICT_FROM)
+                .map(|_| match p["lenses"] == json!([]) {
+                    true => "second review",
+                    false => "required reviews",
+                });
         }
         let mut unjudged = String::new();
         if p["after_review"] == true {
             let read = review::reviewed(ledger, work)?.unwrap_or_default();
             unjudged = match alone {
-                false => format!("; nobody judged {head}: this repeats the verdict on {read}"),
-                true => format!(
-                    "; nobody judged {head} but its required reviews: the rest repeats the \
-                     verdict on {read}"
+                None => format!("; nobody judged {head}: this repeats the verdict on {read}"),
+                Some(read_by) => format!(
+                    "; nobody judged {head} but its {read_by}: the rest repeats the verdict on \
+                     {read}"
                 ),
             };
         }
@@ -562,6 +566,9 @@ pub fn verify(
             stopped = stop;
         }
     }
+    if let Some(head) = from.as_deref().filter(|_| stopped.is_null()) {
+        stopped = no_second(ledger, pipeline, work, head)?;
+    }
     if let Some(no) = spent_no.filter(|_| stopped.is_null()) {
         stopped = no;
     }
@@ -590,6 +597,13 @@ pub fn verify(
                "pr_rounds": rounds, "unclosed_questions": ledger.answered_in_chat(work)?,
                "words": ask_words(ledger, work)?, "hand_off": handed}),
     )
+}
+
+fn runs_tests(facts: &FactBundle) -> bool {
+    let is = |fact: &str| facts.get(fact) == &Fact::Bool(true);
+    !is("tests.carried")
+        && !is("tests.left_to_ci")
+        && facts.get("commit.changes_code") != &Fact::Bool(false)
 }
 
 pub(crate) fn ask_words(ledger: &Ledger, work: i64) -> Result<Option<String>, CliError> {
@@ -1059,6 +1073,31 @@ fn risks_left(
          question.verdict_no \"<the risk, and may it stay?>\" --recommend \"<your answer and why>\" \
          --blocks ready{act}`; once it is waived, verify again"
     ))
+}
+
+/// `verify`'s stop on a high-risk change no second model answered on: the owner decides.
+fn no_second(
+    ledger: &Ledger,
+    pipeline: &Pipeline,
+    work: i64,
+    head: &str,
+) -> Result<Value, CliError> {
+    let facts = ledger.project(work, Some(head))?;
+    let high = facts.get("commit.risk") == &Fact::Str(Tier::High.name().into());
+    let missing = facts.get("review.second") == &Fact::Bool(false);
+    if !high || !missing || !pipeline.checks.contains_key(extra::SECOND) {
+        return Ok(Value::Null);
+    }
+    let said = extra::second(ledger, work)?.said;
+    let why = format!(
+        "a high-risk change needs an answer from a second model (second review: {said}). The owner \
+         decides whether it goes on without one. Ask once: `chaperone ask --work {work} --to owner \
+         --reason question.verdict_no \"<what the change does, and may it go on with no second \
+         review?>\" --recommend \"<your answer and why>\" --option \"yes, go on without it\" \
+         --option \"no\" --blocks ready -- chaperone check waive second-review --work {work} \
+         --reason \"<why>\"`; once it is waived, verify again"
+    );
+    Ok(json!({"check": extra::SECOND, "why": why}))
 }
 
 /// `verify`'s last step: [`cases::record`] on the lane's commit.
@@ -1656,10 +1695,7 @@ fn pr_body(
     let work = item.id;
     let costs = backend::lines(ledger, work)?;
     let costs: String = costs.iter().map(|l| format!("- {l}\n")).collect();
-    let extras = match extra::unanswered(ledger, work)? {
-        silent if silent.is_empty() => String::new(),
-        silent => format!("- Extra reviewers: {}\n", silent.join("; ")),
-    };
+    let second = extra::second(ledger, work)?.said;
     let mut size_why = None;
     if let Some((p, by_lane)) = ledger.size_waiver(work)?
         && !p.rest.contains_key("reason")
@@ -1716,7 +1752,7 @@ fn pr_body(
     body += &format!(
         "- Risk: {tier} ({why})\n- How to revert: `git revert <the commit this PR merges as>`{undo}\n\
          - Size: {} code lines added{removed} and {} test lines in {} files{assets}{over}\n\
-         {tests}{tidied}{costs}{extras}- Tests: left to CI\n{unreliable}{flakes}- Smoke: {}\n{skips}{reviewed}- Tokens: {tokens}\n{hand}{open}\n\
+         {tests}{tidied}{costs}- Second review: {second}\n- Tests: left to CI\n{unreliable}{flakes}- Smoke: {}\n{skips}{reviewed}- Tokens: {tokens}\n{hand}{open}\n\
          Made by `chaperone pr open` from the ledger.\n",
         diff["code_lines"],
         diff["test_lines"],
@@ -2011,11 +2047,33 @@ pub(crate) fn run_diff(
     input.evidence_ref = Some(stored.hash);
     if let Some(from) = verdict::passing_tests(ledger, work)?
         && from != input.head
-        && no_code_since(&wt, &from, &input.head, globs, not_code, &[])
     {
-        input
-            .fields
-            .insert("tests_carried_from".into(), json!(from));
+        let jobs = found.as_ref().map_or(&[][..], |f| &f.ci_tests);
+        if no_code_since(&wt, &from, &input.head, globs, not_code, &[]) {
+            input
+                .fields
+                .insert("tests_carried_from".into(), json!(from));
+        } else if !jobs.is_empty() && !code.is_empty() {
+            let merged = merge_base(&wt, &base, &input.head)?;
+            // GitHub runs a PR's own workflows: a lane that changed one could weaken its jobs.
+            let since = found.as_ref().map_or(&*merged, |f| &f.commit);
+            let range = format!("{since}...{}", input.head);
+            let args = [
+                "diff",
+                "--name-only",
+                "--no-renames",
+                &range,
+                "--",
+                ".github",
+            ];
+            let (own, _) = harness_git(&wt, &args, Instant::now() + RUN_TIMEOUT)?;
+            if own.is_empty()
+                && remerge(&wt, &from, &merged, &input.head)?.is_some_and(|diff| diff.is_empty())
+            {
+                let left = json!({"from": from, "jobs": jobs});
+                input.fields.insert("tests_left_to_ci".into(), left);
+            }
+        }
     }
     let declared = declares(Path::new("git"), &wt, "smoke", Instant::now() + RUN_TIMEOUT)?;
     if let Some(from) = verdict::passing_smoke(ledger, work, declared)?
@@ -2665,6 +2723,9 @@ fn run_review(
     let notes = notes(&wt)?.map(|n| n.text);
     plan.require(pipeline, &required, bar.as_deref(), notes.as_deref());
     plan.not_needed = not_needed;
+    if ledger.risk(work, &input.head)?.tier == Tier::High {
+        plan.second = review::second(pipeline).map_err(refuse)?;
+    }
     insert_patch_id(ledger, db, &wt, &base, &mut input)?;
     let lines = after_review_lines(ledger, &wt, work, (&base, &files), &input.head)?;
     input
@@ -2683,6 +2744,9 @@ fn run_review(
     facts.test_bar = bar;
     let claude = claude(Some((ledger, db)), &plan.lenses)?;
     plan.extra = extra_reviewers(Some(ledger), &wt)?;
+    for reviewer in &mut plan.extra {
+        reviewer.again = plan.second.is_some();
+    }
     let store = Evidence::beside(db);
     let recorded = review::record(
         ledger,
@@ -2788,6 +2852,7 @@ pub(crate) fn extra_reviewers(
                 Some(ledger) => extra::resting(ledger, &name)?,
                 None => None,
             },
+            again: false,
             name,
         })
     };

@@ -103,6 +103,9 @@ newest is last), `chaperone spec get --key <key>`, the issue, the code. `<why>` 
   every merge is the owner's and other people see the tracker: ask the owner here first ("The owner's yes, here"), naming the test and the issue you would file or queue, and
   do both only on their yes. The same when you cannot read the profile. Until they answer, file and queue nothing, leave the line open and do not ask again; on a no, `decide` with their words.
   The test's name is a lane's text: put it into a command only in single quotes or from a file.
+- **`resting:...`**: an extra reviewer gave no answer three times in a row. The first review more than an hour after its last miss tries it again, and on a high-risk
+  change a Claude session stands in. Only the owner can repair its login or quota: tell them here in one line, then `chaperone decide <id> --why "<what you told them>"`.
+  It comes back only after the reviewer answered and fell silent again.
 - **`queued:...`**: plan it, then release it ("Plan a queued issue", below).
 - **`replan:<question>`**: the owner did not approve that plan. Change it in the spec as their answer says, then ask for approval again; the
   thing closes by itself. When it becomes a split, go by "Split". They want it dropped: `chaperone queue remove <key>`.

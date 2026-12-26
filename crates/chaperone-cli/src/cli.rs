@@ -480,6 +480,10 @@ pub enum Cmd {
     /// can be run again. The trailer `Tidy-kept: <path>:<line> <why>` on a commit keeps the comment
     /// on that line, also one put back after its cut; a why that puts it off does not
     ///
+    /// With `[ci] tests` in the base profile, a clean merge of the base onto a commit whose tests
+    /// passed runs none here: its ready handoff waits on CI (#653). Not in a lane that changes
+    /// `.github/`, as GitHub runs the PR's own workflows
+    ///
     /// With CHAPERONE_CLAUDE_ACCOUNTS set (`name=path,name=path`), its Claude sessions, and those
     /// of `check run`, `explain` and `review pr`, run on the first account no lane is using, and
     /// start again on the next when one is used up. A path is absolute: a config dir, or a program
@@ -496,7 +500,7 @@ pub enum Cmd {
         /// Once every step passed, `pr open`; then `queue run` hands the lane
         /// off ready when the PR's CI is green, and prompts the lane when it is red (but
         /// reruns known flakes once per commit: `jobs`, `tests` and `failed` in the base profile's
-        /// `[flakes]`),
+        /// `[flakes]`, and a job that never got a machine until it gets one),
         /// the base conflicts, a gate refuses or 60 minutes passed (`inbox` has it as `red CI`
         /// while no agent can be told). Green is every check the base requires there and
         /// passed, or, where it requires none, those there 10 minutes after the push. An
@@ -999,7 +1003,8 @@ pub enum WorkCmd {
     /// commit, pull_request, brief). Its status moves the item; a terminal status
     /// clears the holder. A ready or done handoff runs the handoff gate; a
     /// done or cancelled one stops what still runs in the lane's worktree. A ready one asks the
-    /// profile's `[pr] reviewers` not asked yet; the same again retries when that failed
+    /// profile's `[pr] reviewers` not asked yet; the same again retries when that failed. A ready
+    /// or done one whose tests `verify` left to CI is refused until the PR's CI is green on its commit
     Handoff {
         id: i64,
         /// Path to the handoff JSON, or - for stdin; omit to read stdin
@@ -1331,8 +1336,8 @@ pub enum CheckCmd {
     },
     /// Waive a limit for a lane that cannot stay in it, as on lean6 and lean7 the
     /// size cap of one whose change only makes sense whole. There the lane writes its own
-    /// size reason (no --lines), which the owner can overturn. rounds, review, and
-    /// --lines, are the owner's. The orchestrator may waive recheck once a lane, and accept
+    /// size reason (no --lines), which the owner can overturn. rounds, review,
+    /// second-review, and --lines, are the owner's. The orchestrator may waive recheck once a lane, and accept
     /// (--lines) a size the lane gave its reason for, at any risk tier
     Waive {
         kind: WaiveKind,
@@ -1397,6 +1402,9 @@ pub enum WaiveKind {
     /// One more recheck of a fix, once the lane's are used and a finding still blocks: on its
     /// next commit, of the open findings alone (the orchestrator's once, else the owner's)
     Recheck,
+    /// The answer of a second model on a high-risk change, when none gave one: it goes on
+    /// without, until its next whole review. An agent needs the owner's words (--said, --asked)
+    SecondReview,
 }
 
 /// The waivers the owner may overturn

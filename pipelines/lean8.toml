@@ -58,6 +58,15 @@ tools = ["Read", "Grep", "Glob"]
 tokens_limit = "convex_tokens"
 timeout_limit = "convex_timeout"
 
+# Another model than `lean`'s: it stands in for the extra reviewers (#715).
+[runners.second]
+cli = "claude"
+model = "claude-sonnet-5-6"
+effort = "high"
+tools = ["Read", "Grep", "Glob"]
+tokens_limit = "lean_tokens"
+timeout_limit = "lean_timeout"
+
 [runners.explain]
 cli = "claude"
 model = "claude-sonnet-5-6"
@@ -89,6 +98,11 @@ prompt = "recheck_lean.lean7.md"
 [checks.review_convex]
 runner = "convex"
 prompt = "review_convex.md"
+
+# Only on a high-risk change none of the machine's extra reviewers answered on (#715).
+[checks.second_review]
+runner = "second"
+prompt = "second_review.md"
 
 # The engine found this document by the lane's id, so the id is the stamp.
 [[gate]]
@@ -135,6 +149,26 @@ args = { of = ["no_blocking_findings", "review_spent"] }
 id = "no_open_risks"
 fn = "eq"
 args = { field = "findings.open_risks", value = 0 }
+
+[[gate]]
+id = "high_risk"
+fn = "eq"
+args = { field = "commit.risk", value = "high" }
+
+[[gate]]
+id = "not_high_risk"
+fn = "not"
+args = { of = "high_risk" }
+
+[[gate]]
+id = "second_settled"
+fn = "eq"
+args = { field = "review.second", value = true }
+
+[[gate]]
+id = "second_review"
+fn = "any"
+args = { of = ["not_high_risk", "second_settled"] }
 
 [[gate]]
 id = "smoke_passed"
@@ -253,8 +287,8 @@ id = "handoff"
 routes = ["code_pr", "direct"]
 to = "ready"
 requires = [
-  "stamp_ok", "no_uncounted_files", "review_complete", "fixed_or_spent", "no_open_risks", "smoke_or_no_code",
-  "tests_or_no_code", "yes_or_spent", "verdict_on_head", "pr_review_labelled",
+  "stamp_ok", "no_uncounted_files", "review_complete", "fixed_or_spent", "no_open_risks", "second_review",
+  "smoke_or_no_code", "tests_or_no_code", "yes_or_spent", "verdict_on_head", "pr_review_labelled",
   "wording_settled",
 ]
 

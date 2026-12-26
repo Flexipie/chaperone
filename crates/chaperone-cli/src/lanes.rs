@@ -74,7 +74,9 @@ const BOT_MARKERS: &[&str] = &[
 
 const PR_FIELDS: &str = "number state mergedAt isDraft mergeable headRefOid
   commits(last: 1) { nodes { commit { statusCheckRollup { contexts(first: 100) { totalCount nodes {
-    __typename ... on CheckRun { name status conclusion } ... on StatusContext { context state } } } } } } }
+    __typename ... on CheckRun { name status conclusion steps(first: 1) { totalCount }
+      checkSuite { workflowRun { databaseId } } }
+    ... on StatusContext { context state } } } } } } }
   reviewThreads(first: 100) { totalCount nodes { isResolved
     comments(first: 1) { nodes { author { __typename login } body path diffHunk } } } }";
 
@@ -690,7 +692,17 @@ fn entry_line(row: &Value) -> String {
     )
 }
 
+/// A workflow's job that GitHub cancelled before any machine took it (#725).
+pub fn no_machine(c: &Value) -> bool {
+    c["conclusion"] == "CANCELLED"
+        && c["steps"]["totalCount"] == 0
+        && c["checkSuite"]["workflowRun"].is_object()
+}
+
 pub fn check_state(c: &Value) -> &'static str {
+    if no_machine(c) {
+        return "pending";
+    }
     let said = c["conclusion"].as_str().or(c["state"].as_str());
     match said.unwrap_or_default() {
         "SUCCESS" | "NEUTRAL" | "SKIPPED" => "pass",
@@ -900,6 +912,10 @@ fn on_pr(pr: Option<&str>, head: &str) -> (Vec<Point>, Vec<Point>) {
         match check_state(&c) {
             "pass" => passed += 1,
             "fail" => ci.push(Point::new(Mark::Bad, format!("{name} did not pass"))),
+            _ if no_machine(&c) => ci.push(Point::new(
+                Mark::Unchecked,
+                format!("{name} never got a machine: `queue run` reruns it"),
+            )),
             _ => ci.push(Point::new(
                 Mark::Unchecked,
                 format!("{name} has not finished"),

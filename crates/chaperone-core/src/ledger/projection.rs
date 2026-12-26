@@ -261,6 +261,11 @@ pub(crate) fn project(
         f.set("tidy.open", open);
         let code = field("diff", "changes_code").and_then(Value::as_bool);
         f.set("commit.changes_code", code.map_or(Fact::Absent, Fact::Bool));
+        let tier = |d: &Payload| Some(d.rest.get("risk")?["tier"].as_str()?.to_string());
+        // `Ledger::risk` reads a diff from before the tier as medium too.
+        let risk = (on_head.get("diff")).map(|d| tier(d).unwrap_or("medium".into()));
+        let risk = risk.as_deref();
+        set(&mut f, "commit.risk", risk);
         for check in ["tests", "smoke"] {
             let passed = field(check, "result").map(|r| *r == json!("pass"));
             let passed = passed.map_or(Fact::Absent, Fact::Bool);
@@ -270,6 +275,12 @@ pub(crate) fn project(
         f.set(
             "tests.carried",
             from.is_some_and(|sha| tests_on.get(sha) == Some(&true)),
+        );
+        let left = field("diff", "tests_left_to_ci").and_then(|l| l["from"].as_str());
+        let ran_here = on_head.contains_key("tests") && field("tests", "ci").is_none();
+        f.set(
+            "tests.left_to_ci",
+            !ran_here && left.is_some_and(|sha| tests_on.get(sha) == Some(&true)),
         );
         f.set("smoke.claimed", claim.as_ref().is_some_and(claim_ok));
         let smokes = smokes(conn, lane_id, false)?;
@@ -300,7 +311,8 @@ pub(crate) fn project(
         }
         f.set("review.complete", covering.is_some());
         if let Some(review) = covering {
-            f.set("review.event_id", review);
+            f.set("review.event_id", review)
+                .set("review.second", crate::extra::settled(conn, lane_id)?);
             // Every complete harness review's, so a blocker that a later
             // tree's review does not raise again still blocks until settled.
             let mut stmt = conn.prepare(&format!(

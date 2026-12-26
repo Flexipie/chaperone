@@ -141,6 +141,9 @@ The PR's reviews and threads stay yours:
 The harness writes it. When a step says 8 by hand, or `verify` refuses `--hand-off` as this machine has no timer, read `by-hand.md`
 beside this file.
 
+A tests step of verify with `left_to_ci` ran no tests: the commit only merges the base, and the handoff is refused until the
+PR's CI is green on it. Red or not finished: step 7.
+
 ## 9. Wait, then done
 
 Prompted after the ready handoff (a change, a red check, a thread, a merge queue ejection): hand off

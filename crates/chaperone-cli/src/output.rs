@@ -237,6 +237,11 @@ const HINTS: &[(&str, &str)] = &[
          --work {work}`, then done again with that commit as `commit`; work dropped: `chaperone \
          work cancel {work} --reason <why>`; code with no PR: `chaperone verify --work {work}`",
     ),
+    (
+        "review.second",
+        "`chaperone verify --work {work}`, which has a second model review a high-risk change and \
+         says what to ask the owner when none answers",
+    ),
     ("review.", "`chaperone verify --work {work}`"),
     (
         "tidy.",

@@ -405,6 +405,9 @@ pub fn from_review(
         let decided = said["decision"].as_str().unwrap_or_default().to_string();
         let since = match carried {
             true => "commits after it are not rechecked",
+            false if p.rest.get("lenses") == Some(&json!([])) => {
+                "only the second review read the commits after it"
+            }
             false => "only the required reviews read the commits after it",
         };
         let prefix = format!("Reviewed at {at}, which said {decided}; {since}.");
