@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 use std::fs::File;
-use std::io::{self, BufRead, BufReader, IsTerminal};
+use std::io::{self, BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
@@ -21,7 +21,7 @@ use crate::cli::{
 };
 use crate::hook::sent_by_tool;
 use crate::machines::{Machines, Remote, SAID_FLAG};
-use crate::merge::{from_another, in_agent_session};
+use crate::merge::{NAMELESS, from_another, in_agent_session};
 use crate::output::CliError;
 use crate::plans::Clock;
 use crate::work::resolve_repo;
@@ -162,16 +162,11 @@ pub fn refusal(what: &str) -> CliError {
 
 pub fn check(db: &Path, cmd: &Cmd, asked: &Asked) -> Result<(), CliError> {
     if !asked.yes() {
-        if matches!(cmd, Cmd::Answer { .. }) && unnamed_over_ssh(&asked.who) {
-            return Err(refuse(
-                "this answer came over ssh with no name and no terminal, so chaperone cannot tell \
-                 whose it is: an agent gives --agent and --session, or runs `chaperone answer \
-                 <machine>:<id> \"<answer>\" --said \"<their words>\"` where the owner typed \
-                 them; the owner types it in a terminal (`ssh -t`)"
-                    .into(),
-            ));
+        let name = cmd.write_name();
+        if matches!(cmd, Cmd::Queue { .. }) && name.is_some_and(|n| n != "queue run") {
+            asked.who.or_owner()?;
         }
-        let name = cmd.write_name().filter(|n| OWNERS.contains(n));
+        let name = name.filter(|n| OWNERS.contains(n));
         let kept = name.filter(|_| !open_to_agents(cmd));
         return match kept {
             Some(name) if in_agent_session() || orchestrates(&asked.who.resolve(), None) => {
@@ -216,12 +211,6 @@ pub fn check(db: &Path, cmd: &Cmd, asked: &Asked) -> Result<(), CliError> {
     Ok(())
 }
 
-fn unnamed_over_ssh(who: &ActorArgs) -> bool {
-    let unnamed = who.resolve() == Actor::default() && !in_agent_session();
-    let over_ssh = std::env::var_os("SSH_CONNECTION").is_some() && !from_another();
-    unnamed && over_ssh && !io::stdin().is_terminal()
-}
-
 pub fn passed_on() -> Option<&'static Said> {
     SPOKEN.get()
 }
@@ -229,9 +218,12 @@ pub fn passed_on() -> Option<&'static Said> {
 fn asked_there(remote: &Remote, id: i64, text: &str) -> Result<Act, CliError> {
     let row = remote.question(id)?.unwrap_or_default();
     let Some(asked_at) = row["asked_at"].as_str() else {
-        return Err(refuse(format!(
-            "that machine lists no question {id} that waits for an answer, so nothing was sent"
-        )));
+        let none = format!("that machine lists no question {id} that waits for an answer");
+        return Err(refuse(match remote.stored_answer(id) {
+            Ok(Some(first)) => format!("question {id} there is already answered, {first}"),
+            Ok(None) => format!("{none}, and has stored none for it"),
+            Err(_) => format!("{none}: it may already be answered"),
+        }));
     };
     Ok(answering(
         id,
@@ -405,6 +397,20 @@ pub fn hint(e: CliError, name: Option<&str>, asked: &Asked) -> CliError {
     let owners = name.is_some_and(|n| OWNERS.contains(&n));
     let whose = |why: &str| WHOSE.iter().any(|w| why.contains(w)) && !why.contains("--said");
     match e {
+        CliError::Refused(Refusal::InvalidInput(why)) if why == NAMELESS => {
+            let words = match name {
+                Some("answer") => {
+                    ". The owner's words go with `chaperone answer <machine>:<id> \"<answer>\" \
+                     --said \"<their words>\"`, run where they typed them"
+                }
+                Some("queue add" | "queue pause" | "queue resume") => "",
+                _ if owners => {
+                    ". What the owner typed in this session's chat goes with `--said \"<their words>\"`"
+                }
+                _ => "",
+            };
+            refuse(format!("`{}` {why}{words}", name.unwrap_or("chaperone")))
+        }
         CliError::Refused(Refusal::InvalidInput(why))
             if owners && !asked.yes() && in_agent_session() && whose(&why) =>
         {

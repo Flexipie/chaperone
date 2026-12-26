@@ -164,6 +164,8 @@ pub enum Cmd {
         /// Wait for a new reading of the other machines, 20 s at most
         #[arg(long)]
         live: bool,
+        #[arg(long, hide = true)]
+        question: Option<i64>,
     },
     /// What the commands that go by kept readings leave running for the next call
     #[command(hide = true)]

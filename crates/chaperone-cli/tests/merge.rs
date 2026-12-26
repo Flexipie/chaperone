@@ -1813,6 +1813,8 @@ fn only_a_person_in_a_terminal_approves() {
         }
     }
     lane.shell_refused(false, &[], &APPROVE, "typed in a terminal");
+    let ssh = [("SSH_CONNECTION", "10.0.0.1 1 10.0.0.2 22")];
+    lane.shell_refused(false, &ssh, &APPROVE, "typed in a terminal");
     let named = [&APPROVE[..], &["--agent", "owner"]].concat();
     lane.shell_refused(true, &[], &named, "--agent");
     lane.shell_refused(true, &ORCHESTRATOR, &named, "--agent");

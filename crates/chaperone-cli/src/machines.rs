@@ -315,13 +315,17 @@ impl Remote {
         from: Option<&str>,
         said: Option<&Said>,
     ) -> Result<Value, CliError> {
+        let unknown = format!(
+            ". The {} may be stored there: run the same again, that is safe",
+            args[0]
+        );
         let Some(said) = said else {
-            return self.call_fed(args, from, None, WRITE_TIMEOUT, "");
+            return self.call_fed(args, from, None, WRITE_TIMEOUT, &unknown);
         };
         let mut args = args.to_vec();
         args.insert(1, SAID_FLAG.into());
         let input = json!(said).to_string();
-        let answered = self.call_fed(&args, from, Some(input.as_bytes()), WRITE_TIMEOUT, "");
+        let answered = self.call_fed(&args, from, Some(input.as_bytes()), WRITE_TIMEOUT, &unknown);
         answered
             .map_err(|e| self.too_old(e, SAID_FLAG, "the owner's words, and nothing was answered"))
     }
@@ -334,6 +338,12 @@ impl Remote {
         };
         let asked = |r: &Value| r["group"] == "question" && r["id"] == id;
         Ok(rows.into_iter().find(asked))
+    }
+
+    pub fn stored_answer(&self, id: i64) -> Result<Option<String>, CliError> {
+        let args = ["inbox".into(), format!("--question={id}")];
+        let data = self.call(&args, READ_TIMEOUT, "")?;
+        Ok(data["answer"].as_str().map(String::from))
     }
 
     fn too_old(&self, e: CliError, flag: &str, what: &str) -> CliError {
