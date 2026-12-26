@@ -1464,7 +1464,6 @@ fn a_level_set_on_the_screen_is_in_the_ledger_and_in_what_it_says() {
     assert_eq!(ledger.levels().unwrap()["o/r"], Level::Watch);
 }
 
-/// Runs itself again in a terminal, which `script` makes. (case ui-passes)
 #[test]
 fn what_the_owner_does_on_the_screen_over_ssh_is_theirs() {
     let name = "tui::tests::what_the_owner_does_on_the_screen_over_ssh_is_theirs";

@@ -164,7 +164,6 @@ pub enum Cmd {
         /// Wait for a new reading of the other machines, 20 s at most
         #[arg(long)]
         live: bool,
-        /// Only the answer stored for this question, also one its lane has read
         #[arg(long, hide = true)]
         question: Option<i64>,
     },

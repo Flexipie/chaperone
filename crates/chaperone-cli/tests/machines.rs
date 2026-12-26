@@ -1221,7 +1221,6 @@ fn an_unnamed_answer_over_ssh_is_not_the_owners() {
 }
 
 impl Setup {
-    /// What `args` print with no name in a shell, over ssh or not.
     fn nameless(&self, on: &str, terminal: bool, envs: &[(&str, &str)], args: &[&str]) -> String {
         let db = self.path(on).join("ledger.db").display().to_string();
         let args = [&["--db", &db], args].concat();
@@ -1251,7 +1250,6 @@ impl Setup {
 
 const SSH: (&str, &str) = ("SSH_CONNECTION", "10.0.0.1 1 10.0.0.2 22");
 
-/// (cases github-unread, named-passes, link-passes, terminal-passes)
 #[test]
 fn no_command_of_the_owners_runs_for_a_nameless_call_over_ssh() {
     let s = Setup::new(BOTH);
@@ -1317,7 +1315,6 @@ fn a_nameless_call_over_ssh_is_not_sent_on_to_another_machine() {
     assert!(said.contains("queue.limited"), "{said}");
 }
 
-/// (case timer-passes)
 #[test]
 fn the_timers_run_needs_no_name() {
     let s = Setup::new(BOTH);
@@ -1327,7 +1324,6 @@ fn the_timers_run_needs_no_name() {
     }
 }
 
-/// (cases repeat-unknown, repeat-older, lane-own, lane-older-page)
 #[test]
 fn an_answer_that_may_be_stored_there_is_shown_on_the_repeat() {
     let s = Setup::new(BOTH);

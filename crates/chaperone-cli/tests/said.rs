@@ -356,7 +356,6 @@ fn queue_commands_of_the_owner_take_their_words() {
     chat.ok("", &["queue", "level", "off", "o/r"]);
 }
 
-/// (case words-pass)
 #[test]
 fn words_typed_in_a_nameless_session_over_ssh_are_the_owners() {
     let mut chat = Chat::new();
