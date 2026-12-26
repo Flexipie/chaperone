@@ -30,6 +30,7 @@ mod report;
 mod review_pr;
 mod said;
 mod slot;
+mod space;
 mod spec;
 mod starts;
 mod tail;
@@ -379,7 +380,8 @@ fn run(cli: Cli, text: bool, asked: &Asked, meta: &mut Meta) -> Result<Outcome, 
             let ledger = Ledger::open(&path)?;
             if !ends.is_empty() {
                 let days = report::own_days(&ledger, &path, &ends)?;
-                return Ok(Outcome::One(json!({ "days": days })));
+                let space = space::read(&ledger, &path);
+                return Ok(Outcome::One(json!({ "days": days, "space": space })));
             }
             report::run(&ledger, &path, day.as_deref(), text)
         }
