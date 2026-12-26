@@ -4,7 +4,6 @@
 
 mod common;
 
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
@@ -41,7 +40,7 @@ impl Setup {
             "echo \"$*\" >> {d}/calls\n[ -e {d}/down ] && {{ echo 'no route' >&2; exit 255; }}
              while [ -e {d}/hang ]; do sleep 0.1; done
              while [ \"$1\" != -- ]; do shift; done\nshift 2\n
-             unset DAISY_AGENT DAISY_SESSION CHAPERONE_WORK CHAPERONE_ORCHESTRATOR
+             unset DAISY_AGENT DAISY_SESSION CHAPERONE_WORK CHAPERONE_ORCHESTRATOR CLAUDE_CONFIG_DIR
              PATH={d}/server:$PATH; [ -e {d}/cut ] || exec sh -c \"$*\"
              sh -c \"$*\" > /dev/null; echo 'connection reset' >&2; exit 255"
         );
@@ -66,12 +65,7 @@ impl Setup {
     }
 
     fn script(&self, name: &str, body: &str) {
-        let path = self.path(name);
-        // A command in the background may be starting the old script: "Text file busy".
-        let new = path.with_extension("new");
-        std::fs::write(&new, format!("#!/bin/sh\n{body}\n")).unwrap();
-        std::fs::set_permissions(&new, PermissionsExt::from_mode(0o755)).unwrap();
-        std::fs::rename(&new, &path).unwrap();
+        common::program(self.path(name), body);
     }
 
     fn config(&self, machine: &str, text: &str) {
@@ -870,14 +864,28 @@ fn a_key_another_machine_holds_opens_no_orchestrator_here() {
     s.read();
     assert_eq!(s.refused(&["queue", "add", "o/r#5"]).1, "conflict");
     s.down(true);
+    let looked = s.path("looked");
+    let agents = r#"echo '{"result":{"agents":[]}}'"#;
+    s.script(
+        "herdr",
+        &format!("echo x >> {}\n{agents}", looked.display()),
+    );
     let added = (0..100).any(|_| {
         s.read();
+        let _ = std::fs::remove_file(&looked);
         let add = s.run("laptop", "owner", &["queue", "add", "o/r#5"]);
         add.status.success()
     });
     assert!(added, "still refused with the server down");
-    s.script("herdr", "echo '{\"result\":{\"agents\":[]}}'");
-    std::thread::sleep(std::time::Duration::from_millis(300));
+    // The add starts a pass in the background, which asks herdr under this lock.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while !looked.exists() {
+        assert!(std::time::Instant::now() < deadline, "no pass ran");
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    let pass = std::fs::File::open(s.path("laptop/ledger.db.orchestrators.lock")).unwrap();
+    pass.lock().unwrap();
+    drop(pass);
     let ran = s.on("laptop", &["queue", "run"]);
     assert_eq!(ran["data"]["orchestrators"][0]["did"], "idle", "{ran}");
     assert_eq!(s.started("laptop"), 0);
@@ -985,6 +993,443 @@ fn an_answer_for_a_lane_there_is_the_owners_only_when_they_typed_it_here() {
     };
     assert_eq!(answer(true, "4").as_deref(), Some("terminal"));
     assert_eq!(answer(false, "5"), None);
+}
+
+const TYPED: &str = "2099-01-01T00:01:00.000Z";
+
+impl Setup {
+    fn chat(&self, messages: &[(bool, &str, &str)]) {
+        std::fs::create_dir_all(self.path("projects/p")).unwrap();
+        let log = "2019-01-01T00:00:00.000000Z start\n";
+        std::fs::write(self.path("herdr-server.log"), log).unwrap();
+        let row = |(typed, text, at): &(bool, &str, &str)| match typed {
+            true => json!({"type": "user", "uuid": "m1", "timestamp": at, "promptSource": "typed",
+                "origin": {"kind": "human"}, "message": {"content": text}}),
+            false => json!({"type": "assistant", "timestamp": at, "message": {"content": text}}),
+        };
+        let rows: Vec<String> = messages.iter().map(|m| format!("{}\n", row(m))).collect();
+        std::fs::write(self.path("projects/p/chat.jsonl"), rows.concat()).unwrap();
+    }
+
+    fn pass_on(&self, args: &[&str], words: &str) -> Result<Value, (String, String)> {
+        let args = [args, &["--said", words]].concat();
+        let mut cmd = self.command("laptop", "orchestrator", &args);
+        cmd.env("CLAUDE_CONFIG_DIR", self.dir.path())
+            .env("CLAUDE_CODE_SESSION_ID", "chat")
+            .env("HERDR_SOCKET_PATH", self.path("herdr.sock"));
+        let out = cmd.output().unwrap();
+        if out.status.success() {
+            return Ok(serde_json::from_slice::<Value>(&out.stdout).unwrap()["data"].take());
+        }
+        let err: Value = serde_json::from_slice(&out.stderr).unwrap();
+        let text = |k: &str| err["error"][k].as_str().unwrap().to_string();
+        Err((text("code"), text("message")))
+    }
+
+    fn told_there(&self) -> String {
+        std::fs::read_to_string(self.path("calls")).unwrap_or_default()
+    }
+
+    fn answers_there(&self) -> Vec<(Value, String)> {
+        let db = rusqlite::Connection::open(self.path("server/ledger.db")).unwrap();
+        let sql = "SELECT payload_json, actor_agent FROM events
+             WHERE payload_json->>'$.type' = 'answered' ORDER BY id";
+        let mut stmt = db.prepare(sql).unwrap();
+        let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get(1)?)));
+        let rows = rows.unwrap().map(Result::unwrap);
+        rows.map(|(p, who)| (serde_json::from_str(&p).unwrap(), who))
+            .collect()
+    }
+}
+
+#[test]
+fn the_owners_words_here_answer_a_question_there() {
+    let s = Setup::new(BOTH);
+    let there = format!("server:{}", s.ask("server", "Keep it?"));
+    let answer = ["answer", &there, "Keep the table"];
+    s.chat(&[(true, "nah, keep that tabel", TYPED)]);
+    s.pass_on(&answer, "keep that tabel").unwrap();
+    let answers = s.answers_there();
+    let (payload, who) = &answers[0];
+    assert_eq!((who.as_str(), &payload["by"]), ("owner", &json!("owner")));
+    assert_eq!(payload["note"], "Keep the table");
+    let said = &payload["said"];
+    for (field, is) in [
+        ("words", "keep that tabel"),
+        ("machine", "laptop"),
+        ("agent", "orchestrator"),
+        ("session", "orchestrator"),
+        ("chat", "chat"),
+        ("typed_at", TYPED),
+    ] {
+        assert_eq!(said[field], is, "{field}");
+    }
+    assert!(!s.told_there().contains("tabel"), "{}", s.told_there());
+
+    let there = format!("server:{}", s.ask("server", "And this?"));
+    let answer = ["answer", &there, "Yes"];
+    let real = std::fs::read_to_string(s.path("server/chaperone.body")).unwrap();
+    let lost = "case \"$*\" in *--said-stdin*) exec >/dev/null;; esac";
+    s.script("server/chaperone", &format!("{lost}\n{real}"));
+    let (code, _) = s.pass_on(&answer, "keep that tabel").unwrap_err();
+    assert_eq!(code, "runtime_unavailable");
+    s.script("server/chaperone", &real);
+    let again = s.pass_on(&answer, "keep that tabel").unwrap();
+    assert_eq!(again["replayed"], true, "{again}");
+    assert_eq!(s.answers_there().len(), 2);
+}
+
+#[test]
+fn a_lost_reply_for_a_queued_item_there_is_safe_to_run_again() {
+    let s = Setup::new(BOTH);
+    let create = ["work", "create", "--title=t", "--source=github"];
+    s.on(
+        "server",
+        &[&create[..], &["--source-id=o/server#2"]].concat(),
+    );
+    let ask = [&["ask", "--work=2"], &ASK[2..], &["Keep it?"]].concat();
+    let there = format!("server:{}", s.on("server", &ask)["data"]["event_id"]);
+    let answer = ["answer", &there, "Yes"];
+    s.chat(&[(true, "keep it", TYPED)]);
+    let real = std::fs::read_to_string(s.path("server/chaperone.body")).unwrap();
+    let lost = "case \"$*\" in *--said-stdin*) exec >/dev/null;; esac";
+    s.script("server/chaperone", &format!("{lost}\n{real}"));
+    let (_, why) = s.pass_on(&answer, "keep it").unwrap_err();
+    assert!(why.contains("run the same again"), "{why}");
+    s.script("server/chaperone", &real);
+    let again = s.pass_on(&answer, "keep it").unwrap();
+    assert_eq!(again["replayed"], true, "{again}");
+    assert_eq!(s.answers_there().len(), 1);
+}
+
+#[test]
+fn words_that_do_not_answer_a_question_there_are_never_sent() {
+    let s = Setup::new(BOTH);
+    let id = s.ask("server", "Keep it?");
+    let (there, none) = (format!("server:{id}"), format!("server:{}", id + 100));
+    let refused = |id: &str, words: &str, why: &str| {
+        let (code, said) = s.pass_on(&["answer", id, "Yes"], words).unwrap_err();
+        assert!(said.contains(why), "{said}");
+        assert!(!s.told_there().contains("answer"), "{}", s.told_there());
+        assert!(s.answers_there().is_empty());
+        code
+    };
+    s.chat(&[(true, "keep it", "2020-01-01T00:01:00.000Z")]);
+    refused(&there, "drop it", "no message the owner typed");
+    refused(&there, "keep it", "before there was this to approve");
+    s.chat(&[(true, "keep it", TYPED)]);
+    refused(&none, "keep it", "lists no question");
+    s.down(true);
+    let code = refused(&there, "keep it", "server did not answer");
+    assert_eq!(code, "runtime_unavailable");
+    s.down(false);
+    let overrule = s.pass_on(&["overrule", &there, "Yes"], "keep it");
+    assert!(overrule.unwrap_err().1.contains("cannot read"));
+}
+
+#[test]
+fn a_one_way_question_there_takes_a_second_yes_here() {
+    let s = Setup::new(BOTH);
+    let asked = [&ASK[..3], &["--reason=question.one_way"], &ASK[4..]].concat();
+    let asked = s.on("server", &[&asked[..], &["Drop it?"]].concat());
+    let there = format!("server:{}", asked["data"]["event_id"]);
+    let answer = ["answer", &there, "yes"];
+    let first = (true, "yes", TYPED);
+    s.chat(&[first]);
+    let (_, why) = s.pass_on(&answer, "yes").unwrap_err();
+    assert!(why.contains("takes a second yes"), "{why}");
+    let sure = (false, "Sure?", "2099-01-01T00:02:00.000Z");
+    s.chat(&[first, sure, (true, "sure", "2099-01-01T00:03:00.000Z")]);
+    s.pass_on(&answer, "sure").unwrap();
+    assert_eq!(s.answers_there().len(), 1);
+}
+
+#[test]
+fn an_older_chaperone_there_answers_nothing() {
+    let s = Setup::new(BOTH);
+    let there = format!("server:{}", s.ask("server", "Keep it?"));
+    s.chat(&[(true, "keep it", TYPED)]);
+    let error = json!({"ok": false, "error": {"code": "usage",
+        "message": "error: unexpected argument --said-stdin found"}});
+    let db = s.path("server/ledger.db").display().to_string();
+    let older = format!(
+        "case \"$*\" in *--said-stdin*) echo '{error}' >&2; exit 2;; esac
+         exec '{BIN}' --db {db} \"$@\""
+    );
+    s.script("server/chaperone", &older);
+    let (_, why) = s
+        .pass_on(&["answer", &there, "Yes"], "keep it")
+        .unwrap_err();
+    assert!(why.contains("update chaperone on server"), "{why}");
+    assert!(s.answers_there().is_empty());
+}
+
+#[test]
+fn the_machine_asked_checks_the_words_against_its_own_question() {
+    let s = Setup::new(BOTH);
+    let id = s.ask("server", "Keep it?").to_string();
+    let take = |link: bool, act: &str, typed_at: &str| {
+        let said = json!({"words": "keep it", "act": act, "typed_at": typed_at,
+            "agent": "a", "session": "s", "machine": "laptop"});
+        std::fs::write(s.path("said"), said.to_string()).unwrap();
+        let mut cmd = s.command("server", "", &["answer", "--said-stdin", &id, "Yes"]);
+        for var in common::SESSION {
+            cmd.env_remove(var);
+        }
+        cmd.envs(link.then_some(("CHAPERONE_LOCAL", "1")));
+        cmd.stdin(std::fs::File::open(s.path("said")).unwrap());
+        let out = cmd.output().unwrap();
+        (out.status.success(), String::from_utf8(out.stderr).unwrap())
+    };
+    let act = format!("the answer \"Yes\" to question {id}");
+    for (link, act, at, why) in [
+        (false, &*act, TYPED, "only another machine's chaperone"),
+        (
+            true,
+            "the answer to another",
+            TYPED,
+            "are not for the answer",
+        ),
+        (
+            true,
+            &act,
+            "2020-01-01T00:01:00.000Z",
+            "older than the question",
+        ),
+    ] {
+        let (ok, err) = take(link, act, at);
+        assert!(!ok && err.contains(why), "{err}");
+        assert!(s.answers_there().is_empty());
+    }
+    assert!(take(true, &act, TYPED).0);
+}
+
+#[test]
+fn an_unnamed_answer_over_ssh_is_not_the_owners() {
+    let s = Setup::new(BOTH);
+    let db = s.path("server/ledger.db").display().to_string();
+    let answer = |ssh: bool, link: bool, terminal: bool| {
+        let question = format!("Keep it, {ssh} {link} {terminal}?");
+        let id = s.ask("server", &question).to_string();
+        let args = ["--db", &db, "answer", &id, "Yes"];
+        let mut cmd = match terminal {
+            true => common::in_terminal(BIN, &args),
+            false => Command::new(BIN),
+        };
+        if !terminal {
+            cmd.args(args).stdin(std::process::Stdio::null());
+        }
+        for var in common::SESSION.into_iter().chain(["CHAPERONE_LOCAL"]) {
+            cmd.env_remove(var);
+        }
+        cmd.envs(ssh.then_some(("SSH_CONNECTION", "10.0.0.1 1 10.0.0.2 22")));
+        cmd.envs(link.then_some(("CHAPERONE_LOCAL", "1")));
+        let out = cmd.output().unwrap();
+        String::from_utf8([out.stdout, out.stderr].concat()).unwrap()
+    };
+    let said = answer(true, false, false);
+    assert!(said.contains("came over ssh with no name"), "{said}");
+    assert!(s.answers_there().is_empty());
+    for (n, (ssh, link, terminal)) in [
+        (false, false, false),
+        (true, true, false),
+        (true, false, true),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let said = answer(ssh, link, terminal);
+        assert_eq!(s.answers_there().len(), n + 1, "{said}");
+    }
+}
+
+impl Setup {
+    fn nameless(&self, on: &str, terminal: bool, envs: &[(&str, &str)], args: &[&str]) -> String {
+        let db = self.path(on).join("ledger.db").display().to_string();
+        let args = [&["--db", &db], args].concat();
+        let mut cmd = match terminal {
+            true => common::in_terminal(BIN, &args),
+            false => Command::new(BIN),
+        };
+        if !terminal {
+            cmd.args(&args).stdin(std::process::Stdio::null());
+        }
+        for var in common::SESSION.into_iter().chain(["CHAPERONE_LOCAL"]) {
+            cmd.env_remove(var);
+        }
+        let path = std::env::var("PATH").unwrap();
+        cmd.env("PATH", format!("{}:{path}", self.dir.path().display()))
+            .env("CHAPERONE_START_WAIT", "1");
+        let out = cmd.envs(envs.iter().copied()).output().unwrap();
+        String::from_utf8([out.stdout, out.stderr].concat()).unwrap()
+    }
+
+    fn events(&self, machine: &str) -> i64 {
+        let db = rusqlite::Connection::open(self.path(machine).join("ledger.db")).unwrap();
+        let sql = "SELECT count(*) FROM events";
+        db.query_row(sql, [], |r| r.get(0)).unwrap()
+    }
+}
+
+const SSH: (&str, &str) = ("SSH_CONNECTION", "10.0.0.1 1 10.0.0.2 22");
+
+#[test]
+fn no_command_of_the_owners_runs_for_a_nameless_call_over_ssh() {
+    let s = Setup::new(BOTH);
+    let d = s.dir.path().display().to_string();
+    s.script("gh", &format!("echo x >> {d}/gh.log; exit 1"));
+    let id = s.ask("server", "Keep it?").to_string();
+    s.on("server", &["queue", "add", "o/server#5"]);
+    let commands: [(&str, &[&str]); 15] = [
+        ("answer", &["answer", &id, "Yes"]),
+        ("overrule", &["overrule", "1", "No"]),
+        ("merge", &["merge", "--work=1"]),
+        ("orchestrate", &["orchestrate", "--repo=o/server"]),
+        ("draft", &["draft", "--repo=o/server", "--start", "Do it"]),
+        ("work merged", &["work", "merged", "1", "--pr=o/server#9"]),
+        ("work go-on", &["work", "go-on", "1"]),
+        ("queue add", &["queue", "add", "o/server#6"]),
+        ("queue direct", &["queue", "direct", "o/server#5"]),
+        ("queue move", &["queue", "move", "o/server#5", "--last"]),
+        ("queue limit", &["queue", "limit", "3"]),
+        ("queue level", &["queue", "level", "off", "o/server"]),
+        ("queue pause", &["queue", "pause"]),
+        ("queue resume", &["queue", "resume"]),
+        ("queue remove", &["queue", "remove", "o/server#5"]),
+    ];
+    let _ = std::fs::remove_file(s.path("gh.log"));
+    let before = s.events("server");
+    for (name, args) in commands {
+        let said = s.nameless("server", false, &[SSH], args);
+        let why = format!("`{name}` came over ssh with no name");
+        assert!(said.contains(&why), "{name}: {said}");
+        let takes_words = [
+            "answer",
+            "overrule",
+            "merge",
+            "work merged",
+            "work go-on",
+            "queue direct",
+            "queue limit",
+            "queue level",
+        ];
+        assert_eq!(
+            said.contains("--said"),
+            takes_words.contains(&name),
+            "{said}"
+        );
+    }
+    assert_eq!(s.events("server"), before);
+    assert!(!s.path("gh.log").exists());
+
+    let named = [SSH, ("DAISY_AGENT", "ana"), ("DAISY_SESSION", "s")];
+    let link = [SSH, ("CHAPERONE_LOCAL", "1")];
+    for (terminal, envs) in [(false, &named[..]), (false, &link), (true, &[SSH])] {
+        for (name, args) in commands {
+            let said = s.nameless("server", terminal, envs, args);
+            assert!(!said.contains("came over ssh"), "{name}: {said}");
+        }
+    }
+    assert!(s.events("server") > before);
+}
+
+#[test]
+fn a_nameless_call_over_ssh_is_not_sent_on_to_another_machine() {
+    let s = Setup::new(BOTH);
+    let there = format!("server:{}", s.ask("server", "Keep it?"));
+    let (calls, before) = (s.calls(), s.events("server"));
+    let commands: [&[&str]; 4] = [
+        &["queue", "--machine=server", "limit", "3"],
+        &["merge", "--machine=server", "--work=1"],
+        &["answer", &there, "Yes"],
+        &["overrule", &there, "No"],
+    ];
+    for args in commands {
+        let said = s.nameless("laptop", false, &[SSH], args);
+        assert!(said.contains("came over ssh with no name"), "{said}");
+    }
+    assert_eq!((s.calls(), s.events("server")), (calls, before));
+    let said = s.nameless("laptop", true, &[SSH], commands[0]);
+    assert!(said.contains("queue.limited"), "{said}");
+}
+
+#[test]
+fn the_timers_run_needs_no_name() {
+    let s = Setup::new(BOTH);
+    for envs in [&[][..], &[SSH]] {
+        let said = s.nameless("server", false, envs, &["queue", "run"]);
+        assert!(said.contains("\"ok\": true"), "{said}");
+    }
+}
+
+#[test]
+fn an_answer_that_may_be_stored_there_is_shown_on_the_repeat() {
+    let s = Setup::new(BOTH);
+    let id = s.ask("server", "Keep it?");
+    let there = format!("server:{id}");
+    let answer = ["answer", &there, "Keep the table"];
+    s.chat(&[(true, "nah, keep that tabel", TYPED)]);
+    std::fs::write(s.path("cut"), "").unwrap();
+    let typed = s.refused(&["overrule", &there, "No"]).2;
+    assert!(
+        typed.contains("The overrule may be stored there"),
+        "{typed}"
+    );
+    let real = std::fs::read_to_string(s.path("server/chaperone.body")).unwrap();
+    std::fs::remove_file(s.path("cut")).unwrap();
+    let lost = "case \"$*\" in *--said-stdin*) exec >/dev/null;; esac";
+    s.script("server/chaperone", &format!("{lost}\n{real}"));
+    let (_, why) = s.pass_on(&answer, "keep that tabel").unwrap_err();
+    assert!(
+        why.contains("The answer may be stored there: run the same again"),
+        "{why}"
+    );
+    s.script("server/chaperone", &real);
+
+    let ledger = Ledger::open(&s.path("server/ledger.db")).unwrap();
+    let lane = Actor {
+        agent: Some("lane".into()),
+        session: Some("lane".into()),
+    };
+    assert_eq!(ledger.answers_read(&lane, 1, None).unwrap().len(), 1);
+    let (_, why) = s.pass_on(&answer, "keep that tabel").unwrap_err();
+    assert!(
+        why.contains("already answered, by the owner at") && why.contains(": Keep the table"),
+        "{why}"
+    );
+    let never = format!("server:{}", id + 100);
+    let (_, why) = s
+        .pass_on(&["answer", &never, "Yes"], "keep that tabel")
+        .unwrap_err();
+    assert!(why.contains("has stored none for it"), "{why}");
+    let error = json!({"ok": false, "error": {"code": "usage",
+        "message": "error: unexpected argument --question found"}});
+    let older = format!("case \"$*\" in *--question*) echo '{error}' >&2; exit 2;; esac\n{real}");
+    s.script("server/chaperone", &older);
+    let (_, why) = s.pass_on(&answer, "keep that tabel").unwrap_err();
+    assert!(why.contains("may already be answered"), "{why}");
+    s.script("server/chaperone", &real);
+
+    let own = s.ask("server", "And here?").to_string();
+    let out = s.run("server", "owner", &["answer", &own, "Yes"]);
+    assert!(out.status.success(), "{out:?}");
+    let page = s.run("laptop", "owner", &["lane", "1", "--machine=server"]);
+    let page = String::from_utf8(page.stdout).unwrap();
+    let passed =
+        "  answer: Keep the table\n  the owner's words, checked on laptop: keep that tabel\n";
+    assert!(page.contains(passed), "{page}");
+    assert_eq!(page.matches("the owner's words").count(), 1, "{page}");
+
+    let mut older = s.on("server", &["lane", "1", "--format=json"]);
+    for q in older["data"]["questions"].as_array_mut().unwrap() {
+        q.as_object_mut().unwrap().remove("said").unwrap();
+    }
+    std::fs::write(s.path("older"), older.to_string()).unwrap();
+    let print = format!("cat {}", s.path("older").display());
+    s.script("server/chaperone", &print);
+    let page = s.run("laptop", "owner", &["lane", "1", "--machine=server"]);
+    let page = String::from_utf8(page.stdout).unwrap();
+    assert!(page.contains("  answer: Keep the table\n"), "{page}");
 }
 
 #[test]

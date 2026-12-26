@@ -107,7 +107,7 @@ pub fn there(
         args.extend(value.map(|v| format!("{flag}={v}")));
     }
     args.extend(["--".into(), id.to_string(), text.into()]);
-    let done = remote.answer(&args, from)?;
+    let done = remote.answer(&args, from, said::passed_on())?;
     let _ = machines.refresh(INBOX);
     Ok(Some(Outcome::One(done)))
 }
@@ -278,7 +278,11 @@ pub fn rows(
         }
     }
     for q in questions {
-        rows.push(question_row(&q)?);
+        let item = ledger.work_get(q.work_id, &now)?;
+        let queued = item.is_ok_and(|w| w.status == "queued");
+        if q.answer.is_none() || !queued {
+            rows.push(question_row(&q)?);
+        }
     }
     let queued = queue
         .items
@@ -390,6 +394,10 @@ pub(crate) fn waits(
     if let Some(needs) = needs.filter(|_| !asked) {
         let why = needs.trim_start_matches(':').trim_start();
         return Ok(Some(("needs you", why.into(), w.updated_at.clone())));
+    }
+    let untold = ledger.ci_wait(w)?.and_then(|c| c.untold);
+    if let Some((why, at)) = untold {
+        return Ok(Some(("red CI", why, at)));
     }
     if let Some((at, error)) = ledger.stopped(w.id)? {
         let why = match error.starts_with(review::USED_UP) {

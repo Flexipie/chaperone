@@ -2,6 +2,9 @@
 //! across a moved base and loses it on any change of its own, whatever
 //! the repository's diff config.
 
+#[path = "../../chaperone-cli/tests/common/program.rs"]
+mod program;
+
 use std::path::Path;
 use std::process::Command;
 use std::time::{Duration, Instant};
@@ -96,14 +99,13 @@ fn modes_count_where_patch_id_leaves_them_out() {
     let (dir, base, lane) = repo();
     let wt = dir.path();
     let shim = wt.join(".git/old-git");
-    let script = "#!/bin/sh\ncase \" $* \" in *' patch-id '*) cat >/dev/null; echo 1 0;; *) exec git \"$@\";; esac\n";
-    std::fs::write(&shim, script).unwrap();
+    let script =
+        "case \" $* \" in *' patch-id '*) cat >/dev/null; echo 1 0;; *) exec git \"$@\";; esac\n";
+    program::program(&shim, script);
     git(wt, &["update-index", "--chmod=+x", "f"]);
     git(wt, &["commit", "-qm", "mode"]);
     let mode = git(wt, &["rev-parse", "HEAD"]);
     let empty = commit(wt, &[("e", "")]);
-    let chmod = Command::new("chmod").arg("+x").arg(&shim).status();
-    assert!(chmod.unwrap().success());
     let reviewed = id(&shim, wt, &base, &lane).unwrap();
     let mode = id(&shim, wt, &base, &mode);
     assert_ne!(mode, Some(reviewed));
@@ -121,9 +123,7 @@ fn a_cut_diff_has_no_id_and_a_failed_patch_id_is_an_error() {
         Ok(None)
     ));
     let shim = wt.join(".git/failing-git");
-    let script = "#!/bin/sh\ncase \" $* \" in *' patch-id '*) exit 1;; *) exec git \"$@\";; esac\n";
-    std::fs::write(&shim, script).unwrap();
-    let chmod = Command::new("chmod").arg("+x").arg(&shim).status();
-    assert!(chmod.unwrap().success());
+    let script = "case \" $* \" in *' patch-id '*) exit 1;; *) exec git \"$@\";; esac\n";
+    program::program(&shim, script);
     assert!(capped(&shim, wt, &base, &lane, 1 << 20).is_err());
 }

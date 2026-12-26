@@ -5,7 +5,6 @@ mod common;
 
 use std::fs::File;
 use std::io::Write;
-use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::process::{Command, Output, Stdio};
 use std::time::{Duration, Instant};
@@ -16,8 +15,7 @@ use chaperone_core::ledger::{Actor, Applied, EventKind, Evidence, Ledger, Mutati
 use chaperone_core::queue::Level;
 use serde_json::{Value, json};
 
-const HERDR: &str = r#"#!/bin/sh
-echo "$1 $2" >> "$H/calls"
+const HERDR: &str = r#"echo "$1 $2" >> "$H/calls"
 if [ -e "$H/during $1 $2" ]; then sh "$H/during $1 $2"; rm "$H/during $1 $2"; fi
 case "$1 $2" in
 "agent list")
@@ -79,15 +77,11 @@ impl Setup {
             let ran = git.args(args).current_dir(&checkout).status();
             assert!(ran.unwrap().success());
         }
-        s.set("herdr", HERDR);
-        s.set("claude", "#!/bin/sh\ncat \"$H/usage\"\n");
+        common::program(s.path("herdr"), HERDR);
+        common::program(s.path("claude"), "cat \"$H/usage\"");
         s.set("agents", LANE);
         s.set("workspaces", "w0 r main\n");
         s.set("panes", "w0:p1 -\n");
-        for tool in ["herdr", "claude"] {
-            let mode = PermissionsExt::from_mode(0o755);
-            std::fs::set_permissions(s.path(tool), mode).unwrap();
-        }
         s.ok("lane", &["migrate"]);
         for i in 1..=n {
             let (key, id) = (format!("o/r#{i}"), i.to_string());
@@ -906,8 +900,6 @@ fn a_choice_on_a_queued_item_is_overruled_before_its_lane_starts() {
     let why = done["tell_error"].as_str().unwrap();
     assert!(why.contains("has not started"), "{why}");
     let inbox = s.ok("owner", &["inbox", "--json"]);
-    let told = rows(&inbox, "question");
-    assert!(told.iter().any(|q| q["answer"]["text"] == "JSON too."));
     let states: Vec<_> = rows(&inbox, "choice").iter().map(|c| &c["state"]).collect();
     assert_eq!(states, ["chosen", "overruled"], "each by itself");
     let line = s.brief()["judge"].to_string();
@@ -915,6 +907,10 @@ fn a_choice_on_a_queued_item_is_overruled_before_its_lane_starts() {
         line.contains(&format!("overruled:{id}")) && line.contains("correct the plan"),
         "{line}"
     );
+    s.ok("lane", &["work", "claim", "1"]);
+    let inbox = s.ok("owner", &["inbox", "--json"]);
+    let told = rows(&inbox, "question");
+    assert!(told.iter().any(|q| q["answer"]["text"] == "JSON too."));
 }
 
 #[test]
@@ -1746,15 +1742,14 @@ fn a_wake_that_waits_for_over_an_hour_needs_the_owner() {
 #[test]
 fn the_old_switches_are_refused_with_the_new_command() {
     let s = Setup::new(0);
-    let (auto, off) = (
-        "`chaperone queue level auto ",
-        "`chaperone queue level off ",
-    );
     for (args, new) in [
-        (&["queue", "on", "/x"][..], auto),
-        (&["queue", "add", "o/r#1", "--orchestrator"], auto),
-        (&["queue", "off", "o/r"], off),
-        (&["orchestrate", "--repo", "o/r", "--off"], off),
+        (&["queue", "on", "/x"][..], " level, "),
+        (
+            &["queue", "add", "o/r#1", "--orchestrator"],
+            "`chaperone queue level auto ",
+        ),
+        (&["queue", "off", "o/r"], " level, "),
+        (&["orchestrate", "--repo", "o/r", "--off"], "--max-context"),
     ] {
         let out = s.command("owner", args).output().unwrap();
         assert_eq!(out.status.code(), Some(2), "{args:?}: {out:?}");
@@ -1836,12 +1831,13 @@ fn a_lane_that_asks_or_is_blocked_wakes_the_session_itself() {
     let s = Setup::new(4);
     s.on();
     let looks = s.looks();
-    s.ask("1", "owner", "scope");
+    let owners = s.ask("1", "owner", "one_way");
     let mut id = String::new();
     s.passes(1, || id = s.ask("1", "orchestrator", "scope"));
     assert_eq!(s.wakes(), 1);
     let told = s.lines("prompts").concat();
     assert!(told.contains(&format!("- question:{id}")), "{told}");
+    assert!(!told.contains(&format!("- question:{owners}")), "{told}");
 
     s.passes(1, || s.blocked("2"));
     assert_eq!(s.wakes(), 2);
@@ -2052,6 +2048,57 @@ fn an_issue_with_no_spec_is_a_normal_answer() {
         let err: Value = serde_json::from_slice(&out.stderr).unwrap();
         assert_eq!(err["error"]["code"], "not_found", "{never:?}: {err}");
     }
+}
+
+#[test]
+fn work_get_carries_the_lanes_slice() {
+    let s = Setup::new(0);
+    let create = |args: &[&str]| {
+        let made = s.ok(
+            "lane",
+            &[&["work", "create", "--title", "t"], args].concat(),
+        );
+        made["id"].to_string()
+    };
+    let slice = |id: &str| s.ok("lane", &["work", "get", id])["slice"].take();
+    let spec = |parent: &str, body: &str| {
+        s.set("spec.md", body);
+        let file = s.path("spec.md");
+        let create = ["spec", "create", "--parent", parent, "--file"];
+        s.ok("lane", &[&create[..], &[file.to_str().unwrap()]].concat());
+    };
+    let by_key = create(&["--source", "github", "--source-id", "O/r#5"]);
+    let manual = create(&[]);
+    assert_eq!([slice(&by_key), slice(&manual)], [Value::Null, Value::Null]);
+
+    spec("o/r#4", "## slice 1: Old  (o/r#5)\ndone when: x\n");
+    let linked = create(&[
+        "--source",
+        "github",
+        "--source-id",
+        "o/r#5",
+        "--spec",
+        "o/r#4",
+    ]);
+    let other = create(&[
+        "--source",
+        "github",
+        "--source-id",
+        "o/r#6",
+        "--spec",
+        "o/r#4",
+    ]);
+    spec(
+        "o/r#9",
+        "## slice 1: New  (o/r#5)\ndone when: y\n\n## slice 2: Six  (o/r#6)\n",
+    );
+    assert_eq!(slice(&by_key)["section"]["title"], "New");
+    assert_eq!(slice(&linked)["section"]["title"], "Old");
+    assert_eq!([slice(&other), slice(&manual)], [Value::Null, Value::Null]);
+
+    let mut got = s.ok("lane", &["spec", "get", "--key", "o/r#5"]);
+    got.as_object_mut().unwrap().remove("found");
+    assert_eq!(slice(&by_key), got);
 }
 
 #[test]

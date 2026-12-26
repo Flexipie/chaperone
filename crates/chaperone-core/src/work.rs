@@ -26,7 +26,10 @@ pub use self::merge_page::{
     CI, DEPLOY, GITHUB, Mark, MergePage, ORDER, OVERLAP, PEOPLE, Point, Section, WHAT, WORDING,
     deploy_order,
 };
-pub use self::step::{Nudged, Progress, QUIET_KEY, QUIET_MINS, step_name, waits_for};
+pub use self::step::{
+    CI_MINS, CiWait, Nudged, Progress, QUIET_KEY, QUIET_MINS, WAITS_FOR_CI, may_wait_for_ci,
+    step_name, waits_for,
+};
 use crate::cursor::{self, Cursor, Page};
 use crate::engine;
 use crate::ledger::{
@@ -43,7 +46,8 @@ const DEFAULT_LEASE_SECS: i64 = 900;
 /// Daisy's `tool` on handoff and event rows.
 const TOOL: &str = "chaperone";
 /// The owner's pause agent (the removed board's), and the blocker it
-/// writes: the one update it may make over another pair's live lease (cli-contract, `work update`).
+/// writes: the one update it may make over another pair's live lease (#119). It moves `updated_at`,
+/// so the lane's next `--expected-updated-at` is stale and it reads the pause.
 pub const OWNER_UI: &str = "owner-ui";
 pub const PAUSED_BY_OWNER: &str = "paused by owner";
 /// The Claude accounts a lane may run on (`work claim --account`).
@@ -632,6 +636,8 @@ impl Ledger {
                 "SELECT json_extract(payload_json, '$.words') FROM events
                  WHERE lane_id = ?1 AND kind = 'lane.updated'
                    AND json_extract(payload_json, '$.words') IS NOT NULL
+                   AND id > coalesce((SELECT max(id) FROM events
+                     WHERE lane_id = ?1 AND kind = 'lane.reopened'), 0)
                  ORDER BY id DESC LIMIT 1",
                 [id],
                 |r| r.get(0),
@@ -639,6 +645,45 @@ impl Ledger {
             .optional()?;
         let words = newest.map(|w| serde_json::from_str(&w)).transpose();
         Ok(words.map_err(std::io::Error::other)?)
+    }
+
+    /// `head` starts the wait for its CI, which what came after event `from` ends, or with
+    /// `reason` says why it cannot end green; None ends it, for `reason`.
+    pub fn wait_for_ci(
+        &self,
+        actor: &Actor,
+        id: i64,
+        head: Option<&str>,
+        from: Option<i64>,
+        reason: Option<&str>,
+    ) -> Checked<WorkItem> {
+        self.write_lane(actor, id, None, false, |_, item| {
+            if let Err(r) = check_owner(item, actor) {
+                return Ok(Err(r));
+            }
+            let mut p = Payload::default();
+            p.rest.insert("ci_wait".into(), json!(head));
+            if let Some(from) = from {
+                p.rest.insert("from".into(), json!(from));
+            }
+            if let Some(reason) = reason {
+                p.rest.insert("reason".into(), json!(reason));
+            }
+            Ok(Ok(lane_event(EventKind::LaneUpdated, id, p)))
+        })
+    }
+
+    pub fn newest_event(&self) -> Result<i64, LedgerError> {
+        let sql = "SELECT coalesce(max(id), 0) FROM events";
+        Ok(self.conn().query_row(sql, [], |r| r.get(0))?)
+    }
+
+    pub fn ends_ci_wait(&self, work: i64, from: i64) -> Result<bool, LedgerError> {
+        step::ends_ci_wait(self.conn(), work, from)
+    }
+
+    pub fn ci_wait(&self, item: &WorkItem) -> Result<Option<CiWait>, LedgerError> {
+        step::ci_wait(self.conn(), item, &self.now()?)
     }
 
     /// Drops a blocker [`api_blocked`] finds, by the lane's holder only. A
@@ -677,33 +722,6 @@ impl Ledger {
             ..UpdateInput::default()
         };
         self.work_update(actor, id, &input, expected_updated_at, at, dry_run)
-    }
-
-    /// Gives the item up: the holder, or anyone once the lease has expired.
-    /// Clears the holder; `claimed` moves back to `queued`, every other
-    /// status is kept (a released `review` item is still in review).
-    pub fn work_release(
-        &self,
-        actor: &Actor,
-        id: i64,
-        at: Option<&str>,
-        dry_run: bool,
-    ) -> Checked<WorkItem> {
-        self.write_lane(actor, id, at, dry_run, |_, item| {
-            if item.session.is_none() {
-                return Ok(Err(Refusal::InvalidInput(format!(
-                    "work item {id} is not claimed"
-                ))));
-            }
-            // The write's lease guard refuses another pair's live lease.
-            let mut p = Payload::default();
-            put(&mut p.changed, "agent", &item.agent, Value::Null);
-            put(&mut p.changed, "session", &item.session, Value::Null);
-            if item.status == "claimed" {
-                put(&mut p.changed, "status", &item.status, "queued");
-            }
-            Ok(Ok(lane_event(EventKind::LaneReleased, id, p)))
-        })
     }
 
     /// Records a handoff, as daisy's `record_handoff`: validated, owner
@@ -790,6 +808,7 @@ impl Ledger {
                     p.rest.insert("past_lease".into(), json!(gone));
                 }
                 if let Some(to) = input.status.as_ref().filter(|s| **s != item.status) {
+                    // It would open the old questions again; `lane.reopened` does not (#552).
                     if is_terminal(&item.status) {
                         return Ok(Err(Refusal::InvalidInput(format!(
                             "a handoff cannot move work item {id} out of {}: {}",
@@ -824,8 +843,7 @@ impl Ledger {
                     }
                 }
                 p.rest.insert("handoff".into(), stored);
-                // Ready and done are gated (cli-contract.md, commands and
-                // transitions); a needs-you or progress handoff is not.
+                // A needs-you or progress handoff is not gated, so it always reaches the owner (#18).
                 let done = input.status.as_deref() == Some("done");
                 if done || input.enters_ready() {
                     let to = if done { Phase::Done } else { Phase::Ready };
@@ -862,7 +880,7 @@ impl Ledger {
     /// The owner's override of ready: `Some(true)` ready, `Some(false)` not,
     /// `None` back to the handoffs. One `lane.ready_overridden`, which
     /// leaves `updated_at` alone. Refused from any session that has held
-    /// the lane (cli-contract.md).
+    /// the lane.
     pub fn work_ready(
         &self,
         actor: &Actor,
@@ -1310,7 +1328,7 @@ pub(crate) fn handoff_at(r: &Row, base: usize) -> Result<Handoff, LedgerError> {
 /// ready handoff only exists past the `handoff` gate; the board then asks
 /// the gate again, so a later record can unsay it). Daisy also wants a
 /// review on the PR head and no open thread from a person; the ledger sees
-/// neither, so callers check them (cli-contract.md).
+/// neither, nor a commit pushed after that handoff with no check on it, so callers check them.
 fn ready_rule(
     item: &WorkItem,
     handoff: Option<&Handoff>,
@@ -1431,8 +1449,8 @@ fn put(
     );
 }
 
-/// Daisy's status moves. `claim` and `release` move `queued` and `claimed`
-/// themselves; nothing moves to `claimed` here.
+/// Daisy's status moves. `claim` moves `queued` to `claimed`
+/// itself; nothing moves to `claimed` here.
 pub(crate) fn transition_ok(from: &str, to: &str) -> bool {
     matches!(
         (from, to),
@@ -1715,8 +1733,7 @@ mod tests {
     }
 
     /// Daisy's lease rules: claim, renew, refuse a live lease, take over an
-    /// expired one or with --takeover, heartbeat only by the holder, and
-    /// release back to queued.
+    /// expired one or with --takeover, and heartbeat only by the holder.
     #[test]
     fn lease_rules() {
         let (_dir, ledger) = ledger();
@@ -1751,14 +1768,6 @@ mod tests {
         claim(&b, T1, false).unwrap();
         let item = claim(&a, T1, true).unwrap();
         assert_eq!(item.agent.as_deref(), Some("a"));
-        let item = ledger
-            .work_release(&a, id, Some(T1), false)
-            .unwrap()
-            .unwrap();
-        assert_eq!(
-            (item.status.as_str(), item.session, item.claimed_at),
-            ("queued", None, None)
-        );
         assert_eq!(
             kinds(&ledger),
             [
@@ -1766,8 +1775,7 @@ mod tests {
                 "lane.claimed",
                 "lane.renewed",
                 "lane.taken_over",
-                "lane.taken_over",
-                "lane.released"
+                "lane.taken_over"
             ]
         );
     }
@@ -2083,8 +2091,8 @@ mod tests {
     }
 
     /// The first claim stamps the newest pipeline and the route the lane's
-    /// kind and flow pick, over any stamp the caller passed. A release and
-    /// re-claim keeps it, no other kind may carry one, and a lane stamped
+    /// kind and flow pick, over any stamp the caller passed. A claim after
+    /// an older binary's `lane.released` keeps it, no other kind may carry one, and a lane stamped
     /// with a pipeline this binary cannot load refuses claim, renewal and
     /// takeover and writes nothing.
     #[test]
@@ -2109,6 +2117,16 @@ mod tests {
                 ..ClaimInput::default()
             };
             ledger.work_claim(who, 1, &input, Some(T0), false).unwrap()
+        };
+        // As a binary from before #635 wrote it.
+        let release = |who: &Actor| {
+            let mut p = Payload::default();
+            put(&mut p.changed, "agent", &who.agent, Value::Null);
+            put(&mut p.changed, "session", &who.session, Value::Null);
+            put(&mut p.changed, "status", "claimed", "queued");
+            let event = lane_event(EventKind::LaneReleased, 1, p);
+            let done = ledger.apply(who, None, T0, event).unwrap();
+            assert!(matches!(done, Applied::Committed(_)), "{done:?}");
         };
         let stamp = |id: i64| -> (String, String, String) {
             ledger
@@ -2143,10 +2161,7 @@ mod tests {
                 Some("investigation".into())
             )
         );
-        ledger
-            .work_release(&a, 1, Some(T0), false)
-            .unwrap()
-            .unwrap();
+        release(&a);
         claim(&a, false).unwrap();
         assert_eq!((stamp(1), stamped(1)), (want("investigation"), 1));
 
@@ -2208,10 +2223,7 @@ mod tests {
         });
         assert_eq!(claim(&a, false).map(|_| ()), unknown, "renew");
         assert_eq!(claim(&b, true).map(|_| ()), unknown, "takeover");
-        ledger
-            .work_release(&a, 1, Some(T0), false)
-            .unwrap()
-            .unwrap();
+        release(&a);
         assert_eq!(claim(&b, false).map(|_| ()), unknown, "claim");
         assert_eq!(events(), before + 1);
     }

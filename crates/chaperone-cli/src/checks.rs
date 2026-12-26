@@ -32,7 +32,7 @@ use chaperone_core::plan;
 use chaperone_core::review::{self, Facts, Planned, Since};
 use chaperone_core::risk::orchestrates;
 use chaperone_core::room::Login;
-use chaperone_core::runner::{Agent, session_var};
+use chaperone_core::runner::{Agent, codex_login, session_var};
 use chaperone_core::slot::{Entry, Held};
 use chaperone_core::stats::{Cohort, Merge, Reverted, reverts, same_commit};
 use chaperone_core::test_changes::{self, TestChange};
@@ -40,23 +40,26 @@ use chaperone_core::tidy;
 use chaperone_core::usage::Roots;
 use chaperone_core::verdict;
 use chaperone_core::work::{UpdateInput, WorkItem, is_terminal};
-use chaperone_graph::{
-    Companion, Required, Rerun, ReviewNotes, case_catalogue, code_globs, commands_in, declares,
-    glob, pr_rules, review_notes,
-};
 use clap::ValueEnum;
 use serde_json::{Map, Value, json};
 
 use crate::cli::{
-    AttentionCmd, CheckCmd, EscapeCmd, FindingCmd, JobsCmd, LabelArgs, OverturnKind, ReviewsCmd,
-    RunKind, UsageCmd, WaiveKind,
+    AttentionCmd, CheckCmd, EscapeCmd, FindingCmd, LabelArgs, OverturnKind, ReviewsCmd, RunKind,
+    UsageCmd, WaiveKind,
 };
+use crate::entry::glob;
 use crate::merge::risk;
 use crate::output::{CliError, ErrorBody, Meta, Outcome};
 use crate::plans::claude_left;
 use crate::said;
 use crate::slot;
+use crate::tail;
+use crate::timer;
 use crate::work::{items, observed_head, one};
+use crate::worktree::{
+    Companion, Required, Rerun, ReviewNotes, case_catalogue, code_globs, commands_in, declares,
+    pr_rules, review_notes,
+};
 
 /// Where spawn and the skills call daisy (R15); `CHAPERONE_DAISY_CLI`
 /// overrides it.
@@ -83,6 +86,7 @@ const TESTS_TIMEOUT: Duration = Duration::from_secs(1800);
 pub(crate) const CHECKOUT_TIMEOUT: Duration = Duration::from_secs(600);
 /// `pr open`'s push and each of its gh calls.
 pub(crate) const FORGE_TIMEOUT: Duration = Duration::from_secs(120);
+/// Of `pr open`'s `git status`: a large repo under load passed 10 s (#333).
 const STATUS_TIMEOUT: Duration = FORGE_TIMEOUT;
 /// Of each test command's stdout and stderr, the end kept as evidence.
 const TAIL_BYTES: usize = 16 * 1024;
@@ -270,13 +274,9 @@ fn record(
 
 /// A smoke skip's `small_change` on lane `work`'s commit `head`: the lane's newest commit
 /// whose smoke passed, the code lines added and removed since it (test files too) and `note`.
-/// Refused where the lane's pipeline has no [`SMOKE_SKIP_LINES`], before any smoke passed,
-/// or at or past that limit.
 fn small_change(ledger: &Ledger, work: i64, head: &str, note: String) -> Result<Value, CliError> {
     let item = ledger.work_get(work, &ledger.now()?)??;
-    let Some(&limit) = lane_pipeline(&item)?.limits.get(SMOKE_SKIP_LINES) else {
-        return Err(refuse("the lane's pipeline takes no smoke skip".into()));
-    };
+    let limit = review::limit(lane_pipeline(&item)?, SMOKE_SKIP_LINES).map_err(refuse)?;
     let wt = Path::new(item.worktree_path.as_deref().unwrap_or_default());
     real_base(item.repo_slug.as_deref(), wt, None)?;
     let (bin, deadline) = (Path::new("git"), Instant::now() + RUN_TIMEOUT);
@@ -314,63 +314,39 @@ fn lane_head(item: &WorkItem) -> Result<String, CliError> {
     })
 }
 
-/// Whether the pipeline lets a lane whose reviews are spent hand off ready
-/// with findings still blocking and a no (lean2): `verify` then records the
-/// verdict on the head instead of stopping at the review.
-fn hands_off_spent(pipeline: &Pipeline) -> bool {
-    pipeline.gates.contains_key("review_spent")
-}
-
-/// Whether the pipeline's ready row needs the base profile's tests (lean3):
-/// `verify` then runs them on the commit that would go ready.
-fn runs_tests(pipeline: &Pipeline) -> bool {
-    pipeline.gates.contains_key("tests_or_no_code")
-}
-
-/// `verify`: the tidy step first where the pipeline has one (lean6), which stops it when it
-/// lists something, then the lane's `smoke` claim of its script when given one, then `check run`
-/// diff, smoke (the base profile's `[smoke]`, unless none is declared or one is carried or
-/// skipped to the commit), review and verdict on the lane's
-/// commit under one hold of its run lock, until a step is refused or does
-/// not pass, or the lane moves off the diff's commit; the verdict runs only
-/// after a complete review that leaves no finding blocking, as the gate
-/// counts them, or once the lane's reviews are spent on a pipeline that
-/// hands it off so ([`hands_off_spent`]), after the base profile's `tests` where the
-/// pipeline gates on them ([`runs_tests`]) and the commit changes code with
-/// no pass carried to it. Then, on a pipeline with `send_backs`, `cases`
-/// ([`cases::record`]), a step only when it writes one. One result: each
-/// step, and where and why it stopped.
 pub fn verify(
     ledger: &Ledger,
     db: &Path,
     work: i64,
     smoke: Option<PathBuf>,
+    tail: Option<(Option<String>, bool)>,
     actor: &Actor,
 ) -> Result<Outcome, CliError> {
-    let _lock = ledger.lock_check(db, work, "verify")??;
+    if let Some(why) = tail.as_ref().and_then(|_| timer::missing()) {
+        return Err(refuse(format!(
+            "--hand-off is `queue run`'s to finish: {why}"
+        )));
+    }
+    let since = ledger.newest_event()?;
+    let lock = ledger.lock_check(db, work, "verify")??;
     let round = Instant::now();
     let _ = sweep(ledger, db);
-    let (mut steps, mut stopped, mut from) = (Vec::new(), Value::Null, None::<String>);
+    let mut from = None::<String>;
     let item = ledger.work_get(work, &ledger.now()?)??;
     let pipeline = lane_pipeline(&item)?;
-    let spends = hands_off_spent(pipeline);
     let spent = |head: &str| -> Result<bool, CliError> {
         let facts = ledger.project(work, Some(head))?;
-        Ok(spends && facts.get("review.spent") == &Fact::Bool(true))
+        Ok(facts.get("review.spent") == &Fact::Bool(true))
     };
-    let send_backs = pipeline.limits.get(cases::SEND_BACKS).copied();
-    let tidies = tidy::plan(pipeline).map_err(refuse)?.is_some();
+    let send_backs = review::limit(pipeline, cases::SEND_BACKS).map_err(refuse)?;
     let mut would_meet = Vec::new();
     // A spent lane's no stops verify only after `cases`, so its cases still reach the owner.
     let mut spent_no = None;
     let mut alone = false;
     let mut tests_from = Value::Null;
-    if tidies {
-        let step = tidy_step(ledger, db, work, actor, false)?;
-        steps.extend(step.0);
-        stopped = step.1;
-    }
-    if let Some(script) = smoke.filter(|_| stopped.is_null()) {
+    let (tidied, mut stopped) = tidy_step(ledger, db, work, actor, false)?;
+    let mut steps = Vec::from_iter(tidied);
+    if let Some(script) = smoke.as_ref().filter(|_| stopped.is_null()) {
         let head = lane_head(&item)?;
         let input = CheckInput {
             work,
@@ -384,7 +360,7 @@ pub fn verify(
             small_change: None,
         };
         let step = Instant::now();
-        match record(ledger, db, input, &[], Some(&script), actor) {
+        match record(ledger, db, input, &[], Some(script), actor) {
             Ok(Outcome::One(recorded)) => {
                 let exit = &recorded["payload"]["run"]["exit"];
                 let mut row = step_row("smoke", &head, &recorded, *exit == 0);
@@ -406,9 +382,6 @@ pub fn verify(
         if !stopped.is_null() {
             break;
         }
-        if check == "cases" && send_backs.is_none() {
-            continue;
-        }
         if check == "smoke" {
             let facts = ledger.project(work, from.as_deref())?;
             let wt = Path::new(item.worktree_path.as_deref().unwrap_or_default());
@@ -418,9 +391,6 @@ pub fn verify(
             }
         }
         if check == "tests" {
-            if !runs_tests(pipeline) {
-                continue;
-            }
             let facts = ledger.project(work, from.as_deref())?;
             let no_code = facts.get("commit.changes_code") == &Fact::Bool(false);
             if facts.get("tests.carried") == &Fact::Bool(true) {
@@ -450,13 +420,10 @@ pub fn verify(
             "review" => run_review(ledger, db, work, actor),
             "verdict" => run_verdict(ledger, db, work, actor),
             "tests" | "smoke" => run_tests(ledger, db, work, actor, check),
-            _ => {
-                let n = send_backs.unwrap_or_default();
-                match run_cases(ledger, db, work, actor, n, &would_meet).transpose() {
-                    Some(ran) => ran,
-                    None => break,
-                }
-            }
+            _ => match run_cases(ledger, db, work, actor, send_backs, &would_meet).transpose() {
+                Some(ran) => ran,
+                None => break,
+            },
         };
         let recorded = match ran {
             Ok(Outcome::One(recorded)) => recorded,
@@ -530,7 +497,7 @@ pub fn verify(
         };
         let no = check == "verdict" && spent_no.is_some();
         let nits = match check {
-            "review" if tidies => wording_open(ledger, work)?,
+            "review" => wording_open(ledger, work)?,
             _ => Vec::new(),
         };
         let mut row = step_row(check, head, &recorded, why.is_empty() && !no);
@@ -567,7 +534,7 @@ pub fn verify(
             stopped = json!({"check": check, "why": why, "nits": nits});
             break;
         }
-        if tidies && check == "review" {
+        if check == "review" {
             let (row, stop) = tidy_step(ledger, db, work, actor, true)?;
             steps.extend(row);
             stopped = stop;
@@ -577,12 +544,29 @@ pub fn verify(
         stopped = no;
     }
     no_room_stops(ledger, actor, work, stopped["why"].as_str().unwrap_or(""))?;
+    // `pr open` takes it itself.
+    drop(lock);
+    let mut handed = Value::Null;
+    if let (Some(pr), Some(head), true) = (tail, &from, stopped.is_null()) {
+        match tail::start(
+            ledger,
+            db,
+            &item,
+            pr,
+            smoke.as_deref(),
+            (head, since),
+            actor,
+        ) {
+            Ok(done) => handed = done,
+            Err((check, why)) => stopped = json!({"check": check, "why": why}),
+        }
+    }
     let elapsed_ms = round.elapsed().as_millis() as u64;
     let rounds = pr_rounds(ledger, &item, work)?;
     one(
         json!({"work_id": work, "steps": steps, "stopped": stopped, "elapsed_ms": elapsed_ms,
                "pr_rounds": rounds, "unclosed_questions": ledger.answered_in_chat(work)?,
-               "words": ask_words(ledger, work)?}),
+               "words": ask_words(ledger, work)?, "hand_off": handed}),
     )
 }
 
@@ -667,9 +651,7 @@ fn run_tidy(
 ) -> Result<Option<chaperone_core::checks::Recorded>, CliError> {
     let item = ledger.work_get(work, &ledger.now()?)??;
     let pipeline = lane_pipeline(&item)?;
-    let Some(planned) = tidy::plan(pipeline).map_err(refuse)? else {
-        return Ok(None);
-    };
+    let planned = tidy::plan(pipeline).map_err(refuse)?;
     let Run {
         wt,
         item,
@@ -689,7 +671,7 @@ fn run_tidy(
         if !second {
             return Ok(Some(here.clone()));
         }
-        let more = past.passes < pipeline.limits.get(tidy::PASSES).copied().unwrap_or(1);
+        let more = past.passes < review::limit(pipeline, tidy::PASSES).map_err(refuse)?;
         if !more || !(left("unread") || left("docs_unread")) {
             return Ok(None);
         }
@@ -792,9 +774,6 @@ fn wording_open(ledger: &Ledger, work: i64) -> Result<Vec<Value>, CliError> {
 }
 
 fn tidy_lines(ledger: &Ledger, item: &WorkItem, head: &str) -> Result<String, CliError> {
-    if tidy::plan(lane_pipeline(item)?).map_err(refuse)?.is_none() {
-        return Ok(String::new());
-    }
     let rows = tidy::page(ledger, item.id, head)?.into_iter();
     let rows: Vec<_> = rows.map(|(_, text)| text).collect();
     Ok(format!("- Comments and docs: {}\n", rows.join("; ")))
@@ -808,22 +787,20 @@ fn at_cap(ledger: &Ledger, item: &WorkItem, work: i64) -> Result<String, CliErro
         return Ok(String::new());
     };
     let reviews = review::fresh(ledger, work)?;
-    let Some(cap) = review::cap(ledger, work, &plan)?.filter(|cap| reviews >= *cap) else {
+    let cap = review::cap(ledger, work, &plan)?;
+    if reviews < cap {
         return Ok(String::new());
-    };
+    }
     let rounds = review::ROUNDS;
     let used = review::rechecks(ledger, work)?;
-    let Some((_, limit)) = plan.recheck.filter(|(_, n)| used < *n) else {
+    let (_, limit) = plan.recheck;
+    if used >= limit {
         return Ok(format!(
             "; the lane is at its {rounds} limit of {cap} fresh reviews: needs you"
         ));
-    };
-    let more = match plan.extra_rechecks {
-        0 => "",
-        _ => ", and once more past that for a fix no session read",
-    };
+    }
     Ok(format!(
-        "; fix what holds and verify, which rechecks the fix ({used} of {limit} {} used{more}); \
+        "; fix what holds and verify, which rechecks the fix ({used} of {limit} {} used, and once more past that for a fix no session read); \
          after the last the lane hands off ready with what is still open",
         review::RECHECKS
     ))
@@ -1098,12 +1075,8 @@ pub fn pr_open(
 /// `rounds since pr open N of R`: the heads `pr open` pushed after the
 /// first, not as `--ci-fix` nor only to merge the base ([`review::pr_rounds`]),
 /// against the pipeline's `rechecks`; at the cap the lane hands off ready.
-/// None with no PR or no `rechecks`.
 fn pr_rounds(ledger: &Ledger, item: &WorkItem, work: i64) -> Result<Option<String>, CliError> {
-    let plan = review::plan(lane_pipeline(item)?).ok();
-    let Some((_, cap)) = plan.and_then(|p| p.recheck) else {
-        return Ok(None);
-    };
+    let (_, cap) = review::plan(lane_pipeline(item)?).map_err(refuse)?.recheck;
     Ok(review::pr_rounds(ledger, work)?.map(|n| {
         let rounds = format!("rounds since pr open {n} of {cap}");
         match n >= cap {
@@ -1125,7 +1098,7 @@ pub(crate) fn request_reviewers(wt: &Path, pr: &str) -> Result<Vec<String>, Stri
     let rules = pr_rules(Path::new("git"), wt, Instant::now() + RUN_TIMEOUT);
     let mut reviewers = match rules {
         Ok(rules) => rules.reviewers,
-        Err(chaperone_graph::Error::Invalid(e) | chaperone_graph::Error::Internal(e)) => {
+        Err(crate::worktree::Error::Invalid(e) | crate::worktree::Error::Internal(e)) => {
             return Err(e);
         }
     };
@@ -1529,6 +1502,7 @@ fn forge_tip(slug: &str, branch: Option<&str>) -> Result<(String, String), CliEr
 /// matches is pinned ([`git::pin`]), so nothing the lane does to the ref
 /// later in this process counts. The forge's repo is the ledger's, as the
 /// clone's config is the lane's to edit; an item without one is not checked.
+/// Not caught: a `gh` or binary the lane, the same user, put on its own `PATH` (#262).
 pub(crate) fn real_base(
     slug: Option<&str>,
     wt: &Path,
@@ -1655,7 +1629,7 @@ pub(crate) fn run_diff(
     // The profile says what code is, so a changed one measures again; so
     // does a record from before one of these measures, and one of a stack's
     // layer before its PR was based on the layer below.
-    let measure = |f: &chaperone_graph::BaseCode| format!("{}+added+tc1+risk1+req1+dep1", f.hash);
+    let measure = |f: &crate::worktree::BaseCode| format!("{}+added+tc1+risk1+req1+dep1", f.hash);
     let mut profile = found
         .as_ref()
         .map_or_else(|| "added+tc1+risk1+req1+dep1".into(), measure);
@@ -1736,9 +1710,7 @@ pub(crate) fn run_diff(
         input.fields.insert("profile_base".into(), at);
     }
     input.evidence_ref = Some(stored.hash);
-    let pipeline = lane_pipeline(&item)?;
-    if runs_tests(pipeline)
-        && let Some(from) = verdict::passing_tests(ledger, work)?
+    if let Some(from) = verdict::passing_tests(ledger, work)?
         && from != input.head
         && no_code_since(&wt, &from, &input.head, globs, not_code, &[])
     {
@@ -1746,12 +1718,8 @@ pub(crate) fn run_diff(
             .fields
             .insert("tests_carried_from".into(), json!(from));
     }
-    if pipeline.gates.contains_key("smoke_carried")
-        && let Some(from) = verdict::passing_smoke(
-            ledger,
-            work,
-            declares(Path::new("git"), &wt, "smoke", Instant::now() + RUN_TIMEOUT)?,
-        )?
+    let declared = declares(Path::new("git"), &wt, "smoke", Instant::now() + RUN_TIMEOUT)?;
+    if let Some(from) = verdict::passing_smoke(ledger, work, declared)?
         && from != input.head
         && no_code_since(&wt, &from, &input.head, globs, not_code, tests)
     {
@@ -2311,7 +2279,8 @@ fn edited(
 
 /// One of the machine's heavy slots for lane `work`, one at a time on its
 /// `repo` (none inside a slot already), the slot number its commands run
-/// inside, and the event's `slot`.
+/// inside, and the event's `slot`. Taken before the deadline is set, so the wait
+/// is not timed (#306).
 fn test_slot(
     actor: &Actor,
     work: i64,
@@ -2357,11 +2326,11 @@ fn run_review(ledger: &Ledger, db: &Path, work: i64, actor: &Actor) -> Result<Ou
     if let Some(stored) = review::replay(ledger, actor, &mut input, &plan)?? {
         return one(stored);
     }
-    can_pass(ledger, &wt, work, &input.head, pipeline)?;
+    can_pass(ledger, &wt, work, &input.head)?;
     let (checkout, mut facts) = change(ledger, db, &wt, &item, &input.head)?;
     input.checkout_ms = Some(checkout.ms);
     let recheck = input.fields.contains_key(review::RECHECKED_FROM);
-    facts.since = since(ledger, &checkout.dir, &plan, work, &facts, recheck)?;
+    facts.since = since(ledger, &checkout.dir, work, &facts, recheck)?;
     facts.cases = review::cases(ledger, &Evidence::beside(db), work, &input.head)?;
     facts.test_bar = bar;
     let claude = claude(Some((ledger, db)), &plan.lenses)?;
@@ -2381,36 +2350,22 @@ fn run_review(ledger: &Ledger, db: &Path, work: i64, actor: &Actor) -> Result<Ou
     one(recorded)
 }
 
-/// Refuses a review session on lane `work`'s commit `head` when the harness
-/// holds that it cannot pass as it is: no `diff`, uncounted files the
-/// pipeline gates on, or a smoke or tests that failed. Tests that never ran
-/// do not refuse, as `verify` runs them after the review, nor do failed ones
-/// the ready gate does not need (a pipeline with no tests gate, no code
-/// changed, or a pass carried to it).
-/// So a decision cannot be caused by running early.
-fn can_pass(
-    ledger: &Ledger,
-    wt: &Path,
-    work: i64,
-    head: &str,
-    pipeline: &Pipeline,
-) -> Result<(), CliError> {
+/// Tests that never ran do not refuse: `verify` runs them after the review, so no decision is
+/// caused by running early.
+fn can_pass(ledger: &Ledger, wt: &Path, work: i64, head: &str) -> Result<(), CliError> {
     let facts = ledger.project(work, Some(head))?;
     let Fact::Bool(changes_code) = *facts.get("commit.changes_code") else {
         return Err(refuse(format!(
             "commit {head} has no harness diff: `chaperone check run diff --work {work}` first"
         )));
     };
-    if pipeline.gates.contains_key("no_uncounted_files")
-        && let Fact::Int(n @ 1..) = facts.get("commit.uncounted_files")
-    {
+    if let Fact::Int(n @ 1..) = facts.get("commit.uncounted_files") {
         return Err(refuse(format!(
             "commit {head} has {n} uncounted (binary) files no `[assets]` glob names; the \
              pipeline allows none, so no review runs on it"
         )));
     }
-    let needs_tests =
-        runs_tests(pipeline) && changes_code && facts.get("tests.carried") != &Fact::Bool(true);
+    let needs_tests = changes_code && facts.get("tests.carried") != &Fact::Bool(true);
     for (check, needed) in [("smoke", true), ("tests", needs_tests)] {
         if needed && facts.get(&format!("{check}.passed")) == &Fact::Bool(false) {
             let run = verdict::newest(ledger, work, check, head)?;
@@ -2504,22 +2459,14 @@ pub(crate) fn skipped(files: &[ChangedFile], notes: Option<&ReviewNotes>) -> Vec
     files.iter().filter(named).map(|f| f.path.clone()).collect()
 }
 
-/// Under a [`review::ROUNDS`] limit, the lane's last reviewed commit and
-/// the diff from it to the head in the checkout `dir`; on a `recheck` of a
-/// [`base_merge`], of the lane's own files. None for a first review, after
-/// a rebase or after any other merge of the base branch, which show the
-/// whole change.
+/// On a `recheck` of a [`base_merge`], only the lane's own files.
 fn since(
     ledger: &Ledger,
     dir: &Path,
-    plan: &review::Plan<'_>,
     work: i64,
     facts: &Facts,
     recheck: bool,
 ) -> Result<Option<Since>, CliError> {
-    if plan.rounds.is_none() {
-        return Ok(None);
-    }
     let (base, head) = (&facts.base, &facts.head);
     let Some(last) = reviewed_before(dir, review::reviewed(ledger, work)?, head) else {
         return Ok(None);
@@ -2822,7 +2769,8 @@ fn no_code(
 
 /// The file `CHAPERONE_PROFILE` names and its text, none when it is unset
 /// or empty: a regular file of at most [`USER_PROFILE_BYTES`], by an
-/// absolute path, so the directory it is run from never picks the file.
+/// absolute path, so the directory it is run from never picks the file. The lane's own shell
+/// can set it: fine only while what is read from it (`[cases]`) gates nothing (#363).
 fn user_profile() -> Result<Option<(PathBuf, String)>, CliError> {
     let path = std::env::var_os("CHAPERONE_PROFILE").filter(|p| !p.is_empty());
     let Some(path) = path.map(PathBuf::from) else {
@@ -3401,11 +3349,7 @@ struct Ran {
 
 type Edited<'a> = dyn Fn(&BTreeSet<String>) -> Result<Option<String>, CliError> + 'a;
 
-/// Each argv in order in `dir`, until one fails, with stdin empty and the
-/// environment less the session's variables and those that point git at
-/// another repository, plus `target` (the variable and the lane's build
-/// directory), under `nice -n 10`. Only the end of each stream is kept
-/// while it runs.
+/// Only the end of each stream is kept while it runs.
 fn run_commands(
     commands: &[Vec<String>],
     dir: &Path,
@@ -3414,7 +3358,7 @@ fn run_commands(
     rerun: Option<(&Rerun, &Edited)>,
 ) -> Result<Ran, CliError> {
     let mut env: Vec<(OsString, OsString)> = std::env::vars_os()
-        .filter(|(k, _)| !session_var(k) && !git::repo_var(k))
+        .filter(|(k, _)| (!session_var(k) || codex_login(k)) && !git::repo_var(k))
         .collect();
     env.extend(extra);
     let mut ran = Ran {
@@ -3467,6 +3411,7 @@ fn run_one(
     env: &[(OsString, OsString)],
     deadline: Instant,
 ) -> Result<(Option<i32>, String), CliError> {
+    // Checked first: nice's own exit of 126 or 127 would read as a failed run (#306).
     if !executable(dir, &argv[0]) {
         return Err(refuse(format!(
             "could not start {argv:?}: not an executable file"
@@ -3540,13 +3485,6 @@ pub fn reviews(ledger: &Ledger, cmd: ReviewsCmd) -> Result<Outcome, CliError> {
             let why = none.unwrap_or_default();
             one(ledger.review_none(&actor.resolve(), work, &head, &why)??)
         }
-        ReviewsCmd::Get { job, .. } => one(ledger.review_get(job)??),
-    }
-}
-
-pub fn jobs(ledger: &Ledger, cmd: JobsCmd) -> Result<Outcome, CliError> {
-    match cmd {
-        JobsCmd::Get { id } => one(ledger.job_get(id)??),
     }
 }
 
@@ -3753,22 +3691,6 @@ pub fn usage(ledger: &Ledger, cmd: UsageCmd) -> Result<Outcome, CliError> {
             };
             one(ledger.usage_report(&actor.resolve(), work, &roots)??)
         }
-        UsageCmd::Record {
-            work,
-            cli,
-            model,
-            file,
-            actor,
-        } => {
-            let out = std::fs::read(&file)
-                .map_err(|e| format!("could not read {}: {e}", file.display()))
-                .and_then(|b| {
-                    serde_json::from_slice(&b).map_err(|e| format!("{}: {e}", file.display()))
-                })
-                .map_err(Refusal::InvalidInput)?;
-            one(ledger.usage_record(&actor.resolve(), work, &cli, &model, &out)??)
-        }
-        UsageCmd::Get { id } => one(ledger.usage_get(id)??),
     }
 }
 

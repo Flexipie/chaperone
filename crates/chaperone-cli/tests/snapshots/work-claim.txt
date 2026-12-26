@@ -1,36 +1,48 @@
 Take (or renew, or take over) the lease on an item. Needs an agent and a session
 
+Writes .claude/settings.local.json in the worktree: a Claude session started there has only Chaperone's plugin and the tools the repo ships. To keep more, name `mcp_servers`, `plugins`, `skills` or `bundled_skills` in `[claude]` of the base branch's .chaperone/profile.toml, or in `[lane_tools."owner/name"]` (or `"*"`) of plans.toml beside the ledger. An open session keeps what it started with, so claim before the lane's agent starts, with its agent and session
+
 Usage: chaperone work claim [OPTIONS] <ID>
 
 Arguments:
-  <ID>  
+  <ID>
+          
 
 Options:
       --db <DB>
           Path to the ledger (defaults to chaperone/ledger.db in the user data dir)
+
       --worktree <WORKTREE>
           Absolute path of the lane's worktree
+
       --branch <BRANCH>
           
+
       --format <FORMAT>
-          Output format: json is one {ok, data, meta} object; jsonl is one item per line followed by a trailer that is the only line with an `ok` key [default: json] [possible values: json, jsonl]
+          Output format: json is one {ok, data, meta} object; jsonl is one item per line followed by a trailer that is the only line with an `ok` key
+          
+          [default: json]
+          [possible values: json, jsonl]
+
       --base-sha <BASE_SHA>
           
+
       --lease-secs <LEASE_SECS>
           Lease length in seconds, 30..=86400 (default 900)
+
       --takeover
           Take an item another pair holds LIVE; recorded with their name
+
       --pipeline <PIPELINE>
-          At the first claim, stamp this embedded pipeline, one of `pipeline current`'s `claimable` (default lean6; lean2 to lean5 stay selectable)
+          At the first claim, stamp this embedded pipeline, one of `pipeline current`'s `claimable` (default lean6)
+
       --source-text-file <SOURCE_TEXT_FILE>
           At the first claim, the issue's text as JSON {title, body}, at most 64 KiB, for a lane gh cannot read (a github lane uses it only when gh fails)
+
       --account <ACCOUNT>
-          The Claude account the lane runs on; a takeover without it records none, a renewal without it keeps the last [possible values: work, personal]
-      --dry-run
-          Run the real write and roll it back; meta.dry_run is true
-      --agent <AGENT>
-          Your agent name, [a-z0-9._-]{1,40} (default: $DAISY_AGENT)
-      --session <SESSION>
-          Your session id, [A-Za-z0-9._:-]{1,120} (default: $DAISY_SESSION)
+          The Claude account the lane runs on; a takeover without it records none, a renewal without it keeps the last
+          
+          [possible values: work, personal]
+
   -h, --help
-          Print help
+          Print help (see a summary with '-h')

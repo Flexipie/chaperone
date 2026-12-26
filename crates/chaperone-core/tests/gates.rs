@@ -1,4 +1,4 @@
-//! The kept pipelines on a lane: the gates of their ready and done rows both ways,
+//! lean6 on a lane: the gates of their ready and done rows both ways,
 //! on harness events written through the core functions `check run` calls.
 
 mod gated;
@@ -9,14 +9,14 @@ use chaperone_core::pipeline::{self, Denied, Fact, FactBundle, Phase, Route};
 use gated::*;
 use serde_json::{Value, json};
 
-/// lean2's ready row needs no plan check. Blocking findings and a no deny
-/// it until the lane's reviews are spent (its fresh review and both
+/// Blocking findings and a no deny
+/// ready until the lane's reviews are spent (its fresh review and both
 /// rechecks used), then it takes the no on the head; a verdict on the head
 /// is still needed. The lane may not dispute a finding to spend them early,
 /// and the owner's merge still takes only a yes.
 #[test]
-fn ready_climbs_lean2_s_row() {
-    let lane = Gated::on("lean2", "code");
+fn ready_climbs_lean6_s_row() {
+    let lane = Gated::on("lean6", "code");
     lane.diff(HEAD, 5, true);
     let review = lane
         .run("review", HEAD, json!({"complete": true, "round": 1}))
@@ -104,13 +104,13 @@ fn ready_climbs_lean2_s_row() {
 /// changes no code needs none.
 #[test]
 fn done_takes_a_yes_or_no_code() {
-    let lane = Gated::on("lean2", "code");
+    let lane = Gated::on("lean6", "code");
     lane.diff(HEAD, 5, true);
     assert_eq!(lane.handoff(HEAD, "done"), denied("done_verdict", &DONE));
     lane.verdict(HEAD, "yes");
     lane.handoff(HEAD, "done").unwrap();
 
-    let docs = Gated::on("lean2", "code");
+    let docs = Gated::on("lean6", "code");
     docs.diff(HEAD, 0, false);
     docs.handoff(HEAD, "done").unwrap();
 }
@@ -125,11 +125,7 @@ fn stamp_ok_denies_another_stamp() {
         fact_paths: vec!["pipeline.id".into()],
     };
     for p in pipeline::claimable() {
-        for (stamp, passes) in [
-            ("v21", false),
-            ("lean2", p.id == "lean2"),
-            ("lean6", p.id == "lean6"),
-        ] {
+        for (stamp, passes) in [("v21", false), ("lean5", false), ("lean6", p.id == "lean6")] {
             let mut facts = FactBundle::default();
             facts.set("pipeline.id", stamp);
             let denial = p.evaluate("handoff", Route::CodePr, Phase::Ready, &facts);
@@ -148,7 +144,7 @@ fn stamp_ok_denies_another_stamp() {
 #[test]
 fn a_lane_whose_pr_merged_is_done_without_a_verdict() {
     for yes in [false, true] {
-        let lane = Gated::on("lean2", "code");
+        let lane = Gated::on("lean6", "code");
         lane.diff(HEAD, 5, true);
         let update = chaperone_core::work::UpdateInput {
             pr_ref: Some("o/r#1".into()),
@@ -189,7 +185,7 @@ fn a_lane_whose_pr_merged_is_done_without_a_verdict() {
 /// holds nothing; the lane labels each finding, a blocker `fixed` included.
 #[test]
 fn ready_waits_for_an_outcome_on_each_daisy_finding() {
-    let lane = Gated::on("lean2", "code");
+    let lane = Gated::on("lean6", "code");
     lane.diff(HEAD, 5, true);
     let review = lane.run("review", HEAD, json!({"complete": true})).event_id;
     lane.rule(&lane.owner, review, "correctness-blocker", "refuted");
@@ -292,18 +288,24 @@ fn a_daisy_doc_finding_is_not_put_off_on_lean6() {
     assert_eq!(open(), Fact::Int(0));
 }
 
-/// lean3's ready row needs the harness tests passed on the head, or carried
+/// Ready needs the harness tests passed on the head, or carried
 /// to it by a diff that names a commit whose newest tests passed. A diff
 /// that names none (a code delta) carries nothing, and nor does a commit
 /// whose newest tests failed.
 #[test]
-fn ready_climbs_lean3_s_tests_gate() {
-    let lane = Gated::on("lean3", "code");
+fn ready_climbs_the_tests_gate() {
+    let lane = Gated::on("lean6", "code");
     let tests = denied(
         "tests_or_no_code",
         &["commit.changes_code", "tests.passed", "tests.carried"],
     );
-    lane.diff(HEAD, 5, true);
+    let diff = |head: &str, from: Value| {
+        let fields = json!({"code_lines": 5, "changes_code": true, "uncounted_files": 0,
+            "tests_carried_from": from});
+        lane.run("diff", head, fields);
+        lane.run("tidy", head, json!({"open": []}));
+    };
+    diff(HEAD, Value::Null);
     let review = lane
         .run("review", HEAD, json!({"complete": true, "round": 1}))
         .event_id;
@@ -316,10 +318,8 @@ fn ready_climbs_lean3_s_tests_gate() {
     assert_eq!(lane.ready(HEAD), tests);
     lane.run("tests", HEAD, json!({"result": "pass"}));
     lane.ready(HEAD).unwrap();
-    let carried = json!({"code_lines": 5, "changes_code": true, "uncounted_files": 0,
-        "tests_carried_from": HEAD});
-    lane.run("diff", OTHER, carried);
-    lane.diff(THIRD, 6, true);
+    diff(OTHER, json!(HEAD));
+    diff(THIRD, Value::Null);
     let on = |head| {
         lane.run(
             "review",
@@ -344,18 +344,15 @@ fn ready_climbs_lean3_s_tests_gate() {
     assert_eq!(on(OTHER), tests);
 }
 
-/// lean3's smoke_ok also takes a smoke carried to the commit by a diff that names one whose
+/// `smoke_ok` also takes a smoke carried to the commit by a diff that names one whose
 /// smoke passed, or the lane's skip under `smoke_skip_lines` from one: never past a failed run
-/// on the commit, at the limit, from a commit whose smoke did not pass, on lean2, or once the
+/// on the commit, at the limit, from a commit whose smoke did not pass, or once the
 /// source's smoke fails.
 #[test]
-fn lean3_smoke_carries_and_skips() {
+fn a_smoke_carries_and_skips() {
     const FOURTH: &str = "1111111111111111111111111111111111111111";
-    let lane = Gated::on("lean3", "code");
-    let smoke = denied(
-        "smoke_or_no_code",
-        &[&SMOKE[..], &["smoke.carried", "smoke.skipped"]].concat(),
-    );
+    let lane = Gated::on("lean6", "code");
+    let smoke = denied("smoke_or_no_code", &SMOKE);
     lane.diff(HEAD, 5, true);
     let review = lane
         .run("review", HEAD, json!({"complete": true, "round": 1}))
@@ -373,6 +370,7 @@ fn lean3_smoke_carries_and_skips() {
             diff["smoke_carried_from"] = json!(HEAD);
         }
         lane.run("diff", head, diff);
+        lane.run("tidy", head, json!({"open": []}));
         lane.run(
             "review",
             head,
@@ -414,10 +412,6 @@ fn lean3_smoke_carries_and_skips() {
     assert_eq!(skip(HEAD, 20), smoke);
     assert_eq!(skip(FOURTH, 5), smoke);
     skip(HEAD, 19).unwrap();
-    restamp(&lane.db(), 1, "lean2");
-    assert_eq!(lane.ready(THIRD), denied("smoke_or_no_code", &SMOKE));
-    assert_eq!(lane.ready(OTHER), denied("smoke_or_no_code", &SMOKE));
-    restamp(&lane.db(), 1, "lean3");
     raw(
         &lane.ledger,
         1,
@@ -437,7 +431,7 @@ fn lean3_smoke_carries_and_skips() {
 /// is no sha says to give the full sha.
 #[test]
 fn merge_head_is_a_prefix_of_the_handoff_head() {
-    let lane = Gated::on("lean2", "code");
+    let lane = Gated::on("lean6", "code");
     lane.diff(HEAD, 5, true);
     let review = lane
         .run("review", HEAD, json!({"complete": true, "round": 1}))

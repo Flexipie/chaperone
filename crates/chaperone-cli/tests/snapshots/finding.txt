@@ -1,9 +1,11 @@
+List, dispute, label, answer or waive a lane's findings
+
 A lane's review findings: list them, the lane labels or disputes one, the owner waives one
 
 Usage: chaperone finding [OPTIONS] <COMMAND>
 
 Commands:
-  list      Every finding of the lane's complete harness reviews, of any commit, and of an old lane's newest plan check, oldest first, with the reason of each one's newest move; blocks is true for those the no_blocking_findings gate counts
+  list      Every finding of the lane's complete harness reviews, of any commit, of its newest daisy PR review and of an old lane's newest plan check, oldest first, with the reason of each one's newest move; blocks is true for those the no_blocking_findings gate counts
   dispute   Say an open finding of a daisy review is wrong, citing the file:line, repo rule or task text that answers it. Only from a session that has held the lane; a harness review's finding is fixed or left open for the owner
   waive     Stop an open, verified or disputed finding blocking: the owner's, or a fresh agent's (--kind), never the lane's. Never waive a finding where a gate fails open on a path a lane can reach: fix it or ask the owner
   answer    Answer an open question finding, as anyone may
@@ -12,6 +14,14 @@ Commands:
   help      Print this message or the help of the given subcommand(s)
 
 Options:
-      --db <DB>          Path to the ledger (defaults to chaperone/ledger.db in the user data dir)
-      --format <FORMAT>  Output format: json is one {ok, data, meta} object; jsonl is one item per line followed by a trailer that is the only line with an `ok` key [default: json] [possible values: json, jsonl]
-  -h, --help             Print help
+      --db <DB>
+          Path to the ledger (defaults to chaperone/ledger.db in the user data dir)
+
+      --format <FORMAT>
+          Output format: json is one {ok, data, meta} object; jsonl is one item per line followed by a trailer that is the only line with an `ok` key
+          
+          [default: json]
+          [possible values: json, jsonl]
+
+  -h, --help
+          Print help (see a summary with '-h')

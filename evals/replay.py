@@ -3,7 +3,7 @@
 
     python3 -I evals/replay.py --ledger <ledger.db> --daisy <daisy-cli> --repos <clones> --out <set.toml>
 
-One entry per merged lane of the pipeline (default lean2) whose first daisy
+One entry per merged lane of the pipeline (default lean6) whose first daisy
 review raised a finding daisy marks useful with severity risk or blocker: the
 review's head (the commit the lane's own reviewer passed), its merge base in
 <repos>/<repo name>, the lane's goal from its newest handoff, each such
@@ -80,7 +80,7 @@ def main():
     ap.add_argument("--daisy", required=True)
     ap.add_argument("--repos", required=True)
     ap.add_argument("--out", required=True)
-    ap.add_argument("--pipeline", default="lean2")
+    ap.add_argument("--pipeline", default="lean6")
     a = ap.parse_args()
     repo_root = os.path.realpath(os.path.join(os.path.dirname(__file__), ".."))
     out = os.path.realpath(a.out)

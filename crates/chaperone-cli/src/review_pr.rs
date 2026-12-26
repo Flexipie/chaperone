@@ -14,7 +14,6 @@ use chaperone_core::review::{self, Review};
 use chaperone_core::usage::SPLIT;
 use chaperone_core::verdict::Said;
 use chaperone_core::work::pr_ref_ok;
-use chaperone_graph::code_globs;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -25,6 +24,7 @@ use crate::checks::{
 use crate::eval::{facts, spent};
 use crate::output::{CliError, Outcome};
 use crate::work::resolve_repo;
+use crate::worktree::code_globs;
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -166,7 +166,6 @@ pub fn run(
     let claude = claude(Some((ledger, db)), &plan.lenses)?;
     let review = review::run(
         &plan.lenses,
-        !plan.recheck_findings,
         &claude,
         &checkout.dir,
         &facts,

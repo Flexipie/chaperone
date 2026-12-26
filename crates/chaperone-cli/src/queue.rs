@@ -31,6 +31,7 @@ use crate::output::{CliError, ErrorBody, Meta, Outcome};
 use crate::plans::lane_account;
 use crate::quiet;
 use crate::starts;
+use crate::tail;
 use crate::work::{items, observed_head, one, resolve_repo, sweep_due, sweep_merged, value};
 
 const STATUS_TIMEOUT: Duration = Duration::from_secs(30);
@@ -338,6 +339,7 @@ pub fn run(
                 Ok(swept) => swept,
                 Err(e) => json!({ "error": ErrorBody::from_cli(&e).message }),
             };
+            let ci = tail::run(ledger, db);
             let quiet = quiet::nudge(ledger, &actor);
             let mut others = Others::read(ledger, db, false, |view| machines.ask(view, true))?;
             let asked = blockers::ask(ledger, db, &others.held())?;
@@ -350,6 +352,9 @@ pub fn run(
                 }
             };
             let mut ran = start_all(ledger, db, machines, &actor, merges, quiet, orchestrators)?;
+            if let Outcome::One(ran) = &mut ran {
+                ran["ci"] = ci;
+            }
             if let (Outcome::One(ran), Some(why)) = (&mut ran, asked)
                 && let Some(unchecked) = ran["unchecked"].as_array_mut()
             {
@@ -370,7 +375,6 @@ pub fn run(
                 ledger, db, &actor, repo, level, ready, dry_run,
             )?)
         }
-        QueueCmd::On { gone } | QueueCmd::Off { gone } => match gone {},
         QueueCmd::Pause {
             orchestrator,
             dry_run,
@@ -560,6 +564,7 @@ fn hold(db: &Path, queued: &mut [QueueItem], read: bool) -> Result<Option<String
     Ok(account.unwrap_or_default())
 }
 
+/// Only places in the queue: the ready gate, the verdict and `merge` read none of it (#628).
 fn settle(ledger: &Ledger, actor: &Actor) -> Result<Vec<Value>, CliError> {
     let quiet = ledger.now_plus(&format!("-{} seconds", starts::quiet_secs()))?;
     let lanes = ledger.queue()?.running.into_iter();
@@ -686,7 +691,9 @@ fn start_all(
     }))
 }
 
-/// Runs `spawn` for `item`. An error is why no item can start now.
+/// Runs `spawn` for `item`. An error is why no item can start now. `spawn` is the owner's own
+/// program (#489): it makes the worktree, claims the lane, starts the agent, and its last line on
+/// stdout is JSON with `status` (`started`) and `why` (the plan it picked).
 fn spawn(
     item: &QueueItem,
     text: Option<SourceText>,

@@ -50,7 +50,7 @@ pub fn merged_input(work: i64, pr: &str, head: String, v: &Value) -> MergedInput
         pr: pr.into(),
         merge_sha: text(&v["mergeCommit"]["oid"]),
         head,
-        // GitHub gives seconds; the ledger takes milliseconds (cli-contract.md).
+        // GitHub gives seconds; the ledger takes milliseconds.
         merged_at: format!("{}.000Z", text(&v["mergedAt"]).trim_end_matches('Z')),
         patch_id: None,
     }
@@ -98,7 +98,7 @@ pub fn merge(
     let item = done(ledger.work_get(work, &now))?;
     let board = ledger.work_board_item(work, &now).map_err(read)?;
     let not = |why: String| Ok(Err(why));
-    // A ready row may take a no (lean2's `yes_or_spent`): the merge never does.
+    // A ready row may take a no (`yes_or_spent`): the merge never does.
     let facts = ledger.project(work, Some(handed)).map_err(read)?;
     let doc = item.pipeline_id.as_deref().and_then(crate::pipeline::by_id);
     let yes = doc.is_some_and(|d| d.holds("verdict_is_yes", &facts) == Some(true));

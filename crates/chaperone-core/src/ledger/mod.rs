@@ -352,7 +352,7 @@ fn probe(path: &Path) -> Result<Option<(i64, bool, i64)>, LedgerError> {
 
 /// Holds lane `lane`'s run lock, a file beside the ledger at `ledger`,
 /// until the file is dropped (or the process ends), as `migrate` holds its
-/// own. Taken without waiting: a run already holding it is a conflict.
+/// own. The file is never removed: that would race the next run (#154).
 pub fn lock_lane(ledger: &Path, lane: i64) -> Result<Result<File, Refusal>, LedgerError> {
     let held = Refusal::Conflict {
         entity: "work item",

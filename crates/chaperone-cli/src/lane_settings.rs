@@ -5,11 +5,11 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use chaperone_core::git::{self, Failure};
-use chaperone_graph::{ClaudeTools, claude_tools};
 use serde_json::{Map, Value, json};
 
 use crate::output::{CliError, ErrorBody};
 use crate::plans::lane_claude;
+use crate::worktree::{ClaudeTools, claude_tools};
 
 const FILE: &str = ".claude/settings.local.json";
 const OURS: &str = "chaperone-lane-settings.json";
@@ -118,6 +118,7 @@ fn lean(root: &Path, keep: &ClaudeTools, dirs: &[PathBuf]) -> Result<Map<String,
     }
     let mut lean = Map::from_iter([
         ("allowedMcpServers".into(), json!(allowed)),
+        // Claude Code can keep no claude.ai connector, nor a plugin's own server, by name (#641).
         ("disableClaudeAiConnectors".into(), json!(true)),
         ("disableBundledSkills".into(), json!(!keep.bundled_skills)),
         ("skillOverrides".into(), Value::Object(skills)),

@@ -12,5 +12,5 @@ After each `pr open` push, beside the CI watch and in the background:
 Every finding needs an outcome before ready; `chaperone finding list --work <N>` shows each one's event and key. Fix each a user or
 production would meet (commit, 5, 6, `pr open`), then `chaperone finding label <event> <key> --outcome fixed --commit <sha> --reason
 "<one line>"`. Any other gets `wrong`, `intentional` or `did_not_matter`. Once the rounds are spent, each still open gets
-`intentional` with the reason `fix rounds spent`, but on lean6 never one on a comment or doc: fix it, or say why it is wrong. Then
+`intentional` with the reason `fix rounds spent`, but never one on a comment or doc: fix it, or say why it is wrong. Then
 `pr open` again, so that the body shows them. The orchestrator does not send these findings back.

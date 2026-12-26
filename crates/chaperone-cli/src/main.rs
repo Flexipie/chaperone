@@ -6,7 +6,7 @@ mod checks;
 mod cleanup;
 mod cli;
 mod counts;
-mod doctor;
+mod entry;
 mod eval;
 mod evidence;
 mod explain;
@@ -32,10 +32,12 @@ mod said;
 mod slot;
 mod spec;
 mod starts;
+mod tail;
 mod timer;
 mod tui;
 mod update;
 mod work;
+mod worktree;
 
 use std::io::{IsTerminal, Write};
 use std::path::{Path, PathBuf};
@@ -197,8 +199,16 @@ fn run(cli: Cli, text: bool, asked: &Asked, meta: &mut Meta) -> Result<Outcome, 
             max_age,
             local,
         } => plans::run(&open(&path)?, &path, json, Some(max_age), local),
-        Cmd::Verify { work, smoke, actor } => {
-            checks::verify(&open(&path)?, &path, work, smoke, &actor.resolve())
+        Cmd::Verify {
+            work,
+            smoke,
+            hand_off,
+            title,
+            ci_fix,
+            actor,
+        } => {
+            let tail = hand_off.then_some((title, ci_fix));
+            checks::verify(&open(&path)?, &path, work, smoke, tail, &actor.resolve())
         }
         Cmd::Pr(PrCmd::Open {
             work,
@@ -216,7 +226,6 @@ fn run(cli: Cli, text: bool, asked: &Asked, meta: &mut Meta) -> Result<Outcome, 
             work,
             machine,
             head,
-            rating,
             despite_threads,
             by,
             actor,
@@ -235,7 +244,6 @@ fn run(cli: Cli, text: bool, asked: &Asked, meta: &mut Meta) -> Result<Outcome, 
                 &path,
                 work,
                 head,
-                rating,
                 despite_threads.as_deref(),
                 by.as_deref(),
                 &actor,
@@ -269,11 +277,22 @@ fn run(cli: Cli, text: bool, asked: &Asked, meta: &mut Meta) -> Result<Outcome, 
             let (ledger, actor) = (open(&path)?, actor.resolve());
             review_pr::run(&ledger, &path, &pr, json, &actor)
         }
-        Cmd::Jobs(cmd) => checks::jobs(&open(&path)?, cmd),
         Cmd::Usage(cmd) => checks::usage(&open(&path)?, cmd),
         Cmd::Attention(cmd) => checks::attention(&open(&path)?, cmd),
         Cmd::Ask(args) => inbox::ask(&open(&path)?, &path, args),
-        Cmd::Inbox { json, live } => {
+        Cmd::Inbox {
+            question: Some(id), ..
+        } => {
+            let ledger = open(&path)?;
+            let answer = ledger.stored_answer(id)?;
+            let asked = ledger.questions(None)?.into_iter().find(|q| q.id == id);
+            let unread = asked.filter(|q| q.answer.as_ref().is_some_and(|a| a.unread));
+            let (asked_at, reason) = unread.map(|q| (q.asked_at, q.reason)).unzip();
+            Ok(Outcome::One(
+                json!({ "id": id, "answer": answer, "asked_at": asked_at, "reason": reason }),
+            ))
+        }
+        Cmd::Inbox { json, live, .. } => {
             let machines = Machines::load(&path)?;
             inbox::inbox(&open(&path)?, &path, &machines, json, live, meta)
         }
@@ -282,6 +301,7 @@ fn run(cli: Cli, text: bool, asked: &Asked, meta: &mut Meta) -> Result<Outcome, 
             text,
             by,
             why,
+            said_stdin: _,
             actor,
         } => {
             let machines = Machines::load(&path)?;
@@ -307,7 +327,6 @@ fn run(cli: Cli, text: bool, asked: &Asked, meta: &mut Meta) -> Result<Outcome, 
         Cmd::Orchestrate {
             repo,
             max_context,
-            off: _,
             actor,
         } => orchestrate::run(&open(&path)?, &path, repo, max_context, &actor),
         Cmd::Decide {
@@ -414,8 +433,7 @@ fn run(cli: Cli, text: bool, asked: &Asked, meta: &mut Meta) -> Result<Outcome, 
                 scan_reverts,
             )??))
         }
-        Cmd::Doctor { skills, .. } if skills.is_empty() => first_lane::run(&open(&path)?),
-        Cmd::Doctor { skills, repo } => doctor::run(&skills, repo.as_deref()),
+        Cmd::Doctor => first_lane::run(&open(&path)?),
         Cmd::Install => plugin::install(Path::new("claude")),
         Cmd::Uninstall => plugin::uninstall(Path::new("claude")),
         Cmd::Timer(cmd) => timer::run(cmd, &path),

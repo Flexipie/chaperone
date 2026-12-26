@@ -1,6 +1,8 @@
+#[path = "../../chaperone-cli/tests/common/program.rs"]
+mod program;
+
 mod common;
 
-use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::process::Command;
 use std::time::{Duration, Instant};
@@ -35,8 +37,7 @@ fn facts() -> Facts {
 
 fn row(dir: &Path, script: &str, change: impl FnOnce(&mut Reviewer)) -> Value {
     let (bin, home) = (dir.join("cursor-agent"), dir.join("home"));
-    std::fs::write(&bin, format!("#!/bin/sh\n{script}\n")).unwrap();
-    std::fs::set_permissions(&bin, PermissionsExt::from_mode(0o755)).unwrap();
+    program::boxed_program(&bin, script);
     std::fs::create_dir_all(home.join(".config/cursor")).unwrap();
     std::fs::write(home.join(".config/cursor/auth.json"), "{}").unwrap();
     let mut reviewer = Reviewer {

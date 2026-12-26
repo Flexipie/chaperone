@@ -357,6 +357,22 @@ fn queue_commands_of_the_owner_take_their_words() {
 }
 
 #[test]
+fn words_typed_in_a_nameless_session_over_ssh_are_the_owners() {
+    let mut chat = Chat::new();
+    chat.log(&["2019-01-01T00:00:00.000000Z start"]);
+    chat.types("four lanes", AT);
+    let ssh = [("SSH_CONNECTION", "10.0.0.1 1 10.0.0.2 22")];
+    let limit = ["queue", "limit", "4"];
+    let (ok, err) = chat.run_with("", &limit, &ssh);
+    assert!(!ok && err.to_string().contains("came over ssh"), "{err}");
+    let words = [&limit[..], &["--said", "four lanes"]].concat();
+    let (ok, out) = chat.run_with("", &words, &ssh);
+    assert!(ok, "{out}");
+    let owners = "actor_agent = 'owner' AND payload_json->>'$.said.words' = 'four lanes'";
+    assert_eq!(chat.count(owners), 1);
+}
+
+#[test]
 fn a_waiver_is_the_owners_with_their_words() {
     let mut chat = Chat::new();
     let git = |args: &[&str]| {

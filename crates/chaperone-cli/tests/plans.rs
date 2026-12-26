@@ -1,7 +1,8 @@
 //! `plans` (#493) through the binary, with fake tools first on `PATH`: each
 //! logs a line, then runs `<name>.sh`.
 
-use std::os::unix::fs::PermissionsExt;
+mod common;
+
 use std::path::PathBuf;
 use std::process::{Command, Output};
 
@@ -27,10 +28,8 @@ impl Setup {
         std::fs::write(s.path("plans.toml"), config).unwrap();
         for name in ["claude", "codex", "agy", "team", "server"] {
             let d = s.dir.path().display();
-            let script = format!("#!/bin/sh\necho x >> {d}/{name}.log\n. {d}/{name}.sh\n");
-            std::fs::write(s.path(name), script).unwrap();
-            let mode = std::fs::Permissions::from_mode(0o755);
-            std::fs::set_permissions(s.path(name), mode).unwrap();
+            let script = format!("echo x >> {d}/{name}.log\n. {d}/{name}.sh\n");
+            common::program(s.path(name), script);
             s.tool(name, "echo broken >&2; exit 1");
         }
         assert!(s.run(&["migrate"]).status.success());

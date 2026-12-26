@@ -115,6 +115,6 @@ high = [
   "crates/chaperone-core/src/risk.rs",
   "crates/chaperone-core/src/test_changes.rs",
   "crates/chaperone-core/src/work/merge_page.rs",
-  "crates/chaperone-graph/src/worktree.rs",
+  "crates/chaperone-cli/src/worktree.rs",
 ]
 orchestrator = "medium"

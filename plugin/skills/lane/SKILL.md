@@ -1,7 +1,7 @@
 ---
 name: lane
 description: Take one Chaperone task from claim to a ready handoff, then hand off done after the owner merges
-argument-hint: "<task key> --work <N> [--pipeline lean2|lean3|lean4|lean5]"
+argument-hint: "<task key> --work <N>"
 disable-model-invocation: true
 allowed-tools: Bash(chaperone pipeline limits *)
 ---
@@ -18,8 +18,7 @@ Limits (an error means the lane is not claimed yet: run this again after step 1)
 A command that stops or refuses, and a prompt that starts `Chaperone (`, says what to do next: do that. This file
 has what they do not say. `$G` is the path `git rev-parse --absolute-git-dir` prints (write it out: no variable
 lasts between calls); the plan and the handoff JSON live there. After a compaction read `$G/plan.md` and the last of
-`chaperone work handoffs $2`. On lean2 no smoke carries or is skipped, and verify runs no `[tests]`: run those
-that touch the change yourself.
+`chaperone work handoffs $2`.
 
 ## Never
 
@@ -35,8 +34,8 @@ that touch the change yourself.
 
 `chaperone work get $2`. Claimed by your agent and session for this worktree and branch: go on, after
 `chaperone work heartbeat $2` if `lease_state` is not `active`. Never claimed (`pipeline_id` null), or `queued` with no holder (reopened):
-`chaperone work claim $2 --worktree "$(git rev-parse --show-toplevel)" --branch "$(git branch --show-current)" --lease-secs 86400`,
-plus `--pipeline <id>` when the arguments name one. If the stop hook sent you here from the lane's last item, go on. Else a person
+`chaperone work claim $2 --worktree "$(git rev-parse --show-toplevel)" --branch "$(git branch --show-current)" --lease-secs 86400`.
+If the stop hook sent you here from the lane's last item, go on. Else a person
 started this session with all their tools, which the claim switches off for the next one only: unless it printed a
 `settings_warning`, end the turn and ask them to start `claude` again in this worktree and shell with the same line.
 Anything else: Needs you.
@@ -129,7 +128,7 @@ its output, not its exit. No checks after a second watch: say so in the `summary
 - After the watch, read the PR's reviews, comments and review threads. Fix what a user or production would meet (commit, 5, 6,
   `pr open`) or answer it in its thread. A bot's on a comment or doc is always fixed or answered, and its thread resolved.
   The rest goes in `summary`.
-- Each push for a thread, a review or a send-back is a round. At the cap of `pr_rounds` fix only a red CI and, on lean6, what is
+- Each push for a thread, a review or a send-back is a round. At the cap of `pr_rounds` fix only a red CI and what is
   open on a comment or doc; the rest goes in the `summary` and `merge_case`. Never ask the owner for another round.
 
 ## 8. Ready handoff

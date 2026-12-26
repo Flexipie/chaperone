@@ -5,7 +5,7 @@ use std::ffi::OsStr;
 use chaperone_core::checks::AttentionInput;
 use chaperone_core::ledger::{Actor, Ledger};
 use chaperone_core::merge::{done, prompt_agent};
-use chaperone_core::work::{LaneRow, Nudged, QUIET_KEY, QUIET_MINS, step_name};
+use chaperone_core::work::{LaneRow, Nudged, QUIET_KEY, QUIET_MINS, WAITS_FOR_CI, step_name};
 use serde_json::{Value, json};
 
 use crate::holds;
@@ -55,6 +55,7 @@ impl<'a> Watch<'a> {
             || !idle
             || p.idle_mins < QUIET_MINS
             || p.running_check.is_some()
+            || p.step == WAITS_FOR_CI
             || !was_prompted(w)
             || self.waiting.contains(&w.id)
             || self.slots.as_ref().is_none_or(in_line)

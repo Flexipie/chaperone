@@ -121,11 +121,12 @@ impl Lane {
         self.run("lane", &["work", "handoff", "1", file.to_str().unwrap()])
     }
 
-    /// Excludes the detached explain session a ready handoff starts, which runs on its own.
     fn sessions(&self) -> usize {
         let log = std::fs::read_to_string(self.dir.path().join("bin/claude.log"));
         let log = log.unwrap_or_default();
-        log.lines().filter(|l| !l.contains(EXPLAIN)).count()
+        log.lines()
+            .filter(|l| !l.contains(EXPLAIN) && !l.contains("# Tidy: "))
+            .count()
     }
 
     /// The prompts of the Claude sessions the fake started that hold
@@ -178,8 +179,6 @@ fn clean() -> Value {
     lean("yes", json!([]), json!([]))
 }
 
-/// Lane 1, claimed on lean2 by session `lane` on branch `feat`, its plan
-/// stored before its one code commit.
 fn lane(claude: Value) -> Lane {
     lane_on(claude, "")
 }
@@ -192,15 +191,7 @@ fn lane_on(claude: Value, rules: &str) -> Lane {
     lane
 }
 
-/// Lane 1, claimed on lean2 by session `lane` on branch `feat`, with no
-/// commit of its own; the base profile's tests pass, it declares no smoke
-/// and has `rules` added. The fake plays `claude` for Claude.
 fn claimed_on(claude: Value, rules: &str) -> Lane {
-    claimed_in("lean2", claude, rules)
-}
-
-/// [`claimed_on`] on `pipeline`.
-fn claimed_in(pipeline: &str, claude: Value, rules: &str) -> Lane {
     let dir = tempfile::tempdir().unwrap();
     let (db, wt, bin) = (
         dir.path().join("ledger.db"),
@@ -213,8 +204,7 @@ fn claimed_in(pipeline: &str, claude: Value, rules: &str) -> Lane {
     // Else `claude` on PATH, a real one, would run.
     assert!(fake.is_file(), "no {}: build the workspace", fake.display());
     std::os::unix::fs::symlink(&fake, bin.join("claude")).unwrap();
-    let script = json!({"version": "1 (fake)", "runs": claude}).to_string();
-    std::fs::write(bin.join("claude.json"), script).unwrap();
+    std::fs::write(bin.join("claude.json"), played(&claude)).unwrap();
     let profile =
         format!("[tests]\ncommands = [[\"true\"]]\n[size]\ntests = [\"tests/**\"]\n{rules}");
     let files: &[(&str, &[u8])] = &[
@@ -244,7 +234,6 @@ fn claimed_in(pipeline: &str, claude: Value, rules: &str) -> Lane {
     let claim: Vec<_> = claim.split(' ').collect();
     assert_eq!(lane.run("lane", &["work", "create", "--title", "t"]).0, 0);
     assert_eq!(lane.run("lane", &claim).0, 0);
-    common::restamp(&lane.db, 1, pipeline);
     lane
 }
 
@@ -262,6 +251,11 @@ fn steps(out: &Value) -> Vec<(String, bool, bool)> {
         .collect()
 }
 
+fn step<'a>(out: &'a Value, check: &str) -> &'a Value {
+    let mut steps = out["steps"].as_array().unwrap().iter();
+    steps.rfind(|s| s["check"] == check).unwrap()
+}
+
 /// With a smoke claimed, a clean verify runs every step and the ready handoff passes; the same tree again replays every
 /// step and starts no session. A new commit is refused ready until verify
 /// runs on it.
@@ -270,7 +264,9 @@ fn a_lane_is_ready_only_on_a_commit_verify_passed() {
     let lane = lane(clean());
     lane.smoke();
     let out = lane.verify();
-    let all = |replayed| ["diff", "review", "verdict"].map(|c| (c.into(), true, replayed));
+    let all = |replayed| {
+        ["tidy", "diff", "review", "tests", "verdict"].map(|c| (c.into(), true, replayed))
+    };
     assert_eq!(
         (steps(&out), &out["stopped"]),
         (all(false).into(), &Value::Null)
@@ -289,7 +285,7 @@ fn a_lane_is_ready_only_on_a_commit_verify_passed() {
     lane.smoke();
     let (code, err) = lane.handoff();
     assert_eq!((code, &err["code"]), (1, &json!("gate_denied")), "{err}");
-    assert_eq!(steps(&lane.verify()), all(false));
+    assert_eq!(lane.verify()["stopped"], Value::Null);
     assert_eq!(lane.handoff().0, 0);
 }
 
@@ -307,12 +303,9 @@ fn a_ready_handoff_wakes_the_orchestrator() {
     .unwrap();
     let (herdr, prompts) = (lane.dir.path().join("bin/herdr"), lane.dir.path().join("p"));
     let agents = json!({"result": {"agents": [{"name": "orch-o-r", "agent_status": "idle"}]}});
-    let stub = format!(
-        "#!/bin/sh\n[ \"$2\" = list ] && echo '{agents}' && exit\necho \"$4\" >> {prompts:?}\n"
-    );
-    std::fs::write(&herdr, stub).unwrap();
-    let mode = std::os::unix::fs::PermissionsExt::from_mode(0o755);
-    std::fs::set_permissions(&herdr, mode).unwrap();
+    let stub =
+        format!("[ \"$2\" = list ] && echo '{agents}' && exit\necho \"$4\" >> {prompts:?}\n");
+    common::program(&herdr, stub);
 
     assert_eq!(lane.handoff().0, 0);
     let woken = || lane.events("kind = 'orchestrator.woken'");
@@ -331,7 +324,7 @@ fn a_ready_handoff_wakes_the_orchestrator() {
 /// command that runs it.
 #[test]
 fn a_lane_lists_its_checks_and_a_denied_handoff_names_its_command() {
-    let lane = claimed_in("lean4", clean(), "");
+    let lane = claimed_on(clean(), "");
     lane.commit();
     let waive = "check waive rounds --work 1 --rounds 3 --reason why";
     let waive: Vec<_> = waive.split(' ').collect();
@@ -386,31 +379,22 @@ fn a_lane_lists_its_checks_and_a_denied_handoff_names_its_command() {
     }
 }
 
-/// lean2 has no tests gate: verify runs no local tests, and the
-/// verdict runs on a commit with a complete review and no `tests` result.
 /// A plan with no case and a verdict with nothing a user would meet write
 /// no `cases` step.
 #[test]
-fn a_lane_with_no_tests_gate_gets_a_verdict_with_no_local_test_run() {
+fn a_plan_with_no_case_writes_no_cases_and_no_reviewers_asks_gh_nothing() {
     let lane = claimed_on(clean(), "");
     lane.plan("1. do it\n");
     lane.commit();
     lane.smoke();
     let out = lane.verify();
-    let passed = ["diff", "review", "verdict"].map(|c| (c.into(), true, false));
-    assert_eq!(
-        (steps(&out), &out["stopped"]),
-        (passed.into(), &Value::Null)
-    );
-    assert_eq!(lane.events("payload_json->>'check' = 'tests'"), 0);
+    assert_eq!(out["stopped"], Value::Null, "{out}");
     assert_eq!(lane.events("payload_json->>'check' = 'cases'"), 0);
     assert_eq!(lane.handoff().0, 0);
     // A profile with no reviewers asks gh nothing.
     let log = lane.dir.path().join("gh.log");
     let gh = lane.dir.path().join("bin/gh");
-    std::fs::write(&gh, format!("#!/bin/sh\necho \"$*\" >> {log:?}\n")).unwrap();
-    let mode = std::os::unix::fs::PermissionsExt::from_mode(0o755);
-    std::fs::set_permissions(&gh, mode).unwrap();
+    common::program(&gh, format!("echo \"$*\" >> {log:?}\n"));
     let file = lane.dir.path().join("handoff.json");
     let json = json!({"summary": "s", "status": "review", "ready": true,
         "commit": lane.head(), "pull_request": "o/r#7"});
@@ -464,8 +448,11 @@ fn a_verify_round_records_and_prints_each_steps_time() {
         let p: Value = serde_json::from_str(&p).unwrap();
         assert!(p["elapsed_ms"].is_u64(), "{p}");
         assert_eq!(step["elapsed_ms"], p["elapsed_ms"]);
-        assert_eq!(step["checkout_ms"], p["checkout_ms"]);
-        assert_eq!(p["checkout_ms"].is_u64(), step["check"] == "review", "{p}");
+        if step["check"] != "tidy" {
+            assert_eq!(step["checkout_ms"], p["checkout_ms"]);
+            let checks_out = step["check"] == "review" || step["check"] == "tests";
+            assert_eq!(p["checkout_ms"].is_u64(), checks_out, "{p}");
+        }
     }
     let rows = lane.review()["lenses"].as_array().unwrap().clone();
     let ran: Vec<_> = rows.iter().filter(|r| r["ran"] == true).collect();
@@ -493,7 +480,7 @@ fn a_verify_round_records_and_prints_each_steps_time() {
     }
     let sessions = lane.sessions();
     let again = lane.verify();
-    let replayed = ["diff", "review", "verdict"].map(|c| (c.into(), true, true));
+    let replayed = ["tidy", "diff", "review", "tests", "verdict"].map(|c| (c.into(), true, true));
     assert_eq!(steps(&again), replayed);
     assert_eq!(lane.sessions(), sessions);
     for step in again["steps"].as_array().unwrap() {
@@ -506,11 +493,12 @@ fn a_verify_round_records_and_prints_each_steps_time() {
     );
     lane.smoke();
     let amend = lane.verify();
-    assert!(amend["steps"][1].get("carried_from").is_some(), "{amend}");
+    assert!(
+        step(&amend, "review").get("carried_from").is_some(),
+        "{amend}"
+    );
     let timing = &read_stats()["lanes"][0]["timing"];
-    for key in ["review", "checkout"] {
-        assert_eq!(timing[key], stats["lanes"][0]["timing"][key], "{key}");
-    }
+    assert_eq!(timing["review"], stats["lanes"][0]["timing"]["review"]);
 }
 
 /// The ready handoff asks the base profile's reviewers on the PR it names
@@ -533,15 +521,13 @@ fn a_ready_handoff_requests_the_reviewers_once() {
     };
     view(vec![json!({"login": "core"})]);
     let script = format!(
-        "#!/bin/sh\necho \"$*\" >> {log:?}\ncase $2 in\nview) cat {view:?};;\n\
+        "echo \"$*\" >> {log:?}\ncase $2 in\nview) cat {view:?};;\n\
          edit) test ! -e {fail:?} || {{ echo down >&2; exit 1; }};;\nesac\n",
         log = bin.join("gh.log"),
         view = bin.join("view.json"),
         fail = bin.join("FAIL_GH"),
     );
-    std::fs::write(&gh, script).unwrap();
-    let mode = std::os::unix::fs::PermissionsExt::from_mode(0o755);
-    std::fs::set_permissions(&gh, mode).unwrap();
+    common::program(&gh, script);
     std::fs::write(bin.join("FAIL_GH"), "").unwrap();
     lane.plan("1. do it\n");
     lane.commit();
@@ -700,7 +686,7 @@ fn a_blocking_finding_stops_verify_before_the_verdict() {
         );
         let more = (n > 20).then(|| json!(n - 20));
         assert_eq!(stopped.get("more"), more.as_ref());
-        assert_eq!(steps(&out).len(), 2);
+        assert_eq!(steps(&out).len(), 3);
         assert_eq!(lane.events("payload_json->>'check' = 'merge_verdict'"), 0);
     }
 }
@@ -792,7 +778,7 @@ fn a_plan_check_reads_the_cases() {
 /// writing nothing, with a repo catalogue too, and no other check reads it.
 #[test]
 fn a_bad_owners_own_file_refuses_the_plan_check() {
-    let lane = claimed_in("lean4", clean(), "[cases]\ncatalogue = [\"CAT one\"]\n");
+    let lane = claimed_on(clean(), "[cases]\ncatalogue = [\"CAT one\"]\n");
     let write = |name: &str, text: &str| {
         let path = lane.dir.path().join(name);
         std::fs::write(&path, text).unwrap();
@@ -859,7 +845,7 @@ fn a_missing_run_case_sends_the_lane_back_once() {
         "gone (run): no case line in the smoke",
         "other (run): no case line in the smoke"
     ]);
-    assert_eq!(out["steps"][3]["to_owner"], missing);
+    assert_eq!(step(&out, "cases")["to_owner"], missing);
     let (code, err) = lane.handoff();
     assert_eq!(code, 0, "{err}");
     let handoff = lane.last_handoff();
@@ -871,7 +857,7 @@ fn a_missing_run_case_sends_the_lane_back_once() {
     lane.claim("echo case other\n");
     let out = lane.verify();
     assert_eq!(out["stopped"], Value::Null, "{out}");
-    assert_eq!(out["steps"][3]["to_owner"], json!([]));
+    assert_eq!(step(&out, "cases")["to_owner"], json!([]));
     assert_eq!(lane.sessions(), 1);
     assert_eq!(lane.handoff().0, 0);
     let handoff = lane.last_handoff();
@@ -888,7 +874,7 @@ fn a_missing_run_case_sends_the_lane_back_once() {
     lane.smoke();
     let out = lane.verify();
     assert_eq!(out["stopped"], Value::Null, "{out}");
-    assert_eq!(out["steps"][3]["to_owner"], missing);
+    assert_eq!(step(&out, "cases")["to_owner"], missing);
 }
 
 /// A `hand` case never sends the lane back; a run case still not shown
@@ -915,7 +901,7 @@ fn a_case_that_cannot_run_goes_to_the_owner() {
         "screen (hand: a simulator screen)",
         "gone (run): no case line in the smoke"
     ]);
-    assert_eq!(out["steps"][3]["to_owner"], owner);
+    assert_eq!(step(&out, "cases")["to_owner"], owner);
     assert_eq!(lane.sessions(), 1);
 
     let own: Vec<_> = (0..20).map(|i| format!("own {i}")).collect();
@@ -1021,17 +1007,15 @@ fn a_harness_smoke_shows_a_run_case() {
     assert!(why.starts_with("sent back once: other have"), "{why}");
 }
 
-/// On lean4, whose verdict is the review's own, an item a user would meet
-/// goes to the owner with no send-back, which no smoke could clear; a case
-/// not shown still sends the lane back once, asking for that case alone.
+/// A would-meet item goes to the owner with no send-back: no smoke could clear it.
 #[test]
-fn a_lean4_would_meet_item_goes_straight_to_the_owner() {
+fn a_would_meet_item_goes_straight_to_the_owner() {
     let mut said = json!({"findings": [], "decision": "yes", "why": "w", "proven": ["p"],
         "not_proven": ["the empty list"]});
     said["would_meet"] = json!(["a user sees an empty list"]);
     let runs = json!([says("# Review and merge verdict", said)]);
     let run = |plan: &str| {
-        let lane = claimed_in("lean4", runs.clone(), "");
+        let lane = claimed_on(runs.clone(), "");
         lane.plan(plan);
         lane.commit();
         lane.smoke();
@@ -1195,11 +1179,10 @@ fn a_rebase_that_keeps_the_patch_carries_the_review() {
     let second = lane.verify();
     assert_eq!(second["stopped"], Value::Null, "{second}");
     assert_eq!(lane.sessions(), sessions);
-    let steps = second["steps"].as_array().unwrap();
-    let (step, from) = (&steps[1], &first["steps"][1]["event_id"]);
+    let (row, from) = (step(&second, "review"), &step(&first, "review")["event_id"]);
     assert_eq!(
-        (&step["check"], &step["carried_by"], &step["carried_from"]),
-        (&json!("review"), &json!("patch_id"), from),
+        (&row["carried_by"], &row["carried_from"]),
+        (&json!("patch_id"), from),
     );
 
     git(
@@ -1210,8 +1193,8 @@ fn a_rebase_that_keeps_the_patch_carries_the_review() {
     lane.smoke();
     let amend = lane.verify();
     assert_eq!(lane.sessions(), sessions);
-    let step = &amend["steps"][1];
-    let carried = (step.get("carried_from").is_some(), step.get("carried_by"));
+    let row = step(&amend, "review");
+    let carried = (row.get("carried_from").is_some(), row.get("carried_by"));
     assert_eq!(carried, (true, None), "{amend}");
 
     let rebased = lane.head();
@@ -1225,17 +1208,15 @@ fn a_rebase_that_keeps_the_patch_carries_the_review() {
     let threads = json!({"data": {"p": {"pullRequest": {"state": "OPEN",
         "reviewThreads": {"totalCount": 0, "nodes": []}}}}});
     let gh = format!(
-        "#!/bin/sh\necho \"$*\" >> {log:?}\n\
+        "echo \"$*\" >> {log:?}\n\
          case \"$*\" in *reviewThreads*) echo '{threads}'; exit;; esac\n\
          case $2 in view) cat {view:?};; \
          graphql) echo '{{\"isMergeQueueEnabled\":false}}';; merge) cp {merged:?} {view:?};; esac\n",
         log = bin.join("gh.log"),
         merged = bin.join("merged.json"),
     );
-    for (cli, body) in [("gh", gh.as_str()), ("herdr", "#!/bin/sh\n")] {
-        std::fs::write(bin.join(cli), body).unwrap();
-        let chmod = Command::new("chmod").arg("+x").arg(bin.join(cli)).status();
-        assert!(chmod.unwrap().success());
+    for (cli, body) in [("gh", gh.as_str()), ("herdr", "")] {
+        common::program(bin.join(cli), body);
     }
     let file = lane.dir.path().join("handoff.json");
     let ready = json!({"summary": "s", "status": "review", "ready": true, "commit": rebased,
@@ -1258,8 +1239,7 @@ fn a_rebase_that_keeps_the_patch_carries_the_review() {
     );
     lane.smoke();
     let fresh = lane.verify();
-    let steps = fresh["steps"].as_array().unwrap();
-    assert_eq!(steps[1]["carried_by"], "after_review", "{fresh}");
+    assert_eq!(step(&fresh, "review")["carried_by"], "after_review");
     assert_eq!(fresh["stopped"], Value::Null, "{fresh}");
 }
 
@@ -1270,16 +1250,14 @@ fn a_review_whose_patch_id_diff_fails_is_refused() {
     let lane = lane(clean());
     lane.smoke();
     // The fake's directory is first on PATH; the shim drops it to find git.
-    let shim = "#!/bin/sh\ncase \" $* \" in *' --binary '*) exit 1;; esac\n\
+    let shim = "case \" $* \" in *' --binary '*) exit 1;; esac\n\
                 PATH=${PATH#*:} exec git \"$@\"\n";
     assert_eq!(
         lane.run("lane", &["check", "run", "diff", "--work", "1"]).0,
         0
     );
     let bin = lane.dir.path().join("bin/git");
-    std::fs::write(&bin, shim).unwrap();
-    let chmod = Command::new("chmod").arg("+x").arg(&bin).status();
-    assert!(chmod.unwrap().success());
+    common::program(&bin, shim);
     let before = lane.events("1 = 1");
     let (code, err) = lane.run("lane", &["check", "run", "review", "--work", "1"]);
     let why = err["message"].as_str().unwrap();
@@ -1655,8 +1633,16 @@ fn a_lane_is_reviewed_once_and_the_review_decides() {
 
 /// Lane `l`'s fake Claude plays `runs` from now on.
 fn script(l: &Lane, runs: &Value) {
-    let script = json!({"version": "1 (fake)", "runs": runs}).to_string();
-    std::fs::write(l.dir.path().join("bin/claude.json"), script).unwrap();
+    std::fs::write(l.dir.path().join("bin/claude.json"), played(runs)).unwrap();
+}
+
+fn played(runs: &Value) -> String {
+    let mut runs = runs.clone();
+    runs.as_array_mut().unwrap().extend([
+        says("# Tidy: comments", json!({"comments": []})),
+        says("# Tidy: lines", json!({"lines": []})),
+    ]);
+    json!({"version": "1 (fake)", "runs": runs}).to_string()
 }
 
 /// Lane `l`'s review finding titled `title`.
@@ -1723,7 +1709,7 @@ fn a_fix_is_rechecked_and_an_owner_finding_is_listed() {
         let f = titled(&lane, title);
         let fixed = commit_lib(&lane, "a\nfixed\n");
         lane.smoke();
-        recheck(&lane, &runs, std::slice::from_ref(&f), "fixed", "yes");
+        recheck_raising(&lane, &runs, &[(&f, "fixed")], json!([]), "yes");
         let out = lane.verify();
         assert_eq!(out["stopped"], Value::Null, "{out}");
         assert_eq!(lane.sessions(), 2);
@@ -1738,17 +1724,12 @@ fn a_fix_is_rechecked_and_an_owner_finding_is_listed() {
             "{prompt}"
         );
         assert!(prompt.contains(&key(&f)), "{prompt}");
-        for unsaid in [
-            "## What the change is for",
-            "## The plan",
-            "## The smoke",
-            "test bar",
-        ] {
+        for unsaid in ["## What the change is for", "## The plan", "test bar"] {
             assert!(!prompt.contains(unsaid), "{unsaid}: {prompt}");
         }
         assert_eq!(lane.handoff().0, 0);
         let handoff = lane.last_handoff();
-        let owner = format!("{title}: the recheck says the fix answers it: lib.rs:2 answers it");
+        let owner = format!("{title}: the recheck says the fix answers it: lib.rs:2");
         let hand = handoff["brief"]["check_by_hand"].to_string();
         let next = handoff["next_action"].to_string();
         let listed = (
@@ -1784,20 +1765,27 @@ fn a_fix_is_rechecked_and_an_owner_finding_is_listed() {
     }
 }
 
-/// Lane 1 with the open risk `old` of v21, then `fix` committed, cancelled,
-/// reopened and claimed on lean3, whose review says yes and raises nothing.
-fn reopened(fix: bool) -> (Lane, Value, Value) {
+fn reopened(fix: bool, waived: bool) -> (Lane, Value, Value) {
     let lane = claimed_on(lean("no", risk("old"), json!([])), "");
     lane.commit();
     lane.smoke();
     lane.verify();
     let old = titled(&lane, "old");
+    if waived {
+        let waive = "check waive rounds --work 1 --rounds 3 --reason why";
+        let waive: Vec<_> = waive.split(' ').collect();
+        assert_eq!(lane.run("owner", &waive).0, 0);
+    }
     common::restamp(&lane.db, 1, "v21");
+    let db = rusqlite::Connection::open(&lane.db).unwrap();
+    let old_run = "UPDATE events SET idempotency_key = 'v21:' || idempotency_key,
+                     payload_json = json_set(payload_json, '$.profile', 'v21')
+                   WHERE payload_json->>'check' = 'review'";
+    assert_eq!(db.execute(old_run, []).unwrap(), 1);
     if fix {
         commit_lib(&lane, "a\nfixed\n");
     }
     for status in ["cancelled", "queued"] {
-        let db = rusqlite::Connection::open(&lane.db).unwrap();
         let sql = "SELECT updated_at FROM lanes WHERE id = 1";
         let at: String = db.query_row(sql, [], |r| r.get(0)).unwrap();
         let to = ["work", "update", "1", "--status", status];
@@ -1806,8 +1794,8 @@ fn reopened(fix: bool) -> (Lane, Value, Value) {
     }
     let claim = ["work", "claim", "1", "--branch", "feat", "--worktree"];
     let wt = lane.wt.to_str().unwrap();
-    let (code, out) = lane.run("lane", &[&claim[..], &[wt, "--pipeline", "lean3"]].concat());
-    assert_eq!((code, &out["pipeline_id"]), (0, &json!("lean3")), "{out}");
+    let (code, out) = lane.run("lane", &[&claim[..], &[wt]].concat());
+    assert_eq!((code, &out["pipeline_id"]), (0, &json!("lean6")), "{out}");
     let runs = lean("yes", json!([]), json!([]));
     script(&lane, &runs);
     if fix {
@@ -1821,10 +1809,10 @@ fn reopened(fix: bool) -> (Lane, Value, Value) {
 
 #[test]
 fn a_blocker_of_a_gone_pipeline_holds_the_reopened_lane_until_rechecked() {
-    let (lane, old, runs) = reopened(false);
+    let (lane, old, runs) = reopened(false, false);
     commit_lib(&lane, "a\nfixed\n");
     lane.smoke();
-    recheck(&lane, &runs, std::slice::from_ref(&old), "fixed", "yes");
+    recheck_raising(&lane, &runs, &[(&old, "fixed")], json!([]), "yes");
     let out = lane.verify();
     assert_eq!(out["stopped"], Value::Null, "{out}");
     assert_eq!(titled(&lane, "old")["status"], "fixed");
@@ -1833,9 +1821,8 @@ fn a_blocker_of_a_gone_pipeline_holds_the_reopened_lane_until_rechecked() {
 
 #[test]
 fn a_gone_pipelines_blocker_fixed_before_the_reopen_is_rechecked_on_that_commit() {
-    let (lane, old, runs) = reopened(true);
-    let found = std::slice::from_ref(&old);
-    recheck(&lane, &runs, found, "open", "no");
+    let (lane, old, runs) = reopened(true, false);
+    recheck_raising(&lane, &runs, &[(&old, "open")], json!([]), "no");
     let sessions = lane.sessions();
     // One recheck of the commit; the next run replays it.
     for _ in 0..2 {
@@ -1844,16 +1831,21 @@ fn a_gone_pipelines_blocker_fixed_before_the_reopen_is_rechecked_on_that_commit(
     }
     commit_lib(&lane, "a\nfixed\nbetter\n");
     lane.smoke();
-    recheck(&lane, &runs, found, "fixed", "yes");
+    recheck_raising(&lane, &runs, &[(&old, "fixed")], json!([]), "yes");
     let out = lane.verify();
     assert_eq!(out["stopped"], Value::Null, "{out}");
     assert_eq!(lane.handoff().0, 0);
 
-    let (lane, old, runs) = reopened(true);
-    recheck(&lane, &runs, std::slice::from_ref(&old), "fixed", "yes");
-    let out = lane.verify();
-    assert_eq!(out["stopped"], Value::Null, "{out}");
-    assert_eq!(lane.handoff().0, 0);
+    for waived in [false, true] {
+        let (lane, old, runs) = reopened(true, waived);
+        let reviews = || lane.prompts("# Review and merge verdict").len();
+        let before = reviews();
+        recheck_raising(&lane, &runs, &[(&old, "fixed")], json!([]), "yes");
+        let out = lane.verify();
+        assert_eq!(out["stopped"], Value::Null, "{waived}: {out}");
+        assert_eq!(reviews(), before, "{waived}");
+        assert_eq!(lane.handoff().0, 0);
+    }
 }
 
 /// An answer on a key the recheck was not offered, or with a blank why, is
@@ -1873,7 +1865,7 @@ fn a_rechecks_stray_answer_is_none() {
         json!({"key": "1/nope", "verdict": "fixed", "why": "w"}),
         json!({"key": key(&f), "verdict": "fixed", "why": " "}),
     ] {
-        let said = json!({"rulings": [stray], "decision": "yes", "why": "w", "proven": [],
+        let said = json!({"rulings": [stray], "findings": [], "decision": "yes", "why": "w", "proven": [],
             "not_proven": []});
         let mut stray = runs.clone();
         let stray_ = stray.as_array_mut().unwrap();
@@ -1885,7 +1877,7 @@ fn a_rechecks_stray_answer_is_none() {
     let grant = ["check", "waive", "review", "--work", "1", "--reason", "r"];
     let (code, out) = lane.run("owner", &grant);
     assert_eq!(code, 0, "{out}");
-    recheck(&lane, &runs, std::slice::from_ref(&f), "fixed", "yes");
+    recheck_raising(&lane, &runs, &[(&f, "fixed")], json!([]), "yes");
     assert_eq!(lane.verify()["stopped"], Value::Null);
     let prompt = lane.prompts("# Recheck the fix").pop().unwrap();
     assert_eq!(titled(&lane, "r")["status"], "fixed");
@@ -1906,17 +1898,10 @@ fn a_rechecks_stray_answer_is_none() {
     assert_eq!(review["code_lines_after_review"], 1);
 }
 
-/// lean2 stores the plan and its cases with no session, and a blocking
-/// finding gets two fixes, each rechecked. A recheck that leaves it open
-/// before the last stops verify at the review; after the last, verify
-/// records the review's no on the head (the other blocker the owner waived
-/// does not make it yes), still runs the cases step (which sends back a
-/// case no smoke showed), and the lane hands off ready with the finding
-/// still open, no waiver asked.
 #[test]
-fn a_lean2_lane_is_ready_with_what_two_rechecks_left_open() {
+fn a_lane_is_ready_with_what_two_rechecks_left_open() {
     let runs = lean("no", risks(&["r", "w"]), json!([]));
-    let lane = claimed_in("lean2", runs.clone(), "");
+    let lane = claimed_on(runs.clone(), "");
     lane.plan("1. do it\n- case seen (run): x\n");
     let plan = newest(&lane, "plan_check");
     let kept = (&plan["outcome"], &plan["reason"], &plan["cases"][0]["id"]);
@@ -1929,7 +1914,7 @@ fn a_lean2_lane_is_ready_with_what_two_rechecks_left_open() {
     lane.claim("echo case seen\n");
     let why = lane.verify()["stopped"]["why"].clone();
     let note = "2 finding(s) still block; fix what holds and verify, which rechecks the fix \
-                (0 of 2 rechecks used)";
+                (0 of 2 rechecks used,";
     assert!(why.as_str().unwrap().starts_with(note), "{why}");
     assert!(lane.prompts("# Review and merge verdict")[0].contains("The lane's plan named"));
     waive(&lane, &titled(&lane, "w"), "scope");
@@ -1937,12 +1922,12 @@ fn a_lean2_lane_is_ready_with_what_two_rechecks_left_open() {
     for (body, used) in [("a\nfix\n", 1), ("a\nfix\nagain\n", 2)] {
         commit_lib(&lane, body);
         lane.smoke();
-        recheck(&lane, &runs, std::slice::from_ref(&f), "open", "no");
+        recheck_raising(&lane, &runs, &[(&f, "open")], json!([]), "no");
         let out = lane.verify();
         assert_eq!(lane.sessions(), 1 + used, "{out}");
         let why = out["stopped"]["why"].as_str().unwrap();
         match used {
-            1 => assert!(why.contains("(1 of 2 rechecks used)"), "{why}"),
+            1 => assert!(why.contains("(1 of 2 rechecks used,"), "{why}"),
             // The cases step still runs after a spent no, and sends back the unshown case.
             _ => assert_eq!(out["stopped"]["check"], "cases", "{out}"),
         }
@@ -1954,7 +1939,6 @@ fn a_lean2_lane_is_ready_with_what_two_rechecks_left_open() {
     assert_eq!(titled(&lane, "r")["blocks"], true);
     assert_eq!(newest(&lane, "merge_verdict")["decision"], "no");
     assert_eq!(lane.handoff().0, 0);
-    assert_eq!(lane.events("payload_json->>'check' = 'tests'"), 0);
 }
 
 /// `runs` with the recheck ruling each `(finding, verdict)`, raising `raised` and deciding
@@ -1985,15 +1969,10 @@ fn blocker_at(title: &str, line: u64) -> Value {
         "line": line})
 }
 
-/// lean4 (#435): the recheck of a fix is shown the smoke and raises the fix's own bug on a line
-/// the fix added, which blocks and makes its yes a no; one on a line the fix did not touch is
-/// kept as a question. The lane cannot defer it; the next recheck is offered it, and when that
-/// last recheck leaves it open the lane hands off ready with it open for the owner, no extra
-/// round. lean3's recheck still raises nothing: an answer with findings is no answer.
 #[test]
-fn a_lean4_recheck_raises_the_fixs_own_bug_and_leaves_it_to_the_owner() {
+fn a_recheck_raises_the_fixs_own_bug_and_leaves_it_to_the_owner() {
     let runs = lean("no", risk("r"), json!([]));
-    let lane = claimed_in("lean4", runs.clone(), "");
+    let lane = claimed_on(runs.clone(), "");
     lane.plan("1. do it\n");
     lane.commit();
     lane.smoke();
@@ -2016,7 +1995,7 @@ fn a_lean4_recheck_raises_the_fixs_own_bug_and_leaves_it_to_the_owner() {
     recheck_raising(&lane, &runs, &[(&r, "fixed")], raised, "yes");
     let why = lane.verify()["stopped"]["why"].clone();
     assert!(
-        why.as_str().unwrap().contains("(1 of 2 rechecks used)"),
+        why.as_str().unwrap().contains("(1 of 2 rechecks used,"),
         "{why}"
     );
     let review = lane.review();
@@ -2068,25 +2047,6 @@ fn a_lean4_recheck_raises_the_fixs_own_bug_and_leaves_it_to_the_owner() {
     assert_eq!(lane.handoff().0, 0);
     waive(&lane, &b, "scope");
     assert_eq!(titled(&lane, "b")["blocks"], false);
-
-    let lane = claimed_in("lean3", runs.clone(), "");
-    lane.plan("1. do it\n");
-    lane.commit();
-    lane.smoke();
-    lane.verify();
-    let r = titled(&lane, "r");
-    commit_lib(&lane, "a\nfix\n");
-    lane.smoke();
-    recheck_raising(
-        &lane,
-        &runs,
-        &[(&r, "fixed")],
-        json!([blocker_at("b", 2)]),
-        "no",
-    );
-    assert_eq!(lane.verify()["stopped"]["why"], "review not complete");
-    let prompt = &lane.prompts("# Recheck the fix")[0];
-    assert!(!prompt.contains("## The smoke"), "{prompt}");
 }
 
 #[test]
@@ -2156,7 +2116,7 @@ fn a_lean6_lane_gets_one_more_recheck_and_then_a_granted_one() {
     let record =
         format!("check record --work 1 --check recheck_waiver --head {fourth} --outcome ran");
     let record: Vec<_> = record.split(' ').collect();
-    assert_eq!(lane.run("orchestrator", &record).0, 1, "only `check waive`");
+    assert_eq!(lane.run("orchestrator", &record).0, 2, "only `check waive`");
     assert_eq!(grant("orchestrator").0, 0);
     let again = grant("owner");
     assert!(again.1.contains("used 3 of its 4 rechecks"), "{again:?}");
@@ -2219,16 +2179,11 @@ fn the_last_recheck_sees_the_smoke_and_its_no_stands() {
     }
 }
 
-/// #365: a commit whose only change since the reviewed one is a merge of main, a conflict resolved
-/// in the lane's file, is rechecked while a finding blocks, shown only what the merge changed in the
-/// lane's files (one it gave up for main's version too), and uses no recheck; a blocker on main's
-/// line is a question. A fix in the merge commit, outside a conflict, or in a commit beside it uses
-/// one and is shown the whole change; with both used, a merge starts no session and carries its count of lines in the lane's
-/// files.
+/// #365.
 #[test]
-fn a_merge_of_main_uses_no_recheck_on_lean4() {
+fn a_merge_of_main_uses_no_recheck() {
     let runs = lean("no", risk("r"), json!([]));
-    let lane = claimed_in("lean4", runs.clone(), "");
+    let lane = claimed_on(runs.clone(), "");
     lane.plan("1. do it\n");
     git(&lane.wt, &["add", "own.rs"], &[("own.rs", b"LANE\n")]);
     lane.commit();
@@ -2261,7 +2216,7 @@ fn a_merge_of_main_uses_no_recheck_on_lean4() {
     };
     let used = |n: i64| {
         let why = lane.verify()["stopped"]["why"].clone();
-        let used = format!("({n} of 2 rechecks used)");
+        let used = format!("({n} of 2 rechecks used,");
         assert!(why.as_str().unwrap().contains(&used), "{why}");
         lane.prompts("# Recheck the fix").pop().unwrap()
     };
@@ -2294,8 +2249,12 @@ fn a_merge_of_main_uses_no_recheck_on_lean4() {
     lane.smoke();
     lane.verify();
     assert_eq!(lane.review()["base_merge"], Value::Null);
+    commit_lib(&lane, "a\nMAIN\nb\nfix3\n");
+    lane.smoke();
+    recheck(&lane, &runs, std::slice::from_ref(&r), "open", "no");
+    lane.verify();
     let sessions = lane.sessions();
-    conflict("a\nMAIN2\n", "later.rs", "a\nMAIN2\nb\nfix2\n");
+    conflict("a\nMAIN2\n", "later.rs", "a\nMAIN2\nb\nfix3\n");
     let why = lane.verify()["stopped"]["why"].clone();
     let spent = "the verdict is not yes; the lane's reviews are spent";
     assert!(why.as_str().unwrap().starts_with(spent), "{why}");
@@ -2303,10 +2262,7 @@ fn a_merge_of_main_uses_no_recheck_on_lean4() {
     assert_eq!(lane.review()["code_lines_after_review"], 2);
 }
 
-/// The base branch's REVIEW.md (#270) reaches the review: its notes are in the prompt, the files
-/// its `skip` names leave the prompt's files and diff but still count as code, and nits past
-/// `max_nits` are dropped, the first kept. The lane's own edit of it changes nothing; under a new
-/// one on the base the review is not replayed (lean4's one round carries it instead).
+/// The base branch's REVIEW.md (#270) decides, never the lane's own edit of it.
 #[test]
 fn review_md_on_the_base_shows_notes_skips_paths_and_caps_nits() {
     let nit = |t: &str| {
@@ -2314,7 +2270,7 @@ fn review_md_on_the_base_shows_notes_skips_paths_and_caps_nits() {
             "kind": "comment"})
     };
     let runs = lean("yes", json!([nit("n1"), nit("n2"), nit("n3")]), json!([]));
-    let lane = claimed_in("lean4", runs, "");
+    let lane = claimed_on(runs, "");
     let notes =
         "+++\nskip = [\"gen/**\"]\nmax_nits = 2\n+++\nFailure here: it loses an annotation.\n";
     git(
@@ -2337,7 +2293,8 @@ fn review_md_on_the_base_shows_notes_skips_paths_and_caps_nits() {
     git(&lane.wt, &["add", "."], files);
     git(&lane.wt, &["commit", "-qm", "feat"], &[]);
     lane.smoke();
-    assert_eq!(lane.verify()["stopped"], Value::Null);
+    let nits = &lane.verify()["stopped"]["nits"];
+    assert_eq!(nits.as_array().unwrap().len(), 2, "{nits}");
     let prompt = &lane.prompts("# Review and merge verdict")[0];
     for shown in [
         "## This repo's review notes",
@@ -2367,38 +2324,31 @@ fn review_md_on_the_base_shows_notes_skips_paths_and_caps_nits() {
     );
     git(&lane.wt, &["checkout", "-q", "feat"], &[]);
     let out = lane.verify();
-    assert_eq!(steps(&out)[1], ("review".into(), true, false), "{out}");
+    assert_eq!(step(&out, "review")["replayed"], false, "{out}");
     assert_eq!(lane.review()["carried_by"], "after_review");
 }
 
-/// lean5's reviewer runs Opus 5.6 at high effort, lean4's Opus 5.5 at xhigh and lean3's at the
-/// CLI's default, each with no user CLAUDE.md (`--safe-mode`), and the review's row records both.
 #[test]
 fn a_review_runs_its_pipelines_model_and_effort_and_records_them() {
-    for (pipeline, model, effort) in [
-        ("lean5", "claude-opus-5-6", json!("high")),
-        ("lean4", "claude-opus-5-5", json!("xhigh")),
-        ("lean3", "claude-opus-5-5", Value::Null),
-    ] {
-        let lane = claimed_in(pipeline, lean("yes", json!([]), json!([])), "");
-        lane.plan("1. do it\n");
-        lane.commit();
-        lane.smoke();
-        let (code, out) = review_of(&lane);
-        assert_eq!(code, 0, "{out}");
-        let log = std::fs::read_to_string(lane.dir.path().join("bin/claude.log")).unwrap();
-        let call: Value = serde_json::from_str(log.lines().last().unwrap()).unwrap();
-        let args: Vec<_> = call["args"].as_array().unwrap().iter().collect();
-        let asked = |flag: &str| {
-            let at = args.iter().position(|a| *a == flag);
-            at.map_or(Value::Null, |i| args[i + 1].clone())
-        };
-        assert_eq!(asked("--model"), model, "{pipeline}");
-        assert_eq!(asked("--effort"), effort, "{pipeline}");
-        assert!(args.iter().any(|a| *a == "--safe-mode"), "{pipeline}");
-        let row = &lane.review()["lenses"][0];
-        assert_eq!((&row["model"], &row["effort"]), (&json!(model), &effort));
-    }
+    let (model, effort) = ("claude-opus-5-6", json!("high"));
+    let lane = claimed_on(lean("yes", json!([]), json!([])), "");
+    lane.plan("1. do it\n");
+    lane.commit();
+    lane.smoke();
+    let (code, out) = review_of(&lane);
+    assert_eq!(code, 0, "{out}");
+    let log = std::fs::read_to_string(lane.dir.path().join("bin/claude.log")).unwrap();
+    let call: Value = serde_json::from_str(log.lines().last().unwrap()).unwrap();
+    let args: Vec<_> = call["args"].as_array().unwrap().iter().collect();
+    let asked = |flag: &str| {
+        let at = args.iter().position(|a| *a == flag);
+        at.map_or(Value::Null, |i| args[i + 1].clone())
+    };
+    assert_eq!(asked("--model"), model);
+    assert_eq!(asked("--effort"), effort);
+    assert!(args.iter().any(|a| *a == "--safe-mode"));
+    let row = &lane.review()["lenses"][0];
+    assert_eq!((&row["model"], &row["effort"]), (&json!(model), &effort));
 }
 
 /// With `CHAPERONE_CLAUDE_ACCOUNTS`, the review's Claude runs on the first
@@ -2413,7 +2363,7 @@ fn a_review_runs_on_an_account_no_lane_is_building_on() {
         ("work spent", "/keep"),
         ("work back", "/a"),
     ] {
-        let lane = claimed_in("lean4", lean("yes", json!([]), json!([])), "");
+        let lane = claimed_on(lean("yes", json!([]), json!([])), "");
         assert_eq!(lane.run("other", &["work", "create", "--title", "u"]).0, 0);
         let claim = |who, work, account| {
             let claim = ["work", "claim", work, "--account", account];
@@ -2430,7 +2380,7 @@ fn a_review_runs_on_an_account_no_lane_is_building_on() {
                 if case == "work back" {
                     assert_eq!(lane.run("third", &["work", "create", "--title", "v"]).0, 0);
                     claim("third", "3", "work");
-                    assert_eq!(lane.run("third", &["work", "release", "3"]).0, 0);
+                    common::let_go(&lane.db, "third", "3");
                 }
             }
             _ => {}
@@ -2440,13 +2390,11 @@ fn a_review_runs_on_an_account_no_lane_is_building_on() {
         std::fs::rename(bin.join("claude.json"), bin.join("agent.json")).unwrap();
         let log = bin.join("config.log");
         let wrapper = format!(
-            "#!/bin/sh\necho \"$CLAUDE_CONFIG_DIR\" >> {}\nexec {} \"$@\"\n",
+            "echo \"$CLAUDE_CONFIG_DIR\" >> {}\nexec {} \"$@\"\n",
             log.display(),
             bin.join("agent").display()
         );
-        std::fs::write(bin.join("claude"), wrapper).unwrap();
-        let mode = std::os::unix::fs::PermissionsExt::from_mode(0o755);
-        std::fs::set_permissions(bin.join("claude"), mode).unwrap();
+        common::program(bin.join("claude"), wrapper);
         lane.plan("1. do it\n");
         lane.commit();
         lane.smoke();
@@ -2494,7 +2442,7 @@ fn a_review_runs_on_an_account_no_lane_is_building_on() {
 }
 
 fn listed(accounts: &[(&str, Value)]) -> (Lane, String) {
-    let lane = claimed_in("lean4", lean("yes", json!([]), json!([])), "");
+    let lane = claimed_on(lean("yes", json!([]), json!([])), "");
     lane.plan("1. do it\n");
     lane.commit();
     lane.smoke();
@@ -2535,7 +2483,9 @@ fn calls(l: &Lane, account: &str) -> Vec<Value> {
     let log = l.dir.path().join(format!("bin/{account}.log"));
     let log = std::fs::read_to_string(log).unwrap_or_default();
     let calls = log.lines().map(|c| serde_json::from_str(c).unwrap());
-    calls.collect()
+    calls
+        .filter(|c: &Value| !c["prompt"].as_str().unwrap().contains("# Tidy: "))
+        .collect()
 }
 
 fn spent_on(l: &Lane) -> Value {
@@ -2627,10 +2577,12 @@ fn a_lane_stops_when_every_account_is_used_up() {
         (calls(&lane, "one").len(), calls(&lane, "two").len()),
         (1, 1)
     );
+    let one = "payload_json->>'account' = 'one' AND payload_json->>'session_id' = 's1'
+        AND payload_json->>'output' = 4";
+    assert_eq!(lane.events(one), 1);
     let spent = spent_on(&lane);
-    assert_eq!(spent[0], json!(["one", "s1", 4]));
     assert_eq!(
-        (&spent[1][0], spent[1][1].is_string()),
+        (&spent[0][0], spent[0][1].is_string()),
         (&json!("two"), true)
     );
     let inbox = Command::new(BIN)
@@ -2676,7 +2628,7 @@ fn a_review_starts_no_session_on_an_account_at_the_limit() {
 }
 
 #[test]
-fn a_review_waits_when_no_account_has_room_and_records_no_result() {
+fn a_verify_waits_when_no_account_has_room_and_records_no_result() {
     let (lane, list) = listed(&[("one", answers("s1")), ("two", answers("s2"))]);
     uses(&lane, "one", 90);
     uses(&lane, "two", 98);
@@ -2685,7 +2637,7 @@ fn a_review_waits_when_no_account_has_room_and_records_no_result() {
     let env = [("CHAPERONE_CLAUDE_ACCOUNTS", list.as_str())];
     let verify = || lane.run_env("lane", &["verify", "--work", "1"], &env).1;
     let out = verify();
-    assert_eq!(out["stopped"]["check"], "review");
+    assert_eq!(out["stopped"]["check"], "tidy");
     let why = out["stopped"]["why"].as_str().unwrap();
     for part in [
         "every listed Claude account is used up (one: week at 90% used, resets at ",
@@ -2694,8 +2646,8 @@ fn a_review_waits_when_no_account_has_room_and_records_no_result() {
     ] {
         assert!(why.contains(part), "{part}: {why}");
     }
-    let reviews = "kind = 'check.finished' AND payload_json->>'check' = 'review'";
-    assert_eq!(lane.events(reviews), 0);
+    let ran = "kind = 'check.finished' AND payload_json->>'check' IN ('tidy', 'review')";
+    assert_eq!(lane.events(ran), 0);
     let inbox = || {
         let out = Command::new(BIN)
             .arg("--db")
@@ -2727,7 +2679,7 @@ fn a_review_waits_when_no_account_has_room_and_records_no_result() {
     assert!(text.lines().any(|l| l.starts_with("stopped  ")), "{text}");
 
     std::fs::remove_file(limit).unwrap();
-    assert_ne!(verify()["stopped"]["check"], "review");
+    assert_eq!(verify()["stopped"], Value::Null);
     assert_eq!(calls(&lane, "one").len(), 1);
 }
 
@@ -2740,7 +2692,7 @@ fn an_account_that_fills_during_a_verify_gets_no_more_sessions() {
     std::fs::rename(bin.join("claude"), bin.join("agent")).unwrap();
     std::fs::rename(bin.join("claude.json"), bin.join("agent.json")).unwrap();
     let wrapper = format!(
-        "#!/bin/sh\ncd {root}\nfor a; do :; done\n\
+        "cd {root}\nfor a; do :; done\n\
          if [ \"$a\" = /usage ]; then\n\
          used=$(cat used 2>/dev/null || echo 10)\n\
          echo \"Current week (all models): $used% used\"; exit\nfi\n\
@@ -2750,9 +2702,7 @@ fn an_account_that_fills_during_a_verify_gets_no_more_sessions() {
         root = lane.dir.path().display(),
         home = lane.db.parent().unwrap().display(),
     );
-    std::fs::write(bin.join("claude"), wrapper).unwrap();
-    let mode = std::os::unix::fs::PermissionsExt::from_mode(0o755);
-    std::fs::set_permissions(bin.join("claude"), mode).unwrap();
+    common::program(bin.join("claude"), wrapper);
     let (_, out) = lane.run_env("lane", &["verify", "--work", "1"], &[]);
     assert!(out.to_string().contains("week at 98% used"), "{out}");
     assert_eq!(lane.events("payload_json->>'check' = 'tidy'"), 1);
@@ -2830,19 +2780,15 @@ fn base_profile(l: &Lane, profile: &str) {
     git(&l.wt, &["merge", "-q", "main"], &[]);
 }
 
-/// A review starts no session and writes nothing on a commit with no
-/// harness diff, or whose harness tests or smoke failed, and names what
-/// failed. Failed tests do not hold a commit ready takes without them: one
-/// that changes no code, or on a pipeline with no tests gate.
+/// Failed tests hold a commit ready only when it changes code.
 #[test]
 fn a_commit_that_cannot_pass_gets_no_review_session() {
-    for (pipeline, check, code, holds) in [
-        ("lean4", "tests", true, true),
-        ("lean4", "tests", false, false),
-        ("lean2", "tests", true, false),
-        ("lean2", "smoke", true, true),
+    for (check, code, holds) in [
+        ("tests", true, true),
+        ("tests", false, false),
+        ("smoke", true, true),
     ] {
-        let lane = claimed_in(pipeline, lean("yes", json!([]), json!([])), "");
+        let lane = claimed_on(lean("yes", json!([]), json!([])), "");
         let profile = format!("[{check}]\ncommands = [[\"test\", \"!\", \"-f\", \"docs/fail\"]]\n");
         base_profile(&lane, &profile);
         lane.plan("1. do it\n");
@@ -2881,19 +2827,21 @@ fn a_commit_that_cannot_pass_gets_no_review_session() {
     }
 }
 
-/// lean3 runs the base profile's tests once the review leaves nothing
-/// blocking, and ready needs them on the head: a failure stops verify and
-/// denies ready. A later commit that changes no code carries the pass; one
-/// that changes code runs them again.
 #[test]
-fn a_lean3_lane_runs_the_tests_on_the_ready_head() {
-    let lane = claimed_in("lean3", lean("yes", json!([]), json!([])), "");
+fn verify_runs_the_tests_on_the_ready_head() {
+    let lane = claimed_on(lean("yes", json!([]), json!([])), "");
     let profile = "[tests]\ncommands = [[\"sh\", \"-c\", \"test ! -f fail\"]]\n";
     base_profile(&lane, profile);
     lane.plan("1. do it\n");
     git(&lane.wt, &["add", "fail"], &[("fail", b"x\n")]);
     lane.commit();
-    let checks = |out: &Value| -> Vec<String> { steps(out).into_iter().map(|s| s.0).collect() };
+    let checks = |out: &Value| -> Vec<String> {
+        steps(out)
+            .into_iter()
+            .map(|s| s.0)
+            .filter(|c| c != "tidy")
+            .collect()
+    };
     let tests_ran = || lane.events("payload_json->>'check' = 'tests'");
     lane.smoke();
     let out = lane.verify();
@@ -2931,7 +2879,7 @@ fn a_lean3_lane_runs_the_tests_on_the_ready_head() {
     let fixed = git(&lane.wt, &["rev-parse", "HEAD~1"], &[]);
     let out = lane.verify();
     assert_eq!(checks(&out), all, "{out}");
-    let row = &out["steps"][2];
+    let row = step(&out, "tests");
     assert_eq!(
         (&row["carried_from"], &row["passed"]),
         (&json!(fixed.trim()), &json!(true))
@@ -2941,15 +2889,37 @@ fn a_lean3_lane_runs_the_tests_on_the_ready_head() {
     lane.smoke();
     let out = lane.verify();
     assert_eq!(
-        (checks(&out), &out["steps"][2]["carried_from"]),
+        (checks(&out), &step(&out, "tests")["carried_from"]),
         (all.map(String::from).into(), &Value::Null)
     );
     assert_eq!((tests_ran(), lane.handoff().0), (3, 0));
 }
 
+/// The repo's own commands keep what logs Codex in, and nothing else of the session's (#648).
+#[test]
+fn the_tests_see_codexs_login_and_not_the_session() {
+    let sees = r#"test "$CODEX_HOME" = /codex && test -z "$CODEX_THREAD_ID$DAISY_SESSION""#;
+    let commands = json!([["sh", "-c", sees]]);
+    let lane = claimed_on(clean(), "");
+    base_profile(&lane, &format!("[tests]\ncommands = {commands}\n"));
+    lane.commit();
+    let env = [
+        ("CODEX_HOME", "/codex"),
+        ("CODEX_THREAD_ID", "t"),
+        ("DAISY_SESSION", "s"),
+    ];
+    let run = ["check", "run", "tests", "--work", "1"];
+    let (code, out) = lane.run_env("lane", &run, &env);
+    assert_eq!(
+        (code, &out["payload"]["result"]),
+        (0, &json!("pass")),
+        "{out}"
+    );
+}
+
 #[test]
 fn verify_names_an_unreliable_test() {
-    let lane = claimed_in("lean3", lean("yes", json!([]), json!([])), "");
+    let lane = claimed_on(lean("yes", json!([]), json!([])), "");
     git(&lane.wt, &["checkout", "-q", "main"], &[]);
     let test = b"#[test]\nfn adds() {\n    one();\n}\n";
     git(&lane.wt, &["add", "."], &[("tests/it.rs", test)]);
@@ -2962,18 +2932,14 @@ fn verify_names_an_unreliable_test() {
     lane.smoke();
     let out = lane.verify();
     assert_eq!(out["stopped"], Value::Null, "{out}");
-    let row = &out["steps"][2];
+    let row = step(&out, "tests");
     let got = (&row["check"], &row["passed"], &row["unreliable"]);
     assert_eq!(got, (&json!("tests"), &json!(true), &json!(["adds"])));
 }
 
-/// Lane 241 (#407): a lean2 review says no on two risks and the owner
-/// waives both. Verify on the same commit records the verdict yes, naming
-/// both, and so does a later commit, carried with no session; the lane
-/// hands off ready both times with no rounds waiver.
 #[test]
-fn a_lean2_no_whose_blockers_are_all_waived_counts_as_yes() {
-    let lane = claimed_in("lean2", lean("no", risks(&["a", "b"]), json!([])), "");
+fn a_no_whose_blockers_are_all_waived_counts_as_yes() {
+    let lane = claimed_on(lean("no", risks(&["a", "b"]), json!([])), "");
     lane.plan("1. do it\n");
     lane.commit();
     lane.smoke();
@@ -2997,13 +2963,11 @@ fn a_lean2_no_whose_blockers_are_all_waived_counts_as_yes() {
     assert_eq!(lane.sessions(), 1);
 }
 
-/// A lean2 no that raised no blocking finding stays no; a recheck that
-/// rules the one blocker fixed but says no is recorded yes.
 #[test]
-fn a_lean2_no_is_yes_only_when_it_had_blockers_and_all_are_settled() {
+fn a_no_is_yes_only_when_it_had_blockers_and_all_are_settled() {
     for found in [json!([]), risk("r")] {
         let runs = lean("no", found.clone(), json!([]));
-        let lane = claimed_in("lean2", runs.clone(), "");
+        let lane = claimed_on(runs.clone(), "");
         lane.plan("1. do it\n");
         lane.commit();
         lane.smoke();
@@ -3016,7 +2980,7 @@ fn a_lean2_no_is_yes_only_when_it_had_blockers_and_all_are_settled() {
         let f = titled(&lane, "r");
         commit_lib(&lane, "a\nfix\n");
         lane.smoke();
-        recheck(&lane, &runs, std::slice::from_ref(&f), "fixed", "no");
+        recheck_raising(&lane, &runs, &[(&f, "fixed")], json!([]), "no");
         assert_eq!(lane.verify()["stopped"], Value::Null);
         let verdict = newest(&lane, "merge_verdict");
         assert_eq!(verdict["decision"], "yes");
@@ -3028,8 +2992,8 @@ fn a_lean2_no_is_yes_only_when_it_had_blockers_and_all_are_settled() {
 /// Past a rounds waiver, a second fresh review's no whose own blocker the
 /// owner waived stays no while the first review's blocker is still open.
 #[test]
-fn a_lean2_no_stays_no_while_an_earlier_rounds_blocker_is_open() {
-    let lane = claimed_in("lean2", lean("no", risk("x"), json!([])), "");
+fn a_no_stays_no_while_an_earlier_rounds_blocker_is_open() {
+    let lane = claimed_on(lean("no", risk("x"), json!([])), "");
     lane.plan("1. do it\n");
     lane.commit();
     lane.smoke();
@@ -3060,12 +3024,9 @@ fn waive(l: &Lane, f: &Value, kind: &str) {
     assert_eq!(l.run("owner", &args).0, 0);
 }
 
-/// lean3 carries the last passing smoke to a commit that changes no code, or only test files,
-/// since it; a code delta needs a new smoke or the lane's skip with a note, refused for the
-/// lane's first smoke and at 20 code lines since the last passing one. lean2 does neither.
 #[test]
-fn a_lean3_lane_carries_or_skips_a_smoke() {
-    let lane = claimed_in("lean3", lean("yes", json!([]), json!([])), "");
+fn a_lane_carries_or_skips_a_smoke() {
+    let lane = claimed_on(lean("yes", json!([]), json!([])), "");
     lane.plan("1. do it\n");
     lane.commit();
     let skip = |note: &[&str]| {
@@ -3119,23 +3080,12 @@ fn a_lean3_lane_carries_or_skips_a_smoke() {
     assert_eq!(lane.handoff().0, 0);
     commit_lib(&lane, &format!("a\nb\n{}", "c\n".repeat(19)));
     refused(&["--note", "n"], "20 code lines");
-    common::restamp(&lane.db, 1, "lean2");
-    refused(&["--note", "n"], "takes no smoke skip");
-    git(&lane.wt, &["add", "NOTES.md"], &[("NOTES.md", b"x\n")]);
-    git(&lane.wt, &["commit", "-qm", "docs"], &[]);
-    assert_eq!(
-        lane.run("lane", &["check", "run", "diff", "--work", "1"]).0,
-        0
-    );
-    assert_eq!(newest(&lane, "diff").get("smoke_carried_from"), None);
 }
 
-/// A lean3 review of a commit that carries an earlier smoke, or skips from one, is shown that
-/// smoke, the commit it ran on and the skip's note.
 #[test]
-fn a_lean3_review_sees_a_carried_or_skipped_smoke() {
+fn a_review_sees_a_carried_or_skipped_smoke() {
     for skip in [false, true] {
-        let lane = claimed_in("lean3", lean("yes", json!([]), json!([])), "");
+        let lane = claimed_on(lean("yes", json!([]), json!([])), "");
         lane.plan("1. do it\n");
         lane.commit();
         lane.smoke();
@@ -3182,7 +3132,7 @@ fn a_lean3_review_sees_a_carried_or_skipped_smoke() {
 #[test]
 fn a_declared_smoke_carries_only_from_a_harness_pass() {
     let rules = "[smoke]\ncommands = [[\"true\"]]\n";
-    let lane = claimed_in("lean3", lean("yes", json!([]), json!([])), rules);
+    let lane = claimed_on(lean("yes", json!([]), json!([])), rules);
     lane.plan("1. do it\n");
     lane.commit();
     lane.smoke();
@@ -3296,12 +3246,9 @@ fn a_no_without_a_finding_stays_no() {
     assert_eq!(newest(&lane, "merge_verdict")["after_review"], true);
 }
 
-/// `verify --smoke` on lean4 records the lane's claim first and goes on to the result in the
-/// same call; a script that claims nothing, or that is missing, stops verify at the smoke. With
-/// no script, no claim and no `[smoke]`, the review is refused as before.
 #[test]
 fn one_verify_takes_the_lanes_smoke_script_to_the_result() {
-    let lane = claimed_in("lean4", lean("yes", json!([]), json!([])), "");
+    let lane = claimed_on(lean("yes", json!([]), json!([])), "");
     lane.plan("1. do it\n");
     lane.commit();
     let checks = |out: &Value| -> Vec<String> { steps(out).into_iter().map(|s| s.0).collect() };
@@ -3320,18 +3267,18 @@ fn one_verify_takes_the_lanes_smoke_script_to_the_result() {
     let stopped = json!({"check": "smoke", "why": "the smoke script exited 3: it claims nothing"});
     assert_eq!(
         (checks(&out), &out["stopped"]),
-        (vec!["smoke".into()], &stopped)
+        (vec!["tidy".into(), "smoke".into()], &stopped)
     );
     let out = verify("nope.sh");
     assert_eq!(
         (checks(&out).len(), &out["stopped"]["check"]),
-        (0, &json!("smoke"))
+        (1, &json!("smoke"))
     );
     let sessions = "payload_json->>'check' IN ('review', 'merge_verdict')";
     assert_eq!(lane.events(sessions), 0);
     std::fs::write(lane.wt.join("smoke.sh"), "echo it ran\n").unwrap();
     let out = verify("smoke.sh");
-    let all = ["smoke", "diff", "review", "tests", "verdict"];
+    let all = ["tidy", "smoke", "diff", "review", "tests", "verdict"];
     assert_eq!(
         (checks(&out), &out["stopped"]),
         (all.map(String::from).into(), &Value::Null)
@@ -3340,16 +3287,18 @@ fn one_verify_takes_the_lanes_smoke_script_to_the_result() {
 }
 
 #[test]
-fn a_missing_smoke_names_the_skip_where_there_is_one() {
-    for (pipeline, skips) in [("lean4", true), ("lean2", false)] {
-        let lane = claimed_in(pipeline, lean("yes", json!([]), json!([])), "");
-        lane.plan("1. do it\n");
-        lane.commit();
-        let out = lane.verify();
-        let why = out["stopped"]["why"].as_str().unwrap();
-        assert!(why.contains("verify --smoke <script>"), "{why}");
-        let named = why.contains("under 20 changed code lines") && why.contains("small_change");
-        assert_eq!(named, skips, "{pipeline}: {why}");
+fn a_missing_smoke_names_the_script_and_the_skip() {
+    let lane = claimed_on(lean("yes", json!([]), json!([])), "");
+    lane.plan("1. do it\n");
+    lane.commit();
+    let out = lane.verify();
+    let why = out["stopped"]["why"].as_str().unwrap();
+    for want in [
+        "verify --smoke <script>",
+        "under 20 changed code lines",
+        "small_change",
+    ] {
+        assert!(why.contains(want), "{want}: {why}");
     }
 }
 
@@ -3358,13 +3307,13 @@ fn a_missing_smoke_names_the_skip_where_there_is_one() {
 #[test]
 fn verify_runs_a_declared_smoke_unless_one_is_carried() {
     let rules = "[smoke]\ncommands = [[\"sh\", \"-c\", \"test ! -f fail\"]]\n";
-    let lane = claimed_in("lean4", lean("yes", json!([]), json!([])), rules);
+    let lane = claimed_on(lean("yes", json!([]), json!([])), rules);
     lane.plan("1. do it\n");
     git(&lane.wt, &["add", "fail"], &[("fail", b"x\n")]);
     lane.commit();
     let checks = |out: &Value| -> Vec<String> { steps(out).into_iter().map(|s| s.0).collect() };
     let out = lane.verify();
-    assert_eq!(checks(&out), ["diff", "smoke"], "{out}");
+    assert_eq!(checks(&out), ["tidy", "diff", "smoke"], "{out}");
     let why = out["stopped"]["why"].as_str().unwrap();
     assert!(
         why.starts_with(r#"smoke failed: ["sh","-c","test ! -f fail"] exited 1"#),
@@ -3374,7 +3323,7 @@ fn verify_runs_a_declared_smoke_unless_one_is_carried() {
     git(&lane.wt, &["rm", "-q", "fail"], &[]);
     git(&lane.wt, &["commit", "-qm", "fix"], &[]);
     let out = lane.verify();
-    let all = ["diff", "smoke", "review", "tests", "verdict"];
+    let all = ["tidy", "diff", "smoke", "review", "tests", "verdict"];
     assert_eq!(
         (checks(&out), &out["stopped"]),
         (all.map(String::from).into(), &Value::Null)
@@ -3407,7 +3356,7 @@ fn ruling(id: &str, verdict: &str) -> Value {
 }
 
 fn tidy_lane(runs: Value, lib: &str) -> Lane {
-    let lane = claimed_in("lean6", runs, "");
+    let lane = claimed_on(runs, "");
     lane.plan("1. do it\n");
     commit_lib(&lane, lib);
     lane
@@ -3628,7 +3577,7 @@ fn a_required_review_the_fix_calls_for_runs_on_lean6() {
         "line": 1}]);
     let loss = says("# Review: loss", json!({"findings": lost}));
     runs.as_array_mut().unwrap().push(loss);
-    let lane = claimed_in("lean6", runs.clone(), &format!("{LOSS}[\"new.rs\"]\n"));
+    let lane = claimed_on(runs.clone(), &format!("{LOSS}[\"new.rs\"]\n"));
     lane.plan("1. do it\n");
     commit_lib(&lane, "a\nb\n");
     assert_eq!(smoked(&lane)["stopped"], Value::Null);
@@ -3659,7 +3608,7 @@ fn a_required_review_reads_the_final_commit_alone_and_can_hold_it() {
     let mut runs = tidied(json!([]), json!([]), json!([]));
     let loss = |findings: Value| says("# Review: loss", json!({"findings": findings}));
     runs.as_array_mut().unwrap().push(loss(json!([])));
-    let lane = claimed_in("lean6", runs.clone(), &format!("{LOSS}[\"lib.rs\"]\n"));
+    let lane = claimed_on(runs.clone(), &format!("{LOSS}[\"lib.rs\"]\n"));
     lane.plan("1. do it\n");
     let first = commit_lib(&lane, "a\nb\n");
     assert_eq!(smoked(&lane)["stopped"], Value::Null);
@@ -3748,7 +3697,7 @@ fn a_required_review_an_older_binary_left_out_runs_on_the_same_commit() {
         let mut runs = tidied(json!([]), json!([]), json!([]));
         let loss = says("# Review: loss", json!({"findings": []}));
         runs.as_array_mut().unwrap().push(loss);
-        let lane = claimed_in("lean6", runs, &format!("{LOSS}[\"lib.rs\"]\n"));
+        let lane = claimed_on(runs, &format!("{LOSS}[\"lib.rs\"]\n"));
         lane.plan("1. do it\n");
         for body in ["a\nb\n", "a\nb\nc\n"] {
             commit_lib(&lane, body);
@@ -3777,18 +3726,6 @@ fn a_required_review_an_older_binary_left_out_runs_on_the_same_commit() {
     }
 }
 
-#[test]
-fn lean5_has_no_tidy_step() {
-    let nit = json!([{"severity": "nit", "title": "t", "body": "b", "path": "lib.rs", "line": 1,
-        "kind": "comment"}]);
-    let lane = claimed_in("lean5", tidied(json!([]), json!([]), nit), "");
-    lane.plan("1. do it\n");
-    commit_lib(&lane, "a\n// b\n");
-    let out = smoked(&lane);
-    assert_eq!(out["stopped"], Value::Null, "{out}");
-    assert_eq!(lane.prompts("# Tidy: ").len(), 0);
-}
-
 fn convex_lane(files: &[(&str, &[u8])], cost: Option<Value>) -> Lane {
     convex_lane_in(tidied(json!([]), json!([]), json!([])), files, cost)
 }
@@ -3798,7 +3735,7 @@ fn convex_lane_in(mut runs: Value, files: &[(&str, &[u8])], cost: Option<Value>)
         Some(answer) => says("# Review: Convex", answer),
         None => json!({"when": "# Review: Convex", "exit": 1, "stderr": "down"}),
     });
-    let lane = claimed_in("lean6", runs, "");
+    let lane = claimed_on(runs, "");
     git(&lane.wt, &["checkout", "-q", "main"], files);
     git(&lane.wt, &["add", "."], &[]);
     git(
@@ -4027,7 +3964,7 @@ fn a_text_that_cannot_be_written_says_why() {
 
 /// A lane whose repo requires the `loss` review on lib.rs, its first review raising `r`.
 fn required_lane(runs: &Value) -> Lane {
-    let lane = claimed_in("lean6", runs.clone(), &format!("{LOSS}[\"lib.rs\"]\n"));
+    let lane = claimed_on(runs.clone(), &format!("{LOSS}[\"lib.rs\"]\n"));
     lane.plan("1. do it\n");
     commit_lib(&lane, "a\nb\n");
     lane
@@ -4159,15 +4096,13 @@ found="{\\\"findings\\\":[{\\\"severity\\\":\\\"blocker\\\",\\\"title\\\":\\\"$t
     let agy = r#"printf '%s\n' '{"event":"init","init":{"agent":"extra-reviewer"}}' "{\"event\":\"result\",\"result\":{\"status\":\"SUCCESS\",\"response\":\"$found\"}}""#;
     for (tool, says) in [("cursor-agent", cursor), ("agy", agy)] {
         let bin = lane.dir.path().join("bin").join(tool);
-        std::fs::write(&bin, format!("#!/bin/sh\n{reach}{says}\n")).unwrap();
-        let mode = std::os::unix::fs::PermissionsExt::from_mode(0o755);
-        std::fs::set_permissions(&bin, mode).unwrap();
+        common::boxed_program(&bin, &format!("{reach}{says}"));
     }
     home.to_str().unwrap().to_string()
 }
 
 fn extra_lane(runs: &Value, rules: &str) -> (Lane, String) {
-    let lane = claimed_in("lean4", runs.clone(), rules);
+    let lane = claimed_on(runs.clone(), rules);
     lane.plan("1. do it\n");
     lane.commit();
     lane.smoke();
@@ -4312,8 +4247,8 @@ fn finds(lane: &Lane, name: &str, found: &[(&str, &str)]) {
         _ => vec![json!({"is_error": false, "result": text, "usage": {"inputTokens": 7}})],
     };
     let says: String = says.iter().map(|l| format!("{l}\n")).collect();
-    let script = format!("#!/bin/sh\ncat > /dev/null\ncat <<'END'\n{says}END\n");
-    std::fs::write(lane.dir.path().join("bin").join(name), script).unwrap();
+    let script = format!("cat > /dev/null\ncat <<'END'\n{says}END\n");
+    common::boxed_program(&lane.dir.path().join("bin").join(name), &script);
 }
 
 fn found_key(by: &str, path: &str, title: &str) -> String {
@@ -4507,4 +4442,757 @@ fn extra_findings_nothing_ruled_on_stay_unconfirmed() {
     verify_extra(&lane, &home, [&[], &[]]);
     assert_eq!(lane.prompts(CHECKS).len(), 0);
     assert!(lane.review().get("extra_check").is_none());
+}
+
+fn tail_lane() -> Lane {
+    let lane = unsmoked_tail_lane();
+    lane.smoke();
+    std::fs::remove_file(lane.wt.join("smoke.sh")).unwrap();
+    lane
+}
+
+fn unsmoked_tail_lane() -> Lane {
+    let lane = claimed_on(clean(), "");
+    let bin = lane.dir.path().join("bin");
+    let at = bin.display();
+    let gh = format!(
+        r#"echo "$*" >> {at}/gh.log
+case "$1 $2" in
+"pr create") cat > /dev/null; [ ! -e {at}/during ] || sh {at}/during; echo https://github.com/o/r/pull/7;;
+"api graphql") cat {at}/pr.json;;
+"api repos/o/r/pulls/7") cat > /dev/null;;
+"run view") printf 'test\tRun\t2026-01-01T00:00:00.0Z \033[31mFAIL\033[0m it_broke\n';;
+esac"#
+    );
+    let herdr = format!(
+        r#"[ "$2" = list ] && exec cat {at}/agents.json
+[ -e {at}/refuse ] && {{ sh {at}/refuse; exit 1; }}
+echo "$4" >> {at}/prompts"#
+    );
+    let systemctl = format!("cat {at}/timer");
+    let launchctl =
+        format!("grep -qx active {at}/timer || {{ echo Could not find service >&2; exit 1; }}");
+    for (name, body) in [
+        ("gh", gh),
+        ("herdr", herdr),
+        ("systemctl", systemctl),
+        ("launchctl", launchctl),
+    ] {
+        common::program(bin.join(name), body);
+    }
+    std::fs::write(bin.join("timer"), "active\n").unwrap();
+    lane.agent("idle");
+    let origin = lane.dir.path().join("origin.git");
+    let origin = origin.to_str().unwrap();
+    git(
+        &lane.wt,
+        &["init", "-q", "--bare", "-b", "main", origin],
+        &[],
+    );
+    git(&lane.wt, &["remote", "add", "origin", origin], &[]);
+    git(&lane.wt, &["push", "-q", "origin", "main"], &[]);
+    lane.plan("1. do it\n");
+    lane.commit();
+    lane
+}
+
+const RUNS: &str = "COMPLETED SUCCESS";
+
+impl Lane {
+    fn agent(&self, status: &str) {
+        let agent = json!([{"name": "lane", "agent_status": status}]);
+        let agents = if status.is_empty() { json!([]) } else { agent };
+        let list = json!({"result": {"agents": agents}}).to_string();
+        std::fs::write(self.dir.path().join("bin/agents.json"), list).unwrap();
+    }
+
+    fn words(&self) {
+        let file = self.dir.path().join("words.json");
+        let words = json!({"summary": "stored", "brief": {"goal": "g", "merge_case": "m"}});
+        std::fs::write(&file, words.to_string()).unwrap();
+        let args = ["work", "words", "1", file.to_str().unwrap()];
+        assert_eq!(self.run("lane", &args).0, 0);
+    }
+
+    fn hands_off(&self) -> Value {
+        let (code, out) = self.run("lane", &["verify", "--work", "1", "--hand-off"]);
+        assert_eq!(code, 0, "{out}");
+        out
+    }
+
+    fn github(&self, checks: &[(&str, &str)], suite: &str, change: Value) {
+        let checks: Vec<_> = checks
+            .iter()
+            .map(|(name, said)| match *said {
+                "" => json!({"name": name, "status": "IN_PROGRESS", "conclusion": null}),
+                _ => json!({"name": name, "status": "COMPLETED", "conclusion": said,
+                    "databaseId": 42}),
+            })
+            .collect();
+        let mut pr = json!({"state": "OPEN", "mergeable": "MERGEABLE", "headRefOid": self.head(),
+        "baseRef": {"branchProtectionRule": {"requiredStatusCheckContexts": ["test"]},
+            "rules": {"nodes": []}},
+        "commits": {"nodes": [{"commit": {
+            "checkSuites": {"nodes": [{"status": "QUEUED", "workflowRun": null},
+                {"status": suite.split(' ').next(), "conclusion": suite.split(' ').nth(1),
+                        "workflowRun": {"databaseId": 1, "workflow": {"databaseId": 5}}}]},
+            "statusCheckRollup": {"contexts": {"totalCount": checks.len(), "nodes": checks}},
+        }}]}});
+        for (key, value) in change.as_object().unwrap() {
+            pr[key] = value.clone();
+        }
+        let answer = json!({"data": {"p0": {"pullRequest": pr}}}).to_string();
+        std::fs::write(self.dir.path().join("bin/pr.json"), answer).unwrap();
+    }
+
+    fn queue_run(&self) -> String {
+        let (code, out) = self.run("owner", &["queue", "run"]);
+        assert_eq!(code, 0, "{out}");
+        assert!(out["ci"].is_array(), "{out}");
+        out["ci"][0]["did"].as_str().unwrap_or_default().into()
+    }
+
+    fn told(&self) -> Vec<String> {
+        let prompts = std::fs::read_to_string(self.dir.path().join("bin/prompts"));
+        prompts
+            .unwrap_or_default()
+            .lines()
+            .map(String::from)
+            .collect()
+    }
+
+    fn later(&self, mins: i64) {
+        let ago =
+            |at: &str| format!("{at} = strftime('%Y-%m-%dT%H:%M:%fZ', {at}, '-{mins} minutes')");
+        let sql = format!(
+            "UPDATE events SET {}; UPDATE lanes SET {}, {}, {}",
+            ago("at"),
+            ago("last_heartbeat_at"),
+            ago("claimed_at"),
+            ago("created_at")
+        );
+        rusqlite::Connection::open(&self.db)
+            .unwrap()
+            .execute_batch(&sql)
+            .unwrap();
+    }
+
+    fn row(&self) -> Value {
+        let mut lanes = Command::new(BIN);
+        let out = lanes.arg("--db").arg(&self.db).arg("lanes").output();
+        let mut out: Value = serde_json::from_slice(&out.unwrap().stdout).unwrap();
+        out["data"]["items"][0].take()
+    }
+}
+
+#[test]
+fn a_green_ci_hands_the_lane_off_with_no_turn_of_its_session() {
+    let lane = unsmoked_tail_lane();
+    lane.words();
+    std::fs::write(lane.wt.join("s.sh"), "echo it ran\n").unwrap();
+    let args = ["verify", "--work", "1", "--smoke", "s.sh", "--hand-off"];
+    let out = lane.run("lane", &args).1;
+    assert_eq!(out["stopped"], Value::Null, "{out}");
+    assert!(!lane.wt.join("s.sh").exists());
+    assert_eq!(out["hand_off"]["did"], "waits for CI", "{out}");
+    assert_eq!(out["hand_off"]["pr"], "o/r#7");
+    let origin = lane.dir.path().join("origin.git");
+    assert_eq!(git(&origin, &["rev-parse", "feat"], &[]), lane.head());
+
+    let events = lane.events("1");
+    assert_eq!(lane.hands_off()["hand_off"]["did"], "nothing");
+    assert_eq!(lane.events("1"), events);
+    let asked = std::fs::read_to_string(lane.dir.path().join("bin/gh.log")).unwrap();
+    assert_eq!(asked.matches("pr create").count(), 1);
+    assert!(!asked.contains("PATCH"), "{asked}");
+
+    lane.github(
+        &[("test", ""), ("lint", "SUCCESS")],
+        "IN_PROGRESS",
+        json!({}),
+    );
+    lane.later(31);
+    let row = lane.row();
+    assert_eq!(
+        (&row["step"], &row["lane"], &row["why"]),
+        (
+            &json!("waiting for CI"),
+            &json!("working"),
+            &json!("waiting for CI")
+        )
+    );
+    assert_eq!(lane.queue_run(), "waits");
+    assert_eq!(lane.told(), [""; 0], "it is not quiet");
+
+    lane.agent("");
+    lane.github(&[("test", "SUCCESS"), ("lint", "SKIPPED")], RUNS, json!({}));
+    assert_eq!(lane.queue_run(), "handed off");
+    let handoff = lane.last_handoff();
+    assert_eq!(
+        (
+            &handoff["summary"],
+            &handoff["commit"],
+            &handoff["pull_request"]
+        ),
+        (&json!("stored"), &json!(lane.head()), &json!("o/r#7"))
+    );
+    assert_eq!(handoff["next_action"], "needs you: review and merge o/r#7");
+    assert_eq!(lane.row()["step"], "ready");
+    assert_eq!(lane.queue_run(), "");
+    assert_eq!(lane.hands_off()["hand_off"]["did"], "nothing");
+    assert_eq!(lane.events("kind = 'phase.entered'"), 1);
+    assert_eq!(lane.told(), [""; 0]);
+}
+
+#[test]
+fn a_lane_is_woken_once_when_its_ci_cannot_end_green() {
+    type Case = (
+        &'static [(&'static str, &'static str)],
+        Value,
+        i64,
+        &'static [&'static str],
+    );
+    let cases: [Case; 4] = [
+        (
+            &[("test", "FAILURE"), ("lint", "")],
+            json!({}),
+            0,
+            &["CI is red: test", "FAIL it_broke"],
+        ),
+        (
+            &[("test", "")],
+            json!({"mergeable": "CONFLICTING"}),
+            0,
+            &["conflicts with its base"],
+        ),
+        (
+            &[("test", "")],
+            json!({"state": "CLOSED"}),
+            0,
+            &["was closed"],
+        ),
+        (
+            &[("test", "")],
+            json!({}),
+            60,
+            &["not done after 60 minutes: test not finished"],
+        ),
+    ];
+    for (checks, change, mins, says) in cases {
+        let lane = tail_lane();
+        lane.words();
+        lane.hands_off();
+        lane.github(checks, "IN_PROGRESS", change);
+        if mins > 0 {
+            lane.later(mins - 1);
+            assert_eq!(lane.queue_run(), "waits");
+            lane.later(1);
+        }
+        lane.agent("");
+        assert_eq!(lane.queue_run(), "waits", "{says:?}: nobody to tell");
+        lane.agent("idle");
+        assert_eq!(lane.queue_run(), "woken", "{says:?}");
+        assert_eq!(lane.queue_run(), "");
+        let told = lane.told();
+        assert_eq!(told.len(), 1, "{told:?}");
+        assert!(told[0].starts_with("Chaperone (ci): o/r#7 at "), "{told:?}");
+        for part in says {
+            assert!(told[0].contains(part), "{part}: {told:?}");
+        }
+        assert_eq!(lane.events("kind = 'phase.entered'"), 0);
+        assert_ne!(lane.row()["step"], "waiting for CI");
+        // The lane may wait again on the same head, as after a rerun.
+        assert_eq!(lane.hands_off()["hand_off"]["did"], "waits for CI");
+    }
+}
+
+#[test]
+fn a_ci_not_known_to_be_green_is_waited_for() {
+    let lane = tail_lane();
+    lane.words();
+    lane.hands_off();
+    let green: &[(&str, &str)] = &[("test", "SUCCESS")];
+    lane.github(green, RUNS, json!({"headRefOid": "0123456789"}));
+    assert_eq!(lane.queue_run(), "waits", "another head's checks");
+    lane.github(green, "IN_PROGRESS", json!({}));
+    assert_eq!(lane.queue_run(), "waits", "a job that is not listed yet");
+    lane.github(green, RUNS, json!({"mergeable": "UNKNOWN"}));
+    assert_eq!(lane.queue_run(), "waits", "it may conflict");
+    std::fs::remove_file(lane.dir.path().join("bin/pr.json")).unwrap();
+    assert_eq!(lane.queue_run(), "waits", "GitHub gave no answer");
+    lane.github(&[("lint", "SUCCESS")], RUNS, json!({}));
+    assert_eq!(lane.queue_run(), "waits", "a required check is not there");
+    let rule = json!({"parameters": {"requiredStatusChecks": [{"context": "verdict"}]}});
+    let rule =
+        json!({"branchProtectionRule": null, "rules": {"nodes": [{"parameters": {}}, rule]}});
+    lane.github(green, RUNS, json!({"baseRef": rule}));
+    assert_eq!(
+        lane.queue_run(),
+        "waits",
+        "one a ruleset requires is not there"
+    );
+    let free = json!({"baseRef": {"branchProtectionRule": null, "rules": {"nodes": []}}});
+    lane.github(green, RUNS, free.clone());
+    lane.later(9);
+    assert_eq!(
+        lane.queue_run(),
+        "waits",
+        "none is required, so more may come"
+    );
+    lane.github(&[], RUNS, free);
+    assert_eq!(lane.queue_run(), "waits", "no check yet");
+    assert_eq!(lane.events("kind = 'phase.entered'"), 0);
+    assert_eq!(lane.told(), [""; 0]);
+    lane.later(1);
+    assert_eq!(lane.queue_run(), "handed off");
+    let next = lane.last_handoff()["next_action"].take();
+    assert!(next.as_str().unwrap().contains("has no checks"), "{next}");
+}
+
+#[test]
+fn a_cancelled_run_is_red_unless_a_newer_one_replaced_it() {
+    let lane = tail_lane();
+    lane.words();
+    lane.hands_off();
+    let run = |id: i64, how: &str| {
+        json!({"status": "COMPLETED", "conclusion": how,
+            "workflowRun": {"databaseId": id, "workflow": {"databaseId": 5}}})
+    };
+    let job = |run: i64, name: &str, how: &str| {
+        json!({"name": name, "status": "COMPLETED", "conclusion": how, "databaseId": 42,
+            "checkSuite": {"workflowRun": {"databaseId": run, "workflow": {"databaseId": 5}}}})
+    };
+    let jobs = |jobs: Value| {
+        let file = lane.dir.path().join("bin/pr.json");
+        let mut answer: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+        answer["data"]["p0"]["pullRequest"]["commits"]["nodes"][0]["commit"]["statusCheckRollup"]
+            ["contexts"] = json!({"totalCount": jobs.as_array().unwrap().len(), "nodes": jobs});
+        std::fs::write(file, answer.to_string()).unwrap();
+    };
+    let suites = |runs: Value| {
+        lane.github(&[("test", "SUCCESS")], RUNS, json!({}));
+        let file = lane.dir.path().join("bin/pr.json");
+        let mut answer: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+        answer["data"]["p0"]["pullRequest"]["commits"]["nodes"][0]["commit"]["checkSuites"]["nodes"] =
+            runs;
+        std::fs::write(file, answer.to_string()).unwrap();
+    };
+    suites(json!([run(2, "CANCELLED"), run(1, "SUCCESS")]));
+    assert_eq!(lane.queue_run(), "woken");
+    assert!(
+        lane.told()[0].contains("ended as CANCELLED"),
+        "{:?}",
+        lane.told()
+    );
+    lane.hands_off();
+    suites(json!([run(1, "CANCELLED"), run(2, "SUCCESS")]));
+    jobs(json!([
+        job(1, "test", "SUCCESS"),
+        job(1, "lint", "CANCELLED")
+    ]));
+    assert_eq!(
+        lane.queue_run(),
+        "waits",
+        "the newer run has not listed `test`"
+    );
+    jobs(json!([
+        job(1, "test", "CANCELLED"),
+        job(1, "lint", "FAILURE"),
+        job(2, "test", "SUCCESS")
+    ]));
+    assert_eq!(lane.queue_run(), "handed off");
+    let lane = tail_lane();
+    lane.words();
+    lane.hands_off();
+    lane.github(
+        &[("test", "SUCCESS"), ("lint", "CANCELLED")],
+        RUNS,
+        json!({}),
+    );
+    assert_eq!(lane.queue_run(), "woken", "no newer run");
+}
+
+#[test]
+fn what_the_owner_says_during_a_wait_or_an_edit_stops_the_hand_off() {
+    let green = |lane: &Lane| lane.github(&[("test", "SUCCESS")], RUNS, json!({}));
+    let record = |lane: &Lane, who: &str, args: &str| {
+        let args = format!("attention record --work 1 --note n {args}");
+        let (code, out) = lane.run(who, &args.split_whitespace().collect::<Vec<_>>());
+        assert_eq!(code, 0, "{out}");
+        out["event_id"].to_string()
+    };
+    for by in ["owner", "orchestrator"] {
+        let lane = tail_lane();
+        lane.words();
+        lane.hands_off();
+        green(&lane);
+        record(&lane, "lane", &format!("--type prompted --by {by}"));
+        assert_eq!(lane.queue_run(), "", "{by}");
+        assert_eq!(lane.events("kind = 'phase.entered'"), 0);
+    }
+
+    let lane = tail_lane();
+    lane.words();
+    lane.hands_off();
+    green(&lane);
+    std::fs::write(lane.wt.join("lib.rs"), "half done\n").unwrap();
+    assert_eq!(lane.queue_run(), "waits", "uncommitted");
+    git(&lane.wt, &["checkout", "-q", "lib.rs"], &[]);
+    let ask = "--type asked --by orchestrator --reason question.scope";
+    let asked = record(&lane, "lane", ask);
+    assert_eq!(lane.queue_run(), "waits", "an open question");
+    let answer = format!("--type answered --by orchestrator --answers {asked}");
+    record(&lane, "lane", &answer);
+    assert_eq!(lane.queue_run(), "", "its answer");
+    assert_eq!(lane.events("kind = 'phase.entered'"), 0);
+
+    record(&lane, "lane", &format!("{ask} --idempotency-key again"));
+    let out = lane.hands_off();
+    let why = out["stopped"]["why"].as_str().unwrap();
+    assert!(why.contains("is open: verify again"), "{out}");
+    assert_eq!(lane.told(), [""; 0]);
+}
+
+#[test]
+fn a_red_lane_nobody_can_be_told_of_is_in_the_inbox() {
+    let lane = tail_lane();
+    lane.words();
+    lane.hands_off();
+    lane.agent("");
+    let red = || -> Vec<Value> {
+        let mut inbox = Command::new(BIN);
+        let bin = lane.dir.path().join("bin");
+        inbox.env("PATH", format!("{}:{}", bin.display(), common::path()));
+        inbox.env("CHAPERONE_SLOT_DIR", lane.dir.path().join("slots"));
+        let out = inbox
+            .arg("--db")
+            .arg(&lane.db)
+            .args(["inbox", "--json"])
+            .output();
+        let out: Value = serde_json::from_slice(&out.unwrap().stdout).unwrap();
+        let rows = out["data"]["items"]
+            .as_array()
+            .unwrap_or_else(|| panic!("{out}"));
+        rows.iter()
+            .filter(|r| r["state"] == "red CI")
+            .cloned()
+            .collect()
+    };
+    lane.github(&[("test", "")], "IN_PROGRESS", json!({}));
+    lane.queue_run();
+    assert_eq!(red(), [Value::Null; 0]);
+    lane.github(&[("test", "FAILURE")], RUNS, json!({}));
+    assert_eq!(lane.queue_run(), "waits");
+    let events = lane.events("1");
+    assert_eq!(lane.queue_run(), "waits");
+    assert_eq!(lane.events("1"), events, "said once");
+    let rows = red();
+    assert_eq!(rows.len(), 1);
+    let why = rows[0]["why"].as_str().unwrap();
+    assert!(why.contains("CI is red: test; no agent lane runs"), "{why}");
+    lane.agent("idle");
+    assert_eq!(lane.queue_run(), "woken");
+    assert_eq!(red(), [Value::Null; 0]);
+}
+
+#[test]
+fn a_failed_pr_open_keeps_the_smoke_script_for_the_same_command_again() {
+    let lane = unsmoked_tail_lane();
+    lane.words();
+    std::fs::write(lane.wt.join("s.sh"), "echo it ran\n").unwrap();
+    let origin = lane.dir.path().join("origin.git");
+    let away = lane.dir.path().join("away.git");
+    std::fs::rename(&origin, &away).unwrap();
+    let args = ["verify", "--work", "1", "--smoke", "s.sh", "--hand-off"];
+    let out = lane.run("lane", &args).1;
+    assert_eq!(out["stopped"]["check"], "pr open", "{out}");
+    let text = std::fs::read_to_string(lane.wt.join("s.sh")).unwrap();
+    assert_eq!(text, "echo it ran\n");
+    std::fs::rename(&away, &origin).unwrap();
+    let out = lane.run("lane", &args).1;
+    assert_eq!(out["hand_off"]["did"], "waits for CI", "{out}");
+    assert!(!lane.wt.join("s.sh").exists());
+}
+
+#[test]
+fn a_wait_ends_when_a_gate_refuses_or_the_lane_moves_on() {
+    let lane = tail_lane();
+    lane.words();
+    lane.hands_off();
+    // A later smoke that claims nothing: its gate no longer passes.
+    std::fs::write(lane.wt.join("bad.sh"), "exit 1\n").unwrap();
+    let head = lane.head();
+    let smoke = "check record --work 1 --check smoke --outcome ran --run bad.sh --head";
+    let smoke: Vec<_> = smoke.split(' ').chain([&*head]).collect();
+    lane.run("lane", &smoke);
+    std::fs::remove_file(lane.wt.join("bad.sh")).unwrap();
+    lane.github(&[("test", "SUCCESS")], RUNS, json!({}));
+    assert_eq!(lane.queue_run(), "woken");
+    assert!(
+        lane.told()[0].contains("the ready handoff was refused"),
+        "{:?}",
+        lane.told()
+    );
+    assert_eq!(lane.events("kind = 'phase.entered'"), 0);
+
+    let lane = tail_lane();
+    lane.words();
+    lane.hands_off();
+    lane.github(&[("test", "SUCCESS")], RUNS, json!({}));
+    commit_lib(&lane, "a\nb\nc\n");
+    assert_eq!(lane.queue_run(), "ended");
+    assert_eq!(lane.queue_run(), "");
+    assert_eq!(lane.events("kind = 'phase.entered'"), 0);
+    assert_eq!(lane.told(), [""; 0]);
+
+    let lane = tail_lane();
+    lane.words();
+    lane.hands_off();
+    lane.github(&[], RUNS, json!({"mergeable": "CONFLICTING"}));
+    let told = "attention record --work 1 --type prompted --by orchestrator --note n \
+                --idempotency-key update:abc";
+    let told: Vec<_> = told.split_whitespace().collect();
+    assert_eq!(lane.run("owner", &told).0, 0);
+    assert_eq!(lane.queue_run(), "", "the update prompt said it");
+    assert_eq!(lane.told(), [""; 0]);
+}
+
+#[test]
+fn a_hand_off_nothing_would_finish_is_refused() {
+    let lane = tail_lane();
+    let out = lane.hands_off();
+    assert_eq!(out["stopped"]["check"], "words", "{out}");
+    assert!(
+        out["stopped"]["why"]
+            .as_str()
+            .unwrap()
+            .contains("work words 1")
+    );
+    lane.words();
+    std::fs::write(lane.dir.path().join("bin/timer"), "inactive\n").unwrap();
+    let events = lane.events("1");
+    let (code, err) = lane.run("lane", &["verify", "--work", "1", "--hand-off"]);
+    assert_eq!(code, 1, "{err}");
+    assert!(
+        err["message"]
+            .as_str()
+            .unwrap()
+            .contains("chaperone timer install"),
+        "{err}"
+    );
+    assert_eq!(lane.events("1"), events);
+    assert!(!lane.dir.path().join("bin/gh.log").exists());
+}
+
+#[test]
+fn a_workflow_that_could_not_start_is_red_and_a_lost_prompt_is_sent_again() {
+    let lane = tail_lane();
+    lane.words();
+    lane.hands_off();
+    let green: &[(&str, &str)] = &[("bot", "SUCCESS")];
+    lane.github(green, "COMPLETED STARTUP_FAILURE", json!({}));
+    let refuse = lane.dir.path().join("bin/refuse");
+    std::fs::write(&refuse, "").unwrap();
+    assert_eq!(lane.queue_run(), "failed");
+    std::fs::remove_file(refuse).unwrap();
+    assert_eq!(lane.queue_run(), "woken");
+    assert_eq!(lane.queue_run(), "");
+    let told = lane.told();
+    assert_eq!(told.len(), 1, "{told:?}");
+    assert!(told[0].contains("ended as STARTUP_FAILURE"), "{told:?}");
+    assert_eq!(lane.events("kind = 'phase.entered'"), 0);
+
+    lane.hands_off();
+    std::fs::write(
+        lane.dir.path().join("bin/refuse"),
+        lane.says("lane", PROMPTED),
+    )
+    .unwrap();
+    assert_eq!(lane.queue_run(), "failed");
+    assert_eq!(lane.queue_run(), "", "told while the prompt failed");
+    assert_eq!(lane.told().len(), 1);
+}
+
+const PROMPTED: &str = "attention record --work 1 --type prompted --by owner --note n";
+
+impl Lane {
+    /// A shell line that runs `args` on this ledger.
+    fn says(&self, who: &str, args: &str) -> String {
+        let db = self.db.display();
+        format!("{BIN} --db {db} {args} --agent {who} --session {who}\n")
+    }
+}
+
+const ASKED_ID: &str = r#"id=$(sed -n 's/.*"event_id": *\([0-9]*\).*/\1/p' id)"#;
+
+#[test]
+fn what_the_lane_is_told_while_verify_runs_stops_the_hand_off() {
+    let ask = "attention record --work 1 --type asked --by orchestrator --reason question.scope \
+               --note q > id";
+    for (kind, said) in [
+        ("prompted", ""),
+        ("sent_back", "--round 1"),
+        ("answered", "--answers $id"),
+    ] {
+        let lane = unsmoked_tail_lane();
+        lane.words();
+        let said = format!("attention record --work 1 --type {kind} --by owner --note n {said}");
+        let script = [
+            format!("set -e; cd {}\n", lane.dir.path().display()),
+            lane.says("lane", ask),
+            format!("{ASKED_ID}\n"),
+            lane.says("lane", &said),
+        ];
+        let script = if kind == "answered" {
+            script.concat()
+        } else {
+            script[3].clone()
+        };
+        std::fs::write(lane.wt.join("s.sh"), script).unwrap();
+        let args = ["verify", "--work", "1", "--smoke", "s.sh", "--hand-off"];
+        let out = lane.run("lane", &args).1;
+        assert_eq!(out["stopped"]["check"], "pr open", "{kind}: {out}");
+        let why = out["stopped"]["why"].as_str().unwrap();
+        assert!(why.contains("while verify ran"), "{kind}: {out}");
+        assert!(!lane.dir.path().join("bin/gh.log").exists(), "{kind}");
+        std::fs::remove_file(lane.wt.join("s.sh")).unwrap();
+        assert_eq!(lane.hands_off()["hand_off"]["did"], "waits for CI");
+    }
+
+    let lane = tail_lane();
+    lane.words();
+    std::fs::write(
+        lane.dir.path().join("bin/during"),
+        lane.says("lane", PROMPTED),
+    )
+    .unwrap();
+    lane.hands_off();
+    lane.github(&[("test", "SUCCESS")], RUNS, json!({}));
+    assert_eq!(lane.queue_run(), "", "told while the PR opened");
+    assert_eq!(lane.events("kind = 'phase.entered'"), 0);
+}
+
+#[test]
+fn only_the_lanes_own_handoff_lifts_an_overrule() {
+    // As `overrule` tells a lane.
+    let ask = "attention record --work 1 --type asked --by orchestrator --note instead \
+               --reason question.done_ambiguous --idempotency-key overruled:9 > id";
+    for when in [
+        "before verify",
+        "during verify",
+        "the wait",
+        "the wait, unsent",
+    ] {
+        let lane = unsmoked_tail_lane();
+        lane.words();
+        let cd = format!("set -e; cd {}\n", lane.dir.path().display());
+        let asks = lane.says("owner", ask);
+        let answers = format!("{ASKED_ID}\n{}", lane.says("owner", "answer $id Keep-it."));
+        let db = lane.db.display();
+        let reads = format!(
+            "{ASKED_ID}\necho '{{\"prompt\":\"Chaperone (answer '$id'), from the owner: no\"}}' \
+             | DAISY_AGENT=lane DAISY_SESSION=lane CHAPERONE_WORK=1 {BIN} --db {db} hook prompt\n"
+        );
+        let (before, during, after) = match when {
+            "before verify" => ([&*asks, &answers].concat(), reads.clone(), String::new()),
+            "during verify" => (
+                String::new(),
+                [&*asks, &answers, &reads].concat(),
+                String::new(),
+            ),
+            "the wait" => (
+                String::new(),
+                String::new(),
+                [&*asks, &answers, &reads].concat(),
+            ),
+            _ => (String::new(), String::new(), asks),
+        };
+        let sh = |script: &str| {
+            let bin = lane.dir.path().join("bin");
+            let path = format!("{}:{}", bin.display(), common::path());
+            let mut sh = Command::new("sh");
+            let out = sh.args(["-c", &(cd.clone() + script)]).env("PATH", path);
+            let out = out.output().unwrap();
+            assert!(out.status.success(), "{when}: {out:?}");
+        };
+        sh(&before);
+        std::fs::write(lane.wt.join("s.sh"), cd.clone() + &during).unwrap();
+        let args = ["verify", "--work", "1", "--smoke", "s.sh", "--hand-off"];
+        let out = lane.run("lane", &args).1;
+        let _ = std::fs::remove_file(lane.wt.join("s.sh"));
+        let held = |out: &Value| {
+            let why = out["stopped"]["why"].as_str().unwrap_or_default();
+            assert!(why.contains("hand off yourself"), "{when}: {out}");
+        };
+        match when.starts_with("the wait") {
+            true => assert_eq!(out["hand_off"]["did"], "waits for CI", "{when}: {out}"),
+            false => held(&out),
+        }
+        sh(&after);
+        lane.github(&[("test", "SUCCESS")], RUNS, json!({}));
+        let told = when == "the wait, unsent";
+        assert_eq!(lane.queue_run(), if told { "woken" } else { "" }, "{when}");
+        assert_eq!(
+            lane.told().iter().any(|t| t.contains("hand off yourself")),
+            told
+        );
+        if told {
+            sh(&[answers, reads].concat());
+        }
+        held(&lane.hands_off());
+        assert_eq!(lane.events("kind = 'phase.entered'"), 0, "{when}");
+        let ledger = chaperone_core::ledger::Ledger::open(&lane.db).unwrap();
+        let holds = || {
+            ledger
+                .overrule_holds(1, Some("o/r#7"), &lane.head())
+                .unwrap()
+        };
+        assert!(holds(), "{when}");
+
+        let file = lane.dir.path().join("ready.json");
+        let ready = json!({"status": "review", "ready": true, "commit": lane.head(),
+            "pull_request": "o/r#7"});
+        std::fs::write(&file, ready.to_string()).unwrap();
+        let (code, out) = lane.run("lane", &["work", "handoff", "1", file.to_str().unwrap()]);
+        assert_eq!(code, 0, "{when}: {out}");
+        assert_eq!(lane.events("kind = 'phase.entered'"), 1, "{when}");
+        assert!(!holds(), "{when}");
+    }
+}
+
+#[test]
+fn a_blocked_lane_is_refused_and_a_reopened_one_waits_again() {
+    let lane = tail_lane();
+    lane.words();
+    let update = |status: &str| {
+        let args = ["work", "update", "1", "--status", status, "--reason", "r"];
+        let conn = rusqlite::Connection::open(&lane.db).unwrap();
+        let sql = "SELECT updated_at FROM lanes";
+        let at: String = conn.query_row(sql, [], |r| r.get(0)).unwrap();
+        let at = ["--expected-updated-at", &at];
+        let (code, out) = lane.run("lane", &[&args[..], &at].concat());
+        assert_eq!(code, 0, "{out}");
+    };
+    update("active");
+    update("blocked");
+    let out = lane.hands_off();
+    assert!(
+        out["stopped"]["why"]
+            .as_str()
+            .unwrap()
+            .contains("the lane is blocked"),
+        "{out}"
+    );
+    assert!(!lane.dir.path().join("bin/gh.log").exists());
+    update("active");
+    lane.hands_off();
+    lane.github(&[("test", "SUCCESS")], RUNS, json!({}));
+    assert_eq!(lane.queue_run(), "handed off");
+    update("cancelled");
+    update("queued");
+    let wt = lane.wt.to_str().unwrap();
+    let claim = ["work", "claim", "1", "--worktree", wt, "--branch", "feat"];
+    assert_eq!(lane.run("lane", &claim).0, 0);
+    lane.words();
+    assert_eq!(lane.hands_off()["hand_off"]["did"], "waits for CI");
 }

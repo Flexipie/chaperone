@@ -245,7 +245,7 @@ impl Read {
                 if max_age.is_none() && !list.exists() {
                     let list = list.display();
                     return Err(format!(
-                        "No account is listed. Write them in {list}, as docs/cli-contract.md shows under `plans`"
+                        "No account is listed. Write them in {list}, as `chaperone plans --help` says"
                     ));
                 }
                 let rows = Ledger::open(db)
@@ -425,8 +425,7 @@ impl Job {
                     }
                     None => {
                         let by = by.as_deref();
-                        let out =
-                            merge::merge(&ledger, db, work, Some(head), None, None, by, &actor);
+                        let out = merge::merge(&ledger, db, work, Some(head), None, by, &actor);
                         (one(out.map_err(said)?), String::new())
                     }
                 };

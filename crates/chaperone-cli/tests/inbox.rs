@@ -2,8 +2,9 @@
 //! `herdr` first on `PATH`: `agent list` prints herdr.json, or fails without
 //! one, and `agent prompt` is logged.
 
+mod common;
+
 use std::io::Write;
-use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::process::{Command, Output, Stdio};
 
@@ -25,11 +26,9 @@ impl Setup {
         let db = dir.path().join("ledger.db");
         let d = dir.path().display();
         let herdr = dir.path().join("herdr");
-        let script = format!(
-            "#!/bin/sh\n[ \"$2\" = list ] && exec cat {d}/herdr.json\necho \"$*\" >> {d}/prompts\n"
-        );
-        std::fs::write(&herdr, script).unwrap();
-        std::fs::set_permissions(&herdr, PermissionsExt::from_mode(0o755)).unwrap();
+        let script =
+            format!("[ \"$2\" = list ] && exec cat {d}/herdr.json\necho \"$*\" >> {d}/prompts\n");
+        common::program(&herdr, script);
         let s = Setup { dir, db };
         s.ok("lane", &["migrate"]);
         for i in 1..=n {
@@ -380,6 +379,23 @@ fn the_same_answer_prompts_again_until_it_is_read() {
     s.hook("session-start", json!({}), &[]);
     assert_eq!(answer(), false);
     assert_eq!(s.prompts().lines().count(), 1);
+}
+
+#[test]
+fn an_answer_is_listed_as_unread_only_once_a_lane_has_the_item() {
+    let s = Setup::new(0);
+    let create = ["work", "create", "--title=t", "--source=github"];
+    s.ok("owner", &[&create[..], &["--source-id=o/r#1"]].concat());
+    let at = s.ok("owner", &["work", "get", "1"])["updated_at"].take();
+    let at = format!("--expected-updated-at={}", at.as_str().unwrap());
+    let needs = "--next-action=needs you: cut the export?";
+    s.ok("owner", &["work", "update", "1", &at, needs]);
+    let id = s.ask("1", "Cut the export?");
+    assert!(s.inbox().starts_with(&format!("question {id}  o/r#1")));
+    s.ok("owner", &["answer", &id, "Yes, cut."]);
+    assert_eq!(s.inbox(), "nothing needs you\n");
+    s.ok("lane", &["work", "claim", "1"]);
+    assert!(s.inbox().starts_with(&format!("{UNREAD}  {id}  o/r#1")));
 }
 
 #[test]

@@ -9,7 +9,6 @@ use chaperone_core::cursor::Page;
 use chaperone_core::ledger::Ledger;
 use chaperone_core::queue::Elsewhere;
 use chaperone_core::work::{issue_key_ok, pr_ref_ok, repo_slug_ok};
-use chaperone_graph::{REPO_PROFILE, profile_text};
 use serde_json::{Value, json};
 
 use crate::checks::daisy;
@@ -18,6 +17,7 @@ use crate::machines::{LANES, Machines, QUEUE};
 use crate::output::{CliError, ErrorBody, Meta, Outcome};
 use crate::queue;
 use crate::work::resolve_repo;
+use crate::worktree::{REPO_PROFILE, profile_text};
 
 /// GitHub returns at most this many open issues, newest first.
 pub const ISSUES: usize = 300;

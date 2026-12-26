@@ -13,8 +13,6 @@ pub struct Denied {
 }
 
 impl Denied {
-    /// The denial for a lane with no stamp, or no row for its route
-    /// (docs/cli-contract.md).
     pub fn unstamped() -> Denied {
         Denied {
             gate: "stamp_ok".into(),
@@ -25,9 +23,7 @@ impl Denied {
 
 impl Pipeline {
     /// Decides transition `transition` to `to` for a lane on `route`. Each
-    /// required gate of that row is checked in order. A transition with no
-    /// row for this route and target is denied as an unstamped lane is
-    /// (docs/cli-contract.md), never passed. Whether the lane is in the row's
+    /// required gate of that row is checked in order. Whether the lane is in the row's
     /// `from` phase is the caller's to check.
     pub fn evaluate(
         &self,

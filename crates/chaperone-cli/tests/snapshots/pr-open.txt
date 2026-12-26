@@ -1,14 +1,12 @@
-Under the lane's run lock (a second run is a conflict, exit 4), on a clean worktree at the lane's branch tip: `check run` diff and tests (a pass on the same tree replays), refused past the pipeline's code line limit, with a file git counts no lines of, or when the tests fail. Then `git push origin <commit>:refs/heads/<branch>` and `gh pr create`, or an edit when the lane holds a PR or gh lists one for the branch, with a body made from ledger facts; a PR new to the ledger is recorded as `pr.opened` on that commit
+Under the lane's run lock (a second run is a conflict, exit 4), on a clean worktree at the lane's branch tip: `check run diff` (the same tree replays), refused with a file git counts no lines of that is no asset. The repo's tests are left to CI. Then `git push origin <commit>:refs/heads/<branch>` and `gh pr create`, or an edit when the lane holds a PR or gh lists one for the branch, with a body made from ledger facts; a PR new to the ledger is recorded as `pr.opened` on that commit
 
 Usage: chaperone pr open [OPTIONS] --work <WORK>
 
 Options:
-      --db <DB>            Path to the ledger (defaults to chaperone/ledger.db in the user data dir)
-      --work <WORK>        
-      --format <FORMAT>    Output format: json is one {ok, data, meta} object; jsonl is one item per line followed by a trailer that is the only line with an `ok` key [default: json] [possible values: json, jsonl]
-      --title <TITLE>      Default on create: the work item's title; on edit, kept. With the base profile's `[pr] title`, needed until the lane records its PR and refused unless it fits; after that, the PR's own title is kept only when it fits
-      --draft              Open it as a draft (create only)
-      --ci-fix             The push only fixes a red CI: not a round since the PR opened
-      --agent <AGENT>      Your agent name, [a-z0-9._-]{1,40} (default: $DAISY_AGENT)
-      --session <SESSION>  Your session id, [A-Za-z0-9._:-]{1,120} (default: $DAISY_SESSION)
-  -h, --help               Print help
+      --db <DB>          Path to the ledger (defaults to chaperone/ledger.db in the user data dir)
+      --work <WORK>      
+      --format <FORMAT>  Output format: json is one {ok, data, meta} object; jsonl is one item per line followed by a trailer that is the only line with an `ok` key [default: json] [possible values: json, jsonl]
+      --title <TITLE>    Default on create: the work item's title; on edit, kept. With the base profile's `[pr] title`, needed until the lane records its PR and refused unless it fits; after that, the PR's own title is kept only when it fits
+      --draft            Open it as a draft (create only)
+      --ci-fix           The push only fixes a red CI: not a round since the PR opened
+  -h, --help             Print help

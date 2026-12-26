@@ -367,8 +367,7 @@ fn a_crash_before_the_rulings_is_finished_by_a_rerun() {
         env.dir.path(),
         json!([{"when": RECHECK, "stdout": session("c", ruled)}]),
     );
-    let (p, _) = plan.recheck.as_ref().unwrap();
-    let smoke = &env.facts.smoke;
+    let (p, _) = &plan.recheck;
     let (review, v) = review::recheck(
         p,
         &env.claude,
@@ -376,7 +375,6 @@ fn a_crash_before_the_rulings_is_finished_by_a_rerun() {
         &env.facts,
         &open,
         true,
-        smoke,
         "",
         &env.store,
     )

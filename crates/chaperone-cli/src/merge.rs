@@ -8,16 +8,16 @@ use chaperone_core::git::ChangedFile;
 use chaperone_core::ledger::{self, Actor, Ledger, Refusal};
 use chaperone_core::merge::{self, Done};
 use chaperone_core::risk::{Risk, Tier, orchestrates};
-use chaperone_core::tidy;
 use chaperone_core::work::{DEPLOY, Mark, OVERLAP, deploy_order};
-use chaperone_graph::{RiskRules, glob};
 use serde_json::{Value, json};
 
 use crate::checks::{lane_pipeline, refuse, run_diff};
 use crate::cli::ActorArgs;
+use crate::entry::glob;
 use crate::output::{CliError, Outcome};
 use crate::said;
 use crate::work::one;
+use crate::worktree::RiskRules;
 
 /// Whatever the base profile's `[risk]` says.
 const ALWAYS_HIGH: [&str; 2] = [".github/workflows/**", ".chaperone/**"];
@@ -30,6 +30,11 @@ pub const LOCAL: &str = "CHAPERONE_LOCAL";
 
 /// Where the owner typed the answer a machine is told over ssh (#632).
 pub const FROM: &str = "CHAPERONE_FROM";
+
+/// [`said::hint`] puts the command before it.
+pub const NAMELESS: &str = "came over ssh with no name and no terminal, so chaperone cannot tell \
+    whose it is: an agent sets DAISY_AGENT and DAISY_SESSION; the owner types it in a terminal \
+    (`ssh -t`)";
 
 fn in_session(marker: &str) -> bool {
     std::env::var_os(marker).is_some()
@@ -77,20 +82,23 @@ pub fn typed(work: i64) -> Result<(), Refusal> {
 }
 
 impl ActorArgs {
-    /// A spawned session that lost its names is refused, never the owner.
+    /// A spawned session that lost its names is refused, never the owner. One that also unset the
+    /// markers is not stopped (#544).
     pub fn or_owner(&self) -> Result<Actor, Refusal> {
-        let spawned = in_agent_session();
-        let actor = match self.resolve() {
-            Actor {
-                agent: None,
-                session: None,
-            } if !spawned => Actor {
-                agent: Some("owner".into()),
-                session: Some("cli".into()),
-            },
-            actor => actor,
-        };
-        actor.check().map(|()| actor)
+        let actor = self.resolve();
+        if actor != Actor::default() || in_agent_session() {
+            return actor.check().map(|()| actor);
+        }
+        // An agent's `ssh <host> chaperone merge` would count as the owner's. A pipe in the owner's
+        // own ssh terminal is refused too; a forced one (`ssh -tt`) passes (#682, #691).
+        let over_ssh = std::env::var_os("SSH_CONNECTION").is_some() && !from_another();
+        if over_ssh && said::owner().is_none() && !std::io::stdin().is_terminal() {
+            return Err(Refusal::InvalidInput(NAMELESS.into()));
+        }
+        Ok(Actor {
+            agent: Some("owner".into()),
+            session: Some("cli".into()),
+        })
     }
 
     /// In a session chaperone started, its marker decides, whatever the flags say.
@@ -116,13 +124,11 @@ impl ActorArgs {
 
 /// For an orchestrator the diff is measured first, so a `[risk]` the base
 /// changed since the lane was verified holds; the same one replays.
-#[allow(clippy::too_many_arguments)]
 pub fn merge(
     ledger: &Ledger,
     db: &Path,
     work: i64,
     head: Option<String>,
-    rating: Option<String>,
     despite: Option<&str>,
     by: Option<&str>,
     actor: &Actor,
@@ -152,14 +158,14 @@ pub fn merge(
             )));
         }
     }
-    let tidies = tidy::plan(lane_pipeline(&item)?).map_err(refuse)?.is_some();
+    lane_pipeline(&item)?;
     let warnings = RefCell::new(Vec::new());
     let held = |head: &str| {
         let open = crate::lanes::open_threads(&pr);
         let (people, bots) = open.map_err(|e| format!("the PR's review threads: {e}"))?;
         let unseen = said::unseen(&people);
         let people: Vec<_> = people.into_iter().map(|(says, _)| says).collect();
-        if tidies && !bots.is_empty() {
+        if !bots.is_empty() {
             return Err(format!(
                 "comment or doc findings of review bots are open on the PR; fix each or answer why \
                  it is wrong, and resolve its thread: {}",
@@ -204,7 +210,7 @@ pub fn merge(
     let Some(merged) = merged else {
         return one(
             json!({"work_id": work, "pr": pr, "merge_sha": null, "done_by": "queued",
-            "told": false, "tell_error": null, "rating": null, "warnings": warnings.take()}),
+            "told": false, "tell_error": null, "warnings": warnings.take()}),
         );
     };
     let (done_by, told, tell_error, stopped) = match merged.done {
@@ -212,11 +218,8 @@ pub fn merge(
         Done::HandedOff(stopped) => ("merge", false, None, stopped),
         Done::ByLane(told) => ("lane", told.is_ok(), told.err(), None),
     };
-    if let Some(rating) = &rating {
-        ledger.lane_rate(actor, work, rating, None)??;
-    }
     let mut out = json!({"work_id": work, "pr": pr, "merge_sha": merged.sha, "done_by": done_by,
-        "told": told, "tell_error": tell_error, "rating": rating, "warnings": warnings.take()});
+        "told": told, "tell_error": tell_error, "warnings": warnings.take()});
     crate::work::put_stopped(&mut out, stopped);
     one(out)
 }

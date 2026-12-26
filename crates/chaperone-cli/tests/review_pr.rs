@@ -47,12 +47,10 @@ impl Demo {
         git(dir.path(), &args);
         std::fs::create_dir(clone.join("src")).unwrap();
         let gh = format!(
-            "#!/bin/sh\ncase \"$*\" in *--jq*) echo 'main {tip}';; *) cat {}/pull.json;; esac\n",
+            "case \"$*\" in *--jq*) echo 'main {tip}';; *) cat {}/pull.json;; esac\n",
             bin.display()
         );
-        std::fs::write(bin.join("gh"), gh).unwrap();
-        let mode = std::os::unix::fs::PermissionsExt::from_mode(0o755);
-        std::fs::set_permissions(bin.join("gh"), mode).unwrap();
+        common::program(bin.join("gh"), gh);
         let fake = Path::new(BIN).with_file_name("chaperone-fake");
         assert!(fake.is_file(), "no {}: build the workspace", fake.display());
         std::os::unix::fs::symlink(&fake, bin.join("claude")).unwrap();

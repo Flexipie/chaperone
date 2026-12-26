@@ -190,13 +190,13 @@ name = "chaperone-cli"
 version = "0.1.0"
 dependencies = [
  "chaperone-core",
- "chaperone-graph",
  "clap",
  "dirs",
  "ratatui",
  "rusqlite",
  "serde",
  "serde_json",
+ "sha2",
  "tempfile",
  "toml",
 ]
@@ -223,17 +223,6 @@ dependencies = [
  "serde",
  "serde_json",
  "tempfile",
-]
-
-[[package]]
-name = "chaperone-graph"
-version = "0.1.0"
-dependencies = [
- "chaperone-core",
- "serde",
- "sha2",
- "tempfile",
- "toml",
 ]
 
 [[package]]

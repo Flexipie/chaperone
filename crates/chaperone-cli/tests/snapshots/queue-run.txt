@@ -1,11 +1,9 @@
-Start what `queue next` lists, one after another, each with `spawn` from PATH. For the machine's timer (`timer install`). A second run at the same time is a conflict (exit 4). A start that fails is tried once more, by the next run. First it records the merges GitHub made, as `work sweep-merged` does, unless that ran by itself in the last 5 minutes, prompts each lane that went quiet (idle, nothing recorded for 30 minutes) once, then does what `orchestrate` does for each repo at `watch` or `auto`
+Start what `queue next` lists, one after another, each with `spawn` from PATH. For the machine's timer (`timer install`). A second run at the same time is a conflict (exit 4). A start that fails is tried once more, by the next run. First it records the merges GitHub made, as `work sweep-merged` does, unless that ran by itself in the last 5 minutes, hands off or wakes each lane that waits for its CI (`verify --hand-off`, printed as `ci`), prompts each lane that went quiet (idle, nothing recorded for 30 minutes) once, then does what `orchestrate` does for each repo at `watch` or `auto`
 
 Usage: chaperone queue run [OPTIONS]
 
 Options:
-      --agent <AGENT>      Your agent name, [a-z0-9._-]{1,40} (default: $DAISY_AGENT)
       --db <DB>            Path to the ledger (defaults to chaperone/ledger.db in the user data dir)
       --machine <MACHINE>  The machine whose queue it is, by its name in machines.toml (default: this one; `list` then shows every machine's)
       --format <FORMAT>    Output format: json is one {ok, data, meta} object; jsonl is one item per line followed by a trailer that is the only line with an `ok` key [default: json] [possible values: json, jsonl]
-      --session <SESSION>  Your session id, [A-Za-z0-9._:-]{1,120} (default: $DAISY_SESSION)
   -h, --help               Print help

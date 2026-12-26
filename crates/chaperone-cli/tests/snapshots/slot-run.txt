@@ -1,4 +1,4 @@
-Run the command in a slot: at once when one is free, else after those queued before it, saying on stderr whom it waits for. The slot is freed when the command ends or this process dies. Inside a slot ($CHAPERONE_SLOT set) it runs at once. Prints no envelope once the command starts: exits with its code, 128 + the signal that killed it
+Run the command in a slot: at once when one is free, else after those queued before it, saying on stderr whom it waits for. The slot is freed when the command ends or this process dies, but killing this process leaves the command running: stop it by a `trap` of its own. Inside a slot ($CHAPERONE_SLOT set) it runs at once. Prints no envelope once the command starts: exits with its code, 128 + the signal that killed it
 
 Usage: chaperone slot run [OPTIONS] -- <COMMAND>...
 

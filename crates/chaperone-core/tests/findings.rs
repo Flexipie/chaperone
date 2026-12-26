@@ -1,7 +1,3 @@
-//! Finding moves (events.md, finding statuses): each allowed move once,
-//! each refused one for its own reason with nothing written, the read of
-//! what still blocks, and the tables a rebuild folds from the log.
-
 mod common;
 
 use chaperone_core::checks::{FindingMove, Recorded, SIZE_WAIVER};
@@ -545,6 +541,7 @@ fn the_owners_words_dispute_and_countersign() {
         agent: None,
         session: None,
         chat: Some("c".into()),
+        machine: None,
     });
     to("b", "disputed").unwrap();
     to("a", "waived").unwrap();

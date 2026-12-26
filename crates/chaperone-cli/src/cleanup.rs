@@ -97,7 +97,7 @@ fn clean(ledger: &Ledger, wt: &Path, lanes: &[MergedWorktree]) -> Result<Cleaned
     if git_dir == common {
         return Ok(Cleaned::Waits("it is the repo's main checkout"));
     }
-    if !chaperone_graph::cleans_up(Path::new("git"), wt, until)? {
+    if !crate::worktree::cleans_up(Path::new("git"), wt, until)? {
         return Ok(Cleaned::Waits("the repo's profile switches it off"));
     }
     for lane in lanes {
@@ -198,6 +198,7 @@ fn clean(ledger: &Ledger, wt: &Path, lanes: &[MergedWorktree]) -> Result<Cleaned
     }
     let until = Instant::now() + REMOVE_TIMEOUT;
     let path = wt.to_string_lossy();
+    // Never --force: git then refuses what changed since the checks above (#523).
     harness_git(common, &["worktree", "remove", &path], until)?;
     for branch in branches {
         harness_git(common, &["branch", "-D", "--", branch], until)?;

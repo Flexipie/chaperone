@@ -1,4 +1,4 @@
-Run one check on the lane's commit in its worktree and record the result as the harness's. One run per lane at a time: a second is a conflict (exit 4). A run that fails records nothing; the same tree again replays
+Run one check on the lane's commit in its worktree and record the result as the harness's. One run per lane at a time: a second is a conflict (exit 4). A check that fails is recorded and runs again next time; one that is refused or cannot start records nothing. A pass on the same commit replays
 
 Usage: chaperone check run [OPTIONS] --work <WORK> <KIND>
 
@@ -9,8 +9,8 @@ Arguments:
           - tests:   The base branch profile's `[tests]` commands, in a fresh checkout of the commit the harness makes and removes each run; the checkout must stay at the commit and clean
           - review:  One fresh session on the commit's diff in that checkout, which also decides whether it should merge, beside one for each review the base profile requires; after a fix, a session that rechecks what was open
           - verdict: The decision of the commit's complete review, written as its verdict; it starts no session
-          - plan:    Stores the plan in --file and its cases, before any code: a commit that changes a code file is refused; the same plan again replays
-          - smoke:   The base branch profile's `[smoke]` commands, run as `tests` runs its; no `[smoke]` table is refused, never a pass
+          - plan:    Stores the plan in --file and its cases, before any code: a commit that changes a code file is refused; the same plan again is stored again
+          - smoke:   The base branch profile's `[smoke]` commands, run as `tests` runs its but in no slot (a heavy one is written as `chaperone slot run -- ...`); no `[smoke]` table is refused, never a pass
 
 Options:
       --db <DB>
@@ -27,12 +27,6 @@ Options:
           
           [default: json]
           [possible values: json, jsonl]
-
-      --agent <AGENT>
-          Your agent name, [a-z0-9._-]{1,40} (default: $DAISY_AGENT)
-
-      --session <SESSION>
-          Your session id, [A-Za-z0-9._:-]{1,120} (default: $DAISY_SESSION)
 
   -h, --help
           Print help (see a summary with '-h')

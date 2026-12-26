@@ -1,6 +1,6 @@
 # When the change touches Convex
 
-A function, index or cron under `convex/`, or a client's use of one. `verify` reviews its cost beside the main review (lean6): the
+A function, index or cron under `convex/`, or a client's use of one. `verify` reviews its cost beside the main review: the
 bar is better, or no worse, and a regression the plan does not name blocks.
 
 The plan has a `Convex cost` part, by the repo's own documents on Convex cost and limits where it has them. For each query,
