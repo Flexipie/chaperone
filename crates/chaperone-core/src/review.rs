@@ -263,11 +263,14 @@ pub fn plan(pipeline: &Pipeline) -> Result<Plan<'_>, String> {
         settles_risks: pipeline.settles_risks(),
         not_needed: Vec::new(),
         extra: Vec::new(),
-        second: match pipeline.checks.contains_key(SECOND) {
-            true => Some(planned(pipeline, SECOND, SECOND)?),
-            false => None,
-        },
+        second: None,
     })
+}
+
+/// The stand-in of a high-risk change's [`Plan::second`], where `pipeline` has one.
+pub fn second(pipeline: &Pipeline) -> Result<Option<Planned<'_>>, String> {
+    let has = pipeline.checks.contains_key(SECOND);
+    has.then(|| planned(pipeline, SECOND, SECOND)).transpose()
 }
 
 /// `pipeline`'s limit `name`, which a check that caps its runs needs at 1

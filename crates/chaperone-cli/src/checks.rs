@@ -2697,8 +2697,8 @@ fn run_review(
     facts.cases += &tidy::doubts(ledger, work, &checkout.dir)?;
     facts.test_bar = bar;
     let claude = claude(Some((ledger, db)), &plan.lenses)?;
-    if ledger.risk(work, &input.head)?.tier != Tier::High {
-        plan.second = None;
+    if ledger.risk(work, &input.head)?.tier == Tier::High {
+        plan.second = review::second(pipeline).map_err(refuse)?;
     }
     plan.extra = extra_reviewers(Some(ledger), &wt)?;
     for reviewer in &mut plan.extra {
