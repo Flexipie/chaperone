@@ -40,8 +40,7 @@ struct Slow {
     total_ms: u64,
 }
 
-/// Counts a command that failed or was slow. It takes no lock and opens no
-/// ledger, and what goes wrong here is dropped.
+/// Errors are dropped: the command's own answer must never change.
 pub fn record(error: Option<&CliError>, took: Duration) {
     if error.is_some() || took >= SLOW {
         let _ = add(error, took);

@@ -1,5 +1,3 @@
-//! `<ledger>.counts`: the failed and slow commands of a day (#619).
-
 use std::path::PathBuf;
 use std::process::{Command, Output, Stdio};
 use std::time::Duration;
