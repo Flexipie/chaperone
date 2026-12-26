@@ -2441,10 +2441,9 @@ pub(crate) fn stored(f: &Finding) -> Finding {
     }
 }
 
-/// Moves each finding review `id`'s recheck ruled `fixed` or `disproved`, a
-/// `finding.updated` with the review's harness producer. One no longer open or
-/// verified is skipped: ruled already (a rerun after a crash), or moved by
-/// its lane or the owner since.
+/// Moves each finding that review `id`'s recheck settled, with the review's
+/// harness producer. One no longer open or verified is skipped: ruled already
+/// (a rerun after a crash), or moved by its lane or the owner since.
 fn rule(ledger: &Ledger, actor: &Actor, id: i64, payload: &Payload) -> Checked<()> {
     let verifier = payload.rest.get("verifier");
     let rulings = verifier.and_then(|v| v.get("rulings")).cloned();
