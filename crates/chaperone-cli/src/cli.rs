@@ -485,7 +485,9 @@ pub enum Cmd {
         #[arg(long)]
         smoke: Option<PathBuf>,
         /// Once every step passed, `pr open`; then `queue run` hands the lane
-        /// off ready when the PR's CI is green, and prompts the lane when it is red,
+        /// off ready when the PR's CI is green, and prompts the lane when it is red (but
+        /// reruns known flakes once per commit: `jobs`, `tests` and `failed` in the base profile's
+        /// `[flakes]`),
         /// the base conflicts, a gate refuses or 60 minutes passed (`inbox` has it as `red CI`
         /// while no agent can be told). Green is every check the base requires there and
         /// passed, or, where it requires none, those there 10 minutes after the push. An

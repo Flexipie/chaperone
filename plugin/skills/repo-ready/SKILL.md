@@ -61,7 +61,8 @@ Find each one, judge it, cite the evidence (`file:line`, or the command and its 
   404 from protection, or 404 on both: `missing`; 403 or any other error: `unknown`. A CI job
   that runs on every PR, or that the repo's rules call required, and is not required: `weak`,
   naming the job.
-- **CI: known flakes**: `pipeline-profile --section "Known flakes"` when that tool exists
+- **CI: known flakes**: `[flakes]` in the base branch's `.chaperone/profile.toml` (`jobs`, or `tests` with
+  `failed`), which chaperone reruns once; else `weak` when they are listed elsewhere: `pipeline-profile --section "Known flakes"` when that tool exists
   (exit 4: no profile); else a flakes list in the agent rules or `CONTRIBUTING.md`.
 - **agent rules: present and short**: `AGENTS.md` or `CLAUDE.md` at the root (and nested
   ones). Under 150 lines good; over 300 weak.

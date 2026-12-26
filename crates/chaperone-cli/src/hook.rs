@@ -1,15 +1,16 @@
 //! `chaperone hook <event>`: the plugin's Claude Code hooks, in a session
 //! started with `CHAPERONE_WORK`, for the lane it claimed last, else that
 //! one, on a schema 2 pipeline. Denies `gh pr merge` and `work ready
-//! --yes`, may block a stop, and ends a full-login session's turn
+//! --yes`, may block a stop or a prompt, and ends a full-login session's turn
 //! ([`stopped`]); anything else prints nothing. In a repo's
 //! orchestrator session (`CHAPERONE_ORCHESTRATOR`), see [`orchestrator`].
 
 use std::ffi::OsStr;
+use std::io::Read;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use chaperone_core::checks::{AttentionInput, NOTE_CHARS};
 use chaperone_core::holds::Hold;
@@ -21,7 +22,7 @@ use chaperone_core::usage::{Roots, last_model};
 use chaperone_core::work::{HandoffInput, UpdateInput, WorkItem, api_blocked, is_terminal};
 use serde_json::{Value, json};
 
-use crate::checks::{ask_words, lane_pipeline};
+use crate::checks::{ask_words, daisy_here, lane_pipeline};
 use crate::cli::{ActorArgs, HookEvent};
 use crate::inbox::unbroken;
 use crate::merge::in_agent_session;
@@ -29,6 +30,7 @@ use crate::orchestrate;
 use crate::plans::session_full;
 use crate::tui::ASKS_FOR_WORK;
 use crate::work::observed_head;
+use crate::worktree::outside_review;
 
 /// How long `stop` waits on its usage write after its answer is printed,
 /// inside the hook's timeout.
@@ -41,6 +43,9 @@ const RESUMED: &[&str] = &["server_error", "overloaded"];
 /// The waits, in seconds, before each resume of one streak; their count
 /// is the bound. `CHAPERONE_RESUME_WAIT` overrides both, for tests.
 const RESUME_WAITS: [u64; 2] = [60, 180];
+
+const PROFILE_DEADLINE: Duration = Duration::from_secs(5);
+const VERIFY_BYTES: u64 = 1 << 20;
 
 pub fn run(event: HookEvent, db: &Path) -> ! {
     let mut usage = None;
@@ -248,8 +253,8 @@ fn answer(
                  Branch {}, head {}, PR {}.\n\
                  Ready gates not passing yet: {}.\n\
                  Commands: `chaperone check run plan --work {work} --file <plan>`, \
-                 `chaperone check run smoke --work {work}`, `chaperone verify --work {work}`, \
-                 `chaperone pr open --work {work}`. The owner merges.",
+                 `chaperone check run smoke --work {work}`, `chaperone verify --work {work} \
+                 --hand-off` (it opens the PR and hands off ready). The owner merges.",
                 item.status,
                 item.pipeline_id.as_deref().unwrap_or("none"),
                 item.branch.as_deref().unwrap_or("none"),
@@ -442,6 +447,13 @@ fn answer(
             {
                 let _ = ledger.answers_read(&actor, work, Some(id));
             }
+            if verify_waits(prompt, work) == Some(true)
+                && ledger.ci_wait(&item).ok()?.is_some()
+                && !starts_review(&item)
+            {
+                let reason = "verify passed: the harness waits for the PR's CI and hands off";
+                return Some(json!({"decision": "block", "reason": reason}));
+            }
             if slash_command(prompt) || TOOL_PROMPTS.iter().any(|t| prompt.starts_with(t)) {
                 return None;
             }
@@ -465,6 +477,28 @@ fn answer(
             None
         }
     }
+}
+
+/// Such an end needs no turn, unless the lane starts its outside review in it (#646).
+fn verify_waits(prompt: &str, work: i64) -> Option<bool> {
+    let ended = prompt.strip_prefix("<task-notification>")?;
+    let (_, file) = ended.split_once("<output-file>")?;
+    let (file, _) = file.split_once("</output-file>")?;
+    let mut text = String::new();
+    let file = std::fs::File::open(file).ok()?;
+    file.take(VERIFY_BYTES).read_to_string(&mut text).ok()?;
+    // The wait for a slot is printed before it, and Claude Code adds its exit after it.
+    let mut out = serde_json::Deserializer::from_str(&text[text.find("{\n")?..]).into_iter();
+    let out: Value = out.next()?.ok()?;
+    let data = &out["data"];
+    Some(data["work_id"] == work && data["hand_off"]["did"] == "waits for CI")
+}
+
+/// A profile that cannot be read counts as one that asks for the review: the turn is not blocked.
+fn starts_review(item: &WorkItem) -> bool {
+    let wt = Path::new(item.worktree_path.as_deref().unwrap_or_default());
+    let deadline = Instant::now() + PROFILE_DEADLINE;
+    daisy_here() && outside_review(Path::new("git"), wt, deadline).unwrap_or(true)
 }
 
 fn needs_someone(item: &WorkItem, handoff: &HandoffInput) -> bool {
