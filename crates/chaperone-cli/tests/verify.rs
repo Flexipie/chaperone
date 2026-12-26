@@ -4116,7 +4116,6 @@ fn one_verify_takes_the_lanes_smoke_script_to_the_result() {
     assert_eq!(lane.handoff().0, 0);
 }
 
-/// A lane refused for want of a smoke is told of the skip only where its pipeline takes one.
 #[test]
 fn a_missing_smoke_names_the_skip_where_there_is_one() {
     for (pipeline, skips) in [("lean4", true), ("lean2", false)] {
