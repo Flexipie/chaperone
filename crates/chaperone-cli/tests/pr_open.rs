@@ -1,9 +1,3 @@
-//! `pr open` through the binary on a v21 lane whose `origin` is a local
-//! bare repo, with a fake `gh` first on `PATH` that logs its argv and keeps
-//! the body it was given. Its `pr create` opens #7 and then fails, as a run
-//! that opened a PR and never recorded it; `pr list` lists #7 once opened.
-//! `api graphql` answers with the bare origin's branches, as the forge.
-
 mod common;
 
 use std::path::PathBuf;
@@ -84,13 +78,8 @@ impl Lane {
     }
 }
 
-/// Lane 1 on v20 on branch `feat`, one commit (one code line) past `main`
-/// on `origin`; the base profile's test fails when a file `FAIL` exists.
-/// Its plan check is waived by the owner; `create` adds to `work create`,
-/// `pr` to the base profile. The fake's `gh api user` is `me`, and its
-/// `gh pr view` title the file `title`.
 fn lane(create: &[&str], pr: &str) -> Lane {
-    lane_on("v21", create, pr)
+    lane_on("lean2", create, pr)
 }
 
 /// [`lane`] on `pipeline`.
@@ -161,10 +150,6 @@ fn lane_on(pipeline: &str, create: &[&str], pr: &str) -> Lane {
     assert_eq!(lane.run("lane", &create).0, 0);
     assert_eq!(lane.run("lane", &claim).0, 0);
     common::restamp(&lane.db, 1, pipeline);
-    if !["lean2", "lean4", "lean6"].contains(&pipeline) {
-        let waive = ["check", "waive", "plan", "--work", "1", "--reason", "r"];
-        assert_eq!(lane.run("owner", &waive).0, 0);
-    }
     lane
 }
 
@@ -201,7 +186,7 @@ fn pr_open_creates_the_pr_from_ledger_facts() {
     );
     let body = "t\n\n- Risk: medium (\"lib.rs\" is not in [risk] low)\n\
          - How to revert: `git revert <the commit this PR merges as>`\n- Size: 1 code lines added, 0 removed, and 0 test lines in 1 files\n- Tests: left to CI\n\
-         - Plan check: skipped (waived)\n- Smoke: none\n- Tokens: none recorded\n\nMade by `chaperone pr open` from the ledger.\n";
+         - Plan check: none\n- Smoke: none\n- Tokens: none recorded\n\nMade by `chaperone pr open` from the ledger.\n";
     assert_eq!(lane.patch(), json!({ "body": body }));
     assert_eq!(lane.opened(), std::slice::from_ref(&head));
 
@@ -242,6 +227,27 @@ fn pr_open_names_the_extra_reviewers_that_did_not_answer() {
     assert!(!body.contains("the tool's words"), "{body}");
     let body = review(json!([{"reviewer": "agy", "ran": true}]));
     assert!(!body.contains("Extra reviewers"), "{body}");
+}
+
+#[test]
+fn pr_open_names_the_unreliable_tests() {
+    let lane = lane(&[], "");
+    let ran = |names: Value| {
+        let p = json!({"check": "tests", "producer": {"kind": "harness"}, "outcome": "ran",
+            "head_sha": "a".repeat(40), "result": "pass", "unreliable": names});
+        let conn = rusqlite::Connection::open(&lane.db).unwrap();
+        let sql = "INSERT INTO events (lane_id, kind, payload_json, at) VALUES
+            (1, 'check.finished', ?1, '2026-12-26T00:00:00.000Z')";
+        conn.execute(sql, [p.to_string()]).unwrap();
+        lane.run("lane", &["pr", "open", "--work", "1"]);
+        lane.file("body.md")
+    };
+    let body = ran(json!([]));
+    assert!(!body.contains("Unreliable"), "{body}");
+    let body = ran(json!(["it::flaky", "slow"]));
+    let line = "\n- Tests: left to CI\n- Unreliable tests (failed, then passed when run once more by \
+                themselves): `it::flaky` on aaaaaaa; `slow` on aaaaaaa\n";
+    assert!(body.contains(line), "{body}");
 }
 
 /// `lane` with `feat` rebuilt on a branch `lower`, pushed when `push`.
@@ -375,19 +381,19 @@ fn pr_open_refuses_what_cannot_pass() {
         "{err}"
     );
     let no_lines = ["check", "waive", "size", "--work", "1", "--reason", "r"];
-    let plan_lines = [
-        "check", "waive", "plan", "--work", "1", "--lines", "5", "--reason", "r",
+    let review_lines = [
+        "check", "waive", "review", "--work", "1", "--lines", "5", "--reason", "r",
     ];
     let two_lines = [&waive[..8], &["a\nb"]].concat();
     let no_rounds = ["check", "waive", "rounds", "--work", "1", "--reason", "r"];
-    let plan_rounds = [
-        "check", "waive", "plan", "--work", "1", "--rounds", "2", "--reason", "r",
+    let review_rounds = [
+        "check", "waive", "review", "--work", "1", "--rounds", "2", "--reason", "r",
     ];
     for (args, says) in [
         (&no_lines[..], "from anyone else, lines"),
-        (&plan_lines[..], "--lines goes with size only"),
+        (&review_lines[..], "--lines goes with size only"),
         (&no_rounds[..], "check waive rounds needs --rounds"),
-        (&plan_rounds[..], "--rounds goes with rounds only"),
+        (&review_rounds[..], "--rounds goes with rounds only"),
         (&two_lines[..], "one non-blank line"),
     ] {
         let message = lane.run("owner", args).1["message"].to_string();
@@ -427,13 +433,9 @@ fn pr_open_lists_the_test_changes() {
     assert!(body.contains(line), "{err} {body}");
 }
 
-/// On v21 the size counts added code lines and is the review's question,
-/// never a refusal: a cleanup removing 400 lines opens its PR, and so does a
-/// diff past the cap with an asset, which its Size line counts; a binary no
-/// `[assets]` glob names still refuses.
 #[test]
-fn pr_open_on_v21_counts_added_lines_and_refuses_no_size() {
-    let lane = lane_on("v21", &[], "");
+fn pr_open_counts_added_lines_and_refuses_no_size() {
+    let lane = lane_on("lean2", &[], "");
     let old = "x\n".repeat(400);
     git(
         &lane.wt,
@@ -537,15 +539,9 @@ fn pr_open_on_v21_counts_added_lines_and_refuses_no_size() {
     );
 }
 
-/// Two complete harness reviews of lane 1: the first on an older commit
-/// raises a blocking risk, a nit and an improvement, the second on `head` that improvement
-/// and the question an unproven risk is written as, a risk, and a nit the
-/// owner waives. The body lists every round's open findings that do not
-/// block, a key raised in both rounds once, each with the lane's outcome:
-/// the first round's nit too, though the second does not raise it (#326).
 #[test]
 fn pr_open_lists_the_findings_that_do_not_block() {
-    let lane = lane_on("v21", &[], "");
+    let lane = lane_on("lean2", &[], "");
     let head = git(&lane.wt, &["rev-parse", "HEAD"], &[]);
     let ledger = Ledger::open(&lane.db).unwrap();
     let harness = json!({"kind": "harness", "bin": "chaperone", "version": "0"});
@@ -616,39 +612,28 @@ fn pr_open_lists_the_findings_that_do_not_block() {
         .chain(waive)
         .collect();
     assert_eq!(lane.run("owner", &waive).0, 0);
-    let dispute = [
-        "finding",
-        "dispute",
-        &covering,
-        "r2",
-        "--reason",
-        "lib.rs:1 says so",
-    ];
-    assert_eq!(lane.run("lane", &dispute).0, 0);
-    let p = json!({"check_event_id": covering.parse::<i64>().unwrap(), "finding_key": "r2",
-                   "status": "refuted", "reason": "lib.rs:1 does say so", "producer": harness});
-    let m = Mutation::Event {
-        kind: EventKind::FindingUpdated,
-        lane_id: Some(1),
-        spec_id: None,
-        payload: serde_json::from_value(p).unwrap(),
-    };
+    let waive: Vec<_> = waive
+        .iter()
+        .map(|a| if *a == "w" { "r2" } else { a })
+        .collect();
+    assert_eq!(lane.run("owner", &waive).0, 0);
     let at = "2026-11-27T00:00:01.000Z";
-    ledger.apply(&actor, None, at, m).unwrap();
-    // A verifier confirms `i` with no reason and `n` with one; the lane labels neither.
+    let owner = Actor {
+        agent: Some("owner".into()),
+        session: Some("owner".into()),
+    };
     for (event, key, why) in [(&covering, "i", None), (&first, "n", Some("real"))] {
         let p = json!({"check_event_id": event.parse::<i64>().unwrap(), "finding_key": key,
-                       "status": "verified", "reason": why, "producer": harness});
+                       "status": "verified", "reason": why});
         let m = Mutation::Event {
             kind: EventKind::FindingUpdated,
             lane_id: Some(1),
             spec_id: None,
             payload: serde_json::from_value(p).unwrap(),
         };
-        ledger.apply(&actor, None, at, m).unwrap();
+        let applied = ledger.apply(&owner, None, at, m).unwrap();
+        assert!(matches!(applied, Applied::Committed(_)), "{applied:?}");
     }
-    // The lane defers the first round's risk it cannot fix here, and waives
-    // its plan check on a head whose harness diff changes code.
     let defer = [
         "finding",
         "waive",
@@ -661,37 +646,7 @@ fn pr_open_lists_the_findings_that_do_not_block() {
         "--reason",
         "outside this slice",
     ];
-    assert_eq!(lane.run("lane", &defer).0, 0);
-    let p = json!({"check": "diff", "outcome": "ran", "head_sha": head, "changes_code": true,
-                   "producer": harness});
-    let m = Mutation::Event {
-        kind: EventKind::CheckFinished,
-        lane_id: Some(1),
-        spec_id: None,
-        payload: serde_json::from_value(p).unwrap(),
-    };
-    ledger.apply(&actor, None, at, m).unwrap();
-    let plan = [
-        "check",
-        "waive",
-        "plan",
-        "--work",
-        "1",
-        "--reason",
-        "coded first",
-    ];
-    assert_eq!(lane.run("lane", &plan).0, 0);
-    // The harness's extra review round (#341).
-    let p = json!({"check": "rounds_waiver", "outcome": "ran", "head_sha": head, "rounds": 4,
-                   "note": "round 3 settled every blocking finding of round 2",
-                   "producer": harness});
-    let m = Mutation::Event {
-        kind: EventKind::CheckFinished,
-        lane_id: Some(1),
-        spec_id: None,
-        payload: serde_json::from_value(p).unwrap(),
-    };
-    ledger.apply(&actor, None, at, m).unwrap();
+    assert_eq!(lane.run("fresh", &defer).0, 0);
     let label = [
         "finding",
         "label",
@@ -735,31 +690,12 @@ fn pr_open_lists_the_findings_that_do_not_block() {
          - question: q: did not matter: only a wording choice\n\
          - nit: f: fixed in {}: renamed it\n\nResolved without the owner:\n\
          - risk: r: deferred, still open: #999: outside this slice \
-         (`chaperone finding overturn {first} r --reason <why>` reopens it)\n\
-         - risk: r2: dispute upheld by the verifier: lib.rs:1 does say so \
-         (`chaperone finding overturn {covering} r2 --reason <why>` reopens it)\n\
-         - plan check waived by the lane: coded first \
-         (`chaperone check overturn plan --work 1 --reason <why>` reopens it)\n\
-         - extra review round by the harness: round 3 settled every blocking finding of \
-         round 2 (`chaperone check waive rounds --work 1 --rounds <n>` sets the limit)\n\nMade by",
+         (`chaperone finding overturn {first} r --reason <why>` reopens it)\n\nMade by",
         &head[..7]
     );
     let open = open.as_str();
     let body = lane.file("body.md");
     assert!(body.contains(open), "{body}");
-    // The owner overturns the plan waiver: the body no longer lists it.
-    let overturn = [
-        "check", "overturn", "plan", "--work", "1", "--reason", "plan it",
-    ];
-    assert_eq!(lane.run("owner", &overturn).0, 0);
-    // The fake's second `pr create` opens the PR.
-    assert_eq!(lane.run("lane", &["pr", "open", "--work", "1"]).0, 0);
-    let body = lane.file("body.md");
-    assert!(
-        body.contains("- Plan check: skipped (overturned)\n"),
-        "{body}"
-    );
-    assert!(!body.contains("plan check waived by the lane"), "{body}");
 }
 
 /// Daisy's PR review in the body (#349): none of it before one is recorded,
@@ -767,7 +703,7 @@ fn pr_open_lists_the_findings_that_do_not_block() {
 /// and after a record of none, why.
 #[test]
 fn pr_open_shows_the_daisy_review() {
-    let lane = lane_on("v21", &[], "");
+    let lane = lane_on("lean2", &[], "");
     let head = git(&lane.wt, &["rev-parse", "HEAD"], &[]);
     let open = ["pr", "open", "--work", "1"];
     lane.run("lane", &open);
@@ -860,7 +796,7 @@ fn pr_open_closes_a_github_lanes_issue() {
 /// hand"; one the recheck left open is not.
 #[test]
 fn pr_open_lists_the_cases_to_check_by_hand() {
-    let lane = lane_on("v21", &[], "");
+    let lane = lane_on("lean2", &[], "");
     let head = git(&lane.wt, &["rev-parse", "HEAD"], &[]);
     let cases = json!([{"id": "e", "how": "test", "shown": "test"},
         {"id": "s", "how": "hand", "why": "a screen", "shown": "hand"},
@@ -882,7 +818,6 @@ fn pr_open_lists_the_cases_to_check_by_hand() {
     ledger
         .apply(&actor, None, "2026-11-27T00:00:00.000Z", m)
         .unwrap();
-    // A lean1 verdict copied past its one review says which commit it read.
     let why = "Reviewed at abc, which said no; commits after it are not rechecked. w";
     let p = json!({"check": "merge_verdict", "outcome": "ran", "head_sha": head,
         "decision": "yes", "after_review": true, "why": why,
@@ -1107,38 +1042,6 @@ fn pr_open_shows_the_words_the_lane_stored() {
     );
     let body = lane.file("body.md");
     assert!(body.contains(&at), "{body}");
-}
-
-/// On lean1 a plan finding left unanswered does not refuse `pr open`; the
-/// body lists it (#377).
-#[test]
-fn pr_open_lists_the_plan_findings_left_unanswered() {
-    let lane = lane_on("lean1", &[], "");
-    let ledger = Ledger::open(&lane.db).unwrap();
-    let harness = json!({"kind": "harness", "bin": "chaperone", "version": "0"});
-    let found = json!([{"finding_key": "r", "severity": "risk", "title": "r", "body": "b",
-                        "path": "lib.rs", "line": 1}]);
-    let p = json!({"check": "plan_check", "outcome": "ran", "head_sha": "abc1234",
-                   "producer": harness, "findings": found});
-    let m = Mutation::Event {
-        kind: EventKind::CheckFinished,
-        lane_id: Some(1),
-        spec_id: None,
-        payload: serde_json::from_value(p).unwrap(),
-    };
-    let actor = Actor {
-        agent: Some("h".into()),
-        session: Some("h".into()),
-    };
-    ledger
-        .apply(&actor, None, "2026-12-01T00:00:00.000Z", m)
-        .unwrap();
-    let open = ["pr", "open", "--work", "1"];
-    lane.run("lane", &open);
-    assert_eq!(lane.run("lane", &open).0, 0);
-    let body = lane.file("body.md");
-    let listed = "\nPlan check findings left unanswered:\n- risk: r `lib.rs:1`: no outcome given\n";
-    assert!(body.contains(listed), "{body}");
 }
 
 #[test]

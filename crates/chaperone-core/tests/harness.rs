@@ -1,4 +1,4 @@
-//! A harness pipeline (v21 on) on a lane: the claim that opts into it, the
+//! A harness pipeline on a lane: the claim that opts into it, the
 //! write rule that keeps a harness check the harness's on a lane stamped
 //! with it, and its gates both ways, on harness events written through the
 //! core functions `check run` calls.
@@ -6,13 +6,12 @@
 mod gated;
 
 use chaperone_core::checks::{Attached, CheckInput, RECHECK_WAIVER, ROUNDS_WAIVER, SIZE_WAIVER};
-use chaperone_core::ledger::{Actor, Applied};
+use chaperone_core::ledger::{Actor, Applied, EventKind, Mutation};
 use chaperone_core::pipeline::{self, Fact};
 use chaperone_core::review;
-use chaperone_core::verdict::{self, Harness};
 use chaperone_core::work::ClaimInput;
 use gated::*;
-use serde_json::{Value, json};
+use serde_json::json;
 
 #[test]
 fn a_first_claim_stamps_the_default_or_another_claimable_pipeline_only() {
@@ -23,20 +22,20 @@ fn a_first_claim_stamps_the_default_or_another_claimable_pipeline_only() {
     let stamp = (item.pipeline_id.as_deref(), item.pipeline_hash.as_deref());
     assert_eq!(stamp, (Some("lean6"), Some(lean6.hash.as_str())));
     assert_eq!(item.route.as_deref(), Some("code_pr"));
-    // An older one and an unknown one are refused; naming v21 stamps it.
-    for (id, older) in [(2, "v20"), (3, "v19"), (4, "v17"), (5, "v18")] {
+    // One that left this binary is refused; naming lean2 stamps it.
+    for (id, older) in [(2, "v20"), (3, "v19"), (4, "v21"), (5, "lean1")] {
         refused(
             lane(&ledger, id, Some(older)),
-            r#"one of ["v21", "lean1", "lean2", "lean3", "lean4", "lean5", "lean6"] (default lean6)"#,
+            r#"one of ["lean2", "lean3", "lean4", "lean5", "lean6"] (default lean6)"#,
         );
     }
-    lane(&ledger, 6, Some("v21")).unwrap();
+    lane(&ledger, 6, Some("lean2")).unwrap();
     let item = ledger.work_get(6, &ledger.now().unwrap()).unwrap().unwrap();
-    assert_eq!(item.pipeline_id.as_deref(), Some("v21"));
+    assert_eq!(item.pipeline_id.as_deref(), Some("lean2"));
     // The stamp is the first claim's: a renewal or a later claim may not name one.
     let me = pair("lane", "s1");
     let again = ClaimInput {
-        pipeline: Some("v21".into()),
+        pipeline: Some("lean2".into()),
         ..ClaimInput::default()
     };
     refused(
@@ -46,19 +45,19 @@ fn a_first_claim_stamps_the_default_or_another_claimable_pipeline_only() {
     ledger.work_release(&me, 6, None, false).unwrap().unwrap();
     refused(
         ledger.work_claim(&me, 6, &again, None, false).unwrap(),
-        "is stamped v21",
+        "is stamped lean2",
     );
 }
 
-/// On a v21 lane only the harness writes `diff`, `tests`, `review`,
-/// `merge_verdict` and `plan_check`; the owner's waiver and the lane's smoke
-/// claim stay writable.
+/// On a stamped lane only the harness writes `diff`, `tests`, `review`,
+/// `merge_verdict` and `plan_check`, a waived one too; the lane's smoke
+/// claim stays writable.
 #[test]
-fn harness_checks_are_the_harness_s_on_a_v21_lane() {
+fn harness_checks_are_the_harness_s_on_a_stamped_lane() {
     let (dir, ledger) = open();
     let db = dir.path().join("ledger.db");
     lane(&ledger, 1, None).unwrap();
-    restamp(&db, 1, "v21");
+    restamp(&db, 1, "lean2");
     let fresh = pair("fresh", "s2");
     let record = |work: i64, check: &str, outcome: &str, reason: Option<&str>| {
         let input = CheckInput {
@@ -81,10 +80,19 @@ fn harness_checks_are_the_harness_s_on_a_v21_lane() {
     refused(record(1, "smoke", "ran", None), "runs its command");
     record(1, "smoke", "skipped", Some("nothing_runs")).unwrap();
     record(1, "quality_gate", "skipped", Some("no_code")).unwrap();
-    ledger
-        .plan_waive(&fresh, 1, HEAD, "coded first", 2)
-        .unwrap()
-        .unwrap();
+    let waived = json!({"check": "plan_check", "outcome": "skipped", "head_sha": HEAD,
+        "reason": "waived"});
+    let waived = Mutation::Event {
+        kind: EventKind::CheckFinished,
+        lane_id: Some(1),
+        spec_id: None,
+        payload: serde_json::from_value(waived).unwrap(),
+    };
+    let at = ledger.now().unwrap();
+    let Applied::Refused(why) = ledger.apply(&fresh, None, &at, waived).unwrap() else {
+        panic!("a session's plan waiver is refused");
+    };
+    assert!(why.to_string().contains(says), "{why}");
     for check in ["diff", "tests", "review"] {
         refused(raw(&ledger, 1, check, "session", json!({})), says);
         let harness = raw(&ledger, 1, check, "harness", json!({}));
@@ -95,7 +103,7 @@ fn harness_checks_are_the_harness_s_on_a_v21_lane() {
     refused(claim, says);
 }
 
-/// On a v21 lane the lane's own session records its smoke, which is only
+/// On a stamped lane the lane's own session records its smoke, which is only
 /// a claim: claimed, never passed. A lane on a retired pipeline (v19, no
 /// longer embedded) still refuses that session.
 #[test]
@@ -104,7 +112,7 @@ fn the_lane_records_its_own_smoke_claim_on_a_harness_lane_only() {
     let db = dir.path().join("ledger.db");
     lane(&ledger, 1, None).unwrap();
     lane(&ledger, 2, None).unwrap();
-    restamp(&db, 1, "v21");
+    restamp(&db, 1, "lean2");
     rusqlite::Connection::open(&db)
         .unwrap()
         .execute("UPDATE lanes SET pipeline_id = 'v19' WHERE id = 2", [])
@@ -157,12 +165,11 @@ fn ready_on_a_code_lane_needs_each_harness_fact_in_turn() {
     let earlier = lane.run("review", OTHER, json!({"complete": true}));
     assert_eq!(lane.ready(HEAD), complete);
     let review = lane.run("review", HEAD, json!({"complete": true})).event_id;
-    let blocking = denied("no_blocking_findings", &["findings.open_blocking"]);
+    let blocking = denied("fixed_or_spent", &FIXED);
     assert_eq!(lane.ready(HEAD), blocking);
     lane.agrees(6);
-    // Refuted stops blocking; disputed still blocks; waived stops.
+    // Refuted stops blocking, and so does waived.
     lane.rule(&lane.owner, review, "correctness-blocker", "refuted");
-    lane.rule(&lane.lane, review, "correctness-risk", "disputed");
     assert_eq!(lane.ready(HEAD), blocking);
     lane.agrees(6);
     lane.rule(&lane.owner, review, "correctness-risk", "waived");
@@ -177,8 +184,6 @@ fn ready_on_a_code_lane_needs_each_harness_fact_in_turn() {
     );
     lane.rule(&lane.owner, earlier.event_id, "correctness-risk", "waived");
     lane.agrees(6);
-    assert_eq!(lane.ready(HEAD), denied("plan_or_no_code", &PLAN));
-    lane.run("plan_check", OTHER, json!({}));
     let smoke = denied("smoke_or_no_code", &SMOKE);
     assert_eq!(lane.ready(HEAD), smoke);
     // A harness smoke that failed is not outvoted by the lane's claim.
@@ -186,7 +191,7 @@ fn ready_on_a_code_lane_needs_each_harness_fact_in_turn() {
     lane.claim(HEAD);
     assert_eq!(lane.ready(HEAD), smoke);
     lane.run("smoke", HEAD, json!({"result": "pass"}));
-    let yes = denied("verdict_is_yes", &["verdict.decision"]);
+    let yes = denied("yes_or_spent", &YES);
     assert_eq!(lane.ready(HEAD), yes);
     lane.verdict(OTHER, "no");
     assert_eq!(lane.ready(HEAD), yes);
@@ -198,7 +203,7 @@ fn ready_on_a_code_lane_needs_each_harness_fact_in_turn() {
     assert_eq!(lane.board(), (true, "the lane says ready".into()));
     // Ready is derived: a later NO takes it back, with no write.
     lane.verdict(THIRD, "no");
-    let lost = "the lane said ready, but verdict_is_yes no longer holds";
+    let lost = "the lane said ready, but yes_or_spent no longer holds";
     assert_eq!(lane.board(), (false, lost.into()));
 }
 
@@ -237,10 +242,7 @@ fn only_the_owner_raises_the_size_cap() {
     waive(&v.owner, Some(500)).unwrap().unwrap();
     assert!(waived(OTHER));
     // The owner's overturn lifts it again, and the lane may not record anew.
-    let overturn = |who: &Actor| {
-        v.ledger
-            .check_overturn(who, 1, OTHER, "size_waiver", "split")
-    };
+    let overturn = |who: &Actor| v.ledger.size_overturn(who, 1, OTHER, "split");
     refused(overturn(&v.lane).unwrap(), "has held lane 1");
     overturn(&v.owner).unwrap().unwrap();
     assert!(!waived(OTHER));
@@ -289,77 +291,49 @@ fn a_recheck_grant_needs_its_reason() {
     assert_eq!(grant.unwrap().unwrap().payload.rest["note"], "one line");
 }
 
-/// An amend with the same tree: the review and the verdict carried to it
-/// pass, the review's findings read as the original's; the owner's waiver
-/// stands for the plan check, and the lane's claim with evidence for the
-/// smoke when the harness ran none.
+/// An amend with the same tree: the review carried to it passes, its
+/// findings read as the original's, and the lane's claim with evidence
+/// stands for the smoke when the harness ran none.
 #[test]
-fn a_carried_review_and_verdict_pass_on_the_amend() {
+fn a_carried_review_passes_on_the_amend() {
     let lane = Gated::new("code");
     let review = lane.run("review", HEAD, json!({"complete": true})).event_id;
     lane.rule(&lane.owner, review, "correctness-blocker", "refuted");
     lane.diff(AMEND, 10, true);
     // Carried as `check run review` carries a complete review of the tree.
-    let v21 = pipeline::by_id("v21").unwrap();
-    let plan = review::plan(v21).unwrap();
+    let plan = review::plan(pipeline::by_id("lean2").unwrap()).unwrap();
     let carried = review::replay(&lane.ledger, &lane.owner, &mut lane.amend(), &plan);
     let carried = carried.unwrap().unwrap().unwrap();
     assert_eq!(carried.payload.rest["carried_from"], json!(review));
-    let blocking = denied("no_blocking_findings", &["findings.open_blocking"]);
+    let blocking = denied("fixed_or_spent", &FIXED);
     assert_eq!(lane.ready(AMEND), blocking);
     lane.rule(&lane.owner, review, "correctness-risk", "verified");
     assert_eq!(lane.ready(AMEND), blocking);
     lane.rule(&lane.owner, review, "correctness-risk", "waived");
-    assert_eq!(lane.ready(AMEND), denied("plan_or_no_code", &PLAN));
-    let waive = lane
-        .ledger
-        .plan_waive(&lane.owner, 1, HEAD, "coded first", 2);
-    waive.unwrap().unwrap();
     assert_eq!(lane.ready(AMEND), denied("smoke_or_no_code", &SMOKE));
     lane.claim(AMEND);
-    assert_eq!(
-        lane.ready(AMEND),
-        denied("verdict_is_yes", &["verdict.decision"])
-    );
-    // The verdict on HEAD's tree, carried to the amend as `check run
-    // verdict` carries it.
-    lane.verdict(HEAD, "yes");
-    let facts = Harness {
-        shown: Value::Null,
-        sha256: "f".into(),
-        read: Value::Null,
-    };
-    let limits = (v21.hash.as_str(), 2);
-    let input = &mut lane.amend();
-    let carried = verdict::replay(&lane.ledger, &lane.owner, input, limits, &facts);
-    let carried = carried.unwrap().unwrap().unwrap();
-    assert!(!carried.replayed);
-    assert!(carried.payload.rest.contains_key("carried_from"));
+    assert_eq!(lane.ready(AMEND), denied("yes_or_spent", &YES));
+    lane.verdict(AMEND, "yes");
     lane.ready(AMEND).unwrap();
 }
 
-/// A lane whose harness diff changes no code needs no plan check and no
-/// smoke for ready, and no verdict for done; its declared kind does not
-/// decide that, the diff does, and without one done needs both.
+/// A lane whose harness diff changes no code needs no smoke for ready, and
+/// no verdict for done; its declared kind does not decide that, the diff
+/// does, and without one done needs the verdict.
 #[test]
-fn a_lane_that_changes_no_code_skips_the_plan_and_the_smoke() {
+fn a_lane_that_changes_no_code_skips_the_smoke() {
     let lane = Gated::new("code");
     lane.diff(HEAD, 0, false);
     let review = lane.run("review", HEAD, json!({"complete": true})).event_id;
     for key in ["correctness-blocker", "correctness-risk"] {
         lane.rule(&lane.owner, review, key, "refuted");
     }
-    assert_eq!(
-        lane.ready(HEAD),
-        denied("verdict_is_yes", &["verdict.decision"])
-    );
+    assert_eq!(lane.ready(HEAD), denied("yes_or_spent", &YES));
     lane.handoff(HEAD, "done").unwrap();
 
     // Declared docs, with no harness diff and then one that changes code:
     // the full row applies.
     let docs = Gated::new("docs");
-    assert_eq!(docs.handoff(HEAD, "done"), denied("plan_or_no_code", &PLAN));
-    docs.run("plan_check", OTHER, json!({}));
     assert_eq!(docs.handoff(HEAD, "done"), denied("done_verdict", &DONE));
     docs.diff(HEAD, 5, true);
     assert_eq!(docs.handoff(HEAD, "done"), denied("done_verdict", &DONE));
@@ -367,42 +341,30 @@ fn a_lane_that_changes_no_code_skips_the_plan_and_the_smoke() {
     docs.handoff(HEAD, "done").unwrap();
 }
 
-/// A plan check and a verdict a session wrote before the v21 claim, when
-/// no rule refused them, satisfy no gate; the owner's waiver still does.
+/// A verdict a session wrote before the claim, when no rule refused it,
+/// satisfies no gate.
 #[test]
-fn a_session_plan_check_or_verdict_is_no_harness_fact() {
+fn a_session_verdict_is_no_harness_fact() {
     let lane = Gated::unclaimed("code");
+    let input = CheckInput {
+        work: 1,
+        check: "merge_verdict".into(),
+        head: HEAD.into(),
+        outcome: "ran".into(),
+        decision: Some("yes".into()),
+        ..CheckInput::default()
+    };
     let fresh = pair("fresh", "s2");
-    for (check, decision, findings) in [
-        ("plan_check", None, Some(0)),
-        ("merge_verdict", Some("yes"), None),
-    ] {
-        let input = CheckInput {
-            work: 1,
-            check: check.into(),
-            head: HEAD.into(),
-            outcome: "ran".into(),
-            decision: decision.map(String::from),
-            findings,
-            ..CheckInput::default()
-        };
-        lane.ledger.check_record(&fresh, &input).unwrap().unwrap();
-    }
+    lane.ledger.check_record(&fresh, &input).unwrap().unwrap();
     let claimed = (lane.ledger).work_claim(&lane.lane, 1, &ClaimInput::default(), None, false);
     claimed.unwrap().unwrap();
-    restamp(&lane.db(), 1, "v21");
+    restamp(&lane.db(), 1, "lean2");
     lane.diff(HEAD, 10, true);
     let review = lane.run("review", HEAD, json!({"complete": true})).event_id;
     for key in ["correctness-blocker", "correctness-risk"] {
         lane.rule(&lane.owner, review, key, "refuted");
     }
-    assert_eq!(lane.ready(HEAD), denied("plan_or_no_code", &PLAN));
-    let waive = lane
-        .ledger
-        .plan_waive(&lane.owner, 1, HEAD, "coded first", 2);
-    waive.unwrap().unwrap();
     lane.claim(HEAD);
-    let yes = denied("verdict_is_yes", &["verdict.decision"]);
-    assert_eq!(lane.ready(HEAD), yes);
+    assert_eq!(lane.ready(HEAD), denied("yes_or_spent", &YES));
     assert_eq!(lane.handoff(HEAD, "done"), denied("done_verdict", &DONE));
 }

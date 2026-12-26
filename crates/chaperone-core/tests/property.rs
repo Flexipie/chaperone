@@ -109,7 +109,7 @@ enum Op {
         lane: u8,
         who: u8,
     },
-    /// Every harness fact v21's ready and done gates read, on one commit.
+    /// Every harness fact a pipeline's ready and done gates read, on one commit.
     Stamp {
         lane: u8,
         who: u8,

@@ -1,5 +1,5 @@
-# lean2 (2026-12-02, part of #367) is the default; lean1 and v21 stay selectable with
-# `work claim --pipeline <id>`. It is lean1 (lean1.toml says why each of its rules is there),
+# lean2 (2026-12-02, part of #367) was the default until lean3 (#405) and stays selectable with
+# `work claim --pipeline <id>`. It is lean1 (gone since #647),
 # changed by what 224 lanes showed on 2026-12-02. A new id, not lean1 edited in place: `stats`
 # groups lanes by pipeline id, never by the stamped hash, so an in-place edit would mix the
 # two in every number. What differs:
@@ -26,15 +26,14 @@
 #   outside reviewer kept catching after it passed (`docs/research/r389-review-replay.md`).
 # - The outside PR reviewer, where the base profile turns it on (#390), is waited for and handled
 #   in the lane's own fix rounds: ready waits while a finding of its newest recorded review has
-#   no outcome (`pr_review_labelled`, v21's gate), which the lane gives with `finding label`.
+#   no outcome (`pr_review_labelled`), which the lane gives with `finding label`.
 #   No review, or only a record of why there is none, holds nothing. Its findings came back as
 #   orchestrator send-backs, 0.67 per lane on the first 24 lean2 lanes against 0.03 before.
 # Kept from lean1: one review session that decides, the smoke before it, size as a review
 # question, `test` and `comment` findings never blocking, the `owner:` one-way doors (a
 # finding the recheck rules fixed is listed for the owner to confirm).
 #
-# lean2 is the default a claim stamps. It is edited in place, as lean1 is: the stamped hash
-# records what a lane ran.
+# Edited in place: the stamped hash records what a lane ran.
 
 schema = 2
 id = "lean2"

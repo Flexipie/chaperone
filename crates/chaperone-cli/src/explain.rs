@@ -7,7 +7,7 @@ use chaperone_core::checks::{Recorded, RunInput};
 use chaperone_core::explain::{self, Given};
 use chaperone_core::git;
 use chaperone_core::ledger::{self, Actor, Evidence, Ledger};
-use chaperone_core::review::{self, Agents};
+use chaperone_core::review;
 use chaperone_core::work::{MergePage, WorkItem};
 
 use serde_json::json;
@@ -90,10 +90,9 @@ fn ask(
         diff: &checks::diff(wt, &base, &head)?,
         skipped: &checks::skipped(&files, checks::notes(wt)?.as_ref()),
     };
-    let started = checks::agents(Some((ledger, db)), [&planned])?;
-    let agents = Agents::of(&started);
+    let claude = checks::claude(Some((ledger, db)), [&planned])?;
     let input = input.clone();
     Ok(explain::record(
-        ledger, actor, input, &planned, &agents, &given, store,
+        ledger, actor, input, &planned, &claude, &given, store,
     )??)
 }

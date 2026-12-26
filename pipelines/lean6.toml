@@ -1,4 +1,4 @@
-# lean6 (2026-12-23, #483) is the default; lean5, lean4, lean3, lean2, lean1 and v21 stay
+# lean6 (2026-12-23, #483) is the default; lean2 to lean5 stay
 # selectable with `work claim --pipeline <id>`. It is lean5 (lean4.toml says why each of its
 # rules is there) with a tidy step before the review: one session rules on each comment the
 # change adds, one finds the docs, agent rules and doc comments it made false, and the lane gets

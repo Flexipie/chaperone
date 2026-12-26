@@ -64,22 +64,15 @@ pub struct Runner {
     pub effort: Option<String>,
     /// The built-in tools the session may use, sorted, each once.
     pub tools: Vec<String>,
-    /// The tokens a session may use, cache reads not counted; Codex reports
-    /// them only once its turn ends, so a Codex runner has none.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub max_tokens: Option<i64>,
+    /// The tokens a session may use, cache reads not counted.
+    pub max_tokens: i64,
     pub timeout_secs: i64,
-    /// The runner that answers when this one's CLI cannot start or its
-    /// session fails, never when it times out. Hashed only when set.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub fallback: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Cli {
     Claude,
-    Codex,
 }
 
 /// A check the harness runs with a runner and a prompt file this binary
@@ -253,14 +246,6 @@ const PROMPT_FILES: &[(&str, &str)] = &[
         include_str!("../../../../pipelines/prompts/explain.md"),
     ),
     (
-        "plan.v21.md",
-        include_str!("../../../../pipelines/prompts/plan.v21.md"),
-    ),
-    (
-        "recheck_lean.md",
-        include_str!("../../../../pipelines/prompts/recheck_lean.md"),
-    ),
-    (
         "recheck_lean.lean2.md",
         include_str!("../../../../pipelines/prompts/recheck_lean.lean2.md"),
     ),
@@ -269,28 +254,8 @@ const PROMPT_FILES: &[(&str, &str)] = &[
         include_str!("../../../../pipelines/prompts/recheck_lean.lean4.md"),
     ),
     (
-        "review_codex.v21.md",
-        include_str!("../../../../pipelines/prompts/review_codex.v21.md"),
-    ),
-    (
         "review_convex.md",
         include_str!("../../../../pipelines/prompts/review_convex.md"),
-    ),
-    (
-        "review_correctness.md",
-        include_str!("../../../../pipelines/prompts/review_correctness.md"),
-    ),
-    (
-        "review_design_tests.v21.md",
-        include_str!("../../../../pipelines/prompts/review_design_tests.v21.md"),
-    ),
-    (
-        "review_intent.md",
-        include_str!("../../../../pipelines/prompts/review_intent.md"),
-    ),
-    (
-        "review_lean.md",
-        include_str!("../../../../pipelines/prompts/review_lean.md"),
     ),
     (
         "review_lean.lean2.md",
@@ -305,10 +270,6 @@ const PROMPT_FILES: &[(&str, &str)] = &[
         include_str!("../../../../pipelines/prompts/review_lean.lean6.md"),
     ),
     (
-        "review_verifier.v21.md",
-        include_str!("../../../../pipelines/prompts/review_verifier.v21.md"),
-    ),
-    (
         "tidy_comments.md",
         include_str!("../../../../pipelines/prompts/tidy_comments.md"),
     ),
@@ -316,18 +277,12 @@ const PROMPT_FILES: &[(&str, &str)] = &[
         "tidy_docs.md",
         include_str!("../../../../pipelines/prompts/tidy_docs.md"),
     ),
-    (
-        "verdict.v21.md",
-        include_str!("../../../../pipelines/prompts/verdict.v21.md"),
-    ),
 ];
 
 /// The documents this binary can load, oldest first; a lane stamped with
 /// any other id is `pipeline_unknown`.
 static KNOWN: LazyLock<Vec<Pipeline>> = LazyLock::new(|| {
     [
-        include_str!("../../../../pipelines/v21.toml"),
-        include_str!("../../../../pipelines/lean1.toml"),
         include_str!("../../../../pipelines/lean2.toml"),
         include_str!("../../../../pipelines/lean3.toml"),
         include_str!("../../../../pipelines/lean4.toml"),
@@ -343,7 +298,7 @@ static KNOWN: LazyLock<Vec<Pipeline>> = LazyLock::new(|| {
 });
 
 /// Where [`current`] is in [`KNOWN`].
-const DEFAULT: usize = 6;
+const DEFAULT: usize = 4;
 
 /// The pipeline a new claim stamps.
 pub fn current() -> &'static Pipeline {
@@ -361,6 +316,21 @@ pub fn claimable() -> &'static [Pipeline] {
 /// prompts, so the stamped hash is the record of what the lane ran.
 pub fn by_id(id: &str) -> Option<&'static Pipeline> {
     KNOWN.iter().find(|p| p.id == id)
+}
+
+/// The schema 2 pipelines that left this binary: done lanes keep their ids.
+const RETIRED: [&str; 3] = ["v20", "v21", "lean1"];
+
+/// Whether the harness ran the checks of the pipeline `id`, gone from this
+/// binary or not.
+pub fn schema_2(id: &str) -> bool {
+    RETIRED.contains(&id) || by_id(id).is_some_and(|p| p.schema == 2)
+}
+
+/// Whether only the harness may record the checks of a lane stamped `id`:
+/// one this binary has no document for is held to it too.
+pub fn harness_runs(id: &str) -> bool {
+    by_id(id).is_none_or(|p| p.schema == 2)
 }
 
 impl Route {
@@ -392,10 +362,6 @@ mod tests {
 
     use super::*;
 
-    const V21: &str = include_str!("../../../../pipelines/v21.toml");
-    const V21_HASH: &str = "03d39842f4d2e5c243144cdebcb3cbb87a290f9a77f83bb36e966eae1fb4da8a";
-    const LEAN1: &str = include_str!("../../../../pipelines/lean1.toml");
-    const LEAN1_HASH: &str = "19c0c1c1ff31d524153d53fa809cccacef297b962b650131c9d25c88738b40c8";
     const LEAN2: &str = include_str!("../../../../pipelines/lean2.toml");
     const LEAN2_HASH: &str = "a071b1d80ba7723c945b1a37ca91298e107ba5caabc068f380a99a29d251a01f";
     const LEAN3: &str = include_str!("../../../../pipelines/lean3.toml");
@@ -436,78 +402,41 @@ requires = ["a"]
         Pipeline::load(&src).unwrap_err()
     }
 
-    /// v21 names every check the harness asks for by name, and the limits
-    /// that cap its runs.
+    /// Every check's text is its prompt file's, and every prompt file is a check's.
     #[test]
-    fn v21_loads_with_pinned_hash() {
-        let p = Pipeline::load_with_prompts(V21, PROMPT_FILES).unwrap();
-        assert_eq!((p.id.as_str(), p.hash.as_str()), ("v21", V21_HASH));
-        let review = crate::review::plan(&p).unwrap();
-        assert_eq!(review.attempts, 2);
-        crate::verdict::plan(&p).unwrap();
-        crate::plan::plan(&p).unwrap();
-        for limit in ["verdict_attempts", "plan_attempts"] {
-            assert!(p.limits[limit] >= 1, "{limit}");
-        }
-        assert_eq!(p.limits["code_lines"], 400);
-        assert_eq!(p.limits["codex_min_code_lines"], 200);
-        for (name, check) in &p.checks {
+    fn every_prompt_file_is_a_checks() {
+        let checks = || KNOWN.iter().flat_map(|p| &p.checks);
+        for (name, check) in checks() {
             let file = PROMPT_FILES.iter().find(|(f, _)| *f == check.prompt);
             assert_eq!(check.text, file.unwrap().1, "{name}");
         }
-        // Only the gated handoff runs, so there is no other row.
-        assert!(p.transitions.iter().all(|t| t.id == "handoff"));
-        // Every prompt file is a check's.
-        let named: std::collections::BTreeSet<_> = KNOWN
-            .iter()
-            .flat_map(|p| p.checks.values())
-            .map(|c| c.prompt.as_str())
-            .collect();
+        let named: std::collections::BTreeSet<_> =
+            checks().map(|(_, c)| c.prompt.as_str()).collect();
         assert_eq!(named.len(), PROMPT_FILES.len());
+        // Only the gated handoff runs, so there is no other row.
+        let mut rows = KNOWN.iter().flat_map(|p| &p.transitions);
+        assert!(rows.all(|t| t.id == "handoff"));
     }
 
     #[test]
     fn by_id_finds_each_embedded_id() {
-        assert_eq!(by_id("v21").unwrap().hash, V21_HASH);
-        assert!(by_id("v20").is_none());
+        assert_eq!(by_id("lean2").unwrap().hash, LEAN2_HASH);
+        assert!(RETIRED.iter().all(|id| by_id(id).is_none()));
         assert_eq!(current().id, "lean6");
         let ids: Vec<_> = claimable().iter().map(|p| &p.id).collect();
-        assert_eq!(
-            ids,
-            ["v21", "lean1", "lean2", "lean3", "lean4", "lean5", "lean6"]
-        );
+        assert_eq!(ids, ["lean2", "lean3", "lean4", "lean5", "lean6"]);
     }
 
-    /// lean1 reviews with its one session and no verifier, rechecks a fix
-    /// once, and has no verdict session: its review decides. No PR
-    /// reviewer gates it, and only some plan findings need an answer.
-    #[test]
-    fn lean1_loads_with_pinned_hash() {
-        let p = Pipeline::load_with_prompts(LEAN1, PROMPT_FILES).unwrap();
-        assert_eq!((p.id.as_str(), p.hash.as_str()), ("lean1", LEAN1_HASH));
-        let review = crate::review::plan(&p).unwrap();
-        let lenses: Vec<_> = review.lenses.iter().map(|l| l.lens).collect();
-        assert_eq!((lenses, review.verifier.is_none()), (vec!["lean"], true));
-        assert_eq!((review.attempts, review.rounds), (2, Some(1)));
-        let recheck = review
-            .recheck
-            .map(|(p, n)| (p.lens, p.check.prompt.as_str(), n));
-        assert_eq!(recheck, Some(("recheck", "recheck_lean.md", 1)));
-        assert!(crate::verdict::plan(&p).is_err());
-        crate::plan::plan(&p).unwrap();
-        assert!(!p.gates.contains_key("pr_review_labelled"));
-        assert_eq!(p.limits.get(crate::plan::ANSWER_ALL), Some(&0));
-    }
-
-    /// lean2 is lean1 with no plan check session, two rechecks, a ready row
-    /// that takes a spent review's no, and the outside reviewer's gate.
+    /// lean2 reviews with one session and rechecks a fix twice; its ready row
+    /// takes a spent review's no and has the outside reviewer's gate.
     #[test]
     fn lean2_loads_with_pinned_hash() {
         let p = Pipeline::load_with_prompts(LEAN2, PROMPT_FILES).unwrap();
         assert_eq!((p.id.as_str(), p.hash.as_str()), ("lean2", LEAN2_HASH));
         let review = crate::review::plan(&p).unwrap();
+        assert_eq!((review.attempts, review.rounds), (2, Some(1)));
         assert_eq!(review.recheck.map(|(_, n)| n), Some(2));
-        assert!(crate::plan::plan(&p).is_err());
+        assert_eq!(p.limits["code_lines"], 400);
         assert!(p.gates.contains_key("review_spent"));
         assert!(!p.gates.contains_key("plan_ok"));
         assert!(p.gates.contains_key("pr_review_labelled"));
@@ -597,23 +526,23 @@ requires = ["a"]
 
     #[test]
     fn hash_ignores_comments_key_order_defaults_published_and_cohort() {
-        let base = hash(V21);
+        let base = hash(LEAN2);
         // Move the first gate to the end of the gates.
-        let first = V21.find("[[gate]]").unwrap();
-        let second = first + 1 + V21[first + 1..].find("[[gate]]").unwrap();
+        let first = LEAN2.find("[[gate]]").unwrap();
+        let second = first + 1 + LEAN2[first + 1..].find("[[gate]]").unwrap();
         let end = "# --- the gated handoff";
         let moved = format!(
             "{}{}",
-            &V21[..first],
-            V21[second..].replacen(end, &format!("{}{end}", &V21[first..second]), 1)
+            &LEAN2[..first],
+            LEAN2[second..].replacen(end, &format!("{}{end}", &LEAN2[first..second]), 1)
         );
-        assert_ne!(moved, V21);
+        assert_ne!(moved, LEAN2);
         assert_eq!(hash(&moved), base);
 
-        let edited = V21
+        let edited = LEAN2
             .replace("# --- gates", "# --- gates, reworded")
             .replace("schema = 2\n", "schema = 2\n# a new comment\n")
-            .replace("2026-11-22T12:00:00Z", "2026-12-01T00:00:00Z")
+            .replace("2026-12-02T12:00:00Z", "2026-12-03T00:00:00Z")
             .replace("target_lanes = 25", "target_lanes = 40")
             .replace(
                 r#"args = { left = "verdict.sha", right = "commit.sha","#,
@@ -624,29 +553,28 @@ requires = ["a"]
                 "fn = \"eq\"\nid = \"stamp_ok\"",
                 1,
             )
-            .replace("cli = \"codex\"\n", "cli = \"codex\"\ntools = []\n")
             .replace(
                 r#"routes = ["code_pr", "direct", "no_pr", "investigation"]"#,
                 r#"routes = ["investigation", "no_pr", "direct", "code_pr"]"#,
             );
-        assert_eq!(edited.matches("tools = []").count(), 1);
+        assert_ne!(edited, LEAN2);
         assert_eq!(hash(&edited), base);
     }
 
     #[test]
     fn hash_changes_on_argument_limit_or_requires_order_edit() {
-        let base = hash(V21);
-        let arg = V21.replace(
+        let base = hash(LEAN2);
+        let arg = LEAN2.replace(
             r#"args = { field = "verdict.decision", value = "yes" }"#,
             r#"args = { field = "verdict.decision", value = "Yes" }"#,
         );
-        let limit = V21.replace("\ncode_lines = 400", "\ncode_lines = 750");
-        let order = V21.replace(
-            r#"requires = ["stamp_ok", "plan_or_no_code", "done_verdict"]"#,
-            r#"requires = ["plan_or_no_code", "stamp_ok", "done_verdict"]"#,
+        let limit = LEAN2.replace("\ncode_lines = 400", "\ncode_lines = 750");
+        let order = LEAN2.replace(
+            r#"requires = ["stamp_ok", "done_verdict"]"#,
+            r#"requires = ["done_verdict", "stamp_ok"]"#,
         );
         for edited in [arg, limit, order] {
-            assert_ne!(edited, V21);
+            assert_ne!(edited, LEAN2);
             assert_ne!(hash(&edited), base);
         }
     }
@@ -796,10 +724,6 @@ tools = ["Read", "Grep"]
 tokens_limit = "tokens"
 timeout_limit = "timeout"
 
-[runners.second]
-cli = "codex"
-timeout_limit = "timeout"
-
 [checks.review]
 runner = "lens"
 prompt = "review.md"
@@ -830,16 +754,11 @@ requires = ["a"]
             cli: Cli::Claude,
             model: Some("opus".into()),
             tools: vec!["Grep".into(), "Read".into()],
-            max_tokens: Some(200),
+            max_tokens: 200,
             timeout_secs: 900,
-            fallback: None,
             effort: None,
         };
         assert_eq!(p.runners["lens"], lens);
-        assert_eq!(
-            (p.runners["second"].cli, &p.runners["second"].model),
-            (Cli::Codex, &None)
-        );
         let review = &p.checks["review"];
         assert_eq!(
             (review.runner.as_str(), review.prompt.as_str()),
@@ -874,7 +793,7 @@ requires = ["a"]
         // would restamp every schema 2 lane.
         assert_eq!(
             base,
-            "f6cbeff245faeaf26053b828ea9fb0192e7009ab749225cc122f09e216be171f"
+            "275fb1aaf5260e8074d8063bd5c67ba1e16bcb0b08e5062aa96a3d9e5c141706"
         );
     }
 
@@ -982,10 +901,6 @@ args = { field = "verdict.decision", value = "yes" }"#;
         assert_eq!(
             err(r#"model = "opus""#, "model = \"opus\"\neffort = \"huge\""),
             r#"runner lens: effort huge is not one of ["low", "medium", "high", "xhigh", "max"]"#
-        );
-        assert_eq!(
-            err(r#"cli = "codex""#, "cli = \"codex\"\neffort = \"high\""),
-            "runner second: effort is a claude runner's"
         );
         assert!(matches!(
             load2(r#"cli = "claude""#, r#"cli = "cursor""#),

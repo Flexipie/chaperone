@@ -65,13 +65,6 @@ pub struct CheckInput {
 /// A field of a tree-keyed check and the value it must hold, or none.
 pub(crate) type TreeFilter = Option<(&'static str, rusqlite::types::Value)>;
 
-/// A review's `plan_answers`: the digest of the plan findings and answers
-/// its lenses were shown, absent when there were none. A result is reused
-/// only under the same one, so a changed answer reviews again.
-fn plan_answers(input: &RunInput) -> Option<&str> {
-    input.fields.get("plan_answers").and_then(Value::as_str)
-}
-
 /// The event whose session ran `r`: its `carried_from`, else itself.
 pub(crate) fn session_of(r: &Recorded) -> i64 {
     let from = r.payload.rest.get("carried_from").and_then(Value::as_i64);
@@ -365,7 +358,7 @@ pub(crate) const COMPLETE_REVIEWS: &str = "check_event_id IN (
 /// answer raises none, so it releases older ones), or by the one it
 /// carries: the findings the lane answers before its diff check, and the
 /// ones the review lenses are shown.
-pub(crate) const PLAN_FINDINGS: &str = "check_event_id = (
+const PLAN_FINDINGS: &str = "check_event_id = (
     SELECT coalesce(json_extract(payload_json, '$.carried_from'), id) FROM events
      WHERE lane_id = ?1 AND kind = 'check.finished'
       AND json_extract(payload_json, '$.check') = 'plan_check' ORDER BY id DESC LIMIT 1)";
@@ -476,75 +469,6 @@ impl Ledger {
         self.session_check(actor, input.work, payload, dry_run)
     }
 
-    /// The waiver of lane `work`'s plan check, on the commit `head` the lane
-    /// is on: one `plan_check` `skipped` with `reason` `waived` and the
-    /// `note`. The owner's any time; the lane's own (#340) only when the
-    /// check cannot run now: the head's harness diff changes code, or the
-    /// head's newest plan had `attempts` sessions with no answer, and never
-    /// after the owner overturned one. The same waiver again replays.
-    pub fn plan_waive(
-        &self,
-        actor: &Actor,
-        work: i64,
-        head: &str,
-        note: &str,
-        attempts: i64,
-    ) -> Checked<Recorded> {
-        if !one_line(note) {
-            return invalid(format!(
-                "--reason is one non-blank line of at most {NOTE_CHARS} characters"
-            ));
-        }
-        if let Some(why) = self.lane_refusal(actor, work, "plan_check")? {
-            return invalid(why);
-        }
-        let session = actor.session.as_deref().unwrap_or_default();
-        if has_held(self.conn(), work, session)? {
-            // The plan run's limit is per tree and plan: count the head's newest plan's sessions.
-            let failed: i64 = self.conn().query_row(
-                "WITH runs AS (SELECT id, payload_json FROM events WHERE lane_id = ?1
-                   AND kind = 'check.finished'
-                   AND json_extract(payload_json, '$.check') = 'plan_check'
-                   AND json_extract(payload_json, '$.head_sha') = ?2)
-                 SELECT count(*) FROM runs
-                 WHERE json_extract(payload_json, '$.reason') = 'no_answer'
-                   AND json_extract(payload_json, '$.plan_ref') IS (SELECT
-                     json_extract(payload_json, '$.plan_ref') FROM runs ORDER BY id DESC LIMIT 1)",
-                params![work, head],
-                |r| r.get(0),
-            )?;
-            let code = self
-                .project(work, Some(head))?
-                .get("commit.changes_code")
-                .clone();
-            match code {
-                Fact::Absent if failed < attempts => {
-                    return invalid(format!(
-                        "no harness diff on {head}: run `check run diff --work {work}` first"
-                    ));
-                }
-                Fact::Bool(false) if failed < attempts => {
-                    return invalid(format!(
-                        "commit {head} changes no code and the plan check has had {failed} of \
-                         {attempts} sessions with no answer: it can run, so run it"
-                    ));
-                }
-                _ => {}
-            }
-        }
-        let mut payload = Payload {
-            check: Some("plan_check".into()),
-            outcome: Some("skipped".into()),
-            head_sha: Some(head.into()),
-            ..Payload::default()
-        };
-        payload.rest.extend([
-            ("reason".into(), json!("waived")),
-            ("note".into(), json!(note)),
-        ]);
-        self.session_check(actor, work, payload, false)
-    }
-
     /// The owner's raise of one of lane `work`'s limits, on the commit it is
     /// on: `size_waiver` (`check waive size`) sets `lines`, its `code_lines`;
     /// `rounds_waiver` (`check waive rounds`) sets `rounds`, its
@@ -583,18 +507,16 @@ impl Ledger {
         self.session_check(actor, work, payload, false)
     }
 
-    /// The owner's overturn (#340) of lane `work`'s `check` waiver,
-    /// `plan_check` or `size_waiver`: one `skipped` with `reason`
-    /// `overturned` and the `note`. The plan gate fails again, and v20's size
-    /// gate applies again; the write refuses it from a session that has held
-    /// the lane, which may not waive that check again. Refused unless the
-    /// lane's newest `check` is a waiver: there is nothing else to overturn.
-    pub fn check_overturn(
+    /// The owner's overturn (#340) of lane `work`'s size reason: one
+    /// `size_waiver` `skipped` with `reason` `overturned` and the `note`. The
+    /// write refuses it from a session that has held the lane, which may not
+    /// waive its size again. Refused unless the lane's newest `size_waiver`
+    /// is a waiver: there is nothing else to overturn.
+    pub fn size_overturn(
         &self,
         actor: &Actor,
         work: i64,
         head: &str,
-        check: &str,
         note: &str,
     ) -> Checked<Recorded> {
         if !one_line(note) {
@@ -602,23 +524,14 @@ impl Ledger {
                 "--reason is one non-blank line of at most {NOTE_CHARS} characters"
             ));
         }
-        let newest = self.lane_waivers(work)?.into_iter().map(|(p, _)| p);
-        let waiver = newest
-            .filter(|p| p.check.as_deref() == Some(check))
-            .any(|p| {
-                let reason = p.rest.get("reason").and_then(Value::as_str);
-                match check {
-                    "size_waiver" => reason.is_none(),
-                    _ => reason == Some("waived"),
-                }
-            });
-        if !waiver {
+        let newest = self.size_waiver(work)?;
+        if newest.is_none_or(|(p, _)| p.rest.contains_key("reason")) {
             return invalid(format!(
-                "lane {work}'s newest {check} is no waiver to overturn"
+                "lane {work}'s newest size_waiver is no waiver to overturn"
             ));
         }
         let mut payload = Payload {
-            check: Some(check.into()),
+            check: Some(SIZE_WAIVER.0.into()),
             outcome: Some("skipped".into()),
             head_sha: Some(head.into()),
             ..Payload::default()
@@ -648,39 +561,33 @@ impl Ledger {
         )?;
         Ok(
             (overturned && has_held(self.conn(), work, session)?).then(|| {
-                let what = if check == "size_waiver" {
-                    "size"
-                } else {
-                    "plan check"
-                };
-                format!("the owner overturned lane {work}'s {what} waiver: it is the owner's now")
+                format!("the owner overturned lane {work}'s size waiver: it is the owner's now")
             }),
         )
     }
 
-    /// Lane `work`'s newest `plan_check` and newest `size_waiver`, each as
-    /// its payload and whether a session that has held the lane wrote it:
-    /// what `pr open` lists as resolved without the owner.
-    pub fn lane_waivers(&self, work: i64) -> Result<Vec<(Payload, bool)>, LedgerError> {
-        let mut stmt = self.conn().prepare(
-            "SELECT e.payload_json, EXISTS (SELECT 1 FROM events c WHERE c.lane_id = ?1
-                      AND c.kind IN ('lane.claimed', 'lane.taken_over')
-                      AND c.actor_session = e.actor_session)
-               FROM events e WHERE e.id IN (SELECT max(id) FROM events
-                 WHERE lane_id = ?1 AND kind = 'check.finished'
-                   AND json_extract(payload_json, '$.check') IN ('plan_check', 'size_waiver')
-                 GROUP BY json_extract(payload_json, '$.check')) ORDER BY e.id",
-        )?;
-        let rows = stmt.query_map([work], |r| Ok((r.get::<_, String>(0)?, r.get(1)?)))?;
-        let mut out = Vec::new();
-        for row in rows {
-            let (json, by_lane) = row?;
-            out.push((
-                serde_json::from_str(&json).map_err(std::io::Error::other)?,
-                by_lane,
-            ));
-        }
-        Ok(out)
+    /// Lane `work`'s newest `size_waiver`, and whether a session that has
+    /// held the lane wrote it: what `pr open` lists as resolved without the
+    /// owner.
+    pub fn size_waiver(&self, work: i64) -> Result<Option<(Payload, bool)>, LedgerError> {
+        let row: Option<(String, bool)> = self
+            .conn()
+            .query_row(
+                "SELECT e.payload_json, EXISTS (SELECT 1 FROM events c WHERE c.lane_id = ?1
+                          AND c.kind IN ('lane.claimed', 'lane.taken_over')
+                          AND c.actor_session = e.actor_session)
+                   FROM events e WHERE e.lane_id = ?1 AND e.kind = 'check.finished'
+                    AND json_extract(e.payload_json, '$.check') = 'size_waiver'
+                  ORDER BY e.id DESC LIMIT 1",
+                [work],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?;
+        row.map(|(json, by_lane)| {
+            let payload = serde_json::from_str(&json).map_err(std::io::Error::other)?;
+            Ok((payload, by_lane))
+        })
+        .transpose()
     }
 
     /// Every check recorded on lane `work`, waivers included, oldest first.
@@ -829,7 +736,7 @@ impl Ledger {
 
     /// `run:<lane>:<check>:<head>:<profile or ->:<attempt>`. The attempt is
     /// the id of the lane's newest result for this check that is not a pass
-    /// on this commit, profile and `plan_answers` (0 for none): a pass replays, a failure
+    /// on this commit and profile (0 for none): a pass replays, a failure
     /// or a review that is not complete runs again, and a run back on an earlier commit after another
     /// appends, as `check record`'s flip back does. Read before the write
     /// lock; the lane's run lock keeps two runs from reading it at once.
@@ -840,15 +747,8 @@ impl Ledger {
                AND NOT (json_extract(payload_json, '$.head_sha') IS ?3
                  AND json_extract(payload_json, '$.profile') IS ?4
                  AND json_extract(payload_json, '$.result') IS NOT 'fail'
-                 AND json_extract(payload_json, '$.complete') IS NOT 0
-                 AND json_extract(payload_json, '$.plan_answers') IS ?5)",
-            params![
-                input.work,
-                input.check,
-                input.head,
-                input.profile,
-                plan_answers(input)
-            ],
+                 AND json_extract(payload_json, '$.complete') IS NOT 0)",
+            params![input.work, input.check, input.head, input.profile],
             |r| r.get(0),
         )?;
         let (work, check, head) = (input.work, &input.check, &input.head);
@@ -882,12 +782,11 @@ impl Ledger {
                    AND json_extract(payload_json, '$.outcome') = 'ran'
                    AND json_extract(payload_json, '$.producer.kind') = 'harness'
                    AND (json_extract(payload_json, '$.tree') = ?3
-                     OR json_extract(payload_json, '$.patch_id') = ?10)
+                     OR json_extract(payload_json, '$.patch_id') = ?9)
                    AND json_extract(payload_json, '$.profile') IS ?4
                    AND (?5 IS NULL OR json_extract(payload_json, ?5) = ?6)
                    AND (?7 IS NULL OR json_extract(payload_json, '$.head_sha') = ?7
                      AND coalesce(json_extract(payload_json, '$.carried_from'), id) = ?8)
-                   AND json_extract(payload_json, '$.plan_answers') IS ?9
                  ORDER BY id DESC LIMIT 1",
                 params![
                     input.work,
@@ -898,7 +797,6 @@ impl Ledger {
                     value,
                     here.map(|h| h.0),
                     here.map(|h| h.1),
-                    plan_answers(input),
                     input.fields.get("patch_id").and_then(Value::as_str)
                 ],
                 |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
@@ -980,39 +878,6 @@ impl Ledger {
         input.fields = fields;
         let key = self.tree_key(input, "carried")?;
         self.finish_run(actor, input, true, &key)
-    }
-
-    /// How many of the lane's harness `input.check` on `input.tree` by
-    /// `input.profile` (with `filter`, as [`Ledger::tree_run`]) gave no
-    /// answer.
-    pub(crate) fn no_answers(
-        &self,
-        input: &RunInput,
-        filter: &TreeFilter,
-    ) -> Result<i64, LedgerError> {
-        let (field, value) = match filter {
-            Some((field, value)) => (Some(format!("$.{field}")), Some(value)),
-            None => (None, None),
-        };
-        Ok(self.conn().query_row(
-            "SELECT count(*) FROM events WHERE lane_id = ?1 AND kind = 'check.finished'
-               AND json_extract(payload_json, '$.check') = ?2
-               AND json_extract(payload_json, '$.outcome') = 'skipped'
-               AND json_extract(payload_json, '$.reason') = 'no_answer'
-               AND json_extract(payload_json, '$.producer.kind') = 'harness'
-               AND json_extract(payload_json, '$.tree') = ?3
-               AND json_extract(payload_json, '$.profile') IS ?4
-               AND (?5 IS NULL OR json_extract(payload_json, ?5) = ?6)",
-            params![
-                input.work,
-                input.check,
-                input.tree,
-                input.profile,
-                field,
-                value
-            ],
-            |r| r.get(0),
-        )?)
     }
 
     /// `run:<lane>:<check>:<tree>:<profile>:<digest>:<attempt>` for a
@@ -1831,7 +1696,7 @@ impl Ledger {
 
     /// [`Ledger::finding_update`], or with `extra` the lane's `label`
     /// ([`Ledger::finding_label`]) or the harness's ruling as `producer`
-    /// (`check run review`'s verifier), which only that code path sets.
+    /// (`check run review`'s recheck), which only that code path sets.
     pub(crate) fn finding_move(
         &self,
         actor: &Actor,
@@ -1916,12 +1781,6 @@ impl Ledger {
                 "{COMPLETE_REVIEWS} OR {PLAN_FINDINGS} OR check_event_id = {NEWEST_PR_REVIEW}"
             ),
         )
-    }
-
-    /// Lane `id`'s findings of its newest plan check, oldest first: those
-    /// still `open` have no answer from the lane.
-    pub fn plan_findings(&self, id: i64) -> Result<Vec<LaneFinding>, LedgerError> {
-        findings_where(self.conn(), id, PLAN_FINDINGS)
     }
 }
 
@@ -2074,8 +1933,8 @@ pub fn line_break(c: char) -> bool {
     c.is_control() || matches!(c, '\u{2028}' | '\u{2029}')
 }
 
-/// `work merged`'s refusal of a PR the lane never held, its last check: on
-/// v21 the CLI takes that PR as the lane's on exactly this one.
+/// `work merged`'s refusal of a PR the lane never held, its last check: the
+/// CLI takes that PR as a claimed lane's on exactly this one.
 pub fn never_held(work: i64, pr: &str) -> String {
     format!("work item {work} has never held PR {pr}")
 }
@@ -2161,123 +2020,4 @@ fn review_view(conn: &Connection, job: i64) -> Result<Option<Value>, LedgerError
         "error_summary": null,
         "deferred": null,
     })))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// The plan check's waiver is written as a skipped `plan_check` with
-    /// reason `waived` and the note redacted, which the plan check's facts
-    /// read; the same again replays, and a note that is not one line is
-    /// refused. The lane's own only when the check cannot run (#340): its
-    /// head's harness diff changes code, or its plan sessions are used up;
-    /// after the owner's overturn, never.
-    #[test]
-    fn a_plan_waiver_is_the_owners_or_the_lanes_when_it_cannot_run() {
-        use crate::pipeline::Fact;
-        use crate::work::{ClaimInput, CreateInput};
-        let dir = tempfile::tempdir().unwrap();
-        let ledger = Ledger::open_and_migrate(&dir.path().join("ledger.db")).unwrap();
-        let actor = |s: &str| Actor {
-            agent: Some("a".into()),
-            session: Some(s.into()),
-        };
-        let input = CreateInput {
-            title: "t".into(),
-            source: Some("manual".into()),
-            kind: "code".into(),
-            pr_flow: "pr".into(),
-            ..CreateInput::default()
-        };
-        ledger
-            .work_create(&actor("lane"), &input, None, false)
-            .unwrap()
-            .unwrap();
-        let claim = ClaimInput::default();
-        ledger
-            .work_claim(&actor("lane"), 1, &claim, None, false)
-            .unwrap()
-            .unwrap();
-        let waive = |s: &str, head: &str, attempts: i64| {
-            ledger
-                .plan_waive(&actor(s), 1, head, "coded first", attempts)
-                .unwrap()
-        };
-        let said = |r: Result<Recorded, Refusal>| match r {
-            Err(Refusal::InvalidInput(why)) => why,
-            other => format!("{other:?}"),
-        };
-        let diff = |head: &str, code: bool| {
-            let p = json!({"check": "diff", "outcome": "ran", "head_sha": head,
-                "changes_code": code, "producer": {"kind": "harness"}});
-            let m = crate::ledger::Mutation::Event {
-                kind: EventKind::CheckFinished,
-                lane_id: Some(1),
-                spec_id: None,
-                payload: serde_json::from_value(p).unwrap(),
-            };
-            ledger
-                .apply(&actor("lane"), None, "2026-11-28T00:00:00.000Z", m)
-                .unwrap();
-        };
-        assert!(said(waive("lane", "abc1234", 2)).starts_with("no harness diff on abc1234"));
-        diff("abc1234", false);
-        assert!(said(waive("lane", "abc1234", 2)).contains("it can run, so run it"));
-        let no_answer = |head: &str, plan: &str| {
-            let p = json!({"check": "plan_check", "outcome": "skipped", "head_sha": head,
-                "reason": "no_answer", "plan_ref": plan, "producer": {"kind": "harness"}});
-            let m = crate::ledger::Mutation::Event {
-                kind: EventKind::CheckFinished,
-                lane_id: Some(1),
-                spec_id: None,
-                payload: serde_json::from_value(p).unwrap(),
-            };
-            ledger
-                .apply(&actor("lane"), None, "2026-11-28T00:00:00.000Z", m)
-                .unwrap();
-        };
-        // The limit is the head's: another commit's sessions do not count.
-        no_answer("abc1234", "p1");
-        no_answer("fed4321", "p2");
-        assert!(said(waive("lane", "abc1234", 2)).contains("had 1 of 2 sessions"));
-        // So is it per plan: another plan's session does not count.
-        no_answer("abc1234", "p2");
-        assert!(said(waive("lane", "abc1234", 2)).contains("had 1 of 2 sessions"));
-        no_answer("abc1234", "p2");
-        waive("lane", "abc1234", 2).unwrap();
-        diff("def5678", true);
-        let lanes = waive("lane", "def5678", 2).unwrap();
-        assert_eq!(lanes.payload.rest["producer"]["session"], "lane");
-        let overturn =
-            |s: &str| ledger.check_overturn(&actor(s), 1, "def5678", "plan_check", "plan it");
-        let size = ledger.check_overturn(&actor("owner"), 1, "def5678", "size_waiver", "x");
-        assert!(said(size.unwrap()).contains("newest size_waiver is no waiver to overturn"));
-        assert!(said(overturn("lane").unwrap()).starts_with("session lane has held lane 1"));
-        overturn("owner").unwrap().unwrap();
-        let twice = said(overturn("owner").unwrap());
-        assert!(twice.contains("newest plan_check is no waiver to overturn"));
-        let facts = ledger.project(1, None).unwrap();
-        assert_eq!(
-            facts.get("plan_check.reason"),
-            &Fact::Str("overturned".into())
-        );
-        assert!(said(waive("lane", "def5678", 2)).starts_with("the owner overturned lane 1"));
-        let waive =
-            |s: &str, note: &str| ledger.plan_waive(&actor(s), 1, "abc1234", note, 2).unwrap();
-        let refused = |s: &str, note: &str| said(waive(s, note));
-        let token = format!("ghp_{}", "a".repeat(20));
-        let note = format!("a hotfix, {token}");
-        let first = waive("owner", &note).unwrap();
-        let p = &first.payload;
-        let got = (p.check.as_deref(), p.outcome.as_deref(), &p.rest["reason"]);
-        assert_eq!(got, (Some("plan_check"), Some("skipped"), &json!("waived")));
-        assert_eq!(p.rest["note"], "a hotfix, [redacted:github_token]");
-        assert_eq!(p.rest["producer"]["session"], "owner");
-        let again = waive("owner", &note).unwrap();
-        assert_eq!((again.replayed, again.event_id), (true, first.event_id));
-        assert!(refused("owner", "a\nb").starts_with("--reason is one non-blank line"));
-        let facts = ledger.project(1, None).unwrap();
-        assert_eq!(facts.get("plan_check.reason"), &Fact::Str("waived".into()));
-    }
 }
