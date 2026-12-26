@@ -159,7 +159,8 @@ These rules keep every write small, single and fail-closed.
 
 An event of a command an agent ran on the owner's yes in its chat (`--said`, #577) has actor `owner`, session `cli`, and `said` in its payload:
 `words`, `act` (the one thing approved), `message` (the transcript's id of the message they are in), `typed_at`, `agent` and `session` (who it was
-given through) and `chat` (the agent CLI's session id). When the yes was the owner's answer to a question (`--asked`, #632), `question` is its id in place of
+given through) and `chat` (the agent CLI's session id). Words checked on another machine (`answer <machine>:<id>`, #682) add `machine`, the name of the one that
+checked them, where `chat`, `agent` and `session` are too and by whose clock `typed_at` is. When the yes was the owner's answer to a question (`--asked`, #632), `question` is its id in place of
 `message` and `chat`, `words` the answer and `typed_at` when it was given.
 
 ## M1 kinds

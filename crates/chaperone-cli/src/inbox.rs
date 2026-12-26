@@ -107,7 +107,7 @@ pub fn there(
         args.extend(value.map(|v| format!("{flag}={v}")));
     }
     args.extend(["--".into(), id.to_string(), text.into()]);
-    let done = remote.answer(&args, from)?;
+    let done = remote.answer(&args, from, said::passed_on())?;
     let _ = machines.refresh(INBOX);
     Ok(Some(Outcome::One(done)))
 }
