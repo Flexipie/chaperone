@@ -68,6 +68,7 @@ pub enum Act {
     Open,
     Back,
     Answer,
+    Overrule,
     Merge,
     Approve,
     Jump,
@@ -94,10 +95,10 @@ pub enum Act {
 
 impl Act {
     pub fn is_of_row(self) -> bool {
-        use Act::{Answer, Earlier, Jump, Later, Merge, Open, Remove};
+        use Act::{Answer, Earlier, Jump, Later, Merge, Open, Overrule, Remove};
         matches!(
             self,
-            Open | Answer | Merge | Jump | Earlier | Later | Remove
+            Open | Answer | Overrule | Merge | Jump | Earlier | Later | Remove
         )
     }
 }
@@ -149,6 +150,13 @@ pub const KEYS: &[Key] = &[
         "a",
         "answer",
         "answer the lane's question",
+    ),
+    key(
+        Act::Overrule,
+        &[Char('o')],
+        "o",
+        "overrule",
+        "overrule what was chosen for you",
     ),
     key(
         Act::Merge,
@@ -450,7 +458,7 @@ fn is_repo(text: &str) -> bool {
 pub fn needs_owner(row: &Value) -> bool {
     match str(row, "group") {
         "question" => row["state"] == "open" && row["to"] != "orchestrator",
-        group => group != "repo",
+        group => group != "repo" && group != "choice",
     }
 }
 
@@ -569,6 +577,7 @@ impl App {
             "label",
             "waiting",
             "says",
+            "choice",
         ];
         let has = |row: &&Value| {
             let repo = self.repo.as_deref().is_none_or(|r| repo_name(row) == r);
@@ -646,15 +655,17 @@ impl App {
         story.or(page.error.as_deref().map(Err))
     }
 
-    /// The inbox row `act` acts on: the selected one, else any of its lane's.
+    /// The inbox row `act` acts on: the selected one, else any of its lane's, but for a choice.
     fn item(&self, act: Act) -> Option<&Value> {
         let (group, state) = match act {
             Act::Merge => ("ready", "ready"),
+            Act::Overrule => ("choice", "chosen"),
             _ => ("question", "open"),
         };
         let selected = self.selected_row().filter(|_| self.page.is_none());
         let selected = selected.map(|(_, row)| row);
-        let of_lane = self.at().into_iter().flat_map(|l| self.asks_of(l));
+        let lane = self.at().filter(|_| act != Act::Overrule);
+        let of_lane = lane.into_iter().flat_map(|l| self.asks_of(l));
         // Another machine's inbox and lanes are read apart: a merge needs both.
         let may =
             |r: &Value| act != Act::Merge || lane_id(r).is_some_and(|l| self.lane(l).is_some());
@@ -688,7 +699,7 @@ impl App {
 
     pub fn waiting<'a>(&'a self, lane: LaneId<'_>) -> Option<&'a Value> {
         let owners = self.asks_of(lane).find(|r| needs_owner(r));
-        owners.or_else(|| self.asks_of(lane).next())
+        owners.or_else(|| self.asks_of(lane).find(|r| r["group"] != "choice"))
     }
 
     pub fn lane(&self, lane: LaneId) -> Option<&Value> {
@@ -731,7 +742,7 @@ impl App {
             _ if self.typing => act == Act::Back,
             Act::Open => self.page.is_none() && (self.at().is_some() || self.opens().is_some()),
             Act::Back => self.page.is_some() || self.filtered(),
-            Act::Answer | Act::Merge => self.item(act).is_some(),
+            Act::Answer | Act::Overrule | Act::Merge => self.item(act).is_some(),
             Act::Jump => self.at().is_some_and(|l| self.has_terminal(l)),
             Act::Earlier | Act::Later => self.neighbour(act == Act::Earlier).is_some(),
             Act::Remove => self.queued().is_some(),
@@ -1100,15 +1111,17 @@ impl App {
             Act::Repo => self.next_repo(),
             Act::Help => (self.dialog, self.dialog_top) = (Some(Dialog::Help), 0),
             Act::Quit => self.quit = true,
-            Act::Answer | Act::Merge if !self.offers(act) => {
-                let none = if act == Act::Merge {
-                    "This lane is not ready to merge"
-                } else {
-                    "This lane has no open question"
+            Act::Answer | Act::Overrule | Act::Merge if !self.offers(act) => {
+                let none = match act {
+                    Act::Merge => "This lane is not ready to merge",
+                    Act::Overrule => {
+                        "This row is no choice made for you, or you overruled it already"
+                    }
+                    _ => "This lane has no open question",
                 };
                 self.toast = Some((Err(none.into()), Instant::now()));
             }
-            Act::Answer => {
+            Act::Answer | Act::Overrule => {
                 let row = self.item(act)?.clone();
                 self.error = None;
                 self.dialog = Some(Dialog::Answer {
@@ -1245,11 +1258,16 @@ impl App {
             Act::Confirm if self.busy => {}
             Act::Confirm => {
                 let job = match &self.dialog {
+                    Some(Dialog::Answer { text, .. }) if text.iter().all(|c| *c == ' ') => None,
                     Some(Dialog::Answer { row, text, .. }) => {
                         let text = text.iter().collect::<String>().trim().to_string();
                         let id = row["id"].as_i64()?;
                         let machine = row["machine"].as_str().map(String::from);
-                        (!text.is_empty()).then_some(Job::Answer { machine, id, text })
+                        let job = match row["group"] == "choice" {
+                            true => Job::Overrule { machine, id, text },
+                            false => Job::Answer { machine, id, text },
+                        };
+                        Some(job)
                     }
                     Some(Dialog::Merge { row, lane }) => Some(Job::Merge {
                         machine: self.other(str(row, "machine")),

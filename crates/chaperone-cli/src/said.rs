@@ -294,6 +294,22 @@ pub fn answer(ledger: &Ledger, id: i64, text: &str) -> Result<Act, CliError> {
     })
 }
 
+pub fn overrule(
+    ledger: &Ledger,
+    (machine, id): &(Option<String>, i64),
+    instead: &str,
+) -> Result<Act, CliError> {
+    let since = match machine {
+        Some(_) => None,
+        None => Some(ledger.choice(*id)??.chosen_at),
+    };
+    Ok(Act {
+        what: format!("\"{instead}\" instead of choice {id}"),
+        since,
+        one_way: false,
+    })
+}
+
 pub fn waiver(
     ledger: &Ledger,
     item: &WorkItem,

@@ -81,6 +81,7 @@ kinds! {
     OrchestratorOutgrown => "orchestrator.outgrown",
     OrchestratorSummarized => "orchestrator.summarized",
     OrchestratorPaused => "orchestrator.paused",
+    OrchestratorOverruled => "orchestrator.overruled",
     SessionHeld => "session.held",
 }
 

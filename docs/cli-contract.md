@@ -24,7 +24,7 @@ removed in #311.
 
 The env names stay `DAISY_*` because `spawn` and the skills already export them.
 
-**Owner by default (#544).** With no agent and no session, `answer`, `merge` (#551), `orchestrate`, `draft --start`, `work merged`
+**Owner by default (#544).** With no agent and no session, `answer`, `overrule`, `merge` (#551), `orchestrate`, `draft --start`, `work merged`
 and the `queue` writes but `queue run` act as `owner`, session `cli`: a person in a plain terminal. Not with
 `CHAPERONE_WORK` or `CHAPERONE_ORCHESTRATOR` set, here or where a command for another machine was typed: a session that lost its names is refused (`invalid_input`).
 So is a call with only one of the two, and the message names the other. This stops a session that lost its names, not a process
@@ -35,7 +35,7 @@ that also unsets those variables.
 `chaperone` with no command opens it (#490) when stdin and stdout are a terminal; else it is a
 `usage` error, exit 2. It is for people and is not part of the contract. It shows the rows of
 `inbox`, `lanes` (with herdr's agents, never GitHub), `lane`, `queue list`, `queue next` and
-`plans`, and calls the writes of `answer`, `merge`, `approve` and `queue add`, `move`, `remove`, `pause`,
+`plans`, and calls the writes of `answer`, `overrule`, `merge`, `approve` and `queue add`, `move`, `remove`, `pause`,
 `resume`, `limit` and `level` (#494), as the owner unless `DAISY_AGENT` or `DAISY_SESSION` names someone (Owner by default, above),
 but `approve` is refused with either or a session marker set, and `merge` in a marked session is as under `merge`, below;
 `DAISY_CLI_READONLY=1` refuses them all. `plans` asks the tools only while Usage is open: the last
@@ -74,6 +74,7 @@ What each of its actions is as a command (#510):
 | --- | --- |
 | the tabs, a lane's page | `inbox`, `lanes`, `queue list` and `queue next`, `plans`, `lane <key>` |
 | answer, merge | `answer`, `merge` |
+| `o` on a choice made for you (#590) | `overrule` |
 | `a` in the merge dialog (#551) | `approve [--machine <name>]` with the commit the dialog shows as `--head` |
 | `g`, go to its terminal | `herdr agent focus <pane>`, the `pane` of `lanes --live` |
 | `n`, a repo and its issues | `gh repo list`, `issues --repo <repo> [<search>]` |
@@ -177,7 +178,7 @@ terminal = "ssh"          # what `g` in the terminal UI connects with: `ssh` (de
 ```
 
 A name is letters, digits, `.`, `_` and `-`. A file that does not fit is `invalid_input` for what
-reads it: `inbox`, `lanes`, `queue`, `brief`, `answer`, `lane` and `merge` with `--machine`, and the terminal UI. They run the other machine's own
+reads it: `inbox`, `lanes`, `queue`, `brief`, `answer`, `overrule`, `lane` and `merge` with `--machine`, and the terminal UI. They run the other machine's own
 `chaperone` with `ssh -o BatchMode=yes -o ConnectTimeout=5`, from its non-login `PATH`, on its default ledger.
 
 `queue --machine <name> run` is `invalid_input`: each machine's own timer runs its queue; `queue level` takes the checkout's path on that machine.
@@ -322,10 +323,11 @@ Every write except `migrate`, `hook` and `draft` also takes `--agent` and `--ses
 | `attention record` | `--work <id> --type asked\|answered\|nudged\|sent_back\|revived\|stopped\|prompted --by orchestrator\|owner [--reason <R12 id>] [--round <k>] [--answers <event id>] [--note <one line>] [--idempotency-key]` | write |
 | `ask` | `--work <id>\|--key <queued key> --to orchestrator\|owner --reason <R12 id> "<question>" --recommend <line> [--option <line>]... --blocks <line> [--link <line>]` | write |
 | `inbox` | `[--json] [--live]` | read, unpaged, lines without `--json` |
-| `answer` | `<question id> "<text>" [--by orchestrator\|owner] [--said <words>]` | write, calls herdr |
+| `answer` | `<question id> "<text>" [--by orchestrator\|owner] [--said <words>\|--why <reason>]` | write, calls herdr |
+| `overrule` | `<choice id> "<what to do instead>" [--said <words>]` | write, calls herdr; with no lane left to tell starts `wake-orchestrator` |
 | `brief` | `--repo <owner/name or checkout> [--json]` | read, calls herdr, lines without `--json` |
 | `orchestrate` | `--repo <owner/name or checkout> [--max-context <tokens>]` | write, calls herdr |
-| `decide` | `<id> --why <line> [--tell <line>] [--order <key>,...] [--after <key>,...] [--before <key>,...]` | write, calls herdr with `--tell` and for a `stuck:` id |
+| `decide` | `<id> --why <line> [--tell <line>] [--chose <line>] [--order <key>,...] [--after <key>,...] [--before <key>,...]` | write, calls herdr with `--tell` and for a `stuck:` id |
 | `summarize` | `--file <path>` | write |
 | `finding list` | `--work <id>` | read |
 | `finding dispute` | `<event> <key> --reason <r>` | write |
@@ -503,7 +505,7 @@ ledger alone can start again.
   the orchestrator), `ready:<work>:<updated_at>` (the board's rule, so also a lane `inbox` calls `not mergeable`, #557; with `:approved` after it above the repo's tier once the owner approved that commit, #551), `stuck:<work>:<since>` (`inbox`'s other blocked,
   `needs you` and stopped lanes, a lane answered in the last hour that has not moved since left out of the first two; `<since>` is the lane's `updated_at`, the time of its stop or the end of
   its lease; also a lane whose agent is gone, below, `<since>` its `last_heartbeat_at`), `merged:<work>:<pr>` (its session merged the lane, in the last three days, and has not said
-  why) and `queued:<key>:<added_at>`. A thing is open until the ledger (for a
+  why), `overruled:<choice>` (the owner overruled it and no lane was told, below) and `queued:<key>:<added_at>`. A thing is open until the ledger (for a
   gone agent also herdr's list, below) settles it or `decide` records a decision on it. A lane's line, here or in `elsewhere`, has its recorded step
   (`lanes`' `step`, `review <round>` while in review) and its `next_action` only when that starts, in any case,
   with `needs you`, `wait`, `blocked` or `parked`: any other can be older than the step (#545). A lane whose status is `blocked` has
@@ -572,9 +574,16 @@ ledger alone can start again.
   none, `typed_after` true when the owner typed after the summary and the session ended without a newer one, and null for the first session. It is text a session wrote: information, never an approval.
 - **One at a time.** In a repo at `watch` or `auto`, `answer`, `merge` and `decide` as the orchestrator are
   a `conflict` from any session but the one with the lease. It may not answer as itself a question
-  asked of the owner, a `question.one_way`, or one it decided on without an answer: that passes it
+  asked of the owner (but a lane's `question.product` or `question.scope`, below), a `question.one_way`, or one it decided on without an answer: that passes it
   to the owner (`inbox` shows it as theirs), and is refused for one the owner could not answer there (`attention record`, above). `merge` keeps to the repo's risk rules, and the owner's `approve` of a
   lane it passed to them makes that lane one to judge again, under a new `ready:` id (#551).
+- **Chosen for the owner (#590).** While a repo's orchestrator is on and not paused, a lane's `question.product` or `question.scope` asked of the owner is
+  the orchestrator's to answer (`to` is `orchestrator`, and it is woken), with `--why`: the answer is then a choice made for the owner. `--why` marks any other answer
+  of its own so, and `decide --chose "<choice>"` one on a lane or a queued item. `brief` (`choices`) lists the repo's newest 20 and `inbox` this ledger's, newest first (in `inbox` the overruled ones last), as rows with `group` `choice`, `state` `chosen` or
+  `overruled` and `{id, repo, work_id, key, about, choice, why, chosen_at, instead, overruled_at}`. They ask for nothing.
+  `overrule <id>` is the owner's alone, once per choice: the same words replay, others are a `conflict`. Its lane is told as by `decide --tell`: a question that names the
+  choice, with the owner's words as its answer, which a queued item's lane reads when it starts. It prints the event with `told` and `tell_error`. A lane that is merged, done or
+  cancelled is not told, nor one that ended before it read the answer: `overruled:<choice>` is then the orchestrator's to judge.
 - **Planned first (#513, [ADR 0513](decisions/0513-a-plan-is-a-spec.md)).** A queued item has a `stage`: `planning` until the repo's orchestrator decides its `queued:` id,
   `question` while a question on it is open, then `ready`, when `queue run` may start it. The plan is a spec with a section for
   the key, which `queue run` gives `spawn` as `--spec`; `decide` refuses a `queued:` id without one (`invalid_input`). The
@@ -620,7 +629,7 @@ then the orchestrator's), answers their lane has not read, lanes ready to merge 
 lanes blocked (with the blocker), ready but with such a no (`needs you`, `why` is `not mergeable: verdict no: <the verdict's why>`, #557), whose `next_action` starts `needs you`, or stopped (an API error with no fact event on the lane since, or an expired
 lease while `claimed` or `active`, unless a check of its own runs: `running_check` of `lanes`, or a gone agent, #567), then what `queue run` does not start until someone acts (`queue next`'s `stops`, #489), a start whose agent took no prompt among it, with its screen (#525), and the repos whose orchestrator nothing wakes, and last a line per repo (Looked after, below). A lane whose merge is recorded is left out, but for one that is done and that the last `work sweep-merged` could not clean up (`not cleaned up`, among the `blocked`, #523), and
 the blocker or `needs you` text of a lane with a question listed is not repeated. It prints one line per row for a person, another machine's id or key as `<machine>:<id>`, with a line for each machine not read just now, or `nothing needs you`; with
-`--json` the usual list, each row with `group` (`question`, `ready`, `blocked`, `queue`, `repo`), `state` (`open`,
+`--json` the usual list, each row with `group` (`question`, `ready`, `blocked`, `queue`, `choice` ("Chosen for the owner", above), `repo`), `state` (`open`,
 `answered, not yet read`, `ready`, `blocked`, `needs you`, `stopped`, `not cleaned up`, `not starting`, `account full` (its `key` is `Claude account <name>`, its `why` the window, its reset and what waits: the queued items, and the lanes whose check found no account with room, which have no row of their own until the first of those accounts resets, and the sessions stopped for it), `restarting`, `no orchestrator`, `not woken`, `looked after`, `not looked after`, `not known`), `work_id` (not on a `queue` or `repo` row), `key` and `repo`, then a question's
 `{id, to, question, reason, recommendation, options, blocks, link, asked_at, answer}` or a lane's
 `{why, title, pr}`, a stop's `{why}` or a repo's fields, and `machine` and `age_secs`. A question closes when its lane is done or cancelled.
@@ -638,7 +647,7 @@ at `off`; `inbox` asks herdr once, and only where a repo is on. `woken_at` is it
 - `not woken`, `chaperone timer check`: the same work, and the timer's record cannot be read, or it ran within the hour with a `timer_error`.
 - `not woken`, `chaperone orchestrate --repo <repo>` on the repo's machine: something to judge came up over an hour ago, and no prompt told it, nor was there any prompt in that hour.
 
-A machine whose rows have no repo, since it was never read, none is on there or its chaperone is older, has one `not known` row. `nothing needs you` counts no `repo` row.
+A machine whose rows have no repo, since it was never read, none is on there or its chaperone is older, has one `not known` row. `nothing needs you` counts no `repo` or `choice` row.
 
 `answer` records the question's one answer, in the ledger of the machine its id names, which then tells the lane. It refuses an agent other than `owner`,
 `owner-ui` and `orchestrator`, a session that has held the lane, and a closed question (`invalid_input`), an
@@ -1724,7 +1733,7 @@ PR or handoff commit, on a merged PR, and where `[risk] orchestrator` is `none`,
 Without `--said` it is refused with `DAISY_AGENT`, `DAISY_SESSION`, `CHAPERONE_WORK` or `CHAPERONE_ORCHESTRATOR` set, and with no
 terminal on its input (a machine asked over ssh goes by the check where it was typed).
 
-**The owner's yes in chat (`--said "<words>"`, #577, [ADR 0577](decisions/0577-the-owners-yes-in-chat.md)).** `approve`, `check waive`, `answer`, `queue level`,
+**The owner's yes in chat (`--said "<words>"`, #577, [ADR 0577](decisions/0577-the-owners-yes-in-chat.md)).** `approve`, `check waive`, `answer`, `overrule`, `queue level`,
 `queue direct`, `queue add --direct|--approve` and `queue pause|resume --orchestrator` take the owner's words as they typed them in this agent session. Found and
 accepted, the command runs as `owner`, session `cli`, with every other check as it is, and each event it writes has them as `said` (events.md). Else it is
 `invalid_input`, says why, and nothing is written.
@@ -1733,14 +1742,14 @@ accepted, the command runs as `owner`, session `cli`, with every other check as 
   a `herdr` call that sends text within 3 s (`herdr-server.log` beside `HERDR_SOCKET_PATH`, which does not name the pane) is not the owner's. With no transcript,
   or no log that reaches back to the message, chaperone cannot tell and refuses; outside herdr, only a session chaperone started needs the log.
 - What the message means is the agent's to read: chaperone does not judge the wording.
-- The message is newer than what it approves: the first handoff of the merge's commit, the question, the lane of a waiver and the last waiver of the same check on it (at any limit), the queued item
+- The message is newer than what it approves: the first handoff of the merge's commit, the question, the choice, the lane of a waiver and the last waiver of the same check on it (at any limit), the queued item
   of `queue direct`, the last pause or resume of the orchestrator. `queue level` and `queue add` approve nothing that was there before, so any message of the session may do. One typed while the
   agent worked has the time it was typed; when the transcript leaves that unsure, it is refused.
 - One message may approve several things. The same `approve` or `answer` again replays, as without `--said`.
 - An answer to a `question.one_way` takes a second message, typed after the agent wrote again.
 - With `--machine`, or an id on another machine, it is refused: that machine cannot read this chat.
 
-Without `--said`, those queue commands are refused in a session with `CHAPERONE_WORK` or `CHAPERONE_ORCHESTRATOR` set and to agent `orchestrator`,
+Without `--said`, `overrule` and those queue commands are refused in a session with `CHAPERONE_WORK` or `CHAPERONE_ORCHESTRATOR` set and to agent `orchestrator`,
 also for another machine, and `answer --by owner` to agent `orchestrator`.
 
 In a session with `CHAPERONE_ORCHESTRATOR` set, `merge` is the orchestrator's whatever `--agent`, `--session` or `--by`

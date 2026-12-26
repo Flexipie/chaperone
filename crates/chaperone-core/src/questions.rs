@@ -1,6 +1,8 @@
 //! A lane's questions (#485): each `asked` on an open lane, its one answer,
 //! and the `read` a lane's hook records when the answer reaches the lane.
 
+use std::sync::LazyLock;
+
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -10,18 +12,28 @@ use crate::checks::{Recorded, check_event, invalid, one_line, recorded};
 use crate::ledger::{
     Actor, Applied, Checked, EventKind, Ledger, LedgerError, Payload, Refusal, has_held,
 };
-use crate::orchestrators::holds;
+use crate::orchestrators::{PAUSED, holds};
+use crate::queue::LANE_REPO;
 use crate::work::OWNER_UI;
 
 /// The first answer to question `q.id`; the ones after it never count.
 const ANSWER: &str = "(SELECT min(id) FROM events WHERE lane_id = q.lane_id AND id > q.id
     AND kind = 'attention.recorded' AND json_extract(payload_json, '$.type') = 'answered'
     AND json_extract(payload_json, '$.answers') = q.id)";
-/// Whether question `q` is the owner's: asked of them, a one-way door, or
-/// passed on by the repo's orchestrator, which decided on it without an answer.
-const OWNERS: &str = "(json_extract(q.payload_json, '$.by') = 'owner'
-    OR json_extract(q.payload_json, '$.reason') = 'question.one_way'
-    OR EXISTS (SELECT 1 FROM events WHERE idempotency_key = 'decided:question:' || q.id))";
+/// Whether question `q` is the owner's: a one-way door, passed on by the repo's orchestrator, or
+/// asked of them, but for a lane's on product or scope while that orchestrator is there to choose.
+static OWNERS: LazyLock<String> = LazyLock::new(|| {
+    format!(
+        "(json_extract(q.payload_json, '$.reason') = 'question.one_way'
+    OR EXISTS (SELECT 1 FROM events WHERE idempotency_key = 'decided:question:' || q.id)
+    OR (json_extract(q.payload_json, '$.by') = 'owner' AND NOT (
+      json_extract(q.payload_json, '$.reason') IN ('question.product', 'question.scope')
+      AND EXISTS (SELECT 1 FROM events WHERE lane_id = q.lane_id AND actor_session = q.actor_session
+        AND kind IN ('lane.claimed', 'lane.taken_over'))
+      AND EXISTS (SELECT 1 FROM lanes JOIN orchestrators o ON o.repo = {LANE_REPO}
+        WHERE lanes.id = q.lane_id AND NOT {PAUSED}))))"
+    )
+});
 /// `q` is a question, or a handoff that lists some. A reopened lane keeps its old ones closed.
 pub(crate) const CLOSED: &str = "(EXISTS (SELECT 1 FROM lanes WHERE id = q.lane_id
       AND status IN ('done', 'cancelled'))
@@ -86,7 +98,7 @@ impl Ledger {
                     EXISTS (SELECT 1 FROM events WHERE lane_id = q.lane_id AND id > a.id
                       AND kind = 'attention.recorded'
                       AND json_extract(payload_json, '$.type') = 'read'
-                      AND json_extract(payload_json, '$.answers') = q.id), {OWNERS}, a.id
+                      AND json_extract(payload_json, '$.answers') = q.id), {}, a.id
              FROM lanes l JOIN events q ON q.lane_id = l.id AND {ASKED}
              LEFT JOIN events a ON a.id = {ANSWER}
              WHERE NOT {CLOSED}
@@ -94,7 +106,8 @@ impl Ledger {
                  OR (l.id = ?1 AND (l.session IS NULL OR NOT EXISTS (SELECT 1 FROM events
                    WHERE lane_id = l.id AND kind IN ('lane.claimed', 'lane.taken_over')
                      AND actor_session = ?3))))
-             ORDER BY q.id"
+             ORDER BY q.id",
+            *OWNERS
         ))?;
         let actor = lane.map(|(_, a)| a);
         let mut rows = stmt.query(params![
@@ -175,12 +188,14 @@ impl Ledger {
     /// The one answer to question `id`. `by` says whose it is, an
     /// orchestrator passing on the owner's; default, the actor's own. The
     /// same answer again replays, so a prompt that failed can be sent again.
+    /// `why` marks an orchestrator's as a choice made for the owner.
     pub fn question_answer(
         &self,
         actor: &Actor,
         by: Option<&str>,
         id: i64,
         text: &str,
+        why: Option<&str>,
     ) -> Checked<Recorded> {
         let own = match actor.agent.as_deref() {
             Some("owner" | OWNER_UI) => "owner",
@@ -203,8 +218,16 @@ impl Ledger {
                  them in: `chaperone answer {id} \"<answer>\" --said \"<their words>\"`"
             ));
         }
+        if why.is_some_and(|why| !one_line(why) || by == "owner") {
+            return invalid(
+                "--why is one non-blank line of at most 500 characters, on an orchestrator's own \
+                 answer"
+                    .into(),
+            );
+        }
         let digest = Sha256::digest(format!("{by}:{text}"));
-        let key = format!("attention:answer:{id}:{digest:x}");
+        let of = if why.is_some() { "choice" } else { "answer" };
+        let key = format!("attention:{of}:{id}:{digest:x}");
         let mut lane = None;
         let (applied, _) = self.apply_planned(
             actor,
@@ -212,17 +235,19 @@ impl Ledger {
             None,
             false,
             |conn, _| {
-                let asked: Option<(i64, bool, bool)> = conn
+                let asked: Option<(i64, bool, bool, bool)> = conn
                     .query_row(
                         &format!(
-                            "SELECT q.lane_id, {OWNERS}, {CLOSED} FROM events q
-                             WHERE q.id = ?1 AND {ASKED}"
+                            "SELECT q.lane_id, {}, {CLOSED},
+                               json_extract(q.payload_json, '$.by') = 'owner'
+                             FROM events q WHERE q.id = ?1 AND {ASKED}",
+                            *OWNERS
                         ),
                         [id],
-                        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
                     )
                     .optional()?;
-                let Some((work, owners, closed)) = asked else {
+                let Some((work, owners, closed, for_owner)) = asked else {
                     return Ok(Err(Refusal::NotFound {
                         entity: "question",
                         id,
@@ -239,6 +264,12 @@ impl Ledger {
                 match holds(conn, actor, None, work)? {
                     Ok(true) if owners && by == "orchestrator" => {
                         return invalid(format!("question {id} is the owner's to answer"));
+                    }
+                    Ok(true) if for_owner && by == "orchestrator" && why.is_none() => {
+                        return invalid(format!(
+                            "question {id} was asked of the owner: --why \"<reason>\" lists your \
+                             answer as a choice they can overrule"
+                        ));
                     }
                     Ok(_) => {}
                     Err(refused) => return Ok(Err(refused)),
@@ -257,6 +288,7 @@ impl Ledger {
                     ("note".into(), json!(text)),
                     ("to_lane".into(), json!(true)),
                 ]);
+                payload.rest.extend(why.map(|w| ("why".into(), json!(w))));
                 Ok(Ok(check_event(EventKind::AttentionRecorded, work, payload)))
             },
             |_, _, _| Ok(()),

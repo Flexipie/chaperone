@@ -8,6 +8,7 @@ use chaperone_core::checks::{AskInput, AttentionInput, line_break};
 use chaperone_core::holds::Hold;
 use chaperone_core::ledger::{Actor, Ledger};
 use chaperone_core::merge::prompt_agent;
+use chaperone_core::orchestrators::Choice;
 use chaperone_core::overlap;
 use chaperone_core::questions::Question;
 use chaperone_core::review;
@@ -27,7 +28,9 @@ use crate::queue::{Others, on_claude};
 use crate::work::{items, one, value};
 
 /// The order rows are listed in.
-const GROUPS: &[&str] = &["question", "ready", "blocked", "queue", "repo"];
+const GROUPS: &[&str] = &["question", "ready", "blocked", "queue", "choice", "repo"];
+/// The newest choices shown.
+pub const CHOICES: usize = 20;
 
 pub fn ask(ledger: &Ledger, db: &Path, args: AskArgs) -> Result<Outcome, CliError> {
     let actor = args.actor.resolve();
@@ -50,7 +53,9 @@ pub fn ask(ledger: &Ledger, db: &Path, args: AskArgs) -> Result<Outcome, CliErro
         ..AttentionInput::default()
     };
     let asked = ledger.attention_record(&actor, &input)??;
-    if input.by == "orchestrator" {
+    let to = ledger.questions(Some((work, &Actor::default())))?;
+    let mut to = to.iter().filter(|q| q.id == asked.event_id);
+    if to.any(|q| q.to == "orchestrator") {
         orchestrate::wake_for_lane(ledger, db, work);
     }
     one(asked)
@@ -62,34 +67,41 @@ pub fn answer(
     (machine, id): (Option<String>, i64),
     text: &str,
     by: Option<&str>,
+    why: Option<&str>,
     actor: &ActorArgs,
 ) -> Result<Outcome, CliError> {
-    if let Some(remote) = machines.remote(machine.as_deref())? {
-        let actor = actor.or_owner()?;
-        let mut args = vec!["answer".into()];
-        for (flag, value) in [
-            ("--agent", actor.agent.as_deref()),
-            ("--session", actor.session.as_deref()),
-            ("--by", by),
-        ] {
-            args.extend(value.map(|v| format!("{flag}={v}")));
-        }
-        args.extend(["--".into(), id.to_string(), text.into()]);
-        let answered = remote.write(&args)?;
-        let _ = machines.refresh(INBOX);
-        return Ok(Outcome::One(answered));
+    let flags = [("--by", by), ("--why", why)];
+    match there(machines, machine, "answer", (id, text), &flags, actor)? {
+        Some(answered) => Ok(answered),
+        None => answer_as(ledger, id, text, by, why, &actor.or_owner()?),
     }
-    answer_here(ledger, id, text, by, actor)
 }
 
-pub fn answer_here(
-    ledger: &Ledger,
-    id: i64,
-    text: &str,
-    by: Option<&str>,
+/// `command` run on the machine the id names, none for this one.
+pub fn there(
+    machines: &Machines,
+    machine: Option<String>,
+    command: &str,
+    (id, text): (i64, &str),
+    flags: &[(&str, Option<&str>)],
     actor: &ActorArgs,
-) -> Result<Outcome, CliError> {
-    answer_as(ledger, id, text, by, &actor.or_owner()?)
+) -> Result<Option<Outcome>, CliError> {
+    let Some(remote) = machines.remote(machine.as_deref())? else {
+        return Ok(None);
+    };
+    let actor = actor.or_owner()?;
+    let who = [
+        ("--agent", actor.agent.as_deref()),
+        ("--session", actor.session.as_deref()),
+    ];
+    let mut args = vec![command.to_string()];
+    for (flag, value) in who.iter().chain(flags) {
+        args.extend(value.map(|v| format!("{flag}={v}")));
+    }
+    args.extend(["--".into(), id.to_string(), text.into()]);
+    let done = remote.write(&args)?;
+    let _ = machines.refresh(INBOX);
+    Ok(Some(Outcome::One(done)))
 }
 
 pub fn answer_as(
@@ -97,9 +109,10 @@ pub fn answer_as(
     id: i64,
     text: &str,
     by: Option<&str>,
+    why: Option<&str>,
     actor: &Actor,
 ) -> Result<Outcome, CliError> {
-    let answered = ledger.question_answer(actor, by, id, text)??;
+    let answered = ledger.question_answer(actor, by, id, text, why)??;
     let told = tell(ledger, id, answered.work_id.unwrap_or_default());
     let mut out = value(answered)?;
     out["told"] = json!(told.is_ok());
@@ -160,7 +173,8 @@ pub fn inbox(
         meta.source_freshness = unread.map(|m| json!({ "machines": m }));
         return items(rows);
     }
-    let (repos, needs): (Vec<_>, Vec<_>) = rows.iter().partition(|r| r["group"] == "repo");
+    let (rest, needs): (Vec<_>, Vec<_>) =
+        (rows.iter()).partition(|r| r["group"] == "repo" || r["group"] == "choice");
     let text = |r: &&Value| line(r, &machines.machine);
     let mut lines: Vec<String> = needs.iter().map(text).collect();
     let mut all_read = true;
@@ -183,7 +197,7 @@ pub fn inbox(
         lines.push("nothing needs you".into());
     }
     lines.extend(notes);
-    lines.extend(repos.iter().map(text));
+    lines.extend(rest.iter().map(text));
     Ok(Outcome::Lines(lines.iter().map(|l| unbroken(l)).collect()))
 }
 
@@ -294,6 +308,9 @@ pub fn rows(
         row["state"] = json!("not starting");
         rows.push(row);
     }
+    for choice in ledger.choices(None, CHOICES)? {
+        rows.push(choice_row(&choice)?);
+    }
     rows.extend(orchestrate::looked_after(ledger, db, others, agents)?);
     Ok(rows)
 }
@@ -316,8 +333,8 @@ fn sort(rows: &mut [Value]) {
     rows.sort_by_key(|r| {
         let group = GROUPS.iter().position(|g| r["group"] == *g);
         let group = group.unwrap_or(GROUPS.len());
-        let by_state =
-            r["group"] == "repo" || r["group"] == "queue" && r["state"] != "not starting";
+        let by_state = matches!(r["group"].as_str(), Some("repo" | "choice"))
+            || r["group"] == "queue" && r["state"] != "not starting";
         let state = by_state.then(|| r["state"].to_string());
         (
             group,
@@ -394,6 +411,16 @@ pub(crate) fn question_row(q: &Question) -> Result<Value, CliError> {
     Ok(row)
 }
 
+pub(crate) fn choice_row(c: &Choice) -> Result<Value, CliError> {
+    let mut row = value(c)?;
+    row["group"] = json!("choice");
+    row["state"] = json!(match c.instead {
+        Some(_) => "overruled",
+        None => "chosen",
+    });
+    Ok(row)
+}
+
 /// A row for a person, an id of another machine's as `<machine>:<id>`.
 pub(crate) fn line(row: &Value, here: &str) -> String {
     let at = match row["machine"].as_str() {
@@ -410,6 +437,16 @@ pub(crate) fn line(row: &Value, here: &str) -> String {
     let (id, state, question) = (&row["id"], show("state"), show("question"));
     let mut line = if row["group"] == "queue" || row["group"] == "repo" {
         format!("{state}  {at}{name}  {}", show("why"))
+    } else if row["group"] == "choice" {
+        let mut line = format!(
+            "{state} {at}{id}  {name}  {}  (why: {})",
+            show("choice"),
+            show("why")
+        );
+        if let Some(instead) = row["instead"].as_str() {
+            line += &format!("  the owner: {instead}");
+        }
+        line
     } else if row["group"] != "question" {
         let order = match show("order") {
             "" => String::new(),

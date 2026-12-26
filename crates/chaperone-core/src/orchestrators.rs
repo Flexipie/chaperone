@@ -5,16 +5,18 @@
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::Serialize;
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 
 use crate::checks::{Recorded, one_line, recorded};
 use crate::ledger::{
     Actor, Checked, Event, EventKind, Ledger, LedgerError, Mutation, Payload, Refusal, exists,
 };
 use crate::overlap::{self, MergeOrder, merge_orders};
-use crate::questions::{ASKED, unanswerable};
+use crate::questions::{ASKED, CLOSED, unanswerable};
 use crate::queue::{LANE_REPO, circular, levels, queued, reorder};
 use crate::risk::orchestrates;
 use crate::spec::slice::KEY_LANES;
+use crate::work::OWNER_UI;
 
 /// From each prompt. What is still open when it runs out is told again, or
 /// to a new session when this one is still busy.
@@ -72,6 +74,29 @@ pub struct Before {
     pub typed_after: bool,
 }
 
+/// What an orchestrator chose for the owner: an answer with its `why`, or a decision with its `what`.
+#[derive(Clone, Debug, Serialize)]
+pub struct Choice {
+    pub id: i64,
+    pub repo: String,
+    pub work_id: Option<i64>,
+    pub key: Option<String>,
+    /// The id `brief` had for the thing.
+    pub about: String,
+    pub choice: String,
+    pub why: String,
+    pub chosen_at: String,
+    /// The owner's words for what to do instead.
+    pub instead: Option<String>,
+    pub overruled_at: Option<String>,
+}
+
+/// Whether the orchestrator of `o.repo` is paused.
+pub(crate) const PAUSED: &str = "coalesce((SELECT json_extract(payload_json, '$.on') FROM events
+    WHERE idempotency_key >= 'orchestrator.paused:' || lower(o.repo) || ':'
+      AND idempotency_key < 'orchestrator.paused:' || lower(o.repo) || ';'
+    ORDER BY +id DESC LIMIT 1), 0)";
+
 struct Noted {
     at: String,
     key: String,
@@ -86,6 +111,13 @@ pub struct Order {
     pub start_after: Vec<String>,
     pub merge_before: Vec<i64>,
     pub merge_after: Vec<i64>,
+    /// What was chosen for the owner, who may overrule it; and the lane, or a queued item's key.
+    #[serde(rename = "what", skip_serializing_if = "Option::is_none")]
+    pub chose: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub work_id: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub key: Option<String>,
 }
 
 impl Ledger {
@@ -475,6 +507,108 @@ impl Ledger {
         Ok(self.conn().query_row(sql, [about], |r| r.get(0))?)
     }
 
+    /// The newest `limit` choices orchestrators made for the owner, newest first: of `repo`, or all.
+    pub fn choices(&self, repo: Option<&str>, limit: usize) -> Result<Vec<Choice>, LedgerError> {
+        self.chosen(None, repo, limit)
+    }
+
+    pub fn choice(&self, id: i64) -> Checked<Choice> {
+        let found = self.chosen(Some(id), None, 1)?.pop();
+        Ok(found.ok_or(Refusal::NotFound {
+            entity: "choice",
+            id,
+        }))
+    }
+
+    fn chosen(
+        &self,
+        id: Option<i64>,
+        repo: Option<&str>,
+        limit: usize,
+    ) -> Result<Vec<Choice>, LedgerError> {
+        let mut stmt = self.conn().prepare(&format!(
+            "WITH made AS (
+               SELECT id, at, payload_json AS p, lane_id AS work,
+                 'question:' || json_extract(payload_json, '$.answers') AS about,
+                 json_extract(payload_json, '$.note') AS choice
+               FROM events
+               WHERE idempotency_key >= 'attention:choice:' AND idempotency_key < 'attention:choice;'
+               UNION ALL
+               SELECT id, at, payload_json, coalesce(json_extract(payload_json, '$.work_id'),
+                   (SELECT max(id) FROM lanes
+                    WHERE source_id = json_extract(payload_json, '$.key') COLLATE NOCASE)),
+                 json_extract(payload_json, '$.about'), json_extract(payload_json, '$.what')
+               FROM events WHERE {INDEXED} AND kind = 'orchestrator.decided'
+                 AND json_extract(payload_json, '$.what') IS NOT NULL)
+             SELECT m.id, coalesce(json_extract(m.p, '$.repo'), {LANE_REPO}, '') AS of_repo, m.work,
+               coalesce(source_id, json_extract(m.p, '$.key')), m.about, m.choice,
+               json_extract(m.p, '$.why'), m.at, json_extract(o.payload_json, '$.note'), o.at
+             FROM made m LEFT JOIN lanes ON lanes.id = m.work
+             LEFT JOIN events o ON o.idempotency_key >= 'overruled:' || m.id || ':'
+               AND o.idempotency_key < 'overruled:' || m.id || ';'
+             WHERE (?1 IS NULL OR m.id = ?1) AND (?2 IS NULL OR of_repo = ?2 COLLATE NOCASE)
+             ORDER BY m.id DESC LIMIT ?3"
+        ))?;
+        let rows = stmt.query_map(params![id, repo, limit as i64], |r| {
+            Ok(Choice {
+                id: r.get(0)?,
+                repo: r.get(1)?,
+                work_id: r.get(2)?,
+                key: r.get(3)?,
+                about: r.get(4)?,
+                choice: r.get(5)?,
+                why: r.get(6)?,
+                chosen_at: r.get(7)?,
+                instead: r.get(8)?,
+                overruled_at: r.get(9)?,
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// The owner's words over a choice, once. `question` is the one that takes them to its lane,
+    /// none when no lane is left to tell.
+    pub fn orchestrator_overrule(
+        &self,
+        actor: &Actor,
+        choice: &Choice,
+        instead: &str,
+        question: Option<i64>,
+        dry_run: bool,
+    ) -> Checked<Recorded> {
+        let digest = Sha256::digest(instead);
+        let key = format!("overruled:{}:{digest:x}", choice.id);
+        let fields = json!({
+            "choice": choice.id, "what": choice.choice, "note": instead, "question": question,
+        });
+        let kind = EventKind::OrchestratorOverruled;
+        self.orchestrator_write(actor, kind, &choice.repo, Some(&key), fields, dry_run)
+    }
+
+    /// `repo`'s overruled choices no lane was told of, as (choice, when, what it was, the owner's
+    /// words): there was none left, or it ended before it read them.
+    pub fn overrules_untold(
+        &self,
+        repo: &str,
+    ) -> Result<Vec<(i64, String, String, String)>, LedgerError> {
+        let mut stmt = self.conn().prepare(&format!(
+            "SELECT json_extract(e.payload_json, '$.choice') AS choice, e.at,
+               json_extract(e.payload_json, '$.what'), json_extract(e.payload_json, '$.note')
+             FROM events e
+             WHERE e.idempotency_key >= 'overruled:' AND e.idempotency_key < 'overruled;'
+               AND json_extract(e.payload_json, '$.repo') = ?1 COLLATE NOCASE
+               AND NOT EXISTS (SELECT 1 FROM events
+                 WHERE idempotency_key = 'decided:overruled:' || choice)
+               AND (json_extract(e.payload_json, '$.question') IS NULL
+                 OR EXISTS (SELECT 1 FROM events q
+                   WHERE q.id = json_extract(e.payload_json, '$.question') AND {CLOSED}
+                     AND NOT EXISTS (SELECT 1 FROM events WHERE idempotency_key
+                       = 'attention:' || q.lane_id || ':read:' || q.id)))"
+        ))?;
+        let rows = stmt.query_map([repo], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
     /// `repo`'s newest `limit` decisions, newest first.
     pub fn orchestrator_decisions(
         &self,
@@ -643,6 +777,27 @@ pub(crate) fn guard(conn: &Connection, event: &Event) -> Checked<()> {
     if event.kind == EventKind::OrchestratorSwitched {
         return Ok(Ok(()));
     }
+    if event.kind == EventKind::OrchestratorOverruled {
+        if !matches!(event.actor.agent.as_deref(), Some("owner" | OWNER_UI)) {
+            return invalid("only the owner overrules a choice made for them".into());
+        }
+        if !text("note").is_some_and(one_line) {
+            return invalid(
+                "what to do instead is one non-blank line of at most 500 characters".into(),
+            );
+        }
+        let sql = "SELECT at || ': ' || json_extract(payload_json, '$.note') FROM events
+             WHERE idempotency_key >= ?1 || ':' AND idempotency_key < ?1 || ';'";
+        let id = &p.rest["choice"];
+        let first = conn.query_row(sql, [format!("overruled:{id}")], |r| r.get(0));
+        let first: Option<String> = first.optional()?;
+        return Ok(first.map_or(Ok(()), |first| {
+            Err(Refusal::Conflict {
+                entity: "choice",
+                message: format!("choice {id} is already overruled, at {first}"),
+            })
+        }));
+    }
     let sql = "SELECT session FROM orchestrators WHERE repo = ?1";
     let row: Option<Option<String>> = conn.query_row(sql, [repo], |r| r.get(0)).optional()?;
     let Some(holder) = row else {
@@ -675,6 +830,9 @@ pub(crate) fn guard(conn: &Connection, event: &Event) -> Checked<()> {
     if event.kind == EventKind::OrchestratorDecided {
         if !text("why").is_some_and(one_line) {
             return invalid("--why is one non-blank line of at most 500 characters".into());
+        }
+        if text("what").is_some_and(|what| !one_line(what)) {
+            return invalid("--chose is one non-blank line of at most 500 characters".into());
         }
         if let Some(id) = text("about").and_then(|a| a.strip_prefix("question:")) {
             let sql = format!(

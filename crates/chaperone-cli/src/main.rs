@@ -281,6 +281,7 @@ fn run(cli: Cli, text: bool, meta: &mut Meta) -> Result<Outcome, CliError> {
             text,
             by,
             said,
+            why,
             actor,
         } => {
             let machines = Machines::load(&path)?;
@@ -289,9 +290,17 @@ fn run(cli: Cli, text: bool, meta: &mut Meta) -> Result<Outcome, CliError> {
                 let (there, id) = (id.0.is_some(), id.1);
                 let act = said::answer(&ledger, id, &text)?;
                 let owner = said::owners(&ledger, said.as_deref(), there, &actor.resolve(), &act)?;
-                return inbox::answer_as(&ledger, id, &text, None, &owner.unwrap_or_default());
+                return inbox::answer_as(
+                    &ledger,
+                    id,
+                    &text,
+                    None,
+                    None,
+                    &owner.unwrap_or_default(),
+                );
             }
-            inbox::answer(&ledger, &machines, id, &text, by.as_deref(), &actor)
+            let (by, why) = (by.as_deref(), why.as_deref());
+            inbox::answer(&ledger, &machines, id, &text, by, why, &actor)
         }
         Cmd::RereadMachines { view, args } => {
             Machines::load(&path)?.reread(&view, &args);
@@ -316,6 +325,7 @@ fn run(cli: Cli, text: bool, meta: &mut Meta) -> Result<Outcome, CliError> {
             about,
             why,
             tell,
+            chose,
             order,
             after,
             before,
@@ -323,7 +333,24 @@ fn run(cli: Cli, text: bool, meta: &mut Meta) -> Result<Outcome, CliError> {
         } => {
             let ledger = Ledger::open(&path)?;
             let sides = (&after[..], &before[..]);
-            orchestrate::decide(&ledger, &about, &why, tell, order, sides, &actor)
+            orchestrate::decide(&ledger, &about, (&why, chose), tell, order, sides, &actor)
+        }
+        Cmd::Overrule {
+            id,
+            instead,
+            said,
+            actor,
+        } => {
+            let ledger = Ledger::open(&path)?;
+            let act = said::overrule(&ledger, &id, &instead)?;
+            let words = said.as_deref();
+            let owner = said::owners(&ledger, words, id.0.is_some(), &actor.resolve(), &act)?;
+            let actor = owner.map_or(actor, |o| cli::ActorArgs {
+                agent: o.agent,
+                session: o.session,
+            });
+            let machines = Machines::load(&path)?;
+            orchestrate::overrule(&ledger, &path, &machines, id, &instead, &actor)
         }
         Cmd::Summarize { file, actor } => {
             orchestrate::summarize(&Ledger::open(&path)?, &file, &actor)

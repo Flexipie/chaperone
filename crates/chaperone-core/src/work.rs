@@ -1433,6 +1433,7 @@ fn action(kind: EventKind, carries_handoff: bool) -> Option<&'static str> {
         | OrchestratorOutgrown
         | OrchestratorSummarized
         | OrchestratorPaused
+        | OrchestratorOverruled
         | SessionHeld => return None,
     })
 }
