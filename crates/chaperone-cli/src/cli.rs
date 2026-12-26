@@ -1855,7 +1855,8 @@ pub enum SlotCmd {
     Run {
         #[arg(long, value_enum, default_value_t = SlotKind::Heavy)]
         kind: SlotKind,
-        /// The repo the job counts for [default: that of the session's lane]
+        /// The repo the job counts for [default: that of the lane whose
+        /// session or smoke runs it]
         #[arg(long)]
         repo: Option<String>,
         #[arg(last = true, required = true, value_name = "COMMAND")]

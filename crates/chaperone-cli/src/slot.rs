@@ -66,6 +66,13 @@ fn on(path: &OsString, program: &str) -> bool {
     })
 }
 
+const REPO: &str = "CHAPERONE_SLOT_REPO";
+
+/// For a smoke, which runs without its session's variables.
+pub fn repo_env(lane: &WorkItem) -> Option<(OsString, OsString)> {
+    Some((REPO.into(), lane.repo_slug.as_ref()?.into()))
+}
+
 fn own_lane(db: &Path) -> Option<WorkItem> {
     let spawned = hook::spawned()?;
     let ledger = Ledger::open_read_only(db).ok()?;
@@ -98,9 +105,11 @@ pub fn run(db: &Path, command: &[String], repo: Option<String>) -> Result<Infall
         None => {
             let lane = own_lane(db);
             let name = std::env::var("DAISY_AGENT").unwrap_or_else(|_| "-".into());
+            let of_lane = || lane.as_ref()?.repo_slug.clone();
+            let of_smoke = || std::env::var(REPO).ok();
             let queued = Instant::now();
             let held = take(&Entry {
-                repo: repo.or_else(|| lane.as_ref()?.repo_slug.clone()),
+                repo: repo.or_else(of_lane).or_else(of_smoke),
                 rule: Some(Rule::Shares),
                 ..Entry::new(name, command.join(" "))
             })?;

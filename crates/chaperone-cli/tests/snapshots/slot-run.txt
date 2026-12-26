@@ -23,7 +23,7 @@ Options:
           [possible values: json, jsonl]
 
       --repo <REPO>
-          The repo the job counts for [default: that of the session's lane]
+          The repo the job counts for [default: that of the lane whose session or smoke runs it]
 
   -h, --help
           Print help (see a summary with '-h')

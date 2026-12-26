@@ -177,7 +177,7 @@ keys); without it this machine is `local`. A remote's rows are its last reading,
 | `finding label` | `<event> <key> --outcome wrong\|intentional\|did_not_matter\|fixed [--commit <sha>] --reason <r>` | write |
 | `finding overturn` | `<event> <key> --reason <r> [--said <words>\|--asked <question id>]` | write |
 | `evidence show` | `<sha256 or prefix>` | read, no ledger |
-| `slot run` | `[--kind heavy] [--repo <repo>] -- <command>...` | reads and writes the session's lane, if it has one; no envelope once the command starts |
+| `slot run` | `[--kind heavy] [--repo <repo>] -- <command>...` | reads and writes the session's lane, if it has one (in a smoke only the lane's repo is known, from `$CHAPERONE_SLOT_REPO`); no envelope once the command starts |
 | `slot list` | | read, no ledger |
 | `migrate` | (uses `--db`; no actor flags) | write, no event |
 | `install` | | no ledger, writes the marketplace dir, calls claude |

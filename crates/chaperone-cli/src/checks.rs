@@ -260,7 +260,7 @@ fn record(
     let files: Vec<_> = read.iter().map(|(file, _)| file.clone()).collect();
     ledger.check_record_with(actor, &input, &files, true)??;
     if run.is_some() {
-        let (ran, exit) = run_script(wt, argv(), &read[0])?;
+        let (ran, exit) = run_script(&item, argv(), &read[0])?;
         input.run = Some(json!({"argv": argv(), "exit": exit}));
         read[0] = ran;
     }
@@ -2395,6 +2395,9 @@ fn run_tests(
         slot.as_ref()
             .map(|(n, _, _)| ("CHAPERONE_SLOT".into(), n.into())),
     );
+    if check == "smoke" {
+        env.extend(slot::repo_env(&item));
+    }
     let commands = match &selected {
         Some((argv, from, files)) => {
             let list = checkout.dir.join(".git").join("chaperone-changed");
@@ -3056,21 +3059,22 @@ fn attach(wt: Option<&str>, path: &Path) -> Result<(Attached, Kept), CliError> {
 }
 
 /// A smoke claim's `argv` (bash, `--` and its script, `script` as read) run in
-/// the worktree `wt`'s root as `check run` runs a command: the script,
+/// the root of `item`'s worktree as `check run` runs a command: the script,
 /// the command and the end of its stderr and stdout, then its exit code,
 /// as the evidence file named for the script, and that code (null when it
 /// was killed or timed out). It is truncated when a stream lost its start
 /// too, and counts the script's redactions. A script that cannot start
 /// writes nothing.
 fn run_script(
-    wt: Option<&str>,
+    item: &WorkItem,
     argv: Vec<String>,
     (script, read): &(Attached, Kept),
 ) -> Result<((Attached, Kept), Value), CliError> {
-    let dir = Path::new(wt.unwrap_or_default());
+    let dir = Path::new(item.worktree_path.as_deref().unwrap_or_default());
     let deadline = Instant::now() + TESTS_TIMEOUT;
+    let env = slot::repo_env(item).into_iter().collect();
     let argvs = std::slice::from_ref(&argv);
-    let ran = run_commands(argvs, dir, Vec::new(), deadline, None)?;
+    let ran = run_commands(argvs, dir, env, deadline, None)?;
     let exit = ran.commands[0]["exit"].clone();
     let end = if ran.timed_out { " (timed out)" } else { "" };
     let text = format!("{}\n{}\nexit {exit}{end}\n", read.text, ran.text);
