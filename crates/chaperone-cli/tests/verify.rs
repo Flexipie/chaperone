@@ -6111,7 +6111,6 @@ fn a_test_proven_to_prove_nothing_blocks_until_it_is_gone() {
     assert_eq!(shown["body"], said);
     assert!(lane.prompts("# Review and merge")[0].contains("`sh run.sh <test>`"));
 
-    // The fix brings another one, which its recheck raises.
     let useless = titled(&lane, "useless");
     git(&lane.wt, &["rm", "-q", "tests/useless"], &[]);
     add_files(&lane, &[("tests/empty", b"true # empty\n")]);
