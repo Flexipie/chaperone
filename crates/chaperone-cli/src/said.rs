@@ -216,13 +216,16 @@ pub fn passed_on() -> Option<&'static Said> {
 }
 
 fn asked_there(remote: &Remote, id: i64, text: &str) -> Result<Act, CliError> {
-    let row = remote.question(id)?.unwrap_or_default();
+    let none = format!("that machine lists no question {id} that waits for an answer");
+    let row = match remote.question(id)? {
+        Some(row) => row,
+        None => (remote.stored_answer(id))
+            .map_err(|_| refuse(format!("{none}: it may already be answered")))?,
+    };
     let Some(asked_at) = row["asked_at"].as_str() else {
-        let none = format!("that machine lists no question {id} that waits for an answer");
-        return Err(refuse(match remote.stored_answer(id) {
-            Ok(Some(first)) => format!("question {id} there is already answered, {first}"),
-            Ok(None) => format!("{none}, and has stored none for it"),
-            Err(_) => format!("{none}: it may already be answered"),
+        return Err(refuse(match row["answer"].as_str() {
+            Some(first) => format!("question {id} there is already answered, {first}"),
+            None => format!("{none}, and has stored none for it"),
         }));
     };
     Ok(answering(

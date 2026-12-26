@@ -340,10 +340,9 @@ impl Remote {
         Ok(rows.into_iter().find(asked))
     }
 
-    pub fn stored_answer(&self, id: i64) -> Result<Option<String>, CliError> {
+    pub fn stored_answer(&self, id: i64) -> Result<Value, CliError> {
         let args = ["inbox".into(), format!("--question={id}")];
-        let data = self.call(&args, READ_TIMEOUT, "")?;
-        Ok(data["answer"].as_str().map(String::from))
+        self.call(&args, READ_TIMEOUT, "")
     }
 
     fn too_old(&self, e: CliError, flag: &str, what: &str) -> CliError {
