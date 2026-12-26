@@ -909,7 +909,7 @@ fn show_blocking(ledger: &Ledger, work: i64, stopped: &mut Value) -> Result<(), 
 }
 
 /// Verify's why for a `tests` or `smoke` step that did not pass: the command that
-/// failed (the last one run) and the read of the run's output, so a
+/// failed and the read of the run's output, so a
 /// lane runs that one command, not the suite again.
 fn failed(check: &str, p: &Value) -> String {
     let last = p["commands"].as_array().and_then(|c| c.last());
@@ -2197,8 +2197,7 @@ fn open_pr_base(wt: &Path, item: &WorkItem, branch: &str) -> Result<Option<Strin
 /// `check run tests` (or `smoke`, `check` naming the profile's table and
 /// the event's check): the `[tests]` commands of the base branch's profile
 /// (or its `changed` argv alone, given the merge base, the head and the
-/// changed paths), in order until one fails (and its `[rerun]` too, when it
-/// has one), in a fresh checkout of the lane's commit that
+/// changed paths), in order, in a fresh checkout of the lane's commit that
 /// the harness makes and removes, then the checkout must still be at that
 /// commit with no change or new untracked file. A pass on the same commit
 /// and profile replays without running anything. A run that times out
@@ -3684,8 +3683,6 @@ fn run_commands(
     Ok(ran)
 }
 
-/// The text is empty when the output lost its start: a partial list of
-/// names would rerun only some of the failed tests.
 fn run_one(
     ran: &mut Ran,
     argv: &[String],
@@ -3717,6 +3714,7 @@ fn run_one(
                 printed += &String::from_utf8_lossy(stream);
                 printed.push('\n');
             }
+            // A partial list of names would rerun only some failed tests.
             if done.cut {
                 printed.clear();
             }

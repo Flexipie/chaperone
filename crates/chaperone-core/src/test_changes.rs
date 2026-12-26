@@ -164,9 +164,7 @@ pub fn scan(patch: &str) -> Vec<TestChange> {
     found
 }
 
-/// `patch` is of whole files with no renames. A line of a helper in the
-/// test's file (in Rust, its `#[cfg(test)]` module) changes the test; one of
-/// another test does not.
+/// `patch` is of whole files with no renames.
 pub fn edited(patch: &str, name: &str) -> Option<bool> {
     let lines = parse(patch);
     let (old, new) = (side(&lines, '-'), side(&lines, '+'));
