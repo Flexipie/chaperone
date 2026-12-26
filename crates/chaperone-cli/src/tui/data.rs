@@ -145,7 +145,7 @@ pub fn snapshot(
         let read = machines.add(rows, machines.last(view, None));
         read.unwrap_or_default()
     };
-    let others = Others::read(ledger, false, |view| machines.last(view, None))?;
+    let others = Others::read(ledger, db, false, |view| machines.last(view, None))?;
     let mut inbox = inbox::rows(ledger, db, &others, agents)?;
     let inbox_read = inbox::gather(&mut inbox, machines, machines.last(INBOX, None));
     let inbox_read = inbox_read.unwrap_or_default();
@@ -469,9 +469,10 @@ impl Job {
                 let label_arg = label.as_ref().map(|l| format!("--label={l}"));
                 let (mut sent, mut refused) = (0, Vec::new());
                 let (mut unchecked, mut unread) = (BTreeSet::new(), Vec::new());
-                let others = Others::for_add(&to.ledger, &to.machines, to.name(), |view| {
-                    to.machines.last(view, None)
-                });
+                let others =
+                    Others::for_add(&to.ledger, db, &to.machines, to.name(), false, |view| {
+                        to.machines.last(view, None)
+                    });
                 let others = others.map_err(said)?;
                 let target = to.name().unwrap_or(&to.machines.machine);
                 for key in &keys {

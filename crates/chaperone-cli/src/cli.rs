@@ -1578,8 +1578,9 @@ pub enum QueueCmd {
         /// A name to group items by, one line
         #[arg(long)]
         label: Option<String>,
-        /// Wait until this key's work item is merged or done (repeat the flag
-        /// for more)
+        /// Wait until this key's work item is merged or done, or, for a GitHub key
+        /// with no lane anywhere, until GitHub calls it completed or merged (repeat
+        /// the flag for more)
         #[arg(long, value_name = "KEY")]
         after: Vec<String>,
         /// The issue's title, for a tracker key this machine's daisy app cannot read
@@ -1714,9 +1715,13 @@ pub enum QueueCmd {
         #[command(flatten)]
         actor: ActorArgs,
     },
-    /// Take an item out of the queue
+    /// Take an item out of the queue, or with --after only a wait of it
     Remove {
         key: String,
+        /// Drop only the wait for this key (repeat the flag for more): the item
+        /// keeps its place and its plan
+        #[arg(long, value_name = "KEY")]
+        after: Vec<String>,
         /// Run the real write and roll it back; meta.dry_run is true
         #[arg(long)]
         dry_run: bool,

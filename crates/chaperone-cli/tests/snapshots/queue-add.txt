@@ -11,7 +11,7 @@ Options:
       --repo <REPO>                Where the lane runs: owner/name or a path to its checkout (default: the repo of an owner/repo#N key; a tracker key needs it)
       --format <FORMAT>            Output format: json is one {ok, data, meta} object; jsonl is one item per line followed by a trailer that is the only line with an `ok` key [default: json] [possible values: json, jsonl]
       --label <LABEL>              A name to group items by, one line
-      --after <KEY>                Wait until this key's work item is merged or done (repeat the flag for more)
+      --after <KEY>                Wait until this key's work item is merged or done, or, for a GitHub key with no lane anywhere, until GitHub calls it completed or merged (repeat the flag for more)
       --title <TEXT>               The issue's title, for a tracker key this machine's daisy app cannot read
       --source-text-stdin          Read the issue's title and text from stdin, as JSON {"title", "body"}: its lane starts and its reviewers read it on a machine without daisy
       --agent <AGENT>              The CLI that runs the lane, not you: see --actor-agent [possible values: claude, codex, cursor]
