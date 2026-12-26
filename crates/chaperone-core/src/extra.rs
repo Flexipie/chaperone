@@ -8,12 +8,13 @@ use std::process::Command;
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
+use rusqlite::OptionalExtension;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 use crate::checks::{BODY_CHARS, NON_BLOCKING_SEVERITIES, NOTE_CHARS};
-use crate::child::{self, Failed};
-use crate::ledger::{Evidence, Finding, redact_text};
+use crate::child::{self, Done, Failed};
+use crate::ledger::{Evidence, Finding, Ledger, LedgerError, redact_text};
 use crate::pipeline::{Check, Runner};
 use crate::review::{self, Agents, Facts, Lens, Plan, Planned, Review, Ruling, SEVERITIES};
 
@@ -48,8 +49,8 @@ const TOOLS: [Tool; 2] = [
     },
     Tool {
         name: "agy",
-        args: "--no-server --mode plan --sandbox --agent extra-reviewer --input-format stream-json \
-               --output-format stream-json",
+        args: "--no-server --mode plan --sandbox --agent extra-reviewer --effort low \
+               --input-format stream-json --output-format stream-json",
         logins: &[
             ".gemini/antigravity-cli/antigravity-oauth-token-unified",
             ".gemini/antigravity-cli/antigravity-oauth-token-unified-session",
@@ -82,6 +83,56 @@ pub struct Reviewer {
     pub bin: Option<PathBuf>,
     pub bwrap: Option<PathBuf>,
     pub home: PathBuf,
+    pub resting: Option<Resting>,
+}
+
+/// Why a reviewer is skipped now, and the time of its last miss.
+pub struct Resting {
+    pub why: String,
+    pub since: String,
+}
+
+/// Whether reviewer `name` is skipped: its last three runs on this ledger, in any repo, gave no
+/// answer and the newest is under a day old. A skipped row is no run.
+pub fn resting(ledger: &Ledger, name: &str) -> Result<Option<Resting>, LedgerError> {
+    let sql = "SELECT max(at), strftime('%Y-%m-%dT%H:%M:%fZ', max(at), '+1 day') AS until FROM (
+                 SELECT at, row.value->>'$.ran' AS ran
+                   FROM events, json_each(payload_json, '$.extra') AS row
+                  WHERE kind = 'check.finished' AND json_extract(payload_json, '$.check') = 'review'
+                    AND json_extract(payload_json, '$.producer.kind') = 'harness'
+                    AND row.value->>'$.reviewer' = ?1 AND row.value->>'$.skipped' IS NULL
+                  ORDER BY events.id DESC LIMIT 3)
+               HAVING count(*) = 3 AND sum(ran) = 0
+                  AND until > strftime('%Y-%m-%dT%H:%M:%fZ', 'now')";
+    let found = ledger.conn().query_row(sql, [name], |r| {
+        let until: String = r.get(1)?;
+        Ok(Resting {
+            why: format!("no answer in its last 3 runs, tried again after {until}"),
+            since: r.get(0)?,
+        })
+    });
+    Ok(found.optional()?)
+}
+
+/// Each reviewer that did not answer in lane `work`'s newest review that had any, for the PR
+/// body: never in the tool's own words.
+pub fn unanswered(ledger: &Ledger, work: i64) -> Result<Vec<String>, LedgerError> {
+    let sql = "SELECT row.value->>'$.reviewer', row.value->>'$.skipped'
+                 FROM events, json_each(payload_json, '$.extra') AS row
+                WHERE row.value->>'$.ran' = 0 AND events.id = (
+                  SELECT max(id) FROM events WHERE lane_id = ?1 AND kind = 'check.finished'
+                     AND json_extract(payload_json, '$.check') = 'review'
+                     AND json_extract(payload_json, '$.producer.kind') = 'harness'
+                     AND json_extract(payload_json, '$.extra') IS NOT NULL)";
+    let mut rows = ledger.conn().prepare(sql)?;
+    let rows = rows.query_map([work], |r| {
+        let (name, skipped): (String, Option<String>) = (r.get(0)?, r.get(1)?);
+        Ok(match skipped {
+            Some(why) => format!("{name} skipped, {why}"),
+            None => format!("{name} did not answer"),
+        })
+    })?;
+    Ok(rows.collect::<Result<_, _>>()?)
 }
 
 const HEAD: &str = "# An extra review\n\nYou did not write the change below and owe its author \
@@ -144,8 +195,33 @@ impl Reviewer {
     ) -> Value {
         let started = Instant::now();
         let mut row = json!({"reviewer": self.name, "usage": null, "findings": []});
-        let said = self.ask(dir, prompt, end, wait).and_then(|(tool, out)| {
-            row["answer_ref"] = json!(store.put(&out).ok().map(|kept| kept.hash));
+        if let Some(rest) = &self.resting {
+            row["ran"] = json!(false);
+            row["skipped"] = json!(rest.why);
+            row["since"] = json!(rest.since);
+            return row;
+        }
+        let said = self.ask(dir, prompt, end, wait).and_then(|(tool, done)| {
+            let out = String::from_utf8_lossy(&done.out).into_owned();
+            let err = String::from_utf8_lossy(&done.err);
+            let answered = done.status.success() && !done.timed_out;
+            let printed = if answered {
+                &out
+            } else {
+                &format!("{out}\n{err}")
+            };
+            row["answer_ref"] = json!(store.put(printed).ok().map(|kept| kept.hash));
+            if done.timed_out {
+                row["timed_out"] = json!(true);
+                return Err(late(wait));
+            }
+            if done.cut {
+                return Err(format!("its answer is past {OUT_BYTES} bytes"));
+            }
+            if !answered {
+                let said = (tool.answer)(&out).err().unwrap_or_default();
+                return Err(format!("{}: {said} {}", done.status, err.trim()));
+            }
             let (text, mut usage) = (tool.answer)(&out)?;
             if let Some(counts) = usage.as_object_mut() {
                 counts.retain(|_, n| n.is_number());
@@ -168,7 +244,7 @@ impl Reviewer {
         prompt: &str,
         end: &OnceLock<Instant>,
         wait: Duration,
-    ) -> Result<(&'static Tool, String), String> {
+    ) -> Result<(&'static Tool, Done), String> {
         let tool = TOOLS.iter().find(|t| t.name == self.name);
         let tool = tool.ok_or("not a tool Chaperone knows")?;
         let mut cmd = self.boxed(tool, dir)?;
@@ -177,21 +253,10 @@ impl Reviewer {
         let done = child::run_until(&mut cmd, Some(input.as_bytes()), &deadline, OUT_BYTES);
         let done = done.map_err(|e| match e {
             Failed::Spawn(e) => format!("not run: bwrap did not start: {e}"),
-            Failed::TimedOut => {
-                format!("no answer {} s after the main review", wait.as_secs())
-            }
+            Failed::TimedOut => late(wait),
             Failed::Wait(e) => e.to_string(),
         })?;
-        let out = String::from_utf8_lossy(&done.out).into_owned();
-        if done.cut {
-            return Err(format!("its answer is past {OUT_BYTES} bytes"));
-        }
-        if !done.status.success() {
-            let said = (tool.answer)(&out).err().unwrap_or_default();
-            let err = String::from_utf8_lossy(&done.err);
-            return Err(format!("{}: {said} {}", done.status, err.trim()));
-        }
-        Ok((tool, out))
+        Ok((tool, done))
     }
 
     fn boxed(&self, tool: &Tool, dir: &Path) -> Result<Command, String> {
@@ -482,6 +547,10 @@ fn store_confirmed(
         review.raised.push(f);
     }
     Ok(())
+}
+
+fn late(wait: Duration) -> String {
+    format!("no answer {} s after the main review", wait.as_secs())
 }
 
 fn cursor_answer(out: &str) -> Result<(String, Value), String> {
