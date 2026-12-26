@@ -1315,16 +1315,15 @@ fn added_lines(diff: &str) -> BTreeSet<(String, u64)> {
     added
 }
 
-pub(crate) fn status(f: &Finding) -> &str {
+fn status(f: &Finding) -> &str {
     f.rest
         .get("status")
         .and_then(Value::as_str)
         .unwrap_or_default()
 }
 
-/// Waived, or ruled wrong: raised again, it is no new finding.
-pub(crate) fn settled(f: &Finding) -> bool {
-    ["waived", "refuted"].contains(&status(f))
+pub(crate) fn waived(f: &Finding) -> bool {
+    status(f) == "waived"
 }
 
 /// Whether an earlier finding still blocks, as the gate counts it.

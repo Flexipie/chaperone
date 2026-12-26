@@ -372,7 +372,7 @@ key; else null. Rule on it all the same.
 one you cannot decide. Severity, style and the work a fix takes are no reasons.";
 
 const REPEATS: &str = "\n`same_as` may name one of these too, by its `key`, when a finding is that \
-same failure at the same place. It is null when this commit makes a settled one new, and for a bug \
+same failure at the same place. It is null when this commit makes a waived one new, and for a bug \
 that is only like it or near it.\n";
 
 #[allow(clippy::too_many_arguments)]
@@ -489,9 +489,9 @@ pub fn confirm(
         let mut why = r.why.clone();
         if let Some(first) = repeats.get(&r.key) {
             f["same_as"] = json!(first.finding_key);
-            if review::settled(first) {
+            if review::waived(first) {
                 holds = false;
-                why = format!("{} before: {why}", review::status(first));
+                why = format!("waived before: {why}");
             }
         }
         f["status"] = json!(if holds { "confirmed" } else { "dropped" });
@@ -533,7 +533,7 @@ fn store_confirmed<'a>(
         };
         let root = root(&r.key);
         let first = earlier.iter().find(|f| f.finding_key == root);
-        if let Some(first) = first.filter(|f| review::settled(f) || review::blocks(f)) {
+        if let Some(first) = first.filter(|f| review::waived(f) || review::blocks(f)) {
             repeats.insert(r.key.clone(), first);
             continue;
         }

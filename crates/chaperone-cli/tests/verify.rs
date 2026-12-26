@@ -5071,7 +5071,7 @@ fn on_a_recheck_an_extra_reviewer_sees_the_fix_and_blocks_only_on_its_lines() {
 
 /// What a recheck's second reviewer finds again, by what became of the first finding.
 #[test]
-fn a_finding_raised_again_is_new_only_when_the_first_was_fixed() {
+fn a_finding_raised_again_is_new_unless_the_first_is_waived_or_open() {
     if !boxes() {
         return;
     }
@@ -5081,6 +5081,7 @@ fn a_finding_raised_again_is_new_only_when_the_first_was_fixed() {
         ("waived-again", "", false, vec![], false),
         ("new-beside-waived", "", true, vec!["new"], true),
         ("open-again", "open", false, vec![], true),
+        ("refuted-again", "disproved", false, vec!["again"], true),
         ("fixed-in-this-run", "fixed", false, vec!["again"], true),
         ("fixed-came-back", "fixed", false, vec!["again"], true),
     ] {
@@ -5098,6 +5099,9 @@ fn a_finding_raised_again_is_new_only_when_the_first_was_fixed() {
         if ruled.is_empty() {
             waive(&lane, &f, "accepted");
             rulings.pop();
+        }
+        if ruled == "disproved" {
+            assert_eq!(prove(&lane, &f, "lib.rs:1 stops it").0, 0);
         }
         if case == "fixed-came-back" {
             commit_lib(&lane, "one\n");

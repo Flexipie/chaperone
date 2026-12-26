@@ -296,7 +296,7 @@ Below, "claim" is a session's `smoke`, "daisy" both daisy reviews, any other che
 | `verdict_from` | `review` | Only late or required lenses ran: the review whose `verdict` it keeps |
 | `carried_from`, `carried_by` | `review` | No session ran: the event whose findings and rulings count; why, `patch_id` or `after_review` (absent on the same tree) |
 | `code_lines_after_review` | `review` | Code lines changed since a session read the change; null after a rebase |
-| `extra` | `review` | None when the main session did not answer. A row per extra reviewer: `reviewer`, `ran`, `error`, `skipped`, `since`, `elapsed_ms`, `answer_ref`, `timed_out`, `usage`, `not_checked`, `findings` (each with `found_by`, `reason`, `status` `unconfirmed`, `confirmed` or `dropped`, and `same_as`, `<event>/<key>` of the earlier finding that answers for a confirmed one, which is then not stored again) |
+| `extra` | `review` | None when the main session did not answer. A row per extra reviewer: `reviewer`, `ran`, `error`, `skipped`, `since`, `elapsed_ms`, `answer_ref`, `timed_out`, `usage`, `not_checked`, `findings` (each with `found_by`, `reason`, `status` `unconfirmed`, `confirmed` or `dropped`, and `same_as` on one that held but repeats an earlier finding, that one's `<event>/<key>`: not stored again, `dropped` when that one is waived, `confirmed` when it still blocks) |
 | `extra_check` | `review` | The session row of the check of those findings |
 | `job`, `review` | daisy | Daisy's job id; its `status`, `phase`, `source`, `pr_ref`, `branch`, `repo` |
 | `score`, `verdict` | daisy | Daisy's, when it ran |
