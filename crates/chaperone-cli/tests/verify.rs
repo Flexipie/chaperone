@@ -715,8 +715,6 @@ fn a_review_stop_shows_the_owners_overturn_over_an_older_ruling() {
     assert_eq!(out["stopped"]["findings"][0]["why"], "it is one", "{out}");
 }
 
-/// A diff past the cap reaches the review, which records it over the cap and
-/// is asked what to cut.
 #[test]
 fn an_over_cap_diff_reaches_review_and_a_cut_blocks() {
     let lane = on_lean7(lean("no", risk("cut: the helper"), json!([])), "");

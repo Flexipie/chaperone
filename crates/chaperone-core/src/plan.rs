@@ -83,9 +83,6 @@ pub fn cases(plan: &str) -> Vec<Case> {
 
 pub const NO_SESSION: &str = "no_session";
 
-/// `check run plan`: the
-/// plan written to `store` and one [`EVENT_CHECK`], which the review and
-/// `verify`'s cases read.
 pub fn keep(
     ledger: &Ledger,
     actor: &Actor,

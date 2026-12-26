@@ -102,8 +102,7 @@ pub struct Facts {
     /// What the change is for, as the ledger holds it ([`goal`]): every
     /// lens's.
     pub goal: String,
-    /// The lane's newest stored plan ([`plan_text`]), shown on its
-    /// first review only.
+    /// Shown on the lane's first review only.
     pub plan_text: Option<String>,
     /// The newest smoke on the commit (`verdict::smoke`).
     pub smoke: Value,

@@ -1,5 +1,5 @@
 # With no `send_backs` limit a verify round stops a lane only for the change itself (#650): a case no
-# smoke showed and a size past `code_lines` are listed, not sent back. The other rules: lean6.toml.
+# smoke showed and a size past `code_lines` are listed, not sent back.
 
 schema = 2
 id = "lean8"

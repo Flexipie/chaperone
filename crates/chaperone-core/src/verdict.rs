@@ -459,8 +459,8 @@ fn prefix_why(said: &mut Value, prefix: &str) {
 
 /// Each blocking finding of review `id` on lane `work` as `"<title>"
 /// <status>` (a waiver with its kind), when there is one and each is
-/// waived (not `accepted`), refuted or fixed; else none. With `lists_cuts`, when no other
-/// finding blocked, the same of each `cut:` one the harness made an `improvement`.
+/// waived (not `accepted`), refuted or fixed; else none. With `lists_cuts`, `cut:`
+/// findings the harness stored as `improvement` count too.
 fn settled(
     ledger: &Ledger,
     work: i64,
