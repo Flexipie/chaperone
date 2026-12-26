@@ -1,6 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::{OsStr, OsString};
 use std::io::ErrorKind;
+use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -23,24 +24,16 @@ const FOCUS_MINS: i64 = 60;
 const WAITED_MINS: i64 = 30;
 const CARGO_TAG: &[u8] = b"Signature: 8a477f597d28d172789f06886806bc55";
 const GONE: &str = "gone-";
+const INDEX_CAP: usize = 64 << 20;
 
 enum Cleaned {
     Removed,
-    Waits(&'static str),
+    Waits(String),
 }
 
 pub fn run(ledger: &Ledger, db: &Path) -> Result<Value, CliError> {
     let (mut removed, mut waits, mut kept) = (vec![], vec![], vec![]);
-    let mut worktrees: BTreeMap<PathBuf, Vec<EndedWorktree>> = BTreeMap::new();
-    for lane in ledger.work_ended_worktrees(&ledger.now()?)? {
-        if is_here(&lane.worktree) {
-            worktrees
-                .entry(real(&lane.worktree))
-                .or_default()
-                .push(lane);
-        }
-    }
-    for (wt, lanes) in worktrees {
+    for (wt, lanes) in ended(ledger)? {
         let last = &lanes[lanes.len() - 1];
         let row = |why: Option<String>| {
             let mut row = json!({"work_id": last.work_id, "worktree": last.worktree});
@@ -51,12 +44,25 @@ pub fn run(ledger: &Ledger, db: &Path) -> Result<Value, CliError> {
         };
         match clean(ledger, &wt, &lanes) {
             Ok(Cleaned::Removed) => removed.push(row(None)),
-            Ok(Cleaned::Waits(why)) => waits.push(row(Some(why.into()))),
+            Ok(Cleaned::Waits(why)) => waits.push(row(Some(why))),
             Err(e) => kept.push(row(Some(ErrorBody::from_cli(&e).message))),
         }
     }
     write_beside(db, ".kept", &json!(kept))?;
     Ok(json!({"removed": removed, "waits": waits, "kept": kept}))
+}
+
+fn ended(ledger: &Ledger) -> Result<BTreeMap<PathBuf, Vec<EndedWorktree>>, CliError> {
+    let mut worktrees: BTreeMap<PathBuf, Vec<EndedWorktree>> = BTreeMap::new();
+    for lane in ledger.work_ended_worktrees(&ledger.now()?)? {
+        if is_here(&lane.worktree) {
+            worktrees
+                .entry(real(&lane.worktree))
+                .or_default()
+                .push(lane);
+        }
+    }
+    Ok(worktrees)
 }
 
 pub fn kept(db: &Path) -> Result<Vec<Value>, CliError> {
@@ -89,6 +95,7 @@ pub(crate) fn beside(db: &Path, suffix: &str) -> PathBuf {
 
 fn clean(ledger: &Ledger, wt: &Path, lanes: &[EndedWorktree]) -> Result<Cleaned, CliError> {
     let left = |why: String| Err(CliError::Internal(why));
+    let waits = |why: &str| Ok(Cleaned::Waits(why.into()));
     let until = Instant::now() + READ_TIMEOUT;
     let read = |args: &[&str]| harness_git(wt, args, until).map(|(out, _)| out);
 
@@ -101,14 +108,14 @@ fn clean(ledger: &Ledger, wt: &Path, lanes: &[EndedWorktree]) -> Result<Cleaned,
         return left("its folder is no longer a git worktree".into());
     }
     if git_dir == common {
-        return Ok(Cleaned::Waits("it is the repo's main checkout"));
+        return waits("it is the repo's main checkout");
     }
     if !crate::worktree::cleans_up(Path::new("git"), wt, until)? {
-        return Ok(Cleaned::Waits("the repo's profile switches it off"));
+        return waits("the repo's profile switches it off");
     }
     for lane in lanes {
         if ledger.work_next_in_lane(lane.work_id)?.is_some() {
-            return Ok(Cleaned::Waits("the lane's next item takes the worktree"));
+            return waits("the lane's next item takes the worktree");
         }
     }
 
@@ -163,12 +170,29 @@ fn clean(ledger: &Ledger, wt: &Path, lanes: &[EndedWorktree]) -> Result<Cleaned,
     let entries = status.split('\0').filter(|e| !e.is_empty());
     let (smokes, changed): (Vec<_>, Vec<_>) =
         entries.partition(|e| is_smoke(e) && lanes.iter().all(|l| l.merged.is_some()));
+    let more = |n: usize| match n {
+        1 => String::new(),
+        n => format!(" and {} more", n - 1),
+    };
     if let Some(first) = changed.first() {
-        let more = match changed.len() {
-            1 => String::new(),
-            n => format!(" and {} more", n - 1),
-        };
+        let more = more(changed.len());
         return left(format!("it has uncommitted changes: {}{more}", &first[3..]));
+    }
+    let hidden = hidden(wt, until)?;
+    if let Some(first) = hidden.first() {
+        let (first, more) = (first.display(), more(hidden.len()));
+        return left(format!(
+            "it has files hidden from git status (skip-worktree or assume-unchanged): {first}{more}"
+        ));
+    }
+    let worktrees = read(&["worktree", "list", "--porcelain"])?;
+    let mut worktrees = worktrees
+        .lines()
+        .filter_map(|l| l.strip_prefix("worktree "));
+    if let Some(inner) =
+        worktrees.find(|at| is_here(at) && real(at) != wt && real(at).starts_with(wt))
+    {
+        return left(format!("another worktree is in it: {inner}"));
     }
     for (file, why) in [
         ("locked", "its worktree is locked (git worktree lock)"),
@@ -190,11 +214,15 @@ fn clean(ledger: &Ledger, wt: &Path, lanes: &[EndedWorktree]) -> Result<Cleaned,
         .iter()
         .filter_map(|w| w["workspace_id"].as_str())
         .collect();
+    let mut shells = Vec::new();
     for pane in rows("pane").map_err(CliError::Internal)? {
         let inside = |v: &Value| v.as_str().is_some_and(|at| real(at).starts_with(wt));
         let of = pane["workspace_id"].as_str().unwrap_or("unknown");
         if (inside(&pane["cwd"]) || inside(&pane["foreground_cwd"])) && !ids.contains(&of) {
             return left(format!("a terminal of another workspace, {of}, is in it"));
+        }
+        if ids.contains(&of) {
+            shells.push(shell_of(&pane)?);
         }
     }
     for agent in agents.as_array().into_iter().flatten() {
@@ -206,9 +234,17 @@ fn clean(ledger: &Ledger, wt: &Path, lanes: &[EndedWorktree]) -> Result<Cleaned,
         }
         match agent["agent_status"].as_str().unwrap_or("unknown") {
             "idle" | "done" => {}
-            "working" => return Ok(Cleaned::Waits("its agent is working")),
+            "working" => return waits("its agent is working"),
             status => return left(format!("the agent in its workspace is {status}")),
         }
+    }
+
+    if let Some(command) = procs::busy_in(wt, &shells).map_err(LedgerError::from)? {
+        return waits(&runs("worktree or workspace", &command));
+    }
+    let work_ids = |lanes: &[EndedWorktree]| lanes.iter().map(|l| l.work_id).collect::<Vec<_>>();
+    if ended(ledger)?.get(wt).map(|now| work_ids(now)) != Some(work_ids(lanes)) {
+        return waits("its lanes changed while it was checked");
     }
 
     for id in ids {
@@ -225,6 +261,38 @@ fn clean(ledger: &Ledger, wt: &Path, lanes: &[EndedWorktree]) -> Result<Cleaned,
         harness_git(common, &["branch", "-D", "--", branch], until)?;
     }
     Ok(Cleaned::Removed)
+}
+
+/// The files on disk whose changes `git status` leaves out: assume-unchanged (a lower-case tag)
+/// or skip-worktree (`S`), which a sparse checkout also sets on files it does not write.
+fn hidden(wt: &Path, until: Instant) -> Result<Vec<PathBuf>, CliError> {
+    let args = ["ls-files", "-v", "-z"];
+    let Ok((out, false)) = git::git(Path::new("git"), wt, &args, until, INDEX_CAP) else {
+        return Err(CliError::Internal("git ls-files: no whole answer".into()));
+    };
+    let marked = out.split(|b| *b == 0).filter_map(|e| match e {
+        [tag, b' ', path @ ..] if tag.is_ascii_lowercase() || *tag == b'S' => {
+            Some(PathBuf::from(OsStr::from_bytes(path)))
+        }
+        _ => None,
+    });
+    Ok(marked
+        .filter(|path| wt.join(path).symlink_metadata().is_ok())
+        .collect())
+}
+
+fn shell_of(pane: &Value) -> Result<u32, CliError> {
+    let id = pane["pane_id"].as_str().unwrap_or("unknown");
+    let info = herdr(&["pane", "process-info", "--pane", id]).map_err(CliError::Internal)?;
+    let shell = info["result"]["process_info"]["shell_pid"].as_u64();
+    shell.and_then(|pid| pid.try_into().ok()).ok_or_else(|| {
+        CliError::Internal(format!("herdr pane process-info: no shell_pid for {id}"))
+    })
+}
+
+fn runs(place: &str, command: &str) -> String {
+    let command: String = command.chars().take(80).collect();
+    format!("a process runs in its {place}: {command}")
 }
 
 /// A local ref of a branch deleted at origin stays until a prune, so only one still at origin counts.
@@ -325,9 +393,8 @@ fn give_back(ledger: &Ledger, db: &Path, lane: &WorkItem) -> Result<Vec<PathBuf>
                 return left(format!("its agent is {status}"));
             }
         }
-        if let Some(command) = procs::busy_in(wt).map_err(LedgerError::from)? {
-            let command: String = command.chars().take(80).collect();
-            return left(format!("a process runs in its worktree: {command}"));
+        if let Some(command) = procs::busy_in(wt, &[]).map_err(LedgerError::from)? {
+            return left(runs("worktree", &command));
         }
     }
     std::fs::create_dir_all(&targets).map_err(LedgerError::from)?;

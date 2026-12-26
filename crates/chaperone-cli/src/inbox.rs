@@ -25,7 +25,7 @@ use crate::machines::{Asked, INBOX, Machines};
 use crate::orchestrate;
 use crate::output::{CliError, Meta, Outcome};
 use crate::plans::{CLAUDE_LEFT, claude_left};
-use crate::queue::{Others, on_claude};
+use crate::queue::Others;
 use crate::quiet::Watch;
 use crate::said;
 use crate::work::{items, one, value};
@@ -289,7 +289,7 @@ pub fn rows(
     let queued = queue
         .items
         .iter()
-        .filter(|i| i.waiting.is_none() && on_claude(i));
+        .filter(|i| i.waiting.is_none() && i.on_claude());
     let queued = queued.count();
     let mut stopped = holds::on(ledger)?;
     let key = |h: &Hold| -> Result<String, CliError> {

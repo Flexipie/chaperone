@@ -16,6 +16,7 @@ use serde_json::{Value, json};
 use crate::checks::{ask_words, harness_git, pr_open, rewrite_body};
 use crate::lanes::{check_state, herdr_agents, part, pulls};
 use crate::output::{CliError, ErrorBody, Outcome};
+use crate::update::MERGE_ONLY;
 use crate::work::{hand_off, observed_head};
 use crate::worktree::{Flakes, failed_name, flakes};
 
@@ -305,8 +306,10 @@ fn judge(pr: &Value, wait: &CiWait) -> Ci {
         return Ci::Waits(format!("GitHub has the PR at {}", short(on)));
     }
     if pr["mergeable"] == "CONFLICTING" {
-        let why = "it conflicts with its base: \"The base moved\" in the chaperone:lane skill";
-        return Ci::Red(why.into(), Failed::default());
+        let why = "it conflicts with its base: hand off `active`, `git fetch origin` and merge the \
+                   base branch";
+        let why = format!("{why}, {MERGE_ONLY}, then verify again");
+        return Ci::Red(why, Failed::default());
     }
     let running = runs.iter().any(|s| check_state(s) == "pending");
     let red = nodes.iter().filter(|c| check_state(c) == "fail");
