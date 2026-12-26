@@ -190,7 +190,8 @@ pub enum Cmd {
     /// first; the same one again prompts a lane that has not read it), then
     /// prompt the lane through herdr when its agent is idle;
     /// else the lane's next session-start or stop hook hands it over. For the
-    /// owner (the default with no agent and session set) or an orchestrator
+    /// owner (the default with no agent and session set, but refused over ssh
+    /// with no terminal) or an orchestrator
     Answer {
         /// The question's id, as `inbox` shows it: `<machine>:<id>` for one
         /// on another machine, whose ledger takes the answer
@@ -206,6 +207,8 @@ pub enum Cmd {
         /// reason. `brief` and `inbox` list it, and `overrule` changes it
         #[arg(long, value_name = "REASON")]
         why: Option<String>,
+        #[arg(long, hide = true)]
+        said_stdin: bool,
         #[command(flatten)]
         actor: ActorArgs,
     },

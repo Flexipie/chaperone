@@ -46,6 +46,7 @@ An event of a command an agent ran on the owner's yes (`--said`, `--asked`) has 
 | `typed_at` | When they typed or answered it |
 | `agent`, `session` | Who it was given through |
 | `message`, `chat` | `--said`: the transcript's message id and the agent CLI's session id |
+| `machine` | `answer <machine>:<id>`: the machine that checked the words; `chat`, `agent`, `session` and the clock of `typed_at` are its |
 | `question` | `--asked`: the question's event id, in place of `message` and `chat` |
 
 ## M1 kinds

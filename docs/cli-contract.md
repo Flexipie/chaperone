@@ -18,6 +18,7 @@ Flags follow the binary's `0.y.z` and payloads the contract number, 0 for now ([
 | `--session`, `DAISY_SESSION` | `[A-Za-z0-9._:-]{1,120}`. Required by every write. |
 | `CHAPERONE_WORK`, `CHAPERONE_ORCHESTRATOR` | Set in a lane's and an orchestrator's session, which are never the owner by default (Who may run what, below). |
 | `CHAPERONE_LOCAL=1` | Reads no other machine. Set for the chaperone that is run over ssh. |
+| `SSH_CONNECTION` | With it set, `answer` with no name and no terminal is refused: `ssh <host> chaperone answer` is not the owner (#682). |
 | `DAISY_CLI_READONLY=1` | Refuses every command that is not a read, `--dry-run` included (`read_only`). |
 | `--dry-run` | Validates and prints what would be written. Writes nothing. |
 
@@ -207,7 +208,9 @@ This guards honest agents: names and sessions are read as declared, and a proces
   two, or with `CHAPERONE_WORK` or `CHAPERONE_ORCHESTRATOR` set, they are refused.
 - **The owner's yes.** The commands with `--said` in the table are the owner's, whole or in part. An agent runs one on their
   yes: `--said` with their words as typed in its chat ([ADR 0577](decisions/0577-the-owners-yes-in-chat.md)), or `--asked`
-  with the question that had the command. It then runs as `owner`, with every gate as it is.
+  with the question that had the command. It then runs as `owner`, with every gate as it is. For another machine only
+  `answer <machine>:<id> --said` does: the words are checked here, and that machine
+  compares them with its question.
 
 | Command | Without the owner's yes |
 | --- | --- |
