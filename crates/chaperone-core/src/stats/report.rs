@@ -5,6 +5,7 @@ use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, 
 use serde_json::{Value, json};
 
 use super::{ExtraReviewer, Lane, UNKNOWN};
+use crate::checks::FITS;
 use crate::ledger::{Checked, Ledger, LedgerError, Refusal, check_schema, running_check};
 use crate::work::IS_HANDOFF;
 
@@ -252,7 +253,7 @@ fn activity(conn: &Connection, lane: &Lane, day: &Day) -> Result<Activity, Ledge
             ("check.finished", _) => {
                 from -= p["elapsed_ms"].as_f64().unwrap_or_default() / 86_400_000.0;
                 let check = p["check"].as_str().unwrap_or_default();
-                let of_verify = !matches!(check, "plan_check" | "explain" | "rounds_waiver");
+                let of_verify = !matches!(check, "plan_check" | "explain" | "rounds_waiver" | FITS);
                 if of_verify && p["producer"]["kind"] == "harness" {
                     did.first_verify.get_or_insert(from);
                 }

@@ -59,6 +59,7 @@ const HARNESS_CHECKS: &[&str] = &[
     "cases",
     "tidy",
     "explain",
+    crate::checks::FITS,
 ];
 
 enum By {

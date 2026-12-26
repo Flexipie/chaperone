@@ -122,6 +122,9 @@ pub struct RunInput {
     pub checkout_ms: Option<u64>,
 }
 
+/// The check of a lane's commit merged with its base.
+pub const FITS: &str = "fits";
+
 pub const ATTENTION_TYPES: &[&str] = &[
     "asked",
     "answered",
@@ -746,14 +749,18 @@ impl Ledger {
     /// or a review that is not complete runs again, and a run back on an earlier commit after another
     /// appends, as `check record`'s flip back does. Read before the write
     /// lock; the lane's run lock keeps two runs from reading it at once.
+    /// For [`FITS`], only a timed-out run on the same commit and profile counts.
     pub fn run_key(&self, input: &RunInput) -> Result<String, LedgerError> {
         let attempt: i64 = self.conn().query_row(
             "SELECT coalesce(max(id), 0) FROM events WHERE lane_id = ?1 AND kind = 'check.finished'
                AND json_extract(payload_json, '$.check') = ?2
-               AND NOT (json_extract(payload_json, '$.head_sha') IS ?3
+               AND CASE WHEN ?2 = 'fits' THEN json_extract(payload_json, '$.head_sha') IS ?3
+                 AND json_extract(payload_json, '$.profile') IS ?4
+                 AND json_extract(payload_json, '$.timed_out') IS 1
+               ELSE NOT (json_extract(payload_json, '$.head_sha') IS ?3
                  AND json_extract(payload_json, '$.profile') IS ?4
                  AND json_extract(payload_json, '$.result') IS NOT 'fail'
-                 AND json_extract(payload_json, '$.complete') IS NOT 0)",
+                 AND json_extract(payload_json, '$.complete') IS NOT 0) END",
             params![input.work, input.check, input.head, input.profile],
             |r| r.get(0),
         )?;

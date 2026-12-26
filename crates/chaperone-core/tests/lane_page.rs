@@ -159,6 +159,8 @@ fn the_step_is_what_the_ledger_recorded() {
     assert_eq!(step(), ("building", None, at(1)));
     check(2, json!({"check": "size_waiver"}));
     assert_eq!(step().0, "building");
+    check(2, json!({"check": "fits"}));
+    assert_eq!(step().0, "building");
     check(3, json!({"check": "smoke"}));
     assert_eq!(step(), ("checking", None, at(3)));
     check(4, json!({"complete": false}));
