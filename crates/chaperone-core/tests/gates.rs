@@ -492,17 +492,18 @@ fn merge_head_is_a_prefix_of_the_handoff_head() {
 fn a_high_risk_change_needs_a_second_model_or_a_decision() {
     let second = denied("second_review", &["commit.risk", "review.second"]);
     let past = denied("smoke_or_no_code", &SMOKE);
-    let lane_at = |risk: Value| {
+    let lane_from = |risk: Value, then: Value| {
         let lane = Gated::on("lean7", "code");
-        let mut diff = json!({"code_lines": 5, "changes_code": true, "uncounted_files": 0});
-        if !risk.is_null() {
-            diff["risk"] = json!({"tier": risk, "why": "w", "orchestrator": "low"});
-        }
-        for head in [HEAD, OTHER] {
-            lane.run("diff", head, diff.clone());
+        for (head, risk) in [(HEAD, risk), (OTHER, then)] {
+            let mut diff = json!({"code_lines": 5, "changes_code": true, "uncounted_files": 0});
+            if !risk.is_null() {
+                diff["risk"] = json!({"tier": risk, "why": "w", "orchestrator": "low"});
+            }
+            lane.run("diff", head, diff);
         }
         lane
     };
+    let lane_at = |risk: Value| lane_from(risk.clone(), risk);
     let review = |lane: &Gated, head: &str, fields: Value| {
         let id = lane.run("review", head, fields).event_id;
         lane.rule(&lane.owner, id, "correctness-blocker", "refuted");
@@ -556,4 +557,15 @@ fn a_high_risk_change_needs_a_second_model_or_a_decision() {
         "extra": [{"reviewer": "claude", "ran": true}]});
     review(&lane, HEAD, recheck);
     assert_eq!(lane.ready(HEAD), past, "the stand-in saw the whole change");
+
+    for (extra, gate) in [
+        (json!([]), &second),
+        (json!([{"reviewer": "claude", "ran": true}]), &past),
+    ] {
+        let lane = lane_from(json!("medium"), json!("high"));
+        let first = review(&lane, HEAD, fresh(1, true));
+        let recheck = json!({"complete": true, "rechecked_from": first, "extra": extra});
+        review(&lane, OTHER, recheck);
+        assert_eq!(&lane.ready(OTHER), gate, "answered at medium risk: {extra}");
+    }
 }

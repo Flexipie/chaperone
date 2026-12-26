@@ -291,7 +291,7 @@ Below, "claim" is a session's `smoke`, "daisy" both daisy reviews, any other che
 | `patch_id` | `review` | Id of the lane's own diff; the same id carries the review |
 | `rechecked_from`, `no_stands` | `review` | The fresh review whose findings it rules on; true when its no outlives settling them |
 | `proof` | `review` | The `finding.updated` of the newest `wrong` label on a risk its recheck was shown |
-| `verdict_from` | `review` | Only late or required lenses ran: the review whose `verdict` it keeps |
+| `verdict_from` | `review` | Only late or required lenses ran, or the stand-in a high-risk change still owed (`lenses` empty): the review whose `verdict` it keeps |
 | `carried_from`, `carried_by` | `review` | No session ran: the event whose findings and rulings count; why, `patch_id` or `after_review` (absent on the same tree) |
 | `code_lines_after_review` | `review` | Code lines changed since a session read the change; null after a rebase |
 | `extra` | `review` | None when the main session did not answer. A row per extra reviewer: `reviewer`, `model` (when its command names one), `ran`, `error`, `first_error` (of a try before this one), `skipped`, `since`, `elapsed_ms`, `answer_ref`, `timed_out`, `usage`, `not_checked`, `findings` (each with `found_by`, `reason`, `status` `unconfirmed`, `confirmed` or `dropped`). On a high-risk change none of them answered on, also `claude`, with the fields of its session row |

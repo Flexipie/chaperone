@@ -1395,7 +1395,7 @@ pub enum WaiveKind {
     /// next commit, of the open findings alone (the orchestrator's once, else the owner's)
     Recheck,
     /// The answer of a second model on a high-risk change, when none gave one: it goes on
-    /// without, until its next whole review
+    /// without, until its next whole review. An agent needs the owner's words (--said, --asked)
     SecondReview,
 }
 

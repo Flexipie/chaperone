@@ -4839,6 +4839,45 @@ fn a_fix_that_makes_the_change_high_risk_gets_the_whole_change_reviewed() {
 }
 
 #[test]
+fn an_answer_from_before_the_change_was_high_risk_does_not_count() {
+    let lost = json!([{"severity": "risk", "title": "lost", "body": "b", "path": "lib.rs",
+        "line": null, "yes_is_bug": false}]);
+    let key = found_key("claude", "lib.rs", "lost");
+    for ruled in ["refuted", "verified"] {
+        let runs = checking(seconded(clean(), lost.clone()), &[(&*key, ruled, None)]);
+        let (lane, home) = extra_lane(&runs, "[risk]\nhigh = [\"new.rs\"]\n");
+        let answer = r#"{"is_error":false,"result":"{\"findings\":[]}"}"#;
+        let answers = format!("cat > /dev/null; echo '{answer}'");
+        common::boxed_program(&lane.dir.path().join("bin/cursor-agent"), &answers);
+        let out = verify_listed(&lane, &home, "cursor-agent");
+        assert_eq!(out["stopped"], Value::Null, "{out}");
+        assert!(merge_page(&lane).contains("second review: by cursor-agent"));
+
+        git(&lane.wt, &["add", "new.rs"], &[("new.rs", b"x\n")]);
+        git(&lane.wt, &["commit", "-qm", "more"], &[]);
+        lane.smoke();
+        let out = verify_listed(&lane, &home, "cursor-agent");
+        let asked = lane.prompts(SECOND);
+        assert_eq!(asked.len(), 1);
+        assert!(asked[0].contains("\n+b\n") && asked[0].contains("\n+x\n"));
+        let mains = lane.prompts("# Review and merge verdict").len();
+        assert_eq!((mains, lane.prompts("# Recheck the fix").len()), (1, 0));
+        let page = merge_page(&lane);
+        let said = "second review: by claude-sonnet-5-6 (claude); cursor-agent answered before \
+                    the change was high risk";
+        assert!(page.contains(said), "{page}");
+        if ruled == "verified" {
+            assert_eq!(out["stopped"]["findings"][0]["title"], "lost", "{out}");
+            continue;
+        }
+        assert_eq!(out["stopped"], Value::Null, "{out}");
+        assert_eq!(lane.handoff().0, 0);
+        verify_listed(&lane, &home, "cursor-agent");
+        assert_eq!(lane.prompts(SECOND).len(), 1, "once a commit");
+    }
+}
+
+#[test]
 fn a_missing_second_review_is_shown_and_holds_no_other_change() {
     let (lane, home) = extra_lane(&clean(), "");
     assert_eq!(verify_listed(&lane, &home, "")["stopped"], Value::Null);

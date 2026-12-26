@@ -435,8 +435,9 @@ fn open_to_agents(cmd: &Cmd) -> bool {
         Cmd::Answer { .. }
         | Cmd::Approve { .. }
         | Cmd::Merge { .. }
-        | Cmd::Check(CheckCmd::Waive { .. } | CheckCmd::Overturn { .. })
+        | Cmd::Check(CheckCmd::Overturn { .. })
         | Cmd::Work(WorkCmd::Merged { .. } | WorkCmd::Rate { .. } | WorkCmd::Ready { .. }) => true,
+        Cmd::Check(CheckCmd::Waive { kind, .. }) => !matches!(kind, WaiveKind::SecondReview),
         Cmd::Finding(FindingCmd::Waive(w)) => {
             w.by.as_deref() != Some("owner") || !in_agent_session()
         }

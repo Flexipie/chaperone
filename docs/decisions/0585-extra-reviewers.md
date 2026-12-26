@@ -78,14 +78,15 @@ On 2026-12-26 all 34 reviews from 08:14 to 19:56 in the maintainer's ledger skip
 time, and Cursor's team quota was used up until 2027-01-01. Nothing said so but a line in each PR.
 
 - From lean7 on, the gate `second_review` holds a high-risk change until a second model that saw the whole change answered. An
-  answer on a recheck, or on a later review of only the diff since the last, does not count; the fixes after an answer do not ask
-  for another.
+  answer on a recheck, on a later review of only the diff since the last, or on a commit that was not high risk yet, does not
+  count; the fixes after an answer do not ask for another.
 - There a reviewer that failed is asked once more, but not one that ran out of its 20 minutes. When none answered, the
   pipeline's `second_review` session reviews: a fresh Claude session on another model than the main review's
   (`claude-sonnet-5-6`), on the same commit and material, never shown the main review. `extra_check` rules on its findings.
-  It also runs on a recheck, on the whole change, when the lane still has no answer: a fix can make a change high risk.
-- When that one does not answer either, or a change became high risk with a commit no session reviews any more, `verify`
-  stops, and the owner decides with `check waive second-review`. It counts until the lane's next whole review.
+  While the lane has no answer it also runs on a later commit, on the whole change: beside the recheck, or alone when no
+  other session reviews that commit. A commit can make a change high risk.
+- When that one does not answer either, `verify` stops, and the owner decides with `check waive second-review`, which an
+  agent runs only with the owner's words. It counts until the lane's next whole review.
 - On any other change nothing waits. The PR body and the merge page always say who gave the second review, or that nobody did.
 - The orchestrator of the repo where a reviewer missed for the third time hears of it, once until it answers again. A line per
   rest would come up to 24 times a day.

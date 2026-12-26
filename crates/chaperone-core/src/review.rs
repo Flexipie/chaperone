@@ -1595,7 +1595,7 @@ pub fn cases(
 /// run on this commit replays it. Else a lane at its [`cap`] of [`fresh`]
 /// reviews gets a [`recheck`] when one is `due` (`input` keyed with its
 /// [`RECHECKED_FROM`]), or only its `missing` lenses run
-/// ([`VERDICT_FROM`]), or its newest complete review is carried instead,
+/// or the stand-in a high-risk change still owes ([`VERDICT_FROM`]), or its newest complete review is carried instead,
 /// `after_review`. A gone pipeline's finding is rechecked on this commit whatever
 /// the [`cap`] (#648). A tree that has had [`ATTEMPTS`] reviews
 /// already, since the head's newest `attempts_waiver` if it has one, is
@@ -1690,7 +1690,9 @@ pub fn replay(
             false => due(ledger.conn(), input.work, plan, Some(&input.head))?,
         };
         let from = match due {
-            None if missing(ledger, input.work, plan, true)?.is_empty() => {
+            None if missing(ledger, input.work, plan, true)?.is_empty()
+                && (plan.second.is_none() || settled(ledger.conn(), input.work)?) =>
+            {
                 return after_review(ledger, actor, input, lines);
             }
             None => {
@@ -2231,7 +2233,20 @@ pub fn record(
         ..facts.clone()
     };
     if input.fields.contains_key(VERDICT_FROM) {
-        let review = run(&late, claude, dir, &whole, store)?;
+        let mut review = run(&late, claude, dir, &whole, store)?;
+        let on = (dir, &whole, store);
+        if let Err(r) = checked(
+            ledger,
+            actor,
+            &mut input,
+            plan,
+            claude,
+            on,
+            &mut Vec::new(),
+            &mut review,
+        )? {
+            return Ok(Err(r));
+        }
         return finish(ledger, actor, input, &whole, &review, None);
     }
     let (p, limit) = &plan.recheck;

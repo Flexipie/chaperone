@@ -9,7 +9,7 @@ Arguments:
           - rounds:        The `review_rounds` cap on fresh reviews, raised to --rounds for this lane alone
           - review:        The `review_attempts` cap on the commit the lane is on: its reviews count from here
           - recheck:       One more recheck of a fix, once the lane's are used and a finding still blocks: on its next commit, of the open findings alone (the orchestrator's once, else the owner's)
-          - second-review: The answer of a second model on a high-risk change, when none gave one: it goes on without, until its next whole review
+          - second-review: The answer of a second model on a high-risk change, when none gave one: it goes on without, until its next whole review. An agent needs the owner's words (--said, --asked)
 
 Options:
       --db <DB>

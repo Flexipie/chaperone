@@ -18,6 +18,7 @@ use crate::ledger::{Evidence, Finding, Ledger, LedgerError, redact_text};
 use crate::pipeline::{Check, Runner};
 use crate::queue::LANE_REPO;
 use crate::review::{self, FRESH, Facts, Lens, Plan, Planned, Review, Ruling, SEVERITIES};
+use crate::risk::Tier;
 use crate::runner::Agent;
 
 pub const LIMIT: Duration = Duration::from_secs(20 * 60);
@@ -175,12 +176,19 @@ pub fn silent(ledger: &Ledger, repo: &str) -> Result<Vec<Silent>, LedgerError> {
 const WHOLE: &str = "json_extract(payload_json, '$.reviewed_since') IS NULL";
 
 /// Lane `work`'s newest whole review (0 for none) and the `extra` rows of those that were shown
-/// the whole change since: its own, and the [`stand_in`]'s on a later review.
-fn whole(conn: &Connection, work: i64) -> Result<(i64, Vec<Value>), LedgerError> {
+/// the whole change since: its own, and the [`stand_in`]'s on a later review. Each with whether
+/// the commit it was on was high risk by then.
+fn whole(conn: &Connection, work: i64) -> Result<(i64, Vec<(Value, bool)>), LedgerError> {
     let sql = format!("SELECT coalesce(max(id), 0) FROM events WHERE {FRESH} AND {WHOLE}");
     let id: i64 = conn.query_row(&sql, [work], |r| r.get(0))?;
     let mut stmt = conn.prepare(
-        "SELECT row.value FROM events, json_each(payload_json, '$.extra') AS row
+        "SELECT row.value, 'high' IS (SELECT diff.payload_json->>'$.risk.tier' FROM events AS diff
+                   WHERE diff.lane_id = ?1 AND diff.kind = 'check.finished' AND diff.id < events.id
+                     AND diff.payload_json->>'$.check' = 'diff'
+                     AND diff.payload_json->>'$.producer.kind' = 'harness'
+                     AND diff.payload_json->>'$.head_sha' = events.payload_json->>'$.head_sha'
+                   ORDER BY diff.id DESC LIMIT 1)
+           FROM events, json_each(payload_json, '$.extra') AS row
           WHERE lane_id = ?1 AND kind = 'check.finished'
             AND json_extract(payload_json, '$.check') = 'review'
             AND json_extract(payload_json, '$.producer.kind') = 'harness'
@@ -188,10 +196,11 @@ fn whole(conn: &Connection, work: i64) -> Result<(i64, Vec<Value>), LedgerError>
             AND (events.id = ?2 OR events.id > ?2 AND row.value->>'$.reviewer' = ?3)
           ORDER BY events.id",
     )?;
-    let rows = stmt.query_map(params![work, id, STAND_IN], |r| r.get::<_, String>(0))?;
+    let row = |r: &rusqlite::Row<'_>| Ok((r.get::<_, String>(0)?, r.get(1)?));
     let mut out = Vec::new();
-    for row in rows {
-        out.push(serde_json::from_str(&row?).map_err(io::Error::other)?);
+    for row in stmt.query_map(params![work, id, STAND_IN], row)? {
+        let (row, high) = row?;
+        out.push((serde_json::from_str(&row).map_err(io::Error::other)?, high));
     }
     Ok((id, out))
 }
@@ -209,10 +218,12 @@ fn waived(
     Ok(conn.query_row(sql, [work, since], row).optional()?)
 }
 
-/// Whether a second model that saw the whole change of lane `work` answered, or that was waived.
+/// Whether a second model that saw the whole change of lane `work` answered on a high-risk
+/// commit, or that was waived.
 pub(crate) fn settled(conn: &Connection, work: i64) -> Result<bool, LedgerError> {
     let (id, rows) = whole(conn, work)?;
-    Ok(rows.iter().any(|row| row["ran"] == true) || waived(conn, work, id)?.is_some())
+    Ok(rows.iter().any(|(row, high)| *high && row["ran"] == true)
+        || waived(conn, work, id)?.is_some())
 }
 
 /// What the PR body and the merge page say, never in a tool's own words.
@@ -229,14 +240,18 @@ pub fn second(ledger: &Ledger, work: i64) -> Result<Second, LedgerError> {
             said: "none, as no whole review ran".into(),
         });
     }
+    let now_high = ledger.risk(work, "")?.tier == Tier::High;
     let (mut by, mut silent) = (Vec::new(), Vec::new());
-    for row in &rows {
+    for (row, high) in &rows {
         let name = row["reviewer"].as_str().unwrap_or_default();
         let who = match row["model"].as_str() {
             Some(model) => format!("{model} ({name})"),
             None => name.to_string(),
         };
         match (row["ran"] == true, row["skipped"].as_str()) {
+            (true, _) if now_high && !high => {
+                silent.push(format!("{who} answered before the change was high risk"));
+            }
             (true, _) => by.push(who),
             (_, Some(why)) => silent.push(format!("{who} skipped, {why}")),
             _ => silent.push(format!("{who} did not answer")),

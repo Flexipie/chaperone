@@ -344,7 +344,7 @@ pub fn verify(
     let mut would_meet = Vec::new();
     // A spent lane's no stops verify only after `cases`, so its cases still reach the owner.
     let mut spent_no = None;
-    let mut alone = false;
+    let mut alone = None;
     let mut tests_from = Value::Null;
     let beside = Cell::new(None);
     let (tidied, mut stopped) = tidy_step(ledger, db, work, actor, false)?;
@@ -457,16 +457,21 @@ pub fn verify(
             would_meet = serde_json::from_value(p["would_meet"].clone()).unwrap_or_default();
         }
         if check == "review" {
-            alone = p.get(review::VERDICT_FROM).is_some();
+            alone = p
+                .get(review::VERDICT_FROM)
+                .map(|_| match p["lenses"] == json!([]) {
+                    true => "second review",
+                    false => "required reviews",
+                });
         }
         let mut unjudged = String::new();
         if p["after_review"] == true {
             let read = review::reviewed(ledger, work)?.unwrap_or_default();
             unjudged = match alone {
-                false => format!("; nobody judged {head}: this repeats the verdict on {read}"),
-                true => format!(
-                    "; nobody judged {head} but its required reviews: the rest repeats the \
-                     verdict on {read}"
+                None => format!("; nobody judged {head}: this repeats the verdict on {read}"),
+                Some(read_by) => format!(
+                    "; nobody judged {head} but its {read_by}: the rest repeats the verdict on \
+                     {read}"
                 ),
             };
         }
@@ -2680,6 +2685,9 @@ fn run_review(
     let notes = notes(&wt)?.map(|n| n.text);
     plan.require(pipeline, &required, bar.as_deref(), notes.as_deref());
     plan.not_needed = not_needed;
+    if ledger.risk(work, &input.head)?.tier == Tier::High {
+        plan.second = review::second(pipeline).map_err(refuse)?;
+    }
     insert_patch_id(ledger, db, &wt, &base, &mut input)?;
     let lines = after_review_lines(ledger, &wt, work, (&base, &files), &input.head)?;
     input
@@ -2697,9 +2705,6 @@ fn run_review(
     facts.cases += &tidy::doubts(ledger, work, &checkout.dir)?;
     facts.test_bar = bar;
     let claude = claude(Some((ledger, db)), &plan.lenses)?;
-    if ledger.risk(work, &input.head)?.tier == Tier::High {
-        plan.second = review::second(pipeline).map_err(refuse)?;
-    }
     plan.extra = extra_reviewers(Some(ledger), &wt)?;
     for reviewer in &mut plan.extra {
         reviewer.again = plan.second.is_some();
