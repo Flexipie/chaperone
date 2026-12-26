@@ -98,6 +98,11 @@ pub fn run(command: &[String], repo: Option<String>) -> Result<Infallible, CliEr
     )
 }
 
+pub fn waiting() -> Result<Vec<String>, CliError> {
+    let queue = slot::list(&dir()?)?;
+    Ok(queue.waiting.into_iter().map(|e| e.lane).collect())
+}
+
 /// `slot list`: {limit, held, waiting}, each row its entry and `secs`.
 pub fn list() -> Result<Outcome, CliError> {
     let limit = limit()?;

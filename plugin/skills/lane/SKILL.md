@@ -160,6 +160,12 @@ and prints what it stopped. A backend or simulator is started and stopped inside
 `chaperone slot run -- bash -c '<start it>; pid=$!; trap "kill $pid" EXIT; <use it>'`; never
 kill `slot run` itself. Then stop any the lane started earlier.
 
+In every step, put a time limit on each background command you wait for, also one that a tool moved to
+the background: a turn that waits for one that hangs never goes on. `timeout 15m <command>`, or
+`perl -e 'alarm shift; exec @ARGV' 900 <command>` where there is no `timeout`; for the watches of step 7
+`timeout 90m`. Only `verify` needs none: it limits its own steps. `Chaperone (quiet): ...` says you were idle
+for 30 minutes with nothing recorded: do what it says.
+
 ## 6. Verify
 
 Not while an open question is unanswered (Needs you).

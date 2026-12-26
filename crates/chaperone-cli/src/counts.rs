@@ -1,10 +1,12 @@
+use std::cmp::Reverse;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use chaperone_core::ledger::{LedgerError, Refusal};
 use clap::CommandFactory;
 use serde::{Deserialize, Serialize};
-use serde_json::json;
+use serde_json::{Value, json};
 
 use crate::cleanup::beside;
 use crate::cli::Cli;
@@ -38,6 +40,14 @@ struct Slow {
     count: u64,
     longest_ms: u64,
     total_ms: u64,
+}
+
+impl Slow {
+    fn add(&mut self, other: &Slow) {
+        self.count += other.count;
+        self.longest_ms = self.longest_ms.max(other.longest_ms);
+        self.total_ms += other.total_ms;
+    }
 }
 
 /// Errors are dropped: the command's own answer must never change.
@@ -82,6 +92,64 @@ fn add(error: Option<&CliError>, took: Duration) -> Option<()> {
         day.slow(hour, &command, took.as_millis() as u64);
     }
     replace(&file, &json!(day)).ok()
+}
+
+/// The hours from `start` to `end` (UTC). Null means not known, never 0; `commands_note` says why.
+pub fn between(db: &Path, start: &str, end: &str) -> Value {
+    let not_known =
+        |why: String| json!({"refused": null, "slow_commands": null, "commands_note": why});
+    let dir = beside(db, ".counts");
+    let names = std::fs::read_dir(&dir).into_iter().flatten().flatten();
+    let names = names.filter_map(|e| {
+        e.file_name()
+            .to_str()?
+            .strip_suffix(".json")
+            .map(String::from)
+    });
+    let Some(oldest) = names
+        .min()
+        .filter(|oldest| format!("{oldest}T00").as_str() < &end[..13])
+    else {
+        return not_known("no command was counted by then".into());
+    };
+    let mut refused: BTreeMap<_, u64> = BTreeMap::new();
+    let mut slow: BTreeMap<String, Slow> = BTreeMap::new();
+    for date in BTreeSet::from([&start[..10], &end[..10]]) {
+        let file = dir.join(format!("{date}.json"));
+        let read = match std::fs::read(&file) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            read => read.and_then(|text| Ok(serde_json::from_slice::<Day>(&text)?)),
+        };
+        let day = match read {
+            Ok(day) => day,
+            Err(e) => return not_known(format!("{} cannot be read: {e}", file.display())),
+        };
+        let within = |hour: u8| (&start[..13]..&end[..13]).contains(&&*format!("{date}T{hour:02}"));
+        for f in day.failed.into_iter().filter(|f| within(f.hour)) {
+            *refused.entry((f.command, f.reason, f.code)).or_default() += f.count;
+        }
+        for s in day.slow.into_iter().filter(|s| within(s.hour)) {
+            match slow.get_mut(&s.command) {
+                Some(sum) => sum.add(&s),
+                None => drop(slow.insert(s.command.clone(), s)),
+            }
+        }
+    }
+    let mut refused: Vec<_> = refused.into_iter().collect();
+    refused.sort_by_key(|(_, count)| Reverse(*count));
+    let refused = refused.into_iter().map(|((command, reason, code), count)| {
+        json!({"command": command, "reason": reason, "code": code, "count": count})
+    });
+    let mut slow: Vec<_> = slow.into_values().collect();
+    slow.sort_by_key(|s| Reverse(s.longest_ms));
+    let slow = slow.iter().map(|s| {
+        json!({"command": s.command, "count": s.count, "longest_ms": s.longest_ms,
+            "total_ms": s.total_ms})
+    });
+    let note =
+        (oldest.as_str() > &start[..10]).then(|| format!("counted only since {oldest} (UTC)"));
+    json!({"refused": refused.collect::<Vec<_>>(), "slow_commands": slow.collect::<Vec<_>>(),
+        "commands_note": note})
 }
 
 fn called() -> Option<(String, PathBuf)> {
@@ -139,20 +207,17 @@ impl Day {
     }
 
     fn slow(&mut self, hour: u8, command: &str, ms: u64) {
+        let new = Slow {
+            hour,
+            command: command.into(),
+            count: 1,
+            longest_ms: ms,
+            total_ms: ms,
+        };
         let same = |s: &&mut Slow| s.hour == hour && s.command == command;
         match self.slow.iter_mut().find(same) {
-            Some(row) => {
-                row.count += 1;
-                row.longest_ms = row.longest_ms.max(ms);
-                row.total_ms += ms;
-            }
-            None => self.slow.push(Slow {
-                hour,
-                command: command.into(),
-                count: 1,
-                longest_ms: ms,
-                total_ms: ms,
-            }),
+            Some(row) => row.add(&new),
+            None => self.slow.push(new),
         }
     }
 }

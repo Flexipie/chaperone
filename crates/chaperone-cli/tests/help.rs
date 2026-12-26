@@ -207,6 +207,7 @@ fn help_matches_snapshots() {
         ),
         (&["usage", "get"], include_str!("snapshots/usage-get.txt")),
         (&["stats"], include_str!("snapshots/stats.txt")),
+        (&["report"], include_str!("snapshots/report.txt")),
         (&["lane"], include_str!("snapshots/lane.txt")),
         (&["lanes"], include_str!("snapshots/lanes.txt")),
         (&["verify"], include_str!("snapshots/verify.txt")),
