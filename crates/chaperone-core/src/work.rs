@@ -1361,8 +1361,8 @@ fn put(
     );
 }
 
-/// Daisy's status moves. `claim` and `release` move `queued` and `claimed`
-/// themselves; nothing moves to `claimed` here.
+/// Daisy's status moves. `claim` moves `queued` to `claimed`
+/// itself; nothing moves to `claimed` here.
 pub(crate) fn transition_ok(from: &str, to: &str) -> bool {
     matches!(
         (from, to),

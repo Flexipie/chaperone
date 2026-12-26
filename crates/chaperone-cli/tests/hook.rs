@@ -53,7 +53,6 @@ impl Lane {
         serde_json::from_slice::<Value>(&out.stdout).unwrap()["data"].take()
     }
 
-    /// Another session holds the lane now.
     fn taken(&self) {
         let other = ["--agent", "other", "--session", "other"];
         self.cli(&[&["work", "claim", "1", "--takeover"][..], &other].concat());

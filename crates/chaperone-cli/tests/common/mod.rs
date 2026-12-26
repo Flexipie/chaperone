@@ -19,8 +19,6 @@ pub fn restamp(db: &Path, id: i64, pipeline: &str) {
         .unwrap();
 }
 
-/// Lane `id`, held by agent and session `who`, held by no one and `queued`,
-/// its fields kept: cancelled, then reopened.
 #[allow(dead_code)]
 pub fn let_go(db: &Path, who: &str, id: &str) {
     let run = |args: &[&str]| -> serde_json::Value {
