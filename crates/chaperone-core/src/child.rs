@@ -19,12 +19,11 @@ pub struct Done {
     pub status: ExitStatus,
     /// At most the cap's bytes of stdout.
     pub out: Vec<u8>,
-    /// Stdout went past the cap; for [`run_tail`], either stream lost its
-    /// start.
+    /// Stdout went past the cap; for [`run_tail`] and [`run_until`], either
+    /// stream lost its start.
     pub cut: bool,
     pub err: Vec<u8>,
-    /// [`run_tail`] only: the deadline stopped it, and the streams are what
-    /// it printed before.
+    /// [`run_tail`] and [`run_until`] only: the streams hold what it printed before the deadline.
     pub timed_out: bool,
 }
 
@@ -74,13 +73,14 @@ pub fn run_input(
     start(cmd, input, true, &|| deadline, Keep::Head(cap), None)
 }
 
+/// Stopped at the deadline, a child's printed output is returned, as [`run_tail`] does.
 pub fn run_until(
     cmd: &mut Command,
     input: Option<&[u8]>,
     deadline: &dyn Fn() -> Instant,
     cap: usize,
 ) -> Result<Done, Failed> {
-    start(cmd, input, true, deadline, Keep::Head(cap), None)
+    start(cmd, input, true, deadline, Keep::Tail(cap), None)
 }
 
 /// Each line of stdout, as it is printed. One that answers false
