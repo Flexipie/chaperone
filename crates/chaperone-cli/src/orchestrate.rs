@@ -1464,7 +1464,7 @@ pub fn decide(
     one(ledger.orchestrator_decide(&who, &o.repo, about, why, &order, false)??)
 }
 
-/// Asks and answers the lane once however often it is run, by its hook if it is busy.
+/// A busy lane gets the answer by its hook.
 fn tell_lane(
     ledger: &Ledger,
     who: &Actor,

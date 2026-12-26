@@ -551,8 +551,7 @@ impl Ledger {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
-    /// The owner's words over a choice, once: a second is refused. `question` is none when no lane is
-    /// left to tell.
+    /// The owner's words over a choice, once: a second is refused.
     pub fn orchestrator_overrule(
         &self,
         actor: &Actor,
@@ -570,8 +569,7 @@ impl Ledger {
         self.orchestrator_write(actor, kind, &choice.repo, Some(&key), fields, dry_run)
     }
 
-    /// `repo`'s overruled choices, as (id, when, what it was, the owner's words, whether no lane
-    /// heard of it: none was left, or it ended before it read them).
+    /// The bool is set when no lane heard of the overrule: none was left, or it ended unread.
     #[allow(clippy::type_complexity)]
     pub fn overrules(
         &self,
@@ -595,7 +593,6 @@ impl Ledger {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
-    /// Whether the owner overruled a choice on lane `work` after `at`.
     pub fn overruled_since(&self, work: i64, at: &str) -> Result<bool, LedgerError> {
         let sql = "SELECT 1 FROM events WHERE lane_id = ?1 AND at > ?2
              AND idempotency_key LIKE 'attention:' || ?1 || ':asked:overruled:%'";

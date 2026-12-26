@@ -20,7 +20,7 @@ use crate::work::OWNER_UI;
 const ANSWER: &str = "(SELECT min(id) FROM events WHERE lane_id = q.lane_id AND id > q.id
     AND kind = 'attention.recorded' AND json_extract(payload_json, '$.type') = 'answered'
     AND json_extract(payload_json, '$.answers') = q.id)";
-/// Whether question `q` is the owner's: a lane's on product or scope goes to a running orchestrator.
+/// A lane's product or scope question goes to a running orchestrator, not the owner.
 static OWNERS: LazyLock<String> = LazyLock::new(|| {
     format!(
         "(json_extract(q.payload_json, '$.reason') = 'question.one_way'

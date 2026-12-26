@@ -324,7 +324,7 @@ Every write except `migrate`, `hook` and `draft` also takes `--agent` and `--ses
 | `ask` | `--work <id>\|--key <queued key> --to orchestrator\|owner --reason <R12 id> "<question>" --recommend <line> [--option <line>]... --blocks <line> [--link <line>]` | write |
 | `inbox` | `[--json] [--live]` | read, unpaged, lines without `--json` |
 | `answer` | `<question id> "<text>" [--by orchestrator\|owner] [--said <words>\|--why <reason>]` | write, calls herdr |
-| `overrule` | `<choice id> "<what to do instead>" [--said <words>]` | write, calls herdr; with no lane left to tell starts `wake-orchestrator` |
+| `overrule` | `<choice id> "<what to do instead>" [--said <words>]` | write, calls herdr, starts `wake-orchestrator` |
 | `brief` | `--repo <owner/name or checkout> [--json]` | read, calls herdr, lines without `--json` |
 | `orchestrate` | `--repo <owner/name or checkout> [--max-context <tokens>]` | write, calls herdr |
 | `decide` | `<id> --why <line> [--tell <line>] [--order <key>,...] [--after <key>,...] [--before <key>,...]` | write, calls herdr with `--tell` and for a `stuck:` id |
