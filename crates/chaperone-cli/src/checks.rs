@@ -2953,7 +2953,10 @@ fn no_code(
     }
     let (n, some) = (code.len(), code[..code.len().min(3)].join(", "));
     let waiver = match waive {
-        true => format!(" The owner can waive it with `check waive plan --work {work}`"),
+        true => format!(
+            " The owner can waive it: once they said yes in this chat, `chaperone check waive plan \
+             --work {work} --reason <why> --said \"<their words>\"`"
+        ),
         false => " Go on without it: the review and verify then have no cases to hold.".into(),
     };
     Err(refuse(format!(

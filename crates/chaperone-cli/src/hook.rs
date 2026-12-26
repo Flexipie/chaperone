@@ -155,7 +155,10 @@ fn stopped(event: HookEvent, db: &Path, input: &Value, out: Option<&Value>) -> O
         hold.account, hold.why
     );
     if let Some(work) = hold.work {
-        why += &format!(" The owner lets it go on now with `chaperone work go-on {work}`.");
+        why += &format!(
+            " The owner lets it go on now with `chaperone work go-on {work}`, or tells another \
+             agent to in its chat, which runs that with `--said`."
+        );
     }
     if let Some(reason) = out.and_then(|o| o["reason"].as_str()) {
         why += &format!("\nWhen it goes on: {reason}");

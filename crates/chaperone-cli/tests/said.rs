@@ -393,11 +393,16 @@ fn a_waiver_is_the_owners_with_their_words() {
     assert_eq!(chat.count(owners), 1);
 
     let size = ["size", "--work", "3", "--reason", "r"];
-    chat.said(
-        &[&["check", "waive"], &size[..], &["--lines", "900"]].concat(),
-        "yes",
-    );
+    let waive = [&["check", "waive"], &size[..], &["--lines", "900"]].concat();
     let overturn = [&["check", "overturn"], &size[..]].concat();
+    let at = chat.later();
+    chat.types("yes", &at);
+    chat.ok("fresh", &waive);
+    chat.ok("fresh", &overturn);
+    chat.refused(&waive, "yes", "before there was this to approve");
+    let at = chat.later();
+    chat.types("yes", &at);
+    chat.said(&waive, "yes");
     let (ok, why) = chat.run_with("lane", &overturn, &WORK);
     assert!(!ok && why.to_string().contains("--said"), "{why}");
     chat.refused(&overturn, "yes", "before there was this to approve");
@@ -487,6 +492,18 @@ impl Chat {
         self.event(EventKind::CheckFinished, Some(1), payload)
     }
 
+    /// A time after every event so far, and before every one to come.
+    fn later(&self) -> String {
+        let step = || std::thread::sleep(std::time::Duration::from_millis(5));
+        step();
+        let now = Ledger::open(&self.path("ledger.db"))
+            .unwrap()
+            .now()
+            .unwrap();
+        step();
+        now
+    }
+
     fn lane(&self, args: &[&str]) -> (bool, String) {
         let (ok, out) = self.run_with("lane", args, &WORK);
         (ok, out.to_string())
@@ -553,12 +570,9 @@ fn a_yes_to_a_waiver_is_used_up_once_it_is_overturned() {
     let event = chat.raise("review", &[("a", "blocker")]);
     let get = |id: &str| chat.ok("lane", &["work", "get", id])["updated_at"].clone();
     get("1");
-    std::thread::sleep(std::time::Duration::from_millis(5));
-    let ledger = Ledger::open(&chat.path("ledger.db")).unwrap();
-    let now = ledger.now().unwrap();
+    let now = chat.later();
     chat.log(&["2019-01-01T00:00:00.000000Z start"]);
     chat.types("yes", &now);
-    std::thread::sleep(std::time::Duration::from_millis(5));
     let waive = [
         "finding", "waive", &event, "a", "--reason", "r", "--kind", "accepted",
     ];
@@ -646,4 +660,37 @@ fn a_lanes_own_state_changes_on_the_owners_words() {
     let merged = json!({"pr": "o/r#11", "head_sha": SHA, "merge_sha": SHA, "merged_at": OLD});
     chat.event(EventKind::PrMerged, Some(1), merged);
     chat.takes_words(&["work", "rate", "1", "clean"]);
+}
+
+#[test]
+fn words_do_not_undo_what_was_decided_after_them() {
+    let mut chat = Chat::new();
+    let event = chat.raise("review", &[("a", "blocker")]);
+    let merged = json!({"pr": "o/r#11", "head_sha": SHA, "merge_sha": SHA, "merged_at": OLD});
+    chat.log(&["2019-01-01T00:00:00.000000Z start"]);
+    let older = "before there was this to approve";
+    let reason = ["--reason", "r"];
+    let waive = [
+        &["finding", "waive", &event, "a", "--kind", "accepted"][..],
+        &reason,
+    ]
+    .concat();
+
+    let at = chat.later();
+    chat.types("ok one", &at);
+    chat.ok("fresh", &waive);
+    chat.ok(
+        "fresh",
+        &["finding", "overturn", &event, "a", "--reason", "r"],
+    );
+    chat.refused(&waive, "ok one", older);
+
+    chat.ok("fresh", &["work", "ready", "1", "--no"]);
+    chat.refused(&["work", "ready", "1", "--yes"], "ok one", older);
+
+    chat.event(EventKind::PrMerged, Some(1), merged);
+    let at = chat.later();
+    chat.types("ok two", &at);
+    chat.ok("fresh", &["work", "rate", "1", "bad"]);
+    chat.refused(&["work", "rate", "1", "clean"], "ok two", older);
 }

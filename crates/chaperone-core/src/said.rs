@@ -41,16 +41,15 @@ impl Ledger {
         Ok(self.conn().query_row(sql, [id], |r| r.get(0))?)
     }
 
-    /// An empty `value` is a field that is not there.
+    /// Every one of `fields` holds, letter case aside; an empty value is a field that is not there.
     pub fn last_at(
         &self,
-        (kind, lane, field, value): (EventKind, Option<i64>, &str, &str),
+        (kind, lane, fields): (EventKind, Option<i64>, serde_json::Value),
     ) -> Result<Option<String>, LedgerError> {
         let sql = "SELECT max(at) FROM events WHERE kind = ?1 AND (?2 IS NULL OR lane_id = ?2)
-             AND lower(coalesce(payload_json->>('$.' || ?3), '')) = lower(?4)";
-        let row = |r: &rusqlite::Row| r.get(0);
-        Ok(self
-            .conn()
-            .query_row(sql, params![kind.to_string(), lane, field, value], row)?)
+             AND NOT EXISTS (SELECT 1 FROM json_each(?3) f
+               WHERE lower(coalesce(payload_json->>('$.' || f.key), '')) != lower(f.value))";
+        let args = params![kind.to_string(), lane, fields.to_string()];
+        Ok(self.conn().query_row(sql, args, |r| r.get(0))?)
     }
 }

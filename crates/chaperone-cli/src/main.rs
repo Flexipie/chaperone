@@ -55,7 +55,11 @@ fn main() {
     let meta = Meta::default();
     let parsed = cli::command().try_get_matches().and_then(|m| {
         let default = m.value_source("format") == Some(ValueSource::DefaultValue);
-        Ok((Cli::from_arg_matches(&m)?, default, Asked::of(&m)))
+        Ok((
+            Cli::from_arg_matches(&m)?,
+            default,
+            Asked::of(&cli::command(), &m),
+        ))
     });
     let (cli, no_format, asked) = match parsed {
         Ok(parsed) => parsed,

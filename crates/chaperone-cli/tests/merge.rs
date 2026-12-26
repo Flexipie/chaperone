@@ -1849,9 +1849,36 @@ fn a_lanes_session_merges_on_the_owners_words_but_never_past_red_ci() {
         std::fs::write(dir.join("ci.json"), rollup.to_string()).unwrap();
     };
     ci("FAILURE");
-    lane.shell_refused(false, &envs, &words, "words in a chat pass no CI");
+    lane.shell_refused(false, &envs, &words, "`--said` passes no CI");
+    assert!(lane.shell(true, &[], &APPROVE).0);
+    let (ok, why) = lane.shell(false, &ORCHESTRATOR, &MERGE);
+    let why = why.to_string();
+    assert!(!ok && why.contains("`--said` passes no CI"), "{why}");
+    assert!(!why.contains("Once the owner said yes"), "{why}");
     ci("SUCCESS");
-    let (ok, out) = lane.shell(false, &envs, &words);
+    let opened = |at: Value| {
+        let mut thread = asks("ana", false);
+        thread["comments"]["nodes"][0]["createdAt"] = at;
+        lane.threads(&[thread]);
+    };
+    let over = [&words[..], &["--despite-threads", "why"]].concat();
+    opened(json!("2099-01-01T00:00:59Z"));
+    lane.shell_refused(false, &envs, &words, "--despite-threads");
+    for at in [
+        json!("2099-01-01T00:01:00Z"),
+        json!("2099-01-01T00:02:00Z"),
+        Value::Null,
+    ] {
+        opened(at);
+        lane.shell_refused(
+            false,
+            &envs,
+            &over,
+            "before these review threads were opened: ana",
+        );
+    }
+    opened(json!("2099-01-01T00:00:59Z"));
+    let (ok, out) = lane.shell(false, &envs, &over);
     assert!(ok && out["merge_sha"] == "e".repeat(40), "{out}");
     let owners = "kind = 'pr.merged' AND actor_agent = 'owner'
          AND payload_json->>'$.said.words' = 'merge it'";

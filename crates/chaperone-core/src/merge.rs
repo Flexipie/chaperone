@@ -167,13 +167,9 @@ pub fn merge(
             if (words || orchestrates(actor, by))
                 && let Some(why) = ci_refusal(&cli, repo, n, &oid)?
             {
-                let by_hand = if words {
-                    " typed in a terminal: words in a chat pass no CI"
-                } else {
-                    ""
-                };
                 return not(format!(
-                    "{pr} {why}, with `chaperone merge --work {work}`{by_hand}"
+                    "{pr} {why}, with `chaperone merge --work {work}` typed in a terminal: \
+                     `--said` passes no CI"
                 ));
             }
             if doc.is_some()

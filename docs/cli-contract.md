@@ -1727,7 +1727,7 @@ terminal on its input (a machine asked over ssh goes by the check where it was t
 **The owner's yes in chat (`--said "<words>"`, #577, #631, [ADR 0577](decisions/0577-the-owners-yes-in-chat.md)).** Every command that is refused in an agent's
 session as the owner's takes the owner's words as they typed them in that session: `approve`, `merge`, `answer`, `check waive|overturn`,
 `finding waive|accept|answer|dispute|overturn`, `work ready|rate|merged|go-on`, `queue level|direct|limit`, `queue add --direct|--approve` and
-`queue pause|resume --orchestrator`. One table in the CLI (`OWNERS`, `said.rs`) gives a command the flag and keeps it from an agent without words. Found and
+`queue pause|resume --orchestrator`. One table in the CLI (`OWNERS`, `said.rs`) gives a command the flag and keeps it from an agent without words, unless its own rules let one run it (`open_to_agents`). Found and
 accepted, the command runs as `owner`, session `cli`, with every other check as it is, and each event it writes has them as `said` (events.md). Else it is
 `invalid_input`, says why, and nothing is written.
 - They are looked up, as whole words, in the transcript of `CLAUDE_CODE_SESSION_ID` (under `CLAUDE_CONFIG_DIR`, else `~/.claude`), in the newest message a
@@ -1736,14 +1736,15 @@ accepted, the command runs as `owner`, session `cli`, with every other check as 
   or no log that reaches back to the message, chaperone cannot tell and refuses; outside herdr, only a session chaperone started needs the log.
 - What the message means is the agent's to read: chaperone does not judge the wording.
 - The message is newer than what it approves: the first handoff of the merge's commit, the question, the lane of a waiver and the last waiver of the same check on it (at any limit), the queued item
-  of `queue direct`, the last pause or resume of the orchestrator, the check that raised a finding and the last yes to the same move of it, the waiver of
-  `check overturn`, the commit of `work ready` and the last yes to the same override, the merge of `work rate`, the lane of `work merged`, the stop of
+  of `queue direct`, the last pause or resume of the orchestrator, the check that raised a finding and the last move of it, the last overturn of what `check waive` waives, the waiver of
+  `check overturn`, the commit of `work ready` and the last override, the merge of `work rate` and the last rating, the lane of `work merged`, the stop of
   `work go-on`, the last change of that `queue limit`. `queue level` and `queue add` approve nothing that was there before, so any message of the session may do. One typed while the
   agent worked has the time it was typed; when the transcript leaves that unsure, it is refused.
 - One message may approve several things. The same `approve` or `answer` again replays, as without `--said`.
 - An answer to a `question.one_way` takes a second message, typed after the agent wrote again.
 - With `--machine`, or an id on another machine, it is refused: that machine cannot read this chat. Run it in a session there.
 - The gates stay. `merge` with words reads the PR's CI, as an orchestrator's does: a red check, a missing verdict or a moved head still refuses.
+  `merge --despite-threads` also needs words typed after each unresolved thread of a person was opened.
 - On a finding, words count as the owner's from any session: they accept or dispute one, and countersign a waiver.
 
 Without `--said`, in a session with `CHAPERONE_WORK` or `CHAPERONE_ORCHESTRATOR` set and to agent `orchestrator`, `work go-on` and those `queue` commands but

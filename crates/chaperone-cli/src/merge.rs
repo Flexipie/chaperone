@@ -143,6 +143,8 @@ pub fn merge(
     let held = |head: &str| {
         let open = crate::lanes::open_threads(&pr);
         let (people, bots) = open.map_err(|e| format!("the PR's review threads: {e}"))?;
+        let unseen = said::unseen(&people);
+        let people: Vec<_> = people.into_iter().map(|(says, _)| says).collect();
         if tidies && !bots.is_empty() {
             return Err(format!(
                 "comment or doc findings of review bots are open on the PR; fix each or answer why \
@@ -155,6 +157,13 @@ pub fn merge(
                 "review threads of people are unresolved on the PR: {}; answer and resolve each, or \
                  the owner merges over them with `--despite-threads <why>`",
                 people.join("; ")
+            ));
+        }
+        if !unseen.is_empty() {
+            return Err(format!(
+                "the owner typed that before these review threads were opened: {}. Tell them what \
+                 the threads say, and pass what they type then",
+                unseen.join("; ")
             ));
         }
         let deploy = deploy_order(ledger, work, head).map_err(|e| e.to_string())?;
