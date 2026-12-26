@@ -92,7 +92,8 @@ pub enum Cmd {
     /// machine last read it. Yours first, then by state, then the newest.
     /// `taken` says that one is in the queue or in a lane, on any machine.
     /// When they cannot be read it fails and says why; `queue add` takes a
-    /// key that is not listed. Read-only
+    /// key that is not listed. `has_more`: more match than --limit, or the tracker has more than
+    /// was read; there is no next page. Read-only
     Issues {
         /// Only those with this in their number, title or labels; the one whose
         /// key or number it is comes first
@@ -157,6 +158,11 @@ pub enum Cmd {
     /// machine's ledger and that of each other machine in machines.toml, over
     /// ssh: its rows as last read, with their age, while a new reading for the
     /// next call is taken in the background. Read-only
+    ///
+    /// machines.toml, beside the ledger, has `machine = "<this one's name>"`, for each other one a
+    /// `[[remote]]` table with `machine`, `ssh` (its host) and, if wanted, `terminal = "mosh"`, and
+    /// under `[repos]` the machines a repo may run on, `"owner/name" = ["<machine>"]` (one left
+    /// out: this one alone). ssh must find `chaperone` on the PATH of the other machine
     Inbox {
         /// The rows as the usual envelope, not lines
         #[arg(long)]
@@ -384,6 +390,12 @@ pub enum Cmd {
     /// on it in the last 7 days. An account that cannot be read says why and
     /// keeps its last reading. Reads only what each tool prints, never a
     /// credential file
+    ///
+    /// plans.toml has `machine` (this one's name), `claude_limit` (the percent used at which a
+    /// Claude login is full and no session goes on there, 98 when unset) and `team_command`. Each
+    /// `[[account]]` has `tool` (claude, codex, cursor or google), `name` (for claude, what
+    /// `work claim --account` takes), `config_dir` (claude only), `shared` and `team_user` (read
+    /// from team_command). Each `[[remote]]` has `machine` and `command`, its `plans --json`
     Plans {
         /// The {ok, data, meta} object instead of lines
         #[arg(long)]
@@ -442,9 +454,15 @@ pub enum Cmd {
     /// that leaves no finding blocking, and a review stop lists them (on
     /// lean6 also the comment and doc findings with no outcome). On a
     /// pipeline with send_backs, then `cases`: a plan case no smoke showed
-    /// sends the lane back once, as does what the verdict says a user would
-    /// meet unless the review decides the verdict (it goes to the owner).
+    /// sends the lane back once; what the verdict says a user would meet goes
+    /// to the owner.
     /// Prints each step and where and why it stopped. The plan is not a step
+    ///
+    /// With CHAPERONE_CLAUDE_ACCOUNTS set (`name=path,name=path`), its Claude sessions, and those
+    /// of `check run`, `explain` and `review pr`, run on the first account no lane is using, and
+    /// start again on the next when one is used up. A path is absolute: a config dir, or a program
+    /// run in place of `claude`, which must pass every argument on (they carry the session's tools,
+    /// sandbox and limits). Your own login is the path `command -v claude` prints
     Verify {
         #[arg(long)]
         work: i64,
@@ -526,7 +544,7 @@ pub enum Cmd {
         #[arg(long, num_args = 1..)]
         skills: Vec<PathBuf>,
         /// A checkout of the repo: check this binary's commit against its
-        /// origin/main
+        /// origin/main as last fetched
         #[arg(long, requires = "skills")]
         repo: Option<PathBuf>,
     },
@@ -567,13 +585,14 @@ pub enum Cmd {
 pub enum HookEvent {
     /// The lane's state, gates not passing yet and commands, as context
     SessionStart,
-    /// Deny `gh pr merge` and `chaperone work ready --yes`
+    /// Deny `gh pr merge`, and `chaperone work ready --yes` without --said or --asked
     PreBash,
     /// End the turn before the next model call while the session's Claude
     /// login is full; `queue run` goes on with it once there is room
     ToolBatch,
-    /// Block a stop once the branch moved past the lane's ready handoff, or
-    /// while the lane needs someone it has not asked
+    /// Block a stop once the branch moved past the lane's ready handoff, while
+    /// the lane needs someone it has not asked, on an answer it has not read, or
+    /// once it is done and its lane has a next item queued
     Stop,
     /// Record the API error the turn stopped on, once per error kind, and a
     /// `rate_limit` stop's Claude session id; after `server_error`, prompt the
@@ -592,10 +611,10 @@ pub enum HookEvent {
 #[derive(Subcommand, Debug)]
 pub enum PrCmd {
     /// Under the lane's run lock (a second run is a conflict, exit 4), on
-    /// a clean worktree at the lane's branch tip: `check run` diff and
-    /// tests (a pass on the same tree replays), refused past the
-    /// pipeline's code line limit, with a file git counts no lines of, or
-    /// when the tests fail. Then `git push origin <commit>:refs/heads/<branch>`
+    /// a clean worktree at the lane's branch tip: `check run diff` (the
+    /// same tree replays), refused with a file git counts no lines of that
+    /// is no asset. The repo's tests are left to CI.
+    /// Then `git push origin <commit>:refs/heads/<branch>`
     /// and `gh pr create`, or an edit when the lane holds a PR or gh
     /// lists one for the branch, with a body made from ledger facts; a PR
     /// new to the ledger is recorded as `pr.opened` on that commit
@@ -836,7 +855,8 @@ pub enum WorkCmd {
         #[arg(long)]
         source_id: Option<String>,
         /// The repo the work happens in, owner/name or a path to a git
-        /// checkout (its origin remote's owner/name is stored)
+        /// checkout (its origin remote's owner/name is stored). Default: that of the lane you
+        /// hold, else of a lane in the same --spec
         #[arg(long)]
         repo: Option<String>,
         #[arg(long)]
@@ -866,6 +886,13 @@ pub enum WorkCmd {
     },
     /// Take (or renew, or take over) the lease on an item. Needs an agent
     /// and a session
+    ///
+    /// Writes .claude/settings.local.json in the worktree: a Claude session started there has
+    /// only Chaperone's plugin and the tools the repo ships. To keep more, name `mcp_servers`,
+    /// `plugins`, `skills` or `bundled_skills` in `[claude]` of the base branch's
+    /// .chaperone/profile.toml, or in `[lane_tools."owner/name"]` (or `"*"`) of plans.toml beside
+    /// the ledger. An open session keeps what it started with, so claim before the lane's agent
+    /// starts, with its agent and session
     Claim {
         id: i64,
         /// Absolute path of the lane's worktree
@@ -968,7 +995,8 @@ pub enum WorkCmd {
     /// verification, smoke, blockers, open_questions, next_action,
     /// commit, pull_request, brief). Its status moves the item; a terminal status
     /// clears the holder. A ready or done handoff runs the handoff gate; a
-    /// done or cancelled one stops what still runs in the lane's worktree
+    /// done or cancelled one stops what still runs in the lane's worktree. A ready one asks the
+    /// profile's `[pr] reviewers` not asked yet; the same again retries when that failed
     Handoff {
         id: i64,
         /// Path to the handoff JSON, or - for stdin; omit to read stdin
@@ -1032,7 +1060,7 @@ pub enum WorkCmd {
     /// holds. Then the agent of each open lane whose branch no longer merges
     /// with its base is told so, once per base commit, with the files.
     /// Then the herdr workspace, worktree and branch of each item done
-    /// after its merge are removed, when the worktree is clean and at the merged
+    /// after its merge are removed, ignored files too, when the worktree is clean and at the merged
     /// head, no one is in the workspace and the repo's profile does not have
     /// `[lanes] cleanup = false`; `inbox` lists those left alone. `queue run` and the open terminal UI do this by themselves, at
     /// most once in 5 minutes between them
@@ -1278,8 +1306,9 @@ pub enum CheckCmd {
     },
     /// Run one check on the lane's commit in its worktree and record the
     /// result as the harness's. One run per lane at a time: a second is a
-    /// conflict (exit 4). A run that fails records nothing; the same tree
-    /// again replays
+    /// conflict (exit 4). A check that fails is recorded and runs again next
+    /// time; one that is refused or cannot start records nothing. A pass on
+    /// the same commit replays
     Run {
         kind: RunKind,
         #[arg(long)]
@@ -1331,7 +1360,8 @@ pub enum CheckCmd {
     },
     /// Every check recorded on a lane, waivers, smokes and verdicts included,
     /// oldest first, each with its commit, time and who recorded it; findings
-    /// is a count
+    /// is a count. `outcome` `ran` is no pass: a harness run's is in `result`,
+    /// a smoke script's in `exit`
     List {
         #[arg(long)]
         work: i64,
@@ -1382,10 +1412,11 @@ pub enum RunKind {
     /// it starts no session
     Verdict,
     /// Stores the plan in --file and its cases, before any code: a commit
-    /// that changes a code file is refused; the same plan again replays
+    /// that changes a code file is refused; the same plan again is stored again
     Plan,
     /// The base branch profile's `[smoke]` commands, run as `tests` runs
-    /// its; no `[smoke]` table is refused, never a pass
+    /// its but in no slot (a heavy one is written as `chaperone slot run -- ...`);
+    /// no `[smoke]` table is refused, never a pass
     Smoke,
 }
 
@@ -1488,7 +1519,8 @@ pub enum UsageCmd {
 #[derive(Subcommand, Debug)]
 pub enum FindingCmd {
     /// Every finding of the lane's complete harness reviews, of any commit,
-    /// and of an old lane's newest plan check, oldest first, with the reason
+    /// of its newest daisy PR review and of an old lane's newest plan
+    /// check, oldest first, with the reason
     /// of each one's newest move; blocks is true for those the no_blocking_findings
     /// gate counts
     List {
@@ -1577,7 +1609,9 @@ pub struct LabelArgs {
 #[derive(Subcommand, Debug)]
 pub enum QueueCmd {
     /// Put an issue at the end of the queue. Refused when it is in the queue,
-    /// a lane has it or its work is over. In a repo that is not at `auto` it does not
+    /// a lane has it or its work is over, on another machine in machines.toml too, as last
+    /// read: `unchecked` names one not read. A machine without that file cannot look, and takes
+    /// a key another one has. In a repo that is not at `auto` it does not
     /// start: `will_not_start` has the command that changes that
     Add {
         /// owner/repo#N, or a tracker key (TEAM-123)
@@ -1609,7 +1643,8 @@ pub enum QueueCmd {
         /// Straight to a lane: the repo's orchestrator plans nothing first
         #[arg(long)]
         direct: bool,
-        /// Start it only once you approved the orchestrator's plan
+        /// Start it only once you approved the orchestrator's plan: an answer to its question that
+        /// does not begin with yes, ok or approved sends the plan back
         #[arg(long, conflicts_with = "direct")]
         approve: bool,
         /// Run the real write and roll it back; meta.dry_run is true
@@ -1652,7 +1687,7 @@ pub enum QueueCmd {
     Level {
         #[arg(value_parser = PossibleValuesParser::new(Level::NAMES).map(|l| Level::named(&l).unwrap_or(Level::Off)))]
         level: Level,
-        /// A path to its checkout, or owner/name once it was on here before
+        /// A path to its checkout (with --machine, on that one), or owner/name once it was on there
         repo: String,
         /// At `auto`, start nothing more while this many of its PRs are ready,
         /// those with a no verdict too (default: as it was, at first 3)
@@ -1770,7 +1805,9 @@ impl QueueActorArgs {
 /// The timer that calls `queue run` every 5 minutes
 ///
 /// The timer that calls `queue run` every 5 minutes: a systemd user timer on
-/// Linux, a launchd agent on macOS. One it did not write is never changed.
+/// Linux, a launchd agent on macOS. Its runs use the default ledger, whatever --db says. On macOS
+/// `remove`, and an `install` that changes the file, stop a run under way.
+/// One it did not write is never changed.
 #[derive(Subcommand, Debug)]
 pub enum TimerCmd {
     /// Safe to run again. On Linux the timer stops at logout unless lingering
@@ -1792,7 +1829,8 @@ pub enum TimerCmd {
 pub enum SlotCmd {
     /// Run the command in a slot: at once when one is free, else after those
     /// queued before it, saying on stderr whom it waits for. The slot is freed
-    /// when the command ends or this process dies. Inside a slot
+    /// when the command ends or this process dies, but killing this process
+    /// leaves the command running: stop it by a `trap` of its own. Inside a slot
     /// ($CHAPERONE_SLOT set) it runs at once. Prints no envelope once the
     /// command starts: exits with its code, 128 + the signal that killed it
     Run {
@@ -1860,7 +1898,8 @@ pub struct AskArgs {
     /// the work item its lane will claim, made here when there is none
     #[arg(long, group = "on")]
     pub key: Option<String>,
-    /// Who it goes to
+    /// Who it goes to. One with a command or --reason question.one_way is always the owner's. A
+    /// lane's question.product or question.scope is the orchestrator's while one not paused is on
     #[arg(long, value_parser = PossibleValuesParser::new(ATTENTION_BY))]
     pub to: String,
     /// R12's reason id

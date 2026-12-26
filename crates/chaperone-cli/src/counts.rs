@@ -49,7 +49,8 @@ impl Slow {
     }
 }
 
-/// Errors are dropped: the command's own answer must never change.
+/// Errors are dropped: the command's own answer must never change. No lock, so it holds no command
+/// up: of two at once one count can be lost, the file stays whole (#619).
 pub fn record(error: Option<&CliError>, took: Duration) {
     if error.is_some() || took >= SLOW {
         let _ = add(error, took);
@@ -221,6 +222,7 @@ impl Day {
     }
 }
 
+/// Never holds an argument or a quoted text: `_` stands for each (#619).
 fn reason(error: &CliError, command: &str) -> String {
     match error {
         CliError::Usage { kind, .. } => kind.clone(),

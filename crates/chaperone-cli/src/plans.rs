@@ -1,5 +1,5 @@
 //! `chaperone plans`: what is left on every account the owner listed, read
-//! from what each tool prints (cli-contract.md, `plans`).
+//! from what each tool prints.
 
 use std::collections::BTreeMap;
 use std::ffi::OsStr;
@@ -260,7 +260,7 @@ fn config(path: &Path) -> Result<Config, CliError> {
     let refuse = |why: String| {
         let at = path.display();
         CliError::from(Refusal::InvalidInput(format!(
-            "{at}: {why}; it lists the accounts `chaperone plans` reads (docs/cli-contract.md)"
+            "{at}: {why}; `chaperone plans --help` names its keys"
         )))
     };
     let text = std::fs::read_to_string(path).map_err(|e| refuse(e.to_string()))?;
@@ -546,6 +546,8 @@ fn team(command: &[String]) -> Result<Vec<Value>, String> {
     serde_json::from_str(&text).map_err(|e| format!("the team command: {e}"))
 }
 
+/// Each row is `{user, tool, left}` (#493), `left` one of `{Ok: [{name, percent, resets,
+/// one_model}]}` (`percent` is what is left, `resets` in this machine's time zone) and `{Err}`.
 fn team_reading(rows: &[Value], user: &str, tool: Tool, clock: &Clock) -> Reading {
     let left = (rows.iter())
         .find(|r| r["user"] == user && r["tool"] == tool.names()[1])

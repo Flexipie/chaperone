@@ -49,7 +49,7 @@ const NO_REVIEW: &str = "check.finished review, local_review or pr_review";
 const NO_USAGE: &str = "usage.reported";
 /// A merged lane the owner has not rated (`work rate`).
 const UNRATED: &str = "unrated";
-/// Commits after the handoff are a git count (events.md, PR), never a
+/// Commits after the handoff are a git count, never a
 /// ledger read.
 const NO_COMMITS: &str =
     "git rev-list --count <first real handoff commit>..<pr.merged head_sha>, not in the ledger";
@@ -521,6 +521,7 @@ impl Lane {
     /// its own, a `same_as` repeat is left out (`reraised_findings`
     /// counts it), and a key a later round raises again counts as its
     /// newest copy (#326), the one `pr open` lists and the lane labels.
+    /// One gone in a later round is `unlabelled`, never guessed `fixed` (#279).
     fn outcomes(&self) -> BTreeMap<String, [i64; 5]> {
         let mut out: BTreeMap<String, [i64; 5]> = BTreeMap::new();
         let mut seen = BTreeSet::new();

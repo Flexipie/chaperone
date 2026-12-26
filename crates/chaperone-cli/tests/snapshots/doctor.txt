@@ -18,7 +18,7 @@ Options:
           [possible values: json, jsonl]
 
       --repo <REPO>
-          A checkout of the repo: check this binary's commit against its origin/main
+          A checkout of the repo: check this binary's commit against its origin/main as last fetched
 
   -h, --help
           Print help (see a summary with '-h')

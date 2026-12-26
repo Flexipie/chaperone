@@ -1,4 +1,5 @@
-//! What `claude /usage` prints, parsed into a login's limits.
+//! What `claude /usage` prints, parsed into a login's limits. Nothing runs on a full login:
+//! Claude Code would go on there on paid credits (#587).
 
 use std::fs::File;
 use std::io;

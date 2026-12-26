@@ -38,11 +38,12 @@ pub enum Error {
 pub struct Tests {
     /// Run in order, each an argv: no shell reads it.
     pub commands: Vec<Vec<String>>,
-    /// `[tests]` only: one argv run in place of `commands`, given the base,
-    /// the head and a file of the changed paths.
+    /// `[tests]` only: one argv run in place of `commands`, given the merge base, the head and
+    /// a file of the changed paths as `CHAPERONE_BASE`, `CHAPERONE_HEAD` and `CHAPERONE_CHANGED`.
     pub changed: Option<Vec<String>>,
     /// The variable (`CARGO_TARGET_DIR`) the harness points at the lane's
-    /// own build directory outside the checkout, kept between runs.
+    /// own build directory outside the checkout, kept between runs for speed.
+    /// Never shared: another lane's build would replace the binaries its tests run (#157).
     pub target_dir: Option<String>,
     /// For the checkout and every command together, 1 to 86400 (default
     /// 1800).
@@ -55,7 +56,8 @@ pub struct Tests {
 #[serde(deny_unknown_fields)]
 pub struct Rerun {
     /// Starts with the argv of the command it reruns; each failed test's
-    /// name is added as an argument of its own.
+    /// name is added as an argument of its own. That command must run every test
+    /// whatever fails (`--no-fail-fast`): only the tests it named run again (#651).
     pub command: Vec<String>,
     /// How a failed test's line reads: `*` is any text, `{name}` the name.
     pub failed: String,
@@ -213,6 +215,7 @@ pub struct ClaudeTools {
     pub mcp_servers: Vec<String>,
     /// `<plugin>@<marketplace>`.
     pub plugins: Vec<String>,
+    /// By folder name; a claude.ai one is `anthropic-skills:<name>` (#641).
     pub skills: Vec<String>,
     pub bundled_skills: bool,
 }
@@ -252,7 +255,7 @@ pub struct PrRules {
     pub head: Vec<String>,
     /// Set when the PR is first recorded.
     pub assignee: Option<String>,
-    /// Requested at the lane's ready handoff.
+    /// Requested at the lane's ready handoff, not by `pr open`: a request notifies them (#333).
     pub reviewers: Vec<String>,
 }
 
@@ -469,7 +472,8 @@ pub struct BaseCode {
     /// `[review] test_bar`: the tests a change must bring, in the owner's
     /// words, which a lean review is shown.
     pub test_bar: Option<String>,
-    /// Absent, the machine's `CHAPERONE_EXTRA_REVIEWERS` decides.
+    /// Absent, the machine's `CHAPERONE_EXTRA_REVIEWERS` decides; with neither, none: the change
+    /// and what it is for go to the model of each tool listed (#585).
     pub extra: Option<Vec<String>>,
     pub hash: String,
     pub base: &'static str,

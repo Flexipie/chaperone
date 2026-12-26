@@ -77,7 +77,8 @@ pub fn typed(work: i64) -> Result<(), Refusal> {
 }
 
 impl ActorArgs {
-    /// A spawned session that lost its names is refused, never the owner.
+    /// A spawned session that lost its names is refused, never the owner. One that also unset the
+    /// markers is not stopped (#544).
     pub fn or_owner(&self) -> Result<Actor, Refusal> {
         let spawned = in_agent_session();
         let actor = match self.resolve() {

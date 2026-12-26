@@ -1,4 +1,4 @@
-Put an issue at the end of the queue. Refused when it is in the queue, a lane has it or its work is over. In a repo that is not at `auto` it does not start: `will_not_start` has the command that changes that
+Put an issue at the end of the queue. Refused when it is in the queue, a lane has it or its work is over, on another machine in machines.toml too, as last read: `unchecked` names one not read. A machine without that file cannot look, and takes a key another one has. In a repo that is not at `auto` it does not start: `will_not_start` has the command that changes that
 
 Usage: chaperone queue add [OPTIONS] <KEY>
 
@@ -16,7 +16,7 @@ Options:
       --source-text-stdin          Read the issue's title and text from stdin, as JSON {"title", "body"}: its lane starts and its reviewers read it on a machine without daisy
       --agent <AGENT>              The CLI that runs the lane, not you: see --actor-agent [possible values: claude, codex, cursor]
       --direct                     Straight to a lane: the repo's orchestrator plans nothing first
-      --approve                    Start it only once you approved the orchestrator's plan
+      --approve                    Start it only once you approved the orchestrator's plan: an answer to its question that does not begin with yes, ok or approved sends the plan back
       --actor-agent <ACTOR_AGENT>  Your agent name, [a-z0-9._-]{1,40} (default: $DAISY_AGENT)
       --said <WORDS>               The owner's words, as they typed them in this agent session's chat: the command then runs as the owner
       --asked <QUESTION>           In place of --said, the id of the question this session asked with this command (`ask ... -- <command>`) and the owner answered with a yes

@@ -1571,7 +1571,7 @@ impl Ledger {
     }
 
     /// One `finding.updated` on the finding's own lane. The write checks
-    /// the move and who may make it (events.md, finding statuses). No key:
+    /// the move and who may make it (events.md, Checks). No key:
     /// a retry is the same move again, which the write refuses.
     pub fn finding_update(
         &self,

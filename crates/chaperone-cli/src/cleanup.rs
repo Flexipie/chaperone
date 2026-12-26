@@ -198,6 +198,7 @@ fn clean(ledger: &Ledger, wt: &Path, lanes: &[MergedWorktree]) -> Result<Cleaned
     }
     let until = Instant::now() + REMOVE_TIMEOUT;
     let path = wt.to_string_lossy();
+    // Never --force: git then refuses what changed since the checks above (#523).
     harness_git(common, &["worktree", "remove", &path], until)?;
     for branch in branches {
         harness_git(common, &["branch", "-D", "--", branch], until)?;

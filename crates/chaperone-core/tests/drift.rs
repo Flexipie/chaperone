@@ -1,4 +1,5 @@
-//! `EventKind` is the M1 list in `docs/events.md`, and no reserved kind parses.
+//! `EventKind` is the M1 list in `docs/events.md`, no reserved kind parses, and both interface
+//! docs stay small enough to read whole (#633).
 
 use std::collections::BTreeSet;
 
@@ -40,5 +41,18 @@ fn event_kinds_match_events_md() {
     assert!(reserved.len() > 20, "{reserved:?}");
     for kind in reserved {
         assert!(kind.parse::<EventKind>().is_err(), "reserved {kind} parses");
+    }
+}
+
+#[test]
+fn the_interface_docs_stay_within_their_size() {
+    for (name, most) in [("cli-contract.md", 25_000), ("events.md", 35_000)] {
+        let path = format!("{}/../../docs/{name}", env!("CARGO_MANIFEST_DIR"));
+        let size = std::fs::read_to_string(path).unwrap().chars().count();
+        assert!(
+            size <= most,
+            "docs/{name} has {size} characters, over its {most}: put the detail in the command's \
+             --help, or in a comment beside the code that enforces it"
+        );
     }
 }

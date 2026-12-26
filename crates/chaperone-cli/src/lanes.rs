@@ -1,6 +1,5 @@
 //! `chaperone lanes`: every lane's row from the ledger, and with `--live`
-//! one `herdr agent list` and one GitHub GraphQL query per repo
-//! (cli-contract.md, `lanes`).
+//! one `herdr agent list` and one GitHub GraphQL query per repo.
 
 use std::collections::BTreeMap;
 use std::ffi::OsStr;

@@ -147,7 +147,8 @@ pub fn on_head(ledger: &Ledger, work: i64, head: &str) -> Result<Option<Payload>
 /// `to_owner` (each `hand` case with its why, each `missing` one and each
 /// `would_meet` item, at most 20, each cut to 500 characters), `sent_back`
 /// (something is missing, and fewer than `send_backs` earlier `cases` sent
-/// the lane back) and `result` `fail` when sent back,
+/// the lane back; never for `would_meet`, as the verdict is copied from the
+/// review and no new smoke reopens it, #363) and `result` `fail` when sent back,
 /// else `pass`. Keyed by the run key and a digest of those fields, so the
 /// same reads replay and a new smoke appends.
 pub fn record(
