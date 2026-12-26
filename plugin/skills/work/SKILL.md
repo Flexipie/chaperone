@@ -21,7 +21,7 @@ Each command prints JSON; `--help` has the rest. `<repo>` is `owner/name` or a p
   `ready`. When the owner says so, `--direct` (or `chaperone queue direct <key>` later) skips the plan, and
   `--approve` starts it only once they approved the plan.
   `--reason` is one to three plain sentences on one line: what happened or who asked, and what goes wrong without the
-  work; `--when` it happened and the `--link` to the message, error, lane or measurement. The merge page and the review start with it. Take it from
+  work; `--when` it happened and the `--link` to the message, error, lane or measurement (a Linear issue's own is its `url` in `chaperone issues`). The merge page and the review start with it. Take it from
   what the owner said or the source shows. You do not know it: leave all three out, and the issue's own words stand in. Never make one up.
 - **Order:** `chaperone queue list` shows every machine's, and why an item waits. `chaperone queue move <key> --before
   <key>` or `--last`, `chaperone queue remove <key>`, each with `--machine <name>` after `queue` for another's.

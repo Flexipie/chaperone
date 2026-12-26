@@ -1,7 +1,7 @@
 mod common;
 
 use chaperone_core::ledger::{EventKind, Evidence, Ledger, Mutation};
-use chaperone_core::queue::QueueAdd;
+use chaperone_core::queue::{QueueAdd, SourceText};
 use chaperone_core::why::Cause;
 use chaperone_core::work::{ClaimInput, CreateInput, HandoffInput, Mark, MergePage, Point};
 use common::actor;
@@ -533,26 +533,38 @@ fn a_cause_is_checked_only_when_the_same_smoke_failed_before_and_passes_now() {
 }
 
 #[test]
-fn a_linear_issue_is_linked() {
-    let (_dir, _, ledger) = common::ledger();
-    let input = CreateInput {
-        title: "t".into(),
-        source: Some("linear".into()),
-        source_id: Some("CORE-9".into()),
-        kind: "code".into(),
-        pr_flow: "pr".into(),
-        ..CreateInput::default()
-    };
-    let item = ledger.work_create(&actor("1"), &input, None, false);
-    let claim = ClaimInput {
-        source_text: Some(json!({"title": "t", "body": "Drafts get lost."})),
-        ..ClaimInput::default()
-    };
-    let id = item.unwrap().unwrap().id;
-    let item = ledger.work_claim(&actor("1"), id, &claim, None, false);
-    let goal = chaperone_core::review::goal(&ledger, &item.unwrap().unwrap()).unwrap();
-    assert!(
-        goal.contains("source: https://linear.app/issue/CORE-9"),
-        "{goal}"
-    );
+fn a_linear_issue_has_the_link_it_was_queued_with_else_its_key() {
+    let url = "https://linear.app/acme/issue/CORE-9/drafts";
+    for (stored, source) in [(Some(url), url), (None, "CORE-9")] {
+        let (_dir, _, ledger) = common::ledger();
+        let add = QueueAdd {
+            key: "CORE-9".into(),
+            repo: Some("o/r".into()),
+            source_text: Some(SourceText {
+                title: "t".into(),
+                body: None,
+                url: stored.map(String::from),
+            }),
+            ..QueueAdd::default()
+        };
+        let added = ledger.queue_add(&actor("1"), &add, false);
+        added.unwrap().unwrap();
+        let input = CreateInput {
+            title: "t".into(),
+            source: Some("linear".into()),
+            source_id: Some("CORE-9".into()),
+            kind: "code".into(),
+            pr_flow: "pr".into(),
+            ..CreateInput::default()
+        };
+        let item = ledger.work_create(&actor("1"), &input, None, false);
+        let claim = ClaimInput {
+            source_text: Some(json!({"title": "t", "body": "Drafts get lost."})),
+            ..ClaimInput::default()
+        };
+        let id = item.unwrap().unwrap().id;
+        let item = ledger.work_claim(&actor("1"), id, &claim, None, false);
+        let goal = chaperone_core::review::goal(&ledger, &item.unwrap().unwrap()).unwrap();
+        assert!(goal.contains(&format!("source: {source})")), "{goal}");
+    }
 }

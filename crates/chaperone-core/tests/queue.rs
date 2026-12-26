@@ -1467,6 +1467,7 @@ fn add_text(ledger: &Ledger, title: &str, body: &str) -> Result<(), Refusal> {
         source_text: Some(SourceText {
             title: title.into(),
             body: Some(body.into()),
+            url: None,
         }),
         ..QueueAdd::default()
     };

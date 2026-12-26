@@ -494,6 +494,7 @@ fn given(title: Option<&str>, stdin: bool) -> Result<Option<SourceText>, CliErro
         return Ok(title.map(|title| SourceText {
             title: title.into(),
             body: None,
+            url: None,
         }));
     }
     let bad = |why: String| refuse(format!("--source-text-stdin: {why}"));
@@ -540,6 +541,7 @@ pub fn issue_text(
     let text = title.map(|title| SourceText {
         title: title.into(),
         body: Some(body.unwrap_or_default().into()),
+        url: issue["url"].as_str().map(String::from),
     });
     let why = text.is_none().then(|| "daisy has no title for it".into());
     Ok((text, why))

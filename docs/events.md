@@ -158,7 +158,7 @@ A handoff can set the PR first: then its `changed.pr_ref.from` is null and there
 
 | Kind | Command | Payload |
 | --- | --- | --- |
-| `queue.added` | `queue add` | `key` (`owner/repo#N`, or a tracker key), `repo`, `label`, `agent`, `after` (the keys it waits for), optional `source_text {title, body}`, optional `cause {why, when, link}` (`--reason`, `--when`, `--link`: why the work exists; `when` and `link` can be null) |
+| `queue.added` | `queue add` | `key` (`owner/repo#N`, or a tracker key), `repo`, `label`, `agent`, `after` (the keys it waits for), optional `source_text {title, body}`, optional `url` (a tracker issue's own link, as daisy has it), optional `cause {why, when, link}` (`--reason`, `--when`, `--link`: why the work exists; `when` and `link` can be null) |
 | `queue.moved` | `queue move` | `key`, `before` (null for the end) |
 | `queue.removed` | `queue remove` | `key` |
 | `queue.unafter` | `queue remove --after` | `key`, `after` (the keys it no longer waits for) |
