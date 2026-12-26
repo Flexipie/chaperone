@@ -2310,8 +2310,8 @@ fn edited(
 
 /// One of the machine's heavy slots for lane `work`, one at a time on its
 /// `repo` (none inside a slot already), the slot number its commands run
-/// inside, and the event's `slot`. Taken after the replay check and before the
-/// deadline is set: a replay waits for none, and the wait is not timed (#306).
+/// inside, and the event's `slot`. Taken before the deadline is set, so the wait
+/// is not timed (#306).
 fn test_slot(
     actor: &Actor,
     work: i64,

@@ -1,6 +1,3 @@
-//! `EventKind` is the M1 list in `docs/events.md`, no reserved kind parses, and both interface
-//! docs stay small enough to read whole (#633).
-
 use std::collections::BTreeSet;
 
 use chaperone_core::ledger::EventKind;

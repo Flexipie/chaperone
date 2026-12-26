@@ -1,5 +1,4 @@
-//! `chaperone plans`: what is left on every account the owner listed, read
-//! from what each tool prints.
+//! `chaperone plans`: what is left on every account the owner listed.
 
 use std::collections::BTreeMap;
 use std::ffi::OsStr;

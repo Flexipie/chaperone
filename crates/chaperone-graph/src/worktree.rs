@@ -42,7 +42,7 @@ pub struct Tests {
     /// a file of the changed paths as `CHAPERONE_BASE`, `CHAPERONE_HEAD` and `CHAPERONE_CHANGED`.
     pub changed: Option<Vec<String>>,
     /// The variable (`CARGO_TARGET_DIR`) the harness points at the lane's
-    /// own build directory outside the checkout, kept between runs for speed.
+    /// own build directory outside the checkout.
     /// Never shared: another lane's build would replace the binaries its tests run (#157).
     pub target_dir: Option<String>,
     /// For the checkout and every command together, 1 to 86400 (default

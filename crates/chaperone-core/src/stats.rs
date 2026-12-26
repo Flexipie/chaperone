@@ -49,8 +49,6 @@ const NO_REVIEW: &str = "check.finished review, local_review or pr_review";
 const NO_USAGE: &str = "usage.reported";
 /// A merged lane the owner has not rated (`work rate`).
 const UNRATED: &str = "unrated";
-/// Commits after the handoff are a git count, never a
-/// ledger read.
 const NO_COMMITS: &str =
     "git rev-list --count <first real handoff commit>..<pr.merged head_sha>, not in the ledger";
 /// The cohort `--merged-since` reads, on the `events_merged` index

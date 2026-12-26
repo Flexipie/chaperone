@@ -148,7 +148,6 @@ pub(crate) fn project(
                             qg_latest = Some(key);
                         }
                     }
-                    // Only a verdict that ran is one.
                     "merge_verdict" if ran => {
                         set(&mut f, "verdict.decision", text("decision"));
                         set(&mut f, "verdict.sha", p.head_sha.as_deref());

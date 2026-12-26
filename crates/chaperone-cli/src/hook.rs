@@ -340,7 +340,7 @@ fn answer(
                     )
                 })
             };
-            // With `stop_hook_active` too: each is marked read, so it blocks once (#496).
+            // Each is marked read, so it blocks once (#496).
             let mut reasons = unread_answers(db, &actor, work);
             reasons.extend(moved());
             reasons.extend(unasked());

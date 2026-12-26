@@ -799,8 +799,7 @@ impl Ledger {
                     }
                 }
                 p.rest.insert("handoff".into(), stored);
-                // Ready and done are gated; a needs-you or progress handoff is
-                // not, so it always reaches the owner (#18).
+                // A needs-you or progress handoff is not gated, so it always reaches the owner (#18).
                 let done = input.status.as_deref() == Some("done");
                 if done || input.enters_ready() {
                     let to = if done { Phase::Done } else { Phase::Ready };

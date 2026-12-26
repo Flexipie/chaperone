@@ -559,8 +559,7 @@ fn hold(db: &Path, queued: &mut [QueueItem], read: bool) -> Result<Option<String
     Ok(account.unwrap_or_default())
 }
 
-/// A finished lane that was told something gives its place back once its agent is idle on the same
-/// clean commit (#628). Only places: the ready gate, the verdict and `merge` read none of it.
+/// Only places in the queue: the ready gate, the verdict and `merge` read none of it (#628).
 fn settle(ledger: &Ledger, actor: &Actor) -> Result<Vec<Value>, CliError> {
     let quiet = ledger.now_plus(&format!("-{} seconds", starts::quiet_secs()))?;
     let lanes = ledger.queue()?.running.into_iter();
