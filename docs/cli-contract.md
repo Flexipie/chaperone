@@ -1319,7 +1319,8 @@ conflict and no edit (its `--remerge-diff` is empty, read in the harness's check
 replays it, so flipping between commits of a tree appends nothing after the first carry. Else,
 a lane has `[limits] review_rounds` fresh reviews (1 on every pipeline; complete harness reviews
 numbered `round`, not carried; an incomplete one never counts, as it leaves nothing to fix and
-`review_attempts` bounds it), or the owner's newest `rounds_waiver`'s `rounds`. A lane at that limit is never
+`review_attempts` bounds it), or the owner's newest `rounds_waiver`'s `rounds`. A lane that has had its first fresh review is due a recheck below that limit too, before
+any fresh review the waiver still allows, while a blocker of a pipeline since gone is open (#648). A lane at that limit is never
 refused: while it has had fewer complete rechecks than `[limits] rechecks` (2) and its newest fresh review, or a
 complete review by a pipeline since gone, from before the lane's new stamp (#647), left
 a blocking finding a fix can settle (open or verified), the commit gets a recheck (below);
