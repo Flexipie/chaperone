@@ -458,6 +458,22 @@ fn only_the_owner_pauses_an_orchestrator_and_lets_it_go_on() {
     assert_eq!(chat.count(owners), 2);
 }
 
+#[test]
+fn a_choice_is_overruled_with_words_newer_than_it() {
+    let mut chat = Chat::new();
+    chat.log(&["2019-01-01T00:00:00.000000Z start"]);
+    let asked = chat.ask("question.scope");
+    let answer = ["answer", &asked, "Cut it.", "--why", "nobody uses it"];
+    let id = chat.ok("orchestrator", &answer)["event_id"].to_string();
+    let overrule = ["overrule", &id, "Keep it."];
+    assert!(!chat.run("orchestrator", &overrule).0);
+    chat.types("no keep it", "2020-01-01T00:01:00.000Z");
+    chat.refused(&overrule, "no keep it", "before there was this to approve");
+    chat.types("no, keep it", AT);
+    let out = chat.said(&overrule, "no, keep it");
+    assert_eq!(out["payload"]["said"]["words"], "no, keep it");
+}
+
 const WORK: [(&str, &str); 1] = [("CHAPERONE_WORK", "1")];
 const OLD: &str = "2020-01-01T00:01:00.000Z";
 
@@ -542,7 +558,6 @@ fn a_finding_moves_on_the_owners_words_in_the_lanes_own_session() {
         "review",
         &[("a", "blocker"), ("b", "blocker"), ("q", "question")],
     );
-    let plan = chat.raise("plan_check", &[("p", "blocker")]);
     let waive = ["--reason", "r", "--kind", "accepted"];
     let waive = [&["finding", "waive", &review, "a"][..], &waive].concat();
     let (ok, why) = chat.lane(&waive);
@@ -555,11 +570,7 @@ fn a_finding_moves_on_the_owners_words_in_the_lanes_own_session() {
         "{why}"
     );
     chat.takes_words(&overturn);
-    for (to, event, key) in [
-        ("dispute", &review, "b"),
-        ("accept", &plan, "p"),
-        ("answer", &review, "q"),
-    ] {
+    for (to, event, key) in [("dispute", &review, "b"), ("answer", &review, "q")] {
         chat.takes_words(&["finding", to, event, key, "--reason", "r"]);
     }
 }
@@ -693,4 +704,326 @@ fn words_do_not_undo_what_was_decided_after_them() {
     chat.types("ok two", &at);
     chat.ok("fresh", &["work", "rate", "1", "bad"]);
     chat.refused(&["work", "rate", "1", "clean"], "ok two", older);
+}
+
+const YES_OR_NO: [&str; 2] = ["yes, do it", "no"];
+
+impl Chat {
+    fn asks_to(&self, reason: &str, options: &[&str], command: &[&str]) -> (bool, Value) {
+        let ask = ["ask", "--work", "1", "--to", "owner", "--reason", reason];
+        let rest = ["May I?", "--recommend", "yes", "--blocks", "all"];
+        let options = options.iter().flat_map(|o| ["--option", o]).collect();
+        let command = match command {
+            [] => vec![],
+            command => [&["--", "chaperone"], command].concat(),
+        };
+        self.run_with(
+            "lane",
+            &[ask.to_vec(), rest.to_vec(), options, command].concat(),
+            &WORK,
+        )
+    }
+
+    fn asked(&self, command: &[&str]) -> String {
+        let (ok, out) = self.asks_to("question.scope", &YES_OR_NO, command);
+        assert!(ok, "{command:?}: {out}");
+        out["event_id"].to_string()
+    }
+
+    fn owner_answers(&self, id: &str, text: &str) {
+        let db = self.path("ledger.db").display().to_string();
+        let args = ["--db", &db, "answer", id, text];
+        let mut cmd = common::in_terminal(env!("CARGO_BIN_EXE_chaperone"), &args);
+        for var in common::SESSION.into_iter().chain(["CHAPERONE_LOCAL"]) {
+            cmd.env_remove(var);
+        }
+        cmd.env("HERDR_SOCKET_PATH", self.path("herdr.sock"));
+        let out = cmd.output().unwrap();
+        assert!(out.status.success(), "{out:?}");
+    }
+
+    fn with(&self, command: &[&str], id: &str) -> (bool, String) {
+        self.lane(&[command, &["--asked", id]].concat())
+    }
+
+    fn opens_nothing(&self, command: &[&str], id: &str, why: &str) {
+        let before = self.count("1");
+        let (ok, said) = self.with(command, id);
+        assert!(!ok && said.contains(why), "{command:?}: {said}");
+        assert_eq!(self.count("1"), before, "{command:?}");
+    }
+
+    fn takes_an_answer(&self, command: &[&str]) {
+        let other = self.asked(&["queue", "limit", "77"]);
+        let id = self.asked(command);
+        for id in [&other, &id] {
+            self.owner_answers(id, "Yes, do it");
+        }
+        self.opens_nothing(
+            command,
+            &other,
+            "asked for something else: `queue limit 77`",
+        );
+        let (ok, out) = self.with(command, &id);
+        assert!(ok, "{command:?}: {out}");
+        let theirs = format!("payload_json->>'$.said.question' = {id}");
+        let owner = format!("{theirs} AND actor_agent = 'owner' AND actor_session = 'cli'");
+        assert!(self.count(&owner) > 0, "{command:?}: {out}");
+        assert_eq!(self.count(&owner), self.count(&theirs), "{command:?}");
+        self.ok("lane", &["queue", "limit", "5"]);
+    }
+}
+
+#[test]
+fn every_command_of_the_owner_runs_on_the_answer_to_its_question_alone() {
+    let chat = Chat::new();
+    let review = [("a", "blocker"), ("b", "blocker"), ("q", "question")];
+    let review = chat.raise("review", &review);
+    let reason = ["--reason", "r"];
+    let find = |to, event, key| [&["finding", to, event, key][..], &reason].concat();
+    let waive = [find("waive", &review, "a"), vec!["--kind", "accepted"]].concat();
+    chat.takes_an_answer(&waive);
+    for (to, event, key) in [
+        ("overturn", &review, "a"),
+        ("dispute", &review, "b"),
+        ("answer", &review, "q"),
+    ] {
+        chat.takes_an_answer(&find(to, event, key));
+    }
+
+    let git = |args: &[&str]| {
+        let mut ran = Command::new("git");
+        ran.args(["-c", "user.name=a", "-c", "user.email=a"])
+            .args(args);
+        assert!(ran.current_dir(chat.dir.path()).status().unwrap().success());
+    };
+    git(&["init", "-q", "-b", "feat"]);
+    git(&["commit", "-q", "--allow-empty", "-m", "a"]);
+    let at = chat.dir.path().to_str().unwrap();
+    chat.ok("lane", &["work", "create", "--title", "t"]);
+    let claim = ["work", "claim", "3", "--worktree", at, "--branch", "feat"];
+    chat.ok("lane", &claim);
+    let size = ["size", "--work", "3", "--reason", "r"];
+    let waive = [&["check", "waive"], &size[..], &["--lines", "900"]].concat();
+    chat.takes_an_answer(&waive);
+    chat.takes_an_answer(&[&["check", "overturn"], &size[..]].concat());
+
+    let ledger = Ledger::open(&chat.path("ledger.db")).unwrap();
+    let who = |name: &str, session: &str| Actor {
+        agent: Some(name.into()),
+        session: Some(session.into()),
+    };
+    let owner = who("owner", "cli");
+    let on = ledger.level_set(&owner, "o/r", Level::Watch, "/c", None, false);
+    on.unwrap().unwrap();
+    let started = ledger.orchestrator_start(&owner, "o/r", None, "w");
+    started.unwrap().unwrap();
+    chat.ok("lane", &["queue", "add", "o/r#5"]);
+    for command in [
+        &["queue", "pause", "--orchestrator", "o/r"][..],
+        &["queue", "resume", "--orchestrator", "o/r"],
+        &["queue", "direct", "o/r#5"],
+        &["queue", "add", "o/r#6", "--direct"],
+        &["queue", "add", "o/r#7", "--approve"],
+        &["queue", "limit", "3"],
+        &["queue", "level", "off", "o/r"],
+        &APPROVE,
+        &["work", "ready", "1", "--yes"],
+    ] {
+        chat.takes_an_answer(command);
+    }
+
+    let question = chat.ask("question.scope");
+    chat.takes_an_answer(&["answer", &question, "Keep it"]);
+    let question = chat.ask("question.product");
+    let choice = ["answer", &question, "Cut it.", "--why", "nobody uses it"];
+    let choice = chat.ok("orchestrator", &choice)["event_id"].to_string();
+    chat.takes_an_answer(&["overrule", &choice, "Keep it."]);
+
+    let hold = Hold {
+        on: true,
+        session: "lane".into(),
+        agent: "lane".into(),
+        work: Some(1),
+        ..Hold::default()
+    };
+    let held = ledger.session_hold(&who("lane", "lane"), &hold);
+    held.unwrap().unwrap();
+    chat.takes_an_answer(&["work", "go-on", "1"]);
+
+    // These two are refused later, by the merge's own rules and for want of a gh.
+    let other = chat.asked(&["merge", "--work", "2"]);
+    chat.owner_answers(&other, "yes");
+    for command in [
+        &["merge", "--work", "1"][..],
+        &["work", "merged", "1", "--pr", "o/r#11"],
+    ] {
+        let id = chat.asked(command);
+        chat.owner_answers(&id, "yes");
+        chat.opens_nothing(command, &other, "asked for something else");
+        let (ok, out) = chat.with(command, &id);
+        let later = ["the verdict is not YES", "no test reaches the network"];
+        assert!(!ok && later.iter().any(|why| out.contains(why)), "{out}");
+    }
+
+    let merged = json!({"pr": "o/r#11", "head_sha": SHA, "merge_sha": SHA, "merged_at": OLD});
+    chat.event(EventKind::PrMerged, Some(1), merged);
+    chat.takes_an_answer(&["work", "rate", "1", "clean"]);
+}
+
+#[test]
+fn only_an_answer_the_owner_gave_themselves_opens_a_command() {
+    let mut chat = Chat::new();
+    let ready = ["work", "ready", "1", "--yes"];
+    for who in ["owner", "orchestrator"] {
+        let id = chat.asked(&ready);
+        chat.ok(who, &["answer", &id, "yes"]);
+        chat.opens_nothing(&ready, &id, "cannot tell that the owner answered");
+    }
+    let id = chat.asked(&ready);
+    let typed = json!({"type": "prompted", "by": "owner", "body": "yes"});
+    chat.event(EventKind::AttentionRecorded, Some(1), typed);
+    let mut closes = vec!["attention", "record", "--work", "1", "--type", "answered"];
+    closes.extend(["--by", "owner", "--answers", &id, "--note", "yes"]);
+    chat.ok("lane", &closes);
+    chat.opens_nothing(&ready, &id, "cannot tell that the owner answered");
+
+    let id = chat.asked(&["queue", "limit", "4"]);
+    chat.types("yes to the limit", AT);
+    chat.said(&["answer", &id, "yes"], "yes to the limit");
+    let (ok, out) = chat.with(&["queue", "limit", "4"], &id);
+    assert!(ok, "{out}");
+}
+
+#[test]
+fn a_question_opens_its_command_to_the_lane_that_asked_alone() {
+    let chat = Chat::new();
+    let limit = ["queue", "limit", "4"];
+    let id = chat.asked(&limit);
+    chat.owner_answers(&id, "yes");
+    let args = [&limit[..], &["--asked", &id]].concat();
+    let before = chat.count("1");
+    let not_its_own = |who: &str| {
+        let (ok, out) = chat.run_with(who, &args, &WORK);
+        let out = out.to_string();
+        assert!(!ok && out.contains("not one this session asked"), "{out}");
+    };
+    for who in ["fresh", "orchestrator", "owner"] {
+        not_its_own(who);
+    }
+    assert_eq!(chat.count("1"), before);
+    chat.ok("lane", &["work", "cancel", "1", "--reason", "r"]);
+    not_its_own("lane");
+}
+
+#[test]
+fn of_the_options_only_the_yes_opens_the_command() {
+    let chat = Chat::new();
+    for (lanes, text, opens) in [
+        ("4", "No", false),
+        ("5", "yes,  do it", true),
+        ("6", "fine by me", true),
+    ] {
+        let limit = ["queue", "limit", lanes];
+        let id = chat.asked(&limit);
+        chat.owner_answers(&id, text);
+        match opens {
+            true => assert!(chat.with(&limit, &id).0, "{text}"),
+            false => chat.opens_nothing(&limit, &id, "the owner answered question"),
+        }
+    }
+    let before = chat.count("1");
+    for options in [&["no", "later"][..], &["yes", "yes, later"]] {
+        let (ok, out) = chat.asks_to("question.scope", options, &["queue", "limit", "7"]);
+        assert!(
+            !ok && out.to_string().contains("exactly one --option"),
+            "{out}"
+        );
+    }
+    assert_eq!(chat.count("1"), before);
+}
+
+#[test]
+fn an_answer_opens_nothing_that_came_after_it_and_nothing_twice() {
+    let chat = Chat::new();
+    let limit = ["queue", "limit", "4"];
+    let id = chat.asked(&limit);
+    chat.owner_answers(&id, "yes");
+    assert!(chat.with(&limit, &id).0);
+    chat.opens_nothing(&limit, &id, "was already used");
+
+    let id = chat.asked(&APPROVE);
+    chat.owner_answers(&id, "yes");
+    assert!(chat.with(&APPROVE, &id).0);
+    let (ok, again) = chat.with(&APPROVE, &id);
+    assert!(ok && again.contains("\"replayed\":true"), "{again}");
+    chat.hand_off("1", "o/r#11", &"2".repeat(40));
+    chat.opens_nothing(&APPROVE, &id, "asked for something else");
+
+    let event = chat.raise("review", &[("a", "blocker")]);
+    let of = [&event, "a", "--reason", "r"];
+    let waive = [&["finding", "waive"], &of[..], &["--kind", "accepted"]].concat();
+    let id = chat.asked(&waive);
+    chat.owner_answers(&id, "yes");
+    let mut other = waive.clone();
+    other[7] = "scope";
+    chat.opens_nothing(&other, &id, "--kind accepted");
+    chat.ok("fresh", &waive);
+    chat.ok("fresh", &[&["finding", "overturn"], &of[..]].concat());
+    chat.opens_nothing(&waive, &id, "before there was this to approve");
+}
+
+#[test]
+fn a_question_without_the_command_or_the_answer_opens_nothing() {
+    let chat = Chat::new();
+    let limit = ["queue", "limit", "4"];
+    let plain = chat.ask("question.scope");
+    chat.owner_answers(&plain, "yes");
+    chat.opens_nothing(&limit, &plain, "without a command");
+    chat.opens_nothing(&limit, "9999", "not one this session asked");
+    let open = chat.asked(&limit);
+    chat.opens_nothing(&limit, &open, "is not answered yet");
+
+    let before = chat.count("1");
+    for (command, why) in [
+        (&["work", "get", "1"][..], "not one kept for the owner"),
+        (&["no-such"], "unrecognized subcommand"),
+    ] {
+        let (ok, out) = chat.asks_to("question.scope", &YES_OR_NO, command);
+        assert!(!ok && out.to_string().contains(why), "{out}");
+    }
+    assert_eq!(chat.count("1"), before);
+}
+
+#[test]
+fn a_one_way_act_takes_a_second_answer_or_words_after_the_first() {
+    let mut chat = Chat::new();
+    let limit = ["queue", "limit", "4"];
+    let one_way = |chat: &Chat| {
+        let (ok, out) = chat.asks_to("question.one_way", &YES_OR_NO, &limit);
+        assert!(ok, "{out}");
+        out["event_id"].to_string()
+    };
+    let first = one_way(&chat);
+    chat.owner_answers(&first, "yes");
+    chat.opens_nothing(&limit, &first, "takes a second yes");
+    let second = one_way(&chat);
+    assert_ne!(first, second);
+    chat.owner_answers(&second, "yes");
+    chat.opens_nothing(&limit, &first, "takes a second yes");
+    assert!(chat.with(&limit, &second).0);
+
+    let question = chat.ask("question.one_way");
+    let answer = ["answer", &question, "yes"];
+    let id = chat.asked(&answer);
+    chat.owner_answers(&id, "yes");
+    chat.opens_nothing(&answer, &id, "takes a second yes");
+    chat.types("sure", AT);
+    let words = [&answer[..], &["--said", "sure"]].concat();
+    let (ok, why) = chat.lane(&words);
+    assert!(!ok && why.contains("takes a second yes"), "{why}");
+    chat.asks("This drops the table. Sure?");
+    chat.types("sure", LATER);
+    let (ok, out) = chat.lane(&words);
+    assert!(ok, "{out}");
 }

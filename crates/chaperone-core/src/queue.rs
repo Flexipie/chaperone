@@ -276,6 +276,8 @@ pub struct Elsewhere {
     pub unread: Vec<String>,
     /// What GitHub said of an issue, by its key in lowercase: None once completed, else why it holds.
     pub issues: BTreeMap<String, Option<String>>,
+    /// Why no GitHub issue can be read now, and so not start.
+    pub github: Option<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -1018,6 +1020,7 @@ impl Ledger {
                     Some(needs(repo, None, why))
                 })
                 .or_else(|| paused.then(|| "paused: `chaperone queue resume`".into()))
+                .or_else(|| elsewhere.github.clone().filter(|_| item.key.contains('#')))
                 .or_else(|| {
                     let of = |p: &&Place| {
                         let repo = p.repo.as_deref();

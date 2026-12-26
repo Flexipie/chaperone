@@ -184,6 +184,14 @@ pub fn merge(
             if let Some(paused) = ledger.orchestrator_brake(actor).map_err(read)? {
                 return not(paused.to_string());
             }
+            let holds = || ledger.overrule_holds(work, Some(pr), &oid);
+            if orchestrates(actor, by) && holds().map_err(read)? {
+                return not(format!(
+                    "the owner overruled a choice on lane {work}, and it has not handed off since it \
+                     read that: not to merge until it does, or the owner approves {} after it",
+                    short(&oid)
+                ));
+            }
             let merge = match &queue {
                 Some(Queue { joined: true, .. }) => Ok(()),
                 Some(Queue { id, .. }) => enqueue(&cli, id, &oid),

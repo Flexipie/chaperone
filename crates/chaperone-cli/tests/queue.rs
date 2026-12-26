@@ -498,16 +498,7 @@ fn ready_in_a_worktree() -> Machine {
 }
 
 fn git(m: &Machine, args: &[&str]) -> String {
-    let user = ["-c", "user.name=t", "-c", "user.email=t@t"];
-    let out = Command::new("git")
-        .arg("-C")
-        .arg(m.path("wt"))
-        .args(user)
-        .args(args)
-        .output();
-    let out = out.unwrap();
-    assert!(out.status.success(), "{args:?}: {out:?}");
-    String::from_utf8(out.stdout).unwrap().trim().into()
+    common::git(&m.path("wt"), args)
 }
 
 fn commit(m: &Machine) {
@@ -1192,4 +1183,89 @@ fn a_tracker_key_nobody_has_is_said_at_the_add_and_never_asked_about() {
     m.run(&["queue", "remove", "CORE-2", "--after", "core-1"]);
     let items = m.run(&["queue", "list"])["items"].take();
     assert_eq!(items[1]["after"], json!(["o/x#1"]));
+}
+
+fn limited(m: &Machine, left: u64) {
+    let reset = "$(($(date +%s) + 1800))";
+    let gh = format!(
+        r#"#!/bin/sh
+echo "$*" >>"$LOG.gh"
+[ "$2" = rate_limit ] && {{ echo "{{\"resources\":{{\"graphql\":{{\"remaining\":{left},\"reset\":{reset}}}}}}}"; exit; }}
+echo "GraphQL: API rate limit already exceeded for user ID 1." >&2; exit 1
+"#
+    );
+    std::fs::write(m.path("bin/gh"), gh).unwrap();
+    let mode = std::fs::Permissions::from_mode(0o755);
+    std::fs::set_permissions(m.path("bin/gh"), mode).unwrap();
+}
+
+#[test]
+fn a_start_github_refused_for_its_limit_is_charged_to_no_item() {
+    let m = Machine::new(
+        "echo \"spawn: gh can't read o/r#1: GraphQL: API rate limit already exceeded\" >&2; exit 1",
+    );
+    limited(&m, 4807);
+    m.run(&["queue", "add", "o/r#1", "--direct"]);
+    let item = || m.run(&["queue", "list"])["items"][0].clone();
+    for _ in 0..3 {
+        let ran = m.run(&["queue", "run"]);
+        assert_eq!(ran["failed"], json!([]), "{ran}");
+        assert!(ran["unchecked"].to_string().contains("o/r#1 not started"));
+        assert_eq!(item()["failed"], 0);
+        let kept = json!({ "graphql": { "until": 1, "unknown": 1 } });
+        std::fs::write(m.path("ledger.db.github-limit"), kept.to_string()).unwrap();
+    }
+    assert_eq!(m.calls(), 3);
+    m.spawn(&format!("{CLAIM}{TOOK}\n{STARTED}"));
+    let ran = m.run(&["queue", "run"]);
+    assert_eq!(ran["started"][0]["key"], "o/r#1", "{ran}");
+}
+
+#[test]
+fn under_the_limit_only_tracker_items_start_and_the_sweep_asks_nothing() {
+    let claim = CLAIM.replace("--source github", "--source linear");
+    let m = Machine::new(&format!("{claim}{TOOK}\n{STARTED}"));
+    limited(&m, 0);
+    m.run(&["queue", "limit", "2"]);
+    m.run(&["work", "create", "--title=t", "--repo=o/r"]);
+    m.run(&["work", "claim", "1", "--branch=b"]);
+    let at = m.run(&["work", "get", "1"])["updated_at"].clone();
+    let pr = ["--pr", "o/r#10", "--expected-updated-at"];
+    m.run(&[&["work", "update", "1"][..], &pr, &[at.as_str().unwrap()]].concat());
+    m.run(&["queue", "add", "o/r#2", "--direct"]);
+    let add = ["queue", "add", "CORE-3", "--repo=o/r", "--title=t"];
+    m.run(&[&add[..], &["--direct"]].concat());
+
+    // The caller's own lane is not swept, so another session runs these.
+    let run = || {
+        let mut cmd = m.command(&["queue", "run"]);
+        data(
+            &["queue", "run"],
+            cmd.env("DAISY_SESSION", "t").output().unwrap(),
+        )
+    };
+    let ran = run();
+    let waits = ran["merges"]["waits"].as_str().unwrap();
+    assert!(waits.contains("resets at"), "{ran}");
+    assert_eq!(ran["merges"]["errors"], json!([]));
+    assert_eq!(ran["started"].as_array().unwrap().len(), 1, "{ran}");
+    assert_eq!(ran["started"][0]["key"], "CORE-3");
+    let next = m.run(&["queue", "next"]);
+    let why = next["waiting"][0]["waiting"].as_str().unwrap();
+    assert!(why.contains("GitHub's hourly limit is used up"), "{why}");
+
+    std::fs::remove_file(m.path("log.gh")).unwrap();
+    std::fs::remove_file(m.path("ledger.db.sweep")).unwrap();
+    assert!(run()["merges"]["waits"].is_string());
+    assert!(!m.path("log.gh").exists());
+}
+
+#[test]
+fn another_services_limit_is_the_tracker_items_own_failure() {
+    let m = Machine::new("echo 'Linear: API rate limit exceeded' >&2; exit 1");
+    let add = ["queue", "add", "CORE-3", "--repo=o/r", "--title=t"];
+    m.run(&[&add[..], &["--direct"]].concat());
+    m.run(&["queue", "run"]);
+    assert_eq!(m.run(&["queue", "list"])["items"][0]["failed"], 1);
+    assert!(!m.path("ledger.db.github-limit").exists());
 }

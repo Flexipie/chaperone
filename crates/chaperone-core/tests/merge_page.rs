@@ -277,6 +277,23 @@ fn comments_and_docs_are_checked_only_as_far_as_the_check_read() {
 }
 
 #[test]
+fn unreliable_tests_of_every_commit_are_named() {
+    let (first, head) = ("a".repeat(40), "b".repeat(40));
+    let lane = Lane::new(&head);
+    lane.check("tests", &head, json!({"result": "pass", "unreliable": []}));
+    let named = |page: &MergePage| {
+        let rows = rows(page, "Tests").iter();
+        rows.filter(|r| r.text.contains("unreliable")).count()
+    };
+    assert_eq!(named(&lane.page()), 0);
+    let flaky = json!({"result": "pass", "unreliable": ["it::flaky"]});
+    lane.check("tests", &first, flaky);
+    let page = lane.page();
+    says(&page, "Tests", Mark::Note, "itself: `it::flaky` on aaaaaaa");
+    says(&page, "Tests", Mark::Ok, "the tests passed on this commit");
+}
+
+#[test]
 fn a_check_recorded_on_a_short_sha_hides_nothing_on_the_whole_one() {
     let head = "a".repeat(40);
     let lane = Lane::new(&head[..7]);

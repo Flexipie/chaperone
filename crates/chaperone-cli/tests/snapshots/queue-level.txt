@@ -1,4 +1,4 @@
-Set what runs by itself in a repo on this machine. `off`: nothing, and its orchestrator's pane is closed. `watch`: its orchestrator looks after the running lanes. `auto`: that, and the queued issues are planned and started within the limits. Each repo is off until this is run. Who may merge stays with the repo's `[risk]`. The owner's: an agent's session needs --said
+Set what runs by itself in a repo on this machine. `off`: nothing, and its orchestrator's pane is closed. `watch`: its orchestrator looks after the running lanes. `auto`: that, and the queued issues are planned and started within the limits. Each repo is off until this is run. Who may merge stays with the repo's `[risk]`. The owner's: an agent's session needs --said or --asked
 
 Usage: chaperone queue level [OPTIONS] <LEVEL> <REPO>
 
@@ -15,4 +15,5 @@ Options:
       --agent <AGENT>      Your agent name, [a-z0-9._-]{1,40} (default: $DAISY_AGENT)
       --session <SESSION>  Your session id, [A-Za-z0-9._:-]{1,120} (default: $DAISY_SESSION)
       --said <WORDS>       The owner's words, as they typed them in this agent session's chat: the command then runs as the owner
+      --asked <QUESTION>   In place of --said, the id of the question this session asked with this command (`ask ... -- <command>`) and the owner answered with a yes
   -h, --help               Print help

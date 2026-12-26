@@ -10,24 +10,10 @@ use std::time::Duration;
 
 use chaperone_core::ledger::{Evidence, lock_lane};
 use chaperone_core::slot::{self, Entry, Held};
+use common::git_with as git;
 use serde_json::{Value, json};
 
 const BIN: &str = env!("CARGO_BIN_EXE_chaperone");
-
-/// A git call in `wt`, after writing `files` there.
-fn git(wt: &Path, args: &[&str], files: &[(&str, &[u8])]) -> String {
-    for (path, bytes) in files {
-        std::fs::create_dir_all(wt.join(path).parent().unwrap()).unwrap();
-        std::fs::write(wt.join(path), bytes).unwrap();
-    }
-    let mut cmd = Command::new("git");
-    cmd.env("PATH", common::path());
-    cmd.arg("-C").arg(wt);
-    let out = cmd.args(["-c", "user.name=t", "-c", "user.email=t@t"]);
-    let out = out.args(args).output().unwrap();
-    assert!(out.status.success(), "git {args:?}");
-    String::from_utf8(out.stdout).unwrap().trim().to_string()
-}
 
 /// The exit code, and `data` on success or `error` on a refusal.
 fn run(db: &Path, args: &[&str]) -> (i32, Value) {
@@ -186,7 +172,6 @@ fn the_tier_comes_from_the_base_profile() {
 /// A new lane claimed with these flags; its id.
 fn lane(db: &Path, claim: &[&str]) -> String {
     let id = run(db, &["work", "create", "--title", "t"]).1["id"].to_string();
-    // A claim stamps lean2; `--pipeline` here names another stamp to restamp.
     let stamp = claim.iter().position(|a| *a == "--pipeline");
     let mut args = claim.to_vec();
     if let Some(i) = stamp {
@@ -1420,10 +1405,8 @@ fn smoke_evidence_stays_in_the_worktree() {
     let dir = tempfile::tempdir().unwrap();
     let base = setup(dir.path());
     let (db, wt) = (dir.path().join("ledger.db"), dir.path().join("wt"));
-    let id = lane(
-        &db,
-        &["--pipeline", "v19", "--worktree", wt.to_str().unwrap()],
-    );
+    let id = lane(&db, &["--worktree", wt.to_str().unwrap()]);
+    common::unstamp(&db, id.parse().unwrap());
     let outside = dir.path().join("outside.log");
     for (path, bytes) in [
         (wt.join("out/smoke.log"), &b"ran: ok\n"[..]),
@@ -1508,16 +1491,14 @@ fn smoke_evidence_stays_in_the_worktree() {
     assert_eq!((events(&db), in_store()), before);
 }
 
-/// A smoke claim on a v20 lane runs its command: `--run` keeps the script,
-/// the output and the exit code, a failing run's too. The script alone as `--evidence` is refused, writing nothing.
 #[test]
-fn a_v20_smoke_claim_runs_its_command() {
+fn a_smoke_claim_runs_its_command() {
     let dir = tempfile::tempdir().unwrap();
     let base = setup(dir.path());
     let (db, wt) = (dir.path().join("ledger.db"), dir.path().join("wt"));
     let id = lane(
         &db,
-        &["--pipeline", "v21", "--worktree", wt.to_str().unwrap()],
+        &["--pipeline", "lean2", "--worktree", wt.to_str().unwrap()],
     );
     std::fs::write(wt.join("smoke.sh"), "echo hello from smoke\n").unwrap();
     std::fs::write(wt.join("bad.sh"), "echo boom\nexit 3\n").unwrap();
@@ -1995,7 +1976,7 @@ fn a_smoke_takes_no_slot() {
         &[],
     );
     git(&wt2, &["remote", "set-head", "origin", "-d"], &[]);
-    let claim = ["--pipeline", "v21", "--worktree", wt2.to_str().unwrap()];
+    let claim = ["--pipeline", "lean2", "--worktree", wt2.to_str().unwrap()];
     let id = lane(&db, &[&claim[..], &["--branch", "feat"]].concat());
     let mut smoke = on_slots(&db, "smoke", &id, "1");
     let _held = hold(&db, "99");

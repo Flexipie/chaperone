@@ -1,4 +1,4 @@
-Say an open or verified finding is wrong, citing the file:line, repo rule or task text that answers it. Only from a session that has held the lane; it blocks until the verifier rules on it at the next verify, or, for one titled owner:, overturned or disputed again, the owner
+Say an open finding of a daisy review is wrong, citing the file:line, repo rule or task text that answers it. Only from a session that has held the lane; a harness review's finding is fixed or left open for the owner
 
 Usage: chaperone finding dispute [OPTIONS] --reason <REASON> <EVENT> <KEY>
 
@@ -14,4 +14,5 @@ Options:
       --agent <AGENT>      Your agent name, [a-z0-9._-]{1,40} (default: $DAISY_AGENT)
       --session <SESSION>  Your session id, [A-Za-z0-9._:-]{1,120} (default: $DAISY_SESSION)
       --said <WORDS>       The owner's words, as they typed them in this agent session's chat: the command then runs as the owner
+      --asked <QUESTION>   In place of --said, the id of the question this session asked with this command (`ask ... -- <command>`) and the owner answered with a yes
   -h, --help               Print help

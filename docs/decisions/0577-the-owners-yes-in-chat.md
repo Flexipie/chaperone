@@ -16,7 +16,8 @@ injected text, but it marks text herdr types into the pane as typed by a person,
   shows in the transcript 0.3 to 1.1 s after its line. A message within 3 s after a call that sends text is refused, and so is one the log does not reach back to.
 - Chaperone checks only what a machine can know: a person typed the message, in this session, after the thing it approves came to be. The agent reads
   what it means. Owners answer "yes for both" or "1 yes 2 yes 3 not yet", with typos, and one message may approve several things.
-- A one-way question takes two messages, with a text of the agent's between them.
+- A one-way question takes two messages, with a text of the agent's between them. The owner's answer to a question with the command
+  (#632) may be the first yes, and a second such question, asked after that answer, takes the place of both messages.
 - The words go on the events the command writes, in the same transaction.
 - One table says which commands take words (#631): a row gives a command `--said` and keeps it from an agent without words. Words make an act the
   owner's; they pass no gate, so a merge on words still needs green CI, which the owner's own `chaperone merge` in a terminal does not read.
