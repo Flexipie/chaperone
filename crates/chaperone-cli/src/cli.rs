@@ -595,6 +595,7 @@ impl Cmd {
             Cmd::Work(WorkCmd::Release { .. }) => Some("work release"),
             Cmd::Work(WorkCmd::Cancel { .. }) => Some("work cancel"),
             Cmd::Work(WorkCmd::Handoff { .. }) => Some("work handoff"),
+            Cmd::Work(WorkCmd::Words { .. }) => Some("work words"),
             Cmd::Work(WorkCmd::Ready { .. }) => Some("work ready"),
             Cmd::Work(WorkCmd::Merged { .. }) => Some("work merged"),
             Cmd::Work(WorkCmd::SweepMerged { .. }) => Some("work sweep-merged"),
@@ -894,6 +895,21 @@ pub enum WorkCmd {
         /// Read the JSON from stdin (the default when no file is given)
         #[arg(long, conflicts_with = "file")]
         stdin: bool,
+        /// Run the real write and roll it back; meta.dry_run is true
+        #[arg(long)]
+        dry_run: bool,
+        #[command(flatten)]
+        actor: ActorArgs,
+    },
+    /// Store what only the lane can say of its change, before `verify` (JSON:
+    /// summary, and brief with goal, merge_case, decisions, look_at,
+    /// check_by_hand, as a ready handoff has them). `pr open` shows them, and
+    /// a ready handoff that gives no summary or no brief takes theirs. The
+    /// newest stand
+    Words {
+        id: i64,
+        /// Path to the JSON, or - for stdin; omit to read stdin
+        file: Option<PathBuf>,
         /// Run the real write and roll it back; meta.dry_run is true
         #[arg(long)]
         dry_run: bool,

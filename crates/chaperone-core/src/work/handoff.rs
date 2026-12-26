@@ -22,6 +22,7 @@ const LOOK_AT_PATH_CHARS: usize = 300;
 /// stored: an older skill's `areas` is accepted and not kept.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct HandoffInput {
+    #[serde(default)]
     pub summary: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub status: Option<String>,
@@ -77,6 +78,18 @@ pub struct Brief {
     pub check_by_hand: Vec<String>,
 }
 
+/// What only the lane can say of its change, stored before `verify` so a later step can use it
+/// (`work words`). `commit` is the one the lane was on when it wrote them.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Words {
+    #[serde(default)]
+    pub summary: String,
+    #[serde(default)]
+    pub brief: Brief,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub commit: Option<String>,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct LookAt {
     pub path: String,
@@ -109,6 +122,14 @@ impl HandoffInput {
     /// (which may still carry the flag after a merge).
     pub fn enters_ready(&self) -> bool {
         self.ready == Some(true) && self.status.as_deref() != Some("done")
+    }
+
+    /// The lane's stored `words` where this gives no summary or no brief.
+    pub fn or_words(&mut self, words: Words) {
+        if self.summary.trim().is_empty() {
+            self.summary = words.summary;
+        }
+        self.brief.get_or_insert(words.brief);
     }
 
     /// Daisy's rules, in daisy's order and words.
@@ -164,6 +185,27 @@ impl HandoffInput {
         }
         if let Some(brief) = &self.brief {
             brief.validate()?;
+        }
+        Ok(())
+    }
+}
+
+impl Words {
+    pub(super) fn validate(&self) -> Result<(), Refusal> {
+        HandoffInput {
+            summary: self.summary.clone(),
+            commit: self.commit.clone(),
+            brief: Some(self.brief.clone()),
+            ..HandoffInput::default()
+        }
+        .validate()?;
+        for (what, text) in [
+            ("goal", &self.brief.goal),
+            ("merge_case", &self.brief.merge_case),
+        ] {
+            if text.trim().is_empty() {
+                return invalid(format!("brief: {what} is empty"));
+            }
         }
         Ok(())
     }

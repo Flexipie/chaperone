@@ -1409,6 +1409,55 @@ fn a_case_that_cannot_run_goes_to_the_owner() {
     assert_eq!(handoff["next_action"], "check by hand: see the PR");
 }
 
+/// A ready handoff takes the summary and the brief it does not give from the stored words, the
+/// harness's by-hand items added; what it gives is kept. With no words stored it needs its own.
+#[test]
+fn a_ready_handoff_takes_the_stored_words() {
+    let lane = claimed_in("v21", claude(json!({"findings": []}), json!([])), "");
+    lane.plan("- case screen (hand: a simulator screen)\n");
+    lane.commit();
+    lane.answer("lane", "accept");
+    lane.smoke();
+    let out = lane.verify();
+    assert_eq!(out["stopped"], Value::Null, "{out}");
+    assert!(out["words"].as_str().unwrap().contains("work words 1"));
+    let file = lane.dir.path().join("words.json");
+    let write = |command: &str, input: Value| {
+        std::fs::write(&file, input.to_string()).unwrap();
+        lane.run("lane", &["work", command, "1", file.to_str().unwrap()])
+    };
+    let ready = json!({"status": "review", "ready": true, "commit": lane.head()});
+    let (code, err) = write("handoff", ready.clone());
+    assert_eq!(
+        (code, &err["message"]),
+        (1, &json!("handoff summary is empty"))
+    );
+
+    let words = json!({"summary": "stored", "brief": {"goal": "g", "merge_case": "m",
+        "decisions": ["d"], "check_by_hand": ["mine"]}});
+    assert_eq!(write("words", words).0, 0);
+    assert_eq!(lane.verify()["words"], Value::Null);
+    let (code, out) = write("handoff", ready.clone());
+    assert_eq!(code, 0, "{out}");
+    let handoff = lane.last_handoff();
+    assert_eq!(handoff["summary"], "stored");
+    let by_hand = json!(["mine", "screen (hand: a simulator screen)"]);
+    let brief = json!({"goal": "g", "merge_case": "m", "decisions": ["d"], "look_at": [],
+        "check_by_hand": by_hand});
+    assert_eq!(handoff["brief"], brief);
+
+    let mut own = ready;
+    own["summary"] = json!("own");
+    own["brief"] = json!({"goal": "own"});
+    assert_eq!(write("handoff", own).0, 0);
+    let handoff = lane.last_handoff();
+    assert_eq!(
+        (&handoff["summary"], &handoff["brief"]["goal"]),
+        (&json!("own"), &json!("own"))
+    );
+    assert_eq!(handoff["brief"]["decisions"], json!([]));
+}
+
 /// The harness smoke's output shows a run case; its command, though it
 /// names one, does not.
 #[test]

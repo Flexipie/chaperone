@@ -21,7 +21,7 @@ use chaperone_core::usage::{Roots, last_model};
 use chaperone_core::work::{HandoffInput, UpdateInput, WorkItem, api_blocked, is_terminal};
 use serde_json::{Value, json};
 
-use crate::checks::lane_pipeline;
+use crate::checks::{ask_words, lane_pipeline};
 use crate::cli::{ActorArgs, HookEvent};
 use crate::inbox::unbroken;
 use crate::merge::in_agent_session;
@@ -277,6 +277,10 @@ fn answer(
                     "`work ready --yes` is the owner's override. Run `chaperone verify --work \
                      {work}` and hand off ready."
                 )
+            } else if starts(&["chaperone", "verify"]) {
+                let ask = ask_words(&ledger, work).ok()??;
+                return Some(json!({"hookSpecificOutput": {
+                    "hookEventName": "PreToolUse", "additionalContext": ask}}));
             } else {
                 return None;
             };
