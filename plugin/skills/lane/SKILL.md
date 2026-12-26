@@ -34,10 +34,11 @@ gates; `chaperone work handoffs $2` (the newest is last) and `$G/plan.md` hold t
 
 `chaperone work get $2`. Never claimed (`pipeline_id` null):
 `chaperone work claim $2 --worktree "$(git rev-parse --show-toplevel)" --branch "$(git branch --show-current)" --lease-secs 86400`,
-plus `--pipeline <id>` when the arguments name one. A person started this session, with all their tools, as a
-spawner claims first; the claim just switched those off for the next one. Unless it printed a
-`settings_warning`, end the turn here: ask them to close this session, start `claude` again in this worktree
-and the same shell, and repeat the same `/chaperone:lane` line. Claimed by your `agent` and `session` for
+plus `--pipeline <id>` when the arguments name one. When the stop hook sent this session on from the lane's
+last item, go on. Else a person started it, with all their tools, as a spawner claims first, and the claim
+switched those off for the next session only. Unless it printed a `settings_warning`, end the turn here: ask
+them to close this session, start `claude` again in this worktree and the same shell, and repeat the same
+`/chaperone:lane` line. Claimed by your `agent` and `session` for
 this worktree and branch: if `lease_state` is not `active`, `chaperone work heartbeat $2`.
 Anything else: Needs you.
 

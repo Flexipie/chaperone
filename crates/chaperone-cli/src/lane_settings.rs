@@ -12,7 +12,6 @@ use crate::output::{CliError, ErrorBody};
 use crate::plans::claude_dirs;
 
 const FILE: &str = ".claude/settings.local.json";
-/// What the last claim put in [`FILE`], in the worktree's own git dir.
 const OURS: &str = "chaperone-lane-settings.json";
 const TIMEOUT: Duration = Duration::from_secs(5);
 /// The marketplace name Claude Code gives the claude.ai account's plugins.
@@ -135,8 +134,6 @@ fn save(file: &Path, settings: &Map<String, Value>) -> std::io::Result<()> {
     std::fs::rename(new, file)
 }
 
-/// Drops from `map`, one level into objects, each key `by` has too when `hit`
-/// says so of the two values.
 fn drop_keys(
     map: &mut Map<String, Value>,
     by: &Map<String, Value>,
