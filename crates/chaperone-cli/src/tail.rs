@@ -151,7 +151,7 @@ pub fn run(ledger: &Ledger, db: &Path) -> Value {
         let mut lanes = ledger.lanes(&ledger.now()?, false, None)?;
         lanes.retain(|l| l.progress.ci_wait.is_some());
         let prs = lanes.iter().filter_map(|l| l.item.pr_ref.clone());
-        let read = pulls(&prs.collect::<Vec<_>>(), FIELDS);
+        let read = pulls(&prs.collect::<Vec<_>>(), FIELDS, 0);
         let mut done = Vec::new();
         for lane in &lanes {
             let w = &lane.item;

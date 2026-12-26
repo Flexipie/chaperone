@@ -20,6 +20,9 @@ Options:
       --repo <REPO>
           Only lanes in this repo (owner/name, any case)
 
+      --merge-queue
+          Instead of the lanes, the PRs in GitHub's merge queue of --repo, or of each repo these lanes are in, on any machine: position, number, title, author, state and how long it has been in, `*` before your own and those of lanes. One query per repo, its answer kept for a minute. Of the default branch; a repo with no merge queue is left out. Lines, or with `--format json` (or jsonl) the envelope
+
       --live
           Also ask herdr for each lane's agent and GitHub for each open lane's PR and issue (one query per repo, all at once). A source that has not answered in 10 s is given up on: its lanes name it in `missing`, and meta.source_freshness says why. Waits for a new reading of the other machines too, 20 s at most
 

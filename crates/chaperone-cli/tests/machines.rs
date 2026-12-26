@@ -1624,3 +1624,39 @@ fn a_machine_a_report_cannot_read_is_named() {
         }
     }
 }
+
+#[test]
+fn a_merge_queue_is_read_once_for_the_lanes_of_both_machines() {
+    let s = Setup::new(BOTH);
+    for (machine, pr) in [("laptop", "o/r#1"), ("server", "o/r#2")] {
+        let ledger = s.path(machine).join("ledger.db");
+        let conn = rusqlite::Connection::open(ledger).unwrap();
+        let set = "UPDATE lanes SET repo_slug = 'o/r', pr_ref = ?1";
+        conn.execute(set, [pr]).unwrap();
+    }
+    s.on("laptop", &["lanes", "--live"]);
+    let entry = |n: i64| {
+        json!({"position": n, "state": "QUEUED", "enqueuedAt": "2026-01-01T00:00:00Z",
+            "pullRequest": {"number": n, "title": "t", "author": null}})
+    };
+    let entries = json!({"totalCount": 2, "nodes": [entry(1), entry(2)], "pageInfo": {}});
+    let answer = json!({"data": {"p": {"mergeQueue": {"entries": entries}}}});
+    let asked = s.path("asked");
+    s.script(
+        "gh",
+        &format!("echo x >> {}\necho '{answer}'", asked.display()),
+    );
+    for _ in 0..2 {
+        let said = s.on("laptop", &["lanes", "--merge-queue", "--format=json"]);
+        let rows = said["data"]["items"].as_array().unwrap().iter();
+        let lanes: Vec<_> = rows
+            .map(|r| json!([r["key"], r["machine"], r["own"]]))
+            .collect();
+        let both = json!([
+            ["o/laptop#1", "laptop", true],
+            ["o/server#1", "server", true]
+        ]);
+        assert_eq!(json!(lanes), both);
+    }
+    assert_eq!(std::fs::read_to_string(asked).unwrap(), "x\n");
+}
