@@ -7,9 +7,10 @@ use std::path::Path;
 use std::process::Command;
 use std::time::{Duration, Instant};
 
-use chaperone_core::extra::{Reviewer, beside, resting};
+use chaperone_core::extra::{Reviewer, beside, resting, second, silent};
 use chaperone_core::ledger::Evidence;
 use chaperone_core::review::Facts;
+use chaperone_core::work::CreateInput;
 use rusqlite::Connection;
 use serde_json::{Value, json};
 
@@ -46,6 +47,7 @@ fn row(dir: &Path, script: &str, change: impl FnOnce(&mut Reviewer)) -> Value {
         bwrap: Some("/usr/bin/bwrap".into()),
         home,
         resting: None,
+        again: false,
     };
     change(&mut reviewer);
     let store = Evidence::beside(&dir.join("ledger.db"));
@@ -123,18 +125,18 @@ fn reviewed(conn: &Connection, mins: i64, mut row: Value) {
 }
 
 #[test]
-fn three_misses_in_a_row_rest_a_reviewer_for_a_day() {
+fn three_misses_in_a_row_rest_a_reviewer_for_an_hour() {
     let miss = || json!({"ran": false, "error": "no answer in 1200 s"});
     let not_run = || json!({"ran": false, "error": "not run: no agy on PATH"});
     let answer = || json!({"ran": true});
     let skip = || json!({"ran": false, "skipped": "no answer in its last 3 runs"});
-    let day = 24 * 60;
+    let hour = 60;
     for (case, rows, rests) in [
         ("never ran", vec![], false),
         ("two misses", vec![(9, miss()), (8, miss())], false),
         (
             "three misses",
-            vec![(9 * day, miss()), (8, miss()), (7, miss())],
+            vec![(9 * hour, miss()), (8, miss()), (7, miss())],
             true,
         ),
         (
@@ -154,41 +156,41 @@ fn three_misses_in_a_row_rest_a_reviewer_for_a_day() {
             false,
         ),
         (
-            "a day over, with skips since",
+            "an hour over, with skips since",
             vec![
-                (day + 9, miss()),
-                (day + 8, miss()),
-                (day + 1, miss()),
+                (hour + 9, miss()),
+                (hour + 8, miss()),
+                (hour + 1, miss()),
                 (5, skip()),
             ],
             false,
         ),
         (
-            "just under a day",
+            "just under an hour",
             vec![
-                (day + 9, miss()),
-                (day + 8, miss()),
-                (day - 1, miss()),
+                (hour + 9, miss()),
+                (hour + 8, miss()),
+                (hour - 1, miss()),
                 (5, skip()),
             ],
             true,
         ),
         (
-            "the try after the day missed",
+            "the try after the hour missed",
             vec![
-                (day + 9, miss()),
-                (day + 8, miss()),
-                (day + 1, miss()),
+                (hour + 9, miss()),
+                (hour + 8, miss()),
+                (hour + 1, miss()),
                 (5, miss()),
             ],
             true,
         ),
         (
-            "the try after the day answered",
+            "the try after the hour answered",
             vec![
-                (day + 9, miss()),
-                (day + 8, miss()),
-                (day + 1, miss()),
+                (hour + 9, miss()),
+                (hour + 8, miss()),
+                (hour + 1, miss()),
                 (5, answer()),
             ],
             false,
@@ -214,4 +216,84 @@ fn a_failed_read_is_an_error_not_a_reviewer_that_may_run() {
     conn.execute("ALTER TABLE events RENAME TO gone", [])
         .unwrap();
     assert!(resting(&ledger, "agy").is_err());
+    assert!(silent(&ledger, "o/r").is_err());
+    assert!(second(&ledger, 9).is_err());
+}
+
+/// `box` stands where `bwrap` would, so it can count the tries.
+fn tries(dir: &Path, first: &str) -> (Value, usize) {
+    let (count, boxed) = (dir.join("tries"), dir.join("box"));
+    let _ = std::fs::remove_file(&count);
+    let count_at = count.display();
+    let answer = r#"{"is_error":false,"result":"{\"findings\":[]}"}"#;
+    let script = format!(
+        "echo x >> {count_at}\n[ $(wc -l < {count_at}) -gt 1 ] || {{ {first}; }}\n\
+         cat > /dev/null; echo '{answer}'"
+    );
+    program::boxed_program(&boxed, &script);
+    let row = row(dir, "true", |r| {
+        r.bwrap = Some(boxed);
+        r.again = true;
+    });
+    let tried = std::fs::read_to_string(count).unwrap().lines().count();
+    (row, tried)
+}
+
+#[test]
+fn one_that_failed_is_asked_once_more_but_not_one_out_of_time() {
+    let dir = tempfile::tempdir().unwrap();
+    let (row, tried) = tries(dir.path(), "echo it broke >&2; exit 1");
+    assert_eq!((&row["ran"], tried), (&json!(true), 2), "{row}");
+    let first = row["first_error"].as_str().unwrap();
+    assert!(first.contains("it broke"), "{row}");
+    let (row, tried) = tries(dir.path(), "sleep 60");
+    assert_eq!((&row["timed_out"], tried), (&json!(true), 1), "{row}");
+}
+
+#[test]
+fn one_outage_is_one_thing_to_the_repo_it_showed_in() {
+    let (_dir, path, ledger) = common::ledger();
+    for key in ["o/r#1", "o/other#1"] {
+        let input = CreateInput {
+            title: "t".into(),
+            kind: "code".into(),
+            pr_flow: "pr".into(),
+            source: Some("github".into()),
+            source_id: Some(key.into()),
+            ..CreateInput::default()
+        };
+        let made = ledger.work_create(&common::actor("1"), &input, None, false);
+        made.unwrap().unwrap();
+    }
+    let conn = Connection::open(&path).unwrap();
+    let ran = |lane: i64, row: Value| {
+        reviewed(&conn, 0, row);
+        let id = conn.last_insert_rowid();
+        let sql = "UPDATE events SET lane_id = ?1 WHERE id = ?2";
+        conn.execute(sql, [lane, id]).unwrap();
+        id
+    };
+    let open = |repo: &str| -> Vec<String> {
+        let open = silent(&ledger, repo).unwrap();
+        open.into_iter().map(|s| s.id).collect()
+    };
+    let miss = || json!({"ran": false, "error": "no answer"});
+    ran(1, miss());
+    ran(2, miss());
+    ran(
+        1,
+        json!({"ran": false, "skipped": "no answer in its last 3 runs"}),
+    );
+    assert!(open("o/r").is_empty(), "a skipped run is no miss");
+    let third = format!("resting:{}:agy", ran(1, miss()));
+    assert_eq!(open("O/R"), [third.as_str()]);
+    assert!(open("o/other").is_empty());
+    ran(2, miss());
+    assert_eq!(open("o/r"), [third.as_str()], "the same outage");
+    ran(1, json!({"ran": true}));
+    assert!(open("o/r").is_empty());
+    ran(1, miss());
+    ran(1, miss());
+    let next = format!("resting:{}:agy", ran(2, miss()));
+    assert_eq!((open("o/r").len(), open("o/other")), (0, vec![next]));
 }

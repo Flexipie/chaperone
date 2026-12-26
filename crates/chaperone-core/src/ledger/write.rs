@@ -45,6 +45,7 @@ pub const SESSION_CHECKS: &[&str] = &[
     "rounds_waiver",
     "attempts_waiver",
     "recheck_waiver",
+    "second_review_waiver",
     "threads_waiver",
 ];
 
@@ -824,10 +825,15 @@ fn lane_guard(tx: &Transaction, event: &mut Event, lane_id: i64) -> Checked<()> 
             if check == "rounds_waiver" && rounds.is_none_or(|n| n <= 0) {
                 refuse!(invalid("a rounds_waiver needs rounds, an integer above 0"));
             }
-            if check == "recheck_waiver" && !p.rest.contains_key("note") {
-                refuse!(invalid(
-                    "a recheck_waiver is `check waive recheck`'s, with its reason"
-                ));
+            let kind = match check {
+                "recheck_waiver" => Some("recheck"),
+                "second_review_waiver" => Some("second-review"),
+                _ => None,
+            };
+            if let Some(kind) = kind.filter(|_| !p.rest.contains_key("note")) {
+                refuse!(invalid(&format!(
+                    "a {check} is `check waive {kind}`'s, with its reason"
+                )));
             }
             if !matches!(p.outcome.as_deref(), Some("ran" | "skipped")) {
                 refuse!(invalid("check.finished outcome is ran or skipped"));

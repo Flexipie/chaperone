@@ -127,7 +127,7 @@ keys); without it this machine is `local`. A remote's rows are its last reading,
 | `queue limit` | `<lanes> [--repo] [--said <words>\|--asked <question id>]` | write |
 | `queue level` | `off\|watch\|auto <owner/name or checkout> [--ready <PRs>] [--said <words>\|--asked <question id>]` | write, starts `wake-orchestrator`; at `off` calls herdr |
 | `queue pause`, `queue resume` | `[--orchestrator <owner/name or checkout> [--said <words>\|--asked <question id>]]` | write; `resume --orchestrator` starts `wake-orchestrator` |
-| `queue run` | | write, calls spawn, herdr and gh (hands off lanes that wait for CI, reruns known flakes) |
+| `queue run` | | write, calls spawn, herdr and gh (hands off lanes that wait for CI, reruns known flakes, and jobs that never got a machine there and on ready lanes) |
 | `issues` | `[<search>] --repo <owner/name or checkout> [--limit]` | read, no cursor; calls gh or daisy-cli |
 | `draft` | `--repo <owner/name or checkout> "<text>" \| --file <path> [--start]` | write to herdr, and to the ledger only with `--start` |
 | `stats` | `--merged-since <date> \| --work <id>... [--scan-reverts]` | read (a write with `--scan-reverts`) |
@@ -147,7 +147,7 @@ keys); without it this machine is `local`. A remote's rows are its last reading,
 | `spec decide` | `<spec> [--slice <n>] [--key <k>] --question <q> --answer <a> [--where <w>]` | write |
 | `check record` | `--work <id> --check plan_check\|merge_verdict\|smoke --head <sha> --outcome ran\|skipped [--reason <r>] [--decision yes\|no] [--findings <n>] [--evidence <file>]... [--run <script>] [--note <text>]` (waivers are `check waive`'s and `merge`'s) | write |
 | `check run` | `diff\|tests\|review\|verdict\|plan\|smoke\|fits --work <id> [--file <plan>]` | write |
-| `check waive` | `size --work <id> [--lines <n>] --reason <r>`, `rounds --work <id> --rounds <n> --reason <r>`, `review --work <id> --reason <r>`, `recheck --work <id> --reason <r>`; each also takes `[--by orchestrator\|owner] [--said <words>\|--asked <question id>]` | write |
+| `check waive` | `size --work <id> [--lines <n>] --reason <r>`, `rounds --work <id> --rounds <n> --reason <r>`, `review --work <id> --reason <r>`, `recheck --work <id> --reason <r>`, `second-review --work <id> --reason <r>`; each also takes `[--by orchestrator\|owner] [--said <words>\|--asked <question id>]` | write |
 | `check overturn` | `size --work <id> --reason <r> [--by orchestrator\|owner] [--said <words>\|--asked <question id>]` | write |
 | `check list` | `--work <id>` | read |
 | `check prune` | | read, removes directories |

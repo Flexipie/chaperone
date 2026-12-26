@@ -9,7 +9,7 @@ use crate::ledger::{Evidence, Ledger, LedgerError};
 use crate::merge::short;
 use crate::pipeline::Fact;
 use crate::risk::Merges;
-use crate::{backend, cases, explain, overlap, plan, review as reviews, tidy};
+use crate::{backend, cases, explain, extra, overlap, plan, review as reviews, tidy};
 
 pub const ORDER: &str = "Merge order";
 pub const WHAT: &str = "What changes";
@@ -148,10 +148,14 @@ pub(super) fn merge_page(
     let unread = || vec![Point::new(Unchecked, "not read from GitHub")];
     let mut required = required(&checks, at);
     required.extend(backend::points(ledger, item.id, head.as_deref())?);
+    let mut reviewed = review(&checks, at);
+    let second = extra::second(ledger, item.id)?;
+    let mark = if second.answered { Good } else { Unchecked };
+    reviewed.push(Point::new(mark, format!("second review: {}", second.said)));
     let sections = [
         (WHAT, what),
         ("Done when", done_when(ledger, store, item.id, plan, at)?),
-        ("Review", review(&checks, at)),
+        ("Review", reviewed),
         ("Findings", found(&checks, findings)),
         (WORDING, tidied),
         ("Tests", tests(ledger, &checks, item.id, at)?),
