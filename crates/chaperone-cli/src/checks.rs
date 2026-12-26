@@ -962,12 +962,14 @@ fn step_row(check: &str, head: &str, rec: &Value, passed: bool) -> Value {
         "to_owner",
         "extra",
         extra::CHECK,
-        "unreliable",
     ] {
-        let shown = rec["payload"].get(k).filter(|v| **v != json!([]));
-        if let Some(v) = shown {
+        if let Some(v) = rec["payload"].get(k) {
             row[k] = v.clone();
         }
+    }
+    let unreliable = &rec["payload"]["unreliable"];
+    if unreliable.as_array().is_some_and(|names| !names.is_empty()) {
+        row["unreliable"] = unreliable.clone();
     }
     row
 }
