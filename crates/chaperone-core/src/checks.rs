@@ -243,6 +243,7 @@ pub const SIZE_WAIVER: (&str, &str) = ("size_waiver", "lines");
 pub const ROUNDS_WAIVER: (&str, &str) = ("rounds_waiver", "rounds");
 pub const ATTEMPTS_WAIVER: (&str, &str) = ("attempts_waiver", "");
 pub const RECHECK_WAIVER: (&str, &str) = ("recheck_waiver", "");
+pub const SECOND_REVIEW_WAIVER: (&str, &str) = ("second_review_waiver", "");
 pub const THREADS_WAIVER: (&str, &str) = ("threads_waiver", "threads");
 
 /// The severities that do not block. Nothing checks the severity a review
@@ -480,7 +481,9 @@ impl Ledger {
     /// `rounds_waiver` (`check waive rounds`) sets `rounds`, its
     /// `review_rounds`; `attempts_waiver` (`check waive review`) sets none:
     /// the head's reviews count against `review_attempts` from it;
-    /// `recheck_waiver` (`check waive recheck`) is one more recheck. The
+    /// `recheck_waiver` (`check waive recheck`) is one more recheck;
+    /// `second_review_waiver` (`check waive second-review`) lets a high-risk
+    /// change go on though no second model answered its newest review. The
     /// write refuses it from a session that has held the lane.
     /// A lane's own `size_waiver` (#340) has no `to`: its reason only.
     pub fn limit_waive(

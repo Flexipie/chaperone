@@ -1430,6 +1430,41 @@ fn a_test_unreliable_three_times_wakes_the_session_until_it_decides() {
 }
 
 #[test]
+fn a_reviewer_that_stays_silent_is_told_once() {
+    let s = Setup::new(1);
+    s.on();
+    let missed = || {
+        let p = json!({"check": "review", "outcome": "ran", "head_sha": "a".repeat(40),
+            "producer": {"kind": "harness", "bin": "chaperone", "version": "0"},
+            "extra": [{"reviewer": "agy", "ran": false, "error": "its own words"}]});
+        s.records(EventKind::CheckFinished, p);
+    };
+    missed();
+    missed();
+    assert_eq!((s.did().as_str(), s.judge().len()), ("nothing", 0));
+    missed();
+    assert_eq!(s.did(), "woken");
+    let told = s.lines("prompts").join("\n");
+    assert!(
+        told.contains("extra reviewer agy gave no answer in 3 runs"),
+        "{told}"
+    );
+    assert!(!told.contains("its own words"), "{told}");
+    let line = s.repo_line();
+    assert!(
+        line.contains("for a reviewer that does not answer"),
+        "{line}"
+    );
+    let id = s.judge().remove(0);
+    s.ok(
+        &s.holder(),
+        &["decide", &id, "--why", "its quota is used up"],
+    );
+    missed();
+    assert!(s.judge().is_empty());
+}
+
+#[test]
 fn a_draft_reaches_the_orchestrator_or_comes_back_whole() {
     let s = Setup::new(0);
     s.set("tasks.md", "faster search\n\nand a map\n");

@@ -21,7 +21,7 @@ secrets, hold `verify` up past its own time limit or change its verdict. The too
 
 - Each tool runs in `bwrap` with its rules written by Chaperone, started in an empty folder, the checkout read-only at
   `/repo`. Where `bwrap` does not work the tool is not run, and the result says so.
-- They are no lenses: no pipeline, hash or gate knows them. What they find is in the review event's own `extra`, never in
+- They are no lenses: no pipeline or hash knows them, and since #715 (below) one gate asks whether one answered. What they find is in the review event's own `extra`, never in
   `findings`, so it cannot block, whatever severity it claims. Since [ADR 0586](0586-extra-check.md) one the harness's
   own reviewer confirms is a finding too.
 - They start with the main review, on the same commit and material, and each has 20 minutes from its own start (#714,
@@ -29,7 +29,8 @@ secrets, hold `verify` up past its own time limit or change its verdict. The too
 - `agy` runs `gemini-4-neon-high` (#714, below).
 - `verify` runs the tests beside them once the main review says yes, and waits for their answer before the verdict. The
   review is one event, stored when they are done, whatever the tests said. A main review that did not answer stops them.
-- One with no answer in its last three runs on a machine is skipped there for a day, then tried once (#614). An error at the
+- One with no answer in its last three runs on a machine is skipped there for an hour, then tried once (#614; a day before
+  #715). An error at the
   start counts as no answer. What a stopped one printed is kept as evidence.
 
 ## Why `agy` did not answer (#614)
@@ -70,6 +71,28 @@ was found only after the lane (#362, #601, #688).
 - **Known bugs:** none of the four the main review missed (those three and one rustdoc link), so no entry's outcome changed.
 - **False alarms:** none on the 3 clean changes. Whether the 7 new ones are real rests on `extra_check` alone.
 - **Time and tokens:** 191 to 534 s, median 407 s; 118k to 332k tokens each.
+
+## A high-risk change needs an answer (#715)
+
+On 2026-12-26 all 34 reviews from 08:14 to 19:56 in the maintainer's ledger skipped both reviewers: `agy` had not answered in
+time, and Cursor's team quota was used up until 2027-01-01. Nothing said so but a line in each PR.
+
+- From lean7 on, the gate `second_review` holds a high-risk change until a second model that saw the whole change answered. An
+  answer on a recheck, on a later review of only the diff since the last, or on a commit that was not high risk yet, does not
+  count; the fixes after an answer do not ask for another.
+- There a reviewer that failed is asked once more, but not one that ran out of its 20 minutes. When none answered, the
+  pipeline's `second_review` session reviews: a fresh Claude session on another model than the main review's
+  (`claude-sonnet-5-6`), on the same commit and material, never shown the main review. `extra_check` rules on its findings.
+  While the lane has no answer it also runs on a later commit, on the whole change: beside the recheck, or alone when no
+  other session reviews that commit. A commit can make a change high risk.
+- When that one does not answer either, `verify` stops, and the owner decides with `check waive second-review`, which an
+  agent runs only with the owner's words. It counts until the lane's next whole review.
+- On any other change nothing waits. The PR body and the merge page always say who gave the second review, or that nobody did.
+- The orchestrator of the repo where a reviewer missed for the third time hears of it, once until it answers again. A line per
+  rest would come up to 24 times a day.
+
+Cursor as the only stand-in was chosen first, and dropped for its empty quota. A Claude model shares more blind spots with the
+main review than Gemini does, so it comes last.
 
 ## Alternatives considered
 

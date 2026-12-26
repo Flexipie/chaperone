@@ -26,7 +26,7 @@ use crate::checks::{
     BODY_CHARS, COMPLETE_REVIEWS, FindingMove, NON_BLOCKING_SEVERITIES, NOTE_CHARS, Recorded,
     RunInput, line_break,
 };
-use crate::extra::{CHECK, LIMIT, Reviewer, beside, confirm};
+use crate::extra::{CHECK, LIMIT, Reviewer, SECOND, STAND_IN, beside, confirm, settled, stand_in};
 use crate::git::ChangedFile;
 use crate::ledger::{
     Actor, Checked, Evidence, Finding, Findings, Ledger, LedgerError, Payload, Refusal, redact_text,
@@ -340,6 +340,8 @@ pub struct Plan<'a> {
     pub not_needed: Vec<(String, String)>,
     pub extra: Vec<Reviewer>,
     pub prove: Option<&'a Prove<'a>>,
+    /// Reviews when none of `extra` answered.
+    pub second: Option<Planned<'a>>,
 }
 
 /// The review `pipeline` runs, or why it cannot: it names no [`LEAN`] check,
@@ -359,7 +361,14 @@ pub fn plan(pipeline: &Pipeline) -> Result<Plan<'_>, String> {
         not_needed: Vec::new(),
         extra: Vec::new(),
         prove: None,
+        second: None,
     })
+}
+
+/// The stand-in of a high-risk change's [`Plan::second`], where `pipeline` has one.
+pub fn second(pipeline: &Pipeline) -> Result<Option<Planned<'_>>, String> {
+    let has = pipeline.checks.contains_key(SECOND);
+    has.then(|| planned(pipeline, SECOND, SECOND)).transpose()
 }
 
 /// `pipeline`'s limit `name`, which a check that caps its runs needs at 1
@@ -1460,7 +1469,12 @@ fn outside_fix(found: &mut [Finding], facts: &Facts, own_lines: bool) {
     if own_lines {
         fix.extend(added_lines(&facts.diff));
     }
-    for f in found {
+    // The stand-in reviews the whole change, on a recheck too.
+    let of_fix = |f: &&mut Finding| {
+        let by = f.rest.get("found_by").and_then(Value::as_array);
+        !by.is_some_and(|by| by.contains(&json!(STAND_IN)))
+    };
+    for f in found.iter_mut().filter(of_fix) {
         let at = f.path.clone().zip(f.rest["line"].as_u64());
         let quiet = NON_BLOCKING_SEVERITIES.contains(&f.severity.as_str());
         // The harness ran it on the base too: the change did it, wherever the test is.
@@ -1780,7 +1794,7 @@ pub fn cases(
 /// run on this commit replays it. Else a lane at its [`cap`] of [`fresh`]
 /// reviews gets a [`recheck`] when one is `due` (`input` keyed with its
 /// [`RECHECKED_FROM`]), or only its `missing` lenses run
-/// ([`VERDICT_FROM`]), or its newest complete review is carried instead,
+/// or the stand-in a high-risk change still owes ([`VERDICT_FROM`]), or its newest complete review is carried instead,
 /// `after_review`. A gone pipeline's finding is rechecked on this commit whatever
 /// the [`cap`] (#648). A tree that has had [`ATTEMPTS`] reviews
 /// already, since the head's newest `attempts_waiver` if it has one, is
@@ -1875,7 +1889,9 @@ pub fn replay(
             false => due(ledger.conn(), input.work, plan, Some(&input.head))?,
         };
         let from = match due {
-            None if missing(ledger, input.work, plan, true)?.is_empty() => {
+            None if missing(ledger, input.work, plan, true)?.is_empty()
+                && (plan.second.is_none() || settled(ledger.conn(), input.work)?) =>
+            {
                 return after_review(ledger, actor, input, lines);
             }
             None => {
@@ -2311,7 +2327,7 @@ fn after_review(
 
 /// The SQL condition on an event that is one of lane `?1`'s [`fresh`] reviews,
 /// since the claim that stamped its pipeline.
-const FRESH: &str = "lane_id = ?1 AND kind = 'check.finished'
+pub(crate) const FRESH: &str = "lane_id = ?1 AND kind = 'check.finished'
     AND json_extract(payload_json, '$.check') = 'review'
     AND json_extract(payload_json, '$.producer.kind') = 'harness'
     AND json_extract(payload_json, '$.complete') = 1
@@ -2416,7 +2432,20 @@ pub fn record(
         ..facts.clone()
     };
     if input.fields.contains_key(VERDICT_FROM) {
-        let review = run(&late, claude, dir, &whole, store)?;
+        let mut review = run(&late, claude, dir, &whole, store)?;
+        let on = (dir, &whole, store);
+        if let Err(r) = checked(
+            ledger,
+            actor,
+            &mut input,
+            plan,
+            claude,
+            on,
+            &mut Vec::new(),
+            &mut review,
+        )? {
+            return Ok(Err(r));
+        }
         return finish(ledger, actor, input, &whole, &review, None);
     }
     let (p, limit) = &plan.recheck;
@@ -2581,10 +2610,32 @@ fn checked(
     plan: &Plan<'_>,
     claude: &Agent,
     (dir, facts, store): (&Path, &Facts, &Evidence),
-    extra: &mut [Value],
+    extra: &mut Vec<Value>,
     review: &mut Review,
 ) -> Checked<()> {
-    if extra.is_empty() || !review.answered() {
+    if !review.answered() {
+        return Ok(Ok(()));
+    }
+    let mut facts = facts;
+    // Never what the main review found before.
+    let whole = Facts {
+        since: None,
+        earlier: String::new(),
+        ..facts.clone()
+    };
+    let answered = match input.fields.contains_key("round") && facts.since.is_none() {
+        true => extra.iter().any(|row| row["ran"] == true),
+        false => settled(ledger.conn(), input.work)?,
+    };
+    if let Some(second) = plan.second.as_ref().filter(|_| !answered) {
+        facts = &whole;
+        let (session, row) = stand_in(second, claude, dir, facts, store)?;
+        if let Err(r) = usage(ledger, actor, input.work, "review", &session)? {
+            return Ok(Err(r));
+        }
+        extra.push(row);
+    }
+    if extra.is_empty() {
         return Ok(Ok(()));
     }
     if let Some(l) = confirm(plan, claude, dir, facts, extra, review, store)? {
