@@ -27,6 +27,9 @@ pub const SESSION_MARKERS: [&str; 2] = ["CHAPERONE_WORK", "CHAPERONE_ORCHESTRATO
 /// Set over ssh, which asks no further machine.
 pub const LOCAL: &str = "CHAPERONE_LOCAL";
 
+/// Where the owner typed the answer a machine is told over ssh (#632).
+pub const FROM: &str = "CHAPERONE_FROM";
+
 fn in_session(marker: &str) -> bool {
     std::env::var_os(marker).is_some()
 }
@@ -35,9 +38,20 @@ pub fn in_agent_session() -> bool {
     SESSION_MARKERS.into_iter().any(in_session)
 }
 
+fn outside_a_session() -> bool {
+    ActorArgs::default().resolve() == Actor::default() && !in_agent_session()
+}
+
+pub fn typed_from(place: &str) -> Option<String> {
+    if from_another() {
+        return std::env::var(FROM).ok();
+    }
+    let owners = outside_a_session() && std::io::stdin().is_terminal();
+    owners.then(|| place.into())
+}
+
 pub fn approves(work: i64) -> Result<(), Refusal> {
-    let named = ActorArgs::default().resolve();
-    if named == Actor::default() && !in_agent_session() {
+    if outside_a_session() {
         return Ok(());
     }
     Err(Refusal::InvalidInput(format!(
@@ -101,13 +115,11 @@ impl ActorArgs {
 
 /// For an orchestrator the diff is measured first, so a `[risk]` the base
 /// changed since the lane was verified holds; the same one replays.
-#[allow(clippy::too_many_arguments)]
 pub fn merge(
     ledger: &Ledger,
     db: &Path,
     work: i64,
     head: Option<String>,
-    rating: Option<String>,
     despite: Option<&str>,
     by: Option<&str>,
     actor: &Actor,
@@ -189,7 +201,7 @@ pub fn merge(
     let Some(merged) = merged else {
         return one(
             json!({"work_id": work, "pr": pr, "merge_sha": null, "done_by": "queued",
-            "told": false, "tell_error": null, "rating": null, "warnings": warnings.take()}),
+            "told": false, "tell_error": null, "warnings": warnings.take()}),
         );
     };
     let (done_by, told, tell_error, stopped) = match merged.done {
@@ -197,11 +209,8 @@ pub fn merge(
         Done::HandedOff(stopped) => ("merge", false, None, stopped),
         Done::ByLane(told) => ("lane", told.is_ok(), told.err(), None),
     };
-    if let Some(rating) = &rating {
-        ledger.lane_rate(actor, work, rating, None)??;
-    }
     let mut out = json!({"work_id": work, "pr": pr, "merge_sha": merged.sha, "done_by": done_by,
-        "told": told, "tell_error": tell_error, "rating": rating, "warnings": warnings.take()});
+        "told": told, "tell_error": tell_error, "warnings": warnings.take()});
     crate::work::put_stopped(&mut out, stopped);
     one(out)
 }

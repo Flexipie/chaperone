@@ -253,7 +253,7 @@ Ready is not a status (events.md, folded rows). `transition_ok(from, to)` is dai
 | `review` | `active`, `done`, `cancelled` |
 | `done`, `cancelled` | `queued` (reopen; never by a handoff) |
 
-`claim` moves `queued` to `claimed` and `release` moves it back. Moving to `blocked`
+`claim` moves `queued` to `claimed`. Moving to `blocked`
 needs `--blocker` or `--reason`.
 A handoff that would move an item out of `done` or `cancelled` is refused (`invalid_input`, nothing
 written, #552): it would open the item's old questions again, which a `lane.reopened` keeps closed.
@@ -265,7 +265,9 @@ so a relative one is refused (`invalid_input`, nothing written).
 
 ## Commands in M1
 
-Every write except `migrate`, `hook` and `draft` also takes `--agent` and `--session` (`--actor-agent` is the first by another name; `queue add` takes only that one: its `--agent` is the lane's; `approve` takes neither), and every write but `migrate`, `hook`, `draft`, `approve`, `check record`, `check run`, `check waive`, `check overturn`, `verify`, `pr open`, `merge`, `reviews record`, `usage report`, `usage record`, `work merged`, `work sweep-merged`, `work rate`, `escape record`, `stats --scan-reverts`, `pipeline history --scan-reverts`, `queue run`, `orchestrate`, `decide`, `summarize`, `explain` and `attention record` takes `--dry-run`. `[x]` is optional.
+Every write except `migrate`, `hook` and `draft` also takes `--agent` and `--session` (`--actor-agent` is the first by another name; `queue add` takes only that one: its `--agent` is the lane's; `approve` takes neither), and every write but `migrate`, `hook`, `draft`, `approve`, `check record`, `check run`, `check waive`, `check overturn`, `verify`, `pr open`, `merge`, `reviews record`, `usage report`, `work merged`, `work sweep-merged`, `work rate`, `escape record`, `stats --scan-reverts`, `pipeline history --scan-reverts`, `queue run`, `orchestrate`, `decide`, `summarize`, `explain` and `attention record` takes `--dry-run`. `[x]` is optional.
+
+The root `--help` has one line per command (#635). Hidden from help, still working: `check overturn`, `check prune`, `work heartbeat`, `work ready`, `work sweep-merged`, `work events`, `work board`, `summarize`, `queue run`, `spec list`, `escape record`, `review eval`, `review pr`, `explain`, `pipeline`, `hook`, `usage report`, and the flags `--agent` and `--session` where they are the caller's identity and `--dry-run`.
 
 | Command | Argv | Kind |
 | --- | --- | --- |
@@ -275,28 +277,27 @@ Every write except `migrate`, `hook` and `draft` also takes `--agent` and `--ses
 | `work claim` | `<id> [--worktree] [--branch] [--base-sha] [--lease-secs] [--takeover] [--pipeline <id>] [--source-text-file <file>] [--account work\|personal]` | write |
 | `work update` | `<id> --expected-updated-at <t> [--status] [--reason] [--blocker] [--next-action] [--pr] [--branch] [--base-sha] [--spec] [--lane] [--lane-pos] [--repo]` | write |
 | `work heartbeat` | `<id>` | write, no event |
-| `work release` | `<id>` | write |
 | `work cancel` | `<id> [--reason] [--expected-updated-at]` | destructive |
 | `work handoff` | `<id> [<file>] [--stdin]` | write |
 | `work words` | `<id> [<file>]` | write |
 | `work handoffs` | `<id>` | read |
 | `work events` | `<id>` | read |
-| `work ready` | `<id> [--yes] [--no] [--clear] [--reason] [--by orchestrator\|owner] [--said <words>]` | write |
-| `work merged` | `<id> --pr <owner/repo#N> --merge-sha <sha> --head <sha> --merged-at <t> [--patch-id <hex>] [--said <words>]` | write |
+| `work ready` | `<id> [--yes] [--no] [--clear] [--reason] [--by orchestrator\|owner] [--said <words>\|--asked <question id>]` | write |
+| `work merged` | `<id> --pr <owner/repo#N> --merge-sha <sha> --head <sha> --merged-at <t> [--patch-id <hex>] [--said <words>\|--asked <question id>]` | write |
 | `work sweep-merged` | | write |
-| `work go-on` | `<id> [--said <words>]` | write |
-| `work rate` | `<id> clean\|rework\|bad [--note <one line>] [--said <words>]` | write |
+| `work go-on` | `<id> [--said <words>\|--asked <question id>]` | write |
+| `work rate` | `<id> clean\|rework\|bad [--note <one line>] [--said <words>\|--asked <question id>]` | write |
 | `escape record` | `--pr <owner/repo#N> --fix <owner/repo#N or sha> --note <line> [--reached-prod] [--revert]` | write |
 | `work board` | `[--repo <owner/name>]` | read |
-| `queue add` | `<key> [--repo] [--label] [--after <key>]... [--title <text>\|--source-text-stdin] [--agent claude\|codex\|cursor] [--direct\|--approve] [--said <words>] [--actor-agent]` | write, at `auto` starts `wake-orchestrator` |
+| `queue add` | `<key> [--repo] [--label] [--after <key>]... [--title <text>\|--source-text-stdin] [--agent claude\|codex\|cursor] [--direct\|--approve] [--said <words>\|--asked <question id>] [--actor-agent]` | write, at `auto` starts `wake-orchestrator` |
 | `queue list` | `[--live]` | read, unpaged; each `queue` command also takes `--machine <name>` |
 | `queue next` | | read |
 | `queue move` | `<key> --before <key> \| --last` | write |
 | `queue remove` | `<key> [--after <key>]...`: with `--after` only those waits go, the item stays | write |
-| `queue direct` | `<key> [--said <words>]` | write |
-| `queue limit` | `<lanes> [--repo] [--said <words>]` | write |
-| `queue level` | `off\|watch\|auto <owner/name or checkout> [--ready <PRs>] [--said <words>]` | write, starts `wake-orchestrator`; at `off` calls herdr |
-| `queue pause`, `queue resume` | `[--orchestrator <owner/name or checkout> [--said <words>]]` | write; `resume --orchestrator` starts `wake-orchestrator` |
+| `queue direct` | `<key> [--said <words>\|--asked <question id>]` | write |
+| `queue limit` | `<lanes> [--repo] [--said <words>\|--asked <question id>]` | write |
+| `queue level` | `off\|watch\|auto <owner/name or checkout> [--ready <PRs>] [--said <words>\|--asked <question id>]` | write, starts `wake-orchestrator`; at `off` calls herdr |
+| `queue pause`, `queue resume` | `[--orchestrator <owner/name or checkout> [--said <words>\|--asked <question id>]]` | write; `resume --orchestrator` starts `wake-orchestrator` |
 | `queue run` | | write, calls spawn and herdr |
 | `issues` | `[<search>] --repo <owner/name or checkout> [--limit]` | read, no cursor; calls gh or daisy-cli |
 | `draft` | `--repo <owner/name or checkout> "<text>" \| --file <path> [--start]` | write to herdr, and to the ledger only with `--start` |
@@ -316,39 +317,35 @@ Every write except `migrate`, `hook` and `draft` also takes `--agent` and `--ses
 | `spec update` | `<spec> --file <path\|-> --reason <r> [--expected-version <n>]` | write |
 | `spec approve` | `<spec>` | write |
 | `spec decide` | `<spec> [--slice <n>] [--key <k>] --question <q> --answer <a> [--where <w>]` | write |
-| `check record` | `--work <id> --check plan_check\|quality_gate\|merge_verdict\|smoke\|kept_tests\|review_round\|size_waiver\|rounds_waiver\|attempts_waiver\|recheck_waiver\|threads_waiver --head <sha> --outcome ran\|skipped [--reason <r>] [--decision yes\|no] [--findings <n>] [--evidence <file>]... [--run <script>] [--note <text>]` (a `size_waiver`, `rounds_waiver` or `recheck_waiver` is refused here, having no `--lines`, `--rounds` or reason: `check waive` records them; an `attempts_waiver` here is `check waive review`'s, from a session that never held the lane) | write |
+| `check record` | `--work <id> --check plan_check\|merge_verdict\|smoke --head <sha> --outcome ran\|skipped [--reason <r>] [--decision yes\|no] [--findings <n>] [--evidence <file>]... [--run <script>] [--note <text>]` (waivers are `check waive`'s and `merge`'s) | write |
 | `check run` | `diff\|tests\|review\|verdict\|plan\|smoke --work <id> [--file <plan>]` | write |
-| `check waive` | `plan --work <id> --reason <r>`, `size --work <id> [--lines <n>] --reason <r>`, `rounds --work <id> --rounds <n> --reason <r>`, `review --work <id> --reason <r>`, `recheck --work <id> --reason <r>`; each also takes `[--by orchestrator\|owner] [--said <words>]` | write |
-| `check overturn` | `plan\|size --work <id> --reason <r> [--by orchestrator\|owner] [--said <words>]` | write |
+| `check waive` | `plan --work <id> --reason <r>`, `size --work <id> [--lines <n>] --reason <r>`, `rounds --work <id> --rounds <n> --reason <r>`, `review --work <id> --reason <r>`, `recheck --work <id> --reason <r>`; each also takes `[--by orchestrator\|owner] [--said <words>\|--asked <question id>]` | write |
+| `check overturn` | `plan\|size --work <id> --reason <r> [--by orchestrator\|owner] [--said <words>\|--asked <question id>]` | write |
 | `check list` | `--work <id>` | read |
 | `check prune` | | read, removes directories |
 | `verify` | `--work <id> [--smoke <script>]` | write |
 | `pr open` | `--work <id> [--title <t>] [--draft] [--ci-fix]` | write, pushes, calls gh |
-| `merge` | `--work <id> [--machine <name>] [--head <sha>] [--rating clean\|rework\|bad] [--despite-threads <why>] [--by orchestrator\|owner] [--said <words>]` | write, calls gh and herdr |
-| `approve` | `--work <id> [--machine <name>] [--head <sha>]`, in a terminal, or with `--said <words>` | write |
+| `merge` | `--work <id> [--machine <name>] [--head <sha>] [--despite-threads <why>] [--by orchestrator\|owner] [--said <words>\|--asked <question id>]` | write, calls gh and herdr |
+| `approve` | `--work <id> [--machine <name>] [--head <sha>]`, in a terminal, or with `--said <words>\|--asked <question id>` | write |
 | `reviews record` | `--work <id> (--job <daisy job id> \| --none <why>)` | write |
-| `reviews get` | `<job id> [--wait] [--timeout-secs <n>]` (accepted for the path swap; a recorded job answers at once) | read |
 | `review eval` | `--repos <dir> [--set <file>] [--only <name>] [--runs <n>] [--pipeline <id>]` | read, runs review sessions |
 | `review pr` | `<owner/repo#N> [--json]`, run in a clone of the repo; text without `--json` | write (its sessions' usage), runs review sessions, calls gh |
-| `jobs get` | `<job id>` | read |
 | `usage report` | `--work <id> [--claude-dir <dir>] [--codex-dir <dir>]` | write |
-| `usage record` | `--work <id> --cli agy --model <m> --file <path>` | write |
-| `usage get` | `<id>` | read |
 | `attention record` | `--work <id> --type asked\|answered\|nudged\|sent_back\|revived\|stopped\|prompted --by orchestrator\|owner [--reason <R12 id>] [--round <k>] [--answers <event id>] [--note <one line>] [--idempotency-key]` | write |
-| `ask` | `--work <id>\|--key <queued key> --to orchestrator\|owner --reason <R12 id> "<question>" --recommend <line> [--option <line>]... --blocks <line> [--link <line>]` | write |
+| `ask` | `--work <id>\|--key <queued key> --to orchestrator\|owner --reason <R12 id> "<question>" --recommend <line> [--option <line>]... --blocks <line> [--link <line>] [-- <command>]` | write |
 | `inbox` | `[--json] [--live]` | read, unpaged, lines without `--json` |
-| `answer` | `<question id> "<text>" [--by orchestrator\|owner] [--said <words>\|--why <reason>]` | write, calls herdr |
-| `overrule` | `<choice id> "<what to do instead>" [--said <words>]` | write, calls herdr, starts `wake-orchestrator` |
+| `answer` | `<question id> "<text>" [--by orchestrator\|owner] [--said <words>\|--asked <question id>\|--why <reason>]` | write, calls herdr |
+| `overrule` | `<choice id> "<what to do instead>" [--said <words>\|--asked <question id>]` | write, calls herdr, starts `wake-orchestrator` |
 | `brief` | `--repo <owner/name or checkout> [--json]` | read, calls herdr, lines without `--json` |
 | `orchestrate` | `--repo <owner/name or checkout> [--max-context <tokens>]` | write, calls herdr |
 | `decide` | `<id> --why <line> [--tell <line>] [--order <key>,...] [--after <key>,...] [--before <key>,...]` | write, calls herdr with `--tell` and for a `stuck:` id |
 | `summarize` | `--file <path>` | write |
 | `finding list` | `--work <id>` | read |
-| `finding dispute` | `<event> <key> --reason <r> [--said <words>]` | write |
-| `finding waive` | `<event> <key> --reason <r> --kind <kind> [--ref <ref>] [--by orchestrator\|owner] [--said <words>]` | write |
-| `finding answer` | `<event> <key> --reason <r> [--said <words>]` | write |
+| `finding dispute` | `<event> <key> --reason <r> [--said <words>\|--asked <question id>]` | write |
+| `finding waive` | `<event> <key> --reason <r> --kind <kind> [--ref <ref>] [--by orchestrator\|owner] [--said <words>\|--asked <question id>]` | write |
+| `finding answer` | `<event> <key> --reason <r> [--said <words>\|--asked <question id>]` | write |
 | `finding label` | `<event> <key> --outcome wrong\|intentional\|did_not_matter\|fixed [--commit <sha>] --reason <r>` | write |
-| `finding overturn` | `<event> <key> --reason <r> [--said <words>]` | write |
+| `finding overturn` | `<event> <key> --reason <r> [--said <words>\|--asked <question id>]` | write |
 | `evidence show` | `<sha256 or prefix>` | read, no ledger |
 | `slot run` | `[--kind heavy] [--repo <repo>] -- <command>...` | no ledger, no envelope once the command starts |
 | `slot list` | | read, no ledger |
@@ -383,7 +380,7 @@ installed; elsewhere its start fails and `why` has the command. For an `owner/re
 
 `queue run` is new (#489): it first records the merges GitHub made, as `work sweep-merged` does (#506), also while paused, unless it or a terminal UI did in the last 5 minutes, then starts the items whose `waiting` is null, in order, reading the queue and the other machines again before each, and is what the machine's timer calls (`timer install`, below). One run at a time per ledger: a second is `conflict` (exit 4). With no agent and no session set it acts as `queue`, session `run`. A repo starts nothing until `queue level auto <checkout>`; its `--ready` (at first 3) is the cap: with that many lanes ready (`work board`'s rule) whose PR is not merged, nothing more starts in it. `queue pause` stops every start, also those left in a run under way; running lanes go on.
 
-**Level.** `queue level <off|watch|auto> <repo>` is new (#548): the one switch for what runs by itself in a repo on a machine. It replaces `queue on`, `queue off`, `orchestrate --off` and `queue add --orchestrator`, which are now a `usage` error that names the new command.
+**Level.** `queue level <off|watch|auto> <repo>` is new (#548): the one switch for what runs by itself in a repo on a machine. It replaces `queue on`, `queue off` and `orchestrate --off`, which are gone (#635), and `queue add --orchestrator`, a `usage` error that names the new command.
 
 | Level | What runs by itself |
 | --- | --- |
@@ -616,7 +613,8 @@ ledger alone can start again.
   asked of the owner (but a lane's `question.product` or `question.scope`, below), a `question.one_way`, or one it decided on without an answer: that passes it
   to the owner (`inbox` shows it as theirs), and is refused for one the owner could not answer there (`attention record`, above). `merge` keeps to the repo's risk rules, and the owner's `approve` of a
   lane it passed to them makes that lane one to judge again, under a new `ready:` id (#551).
-- **Chosen for the owner (#590).** While a repo's orchestrator is on and not paused, a lane's `question.product` or `question.scope` asked of the owner is
+- **Chosen for the owner (#590).** While a repo's orchestrator is on and not paused, a lane's `question.product` or `question.scope` asked of the owner, with no command
+  (`ask ... -- <command>`: one with a command is always the owner's, whatever its reason and `--to`), is
   the orchestrator's to answer (`to` is `orchestrator`, and it is woken), with `--why`: the answer is then a choice made for the owner. `--why` marks any other answer
   of its own so, also one to a question it asked itself (`ask --to orchestrator`, with `--key` on a queued item). `brief` (`choices`) lists all of the repo's and `inbox` the first 20 of each repo, newest first with the overruled ones last, in `inbox` as rows with `group` `choice`, `state` `chosen` or
   `overruled` and `{id, repo, work_id, key, question, choice, why, chosen_at, instead, overruled_at}`. They ask for nothing.
@@ -663,6 +661,9 @@ ledger alone can start again.
 `ask` appends an `asked` as `attention record` does (the same reasons, `--to` `orchestrator` or `owner`, replay and
 output), with the question as `note` and `recommendation`, `options`, `blocks` and `link`, each one
 non-blank line of at most 500 characters. Its `event_id` is the question's id.
+`-- <command>` (#632) is a command of the owner's (`--asked`, below) that a yes lets the session run, as it will run it. Chaperone stores what it does in its own
+words as `act`, which the inbox, `brief` and the UI show beside the question. Any other command is `invalid_input`, and so are options of which not exactly one
+starts with the word "yes". Once a question with a command is answered, the same one again is a new question.
 
 `inbox` reads each machine's ledger (Machines, above) and, for its repos, the timer's record and herdr's agents (Looked after, below). It lists every repo's open lanes, in this order: open questions (the owner's,
 then the orchestrator's), answers their lane has not read, lanes ready to merge (`work board`'s rule, less those whose verdict on the commit handed off is no), then
@@ -671,7 +672,7 @@ lease while `claimed` or `active`, unless a check of its own runs: `running_chec
 the blocker or `needs you` text of a lane with a question listed is not repeated. It prints one line per row for a person, another machine's id or key as `<machine>:<id>`, with a line for each machine not read just now, or `nothing needs you`; with
 `--json` the usual list, each row with `group` (`question`, `ready`, `blocked`, `queue`, `choice` ("Chosen for the owner", above), `repo`), `state` (`open`,
 `answered, not yet read`, `ready`, `blocked`, `needs you`, `stopped`, `quiet`, `not cleaned up`, `not starting`, `account full` (its `key` is `Claude account <name>`, its `why` the window, its reset and what waits: the queued items, and the lanes whose check found no account with room, which have no row of their own until the first of those accounts resets, and the sessions stopped for it), `restarting`, `no orchestrator`, `not woken`, `looked after`, `not looked after`, `not known`), `work_id` (not on a `queue` or `repo` row), `key` and `repo`, then a question's
-`{id, to, question, reason, recommendation, options, blocks, link, asked_at, answer}` or a lane's
+`{id, to, question, reason, recommendation, options, blocks, link, act, asked_at, answer}` or a lane's
 `{why, title, pr}`, a stop's `{why}` or a repo's fields, and `machine` and `age_secs`. A question closes when its lane is done or cancelled.
 
 **Looked after (#550).** `inbox` and the terminal UI have a `repo` row for every repo with a level, an open lane or a queued item, on each machine, with
@@ -697,6 +698,8 @@ declared, as sessions are. With no agent and no session set it acts as `owner`, 
 `--by orchestrator|owner` says whose answer it is (default: the agent's own); an orchestrator passes on the owner's only with `--said` (`approve`, below). Then `herdr agent list`, and when the lane's agent is `idle` or `done`, `herdr
 agent prompt <agent> "Chaperone (answer <id>), from the <by>: <text> The question was: <question>"`. It prints the record with
 `told`, and `tell_error` when it did not prompt; the answer is kept either way and the lane's hook hands it over.
+An answer typed in a terminal or the UI, outside any agent's session (the check of `approve`), is recorded with `from` (events.md). For another machine's
+question, the machine it is typed on checks that and passes it in `CHAPERONE_FROM`.
 
 `work update` keeps daisy's owner rule (a live lease held by another pair refuses everyone
 else) with one exception, the owner's pause (#119; the removed board sent it): agent `owner-ui` may move
@@ -710,11 +713,11 @@ no other path gets past it.
 `finding dispute` and `finding waive` are new (M2 PR 14). Each appends one `finding.updated`
 (events.md, finding statuses) on the finding's own lane, addressed as the ledger addresses it:
 `<event>` is the id of the `check.finished` that raised it (`work events`) and `<key>` its key
-there (its `id` in `reviews get`). `dispute` moves an `open` or `verified` finding of a daisy
-`pr_review` to `disputed`, and only a session that has held the lane may, or any with the owner's `--said`; the owner waives or
+there (its `id` in `daisy-cli reviews get`). `dispute` moves an `open` or `verified` finding of a daisy
+`pr_review` to `disputed`, and only a session that has held the lane may, or any with the owner's yes (`--said` or `--asked`); the owner waives or
 overturns it. A finding of a harness review takes neither move from the lane, on any pipeline
-(`invalid_input`), without `--said`: it fixes the finding, or leaves it open for the owner. `waive` moves an `open`, `verified` or `disputed` finding to `waived` and is the
-owner's: refused without `--said` from any session that has held the lane, as `work ready` is. `--reason` is
+(`invalid_input`), without that yes: it fixes the finding, or leaves it open for the owner. `waive` moves an `open`, `verified` or `disputed` finding to `waived` and is the
+owner's: refused without `--said` or `--asked` from any session that has held the lane, as `work ready` is. `--reason` is
 required, one non-blank line of at most 500 characters (as `attention record --note`), and
 redacted. A move the table does not allow, the wrong session or a bad reason is
 `invalid_input`, and an unknown finding is `not_found` with `details.reference`
@@ -851,7 +854,7 @@ given), a ref that is not 12 to 64 lowercase hex digits (a check's event id, say
 says what was passed and where the ref is) or a prefix two files share is `invalid_input`, and a
 file whose bytes no longer match its name is `internal`. It never opens the ledger.
 
-`work ready` is the owner's override. Without the owner's words (`--said`) it is refused (`invalid_input`) from any session that has held the lane, the same honor-system rule as `check record`, and to an orchestrator above the repo's tier (`merge`, "Risk tiers"; the tier is the newest handoff's commit's). It answers daisy's way: `{id, ready, ready_reason}` from the board (read for that item only), or `{id, ready_override, on_board: false}` for a done or cancelled item.
+`work ready` is the owner's override. Without the owner's yes (`--said` or `--asked`) it is refused (`invalid_input`) from any session that has held the lane, the same honor-system rule as `check record`, and to an orchestrator above the repo's tier (`merge`, "Risk tiers"; the tier is the newest handoff's commit's). It answers daisy's way: `{id, ready, ready_reason}` from the board (read for that item only), or `{id, ready_override, on_board: false}` for a done or cancelled item.
 
 `work board` is daisy's board shape, `{specs, other}`, one read statement. Its rows are written as they are read to an unlinked, owner-only temp file, so the CLI never holds the whole board; stdout gets the file once the read has ended, so a slow or stalled reader never holds a WAL snapshot, and a ledger error leaves stdout empty. It needs a writable temp dir (`TMPDIR`); without one it fails `internal` with `temp file: ...`. Every open item (not `done` or `cancelled`) is under `other`, ordered by `lane_key`, `lane_pos`, `id`; `specs` stays empty until items are grouped by spec. `--repo` keeps the items of one `repo_slug`, in any case; one that is not `owner/name` is `invalid_input`, on `lanes` too. Each entry is `{item, handoff, ready_override, ready, ready_reason}`: `item` is `work get`'s, `handoff` the newest `work handoffs` row or null, and `ready_override` the newest `work ready` as `{ready, reason, by, at}`, null when there is none or it was cleared. The ready rule is daisy's first steps: the override wins (`marked ready by <agent>: <reason>`); else an item not in `review` is not ready (`status is <s>, not review`); else it is ready only when its newest handoff says ready (`the lane says ready`, else `the lane has not said ready`). A ready handoff exists only past the `handoff` gate, so a later `needs you` handoff unsays it. Ready is also derived at read time: for an item the rule would call ready on the lane's word, the board evaluates the `handoff` gate again on the handoff's `commit` with the facts the lane's events project now, so a record written after the handoff (a NO verdict on that commit, say) unsays it as `the lane said ready, but <gate> no longer holds`. Every gate of the lane's ready row is asked, so a verdict recorded on a newer commit (even a yes) or a review round past the cap unsays it too, and a lane stamped with a pipeline this binary cannot load reads `the lane said ready, but this binary does not know pipeline <id>`. That read writes nothing (no `gate.denied`), leaves the lane's `phase` alone, runs only for those items, and makes no git call. The override is not re-evaluated. Daisy's further steps, a finished review on the PR head and no open thread from a person, need the PR and are the caller's to check; the board does not notice commits pushed after the gated handoff unless a check was recorded on them. `lanes` checks threads for every repo but the review on the head only for repos daisy does not review, so before it reads this board for a daisy-reviewed repo it has to check the review on the head there too. Daisy's other board fields (`pr_head`, `pr_state`, `pr_review`, `local_review`, `linear_outbox`, `threads`, `threads_checked`, `needs_you`) are not emitted.
 
@@ -897,7 +900,7 @@ The readings are in `claude-usage/` beside the ledger, one file per login: `{log
 - *Subagents.* One is stopped at its own batch, and its session at the session's.
 - *Which login.* The one of the session's `CLAUDE_CONFIG_DIR`. A limit on one model counts for a session of that model only: the hook's `model`, else that of the transcript's newest answer. After a `/model` with no answer since, the model is not known and no such limit counts, so the prompt goes through; the first batch after it names the model. A session that runs on something else is never stopped: `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, `ANTHROPIC_BASE_URL` or a `CLAUDE_CODE_USE_*` cloud is set, or `CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG`, by which a wrapper that moves a chat to another account's token is known. A hook never sees that token, so that account's usage cannot be read.
 - *Going on.* `queue run` keeps the lease of each stopped lane while herdr lists its agent, and prompts the session (`Chaperone (room): ...`) once a new reading has room: the passing of the reset alone is not enough. The session's `prompt` hook then ends the hold, so a lost prompt is sent again. A lane that ended is dropped. `went_on` in its answer is one `{agent, work_id, did, why}` per stopped session, `did` being `prompted`, `waiting`, `dropped` or `failed`. One the owner paused is `waiting` until they resume it (#589). A stopped orchestrator is neither woken nor replaced while herdr lists its agent; one whose agent is gone is replaced as any other.
-- *The owner's exception.* `work go-on <id>` prompts one stopped lane at once and does not stop it again before the limit's reset, or for 5 hours when that is not known or has passed. It is refused in an agent's session without the owner's words (`--said`), and for a lane that is not stopped. It prints `{work_id, until, told, tell_error}`.
+- *The owner's exception.* `work go-on <id>` prompts one stopped lane at once and does not stop it again before the limit's reset, or for 5 hours when that is not known or has passed. It is refused in an agent's session without the owner's yes (`--said` or `--asked`), and for a lane that is not stopped. It prints `{work_id, until, told, tell_error}`.
 - *What can still pass the limit.* One model call is not cut short, so a long answer begun below the limit can end above it.
 
 `lanes` is new (#423); it replaces the dotfiles `lanes` script for Chaperone's lanes and reads no daisy data. It prints one row per lane: every lane not cancelled, a `done` one only when its PR merged (else it was last updated) under three days ago, unless `--all`. The ledger is read in one read transaction (the lanes, each current PR's newest `pr.merged`, and `work board`'s entry with its ready rule); nothing else is asked without `--live` (#487; before it, every call asked both). With `--live`, `herdr agent list` runs once beside one `gh api graphql` query per repo, all at once, asking for every lane not `done` its PR (`pr_ref`, unless the ledger has its merge) and, for a `github` lane, its issue; each is given up on after 10 seconds. GitHub's answer is kept when gh exits non-zero with `data` (one PR not found): that lane's PR reads `UNKNOWN` and the rest are filled, as they are when another repo's query fails. A read not made or failed never fails the command: the PR fields are `UNKNOWN` (`MERGED` when the ledger has the merge) or null, `agent` is null, the row's `missing` names each source (`github`, `herdr`) it lacks (a `done` lane lacks none), and `meta.source_freshness` is `{github, herdr}`, each `{status: "fresh"}` (for `github` with `age_secs` when another call's answer to the same query, at most 60 seconds old and complete, was taken from `<ledger>.github-read`, #624), `{status: "not_asked"}` or `{status: "error", error}`, GitHub's error naming each repo that failed; `machines` joins them, `kept` without `--live`, when there is another machine (Machines, above), whose rows are read, filtered and sorted with this one's. Rows are sorted by `lane`, `needs you`, `quiet`, `ready`, `in review`, `working`, `queued`, `done`, then by `key`. Each row is `{key, title, work_id, status, lane, why, agent, account, workspace, branch, pr, pr_state, merged_at, draft, mergeable, ci, head_sha, open_threads, people_threads, pending_reviews, has_handoff, handoff, ready_reason, quiet_h, source, tracker_state, next_action, blocker, updated_at, step, review_round, last_activity_at, quiet_since, running_check, missing, repo, pane, model, tokens, machine, age_secs}`. `key` is the `source_id`; `repo` the `repo_slug`; `pane` the herdr pane of the lane's agent, null when herdr was not read or has none; `model` (the newest message's that is not a subagent's) and `tokens` (fresh input, cache writes and output, without cache reads) come from the lane's `usage.reported` events, null before the first and for a lane done; `agent` the `agent_status` of the herdr agent named as spawn names the lane (`<repo>-<N>` for `owner/repo#N`, lowercased), else of one in the lane's workspace (`session`). `pr_state` is GitHub's (`OPEN`, `CLOSED`, `MERGED`) for a lane not done, `MERGED` for a done lane with a recorded merge, null without a PR. `ci` is `fail` (a check ended as anything but success, neutral or skipped), `pending`, `pass` or null over the PR head's checks; `pending_reviews` names the pending checks named greptile, codex or daisy; `open_threads` counts an open PR's unresolved review threads and `people_threads` those a person opened (daisy's rule: not a bot account, a known review bot or a bot or daisy marker). `has_handoff`, `handoff` (the newest) and `ready_reason` are the board's, null for a done lane. `step`, `review_round` and `last_activity_at` come from the lane's recorded events, never from `next_action`. `step` is the first that holds: `cancelled`; `merged` (the current PR has a `pr.merged`); `done`; `queued`; `ready` (the board's rule, but no `not mergeable` lane, below); `in review` (a complete harness review, or status `review`); `checking` (any other check but a plan's or a waiver); `building` (a plan check); `claimed`. `review_round` counts the complete harness reviews, carried ones aside, null before the first. Checks from before the lane's merge of an earlier PR count for neither. `last_activity_at` is the newest event written by a session that has held the lane, or its heartbeat, so an orchestrator's nudge does not move it; before any, the lane's creation. `quiet_h` is the whole hours since the lane's last activity or update. `quiet_since` is when the silence of a quiet lane began, else null; its `lane` is then `quiet`, before the rule below, unless its PR merged or closed (Quiet lanes, above, #612). `running_check` is the check of the lane's own under way, `verify` or a `check run`'s kind, null with none and for a lane done: it is read from the lock its process holds (`check run diff`, below), so one that was killed is not under way. `lane` and `why` follow the script's rule, first match wins: the PR merged or closed, or status `done`, is `done`; `blocked` is `needs you` with the blocker; `queued`; a lane with a `running_check` is `working`, `why` naming it (#517), unless its next action starts `needs you` or its agent is `blocked`; a `claimed` or `active` lane is `needs you` when its lease expired, `working` while its agent works, else `needs you` (stalled at 3 quiet hours, no agent running, or the agent's status and the next action), but `working` while it is stopped for its Claude account (Room, #588), unless its lease expired, its agent is gone or its next action starts `needs you`; when herdr was not read it is `needs you` at 3 quiet hours or on a next action starting `needs you`, else `working`; past claim, a lane the board has ready whose newest verdict on the commit it handed off is no is `needs you`, `why` `not mergeable: verdict no: <the verdict's why>` (#557); one whose next action starts `reviewing` and is quiet 3 hours with no agent working is `needs you`, one whose agent works is `working`, then `needs you` on merge conflicts or a next action starting `needs you`; then `in review` with no open PR, off the board, by the override, with no handoff or while the board is not ready (its `ready_reason`), or with a thread from people or a daisy check pending; else `ready`. The script's daisy fields (local and PR review scores, daisy threads, Linear state) and its stacked `prs` are not emitted: a Chaperone lane has one PR.
@@ -925,7 +928,7 @@ Each lane is `{id, title, kind, pipeline_id, claimed_at, merged_at, claim_to_mer
 - `claimed_at` is the first `lane.claimed` (a reopened lane keeps it, so its wait counts), `merged_at` the latest `pr.merged.merged_at`, and `claim_to_merge_h` the hours between them, only when every PR the lane held (`pr.opened` or a `changed.pr_ref.to`) has merged (`merged`).
 - `escapes` lists the lane's `escape.recorded` as `{fix, revert, reached_prod}`, in log order (events.md "Escapes").
 - `ready_to_merge_h` is, summed over the lane's merged PRs, the hours from the first ready point while the lane held that PR (a handoff with `ready: true`, or a `lane.ready_overridden` with `ready: true`) to its `merged_at`; null until `merged`, or when no merged PR had a ready point. `questions_open_at_merge` is the count of `open_questions` on the newest handoff before the lane's newest `pr.merged`, null until `merged`; `pr open` lists the newest handoff's under "Open questions at merge". `rating` is the owner's newest `work rate` of the lane, `unrated` with none, null until `merged`.
-- `tokens` is `{total, steps, by_account, by_cli}`, null when the lane has no usage event. `by_account` has the same counts per Claude account (#455): each usage event counts for the account it names (a review session's, #456), else the account `work get` would have shown when it was appended (`unknown` while none was named), so a takeover on another account splits the lane's tokens at it. A Codex session's usage (`cli` `codex`, transcript or harness lens) and an agy run's (`cli` `agy`, #457) are spent on no Claude account: they count in `total`, `steps` and `by_cli` only. `by_cli` has the same counts per the event's `cli` (`unknown` for an event that names none). `steps` is keyed by step: `parent` (the lane's own agent), `subagent`, `side` (a `usage record` run), and for a harness session its `lens` (`plan`, `correctness`, `design_tests`, `intent`, `codex`, a required lens's name, `verifier`, `extra_check`, `verdict`; `harness` for one with no lens). Each, and `total` over them, has the four token counts `uncached_input` (fresh input, as `usage get` counts it), `cache_write`, `cache_read` and `output`, summed skipping nulls as `usage get` does (a count no session of the step reported, as Codex's `cache_write`, is null, never 0), and `sessions`, the step's distinct sessions (a subagent's `agent_id`, else `session_id`). No dollar figure. `peak_context` is the largest parent `input_total`.
+- `tokens` is `{total, steps, by_account, by_cli}`, null when the lane has no usage event. `by_account` has the same counts per Claude account (#455): each usage event counts for the account it names (a review session's, #456), else the account `work get` would have shown when it was appended (`unknown` while none was named), so a takeover on another account splits the lane's tokens at it. A Codex session's usage (`cli` `codex`, transcript or harness lens) and an agy run's (`cli` `agy`, #457) are spent on no Claude account: they count in `total`, `steps` and `by_cli` only. `by_cli` has the same counts per the event's `cli` (`unknown` for an event that names none). `steps` is keyed by step: `parent` (the lane's own agent), `subagent`, `side` (a run `usage record` wrote before #635), and for a harness session its `lens` (`plan`, `correctness`, `design_tests`, `intent`, `codex`, a required lens's name, `verifier`, `extra_check`, `verdict`; `harness` for one with no lens). Each, and `total` over them, has the four token counts `uncached_input` (fresh input: the total less the cache read where the input includes the cache), `cache_write`, `cache_read` and `output`, summed skipping nulls (a count no session of the step reported, as Codex's `cache_write`, is null, never 0), and `sessions`, the step's distinct sessions (a subagent's `agent_id`, else `session_id`). No dollar figure. `peak_context` is the largest parent `input_total`.
 - `timing` is `{<step>: {runs, total_ms, median_ms}}`, null when no event of the lane carries a time: each harness `check.finished` that is not carried (a carried one ran no session) adds its `elapsed_ms` under its `check`, each of its `lenses` rows its `verifier` row and its `extra_check` row the row's `elapsed_ms` under its `lens`, and its `checkout_ms` under `checkout`. Events from before these fields add nothing.
 - `attention` counts `attention.recorded` by `type`, plus `waived`: each `finding.updated` to `waived` and each `check waive` (a `check.finished` with `reason: waived`), the owner's decisions; `send_back_rounds` is the highest `sent_back` round.
 - `waivers` counts the lane's `finding.updated` to `waived` by `waiver.kind` (`none` for one written before waivers had kinds), so a waived finding that later escapes shows which kind failed; `accepted_without_ref` lists each `accepted` waiver with no `ref` as `<event>/<key>`, for the owner.
@@ -985,7 +988,9 @@ chaperone work claim <id> --worktree <worktree> --branch <branch> --lease-secs 8
 
 The lane then finds itself claimed already and goes on. `work get` adds `issue_text`, which a
 lane has: `harness`, `caller`, `error` (gh could not read it and nothing was handed in) or
-null (none stored), so a lane without issue text is visible.
+null (none stored), so a lane without issue text is visible. It also adds `slice` (#635): what
+`spec get --key <source_key>` prints, without `found`, from the item's own spec when it has one, else
+from the newest spec with a slice for that key; null when there is none.
 
 `work claim --account` (#455) names the Claude account the lane runs on, `work` or `personal`;
 any other name is refused before anything is written. It goes in the claim's payload as
@@ -1078,7 +1083,7 @@ lane (events.md, producer), except a `smoke` on a stamped lane, which is only th
 claim there and may come from the lane's own session. `--head` is 7 to
 40 lowercase hex digits. `--reason` is required with `skipped` and must be one the check allows
 (events.md). `--decision` is required for `merge_verdict` and refused for every other
-check. `--findings <n>` is required for a `plan_check` or `quality_gate` that ran and
+check. `--findings <n>` is required for a `plan_check` that ran and
 refused elsewhere. `--note <text>` (#406) goes with a `smoke` skipped for `small_change` only and
 is required there: one non-blank line of at most 500 characters saying why the last passing smoke
 still shows the change. The CLI then refuses (`invalid_input`) a lane
@@ -1492,8 +1497,8 @@ It prints what `check record` prints.
 the lane; the newest one is that lane's limit, in place of the pipeline's. `--rounds` is
 required with `rounds` and refused with `size`, as `--lines` is refused with `rounds`.
 
-`check waive` or `check overturn` without `--said` is refused to an orchestrator above the repo's tier on the commit the lane is
-on (`merge`, "Risk tiers"), but `check waive size` on a lane that gave its own size reason (#525). With the owner's words (`--said`, #577) either is the owner's.
+`check waive` or `check overturn` without `--said` or `--asked` is refused to an orchestrator above the repo's tier on the commit the lane is
+on (`merge`, "Risk tiers"), but `check waive size` on a lane that gave its own size reason (#525). With the owner's yes (`--said`, #577, or `--asked`, #632) either is the owner's.
 `pr open` lists what the orchestrator accepted, with its reason, under "Resolved without the owner".
 
 `check waive recheck` (#525) grants one more recheck of what still blocks, once the lane's rechecks, the one
@@ -1645,7 +1650,7 @@ lane has no PR recorded, the create gains `--assignee <assignee>` and the edit o
 `git status` gets 120 s, the push's limit (a large repo under load passed 10 s). With none of
 these keys, the gh calls and the body are as above.
 
-`merge --work <id> [--head <sha>] [--rating clean|rework|bad]` is the owner's merge of the lane's PR (its `pr_ref`). It refuses (`invalid_input`, #532) an open PR while a `[[review.required]]` lens that applied when `diff` last measured the handoff head did not read that commit (or one with the same tree or patch), naming each and the commit it did read, or when no `diff` measured which apply. It reads an open PR's review threads last before it merges (one `gh api graphql` call for each 100) and refuses while one a person began is unresolved, while a review bot's on a doc or a comment is, and when they cannot be read, all of them included. `--despite-threads <why>`, refused for an orchestrator, merges over people's threads (never a bot's, nor ones that cannot be read) and keeps the reason as a `threads_waiver`. `--head` is the head the owner confirms, the full sha or a prefix of at least 7 hex characters; it defaults to the newest
+`merge --work <id> [--head <sha>]` is the owner's merge of the lane's PR (its `pr_ref`). It refuses (`invalid_input`, #532) an open PR while a `[[review.required]]` lens that applied when `diff` last measured the handoff head did not read that commit (or one with the same tree or patch), naming each and the commit it did read, or when no `diff` measured which apply. It reads an open PR's review threads last before it merges (one `gh api graphql` call for each 100) and refuses while one a person began is unresolved, while a review bot's on a doc or a comment is, and when they cannot be read, all of them included. `--despite-threads <why>`, refused for an orchestrator, merges over people's threads (never a bot's, nor ones that cannot be read) and keeps the reason as a `threads_waiver`. `--head` is the head the owner confirms, the full sha or a prefix of at least 7 hex characters; it defaults to the newest
 handoff's commit. It refuses (`invalid_input`, no `gh pr merge`) a session or an agent that has
 claimed or taken over the lane, a lane with no PR, a verdict that is not YES or not on the handoff
 head, a `--head` that is not 7 to 40 hex characters (it says to give the full sha), a handoff head that `--head` is not a prefix of (both shas in full), a lane that is not ready (unless its merge is
@@ -1658,7 +1663,7 @@ than true or false is `internal`, with no merge) it runs no `gh pr merge`, which
 allow auto-merge, but the GraphQL mutation `enqueuePullRequest` with `expectedHeadOid` the head (never
 `jump`), or nothing when the PR is in the queue already (`isInMergeQueue`). GitHub's refusal, a head
 that moved included, is `internal` in GitHub's words. A PR GitHub then still has open at that head is queued: it prints `merge_sha` null
-and `done_by` `queued`, records nothing, tells no lane and rates nothing (`rating` null); `work
+and `done_by` `queued`, records nothing and tells no lane; `work
 sweep-merged` or a later `merge` records the merge the queue makes. A PR GitHub has merged at that head is
 only recorded, so a second run merges nothing. When the lane's lease is not live it then hands
 off `done` itself. A gh failure, or a done handoff the ledger refuses after the merge is
@@ -1666,11 +1671,10 @@ recorded, is `internal`. When the lease is live it instead tells the lane's reco
 hand off done, or, when that agent is gone (`work sweep-merged`'s rule), hands off `done` itself:
 `herdr agent prompt <agent> <text>` (found on `PATH`, 30 s), the text naming the PR, the merge commit and the item's `source_key` (else
 `work <id>`). Best effort: a prompt that fails is reported, never an error after the merge. It
-prints `{work_id, pr, merge_sha, done_by, told, tell_error, rating, warnings}`: `warnings` has the merge page's Other open PRs and Deploy order rows that ask for a look, a failed read included, each a line that starts with the section's name, and is empty when the PR was merged already; `done_by` is `merge` (this run
+prints `{work_id, pr, merge_sha, done_by, told, tell_error, warnings}`: `warnings` has the merge page's Other open PRs and Deploy order rows that ask for a look, a failed read included, each a line that starts with the section's name, and is empty when the PR was merged already; `done_by` is `merge` (this run
 handed off done), `already` (the lane was done) or `lane` (its lease is live and its agent not gone, so the lane hands
 off done itself, and a run after the lease lapses finishes it); `told` is true when the prompt
-reached the agent, and `tell_error` says why it did not (else null). `--rating` then rates the
-lane as `work rate` does, and `rating` echoes it (else null). With `done_by` `merge` the output also carries `stopped` or `stop_error`, as `work handoff` to `done` does.
+reached the agent, and `tell_error` says why it did not (else null). With `done_by` `merge` the output also carries `stopped` or `stop_error`, as `work handoff` to `done` does.
 
 Risk tiers (#275): an orchestrator merges only up to the tier the base profile's `[risk]
 orchestrator` names, `low` (the default) or `medium`; above it, high included, only a commit the owner
@@ -1702,14 +1706,14 @@ to start, waits for approval or has jobs still behind `needs` has no check to sh
 no checks at all, a repo without CI or a push whose checks are not queued yet, is refused as its own
 case: `<pr> has no checks on its head, ...: only the owner merges it, with` and that command. A gh call that fails, an answer
 that is not about that head, or more than the 100 runs one call lists is `internal`, with no merge.
-The owner's own merge reads no CI; one on their words in a chat (`--said`) reads it as an orchestrator's does.
+The owner's own merge reads no CI; one an agent runs on their yes (`--said` or `--asked`) reads it as an orchestrator's does.
 
 `approve --work <id> [--head <sha>]` (#551) is the owner's yes to that merge: one `merge.approved` (events.md) with the
 lane's PR and the full sha of the commit it handed off, printed as `check record` prints its event. The repo's orchestrator then merges
 exactly that commit at any tier, and every other refusal stays: a verdict that is not yes, CI, a thread, a moved head.
 A commit handed off later needs its own. It is `invalid_input` with a `--head` that is not the handoff's, on a lane with no
 PR or handoff commit, on a merged PR, and where `[risk] orchestrator` is `none`, which an approval does not open.
-Without `--said` it is refused with `DAISY_AGENT`, `DAISY_SESSION`, `CHAPERONE_WORK` or `CHAPERONE_ORCHESTRATOR` set, and with no
+Without `--said` or `--asked` it is refused with `DAISY_AGENT`, `DAISY_SESSION`, `CHAPERONE_WORK` or `CHAPERONE_ORCHESTRATOR` set, and with no
 terminal on its input (a machine asked over ssh goes by the check where it was typed).
 
 **The owner's yes in chat (`--said "<words>"`, #577, #631, [ADR 0577](decisions/0577-the-owners-yes-in-chat.md)).** Every command that is refused in an agent's
@@ -1733,15 +1737,28 @@ accepted, the command runs as `owner`, session `cli`, with every other check as 
 - With `--machine`, or an id on another machine, it is refused: that machine cannot read this chat. Run it in a session there.
 - The gates stay. `merge` with words reads the PR's CI, as an orchestrator's does: a red check, a missing verdict or a moved head still refuses.
   `merge --despite-threads` also needs words typed after each unresolved thread of a person was opened.
-- On a finding, words count as the owner's from any session: they accept or dispute one, and countersign a waiver.
+- On a finding, words count as the owner's from any session: they dispute one, and countersign a waiver.
 
-Without `--said`, in a session with `CHAPERONE_WORK` or `CHAPERONE_ORCHESTRATOR` set and to agent `orchestrator`, `work go-on`, `overrule` and those `queue` commands but
+**The owner's answer to a question (`--asked <question id>`, #632).** In place of `--said`, each of these commands takes the id of the question that asked for it
+with `ask ... -- <command>`. The command then runs the same way, and `said` on its events names the question. It is `invalid_input`, with nothing written, unless:
+- this agent and session asked that question, on an open lane they hold;
+- the question's `act` is what the command does now: the same finding, commit or number, and the same flags, a waiver's kind and reason or a merge's `--despite-threads` too;
+- the owner answered it themselves: in the UI, in their own terminal (`from`), or by `answer --said`. An answer of an orchestrator, of a session that only names
+  itself `owner`, or one the lane recorded with `attention record` does not count;
+- the answer is not one of the question's options other than the yes. Any other text is the lane's to read, as with `--said`;
+- the answer is newer than what it approves, as with `--said`, and that act did not run on a yes of the owner's since. `merge` and `approve` name the commit, so
+  the same one may run again.
+
+A one-way act (a question asked as `question.one_way`, or an answer to one) takes a second yes: a question with the same command, asked after the first was
+answered. For an answer to a one-way question, words typed after that first answer and a text of the agent's do too (`--said`).
+
+Without `--said` or `--asked`, in a session with `CHAPERONE_WORK` or `CHAPERONE_ORCHESTRATOR` set and to agent `orchestrator`, `work go-on`, `overrule` and those `queue` commands but
 `queue limit` are refused, also for another machine; so is `finding waive --by owner` in such a session, and `answer --by owner` to agent `orchestrator`.
 The others go on without words where their own rules let an agent run them (`queue limit` and `finding answer` always do), and a refusal about
 who asks says in such a session how to pass the words.
 
 In a session with `CHAPERONE_ORCHESTRATOR` set, `merge` is the orchestrator's whatever `--agent`, `--session` or `--by`
-say, and with `CHAPERONE_WORK` set it is refused, on every lane (#551), without `--said`. In a session with neither, such as one the owner
+say, and with `CHAPERONE_WORK` set it is refused, on every lane (#551), without `--said` or `--asked`. In a session with neither, such as one the owner
 opened, `merge` goes by the names it is given, as above. All of this guards honest agents: a process that unsets those
 variables or makes itself a terminal is not stopped.
 
@@ -1778,7 +1795,7 @@ and opens the ledger read-only for every event but `stop-failure` and `prompt` (
 status, pipeline, branch, head, PR, the ready gates not passing yet (as the lane page reads them)
 and the lane's commands, then each answer (`chaperone answer`) the lane (unless this session lost it to another's claim), or another open lane this agent and session hold, has not read. `stop` blocks with those too, `stop_hook_active` or not. Each is first marked `read` (events.md, Attention), so it is handed over once; one that cannot be marked (a busy ledger, `DAISY_CLI_READONLY=1`) waits for the next hook. `pre-bash` splits a Bash `tool_input.command` at `&&`, `||`, `;`, `|`, newlines,
 `$(`, parentheses and backticks, drops each part's leading `VAR=value` words, and denies a part
-that starts `gh pr merge` or `chaperone work ready` with `--yes` and no `--said` later in it, naming the command to
+that starts `gh pr merge` or `chaperone work ready` with `--yes` and no `--said` or `--asked` later in it, naming the command to
 run instead. To a part that starts `chaperone verify` on a lane with no stored words (`work words`) it adds `additionalContext`, the
 command that stores them, and denies nothing. A lane may open or edit its PR with gh when `pr open` will not; it records the PR in its ready handoff's
 `pull_request`. `stop` also blocks once (never with `stop_hook_active`) when the newest handoff is ready and
@@ -1825,18 +1842,14 @@ no lane count (`usage`, `stats`, the PR body's Tokens) includes them. A job that
 `daisy_review.state` as `failed`, which `daisy_review_settled` rejects (a review that
 never ran is a blocker, not a skip, R10), and adds no local round. M1's `handoff` does
 not read `daisy_review_settled` (only the three stamps below), so this fact matters from
-the first pipeline that requires it. `reviews get --wait` does not
-block on a job that is only requested, so lanes keep `daisy-cli reviews get --wait` for
-waiting. `reviews get` and `jobs get`
-answer from what was recorded, in daisy's shape (the job's `check.finished`, else its
-`check.requested`). Their keys are daisy's. Daisy's free text (`summary`, `impact`,
+the first pipeline that requires it. Lanes wait
+with `daisy-cli reviews get --wait`.
+`reviews record` prints the job as recorded, in daisy's `reviews get` shape (its `check.finished`,
+else its `check.requested`). Its keys are daisy's. Daisy's free text (`summary`, `impact`,
 `intent_note`, `verdict_reason`, `error`, `report_path`, `worktree_path`) is not stored and
-reads as null, and so does what only daisy knows in `jobs get` (cost, tokens, `job_dir`,
-`round`). In `jobs get`, `work_id` is the lane the job is recorded on, `started_at` is when
-Chaperone first recorded the job, and `finished_at` is when it recorded the finish (null
-before), not daisy's times.
+reads as null.
 Findings come from the stored payload, and each one's `outcome` is its row's status, null
-while `open`. `reviews record` prints the `reviews get` answer.
+while `open`.
 
 `reviews record` refuses (`invalid_input`, nothing written): a view whose `job_id` is not
 `--job`, a view with no `done` or `status`, a done job with a status other than
@@ -1934,7 +1947,7 @@ Each command is one transaction that appends one event (events.md, write rules).
 | `work update --status queued` from `done` or `cancelled` | ungated | `lane.reopened` |
 | `work update --status cancelled`, `work cancel` | ungated | `lane.cancelled` |
 | `work update`, any other change | ungated | `lane.updated`, or `pr.opened` when the PR goes from null to set |
-| `work claim`, `release`, `ready` | ungated | the matching `lane.*` kind |
+| `work claim`, `ready` | ungated | the matching `lane.*` kind |
 | `finding dispute`, `finding waive`, `finding answer`, `finding label`, `finding overturn` | ungated | `finding.updated` |
 | `work heartbeat` | none | none |
 | `migrate` | none | none (schema only) |
@@ -1999,23 +2012,7 @@ writes nothing. It prints `{work_id, written, existing, pending, sessions}`.
 `sessions` lists each matched transcript as `{cli, session_id, agent_id, messages, pending,
 unknown}`, with ids and counts only.
 
-`usage record` is new (#457). It records one run of another CLI (only `agy`) from its JSON
-result file, as events.md "Recorded runs" says, and prints `{work_id, written}`: `written`
-is false when that conversation was already recorded, which writes nothing. An unreadable or
-non-JSON file, or a result it refuses, is `invalid_input`; an unknown work id `not_found`.
-
-`usage get` prints `{work_id, known, totals, sources}`. `totals` is keyed by `source`
-(`parent`, `subagent`, `harness` for the sessions `check run review` starts, and `side` for
-`usage record` runs), and `sources` has one row per transcript, harness session or recorded
-run (`source`, `cli`, `session_id`, `agent_id`,
-`agent_type`, `description`, `models`). Both carry `messages`, `peak_input_total` and the
-sums of `uncached_input` (fresh input: `input_total` less `cache_read` where the input includes
-the cache, as Codex's does, so a Codex event recorded before #217 counts right), `cache_read`,
-`cache_write`, `output`, `reasoning`, `input_total` and `output_total`. No dollar figure: an old
-event's `cost_usd` is not read. A sum skips the messages where that field is null, and is
-null when every message has it null. `known` is false when the lane has no usage event.
-
-Where these numbers differ from `lane-stats`:
+Where the recorded usage differs from `lane-stats`:
 
 - `lane-stats`' `context_tokens` is the sum of `input_total`, but it counts a missing key as 0.
   Here a message with a missing key has a null `input_total`, which the sum skips.

@@ -740,6 +740,32 @@ fn a_question_the_orchestrator_asks_the_owner_stays_theirs() {
 }
 
 #[test]
+fn a_question_with_a_command_is_the_owners_while_an_orchestrator_runs() {
+    let s = Setup::new(1);
+    s.on();
+    let plain = s.ask("1", "owner", "scope");
+    for to in ["owner", "orchestrator"] {
+        let ask = ["ask", "--work=1", "--to", to, "--reason=question.scope"];
+        let rest = ["Four?", "--recommend=yes", "--blocks=all"];
+        let command = ["--", "queue", "limit", "4"];
+        let id = s.ok("lane", &[&ask[..], &rest, &command].concat())["event_id"].take();
+        let row = |id: &Value| {
+            let inbox = s.ok("owner", &["inbox", "--json"]);
+            let mut found = rows(&inbox, "question").into_iter();
+            found.find(|r| r["id"] == *id).unwrap()["to"].clone()
+        };
+        assert_eq!(row(&id), "owner", "--to {to}");
+        assert_eq!(s.judge(), [format!("question:{plain}")]);
+        let answer = ["answer", &id.to_string(), "yes", "--why", "w"];
+        let why = s.refused(&s.holder(), &answer);
+        assert!(why.contains("the owner's to answer"), "{why}");
+    }
+    let choice = s.ok(&s.holder(), &["answer", &plain, "Cut it.", "--why", "w"]);
+    assert_eq!(choice["payload"]["why"], "w");
+    assert_eq!(choice["payload"]["from"], Value::Null);
+}
+
+#[test]
 fn a_choice_is_listed_and_overruled_once_and_its_lane_is_told() {
     let s = Setup::new(1);
     s.on();
@@ -1720,15 +1746,14 @@ fn a_wake_that_waits_for_over_an_hour_needs_the_owner() {
 #[test]
 fn the_old_switches_are_refused_with_the_new_command() {
     let s = Setup::new(0);
-    let (auto, off) = (
-        "`chaperone queue level auto ",
-        "`chaperone queue level off ",
-    );
     for (args, new) in [
-        (&["queue", "on", "/x"][..], auto),
-        (&["queue", "add", "o/r#1", "--orchestrator"], auto),
-        (&["queue", "off", "o/r"], off),
-        (&["orchestrate", "--repo", "o/r", "--off"], off),
+        (&["queue", "on", "/x"][..], " level, "),
+        (
+            &["queue", "add", "o/r#1", "--orchestrator"],
+            "`chaperone queue level auto ",
+        ),
+        (&["queue", "off", "o/r"], " level, "),
+        (&["orchestrate", "--repo", "o/r", "--off"], "--max-context"),
     ] {
         let out = s.command("owner", args).output().unwrap();
         assert_eq!(out.status.code(), Some(2), "{args:?}: {out:?}");
@@ -2026,6 +2051,57 @@ fn an_issue_with_no_spec_is_a_normal_answer() {
         let err: Value = serde_json::from_slice(&out.stderr).unwrap();
         assert_eq!(err["error"]["code"], "not_found", "{never:?}: {err}");
     }
+}
+
+#[test]
+fn work_get_carries_the_lanes_slice() {
+    let s = Setup::new(0);
+    let create = |args: &[&str]| {
+        let made = s.ok(
+            "lane",
+            &[&["work", "create", "--title", "t"], args].concat(),
+        );
+        made["id"].to_string()
+    };
+    let slice = |id: &str| s.ok("lane", &["work", "get", id])["slice"].take();
+    let spec = |parent: &str, body: &str| {
+        s.set("spec.md", body);
+        let file = s.path("spec.md");
+        let create = ["spec", "create", "--parent", parent, "--file"];
+        s.ok("lane", &[&create[..], &[file.to_str().unwrap()]].concat());
+    };
+    let by_key = create(&["--source", "github", "--source-id", "O/r#5"]);
+    let manual = create(&[]);
+    assert_eq!([slice(&by_key), slice(&manual)], [Value::Null, Value::Null]);
+
+    spec("o/r#4", "## slice 1: Old  (o/r#5)\ndone when: x\n");
+    let linked = create(&[
+        "--source",
+        "github",
+        "--source-id",
+        "o/r#5",
+        "--spec",
+        "o/r#4",
+    ]);
+    let other = create(&[
+        "--source",
+        "github",
+        "--source-id",
+        "o/r#6",
+        "--spec",
+        "o/r#4",
+    ]);
+    spec(
+        "o/r#9",
+        "## slice 1: New  (o/r#5)\ndone when: y\n\n## slice 2: Six  (o/r#6)\n",
+    );
+    assert_eq!(slice(&by_key)["section"]["title"], "New");
+    assert_eq!(slice(&linked)["section"]["title"], "Old");
+    assert_eq!([slice(&other), slice(&manual)], [Value::Null, Value::Null]);
+
+    let mut got = s.ok("lane", &["spec", "get", "--key", "o/r#5"]);
+    got.as_object_mut().unwrap().remove("found");
+    assert_eq!(slice(&by_key), got);
 }
 
 #[test]

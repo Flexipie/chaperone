@@ -4,10 +4,10 @@ use std::convert::Infallible;
 use std::path::PathBuf;
 
 use chaperone_core::checks::{
-    ATTENTION_BY, ATTENTION_TYPES, LANE_OUTCOMES, QUESTION_REASONS, RATINGS, WAIVER_KINDS,
+    ATTENTION_BY, ATTENTION_TYPES, CHECKS, LANE_OUTCOMES, QUESTION_REASONS, RATINGS, WAIVER_KINDS,
 };
 use chaperone_core::cursor::DEFAULT_LIMIT;
-use chaperone_core::ledger::{Actor, KINDS, PR_FLOWS, Refusal, SESSION_CHECKS};
+use chaperone_core::ledger::{Actor, KINDS, PR_FLOWS, Refusal};
 use chaperone_core::queue::{AGENTS, Level};
 use chaperone_core::work::ACCOUNTS;
 use clap::builder::{PossibleValuesParser, TypedValueParser};
@@ -20,13 +20,10 @@ use crate::said;
     name = "chaperone",
     version,
     about,
-    after_help = "With no command, in a terminal, it opens the terminal UI: what needs you, every \
-                  lane and a lane's page (`?` lists its keys). Every command prints one \
-                  {ok, data, meta} object on stdout, or an {ok: false, error, meta} object on \
-                  stderr (`plans` and `review pr` print text without --json). Exit codes: 0 ok, 1 error, \
-                  2 usage, 3 schema mismatch, 4 conflict, 5 runtime unavailable. Only \
-                  `chaperone migrate` creates or migrates the ledger; every other command \
-                  exits 3 on any other schema version."
+    after_help = "`chaperone <command> --help` has the whole text. With no command, in a terminal, it \
+                  opens the terminal UI (`?` lists its keys). Most commands print {ok, data, meta} on \
+                  stdout, or {ok: false, error, meta} on stderr. Exit codes: 0 ok, 1 error, 2 usage, \
+                  3 schema mismatch (`chaperone migrate`), 4 conflict, 5 runtime unavailable."
 )]
 pub struct Cli {
     /// Path to the ledger (defaults to chaperone/ledger.db in the user data dir)
@@ -48,10 +45,22 @@ pub fn command() -> Command {
 fn takes_said(at: Command, path: &&str) -> Command {
     let (name, rest) = path.split_once(' ').unwrap_or((path, ""));
     at.mut_subcommand(name, |c| match rest {
-        "" => c.arg(Arg::new("said").long("said").value_name("WORDS").help(
-            "The owner's words, as they typed them in this agent session's chat: the command \
-             then runs as the owner",
-        )),
+        "" => c
+            .arg(Arg::new("said").long("said").value_name("WORDS").help(
+                "The owner's words, as they typed them in this agent session's chat: the command \
+                 then runs as the owner",
+            ))
+            .arg(
+                Arg::new("asked")
+                    .long("asked")
+                    .value_name("QUESTION")
+                    .value_parser(clap::value_parser!(i64))
+                    .conflicts_with("said")
+                    .help(
+                        "In place of --said, the id of the question this session asked with this \
+                         command (`ask ... -- <command>`) and the owner answered with a yes",
+                    ),
+            ),
         rest => takes_said(c, &rest),
     })
 }
@@ -76,6 +85,8 @@ pub enum Cmd {
         #[command(subcommand)]
         cmd: QueueCmd,
     },
+    /// A repo's open issues, from its tracker
+    ///
     /// A repo's open issues, from the tracker its profile's `[tracker]` names:
     /// GitHub, also without a profile, or Linear, as the daisy app on this
     /// machine last read it. Yours first, then by state, then the newest.
@@ -92,6 +103,8 @@ pub enum Cmd {
         #[arg(long, default_value_t = DEFAULT_LIMIT, value_parser = clap::value_parser!(u32).range(1..=500))]
         limit: u32,
     },
+    /// Hand new work to a repo's orchestrator, in your words
+    ///
     /// Hand new work to the repo's orchestrator session on this machine, in
     /// your words: it drafts the issues in its terminal and files none before
     /// the owner says yes there. Refused, with the text in the error's
@@ -118,14 +131,14 @@ pub enum Cmd {
     Check(CheckCmd),
     #[command(subcommand)]
     Reviews(ReviewsCmd),
-    #[command(subcommand)]
+    #[command(subcommand, hide = true)]
     Review(ReviewCmd),
-    #[command(subcommand)]
-    Jobs(JobsCmd),
-    #[command(subcommand)]
+    #[command(subcommand, hide = true)]
     Usage(UsageCmd),
     #[command(subcommand)]
     Attention(AttentionCmd),
+    /// Ask the owner or the orchestrator a question on a lane
+    ///
     /// Ask the owner or the orchestrator a question on a lane, or with --key on
     /// a queued item that has none yet: `inbox` lists it until `chaperone answer
     /// <event_id>` answers it, the lane ends, or the item leaves the queue
@@ -134,6 +147,8 @@ pub enum Cmd {
     /// Every text is one line of at most 500 characters, redacted at write.
     /// The same question again with nothing new on the lane replays
     Ask(AskArgs),
+    /// What needs you, across repos and machines
+    ///
     /// What needs you, across repos, one line each: open questions, answers
     /// their lane has not read yet, lanes ready to merge, lanes blocked or
     /// stopped, what `queue run` does not start until you act and orchestrators
@@ -163,6 +178,8 @@ pub enum Cmd {
         #[arg(long)]
         turn_ended: bool,
     },
+    /// Answer a question and prompt its lane
+    ///
     /// Answer a question once (another answer is a conflict that shows the
     /// first; the same one again prompts a lane that has not read it), then
     /// prompt the lane through herdr when its agent is idle;
@@ -186,6 +203,8 @@ pub enum Cmd {
         #[command(flatten)]
         actor: ActorArgs,
     },
+    /// The one page of a repo an orchestrator starts from
+    ///
     /// The one page an orchestrator starts from, of one repo: what waits for
     /// its judgement (each with the id `decide` takes), the owner's open
     /// questions, the lanes, which of them change the same files (by their
@@ -201,6 +220,8 @@ pub enum Cmd {
         #[arg(long)]
         json: bool,
     },
+    /// Keep one orchestrator session for a repo
+    ///
     /// Keep one orchestrator session for a repo, as the tab `orchestrator` of
     /// the herdr workspace of its main checkout, opened if it is not: starts
     /// it while the repo has lanes or queued items, wakes it when something
@@ -217,11 +238,11 @@ pub enum Cmd {
         /// (default: the last one passed, else 500000)
         #[arg(long, value_name = "TOKENS")]
         max_context: Option<u32>,
-        #[arg(long, hide = true, num_args = 0, default_missing_value = "", value_parser = gone_off)]
-        off: Option<Infallible>,
         #[command(flatten)]
         actor: ActorArgs,
     },
+    /// The orchestrator's decision on something `brief` lists
+    ///
     /// The orchestrator's one decision on something `brief` lists to judge,
     /// which takes it off that list. On a question it passes it to the owner
     /// (`answer` answers it). A second decision replays the first. Refused
@@ -250,10 +271,12 @@ pub enum Cmd {
         #[command(flatten)]
         actor: ActorArgs,
     },
+    /// Change a choice an orchestrator made for you
+    ///
     /// Overrule a choice an orchestrator made for the owner, once: its lane is
     /// told what to do instead as `answer` tells it. With no lane left to
     /// tell, the repo's orchestrator judges what follows. The owner's: an agent's
-    /// session needs --said
+    /// session needs --said or --asked
     Overrule {
         /// The choice's id, as `inbox` and `brief` show it: `<machine>:<id>`
         /// for one on another machine
@@ -268,6 +291,7 @@ pub enum Cmd {
     /// The orchestrator's summary of its chat with the owner, for the repo's
     /// next session: `brief` shows it there as information. Another one
     /// replays the first until the owner types again
+    #[command(hide = true)]
     Summarize {
         /// The text: at most 4000 characters. Redacted at write
         #[arg(long)]
@@ -275,7 +299,7 @@ pub enum Cmd {
         #[command(flatten)]
         actor: ActorArgs,
     },
-    #[command(subcommand)]
+    #[command(subcommand, hide = true)]
     Escape(EscapeCmd),
     #[command(subcommand)]
     Finding(FindingCmd),
@@ -283,6 +307,8 @@ pub enum Cmd {
     Evidence(EvidenceCmd),
     #[command(subcommand)]
     Slot(SlotCmd),
+    /// Numbers of merged lanes: time, tokens, checks, attention
+    ///
     /// R11's lane and cohort numbers, read from the ledger: claim to
     /// merge, tokens, peak context, attention, checks and the verdict on
     /// the merged head. A number nothing records yet is null, and
@@ -303,6 +329,8 @@ pub enum Cmd {
         #[command(flatten)]
         actor: ActorArgs,
     },
+    /// One day of every machine on one page
+    ///
     /// One day of every machine in machines.toml on one page, as text: how long
     /// the merged lanes waited, were built, checked and merged, then what cost time or
     /// failed: silent lanes, lanes with many rounds, failed starts, ended orchestrators,
@@ -326,6 +354,8 @@ pub enum Cmd {
         )]
         ends: Vec<String>,
     },
+    /// Every lane in one row, those that need you first
+    ///
     /// Every lane's row, needs-you first: the work item, its lane state and
     /// why, its step and last activity, and its newest handoff, from the
     /// ledger alone. A field only GitHub or herdr knows is unknown, and
@@ -346,6 +376,8 @@ pub enum Cmd {
         #[arg(long)]
         live: bool,
     },
+    /// What is left on each AI account
+    ///
     /// What is left on each AI account in plans.toml (beside the ledger), on
     /// this machine and the others it names: per window the percentage left
     /// and when it resets, how old the reading is, and the tokens lanes spent
@@ -363,6 +395,8 @@ pub enum Cmd {
         #[arg(long)]
         local: bool,
     },
+    /// One lane's page, or with --merge the page before its merge
+    ///
     /// One lane's page, as text: goal, step, PR, tokens, questions and
     /// answers, decisions, findings and what became of them, checks and
     /// plan, from the ledger alone. With `--format json` (or jsonl), the
@@ -386,6 +420,7 @@ pub enum Cmd {
     /// tools reads the goal, what was checked and the diff. A ready handoff
     /// starts it by itself. One that fails is recorded with why, exit 0; a
     /// second on the lane waits for the first
+    #[command(hide = true)]
     Explain {
         /// The work id
         work: i64,
@@ -395,6 +430,8 @@ pub enum Cmd {
         #[command(flatten)]
         actor: ActorArgs,
     },
+    /// Run every check on a lane's commit, up to the first that stops it
+    ///
     /// First `tidy`: the comments the change adds that should go or
     /// shrink and the doc lines it made false, until each is fixed or kept
     /// with a reason (once more after the review, on what is new). Then `check run` diff, smoke (where the base profile declares `[smoke]`
@@ -419,6 +456,8 @@ pub enum Cmd {
     },
     #[command(subcommand)]
     Pr(PrCmd),
+    /// Merge a lane's PR
+    ///
     /// The owner's merge of the lane's PR: on a
     /// YES verdict on --head, the lane ready and GitHub's PR head still
     /// --head, `gh pr merge --squash --delete-branch --match-head-commit`
@@ -426,8 +465,8 @@ pub enum Cmd {
     /// `pr.merged`, then the done handoff unless the lane's lease is
     /// live and its agent runs, when `herdr agent prompt` tells it to hand
     /// off done.
-    /// Refused without --said from any lane's session and any session or agent that has
-    /// held the lane, with --said until CI has passed; and always on
+    /// Refused without --said or --asked from any lane's session and any session or agent that has
+    /// held the lane, with either until CI has passed; and always on
     /// a person's unresolved thread and on an unread required review; `warnings`
     /// name other open PRs on the same files and the deploy order
     Merge {
@@ -440,9 +479,6 @@ pub enum Cmd {
         /// The head you confirm (default: the lane's handoff head)
         #[arg(long)]
         head: Option<String>,
-        /// Rate the lane once merged, as `work rate` does
-        #[arg(long, value_parser = PossibleValuesParser::new(RATINGS))]
-        rating: Option<String>,
         /// Merge over people's unresolved review threads, with why, one line:
         /// kept in the ledger. The owner's only
         #[arg(long, value_name = "WHY")]
@@ -452,10 +488,12 @@ pub enum Cmd {
         #[command(flatten)]
         actor: ActorArgs,
     },
+    /// Approve a lane's PR at its commit, for the orchestrator to merge
+    ///
     /// Approve the merge of a lane's PR at the commit it handed off, as the
     /// owner: the repo's orchestrator then merges that commit, and no other,
     /// above its risk tier too, once every check passed. From a terminal outside
-    /// any agent's session, or with --said from one. A later commit needs its own approval
+    /// any agent's session, or with --said or --asked from one. A later commit needs its own approval
     Approve {
         #[arg(long)]
         work: i64,
@@ -467,8 +505,10 @@ pub enum Cmd {
         #[arg(long)]
         head: Option<String>,
     },
-    #[command(subcommand)]
+    #[command(subcommand, hide = true)]
     Pipeline(PipelineCmd),
+    /// Check what would stop a first lane, or skill files with --skills
+    ///
     /// Check skill and script files against this binary: every chaperone
     /// command, flag and value they call, the handoff fields they write and
     /// the pipeline version they name. With --repo, also whether this
@@ -488,15 +528,21 @@ pub enum Cmd {
         #[arg(long, requires = "skills")]
         repo: Option<PathBuf>,
     },
+    /// Create the ledger, or migrate it to this binary's version
+    ///
     /// Create the ledger, or migrate it to this binary's version after a
     /// backup. Refuses a file that is not a Chaperone ledger
     Migrate,
+    /// Install the Claude Code plugin embedded in this binary
+    ///
     /// Write the Claude Code plugin embedded in this binary as a
     /// marketplace in the user data dir, replacing what was there, and
     /// register it with `claude plugin marketplace add` and `claude plugin
     /// install chaperone@chaperone --scope user`. Safe to run again.
     /// Never reads the ledger
     Install,
+    /// Remove what `install` registered
+    ///
     /// `claude plugin uninstall` and `claude plugin marketplace remove` for
     /// what `install` registered (a refusal of what is not there is
     /// reported, not an error), then delete the marketplace directory
@@ -511,6 +557,7 @@ pub enum Cmd {
     /// there denies a merge by gh, `prompt` records when the owner typed, and
     /// `stop` past the context limit asks for its summary or ends its lease,
     /// and wakes it. The plugin's shim keeps every failure silent
+    #[command(hide = true)]
     Hook { event: HookEvent },
 }
 
@@ -626,12 +673,10 @@ impl Cmd {
             Cmd::Reviews(ReviewsCmd::Record { .. }) => Some("reviews record"),
             Cmd::Review(ReviewCmd::Pr { .. }) => Some("review pr"),
             Cmd::Review(ReviewCmd::Eval { .. }) => None,
-            Cmd::Reviews(ReviewsCmd::Get { .. }) | Cmd::Jobs(JobsCmd::Get { .. }) => None,
             Cmd::Work(WorkCmd::Create { .. }) => Some("work create"),
             Cmd::Work(WorkCmd::Claim { .. }) => Some("work claim"),
             Cmd::Work(WorkCmd::Heartbeat { .. }) => Some("work heartbeat"),
             Cmd::Work(WorkCmd::Update { .. }) => Some("work update"),
-            Cmd::Work(WorkCmd::Release { .. }) => Some("work release"),
             Cmd::Work(WorkCmd::Cancel { .. }) => Some("work cancel"),
             Cmd::Work(WorkCmd::Handoff { .. }) => Some("work handoff"),
             Cmd::Work(WorkCmd::Words { .. }) => Some("work words"),
@@ -654,7 +699,6 @@ impl Cmd {
                 QueueCmd::Remove { .. } => Some("queue remove"),
                 QueueCmd::Limit { .. } => Some("queue limit"),
                 QueueCmd::Level { .. } => Some("queue level"),
-                QueueCmd::On { gone } | QueueCmd::Off { gone } => match *gone {},
                 QueueCmd::Pause { .. } => Some("queue pause"),
                 QueueCmd::Resume { .. } => Some("queue resume"),
                 QueueCmd::Run { .. } => Some("queue run"),
@@ -666,8 +710,6 @@ impl Cmd {
             Cmd::Spec(SpecCmd::Decide { .. }) => Some("spec decide"),
             Cmd::Spec(SpecCmd::Get { .. } | SpecCmd::List) => None,
             Cmd::Usage(UsageCmd::Report { .. }) => Some("usage report"),
-            Cmd::Usage(UsageCmd::Record { .. }) => Some("usage record"),
-            Cmd::Usage(UsageCmd::Get { .. }) => None,
             Cmd::Attention(AttentionCmd::Record { .. }) => Some("attention record"),
             Cmd::Ask(_) => Some("ask"),
             Cmd::Answer { .. } => Some("answer"),
@@ -727,10 +769,6 @@ fn gone_on(_: &str) -> Result<Infallible, String> {
     Err("it is `chaperone queue level auto <its checkout>` now, its cap `--ready <PRS>`".into())
 }
 
-fn gone_off(_: &str) -> Result<Infallible, String> {
-    Err("it is `chaperone queue level off <owner/name>` now".into())
-}
-
 /// Who the caller acts as, where the lane's risk tier limits the orchestrator.
 #[derive(Args, Debug, Clone)]
 pub struct ByArgs {
@@ -752,10 +790,10 @@ impl ByArgs {
 #[derive(Args, Debug, Clone, Default)]
 pub struct ActorArgs {
     /// Your agent name, [a-z0-9._-]{1,40} (default: $DAISY_AGENT)
-    #[arg(long, alias = "actor-agent", global = true)]
+    #[arg(long, alias = "actor-agent", global = true, hide = true)]
     pub agent: Option<String>,
     /// Your session id, [A-Za-z0-9._:-]{1,120} (default: $DAISY_SESSION)
-    #[arg(long, global = true)]
+    #[arg(long, global = true, hide = true)]
     pub session: Option<String>,
 }
 
@@ -777,6 +815,8 @@ impl ActorArgs {
     }
 }
 
+/// Create, claim, hand off and read work items
+///
 /// Leased work records. Claim an item before working on it, heartbeat
 /// while you hold it, hand it off when you stop
 #[derive(Subcommand, Debug)]
@@ -817,7 +857,7 @@ pub enum WorkCmd {
         #[arg(long, value_parser = PossibleValuesParser::new(PR_FLOWS), default_value = "pr")]
         pr_flow: String,
         /// Run the real write and roll it back; meta.dry_run is true
-        #[arg(long)]
+        #[arg(long, hide = true)]
         dry_run: bool,
         #[command(flatten)]
         actor: ActorArgs,
@@ -853,16 +893,17 @@ pub enum WorkCmd {
         #[arg(long, value_parser = PossibleValuesParser::new(ACCOUNTS))]
         account: Option<String>,
         /// Run the real write and roll it back; meta.dry_run is true
-        #[arg(long)]
+        #[arg(long, hide = true)]
         dry_run: bool,
         #[command(flatten)]
         actor: ActorArgs,
     },
     /// Extend your lease by its own length. Writes no event
+    #[command(hide = true)]
     Heartbeat {
         id: i64,
         /// Run the real write and roll it back; meta.dry_run is true
-        #[arg(long)]
+        #[arg(long, hide = true)]
         dry_run: bool,
         #[command(flatten)]
         actor: ActorArgs,
@@ -902,16 +943,7 @@ pub enum WorkCmd {
         #[arg(long)]
         expected_updated_at: String,
         /// Run the real write and roll it back; meta.dry_run is true
-        #[arg(long)]
-        dry_run: bool,
-        #[command(flatten)]
-        actor: ActorArgs,
-    },
-    /// Give the item up: clears the holder; claimed goes back to queued
-    Release {
-        id: i64,
-        /// Run the real write and roll it back; meta.dry_run is true
-        #[arg(long)]
+        #[arg(long, hide = true)]
         dry_run: bool,
         #[command(flatten)]
         actor: ActorArgs,
@@ -924,7 +956,7 @@ pub enum WorkCmd {
         #[arg(long)]
         expected_updated_at: Option<String>,
         /// Run the real write and roll it back; meta.dry_run is true
-        #[arg(long)]
+        #[arg(long, hide = true)]
         dry_run: bool,
         #[command(flatten)]
         actor: ActorArgs,
@@ -942,7 +974,7 @@ pub enum WorkCmd {
         #[arg(long, conflicts_with = "file")]
         stdin: bool,
         /// Run the real write and roll it back; meta.dry_run is true
-        #[arg(long)]
+        #[arg(long, hide = true)]
         dry_run: bool,
         #[command(flatten)]
         actor: ActorArgs,
@@ -954,7 +986,7 @@ pub enum WorkCmd {
         /// Path to the JSON, or - for stdin; omit to read stdin
         file: Option<PathBuf>,
         /// Run the real write and roll it back; meta.dry_run is true
-        #[arg(long)]
+        #[arg(long, hide = true)]
         dry_run: bool,
         #[command(flatten)]
         actor: ActorArgs,
@@ -962,6 +994,7 @@ pub enum WorkCmd {
     /// Every handoff on an item, oldest first
     Handoffs { id: i64 },
     /// The item's ledger, oldest first
+    #[command(hide = true)]
     Events { id: i64 },
     /// Record that one of the item's PRs merged (for /merge). It asks
     /// GitHub for a claimed item, then the item is done, or its agent told while it runs, as
@@ -1000,20 +1033,21 @@ pub enum WorkCmd {
     /// head, no one is in the workspace and the repo's profile does not have
     /// `[lanes] cleanup = false`; `inbox` lists those left alone. `queue run` and the open terminal UI do this by themselves, at
     /// most once in 5 minutes between them
+    #[command(hide = true)]
     SweepMerged {
         #[command(flatten)]
         actor: ActorArgs,
     },
     /// Let a lane that stopped because its Claude account is full go on now, on
     /// paid credits if need be, until that limit resets (5 hours when no time is
-    /// known), and prompt it. The owner's: an agent's session needs --said
+    /// known), and prompt it. The owner's: an agent's session needs --said or --asked
     GoOn {
         id: i64,
         #[command(flatten)]
         actor: ActorArgs,
     },
     /// The owner's rating of a merged item; the newest stands. Refused
-    /// without --said from any session or agent that has held it
+    /// without --said or --asked from any session or agent that has held it
     Rate {
         id: i64,
         #[arg(value_parser = PossibleValuesParser::new(RATINGS))]
@@ -1025,8 +1059,8 @@ pub enum WorkCmd {
         actor: ActorArgs,
     },
     /// Override whether the item is ready: --yes, --no, or --clear to go
-    /// back to its handoffs. Refused without --said from any session that has held it
-    #[command(group = clap::ArgGroup::new("verdict").required(true).args(["yes", "no", "clear"]))]
+    /// back to its handoffs. Refused without --said or --asked from any session that has held it
+    #[command(hide = true, group = clap::ArgGroup::new("verdict").required(true).args(["yes", "no", "clear"]))]
     Ready {
         id: i64,
         /// Mark the item ready, whatever its handoffs say
@@ -1042,18 +1076,20 @@ pub enum WorkCmd {
         #[arg(long)]
         reason: Option<String>,
         /// Run the real write and roll it back; meta.dry_run is true
-        #[arg(long)]
+        #[arg(long, hide = true)]
         dry_run: bool,
         #[command(flatten)]
         by: ByArgs,
         #[command(flatten)]
         actor: ActorArgs,
     },
-    /// One item with its lease state
+    /// One item with its lease state and, as `slice`, its slice of the spec
+    /// (null without one)
     Get { id: i64 },
     /// Every open item with its newest handoff and whether it is ready: the
     /// owner's override, else status review and a ready handoff. Every item
     /// is under `other`; specs are not grouped yet
+    #[command(hide = true)]
     Board {
         /// Only items in this repo (owner/name, any case)
         #[arg(long)]
@@ -1088,6 +1124,8 @@ pub enum WorkCmd {
     },
 }
 
+/// A parent issue's versioned spec, with its slices and decisions
+///
 /// The dispatch spec of a parent issue, versioned. /dispatch writes it,
 /// /issue and /ship read it
 #[derive(Subcommand, Debug)]
@@ -1106,7 +1144,7 @@ pub enum SpecCmd {
         #[arg(long)]
         title: Option<String>,
         /// Run the real write and roll it back; meta.dry_run is true
-        #[arg(long)]
+        #[arg(long, hide = true)]
         dry_run: bool,
         #[command(flatten)]
         actor: ActorArgs,
@@ -1128,6 +1166,7 @@ pub enum SpecCmd {
         key: Option<String>,
     },
     /// Every spec at its newest version, most recently changed first
+    #[command(hide = true)]
     List,
     /// Append a new version
     Update {
@@ -1143,7 +1182,7 @@ pub enum SpecCmd {
         #[arg(long)]
         expected_version: Option<i64>,
         /// Run the real write and roll it back; meta.dry_run is true
-        #[arg(long)]
+        #[arg(long, hide = true)]
         dry_run: bool,
         #[command(flatten)]
         actor: ActorArgs,
@@ -1154,7 +1193,7 @@ pub enum SpecCmd {
         /// The spec id or its parent key (any case)
         spec: String,
         /// Run the real write and roll it back; meta.dry_run is true
-        #[arg(long)]
+        #[arg(long, hide = true)]
         dry_run: bool,
         #[command(flatten)]
         actor: ActorArgs,
@@ -1181,16 +1220,17 @@ pub enum SpecCmd {
         #[arg(long = "where")]
         agreed_where: Option<String>,
         /// Run the real write and roll it back; meta.dry_run is true
-        #[arg(long)]
+        #[arg(long, hide = true)]
         dry_run: bool,
         #[command(flatten)]
         actor: ActorArgs,
     },
 }
 
-/// Check results a fresh session records for a lane: plan check, quality
-/// gate, merge verdict, smoke, kept tests and review rounds; and the checks
-/// the binary runs itself
+/// Run, record, waive and list a lane's checks
+///
+/// Check results a fresh session records for a lane: plan check, merge
+/// verdict and smoke; and the checks the binary runs itself
 #[derive(Subcommand, Debug)]
 pub enum CheckCmd {
     /// Record one check result on a work item. Refused from any session
@@ -1199,7 +1239,7 @@ pub enum CheckCmd {
     Record {
         #[arg(long)]
         work: i64,
-        #[arg(long, value_parser = PossibleValuesParser::new(SESSION_CHECKS))]
+        #[arg(long, value_parser = PossibleValuesParser::new(CHECKS.iter().map(|(c, _)| *c)))]
         check: String,
         /// The commit checked, 7 to 40 lowercase hex digits
         #[arg(long)]
@@ -1212,8 +1252,7 @@ pub enum CheckCmd {
         /// merge_verdict only, required there
         #[arg(long, value_parser = PossibleValuesParser::new(["yes", "no"]))]
         decision: Option<String>,
-        /// Findings raised; plan_check and quality_gate that ran only,
-        /// required there
+        /// Findings raised; a plan_check that ran only, required there
         #[arg(long)]
         findings: Option<u64>,
         /// smoke only: a text file the smoke wrote or showed, inside the
@@ -1273,7 +1312,8 @@ pub enum CheckCmd {
         actor: ActorArgs,
     },
     /// Overturn a lane's size reason: the lane may not write one again. The
-    /// owner's: refused without --said from any session that has held the lane
+    /// owner's: refused without --said or --asked from any session that has held the lane
+    #[command(hide = true)]
     Overturn {
         kind: OverturnKind,
         #[arg(long)]
@@ -1297,6 +1337,7 @@ pub enum CheckCmd {
     /// that are done, cancelled, merged or not in the ledger, as every `check run`
     /// and `verify` does first; a lane whose run is in progress is skipped.
     /// Writes nothing to the ledger
+    #[command(hide = true)]
     Prune,
 }
 
@@ -1390,8 +1431,10 @@ pub enum ReviewCmd {
     },
 }
 
+/// Record daisy's review of a lane
+///
 /// Daisy's review jobs, as recorded in the ledger. The worker stays in
-/// daisy; lanes keep `daisy-cli reviews local` and `reviews get --wait`
+/// daisy; lanes keep `daisy-cli reviews local` and `daisy-cli reviews get --wait`
 #[derive(Subcommand, Debug)]
 pub enum ReviewsCmd {
     /// Read a daisy review job with `daisy-cli reviews get` and record it on
@@ -1411,25 +1454,6 @@ pub enum ReviewsCmd {
         #[command(flatten)]
         actor: ActorArgs,
     },
-    /// A recorded review job in daisy's shape. Daisy's free text (summary,
-    /// impact, report path) is null; read it from daisy
-    Get {
-        job: i64,
-        /// Accepted for daisy's argv; a recorded job answers at once
-        #[arg(long)]
-        wait: bool,
-        /// Accepted for daisy's argv; unused
-        #[arg(long)]
-        timeout_secs: Option<u64>,
-    },
-}
-
-/// Recorded daisy jobs
-#[derive(Subcommand, Debug)]
-pub enum JobsCmd {
-    /// A recorded review job in daisy's job shape; what only daisy knows
-    /// (cost, tokens, job dir) is null
-    Get { id: i64 },
 }
 
 /// Token usage per provider message, read from a lane's transcripts
@@ -1452,28 +1476,10 @@ pub enum UsageCmd {
         #[command(flatten)]
         actor: ActorArgs,
     },
-    /// Record a run of another CLI on the work item from its JSON result
-    /// (agy -p --output-format json): its conversation_id and usage counts
-    /// only, never the response. The same conversation again writes nothing
-    Record {
-        #[arg(long)]
-        work: i64,
-        #[arg(long, value_parser = ["agy"])]
-        cli: String,
-        /// The model the run used (agy's result does not name it)
-        #[arg(long)]
-        model: String,
-        /// Path to the run's JSON result
-        #[arg(long)]
-        file: PathBuf,
-        #[command(flatten)]
-        actor: ActorArgs,
-    },
-    /// The work item's usage: totals per source (parent, subagent) and one
-    /// row per transcript. known is false when nothing was recorded
-    Get { id: i64 },
 }
 
+/// List, dispute, label, answer or waive a lane's findings
+///
 /// A lane's review findings: list them, the lane labels or disputes one,
 /// the owner waives one
 #[derive(Subcommand, Debug)]
@@ -1503,7 +1509,7 @@ pub enum FindingCmd {
     /// lane; it keeps the finding's status, and `pr open` lists the outcome
     Label(LabelArgs),
     /// Make a refuted or waived finding block again, as verified. Refused
-    /// without --said from any session that has held the lane: the owner's
+    /// without --said or --asked from any session that has held the lane: the owner's
     Overturn(FindingArgs),
 }
 
@@ -1512,13 +1518,13 @@ pub enum FindingCmd {
 pub struct FindingArgs {
     /// The event id of the check.finished that raised it (`work events`)
     pub event: i64,
-    /// The finding's key in that check (its id in `reviews get`)
+    /// The finding's key in that check (its id in `daisy-cli reviews get`)
     pub key: String,
     /// Why; kept on the event and redacted at write
     #[arg(long)]
     pub reason: String,
     /// Run the real write and roll it back; meta.dry_run is true
-    #[arg(long)]
+    #[arg(long, hide = true)]
     pub dry_run: bool,
     #[command(flatten)]
     pub actor: ActorArgs,
@@ -1561,6 +1567,8 @@ pub struct LabelArgs {
     pub commit: Option<String>,
 }
 
+/// The issues to work on next, from every repo, in one order
+///
 /// The issues to work on next, from every repo, in one order. An item leaves
 /// when a lane of its key is claimed. Only `queue run` starts lanes
 #[derive(Subcommand, Debug)]
@@ -1602,7 +1610,7 @@ pub enum QueueCmd {
         #[arg(long, conflicts_with = "direct")]
         approve: bool,
         /// Run the real write and roll it back; meta.dry_run is true
-        #[arg(long)]
+        #[arg(long, hide = true)]
         dry_run: bool,
         #[command(flatten)]
         actor: QueueActorArgs,
@@ -1628,6 +1636,7 @@ pub enum QueueCmd {
     /// sweep-merged` does, unless that ran by itself in the last 5 minutes,
     /// prompts each lane that went quiet (idle, nothing recorded for 30
     /// minutes) once, then does what `orchestrate` does for each repo at `watch` or `auto`
+    #[command(hide = true)]
     Run {
         #[command(flatten)]
         actor: ActorArgs,
@@ -1636,7 +1645,7 @@ pub enum QueueCmd {
     /// its orchestrator's pane is closed. `watch`: its orchestrator looks after
     /// the running lanes. `auto`: that, and the queued issues are planned and
     /// started within the limits. Each repo is off until this is run. Who may
-    /// merge stays with the repo's `[risk]`. The owner's: an agent's session needs --said
+    /// merge stays with the repo's `[risk]`. The owner's: an agent's session needs --said or --asked
     Level {
         #[arg(value_parser = PossibleValuesParser::new(Level::NAMES).map(|l| Level::named(&l).unwrap_or(Level::Off)))]
         level: Level,
@@ -1647,20 +1656,10 @@ pub enum QueueCmd {
         #[arg(long, value_name = "PRS", value_parser = clap::value_parser!(u32).range(1..))]
         ready: Option<u32>,
         /// Run the real write and roll it back; meta.dry_run is true
-        #[arg(long)]
+        #[arg(long, hide = true)]
         dry_run: bool,
         #[command(flatten)]
         actor: ActorArgs,
-    },
-    #[command(hide = true)]
-    On {
-        #[arg(value_parser = gone_on, num_args = 0.., allow_hyphen_values = true, default_value = "")]
-        gone: Infallible,
-    },
-    #[command(hide = true)]
-    Off {
-        #[arg(value_parser = gone_off, num_args = 0.., allow_hyphen_values = true, default_value = "")]
-        gone: Infallible,
     },
     /// Stop `queue run` from starting anything. Running lanes go on. With
     /// --orchestrator, stop only what that repo's orchestrator does by itself:
@@ -1668,11 +1667,11 @@ pub enum QueueCmd {
     /// --orchestrator`. Its lanes go on, and items it released still start
     Pause {
         /// Only this repo's orchestrator: owner/name or a path to its checkout.
-        /// The owner's: an agent's session needs --said
+        /// The owner's: an agent's session needs --said or --asked
         #[arg(long, value_name = "REPO")]
         orchestrator: Option<String>,
         /// Run the real write and roll it back; meta.dry_run is true
-        #[arg(long)]
+        #[arg(long, hide = true)]
         dry_run: bool,
         #[command(flatten)]
         actor: ActorArgs,
@@ -1680,21 +1679,21 @@ pub enum QueueCmd {
     /// Undo `queue pause`, or the pause of one repo's --orchestrator
     Resume {
         /// Only this repo's orchestrator: owner/name or a path to its checkout.
-        /// The owner's: an agent's session needs --said
+        /// The owner's: an agent's session needs --said or --asked
         #[arg(long, value_name = "REPO")]
         orchestrator: Option<String>,
         /// Run the real write and roll it back; meta.dry_run is true
-        #[arg(long)]
+        #[arg(long, hide = true)]
         dry_run: bool,
         #[command(flatten)]
         actor: ActorArgs,
     },
     /// Send an item straight to a lane, with no plan or with the plan and
-    /// questions as they are. The owner's: an agent's session needs --said
+    /// questions as they are. The owner's: an agent's session needs --said or --asked
     Direct {
         key: String,
         /// Run the real write and roll it back; meta.dry_run is true
-        #[arg(long)]
+        #[arg(long, hide = true)]
         dry_run: bool,
         #[command(flatten)]
         actor: ActorArgs,
@@ -1710,7 +1709,7 @@ pub enum QueueCmd {
         #[arg(long, group = "to")]
         last: bool,
         /// Run the real write and roll it back; meta.dry_run is true
-        #[arg(long)]
+        #[arg(long, hide = true)]
         dry_run: bool,
         #[command(flatten)]
         actor: ActorArgs,
@@ -1723,7 +1722,7 @@ pub enum QueueCmd {
         #[arg(long, value_name = "KEY")]
         after: Vec<String>,
         /// Run the real write and roll it back; meta.dry_run is true
-        #[arg(long)]
+        #[arg(long, hide = true)]
         dry_run: bool,
         #[command(flatten)]
         actor: ActorArgs,
@@ -1737,7 +1736,7 @@ pub enum QueueCmd {
         #[arg(long)]
         repo: Option<String>,
         /// Run the real write and roll it back; meta.dry_run is true
-        #[arg(long)]
+        #[arg(long, hide = true)]
         dry_run: bool,
         #[command(flatten)]
         actor: ActorArgs,
@@ -1751,7 +1750,7 @@ pub struct QueueActorArgs {
     #[arg(long)]
     actor_agent: Option<String>,
     /// Your session id, [A-Za-z0-9._:-]{1,120} (default: $DAISY_SESSION)
-    #[arg(long)]
+    #[arg(long, hide = true)]
     session: Option<String>,
 }
 
@@ -1765,6 +1764,8 @@ impl QueueActorArgs {
     }
 }
 
+/// The timer that calls `queue run` every 5 minutes
+///
 /// The timer that calls `queue run` every 5 minutes: a systemd user timer on
 /// Linux, a launchd agent on macOS. One it did not write is never changed.
 #[derive(Subcommand, Debug)]
@@ -1779,6 +1780,8 @@ pub enum TimerCmd {
     Remove,
 }
 
+/// Run a heavy job in one of the machine's shared slots
+///
 /// The machine's heavy-job slots, shared by every repo and ledger: in
 /// $CHAPERONE_SLOT_DIR, else chaperone/slots in the user data dir, at most
 /// the number in its `limit` file (default 2). Never reads the ledger
@@ -1875,6 +1878,10 @@ pub struct AskArgs {
     /// Where to read more: a URL or a file:line
     #[arg(long)]
     pub link: Option<String>,
+    /// The command of the owner's that their yes lets this session run, as it will run it, with
+    /// `--asked <event_id>` then added. They see what it does
+    #[arg(last = true, value_name = "COMMAND")]
+    pub command: Vec<String>,
     #[command(flatten)]
     pub actor: ActorArgs,
 }
@@ -1905,6 +1912,8 @@ pub enum EscapeCmd {
     },
 }
 
+/// Print a text a check or a session stored, by its sha256
+///
 /// The evidence store beside the ledger: text a check or a harness session
 /// stored, named by its sha256
 #[derive(Subcommand, Debug)]

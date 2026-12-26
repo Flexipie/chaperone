@@ -9,9 +9,7 @@ Options:
       --db <DB>            Path to the ledger (defaults to chaperone/ledger.db in the user data dir)
       --machine <MACHINE>  The machine whose queue it is, by its name in machines.toml (default: this one; `list` then shows every machine's)
       --repo <REPO>        owner/name or a path to its checkout (default: the whole machine)
-      --dry-run            Run the real write and roll it back; meta.dry_run is true
       --format <FORMAT>    Output format: json is one {ok, data, meta} object; jsonl is one item per line followed by a trailer that is the only line with an `ok` key [default: json] [possible values: json, jsonl]
-      --agent <AGENT>      Your agent name, [a-z0-9._-]{1,40} (default: $DAISY_AGENT)
-      --session <SESSION>  Your session id, [A-Za-z0-9._:-]{1,120} (default: $DAISY_SESSION)
       --said <WORDS>       The owner's words, as they typed them in this agent session's chat: the command then runs as the owner
+      --asked <QUESTION>   In place of --said, the id of the question this session asked with this command (`ask ... -- <command>`) and the owner answered with a yes
   -h, --help               Print help

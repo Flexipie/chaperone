@@ -34,11 +34,5 @@ Options:
           The repo the work happens in, as work create takes it, for a lane created with none; a lane's owner/name repo is set once
       --expected-updated-at <EXPECTED_UPDATED_AT>
           
-      --dry-run
-          Run the real write and roll it back; meta.dry_run is true
-      --agent <AGENT>
-          Your agent name, [a-z0-9._-]{1,40} (default: $DAISY_AGENT)
-      --session <SESSION>
-          Your session id, [A-Za-z0-9._:-]{1,120} (default: $DAISY_SESSION)
   -h, --help
           Print help

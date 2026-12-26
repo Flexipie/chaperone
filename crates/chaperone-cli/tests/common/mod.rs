@@ -18,6 +18,26 @@ pub fn restamp(db: &Path, id: i64, pipeline: &str) {
 }
 
 #[allow(dead_code)]
+pub fn let_go(db: &Path, who: &str, id: &str) {
+    let run = |args: &[&str]| -> serde_json::Value {
+        let out = Command::new(env!("CARGO_BIN_EXE_chaperone"))
+            .arg("--db")
+            .arg(db)
+            .args(args)
+            .args(["--agent", who, "--session", who])
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{args:?}: {out:?}");
+        serde_json::from_slice(&out.stdout).unwrap()
+    };
+    let at = run(&["work", "cancel", id])["data"]["updated_at"].take();
+    let at = at.as_str().unwrap();
+    let reopen = ["work", "update", id, "--status", "queued"];
+    let item = run(&[&reopen[..], &["--expected-updated-at", at]].concat());
+    assert_eq!(item["data"]["session"], serde_json::Value::Null);
+}
+
+#[allow(dead_code)]
 pub fn unstamp(db: &Path, id: i64) {
     let db = rusqlite::Connection::open(db).unwrap();
     db.execute("UPDATE lanes SET pipeline_id = NULL WHERE id = ?1", [id])
@@ -86,7 +106,7 @@ pub fn bare_path(bin: &Path) -> String {
     format!("{}:{fail}:/usr/bin:/bin", bin.display())
 }
 
-/// A lane runs these tests in one: it is what they clear.
+/// `.cargo/test-runner` unsets these before a test starts (#685).
 #[allow(dead_code)]
 pub const SESSION: [&str; 4] = [
     "DAISY_AGENT",

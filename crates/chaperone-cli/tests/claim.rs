@@ -1,5 +1,7 @@
 //! `work claim`. A test that brings no `gh` of its own gets the runner's, which fails.
 
+mod common;
+
 use std::process::Command;
 
 use serde_json::{Value, json};
@@ -94,7 +96,7 @@ fn the_first_claim_stores_the_issue_text() {
     for id in ["1", "4", "5"] {
         run(&claim(id));
     }
-    run(&["work", "release", "1"]);
+    common::let_go(&db, "lane", "1");
     run(&["work", "claim", "1"]);
     // Text handed in after the first claim is refused, not dropped.
     let out = call(&claim("1"));

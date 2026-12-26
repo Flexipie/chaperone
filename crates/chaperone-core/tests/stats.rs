@@ -6,7 +6,7 @@ mod common;
 use std::time::Duration;
 
 use chaperone_core::checks::{AttentionInput, CheckInput, FindingMove, MergedInput, SIZE_WAIVER};
-use chaperone_core::ledger::{EventKind, Ledger, Mutation, Payload, Refusal};
+use chaperone_core::ledger::{EventKind, Findings, Ledger, Mutation, Payload, Refusal};
 use chaperone_core::stats::{Cohort, RECENT_LANES};
 use chaperone_core::work::{ClaimInput, CreateInput, HandoffInput, UpdateInput};
 use common::{AT, actor, committed};
@@ -163,7 +163,20 @@ fn a_lane_folds_from_its_events() {
         json!({"lens": "verdict", "session_id": "v1"}),
     );
     check((&path, &ledger), id, "plan_check", None, Some(2));
-    check((&path, &ledger), id, "quality_gate", None, Some(0));
+    let gate = Mutation::Event {
+        kind: EventKind::CheckFinished,
+        lane_id: Some(id),
+        spec_id: None,
+        payload: Payload {
+            check: Some("quality_gate".into()),
+            head_sha: Some(HEAD[..7].into()),
+            outcome: Some("ran".into()),
+            findings: Some(Findings::Count(0)),
+            ..Payload::default()
+        },
+    };
+    let at = ledger.now().unwrap();
+    committed(ledger.apply(&actor("check"), None, &at, gate).unwrap());
     check((&path, &ledger), id, "merge_verdict", Some("yes"), None);
     let waived = ledger.limit_waive(
         &actor("owner"),

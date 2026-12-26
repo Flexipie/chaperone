@@ -216,7 +216,6 @@ fn run(cli: Cli, text: bool, asked: &Asked, meta: &mut Meta) -> Result<Outcome, 
             work,
             machine,
             head,
-            rating,
             despite_threads,
             by,
             actor,
@@ -235,7 +234,6 @@ fn run(cli: Cli, text: bool, asked: &Asked, meta: &mut Meta) -> Result<Outcome, 
                 &path,
                 work,
                 head,
-                rating,
                 despite_threads.as_deref(),
                 by.as_deref(),
                 &actor,
@@ -246,7 +244,7 @@ fn run(cli: Cli, text: bool, asked: &Asked, meta: &mut Meta) -> Result<Outcome, 
             machine,
             head,
         } => {
-            if asked.said.is_none() {
+            if !asked.yes() {
                 merge::approves(work)?;
                 merge::typed(work)?;
             }
@@ -269,7 +267,6 @@ fn run(cli: Cli, text: bool, asked: &Asked, meta: &mut Meta) -> Result<Outcome, 
             let (ledger, actor) = (open(&path)?, actor.resolve());
             review_pr::run(&ledger, &path, &pr, json, &actor)
         }
-        Cmd::Jobs(cmd) => checks::jobs(&open(&path)?, cmd),
         Cmd::Usage(cmd) => checks::usage(&open(&path)?, cmd),
         Cmd::Attention(cmd) => checks::attention(&open(&path)?, cmd),
         Cmd::Ask(args) => inbox::ask(&open(&path)?, &path, args),
@@ -287,7 +284,9 @@ fn run(cli: Cli, text: bool, asked: &Asked, meta: &mut Meta) -> Result<Outcome, 
             let machines = Machines::load(&path)?;
             let ledger = open(&path)?;
             let (by, why) = (said::by(by.as_deref()), why.as_deref());
-            inbox::answer(&ledger, &machines, id, &text, by, why, &actor)
+            let from = merge::typed_from("terminal");
+            let from = from.as_deref();
+            inbox::answer(&ledger, &machines, id, &text, by, why, from, &actor)
         }
         Cmd::RereadMachines { view, args } => {
             Machines::load(&path)?.reread(&view, &args);
@@ -305,7 +304,6 @@ fn run(cli: Cli, text: bool, asked: &Asked, meta: &mut Meta) -> Result<Outcome, 
         Cmd::Orchestrate {
             repo,
             max_context,
-            off: _,
             actor,
         } => orchestrate::run(&open(&path)?, &path, repo, max_context, &actor),
         Cmd::Decide {

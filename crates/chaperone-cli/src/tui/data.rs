@@ -20,6 +20,7 @@ use serde_json::{Value, json};
 
 use crate::cli::ActorArgs;
 use crate::machines::{INBOX, LANES, Machines, QUEUE, View};
+use crate::merge::typed_from;
 use crate::output::{CliError, ErrorBody, Outcome};
 use crate::queue::{Others, issue_text};
 use crate::{checks, inbox, issues, lanes, merge, orchestrate, plans, work};
@@ -387,9 +388,10 @@ impl Job {
             Job::Answer { machine, id, text } => {
                 let ledger = open("answer")?;
                 let machines = Machines::load(db).map_err(said)?;
-                let out =
-                    inbox::answer(&ledger, &machines, (machine, id), &text, None, None, owner)
-                        .map_err(said)?;
+                let (id, from) = ((machine, id), typed_from("ui"));
+                let from = from.as_deref();
+                let out = inbox::answer(&ledger, &machines, id, &text, None, None, from, owner)
+                    .map_err(said)?;
                 Ok(match one(out)["tell_error"].as_str() {
                     None => "Answered, and the lane was told".into(),
                     Some(why) => format!("Answered, not yet read: {why}"),
@@ -423,8 +425,7 @@ impl Job {
                     }
                     None => {
                         let by = by.as_deref();
-                        let out =
-                            merge::merge(&ledger, db, work, Some(head), None, None, by, &actor);
+                        let out = merge::merge(&ledger, db, work, Some(head), None, by, &actor);
                         (one(out.map_err(said)?), String::new())
                     }
                 };

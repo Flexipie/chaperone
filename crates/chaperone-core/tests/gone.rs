@@ -5,7 +5,7 @@ mod common;
 mod gated;
 
 use chaperone_core::checks::{CheckInput, FindingMove, RunInput};
-use chaperone_core::ledger::{Findings, Refusal};
+use chaperone_core::ledger::{Applied, EventKind, Findings, Mutation, Refusal};
 use chaperone_core::pipeline::{self, Fact};
 use chaperone_core::review;
 use chaperone_core::work::{ClaimInput, UpdateInput};
@@ -51,6 +51,25 @@ fn claim(lane: &Gated, pipeline: Option<&str>) -> Result<(), Refusal> {
     };
     let claimed = lane.ledger.work_claim(&lane.lane, 1, &input, None, false);
     claimed.unwrap().map(|_| ())
+}
+
+/// The lane given up, as a binary from before #635 wrote it.
+fn release(lane: &Gated) {
+    let at = lane.ledger.now().unwrap();
+    let item = lane.ledger.work_get(1, &at).unwrap().unwrap();
+    let changed = json!({
+        "agent": {"from": item.agent, "to": null},
+        "session": {"from": item.session, "to": null},
+        "status": {"from": item.status, "to": "queued"},
+    });
+    let released = Mutation::Event {
+        kind: EventKind::LaneReleased,
+        lane_id: Some(1),
+        spec_id: None,
+        payload: serde_json::from_value(json!({ "changed": changed })).unwrap(),
+    };
+    let done = lane.ledger.apply(&lane.lane, None, &at, released).unwrap();
+    assert!(matches!(done, Applied::Committed(_)), "{done:?}");
 }
 
 fn unknown(r: Result<impl std::fmt::Debug, Refusal>, id: &str) {
@@ -111,10 +130,7 @@ fn a_gone_pipeline_takes_no_claim_and_no_gated_move() {
     let lane = gone("v21");
     unknown(lane.ready(HEAD), "v21");
     unknown(lane.handoff(HEAD, "done"), "v21");
-    lane.ledger
-        .work_release(&lane.lane, 1, None, false)
-        .unwrap()
-        .unwrap();
+    release(&lane);
     unknown(claim(&lane, None), "v21");
     unknown(claim(&lane, Some("lean6")), "v21");
 }
@@ -156,10 +172,7 @@ fn a_reopened_lane_of_a_gone_pipeline_is_stamped_again() {
         assert_eq!(stamp(&lane), ("lean6".into(), hash));
         // The reopen is spent: gone again, the lane is refused.
         stamp_as(&lane, id);
-        lane.ledger
-            .work_release(&lane.lane, 1, None, false)
-            .unwrap()
-            .unwrap();
+        release(&lane);
         unknown(claim(&lane, None), id);
     }
 }

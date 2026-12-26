@@ -1,12 +1,24 @@
+Run every check on a lane's commit, up to the first that stops it
+
 First `tidy`: the comments the change adds that should go or shrink and the doc lines it made false, until each is fixed or kept with a reason (once more after the review, on what is new). Then `check run` diff, smoke (where the base profile declares `[smoke]` and no smoke is carried to the commit), review, tests and verdict on the lane's commit in that order, under one hold of the lane's run lock (a second run is a conflict, exit 4), stopping at the first step refused or not passed; the verdict runs only after a complete review that leaves no finding blocking, and a review stop lists them (also the comment and doc findings with no outcome). Then `cases`: a plan case no smoke showed sends the lane back once, and what the verdict says a user would meet goes to the owner. Prints each step and where and why it stopped. The plan is not a step
 
 Usage: chaperone verify [OPTIONS] --work <WORK>
 
 Options:
-      --db <DB>            Path to the ledger (defaults to chaperone/ledger.db in the user data dir)
-      --work <WORK>        
-      --format <FORMAT>    Output format: json is one {ok, data, meta} object; jsonl is one item per line followed by a trailer that is the only line with an `ok` key [default: json] [possible values: json, jsonl]
-      --smoke <SMOKE>      The lane's smoke script, recorded first as `check record --check smoke --outcome ran --run <script>` on the lane's commit; one that claims nothing (exits other than 0) stops verify there
-      --agent <AGENT>      Your agent name, [a-z0-9._-]{1,40} (default: $DAISY_AGENT)
-      --session <SESSION>  Your session id, [A-Za-z0-9._:-]{1,120} (default: $DAISY_SESSION)
-  -h, --help               Print help
+      --db <DB>
+          Path to the ledger (defaults to chaperone/ledger.db in the user data dir)
+
+      --work <WORK>
+          
+
+      --format <FORMAT>
+          Output format: json is one {ok, data, meta} object; jsonl is one item per line followed by a trailer that is the only line with an `ok` key
+          
+          [default: json]
+          [possible values: json, jsonl]
+
+      --smoke <SMOKE>
+          The lane's smoke script, recorded first as `check record --check smoke --outcome ran --run <script>` on the lane's commit; one that claims nothing (exits other than 0) stops verify there
+
+  -h, --help
+          Print help (see a summary with '-h')

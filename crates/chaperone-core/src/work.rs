@@ -679,33 +679,6 @@ impl Ledger {
         self.work_update(actor, id, &input, expected_updated_at, at, dry_run)
     }
 
-    /// Gives the item up: the holder, or anyone once the lease has expired.
-    /// Clears the holder; `claimed` moves back to `queued`, every other
-    /// status is kept (a released `review` item is still in review).
-    pub fn work_release(
-        &self,
-        actor: &Actor,
-        id: i64,
-        at: Option<&str>,
-        dry_run: bool,
-    ) -> Checked<WorkItem> {
-        self.write_lane(actor, id, at, dry_run, |_, item| {
-            if item.session.is_none() {
-                return Ok(Err(Refusal::InvalidInput(format!(
-                    "work item {id} is not claimed"
-                ))));
-            }
-            // The write's lease guard refuses another pair's live lease.
-            let mut p = Payload::default();
-            put(&mut p.changed, "agent", &item.agent, Value::Null);
-            put(&mut p.changed, "session", &item.session, Value::Null);
-            if item.status == "claimed" {
-                put(&mut p.changed, "status", &item.status, "queued");
-            }
-            Ok(Ok(lane_event(EventKind::LaneReleased, id, p)))
-        })
-    }
-
     /// Records a handoff, as daisy's `record_handoff`: validated, owner
     /// checked, its `status` moved (a terminal one clears the holder), and its first blocker, `next_action`, PR and commit
     /// applied to the item. One `lane.handed_off`, or for a ready or done
@@ -1431,8 +1404,8 @@ fn put(
     );
 }
 
-/// Daisy's status moves. `claim` and `release` move `queued` and `claimed`
-/// themselves; nothing moves to `claimed` here.
+/// Daisy's status moves. `claim` moves `queued` to `claimed`
+/// itself; nothing moves to `claimed` here.
 pub(crate) fn transition_ok(from: &str, to: &str) -> bool {
     matches!(
         (from, to),
@@ -1715,8 +1688,7 @@ mod tests {
     }
 
     /// Daisy's lease rules: claim, renew, refuse a live lease, take over an
-    /// expired one or with --takeover, heartbeat only by the holder, and
-    /// release back to queued.
+    /// expired one or with --takeover, and heartbeat only by the holder.
     #[test]
     fn lease_rules() {
         let (_dir, ledger) = ledger();
@@ -1751,14 +1723,6 @@ mod tests {
         claim(&b, T1, false).unwrap();
         let item = claim(&a, T1, true).unwrap();
         assert_eq!(item.agent.as_deref(), Some("a"));
-        let item = ledger
-            .work_release(&a, id, Some(T1), false)
-            .unwrap()
-            .unwrap();
-        assert_eq!(
-            (item.status.as_str(), item.session, item.claimed_at),
-            ("queued", None, None)
-        );
         assert_eq!(
             kinds(&ledger),
             [
@@ -1766,8 +1730,7 @@ mod tests {
                 "lane.claimed",
                 "lane.renewed",
                 "lane.taken_over",
-                "lane.taken_over",
-                "lane.released"
+                "lane.taken_over"
             ]
         );
     }
@@ -2083,8 +2046,8 @@ mod tests {
     }
 
     /// The first claim stamps the newest pipeline and the route the lane's
-    /// kind and flow pick, over any stamp the caller passed. A release and
-    /// re-claim keeps it, no other kind may carry one, and a lane stamped
+    /// kind and flow pick, over any stamp the caller passed. A claim after
+    /// an older binary's `lane.released` keeps it, no other kind may carry one, and a lane stamped
     /// with a pipeline this binary cannot load refuses claim, renewal and
     /// takeover and writes nothing.
     #[test]
@@ -2109,6 +2072,16 @@ mod tests {
                 ..ClaimInput::default()
             };
             ledger.work_claim(who, 1, &input, Some(T0), false).unwrap()
+        };
+        // As a binary from before #635 wrote it.
+        let release = |who: &Actor| {
+            let mut p = Payload::default();
+            put(&mut p.changed, "agent", &who.agent, Value::Null);
+            put(&mut p.changed, "session", &who.session, Value::Null);
+            put(&mut p.changed, "status", "claimed", "queued");
+            let event = lane_event(EventKind::LaneReleased, 1, p);
+            let done = ledger.apply(who, None, T0, event).unwrap();
+            assert!(matches!(done, Applied::Committed(_)), "{done:?}");
         };
         let stamp = |id: i64| -> (String, String, String) {
             ledger
@@ -2143,10 +2116,7 @@ mod tests {
                 Some("investigation".into())
             )
         );
-        ledger
-            .work_release(&a, 1, Some(T0), false)
-            .unwrap()
-            .unwrap();
+        release(&a);
         claim(&a, false).unwrap();
         assert_eq!((stamp(1), stamped(1)), (want("investigation"), 1));
 
@@ -2208,10 +2178,7 @@ mod tests {
         });
         assert_eq!(claim(&a, false).map(|_| ()), unknown, "renew");
         assert_eq!(claim(&b, true).map(|_| ()), unknown, "takeover");
-        ledger
-            .work_release(&a, 1, Some(T0), false)
-            .unwrap()
-            .unwrap();
+        release(&a);
         assert_eq!(claim(&b, false).map(|_| ()), unknown, "claim");
         assert_eq!(events(), before + 1);
     }

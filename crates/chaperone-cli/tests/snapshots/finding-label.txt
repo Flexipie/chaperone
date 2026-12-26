@@ -4,15 +4,12 @@ Usage: chaperone finding label [OPTIONS] --reason <REASON> --outcome <OUTCOME> <
 
 Arguments:
   <EVENT>  The event id of the check.finished that raised it (`work events`)
-  <KEY>    The finding's key in that check (its id in `reviews get`)
+  <KEY>    The finding's key in that check (its id in `daisy-cli reviews get`)
 
 Options:
       --db <DB>            Path to the ledger (defaults to chaperone/ledger.db in the user data dir)
       --reason <REASON>    Why; kept on the event and redacted at write
-      --dry-run            Run the real write and roll it back; meta.dry_run is true
       --format <FORMAT>    Output format: json is one {ok, data, meta} object; jsonl is one item per line followed by a trailer that is the only line with an `ok` key [default: json] [possible values: json, jsonl]
-      --agent <AGENT>      Your agent name, [a-z0-9._-]{1,40} (default: $DAISY_AGENT)
-      --session <SESSION>  Your session id, [A-Za-z0-9._:-]{1,120} (default: $DAISY_SESSION)
       --outcome <OUTCOME>  wrong: it does not hold; intentional: real, left as it is on purpose; did_not_matter: real, not worth a change; fixed: fixed in the lane, in --commit on a harness review's [possible values: wrong, intentional, did_not_matter, fixed]
       --commit <COMMIT>    The commit that fixed it, on the lane's branch (an ancestor of its head), 7 to 40 lowercase hex digits; only with fixed
   -h, --help               Print help

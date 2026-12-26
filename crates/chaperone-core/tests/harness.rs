@@ -9,7 +9,7 @@ use chaperone_core::checks::{Attached, CheckInput, RECHECK_WAIVER, ROUNDS_WAIVER
 use chaperone_core::ledger::{Actor, Applied, EventKind, Mutation};
 use chaperone_core::pipeline::{self, Fact};
 use chaperone_core::review;
-use chaperone_core::work::ClaimInput;
+use chaperone_core::work::{ClaimInput, UpdateInput};
 use gated::*;
 use serde_json::json;
 
@@ -42,7 +42,18 @@ fn a_first_claim_stamps_the_embedded_pipeline_only() {
         ledger.work_claim(&me, 6, &again, None, false).unwrap(),
         "held",
     );
-    ledger.work_release(&me, 6, None, false).unwrap().unwrap();
+    ledger
+        .work_cancel(&me, 6, None, None, None, false)
+        .unwrap()
+        .unwrap();
+    let reopen = UpdateInput {
+        status: Some("queued".into()),
+        ..UpdateInput::default()
+    };
+    ledger
+        .work_update(&me, 6, &reopen, None, None, false)
+        .unwrap()
+        .unwrap();
     refused(
         ledger.work_claim(&me, 6, &again, None, false).unwrap(),
         "is stamped lean6",
@@ -77,7 +88,6 @@ fn harness_checks_are_the_harness_s_on_a_stamped_lane() {
     // A smoke claim that ran carries the run of its command.
     refused(record(1, "smoke", "ran", None), "runs its command");
     record(1, "smoke", "skipped", Some("nothing_runs")).unwrap();
-    record(1, "quality_gate", "skipped", Some("no_code")).unwrap();
     let waived = json!({"check": "plan_check", "outcome": "skipped", "head_sha": HEAD,
         "reason": "waived"});
     let waived = Mutation::Event {

@@ -1,9 +1,8 @@
 //! Check events: `check record` (a fresh session's checks), `check run`
-//! (the harness's, measured by the binary), `reviews record` (a daisy
-//! review job's result, as `daisy-cli reviews get` read it), and `reviews
-//! get` / `jobs get` answering for recorded jobs in daisy's shapes
-//! (events.md, checks). Also the moves of a review's findings and the
-//! read of those that still block.
+//! (the harness's, measured by the binary) and `reviews record` (a daisy
+//! review job's result, as `daisy-cli reviews get` read it) (events.md,
+//! checks). Also the moves of a review's findings and the read of those
+//! that still block.
 
 use std::time::Instant;
 
@@ -29,11 +28,8 @@ pub(crate) const BODY_CHARS: usize = 600;
 /// Each session check and the reasons it may be skipped for.
 pub const CHECKS: &[(&str, &[&str])] = &[
     ("plan_check", &["measure", "investigation", "docs", "tests"]),
-    ("quality_gate", &["no_code", "tests"]),
     ("merge_verdict", &[]),
     ("smoke", &["nothing_runs", "attempt_failed", SMALL_CHANGE]),
-    ("kept_tests", &["none"]),
-    ("review_round", &[]),
 ];
 
 pub const SMALL_CHANGE: &str = "small_change";
@@ -163,6 +159,8 @@ pub struct AttentionInput {
     pub note: Option<String>,
     /// `ask`'s, on `asked` only.
     pub ask: Option<AskInput>,
+    /// What a yes to the question lets the lane run (#632).
+    pub act: Option<String>,
     /// The whole prompt, on `prompted` from `hook prompt` only: no command
     /// sets it, so a `prompted` with one is a prompt the hook saw.
     pub body: Option<String>,
@@ -429,9 +427,11 @@ impl Ledger {
         {
             return invalid("--decision yes|no goes with merge_verdict, and only there".into());
         }
-        let counted = matches!(input.check.as_str(), "plan_check" | "quality_gate");
+        let counted = input.check == "plan_check";
         if input.findings.is_some() != (counted && !skipped) {
-            return invalid("--findings <n> is required for a plan_check or quality_gate that ran, and only there".into());
+            return invalid(
+                "--findings <n> is required for a plan_check that ran, and only there".into(),
+            );
         }
         if input.run.is_some() && (input.check != "smoke" || skipped) {
             return invalid("--run goes with a smoke that ran, and only there".into());
@@ -1228,6 +1228,7 @@ impl Ledger {
             ("options", ask.map(|a| json!(a.options))),
             ("blocks", ask.map(|a| json!(a.blocks))),
             ("link", ask.and_then(|a| a.link.as_ref()).map(|l| json!(l))),
+            ("act", input.act.as_ref().map(|a| json!(a))),
         ];
         for (k, v) in fields {
             if let Some(v) = v {
@@ -1251,7 +1252,8 @@ impl Ledger {
                     _ => crate::engine::newest_fact_event(self.conn(), work)?,
                 };
                 let after = match input.reason.as_deref() {
-                    Some("question.one_way") => after.max(self.answered_before_a_lane(work)?),
+                    _ if input.act.is_some() => after.max(self.newest_answer(work, true)?),
+                    Some("question.one_way") => after.max(self.newest_answer(work, false)?),
                     _ => after,
                 };
                 let canonical =
@@ -1324,7 +1326,7 @@ impl Ledger {
     /// Records daisy job `job` on lane `work` from `view`, the `data` of
     /// `daisy-cli reviews get <job>`: `check.requested` while the job is
     /// not done, else one `check.finished` (`ran` for reviewed or posted,
-    /// `skipped` for failed or cancelled). Returns `reviews get`'s answer.
+    /// `skipped` for failed or cancelled). Returns the job in daisy's `ReviewView` shape.
     pub fn review_record(
         &self,
         actor: &Actor,
@@ -1565,70 +1567,6 @@ impl Ledger {
             )
             .optional()?;
         Ok((ran, skipped))
-    }
-
-    /// Daisy's `ReviewView` for a recorded job. Free text is null.
-    pub fn review_get(&self, job: i64) -> Checked<Value> {
-        Ok(review_view(self.conn(), job)?.ok_or(Refusal::NotFound {
-            entity: JOB,
-            id: job,
-        }))
-    }
-
-    /// Daisy's `Job` for a recorded review job. What daisy alone knows
-    /// (cost, tokens, its job dir) is null.
-    pub fn job_get(&self, job: i64) -> Checked<Value> {
-        let Some(view) = review_view(self.conn(), job)? else {
-            return Ok(Err(Refusal::NotFound {
-                entity: JOB,
-                id: job,
-            }));
-        };
-        let (work, started, finished): (i64, String, Option<String>) = self.conn().query_row(
-            &format!(
-                "SELECT lane_id, min(at), max(iif(kind = 'check.finished', at, NULL))
-                 FROM events WHERE {JOB_EVENTS}"
-            ),
-            [job],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-        )?;
-        let issue_key = match (&view["pr_ref"], &view["branch"]) {
-            (Value::String(pr), _) => json!(pr),
-            (_, Value::String(branch)) => json!(format!("local:{branch}")),
-            _ => Value::Null,
-        };
-        let mut out = Map::new();
-        let only_daisy = "base_sha blocking_questions_json cache_read_tokens cache_write_tokens \
-            cost_usd gates_pass job_dir linear_failures_json mode model_phases not_before \
-            not_ready_because open_blockers phase_started_at plan_kind progress_json queue_pos \
-            ready repo_id request_json round scope_pass stranded tokens_in tokens_out turns";
-        for k in only_daisy.split_whitespace() {
-            out.insert(k.into(), Value::Null);
-        }
-        for (k, from) in [
-            ("branch", "branch"),
-            ("error", "error"),
-            ("head_sha", "head_sha"),
-            ("phase", "phase"),
-            ("pr_ref", "pr_ref"),
-            ("repo_slug", "repo"),
-            ("review_score", "score"),
-            ("review_verdict", "verdict"),
-            ("source", "source"),
-            ("status", "status"),
-            ("worktree_path", "worktree_path"),
-        ] {
-            out.insert(k.into(), view[from].clone());
-        }
-        out.extend([
-            ("id".into(), json!(job)),
-            ("issue_key".into(), issue_key),
-            ("kind".into(), json!("review")),
-            ("started_at".into(), json!(started)),
-            ("finished_at".into(), json!(finished)),
-            ("work_id".into(), json!(work)),
-        ]);
-        Ok(Ok(out.into()))
     }
 
     /// One `finding.updated` on the finding's own lane. The write checks
@@ -1957,7 +1895,7 @@ pub(crate) fn check_event(kind: EventKind, lane: i64, payload: Payload) -> Mutat
     }
 }
 
-/// `reviews get` from the job's finish, or its request while it has none.
+/// Daisy's `ReviewView` from the job's finish, or its request while it has none.
 /// Findings come from the payload, each one's outcome from its row.
 fn review_view(conn: &Connection, job: i64) -> Result<Option<Value>, LedgerError> {
     let row: Option<(i64, String, String)> = conn

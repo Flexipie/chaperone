@@ -1,4 +1,4 @@
-One item with its lease state
+One item with its lease state and, as `slice`, its slice of the spec (null without one)
 
 Usage: chaperone work get [OPTIONS] <ID>
 

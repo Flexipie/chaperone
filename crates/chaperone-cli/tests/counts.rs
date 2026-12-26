@@ -1,4 +1,4 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::time::Duration;
 
@@ -216,4 +216,64 @@ fn a_usage_error_before_db_is_counted_beside_that_ledger() {
     }
     let row = row("work get", "usage", "UnknownArgument", 2);
     assert_eq!(s.rows_without_hour("failed"), [row]);
+}
+
+#[test]
+fn a_test_without_db_leaves_the_users_ledger_alone() {
+    let own_home = PathBuf::from(std::env::var_os("HOME").unwrap());
+    let started_from = std::env::current_exe().unwrap();
+    let folder = |path: &Path| path.parent().unwrap().canonicalize().unwrap();
+    assert_eq!(folder(&own_home), folder(&started_from));
+
+    let dir = tempfile::tempdir().unwrap();
+    let data = match cfg!(target_os = "macos") {
+        true => "Library/Application Support",
+        false => ".local/share",
+    };
+    let user = dir.path().join("user");
+    let [users, xdg, tests] = [
+        user.join(data),
+        dir.path().join("xdg"),
+        dir.path().join("deps/test-home").join(data),
+    ]
+    .map(|data| data.join("chaperone"));
+    for folder in [&users, &xdg, &tests] {
+        std::fs::create_dir_all(folder).unwrap();
+        Ledger::open_and_migrate(&folder.join("ledger.db")).unwrap();
+    }
+    let bin = dir.path().join("deps/chaperone");
+    std::os::unix::fs::symlink(env!("CARGO_BIN_EXE_chaperone"), &bin).unwrap();
+
+    let runner = concat!(env!("CARGO_MANIFEST_DIR"), "/../../.cargo/test-runner");
+    let mut cmd = Command::new(runner);
+    cmd.arg(bin).args(["work", "get", "--colour"]);
+    cmd.env("HOME", &user)
+        .env("XDG_DATA_HOME", dir.path().join("xdg"));
+    failed(cmd.output().unwrap(), 2);
+    let counted = [&users, &xdg, &tests].map(|folder| folder.join("ledger.db.counts").exists());
+    assert_eq!(counted, [false, false, true]);
+}
+
+#[test]
+fn a_test_runs_in_no_ones_session() {
+    let session = [
+        "CHAPERONE_WORK",
+        "CHAPERONE_ORCHESTRATOR",
+        "DAISY_AGENT",
+        "DAISY_SESSION",
+        "CLAUDE_CODE_SESSION_ID",
+    ];
+    let dir = tempfile::tempdir().unwrap();
+    let runner = concat!(env!("CARGO_MANIFEST_DIR"), "/../../.cargo/test-runner");
+    for (folder, kept) in [("debug/deps", 0), ("debug", session.len())] {
+        let bin = dir.path().join(folder).join("env");
+        std::fs::create_dir_all(bin.parent().unwrap()).unwrap();
+        std::os::unix::fs::symlink("/usr/bin/env", &bin).unwrap();
+        let mut cmd = Command::new(runner);
+        let out = cmd.arg(bin).envs(session.map(|name| (name, "1"))).output();
+        let out = String::from_utf8(out.unwrap().stdout).unwrap();
+        assert!(out.contains("PATH="), "{out}");
+        let set = |name: &&str| out.lines().any(|line| line == format!("{name}=1"));
+        assert_eq!(session.iter().filter(|name| set(name)).count(), kept);
+    }
 }
