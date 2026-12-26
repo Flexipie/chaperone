@@ -950,13 +950,16 @@ skills = ["merge"]               # by the folder's name; a claude.ai one is `ant
 bundled_skills = true            # the skills Claude Code ships with; false when unset
 ```
 
-A key the file has already is kept as it is, so a claim after the profile changed adds what it lacks and takes
-nothing back: to start over, delete the file and claim again. The skills and plugins switched off are those found
+A key the owner set or changed in the file is kept. What an earlier claim put there (kept in the worktree's git
+dir as `chaperone-lane-settings.json`) is written anew by each claim, so a lane gets a tool added to the profile
+at its next claim after the merge and `git fetch`, and in its next session. The skills and plugins switched off are those found
 at the claim in `~/.claude`, `$CLAUDE_CONFIG_DIR` and each `config_dir` of `plans.toml`. The path is added to the
 clone's `info/exclude`. A file that cannot be written never refuses the claim: `settings_warning` in its output
 says why, and the lane then loads all the user has. That is so when the path is not a linked worktree (the user's
 own sessions would read the file), git tracks the file, it is behind a symlink, or the profile or a settings file
-does not load. A session already open when the lane is claimed keeps what it started with.
+does not load. A spawner claims before it starts the agent, so a lane it started, from the queue or by hand, and one moved to
+another account have the file from their first call. Only a session that makes the first claim itself, as when the
+spawner's failed, keeps what it started with until it is started again.
 
 Claude Code sets what cannot be kept by name: a claude.ai connector, and a server that a plugin brings (the
 plugin's skills and hooks load). A server Claude Code itself adds, or one the user's own `allowedMcpServers`

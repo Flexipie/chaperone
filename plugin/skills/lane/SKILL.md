@@ -107,7 +107,8 @@ commit has the trailer `Test-change: <path> <why>` for its file; the PR body sho
 
 The session has only the tool servers and skills the base profile's `[claude]` names, Chaperone's and the
 repo's. One the task needs and the session lacks goes in the next handoff's `blockers`, with the profile
-line that adds it (`[claude] mcp_servers = ["<name>"]`, or `plugins`, `skills`, `bundled_skills`).
+line that adds it (`[claude] mcp_servers = ["<name>"]`, or `plugins`, `skills`, `bundled_skills`). When this
+session made the lane's first claim (step 1), it started with all the user's tools: the `summary` says so.
 
 The smallest complete change. A bug whose cause is not plain: invoke `chaperone:diagnose` with
 the symptom, the failing command and `--fix`. Commit with short plain messages; leave the tree

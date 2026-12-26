@@ -324,6 +324,35 @@ fn a_claim_keeps_what_the_settings_file_has() {
 }
 
 #[test]
+fn a_later_claim_follows_the_profile_and_keeps_the_owners_edits() {
+    let lane = Lane::new("");
+    lane.put(
+        "wt/.claude/settings.local.json",
+        r#"{"disableClaudeAiConnectors":true}"#,
+    );
+    lane.claim("wt");
+    let mut edited = lane.settings("wt").unwrap();
+    edited["skillOverrides"]["other"] = json!("name-only");
+    lane.put("wt/.claude/settings.local.json", &edited.to_string());
+    lane.put(
+        "main/.chaperone/profile.toml",
+        "[claude]\nmcp_servers = [\"mine\"]\nplugins = [\"a@m\", \"c@synced\"]\n\
+         skills = [\"mine\"]\nbundled_skills = true\n",
+    );
+    lane.commit("main");
+    lane.git("main", &["update-ref", "refs/remotes/origin/main", "main"]);
+    lane.claim("wt");
+    let want = json!({
+        "allowedMcpServers": [{"serverName": "repo-server"}, {"serverName": "mine"}],
+        "disableClaudeAiConnectors": true,
+        "disableBundledSkills": false,
+        "enabledPlugins": {"b@m": false},
+        "skillOverrides": {"other": "name-only", "second": "off", "anthropic-skills:docs": "off"},
+    });
+    assert_eq!(lane.settings("wt"), Some(want));
+}
+
+#[test]
 fn a_settings_file_that_is_not_the_lanes_is_left_alone() {
     let lane = Lane::new("");
     lane.warns("main", "not a linked worktree");

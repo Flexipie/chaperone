@@ -12,6 +12,8 @@ use crate::output::{CliError, ErrorBody};
 use crate::plans::claude_dirs;
 
 const FILE: &str = ".claude/settings.local.json";
+/// What the last claim put in [`FILE`], in the worktree's own git dir.
+const OURS: &str = "chaperone-lane-settings.json";
 const TIMEOUT: Duration = Duration::from_secs(5);
 /// The marketplace name Claude Code gives the claude.ai account's plugins.
 const SYNCED: &str = "@synced";
@@ -60,19 +62,16 @@ fn settle(db: &Path, wt: &Path) -> Result<(), String> {
     let keep = claude_tools(Path::new("git"), root, deadline).map_err(|e| said(e.into()))?;
     let dirs = claude_dirs(db).map_err(said)?;
     let mut settings = object(&file)?;
-    let before = settings.clone();
-    fill(&mut settings, lean(root, &keep, &dirs)?);
-    if settings == before {
-        return Ok(());
-    }
+    let ours = git_dir.join(OURS);
+    drop_keys(&mut settings, &object(&ours)?, |now, put| now == put);
+    let mut lean = lean(root, &keep, &dirs)?;
+    drop_keys(&mut lean, &settings, |_, _| true);
+    fill(&mut settings, lean.clone());
     let failed = |e: std::io::Error| e.to_string();
     std::fs::create_dir_all(root.join(".claude")).map_err(failed)?;
     ignore(exclude).map_err(failed)?;
-    let text = serde_json::to_vec_pretty(&settings).map_err(|e| e.to_string())?;
-    let new = file.with_extension(std::process::id().to_string());
-    std::fs::write(&new, text).map_err(failed)?;
-    std::fs::rename(new, &file).map_err(failed)?;
-    Ok(())
+    save(&file, &settings).map_err(failed)?;
+    save(&ours, &lean).map_err(failed)
 }
 
 fn lean(root: &Path, keep: &ClaudeTools, dirs: &[PathBuf]) -> Result<Map<String, Value>, String> {
@@ -130,16 +129,34 @@ fn lean(root: &Path, keep: &ClaudeTools, dirs: &[PathBuf]) -> Result<Map<String,
     Ok(lean)
 }
 
+fn save(file: &Path, settings: &Map<String, Value>) -> std::io::Result<()> {
+    let new = file.with_extension(std::process::id().to_string());
+    std::fs::write(&new, serde_json::to_vec_pretty(settings)?)?;
+    std::fs::rename(new, file)
+}
+
+/// Drops from `map`, one level into objects, each key `by` has too when `hit`
+/// says so of the two values.
+fn drop_keys(
+    map: &mut Map<String, Value>,
+    by: &Map<String, Value>,
+    hit: fn(&Value, &Value) -> bool,
+) {
+    map.retain(|key, value| match (value, by.get(key)) {
+        (Value::Object(value), Some(Value::Object(by))) => {
+            value.retain(|k, v| !by.get(k).is_some_and(|b| hit(v, b)));
+            true
+        }
+        (value, Some(by)) => !hit(value, by),
+        (_, None) => true,
+    });
+}
+
 fn fill(into: &mut Map<String, Value>, from: Map<String, Value>) {
     for (key, new) in from {
         match (into.get_mut(&key), new) {
-            (Some(Value::Object(old)), Value::Object(new)) => {
-                for (k, v) in new {
-                    old.entry(k).or_insert(v);
-                }
-            }
-            (Some(_), _) => {}
-            (None, new) => {
+            (Some(Value::Object(old)), Value::Object(new)) => old.extend(new),
+            (_, new) => {
                 into.insert(key, new);
             }
         }
