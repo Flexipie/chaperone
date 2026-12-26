@@ -113,8 +113,6 @@ fn a_reviewer_that_does_not_answer_is_named_and_waited_for_no_longer() {
     );
 }
 
-/// A review `mins` ago, on a lane of another repo, whose `extra` has agy's row and an answer of
-/// cursor-agent.
 fn reviewed(conn: &Connection, mins: i64, mut row: Value) {
     row["reviewer"] = json!("agy");
     let other = json!({"reviewer": "cursor-agent", "ran": true});

@@ -86,14 +86,13 @@ pub struct Reviewer {
     pub resting: Option<Resting>,
 }
 
-/// Why a reviewer is skipped now, and the time of its last miss.
 pub struct Resting {
     pub why: String,
     pub since: String,
 }
 
-/// Whether reviewer `name` is skipped: its last three runs on this ledger, in any repo, gave no
-/// answer and the newest is under a day old. A skipped row is no run.
+/// Its last three runs on this ledger, in any repo, gave no answer and the newest is under a day
+/// old. A skipped row is no run.
 pub fn resting(ledger: &Ledger, name: &str) -> Result<Option<Resting>, LedgerError> {
     let sql = "SELECT max(at), strftime('%Y-%m-%dT%H:%M:%fZ', max(at), '+1 day') AS until FROM (
                  SELECT at, row.value->>'$.ran' AS ran
@@ -114,8 +113,7 @@ pub fn resting(ledger: &Ledger, name: &str) -> Result<Option<Resting>, LedgerErr
     Ok(found.optional()?)
 }
 
-/// Each reviewer that did not answer in lane `work`'s newest review that had any, for the PR
-/// body: never in the tool's own words.
+/// For the PR body, never the tool's own words.
 pub fn unanswered(ledger: &Ledger, work: i64) -> Result<Vec<String>, LedgerError> {
     let sql = "SELECT row.value->>'$.reviewer', row.value->>'$.skipped'
                  FROM events, json_each(payload_json, '$.extra') AS row
