@@ -21,10 +21,6 @@ fn help_matches_snapshots() {
             include_str!("snapshots/work-update.txt"),
         ),
         (
-            &["work", "release"],
-            include_str!("snapshots/work-release.txt"),
-        ),
-        (
             &["work", "cancel"],
             include_str!("snapshots/work-cancel.txt"),
         ),
@@ -130,18 +126,12 @@ fn help_matches_snapshots() {
             &["reviews", "record"],
             include_str!("snapshots/reviews-record.txt"),
         ),
-        (
-            &["reviews", "get"],
-            include_str!("snapshots/reviews-get.txt"),
-        ),
         (&["review"], include_str!("snapshots/review.txt")),
         (
             &["review", "eval"],
             include_str!("snapshots/review-eval.txt"),
         ),
         (&["review", "pr"], include_str!("snapshots/review-pr.txt")),
-        (&["jobs"], include_str!("snapshots/jobs.txt")),
-        (&["jobs", "get"], include_str!("snapshots/jobs-get.txt")),
         (&["attention"], include_str!("snapshots/attention.txt")),
         (
             &["attention", "record"],
@@ -201,11 +191,6 @@ fn help_matches_snapshots() {
             &["usage", "report"],
             include_str!("snapshots/usage-report.txt"),
         ),
-        (
-            &["usage", "record"],
-            include_str!("snapshots/usage-record.txt"),
-        ),
-        (&["usage", "get"], include_str!("snapshots/usage-get.txt")),
         (&["stats"], include_str!("snapshots/stats.txt")),
         (&["lane"], include_str!("snapshots/lane.txt")),
         (&["lanes"], include_str!("snapshots/lanes.txt")),
@@ -257,6 +242,56 @@ fn help_matches_snapshots() {
     }
 }
 
+fn help(args: &str) -> String {
+    let out = Command::new(env!("CARGO_BIN_EXE_chaperone"))
+        .args(args.split_whitespace())
+        .arg("--help")
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{args}");
+    String::from_utf8(out.stdout).unwrap()
+}
+
+#[test]
+fn the_root_help_has_one_short_line_per_command() {
+    let root = help("");
+    assert!(root.len() < 4000, "{} characters", root.len());
+    let list = root.split("Commands:\n").nth(1).unwrap();
+    let list = list.split("\n\n").next().unwrap();
+    for line in list.lines() {
+        assert!(line.len() <= 80 && !line.ends_with('.'), "{line}");
+    }
+}
+
+#[test]
+fn what_only_the_harness_uses_is_hidden_and_still_parses() {
+    let lists = |group: &str, name: &str| {
+        let shown = help(group);
+        shown
+            .lines()
+            .any(|l| l.split_whitespace().next() == Some(name))
+    };
+    for (group, hidden) in [
+        ("", "summarize explain review escape usage pipeline hook"),
+        ("check", "overturn prune"),
+        ("work", "heartbeat ready sweep-merged events board"),
+        ("queue", "run"),
+        ("spec", "list"),
+        ("queue add", "--session --dry-run"),
+        ("work claim", "--agent --session --dry-run"),
+    ] {
+        for name in hidden.split(' ') {
+            assert!(!lists(group, name), "{group} {name}");
+            help(&match name.starts_with("--") {
+                true if name == "--dry-run" => format!("{group} {name}"),
+                true => format!("{group} {name} x"),
+                false => format!("{group} {name}"),
+            });
+        }
+    }
+    assert!(lists("work list", "--agent") && lists("queue add", "--agent"));
+}
+
 /// The UI opens only in a terminal: a pipe gets the usage error at once, and
 /// no terminal codes.
 #[test]
@@ -278,9 +313,30 @@ fn a_usage_error_names_what_is_valid() {
     for (args, names) in [
         ("verdict", "'verify'"),
         ("work heartbeat list", "`chaperone work list`"),
-        ("queue on --ready-cap 3", "`chaperone queue level auto"),
-        ("queue on --ready-cap 3", "`--ready <PRS>`"),
-        ("queue off", "`chaperone queue level off"),
+        ("queue on --ready-cap 3", "`chaperone queue` takes add,"),
+        ("queue off", "level, pause"),
+        ("jobs get 1", "`chaperone` takes work, queue,"),
+        ("reviews get 1", "`chaperone reviews` takes record"),
+        ("usage get 1", "`chaperone usage` takes report"),
+        ("usage record", "'report'"),
+        ("work release 1", "'release'"),
+        ("merge --work 1 --rating clean", "`chaperone merge` takes"),
+        (
+            "orchestrate --repo o/r --off",
+            "`chaperone orchestrate` takes",
+        ),
+        (
+            "check record --check quality_gate",
+            "plan_check, merge_verdict, smoke",
+        ),
+        (
+            "check record --check kept_tests",
+            "plan_check, merge_verdict, smoke",
+        ),
+        (
+            "check record --check review_round",
+            "plan_check, merge_verdict, smoke",
+        ),
         ("queue level auto o/r --ready-cap 3", "'--ready'"),
         ("finding show", "`chaperone finding` takes list, dispute"),
         ("inbox --repo o/r", "`chaperone inbox` takes --json, --live"),

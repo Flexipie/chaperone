@@ -134,7 +134,7 @@ fn merge_is_the_owners_and_defaults_to_the_handoff_head() {
         assert!(!log.exists());
     }
 
-    let args = ["merge", "--work", "1", "--rating", "clean"];
+    let args = ["merge", "--work", "1"];
     let in_queue = |enabled: bool, joined: bool| {
         let v = json!({"id": "PR_1", "isMergeQueueEnabled": enabled, "isInMergeQueue": joined});
         std::fs::write(&queue, v.to_string()).unwrap();
@@ -163,7 +163,7 @@ fn merge_is_the_owners_and_defaults_to_the_handoff_head() {
         "{sent:?}"
     );
     let queued = json!({"work_id": 1, "pr": "o/r#1", "merge_sha": null, "done_by": "queued",
-        "told": false, "tell_error": null, "rating": null, "warnings": []});
+        "told": false, "tell_error": null, "warnings": []});
     assert_eq!(out, queued);
     in_queue(true, true);
     let (ok, out) = run("owner", "owner", &args);
@@ -178,7 +178,7 @@ fn merge_is_the_owners_and_defaults_to_the_handoff_head() {
     assert!(ok, "{out}");
     let sha = "e".repeat(40);
     let mut done = json!({"work_id": 1, "pr": "o/r#1", "merge_sha": sha, "done_by": "lane",
-        "told": true, "tell_error": null, "rating": "clean", "warnings": []});
+        "told": true, "tell_error": null, "warnings": []});
     assert_eq!(out, done);
     let told = format!(
         "agent prompt lane Owner (chaperone merge): merged o/r#1 as {sha} (work merged \
@@ -190,7 +190,6 @@ fn merge_is_the_owners_and_defaults_to_the_handoff_head() {
     assert!(ok, "{out}");
     done["told"] = json!(false);
     done["tell_error"] = json!("herdr agent prompt: down");
-    done["rating"] = json!(null);
     assert_eq!(out, done);
     let log = std::fs::read_to_string(&log).unwrap();
     let merges: Vec<_> = log.lines().filter(|l| l.starts_with("pr merge")).collect();
@@ -570,7 +569,7 @@ fn sweep_merged_records_what_github_merged() {
             assert!(run(who, &args).0, "{args:?}");
         }
         if n == 1 {
-            assert!(run(who, &["work", "release", &id]).0);
+            common::let_go(&db, who, &id);
         }
     }
     let sha = "e".repeat(40);
@@ -676,7 +675,7 @@ fn sweep_merged_records_what_github_merged() {
     assert_eq!(events(2), events_2);
     assert_eq!(before, [events(3), events(4), events(5), events(6)]);
 
-    assert!(run("lane-2", &["work", "release", "2"]).0);
+    common::let_go(&db, "lane-2", "2");
     let (ok, last) = run("sweep", &["work", "sweep-merged"]);
     assert!(ok, "{last}");
     assert_eq!(ids(&last["recorded"]), [2]);
@@ -879,7 +878,7 @@ fn only_the_owner_records_a_pr_of_another_branch() {
         "lane-2",
         &["work", "handoff", "2", handoff.to_str().unwrap()],
     );
-    m.ok("lane-2", &["work", "release", "2"]);
+    common::let_go(&m.dir.path().join("ledger.db"), "lane-2", "2");
     m.github(2, "CLOSED", "b-2");
     m.github(9, "OPEN", "other");
     let (ok, why) = record("owner", "2", "o/r#9");
@@ -895,7 +894,7 @@ fn only_the_owner_records_a_pr_of_another_branch() {
     assert!(!ok && why.contains("lane-2"), "its lease is live: {why}");
     assert_eq!((rows(), m.merges()), before);
     m.set_pr("lane-2", "2", "o/r#2");
-    m.ok("lane-2", &["work", "release", "2"]);
+    common::let_go(&m.dir.path().join("ledger.db"), "lane-2", "2");
     m.github(2, "CLOSED", "b-2");
     let (ok, why) = record("lane-2", "2", "o/r#9");
     assert!(!ok && why == "o/r#9 is not the lane's PR o/r#2", "{why}");

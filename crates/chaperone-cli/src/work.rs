@@ -163,9 +163,6 @@ pub fn run(
             }
             one(item)
         }
-        WorkCmd::Release { id, dry_run, actor } => {
-            one(ledger.work_release(&actor.resolve(), id, None, dry(dry_run))??)
-        }
         WorkCmd::Cancel {
             id,
             reason,
@@ -324,7 +321,14 @@ pub fn run(
             }
         }
         WorkCmd::Get { id } => {
-            let mut item = value(ledger.work_get(id, &ledger.now()?)??)?;
+            let got = ledger.work_get(id, &ledger.now()?)??;
+            let spec = got.spec_id.map(|id| id.to_string());
+            let slice = match &got.source_key {
+                Some(key) => ledger.spec_slice(spec.as_deref(), key, None)?.ok(),
+                None => None,
+            };
+            let mut item = value(got)?;
+            item["slice"] = value(slice)?;
             let text = review::source_text(ledger, id)?;
             item["issue_text"] = match (&text["error"], &text["title"]) {
                 (Value::String(_), _) => json!("error"),

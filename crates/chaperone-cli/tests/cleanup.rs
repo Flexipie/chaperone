@@ -51,7 +51,7 @@ impl Merged {
         let pr = format!("o/r#{n}");
         let update = ["work", "update", &id, "--pr", &pr, "--expected-updated-at"];
         self.ok("lane", &[&update[..], &[at.as_str().unwrap()]].concat());
-        self.ok("lane", &["work", "release", &id]);
+        common::let_go(&self.at("ledger.db"), "lane", &id);
         let view = json!({"state": "MERGED", "headRefName": branch, "isCrossRepository": false,
             "headRefOid": self.git(wt, &["rev-parse", "HEAD"]),
             "mergeCommit": {"oid": "e".repeat(40)}, "mergedAt": "2026-12-08T10:00:00Z"});

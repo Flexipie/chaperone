@@ -1,13 +1,28 @@
+A repo's open issues, from its tracker
+
 A repo's open issues, from the tracker its profile's `[tracker]` names: GitHub, also without a profile, or Linear, as the daisy app on this machine last read it. Yours first, then by state, then the newest. `taken` says that one is in the queue or in a lane, on any machine. When they cannot be read it fails and says why; `queue add` takes a key that is not listed. Read-only
 
 Usage: chaperone issues [OPTIONS] --repo <REPO> [SEARCH]
 
 Arguments:
-  [SEARCH]  Only those with this in their number, title or labels; the one whose key or number it is comes first
+  [SEARCH]
+          Only those with this in their number, title or labels; the one whose key or number it is comes first
 
 Options:
-      --db <DB>          Path to the ledger (defaults to chaperone/ledger.db in the user data dir)
-      --repo <REPO>      owner/name or a path to its checkout
-      --format <FORMAT>  Output format: json is one {ok, data, meta} object; jsonl is one item per line followed by a trailer that is the only line with an `ok` key [default: json] [possible values: json, jsonl]
-      --limit <LIMIT>    [default: 50]
-  -h, --help             Print help
+      --db <DB>
+          Path to the ledger (defaults to chaperone/ledger.db in the user data dir)
+
+      --repo <REPO>
+          owner/name or a path to its checkout
+
+      --format <FORMAT>
+          Output format: json is one {ok, data, meta} object; jsonl is one item per line followed by a trailer that is the only line with an `ok` key
+          
+          [default: json]
+          [possible values: json, jsonl]
+
+      --limit <LIMIT>
+          [default: 50]
+
+  -h, --help
+          Print help (see a summary with '-h')

@@ -1,16 +1,35 @@
+Merge a lane's PR
+
 The owner's merge of the lane's PR: on a YES verdict on --head, the lane ready and GitHub's PR head still --head, `gh pr merge --squash --delete-branch --match-head-commit` (on a merge queue GitHub's `enqueuePullRequest`, which only joins it), then `pr.merged`, then the done handoff unless the lane's lease is live and its agent runs, when `herdr agent prompt` tells it to hand off done. Refused from any lane's session, any session or agent that has held the lane, on a person's unresolved thread and on an unread required review; `warnings` name other open PRs on the same files and the deploy order
 
 Usage: chaperone merge [OPTIONS] --work <WORK>
 
 Options:
-      --db <DB>                Path to the ledger (defaults to chaperone/ledger.db in the user data dir)
-      --work <WORK>            
-      --format <FORMAT>        Output format: json is one {ok, data, meta} object; jsonl is one item per line followed by a trailer that is the only line with an `ok` key [default: json] [possible values: json, jsonl]
-      --machine <MACHINE>      The machine whose lane it is, by its name in machines.toml (default: this one). Its own chaperone merges, by its own ledger
-      --head <HEAD>            The head you confirm (default: the lane's handoff head)
-      --rating <RATING>        Rate the lane once merged, as `work rate` does [possible values: clean, rework, bad]
-      --despite-threads <WHY>  Merge over people's unresolved review threads, with why, one line: kept in the ledger. The owner's only
-      --by <BY>                Who you act as (default: owner). --agent orchestrator is always the orchestrator, who may only merge a commit the owner approved above the base profile's `[risk] orchestrator` tier (low without one) [possible values: orchestrator, owner]
-      --agent <AGENT>          Your agent name, [a-z0-9._-]{1,40} (default: $DAISY_AGENT)
-      --session <SESSION>      Your session id, [A-Za-z0-9._:-]{1,120} (default: $DAISY_SESSION)
-  -h, --help                   Print help
+      --db <DB>
+          Path to the ledger (defaults to chaperone/ledger.db in the user data dir)
+
+      --work <WORK>
+          
+
+      --format <FORMAT>
+          Output format: json is one {ok, data, meta} object; jsonl is one item per line followed by a trailer that is the only line with an `ok` key
+          
+          [default: json]
+          [possible values: json, jsonl]
+
+      --machine <MACHINE>
+          The machine whose lane it is, by its name in machines.toml (default: this one). Its own chaperone merges, by its own ledger
+
+      --head <HEAD>
+          The head you confirm (default: the lane's handoff head)
+
+      --despite-threads <WHY>
+          Merge over people's unresolved review threads, with why, one line: kept in the ledger. The owner's only
+
+      --by <BY>
+          Who you act as (default: owner). --agent orchestrator is always the orchestrator, who may only merge a commit the owner approved above the base profile's `[risk] orchestrator` tier (low without one)
+          
+          [possible values: orchestrator, owner]
+
+  -h, --help
+          Print help (see a summary with '-h')

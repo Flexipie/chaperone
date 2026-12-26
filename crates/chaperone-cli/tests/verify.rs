@@ -3176,7 +3176,7 @@ fn a_review_runs_on_an_account_no_lane_is_building_on() {
                 if case == "work back" {
                     assert_eq!(lane.run("third", &["work", "create", "--title", "v"]).0, 0);
                     claim("third", "3", "work");
-                    assert_eq!(lane.run("third", &["work", "release", "3"]).0, 0);
+                    common::let_go(&lane.db, "third", "3");
                 }
             }
             _ => {}

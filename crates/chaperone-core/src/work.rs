@@ -636,33 +636,6 @@ impl Ledger {
         self.work_update(actor, id, &input, expected_updated_at, at, dry_run)
     }
 
-    /// Gives the item up: the holder, or anyone once the lease has expired.
-    /// Clears the holder; `claimed` moves back to `queued`, every other
-    /// status is kept (a released `review` item is still in review).
-    pub fn work_release(
-        &self,
-        actor: &Actor,
-        id: i64,
-        at: Option<&str>,
-        dry_run: bool,
-    ) -> Checked<WorkItem> {
-        self.write_lane(actor, id, at, dry_run, |_, item| {
-            if item.session.is_none() {
-                return Ok(Err(Refusal::InvalidInput(format!(
-                    "work item {id} is not claimed"
-                ))));
-            }
-            // The write's lease guard refuses another pair's live lease.
-            let mut p = Payload::default();
-            put(&mut p.changed, "agent", &item.agent, Value::Null);
-            put(&mut p.changed, "session", &item.session, Value::Null);
-            if item.status == "claimed" {
-                put(&mut p.changed, "status", &item.status, "queued");
-            }
-            Ok(Ok(lane_event(EventKind::LaneReleased, id, p)))
-        })
-    }
-
     /// Records a handoff, as daisy's `record_handoff`: validated, owner
     /// checked, its `status` moved (a terminal one clears the holder), and its first blocker, `next_action`, PR and commit
     /// applied to the item. One `lane.handed_off`, or for a ready or done
@@ -1707,14 +1680,6 @@ mod tests {
         claim(&b, T1, false).unwrap();
         let item = claim(&a, T1, true).unwrap();
         assert_eq!(item.agent.as_deref(), Some("a"));
-        let item = ledger
-            .work_release(&a, id, Some(T1), false)
-            .unwrap()
-            .unwrap();
-        assert_eq!(
-            (item.status.as_str(), item.session, item.claimed_at),
-            ("queued", None, None)
-        );
         assert_eq!(
             kinds(&ledger),
             [
@@ -1722,8 +1687,7 @@ mod tests {
                 "lane.claimed",
                 "lane.renewed",
                 "lane.taken_over",
-                "lane.taken_over",
-                "lane.released"
+                "lane.taken_over"
             ]
         );
     }
@@ -2066,6 +2030,16 @@ mod tests {
             };
             ledger.work_claim(who, 1, &input, Some(T0), false).unwrap()
         };
+        let let_go = |who: &Actor| {
+            let gone = ledger.work_cancel(who, 1, None, None, Some(T0), false);
+            gone.unwrap().unwrap();
+            let reopen = UpdateInput {
+                status: Some("queued".into()),
+                ..UpdateInput::default()
+            };
+            let back = ledger.work_update(who, 1, &reopen, None, Some(T0), false);
+            back.unwrap().unwrap();
+        };
         let stamp = |id: i64| -> (String, String, String) {
             ledger
                 .conn()
@@ -2099,10 +2073,7 @@ mod tests {
                 Some("investigation".into())
             )
         );
-        ledger
-            .work_release(&a, 1, Some(T0), false)
-            .unwrap()
-            .unwrap();
+        let_go(&a);
         claim(&a, false).unwrap();
         assert_eq!((stamp(1), stamped(1)), (want("investigation"), 1));
 
@@ -2164,12 +2135,9 @@ mod tests {
         });
         assert_eq!(claim(&a, false).map(|_| ()), unknown, "renew");
         assert_eq!(claim(&b, true).map(|_| ()), unknown, "takeover");
-        ledger
-            .work_release(&a, 1, Some(T0), false)
-            .unwrap()
-            .unwrap();
+        let_go(&a);
         assert_eq!(claim(&b, false).map(|_| ()), unknown, "claim");
-        assert_eq!(events(), before + 1);
+        assert_eq!(events(), before + 2);
     }
 
     /// A claim moves an unchecked lane's worktree and branch; once the

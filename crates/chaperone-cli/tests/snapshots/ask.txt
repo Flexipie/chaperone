@@ -1,21 +1,50 @@
+Ask the owner or the orchestrator a question on a lane
+
 Ask the owner or the orchestrator a question on a lane, or with --key on a queued item that has none yet: `inbox` lists it until `chaperone answer <event_id>` answers it, the lane ends, or the item leaves the queue without one. One to the owner is one question, with one `?`: ask each by itself. Every text is one line of at most 500 characters, redacted at write. The same question again with nothing new on the lane replays
 
 Usage: chaperone ask [OPTIONS] --to <TO> --reason <REASON> --recommend <RECOMMEND> --blocks <BLOCKS> <--work <WORK>|--key <KEY>> <QUESTION>
 
 Arguments:
-  <QUESTION>  The question, readable with no other context
+  <QUESTION>
+          The question, readable with no other context
 
 Options:
-      --db <DB>                Path to the ledger (defaults to chaperone/ledger.db in the user data dir)
-      --work <WORK>            
-      --format <FORMAT>        Output format: json is one {ok, data, meta} object; jsonl is one item per line followed by a trailer that is the only line with an `ok` key [default: json] [possible values: json, jsonl]
-      --key <KEY>              A planned issue in the queue, before it has a lane: the question is on the work item its lane will claim, made here when there is none
-      --to <TO>                Who it goes to [possible values: orchestrator, owner]
-      --reason <REASON>        R12's reason id [possible values: question.done_ambiguous, question.scope, question.one_way, question.recorded_decision, question.size, question.investigation, question.verdict_no, question.product, question.seam_reject, question.overlap]
-      --recommend <RECOMMEND>  The answer you recommend, and why
-      --option <OPTION>        One possible answer (repeat the flag for more): give them where there are any to choose from
-      --blocks <BLOCKS>        The part of the done-when that waits on the answer
-      --link <LINK>            Where to read more: a URL or a file:line
-      --agent <AGENT>          Your agent name, [a-z0-9._-]{1,40} (default: $DAISY_AGENT)
-      --session <SESSION>      Your session id, [A-Za-z0-9._:-]{1,120} (default: $DAISY_SESSION)
-  -h, --help                   Print help
+      --db <DB>
+          Path to the ledger (defaults to chaperone/ledger.db in the user data dir)
+
+      --work <WORK>
+          
+
+      --format <FORMAT>
+          Output format: json is one {ok, data, meta} object; jsonl is one item per line followed by a trailer that is the only line with an `ok` key
+          
+          [default: json]
+          [possible values: json, jsonl]
+
+      --key <KEY>
+          A planned issue in the queue, before it has a lane: the question is on the work item its lane will claim, made here when there is none
+
+      --to <TO>
+          Who it goes to
+          
+          [possible values: orchestrator, owner]
+
+      --reason <REASON>
+          R12's reason id
+          
+          [possible values: question.done_ambiguous, question.scope, question.one_way, question.recorded_decision, question.size, question.investigation, question.verdict_no, question.product, question.seam_reject, question.overlap]
+
+      --recommend <RECOMMEND>
+          The answer you recommend, and why
+
+      --option <OPTION>
+          One possible answer (repeat the flag for more): give them where there are any to choose from
+
+      --blocks <BLOCKS>
+          The part of the done-when that waits on the answer
+
+      --link <LINK>
+          Where to read more: a URL or a file:line
+
+  -h, --help
+          Print help (see a summary with '-h')

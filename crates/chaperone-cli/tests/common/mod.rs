@@ -19,6 +19,28 @@ pub fn restamp(db: &Path, id: i64, pipeline: &str) {
         .unwrap();
 }
 
+/// Lane `id`, held by agent and session `who`, held by no one and `queued`,
+/// its fields kept: cancelled, then reopened.
+#[allow(dead_code)]
+pub fn let_go(db: &Path, who: &str, id: &str) {
+    let run = |args: &[&str]| -> serde_json::Value {
+        let out = Command::new(env!("CARGO_BIN_EXE_chaperone"))
+            .arg("--db")
+            .arg(db)
+            .args(args)
+            .args(["--agent", who, "--session", who])
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{args:?}: {out:?}");
+        serde_json::from_slice(&out.stdout).unwrap()
+    };
+    let at = run(&["work", "cancel", id])["data"]["updated_at"].take();
+    let at = at.as_str().unwrap();
+    let reopen = ["work", "update", id, "--status", "queued"];
+    let item = run(&[&reopen[..], &["--expected-updated-at", at]].concat());
+    assert_eq!(item["data"]["session"], serde_json::Value::Null);
+}
+
 /// The caller's `PATH` with the real git's directory first: macOS's
 /// `/usr/bin/git` is an xcrun shim that triples the cost of a call (#469).
 /// Unchanged where `xcrun` names no git.

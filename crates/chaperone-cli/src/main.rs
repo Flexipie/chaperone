@@ -204,7 +204,6 @@ fn run(cli: Cli, text: bool, meta: &mut Meta) -> Result<Outcome, CliError> {
             work,
             machine,
             head,
-            rating,
             despite_threads,
             by,
             actor,
@@ -223,7 +222,6 @@ fn run(cli: Cli, text: bool, meta: &mut Meta) -> Result<Outcome, CliError> {
                 &path,
                 work,
                 head,
-                rating,
                 despite_threads.as_deref(),
                 by.as_deref(),
                 &actor,
@@ -268,7 +266,6 @@ fn run(cli: Cli, text: bool, meta: &mut Meta) -> Result<Outcome, CliError> {
             let (ledger, actor) = (Ledger::open(&path)?, actor.resolve());
             review_pr::run(&ledger, &path, &pr, reviewer, json, &actor)
         }
-        Cmd::Jobs(cmd) => checks::jobs(&Ledger::open(&path)?, cmd),
         Cmd::Usage(cmd) => checks::usage(&Ledger::open(&path)?, cmd),
         Cmd::Attention(cmd) => checks::attention(&Ledger::open(&path)?, cmd),
         Cmd::Ask(args) => inbox::ask(&Ledger::open(&path)?, &path, args),
@@ -309,7 +306,6 @@ fn run(cli: Cli, text: bool, meta: &mut Meta) -> Result<Outcome, CliError> {
         Cmd::Orchestrate {
             repo,
             max_context,
-            off: _,
             actor,
         } => orchestrate::run(&Ledger::open(&path)?, &path, repo, max_context, &actor),
         Cmd::Decide {

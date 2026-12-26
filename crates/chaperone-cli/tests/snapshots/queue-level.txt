@@ -12,7 +12,4 @@ Options:
       --ready <PRS>        At `auto`, start nothing more while this many of its PRs are ready, those with a no verdict too (default: as it was, at first 3)
       --format <FORMAT>    Output format: json is one {ok, data, meta} object; jsonl is one item per line followed by a trailer that is the only line with an `ok` key [default: json] [possible values: json, jsonl]
       --said <WORDS>       The owner's words, as they typed them in this agent session's chat
-      --dry-run            Run the real write and roll it back; meta.dry_run is true
-      --agent <AGENT>      Your agent name, [a-z0-9._-]{1,40} (default: $DAISY_AGENT)
-      --session <SESSION>  Your session id, [A-Za-z0-9._:-]{1,120} (default: $DAISY_SESSION)
   -h, --help               Print help

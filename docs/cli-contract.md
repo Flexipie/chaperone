@@ -240,7 +240,7 @@ Ready is not a status (events.md, folded rows). `transition_ok(from, to)` is dai
 | `review` | `active`, `done`, `cancelled` |
 | `done`, `cancelled` | `queued` (reopen; never by a handoff) |
 
-`claim` moves `queued` to `claimed` and `release` moves it back. Moving to `blocked`
+`claim` moves `queued` to `claimed`. Moving to `blocked`
 needs `--blocker` or `--reason`.
 A handoff that would move an item out of `done` or `cancelled` is refused (`invalid_input`, nothing
 written, #552): it would open the item's old questions again, which a `lane.reopened` keeps closed.
@@ -252,7 +252,9 @@ so a relative one is refused (`invalid_input`, nothing written).
 
 ## Commands in M1
 
-Every write except `migrate`, `hook` and `draft` also takes `--agent` and `--session` (`--actor-agent` is the first by another name; `queue add` takes only that one: its `--agent` is the lane's; `approve` takes neither), and every write but `migrate`, `hook`, `draft`, `approve`, `check record`, `check run`, `check waive`, `check overturn`, `verify`, `pr open`, `merge`, `reviews record`, `usage report`, `usage record`, `work merged`, `work sweep-merged`, `work rate`, `escape record`, `stats --scan-reverts`, `pipeline history --scan-reverts`, `queue run`, `orchestrate`, `decide`, `summarize`, `explain` and `attention record` takes `--dry-run`. `[x]` is optional.
+Every write except `migrate`, `hook` and `draft` also takes `--agent` and `--session` (`--actor-agent` is the first by another name; `queue add` takes only that one: its `--agent` is the lane's; `approve` takes neither), and every write but `migrate`, `hook`, `draft`, `approve`, `check record`, `check run`, `check waive`, `check overturn`, `verify`, `pr open`, `merge`, `reviews record`, `usage report`, `work merged`, `work sweep-merged`, `work rate`, `escape record`, `stats --scan-reverts`, `pipeline history --scan-reverts`, `queue run`, `orchestrate`, `decide`, `summarize`, `explain` and `attention record` takes `--dry-run`. `[x]` is optional.
+
+The root `--help` has one line per command (#635). Hidden from help, still working: `check overturn`, `check prune`, `work heartbeat`, `work ready`, `work sweep-merged`, `work events`, `work board`, `summarize`, `queue run`, `spec list`, `escape record`, `review eval`, `review pr`, `explain`, `pipeline`, `hook`, `usage report`, and the flags `--agent` and `--session` where they are the caller's identity and `--dry-run`.
 
 | Command | Argv | Kind |
 | --- | --- | --- |
@@ -262,7 +264,6 @@ Every write except `migrate`, `hook` and `draft` also takes `--agent` and `--ses
 | `work claim` | `<id> [--worktree] [--branch] [--base-sha] [--lease-secs] [--takeover] [--pipeline <id>] [--source-text-file <file>] [--account work\|personal]` | write |
 | `work update` | `<id> --expected-updated-at <t> [--status] [--reason] [--blocker] [--next-action] [--pr] [--branch] [--base-sha] [--spec] [--lane] [--lane-pos] [--repo]` | write |
 | `work heartbeat` | `<id>` | write, no event |
-| `work release` | `<id>` | write |
 | `work cancel` | `<id> [--reason] [--expected-updated-at]` | destructive |
 | `work handoff` | `<id> [<file>] [--stdin]` | write |
 | `work handoffs` | `<id>` | read |
@@ -301,7 +302,7 @@ Every write except `migrate`, `hook` and `draft` also takes `--agent` and `--ses
 | `spec update` | `<spec> --file <path\|-> --reason <r> [--expected-version <n>]` | write |
 | `spec approve` | `<spec>` | write |
 | `spec decide` | `<spec> [--slice <n>] [--key <k>] --question <q> --answer <a> [--where <w>]` | write |
-| `check record` | `--work <id> --check plan_check\|quality_gate\|merge_verdict\|smoke\|kept_tests\|review_round\|size_waiver\|rounds_waiver\|attempts_waiver\|recheck_waiver\|threads_waiver --head <sha> --outcome ran\|skipped [--reason <r>] [--decision yes\|no] [--findings <n>] [--evidence <file>]... [--run <script>] [--note <text>]` (a `size_waiver`, `rounds_waiver` or `recheck_waiver` is refused here, having no `--lines`, `--rounds` or reason: `check waive` records them; an `attempts_waiver` here is `check waive review`'s, from a session that never held the lane) | write |
+| `check record` | `--work <id> --check plan_check\|merge_verdict\|smoke --head <sha> --outcome ran\|skipped [--reason <r>] [--decision yes\|no] [--findings <n>] [--evidence <file>]... [--run <script>] [--note <text>]` (waivers are `check waive`'s and `merge`'s) | write |
 | `check run` | `diff\|tests\|review\|verdict\|plan\|smoke --work <id> [--file <plan>]` | write |
 | `check waive` | `plan --work <id> --reason <r>`, `size --work <id> [--lines <n>] --reason <r>`, `rounds --work <id> --rounds <n> --reason <r>`, `review --work <id> --reason <r>`, `recheck --work <id> --reason <r>`; each also takes `[--by orchestrator\|owner] [--said <words>]` | write |
 | `check overturn` | `plan\|size --work <id> --reason <r> [--by orchestrator\|owner]` | write |
@@ -309,16 +310,12 @@ Every write except `migrate`, `hook` and `draft` also takes `--agent` and `--ses
 | `check prune` | | read, removes directories |
 | `verify` | `--work <id> [--smoke <script>]` | write |
 | `pr open` | `--work <id> [--title <t>] [--draft] [--ci-fix]` | write, pushes, calls gh |
-| `merge` | `--work <id> [--machine <name>] [--head <sha>] [--rating clean\|rework\|bad] [--despite-threads <why>] [--by orchestrator\|owner]` | write, calls gh and herdr |
+| `merge` | `--work <id> [--machine <name>] [--head <sha>] [--despite-threads <why>] [--by orchestrator\|owner]` | write, calls gh and herdr |
 | `approve` | `--work <id> [--machine <name>] [--head <sha>]`, in a terminal, or with `--said <words>` | write |
 | `reviews record` | `--work <id> (--job <daisy job id> \| --none <why>)` | write |
-| `reviews get` | `<job id> [--wait] [--timeout-secs <n>]` (accepted for the path swap; a recorded job answers at once) | read |
 | `review eval` | `--repos <dir> [--set <file>] [--only <name>] [--runs <n>] [--pipeline <id>]` | read, runs review sessions |
 | `review pr` | `<owner/repo#N> [--reviewer codex] [--json]`, run in a clone of the repo; text without `--json` | write (its sessions' usage), runs review sessions, calls gh |
-| `jobs get` | `<job id>` | read |
 | `usage report` | `--work <id> [--claude-dir <dir>] [--codex-dir <dir>]` | write |
-| `usage record` | `--work <id> --cli agy --model <m> --file <path>` | write |
-| `usage get` | `<id>` | read |
 | `attention record` | `--work <id> --type asked\|answered\|nudged\|sent_back\|revived\|stopped\|prompted --by orchestrator\|owner [--reason <R12 id>] [--round <k>] [--answers <event id>] [--note <one line>] [--idempotency-key]` | write |
 | `ask` | `--work <id>\|--key <queued key> --to orchestrator\|owner --reason <R12 id> "<question>" --recommend <line> [--option <line>]... --blocks <line> [--link <line>]` | write |
 | `inbox` | `[--json] [--live]` | read, unpaged, lines without `--json` |
@@ -368,7 +365,7 @@ installed; elsewhere its start fails and `why` has the command. For an `owner/re
 
 `queue run` is new (#489): it first records the merges GitHub made, as `work sweep-merged` does (#506), also while paused, unless it or a terminal UI did in the last 5 minutes, then starts the items whose `waiting` is null, in order, reading the queue and the other machines again before each, and is what the machine's timer calls (`timer install`, below). One run at a time per ledger: a second is `conflict` (exit 4). With no agent and no session set it acts as `queue`, session `run`. A repo starts nothing until `queue level auto <checkout>`; its `--ready` (at first 3) is the cap: with that many lanes ready (`work board`'s rule) whose PR is not merged, nothing more starts in it. `queue pause` stops every start, also those left in a run under way; running lanes go on.
 
-**Level.** `queue level <off|watch|auto> <repo>` is new (#548): the one switch for what runs by itself in a repo on a machine. It replaces `queue on`, `queue off`, `orchestrate --off` and `queue add --orchestrator`, which are now a `usage` error that names the new command.
+**Level.** `queue level <off|watch|auto> <repo>` is new (#548): the one switch for what runs by itself in a repo on a machine. It replaces `queue on`, `queue off` and `orchestrate --off`, which are gone (#635), and `queue add --orchestrator`, a `usage` error that names the new command.
 
 | Level | What runs by itself |
 | --- | --- |
@@ -663,7 +660,7 @@ no other path gets past it.
 `finding dispute` and `finding waive` are new (M2 PR 14). Each appends one `finding.updated`
 (events.md, finding statuses) on the finding's own lane, addressed as the ledger addresses it:
 `<event>` is the id of the `check.finished` that raised it (`work events`) and `<key>` its key
-there (its `id` in `reviews get`). `dispute` moves an `open` or `verified` finding to `disputed`
+there (its `id` in `daisy-cli reviews get`). `dispute` moves an `open` or `verified` finding to `disputed`
 and only a session that has held the lane may; it still blocks until a session that never has
 rules on it: on a pipeline with the limit `dispute_attempts` (v21 on; on v20 the owner
 waives it), the verifier at the next `check run review` (so `verify`, #339) rules it
@@ -897,7 +894,7 @@ Each lane is `{id, title, kind, pipeline_id, claimed_at, merged_at, claim_to_mer
 - `claimed_at` is the first `lane.claimed` (a reopened lane keeps it, so its wait counts), `merged_at` the latest `pr.merged.merged_at`, and `claim_to_merge_h` the hours between them, only when every PR the lane held (`pr.opened` or a `changed.pr_ref.to`) has merged (`merged`).
 - `escapes` lists the lane's `escape.recorded` as `{fix, revert, reached_prod}`, in log order (events.md "Escapes").
 - `ready_to_merge_h` is, summed over the lane's merged PRs, the hours from the first ready point while the lane held that PR (a handoff with `ready: true`, or a `lane.ready_overridden` with `ready: true`) to its `merged_at`; null until `merged`, or when no merged PR had a ready point. `questions_open_at_merge` is the count of `open_questions` on the newest handoff before the lane's newest `pr.merged`, null until `merged`; `pr open` lists the newest handoff's under "Open questions at merge". `rating` is the owner's newest `work rate` of the lane, `unrated` with none, null until `merged`.
-- `tokens` is `{total, steps, by_account, by_cli}`, null when the lane has no usage event. `by_account` has the same counts per Claude account (#455): each usage event counts for the account it names (a review session's, #456), else the account `work get` would have shown when it was appended (`unknown` while none was named), so a takeover on another account splits the lane's tokens at it. A Codex session's usage (`cli` `codex`, transcript or harness lens) and an agy run's (`cli` `agy`, #457) are spent on no Claude account: they count in `total`, `steps` and `by_cli` only. `by_cli` has the same counts per the event's `cli` (`unknown` for an event that names none). `steps` is keyed by step: `parent` (the lane's own agent), `subagent`, `side` (a `usage record` run), and for a harness session its `lens` (`plan`, `correctness`, `design_tests`, `intent`, `codex`, a required lens's name, `verifier`, `extra_check`, `verdict`; `harness` for one with no lens). Each, and `total` over them, has the four token counts `uncached_input` (fresh input, as `usage get` counts it), `cache_write`, `cache_read` and `output`, summed skipping nulls as `usage get` does (a count no session of the step reported, as Codex's `cache_write`, is null, never 0), and `sessions`, the step's distinct sessions (a subagent's `agent_id`, else `session_id`). No dollar figure. `peak_context` is the largest parent `input_total`.
+- `tokens` is `{total, steps, by_account, by_cli}`, null when the lane has no usage event. `by_account` has the same counts per Claude account (#455): each usage event counts for the account it names (a review session's, #456), else the account `work get` would have shown when it was appended (`unknown` while none was named), so a takeover on another account splits the lane's tokens at it. A Codex session's usage (`cli` `codex`, transcript or harness lens) and an agy run's (`cli` `agy`, #457) are spent on no Claude account: they count in `total`, `steps` and `by_cli` only. `by_cli` has the same counts per the event's `cli` (`unknown` for an event that names none). `steps` is keyed by step: `parent` (the lane's own agent), `subagent`, `side` (a `usage record` run), and for a harness session its `lens` (`plan`, `correctness`, `design_tests`, `intent`, `codex`, a required lens's name, `verifier`, `extra_check`, `verdict`; `harness` for one with no lens). Each, and `total` over them, has the four token counts `uncached_input` (fresh input: the total less the cache read where the input includes the cache), `cache_write`, `cache_read` and `output`, summed skipping nulls as `usage get` does (a count no session of the step reported, as Codex's `cache_write`, is null, never 0), and `sessions`, the step's distinct sessions (a subagent's `agent_id`, else `session_id`). No dollar figure. `peak_context` is the largest parent `input_total`.
 - `timing` is `{<step>: {runs, total_ms, median_ms}}`, null when no event of the lane carries a time: each harness `check.finished` that is not carried (a carried one ran no session) adds its `elapsed_ms` under its `check`, each of its `lenses` rows its `verifier` row and its `extra_check` row the row's `elapsed_ms` under its `lens`, and its `checkout_ms` under `checkout`. Events from before these fields add nothing.
 - `attention` counts `attention.recorded` by `type`, plus `waived`: each `finding.updated` to `waived` and each `check waive` (a `check.finished` with `reason: waived`), the owner's decisions; `send_back_rounds` is the highest `sent_back` round.
 - `waivers` counts the lane's `finding.updated` to `waived` by `waiver.kind` (`none` for one written before waivers had kinds), so a waived finding that later escapes shows which kind failed; `accepted_without_ref` lists each `accepted` waiver with no `ref` as `<event>/<key>`, for the owner.
@@ -955,7 +952,9 @@ chaperone work claim <id> --worktree <worktree> --branch <branch> --lease-secs 8
 
 The lane then finds itself claimed already and goes on. `work get` adds `issue_text`, which a
 lane has: `harness`, `caller`, `error` (gh could not read it and nothing was handed in) or
-null (none stored), so a lane without issue text is visible.
+null (none stored), so a lane without issue text is visible. It also adds `slice` (#635): what
+`spec get --key <source_key>` prints, without `found`, from the item's own spec when it has one, else
+from the newest spec with a slice for that key; null when there is none.
 
 `work claim --account` (#455) names the Claude account the lane runs on, `work` or `personal`;
 any other name is refused before anything is written. It goes in the claim's payload as
@@ -1005,7 +1004,7 @@ lane (events.md, producer), except a `smoke` on a lane stamped `v20`, which is o
 claim there and may come from the lane's own session. `--head` is 7 to
 40 lowercase hex digits. `--reason` is required with `skipped` and must be one the check allows
 (events.md). `--decision` is required for `merge_verdict` and refused for every other
-check. `--findings <n>` is required for a `plan_check` or `quality_gate` that ran and
+check. `--findings <n>` is required for a `plan_check` that ran and
 refused elsewhere. `--note <text>` (#406) goes with a `smoke` skipped for `small_change` only and
 is required there: one non-blank line of at most 500 characters saying why the last passing smoke
 still shows the change. The CLI then refuses (`invalid_input`) a lane whose pipeline has no
@@ -1660,7 +1659,7 @@ lane has no PR recorded, the create gains `--assignee <assignee>` and the edit o
 `git status` gets 120 s, the push's limit (a large repo under load passed 10 s). With none of
 these keys, the gh calls and the body are as above.
 
-`merge --work <id> [--head <sha>] [--rating clean|rework|bad]` is the owner's merge of the lane's PR (its `pr_ref`). It refuses (`invalid_input`, #532) an open PR while a `[[review.required]]` lens that applied when `diff` last measured the handoff head did not read that commit (or one with the same tree or patch), naming each and the commit it did read, or when no `diff` measured which apply. It reads an open PR's review threads last before it merges (one `gh api graphql` call for each 100) and refuses while one a person began is unresolved, on a pipeline with the tidy checks (lean6) while a review bot's on a doc or a comment is, and when they cannot be read, all of them included. `--despite-threads <why>`, refused for an orchestrator, merges over people's threads (never a bot's, nor ones that cannot be read) and keeps the reason as a `threads_waiver`. `--head` is the head the owner confirms, the full sha or a prefix of at least 7 hex characters; it defaults to the newest
+`merge --work <id> [--head <sha>]` is the owner's merge of the lane's PR (its `pr_ref`). It refuses (`invalid_input`, #532) an open PR while a `[[review.required]]` lens that applied when `diff` last measured the handoff head did not read that commit (or one with the same tree or patch), naming each and the commit it did read, or when no `diff` measured which apply. It reads an open PR's review threads last before it merges (one `gh api graphql` call for each 100) and refuses while one a person began is unresolved, on a pipeline with the tidy checks (lean6) while a review bot's on a doc or a comment is, and when they cannot be read, all of them included. `--despite-threads <why>`, refused for an orchestrator, merges over people's threads (never a bot's, nor ones that cannot be read) and keeps the reason as a `threads_waiver`. `--head` is the head the owner confirms, the full sha or a prefix of at least 7 hex characters; it defaults to the newest
 handoff's commit. It refuses (`invalid_input`, no `gh pr merge`) a session or an agent that has
 claimed or taken over the lane, a lane with no PR, a verdict that is not YES or not on the handoff
 head, a `--head` that is not 7 to 40 hex characters (it says to give the full sha), a handoff head that `--head` is not a prefix of (both shas in full), a lane that is not ready (unless its merge is
@@ -1673,7 +1672,7 @@ than true or false is `internal`, with no merge) it runs no `gh pr merge`, which
 allow auto-merge, but the GraphQL mutation `enqueuePullRequest` with `expectedHeadOid` the head (never
 `jump`), or nothing when the PR is in the queue already (`isInMergeQueue`). GitHub's refusal, a head
 that moved included, is `internal` in GitHub's words. A PR GitHub then still has open at that head is queued: it prints `merge_sha` null
-and `done_by` `queued`, records nothing, tells no lane and rates nothing (`rating` null); `work
+and `done_by` `queued`, records nothing and tells no lane; `work
 sweep-merged` or a later `merge` records the merge the queue makes. A PR GitHub has merged at that head is
 only recorded, so a second run merges nothing. When the lane's lease is not live it then hands
 off `done` itself. A gh failure, or a done handoff the ledger refuses after the merge is
@@ -1681,11 +1680,10 @@ recorded, is `internal`. When the lease is live it instead tells the lane's reco
 hand off done, or, when that agent is gone (`work sweep-merged`'s rule), hands off `done` itself:
 `herdr agent prompt <agent> <text>` (found on `PATH`, 30 s), the text naming the PR, the merge commit and the item's `source_key` (else
 `work <id>`). Best effort: a prompt that fails is reported, never an error after the merge. It
-prints `{work_id, pr, merge_sha, done_by, told, tell_error, rating, warnings}`: `warnings` has the merge page's Other open PRs and Deploy order rows that ask for a look, a failed read included, each a line that starts with the section's name, and is empty when the PR was merged already; `done_by` is `merge` (this run
+prints `{work_id, pr, merge_sha, done_by, told, tell_error, warnings}`: `warnings` has the merge page's Other open PRs and Deploy order rows that ask for a look, a failed read included, each a line that starts with the section's name, and is empty when the PR was merged already; `done_by` is `merge` (this run
 handed off done), `already` (the lane was done) or `lane` (its lease is live and its agent not gone, so the lane hands
 off done itself, and a run after the lease lapses finishes it); `told` is true when the prompt
-reached the agent, and `tell_error` says why it did not (else null). `--rating` then rates the
-lane as `work rate` does, and `rating` echoes it (else null). With `done_by` `merge` the output also carries `stopped` or `stop_error`, as `work handoff` to `done` does.
+reached the agent, and `tell_error` says why it did not (else null). With `done_by` `merge` the output also carries `stopped` or `stop_error`, as `work handoff` to `done` does.
 
 Risk tiers (#275): an orchestrator merges only up to the tier the base profile's `[risk]
 orchestrator` names, `low` (the default) or `medium`; above it, high included, only a commit the owner
@@ -1830,18 +1828,14 @@ no lane count (`usage`, `stats`, the PR body's Tokens) includes them. A job that
 `daisy_review.state` as `failed`, which `daisy_review_settled` rejects (a review that
 never ran is a blocker, not a skip, R10), and adds no local round. M1's `handoff` does
 not read `daisy_review_settled` (only the three stamps below), so this fact matters from
-the first pipeline that requires it. `reviews get --wait` does not
-block on a job that is only requested, so lanes keep `daisy-cli reviews get --wait` for
-waiting. `reviews get` and `jobs get`
-answer from what was recorded, in daisy's shape (the job's `check.finished`, else its
-`check.requested`). Their keys are daisy's. Daisy's free text (`summary`, `impact`,
+the first pipeline that requires it. Lanes wait
+with `daisy-cli reviews get --wait`.
+`reviews record` prints the job as recorded, in daisy's `reviews get` shape (its `check.finished`,
+else its `check.requested`). Its keys are daisy's. Daisy's free text (`summary`, `impact`,
 `intent_note`, `verdict_reason`, `error`, `report_path`, `worktree_path`) is not stored and
-reads as null, and so does what only daisy knows in `jobs get` (cost, tokens, `job_dir`,
-`round`). In `jobs get`, `work_id` is the lane the job is recorded on, `started_at` is when
-Chaperone first recorded the job, and `finished_at` is when it recorded the finish (null
-before), not daisy's times.
+reads as null.
 Findings come from the stored payload, and each one's `outcome` is its row's status, null
-while `open`. `reviews record` prints the `reviews get` answer.
+while `open`.
 
 `reviews record` refuses (`invalid_input`, nothing written): a view whose `job_id` is not
 `--job`, a view with no `done` or `status`, a done job with a status other than
@@ -1945,7 +1939,7 @@ Each command is one transaction that appends one event (events.md, write rules).
 | `work update --status queued` from `done` or `cancelled` | ungated | `lane.reopened` |
 | `work update --status cancelled`, `work cancel` | ungated | `lane.cancelled` |
 | `work update`, any other change | ungated | `lane.updated`, or `pr.opened` when the PR goes from null to set |
-| `work claim`, `release`, `ready` | ungated | the matching `lane.*` kind |
+| `work claim`, `ready` | ungated | the matching `lane.*` kind |
 | `finding dispute`, `finding waive`, `finding accept`, `finding answer`, `finding label`, `finding overturn` | ungated | `finding.updated` |
 | `work heartbeat` | none | none |
 | `migrate` | none | none (schema only) |
@@ -2020,23 +2014,7 @@ writes nothing. It prints `{work_id, written, existing, pending, sessions}`.
 `sessions` lists each matched transcript as `{cli, session_id, agent_id, messages, pending,
 unknown}`, with ids and counts only.
 
-`usage record` is new (#457). It records one run of another CLI (only `agy`) from its JSON
-result file, as events.md "Recorded runs" says, and prints `{work_id, written}`: `written`
-is false when that conversation was already recorded, which writes nothing. An unreadable or
-non-JSON file, or a result it refuses, is `invalid_input`; an unknown work id `not_found`.
-
-`usage get` prints `{work_id, known, totals, sources}`. `totals` is keyed by `source`
-(`parent`, `subagent`, `harness` for the sessions `check run review` starts, and `side` for
-`usage record` runs), and `sources` has one row per transcript, harness session or recorded
-run (`source`, `cli`, `session_id`, `agent_id`,
-`agent_type`, `description`, `models`). Both carry `messages`, `peak_input_total` and the
-sums of `uncached_input` (fresh input: `input_total` less `cache_read` where the input includes
-the cache, as Codex's does, so a Codex event recorded before #217 counts right), `cache_read`,
-`cache_write`, `output`, `reasoning`, `input_total` and `output_total`. No dollar figure: an old
-event's `cost_usd` is not read. A sum skips the messages where that field is null, and is
-null when every message has it null. `known` is false when the lane has no usage event.
-
-Where these numbers differ from `lane-stats`:
+Where the recorded usage differs from `lane-stats`:
 
 - `lane-stats`' `context_tokens` is the sum of `input_total`, but it counts a missing key as 0.
   Here a message with a missing key has a null `input_total`, which the sum skips.

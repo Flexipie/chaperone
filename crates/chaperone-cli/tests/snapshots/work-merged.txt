@@ -13,6 +13,4 @@ Options:
       --head <HEAD>            The PR head that was merged (off v21)
       --merged-at <MERGED_AT>  When the forge merged it, RFC 3339 UTC with milliseconds (off v21)
       --patch-id <PATCH_ID>    git patch-id of the merged diff
-      --agent <AGENT>          Your agent name, [a-z0-9._-]{1,40} (default: $DAISY_AGENT)
-      --session <SESSION>      Your session id, [A-Za-z0-9._:-]{1,120} (default: $DAISY_SESSION)
   -h, --help                   Print help

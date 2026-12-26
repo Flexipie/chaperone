@@ -53,6 +53,12 @@ impl Lane {
         serde_json::from_slice::<Value>(&out.stdout).unwrap()["data"].take()
     }
 
+    /// Another session holds the lane now.
+    fn taken(&self) {
+        let other = ["--agent", "other", "--session", "other"];
+        self.cli(&[&["work", "claim", "1", "--takeover"][..], &other].concat());
+    }
+
     /// Every event's kind and payload, oldest first: `work events` leaves
     /// out attention.
     fn events(&self) -> Vec<(String, Value)> {
@@ -308,13 +314,17 @@ fn stop_failure_records_again_only_after_the_lane_moves() {
     let stopped = || lane.hook(Some("1"), "stop-failure", json!({"error": "rate_limit"}));
     assert_eq!(stopped(), "");
     assert_eq!(stopped(), "");
-    lane.cli(&["work", "release", "1"]);
+    lane.taken();
     assert_eq!(stopped(), "");
     let events = lane.events();
     let kinds: Vec<_> = events[before..].iter().map(|(k, _)| k.as_str()).collect();
     assert_eq!(
         kinds,
-        ["attention.recorded", "lane.released", "attention.recorded"]
+        [
+            "attention.recorded",
+            "lane.taken_over",
+            "attention.recorded"
+        ]
     );
     let payload = &events[before].1;
     let got = (&payload["type"], &payload["note"]);
@@ -335,7 +345,7 @@ fn a_rate_limit_stop_records_the_claude_session() {
     stop("rate_limit", "s1");
     stop("rate_limit", "s1");
     stop("server_error", "s2");
-    lane.cli(&["work", "release", "1"]);
+    lane.taken();
     stop("rate_limit", "s3");
     let events = lane.events();
     let kinds: Vec<_> = events[before..].iter().map(|(k, _)| k.as_str()).collect();
@@ -345,7 +355,7 @@ fn a_rate_limit_stop_records_the_claude_session() {
             "lane.updated",
             "attention.recorded",
             "attention.recorded",
-            "lane.released",
+            "lane.taken_over",
             "attention.recorded"
         ]
     );
@@ -470,7 +480,7 @@ fn stop_failure_resumes_a_transient_error_twice_per_streak() {
 fn resume_does_nothing_once_the_lane_moved_or_left() {
     let lane = Lane::new();
     let r = Resumes::new(&lane);
-    lane.cli(&["work", "release", "1"]);
+    common::let_go(&lane.db, "lane", "1");
     r.stop("server_error", "0", "0");
     assert_eq!(r.prompts(0, 1.5), Vec::<String>::new());
     lane.cli(&["work", "claim", "1"]);
@@ -604,7 +614,7 @@ fn a_prompt_lifts_no_other_block() {
 
     let lane = Lane::new();
     lane.block("api: auth");
-    lane.cli(&["work", "release", "1"]);
+    lane.taken();
     assert_eq!(lane.prompted("go on"), stays("api: auth"));
 }
 

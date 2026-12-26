@@ -1357,15 +1357,14 @@ fn a_wake_that_waits_for_over_an_hour_needs_the_owner() {
 #[test]
 fn the_old_switches_are_refused_with_the_new_command() {
     let s = Setup::new(0);
-    let (auto, off) = (
-        "`chaperone queue level auto ",
-        "`chaperone queue level off ",
-    );
     for (args, new) in [
-        (&["queue", "on", "/x"][..], auto),
-        (&["queue", "add", "o/r#1", "--orchestrator"], auto),
-        (&["queue", "off", "o/r"], off),
-        (&["orchestrate", "--repo", "o/r", "--off"], off),
+        (&["queue", "on", "/x"][..], " level, "),
+        (
+            &["queue", "add", "o/r#1", "--orchestrator"],
+            "`chaperone queue level auto ",
+        ),
+        (&["queue", "off", "o/r"], " level, "),
+        (&["orchestrate", "--repo", "o/r", "--off"], "--max-context"),
     ] {
         let out = s.command("owner", args).output().unwrap();
         assert_eq!(out.status.code(), Some(2), "{args:?}: {out:?}");
@@ -1663,6 +1662,57 @@ fn an_issue_with_no_spec_is_a_normal_answer() {
         let err: Value = serde_json::from_slice(&out.stderr).unwrap();
         assert_eq!(err["error"]["code"], "not_found", "{never:?}: {err}");
     }
+}
+
+#[test]
+fn work_get_carries_the_lanes_slice() {
+    let s = Setup::new(0);
+    let create = |args: &[&str]| {
+        let made = s.ok(
+            "lane",
+            &[&["work", "create", "--title", "t"], args].concat(),
+        );
+        made["id"].to_string()
+    };
+    let slice = |id: &str| s.ok("lane", &["work", "get", id])["slice"].take();
+    let spec = |parent: &str, body: &str| {
+        s.set("spec.md", body);
+        let file = s.path("spec.md");
+        let create = ["spec", "create", "--parent", parent, "--file"];
+        s.ok("lane", &[&create[..], &[file.to_str().unwrap()]].concat());
+    };
+    let by_key = create(&["--source", "github", "--source-id", "O/r#5"]);
+    let manual = create(&[]);
+    assert_eq!([slice(&by_key), slice(&manual)], [Value::Null, Value::Null]);
+
+    spec("o/r#4", "## slice 1: Old  (o/r#5)\ndone when: x\n");
+    let linked = create(&[
+        "--source",
+        "github",
+        "--source-id",
+        "o/r#5",
+        "--spec",
+        "o/r#4",
+    ]);
+    let other = create(&[
+        "--source",
+        "github",
+        "--source-id",
+        "o/r#6",
+        "--spec",
+        "o/r#4",
+    ]);
+    spec(
+        "o/r#9",
+        "## slice 1: New  (o/r#5)\ndone when: y\n\n## slice 2: Six  (o/r#6)\n",
+    );
+    assert_eq!(slice(&by_key)["section"]["title"], "New");
+    assert_eq!(slice(&linked)["section"]["title"], "Old");
+    assert_eq!([slice(&other), slice(&manual)], [Value::Null, Value::Null]);
+
+    let mut got = s.ok("lane", &["spec", "get", "--key", "o/r#5"]);
+    got.as_object_mut().unwrap().remove("found");
+    assert_eq!(slice(&by_key), got);
 }
 
 #[test]

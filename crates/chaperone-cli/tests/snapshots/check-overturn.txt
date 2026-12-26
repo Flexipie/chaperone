@@ -29,11 +29,5 @@ Options:
           
           [possible values: orchestrator, owner]
 
-      --agent <AGENT>
-          Your agent name, [a-z0-9._-]{1,40} (default: $DAISY_AGENT)
-
-      --session <SESSION>
-          Your session id, [A-Za-z0-9._:-]{1,120} (default: $DAISY_SESSION)
-
   -h, --help
           Print help (see a summary with '-h')

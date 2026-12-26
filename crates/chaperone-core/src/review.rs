@@ -3479,10 +3479,14 @@ transition = [{ id = "handoff", routes = ["code_pr"], to = "done", requires = ["
             done.unwrap().unwrap();
         }
         // A later claim keeps the first claim's text.
-        ledger
-            .work_release(&me, item.id, None, false)
-            .unwrap()
-            .unwrap();
+        let cancelled = ledger.work_cancel(&me, item.id, None, None, None, false);
+        cancelled.unwrap().unwrap();
+        let reopen = crate::work::UpdateInput {
+            status: Some("queued".into()),
+            ..Default::default()
+        };
+        let reopened = ledger.work_update(&me, item.id, &reopen, None, None, false);
+        reopened.unwrap().unwrap();
         let later = ClaimInput {
             source_text: Some(json!({"title": "LATER", "body": "b"})),
             ..ClaimInput::default()
