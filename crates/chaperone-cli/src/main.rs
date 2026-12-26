@@ -6,7 +6,7 @@ mod checks;
 mod cleanup;
 mod cli;
 mod counts;
-mod doctor;
+mod entry;
 mod eval;
 mod evidence;
 mod explain;
@@ -36,6 +36,7 @@ mod timer;
 mod tui;
 mod update;
 mod work;
+mod worktree;
 
 use std::io::{IsTerminal, Write};
 use std::path::{Path, PathBuf};
@@ -411,8 +412,7 @@ fn run(cli: Cli, text: bool, asked: &Asked, meta: &mut Meta) -> Result<Outcome, 
                 scan_reverts,
             )??))
         }
-        Cmd::Doctor { skills, .. } if skills.is_empty() => first_lane::run(&open(&path)?),
-        Cmd::Doctor { skills, repo } => doctor::run(&skills, repo.as_deref()),
+        Cmd::Doctor => first_lane::run(&open(&path)?),
         Cmd::Install => plugin::install(Path::new("claude")),
         Cmd::Uninstall => plugin::uninstall(Path::new("claude")),
         Cmd::Timer(cmd) => timer::run(cmd, &path),

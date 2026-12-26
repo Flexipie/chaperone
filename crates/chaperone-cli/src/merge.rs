@@ -9,14 +9,15 @@ use chaperone_core::ledger::{self, Actor, Ledger, Refusal};
 use chaperone_core::merge::{self, Done};
 use chaperone_core::risk::{Risk, Tier, orchestrates};
 use chaperone_core::work::{DEPLOY, Mark, OVERLAP, deploy_order};
-use chaperone_graph::{RiskRules, glob};
 use serde_json::{Value, json};
 
 use crate::checks::{lane_pipeline, refuse, run_diff};
 use crate::cli::ActorArgs;
+use crate::entry::glob;
 use crate::output::{CliError, Outcome};
 use crate::said;
 use crate::work::one;
+use crate::worktree::RiskRules;
 
 /// Whatever the base profile's `[risk]` says.
 const ALWAYS_HIGH: [&str; 2] = [".github/workflows/**", ".chaperone/**"];

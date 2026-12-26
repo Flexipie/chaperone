@@ -119,7 +119,6 @@ CONTRIBUTING.md
 crates/chaperone-core/      ledger, engine, migrations, deadline-bounded git and daisy-cli calls. No clap, no PTY, no home directory.
 crates/chaperone-cli/       the `chaperone` binary. CLI, supervise, in-tree adapters.
 crates/chaperone-fake/      scripted agent. publish = false. Not installed by `cargo install`.
-crates/chaperone-graph/     the base branch profile reads the checks use (`[tests]`, `[smoke]`, `[pr]`, `[diff] code`, companions).
 pipelines/                 v17.toml and later ids. Loaded from disk.
 docs/                      vision, research, decisions, events.md, the CLI contract
 .github/workflows/ci.yml

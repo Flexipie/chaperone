@@ -9,7 +9,7 @@ Public name **Chaperone** ([ADR 0005](docs/decisions/0005-chaperone-name.md)).
 gates, and lane coordination.
 
 The Rust workspace and CI are in place (`crates/chaperone-core`, `crates/chaperone-cli`,
-`crates/chaperone-fake`, `crates/chaperone-graph` for the base profile reads); the ledger and gates are being built in
+`crates/chaperone-fake`); the ledger and gates are being built in
 milestone 1. To build and test, see [CONTRIBUTING.md](CONTRIBUTING.md) "Setup".
 
 `chaperone` with no command opens a terminal UI (#490): the inbox of what needs you, every running lane by repo,

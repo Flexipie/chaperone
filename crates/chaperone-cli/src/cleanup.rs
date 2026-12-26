@@ -97,7 +97,7 @@ fn clean(ledger: &Ledger, wt: &Path, lanes: &[MergedWorktree]) -> Result<Cleaned
     if git_dir == common {
         return Ok(Cleaned::Waits("it is the repo's main checkout"));
     }
-    if !chaperone_graph::cleans_up(Path::new("git"), wt, until)? {
+    if !crate::worktree::cleans_up(Path::new("git"), wt, until)? {
         return Ok(Cleaned::Waits("the repo's profile switches it off"));
     }
     for lane in lanes {
