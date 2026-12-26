@@ -4706,7 +4706,11 @@ fn tail_lane() -> Lane {
 }
 
 fn unsmoked_tail_lane() -> Lane {
-    let lane = claimed_on(clean(), "");
+    unsmoked_tail_lane_on("")
+}
+
+fn unsmoked_tail_lane_on(rules: &str) -> Lane {
+    let lane = claimed_on(clean(), rules);
     let bin = lane.dir.path().join("bin");
     let at = bin.display();
     let gh = format!(
@@ -4836,6 +4840,151 @@ impl Lane {
         let out = lanes.arg("--db").arg(&self.db).arg("lanes").output();
         let mut out: Value = serde_json::from_slice(&out.unwrap().stdout).unwrap();
         out["data"]["items"][0].take()
+    }
+}
+
+const CI: &str = "[ci]\ntests = [\"test\"]\n";
+
+fn merged_tail_lane() -> (Lane, String) {
+    let lane = unsmoked_tail_lane_on(CI);
+    lane.smoke();
+    assert_eq!(lane.verify()["stopped"], Value::Null);
+    let before = lane.head();
+    merge_main(&lane, "main.rs");
+    lane.smoke();
+    std::fs::remove_file(lane.wt.join("smoke.sh")).unwrap();
+    (lane, before)
+}
+
+#[test]
+fn a_clean_merge_of_the_base_is_ready_once_ci_passed_its_tests() {
+    let (lane, before) = merged_tail_lane();
+    let ran = || lane.events("payload_json->>'check' = 'tests'");
+    let left = |out: Value| {
+        assert_eq!(out["stopped"], Value::Null, "{out}");
+        assert_eq!(step(&out, "tests")["left_to_ci"], json!(before), "{out}");
+    };
+    left(lane.verify());
+    assert_eq!(ran(), 1);
+    let refused = |says: &str| {
+        let (code, err) = lane.handoff();
+        let why = err["message"].as_str().unwrap_or_default();
+        assert!(code == 1 && why.contains(says), "{says}: {err}");
+        assert_eq!(ran(), 1, "{says}");
+    };
+    refused("open the PR first");
+    let (code, out) = lane.run("lane", &["pr", "open", "--work", "1"]);
+    assert_eq!(code, 0, "{out}");
+    refused("gh gave no o/r#7");
+    let green: &[(&str, &str)] = &[("test", "SUCCESS"), ("lint", "SUCCESS")];
+    lane.github(&[("test", "")], "IN_PROGRESS", json!({}));
+    refused("test not finished");
+    lane.github(&[("test", "FAILURE")], RUNS, json!({}));
+    refused("CI is red: test");
+    lane.github(green, RUNS, json!({"headRefOid": before}));
+    refused("GitHub has the PR at");
+    lane.github(&[("test", "SKIPPED"), ("lint", "SUCCESS")], RUNS, json!({}));
+    refused("its job test did not run and pass");
+    let free = json!({"baseRef": {"branchProtectionRule": null, "rules": {"nodes": []}}});
+    lane.github(&[("lint", "SUCCESS")], RUNS, free);
+    refused("its job test did not run and pass");
+
+    lane.github(green, RUNS, json!({}));
+    let (code, out) = lane.handoff();
+    assert_eq!((code, ran()), (0, 2), "{out}");
+    let tests = newest(&lane, "tests");
+    assert_eq!(
+        (&tests["head_sha"], &tests["result"], &tests["ci"]),
+        (
+            &json!(lane.head()),
+            &json!("pass"),
+            &json!({"pr": "o/r#7", "jobs": ["test"]})
+        )
+    );
+    left(lane.verify());
+    assert_eq!(ran(), 2);
+}
+
+#[test]
+fn a_pr_named_by_url_is_read_and_an_unknown_item_is_not_found() {
+    let (lane, _) = merged_tail_lane();
+    assert_eq!(lane.verify()["stopped"], Value::Null);
+    lane.github(&[("test", "SUCCESS")], RUNS, json!({}));
+    let file = lane.dir.path().join("handoff.json");
+    let json = json!({"summary": "s", "status": "review", "ready": true, "commit": lane.head(),
+        "pull_request": "https://github.com/o/r/pull/7"});
+    std::fs::write(&file, json.to_string()).unwrap();
+    let hand_off = |id| lane.run("lane", &["work", "handoff", id, file.to_str().unwrap()]);
+    assert_eq!(hand_off("999").1["code"], "not_found");
+    let (code, out) = hand_off("1");
+    assert_eq!(code, 0, "{out}");
+    assert_eq!(newest(&lane, "tests")["ci"]["pr"], "o/r#7");
+}
+
+#[test]
+fn queue_run_hands_off_a_merge_of_the_base_on_green_ci() {
+    let (lane, _) = merged_tail_lane();
+    lane.words();
+    assert_eq!(lane.hands_off()["hand_off"]["did"], "waits for CI");
+    lane.github(&[("test", "")], "IN_PROGRESS", json!({}));
+    assert_eq!(lane.queue_run(), "waits");
+    lane.github(&[("test", "SUCCESS")], RUNS, json!({}));
+    assert_eq!(lane.queue_run(), "handed off");
+    assert_eq!(newest(&lane, "tests")["ci"]["pr"], "o/r#7");
+}
+
+#[test]
+fn any_other_merge_runs_the_tests_here() {
+    let lane = claimed_on(clean(), "");
+    lane.plan("1. do it\n");
+    lane.commit();
+    lane.smoke();
+    assert_eq!(lane.verify()["stopped"], Value::Null);
+    merge_main(&lane, "main.rs");
+    lane.smoke();
+    let out = lane.verify();
+    assert_eq!(out["stopped"], Value::Null, "{out}");
+    assert_eq!(step(&out, "tests")["passed"], true, "no [ci]: {out}");
+    assert_eq!(lane.events("payload_json->>'check' = 'tests'"), 2);
+
+    let check = |lane: &Lane, check: &str| {
+        let (code, out) = lane.run("lane", &["check", "run", check, "--work", "1"]);
+        assert_eq!(code, 0, "{out}");
+        out["payload"].clone()
+    };
+    for case in ["clean", "no pass", "untested commit", "edited", "conflict"] {
+        let lane = claimed_on(clean(), CI);
+        lane.plan("1. do it\n");
+        lane.commit();
+        if case != "no pass" {
+            assert_eq!(check(&lane, "tests")["result"], "pass");
+        }
+        let before = lane.head();
+        if case == "untested commit" {
+            commit_lib(&lane, "a\nb\nc\n");
+        }
+        if case == "conflict" {
+            git(&lane.wt, &["checkout", "-q", "main"], &[]);
+            commit_lib(&lane, "a\nMAIN\n");
+            let main = ["update-ref", "refs/remotes/origin/main", "HEAD"];
+            git(&lane.wt, &main, &[]);
+            git(&lane.wt, &["checkout", "-q", "feat"], &[]);
+            let mut merge = Command::new("git");
+            merge.arg("-C").arg(&lane.wt).args(["merge", "main"]);
+            assert!(!merge.output().unwrap().status.success());
+            commit_lib(&lane, "a\nMAIN\nb\n");
+        } else {
+            merge_main(&lane, "main.rs");
+        }
+        if case == "edited" {
+            let fix: &[(&str, &[u8])] = &[("lib.rs", b"a\nb\nfix\n")];
+            git(&lane.wt, &["commit", "-qa", "--amend", "-m", "merge"], fix);
+        }
+        let left = match case {
+            "clean" => json!({"from": before, "jobs": ["test"]}),
+            _ => Value::Null,
+        };
+        assert_eq!(check(&lane, "diff")["tests_left_to_ci"], left, "{case}");
     }
 }
 

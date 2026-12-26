@@ -4,6 +4,8 @@ First `tidy`: it commits its cuts of comments that restate the code, and hands t
 
 A cut is a whole comment the change added, between statements, without which the file's code is the same; the later steps run on the commit made of them. Nothing is cut with an uncommitted change in a tracked file, on a merge commit, once the lane is handed off ready, with no git identity, where `commit.gpgsign` is on or while a git command holds the index lock, which the harness holds meanwhile: a `git add` or `git commit` at that moment fails and can be run again. The trailer `Tidy-kept: <path>:<line> <why>` on a commit keeps the comment on that line, also one put back after its cut; a why that puts it off does not
 
+With `[ci] tests` in the base profile, a clean merge of the base onto a commit whose tests passed runs none here: its ready handoff waits on CI (#653)
+
 With CHAPERONE_CLAUDE_ACCOUNTS set (`name=path,name=path`), its Claude sessions, and those of `check run`, `explain` and `review pr`, run on the first account no lane is using, and start again on the next when one is used up. A path is absolute: a config dir, or a program run in place of `claude`, which must pass every argument on (they carry the session's tools, sandbox and limits). Your own login is the path `command -v claude` prints
 
 Usage: chaperone verify [OPTIONS] --work <WORK>

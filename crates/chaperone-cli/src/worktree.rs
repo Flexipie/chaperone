@@ -360,6 +360,12 @@ struct TestChanges {
     snapshots: Vec<String>,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Ci {
+    tests: Vec<String>,
+}
+
 /// Low and high risk file globs; its own table, as `[size]` is.
 #[derive(Debug, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -418,6 +424,8 @@ pub struct BaseCode {
     pub tests: Vec<String>,
     pub assets: Vec<String>,
     pub snapshots: Vec<String>,
+    /// Jobs that must pass where a merge of the base leaves the tests to CI (#653).
+    pub ci_tests: Vec<String>,
     pub risk: RiskRules,
     pub companions: Vec<Companion>,
     pub required: Vec<Required>,
@@ -464,6 +472,15 @@ pub fn code_globs(bin: &Path, dir: &Path, deadline: Instant) -> Result<Option<Ba
         .transpose()
         .map_err(bad)?
         .map_or_else(Vec::new, |t| t.snapshots);
+    let ci = profile.remove("ci").map(toml::Value::try_into::<Ci>);
+    let ci = ci.transpose().map_err(bad)?.map(|c| c.tests);
+    if (ci.as_ref()).is_some_and(|jobs| jobs.is_empty() || jobs.iter().any(|j| j.trim().is_empty()))
+    {
+        return Err(Error::Invalid(format!(
+            "profile {}: [ci] tests must name each CI job that runs the tests",
+            found.at()
+        )));
+    }
     let risk = profile
         .remove("risk")
         .map(toml::Value::try_into::<RiskRules>);
@@ -537,6 +554,7 @@ pub fn code_globs(bin: &Path, dir: &Path, deadline: Instant) -> Result<Option<Ba
         tests,
         assets,
         snapshots,
+        ci_tests: ci.unwrap_or_default(),
         risk,
         companions,
         required,
@@ -802,6 +820,34 @@ mod tests {
             "profile origin/main:.chaperone/profile.toml: not a file"
         );
     }
+    #[test]
+    fn a_ci_table_that_names_no_job_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let wt = dir.path();
+        let run = |args: &[&str]| {
+            let mut cmd = Command::new("git");
+            cmd.arg("-C").arg(wt);
+            cmd.args(["-c", "user.name=t", "-c", "user.email=t@t"]);
+            assert!(cmd.args(args).output().unwrap().status.success());
+        };
+        run(&["init", "-q"]);
+        std::fs::create_dir(wt.join(".chaperone")).unwrap();
+        for (ci, loads) in [
+            ("[ci]\ntests = [\"test\"]\n", true),
+            ("[ci]\ntests = []\n", false),
+            ("[ci]\ntests = [\" \"]\n", false),
+            ("[ci]\n", false),
+        ] {
+            std::fs::write(wt.join(REPO_PROFILE), ci).unwrap();
+            run(&["add", "-A"]);
+            run(&["commit", "-q", "-m", "profile"]);
+            run(&["update-ref", "refs/remotes/origin/main", "HEAD"]);
+            let deadline = Instant::now() + Duration::from_secs(5);
+            let read = code_globs(Path::new("git"), wt, deadline);
+            assert_eq!(read.is_ok(), loads, "{ci}");
+        }
+    }
+
     #[test]
     fn review_notes_come_from_the_base_and_refuse_by_name() {
         let dir = tempfile::tempdir().unwrap();

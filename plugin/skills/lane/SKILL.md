@@ -217,7 +217,8 @@ once, then Needs you. When it keeps refusing a finished change for a reason outs
 push the branch and open or edit the PR with `gh pr create` / `gh pr edit`, then name it in
 the ready handoff's `pull_request`.
 
-Then the PR's CI and threads are yours; CI is no chaperone check. `gh pr checks <n> --watch
+Then the PR's CI and threads are yours; CI is no chaperone check, but where verify left
+the tests to CI (step 8). `gh pr checks <n> --watch
 --fail-fast` with `run_in_background: true`, then end the turn; never a poll loop. Read its
 output, not its exit (red and none both exit 1):
 - "no checks reported" right after a push may be CI not queued yet: watch once more as
@@ -277,6 +278,9 @@ Each `brief` list holds at most 20 entries, each text in it at most 500 characte
 The harness adds each case verify could not see shown, and each `owner:` finding the recheck
 ruled fixed, to `check_by_hand` and says so in `next_action`; never repeat them yourself. With
 the verdict `no`, the `merge_case` says what is still open and why the fixes ran out.
+
+A tests step of verify with `left_to_ci` ran no tests: the commit only merges the base, and the
+handoff is refused until the PR's CI is green on it. Red: step 7. Not finished: watch it, then hand off again.
 
 A `gate_denied` names the first gate that fails: go back to the step that passes it (5 for a
 smoke or a commit verify has not run on, which fails `no_uncounted_files` first; 6 for findings

@@ -88,7 +88,7 @@ A lane is a work item. `changed` is `{column: {from, to}}`, the lane columns the
 | Kind | Command | Payload |
 | --- | --- | --- |
 | `check.requested` | `reviews record`, job not done | `check` (`local_review` or `pr_review`), `job`, `head_sha`, `review {status, phase, source, pr_ref, branch, repo}` |
-| `check.finished` | `check record`, `check run`, `check waive`, `check overturn`, `verify`, `pr open`, `explain`, `reviews record` | `check`, `outcome`, `head_sha`, `producer`, optional `evidence_ref`, and the check's own fields (next section) |
+| `check.finished` | `check record`, `check run`, `check waive`, `check overturn`, `verify`, `pr open`, `explain`, `reviews record`, a ready `work handoff` and `queue run` (a `tests` pass read from CI) | `check`, `outcome`, `head_sha`, `producer`, optional `evidence_ref`, and the check's own fields (next section) |
 | `finding.updated` | `finding dispute`, `waive`, `answer`, `overturn`, `label`; a recheck in `check run review` | `check_event_id`, `finding_key`, `status`, `reason`, `head_sha` (the commit that fixes it, with `fixed`), `waiver {kind, ref}` (with `waived`; `kind` is `fixed`, `disproved`, `scope`, `deferred` or `accepted`), `label` (`wrong`, `intentional`, `did_not_matter` or `fixed`; `status` is then unchanged), `producer` (a recheck's ruling) |
 
 A finding starts `open`. `open`, `verified` and `disputed` are unsettled. "Lane" is a session that has
@@ -243,6 +243,7 @@ Below, "claim" is a session's `smoke`, "daisy" both daisy reviews, any other che
 | `changes_code` | `diff` | A code file changed, tests included |
 | `files_truncated` | `diff` | The evidence kept only the list's end |
 | `tests_carried_from`, `smoke_carried_from` | `diff` | The earlier commit whose pass stands: since then, code changed only in comments (for smoke, or in tests) |
+| `tests_left_to_ci` | `diff` | `{from, jobs}` on a commit that only merges the base, with no conflict: the commit before it, whose tests passed, and the `[ci] tests` jobs that must pass on this one |
 | `test_changes`, `test_changes_list`, `test_changes_truncated` | `diff` | Changes to tests the base had: the count, the first 30 as `{kind, path, line, name, reason}`, whether more |
 | `risk` | `diff` | `{tier, why, orchestrator}`: the tier, what decided it, the highest tier an orchestrator may act on |
 | `required_reviews`, `deploy_order` | `diff` | The `[[review.required]]` names and `[[deploy]]` orders the change calls for |
@@ -251,6 +252,7 @@ Below, "claim" is a session's `smoke`, "daisy" both daisy reviews, any other che
 | `timed_out`, `output_truncated` | `tests`, `smoke` | Past `timeout_secs`; some output was not kept |
 | `dirty`, `head_moved`, `status_cut`, `ignored_files` | `tests`, `smoke` | The checkout afterwards: the first three fail the run, the last is a count; null after a failed command |
 | `scope`, `changed_base` | `tests` | `full`, or `changed` with the merge base given to `[tests] changed` |
+| `ci` | `tests` | `{pr, jobs}` on a pass read from the PR's CI, not run here: no `commands`, `profile` or `evidence_ref` |
 | `unreliable` | `tests` | Tests that failed, then passed when run once more |
 | `slot` | `tests` | `{slots, wait_ms, inherited?}`: the limit, the wait, the slot it already ran in |
 | `run` | claim | `{argv, exit}` of `--run`; `exit` null when killed or timed out |

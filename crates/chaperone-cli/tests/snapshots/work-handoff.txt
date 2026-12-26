@@ -1,4 +1,4 @@
-Record a structured handoff (JSON: summary, status, changed_files, verification, smoke, blockers, open_questions, next_action, commit, pull_request, brief). Its status moves the item; a terminal status clears the holder. A ready or done handoff runs the handoff gate; a done or cancelled one stops what still runs in the lane's worktree. A ready one asks the profile's `[pr] reviewers` not asked yet; the same again retries when that failed
+Record a structured handoff (JSON: summary, status, changed_files, verification, smoke, blockers, open_questions, next_action, commit, pull_request, brief). Its status moves the item; a terminal status clears the holder. A ready or done handoff runs the handoff gate; a done or cancelled one stops what still runs in the lane's worktree. A ready one asks the profile's `[pr] reviewers` not asked yet; the same again retries when that failed. One whose tests `verify` left to CI is refused until the PR's CI is green on its commit
 
 Usage: chaperone work handoff [OPTIONS] <ID> [FILE]
 
