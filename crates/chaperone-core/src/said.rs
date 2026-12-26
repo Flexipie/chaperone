@@ -1,12 +1,12 @@
 //! Issue #577; docs/events.md.
 
 use rusqlite::params;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use crate::ledger::{EventKind, Ledger, LedgerError, Mutation};
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
 pub struct Said {
     pub words: String,
     pub act: String,
@@ -19,6 +19,9 @@ pub struct Said {
     pub session: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub chat: Option<String>,
+    /// None when the words were checked on this machine.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub machine: Option<String>,
 }
 
 impl Ledger {

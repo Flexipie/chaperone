@@ -316,6 +316,7 @@ fn a_usage_error_names_what_is_valid() {
         ("queue off", "level, pause"),
         ("jobs get 1", "`chaperone` takes work, queue,"),
         ("reviews get 1", "`chaperone reviews` takes record"),
+        ("doctor --skills x", "`chaperone doctor` takes"),
         ("usage get 1", "`chaperone usage` takes report"),
         ("usage record", "'report'"),
         ("work release 1", "'release'"),

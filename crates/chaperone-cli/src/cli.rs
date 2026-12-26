@@ -164,6 +164,8 @@ pub enum Cmd {
         /// Wait for a new reading of the other machines, 20 s at most
         #[arg(long)]
         live: bool,
+        #[arg(long, hide = true)]
+        question: Option<i64>,
     },
     /// What the commands that go by kept readings leave running for the next call
     #[command(hide = true)]
@@ -184,7 +186,8 @@ pub enum Cmd {
     /// first; the same one again prompts a lane that has not read it), then
     /// prompt the lane through herdr when its agent is idle;
     /// else the lane's next session-start or stop hook hands it over. For the
-    /// owner (the default with no agent and session set) or an orchestrator
+    /// owner (the default with no agent and session set, but refused over ssh
+    /// with no terminal) or an orchestrator
     Answer {
         /// The question's id, as `inbox` shows it: `<machine>:<id>` for one
         /// on another machine, whose ledger takes the answer
@@ -200,6 +203,8 @@ pub enum Cmd {
         /// reason. `brief` and `inbox` list it, and `overrule` changes it
         #[arg(long, value_name = "REASON")]
         why: Option<String>,
+        #[arg(long, hide = true)]
+        said_stdin: bool,
         #[command(flatten)]
         actor: ActorArgs,
     },
@@ -520,27 +525,13 @@ pub enum Cmd {
     },
     #[command(subcommand, hide = true)]
     Pipeline(PipelineCmd),
-    /// Check what would stop a first lane, or skill files with --skills
+    /// Check what would stop a first lane
     ///
-    /// Check skill and script files against this binary: every chaperone
-    /// command, flag and value they call, the handoff fields they write and
-    /// the pipeline version they name. With --repo, also whether this
-    /// binary's code differs from the repo's origin/main.
-    /// Without --skills, what would stop the first lane of each repo that is
-    /// switched on: its checkout, Claude Code's trust in it, the gh and claude
-    /// logins, and the tools its base profile's `[tests]` and `[smoke]` start.
-    /// Any finding is a `drift` error (exit 1) listing each, with file:line
-    /// where it has one. Read-only
-    Doctor {
-        /// Directories (searched recursively) or files to read: .md, .sh,
-        /// .py, and scripts with a shell or python shebang
-        #[arg(long, num_args = 1..)]
-        skills: Vec<PathBuf>,
-        /// A checkout of the repo: check this binary's commit against its
-        /// origin/main
-        #[arg(long, requires = "skills")]
-        repo: Option<PathBuf>,
-    },
+    /// What would stop the first lane of each repo that is switched on: its
+    /// checkout, Claude Code's trust in it, the gh and claude logins, and the
+    /// tools its base profile's `[tests]` and `[smoke]` start.
+    /// Any finding is a `drift` error (exit 1) listing each. Read-only
+    Doctor,
     /// Create the ledger, or migrate it to this binary's version
     ///
     /// Create the ledger, or migrate it to this binary's version after a
@@ -758,7 +749,7 @@ impl Cmd {
             | Cmd::Lane { .. }
             | Cmd::RereadMachines { .. }
             | Cmd::Pipeline(_)
-            | Cmd::Doctor { .. }
+            | Cmd::Doctor
             | Cmd::Slot(_)
             | Cmd::Install
             | Cmd::Uninstall
@@ -1951,8 +1942,7 @@ mod tests {
     use std::path::PathBuf;
 
     use clap::Command;
-
-    use crate::output::CliError;
+    use clap::error::ErrorKind;
 
     fn names(block: &str, path: &str) -> bool {
         block.contains(&format!("`{path}`")) || block.contains(&format!("`{path} "))
@@ -1982,6 +1972,28 @@ mod tests {
             }
             missing(s, &p, blocks, out);
         }
+    }
+
+    fn lacking(blocks: &[String]) -> Vec<String> {
+        let mut table = false;
+        let mut calls = Vec::new();
+        for b in blocks {
+            table = b.starts_with("| Command | Argv") || table && b.starts_with('|');
+            let first = b.split('|').nth(1).filter(|_| table).unwrap_or_default();
+            calls.extend(first.split('`').skip(1).step_by(2));
+            let spans = b.split('`').skip(1).step_by(2);
+            calls.extend(spans.filter_map(|s| s.trim_start().strip_prefix("chaperone ")));
+        }
+        calls.retain(|call| {
+            let argv = std::iter::once("chaperone").chain(call.split_whitespace());
+            super::command().try_get_matches_from(argv).is_err_and(|e| {
+                matches!(
+                    e.kind(),
+                    ErrorKind::InvalidSubcommand | ErrorKind::UnknownArgument
+                )
+            })
+        });
+        calls.into_iter().map(String::from).collect()
     }
 
     fn owners_without_words(c: &Command, path: &str, out: &mut Vec<String>) {
@@ -2022,12 +2034,14 @@ mod tests {
         let mut out = Vec::new();
         missing(&super::command(), "", &blocks, &mut out);
         assert!(out.is_empty(), "the doc does not name: {out:#?}");
-        if let Err(CliError::Drift(found)) = crate::doctor::run(&[path], None) {
-            let found: Vec<_> = found
-                .into_iter()
-                .filter(|f| f["kind"] != "pipeline_version")
-                .collect();
-            assert!(found.is_empty(), "the binary lacks: {found:#?}");
-        }
+        let gone = lacking(&blocks);
+        assert!(gone.is_empty(), "the binary lacks: {gone:#?}");
+        let sample = [
+            "`chaperone jobs get 1` and `chaperone work get --nope`",
+            "| Command | Argv |",
+            "| `queue off` | |",
+        ];
+        let gone = lacking(&sample.map(String::from));
+        assert_eq!(gone, ["jobs get 1", "work get --nope", "queue off"]);
     }
 }

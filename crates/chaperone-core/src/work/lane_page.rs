@@ -15,6 +15,7 @@ use crate::checks::{LaneCheck, LaneFinding};
 use crate::ledger::{Checked, Evidence, Ledger, LedgerError, Refusal, check_schema};
 use crate::pipeline::{Phase, Route, by_id};
 use crate::questions::{ASKED, CLOSED};
+use crate::said::Said;
 use crate::spec::slice::KEY_LANES;
 use crate::stats::Cohort;
 
@@ -88,6 +89,9 @@ pub struct Question {
     pub asked_at: String,
     pub open: bool,
     pub answers: Vec<String>,
+    /// The owner's words an agent answered it with, None in the page of an older chaperone.
+    #[serde(default)]
+    pub said: Option<Said>,
 }
 
 /// The `handoff` transition to ready (to done on a route without one)
@@ -300,17 +304,22 @@ fn questions(
                 (SELECT json_group_array(a.payload_json->>'note' ORDER BY a.id) FROM events a
                   WHERE a.lane_id = ?1 AND a.kind = 'attention.recorded'
                     AND a.payload_json->>'type' = 'answered'
-                    AND a.payload_json->>'answers' = q.id), {CLOSED}
+                    AND a.payload_json->>'answers' = q.id), {CLOSED},
+                (SELECT a.payload_json->'$.said' FROM events a
+                  WHERE a.lane_id = ?1 AND a.kind = 'attention.recorded'
+                    AND a.payload_json->>'type' = 'answered'
+                    AND a.payload_json->>'answers' = q.id ORDER BY a.id LIMIT 1)
            FROM events q WHERE q.lane_id = ?1 AND {ASKED} ORDER BY q.id"
     ))?;
     let asked = stmt.query_map([id], |r| {
-        let answers: String = r.get(2)?;
+        let (answers, said): (String, Option<String>) = (r.get(2)?, r.get(4)?);
         let answers: Vec<String> = serde_json::from_str(&answers).unwrap_or_default();
         Ok(Question {
             question: r.get(0)?,
             asked_at: r.get(1)?,
             open: answers.is_empty() && !r.get::<_, bool>(3)?,
             answers,
+            said: said.and_then(|said| serde_json::from_str(&said).ok()),
         })
     })?;
     let mut out: Vec<Question> = asked.collect::<Result<_, _>>()?;
@@ -332,6 +341,7 @@ fn questions(
                     asked_at: h.created_at.clone(),
                     open: true,
                     answers: Vec::new(),
+                    said: None,
                 });
             }
         }

@@ -8,11 +8,11 @@ use std::time::{Duration, Instant};
 
 use chaperone_core::child;
 use chaperone_core::ledger::Ledger;
-use chaperone_graph::{Error, commands_in, declares};
 use serde_json::{Value, json};
 
 use crate::checks::executable;
 use crate::output::{CliError, Outcome};
+use crate::worktree::{Error, commands_in, declares};
 
 const TIMEOUT: Duration = Duration::from_secs(30);
 

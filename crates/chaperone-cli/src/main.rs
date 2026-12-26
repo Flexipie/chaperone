@@ -6,7 +6,7 @@ mod checks;
 mod cleanup;
 mod cli;
 mod counts;
-mod doctor;
+mod entry;
 mod eval;
 mod evidence;
 mod explain;
@@ -37,6 +37,7 @@ mod timer;
 mod tui;
 mod update;
 mod work;
+mod worktree;
 
 use std::io::{IsTerminal, Write};
 use std::path::{Path, PathBuf};
@@ -279,7 +280,13 @@ fn run(cli: Cli, text: bool, asked: &Asked, meta: &mut Meta) -> Result<Outcome, 
         Cmd::Usage(cmd) => checks::usage(&open(&path)?, cmd),
         Cmd::Attention(cmd) => checks::attention(&open(&path)?, cmd),
         Cmd::Ask(args) => inbox::ask(&open(&path)?, &path, args),
-        Cmd::Inbox { json, live } => {
+        Cmd::Inbox {
+            question: Some(id), ..
+        } => {
+            let answer = open(&path)?.stored_answer(id)?;
+            Ok(Outcome::One(json!({ "id": id, "answer": answer })))
+        }
+        Cmd::Inbox { json, live, .. } => {
             let machines = Machines::load(&path)?;
             inbox::inbox(&open(&path)?, &path, &machines, json, live, meta)
         }
@@ -288,6 +295,7 @@ fn run(cli: Cli, text: bool, asked: &Asked, meta: &mut Meta) -> Result<Outcome, 
             text,
             by,
             why,
+            said_stdin: _,
             actor,
         } => {
             let machines = Machines::load(&path)?;
@@ -419,8 +427,7 @@ fn run(cli: Cli, text: bool, asked: &Asked, meta: &mut Meta) -> Result<Outcome, 
                 scan_reverts,
             )??))
         }
-        Cmd::Doctor { skills, .. } if skills.is_empty() => first_lane::run(&open(&path)?),
-        Cmd::Doctor { skills, repo } => doctor::run(&skills, repo.as_deref()),
+        Cmd::Doctor => first_lane::run(&open(&path)?),
         Cmd::Install => plugin::install(Path::new("claude")),
         Cmd::Uninstall => plugin::uninstall(Path::new("claude")),
         Cmd::Timer(cmd) => timer::run(cmd, &path),

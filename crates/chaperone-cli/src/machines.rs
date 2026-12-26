@@ -13,6 +13,7 @@ use chaperone_core::child::{self, Failed};
 use chaperone_core::ledger::Refusal;
 pub(crate) use chaperone_core::ledger::replace;
 use chaperone_core::queue::SourceText;
+use chaperone_core::said::Said;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -31,6 +32,7 @@ const MERGE_TIMEOUT: Duration = Duration::from_secs(240);
 const START_TIMEOUT: Duration = Duration::from_secs(240);
 const ANSWER_CAP: usize = 16 << 20;
 const STDIN_FLAG: &str = "--source-text-stdin";
+pub const SAID_FLAG: &str = "--said-stdin";
 
 #[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -307,8 +309,54 @@ impl Remote {
         self.call(args, WRITE_TIMEOUT, "")
     }
 
-    pub fn answer(&self, args: &[String], from: Option<&str>) -> Result<Value, CliError> {
-        self.call_fed(args, from, None, WRITE_TIMEOUT, "")
+    pub fn answer(
+        &self,
+        args: &[String],
+        from: Option<&str>,
+        said: Option<&Said>,
+    ) -> Result<Value, CliError> {
+        let unknown = format!(
+            ". The {} may be stored there: run the same again, that is safe",
+            args[0]
+        );
+        let Some(said) = said else {
+            return self.call_fed(args, from, None, WRITE_TIMEOUT, &unknown);
+        };
+        let mut args = args.to_vec();
+        args.insert(1, SAID_FLAG.into());
+        let input = json!(said).to_string();
+        let answered = self.call_fed(&args, from, Some(input.as_bytes()), WRITE_TIMEOUT, &unknown);
+        answered
+            .map_err(|e| self.too_old(e, SAID_FLAG, "the owner's words, and nothing was answered"))
+    }
+
+    pub fn question(&self, id: i64) -> Result<Option<Value>, CliError> {
+        let args: Vec<String> = INBOX.1.iter().map(|a| a.to_string()).collect();
+        let mut data = self.call(&args, READ_TIMEOUT, "")?;
+        let Value::Array(rows) = data["items"].take() else {
+            return Ok(None);
+        };
+        let asked = |r: &Value| r["group"] == "question" && r["id"] == id;
+        Ok(rows.into_iter().find(asked))
+    }
+
+    pub fn stored_answer(&self, id: i64) -> Result<Option<String>, CliError> {
+        let args = ["inbox".into(), format!("--question={id}")];
+        let data = self.call(&args, READ_TIMEOUT, "")?;
+        Ok(data["answer"].as_str().map(String::from))
+    }
+
+    fn too_old(&self, e: CliError, flag: &str, what: &str) -> CliError {
+        match e {
+            CliError::Passed(mut e) if e.code == "usage" && e.message.contains(flag) => {
+                e.message = format!(
+                    "{0}: its chaperone is too old to take {what}: update chaperone on {0}",
+                    self.machine
+                );
+                CliError::Passed(e)
+            }
+            e => e,
+        }
     }
 
     /// The text goes on stdin: any user of that machine can read a process's arguments.
@@ -321,16 +369,9 @@ impl Remote {
         args.insert(at, STDIN_FLAG.into());
         let input = json!(text.capped()).to_string();
         let added = self.call_fed(&args, None, Some(input.as_bytes()), WRITE_TIMEOUT, "");
-        added.map_err(|e| match e {
-            CliError::Passed(mut e) if e.code == "usage" && e.message.contains(STDIN_FLAG) => {
-                e.message = format!(
-                    "{0}: its chaperone is too old to take the issue's title and text, and nothing \
-                     was queued: update chaperone on {0}",
-                    self.machine
-                );
-                CliError::Passed(e)
-            }
-            e => e,
+        added.map_err(|e| {
+            let what = "the issue's title and text, and nothing was queued";
+            self.too_old(e, STDIN_FLAG, what)
         })
     }
 

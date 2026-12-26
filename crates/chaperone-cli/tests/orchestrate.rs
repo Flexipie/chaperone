@@ -1829,12 +1829,13 @@ fn a_lane_that_asks_or_is_blocked_wakes_the_session_itself() {
     let s = Setup::new(4);
     s.on();
     let looks = s.looks();
-    s.ask("1", "owner", "scope");
+    let owners = s.ask("1", "owner", "one_way");
     let mut id = String::new();
     s.passes(1, || id = s.ask("1", "orchestrator", "scope"));
     assert_eq!(s.wakes(), 1);
     let told = s.lines("prompts").concat();
     assert!(told.contains(&format!("- question:{id}")), "{told}");
+    assert!(!told.contains(&format!("- question:{owners}")), "{told}");
 
     s.passes(1, || s.blocked("2"));
     assert_eq!(s.wakes(), 2);

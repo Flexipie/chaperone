@@ -87,11 +87,11 @@ pub enum CliError {
 }
 
 /// A profile read's: the caller's input, or this side's failure.
-impl From<chaperone_graph::Error> for CliError {
-    fn from(e: chaperone_graph::Error) -> Self {
+impl From<crate::worktree::Error> for CliError {
+    fn from(e: crate::worktree::Error) -> Self {
         match e {
-            chaperone_graph::Error::Invalid(why) => Refusal::InvalidInput(why).into(),
-            chaperone_graph::Error::Internal(why) => CliError::Internal(why),
+            crate::worktree::Error::Invalid(why) => Refusal::InvalidInput(why).into(),
+            crate::worktree::Error::Internal(why) => CliError::Internal(why),
         }
     }
 }

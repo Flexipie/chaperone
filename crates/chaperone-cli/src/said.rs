@@ -20,8 +20,8 @@ use crate::cli::{
     self, ActorArgs, CheckCmd, Cli, Cmd, FindingCmd, OverturnKind, QueueCmd, WaiveKind, WorkCmd,
 };
 use crate::hook::sent_by_tool;
-use crate::machines::Machines;
-use crate::merge::in_agent_session;
+use crate::machines::{Machines, Remote, SAID_FLAG};
+use crate::merge::{NAMELESS, from_another, in_agent_session};
 use crate::output::CliError;
 use crate::plans::Clock;
 use crate::work::resolve_repo;
@@ -62,6 +62,7 @@ const WHOSE: &[&str] = &["the owner", "has held", "only the lane"];
 pub struct Asked {
     pub said: Option<String>,
     question: Option<i64>,
+    checked: bool,
     who: ActorArgs,
     typed: String,
 }
@@ -94,6 +95,7 @@ impl Asked {
             typed: typed.join(" "),
             said: own(text("said")),
             question: m.try_get_one("asked").ok().flatten().copied(),
+            checked: m.try_get_one("said_stdin").ok().flatten() == Some(&true),
             who: ActorArgs {
                 agent: own(agent),
                 session: own(text("session")),
@@ -102,7 +104,7 @@ impl Asked {
     }
 
     pub fn yes(&self) -> bool {
-        self.said.is_some() || self.question.is_some()
+        self.said.is_some() || self.question.is_some() || self.checked
     }
 }
 
@@ -160,7 +162,11 @@ pub fn refusal(what: &str) -> CliError {
 
 pub fn check(db: &Path, cmd: &Cmd, asked: &Asked) -> Result<(), CliError> {
     if !asked.yes() {
-        let name = cmd.write_name().filter(|n| OWNERS.contains(n));
+        let name = cmd.write_name();
+        if matches!(cmd, Cmd::Queue { .. }) && name.is_some_and(|n| n != "queue run") {
+            asked.who.or_owner()?;
+        }
+        let name = name.filter(|n| OWNERS.contains(n));
         let kept = name.filter(|_| !open_to_agents(cmd));
         return match kept {
             Some(name) if in_agent_session() || orchestrates(&asked.who.resolve(), None) => {
@@ -169,6 +175,19 @@ pub fn check(db: &Path, cmd: &Cmd, asked: &Asked) -> Result<(), CliError> {
             }
             _ => Ok(()),
         };
+    }
+    if asked.checked {
+        let said = sent_here(&Ledger::open(db)?, cmd, &asked.typed)?;
+        let _ = SPOKEN.set(said);
+        return Ok(());
+    }
+    if let (Cmd::Answer { id, text, .. }, Some(words)) = (cmd, &asked.said)
+        && let Some((machines, remote)) = Machines::named(db, id.0.as_deref())?
+    {
+        let mut said = spoken(words, &asked_there(&remote, id.1, text)?, Vec::new())?;
+        said.machine = Some(machines.machine);
+        let _ = SPOKEN.set(said);
+        return Ok(());
     }
     here(db, cmd)?;
     let ledger = Ledger::open(db)?;
@@ -190,6 +209,43 @@ pub fn check(db: &Path, cmd: &Cmd, asked: &Asked) -> Result<(), CliError> {
     };
     let _ = SPOKEN.set(said);
     Ok(())
+}
+
+pub fn passed_on() -> Option<&'static Said> {
+    SPOKEN.get()
+}
+
+fn asked_there(remote: &Remote, id: i64, text: &str) -> Result<Act, CliError> {
+    let row = remote.question(id)?.unwrap_or_default();
+    let Some(asked_at) = row["asked_at"].as_str() else {
+        let none = format!("that machine lists no question {id} that waits for an answer");
+        return Err(refuse(match remote.stored_answer(id) {
+            Ok(Some(first)) => format!("question {id} there is already answered, {first}"),
+            Ok(None) => format!("{none}, and has stored none for it"),
+            Err(_) => format!("{none}: it may already be answered"),
+        }));
+    };
+    Ok(answering(
+        id,
+        text,
+        Some((asked_at.into(), row["reason"].as_str())),
+    ))
+}
+
+fn sent_here(ledger: &Ledger, cmd: &Cmd, typed: &str) -> Result<Said, CliError> {
+    let no = |why: String| refuse(format!("{SAID_FLAG}: {why}, so nothing was answered"));
+    if !from_another() {
+        return Err(no("only another machine's chaperone passes it".into()));
+    }
+    let said: Said = serde_json::from_reader(io::stdin()).map_err(|e| no(e.to_string()))?;
+    let act = act(ledger, cmd, typed)?;
+    if said.machine.is_none() || said.act != act.what {
+        return Err(no(format!("the words are not for {}", act.what)));
+    }
+    if act.since.is_some_and(|since| said.typed_at <= since) {
+        return Err(no("the words are older than the question".into()));
+    }
+    Ok(said)
 }
 
 fn here(db: &Path, cmd: &Cmd) -> Result<(), CliError> {
@@ -333,6 +389,7 @@ fn answered(
         agent: through.agent,
         session: through.session,
         chat: None,
+        machine: None,
     })
 }
 
@@ -340,6 +397,20 @@ pub fn hint(e: CliError, name: Option<&str>, asked: &Asked) -> CliError {
     let owners = name.is_some_and(|n| OWNERS.contains(&n));
     let whose = |why: &str| WHOSE.iter().any(|w| why.contains(w)) && !why.contains("--said");
     match e {
+        CliError::Refused(Refusal::InvalidInput(why)) if why == NAMELESS => {
+            let words = match name {
+                Some("answer") => {
+                    ". The owner's words go with `chaperone answer <machine>:<id> \"<answer>\" \
+                     --said \"<their words>\"`, run where they typed them"
+                }
+                Some("queue add" | "queue pause" | "queue resume") => "",
+                _ if owners => {
+                    ". What the owner typed in this session's chat goes with `--said \"<their words>\"`"
+                }
+                _ => "",
+            };
+            refuse(format!("`{}` {why}{words}", name.unwrap_or("chaperone")))
+        }
         CliError::Refused(Refusal::InvalidInput(why))
             if owners && !asked.yes() && in_agent_session() && whose(&why) =>
         {
@@ -428,6 +499,7 @@ fn spoken(words: &str, act: &Act, yeses: Vec<String>) -> Result<Said, CliError> 
         agent: through.agent,
         session: through.session,
         chat: Some(chat),
+        machine: None,
     })
 }
 
@@ -581,8 +653,16 @@ fn flat(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
+fn answering(id: i64, text: &str, asked: Option<(String, Option<&str>)>) -> Act {
+    let (since, reason) = asked.unzip();
+    Act {
+        what: format!("the answer \"{text}\" to question {id}"),
+        since,
+        one_way: reason.flatten() == Some("question.one_way"),
+    }
+}
+
 fn act(ledger: &Ledger, cmd: &Cmd, typed: &str) -> Result<Act, CliError> {
-    let mut one_way = false;
     let as_typed = || {
         let what = format!("`{typed}`");
         let last = ledger.last_said(&what)?;
@@ -603,10 +683,9 @@ fn act(ledger: &Ledger, cmd: &Cmd, typed: &str) -> Result<Act, CliError> {
         Cmd::Answer { id, text, .. } => {
             let id = id.1;
             let asked = ledger.questions(None)?.into_iter().find(|q| q.id == id);
-            let reason = asked.as_ref().and_then(|q| q.reason.as_deref());
-            one_way = reason == Some("question.one_way");
-            let what = format!("the answer \"{text}\" to question {id}");
-            (what, asked.map(|q| q.asked_at))
+            let asked = asked.as_ref();
+            let asked = asked.map(|q| (q.asked_at.clone(), q.reason.as_deref()));
+            return Ok(answering(id, text, asked));
         }
         Cmd::Overrule { id, instead, .. } => (
             format!("\"{instead}\" instead of choice {}", id.1),
@@ -664,7 +743,7 @@ fn act(ledger: &Ledger, cmd: &Cmd, typed: &str) -> Result<Act, CliError> {
                     return Ok(Act {
                         what,
                         since,
-                        one_way,
+                        one_way: false,
                     });
                 }
             };
@@ -721,7 +800,7 @@ fn act(ledger: &Ledger, cmd: &Cmd, typed: &str) -> Result<Act, CliError> {
     Ok(Act {
         what,
         since,
-        one_way,
+        one_way: false,
     })
 }
 
