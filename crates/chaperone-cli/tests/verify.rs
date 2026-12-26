@@ -3691,17 +3691,17 @@ fn a_cut_never_overwrites_what_the_lane_does_meanwhile() {
     let staged = "printf 'mine;\\n' >> lib.rs; PATH=${PATH#*:} git add lib.rs";
     let commit = "PATH=${PATH#*:} git commit -q --allow-empty -m mine";
     let switch = "PATH=${PATH#*:} git switch -q -c other";
+    let locked = ": > \"$(PATH=${PATH#*:} git rev-parse --absolute-git-dir)/index.lock\"";
     let with_edit = "a;\n// x\nb;\nmine;\n";
     for (at, does, left, commits) in [
         ("--get commit.gpgsign", edit, with_edit, 0),
+        ("--get commit.gpgsign", staged, with_edit, 0),
+        ("--get commit.gpgsign", commit, text, 1),
+        ("--get commit.gpgsign", locked, text, 0),
         ("write-tree", edit, with_edit, 0),
-        ("write-tree", staged, with_edit, 0),
         ("update-ref", edit, "a;\nb;\nmine;\n", 1),
-        ("update-ref", commit, text, 1),
-        ("update-ref", staged, "a;\nb;\nmine;\n", 1),
-        ("hash-object", commit, text, 1),
-        ("commit-tree", commit, text, 1),
-        ("commit-tree", switch, text, 0),
+        ("update-ref", commit, "a;\nb;\n", 1),
+        ("update-ref", switch, "a;\nb;\n", 1),
     ] {
         let lane = cut_lane(
             tidied(json!([ruling("c1", "cut")]), json!([]), json!([])),
@@ -3729,11 +3729,7 @@ fn a_cut_never_overwrites_what_the_lane_does_meanwhile() {
         let theirs = if does == staged { "lib.rs" } else { "" };
         assert_eq!(index, theirs, "{at}: {does}");
         let cut = newest(&lane, "tidy")["cut"].as_array().unwrap().len();
-        assert_eq!(
-            cut,
-            usize::from(at == "update-ref" && does != commit),
-            "{at}: {does}"
-        );
+        assert_eq!(cut, usize::from(at == "update-ref"), "{at}: {does}");
     }
 }
 

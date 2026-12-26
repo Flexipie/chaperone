@@ -724,6 +724,21 @@ fn keep_skip(
     Ok(())
 }
 
+struct IndexLock(PathBuf);
+
+impl IndexLock {
+    fn take(at: PathBuf) -> Option<Self> {
+        std::fs::File::create_new(&at).ok()?;
+        Some(Self(at))
+    }
+}
+
+impl Drop for IndexLock {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
 fn commit_cuts(
     wt: &Path,
     item: &WorkItem,
@@ -787,8 +802,12 @@ fn commit_cuts(
     };
     let own = PathBuf::from(git(&["rev-parse", "--absolute-git-dir"])?.trim());
     let (cut, index) = (own.join("chaperone-cut"), own.join("chaperone-index"));
+    // Git's own lock: while it is held the lane can stage and commit nothing.
+    let lock = IndexLock::take(own.join("index.lock"))?;
+    let no_hook = ["-c", "core.hooksPath=/dev/null"];
     let on_index = |args: &[&str]| {
-        let ran = git::git_on(&index, wt, args, Instant::now() + RUN_TIMEOUT, 1024 * 1024).ok();
+        let args = [&no_hook[..], args].concat();
+        let ran = git::git_on(&index, wt, &args, Instant::now() + RUN_TIMEOUT, 1024 * 1024).ok();
         ran.and_then(|(out, cut)| String::from_utf8(out).ok().filter(|_| !cut))
     };
     let entry = |path: &str, after: &str| {
@@ -803,12 +822,10 @@ fn commit_cuts(
         ))
     };
     let commit = || {
-        on_index(&["read-tree", head])?;
-        let mut entries = Vec::new();
+        std::fs::copy(own.join("index"), &index).ok()?;
         for (path, _, after) in &files {
             let entry = entry(path, after)?;
             on_index(&["update-index", "--cacheinfo", &entry])?;
-            entries.push(entry);
         }
         let tree = on_index(&["write-tree"])?;
         let message = "cut comments that restate the code";
@@ -826,20 +843,10 @@ fn commit_cuts(
         for (path, before, after) in &files {
             here().then(|| swap(path, before, after))??;
         }
-        let no_hook = [
-            "-c",
-            "core.hooksPath=/dev/null",
-            "update-ref",
-            "-m",
-            message,
-        ];
-        here().then(|| git(&[&no_hook[..], &[&branch, commit, head]].concat()))??;
-        for ((path, before, _), entry) in files.iter().zip(&entries) {
-            // Else the lane has staged an edit of its own.
-            if holds("", path, before) {
-                git(&["update-index", "--cacheinfo", entry]);
-            }
-        }
+        // HEAD, not the branch: a switch to a new branch takes no lock.
+        let moves = ["update-ref", "-m", message, "HEAD", commit, head];
+        here().then(|| git(&[&no_hook[..], &moves].concat()))??;
+        let _ = std::fs::rename(&index, own.join("index"));
         Some(commit.to_string())
     };
     let commit = commit();
@@ -853,6 +860,7 @@ fn commit_cuts(
             }
         }
     }
+    drop(lock);
     Some((commit?, made))
 }
 
