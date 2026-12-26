@@ -98,7 +98,7 @@ pub(crate) fn claude_projects(
     Ok(())
 }
 
-/// Claude Code's own `<synthetic>` messages, as after an API error, count 0 tokens.
+/// Claude Code writes `<synthetic>` messages itself, as after an API error.
 fn answered(d: &Value) -> bool {
     let model = d["message"]["model"].as_str();
     d["type"] == "assistant" && !model.is_some_and(|m| m.starts_with('<'))
