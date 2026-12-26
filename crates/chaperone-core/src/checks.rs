@@ -1267,7 +1267,7 @@ impl Ledger {
     }
 
     /// The event lane `work` last moved on and the `nudged` attentions recorded
-    /// after it, less a quiet lane's (#612): the hook's auto-resume streak (#415).
+    /// after it, less a quiet lane's: the hook's auto-resume streak (#415).
     pub fn nudge_streak(&self, work: i64) -> Result<(Option<i64>, i64), LedgerError> {
         let after = crate::engine::newest_move(self.conn(), work)?;
         let quiet = format!("attention:{work}:nudged:{}*", crate::work::QUIET_KEY);
