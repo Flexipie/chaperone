@@ -194,14 +194,12 @@ pub struct Running {
     pub told: Option<Told>,
 }
 
-/// What a finished lane was told since it said ready, when nothing else keeps it at work.
+/// What a finished lane was last told after it said ready.
 #[derive(Clone, Debug)]
 pub struct Told {
     pub event: i64,
     pub at: String,
-    /// The commit it handed off.
     pub commit: String,
-    /// It is done with it.
     pub settled: bool,
 }
 
@@ -725,8 +723,8 @@ impl Ledger {
         Ok(recorded(applied, Some(lane.work_id)))
     }
 
-    /// Records that finished lane `work` is done with what it was `told`, its branch still at
-    /// `head`, the commit it handed off; or, once settled, that the branch moved to `head`.
+    /// Records that finished lane `work` is done with what it was `told`, or, once settled,
+    /// that its branch moved.
     pub fn queue_settle(
         &self,
         actor: &Actor,
