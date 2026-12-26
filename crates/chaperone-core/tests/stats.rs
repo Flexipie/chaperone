@@ -1272,7 +1272,7 @@ fn escapes_and_reverts_per_merged_pr() {
         assert!(matches!(refused, Err(Refusal::InvalidInput(_))), "{fix}");
     }
     let bad = record("nope".into(), "o/r#91", "n", false, false);
-    assert!(matches!(bad, Err(Refusal::InvalidInput(m)) if m.starts_with("--pr must be")));
+    assert!(matches!(bad, Err(Refusal::InvalidInput(m)) if m.starts_with("pr must be")));
     // A manual record of the revert's fix first does not hide the revert.
     record(format!("o/r#{b}"), "abcdef1234", "reverted", false, false).unwrap();
     let revert = record(
