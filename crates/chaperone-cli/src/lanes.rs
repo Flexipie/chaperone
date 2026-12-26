@@ -186,20 +186,50 @@ pub(crate) fn herdr_agents() -> Read {
 /// What each lane [`asks`], one GraphQL query per repo, all at once. What a repo answered is kept when
 /// another's read fails.
 fn github(lanes: &[LaneRow]) -> Read {
+    let (data, errors) = by_repo(lanes.iter().flat_map(asks).map(|(alias, what, r)| {
+        let fields = if what == "issue" { "state" } else { PR_FIELDS };
+        (alias, what, r, fields)
+    }));
+    let errors: Vec<_> = errors.iter().map(|(r, e)| format!("{r}: {e}")).collect();
+    let error = (!errors.is_empty()).then(|| errors.join("; "));
+    Ok((data.into(), error))
+}
+
+pub fn pulls(prs: &[String], fields: &str) -> BTreeMap<String, Result<Value, String>> {
+    let asks = prs.iter().enumerate();
+    let asks = asks.map(|(i, pr)| (format!("p{i}"), "pullRequest", pr.as_str(), fields));
+    let (mut data, errors) = by_repo(asks);
+    let mut read = |(i, pr): (usize, &String)| {
+        let found = data.get_mut(&format!("p{i}"));
+        let found = found.map_or(Value::Null, |repo| repo["pullRequest"].take());
+        let repo = pr.rsplit_once('#').map_or("", |(repo, _)| repo);
+        let why = errors.get(&repo.to_lowercase()).map(String::as_str);
+        let why = why.unwrap_or("not in GitHub's answer");
+        let found = Some(found).filter(|v| !v.is_null());
+        (
+            pr.clone(),
+            found.ok_or_else(|| format!("gh gave no {pr}: {why}")),
+        )
+    };
+    prs.iter().enumerate().map(&mut read).collect()
+}
+
+fn by_repo<'a>(
+    asks: impl Iterator<Item = (String, &'a str, &'a str, &'a str)>,
+) -> (Map<String, Value>, BTreeMap<String, String>) {
     let mut queries: BTreeMap<String, String> = BTreeMap::new();
-    for (alias, what, r) in lanes.iter().flat_map(asks) {
+    for (alias, what, r, fields) in asks {
         let Some((repo, n)) = r.rsplit_once('#') else {
             continue;
         };
         let (owner, name) = repo.split_once('/').unwrap_or_default();
-        let fields = if what == "issue" { "state" } else { PR_FIELDS };
         *queries.entry(repo.to_lowercase()).or_default() += &format!(
             "{alias}: repository(owner: {}, name: {}) {{ {what}(number: {n}) {{ {fields} }} }}\n",
             json!(owner),
             json!(name),
         );
     }
-    let (mut data, mut errors) = (Map::new(), Vec::new());
+    let (mut data, mut errors) = (Map::new(), BTreeMap::new());
     thread::scope(|s| {
         let reads: Vec<_> = queries
             .iter()
@@ -214,11 +244,10 @@ fn github(lanes: &[LaneRow]) -> Read {
                 Ok((_, error)) => error,
                 Err(error) => Some(error),
             };
-            errors.extend(error.map(|e| format!("{repo}: {e}")));
+            errors.extend(error.map(|e| (repo.clone(), e)));
         }
     });
-    let error = (!errors.is_empty()).then(|| errors.join("; "));
-    Ok((data.into(), error))
+    (data, errors)
 }
 
 /// What to ask GitHub about a lane not done: the query alias, the field and

@@ -36,7 +36,11 @@ lane's status, head, PR and failing gates; `chaperone work handoffs $2` (the new
 
 `chaperone work get $2`. Never claimed (`pipeline_id` null), or `queued` with no holder (reopened):
 `chaperone work claim $2 --worktree "$(git rev-parse --show-toplevel)" --branch "$(git branch --show-current)" --lease-secs 86400`,
-plus `--pipeline <id>` when the arguments name one. Claimed by your `agent` and `session` for
+plus `--pipeline <id>` when the arguments name one. When the stop hook sent this session on from the lane's
+last item, go on. Else a person started it, with all their tools, as a spawner claims first, and the claim
+switched those off for the next session only. Unless it printed a `settings_warning`, end the turn here: ask
+them to close this session, start `claude` again in this worktree and the same shell, and repeat the same
+`/chaperone:lane` line. Claimed by your `agent` and `session` for
 this worktree and branch: if `lease_state` is not `active`, `chaperone work heartbeat $2`.
 Anything else: Needs you.
 
@@ -106,6 +110,12 @@ that helps you build; keep only those the repo's bar asks for and delete the res
 delete, skip or weaken a test to get green on a real failure. Verify's `diff` step refuses a
 removed test, a removed or changed assertion, a new skip or a changed snapshot until a lane
 commit has the trailer `Test-change: <path> <why>` for its file; the PR body shows the reason.
+
+The session has only the tool servers and skills that the base profile's `[claude]` or the owner's `plans.toml`
+names, Chaperone's and the repo's. One the task needs and the session lacks goes in the next handoff's
+`blockers`, with the line that adds it (`mcp_servers = ["<name>"]`, or `plugins`, `skills`, `bundled_skills`)
+and both places it can go: `[claude]` in the repo's `.chaperone/profile.toml`, or `[lane_tools."<owner/name>"]`
+in `plans.toml` beside this machine's ledger, which needs no change to the repo.
 
 The smallest complete change. A bug whose cause is not plain: invoke `chaperone:diagnose` with
 the symptom, the failing command and `--fix`. Commit with short plain messages; leave the tree

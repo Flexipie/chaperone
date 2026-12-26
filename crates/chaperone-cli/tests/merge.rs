@@ -491,12 +491,6 @@ fn repo_is_owner_name_from_a_slug_or_a_checkout() {
     assert!(ok && out["repo_slug"] == "acme/gadget", "{out}");
 }
 
-/// `work sweep-merged` reads each open lane's PR once: a merge is recorded
-/// as GitHub has it, then a lane with no live lease is handed off done and
-/// one with a live lease has its agent told; an open or closed PR writes
-/// nothing; a refusal or a gh failure is listed and the rest go on; a lane
-/// the caller holds is skipped. Again, a recorded merge is not read: its
-/// agent is not told twice, and once its lease ends it is handed off done.
 #[test]
 fn sweep_merged_records_what_github_merged() {
     let dir = tempfile::tempdir().unwrap();
@@ -507,7 +501,10 @@ fn sweep_merged_records_what_github_merged() {
     for (name, body) in [
         (
             "gh",
-            format!("#!/bin/sh\necho \"$*\" >> {log:?}\ncat {views:?}/view-$3.json\n"),
+            format!(
+                "#!/bin/sh\necho \"$*\" >> {log:?}\n{}\n",
+                common::gh_views(&views.join("view"))
+            ),
         ),
         (
             "herdr",
@@ -606,7 +603,15 @@ fn sweep_merged_records_what_github_merged() {
         std::fs::read_to_string(&log)
             .unwrap_or_default()
             .lines()
+            .filter(|l| l.starts_with("api graphql"))
             .count()
+    };
+    let asked = || {
+        let log = std::fs::read_to_string(&log).unwrap();
+        let last = log.rsplit("api graphql").next().unwrap();
+        (1..=8)
+            .filter(|n| last.contains(&format!("(number: {n})")))
+            .collect::<Vec<i64>>()
     };
 
     let (ok, out) = run("sweep", &["work", "sweep-merged"]);
@@ -635,10 +640,13 @@ fn sweep_merged_records_what_github_merged() {
         "refused: o/r#5 has head branch other on GitHub, not the lane's branch b-5"
     );
     assert!(
-        by("errors", 6)["error"].as_str().unwrap().starts_with("gh"),
+        by("errors", 6)["error"]
+            .as_str()
+            .unwrap()
+            .starts_with("gh gave no o/r#6: gh api graphql: "),
         "{out}"
     );
-    assert_eq!(gh_calls(), 6);
+    assert_eq!((gh_calls(), asked()), (1, vec![1, 2, 3, 4, 5, 6]));
     assert_eq!(run("o", &["work", "get", "1"]).1["status"], "done");
     assert_ne!(run("o", &["work", "get", "2"]).1["status"], "done");
     let told = format!(
@@ -665,7 +673,8 @@ fn sweep_merged_records_what_github_merged() {
     assert!(ok, "{again}");
     assert_eq!(ids(&again["recorded"]), Vec::<i64>::new());
     assert_eq!(ids(&again["skipped"]), [2, 7]);
-    assert_eq!(gh_calls(), 6 + 4);
+    assert_eq!(ids(&again["closed"]), [4]);
+    assert_eq!((gh_calls(), asked()), (2, vec![3, 5, 6]));
     let looked = format!("{told}agent list\n");
     assert_eq!(std::fs::read_to_string(&herdr_log).unwrap(), looked);
     assert_eq!(events(2), events_2);
@@ -676,7 +685,7 @@ fn sweep_merged_records_what_github_merged() {
     assert!(ok, "{last}");
     assert_eq!(ids(&last["recorded"]), [2]);
     assert_eq!(last["recorded"][0]["done_by"], "sweep");
-    assert_eq!(gh_calls(), 10 + 4);
+    assert_eq!((gh_calls(), asked()), (3, vec![3, 5, 6]));
     assert_eq!(run("o", &["work", "get", "2"]).1["status"], "done");
 }
 
@@ -693,7 +702,7 @@ impl Merges {
         let (bin, at) = (dir.path().join("bin"), dir.path());
         std::fs::create_dir(&bin).unwrap();
         for (name, body) in [
-            ("gh", format!("cat {at:?}/view-$3.json")),
+            ("gh", common::gh_views(&at.join("view"))),
             (
                 "herdr",
                 format!(
@@ -772,6 +781,35 @@ impl Merges {
     fn agents(&self, list: &str) {
         std::fs::write(self.dir.path().join("agents.json"), list).unwrap();
     }
+}
+
+#[test]
+fn a_sweep_asks_for_a_closed_pr_once_an_hour() {
+    let m = Merges::new(2);
+    m.agents(r#"{"result": {"agents": []}}"#);
+    let file = m.dir.path().join("ledger.db.closed");
+    let sweep = || m.ok("sweep", &["work", "sweep-merged"]);
+    let count = |out: &Value, list: &str| out[list].as_array().unwrap().len();
+
+    let out = sweep();
+    assert_eq!((count(&out, "errors"), m.merges()), (2, 0), "{out}");
+    assert_eq!((count(&out, "open"), count(&out, "closed")), (0, 0));
+
+    for n in 1..=2 {
+        m.github(n, "CLOSED", &format!("b-{n}"));
+    }
+    assert_eq!(count(&sweep(), "closed"), 2);
+    m.github(1, "MERGED", "b-1");
+    assert_eq!((count(&sweep(), "closed"), m.merges()), (2, 0));
+    let seen: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    let at = seen["o/r#1"].as_u64().unwrap();
+    std::fs::write(&file, json!({"o/r#1": at - 3600, "o/r#2": at}).to_string()).unwrap();
+    let out = sweep();
+    assert_eq!((count(&out, "recorded"), m.merges()), (1, 1), "{out}");
+
+    m.github(2, "MERGED", "b-2");
+    std::fs::write(&file, "cut sh").unwrap();
+    assert_eq!((count(&sweep(), "recorded"), m.merges()), (1, 2));
 }
 
 #[test]

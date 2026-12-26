@@ -177,7 +177,7 @@ terminal = "ssh"          # what `g` in the terminal UI connects with: `ssh` (de
 ```
 
 A name is letters, digits, `.`, `_` and `-`. A file that does not fit is `invalid_input` for what
-reads it: `inbox`, `lanes`, `queue`, `brief`, `answer`, `lane` and `merge` with `--machine`, and the terminal UI. They run the other machine's own
+reads it: `inbox`, `lanes`, `queue`, `brief`, `report`, `answer`, `lane` and `merge` with `--machine`, and the terminal UI. They run the other machine's own
 `chaperone` with `ssh -o BatchMode=yes -o ConnectTimeout=5`, from its non-login `PATH`, on its default ledger.
 
 `queue --machine <name> run` is `invalid_input`: each machine's own timer runs its queue; `queue level` takes the checkout's path on that machine.
@@ -186,6 +186,7 @@ reads it: `inbox`, `lanes`, `queue`, `brief`, `answer`, `lane` and `merge` with 
 `machines-last/` beside the ledger, and leave a process (`reread-machines`, internal) behind that reads them again for the next call
 (one at a time per machine and list). With `--live` they ask every remote at once, for at most 20 s, and wait.
 Every row has `machine`, and `age_secs`: null for a row read now, else how old it is.
+`report` asks every remote at once too, for at most 20 s, and keeps nothing: a reading is of one day (below).
 `meta.source_freshness.machines.<name>` is `{status, error, age_secs}`: `fresh` read now (`error` set only when
 the rows could not be kept), `kept` the last reading, `error` when the newest attempt failed, which never fails the
 command. `age_secs` is null when there is no reading yet.
@@ -439,8 +440,10 @@ handoff failed; the merge is recorded either way. An agent the prompt reached is
 
 `work sweep-merged` is new (#409): it records the merges GitHub made without `merge` (its
 merge queue), so the lane skill and the orchestrator can run it from any session. It reads every
-open item (not done or cancelled, all pages) with a `pr_ref`, in turn, and makes at most one
-`gh pr view` per item (the fields `work merged` reads). A PR `MERGED` is recorded as `work merged`
+open item (not done or cancelled, all pages) with a `pr_ref`, and asks GitHub for all their PRs
+with one `gh api graphql` query per repo (#656; the fields `work merged` reads, 10 seconds a query). A PR
+found `CLOSED` is asked for again only after an hour, as it can be opened again; until then it is listed
+`closed` as last read. When each was read is kept in `<ledger>.closed`; without that file all are asked for. A PR `MERGED` is recorded as `work merged`
 records it on a claimed item (the same repo, fork and branch checks), then, as `merge` does, the item is
 handed off `done` when no live lease holds it, else its agent is told through `herdr agent
 prompt`; when that prompt fails and `herdr agent list` has no agent of the lane's name or in its
@@ -865,13 +868,15 @@ The readings are in `claude-usage/` beside the ledger, one file per login: `{log
 
 `explain <work id>` (#531) writes the plain-words text that page starts with, about the commit the lane last handed off: what changes for a user, what could go wrong, what is worth a second look, and whether to merge and why. One session of the current pipeline's `explain` check (lean6: no tools, at most `explain_tokens` and `explain_timeout`), whatever pipeline the lane is on, is given the goal, what the page says was checked and the diff, as data. `data` is the `check.finished` `explain` it wrote (events.md), with exit 0 also when no text came of it: `outcome` is then `skipped` and `error` says why, and so does the page, which keeps the lane's last text if it has one. A text about another commit than the one handed off is shown with that commit named. No gate reads any of it. A handoff that enters ready starts `explain <id> --missing` in a process of its own and neither waits for it nor reports it. `--missing` starts no session when the commit has a text and prints `{work_id, head_sha, already: true}`. A second `explain` on the lane waits for the first; it takes none of the lane's run lock, so a `verify` is never refused for it. A lane that has handed off no commit is `invalid_input`. For a lane of another machine, run it there.
 
-`report` is new (#620): one day of this machine, read from the ledger in one read transaction and from its counts of failed and slow commands (above). The day is `--day`, by default today, from midnight to midnight by this machine's clock; one that is no `YYYY-MM-DD` day or has not begun is `invalid_input`. It prints one page of text, with at most five rows of each list and how many more there are, unless `--format` is given; then `data` has all of them: `{day, start, end, times, lanes, silent_lanes, many_rounds, failed_starts, ended_orchestrators, extra_reviewers, refused, slow_commands, commands_note}`, `start` and `end` in UTC. A number nothing recorded is null, on the page `not known`, never 0.
+`report` is new (#620): one day of every machine in `machines.toml` (#621). The day is `--day`, by default today, from midnight to midnight by this machine's clock; one that is no `YYYY-MM-DD` day or has not begun is `invalid_input`. Each machine reads that day and the seven before it once, from its ledger in one read transaction and from its counts of failed and slow commands (above); the others are told the days as UTC times (`--ends`, internal), so their time zone does not matter. A machine that cannot be read is in `not_read`, `{machine, why}`, and on the page as `NOT READ`, and in no number; that never fails the command. One whose chaperone has no such report says to update it there. It prints one page of text, with at most five rows of each list and how many more there are, unless `--format` is given; then `data` has all of them: `{day, start, end, machines, not_read, counts, times, lanes, silent_lanes, many_rounds, failed_starts, ended_orchestrators, extra_reviewers, refused, slow_commands, commands_note}`, `start` and `end` in UTC, `machines` those read, this one first. Each row but those of the last three lists has its `machine`; on the page another machine's lane is `<machine>:<key>`. A number nothing recorded is null, on the page `not known`, never 0.
 
-- `lanes` has each lane whose PRs are all merged, the last one that day: `{work_id, key, repo, title}` and, in minutes, `queue_min` (from the `queue.added` of the item its first claim took to that claim), `building_min` (from the claim to the start of the first check of a `verify`), `verify_to_ready_min` (from there to the first ready handoff with its PR), `ready_to_merged_min` (from there to the merge, `stats`' `ready_to_merge_h`) and `longest_silence_min` (before that handoff). `times` has for each of the five `{known, median, worst, worst_lane}` over the lanes where it is known. A ready lane that is not merged is in neither.
+- `counts` has how many rows each list has. `counts`, each of `times` and each row of `extra_reviewers`, `refused` and `slow_commands` have `compared`: per number `{day_before, week_median, week_days, worse}`. `week_median` is over the seven days before that day, without the days on which no lane merged; `week_days` is how many of them are known, and under three it is null, on the page `too few`. A row an earlier day does not have counts as 0 there, its times as not known. Commands are compared only with days on which the same machines counted for the whole day. The page has it as `45m (30m, 20m)`: the day, the day before, the median.
+- `worse`, on the page `! WORSE`, is a number at least a quarter above both (or the one that is known), and by at least 5 minutes for a time, 5 seconds for a slowest command, 5 for how often a command was refused or slow, and 1 for any other count. `lanes`, the number of reviewers, their `runs`, `findings` and `confirmed`, and `total_ms` are never `worse`.
+- `lanes` has each lane whose PRs are all merged, the last one that day: `{work_id, key, repo, title}` and, in minutes, `queue_min` (from the `queue.added` of the item its first claim took to that claim), `building_min` (from the claim to the start of the first check of a `verify`), `verify_to_ready_min` (from there to the first ready handoff with its PR), `ready_to_merged_min` (from there to the merge, `stats`' `ready_to_merge_h`) and `longest_silence_min` (before that handoff). `times` has for each of the five `{known, median, worst, worst_lane}` over the lanes of all machines where it is known. A ready lane that is not merged is in neither.
 - A silence is the time in which a lane's own sessions recorded nothing while it was at work. Not counted: the time a check of its own ran, it was held for its Claude account, a question of its was open, or it was ready, blocked, queued or over. What another session records on the lane, a nudge say, does not end it. `silent_lanes` has the longest of each lane, merged or not, that was 30 minutes or more: `{minutes, since, still}` with the lane's fields. It is measured up to the end of the day, or to now, and `still` says that it was not over by then, so one that goes on for days is in the report of each.
 - `many_rounds` has each lane with 3 or more `review_rounds` (complete reviews, over all the PRs the lane has had) or `send_back_rounds` by the end of the day, one of them on it.
-- `failed_starts` and `ended_orchestrators` are the day's `queue.failed` and `orchestrator.ended` (events.md) with their `at`. `extra_reviewers` has per reviewer `{reviewer, runs, answered, findings, confirmed, median_min, worst_min}`, as `stats` counts them.
-- `refused` has `{command, reason, code, count}` and `slow_commands` `{command, count, longest_ms, total_ms}` of the commands that took 1 second or more, the most and the longest first. Both are null when nothing was counted by the end of the day or a file cannot be read, and `commands_note` says which, or that the counts begin within the day.
+- `failed_starts` and `ended_orchestrators` are the day's `queue.failed` and `orchestrator.ended` (events.md) with their `at`. `extra_reviewers` has per reviewer, over the machines, `{reviewer, runs, answered, unanswered, findings, confirmed, median_min, worst_min}`, as `stats` counts them.
+- `refused` has `{command, reason, code, count}` and `slow_commands` `{command, count, longest_ms, total_ms}` of the commands that took 1 second or more, summed over the machines, the most and the longest first. Both are null when no machine counted anything by the end of the day or could read its file, and `commands_note` says which, or that the counts begin within the day, with more than one machine read per machine.
 
 `stats` is new (#89). It prints [R11](research/r11-observability-cost-metrics.md)'s numbers for a cohort of lanes, read from the log in one statement (the cohort's events in lane order, each lane folded once), then one query per lane for its spec as it stood at the claim (`planned_size`); nothing is stored, so every total is a sum over what these read. The cohort is the lanes with a `pr.merged` whose `merged_at` is at or after `--merged-since` (`YYYY-MM-DD`, read as 00:00 UTC, or RFC 3339 UTC with milliseconds; anything else is `invalid_input`), or the `--work` ids (repeat the flag; a repeated id counts once, an unknown one is `not_found`). An empty cohort is `lanes: 0` with null medians. `data` is `{cohort, lanes}`. With `--scan-reverts` it first records each revert of a cohort lane's merged PR found on its repo's default branch (events.md "Escapes"; through `gh api`, so it needs `gh` signed in, and it is a write: `--agent`/`--session`), then prints the numbers with `reverts` known. `pipeline history --scan-reverts` does the same over every merged lane (of `--repo` when given). `escape record` (#276) writes one `escape.recorded` on the lane that merged `--pr` and answers the record as `attention record` does; a PR no lane merged is `invalid_input`, and the same `--pr` and `--fix` again replay. `--revert` records a revert, as the scan does, for one it cannot see or one that reached production.
 
@@ -946,6 +951,49 @@ any other name is refused before anything is written. It goes in the claim's pay
 `account` (no column). `work get` (so `work board` and `lanes` too) shows `account`: the newest
 `lane.claimed` or `lane.taken_over`'s, or a `lane.renewed`'s since that named one; null when it
 named none, so a renewal without `--account` keeps it and a takeover without one clears it.
+
+`work claim` (#641) also writes `.claude/settings.local.json` in the worktree it is given, so that each Claude
+session started there, on any account, has only Chaperone's plugin and the tool servers, plugins and skills the
+repo ships. The user's other sessions do not read it, and nothing under a Claude config dir is changed. What a
+lane keeps of the user's own is in `[claude]` of `.chaperone/profile.toml` on the base branch, each key optional:
+
+```toml
+[claude]
+mcp_servers = ["sentry"]         # by the name `claude mcp list` shows
+plugins = ["name@marketplace"]   # as in `enabledPlugins`
+skills = ["merge"]               # by the folder's name; a claude.ai one is `anthropic-skills:<name>`
+bundled_skills = true            # the skills Claude Code ships with; false when unset
+```
+
+The owner of a machine adds to that list there, for lanes of one repo or of all, without a change to the repo:
+the same keys, in `plans.toml` in the ledger's folder (`plans`, above; the file needs its `machine` line):
+
+```toml
+[lane_tools."*"]                 # lanes of every repo
+skills = ["merge"]
+
+[lane_tools."owner/name"]        # this repo's lanes too
+mcp_servers = ["puppeteer"]
+```
+
+A lane keeps what any of them names. A binary from before `lane_tools` refuses a `plans.toml` that has it, so update
+the machine first.
+
+A key the owner set or changed in the file is kept. What an earlier claim put there (kept in the worktree's git
+dir as `chaperone-lane-settings.json`) is written anew by each claim, so a lane gets a tool added to
+`plans.toml`, or to the profile once that is merged and fetched, at its next claim and in the session after it. The skills and plugins switched off are those found
+at the claim in `~/.claude`, `$CLAUDE_CONFIG_DIR` and each `config_dir` of `plans.toml`. The path is added to the
+clone's `info/exclude`. A file that cannot be written never refuses the claim: `settings_warning` in its output
+says why, and the lane then loads all the user has. That is so when the path is not a linked worktree (the user's
+own sessions would read the file), git tracks the file, it is behind a symlink, or the profile or a settings file
+does not load. A spawner claims before it starts the agent, so a lane it started, from the queue or by hand, and one moved to
+another account have the file from their first call. An open session keeps what
+it started with, so one that makes the first claim itself (a person typed `/chaperone:lane` with no spawner) asks
+to be started again before it does any work.
+
+Claude Code sets what cannot be kept by name: a claude.ai connector, and a server that a plugin brings (the
+plugin's skills and hooks load). A server Claude Code itself adds, or one the user's own `allowedMcpServers`
+names, still loads. Codex and Cursor have no such file, so their lanes start with all the user has.
 
 Switching a lane's account (#456) is that renewal: `work claim <id> --account <other>` as the
 holder writes one `lane.renewed` naming it, and `stats` files the lane's later tokens under it.
@@ -1036,15 +1084,15 @@ lane is on (the tip of its `branch`, else `HEAD`, as a ready handoff reads it, w
 that commit's numstat against the merge base (committed files only, no renames; the bases are
 read as remote-tracking refs, so a local branch named `origin/main` is never taken for one) and
 its tree, those two within one 10 s deadline. A stack's layer is measured against the layer
-below: when the lane's `branch` is on origin, `gh pr list --head <branch> --state open` (in the
-worktree, within 120 s) names its PR's base, and a base other than `main` or `master` is the
+below: when the lane's `branch` is on origin, `gh api` of
+`repos/<repo_slug>/pulls?state=open&head=<owner>:<branch>`, the head percent-encoded (REST, which costs no GraphQL points, #656; in the worktree, within 120 s) names its PR's base, and a base other than `main` or `master` is the
 base, as `refs/remotes/origin/<base>`; a gh call that fails is `internal`, and such a base this
 clone has not fetched is refused naming `git fetch origin <base>`. A branch not on origin makes
 no gh call. With no open PR, the layer below is the lane's stack parent in the ledger (the
 nearest lower `lane_pos` on its spec and lane key, not done or cancelled, with a branch), as
 `refs/remotes/origin/<its branch>`, refused naming `git fetch origin <branch>` while this clone
 does not have it; with none, the nearest commit of `git rev-list <head>` not on the base that is
-the tip of another branch on origin whose `gh pr list --head <branch> --state open` names a PR
+the tip of another branch on origin for which the same call names a PR
 (no gh call when no such tip exists). The review prompt names that branch, with the tracker
 key of the ledger's lane on it in the same repo, as the layer below. A lane with no worktree, a relative or missing
 one, a git call that fails or times out (not marked retryable yet), a numstat past 16 MiB and
@@ -1092,9 +1140,8 @@ commit, or it has none, the harness runs `git fetch origin <default branch>` onc
 and compares again. Still different, or no answer from the forge, is `invalid_input` naming both
 commits or the failure, and nothing is written: run it again once the ref or the network is
 right. A base that matched is read at that commit until the command ends, wherever its ref moves
-meanwhile. A stack's layer has the branch below it compared the same way, and its `gh pr list`
-calls name `repo_slug`. An item with no `repo_slug` is not compared: its base is whatever the
-clone's ref says. The harness's git calls ignore the clone's replace refs and `info/grafts`,
+meanwhile. A stack's layer has the branch below it compared the same way. An item with no `repo_slug` is not compared: its base is whatever the
+clone's ref says, and gh takes the repo from the worktree. The harness's git calls ignore the clone's replace refs and `info/grafts`,
 which would fake the history a merge base is found in. The lane runs as the same user, so a `gh` or a binary it replaced on its own
 `PATH` is outside what this catches.
 
@@ -1513,8 +1560,9 @@ runs them, so a pass on the same tree replays. A lane with no PR first asks `gh 
 <branch>` for an open one a run opened and never recorded. Then `git push origin
 <head>:refs/heads/<branch>`, and `gh` (found on `PATH`, run in the worktree, 120 s per call,
 the body on stdin): `gh pr create --base <base> --head <branch> --title <t> --body-file -
-[--draft]` (the title defaults to the item's), or for a held or listed PR `gh pr edit <n> --repo
-<owner/repo> [--title <t>] --body-file -`. The body is ledger facts only: the newest handoff's
+[--draft]` (the title defaults to the item's), or for a held or listed PR a REST `PATCH` of
+`repos/<owner/repo>/pulls/<n>` with the body and, when given, the title (`gh pr edit` spends GraphQL
+points, so it runs only when the assignee is set, #656). The body is ledger facts only: the newest handoff's
 goal or the title, the tracker key, for a GitHub lane (`source_id` `owner/repo#N`) `Closes
 #N` when the PR is in the issue's repo, else (another repo, or no PR yet) `Closes
 owner/repo#N`, the diff's code lines and files (and how many are assets, when any), the test commands that
