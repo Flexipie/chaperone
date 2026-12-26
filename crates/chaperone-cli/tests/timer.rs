@@ -2,7 +2,6 @@
 
 mod common;
 
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::time::{Duration, Instant};
@@ -13,8 +12,7 @@ use serde_json::{Value, json};
 
 const MAC: bool = cfg!(target_os = "macos");
 
-const SYSTEMCTL: &str = r#"#!/bin/sh
-[ -e "$H/broken" ] && { echo "Failed to connect to bus" >&2; exit 1; }
+const SYSTEMCTL: &str = r#"[ -e "$H/broken" ] && { echo "Failed to connect to bus" >&2; exit 1; }
 case "$2" in
 show) [ -e "$H/active" ] && echo active || echo inactive; exit;;
 restart) touch "$H/active";;
@@ -22,8 +20,7 @@ disable) rm -f "$H/active";;
 esac
 echo "$*" >> "$H/calls"
 "#;
-const LAUNCHCTL: &str = r#"#!/bin/sh
-[ -e "$H/broken" ] && { echo "Domain does not support specified action" >&2; exit 125; }
+const LAUNCHCTL: &str = r#"[ -e "$H/broken" ] && { echo "Domain does not support specified action" >&2; exit 125; }
 case "$1" in
 print) [ -e "$H/active" ] || { echo "Could not find service" >&2; exit 113; }; exit;;
 bootstrap) [ -e "$H/active" ] && exit 5; touch "$H/active";;
@@ -46,7 +43,7 @@ impl Home {
         h.script("launchctl", LAUNCHCTL);
         h.script(
             "herdr",
-            "#!/bin/sh\necho '{\"result\":{\"agents\":[]}}'\necho \"$*\" >> \"$H/herdr\"\n",
+            "echo '{\"result\":{\"agents\":[]}}'\necho \"$*\" >> \"$H/herdr\"\n",
         );
         h.ok(&["migrate"]);
         h
@@ -58,8 +55,7 @@ impl Home {
 
     fn script(&self, name: &str, text: &str) {
         let path = self.path("bin").join(name);
-        std::fs::write(&path, text).unwrap();
-        std::fs::set_permissions(&path, PermissionsExt::from_mode(0o755)).unwrap();
+        common::program(&path, text);
     }
 
     fn command(&self, args: &[&str]) -> Command {
@@ -281,7 +277,7 @@ fn a_run_that_was_killed_shows_as_one_that_never_ended() {
     let ledger = Ledger::open(&h.path("ledger.db")).unwrap();
     let set = ledger.level_set(&who, "o/r", Level::Watch, &checkout, None, false);
     set.unwrap().unwrap();
-    h.script("herdr", "#!/bin/sh\ntouch \"$H/asked\"\nexec sleep 3\n");
+    h.script("herdr", "touch \"$H/asked\"\nexec sleep 3\n");
     let mut run = h.command(&["queue", "run"]).spawn().unwrap();
     let deadline = Instant::now() + Duration::from_secs(20);
     while !h.path("asked").exists() {

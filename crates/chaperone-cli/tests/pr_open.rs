@@ -100,10 +100,10 @@ fn lane_on(pipeline: &str, create: &[&str], pr: &str) -> Lane {
     let (offline, moves) = (dir.path().join("offline"), dir.path().join("moves"));
     let patch = dir.path().join("patch.json");
     let gh = bin.join("gh");
-    std::fs::write(
+    common::program(
         &gh,
         format!(
-            "#!/bin/sh\necho \"$*\" >> {log:?}\ncase $2 in\n\
+            "echo \"$*\" >> {log:?}\ncase $2 in\n\
              graphql) [ -e {offline:?} ] && exit 1\n\
              b=$(echo \"$4\" | sed -n 's|.*refs/heads/\\([a-z]*\\).*|\\1|p'); b=${{b:-main}}\n\
              echo $b $(git -C {origin:?} rev-parse $b);;\n\
@@ -116,10 +116,7 @@ fn lane_on(pipeline: &str, create: &[&str], pr: &str) -> Lane {
              create) cat > {body:?}; echo https://github.com/o/r/pull/7 > {opened:?}; exit 1;;\n\
              edit) cat > {body:?};;\nuser) echo me;;\nview) cat {title:?};;\nesac\nexit 0\n"
         ),
-    )
-    .unwrap();
-    let mode = std::os::unix::fs::PermissionsExt::from_mode(0o755);
-    std::fs::set_permissions(&gh, mode).unwrap();
+    );
     git(
         dir.path(),
         &["init", "-q", "--bare", "-b", "main", origin],
@@ -714,9 +711,7 @@ fn pr_open_shows_the_daisy_review() {
             {"id": "f1", "severity": "blocker", "title": "b", "path": "lib.rs", "line": 2},
             {"id": "f2", "severity": "nit", "title": "n"}]}});
     let daisy = lane.dir.path().join("bin/daisy");
-    std::fs::write(&daisy, format!("#!/bin/sh\necho '{view}'\n")).unwrap();
-    let mode = std::os::unix::fs::PermissionsExt::from_mode(0o755);
-    std::fs::set_permissions(&daisy, mode).unwrap();
+    common::program(&daisy, format!("echo '{view}'\n"));
     let (code, got) = lane.run("lane", &["reviews", "record", "--work", "1", "--job", "4"]);
     assert_eq!(code, 0, "{got}");
     let found = Ledger::open(&lane.db).unwrap().lane_findings(1).unwrap();
@@ -763,7 +758,7 @@ fn pr_open_shows_the_daisy_review() {
     // A newer review that gave no score: it is shown, and no reason is newer.
     let view = json!({"ok": true, "data": {"job_id": 5, "source": "pr", "status": "posted",
         "done": true, "pr_ref": "o/r#7", "head_sha": head, "findings": []}});
-    std::fs::write(&daisy, format!("#!/bin/sh\necho '{view}'\n")).unwrap();
+    common::program(&daisy, format!("echo '{view}'"));
     let (code, got) = lane.run("lane", &["reviews", "record", "--work", "1", "--job", "5"]);
     assert_eq!(code, 0, "{got}");
     assert_eq!(lane.run("lane", &open).0, 0);

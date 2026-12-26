@@ -1,3 +1,5 @@
+mod common;
+
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
@@ -175,9 +177,7 @@ fn a_program_is_found_in_the_cargo_folder() {
         let folder = d.join(folder);
         std::fs::create_dir_all(&folder).unwrap();
         let file = folder.join(name);
-        std::fs::write(&file, format!("#!/bin/sh\necho {name} of $0\n")).unwrap();
-        let mode = std::os::unix::fs::PermissionsExt::from_mode(0o755);
-        std::fs::set_permissions(&file, mode).unwrap();
+        common::program(&file, format!("echo {name} of $0\n"));
         file.display().to_string()
     };
     let only = program(".cargo/bin", "only-cargo-has");

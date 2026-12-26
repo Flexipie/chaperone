@@ -55,13 +55,10 @@ fn setup(dir: &Path) -> (PathBuf, PathBuf, PathBuf) {
         .map(|c| format!("printf '%s\\n' '{c}'"))
         .collect();
     let gh = bin.join("gh");
-    std::fs::write(
+    common::program(
         &gh,
-        format!("#!/bin/sh\necho \"$*\" >> {log:?}\n{}\n", lines.join("\n")),
-    )
-    .unwrap();
-    let mode = std::os::unix::fs::PermissionsExt::from_mode(0o755);
-    std::fs::set_permissions(&gh, mode).unwrap();
+        format!("echo \"$*\" >> {log:?}\n{}\n", lines.join("\n")),
+    );
     assert!(
         Command::new(BIN)
             .arg("--db")
