@@ -1199,7 +1199,9 @@ shown the smoke, and its answer (events.md, `cost`) is refused without `document
 fix: the recheck is told its bar. A fix that is the first to touch Convex gets it, as any lens no review has run. Then it writes the rulings a crash left unwritten on the
 lane's newest review, and a complete review already stored under its key (events.md;
 `<profile>` is the hash above) is printed with `replayed` true and nothing runs, unless a `[[review.required]]` lens did not read
-that commit (a lane from before #532), which then runs alone. A
+that commit (a lane from before #532), which then runs alone. A stored fresh review is not replayed, nor carried from the
+same tree, while a blocking finding that a pipeline since gone raised on another commit is owed a recheck here (#647),
+nor replayed once this commit has a recheck: the recheck runs, or its result is printed. A
 complete review by this pipeline on another commit of the same tree (an amend that kept the
 tree), or whose diff against its merge base has the same `patch_id` (a clean merge or rebase
 onto a newer base; events.md), is carried to this commit, `carried_from` (and `carried_by`
@@ -1214,7 +1216,8 @@ replays it, so flipping between commits of a tree appends nothing after the firs
 a lane has `[limits] review_rounds` fresh reviews (1 on every pipeline; complete harness reviews
 numbered `round`, not carried; an incomplete one never counts, as it leaves nothing to fix and
 `review_attempts` bounds it), or the owner's newest `rounds_waiver`'s `rounds`. A lane at that limit is never
-refused: while it has had fewer complete rechecks than `[limits] rechecks` (2) and its newest fresh review left
+refused: while it has had fewer complete rechecks than `[limits] rechecks` (2) and its newest fresh review, or a
+complete review by a pipeline since gone, from before the lane's new stamp (#647), left
 a blocking finding a fix can settle (open or verified), the commit gets a recheck (below);
 a `[[review.required]]` lens reads every commit that may merge (#532): on one no complete review covers it runs again, on the whole change, beside a due recheck, else (or when the commit's stored review left it out) alone, as does the `convex` lens
 when no complete review of the lane has run it. Alone it is a review with `verdict_from`, which keeps the newest review's decision and counts against no limit; while a finding of such a lens blocks, the verdict copied from a review is a no;

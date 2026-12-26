@@ -657,7 +657,7 @@ is ruled fixed, refuted or waived. It is absent while no review covers the commi
 findings of an incomplete run, a session's review or the plan check never count.
 `review.spent` (only on a pipeline with a `review_spent` gate, lean2 to lean6) is true once the lane gets no more reviews of its whole change (a new commit still runs each `[[review.required]]` lens, and one that never ran): its fresh reviews are at
 `review_rounds` (or a `rounds_waiver`'s raise) and no recheck is due (none
-left, or the newest fresh review left no blocking finding a fix can settle), so a new commit
+left, or neither the newest fresh review nor a review by a pipeline since gone (#647) left a blocking finding a fix can settle), so a new commit
 only carries its newest review; on lean6 a recheck past `rechecks` (`extra_rechecks`, or a `recheck_waiver`'s) is due only
 while no session has judged the commit (#525); set with a commit, absent on other pipelines. lean2's ready
 row takes it in place of `no_blocking_findings` and a `yes`. `pr.merged` is

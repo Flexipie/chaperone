@@ -2293,8 +2293,7 @@ fn run_review(ledger: &Ledger, db: &Path, work: i64, actor: &Actor) -> Result<Ou
 /// do not refuse, as `verify` runs them after the review, nor do failed ones
 /// the ready gate does not need (a pipeline with no tests gate, no code
 /// changed, or a pass carried to it).
-/// A code change also needs its smoke, so a decision cannot be caused by
-/// running early.
+/// So a decision cannot be caused by running early.
 fn can_pass(
     ledger: &Ledger,
     wt: &Path,
@@ -2673,7 +2672,7 @@ fn run_verdict(ledger: &Ledger, db: &Path, work: i64, actor: &Actor) -> Result<O
     )??)
 }
 
-/// The plan is stored, redacted, before any code is written.
+/// Stored redacted; the review is sent this copy.
 fn run_plan(
     ledger: &Ledger,
     db: &Path,

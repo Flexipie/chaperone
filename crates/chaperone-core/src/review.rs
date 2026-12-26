@@ -1560,7 +1560,9 @@ pub fn cases(
 /// The start of `check run review`, before anything is run: the rulings a
 /// crash left unwritten on the lane's newest review, then `input` keyed
 /// for a review by `plan`, and the complete review of this commit by this
-/// pipeline when one is stored, which a run replays. A complete review of
+/// pipeline when one is stored, which a run replays, but not a fresh one
+/// while what a pipeline that is gone left open is owed a [`recheck`] on
+/// this commit (#647), or once the commit has one. A complete review of
 /// the same tree, or of a diff with the same `patch_id` (`carried_by`), on
 /// another commit is carried to this one (`carried_from`, an `after_review`
 /// carry staying `after_review`, the original's `verifier` row without its rulings, and no findings of its

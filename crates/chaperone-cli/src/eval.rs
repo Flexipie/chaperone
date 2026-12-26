@@ -230,7 +230,6 @@ fn add(total: &mut Map<String, Value>, part: &Map<String, Value>) {
     }
 }
 
-/// The [`SPLIT`] the sessions of `lenses` used, and how many there were.
 pub(crate) fn spent<'a, T: 'a>(
     lenses: impl IntoIterator<Item = &'a Lens<T>>,
 ) -> Map<String, Value> {
@@ -269,7 +268,6 @@ fn base(clone: &Path, e: &Entry) -> Result<(String, bool), String> {
     Ok((found, moved))
 }
 
-/// What a review with no lane is shown of `head`: no plan or smoke.
 pub(crate) fn facts(
     (clone, dir): (&Path, &Path),
     base: String,
