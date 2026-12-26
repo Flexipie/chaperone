@@ -12,6 +12,7 @@ use crate::ledger::{
     held_by,
 };
 use crate::merge::short;
+use crate::orchestrators::OVERRULE_OF;
 use crate::pipeline::sha_prefix_eq;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -84,6 +85,10 @@ impl Risk {
 pub fn orchestrates(actor: &Actor, by: Option<&str>) -> bool {
     by == Some("orchestrator") || actor.agent.as_deref() == Some("orchestrator")
 }
+
+const APPROVAL_OF: &str = "lane_id = ?1 AND kind = 'merge.approved'
+    AND lower(payload_json->>'$.pr') = lower(?2) AND length(?3) >= 7
+    AND substr(payload_json->>'$.head_sha', 1, length(?3)) = ?3";
 
 impl Ledger {
     /// Whether the actor is the owner, who has never held lane `work`: read
@@ -168,11 +173,27 @@ impl Ledger {
         pr: &str,
         head: &str,
     ) -> Result<Option<String>, LedgerError> {
-        let sql = "SELECT max(at) FROM events WHERE lane_id = ?1 AND kind = 'merge.approved'
-                     AND lower(payload_json->>'$.pr') = lower(?2)
-                     AND length(?3) >= 7
-                     AND substr(payload_json->>'$.head_sha', 1, length(?3)) = ?3";
-        Ok((self.conn()).query_row(sql, params![work, pr, head], |r| r.get(0))?)
+        let sql = format!("SELECT max(at) FROM events WHERE {APPROVAL_OF}");
+        Ok((self.conn()).query_row(&sql, params![work, pr, head], |r| r.get(0))?)
+    }
+
+    /// A choice on the lane was overruled, and the lane has not handed off since it read that, nor
+    /// the owner approved `head` since.
+    pub fn overrule_holds(
+        &self,
+        work: i64,
+        pr: Option<&str>,
+        head: &str,
+    ) -> Result<bool, LedgerError> {
+        let sql = format!(
+            "SELECT 1 FROM (SELECT id AS asked FROM events WHERE {OVERRULE_OF})
+             WHERE asked > coalesce((SELECT max(id) FROM events WHERE {APPROVAL_OF}), 0)
+               AND NOT EXISTS (SELECT 1 FROM events
+                 WHERE idempotency_key = 'attention:' || ?1 || ':read:' || asked
+                   AND id < (SELECT max(id) FROM events
+                     WHERE lane_id = ?1 AND kind = 'lane.handed_off'))"
+        );
+        exists(self.conn(), &sql, params![work, pr, head])
     }
 
     pub fn who_merges(

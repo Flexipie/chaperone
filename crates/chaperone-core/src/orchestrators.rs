@@ -89,7 +89,7 @@ pub struct Choice {
     pub overruled_at: Option<String>,
 }
 
-const OVERRULE_OF: &str =
+pub(crate) const OVERRULE_OF: &str =
     "lane_id = ?1 AND idempotency_key LIKE 'attention:' || ?1 || ':asked:overruled:%'";
 
 /// Whether the orchestrator of `o.repo` is paused.
@@ -594,11 +594,6 @@ impl Ledger {
             Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
         })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
-    }
-
-    pub fn overruled_since(&self, work: i64, at: &str) -> Result<bool, LedgerError> {
-        let sql = format!("SELECT 1 FROM events WHERE {OVERRULE_OF} AND at > ?2");
-        exists(self.conn(), &sql, params![work, at])
     }
 
     pub(crate) fn newest_overrule(&self, work: i64) -> Result<Option<i64>, LedgerError> {

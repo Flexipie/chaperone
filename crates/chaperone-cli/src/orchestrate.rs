@@ -217,11 +217,10 @@ fn read(
                 None => None,
             };
             let approved_at = approved_at.unwrap_or_default();
-            let handed_at = (board.handoff.as_ref()).map_or(&w.updated_at, |h| &h.created_at);
-            let overruled = ledger.overruled_since(w.id, handed_at.max(&approved_at))?;
+            let overruled = ledger.overrule_holds(w.id, pr, handed)?;
             let merges = match (theirs, approved) {
                 _ if overruled => {
-                    "the owner overruled a choice on it since: not to merge until it hands off again"
+                    "the owner overruled a choice on it: not to merge until it has read that and hands off again"
                 }
                 (_, true) => "the owner approved it: yours to merge",
                 (true, _) => "only the owner merges it",

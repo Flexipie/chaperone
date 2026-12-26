@@ -934,6 +934,11 @@ fn a_ready_lane_with_an_overruled_choice_is_not_to_merge_until_a_new_handoff_or_
     s.ok("lane", &[&update[..], &[at.as_str().unwrap()]].concat());
     assert!(held(), "another write of the lane's is no handoff");
     hand_off();
+    assert!(held(), "it handed off before it read the words");
+    let stop = s.hook_in(&[("CHAPERONE_WORK", "1")], "lane", "stop", &json!({}));
+    assert!(stop.contains("Keep it."), "{stop}");
+    assert!(held(), "it read them after that handoff");
+    hand_off();
     assert!(!held());
 
     let db = s.path("ledger.db").display().to_string();
