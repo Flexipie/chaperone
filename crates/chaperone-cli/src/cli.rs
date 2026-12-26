@@ -1069,8 +1069,10 @@ pub enum WorkCmd {
     /// Then the herdr workspace, worktree and branch of each item done
     /// after its merge, or done or cancelled without a PR, are removed, ignored files too, when the
     /// worktree is clean and at the merged head (without a PR: at a commit that is on the base or
-    /// on a branch still at origin), no agent works in the workspace, it is not focused in the
-    /// first hour, and the repo's profile does not have
+    /// on a branch still at origin), no other worktree and no file git was told to leave out of
+    /// `status` (skip-worktree, assume-unchanged) is in it, no agent or other process works in it
+    /// or in the workspace, it is not focused in the
+    /// first hour, no lane started in it again meanwhile, and the repo's profile does not have
     /// `[lanes] cleanup = false`; `inbox` lists those left alone. Last, an item that has waited 30
     /// minutes for a person or a merge gives back its builds (`targets/lane-<id>` beside the
     /// ledger, and a `target` in its worktree that cargo made and git ignores), but not while a
@@ -1844,11 +1846,13 @@ pub enum TimerCmd {
 ///
 /// The machine's heavy-job slots, shared by every repo and ledger: in
 /// $CHAPERONE_SLOT_DIR, else chaperone/slots in the user data dir, at most
-/// the number in its `limit` file (default 2). Never reads the ledger
+/// the number in its `limit` file (default 2)
 #[derive(Subcommand, Debug)]
 pub enum SlotCmd {
     /// Run the command in a slot: at once when one is free, else after those
-    /// queued before it, saying on stderr whom it waits for. The slot is freed
+    /// queued before it, saying on stderr whom it waits for. While its repo
+    /// holds a slot, it lets the jobs of other repos go first. In a lane's
+    /// session, the lane records how long it waited and ran. The slot is freed
     /// when the command ends or this process dies, but killing this process
     /// leaves the command running: stop it by a `trap` of its own. Inside a slot
     /// ($CHAPERONE_SLOT set) it runs at once. Prints no envelope once the
@@ -1856,7 +1860,8 @@ pub enum SlotCmd {
     Run {
         #[arg(long, value_enum, default_value_t = SlotKind::Heavy)]
         kind: SlotKind,
-        /// Wait while a slot is held for this repo too: one at a time per repo
+        /// The repo the job counts for [default: that of the lane whose
+        /// session or smoke runs it]
         #[arg(long)]
         repo: Option<String>,
         #[arg(last = true, required = true, value_name = "COMMAND")]

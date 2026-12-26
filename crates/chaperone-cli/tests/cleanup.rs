@@ -27,7 +27,12 @@ impl Merged {
             ("gh", common::gh_views(&m.at("pr"))),
             (
                 "herdr",
-                format!("[ $2 = list ] && exec cat {at}/$1.json\necho \"$*\" >> {at}/herdr.log"),
+                format!(
+                    "[ $1 = workspace ] && [ -e {at}/meanwhile ] && sh {at}/meanwhile >&2\n\
+                     [ $2 = list ] && exec cat {at}/$1.json\n\
+                     [ $2 = process-info ] && exec cat {at}/$4.json\n\
+                     echo \"$*\" >> {at}/herdr.log"
+                ),
             ),
         ] {
             let file = m.at("bin").join(name);
@@ -69,6 +74,12 @@ impl Merged {
         m.claim("b-1");
         m.sql(&format!("UPDATE lanes SET status = '{status}'"));
         m
+    }
+
+    fn of_each_kind() -> [Merged; 2] {
+        let without_pr = Merged::without_pr("cancelled");
+        without_pr.git("repo", &["update-ref", "refs/remotes/origin/main", "b-1"]);
+        [Merged::new(), without_pr]
     }
 
     fn claim(&self, branch: &str) {
@@ -137,8 +148,15 @@ impl Merged {
 
     fn panes(&self, workspace: &str) {
         let panes = json!({"result": {"panes": [{"workspace_id": "w0", "cwd": self.at("repo")},
-            {"workspace_id": workspace, "cwd": self.at("repo"), "foreground_cwd": self.at("wt")}]}});
+            {"workspace_id": workspace, "pane_id": "p1", "cwd": self.at("repo"),
+                "foreground_cwd": self.at("wt")}]}});
         std::fs::write(self.at("pane.json"), panes.to_string()).unwrap();
+        self.shell(json!(u32::MAX));
+    }
+
+    fn shell(&self, pid: Value) {
+        let info = json!({"result": {"process_info": {"shell_pid": pid}}});
+        std::fs::write(self.at("p1.json"), info.to_string()).unwrap();
     }
 
     fn git(&self, dir: &str, args: &[&str]) -> String {
@@ -422,6 +440,85 @@ fn the_local_base_branch_outlives_a_lane_that_was_on_it() {
     let out = m.sweep();
     assert_eq!(out["removed"][0]["work_id"], 1, "{out}");
     assert!(!m.git("repo", &["branch", "--list", "main"]).is_empty());
+}
+
+#[test]
+fn a_worktree_a_lane_starts_in_while_it_is_checked_stays() {
+    let reopen = "at=$(c work get 1 | sed -n 's/.*\"updated_at\": \"\\(.*\\)\".*/\\1/p')\n\
+                  c work update 1 --status queued --expected-updated-at $at";
+    let claim = "c work create --title t --repo o/r\nc work claim 2 --worktree $wt --branch b-2";
+    for start in [reopen, claim] {
+        for m in Merged::of_each_kind() {
+            m.herdr(true, "idle");
+            m.stays("its workspace is focused");
+            m.herdr(false, "idle");
+            let (exe, db, wt) = (
+                env!("CARGO_BIN_EXE_chaperone"),
+                m.at("ledger.db"),
+                m.at("wt"),
+            );
+            let script = format!(
+                "set -e\nexport DAISY_AGENT=x DAISY_SESSION=x\nrm {}\nwt={}\n\
+                 c() {{ {exe} --db {} \"$@\"; }}\n{start}",
+                m.at("meanwhile").display(),
+                wt.display(),
+                db.display()
+            );
+            std::fs::write(m.at("meanwhile"), script).unwrap();
+            let out = m.sweep();
+            let why = "its lanes changed while it was checked";
+            assert_eq!(out["waits"][0]["why"], why, "{out}");
+            assert!(m.untouched());
+        }
+    }
+}
+
+#[test]
+fn a_worktree_with_another_one_in_an_ignored_folder_stays() {
+    for m in Merged::of_each_kind() {
+        let inner = ["worktree", "add", "-q", "--detach", "target/inner"];
+        m.git("wt", &inner);
+        m.stays("another worktree is in it: ");
+        assert!(m.inbox()[0].contains("wt/target/inner ("));
+        std::fs::remove_dir_all(m.at("wt/target/inner")).unwrap();
+        m.removed();
+    }
+}
+
+#[test]
+fn a_file_hidden_from_git_status_stays_unless_a_sparse_checkout_left_it_out() {
+    for m in Merged::of_each_kind() {
+        m.git("wt", &["update-index", "--assume-unchanged", "base"]);
+        m.git("wt", &["update-index", "--skip-worktree", "work"]);
+        std::fs::write(m.at("wt/work"), "edited").unwrap();
+        m.stays("hidden from git status (skip-worktree or assume-unchanged): base and 1 more");
+        m.git("wt", &["update-index", "--no-assume-unchanged", "base"]);
+        m.stays("assume-unchanged): work");
+        std::fs::remove_file(m.at("wt/work")).unwrap();
+        m.removed();
+    }
+}
+
+#[test]
+fn a_process_in_the_worktree_or_under_its_workspaces_shell_is_waited_for() {
+    for m in Merged::of_each_kind() {
+        for (dir, in_pane) in [("wt", false), ("repo", true)] {
+            let mut job = Command::new("sleep");
+            let mut job = job.arg("60").current_dir(m.at(dir)).spawn().unwrap();
+            if in_pane {
+                m.shell(json!(job.id()));
+            }
+            m.waits("a process runs in its worktree or workspace: sleep 60");
+            job.kill().unwrap();
+            job.wait().unwrap();
+        }
+        m.shell(Value::Null);
+        m.stays("no shell_pid for p1");
+        std::fs::remove_file(m.at("p1.json")).unwrap();
+        m.stays("herdr pane process-info");
+        m.panes("w1");
+        m.removed();
+    }
 }
 
 #[test]
