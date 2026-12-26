@@ -45,9 +45,9 @@ use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use chaperone_core::github;
-use chaperone_core::ledger::{Ledger, Refusal, SCHEMA_VERSION};
+use chaperone_core::ledger::{Ledger, SCHEMA_VERSION};
 use chaperone_core::pipeline;
-use chaperone_core::stats::{self, Cohort};
+use chaperone_core::stats::Cohort;
 use clap::FromArgMatches;
 use clap::error::ErrorKind;
 use clap::parser::ValueSource;
@@ -174,9 +174,17 @@ fn run(cli: Cli, text: bool, asked: &Asked, meta: &mut Meta) -> Result<Outcome, 
         } => orchestrate::draft(&path, repo, text, file.as_deref(), start),
         Cmd::Spec(cmd) => spec::run(&open(&path)?, cmd, meta),
         Cmd::Check(cmd) => checks::check(&open(&path)?, &path, cmd),
-        Cmd::Lanes { all, repo, live } => {
+        Cmd::Lanes {
+            all,
+            repo,
+            merge_queue,
+            live,
+        } => {
             let machines = Machines::load(&path)?;
             let ledger = open(&path)?;
+            if merge_queue {
+                return lanes::merge_queues(&ledger, &machines, all, repo.as_deref(), text, meta);
+            }
             lanes::run(&ledger, &machines, all, repo.as_deref(), live, meta)
         }
         Cmd::Lane {
@@ -272,8 +280,9 @@ fn run(cli: Cli, text: bool, asked: &Asked, meta: &mut Meta) -> Result<Outcome, 
             repos,
             only,
             runs,
+            extra,
             pipeline,
-        }) => eval::run(&path, &set, &repos, only, runs.into(), pipeline),
+        }) => eval::run(&path, &set, &repos, only, (runs.into(), extra), pipeline),
         Cmd::Review(ReviewCmd::Pr { pr, json, actor }) => {
             let (ledger, actor) = (open(&path)?, actor.resolve());
             review_pr::run(&ledger, &path, &pr, json, &actor)
@@ -348,7 +357,6 @@ fn run(cli: Cli, text: bool, asked: &Asked, meta: &mut Meta) -> Result<Outcome, 
             orchestrate::overrule(&open(&path)?, &path, &machines, id, &instead, &actor)
         }
         Cmd::Summarize { file, actor } => orchestrate::summarize(&open(&path)?, &file, &actor),
-        Cmd::Escape(cmd) => checks::escape(&open(&path)?, cmd),
         Cmd::Finding(cmd) => checks::finding(&open(&path)?, cmd, meta),
         Cmd::Evidence(EvidenceCmd::Show { reference }) => evidence::show(&path, &reference),
         Cmd::Slot(SlotCmd::Run {
@@ -372,7 +380,7 @@ fn run(cli: Cli, text: bool, asked: &Asked, meta: &mut Meta) -> Result<Outcome, 
                 let lanes = ledger.stats(&cohort, false)??;
                 let ids = lanes["lanes"].as_array().into_iter().flatten();
                 let ids: Vec<i64> = ids.filter_map(|l| l["id"].as_i64()).collect();
-                checks::scan_reverts(&ledger, &actor.resolve(), ledger.merges(Some(&ids))?)?;
+                checks::scan_reverts(&ledger, &actor.resolve(), ledger.merges(&ids)?)?;
             }
             Ok(Outcome::One(ledger.stats(&cohort, scan_reverts)??))
         }
@@ -405,35 +413,6 @@ fn run(cli: Cli, text: bool, asked: &Asked, meta: &mut Meta) -> Result<Outcome, 
             };
             let at = json!({ "id": p.id, "hash": p.hash });
             Ok(Outcome::One(json!({ "pipeline": at, "limits": p.limits })))
-        }
-        Cmd::Pipeline(PipelineCmd::History {
-            dotfiles,
-            repo,
-            scan_reverts,
-            actor,
-        }) => {
-            let root = dotfiles
-                .or_else(|| dirs::home_dir().map(|h| h.join("dotfiles")))
-                .ok_or_else(|| {
-                    CliError::from(Refusal::InvalidInput(
-                        "no home directory to find ~/dotfiles in; pass --dotfiles".into(),
-                    ))
-                })?;
-            let versions = stats::changelog(&root)?;
-            let ledger = open(&path)?;
-            if scan_reverts {
-                let mut merges = ledger.merges(None)?;
-                if let Some(repo) = &repo {
-                    let prefix = format!("{}#", repo.to_lowercase());
-                    merges.retain(|m| m.pr.to_lowercase().starts_with(&prefix));
-                }
-                checks::scan_reverts(&ledger, &actor.resolve(), merges)?;
-            }
-            Ok(Outcome::One(ledger.pipeline_history(
-                &versions,
-                repo.as_deref(),
-                scan_reverts,
-            )??))
         }
         Cmd::Doctor => first_lane::run(&open(&path)?),
         Cmd::Install => plugin::install(Path::new("claude")),

@@ -436,6 +436,9 @@ fn one_answer_that_cannot_be_marked_does_not_lose_another() {
 #[test]
 fn the_inbox_lists_what_needs_the_owner_in_order() {
     let s = Setup::new(5);
+    let gh = common::gh_views(&s.dir.path().join("pr"));
+    common::program(s.dir.path().join("gh"), gh);
+    std::fs::write(s.dir.path().join("pr-14.json"), r#"{"state":"OPEN"}"#).unwrap();
     let update = |id: &str, args: &[&str]| {
         let at = s.ok("lane", &["work", "get", id])["updated_at"].clone();
         let at = at.as_str().unwrap();

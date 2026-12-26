@@ -166,7 +166,7 @@ pub fn run(ledger: &Ledger, db: &Path) -> Value {
         let mut lanes = ledger.lanes(&ledger.now()?, false, None)?;
         lanes.retain(|l| l.progress.ci_wait.is_some());
         let prs = lanes.iter().filter_map(|l| l.item.pr_ref.clone());
-        let read = pulls(&prs.collect::<Vec<_>>(), FIELDS);
+        let read = pulls(&prs.collect::<Vec<_>>(), FIELDS, 0);
         let mut done = Vec::new();
         for lane in &lanes {
             let w = &lane.item;
@@ -292,7 +292,7 @@ pub fn tests_by_ci(
     let named = pr.map(|pr| pr_of(pr).unwrap_or_else(|| pr.into()));
     let pr = item.pr_ref.or(named);
     let pr = pr.ok_or_else(|| not_ready("open the PR first".into()))?;
-    let read = pulls(std::slice::from_ref(&pr), FIELDS).remove(&pr);
+    let read = pulls(std::slice::from_ref(&pr), FIELDS, 0).remove(&pr);
     let read = read.unwrap_or_else(|| Err("its PR was not read".into()));
     match judge(&read.map_err(not_ready)?, head, NO_CI_MINS, &names) {
         Ci::Green(_) => {}

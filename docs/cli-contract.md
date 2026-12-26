@@ -27,7 +27,7 @@ Flags follow the binary's `0.y.z` and payloads the contract number, 0 for now ([
 - `--dry-run` is on the writes of `queue` (but `run`), `spec` and `finding`, and on `work create`, `claim`, `update`,
   `heartbeat`, `cancel`, `handoff`, `words` and `ready`.
 - Hidden from help, still working: `check overturn`, `check prune`, `work heartbeat`, `work ready`, `work sweep-merged`,
-  `work events`, `work board`, `summarize`, `queue run`, `spec list`, `escape record`, `review eval`, `review pr`, `explain`,
+  `work events`, `work board`, `summarize`, `queue run`, `spec list`, `review eval`, `review pr`, `explain`,
   `pipeline`, `hook`, `usage report`, and `--agent`, `--session` and `--dry-run`.
 
 ## Envelope
@@ -117,7 +117,6 @@ keys); without it this machine is `local`. A remote's rows are its last reading,
 | `work sweep-merged` | | write |
 | `work go-on` | `<id> [--said <words>\|--asked <question id>]` | write |
 | `work rate` | `<id> clean\|rework\|bad [--note <one line>] [--said <words>\|--asked <question id>]` | write |
-| `escape record` | `--pr <owner/repo#N> --fix <owner/repo#N or sha> --note <line> [--reached-prod] [--revert]` | write |
 | `work board` | `[--repo <owner/name>]` | read |
 | `queue add` | `<key> [--repo] [--label] [--after <key>]... [--title <text>\|--source-text-stdin] [--agent claude\|codex\|cursor] [--direct\|--approve] [--said <words>\|--asked <question id>] [--actor-agent]` | write, at `auto` starts `wake-orchestrator` |
 | `queue list` | `[--live]` | read, unpaged; each `queue` command also takes `--machine <name>` |
@@ -133,13 +132,12 @@ keys); without it this machine is `local`. A remote's rows are its last reading,
 | `draft` | `--repo <owner/name or checkout> "<text>" \| --file <path> [--start]` | write to herdr, and to the ledger only with `--start` |
 | `stats` | `--merged-since <date> \| --work <id>... [--scan-reverts]` | read (a write with `--scan-reverts`) |
 | `report` | `[--day <YYYY-MM-DD>]` | read; a page of text unless `--format` is given |
-| `lanes` | `[--all] [--repo <owner/name>] [--live]` | read, unpaged; the ledger alone without `--live` |
+| `lanes` | `[--all] [--repo <owner/name>] [--live\|--merge-queue]` | read, unpaged; the ledger alone without either; lines with `--merge-queue` and no `--format` |
 | `lane` | `<key or work id> [--merge] [--machine <name>]` | read; a page of text unless `--format` is given; with `--merge` calls gh |
 | `explain` | `<work id> [--missing]` | write, runs one session |
 | `plans` | `[--json] [--max-age <secs>] [--local]` | read, unpaged, lines without `--json`; calls each AI tool, keeps the last readings beside the ledger |
 | `pipeline current` | | read, no ledger |
 | `pipeline limits` | `[--work <id>]` | read (the ledger only with `--work`) |
-| `pipeline history` | `[--dotfiles <dir>] [--repo <owner/repo>] [--scan-reverts]` | read (a write with `--scan-reverts`) |
 | `doctor` | | read |
 | `spec create` | `--parent <key> --file <path\|-> [--title]` | write |
 | `spec get` | `[<spec>] [--key <slice key>] [--version <n>]` | read |
@@ -158,12 +156,12 @@ keys); without it this machine is `local`. A remote's rows are its last reading,
 | `merge` | `--work <id> [--machine <name>] [--head <sha>] [--despite-threads <why>] [--by orchestrator\|owner] [--said <words>\|--asked <question id>]` | write, calls gh and herdr |
 | `approve` | `--work <id> [--machine <name>] [--head <sha>]`, in a terminal, or with `--said <words>\|--asked <question id>` | write |
 | `reviews record` | `--work <id> (--job <daisy job id> \| --none <why>)` | write |
-| `review eval` | `--repos <dir> [--set <file>] [--only <name>] [--runs <n>] [--pipeline <id>]` | read, runs review sessions |
+| `review eval` | `--repos <dir> [--set <file>] [--only <name>] [--runs <n>] [--extra] [--pipeline <id>]` | read, runs review sessions |
 | `review pr` | `<owner/repo#N> [--json]`, run in a clone of the repo; text without `--json` | write (its sessions' usage), runs review sessions, calls gh |
 | `usage report` | `--work <id> [--claude-dir <dir>] [--codex-dir <dir>]` | write |
 | `attention record` | `--work <id> --type asked\|answered\|nudged\|sent_back\|revived\|stopped\|prompted --by orchestrator\|owner [--reason <R12 id>] [--round <k>] [--answers <event id>] [--note <one line>] [--idempotency-key]` | write |
 | `ask` | `--work <id>\|--key <queued key> --to orchestrator\|owner --reason <R12 id> "<question>" --recommend <line> [--option <line>]... --blocks <line> [--link <line>] [-- <command>]` | write |
-| `inbox` | `[--json] [--live]` | read, unpaged, lines without `--json` |
+| `inbox` | `[--json] [--live]` | read, unpaged, lines without `--json`; asks GitHub for the merge queue state of lanes in review |
 | `answer` | `<question id> "<text>" [--by orchestrator\|owner] [--said <words>\|--asked <question id>\|--why <reason>]` | write, calls herdr |
 | `overrule` | `<choice id> "<what to do instead>" [--said <words>\|--asked <question id>]` | write, calls herdr, starts `wake-orchestrator` |
 | `brief` | `--repo <owner/name or checkout> [--json]` | read, calls herdr, lines without `--json` |

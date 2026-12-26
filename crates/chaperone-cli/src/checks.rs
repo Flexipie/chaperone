@@ -4,6 +4,7 @@
 //! worktree, and runs tests and the review's sessions in
 //! a checkout of its commit, before its write, under the lane's run lock.
 
+use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::{OsStr, OsString};
 use std::fs::{DirBuilder, File};
@@ -44,8 +45,8 @@ use clap::ValueEnum;
 use serde_json::{Map, Value, json};
 
 use crate::cli::{
-    AttentionCmd, CheckCmd, EscapeCmd, FindingCmd, LabelArgs, OverturnKind, ReviewsCmd, RunKind,
-    UsageCmd, WaiveKind,
+    AttentionCmd, CheckCmd, FindingCmd, LabelArgs, OverturnKind, ReviewsCmd, RunKind, UsageCmd,
+    WaiveKind,
 };
 use crate::entry::glob;
 use crate::merge::risk;
@@ -164,7 +165,7 @@ pub fn check(ledger: &Ledger, db: &Path, cmd: CheckCmd) -> Result<Outcome, CliEr
                 (RunKind::Diff, None) => run_diff(ledger, db, work, &actor),
                 (RunKind::Tests, None) => run_tests(ledger, db, work, &actor, "tests"),
                 (RunKind::Smoke, None) => run_tests(ledger, db, work, &actor, "smoke"),
-                (RunKind::Review, None) => run_review(ledger, db, work, &actor),
+                (RunKind::Review, None) => run_review(ledger, db, work, &actor, &|| ()),
                 (RunKind::Verdict, None) => run_verdict(ledger, db, work, &actor),
             };
             if let Err(CliError::Refused(Refusal::InvalidInput(why))) = &ran {
@@ -344,6 +345,7 @@ pub fn verify(
     let mut spent_no = None;
     let mut alone = false;
     let mut tests_from = Value::Null;
+    let beside = Cell::new(None);
     let (tidied, mut stopped) = tidy_step(ledger, db, work, actor, false)?;
     let mut steps = Vec::from_iter(tidied);
     if let Some(script) = smoke.as_ref().filter(|_| stopped.is_null()) {
@@ -421,9 +423,20 @@ pub fn verify(
         let step = Instant::now();
         let ran = match check {
             "diff" => run_diff(ledger, db, work, actor),
-            "review" => run_review(ledger, db, work, actor),
+            "review" => run_review(ledger, db, work, actor, &|| {
+                let due = ledger.project(work, from.as_deref()).is_ok_and(|f| {
+                    f.get("tests.carried") != &Fact::Bool(true)
+                        && f.get("commit.changes_code") != &Fact::Bool(false)
+                });
+                if due {
+                    beside.set(Some(run_tests(ledger, db, work, actor, "tests")));
+                }
+            }),
             "verdict" => run_verdict(ledger, db, work, actor),
-            "tests" | "smoke" => run_tests(ledger, db, work, actor, check),
+            "tests" | "smoke" => {
+                let ran = beside.take();
+                ran.unwrap_or_else(|| run_tests(ledger, db, work, actor, check))
+            }
             _ => match run_cases(ledger, db, work, actor, send_backs, &would_meet).transpose() {
                 Some(ran) => ran,
                 None => break,
@@ -2501,7 +2514,8 @@ fn run_tests(
     let deadline = Instant::now() + timeout;
     let db = std::path::absolute(db).map_err(LedgerError::from)?;
     let home = db.parent().unwrap_or(Path::new("/"));
-    let checkout = lane_checkout(&db, &wt, work, &input.head, deadline)?;
+    let name = format!("lane-{work}");
+    let checkout = lane_checkout(&db, &wt, &name, &input.head, deadline)?;
     input.checkout_ms = Some(checkout.ms);
     let mut env: Vec<_> = tests
         .target_dir
@@ -2647,7 +2661,13 @@ fn test_slot(
 /// `check run review`: the lane's reviews (`review::record`) in the harness's
 /// checkout of the lane's commit, on the files `diff` counts. A diff past
 /// 16 MiB writes nothing.
-fn run_review(ledger: &Ledger, db: &Path, work: i64, actor: &Actor) -> Result<Outcome, CliError> {
+fn run_review(
+    ledger: &Ledger,
+    db: &Path,
+    work: i64,
+    actor: &Actor,
+    meanwhile: &dyn Fn(),
+) -> Result<Outcome, CliError> {
     let Run {
         wt,
         item,
@@ -2678,7 +2698,7 @@ fn run_review(ledger: &Ledger, db: &Path, work: i64, actor: &Actor) -> Result<Ou
     facts.cases += &tidy::doubts(ledger, work, &checkout.dir)?;
     facts.test_bar = bar;
     let claude = claude(Some((ledger, db)), &plan.lenses)?;
-    plan.extra = extra_reviewers(ledger, &wt)?;
+    plan.extra = extra_reviewers(Some(ledger), &wt)?;
     let store = Evidence::beside(db);
     let recorded = review::record(
         ledger,
@@ -2689,6 +2709,7 @@ fn run_review(ledger: &Ledger, db: &Path, work: i64, actor: &Actor) -> Result<Ou
         &checkout.dir,
         &facts,
         &store,
+        meanwhile,
     )??;
     ledger.stop_used_up(actor, &recorded)??;
     one(recorded)
@@ -2746,7 +2767,10 @@ fn test_bar(wt: &Path) -> Result<Option<String>, CliError> {
     Ok(found.and_then(|f| f.test_bar))
 }
 
-fn extra_reviewers(ledger: &Ledger, wt: &Path) -> Result<Vec<Reviewer>, CliError> {
+pub(crate) fn extra_reviewers(
+    ledger: Option<&Ledger>,
+    wt: &Path,
+) -> Result<Vec<Reviewer>, CliError> {
     let found = code_globs(Path::new("git"), wt, Instant::now() + RUN_TIMEOUT)?;
     let (from, listed) = match found.and_then(|f| f.extra) {
         Some(listed) => ("[review] extra", listed),
@@ -2768,7 +2792,10 @@ fn extra_reviewers(ledger: &Ledger, wt: &Path) -> Result<Vec<Reviewer>, CliError
             bin: on_path(&name),
             bwrap: on_path("bwrap"),
             home: home.clone(),
-            resting: extra::resting(ledger, &name)?,
+            resting: match ledger {
+                Some(ledger) => extra::resting(ledger, &name)?,
+                None => None,
+            },
             name,
         })
     };
@@ -2997,7 +3024,8 @@ fn insert_patch_id(
             if !ancestor(wt, &last, &head) || ancestor(wt, &base, &last) {
                 return Ok(false);
             }
-            let checkout = lane_checkout(db, wt, work, &head, Instant::now() + CHECKOUT_TIMEOUT)?;
+            let name = format!("lane-{work}");
+            let checkout = lane_checkout(db, wt, &name, &head, Instant::now() + CHECKOUT_TIMEOUT)?;
             let diff = remerge(&checkout.dir, &last, &base, &head)?;
             Ok(diff.is_some_and(|diff| diff.is_empty()))
         };
@@ -3429,7 +3457,8 @@ fn change(
         None => None,
     };
     let base = merge_base(wt, &base, head)?;
-    let checkout = lane_checkout(db, wt, item.id, head, Instant::now() + CHECKOUT_TIMEOUT)?;
+    let name = format!("lane-{}{BESIDE}", item.id);
+    let checkout = lane_checkout(db, wt, &name, head, Instant::now() + CHECKOUT_TIMEOUT)?;
     let diff = diff(&checkout.dir, &base, head)?;
     let found = code_globs(Path::new("git"), wt, Instant::now() + RUN_TIMEOUT)?;
     let globs = found.as_ref().map_or(&[][..], |f| &f.assets);
@@ -3502,23 +3531,25 @@ fn diff_of(
     }
 }
 
-/// The harness's fresh checkout of the lane's commit, `checkouts/lane-<id>`
-/// beside the ledger: one per lane, which the lane's lock keeps to one run.
+/// A review's tests remake the other checkout while an extra reviewer still reads.
+const BESIDE: &str = "-review";
+
+/// Only the lane's run lock keeps one run to each checkout.
 fn lane_checkout(
     db: &Path,
     wt: &Path,
-    work: i64,
+    name: &str,
     head: &str,
     deadline: Instant,
 ) -> Result<Checkout, CliError> {
     let db = std::path::absolute(db).map_err(LedgerError::from)?;
     let home = db.parent().unwrap_or(Path::new("/"));
-    let dir = home.join("checkouts").join(format!("lane-{work}"));
+    let dir = home.join("checkouts").join(name);
     Checkout::fresh(wt, dir, head, deadline)
 }
 
 /// `check prune`, and the start of every `check run` and `verify`: removes
-/// each directory `targets/lane-<id>` and `checkouts/lane-<id>` beside the
+/// each directory `targets/lane-<id>` and `checkouts/lane-<id>[-review]` beside the
 /// ledger whose lane is done, cancelled, merged (its current PR has a
 /// `pr.merged`, whatever its status) or not in the ledger, holding that
 /// lane's run lock. A done lane may still be run, so one whose lock is held
@@ -3537,6 +3568,7 @@ fn sweep(ledger: &Ledger, db: &Path) -> Result<Value, CliError> {
         for entry in entries.flatten() {
             let name = entry.file_name();
             let id = name.to_str().and_then(|n| n.strip_prefix("lane-"));
+            let id = id.map(|d| d.strip_suffix(BESIDE).unwrap_or(d));
             let id = id.filter(|d| d.bytes().all(|b| b.is_ascii_digit()));
             let Some(id) = id.and_then(|d| d.parse::<i64>().ok()) else {
                 continue;
@@ -3848,25 +3880,6 @@ pub fn attention(ledger: &Ledger, cmd: AttentionCmd) -> Result<Outcome, CliError
             one(ledger.attention_record(&actor.resolve(), &input)??)
         }
     }
-}
-
-pub fn escape(ledger: &Ledger, cmd: EscapeCmd) -> Result<Outcome, CliError> {
-    let EscapeCmd::Record {
-        pr,
-        fix,
-        note,
-        reached_prod,
-        revert,
-        actor,
-    } = cmd;
-    let input = EscapeInput {
-        pr,
-        fix,
-        note,
-        reached_prod,
-        revert,
-    };
-    one(ledger.escape_record(&actor.resolve(), &input)??)
 }
 
 /// Records, as `escape.recorded` with `revert`, each commit on a merged

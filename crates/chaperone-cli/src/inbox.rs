@@ -1,6 +1,7 @@
 //! `chaperone ask`, `inbox` and `answer` (#485): a lane's question, the list
 //! of what needs the owner, and the one answer, prompted into the lane.
 
+use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::path::Path;
 
@@ -13,13 +14,13 @@ use chaperone_core::overlap;
 use chaperone_core::questions::Question;
 use chaperone_core::review;
 use chaperone_core::room;
-use chaperone_core::work::{LaneRow, WorkItem, is_terminal};
+use chaperone_core::work::{LaneRow, WorkItem, is_terminal, pr_ref_ok};
 use serde_json::{Value, json};
 
 use crate::cleanup;
 use crate::cli::{ActorArgs, AskArgs};
 use crate::holds;
-use crate::lanes::herdr_agents;
+use crate::lanes::{MERGE_QUEUE, MERGING, SHARED_SECS, herdr_agents, merge_queue, pulls};
 use crate::machines::{Asked, INBOX, Machines};
 use crate::orchestrate;
 use crate::output::{CliError, Meta, Outcome};
@@ -179,6 +180,7 @@ pub fn inbox(
     };
     let agents = agents.as_ref().and_then(|(a, _)| a.as_array());
     let mut rows = rows(ledger, db, &queues, agents.map(Vec::as_slice))?;
+    merge_queues(&mut rows, &lanes);
     let unread = gather(&mut rows, machines, others);
     if as_json {
         meta.source_freshness = unread.map(|m| json!({ "machines": m }));
@@ -339,6 +341,47 @@ pub fn rows(
     }
     rows.extend(orchestrate::looked_after(ledger, db, others, agents)?);
     Ok(rows)
+}
+
+fn merge_queues(rows: &mut Vec<Value>, lanes: &[LaneRow]) {
+    let open = |l: &&LaneRow| {
+        let pr = l.item.pr_ref.as_deref().is_some_and(pr_ref_ok);
+        pr && l.item.status == "review" && l.merged_at.is_none() && l.refused.is_none()
+    };
+    let lanes: Vec<&LaneRow> = lanes.iter().filter(open).collect();
+    let prs = lanes.iter().filter_map(|l| l.item.pr_ref.clone());
+    let prs: Vec<String> = prs.collect();
+    let read = pulls(&prs, MERGE_QUEUE, SHARED_SECS);
+    let mut unread = BTreeMap::new();
+    for (lane, pr) in lanes.into_iter().zip(&prs) {
+        let found = match &read[pr] {
+            Ok(found) => merge_queue(lane, found),
+            Err(why) => {
+                let repo = pr.split('#').next().unwrap_or_default();
+                unread.entry(repo.to_lowercase()).or_insert((repo, why));
+                None
+            }
+        };
+        let Some((state, why)) = found else {
+            continue;
+        };
+        let at = rows.iter().position(|r| {
+            r["work_id"] == lane.item.id && (r["group"] == "ready" || r["group"] == "blocked")
+        });
+        let mut row = lane_row(lane, state, Some(&why));
+        if state == MERGING {
+            row["group"] = json!("ready");
+        }
+        match at {
+            Some(at) if state != MERGING || rows[at]["group"] == "ready" => rows[at] = row,
+            None if state != MERGING => rows.push(row),
+            _ => {}
+        }
+    }
+    for (repo, why) in unread.into_values() {
+        let why = format!("whether a PR is in the merge queue is not known: {why}");
+        rows.push(json!({"group": "queue", "state": "not read", "why": why, "repo": repo}));
+    }
 }
 
 pub fn gather(rows: &mut Vec<Value>, machines: &Machines, others: Asked) -> Option<Value> {

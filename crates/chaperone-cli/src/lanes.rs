@@ -10,25 +10,29 @@ use chaperone_core::ledger::Ledger;
 use chaperone_core::merge;
 use chaperone_core::tidy;
 use chaperone_core::work::{
-    GITHUB, LaneRow, Mark, MergePage, Point, WAITS_FOR_CI, pr_ref_ok, repo_refusal, repo_slug_ok,
+    GITHUB, LaneRow, Mark, MergePage, Point, QUIET_MINS, WAITS_FOR_CI, pr_ref_ok, repo_refusal,
+    repo_slug_ok,
 };
 use serde_json::{Map, Value, json};
 
 use crate::holds;
-use crate::machines::Machines;
-use crate::output::{CliError, Meta, Outcome};
+use crate::machines::{ALL_LANES, LANES, Machines, unread};
+use crate::output::{CliError, Meta, Outcome, write_text};
 use crate::quiet::Watch;
+use crate::tui::age;
 
 /// How long each GitHub query may take; they run at once.
 const READ_TIMEOUT: Duration = Duration::from_secs(10);
-/// `lanes --live` takes an answer another process read this lately.
-const SHARED_SECS: u64 = 60;
+pub const SHARED_SECS: u64 = 60;
+const QUEUE_PAGES: usize = 5;
+pub const MERGING: &str = "merging";
 
 /// Lane states in the order rows are sorted.
 const ORDER: &[&str] = &[
     "needs you",
     "quiet",
     "ready",
+    MERGING,
     "in review",
     "working",
     "queued",
@@ -73,6 +77,11 @@ const PR_FIELDS: &str = "number state mergedAt isDraft mergeable headRefOid
     __typename ... on CheckRun { name status conclusion } ... on StatusContext { context state } } } } } } }
   reviewThreads(first: 100) { totalCount nodes { isResolved
     comments(first: 1) { nodes { author { __typename login } body path diffHunk } } } }";
+
+/// GitHub answers these at no more points than the PR alone.
+pub const MERGE_QUEUE: &str = "state mergeQueueEntry { position state }
+  timelineItems(last: 1, itemTypes: [ADDED_TO_MERGE_QUEUE_EVENT, REMOVED_FROM_MERGE_QUEUE_EVENT]) {
+    nodes { ... on RemovedFromMergeQueueEvent { createdAt reason } } }";
 
 /// A read's answer, and what failed in it when it is partial.
 type Read = Result<(Value, Option<String>), String>;
@@ -144,7 +153,9 @@ pub fn rows(
             row["lane"] = json!("working");
             row["why"] = json!(format!("stopped until its account has room: {}", h.why));
         }
-        let quiet = watch.quiet(ledger, l)?.filter(|_| row["lane"] != "done");
+        let quiet = watch
+            .quiet(ledger, l, QUIET_MINS)?
+            .filter(|_| row["lane"] != "done");
         row["quiet_since"] = json!(quiet.as_ref().map(|q| &q.since));
         if let Some(quiet) = quiet {
             row["lane"] = json!("quiet");
@@ -185,8 +196,9 @@ pub(crate) fn herdr_agents() -> Read {
 /// What each lane [`asks`], one GraphQL query per repo, all at once. What a repo answered is kept when
 /// another's read fails.
 fn github(lanes: &[LaneRow]) -> (Value, Value) {
+    let pr = format!("{PR_FIELDS} {MERGE_QUEUE}");
     let asks = lanes.iter().flat_map(asks).map(|(alias, what, r)| {
-        let fields = if what == "issue" { "state" } else { PR_FIELDS };
+        let fields = if what == "issue" { "state" } else { &pr };
         (alias, what, r, fields)
     });
     let (data, errors, age) = by_repo(asks, SHARED_SECS);
@@ -199,10 +211,14 @@ fn github(lanes: &[LaneRow]) -> (Value, Value) {
     (data, fresh)
 }
 
-pub fn pulls(prs: &[String], fields: &str) -> BTreeMap<String, Result<Value, String>> {
+pub fn pulls(
+    prs: &[String],
+    fields: &str,
+    max_age: u64,
+) -> BTreeMap<String, Result<Value, String>> {
     let asks = prs.iter().enumerate();
     let asks = asks.map(|(i, pr)| (format!("p{i}"), "pullRequest", pr.as_str(), fields));
-    let (mut data, errors, _) = by_repo(asks, 0);
+    let (mut data, errors, _) = by_repo(asks, max_age);
     let mut read = |(i, pr): (usize, &String)| {
         let found = data.get_mut(&format!("p{i}"));
         let found = found.map_or(Value::Null, |repo| repo["pullRequest"].take());
@@ -446,6 +462,9 @@ fn row(l: &LaneRow, agents: Option<&[Value]>, github: &Value) -> Value {
         }
     } else if let Some(why) = &l.refused {
         ("needs you", why.clone())
+    } else if let Some(found) = merge_queue(l, pr).filter(|(lane, _)| *lane == MERGING || !working)
+    {
+        found
     } else if next.starts_with("reviewing") && !working && quiet {
         ("needs you", format!("stalled after PR open: {}", seen()))
     } else if working {
@@ -495,6 +514,180 @@ fn row(l: &LaneRow, agents: Option<&[Value]>, github: &Value) -> Value {
         "running_check": l.progress.running_check,
         "blocker": w.blocker.as_ref().filter(|_| w.status == "blocked"), "updated_at": w.updated_at,
     })
+}
+
+pub fn merge_queue(l: &LaneRow, pr: &Value) -> Option<(&'static str, String)> {
+    if pr["state"] != "OPEN" {
+        return None;
+    }
+    let entry = &pr["mergeQueueEntry"];
+    if entry.is_object() {
+        let (at, state) = (&entry["position"], entry_state(entry));
+        return Some((
+            MERGING,
+            format!("position {at} in the merge queue, {state}"),
+        ));
+    }
+    let removed = &pr["timelineItems"]["nodes"][0];
+    let at = removed["createdAt"].as_str()?;
+    let handoff = l.board.as_ref().and_then(|b| b.handoff.as_ref());
+    if handoff.is_some_and(|h| h.created_at.as_str() > at) {
+        return None;
+    }
+    let reason = removed["reason"].as_str().unwrap_or("no reason given");
+    let reason = one_line(&reason.replace('_', " "));
+    Some((
+        "needs you",
+        format!("thrown out of the merge queue: {reason}"),
+    ))
+}
+
+fn entry_state(entry: &Value) -> &str {
+    match entry["state"].as_str().unwrap_or("unknown") {
+        "QUEUED" => "waiting",
+        "AWAITING_CHECKS" => "checks running",
+        "MERGEABLE" | "LOCKED" => "about to merge",
+        "UNMERGEABLE" => "failing",
+        other => other,
+    }
+}
+
+fn one_line(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+pub fn merge_queues(
+    ledger: &Ledger,
+    machines: &Machines,
+    all: bool,
+    repo: Option<&str>,
+    text: bool,
+    meta: &mut Meta,
+) -> Result<Outcome, CliError> {
+    in_repo(repo)?;
+    let others = machines.ask(if all { ALL_LANES } else { LANES }, false);
+    let own = ledger.lanes(&ledger.now()?, all, None)?;
+    let own = own.iter().map(|l| &l.item);
+    let mut lanes: Vec<Value> = own
+        .map(
+            |w| json!({ "key": w.source_id, "work_id": w.id, "repo": w.repo_slug, "pr": w.pr_ref }),
+        )
+        .collect();
+    let there = machines.add(&mut lanes, others);
+    let of_lanes = lanes.iter().filter_map(|l| l["repo"].as_str());
+    let repos: BTreeMap<String, &str> = match repo {
+        Some(repo) => BTreeMap::from([(repo.to_lowercase(), repo)]),
+        None => (of_lanes.filter(|r| repo_slug_ok(r)))
+            .map(|r| (r.to_lowercase(), r))
+            .collect(),
+    };
+    let reads: Vec<_> = thread::scope(|s| {
+        let reads: Vec<_> = (repos.values())
+            .map(|repo| (*repo, s.spawn(|| read_queue(repo))))
+            .collect();
+        let read =
+            |r: thread::ScopedJoinHandle<_>| r.join().unwrap_or(Err("the read failed".into()));
+        reads.into_iter().map(|(repo, r)| (repo, read(r))).collect()
+    });
+    let (mut rows, mut fresh, mut lines) = (Vec::new(), json!({}), Vec::new());
+    for (repo, read) in reads {
+        let (queue, age_secs) = match read {
+            Ok((Value::Null, _)) => continue,
+            Ok(read) => read,
+            Err(error) => {
+                lines.push(format!("not read  {repo}  {}", one_line(&error)));
+                fresh[repo] = json!({ "status": "error", "error": error });
+                continue;
+            }
+        };
+        let cut = part(&queue);
+        let entries = queue["nodes"].as_array().into_iter().flatten();
+        let entries: Vec<_> = entries.map(|e| entry_row(repo, e, &lanes)).collect();
+        lines.push(format!(
+            "{repo}  {} in the merge queue",
+            queue["totalCount"]
+        ));
+        lines.extend(entries.iter().map(entry_line));
+        lines.extend(cut.clone());
+        fresh[repo] = json!({ "status": "fresh", "age_secs": age_secs, "cut": cut });
+        rows.extend(entries);
+    }
+    if lines.is_empty() {
+        lines.push("no merge queue in these repos".into());
+    }
+    for (name, read) in there.iter().flat_map(Value::as_object).flatten() {
+        lines.extend(unread(read).map(|why| format!("not read  the lanes of {name}  {why}")));
+    }
+    if text {
+        return Ok(write_text(&(lines.join("\n") + "\n")));
+    }
+    let mut freshness = json!({ "merge_queues": fresh });
+    if let Some(there) = there {
+        freshness["machines"] = there;
+    }
+    meta.source_freshness = Some(freshness);
+    crate::work::items(rows)
+}
+
+/// GitHub's merge queue is that of the default branch.
+fn read_queue(repo: &str) -> Result<(Value, u64), String> {
+    let key = format!("merge queue of {}", repo.to_lowercase());
+    if let Some(kept) = github::shared(&key, SHARED_SECS) {
+        return Ok(kept);
+    }
+    let (mut after, mut all, mut queue) = (Value::Null, Vec::new(), Value::Null);
+    for _ in 0..QUEUE_PAGES {
+        let entries = format!(
+            "mergeQueue {{ entries(first: 100, after: {after}) {{ totalCount pageInfo {{ hasNextPage endCursor }}
+    nodes {{ position state enqueuedAt pullRequest {{ number title viewerDidAuthor author {{ login }} }} }} }} }}"
+        );
+        let mut read = read_in(repo, &entries)?;
+        match read.get_mut("mergeQueue").map(Value::take) {
+            None => return Err("not in GitHub's answer".into()),
+            Some(Value::Null) => break,
+            Some(mut found) => queue = found["entries"].take(),
+        }
+        let nodes = queue["nodes"].as_array_mut();
+        all.append(nodes.ok_or("no entries in GitHub's answer")?);
+        queue["nodes"] = json!(all);
+        after = queue["pageInfo"]["endCursor"].clone();
+        if queue["pageInfo"]["hasNextPage"] != true {
+            break;
+        }
+    }
+    github::share(&key, &queue, SHARED_SECS);
+    Ok((queue, 0))
+}
+
+fn entry_row(repo: &str, entry: &Value, lanes: &[Value]) -> Value {
+    let pr = &entry["pullRequest"];
+    let name = format!("{repo}#{}", pr["number"]);
+    let is_its = |l: &&Value| (l["pr"].as_str()).is_some_and(|pr| pr.eq_ignore_ascii_case(&name));
+    let lane = lanes.iter().find(is_its);
+    json!({
+        "repo": repo, "position": entry["position"], "pr": name, "number": pr["number"],
+        "title": pr["title"], "author": pr["author"]["login"],
+        "own": pr["viewerDidAuthor"] == true || lane.is_some(),
+        "state": entry_state(entry), "enqueued_at": entry["enqueuedAt"],
+        "key": lane.map(|l| &l["key"]), "work_id": lane.map(|l| &l["work_id"]),
+        "machine": lane.map(|l| &l["machine"]),
+    })
+}
+
+fn entry_line(row: &Value) -> String {
+    let show = |k: &str| one_line(row[k].as_str().unwrap_or("unknown"));
+    let own = if row["own"] == true { "*" } else { " " };
+    let lane = row["key"].as_str().map(|key| format!("  (lane {key})"));
+    format!(
+        "{own} {}  #{}  {}  {}  {}  {}{}",
+        row["position"],
+        row["number"],
+        show("title"),
+        show("author"),
+        show("state"),
+        age(&show("enqueued_at")),
+        lane.unwrap_or_default()
+    )
 }
 
 pub fn check_state(c: &Value) -> &'static str {
@@ -597,9 +790,12 @@ fn read_repo(pr: Option<&str>, fields: impl Fn(&str) -> String) -> Result<Value,
     let Some((repo, n)) = pr.filter(|r| pr_ref_ok(r)).and_then(|r| r.split_once('#')) else {
         return Err("the lane has no PR".into());
     };
+    read_in(repo, &fields(n))
+}
+
+fn read_in(repo: &str, fields: &str) -> Result<Value, String> {
     let (owner, name) = repo.split_once('/').unwrap_or_default();
     let (owner, name) = (json!(owner), json!(name));
-    let fields = fields(n);
     let query = format!("p: repository(owner: {owner}, name: {name}) {{ {fields} }}\n");
     match graphql(&query) {
         Ok((mut data, None)) => Ok(data["p"].take()),

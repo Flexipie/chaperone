@@ -177,6 +177,7 @@ fn reviewed(env: &Env, ledger: &Ledger, head: &str, tree: &str) -> Result<Record
         &dir,
         &env.facts,
         &env.store,
+        &|| (),
     );
     got.unwrap()
 }

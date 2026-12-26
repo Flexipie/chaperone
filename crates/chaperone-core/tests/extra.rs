@@ -50,8 +50,8 @@ fn row(dir: &Path, script: &str, change: impl FnOnce(&mut Reviewer)) -> Value {
     change(&mut reviewer);
     let store = Evidence::beside(&dir.join("ledger.db"));
     let wait = Duration::from_secs(1);
-    let (main, rows) = beside(&[reviewer], dir, &facts(), &store, wait, || "main");
-    assert_eq!((main, rows.len()), ("main", 1));
+    let (main, rows) = beside(&[reviewer], dir, &facts(), &store, wait, |_| Ok("main"));
+    assert_eq!((main.unwrap(), rows.len()), ("main", 1));
     assert_eq!(rows[0]["reviewer"], "cursor-agent");
     rows[0].clone()
 }
@@ -69,7 +69,7 @@ fn a_reviewer_that_does_not_answer_is_named_and_waited_for_no_longer() {
     let used_up = r#"echo '{"is_error":true,"result":"You are out of usage"}'; exit 1"#;
     let prose = r#"cat > /dev/null; echo '{"is_error":false,"result":"All good."}'"#;
     for (script, says) in [
-        ("sleep 60 & sleep 60", "no answer 1 s after the main review"),
+        ("sleep 60 & sleep 60", "no answer in 1 s"),
         (used_up, "You are out of usage"),
         ("echo unknown option >&2; exit 2", "unknown option"),
         (prose, "no findings JSON"),
@@ -124,7 +124,7 @@ fn reviewed(conn: &Connection, mins: i64, mut row: Value) {
 
 #[test]
 fn three_misses_in_a_row_rest_a_reviewer_for_a_day() {
-    let miss = || json!({"ran": false, "error": "no answer 180 s after the main review"});
+    let miss = || json!({"ran": false, "error": "no answer in 1200 s"});
     let not_run = || json!({"ran": false, "error": "not run: no agy on PATH"});
     let answer = || json!({"ran": true});
     let skip = || json!({"ran": false, "skipped": "no answer in its last 3 runs"});
