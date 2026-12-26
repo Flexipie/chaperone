@@ -1600,15 +1600,21 @@ pub fn replay(
     // owed (a grant): not for what a review of this commit raised, which nothing answered yet.
     let after = json!("after_review");
     let owed = match due(ledger.conn(), input.work, plan, Some(&input.head))? {
-        Some(from) => open(ledger.conn(), input.work, from, Some(&input.head))?,
+        Some(from) => open(ledger.conn(), input.work, Some(from), Some(&input.head))?,
         None => false,
     };
     let unjudged = |r: &Recorded| {
         r.payload.rest.get("carried_by") == Some(&after)
             || r.payload.rest.contains_key(VERDICT_FROM)
     };
+    // A fresh review rules on nothing a pipeline that is gone left open
+    // (#647): one on a commit past that finding's gets its recheck there.
+    let unruled_on = owed && open(ledger.conn(), input.work, None, Some(&input.head))?;
+    let rechecked = rechecked_on(ledger.conn(), input.work, &input.head)?;
+    let is_fresh = |r: &Recorded| r.payload.rest.contains_key("round");
     let mut unread = false;
     let stored = ledger.run_replay(&ledger.run_key(input)?)?;
+    let stored = stored.filter(|r| !(is_fresh(r) && (unruled_on || rechecked)));
     if let Some(stored) = stored.filter(|r| !(owed && unjudged(r))) {
         unread = !read_required(&stored.payload, plan);
         if !unread {
@@ -1620,7 +1626,8 @@ pub fn replay(
     // word their findings anew.
     let complete = Some(("complete", rusqlite::types::Value::Integer(1)));
     let stand = ledger.tree_stand(input, &complete)?;
-    let stand = stand.filter(|(newest, _)| !(owed && unjudged(newest)));
+    let stand =
+        stand.filter(|(newest, _)| !(owed && unjudged(newest) || is_fresh(newest) && unruled_on));
     if let Some((newest, _)) = &stand {
         unread = !read_required(&newest.payload, plan);
     }
@@ -1842,7 +1849,7 @@ fn due(
     let Some(id) = newest_fresh(conn, work)? else {
         return Ok(None);
     };
-    Ok(open(conn, work, id, not_on)?.then_some(id))
+    Ok(open(conn, work, Some(id), not_on)?.then_some(id))
 }
 
 /// The id of the claim that stamped lane `work`'s pipeline.
@@ -1853,9 +1860,14 @@ pub(crate) fn stamped(conn: &Connection, work: i64) -> Result<i64, LedgerError> 
 }
 
 /// Whether the fresh review `id`, a recheck of it, or a complete review by a pipeline that is
-/// gone (before the lane's stamp, #647) left a finding that blocks and a fix can settle; with
-/// `not_on`, one no review of that commit raised.
-fn open(conn: &Connection, work: i64, id: i64, not_on: Option<&str>) -> Result<bool, LedgerError> {
+/// gone (before the lane's stamp, #647) left a finding that blocks and a fix can settle; with no
+/// `id`, only the last; with `not_on`, one no review of that commit raised.
+fn open(
+    conn: &Connection,
+    work: i64,
+    id: Option<i64>,
+    not_on: Option<&str>,
+) -> Result<bool, LedgerError> {
     let sql = format!(
         "SELECT EXISTS (SELECT 1 FROM findings WHERE lane_id = ?1
            AND check_event_id IN (SELECT ?2 UNION SELECT id FROM events WHERE {RECHECK}
@@ -1871,6 +1883,14 @@ fn open(conn: &Connection, work: i64, id: i64, not_on: Option<&str>) -> Result<b
     );
     let stamped = stamped(conn, work)?;
     Ok(conn.query_row(&sql, params![work, id, not_on, stamped], |r| r.get(0))?)
+}
+
+fn rechecked_on(conn: &Connection, work: i64, head: &str) -> Result<bool, LedgerError> {
+    let sql = format!(
+        "SELECT EXISTS (SELECT 1 FROM events WHERE {RECHECK}
+           AND json_extract(payload_json, '$.head_sha') = ?2)"
+    );
+    Ok(conn.query_row(&sql, params![work, head], |r| r.get(0))?)
 }
 
 fn newest_fresh(conn: &Connection, work: i64) -> Result<Option<i64>, LedgerError> {
@@ -2322,6 +2342,8 @@ pub fn finish(
     let mut key = ledger.run_key(&input)?;
     if input.fields.contains_key(VERDICT_FROM) {
         key += ":required";
+    } else if input.fields.contains_key(RECHECKED_FROM) && ledger.run_replay(&key)?.is_some() {
+        key += ":recheck";
     }
     ledger.finish_run(actor, &input, true, &key)
 }

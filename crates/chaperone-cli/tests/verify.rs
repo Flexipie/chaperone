@@ -1752,14 +1752,18 @@ fn a_fix_is_rechecked_and_an_owner_finding_is_listed() {
     }
 }
 
-#[test]
-fn a_blocker_of_a_gone_pipeline_holds_the_reopened_lane_until_rechecked() {
+/// Lane 1 with the open risk `old` of v21, then `fix` committed, cancelled,
+/// reopened and claimed on lean3, whose review says yes and raises nothing.
+fn reopened(fix: bool) -> (Lane, Value, Value) {
     let lane = claimed_on(lean("no", risk("old"), json!([])), "");
     lane.commit();
     lane.smoke();
     lane.verify();
     let old = titled(&lane, "old");
     common::restamp(&lane.db, 1, "v21");
+    if fix {
+        commit_lib(&lane, "a\nfixed\n");
+    }
     for status in ["cancelled", "queued"] {
         let db = rusqlite::Connection::open(&lane.db).unwrap();
         let sql = "SELECT updated_at FROM lanes WHERE id = 1";
@@ -1772,20 +1776,51 @@ fn a_blocker_of_a_gone_pipeline_holds_the_reopened_lane_until_rechecked() {
     let wt = lane.wt.to_str().unwrap();
     let (code, out) = lane.run("lane", &[&claim[..], &[wt, "--pipeline", "lean3"]].concat());
     assert_eq!((code, &out["pipeline_id"]), (0, &json!("lean3")), "{out}");
-
-    // The new review of the same commit says yes and raises nothing.
     let runs = lean("yes", json!([]), json!([]));
     script(&lane, &runs);
+    if fix {
+        lane.smoke();
+    }
     let out = lane.verify();
     assert_eq!(out["stopped"]["check"], "review", "{out}");
     assert_ne!(lane.handoff().0, 0);
+    (lane, old, runs)
+}
 
+#[test]
+fn a_blocker_of_a_gone_pipeline_holds_the_reopened_lane_until_rechecked() {
+    let (lane, old, runs) = reopened(false);
     commit_lib(&lane, "a\nfixed\n");
     lane.smoke();
     recheck(&lane, &runs, std::slice::from_ref(&old), "fixed", "yes");
     let out = lane.verify();
     assert_eq!(out["stopped"], Value::Null, "{out}");
     assert_eq!(titled(&lane, "old")["status"], "fixed");
+    assert_eq!(lane.handoff().0, 0);
+}
+
+#[test]
+fn a_gone_pipelines_blocker_fixed_before_the_reopen_is_rechecked_on_that_commit() {
+    let (lane, old, runs) = reopened(true);
+    let found = std::slice::from_ref(&old);
+    recheck(&lane, &runs, found, "open", "no");
+    let sessions = lane.sessions();
+    // One recheck of the commit; the next run replays it.
+    for _ in 0..2 {
+        assert_eq!(lane.verify()["stopped"]["check"], "review");
+        assert_eq!(lane.sessions(), sessions + 1);
+    }
+    commit_lib(&lane, "a\nfixed\nbetter\n");
+    lane.smoke();
+    recheck(&lane, &runs, found, "fixed", "yes");
+    let out = lane.verify();
+    assert_eq!(out["stopped"], Value::Null, "{out}");
+    assert_eq!(lane.handoff().0, 0);
+
+    let (lane, old, runs) = reopened(true);
+    recheck(&lane, &runs, std::slice::from_ref(&old), "fixed", "yes");
+    let out = lane.verify();
+    assert_eq!(out["stopped"], Value::Null, "{out}");
     assert_eq!(lane.handoff().0, 0);
 }
 
