@@ -723,6 +723,44 @@ impl Ledger {
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
+    /// Records that the jobs `names`, which never got a machine, were rerun on `head` (#725).
+    /// With `from` its CI wait starts again.
+    pub fn rerun_lost(
+        &self,
+        actor: &Actor,
+        id: i64,
+        head: &str,
+        from: Option<i64>,
+        names: &str,
+    ) -> Checked<WorkItem> {
+        self.write_lane(actor, id, None, false, |_, item| {
+            if let Err(r) = check_owner(item, actor) {
+                return Ok(Err(r));
+            }
+            let mut p = Payload::default();
+            let no_machine = json!({"head": head, "jobs": names});
+            p.rest.insert("no_machine".into(), no_machine);
+            if let Some(from) = from {
+                p.rest.insert("ci_wait".into(), json!(head));
+                p.rest.insert("from".into(), json!(from));
+            }
+            Ok(Ok(lane_event(EventKind::LaneUpdated, id, p)))
+        })
+    }
+
+    /// How many [`Ledger::rerun_lost`] recorded on `head`, and the minutes since the newest.
+    pub fn lost_reruns(&self, id: i64, head: &str) -> Result<(i64, i64), LedgerError> {
+        let mut stmt = self.conn().prepare_cached(
+            "SELECT count(*), coalesce((unixepoch(?3) - unixepoch(max(at))) / 60, 0) FROM events
+              WHERE lane_id = ?1 AND kind = 'lane.updated'
+                AND payload_json->>'$.no_machine.head' = ?2",
+        )?;
+        let now = self.now()?;
+        Ok(stmt.query_row(rusqlite::params![id, head, now], |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })?)
+    }
+
     pub fn newest_event(&self) -> Result<i64, LedgerError> {
         let sql = "SELECT coalesce(max(id), 0) FROM events";
         Ok(self.conn().query_row(sql, [], |r| r.get(0))?)
