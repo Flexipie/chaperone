@@ -261,11 +261,43 @@ fn help_matches_snapshots() {
 /// no terminal codes.
 #[test]
 fn no_command_without_a_terminal_is_a_usage_error() {
+    let home = tempfile::tempdir().unwrap();
     let out = Command::new(env!("CARGO_BIN_EXE_chaperone"))
+        .env("HOME", home.path())
+        .env_remove("XDG_DATA_HOME")
         .output()
         .unwrap();
     assert_eq!(out.status.code(), Some(2));
     assert!(out.stdout.is_empty());
     let error: serde_json::Value = serde_json::from_slice(&out.stderr).unwrap();
     assert_eq!(error["error"]["code"], "usage");
+}
+
+#[test]
+fn a_usage_error_names_what_is_valid() {
+    for (args, names) in [
+        ("verdict", "'verify'"),
+        ("work heartbeat list", "`chaperone work list`"),
+        ("queue on --ready-cap 3", "`chaperone queue level auto"),
+        ("queue on --ready-cap 3", "`--ready <PRS>`"),
+        ("queue off", "`chaperone queue level off"),
+        ("queue level auto o/r --ready-cap 3", "'--ready'"),
+        ("finding show", "`chaperone finding` takes list, dispute"),
+        ("inbox --repo o/r", "`chaperone inbox` takes --json, --live"),
+        ("--nope", "`chaperone` takes --db, --format"),
+        ("queue level", "<LEVEL> <REPO>"),
+    ] {
+        let out = Command::new(env!("CARGO_BIN_EXE_chaperone"))
+            .args(args.split(' '))
+            .output()
+            .unwrap();
+        let error: serde_json::Value = serde_json::from_slice(&out.stderr).unwrap();
+        assert_eq!(
+            (out.status.code(), &error["error"]["code"]),
+            (Some(2), &"usage".into())
+        );
+        let message = error["error"]["message"].as_str().unwrap();
+        assert!(message.contains(names), "{args}: {message}");
+        assert!(!message.contains("to pass "), "{args}: {message}");
+    }
 }

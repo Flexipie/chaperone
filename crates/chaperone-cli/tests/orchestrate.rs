@@ -11,12 +11,14 @@ use std::process::{Command, Output, Stdio};
 use std::time::{Duration, Instant};
 
 use chaperone_core::checks::MergedInput;
+use chaperone_core::holds::Hold;
 use chaperone_core::ledger::{Actor, Applied, EventKind, Evidence, Ledger, Mutation};
 use chaperone_core::queue::Level;
 use serde_json::{Value, json};
 
 const HERDR: &str = r#"#!/bin/sh
 echo "$1 $2" >> "$H/calls"
+if [ -e "$H/during $1 $2" ]; then sh "$H/during $1 $2"; rm "$H/during $1 $2"; fi
 case "$1 $2" in
 "agent list")
   [ -e "$H/broken" ] && exit 1
@@ -121,6 +123,7 @@ impl Setup {
         cmd.arg("--db").arg(self.path("ledger.db")).args(args);
         cmd.env("PATH", format!("{}:{path}", self.dir.path().display()));
         cmd.env("H", self.dir.path());
+        cmd.env("CHAPERONE_SLOT_DIR", self.path("slots"));
         cmd.envs([("DAISY_AGENT", agent), ("DAISY_SESSION", session)]);
         cmd.env_remove("CHAPERONE_WORK");
         cmd.env_remove("DAISY_CLI_READONLY");
@@ -293,6 +296,61 @@ impl Setup {
         let things = self.brief()["judge"].take();
         let ids = things.as_array().unwrap().iter();
         ids.map(|t| t["id"].as_str().unwrap().into()).collect()
+    }
+
+    fn silent(&self, mins: i64) {
+        let ago = |at: &str| format!("strftime('%Y-%m-%dT%H:%M:%fZ', {at}, '-{mins} minutes')");
+        let (beat, claimed, made) = (
+            ago("last_heartbeat_at"),
+            ago("claimed_at"),
+            ago("created_at"),
+        );
+        let (at, since) = (ago("at"), ago("substr(idempotency_key, 26)"));
+        let sql = format!(
+            "UPDATE lanes SET last_heartbeat_at = {beat}, claimed_at = {claimed}, created_at = {made};
+             UPDATE events SET at = {at};
+             UPDATE events SET idempotency_key = substr(idempotency_key, 1, 25) || {since}
+              WHERE idempotency_key LIKE 'attention:_:nudged:quiet:%'"
+        );
+        self.db().execute_batch(&sql).unwrap();
+    }
+
+    fn records(&self, kind: EventKind, payload: Value) {
+        let event = Mutation::Event {
+            kind,
+            lane_id: Some(1),
+            spec_id: None,
+            payload: serde_json::from_value(payload).unwrap(),
+        };
+        let who = Actor {
+            agent: Some("lane".into()),
+            session: Some("lane".into()),
+        };
+        let ledger = Ledger::open(&self.path("ledger.db")).unwrap();
+        let at = ledger.now().unwrap();
+        ledger.apply(&who, None, &at, event).unwrap();
+    }
+
+    fn locks(&self, name: &str, text: &str) -> File {
+        self.set(name, text);
+        let file = File::open(self.path(name)).unwrap();
+        file.lock().unwrap();
+        file
+    }
+
+    fn nudge(&self) -> Value {
+        self.ok("queue", &["queue", "run"])["quiet"].take()
+    }
+
+    fn nudges(&self) -> Vec<String> {
+        let prompts = self.lines("prompts").into_iter();
+        prompts
+            .filter(|p| p.starts_with("Chaperone (quiet)"))
+            .collect()
+    }
+
+    fn lane_row(&self) -> Value {
+        self.ok("owner", &["lanes"])["items"][0].take()
     }
 
     fn diff(&self, work: i64, files: &[(&str, u64)], cut: bool) {
@@ -1260,8 +1318,12 @@ fn a_timer_that_cannot_wake_the_orchestrator_needs_the_owner() {
     let lock = s.lock();
     lock.lock().unwrap();
     assert_eq!(s.pass()["code"], "conflict");
-    drop(lock);
     assert_eq!(s.inbox(), "nothing needs you\n", "another run wakes it");
+    s.set("broken", "");
+    s.pass();
+    s.unset("broken");
+    let inbox = s.inbox();
+    assert!(inbox.starts_with("not woken  o/r  "), "{inbox}");
 }
 
 #[test]
@@ -1615,6 +1677,49 @@ fn a_session_that_lost_its_names_reaches_no_orchestrator() {
     let names = ["--actor-agent=a", "--session=s"];
     let add = [&["queue", "add", "o/r#9"][..], &names].concat();
     assert!(lost("CHAPERONE_WORK", &add).status.success());
+}
+
+#[test]
+fn an_issue_with_no_spec_is_a_normal_answer() {
+    let s = Setup::new(0);
+    s.level(Level::Auto);
+    s.queue(&["o/r#1"]);
+    let judge = s.brief()["judge"].to_string();
+    assert!(judge.contains("to plan  o/r#1"), "{judge}");
+    let by_key = ["spec", "get", "--key", "o/r#1"];
+    let none = json!({"found": false, "key": "o/r#1"});
+    assert_eq!(s.ok("lane", &by_key), none);
+    assert_eq!(s.ok("lane", &["spec", "get", "o/r#1"]), none);
+
+    s.plan("o/r#1");
+    let slice = s.ok("lane", &by_key);
+    assert_eq!(slice["found"], true);
+    assert_eq!(slice["section"]["key"], "o/r#1");
+    let spec = s.ok("lane", &["spec", "get", "o/r#1"]);
+    assert_eq!(
+        (&spec["found"], &spec["version"]),
+        (&json!(true), &json!(1))
+    );
+    s.set(
+        "two.md",
+        "## slice 1: Import it  (o/r#5)\ndone when: it imports\n",
+    );
+    let file = s.path("two.md");
+    let create = ["spec", "create", "--parent", "o/r#4", "--file"];
+    s.ok("lane", &[&create[..], &[file.to_str().unwrap()]].concat());
+    let slice = s.ok("lane", &["spec", "get", "o/r#5"]);
+    assert_eq!(slice, s.ok("lane", &["spec", "get", "--key", "o/r#5"]));
+    assert_eq!(slice["parent_key"], "o/r#4");
+
+    for never in [
+        &["spec", "get", "99"][..],
+        &["spec", "get", "1", "--version", "9"],
+        &["spec", "get", "o/r#8", "--key", "o/r#5"],
+    ] {
+        let out = s.command("lane", never).output().unwrap();
+        let err: Value = serde_json::from_slice(&out.stderr).unwrap();
+        assert_eq!(err["error"]["code"], "not_found", "{never:?}: {err}");
+    }
 }
 
 #[test]
@@ -2050,6 +2155,167 @@ fn a_repo_on_since_before_gets_the_new_limit_and_a_number_passed_stays() {
     assert!(!s.asked(150_000));
 }
 
+impl Setup {
+    fn by_itself(&self, who: &str, args: &[&str]) -> Command {
+        let mut cmd = self.command(who, args);
+        cmd.env("CHAPERONE_ORCHESTRATOR", "o/r");
+        cmd
+    }
+
+    fn braked(&self, who: &str, args: &[&str], why: &str) {
+        let events = self.events("%");
+        for mut cmd in [self.command(who, args), self.by_itself(who, args)] {
+            let out = cmd.output().unwrap();
+            let said = String::from_utf8(out.stderr).unwrap();
+            assert!(
+                !out.status.success() && said.contains(why),
+                "{args:?}: {said}"
+            );
+        }
+        assert_eq!(self.events("%"), events, "{args:?}");
+    }
+}
+
+const PAUSE: [&str; 4] = ["queue", "pause", "--orchestrator", "o/r"];
+const RESUME: [&str; 4] = ["queue", "resume", "--orchestrator", "o/r"];
+
+#[test]
+fn a_paused_orchestrator_does_nothing_by_itself_until_it_is_resumed() {
+    let s = Setup::new(3);
+    let a = s.ask("1", "orchestrator", "scope");
+    s.on();
+    let holder = s.holder();
+    let prompts = s.lines("prompts");
+    let paused = s.ok("owner", &PAUSE);
+    assert!(paused["note"].as_str().unwrap().contains("GitHub"));
+
+    let mut b = String::new();
+    s.passes(1, || b = s.ask("2", "orchestrator", "scope"));
+    s.passes(1, || s.blocked("3"));
+    assert_eq!(s.did(), "paused");
+    let by_hand = s.ok("owner", &["orchestrate", "--repo", "o/r"]);
+    assert_eq!(by_hand["did"], "paused");
+    assert_eq!(s.lines("prompts"), prompts);
+
+    s.set("plan.md", "## slice 1: t  (o/r#7)\ndone when: d\n");
+    let plan = s.path("plan.md").display().to_string();
+    let why = "the owner paused o/r's orchestrator";
+    let about = format!("question:{a}");
+    let ask = ["ask", "--work=1", "--to=owner", "--reason=question.scope"];
+    let ask = [&ask[..], &["Cut it?", "--recommend=yes", "--blocks=all"]].concat();
+    for args in [
+        &["answer", &a, "Yes."][..],
+        &["decide", &about, "--why", "w"],
+        &["spec", "create", "--parent", "o/r#7", "--file", &plan],
+        &["queue", "limit", "2"],
+        &["work", "heartbeat", "1"],
+        &ask,
+    ] {
+        s.braked(&holder, args, why);
+    }
+    for args in [&["merge", "--work", "1"][..], &["queue", "run"], &RESUME] {
+        let out = s.by_itself(&holder, args).output().unwrap();
+        let said = String::from_utf8(out.stderr).unwrap();
+        assert!(
+            !out.status.success() && said.contains(why),
+            "{args:?}: {said}"
+        );
+    }
+    s.types("what did you do so far?");
+    s.summarize("Asked: what was done.");
+
+    let inbox = s.inbox();
+    let waits = format!("waiting for it: question {a}, question {b}, stuck work 3: `chaperone");
+    let row = inbox.lines().find(|l| l.starts_with("paused  o/r  "));
+    assert!(row.is_some_and(|r| r.contains(&waits)), "{inbox}");
+    assert!(s.page().contains("the owner paused this orchestrator"));
+
+    s.passes(1, || drop(s.ok("owner", &RESUME)));
+    let told = s.lines("prompts")[prompts.len()..].join("\n");
+    for open in [&about, &format!("question:{b}"), &"stuck:3:".into()] {
+        assert!(told.contains(open.as_str()), "{open}: {told}");
+    }
+    assert!(!s.inbox().contains("paused"));
+    s.ok(&holder, &["answer", &a, "Yes."]);
+    assert_eq!(s.did(), "nothing", "all of it was told once");
+}
+
+#[test]
+fn a_pause_stops_a_pass_under_way() {
+    let s = Setup::new(1);
+    s.level(Level::Auto);
+    let (bin, db) = (env!("CARGO_BIN_EXE_chaperone"), s.path("ledger.db"));
+    let owner = "--agent owner --session owner";
+    let pause = format!(
+        "{bin:?} --db {db:?} {} {owner} > /dev/null",
+        PAUSE.join(" ")
+    );
+    s.set("during agent list", &pause);
+    assert_eq!(s.did(), "paused");
+    assert_eq!(s.events("orchestrator.started"), 0);
+
+    s.passes(1, || drop(s.ok("owner", &RESUME)));
+    s.unset("status");
+    let prompts = s.lines("prompts").len();
+    s.set("during agent start", &pause);
+    assert_eq!(s.did(), "paused");
+    assert_eq!(s.lines("prompts").len(), prompts, "started, not prompted");
+    s.passes(1, || drop(s.ok("owner", &RESUME)));
+    assert_eq!(
+        s.lines("prompts")[prompts..],
+        ["/chaperone:orchestrator o/r"]
+    );
+}
+
+#[test]
+fn a_replaced_session_is_paused_too_and_acts_no_more_once_the_repo_is_off() {
+    let s = Setup::new(1);
+    let a = s.ask("1", "orchestrator", "scope");
+    s.on();
+    let old = s.holder();
+    s.unset("status");
+    assert_eq!(s.did(), "started");
+    let new = s.holder();
+    s.ok("owner", &PAUSE);
+    for who in [&old, &new] {
+        s.braked(who, &["queue", "limit", "2"], "the owner paused");
+    }
+    s.passes(1, || drop(s.ok("owner", &RESUME)));
+    s.level(Level::Off);
+    for who in [&old, &new] {
+        for args in [&["answer", &a, "Yes."][..], &["merge", "--work", "1"]] {
+            s.braked(who, args, "o/r is off");
+        }
+    }
+}
+
+#[test]
+fn a_session_busy_in_the_chat_that_resumes_it_is_kept() {
+    let s = Setup::new(1);
+    s.ask("1", "orchestrator", "scope");
+    s.on();
+    let holder = s.holder();
+    s.set("status", "working");
+    s.lease_runs_out();
+    s.ok("owner", &PAUSE);
+    s.passes(1, || drop(s.ok("owner", &RESUME)));
+    assert_eq!(s.did(), "waiting");
+    assert_eq!(s.holder(), holder);
+}
+
+#[test]
+fn only_a_repo_that_is_on_is_paused_and_only_once() {
+    let s = Setup::new(0);
+    assert!(s.refused("owner", &PAUSE).contains("o/r is off"));
+    s.level(Level::Watch);
+    assert!(s.refused("owner", &RESUME).contains("is not paused"));
+    s.ok("owner", &[&PAUSE[..], &["--dry-run"]].concat());
+    s.ok("owner", &["queue", "pause", "--orchestrator", "O/R"]);
+    assert!(s.refused("owner", &PAUSE).contains("is paused already"));
+    assert_eq!(s.events("orchestrator.paused"), 1);
+    assert_eq!(s.ok("owner", &["queue", "next"])["paused"], false);
+}
+
 const LANE_1: [(&str, &str); 1] = [("CHAPERONE_WORK", "1")];
 
 impl Setup {
@@ -2181,6 +2447,23 @@ fn a_stopped_orchestrator_is_left_alone_and_goes_on_after_the_reset() {
 }
 
 #[test]
+fn a_paused_orchestrator_stops_for_its_account_and_goes_on_only_once_resumed() {
+    let s = Setup::new(1);
+    s.on();
+    let who = s.holder();
+    s.ok("owner", &PAUSE);
+    s.used(98);
+    assert!(s.batch(&[("CHAPERONE_ORCHESTRATOR", "o/r")], &who));
+    assert_eq!(s.events("session.held"), 1);
+    s.used(1);
+    let prompts = s.lines("prompts").len();
+    assert_eq!(s.went_on()[0]["did"], "waiting");
+    assert_eq!(s.lines("prompts").len(), prompts);
+    s.passes(1, || drop(s.ok("owner", &RESUME)));
+    assert_eq!(s.went_on()[0]["did"], "prompted");
+}
+
+#[test]
 fn a_stopped_lane_whose_agent_is_gone_loses_its_lease_and_needs_someone() {
     let s = Setup::new(1);
     s.used(98);
@@ -2224,4 +2507,201 @@ fn a_stopped_lane_stays_on_its_accounts_line_when_the_name_changes() {
     let inbox = s.inbox();
     assert!(inbox.contains("Claude account main"), "{inbox}");
     assert!(inbox.contains("1 stopped session(s)"), "{inbox}");
+}
+
+#[test]
+fn a_quiet_lane_is_prompted_once() {
+    let s = Setup::new(1);
+    s.silent(31);
+    assert_eq!(s.nudge(), json!([]), "it never took its first prompt");
+    s.ok("lane", &["work", "heartbeat", "1"]);
+    s.silent(29);
+    assert_eq!(s.nudge(), json!([]));
+    assert_ne!(s.lane_row()["lane"], "quiet");
+    s.silent(1);
+    let did = s.nudge();
+    assert_eq!(
+        (&did[0]["work_id"], &did[0]["did"]),
+        (&1.into(), &"prompted".into())
+    );
+    let told = s.nudges().concat();
+    for part in [
+        "nothing for 30 minutes",
+        "step was claimed",
+        "stop one that hangs",
+    ] {
+        assert!(told.contains(part), "{told}");
+    }
+    assert_eq!(s.nudge(), json!([]));
+    assert_eq!((s.nudges().len(), s.events("attention.recorded")), (1, 1));
+    let row = s.lane_row();
+    assert_eq!(row["lane"], "quiet", "{row}");
+    assert!(
+        row["why"].as_str().unwrap().starts_with("quiet for 30m"),
+        "{row}"
+    );
+    assert!(row["quiet_since"].is_string(), "{row}");
+}
+
+#[test]
+fn a_lane_that_only_answers_its_prompt_is_the_owners_and_one_that_goes_on_is_not() {
+    let s = Setup::new(1);
+    s.ok("lane", &["work", "heartbeat", "1"]);
+    s.silent(30);
+    s.nudge();
+    s.silent(20);
+    s.ok("lane", &["work", "heartbeat", "1"]);
+    s.records(EventKind::UsageReported, json!({"message_id": "m"}));
+    s.silent(29);
+    assert!(!s.inbox().contains("quiet"), "{}", s.inbox());
+    s.silent(1);
+    assert!(
+        s.inbox().contains("quiet  o/r#1  quiet for 1h 20m"),
+        "{}",
+        s.inbox()
+    );
+    assert_eq!(s.nudge(), json!([]));
+    s.set("agents", &LANE.replace("idle", "working"));
+    assert!(!s.inbox().contains("quiet"), "it works again");
+
+    s.set("agents", LANE);
+    s.diff(1, &[], false);
+    assert!(!s.inbox().contains("quiet"));
+    s.silent(30);
+    assert!(
+        !s.inbox().contains("quiet"),
+        "a new silence has its own prompt"
+    );
+    assert_eq!(s.nudge()[0]["did"], "prompted");
+    assert_eq!(s.nudges().len(), 2);
+}
+
+#[test]
+fn a_lane_that_stays_quiet_wakes_its_orchestrator_once() {
+    let s = Setup::new(1);
+    s.on();
+    s.ok("lane", &["work", "heartbeat", "1"]);
+    s.silent(30);
+    assert_eq!(s.did(), "nothing");
+    assert_eq!(s.nudges().len(), 1);
+    s.silent(29);
+    assert_eq!(s.did(), "nothing");
+    s.silent(1);
+    assert_eq!(s.did(), "woken");
+    let told = s.lines("prompts").join("\n");
+    assert!(
+        told.contains("- stuck:1:") && told.contains("quiet for 1h 00m"),
+        "{told}"
+    );
+    assert_eq!(
+        (s.did(), s.wakes(), s.nudges().len()),
+        ("nothing".into(), 1, 1)
+    );
+    assert!(!s.inbox().contains("quiet"), "the orchestrator has it");
+    s.ok("owner", &PAUSE);
+    assert!(s.inbox().contains("quiet  o/r#1"), "{}", s.inbox());
+}
+
+#[test]
+fn a_lane_that_waits_for_something_is_not_quiet() {
+    type Waits = fn(&Setup) -> Option<File>;
+    let waits: [(&str, Waits); 10] = [
+        ("its agent works", |s| {
+            s.set("agents", &LANE.replace("idle", "working"));
+            None
+        }),
+        ("its agent is gone", |s| {
+            s.set("agents", "");
+            None
+        }),
+        ("herdr is not read", |s| {
+            s.set("broken", "");
+            None
+        }),
+        ("a question", |s| {
+            s.ask("1", "owner", "scope");
+            None
+        }),
+        ("blocked", |s| {
+            s.blocked("1");
+            None
+        }),
+        ("ready", |s| {
+            s.ready(1);
+            None
+        }),
+        ("a usage limit", |s| {
+            let who = Actor {
+                agent: Some("lane".into()),
+                session: Some("lane".into()),
+            };
+            let hold = Hold {
+                on: true,
+                session: "lane".into(),
+                agent: "lane".into(),
+                work: Some(1),
+                ..Hold::default()
+            };
+            let ledger = Ledger::open(&s.path("ledger.db")).unwrap();
+            ledger.session_hold(&who, &hold).unwrap().unwrap();
+            None
+        }),
+        ("a check", |s| {
+            Some(s.locks("ledger.db.lane-1.check", "verify"))
+        }),
+        ("a slot", |s| {
+            let entry = r#"{"lane":"lane","command":"cargo","pid":1,"since_ms":1}"#;
+            std::fs::create_dir(s.path("slots")).unwrap();
+            Some(s.locks("slots/wait-00000000000000000001", entry))
+        }),
+        ("the slots are not read", |s| {
+            std::fs::create_dir_all(s.path("slots/wait-1")).unwrap();
+            None
+        }),
+    ];
+    for (what, set) in waits {
+        let s = Setup::new(1);
+        s.ok("lane", &["work", "heartbeat", "1"]);
+        let _held = set(&s);
+        s.silent(31);
+        s.nudge();
+        assert_eq!(s.nudges(), [""; 0], "{what}");
+        assert_ne!(s.lane_row()["lane"], "quiet", "{what}");
+    }
+}
+
+#[test]
+fn a_prompt_that_fails_does_not_end_the_run() {
+    let s = Setup::new(1);
+    s.ok("lane", &["work", "heartbeat", "1"]);
+    s.silent(31);
+    s.set("gone", "lane");
+    let ran = s.ok("queue", &["queue", "run"]);
+    assert_eq!(ran["quiet"][0]["did"], "failed", "{ran}");
+    assert_eq!(ran["started"], json!([]));
+    s.silent(30);
+    assert!(s.inbox().contains("quiet  o/r#1"), "{}", s.inbox());
+}
+
+#[test]
+fn a_prompted_lane_is_late_only_from_when_it_was_quiet_again() {
+    let s = Setup::new(1);
+    s.on();
+    s.ok("lane", &["work", "heartbeat", "1"]);
+    s.silent(30);
+    assert_eq!(s.did(), "nothing");
+    s.silent(95);
+    s.set("agents", &LANE.replace("idle", "working"));
+    let woken = "UPDATE orchestrators SET woken_at = '2020-01-01T00:00:00.000Z'";
+    s.db().execute(woken, []).unwrap();
+    assert!(!s.inbox().contains("not woken"), "{}", s.inbox());
+
+    s.records(EventKind::UsageReported, json!({"message_id": "m"}));
+    s.set("agents", LANE);
+    s.silent(35);
+    assert_eq!(s.judge().len(), 1);
+    s.lease_runs_out();
+    s.set("status", "working");
+    assert_eq!(s.did(), "waiting", "it came up five minutes ago");
+    assert!(!s.inbox().contains("not woken"), "{}", s.inbox());
 }

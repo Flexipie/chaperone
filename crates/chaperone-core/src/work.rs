@@ -26,7 +26,7 @@ pub use self::merge_page::{
     CI, DEPLOY, GITHUB, Mark, MergePage, ORDER, OVERLAP, PEOPLE, Point, Section, WHAT, WORDING,
     deploy_order,
 };
-pub use self::step::{Progress, step_name, waits_for};
+pub use self::step::{Nudged, Progress, QUIET_KEY, QUIET_MINS, step_name, waits_for};
 use crate::cursor::{self, Cursor, Page};
 use crate::engine;
 use crate::ledger::{
@@ -1429,9 +1429,11 @@ fn action(kind: EventKind, carries_handoff: bool) -> Option<&'static str> {
         | OrchestratorEnded | OrchestratorDecided => {
             return None;
         }
-        OrchestratorPrompted | OrchestratorOutgrown | OrchestratorSummarized | SessionHeld => {
-            return None;
-        }
+        OrchestratorPrompted
+        | OrchestratorOutgrown
+        | OrchestratorSummarized
+        | OrchestratorPaused
+        | SessionHeld => return None,
     })
 }
 

@@ -40,6 +40,13 @@ pub fn path() -> &'static str {
     &PATH
 }
 
+/// The tools in `.cargo/no-network` fail on purpose, so no test reaches the network through them (#623).
+#[allow(dead_code)]
+pub fn bare_path(bin: &Path) -> String {
+    let fail = concat!(env!("CARGO_MANIFEST_DIR"), "/../../.cargo/no-network");
+    format!("{}:{fail}:/usr/bin:/bin", bin.display())
+}
+
 /// A lane runs these tests in one: it is what they clear.
 #[allow(dead_code)]
 pub const SESSION: [&str; 4] = [

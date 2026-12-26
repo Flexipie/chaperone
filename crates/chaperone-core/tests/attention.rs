@@ -273,3 +273,21 @@ fn refusals_write_nothing() {
     ));
     assert_eq!(count(&read_only(&path), ATTENTION), 1);
 }
+
+#[test]
+fn a_quiet_lanes_prompt_uses_up_no_resume() {
+    let dir = tempfile::tempdir().unwrap();
+    let ledger = Ledger::open_and_migrate(&dir.path().join("ledger.db")).unwrap();
+    let id = lane(&ledger);
+    for (key, streak) in [("quiet:2026-01-01T00:00:00.000Z", 0), ("resume-0-1", 1)] {
+        let input = AttentionInput {
+            idempotency_key: Some(key.into()),
+            ..record(id, "nudged")
+        };
+        ledger
+            .attention_record(&actor("orch"), &input)
+            .unwrap()
+            .unwrap();
+        assert_eq!(ledger.nudge_streak(id).unwrap().1, streak, "{key}");
+    }
+}

@@ -1445,7 +1445,13 @@ impl Ui<'_> {
                     picks.push((out.0.len(), i));
                     let paused = app.is_paused(&row.machine);
                     let name = match &row.repo {
-                        Some(repo) if *levels => format!("{repo}{}", on(app, &row.machine)),
+                        Some(repo) if *levels => {
+                            let paused = match app.orchestrator_paused(repo, &row.machine) {
+                                true => ", paused",
+                                false => "",
+                            };
+                            format!("{repo}{}{paused}", on(app, &row.machine))
+                        }
                         Some(repo) => format!("  {repo}"),
                         None if paused => format!("{}, paused", app.machine_name(&row.machine)),
                         None => app.machine_name(&row.machine).into(),
@@ -1476,6 +1482,7 @@ impl Ui<'_> {
                         "off: nothing runs by itself",
                         "watch: its orchestrator looks after the running lanes",
                         "auto: and queued issues are planned and started",
+                        "p: its orchestrator does nothing by itself until p again",
                     ] {
                         out.0.push(Line::raw(what));
                     }
@@ -1486,6 +1493,7 @@ impl Ui<'_> {
                         &[
                             (Act::Fewer, "←", "less"),
                             (Act::More, "→", "more"),
+                            (Act::Pause, "p", "pause or resume"),
                             (Act::Confirm, "↵", "save"),
                             (Act::Cancel, "esc", "cancel"),
                         ],
@@ -1981,9 +1989,11 @@ fn facts(out: &mut Prose, s: &LaneStory, lane: Option<&Value>) {
         .review_round
         .map_or(String::new(), |n| format!(", round {n}"));
     let last = age(&s.progress.last_activity_at);
+    let quiet = lane.and_then(|l| l["quiet_since"].as_str());
+    let quiet = quiet.map_or(String::new(), |at| format!("quiet {}, its last: ", age(at)));
     out.field(
         "Step",
-        &format!("{}{round}, last active {last}", s.progress.step),
+        &format!("{quiet}{}{round}, last active {last}", s.progress.step),
     );
     if let Some(check) = &s.progress.running_check {
         out.field("Working", &format!("its {check} is running"));
@@ -2270,8 +2280,10 @@ fn state_name(row: &Value) -> &'static str {
     match str(row, "state") {
         "blocked" => "Blocked",
         "stopped" => "Stopped",
+        "quiet" => "Quiet",
         "not starting" => "Not started",
         "restarting" => "Restarting",
+        "paused" => "Paused",
         "not cleaned up" => "Not cleaned up",
         "no orchestrator" => "Not open",
         "not woken" => "Not woken",
@@ -2286,6 +2298,7 @@ fn group(row: &Value) -> &'static str {
         ("question", _) => "Answered, not yet read",
         ("ready", _) => "Ready to merge",
         ("queue", "restarting") => "Orchestrator restarting",
+        ("queue", "paused") => "Orchestrator paused",
         ("queue", "no orchestrator") => "No orchestrator",
         ("queue", "not woken") => "Orchestrator not woken",
         ("queue", "account full") => "Claude account full",
@@ -2344,7 +2357,7 @@ fn waits_for(row: &Value, waiting: Option<&Value>) -> String {
     if let Some(waiting) = waiting.filter(|w| w["group"] == "blocked" || w["state"] == "open") {
         return asks(waiting).into();
     }
-    if checks_itself(row) {
+    if checks_itself(row) || row["quiet_since"].is_string() {
         return str(row, "why").into();
     }
     let next = str(row, "next_action");
@@ -2447,6 +2460,9 @@ fn since(app: &App, row: &Value) -> String {
 }
 
 fn step(row: &Value) -> String {
+    if let Some(since) = row["quiet_since"].as_str() {
+        return format!("quiet {}", age(since));
+    }
     work::step_name(str(row, "step"), row["review_round"].as_i64())
 }
 

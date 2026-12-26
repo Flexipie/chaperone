@@ -97,6 +97,7 @@ const OUTCOMES: [&str; 5] = [
 #[derive(Clone, Default)]
 struct ExtraReviewer {
     runs: i64,
+    skipped: i64,
     answered: i64,
     findings: i64,
     confirmed: i64,
@@ -109,8 +110,10 @@ impl ExtraReviewer {
         let found = row["findings"].as_array().map_or(&[][..], |f| f);
         let count = |status: &str| found.iter().filter(|f| f["status"] == status).count() as i64;
         let usage = row["usage"].as_object().into_iter().flatten();
+        let skipped = row.get("skipped").is_some();
         ExtraReviewer {
-            runs: 1,
+            runs: i64::from(!skipped),
+            skipped: i64::from(skipped),
             answered: i64::from(row["ran"] == true),
             findings: found.len() as i64,
             confirmed: count("confirmed"),
@@ -123,6 +126,7 @@ impl ExtraReviewer {
 
     fn add(&mut self, other: &ExtraReviewer) {
         self.runs += other.runs;
+        self.skipped += other.skipped;
         self.answered += other.answered;
         self.findings += other.findings;
         self.confirmed += other.confirmed;
@@ -133,8 +137,9 @@ impl ExtraReviewer {
     }
 
     fn json(&self) -> Value {
-        json!({"runs": self.runs, "answered": self.answered, "findings": self.findings,
-            "confirmed": self.confirmed, "dropped": self.dropped, "tokens": self.tokens})
+        json!({"runs": self.runs, "skipped": self.skipped, "answered": self.answered,
+            "findings": self.findings, "confirmed": self.confirmed, "dropped": self.dropped,
+            "tokens": self.tokens})
     }
 }
 
@@ -972,7 +977,14 @@ impl Ledger {
                 id,
             }));
         }
-        Ok(Ok(summarize(&lanes, today(conn)?, scanned)))
+        let mut out = summarize(&lanes, today(conn)?, scanned);
+        let reviewers = out["cohort"]["extra_reviewers"].as_object_mut();
+        for (name, sum) in reviewers.into_iter().flatten() {
+            if let Some(rest) = crate::extra::resting(self, name)? {
+                sum["resting"] = json!(format!("skipped, {}", rest.why));
+            }
+        }
+        Ok(Ok(out))
     }
 
     /// Every lane `filter` (a statement over `?1`) selects, folded from its

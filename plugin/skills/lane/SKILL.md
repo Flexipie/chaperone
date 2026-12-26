@@ -41,7 +41,7 @@ Anything else: Needs you.
 ## 2. Understand
 
 Read `${CLAUDE_SKILL_DIR}/judgement.md`, then the task (`gh issue view` for a GitHub key, the
-tracker's tool otherwise), `chaperone spec get --key $0` (it may be `not_found`) and the questions of
+tracker's tool otherwise), `chaperone spec get --key $0` (`found` false: it has none) and the questions of
 `chaperone lane $2`. A section with an approach is the plan the repo's orchestrator made before this lane
 started, and an answered question there is a decision, the owner's or the orchestrator's: both go in
 `brief.decisions`, and neither is asked again. Then hand
@@ -149,6 +149,12 @@ The smoke stops every server, watcher and background job it starts (`trap 'kill 
 and prints what it stopped. A backend or simulator is started and stopped inside one slot:
 `chaperone slot run -- bash -c '<start it>; pid=$!; trap "kill $pid" EXIT; <use it>'`; never
 kill `slot run` itself. Then stop any the lane started earlier.
+
+In every step, put a time limit on each background command you wait for, also one that a tool moved to
+the background: a turn that waits for one that hangs never goes on. `timeout 15m <command>`, or
+`perl -e 'alarm shift; exec @ARGV' 900 <command>` where there is no `timeout`; for the watches of step 7
+`timeout 90m`. Only `verify` needs none: it limits its own steps. `Chaperone (quiet): ...` says you were idle
+for 30 minutes with nothing recorded: do what it says.
 
 ## 6. Verify
 

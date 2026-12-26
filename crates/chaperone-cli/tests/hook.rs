@@ -7,6 +7,7 @@ use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 
+use chaperone_core::ledger::Ledger;
 use serde_json::{Value, json};
 
 const BIN: &str = env!("CARGO_BIN_EXE_chaperone");
@@ -390,6 +391,18 @@ impl Resumes<'_> {
         );
     }
 
+    fn streak(&self) -> String {
+        let ledger = Ledger::open(&self.lane.db).unwrap();
+        let (after, nudges) = ledger.nudge_streak(1).unwrap();
+        json!({"after": after, "nudges": nudges, "error": "server_error", "wait": 0}).to_string()
+    }
+
+    fn resume(&self, streak: &str) {
+        let env = [("PATH", self.path.as_str()), ("CHAPERONE_RESUME", streak)];
+        let said = self.lane.hook_env(Some("1"), "resume", json!({}), &env);
+        assert_eq!(said, "");
+    }
+
     /// herdr's calls once there are `n`, or after 10 s; for 0, after `secs`.
     fn prompts(&self, n: usize, secs: f64) -> Vec<String> {
         let read = || std::fs::read_to_string(&self.log).unwrap_or_default();
@@ -461,13 +474,16 @@ fn resume_does_nothing_once_the_lane_moved_or_left() {
     r.stop("server_error", "0", "0");
     assert_eq!(r.prompts(0, 1.5), Vec::<String>::new());
     lane.cli(&["work", "claim", "1"]);
-    r.stop("server_error", "2", "0");
-    lane.cli(&["work", "claim", "1"]);
-    assert_eq!(r.prompts(0, 3.5), Vec::<String>::new());
-    r.stop("server_error", "2", "0");
-    lane.cli(&["work", "cancel", "1"]);
-    assert_eq!(r.prompts(0, 3.5), Vec::<String>::new());
     assert_eq!(r.nudges(), Vec::<Value>::new());
+    r.resume(&r.streak());
+    assert_eq!(r.prompts(1, 0.0).len(), 1);
+    for step in ["claim", "cancel"] {
+        let before = r.streak();
+        lane.cli(&["work", step, "1"]);
+        r.resume(&before);
+        assert_eq!(r.prompts(1, 0.0).len(), 1, "{step}");
+        assert_eq!(r.nudges().len(), 1, "{step}");
+    }
 }
 
 /// A prompt typed into the lane is attention `prompted`, by the

@@ -12,7 +12,7 @@ pub(crate) mod projection;
 mod redact;
 mod write;
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::ffi::OsString;
 use std::fs::File;
 use std::io::{Read, Seek, Write};
@@ -75,6 +75,8 @@ const BUSY_GIVE_UP: Duration = Duration::from_secs(5);
 pub struct Ledger {
     conn: Connection,
     pub(crate) said: RefCell<Option<Said>>,
+    /// GitHub merged for this handle's caller: a pause since then no longer stops its record.
+    pub(crate) merged: Cell<bool>,
 }
 
 impl Ledger {
@@ -90,6 +92,7 @@ impl Ledger {
         Ok(Self {
             conn,
             said: RefCell::default(),
+            merged: Cell::default(),
         })
     }
 
@@ -104,6 +107,7 @@ impl Ledger {
         Ok(Self {
             conn,
             said: RefCell::default(),
+            merged: Cell::default(),
         })
     }
 
@@ -190,6 +194,7 @@ impl Ledger {
         Ok(Self {
             conn,
             said: RefCell::default(),
+            merged: Cell::default(),
         })
     }
 

@@ -188,7 +188,10 @@ impl Ledger {
         let applied = match plan(&tx, &at)? {
             Ok(mut mutation) => {
                 self.put_said(&mut mutation);
-                write(&tx, actor, key, &at, mutation)?
+                match orchestrators::brake(&tx, actor, &mutation, self.merged.get())? {
+                    Some(refused) => Applied::Refused(refused),
+                    None => write(&tx, actor, key, &at, mutation)?,
+                }
             }
             Err(r) => Applied::Refused(r),
         };
@@ -483,7 +486,10 @@ fn guard(tx: &Transaction, event: &mut Event) -> Checked<()> {
         | OrchestratorDecided => {
             check!(orchestrators::guard(tx, event));
         }
-        OrchestratorPrompted | OrchestratorOutgrown | OrchestratorSummarized => {
+        OrchestratorPrompted
+        | OrchestratorOutgrown
+        | OrchestratorSummarized
+        | OrchestratorPaused => {
             check!(orchestrators::guard(tx, event));
         }
         SessionHeld => {}
