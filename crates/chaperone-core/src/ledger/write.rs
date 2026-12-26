@@ -1024,7 +1024,7 @@ fn lane_guard(tx: &Transaction, event: &mut Event, lane_id: i64) -> Checked<()> 
                 )));
             }
             match by {
-                By::Lane if !held => refuse!(invalid(&format!(
+                By::Lane if !held && !p.rest.contains_key("said") => refuse!(invalid(&format!(
                     "only the lane disputes or accepts a finding; session {session} has never held lane {lane_id}"
                 ))),
                 By::Independent if held && !ruled && !deferral => refuse!(invalid(&format!(
@@ -1110,6 +1110,10 @@ fn waiver(
                 "a lane's deferral needs a ref: the repo rule or the follow-up issue"
             ));
         }
+        return Ok(Ok(()));
+    }
+    // The owner's words countersign it (#631).
+    if p.rest.contains_key("said") {
         return Ok(Ok(()));
     }
     if exists(

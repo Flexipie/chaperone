@@ -11,7 +11,9 @@ use chaperone_core::ledger::{Actor, KINDS, PR_FLOWS, Refusal, SESSION_CHECKS};
 use chaperone_core::queue::{AGENTS, Level};
 use chaperone_core::work::ACCOUNTS;
 use clap::builder::{PossibleValuesParser, TypedValueParser};
-use clap::{Args, Parser, Subcommand, ValueEnum};
+use clap::{Arg, Args, Command, CommandFactory, Parser, Subcommand, ValueEnum};
+
+use crate::said;
 
 #[derive(Parser, Debug)]
 #[command(
@@ -37,6 +39,21 @@ pub struct Cli {
     pub format: Format,
     #[command(subcommand)]
     pub cmd: Option<Cmd>,
+}
+
+pub fn command() -> Command {
+    said::OWNERS.iter().fold(Cli::command(), takes_said)
+}
+
+fn takes_said(at: Command, path: &&str) -> Command {
+    let (name, rest) = path.split_once(' ').unwrap_or((path, ""));
+    at.mut_subcommand(name, |c| match rest {
+        "" => c.arg(Arg::new("said").long("said").value_name("WORDS").help(
+            "The owner's words, as they typed them in this agent session's chat: the command \
+             then runs as the owner",
+        )),
+        rest => takes_said(c, &rest),
+    })
 }
 
 #[derive(ValueEnum, Clone, Copy, Debug, PartialEq, Eq)]
@@ -161,10 +178,6 @@ pub enum Cmd {
         /// passes on the owner's with --said
         #[arg(long, value_parser = PossibleValuesParser::new(ATTENTION_BY))]
         by: Option<String>,
-        /// The owner's words, as they typed them in this agent session's chat:
-        /// the answer is then the owner's
-        #[arg(long, value_name = "WORDS")]
-        said: Option<String>,
         #[command(flatten)]
         actor: ActorArgs,
     },
@@ -384,7 +397,8 @@ pub enum Cmd {
     /// `pr.merged`, then the done handoff unless the lane's lease is
     /// live and its agent runs, when `herdr agent prompt` tells it to hand
     /// off done.
-    /// Refused from any lane's session, any session or agent that has held the lane, on
+    /// Refused without --said from any lane's session and any session or agent that has
+    /// held the lane, with --said until CI has passed; and always on
     /// a person's unresolved thread and on an unread required review; `warnings`
     /// name other open PRs on the same files and the deploy order
     Merge {
@@ -423,10 +437,6 @@ pub enum Cmd {
         /// The commit you approve (default: the lane's handoff head)
         #[arg(long)]
         head: Option<String>,
-        /// The owner's words, as they typed them in this agent session's chat,
-        /// after this commit was handed off, instead of a terminal
-        #[arg(long, value_name = "WORDS")]
-        said: Option<String>,
     },
     #[command(subcommand)]
     Pipeline(PipelineCmd),
@@ -698,7 +708,13 @@ pub struct ByArgs {
     /// orchestrator, who may only merge a commit the owner approved above the
     /// base profile's `[risk] orchestrator` tier (low without one)
     #[arg(long, value_parser = PossibleValuesParser::new(ATTENTION_BY))]
-    pub by: Option<String>,
+    by: Option<String>,
+}
+
+impl ByArgs {
+    pub fn resolve(&self) -> Option<&str> {
+        said::by(self.by.as_deref())
+    }
 }
 
 /// Who is acting. Every write needs the (agent, session) pair; the ledger
@@ -714,8 +730,10 @@ pub struct ActorArgs {
 }
 
 impl ActorArgs {
-    /// Flags first, then the environment.
     pub fn resolve(&self) -> Actor {
+        if let Some(owner) = said::owner() {
+            return owner;
+        }
         let pick = |flag: &Option<String>, var: &str| {
             flag.clone()
                 .or_else(|| std::env::var(var).ok())
@@ -946,14 +964,14 @@ pub enum WorkCmd {
     },
     /// Let a lane that stopped because its Claude account is full go on now, on
     /// paid credits if need be, until that limit resets (5 hours when no time is
-    /// known), and prompt it. The owner's: refused in any agent's session
+    /// known), and prompt it. The owner's: an agent's session needs --said
     GoOn {
         id: i64,
         #[command(flatten)]
         actor: ActorArgs,
     },
     /// The owner's rating of a merged item; the newest stands. Refused
-    /// from any session or agent that has held it
+    /// without --said from any session or agent that has held it
     Rate {
         id: i64,
         #[arg(value_parser = PossibleValuesParser::new(RATINGS))]
@@ -965,7 +983,7 @@ pub enum WorkCmd {
         actor: ActorArgs,
     },
     /// Override whether the item is ready: --yes, --no, or --clear to go
-    /// back to its handoffs. Refused from any session that has held it
+    /// back to its handoffs. Refused without --said from any session that has held it
     #[command(group = clap::ArgGroup::new("verdict").required(true).args(["yes", "no", "clear"]))]
     Ready {
         id: i64,
@@ -1211,10 +1229,6 @@ pub enum CheckCmd {
         /// Why; one line, kept on the event and redacted at write
         #[arg(long)]
         reason: String,
-        /// The owner's words, as they typed them in this agent session's chat:
-        /// the waiver is then the owner's
-        #[arg(long, value_name = "WORDS")]
-        said: Option<String>,
         #[command(flatten)]
         by: ByArgs,
         #[command(flatten)]
@@ -1222,7 +1236,7 @@ pub enum CheckCmd {
     },
     /// Overturn a plan waiver or a size reason: the plan gate fails again,
     /// v20's size gate applies again, and the lane may not write that waiver
-    /// again. The owner's: refused from any session that has held the lane
+    /// again. The owner's: refused without --said from any session that has held the lane
     Overturn {
         kind: OverturnKind,
         #[arg(long)]
@@ -1477,7 +1491,7 @@ pub enum FindingCmd {
     /// lane; it keeps the finding's status, and `pr open` lists the outcome
     Label(LabelArgs),
     /// Make a refuted or waived finding block again, as verified. Refused
-    /// from any session that has held the lane: the owner's. The verifier
+    /// without --said from any session that has held the lane: the owner's. The verifier
     /// never rules on its dispute again
     Overturn(FindingArgs),
 }
@@ -1575,9 +1589,6 @@ pub enum QueueCmd {
         /// Start it only once you approved the orchestrator's plan
         #[arg(long, conflicts_with = "direct")]
         approve: bool,
-        /// The owner's words, as they typed them in this agent session's chat
-        #[arg(long, value_name = "WORDS")]
-        said: Option<String>,
         /// Run the real write and roll it back; meta.dry_run is true
         #[arg(long)]
         dry_run: bool,
@@ -1623,9 +1634,6 @@ pub enum QueueCmd {
         /// those with a no verdict too (default: as it was, at first 3)
         #[arg(long, value_name = "PRS", value_parser = clap::value_parser!(u32).range(1..))]
         ready: Option<u32>,
-        /// The owner's words, as they typed them in this agent session's chat
-        #[arg(long, value_name = "WORDS")]
-        said: Option<String>,
         /// Run the real write and roll it back; meta.dry_run is true
         #[arg(long)]
         dry_run: bool,
@@ -1651,9 +1659,6 @@ pub enum QueueCmd {
         /// The owner's: an agent's session needs --said
         #[arg(long, value_name = "REPO")]
         orchestrator: Option<String>,
-        /// The owner's words, as they typed them in this agent session's chat
-        #[arg(long, value_name = "WORDS", requires = "orchestrator")]
-        said: Option<String>,
         /// Run the real write and roll it back; meta.dry_run is true
         #[arg(long)]
         dry_run: bool,
@@ -1666,9 +1671,6 @@ pub enum QueueCmd {
         /// The owner's: an agent's session needs --said
         #[arg(long, value_name = "REPO")]
         orchestrator: Option<String>,
-        /// The owner's words, as they typed them in this agent session's chat
-        #[arg(long, value_name = "WORDS", requires = "orchestrator")]
-        said: Option<String>,
         /// Run the real write and roll it back; meta.dry_run is true
         #[arg(long)]
         dry_run: bool,
@@ -1679,9 +1681,6 @@ pub enum QueueCmd {
     /// questions as they are. The owner's: an agent's session needs --said
     Direct {
         key: String,
-        /// The owner's words, as they typed them in this agent session's chat
-        #[arg(long, value_name = "WORDS")]
-        said: Option<String>,
         /// Run the real write and roll it back; meta.dry_run is true
         #[arg(long)]
         dry_run: bool,
@@ -1913,9 +1912,8 @@ pub enum EvidenceCmd {
 mod tests {
     use std::path::PathBuf;
 
-    use clap::{Command, CommandFactory};
+    use clap::Command;
 
-    use super::Cli;
     use crate::output::CliError;
 
     fn names(block: &str, path: &str) -> bool {
@@ -1948,6 +1946,26 @@ mod tests {
         }
     }
 
+    fn owners_without_words(c: &Command, path: &str, out: &mut Vec<String>) {
+        let about = c.get_about().map(|a| a.to_string());
+        let args = c.get_arguments().filter_map(|a| a.get_help());
+        let texts = about.into_iter().chain(args.map(|h| h.to_string()));
+        let owners = texts.into_iter().any(|t| t.contains("The owner's"));
+        if owners && c.get_arguments().all(|a| a.get_id() != "said") {
+            out.push(path.to_string());
+        }
+        for s in c.get_subcommands() {
+            owners_without_words(s, &format!("{path} {}", s.get_name()), out);
+        }
+    }
+
+    #[test]
+    fn a_command_whose_help_calls_it_the_owners_takes_their_words() {
+        let mut out = Vec::new();
+        owners_without_words(&super::command(), "", &mut out);
+        assert!(out.is_empty(), "add to said::OWNERS: {out:?}");
+    }
+
     #[test]
     fn cli_contract_names_every_command_and_value() {
         let path = PathBuf::from(concat!(
@@ -1964,7 +1982,7 @@ mod tests {
             blocks.last_mut().unwrap().push('\n');
         }
         let mut out = Vec::new();
-        missing(&Cli::command(), "", &blocks, &mut out);
+        missing(&super::command(), "", &blocks, &mut out);
         assert!(out.is_empty(), "the doc does not name: {out:#?}");
         if let Err(CliError::Drift(found)) = crate::doctor::run(&[path], None) {
             let found: Vec<_> = found

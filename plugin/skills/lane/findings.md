@@ -42,9 +42,9 @@ Weigh it (`judgement.md`, "Weighing a finding"), then one of:
   that answers it>"`, a `file:line`, a repo rule or the task's text. The next verify's
   verifier rules on it: `refuted`, it stops blocking and the PR body lists it with the
   ruling; `verified`, fix it, or disputing again is the owner's: Needs you. A finding titled
-  `owner:`, or one the owner overturned, is the owner's too: dispute it and Needs you, naming
-  `chaperone finding waive <event_id> <finding_key> --kind disproved --ref <ref> --reason
-  <why>`. Never argue in prose, the PR or the handoff.
+  `owner:`, or one the owner overturned, is the owner's too: dispute it and Needs you, asking
+  whether to waive it. On their yes in this chat: `chaperone finding waive <event_id>
+  <finding_key> --kind disproved --ref <ref> --reason <why> --said "<their words>"`. Never argue in prose, the PR or the handoff.
 - It holds but cannot be fixed in this lane (a repo rule forbids the edit, or it is outside
   the slice): `chaperone finding waive <event_id> <finding_key> --kind deferred --ref "<the
   rule, or the follow-up issue>" --reason "<why not here>"`. Never for one titled `owner:`,

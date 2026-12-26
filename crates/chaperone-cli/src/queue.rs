@@ -27,7 +27,6 @@ use crate::orchestrate;
 use crate::output::{CliError, ErrorBody, Meta, Outcome};
 use crate::plans::lane_account;
 use crate::quiet;
-use crate::said::{self, Act};
 use crate::starts;
 use crate::work::{items, observed_head, one, resolve_repo, sweep_due, sweep_merged, value};
 
@@ -37,7 +36,6 @@ const SPAWN_TIMEOUT: Duration = Duration::from_secs(600);
 const NOTHING_CAN_START: i32 = 3;
 const STDIN_CAP: u64 = 1 << 20;
 
-type Owners<'a> = (Option<&'a str>, Actor, Act);
 type Rows = (Vec<Value>, Option<Value>);
 
 #[derive(Default)]
@@ -169,12 +167,6 @@ pub fn run(
 ) -> Result<Outcome, CliError> {
     let on = machine.as_deref();
     let remote = machines.remote(on)?;
-    let owner = match owners(ledger, &cmd)? {
-        Some((said, actor, act)) => {
-            said::owners(ledger, said, remote.is_some(), &actor, &act)?.or(Some(actor))
-        }
-        None => None,
-    };
     if let QueueCmd::Add { repo, .. } | QueueCmd::Limit { repo, .. } = &mut cmd {
         if remote.is_some() {
             in_repo(repo.as_deref())?;
@@ -243,7 +235,6 @@ pub fn run(
             orchestrator: _,
             direct,
             approve,
-            said: _,
             dry_run,
             actor,
         } => {
@@ -258,7 +249,7 @@ pub fn run(
                 source_text: text,
             };
             let dry_run = dry(dry_run);
-            let actor = owner.map_or_else(|| actor.or_owner(), Ok)?;
+            let actor = actor.or_owner()?;
             let mut added = value(ledger.queue_add(&actor, &add, dry_run)??)?;
             if let (Some((_, mark)), false) = (mark, dry_run) {
                 ledger.queue_mark(&actor, &add.key, mark, false)??;
@@ -340,11 +331,10 @@ pub fn run(
             level,
             repo,
             ready,
-            said: _,
             dry_run,
             actor,
         } => {
-            let actor = owner.map_or_else(|| actor.or_owner(), Ok)?;
+            let actor = actor.or_owner()?;
             let dry_run = dry(dry_run);
             one(orchestrate::set_level(
                 ledger, db, &actor, repo, level, ready, dry_run,
@@ -353,11 +343,10 @@ pub fn run(
         QueueCmd::On { gone } | QueueCmd::Off { gone } => match gone {},
         QueueCmd::Pause {
             orchestrator,
-            said: _,
             dry_run,
             actor,
         } => {
-            let actor = owner.map_or_else(|| actor.or_owner(), Ok)?;
+            let actor = actor.or_owner()?;
             let dry_run = dry(dry_run);
             match orchestrator {
                 Some(repo) => one(orchestrate::pause(ledger, db, &actor, repo, true, dry_run)?),
@@ -366,11 +355,10 @@ pub fn run(
         }
         QueueCmd::Resume {
             orchestrator,
-            said: _,
             dry_run,
             actor,
         } => {
-            let actor = owner.map_or_else(|| actor.or_owner(), Ok)?;
+            let actor = actor.or_owner()?;
             let dry_run = dry(dry_run);
             match orchestrator {
                 Some(repo) => one(orchestrate::pause(
@@ -381,11 +369,10 @@ pub fn run(
         }
         QueueCmd::Direct {
             key,
-            said: _,
             dry_run,
             actor,
         } => {
-            let actor = owner.map_or_else(|| actor.or_owner(), Ok)?;
+            let actor = actor.or_owner()?;
             one(ledger.queue_mark(&actor, &key, Mark::Direct, dry(dry_run))??)
         }
         QueueCmd::Move {
@@ -409,84 +396,6 @@ pub fn run(
             actor,
         } => one(ledger.queue_limit(&actor.or_owner()?, repo, lanes, dry(dry_run))??),
     }
-}
-
-fn owners<'a>(ledger: &Ledger, cmd: &'a QueueCmd) -> Result<Option<Owners<'a>>, CliError> {
-    let mut since = None;
-    let (said, actor, what) = match cmd {
-        QueueCmd::Add {
-            key,
-            direct,
-            approve,
-            said,
-            actor,
-            ..
-        } if *direct || *approve => {
-            let mark = if *direct { "direct" } else { "approve" };
-            let what = format!("`queue add {key} --{mark}`");
-            (said, actor.clone().or_owner()?, what)
-        }
-        QueueCmd::Add { said: Some(_), .. } => {
-            return Err(refuse("--said goes with --direct or --approve".into()));
-        }
-        QueueCmd::Direct {
-            key, said, actor, ..
-        } => {
-            let mut items = ledger.queue()?.items.into_iter();
-            let item = items.find(|i| i.key.eq_ignore_ascii_case(key));
-            since = item.map(|i| i.added_at);
-            (said, actor.or_owner()?, format!("`queue direct {key}`"))
-        }
-        QueueCmd::Level {
-            level,
-            repo,
-            ready,
-            said,
-            actor,
-            ..
-        } => {
-            let repo = match said {
-                Some(_) => resolve_repo(repo.clone())?,
-                None => repo.clone(),
-            };
-            let ready = ready.map_or(String::new(), |n| format!(" --ready {n}"));
-            let what = format!("`queue level {} {repo}{ready}`", level.name());
-            (said, actor.or_owner()?, what)
-        }
-        QueueCmd::Pause {
-            orchestrator: Some(repo),
-            said,
-            actor,
-            ..
-        }
-        | QueueCmd::Resume {
-            orchestrator: Some(repo),
-            said,
-            actor,
-            ..
-        } => {
-            let repo = match said {
-                Some(_) => resolve_repo(repo.clone())?,
-                None => repo.clone(),
-            };
-            let mut all = ledger.orchestrators()?.into_iter();
-            let on = all.find(|o| o.repo.eq_ignore_ascii_case(&repo));
-            since = on.and_then(|o| o.paused_at.or(o.resumed_at));
-            let word = match cmd {
-                QueueCmd::Pause { .. } => "pause",
-                _ => "resume",
-            };
-            let what = format!("`queue {word} --orchestrator {repo}`");
-            (said, actor.or_owner()?, what)
-        }
-        _ => return Ok(None),
-    };
-    let act = Act {
-        what,
-        since,
-        one_way: false,
-    };
-    Ok(Some((said.as_deref(), actor, act)))
 }
 
 fn say_level(added: &mut Value, on: Option<&str>) {
