@@ -200,13 +200,14 @@ fn merge_is_the_owners_and_defaults_to_the_handoff_head() {
     assert_eq!(asked.count(), 6);
 }
 
-/// On v21 `work merged` asks GitHub: a PR in another repo, from a fork,
+/// On a stamped lane `work merged` asks GitHub: a PR in another repo, from a fork,
 /// from another branch or not merged is refused, each saying which; else the merge is GitHub's (not the
 /// flags'), and a lane with no PR takes it as its `pr_ref`; a lane with one
 /// refuses any other. Bad input makes no gh call, and a gh that fails is
-/// `internal`. lean1 asks GitHub too; off both the merge's flags are required.
+/// `internal`. A lane whose pipeline is gone asks GitHub too; one never
+/// stamped takes the merge's flags, all required.
 #[test]
-fn work_merged_on_v21_records_what_github_shows() {
+fn work_merged_records_what_github_shows() {
     let dir = tempfile::tempdir().unwrap();
     let (db, bin, view) = (
         dir.path().join("ledger.db"),
@@ -246,13 +247,13 @@ fn work_merged_on_v21_records_what_github_shows() {
     ] {
         assert!(run(args).0, "{args:?}");
     }
-    common::restamp(&db, 2, "v20");
+    common::unstamp(&db, 2);
     let (ok, err) = run(&["work", "merged", "2", "--pr", "o/r#9"]);
     assert!(
-        !ok && err["message"] == "--merge-sha is required off v21",
+        !ok && err["message"] == "--merge-sha is required on a lane never claimed",
         "{err}"
     );
-    common::restamp(&db, 2, "lean1");
+    common::restamp(&db, 2, "v21");
     let (ok, err) = run(&["work", "merged", "2", "--pr", "o/r"]);
     assert!(
         !ok && err["message"] == "--pr must be owner/repo#N, got o/r",
@@ -920,7 +921,7 @@ fn git_in(wt: &std::path::Path, args: &[&str]) -> String {
     String::from_utf8(out.stdout).unwrap().trim().to_string()
 }
 
-/// Lane 1 on v21, ready with a YES on its worktree's commit, and a fake `gh`.
+/// Lane 1 on lean2, ready with a YES on its worktree's commit, and a fake `gh`.
 struct Risky {
     dir: tempfile::TempDir,
     head: String,
@@ -987,7 +988,7 @@ impl Risky {
             let (ok, out) = lane.run(who, args);
             assert!(ok, "{args:?}: {out}");
         }
-        common::restamp(&lane.dir.path().join("ledger.db"), 1, "v21");
+        common::restamp(&lane.dir.path().join("ledger.db"), 1, "lean2");
         lane.harness(
             json!({"check": "merge_verdict", "outcome": "ran", "head_sha": lane.head,
             "decision": "yes"}),
@@ -1385,8 +1386,7 @@ fn an_orchestrator_waives_up_to_the_repos_tier() {
         &["check", "waive", "rounds", "--work", "1", "--rounds", "4"][..],
         &["check", "waive", "review", "--work", "1"],
         &["check", "waive", "size", "--work", "1", "--lines", "900"],
-        &["check", "waive", "plan", "--work", "1"],
-        &["check", "overturn", "plan", "--work", "1"],
+        &["check", "overturn", "size", "--work", "1"],
         &["work", "ready", "1", "--yes"],
     ];
     let calls = calls.map(|c| [c, &["--reason", "r"]].concat());

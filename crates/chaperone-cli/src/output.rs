@@ -211,13 +211,8 @@ const HINTS: &[(&str, &str)] = &[
     (
         "findings.open_blocking",
         "fix each finding `chaperone finding list --work {work}` shows with `blocks` true and \
-         commit, then `chaperone verify --work {work}`; one the lane cannot fix: \
-         `chaperone finding waive <event> <key> --kind deferred --ref <rule or issue> --reason <why>`",
-    ),
-    (
-        "plan_check.",
-        "`chaperone check run plan --work {work} --file <plan>` before any code, or \
-         `chaperone check waive plan --work {work} --reason <why>` after",
+         commit, then `chaperone verify --work {work}`; one the lane cannot fix \
+         stays open for the owner",
     ),
     (
         "smoke.",

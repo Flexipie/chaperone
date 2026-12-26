@@ -1,11 +1,10 @@
-Overturn a plan waiver or a size reason: the plan gate fails again, v20's size gate applies again, and the lane may not write that waiver again. The owner's: refused from any session that has held the lane
+Overturn a lane's size reason: the lane may not write one again. The owner's: refused from any session that has held the lane
 
 Usage: chaperone check overturn [OPTIONS] --work <WORK> --reason <REASON> <KIND>
 
 Arguments:
   <KIND>
           Possible values:
-          - plan: The plan check's waiver
           - size: The size waiver or reason
 
 Options:

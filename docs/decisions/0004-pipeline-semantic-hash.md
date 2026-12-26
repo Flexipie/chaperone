@@ -2,7 +2,7 @@
 
 Status: accepted, 2026-11-03  
 Amends: [R7](../research/r7-process-engine.md) "Pin, diff, rollback, side by side" step 4  
-Code: `crates/chaperone-core/src/pipeline/hash.rs`, pinned by the v19, v20 and v21 hash tests
+Code: `crates/chaperone-core/src/pipeline/hash.rs`, pinned by each embedded pipeline's hash test
 
 ## Context
 
@@ -50,6 +50,11 @@ never changes under v20.
 Amended for token limits (2026-11-27, #337): the runner limit changed from US cents to
 tokens, a change to the runner shape both documents load through, so v20 was edited once
 more with v21 and both hashes moved. Lanes in flight on either id keep their older stamp.
+
+Amended for #647 (2026-12-26): v21 and lean1 are no longer embedded, as v20 since #367, and
+their prompt files are gone. A lane stamped with one still reads and refuses every gated
+command. One reopened after a cancel is stamped again by its next claim, the one case where a
+stamp changes, and what was reviewed before that claim counts for no gate.
 
 ## Alternatives considered
 

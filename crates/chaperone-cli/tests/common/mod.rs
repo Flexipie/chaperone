@@ -19,6 +19,15 @@ pub fn restamp(db: &Path, id: i64, pipeline: &str) {
         .unwrap();
 }
 
+/// Takes lane `id`'s stamp off, as a lane no pipeline was ever stamped on:
+/// it records a merge from the flags and a smoke's evidence files.
+#[allow(dead_code)]
+pub fn unstamp(db: &Path, id: i64) {
+    let db = rusqlite::Connection::open(db).unwrap();
+    db.execute("UPDATE lanes SET pipeline_id = NULL WHERE id = ?1", [id])
+        .unwrap();
+}
+
 /// The caller's `PATH` with the real git's directory first: macOS's
 /// `/usr/bin/git` is an xcrun shim that triples the cost of a call (#469).
 /// Unchanged where `xcrun` names no git.

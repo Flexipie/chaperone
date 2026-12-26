@@ -32,7 +32,6 @@ use migrate::{Migration, user_version};
 pub(crate) use redact::{payload as redact_payload, text as redact_text};
 pub(crate) use write::{
     Checked, MAX_LEASE_SECS, MIN_LEASE_SECS, canonical_at, exists, has_held, held_by, lease_held,
-    owner_held,
 };
 pub use write::{KINDS, PR_FLOWS, SESSION_CHECKS, SOURCES, SPEC_BODY_MAX_BYTES, STATUSES};
 

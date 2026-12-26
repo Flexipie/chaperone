@@ -12,7 +12,8 @@ use sha2::{Digest, Sha256};
 use crate::checks::{BODY_CHARS, Recorded, RunInput};
 use crate::ledger::{Actor, Checked, Evidence, Ledger, LedgerError, Payload};
 use crate::pipeline::Pipeline;
-use crate::review::{self, Agents, Facts, PROMPT_DIFF_BYTES, Planned, TRAILER, cut, fenced};
+use crate::review::{self, Facts, PROMPT_DIFF_BYTES, Planned, TRAILER, cut, fenced};
+use crate::runner::Agent;
 use crate::work::Mark;
 
 pub const CHECK: &str = "tidy";
@@ -439,7 +440,7 @@ pub fn record(
     actor: &Actor,
     mut input: RunInput,
     [comments, docs]: &[Planned<'_>; 2],
-    agents: Option<&Agents<'_>>,
+    claude: Option<&Agent>,
     past: Past,
     on: &Change<'_>,
     store: &Evidence,
@@ -467,7 +468,7 @@ pub fn record(
     };
     let word = json!({"type": "string"});
     let (ruled, found) = std::thread::scope(|s| {
-        let first = agents.filter(|_| !blocks.is_empty()).map(|agents| {
+        let first = claude.filter(|_| !blocks.is_empty()).map(|claude| {
             let listed: String = blocks
                 .iter()
                 .enumerate()
@@ -491,10 +492,10 @@ pub fn record(
             let blocks = &blocks;
             s.spawn(move || {
                 let parse = |out| ruled(blocks, out);
-                review::one(comments, agents, dir, asked, &rulings, store, parse)
+                review::one(comments, claude, dir, asked, &rulings, store, parse)
             })
         });
-        let found = agents.zip(on.unread).map(|(agents, unread)| {
+        let found = claude.zip(on.unread).map(|(claude, unread)| {
             let looked = format!(
                 "{}\n\n## What the change is for\n\n{}\n{}",
                 docs.check.text,
@@ -505,7 +506,7 @@ pub fn record(
                 "lines",
                 json!({"path": word, "line": {"type": "integer"}, "quote": word, "now": word}),
             );
-            review::one(docs, agents, dir, looked, &stale, store, |out| {
+            review::one(docs, claude, dir, looked, &stale, store, |out| {
                 let found: Vec<Stale> = answer("lines", out)?;
                 let one = |s: Stale| item("stale", &s.path, (s.line, s.line), &s.now, &s.quote);
                 Ok(found.into_iter().map(one).collect())

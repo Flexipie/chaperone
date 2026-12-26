@@ -56,21 +56,19 @@ const HARNESS_CHECKS: &[&str] = &[
     "review",
     "merge_verdict",
     "plan_check",
-    "dispute_ruling",
     "cases",
     "tidy",
     "explain",
 ];
 
 /// Who may make a finding move (events.md, finding statuses). The lane
-/// disputes a finding, or accepts a plan check's, so it never settles a
-/// review's.
+/// only disputes one, so it never settles one.
 enum By {
     /// Anyone, for a `question` only (the guard checks the severity).
     Anyone,
     /// A session that has held the lane.
     Lane,
-    /// A session that never has: the verifier, or the owner (the ready
+    /// A session that never has: a recheck, or the owner (the ready
     /// override's rule, cli-contract.md).
     Independent,
 }
@@ -89,8 +87,6 @@ const FINDING_MOVES: &[(&str, &str, By)] = &[
     ("disputed", "waived", By::Independent),
     ("open", "disputed", By::Lane),
     ("verified", "disputed", By::Lane),
-    ("open", "accepted", By::Lane),
-    ("accepted", "waived", By::Independent),
     ("refuted", "verified", By::Independent),
     ("waived", "verified", By::Independent),
 ];
@@ -621,15 +617,21 @@ fn lane_guard(tx: &Transaction, event: &mut Event, lane_id: i64) -> Checked<()> 
         )?);
         // Every lease kind runs on the stamp it has; the first claim stamps
         // the default pipeline (or another claimable one it names) and the route its
-        // kind and flow pick.
+        // kind and flow pick, as does the first one after a reopen of a lane
+        // whose pipeline is gone.
         let (id, hash, kind, flow): (Option<String>, Option<String>, String, String) = tx
             .query_row(
                 "SELECT pipeline_id, pipeline_hash, kind, pr_flow FROM lanes WHERE id = ?1",
                 [lane_id],
                 |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
             )?;
+        let gone = id
+            .as_deref()
+            .is_some_and(|id| crate::pipeline::by_id(id).is_none());
+        let restamp = gone && event.kind == LaneClaimed && reopened_since_stamp(tx, lane_id)?;
         if let (Some(id), Some(hash)) = (&id, &hash)
-            && crate::pipeline::by_id(id).is_none()
+            && gone
+            && !restamp
         {
             refuse!(Refusal::PipelineUnknown {
                 pipeline_id: id.clone(),
@@ -639,7 +641,7 @@ fn lane_guard(tx: &Transaction, event: &mut Event, lane_id: i64) -> Checked<()> 
         // A first claim may name the default or another claimable pipeline
         // to stamp (`work claim --pipeline`), never an older or unknown one.
         let asked = p.pipeline_id.take();
-        if event.kind == LaneClaimed && hash.is_none() {
+        if event.kind == LaneClaimed && (hash.is_none() || restamp) {
             let current = crate::pipeline::current();
             let stamp = match &asked {
                 None => current,
@@ -789,7 +791,7 @@ fn lane_guard(tx: &Transaction, event: &mut Event, lane_id: i64) -> Checked<()> 
             // never reports its session checks, so a lane cannot stamp its
             // own handoff. Reviews are daisy's worker's (events.md). The
             // harness's run of one (`check run verdict`) is the binary's
-            // whoever started it, as with the verifier's rulings below.
+            // whoever started it, as with the recheck's rulings below.
             // Actor::check has made sure there is a session. Under a schema 2
             // pipeline a session's smoke is only the lane's claim, so the lane
             // records its own; one carrying `result` is refused below.
@@ -800,7 +802,7 @@ fn lane_guard(tx: &Transaction, event: &mut Event, lane_id: i64) -> Checked<()> 
                 && !harness
                 && held
                 && !lane_waiver(p)
-                && !(check == "smoke" && stamped_schema(tx, lane_id)? == Some(2))
+                && !(check == "smoke" && stamped(tx, lane_id)?.0)
             {
                 refuse!(invalid(&format!(
                     "session {session} has held lane {lane_id}; record checks from a fresh session"
@@ -834,12 +836,11 @@ fn lane_guard(tx: &Transaction, event: &mut Event, lane_id: i64) -> Checked<()> 
             }
             // Under a schema 2 pipeline the harness runs these checks and its
             // gates read only its results (events.md, `check.finished`
-            // producer), so no other producer writes one there. A plan
-            // waiver or its overturn is the one session plan check, and a session's
+            // producer), so no other producer writes one there. A session's
             // smoke is its claim, which may not carry a harness `result`.
-            let harness_only = HARNESS_CHECKS.contains(&check) && plan_waiver(p).is_none()
+            let harness_only = HARNESS_CHECKS.contains(&check)
                 || check == "smoke" && p.rest.contains_key("result");
-            if !harness && harness_only && stamped_schema(tx, lane_id)? == Some(2) {
+            if !harness && harness_only && stamped(tx, lane_id)?.1 {
                 refuse!(invalid(&format!(
                     "lane {lane_id} is on a pipeline whose harness runs {check}: \
                      run it with `check run`, not a record"
@@ -850,7 +851,7 @@ fn lane_guard(tx: &Transaction, event: &mut Event, lane_id: i64) -> Checked<()> 
             let unrun = check == "smoke"
                 && p.outcome.as_deref() == Some("ran")
                 && !p.rest.contains_key("run");
-            if !harness && unrun && stamped_schema(tx, lane_id)? == Some(2) {
+            if !harness && unrun && stamped(tx, lane_id)?.1 {
                 refuse!(invalid(&format!(
                     "a smoke claim on lane {lane_id} runs its command: \
                      `check record --check smoke --run <script>`"
@@ -901,8 +902,7 @@ fn lane_guard(tx: &Transaction, event: &mut Event, lane_id: i64) -> Checked<()> 
                 )));
             }
             // With the check that raised it when the harness did: a review
-            // is the only kind the harness rules on, a plan check the only
-            // kind the lane accepts.
+            // is the only kind the harness rules on.
             let row: Option<(String, String, Option<String>, Option<String>)> = tx
                 .query_row(
                     "SELECT f.status, f.severity, CASE
@@ -939,7 +939,6 @@ fn lane_guard(tx: &Transaction, event: &mut Event, lane_id: i64) -> Checked<()> 
                     )));
                 }
                 let quiet = NON_BLOCKING_SEVERITIES.contains(&severity.as_str());
-                // Never a verified one: owner_held reads that as the owner's.
                 if to != from
                     || to != "open"
                     || !(daisy || raised_by.as_deref() == Some("review") && quiet)
@@ -980,54 +979,26 @@ fn lane_guard(tx: &Transaction, event: &mut Event, lane_id: i64) -> Checked<()> 
             // its findings, and someone who never has rules on them.
             let session = event.actor.session.as_deref().unwrap_or_default();
             let held = has_held(tx, lane_id, session)?;
-            // The verifier `check run review` starts rules whoever started
+            // The recheck `check run review` starts rules whoever started
             // the run: its authority is the binary's, and only that code
-            // path sets this producer. Its moves only, on harness reviews'
+            // path sets this producer. Its move only, on harness reviews'
             // findings only (`apply` takes any payload).
             let reviewed = raised_by.as_deref() == Some("review");
-            let ruled = harness
-                && reviewed
-                && matches!(to, "verified" | "refuted" | "fixed")
-                && !matches!(from.as_str(), "refuted" | "waived");
-            if harness && from == "disputed" && owner_held(tx, lane_id, check, key)? {
+            let ruled = harness && reviewed && to == "fixed";
+            // The lane fixes a review finding or leaves it open: a dispute or
+            // a deferral would take it out of the recheck and spend the
+            // reviews unfixed.
+            if held && reviewed && matches!(to, "disputed" | "waived") {
                 refuse!(invalid(&format!(
-                    "finding {check}/{key} is the owner's: its dispute is not the verifier's to rule"
-                )));
-            }
-            // The lane defers a review finding it cannot fix here (#340), never
-            // one the owner holds, nor a disputed one before its ruling.
-            let kind = p.rest.get("waiver").and_then(|w| w.get("kind"));
-            let deferral = held && to == "waived" && kind == Some(&Value::from("deferred"));
-            if deferral && (!reviewed || from == "disputed" || owner_held(tx, lane_id, check, key)?)
-            {
-                refuse!(invalid(&format!(
-                    "the lane defers an open or verified review finding that is not the owner's; finding {check}/{key} is not one"
-                )));
-            }
-            // On a pipeline that rechecks the fix (lean1), only what the
-            // recheck of the finding's review left open.
-            let doc = stamped(tx, lane_id)?;
-            let rechecks = doc.is_some_and(|d| d.limits.contains_key(crate::review::RECHECKS));
-            if deferral && rechecks && !rechecked(tx, lane_id, check)? {
-                refuse!(invalid(&format!(
-                    "the lane defers a finding the recheck left open; finding {check}/{key} has not been rechecked"
-                )));
-            }
-            // Where the lane's reviews run out by themselves (lean2), it fixes
-            // a review finding or leaves it open: a dispute or a deferral
-            // would take it out of the recheck and spend the reviews unfixed.
-            let spends = doc.is_some_and(|d| d.gates.contains_key("review_spent"));
-            if spends && held && reviewed && matches!(to, "disputed" | "waived") {
-                refuse!(invalid(&format!(
-                    "on this pipeline the lane fixes a review finding or leaves it open for the \
-                     owner; finding {check}/{key} goes {to} only by the owner"
+                    "the lane fixes a review finding or leaves it open for the owner; finding \
+                     {check}/{key} goes {to} only by the owner"
                 )));
             }
             match by {
                 By::Lane if !held => refuse!(invalid(&format!(
-                    "only the lane disputes or accepts a finding; session {session} has never held lane {lane_id}"
+                    "only the lane disputes a finding; session {session} has never held lane {lane_id}"
                 ))),
-                By::Independent if held && !ruled && !deferral => refuse!(invalid(&format!(
+                By::Independent if held && !ruled => refuse!(invalid(&format!(
                     "session {session} has held lane {lane_id}; a finding goes {to} from a session that never has"
                 ))),
                 _ => {}
@@ -1038,21 +1009,16 @@ fn lane_guard(tx: &Transaction, event: &mut Event, lane_id: i64) -> Checked<()> 
                 )));
             }
             let reason = p.rest.get("reason").and_then(Value::as_str);
-            if matches!(to, "disputed" | "waived" | "accepted") && reason.is_none() {
+            if matches!(to, "disputed" | "waived") && reason.is_none() {
                 refuse!(invalid(&format!("a finding goes {to} only with a reason")));
-            }
-            if to == "accepted" && raised_by.as_deref() != Some(crate::plan::EVENT_CHECK) {
-                refuse!(invalid(&format!(
-                    "only a plan check's finding is accepted; finding {check}/{key} is not one"
-                )));
             }
             if reason.is_some_and(|r| !one_line(r)) {
                 refuse!(invalid(&format!(
                     "reason is one non-blank line of at most {NOTE_CHARS} characters"
                 )));
             }
-            check!(waiver(tx, lane_id, session, p, &from, to));
-            // The verifier confirms a fix on a commit, so it names the commit.
+            check!(waiver(tx, lane_id, session, p, to));
+            // A fix is confirmed on a commit, so it names the commit.
             if to == "fixed" && !p.head_sha.as_deref().is_some_and(sha_ok) {
                 refuse!(invalid(
                     "a fixed finding needs the head_sha that fixes it, 7 to 40 lowercase hex digits"
@@ -1064,14 +1030,7 @@ fn lane_guard(tx: &Transaction, event: &mut Event, lane_id: i64) -> Checked<()> 
     Ok(Ok(()))
 }
 
-fn waiver(
-    tx: &Connection,
-    lane_id: i64,
-    session: &str,
-    p: &Payload,
-    from: &str,
-    to: &str,
-) -> Checked<()> {
+fn waiver(tx: &Connection, lane_id: i64, session: &str, p: &Payload, to: &str) -> Checked<()> {
     let w = p.rest.get("waiver");
     if to != "waived" {
         if w.is_some() {
@@ -1091,24 +1050,11 @@ fn waiver(
             "ref is one non-blank line of at most {NOTE_CHARS} characters"
         )));
     }
-    if from == "accepted" && (kind != "scope" || reference.is_none()) {
-        refuse!(invalid(
-            "an accepted plan finding is waived only as scope, with the issue the work moved to"
-        ));
-    }
     if matches!(kind, "fixed" | "disproved") {
         if reference.is_none() {
             refuse!(invalid(&format!(
                 "a {kind} waiver needs a ref: the commit and test, or the file:line"
             )));
-        }
-        return Ok(Ok(()));
-    }
-    if has_held(tx, lane_id, session)? {
-        if reference.is_none() {
-            refuse!(invalid(
-                "a lane's deferral needs a ref: the repo rule or the follow-up issue"
-            ));
         }
         return Ok(Ok(()));
     }
@@ -1160,9 +1106,9 @@ fn merged_past_lease(tx: &Transaction, event: &Event, lane_id: i64) -> Result<bo
     exists(tx, &merged, [lane_id])
 }
 
-/// A plan waiver's reason (`check waive plan`): `waived`, or `overturned`
-/// for the owner's overturn of a waiver (`check overturn`), which is also
-/// a size waiver's.
+/// Why a skipped check is a waiver: `overturned` for the owner's overturn
+/// of a size waiver (`check overturn`), and on an old lane's plan check
+/// `waived` or `overturned`.
 pub(crate) fn plan_waiver(p: &Payload) -> Option<&str> {
     let reason = p.rest.get("reason").and_then(Value::as_str);
     let plan = p.check.as_deref() == Some("plan_check") && reason == Some("waived");
@@ -1171,72 +1117,36 @@ pub(crate) fn plan_waiver(p: &Payload) -> Option<&str> {
     reason.filter(|_| p.outcome.as_deref() == Some("skipped") && (plan || over))
 }
 
-/// A waiver the lane writes itself (#340): its plan check's, or its size
-/// reason; never an overturn.
+/// The waiver the lane writes itself (#340), its size reason; never an
+/// overturn.
 fn lane_waiver(p: &Payload) -> bool {
-    let size = p.check.as_deref() == Some("size_waiver") && !p.rest.contains_key("reason");
-    size || plan_waiver(p) == Some("waived")
+    p.check.as_deref() == Some("size_waiver") && !p.rest.contains_key("reason")
 }
 
-/// The pipeline lane `lane_id` is stamped with, `None` while it has no
-/// stamp this binary loads.
-fn stamped(
-    tx: &Transaction,
-    lane_id: i64,
-) -> Result<Option<&'static crate::pipeline::Pipeline>, LedgerError> {
+/// Whether the lane's own smoke is a claim its pipeline reads, and whether
+/// only the harness records its checks ([`crate::pipeline::harness_runs`]).
+fn stamped(tx: &Transaction, lane_id: i64) -> Result<(bool, bool), LedgerError> {
     let id: Option<String> = tx.query_row(
         "SELECT pipeline_id FROM lanes WHERE id = ?1",
         [lane_id],
         |r| r.get(0),
     )?;
-    Ok(crate::pipeline::by_id(&id.unwrap_or_default()))
+    let id = id.as_deref();
+    let claims = id.and_then(crate::pipeline::by_id);
+    Ok((
+        claims.is_some_and(|d| d.schema == 2),
+        id.is_some_and(crate::pipeline::harness_runs),
+    ))
 }
 
-/// The schema of the pipeline lane `lane_id` is stamped with ([`stamped`]).
-fn stamped_schema(tx: &Transaction, lane_id: i64) -> Result<Option<i64>, LedgerError> {
-    Ok(stamped(tx, lane_id)?.map(|d| d.schema))
-}
-
-/// Whether a complete harness recheck on lane `lane_id`, carried or not,
-/// ruled on the findings of review `check`: one of it, or, for a recheck's
-/// own findings (lean4), a later recheck of the same fresh review.
-fn rechecked(tx: &Transaction, lane_id: i64, check: i64) -> Result<bool, LedgerError> {
+/// Whether lane `lane_id` was reopened after the claim that stamped it.
+fn reopened_since_stamp(tx: &Transaction, lane_id: i64) -> Result<bool, LedgerError> {
     exists(
         tx,
-        "SELECT 1 FROM events WHERE lane_id = ?1 AND kind = 'check.finished'
-           AND json_extract(payload_json, '$.check') = 'review'
-           AND json_extract(payload_json, '$.producer.kind') = 'harness'
-           AND json_extract(payload_json, '$.complete') = 1
-           AND (json_extract(payload_json, '$.rechecked_from') = ?2
-             OR id > ?2 AND json_extract(payload_json, '$.rechecked_from') =
-               (SELECT json_extract(payload_json, '$.rechecked_from') FROM events WHERE id = ?2))",
-        [lane_id, check],
-    )
-}
-
-/// A finding only the owner settles: one titled `owner:` (a one-way door,
-/// or a gate that fails open), one the owner moved to `verified` (an
-/// overturn), or one disputed again after the verifier ruled its dispute.
-pub(crate) fn owner_held(
-    conn: &Connection,
-    lane_id: i64,
-    check: i64,
-    key: &str,
-) -> Result<bool, LedgerError> {
-    exists(
-        conn,
-        "SELECT 1 FROM findings f WHERE f.lane_id = ?1 AND f.check_event_id = ?2
-           AND f.finding_key = ?3 AND (f.title LIKE 'owner:%'
-             OR (SELECT count(*) FROM events WHERE lane_id = ?1 AND kind = 'finding.updated'
-                   AND json_extract(payload_json, '$.check_event_id') = ?2
-                   AND json_extract(payload_json, '$.finding_key') = ?3
-                   AND json_extract(payload_json, '$.status') = 'disputed') > 1
-             OR EXISTS (SELECT 1 FROM events WHERE lane_id = ?1 AND kind = 'finding.updated'
-                   AND json_extract(payload_json, '$.check_event_id') = ?2
-                   AND json_extract(payload_json, '$.finding_key') = ?3
-                   AND json_extract(payload_json, '$.status') = 'verified'
-                   AND json_extract(payload_json, '$.producer.kind') IS NOT 'harness'))",
-        rusqlite::params![lane_id, check, key],
+        "SELECT 1 FROM events WHERE lane_id = ?1 AND kind = 'lane.reopened'
+           AND id > (SELECT max(id) FROM events WHERE lane_id = ?1
+             AND json_extract(payload_json, '$.pipeline_hash') IS NOT NULL)",
+        [lane_id],
     )
 }
 

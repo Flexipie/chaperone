@@ -1,11 +1,10 @@
-//! `review eval` through the binary, with `chaperone-fake` as `claude` and
-//! `codex`. The fake is the workspace's binary beside this one, so these
+//! `review eval` through the binary, with `chaperone-fake` as
+//! `claude`. The fake is the workspace's binary beside this one, so these
 //! tests need the workspace built (`cargo nextest run --workspace` builds it).
 
 use std::path::Path;
 use std::process::Command;
 
-use chaperone_core::review;
 use serde_json::{Value, json};
 
 const BIN: &str = env!("CARGO_BIN_EXE_chaperone");
@@ -36,9 +35,20 @@ fn risk(path: &str, title: &str) -> Value {
         "line": null}]})
 }
 
-/// Each entry's head adds its own file to a demo clone; every Claude lens
-/// is shown an entry's goal, so its fake answer is keyed on it, and the
-/// verifier on the title of the finding it rules on.
+/// The one review's answer, with one behaviour risk or none.
+fn lean(found: Option<(&str, &str)>) -> Value {
+    let mut said = found.map_or(json!({"findings": []}), |(path, title)| risk(path, title));
+    if found.is_some() {
+        said["findings"][0]["kind"] = json!("behaviour");
+    }
+    said["decision"] = json!(if found.is_some() { "no" } else { "yes" });
+    said["why"] = json!("w");
+    (said["proven"], said["not_proven"]) = (json!([]), json!([]));
+    said
+}
+
+/// Each entry's head adds its own file to a demo clone; the review is shown
+/// an entry's goal, so its fake answer is keyed on it.
 #[test]
 fn each_outcome_is_scored() {
     let dir = tempfile::tempdir().unwrap();
@@ -59,8 +69,7 @@ fn each_outcome_is_scored() {
         ("hit", "GOAL-HIT", Some("hit.rs")),
         ("miss", "GOAL-MISS", Some("miss.rs")),
         ("alarm", "GOAL-ALARM", None),
-        ("refuted", "GOAL-REFUTED", None),
-        ("unproven", "GOAL-UNPROVEN", None),
+        ("clean", "GOAL-CLEAN", None),
         ("broken", "GOAL-BROKEN", None),
         ("req", "GOAL-REQ", Some("req.rs")),
     ];
@@ -87,47 +96,19 @@ fn each_outcome_is_scored() {
     };
     set += &(entry("gone", "o/absent") + &entry("nocommit", "o/demo"));
     std::fs::write(dir.path().join("set.toml"), set).unwrap();
-    // A finding the verifier rules `verdict` on, by its title.
-    let ruled = |name: &str, verdict: &str| {
-        let finding = risk(&format!("{name}.rs"), &format!("{name}-title"));
-        let rulings: Vec<_> = ["correctness", "design_tests", "intent"]
-            .map(|lens| {
-                let key = &review::findings(lens, finding.clone()).unwrap()[0].finding_key;
-                json!({"key": key, "verdict": verdict, "why": "w"})
-            })
-            .into();
-        let ruling = json!({ "rulings": rulings });
-        (finding, says(&format!("{name}-title"), ruling))
-    };
-    let (refuted, refuted_ruling) = ruled("refuted", "refuted");
-    let (unproven, unproven_ruling) = ruled("unproven", "unproven");
-    let mut lean = risk("hit.rs", "Overflow in add");
-    lean["findings"][0]["kind"] = json!("behaviour");
-    lean["decision"] = json!("no");
-    lean["why"] = json!("w");
-    (lean["proven"], lean["not_proven"]) = (json!([]), json!([]));
     let claude = json!([
-        says("# Review and merge verdict", lean),
-        refuted_ruling,
-        unproven_ruling,
-        says("# Verify the review's findings", json!({"rulings": []})),
-        says("GOAL-HIT", risk("hit.rs", "Overflow in add")),
-        says("GOAL-ALARM", risk("alarm.rs", "alarm-title")),
-        says("GOAL-KNOWN", risk("known.rs", "A stale todo")),
-        says("GOAL-REFUTED", refuted),
-        says("GOAL-UNPROVEN", unproven),
-        says("GOAL-BROKEN", json!({"bogus": 1})),
         says("# Review: loss", risk("req.rs", "Overflow loses a line")),
-        says("# Review:", json!({"findings": []})),
+        says("GOAL-HIT", lean(Some(("hit.rs", "Overflow in add")))),
+        says("GOAL-ALARM", lean(Some(("alarm.rs", "alarm-title")))),
+        says("GOAL-KNOWN", lean(Some(("known.rs", "A stale todo")))),
+        says("GOAL-BROKEN", json!({"bogus": 1})),
+        says("# Review and merge verdict", lean(None)),
     ]);
-    let codex = json!([{"when": "# Review:", "write": {"-o": r#"{"findings": []}"#}}]);
     let fake = Path::new(BIN).with_file_name("chaperone-fake");
     assert!(fake.is_file(), "no {}: build the workspace", fake.display());
-    for (cli, runs) in [("claude", claude), ("codex", codex)] {
-        std::os::unix::fs::symlink(&fake, bin.join(cli)).unwrap();
-        let script = json!({"version": "1 (fake)", "runs": runs}).to_string();
-        std::fs::write(bin.join(format!("{cli}.json")), script).unwrap();
-    }
+    std::os::unix::fs::symlink(&fake, bin.join("claude")).unwrap();
+    let script = json!({"version": "1 (fake)", "runs": claude}).to_string();
+    std::fs::write(bin.join("claude.json"), script).unwrap();
     let db = dir.path().join("ledger.db");
     let eval = |set: &str, only: &[&str]| {
         let path = std::env::var("PATH").unwrap();
@@ -139,11 +120,6 @@ fn each_outcome_is_scored() {
             .arg("--set")
             .arg(dir.path().join(set))
             .args(only)
-            // v21's lens panel, unless the call names a pipeline.
-            .args(match only.contains(&"--pipeline") {
-                true => &[][..],
-                false => &["--pipeline", "v21"][..],
-            })
             .env("PATH", format!("{}:{path}", bin.display()))
             .output()
             .unwrap();
@@ -165,21 +141,19 @@ fn each_outcome_is_scored() {
             ("hit", "hit"),
             ("miss", "miss"),
             ("alarm", "false_alarm"),
-            ("refuted", "clean"),
-            ("unproven", "clean"),
+            ("clean", "clean"),
             ("broken", "error"),
             ("req", "hit"),
             ("gone", "skipped"),
             ("nocommit", "skipped"),
         ]
     );
-    let totals = json!({"hit": 2, "miss": 1, "false_alarm": 1, "clean": 2, "skipped": 2,
-        "error": 1, "convention": 0, "fallbacks": 0, "bugs": 3, "found": 2, "noise": 0,
-        "standing": 7});
-    assert_eq!((&out["totals"], &out["score"]), (&totals, &json!("4/6")));
+    let totals = json!({"hit": 2, "miss": 1, "false_alarm": 1, "clean": 1, "skipped": 2,
+        "error": 1, "bugs": 3, "found": 2, "noise": 0, "standing": 3});
+    assert_eq!((&out["totals"], &out["score"]), (&totals, &json!("3/5")));
     assert_eq!(out["entries"][1]["bug"], json!(["w"]));
     assert!(
-        out["entries"][8]["why"]
+        out["entries"][7]["why"]
             .as_str()
             .unwrap()
             .contains("has no commit a")
@@ -187,30 +161,27 @@ fn each_outcome_is_scored() {
     let (_, only) = eval("set.toml", &["--only", "hit"]);
     assert_eq!(only["entries"].as_array().unwrap().len(), 1);
     assert_eq!(only["score"], "1/1");
-    // Three Claude lenses and the verifier; the Codex lens is skipped for size.
-    let spent = json!({"uncached_input": 4, "cache_write": 8, "cache_read": 12, "output": 16,
-        "sessions": 4});
+    let spent = json!({"uncached_input": 1, "cache_write": 2, "cache_read": 3, "output": 4,
+        "sessions": 1});
     assert_eq!(
         (&only["tokens"], &only["entries"][0]["tokens"]),
         (&spent, &spent)
     );
-    // lean1's one session decides; an id this binary lacks or one that
-    // cannot review is refused.
-    let (_, lean) = eval("set.toml", &["--only", "hit", "--pipeline", "lean1"]);
-    let one = (&lean["score"], &lean["tokens"]["sessions"]);
-    assert_eq!(one, (&json!("1/1"), &json!(1)), "{lean}");
-    for id in ["nope", "v19"] {
+    let (_, older) = eval("set.toml", &["--only", "hit", "--pipeline", "lean2"]);
+    assert_eq!(older["score"], "1/1", "{older}");
+    // An id this binary lacks is refused.
+    for id in ["nope", "v21"] {
         let (ok, err) = eval("set.toml", &["--pipeline", id]);
         assert!(!ok && err["code"] == "invalid_input", "{err}");
     }
     let (_, twice) = eval("set.toml", &["--runs", "2"]);
-    assert_eq!(twice["entries"].as_array().unwrap().len(), 18);
+    assert_eq!(twice["entries"].as_array().unwrap().len(), 16);
     assert_eq!(twice["entries"][1]["run"], 2);
     assert_eq!(twice["per_entry"]["alarm"], json!({"false_alarm": 2}));
     assert_eq!(twice["totals"]["hit"], 4);
     assert_eq!(
         (&twice["score"], &twice["mean"]),
-        (&json!("8/12"), &json!(4.67))
+        (&json!("6/10"), &json!(3.6))
     );
     // Refused, before any session: no such entry, a set that does not
     // parse, a name that is not a plain directory name.
@@ -263,83 +234,7 @@ fn each_outcome_is_scored() {
         out["unused_known"],
         json!([{"name": "known", "what": "nw"}])
     );
-    let base = git(&demo, &["rev-parse", "HEAD"]);
-    std::fs::write(demo.join("big.rs"), "x\n".repeat(200)).unwrap();
-    git(&demo, &["add", "."]);
-    git(&demo, &["commit", "-qm", "big"]);
-    let head = git(&demo, &["rev-parse", "HEAD"]);
-    let big = format!(
-        "[[entry]]\nname = \"big\"\nrepo = \"o/demo\"\nbase = \"{base}\"\nhead = \"{head}\"\ngoal = \"g\"\n"
-    );
-    std::fs::write(dir.path().join("big.toml"), big).unwrap();
-    std::fs::remove_file(bin.join("codex")).unwrap();
-    std::fs::write(bin.join("codex"), "not a program").unwrap();
-    let (ok, fell) = eval("big.toml", &["--runs", "2"]);
-    assert!(ok, "{fell}");
-    assert_eq!(
-        fell["per_entry"]["big"],
-        json!({"clean": 2, "fallbacks": 2})
-    );
-    assert_eq!(
-        (
-            &fell["entries"][0]["fallbacks"],
-            &fell["totals"]["fallbacks"]
-        ),
-        (&json!(1), &json!(2))
-    );
     assert!(!db.exists(), "the eval opened the ledger");
-}
-
-/// Eval skips the Codex lens on #223's measure, removed lines too: an entry
-/// removing 100 lines and adding 150 is 250, past `codex_min_code_lines`
-/// 200, so Codex runs; on its added lines alone it would be skipped.
-#[test]
-fn eval_skips_codex_on_added_plus_removed_lines() {
-    let dir = tempfile::tempdir().unwrap();
-    let (bin, demo) = (dir.path().join("bin"), dir.path().join("repos/demo"));
-    std::fs::create_dir_all(&bin).unwrap();
-    std::fs::create_dir_all(&demo).unwrap();
-    git(&demo, &["init", "-q", "-b", "main"]);
-    std::fs::write(demo.join("old.rs"), "x\n".repeat(100)).unwrap();
-    git(&demo, &["add", "."]);
-    git(&demo, &["commit", "-qm", "base"]);
-    let base = git(&demo, &["rev-parse", "HEAD"]);
-    std::fs::remove_file(demo.join("old.rs")).unwrap();
-    std::fs::write(demo.join("new.rs"), "y\n".repeat(150)).unwrap();
-    git(&demo, &["add", "-A"]);
-    git(&demo, &["commit", "-qm", "swap"]);
-    let head = git(&demo, &["rev-parse", "HEAD"]);
-    let set = format!(
-        "[[entry]]\nname = \"swap\"\nrepo = \"o/demo\"\nbase = \"{base}\"\nhead = \"{head}\"\ngoal = \"g\"\n"
-    );
-    std::fs::write(dir.path().join("set.toml"), set).unwrap();
-    let claude = json!([says("# Review:", json!({"findings": []}))]);
-    let codex = json!([{"when": "# Review:", "write": {"-o": r#"{"findings": []}"#}}]);
-    let fake = Path::new(BIN).with_file_name("chaperone-fake");
-    for (cli, runs) in [("claude", claude), ("codex", codex)] {
-        std::os::unix::fs::symlink(&fake, bin.join(cli)).unwrap();
-        let script = json!({"version": "1 (fake)", "runs": runs}).to_string();
-        std::fs::write(bin.join(format!("{cli}.json")), script).unwrap();
-    }
-    let path = std::env::var("PATH").unwrap();
-    let out = Command::new(BIN)
-        .arg("--db")
-        .arg(dir.path().join("ledger.db"))
-        .args(["review", "eval", "--repos"])
-        .arg(dir.path().join("repos"))
-        .arg("--set")
-        .arg(dir.path().join("set.toml"))
-        .args(["--pipeline", "v21"])
-        .env("PATH", format!("{}:{path}", bin.display()))
-        .output()
-        .unwrap();
-    assert!(
-        out.status.success(),
-        "{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    let codex = std::fs::read_to_string(bin.join("codex.log")).unwrap_or_default();
-    assert_eq!(codex.lines().count(), 1, "codex ran once");
 }
 
 /// A relative `--repos` is the caller's, not the checkout's; an entry
@@ -372,7 +267,7 @@ fn relative_repos_and_a_sibling_base() {
         );
     }
     std::fs::write(dir.path().join("set.toml"), set).unwrap();
-    let claude = json!([says("# Review:", json!({"findings": []}))]);
+    let claude = json!([says("# Review", lean(None))]);
     let fake = Path::new(BIN).with_file_name("chaperone-fake");
     std::os::unix::fs::symlink(&fake, bin.join("claude")).unwrap();
     let script = json!({"version": "1 (fake)", "runs": claude}).to_string();
@@ -381,7 +276,7 @@ fn relative_repos_and_a_sibling_base() {
     let out = Command::new(BIN)
         .current_dir(dir.path())
         .args(["--db", "ledger.db", "review", "eval", "--repos", "repos"])
-        .args(["--set", "set.toml", "--pipeline", "v21"])
+        .args(["--set", "set.toml", "--pipeline", "lean2"])
         .env("PATH", format!("{}:{path}", bin.display()))
         .output()
         .unwrap();

@@ -1,4 +1,4 @@
-//! `review eval`: the pipeline's lenses and verifier on a checked-in set of
+//! `review eval`: the pipeline's review on a checked-in set of
 //! past changes, each in a fresh read-only checkout, scored against what
 //! the set expects. Writes nothing to the ledger, which it never opens; the
 //! sessions' prompts and answers go to the evidence store beside it.
@@ -10,15 +10,16 @@ use std::time::Instant;
 use chaperone_core::checks::NON_BLOCKING_SEVERITIES;
 use chaperone_core::git::{self, ChangedFile};
 use chaperone_core::ledger::{Evidence, Finding};
-use chaperone_core::pipeline::{self, Cli, Pipeline};
-use chaperone_core::review::{self, Agents, Facts, Lens};
+use chaperone_core::pipeline::{self, Pipeline};
+use chaperone_core::review::{self, Facts, Lens};
+use chaperone_core::runner::Agent;
 use chaperone_core::usage::{SPLIT, split};
 use chaperone_graph::{code_globs, review_notes};
 use serde::{Deserialize, Deserializer};
 use serde_json::{Map, Value, json};
 
 use crate::checks::{
-    CHECKOUT_TIMEOUT, Checkout, agents, code, commit_files, diff, extra_lenses, refuse, skipped,
+    CHECKOUT_TIMEOUT, Checkout, claude, commit_files, diff, extra_lenses, refuse, skipped,
 };
 use crate::output::{CliError, Outcome};
 
@@ -82,17 +83,8 @@ impl Bug {
     }
 }
 
-/// What an entry scores; the first four are scored. `convention`: a clean
-/// entry whose only standing findings are the `design_tests` lens's.
-const OUTCOMES: [&str; 7] = [
-    "hit",
-    "miss",
-    "false_alarm",
-    "clean",
-    "convention",
-    "skipped",
-    "error",
-];
+/// What an entry scores; the first four are scored.
+const OUTCOMES: [&str; 6] = ["hit", "miss", "false_alarm", "clean", "skipped", "error"];
 
 pub fn run(
     db: &Path,
@@ -141,15 +133,14 @@ pub fn run(
             .ok_or_else(|| refuse(format!("this binary has no pipeline {id:?}")))?,
     };
     let plan = review::plan(pipeline).map_err(refuse)?;
-    let started = agents(None, plan.sessions(None))?;
-    let agents = Agents::of(&started);
+    let claude = claude(None, &plan.lenses)?;
     let store = Evidence::beside(db);
     let home = std::path::absolute(db).map_err(|e| CliError::Internal(e.to_string()))?;
     let checkouts = home.parent().unwrap_or(Path::new("/")).join("checkouts");
     // The checkout fetches from inside its own directory.
     let repos = std::path::absolute(repos).map_err(|e| CliError::Internal(e.to_string()))?;
     let mut totals = BTreeMap::from(OUTCOMES.map(|o| (o, 0)));
-    for count in ["fallbacks", "bugs", "found", "noise", "standing"] {
+    for count in ["bugs", "found", "noise", "standing"] {
         totals.insert(count, 0);
     }
     let (mut entries, mut per_entry, mut reviewed) = (Vec::new(), BTreeMap::new(), 0);
@@ -172,7 +163,7 @@ pub fn run(
         for n in 1..=runs {
             let (outcome, mut row) = match (&checkout, &base) {
                 (Some(c), Ok((base, moved))) => {
-                    let mut out = review_one(pipeline, &agents, (&clone, &c.dir), e, base, &store)?;
+                    let mut out = review_one(pipeline, &claude, (&clone, &c.dir), e, base, &store)?;
                     if *moved {
                         out.1["merge_base"] = json!(base);
                     }
@@ -188,11 +179,6 @@ pub fn run(
                     *totals.entry(count).or_default() += row[count].as_i64().unwrap_or(0);
                 }
             }
-            let fallbacks = row["fallbacks"].as_i64().unwrap_or(0);
-            if fallbacks > 0 {
-                *totals.entry("fallbacks").or_default() += fallbacks;
-                *counts.entry("fallbacks").or_default() += fallbacks;
-            }
             if let Some(spent) = row["tokens"].as_object() {
                 add(&mut tokens, spent);
             }
@@ -203,7 +189,7 @@ pub fn run(
             row["run"] = json!(n);
             entries.push(row);
         }
-        if OUTCOMES[..5].iter().any(|o| counts.contains_key(o)) {
+        if OUTCOMES[..4].iter().any(|o| counts.contains_key(o)) {
             let unused = e.known.iter().filter(|k| !matched.contains(&k.what));
             unused_known.extend(unused.map(|k| json!({"name": e.name, "what": k.what})));
         }
@@ -225,7 +211,7 @@ pub fn run(
 
 /// The score of one run over the `entries` reviewed (not skipped): the rate
 /// of `good` (hit plus clean) in the `scored` rows of every run, so a row
-/// out of the score (convention, error) counts on neither side.
+/// out of the score (an error) counts on neither side.
 fn mean(good: i64, scored: i64, entries: i64) -> f64 {
     if scored == 0 {
         return 0.0;
@@ -246,15 +232,15 @@ fn add(total: &mut Map<String, Value>, part: &Map<String, Value>) {
 }
 
 /// The [`SPLIT`] the sessions of `lenses` used, and how many there were,
-/// a fallback's down first engine included.
+/// those that moved to another account included.
 pub(crate) fn spent<'a, T: 'a>(
     lenses: impl IntoIterator<Item = &'a Lens<T>>,
 ) -> Map<String, Value> {
     let mut out: Map<String, Value> = SPLIT.iter().map(|k| (k.to_string(), Value::Null)).collect();
     out.insert("sessions".into(), json!(0));
     for l in lenses {
-        for (cli, _, _, run) in l.runs() {
-            let mut one = split(cli == Cli::Codex, &run.model_usage);
+        for (_, _, run) in l.runs() {
+            let mut one = split(false, &run.model_usage);
             one.insert("sessions".into(), json!(1));
             add(&mut out, &one);
         }
@@ -286,9 +272,8 @@ fn base(clone: &Path, e: &Entry) -> Result<(String, bool), String> {
 }
 
 /// What a review with no lane is shown of commit `head`, checked out in
-/// `dir`: its size as a lane measures it (code and test lines, by the
-/// `clone`'s base profile; none with a file git counts no lines of), that
-/// profile's test bar and the base's `REVIEW.md`, and no plan or smoke.
+/// `dir`: the test bar of the `clone`'s base profile and the base's
+/// `REVIEW.md`, and no plan or smoke.
 pub(crate) fn facts(
     (clone, dir): (&Path, &Path),
     base: String,
@@ -297,11 +282,6 @@ pub(crate) fn facts(
     goal: String,
 ) -> Result<Facts, CliError> {
     let found = code_globs(Path::new("git"), clone, Instant::now() + CHECKOUT_TIMEOUT)?;
-    let globs = found
-        .as_ref()
-        .map_or((&[][..], &[][..]), |f| (&f.code, &f.not_code));
-    let (_, (added, removed), _) = code(&files, globs.0, globs.1, &[]);
-    let counted = files.iter().all(|f| f.added.is_some());
     let notes = review_notes(Path::new("git"), clone, Instant::now() + CHECKOUT_TIMEOUT)?;
     Ok(Facts {
         skipped: skipped(&files, notes.as_ref()),
@@ -314,8 +294,7 @@ pub(crate) fn facts(
         goal,
         plan_text: None,
         smoke: Value::Null,
-        plan: String::new(),
-        code_lines: counted.then_some((added + removed) as i64),
+        earlier: String::new(),
         assets: Vec::new(),
         over_cap: None,
         since: None,
@@ -325,11 +304,10 @@ pub(crate) fn facts(
     })
 }
 
-/// The lenses on `e` in `dir`, the verifier on what they found, and the
-/// score.
+/// The review of `e` in `dir`, and its score.
 fn review_one(
     pipeline: &'static Pipeline,
-    agents: &Agents<'_>,
+    claude: &Agent,
     (clone, dir): (&Path, &Path),
     e: &Entry,
     base: &str,
@@ -348,53 +326,25 @@ fn review_one(
     let io = |e: std::io::Error| CliError::Internal(e.to_string());
     let review = review::run(
         &plan.lenses,
-        plan.disputes.is_some(),
         !plan.recheck_findings,
-        agents,
+        claude,
         dir,
         &facts,
         store,
     )
     .map_err(io)?;
-    let found: Vec<_> = review.found().cloned().collect();
-    let verify = |p| review::verify(p, agents, dir, &facts, &found, &[], store);
-    let verifier = plan.verifier.as_ref().filter(|_| !found.is_empty());
-    let verifier = verifier.map(verify).transpose().map_err(io)?;
-    let lenses = review
-        .lenses
-        .iter()
-        .map(|l| (&l.lens, l.outcome.as_ref().err()));
-    let mut ran = lenses.chain(verifier.iter().map(|v| (&v.lens, v.outcome.as_ref().err())));
-    let fallbacks = review
-        .lenses
-        .iter()
-        .filter(|l| l.fallback.is_some())
-        .count()
-        + verifier.iter().filter(|v| v.fallback.is_some()).count();
-    let mut tokens = spent(&review.lenses);
-    add(&mut tokens, &spent(&verifier));
-    if let Some((lens, Some(why))) = ran.find(|s| s.1.is_some()) {
-        let why = format!("{lens} did not run: {why}");
-        return Ok((
-            "error",
-            json!({ "why": why, "fallbacks": fallbacks, "tokens": tokens }),
-        ));
+    let tokens = spent(&review.lenses);
+    for l in &review.lenses {
+        if let Err(why) = &l.outcome {
+            let why = format!("{} did not run: {why}", l.lens);
+            return Ok(("error", json!({ "why": why, "tokens": tokens })));
+        }
     }
-    let rulings = verifier
-        .iter()
-        .filter_map(|v| v.outcome.as_ref().ok())
-        .flatten();
-    let out: BTreeSet<_> = rulings
-        .filter(|r| r.verdict == "refuted" || r.verdict == "unproven")
-        .map(|r| &r.key)
-        .collect();
-    let standing: Vec<_> = found
-        .iter()
+    let standing: Vec<_> = review
+        .found()
         .filter(|f| !NON_BLOCKING_SEVERITIES.contains(&f.severity.as_str()))
-        .filter(|f| !out.contains(&f.finding_key))
         .collect();
     let (outcome, mut row) = score(e, &standing);
-    row["fallbacks"] = json!(fallbacks);
     row["tokens"] = json!(tokens);
     Ok((outcome, row))
 }
@@ -439,7 +389,6 @@ fn outcome(bugs: &[Bug], left: &[&Finding]) -> &'static str {
         [_, ..] if bugs.iter().any(|b| left.iter().any(|f| b.matches(f))) => "hit",
         [_, ..] => "miss",
         [] if left.is_empty() => "clean",
-        [] if left.iter().all(|f| f.rest["lens"] == "design_tests") => "convention",
         [] => "false_alarm",
     }
 }
@@ -456,10 +405,10 @@ mod tests {
         review::findings(lens, said).unwrap().remove(0)
     }
 
-    /// A `known` drops what it matches; a clean entry left with only
-    /// design_tests findings is `convention`, with any other `false_alarm`.
+    /// A `known` drops what it matches; a clean entry left with a finding is
+    /// `false_alarm`.
     #[test]
-    fn known_and_convention_findings() {
+    fn known_findings() {
         let toml = r#"
             name = "e"
             repo = "o/r"
@@ -469,20 +418,18 @@ mod tests {
             known = [{ paths = ["a.rs"], words = ["STALE"], what = "w" }]
         "#;
         let e: Entry = toml::from_str(toml).unwrap();
-        let stale = finding("correctness", "a.rs", "a stale todo");
+        let stale = finding("lean", "a.rs", "a stale todo");
         let (other_path, other_word) = (
-            finding("correctness", "b.rs", "stale"),
-            finding("correctness", "a.rs", "fresh"),
+            finding("lean", "b.rs", "stale"),
+            finding("lean", "a.rs", "fresh"),
         );
-        let tests = finding("design_tests", "a.rs", "no test");
         assert!(e.known[0].matches(&stale));
         assert!(!e.known[0].matches(&other_path) && !e.known[0].matches(&other_word));
         assert_eq!(outcome(&[], &[]), "clean");
-        assert_eq!(outcome(&[], &[&tests]), "convention");
-        assert_eq!(outcome(&[], &[&tests, &other_word]), "false_alarm");
+        assert_eq!(outcome(&[], &[&other_word]), "false_alarm");
         let bug = &e.known[..];
-        assert_eq!(outcome(bug, &[&tests, &stale]), "hit");
-        assert_eq!(outcome(bug, &[&tests]), "miss");
+        assert_eq!(outcome(bug, &[&other_word, &stale]), "hit");
+        assert_eq!(outcome(bug, &[&other_word]), "miss");
     }
 
     fn entry(rest: &str) -> Entry {

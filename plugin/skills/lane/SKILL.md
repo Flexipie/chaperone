@@ -1,7 +1,7 @@
 ---
 name: lane
-description: Take one Chaperone task from claim to a ready handoff (lean6 by default, v21 or lean1 to lean5 when claimed so), then hand off done after the owner merges
-argument-hint: "<task key> --work <N> [--pipeline v21|lean1|lean2|lean3|lean4|lean5]"
+description: Take one Chaperone task from claim to a ready handoff (lean6 by default, lean2 to lean5 when claimed so), then hand off done after the owner merges
+argument-hint: "<task key> --work <N> [--pipeline lean2|lean3|lean4|lean5]"
 disable-model-invocation: true
 allowed-tools: Bash(chaperone pipeline limits *)
 ---
@@ -17,18 +17,18 @@ Limits (an error means the lane is not claimed yet: run this again after step 1)
 
 For `$G` below, write out the path `git rev-parse --absolute-git-dir` prints (a shell
 variable does not last between calls); the plan and handoff JSON live there. The steps are
-those of lean3 to lean6; on lean2, v21 or lean1 also read `findings.md` beside this file. At start
-and after a compaction the SessionStart hook shows the lane's status, head, PR and failing
-gates; `chaperone work handoffs $2` (the newest is last) and `$G/plan.md` hold the rest.
+those of lean3 to lean6. On lean2 verify runs no `[tests]` and ready needs none (run the tests that
+touch the change yourself, leave the rest to CI), and no smoke carries or is skipped: every new commit
+that changes code needs its own. At start and after a compaction the SessionStart hook shows the
+lane's status, head, PR and failing gates; `chaperone work handoffs $2` (the newest is last) and `$G/plan.md` hold the rest.
 
 ## Never
 
 - Merge, push to the base branch, push the branch yourself (but as step 7 says),
   `--no-verify`, amend or rebase after `pr open` (it pushes without force). The owner merges.
 - `check record` anything but the smoke claim or its skip (step 5). Overturns, disputes and
-  waivers (but step 4's `check waive size`) are the owner's, except as `findings.md` lets
-  v21 and lean1 lanes. Editing `.chaperone/profile.toml` changes nothing: checks read the
-  base branch's.
+  waivers (but step 4's `check waive size`) are the owner's. Editing `.chaperone/profile.toml`
+  changes nothing: checks read the base branch's.
 
 ## 1. Claim
 

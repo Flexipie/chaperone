@@ -44,7 +44,7 @@ fn probe(dir: &Path, script: Option<Value>) -> Result<Agent, RunError> {
     let lane = lane.map(OsString::from).into_iter();
     // A name that is not UTF-8 is still the lane's.
     let odd = OsString::from_vec(b"DAISY_\xff".to_vec());
-    let keep = ["PATH", "CLAUDE_CONFIG_DIR", "CODEX_HOME"].map(OsString::from);
+    let keep = ["PATH", "CLAUDE_CONFIG_DIR"].map(OsString::from);
     let env = lane.chain([odd]).chain(keep);
     Agent::probe(bin, env.map(|k| (k, "x".into())), soon())
 }
@@ -109,7 +109,7 @@ fn an_answer_is_read_from_a_fresh_session() {
         .filter(|k| *k != "__LLVM_PROFILE_RT_INIT_ONCE")
         .collect();
     env.sort();
-    assert_eq!(env, ["CLAUDE_CONFIG_DIR", "CODEX_HOME", "PATH"]);
+    assert_eq!(env, ["CLAUDE_CONFIG_DIR", "PATH"]);
     let args = [
         "-p",
         "--output-format",

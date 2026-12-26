@@ -45,20 +45,26 @@ pub(crate) fn project(
     let (mut harness_only, mut doc) = (false, None);
     if let (Some(id), Some(hash)) = (id, hash) {
         doc = crate::pipeline::by_id(&id);
-        harness_only = doc.is_some_and(|d| d.schema == 2);
+        harness_only = crate::pipeline::harness_runs(&id);
         f.set("pipeline.id", id.as_str())
             .set("pipeline.hash", hash.as_str());
     }
-    // The declared kind; pipeline v20 reads the harness diff's
+    // The declared kind; the pipelines read the harness diff's
     // `commit.changes_code` instead.
     f.set("lane.changes_code", kind == "code");
     if let Some(head) = head {
         f.set("commit.sha", head);
     }
 
+    // What the harness checked before the claim that stamped the pipeline ran
+    // under another one, gone since.
     let mut stmt = conn.prepare(&format!(
         "SELECT {EVENT_COLUMNS} FROM events
-         WHERE lane_id = ?1 AND kind != 'usage.reported' ORDER BY id"
+         WHERE lane_id = ?1 AND kind != 'usage.reported'
+           AND (kind != 'check.finished' OR payload_json->>'$.producer.kind' IS NOT 'harness'
+             OR id > (SELECT coalesce(max(id), 0) FROM events WHERE lane_id = ?1
+                        AND payload_json->>'$.pipeline_hash' IS NOT NULL))
+         ORDER BY id"
     ))?;
     let mut rows = stmt.query([lane_id])?;
     let (mut smoke, mut kept, mut rounds) = (false, false, 0);
@@ -73,7 +79,7 @@ pub(crate) fn project(
     // the latest one's key.
     let (mut qg_first, mut qg_latest) = (BTreeMap::new(), None);
     let mut review_state = "absent";
-    // What pipeline v20 reads: the harness's newest result of each check on
+    // What the pipelines read: the harness's newest result of each check on
     // the commit handed off, the newest smoke a session claimed there, the
     // complete harness reviews of any commit (a carried review names one),
     // and the complete review that covers the commit.
@@ -83,11 +89,6 @@ pub(crate) fn project(
     let mut tests_on = BTreeMap::new();
     // The newest size waiver's raised limit, on any commit of the lane.
     let mut waived_to = None;
-    // A review covers the commit only under the plan answers that stand.
-    let answers = match head {
-        Some(_) => crate::review::current_plan_answers(conn, lane_id)?,
-        None => None,
-    };
     while let Some(row) = rows.next()? {
         let e: Event = event_from_row(row)?;
         let p = &e.payload;
@@ -115,9 +116,7 @@ pub(crate) fn project(
                     // A carried review's findings are its original's.
                     let from = p.rest.get("carried_from").and_then(Value::as_i64);
                     let original = from.unwrap_or(e.id);
-                    let shown = p.rest.get("plan_answers").and_then(Value::as_str);
-                    covering = (complete.contains(&original) && shown == answers.as_deref())
-                        .then_some(original);
+                    covering = complete.contains(&original).then_some(original);
                 } else if harness {
                     on_head.insert(check, p.clone());
                 } else if check == "smoke" && producer == Some(&json!("session")) {
@@ -798,7 +797,7 @@ requires = ["quality_gate_before_pr"]
         }
     }
 
-    /// v20's facts are the harness's results on the commit handed off (a
+    /// The facts are the harness's results on the commit handed off (a
     /// short form of it matches), absent without one.
     #[test]
     fn harness_results_on_the_commit() {

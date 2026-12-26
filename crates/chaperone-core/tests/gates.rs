@@ -1,4 +1,4 @@
-//! Pipeline v21 on a lane: each gate of its ready and done rows both ways,
+//! The kept pipelines on a lane: the gates of their ready and done rows both ways,
 //! on harness events written through the core functions `check run` calls.
 
 mod gated;
@@ -8,46 +8,6 @@ use chaperone_core::ledger::{Applied, EventKind, Mutation, Refusal};
 use chaperone_core::pipeline::{self, Denied, Fact, FactBundle, Phase, Route};
 use gated::*;
 use serde_json::{Value, json};
-
-/// A code lane climbs v21's ready row: each gate denies, with its id and
-/// the facts it read, until the harness fact it needs is recorded. A diff
-/// past `code_lines` and no tests run deny nothing: v21 asks the review what
-/// to cut and leaves tests to CI. lean1's row is v21's.
-#[test]
-fn ready_climbs_v21_s_row() {
-    for pipeline in ["v21", "lean1"] {
-        climb(Gated::on(pipeline, "code"));
-    }
-}
-
-fn climb(lane: Gated) {
-    let binary = json!({"code_lines": 1, "changes_code": true, "uncounted_files": 1});
-    lane.run("diff", THIRD, binary);
-    let uncounted = denied("no_uncounted_files", &["commit.uncounted_files"]);
-    assert_eq!(lane.ready(THIRD), uncounted);
-    lane.diff(HEAD, 500, true);
-    let complete = denied("review_complete", &["review.complete"]);
-    assert_eq!(lane.ready(HEAD), complete);
-    lane.run("review", HEAD, json!({"complete": false}));
-    assert_eq!(lane.ready(HEAD), complete);
-    let review = lane.run("review", HEAD, json!({"complete": true})).event_id;
-    let blocking = denied("no_blocking_findings", &["findings.open_blocking"]);
-    assert_eq!(lane.ready(HEAD), blocking);
-    lane.rule(&lane.owner, review, "correctness-blocker", "refuted");
-    lane.rule(&lane.owner, review, "correctness-risk", "waived");
-    assert_eq!(lane.ready(HEAD), denied("plan_or_no_code", &PLAN));
-    lane.run("plan_check", OTHER, json!({}));
-    assert_eq!(lane.ready(HEAD), denied("smoke_or_no_code", &SMOKE));
-    lane.claim(HEAD);
-    let yes = denied("verdict_is_yes", &["verdict.decision"]);
-    assert_eq!(lane.ready(HEAD), yes);
-    lane.verdict(AMEND, "yes");
-    let on_head = denied("verdict_on_head", &["verdict.sha", "commit.sha"]);
-    assert_eq!(lane.ready(HEAD), on_head);
-    lane.verdict(HEAD, "yes");
-    lane.ready(HEAD).unwrap();
-    assert_eq!(lane.board(), (true, "the lane says ready".into()));
-}
 
 /// lean2's ready row needs no plan check. Blocking findings and a no deny
 /// it until the lane's reviews are spent (its fresh review and both
@@ -61,10 +21,7 @@ fn ready_climbs_lean2_s_row() {
     let review = lane
         .run("review", HEAD, json!({"complete": true, "round": 1}))
         .event_id;
-    let fixed = denied(
-        "fixed_or_spent",
-        &["findings.open_blocking", "review.spent"],
-    );
+    let fixed = denied("fixed_or_spent", &FIXED);
     assert_eq!(lane.ready(HEAD), fixed);
     let dispute = FindingMove {
         check_event_id: review,
@@ -143,19 +100,17 @@ fn ready_climbs_lean2_s_row() {
     assert_eq!(merge().as_deref(), Some("the lane's PR is now none"));
 }
 
-/// A code lane climbs v21's done row: the plan check, then a yes on the
-/// head; a lane whose diff changes no code needs neither.
+/// A code lane's done row takes a yes on the head; a lane whose diff
+/// changes no code needs none.
 #[test]
-fn done_climbs_v21_s_row() {
-    let lane = Gated::on("v21", "code");
+fn done_takes_a_yes_or_no_code() {
+    let lane = Gated::on("lean2", "code");
     lane.diff(HEAD, 5, true);
-    assert_eq!(lane.handoff(HEAD, "done"), denied("plan_or_no_code", &PLAN));
-    lane.run("plan_check", OTHER, json!({}));
     assert_eq!(lane.handoff(HEAD, "done"), denied("done_verdict", &DONE));
     lane.verdict(HEAD, "yes");
     lane.handoff(HEAD, "done").unwrap();
 
-    let docs = Gated::on("v21", "code");
+    let docs = Gated::on("lean2", "code");
     docs.diff(HEAD, 0, false);
     docs.handoff(HEAD, "done").unwrap();
 }
@@ -171,10 +126,9 @@ fn stamp_ok_denies_another_stamp() {
     };
     for p in pipeline::claimable() {
         for (stamp, passes) in [
-            ("v20", false),
-            ("v21", p.id == "v21"),
-            ("lean1", p.id == "lean1"),
+            ("v21", false),
             ("lean2", p.id == "lean2"),
+            ("lean6", p.id == "lean6"),
         ] {
             let mut facts = FactBundle::default();
             facts.set("pipeline.id", stamp);
@@ -189,13 +143,12 @@ fn stamp_ok_denies_another_stamp() {
     }
 }
 
-/// v21: once the lane's PR is recorded merged, done needs no verdict, and
+/// Once the lane's PR is recorded merged, done needs no verdict, and
 /// the done event says the merge had none (not when it had a yes).
 #[test]
-fn a_v21_lane_whose_pr_merged_is_done_without_a_verdict() {
+fn a_lane_whose_pr_merged_is_done_without_a_verdict() {
     for yes in [false, true] {
-        let lane = Gated::on("v21", "code");
-        lane.run("plan_check", OTHER, json!({}));
+        let lane = Gated::on("lean2", "code");
         lane.diff(HEAD, 5, true);
         let update = chaperone_core::work::UpdateInput {
             pr_ref: Some("o/r#1".into()),
@@ -234,20 +187,13 @@ fn a_v21_lane_whose_pr_merged_is_done_without_a_verdict() {
 /// Daisy's PR review holds ready while a finding of the newest one that ran
 /// has no outcome (#349). No review, or only a record of why there is none,
 /// holds nothing; the lane labels each finding, a blocker `fixed` included.
-/// lean2 holds it the same way (#390).
 #[test]
 fn ready_waits_for_an_outcome_on_each_daisy_finding() {
-    for pipeline in ["v21", "lean2"] {
-        waits_for_outcomes(Gated::on(pipeline, "code"));
-    }
-}
-
-fn waits_for_outcomes(lane: Gated) {
+    let lane = Gated::on("lean2", "code");
     lane.diff(HEAD, 5, true);
     let review = lane.run("review", HEAD, json!({"complete": true})).event_id;
     lane.rule(&lane.owner, review, "correctness-blocker", "refuted");
     lane.rule(&lane.owner, review, "correctness-risk", "waived");
-    lane.run("plan_check", OTHER, json!({}));
     lane.claim(HEAD);
     lane.verdict(HEAD, "yes");
     let two = lane.ledger.review_none(&lane.lane, 1, HEAD, "two\nlines");

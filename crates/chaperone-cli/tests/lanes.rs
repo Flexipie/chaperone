@@ -159,7 +159,7 @@ fn setup() -> Setup {
     s.cli("wS", &["work", "cancel", "10", "--reason", "r"]);
     let conn = rusqlite::Connection::open(&s.db).unwrap();
     for (n, ago) in [(8, "-3 days', '+1 minute"), (9, "-3 days', '-1 minute")] {
-        common::restamp(&s.db, n, "v20");
+        common::unstamp(&s.db, n);
         let at: String = conn
             .query_row(
                 &format!("SELECT strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '{ago}')"),

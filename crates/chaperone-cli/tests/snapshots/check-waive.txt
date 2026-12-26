@@ -1,13 +1,12 @@
-Waive a check the harness runs for a lane that cannot pass it now: the plan check of a lane that coded before its plan was attacked, or the size cap of a lane whose change only makes sense whole. The lane writes its own plan waiver only when the check cannot run (the head's harness diff changes code, or its plan sessions used plan_attempts with no answer) and its size reason (no --lines); the owner can overturn either. rounds, review, and --lines, are the owner's. The orchestrator may waive recheck once a lane, and accept (--lines) a size the lane gave its reason for, at any risk tier
+Waive a limit for a lane that cannot stay in it, as the size cap of one whose change only makes sense whole. The lane writes its own size reason (no --lines), which the owner can overturn. rounds, review, and --lines, are the owner's. The orchestrator may waive recheck once a lane, and accept (--lines) a size the lane gave its reason for, at any risk tier
 
 Usage: chaperone check waive [OPTIONS] --work <WORK> --reason <REASON> <KIND>
 
 Arguments:
   <KIND>
           Possible values:
-          - plan:    The plan check, on the commit the lane is on (none before v20)
-          - size:    The `code_lines` cap, raised to --lines for this lane alone (v20's gate reads it)
-          - rounds:  The `review_rounds` cap on fresh reviews, raised to --rounds for this lane alone (v21 on)
+          - size:    The `code_lines` cap, raised to --lines for this lane alone
+          - rounds:  The `review_rounds` cap on fresh reviews, raised to --rounds for this lane alone
           - review:  The `review_attempts` cap on the commit the lane is on: its reviews count from here
           - recheck: One more recheck of a fix, once the lane's are used and a finding still blocks: on its next commit, of the open findings alone (the orchestrator's once, else the owner's)
 
@@ -25,7 +24,7 @@ Options:
           [possible values: json, jsonl]
 
       --lines <LINES>
-          For size only: the lane's raised `code_lines` limit, the owner's (v20's gate reads it); the lane's own size reason has none
+          For size only: the lane's raised `code_lines` limit, the owner's; the lane's own size reason has none
 
       --rounds <ROUNDS>
           For rounds only, and required there: the lane's raised `review_rounds` limit
