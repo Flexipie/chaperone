@@ -952,6 +952,9 @@ fn an_answer_opens_nothing_that_came_after_it_and_nothing_twice() {
     let waive = [&["finding", "waive"], &of[..], &["--kind", "accepted"]].concat();
     let id = chat.asked(&waive);
     chat.owner_answers(&id, "yes");
+    let mut other = waive.clone();
+    other[7] = "scope";
+    chat.opens_nothing(&other, &id, "--kind accepted");
     chat.ok("fresh", &waive);
     chat.ok("fresh", &[&["finding", "overturn"], &of[..]].concat());
     chat.opens_nothing(&waive, &id, "before there was this to approve");

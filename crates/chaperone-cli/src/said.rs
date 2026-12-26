@@ -179,11 +179,12 @@ pub fn check(db: &Path, cmd: &Cmd, asked: &Asked) -> Result<(), CliError> {
         Cmd::Merge { .. } | Cmd::Approve { .. } => None,
         _ => ledger.last_said(&act.what)?,
     };
+    let asks = shown(&act.what, &asked.typed);
     let mine = ledger.asked_by(&ActorArgs::default().resolve())?;
     let said = match (&asked.said, asked.question) {
-        (_, Some(id)) => answered(&mine, id, &act, used)?,
+        (_, Some(id)) => answered(&mine, id, &act, &asks, used)?,
         (words, _) => {
-            let yeses = mine.iter().filter_map(|q| yes(q, &act, &used).ok());
+            let yeses = mine.iter().filter_map(|q| yes(q, &act, &asks, &used).ok());
             let yeses = yeses.map(|a| a.at.clone()).collect();
             spoken(words.as_deref().unwrap_or_default(), &act, yeses)?
         }
@@ -233,7 +234,16 @@ pub fn asks_for(
         ));
     }
     here(db, &cmd)?;
-    Ok(act(ledger, &cmd, &Asked::of(&cli::command(), &m).typed)?.what)
+    let typed = Asked::of(&cli::command(), &m).typed;
+    Ok(shown(&act(ledger, &cmd, &typed)?.what, &typed))
+}
+
+/// What a yes allows, with the flags `what` leaves out: a waiver's kind, a merge's rating.
+fn shown(what: &str, typed: &str) -> String {
+    match what.contains(typed) {
+        true => what.into(),
+        false => format!("{what}, by `{typed}`"),
+    }
 }
 
 fn says_yes(option: &str) -> bool {
@@ -242,11 +252,16 @@ fn says_yes(option: &str) -> bool {
     first.is_some_and(|w| w.eq_ignore_ascii_case("yes"))
 }
 
-fn yes<'a>(q: &'a Question, act: &Act, used: &Option<String>) -> Result<&'a Answer, String> {
+fn yes<'a>(
+    q: &'a Question,
+    act: &Act,
+    asks: &str,
+    used: &Option<String>,
+) -> Result<&'a Answer, String> {
     let id = q.id;
     match &q.act {
         None => return Err(format!("question {id} was asked without a command")),
-        Some(other) if *other != act.what => {
+        Some(other) if other != asks => {
             return Err(format!("question {id} asked for something else: {other}"));
         }
         _ => {}
@@ -280,12 +295,18 @@ fn yes<'a>(q: &'a Question, act: &Act, used: &Option<String>) -> Result<&'a Answ
     Ok(answer)
 }
 
-fn answered(mine: &[Question], id: i64, act: &Act, used: Option<String>) -> Result<Said, CliError> {
+fn answered(
+    mine: &[Question],
+    id: i64,
+    act: &Act,
+    asks: &str,
+    used: Option<String>,
+) -> Result<Said, CliError> {
     let no = |why: String| {
         refuse(format!(
             "{why}. Not approved: {}. Ask the owner with `chaperone ask ... -- <this command>`, \
              and pass that question's id once they answered",
-            act.what
+            asks
         ))
     };
     let q = mine.iter().find(|q| q.id == id).ok_or_else(|| {
@@ -293,8 +314,8 @@ fn answered(mine: &[Question], id: i64, act: &Act, used: Option<String>) -> Resu
             "question {id} is not one this session asked on an open lane it holds"
         ))
     })?;
-    let answer = yes(q, act, &used).map_err(no)?;
-    let mut others = mine.iter().filter_map(|q| yes(q, act, &used).ok());
+    let answer = yes(q, act, asks, &used).map_err(no)?;
+    let mut others = mine.iter().filter_map(|q| yes(q, act, asks, &used).ok());
     let one_way = act.one_way || q.reason.as_deref() == Some("question.one_way");
     if one_way && !others.any(|first| first.at < q.asked_at) {
         return Err(no(

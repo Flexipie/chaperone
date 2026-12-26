@@ -29,8 +29,8 @@ gates; `chaperone work handoffs $2` (the newest is last) and `$G/plan.md` hold t
   or answered yes to your question that has that command: with `--asked <event_id>` ("Needs you").
 - `check record` anything but the smoke claim or its skip (step 5). Overturns, disputes and
   waivers (but step 4's `check waive size`) are the owner's, except as `findings.md` lets
-  v21 and lean1 lanes. Once they said yes to one in this chat you run it with `--said`
-  ("Needs you"). Editing `.chaperone/profile.toml` changes nothing: checks read the
+  v21 and lean1 lanes. Once they said yes to one in this chat you run it with `--said`,
+  or to your question that has the command with `--asked` ("Needs you"). Editing `.chaperone/profile.toml` changes nothing: checks read the
   base branch's.
 
 ## 1. Claim

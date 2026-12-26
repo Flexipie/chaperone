@@ -1859,7 +1859,7 @@ accepted, the command runs as `owner`, session `cli`, with every other check as 
 **The owner's answer to a question (`--asked <question id>`, #632).** In place of `--said`, each of these commands takes the id of the question that asked for it
 with `ask ... -- <command>`. The command then runs the same way, and `said` on its events names the question. It is `invalid_input`, with nothing written, unless:
 - this agent and session asked that question, on an open lane they hold;
-- the question's `act` is what the command does now: the same finding, commit or number;
+- the question's `act` is what the command does now: the same finding, commit or number, and the same flags, a waiver's kind and reason or a merge's rating too;
 - the owner answered it themselves: in the UI, in their own terminal (`from`), or by `answer --said`. An answer of an orchestrator, of a session that only names
   itself `owner`, or one the lane recorded with `attention record` does not count;
 - the answer is not one of the question's options other than the yes. Any other text is the lane's to read, as with `--said`;
