@@ -65,11 +65,18 @@ pub fn past(ledger: &Ledger, work: i64) -> Result<Past, LedgerError> {
         {
             past.docs_at = payload.head_sha.clone();
         }
-        past.items.extend(listed::<Item>(&payload, "items")?);
         past.seen.extend(listed::<String>(&payload, "seen")?);
         let commit = made(&payload).unwrap_or_default();
-        let cut = listed::<Item>(&payload, "cut")?.into_iter();
-        past.cut.extend(cut.map(|i| (commit.to_string(), i)));
+        let cut = listed::<Item>(&payload, "cut")?;
+        for i in &cut {
+            let text = i.was.lines().map(|l| format!("+ {l}\n")).collect();
+            // One that comes back is ruled on again.
+            past.seen.remove(&digest(&i.path, text));
+        }
+        let left = listed::<Item>(&payload, "items")?.into_iter();
+        past.items.extend(left.filter(|i| !cut.contains(i)));
+        past.cut
+            .extend(cut.into_iter().map(|i| (commit.to_string(), i)));
         past.newest = Some(Recorded {
             event_id,
             work_id: Some(work),
@@ -446,7 +453,21 @@ pub fn read(dir: &Path, path: &str) -> Option<String> {
     inside.then(|| std::fs::read_to_string(at).ok()).flatten()
 }
 
-/// A cut that could make a formatter join the lines around it is not made: its check would fail.
+/// Elsewhere a formatter may join the lines a comment kept apart, and its check fail.
+fn between_statements(path: &str, above: &str, below: &str) -> bool {
+    if path.ends_with(".py") || path.ends_with(".toml") {
+        return !above.ends_with([',', '(', '[', '{', '\\']) && !below.starts_with([')', ']', '}']);
+    }
+    let block = above.ends_with('{') && !above.ends_with("=> {") && !above.ends_with("| {");
+    let begins = below.is_empty() || below.starts_with("//") || below.ends_with([';', '{', '(']);
+    let goes_on = below.starts_with(['.', '?', '&', '|', '+', '-', '*', '/', '=', ':'])
+        && !below.starts_with("//")
+        || below.starts_with("else");
+    let pinned = above.starts_with("//") || above.contains(" // ");
+    let ends = above.is_empty() || above.ends_with([';', '}']) || pinned;
+    ends && !goes_on || block && begins
+}
+
 pub fn uncommented(path: &str, text: &str, cuts: &[&Item]) -> (String, Vec<Item>) {
     let mut cuts = cuts.to_vec();
     cuts.sort_by_key(|i| std::cmp::Reverse(i.line));
@@ -462,8 +483,9 @@ pub fn uncommented(path: &str, text: &str, cuts: &[&Item]) -> (String, Vec<Item>
         let below = lines.get(to).map_or("", |l| l.trim());
         let opens = above.ends_with(['{', '(', '[']);
         let closes = below.starts_with(['}', ')', ']']);
-        let joins = ["=> {", "| {", "(", "["].iter().any(|e| above.ends_with(e));
-        if joins || opens && closes || below.starts_with('.') {
+        let before = lines[..from].iter().rev().map(|l| l.trim());
+        let before = before.clone().find(|l| !l.is_empty()).unwrap_or_default();
+        if opens && closes || !between_statements(path, before, below) {
             continue;
         }
         let blank = if !last && below.is_empty() && (above.is_empty() || opens) {
@@ -520,7 +542,9 @@ pub fn unread(facts: &Facts, past: &Past) -> Vec<Block> {
         .filter(|w| !w.is_empty())
         .collect();
     let mut blocks = blocks(review::whole_lines(&diff, PROMPT_DIFF_BYTES));
-    blocks.retain(|b| !past.seen.contains(&digest(b)) && !given.contains(&words(&b.text)));
+    blocks.retain(|b| {
+        !past.seen.contains(&digest(&b.path, b.text.clone())) && !given.contains(&words(&b.text))
+    });
     blocks
 }
 
@@ -618,7 +642,7 @@ pub fn record(
     let docs_ran = matches!(&found, Some(Ok(s)) if s.outcome.is_ok());
     let mut seen = Vec::new();
     if matches!(&ruled, Some(Ok(s)) if s.outcome.is_ok()) {
-        seen.extend(blocks.iter().map(digest));
+        seen.extend(blocks.iter().map(|b| digest(&b.path, b.text.clone())));
         blocks.clear();
     }
     let sessions = [ruled.transpose()?, found.transpose()?];
@@ -659,8 +683,8 @@ pub fn record(
         let why = since.find(|w| !w.is_empty() && !defers(w));
         why.map(String::from)
     };
-    let gone = |i: &&Item| done.contains(i) || past.cut.iter().any(|(_, c)| c == *i);
-    let every = past.items.iter().chain(&items).filter(|i| !gone(i));
+    let left = items.iter().filter(|i| !done.contains(i));
+    let every = past.items.iter().chain(left);
     let mut every: Vec<_> = every.map(|i| (i, reason(i))).collect();
     // Items with a reason sort last: a gone copy settles one without first.
     every.sort_by_key(|(_, why)| why.is_some());
@@ -714,8 +738,8 @@ fn words(comment: &str) -> String {
     comment.chars().filter(|c| c.is_alphanumeric()).collect()
 }
 
-fn digest(b: &Block) -> String {
-    let hash = format!("{:x}", Sha256::digest(format!("{}\0{}", b.path, b.text)));
+fn digest(path: &str, text: String) -> String {
+    let hash = format!("{:x}", Sha256::digest(format!("{path}\0{text}")));
     hash[..12].into()
 }
 
@@ -844,6 +868,13 @@ mod tests {
             ("a.rs", "f() {\n// x\n}\n"),
             ("a.rs", "A => {\n// x\nb()\n}\n"),
             ("a.rs", "a\n// x\n.b();\n"),
+            ("a.rs", "    a,\n// x\n    b,\n"),
+            ("a.rs", "    a\n// x\n        && b;\n"),
+            ("a.rs", "    a,\n// x\n);\n"),
+            ("a.rs", "let s = S {\n// x\n    a: 1,\n};\n"),
+            ("a.rs", "let s = if c {\n// x\n    a\n} else {\n    b\n};\n"),
+            ("a.py", "f(a,\n# x\nb)\n"),
+            ("a.toml", "a = [\n# x\n1]\n"),
         ] {
             assert_eq!(cut(path, text, &[(2, 2)]), text);
         }

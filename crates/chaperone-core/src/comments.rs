@@ -1,5 +1,5 @@
 /// A comment a tool acts on is code.
-const DIRECTIVES: [&str; 41] = [
+const DIRECTIVES: [&str; 46] = [
     "#!",
     "+build",
     "<amd",
@@ -20,7 +20,9 @@ const DIRECTIVES: [&str; 41] = [
     "c8 ",
     "coding:",
     "coding=",
+    "cspell",
     "deno-",
+    "dprint",
     "eslint",
     "fmt:",
     "go:",
@@ -29,6 +31,8 @@ const DIRECTIVES: [&str; 41] = [
     "mypy",
     "nolint",
     "noqa",
+    "nosec",
+    "nosemgrep",
     "oxlint",
     "pragma",
     "prettier",
@@ -41,6 +45,7 @@ const DIRECTIVES: [&str; 41] = [
     "type:",
     "v8 ",
     "webpack",
+    "yapf",
 ];
 
 fn directive(comment: &str) -> bool {

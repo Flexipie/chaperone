@@ -3535,7 +3535,7 @@ fn the_harness_commits_its_cuts_and_the_review_reads_them() {
         ruling("c3", "shorten"),
         ruling("c4", "cut")
     ]);
-    let text = "a\n// b is two\nb\n/// Doc.\nc\n// long\nd\ne(); // e\n";
+    let text = "a;\n// b is two\nb;\n/// Doc.\nc;\n// long\nd;\ne(); // e\n";
     let lane = cut_lane(tidied(rulings, lines, json!([])), text);
     let judged = said(&lane, &["rev-parse", "HEAD"]);
     let out = smoked(&lane);
@@ -3595,35 +3595,43 @@ fn a_comment_a_fix_adds_is_cut_before_its_recheck() {
         &lane,
         &tidied(json!([ruling("c1", "cut")]), json!([]), json!([])),
     );
-    commit_lib(&lane, "a\n// new\nfixed\n");
+    commit_lib(&lane, "a;\n// new\nfixed;\n");
     let out = smoked(&lane);
-    assert_eq!(lib(&lane), "a\nfixed\n", "{out}");
+    assert_eq!(lib(&lane), "a;\nfixed;\n", "{out}");
     let head = said(&lane, &["rev-parse", "HEAD"]);
     assert_eq!(newest(&lane, "review")["head_sha"], json!(head));
     assert!(!lane.review()["rechecked_from"].is_null());
+
+    commit_lib(&lane, "a;\n// new\nfixed;\nc;\n");
+    smoked(&lane);
+    assert_eq!(
+        lib(&lane),
+        "a;\nfixed;\nc;\n",
+        "one that comes back is cut again"
+    );
 }
 
 #[test]
 fn a_cut_leaves_an_uncommitted_edit_and_a_ready_lane_alone() {
     let cut = || tidied(json!([ruling("c1", "cut")]), json!([]), json!([]));
-    let lane = cut_lane(cut(), "a\n// x\nb\n");
+    let lane = cut_lane(cut(), "a;\n// x\nb;\n");
     let head = said(&lane, &["rev-parse", "HEAD"]);
-    std::fs::write(lane.wt.join("lib.rs"), "a\n// x\nmine\n").unwrap();
+    std::fs::write(lane.wt.join("lib.rs"), "a;\n// x\nmine;\n").unwrap();
     let out = smoked(&lane);
     assert_eq!(out["stopped"], Value::Null, "{out}");
-    assert_eq!(lib(&lane), "a\n// x\nmine\n");
+    assert_eq!(lib(&lane), "a;\n// x\nmine;\n");
     assert_eq!(said(&lane, &["rev-parse", "HEAD"]), head);
 
     let lane = cut_lane(tidied(json!([]), json!([]), json!([])), "a\nb\n");
     assert_eq!(smoked(&lane)["stopped"], Value::Null);
     assert_eq!(lane.handoff().0, 0);
     script(&lane, &cut());
-    let head = commit_lib(&lane, "a\n// x\nb\n");
+    let head = commit_lib(&lane, "a;\n// x\nb;\n");
     smoked(&lane);
     assert_eq!(said(&lane, &["rev-parse", "HEAD"]), head);
     assert_eq!(newest(&lane, "tidy")["cut"], json!([]));
 
-    let lane = cut_lane(cut(), "a\n// x\nb\n");
+    let lane = cut_lane(cut(), "a;\n// x\nb;\n");
     git(&lane.wt, &["checkout", "-q", "main"], &[]);
     git(&lane.wt, &["add", "o.rs"], &[("o.rs", b"o\n")]);
     git(&lane.wt, &["commit", "-qm", "o"], &[]);
@@ -3644,7 +3652,7 @@ fn a_smoke_skip_stands_on_the_harness_commit() {
         &lane,
         &tidied(json!([ruling("c1", "cut")]), json!([]), json!([])),
     );
-    let head = commit_lib(&lane, "a\n// x\nc\n");
+    let head = commit_lib(&lane, "a;\n// x\nc;\n");
     let skip = "check record --work 1 --check smoke --outcome skipped --reason small_change";
     let skip: Vec<_> = skip.split(' ').collect();
     let args = [&skip[..], &["--head", &head, "--note", "one line"]].concat();

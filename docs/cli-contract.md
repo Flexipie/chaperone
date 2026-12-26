@@ -1542,8 +1542,8 @@ On `lean7` (#649) the harness makes the cuts itself, and what tidy finds never s
 after the review, the comments no pass has ruled on and the diff the docs session has not read. Each `cut` whose every line the
 change added and is a whole comment, and without which the file's code is the same (told as below), goes in one commit on the lane's branch, in its worktree and under its git identity,
 "cut comments that restate the code"; a blank line the cut leaves doubled, or at the edge of a block, goes with it. The commit is
-proven the same way before the branch moves to it, and runs no git hook. A cut that a formatter could answer by joining lines (a block's only
-line, the first in an argument list or in a closure's or match arm's block, one inside a method chain) is not made. Nothing is committed while a
+proven the same way before the branch moves to it, and runs no git hook. A cut that a formatter could answer by joining lines
+(one not between whole statements: a block's only line, or inside an argument list, a literal or an expression) is not made. A comment that comes back after its cut is ruled on again. Nothing is committed while a
 tracked file has an uncommitted change (an untracked one, as the smoke script, is no matter), on another branch than the lane's, on a merge commit (a merge of the base alone counts as no round), on a lane whose status is `review`, or
 with no git identity. The `tidy` row's `commit` names the new commit, which every later step runs on; a smoke skip that stood on the
 one before is recorded on it again. The merge page and the PR body list each line cut. The stale lines and the cuts not made are shown to the lane's first review, which raises those that
