@@ -512,7 +512,8 @@ ledger alone can start again.
   its lease; also a lane whose agent is gone, below, `<since>` its `last_heartbeat_at`, and one that stays quiet, Quiet lanes above), `merged:<work>:<pr>` (its session merged the lane, in the last three days, and has not said
   why), `unreliable:<event>:<n>` (#652: a test of the repo's lanes that three harness `tests` events in seven days have in
   `unreliable`, `<event>` the third of them and `<n>` the test's place in its list, from 0; read from the last 14 days, and after a
-  decision on the test only three newer events open it again) and `queued:<key>:<added_at>`. A thing is open until the ledger (for a
+  decision on the test only three newer events open it again; the orchestrator files and queues its fix by itself, but asks the owner first
+  where `[risk] orchestrator` is `none`) and `queued:<key>:<added_at>`. A thing is open until the ledger (for a
   gone agent also herdr's list, below) settles it or `decide` records a decision on it. A lane's line, here or in `elsewhere`, has its recorded step
   (`lanes`' `step`, `review <round>` while in review) and its `next_action` only when that starts, in any case,
   with `needs you`, `wait`, `blocked` or `parked`: any other can be older than the step (#545). A lane whose status is `blocked` has
