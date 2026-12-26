@@ -58,6 +58,8 @@ pub const ACCOUNTS: &[&str] = &["work", "personal"];
 pub(crate) const IS_HANDOFF: &str = "kind IN ('lane.handed_off', 'phase.entered')
       AND json_extract(payload_json, '$.handoff') IS NOT NULL";
 
+pub(crate) const SLOT_RUN: &str = "slot_run";
+
 /// The filter on `lanes` rows of the repo `?2`.
 const IN_REPO: &str = "repo_slug = ?2 COLLATE NOCASE";
 
@@ -669,6 +671,24 @@ impl Ledger {
             if let Some(reason) = reason {
                 p.rest.insert("reason".into(), json!(reason));
             }
+            Ok(Ok(lane_event(EventKind::LaneUpdated, id, p)))
+        })
+    }
+
+    pub fn slot_ran(&self, actor: &Actor, id: i64, wait_ms: u64, run_ms: u64) -> Checked<WorkItem> {
+        self.write_lane(actor, id, None, false, |_, item| {
+            if is_terminal(&item.status) {
+                return Ok(Err(Refusal::InvalidInput(format!(
+                    "work item {id} is {}",
+                    item.status
+                ))));
+            }
+            if let Err(r) = check_owner(item, actor) {
+                return Ok(Err(r));
+            }
+            let mut p = Payload::default();
+            let ran = json!({"wait_ms": wait_ms, "run_ms": run_ms});
+            p.rest.insert(SLOT_RUN.into(), ran);
             Ok(Ok(lane_event(EventKind::LaneUpdated, id, p)))
         })
     }
@@ -2290,5 +2310,29 @@ mod tests {
         assert_eq!((item.session, item.worktree_path), (None, None));
         let item = claim("/abs/wt").unwrap().unwrap();
         assert_eq!(item.worktree_path.as_deref(), Some("/abs/wt"));
+    }
+
+    #[test]
+    fn a_slot_run_is_recorded_beside_the_lanes_state() {
+        let (_dir, ledger) = ledger();
+        create(&ledger, None, None).unwrap();
+        let (a, b) = (pair("a", "s1"), pair("b", "s2"));
+        let claimed = ledger.work_claim(&a, 1, &ClaimInput::default(), None, false);
+        let before = claimed.unwrap().unwrap().updated_at;
+        let fact = || crate::engine::newest_fact_event(ledger.conn(), 1).unwrap();
+        let anchor = fact();
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        assert!(ledger.slot_ran(&b, 1, 10, 20).unwrap().is_err());
+        assert_eq!(ledger.newest_event().unwrap(), anchor.unwrap());
+        ledger.slot_ran(&a, 1, 10, 20).unwrap().unwrap();
+        assert!(ledger.newest_event().unwrap() > anchor.unwrap());
+        assert_eq!(fact(), anchor);
+        let updated_at = || ledger.work_get(1, T0).unwrap().unwrap().updated_at;
+        assert_eq!(updated_at(), before);
+        ledger.rebuild().unwrap();
+        assert_eq!(updated_at(), before);
+        let cancelled = ledger.work_cancel(&a, 1, None, Some(&before), None, false);
+        cancelled.unwrap().unwrap();
+        assert!(ledger.slot_ran(&a, 1, 10, 20).unwrap().is_err());
     }
 }

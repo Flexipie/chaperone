@@ -167,8 +167,15 @@ fn stopped(event: HookEvent, db: &Path, input: &Value, out: Option<&Value>) -> O
     Some(json!({"continue": false, "stopReason": why}))
 }
 
-fn spawned() -> Option<i64> {
+pub fn spawned() -> Option<i64> {
     std::env::var("CHAPERONE_WORK").ok()?.parse().ok()
+}
+
+/// The lane of the session started on item `spawned`, which may have claimed
+/// the next one since.
+pub fn lane_now(ledger: &Ledger, actor: &Actor, spawned: i64) -> Option<WorkItem> {
+    let work = ledger.work_claimed_last(actor).ok()?.unwrap_or(spawned);
+    ledger.work_get(work, &ledger.now().ok()?).ok()?.ok()
 }
 
 /// The lane session's own tokens, recorded every turn without the lane
@@ -216,11 +223,9 @@ fn answer(
         _ => Ledger::open_read_only(db),
     }
     .ok()?;
-    // CHAPERONE_WORK is the item the session was started on; it may have
-    // claimed the next one since.
     let actor = ActorArgs::default().resolve();
-    let work = ledger.work_claimed_last(&actor).ok()?.unwrap_or(spawned);
-    let item = ledger.work_get(work, &ledger.now().ok()?).ok()?.ok()?;
+    let item = lane_now(&ledger, &actor, spawned)?;
+    let work = item.id;
     if lane_pipeline(&item).ok()?.schema < 2 {
         return None;
     }

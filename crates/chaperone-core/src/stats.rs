@@ -16,7 +16,7 @@ use crate::queue::LANE_REPO;
 use crate::spec::slice::section_for;
 use crate::unreliable::shown;
 use crate::usage::{FRESH, SPLIT};
-use crate::work::IS_HANDOFF;
+use crate::work::{IS_HANDOFF, SLOT_RUN};
 
 mod report;
 
@@ -729,6 +729,14 @@ impl Lane {
                 if e.step.as_deref() == Some("parent") {
                     add(&mut self.context, e.input_total);
                     self.peak = self.peak.max(e.input_total);
+                }
+            }
+            "lane.updated" => {
+                let ran = &p[SLOT_RUN];
+                for (step, ms) in [("slot_wait", "wait_ms"), ("slot_run", "run_ms")] {
+                    if let Some(ms) = ran[ms].as_i64() {
+                        self.timing.entry(step.into()).or_default().push(ms);
+                    }
                 }
             }
             "escape.recorded" => {

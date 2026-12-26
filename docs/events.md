@@ -27,7 +27,7 @@ One row in `events`. The log is the truth, and every other table is a fold of it
 - A replay returns the stored event, even when the new payload differs.
 - These kinds change no lane column and leave the lane's `updated_at`: `gate.denied`, `check.*`,
   `finding.updated`, `lane.ready_overridden`, `usage.reported`, `pr.merged`, `merge.approved`,
-  `escape.recorded`, `attention.recorded`.
+  `escape.recorded`, `attention.recorded`, and a `lane.updated` with `slot_run`.
 - A heartbeat writes no event. `lease_expires_at` and `last_heartbeat_at` are outside the fold.
 - Secrets in prose fields are stored as `[redacted:<kind>]`, and `redactions` is their count. A
   secret in any other field, a key or the actor is `invalid_input`.
@@ -69,7 +69,7 @@ A lane is a work item. `changed` is `{column: {from, to}}`, the lane columns the
 | `lane.claimed` | `work claim` | `lease_secs`, `lease_expires_at`, `changed`, optional `account`; on the first claim the stamp `pipeline_id`, `pipeline_hash`, `route`, and optional `source_text`: `{title, body, from}` (`harness`: read by gh, as is one with no `from`; `caller`: `--source-text-file`) or `{error}` |
 | `lane.renewed` | `work claim` by the holder | `lease_secs`, `lease_expires_at`, optional `account`, `changed` |
 | `lane.taken_over` | `work claim` | `from {agent, session}`, `reason` (`lease expired` with `expired_at`, or `forced` with `live_until`), `lease_secs`, `lease_expires_at`, optional `account`, `changed` |
-| `lane.updated` | `work update`, `work words`, `pr open`, `verify --hand-off`, `queue run`, `hook` | `changed`, optional `reason`, `head_sha` (the commit `pr open` pushed; `reason` is then `ci fix` or `base merge` when it was only that), `words {summary, brief, commit}` (`work words` only), `ci_wait` (the head whose CI `queue run` waits for, with `from`, the newest event when its `verify` began, or with `reason` when it cannot end green and no agent could be told; null when the wait ended, with its `reason`) |
+| `lane.updated` | `work update`, `work words`, `pr open`, `verify --hand-off`, `queue run`, `hook`, `slot run` | `changed`, optional `reason`, `head_sha` (the commit `pr open` pushed; `reason` is then `ci fix` or `base merge` when it was only that), `words {summary, brief, commit}` (`work words` only), `ci_wait` (the head whose CI `queue run` waits for, with `from`, the newest event when its `verify` began, or with `reason` when it cannot end green and no agent could be told; null when the wait ended, with its `reason`), `slot_run {wait_ms, run_ms}` (`slot run` only, once its command ended: the wait for the slot, and the command) |
 | `lane.reopened` | `work update --status queued`, `queue run`, `ask --key` | `changed`, `reason` |
 | `lane.cancelled` | `work cancel`, `queue remove` | `changed`, `reason` |
 | `lane.released` | none since #635 | `changed` (holder cleared, `claimed` to `queued`) |

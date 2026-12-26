@@ -1,4 +1,4 @@
-Run the command in a slot: at once when one is free, else after those queued before it, saying on stderr whom it waits for. The slot is freed when the command ends or this process dies, but killing this process leaves the command running: stop it by a `trap` of its own. Inside a slot ($CHAPERONE_SLOT set) it runs at once. Prints no envelope once the command starts: exits with its code, 128 + the signal that killed it
+Run the command in a slot: at once when one is free, else after those queued before it, saying on stderr whom it waits for. While its repo holds a slot, it lets the jobs of other repos go first. In a lane's session, the lane records how long it waited and ran. The slot is freed when the command ends or this process dies, but killing this process leaves the command running: stop it by a `trap` of its own. Inside a slot ($CHAPERONE_SLOT set) it runs at once. Prints no envelope once the command starts: exits with its code, 128 + the signal that killed it
 
 Usage: chaperone slot run [OPTIONS] -- <COMMAND>...
 
@@ -23,7 +23,7 @@ Options:
           [possible values: json, jsonl]
 
       --repo <REPO>
-          Wait while a slot is held for this repo too: one at a time per repo
+          The repo the job counts for [default: that of the lane whose session or smoke runs it]
 
   -h, --help
           Print help (see a summary with '-h')

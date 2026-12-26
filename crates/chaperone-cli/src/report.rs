@@ -12,12 +12,14 @@ use crate::output::{self, CliError, ErrorBody, Outcome};
 
 const SHOWN: usize = 5;
 const WIDTH: usize = 110;
-const NAMES: [&str; 5] = [
+const NAMES: [&str; 7] = [
     "in the queue",
     "building",
     "first verify to ready",
     "ready to merged",
     "longest silence",
+    "`slot run` waited",
+    "`slot run` ran",
 ];
 const LISTS: [&str; 5] = [
     "lanes",

@@ -1990,6 +1990,48 @@ fn a_smoke_takes_no_slot() {
     assert_eq!(got, (&json!("pass"), &Value::Null, ""));
 }
 
+#[test]
+fn a_slot_run_in_a_smoke_counts_for_the_lanes_repo() {
+    let dir = tempfile::tempdir().unwrap();
+    let (db, wt, _) = tests_lane(dir.path());
+    let script = format!(
+        "CHAPERONE_SLOT_DIR={} {BIN} slot run -- {BIN} slot list",
+        slots(&db).display()
+    );
+    let profile = json!(["sh", "-c", script]);
+    let profile = format!("commands = [[\"true\"]]\n[smoke]\ncommands = [{profile}]");
+    base_tests(&wt, Some(&profile));
+    std::fs::write(wt.join("smoke.sh"), script).unwrap();
+    let main = git(&wt, &["rev-parse", "refs/remotes/origin/main"], &[]);
+    common::program(dir.path().join("gh"), format!("echo main {main}\n"));
+    let id = run(&db, &["work", "create", "--title", "t", "--repo", "o/r"]).1["id"].to_string();
+    let claim = ["work", "claim", &id, "--worktree", wt.to_str().unwrap()];
+    assert_eq!(run(&db, &[&claim[..], &["--branch", "feat"]].concat()).0, 0);
+    let path = format!(
+        "{}:{}",
+        dir.path().display(),
+        std::env::var("PATH").unwrap()
+    );
+
+    let mut harness = on_slots(&db, "smoke", &id, "1");
+    let (of_harness, _) = finished(harness.env("PATH", &path).spawn().unwrap());
+    let head = git(&wt, &["rev-parse", "feat"], &[]);
+    let args = [
+        "check", "record", "--work", &id, "--check", "smoke", "--head",
+    ];
+    let rest = [&head, "--outcome", "ran", "--run", "smoke.sh"];
+    let (code, claim) = run(&db, &[&args[..], &rest].concat());
+    assert_eq!(code, 0, "{claim}");
+    let kept = [
+        &of_harness["payload"]["evidence_ref"],
+        &claim["payload"]["evidence_files"][0]["sha256"],
+    ];
+    for hash in kept {
+        let printed = Evidence::beside(&db).get(hash.as_str().unwrap()).unwrap();
+        assert!(printed.contains(r#""repo": "o/r""#), "{printed}");
+    }
+}
+
 /// A relative `PATH` entry names a directory of the checkout, where the
 /// command runs.
 #[test]
