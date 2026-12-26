@@ -534,7 +534,7 @@ pub fn verify(
             stopped = json!({"check": check, "why": why, "nits": nits});
             break;
         }
-        if check == "review" {
+        if check == "review" && !tidy::applies(pipeline) {
             let (row, stop) = tidy_step(ledger, db, work, actor, true)?;
             steps.extend(row);
             stopped = stop;
@@ -619,13 +619,17 @@ fn tidy_step(
     let p = &recorded["payload"];
     let head = p["head_sha"].as_str().unwrap_or_default();
     let open = p["open"].as_array().map_or(0, Vec::len);
-    let mut row = step_row(tidy::CHECK, head, &recorded, open == 0);
+    let holds = open > 0 && p["cut"].is_null();
+    let mut row = step_row(tidy::CHECK, head, &recorded, !holds);
     row["elapsed_ms"] = p["elapsed_ms"].clone();
+    if let Some(commit) = p.get("commit") {
+        row["commit"] = commit.clone();
+    }
     let silent = no_answer(p);
     if !silent.is_empty() {
         row["no_answer"] = json!(silent);
     }
-    if open == 0 {
+    if !holds {
         return Ok((Some(row), Value::Null));
     }
     let why = format!(
@@ -638,7 +642,6 @@ fn tidy_step(
     Ok((Some(row), stopped))
 }
 
-/// A step on the same commit replays its newest pass.
 fn run_tidy(
     ledger: &Ledger,
     db: &Path,
@@ -656,7 +659,8 @@ fn run_tidy(
     } = start_run(ledger, work, tidy::CHECK)?;
     let past = tidy::past(ledger, work)?;
     let here = past.newest.clone().filter(|n| {
-        n.payload.head_sha.as_deref() == Some(&input.head) && n.payload.rest.contains_key("open")
+        let on = [n.payload.head_sha.as_deref(), tidy::made(&n.payload)];
+        on.contains(&Some(&input.head)) && n.payload.rest.contains_key("open")
     });
     if let Some(here) = &here {
         let left = |key: &str| {
@@ -678,16 +682,28 @@ fn run_tidy(
     let rules = comment_rules(&checkout.dir, &facts.base)?;
     let unread = unread_by_docs(&checkout.dir, past.docs_at.as_deref(), &facts)?;
     let kept = trailers(&wt, &facts.base, &input.head, KEPT)?;
-    let runs = second || past.passes == 0;
+    let applies = tidy::applies(pipeline);
+    let held = match applies {
+        true => held_lines(&wt, &facts, &input.head)?,
+        false => Vec::new(),
+    };
+    let runs = match applies {
+        true => unread.is_some() || !tidy::unread(&facts, &past).is_empty(),
+        false => second || past.passes == 0,
+    };
     let started = runs
         .then(|| claude(Some((ledger, db)), &planned))
         .transpose()?;
+    let judged = input.head.clone();
+    let apply = |cuts: &[tidy::Item]| commit_cuts(&wt, &item, &judged, cuts);
     let on = tidy::Change {
         dir: &checkout.dir,
         facts: &facts,
         rules: &rules,
         unread: unread.as_deref(),
         kept: &kept,
+        held: &held,
+        apply: applies.then_some(&apply),
     };
     let store = Evidence::beside(db);
     let recorded = tidy::record(
@@ -702,7 +718,178 @@ fn run_tidy(
     );
     let recorded = recorded??;
     ledger.stop_used_up(actor, &recorded)??;
+    if let Some(commit) = tidy::made(&recorded.payload) {
+        keep_skip(ledger, work, &judged, commit, actor)?;
+    }
     Ok(Some(recorded))
+}
+
+fn keep_skip(
+    ledger: &Ledger,
+    work: i64,
+    judged: &str,
+    commit: &str,
+    actor: &Actor,
+) -> Result<(), CliError> {
+    let facts = ledger.project(work, Some(judged))?;
+    if facts.get("smoke.skipped") != &Fact::Bool(true) {
+        return Ok(());
+    }
+    let skips = verdict::smoke_skips(ledger, work)?.into_iter().rev();
+    let mut on = skips.filter(|(sha, _)| judged.starts_with(sha.as_str()));
+    let input = CheckInput {
+        work,
+        check: "smoke".into(),
+        head: commit.into(),
+        outcome: "skipped".into(),
+        reason: Some(SMALL_CHANGE.into()),
+        decision: None,
+        findings: None,
+        run: None,
+        small_change: on.next().map(|(_, small)| small),
+    };
+    ledger.check_record(actor, &input)??;
+    Ok(())
+}
+
+struct IndexLock(PathBuf);
+
+impl IndexLock {
+    fn take(at: PathBuf) -> Option<Self> {
+        std::fs::File::create_new(&at).ok()?;
+        Some(Self(at))
+    }
+}
+
+impl Drop for IndexLock {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+fn commit_cuts(
+    wt: &Path,
+    item: &WorkItem,
+    head: &str,
+    cuts: &[tidy::Item],
+) -> Option<(String, Vec<tidy::Item>)> {
+    let git = |args: &[&str]| {
+        let ran = harness_git(wt, args, Instant::now() + RUN_TIMEOUT).ok();
+        ran.filter(|(_, cut)| !cut).map(|(out, _)| out)
+    };
+    let branch = format!("refs/heads/{}", item.branch.as_deref()?);
+    let here = || {
+        let on = git(&["symbolic-ref", "HEAD"]).is_some_and(|b| b.trim() == branch);
+        on && git(&["rev-parse", "HEAD"]).is_some_and(|h| h.trim() == head)
+    };
+    let clean = git(&["status", "--porcelain", "--untracked-files=no"])?.is_empty();
+    let merge = git(&["rev-parse", "--verify", "--quiet", &format!("{head}^2")]).is_some();
+    // `commit-tree` signs nothing.
+    let signs = [
+        "config",
+        "--type=bool",
+        "--default=false",
+        "--get",
+        "commit.gpgsign",
+    ];
+    let signs = git(&signs)?.trim() != "false";
+    if !here() || !clean || merge || signs || item.status == "review" {
+        return None;
+    }
+    let mut by_path: BTreeMap<&str, Vec<&tidy::Item>> = BTreeMap::new();
+    for i in cuts {
+        by_path.entry(&i.path).or_default().push(i);
+    }
+    let holds = |sha: &str, path: &str, text: &str| {
+        text_at(wt, sha, path).is_some_and(|t| t.lines().eq(text.lines()))
+    };
+    let (mut files, mut made) = (Vec::new(), Vec::new());
+    for (path, cuts) in by_path {
+        let before = tidy::read(wt, path)?;
+        let (after, cut) = tidy::uncommented(path, &before, &cuts);
+        if !cut.is_empty() && holds(head, path, &before) {
+            files.push((path, before, after));
+            made.extend(cut);
+        }
+    }
+    if files.is_empty() {
+        return None;
+    }
+    let paths: Vec<_> = files.iter().map(|(path, ..)| *path).collect();
+    // The lane may edit the file meanwhile: only the text expected there is written over.
+    let swap = |path: &str, from: &str, to: &str| {
+        let at = wt.join(path);
+        if !std::fs::read(&at).is_ok_and(|now| now == from.as_bytes()) {
+            return None;
+        }
+        let wrote = std::fs::write(&at, to);
+        if wrote.is_err() {
+            let _ = std::fs::write(&at, from);
+        }
+        wrote.ok()
+    };
+    let own = PathBuf::from(git(&["rev-parse", "--absolute-git-dir"])?.trim());
+    let (cut, index) = (own.join("chaperone-cut"), own.join("chaperone-index"));
+    // Git's own lock: while it is held the lane can stage and commit nothing.
+    let lock = IndexLock::take(own.join("index.lock"))?;
+    let no_hook = ["-c", "core.hooksPath=/dev/null"];
+    let on_index = |args: &[&str]| {
+        let args = [&no_hook[..], args].concat();
+        let ran = git::git_on(&index, wt, &args, Instant::now() + RUN_TIMEOUT, 1024 * 1024).ok();
+        ran.and_then(|(out, cut)| String::from_utf8(out).ok().filter(|_| !cut))
+    };
+    let entry = |path: &str, after: &str| {
+        std::fs::write(&cut, after).ok()?;
+        let filter = format!("--path={path}");
+        let blob = git(&["hash-object", "-w", &filter, "--", cut.to_str()?])?;
+        let mode = git(&["--literal-pathspecs", "ls-tree", head, "--", path])?;
+        Some(format!(
+            "{},{},{path}",
+            mode.split(' ').next()?,
+            blob.trim()
+        ))
+    };
+    let commit = || {
+        std::fs::copy(own.join("index"), &index).ok()?;
+        for (path, _, after) in &files {
+            let entry = entry(path, after)?;
+            on_index(&["update-index", "--cacheinfo", &entry])?;
+        }
+        let tree = on_index(&["write-tree"])?;
+        let message = "cut comments that restate the code";
+        let commit = git(&["commit-tree", tree.trim(), "-p", head, "-m", message])?;
+        let commit = commit.trim();
+        let changed = git(&["diff", "--name-only", "--no-renames", "-z", head, commit])?;
+        let changed: Vec<_> = changed.split_terminator('\0').collect();
+        let mut each = files.iter();
+        let same = each.all(|(path, _, after)| {
+            holds(commit, path, after) && same_code(wt, head, commit, path)
+        });
+        if changed != paths || !same {
+            return None;
+        }
+        for (path, before, after) in &files {
+            here().then(|| swap(path, before, after))??;
+        }
+        // HEAD, not the branch: a switch to a new branch takes no lock.
+        let moves = ["update-ref", "-m", message, "HEAD", commit, head];
+        here().then(|| git(&[&no_hook[..], &moves].concat()))??;
+        let _ = std::fs::rename(&index, own.join("index"));
+        Some(commit.to_string())
+    };
+    let commit = commit();
+    let _ = std::fs::remove_file(&cut);
+    let _ = std::fs::remove_file(&index);
+    if commit.is_none() {
+        for (path, before, after) in &files {
+            // A commit the lane made meanwhile may hold the cut already.
+            if holds("HEAD", path, before) {
+                swap(path, after, before);
+            }
+        }
+    }
+    drop(lock);
+    Some((commit?, made))
 }
 
 /// The diff since `last`, the docs session's commit; the whole one after a rebase.
@@ -725,14 +912,15 @@ fn unread_by_docs(
     Ok(Some(diff).filter(|d| !d.is_empty()))
 }
 
+fn text_at(dir: &Path, sha: &str, path: &str) -> Option<String> {
+    let args = ["show", "--end-of-options", &format!("{sha}:{path}")];
+    let deadline = Instant::now() + RUN_TIMEOUT;
+    let (out, cut) = git::git(Path::new("git"), dir, &args, deadline, 4 * 1024 * 1024).ok()?;
+    String::from_utf8(out).ok().filter(|_| !cut)
+}
+
 fn same_code(dir: &Path, from: &str, head: &str, path: &str) -> bool {
-    let at = |sha: &str| {
-        let args = ["show", "--end-of-options", &format!("{sha}:{path}")];
-        let deadline = Instant::now() + RUN_TIMEOUT;
-        let (out, cut) = git::git(Path::new("git"), dir, &args, deadline, 4 * 1024 * 1024).ok()?;
-        String::from_utf8(out).ok().filter(|_| !cut)
-    };
-    let (before, after) = (at(from), at(head));
+    let (before, after) = (text_at(dir, from, path), text_at(dir, head, path));
     before.is_some_and(|b| after.is_some_and(|a| a == b || only_comments(path, &b, &a)))
 }
 
@@ -1845,6 +2033,43 @@ fn trailers(wt: &Path, base: &str, head: &str, key: &str) -> Result<Vec<String>,
     Ok(log.lines().map(|l| l.trim().into()).collect())
 }
 
+fn held_lines(wt: &Path, facts: &Facts, head: &str) -> Result<Vec<tidy::Held>, CliError> {
+    let range = format!("{}..{head}", git::base_rev(&facts.base));
+    let format = format!("--format=%x00%H%n%(trailers:key={KEPT},valueonly,unfold)");
+    let args = ["log", &format, "--end-of-options", &range, "--"];
+    let (log, cut) = harness_git(wt, &args, Instant::now() + RUN_TIMEOUT)?;
+    if cut {
+        return Err(refuse(format!(
+            "the log of {KEPT} trailers is over the output limit"
+        )));
+    }
+    let mut held = Vec::new();
+    for commit in log.split('\0') {
+        let mut lines = commit.lines();
+        let sha = lines.next().unwrap_or_default();
+        for kept in lines {
+            let mut files = facts.files.iter();
+            let named = files.find_map(|f| {
+                let (line, why) = kept
+                    .strip_prefix(&f.path)?
+                    .strip_prefix(':')?
+                    .split_once(' ')?;
+                Some((&f.path, line.parse::<usize>().ok()?, why.trim()))
+            });
+            let Some((path, line, why)) = named else {
+                continue;
+            };
+            held.push(tidy::Held {
+                path: path.clone(),
+                line,
+                text: text_at(wt, sha, path).unwrap_or_default(),
+                why: why.into(),
+            });
+        }
+    }
+    Ok(held)
+}
+
 /// The why of a trailer `<name> <why>`; a bare name gives none.
 fn reason<'a>(trailer: &'a str, name: &str) -> Option<&'a str> {
     let why = trailer.strip_prefix(name)?.trim_start_matches(':');
@@ -2365,6 +2590,7 @@ fn run_review(ledger: &Ledger, db: &Path, work: i64, actor: &Actor) -> Result<Ou
     let recheck = input.fields.contains_key(review::RECHECKED_FROM);
     facts.since = since(ledger, &checkout.dir, work, &facts, recheck)?;
     facts.cases = review::cases(ledger, &Evidence::beside(db), work, &input.head)?;
+    facts.cases += &tidy::doubts(ledger, work, &checkout.dir)?;
     facts.test_bar = bar;
     let claude = claude(Some((ledger, db)), &plan.lenses)?;
     plan.extra = extra_reviewers(ledger, &wt)?;
