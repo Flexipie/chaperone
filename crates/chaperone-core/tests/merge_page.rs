@@ -20,7 +20,6 @@ impl Lane {
         Lane::of(head, None, None)
     }
 
-    /// `o/r#7`, with its issue's text as the claim read it, queued first when it has a cause.
     fn of(head: &str, text: Option<Value>, cause: Option<Cause>) -> Lane {
         let (dir, _, ledger) = common::ledger();
         if cause.is_some() {
@@ -434,6 +433,8 @@ fn the_page_says_why_the_work_exists_and_who_said_so() {
     for nothing in [
         "",
         "Part 1 of 2 of o/r#1\n\n**Done when:** x\n\nlater",
+        "Part 1 of 2 of o/r#1\n\nDone-when: x",
+        "## Done-when\n\n- x",
         "done when: x",
     ] {
         let page = issue(nothing);

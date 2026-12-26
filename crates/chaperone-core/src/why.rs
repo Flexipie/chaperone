@@ -104,7 +104,9 @@ fn link(item: &WorkItem) -> Option<String> {
 fn first_words(body: &str) -> Option<String> {
     let done_when = |line: &&str| {
         let line = line.trim_start_matches(|c: char| !c.is_alphanumeric());
-        line.to_lowercase().starts_with("done when")
+        line.to_lowercase()
+            .replace('-', " ")
+            .starts_with("done when")
     };
     let heading =
         |line: &str| line.trim_start_matches('#').starts_with(' ') && line.starts_with('#');
