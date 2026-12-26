@@ -2045,8 +2045,8 @@ mod tests {
     }
 
     /// The first claim stamps the newest pipeline and the route the lane's
-    /// kind and flow pick, over any stamp the caller passed. A claim after
-    /// a cancel and reopen keeps it, no other kind may carry one, and a lane stamped
+    /// kind and flow pick, over any stamp the caller passed. A release and
+    /// re-claim keeps it, no other kind may carry one, and a lane stamped
     /// with a pipeline this binary cannot load refuses claim, renewal and
     /// takeover and writes nothing.
     #[test]
@@ -2072,15 +2072,15 @@ mod tests {
             };
             ledger.work_claim(who, 1, &input, Some(T0), false).unwrap()
         };
-        let let_go = |who: &Actor| {
-            let gone = ledger.work_cancel(who, 1, None, None, Some(T0), false);
-            gone.unwrap().unwrap();
-            let reopen = UpdateInput {
-                status: Some("queued".into()),
-                ..UpdateInput::default()
-            };
-            let back = ledger.work_update(who, 1, &reopen, None, Some(T0), false);
-            back.unwrap().unwrap();
+        // As a binary from before #635 wrote it.
+        let release = |who: &Actor| {
+            let mut p = Payload::default();
+            put(&mut p.changed, "agent", &who.agent, Value::Null);
+            put(&mut p.changed, "session", &who.session, Value::Null);
+            put(&mut p.changed, "status", "claimed", "queued");
+            let event = lane_event(EventKind::LaneReleased, 1, p);
+            let done = ledger.apply(who, None, T0, event).unwrap();
+            assert!(matches!(done, Applied::Committed(_)), "{done:?}");
         };
         let stamp = |id: i64| -> (String, String, String) {
             ledger
@@ -2115,7 +2115,7 @@ mod tests {
                 Some("investigation".into())
             )
         );
-        let_go(&a);
+        release(&a);
         claim(&a, false).unwrap();
         assert_eq!((stamp(1), stamped(1)), (want("investigation"), 1));
 
@@ -2177,9 +2177,9 @@ mod tests {
         });
         assert_eq!(claim(&a, false).map(|_| ()), unknown, "renew");
         assert_eq!(claim(&b, true).map(|_| ()), unknown, "takeover");
-        let_go(&a);
+        release(&a);
         assert_eq!(claim(&b, false).map(|_| ()), unknown, "claim");
-        assert_eq!(events(), before + 2);
+        assert_eq!(events(), before + 1);
     }
 
     /// A claim moves an unchecked lane's worktree and branch; once the

@@ -9,8 +9,8 @@ use std::time::Instant;
 use chaperone_core::child;
 use chaperone_core::git;
 use chaperone_core::ledger::{Actor, Evidence, Finding, Ledger};
-use chaperone_core::pipeline::{self, Cli, Runner};
-use chaperone_core::review::{self, Agents, Review};
+use chaperone_core::pipeline::{self, Cli};
+use chaperone_core::review::{self, Review};
 use chaperone_core::usage::SPLIT;
 use chaperone_core::verdict::Said;
 use chaperone_core::work::pr_ref_ok;
@@ -19,10 +19,9 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::checks::{
-    CHECKOUT_TIMEOUT, Checkout, DIFF_BYTES, FORGE_TIMEOUT, agents, assets, code, extra_lenses,
+    CHECKOUT_TIMEOUT, Checkout, DIFF_BYTES, FORGE_TIMEOUT, assets, claude, code, extra_lenses,
     harness_git, merge_base, real_base, refuse,
 };
-use crate::cli::Reviewer;
 use crate::eval::{facts, spent};
 use crate::output::{CliError, Outcome};
 use crate::work::resolve_repo;
@@ -109,7 +108,6 @@ pub fn run(
     ledger: &Ledger,
     db: &Path,
     pr: &str,
-    reviewer: Option<Reviewer>,
     as_json: bool,
     actor: &Actor,
 ) -> Result<Outcome, CliError> {
@@ -144,7 +142,6 @@ pub fn run(
 
     let pipeline = pipeline::current();
     let (required, _) = extra_lenses(pipeline, wt, head, &files)?;
-    let codex;
     let mut plan = review::plan(pipeline).map_err(refuse)?;
     let home = std::path::absolute(db).map_err(|e| CliError::Internal(e.to_string()))?;
     let checkouts = home.parent().unwrap_or(Path::new("/")).join("checkouts");
@@ -166,27 +163,11 @@ pub fn run(
     }
     let (test_bar, notes) = (facts.test_bar.as_deref(), facts.notes.as_deref());
     plan.require(pipeline, &required, test_bar, notes);
-    if let Some(Reviewer::Codex) = reviewer {
-        codex = Runner {
-            cli: Cli::Codex,
-            model: None,
-            effort: None,
-            tools: Vec::new(),
-            max_tokens: None,
-            timeout_secs: plan.lenses[0].runner.timeout_secs,
-            fallback: None,
-        };
-        for p in &mut plan.lenses {
-            (p.runner, p.fallback) = (&codex, None);
-        }
-    }
-
-    let started = agents(Some((ledger, db)), plan.sessions(facts.code_lines))?;
+    let claude = claude(Some((ledger, db)), &plan.lenses)?;
     let review = review::run(
         &plan.lenses,
-        plan.disputes.is_some(),
         !plan.recheck_findings,
-        &Agents::of(&started),
+        &claude,
         &checkout.dir,
         &facts,
         &Evidence::beside(db),
@@ -220,7 +201,7 @@ pub fn run(
 fn shown(pr: &str, title: &str, (base, head): (&str, &str), review: &Review, said: &Said) -> Value {
     let pipeline = pipeline::current();
     let sessions = review.lenses.iter().map(|l| {
-        json!({"lens": l.lens, "cli": l.cli, "model": l.model, "version": l.version,
+        json!({"lens": l.lens, "cli": Cli::Claude, "model": l.model, "version": l.version,
             "prompt_ref": l.prompt_ref, "answer_ref": l.answer_ref, "elapsed_ms": l.elapsed_ms,
             "tokens": spent([l])})
     });
@@ -245,8 +226,7 @@ fn shown(pr: &str, title: &str, (base, head): (&str, &str), review: &Review, sai
 fn text_of(out: &Value, review: &Review, said: &Said) -> Vec<String> {
     let str = |k: &str| out[k].as_str().unwrap_or_default();
     let by = review.lenses.iter().map(|l| {
-        let cli = json!(l.cli);
-        let model = l.model.as_deref().or(cli.as_str()).unwrap_or_default();
+        let model = l.model.as_deref().unwrap_or("claude");
         format!("{} on {model}", l.lens)
     });
     let mut lines = vec![

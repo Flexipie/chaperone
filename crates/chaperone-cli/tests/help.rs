@@ -172,10 +172,6 @@ fn help_matches_snapshots() {
             include_str!("snapshots/finding-waive.txt"),
         ),
         (
-            &["finding", "accept"],
-            include_str!("snapshots/finding-accept.txt"),
-        ),
-        (
             &["finding", "answer"],
             include_str!("snapshots/finding-answer.txt"),
         ),

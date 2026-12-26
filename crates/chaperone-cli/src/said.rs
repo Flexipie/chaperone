@@ -8,7 +8,6 @@ use std::sync::OnceLock;
 
 use chaperone_core::checks::{ATTEMPTS_WAIVER, RECHECK_WAIVER, ROUNDS_WAIVER, SIZE_WAIVER};
 use chaperone_core::ledger::{Actor, EventKind, Ledger, LedgerError, Refusal};
-use chaperone_core::plan;
 use chaperone_core::risk::orchestrates;
 use chaperone_core::said::Said;
 use clap::parser::ValueSource;
@@ -39,7 +38,6 @@ pub const OWNERS: &[&str] = &[
     "approve",
     "check overturn",
     "check waive",
-    "finding accept",
     "finding answer",
     "finding dispute",
     "finding overturn",
@@ -209,12 +207,9 @@ fn open_to_agents(cmd: &Cmd) -> bool {
         Cmd::Finding(FindingCmd::Waive(w)) => {
             w.by.as_deref() != Some("owner") || !in_agent_session()
         }
-        Cmd::Finding(
-            FindingCmd::Accept(_)
-            | FindingCmd::Answer(_)
-            | FindingCmd::Dispute(_)
-            | FindingCmd::Overturn(_),
-        ) => true,
+        Cmd::Finding(FindingCmd::Answer(_) | FindingCmd::Dispute(_) | FindingCmd::Overturn(_)) => {
+            true
+        }
         Cmd::Queue { cmd, .. } => match cmd {
             QueueCmd::Add {
                 direct, approve, ..
@@ -469,7 +464,6 @@ fn act(ledger: &Ledger, cmd: &Cmd, typed: &str) -> Result<Act, CliError> {
                 None => created(ledger, *work)?,
             };
             let check = match kind {
-                WaiveKind::Plan => plan::EVENT_CHECK,
                 WaiveKind::Size => SIZE_WAIVER.0,
                 WaiveKind::Rounds => ROUNDS_WAIVER.0,
                 WaiveKind::Review => ATTEMPTS_WAIVER.0,
@@ -485,7 +479,6 @@ fn act(ledger: &Ledger, cmd: &Cmd, typed: &str) -> Result<Act, CliError> {
         }
         Cmd::Check(CheckCmd::Overturn { kind, work, .. }) => {
             let check = match kind {
-                OverturnKind::Plan => plan::EVENT_CHECK,
                 OverturnKind::Size => SIZE_WAIVER.0,
             };
             let waived = (
@@ -501,7 +494,6 @@ fn act(ledger: &Ledger, cmd: &Cmd, typed: &str) -> Result<Act, CliError> {
         Cmd::Finding(cmd) => {
             let (to, f) = match cmd {
                 FindingCmd::Dispute(f) => ("dispute", f),
-                FindingCmd::Accept(f) => ("accept", f),
                 FindingCmd::Answer(f) => ("answer", f),
                 FindingCmd::Overturn(f) => ("overturn", f),
                 FindingCmd::Waive(w) => ("waive", &w.finding),

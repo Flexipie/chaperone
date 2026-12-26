@@ -7,7 +7,6 @@ mod common;
 use chaperone_core::checks::{FindingMove, Recorded, SIZE_WAIVER};
 use chaperone_core::ledger::{Actor, EventKind, Ledger, Mutation, Payload, Refusal};
 use chaperone_core::pipeline::Fact;
-use chaperone_core::review;
 use chaperone_core::said::Said;
 use chaperone_core::work::{ClaimInput, CreateInput};
 use common::{actor, count, read_only};
@@ -26,16 +25,14 @@ const ALLOWED: &[(&str, &str)] = &[
     ("disputed", "waived"),
     ("open", "disputed"),
     ("verified", "disputed"),
-    ("open", "accepted"),
-    ("accepted", "waived"),
     ("refuted", "verified"),
     ("waived", "verified"),
 ];
-const STATUSES: [&str; 8] = [
-    "open", "fixed", "answered", "verified", "refuted", "disputed", "waived", "accepted",
+const STATUSES: [&str; 7] = [
+    "open", "fixed", "answered", "verified", "refuted", "disputed", "waived",
 ];
 
-/// v21 lane 1 claimed by session s1, with one review raising `keys`
+/// Lane 1 claimed by session s1, with one review raising `keys`
 /// (`severity:key`). Returns the lane and the review's event id.
 fn review(ledger: &Ledger, keys: &[&str]) -> (i64, i64) {
     let input = CreateInput {
@@ -47,11 +44,7 @@ fn review(ledger: &Ledger, keys: &[&str]) -> (i64, i64) {
     };
     let lane = ledger.work_create(&actor("1"), &input, None, false);
     let lane = lane.unwrap().unwrap().id;
-    let v21 = ClaimInput {
-        pipeline: Some("v21".into()),
-        ..ClaimInput::default()
-    };
-    let claim = ledger.work_claim(&actor("1"), lane, &v21, None, false);
+    let claim = ledger.work_claim(&actor("1"), lane, &ClaimInput::default(), None, false);
     claim.unwrap().unwrap();
     let findings: Vec<_> = keys.iter().map(|k| k.split_once(':').unwrap()).collect();
     let findings = findings.iter().map(|(severity, key)| {
@@ -134,21 +127,10 @@ fn waive(
 }
 
 /// Walks `key` from open along `path`, each move by the session it allows:
-/// the lane's (s1) disputes and accepts, one that never held it (s2) does
-/// the rest.
+/// the lane's (s1) disputes, one that never held it (s2) does the rest.
 fn walk(l: &Ledger, check: i64, key: &str, path: &[&str]) {
-    for (i, to) in path.iter().enumerate().filter(|s| *s.1 != "open") {
-        // Work that moved after the plan is waived as scope, by a fresh session.
-        if i > 0 && path[i - 1] == "accepted" {
-            let moved = waive(l, check, ("3", key), ("scope", "#243"));
-            assert!(moved.is_ok(), "{key} to {to}: {moved:?}");
-            continue;
-        }
-        let who = if ["disputed", "accepted"].contains(to) {
-            "1"
-        } else {
-            "2"
-        };
+    for to in path.iter().filter(|to| **to != "open") {
+        let who = if *to == "disputed" { "1" } else { "2" };
         let moved = mv(l, check, (who, key, to), "r", "abc1234");
         assert!(moved.is_ok(), "{key} to {to}: {moved:?}");
     }
@@ -157,8 +139,7 @@ fn walk(l: &Ledger, check: i64, key: &str, path: &[&str]) {
 #[test]
 fn moves_follow_the_table() {
     let (_dir, path, ledger) = common::ledger();
-    // Questions, so every move is open to them; b0 is a blocker. The table
-    // walks a plan check's, so `accepted` is a move they can make.
+    // Questions, so every move is open to them; b0 is a blocker.
     let (_, check) = review(&ledger, &["question:f30", "question:f31", "blocker:b0"]);
     let found: Vec<_> = (0..30)
         .map(|i| json!({"finding_key": format!("f{i}"), "severity": "question", "title": "t", "body": "b"}))
@@ -204,9 +185,7 @@ fn moves_follow_the_table() {
         1 f31 verified - - session s1 has held lane 1; a finding goes verified
         1 f31 waived r - session s1 has held lane 1; a finding goes waived
         1 f30 refuted - - session s1 has held lane 1; a finding goes refuted
-        2 f31 disputed r - only the lane disputes or accepts a finding
-        1 f31 accepted - - a finding goes accepted only with a reason
-        1 f31 accepted r - only a plan check's finding is accepted
+        2 f31 disputed r - only the lane disputes a finding
         1 f31 disputed - - a finding goes disputed only with a reason
         2 f31 waived _ - reason is one non-blank line of at most 500 characters
         2 f31 waived N - reason is one non-blank line
@@ -289,27 +268,19 @@ fn blocking_read_and_round() {
     common::assert_consistent(&path);
 }
 
-/// A move carrying the harness's producer (`check run review`'s verifier)
-/// is made by the binary, so the lane's own session may write it; it
-/// makes the verifier's moves only, on a harness review's findings only.
-/// The same move without it, or on another check's finding, is refused,
-/// as is one out of `refuted` (an overturn is the owner's) and a ruling on
-/// an owner-held dispute: titled `owner:`, disputed twice, or verified by
-/// the owner.
+/// A move carrying the harness's producer (`check run review`'s recheck) is
+/// made by the binary, so the lane's own session may write it; it makes the
+/// recheck's one move, `fixed`, on a harness review's findings only. The
+/// same move without it, any other move or one on another check's finding is
+/// refused.
 #[test]
 fn the_harness_rules_from_the_lanes_session() {
     let (_dir, path, ledger) = common::ledger();
     let (_, local) = review(&ledger, &["blocker:a"]);
     let at = "2099-01-01T00:00:00.000Z";
     let harness = json!({"kind": "harness", "bin": "chaperone", "version": "0"});
-    let found = ["b", "c", "d", "e", "g", "h"].map(|k| {
-        let title = if k == "e" {
-            "owner: drops a table"
-        } else {
-            "t"
-        };
-        json!({"finding_key": k, "severity": "blocker", "title": title, "body": "b"})
-    });
+    let found = ["b", "c", "d"]
+        .map(|k| json!({"finding_key": k, "severity": "blocker", "title": "t", "body": "b"}));
     let payload = json!({"check": "review", "outcome": "ran", "head_sha": "abc1234",
         "producer": harness, "findings": found});
     let event = |kind, payload: serde_json::Value| Mutation::Event {
@@ -325,10 +296,9 @@ fn the_harness_rules_from_the_lanes_session() {
         event(EventKind::CheckFinished, payload),
     );
     let check = common::committed(applied.unwrap()).id;
-    walk(&ledger, check, "d", &["disputed"]);
     let rule = |check: i64, key: &str, to: &str| {
         let payload = json!({"check_event_id": check, "finding_key": key, "status": to,
-            "reason": "r", "producer": harness});
+            "reason": "r", "head_sha": "abc1234", "producer": harness});
         ledger.apply(
             &actor("1"),
             None,
@@ -336,83 +306,48 @@ fn the_harness_rules_from_the_lanes_session() {
             event(EventKind::FindingUpdated, payload),
         )
     };
-    assert!(mv(&ledger, check, ("1", "b", "verified"), "", "").is_err());
-    common::committed(rule(check, "b", "verified").unwrap());
-    common::committed(rule(check, "d", "refuted").unwrap());
-    let refused = format!("{:?}", rule(check, "d", "verified").unwrap());
-    assert!(refused.contains("session s1 has held lane 1"), "{refused}");
-    walk(&ledger, check, "e", &["disputed"]);
-    walk(&ledger, check, "g", &["verified", "disputed"]);
-    walk(&ledger, check, "h", &["disputed"]);
-    common::committed(rule(check, "h", "verified").unwrap());
-    walk(&ledger, check, "h", &["disputed"]);
-    for key in ["e", "g", "h"] {
-        let refused = format!("{:?}", rule(check, key, "refuted").unwrap());
-        assert!(refused.contains("is the owner's"), "{key}: {refused}");
-    }
-    for (check, key, to) in [(check, "c", "waived"), (local, "a", "verified")] {
+    assert!(mv(&ledger, check, ("1", "b", "fixed"), "", "abc1234").is_err());
+    common::committed(rule(check, "b", "fixed").unwrap());
+    walk(&ledger, check, "d", &["verified"]);
+    common::committed(rule(check, "d", "fixed").unwrap());
+    for (check, key, to) in [
+        (check, "c", "verified"),
+        (check, "c", "refuted"),
+        (local, "a", "fixed"),
+    ] {
         let refused = format!("{:?}", rule(check, key, to).unwrap());
         let said = format!("session s1 has held lane 1; a finding goes {to}");
         assert!(refused.contains(&said), "{refused}");
     }
     let blocking = ledger.blocking_findings(1).unwrap();
-    let got: Vec<_> = blocking
-        .iter()
-        .map(|f| (&*f.finding_key, &*f.status))
-        .collect();
-    let want = [
-        ("a", "open"),
-        ("b", "verified"),
-        ("c", "open"),
-        ("e", "disputed"),
-        ("g", "disputed"),
-        ("h", "disputed"),
-    ];
-    assert_eq!(got, want);
+    let got: Vec<_> = blocking.iter().map(|f| &*f.finding_key).collect();
+    assert_eq!(got, ["a", "c"]);
     common::assert_consistent(&path);
 }
 
-/// A plan check's findings are the lane's to answer: it accepts one with a
-/// reason; none blocks; the newest plan check, whatever its outcome,
-/// decides which need answers.
+/// An old lane's plan check findings never block.
 #[test]
-fn the_newest_plan_checks_findings_are_answered_and_never_block() {
-    let (_dir, path, ledger) = common::ledger();
+fn a_plan_checks_findings_never_block() {
+    let (_dir, _path, ledger) = common::ledger();
     review(&ledger, &[]);
-    let plan = |p| plan_check(&ledger, p);
-    let found = ["p1", "p2"]
-        .map(|k| json!({"finding_key": k, "severity": "blocker", "title": "t", "body": "b"}));
-    let check = plan(json!({"outcome": "ran", "findings": found}));
+    let found = [json!({"finding_key": "p1", "severity": "blocker", "title": "t", "body": "b"})];
+    plan_check(&ledger, json!({"outcome": "ran", "findings": found}));
+    assert_eq!(ledger.lane_findings(1).unwrap().len(), 1);
     assert!(ledger.blocking_findings(1).unwrap().is_empty());
-    mv(&ledger, check, ("1", "p1", "accepted"), "r", "").unwrap();
-    let answers = || {
-        let found = ledger.plan_findings(1).unwrap().into_iter();
-        found
-            .map(|f| format!("{} {} {:?}", f.finding_key, f.status, f.reason))
-            .collect::<Vec<_>>()
-    };
-    assert_eq!(answers(), ["p1 accepted Some(\"r\")", "p2 open None"]);
-    plan(json!({"outcome": "skipped", "reason": "no_answer"}));
-    assert!(answers().is_empty());
-    common::assert_consistent(&path);
 }
 
 /// A waiver says its kind. fixed and disproved name a ref; scope, deferred
 /// and accepted are countersigned by who writes them: a session with
-/// no event on the lane but its own such waivers. Only scope releases an
-/// accepted plan finding. Each refusal writes nothing.
+/// no event on the lane but its own such waivers. Each refusal writes nothing.
 #[test]
 fn a_waiver_has_a_kind_a_ref_or_a_fresh_countersign() {
     let (_dir, path, ledger) = common::ledger();
     let (_, check) = review(&ledger, &["blocker:a", "blocker:b", "blocker:c"]);
-    let found = [json!({"finding_key": "p", "severity": "blocker", "title": "t", "body": "b"})];
-    let plan = plan_check(&ledger, json!({"outcome": "ran", "findings": found}));
-    walk(&ledger, plan, "p", &["accepted"]);
     // Session 2 has written on the lane: it ruled c verified.
     walk(&ledger, check, "c", &["verified"]);
     let db = read_only(&path);
     let events = || count(&db, "SELECT count(*) FROM events");
-    let (a, p) = ((check, "5", "a"), (plan, "5", "p"));
+    let a = (check, "5", "a");
     let cases = [
         (a, ("", ""), "only with a waiver kind"),
         (a, ("waved", "x"), "only with a waiver kind"),
@@ -425,10 +360,8 @@ fn a_waiver_has_a_kind_a_ref_or_a_fresh_countersign() {
             ("deferred", "#9"),
             "needs an agent and a session",
         ),
-        (p, ("deferred", "#243"), "waived only as scope"),
         (a, ("disproved", " "), "ref is one non-blank line"),
         (a, ("disproved", "a\nb"), "ref is one non-blank line"),
-        (p, ("scope", ""), "waived only as scope, with the issue"),
     ];
     for ((check, who, key), kind, said) in cases {
         let before = events();
@@ -459,136 +392,12 @@ fn a_waiver_has_a_kind_a_ref_or_a_fresh_countersign() {
     );
     assert!(waive(&ledger, check, ("2", "b"), ("accepted", "")).is_err());
     waive(&ledger, check, ("5", "b"), ("accepted", "")).unwrap();
-    // The lenses' plan text, and so a review's plan_answers, is as before
-    // until a plan finding is waived with a kind.
-    let shown = || review::plan_findings(&ledger, 1).unwrap();
-    assert!(shown().contains("`waived` by the owner") && !shown().contains("waiver"));
-    let moved = waive(&ledger, plan, ("5", "p"), ("scope", "#243")).unwrap();
-    assert_eq!(moved.payload.rest["waiver"]["kind"], "scope");
-    assert!(shown().contains(r#""waiver":"scope""#), "{}", shown());
     common::assert_consistent(&path);
-}
-
-/// The lane defers an open or verified harness review finding it cannot
-/// fix in the lane, with a ref (#340): it stops blocking. Never one titled
-/// `owner:`, a disputed one before its ruling, another check's, or one the
-/// owner overturned, and nothing is written for a refusal.
-#[test]
-fn the_lane_defers_a_review_finding_it_cannot_fix() {
-    let (_dir, path, ledger) = common::ledger();
-    let (_, local) = review(&ledger, &["blocker:l"]);
-    let harness = json!({"kind": "harness", "bin": "chaperone", "version": "0"});
-    let found = ["a", "v", "o", "d", "x"].map(|k| {
-        let title = if k == "o" {
-            "owner: drops a table"
-        } else {
-            "t"
-        };
-        json!({"finding_key": k, "severity": "blocker", "title": title, "body": "b"})
-    });
-    let payload = json!({"check": "review", "outcome": "ran", "head_sha": "abc1234",
-        "producer": harness, "complete": true, "findings": found});
-    let m = Mutation::Event {
-        kind: EventKind::CheckFinished,
-        lane_id: Some(1),
-        spec_id: None,
-        payload: serde_json::from_value(payload).unwrap(),
-    };
-    let at = "2026-11-28T00:00:00.000Z";
-    let check = common::committed(ledger.apply(&actor("9"), None, at, m).unwrap()).id;
-    let ruling = json!({"check_event_id": check, "finding_key": "v", "status": "verified",
-        "reason": "r", "producer": harness});
-    let m = Mutation::Event {
-        kind: EventKind::FindingUpdated,
-        lane_id: Some(1),
-        spec_id: None,
-        payload: serde_json::from_value(ruling).unwrap(),
-    };
-    ledger.apply(&actor("1"), None, at, m).unwrap();
-    walk(&ledger, check, "d", &["disputed"]);
-    let db = read_only(&path);
-    let events = || count(&db, "SELECT count(*) FROM events");
-    let not_one = "the lane defers an open or verified review finding that is not the owner's";
-    for ((check, key), kind, said) in [
-        (
-            (check, "a"),
-            ("deferred", ""),
-            "a lane's deferral needs a ref",
-        ),
-        ((check, "a"), ("disproved", "t.rs:1"), "has held lane 1"),
-        ((check, "o"), ("deferred", "#9"), not_one),
-        ((check, "d"), ("deferred", "#9"), not_one),
-        ((local, "l"), ("deferred", "#9"), not_one),
-    ] {
-        let before = events();
-        let got = format!("{:?}", waive(&ledger, check, ("1", key), kind).unwrap_err());
-        assert!(got.contains(said), "{key} {kind:?}: {got}");
-        assert_eq!(events(), before);
-    }
-    for key in ["a", "v", "x"] {
-        let moved = waive(
-            &ledger,
-            check,
-            ("1", key),
-            ("deferred", "CONTRIBUTING.md rule"),
-        );
-        assert_eq!(moved.unwrap().payload.rest["waiver"]["kind"], "deferred");
-    }
-    let blocking = || {
-        let found = ledger.blocking_findings(1).unwrap();
-        found.into_iter().map(|f| f.finding_key).collect::<Vec<_>>()
-    };
-    assert_eq!(blocking(), ["l", "o", "d"]);
-    // The owner overturns x: it blocks again, and is the owner's from then on.
-    mv(&ledger, check, ("2", "x", "verified"), "r", "").unwrap();
-    assert_eq!(blocking(), ["l", "o", "d", "x"]);
-    let again = waive(&ledger, check, ("1", "x"), ("deferred", "#9")).unwrap_err();
-    assert!(format!("{again:?}").contains(not_one), "{again:?}");
-    common::assert_consistent(&path);
-}
-
-/// On a pipeline that rechecks the fix (lean1), the lane defers a review
-/// finding only once a recheck of its review has run, and nothing is
-/// written for the refusal.
-#[test]
-fn a_lean1_lane_defers_only_what_the_recheck_left_open() {
-    let (_dir, path, ledger) = common::ledger();
-    review(&ledger, &[]);
-    common::restamp(&path, 1, "lean1", None);
-    let harness = json!({"kind": "harness", "bin": "chaperone", "version": "0"});
-    let record = |fields: serde_json::Value| {
-        let mut payload = json!({"check": "review", "outcome": "ran", "head_sha": "abc1234",
-            "producer": harness, "complete": true});
-        payload
-            .as_object_mut()
-            .unwrap()
-            .extend(fields.as_object().unwrap().clone());
-        let m = Mutation::Event {
-            kind: EventKind::CheckFinished,
-            lane_id: Some(1),
-            spec_id: None,
-            payload: serde_json::from_value(payload).unwrap(),
-        };
-        let at = "2026-11-28T00:00:00.000Z";
-        common::committed(ledger.apply(&actor("9"), None, at, m).unwrap()).id
-    };
-    let found = json!([{"finding_key": "a", "severity": "blocker", "title": "t", "body": "b"}]);
-    let check = record(json!({"findings": found}));
-    let db = read_only(&path);
-    let before = count(&db, "SELECT count(*) FROM events");
-    let got = waive(&ledger, check, ("1", "a"), ("deferred", "#9")).unwrap_err();
-    assert!(
-        format!("{got:?}").contains("has not been rechecked"),
-        "{got:?}"
-    );
-    assert_eq!(count(&db, "SELECT count(*) FROM events"), before);
-    record(json!({"rechecked_from": check}));
-    waive(&ledger, check, ("1", "a"), ("deferred", "#9")).unwrap();
 }
 
 /// The lane labels an open harness review finding that does not block
 /// with its outcome (#326): the status stays, so it still lists as open,
-/// and nothing is written for a refusal: a blocking, settled, disputed or
+/// and nothing is written for a refusal: a blocking, settled, verified or
 /// other check's finding, an unknown outcome, `fixed` without its commit
 /// or a commit on another outcome (#418), no reason, or a session that
 /// never held the lane.
@@ -610,7 +419,7 @@ fn the_lane_labels_a_finding_it_leaves_open() {
     let at = "2026-11-28T00:00:00.000Z";
     let check = common::committed(ledger.apply(&actor("9"), None, at, m).unwrap()).id;
     walk(&ledger, check, "s", &["waived"]);
-    walk(&ledger, check, "d", &["disputed"]);
+    walk(&ledger, check, "d", &["verified"]);
     let label = |who: &str, (check, key): (i64, &str), outcome: &str, reason: &str| {
         let (outcome, sha) = outcome.split_once('@').unwrap_or((outcome, ""));
         let input = FindingMove {
@@ -703,19 +512,14 @@ fn the_lane_labels_a_finding_it_leaves_open() {
 
 /// #631: the owner's words pass the countersign other sessions need.
 #[test]
-fn the_owners_words_accept_and_countersign() {
+fn the_owners_words_dispute_and_countersign() {
     let (_dir, _path, ledger) = common::ledger();
     let (lane, check) = review(&ledger, &["blocker:a", "blocker:b"]);
-    let plan = plan_check(
-        &ledger,
-        json!({"outcome": "ran", "findings": [
-            {"finding_key": "p", "severity": "blocker", "title": "t", "body": "b"}]}),
-    );
     let owner = Actor {
         agent: Some("owner".into()),
         session: Some("cli".into()),
     };
-    let to = |check: i64, key: &str, status: &str| {
+    let to = |key: &str, status: &str| {
         let waived = status == "waived";
         let input = FindingMove {
             check_event_id: check,
@@ -730,8 +534,8 @@ fn the_owners_words_accept_and_countersign() {
     let note = ledger.limit_waive(&owner, lane, "abc1234", SIZE_WAIVER, Some(900), "r");
     note.unwrap().unwrap();
     let refused = |m: Result<Recorded, Refusal>| m.unwrap_err().to_string();
-    assert!(refused(to(plan, "p", "accepted")).contains("only the lane"));
-    assert!(refused(to(check, "a", "waived")).contains("countersigned"));
+    assert!(refused(to("b", "disputed")).contains("only the lane"));
+    assert!(refused(to("a", "waived")).contains("countersigned"));
     ledger.approve_with(Said {
         words: "yes".into(),
         act: "both".into(),
@@ -741,6 +545,6 @@ fn the_owners_words_accept_and_countersign() {
         session: None,
         chat: "c".into(),
     });
-    to(plan, "p", "accepted").unwrap();
-    to(check, "a", "waived").unwrap();
+    to("b", "disputed").unwrap();
+    to("a", "waived").unwrap();
 }

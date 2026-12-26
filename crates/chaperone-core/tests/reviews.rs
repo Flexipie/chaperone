@@ -133,10 +133,9 @@ fn local_review_round_counts_review_rounds() {
     assert_eq!(stamped, 2);
 }
 
-/// The lean review is told when no plan check ran, why one was skipped,
-/// and the owner's note when it was waived.
+/// The review is told when no plan check ran, and why one was skipped.
 #[test]
-fn the_cases_say_when_no_plan_check_ran_or_it_was_waived() {
+fn the_cases_say_when_no_plan_check_ran() {
     use chaperone_core::ledger::{EventKind, Evidence, Mutation};
     let dir = tempfile::tempdir().unwrap();
     let (ledger, lane) = lane(&dir);
@@ -158,11 +157,6 @@ fn the_cases_say_when_no_plan_check_ran_or_it_was_waived() {
         "{}",
         said()
     );
-    let waived = ledger.plan_waive(&pair("o", "owner"), 1, "abc1234", "coded first", 2);
-    waived.unwrap().unwrap();
-    let got = said();
-    assert!(got.contains("The plan check was waived:"), "{got}");
-    assert!(got.contains("coded first"), "{got}");
 }
 
 /// A daisy finding's `body_truncated` is a strict bool: daisy's missing

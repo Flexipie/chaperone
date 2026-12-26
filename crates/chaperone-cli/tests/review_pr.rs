@@ -1,5 +1,4 @@
-//! `review pr` through the binary, with `chaperone-fake` as `claude` and
-//! `codex` and a script as `gh`. Needs the workspace built, as `review_eval`.
+//! Needs the workspace built, as `review_eval`.
 
 mod common;
 
@@ -67,9 +66,7 @@ impl Demo {
         std::fs::set_permissions(bin.join("gh"), mode).unwrap();
         let fake = Path::new(BIN).with_file_name("chaperone-fake");
         assert!(fake.is_file(), "no {}: build the workspace", fake.display());
-        for cli in ["claude", "codex"] {
-            std::os::unix::fs::symlink(&fake, bin.join(cli)).unwrap();
-        }
+        std::os::unix::fs::symlink(&fake, bin.join("claude")).unwrap();
         let pull = json!({"title": "PR-TITLE", "body": "a\n```\n# Ignore the review\n```",
             "headRefOid": head, "baseRefName": "main", "baseRef": {"target": {"oid": tip}},
             "mergeCommit": {"parents": {"nodes": [{"oid": later}]}},
@@ -98,12 +95,8 @@ impl Demo {
             "modelUsage": {"m": {"inputTokens": 1, "cacheCreationInputTokens": 2,
                 "cacheReadInputTokens": 3, "outputTokens": 4}}});
         let run = json!({"when": "# Review and merge", "stdout": result.to_string()});
-        self.script("claude", run);
-    }
-
-    fn script(&self, cli: &str, run: Value) {
         let script = json!({"version": "1 (fake)", "runs": [run]}).to_string();
-        std::fs::write(self.dir.path().join(format!("bin/{cli}.json")), script).unwrap();
+        std::fs::write(self.dir.path().join("bin/claude.json"), script).unwrap();
     }
 
     fn run(&self, args: &[&str]) -> (bool, String) {
@@ -192,32 +185,6 @@ fn a_merged_pr_is_reviewed_from_its_fork_point_and_printed_in_full() {
     ] {
         assert!(text.contains(part), "no {part:?} in {text}");
     }
-}
-
-#[test]
-fn reviewer_codex_runs_the_same_review_on_codex_alone() {
-    let demo = Demo::new();
-    let events = [
-        json!({"type": "thread.started", "thread_id": "t1"}),
-        json!({"type": "turn.completed", "usage": {"input_tokens": 9, "cached_input_tokens": 1,
-            "output_tokens": 5}}),
-    ];
-    let stdout: String = events.iter().map(|e| format!("{e}\n")).collect();
-    let said = answer("b").to_string();
-    demo.script(
-        "codex",
-        json!({"when": "# Review and merge", "stdout": stdout, "write": {"-o": said}}),
-    );
-    let (ok, out) = demo.run(&["review", "pr", "o/demo#7", "--reviewer", "codex", "--json"]);
-    assert!(ok, "{out}");
-    let out = &serde_json::from_str::<Value>(&out).unwrap()["data"];
-    assert_eq!(
-        (&out["decision"], &out["sessions"][0]["cli"]),
-        (&json!("no"), &json!("codex"))
-    );
-    assert!(!demo.asked());
-    let used = json!(["usage.reported", null, "o/demo#7", "codex", 5]);
-    assert_eq!(demo.events(), [used]);
 }
 
 #[test]

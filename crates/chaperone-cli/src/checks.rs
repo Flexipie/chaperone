@@ -1,7 +1,7 @@
 //! `reviews record` runs
 //! `daisy-cli reviews get`, before the
 //! write opens its transaction. `check run` reads git in the lane's
-//! worktree, and runs tests and the review's and the verdict's sessions in
+//! worktree, and runs tests and the review's sessions in
 //! a checkout of its commit, before its write, under the lane's run lock.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -24,11 +24,12 @@ use chaperone_core::child;
 use chaperone_core::comments::only_comments;
 use chaperone_core::extra::{self, Reviewer};
 use chaperone_core::git::{self, ChangedFile};
+use chaperone_core::github;
 use chaperone_core::ledger::{self, Actor, Evidence, Kept, Ledger, LedgerError, Refusal};
 use chaperone_core::merge;
-use chaperone_core::pipeline::{self, Check, Cli, Fact, Pipeline};
+use chaperone_core::pipeline::{self, Check, Fact, Pipeline};
 use chaperone_core::plan;
-use chaperone_core::review::{self, Agents, Facts, Planned, Since};
+use chaperone_core::review::{self, Facts, Planned, Since};
 use chaperone_core::risk::orchestrates;
 use chaperone_core::room::Login;
 use chaperone_core::runner::{Agent, session_var};
@@ -176,12 +177,11 @@ pub fn check(ledger: &Ledger, db: &Path, cmd: CheckCmd) -> Result<Outcome, CliEr
             by,
             actor,
         } => {
-            let limit = match (kind, lines, rounds) {
-                (WaiveKind::Size, n, None) => Some((SIZE_WAIVER, n)),
-                (WaiveKind::Rounds, None, Some(n)) => Some((ROUNDS_WAIVER, Some(n))),
-                (WaiveKind::Review, None, None) => Some((ATTEMPTS_WAIVER, None)),
-                (WaiveKind::Recheck, None, None) => Some((RECHECK_WAIVER, None)),
-                (WaiveKind::Plan, None, None) => None,
+            let (waiver, limit) = match (kind, lines, rounds) {
+                (WaiveKind::Size, n, None) => (SIZE_WAIVER, n),
+                (WaiveKind::Rounds, None, Some(n)) => (ROUNDS_WAIVER, Some(n)),
+                (WaiveKind::Review, None, None) => (ATTEMPTS_WAIVER, None),
+                (WaiveKind::Recheck, None, None) => (RECHECK_WAIVER, None),
                 (WaiveKind::Rounds, _, None) => {
                     return Err(refuse("check waive rounds needs --rounds".into()));
                 }
@@ -189,14 +189,6 @@ pub fn check(ledger: &Ledger, db: &Path, cmd: CheckCmd) -> Result<Outcome, CliEr
                 (_, _, Some(_)) => return Err(refuse("--rounds goes with rounds only".into())),
             };
             let item = ledger.work_get(work, &ledger.now()?)??;
-            let mut attempts = 0;
-            if limit.is_none() {
-                (_, attempts) = plan::plan(lane_pipeline(&item)?).map_err(|e| {
-                    refuse(format!(
-                        "{e}; a lane on it records a skipped plan check with `check record`"
-                    ))
-                })?;
-            }
             let head = lane_head(&item)?;
             let (actor, by) = (actor.resolve(), by.resolve());
             let refused = match kind {
@@ -210,31 +202,22 @@ pub fn check(ledger: &Ledger, db: &Path, cmd: CheckCmd) -> Result<Outcome, CliEr
             if let Some(why) = refused {
                 return Err(refuse(why));
             }
-            match limit {
-                Some((waiver, n)) => {
-                    one(ledger.limit_waive(&actor, work, &head, waiver, n, &reason)??)
-                }
-                None => one(ledger.plan_waive(&actor, work, &head, &reason, attempts)??),
-            }
+            one(ledger.limit_waive(&actor, work, &head, waiver, limit, &reason)??)
         }
         CheckCmd::Overturn {
-            kind,
+            kind: OverturnKind::Size,
             work,
             reason,
             by,
             actor,
         } => {
-            let check = match kind {
-                OverturnKind::Plan => plan::EVENT_CHECK,
-                OverturnKind::Size => SIZE_WAIVER.0,
-            };
             let head = lane_head(&ledger.work_get(work, &ledger.now()?)??)?;
             let (actor, by) = (actor.resolve(), by.resolve());
             let what = "overturns its waivers";
             if let Some(why) = ledger.risk_refusal(&actor, by, work, &head, what)? {
                 return Err(refuse(why));
             }
-            one(ledger.check_overturn(&actor, work, &head, check, &reason)??)
+            one(ledger.size_overturn(&actor, work, &head, &reason)??)
         }
         CheckCmd::List { work } => items(ledger.lane_checks(work)?),
         CheckCmd::Prune => one(sweep(ledger, db)?),
@@ -376,7 +359,6 @@ pub fn verify(
         Ok(spends && facts.get("review.spent") == &Fact::Bool(true))
     };
     let send_backs = pipeline.limits.get(cases::SEND_BACKS).copied();
-    let lean = review::lean(pipeline);
     let tidies = tidy::plan(pipeline).map_err(refuse)?.is_some();
     let mut would_meet = Vec::new();
     // A spent lane's no stops verify only after `cases`, so its cases still reach the owner.
@@ -470,7 +452,7 @@ pub fn verify(
             "tests" | "smoke" => run_tests(ledger, db, work, actor, check),
             _ => {
                 let n = send_backs.unwrap_or_default();
-                match run_cases(ledger, db, work, actor, n, (&would_meet, lean)).transpose() {
+                match run_cases(ledger, db, work, actor, n, &would_meet).transpose() {
                     Some(ran) => ran,
                     None => break,
                 }
@@ -537,7 +519,7 @@ pub fn verify(
             }
             "verdict" if p["decision"] != "yes" => format!("the verdict is not yes{unjudged}"),
             "tests" | "smoke" if p["result"] != "pass" => failed(check, p),
-            "cases" if p["sent_back"] == true => sent_back(p, head, lean),
+            "cases" if p["sent_back"] == true => sent_back(p, head),
             _ => String::new(),
         };
         let used_up = ledger.stopped(work)?.map(|(_, note)| note);
@@ -716,9 +698,8 @@ fn run_tidy(
     let kept = trailers(&wt, &facts.base, &input.head, KEPT)?;
     let runs = second || past.passes == 0;
     let started = runs
-        .then(|| agents(Some((ledger, db)), &planned))
+        .then(|| claude(Some((ledger, db)), &planned))
         .transpose()?;
-    let agents = started.as_ref().map(Agents::of);
     let on = tidy::Change {
         dir: &checkout.dir,
         facts: &facts,
@@ -732,7 +713,7 @@ fn run_tidy(
         actor,
         input,
         &planned,
-        agents.as_ref(),
+        started.as_ref(),
         past,
         &on,
         &store,
@@ -829,60 +810,34 @@ fn at_cap(ledger: &Ledger, item: &WorkItem, work: i64) -> Result<String, CliErro
     };
     let rounds = review::ROUNDS;
     let used = review::rechecks(ledger, work)?;
-    let limit = plan.recheck.as_ref().map(|(_, n)| *n);
-    let rechecked = limit.is_none_or(|n| used >= n);
+    let Some((_, limit)) = plan.recheck.filter(|(_, n)| used < *n) else {
+        return Ok(format!(
+            "; the lane is at its {rounds} limit of {cap} fresh reviews: needs you"
+        ));
+    };
     let more = match plan.extra_rechecks {
         0 => "",
         _ => ", and once more past that for a fix no session read",
     };
-    // What the lane may defer: not the owner's, not disputed.
-    let deferrable = ledger
-        .blocking_findings(work)?
-        .iter()
-        .any(|f| f.status != "disputed" && !f.title.starts_with("owner:"));
-    Ok(match review::extra(ledger, work)? {
-        None if !rechecked && hands_off_spent(pipeline) => format!(
-            "; fix what holds and verify, which rechecks the fix ({used} of {} {} used{more}); after \
-             the last the lane hands off ready with what is still open",
-            limit.unwrap_or_default(),
-            review::RECHECKS
-        ),
-        None if plan.verifier.is_none() && !rechecked => format!(
-            "; the lane has had its {rounds} limit of {cap} fresh reviews: one fix, then one \
-             recheck of it ({}): fix what holds and verify; a finding titled `owner:` the fix \
-             does not answer is the owner's",
-            review::RECHECKS
-        ),
-        None if plan.verifier.is_none() && deferrable => "; the recheck left them open: defer \
-             each (`chaperone finding waive <event> <key> --kind deferred`) and verify; one \
-             titled `owner:` or disputed is the owner's: needs you"
-            .into(),
-        None if plan.verifier.is_none() => "; the recheck left them open, each titled \
-             `owner:` or disputed: the owner's, needs you"
-            .into(),
-        Some(note) => {
-            format!(
-                "; the lane is at its {rounds} limit of {cap} fresh reviews and has one more by itself: {note}"
-            )
-        }
-        None => format!("; the lane is at its {rounds} limit of {cap} fresh reviews: needs you"),
-    })
+    Ok(format!(
+        "; fix what holds and verify, which rechecks the fix ({used} of {limit} {} used{more}); \
+         after the last the lane hands off ready with what is still open",
+        review::RECHECKS
+    ))
 }
 
-/// `verify`'s last step: [`cases::record`] on the lane's commit with the
-/// verdict's `would_meet` and whether that verdict is copied from the
-/// review; none when it writes nothing.
+/// `verify`'s last step: [`cases::record`] on the lane's commit.
 fn run_cases(
     ledger: &Ledger,
     db: &Path,
     work: i64,
     actor: &Actor,
     send_backs: i64,
-    (would_meet, copied): (&[String], bool),
+    would_meet: &[String],
 ) -> Result<Option<Outcome>, CliError> {
     let Run { input, .. } = start_run(ledger, work, cases::CHECK)?;
     let shown = cases::shown(ledger, &Evidence::beside(db), work, &input.head)?;
-    let recorded = cases::record(ledger, actor, input, send_backs, shown, would_meet, copied)??;
+    let recorded = cases::record(ledger, actor, input, send_backs, shown, would_meet)??;
     recorded.map(one).transpose()
 }
 
@@ -929,35 +884,19 @@ fn failed(check: &str, p: &Value) -> String {
     format!("{check} failed: {what}; its output: chaperone evidence show {output}")
 }
 
-/// Why `verify` stops at a `cases` `p` that sent the lane back on `head`;
-/// a `would_meet` of a verdict `copied` from the review is not the lane's.
-fn sent_back(p: &Value, head: &str, copied: bool) -> String {
-    let list = |k: &str| p[k].as_array().cloned().unwrap_or_default();
-    let missing: Vec<_> = list("cases")
-        .into_iter()
+fn sent_back(p: &Value, head: &str) -> String {
+    let cases = p["cases"].as_array().into_iter().flatten();
+    let missing: Vec<_> = cases
         .filter(|c| c["shown"] == "missing")
         .filter_map(|c| c["id"].as_str().map(String::from))
         .collect();
-    let meet: Vec<_> = list("would_meet")
-        .into_iter()
-        .filter_map(|i| i.as_str().map(String::from))
-        .collect();
-    let mut why = "sent back once:".to_string();
-    if !missing.is_empty() {
-        why += &format!(
-            " {} have no line that is just `case <id>` in a smoke on {head};",
-            missing.join(", ")
-        );
-    }
-    if !meet.is_empty() && !copied {
-        why += &format!(
-            " not proven and the verdict says a user or production would meet them: {};",
-            meet.join("; ")
-        );
-    }
-    why + " run them and record each smoke claim with --run (only a --run claim's output \
-           proves a case, and every such claim on the commit counts; no commit needed), then \
-           verify; what is still not shown then goes to the owner"
+    format!(
+        "sent back once: {} have no line that is just `case <id>` in a smoke on {head}; run them \
+         and record each smoke claim with --run (only a --run claim's output proves a case, and \
+         every such claim on the commit counts; no commit needed), then verify; what is still not \
+         shown then goes to the owner",
+        missing.join(", ")
+    )
 }
 
 fn step_row(check: &str, head: &str, rec: &Value, passed: bool) -> Value {
@@ -1374,6 +1313,13 @@ fn pr_body(
         true => String::new(),
         false => format!("- Test changes: {}\n", tests.join("; ")),
     };
+    let unreliable = match ledger.unreliable_tests(item.id)? {
+        none if none.is_empty() => String::new(),
+        tests => format!(
+            "- Unreliable tests (failed, then passed when run once more by themselves): {}\n",
+            tests.join("; ")
+        ),
+    };
     let tidied = tidy_lines(ledger, item, head)?;
     let cap = review::cut_cap(lane_pipeline(item)?);
     // Every round's, the newest copy of a key (a lens's repeat of a point)
@@ -1401,14 +1347,6 @@ fn pr_body(
             open += &format!("\n{title}:\n{}", found.concat());
         }
     }
-    let plan_open = ledger.plan_findings(item.id)?.into_iter();
-    let plan_open: String = plan_open
-        .filter(|f| f.status == "open")
-        .map(finding_line)
-        .collect();
-    if !plan_open.is_empty() {
-        open += &format!("\nPlan check findings left unanswered:\n{plan_open}");
-    }
     let (daisy, none) = ledger.pr_review(item.id)?;
     if let Some(r) = daisy {
         open += &format!(
@@ -1432,7 +1370,6 @@ fn pr_body(
     for f in ledger.lane_findings(item.id)? {
         let why = f.reason.unwrap_or_default();
         let how = match (f.status.as_str(), f.waiver.as_deref()) {
-            ("refuted", _) if f.disputed => format!("dispute upheld by the verifier: {why}"),
             ("waived", Some("deferred")) => format!(
                 "deferred, still open: {}: {why}",
                 f.waiver_ref.unwrap_or_default()
@@ -1452,36 +1389,20 @@ fn pr_body(
         silent => format!("- Extra reviewers: {}\n", silent.join("; ")),
     };
     let mut size_why = None;
-    for (p, by_lane) in ledger.lane_waivers(work)? {
-        let note = p
-            .rest
-            .get("note")
-            .and_then(Value::as_str)
-            .unwrap_or_default();
-        let over = p.rest.get("reason") == Some(&json!("overturned"));
-        let (what, kind) = match p.check.as_deref() {
-            Some("size_waiver") if !over => {
-                size_why = Some(note.to_string());
-                ("size reason", "size")
-            }
-            Some("plan_check") if p.rest.get("reason") == Some(&json!("waived")) => {
-                ("plan check waived", "plan")
-            }
-            _ => continue,
-        };
+    if let Some((p, by_lane)) = ledger.size_waiver(work)?
+        && !p.rest.contains_key("reason")
+    {
+        let note = p.rest.get("note").and_then(Value::as_str);
+        let note = note.unwrap_or_default();
+        size_why = Some(note.to_string());
         if by_lane {
             resolved += &format!(
-                "- {what} by the lane: {note} (`chaperone check overturn {kind} --work {work} --reason <why>` reopens it)\n"
+                "- size reason by the lane: {note} (`chaperone check overturn size --work {work} --reason <why>` reopens it)\n"
             );
         }
     }
     for (agent, what, why) in ledger.size_accepted(work)? {
         resolved += &format!("- {what} accepted by {agent}: {why}\n");
-    }
-    if let Some(note) = review::granted(ledger, work)? {
-        resolved += &format!(
-            "- extra review round by the harness: {note} (`chaperone check waive rounds --work {work} --rounds <n>` sets the limit)\n"
-        );
     }
     if !resolved.is_empty() {
         open += &format!("\nResolved without the owner:\n{resolved}");
@@ -1520,7 +1441,7 @@ fn pr_body(
     body += &format!(
         "- Risk: {tier} ({why})\n- How to revert: `git revert <the commit this PR merges as>`{undo}\n\
          - Size: {} code lines added{removed} and {} test lines in {} files{assets}{over}\n\
-         {tests}{tidied}{costs}{extras}- Tests: left to CI\n- Plan check: {plan}\n- Smoke: {}\n{skips}{reviewed}- Tokens: {tokens}\n{hand}{open}\n\
+         {tests}{tidied}{costs}{extras}- Tests: left to CI\n{unreliable}- Plan check: {plan}\n- Smoke: {}\n{skips}{reviewed}- Tokens: {tokens}\n{hand}{open}\n\
          Made by `chaperone pr open` from the ledger.\n",
         diff["code_lines"],
         diff["test_lines"],
@@ -1566,7 +1487,7 @@ struct Run {
 }
 
 /// The name and commit of `branch` (the default branch when None) of `slug`
-/// on the forge. Three tries over about 10 s, then a refusal.
+/// on the forge. No retry at GitHub's limit, which would refuse it too.
 fn forge_tip(slug: &str, branch: Option<&str>) -> Result<(String, String), CliError> {
     let (owner, name) = slug.split_once('/').unwrap_or_default();
     let what = branch.map_or("defaultBranchRef".into(), |b| {
@@ -1582,7 +1503,7 @@ fn forge_tip(slug: &str, branch: Option<&str>) -> Result<(String, String), CliEr
     let ask = || child::cli("gh", OsStr::new("gh"), &args, RUN_TIMEOUT, "");
     let mut told = ask();
     for wait in [3, 6] {
-        if told.is_err() {
+        if told.as_ref().is_err_and(|e| !github::is_limit(e)) {
             std::thread::sleep(Duration::from_secs(wait));
             told = ask();
         }
@@ -1708,29 +1629,6 @@ pub(crate) fn run_input(
     })
 }
 
-/// Refuses while a finding of the lane's newest plan check has no answer
-/// from the lane, naming each and the commands that answer it. Under
-/// `plan_answer_all = 0` only a `blocker` or `question` one refuses.
-fn plan_answered(ledger: &Ledger, work: i64, pipeline: &Pipeline) -> Result<(), CliError> {
-    let all = pipeline.limits.get(plan::ANSWER_ALL) != Some(&0);
-    let open = ledger.plan_findings(work)?.into_iter();
-    let open: Vec<_> = open
-        .filter(|f| f.status == "open")
-        .filter(|f| all || ["blocker", "question"].contains(&f.severity.as_str()))
-        .map(|f| format!("{}/{} ({})", f.check_event_id, f.finding_key, f.title))
-        .collect();
-    if open.is_empty() {
-        return Ok(());
-    }
-    Err(refuse(format!(
-        "{} plan finding(s) have no answer: {}; answer each with `chaperone finding accept \
-         <event> <key> --reason <how>`, `chaperone finding dispute <event> <key> --reason <why>` \
-         or, for a question, `chaperone finding answer <event> <key> --reason <answer>`",
-        open.len(),
-        open.join("; ")
-    )))
-}
-
 pub(crate) fn refuse(why: String) -> CliError {
     Refusal::InvalidInput(why).into()
 }
@@ -1749,7 +1647,6 @@ pub(crate) fn run_diff(
         item,
         mut input,
     } = start_run(ledger, work, "diff")?;
-    plan_answered(ledger, work, lane_pipeline(&item)?)?;
     let (base, files) = changed(ledger, &wt, &item, &input.head)?;
     let found = code_globs(Path::new("git"), &wt, Instant::now() + RUN_TIMEOUT)?;
     // The profile says what code is, so a changed one measures again; so
@@ -2432,15 +2329,9 @@ fn test_slot(
     Ok((held.n.to_string(), Some(held), fields))
 }
 
-/// `check run review`: the lane's pipeline's lenses and verifier
-/// (`review::record`) in the harness's checkout of the lane's commit, on
-/// the files `diff` counts and the diff from their merge base, with the
-/// lane's goal from the ledger. First the rulings a crash left unwritten
-/// (`review::replay`); then a complete review of the commit replays
-/// before anything runs, and one of its tree or of its diff's patch-id
-/// (read in the worktree) is carried. A lane whose pipeline has no review
-/// checks (v19) writes nothing; a CLI that cannot start, a checkout that
-/// cannot be made and a diff past 16 MiB write nothing more.
+/// `check run review`: the lane's reviews (`review::record`) in the harness's
+/// checkout of the lane's commit, on the files `diff` counts. A diff past
+/// 16 MiB writes nothing.
 fn run_review(ledger: &Ledger, db: &Path, work: i64, actor: &Actor) -> Result<Outcome, CliError> {
     let Run {
         wt,
@@ -2448,12 +2339,7 @@ fn run_review(ledger: &Ledger, db: &Path, work: i64, actor: &Actor) -> Result<Ou
         mut input,
     } = start_run(ledger, work, "review")?;
     let pipeline = lane_pipeline(&item)?;
-    plan_answered(ledger, work, pipeline)?;
-    let mut plan = review::plan(pipeline).map_err(|e| {
-        refuse(format!(
-            "{e}; a lane on it records reviews with `check record` and `reviews record`"
-        ))
-    })?;
+    let mut plan = review::plan(pipeline).map_err(refuse)?;
     let (base, files) = changed(ledger, &wt, &item, &input.head)?;
     let (required, not_needed) = extra_lenses(pipeline, &wt, &input.head, &files)?;
     let bar = test_bar(&wt)?;
@@ -2461,27 +2347,11 @@ fn run_review(ledger: &Ledger, db: &Path, work: i64, actor: &Actor) -> Result<Ou
     plan.require(pipeline, &required, bar.as_deref(), notes.as_deref());
     plan.not_needed = not_needed;
     insert_patch_id(ledger, db, &wt, &base, &mut input)?;
-    let lean = review::lean(pipeline);
-    if lean {
-        let lines = after_review_lines(ledger, &wt, work, (&base, &files), &input.head)?;
-        input
-            .fields
-            .insert(review::AFTER_REVIEW_LINES.into(), lines);
-    }
+    let lines = after_review_lines(ledger, &wt, work, (&base, &files), &input.head)?;
+    input
+        .fields
+        .insert(review::AFTER_REVIEW_LINES.into(), lines);
     if let Some(stored) = review::replay(ledger, actor, &mut input, &plan)?? {
-        let disputed = review::disputes(ledger, work, &plan)?;
-        if !disputed.is_empty() {
-            can_pass(ledger, &wt, work, &input.head, pipeline)?;
-            let (checkout, facts) = change(ledger, db, &wt, &item, &input.head)?;
-            input.checkout_ms = Some(checkout.ms);
-            let started = agents(Some((ledger, db)), plan.sessions(facts.code_lines))?;
-            let agents = Agents::of(&started);
-            let (dir, store) = (&checkout.dir, Evidence::beside(db));
-            let ruled = review::rule_disputes(
-                ledger, actor, &input, &plan, &agents, dir, &facts, &disputed, &store,
-            );
-            ledger.stop_used_up(actor, &ruled??)??;
-        }
         return one(stored);
     }
     can_pass(ledger, &wt, work, &input.head, pipeline)?;
@@ -2489,12 +2359,9 @@ fn run_review(ledger: &Ledger, db: &Path, work: i64, actor: &Actor) -> Result<Ou
     input.checkout_ms = Some(checkout.ms);
     let recheck = input.fields.contains_key(review::RECHECKED_FROM);
     facts.since = since(ledger, &checkout.dir, &plan, work, &facts, recheck)?;
-    if lean {
-        facts.cases = review::cases(ledger, &Evidence::beside(db), work, &input.head)?;
-        facts.test_bar = bar;
-    }
-    let started = agents(Some((ledger, db)), plan.sessions(facts.code_lines))?;
-    let agents = Agents::of(&started);
+    facts.cases = review::cases(ledger, &Evidence::beside(db), work, &input.head)?;
+    facts.test_bar = bar;
+    let claude = claude(Some((ledger, db)), &plan.lenses)?;
     plan.extra = extra_reviewers(ledger, &wt)?;
     let store = Evidence::beside(db);
     let recorded = review::record(
@@ -2502,7 +2369,7 @@ fn run_review(ledger: &Ledger, db: &Path, work: i64, actor: &Actor) -> Result<Ou
         actor,
         input,
         &plan,
-        &agents,
+        &claude,
         &checkout.dir,
         &facts,
         &store,
@@ -2517,11 +2384,7 @@ fn run_review(ledger: &Ledger, db: &Path, work: i64, actor: &Actor) -> Result<Ou
 /// do not refuse, as `verify` runs them after the review, nor do failed ones
 /// the ready gate does not need (a pipeline with no tests gate, no code
 /// changed, or a pass carried to it).
-/// A [`review::lean`] session, which decides the merge, also needs a smoke
-/// on a commit that changes code: a harness smoke that passed when the base
-/// profile declares `[smoke]`, else the lane's smoke claim, or one carried
-/// or skipped to it (`smoke.from`), as the ready gate reads them. So
-/// a decision cannot be caused by running early, as the verdict's cannot.
+/// So a decision cannot be caused by running early.
 fn can_pass(
     ledger: &Ledger,
     wt: &Path,
@@ -2552,7 +2415,7 @@ fn can_pass(
             return Err(refuse(format!("no review runs on commit {head}: {why}")));
         }
     }
-    if !review::lean(pipeline) || !changes_code || matches!(facts.get("smoke.from"), Fact::Str(_)) {
+    if !changes_code || matches!(facts.get("smoke.from"), Fact::Str(_)) {
         return Ok(());
     }
     let (fact, lacks) = match declares(Path::new("git"), wt, "smoke", Instant::now() + RUN_TIMEOUT)?
@@ -2865,31 +2728,13 @@ fn insert_patch_id(
     Ok(())
 }
 
-/// `check run verdict`: one fresh session on the lane's pipeline's
-/// `verdict` check (`verdict::record`) in the harness's checkout, given the
-/// change as the review is, the lane's goal and the harness's own results
-/// on the commit. A verdict on the same tree, or the same diff's patch-id
-/// (read in the worktree, as the review's), and pipeline replays
-/// (`verdict::replay`), carried to an amended or rebased commit, and starts
-/// nothing.
-/// A commit without a harness `diff` and a complete `review` writes
-/// nothing; its tests are left to the repo's CI.
+/// A commit without a harness `diff` and a complete `review` writes nothing;
+/// its tests are left to the repo's CI.
 fn run_verdict(ledger: &Ledger, db: &Path, work: i64, actor: &Actor) -> Result<Outcome, CliError> {
-    let Run {
-        wt,
-        item,
-        mut input,
-    } = start_run(ledger, work, verdict::EVENT_CHECK)?;
+    let Run { wt, item, input } = start_run(ledger, work, verdict::EVENT_CHECK)?;
     let pipeline = lane_pipeline(&item)?;
-    let lean = review::lean(pipeline);
-    let planned = (!lean).then(|| verdict::plan(pipeline)).transpose();
-    let planned = planned.map_err(|e| {
-        refuse(format!(
-            "{e}; a lane on it records verdicts with `check record`"
-        ))
-    })?;
     let (head, store) = (input.head.clone(), Evidence::beside(db));
-    let (base, files) = changed(ledger, &wt, &item, &head)?;
+    let (_, files) = changed(ledger, &wt, &item, &head)?;
     let (required, _) = extra_lenses(pipeline, &wt, &head, &files)?;
     let mut lenses = review::plan(pipeline).map_err(refuse)?;
     let notes = notes(&wt)?.map(|n| n.text);
@@ -2905,57 +2750,20 @@ fn run_verdict(ledger: &Ledger, db: &Path, work: i64, actor: &Actor) -> Result<O
         Fact::Str(_)
     );
     let smoke = smoke && !stands_in;
-    let harness = verdict::harness(ledger, &store, work, &head, &lenses.hash, smoke, false)?;
-    let mut harness = harness.map_err(|lacks| {
+    let harness = verdict::harness(ledger, &store, work, &head, &lenses.hash, smoke)?;
+    let harness = harness.map_err(|lacks| {
         refuse(format!(
             "commit {head} has no harness {lacks}; a verdict runs only on a clean commit: a \
              `check run diff`, a complete `review` and, when the base profile declares \
              `[smoke]`, a `smoke` that passes"
         ))
     })?;
-    let Some((planned, attempts)) = planned else {
-        return one(verdict::from_review(
-            ledger, actor, input, pipeline, &harness,
-        )??);
-    };
-    let key = (&*pipeline.hash, attempts);
-    insert_patch_id(ledger, db, &wt, &base, &mut input)?;
-    if let Some(stored) = verdict::replay(ledger, actor, &mut input, key, &harness)?? {
-        return one(stored);
-    }
-    if pipeline.limits.contains_key(cases::SEND_BACKS) {
-        harness.shown["cases"] = json!(cases::shown(ledger, &store, work, &head)?);
-    }
-    let started = agents(Some((ledger, db)), [&planned])?;
-    let (checkout, facts) = change(ledger, db, &wt, &item, &head)?;
-    input.checkout_ms = Some(checkout.ms);
-    let agents = Agents::of(&started);
-    let recorded = verdict::record(
-        ledger,
-        actor,
-        input,
-        &planned,
-        &agents,
-        &checkout.dir,
-        &facts,
-        &harness,
-        &store,
-    )??;
-    ledger.stop_used_up(actor, &recorded)??;
-    one(recorded)
+    one(verdict::from_review(
+        ledger, actor, input, pipeline, &harness,
+    )??)
 }
 
-/// `check run plan`: the pipeline must name a `plan` check, and the lane's
-/// commit must change no code file against its base, as `diff` counts
-/// code, or the run is refused and names the owner's waiver; so is a base
-/// profile whose `[cases]` does not load, or a bad [`user_profile`]
-/// (`case_catalogue`). Then the plan
-/// file is read here and stored as evidence (redacted, which is what the
-/// reviewer is sent); the same plan on the same tree and pipeline replays. Else one fresh
-/// session on the pipeline's `plan` check (`plan::record`) in the
-/// harness's checkout attacks it. On a schema 2 pipeline with no `plan`
-/// (lean2) the plan is stored with no session (`plan::keep`); a lane whose
-/// pipeline has none and is older (v19) writes nothing.
+/// Stored redacted; the review is sent this copy.
 fn run_plan(
     ledger: &Ledger,
     db: &Path,
@@ -2963,83 +2771,27 @@ fn run_plan(
     file: &Path,
     actor: &Actor,
 ) -> Result<Outcome, CliError> {
-    let Run {
-        wt,
-        item,
-        mut input,
-    } = start_run(ledger, work, plan::EVENT_CHECK)?;
+    let Run { wt, item, input } = start_run(ledger, work, plan::EVENT_CHECK)?;
     let pipeline = lane_pipeline(&item)?;
-    let planned = match plan::plan(pipeline) {
-        Ok(planned) => Some(planned),
-        Err(_) if pipeline.schema == 2 && !pipeline.checks.contains_key(plan::CHECK) => None,
-        Err(e) => {
-            return Err(refuse(format!(
-                "{e}; a lane on it records plan checks with `check record`"
-            )));
-        }
-    };
     let head = input.head.clone();
-    let (base, files) = changed(ledger, &wt, &item, &head)?;
+    let (_, files) = changed(ledger, &wt, &item, &head)?;
     let found = code_globs(Path::new("git"), &wt, Instant::now() + RUN_TIMEOUT)?;
     let (globs, not_code) = found.map_or_else(Default::default, |f| (f.code, f.not_code));
-    no_code(&files, &globs, &not_code, &head, work, planned.is_some())?;
+    no_code(&files, &globs, &not_code, &head)?;
     let user = user_profile()?;
     let user = user.as_ref().map(|(at, text)| (at.as_path(), &**text));
-    let catalogue = case_catalogue(Path::new("git"), &wt, user, Instant::now() + RUN_TIMEOUT)?;
-    // Named as the store keeps it, redacted; written only once a session
-    // runs on it (`plan::record`) or it is kept with none (`plan::keep`).
+    case_catalogue(Path::new("git"), &wt, user, Instant::now() + RUN_TIMEOUT)?;
     let kept = Kept::of(&plan_text(file)?);
-    let store = Evidence::beside(db);
-    let Some((planned, attempts)) = planned else {
-        return one(plan::keep(
-            ledger,
-            actor,
-            input,
-            &pipeline.hash,
-            &kept,
-            &store,
-        )??);
-    };
-    let key = (&*pipeline.hash, attempts);
-    if let Some(stored) = plan::replay(ledger, actor, &mut input, key, &kept.stored.hash)?? {
-        return one(stored);
-    }
-    let started = agents(Some((ledger, db)), [&planned])?;
-    let base = merge_base(&wt, &base, &head)?;
-    let checkout = lane_checkout(db, &wt, work, &head, Instant::now() + CHECKOUT_TIMEOUT)?;
-    input.checkout_ms = Some(checkout.ms);
-    let agents = Agents::of(&started);
-    let given = plan::Given {
-        goal: &review::goal(ledger, &item)?,
-        plan: &kept,
-        base: &base,
-        cap: review::cut_cap(pipeline),
-        catalogue: &catalogue,
-    };
-    let recorded = plan::record(
-        ledger,
-        actor,
-        input,
-        &planned,
-        &agents,
-        &checkout.dir,
-        &given,
-        &store,
-    )??;
-    ledger.stop_used_up(actor, &recorded)??;
-    one(recorded)
+    let (hash, store) = (&pipeline.hash, Evidence::beside(db));
+    one(plan::keep(ledger, actor, input, hash, &kept, &store)??)
 }
 
-/// Refuses a commit `head` whose `files` change code, naming up to three
-/// of them and, where the pipeline has a plan check to `waive`, the owner's
-/// waiver: the plan check runs before any code.
+/// The plan is stored before any code.
 fn no_code(
     files: &[ChangedFile],
     globs: &[String],
     not_code: &[String],
     head: &str,
-    work: i64,
-    waive: bool,
 ) -> Result<(), CliError> {
     let (code, (added, removed), _) = code(files, globs, not_code, &[]);
     let lines = added + removed;
@@ -3047,16 +2799,10 @@ fn no_code(
         return Ok(());
     }
     let (n, some) = (code.len(), code[..code.len().min(3)].join(", "));
-    let waiver = match waive {
-        true => format!(
-            " The owner can waive it: once they said yes in this chat, `chaperone check waive plan \
-             --work {work} --reason <why> --said \"<their words>\"`"
-        ),
-        false => " Go on without it: the review and verify then have no cases to hold.".into(),
-    };
     Err(refuse(format!(
         "commit {head} changes code against its base ({n} code file(s), {lines} lines: \
-         {some}): the plan check runs before any code.{waiver}"
+         {some}): the plan check runs before any code. Go on without it: the review and verify \
+         then have no cases to hold."
     )))
 }
 
@@ -3208,27 +2954,20 @@ pub(crate) fn executable(dir: &Path, name: &str) -> bool {
 }
 
 /// Keeps the full path, so the event names the binary.
-fn agent(cli: Cli, account: Option<&Account>) -> Agent {
+fn agent(account: Option<&Account>) -> Agent {
     let path = account.and_then(|a| a.path.as_ref());
     let dir = path.filter(|p| p.is_dir());
     let program = path.filter(|_| dir.is_none());
     let env = std::env::vars_os()
         .filter(|(k, _)| !git::repo_var(k) && (dir.is_none() || k != "CLAUDE_CONFIG_DIR"))
         .chain(dir.map(|d| ("CLAUDE_CONFIG_DIR".into(), d.into())));
-    let found = program.cloned().or_else(|| on_path(bin(cli)));
-    let mut agent = Agent::new(found.unwrap_or(bin(cli).into()), env);
+    let found = program.cloned().or_else(|| on_path("claude"));
+    let mut agent = Agent::new(found.unwrap_or("claude".into()), env);
     agent.account = account.and_then(|a| a.name.clone());
     if let (Some(_), Some(name)) = (program, &agent.account) {
         agent.shown = name.clone();
     }
     agent
-}
-
-fn bin(cli: Cli) -> &'static str {
-    match cli {
-        Cli::Claude => "claude",
-        Cli::Codex => "codex",
-    }
 }
 
 fn on_path(bin: &str) -> Option<PathBuf> {
@@ -3238,50 +2977,33 @@ fn on_path(bin: &str) -> Option<PathBuf> {
         .find(|p| p.is_file())
 }
 
-/// Each agent CLI `sessions` start, `[claude, codex]`, or why one did not:
-/// one a session needs with no other engine ([`review::needs`]) that
-/// cannot start is refused, one whose every session falls back is kept as
-/// its error, and one none starts is not asked.
-pub(crate) fn agents<'a>(
+pub(crate) fn claude<'a>(
     ledger: Option<(&Ledger, &Path)>,
-    sessions: impl IntoIterator<Item = &'a Planned<'a>> + Clone,
-) -> Result<[Result<Agent, String>; 2], CliError> {
+    sessions: impl IntoIterator<Item = &'a Planned<'a>>,
+) -> Result<Agent, CliError> {
     let accounts = ledger.map(|(l, _)| claude_accounts(l)).transpose()?;
     let accounts = accounts.unwrap_or_default();
-    let left = ledger.map(|(_, db)| Ok::<_, CliError>((db, claude_left(db)?)));
-    let left = left.transpose()?;
-    let start = |cli, accounts: &[Account]| {
-        let Some(alone) = review::needs(sessions.clone(), cli) else {
-            return Ok(Err(format!("{cli:?} is not used")));
-        };
-        let mut first = agent(cli, accounts.first());
-        let others = accounts.iter().skip(1);
-        first.next = others.map(|a| agent(cli, Some(a))).collect();
-        if let (Cli::Claude, Some((db, left))) = (cli, left) {
-            first.login = Some(login(accounts.first(), db, left));
-            for (agent, account) in first.next.iter_mut().zip(accounts.iter().skip(1)) {
-                agent.login = Some(login(Some(account), db, left));
-            }
-            if let Some(why) = review::no_room(sessions.clone(), &first) {
-                return Err(refuse(why));
-            }
+    let mut first = agent(accounts.first());
+    let others = accounts.iter().skip(1);
+    first.next = others.map(|a| agent(Some(a))).collect();
+    if let Some((_, db)) = ledger {
+        let left = claude_left(db)?;
+        first.login = Some(login(accounts.first(), db, left));
+        for (agent, account) in first.next.iter_mut().zip(accounts.iter().skip(1)) {
+            agent.login = Some(login(Some(account), db, left));
         }
-        let version = first.ask_version(Instant::now() + RUN_TIMEOUT);
-        match version.map_err(|e| format!("could not start {}: {e}", bin(cli))) {
-            Ok(version) => {
-                first.version = version;
-                Ok(Ok(first))
-            }
-            Err(why) if alone => Err(refuse(why)),
-            Err(why) => Ok(Err(why)),
+        if let Some(why) = review::no_room(sessions, &first) {
+            return Err(refuse(why));
         }
-    };
-    Ok([start(Cli::Claude, &accounts)?, start(Cli::Codex, &[])?])
+    }
+    let version = first.ask_version(Instant::now() + RUN_TIMEOUT);
+    first.version = version.map_err(|e| refuse(format!("could not start claude: {e}")))?;
+    Ok(first)
 }
 
 fn login(account: Option<&Account>, db: &Path, left: f64) -> Login {
     let path = account.and_then(|a| a.path.clone());
-    let path = path.filter(|p| on_path(bin(Cli::Claude)).as_ref() != Some(p));
+    let path = path.filter(|p| on_path("claude").as_ref() != Some(p));
     let id = match path {
         Some(path) => path
             .canonicalize()
@@ -3417,19 +3139,8 @@ fn change(
     let found = code_globs(Path::new("git"), wt, Instant::now() + RUN_TIMEOUT)?;
     let globs = found.as_ref().map_or(&[][..], |f| &f.assets);
     let assets = assets(wt, &files, globs, &base, head)?;
-    // A count that leaves files out is no size to skip a lens on.
+    // A count that leaves files out is no size to hold to the cap.
     let measured = ledger.project(item.id, Some(head))?;
-    // Code and test lines both, as the lens minimums were measured (#223).
-    let tests = match measured.get("commit.test_lines") {
-        Fact::Int(n) => *n,
-        _ => 0,
-    };
-    // Removed lines too: a record from before `removed_code` has them in
-    // `code_lines`.
-    let removed = match measured.get("commit.removed_code") {
-        Fact::Int(n) => *n,
-        _ => 0,
-    };
     let added = match (
         measured.get("commit.code_lines"),
         measured.get("commit.uncounted_files"),
@@ -3448,9 +3159,7 @@ fn change(
         goal: review::goal(ledger, item)?,
         plan_text: review::plan_text(ledger, &Evidence::beside(db), item.id)?,
         smoke: verdict::smoke(ledger, &Evidence::beside(db), item.id, head)?,
-        plan: review::plan_findings(ledger, item.id)?
-            + &review::earlier_section(&review::earlier(ledger, item.id)?),
-        code_lines: added.map(|n| n + removed + tests),
+        earlier: review::earlier_section(&review::earlier(ledger, item.id)?),
         assets,
         over_cap: added.zip(cap).filter(|(n, cap)| n > cap),
         since: None,
@@ -3943,7 +3652,6 @@ pub fn finding(ledger: &Ledger, cmd: FindingCmd, meta: &mut Meta) -> Result<Outc
             }
             ("waived", w.finding, Some((w.kind, w.reference)))
         }
-        FindingCmd::Accept(args) => ("accepted", args, None),
         FindingCmd::Answer(args) => ("answered", args, None),
         FindingCmd::Overturn(args) => ("verified", args, None),
         FindingCmd::List { work } => return items(ledger.lane_findings(work)?),
@@ -4174,9 +3882,9 @@ mod tests {
             untracked: false,
         };
         let docs = [file("docs/a.md"), file("README.md")];
-        assert!(no_code(&docs, &[], &[], "abc1234", 7, true).is_ok());
+        assert!(no_code(&docs, &[], &[], "abc1234").is_ok());
         let code = [file("docs/x.md"), file("a.rs")];
-        let refused = no_code(&code, &[], &[], "abc1234", 7, true);
+        let refused = no_code(&code, &[], &[], "abc1234");
         assert!(
             matches!(refused, Err(CliError::Refused(Refusal::InvalidInput(_)))),
             "{refused:?}"
