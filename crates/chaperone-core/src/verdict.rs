@@ -404,10 +404,12 @@ pub fn from_review(
         .iter()
         .find_map(|k| p.rest.get(*k).and_then(Value::as_i64))
         .unwrap_or(review);
+    let meets = said["would_meet"].as_array().is_some_and(|m| !m.is_empty());
+    let lists_cuts = crate::cases::send_backs(pipeline) == 0 && !meets;
     if said["decision"] == "no"
         && !p.rest.contains_key(review::NO_STANDS)
         && harness.shown["blocking_findings"] == json!([])
-        && let Some(settled) = settled(ledger, input.work, fresh)?
+        && let Some(settled) = settled(ledger, input.work, fresh, lists_cuts)?
     {
         said["decision"] = json!("yes");
         let prefix = format!(
@@ -449,17 +451,26 @@ fn prefix_why(said: &mut Value, prefix: &str) {
 
 /// Each blocking finding of review `id` on lane `work` as `"<title>"
 /// <status>` (a waiver with its kind), when there is one and each is
-/// waived (not `accepted`), refuted or fixed; else none.
-fn settled(ledger: &Ledger, work: i64, id: i64) -> Result<Option<Vec<String>>, LedgerError> {
+/// waived (not `accepted`), refuted or fixed; else none. With `lists_cuts` a `cut:` one the
+/// harness made an `improvement` counts as settled too.
+fn settled(
+    ledger: &Ledger,
+    work: i64,
+    id: i64,
+    lists_cuts: bool,
+) -> Result<Option<Vec<String>>, LedgerError> {
     let sql = format!(
         "SELECT title, status, (SELECT json_extract(payload_json, '$.waiver.kind') FROM events
                                  WHERE id = f.event_id AND kind = 'finding.updated')
            FROM findings f WHERE lane_id = ?1 AND check_event_id = ?2
-            AND severity NOT IN ({}) ORDER BY id",
+            AND (severity NOT IN ({}) OR (?3 AND title LIKE 'cut:%' AND EXISTS (
+              SELECT 1 FROM events e, json_each(e.payload_json, '$.findings') j
+               WHERE e.id = f.check_event_id AND j.value->>'$.finding_key' = f.finding_key
+                 AND j.value->>'$.raised_as' IS NOT NULL))) ORDER BY id",
         review::quiet()
     );
     let mut stmt = ledger.conn().prepare(&sql)?;
-    let rows = stmt.query_map(params![work, id], |r| {
+    let rows = stmt.query_map(params![work, id, lists_cuts], |r| {
         Ok((
             r.get::<_, String>(0)?,
             r.get::<_, String>(1)?,
@@ -473,6 +484,7 @@ fn settled(ledger: &Ledger, work: i64, id: i64) -> Result<Option<Vec<String>>, L
                 format!("{t:?} waived ({kind})")
             }
             (t, s, _) if s == "refuted" || s == "fixed" => format!("{t:?} {s}"),
+            (t, ..) if lists_cuts && t.starts_with("cut:") => format!("{t:?} listed, as size"),
             _ => return Ok(None),
         };
         settled.push(item);

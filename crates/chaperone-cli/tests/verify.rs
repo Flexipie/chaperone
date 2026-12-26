@@ -759,6 +759,16 @@ fn size_and_cases_are_listed_and_stop_nothing_on_lean8() {
     assert_eq!(code, 0, "{err}");
     assert_eq!(lane.last_handoff()["brief"]["check_by_hand"], missing);
 
+    let (lane, out) = over(risk("cut: the helper"), "no");
+    assert_eq!(out["stopped"], Value::Null, "{out}");
+    let verdict = newest(&lane, "merge_verdict");
+    assert_eq!(verdict["decision"], "yes");
+    let why = verdict["why"].as_str().unwrap();
+    assert!(
+        why.contains("The review said no") && why.contains("listed, as size"),
+        "{why}"
+    );
+
     let (_, out) = over(risks(&["cut: the helper", "loses a row"]), "no");
     let why = out["stopped"]["why"].as_str().unwrap();
     assert!(why.starts_with("1 finding(s) still block"), "{why}");
