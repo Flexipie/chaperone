@@ -10,6 +10,9 @@ use crate::ledger::{LedgerError, running_check};
 /// A lane is quiet once it recorded nothing for so long, and stays quiet so long after its nudge.
 pub const QUIET_MINS: i64 = 30;
 
+/// The same for a lane whose agent left nothing running.
+pub const EMPTY_MINS: i64 = 10;
+
 pub const QUIET_KEY: &str = "quiet:";
 
 /// How long a pushed head waits for CI before its lane is woken.

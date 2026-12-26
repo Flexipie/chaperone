@@ -10,7 +10,8 @@ use chaperone_core::ledger::Ledger;
 use chaperone_core::merge;
 use chaperone_core::tidy;
 use chaperone_core::work::{
-    GITHUB, LaneRow, Mark, MergePage, Point, WAITS_FOR_CI, pr_ref_ok, repo_refusal, repo_slug_ok,
+    GITHUB, LaneRow, Mark, MergePage, Point, QUIET_MINS, WAITS_FOR_CI, pr_ref_ok, repo_refusal,
+    repo_slug_ok,
 };
 use serde_json::{Map, Value, json};
 
@@ -144,7 +145,9 @@ pub fn rows(
             row["lane"] = json!("working");
             row["why"] = json!(format!("stopped until its account has room: {}", h.why));
         }
-        let quiet = watch.quiet(ledger, l)?.filter(|_| row["lane"] != "done");
+        let quiet = watch
+            .quiet(ledger, l, QUIET_MINS)?
+            .filter(|_| row["lane"] != "done");
         row["quiet_since"] = json!(quiet.as_ref().map(|q| &q.since));
         if let Some(quiet) = quiet {
             row["lane"] = json!("quiet");
