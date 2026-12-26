@@ -24,8 +24,11 @@ secrets, hold `verify` up or change its verdict. The tools' own read-only modes 
 - They are no lenses: no pipeline, hash or gate knows them. What they find is in the review event's own `extra`, never in
   `findings`, so it cannot block, whatever severity it claims. Since [ADR 0586](0586-extra-check.md) one the harness's
   own reviewer confirms is a finding too.
-- They get 180 s after the main review, on a lane's first full review only.
-- `agy` runs at `--effort low` (#614, below).
+- They start with the main review, on the same commit and material, and each has 20 minutes from its own start (#714,
+  below). They run on every review, and on a recheck that may still raise findings, where they see only what changed.
+- `agy` runs `gemini-4-neon-high` (#714, below).
+- `verify` runs the tests beside them once the main review says yes, and waits for their answer before the verdict. The
+  review is one event, stored when they are done, whatever the tests said. A main review that did not answer stops them.
 - One with no answer in its last three runs on a machine is skipped there for a day, then tried once (#614). An error at the
   start counts as no answer. What a stopped one printed is kept as evidence.
 
@@ -44,7 +47,29 @@ effort it goes on reading files and thinking, up to 126 s in one turn.
 | #611, 106 KB | no `bwrap` | low | 104 s |
 | #608, 44 KB | `bwrap` | low | 69 s |
 
-Low is the only effort that fits the wait. How much it finds beside the default is not measured.
+Low was the only effort that fitted the wait of 180 s after the main review, and 0 of 43 runs answered in it.
+
+## Gemini Neon, with the time it needs (#714)
+
+Run on 2026-12-26 with the harness's own command, `agy` 1.6.4. With `--model` the agent still had `read_file` and no shell,
+web, write or subagent tool, though its `init` event lists them.
+
+| Diff | High | Medium |
+| --- | --- | --- |
+| #611, 103 KB | 488 s, 282k tokens | 296 s, 169k |
+| #681, 78 KB | 551 s, 406k tokens | 338 s, 201k |
+| #693, 93 KB | 837 s, 341k tokens | 364 s, 170k |
+
+High raised about twice as many findings as medium on these and on four of the changes below. The limit of 20 minutes
+leaves room over the slowest, 837 s.
+
+`review eval --extra`, one run each on nine past changes of this repo: the six of `evals/review.toml` and three whose bug
+was found only after the lane (#362, #601, #688).
+
+- **Finds:** 13 findings, 12 confirmed by `extra_check` and 1 dropped. 7 of the 12 were new, 5 repeated another finding.
+- **Known bugs:** none of the four the main review missed (those three and one rustdoc link), so no entry's outcome changed.
+- **False alarms:** none on the 3 clean changes. Whether the 7 new ones are real rests on `extra_check` alone.
+- **Time and tokens:** 191 to 534 s, median 407 s; 118k to 332k tokens each.
 
 ## Alternatives considered
 
@@ -52,10 +77,14 @@ Low is the only effort that fits the wait. How much it finds beside the default 
 - **Findings in `findings`, marked unconfirmed.** Every gate, count and page that reads the table would need to leave
   them out, and one that forgot would block a lane.
 - **The tool's own read-only mode alone.** See above: it does not hold.
+- **A second review event for a late answer.** Every reader of reviews (rounds, rechecks, verdict, merge page) would need
+  to know it, and a finding both reviews made could not be marked so.
 
 ## Consequences
 
 - `bwrap` cannot allow one host alone. No network but the model's rests on the tool having no shell and no web tool, so
   a new tool, or a big update of one, needs the same tries again before it is listed in `extra.rs`.
 - `/etc`, `/usr` and `/opt` are readable inside, with the caller's rights.
+- A `verify` killed while it waits leaves no reviewer running, but the main review was not stored yet and runs again. Its
+  answer is in the evidence store.
 - A login that is renewed inside the sandbox is not written back.
