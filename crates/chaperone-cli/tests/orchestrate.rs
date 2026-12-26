@@ -2049,3 +2049,179 @@ fn a_repo_on_since_before_gets_the_new_limit_and_a_number_passed_stays() {
     assert!(s.asked(150_001));
     assert!(!s.asked(150_000));
 }
+
+const LANE_1: [(&str, &str); 1] = [("CHAPERONE_WORK", "1")];
+
+impl Setup {
+    fn used(&self, percent: u8) {
+        let _ = std::fs::remove_dir_all(self.path("claude-usage"));
+        let week = format!(
+            "Current week (all models): {percent}% used · resets {} at 7pm (UTC)",
+            common::in_days(3)
+        );
+        self.set("usage", &week);
+    }
+
+    fn batch(&self, env: &[(&str, &str)], who: &str) -> bool {
+        let out = self.hook_in(env, who, "tool-batch", &json!({}));
+        out.contains(r#""continue":false"#)
+    }
+
+    fn went_on(&self) -> Value {
+        self.ok("queue", &["queue", "run"])["went_on"].take()
+    }
+}
+
+#[test]
+fn a_stopped_lane_goes_on_after_the_reset_and_keeps_its_lease_until_then() {
+    let s = Setup::new(1);
+    s.used(98);
+    assert!(s.batch(&LANE_1, "lane"));
+    let inbox = s.inbox();
+    let row =
+        "1 stopped session(s) go on by themselves after that: o/r#1 (`chaperone work go-on 1`";
+    assert!(inbox.contains("week at 98% used, resets at 20"), "{inbox}");
+    assert!(inbox.contains(row), "{inbox}");
+    let lane = s.ok("owner", &["lanes"])["items"][0].take();
+    assert_eq!(lane["lane"], "working", "{lane}");
+    let why = lane["why"].as_str().unwrap();
+    assert!(
+        why.starts_with("stopped until its account has room: week"),
+        "{why}"
+    );
+
+    let old = "UPDATE lanes SET last_heartbeat_at = '2020-01-01T00:00:00.000Z',
+         lease_expires_at = '2020-01-01T00:15:00.000Z'";
+    s.db().execute(old, []).unwrap();
+    assert_eq!(s.went_on()[0]["did"], "waiting");
+    assert_eq!(s.ok("lane", &["work", "get", "1"])["lease_state"], "active");
+    assert_eq!(s.lines("prompts"), Vec::<String>::new());
+
+    s.used(1);
+    assert!(s.inbox().contains("stopped  o/r#1"), "{}", s.inbox());
+    s.set("gone", "lane");
+    assert_eq!(s.went_on()[0]["did"], "failed");
+    s.unset("gone");
+    assert_eq!(s.went_on()[0]["did"], "prompted");
+    let prompts = s.lines("prompts");
+    assert!(prompts[0].starts_with("Chaperone (room): "), "{prompts:?}");
+    s.hook_in(&LANE_1, "lane", "prompt", &json!({"prompt": prompts[0]}));
+    assert!(!s.batch(&LANE_1, "lane"));
+    assert_eq!(s.went_on(), json!([]));
+    assert_eq!(s.lines("prompts").len(), 1);
+}
+
+#[test]
+fn a_stopped_lane_that_ended_is_not_prompted() {
+    let s = Setup::new(1);
+    s.used(98);
+    assert!(s.batch(&LANE_1, "lane"));
+    s.ok("lane", &["work", "cancel", "1"]);
+    s.used(1);
+    assert_eq!(s.went_on()[0]["did"], "dropped");
+    assert_eq!(s.went_on(), json!([]));
+    assert_eq!(s.lines("prompts"), Vec::<String>::new());
+}
+
+#[test]
+fn only_the_owner_lets_a_stopped_lane_go_on() {
+    let s = Setup::new(1);
+    s.used(98);
+    let go_on = ["work", "go-on", "1"];
+    let why = s.refused("owner", &go_on);
+    assert!(why.contains("is not stopped"), "{why}");
+    assert!(s.batch(&LANE_1, "lane"));
+    let held = s.events("session.held");
+    for who in ["lane", "orchestrator", "other"] {
+        let why = s.refused(who, &go_on);
+        assert!(why.contains("only the owner"), "{who}: {why}");
+    }
+    for marker in ["CHAPERONE_WORK", "CHAPERONE_ORCHESTRATOR"] {
+        let out = s.command("owner", &go_on).env(marker, "1").output();
+        assert!(!out.unwrap().status.success(), "{marker}");
+    }
+    assert_eq!(s.events("session.held"), held);
+
+    assert_eq!(s.ok("owner", &go_on)["told"], true);
+    assert_eq!(s.lines("prompts").len(), 1);
+    let prompt = json!({"prompt": s.lines("prompts")[0]});
+    assert_eq!(s.hook_in(&LANE_1, "lane", "prompt", &prompt), "");
+    assert!(!s.batch(&LANE_1, "lane"), "until the reset");
+    assert!(!s.inbox().contains("stopped session"), "{}", s.inbox());
+    let sql = "UPDATE events SET payload_json = json_set(payload_json, '$.until', '2020-01-01')
+         WHERE kind = 'session.held' AND json_extract(payload_json, '$.until') IS NOT NULL";
+    assert_eq!(s.db().execute(sql, []).unwrap(), 1);
+    assert!(s.batch(&LANE_1, "lane"), "after it");
+}
+
+#[test]
+fn a_stopped_orchestrator_is_left_alone_and_goes_on_after_the_reset() {
+    let s = Setup::new(1);
+    s.on();
+    let who = s.holder();
+    let on = [("CHAPERONE_ORCHESTRATOR", "o/r")];
+    s.used(98);
+    assert!(s.batch(&on, &who));
+    s.passes(1, || drop(s.ask("1", "orchestrator", "scope")));
+    s.lease_runs_out();
+    s.set("status", "working");
+    let pass = s.pass();
+    let why = pass[0]["why"].as_str().unwrap();
+    assert!(why.contains("was full: week at 98% used"), "{pass}");
+    assert_eq!((s.wakes(), s.holder()), (0, who.clone()));
+
+    s.used(1);
+    assert_eq!(s.went_on()[0]["did"], "prompted");
+    let prompt = s.lines("prompts").pop().unwrap();
+    assert!(prompt.starts_with("Chaperone (room): "), "{prompt}");
+    s.set("status", "idle");
+    s.hook(&who, "prompt", &json!({"prompt": prompt}));
+    assert_eq!(s.did(), "woken");
+    assert_eq!(s.holder(), who, "the same session");
+}
+
+#[test]
+fn a_stopped_lane_whose_agent_is_gone_loses_its_lease_and_needs_someone() {
+    let s = Setup::new(1);
+    s.used(98);
+    assert!(s.batch(&LANE_1, "lane"));
+    let lease = || s.ok("lane", &["work", "get", "1"])["lease_expires_at"].take();
+    let before = lease();
+    s.set("agents", "");
+    s.used(1);
+    assert_eq!(s.went_on()[0]["did"], "waiting");
+    assert_eq!(lease(), before);
+    let old = "UPDATE lanes SET lease_expires_at = '2020-01-01T00:15:00.000Z'";
+    s.db().execute(old, []).unwrap();
+    let lane = s.ok("owner", &["lanes"])["items"][0].take();
+    assert_eq!(lane["lane"], "needs you", "{lane}");
+}
+
+#[test]
+fn a_lane_let_go_after_a_reset_nobody_could_read_goes_on() {
+    let s = Setup::new(1);
+    s.used(98);
+    assert!(s.batch(&LANE_1, "lane"));
+    let sql = "UPDATE events SET payload_json = json_set(payload_json, '$.resets_at', '2020-01-01')
+         WHERE kind = 'session.held'";
+    assert_eq!(s.db().execute(sql, []).unwrap(), 1);
+    s.ok("owner", &["work", "go-on", "1"]);
+    assert!(!s.batch(&LANE_1, "lane"));
+}
+
+#[test]
+fn a_stopped_lane_stays_on_its_accounts_line_when_the_name_changes() {
+    let s = Setup::new(1);
+    s.used(98);
+    assert!(s.batch(&LANE_1, "lane"));
+    let files = std::fs::read_dir(s.path("claude-usage")).unwrap();
+    let mut files = files.map(|f| f.unwrap().path());
+    let json = |p: &PathBuf| p.extension().is_some_and(|e| e == "json");
+    let file = files.find(json).unwrap();
+    let mut kept: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    kept["name"] = json!("main");
+    std::fs::write(&file, kept.to_string()).unwrap();
+    let inbox = s.inbox();
+    assert!(inbox.contains("Claude account main"), "{inbox}");
+    assert!(inbox.contains("1 stopped session(s)"), "{inbox}");
+}

@@ -245,6 +245,7 @@ fn help_matches_snapshots() {
             include_str!("snapshots/timer-remove.txt"),
         ),
         (&["hook"], include_str!("snapshots/hook.txt")),
+        (&["work", "go-on"], include_str!("snapshots/work-go-on.txt")),
     ] {
         let out = Command::new(env!("CARGO_BIN_EXE_chaperone"))
             .args(args)

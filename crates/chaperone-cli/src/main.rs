@@ -9,6 +9,7 @@ mod eval;
 mod evidence;
 mod explain;
 mod first_lane;
+mod holds;
 mod hook;
 mod inbox;
 mod issues;

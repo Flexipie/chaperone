@@ -444,6 +444,14 @@ A `max_context` equal to its event's `default_context` was not passed by the own
 `<kind>:<session>:<time>` and read by that key. For a summary the time is that of the session's newest `orchestrator.prompted`, or
 nothing, so there is one until the owner types again. An older binary that rebuilds a ledger with them fails, as on any new kind.
 
+### Sessions
+
+| Kind | Command | Payload |
+| --- | --- | --- |
+| `session.held` | `hook tool-batch`, `hook prompt`, `hook stop`, `hook stop-failure`, `queue run`, `work go-on` | `on` (true: the session stopped as its Claude login is full; false: it went on, or is over), `session`, `agent` (its name in herdr), `work` (null for an orchestrator), `login` (which reading it is), `account` (its name then), `config_dir` (null: the default one), `model` (null when not known), `why`, `resets_at`, `until` (from `work go-on` only: it is not stopped again before then) (#588) |
+
+It names no lane, so it is no fact of one, and folds into nothing. It is keyed `session.held:<session>:<time>`, and a session's newest one stands.
+
 ### Usage
 
 | Kind | Command | Payload |

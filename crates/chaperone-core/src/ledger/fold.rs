@@ -100,7 +100,7 @@ pub(super) fn fold(conn: &Connection, e: &Event) -> Result<(), LedgerError> {
         // A note is on a key, an order on a repo, not a lane (ADR 0007,
         // #119): nothing to fold.
         DossierNoted | BacklogPrioritised | QueueMarked => {}
-        OrchestratorPrompted | OrchestratorOutgrown | OrchestratorSummarized => {}
+        OrchestratorPrompted | OrchestratorOutgrown | OrchestratorSummarized | SessionHeld => {}
         UsageReported if e.lane_id.is_none() => {}
         QueueAdded | QueueMoved | QueueRemoved | QueueLimited | QueueSwitched | QueueStarted
         | QueueFailed => queue::fold(conn, e)?,

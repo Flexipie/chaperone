@@ -120,6 +120,22 @@ pub fn context(path: &Path) -> io::Result<Option<u64>> {
     Ok(tokens)
 }
 
+/// `None` after a `/model` with no answer since: which model it chose is not read.
+pub fn last_model(path: &Path) -> io::Result<Option<String>> {
+    let mut model = None;
+    lines(path, |line| {
+        if parse(line, b"<command-name>/model<").is_some_and(|d| d["type"] != "assistant") {
+            model = None;
+        }
+        let said = parse(line, b"\"model\"").filter(|d| d["type"] == "assistant");
+        let said = said.and_then(|d| d["message"]["model"].as_str().map(String::from));
+        // Claude Code's own messages name `<synthetic>`.
+        model = said.filter(|m| !m.starts_with('<')).or(model.take());
+        true
+    })?;
+    Ok(model)
+}
+
 /// How long a transcript goes unwritten before its last message counts
 /// without a stop.
 const IDLE: std::time::Duration = std::time::Duration::from_secs(10 * 60);

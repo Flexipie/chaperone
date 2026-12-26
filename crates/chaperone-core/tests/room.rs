@@ -138,7 +138,7 @@ fn a_failed_read_is_no_room_past_90_at_the_last_good_one() {
 
 #[test]
 fn a_reading_is_shared_and_ages_faster_near_the_limit() {
-    for (used, fresh) in [("79", 290), ("80", 50), ("91", 20)] {
+    for (used, fresh) in [("79", 290), ("80", 50), ("91", 20), ("95", 5)] {
         let s = Setup::new();
         s.usage(Some(used), "");
         std::thread::scope(|t| {

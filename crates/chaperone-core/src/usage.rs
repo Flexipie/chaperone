@@ -12,7 +12,7 @@ use rusqlite::{OptionalExtension, params};
 use serde::Serialize;
 use serde_json::{Map, Value, json};
 
-pub use scan::{Session, context};
+pub use scan::{Session, context, last_model};
 
 use crate::checks::lane_exists;
 use crate::ledger::{

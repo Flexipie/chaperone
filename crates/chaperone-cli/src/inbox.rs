@@ -5,6 +5,7 @@ use std::ffi::OsStr;
 use std::path::Path;
 
 use chaperone_core::checks::{AskInput, AttentionInput, line_break};
+use chaperone_core::holds::Hold;
 use chaperone_core::ledger::{Actor, Ledger};
 use chaperone_core::merge::prompt_agent;
 use chaperone_core::overlap;
@@ -16,6 +17,7 @@ use serde_json::{Value, json};
 
 use crate::cleanup;
 use crate::cli::{ActorArgs, AskArgs};
+use crate::holds;
 use crate::lanes::herdr_agents;
 use crate::machines::{Asked, INBOX, Machines};
 use crate::orchestrate;
@@ -247,14 +249,45 @@ pub fn rows(
         .iter()
         .filter(|i| i.waiting.is_none() && on_claude(i));
     let queued = queued.count();
-    rows.extend(full.into_iter().map(|f| {
-        let why = format!(
+    let mut stopped = holds::on(ledger)?;
+    let key = |h: &Hold| -> Result<String, CliError> {
+        let Some(work) = h.work else {
+            return Ok(h.agent.clone());
+        };
+        let item = ledger.work_get(work, &now)?;
+        let key = item.ok().and_then(|i| i.source_key);
+        let key = key.unwrap_or_else(|| format!("work {work}"));
+        Ok(format!(
+            "{key} (`chaperone work go-on {work}` lets it go on now)"
+        ))
+    };
+    for f in full {
+        let of = stopped.extract_if(.., |h| h.login == f.id);
+        let of = of.map(|h| key(&h)).collect::<Result<Vec<_>, _>>()?;
+        let mut why = format!(
             "{}; {queued} queued item(s) and the check of {held} lane(s) wait for it",
             f.why
         );
-        json!({"group": "queue", "state": "account full", "why": why, "repo": null,
-            "key": format!("Claude account {}", f.login)})
-    }));
+        if !of.is_empty() {
+            let (n, of) = (of.len(), of.join(", "));
+            why += &format!("; {n} stopped session(s) go on by themselves after that: {of}");
+        }
+        rows.push(
+            json!({"group": "queue", "state": "account full", "why": why, "repo": null,
+            "key": format!("Claude account {}", f.login)}),
+        );
+    }
+    for h in stopped {
+        let why = format!(
+            "it stopped as Claude account {} was full ({}); the next `queue run` goes on with it \
+             if there is room",
+            h.account, h.why
+        );
+        rows.push(
+            json!({"group": "queue", "state": "stopped", "why": why, "repo": null,
+            "key": key(&h)?}),
+        );
+    }
     for stop in queue.stops {
         let mut row = value(&stop)?;
         row["group"] = json!("queue");

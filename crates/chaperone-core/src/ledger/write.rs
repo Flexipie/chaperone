@@ -486,6 +486,7 @@ fn guard(tx: &Transaction, event: &mut Event) -> Checked<()> {
         OrchestratorPrompted | OrchestratorOutgrown | OrchestratorSummarized => {
             check!(orchestrators::guard(tx, event));
         }
+        SessionHeld => {}
         _ => {
             if event.spec_id.is_some() {
                 refuse!(invalid("only spec events and lane.created name a spec"));

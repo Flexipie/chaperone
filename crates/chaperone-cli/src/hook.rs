@@ -1,34 +1,37 @@
 //! `chaperone hook <event>`: the plugin's Claude Code hooks, in a session
 //! started with `CHAPERONE_WORK`, for the lane it claimed last, else that
 //! one, on a schema 2 pipeline. Denies `gh pr merge` and `work ready
-//! --yes`, and may block a stop; anything else prints nothing. In a repo's
+//! --yes`, may block a stop, and ends a full-login session's turn
+//! ([`stopped`]); anything else prints nothing. In a repo's
 //! orchestrator session (`CHAPERONE_ORCHESTRATOR`), see [`orchestrator`].
 
 use std::ffi::OsStr;
-use std::io::Read;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
 use chaperone_core::checks::{AttentionInput, NOTE_CHARS};
+use chaperone_core::holds::Hold;
 use chaperone_core::ledger::{Actor, Ledger};
 use chaperone_core::merge::prompt_agent;
 use chaperone_core::orchestrators::{CHAT_CONTEXT, Orchestrator};
 use chaperone_core::pipeline::sha_prefix_eq;
-use chaperone_core::usage::Roots;
+use chaperone_core::usage::{Roots, last_model};
 use chaperone_core::work::{HandoffInput, UpdateInput, WorkItem, api_blocked, is_terminal};
 use serde_json::{Value, json};
 
 use crate::checks::lane_pipeline;
 use crate::cli::{ActorArgs, HookEvent};
 use crate::inbox::unbroken;
+use crate::merge::in_agent_session;
 use crate::orchestrate;
+use crate::plans::session_full;
 use crate::tui::ASKS_FOR_WORK;
 use crate::work::observed_head;
 
 /// How long `stop` waits on its usage write after its answer is printed,
-/// inside the hook's 10 s timeout.
+/// inside the hook's timeout.
 const USAGE_DEADLINE: Duration = Duration::from_secs(5);
 
 /// The error kinds a lane is resumed after (#415): Claude Code sends
@@ -41,13 +44,127 @@ const RESUME_WAITS: [u64; 2] = [60, 180];
 
 pub fn run(event: HookEvent, db: &Path) -> ! {
     let mut usage = None;
-    if let Some(out) = answer(event, db, &mut usage) {
+    let input = input(event).unwrap_or_default();
+    let out = answer(event, db, &input, &mut usage);
+    if let Some(out) = stopped(event, db, &input, out.as_ref()).or(out) {
         println!("{out}");
     }
     if let Some((work, project)) = usage {
         report_usage(db, work, project);
     }
     std::process::exit(0)
+}
+
+fn input(event: HookEvent) -> Option<Value> {
+    if !in_agent_session() {
+        return None;
+    }
+    if let HookEvent::Resume = event {
+        let input: Value = serde_json::from_str(&std::env::var("CHAPERONE_RESUME").ok()?).ok()?;
+        std::thread::sleep(Duration::from_secs(input["wait"].as_u64()?));
+        return Some(input);
+    }
+    serde_json::from_reader(std::io::stdin()).ok()
+}
+
+/// Any of these: the session does not run on its config directory's login. A hook is never given
+/// CLAUDE_CODE_OAUTH_TOKEN (code.claude.com/docs/en/hooks); who moves a chat to another account
+/// by it sets the first of these too.
+const OTHER_LOGIN: &[&str] = &[
+    "CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG",
+    "ANTHROPIC_API_KEY",
+    "ANTHROPIC_AUTH_TOKEN",
+    "ANTHROPIC_BASE_URL",
+    "CLAUDE_CODE_USE_BEDROCK",
+    "CLAUDE_CODE_USE_VERTEX",
+    "CLAUDE_CODE_USE_FOUNDRY",
+];
+
+/// Claude Code keeps what was sent, and what `out` asks, in the chat.
+fn stopped(event: HookEvent, db: &Path, input: &Value, out: Option<&Value>) -> Option<Value> {
+    let asks = match event {
+        HookEvent::ToolBatch | HookEvent::Prompt => input.is_object(),
+        HookEvent::Stop => out.is_some(),
+        HookEvent::StopFailure => input["error"] == "rate_limit",
+        _ => false,
+    };
+    if !asks {
+        return None;
+    }
+    let actor = ActorArgs::default().resolve();
+    let session = actor.session.clone()?;
+    let newest = || {
+        let ledger = Ledger::open_read_only(db).ok()?;
+        ledger.session_holds(Some(&session)).ok()?.pop()
+    };
+    let is_prompt = matches!(event, HookEvent::Prompt);
+    let mut last: Option<Hold> = is_prompt.then(newest).flatten();
+    let was = last.as_ref().filter(|h| h.on);
+    let said = || last_model(Path::new(input["transcript_path"].as_str()?)).ok()?;
+    let model = input["model"].as_str().map(String::from).or_else(said);
+    let config_dir = std::env::var_os("CLAUDE_CONFIG_DIR").map(PathBuf::from);
+    let set = |k: &&str| std::env::var_os(k).is_some_and(|v| !v.is_empty());
+    let full = match OTHER_LOGIN.iter().any(set) {
+        true => None,
+        false => session_full(db, config_dir.clone(), model.as_deref()),
+    };
+    let Some(full) = full else {
+        if let Some(was) = was {
+            let on = Hold {
+                on: false,
+                ..was.clone()
+            };
+            let _ = Ledger::open(db).ok()?.session_hold(&actor, &on);
+        }
+        return None;
+    };
+    last = last.or_else(newest);
+    let ledger = Ledger::open(db).ok()?;
+    let now = ledger.now().ok()?;
+    if last.as_ref().is_some_and(|h| h.until.as_ref() > Some(&now)) {
+        return None;
+    }
+    let repo = std::env::var("CHAPERONE_ORCHESTRATOR").ok();
+    let hold = Hold {
+        on: true,
+        agent: match &repo {
+            Some(repo) => orchestrate::agent_name(repo),
+            None => actor.agent.clone()?,
+        },
+        work: match repo {
+            Some(_) => None,
+            None => Some(ledger.work_claimed_last(&actor).ok()?.or_else(spawned)?),
+        },
+        session,
+        login: full.id,
+        account: full.login,
+        config_dir,
+        model,
+        why: full.why,
+        resets_at: full.resets_at,
+        until: None,
+    };
+    // A subagent's session goes on when its parent has room.
+    let same = |h: &Hold| h.on && h.resets_at == hold.resets_at && h.model == hold.model;
+    if input["agent_id"].is_null() && !last.as_ref().is_some_and(same) {
+        ledger.session_hold(&actor, &hold).ok()?.ok()?;
+    }
+    let mut why = format!(
+        "Chaperone stopped this session before its next model call: Claude account {} has no \
+         room, {}. It goes on by itself once there is.",
+        hold.account, hold.why
+    );
+    if let Some(work) = hold.work {
+        why += &format!(" The owner lets it go on now with `chaperone work go-on {work}`.");
+    }
+    if let Some(reason) = out.and_then(|o| o["reason"].as_str()) {
+        why += &format!("\nWhen it goes on: {reason}");
+    }
+    Some(json!({"continue": false, "stopReason": why}))
+}
+
+fn spawned() -> Option<i64> {
+    std::env::var("CHAPERONE_WORK").ok()?.parse().ok()
 }
 
 /// The lane session's own tokens, recorded every turn without the lane
@@ -77,24 +194,19 @@ fn report_usage(db: &Path, work: i64, project: PathBuf) {
 
 /// The hook's answer; for `stop` on a lane it reads, `usage` is set to the
 /// lane and its transcript's folder.
-fn answer(event: HookEvent, db: &Path, usage: &mut Option<(i64, PathBuf)>) -> Option<Value> {
-    if let Ok(repo) = std::env::var("CHAPERONE_ORCHESTRATOR") {
-        return orchestrator(event, db, &repo);
+fn answer(
+    event: HookEvent,
+    db: &Path,
+    input: &Value,
+    usage: &mut Option<(i64, PathBuf)>,
+) -> Option<Value> {
+    if input.is_null() || matches!(event, HookEvent::ToolBatch) {
+        return None;
     }
-    let spawned: i64 = std::env::var("CHAPERONE_WORK").ok()?.parse().ok()?;
-    let input: Value = match event {
-        HookEvent::Resume => {
-            let input: Value =
-                serde_json::from_str(&std::env::var("CHAPERONE_RESUME").ok()?).ok()?;
-            std::thread::sleep(Duration::from_secs(input["wait"].as_u64()?));
-            input
-        }
-        _ => {
-            let mut input = String::new();
-            std::io::stdin().read_to_string(&mut input).ok()?;
-            serde_json::from_str(&input).ok()?
-        }
-    };
+    if let Ok(repo) = std::env::var("CHAPERONE_ORCHESTRATOR") {
+        return orchestrator(event, db, input, &repo);
+    }
+    let spawned = spawned()?;
     let ledger = match event {
         HookEvent::StopFailure | HookEvent::Prompt | HookEvent::Resume => Ledger::open(db),
         _ => Ledger::open_read_only(db),
@@ -297,6 +409,7 @@ fn answer(event: HookEvent, db: &Path, usage: &mut Option<(i64, PathBuf)>) -> Op
             }
             None
         }
+        HookEvent::ToolBatch => None,
         HookEvent::Prompt => {
             if api_blocked(&item) {
                 let _ = ledger.work_lift_api_block(&actor, work).ok()?;
@@ -351,8 +464,7 @@ fn needs_someone(item: &WorkItem, handoff: &HandoffInput) -> bool {
 
 /// In the session `orchestrate` started for `repo`: only `chaperone merge`
 /// merges, since it keeps to the repo's risk rules.
-fn orchestrator(event: HookEvent, db: &Path, repo: &str) -> Option<Value> {
-    let input: Value = serde_json::from_reader(std::io::stdin()).ok()?;
+fn orchestrator(event: HookEvent, db: &Path, input: &Value, repo: &str) -> Option<Value> {
     match event {
         HookEvent::PreBash => {
             let command = input["tool_input"]["command"].as_str()?;
@@ -367,7 +479,7 @@ fn orchestrator(event: HookEvent, db: &Path, repo: &str) -> Option<Value> {
         HookEvent::Stop | HookEvent::StopFailure => {
             let ledger = Ledger::open(db).ok()?;
             let can_ask = matches!(event, HookEvent::Stop);
-            if let Some(ask) = past_context(&ledger, &input, repo, can_ask) {
+            if let Some(ask) = past_context(&ledger, input, repo, can_ask) {
                 return Some(json!({"decision": "block", "reason": ask}));
             }
             orchestrate::wake_soon(&ledger, db, repo, true);

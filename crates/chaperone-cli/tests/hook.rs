@@ -25,6 +25,13 @@ impl Lane {
         let dir = tempfile::tempdir().unwrap();
         let db = dir.path().join("ledger.db");
         let lane = Lane { dir, db };
+        let bin = lane.dir.path().join("bin");
+        std::fs::create_dir(&bin).unwrap();
+        let d = lane.dir.path().display();
+        let claude = format!("#!/bin/sh\necho x >> {d}/reads\ncat {d}/usage\n");
+        std::fs::write(bin.join("claude"), claude).unwrap();
+        let mode = std::os::unix::fs::PermissionsExt::from_mode(0o755);
+        std::fs::set_permissions(bin.join("claude"), mode).unwrap();
         lane.cli(&["migrate"]);
         lane.cli(&["work", "create", "--title", "t"]);
         lane.cli(&["work", "claim", "1"]);
@@ -74,6 +81,14 @@ impl Lane {
         let mut cmd = Command::new(BIN);
         cmd.arg("--db").arg(&self.db).args(["hook", event]);
         cmd.envs([("DAISY_AGENT", "lane"), ("DAISY_SESSION", "lane")]);
+        let bin = self.dir.path().join("bin");
+        cmd.env(
+            "PATH",
+            format!("{}:{}", bin.display(), std::env::var("PATH").unwrap()),
+        );
+        for var in ["CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG", "CLAUDE_CONFIG_DIR"] {
+            cmd.env_remove(var);
+        }
         cmd.envs(env.iter().copied());
         match work {
             Some(work) => cmd.env("CHAPERONE_WORK", work),
@@ -88,6 +103,42 @@ impl Lane {
         let out = child.wait_with_output().unwrap();
         assert!(out.status.success(), "{event}: {out:?}");
         String::from_utf8(out.stdout).unwrap()
+    }
+
+    fn usage(&self, text: Option<&str>) {
+        let _ = std::fs::remove_dir_all(self.dir.path().join("claude-usage"));
+        self.usage_later(text);
+    }
+
+    fn usage_later(&self, text: Option<&str>) {
+        let at = self.dir.path().join("usage");
+        match text {
+            Some(text) => std::fs::write(at, text).unwrap(),
+            None => drop(std::fs::remove_file(at)),
+        }
+        let kept = std::fs::read_dir(self.dir.path().join("claude-usage"));
+        for file in kept.into_iter().flatten().map(|f| f.unwrap().path()) {
+            if file.extension().is_some_and(|e| e == "json") {
+                let text = std::fs::read(&file).unwrap();
+                let mut kept: Value = serde_json::from_slice(&text).unwrap();
+                kept["tried_at"] = json!(0);
+                std::fs::write(file, kept.to_string()).unwrap();
+            }
+        }
+    }
+
+    fn holds(&self) -> Vec<Value> {
+        let held = self.events().into_iter();
+        held.filter(|(k, _)| k == "session.held")
+            .map(|(_, p)| p)
+            .collect()
+    }
+
+    fn stops(&self, event: &str, input: Value, env: &[(&str, &str)]) -> String {
+        let out = self.hook_env(Some("1"), event, input, env);
+        let out: Value = serde_json::from_str(&out).unwrap_or_default();
+        assert!(out["stopReason"].is_null() || out["continue"] == false);
+        out["stopReason"].as_str().unwrap_or_default().into()
     }
 
     /// As the dotfiles' `lane-failure.py` does when a turn ends on an API error.
@@ -738,4 +789,167 @@ fn stop_blocks_a_lane_that_needs_someone_and_asked_nothing() {
         stop(needs).contains("chaperone ask"),
         "a new stop, a new question"
     );
+}
+
+const FULL: &str = "Current week (all models): 98% used";
+
+#[test]
+fn a_batch_on_a_full_login_stops_the_session_and_holds_it_once() {
+    let lane = Lane::new();
+    let batch = || lane.stops("tool-batch", json!({"model": "claude-opus-5-6"}), &[]);
+    lane.usage(Some("Current week (all models): 97% used"));
+    assert_eq!(batch(), "");
+    assert_eq!(lane.holds(), Vec::<Value>::new());
+    let item = lane.cli(&["work", "get", "1"]);
+
+    lane.usage(Some(FULL));
+    for _ in 0..2 {
+        let why = batch();
+        assert!(why.contains("no room, week at 98% used"), "{why}");
+        assert!(why.contains("chaperone work go-on 1"), "{why}");
+    }
+    let holds = lane.holds();
+    assert_eq!(holds.len(), 1);
+    let hold = |k: &str| holds[0][k].clone();
+    assert_eq!(
+        (hold("on"), hold("agent"), hold("work")),
+        (json!(true), json!("lane"), json!(1))
+    );
+    let kept = lane.cli(&["work", "get", "1"]);
+    for field in ["status", "session", "lease_expires_at"] {
+        assert_eq!(kept[field], item[field], "{field}");
+    }
+}
+
+#[test]
+fn which_limit_stops_which_session() {
+    let model = "Current week (all models): 10% used\nCurrent week (Opus): 99% used";
+    let credits = "You are currently using your overages to power your Claude Code usage\n\
+         Current week (all models): 40% used";
+    let subscription = "You are currently using your subscription to power your Claude Code usage\n\
+         Current week (all models): 40% used";
+    let spare = [("CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG", "1")];
+    let key = [("ANTHROPIC_API_KEY", "k")];
+    let opus = json!({"model": "claude-opus-5-6"});
+    for (usage, input, env, want) in [
+        (Some(model), &opus, &[][..], "Opus"),
+        (Some(model), &json!({"model": "claude-haiku-5-5"}), &[], ""),
+        (Some(model), &json!({}), &[], ""),
+        (Some(credits), &opus, &[], "paid usage credits in use"),
+        (Some(subscription), &opus, &[], ""),
+        (Some(FULL), &opus, &spare, ""),
+        (Some(FULL), &opus, &key, ""),
+        (None, &opus, &[], ""),
+    ] {
+        let lane = Lane::new();
+        lane.usage(usage);
+        let why = lane.stops("tool-batch", input.clone(), env);
+        assert_eq!(why.is_empty(), want.is_empty(), "{usage:?} {input} {why}");
+        assert!(why.contains(want), "{usage:?} {input} {why}");
+    }
+    let lane = Lane::new();
+    lane.usage(Some("Current week (all models): 91% used"));
+    assert_eq!(lane.stops("tool-batch", json!({}), &[]), "");
+    lane.usage_later(None);
+    let why = lane.stops("tool-batch", json!({}), &[]);
+    assert!(why.contains("cannot be read now"), "{why}");
+}
+
+#[test]
+fn the_owners_own_chat_is_not_stopped_and_reads_nothing() {
+    let lane = Lane::new();
+    lane.usage(Some(FULL));
+    for event in ["tool-batch", "prompt", "stop"] {
+        assert_eq!(lane.hook(None, event, json!({"prompt": "hi"})), "");
+    }
+    assert!(!lane.dir.path().join("reads").exists());
+}
+
+#[test]
+fn a_subagent_is_stopped_and_its_session_not_held_for_it() {
+    let lane = Lane::new();
+    lane.usage(Some(FULL));
+    let why = lane.stops("tool-batch", json!({"agent_id": "a1"}), &[]);
+    assert!(why.contains("98% used"), "{why}");
+    assert_eq!(lane.holds(), Vec::<Value>::new());
+}
+
+/// Claude Code keeps a prompt it stopped in the chat, so an answer in it is read.
+#[test]
+fn a_prompt_is_stopped_while_full_and_ends_the_hold_once_there_is_room() {
+    let lane = Lane::new();
+    let id = common::typed_after_a_question(&lane.db);
+    let owner = ["--agent", "owner", "--session", "o"];
+    lane.cli(&[&["answer", &id.to_string(), "Yes."][..], &owner].concat());
+    let opus = "Current week (all models): 10% used\nCurrent week (Opus): 99% used";
+    lane.usage(Some(opus));
+    let said = |m: &str| json!({"type": "assistant", "message": {"model": m}}).to_string();
+    let transcript = lane.dir.path().join("t.jsonl");
+    let lines = [said("claude-opus-5-6"), said("<synthetic>")].join("\n");
+    std::fs::write(&transcript, lines).unwrap();
+    let text = format!("Chaperone (answer {id}): Yes.");
+    let prompt = json!({"prompt": text, "transcript_path": transcript});
+    let why = lane.stops("prompt", prompt.clone(), &[]);
+    assert!(why.contains("Opus"), "an idle session's model: {why}");
+    let read = |(k, p): &(String, Value)| k == "attention.recorded" && p["type"] == "read";
+    assert_eq!(lane.events().iter().filter(|e| read(e)).count(), 1);
+    assert_eq!(lane.holds().len(), 1);
+
+    lane.usage(Some("Current week (Opus): 1% used"));
+    assert_eq!(lane.stops("prompt", prompt.clone(), &[]), "");
+    assert_eq!(lane.stops("prompt", prompt, &[]), "");
+    let holds = lane.holds();
+    assert_eq!((holds.len(), &holds[1]["on"]), (2, &json!(false)));
+}
+
+#[test]
+fn a_stop_that_would_send_a_full_session_on_ends_it_with_that_reason() {
+    let lane = Lane::new();
+    lane.usage(Some(FULL));
+    assert_eq!(lane.stops("stop", json!({}), &[]), "");
+    assert_eq!(lane.holds(), Vec::<Value>::new(), "it waits for nothing");
+    let at = lane.cli(&["work", "get", "1"])["updated_at"].take();
+    let at = ["--expected-updated-at", at.as_str().unwrap()];
+    let needs = ["work", "update", "1", "--next-action", "needs you: a key"];
+    lane.cli(&[&needs[..], &at].concat());
+    let why = lane.stops("stop", json!({}), &[]);
+    assert!(
+        why.contains("When it goes on: This lane needs someone"),
+        "{why}"
+    );
+    assert_eq!(lane.holds().len(), 1);
+}
+
+#[test]
+fn a_rate_limit_stop_of_a_full_login_is_held() {
+    let lane = Lane::new();
+    lane.usage(Some("Current week (all models): 40% used"));
+    lane.hook(Some("1"), "stop-failure", json!({"error": "rate_limit"}));
+    assert_eq!(lane.holds().len(), 0, "a passing 429");
+    lane.usage(Some("Current week (all models): 100% used"));
+    lane.hook(Some("1"), "stop-failure", json!({"error": "rate_limit"}));
+    assert_eq!(lane.holds().len(), 1);
+}
+
+#[test]
+fn a_prompt_after_a_model_switch_is_not_stopped_for_the_old_model() {
+    let lane = Lane::new();
+    lane.usage(Some(
+        "Current week (all models): 10% used\nCurrent week (Opus): 99% used",
+    ));
+    let transcript = lane.dir.path().join("t.jsonl");
+    let answer = json!({"type": "assistant", "message": {"model": "claude-opus-5-6"}});
+    let switch = "<command-name>/model</command-name><command-args>sonnet</command-args>";
+    let switch = json!({"type": "user", "message": {"content": switch}});
+    let prompt = json!({"prompt": "go on", "transcript_path": transcript});
+    for (lines, stops) in [
+        (vec![&answer], true),
+        (vec![&answer, &switch], false),
+        (vec![&answer, &switch, &answer], true),
+    ] {
+        let lines: String = lines.iter().map(|l| format!("{l}\n")).collect();
+        std::fs::write(&transcript, &lines).unwrap();
+        let why = lane.stops("prompt", prompt.clone(), &[]);
+        assert_eq!(!why.is_empty(), stops, "{lines}{why}");
+    }
 }

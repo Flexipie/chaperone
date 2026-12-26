@@ -783,6 +783,7 @@ fn stop_blocks_a_moved_head_until_the_lane_hands_off_active() {
         let mut hook = Command::new(BIN);
         let hook = hook.arg("--db").arg(&lane.db).args(["hook", "stop"]);
         let hook = hook.env("CHAPERONE_WORK", "1").stdin(Stdio::piped());
+        let hook = hook.env("CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG", "1");
         let mut child = hook.stdout(Stdio::piped()).spawn().unwrap();
         let input = json!({"stop_hook_active": active}).to_string();
         child
