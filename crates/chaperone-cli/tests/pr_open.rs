@@ -6,27 +6,14 @@
 
 mod common;
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::Command;
 
 use chaperone_core::ledger::{Actor, Applied, EventKind, Ledger, Mutation};
+use common::git_with as git;
 use serde_json::{Value, json};
 
 const BIN: &str = env!("CARGO_BIN_EXE_chaperone");
-
-/// A git call in `wt`, after writing `files` there.
-fn git(wt: &Path, args: &[&str], files: &[(&str, &[u8])]) -> String {
-    for (path, bytes) in files {
-        std::fs::write(wt.join(path), bytes).unwrap();
-    }
-    let mut cmd = Command::new("git");
-    cmd.env("PATH", common::path());
-    cmd.arg("-C").arg(wt);
-    let out = cmd.args(["-c", "user.name=t", "-c", "user.email=t@t"]);
-    let out = out.args(args).output().unwrap();
-    assert!(out.status.success(), "git {args:?}");
-    String::from_utf8(out.stdout).unwrap().trim().to_string()
-}
 
 const BASE: &str = "api repos/{owner}/{repo}/pulls?state=open&head={owner}%3Afeat \
                     --jq .[0].base.ref // \"\"\n";

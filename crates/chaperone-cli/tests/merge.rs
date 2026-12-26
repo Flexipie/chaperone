@@ -5,6 +5,7 @@ mod common;
 use std::process::Command;
 
 use chaperone_core::ledger::{Actor, Applied, EventKind, Ledger, Mutation};
+use common::git;
 use serde_json::{Value, json};
 
 const BIN: &str = env!("CARGO_BIN_EXE_chaperone");
@@ -949,15 +950,6 @@ fn only_the_owner_records_a_pr_of_another_branch() {
     }
 }
 
-fn git_in(wt: &std::path::Path, args: &[&str]) -> String {
-    let mut cmd = Command::new("git");
-    let cmd = cmd.env("PATH", common::path()).arg("-C").arg(wt);
-    let cmd = cmd.args(["-c", "user.name=t", "-c", "user.email=t@t"]);
-    let out = cmd.args(args).output().unwrap();
-    assert!(out.status.success(), "git {args:?}: {out:?}");
-    String::from_utf8(out.stdout).unwrap().trim().to_string()
-}
-
 /// Lane 1 on v21, ready with a YES on its worktree's commit, and a fake `gh`.
 struct Risky {
     dir: tempfile::TempDir,
@@ -971,14 +963,14 @@ impl Risky {
         for d in [&wt, &bin] {
             std::fs::create_dir(d).unwrap();
         }
-        git_in(&wt, &["init", "-q", "-b", "main"]);
-        git_in(&wt, &["commit", "-q", "--allow-empty", "-m", "base"]);
-        git_in(&wt, &["update-ref", "refs/remotes/origin/main", "main"]);
-        git_in(&wt, &["checkout", "-qb", "feat"]);
+        git(&wt, &["init", "-q", "-b", "main"]);
+        git(&wt, &["commit", "-q", "--allow-empty", "-m", "base"]);
+        git(&wt, &["update-ref", "refs/remotes/origin/main", "main"]);
+        git(&wt, &["checkout", "-qb", "feat"]);
         std::fs::write(wt.join("lib.rs"), "a\n").unwrap();
-        git_in(&wt, &["add", "."]);
-        git_in(&wt, &["commit", "-qm", "feat"]);
-        let head = git_in(&wt, &["rev-parse", "HEAD"]);
+        git(&wt, &["add", "."]);
+        git(&wt, &["commit", "-qm", "feat"]);
+        let head = git(&wt, &["rev-parse", "HEAD"]);
         let file = |name: &str| dir.path().join(name);
         let (log, view, merged) = (file("gh.log"), file("view.json"), file("merged.json"));
         for (file, state) in [(&view, "OPEN"), (&merged, "MERGED")] {
@@ -1063,7 +1055,7 @@ impl Risky {
     }
 
     fn git(&self, args: &[&str]) -> String {
-        git_in(&self.dir.path().join("wt"), args)
+        git(&self.dir.path().join("wt"), args)
     }
 
     /// Moves the base to a commit whose profile is `profile`.

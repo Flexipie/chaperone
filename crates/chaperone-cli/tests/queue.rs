@@ -498,16 +498,7 @@ fn ready_in_a_worktree() -> Machine {
 }
 
 fn git(m: &Machine, args: &[&str]) -> String {
-    let user = ["-c", "user.name=t", "-c", "user.email=t@t"];
-    let out = Command::new("git")
-        .arg("-C")
-        .arg(m.path("wt"))
-        .args(user)
-        .args(args)
-        .output();
-    let out = out.unwrap();
-    assert!(out.status.success(), "{args:?}: {out:?}");
-    String::from_utf8(out.stdout).unwrap().trim().into()
+    common::git(&m.path("wt"), args)
 }
 
 fn commit(m: &Machine) {
