@@ -1397,6 +1397,52 @@ fn a_level_is_set_here_and_on_another_machine_and_shown() {
 }
 
 #[test]
+fn p_among_the_levels_pauses_that_repos_orchestrator_and_not_the_queue() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = two_machines(dir.path());
+    let mut there = state(json!({}));
+    there["levels"] = json!({"o/r": "watch"});
+    app.found(Read::State("server".into()), Ok(vec![there]));
+    press(&mut app, KeyCode::Char('s'));
+    let job = |machine: Option<&str>, repo: &str, pause| {
+        Some(Job::Orchestrator(
+            machine.map(String::from),
+            repo.into(),
+            pause,
+        ))
+    };
+    let first = press(&mut app, KeyCode::Char('p'));
+    let here = app.level_row().map(|(repo, _, _)| repo.to_string());
+    assert_eq!(first, job(None, &here.unwrap(), true));
+    while !matches!(app.level_row(), Some(("o/r", "server", _))) {
+        press(&mut app, KeyCode::Down);
+    }
+    assert_eq!(
+        press(&mut app, KeyCode::Char('p')),
+        job(Some("server"), "o/r", true)
+    );
+
+    let why = "you paused its orchestrator 2h ago, nothing waits for it: `chaperone queue resume \
+         --orchestrator O/R` on its machine lets it go on";
+    let row = json!({"group": "queue", "state": "paused", "repo": "O/R", "why": why});
+    assert!(
+        says(&row).ends_with("waits for it: s in the Queue, then p on the repo, lets it go on")
+    );
+    app.load(Ok(Snapshot {
+        inbox: vec![on("server", row)],
+        queue: vec![on("laptop", queued("o/r#1", None))],
+        state: state(json!({"o/both": {}})),
+        ..Snapshot::default()
+    }));
+    let shown = screen(&mut app, 140, 40).join("\n");
+    assert!(shown.contains("o/r on server, paused"), "{shown}");
+    assert_eq!(
+        press(&mut app, KeyCode::Char('p')),
+        job(Some("server"), "o/r", false)
+    );
+}
+
+#[test]
 fn a_level_set_on_the_screen_is_in_the_ledger_and_in_what_it_says() {
     let dir = tempfile::tempdir().unwrap();
     let db = dir.path().join("ledger.db");

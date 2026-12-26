@@ -1445,7 +1445,13 @@ impl Ui<'_> {
                     picks.push((out.0.len(), i));
                     let paused = app.is_paused(&row.machine);
                     let name = match &row.repo {
-                        Some(repo) if *levels => format!("{repo}{}", on(app, &row.machine)),
+                        Some(repo) if *levels => {
+                            let paused = match app.orchestrator_paused(repo, &row.machine) {
+                                true => ", paused",
+                                false => "",
+                            };
+                            format!("{repo}{}{paused}", on(app, &row.machine))
+                        }
                         Some(repo) => format!("  {repo}"),
                         None if paused => format!("{}, paused", app.machine_name(&row.machine)),
                         None => app.machine_name(&row.machine).into(),
@@ -1476,6 +1482,7 @@ impl Ui<'_> {
                         "off: nothing runs by itself",
                         "watch: its orchestrator looks after the running lanes",
                         "auto: and queued issues are planned and started",
+                        "p: its orchestrator does nothing by itself until p again",
                     ] {
                         out.0.push(Line::raw(what));
                     }
@@ -1486,6 +1493,7 @@ impl Ui<'_> {
                         &[
                             (Act::Fewer, "←", "less"),
                             (Act::More, "→", "more"),
+                            (Act::Pause, "p", "pause or resume"),
                             (Act::Confirm, "↵", "save"),
                             (Act::Cancel, "esc", "cancel"),
                         ],
@@ -2275,6 +2283,7 @@ fn state_name(row: &Value) -> &'static str {
         "quiet" => "Quiet",
         "not starting" => "Not started",
         "restarting" => "Restarting",
+        "paused" => "Paused",
         "not cleaned up" => "Not cleaned up",
         "no orchestrator" => "Not open",
         "not woken" => "Not woken",
@@ -2289,6 +2298,7 @@ fn group(row: &Value) -> &'static str {
         ("question", _) => "Answered, not yet read",
         ("ready", _) => "Ready to merge",
         ("queue", "restarting") => "Orchestrator restarting",
+        ("queue", "paused") => "Orchestrator paused",
         ("queue", "no orchestrator") => "No orchestrator",
         ("queue", "not woken") => "Orchestrator not woken",
         ("queue", "account full") => "Claude account full",

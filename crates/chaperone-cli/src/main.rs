@@ -4,6 +4,7 @@
 mod checks;
 mod cleanup;
 mod cli;
+mod counts;
 mod doctor;
 mod eval;
 mod evidence;
@@ -35,6 +36,7 @@ mod work;
 
 use std::io::{IsTerminal, Write};
 use std::path::{Path, PathBuf};
+use std::time::Instant;
 
 use chaperone_core::ledger::{Actor, Ledger, Refusal, SCHEMA_VERSION};
 use chaperone_core::pipeline;
@@ -49,6 +51,7 @@ use machines::Machines;
 use output::{CliError, Meta, Outcome};
 
 fn main() {
+    let started = Instant::now();
     let meta = Meta::default();
     let parsed = Cli::command().try_get_matches().and_then(|m| {
         let default = m.value_source("format") == Some(ValueSource::DefaultValue);
@@ -58,16 +61,16 @@ fn main() {
         Ok(parsed) => parsed,
         Err(e) => match e.kind() {
             ErrorKind::DisplayHelp | ErrorKind::DisplayVersion => e.exit(),
-            _ => finish(Err(CliError::from_clap(&e)), &meta, Format::Json),
+            _ => finish(Err(CliError::from_clap(&e)), &meta, Format::Json, started),
         },
     };
     let format = cli.format;
     let mut meta = meta;
     let result = run(cli, no_format, &mut meta);
-    finish(result, &meta, format)
+    finish(result, &meta, format, started)
 }
 
-fn finish(result: Result<Outcome, CliError>, meta: &Meta, format: Format) -> ! {
+fn finish(result: Result<Outcome, CliError>, meta: &Meta, format: Format, started: Instant) -> ! {
     let (text, code) = match &result {
         Ok(outcome) => (output::render_ok(outcome, meta, format), 0),
         Err(e) => (output::render_err(e, meta), output::exit_code(e)),
@@ -77,7 +80,24 @@ fn finish(result: Result<Outcome, CliError>, meta: &Meta, format: Format) -> ! {
     } else {
         std::io::stderr().write_all(text.as_bytes())
     };
+    counts::record(result.as_ref().err(), started.elapsed());
     std::process::exit(code);
+}
+
+fn braked(cmd: &Cmd, db: &Path) -> Result<(), CliError> {
+    let passes = matches!(cmd, Cmd::Migrate | Cmd::Hook { .. } | Cmd::Summarize { .. });
+    let said = || std::env::args().any(|a| a == "--said" || a.starts_with("--said="));
+    if passes || cmd.write_name().is_none() || !merge::in_agent_session() || said() {
+        return Ok(());
+    }
+    let who = cli::ActorArgs::default().resolve();
+    let session = who.session.as_deref().unwrap_or_default();
+    if !session.starts_with("orchestrator:") {
+        return Ok(());
+    }
+    Ledger::open_read_only(db)?
+        .orchestrator_brake(&who)?
+        .map_or(Ok(()), |r| Err(r.into()))
 }
 
 /// `text`: no `--format` was given, so a command with a text page prints it.
@@ -93,6 +113,9 @@ fn run(cli: Cli, text: bool, meta: &mut Meta) -> Result<Outcome, CliError> {
         Some(path) => path,
         None => default_db()?,
     };
+    if let Some(cmd) = &cli.cmd {
+        braked(cmd, &path)?;
+    }
     let Some(cmd) = cli.cmd else {
         if !(std::io::stdin().is_terminal() && std::io::stdout().is_terminal()) {
             let why = "a command is required: the UI opens only in a terminal";

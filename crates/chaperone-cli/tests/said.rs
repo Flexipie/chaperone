@@ -5,6 +5,8 @@ mod common;
 use std::path::PathBuf;
 use std::process::Command;
 
+use chaperone_core::ledger::{Actor, Ledger};
+use chaperone_core::queue::Level;
 use serde_json::{Value, json};
 
 const SHA: &str = "1111111111111111111111111111111111111111";
@@ -397,4 +399,43 @@ fn another_machine_cannot_read_this_chat() {
     std::fs::write(chat.path("machines.toml"), toml).unwrap();
     let there = [&APPROVE[..], &["--machine", "server"]].concat();
     chat.refused(&there, "yes", "another machine cannot read");
+}
+
+#[test]
+fn only_the_owner_pauses_an_orchestrator_and_lets_it_go_on() {
+    let mut chat = Chat::new();
+    chat.log(&["2019-01-01T00:00:00.000000Z start"]);
+    let ledger = Ledger::open(&chat.path("ledger.db")).unwrap();
+    let who = Actor {
+        agent: Some("owner".into()),
+        session: Some("cli".into()),
+    };
+    let on = ledger.level_set(&who, "o/r", Level::Watch, "/c", None, false);
+    on.unwrap().unwrap();
+    let started = ledger.orchestrator_start(&who, "o/r", None, "w").unwrap();
+    let session = json!(started.unwrap())["payload"]["session"].take();
+    let session = session.as_str().unwrap();
+    let envs = [
+        ("CHAPERONE_ORCHESTRATOR", "o/r"),
+        ("DAISY_SESSION", session),
+    ];
+    let run = |chat: &Chat, word: &str, said: &[&str]| {
+        let args = [&["queue", word, "--orchestrator", "o/r"][..], said].concat();
+        let (ok, out) = chat.run_with("orchestrator", &args, &envs);
+        (ok, out["message"].as_str().unwrap_or_default().to_string())
+    };
+    let (ok, why) = run(&chat, "pause", &[]);
+    assert!(!ok && why.contains("is the owner's"), "{why}");
+    chat.types("stop for now", AT);
+    chat.types("go on", "2020-01-01T00:00:00.000Z");
+    assert!(run(&chat, "pause", &["--said", "stop for now"]).0);
+
+    let (ok, why) = run(&chat, "resume", &["--said", "go on"]);
+    assert!(!ok && why.contains("before there was this"), "{why}");
+    assert!(!run(&chat, "resume", &[]).0);
+    chat.types("ok, go on", LATER);
+    assert!(run(&chat, "resume", &["--said", "ok, go on"]).0);
+    let owners = "kind = 'orchestrator.paused' AND actor_agent = 'owner'
+         AND payload_json->>'$.said.words' IS NOT NULL";
+    assert_eq!(chat.count(owners), 2);
 }

@@ -1153,6 +1153,10 @@ impl App {
                 self.dialog = Some(Dialog::Remove { machine, key });
             }
             Act::Pause => {
+                if let Some((repo, machine, paused)) = self.level_row() {
+                    let (machine, repo) = (self.other(machine), repo.to_string());
+                    return Some(Job::Orchestrator(machine, repo, !paused));
+                }
                 return self.pause();
             }
             Act::Limits | Act::Level => {
@@ -1359,6 +1363,29 @@ impl App {
         }
         .unwrap_or(&self.machine)
         .into()
+    }
+
+    pub fn level_row(&self) -> Option<(&str, &str, bool)> {
+        let Some(Dialog::Limits {
+            rows,
+            selected,
+            levels: true,
+        }) = &self.dialog
+        else {
+            return None;
+        };
+        let row = rows.get(*selected)?;
+        let (repo, machine) = (row.repo.as_deref()?, &*row.machine);
+        Some((repo, machine, self.orchestrator_paused(repo, machine)))
+    }
+
+    pub fn orchestrator_paused(&self, repo: &str, machine: &str) -> bool {
+        self.all(Tab::Inbox).iter().any(|r| {
+            r["group"] == "queue"
+                && r["state"] == "paused"
+                && str(r, "machine") == machine
+                && str(r, "repo").eq_ignore_ascii_case(repo)
+        })
     }
 
     fn pause(&mut self) -> Option<Job> {

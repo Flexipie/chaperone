@@ -352,6 +352,7 @@ pub enum Job {
         key: String,
     },
     Pause(Option<String>, bool),
+    Orchestrator(Option<String>, String, bool),
     /// Lanes at once, by machine and repo; no repo is the whole machine.
     Limit(Vec<(Option<String>, Option<String>, u32)>),
     Level(Vec<(Option<String>, String, Level)>),
@@ -586,6 +587,28 @@ impl Job {
                     false => format!("Resumed{on}"),
                 })
             }
+            Job::Orchestrator(machine, repo, pause) => {
+                let word = if pause { "pause" } else { "resume" };
+                let to = queue("queue pause", machine)?;
+                match to.machines.remote(to.name()).map_err(said)? {
+                    Some(remote) => {
+                        let args = vec!["queue", word, "--orchestrator", &repo];
+                        let done = remote.write(&as_actor(args, "--agent", &to.who));
+                        reread(&to.machines, &[INBOX]);
+                        done
+                    }
+                    None => orchestrate::pause(&to.ledger, db, &to.who, repo.clone(), pause, false),
+                }
+                .map_err(said)?;
+                let on = to.name().map_or(String::new(), |m| format!(" on {m}"));
+                Ok(match pause {
+                    true => format!(
+                        "Paused the orchestrator of {repo}{on}. Its lanes go on, and a merge \
+                         already handed to GitHub cannot be called back"
+                    ),
+                    false => format!("Resumed the orchestrator of {repo}{on}"),
+                })
+            }
             Job::Limit(limits) => {
                 for (machine, repo, lanes) in limits {
                     let to = queue("queue limit", machine)?;
@@ -787,6 +810,10 @@ pub fn with_key(why: String) -> String {
         (
             " (to change it: `chaperone queue level",
             ": m on a ready one in the Inbox makes room",
+        ),
+        (
+            ": `chaperone queue resume --orchestrator",
+            ": s in the Queue, then p on the repo, lets it go on",
         ),
         (
             "paused: `chaperone queue",

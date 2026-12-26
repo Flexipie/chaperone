@@ -320,6 +320,10 @@ fn read(
         limits.push(sizes(ledger, repo)?);
     }
     limits.extend(queue.paused.then(|| "the queue is paused".into()));
+    let paused = on.as_ref().and_then(|o| o.paused_at.as_ref());
+    limits.extend(paused.map(|at| {
+        format!("the owner paused this orchestrator at {at}: it does nothing by itself until they resume it")
+    }));
     let decided = ledger.orchestrator_decisions(repo, DECISIONS)?.into_iter();
     decisions.extend(decided.map(|d| format!("{}  {}  {}", d.at, d.about, d.why)));
     decisions.sort_by(|a, b| b.cmp(a));
@@ -600,6 +604,26 @@ pub fn set_level(
     Ok(done)
 }
 
+pub fn pause(
+    ledger: &Ledger,
+    db: &Path,
+    actor: &Actor,
+    named: String,
+    on: bool,
+    dry_run: bool,
+) -> Result<Value, CliError> {
+    let repo = resolve_repo(named)?;
+    let mut done = value(ledger.orchestrator_pause(actor, &repo, on, dry_run)??)?;
+    if on {
+        done["note"] = json!(
+            "a merge it already handed to GitHub cannot be called back; the repo's lanes go on"
+        );
+    } else if !dry_run {
+        wake_soon(ledger, db, &repo, false);
+    }
+    Ok(done)
+}
+
 fn keep(
     ledger: &Ledger,
     actor: &Actor,
@@ -790,6 +814,19 @@ fn needs_owner(
     hour_ago: &str,
 ) -> Option<(&'static str, String)> {
     let repo = &brief.repo;
+    if let Some(at) = o.and_then(|o| o.paused_at.as_deref()) {
+        let ids: Vec<&str> = brief.judge.iter().map(|t| &*t.id).collect();
+        let waits = match ids.len() {
+            0 => "nothing waits for it".into(),
+            _ => format!("waiting for it: {}", names(&ids)),
+        };
+        let why = format!(
+            "you paused its orchestrator {}, {waits}: `chaperone queue resume --orchestrator {repo}` \
+             on its machine lets it go on",
+            ago(at)
+        );
+        return Some(("paused", why));
+    }
     if let Some(o) = o.filter(|o| o.starts_too_often()) {
         let why = format!(
             "its orchestrator was started {} times in an hour, the most it gets: see its tab in herdr",
@@ -865,6 +902,13 @@ fn told_text(told: &Value) -> String {
     let ids: Vec<&str> = (told.as_array().into_iter().flatten())
         .filter_map(Value::as_str)
         .collect();
+    match ids.len() {
+        0 => "with nothing open".into(),
+        _ => format!("for {}", names(&ids)),
+    }
+}
+
+fn names(ids: &[&str]) -> String {
     let name = |id: &&str| {
         let mut parts = id.split(':');
         match (
@@ -879,9 +923,8 @@ fn told_text(told: &Value) -> String {
     };
     let shown: Vec<String> = ids.iter().take(TOLD).map(name).collect();
     match ids.len() {
-        0 => "with nothing open".into(),
-        n if n > TOLD => format!("for {} and {} more", shown.join(", "), n - TOLD),
-        _ => format!("for {}", shown.join(", ")),
+        n if n > TOLD => format!("{} and {} more", shown.join(", "), n - TOLD),
+        _ => shown.join(", "),
     }
 }
 
@@ -924,7 +967,13 @@ pub fn tend(
 ) -> Result<Vec<Value>, CliError> {
     let (_held, mut done) = match repo {
         Some(_) => (wait_for_lock(db)?, Vec::new()),
-        None => (lock_orchestrators(db)??, keep_auto(ledger, actor)?),
+        None => {
+            let held = lock_orchestrators(db)?;
+            if held.is_err() {
+                agent_rows()?;
+            }
+            (held?, keep_auto(ledger, actor)?)
+        }
     };
     let mut on = ledger.orchestrators()?;
     on.retain(|o| repo.is_none_or(|r| o.repo.eq_ignore_ascii_case(r)));
@@ -968,7 +1017,15 @@ fn tend_one(
     by_hand: bool,
     others: &Others,
 ) -> Result<(&'static str, String), CliError> {
+    // The owner may pause it while a pass runs.
+    let paused = || -> Result<Option<(&'static str, String)>, CliError> {
+        let at = switched_on(ledger, &o.repo)?.and_then(|o| o.paused_at);
+        Ok(at.map(|at| ("paused", format!("the owner paused it {}", ago(&at)))))
+    };
     let brief = read(ledger, &o.repo, others, Some(agents))?;
+    if let Some(paused) = paused()? {
+        return Ok(paused);
+    }
     let open = &brief.judge;
     let no_work = brief.no_work();
     if no_work && !(by_hand && status.is_none()) {
@@ -988,8 +1045,10 @@ fn tend_one(
         return Ok(("waiting", why));
     }
     let busy = is_busy(status);
-    let late = o.lease_expires_at < Some(ledger.now()?) && !open.is_empty();
     let hour_ago = ledger.orchestrator_lease_ago()?;
+    let late = o.lease_expires_at < Some(ledger.now()?)
+        && !open.is_empty()
+        && o.resumed_at.as_ref() < Some(&hour_ago);
     let overdue = |t: &Thing| o.told.contains(&t.id) || t.at < hour_ago;
     let start = match &o.session {
         None if no_work => Some("it was asked for"),
@@ -1008,10 +1067,18 @@ fn tend_one(
         if let Some(full) = no_orchestrator(db)? {
             return Ok(("waiting", format!("{why}, but {full}")));
         }
-        start_session(ledger, actor, o, why, &first_prompt(&o.repo), open)?;
+        if let Some(paused) = paused()? {
+            return Ok(paused);
+        }
+        let session = start_session(ledger, actor, o, why)?;
+        if let Some(paused) = paused()? {
+            return Ok(paused);
+        }
+        wake(ledger, actor, o, &session, &first_prompt(&o.repo), open)?;
         return Ok(("started", why.into()));
     }
-    let new = |t: &&Thing| late || !o.told.contains(&t.id);
+    let again = late || o.resumed_at > o.woken_at;
+    let new = |t: &&Thing| again || !o.told.contains(&t.id);
     let tell: Vec<&Thing> = open.iter().filter(new).collect();
     let session = o.session.as_deref().unwrap_or_default();
     if busy {
@@ -1072,9 +1139,7 @@ fn start_session(
     actor: &Actor,
     o: &Orchestrator,
     why: &str,
-    prompt: &str,
-    open: &[Thing],
-) -> Result<(), CliError> {
+) -> Result<String, CliError> {
     let started = ledger.orchestrator_start(actor, &o.repo, o.session.as_deref(), why)??;
     let session = value(started)?["payload"]["session"].take();
     let session = session.as_str().unwrap_or_default();
@@ -1112,7 +1177,7 @@ fn start_session(
         Err("herdr agent start: its pane was never ready".into())
     };
     start().map_err(CliError::Internal)?;
-    wake(ledger, actor, o, session, prompt, open)
+    Ok(session.into())
 }
 
 pub fn start_with(
@@ -1147,7 +1212,8 @@ pub fn start_with(
         owner_asks(&repo, text)
     );
     let why = "the owner handed over text";
-    start_session(ledger, actor, &o, why, &prompt, &open)
+    let session = start_session(ledger, actor, &o, why)?;
+    wake(ledger, actor, &o, &session, &prompt, &open)
 }
 
 /// The workspace of the main checkout of `path`'s repo. `herdr worktree open` finds or makes it, as
