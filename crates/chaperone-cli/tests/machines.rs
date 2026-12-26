@@ -4,7 +4,7 @@
 
 mod common;
 
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
@@ -65,13 +65,17 @@ impl Setup {
         self.dir.path().join(file)
     }
 
+    /// A link to one file, which runs the `body` beside the link: macOS checks each new
+    /// executable file at its first start, one at a time (#629).
     fn script(&self, name: &str, body: &str) {
         let path = self.path(name);
-        // A command in the background may be starting the old script: "Text file busy".
+        // By rename: a command in the background may be reading the old one.
         let new = path.with_extension("new");
-        std::fs::write(&new, format!("#!/bin/sh\n{body}\n")).unwrap();
-        std::fs::set_permissions(&new, PermissionsExt::from_mode(0o755)).unwrap();
-        std::fs::rename(&new, &path).unwrap();
+        std::fs::write(&new, format!("{body}\n")).unwrap();
+        std::fs::rename(&new, path.with_extension("sh")).unwrap();
+        if !path.is_symlink() {
+            symlink(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fake"), &path).unwrap();
+        }
     }
 
     fn config(&self, machine: &str, text: &str) {
