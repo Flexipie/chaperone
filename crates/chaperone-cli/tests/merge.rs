@@ -1271,6 +1271,50 @@ fn an_orchestrator_merges_up_to_the_repos_tier() {
 }
 
 #[test]
+fn an_orchestrator_merges_no_lane_that_has_not_answered_an_overruled_choice() {
+    let lane = Risky::new();
+    lane.base("[risk]\norchestrator = \"medium\"\n");
+    assert!(lane.run("lane", &["check", "run", "diff", "--work", "1"]).0);
+    // As `overrule` tells a lane.
+    let ask = "attention record --work 1 --type asked --by orchestrator --note instead \
+        --reason question.done_ambiguous --idempotency-key overruled:9";
+    let (ok, asked) = lane.run("owner", &ask.split_whitespace().collect::<Vec<_>>());
+    assert!(ok, "{asked}");
+    let asked = asked["event_id"].to_string();
+    assert!(lane.run("owner", &["answer", &asked, "Keep it."]).0);
+
+    let held = "it has not handed off since it read that";
+    lane.refused("orchestrator", &MERGE, held);
+    let db = lane.dir.path().join("ledger.db");
+    let ledger = chaperone_core::ledger::Ledger::open(&db).unwrap();
+    let who = chaperone_core::ledger::Actor {
+        agent: Some("lane".into()),
+        session: Some("lane".into()),
+    };
+    assert_eq!(ledger.answers_read(&who, 1, None).unwrap().len(), 1);
+    lane.refused("orchestrator", &MERGE, held);
+    std::fs::write(lane.dir.path().join("wt/smoke.sh"), "echo works").unwrap();
+    let smoke = "check record --work 1 --check smoke --outcome ran --run smoke.sh --head";
+    let smoke: Vec<_> = smoke.split(' ').chain([&*lane.head]).collect();
+    let (ok, out) = lane.run("lane", &smoke);
+    assert!(ok, "{out}");
+    for check in ["plan_check", "review"] {
+        lane.harness(
+            json!({"check": check, "outcome": "ran", "head_sha": lane.head, "complete": true}),
+        );
+    }
+    let handoff = lane.dir.path().join("handoff.json");
+    let ready = json!({"summary": "s", "status": "review", "ready": true, "commit": lane.head,
+        "pull_request": "o/r#1"});
+    std::fs::write(&handoff, ready.to_string()).unwrap();
+    let (ok, out) = lane.run("lane", &["work", "handoff", "1", handoff.to_str().unwrap()]);
+    assert!(ok, "{out}");
+    assert_eq!(lane.count("kind = 'phase.entered'"), 1, "a ready handoff");
+    let (ok, out) = lane.run("orchestrator", &MERGE);
+    assert!(ok && out["merge_sha"] == "e".repeat(40), "{out}");
+}
+
+#[test]
 fn a_pause_stops_a_merge_under_way_before_github_is_told() {
     let (lane, (ok, err)) = merge_paused_during("*reviewThreads*");
     let said = err["message"].as_str().unwrap_or_default();

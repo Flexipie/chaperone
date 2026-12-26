@@ -104,6 +104,7 @@ pub(super) fn fold(conn: &Connection, e: &Event) -> Result<(), LedgerError> {
         | OrchestratorOutgrown
         | OrchestratorSummarized
         | OrchestratorPaused
+        | OrchestratorOverruled
         | SessionHeld => {}
         UsageReported if e.lane_id.is_none() => {}
         QueueAdded | QueueMoved | QueueRemoved | QueueLimited | QueueSwitched | QueueStarted

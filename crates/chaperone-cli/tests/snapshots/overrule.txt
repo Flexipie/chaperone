@@ -1,0 +1,15 @@
+Overrule a choice an orchestrator made for the owner, once: its lane is told what to do instead as `answer` tells it. With no lane left to tell, the repo's orchestrator judges what follows. The owner's: an agent's session needs --said
+
+Usage: chaperone overrule [OPTIONS] <ID> <INSTEAD>
+
+Arguments:
+  <ID>       The choice's id, as `inbox` and `brief` show it: `<machine>:<id>` for one on another machine
+  <INSTEAD>  What to do instead: one line, at most 500 characters. Redacted at write
+
+Options:
+      --agent <AGENT>      Your agent name, [a-z0-9._-]{1,40} (default: $DAISY_AGENT)
+      --db <DB>            Path to the ledger (defaults to chaperone/ledger.db in the user data dir)
+      --format <FORMAT>    Output format: json is one {ok, data, meta} object; jsonl is one item per line followed by a trailer that is the only line with an `ok` key [default: json] [possible values: json, jsonl]
+      --session <SESSION>  Your session id, [A-Za-z0-9._:-]{1,120} (default: $DAISY_SESSION)
+      --said <WORDS>       The owner's words, as they typed them in this agent session's chat: the command then runs as the owner
+  -h, --help               Print help

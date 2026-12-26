@@ -532,7 +532,7 @@ fn ask(ledger: &Ledger, work: i64, reason: &str, question: &str) -> i64 {
 }
 
 fn answer(ledger: &Ledger, id: i64, text: &str) {
-    let answered = ledger.question_answer(&agent("owner"), None, id, text);
+    let answered = ledger.question_answer(&agent("owner"), None, id, text, None);
     answered.unwrap().unwrap();
 }
 
@@ -734,7 +734,7 @@ fn a_lane_cancelled_by_its_handoff_opens_again_with_its_old_questions_closed() {
     add(&ledger, "o/p#1", &[]).unwrap();
     ledger.queue_reopen(&actor("q"), "o/p#1").unwrap().unwrap();
     assert!(ledger.questions(None).unwrap().is_empty());
-    let late = ledger.question_answer(&agent("owner"), None, old, "Yes");
+    let late = ledger.question_answer(&agent("owner"), None, old, "Yes", None);
     assert!(late.unwrap().is_err());
 }
 
@@ -753,7 +753,7 @@ fn a_cancelled_item_opens_again_with_its_old_questions_closed() {
     assert!(ledger.questions(None).unwrap().is_empty());
     assert_eq!(stage(&ledger).0, "ready");
     let late = ledger
-        .question_answer(&agent("owner"), None, old, "Yes")
+        .question_answer(&agent("owner"), None, old, "Yes", None)
         .unwrap();
     assert!(
         late.unwrap_err()
@@ -860,7 +860,7 @@ fn every_reader_of_questions_has_the_same_ones_open() {
         }
         assert!(inbox().is_empty(), "{reopened}");
         assert!(page().is_empty(), "{reopened}: {:?}", page());
-        let late = ledger.question_answer(&agent("owner"), None, asked, "Yes");
+        let late = ledger.question_answer(&agent("owner"), None, asked, "Yes", None);
         assert!(late.unwrap().is_err(), "{reopened}");
         assert!(
             record("answered", "Far", Some(recorded)).is_err(),
