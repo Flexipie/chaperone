@@ -37,6 +37,9 @@ const FIELDS: &str = "state mergeable headRefOid
       checkSuite { workflowRun { databaseId workflow { databaseId } } } }
     ... on StatusContext { context state } } } } } } }";
 
+const HELD: &str = "the owner overruled a choice on this lane, and only the lane's own handoff, once \
+                    it has read that, lifts it: hand off yourself when your work is right";
+
 enum Ci {
     Green(&'static str),
     Waits(String),
@@ -76,6 +79,9 @@ pub fn start(
     if !may_wait_for_ci(&status) {
         let why = format!("the lane is {status}: hand off `active` first, then verify again");
         return Err(("pr open", why));
+    }
+    if (ledger.overrule_holds(work, item.pr_ref.as_deref(), head)).map_err(|e| failed(e.into()))? {
+        return Err(("pr open", HELD.into()));
     }
     if (ledger.ends_ci_wait(work, from)).map_err(|e| failed(e.into()))? {
         let why = "the lane was told something, or handed off, while verify ran: act on it, then \
@@ -192,6 +198,9 @@ fn one_lane(
         None => Ci::Waits("its PR was not read".into()),
     };
     let ci = match ci {
+        Ci::Green(_) if ledger.overrule_holds(id, Some(pr), &wait.head)? => {
+            Ci::Red(HELD.into(), None)
+        }
         Ci::Green(_) if let Some(q) = open_question(ledger, id, &holder)? => {
             Ci::Waits(format!("CI is green, but question {q} is open"))
         }

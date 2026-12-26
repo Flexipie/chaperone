@@ -1641,13 +1641,13 @@ the base branch, which `pr open` reads from the commits (#365). A gh failure is 
 runs on this machine (`timer check`). Once every step passed it removes the `--smoke` script if git does not track it (its text
 is in the claim's evidence, and it is put back when `pr open` fails), runs `pr open` (with `--title` and `--ci-fix`) and records on a `lane.updated` that the head waits
 for CI (`ci_wait`, events.md). `hand_off` is then `{did: "waits for CI", pr, created}`, or `{did: "nothing", why}` when
-the head already waits, or was handed off ready and the lane is still in `review` (moved out of it, the head waits again). A refusal is in `stopped`, its `check` `words` (none are stored) or `pr open` (a `blocked` lane hands off `active` first; a question of the lane is open, or its answer not read; or while `verify` ran the lane handed off or was told something: an answer, an overrule, a send-back or a prompt).
+the head already waits, or was handed off ready and the lane is still in `review` (moved out of it, the head waits again). A refusal is in `stopped`, its `check` `words` (none are stored) or `pr open` (a `blocked` lane hands off `active` first; a question of the lane is open, or its answer not read; an overrule holds the lane's merge, which only its own handoff after reading it, or the owner's approval, lifts; or while `verify` ran the lane handed off or was told something: an answer, an overrule, a send-back or a prompt).
 Each `queue run` looks once at each such lane, with one GitHub query per repo, and prints `ci`, `{work_id, pr, did, why}` each
 (or `{error}`), `did` being:
 - `handed off`: GitHub says that head merges with the base, every check and workflow run on it passed (a cancelled run that a
   newer one of its workflow replaced does not count, nor do its jobs), and each check the base requires, by branch protection or a
   ruleset, is among them. Where it requires none, only 10 minutes after the push, also with no check at all
-  (`next_action` then says so). The worktree is clean and no question of the lane is open. It is `work handoff` as the lane's own session, through every gate, with the stored words.
+  (`next_action` then says so). The worktree is clean, no question of the lane is open and no overrule holds its merge (the lane is then `woken`, to hand off itself). It is `work handoff` as the lane's own session, through every gate, with the stored words.
 - `woken`: a check or workflow run failed, the base conflicts, the PR was closed, the ready handoff was refused, or it is not done 60 minutes after
   the push. The wait's end is recorded, then the lane's agent is prompted once (`Chaperone (ci): ...`) with the reason and
   the last lines of the failed job's log. While herdr lists no agent of its name, or one that shows a dialog, it `waits`, and `inbox` lists the lane as `red CI`

@@ -4833,32 +4833,6 @@ fn what_the_owner_says_during_a_wait_or_an_edit_stops_the_hand_off() {
 }
 
 #[test]
-fn an_overrule_the_lane_read_is_not_lifted_by_the_harness() {
-    let lane = tail_lane();
-    lane.words();
-    lane.hands_off();
-    lane.github(&[("test", "SUCCESS")], RUNS, json!({}));
-    // As `overrule` tells a lane.
-    let ask = "attention record --work 1 --type asked --by orchestrator --note instead \
-               --reason question.done_ambiguous --idempotency-key overruled:9";
-    let (code, asked) = lane.run("owner", &ask.split_whitespace().collect::<Vec<_>>());
-    assert_eq!(code, 0, "{asked}");
-    assert_eq!(lane.queue_run(), "waits", "not answered yet");
-    let asked = asked["event_id"].to_string();
-    assert_eq!(lane.run("owner", &["answer", &asked, "Keep it."]).0, 0);
-    let ledger = chaperone_core::ledger::Ledger::open(&lane.db).unwrap();
-    let who = chaperone_core::ledger::Actor {
-        agent: Some("lane".into()),
-        session: Some("lane".into()),
-    };
-    assert_eq!(ledger.answers_read(&who, 1, None).unwrap().len(), 1);
-    assert_eq!(lane.queue_run(), "", "nothing committed since");
-    assert_eq!(lane.events("kind = 'phase.entered'"), 0);
-    let holds = ledger.overrule_holds(1, Some("o/r#7"), &lane.head());
-    assert!(holds.unwrap());
-}
-
-#[test]
 fn a_red_lane_nobody_can_be_told_of_is_in_the_inbox() {
     let lane = tail_lane();
     lane.words();
@@ -5028,47 +5002,31 @@ impl Lane {
     }
 }
 
+const ASKED_ID: &str = r#"id=$(sed -n 's/.*"event_id": *\([0-9]*\).*/\1/p' id)"#;
+
 #[test]
 fn what_the_lane_is_told_while_verify_runs_stops_the_hand_off() {
-    let ask = "attention record --work 1 --type asked --by orchestrator --note q";
-    let id = r#"id=$(sed -n 's/.*"event_id": *\([0-9]*\).*/\1/p' id)"#;
+    let ask = "attention record --work 1 --type asked --by orchestrator --reason question.scope \
+               --note q > id";
     for (kind, said) in [
-        ("prompted", vec![PROMPTED]),
-        (
-            "sent_back",
-            vec!["attention record --work 1 --type sent_back --by owner --round 1 --note n"],
-        ),
-        (
-            "answered",
-            vec![
-                "ask",
-                "attention record --work 1 --type answered --by owner --note a --answers $id",
-            ],
-        ),
-        ("overruled", vec!["overrule", "answer $id Keep-it."]),
+        ("prompted", ""),
+        ("sent_back", "--round 1"),
+        ("answered", "--answers $id"),
     ] {
         let lane = unsmoked_tail_lane();
         lane.words();
-        let mut script = format!("set -e; cd {}\n", lane.dir.path().display());
-        for args in said {
-            let key = match args {
-                "ask" => "--reason question.scope",
-                "overrule" => "--reason question.done_ambiguous --idempotency-key overruled:9",
-                _ => {
-                    script += &lane.says(if kind == "overruled" { "owner" } else { "lane" }, args);
-                    continue;
-                }
-            };
-            let asks = lane.says("lane", &format!("{ask} {key}"));
-            script += &format!("{} > id\n{id}\n", asks.trim_end());
-        }
-        if kind == "overruled" {
-            let read = "echo '{\"prompt\":\"Chaperone (answer '$id'), from the owner: no\"}'";
-            let db = lane.db.display();
-            script += &format!(
-                "{read} | DAISY_AGENT=lane DAISY_SESSION=lane CHAPERONE_WORK=1 {BIN} --db {db} hook prompt\n"
-            );
-        }
+        let said = format!("attention record --work 1 --type {kind} --by owner --note n {said}");
+        let script = [
+            format!("set -e; cd {}\n", lane.dir.path().display()),
+            lane.says("lane", ask),
+            format!("{ASKED_ID}\n"),
+            lane.says("lane", &said),
+        ];
+        let script = if kind == "answered" {
+            script.concat()
+        } else {
+            script[3].clone()
+        };
         std::fs::write(lane.wt.join("s.sh"), script).unwrap();
         let args = ["verify", "--work", "1", "--smoke", "s.sh", "--hand-off"];
         let out = lane.run("lane", &args).1;
@@ -5076,10 +5034,6 @@ fn what_the_lane_is_told_while_verify_runs_stops_the_hand_off() {
         let why = out["stopped"]["why"].as_str().unwrap();
         assert!(why.contains("while verify ran"), "{kind}: {out}");
         assert!(!lane.dir.path().join("bin/gh.log").exists(), "{kind}");
-        if kind == "overruled" {
-            let read = "idempotency_key GLOB 'attention:1:read:*'";
-            assert_eq!(lane.events(read), 1, "the lane read it");
-        }
         std::fs::remove_file(lane.wt.join("s.sh")).unwrap();
         assert_eq!(lane.hands_off()["hand_off"]["did"], "waits for CI");
     }
@@ -5095,6 +5049,94 @@ fn what_the_lane_is_told_while_verify_runs_stops_the_hand_off() {
     lane.github(&[("test", "SUCCESS")], RUNS, json!({}));
     assert_eq!(lane.queue_run(), "", "told while the PR opened");
     assert_eq!(lane.events("kind = 'phase.entered'"), 0);
+}
+
+#[test]
+fn only_the_lanes_own_handoff_lifts_an_overrule() {
+    // As `overrule` tells a lane.
+    let ask = "attention record --work 1 --type asked --by orchestrator --note instead \
+               --reason question.done_ambiguous --idempotency-key overruled:9 > id";
+    for when in [
+        "before verify",
+        "during verify",
+        "the wait",
+        "the wait, unsent",
+    ] {
+        let lane = unsmoked_tail_lane();
+        lane.words();
+        let cd = format!("set -e; cd {}\n", lane.dir.path().display());
+        let asks = lane.says("owner", ask);
+        let answers = format!("{ASKED_ID}\n{}", lane.says("owner", "answer $id Keep-it."));
+        let db = lane.db.display();
+        let reads = format!(
+            "{ASKED_ID}\necho '{{\"prompt\":\"Chaperone (answer '$id'), from the owner: no\"}}' \
+             | DAISY_AGENT=lane DAISY_SESSION=lane CHAPERONE_WORK=1 {BIN} --db {db} hook prompt\n"
+        );
+        let (before, during, after) = match when {
+            "before verify" => ([&*asks, &answers].concat(), reads.clone(), String::new()),
+            "during verify" => (
+                String::new(),
+                [&*asks, &answers, &reads].concat(),
+                String::new(),
+            ),
+            "the wait" => (
+                String::new(),
+                String::new(),
+                [&*asks, &answers, &reads].concat(),
+            ),
+            _ => (String::new(), String::new(), asks),
+        };
+        let sh = |script: &str| {
+            let bin = lane.dir.path().join("bin");
+            let path = format!("{}:{}", bin.display(), common::path());
+            let mut sh = Command::new("sh");
+            let out = sh.args(["-c", &(cd.clone() + script)]).env("PATH", path);
+            let out = out.output().unwrap();
+            assert!(out.status.success(), "{when}: {out:?}");
+        };
+        sh(&before);
+        std::fs::write(lane.wt.join("s.sh"), cd.clone() + &during).unwrap();
+        let args = ["verify", "--work", "1", "--smoke", "s.sh", "--hand-off"];
+        let out = lane.run("lane", &args).1;
+        let _ = std::fs::remove_file(lane.wt.join("s.sh"));
+        let held = |out: &Value| {
+            let why = out["stopped"]["why"].as_str().unwrap_or_default();
+            assert!(why.contains("hand off yourself"), "{when}: {out}");
+        };
+        match when.starts_with("the wait") {
+            true => assert_eq!(out["hand_off"]["did"], "waits for CI", "{when}: {out}"),
+            false => held(&out),
+        }
+        sh(&after);
+        lane.github(&[("test", "SUCCESS")], RUNS, json!({}));
+        let told = when == "the wait, unsent";
+        assert_eq!(lane.queue_run(), if told { "woken" } else { "" }, "{when}");
+        assert_eq!(
+            lane.told().iter().any(|t| t.contains("hand off yourself")),
+            told
+        );
+        if told {
+            sh(&[answers, reads].concat());
+        }
+        held(&lane.hands_off());
+        assert_eq!(lane.events("kind = 'phase.entered'"), 0, "{when}");
+        let ledger = chaperone_core::ledger::Ledger::open(&lane.db).unwrap();
+        let holds = || {
+            ledger
+                .overrule_holds(1, Some("o/r#7"), &lane.head())
+                .unwrap()
+        };
+        assert!(holds(), "{when}");
+
+        let file = lane.dir.path().join("ready.json");
+        let ready = json!({"status": "review", "ready": true, "commit": lane.head(),
+            "pull_request": "o/r#7"});
+        std::fs::write(&file, ready.to_string()).unwrap();
+        let (code, out) = lane.run("lane", &["work", "handoff", "1", file.to_str().unwrap()]);
+        assert_eq!(code, 0, "{when}: {out}");
+        assert_eq!(lane.events("kind = 'phase.entered'"), 1, "{when}");
+        assert!(!holds(), "{when}");
+    }
 }
 
 #[test]
