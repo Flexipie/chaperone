@@ -1,5 +1,3 @@
-//! GitHub's limits and recent answers, which the processes on one machine share beside the ledger.
-
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -48,7 +46,7 @@ impl Api {
         }
     }
 
-    /// `gh pr` commands call REST too, and name the URL of the HTTP call that failed.
+    /// `gh pr` commands call REST too, so their errors may come from REST.
     pub(crate) fn refusing(self, said: &str) -> Api {
         match said.contains("(https://") && !said.contains("/graphql)") {
             true => Api::Core,

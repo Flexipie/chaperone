@@ -1567,7 +1567,7 @@ struct Run {
 }
 
 /// The name and commit of `branch` (the default branch when None) of `slug`
-/// on the forge. Three tries over about 10 s, but none after GitHub's limit, then a refusal.
+/// on the forge. No retry at GitHub's limit, which would refuse it too.
 fn forge_tip(slug: &str, branch: Option<&str>) -> Result<(String, String), CliError> {
     let (owner, name) = slug.split_once('/').unwrap_or_default();
     let what = branch.map_or("defaultBranchRef".into(), |b| {
