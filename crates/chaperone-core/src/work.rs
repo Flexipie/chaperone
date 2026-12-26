@@ -1644,8 +1644,7 @@ mod tests {
     }
 
     /// Daisy's lease rules: claim, renew, refuse a live lease, take over an
-    /// expired one or with --takeover, heartbeat only by the holder, and
-    /// release back to queued.
+    /// expired one or with --takeover, and heartbeat only by the holder.
     #[test]
     fn lease_rules() {
         let (_dir, ledger) = ledger();
@@ -2003,8 +2002,8 @@ mod tests {
     }
 
     /// The first claim stamps the newest pipeline and the route the lane's
-    /// kind and flow pick, over any stamp the caller passed. A release and
-    /// re-claim keeps it, no other kind may carry one, and a lane stamped
+    /// kind and flow pick, over any stamp the caller passed. A claim after
+    /// a cancel and reopen keeps it, no other kind may carry one, and a lane stamped
     /// with a pipeline this binary cannot load refuses claim, renewal and
     /// takeover and writes nothing.
     #[test]
