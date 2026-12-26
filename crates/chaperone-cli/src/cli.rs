@@ -292,6 +292,18 @@ pub enum Cmd {
         #[command(flatten)]
         actor: ActorArgs,
     },
+    /// One day of this machine on one page, as text: how long its merged lanes
+    /// waited, were built, checked and merged, then what cost time or failed: silent lanes,
+    /// lanes with many rounds, failed starts, ended orchestrators, the extra
+    /// reviewers, refused and slow commands. At most five of each; with `--format
+    /// json` (or jsonl) all of them, as {ok, data, meta}. What nothing recorded is
+    /// not known, never 0. Read-only
+    Report {
+        /// YYYY-MM-DD, from midnight to midnight by this machine's clock
+        /// (default: today)
+        #[arg(long)]
+        day: Option<String>,
+    },
     /// Every lane's row, needs-you first: the work item, its lane state and
     /// why, its step and last activity, and its newest handoff, from the
     /// ledger alone. A field only GitHub or herdr knows is unknown, and
@@ -668,6 +680,7 @@ impl Cmd {
             } => Some("hook stop-failure"),
             Cmd::Hook { .. }
             | Cmd::Stats { .. }
+            | Cmd::Report { .. }
             | Cmd::Lanes { .. }
             | Cmd::Plans { .. }
             | Cmd::Lane { .. }

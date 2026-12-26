@@ -419,10 +419,19 @@ impl Setup {
     }
 
     fn turn_ends(&self, event: &str, tokens: u64, again: bool) -> String {
+        self.turn_ends_on(event, tokens, again, 0)
+    }
+
+    /// What an API error leaves after the answer: Claude Code's own messages.
+    fn turn_ends_on(&self, event: &str, tokens: u64, again: bool, errors: usize) -> String {
         let usage =
             json!({"input_tokens": 1, "cache_read_input_tokens": tokens - 10, "output_tokens": 9});
         let line = json!({"type": "assistant", "message": {"usage": usage}});
-        self.set("t.jsonl", &format!("{line}\n{{\"type\":\"user\"}}\n"));
+        let none = json!({"input_tokens": 0, "cache_read_input_tokens": 0,
+            "cache_creation_input_tokens": 0, "output_tokens": 0});
+        let own = json!({"type": "assistant", "message": {"model": "<synthetic>", "usage": none}});
+        let own = format!("{own}\n").repeat(errors);
+        self.set("t.jsonl", &format!("{line}\n{{\"type\":\"user\"}}\n{own}"));
         let input = json!({"transcript_path": self.path("t.jsonl"), "stop_hook_active": again});
         let who = self.holder();
         let looks = self.looks();
@@ -2364,6 +2373,21 @@ fn an_api_error_does_not_cost_the_chat_its_summary() {
     assert_eq!(s.holder(), old);
     assert_eq!(s.turn_ends("stop-failure", 800_001, false), "");
     assert_ne!(s.holder(), old, "its next turns may all fail");
+}
+
+#[test]
+fn an_api_errors_own_message_does_not_hide_the_context_before_it() {
+    let s = Setup::new(1);
+    s.on();
+    let old = s.holder();
+    assert_eq!(s.turn_ends_on("stop-failure", 800_000, false, 1), "");
+    assert_eq!(s.holder(), old);
+    s.types("and the import?");
+    assert_eq!(s.turn_ends_on("stop-failure", 500_001, false, 1), "");
+    assert_eq!(s.events("orchestrator.outgrown"), 1);
+    assert_eq!(s.holder(), old);
+    assert_eq!(s.turn_ends_on("stop-failure", 800_001, false, 2), "");
+    assert_ne!(s.holder(), old);
 }
 
 #[test]

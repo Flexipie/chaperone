@@ -3,11 +3,13 @@
 mod common;
 
 use chaperone_core::checks::{AskInput, AttentionInput, MergedInput};
+use chaperone_core::holds::Hold;
 use chaperone_core::ledger::{Actor, Applied, EventKind, Evidence, Ledger, Mutation, Refusal};
 use chaperone_core::orchestrators::Order;
 use chaperone_core::queue::{
-    Elsewhere, LaneThere, Level, Mark, QueueAdd, QueueItem, QueuedThere, SourceText, Stop,
+    Elsewhere, LaneThere, Level, Mark, QueueAdd, QueueItem, QueuedThere, SourceText, Stop, Told,
 };
+use chaperone_core::stats::Cohort;
 use chaperone_core::work::{ClaimInput, CreateInput, HandoffInput, UpdateInput};
 use common::{actor, assert_consistent};
 use serde_json::json;
@@ -195,8 +197,8 @@ fn limits_pass_over_a_full_repo_and_count_what_they_offer() {
         assert_eq!(waits(&ledger), rows);
     };
     let (repo_full, full) = (
-        "o/r is at its limit of 1",
-        "the machine is at its limit of 2",
+        "o/r is at its limit of 1: o/r#1 starts first",
+        "the machine is at its limit of 2: o/r#1, o/s#1 start first",
     );
     expect(&[
         ("o/r#1", ""),
@@ -212,8 +214,11 @@ fn limits_pass_over_a_full_repo_and_count_what_they_offer() {
     expect(&[
         ("o/s#2", ""),
         ("o/r#2", ""),
-        ("o/s#1", full),
-        ("o/r#1", repo_full),
+        (
+            "o/s#1",
+            "the machine is at its limit of 2: o/s#2, o/r#2 start first",
+        ),
+        ("o/r#1", "o/r is at its limit of 1: o/r#2 starts first"),
     ]);
     assert_consistent(&path);
 }
@@ -261,14 +266,16 @@ fn a_lane_created_without_a_repo_counts_in_its_repo() {
     let added = ledger.queue_add(&actor("q"), &tracker, false);
     added.unwrap().unwrap();
     add(&ledger, "o/r#2", &[]).unwrap();
-    let full = "o/r is at its limit of 1";
-
     let queued = start("linear", "CORE-1");
-    assert_eq!(why(&ledger, "o/r#2"), full);
+    assert_eq!(
+        why(&ledger, "o/r#2"),
+        "o/r is at its limit of 1: CORE-1 works"
+    );
     let cancelled = ledger.work_cancel(&actor("w"), queued, None, None, None, false);
     cancelled.unwrap().unwrap();
     assert_eq!(why(&ledger, "o/r#2"), "");
     start("github", "o/r#1");
+    let full = "o/r is at its limit of 1: o/r#1 works";
     assert_eq!(why(&ledger, "o/r#2"), full);
     assert_consistent(&path);
 }
@@ -943,8 +950,8 @@ fn a_lane_that_waits_for_its_merge_takes_no_place_until_it_works_again() {
         limit(&ledger, repo, 1);
         add(&ledger, "o/r#9", &[]).unwrap();
         let full = match repo {
-            None => "the machine is at its limit of 1",
-            Some(_) => "o/r is at its limit of 1",
+            None => "the machine is at its limit of 1: o/r#1 works",
+            Some(_) => "o/r is at its limit of 1: o/r#1 works",
         };
         let id = finished(&ledger, "o/r#1", true);
         let counts = |place: &str, waits: usize| {
@@ -996,7 +1003,175 @@ fn a_ready_lane_with_no_pr_keeps_its_place() {
     limit(&ledger, None, 1);
     finished(&ledger, "o/r#1", false);
     add(&ledger, "o/r#9", &[]).unwrap();
-    assert_eq!(why(&ledger, "o/r#9"), "the machine is at its limit of 1");
+    let full = "the machine is at its limit of 1: o/r#1 works";
+    assert_eq!(why(&ledger, "o/r#9"), full);
+}
+
+#[test]
+fn a_full_machine_names_the_lanes_that_work_and_the_items_before() {
+    let (_dir, _path, ledger) = ledger();
+    limit(&ledger, None, 3);
+    for key in ["o/r#1", "o/s#2"] {
+        claim(&ledger, create(&ledger, key));
+    }
+    finished(&ledger, "o/r#3", true);
+    add(&ledger, "o/r#4", &[]).unwrap();
+    add(&ledger, "o/r#5", &[]).unwrap();
+    assert_eq!(
+        why(&ledger, "o/r#5"),
+        "the machine is at its limit of 3: o/r#1, o/s#2 work; o/r#4 starts first"
+    );
+}
+
+fn told(ledger: &Ledger) -> Option<Told> {
+    ledger.queue().unwrap().running.remove(0).told
+}
+
+#[test]
+fn a_finished_lane_done_with_what_it_was_told_waits_for_its_merge_again() {
+    let (_dir, path, ledger) = ledger();
+    limit(&ledger, None, 9);
+    let id = create(&ledger, "o/r#1");
+    claim(&ledger, id);
+    let opened = UpdateInput {
+        pr_ref: Some("o/r#101".into()),
+        ..UpdateInput::default()
+    };
+    update(&ledger, id, &opened);
+    let hand_off = || {
+        let handoff = HandoffInput {
+            summary: "s".into(),
+            status: Some("active".into()),
+            next_action: Some("n".into()),
+            commit: Some("abc1234".into()),
+            ..HandoffInput::default()
+        };
+        let handed = ledger.work_handoff(&actor("w"), id, &handoff, None, None, false);
+        handed.unwrap().unwrap();
+    };
+    let settle = |told: &Told, head: &str| ledger.queue_settle(&actor("q"), id, told, head);
+    let waits = || ledger.queue().unwrap().lanes(None).waiting_for_merge == 1;
+    let updated_at = || {
+        let now = ledger.now().unwrap();
+        ledger.work_get(id, &now).unwrap().unwrap().updated_at
+    };
+    let prompt = |note: &str| {
+        let input = AttentionInput {
+            work: id,
+            kind: "prompted".into(),
+            by: "owner".into(),
+            note: Some(note.into()),
+            ..AttentionInput::default()
+        };
+        let written = ledger.attention_record(&actor("owner"), &input);
+        written.unwrap().unwrap().event_id
+    };
+    hand_off();
+    say_ready(&ledger, id);
+    assert!(waits() && told(&ledger).is_none());
+
+    let event = prompt("a line in the PR");
+    let first = told(&ledger).unwrap();
+    assert_eq!((first.event, &*first.commit), (event, "abc1234"));
+    assert!(!waits() && !first.settled);
+    let before = updated_at();
+    settle(&first, "abc1234").unwrap().unwrap();
+    assert!(waits() && told(&ledger).unwrap().settled);
+    assert_eq!(updated_at(), before, "it is no new ready lane to judge");
+
+    prompt("another line");
+    assert!(!waits(), "a newer prompt");
+    let seen = told(&ledger).unwrap();
+    attention(&ledger, id, "sent_back");
+    assert!(settle(&seen, "abc1234").unwrap().is_err(), "told since");
+    assert!(!waits());
+
+    settle(&told(&ledger).unwrap(), "abc1234").unwrap().unwrap();
+    settle(&told(&ledger).unwrap(), "def5678").unwrap().unwrap();
+    assert!(!waits(), "its branch moved");
+    say_ready(&ledger, id);
+    assert!(waits());
+
+    attention(&ledger, id, "asked");
+    assert!(!waits() && told(&ledger).is_none(), "a question is open");
+    let stats = ledger.stats(&Cohort::Work(vec![id]), false);
+    let counted = stats.unwrap().unwrap()["cohort"]["attention"].clone();
+    assert_eq!(counted["prompted"], 2);
+    assert!(counted.get("settled").is_none() && counted.get("resumed").is_none());
+    assert_consistent(&path);
+
+    let other = finished(&ledger, "o/r#2", true);
+    let ledger_told = || ledger.queue().unwrap().running.remove(1).told;
+    attention(&ledger, other, "prompted");
+    assert!(ledger_told().is_none(), "no commit was handed off");
+}
+
+#[test]
+fn a_finished_lane_cut_off_in_what_it_was_told_is_not_done_with_it() {
+    let (_dir, path, ledger) = ledger();
+    let id = create(&ledger, "o/r#1");
+    claim(&ledger, id);
+    let handoff = HandoffInput {
+        summary: "s".into(),
+        status: Some("active".into()),
+        next_action: Some("n".into()),
+        commit: Some("abc1234".into()),
+        ..HandoffInput::default()
+    };
+    let handed = ledger.work_handoff(&actor("w"), id, &handoff, None, None, false);
+    handed.unwrap().unwrap();
+    let opened = UpdateInput {
+        pr_ref: Some("o/r#101".into()),
+        ..UpdateInput::default()
+    };
+    update(&ledger, id, &opened);
+    say_ready(&ledger, id);
+    attention(&ledger, id, "prompted");
+    assert!(told(&ledger).is_some());
+
+    attention(&ledger, id, "stopped");
+    assert!(told(&ledger).is_none(), "its turn ended on an error");
+    attention(&ledger, id, "nudged");
+    assert!(told(&ledger).is_some(), "it was resumed");
+
+    let check = ledger.lock_check(&path, id, "verify").unwrap().unwrap();
+    assert!(told(&ledger).is_none(), "its check runs");
+    drop(check);
+    assert!(told(&ledger).is_some());
+
+    let hold = |on| {
+        let hold = Hold {
+            on,
+            session: "w".into(),
+            work: Some(id),
+            ..Hold::default()
+        };
+        ledger.session_hold(&actor("w"), &hold).unwrap().unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    };
+    attention(&ledger, id, "stopped");
+    hold(true);
+    assert!(told(&ledger).is_none(), "its account is full");
+    hold(false);
+    assert!(told(&ledger).is_some(), "it went on, by no recorded prompt");
+}
+
+#[test]
+fn a_handoff_that_is_not_ready_keeps_a_lane_at_work_whatever_it_is_told() {
+    let (_dir, _path, ledger) = ledger();
+    let id = finished(&ledger, "o/r#1", true);
+    let handoff = HandoffInput {
+        summary: "s".into(),
+        status: Some("active".into()),
+        next_action: Some("n".into()),
+        commit: Some("abc1234".into()),
+        ..HandoffInput::default()
+    };
+    let handed = ledger.work_handoff(&actor("w"), id, &handoff, None, None, false);
+    handed.unwrap().unwrap();
+    attention(&ledger, id, "prompted");
+    let lane = ledger.queue().unwrap().running.remove(0);
+    assert!(!lane.waits_for_merge && lane.told.is_none());
 }
 
 #[test]
