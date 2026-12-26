@@ -4277,7 +4277,7 @@ fn finds(lane: &Lane, name: &str, found: &[(&str, &str)]) {
     };
     let says: String = says.iter().map(|l| format!("{l}\n")).collect();
     let script = format!("cat > /dev/null\ncat <<'END'\n{says}END\n");
-    std::fs::write(lane.dir.path().join("bin").join(name), script).unwrap();
+    common::boxed_program(&lane.dir.path().join("bin").join(name), &script);
 }
 
 fn found_key(by: &str, path: &str, title: &str) -> String {

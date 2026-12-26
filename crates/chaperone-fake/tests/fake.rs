@@ -198,11 +198,11 @@ fn run_tail_keeps_what_it_read_from_a_pipe_held_past_the_deadline() {
 #[test]
 fn no_test_writes_an_executable_of_its_own() {
     let crates = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
-    let (mut dirs, mut read, mut own) = (vec![crates], 0, Vec::new());
+    let (mut dirs, mut read, mut own) = (vec![crates.clone()], 0, Vec::new());
     while let Some(dir) = dirs.pop() {
         for entry in std::fs::read_dir(&dir).unwrap() {
             let path = entry.unwrap().path();
-            let at = path.display().to_string();
+            let at = path.strip_prefix(&crates).unwrap().display().to_string();
             if path.is_dir() {
                 dirs.push(path);
                 continue;
