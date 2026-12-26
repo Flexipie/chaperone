@@ -89,7 +89,7 @@ A lane is a work item. `changed` is `{column: {from, to}}`, the lane columns the
 | --- | --- | --- |
 | `check.requested` | `reviews record`, job not done | `check` (`local_review` or `pr_review`), `job`, `head_sha`, `review {status, phase, source, pr_ref, branch, repo}` |
 | `check.finished` | `check record`, `check run`, `check waive`, `check overturn`, `verify`, `pr open`, `explain`, `reviews record` | `check`, `outcome`, `head_sha`, `producer`, optional `evidence_ref`, and the check's own fields (next section) |
-| `finding.updated` | `finding dispute`, `waive`, `answer`, `overturn`, `label`; a recheck in `check run review` | `check_event_id`, `finding_key`, `status`, `reason`, `head_sha` (the commit that fixes it, with `fixed`), `waiver {kind, ref}` (with `waived`; `kind` is `fixed`, `disproved`, `scope`, `deferred` or `accepted`), `label` (`wrong`, `intentional`, `did_not_matter` or `fixed`; `status` is then unchanged), `producer` (a recheck's ruling) |
+| `finding.updated` | `finding dispute`, `waive`, `answer`, `overturn`, `label`; a recheck in `check run review` | `check_event_id`, `finding_key`, `status`, `reason`, `head_sha` (the commit that fixes it, with `fixed`), `waiver {kind, ref}` (with `waived`; `kind` is `fixed`, `disproved`, `scope`, `deferred` or `accepted`), `label` (`wrong`, `intentional`, `did_not_matter` or `fixed`; `status` is then unchanged; `wrong` on a risk that blocks is the lane's proof, which a recheck rules on), `producer` (a recheck's ruling) |
 
 A finding starts `open`. `open`, `verified` and `disputed` are unsettled. "Lane" is a session that has
 held the lane, "independent" one that never has, and the owner's words count as either.
@@ -98,6 +98,7 @@ held the lane, "independent" one that never has, and the owner's words count as 
 | --- | --- | --- |
 | `open` | `answered` | anyone, on severity `question` only |
 | `open`, `verified` | `fixed` | independent, or the harness's recheck |
+| `open` | `refuted` | also the harness's recheck, that ruled it `disproved` |
 | `open`, `disputed` | `verified`, `refuted` | independent |
 | `open`, `verified` | `disputed` | lane, never on a harness `review`'s finding |
 | `open`, `verified`, `disputed` | `waived` | independent |
@@ -277,18 +278,19 @@ Below, "claim" is a session's `smoke`, "daisy" both daisy reviews, any other che
 | `session` | `explain` | Its session row, when one ran |
 | `text`, `error` | `explain` | `{changes, risks, look_at, merge, why}`, no gate reads it; or why there is none |
 | `lenses` | `review` | A session row per lens: `lean`, the required ones, `convex`; `[]` on a recheck with no late lens |
-| `verifier` | `review` | The recheck's session row with `rulings` `{key, verdict, why}` (`fixed` or `open`; left out when carried); null without one |
+| `verifier` | `review` | The recheck's session row with `rulings` `{key, verdict, why}` (`fixed`, `disproved` or `open`; left out when carried); null without one |
 | `complete` | `review` | Every session it needed answered (extra reviewers aside) |
 | `verdict` | `review` | `decision` to `would_meet`, as on `merge_verdict` |
 | `findings` | `review`, daisy | The list: `finding_key`, `severity`, `title`, `body`, `body_truncated`, `path`, `line`, and below. A number on a session's `plan_check` |
 | `findings[]`: `lens`, `kind` | `review` | Who raised it; what a `lean` one is about: `behaviour`, `proof`, `rule`, `test`, `comment` |
-| `findings[]`: `raised_as`, `outside_fix`, `found_by` | `review` | The severity the harness changed; true on a recheck's outside the fix; all who found it, when an extra reviewer did |
+| `findings[]`: `raised_as`, `outside_fix`, `found_by` | `review` | The severity the harness changed (`question` on one whose yes is a bug, now a `risk`); true on a recheck's outside the fix (from lean7 on, outside the change); all who found it, when an extra reviewer did |
 | `findings[]`: `lenses`, `verified` | daisy | As daisy gives them |
 | `round` | `review`, `local_review` | The lane's number for it; on a `review`, only a fresh one |
 | `reviewed_since`, `base_merge` | `review` | The commit whose diff to this one was shown; true when only a base merge came since |
 | `diff_bytes`, `over_cap` | `review` | Size of the diff shown; `{code_lines, cap}` when past the cap |
 | `patch_id` | `review` | Id of the lane's own diff; the same id carries the review |
 | `rechecked_from`, `no_stands` | `review` | The fresh review whose findings it rules on; true when its no outlives settling them |
+| `proof` | `review` | The `finding.updated` of the newest `wrong` label on a risk its recheck was shown |
 | `verdict_from` | `review` | Only late or required lenses ran: the review whose `verdict` it keeps |
 | `carried_from`, `carried_by` | `review` | No session ran: the event whose findings and rulings count; why, `patch_id` or `after_review` (absent on the same tree) |
 | `code_lines_after_review` | `review` | Code lines changed since a session read the change; null after a rebase |

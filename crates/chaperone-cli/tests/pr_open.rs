@@ -598,7 +598,7 @@ fn pr_open_lists_the_findings_that_do_not_block() {
     };
     let at = "2026-11-27T00:00:00.000Z";
     ledger.apply(&actor, Some("usage:1:m1"), at, m).unwrap();
-    let waive = "--reason r --kind disproved --ref t.rs:1".split(' ');
+    let waive = "--reason r --kind disproved --ref t.rs:1 --by owner".split(' ');
     let waive: Vec<_> = ["finding", "waive", &covering, "w"]
         .into_iter()
         .chain(waive)
@@ -637,6 +637,8 @@ fn pr_open_lists_the_findings_that_do_not_block() {
         "#999",
         "--reason",
         "outside this slice",
+        "--by",
+        "owner",
     ];
     assert_eq!(lane.run("fresh", &defer).0, 0);
     let label = [
@@ -680,9 +682,11 @@ fn pr_open_lists_the_findings_that_do_not_block() {
          - nit: n: no outcome given (verified: real)\n\
          - improvement: i `lib.rs:2`: no outcome given\n\
          - question: q: did not matter: only a wording choice\n\
-         - nit: f: fixed in {}: renamed it\n\nResolved without the owner:\n\
-         - risk: r: deferred, still open: #999: outside this slice \
-         (`chaperone finding overturn {first} r --reason <why>` reopens it)\n\nMade by",
+         - nit: f: fixed in {}: renamed it\n\nRisks left by decision:\n\
+         - risk: r: deferred #999, decided by fresh: outside this slice \
+         (`chaperone finding overturn {first} r --reason <why>` reopens it)\n\
+         - risk: r2: disproved t.rs:1, decided by owner: r \
+         (`chaperone finding overturn {covering} r2 --reason <why>` reopens it)\n\nMade by",
         &head[..7]
     );
     let open = open.as_str();
