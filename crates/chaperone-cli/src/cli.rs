@@ -901,11 +901,8 @@ pub enum WorkCmd {
         #[command(flatten)]
         actor: ActorArgs,
     },
-    /// Store what only the lane can say of its change, before `verify` (JSON:
-    /// summary, and brief with goal, merge_case, decisions, look_at,
-    /// check_by_hand, as a ready handoff has them). `pr open` shows them, and
-    /// a ready handoff that gives no summary or no brief takes theirs. The
-    /// newest stand
+    /// Store the lane's own summary and brief before `verify` (JSON, as a
+    /// ready handoff has them); the newest stand
     Words {
         id: i64,
         /// Path to the JSON, or - for stdin; omit to read stdin

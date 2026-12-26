@@ -78,8 +78,8 @@ pub struct Brief {
     pub check_by_hand: Vec<String>,
 }
 
-/// What only the lane can say of its change, stored before `verify` so a later step can use it
-/// (`work words`). `commit` is the one the lane was on when it wrote them.
+/// Stored before `verify` for a later step (`work words`). `commit` is the
+/// one the lane was on when it wrote them.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Words {
     #[serde(default)]
@@ -124,7 +124,6 @@ impl HandoffInput {
         self.ready == Some(true) && self.status.as_deref() != Some("done")
     }
 
-    /// The lane's stored `words` where this gives no summary or no brief.
     pub fn or_words(&mut self, words: Words) {
         if self.summary.trim().is_empty() {
             self.summary = words.summary;

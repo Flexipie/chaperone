@@ -598,7 +598,6 @@ impl Ledger {
         })
     }
 
-    /// Stores the lane's own `words` ([`Words`]) as a `lane.updated`; the newest stand.
     pub fn work_words(
         &self,
         actor: &Actor,
@@ -626,7 +625,6 @@ impl Ledger {
         })
     }
 
-    /// The newest words [`Ledger::work_words`] stored on the lane.
     pub fn lane_words(&self, id: i64) -> Result<Option<Words>, LedgerError> {
         let newest: Option<String> = self
             .conn()

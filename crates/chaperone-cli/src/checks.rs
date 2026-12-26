@@ -1227,9 +1227,8 @@ pub fn approve(ledger: &Ledger, work: i64, head: Option<&str>) -> Result<Outcome
     one(ledger.merge_approve(work, head)??)
 }
 
-/// A PR's body from ledger facts and the lane's stored [`chaperone_core::work::Words`], or
-/// with none of its own words only its title or the goal its newest handoff states. A GitHub lane's issue is closed
-/// as `#N` only when `pr` (the PR, once it exists) is in the issue's repo.
+/// A GitHub lane's issue is closed as `#N` only when `pr` (the PR, once it
+/// exists) is in the issue's repo.
 fn pr_body(
     ledger: &Ledger,
     db: &Path,

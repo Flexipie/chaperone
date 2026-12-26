@@ -1051,8 +1051,6 @@ fn pr_open_lists_the_open_questions() {
     assert!(body.starts_with(listed), "{body}");
 }
 
-/// The body has the lane's newest stored words, and the commit they were written at once the head
-/// moved on. Words a later step could not use, or another session's, are refused and change nothing.
 #[test]
 fn pr_open_shows_the_words_the_lane_stored() {
     let lane = lane(&[], "");

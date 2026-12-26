@@ -1409,8 +1409,6 @@ fn a_case_that_cannot_run_goes_to_the_owner() {
     assert_eq!(handoff["next_action"], "check by hand: see the PR");
 }
 
-/// A ready handoff takes the summary and the brief it does not give from the stored words, the
-/// harness's by-hand items added; what it gives is kept. With no words stored it needs its own.
 #[test]
 fn a_ready_handoff_takes_the_stored_words() {
     let lane = claimed_in("v21", claude(json!({"findings": []}), json!([])), "");
