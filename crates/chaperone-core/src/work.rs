@@ -17,7 +17,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 pub use self::handoff::{
-    BRIEF_ITEMS, Brief, Handoff, HandoffInput, LookAt, Smoke, Verification, WorkEvent,
+    BRIEF_ITEMS, Brief, Handoff, HandoffInput, LookAt, Smoke, Verification, Words, WorkEvent,
 };
 pub use self::lane_page::{GateRow, Gates, LanePage, LaneStory, Plan, Question};
 pub use self::lanes::LaneRow;
@@ -596,6 +596,49 @@ impl Ledger {
             }
             Ok(Ok(lane_event(kind, id, p)))
         })
+    }
+
+    pub fn work_words(
+        &self,
+        actor: &Actor,
+        id: i64,
+        words: &Words,
+        dry_run: bool,
+    ) -> Checked<WorkItem> {
+        if let Err(r) = words.validate() {
+            return Ok(Err(r));
+        }
+        let stored = serde_json::to_value(words).map_err(std::io::Error::other)?;
+        self.write_lane(actor, id, None, dry_run, |_, item| {
+            if is_terminal(&item.status) {
+                return Ok(Err(Refusal::InvalidInput(format!(
+                    "work item {id} is {}",
+                    item.status
+                ))));
+            }
+            if let Err(r) = check_owner(item, actor) {
+                return Ok(Err(r));
+            }
+            let mut p = Payload::default();
+            p.rest.insert("words".into(), stored);
+            Ok(Ok(lane_event(EventKind::LaneUpdated, id, p)))
+        })
+    }
+
+    pub fn lane_words(&self, id: i64) -> Result<Option<Words>, LedgerError> {
+        let newest: Option<String> = self
+            .conn()
+            .query_row(
+                "SELECT json_extract(payload_json, '$.words') FROM events
+                 WHERE lane_id = ?1 AND kind = 'lane.updated'
+                   AND json_extract(payload_json, '$.words') IS NOT NULL
+                 ORDER BY id DESC LIMIT 1",
+                [id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        let words = newest.map(|w| serde_json::from_str(&w)).transpose();
+        Ok(words.map_err(std::io::Error::other)?)
     }
 
     /// Drops a blocker [`api_blocked`] finds, by the lane's holder only. A
