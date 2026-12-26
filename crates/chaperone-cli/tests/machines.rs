@@ -714,6 +714,40 @@ fn an_item_after_a_lane_there_starts_once_that_is_done() {
     let done = "UPDATE lanes SET status = 'done', updated_at = '2026-01-01T00:00:00.000Z'";
     s.sql("server", done);
     assert_eq!(s.waiting("o/r#2"), Value::Null);
+    let gh = format!("echo \"$@\" >> {}", s.path("gh-calls").display());
+    s.script("gh", &gh);
+    let ran = s.on("laptop", &["queue", "run"]);
+    assert_eq!(ran["data"]["started"][0]["key"], "o/r#2", "{ran}");
+    let calls = std::fs::read_to_string(s.path("gh-calls")).unwrap_or_default();
+    assert!(
+        !calls.contains("api "),
+        "the server's word is enough: {calls}"
+    );
+}
+
+#[test]
+fn a_wait_the_other_machine_cannot_see_is_said_at_the_add() {
+    let s = Setup::new(&format!("{BOTH}[repos]\n'o/r' = ['server']\n"));
+    let add = |key: &str, after: &str| {
+        let there = [
+            "queue",
+            "--machine=server",
+            "add",
+            "--repo=o/r",
+            "--title=t",
+        ];
+        let added = s.on("laptop", &[&there[..], &[key, "--after", after]].concat());
+        added["data"]["unchecked"].to_string()
+    };
+    let said = add("CORE-2", "CORE-1");
+    for part in [
+        "after CORE-1: server has no lane of it",
+        "`chaperone queue --machine server remove CORE-2 --after CORE-1`",
+    ] {
+        assert!(said.contains(part), "no {part}: {said}");
+    }
+    let seen = add("CORE-3", "CORE-2");
+    assert!(!seen.contains("has no lane"), "{seen}");
 }
 
 #[test]

@@ -1704,9 +1704,13 @@ pub enum QueueCmd {
         #[command(flatten)]
         actor: ActorArgs,
     },
-    /// Take an item out of the queue
+    /// Take an item out of the queue, or with --after only a wait of it
     Remove {
         key: String,
+        /// Drop only the wait for this key (repeat the flag for more): the item
+        /// keeps its place and its plan
+        #[arg(long, value_name = "KEY")]
+        after: Vec<String>,
         /// Run the real write and roll it back; meta.dry_run is true
         #[arg(long)]
         dry_run: bool,

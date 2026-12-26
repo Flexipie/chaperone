@@ -12,7 +12,7 @@ Commands:
   resume  Undo `queue pause`, or the pause of one repo's --orchestrator
   direct  Send an item straight to a lane, with no plan or with the plan and questions as they are. The owner's: an agent's session needs --said
   move    Move an item in front of another, or to the end
-  remove  Take an item out of the queue
+  remove  Take an item out of the queue, or with --after only a wait of it
   limit   Set how many lanes may work at once, here or in one repo; one that waits for its merge does not count
   help    Print this message or the help of the given subcommand(s)
 

@@ -1,4 +1,4 @@
-Take an item out of the queue
+Take an item out of the queue, or with --after only a wait of it
 
 Usage: chaperone queue remove [OPTIONS] <KEY>
 
@@ -6,10 +6,11 @@ Arguments:
   <KEY>  
 
 Options:
+      --after <KEY>        Drop only the wait for this key (repeat the flag for more): the item keeps its place and its plan
       --db <DB>            Path to the ledger (defaults to chaperone/ledger.db in the user data dir)
-      --dry-run            Run the real write and roll it back; meta.dry_run is true
       --machine <MACHINE>  The machine whose queue it is, by its name in machines.toml (default: this one; `list` then shows every machine's)
-      --agent <AGENT>      Your agent name, [a-z0-9._-]{1,40} (default: $DAISY_AGENT)
+      --dry-run            Run the real write and roll it back; meta.dry_run is true
       --format <FORMAT>    Output format: json is one {ok, data, meta} object; jsonl is one item per line followed by a trailer that is the only line with an `ok` key [default: json] [possible values: json, jsonl]
+      --agent <AGENT>      Your agent name, [a-z0-9._-]{1,40} (default: $DAISY_AGENT)
       --session <SESSION>  Your session id, [A-Za-z0-9._:-]{1,120} (default: $DAISY_SESSION)
   -h, --help               Print help

@@ -395,6 +395,7 @@ repo stood; the write path refuses new ones (#311) and nothing reads it now. The
 | `queue.added` | `queue add` | `key` (`owner/repo#N`, or a tracker key, uppercase), `repo`, `label` and `agent` (`claude`, `codex` or `cursor`), each null when not given, `after` (the keys it waits for), and since #610 `source_text` for a tracker key whose title was read: `{title, body}`, no `body` when only the title was given |
 | `queue.moved` | `queue move` | `key`, `before` (the key it now precedes, or null for the end) |
 | `queue.removed` | `queue remove` | `key` |
+| `queue.unafter` | `queue remove --after` | `key`, `after` (the keys it no longer waits for) (#613) |
 | `queue.limited` | `queue limit` | `lanes`, `repo` (absent for the whole machine) |
 | `queue.switched` | `queue level`, `queue pause`, `queue resume` | `on`, `repo` (absent for the whole machine: pause is `on` false, resume `on` true); a repo at `auto` also `path` (its checkout) and `ready_cap` |
 | `queue.started` | `queue run` | `key`, `repo`, `work_id` (the lane that was claimed), `why` (it was next, how many lanes worked, not counting those that wait for their merge, and the plan `spawn` picked) |
@@ -407,6 +408,8 @@ v8). `lane_id` and `spec_id` are null. They fold into `queue_items` and `queue_l
 ledger v9) `queue.switched` folds into `queue_repos` (a repo) and the `paused` row of `queue_stops`
 (the machine), and `queue.failed` into the item's `failed` and `error` or, without a `key`, the
 `start` row of `queue_stops`, which is written once per reason and goes with the next `queue.started`.
+`queue.unafter` (#613) takes its keys out of the item's `after_json`, whoever put them there, and changes nothing else; the
+write refuses a key the item does not wait for.
 `queue.marked` (#513) folds into nothing: it is keyed `queue:<mark>:<key>:<added_at>` and read by that key, so it holds for
 the item as it was queued then. The write refuses it from an orchestrator.
 
