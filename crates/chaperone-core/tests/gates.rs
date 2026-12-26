@@ -125,7 +125,8 @@ fn stamp_ok_denies_another_stamp() {
         fact_paths: vec!["pipeline.id".into()],
     };
     for p in pipeline::claimable() {
-        for (stamp, passes) in [("v21", false), ("lean5", false), ("lean6", p.id == "lean6")] {
+        for stamp in ["v21", "lean5", "lean6", "lean7"] {
+            let passes = stamp == p.id;
             let mut facts = FactBundle::default();
             facts.set("pipeline.id", stamp);
             let denial = p.evaluate("handoff", Route::CodePr, Phase::Ready, &facts);
@@ -286,6 +287,22 @@ fn a_daisy_doc_finding_is_not_put_off_on_lean6() {
     );
     label("intentional", "the old name is the one users type").unwrap();
     assert_eq!(open(), Fact::Int(0));
+}
+
+#[test]
+fn tidy_holds_lean6_only() {
+    for (id, held) in [("lean6", true), ("lean7", false)] {
+        let lane = Gated::on(id, "code");
+        let diff = json!({"code_lines": 5, "changes_code": true, "uncounted_files": 0});
+        lane.run("diff", HEAD, diff);
+        lane.run("tidy", HEAD, json!({"open": [{"kind": "stale"}]}));
+        let gate = if held {
+            denied("tidy_done", &["tidy.open"])
+        } else {
+            denied("review_complete", &["review.complete"])
+        };
+        assert_eq!(lane.ready(HEAD), gate, "{id}");
+    }
 }
 
 /// Ready needs the harness tests passed on the head, or carried

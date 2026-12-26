@@ -267,20 +267,23 @@ const PROMPT_FILES: &[(&str, &str)] = &[
     ),
 ];
 
-static CURRENT: LazyLock<Pipeline> = LazyLock::new(|| {
-    let src = include_str!("../../../../pipelines/lean6.toml");
-    Pipeline::load_with_prompts(src, PROMPT_FILES)
-        .expect("the embedded pipeline loads (lean6_loads_with_pinned_hash)")
+static EMBEDDED: LazyLock<[Pipeline; 2]> = LazyLock::new(|| {
+    let lean7 = include_str!("../../../../pipelines/lean7.toml");
+    let lean6 = include_str!("../../../../pipelines/lean6.toml");
+    [lean7, lean6].map(|src| {
+        Pipeline::load_with_prompts(src, PROMPT_FILES)
+            .expect("the embedded pipelines load (each_loads_with_pinned_hash)")
+    })
 });
 
 /// The pipeline a new claim stamps.
 pub fn current() -> &'static Pipeline {
-    &CURRENT
+    &EMBEDDED[0]
 }
 
 /// A lane stamped with any other id is `pipeline_unknown`.
 pub fn claimable() -> &'static [Pipeline] {
-    std::slice::from_ref(current())
+    &*EMBEDDED
 }
 
 /// This binary's document with pipeline id `id`, whatever hash the lane
@@ -333,6 +336,7 @@ mod tests {
 
     const LEAN6: &str = include_str!("../../../../pipelines/lean6.toml");
     const LEAN6_HASH: &str = "a441df2839f07c2b912027ad096cc5d1481dd3cc83e4de3dcb0013606ffcf141";
+    const LEAN7_HASH: &str = "a9475349b744106f0ab2e36c40b6a0c039c5a2a268e6a2ed7bd500860f4d99d7";
 
     const MINI: &str = r#"
 schema = 1
@@ -366,7 +370,7 @@ requires = ["a"]
     /// Every check's text is its prompt file's, and every prompt file is a check's.
     #[test]
     fn every_prompt_file_is_a_checks() {
-        let checks = || current().checks.iter();
+        let checks = || claimable().iter().flat_map(|p| &p.checks);
         for (name, check) in checks() {
             let file = PROMPT_FILES.iter().find(|(f, _)| *f == check.prompt);
             assert_eq!(check.text, file.unwrap().1, "{name}");
@@ -375,7 +379,7 @@ requires = ["a"]
             checks().map(|(_, c)| c.prompt.as_str()).collect();
         assert_eq!(named.len(), PROMPT_FILES.len());
         // Only the gated handoff runs, so there is no other row.
-        let mut rows = current().transitions.iter();
+        let mut rows = claimable().iter().flat_map(|p| &p.transitions);
         assert!(rows.all(|t| t.id == "handoff"));
     }
 
@@ -383,20 +387,23 @@ requires = ["a"]
     fn by_id_finds_each_embedded_id() {
         assert_eq!(by_id("lean6").unwrap().hash, LEAN6_HASH);
         assert!(RETIRED.iter().all(|id| by_id(id).is_none()));
-        assert_eq!(current().id, "lean6");
+        assert_eq!(current().id, "lean7");
         let ids: Vec<_> = claimable().iter().map(|p| &p.id).collect();
-        assert_eq!(ids, ["lean6"]);
+        assert_eq!(ids, ["lean7", "lean6"]);
     }
 
     /// The hash of every open lane's stamp: only a change of behaviour moves it.
     #[test]
-    fn lean6_loads_with_pinned_hash() {
-        let p = Pipeline::load_with_prompts(LEAN6, PROMPT_FILES).unwrap();
-        assert_eq!((p.id.as_str(), p.hash.as_str()), ("lean6", LEAN6_HASH));
-        let review = crate::review::plan(&p).unwrap();
-        assert_eq!((review.attempts, review.rounds), (2, 1));
-        assert_eq!((review.recheck.1, review.extra_rechecks), (2, 1));
-        assert!(crate::tidy::plan(&p).is_ok());
+    fn each_loads_with_pinned_hash() {
+        for (id, hash) in [("lean6", LEAN6_HASH), ("lean7", LEAN7_HASH)] {
+            let p = by_id(id).unwrap();
+            assert_eq!((p.id.as_str(), p.hash.as_str()), (id, hash));
+            let review = crate::review::plan(p).unwrap();
+            assert_eq!((review.attempts, review.rounds), (2, 1));
+            assert_eq!((review.recheck.1, review.extra_rechecks), (2, 1));
+            assert!(crate::tidy::plan(p).is_ok());
+            assert_eq!(crate::tidy::applies(p), id == "lean7");
+        }
         assert!(crate::explain::plan().unwrap().runner.tools.is_empty());
     }
 

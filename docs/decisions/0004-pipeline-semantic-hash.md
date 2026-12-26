@@ -60,6 +60,9 @@ left open still block, and the harness's diff, tests and smoke, which no pipelin
 Amended for #648 (2026-12-26): lean2 to lean5 went the same way, so lean6 is the one
 document embedded. Its hash did not move.
 
+Amended for #649 (2026-12-26): lean7 is the default a claim stamps, and the id edited in place. lean6 stays embedded, its
+hash unmoved, until no lane is on it.
+
 ## Alternatives considered
 
 - **An RFC 8785 crate.** Its only gain over the writer above is the float and Unicode

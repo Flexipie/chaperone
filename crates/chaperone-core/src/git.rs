@@ -126,7 +126,28 @@ pub fn git(
     deadline: Instant,
     cap: usize,
 ) -> Result<(Vec<u8>, bool), Failure> {
-    let mut cmd = command(bin, wt);
+    ran(command(bin, wt), args, deadline, cap)
+}
+
+/// [`git`] on the index file `index`, not the worktree's own.
+pub fn git_on(
+    index: &Path,
+    wt: &Path,
+    args: &[&str],
+    deadline: Instant,
+    cap: usize,
+) -> Result<(Vec<u8>, bool), Failure> {
+    let mut cmd = command(Path::new("git"), wt);
+    cmd.env("GIT_INDEX_FILE", index);
+    ran(cmd, args, deadline, cap)
+}
+
+fn ran(
+    mut cmd: Command,
+    args: &[&str],
+    deadline: Instant,
+    cap: usize,
+) -> Result<(Vec<u8>, bool), Failure> {
     cmd.args(args);
     let done = child::run(&mut cmd, deadline, cap).map_err(|e| match e {
         child::Failed::TimedOut => Failure::TimedOut,

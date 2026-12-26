@@ -226,6 +226,7 @@ struct Lane {
     after_review_lines: Option<i64>,
     /// Rechecks of a merge of the base, which no cap counts.
     base_merge_rounds: i64,
+    verified: BTreeSet<String>,
     /// Handoffs in log order: `at` and whether it is a real one (its
     /// `next_action` does not start with `reviewing`).
     handoffs: Vec<(String, bool)>,
@@ -363,6 +364,31 @@ fn spent_json(
         "by_cli": by(clis)})
 }
 
+fn by_pipeline(lanes: &[Lane]) -> Value {
+    let mut by: BTreeMap<&str, Vec<&Lane>> = BTreeMap::new();
+    for l in lanes {
+        by.entry(l.pipeline_id.as_deref().unwrap_or("none"))
+            .or_default()
+            .push(l);
+    }
+    let row = |lanes: Vec<&Lane>| {
+        let rounds = lanes.iter().filter_map(|l| l.verify_rounds());
+        let mut spent = vec![Spent::default(); lanes.len()];
+        for (sum, l) in spent.iter_mut().zip(&lanes) {
+            l.steps.values().for_each(|step| sum.add(step));
+        }
+        let tokens = SPLIT.iter().enumerate().map(|(k, name)| {
+            let of = spent.iter().filter_map(|s| s.sums[k]);
+            (name.to_string(), median(of.map(|n| n as f64).collect()))
+        });
+        json!({"lanes": lanes.len(), "verify_rounds_median": median(rounds.map(|n| n as f64).collect()),
+            "tokens_median": tokens.collect::<Map<_, _>>()})
+    };
+    by.into_iter()
+        .map(|(id, lanes)| (id.to_string(), row(lanes)))
+        .collect()
+}
+
 fn hours(days: f64) -> f64 {
     (days * 24.0 * 100.0).round() / 100.0
 }
@@ -386,6 +412,11 @@ struct Row {
 impl Lane {
     fn over_cap(&self) -> bool {
         self.reviews.iter().any(|r| r.over_cap)
+    }
+
+    /// None is not zero rounds: older pipelines recorded no tidy.
+    fn verify_rounds(&self) -> Option<usize> {
+        Some(self.verified.len()).filter(|n| *n > 0)
     }
 
     fn planned_size(&self) -> Option<(i64, i64)> {
@@ -633,6 +664,7 @@ impl Lane {
         });
         lane["extra_reviewers"] = extra_json(&self.extra);
         lane["unreliable_tests"] = json!(self.unreliable);
+        lane["verify_rounds"] = json!(self.verify_rounds());
         lane
     }
 
@@ -859,6 +891,9 @@ impl Lane {
                     counts[how] = shown.count().into();
                 }
                 self.cases = counts;
+            }
+            Some(crate::tidy::CHECK) => {
+                self.verified.extend(text("head_sha").map(String::from));
             }
             // A lane's size reason raises nothing; an overturn drops the raise (#340).
             Some("size_waiver") if p.get("lines").is_some() => {
@@ -1339,6 +1374,7 @@ fn summarize(lanes: &[Lane], today: f64, scanned: bool) -> Value {
     cohort["reverts"] = escapes(true);
     cohort["ratings"] = json!(ratings);
     cohort["base_merge_rounds"] = json!(lanes.iter().map(|l| l.base_merge_rounds).sum::<i64>());
+    cohort["pipelines"] = by_pipeline(lanes);
     cohort["lanes_with_base_merge_round"] = json!(count(&|l, _| l.base_merge_rounds > 0));
     let cases = |k: &str| {
         lanes
