@@ -462,7 +462,8 @@ pub enum Cmd {
     /// lean6 it stops until the lane has fixed each, or kept it with a
     /// reason, and runs again after the review). Then `check run` diff, smoke (where the base profile declares `[smoke]`
     /// and no smoke is carried to the commit), review, tests and verdict on
-    /// the lane's commit in that order, under one hold of the lane's run lock
+    /// the lane's commit in that order (the tests already run while an extra
+    /// reviewer still reads, when the main review holds nothing), under one hold of the lane's run lock
     /// (a second run is a conflict, exit 4), stopping at the first step
     /// refused or not passed; the verdict runs only after a complete review
     /// that leaves no finding blocking, and a review stop lists them (also the comment and doc findings with no outcome).
@@ -1451,6 +1452,11 @@ pub enum ReviewCmd {
         /// Review each entry this many times
         #[arg(long, default_value_t = 1, value_parser = clap::value_parser!(u16).range(1..))]
         runs: u16,
+        /// Also the extra reviewers the entry's repo or this machine lists:
+        /// `with_extra` has the score with what they find that is confirmed,
+        /// and each one's findings, time and tokens
+        #[arg(long)]
+        extra: bool,
         /// The pipeline whose review runs, by id; the one a claim stamps when
         /// absent
         #[arg(long)]

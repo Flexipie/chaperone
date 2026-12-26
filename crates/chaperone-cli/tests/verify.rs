@@ -4682,7 +4682,7 @@ fn extra_reviewers_block_nothing_and_only_read() {
     run(&lane, &listed);
     let review = lane.review();
     assert_eq!(review["rechecked_from"], f["check_event_id"]);
-    assert!(review.get("extra").is_none(), "{review}");
+    assert_eq!(review["extra"][0]["ran"], boxes(), "{review}");
 }
 
 #[test]
@@ -4723,6 +4723,10 @@ fn the_repos_list_of_extra_reviewers_wins() {
 }
 
 fn finds(lane: &Lane, name: &str, found: &[(&str, &str)]) {
+    finds_after(lane, name, "", found);
+}
+
+fn finds_after(lane: &Lane, name: &str, first: &str, found: &[(&str, &str)]) {
     let found = found.iter().map(|(severity, title)| {
         json!({"severity": severity, "title": title, "body": "b".repeat(601), "path": "/repo/lib.rs",
             "line": 1})
@@ -4737,7 +4741,7 @@ fn finds(lane: &Lane, name: &str, found: &[(&str, &str)]) {
         _ => vec![json!({"is_error": false, "result": text, "usage": {"inputTokens": 7}})],
     };
     let says: String = says.iter().map(|l| format!("{l}\n")).collect();
-    let script = format!("cat > /dev/null\ncat <<'END'\n{says}END\n");
+    let script = format!("cat > /tmp/prompt\n{first}\ncat <<'END'\n{says}END\n");
     common::boxed_program(&lane.dir.path().join("bin").join(name), &script);
 }
 
@@ -4933,6 +4937,122 @@ fn extra_findings_nothing_ruled_on_stay_unconfirmed() {
     verify_extra(&lane, &home, [&[], &[]]);
     assert_eq!(lane.prompts(CHECKS).len(), 0);
     assert!(lane.review().get("extra_check").is_none());
+}
+
+fn verify_agy(lane: &Lane, home: &str) -> Value {
+    let env = [("HOME", home), ("CHAPERONE_EXTRA_REVIEWERS", "agy")];
+    let (code, out) = lane.run_env("lane", &["verify", "--work", "1"], &env);
+    assert_eq!(code, 0, "{out}");
+    out
+}
+
+#[test]
+fn tests_do_not_wait_for_an_extra_reviewer_and_its_answer_is_stored_whatever_they_say() {
+    if !boxes() {
+        return;
+    }
+    let after_tests = "i=0; while [ ! -e /repo/ran ]; do i=$((i+1)); [ $i -lt 300 ] || exit 9; \
+                       sleep 0.1; done; [ \"$(tail -1 /repo/lib.rs)\" = b ] || exit 8";
+    let real = extra_key("agy", "real");
+    for (tests, ruled, stops) in [
+        ("true", "refuted", Value::Null),
+        ("true", "verified", json!("review")),
+        ("false", "refuted", json!("tests")),
+    ] {
+        let runs = checking(clean(), &[(&*real, ruled, None)]);
+        let lane = claimed_on(runs, "");
+        let run = format!("cp lib.rs ../lane-1-review/ran; {tests}");
+        base_profile(
+            &lane,
+            &format!("[tests]\ncommands = [[\"sh\", \"-c\", \"{run}\"]]\n"),
+        );
+        lane.plan("1. do it\n");
+        commit_lib(&lane, "a\nb\n");
+        lane.smoke();
+        let home = extra_tools(&lane);
+        finds_after(&lane, "agy", after_tests, &[("risk", "real")]);
+        let out = verify_agy(&lane, &home);
+        assert_eq!(out["stopped"]["check"], stops, "{out}");
+        let review = lane.review();
+        assert_eq!(review["extra"][0]["ran"], true, "{review}");
+        let status = &review["extra"][0]["findings"][0]["status"];
+        let holds = if ruled == "verified" {
+            "confirmed"
+        } else {
+            "dropped"
+        };
+        assert_eq!(status, holds, "{review}");
+        assert_eq!(lane.events("payload_json->>'check' = 'tests'"), 1);
+    }
+}
+
+#[test]
+fn a_main_review_that_holds_the_lane_runs_no_tests_and_one_that_failed_waits_for_nobody() {
+    if !boxes() {
+        return;
+    }
+    let real = extra_key("agy", "real");
+    let runs = checking(
+        lean("no", risk("r"), json!([])),
+        &[(&*real, "verified", None)],
+    );
+    let (lane, home) = extra_lane(&runs, "");
+    finds_after(&lane, "agy", "sleep 1", &[("risk", "real")]);
+    let out = verify_agy(&lane, &home);
+    let found = out["stopped"]["findings"].as_array().unwrap().iter();
+    let mut titles: Vec<_> = found.map(|f| f["title"].as_str().unwrap()).collect();
+    titles.sort();
+    assert_eq!(titles, ["r", "real"], "{out}");
+    assert_eq!(lane.events("payload_json->>'check' = 'tests'"), 0);
+
+    let runs = json!([says("# Review and merge verdict", json!({"bogus": 1}))]);
+    let (lane, home) = extra_lane(&runs, "");
+    finds_after(&lane, "agy", "sleep 60", &[]);
+    let started = std::time::Instant::now();
+    let out = verify_agy(&lane, &home);
+    assert!(started.elapsed().as_secs() < 40, "it waited for agy");
+    assert_eq!(out["stopped"]["why"], "review not complete");
+    assert!(lane.review().get("extra").is_none());
+    assert_eq!(lane.events("payload_json->>'check' = 'tests'"), 0);
+}
+
+#[test]
+fn on_a_recheck_an_extra_reviewer_sees_the_fix_and_blocks_only_on_its_lines() {
+    if !boxes() {
+        return;
+    }
+    let no = lean("no", risk("r"), json!([]));
+    let (lane, home) = extra_lane(&no, "");
+    finds(&lane, "agy", &[]);
+    verify_agy(&lane, &home);
+    let mut r = titled(&lane, "r");
+    let fix = r"grep -qF '\n+fix 0\n' /tmp/prompt && ! grep -qF '\n+b\n' /tmp/prompt || exit 7";
+    let (off, on) = (extra_key("agy", "off"), extra_key("agy", "on"));
+    let bodies = ["a\nb\nfix 0\n", "new\nb\nfix 0\n", "new\nb\nfix 0\nmore\n"];
+    for (n, body) in bodies.iter().enumerate() {
+        commit_lib(&lane, body);
+        lane.smoke();
+        let key = if n == 0 { &off } else { &on };
+        let runs = checking(no.clone(), &[(&**key, "verified", None)]);
+        recheck_raising(&lane, &runs, &[(&r, "open")], json!([]), "no");
+        let title = if n == 0 { "off" } else { "on" };
+        let first = if n == 0 { fix } else { "" };
+        finds_after(&lane, "agy", first, &[("blocker", title)]);
+        verify_agy(&lane, &home);
+        let review = lane.review();
+        if n == 2 {
+            assert!(review.get("extra").is_none(), "{review}");
+            break;
+        }
+        assert_eq!(review["extra"][0]["ran"], true, "{review}");
+        let f = titled(&lane, title);
+        let severity = if n == 0 { "question" } else { "blocker" };
+        assert_eq!(
+            (&f["severity"], &f["blocks"]),
+            (&json!(severity), &json!(n == 1))
+        );
+        r = titled(&lane, "r");
+    }
 }
 
 fn tail_lane() -> Lane {
