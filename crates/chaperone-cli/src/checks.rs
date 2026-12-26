@@ -2714,7 +2714,16 @@ fn merge_in(
     for args in [
         &["config", "user.name", "chaperone"][..],
         &["config", "user.email", "chaperone@localhost"],
-        &["merge", "-q", "--no-ff", "--no-gpg-sign", "-m", FITS, base],
+        &[
+            "merge",
+            "-q",
+            "--no-ff",
+            "--no-gpg-sign",
+            "--no-verify-signatures",
+            "-m",
+            FITS,
+            base,
+        ],
     ] {
         harness_git(dir, args, deadline)?;
     }
