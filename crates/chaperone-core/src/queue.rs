@@ -396,7 +396,7 @@ impl Ledger {
         Ok(text.transpose().map_err(std::io::Error::other)?)
     }
 
-    pub fn slice_title(&self, key: &str) -> Result<Option<String>, LedgerError> {
+    fn slice_title(&self, key: &str) -> Result<Option<String>, LedgerError> {
         let title = slice::heading(self.conn(), key)?.map(|t| title_line(&t));
         Ok(title.filter(|t| !t.is_empty()))
     }

@@ -140,7 +140,8 @@ through a one-way door gets its own approval, on its own key.
    create` for GitHub), titled for what the part ships, its body the part's done-when and `Part <i> of <n> of <key>`; then at once add
    its section (`## slice <n>: <title>  (<part's key>)`, with an estimate of its own) with `spec update`. A part that has a section is filed already: never file it twice.
 2. Queue them in order: `chaperone queue add <part> --repo <repo>`, with the `--label`, `--agent` and `--after` the issue has in
-   `chaperone queue list`, and each later part with `--after <the part before it>`. An item there that waits
+   `chaperone queue list`, and each later part with `--after <the part before it>`. A part that is not on GitHub also gets
+   `--source-text-stdin`, with the `{"title", "body"}` you filed as JSON on stdin: its reviewers read that. An item there that waits
    for the issue would now wait for good. Never queue it again yourself, that drops the owner's `--approve` or `--direct`: once it has a
    plan, ask the owner here whether to queue it again after the last part, with the flags they gave it; on their yes `chaperone queue remove
    <item>` and `chaperone queue add <item> --after <the last part>`, with those flags and `--said`.

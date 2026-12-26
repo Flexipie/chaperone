@@ -467,7 +467,7 @@ impl Job {
                 (to.machines.may_run(&repo, to.name())).map_err(said)?;
                 let label_arg = label.as_ref().map(|l| format!("--label={l}"));
                 let (mut sent, mut refused) = (0, Vec::new());
-                let (mut unchecked, mut untitled) = (BTreeSet::new(), Vec::new());
+                let (mut unchecked, mut unread) = (BTreeSet::new(), Vec::new());
                 let others = Others::for_add(&to.ledger, &to.machines, to.name(), |view| {
                     to.machines.last(view, None)
                 });
@@ -485,7 +485,7 @@ impl Job {
                     let free = others.refuse_taken(target, key);
                     let done = free.and_then(|not| {
                         let (text, why) = issue_text(key, None)?;
-                        untitled.extend(why.map(|why| format!("{key}: {why}")));
+                        unread.extend(why.map(|why| format!("{key}: {why}")));
                         add.source_text = text.clone();
                         let here = |l: &Ledger, who: &Actor| l.queue_add(who, &add, false);
                         to.write_with(&words, text.as_ref(), here)?;
@@ -513,8 +513,8 @@ impl Job {
                     let unchecked: Vec<String> = unchecked.into_iter().collect();
                     on += &format!(" (not checked: {})", unchecked.join("; "));
                 }
-                if sent > 0 && !untitled.is_empty() {
-                    on += &format!(" (no title read: {})", untitled.join("; "));
+                if sent > 0 && !unread.is_empty() {
+                    on += &format!(" (title and text not read: {})", unread.join("; "));
                 }
                 match (sent, refused.join("; ")) {
                     (0, why) => Err(why),

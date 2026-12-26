@@ -332,8 +332,8 @@ Every write except `migrate`, `hook` and `draft` also takes `--agent` and `--ses
 reviewers read the issue's own words, on a machine without daisy. They come from the caller, `--title <text>` or
 `--source-text-stdin` with `{"title", "body"}` as JSON on stdin (`body` may be left out; at most 1 MiB), else from this machine's daisy (`linear get`). They
 are kept as read then, redacted, the title as one line of at most 500 characters and the body cut to 48,000 characters and 60,000
-bytes of JSON. The answer has the title in `payload.source_text`, never the body, and `no_title`: null, or why no title was read
-and the command that gives one. A daisy that fails refuses nothing. With `--machine` this machine reads them and
+bytes of JSON. The answer has the title in `payload.source_text`, never the body, and `no_text`: null, or why neither was read and
+the command that gives them, also when a plan has a heading for the key: its reviewers would still lack the text. A daisy that fails refuses nothing. With `--machine` this machine reads them and
 sends them on ssh's stdin; an older chaperone there refuses that and queues nothing. `queue run` gives `spawn` the item's `title` as `--title <key>=<title>` and the kept
 text on stdin with `--source-text-stdin`, and does not ask daisy again. An item with no title goes to `spawn` without one where daisy is
 installed; elsewhere its start fails and `why` has the command. For an `owner/repo#N` key both flags are

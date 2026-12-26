@@ -858,7 +858,7 @@ fn an_issues_text_reaches_another_machine_on_stdin_alone() {
         r#"echo '{"ok":true,"data":{"title":"its title","body":"its text"}}'"#,
     );
     let add = ["queue", "--machine=server", "add", "CORE-7", "--repo=o/r"];
-    assert_eq!(s.on("laptop", &add)["data"]["no_title"], Value::Null);
+    assert_eq!(s.on("laptop", &add)["data"]["no_text"], Value::Null);
     let given = [&add[..3], &["CORE-8", "--repo=o/r", "--title", "a title"]].concat();
     s.on("laptop", &given);
     let calls = std::fs::read_to_string(s.path("calls")).unwrap();
@@ -888,7 +888,7 @@ fn an_issues_text_reaches_another_machine_on_stdin_alone() {
     let answer = json!({"ok": true, "data": {"payload": {"key": "CORE-9", "repo": "o/r"}}});
     s.script("server/chaperone", &format!("echo '{answer}'"));
     let added = s.on("laptop", &[&add[..3], &["CORE-9", "--repo=o/r"]].concat());
-    let why = added["data"]["no_title"].to_string();
+    let why = added["data"]["no_text"].to_string();
     assert!(
         why.contains("chaperone queue --machine server add CORE-9"),
         "{why}"

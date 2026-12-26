@@ -798,7 +798,7 @@ fn a_tracker_issue_starts_with_its_title_and_text_and_no_daisy() {
     let m = Machine::new(&format!("{CLAIM_LINEAR}{STARTED}"));
     let text = json!({"title": "seats = 2", "body": "é\n\"quoted\" $HOME"});
     let added = m.add_text("core-7", &text);
-    assert_eq!(added["no_title"], Value::Null);
+    assert_eq!(added["no_text"], Value::Null);
     let kept = &added["payload"]["source_text"];
     assert_eq!(kept, &json!({"title": "seats = 2"}), "the body is long");
     let item = m.run(&["queue", "list"])["items"][0].clone();
@@ -829,7 +829,7 @@ fn an_issue_nobody_gave_a_title_for_fails_and_says_how_to_give_one() {
     let m = Machine::new(STARTED);
     let how = "`chaperone queue add CORE-7 --repo o/r --title \"<title>\"`";
     let add = ["queue", "add", "CORE-7", "--repo", "o/r", "--direct"];
-    let warned = m.run(&add)["no_title"].to_string().replace("\\\"", "\"");
+    let warned = m.run(&add)["no_text"].to_string().replace("\\\"", "\"");
     assert!(warned.contains(how), "{warned}");
     let why = m.run(&["queue", "run"])["failed"][0]["why"].clone();
     assert!(why.as_str().unwrap().contains(how), "{why}");
@@ -837,7 +837,7 @@ fn an_issue_nobody_gave_a_title_for_fails_and_says_how_to_give_one() {
 
     m.run(&["queue", "remove", "CORE-7"]);
     let titled = [&add[..], &["--title", "seats"]].concat();
-    assert_eq!(m.run(&titled)["no_title"], Value::Null);
+    assert_eq!(m.run(&titled)["no_text"], Value::Null);
     m.run(&["queue", "run"]);
     let log = m.log();
     assert!(log.ends_with("--title CORE-7=seats CORE-7\n"), "{log}");
@@ -851,7 +851,7 @@ fn daisy_is_read_when_the_issue_is_queued_and_its_failure_refuses_nothing() {
         let mode = std::fs::Permissions::from_mode(0o755);
         std::fs::set_permissions(m.path("daisy"), mode).unwrap();
     };
-    let add = |key| m.run(&["queue", "add", key, "--repo", "o/r"])["no_title"].clone();
+    let add = |key| m.run(&["queue", "add", key, "--repo", "o/r"])["no_text"].clone();
     daisy(
         r#"[ "$*" = "linear get CORE-1" ] && echo '{"ok":true,"data":{"issue":{"title":"one","description":"d"}}}'"#,
     );
@@ -875,7 +875,7 @@ fn a_github_issue_is_still_read_by_spawn_alone() {
     let titled = [&add[..], &["--title", "t"]].concat();
     let refused = m.command(&titled).output().unwrap();
     assert!(!refused.status.success(), "{refused:?}");
-    assert_eq!(m.run(&add)["no_title"], Value::Null);
+    assert_eq!(m.run(&add)["no_text"], Value::Null);
     m.run(&["queue", "run"]);
     let log = m.log();
     assert!(log.ends_with("--no-focus --spec o/r#1 o/r#2\n"), "{log}");
@@ -891,4 +891,20 @@ fn a_spawn_that_reads_no_text_keeps_its_own_reason() {
         &json!({"title": "t", "body": body.replace('x', "\"")}),
     );
     assert_eq!(m.run(&["queue", "run"])["stopped"], "spawn: no plan");
+}
+
+#[test]
+fn a_planned_issue_starts_under_its_heading_and_is_told_to_lack_its_text() {
+    let m = Machine::new(STARTED);
+    let body = m.path("spec.md");
+    std::fs::write(&body, "## slice 1: seats  (CORE-7)\ndone when: x\n").unwrap();
+    let spec = ["--parent", "CORE-1", "--file"];
+    m.run(&[&["spec", "create"][..], &spec, &[body.to_str().unwrap()]].concat());
+    let add = ["queue", "add", "CORE-7", "--repo", "o/r", "--direct"];
+    let why = m.run(&add)["no_text"].to_string();
+    assert!(why.contains("--source-text-stdin"), "{why}");
+    m.run(&["queue", "run"]);
+    let log = m.log();
+    let args = "--spec CORE-1 --title CORE-7=seats CORE-7\n";
+    assert!(log.ends_with(args), "{log}");
 }

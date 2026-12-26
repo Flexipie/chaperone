@@ -59,7 +59,10 @@ use crate::work::{items, observed_head, one};
 
 /// Where spawn and the skills call daisy (R15); `CHAPERONE_DAISY_CLI`
 /// overrides it.
+#[cfg(not(test))]
 const DAISY_CLI: &str = "/Applications/daisy.app/Contents/MacOS/daisy-cli";
+#[cfg(test)]
+const DAISY_CLI: &str = "/nonexistent/daisy-cli";
 const DAISY_TIMEOUT: Duration = Duration::from_secs(30);
 /// Not code: docs and Markdown, unless the base profile's `[diff] code`
 /// names the file. A lock file is code: a dependency bump changes what

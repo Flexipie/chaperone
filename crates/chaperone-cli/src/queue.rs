@@ -189,7 +189,7 @@ pub fn run(
         }
         _ => None,
     };
-    let (text, untitled) = match &cmd {
+    let (text, text_unread) = match &cmd {
         QueueCmd::Add {
             key,
             title,
@@ -219,8 +219,8 @@ pub fn run(
         if let Some(unchecked) = unchecked {
             done["unchecked"] = json!(unchecked);
             say_level(&mut done, on);
-            if done.get("no_title").is_none_or(|v| !v.is_null()) {
-                say_untitled(&mut done, untitled, on);
+            if done.get("no_text").is_none_or(|v| !v.is_null()) {
+                say_unread(&mut done, text_unread, on);
             }
         }
         return Ok(Outcome::One(done));
@@ -264,11 +264,7 @@ pub fn run(
             }
             added["level"] = json!(level.unwrap_or(Level::Off));
             say_level(&mut added, None);
-            let untitled = match ledger.slice_title(&add.key)? {
-                Some(_) => None,
-                None => untitled,
-            };
-            say_untitled(&mut added, untitled, None);
+            say_unread(&mut added, text_unread, None);
             if let Some(text) = added.pointer_mut("/payload/source_text") {
                 text.as_object_mut().map(|t| t.remove("body"));
             }
@@ -444,13 +440,16 @@ fn say_level(added: &mut Value, on: Option<&str>) {
     added["will_not_start"] = json!(level.and_then(|l| l.holds(repo, on)));
 }
 
-fn say_untitled(added: &mut Value, why: Option<String>, on: Option<&str>) {
+fn say_unread(added: &mut Value, why: Option<String>, on: Option<&str>) {
     let text = |k: &str| added["payload"][k].as_str().unwrap_or_default();
     let how = give_title(text("key"), text("repo"), on);
     let why = why.map(|why| {
-        format!("no title was read ({why}), so where daisy cannot read it either its lane starts only once a plan names it. {how}")
+        format!(
+            "the issue's title and text were not read ({why}). Where daisy cannot read them either, its lane \
+             starts only once a plan names it, and its reviewers do not get the text. {how}"
+        )
     });
-    added["no_title"] = json!(why);
+    added["no_text"] = json!(why);
 }
 
 fn give_title(key: &str, repo: &str, on: Option<&str>) -> String {
@@ -458,8 +457,8 @@ fn give_title(key: &str, repo: &str, on: Option<&str>) -> String {
         format!("chaperone queue --machine {m}")
     });
     format!(
-        "To give one: `{queue} remove {key}`, then `{queue} add {key} --repo {repo} --title \"<title>\"`, \
-         or with its text: `--source-text-stdin`"
+        "To give them: `{queue} remove {key}`, then `{queue} add {key} --repo {repo} --title \"<title>\"`, \
+         or `--source-text-stdin` for both"
     )
 }
 
