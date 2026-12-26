@@ -94,8 +94,7 @@ fn add(error: Option<&CliError>, took: Duration) -> Option<()> {
     replace(&file, &json!(day)).ok()
 }
 
-/// The hours from `start` to `end` (UTC, as the ledger writes a time): `refused` and
-/// `slow_commands`, null when not known, and in `commands_note` why, or what is missing.
+/// The hours from `start` to `end` (UTC). Null means not known, never 0; `commands_note` says why.
 pub fn between(db: &Path, start: &str, end: &str) -> Value {
     let not_known =
         |why: String| json!({"refused": null, "slow_commands": null, "commands_note": why});

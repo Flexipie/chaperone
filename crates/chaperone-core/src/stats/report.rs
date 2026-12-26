@@ -10,7 +10,7 @@ use crate::work::IS_HANDOFF;
 
 const SILENT_MINS: f64 = 30.0;
 const MANY_ROUNDS: i64 = 3;
-/// The keys of `times`, and of the numbers of each of `lanes`.
+/// Also the JSON keys of `times` and of each lane row; renaming one changes the output.
 pub const TIMES: [&str; 5] = [
     "queue_min",
     "building_min",

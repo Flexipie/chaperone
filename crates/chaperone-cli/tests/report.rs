@@ -6,7 +6,6 @@ use chaperone_core::ledger::Ledger;
 use rusqlite::{Connection, params};
 use serde_json::{Value, json};
 
-/// A ledger whose events are inserted as they are, so their times can be set.
 struct Setup {
     dir: tempfile::TempDir,
     db: Connection,
@@ -61,7 +60,6 @@ impl Setup {
         self.event(Some(lane), &format!("s{lane}"), time, kind, p)
     }
 
-    /// A lane of key `o/r#<id>` claimed at `time`.
     fn lane(&self, time: &str) -> i64 {
         self.db
             .execute(
