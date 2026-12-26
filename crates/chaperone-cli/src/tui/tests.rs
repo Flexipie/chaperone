@@ -13,7 +13,7 @@ use ratatui::style::{Color, Modifier};
 use serde_json::{Value, json};
 
 use super::app::{Act, App, Dialog, PANES, Pane, Step, Tab};
-use super::data::{Binary, Job, Read, Snapshot, says, snapshot, tell_orchestrator};
+use super::data::{Binary, Job, Read, Snapshot, keep_known, says, snapshot, tell_orchestrator};
 use super::view;
 use crate::cli::ActorArgs;
 use crate::issues::ISSUES;
@@ -2714,4 +2714,21 @@ fn a_lane_in_the_merge_queue_says_so_and_needs_nothing_from_the_owner() {
         assert!(shown.contains("position 2 in the merge queue"), "{shown}");
         assert!(!app.offers(Act::Merge));
     }
+}
+
+#[test]
+fn a_failed_read_of_a_pr_keeps_what_was_known_and_alone_needs_nobody() {
+    let known = json!({"state": "OPEN", "mergeQueueEntry": {"position": 2}});
+    let last = [("o/r#1".to_string(), Ok(known))].into();
+    let failed = |pr: &str| (pr.to_string(), Err("HTTP 502".to_string()));
+    let mut prs = [failed("o/r#1"), failed("o/r#2")].into();
+    keep_known(&mut prs, &last);
+    let kept = prs["o/r#1"].as_ref().unwrap();
+    assert_eq!(kept["mergeQueueEntry"]["position"], 2);
+    assert_eq!(kept["unread"], "not read for under 1m: HTTP 502");
+    assert!(prs["o/r#2"].is_err());
+
+    let row = json!({"group": "queue", "state": "not read", "repo": "o/r", "why": "HTTP 502"});
+    let app = home(vec![row], vec![]);
+    assert!(app.pane(Pane::Needs).is_empty());
 }

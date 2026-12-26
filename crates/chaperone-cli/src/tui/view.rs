@@ -1326,8 +1326,10 @@ impl Ui<'_> {
             out.field("Read", &read);
             facts(&mut out, story, lane);
         }
-        if waiting.is_some() {
-            out.head("Waits for you");
+        match waiting {
+            Some(row) if row["state"] == MERGING => out.head(group(row)),
+            Some(_) => out.head("Waits for you"),
+            None => {}
         }
         for (i, row) in app.asks_of(id).enumerate() {
             if i > 0 {
@@ -2355,7 +2357,6 @@ fn none_of(app: &App, none: &str, then: &str) -> String {
     }
 }
 
-/// When a repo's merge queue was read, and why not since.
 fn merge_queue_read(read: &Value) -> String {
     let at = read["at"].as_u64();
     let at = at.map(|at| format!("read {} ago", span(now().saturating_sub(at))));

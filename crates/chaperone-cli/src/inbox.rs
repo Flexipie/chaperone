@@ -362,7 +362,10 @@ pub fn merge_queues(rows: &mut Vec<Value>, lanes: &[LaneRow], read: &PrStates) {
     for (lane, pr) in in_review(lanes) {
         let found = match read.get(pr) {
             None => None,
-            Some(Ok(found)) => merge_queue(lane, found),
+            Some(Ok(found)) => merge_queue(lane, found).map(|(state, why)| {
+                let unread = found["unread"].as_str().map(|u| format!(" ({u})"));
+                (state, why + &unread.unwrap_or_default())
+            }),
             Some(Err(why)) => {
                 let repo = pr.split('#').next().unwrap_or_default();
                 unread.entry(repo.to_lowercase()).or_insert((repo, why));
@@ -380,9 +383,15 @@ pub fn merge_queues(rows: &mut Vec<Value>, lanes: &[LaneRow], read: &PrStates) {
             row["group"] = json!("ready");
         }
         match at {
-            Some(at) if state != MERGING || rows[at]["group"] == "ready" => rows[at] = row,
-            None if state != MERGING => rows.push(row),
-            _ => {}
+            Some(at)
+                if state == MERGING
+                    && !matches!(rows[at]["state"].as_str(), Some("ready" | "needs you")) =>
+            {
+                let stuck = rows[at]["why"].as_str().unwrap_or_default();
+                rows[at]["why"] = json!(format!("{stuck}; {why}"));
+            }
+            Some(at) => rows[at] = row,
+            None => rows.push(row),
         }
     }
     for (repo, why) in unread.into_values() {

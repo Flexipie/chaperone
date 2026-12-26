@@ -121,15 +121,29 @@ pub fn follow_prs(db: &Path, send: impl Fn(PrStates) -> bool) {
     let mut last = PrStates::new();
     loop {
         let lanes = ledger.now().and_then(|now| ledger.lanes(&now, false, None));
-        if let Ok(prs) = lanes.map(|lanes| inbox::pr_states(&lanes))
-            && prs != last
-        {
-            last.clone_from(&prs);
-            if !send(prs) {
-                return;
+        if let Ok(mut prs) = lanes.map(|lanes| inbox::pr_states(&lanes)) {
+            keep_known(&mut prs, &last);
+            if prs != last {
+                last.clone_from(&prs);
+                if !send(prs) {
+                    return;
+                }
             }
         }
         thread::sleep(LOOK_FOR_PRS);
+    }
+}
+
+pub fn keep_known(prs: &mut PrStates, last: &PrStates) {
+    for (pr, read) in prs {
+        if let (Err(why), Some(Ok(known))) = (&*read, last.get(pr)) {
+            let mut known = known.clone();
+            let since = known["unread_since"].as_u64().unwrap_or_else(now);
+            let secs = now().saturating_sub(since);
+            known["unread_since"] = json!(since);
+            known["unread"] = json!(format!("not read for {}: {why}", inbox::span(secs)));
+            *read = Ok(known);
+        }
     }
 }
 

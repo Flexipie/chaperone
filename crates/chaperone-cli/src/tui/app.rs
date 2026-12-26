@@ -477,6 +477,7 @@ pub fn needs_owner(row: &Value) -> bool {
     match str(row, "group") {
         "question" => row["state"] == "open" && row["to"] != "orchestrator",
         "ready" => row["state"] != MERGING,
+        "queue" => row["state"] != "not read",
         group => group != "repo" && group != "choice",
     }
 }
@@ -1933,7 +1934,6 @@ impl App {
         }
     }
 
-    /// A repo that was not read this time keeps its last reading.
     fn keep_merges(&mut self, mut read: Value) {
         let mut rows: Vec<Value> = match read["rows"].take() {
             Value::Array(rows) => rows,
