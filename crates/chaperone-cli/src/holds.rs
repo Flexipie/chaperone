@@ -78,7 +78,6 @@ fn one_session(
             agent: Some(h.agent.clone()),
             session: Some(h.session.clone()),
         };
-        // A done lane has no lease.
         let _ = ledger.work_heartbeat(&holder, work, None, false)?;
     }
     if let Some(full) = session_full(db, h.config_dir.clone(), h.model.as_deref()) {

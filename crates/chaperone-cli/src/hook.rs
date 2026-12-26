@@ -1,8 +1,8 @@
 //! `chaperone hook <event>`: the plugin's Claude Code hooks, in a session
 //! started with `CHAPERONE_WORK`, for the lane it claimed last, else that
 //! one, on a schema 2 pipeline. Denies `gh pr merge` and `work ready
-//! --yes`, may block a stop, and ends the turn of any such session on a full Claude
-//! login ([`stopped`]); anything else prints nothing. In a repo's
+//! --yes`, may block a stop, and ends a full-login session's turn
+//! ([`stopped`]); anything else prints nothing. In a repo's
 //! orchestrator session (`CHAPERONE_ORCHESTRATOR`), see [`orchestrator`].
 
 use std::ffi::OsStr;
