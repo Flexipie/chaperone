@@ -306,9 +306,6 @@ pub fn harness_runs(id: &str) -> bool {
 }
 
 impl Route {
-    /// The route a lane takes, chosen once at its first claim (events.md,
-    /// lane facts in M1): an investigation, else no PR on a `none` flow,
-    /// else direct on a direct flow, else a PR.
     pub fn for_lane(kind: &str, pr_flow: &str) -> Route {
         match (kind, pr_flow) {
             ("investigation", _) => Route::Investigation,

@@ -118,6 +118,7 @@ fn lean(root: &Path, keep: &ClaudeTools, dirs: &[PathBuf]) -> Result<Map<String,
     }
     let mut lean = Map::from_iter([
         ("allowedMcpServers".into(), json!(allowed)),
+        // Claude Code can keep no claude.ai connector, nor a plugin's own server, by name (#641).
         ("disableClaudeAiConnectors".into(), json!(true)),
         ("disableBundledSkills".into(), json!(!keep.bundled_skills)),
         ("skillOverrides".into(), Value::Object(skills)),
