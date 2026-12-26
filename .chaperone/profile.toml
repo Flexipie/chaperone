@@ -70,8 +70,6 @@ commands = [
 ]
 target_dir = "CARGO_TARGET_DIR"
 
-# What `check run fits` runs on the merge of a lane's commit and the base as it is now: it builds
-# the code and the tests and runs none.
 [fits]
 commands = [["cargo", "nextest", "run", "--workspace", "--locked", "--no-run"]]
 target_dir = "CARGO_TARGET_DIR"
