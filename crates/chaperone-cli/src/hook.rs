@@ -1,11 +1,12 @@
 //! `chaperone hook <event>`: the plugin's Claude Code hooks, in a session
 //! started with `CHAPERONE_WORK`, for the lane it claimed last, else that
 //! one, on a schema 2 pipeline. Denies `gh pr merge` and `work ready
-//! --yes`, may block a stop, and ends a full-login session's turn
+//! --yes`, may block a stop or the end of a green `verify --hand-off`, and ends a full-login session's turn
 //! ([`stopped`]); anything else prints nothing. In a repo's
 //! orchestrator session (`CHAPERONE_ORCHESTRATOR`), see [`orchestrator`].
 
 use std::ffi::OsStr;
+use std::io::Read;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -41,6 +42,8 @@ const RESUMED: &[&str] = &["server_error", "overloaded"];
 /// The waits, in seconds, before each resume of one streak; their count
 /// is the bound. `CHAPERONE_RESUME_WAIT` overrides both, for tests.
 const RESUME_WAITS: [u64; 2] = [60, 180];
+
+const VERIFY_BYTES: u64 = 1 << 20;
 
 pub fn run(event: HookEvent, db: &Path) -> ! {
     let mut usage = None;
@@ -248,8 +251,8 @@ fn answer(
                  Branch {}, head {}, PR {}.\n\
                  Ready gates not passing yet: {}.\n\
                  Commands: `chaperone check run plan --work {work} --file <plan>`, \
-                 `chaperone check run smoke --work {work}`, `chaperone verify --work {work}`, \
-                 `chaperone pr open --work {work}`. The owner merges.",
+                 `chaperone check run smoke --work {work}`, `chaperone verify --work {work} \
+                 --hand-off` (it opens the PR and hands off ready). The owner merges.",
                 item.status,
                 item.pipeline_id.as_deref().unwrap_or("none"),
                 item.branch.as_deref().unwrap_or("none"),
@@ -442,6 +445,10 @@ fn answer(
             {
                 let _ = ledger.answers_read(&actor, work, Some(id));
             }
+            if verify_waits(prompt, work) == Some(true) && ledger.ci_wait(&item).ok()?.is_some() {
+                let reason = "verify passed: the harness waits for the PR's CI and hands off";
+                return Some(json!({"decision": "block", "reason": reason}));
+            }
             if slash_command(prompt) || TOOL_PROMPTS.iter().any(|t| prompt.starts_with(t)) {
                 return None;
             }
@@ -465,6 +472,21 @@ fn answer(
             None
         }
     }
+}
+
+/// Whether the prompt is the end of a background `verify --hand-off` of `work` that left the lane
+/// waiting for CI: no turn has anything to do for it (#646).
+fn verify_waits(prompt: &str, work: i64) -> Option<bool> {
+    let ended = prompt.strip_prefix("<task-notification>")?;
+    let (_, file) = ended.split_once("<output-file>")?;
+    let (file, _) = file.split_once("</output-file>")?;
+    let mut text = String::new();
+    let file = std::fs::File::open(file).ok()?;
+    file.take(VERIFY_BYTES).read_to_string(&mut text).ok()?;
+    // What waits for a slot is printed before it.
+    let out: Value = serde_json::from_str(&text[text.find("{\n")?..]).ok()?;
+    let data = &out["data"];
+    Some(data["work_id"] == work && data["hand_off"]["did"] == "waits for CI")
 }
 
 fn needs_someone(item: &WorkItem, handoff: &HandoffInput) -> bool {

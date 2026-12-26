@@ -4431,7 +4431,11 @@ fn tail_lane() -> Lane {
 }
 
 fn unsmoked_tail_lane() -> Lane {
-    let lane = claimed_on(clean(), "");
+    tail_lane_on("")
+}
+
+fn tail_lane_on(rules: &str) -> Lane {
+    let lane = claimed_on(clean(), rules);
     let bin = lane.dir.path().join("bin");
     let at = bin.display();
     let gh = format!(
@@ -4440,7 +4444,9 @@ case "$1 $2" in
 "pr create") cat > /dev/null; [ ! -e {at}/during ] || sh {at}/during; echo https://github.com/o/r/pull/7;;
 "api graphql") cat {at}/pr.json;;
 "api repos/o/r/pulls/7") cat > /dev/null;;
-"run view") printf 'test\tRun\t2026-01-01T00:00:00.0Z \033[31mFAIL\033[0m it_broke\n';;
+"run view") [ ! -e {at}/log ] || exec cat {at}/log
+  printf 'test\tRun\t2026-01-01T00:00:00.0Z \033[31mFAIL\033[0m it_broke\n';;
+"run rerun") [ ! -e {at}/norerun ] || {{ echo no rights >&2; exit 1; }};;
 esac"#
     );
     let herdr = format!(
@@ -4505,7 +4511,8 @@ impl Lane {
             .map(|(name, said)| match *said {
                 "" => json!({"name": name, "status": "IN_PROGRESS", "conclusion": null}),
                 _ => json!({"name": name, "status": "COMPLETED", "conclusion": said,
-                    "databaseId": 42}),
+                    "databaseId": 42,
+                    "checkSuite": {"workflowRun": {"databaseId": 1, "workflow": {"databaseId": 5}}}}),
             })
             .collect();
         let mut pr = json!({"state": "OPEN", "mergeable": "MERGEABLE", "headRefOid": self.head(),
@@ -5174,4 +5181,219 @@ fn a_blocked_lane_is_refused_and_a_reopened_one_waits_again() {
     assert_eq!(lane.run("lane", &claim).0, 0);
     lane.words();
     assert_eq!(lane.hands_off()["hand_off"]["did"], "waits for CI");
+}
+
+const FLAKES: &str = "[flakes]\njobs = [\"lint\"]\ntests = [\"a::slow\", \"b::net\"]\n\
+                      failed = \"FAIL [*] {name}\"\n";
+const RAN_RED: &str = "COMPLETED FAILURE";
+
+impl Lane {
+    fn waits_on(rules: &str) -> Lane {
+        let lane = tail_lane_on(rules);
+        lane.words();
+        lane.smoke();
+        std::fs::remove_file(lane.wt.join("smoke.sh")).unwrap();
+        assert_eq!(lane.hands_off()["hand_off"]["did"], "waits for CI");
+        lane
+    }
+
+    fn log(&self, lines: &[&str]) {
+        let line = |l: &&str| format!("test\tRun\t2026-01-01T00:00:00.0Z {l}\n");
+        let log: String = lines.iter().map(line).collect();
+        std::fs::write(self.dir.path().join("bin/log"), log).unwrap();
+    }
+
+    fn gh_calls(&self, of: &str) -> usize {
+        let asked = std::fs::read_to_string(self.dir.path().join("bin/gh.log")).unwrap();
+        asked.lines().filter(|l| l.starts_with(of)).count()
+    }
+}
+
+#[test]
+fn a_known_flake_is_rerun_once_before_its_lane_is_woken() {
+    let lane = Lane::waits_on(FLAKES);
+    let red: &[(&str, &str)] = &[("test", "SUCCESS"), ("lint", "FAILURE")];
+    lane.github(red, "IN_PROGRESS", json!({}));
+    assert_eq!(lane.queue_run(), "waits", "GitHub reruns no unfinished run");
+    assert_eq!(lane.gh_calls("run rerun"), 0);
+    lane.later(50);
+    lane.github(red, RAN_RED, json!({}));
+    assert_eq!(lane.queue_run(), "reran");
+    assert_eq!(lane.gh_calls("run rerun 1 --failed --repo o/r"), 1);
+    let said = "- Known flakes that failed in CI on ";
+    assert_eq!(lane.gh_calls(said), 1, "the PR's body");
+    assert_eq!(lane.told(), [""; 0]);
+
+    lane.later(50);
+    lane.github(&[("lint", "")], "IN_PROGRESS", json!({}));
+    assert_eq!(
+        lane.queue_run(),
+        "waits",
+        "the rerun has its own 60 minutes"
+    );
+    let events = lane.events("1");
+    lane.github(red, RAN_RED, json!({}));
+    assert_eq!(lane.queue_run(), "woken");
+    assert_ne!(lane.events("1"), events);
+    let told = lane.told();
+    assert!(
+        told[0].contains("CI is red: lint; known flakes were rerun once on it: lint"),
+        "{told:?}"
+    );
+    assert_eq!(lane.hands_off()["hand_off"]["did"], "waits for CI");
+    assert_eq!(
+        lane.queue_run(),
+        "woken",
+        "once per head, also in a new wait"
+    );
+    assert_eq!(lane.gh_calls("run rerun"), 1);
+
+    let lane = Lane::waits_on(FLAKES);
+    lane.github(red, RAN_RED, json!({}));
+    assert_eq!(lane.queue_run(), "reran");
+    lane.github(&[("test", "SUCCESS"), ("lint", "SUCCESS")], RUNS, json!({}));
+    assert_eq!(lane.queue_run(), "handed off");
+    assert_eq!(lane.told(), [""; 0]);
+}
+
+#[test]
+fn only_known_flakes_are_rerun() {
+    let flaky = "FAIL [ 0.1s] a::slow";
+    let test: &[(&str, &str)] = &[("test", "FAILURE")];
+    type Case<'a> = (
+        &'a str,
+        &'a [(&'a str, &'a str)],
+        &'a [&'a str],
+        &'a str,
+        &'a str,
+    );
+    let cases: [Case; 7] = [
+        (
+            FLAKES,
+            test,
+            &["PASS [ 0.1s] c", flaky, "FAIL [ 2s] b::net", flaky],
+            "reran",
+            "",
+        ),
+        (
+            FLAKES,
+            test,
+            &[flaky, "FAIL [ 0.1s] a::real"],
+            "woken",
+            "CI is red: test. ",
+        ),
+        (
+            FLAKES,
+            test,
+            &["error: could not compile"],
+            "woken",
+            "CI is red: test. ",
+        ),
+        (
+            FLAKES,
+            &[("lint", "FAILURE"), ("doc", "FAILURE")],
+            &["error"],
+            "woken",
+            "lint, doc. ",
+        ),
+        ("", test, &[flaky], "woken", "CI is red: test. "),
+        (
+            "[flakes]\njob = []\n",
+            test,
+            &[flaky],
+            "woken",
+            "[flakes] unknown field `job`",
+        ),
+        (
+            FLAKES,
+            &[("test", "FAILURE"), ("lint", "FAILURE")],
+            &[flaky],
+            "reran",
+            "",
+        ),
+    ];
+    for (rules, checks, log, did, says) in cases {
+        let lane = Lane::waits_on(rules);
+        lane.log(log);
+        lane.github(checks, RAN_RED, json!({}));
+        assert_eq!(lane.queue_run(), did, "{rules} {checks:?} {log:?}");
+        assert_eq!(lane.gh_calls("run rerun"), usize::from(did == "reran"));
+        let told = lane.told().concat();
+        assert!(told.contains(says), "{says}: {told}");
+    }
+}
+
+#[test]
+fn a_flake_that_cannot_be_read_or_rerun_wakes_the_lane_with_why() {
+    let lane = Lane::waits_on(FLAKES);
+    let bin = lane.dir.path().join("bin");
+    std::fs::create_dir(bin.join("log")).unwrap();
+    lane.github(&[("test", "FAILURE")], "IN_PROGRESS", json!({}));
+    assert_eq!(
+        lane.queue_run(),
+        "waits",
+        "its log may come with the run's end"
+    );
+    lane.github(&[("test", "FAILURE")], RAN_RED, json!({}));
+    assert_eq!(lane.queue_run(), "woken");
+    let told = lane.told().concat();
+    assert!(told.contains("the log of test was not read"), "{told}");
+    assert_eq!(lane.gh_calls("run rerun"), 0);
+
+    let lane = Lane::waits_on(FLAKES);
+    lane.github(&[("lint", "FAILURE")], "IN_PROGRESS", json!({}));
+    lane.later(60);
+    assert_eq!(lane.queue_run(), "woken");
+    let told = lane.told().concat();
+    assert!(told.contains("a workflow run is not finished"), "{told}");
+
+    let lane = Lane::waits_on(FLAKES);
+    std::fs::write(lane.dir.path().join("bin/norerun"), "").unwrap();
+    lane.github(&[("lint", "FAILURE")], RAN_RED, json!({}));
+    assert_eq!(lane.queue_run(), "woken");
+    let told = lane.told().concat();
+    assert!(
+        told.contains("not rerun: gh run rerun: no rights"),
+        "{told}"
+    );
+    assert_eq!(lane.queue_run(), "");
+    assert_eq!(lane.gh_calls("run rerun"), 1);
+}
+
+#[test]
+fn the_end_of_a_green_verify_starts_no_turn_while_ci_is_waited_for() {
+    let lane = unsmoked_tail_lane();
+    lane.words();
+    let out = lane.dir.path().join("task.output");
+    let ends = || {
+        let file = out.display();
+        let prompt = format!("<task-notification>\n<output-file>{file}</output-file>");
+        let mut hook = Command::new(BIN);
+        hook.arg("--db").arg(&lane.db).args(["hook", "prompt"]);
+        hook.env("DAISY_AGENT", "lane").env("DAISY_SESSION", "lane");
+        hook.env("CHAPERONE_WORK", "1")
+            .stdin(std::process::Stdio::piped());
+        let mut hook = hook.stdout(std::process::Stdio::piped()).spawn().unwrap();
+        let input = json!({"prompt": prompt}).to_string();
+        std::io::Write::write_all(&mut hook.stdin.take().unwrap(), input.as_bytes()).unwrap();
+        String::from_utf8(hook.wait_with_output().unwrap().stdout).unwrap()
+    };
+    let verify = || {
+        let data = lane.hands_off();
+        let text = serde_json::to_string_pretty(&json!({"data": data, "ok": true})).unwrap();
+        std::fs::write(&out, format!("chaperone: waits for a heavy slot\n{text}\n")).unwrap();
+        data
+    };
+    assert!(!verify()["stopped"].is_null(), "no smoke yet");
+    assert_eq!(ends(), "");
+    lane.smoke();
+    std::fs::remove_file(lane.wt.join("smoke.sh")).unwrap();
+    assert_eq!(verify()["hand_off"]["did"], "waits for CI");
+    assert!(ends().contains(r#""decision":"block""#), "{}", ends());
+    std::fs::write(&out, "another task\n").unwrap();
+    assert_eq!(ends(), "");
+    verify();
+    lane.github(&[("test", "SUCCESS")], RUNS, json!({}));
+    assert_eq!(lane.queue_run(), "handed off");
+    assert_eq!(ends(), "", "it waits no more");
 }

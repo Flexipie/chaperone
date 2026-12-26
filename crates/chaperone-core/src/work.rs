@@ -673,6 +673,37 @@ impl Ledger {
         })
     }
 
+    /// Starts the wait on the same head again, for the rerun of its known flakes `names`.
+    pub fn rerun_ci(
+        &self,
+        actor: &Actor,
+        id: i64,
+        wait: &CiWait,
+        names: &str,
+    ) -> Checked<WorkItem> {
+        self.write_lane(actor, id, None, false, |_, item| {
+            if let Err(r) = check_owner(item, actor) {
+                return Ok(Err(r));
+            }
+            let mut p = Payload::default();
+            p.rest.insert("ci_wait".into(), json!(wait.head));
+            p.rest.insert("from".into(), json!(wait.from));
+            p.rest.insert("reran".into(), json!(names));
+            Ok(Ok(lane_event(EventKind::LaneUpdated, id, p)))
+        })
+    }
+
+    /// Each head whose known flakes were rerun, with their names.
+    pub fn ci_reruns(&self, id: i64) -> Result<Vec<(String, String)>, LedgerError> {
+        let mut stmt = self.conn().prepare_cached(
+            "SELECT payload_json->>'$.ci_wait', payload_json->>'$.reran' FROM events
+              WHERE lane_id = ?1 AND kind = 'lane.updated'
+                AND payload_json->>'$.reran' IS NOT NULL ORDER BY id",
+        )?;
+        let rows = stmt.query_map([id], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
     pub fn newest_event(&self) -> Result<i64, LedgerError> {
         let sql = "SELECT coalesce(max(id), 0) FROM events";
         Ok(self.conn().query_row(sql, [], |r| r.get(0))?)

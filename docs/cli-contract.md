@@ -128,7 +128,7 @@ keys); without it this machine is `local`. A remote's rows are its last reading,
 | `queue limit` | `<lanes> [--repo] [--said <words>\|--asked <question id>]` | write |
 | `queue level` | `off\|watch\|auto <owner/name or checkout> [--ready <PRs>] [--said <words>\|--asked <question id>]` | write, starts `wake-orchestrator`; at `off` calls herdr |
 | `queue pause`, `queue resume` | `[--orchestrator <owner/name or checkout> [--said <words>\|--asked <question id>]]` | write; `resume --orchestrator` starts `wake-orchestrator` |
-| `queue run` | | write, calls spawn and herdr |
+| `queue run` | | write, calls spawn, herdr and gh (hands off lanes that wait for CI, reruns known flakes) |
 | `issues` | `[<search>] --repo <owner/name or checkout> [--limit]` | read, no cursor; calls gh or daisy-cli |
 | `draft` | `--repo <owner/name or checkout> "<text>" \| --file <path> [--start]` | write to herdr, and to the ledger only with `--start` |
 | `stats` | `--merged-since <date> \| --work <id>... [--scan-reverts]` | read (a write with `--scan-reverts`) |

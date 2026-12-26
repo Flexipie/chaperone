@@ -1069,6 +1069,36 @@ pub fn pr_open(
     )
 }
 
+/// Writes the body of the open `pr` again, from the ledger as it is now.
+pub(crate) fn rewrite_body(
+    ledger: &Ledger,
+    db: &Path,
+    item: &WorkItem,
+    pr: &str,
+    head: &str,
+) -> Result<(), CliError> {
+    let wt = Path::new(item.worktree_path.as_deref().unwrap_or_default());
+    let rules = pr_rules(Path::new("git"), wt, Instant::now() + RUN_TIMEOUT)?;
+    let diff = verdict::newest(ledger, item.id, "diff", head)?;
+    let (_, diff) = diff.ok_or_else(|| CliError::Internal(format!("no diff check of {head}")))?;
+    let diff = json!(diff);
+    let body = rules.head(item.source_key.as_deref().unwrap_or_default())
+        + &pr_body(ledger, db, item, Some(pr), head, &diff)?;
+    let (repo, n) = pr.rsplit_once('#').unwrap_or_default();
+    let (path, body) = (format!("repos/{repo}/pulls/{n}"), format!("body={body}"));
+    let args = [
+        "api",
+        &path,
+        "-X",
+        "PATCH",
+        "--silent",
+        "--raw-field",
+        &body,
+    ];
+    let done = child::cli("gh", OsStr::new("gh"), &args, FORGE_TIMEOUT, "");
+    done.map(drop).map_err(CliError::Internal)
+}
+
 /// `rounds since pr open N of R`: the heads `pr open` pushed after the
 /// first, not as `--ci-fix` nor only to merge the base ([`review::pr_rounds`]),
 /// against the pipeline's `rechecks`; at the cap the lane hands off ready.
@@ -1293,6 +1323,13 @@ fn pr_body(
             tests.join("; ")
         ),
     };
+    let mut flakes = String::new();
+    for (at, names) in ledger.ci_reruns(item.id)? {
+        flakes += &format!(
+            "- Known flakes that failed in CI on {}, rerun once: {names}\n",
+            merge::short(&at)
+        );
+    }
     let tidied = tidy_lines(ledger, item, head)?;
     let cap = review::cut_cap(lane_pipeline(item)?);
     // Every round's, the newest copy of a key (a lens's repeat of a point)
@@ -1414,7 +1451,7 @@ fn pr_body(
     body += &format!(
         "- Risk: {tier} ({why})\n- How to revert: `git revert <the commit this PR merges as>`{undo}\n\
          - Size: {} code lines added{removed} and {} test lines in {} files{assets}{over}\n\
-         {tests}{tidied}{costs}{extras}- Tests: left to CI\n{unreliable}- Plan check: {plan}\n- Smoke: {}\n{skips}{reviewed}- Tokens: {tokens}\n{hand}{open}\n\
+         {tests}{tidied}{costs}{extras}- Tests: left to CI\n{unreliable}{flakes}- Plan check: {plan}\n- Smoke: {}\n{skips}{reviewed}- Tokens: {tokens}\n{hand}{open}\n\
          Made by `chaperone pr open` from the ledger.\n",
         diff["code_lines"],
         diff["test_lines"],
