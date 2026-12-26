@@ -30,7 +30,7 @@ Commands:
   pr           The lane's pull request
   merge        Merge a lane's PR
   approve      Approve a lane's PR at its commit, for the orchestrator to merge
-  doctor       Check what would stop a first lane, or skill files with --skills
+  doctor       Check what would stop a first lane
   migrate      Create the ledger, or migrate it to this binary's version
   install      Install the Claude Code plugin embedded in this binary
   uninstall    Remove what `install` registered

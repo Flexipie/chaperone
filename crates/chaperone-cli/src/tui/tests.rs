@@ -1465,6 +1465,32 @@ fn a_level_set_on_the_screen_is_in_the_ledger_and_in_what_it_says() {
 }
 
 #[test]
+fn what_the_owner_does_on_the_screen_over_ssh_is_theirs() {
+    let name = "tui::tests::what_the_owner_does_on_the_screen_over_ssh_is_theirs";
+    let Some(db) = std::env::var_os("CHAPERONE_TEST_OVER_SSH") else {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("ledger.db");
+        let ledger = Ledger::open_and_migrate(&db).unwrap();
+        let bin = std::env::current_exe().unwrap().display().to_string();
+        let mut again = std::process::Command::new("script");
+        match cfg!(target_os = "macos") {
+            true => again.args(["-q", "/dev/null", &bin, "--exact", name]),
+            false => again.args(["-qec", &format!("'{bin}' --exact {name}"), "/dev/null"]),
+        };
+        again
+            .stdin(std::process::Stdio::null())
+            .env("CHAPERONE_TEST_OVER_SSH", &db)
+            .env("SSH_CONNECTION", "10.0.0.1 1 10.0.0.2 22");
+        let out = again.output().unwrap();
+        assert!(out.status.success(), "{out:?}");
+        assert!(ledger.queue().unwrap().paused);
+        return;
+    };
+    let (db, nobody) = (std::path::PathBuf::from(db), ActorArgs::default());
+    Job::Pause(None, true).run(&db, &nobody, false).unwrap();
+}
+
+#[test]
 fn a_repo_is_offered_once_for_each_machine_it_may_run_on() {
     let dir = tempfile::tempdir().unwrap();
     let mut app = two_machines(dir.path());

@@ -545,6 +545,7 @@ fn the_owners_words_dispute_and_countersign() {
         agent: None,
         session: None,
         chat: Some("c".into()),
+        machine: None,
     });
     to("b", "disputed").unwrap();
     to("a", "waived").unwrap();

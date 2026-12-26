@@ -21,6 +21,8 @@ injected text, but it marks text herdr types into the pane as typed by a person,
 - The words go on the events the command writes, in the same transaction.
 - One table says which commands take words (#631): a row gives a command `--said` and keeps it from an agent without words. Words make an act the
   owner's; they pass no gate, so a merge on words still needs green CI, which the owner's own `chaperone merge` in a terminal does not read.
+- For a question on another machine (#682) the machine with the chat checks the words, by the same code, and sends them on stdin over the ssh link chaperone
+  itself uses. The other machine compares them with its own question and stores which machine checked them. Only `answer` does this.
 
 ## Alternatives considered
 
@@ -30,10 +32,15 @@ injected text, but it marks text herdr types into the pane as typed by a person,
 - **A model judges whether the message approves.** It costs a session per yes, and the text it reads can argue with it.
 - **An `owner.approved` event before the command.** A command refused after it would have used up the yes, and a crash between the two leaves an
   approval of something that was not done.
+- **The words for another machine in the environment.** An older chaperone there ignores a variable it does not know, and would record the answer unchecked.
 
 ## Consequences
 
 - It guards honest agents, as `merge` does: one that edits its transcript, its environment or herdr's log is not stopped.
+- The other machine cannot check the words again. The link is a variable, `CHAPERONE_LOCAL`, so an agent there, or one with ssh to it, that sets it and makes up
+  the words forges an answer. It could before: `CHAPERONE_FROM`, by which an answer typed in the owner's own terminal counts there, is as easy to set.
+- A call over ssh with no name and no terminal is never the owner's by default (#682 for `answer`, #691 for every command): `ActorArgs::or_owner`, where no name becomes the owner,
+  refuses it unless words were checked. An agent that forces a terminal or sets `CHAPERONE_LOCAL` still passes.
 - It rests on two formats chaperone does not own. When either changes, the words are not found or not dated, and the command is refused.
 - An agent that misreads a message records an approval the owner did not give; the record has their words and the message's id to check it by.
 - An owner's yes within 3 s after any agent was prompted has to be typed again. Sent text that takes longer than that to show would pass for theirs.
