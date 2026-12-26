@@ -6,7 +6,9 @@ use std::io::{self, BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
-use chaperone_core::checks::{ATTEMPTS_WAIVER, RECHECK_WAIVER, ROUNDS_WAIVER, SIZE_WAIVER};
+use chaperone_core::checks::{
+    ATTEMPTS_WAIVER, RECHECK_WAIVER, ROUNDS_WAIVER, SECOND_REVIEW_WAIVER, SIZE_WAIVER,
+};
 use chaperone_core::ledger::{Actor, EventKind, Ledger, LedgerError, Refusal};
 use chaperone_core::questions::{Answer, Question};
 use chaperone_core::risk::orchestrates;
@@ -433,8 +435,9 @@ fn open_to_agents(cmd: &Cmd) -> bool {
         Cmd::Answer { .. }
         | Cmd::Approve { .. }
         | Cmd::Merge { .. }
-        | Cmd::Check(CheckCmd::Waive { .. } | CheckCmd::Overturn { .. })
+        | Cmd::Check(CheckCmd::Overturn { .. })
         | Cmd::Work(WorkCmd::Merged { .. } | WorkCmd::Rate { .. } | WorkCmd::Ready { .. }) => true,
+        Cmd::Check(CheckCmd::Waive { kind, .. }) => !matches!(kind, WaiveKind::SecondReview),
         Cmd::Finding(FindingCmd::Waive(w)) => {
             w.by.as_deref() != Some("owner") || !in_agent_session()
         }
@@ -713,6 +716,7 @@ fn act(ledger: &Ledger, cmd: &Cmd, typed: &str) -> Result<Act, CliError> {
                 WaiveKind::Rounds => ROUNDS_WAIVER.0,
                 WaiveKind::Review => ATTEMPTS_WAIVER.0,
                 WaiveKind::Recheck => RECHECK_WAIVER.0,
+                WaiveKind::SecondReview => SECOND_REVIEW_WAIVER.0,
             };
             let fields = json!({"check": check, "reason": "overturned"});
             let overturned = ledger.last_at((EventKind::CheckFinished, Some(*work), fields))?;

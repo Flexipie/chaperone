@@ -2199,7 +2199,7 @@ fn a_risk_no_recheck_is_left_for_waits_for_who_may_decide() {
         } else {
             ""
         };
-        let runs = lean("no", risk(title), json!([]));
+        let runs = seconded(lean("no", risk(title), json!([])), json!([]));
         let lane = lane_on(runs.clone(), rules);
         lane.smoke();
         lane.verify();
@@ -4704,6 +4704,219 @@ fn extra_reviewers_block_nothing_and_only_read() {
     let review = lane.review();
     assert_eq!(review["rechecked_from"], f["check_event_id"]);
     assert_eq!(review["extra"][0]["ran"], boxes(), "{review}");
+}
+
+const SECOND: &str = "# A second review";
+const HIGH: &str = "[risk]\nhigh = [\"lib.rs\"]\n";
+
+fn seconded(mut runs: Value, findings: Value) -> Value {
+    let answer = says(SECOND, json!({"findings": findings}));
+    runs.as_array_mut().unwrap().insert(0, answer);
+    runs
+}
+
+fn verify_listed(lane: &Lane, home: &str, listed: &str) -> Value {
+    let env = [("HOME", home), ("CHAPERONE_EXTRA_REVIEWERS", listed)];
+    let (code, out) = lane.run_env("lane", &["verify", "--work", "1"], &env);
+    assert_eq!(code, 0, "{out}");
+    out
+}
+
+fn merge_page(lane: &Lane) -> String {
+    let mut page = Command::new(BIN);
+    let page = page
+        .arg("--db")
+        .arg(&lane.db)
+        .args(["lane", "1", "--merge"]);
+    let page = page.env("PATH", lane.dir.path().join("bin")).output();
+    String::from_utf8(page.unwrap().stdout).unwrap()
+}
+
+#[test]
+fn claude_reviews_a_high_risk_change_no_extra_reviewer_answered_on() {
+    let found = json!([{"severity": "risk", "title": "lost", "body": "b", "path": "lib.rs",
+        "line": 1, "yes_is_bug": false}]);
+    let key = found_key("claude", "lib.rs", "lost");
+    for (listed, ruled) in [("", "refuted"), ("agy", "refuted"), ("agy", "verified")] {
+        let runs = checking(seconded(clean(), found.clone()), &[(&*key, ruled, None)]);
+        let (lane, home) = extra_lane(&runs, HIGH);
+        let bin = lane.dir.path().join("bin/agy");
+        common::boxed_program(&bin, "echo broken >&2; exit 1");
+        let out = verify_listed(&lane, &home, listed);
+        let review = lane.review();
+        let rows = review["extra"].as_array().unwrap();
+        assert_eq!(rows.len(), 1 + usize::from(!listed.is_empty()), "{review}");
+        if rows.len() == 2 {
+            assert_eq!(rows[0]["ran"], false);
+            assert!(rows[0]["first_error"].is_string(), "{review}");
+        }
+        let claude = rows.last().unwrap();
+        assert_eq!(
+            (&claude["reviewer"], &claude["model"], &claude["ran"]),
+            (&json!("claude"), &json!("claude-sonnet-5-6"), &json!(true))
+        );
+        let asked = lane.prompts(SECOND);
+        assert_eq!(asked.len(), 1);
+        assert!(asked[0].contains("+b"), "{}", asked[0]);
+        assert_eq!(lane.prompts(CHECKS).len(), 1);
+        if ruled == "verified" {
+            assert_eq!(out["stopped"]["check"], "review", "{out}");
+            let found = &out["stopped"]["findings"][0];
+            assert_eq!(found["found_by"], json!(["claude"]));
+            continue;
+        }
+        assert_eq!(out["stopped"], Value::Null, "{out}");
+        assert_eq!(lane.handoff().0, 0);
+        let page = merge_page(&lane);
+        let by = "second review: by claude-sonnet-5-6 (claude)";
+        assert!(page.contains(by), "{page}");
+    }
+}
+
+#[test]
+fn a_high_risk_change_nobody_answered_on_waits_for_the_owner() {
+    let (lane, home) = extra_lane(&clean(), HIGH);
+    let out = verify_listed(&lane, &home, "");
+    assert_eq!(out["stopped"]["check"], "second_review", "{out}");
+    let why = out["stopped"]["why"].as_str().unwrap();
+    let ask = "chaperone ask --work 1 --to owner --reason question.verdict_no";
+    let act = "-- chaperone check waive second-review --work 1";
+    assert!(why.contains(ask) && why.contains(act), "{why}");
+    assert!(steps(&out).iter().any(|s| s.0 == "verdict"), "{out}");
+    let (code, denied) = lane.handoff();
+    assert_eq!(
+        (code, &denied["details"]["gate"]),
+        (1, &json!("second_review"))
+    );
+    let hint = denied["details"]["hint"].as_str().unwrap();
+    assert!(hint.contains("says what to ask the owner"), "{denied}");
+
+    let waive = |who: &str, by: &[&str]| {
+        let args = [
+            "check",
+            "waive",
+            "second-review",
+            "--work",
+            "1",
+            "--reason",
+            "I read it",
+        ];
+        lane.run(who, &[&args[..], by].concat())
+    };
+    assert_eq!(waive("lane", &[]).0, 1);
+    let (code, refused) = waive("orchestrator", &["--by", "orchestrator"]);
+    assert!(
+        code == 1 && refused.to_string().contains("only the owner"),
+        "{refused}"
+    );
+    assert_eq!(waive("owner", &["--by", "owner"]).0, 0);
+    assert_eq!(verify_listed(&lane, &home, "")["stopped"], Value::Null);
+    assert_eq!(lane.prompts(SECOND).len(), 1, "a review is not run again");
+    assert_eq!(lane.handoff().0, 0);
+    let page = merge_page(&lane);
+    let said =
+        "claude-sonnet-5-6 (claude) did not answer; owner decided to go on without one: I read it";
+    assert!(page.contains(said), "{page}");
+}
+
+#[test]
+fn a_fix_that_makes_the_change_high_risk_gets_the_whole_change_reviewed() {
+    let same = found_key("recheck", "lib.rs", "same");
+    let mut again = blocker_at("same", 99);
+    again["severity"] = json!("risk");
+    for (raised, same, title) in [
+        (json!([]), None, "lost"),
+        (json!([again]), Some(&*same), "same"),
+    ] {
+        let runs = lean("no", risk("main found it"), json!([]));
+        let (lane, home) = extra_lane(&runs, "[risk]\nhigh = [\"new.rs\"]\n");
+        verify_listed(&lane, &home, "");
+        assert_eq!(lane.prompts(SECOND).len(), 0, "medium");
+        let r = titled(&lane, "main found it");
+        git(&lane.wt, &["add", "new.rs"], &[("new.rs", b"x\n")]);
+        git(&lane.wt, &["commit", "-qm", "fix"], &[]);
+        lane.smoke();
+        let lost = json!([{"severity": "risk", "title": "lost", "body": "b", "path": "lib.rs",
+        "line": null, "yes_is_bug": false}]);
+        let key = found_key("claude", "lib.rs", "lost");
+        let runs = checking(seconded(runs, lost), &[(&*key, "verified", same)]);
+        recheck_raising(&lane, &runs, &[(&r, "fixed")], raised, "yes");
+        let out = verify_listed(&lane, &home, "");
+        let asked = lane.prompts(SECOND);
+        assert_eq!(asked.len(), 1);
+        assert!(asked[0].contains("\n+b\n") && asked[0].contains("\n+x\n"));
+        assert!(!asked[0].contains("main found it"), "{}", asked[0]);
+        let stopped = &out["stopped"]["findings"][0];
+        assert_eq!(
+            (&stopped["title"], &stopped["severity"]),
+            (&json!(title), &json!("risk"))
+        );
+        let page = merge_page(&lane);
+        assert!(
+            page.contains("second review: by claude-sonnet-5-6 (claude)"),
+            "{page}"
+        );
+    }
+}
+
+#[test]
+fn an_answer_from_before_the_change_was_high_risk_does_not_count() {
+    let lost = json!([{"severity": "risk", "title": "lost", "body": "b", "path": "lib.rs",
+        "line": null, "yes_is_bug": false}]);
+    let key = found_key("claude", "lib.rs", "lost");
+    let (before, after) = match boxes() {
+        true => (
+            "by cursor-agent",
+            "cursor-agent answered before the change was high risk",
+        ),
+        false => (
+            "none; cursor-agent did not answer",
+            "cursor-agent did not answer",
+        ),
+    };
+    for ruled in ["refuted", "verified"] {
+        let runs = checking(seconded(clean(), lost.clone()), &[(&*key, ruled, None)]);
+        let (lane, home) = extra_lane(&runs, "[risk]\nhigh = [\"new.rs\"]\n");
+        let answer = r#"{"is_error":false,"result":"{\"findings\":[]}"}"#;
+        let answers = format!("cat > /dev/null; echo '{answer}'");
+        common::boxed_program(&lane.dir.path().join("bin/cursor-agent"), &answers);
+        let out = verify_listed(&lane, &home, "cursor-agent");
+        assert_eq!(out["stopped"], Value::Null, "{out}");
+        let page = merge_page(&lane);
+        assert!(page.contains(&format!("second review: {before}")), "{page}");
+
+        git(&lane.wt, &["add", "new.rs"], &[("new.rs", b"x\n")]);
+        git(&lane.wt, &["commit", "-qm", "more"], &[]);
+        lane.smoke();
+        let out = verify_listed(&lane, &home, "cursor-agent");
+        let asked = lane.prompts(SECOND);
+        assert_eq!(asked.len(), 1);
+        assert!(asked[0].contains("\n+b\n") && asked[0].contains("\n+x\n"));
+        let mains = lane.prompts("# Review and merge verdict").len();
+        assert_eq!((mains, lane.prompts("# Recheck the fix").len()), (1, 0));
+        let page = merge_page(&lane);
+        let said = format!("second review: by claude-sonnet-5-6 (claude); {after}");
+        assert!(page.contains(&said), "{page}");
+        if ruled == "verified" {
+            assert_eq!(out["stopped"]["findings"][0]["title"], "lost", "{out}");
+            continue;
+        }
+        assert_eq!(out["stopped"], Value::Null, "{out}");
+        assert_eq!(lane.handoff().0, 0);
+        verify_listed(&lane, &home, "cursor-agent");
+        assert_eq!(lane.prompts(SECOND).len(), 1, "once a commit");
+    }
+}
+
+#[test]
+fn a_missing_second_review_is_shown_and_holds_no_other_change() {
+    let (lane, home) = extra_lane(&clean(), "");
+    assert_eq!(verify_listed(&lane, &home, "")["stopped"], Value::Null);
+    assert_eq!(lane.prompts(SECOND).len(), 0);
+    assert_eq!(lane.handoff().0, 0);
+    let page = merge_page(&lane);
+    let none = "second review: none; no second reviewer is set up";
+    assert!(page.contains(none), "{page}");
 }
 
 #[test]
