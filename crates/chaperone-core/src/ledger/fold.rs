@@ -155,10 +155,12 @@ fn fold_lane(conn: &Connection, e: &Event) -> Result<(), LedgerError> {
         )?)?;
     }
     // What GitHub did to a job is no news of the lane (#725).
-    let keeps = e.kind.keeps_updated_at() || p.rest.contains_key("no_machine");
+    let kept = [crate::work::SLOT_RUN, "no_machine"];
+    let keeps_updated_at =
+        e.kind.keeps_updated_at() || kept.iter().any(|k| p.rest.contains_key(*k));
     one(conn.execute(
         "UPDATE lanes SET head_event_id = ?2, updated_at = iif(?4, updated_at, ?3) WHERE id = ?1",
-        params![e.lane_id, e.id, e.at, keeps],
+        params![e.lane_id, e.id, e.at, keeps_updated_at],
     )?)?;
     match e.kind {
         EventKind::LaneClaimed => queue::claimed(conn, e.lane_id)?,

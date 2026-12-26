@@ -3,7 +3,7 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::Duration;
 
-use chaperone_core::slot::{self, Entry, Held, LONG_WAIT};
+use chaperone_core::slot::{self, Entry, Held, LONG_WAIT, Queue, Rule};
 
 fn take(dir: &Path, entry: Entry) -> Held {
     slot::take(dir, &entry, |_, _| {}).unwrap().unwrap()
@@ -105,5 +105,122 @@ fn one_slot_at_a_time_per_repo() {
     assert!(!same.is_finished());
     drop(holder);
     drop(same.join().unwrap());
+    drop(other);
+}
+
+fn job(repo: Option<&str>, rule: Option<Rule>, lane: &str) -> Entry {
+    Entry {
+        repo: repo.map(String::from),
+        rule,
+        ..Entry::new(lane.into(), "test".into())
+    }
+}
+
+fn next(held: &[&str], waiting: &[&str]) -> Option<String> {
+    let entry = |s: &&str| {
+        let (repo, rule) = s.split_once('/').unwrap();
+        let rule = match rule {
+            "alone" => Some(Rule::Alone),
+            "shares" => Some(Rule::Shares),
+            _ => None,
+        };
+        job(Some(repo).filter(|r| *r != "-"), rule, s)
+    };
+    let queue = Queue {
+        held: (0..).zip(held.iter().map(entry)).collect(),
+        waiting: waiting.iter().map(entry).collect(),
+        ..Queue::default()
+    };
+    queue.next().map(|i| queue.waiting[i].lane.clone())
+}
+
+#[test]
+fn a_repo_that_holds_a_slot_lets_the_others_go_first() {
+    let is = |held: &[&str], waiting: &[&str], who: Option<&str>| {
+        assert_eq!(next(held, waiting).as_deref(), who, "{held:?} {waiting:?}");
+    };
+    is(&["a/shares"], &["a/shares", "b/shares"], Some("b/shares"));
+    is(&["a/shares"], &["b/shares", "a/shares"], Some("b/shares"));
+    is(&["a/shares"], &["a/shares", "-/shares"], Some("-/shares"));
+    is(&["a/shares"], &["a/shares", "b/alone"], Some("b/alone"));
+    is(&["a/shares"], &["a/shares"], Some("a/shares"));
+    is(&["a/alone"], &["a/shares"], Some("a/shares"));
+    let both = ["a/shares", "b/shares"];
+    is(&both, &["b/shares", "a/shares"], Some("b/shares"));
+    is(
+        &both,
+        &["b/shares", "a/shares", "c/shares"],
+        Some("c/shares"),
+    );
+    let tests = ["a/shares", "b/alone"];
+    is(&tests, &["b/alone", "a/shares"], Some("a/shares"));
+    is(&["a/alone"], &["a/alone"], None);
+    is(&["a/alone"], &["a/alone", "a/shares"], Some("a/shares"));
+    is(&["a/shares"], &["a/alone", "a/shares"], Some("a/alone"));
+    is(&["a/shares"], &["a/old", "a/shares"], Some("a/shares"));
+    is(&["a/old"], &["a/alone"], None);
+    is(&["a/shares"], &["a/shares", "-/old"], Some("-/old"));
+}
+
+/// An older chaperone reads the same files by its own rule, so both must pick the same waiter.
+#[test]
+fn old_and_new_waiters_agree_on_who_goes_next() {
+    let kinds = [
+        "a/alone", "a/shares", "a/old", "b/alone", "b/shares", "-/old",
+    ];
+    let repo = |s: &str| s.split('/').next().unwrap().to_string();
+    let mut orders: Vec<Vec<&str>> = vec![vec![]];
+    for _ in 0..3 {
+        let longer = orders.iter().flat_map(|o| {
+            let add = |k| [o.as_slice(), &[k]].concat();
+            kinds.iter().map(move |k| add(*k))
+        });
+        let longer: Vec<_> = longer.collect();
+        orders.extend(longer);
+        orders.sort();
+        orders.dedup();
+    }
+    let held = orders.iter().filter(|o| (1..3).contains(&o.len()));
+    for held in held {
+        let busy = |s: &str| repo(s) != "-" && held.iter().any(|h| repo(h) == repo(s));
+        for waiting in orders.iter().filter(|o| !o.is_empty()) {
+            let who = next(held, waiting);
+            if who.is_none() {
+                assert!(
+                    waiting.iter().all(|w| busy(w) && !w.ends_with("shares")),
+                    "{held:?} {waiting:?}"
+                );
+            }
+            let old = waiting.iter().position(|w| !busy(w));
+            if let Some(i) = old.filter(|i| waiting[*i].ends_with("old")) {
+                assert_eq!(who.as_deref(), Some(waiting[i]), "{held:?} {waiting:?}");
+            }
+            if who.as_deref().is_some_and(|w| w.ends_with("old")) {
+                assert!(old.is_some_and(|i| Some(waiting[i]) == who.as_deref()));
+            }
+        }
+    }
+}
+
+#[test]
+fn a_second_job_waits_for_the_other_repo_behind_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    let on = |repo: &str, lane: &str| job(Some(repo), Some(Rule::Shares), lane);
+    let first = take(d, on("acme", "h"));
+    let second = take(d, on("acme", "i"));
+    let (third, rx) = waiter(d, on("acme", "a"));
+    let held = "held by h `test` on acme, i `test` on acme";
+    let line = format!("chaperone: a waits for a heavy slot (on acme), {held}");
+    assert_eq!(rx.recv().unwrap(), (line.clone(), false));
+    let (other, _rx) = waiter(d, on("other", "b"));
+    let line = format!("{line}; lets b `test` on other go first");
+    let told = rx.recv_timeout(Duration::from_secs(10)).unwrap();
+    assert_eq!(told, (line, false));
+    drop(first);
+    let other = other.join().unwrap();
+    assert!(!third.is_finished());
+    drop(second);
+    drop(third.join().unwrap());
     drop(other);
 }
