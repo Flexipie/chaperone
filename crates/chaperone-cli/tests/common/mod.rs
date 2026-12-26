@@ -40,8 +40,6 @@ pub fn path() -> &'static str {
     &PATH
 }
 
-/// The body of a fake `gh` that has PR n of any repo in `<views>-<n>.json`, for
-/// `pr view` and, by alias, for a GraphQL query, where one it lacks is null and an error.
 #[allow(dead_code)]
 pub fn gh_views(views: &Path) -> String {
     let views = views.display();

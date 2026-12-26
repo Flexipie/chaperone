@@ -969,10 +969,7 @@ fn step_row(check: &str, head: &str, rec: &Value, passed: bool) -> Value {
     row
 }
 
-/// `pr open`: under the lane's run lock, on a clean worktree at the tip of
-/// the lane's branch, `check run` diff on that commit, refused with an
-/// uncounted file. Then the push of that commit and `gh pr create`, or an edit of the PR the
-/// lane holds or gh lists for the branch, with [`pr_body`]; a PR new to the
+/// `pr open`, under the lane's run lock; a PR new to the
 /// ledger is `pr.opened` on the commit. The base profile's [`chaperone_graph::PrRules`]
 /// hold: a title that fits, the head lines first in the body, and the
 /// assignee set when the PR is first recorded. Reviewers wait for the

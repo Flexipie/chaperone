@@ -34,7 +34,7 @@ const FORGE_TIMEOUT: Duration = Duration::from_secs(30);
 /// How long `work handoff` waits for `git rev-parse` in the worktree.
 const HEAD_TIMEOUT: Duration = Duration::from_secs(5);
 
-/// A PR closed unmerged can be opened again, so the sweep asks for it this often (seconds).
+/// A PR closed unmerged can be opened again, so the sweep asks for it this often.
 const CLOSED_EVERY: u64 = 3600;
 
 pub fn run(
@@ -590,8 +590,6 @@ fn unix_now() -> u64 {
     now.map_or(0, |d| d.as_secs())
 }
 
-/// The PRs a sweep found closed less than [`CLOSED_EVERY`] ago, and when. A
-/// file that cannot be read has none, so they are asked for.
 fn closed_lately(db: &Path, now: u64) -> BTreeMap<String, u64> {
     let text = std::fs::read(cleanup::beside(db, ".closed")).unwrap_or_default();
     let mut closed: BTreeMap<String, u64> = serde_json::from_slice(&text).unwrap_or_default();
@@ -599,9 +597,7 @@ fn closed_lately(db: &Path, now: u64) -> BTreeMap<String, u64> {
     closed
 }
 
-/// `work sweep-merged`: every open lane's PR as GitHub has it, in one
-/// request per repo; one lane's failure is listed and the rest go on. A PR
-/// found closed is not asked for again within [`CLOSED_EVERY`], and a
+/// `work sweep-merged`: each repo's PRs in one GraphQL query, to spare GitHub's points. A
 /// lane whose merge is recorded is not read again: its agent is told unless it
 /// was, and once it is gone or its lease ends the sweep hands the lane off done.
 pub fn sweep_merged(
@@ -734,8 +730,6 @@ enum Seen {
     Failed(String),
 }
 
-/// Lane `item`'s PR `pr` as GitHub gave it in `read`; a merge is recorded as
-/// `work merged` records it.
 fn sweep_one(
     ledger: &Ledger,
     actor: &Actor,
@@ -788,7 +782,6 @@ fn merged_on_github(
     record_viewed(ledger, actor, item, pr, &v, patch_id, owner)
 }
 
-/// [`pr_view`]'s fields as GraphQL names them.
 const PULL_FIELDS: &str =
     "state headRefName headRefOid isCrossRepository mergeCommit { oid } mergedAt";
 

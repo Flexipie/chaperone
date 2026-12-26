@@ -39,7 +39,6 @@ struct Lane {
 }
 
 impl Lane {
-    /// What the last edit of the PR by REST sent.
     fn patch(&self) -> Value {
         serde_json::from_str(&self.file("patch.json")).unwrap()
     }
@@ -60,7 +59,6 @@ impl Lane {
             .env("CHAPERONE_DAISY_CLI", bin.join("daisy"))
             .output()
             .unwrap();
-        // The body the PR has, whichever call set it.
         if let Ok(sent) = std::fs::read(self.dir.path().join("patch.json"))
             && args.starts_with(&["pr", "open"])
         {
@@ -1333,8 +1331,6 @@ fn a_forged_base_ref_is_fetched_back_or_refused() {
     }
 }
 
-/// A ref moved once it was compared (here by the read of the PR's base the diff
-/// makes next) changes neither the diff nor the profile.
 #[test]
 fn a_base_ref_moved_mid_run_changes_nothing() {
     let lane = lane(&["--repo", "o/r"], "");

@@ -496,12 +496,6 @@ fn repo_is_owner_name_from_a_slug_or_a_checkout() {
     assert!(ok && out["repo_slug"] == "acme/gadget", "{out}");
 }
 
-/// `work sweep-merged` reads every open lane's PR in one request: a merge is recorded
-/// as GitHub has it, then a lane with no live lease is handed off done and
-/// one with a live lease has its agent told; an open or closed PR writes
-/// nothing; a refusal or a gh failure is listed and the rest go on; a lane
-/// the caller holds is skipped. Again, a recorded merge is not read: its
-/// agent is not told twice, and once its lease ends it is handed off done.
 #[test]
 fn sweep_merged_records_what_github_merged() {
     let dir = tempfile::tempdir().unwrap();
@@ -794,9 +788,6 @@ impl Merges {
     }
 }
 
-/// A closed PR, opened again and merged, is found within the hour, or at once when the
-/// file that says when it was closed cannot be read; a repo whose read fails names
-/// each of its lanes, and records nothing.
 #[test]
 fn a_sweep_asks_for_a_closed_pr_once_an_hour() {
     let m = Merges::new(2);

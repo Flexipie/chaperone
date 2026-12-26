@@ -195,7 +195,6 @@ fn github(lanes: &[LaneRow]) -> Read {
     Ok((data.into(), error))
 }
 
-/// `fields` of each of `prs` (`owner/repo#N`), one query per repo.
 pub fn pulls(prs: &[String], fields: &str) -> BTreeMap<String, Result<Value, String>> {
     let asks = prs.iter().enumerate();
     let asks = asks.map(|(i, pr)| (format!("p{i}"), "pullRequest", pr.as_str(), fields));
@@ -215,7 +214,6 @@ pub fn pulls(prs: &[String], fields: &str) -> BTreeMap<String, Result<Value, Str
     prs.iter().enumerate().map(&mut read).collect()
 }
 
-/// What was found, by alias, and the error of each repo whose read failed.
 fn by_repo<'a>(
     asks: impl Iterator<Item = (String, &'a str, &'a str, &'a str)>,
 ) -> (Map<String, Value>, BTreeMap<String, String>) {

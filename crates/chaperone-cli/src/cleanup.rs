@@ -68,7 +68,6 @@ fn is_here(worktree: &str) -> bool {
     Path::new(worktree).is_absolute() && Path::new(worktree).is_dir()
 }
 
-/// Whole or not at all: a reader never sees half of it.
 pub(crate) fn write_beside(db: &Path, suffix: &str, v: &Value) -> Result<(), CliError> {
     let pending = beside(db, &format!("{suffix}.{}", std::process::id()));
     std::fs::write(&pending, v.to_string()).map_err(LedgerError::from)?;
