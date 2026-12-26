@@ -1268,3 +1268,13 @@ fn under_the_limit_only_tracker_items_start_and_the_sweep_asks_nothing() {
     assert!(run()["merges"]["waits"].is_string());
     assert!(!m.path("log.gh").exists());
 }
+
+#[test]
+fn another_services_limit_is_the_tracker_items_own_failure() {
+    let m = Machine::new("echo 'Linear: API rate limit exceeded' >&2; exit 1");
+    let add = ["queue", "add", "CORE-3", "--repo=o/r", "--title=t"];
+    m.run(&[&add[..], &["--direct"]].concat());
+    m.run(&["queue", "run"]);
+    assert_eq!(m.run(&["queue", "list"])["items"][0]["failed"], 1);
+    assert!(!m.path("ledger.db.github-limit").exists());
+}

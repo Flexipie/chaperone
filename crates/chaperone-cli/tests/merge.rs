@@ -1292,6 +1292,26 @@ fn a_merge_github_made_is_recorded_though_the_pause_came_meanwhile() {
     assert_eq!(lane.count("kind = 'pr.merged'"), 1);
 }
 
+#[test]
+fn a_merge_is_recorded_though_rest_refused_to_delete_its_branch() {
+    let lane = Risky::new();
+    let gh = lane.dir.path().join("bin/gh");
+    let was = std::fs::read_to_string(&gh).unwrap();
+    let refused = "; echo 'failed to delete remote branch feat: HTTP 403: API rate limit exceeded \
+                   for user ID 1. (https://api.github.com/repos/o/r/git/refs/heads/feat)' >&2\n\
+                   exit 1;; esac\n";
+    std::fs::write(&gh, was.replacen(";; esac\n", refused, 1)).unwrap();
+    let (ok, out) = lane.run("owner", &MERGE);
+    assert!(ok && out["merge_sha"] == "e".repeat(40), "{out}");
+    assert_eq!(lane.count("kind = 'pr.merged'"), 1);
+    let kept = std::fs::read(lane.dir.path().join("ledger.db.github-limit")).unwrap();
+    let kept: Value = serde_json::from_slice(&kept).unwrap();
+    assert!(
+        kept["core"].is_object() && kept["graphql"].is_null(),
+        "{kept}"
+    );
+}
+
 fn merge_paused_during(call: &str) -> (Risky, (bool, Value)) {
     let lane = Risky::new();
     lane.base("[risk]\norchestrator = \"medium\"\n");

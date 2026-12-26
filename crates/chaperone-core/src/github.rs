@@ -47,6 +47,14 @@ impl Api {
             _ => Some(Api::Graphql),
         }
     }
+
+    /// `gh pr` commands call REST too, and name the URL of the HTTP call that failed.
+    pub(crate) fn refusing(self, said: &str) -> Api {
+        match said.contains("(https://") && !said.contains("/graphql)") {
+            true => Api::Core,
+            false => self,
+        }
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

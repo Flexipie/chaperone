@@ -193,8 +193,11 @@ fn start(
     let mut done = start_any(cmd, input, group, deadline, keep, watch)?;
     if done.status.success() {
         github::answered(api);
-    } else if github::is_limit(&String::from_utf8_lossy(&done.err)) {
-        done.err = github::refused(api).into_bytes();
+        return Ok(done);
+    }
+    let said = String::from_utf8_lossy(&done.err);
+    if github::is_limit(&said) {
+        done.err = github::refused(api.refusing(&said)).into_bytes();
     }
     Ok(done)
 }

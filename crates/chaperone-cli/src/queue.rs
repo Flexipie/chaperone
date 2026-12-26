@@ -653,6 +653,7 @@ fn start_all(
             }
         };
         if let Spawned::Failed(why) = &spawned
+            && item.key.contains('#')
             && github::is_limit(why)
             && ledger.queue()?.items.iter().any(|i| i.key == item.key)
         {
