@@ -62,8 +62,7 @@ pub struct Rerun {
 }
 
 impl Rerun {
-    /// The name in `line`, when it reads as a failed test's. Each `*` takes
-    /// as little as it can, and text after the name is not read past `failed`.
+    /// Each `*` takes as little as it can.
     pub fn name<'a>(&self, line: &'a str) -> Option<&'a str> {
         let (before, after) = self.failed.split_once("{name}")?;
         let mut parts = before.split('*');
@@ -84,7 +83,6 @@ impl Rerun {
 #[derive(Debug)]
 pub struct BaseTests {
     pub tests: Tests,
-    /// With `[tests]` only.
     pub rerun: Option<Rerun>,
     pub hash: String,
     pub base: &'static str,
@@ -95,9 +93,7 @@ pub struct BaseTests {
 /// [`REPO_PROFILE`] for the repo `dir` is in, never the worktree's copy.
 /// No profile, no such table, no command, a timeout out of range or a
 /// `target_dir` that is no plain variable name (or is `PATH` or `HOME`)
-/// refuses, so "not run" never reads as a pass. So does, with `[tests]`, a
-/// `[rerun]` whose `command` starts with none of its commands or whose
-/// `failed` has no `{name}`.
+/// refuses, so "not run" never reads as a pass.
 pub fn commands_in(
     bin: &Path,
     dir: &Path,

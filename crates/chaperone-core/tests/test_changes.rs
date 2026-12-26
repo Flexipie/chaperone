@@ -366,15 +366,10 @@ fn a_moved_test_is_not_a_removed_one() {
     );
 }
 
-/// Whether a commit from the file `old` to `new` edits the test `name`.
 fn edits(path: &str, old: &str, new: &str, name: &str) -> Option<bool> {
     edited(&patch(&[(path, old)], &[(path, new)]), name)
 }
 
-/// case neighbour, case lane-helper, case unknown-test: a failed test is
-/// the lane's when a line of it or of a helper in its file changed, not
-/// when another test was added, changed or removed; a name the file does
-/// not define is not known.
 #[test]
 fn an_edited_test_is_told_from_its_neighbours() {
     let at = |new: &str, name| edits("tests/it.rs", RS, new, name);
@@ -403,8 +398,6 @@ fn an_edited_test_is_told_from_its_neighbours() {
     assert_eq!(at(RS, "adds"), None);
 }
 
-/// In a source file only its `#[cfg(test)]` module is the test's file: the
-/// code above it is what the test is for.
 #[test]
 fn code_above_the_test_module_is_not_the_tests() {
     let tests = "    fn two() -> u32 {\n        2\n    }\n\n    #[test]\n    fn adds() {\n        assert_eq!(add(), two());\n    }\n";

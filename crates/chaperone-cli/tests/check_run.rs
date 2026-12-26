@@ -1173,10 +1173,6 @@ fn tests_fail_closed() {
     assert_eq!(payload(r#"commands = [["true"]]"#)["result"], "pass");
 }
 
-/// A lane whose base has the tests `flaky`, `steady` and the runner
-/// `run.sh`, and whose profile reruns that runner's failed tests. The
-/// runner logs each call to `calls`, fails the tests `fails` names, and
-/// with names, those `again` names.
 fn rerun_lane(dir: &Path) -> (std::path::PathBuf, std::path::PathBuf, String) {
     let (db, wt) = (dir.join("ledger.db"), dir.join("wt"));
     setup(dir);
@@ -1219,7 +1215,6 @@ exit $bad
     (db, wt, id)
 }
 
-/// The runner, then the argv `last`, with a `[rerun]` of the runner.
 fn rerun_profile(dir: &Path, last: &str) -> String {
     let runner = format!("\"./run.sh\", \"{}\"", dir.display());
     format!(
@@ -1227,9 +1222,6 @@ fn rerun_profile(dir: &Path, last: &str) -> String {
     )
 }
 
-/// case flaky-passes, case real-failure, case replay, case long-output: the
-/// failed tests run once more by themselves; a pass records them and goes
-/// on, and replays; a second failure fails.
 #[test]
 fn failed_tests_run_once_more() {
     let dir = tempfile::tempdir().unwrap();
@@ -1269,15 +1261,11 @@ fn failed_tests_run_once_more() {
     assert_eq!(calls(), before);
 }
 
-/// case lane-changed, case one-of-two, case unknown-test, case build-failed,
-/// case other-command, case timeout: what gets no second run, or no pass by
-/// it, fails.
 #[test]
 fn a_failure_that_may_be_the_lanes_fails() {
     let dir = tempfile::tempdir().unwrap();
     let (db, wt, id) = rerun_lane(dir.path());
     let set = |name: &str, text: &str| std::fs::write(dir.path().join(name), text).unwrap();
-    // Its result, the runner's calls and the evidence.
     let ran = || {
         set("calls", "");
         let p = run(&db, &["check", "run", "tests", "--work", &id]).1["payload"].clone();

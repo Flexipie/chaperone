@@ -3719,8 +3719,6 @@ fn a_lean3_lane_runs_the_tests_on_the_ready_head() {
     assert_eq!((tests_ran(), lane.handoff().0), (3, 0));
 }
 
-/// A tests step whose failed test passed on its second run passes, and its
-/// row names the test.
 #[test]
 fn verify_names_an_unreliable_test() {
     let lane = claimed_in("lean3", lean("yes", json!([]), json!([])), "");

@@ -164,11 +164,9 @@ pub fn scan(patch: &str) -> Vec<TestChange> {
     found
 }
 
-/// Whether `patch`, one of whole files with no renames, changes the test a
-/// runner names `name` (its path ends in the function or the title), None
-/// when no file of [`SOURCES`] in it has that test. A line of a helper in
-/// the test's file (in Rust, its `#[cfg(test)]` module) is a change to it;
-/// one of another test is not.
+/// `patch` is of whole files with no renames. A line of a helper in the
+/// test's file (in Rust, its `#[cfg(test)]` module) changes the test; one of
+/// another test does not.
 pub fn edited(patch: &str, name: &str) -> Option<bool> {
     let lines = parse(patch);
     let (old, new) = (side(&lines, '-'), side(&lines, '+'));
@@ -200,8 +198,6 @@ pub fn edited(patch: &str, name: &str) -> Option<bool> {
     }))
 }
 
-/// The lines of `f` on its side of the patch, from its attributes and
-/// comments to the line that closes it.
 fn span(lines: &[Line], f: &Func, sign: char) -> RangeInclusive<usize> {
     let shown = |at: &usize| [' ', sign].contains(&lines[*at].sign);
     let start = (0..f.head).rev().filter(shown).take_while(|at| {
@@ -220,7 +216,7 @@ fn span(lines: &[Line], f: &Func, sign: char) -> RangeInclusive<usize> {
     start..=end.unwrap_or(f.head)
 }
 
-/// Where the `#[cfg(test)]` module `f` is in starts, else 0: its whole file.
+/// Else 0: a file with no such module is wholly test code.
 fn module(lines: &[Line], f: &Func) -> usize {
     let mut above = (0..f.head)
         .rev()

@@ -1580,8 +1580,8 @@ comment, which macros read, one a tool acts on, and any file that cannot be read
 `invalid_input` (nothing more written; on lean3 to lean6 a base profile with no `[tests]` is one), whose
 `tests` or `smoke` did not pass ("tests failed: <argv> exited <n>; its output: chaperone evidence show <ref>",
 "smoke failed: ..." for the smoke,
-the argv as JSON, the last command run since they stop at the first that fails; "did not exit
-(timed out or killed)" for no exit; "the commands changed the checkout" when every command exited
+the argv as JSON, the last command run (the run stops at the first that fails, and at its `[rerun]` when that fails too); "did not exit
+(timed out or killed)" for no exit; "the commands changed the checkout" when the last command exited
 0; `<ref>` the run's `evidence_ref` (#425)), whose `review` is not
 complete or leaves blocking findings as the gate counts them (`findings.open_blocking`, complete
 harness reviews only, so a plan check's finding does not stop it; the verdict does not run), or

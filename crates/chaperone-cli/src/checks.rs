@@ -85,7 +85,6 @@ pub(crate) const FORGE_TIMEOUT: Duration = Duration::from_secs(120);
 const STATUS_TIMEOUT: Duration = FORGE_TIMEOUT;
 /// Of each test command's stdout and stderr, the end kept as evidence.
 const TAIL_BYTES: usize = 16 * 1024;
-/// And the end read for the names of failed tests.
 const NAMES_BYTES: usize = 4 * 1024 * 1024;
 /// A plan file: a document a person reads, far above any real one.
 const PLAN_BYTES: usize = 64 * 1024;
@@ -910,7 +909,7 @@ fn show_blocking(ledger: &Ledger, work: i64, stopped: &mut Value) -> Result<(), 
 }
 
 /// Verify's why for a `tests` or `smoke` step that did not pass: the command that
-/// failed (they stop at the first) and the read of the run's output, so a
+/// failed (the last one run) and the read of the run's output, so a
 /// lane runs that one command, not the suite again.
 fn failed(check: &str, p: &Value) -> String {
     let last = p["commands"].as_array().and_then(|c| c.last());
@@ -2196,7 +2195,8 @@ fn open_pr_base(wt: &Path, item: &WorkItem, branch: &str) -> Result<Option<Strin
 /// `check run tests` (or `smoke`, `check` naming the profile's table and
 /// the event's check): the `[tests]` commands of the base branch's profile
 /// (or its `changed` argv alone, given the merge base, the head and the
-/// changed paths), in order until one fails, in a fresh checkout of the lane's commit that
+/// changed paths), in order until one fails (and its `[rerun]` too, when it
+/// has one), in a fresh checkout of the lane's commit that
 /// the harness makes and removes, then the checkout must still be at that
 /// commit with no change or new untracked file. A pass on the same commit
 /// and profile replays without running anything. A run that times out
@@ -3618,20 +3618,16 @@ struct Ran {
     timed_out: bool,
     /// Some command's output lost its start.
     cut: bool,
-    /// The tests that failed, then passed on their second run.
     unreliable: BTreeSet<String>,
 }
 
-/// [`edited`], for the failed tests of a run.
 type Edited<'a> = dyn Fn(&BTreeSet<String>) -> Result<Option<String>, CliError> + 'a;
 
 /// Each argv in order in `dir`, until one fails, with stdin empty and the
 /// environment less the session's variables and those that point git at
 /// another repository, plus `target` (the variable and the lane's build
 /// directory), under `nice -n 10`. Only the end of each stream is kept
-/// while it runs. The failed tests of the command `rerun` names run once
-/// more by themselves, unless one is the lane's own ([`Edited`]), and a
-/// pass goes on to the next command.
+/// while it runs.
 fn run_commands(
     commands: &[Vec<String>],
     dir: &Path,
@@ -3686,9 +3682,8 @@ fn run_commands(
     Ok(ran)
 }
 
-/// Runs `argv` for [`run_commands`] and adds its row and the end of its
-/// output to `ran`. Its exit code, none when it was killed or timed out,
-/// and what it printed, empty when that lost its start.
+/// The text is empty when the output lost its start: a partial list of
+/// names would rerun only some of the failed tests.
 fn run_one(
     ran: &mut Ran,
     argv: &[String],
