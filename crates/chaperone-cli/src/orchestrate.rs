@@ -20,7 +20,7 @@ use chaperone_core::pipeline;
 use chaperone_core::queue::{Elsewhere, Level, Mark, QueueItem, refused_plan};
 use chaperone_core::review::cut_cap;
 use chaperone_core::stats::{RECENT_LANES, measured_per_estimate};
-use chaperone_core::work::{CreateInput, LaneRow, step_name, waits_for};
+use chaperone_core::work::{CreateInput, LaneRow, WorkItem, step_name, waits_for};
 use serde::Serialize;
 use serde_json::{Value, json};
 
@@ -34,6 +34,7 @@ use crate::machines::Machines;
 use crate::output::{CliError, ErrorBody, Outcome};
 use crate::plans::no_orchestrator;
 use crate::queue::Others;
+use crate::quiet::Watch;
 use crate::timer;
 use crate::tui::{age, orchestrator_agent, owner_asks, tell_orchestrator};
 use crate::work::{one, resolve_repo, value};
@@ -101,12 +102,14 @@ fn switched_on(ledger: &Ledger, repo: &str) -> Result<Option<Orchestrator>, CliE
 pub(crate) const GONE: &str =
     "its agent is gone: an answer reaches it only once an agent is started in it again";
 
+/// The prompt hook moves the heartbeat of a lane that is only claimed.
+pub(crate) fn was_prompted(w: &WorkItem) -> bool {
+    w.status != "claimed" || w.last_heartbeat_at != w.claimed_at
+}
+
 pub(crate) fn is_gone(lane: &LaneRow, agents: &[Value]) -> bool {
     let w = &lane.item;
-    let prompted = match w.status.as_str() {
-        "claimed" => w.last_heartbeat_at != w.claimed_at,
-        status => status == "active",
-    };
+    let prompted = matches!(w.status.as_str(), "claimed" | "active") && was_prompted(w);
     let checks = lane.progress.running_check.is_some();
     prompted && w.lease_state == "active" && !checks && !runs_agent(agents, w)
 }
@@ -183,6 +186,7 @@ fn read(
     }
     let orders = ledger.merge_orders()?;
     let (mut lanes, mut gone) = (Vec::new(), Vec::new());
+    let watch = Watch::new(ledger, agents)?;
     for lane in ledger.lanes(&ledger.now()?, false, None)? {
         let w = &lane.item;
         if !ids.contains(&w.id) {
@@ -235,6 +239,13 @@ fn read(
         } else if let Some((state, why, since)) = waits(ledger, &lane, asked)? {
             let id = format!("stuck:{}:{since}", w.id);
             thing(id, &since, &line(&lane_row(&lane, state, Some(&why)), ""))?;
+        } else if let Some((why, nudged)) = watch.stays_quiet(ledger, &lane)? {
+            let id = format!("stuck:{}:{}", w.id, nudged.due);
+            thing(
+                id,
+                &nudged.late_at,
+                &line(&lane_row(&lane, "quiet", Some(&why)), ""),
+            )?;
         } else if agents.is_some_and(|agents| is_gone(&lane, agents)) {
             let beat = w.last_heartbeat_at.as_deref().unwrap_or_default();
             let id = format!("stuck:{}:{beat}", w.id);
@@ -782,7 +793,7 @@ pub fn looked_after(
             row["orchestrator"] = json!(session);
             row["woken_at"] = json!(o.and_then(|o| o.woken_at.as_ref()));
             row["told"] = json!(o.map_or(&[][..], |o| &o.told));
-            let brief = read(ledger, &repo, others, None)?;
+            let brief = read(ledger, &repo, others, agents)?;
             match needs_owner(&brief, o, session, (ran, error), &hour_ago) {
                 Some((state, why)) => {
                     rows.push(json!({ "group": "queue", "state": state, "repo": repo, "why": why }))
@@ -956,7 +967,13 @@ pub fn tend(
 ) -> Result<Vec<Value>, CliError> {
     let (_held, mut done) = match repo {
         Some(_) => (wait_for_lock(db)?, Vec::new()),
-        None => (lock_orchestrators(db)??, keep_auto(ledger, actor)?),
+        None => {
+            let held = lock_orchestrators(db)?;
+            if held.is_err() {
+                agent_rows()?;
+            }
+            (held?, keep_auto(ledger, actor)?)
+        }
     };
     let mut on = ledger.orchestrators()?;
     on.retain(|o| repo.is_none_or(|r| o.repo.eq_ignore_ascii_case(r)));

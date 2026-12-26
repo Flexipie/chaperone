@@ -23,6 +23,7 @@ mod output;
 mod plans;
 mod plugin;
 mod queue;
+mod quiet;
 mod report;
 mod review_pr;
 mod said;

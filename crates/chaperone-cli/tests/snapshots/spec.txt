@@ -4,7 +4,7 @@ Usage: chaperone spec [OPTIONS] <COMMAND>
 
 Commands:
   create   Create the spec for a parent, at version 1 (draft). One per parent: a second create is refused and names the spec to update
-  get      A spec with its slices and decisions parsed from the body. With --key, that slice alone: its section, its decisions and the spec-wide ones, and its siblings with their work item status and PR. --key without a spec finds the spec that has the slice
+  get      A spec with its slices and decisions parsed from the body. With --key, that slice alone: its section, its decisions and the spec-wide ones, and its siblings with their work item status and PR. --key without a spec finds the spec that has the slice. A key with no spec is no error: `found` is false
   list     Every spec at its newest version, most recently changed first
   update   Append a new version
   approve  Mark the spec approved (draft -> approved); approving again is a no-op
