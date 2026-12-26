@@ -150,7 +150,6 @@ pub fn nudge(ledger: &Ledger, actor: &Actor) -> Value {
     )
 }
 
-/// The case for the ledger, and what the prompt says of it.
 fn say(left: &Left) -> (String, String) {
     match left {
         Left::Nothing => (

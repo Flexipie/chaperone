@@ -25,7 +25,6 @@ pub struct Proc {
     pub pgid: u32,
     /// It has a controlling terminal: the owner's shell, or what they started from one.
     pub tty: bool,
-    /// How long it has run, when `ps` says.
     pub secs: Option<u64>,
     pub command: String,
     pub cwd: Option<PathBuf>,
@@ -42,15 +41,10 @@ pub struct Stopped {
 #[derive(Debug, PartialEq)]
 pub enum Left {
     Nothing,
-    /// The one that has run longest: its start, redacted, and for how long.
-    Command {
-        text: String,
-        secs: u64,
-    },
+    Command { text: String, secs: u64 },
     Unknown,
 }
 
-/// What the agent in herdr's `pane`, at work in `worktree`, left running.
 pub fn agent_left(herdr: &OsStr, pane: &str, worktree: &Path) -> Result<Left, String> {
     let args = ["pane", "process-info", "--pane", pane];
     let out = child::cli("herdr", herdr, &args, LIST_TIMEOUT, "")?;

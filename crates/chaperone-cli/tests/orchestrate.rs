@@ -333,7 +333,6 @@ impl Setup {
         file
     }
 
-    /// The lane's agent is process 11, with one MCP server, and `more` as `ps` prints it.
     fn runs(&self, more: &str) {
         self.set("agents", &LANE.replace('}', r#","pane_id":"w1:p2"}"#));
         self.set(
