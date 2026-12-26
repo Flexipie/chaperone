@@ -27,6 +27,6 @@
 Ask one question: would a user or production meet this, and what happens to them? Read the
 code it names before answering. Severity and wording do not answer it.
 - Yes: fix it at the root, whatever its severity.
-- No: leave it open, and put the `file:line` that answers it in the handoff as the reason.
+- No: on `lean7` prove one that blocks wrong (step 6). Else leave it open, and put the `file:line` that answers it in the handoff as the reason.
   More tests than the bar, test shape, naming and style are not reasons to change.
 - Cannot tell: read more code. Still turns on a product call: Needs you.

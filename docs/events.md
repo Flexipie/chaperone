@@ -69,7 +69,7 @@ A lane is a work item. `changed` is `{column: {from, to}}`, the lane columns the
 | `lane.claimed` | `work claim` | `lease_secs`, `lease_expires_at`, `changed`, optional `account`; on the first claim the stamp `pipeline_id`, `pipeline_hash`, `route`, and optional `source_text`: `{title, body, from}` (`harness`: read by gh, as is one with no `from`; `caller`: `--source-text-file`) or `{error}` |
 | `lane.renewed` | `work claim` by the holder | `lease_secs`, `lease_expires_at`, optional `account`, `changed` |
 | `lane.taken_over` | `work claim` | `from {agent, session}`, `reason` (`lease expired` with `expired_at`, or `forced` with `live_until`), `lease_secs`, `lease_expires_at`, optional `account`, `changed` |
-| `lane.updated` | `work update`, `work words`, `pr open`, `verify --hand-off`, `queue run`, `hook`, `slot run` | `changed`, optional `reason`, `head_sha` (the commit `pr open` pushed; `reason` is then `ci fix` or `base merge` when it was only that), `words {summary, brief, commit}` (`work words` only), `ci_wait` (the head whose CI `queue run` waits for, with `from`, the newest event when its `verify` began, or with `reason` when it cannot end green and no agent could be told; null when the wait ended, with its `reason`), `slot_run {wait_ms, run_ms}` (`slot run` only, once its command ended: the wait for the slot, and the command) |
+| `lane.updated` | `work update`, `work words`, `pr open`, `verify --hand-off`, `queue run`, `hook`, `slot run` | `changed`, optional `reason`, `head_sha` (the commit `pr open` pushed; `reason` is then `ci fix` or `base merge` when it was only that), `words {summary, brief, commit}` (`work words` only), `ci_wait` (the head whose CI `queue run` waits for, with `from`, the newest event when its `verify` began, or with `reason` when it cannot end green and no agent could be told, or with `from` and `reran`, the names of the known flakes `queue run` reruns on it, once per head; null when the wait ended, with its `reason`), `slot_run {wait_ms, run_ms}` (`slot run` only, once its command ended: the wait for the slot, and the command) |
 | `lane.reopened` | `work update --status queued`, `queue run`, `ask --key` | `changed`, `reason` |
 | `lane.cancelled` | `work cancel`, `queue remove` | `changed`, `reason` |
 | `lane.released` | none since #635 | `changed` (holder cleared, `claimed` to `queued`) |
@@ -89,7 +89,7 @@ A lane is a work item. `changed` is `{column: {from, to}}`, the lane columns the
 | --- | --- | --- |
 | `check.requested` | `reviews record`, job not done | `check` (`local_review` or `pr_review`), `job`, `head_sha`, `review {status, phase, source, pr_ref, branch, repo}` |
 | `check.finished` | `check record`, `check run`, `check waive`, `check overturn`, `verify`, `pr open`, `explain`, `reviews record` | `check`, `outcome`, `head_sha`, `producer`, optional `evidence_ref`, and the check's own fields (next section) |
-| `finding.updated` | `finding dispute`, `waive`, `answer`, `overturn`, `label`; a recheck in `check run review` | `check_event_id`, `finding_key`, `status`, `reason`, `head_sha` (the commit that fixes it, with `fixed`), `waiver {kind, ref}` (with `waived`; `kind` is `fixed`, `disproved`, `scope`, `deferred` or `accepted`), `label` (`wrong`, `intentional`, `did_not_matter` or `fixed`; `status` is then unchanged), `producer` (a recheck's ruling) |
+| `finding.updated` | `finding dispute`, `waive`, `answer`, `overturn`, `label`; a recheck in `check run review` | `check_event_id`, `finding_key`, `status`, `reason`, `head_sha` (the commit that fixes it, with `fixed`), `waiver {kind, ref}` (with `waived`; `kind` is `fixed`, `disproved`, `scope`, `deferred` or `accepted`), `label` (`wrong`, `intentional`, `did_not_matter` or `fixed`; `status` is then unchanged; `wrong` on a risk that blocks is the lane's proof, which a recheck rules on), `producer` (a recheck's ruling) |
 
 A finding starts `open`. `open`, `verified` and `disputed` are unsettled. "Lane" is a session that has
 held the lane, "independent" one that never has, and the owner's words count as either.
@@ -98,6 +98,7 @@ held the lane, "independent" one that never has, and the owner's words count as 
 | --- | --- | --- |
 | `open` | `answered` | anyone, on severity `question` only |
 | `open`, `verified` | `fixed` | independent, or the harness's recheck |
+| `open` | `refuted` | also the harness's recheck, that ruled it `disproved` |
 | `open`, `disputed` | `verified`, `refuted` | independent |
 | `open`, `verified` | `disputed` | lane, never on a harness `review`'s finding |
 | `open`, `verified`, `disputed` | `waived` | independent |
@@ -277,18 +278,19 @@ Below, "claim" is a session's `smoke`, "daisy" both daisy reviews, any other che
 | `session` | `explain` | Its session row, when one ran |
 | `text`, `error` | `explain` | `{changes, risks, look_at, merge, why}`, no gate reads it; or why there is none |
 | `lenses` | `review` | A session row per lens: `lean`, the required ones, `convex`; `[]` on a recheck with no late lens |
-| `verifier` | `review` | The recheck's session row with `rulings` `{key, verdict, why}` (`fixed` or `open`; left out when carried); null without one |
+| `verifier` | `review` | The recheck's session row with `rulings` `{key, verdict, why}` (`fixed`, `disproved` or `open`; left out when carried); null without one |
 | `complete` | `review` | Every session it needed answered (extra reviewers aside) |
 | `verdict` | `review` | `decision` to `would_meet`, as on `merge_verdict` |
 | `findings` | `review`, daisy | The list: `finding_key`, `severity`, `title`, `body`, `body_truncated`, `path`, `line`, and below. A number on a session's `plan_check` |
 | `findings[]`: `lens`, `kind` | `review` | Who raised it; what a `lean` one is about: `behaviour`, `proof`, `rule`, `test`, `comment` |
-| `findings[]`: `raised_as`, `outside_fix`, `found_by` | `review` | The severity the harness changed; true on a recheck's outside the fix; all who found it, when an extra reviewer did |
+| `findings[]`: `raised_as`, `outside_fix`, `found_by` | `review` | The severity the harness changed (`question` on one whose yes is a bug, now a `risk`); true on a recheck's outside the fix (from lean7 on, outside the change); all who found it, when an extra reviewer did |
 | `findings[]`: `lenses`, `verified` | daisy | As daisy gives them |
 | `round` | `review`, `local_review` | The lane's number for it; on a `review`, only a fresh one |
 | `reviewed_since`, `base_merge` | `review` | The commit whose diff to this one was shown; true when only a base merge came since |
 | `diff_bytes`, `over_cap` | `review` | Size of the diff shown; `{code_lines, cap}` when past the cap |
 | `patch_id` | `review` | Id of the lane's own diff; the same id carries the review |
 | `rechecked_from`, `no_stands` | `review` | The fresh review whose findings it rules on; true when its no outlives settling them |
+| `proof` | `review` | The `finding.updated` of the newest `wrong` label on a risk its recheck was shown |
 | `verdict_from` | `review` | Only late or required lenses ran: the review whose `verdict` it keeps |
 | `carried_from`, `carried_by` | `review` | No session ran: the event whose findings and rulings count; why, `patch_id` or `after_review` (absent on the same tree) |
 | `code_lines_after_review` | `review` | Code lines changed since a session read the change; null after a rebase |
