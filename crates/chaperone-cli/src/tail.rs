@@ -14,7 +14,7 @@ use chaperone_core::verdict;
 use chaperone_core::work::{CI_MINS, CiWait, HandoffInput, WorkItem, may_wait_for_ci};
 use serde_json::{Map, Value, json};
 
-use crate::checks::{ask_words, harness_git, pr_open, refuse, run_input};
+use crate::checks::{ask_words, harness_git, pr_of, pr_open, refuse, run_input};
 use crate::lanes::{check_state, herdr_agents, part, pulls};
 use crate::output::{CliError, ErrorBody, Outcome};
 use crate::work::{hand_off, observed_head};
@@ -242,6 +242,9 @@ pub fn tests_by_ci(
     head: &str,
     actor: &Actor,
 ) -> Result<(), CliError> {
+    let Ok(item) = ledger.work_get(work, &ledger.now()?)? else {
+        return Ok(());
+    };
     if ledger.project(work, Some(head))?.get("tests.left_to_ci") != &Fact::Bool(true) {
         return Ok(());
     }
@@ -251,15 +254,15 @@ pub fn tests_by_ci(
     let jobs = &diff.rest["tests_left_to_ci"]["jobs"];
     let names: Vec<String> = serde_json::from_value(jobs.clone())
         .map_err(|e| CliError::Internal(format!("tests_left_to_ci of {head}: {e}")))?;
-    let item = ledger.work_get(work, &ledger.now()?)??;
     let not_ready = |why: String| {
         refuse(format!(
             "the tests of {head}, which only merges the base, are left to CI: {why}"
         ))
     };
-    let pr = item.pr_ref.as_deref().or(pr);
+    let named = pr.map(|pr| pr_of(pr).unwrap_or_else(|| pr.into()));
+    let pr = item.pr_ref.or(named);
     let pr = pr.ok_or_else(|| not_ready("open the PR first".into()))?;
-    let read = pulls(&[pr.to_string()], FIELDS).remove(pr);
+    let read = pulls(std::slice::from_ref(&pr), FIELDS).remove(&pr);
     let read = read.unwrap_or_else(|| Err("its PR was not read".into()));
     match judge(&read.map_err(not_ready)?, head, NO_CI_MINS, &names) {
         Ci::Green(_) => {}

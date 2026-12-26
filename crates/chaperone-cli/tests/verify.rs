@@ -4631,6 +4631,22 @@ fn a_clean_merge_of_the_base_is_ready_once_ci_passed_its_tests() {
 }
 
 #[test]
+fn a_pr_named_by_url_is_read_and_an_unknown_item_is_not_found() {
+    let (lane, _) = merged_tail_lane();
+    assert_eq!(lane.verify()["stopped"], Value::Null);
+    lane.github(&[("test", "SUCCESS")], RUNS, json!({}));
+    let file = lane.dir.path().join("handoff.json");
+    let json = json!({"summary": "s", "status": "review", "ready": true, "commit": lane.head(),
+        "pull_request": "https://github.com/o/r/pull/7"});
+    std::fs::write(&file, json.to_string()).unwrap();
+    let hand_off = |id| lane.run("lane", &["work", "handoff", id, file.to_str().unwrap()]);
+    assert_eq!(hand_off("999").1["code"], "not_found");
+    let (code, out) = hand_off("1");
+    assert_eq!(code, 0, "{out}");
+    assert_eq!(newest(&lane, "tests")["ci"]["pr"], "o/r#7");
+}
+
+#[test]
 fn queue_run_hands_off_a_merge_of_the_base_on_green_ci() {
     let (lane, _) = merged_tail_lane();
     lane.words();
