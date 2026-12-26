@@ -6044,3 +6044,115 @@ fn the_end_of_a_green_verify_starts_no_turn_while_ci_is_waited_for() {
     assert_eq!(lane.queue_run(), "handed off");
     assert_eq!(ends(), "", "it waits no more");
 }
+
+const LOST: &str = "COMPLETED CANCELLED";
+
+impl Lane {
+    /// `test` passed and `mac` was cancelled after `steps` steps.
+    fn cancelled(&self, steps: i64, others: &[(&str, &str)], suite: &str, change: Value) {
+        self.github(&[others, &[("mac", "CANCELLED")]].concat(), suite, change);
+        self.edit_check("mac", |mac| mac["steps"] = json!({"totalCount": steps}));
+    }
+
+    fn edit_check(&self, name: &str, edit: impl Fn(&mut Value)) {
+        let file = self.dir.path().join("bin/pr.json");
+        let mut answer: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+        let commit = &mut answer["data"]["p0"]["pullRequest"]["commits"]["nodes"][0]["commit"];
+        let nodes = commit["statusCheckRollup"]["contexts"]["nodes"].as_array_mut();
+        let mut nodes = nodes.unwrap().iter_mut();
+        edit(nodes.find(|c| c["name"] == name).unwrap());
+        std::fs::write(file, answer.to_string()).unwrap();
+    }
+}
+
+#[test]
+fn a_job_that_never_got_a_machine_is_rerun_until_it_gets_one() {
+    let lane = Lane::waits_on("");
+    let green: &[(&str, &str)] = &[("test", "SUCCESS")];
+    lane.cancelled(0, green, "IN_PROGRESS", json!({}));
+    assert_eq!(lane.queue_run(), "waits", "GitHub reruns no unfinished run");
+    lane.cancelled(0, green, LOST, json!({"headRefOid": "0123456789"}));
+    assert_eq!(lane.queue_run(), "waits", "another head's job");
+    assert_eq!(lane.gh_calls("run rerun"), 0);
+
+    lane.cancelled(0, green, LOST, json!({}));
+    for sent in 1..=5 {
+        lane.later(50);
+        assert_eq!(lane.queue_run(), "reran", "{sent}");
+        assert_eq!(
+            lane.row()["step"],
+            "waiting for CI",
+            "its 60 minutes start again"
+        );
+    }
+    assert_eq!(lane.gh_calls("run rerun 1 --failed --repo o/r"), 5);
+    lane.later(44);
+    let ci = lane.run("owner", &["queue", "run"]).1["ci"][0].take();
+    assert_eq!(ci["did"], "waits");
+    let why = "mac never got a machine; GitHub has none after 5 reruns, the next in 1 minutes";
+    assert_eq!(ci["why"], why);
+    lane.later(1);
+    assert_eq!(lane.queue_run(), "reran");
+    assert_eq!(lane.told(), [""; 0]);
+
+    lane.github(&[("test", "SUCCESS"), ("mac", "SUCCESS")], RUNS, json!({}));
+    assert_eq!(lane.queue_run(), "handed off");
+}
+
+#[test]
+fn only_a_job_that_never_got_a_machine_is_no_red() {
+    let green: &[(&str, &str)] = &[("test", "SUCCESS")];
+    let red: &[(&str, &str)] = &[("test", "FAILURE")];
+    for (steps, others, workflow, says) in [
+        (8, green, true, "CI is red: mac. "),
+        (0, green, false, "CI is red: mac. "),
+        (0, red, true, "CI is red: test. "),
+    ] {
+        let lane = Lane::waits_on("");
+        lane.cancelled(steps, others, LOST, json!({}));
+        if !workflow {
+            lane.edit_check("mac", |mac| mac["checkSuite"]["workflowRun"] = Value::Null);
+        }
+        assert_eq!(lane.queue_run(), "woken", "{says}");
+        assert_eq!(lane.gh_calls("run rerun"), 0);
+        let told = lane.told().concat();
+        assert!(told.contains(says), "{says}: {told}");
+    }
+}
+
+#[test]
+fn a_rerun_github_refuses_is_not_counted_and_is_said_after_60_minutes() {
+    let lane = Lane::waits_on("");
+    std::fs::write(lane.dir.path().join("bin/norerun"), "").unwrap();
+    lane.cancelled(0, &[("test", "SUCCESS")], LOST, json!({}));
+    let events = lane.events("1");
+    lane.later(59);
+    assert_eq!(lane.queue_run(), "waits");
+    assert_eq!(lane.events("1"), events);
+    lane.later(1);
+    assert_eq!(lane.queue_run(), "woken");
+    let told = lane.told().concat();
+    let why =
+        "not done after 60 minutes: mac never got a machine; not rerun: gh run rerun: no rights";
+    assert!(told.contains(why), "{told}");
+}
+
+#[test]
+fn a_ready_lanes_job_that_never_got_a_machine_is_rerun_too() {
+    let lane = Lane::waits_on("");
+    let green: &[(&str, &str)] = &[("test", "SUCCESS")];
+    lane.github(green, RUNS, json!({}));
+    assert_eq!(lane.queue_run(), "handed off");
+    let handoffs = lane.events("kind = 'lane.handed_off'");
+    assert_eq!(lane.queue_run(), "", "nothing was lost");
+    lane.cancelled(8, green, LOST, json!({}));
+    assert_eq!(lane.queue_run(), "", "it ran");
+    lane.cancelled(0, green, LOST, json!({}));
+    assert_eq!(lane.queue_run(), "reran");
+    assert_eq!(lane.gh_calls("run rerun 1 --failed --repo o/r"), 1);
+    std::fs::remove_file(lane.dir.path().join("bin/pr.json")).unwrap();
+    assert_eq!(lane.queue_run(), "", "GitHub gave no answer");
+    assert_eq!(lane.row()["step"], "ready");
+    assert_eq!(lane.events("kind = 'lane.handed_off'"), handoffs);
+    assert_eq!(lane.told(), [""; 0]);
+}
