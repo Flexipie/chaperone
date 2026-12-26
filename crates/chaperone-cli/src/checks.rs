@@ -270,7 +270,6 @@ fn record(
 
 /// A smoke skip's `small_change` on lane `work`'s commit `head`: the lane's newest commit
 /// whose smoke passed, the code lines added and removed since it (test files too) and `note`.
-/// Refused before any smoke passed, or at or past the limit [`SMOKE_SKIP_LINES`].
 fn small_change(ledger: &Ledger, work: i64, head: &str, note: String) -> Result<Value, CliError> {
     let item = ledger.work_get(work, &ledger.now()?)??;
     let limit = review::limit(lane_pipeline(&item)?, SMOKE_SKIP_LINES).map_err(refuse)?;
@@ -311,17 +310,9 @@ fn lane_head(item: &WorkItem) -> Result<String, CliError> {
     })
 }
 
-/// `verify`: the tidy step first, which stops it when it lists something, then the lane's `smoke` claim of its script when given one, then `check run`
-/// diff, smoke (the base profile's `[smoke]`, unless none is declared or one is carried or
-/// skipped to the commit), review and verdict on the lane's
-/// commit under one hold of its run lock, until a step is refused or does
-/// not pass, or the lane moves off the diff's commit; the verdict runs only
-/// after a complete review that leaves no finding blocking, as the gate
-/// counts them, or once the lane's reviews are spent, after the base
-/// profile's `tests` where the commit changes code with
-/// no pass carried to it. Then `cases`
-/// ([`cases::record`]), a step only when it writes one. One result: each
-/// step, and where and why it stopped.
+/// `verify`: each step in order, until one is refused or does not pass, or the lane moves off
+/// the diff's commit. The verdict runs only after a complete review that leaves no finding
+/// blocking, or once the lane's reviews are spent.
 pub fn verify(
     ledger: &Ledger,
     db: &Path,
@@ -1056,7 +1047,6 @@ pub fn pr_open(
 /// `rounds since pr open N of R`: the heads `pr open` pushed after the
 /// first, not as `--ci-fix` nor only to merge the base ([`review::pr_rounds`]),
 /// against the pipeline's `rechecks`; at the cap the lane hands off ready.
-/// None with no PR.
 fn pr_rounds(ledger: &Ledger, item: &WorkItem, work: i64) -> Result<Option<String>, CliError> {
     let (_, cap) = review::plan(lane_pipeline(item)?).map_err(refuse)?.recheck;
     Ok(review::pr_rounds(ledger, work)?.map(|n| {
@@ -2330,12 +2320,9 @@ fn run_review(ledger: &Ledger, db: &Path, work: i64, actor: &Actor) -> Result<Ou
     one(recorded)
 }
 
-/// Refuses a review session on lane `work`'s commit `head` when the harness
-/// holds that it cannot pass as it is: no `diff`, uncounted files, or a smoke or tests that failed. Tests that never ran
-/// do not refuse, as `verify` runs them after the review, nor do failed ones
-/// the ready gate does not need (no code
-/// changed, or a pass carried to it).
-/// So a decision cannot be caused by running early.
+/// Refuses a review session on lane `work`'s commit `head` when the harness holds that it
+/// cannot pass as it is, so running early causes no decision. Tests that never ran do not
+/// refuse: `verify` runs them after the review.
 fn can_pass(ledger: &Ledger, wt: &Path, work: i64, head: &str) -> Result<(), CliError> {
     let facts = ledger.project(work, Some(head))?;
     let Fact::Bool(changes_code) = *facts.get("commit.changes_code") else {
@@ -2432,11 +2419,8 @@ pub(crate) fn skipped(files: &[ChangedFile], notes: Option<&ReviewNotes>) -> Vec
     files.iter().filter(named).map(|f| f.path.clone()).collect()
 }
 
-/// The lane's last reviewed commit and
-/// the diff from it to the head in the checkout `dir`; on a `recheck` of a
-/// [`base_merge`], of the lane's own files. None for a first review, after
-/// a rebase or after any other merge of the base branch, which show the
-/// whole change.
+/// The diff from the lane's last reviewed commit to the head in the checkout `dir`; on a
+/// `recheck` of a [`base_merge`], of the lane's own files. None when the whole change is shown.
 fn since(
     ledger: &Ledger,
     dir: &Path,
@@ -3325,11 +3309,8 @@ struct Ran {
 
 type Edited<'a> = dyn Fn(&BTreeSet<String>) -> Result<Option<String>, CliError> + 'a;
 
-/// Each argv in order in `dir`, until one fails, with stdin empty and the
-/// environment less the session's variables (but [`codex_login`]'s) and those that point git at
-/// another repository, plus `target` (the variable and the lane's build
-/// directory), under `nice -n 10`. Only the end of each stream is kept
-/// while it runs.
+/// Each argv in order in `dir`, until one fails, with `target` (the variable and the lane's
+/// build directory) in its environment. Only the end of each stream is kept while it runs.
 fn run_commands(
     commands: &[Vec<String>],
     dir: &Path,

@@ -1084,8 +1084,6 @@ fn pr_open_lists_what_was_fixed_and_what_was_kept() {
     assert!(body.contains(line), "{body}");
 }
 
-/// A lane hands off ready with what its rechecks left open: the body
-/// lists each finding still blocking and the verdict's no with its why.
 #[test]
 fn pr_open_lists_the_findings_still_blocking_and_a_no() {
     let lane = lane(&[], "");

@@ -135,7 +135,6 @@ impl Lane {
         self.run("lane", &["work", "handoff", "1", file.to_str().unwrap()])
     }
 
-    /// Excludes the tidy sessions and the detached explain session a ready handoff starts.
     fn sessions(&self) -> usize {
         let log = std::fs::read_to_string(self.dir.path().join("bin/claude.log"));
         let log = log.unwrap_or_default();
@@ -194,8 +193,6 @@ fn clean() -> Value {
     lean("yes", json!([]), json!([]))
 }
 
-/// Lane 1, claimed by session `lane` on branch `feat`, its plan
-/// stored before its one code commit.
 fn lane(claude: Value) -> Lane {
     lane_on(claude, "")
 }
@@ -208,9 +205,6 @@ fn lane_on(claude: Value, rules: &str) -> Lane {
     lane
 }
 
-/// Lane 1, claimed by session `lane` on branch `feat`, with no
-/// commit of its own; the base profile's tests pass, it declares no smoke
-/// and has `rules` added. The fake plays `claude` for Claude.
 fn claimed_on(claude: Value, rules: &str) -> Lane {
     let dir = tempfile::tempdir().unwrap();
     let (db, wt, bin) = (
@@ -271,7 +265,6 @@ fn steps(out: &Value) -> Vec<(String, bool, bool)> {
         .collect()
 }
 
-/// The last step `check` of `out`.
 fn step<'a>(out: &'a Value, check: &str) -> &'a Value {
     let mut steps = out["steps"].as_array().unwrap().iter();
     steps.rfind(|s| s["check"] == check).unwrap()
@@ -1035,9 +1028,7 @@ fn a_harness_smoke_shows_a_run_case() {
     assert!(why.starts_with("sent back once: other have"), "{why}");
 }
 
-/// The verdict is the review's own, so an item a user would meet
-/// goes to the owner with no send-back, which no smoke could clear; a case
-/// not shown still sends the lane back once, asking for that case alone.
+/// A would-meet item goes to the owner with no send-back: no smoke could clear it.
 #[test]
 fn a_would_meet_item_goes_straight_to_the_owner() {
     let mut said = json!({"findings": [], "decision": "yes", "why": "w", "proven": ["p"],
@@ -1670,7 +1661,6 @@ fn script(l: &Lane, runs: &Value) {
     std::fs::write(l.dir.path().join("bin/claude.json"), played(runs)).unwrap();
 }
 
-/// The fake's script of `runs`; its tidy sessions find nothing unless `runs` says otherwise.
 fn played(runs: &Value) -> String {
     let mut runs = runs.clone();
     runs.as_array_mut().unwrap().extend([
@@ -1800,8 +1790,6 @@ fn a_fix_is_rechecked_and_an_owner_finding_is_listed() {
     }
 }
 
-/// Lane 1 with the open risk `old` of v21, a rounds waiver when `waived`, then `fix` committed,
-/// cancelled, reopened and claimed on lean6, whose review says yes and raises nothing.
 fn reopened(fix: bool, waived: bool) -> (Lane, Value, Value) {
     let lane = claimed_on(lean("no", risk("old"), json!([])), "");
     lane.commit();
@@ -1873,7 +1861,6 @@ fn a_gone_pipelines_blocker_fixed_before_the_reopen_is_rechecked_on_that_commit(
     assert_eq!(out["stopped"], Value::Null, "{out}");
     assert_eq!(lane.handoff().0, 0);
 
-    // A rounds waiver from before the reopen starts no second review of the commit (#648).
     for waived in [false, true] {
         let (lane, old, runs) = reopened(true, waived);
         let reviews = || lane.prompts("# Review and merge verdict").len();
@@ -1936,13 +1923,6 @@ fn a_rechecks_stray_answer_is_none() {
     assert_eq!(review["code_lines_after_review"], 1);
 }
 
-/// The harness stores the plan and its cases with no session, and a blocking
-/// finding gets two fixes, each rechecked. A recheck that leaves it open
-/// before the last stops verify at the review; after the last, verify
-/// records the review's no on the head (the other blocker the owner waived
-/// does not make it yes), still runs the cases step (which sends back a
-/// case no smoke showed), and the lane hands off ready with the finding
-/// still open, no waiver asked.
 #[test]
 fn a_lane_is_ready_with_what_two_rechecks_left_open() {
     let runs = lean("no", risks(&["r", "w"]), json!([]));
@@ -2014,11 +1994,6 @@ fn blocker_at(title: &str, line: u64) -> Value {
         "line": line})
 }
 
-/// #435: the recheck of a fix is shown the smoke and raises the fix's own bug on a line
-/// the fix added, which blocks and makes its yes a no; one on a line the fix did not touch is
-/// kept as a question. The lane cannot defer it; the next recheck is offered it, and when that
-/// last recheck leaves it open the lane hands off ready with it open for the owner, no extra
-/// round.
 #[test]
 fn a_recheck_raises_the_fixs_own_bug_and_leaves_it_to_the_owner() {
     let runs = lean("no", risk("r"), json!([]));
@@ -2229,12 +2204,7 @@ fn the_last_recheck_sees_the_smoke_and_its_no_stands() {
     }
 }
 
-/// #365: a commit whose only change since the reviewed one is a merge of main, a conflict resolved
-/// in the lane's file, is rechecked while a finding blocks, shown only what the merge changed in the
-/// lane's files (one it gave up for main's version too), and uses no recheck; a blocker on main's
-/// line is a question. A fix in the merge commit, outside a conflict, or in a commit beside it uses
-/// one and is shown the whole change; with every one used, a merge starts no session and carries its count of lines in the lane's
-/// files.
+/// #365: a merge of main uses no recheck; a fix in the merge commit does.
 #[test]
 fn a_merge_of_main_uses_no_recheck() {
     let runs = lean("no", risk("r"), json!([]));
@@ -2317,10 +2287,7 @@ fn a_merge_of_main_uses_no_recheck() {
     assert_eq!(lane.review()["code_lines_after_review"], 2);
 }
 
-/// The base branch's REVIEW.md (#270) reaches the review: its notes are in the prompt, the files
-/// its `skip` names leave the prompt's files and diff but still count as code, and nits past
-/// `max_nits` are dropped, the first kept. The lane's own edit of it changes nothing; under a new
-/// one on the base the review is not replayed (the one round carries it instead).
+/// The base branch's REVIEW.md (#270) decides, never the lane's own edit of it.
 #[test]
 fn review_md_on_the_base_shows_notes_skips_paths_and_caps_nits() {
     let nit = |t: &str| {
@@ -2386,8 +2353,6 @@ fn review_md_on_the_base_shows_notes_skips_paths_and_caps_nits() {
     assert_eq!(lane.review()["carried_by"], "after_review");
 }
 
-/// The reviewer runs the pipeline's model and effort, with no user CLAUDE.md (`--safe-mode`), and
-/// the review's row records both.
 #[test]
 fn a_review_runs_its_pipelines_model_and_effort_and_records_them() {
     let (model, effort) = ("claude-opus-5-6", json!("high"));
@@ -2639,7 +2604,6 @@ fn a_lane_stops_when_every_account_is_used_up() {
         (calls(&lane, "one").len(), calls(&lane, "two").len()),
         (1, 1)
     );
-    // The fake's session id is one id, so its usage is the tidy session's, stored once.
     let one = "payload_json->>'account' = 'one' AND payload_json->>'session_id' = 's1'
         AND payload_json->>'output' = 4";
     assert_eq!(lane.events(one), 1);
@@ -2845,10 +2809,7 @@ fn base_profile(l: &Lane, profile: &str) {
     git(&l.wt, &["merge", "-q", "main"], &[]);
 }
 
-/// A review starts no session and writes nothing on a commit with no
-/// harness diff, or whose harness tests or smoke failed, and names what
-/// failed. Failed tests do not hold a commit ready takes without them: one
-/// that changes no code.
+/// Failed tests hold a commit ready only when it changes code.
 #[test]
 fn a_commit_that_cannot_pass_gets_no_review_session() {
     for (check, code, holds) in [
@@ -2895,10 +2856,6 @@ fn a_commit_that_cannot_pass_gets_no_review_session() {
     }
 }
 
-/// Verify runs the base profile's tests once the review leaves nothing
-/// blocking, and ready needs them on the head: a failure stops verify and
-/// denies ready. A later commit that changes no code carries the pass; one
-/// that changes code runs them again.
 #[test]
 fn verify_runs_the_tests_on_the_ready_head() {
     let lane = claimed_on(lean("yes", json!([]), json!([])), "");
@@ -3009,10 +2966,6 @@ fn verify_names_an_unreliable_test() {
     assert_eq!(got, (&json!("tests"), &json!(true), &json!(["adds"])));
 }
 
-/// Lane 241 (#407): a review says no on two risks and the owner
-/// waives both. Verify on the same commit records the verdict yes, naming
-/// both, and so does a later commit, carried with no session; the lane
-/// hands off ready both times with no rounds waiver.
 #[test]
 fn a_no_whose_blockers_are_all_waived_counts_as_yes() {
     let lane = claimed_on(lean("no", risks(&["a", "b"]), json!([])), "");
@@ -3039,8 +2992,6 @@ fn a_no_whose_blockers_are_all_waived_counts_as_yes() {
     assert_eq!(lane.sessions(), 1);
 }
 
-/// A no that raised no blocking finding stays no; a recheck that
-/// rules the one blocker fixed but says no is recorded yes.
 #[test]
 fn a_no_is_yes_only_when_it_had_blockers_and_all_are_settled() {
     for found in [json!([]), risk("r")] {
@@ -3102,9 +3053,7 @@ fn waive(l: &Lane, f: &Value, kind: &str) {
     assert_eq!(l.run("owner", &args).0, 0);
 }
 
-/// A lane carries the last passing smoke to a commit that changes no code, or only test files,
-/// since it; a code delta needs a new smoke or the lane's skip with a note, refused for the
-/// lane's first smoke and at 20 code lines since the last passing one.
+/// A smoke skip is refused for the lane's first smoke and at 20 code lines since the last passing one.
 #[test]
 fn a_lane_carries_or_skips_a_smoke() {
     let lane = claimed_on(lean("yes", json!([]), json!([])), "");
@@ -3163,8 +3112,6 @@ fn a_lane_carries_or_skips_a_smoke() {
     refused(&["--note", "n"], "20 code lines");
 }
 
-/// A review of a commit that carries an earlier smoke, or skips from one, is shown that
-/// smoke, the commit it ran on and the skip's note.
 #[test]
 fn a_review_sees_a_carried_or_skipped_smoke() {
     for skip in [false, true] {
@@ -3329,9 +3276,6 @@ fn a_no_without_a_finding_stays_no() {
     assert_eq!(newest(&lane, "merge_verdict")["after_review"], true);
 }
 
-/// `verify --smoke` records the lane's claim after the tidy step and goes on to the result in the
-/// same call; a script that claims nothing, or that is missing, stops verify at the smoke. With
-/// no script, no claim and no `[smoke]`, the review is refused as before.
 #[test]
 fn one_verify_takes_the_lanes_smoke_script_to_the_result() {
     let lane = claimed_on(lean("yes", json!([]), json!([])), "");

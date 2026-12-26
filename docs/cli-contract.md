@@ -1241,7 +1241,8 @@ status, or for an id the ledger does not have, under that lane's run lock, skipp
 which writes nothing to the ledger and prints `{removed: [path], skipped: [{path, why}]}`.
 
 Each command runs in the checkout with stdin empty and the environment less the session's
-variables, the ones that point git at another repository and the config variables above, in
+variables (but the four Codex logs in with, `CODEX_HOME`, `CODEX_API_KEY`, `CODEX_ACCESS_TOKEN` and
+`CODEX_CA_CERTIFICATE`, #648), the ones that point git at another repository and the config variables above, in
 its own process group: at the deadline SIGTERM, then the group killed 2 s later, and when the
 command exits its group is killed too, so a process it left in its own group neither holds its
 output nor outlives it (one it moved to another group or session is not reached). Only the last

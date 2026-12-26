@@ -36,7 +36,6 @@ pub const CHECKS: &[(&str, &[&str])] = &[
     ("review_round", &[]),
 ];
 
-/// The smoke skip under limit [`SMOKE_SKIP_LINES`], in place of a new smoke.
 pub const SMALL_CHANGE: &str = "small_change";
 /// The code lines since the lane's last passing smoke that a [`SMALL_CHANGE`] skip stays under.
 pub const SMOKE_SKIP_LINES: &str = "smoke_skip_lines";
