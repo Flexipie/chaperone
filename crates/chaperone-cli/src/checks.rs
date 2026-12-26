@@ -2384,18 +2384,15 @@ fn can_pass(ledger: &Ledger, wt: &Path, work: i64, head: &str) -> Result<(), Cli
                 .into(),
         ),
         false => {
-            let skip = pipeline.limits.get(SMOKE_SKIP_LINES).map(|n| {
-                format!(
-                    ", or, under {n} changed code lines since the last passing smoke, `chaperone \
-                     check record --work {work} --check smoke --head {head} --outcome skipped \
-                     --reason small_change --note \"<why that smoke still shows the change>\"`"
-                )
-            });
-            let claim = "a smoke claim (`chaperone verify --smoke <script>`";
-            (
-                "smoke.claimed",
-                format!("{claim}{})", skip.unwrap_or_default()),
-            )
+            let item = ledger.work_get(work, &ledger.now()?)??;
+            let n = review::limit(lane_pipeline(&item)?, SMOKE_SKIP_LINES).map_err(refuse)?;
+            let lacks = format!(
+                "a smoke claim (`chaperone verify --smoke <script>`, or, under {n} changed code \
+                 lines since the last passing smoke, `chaperone check record --work {work} --check \
+                 smoke --head {head} --outcome skipped --reason small_change --note \"<why that \
+                 smoke still shows the change>\"`)"
+            );
+            ("smoke.claimed", lacks)
         }
     };
     match facts.get(fact) {

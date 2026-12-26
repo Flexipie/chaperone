@@ -4663,7 +4663,7 @@ fn a_lane_is_woken_once_when_its_ci_cannot_end_green() {
             &[("test", "")],
             json!({"mergeable": "CONFLICTING"}),
             0,
-            &["conflicts with its base"],
+            &["conflicts with its base", "never a rebase", "verify again"],
         ),
         (
             &[("test", "")],
