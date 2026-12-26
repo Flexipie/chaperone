@@ -371,6 +371,11 @@ fn tests(
         _ => Point::new(Unchecked, "the harness ran no tests on this commit"),
     };
     let mut out = vec![ran];
+    let unreliable = ledger.unreliable_tests(work)?.into_iter();
+    out.extend(unreliable.map(|test| {
+        let what = "unreliable, failed and then passed when run once more by itself";
+        Point::new(Note, format!("{what}: {test}"))
+    }));
     match checks.on("diff", head) {
         None => out.push(Point::new(
             Unchecked,

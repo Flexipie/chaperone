@@ -36,7 +36,11 @@ gates; `chaperone work handoffs $2` (the newest is last) and `$G/plan.md` hold t
 
 `chaperone work get $2`. Never claimed (`pipeline_id` null):
 `chaperone work claim $2 --worktree "$(git rev-parse --show-toplevel)" --branch "$(git branch --show-current)" --lease-secs 86400`,
-plus `--pipeline <id>` when the arguments name one. Claimed by your `agent` and `session` for
+plus `--pipeline <id>` when the arguments name one. When the stop hook sent this session on from the lane's
+last item, go on. Else a person started it, with all their tools, as a spawner claims first, and the claim
+switched those off for the next session only. Unless it printed a `settings_warning`, end the turn here: ask
+them to close this session, start `claude` again in this worktree and the same shell, and repeat the same
+`/chaperone:lane` line. Claimed by your `agent` and `session` for
 this worktree and branch: if `lease_state` is not `active`, `chaperone work heartbeat $2`.
 Anything else: Needs you.
 
@@ -47,11 +51,12 @@ tracker's tool otherwise), `chaperone spec get --key $0` (`found` false: it has 
 `chaperone lane $2`. A section with an approach is the plan the repo's orchestrator made before this lane
 started, and an answered question there is a decision, the owner's or the orchestrator's: both go in
 `brief.decisions`, and neither is asked again. Then hand
-off progress with the goal: the review and the PR body read `brief.goal` from the newest
-handoff.
+off progress with the goal: the review reads `brief.goal` from the newest handoff, and so does the PR body
+until the lane stores its words (step 6).
 
 Every handoff is `chaperone work handoff $2 "$G/handoff.json"`. Each one replaces the last:
-always write `summary`, `status`, `next_action` and the whole `brief`. Here: `status`
+always write `summary`, `status`, `next_action` and the whole `brief` (a ready handoff may leave
+`summary` and `brief` to the stored words, step 8). Here: `status`
 `active`, `next_action` `step 3: plan` (`step 4: implement` for a docs-only lane, which skips
 step 3), `brief` `{goal, decisions}`. Hand off again only at a stop that needs someone (Needs
 you), at ready (8) and done (9), and as step 9 says.
@@ -107,6 +112,12 @@ delete, skip or weaken a test to get green on a real failure. Verify's `diff` st
 removed test, a removed or changed assertion, a new skip or a changed snapshot until a lane
 commit has the trailer `Test-change: <path> <why>` for its file; the PR body shows the reason.
 
+The session has only the tool servers and skills that the base profile's `[claude]` or the owner's `plans.toml`
+names, Chaperone's and the repo's. One the task needs and the session lacks goes in the next handoff's
+`blockers`, with the line that adds it (`mcp_servers = ["<name>"]`, or `plugins`, `skills`, `bundled_skills`)
+and both places it can go: `[claude]` in the repo's `.chaperone/profile.toml`, or `[lane_tools."<owner/name>"]`
+in `plans.toml` beside this machine's ledger, which needs no change to the repo.
+
 The smallest complete change. A bug whose cause is not plain: invoke `chaperone:diagnose` with
 the symptom, the failing command and `--fix`. Commit with short plain messages; leave the tree
 clean. Write no comment the repo's rules do not keep, and cut those you touch. Verify's `diff`
@@ -161,6 +172,10 @@ for 30 minutes with nothing recorded: do what it says.
 ## 6. Verify
 
 Not while an open question is unanswered (Needs you).
+
+First say what only you can, while you still have it: `chaperone work words $2 "$G/words.json"`, with
+`{"summary": .., "brief": {..}}` as step 8 has them (goal and `merge_case` required). `pr open` and the ready
+handoff use it. Store it again, whole, when a fix makes it untrue; the newest stands.
 
 `chaperone verify --work $2` (plus `--smoke smoke-$2.sh` for the lane's own smoke, step 5) with
 `run_in_background: true`, then end the turn (it can take 45 minutes). Never commit while it
@@ -255,6 +270,7 @@ On the commit verify last ran on (`git rev-parse HEAD` is its `head`):
   "check_by_hand": ["<what only a person can check>"]}}
 ```
 
+Leave out `summary` and `brief` when the stored words (step 6) still hold: the handoff takes them.
 Each `brief` list holds at most 20 entries, each text in it at most 500 characters (`path` 300).
 
 The harness adds each case verify could not see shown, and each `owner:` finding the recheck

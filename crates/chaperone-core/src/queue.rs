@@ -274,6 +274,8 @@ pub struct Elsewhere {
     pub lanes: Vec<LaneThere>,
     pub queued: Vec<QueuedThere>,
     pub unread: Vec<String>,
+    /// What GitHub said of an issue, by its key in lowercase: None once completed, else why it holds.
+    pub issues: BTreeMap<String, Option<String>>,
 }
 
 #[derive(Clone, Debug)]
@@ -467,6 +469,33 @@ impl Ledger {
             }
         }
         Ok(removed)
+    }
+
+    /// Drops waits of an item, which keeps its place, plan and marks.
+    pub fn queue_unafter(
+        &self,
+        actor: &Actor,
+        key: &str,
+        after: &[String],
+        dry_run: bool,
+    ) -> Checked<Recorded> {
+        let fields = json!({ "key": key.trim(), "after": after });
+        self.queue_write(actor, EventKind::QueueUnafter, None, fields, dry_run)
+    }
+
+    /// Those of `keys` that no lane, queue or machine read has.
+    pub fn queue_unseen(
+        &self,
+        keys: Vec<String>,
+        elsewhere: &Elsewhere,
+    ) -> Result<Vec<String>, LedgerError> {
+        let mut unseen = Vec::new();
+        for key in keys {
+            if matches!(seen(self.conn(), &key, elsewhere)?, Seen::Nowhere(_)) {
+                unseen.push(key);
+            }
+        }
+        Ok(unseen)
     }
 
     /// Queued again, it has no mark: the mark is keyed by `added_at`.
@@ -943,12 +972,9 @@ impl Ledger {
                 why = why.or(Some(unreleased));
             }
             for key in &item.after {
-                let for_files = item
-                    .after_for_files
-                    .iter()
-                    .any(|k| k.eq_ignore_ascii_case(key));
+                let for_files = !item.firm_waits().any(|k| k == key);
                 if why.is_none()
-                    && let Some(what) = uncleared(&tx, key, elsewhere, for_files)?
+                    && let Some(what) = uncleared(&tx, &item.key, key, elsewhere, for_files)?
                 {
                     why = Some(format!("after {key}: {what}"));
                     let is_it = |r: &Running| {
@@ -1057,6 +1083,15 @@ impl QueueItem {
     pub fn thing(&self) -> String {
         format!("queued:{}:{}", self.key, self.added_at)
     }
+
+    /// The waits that hold it also while nothing is known of the key.
+    pub fn firm_waits(&self) -> impl Iterator<Item = &String> {
+        let for_files = |key: &String| {
+            let mut of = self.after_for_files.iter();
+            of.any(|k| k.eq_ignore_ascii_case(key))
+        };
+        self.after.iter().filter(move |key| !for_files(key))
+    }
 }
 
 fn of_key<'a>(questions: &'a [Question], key: &'a str) -> impl Iterator<Item = &'a Question> {
@@ -1163,12 +1198,43 @@ pub(crate) fn way_back(conn: &Connection, item: &WorkItem) -> Result<String, Led
     Ok(finished(conn, &key)?.unwrap_or_else(queue))
 }
 
+enum Seen {
+    Cleared,
+    Holds(String),
+    Nowhere(String),
+}
+
+pub fn unafter(item: &str, after: &str, on: Option<&str>) -> String {
+    let on = on.map_or(String::new(), |m| format!(" --machine {m}"));
+    format!("to drop the wait: `chaperone queue{on} remove {item} --after {after}`")
+}
+
 fn uncleared(
     conn: &Connection,
+    item: &str,
     key: &str,
     elsewhere: &Elsewhere,
     for_files: bool,
 ) -> Result<Option<String>, LedgerError> {
+    let mut why = match seen(conn, key, elsewhere)? {
+        Seen::Cleared => return Ok(None),
+        Seen::Holds(what) => return Ok(Some(what)),
+        Seen::Nowhere(_) if for_files => return Ok(None),
+        Seen::Nowhere(why) => why,
+    };
+    for unread in &elsewhere.unread {
+        why += &format!("; {unread}");
+    }
+    match elsewhere.issues.get(&key.to_lowercase()) {
+        Some(None) => return Ok(None),
+        Some(Some(what)) => why += &format!("; {what}"),
+        None if key.contains('#') => why += "; the next `queue run` asks GitHub",
+        None => {}
+    }
+    Ok(Some(format!("{why} ({})", unafter(item, key, None))))
+}
+
+fn seen(conn: &Connection, key: &str, elsewhere: &Elsewhere) -> Result<Seen, LedgerError> {
     let mut stmt = conn.prepare_cached(&format!(
         "SELECT id, status, status = 'done' OR {MERGED} FROM lanes
          WHERE {KEY_LANES} ORDER BY id"
@@ -1178,33 +1244,27 @@ fn uncleared(
         .collect::<rusqlite::Result<_>>()?;
     let mut live = lanes.iter().filter(|(_, status, _)| status != "cancelled");
     if let Some((id, status, _)) = live.clone().find(|(_, _, cleared)| !cleared) {
-        return Ok(Some(format!("work item {id} is {status}")));
+        return Ok(Seen::Holds(format!("work item {id} is {status}")));
     }
     let mut there = elsewhere.lanes_of(key);
     if let Some(l) = there.clone().find(|l| l.status != "done" && !l.merged) {
         let (id, machine, status) = (l.work_id, &l.machine, &l.status);
-        return Ok(Some(format!("work item {id} on {machine} is {status}")));
+        let why = format!("work item {id} on {machine} is {status}");
+        return Ok(Seen::Holds(why));
     }
     if live.next().is_some() || there.next().is_some() {
-        return Ok(None);
+        return Ok(Seen::Cleared);
     }
     if queued(conn, key)? {
-        return Ok(Some("still in the queue".into()));
+        return Ok(Seen::Holds("still in the queue".into()));
     }
     if let Some((_, what)) = elsewhere.holds(key, None).next() {
-        return Ok(Some(format!("still {what}")));
+        return Ok(Seen::Holds(format!("still {what}")));
     }
-    if for_files {
-        return Ok(None);
-    }
-    let mut why = match lanes.last() {
+    Ok(Seen::Nowhere(match lanes.last() {
         Some((id, ..)) => format!("work item {id} was cancelled"),
         None => "not in the queue and never started".into(),
-    };
-    for unread in &elsewhere.unread {
-        why += &format!("; {unread}");
-    }
-    Ok(Some(why))
+    }))
 }
 
 pub(crate) fn circular(conn: &Connection, key: &str, after: &str) -> Result<bool, LedgerError> {
@@ -1279,6 +1339,18 @@ pub(crate) fn guard(conn: &Connection, event: &Event) -> Checked<()> {
                 return Ok(Err(not_queued(key)));
             }
         }
+        if event.kind == EventKind::QueueUnafter {
+            let after = p.rest.get("after").unwrap_or(&Value::Null).to_string();
+            let sql = "SELECT value FROM json_each(?2) WHERE value COLLATE NOCASE NOT IN
+                (SELECT a.value FROM queue_items, json_each(after_json) a WHERE queue_items.key = ?1)";
+            let unknown = conn.query_row(sql, params![key, after], |r| r.get::<_, String>(0));
+            if let Some(other) = unknown.optional()? {
+                return Ok(Err(Refusal::NotFoundRef {
+                    entity: "--after of the queue item",
+                    reference: other,
+                }));
+            }
+        }
         return Ok(Ok(()));
     }
     let after = p.rest.get("after").filter(|a| a.is_array());
@@ -1337,6 +1409,14 @@ pub(crate) fn fold(conn: &Connection, e: &Event) -> Result<(), LedgerError> {
         }
         EventKind::QueueRemoved => {
             conn.execute("DELETE FROM queue_items WHERE key = ?1", [key])?;
+        }
+        EventKind::QueueUnafter => {
+            conn.execute(
+                "UPDATE queue_items SET after_json = (SELECT json_group_array(value)
+                   FROM json_each(after_json) WHERE value COLLATE NOCASE NOT IN
+                     (SELECT value FROM json_each(?2))) WHERE key = ?1",
+                params![key, p.rest["after"].to_string()],
+            )?;
         }
         EventKind::QueueSwitched => match (&p.repo, p.rest["on"] == true) {
             (Some(repo), true) => {

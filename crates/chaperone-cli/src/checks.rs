@@ -599,8 +599,20 @@ pub fn verify(
     let rounds = pr_rounds(ledger, &item, work)?;
     one(
         json!({"work_id": work, "steps": steps, "stopped": stopped, "elapsed_ms": elapsed_ms,
-               "pr_rounds": rounds, "unclosed_questions": ledger.answered_in_chat(work)?}),
+               "pr_rounds": rounds, "unclosed_questions": ledger.answered_in_chat(work)?,
+               "words": ask_words(ledger, work)?}),
     )
+}
+
+pub(crate) fn ask_words(ledger: &Ledger, work: i64) -> Result<Option<String>, CliError> {
+    Ok(ledger.lane_words(work)?.is_none().then(|| {
+        format!(
+            "The lane has not said what its PR needs. Store it now, `verify` does not wait for \
+             it: `chaperone work words {work} <file>`, JSON with `summary` (what changed and what \
+             proves it) and `brief` {{`goal`, `merge_case`, `decisions`, `look_at`, \
+             `check_by_hand`}}. `pr open` and the ready handoff use it."
+        )
+    }))
 }
 
 fn no_room_stops(ledger: &Ledger, actor: &Actor, work: i64, why: &str) -> Result<(), CliError> {
@@ -969,14 +981,7 @@ fn step_row(check: &str, head: &str, rec: &Value, passed: bool) -> Value {
     row
 }
 
-/// `pr open`: under the lane's run lock, on a clean worktree at the tip of
-/// the lane's branch, `check run` diff on that commit, refused with an
-/// uncounted file. Then the push of that commit and `gh pr create`, or `gh pr edit` on the PR the
-/// lane holds or gh lists for the branch, with [`pr_body`]; a PR new to the
-/// ledger is `pr.opened` on the commit. The base profile's [`chaperone_graph::PrRules`]
-/// hold: a title that fits, the head lines first in the body, and the
-/// assignee set when the PR is first recorded. Reviewers wait for the
-/// ready handoff ([`request_reviewers`]).
+/// A PR new to the ledger is `pr.opened` on the commit.
 pub fn pr_open(
     ledger: &Ledger,
     db: &Path,
@@ -1096,25 +1101,38 @@ pub fn pr_open(
         &["push", "origin", &push],
         Instant::now() + FORGE_TIMEOUT,
     )?;
-    let mut args = match held.as_deref().and_then(|pr| pr.rsplit_once('#')) {
-        Some((repo, n)) => vec!["pr", "edit", n, "--repo", repo],
-        None => vec!["pr", "create", "--base", base, "--head", &branch],
-    };
     let title = title.or(held.is_none().then(|| item.title.clone()));
-    if let Some(title) = &title {
-        args.extend(["--title", title]);
-    }
-    if let (None, Some(assignee)) = (&item.pr_ref, &rules.assignee) {
-        let assign = if listed.is_some() {
-            "--add-assignee"
-        } else {
-            "--assignee"
+    let assignee = rules.assignee.as_ref().filter(|_| item.pr_ref.is_none());
+    let on = held.as_deref().and_then(|pr| pr.rsplit_once('#'));
+    let out = if let (Some((repo, n)), None) = (on, assignee) {
+        // By REST: `gh pr edit` spends several GraphQL requests.
+        let mut fields = json!({ "body": body });
+        if let Some(title) = title {
+            fields["title"] = json!(title);
+        }
+        let path = format!("repos/{repo}/pulls/{n}");
+        let args = ["api", &path, "-X", "PATCH", "--silent", "--input", "-"];
+        gh(&args, Some(fields.to_string().as_bytes()))?
+    } else {
+        let mut args = match on {
+            Some((repo, n)) => vec!["pr", "edit", n, "--repo", repo],
+            None => vec!["pr", "create", "--base", base, "--head", &branch],
         };
-        args.extend([assign, assignee]);
-    }
-    args.extend(["--body-file", "-"]);
-    args.extend((draft && held.is_none()).then_some("--draft"));
-    let out = gh(&args, Some(body.as_bytes()))?;
+        if let Some(title) = &title {
+            args.extend(["--title", title]);
+        }
+        if let Some(assignee) = assignee {
+            let assign = if listed.is_some() {
+                "--add-assignee"
+            } else {
+                "--assignee"
+            };
+            args.extend([assign, assignee]);
+        }
+        args.extend(["--body-file", "-"]);
+        args.extend((draft && held.is_none()).then_some("--draft"));
+        gh(&args, Some(body.as_bytes()))?
+    };
     let pr = match held {
         Some(pr) => pr,
         None => pr_of(&out)
@@ -1215,9 +1233,8 @@ pub fn approve(ledger: &Ledger, work: i64, head: Option<&str>) -> Result<Outcome
     one(ledger.merge_approve(work, head)??)
 }
 
-/// A PR's body from ledger facts: of the lane's own words only its title,
-/// or the goal its newest handoff states. A GitHub lane's issue is closed
-/// as `#N` only when `pr` (the PR, once it exists) is in the issue's repo.
+/// A GitHub lane's issue is closed as `#N` only when `pr` (the PR, once it
+/// exists) is in the issue's repo.
 fn pr_body(
     ledger: &Ledger,
     db: &Path,
@@ -1229,7 +1246,29 @@ fn pr_body(
     let handoff = ledger.work_handoffs(item.id)?.pop().map(|h| h.handoff);
     let (brief, questions) = handoff.map_or((None, vec![]), |h| (h.brief, h.open_questions));
     let goal = brief.map(|b| b.goal).filter(|g| !g.is_empty());
-    let mut body = goal.unwrap_or(item.title.clone()) + "\n\n";
+    let mut hand = String::new();
+    let mut body = match ledger.lane_words(item.id)? {
+        None => goal.unwrap_or(item.title.clone()) + "\n\n",
+        Some(words) => {
+            let brief = words.brief;
+            let mut said = format!("{}\n\n{}\n\n", brief.goal, words.summary);
+            if !brief.decisions.is_empty() {
+                let lines: Vec<String> =
+                    brief.decisions.iter().map(|d| format!("- {d}\n")).collect();
+                said += &format!("Decisions:\n{}\n", lines.concat());
+            }
+            for i in &brief.check_by_hand {
+                hand += &format!("- {i}\n");
+            }
+            if let Some(at) = words.commit.filter(|at| at != head) {
+                said += &format!(
+                    "The lane wrote this at {}, before the head.\n\n",
+                    merge::short(&at)
+                );
+            }
+            said
+        }
+    };
     if !questions.is_empty() {
         let lines: Vec<String> = questions.iter().map(|q| format!("- {q}\n")).collect();
         body += &format!("Open questions at merge:\n{}\n", lines.concat());
@@ -1256,7 +1295,6 @@ fn pr_body(
         (Fact::Str(outcome), _) => outcome.clone(),
         _ => "none".into(),
     };
-    let mut hand = String::new();
     if let Some(c) = cases::on_head(ledger, item.id, head)? {
         let items = c.rest.get("to_owner").and_then(Value::as_array);
         for i in items.into_iter().flatten() {
@@ -1335,6 +1373,13 @@ fn pr_body(
     let tests = match tests.is_empty() {
         true => String::new(),
         false => format!("- Test changes: {}\n", tests.join("; ")),
+    };
+    let unreliable = match ledger.unreliable_tests(item.id)? {
+        none if none.is_empty() => String::new(),
+        tests => format!(
+            "- Unreliable tests (failed, then passed when run once more by themselves): {}\n",
+            tests.join("; ")
+        ),
     };
     let tidied = tidy_lines(ledger, item, head)?;
     let cap = review::cut_cap(lane_pipeline(item)?);
@@ -1482,7 +1527,7 @@ fn pr_body(
     body += &format!(
         "- Risk: {tier} ({why})\n- How to revert: `git revert <the commit this PR merges as>`{undo}\n\
          - Size: {} code lines added{removed} and {} test lines in {} files{assets}{over}\n\
-         {tests}{tidied}{costs}{extras}- Tests: left to CI\n- Plan check: {plan}\n- Smoke: {}\n{skips}{reviewed}- Tokens: {tokens}\n{hand}{open}\n\
+         {tests}{tidied}{costs}{extras}- Tests: left to CI\n{unreliable}- Plan check: {plan}\n- Smoke: {}\n{skips}{reviewed}- Tokens: {tokens}\n{hand}{open}\n\
          Made by `chaperone pr open` from the ledger.\n",
         diff["code_lines"],
         diff["test_lines"],
@@ -2170,17 +2215,28 @@ fn on_origin(wt: &Path, branch: &str) -> Result<Option<String>, CliError> {
     Ok(found.map_err(refuse)?.map(|_| full))
 }
 
+/// gh fills `{owner}/{repo}` from the worktree. Encoded, as gh also replaces the `:repo` of a plain `head=o:repo-x`.
+fn open_prs_on(slug: Option<&str>, branch: &str) -> String {
+    let slug = slug.unwrap_or("{owner}/{repo}");
+    let owner = slug.split('/').next().unwrap_or_default();
+    let encoded = |b: u8| match b {
+        b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'/' => {
+            char::from(b).to_string()
+        }
+        _ => format!("%{b:02X}"),
+    };
+    let branch: String = branch.bytes().map(encoded).collect();
+    format!("repos/{slug}/pulls?state=open&head={owner}%3A{branch}")
+}
+
 /// The base branch of the open PR on `branch`, None when it has none.
 fn open_pr_base(wt: &Path, item: &WorkItem, branch: &str) -> Result<Option<String>, CliError> {
-    let jq = ".[0].baseRefName // \"\"";
-    let failed = |why: &str| CliError::Internal(format!("gh pr list: {why}"));
+    // Costs no GraphQL points.
+    let path = open_prs_on(item.repo_slug.as_deref(), branch);
+    let failed = |why: &str| CliError::Internal(format!("gh api {path}: {why}"));
     let mut cmd = Command::new("gh");
-    cmd.args(["pr", "list", "--head", branch, "--state", "open"]);
-    cmd.args(["--json", "baseRefName", "--jq", jq])
-        .current_dir(wt);
-    if let Some(slug) = &item.repo_slug {
-        cmd.args(["--repo", slug]);
-    }
+    cmd.args(["api", &path, "--jq", ".[0].base.ref // \"\""]);
+    cmd.current_dir(wt);
     let deadline = Instant::now() + FORGE_TIMEOUT;
     let base = match child::run_input(&mut cmd, None, deadline, 4096) {
         Ok(done) if done.status.success() => String::from_utf8_lossy(&done.out).trim().to_string(),
@@ -4155,5 +4211,13 @@ mod tests {
             matches!(refused, Err(CliError::Refused(Refusal::InvalidInput(_)))),
             "{refused:?}"
         );
+    }
+
+    #[test]
+    fn a_branch_name_reaches_github_as_it_is() {
+        let on = |branch| open_prs_on(Some("o/r"), branch);
+        assert_eq!(on("repo-x"), "repos/o/r/pulls?state=open&head=o%3Arepo-x");
+        let odd = "repos/o/r/pulls?state=open&head=o%3Aa/b%23c%26d%2B%7Brepo%7D";
+        assert_eq!(on("a/b#c&d+{repo}"), odd);
     }
 }

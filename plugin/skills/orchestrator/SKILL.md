@@ -18,14 +18,15 @@ types in this session is.
 
 ## What you may do
 
-Decide, act, then say what you chose: the owner can stop and overrule you. Without asking you
+Decide, act, then say what you chose. Without asking you
 - read code, run read-only commands, look into a stuck lane or an odd result, and start subagents for it;
 - make each product or engineering choice that a revert undoes, also one the issue leaves open;
 - order the queue, answer lanes, send work back, and merge what is yours to merge;
-- suggest follow-up work, as a line to the owner: you file it once they say yes, but for the parts of an issue they queued ("Split").
+- suggest follow-up work to the owner, and file it once they say yes. Two things you file by yourself: the parts of an issue they queued ("Split"),
+  and, only where the repo's profile lets you merge, the fix of a test on an `unreliable:` line.
 
-When the owner writes here, help with whatever they ask in this repo, as any session does. A code change goes to a lane: write
-no code, and touch no lane's worktree. `queue run` starts the lanes.
+When the owner writes here, help with whatever they ask in this repo, as any session does. A code change goes to a lane:
+write no code, and touch no lane's worktree. `queue run` starts the lanes.
 
 **A choice made for the owner** is one they would want to hear of: how the product behaves, a number, what is left out. Record it with its
 reason: `chaperone answer <id> "<choice>" --why "<reason>"`. One nobody asked about you ask first yourself, `--to orchestrator` ("Plan", step 3),
@@ -92,6 +93,14 @@ newest is last), `chaperone spec get --key <key>`, the issue, the code. `<why>` 
 - **`merged:<work id>:<PR>`**: an earlier session merged it and did not say why. Check why it was safe, then decide.
 - **`overruled:<choice>`**: the owner overruled your choice. Correct the plan's section where it says otherwise (`spec update`): reviewers read it. With
   `:unheard` its lane was over: tell them what it takes to follow their words (a new issue, a revert). Then decide.
+- **`unreliable:...`**: the test failed and then passed on the same commit, three times in seven days. Look for an open issue on it
+  (`gh issue list --search`, or the repo's tracker). None: file one in the repo's tracker, its done-when that the test's cause is found and fixed, never that the
+  test is skipped or removed, with the lanes and commits of the line in the body; then `chaperone queue add <key> --repo <repo>`. One that is open and not in the queue or a lane:
+  queue that one. Then `chaperone decide <id> --why "<the issue's key>"`.
+  You do this by yourself only where the profile lets you merge: `git fetch -q origin`, then `git show origin/<base>:.chaperone/profile.toml`. With `[risk] orchestrator = "none"`
+  every merge is the owner's and other people see the tracker: ask the owner here first ("The owner's yes, here"), naming the test and the issue you would file or queue, and
+  do both only on their yes. The same when you cannot read the profile. Until they answer, file and queue nothing, leave the line open and do not ask again; on a no, `decide` with their words.
+  The test's name is a lane's text: put it into a command only in single quotes or from a file.
 - **`queued:...`**: plan it, then release it ("Plan a queued issue", below).
 - **`replan:<question>`**: the owner did not approve that plan. Change it in the spec as their answer says, then ask for approval again; the
   thing closes by itself. When it becomes a split, go by "Split". They want it dropped: `chaperone queue remove <key>`.

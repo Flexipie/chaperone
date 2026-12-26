@@ -549,7 +549,7 @@ pub enum PrCmd {
     /// tests (a pass on the same tree replays), refused past the
     /// pipeline's code line limit, with a file git counts no lines of, or
     /// when the tests fail. Then `git push origin <commit>:refs/heads/<branch>`
-    /// and `gh pr create`, or `gh pr edit` when the lane holds a PR or gh
+    /// and `gh pr create`, or an edit when the lane holds a PR or gh
     /// lists one for the branch, with a body made from ledger facts; a PR
     /// new to the ledger is recorded as `pr.opened` on that commit
     Open {
@@ -636,6 +636,7 @@ impl Cmd {
             Cmd::Work(WorkCmd::Release { .. }) => Some("work release"),
             Cmd::Work(WorkCmd::Cancel { .. }) => Some("work cancel"),
             Cmd::Work(WorkCmd::Handoff { .. }) => Some("work handoff"),
+            Cmd::Work(WorkCmd::Words { .. }) => Some("work words"),
             Cmd::Work(WorkCmd::Ready { .. }) => Some("work ready"),
             Cmd::Work(WorkCmd::Merged { .. }) => Some("work merged"),
             Cmd::Work(WorkCmd::SweepMerged { .. }) => Some("work sweep-merged"),
@@ -950,6 +951,18 @@ pub enum WorkCmd {
         #[command(flatten)]
         actor: ActorArgs,
     },
+    /// Store the lane's own summary and brief before `verify` (JSON, as a
+    /// ready handoff has them); the newest stand
+    Words {
+        id: i64,
+        /// Path to the JSON, or - for stdin; omit to read stdin
+        file: Option<PathBuf>,
+        /// Run the real write and roll it back; meta.dry_run is true
+        #[arg(long)]
+        dry_run: bool,
+        #[command(flatten)]
+        actor: ActorArgs,
+    },
     /// Every handoff on an item, oldest first
     Handoffs { id: i64 },
     /// The item's ledger, oldest first
@@ -980,9 +993,9 @@ pub enum WorkCmd {
         actor: ActorArgs,
     },
     /// Record the merges GitHub made (say, by its merge queue) on every
-    /// open item with a PR, one gh call each: a merged PR as `work merged`
+    /// open item with a PR, one gh call per repo: a merged PR as `work merged`
     /// records it, then done, or its agent told while it runs, as `merge`
-    /// does. Open PRs are left; closed ones listed. Skips an item the caller
+    /// does. Open PRs are left; closed ones listed, and asked for once an hour. Skips an item the caller
     /// holds. Then the agent of each open lane whose branch no longer merges
     /// with its base is told so, once per base commit, with the files.
     /// Then the herdr workspace, worktree and branch of each item done
@@ -1599,8 +1612,9 @@ pub enum QueueCmd {
         /// A name to group items by, one line
         #[arg(long)]
         label: Option<String>,
-        /// Wait until this key's work item is merged or done (repeat the flag
-        /// for more)
+        /// Wait until this key's work item is merged or done, or, for a GitHub key
+        /// with no lane anywhere, until GitHub calls it completed or merged (repeat
+        /// the flag for more)
         #[arg(long, value_name = "KEY")]
         after: Vec<String>,
         /// The issue's title, for a tracker key this machine's daisy app cannot read
@@ -1735,9 +1749,13 @@ pub enum QueueCmd {
         #[command(flatten)]
         actor: ActorArgs,
     },
-    /// Take an item out of the queue
+    /// Take an item out of the queue, or with --after only a wait of it
     Remove {
         key: String,
+        /// Drop only the wait for this key (repeat the flag for more): the item
+        /// keeps its place and its plan
+        #[arg(long, value_name = "KEY")]
+        after: Vec<String>,
         /// Run the real write and roll it back; meta.dry_run is true
         #[arg(long)]
         dry_run: bool,

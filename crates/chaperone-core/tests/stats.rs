@@ -777,6 +777,26 @@ fn over_cap_lanes_and_their_cut_findings() {
     assert_eq!(out["cohort"]["lanes_with_cut_finding"], 1);
 }
 
+#[test]
+fn unreliable_tests_are_counted_by_name() {
+    let (_dir, _path, ledger) = common::ledger();
+    let ran = |work: i64, names: Value| {
+        let p = json!({"check": "tests", "result": "pass", "unreliable": names});
+        harness_check(&ledger, work, p);
+    };
+    let (a, b, none) = (lane(&ledger), lane(&ledger), lane(&ledger));
+    ran(a, json!(["x", "y"]));
+    ran(a, json!(["x"]));
+    ran(b, json!(["x"]));
+    ran(none, json!([]));
+    let out = stats(&ledger, Cohort::Work(vec![a, b, none]));
+    let lanes = out["lanes"].as_array().unwrap().iter();
+    let lanes: Vec<_> = lanes.map(|l| l["unreliable_tests"].clone()).collect();
+    assert_eq!(lanes, [json!({"x": 2, "y": 1}), json!({"x": 1}), json!({})]);
+    let all = &out["cohort"]["unreliable_tests"];
+    assert_eq!(all, &json!({"x": 3, "y": 1}));
+}
+
 /// A lane's rechecks of a merge of its base count apart (#365): not a carry
 /// of one, nor one that did not complete.
 #[test]

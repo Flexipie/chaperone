@@ -28,6 +28,10 @@ fn git(wt: &Path, args: &[&str], files: &[(&str, &[u8])]) -> String {
     String::from_utf8(out.stdout).unwrap().trim().to_string()
 }
 
+const BASE: &str = "api repos/{owner}/{repo}/pulls?state=open&head={owner}%3Afeat \
+                    --jq .[0].base.ref // \"\"\n";
+const EDIT: &str = "api repos/o/r/pulls/7 -X PATCH --silent --input -\n";
+
 struct Lane {
     dir: tempfile::TempDir,
     db: PathBuf,
@@ -35,6 +39,10 @@ struct Lane {
 }
 
 impl Lane {
+    fn patch(&self) -> Value {
+        serde_json::from_str(&self.file("patch.json")).unwrap()
+    }
+
     /// `chaperone <args>` as session `who`: the exit code, and `data` on
     /// success or `error` on a refusal.
     fn run(&self, who: &str, args: &[&str]) -> (i32, Value) {
@@ -51,6 +59,16 @@ impl Lane {
             .env("CHAPERONE_DAISY_CLI", bin.join("daisy"))
             .output()
             .unwrap();
+        if let Ok(sent) = std::fs::read(self.dir.path().join("patch.json"))
+            && args.starts_with(&["pr", "open"])
+        {
+            let sent: Value = serde_json::from_slice(&sent).unwrap();
+            std::fs::write(
+                self.dir.path().join("body.md"),
+                sent["body"].as_str().unwrap(),
+            )
+            .unwrap();
+        }
         let ok = out.status.success();
         let v: Value = serde_json::from_slice(if ok { &out.stdout } else { &out.stderr }).unwrap();
         (
@@ -104,6 +122,7 @@ fn lane_on(pipeline: &str, create: &[&str], pr: &str) -> Lane {
     let origin = dir.path().join("origin.git");
     let origin = origin.to_str().unwrap();
     let (offline, moves) = (dir.path().join("offline"), dir.path().join("moves"));
+    let patch = dir.path().join("patch.json");
     let gh = bin.join("gh");
     std::fs::write(
         &gh,
@@ -112,10 +131,12 @@ fn lane_on(pipeline: &str, create: &[&str], pr: &str) -> Lane {
              graphql) [ -e {offline:?} ] && exit 1\n\
              b=$(echo \"$4\" | sed -n 's|.*refs/heads/\\([a-z]*\\).*|\\1|p'); b=${{b:-main}}\n\
              echo $b $(git -C {origin:?} rev-parse $b);;\n\
-             list) [ -e {moves:?} ] && git -C {wt:?} update-ref refs/remotes/origin/main feat\n\
-             case $* in *baseRefName*) f={base:?}; [ $4 = feat ] || f=$f-$4\n\
-             if [ -e $f ]; then cat $f; grep -qx fail $f && exit 1; elif [ $4 = feat ]; then echo main; fi;;\n\
-             *) cat {opened:?} 2>/dev/null;; esac;;\n\
+             list) \
+             cat {opened:?} 2>/dev/null;;\n\
+             repos/*/pulls\\?*) [ -e {moves:?} ] && git -C {wt:?} update-ref refs/remotes/origin/main feat\n\
+             b=${{2##*%3A}}; f={base:?}; [ $b = feat ] || f=$f-$b\n\
+             if [ -e $f ]; then cat $f; grep -qx fail $f && exit 1; elif [ $b = feat ]; then echo main; fi;;\n\
+             repos/*/pulls/7) cat > {patch:?};;\n\
              create) cat > {body:?}; echo https://github.com/o/r/pull/7 > {opened:?}; exit 1;;\n\
              edit) cat > {body:?};;\nuser) echo me;;\nview) cat {title:?};;\nesac\nexit 0\n"
         ),
@@ -186,25 +207,29 @@ fn pr_open_creates_the_pr_from_ledger_facts() {
         (&out["pr"], &out["head"], &out["created"]),
         (&json!("o/r#7"), &json!(head), &json!(false))
     );
-    let base =
-        "pr list --head feat --state open --json baseRefName --jq .[0].baseRefName // \"\"\n";
-    let edit = "pr edit 7 --repo o/r --body-file -\n";
+    let base = BASE;
     assert_eq!(
         lane.file("gh.log"),
-        [list, create, base, list, edit].concat()
+        [list, create, base, list, EDIT].concat()
     );
     let body = "t\n\n- Risk: medium (\"lib.rs\" is not in [risk] low)\n\
          - How to revert: `git revert <the commit this PR merges as>`\n- Size: 1 code lines added, 0 removed, and 0 test lines in 1 files\n- Tests: left to CI\n\
          - Plan check: skipped (waived)\n- Smoke: none\n- Tokens: none recorded\n\nMade by `chaperone pr open` from the ledger.\n";
-    assert_eq!(lane.file("body.md"), body);
+    assert_eq!(lane.patch(), json!({ "body": body }));
     assert_eq!(lane.opened(), std::slice::from_ref(&head));
 
     assert_eq!(lane.run("lane", &open).0, 0);
     assert_eq!(
         lane.file("gh.log"),
-        [list, create, base, list, edit, base, edit].concat()
+        [list, create, base, list, EDIT, base, EDIT].concat()
     );
     assert_eq!(lane.opened(), [head]);
+    assert_eq!(
+        lane.run("lane", &[&open[..], &["--title", "new"]].concat())
+            .0,
+        0
+    );
+    assert_eq!(lane.patch(), json!({ "body": body, "title": "new" }));
 }
 
 #[test]
@@ -230,6 +255,27 @@ fn pr_open_names_the_extra_reviewers_that_did_not_answer() {
     assert!(!body.contains("the tool's words"), "{body}");
     let body = review(json!([{"reviewer": "agy", "ran": true}]));
     assert!(!body.contains("Extra reviewers"), "{body}");
+}
+
+#[test]
+fn pr_open_names_the_unreliable_tests() {
+    let lane = lane(&[], "");
+    let ran = |names: Value| {
+        let p = json!({"check": "tests", "producer": {"kind": "harness"}, "outcome": "ran",
+            "head_sha": "a".repeat(40), "result": "pass", "unreliable": names});
+        let conn = rusqlite::Connection::open(&lane.db).unwrap();
+        let sql = "INSERT INTO events (lane_id, kind, payload_json, at) VALUES
+            (1, 'check.finished', ?1, '2026-12-26T00:00:00.000Z')";
+        conn.execute(sql, [p.to_string()]).unwrap();
+        lane.run("lane", &["pr", "open", "--work", "1"]);
+        lane.file("body.md")
+    };
+    let body = ran(json!([]));
+    assert!(!body.contains("Unreliable"), "{body}");
+    let body = ran(json!(["it::flaky", "slow"]));
+    let line = "\n- Tests: left to CI\n- Unreliable tests (failed, then passed when run once more by \
+                themselves): `it::flaky` on aaaaaaa; `slow` on aaaaaaa\n";
+    assert!(body.contains(line), "{body}");
 }
 
 /// `lane` with `feat` rebuilt on a branch `lower`, pushed when `push`.
@@ -972,10 +1018,7 @@ fn pr_open_follows_the_base_profiles_pr_rules() {
     std::fs::write(lane.dir.path().join("title"), format!("{title}\n")).unwrap();
     assert_eq!(run(&[]).0, 0);
     let view = "pr view 7 --repo o/r --json title --jq .title\n";
-    let edit = "pr edit 7 --repo o/r --body-file -\n";
-    let base =
-        "pr list --head feat --state open --json baseRefName --jq .[0].baseRefName // \"\"\n";
-    let log = [list, &create, base, list, &recovered, view, base, edit].concat();
+    let log = [list, &create, BASE, list, &recovered, view, BASE, EDIT].concat();
     assert_eq!(lane.file("gh.log"), log);
     let led = "linear: [CORE-12](https://l/CORE-12)\n\nt\n\nTracker: CORE-12\n\n- Risk";
     assert!(
@@ -1049,6 +1092,55 @@ fn pr_open_lists_the_open_questions() {
     let body = lane.file("body.md");
     let listed = "t\n\nOpen questions at merge:\n- v7 ok? (blocks: escapes)\n- scan only? (blocks: reverts)\n\n";
     assert!(body.starts_with(listed), "{body}");
+}
+
+#[test]
+fn pr_open_shows_the_words_the_lane_stored() {
+    let lane = lane(&[], "");
+    let file = lane.dir.path().join("words.json");
+    let words = |who: &str, words: Value| {
+        std::fs::write(&file, words.to_string()).unwrap();
+        lane.run(who, &["work", "words", "1", file.to_str().unwrap()])
+    };
+    let said = |summary: &str| {
+        json!({"summary": summary, "brief": {"goal": "the goal", "merge_case": "small",
+            "decisions": ["chose a", "chose b"], "check_by_hand": ["the look"]}})
+    };
+    assert_eq!(words("lane", said("first")).0, 0);
+    let (code, out) = words("lane", said("second"));
+    let head = git(&lane.wt, &["rev-parse", "HEAD"], &[]);
+    assert_eq!((code, &out["commit"]), (0, &json!(head)), "{out}");
+    for (field, why) in [
+        ("goal", "goal is empty"),
+        ("merge_case", "merge_case is empty"),
+    ] {
+        let mut bad = said("third");
+        bad["brief"][field] = json!(" ");
+        let (code, err) = words("lane", bad);
+        assert_eq!((code, &err["code"]), (1, &json!("invalid_input")), "{err}");
+        assert!(err["message"].as_str().unwrap().contains(why), "{err}");
+    }
+    assert_eq!(words("other", said("third")).0, 4);
+
+    let open = ["pr", "open", "--work", "1"];
+    lane.run("lane", &open);
+    let body = lane.file("body.md");
+    let start = "the goal\n\nsecond\n\nDecisions:\n- chose a\n- chose b\n\n- Risk: ";
+    assert!(body.starts_with(start), "{body}");
+    assert!(body.contains("\nCheck by hand:\n- the look\n"), "{body}");
+
+    git(
+        &lane.wt,
+        &["commit", "-qam", "more"],
+        &[("lib.rs", b"a\nb\nc\n")],
+    );
+    assert_eq!(lane.run("lane", &open).0, 0);
+    let at = format!(
+        "- chose b\n\nThe lane wrote this at {}, before the head.\n\n",
+        &head[..7]
+    );
+    let body = lane.file("body.md");
+    assert!(body.contains(&at), "{body}");
 }
 
 /// On lean1 a plan finding left unanswered does not refuse `pr open`; the
@@ -1307,8 +1399,6 @@ fn a_forged_base_ref_is_fetched_back_or_refused() {
     }
 }
 
-/// A ref moved once it was compared (here by the `gh pr list` the diff
-/// makes next) changes neither the diff nor the profile.
 #[test]
 fn a_base_ref_moved_mid_run_changes_nothing() {
     let lane = lane(&["--repo", "o/r"], "");
@@ -1355,7 +1445,10 @@ fn a_forged_layer_ref_is_fetched_back_or_refused() {
     let (code, got, out) = diff(&lane, "lower\n");
     assert_eq!(code, 0, "{out}");
     assert_eq!(got, json!(["refs/remotes/origin/lower", 1, 1]));
-    assert!(lane.file("gh.log").contains("// \"\" --repo o/r\n"));
+    assert!(
+        lane.file("gh.log")
+            .contains("api repos/o/r/pulls?state=open&head=o%3Afeat ")
+    );
     unfetchable(&lane);
     forge(&lane, "lower", "feat");
     let real = git(&lane.wt, &["rev-parse", "lower"], &[]);

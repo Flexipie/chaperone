@@ -42,6 +42,7 @@ fn help_matches_snapshots() {
             &["work", "handoff"],
             include_str!("snapshots/work-handoff.txt"),
         ),
+        (&["work", "words"], include_str!("snapshots/work-words.txt")),
         (
             &["work", "handoffs"],
             include_str!("snapshots/work-handoffs.txt"),

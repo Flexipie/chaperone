@@ -1364,6 +1364,30 @@ fn a_merge_waits_for_its_reason() {
 }
 
 #[test]
+fn a_test_unreliable_three_times_wakes_the_session_until_it_decides() {
+    let s = Setup::new(1);
+    s.on();
+    let ran = || {
+        let p = json!({"check": "tests", "outcome": "ran", "head_sha": "a".repeat(40),
+            "producer": {"kind": "harness", "bin": "chaperone", "version": "0"},
+            "result": "pass", "unreliable": ["it::flaky"]});
+        s.records(EventKind::CheckFinished, p);
+    };
+    ran();
+    ran();
+    assert_eq!((s.did().as_str(), s.judge().len()), ("nothing", 0));
+    ran();
+    assert_eq!(s.did(), "woken");
+    let told = s.lines("prompts").join("\n");
+    assert!(told.contains("unreliable test `it::flaky`"), "{told}");
+    let line = s.repo_line();
+    assert!(line.contains("for an unreliable test"), "{line}");
+    let id = s.judge().remove(0);
+    s.ok(&s.holder(), &["decide", &id, "--why", "filed as o/r#9"]);
+    assert!(s.judge().is_empty());
+}
+
+#[test]
 fn a_draft_reaches_the_orchestrator_or_comes_back_whole() {
     let s = Setup::new(0);
     s.set("tasks.md", "faster search\n\nand a map\n");

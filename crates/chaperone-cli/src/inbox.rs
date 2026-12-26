@@ -160,7 +160,7 @@ pub fn inbox(
     meta: &mut Meta,
 ) -> Result<Outcome, CliError> {
     let others = machines.ask(INBOX, live);
-    let queues = Others::read(ledger, false, |view| machines.last(view, None))?;
+    let queues = Others::read(ledger, db, false, |view| machines.last(view, None))?;
     let lanes = ledger.lanes(&ledger.now()?, false, None)?;
     let nudged = lanes.iter().any(|l| l.progress.nudged.is_some());
     let agents = match ledger.orchestrators()?.is_empty() && !nudged {

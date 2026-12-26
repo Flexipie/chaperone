@@ -283,6 +283,14 @@ fn read(
             format!("the owner overruled what you chose (\"{chose}\"): {instead}  ({heard})");
         thing(format!("overruled:{id}{mark}"), &at, &line)?;
     }
+    for test in ledger.repeatedly_unreliable(repo)? {
+        let line = format!(
+            "unreliable test `{}`: three times in seven days it failed, then passed when run once \
+             more by itself: {}",
+            test.name, test.seen
+        );
+        thing(test.id, &test.at, &line)?;
+    }
     let level = queue.levels.get(&repo.to_lowercase());
     let level = *level.unwrap_or(&Level::Off);
     let (mut queued, mut queue_is_ours) = (Vec::new(), false);
@@ -480,7 +488,7 @@ pub fn brief(
     repo: String,
     as_json: bool,
 ) -> Result<Outcome, CliError> {
-    let others = Others::read(ledger, true, |view| machines.ask(view, false))?;
+    let others = Others::read(ledger, db, true, |view| machines.ask(view, false))?;
     let agents = agent_rows().ok();
     let mut brief = read(ledger, &resolve_repo(repo)?, &others, agents.as_deref())?;
     brief.same_files = same_files(ledger, db, &brief.repo)?;
@@ -744,7 +752,7 @@ pub fn wake_now(
         }
         std::thread::sleep(Duration::from_secs(1));
     }
-    let others = Others::read(ledger, false, |view| machines.ask(view, true))?;
+    let others = Others::read(ledger, db, false, |view| machines.ask(view, true))?;
     tend(ledger, db, &actor, Some(repo), false, &others)?;
     Ok(())
 }
@@ -945,6 +953,7 @@ fn names(ids: &[&str]) -> String {
             ("question", id) => format!("question {id}"),
             ("replan", id) => format!("the plan refused in question {id}"),
             ("overruled", id) => format!("overruled choice {id}"),
+            ("unreliable", _) => "an unreliable test".into(),
             (what, work) => format!("{what} work {work}"),
         }
     };

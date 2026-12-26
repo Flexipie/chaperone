@@ -67,6 +67,7 @@ kinds! {
     QueueAdded => "queue.added",
     QueueMoved => "queue.moved",
     QueueRemoved => "queue.removed",
+    QueueUnafter => "queue.unafter",
     QueueLimited => "queue.limited",
     QueueSwitched => "queue.switched",
     QueueStarted => "queue.started",

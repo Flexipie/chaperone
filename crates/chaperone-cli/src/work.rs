@@ -1,9 +1,10 @@
 //! `chaperone work ...`: runs a parsed command against the ledger and
 //! returns an `Outcome`; rendering is `output`'s.
 
+use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::io::{IsTerminal, Read};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use chaperone_core::checks::{MergedInput, Recorded, never_held};
@@ -11,7 +12,7 @@ use chaperone_core::child;
 use chaperone_core::cursor::{MAX_LIMIT, Page};
 use chaperone_core::ledger::{Actor, Ledger, Refusal, take_sweep};
 use chaperone_core::work::{
-    BRIEF_ITEMS, ClaimInput, CreateInput, HandoffInput, UpdateInput, WorkFilter, WorkItem,
+    BRIEF_ITEMS, ClaimInput, CreateInput, HandoffInput, UpdateInput, Words, WorkFilter, WorkItem,
 };
 use chaperone_core::{cases, git, merge, pipeline, procs, review, work};
 use serde::Serialize;
@@ -22,6 +23,7 @@ use crate::cleanup;
 use crate::cli::{ActorArgs, Format, WorkCmd};
 use crate::explain;
 use crate::holds;
+use crate::lane_settings;
 use crate::lanes;
 use crate::orchestrate;
 use crate::output::{self, CliError, Meta, Outcome};
@@ -32,6 +34,9 @@ const FORGE_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// How long `work handoff` waits for `git rev-parse` in the worktree.
 const HEAD_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// A PR closed unmerged can be opened again, so the sweep asks for it this often.
+const CLOSED_EVERY: u64 = 3600;
 
 pub fn run(
     ledger: &Ledger,
@@ -111,7 +116,17 @@ pub fn run(
                     .flatten(),
                 account,
             };
-            one(ledger.work_claim(&actor.resolve(), id, &input, None, dry(dry_run))??)
+            let dry_run = dry(dry_run);
+            let item = ledger.work_claim(&actor.resolve(), id, &input, None, dry_run)??;
+            let worktree = item.worktree_path.as_deref().map(Path::new);
+            let settings = worktree
+                .filter(|wt| !dry_run && wt.is_absolute() && wt.is_dir())
+                .map(|wt| lane_settings::write(db, wt, item.repo_slug.as_deref()));
+            let mut out = value(item)?;
+            if let Some(Err(why)) = settings {
+                out["settings_warning"] = json!(why);
+            }
+            Ok(Outcome::One(out))
         }
         WorkCmd::Heartbeat { id, dry_run, actor } => {
             one(ledger.work_heartbeat(&actor.resolve(), id, None, dry(dry_run))??)
@@ -187,14 +202,14 @@ pub fn run(
             dry_run,
             actor,
         } => {
-            let raw = match file.filter(|f| f.as_os_str() != "-") {
-                Some(path) => std::fs::read_to_string(&path).map_err(|e| {
-                    Refusal::InvalidInput(format!("could not read {}: {e}", path.display()))
-                })?,
-                None => read_stdin()?,
-            };
+            let raw = read_json(file)?;
             let mut input: HandoffInput = serde_json::from_str(&raw)
                 .map_err(|e| Refusal::InvalidInput(format!("handoff JSON: {e}")))?;
+            if input.enters_ready()
+                && let Some(words) = ledger.lane_words(id)?
+            {
+                input.or_words(words);
+            }
             // Only a handoff that enters ready is checked against the worktree.
             let head = if input.enters_ready() {
                 // An unknown item is the write's to refuse.
@@ -245,6 +260,19 @@ pub fn run(
                 Err(error) => json!({"error": error}),
             };
             one(out)
+        }
+        WorkCmd::Words {
+            id,
+            file,
+            dry_run,
+            actor,
+        } => {
+            let mut words: Words = serde_json::from_str(&read_json(file)?)
+                .map_err(|e| Refusal::InvalidInput(format!("words JSON: {e}")))?;
+            let item = ledger.work_get(id, &ledger.now()?)??;
+            words.commit = observed_head(item.worktree_path.as_deref(), item.branch.as_deref())?;
+            ledger.work_words(&actor.resolve(), id, &words, dry(dry_run))??;
+            one(json!({"work_id": id, "commit": words.commit}))
         }
         WorkCmd::Handoffs { id } => items(ledger.work_handoffs(id)?),
         WorkCmd::Merged {
@@ -378,6 +406,15 @@ pub fn run(
                 has_more: page.has_more,
             }))
         }
+    }
+}
+
+fn read_json(file: Option<PathBuf>) -> Result<String, CliError> {
+    match file.filter(|f| f.as_os_str() != "-") {
+        Some(path) => Ok(std::fs::read_to_string(&path).map_err(|e| {
+            Refusal::InvalidInput(format!("could not read {}: {e}", path.display()))
+        })?),
+        None => read_stdin(),
     }
 }
 
@@ -578,14 +615,22 @@ fn source_text(item: &WorkItem, supplied: Option<Value>) -> Option<Value> {
 
 /// [`take_sweep`] now.
 pub fn sweep_due(db: &Path) -> Result<bool, CliError> {
-    let now = SystemTime::now().duration_since(UNIX_EPOCH);
-    Ok(take_sweep(db, now.map_or(0, |d| d.as_secs()))?)
+    Ok(take_sweep(db, unix_now())?)
 }
 
-/// `work sweep-merged`: every open lane's PR as GitHub has it, read once
-/// each and in turn; one lane's failure is listed and the rest go on. A
-/// lane whose merge is recorded is not read again: its agent is told unless it
-/// was, and once it is gone or its lease ends the sweep hands the lane off done.
+fn unix_now() -> u64 {
+    let now = SystemTime::now().duration_since(UNIX_EPOCH);
+    now.map_or(0, |d| d.as_secs())
+}
+
+fn closed_lately(db: &Path, now: u64) -> BTreeMap<String, u64> {
+    let text = std::fs::read(cleanup::beside(db, ".closed")).unwrap_or_default();
+    let mut closed: BTreeMap<String, u64> = serde_json::from_slice(&text).unwrap_or_default();
+    closed.retain(|_, at| *at <= now && now - *at < CLOSED_EVERY);
+    closed
+}
+
+/// Each repo's PRs in one GraphQL query, to spare GitHub's points.
 pub fn sweep_merged(
     ledger: &Ledger,
     db: &Path,
@@ -603,6 +648,18 @@ pub fn sweep_merged(
             break;
         }
     }
+    let now = unix_now();
+    let mut shut = closed_lately(db, now);
+    let mut asked = Vec::new();
+    for item in lanes.iter().filter(|item| !holds(actor, item)) {
+        let pr = item.pr_ref.as_ref().filter(|pr| work::pr_ref_ok(pr));
+        if let Some(pr) = pr.filter(|pr| !shut.contains_key(*pr))
+            && ledger.lane_page(item.id)?.merged.is_none()
+        {
+            asked.push(pr.clone());
+        }
+    }
+    let pulls = lanes::pulls(&asked, PULL_FIELDS);
     let (mut recorded, mut open, mut closed, mut skipped, mut errors) =
         (vec![], vec![], vec![], vec![], vec![]);
     for item in lanes {
@@ -617,7 +674,8 @@ pub fn sweep_merged(
                 Seen::Skipped("merge recorded; its agent hands off done")
             }
             Some(sha) => Seen::Merged(sha),
-            None => sweep_one(ledger, actor, &item, &pr)?,
+            None if shut.contains_key(&pr) => Seen::Closed,
+            None => sweep_one(ledger, actor, &item, &pr, pulls.get(&pr))?,
         };
         match seen {
             Seen::Merged(sha) => match merge::finish(ledger, actor, herdr, id, &pr, &sha, from) {
@@ -629,11 +687,15 @@ pub fn sweep_merged(
                 Err(error) => errors.push(json!({"work_id": id, "pr": pr, "error": error})),
             },
             Seen::Open => open.push(entry),
-            Seen::Closed => closed.push(entry),
+            Seen::Closed => {
+                shut.entry(pr).or_insert(now);
+                closed.push(entry);
+            }
             Seen::Skipped(why) => skipped.push(json!({"work_id": id, "pr": pr, "why": why})),
             Seen::Failed(error) => errors.push(json!({"work_id": id, "pr": pr, "error": error})),
         }
     }
+    cleanup::write_beside(db, ".closed", &json!(shut))?;
     Ok(
         json!({"recorded": recorded, "open": open, "closed": closed, "skipped": skipped,
         "errors": errors, "updates": update::run(ledger, db, actor)?,
@@ -699,20 +761,22 @@ enum Seen {
     Failed(String),
 }
 
-/// One gh read of lane `item`'s PR `pr`; a merge is recorded as `work
-/// merged` records it.
-fn sweep_one(ledger: &Ledger, actor: &Actor, item: &WorkItem, pr: &str) -> Result<Seen, CliError> {
-    let Some((repo, n)) = pr.rsplit_once('#').filter(|_| work::pr_ref_ok(pr)) else {
-        return Ok(Seen::Failed(format!("{pr} is not owner/repo#N")));
-    };
-    let v = match pr_view(repo, n) {
-        Ok(v) => v,
-        Err(e) => return Ok(Seen::Failed(e)),
+fn sweep_one(
+    ledger: &Ledger,
+    actor: &Actor,
+    item: &WorkItem,
+    pr: &str,
+    read: Option<&Result<Value, String>>,
+) -> Result<Seen, CliError> {
+    let v = match read {
+        Some(Ok(v)) => v,
+        Some(Err(e)) => return Ok(Seen::Failed(e.clone())),
+        None => return Ok(Seen::Failed(format!("{pr} is not owner/repo#N"))),
     };
     Ok(match v["state"].as_str() {
         Some("OPEN") => Seen::Open,
         Some("CLOSED") => Seen::Closed,
-        _ => match record_viewed(ledger, actor, item, pr, &v, None, false) {
+        _ => match record_viewed(ledger, actor, item, pr, v, None, false) {
             Ok(Ok(_)) => Seen::Merged(v["mergeCommit"]["oid"].as_str().unwrap_or_default().into()),
             Ok(Err(r)) | Err(CliError::Refused(r)) => Seen::Failed(format!("refused: {r}")),
             Err(e) => return Err(e),
@@ -748,6 +812,9 @@ fn merged_on_github(
     let v = pr_view(repo, n).map_err(CliError::Internal)?;
     record_viewed(ledger, actor, item, pr, &v, patch_id, owner)
 }
+
+const PULL_FIELDS: &str =
+    "state headRefName headRefOid isCrossRepository mergeCommit { oid } mergedAt";
 
 /// `gh pr view` of PR `n` in `repo`, with what a merge record needs.
 fn pr_view(repo: &str, n: &str) -> Result<Value, String> {
