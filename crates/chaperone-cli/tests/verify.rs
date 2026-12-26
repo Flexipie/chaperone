@@ -4530,7 +4530,14 @@ esac"#
 echo "$4" >> {at}/prompts"#
     );
     let systemctl = format!("cat {at}/timer");
-    for (name, body) in [("gh", gh), ("herdr", herdr), ("systemctl", systemctl)] {
+    let launchctl =
+        format!("grep -qx active {at}/timer || {{ echo Could not find service >&2; exit 1; }}");
+    for (name, body) in [
+        ("gh", gh),
+        ("herdr", herdr),
+        ("systemctl", systemctl),
+        ("launchctl", launchctl),
+    ] {
         let file = bin.join(name);
         std::fs::write(&file, format!("#!/bin/sh\n{body}\n")).unwrap();
         let mode = std::os::unix::fs::PermissionsExt::from_mode(0o755);
