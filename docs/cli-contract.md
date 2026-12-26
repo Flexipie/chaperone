@@ -917,7 +917,7 @@ Lease: `--lease-secs` defaults to 900, minimum 30, maximum 86400. Claiming a `do
 recorded on `lane.claimed` as the default stamp is. An id not embedded (`v19` to `v21`, `lean1`) is
 `invalid_input`, and so is `--pipeline` on a renewal, a takeover, or a claim of a lane already
 stamped. `v19`, `v20` (#367), `v21` and `lean1` (#647) are no longer embedded: their lanes still read, and any claim or gated
-command on one is `pipeline_unknown`, but a lane reopened after a cancel on one is stamped with the current pipeline (or
+command on one is `pipeline_unknown`, but a lane on one that is reopened is stamped with the current pipeline (or
 `--pipeline`'s) by its next claim, and its older reviews count for no gate. On a stamped lane
 `check record` refuses `plan_check` and `merge_verdict` (events.md, producer):
 the harness runs them (`check run plan`, `check run verdict`); a smoke claim stays.

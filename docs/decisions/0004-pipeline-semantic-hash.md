@@ -53,7 +53,7 @@ more with v21 and both hashes moved. Lanes in flight on either id keep their old
 
 Amended for #647 (2026-12-26): v21 and lean1 are no longer embedded, as v20 since #367, and
 their prompt files are gone. A lane stamped with one still reads and refuses every gated
-command. One reopened after a cancel is stamped again by its next claim, the one case where a
+command. One that is reopened is stamped again by its next claim, the one case where a
 stamp changes, and what was reviewed before that claim counts for no gate.
 
 ## Alternatives considered
