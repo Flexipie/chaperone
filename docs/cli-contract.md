@@ -1197,11 +1197,11 @@ needed"; a repo that does not gets no row. It is folded into `<profile>` as a re
 shown the smoke, and its answer (events.md, `cost`) is refused without `documents` and `compared`; a
 `worse` row that no blocking finding names the function of has a `risk` raised from it. It does not run again on a
 fix: the recheck is told its bar. A fix that is the first to touch Convex gets it, as any lens no review has run. Then it writes the rulings a crash left unwritten on the
-lane's newest review, and a complete review already stored under its key (events.md;
-`<profile>` is the hash above) is printed with `replayed` true and nothing runs, unless a `[[review.required]]` lens did not read
-that commit (a lane from before #532), which then runs alone. A stored fresh review is not replayed, nor carried from the
-same tree, while a blocking finding that a pipeline since gone raised on another commit is owed a recheck here (#647),
-nor replayed once this commit has a recheck: the recheck runs, or its result is printed. A
+lane's newest review, and a complete review already stored under its key, unless a recheck takes its place
+(below), is printed (events.md; `<profile>` is the hash above) with `replayed` true and nothing runs, unless a `[[review.required]]` lens did not read
+that commit (a lane from before #532), which then runs alone. The recheck takes the place of a stored fresh
+review, on this commit or of the same tree, while a blocking finding that a pipeline since gone raised on another commit is owed one here (#647), and
+of one on this commit once it has run. A
 complete review by this pipeline on another commit of the same tree (an amend that kept the
 tree), or whose diff against its merge base has the same `patch_id` (a clean merge or rebase
 onto a newer base; events.md), is carried to this commit, `carried_from` (and `carried_by`
