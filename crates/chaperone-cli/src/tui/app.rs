@@ -1552,7 +1552,6 @@ impl App {
         found
     }
 
-    /// The title of a queued issue: its repo's issues', once read, else the queue's.
     pub fn title(&self, key: &str) -> &str {
         let queued = || self.data.iter().flat_map(|d| &d.queue);
         match self.read_title(key) {

@@ -111,7 +111,6 @@ pub struct SourceText {
 }
 
 impl SourceText {
-    /// As it is stored: the title one line, and both within what a claim takes.
     pub fn capped(&self) -> SourceText {
         let cut = |body: &String| -> String {
             let mut used = 0;
@@ -134,7 +133,6 @@ fn title_line(title: &str) -> String {
     words.join(" ").chars().take(NOTE_CHARS).collect()
 }
 
-/// `path` in the `queue.added` event of a `queue_items` row.
 fn added(path: &str) -> String {
     format!(
         "(SELECT json_extract(payload_json, '{path}') FROM events
@@ -387,7 +385,6 @@ impl Ledger {
         self.queue_write(actor, EventKind::QueueAdded, Some(repo), fields, dry_run)
     }
 
-    /// The title and text an item was queued with.
     pub fn queue_text(&self, key: &str) -> Result<Option<SourceText>, LedgerError> {
         let sql = format!(
             "SELECT {} FROM queue_items WHERE key = ?1",
@@ -399,7 +396,6 @@ impl Ledger {
         Ok(text.transpose().map_err(std::io::Error::other)?)
     }
 
-    /// The heading of the slice a spec has for `key`.
     pub fn slice_title(&self, key: &str) -> Result<Option<String>, LedgerError> {
         let title = slice::heading(self.conn(), key)?.map(|t| title_line(&t));
         Ok(title.filter(|t| !t.is_empty()))

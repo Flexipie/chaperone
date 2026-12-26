@@ -764,7 +764,6 @@ fn a_lane_goes_to_the_listed_account_with_room() {
     assert!(String::from_utf8_lossy(&refused.stderr).contains("claude_limit is a percent"));
 }
 
-/// Creates and claims a Linear lane with the text on stdin, as the real one does.
 const CLAIM_LINEAR: &str = r#"for key; do :; done
 cat >"$LOG.text"
 id=$("$BIN" --db "$DB" work create --source linear --source-id "$key" --title t --kind code \
@@ -785,7 +784,6 @@ impl Machine {
         std::fs::read_to_string(self.path("log")).unwrap_or_default()
     }
 
-    /// What the lane's reviewers read.
     fn claimed_text(&self) -> Value {
         let db = rusqlite::Connection::open(self.path("ledger.db")).unwrap();
         let sql = "SELECT json_extract(payload_json, '$.source_text') FROM events

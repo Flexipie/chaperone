@@ -43,8 +43,7 @@ pub fn run(cmd: &mut Command, deadline: Instant, cap: usize) -> Result<Done, Fai
     start(cmd, None, false, &|| deadline, Keep::Head(cap), None)
 }
 
-/// [`run`] with `input` on stdin, when there is any. A child that fails
-/// before it has read all of it is [`Done`], with its own error.
+/// A child that fails before it has read all of it is [`Done`], with its own error.
 pub fn run_fed(
     cmd: &mut Command,
     input: Option<&[u8]>,

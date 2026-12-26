@@ -287,8 +287,7 @@ impl Remote {
         self.call(args, WRITE_TIMEOUT, "")
     }
 
-    /// `queue add` there. The text goes on stdin: any user of that machine can
-    /// read a process's arguments.
+    /// The text goes on stdin: any user of that machine can read a process's arguments.
     pub fn queue_add(&self, args: &[String], text: Option<&SourceText>) -> Result<Value, CliError> {
         let Some(text) = text else {
             return self.write(args);
@@ -445,8 +444,7 @@ impl Remote {
     }
 }
 
-/// Forwards this command to another machine's chaperone, less the issue's
-/// title and text, which [`Remote::queue_add`] sends.
+/// Less the issue's title and text, which [`Remote::queue_add`] sends on stdin.
 pub fn argv() -> Vec<String> {
     let (mut args, mut words) = (Vec::new(), std::env::args().skip(1));
     while let Some(word) = words.next() {

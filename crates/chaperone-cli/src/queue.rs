@@ -485,8 +485,7 @@ fn given(title: Option<&str>, stdin: bool) -> Result<Option<SourceText>, CliErro
     Ok(Some(text))
 }
 
-/// The title and text to queue `key` with: `given`, else what daisy has, else
-/// why there are none. A GitHub issue has neither: `spawn` reads it.
+/// A GitHub issue has neither: `spawn` reads it.
 pub fn issue_text(
     key: &str,
     given: Option<SourceText>,
