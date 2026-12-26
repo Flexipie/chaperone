@@ -1858,7 +1858,9 @@ fn a_lanes_session_merges_on_the_owners_words_but_never_past_red_ci() {
     ci("SUCCESS");
     let opened = |at: Value| {
         let mut thread = asks("ana", false);
-        thread["comments"]["nodes"][0]["createdAt"] = at;
+        // Drafted long before the review it is in was submitted.
+        thread["comments"]["nodes"][0]["createdAt"] = json!("2020-01-01T00:00:00Z");
+        thread["comments"]["nodes"][0]["publishedAt"] = at;
         lane.threads(&[thread]);
     };
     let over = [&words[..], &["--despite-threads", "why"]].concat();

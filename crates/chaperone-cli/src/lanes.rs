@@ -468,7 +468,7 @@ pub fn open_threads(pr: &str) -> Result<(Vec<(String, Option<String>)>, Vec<Stri
             format!(
                 "pullRequest(number: {n}) {{ state
   reviewThreads(first: 100, after: {after}) {{ totalCount pageInfo {{ endCursor }} nodes {{ isResolved
-    comments(first: 1) {{ nodes {{ author {{ __typename login }} body path diffHunk createdAt }} }} }} }} }}"
+    comments(first: 1) {{ nodes {{ author {{ __typename login }} body path diffHunk publishedAt }} }} }} }} }}"
             )
         })?;
         let mut pr = repo["pullRequest"].take();
@@ -506,7 +506,7 @@ fn person_thread(thread: &Value) -> Option<(String, Option<String>)> {
     let said = c["body"].as_str().unwrap_or("unknown");
     let who = c["author"]["login"].as_str().unwrap_or("unknown");
     let ours = thread["isResolved"] == false && by_person(c);
-    let opened = c["createdAt"].as_str().map(String::from);
+    let opened = c["publishedAt"].as_str().map(String::from);
     ours.then(|| {
         let line = said.lines().next().unwrap_or_default();
         (format!("{who}: {line}"), opened)
