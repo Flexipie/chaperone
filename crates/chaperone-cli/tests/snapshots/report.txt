@@ -1,0 +1,9 @@
+One day of this machine on one page, as text: how long its merged lanes waited, were built, checked and merged, then what cost time or failed: silent lanes, lanes with many rounds, failed starts, ended orchestrators, the extra reviewers, refused and slow commands. At most five of each; with `--format json` (or jsonl) all of them, as {ok, data, meta}. What nothing recorded is not known, never 0. Read-only
+
+Usage: chaperone report [OPTIONS]
+
+Options:
+      --day <DAY>        YYYY-MM-DD, from midnight to midnight by this machine's clock (default: today)
+      --db <DB>          Path to the ledger (defaults to chaperone/ledger.db in the user data dir)
+      --format <FORMAT>  Output format: json is one {ok, data, meta} object; jsonl is one item per line followed by a trailer that is the only line with an `ok` key [default: json] [possible values: json, jsonl]
+  -h, --help             Print help
