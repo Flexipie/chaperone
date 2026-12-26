@@ -278,6 +278,14 @@ impl Asked {
                 (Vec::new(), json!({ "status": "error", "error": error }))
             });
             mark(&mut found, &name, fresh["age_secs"].as_u64());
+            for row in &mut found {
+                if let Some(why) = row["waiting"].as_str() {
+                    let there =
+                        format!("to drop the wait: `chaperone queue --machine {name} remove ");
+                    row["waiting"] =
+                        json!(why.replace("to drop the wait: `chaperone queue remove ", &there));
+                }
+            }
             rows.append(&mut found);
             freshness[name] = fresh;
         }
@@ -507,7 +515,7 @@ fn make_dir(kept: &Path) -> std::io::Result<()> {
     }
 }
 
-fn now() -> u64 {
+pub(crate) fn now() -> u64 {
     let since = SystemTime::now().duration_since(UNIX_EPOCH);
     since.unwrap_or_default().as_secs()
 }

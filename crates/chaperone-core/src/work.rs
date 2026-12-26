@@ -1398,8 +1398,8 @@ fn action(kind: EventKind, carries_handoff: bool) -> Option<&'static str> {
         | FindingUpdated | UsageReported | PrMerged | MergeApproved | EscapeRecorded
         | AttentionRecorded | DossierNoted | BacklogPrioritised | QueueAdded | QueueMoved
         | QueueRemoved | QueueLimited | QueueSwitched | QueueStarted | QueueFailed
-        | QueueMarked | OrchestratorSwitched | OrchestratorStarted | OrchestratorWoken
-        | OrchestratorEnded | OrchestratorDecided => {
+        | QueueMarked | QueueUnafter | OrchestratorSwitched | OrchestratorStarted
+        | OrchestratorWoken | OrchestratorEnded | OrchestratorDecided => {
             return None;
         }
         OrchestratorPrompted
