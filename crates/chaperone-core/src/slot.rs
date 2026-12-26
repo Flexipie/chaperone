@@ -146,7 +146,6 @@ pub fn limit(dir: &Path) -> Result<Result<NonZeroU32, Refusal>, LedgerError> {
     }
 }
 
-/// Waits its turn for a slot in `dir`, then holds it for `entry`.
 /// `waiting` is told the queue when it changes, and with `true` once after [`LONG_WAIT`].
 pub fn take(
     dir: &Path,

@@ -142,9 +142,8 @@ pub(crate) fn decide(
     Ok(Ok(doc.evaluate(transition, route, to, &facts)))
 }
 
-/// The lane's newest event that is a gate's fact. Anchors the
-/// denial key and the derived attention key, so a retry with nothing new on
-/// the lane replays.
+/// Anchors the denial key and the derived attention key, so a retry with
+/// nothing new on the lane replays.
 pub(crate) fn newest_fact_event(conn: &Connection, lane_id: i64) -> rusqlite::Result<Option<i64>> {
     newest_fact(conn, lane_id, "")
 }

@@ -3058,13 +3058,7 @@ fn attach(wt: Option<&str>, path: &Path) -> Result<(Attached, Kept), CliError> {
     Ok((file, kept))
 }
 
-/// A smoke claim's `argv` (bash, `--` and its script, `script` as read) run in
-/// the root of `item`'s worktree as `check run` runs a command: the script,
-/// the command and the end of its stderr and stdout, then its exit code,
-/// as the evidence file named for the script, and that code (null when it
-/// was killed or timed out). It is truncated when a stream lost its start
-/// too, and counts the script's redactions. A script that cannot start
-/// writes nothing.
+/// Runs as `check run` does; a script that cannot start writes nothing.
 fn run_script(
     item: &WorkItem,
     argv: Vec<String>,
