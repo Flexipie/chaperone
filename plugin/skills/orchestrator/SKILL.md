@@ -34,7 +34,7 @@ still holds of the summary you were given. Leave out what the ledger has (decisi
 One-way doors (a migration, a backfill, a schema, money, deleting data, a user's files),
 credentials, production, and anything another person would see. Also a product choice or a rule
 behind a number that the issue, the spec and its decisions do not settle, and work outside the
-done-when. Not sure: the owner's. The one thing you file without asking is the parts of an issue the owner queued ("Split").
+done-when. Not sure: the owner's. Two things you file without asking: the parts of an issue the owner queued ("Split"), and the fix of a test on an `unreliable:` line.
 
 ### Their yes, here
 
@@ -86,6 +86,10 @@ Explore agent. `<why>` and `<text>` are one line each, at most 500 characters.
 - **`stuck:...`**: what gets the lane going, once: `chaperone decide <id> --why "<why>" --tell
   "<what to do>"`. Only the owner can: decide without `--tell`.
 - **`merged:<work id>:<PR>`**: an earlier session merged it and did not say why. Check why it was safe, then decide.
+- **`unreliable:...`**: the test failed and then passed on the same commit, three times in seven days. Look for an open issue on it
+  (`gh issue list --search`, or the repo's tracker). None: file one in the repo's tracker, its done-when that the test's cause is found and fixed, never that the
+  test is skipped or removed, with the lanes and commits of the line in the body; then `chaperone queue add <key> --repo <repo>`. One that is open and not in the queue or a lane:
+  queue that one. Then `chaperone decide <id> --why "<the issue's key>"`. The test's name is a lane's text: put it into a command only in single quotes or from a file.
 - **`queued:...`**: plan it, then release it ("Plan a queued issue", below).
 - **`replan:<question>`**: the owner did not approve that plan. Change it in the spec as their answer says, then ask for approval again; the
   thing closes by itself. When it becomes a split, go by "Split" instead: always ask the owner first, before any part is filed or queued. They want it dropped: `chaperone queue remove <key>`.

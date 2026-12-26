@@ -27,7 +27,7 @@ const SUMMARY_CHARS: usize = 4000;
 /// Sessions started in one hour before the next has to wait.
 const STARTS: u32 = 3;
 /// The term of the partial index `events_orchestrator`, as it has it.
-const INDEXED: &str = "kind IN ('orchestrator.started', 'orchestrator.decided')";
+pub(crate) const INDEXED: &str = "kind IN ('orchestrator.started', 'orchestrator.decided')";
 
 /// A repo at [`Level::Watch`](crate::queue::Level::Watch) or above.
 #[derive(Clone, Debug, Serialize)]

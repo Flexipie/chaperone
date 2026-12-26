@@ -1341,6 +1341,13 @@ fn pr_body(
         true => String::new(),
         false => format!("- Test changes: {}\n", tests.join("; ")),
     };
+    let unreliable = match ledger.unreliable_tests(item.id)? {
+        none if none.is_empty() => String::new(),
+        tests => format!(
+            "- Unreliable tests (failed, then passed when run once more by themselves): {}\n",
+            tests.join("; ")
+        ),
+    };
     let tidied = tidy_lines(ledger, item, head)?;
     let cap = review::cut_cap(lane_pipeline(item)?);
     // Every round's, the newest copy of a key (a lens's repeat of a point)
@@ -1487,7 +1494,7 @@ fn pr_body(
     body += &format!(
         "- Risk: {tier} ({why})\n- How to revert: `git revert <the commit this PR merges as>`{undo}\n\
          - Size: {} code lines added{removed} and {} test lines in {} files{assets}{over}\n\
-         {tests}{tidied}{costs}{extras}- Tests: left to CI\n- Plan check: {plan}\n- Smoke: {}\n{skips}{reviewed}- Tokens: {tokens}\n{hand}{open}\n\
+         {tests}{tidied}{costs}{extras}- Tests: left to CI\n{unreliable}- Plan check: {plan}\n- Smoke: {}\n{skips}{reviewed}- Tokens: {tokens}\n{hand}{open}\n\
          Made by `chaperone pr open` from the ledger.\n",
         diff["code_lines"],
         diff["test_lines"],
