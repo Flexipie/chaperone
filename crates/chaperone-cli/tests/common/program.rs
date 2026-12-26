@@ -21,7 +21,7 @@ pub fn program(path: impl AsRef<Path>, script: impl AsRef<str>) {
     }
 }
 
-/// A real file, for a program that only `bwrap` starts: in there the `.body` beside a link is hidden.
+/// Not a link: `bwrap` hides the `.body` beside a link, so only a real file runs.
 #[allow(dead_code)]
 pub fn boxed_program(path: &Path, script: &str) {
     std::fs::write(path, format!("#!/bin/sh\n{script}\n")).unwrap();
