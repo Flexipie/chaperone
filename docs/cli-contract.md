@@ -1146,6 +1146,23 @@ and an empty argv is refused. Unknown keys in `[tests]` are refused. No profile,
 no `[tests]`, no command or a bad key is `invalid_input` and writes nothing. A result already
 stored under its key (events.md) is printed with `replayed` true and nothing runs.
 
+A profile may have a `[rerun]` table beside `[tests]` (#651; a table of its own, so a binary that
+predates it still loads the profile): `command`, an argv that starts with the whole argv of one of the
+`[tests]` commands (or `changed`), and `failed`, how the line of a failed test reads in that command's
+output, `*` for any text and `{name}` for the test's name (nextest: `* [*] (*) * {name}`). When that
+command exits non-zero, the names are read from the last 4 MiB of each output stream and `command`
+runs once, in the same checkout and before the same deadline, with each name added as an argument of
+its own (no shell). If it passes, the run goes on to the next command and the event names those tests
+in `unreliable`; if not, the run failed. Nothing runs again when no name was read (a build that
+failed), when an output stream was longer than that, on a timeout or a signal, or when one of the
+failed tests may be the lane's: its diff from the merge base changed a line of that test or of anything
+in its file but another test (in a Rust file with a `#[cfg(test)]` module, in that module), or no
+Rust, TypeScript or JavaScript file of the commit is seen to define it. But for a timeout or a signal,
+the evidence then says why. The command must run every test whatever fails (`--no-fail-fast`): the
+second run covers only the tests the first one named. A `[rerun]` that does not load, whose `command`
+starts with none of the commands or whose `failed` has no `{name}` is `invalid_input`, as a bad
+`[tests]` is; `check run smoke` does not read it.
+
 Else every run starts from a fresh repository the harness owns at `checkouts/lane-<id>` beside
 the ledger: whatever is there (a killed run's) is deleted first, then `git init` with hooks off
 (`core.hooksPath=/dev/null`), the lane's commit fetched by sha from the lane's repository
@@ -1170,8 +1187,8 @@ variables, the ones that point git at another repository and the config variable
 its own process group: at the deadline SIGTERM, then the group killed 2 s later, and when the
 command exits its group is killed too, so a process it left in its own group neither holds its
 output nor outlives it (one it moved to another group or session is not reached). Only the last
-16 KiB of each output stream is kept, and the run stops at the first command that fails. If all
-pass, the checkout's `HEAD` must still be the commit, and `git status --porcelain
+16 KiB of each output stream is kept, and the run stops at the first command that fails (one whose
+`[rerun]` passed did not). If all pass, the checkout's `HEAD` must still be the commit, and `git status --porcelain
 --untracked-files=normal --ignored` must show no tracked change and no new untracked file or
 directory; new ignored entries (a whole ignored directory counts once) are counted, not failed,
 and a listing past 1 MiB is not read and fails. These checks target accidental writes; an index
@@ -1578,8 +1595,8 @@ comment, which macros read, one a tool acts on, and any file that cannot be read
 `invalid_input` (nothing more written; on lean3 to lean6 a base profile with no `[tests]` is one), whose
 `tests` or `smoke` did not pass ("tests failed: <argv> exited <n>; its output: chaperone evidence show <ref>",
 "smoke failed: ..." for the smoke,
-the argv as JSON, the last command run since they stop at the first that fails; "did not exit
-(timed out or killed)" for no exit; "the commands changed the checkout" when every command exited
+the argv as JSON, the last command run (the run stops at the first that fails, and at its `[rerun]` when that fails too); "did not exit
+(timed out or killed)" for no exit; "the commands changed the checkout" when the last command exited
 0; `<ref>` the run's `evidence_ref` (#425)), whose `review` is not
 complete or leaves blocking findings as the gate counts them (`findings.open_blocking`, complete
 harness reviews only, so a plan check's finding does not stop it; the verdict does not run), or
@@ -1606,7 +1623,8 @@ is open listed`, else null (#388):
 `steps` is `{check, head, event_id, replayed, passed, elapsed_ms}` per step that wrote or replayed (`head`
 the commit it ran on), plus `carried_from` and `carried_by` when the step's event carried
 another commit's result (`carried_by` `patch_id` for a rebase that kept the patch; absent for
-an amend that kept the tree), which say why no session ran, and `to_owner` on a `cases` step. A
+an amend that kept the tree), which say why no session ran, `to_owner` on a `cases` step, and
+`unreliable` on a `tests` step whose failed tests passed on their second run, their names (#651). A
 `tests` step skipped for `tests.carried` is still a row, `{check, head, carried_from, passed: true}`
 with no event, `carried_from` the passing tests commit whose result it reused (#449). `stopped` is null when every step passed, else `{check, why}`: the
 refusal's message, why the step did not pass, or `the lane moved from <sha> to <sha>`. A
