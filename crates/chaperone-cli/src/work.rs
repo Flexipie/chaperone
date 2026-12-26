@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::io::{IsTerminal, Read};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use chaperone_core::checks::{MergedInput, Recorded, never_held};
@@ -12,7 +12,7 @@ use chaperone_core::child;
 use chaperone_core::cursor::{MAX_LIMIT, Page};
 use chaperone_core::ledger::{Actor, Ledger, Refusal, take_sweep};
 use chaperone_core::work::{
-    BRIEF_ITEMS, ClaimInput, CreateInput, HandoffInput, UpdateInput, WorkFilter, WorkItem,
+    BRIEF_ITEMS, ClaimInput, CreateInput, HandoffInput, UpdateInput, Words, WorkFilter, WorkItem,
 };
 use chaperone_core::{cases, git, merge, pipeline, procs, review, work};
 use serde::Serialize;
@@ -202,14 +202,14 @@ pub fn run(
             dry_run,
             actor,
         } => {
-            let raw = match file.filter(|f| f.as_os_str() != "-") {
-                Some(path) => std::fs::read_to_string(&path).map_err(|e| {
-                    Refusal::InvalidInput(format!("could not read {}: {e}", path.display()))
-                })?,
-                None => read_stdin()?,
-            };
+            let raw = read_json(file)?;
             let mut input: HandoffInput = serde_json::from_str(&raw)
                 .map_err(|e| Refusal::InvalidInput(format!("handoff JSON: {e}")))?;
+            if input.enters_ready()
+                && let Some(words) = ledger.lane_words(id)?
+            {
+                input.or_words(words);
+            }
             // Only a handoff that enters ready is checked against the worktree.
             let head = if input.enters_ready() {
                 // An unknown item is the write's to refuse.
@@ -260,6 +260,19 @@ pub fn run(
                 Err(error) => json!({"error": error}),
             };
             one(out)
+        }
+        WorkCmd::Words {
+            id,
+            file,
+            dry_run,
+            actor,
+        } => {
+            let mut words: Words = serde_json::from_str(&read_json(file)?)
+                .map_err(|e| Refusal::InvalidInput(format!("words JSON: {e}")))?;
+            let item = ledger.work_get(id, &ledger.now()?)??;
+            words.commit = observed_head(item.worktree_path.as_deref(), item.branch.as_deref())?;
+            ledger.work_words(&actor.resolve(), id, &words, dry(dry_run))??;
+            one(json!({"work_id": id, "commit": words.commit}))
         }
         WorkCmd::Handoffs { id } => items(ledger.work_handoffs(id)?),
         WorkCmd::Merged {
@@ -393,6 +406,15 @@ pub fn run(
                 has_more: page.has_more,
             }))
         }
+    }
+}
+
+fn read_json(file: Option<PathBuf>) -> Result<String, CliError> {
+    match file.filter(|f| f.as_os_str() != "-") {
+        Some(path) => Ok(std::fs::read_to_string(&path).map_err(|e| {
+            Refusal::InvalidInput(format!("could not read {}: {e}", path.display()))
+        })?),
+        None => read_stdin(),
     }
 }
 

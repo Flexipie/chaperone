@@ -458,7 +458,7 @@ pub fn brief(
     repo: String,
     as_json: bool,
 ) -> Result<Outcome, CliError> {
-    let others = Others::read(ledger, true, |view| machines.ask(view, false))?;
+    let others = Others::read(ledger, db, true, |view| machines.ask(view, false))?;
     let agents = agent_rows().ok();
     let mut brief = read(ledger, &resolve_repo(repo)?, &others, agents.as_deref())?;
     brief.same_files = same_files(ledger, db, &brief.repo)?;
@@ -718,7 +718,7 @@ pub fn wake_now(
         }
         std::thread::sleep(Duration::from_secs(1));
     }
-    let others = Others::read(ledger, false, |view| machines.ask(view, true))?;
+    let others = Others::read(ledger, db, false, |view| machines.ask(view, true))?;
     tend(ledger, db, &actor, Some(repo), false, &others)?;
     Ok(())
 }

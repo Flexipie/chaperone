@@ -1,6 +1,6 @@
 ---
 name: lane
-description: Take one Chaperone task from claim to a ready handoff (lean6 by default, v21 or lean1 to lean5 when claimed so), then hand off done after the owner merges
+description: Take one Chaperone task from claim to a ready handoff, then hand off done after the owner merges
 argument-hint: "<task key> --work <N> [--pipeline v21|lean1|lean2|lean3|lean4|lean5]"
 disable-model-invocation: true
 allowed-tools: Bash(chaperone pipeline limits *)
@@ -16,8 +16,8 @@ Limits (an error means the lane is not claimed yet: run this again after step 1)
 !`chaperone pipeline limits --work $2 --format jsonl || true`
 
 A command that stops or refuses, and a prompt that starts `Chaperone (`, says what to do next: do that. This file
-has what they do not say. `$G` is the path `git rev-parse --absolute-git-dir` prints (write it out, a variable does
-not last between calls); the plan and the handoff JSON live there. After a compaction read `$G/plan.md` and the last of
+has what they do not say. `$G` is the path `git rev-parse --absolute-git-dir` prints (write it out: no variable
+lasts between calls); the plan and the handoff JSON live there. After a compaction read `$G/plan.md` and the last of
 `chaperone work handoffs $2`. On lean2, v21 or lean1 also read `findings.md` beside this file.
 
 ## Never
@@ -46,7 +46,7 @@ Read `${CLAUDE_SKILL_DIR}/judgement.md`, the task, `chaperone spec get --key $0`
 questions of `chaperone lane $2`. A section's approach is the orchestrator's plan; an answered question is a decision.
 Both go in `brief.decisions`, and neither is asked again.
 
-Then hand off the goal, which the review and the PR body read: `chaperone work handoff $2 "$G/handoff.json"`, `status`
+Then hand off the goal, which the review reads: `chaperone work handoff $2 "$G/handoff.json"`, `status`
 `active`, `brief` `{goal, decisions}`. A handoff replaces the last, so write `summary`, `status`, `next_action` and the whole
 `brief` each time. Next: only when you need someone, at ready (8), and as 9 says.
 
@@ -69,12 +69,12 @@ code (all but `.md` files and `docs/`, plus the base profile's `[diff] code`) sk
 
 ## 4. Implement
 
-The smallest complete change, in commits with short plain messages. For a bug whose cause is not plain, invoke
+The smallest complete change, in commits with short plain messages. A bug whose cause is not plain: invoke
 `chaperone:diagnose` with the symptom, the failing command and `--fix`. No comment that restates the code.
 
 Keep a test only if it would fail without the change and the repo's bar asks for it. Never delete, skip or weaken one to get
-green on a real failure. Run only the tests that touch the change, as `chaperone slot run -- <command>`: all lanes share
-the slots, and verify runs the full `[tests]`. `brief.decisions` says which you ran and why. Lint, format, type and
+green on a real failure. Run only the tests that touch the change, as `chaperone slot run -- <command>`; verify
+runs the full `[tests]`. `brief.decisions` says which you ran and why. Lint, format, type and
 chaperone's own checks need none. A slot wait of 10 minutes or more goes in `blockers`.
 
 Past `code_lines` (added lines, tests not counted) cut what the done-when does not need, or split off a piece that stands alone.
@@ -87,7 +87,7 @@ A tool the task needs and this session lacks goes in `blockers`, with the line t
 
 ## 5. Smoke
 
-Evidence, not claims: run the changed code through the entry point a user or production uses, on this worktree's own setup,
+Evidence, not claims: run the change through the entry point a user or production uses, on this worktree's own setup,
 never production. Show the result the done-when promises, the flow next to it still working, and each new branch reached through
 its real caller. Where the base profile has `[smoke]`, verify runs that. Else write `smoke-$2.sh` at the worktree root
 for verify to run, and remove it once verify is done. No smoke that ran, after a real attempt: Needs you.
@@ -101,9 +101,10 @@ watches. Only `verify` limits itself.
 
 ## 6. Verify
 
-With no question open: `chaperone verify --work $2`, plus `--smoke smoke-$2.sh` for your own smoke, with
+With no question open, first say what the PR needs: `chaperone work words $2 "$G/words.json"`, the `summary` and `brief` of 8.
+Store it again, whole, when a fix makes it untrue. Then `chaperone verify --work $2`, plus `--smoke smoke-$2.sh` for your own smoke, with
 `run_in_background: true`, then end the turn (it can take 45 minutes). Commit nothing while it runs. `stopped` null: go to 7.
-Else do what its `why` says, all of it in one commit, and verify again. Beyond the `why`:
+Else do all its `why` says in one commit and verify again. Beyond the `why`:
 - Weigh each finding (`judgement.md`) and fix every one that holds. Fix `nits` beside them too, `chaperone finding label` each.
 - `tests` or `smoke` failed: run only the command it names until it passes.
 - "review not complete": verify again. Never commit only to get another review.
@@ -121,12 +122,12 @@ loop. Read its output, not its exit. No checks yet: watch once more after a minu
 in the `summary`.
 - Red: a known flake (`pipeline-profile --section "Known flakes"`; not listed or no such command, it is real) gets one
   `gh run rerun <run> --failed`, cited in the `summary`. Else fix it (`gh run view <run> --log-failed`), then 5, 6, `pr open --ci-fix`, and watch again. Still
-  red after two fixes: Needs you, with the check and its log's tail.
+  red after two fixes: Needs you, with the log's tail.
 - When the base profile's `[review]` has `daisy = true`, read `outside-review.md` beside this file. Else, where `daisy-cli`
-  exists, `daisy-cli context task <owner/repo#N>` shows what it holds; never wait for it.
+  exists, `daisy-cli context task <owner/repo#N>` shows what it holds.
 - After the watch, read the PR's reviews, comments and review threads. Fix what a user or production would meet (commit, 5, 6,
   `pr open`) or answer it in its thread. A bot's on a comment or doc is always fixed or answered, and its thread resolved.
-  List the rest in the `summary`.
+  The rest goes in the `summary`.
 - Each push for a thread, a review or a send-back is a round. At the cap of `pr_rounds` fix only a red CI and, on lean6, what is
   open on a comment or doc; the rest goes in the `summary` and `merge_case`. Never ask the owner for another round.
 
@@ -143,12 +144,12 @@ On the commit verify last ran on:
   "check_by_hand": ["<what only a person can check>"]}}
 ```
 
-The harness adds what it could not settle to `check_by_hand`: do not repeat it.
+Leave out `summary` and `brief` while the stored words hold. The harness adds what it could not settle to `check_by_hand`.
 A `reviewers` `error` in its output: hand off the same once more, then Needs you.
 
 ## 9. Wait, then done
 
-End the turn. Prompted after the ready handoff (a change asked for, a red check, a new thread, a merge queue ejection): hand off
+End the turn. Prompted after the ready handoff (a change, a red check, a thread, a merge queue ejection): hand off
 `active` before you commit, then 5 to 8. At the round cap fix only a red check or an ejection, and hand off ready again with the
 rest listed as open.
 
@@ -162,8 +163,8 @@ one-way act or a departure from a recorded decision; or a check you cannot pass 
 
 `chaperone ask --work $2 --to owner --reason <question.id> "<one question, readable alone>" --recommend "<your answer and why>"
 --option "<a>" --option "<b>" --blocks "<part of the done-when>" --link "<url or file:line>"`, or `--to orchestrator` when no person
-has to decide. For an act that is the owner's, ask for their yes and name what it is done to, never a command for them to run; once they
-typed it in this chat, run it yourself with `--said "<their words, as typed>"`.
+has to decide. For an act of the owner's, ask for their yes and name what it is done to, never a command to run; once they
+typed it here, run it yourself with `--said "<their words, as typed>"`.
 
 Keep building what is not blocked, and hand off `active`: `open_questions` `<question> (blocks: <part>)`, `blockers`
 `blocked on question <event_id>: <part>` or `parked: <part>, <why it waits>`, `next_action`

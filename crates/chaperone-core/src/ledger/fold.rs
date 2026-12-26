@@ -107,7 +107,7 @@ pub(super) fn fold(conn: &Connection, e: &Event) -> Result<(), LedgerError> {
         | SessionHeld => {}
         UsageReported if e.lane_id.is_none() => {}
         QueueAdded | QueueMoved | QueueRemoved | QueueLimited | QueueSwitched | QueueStarted
-        | QueueFailed => queue::fold(conn, e)?,
+        | QueueFailed | QueueUnafter => queue::fold(conn, e)?,
         OrchestratorSwitched | OrchestratorStarted | OrchestratorWoken | OrchestratorEnded
         | OrchestratorDecided => orchestrators::fold(conn, e)?,
         _ => fold_lane(conn, e)?,
