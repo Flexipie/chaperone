@@ -82,12 +82,15 @@ pub fn typed(work: i64) -> Result<(), Refusal> {
 }
 
 impl ActorArgs {
-    /// A spawned session that lost its names is refused, never the owner.
+    /// A spawned session that lost its names is refused, never the owner. One that also unset the
+    /// markers is not stopped (#544).
     pub fn or_owner(&self) -> Result<Actor, Refusal> {
         let actor = self.resolve();
         if actor != Actor::default() || in_agent_session() {
             return actor.check().map(|()| actor);
         }
+        // An agent's `ssh <host> chaperone merge` would count as the owner's. A pipe in the owner's
+        // own ssh terminal is refused too; a forced one (`ssh -tt`) passes (#682, #691).
         let over_ssh = std::env::var_os("SSH_CONNECTION").is_some() && !from_another();
         if over_ssh && said::owner().is_none() && !std::io::stdin().is_terminal() {
             return Err(Refusal::InvalidInput(NAMELESS.into()));

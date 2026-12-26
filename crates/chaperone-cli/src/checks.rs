@@ -84,6 +84,7 @@ const TESTS_TIMEOUT: Duration = Duration::from_secs(1800);
 pub(crate) const CHECKOUT_TIMEOUT: Duration = Duration::from_secs(600);
 /// `pr open`'s push and each of its gh calls.
 pub(crate) const FORGE_TIMEOUT: Duration = Duration::from_secs(120);
+/// Of `pr open`'s `git status`: a large repo under load passed 10 s (#333).
 const STATUS_TIMEOUT: Duration = FORGE_TIMEOUT;
 /// Of each test command's stdout and stderr, the end kept as evidence.
 const TAIL_BYTES: usize = 16 * 1024;
@@ -1472,6 +1473,7 @@ fn forge_tip(slug: &str, branch: Option<&str>) -> Result<(String, String), CliEr
 /// matches is pinned ([`git::pin`]), so nothing the lane does to the ref
 /// later in this process counts. The forge's repo is the ledger's, as the
 /// clone's config is the lane's to edit; an item without one is not checked.
+/// Not caught: a `gh` or binary the lane, the same user, put on its own `PATH` (#262).
 pub(crate) fn real_base(
     slug: Option<&str>,
     wt: &Path,
@@ -2248,7 +2250,8 @@ fn edited(
 
 /// One of the machine's heavy slots for lane `work`, one at a time on its
 /// `repo` (none inside a slot already), the slot number its commands run
-/// inside, and the event's `slot`.
+/// inside, and the event's `slot`. Taken before the deadline is set, so the wait
+/// is not timed (#306).
 fn test_slot(
     actor: &Actor,
     work: i64,
@@ -2726,7 +2729,8 @@ fn no_code(
 
 /// The file `CHAPERONE_PROFILE` names and its text, none when it is unset
 /// or empty: a regular file of at most [`USER_PROFILE_BYTES`], by an
-/// absolute path, so the directory it is run from never picks the file.
+/// absolute path, so the directory it is run from never picks the file. The lane's own shell
+/// can set it: fine only while what is read from it (`[cases]`) gates nothing (#363).
 fn user_profile() -> Result<Option<(PathBuf, String)>, CliError> {
     let path = std::env::var_os("CHAPERONE_PROFILE").filter(|p| !p.is_empty());
     let Some(path) = path.map(PathBuf::from) else {
@@ -3367,6 +3371,7 @@ fn run_one(
     env: &[(OsString, OsString)],
     deadline: Instant,
 ) -> Result<(Option<i32>, String), CliError> {
+    // Checked first: nice's own exit of 126 or 127 would read as a failed run (#306).
     if !executable(dir, &argv[0]) {
         return Err(refuse(format!(
             "could not start {argv:?}: not an executable file"

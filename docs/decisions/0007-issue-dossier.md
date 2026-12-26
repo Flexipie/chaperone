@@ -11,7 +11,7 @@ nobody wants in the issue body, links to related issues, ADRs and PRs, the files
 lanes touched, and which lanes have worked on the key and what they handed off. Today
 that is spread over the issue body, the spec slice (`spec get --key`), `work handoffs`
 per lane, worktree diffs, the `lane-brief` script and daisy's `context task`, which
-Chaperone never takes over ([cli-contract.md](../cli-contract.md) "Not in M1").
+Chaperone never takes over.
 
 The direction agreed on #69 (2026-11-07): Chaperone is not a tracker
 ([VISION.md](../VISION.md) non-goals). GitHub stays the source of truth for the issue's

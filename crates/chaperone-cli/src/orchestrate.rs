@@ -1066,6 +1066,7 @@ fn tend_one(
     let no_work = brief.no_work();
     if no_work && !(by_hand && status.is_none()) {
         let why = "no lanes and nothing queued";
+        // An open session keeps its lease: drafts may wait in it for the owner's yes (#510).
         if let (Some(session), None) = (&o.session, status) {
             ledger.orchestrator_end(actor, &o.repo, session, why)??;
         }

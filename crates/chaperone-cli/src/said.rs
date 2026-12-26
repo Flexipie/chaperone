@@ -245,6 +245,7 @@ fn sent_here(ledger: &Ledger, cmd: &Cmd, typed: &str) -> Result<Said, CliError> 
     if said.machine.is_none() || said.act != act.what {
         return Err(no(format!("the words are not for {}", act.what)));
     }
+    // Two machines' clocks: no difference between them is allowed for (#682).
     if act.since.is_some_and(|since| said.typed_at <= since) {
         return Err(no("the words are older than the question".into()));
     }

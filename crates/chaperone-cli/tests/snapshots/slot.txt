@@ -5,7 +5,7 @@ The machine's heavy-job slots, shared by every repo and ledger: in $CHAPERONE_SL
 Usage: chaperone slot [OPTIONS] <COMMAND>
 
 Commands:
-  run   Run the command in a slot: at once when one is free, else after those queued before it, saying on stderr whom it waits for. The slot is freed when the command ends or this process dies. Inside a slot ($CHAPERONE_SLOT set) it runs at once. Prints no envelope once the command starts: exits with its code, 128 + the signal that killed it
+  run   Run the command in a slot: at once when one is free, else after those queued before it, saying on stderr whom it waits for. The slot is freed when the command ends or this process dies, but killing this process leaves the command running: stop it by a `trap` of its own. Inside a slot ($CHAPERONE_SLOT set) it runs at once. Prints no envelope once the command starts: exits with its code, 128 + the signal that killed it
   list  Who holds a slot and who waits, in queue order: lane, command, pid, since (ms since the epoch), seconds and repo when it has one; a wait past 10 minutes is `long_wait`
   help  Print this message or the help of the given subcommand(s)
 

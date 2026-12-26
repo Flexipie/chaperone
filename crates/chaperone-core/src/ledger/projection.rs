@@ -1,6 +1,6 @@
 //! The fact bundle for one lane (R7), projected from its events. Gates read
 //! these facts, never events or prose. A fact no M1 event produces stays
-//! absent, so a gate that reads it denies (events.md, facts in M1).
+//! absent, so a gate that reads it denies ([`crate::pipeline::FACTS`]).
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -148,7 +148,6 @@ pub(crate) fn project(
                             qg_latest = Some(key);
                         }
                     }
-                    // Only a verdict that ran is one (events.md: `ran` only).
                     "merge_verdict" if ran => {
                         set(&mut f, "verdict.decision", text("decision"));
                         set(&mut f, "verdict.sha", p.head_sha.as_deref());

@@ -277,6 +277,7 @@ impl Ledger {
             },
         };
         let mut key = format!("approved:{work}:{}:{full}", pr.to_lowercase());
+        // After an overruled choice the owner can approve the same commit again (#590).
         if let Some(id) = self.newest_overrule(work)? {
             key += &format!(":{id}");
         }

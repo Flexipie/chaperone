@@ -142,6 +142,8 @@ pub fn on_head(ledger: &Ledger, work: i64, head: &str) -> Result<Option<Payload>
 
 /// Keyed by the run key and a digest of its fields, so the same reads replay and a new smoke
 /// appends.
+/// `would_meet` never sends the lane back: it is copied from the review, and no new smoke reopens
+/// it (#363).
 pub fn record(
     ledger: &Ledger,
     actor: &Actor,
