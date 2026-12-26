@@ -918,9 +918,9 @@ recorded on `lane.claimed` as the default stamp is. An id not embedded (`v19` to
 `invalid_input`, and so is `--pipeline` on a renewal, a takeover, or a claim of a lane already
 stamped. `v19`, `v20` (#367), `v21` and `lean1` (#647) are no longer embedded: their lanes still read, and any claim or gated
 command on one is `pipeline_unknown`, but a lane reopened after a cancel on one is stamped with the current pipeline (or
-`--pipeline`'s) by its next claim, and its older reviews count for no gate. On a stamped lane `check record` refuses `plan_check` and `merge_verdict` (events.md, producer):
-the harness runs them (`check run plan`, `check run verdict`); `check waive plan` and a smoke
-claim stay.
+`--pipeline`'s) by its next claim, and its older reviews count for no gate. On a stamped lane
+`check record` refuses `plan_check` and `merge_verdict` (events.md, producer):
+the harness runs them (`check run plan`, `check run verdict`); a smoke claim stays.
 
 `--source-text-file <file>` hands in the issue's own text at a lane's first claim, for a
 tracker the harness cannot read (Linear, a local issue store, plain text). The file is JSON
@@ -1818,7 +1818,7 @@ Each command is one transaction that appends one event (events.md, write rules).
 | `work update --status cancelled`, `work cancel` | ungated | `lane.cancelled` |
 | `work update`, any other change | ungated | `lane.updated`, or `pr.opened` when the PR goes from null to set |
 | `work claim`, `release`, `ready` | ungated | the matching `lane.*` kind |
-| `finding dispute`, `finding waive`, `finding accept`, `finding answer`, `finding label`, `finding overturn` | ungated | `finding.updated` |
+| `finding dispute`, `finding waive`, `finding answer`, `finding label`, `finding overturn` | ungated | `finding.updated` |
 | `work heartbeat` | none | none |
 | `migrate` | none | none (schema only) |
 
