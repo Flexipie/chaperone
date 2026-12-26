@@ -61,15 +61,11 @@ const HARNESS_CHECKS: &[&str] = &[
     "explain",
 ];
 
-/// Who may make a finding move (events.md, finding statuses). The lane
-/// only disputes one, so it never settles one.
 enum By {
     /// Anyone, for a `question` only (the guard checks the severity).
     Anyone,
     /// A session that has held the lane.
     Lane,
-    /// A session that never has: a recheck, or the owner (the ready
-    /// override's rule, cli-contract.md).
     Independent,
 }
 
@@ -205,7 +201,8 @@ impl Ledger {
 /// The clock for a write that passed none: now, or 1 ms past the newest
 /// event when now is not later (two commits in one millisecond, or a wall
 /// clock that stepped back). `--expected-updated-at` compares these
-/// strings, so a write in between always shows. One seek by rowid.
+/// strings, so a write in between always shows. After a
+/// clock that ran ahead, a lease reads live until the clock catches up (#141).
 fn write_clock(tx: &Transaction) -> Result<String, LedgerError> {
     const MS: &str = "'%Y-%m-%dT%H:%M:%fZ'";
     Ok(tx.query_row(
@@ -680,7 +677,6 @@ fn lane_guard(tx: &Transaction, event: &mut Event, lane_id: i64) -> Checked<()> 
                 change.to
             )));
         }
-        // Done is gated: only the engine's event folds it (events.md).
         if field == "status" && change.to == "done" && event.kind != PhaseEntered {
             refuse!(invalid(&format!(
                 "{} cannot move a lane to done",
@@ -1063,6 +1059,7 @@ fn waiver(tx: &Connection, lane_id: i64, session: &str, p: &Payload, to: &str) -
     if p.rest.contains_key("said") {
         return Ok(Ok(()));
     }
+    // The orchestrator wants the lane through, so it is never the only judge (#235).
     if exists(
         tx,
         "SELECT 1 FROM events WHERE lane_id = ?1 AND actor_session = ?2
@@ -1078,9 +1075,7 @@ fn waiver(tx: &Connection, lane_id: i64, session: &str, p: &Payload, to: &str) -
     Ok(Ok(()))
 }
 
-/// The owner's pause (cli-contract, `work update`): `owner-ui` moving a
-/// claimed or active lane to blocked, "paused by owner", and nothing
-/// else. The one update another pair may write over a live lease.
+/// The one update another pair may write over a live lease.
 fn owner_pause(event: &Event) -> bool {
     let p = &event.payload;
     let status = p.changed.get("status");
@@ -1099,8 +1094,6 @@ fn owner_pause(event: &Event) -> bool {
             }
 }
 
-/// The done of a lane whose current PR is recorded as merged, written over
-/// the lease of an agent that no longer runs (events.md, `past_lease`).
 fn merged_past_lease(tx: &Transaction, event: &Event, lane_id: i64) -> Result<bool, LedgerError> {
     let p = &event.payload;
     let done = p.changed.get("status").is_some_and(|c| c.to == "done");

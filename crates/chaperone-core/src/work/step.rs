@@ -1,5 +1,5 @@
 //! Where a lane is, by what the ledger recorded about it, never by its own
-//! `next_action` (cli-contract.md, `lanes`).
+//! `next_action`.
 
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};

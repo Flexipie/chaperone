@@ -46,7 +46,8 @@ const DEFAULT_LEASE_SECS: i64 = 900;
 /// Daisy's `tool` on handoff and event rows.
 const TOOL: &str = "chaperone";
 /// The owner's pause agent (the removed board's), and the blocker it
-/// writes: the one update it may make over another pair's live lease (cli-contract, `work update`).
+/// writes: the one update it may make over another pair's live lease (#119). It moves `updated_at`,
+/// so the lane's next `--expected-updated-at` is stale and it reads the pause.
 pub const OWNER_UI: &str = "owner-ui";
 pub const PAUSED_BY_OWNER: &str = "paused by owner";
 /// The Claude accounts a lane may run on (`work claim --account`).
@@ -807,6 +808,7 @@ impl Ledger {
                     p.rest.insert("past_lease".into(), json!(gone));
                 }
                 if let Some(to) = input.status.as_ref().filter(|s| **s != item.status) {
+                    // It would open the old questions again; `lane.reopened` does not (#552).
                     if is_terminal(&item.status) {
                         return Ok(Err(Refusal::InvalidInput(format!(
                             "a handoff cannot move work item {id} out of {}: {}",
@@ -841,8 +843,7 @@ impl Ledger {
                     }
                 }
                 p.rest.insert("handoff".into(), stored);
-                // Ready and done are gated (cli-contract.md, commands and
-                // transitions); a needs-you or progress handoff is not.
+                // A needs-you or progress handoff is not gated, so it always reaches the owner (#18).
                 let done = input.status.as_deref() == Some("done");
                 if done || input.enters_ready() {
                     let to = if done { Phase::Done } else { Phase::Ready };
@@ -879,7 +880,7 @@ impl Ledger {
     /// The owner's override of ready: `Some(true)` ready, `Some(false)` not,
     /// `None` back to the handoffs. One `lane.ready_overridden`, which
     /// leaves `updated_at` alone. Refused from any session that has held
-    /// the lane (cli-contract.md).
+    /// the lane.
     pub fn work_ready(
         &self,
         actor: &Actor,
@@ -1327,7 +1328,7 @@ pub(crate) fn handoff_at(r: &Row, base: usize) -> Result<Handoff, LedgerError> {
 /// ready handoff only exists past the `handoff` gate; the board then asks
 /// the gate again, so a later record can unsay it). Daisy also wants a
 /// review on the PR head and no open thread from a person; the ledger sees
-/// neither, so callers check them (cli-contract.md).
+/// neither, nor a commit pushed after that handoff with no check on it, so callers check them.
 fn ready_rule(
     item: &WorkItem,
     handoff: Option<&Handoff>,

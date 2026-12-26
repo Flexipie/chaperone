@@ -1,4 +1,4 @@
-# The review eval set (`chaperone review eval`, docs/cli-contract.md). `bug` is what a review
+# The review eval set (`chaperone review eval`). `bug` is what a review
 # must find (one, or a list); `known` lists real leftovers a review may find, which are not
 # scored; `noise` lists findings a lane judged wrong, counted when raised. Each matches a
 # finding by its path and a word, so each needs `paths` and `words`: one with none is refused.

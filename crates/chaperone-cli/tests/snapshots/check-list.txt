@@ -1,4 +1,4 @@
-Every check recorded on a lane, waivers, smokes and verdicts included, oldest first, each with its commit, time and who recorded it; findings is a count
+Every check recorded on a lane, waivers, smokes and verdicts included, oldest first, each with its commit, time and who recorded it; findings is a count. `outcome` `ran` is no pass: a harness run's is in `result`, a smoke script's in `exit`
 
 Usage: chaperone check list [OPTIONS] --work <WORK>
 

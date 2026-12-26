@@ -564,6 +564,7 @@ fn hold(db: &Path, queued: &mut [QueueItem], read: bool) -> Result<Option<String
     Ok(account.unwrap_or_default())
 }
 
+/// Only places in the queue: the ready gate, the verdict and `merge` read none of it (#628).
 fn settle(ledger: &Ledger, actor: &Actor) -> Result<Vec<Value>, CliError> {
     let quiet = ledger.now_plus(&format!("-{} seconds", starts::quiet_secs()))?;
     let lanes = ledger.queue()?.running.into_iter();
@@ -690,7 +691,9 @@ fn start_all(
     }))
 }
 
-/// Runs `spawn` for `item`. An error is why no item can start now.
+/// Runs `spawn` for `item`. An error is why no item can start now. `spawn` is the owner's own
+/// program (#489): it makes the worktree, claims the lane, starts the agent, and its last line on
+/// stdout is JSON with `status` (`started`) and `why` (the plan it picked).
 fn spawn(
     item: &QueueItem,
     text: Option<SourceText>,

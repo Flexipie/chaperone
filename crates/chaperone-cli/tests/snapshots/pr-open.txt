@@ -1,4 +1,4 @@
-Under the lane's run lock (a second run is a conflict, exit 4), on a clean worktree at the lane's branch tip: `check run` diff and tests (a pass on the same tree replays), refused past the pipeline's code line limit, with a file git counts no lines of, or when the tests fail. Then `git push origin <commit>:refs/heads/<branch>` and `gh pr create`, or an edit when the lane holds a PR or gh lists one for the branch, with a body made from ledger facts; a PR new to the ledger is recorded as `pr.opened` on that commit
+Under the lane's run lock (a second run is a conflict, exit 4), on a clean worktree at the lane's branch tip: `check run diff` (the same tree replays), refused with a file git counts no lines of that is no asset. The repo's tests are left to CI. Then `git push origin <commit>:refs/heads/<branch>` and `gh pr create`, or an edit when the lane holds a PR or gh lists one for the branch, with a body made from ledger facts; a PR new to the ledger is recorded as `pr.opened` on that commit
 
 Usage: chaperone pr open [OPTIONS] --work <WORK>
 

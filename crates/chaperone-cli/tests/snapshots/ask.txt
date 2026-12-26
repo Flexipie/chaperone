@@ -28,7 +28,7 @@ Options:
           A planned issue in the queue, before it has a lane: the question is on the work item its lane will claim, made here when there is none
 
       --to <TO>
-          Who it goes to
+          Who it goes to. One with a command or --reason question.one_way is always the owner's. A lane's question.product or question.scope is the orchestrator's while one not paused is on
           
           [possible values: orchestrator, owner]
 

@@ -178,7 +178,8 @@ impl Ledger {
         Ok(found.optional()?)
     }
 
-    /// Events written before `default_context` existed had 150,000 (#578).
+    /// A limit equal to its event's default was not passed by the owner, so this binary's own
+    /// default holds. Events written before `default_context` existed had 150,000 (#578).
     pub fn context_limit(&self, repo: &str) -> Result<u32, LedgerError> {
         let sql = "SELECT nullif(json_extract(payload_json, '$.max_context'),
                      coalesce(json_extract(payload_json, '$.default_context'), 150000))

@@ -50,7 +50,7 @@ pub fn merged_input(work: i64, pr: &str, head: String, v: &Value) -> MergedInput
         pr: pr.into(),
         merge_sha: text(&v["mergeCommit"]["oid"]),
         head,
-        // GitHub gives seconds; the ledger takes milliseconds (cli-contract.md).
+        // GitHub gives seconds; the ledger takes milliseconds.
         merged_at: format!("{}.000Z", text(&v["mergedAt"]).trim_end_matches('Z')),
         patch_id: None,
     }

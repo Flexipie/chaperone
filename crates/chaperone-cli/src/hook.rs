@@ -144,6 +144,7 @@ fn stopped(event: HookEvent, db: &Path, input: &Value, out: Option<&Value>) -> O
         resets_at: full.resets_at,
         until: None,
     };
+    // Not recorded, not stopped (#588): `queue run` goes on only with what the ledger holds.
     // A subagent's session goes on when its parent has room.
     let same = |h: &Hold| h.on && h.resets_at == hold.resets_at && h.model == hold.model;
     if input["agent_id"].is_null() && !last.as_ref().is_some_and(same) {
@@ -339,6 +340,7 @@ fn answer(
                     )
                 })
             };
+            // Each is marked read, so it blocks once (#496).
             let mut reasons = unread_answers(db, &actor, work);
             reasons.extend(moved());
             reasons.extend(unasked());
@@ -446,6 +448,7 @@ fn answer(
             let record = AttentionInput {
                 work,
                 kind: "prompted".into(),
+                // A prompt another session typed without this prefix counts as the owner's (#536).
                 by: match prompt.starts_with("Orchestrator") {
                     true => "orchestrator".into(),
                     false => "owner".into(),

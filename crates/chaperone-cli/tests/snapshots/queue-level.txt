@@ -4,7 +4,7 @@ Usage: chaperone queue level [OPTIONS] <LEVEL> <REPO>
 
 Arguments:
   <LEVEL>  [possible values: off, watch, auto]
-  <REPO>   A path to its checkout, or owner/name once it was on here before
+  <REPO>   A path to its checkout (with --machine, on that one), or owner/name once it was on there
 
 Options:
       --db <DB>            Path to the ledger (defaults to chaperone/ledger.db in the user data dir)
