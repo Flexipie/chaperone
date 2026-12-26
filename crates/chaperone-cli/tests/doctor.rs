@@ -1,6 +1,5 @@
 mod common;
 
-use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::process::Command;
 
@@ -46,8 +45,7 @@ impl Machine {
 
     fn bin(&self, name: &str, body: &str) {
         let at = self.path("bin").join(name);
-        std::fs::write(&at, format!("#!/bin/sh\n{body}\n")).unwrap();
-        std::fs::set_permissions(at, std::fs::Permissions::from_mode(0o755)).unwrap();
+        common::program(&at, body);
     }
 
     fn trust(&self, state: &str) {
@@ -104,8 +102,7 @@ commands = [["./smoke.sh"]]
 fn doctor_names_what_would_stop_a_first_lane() {
     let m = Machine::ready(PROFILE);
     let smoke = m.path("repo/smoke.sh");
-    std::fs::write(&smoke, "").unwrap();
-    std::fs::set_permissions(&smoke, std::fs::Permissions::from_mode(0o755)).unwrap();
+    common::program(&smoke, "");
     let clean = m.run(&["doctor"]);
     assert_eq!(
         clean["data"]["repos"]["o/r"],

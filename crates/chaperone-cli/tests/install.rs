@@ -3,6 +3,8 @@
 //! argv and refuses both removals, as Claude Code does when nothing is
 //! installed.
 
+mod common;
+
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -14,16 +16,13 @@ fn install_writes_the_embedded_plugin_and_registers_it() {
     let (bin, log) = (tmp.path().join("bin"), tmp.path().join("claude.log"));
     std::fs::create_dir(&bin).unwrap();
     let fake = bin.join("claude");
-    std::fs::write(
+    common::program(
         &fake,
         format!(
-            "#!/bin/sh\necho \"$*\" >> {log:?}\ncase \"$2 $3\" in\n\
+            "echo \"$*\" >> {log:?}\ncase \"$2 $3\" in\n\
              uninstall*|\"marketplace remove\") echo not found >&2; exit 1;;\nesac\n"
         ),
-    )
-    .unwrap();
-    let mode = std::os::unix::fs::PermissionsExt::from_mode(0o755);
-    std::fs::set_permissions(&fake, mode).unwrap();
+    );
     let run = |cmd: &str| -> Value {
         let path = std::env::var("PATH").unwrap();
         let out = Command::new(env!("CARGO_BIN_EXE_chaperone"))

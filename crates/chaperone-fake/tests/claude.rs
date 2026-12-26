@@ -1,5 +1,8 @@
 //! `runner::Agent::claude` against the scripted agent.
 
+#[path = "../../chaperone-cli/tests/common/program.rs"]
+mod program;
+
 use std::ffi::OsString;
 use std::os::unix::ffi::OsStringExt;
 use std::path::{Path, PathBuf};
@@ -278,13 +281,12 @@ fn a_broken_cli_is_refused() {
 fn streams(dir: &Path, stream: &[Value], then: &str) -> Agent {
     let lines: Vec<String> = stream.iter().map(Value::to_string).collect();
     let script = format!(
-        "#!/bin/sh\n[ \"$1\" = --version ] && {{ echo '1 (sh)'; exit 0; }}\n\
+        "[ \"$1\" = --version ] && {{ echo '1 (sh)'; exit 0; }}\n\
          cat > /dev/null\ncat <<'EOF'\n{}\nEOF\n{then}\n",
         lines.join("\n")
     );
     let bin = dir.join("claude");
-    std::fs::write(&bin, script).unwrap();
-    std::fs::set_permissions(&bin, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    program::program(&bin, script);
     let path = std::env::var_os("PATH").unwrap();
     Agent::probe(bin, [("PATH".into(), path)], soon()).unwrap()
 }
@@ -366,11 +368,10 @@ fn a_session_past_its_cap_only_in_cache_reads_completes() {
 #[test]
 fn a_line_without_end_is_cut() {
     let dir = tempfile::tempdir().unwrap();
-    let script = "#!/bin/sh\n[ \"$1\" = --version ] && { echo '1 (sh)'; exit 0; }\n\
+    let script = "[ \"$1\" = --version ] && { echo '1 (sh)'; exit 0; }\n\
                   cat > /dev/null\nhead -c 17000000 /dev/zero | tr '\\0' a\nsleep 30\n";
     let bin = dir.path().join("claude");
-    std::fs::write(&bin, script).unwrap();
-    std::fs::set_permissions(&bin, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    program::program(&bin, script);
     let path = std::env::var_os("PATH").unwrap();
     let agent = Agent::probe(bin, [("PATH".into(), path)], soon()).unwrap();
     let start = Instant::now();

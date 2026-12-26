@@ -1,4 +1,6 @@
-use std::os::unix::fs::PermissionsExt;
+#[path = "../../chaperone-cli/tests/common/program.rs"]
+mod program;
+
 use std::path::PathBuf;
 
 use chaperone_core::room::{Login, reset};
@@ -15,10 +17,8 @@ impl Setup {
             dir: tempfile::tempdir().unwrap(),
         };
         let d = s.dir.path().display();
-        let script = format!("#!/bin/sh\necho x >> {d}/log\ncat {d}/usage\n");
-        std::fs::write(s.dir.path().join("claude"), script).unwrap();
-        let mode = std::fs::Permissions::from_mode(0o755);
-        std::fs::set_permissions(s.dir.path().join("claude"), mode).unwrap();
+        let script = format!("echo x >> {d}/log\ncat {d}/usage\n");
+        program::program(s.dir.path().join("claude"), script);
         s
     }
 
@@ -178,8 +178,8 @@ fn the_last_reading_alone_is_not_full_past_its_reset() {
 #[test]
 fn a_slow_read_counts_from_its_end() {
     let s = Setup::new();
-    let slow = "#!/bin/sh\nsleep 2; echo broken >&2; exit 1\n";
-    std::fs::write(s.dir.path().join("claude"), slow).unwrap();
+    let slow = "sleep 2; echo broken >&2; exit 1\n";
+    program::program(s.dir.path().join("claude"), slow);
     let start = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap();

@@ -2,8 +2,9 @@
 //! `herdr` first on `PATH`: `agent list` prints herdr.json, or fails without
 //! one, and `agent prompt` is logged.
 
+mod common;
+
 use std::io::Write;
-use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::process::{Command, Output, Stdio};
 
@@ -25,11 +26,9 @@ impl Setup {
         let db = dir.path().join("ledger.db");
         let d = dir.path().display();
         let herdr = dir.path().join("herdr");
-        let script = format!(
-            "#!/bin/sh\n[ \"$2\" = list ] && exec cat {d}/herdr.json\necho \"$*\" >> {d}/prompts\n"
-        );
-        std::fs::write(&herdr, script).unwrap();
-        std::fs::set_permissions(&herdr, PermissionsExt::from_mode(0o755)).unwrap();
+        let script =
+            format!("[ \"$2\" = list ] && exec cat {d}/herdr.json\necho \"$*\" >> {d}/prompts\n");
+        common::program(&herdr, script);
         let s = Setup { dir, db };
         s.ok("lane", &["migrate"]);
         for i in 1..=n {
