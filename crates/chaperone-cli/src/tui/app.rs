@@ -16,6 +16,7 @@ use serde_json::{Value, json};
 use super::data::{Job, NONE_OPEN, Read, Snapshot, says, seconds_since, str, works};
 use super::theme::Theme;
 use crate::issues;
+use crate::lanes::MERGING;
 use crate::machines::{Machines, UNNAMED};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -26,12 +27,21 @@ pub enum Tab {
     Lanes,
     Queue,
     Usage,
+    Merges,
 }
 
-pub const TABS: [Tab; 5] = [Tab::Home, Tab::Inbox, Tab::Lanes, Tab::Queue, Tab::Usage];
+pub const TABS: [Tab; 6] = [
+    Tab::Home,
+    Tab::Inbox,
+    Tab::Lanes,
+    Tab::Queue,
+    Tab::Usage,
+    Tab::Merges,
+];
 const REREAD_PLANS: Duration = Duration::from_secs(300);
 const REREAD_STATES: Duration = Duration::from_secs(30);
 const REREAD_ISSUES: Duration = Duration::from_secs(60);
+const REREAD_MERGE_QUEUES: Duration = Duration::from_secs(60);
 const REREAD_KEPT_PLANS: Duration = Duration::from_secs(60);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -253,13 +263,14 @@ pub const KEYS: &[Key] = &[
     key(
         Act::Show(Tab::Inbox),
         &[Char('1')],
-        "1-4",
+        "1-5",
         "",
-        "Inbox Lanes Queue Usage",
+        "Inbox Lanes Queue Usage Merges",
     ),
     key(Act::Show(Tab::Lanes), &[Char('2')], "2", "", ""),
     key(Act::Show(Tab::Queue), &[Char('3')], "3", "", ""),
     key(Act::Show(Tab::Usage), &[Char('4')], "4", "", ""),
+    key(Act::Show(Tab::Merges), &[Char('5')], "5", "", ""),
     key(
         Act::Up,
         &[KeyCode::Up, Char('k')],
@@ -420,6 +431,11 @@ pub struct App {
     pub plans_error: Option<String>,
     plans_read: Option<Instant>,
     kept_plans_read: Option<Instant>,
+    /// The PRs in the merge queues, by repo and position, and by repo when and how it was read.
+    pub merges: Vec<Value>,
+    pub merge_queues: Value,
+    pub merge_queues_error: Option<String>,
+    merge_queues_read: Option<Instant>,
     machine_rows: Vec<Value>,
     asked: HashSet<Read>,
 }
@@ -431,10 +447,12 @@ pub fn lane_id(row: &Value) -> Option<LaneId<'_>> {
     Some((str(row, "machine"), row["work_id"].as_i64()?))
 }
 
-type Identity = ([Value; 7], bool);
+type Identity = ([Value; 8], bool);
 
 fn identity(row: &Value) -> Identity {
-    let fields = ["machine", "work_id", "id", "repo", "key", "tool", "name"];
+    let fields = [
+        "machine", "work_id", "id", "repo", "key", "tool", "name", "number",
+    ];
     (fields.map(|f| row[f].clone()), row["group"] == "repo")
 }
 
@@ -458,6 +476,7 @@ fn is_repo(text: &str) -> bool {
 pub fn needs_owner(row: &Value) -> bool {
     match str(row, "group") {
         "question" => row["state"] == "open" && row["to"] != "orchestrator",
+        "ready" => row["state"] != MERGING,
         group => group != "repo" && group != "choice",
     }
 }
@@ -471,11 +490,14 @@ impl App {
     }
 
     fn all(&self, tab: Tab) -> &[Value] {
+        if tab == Tab::Merges {
+            return &self.merges;
+        }
         self.data.as_ref().map_or(&[], |d| match tab {
             Tab::Inbox => &d.inbox,
             Tab::Lanes => &d.lanes,
             Tab::Queue => &d.queue,
-            Tab::Home | Tab::Usage => &[],
+            Tab::Home | Tab::Usage | Tab::Merges => &[],
         })
     }
 
@@ -517,6 +539,7 @@ impl App {
             Tab::Inbox => of(Pane::Needs, self.rows(tab)).collect(),
             Tab::Lanes => of(Pane::Lanes, self.rows(tab)).collect(),
             Tab::Queue => of(Pane::Queue, self.rows(tab)).collect(),
+            Tab::Merges => of(Pane::Merged, self.rows(tab)).collect(),
             Tab::Usage => Vec::new(),
         }
     }
@@ -578,6 +601,7 @@ impl App {
             "waiting",
             "says",
             "choice",
+            "author",
         ];
         let has = |row: &&Value| {
             let repo = self.repo.as_deref().is_none_or(|r| repo_name(row) == r);
@@ -588,6 +612,12 @@ impl App {
                 || titled().contains(&filter))
         };
         rows.iter().filter(has).collect()
+    }
+
+    pub fn has_merge_queue(&self) -> bool {
+        let known = self.merge_queues.as_object().is_some_and(|q| !q.is_empty());
+        let mut inbox = self.all(Tab::Inbox).iter();
+        known || inbox.any(|r| r["state"] == MERGING)
     }
 
     pub fn count(&self, tab: Tab) -> usize {
@@ -710,7 +740,7 @@ impl App {
         let reads = self.data.as_ref().map_or(&[][..], |d| match self.tab {
             Tab::Home => &d.read[..],
             Tab::Inbox => &d.read[..1],
-            Tab::Lanes => &d.read[1..2],
+            Tab::Lanes | Tab::Merges => &d.read[1..2],
             Tab::Queue => &d.read[2..],
             Tab::Usage => &[],
         });
@@ -773,6 +803,7 @@ impl App {
                 Step::Issues => self.reading(&Read::Issues(new.repo.clone())),
                 _ => false,
             },
+            _ if self.tab == Tab::Merges => self.merge_queues.is_null(),
             _ => self.tab == Tab::Usage && self.reading_plans(),
         };
         self.busy
@@ -1707,7 +1738,7 @@ impl App {
             && match read {
                 Read::Repos => self.repos.is_none(),
                 Read::Issues(repo) => !self.issues.contains_key(repo),
-                Read::Plans(_) | Read::KeptPlans => true,
+                Read::Plans(_) | Read::KeptPlans | Read::MergeQueues => true,
                 Read::State(_) | Read::Lane(..) | Read::BeforeMerge(..) => true,
             }
     }
@@ -1789,6 +1820,9 @@ impl App {
             && due(self.kept_plans_read, REREAD_KEPT_PLANS)
         {
             wants.push(Read::KeptPlans);
+        }
+        if self.tab == Tab::Merges && due(self.merge_queues_read, REREAD_MERGE_QUEUES) {
+            wants.push(Read::MergeQueues);
         }
         wants.retain(|w| self.asked.insert(w.clone()));
         wants
@@ -1878,6 +1912,14 @@ impl App {
                 let read = |v| serde_json::from_value(v).unwrap_or_default();
                 self.github = rows.ok().map(|rows| rows.into_iter().map(read).collect());
             }
+            Read::MergeQueues => {
+                self.asked.remove(&read);
+                self.merge_queues_read = Some(Instant::now());
+                self.merge_queues_error = rows.as_ref().err().cloned();
+                if let Some(read) = rows.ok().and_then(|mut rows| rows.pop()) {
+                    self.keep_merges(read);
+                }
+            }
             Read::Plans(_) | Read::KeptPlans => {
                 self.asked.remove(&read);
                 match read {
@@ -1889,6 +1931,24 @@ impl App {
                 self.plans = rows.ok().or(self.plans.take());
             }
         }
+    }
+
+    /// A repo that was not read this time keeps its last reading.
+    fn keep_merges(&mut self, mut read: Value) {
+        let mut rows: Vec<Value> = match read["rows"].take() {
+            Value::Array(rows) => rows,
+            _ => Vec::new(),
+        };
+        let mut repos = read["repos"].take();
+        for (repo, now) in repos.as_object_mut().into_iter().flatten() {
+            let was = &self.merge_queues[repo];
+            if now["error"].is_string() && was["at"].is_u64() {
+                (now["at"], now["cut"]) = (was["at"].clone(), was["cut"].clone());
+                rows.extend(self.merges.extract_if(.., |r| r["repo"] == *repo));
+            }
+        }
+        rows.sort_by(|a, b| str(a, "repo").cmp(str(b, "repo")));
+        (self.merges, self.merge_queues) = (rows, repos);
     }
 
     pub fn news(&mut self) -> Option<&Result<String, String>> {

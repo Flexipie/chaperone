@@ -180,7 +180,7 @@ pub fn inbox(
     };
     let agents = agents.as_ref().and_then(|(a, _)| a.as_array());
     let mut rows = rows(ledger, db, &queues, agents.map(Vec::as_slice))?;
-    merge_queues(&mut rows, &lanes);
+    merge_queues(&mut rows, &lanes, &pr_states(&lanes));
     let unread = gather(&mut rows, machines, others);
     if as_json {
         meta.source_freshness = unread.map(|m| json!({ "machines": m }));
@@ -343,20 +343,27 @@ pub fn rows(
     Ok(rows)
 }
 
-fn merge_queues(rows: &mut Vec<Value>, lanes: &[LaneRow]) {
-    let open = |l: &&LaneRow| {
-        let pr = l.item.pr_ref.as_deref().is_some_and(pr_ref_ok);
-        pr && l.item.status == "review" && l.merged_at.is_none() && l.refused.is_none()
-    };
-    let lanes: Vec<&LaneRow> = lanes.iter().filter(open).collect();
-    let prs = lanes.iter().filter_map(|l| l.item.pr_ref.clone());
-    let prs: Vec<String> = prs.collect();
-    let read = pulls(&prs, MERGE_QUEUE, SHARED_SECS);
+pub type PrStates = BTreeMap<String, Result<Value, String>>;
+
+fn in_review(lanes: &[LaneRow]) -> impl Iterator<Item = (&LaneRow, &String)> {
+    let open =
+        |l: &&LaneRow| l.item.status == "review" && l.merged_at.is_none() && l.refused.is_none();
+    let lanes = lanes.iter().filter(open);
+    lanes.filter_map(|l| Some((l, l.item.pr_ref.as_ref().filter(|pr| pr_ref_ok(pr))?)))
+}
+
+pub fn pr_states(lanes: &[LaneRow]) -> PrStates {
+    let prs: Vec<String> = in_review(lanes).map(|(_, pr)| pr.clone()).collect();
+    pulls(&prs, MERGE_QUEUE, SHARED_SECS)
+}
+
+pub fn merge_queues(rows: &mut Vec<Value>, lanes: &[LaneRow], read: &PrStates) {
     let mut unread = BTreeMap::new();
-    for (lane, pr) in lanes.into_iter().zip(&prs) {
-        let found = match &read[pr] {
-            Ok(found) => merge_queue(lane, found),
-            Err(why) => {
+    for (lane, pr) in in_review(lanes) {
+        let found = match read.get(pr) {
+            None => None,
+            Some(Ok(found)) => merge_queue(lane, found),
+            Some(Err(why)) => {
                 let repo = pr.split('#').next().unwrap_or_default();
                 unread.entry(repo.to_lowercase()).or_insert((repo, why));
                 None
@@ -407,6 +414,7 @@ fn sort(rows: &mut [Value]) {
         let state = by_state.then(|| r["state"].to_string());
         (
             group,
+            r["state"] == MERGING,
             !r["answer"].is_null(),
             r["to"] == "orchestrator",
             state,

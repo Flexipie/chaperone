@@ -87,6 +87,8 @@ fn show(
     });
     let agents = want.clone();
     thread::spawn(move || data::follow_agents(|a| agents.send(Want::Agents(a)).is_ok()));
+    let (prs, path) = (want.clone(), db.to_path_buf());
+    thread::spawn(move || data::follow_prs(&path, |p| prs.send(Want::Prs(p)).is_ok()));
     if !read_only {
         let db = db.to_path_buf();
         thread::spawn(move || data::keep_swept(&db));

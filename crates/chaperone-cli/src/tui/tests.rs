@@ -129,7 +129,10 @@ fn a_question_answered_elsewhere_keeps_the_typed_text_and_shows_the_first_answer
     let machines = Machines::load(&db).unwrap();
     let mut app = App::of(&machines.machine);
     app.tab = Tab::Inbox;
-    app.load(snapshot(&ledger, &machines, &db, None, None).map_err(|_| "read".into()));
+    app.load(
+        snapshot(&ledger, &machines, &db, None, None, &Default::default())
+            .map_err(|_| "read".into()),
+    );
 
     press(&mut app, KeyCode::Char('a'));
     app.on(Event::Paste("mine".into()));
@@ -2060,8 +2063,15 @@ fn the_ui_starts_on_home_and_the_keys_of_the_other_pages_stay() {
     let mut app = App::default();
     app.load(Ok(rows(vec![], vec![])));
     assert_eq!(app.tab, Tab::Home);
-    let pages = [Tab::Inbox, Tab::Lanes, Tab::Queue, Tab::Usage, Tab::Home];
-    for (key, tab) in ['1', '2', '3', '4', '0'].into_iter().zip(pages) {
+    let pages = [
+        Tab::Inbox,
+        Tab::Lanes,
+        Tab::Queue,
+        Tab::Usage,
+        Tab::Merges,
+        Tab::Home,
+    ];
+    for (key, tab) in ['1', '2', '3', '4', '5', '0'].into_iter().zip(pages) {
         press(&mut app, KeyCode::Char(key));
         assert_eq!(app.tab, tab);
     }
@@ -2069,7 +2079,7 @@ fn the_ui_starts_on_home_and_the_keys_of_the_other_pages_stay() {
         press(&mut app, KeyCode::Tab);
         assert_eq!(app.tab, tab);
     }
-    for tab in pages[..4].iter().rev() {
+    for tab in pages[..5].iter().rev() {
         press(&mut app, KeyCode::BackTab);
         assert_eq!(app.tab, *tab);
     }
@@ -2166,7 +2176,7 @@ fn merged_today_is_what_merged_since_midnight_here() {
         }
     }
     let machines = Machines::load(&db).unwrap();
-    let read = snapshot(&ledger, &machines, &db, None, None);
+    let read = snapshot(&ledger, &machines, &db, None, None, &Default::default());
     let read = read.unwrap_or_else(|_| panic!("read"));
     let titles: Vec<_> = read.merged.iter().map(|r| &r["title"]).collect();
     assert_eq!(titles, ["title 1"]);
@@ -2594,4 +2604,114 @@ fn what_was_chosen_for_the_owner_is_overruled_from_the_inbox() {
         matches!(&job, Some(Job::Overrule { id: 7, text, .. }) if text == "Keep it."),
         "{job:?}"
     );
+}
+
+fn entry(repo: &str, position: usize, title: &str) -> Value {
+    json!({"repo": repo, "position": position, "pr": format!("{repo}#{}", position + 70),
+        "number": position + 70, "title": title, "author": "ann", "own": false,
+        "state": "checks running", "enqueued_at": "2026-01-01T00:00:00Z"})
+}
+
+fn merges(app: &mut App, rows: Vec<Value>, repos: Value) {
+    let read = Ok(vec![json!({"rows": rows, "repos": repos})]);
+    app.found(Read::MergeQueues, read);
+}
+
+fn read_ago(secs: u64) -> Value {
+    json!({"at": super::data::now() - secs})
+}
+
+#[test]
+fn a_merge_queue_not_read_again_keeps_its_prs_and_says_since_when() {
+    let mut app = app(vec![], vec![]);
+    app.tab = Tab::Merges;
+    assert!(screen(&mut app, 100, 24).join("").contains("Asking GitHub"));
+    let rows = vec![entry("o/a", 1, "first"), entry("o/b", 1, "other")];
+    let repos = json!({"o/a": read_ago(180), "o/b": read_ago(5), "o/empty": read_ago(5)});
+    merges(&mut app, rows, repos);
+    let shown = screen(&mut app, 100, 24).join("\n");
+    assert!(
+        shown.contains("o/empty: no PR in the merge queue"),
+        "{shown}"
+    );
+
+    let failed = json!({"error": "HTTP 502"});
+    let repos = json!({"o/a": failed, "o/b": read_ago(5), "o/never": failed});
+    merges(&mut app, vec![entry("o/b", 1, "other")], repos);
+    let shown = screen(&mut app, 100, 24).join("\n");
+    for said in [
+        "o/a, read 3m ago, not read again: HTTP 502  1",
+        "first",
+        "o/never: not read: HTTP 502",
+    ] {
+        assert!(shown.contains(said), "{said}: {shown}");
+    }
+    assert!(!shown.contains("o/empty"), "{shown}");
+
+    app.found(Read::MergeQueues, Err("no ledger".into()));
+    let shown = screen(&mut app, 100, 24).join("\n");
+    assert!(
+        shown.contains("no ledger") && shown.contains("first"),
+        "{shown}"
+    );
+}
+
+#[test]
+fn a_narrow_merge_queue_keeps_number_position_and_state() {
+    let mut app = app(vec![], vec![]);
+    app.tab = Tab::Merges;
+    let rows = vec![entry("o/a", 12, &"long ".repeat(30))];
+    merges(&mut app, rows, json!({"o/a": read_ago(5)}));
+    let shown = screen(&mut app, 40, 10);
+    let row = shown.iter().find(|l| l.contains("#82")).unwrap();
+    assert!(row.contains("12 #82 checks running long"), "{row}");
+    assert!(shown.join("").contains('…'), "{shown:#?}");
+    for (width, height) in [(20, 5), (1, 1), (80, 3)] {
+        screen(&mut app, width, height);
+    }
+}
+
+#[test]
+fn merge_queues_are_read_on_their_page_only_and_once_a_minute() {
+    let mut app = app(vec![], vec![]);
+    for tab in [Tab::Home, Tab::Inbox, Tab::Lanes, Tab::Queue, Tab::Usage] {
+        app.tab = tab;
+        assert!(!app.wants().contains(&Read::MergeQueues), "{tab:?}");
+    }
+    app.tab = Tab::Merges;
+    assert!(app.wants().contains(&Read::MergeQueues));
+    merges(&mut app, vec![], json!({}));
+    assert!(!app.wants().contains(&Read::MergeQueues));
+    let shown = screen(&mut app, 80, 24).join("");
+    assert!(shown.contains("No merge queue in the repos"), "{shown}");
+    app.tab = Tab::Home;
+    assert!(!screen(&mut app, 100, 24)[0].contains("Merges"));
+}
+
+#[test]
+fn a_pr_that_moves_up_the_merge_queue_stays_selected() {
+    let mut app = app(vec![], vec![]);
+    app.tab = Tab::Merges;
+    let rows: Vec<Value> = (1..=3).map(|n| entry("o/a", n, "t")).collect();
+    merges(&mut app, rows.clone(), json!({"o/a": read_ago(5)}));
+    press(&mut app, KeyCode::End);
+    merges(&mut app, rows[1..].to_vec(), json!({"o/a": read_ago(5)}));
+    assert_eq!(app.selected_row().unwrap().1["number"], 73);
+}
+
+#[test]
+fn a_lane_in_the_merge_queue_says_so_and_needs_nothing_from_the_owner() {
+    let mut merging = ready(1);
+    merging["state"] = json!("merging");
+    merging["why"] = json!("position 2 in the merge queue, checks running");
+    let mut app = home(vec![merging], vec![lane(1, "t", "idle")]);
+    assert!(app.pane(Pane::Needs).is_empty());
+    assert!(screen(&mut app, 100, 24)[0].contains("Merges"));
+    assert_eq!(app.count(Tab::Inbox), 0);
+    for tab in [Tab::Inbox, Tab::Lanes] {
+        app.tab = tab;
+        let shown = screen(&mut app, 160, 24).join("");
+        assert!(shown.contains("position 2 in the merge queue"), "{shown}");
+        assert!(!app.offers(Act::Merge));
+    }
 }

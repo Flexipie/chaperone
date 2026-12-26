@@ -12,10 +12,11 @@ use super::app::{
     Act, App, Dialog, Issue, KEYS, Key, New, PANES, Pane, Step, TABS, Tab, lane_id, needs_owner,
     repo_name,
 };
-use super::data::{REPOS, age, checks_itself, count, short, str, until, with_key, works};
+use super::data::{REPOS, age, checks_itself, count, now, short, str, until, with_key, works};
 use super::theme::{ACCENT, BAD, BOLD, DIM, GOOD, NEEDS, Theme, spinner};
 use crate::inbox::span;
 use crate::lane::symbol;
+use crate::lanes::MERGING;
 use crate::orchestrate::ago;
 
 const WIDE: u16 = 120;
@@ -112,6 +113,7 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
             Tab::Lanes => ui.lanes(app, body),
             Tab::Queue => ui.queue(app, body),
             Tab::Usage => ui.usage(app, body),
+            Tab::Merges => ui.merges(app, body),
         };
     }
     ui.rule(row(last.saturating_sub(1)));
@@ -186,9 +188,13 @@ impl Ui<'_> {
             (Tab::Lanes, "Lanes"),
             (Tab::Queue, "Queue"),
             (Tab::Usage, "Usage"),
+            (Tab::Merges, "Merges"),
         ];
         for (tab, name) in tabs {
             let on = app.tab == tab;
+            if tab == Tab::Merges && !on && !app.has_merge_queue() {
+                continue;
+            }
             let n = app.count(tab);
             let waits = tab == Tab::Inbox && n > 0;
             let label = if on { BOLD } else { Style::new() };
@@ -199,7 +205,7 @@ impl Ui<'_> {
                 ..area
             };
             let mut spans = vec![Span::styled(format!(" {name} "), label)];
-            if !matches!(tab, Tab::Home | Tab::Usage) {
+            if !matches!(tab, Tab::Home | Tab::Usage | Tab::Merges) {
                 spans.push(Span::styled(format!("{n} "), number));
             }
             let width = self.line(place, spans);
@@ -621,6 +627,9 @@ impl Ui<'_> {
             }
             "ready" => {
                 out.field("PR", str(row, "pr"));
+                if row["state"] == MERGING {
+                    out.strong("Merges", str(row, "says"));
+                }
                 out.strong("Order", str(row, "order"));
                 out.field("Why safe", str(brief, "merge_case"));
                 out.list("By hand", &brief["check_by_hand"]);
@@ -1140,6 +1149,131 @@ impl Ui<'_> {
             self.line(more, vec![Span::raw("↓")]);
         }
         top
+    }
+
+    fn merges(&mut self, app: &App, area: Rect) -> usize {
+        let width = usize::from(area.width);
+        let mut above = Prose::new(width.saturating_sub(2));
+        if let Some(why) = &app.merge_queues_error {
+            above.point("!".fg(BAD), why, Style::new());
+        } else if app.merge_queues.is_null() {
+            let mark = spinner(app.frame).fg(ACCENT);
+            above.point(mark, "Asking GitHub for the merge queues", Style::new());
+        }
+        let queues = app.merge_queues.as_object();
+        for (repo, read) in queues.into_iter().flatten() {
+            if app.merges.iter().any(|r| r["repo"] == **repo) {
+                continue;
+            }
+            let (mark, none) = match read["error"].is_string() {
+                true => ("!".fg(BAD), ""),
+                false => (" ".into(), "no PR in the merge queue, "),
+            };
+            let text = format!("{repo}: {none}{}", merge_queue_read(read));
+            above.point(mark, &text, Style::new());
+        }
+        let most = usize::from(area.height) / 2;
+        if above.0.len() > most {
+            above.0.truncate(most.saturating_sub(1));
+            above.0.push(Line::from("  …"));
+        }
+        for (line, row) in above.0.iter().zip(area.rows()) {
+            self.line(row, [vec![" ".into()], line.spans.clone()].concat());
+        }
+        let used = above.0.len() as u16 + u16::from(!above.0.is_empty());
+        let mut list = Rect {
+            y: area.y + used,
+            height: area.height.saturating_sub(used),
+            ..area
+        }
+        .intersection(area);
+        let rows = app.rows(Tab::Merges);
+        if rows.is_empty() {
+            let none = "No merge queue in the repos of these lanes";
+            if app.filtered() || queues.is_some_and(|q| q.is_empty()) {
+                self.middle(list, &none_of(app, none, ""));
+            }
+            return 0;
+        }
+
+        let row = rows[app.selected()];
+        let mut out = Prose::new(width.saturating_sub(2));
+        let title = format!("{}  {}", str(row, "pr"), str(row, "title"));
+        out.strong("PR", &title);
+        out.field("Author", str(row, "author"));
+        let waits = age(str(row, "enqueued_at"));
+        let state = format!(
+            "position {}, {}, for {waits}",
+            row["position"],
+            str(row, "state")
+        );
+        out.field("In queue", &state);
+        out.field("Lane", str(row, "key"));
+        if row["own"] == true {
+            out.field("*", "yours, or a lane's");
+        }
+
+        let gap = if area.width >= WIDE { 2 } else { 1 };
+        let widest = |min: usize, max: usize, text: &dyn Fn(&Value) -> String| {
+            let widths = rows.iter().map(|r| Span::raw(text(r)).width());
+            widths.max().unwrap_or(0).clamp(min, max) + gap
+        };
+        let place = widest(1, 4, &|r| r["position"].to_string());
+        let number = widest(2, 8, &|r| format!("#{}", r["number"]));
+        let state = widest(5, 14, &|r| str(r, "state").into());
+        let (author, added) = match width {
+            80.. => (widest(6, 16, &|r| str(r, "author").into()), 5 + gap),
+            _ => (0, 0),
+        };
+        let lane = match area.width {
+            WIDE.. => widest(4, 24, &key_of_lane),
+            _ => 0,
+        };
+        let fixed = place + number + state + author + added + lane + 4;
+        let title = width.saturating_sub(fixed).max(4);
+        let columns = |c: [&str; 7], most: usize| {
+            let cells = [
+                (c[0], place, 1),
+                (c[1], number, 1),
+                (c[2], state, 1),
+                (c[3], title, most),
+                (c[4], author, 1),
+                (c[5], lane, 1),
+                (c[6], added, 1),
+            ];
+            grid(&cells, gap)
+        };
+        let mut head = vec![Span::raw("   ")];
+        let names = ["#", "PR", "STATE", "TITLE", "AUTHOR", "LANE", "ADDED"];
+        head.extend(columns(names, 1).into_iter().flatten().map(Stylize::bold));
+        self.line(list.rows().next().unwrap_or(list), head);
+        list.y += 1;
+        list.height = list.height.saturating_sub(1);
+        let entries = grouped(&rows, |r| {
+            let repo = str(r, "repo");
+            format!("{repo}, {}", merge_queue_read(&app.merge_queues[repo]))
+        });
+        self.list(app, list, entries, &out.0, |i, most| {
+            let row = rows[i];
+            let columns = columns(
+                [
+                    &row["position"].to_string(),
+                    &format!("#{}", row["number"]),
+                    str(row, "state"),
+                    str(row, "title"),
+                    str(row, "author"),
+                    &key_of_lane(row),
+                    &age(str(row, "enqueued_at")),
+                ],
+                most,
+            );
+            if row["own"] != true {
+                return (" ".into(), columns);
+            }
+            let bold = |line: Vec<Span<'static>>| line.into_iter().map(Stylize::bold).collect();
+            let columns = columns.into_iter().map(bold).collect();
+            (Span::styled("*", BOLD.fg(ACCENT)), columns)
+        })
     }
 
     fn page(&mut self, app: &App, area: Rect) -> usize {
@@ -2221,6 +2355,20 @@ fn none_of(app: &App, none: &str, then: &str) -> String {
     }
 }
 
+/// When a repo's merge queue was read, and why not since.
+fn merge_queue_read(read: &Value) -> String {
+    let at = read["at"].as_u64();
+    let at = at.map(|at| format!("read {} ago", span(now().saturating_sub(at))));
+    let why = read["error"].as_str();
+    let why = why.map(|why| match at {
+        Some(_) => format!("not read again: {why}"),
+        None => format!("not read: {why}"),
+    });
+    let cut = read["cut"].as_str().map(String::from);
+    let said: Vec<String> = [at, cut, why].into_iter().flatten().collect();
+    said.join(", ")
+}
+
 fn waits_in_queue(item: &Value) -> &str {
     match item["waiting"].is_null() {
         true => "nothing: it starts next",
@@ -2303,6 +2451,7 @@ fn state_name(row: &Value) -> &'static str {
         "not cleaned up" => "Not cleaned up",
         "no orchestrator" => "Not open",
         "not woken" => "Not woken",
+        "not read" => "Not read",
         _ => "Needs you",
     }
 }
@@ -2314,7 +2463,9 @@ fn group(row: &Value) -> &'static str {
         ("question", _) => "Answered, not yet read",
         ("choice", "overruled") => "Chosen for you, overruled",
         ("choice", _) => "Chosen for you",
+        ("ready", MERGING) => "In the merge queue",
         ("ready", _) => "Ready to merge",
+        ("queue", "not read") => "Merge queue not read",
         ("queue", "restarting") => "Orchestrator restarting",
         ("queue", "paused") => "Orchestrator paused",
         ("queue", "no orchestrator") => "No orchestrator",
@@ -2357,6 +2508,7 @@ fn give_lines(entries: &mut Vec<Entry>, room: usize, needs: impl Fn(usize) -> us
 fn asks(row: &Value) -> &str {
     match str(row, "group") {
         "question" => str(row, "question"),
+        "ready" if row["state"] == MERGING => str(row, "says"),
         "ready" if !row["order"].is_null() => str(row, "order"),
         "ready" => str(row, "title"),
         "choice" => str(row, "choice"),
@@ -2373,7 +2525,9 @@ fn handed_off(lane: &Value) -> String {
 }
 
 fn waits_for(row: &Value, waiting: Option<&Value>) -> String {
-    if let Some(waiting) = waiting.filter(|w| w["group"] == "blocked" || w["state"] == "open") {
+    let says =
+        |w: &&Value| w["group"] == "blocked" || w["state"] == "open" || w["state"] == MERGING;
+    if let Some(waiting) = waiting.filter(says) {
         return asks(waiting).into();
     }
     if checks_itself(row) || row["quiet_since"].is_string() {
@@ -2440,6 +2594,13 @@ fn on(app: &App, machine: &str) -> String {
     match machine == app.machine {
         true => String::new(),
         false => format!(" on {machine}"),
+    }
+}
+
+fn key_of_lane(entry: &Value) -> String {
+    match entry["work_id"].is_null() {
+        true => String::new(),
+        false => key_of(entry),
     }
 }
 
