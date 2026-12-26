@@ -1,4 +1,4 @@
-The owner's rating of a merged item; the newest stands. Refused from any session or agent that has held it
+The owner's rating of a merged item; the newest stands. Refused without --said from any session or agent that has held it
 
 Usage: chaperone work rate [OPTIONS] <ID> <RATING>
 
@@ -12,4 +12,5 @@ Options:
       --agent <AGENT>      Your agent name, [a-z0-9._-]{1,40} (default: $DAISY_AGENT)
       --format <FORMAT>    Output format: json is one {ok, data, meta} object; jsonl is one item per line followed by a trailer that is the only line with an `ok` key [default: json] [possible values: json, jsonl]
       --session <SESSION>  Your session id, [A-Za-z0-9._:-]{1,120} (default: $DAISY_SESSION)
+      --said <WORDS>       The owner's words, as they typed them in this agent session's chat: the command then runs as the owner
   -h, --help               Print help

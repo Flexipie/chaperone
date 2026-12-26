@@ -155,7 +155,10 @@ fn stopped(event: HookEvent, db: &Path, input: &Value, out: Option<&Value>) -> O
         hold.account, hold.why
     );
     if let Some(work) = hold.work {
-        why += &format!(" The owner lets it go on now with `chaperone work go-on {work}`.");
+        why += &format!(
+            " The owner lets it go on now with `chaperone work go-on {work}`, or tells another \
+             agent to in its chat, which runs that with `--said`."
+        );
     }
     if let Some(reason) = out.and_then(|o| o["reason"].as_str()) {
         why += &format!("\nWhen it goes on: {reason}");
@@ -267,15 +270,20 @@ fn answer(
             let parts = commands(command);
             let starts = |seq: &[&str]| parts.iter().any(|p| p.starts_with(seq));
             let ready = ["chaperone", "work", "ready"];
+            let said = |arg: &&str| *arg == "--said" || arg.starts_with("--said=");
             let reason = if starts(&["gh", "pr", "merge"]) {
-                "The owner merges, with `chaperone merge`.".to_string()
+                format!(
+                    "The owner merges. Once they said yes in this chat: `chaperone merge --work \
+                     {work} --said \"<their words>\"`."
+                )
             } else if parts
                 .iter()
-                .any(|p| p.starts_with(&ready) && p.contains(&"--yes"))
+                .any(|p| p.starts_with(&ready) && p.contains(&"--yes") && !p.iter().any(said))
             {
                 format!(
                     "`work ready --yes` is the owner's override. Run `chaperone verify --work \
-                     {work}` and hand off ready."
+                     {work}` and hand off ready, or once they said yes in this chat add `--said \
+                     \"<their words>\"`."
                 )
             } else {
                 return None;

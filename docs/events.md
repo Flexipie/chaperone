@@ -241,7 +241,8 @@ moves, checked by the write; any other move, another status, or the same status 
 are final; `refuted` and `waived` are final but for the owner's overturn (#339); `accepted`
 is final but for a `scope` waiver. "Lane" is a session that has held the lane (a
 `lane.claimed` or `lane.taken_over`); "independent" is one that never has: the verifier,
-or the owner (the rule `work ready` uses). The lane disputes a finding, or accepts a harness
+or the owner (the rule `work ready` uses). A move that carries `said` (the owner's words, #631) is the
+owner's from any session: it may also dispute or accept, and needs no countersign. The lane disputes a finding, or accepts a harness
 plan check's (refused on any other check's finding), so it never settles a review's, but for
 one move (#340): it may waive an `open` or `verified` harness review finding as `deferred`, with
 a `ref`, when the finding is not the owner's (below). A `finding.updated` carrying `label` is no move (#326):

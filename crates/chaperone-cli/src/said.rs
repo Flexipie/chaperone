@@ -4,32 +4,109 @@ use std::collections::HashMap;
 use std::fs::File;
 use std::io::{self, BufRead, BufReader};
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 
-use chaperone_core::ledger::{Actor, Ledger, Refusal};
+use chaperone_core::checks::{ATTEMPTS_WAIVER, RECHECK_WAIVER, ROUNDS_WAIVER, SIZE_WAIVER};
+use chaperone_core::ledger::{Actor, EventKind, Ledger, LedgerError, Refusal};
+use chaperone_core::plan;
 use chaperone_core::risk::orchestrates;
 use chaperone_core::said::Said;
-use chaperone_core::work::WorkItem;
-use clap::ValueEnum;
-use serde_json::Value;
+use clap::parser::ValueSource;
+use clap::{ArgMatches, Command, ValueEnum};
+use serde_json::{Value, json};
 
 use crate::checks::refuse;
-use crate::cli::{ActorArgs, WaiveKind};
+use crate::cli::{
+    ActorArgs, CheckCmd, Cmd, FindingCmd, OverturnKind, QueueCmd, WaiveKind, WorkCmd,
+};
 use crate::hook::sent_by_tool;
+use crate::machines::Machines;
 use crate::merge::in_agent_session;
 use crate::output::CliError;
 use crate::plans::Clock;
+use crate::work::resolve_repo;
 
 /// herdr's API methods that put text or keys into a pane.
 const SENDS: &[&str] = &["agent.prompt", "agent.start", ".send_", "pane.input"];
 /// The log names no pane. Text herdr sends shows in the transcript 0.3 to 1.1 s after its line.
 const SENT_WITHIN: &str = "-3 seconds";
 
-pub struct Act {
-    pub what: String,
+static SPOKEN: OnceLock<Said> = OnceLock::new();
+
+/// Commands only the owner runs; [`open_to_agents`] says which an agent may run without words.
+pub const OWNERS: &[&str] = &[
+    "answer",
+    "approve",
+    "check overturn",
+    "check waive",
+    "finding accept",
+    "finding answer",
+    "finding dispute",
+    "finding overturn",
+    "finding waive",
+    "merge",
+    "overrule",
+    "queue add",
+    "queue direct",
+    "queue level",
+    "queue limit",
+    "queue pause",
+    "queue resume",
+    "work go-on",
+    "work merged",
+    "work rate",
+    "work ready",
+];
+
+const WHOSE: &[&str] = &["the owner", "has held", "only the lane"];
+
+pub struct Asked {
+    pub said: Option<String>,
+    who: ActorArgs,
+    typed: String,
+}
+
+impl Asked {
+    pub fn of(mut cmd: &Command, mut m: &ArgMatches) -> Asked {
+        let mut typed = Vec::new();
+        while let Some((name, sub)) = m.subcommand() {
+            typed.push(name.to_string());
+            cmd = cmd.find_subcommand(name).unwrap_or(cmd);
+            m = sub;
+        }
+        for arg in cmd.get_arguments() {
+            let id = arg.get_id().as_str();
+            let given = m.value_source(id) == Some(ValueSource::CommandLine);
+            if !given || ["said", "agent", "actor_agent", "session"].contains(&id) {
+                continue;
+            }
+            typed.extend(arg.get_long().map(|long| format!("--{long}")));
+            if arg.get_action().takes_values() {
+                let values = m.get_raw(id).into_iter().flatten();
+                typed.extend(values.map(|v| v.to_string_lossy().into_owned()));
+            }
+        }
+        let text = |id| m.try_get_one::<String>(id);
+        // `queue add --agent` is the lane's.
+        let agent = text("actor_agent").or_else(|_| text("agent"));
+        let own = |found: Result<Option<&String>, _>| found.ok().flatten().cloned();
+        Asked {
+            typed: typed.join(" "),
+            said: own(text("said")),
+            who: ActorArgs {
+                agent: own(agent),
+                session: own(text("session")),
+            },
+        }
+    }
+}
+
+struct Act {
+    what: String,
     /// When what is approved came to be: the message must be newer.
-    pub since: Option<String>,
+    since: Option<String>,
     /// Deletes data, changes production data or moves money.
-    pub one_way: bool,
+    one_way: bool,
 }
 
 struct Message {
@@ -39,30 +116,121 @@ struct Message {
     text: String,
 }
 
-pub fn owners(
-    ledger: &Ledger,
-    said: Option<&str>,
-    remote: bool,
-    actor: &Actor,
-    act: &Act,
-) -> Result<Option<Actor>, CliError> {
-    match said {
-        Some(_) if remote => Err(refuse(
+pub fn owner() -> Option<Actor> {
+    SPOKEN.get().map(|_| Actor {
+        agent: Some("owner".into()),
+        session: Some("cli".into()),
+    })
+}
+
+pub fn by(by: Option<&str>) -> Option<&str> {
+    SPOKEN.get().map_or(by, |_| Some("owner"))
+}
+
+pub fn open(db: &Path) -> Result<Ledger, LedgerError> {
+    let ledger = Ledger::open(db)?;
+    if let Some(said) = SPOKEN.get() {
+        ledger.approve_with(said.clone());
+    }
+    Ok(ledger)
+}
+
+/// The threads that were opened after the owner's words, or at a time GitHub did not give.
+pub fn unseen(threads: &[(String, Option<String>)]) -> Vec<String> {
+    let Some(said) = SPOKEN.get() else {
+        return Vec::new();
+    };
+    let new = |at: &Option<String>| at.as_ref().is_none_or(|at| said.typed_at <= *at);
+    let new = threads.iter().filter(|(_, at)| new(at));
+    new.map(|(says, _)| says.clone()).collect()
+}
+
+pub fn refusal(what: &str) -> CliError {
+    refuse(format!(
+        "`{what}` is the owner's, and only the owner has an agent run it: once they said yes in \
+         this chat, run it with `--said \"<their words>\"`"
+    ))
+}
+
+pub fn check(db: &Path, cmd: &Cmd, asked: &Asked) -> Result<(), CliError> {
+    let Some(words) = &asked.said else {
+        let name = cmd.write_name().filter(|n| OWNERS.contains(n));
+        let kept = name.filter(|_| !open_to_agents(cmd));
+        return match kept {
+            Some(name) if in_agent_session() || orchestrates(&asked.who.resolve(), None) => {
+                asked.who.or_owner()?;
+                Err(refusal(name))
+            }
+            _ => Ok(()),
+        };
+    };
+    let machine = match cmd {
+        Cmd::Queue { machine, .. } | Cmd::Merge { machine, .. } | Cmd::Approve { machine, .. } => {
+            machine.as_deref()
+        }
+        Cmd::Answer { id, .. } | Cmd::Overrule { id, .. } => id.0.as_deref(),
+        _ => None,
+    };
+    if machine.is_some() && !matches!(Machines::named(db, machine), Ok(None)) {
+        return Err(refuse(
             "--said is checked against this session's chat, which another machine cannot read: \
              run it in a session on that machine"
                 .into(),
-        )),
-        Some(words) => spoken(ledger, words, act).map(Some),
-        None if in_agent_session() || orchestrates(actor, None) => Err(refuse(format!(
-            "{} is the owner's: once they said yes in this chat, run it with `--said \"<their \
-             words>\"`",
-            act.what
-        ))),
-        None => Ok(None),
+        ));
+    }
+    let ledger = Ledger::open(db)?;
+    let said = spoken(words, &act(&ledger, cmd, &asked.typed)?)?;
+    let _ = SPOKEN.set(said);
+    Ok(())
+}
+
+pub fn hint(e: CliError, name: Option<&str>, asked: &Asked) -> CliError {
+    let owners = name.is_some_and(|n| OWNERS.contains(&n));
+    let whose = |why: &str| WHOSE.iter().any(|w| why.contains(w)) && !why.contains("--said");
+    match e {
+        CliError::Refused(Refusal::InvalidInput(why))
+            if owners && asked.said.is_none() && in_agent_session() && whose(&why) =>
+        {
+            refuse(format!(
+                "{why}. Once the owner said yes to it in this chat, run it with `--said \"<their words>\"`"
+            ))
+        }
+        e => e,
     }
 }
 
-pub fn spoken(ledger: &Ledger, words: &str, act: &Act) -> Result<Actor, CliError> {
+/// One of [`OWNERS`] that is not here is kept from an agent without words.
+fn open_to_agents(cmd: &Cmd) -> bool {
+    match cmd {
+        Cmd::Answer { .. }
+        | Cmd::Approve { .. }
+        | Cmd::Merge { .. }
+        | Cmd::Check(CheckCmd::Waive { .. } | CheckCmd::Overturn { .. })
+        | Cmd::Work(WorkCmd::Merged { .. } | WorkCmd::Rate { .. } | WorkCmd::Ready { .. }) => true,
+        Cmd::Finding(FindingCmd::Waive(w)) => {
+            w.by.as_deref() != Some("owner") || !in_agent_session()
+        }
+        Cmd::Finding(
+            FindingCmd::Accept(_)
+            | FindingCmd::Answer(_)
+            | FindingCmd::Dispute(_)
+            | FindingCmd::Overturn(_),
+        ) => true,
+        Cmd::Queue { cmd, .. } => match cmd {
+            QueueCmd::Add {
+                direct, approve, ..
+            } => !direct && !approve,
+            QueueCmd::Pause { orchestrator, .. } | QueueCmd::Resume { orchestrator, .. } => {
+                orchestrator.is_none()
+            }
+            QueueCmd::Limit { .. } => true,
+            _ => false,
+        },
+        _ => false,
+    }
+}
+
+fn spoken(words: &str, act: &Act) -> Result<Said, CliError> {
     let no = |why: String| {
         refuse(format!(
             "{why}. Not approved: {}. Ask the owner about it here, and pass what they type",
@@ -100,7 +268,7 @@ pub fn spoken(ledger: &Ledger, words: &str, act: &Act) -> Result<Actor, CliError
         ));
     }
     let through = ActorArgs::default().resolve();
-    ledger.approve_with(Said {
+    Ok(Said {
         words,
         act: act.what.clone(),
         message: messages[found].id.clone(),
@@ -108,10 +276,6 @@ pub fn spoken(ledger: &Ledger, words: &str, act: &Act) -> Result<Actor, CliError
         agent: through.agent,
         session: through.session,
         chat,
-    });
-    Ok(Actor {
-        agent: Some("owner".into()),
-        session: Some("cli".into()),
     })
 }
 
@@ -265,65 +429,295 @@ fn flat(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-pub fn merge(ledger: &Ledger, work: i64, head: Option<&str>) -> Result<Act, CliError> {
-    let item = ledger.work_get(work, &ledger.now()?)??;
+fn act(ledger: &Ledger, cmd: &Cmd, typed: &str) -> Result<Act, CliError> {
+    let mut one_way = false;
+    let as_typed = || {
+        let what = format!("`{typed}`");
+        let last = ledger.last_said(&what)?;
+        Ok::<_, CliError>((what, last))
+    };
+    let (what, since) = match cmd {
+        Cmd::Approve { work, head, .. } => merge(ledger, *work, head.as_deref())?,
+        Cmd::Merge {
+            work,
+            head,
+            despite_threads,
+            ..
+        } => {
+            let (what, at) = merge(ledger, *work, head.as_deref())?;
+            let over = despite_threads.as_ref().map(|_| ", over people's threads");
+            (what + over.unwrap_or_default(), at)
+        }
+        Cmd::Answer { id, text, .. } => {
+            let id = id.1;
+            let asked = ledger.questions(None)?.into_iter().find(|q| q.id == id);
+            let reason = asked.as_ref().and_then(|q| q.reason.as_deref());
+            one_way = reason == Some("question.one_way");
+            let what = format!("the answer \"{text}\" to question {id}");
+            (what, asked.map(|q| q.asked_at))
+        }
+        Cmd::Overrule { id, instead, .. } => (
+            format!("\"{instead}\" instead of choice {}", id.1),
+            Some(ledger.choice(id.1)??.chosen_at),
+        ),
+        Cmd::Check(CheckCmd::Waive {
+            kind,
+            work,
+            lines,
+            rounds,
+            ..
+        }) => {
+            let what = format!("`check waive {}` on work {work}", name(kind));
+            // One yes is one recheck, or one raise of a limit.
+            let since = match ledger.last_said(&what)? {
+                Some(at) => at,
+                None => created(ledger, *work)?,
+            };
+            let check = match kind {
+                WaiveKind::Plan => plan::EVENT_CHECK,
+                WaiveKind::Size => SIZE_WAIVER.0,
+                WaiveKind::Rounds => ROUNDS_WAIVER.0,
+                WaiveKind::Review => ATTEMPTS_WAIVER.0,
+                WaiveKind::Recheck => RECHECK_WAIVER.0,
+            };
+            let fields = json!({"check": check, "reason": "overturned"});
+            let overturned = ledger.last_at((EventKind::CheckFinished, Some(*work), fields))?;
+            let limit = lines.or(*rounds).map(|n| format!(" at {n}"));
+            (
+                what + &limit.unwrap_or_default(),
+                overturned.max(Some(since)),
+            )
+        }
+        Cmd::Check(CheckCmd::Overturn { kind, work, .. }) => {
+            let check = match kind {
+                OverturnKind::Plan => plan::EVENT_CHECK,
+                OverturnKind::Size => SIZE_WAIVER.0,
+            };
+            let waived = (
+                EventKind::CheckFinished,
+                Some(*work),
+                json!({"check": check}),
+            );
+            (
+                format!("`check overturn {}` on work {work}", name(kind)),
+                ledger.last_at(waived)?,
+            )
+        }
+        Cmd::Finding(cmd) => {
+            let (to, f) = match cmd {
+                FindingCmd::Dispute(f) => ("dispute", f),
+                FindingCmd::Accept(f) => ("accept", f),
+                FindingCmd::Answer(f) => ("answer", f),
+                FindingCmd::Overturn(f) => ("overturn", f),
+                FindingCmd::Waive(w) => ("waive", &w.finding),
+                FindingCmd::Label(_) | FindingCmd::List { .. } => {
+                    let (what, since) = as_typed()?;
+                    return Ok(Act {
+                        what,
+                        since,
+                        one_way,
+                    });
+                }
+            };
+            let lane = ledger.finding_lane(f.event, &f.key)?;
+            let lane = lane.ok_or_else(|| Refusal::NotFoundRef {
+                entity: "finding",
+                reference: format!("{}/{}", f.event, f.key),
+            })?;
+            let what = format!("`finding {to} {} {}` on work {lane}", f.event, f.key);
+            let moved = json!({"check_event_id": f.event, "finding_key": f.key});
+            let last = ledger.last_at((EventKind::FindingUpdated, None, moved))?;
+            (what, last.max(ledger.event_at(f.event)?))
+        }
+        Cmd::Work(WorkCmd::GoOn { id, .. }) => {
+            let held = (EventKind::SessionHeld, None, json!({"work": id}));
+            (format!("`work go-on {id}`"), ledger.last_at(held)?)
+        }
+        Cmd::Work(WorkCmd::Ready { id, yes, no, .. }) => {
+            let flag = match (yes, no) {
+                (true, _) => "--yes",
+                (_, true) => "--no",
+                _ => "--clear",
+            };
+            let (commit, at) = match handed(ledger, *id)? {
+                Some((commit, at)) => (commit, at),
+                None => ("no commit".into(), created(ledger, *id)?),
+            };
+            let what = format!("`work ready {id} {flag}` at {commit}");
+            let set = (EventKind::LaneReadyOverridden, Some(*id), json!({}));
+            (what, ledger.last_at(set)?.max(Some(at)))
+        }
+        Cmd::Work(WorkCmd::Rate { id, rating, .. }) => {
+            let item = ledger.work_get(*id, &ledger.now()?)??;
+            let pr = item.pr_ref.unwrap_or_default();
+            let merged = (EventKind::PrMerged, Some(*id), json!({"pr": pr}));
+            let rated = (
+                EventKind::AttentionRecorded,
+                Some(*id),
+                json!({"type": "rated"}),
+            );
+            let since = ledger.last_at(merged)?.max(ledger.last_at(rated)?);
+            (format!("`work rate {id} {rating}`"), since)
+        }
+        Cmd::Work(WorkCmd::Merged { id, pr, .. }) => {
+            let since = created(ledger, *id)?;
+            (format!("`work merged {id} --pr {pr}`"), Some(since))
+        }
+        Cmd::Queue { cmd, .. } => match queued(ledger, cmd)? {
+            Some(act) => act,
+            None => as_typed()?,
+        },
+        _ => as_typed()?,
+    };
+    Ok(Act {
+        what,
+        since,
+        one_way,
+    })
+}
+
+type Queued = Option<(String, Option<String>)>;
+
+fn queued(ledger: &Ledger, cmd: &QueueCmd) -> Result<Queued, CliError> {
+    Ok(Some(match cmd {
+        QueueCmd::Add {
+            key,
+            direct,
+            approve,
+            ..
+        } if *direct || *approve => {
+            let mark = if *direct { "direct" } else { "approve" };
+            (format!("`queue add {key} --{mark}`"), None)
+        }
+        QueueCmd::Add { .. } => {
+            return Err(refuse("--said goes with --direct or --approve".into()));
+        }
+        QueueCmd::Direct { key, .. } => {
+            let mut items = ledger.queue()?.items.into_iter();
+            let item = items.find(|i| i.key.eq_ignore_ascii_case(key));
+            (format!("`queue direct {key}`"), item.map(|i| i.added_at))
+        }
+        QueueCmd::Level {
+            level, repo, ready, ..
+        } => {
+            let repo = resolve_repo(repo.clone())?;
+            let ready = ready.map_or(String::new(), |n| format!(" --ready {n}"));
+            (
+                format!("`queue level {} {repo}{ready}`", level.name()),
+                None,
+            )
+        }
+        QueueCmd::Limit { lanes, repo, .. } => {
+            let repo = repo.clone().map(resolve_repo).transpose()?;
+            let on = repo
+                .as_ref()
+                .map_or(String::new(), |r| format!(" --repo {r}"));
+            let repo = repo.unwrap_or_default();
+            let set = (EventKind::QueueLimited, None, json!({"repo": repo}));
+            (format!("`queue limit {lanes}{on}`"), ledger.last_at(set)?)
+        }
+        QueueCmd::Pause { orchestrator, .. } | QueueCmd::Resume { orchestrator, .. } => {
+            let Some(repo) = orchestrator else {
+                return Err(refuse("--said goes with --orchestrator".into()));
+            };
+            let repo = resolve_repo(repo.clone())?;
+            let mut all = ledger.orchestrators()?.into_iter();
+            let on = all.find(|o| o.repo.eq_ignore_ascii_case(&repo));
+            let word = match cmd {
+                QueueCmd::Pause { .. } => "pause",
+                _ => "resume",
+            };
+            (
+                format!("`queue {word} --orchestrator {repo}`"),
+                on.and_then(|o| o.paused_at.or(o.resumed_at)),
+            )
+        }
+        _ => return Ok(None),
+    }))
+}
+
+fn name(kind: &impl ValueEnum) -> String {
+    let value = kind.to_possible_value();
+    value.map_or("check".into(), |v| v.get_name().to_string())
+}
+
+fn created(ledger: &Ledger, work: i64) -> Result<String, CliError> {
+    Ok(ledger.work_get(work, &ledger.now()?)??.created_at)
+}
+
+/// The commit the lane last handed off, and when it first did.
+fn handed(ledger: &Ledger, work: i64) -> Result<Option<(String, String)>, CliError> {
     let handed = ledger.work_handoffs(work)?.into_iter();
     let handed = handed.filter_map(|h| Some((h.handoff.commit?, h.created_at)));
-    let handed = handed.reduce(|was, now| if was.0 == now.0 { was } else { now });
-    let (commit, at) = handed.ok_or_else(|| {
+    Ok(handed.reduce(|was, now| if was.0 == now.0 { was } else { now }))
+}
+
+fn merge(
+    ledger: &Ledger,
+    work: i64,
+    head: Option<&str>,
+) -> Result<(String, Option<String>), CliError> {
+    let item = ledger.work_get(work, &ledger.now()?)??;
+    let (commit, at) = handed(ledger, work)?.ok_or_else(|| {
         Refusal::InvalidInput(format!(
             "work item {work} has no commit handed off to approve"
         ))
     })?;
-    let sha = head.unwrap_or(&commit).to_string();
-    let pr = item.pr_ref.clone().unwrap_or_default();
-    Ok(Act {
-        what: format!("the merge of {pr} (work {work}) at {sha}"),
-        since: Some(at),
-        one_way: false,
-    })
+    let sha = head.unwrap_or(&commit);
+    let pr = item.pr_ref.unwrap_or_default();
+    Ok((
+        format!("the merge of {pr} (work {work}) at {sha}"),
+        Some(at),
+    ))
 }
 
-pub fn answer(ledger: &Ledger, id: i64, text: &str) -> Result<Act, CliError> {
-    let asked = ledger.questions(None)?.into_iter().find(|q| q.id == id);
-    let reason = asked.as_ref().and_then(|q| q.reason.as_deref());
-    Ok(Act {
-        what: format!("the answer \"{text}\" to question {id}"),
-        one_way: reason == Some("question.one_way"),
-        since: asked.map(|q| q.asked_at),
-    })
-}
+#[cfg(test)]
+mod tests {
+    use clap::Arg;
 
-pub fn overrule(
-    ledger: &Ledger,
-    (machine, id): &(Option<String>, i64),
-    instead: &str,
-) -> Result<Act, CliError> {
-    let since = match machine {
-        Some(_) => None,
-        None => Some(ledger.choice(*id)??.chosen_at),
-    };
-    Ok(Act {
-        what: format!("\"{instead}\" instead of choice {id}"),
-        since,
-        one_way: false,
-    })
-}
+    use super::*;
 
-pub fn waiver(
-    ledger: &Ledger,
-    item: &WorkItem,
-    kind: WaiveKind,
-    limit: Option<i64>,
-) -> Result<Act, CliError> {
-    let kind = kind.to_possible_value();
-    let kind = kind.as_ref().map_or("check", |k| k.get_name());
-    let what = format!("`check waive {kind}` on work {}", item.id);
-    // One yes is one recheck, or one raise of a limit.
-    let last = ledger.last_said(&what)?;
-    Ok(Act {
-        since: last.or_else(|| Some(item.created_at.clone())),
-        what: limit.map_or(what.clone(), |n| format!("{what} at {n}")),
-        one_way: false,
-    })
+    #[test]
+    fn a_command_nothing_else_here_names_is_kept_and_takes_words() {
+        let foo = Command::new("foo")
+            .args([
+                Arg::new("id"),
+                Arg::new("why").long("why"),
+                Arg::new("said").long("said"),
+            ])
+            .arg(
+                Arg::new("hard")
+                    .long("hard")
+                    .action(clap::ArgAction::SetTrue),
+            );
+        let cli = Command::new("chaperone").subcommand(Command::new("work").subcommand(foo));
+        let typed = [
+            "chaperone",
+            "work",
+            "foo",
+            "3",
+            "--why",
+            "x y",
+            "--hard",
+            "--said",
+            "yes",
+        ];
+        let asked = Asked::of(&cli, &cli.clone().try_get_matches_from(typed).unwrap());
+        assert_eq!(asked.typed, "work foo 3 --why x y --hard");
+        assert_eq!(asked.said.as_deref(), Some("yes"));
+
+        let dir = tempfile::tempdir().unwrap();
+        let ledger = Ledger::open_and_migrate(&dir.path().join("ledger.db")).unwrap();
+        for new in [
+            Cmd::Migrate,
+            Cmd::Queue {
+                machine: None,
+                cmd: QueueCmd::List { live: false },
+            },
+        ] {
+            assert!(!open_to_agents(&new));
+            let act = act(&ledger, &new, &asked.typed).unwrap();
+            assert_eq!(act.what, "`work foo 3 --why x y --hard`");
+        }
+    }
 }
