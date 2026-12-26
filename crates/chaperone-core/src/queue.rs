@@ -280,6 +280,8 @@ pub struct Elsewhere {
     pub issues: BTreeMap<String, Option<String>>,
     /// Why no GitHub issue can be read now, and so not start.
     pub github: Option<String>,
+    /// Why no Claude account has room for a lane.
+    pub claude: Option<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -1029,6 +1031,7 @@ impl Ledger {
                 })
                 .or_else(|| paused.then(|| "paused: `chaperone queue resume`".into()))
                 .or_else(|| elsewhere.github.clone().filter(|_| item.key.contains('#')))
+                .or_else(|| elsewhere.claude.clone().filter(|_| item.on_claude()))
                 .or_else(|| {
                     let of = |p: &&Place| {
                         let repo = p.repo.as_deref();
@@ -1093,6 +1096,10 @@ impl Ledger {
 impl QueueItem {
     pub fn thing(&self) -> String {
         format!("queued:{}:{}", self.key, self.added_at)
+    }
+
+    pub fn on_claude(&self) -> bool {
+        !matches!(self.agent.as_deref(), Some("codex" | "cursor"))
     }
 
     /// The waits that hold it also while nothing is known of the key.

@@ -13,8 +13,8 @@ use chaperone_core::ledger::{Actor, Ledger, Refusal, lock_queue};
 use chaperone_core::merge::agents;
 use chaperone_core::pipeline::sha_prefix_eq;
 use chaperone_core::queue::{
-    Elsewhere, LaneThere, Level, Mark, QueueAdd, QueueItem, QueuedThere, SourceText, Spawned,
-    unafter,
+    Elsewhere, LaneThere, Level, Mark, Queue, QueueAdd, QueueItem, QueuedThere, SourceText,
+    Spawned, unafter,
 };
 use chaperone_core::why::Cause;
 use chaperone_core::work::issue_key_ok;
@@ -123,6 +123,7 @@ impl Others {
             unread: unread.into_values().filter_map(Result::err).collect(),
             issues: self.issues.clone(),
             github: github::waits(Api::Graphql),
+            claude: None,
         }
     }
 
@@ -298,8 +299,7 @@ pub fn run(
         }
         QueueCmd::List { live } => {
             let others = Others::read(ledger, db, false, |view| machines.ask(view, live))?;
-            let mut found = ledger.queue_with(&others.held())?.items;
-            hold(db, &mut found, false)?;
+            let found = hold(ledger, db, &mut others.held(), false)?.0.items;
             let mut rows: Vec<Value> = found.into_iter().map(value).collect::<Result<_, _>>()?;
             machines.mark_own(&mut rows);
             let (theirs, read) = others.queue;
@@ -312,9 +312,8 @@ pub fn run(
             items(rows)
         }
         QueueCmd::Next => {
-            let held = Others::read(ledger, db, false, kept)?.held();
-            let mut queue = ledger.queue_with(&held)?;
-            hold(db, &mut queue.items, false)?;
+            let mut held = Others::read(ledger, db, false, kept)?.held();
+            let (queue, _) = hold(ledger, db, &mut held, false)?;
             let (start, waiting): (Vec<_>, Vec<_>) =
                 queue.items.iter().partition(|i| i.waiting.is_none());
             one(json!({
@@ -552,21 +551,26 @@ pub fn rows(ledger: &Ledger, held: &Elsewhere) -> Result<Vec<Value>, CliError> {
     items.into_iter().map(value).collect()
 }
 
-pub fn on_claude(item: &QueueItem) -> bool {
-    !matches!(item.agent.as_deref(), Some("codex" | "cursor"))
-}
-
-fn hold(db: &Path, queued: &mut [QueueItem], read: bool) -> Result<Option<String>, CliError> {
-    let next = |i: &&mut QueueItem| i.waiting.is_none() && on_claude(i);
-    let mut next: Vec<_> = queued.iter_mut().filter(next).collect();
-    if next.is_empty() {
-        return Ok(None);
+/// The queue, and the account a Claude item must start on. The account is read only when one could
+/// start, as that can take a call to the CLI.
+fn hold(
+    ledger: &Ledger,
+    db: &Path,
+    held: &mut Elsewhere,
+    read: bool,
+) -> Result<(Queue, Option<String>), CliError> {
+    let queue = ledger.queue_with(held)?;
+    let next = |i: &QueueItem| i.waiting.is_none() && i.on_claude();
+    if !queue.items.iter().any(next) {
+        return Ok((queue, None));
     }
-    let account = lane_account(db, read)?;
-    if let Err(why) = &account {
-        next.iter_mut().for_each(|i| i.waiting = Some(why.clone()));
+    match lane_account(db, read)? {
+        Ok(account) => Ok((queue, account)),
+        Err(why) => {
+            held.claude = Some(why);
+            Ok((ledger.queue_with(held)?, None))
+        }
     }
-    Ok(account.unwrap_or_default())
 }
 
 /// Only places in the queue: the ready gate, the verdict and `merge` read none of it (#628).
@@ -631,9 +635,8 @@ fn start_all(
     };
     let stopped = loop {
         let others = Others::read(ledger, db, false, |view| machines.ask(view, true))?;
-        let held = others.held();
-        let mut queue = ledger.queue_with(&held)?;
-        let account = hold(db, &mut queue.items, true)?;
+        let mut held = others.held();
+        let (queue, account) = hold(ledger, db, &mut held, true)?;
         unchecked.extend(held.unread);
         let next = |i: &&QueueItem| i.waiting.is_none() && !tried.contains(&i.key);
         let Some(item) = queue.items.iter().find(next) else {
@@ -713,7 +716,7 @@ fn spawn(
             cmd.args([flag, value]);
         }
     }
-    if let Some(account) = account.filter(|_| on_claude(item)) {
+    if let Some(account) = account.filter(|_| item.on_claude()) {
         cmd.args(["--account", account]);
     }
     let mut input = None;

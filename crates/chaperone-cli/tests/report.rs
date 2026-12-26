@@ -630,6 +630,35 @@ fn ends_that_are_no_ascending_utc_times_are_refused() {
 }
 
 #[test]
+fn a_merged_lane_shows_its_wait_for_slots_apart_from_its_work_in_them() {
+    let s = Setup::new();
+    let one = s.lane("08:00");
+    for (time, wait, run) in [("08:30", 12, 3), ("08:50", 1, 6)] {
+        let ran = json!({"wait_ms": wait * 60_000, "run_ms": run * 60_000});
+        s.own(one, time, "lane.updated", json!({"slot_run": ran}));
+    }
+    s.handoff(one, "09:10", "review", true);
+    s.merged(one, "09:40");
+    let none = s.lane("10:00");
+    s.handoff(none, "10:20", "review", true);
+    s.merged(none, "10:30");
+
+    let r = s.day();
+    let of = |lane: usize| {
+        let lane = &r["lanes"][lane];
+        (
+            lane["slot_wait_min"].as_f64(),
+            lane["slot_run_min"].as_f64(),
+        )
+    };
+    assert_eq!((of(0), of(1)), ((Some(13.0), Some(9.0)), (None, None)));
+    let page = s.page();
+    let line = |name: &str| page.lines().find(|l| l.contains(name)).unwrap().to_string();
+    assert!(line("`slot run` waited").contains("median 13m"), "{page}");
+    assert!(line("`slot run` ran").contains("median 9m"), "{page}");
+}
+
+#[test]
 fn the_disk_and_what_lanes_take_of_it_are_shown_as_they_are_now() {
     let s = Setup::new();
     let lane = s.lane("08:00");

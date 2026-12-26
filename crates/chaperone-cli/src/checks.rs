@@ -34,7 +34,7 @@ use chaperone_core::review::{self, Facts, Planned, Since};
 use chaperone_core::risk::{Tier, orchestrates};
 use chaperone_core::room::Login;
 use chaperone_core::runner::{Agent, codex_login, session_var};
-use chaperone_core::slot::{Entry, Held};
+use chaperone_core::slot::{Entry, Held, Rule};
 use chaperone_core::stats::{Cohort, Merge, Reverted, reverts, same_commit};
 use chaperone_core::test_changes::{self, TestChange};
 use chaperone_core::tidy;
@@ -261,7 +261,7 @@ fn record(
     let files: Vec<_> = read.iter().map(|(file, _)| file.clone()).collect();
     ledger.check_record_with(actor, &input, &files, true)??;
     if run.is_some() {
-        let (ran, exit) = run_script(wt, argv(), &read[0])?;
+        let (ran, exit) = run_script(&item, argv(), &read[0])?;
         input.run = Some(json!({"argv": argv(), "exit": exit}));
         read[0] = ran;
     }
@@ -532,6 +532,7 @@ pub fn verify(
             if check == "review" {
                 show_blocking(ledger, work, &mut stopped)?;
                 if !nits.is_empty() {
+                    stopped["why"] = json!(format!("{why}; in the same commit, {NITS}"));
                     stopped["nits"] = json!(nits);
                 }
             }
@@ -539,9 +540,8 @@ pub fn verify(
         }
         if !nits.is_empty() {
             let why = format!(
-                "nothing blocks, but {} comment or doc finding(s) are open: fix each, or keep it \
-                 with the reason it is wrong, in one commit; `chaperone finding label <event> \
-                 <key>` each; then verify, which starts no new review of the whole change",
+                "nothing blocks, but {} comment or doc finding(s) are open: in one commit, {NITS}; \
+                 then verify, which starts no new review of the whole change",
                 nits.len()
             );
             stopped = json!({"check": check, "why": why, "nits": nits});
@@ -601,6 +601,9 @@ fn no_room_stops(ledger: &Ledger, actor: &Actor, work: i64, why: &str) -> Result
     Ok(())
 }
 
+const NITS: &str = "fix each of the `nits`, or keep it where it is wrong, and label it: `chaperone \
+                    finding label <event> <key> --outcome fixed --commit <sha> --reason <what>`, \
+                    or `--outcome wrong|intentional --reason <why it is wrong>`";
 const KEPT: &str = "Tidy-kept";
 const RULE_FILES: [&str; 8] = [
     ":(glob)**/AGENTS.md",
@@ -2511,6 +2514,9 @@ fn run_tests(
         slot.as_ref()
             .map(|(n, _, _)| ("CHAPERONE_SLOT".into(), n.into())),
     );
+    if check == "smoke" {
+        env.extend(slot::repo_env(&item));
+    }
     let commands = match &selected {
         Some((argv, from, files)) => {
             let list = checkout.dir.join(".git").join("chaperone-changed");
@@ -2632,6 +2638,7 @@ fn test_slot(
     let command = format!("check run tests --work {work}");
     let held = slot::take(&Entry {
         repo,
+        rule: Some(Rule::Alone),
         ..Entry::new(actor.agent.clone().unwrap_or_else(|| "-".into()), command)
     })?;
     let wait_ms = started.elapsed().as_millis() as u64;
@@ -2726,12 +2733,20 @@ fn can_pass(ledger: &Ledger, wt: &Path, work: i64, head: &str) -> Result<(), Cli
     {
         true => (
             "smoke.passed",
-            "a harness smoke that passed (`check run smoke`; the base profile declares `[smoke]`)",
+            "a harness smoke that passed (`check run smoke`; the base profile declares `[smoke]`)"
+                .into(),
         ),
-        false => (
-            "smoke.claimed",
-            "a smoke claim (`check record --check smoke --run <script>`)",
-        ),
+        false => {
+            let item = ledger.work_get(work, &ledger.now()?)??;
+            let n = review::limit(lane_pipeline(&item)?, SMOKE_SKIP_LINES).map_err(refuse)?;
+            let lacks = format!(
+                "a smoke claim (`chaperone verify --smoke <script>`, or, under {n} changed code \
+                 lines since the last passing smoke, `chaperone check record --work {work} --check \
+                 smoke --head {head} --outcome skipped --reason small_change --note \"<why that \
+                 smoke still shows the change>\"`)"
+            );
+            ("smoke.claimed", lacks)
+        }
     };
     match facts.get(fact) {
         Fact::Bool(true) => Ok(()),
@@ -3184,22 +3199,17 @@ fn attach(wt: Option<&str>, path: &Path) -> Result<(Attached, Kept), CliError> {
     Ok((file, kept))
 }
 
-/// A smoke claim's `argv` (bash, `--` and its script, `script` as read) run in
-/// the worktree `wt`'s root as `check run` runs a command: the script,
-/// the command and the end of its stderr and stdout, then its exit code,
-/// as the evidence file named for the script, and that code (null when it
-/// was killed or timed out). It is truncated when a stream lost its start
-/// too, and counts the script's redactions. A script that cannot start
-/// writes nothing.
+/// Runs as `check run` does; a script that cannot start writes nothing.
 fn run_script(
-    wt: Option<&str>,
+    item: &WorkItem,
     argv: Vec<String>,
     (script, read): &(Attached, Kept),
 ) -> Result<((Attached, Kept), Value), CliError> {
-    let dir = Path::new(wt.unwrap_or_default());
+    let dir = Path::new(item.worktree_path.as_deref().unwrap_or_default());
     let deadline = Instant::now() + TESTS_TIMEOUT;
+    let env = slot::repo_env(item).into_iter().collect();
     let argvs = std::slice::from_ref(&argv);
-    let ran = run_commands(argvs, dir, Vec::new(), deadline, None)?;
+    let ran = run_commands(argvs, dir, env, deadline, None)?;
     let exit = ran.commands[0]["exit"].clone();
     let end = if ran.timed_out { " (timed out)" } else { "" };
     let text = format!("{}\n{}\nexit {exit}{end}\n", read.text, ran.text);
