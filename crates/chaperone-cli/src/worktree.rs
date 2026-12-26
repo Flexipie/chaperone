@@ -360,7 +360,6 @@ struct TestChanges {
     snapshots: Vec<String>,
 }
 
-/// The CI jobs that run the repo's full tests; its own table, as `[size]` is.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Ci {
@@ -425,8 +424,7 @@ pub struct BaseCode {
     pub tests: Vec<String>,
     pub assets: Vec<String>,
     pub snapshots: Vec<String>,
-    /// The CI jobs that must pass where a merge of the base leaves the tests to CI (#653);
-    /// empty, none is left to it.
+    /// Jobs that must pass where a merge of the base leaves the tests to CI (#653).
     pub ci_tests: Vec<String>,
     pub risk: RiskRules,
     pub companions: Vec<Companion>,

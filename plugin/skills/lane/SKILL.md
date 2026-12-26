@@ -214,7 +214,8 @@ once, then Needs you. When it keeps refusing a finished change for a reason outs
 push the branch and open or edit the PR with `gh pr create` / `gh pr edit`, then name it in
 the ready handoff's `pull_request`.
 
-Then the PR's CI and threads are yours; CI is no chaperone check. `gh pr checks <n> --watch
+Then the PR's CI and threads are yours; CI is no chaperone check, but where verify left
+the tests to CI (step 8). `gh pr checks <n> --watch
 --fail-fast` with `run_in_background: true`, then end the turn; never a poll loop. Read its
 output, not its exit (red and none both exit 1):
 - "no checks reported" right after a push may be CI not queued yet: watch once more as

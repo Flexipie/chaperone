@@ -79,8 +79,8 @@ command = [
 ]
 failed = "* [*] (*) * {name}"
 
-# The CI jobs that run what `[tests]` runs. A commit that only merges the base, with no conflict,
-# runs no tests here: it is ready once the PR's CI is green on it and each of these passed (#653).
+# A commit that only merges the base, with no conflict, runs no tests here: it is ready once the
+# PR's CI is green on it and each of these passed (#653).
 [ci]
 tests = ["fmt", "clippy", "test (linux)", "test (macos)", "doc"]
 

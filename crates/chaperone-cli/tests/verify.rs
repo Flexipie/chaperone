@@ -4570,7 +4570,6 @@ impl Lane {
 
 const CI: &str = "[ci]\ntests = [\"test\"]\n";
 
-/// Verified, then main merged into it with no conflict: the lane and its head before the merge.
 fn merged_tail_lane() -> (Lane, String) {
     let lane = unsmoked_tail_lane_on(CI);
     lane.smoke();

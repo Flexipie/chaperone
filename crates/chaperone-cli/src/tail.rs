@@ -233,8 +233,8 @@ fn one_lane(
     wake(ledger, item, &holder, (pr, &wait), &why, job)
 }
 
-/// Records the pass of the tests left to CI on `head` (#653), read from GitHub now; refuses
-/// while CI is not known to be green there.
+/// Records the pass of the tests left to CI on `head` (#653); refuses while CI is not
+/// known to be green there.
 pub fn tests_by_ci(
     ledger: &Ledger,
     work: i64,
