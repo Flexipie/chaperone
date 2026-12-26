@@ -58,8 +58,6 @@ pub const ACCOUNTS: &[&str] = &["work", "personal"];
 pub(crate) const IS_HANDOFF: &str = "kind IN ('lane.handed_off', 'phase.entered')
       AND json_extract(payload_json, '$.handoff') IS NOT NULL";
 
-/// The payload key of a `lane.updated` that only says how long a `slot run`
-/// waited and ran.
 pub(crate) const SLOT_RUN: &str = "slot_run";
 
 /// The filter on `lanes` rows of the repo `?2`.
@@ -677,7 +675,6 @@ impl Ledger {
         })
     }
 
-    /// How long a `slot run` of lane `id` waited for its slot, and ran in it.
     pub fn slot_ran(&self, actor: &Actor, id: i64, wait_ms: u64, run_ms: u64) -> Checked<WorkItem> {
         self.write_lane(actor, id, None, false, |_, item| {
             if is_terminal(&item.status) {
@@ -2315,9 +2312,6 @@ mod tests {
         assert_eq!(item.worktree_path.as_deref(), Some("/abs/wt"));
     }
 
-    /// A `slot run`'s record is by the holder of an open lane only, and moves
-    /// neither `updated_at`, also after a rebuild, nor the newest event a
-    /// gate could read.
     #[test]
     fn a_slot_run_is_recorded_beside_the_lanes_state() {
         let (_dir, ledger) = ledger();

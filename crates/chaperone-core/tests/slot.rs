@@ -116,8 +116,6 @@ fn job(repo: Option<&str>, rule: Option<Rule>, lane: &str) -> Entry {
     }
 }
 
-/// The lane that takes the next free slot, `held` and `waiting` each a repo
-/// (`-` for none), `/` and its rule (none for an older chaperone's entry).
 fn next(held: &[&str], waiting: &[&str]) -> Option<String> {
     let entry = |s: &&str| {
         let (repo, rule) = s.split_once('/').unwrap();
@@ -141,14 +139,12 @@ fn a_repo_that_holds_a_slot_lets_the_others_go_first() {
     let is = |held: &[&str], waiting: &[&str], who: Option<&str>| {
         assert_eq!(next(held, waiting).as_deref(), who, "{held:?} {waiting:?}");
     };
-    // Whoever came first, another repo or none goes before a repo's second job.
     is(&["a/shares"], &["a/shares", "b/shares"], Some("b/shares"));
     is(&["a/shares"], &["b/shares", "a/shares"], Some("b/shares"));
     is(&["a/shares"], &["a/shares", "-/shares"], Some("-/shares"));
     is(&["a/shares"], &["a/shares", "b/alone"], Some("b/alone"));
     is(&["a/shares"], &["a/shares"], Some("a/shares"));
     is(&["a/alone"], &["a/shares"], Some("a/shares"));
-    // Two repos that both hold one take the third in turn.
     let both = ["a/shares", "b/shares"];
     is(&both, &["b/shares", "a/shares"], Some("b/shares"));
     is(
@@ -156,22 +152,17 @@ fn a_repo_that_holds_a_slot_lets_the_others_go_first() {
         &["b/shares", "a/shares", "c/shares"],
         Some("c/shares"),
     );
-    // A job its own rule holds back holds back no one.
     let tests = ["a/shares", "b/alone"];
     is(&tests, &["b/alone", "a/shares"], Some("a/shares"));
     is(&["a/alone"], &["a/alone"], None);
     is(&["a/alone"], &["a/alone", "a/shares"], Some("a/shares"));
-    // Its repo's `slot run` jobs do not starve a test run.
     is(&["a/shares"], &["a/alone", "a/shares"], Some("a/alone"));
-    // An older chaperone's entry waits for any job of its repo.
     is(&["a/shares"], &["a/old", "a/shares"], Some("a/shares"));
     is(&["a/old"], &["a/alone"], None);
     is(&["a/shares"], &["a/shares", "-/old"], Some("-/old"));
 }
 
-/// In every order of arrival, a free slot is left only when each waiter is
-/// held back, and an older chaperone, which reads the same files by its own
-/// rule, takes it exactly when this one leaves it to it.
+/// An older chaperone reads the same files by its own rule, so both must pick the same waiter.
 #[test]
 fn old_and_new_waiters_agree_on_who_goes_next() {
     let kinds = [
@@ -211,8 +202,6 @@ fn old_and_new_waiters_agree_on_who_goes_next() {
     }
 }
 
-/// With both slots held, the second job of a repo says whom it lets go
-/// first, and takes a slot after it; alone, both of the repo's jobs hold one.
 #[test]
 fn a_second_job_waits_for_the_other_repo_behind_it() {
     let dir = tempfile::tempdir().unwrap();

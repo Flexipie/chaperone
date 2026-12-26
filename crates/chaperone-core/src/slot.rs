@@ -1,7 +1,6 @@
 //! The machine's heavy-job slots: files in one directory every repo and
 //! ledger shares, each held by an OS file lock the kernel releases when its
-//! holder dies, so no crash leaves the queue stuck. A free slot goes to the
-//! live waiter [`Queue::next`] names.
+//! holder dies, so no crash leaves the queue stuck.
 
 use std::fs::File;
 use std::io::{Read, Seek, Write};
@@ -26,21 +25,17 @@ pub struct Entry {
     pub command: String,
     pub pid: u32,
     pub since_ms: u64,
-    /// None counts as a repo that holds no slot.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub repo: Option<String>,
-    /// None, as an older chaperone writes it: waits while its repo holds any slot.
+    /// None, as an older chaperone writes it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rule: Option<Rule>,
 }
 
-/// What a job does while its repo holds a slot.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Rule {
-    /// Waits while a job of its repo that is not [`Rule::Shares`] holds one.
     Alone,
-    /// Takes another once no job of another repo could.
     Shares,
 }
 
@@ -65,13 +60,11 @@ impl Entry {
     }
 }
 
-/// The slots held, by number, and the live waiters in queue order; as a
-/// waiter is told it, only those ahead of it.
+/// As a waiter is told it, only those ahead of it.
 #[derive(Debug, Default, PartialEq)]
 pub struct Queue {
     pub held: Vec<(u32, Entry)>,
     pub waiting: Vec<Entry>,
-    /// Those behind the waiter this is told to that go before it.
     pub let_first: Vec<Entry>,
 }
 
@@ -110,8 +103,6 @@ impl Queue {
         line
     }
 
-    /// The index in `waiting` of the one that takes the next free slot: the
-    /// first whose repo holds none, else the first its rule does not hold back.
     pub fn next(&self) -> Option<usize> {
         let turns = self.waiting.iter().map(|e| self.turn(e)).enumerate();
         let may = turns.filter(|(_, turn)| *turn != Turn::HeldBack);
@@ -155,10 +146,8 @@ pub fn limit(dir: &Path) -> Result<Result<NonZeroU32, Refusal>, LedgerError> {
     }
 }
 
-/// Waits its turn for a slot in `dir`, below its [`limit`] read again on
-/// each try, then holds it for `entry`, since the time it is taken.
-/// `waiting` is told the queue each time those holding or going before it
-/// change, and with `true` once after [`LONG_WAIT`].
+/// Waits its turn for a slot in `dir`, then holds it for `entry`.
+/// `waiting` is told the queue when it changes, and with `true` once after [`LONG_WAIT`].
 pub fn take(
     dir: &Path,
     entry: &Entry,
@@ -269,8 +258,6 @@ fn enqueue(dir: &Path, entry: &Entry) -> Result<(File, String), LedgerError> {
     Ok((file, ticket))
 }
 
-/// The live waiters by ticket, in order; a wait file whose lock can be
-/// taken has no live waiter.
 fn live_waiters(dir: &Path) -> Result<Vec<(String, Entry)>, LedgerError> {
     let mut names: Vec<String> = std::fs::read_dir(dir)?
         .filter_map(|e| e.ok()?.file_name().into_string().ok())

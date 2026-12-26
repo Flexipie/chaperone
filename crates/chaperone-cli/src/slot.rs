@@ -82,9 +82,6 @@ fn record(db: &Path, lane: &WorkItem, wait_ms: u64, run_ms: u64) {
     }
 }
 
-/// `slot run`: the command in a slot, for `repo`, else the repo of the lane
-/// whose session runs it, then this process exits with its code; inside a
-/// slot already, the command at once.
 pub fn run(db: &Path, command: &[String], repo: Option<String>) -> Result<Infallible, CliError> {
     let path = search_path();
     if !command[0].contains('/') && !on(&path, &command[0]) {

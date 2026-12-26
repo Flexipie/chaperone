@@ -272,7 +272,6 @@ fn a_slot_holder_runs_slot_run_at_once() {
     assert_eq!(String::from_utf8(out.stdout).unwrap(), "0\n");
 }
 
-/// Lane 1 on o/a, held by lane-a's session s1, in the ledger beside `dir`.
 fn lane(dir: &Path) -> impl Fn(&[&str]) -> Command {
     let db = dir.join("ledger.db").display().to_string();
     let dir = dir.to_path_buf();
@@ -295,8 +294,6 @@ fn data(mut cmd: Command) -> Value {
     serde_json::from_slice::<Value>(&out.stdout).unwrap()["data"].take()
 }
 
-/// A lane's job counts for the lane's repo, `--repo` wins, and outside a
-/// lane, or with no ledger to read it from, a job has none.
 #[test]
 fn a_lanes_job_counts_for_its_repo() {
     let dir = tempfile::tempdir().unwrap();
@@ -325,8 +322,6 @@ fn a_lanes_job_counts_for_its_repo() {
     assert_eq!(repo(no_ledger), Value::Null);
 }
 
-/// The lane's wait and run are in `stats`; a write that is refused, or a
-/// read-only session, leaves the command's own exit code and no record.
 #[test]
 fn a_lanes_wait_and_run_are_recorded_apart() {
     let dir = tempfile::tempdir().unwrap();
