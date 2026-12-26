@@ -253,3 +253,27 @@ fn a_test_without_db_leaves_the_users_ledger_alone() {
     let counted = [&users, &xdg, &tests].map(|folder| folder.join("ledger.db.counts").exists());
     assert_eq!(counted, [false, false, true]);
 }
+
+#[test]
+fn a_test_runs_in_no_ones_session() {
+    let session = [
+        "CHAPERONE_WORK",
+        "CHAPERONE_ORCHESTRATOR",
+        "DAISY_AGENT",
+        "DAISY_SESSION",
+        "CLAUDE_CODE_SESSION_ID",
+    ];
+    let dir = tempfile::tempdir().unwrap();
+    let runner = concat!(env!("CARGO_MANIFEST_DIR"), "/../../.cargo/test-runner");
+    for (folder, kept) in [("debug/deps", 0), ("debug", session.len())] {
+        let bin = dir.path().join(folder).join("env");
+        std::fs::create_dir_all(bin.parent().unwrap()).unwrap();
+        std::os::unix::fs::symlink("/usr/bin/env", &bin).unwrap();
+        let mut cmd = Command::new(runner);
+        let out = cmd.arg(bin).envs(session.map(|name| (name, "1"))).output();
+        let out = String::from_utf8(out.unwrap().stdout).unwrap();
+        assert!(out.contains("PATH="), "{out}");
+        let set = |name: &&str| out.lines().any(|line| line == format!("{name}=1"));
+        assert_eq!(session.iter().filter(|name| set(name)).count(), kept);
+    }
+}
