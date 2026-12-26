@@ -1,5 +1,3 @@
-//! `chaperone lanes`: every lane's row from the ledger.
-
 use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::process::Command;

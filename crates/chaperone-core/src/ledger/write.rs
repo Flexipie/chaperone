@@ -61,7 +61,6 @@ const HARNESS_CHECKS: &[&str] = &[
     "explain",
 ];
 
-/// The lane only disputes a finding, so it never settles one.
 enum By {
     /// Anyone, for a `question` only (the guard checks the severity).
     Anyone,

@@ -1570,7 +1570,7 @@ impl Ledger {
         Ok((ran, skipped))
     }
 
-    /// One `finding.updated` on the finding's own lane. No key: a retry is the same move again, which the write refuses.
+    /// No key: a retry is the same move again, which the write refuses.
     pub fn finding_update(
         &self,
         actor: &Actor,

@@ -23,8 +23,7 @@ impl Denied {
 
 impl Pipeline {
     /// Decides transition `transition` to `to` for a lane on `route`. Each
-    /// required gate of that row is checked in order. A transition with no
-    /// row for this route and target is denied, never passed. Whether the lane is in the row's
+    /// required gate of that row is checked in order. Whether the lane is in the row's
     /// `from` phase is the caller's to check.
     pub fn evaluate(
         &self,

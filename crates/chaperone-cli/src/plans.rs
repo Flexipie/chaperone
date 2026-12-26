@@ -1,5 +1,3 @@
-//! `chaperone plans`: what is left on every account the owner listed.
-
 use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
