@@ -283,17 +283,28 @@ pub enum Cmd {
         #[command(flatten)]
         actor: ActorArgs,
     },
-    /// One day of this machine on one page, as text: how long its merged lanes
-    /// waited, were built, checked and merged, then what cost time or failed: silent lanes,
-    /// lanes with many rounds, failed starts, ended orchestrators, the extra
-    /// reviewers, refused and slow commands. At most five of each; with `--format
-    /// json` (or jsonl) all of them, as {ok, data, meta}. What nothing recorded is
-    /// not known, never 0. Read-only
+    /// One day of every machine in machines.toml on one page, as text: how long
+    /// the merged lanes waited, were built, checked and merged, then what cost time or
+    /// failed: silent lanes, lanes with many rounds, failed starts, ended orchestrators,
+    /// the extra reviewers, refused and slow commands. Each number is followed by the day
+    /// before's and the median of the seven days before, and `! WORSE` when it is well above
+    /// both. The other machines are asked at once, for at most 20 s; one that cannot be read
+    /// is named as not read. At most five of each; with `--format json` (or jsonl) all of
+    /// them, as {ok, data, meta}. What nothing recorded is not known, never 0. Read-only
     Report {
         /// YYYY-MM-DD, from midnight to midnight by this machine's clock
         /// (default: today)
         #[arg(long)]
         day: Option<String>,
+        /// What another machine's report asks this one, as UTC time boundaries
+        #[arg(
+            long,
+            hide = true,
+            value_delimiter = ',',
+            num_args = 1,
+            conflicts_with = "day"
+        )]
+        ends: Vec<String>,
     },
     /// Every lane's row, needs-you first: the work item, its lane state and
     /// why, its step and last activity, and its newest handoff, from the
