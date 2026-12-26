@@ -68,7 +68,7 @@ code (all but `.md` files and `docs/`, plus the base profile's `[diff] code`) sk
 
 For a bug, write the smoke script of step 5 now and record it before the first code commit; it must fail because of the bug:
 `chaperone check record --work $2 --check smoke --head "$(git rev-parse HEAD)" --outcome ran --run smoke-$2.sh`. The merge
-page calls the cause checked only when it failed there and passes at the end.
+page calls the cause checked only when the same script, unchanged, failed there and is the smoke that passes at the end.
 
 ## 4. Implement
 

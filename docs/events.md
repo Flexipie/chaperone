@@ -257,7 +257,7 @@ Below, "claim" is a session's `smoke`, "daisy" both daisy reviews, any other che
 | `ci` | `tests` | `{pr, jobs}` on a pass read from the PR's CI, not run here: no `commands`, `profile` or `evidence_ref` |
 | `unreliable` | `tests` | Tests that failed, then passed when run once more |
 | `slot` | `tests` | `{slots, wait_ms, inherited?}`: the limit, the wait, the slot it already ran in |
-| `run` | claim | `{argv, exit}` of `--run`; `exit` null when killed or timed out |
+| `run` | claim | `{argv, exit, script}` of `--run`; `exit` null when killed or timed out; `script` the sha256 of the script's text, as stored |
 | `evidence_files` | claim | `{path, sha256, bytes, truncated, redactions}` each |
 | `small_change` | claim | `{from, code_lines, note}`: the last commit whose smoke passed, the code lines since, why it still holds |
 | `note` | waivers | The reason, one line |

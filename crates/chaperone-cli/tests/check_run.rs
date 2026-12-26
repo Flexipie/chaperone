@@ -1522,7 +1522,12 @@ fn a_smoke_claim_runs_its_command() {
         assert_eq!(code, 0, "{kept}");
         let p = &kept["payload"];
         let path = script.trim_start_matches("./");
-        let argv = json!({"argv": ["bash", "--", path], "exit": exit});
+        let text = std::fs::read_to_string(wt.join(script)).unwrap();
+        let hash = chaperone_core::ledger::Evidence::beside(&db)
+            .put(&text)
+            .unwrap()
+            .hash;
+        let argv = json!({"argv": ["bash", "--", path], "exit": exit, "script": hash});
         assert_eq!(p["run"], argv);
         let file = &p["evidence_files"][0];
         let stored = Evidence::beside(&db).get(file["sha256"].as_str().unwrap());

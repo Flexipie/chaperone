@@ -93,12 +93,11 @@ fn day(at: &str) -> &str {
 
 fn link(item: &WorkItem) -> Option<String> {
     let key = item.source_id.as_deref()?;
-    Some(
-        match key.split_once('#').filter(|_| item.source == "github") {
-            Some((repo, n)) => format!("https://github.com/{repo}/issues/{n}"),
-            None => key.into(),
-        },
-    )
+    Some(match (&*item.source, key.split_once('#')) {
+        ("github", Some((repo, n))) => format!("https://github.com/{repo}/issues/{n}"),
+        ("linear", _) => format!("https://linear.app/issue/{key}"),
+        _ => key.into(),
+    })
 }
 
 fn first_words(body: &str) -> Option<String> {

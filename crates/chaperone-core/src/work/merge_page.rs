@@ -20,6 +20,7 @@ pub const WORDING: &str = "Comments and docs";
 pub const PEOPLE: &str = "Comments from people";
 pub const OVERLAP: &str = "Other open PRs";
 pub const DEPLOY: &str = "Deploy order";
+const SMOKE: &str = "smoke";
 pub const GITHUB: [&str; 3] = [CI, PEOPLE, OVERLAP];
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -151,13 +152,18 @@ pub(super) fn merge_page(
     let mut required = required(&checks, at);
     required.extend(backend::points(ledger, item.id, head.as_deref())?);
     let done = done_when(ledger, store, item.id, plan, at)?;
-    let passes = done.first().is_some_and(|smoke| smoke.mark == Good);
+    let from = ledger.project(item.id, Some(at))?;
+    let from = match from.get("smoke.from") {
+        Fact::Str(from) => from.clone(),
+        _ => at.to_string(),
+    };
+    let passed = Some(&*from).filter(|_| done.first().is_some_and(|smoke| smoke.mark == Good));
     let mut reviewed = review(&checks, at);
     let second = extra::second(ledger, item.id)?;
     let mark = if second.answered { Good } else { Unchecked };
     reviewed.push(Point::new(mark, format!("second review: {}", second.said)));
     let sections = [
-        (WHY, exists(ledger, &checks, item, at, passes)?),
+        (WHY, exists(ledger, &checks, item, at, passed)?),
         (WHAT, what),
         ("Done when", done),
         ("Review", reviewed),
@@ -194,7 +200,7 @@ fn exists(
     checks: &Checks,
     item: &WorkItem,
     head: &str,
-    passes: bool,
+    passed: Option<&str>,
 ) -> Result<Vec<Point>, LedgerError> {
     let (text, from) = match why::of(ledger, item)? {
         Why::Known { text, from } => (text, from),
@@ -207,20 +213,38 @@ fn exists(
     let before = checks
         .on("diff", head)
         .and_then(|d| d["smoke_failed_before"].as_str());
-    out.push(match before.filter(|_| passes) {
+    let newest = |sha: &str| {
+        let mut on = checks.of(SMOKE).map(|(_, p)| p);
+        on.find(|p| p["outcome"] == "ran" && sha.starts_with(str(p, "head_sha")))
+    };
+    let same = |before: &&str| {
+        let failed = newest(before).and_then(smoke_run);
+        failed.is_some() && failed == passed.and_then(newest).and_then(smoke_run)
+    };
+    out.push(match before.filter(same) {
         Some(sha) => Point::new(
             Good,
             format!(
-                "checked: the smoke failed on {}, before the change, and passes after it",
+                "checked: the same smoke failed on {}, before the change, and passes after it",
                 short(sha)
             ),
         ),
         None => Point::new(
             Unchecked,
-            "only assumed: no smoke is recorded that failed before the change and passes after it",
+            "only assumed: no one smoke is recorded that failed before the change and passes after it",
         ),
     });
     Ok(out)
+}
+
+fn smoke_run(p: &Value) -> Option<Vec<&Value>> {
+    match &p["run"]["script"] {
+        Value::Null => {
+            let commands = list(p, "commands").map(|c| &c["argv"]);
+            Some(commands.collect()).filter(|c: &Vec<_>| !c.is_empty())
+        }
+        script => Some(vec![script]),
+    }
 }
 
 fn explained(checks: &Checks, work: i64, head: &str) -> Vec<Point> {

@@ -263,7 +263,7 @@ fn record(
     ledger.check_record_with(actor, &input, &files, true)??;
     if run.is_some() {
         let (ran, exit) = run_script(&item, argv(), &read[0])?;
-        input.run = Some(json!({"argv": argv(), "exit": exit}));
+        input.run = Some(json!({"argv": argv(), "exit": exit, "script": read[0].0.sha256}));
         read[0] = ran;
     }
     let store = Evidence::beside(db);

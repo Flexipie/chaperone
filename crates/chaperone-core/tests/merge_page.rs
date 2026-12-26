@@ -493,25 +493,66 @@ fn the_page_says_why_the_work_exists_and_who_said_so() {
 }
 
 #[test]
-fn a_cause_is_checked_only_when_the_smoke_failed_before_and_passes_now() {
-    let head = "a".repeat(40);
-    let lane = Lane::of(
-        &head,
-        Some(json!({"title": "t", "body": "Drafts get lost."})),
-        None,
-    );
-    let before = json!({"smoke_failed_before": "b".repeat(40)});
-    lane.check("diff", &head, before);
-    says(&lane.page(), WHY, Mark::Unchecked, "only assumed");
-    lane.check("smoke", &head, json!({"result": "fail"}));
-    says(&lane.page(), WHY, Mark::Unchecked, "only assumed");
-    lane.check("smoke", &head, json!({"result": "pass"}));
-    says(
-        &lane.page(),
-        WHY,
-        Mark::Ok,
-        "checked: the smoke failed on bbbbbbb, before",
-    );
+fn a_cause_is_checked_only_when_the_same_smoke_failed_before_and_passes_now() {
+    let (base, head) = ("b".repeat(40), "a".repeat(40));
+    let text = json!({"title": "t", "body": "Drafts get lost."});
+    let ran = |result: &str, argv: &str| json!({"result": result, "commands": [{"argv": [argv]}]});
+    let script = |exit: i64, script: &str| {
+        json!({"producer": {"kind": "session"}, "evidence_files": [{"sha256": "0"}],
+            "run": {"exit": exit, "script": script}})
+    };
+    let assumed = |lane: &Lane| says(&lane.page(), WHY, Mark::Unchecked, "only assumed");
+    let checked = |lane: &Lane| {
+        let said = "checked: the same smoke failed on bbbbbbb, before";
+        says(&lane.page(), WHY, Mark::Ok, said);
+    };
+    let lane = Lane::of(&head, Some(text.clone()), None);
+    lane.check("diff", &head, json!({"smoke_failed_before": base}));
+    lane.check("smoke", &base, ran("fail", "smoke"));
+    assumed(&lane);
+    lane.check("smoke", &head, ran("fail", "smoke"));
+    assumed(&lane);
+    lane.check("smoke", &head, ran("pass", "another"));
+    assumed(&lane);
+    lane.check("smoke", &head, ran("pass", "smoke"));
+    checked(&lane);
+    lane.check("smoke", &base, script(1, "s1"));
+    assumed(&lane);
     lane.check("diff", &head, json!({}));
-    says(&lane.page(), WHY, Mark::Unchecked, "only assumed");
+    assumed(&lane);
+
+    let lane = Lane::of(&head, Some(text), None);
+    let earlier = "c".repeat(40);
+    lane.check("smoke", &base, script(1, "s1"));
+    lane.check("smoke", &earlier, script(0, "s2"));
+    let carried = json!({"smoke_failed_before": base, "smoke_carried_from": earlier});
+    lane.check("diff", &head, carried);
+    assumed(&lane);
+    lane.check("smoke", &earlier, script(0, "s1"));
+    checked(&lane);
+}
+
+#[test]
+fn a_linear_issue_is_linked() {
+    let (_dir, _, ledger) = common::ledger();
+    let input = CreateInput {
+        title: "t".into(),
+        source: Some("linear".into()),
+        source_id: Some("CORE-9".into()),
+        kind: "code".into(),
+        pr_flow: "pr".into(),
+        ..CreateInput::default()
+    };
+    let item = ledger.work_create(&actor("1"), &input, None, false);
+    let claim = ClaimInput {
+        source_text: Some(json!({"title": "t", "body": "Drafts get lost."})),
+        ..ClaimInput::default()
+    };
+    let id = item.unwrap().unwrap().id;
+    let item = ledger.work_claim(&actor("1"), id, &claim, None, false);
+    let goal = chaperone_core::review::goal(&ledger, &item.unwrap().unwrap()).unwrap();
+    assert!(
+        goal.contains("source: https://linear.app/issue/CORE-9"),
+        "{goal}"
+    );
 }
