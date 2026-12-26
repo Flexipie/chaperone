@@ -9,5 +9,6 @@ Options:
       --repos <REPOS>        The directory of the local clones: repo `owner/name` is read from <repos>/<name>
       --only <ONLY>          Only the entry with this name
       --runs <RUNS>          Review each entry this many times [default: 1]
+      --extra                Also the extra reviewers the entry's repo or this machine lists: `with_extra` has the score with what they find that is confirmed, and each one's findings, time and tokens
       --pipeline <PIPELINE>  The pipeline whose review runs, by id; the one a claim stamps when absent
   -h, --help                 Print help

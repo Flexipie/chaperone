@@ -154,8 +154,9 @@ pub enum Cmd {
     /// their lane has not read yet, lanes ready to merge, lanes blocked or
     /// stopped, what `queue run` does not start until you act and orchestrators
     /// nothing wakes, then the newest choices orchestrators made for you
-    /// (`overrule`) and a line per repo: whether it is looked after. From this
-    /// machine's ledger and that of each other machine in machines.toml, over
+    /// (`overrule`) and a line per repo: whether it is looked after. A lane
+    /// whose PR is in GitHub's merge queue says its position, one thrown out of
+    /// it the reason. From this machine's ledger and that of each other machine in machines.toml, over
     /// ssh: its rows as last read, with their age, while a new reading for the
     /// next call is taken in the background. Read-only
     ///
@@ -310,8 +311,6 @@ pub enum Cmd {
         #[command(flatten)]
         actor: ActorArgs,
     },
-    #[command(subcommand, hide = true)]
-    Escape(EscapeCmd),
     #[command(subcommand)]
     Finding(FindingCmd),
     #[command(subcommand)]
@@ -381,6 +380,12 @@ pub enum Cmd {
         /// Only lanes in this repo (owner/name, any case)
         #[arg(long)]
         repo: Option<String>,
+        /// Instead of the lanes, the PRs in GitHub's merge queue of --repo, or of each repo these
+        /// lanes are in, on any machine, `*` before your own and those of lanes. Of the default
+        /// branch; a repo with no merge queue is left out. Lines, or with `--format json` (or
+        /// jsonl) the envelope
+        #[arg(long, conflicts_with = "live")]
+        merge_queue: bool,
         /// Also ask herdr for each lane's agent and GitHub for each open
         /// lane's PR and issue (one query per repo, all at once). A source
         /// that has not answered in 10 s is given up on: its lanes name it in
@@ -457,7 +462,8 @@ pub enum Cmd {
     /// lean6 it stops until the lane has fixed each, or kept it with a
     /// reason, and runs again after the review). Then `check run` diff, smoke (where the base profile declares `[smoke]`
     /// and no smoke is carried to the commit), review, tests and verdict on
-    /// the lane's commit in that order, under one hold of the lane's run lock
+    /// the lane's commit in that order (the tests already run while an extra
+    /// reviewer still reads, when the main review holds nothing), under one hold of the lane's run lock
     /// (a second run is a conflict, exit 4), stopping at the first step
     /// refused or not passed; the verdict runs only after a complete review
     /// that leaves no finding blocking, and a review stop lists them (also the comment and doc findings with no outcome).
@@ -675,26 +681,6 @@ pub enum PipelineCmd {
         #[arg(long)]
         work: Option<i64>,
     },
-    /// Each version of the pipeline changelog (`## vN <time>` in
-    /// <dotfiles>/claude/pipeline-changelog.md), newest first, with its
-    /// entry, engine ids and `stats`' cohort numbers over its lanes: the
-    /// `(ledger only)` version the lane's pipeline_id names, else the
-    /// first `pipeline vN` a handoff summary names, else the version
-    /// active at the lane's first claim
-    History {
-        /// The dotfiles checkout (default: ~/dotfiles)
-        #[arg(long)]
-        dotfiles: Option<PathBuf>,
-        /// Only lanes in this repo (owner/repo, any case)
-        #[arg(long)]
-        repo: Option<String>,
-        /// First record each revert of a merged lane's PR, as `stats
-        /// --scan-reverts`
-        #[arg(long)]
-        scan_reverts: bool,
-        #[command(flatten)]
-        actor: ActorArgs,
-    },
 }
 
 impl Cmd {
@@ -763,13 +749,9 @@ impl Cmd {
             Cmd::Summarize { .. } => Some("summarize"),
             Cmd::Draft { .. } => Some("draft"),
             Cmd::Inbox { .. } | Cmd::Brief { .. } | Cmd::Issues { .. } => None,
-            Cmd::Escape(EscapeCmd::Record { .. }) => Some("escape record"),
             Cmd::Stats {
                 scan_reverts: true, ..
             } => Some("stats --scan-reverts"),
-            Cmd::Pipeline(PipelineCmd::History {
-                scan_reverts: true, ..
-            }) => Some("pipeline history --scan-reverts"),
             Cmd::Finding(FindingCmd::Dispute(_)) => Some("finding dispute"),
             Cmd::Finding(FindingCmd::Waive(_)) => Some("finding waive"),
             Cmd::Finding(FindingCmd::Answer(_)) => Some("finding answer"),
@@ -1472,6 +1454,11 @@ pub enum ReviewCmd {
         /// Review each entry this many times
         #[arg(long, default_value_t = 1, value_parser = clap::value_parser!(u16).range(1..))]
         runs: u16,
+        /// Also the extra reviewers the entry's repo or this machine lists:
+        /// `with_extra` has the score with what they find that is confirmed,
+        /// and each one's findings, time and tokens
+        #[arg(long)]
+        extra: bool,
         /// The pipeline whose review runs, by id; the one a claim stamps when
         /// absent
         #[arg(long)]
@@ -1702,8 +1689,8 @@ pub enum QueueCmd {
     /// the next run. First it records the merges GitHub made, as `work
     /// sweep-merged` does, unless that ran by itself in the last 5 minutes,
     /// hands off or wakes each lane that waits for its CI (`verify --hand-off`, printed as
-    /// `ci`), prompts each lane that went quiet (idle, nothing recorded for 30
-    /// minutes) once, then does what `orchestrate` does for each repo at `watch` or `auto`
+    /// `ci`), prompts each lane that went quiet (idle, nothing recorded for 10
+    /// minutes with none of its commands running, else for 30) once, then does what `orchestrate` does for each repo at `watch` or `auto`
     #[command(hide = true)]
     Run {
         #[command(flatten)]
@@ -1956,32 +1943,6 @@ pub struct AskArgs {
     pub command: Vec<String>,
     #[command(flatten)]
     pub actor: ActorArgs,
-}
-
-/// Later fixes of what a merged lane's PR broke
-#[derive(Subcommand, Debug)]
-pub enum EscapeCmd {
-    /// Record that a later fix (a PR or a commit) fixed what a merged PR
-    /// broke, on the lane that merged it. The same PR and fix again replays
-    Record {
-        /// The merged PR that caused it, owner/repo#N
-        #[arg(long)]
-        pr: String,
-        /// The fix: owner/repo#N or a commit
-        #[arg(long)]
-        fix: String,
-        /// One line, at most 500 characters. Redacted at write
-        #[arg(long)]
-        note: String,
-        /// The fault reached production
-        #[arg(long)]
-        reached_prod: bool,
-        /// The fix is a revert of the merged PR, counted under reverts
-        #[arg(long)]
-        revert: bool,
-        #[command(flatten)]
-        actor: ActorArgs,
-    },
 }
 
 /// Print a text a check or a session stored, by its sha256

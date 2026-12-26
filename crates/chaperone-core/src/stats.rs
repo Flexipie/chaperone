@@ -3,14 +3,13 @@
 //! read as it stood at its claim, not its later versions.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::Path;
 
-use rusqlite::{OptionalExtension, ToSql, Transaction, TransactionBehavior};
+use rusqlite::{OptionalExtension, ToSql};
 use serde_json::{Map, Value, json};
 
 use crate::checks::{ATTENTION_TYPES, RATINGS};
-use crate::ledger::{Checked, Ledger, LedgerError, Refusal, canonical_at, check_schema};
-use crate::pipeline::{self, Fact, sha_prefix_eq};
+use crate::ledger::{Checked, Ledger, LedgerError, Refusal, canonical_at};
+use crate::pipeline::{self, sha_prefix_eq};
 use crate::plan;
 use crate::queue::LANE_REPO;
 use crate::spec::slice::section_for;
@@ -170,8 +169,6 @@ struct Lane {
     schema2: bool,
     ready_verdict_at: Option<String>,
     pr_opened_at: Option<String>,
-    /// The first `pipeline vN` a handoff summary names, in log order.
-    stamp: Option<String>,
     /// The first claim: its `at` and its julian day.
     claimed: Option<(String, f64)>,
     /// Every PR the lane held, lowercased, and the event that set the first.
@@ -701,10 +698,6 @@ impl Lane {
                 .pointer("/handoff/open_questions")
                 .and_then(Value::as_array);
             self.questions = questions.map_or(0, Vec::len);
-            if self.stamp.is_none() {
-                let summary = p.pointer("/handoff/summary").and_then(Value::as_str);
-                self.stamp = summary.and_then(stamp);
-            }
         }
         let named = text("account");
         if matches!(e.kind.as_str(), "lane.claimed" | "lane.taken_over")
@@ -1401,225 +1394,6 @@ fn summarize(lanes: &[Lane], today: f64, scanned: bool) -> Value {
     json!({ "cohort": cohort, "lanes": lanes })
 }
 
-/// The pipeline changelog under the dotfiles root, as `lane-stats` reads it.
-const CHANGELOG: &str = "claude/pipeline-changelog.md";
-
-/// One `## vN <time>` entry of the pipeline changelog.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Version {
-    /// `v<N>`.
-    pub id: String,
-    /// When it started, RFC 3339 UTC with milliseconds.
-    pub at: String,
-    /// The lines under its heading, trimmed.
-    pub entry: String,
-    /// Headed `(ledger only)`: only a lane's `pipeline_id` assigns it.
-    pub ledger_only: bool,
-}
-
-/// `<root>/claude/pipeline-changelog.md`, parsed by [`parse_changelog`].
-pub fn changelog(root: &Path) -> Result<Vec<Version>, Refusal> {
-    let path = root.join(CHANGELOG);
-    let text = std::fs::read_to_string(&path).map_err(|e| {
-        Refusal::InvalidInput(format!("pipeline changelog {}: {e}", path.display()))
-    })?;
-    parse_changelog(&text).map_err(Refusal::InvalidInput)
-}
-
-/// The changelog's versions in file order. A heading that starts `## v`
-/// and a digit must be `## v<N> <YYYY-MM-DDTHH:MMZ>`, optionally followed
-/// by ` (ledger only)`, N and the time both rising, so a typo fails rather
-/// than moving lanes between versions.
-/// Another `## ` heading ends the entry above it.
-pub fn parse_changelog(text: &str) -> Result<Vec<Version>, String> {
-    let mut out: Vec<Version> = Vec::new();
-    let mut body: Option<Vec<&str>> = None;
-    let close = |out: &mut Vec<Version>, body: &mut Option<Vec<&str>>| {
-        if let (Some(v), Some(lines)) = (out.last_mut(), body.take()) {
-            v.entry = lines.join("\n").trim().to_string();
-        }
-    };
-    let mut last_n = 0;
-    for (i, line) in text.lines().enumerate() {
-        if !line.starts_with("## ") {
-            if let Some(lines) = body.as_mut() {
-                lines.push(line);
-            }
-            continue;
-        }
-        close(&mut out, &mut body);
-        let Some(rest) = line
-            .strip_prefix("## v")
-            .filter(|r| r.starts_with(|c: char| c.is_ascii_digit()))
-        else {
-            continue;
-        };
-        let bad = |why: &str| format!("{CHANGELOG}:{}: {line:?} {why}", i + 1);
-        let malformed = || bad("is not `## v<N> <YYYY-MM-DDTHH:MMZ>[ (ledger only)]`");
-        let (n, at) = rest.trim_end().split_once(' ').ok_or_else(malformed)?;
-        let (at, ledger_only) = match at.strip_suffix(" (ledger only)") {
-            Some(at) => (at, true),
-            None => (at, false),
-        };
-        let n: u64 = n.parse().map_err(|_| malformed())?;
-        let shape = at.len() == 17
-            && at.bytes().zip("dddd-dd-ddTdd:ddZ".bytes()).all(|(c, p)| {
-                if p == b'd' {
-                    c.is_ascii_digit()
-                } else {
-                    c == p
-                }
-            });
-        if !shape {
-            return Err(malformed());
-        }
-        let at = format!("{}:00.000Z", &at[..16]);
-        if n <= last_n || out.last().is_some_and(|v| at <= v.at) {
-            return Err(bad("does not come after the version above it"));
-        }
-        last_n = n;
-        out.push(Version {
-            id: format!("v{n}"),
-            at,
-            entry: String::new(),
-            ledger_only,
-        });
-        body = Some(Vec::new());
-    }
-    close(&mut out, &mut body);
-    Ok(out)
-}
-
-/// The version active at `at` (RFC 3339 UTC, as [`Version::at`]):
-/// `manual` before the first. A `(ledger only)` version is skipped.
-pub fn version_at<'a>(versions: &'a [Version], at: &str) -> &'a str {
-    let v = versions
-        .iter()
-        .rev()
-        .find(|v| !v.ledger_only && v.at.as_str() <= at);
-    v.map_or("manual", |v| &v.id)
-}
-
-/// The first `pipeline v<N>` in `text`, as words (`lane-stats`'
-/// `\bpipeline (v\d+)\b`): `pipeline v17.1` names v17.
-fn stamp(text: &str) -> Option<String> {
-    let word = |c: char| c.is_alphanumeric() || c == '_';
-    text.match_indices("pipeline v").find_map(|(i, m)| {
-        let before = text[..i].chars().next_back();
-        let rest = &text[i + m.len()..];
-        let digits = rest.len() - rest.trim_start_matches(|c: char| c.is_ascii_digit()).len();
-        let after = rest[digits..].chars().next();
-        (digits > 0 && !before.is_some_and(word) && !after.is_some_and(word))
-            .then(|| format!("v{}", &rest[..digits]))
-    })
-}
-
-impl Ledger {
-    /// `stats`' cohort numbers per pipeline version, over every lane not
-    /// cancelled (of `repo` when given). A lane's version is the
-    /// `(ledger only)` version its `pipeline_id` names, else the first
-    /// `pipeline vN` a handoff summary names unless that one is `(ledger
-    /// only)`, else the version active at its first claim (`manual` before
-    /// the first); a lane never claimed nor stamped ran no pipeline and is
-    /// left out. Every changelog
-    /// version is listed, newest first, then stamped versions the
-    /// changelog lacks, then `manual`. One read snapshot, schema checked.
-    pub fn pipeline_history(
-        &self,
-        versions: &[Version],
-        repo: Option<&str>,
-        scanned: bool,
-    ) -> Checked<Value> {
-        let tx = Transaction::new_unchecked(self.conn(), TransactionBehavior::Deferred)?;
-        check_schema(&tx)?;
-        let today = today(&tx)?;
-        for v in versions {
-            if !canonical_at(self.conn(), &v.at)? {
-                return Ok(Err(Refusal::InvalidInput(format!(
-                    "pipeline changelog: {} starts at {}, not a real time",
-                    v.id, v.at
-                ))));
-            }
-        }
-        let lanes = self.load(
-            "SELECT id FROM lanes WHERE status != 'cancelled'
-             AND (?1 IS NULL OR lower(repo_slug) = lower(?1))",
-            &repo,
-        )?;
-        let ledger_only = |id: Option<&str>| {
-            versions
-                .iter()
-                .find(|v| v.ledger_only && Some(v.id.as_str()) == id)
-        };
-        let mut groups: BTreeMap<String, Vec<Lane>> = BTreeMap::new();
-        let mut pinned = BTreeSet::new();
-        for mut lane in lanes {
-            if ledger_only(lane.stamp.as_deref()).is_some() {
-                lane.stamp = None;
-            }
-            let version = match (ledger_only(lane.pipeline_id.as_deref()), &lane.stamp) {
-                (Some(v), _) => {
-                    pinned.insert(lane.id);
-                    v.id.clone()
-                }
-                (None, Some(s)) => s.clone(),
-                (None, None) => match &lane.claimed {
-                    Some((at, _)) => version_at(versions, at).to_string(),
-                    None => continue,
-                },
-            };
-            groups.entry(version).or_default().push(lane);
-        }
-        // The engine's review rounds (the gates' count), by lane.
-        let mut rounds = BTreeMap::new();
-        for l in groups.values().flatten() {
-            if let Fact::Int(n) = self.project(l.id, None)?.get("review.local_rounds") {
-                rounds.insert(l.id, *n);
-            }
-        }
-        let row = |id: &str, v: Option<&Version>, lanes: Vec<Lane>| {
-            let reviewed: Vec<f64> = lanes
-                .iter()
-                .filter_map(|l| rounds.get(&l.id).filter(|n| **n > 0))
-                .map(|n| *n as f64)
-                .collect();
-            let by_id = lanes.iter().filter(|l| pinned.contains(&l.id)).count();
-            let stamped = lanes
-                .iter()
-                .filter(|l| l.stamp.is_some() && !pinned.contains(&l.id))
-                .count();
-            let engine: BTreeSet<&str> = lanes
-                .iter()
-                .filter_map(|l| l.pipeline_id.as_deref())
-                .collect();
-            json!({
-                "version": id,
-                "started_at": v.map(|v| &v.at),
-                "entry": v.map(|v| &v.entry),
-                "engine_ids": engine,
-                "lane_ids": lanes.iter().map(|l| l.id).collect::<Vec<_>>(),
-                "version_from": {
-                    "pipeline_id": by_id,
-                    "stamp": stamped,
-                    "claim": lanes.len() - stamped - by_id,
-                },
-                "lanes_review_rounds": reviewed.len(),
-                "review_rounds_median": median(reviewed),
-                "cohort": summarize(&lanes, today, scanned)["cohort"],
-            })
-        };
-        let mut out: Vec<Value> = versions
-            .iter()
-            .rev()
-            .map(|v| row(&v.id, Some(v), groups.remove(&v.id).unwrap_or_default()))
-            .collect();
-        let manual = groups.remove("manual");
-        out.extend(groups.into_iter().map(|(id, g)| row(&id, None, g)));
-        out.extend(manual.map(|g| row("manual", None, g)));
-        Ok(Ok(json!({ "versions": out })))
-    }
-}
-
 /// What a base-branch commit message says it reverts.
 #[derive(Debug, PartialEq)]
 pub enum Reverted {
@@ -1685,8 +1459,7 @@ pub struct Merge {
 }
 
 impl Ledger {
-    /// Every `pr.merged` of `lanes`, of every lane when `None`.
-    pub fn merges(&self, lanes: Option<&[i64]>) -> Result<Vec<Merge>, LedgerError> {
+    pub fn merges(&self, lanes: &[i64]) -> Result<Vec<Merge>, LedgerError> {
         let mut stmt = self.conn().prepare(
             "SELECT json_extract(e.payload_json, '$.pr'), json_extract(e.payload_json, '$.merge_sha'),
                     json_extract(e.payload_json, '$.merged_at'),
@@ -1696,10 +1469,9 @@ impl Ledger {
                               AND lower(json_extract(x.payload_json, '$.pr'))
                                   = lower(json_extract(e.payload_json, '$.pr')))
              FROM events e WHERE e.kind = 'pr.merged'
-               AND (?1 IS NULL OR e.lane_id IN (SELECT value FROM json_each(?1)))",
+               AND e.lane_id IN (SELECT value FROM json_each(?1))",
         )?;
-        let ids = lanes.map(|l| json!(l).to_string());
-        let rows = stmt.query_map([ids], |r| {
+        let rows = stmt.query_map([json!(lanes).to_string()], |r| {
             Ok(Merge {
                 pr: r.get(0)?,
                 merge_sha: r.get(1)?,

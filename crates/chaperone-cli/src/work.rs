@@ -670,7 +670,7 @@ pub fn sweep_merged(
             asked.push(pr.clone());
         }
     }
-    let pulls = lanes::pulls(&asked, PULL_FIELDS);
+    let pulls = lanes::pulls(&asked, PULL_FIELDS, 0);
     let mut waits = None;
     let (mut recorded, mut open, mut closed, mut skipped, mut errors) =
         (vec![], vec![], vec![], vec![], vec![]);

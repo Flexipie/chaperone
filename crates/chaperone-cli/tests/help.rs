@@ -146,11 +146,6 @@ fn help_matches_snapshots() {
         (&["orchestrate"], include_str!("snapshots/orchestrate.txt")),
         (&["decide"], include_str!("snapshots/decide.txt")),
         (&["summarize"], include_str!("snapshots/summarize.txt")),
-        (&["escape"], include_str!("snapshots/escape.txt")),
-        (
-            &["escape", "record"],
-            include_str!("snapshots/escape-record.txt"),
-        ),
         (&["evidence"], include_str!("snapshots/evidence.txt")),
         (
             &["evidence", "show"],
@@ -206,10 +201,6 @@ fn help_matches_snapshots() {
         (
             &["pipeline", "limits"],
             include_str!("snapshots/pipeline-limits.txt"),
-        ),
-        (
-            &["pipeline", "history"],
-            include_str!("snapshots/pipeline-history.txt"),
         ),
         (&["doctor"], include_str!("snapshots/doctor.txt")),
         (&["migrate"], include_str!("snapshots/migrate.txt")),
@@ -271,7 +262,7 @@ fn what_only_the_harness_uses_is_hidden_and_still_parses() {
             .any(|l| l.split_whitespace().next() == Some(name))
     };
     for (group, hidden) in [
-        ("", "summarize explain review escape usage pipeline hook"),
+        ("", "summarize explain review usage pipeline hook"),
         ("check", "overturn prune"),
         ("work", "heartbeat ready sweep-merged events board"),
         ("queue", "run"),

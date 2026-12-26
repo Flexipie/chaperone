@@ -187,7 +187,6 @@ pub struct MergedInput {
     pub patch_id: Option<String>,
 }
 
-/// `escape record`'s input: a later fix of the merged PR `pr` caused.
 /// `revert` is the revert scan's, never a flag.
 #[derive(Clone, Debug, Default)]
 pub struct EscapeInput {
@@ -1056,14 +1055,14 @@ impl Ledger {
     pub fn escape_record(&self, actor: &Actor, input: &EscapeInput) -> Checked<Recorded> {
         let (pr, fix) = (input.pr.trim(), input.fix.trim().to_lowercase());
         if !crate::work::pr_ref_ok(pr) {
-            return invalid(format!("--pr must be owner/repo#N, got {pr}"));
+            return invalid(format!("pr must be owner/repo#N, got {pr}"));
         }
         if !crate::work::pr_ref_ok(&fix) && !sha_ok(&fix) {
-            return invalid(format!("--fix must be owner/repo#N or a commit, got {fix}"));
+            return invalid(format!("fix must be owner/repo#N or a commit, got {fix}"));
         }
         if !one_line(&input.note) {
             return invalid(format!(
-                "--note is one non-blank line of at most {NOTE_CHARS} characters"
+                "note is one non-blank line of at most {NOTE_CHARS} characters"
             ));
         }
         let kind = if input.revert { "revert" } else { "escape" };

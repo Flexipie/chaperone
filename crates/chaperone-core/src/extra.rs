@@ -19,8 +19,8 @@ use crate::pipeline::{Check, Runner};
 use crate::review::{self, Facts, Lens, Plan, Planned, Review, Ruling, SEVERITIES};
 use crate::runner::Agent;
 
-pub const WAIT: Duration = Duration::from_secs(180);
-const WITH_CHECK: Duration = Duration::from_secs(300);
+pub const LIMIT: Duration = Duration::from_secs(20 * 60);
+const CHECK_SECS: i64 = 300;
 pub const CHECK: &str = "extra_check";
 const CHECKED_PER_REVIEWER: usize = 5;
 const OUT_BYTES: usize = 16 * 1024 * 1024;
@@ -50,8 +50,8 @@ const TOOLS: [Tool; 2] = [
     },
     Tool {
         name: "agy",
-        args: "--no-server --mode plan --sandbox --agent extra-reviewer --effort low \
-               --input-format stream-json --output-format stream-json",
+        args: "--no-server --mode plan --sandbox --agent extra-reviewer \
+               --model gemini-4-neon-high --input-format stream-json --output-format stream-json",
         logins: &[
             ".gemini/antigravity-cli/antigravity-oauth-token-unified",
             ".gemini/antigravity-cli/antigravity-oauth-token-unified-session",
@@ -149,8 +149,8 @@ fn prompt(facts: &Facts) -> String {
     format!(
         "{HEAD}## What the change is for\n\n{}\n{}{}\n{}",
         review::fenced("", &facts.goal),
-        review::change(facts).0,
-        review::notes(facts),
+        review::smoke(&facts.smoke),
+        review::material(facts).0,
         review::TRAILER
     )
 }
@@ -160,21 +160,24 @@ pub fn beside<T>(
     dir: &Path,
     facts: &Facts,
     store: &Evidence,
-    wait: Duration,
-    main: impl FnOnce() -> T,
-) -> (T, Vec<Value>) {
+    limit: Duration,
+    main: impl FnOnce(&OnceLock<Instant>) -> io::Result<T>,
+) -> (io::Result<T>, Vec<Value>) {
+    let end = OnceLock::new();
     if reviewers.is_empty() {
-        return (main(), Vec::new());
+        return (main(&end), Vec::new());
     }
-    let (prompt, end) = (prompt(facts), OnceLock::new());
+    let prompt = prompt(facts);
     std::thread::scope(|s| {
         let (prompt, end) = (&prompt, &end);
         let started: Vec<_> = reviewers
             .iter()
-            .map(|r| s.spawn(move || r.row(dir, prompt, store, end, wait)))
+            .map(|r| s.spawn(move || r.row(dir, prompt, store, end, limit)))
             .collect();
-        let done = main();
-        let _ = end.set(Instant::now() + wait);
+        let done = main(end);
+        if done.is_err() {
+            let _ = end.set(Instant::now());
+        }
         let rows = started.into_iter().zip(reviewers).map(|(t, r)| {
             let lost = |_| json!({"reviewer": r.name, "ran": false, "error": "it panicked"});
             t.join().unwrap_or_else(lost)
@@ -190,7 +193,7 @@ impl Reviewer {
         prompt: &str,
         store: &Evidence,
         end: &OnceLock<Instant>,
-        wait: Duration,
+        limit: Duration,
     ) -> Value {
         let started = Instant::now();
         let mut row = json!({"reviewer": self.name, "usage": null, "findings": []});
@@ -200,7 +203,7 @@ impl Reviewer {
             row["since"] = json!(rest.since);
             return row;
         }
-        let said = self.ask(dir, prompt, end, wait).and_then(|(tool, done)| {
+        let said = self.ask(dir, prompt, end, limit).and_then(|(tool, done)| {
             let out = String::from_utf8_lossy(&done.out).into_owned();
             let err = String::from_utf8_lossy(&done.err);
             let answered = done.status.success() && !done.timed_out;
@@ -212,7 +215,7 @@ impl Reviewer {
             row["answer_ref"] = json!(store.put(printed).ok().map(|kept| kept.hash));
             if done.timed_out {
                 row["timed_out"] = json!(true);
-                return Err(late(wait));
+                return Err(late(limit));
             }
             if done.cut {
                 return Err(format!("its answer is past {OUT_BYTES} bytes"));
@@ -242,17 +245,18 @@ impl Reviewer {
         dir: &Path,
         prompt: &str,
         end: &OnceLock<Instant>,
-        wait: Duration,
+        limit: Duration,
     ) -> Result<(&'static Tool, Done), String> {
         let tool = TOOLS.iter().find(|t| t.name == self.name);
         let tool = tool.ok_or("not a tool Chaperone knows")?;
         let mut cmd = self.boxed(tool, dir)?;
         let input = (tool.input)(prompt);
-        let deadline = || *end.get().unwrap_or(&(Instant::now() + wait));
+        let last = Instant::now() + limit;
+        let deadline = || *end.get().unwrap_or(&last);
         let done = child::run_until(&mut cmd, Some(input.as_bytes()), &deadline, OUT_BYTES);
         let done = done.map_err(|e| match e {
             Failed::Spawn(e) => format!("not run: bwrap did not start: {e}"),
-            Failed::TimedOut => late(wait),
+            Failed::TimedOut => late(limit),
             Failed::Wait(e) => e.to_string(),
         })?;
         Ok((tool, done))
@@ -367,15 +371,13 @@ key; else null. Rule on it all the same.
 `why` is one or two sentences that cite the file and line. Rule once on each key. Leave out only \
 one you cannot decide. Severity, style and the work a fix takes are no reasons.";
 
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn confirm(
+pub fn confirm(
     plan: &Plan<'_>,
     claude: &Agent,
     dir: &Path,
     facts: &Facts,
     rows: &mut [Value],
     review: &mut Review,
-    ended: Instant,
     store: &Evidence,
 ) -> io::Result<Option<Lens<Vec<Ruling>>>> {
     let rank = |f: &Value| SEVERITIES.iter().position(|s| f["severity"] == *s);
@@ -394,8 +396,7 @@ pub(crate) fn confirm(
     let Some(own) = plan.lenses.first() else {
         return Ok(None);
     };
-    let failed = review.lenses.iter().any(|l| l.outcome.is_err());
-    if offered.is_empty() || failed {
+    if offered.is_empty() {
         return Ok(None);
     }
     let standing: Vec<Value> = (review.found()).map(|f| json!(review::stored(f))).collect();
@@ -409,7 +410,7 @@ pub(crate) fn confirm(
     };
     let shown = format!(
         "{}\n## The main review's findings\n\n{}\n## To rule on\n\n{}",
-        review::change(facts).0,
+        review::lens_change(facts).0,
         lines(&standing),
         lines(&offered)
     );
@@ -419,9 +420,8 @@ pub(crate) fn confirm(
         prompt_sha256: format!("{:x}", Sha256::digest(CHECK_HEAD)),
         text: CHECK_HEAD.into(),
     };
-    let left = WITH_CHECK.saturating_sub(ended.elapsed()).as_secs();
     let runner = Runner {
-        timeout_secs: left as i64,
+        timeout_secs: CHECK_SECS,
         ..own.runner.clone()
     };
     let session = Planned {
@@ -542,8 +542,8 @@ fn store_confirmed(
     Ok(())
 }
 
-fn late(wait: Duration) -> String {
-    format!("no answer {} s after the main review", wait.as_secs())
+fn late(limit: Duration) -> String {
+    format!("no answer in {} s", limit.as_secs())
 }
 
 fn cursor_answer(out: &str) -> Result<(String, Value), String> {
