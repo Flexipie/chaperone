@@ -1097,7 +1097,7 @@ fn a_finished_lane_done_with_what_it_was_told_waits_for_its_merge_again() {
     let stats = ledger.stats(&Cohort::Work(vec![id]), false);
     let counted = stats.unwrap().unwrap()["cohort"]["attention"].clone();
     assert_eq!(counted["prompted"], 2);
-    assert!(counted.get("settled").is_none() && counted.get("moved").is_none());
+    assert!(counted.get("settled").is_none() && counted.get("resumed").is_none());
     assert_consistent(&path);
 
     let other = finished(&ledger, "o/r#2", true);
@@ -1149,10 +1149,11 @@ fn a_finished_lane_cut_off_in_what_it_was_told_is_not_done_with_it() {
         ledger.session_hold(&actor("w"), &hold).unwrap().unwrap();
         std::thread::sleep(std::time::Duration::from_millis(2));
     };
+    attention(&ledger, id, "stopped");
     hold(true);
     assert!(told(&ledger).is_none(), "its account is full");
     hold(false);
-    assert!(told(&ledger).is_some());
+    assert!(told(&ledger).is_some(), "it went on, by no recorded prompt");
 }
 
 #[test]

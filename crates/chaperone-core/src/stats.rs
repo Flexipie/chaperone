@@ -699,7 +699,7 @@ impl Lane {
             }
             "attention.recorded" => {
                 if let Some(kind) =
-                    text("type").filter(|t| !matches!(*t, "read" | "settled" | "moved"))
+                    text("type").filter(|t| !matches!(*t, "read" | "settled" | "resumed"))
                 {
                     *self.attention.entry(kind.into()).or_default() += 1;
                 }

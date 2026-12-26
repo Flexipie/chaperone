@@ -362,7 +362,7 @@ fn last_word(conn: &Connection, lane: i64) -> Result<Option<(i64, String, String
         "SELECT id, at, iif({IS_HANDOFF}, 'handoff', json_extract(payload_json, '$.type'))
          FROM events WHERE lane_id = ?1
            AND ({IS_HANDOFF} OR kind = 'attention.recorded' AND json_extract(payload_json, '$.type')
-             IN ('asked', 'answered', 'sent_back', 'prompted', 'settled', 'moved'))
+             IN ('asked', 'answered', 'sent_back', 'prompted', 'settled', 'resumed'))
            AND id > (SELECT max(id) FROM events WHERE lane_id = ?1
              AND ({IS_HANDOFF} AND json_extract(payload_json, '$.handoff.ready') = 1
                OR kind = 'lane.ready_overridden' AND json_extract(payload_json, '$.ready') = 1))
@@ -726,8 +726,10 @@ impl Ledger {
     fn mid_task(&self, work: i64) -> Result<bool, LedgerError> {
         let cut_off = "SELECT 1 FROM events WHERE id = (SELECT max(id) FROM events
              WHERE lane_id = ?1 AND kind = 'attention.recorded'
-               AND json_extract(payload_json, '$.type')
-                 IN ('answered', 'sent_back', 'prompted', 'nudged', 'stopped'))
+                 AND json_extract(payload_json, '$.type')
+                   IN ('answered', 'sent_back', 'prompted', 'nudged', 'stopped')
+               OR idempotency_key >= 'session.held:' AND idempotency_key < 'session.held;'
+                 AND json_extract(payload_json, '$.work') = ?1)
            AND json_extract(payload_json, '$.type') = 'stopped'";
         let mut holds = self.session_holds(None)?.into_iter();
         Ok(holds.any(|h| h.on && h.work == Some(work))
@@ -736,7 +738,7 @@ impl Ledger {
     }
 
     /// Records that finished lane `work` is done with what it was `told`, or, once settled,
-    /// that its branch moved.
+    /// that it works again.
     pub fn queue_settle(
         &self,
         actor: &Actor,
@@ -748,7 +750,7 @@ impl Ledger {
             if last_word(conn, work)?.is_none_or(|(event, _, _)| event != told.event) {
                 return conflict(format!("work item {work} was told something else since"));
             }
-            let kind = if told.settled { "moved" } else { "settled" };
+            let kind = if told.settled { "resumed" } else { "settled" };
             let mut payload = Payload::default();
             payload.rest.extend([
                 ("type".into(), json!(kind)),

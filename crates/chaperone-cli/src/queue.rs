@@ -551,10 +551,10 @@ fn settle(ledger: &Ledger, actor: &Actor) -> Result<Vec<Value>, CliError> {
     let lanes = ledger.queue()?.running.into_iter();
     let lanes = lanes.filter_map(|l| Some((l.work_id, l.told?)));
     let lanes: Vec<_> = lanes.filter(|(_, t)| t.settled || t.at <= quiet).collect();
-    let agents = match lanes.iter().all(|(_, t)| t.settled) {
-        true => Value::Null,
-        false => agents(OsStr::new("herdr")).unwrap_or_default(),
-    };
+    if lanes.is_empty() {
+        return Ok(Vec::new());
+    }
+    let agents = agents(OsStr::new("herdr")).unwrap_or_default();
     let mut done = Vec::new();
     for (id, told) in lanes {
         let lane = ledger.work_get(id, &ledger.now()?)??;
@@ -562,20 +562,20 @@ fn settle(ledger: &Ledger, actor: &Actor) -> Result<Vec<Value>, CliError> {
         let Ok(Some(head)) = observed_head(wt, lane.branch.as_deref()) else {
             continue;
         };
-        if sha_prefix_eq(&told.commit, &head, 7..=40, false) == told.settled {
-            continue;
-        }
-        let idle = || {
-            let mut agents = agents.as_array().into_iter().flatten();
-            let agent = agents.find(|a| name.is_some() && a["name"].as_str() == name);
-            agent.is_some_and(|a| matches!(a["agent_status"].as_str(), Some("idle" | "done")))
-        };
+        let same = sha_prefix_eq(&told.commit, &head, 7..=40, false);
+        let mut listed = agents.as_array().into_iter().flatten();
+        let agent = listed.find(|a| name.is_some() && a["name"].as_str() == name);
+        let status = agent.and_then(|a| a["agent_status"].as_str());
         let clean = || {
             let until = Instant::now() + STATUS_TIMEOUT;
             let status = harness_git(Path::new(wt?), &["status", "--porcelain"], until);
             status.ok().filter(|(out, _)| out.is_empty())
         };
-        if !told.settled && (!idle() || clean().is_none()) {
+        let turns = match told.settled {
+            true => !same || status == Some("working"),
+            false => same && matches!(status, Some("idle" | "done")) && clean().is_some(),
+        };
+        if !turns {
             continue;
         }
         if ledger.queue_settle(actor, id, &told, &head)?.is_ok() {

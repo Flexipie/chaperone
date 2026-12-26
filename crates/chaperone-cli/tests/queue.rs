@@ -564,6 +564,13 @@ fn a_finished_lane_keeps_its_place_only_while_it_does_what_it_was_told() {
     assert!(waits(&m));
     assert_eq!(settled(&m), json!([]), "once");
 
+    agent(&m, Some("working"));
+    assert_eq!(settled(&m), works, "a task of its own woke it");
+    assert!(!waits(&m));
+    agent(&m, Some("idle"));
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    assert_eq!(settled(&m), waits_again);
+
     commit(&m);
     assert_eq!(settled(&m), works);
     assert!(!waits(&m));
