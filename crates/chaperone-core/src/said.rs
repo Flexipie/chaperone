@@ -41,7 +41,7 @@ impl Ledger {
         Ok(self.conn().query_row(sql, [id], |r| r.get(0))?)
     }
 
-    /// Every one of `fields` holds, letter case aside; an empty value is a field that is not there.
+    /// An empty value in `fields` is a field that is not there.
     pub fn last_at(
         &self,
         (kind, lane, fields): (EventKind, Option<i64>, serde_json::Value),

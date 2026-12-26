@@ -62,7 +62,6 @@ const WHOSE: &[&str] = &["the owner", "has held", "only the lane"];
 pub struct Asked {
     pub said: Option<String>,
     who: ActorArgs,
-    /// The command as typed, for one [`act`] has no words of its own for.
     typed: String,
 }
 
@@ -199,8 +198,7 @@ pub fn hint(e: CliError, name: Option<&str>, asked: &Asked) -> CliError {
     }
 }
 
-/// Which of [`OWNERS`] an agent may run without words, by the command's own rules. One that is
-/// not here is kept from it.
+/// One of [`OWNERS`] that is not here is kept from an agent without words.
 fn open_to_agents(cmd: &Cmd) -> bool {
     match cmd {
         Cmd::Answer { .. }
@@ -674,7 +672,6 @@ mod tests {
 
     use super::*;
 
-    /// #631: a row in [`OWNERS`] is all a new command needs.
     #[test]
     fn a_command_nothing_else_here_names_is_kept_and_takes_words() {
         let foo = Command::new("foo")
