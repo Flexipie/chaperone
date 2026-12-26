@@ -21,6 +21,7 @@ use crate::machines::{ALL_LANES, Asked, LANES, Machines, QUEUE, View, argv, unre
 use crate::orchestrate;
 use crate::output::{CliError, ErrorBody, Meta, Outcome};
 use crate::plans::lane_account;
+use crate::quiet;
 use crate::said::{self, Act};
 use crate::starts;
 use crate::work::{items, one, resolve_repo, sweep_due, sweep_merged, value};
@@ -297,6 +298,7 @@ pub fn run(
                 Ok(swept) => swept,
                 Err(e) => json!({ "error": ErrorBody::from_cli(&e).message }),
             };
+            let quiet = quiet::nudge(ledger, &actor);
             let others = Others::read(ledger, false, |view| machines.ask(view, true))?;
             let orchestrators = match orchestrate::tend(ledger, db, &actor, None, false, &others) {
                 Ok(rows) => json!(rows),
@@ -305,7 +307,7 @@ pub fn run(
                     json!({ "error": e.message, "code": e.code })
                 }
             };
-            start_all(ledger, db, machines, &actor, merges, orchestrators)
+            start_all(ledger, db, machines, &actor, merges, quiet, orchestrators)
         }
         QueueCmd::Level {
             level,
@@ -449,6 +451,7 @@ fn start_all(
     machines: &Machines,
     actor: &Actor,
     merges: Value,
+    quiet: Value,
     orchestrators: Value,
 ) -> Result<Outcome, CliError> {
     let _held = lock_queue(db)??;
@@ -509,7 +512,7 @@ fn start_all(
     failed.extend(unstarted);
     one(json!({
         "started": started, "failed": failed, "stopped": stopped, "merges": merges,
-        "went_on": went_on, "orchestrators": orchestrators, "unchecked": unchecked,
+        "went_on": went_on, "quiet": quiet, "orchestrators": orchestrators, "unchecked": unchecked,
     }))
 }
 

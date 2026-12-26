@@ -1,11 +1,28 @@
 //! Where a lane is, by what the ledger recorded about it, never by its own
 //! `next_action` (cli-contract.md, `lanes`).
 
-use rusqlite::{Connection, params};
+use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 
 use super::{WorkItem, is_terminal};
 use crate::ledger::{LedgerError, running_check};
+
+/// A lane is quiet once it recorded nothing for so long, and stays quiet so long after its nudge.
+pub const QUIET_MINS: i64 = 30;
+
+/// Starts the idempotency key of a quiet lane's nudge, before when the silence began.
+pub const QUIET_KEY: &str = "quiet:";
+
+/// The nudge of a silence that has not ended.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Nudged {
+    /// When the silence began.
+    pub since: String,
+    pub mins: i64,
+    /// [`QUIET_MINS`] after the nudge.
+    pub due: String,
+    pub late: bool,
+}
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Progress {
@@ -22,6 +39,11 @@ pub struct Progress {
     /// `verify`, or a `check run`'s kind, whose process holds the lane's
     /// check lock.
     pub running_check: Option<String>,
+    /// Whole minutes from the last activity to `now`.
+    #[serde(skip)]
+    pub idle_mins: i64,
+    #[serde(skip)]
+    pub nudged: Option<Nudged>,
 }
 
 /// Display name of a lane's step; `review 3` while in review.
@@ -82,9 +104,10 @@ pub(super) fn progress(
         _ if planned => "building",
         _ => "claimed",
     };
-    let (last_activity_at, quiet_h) = conn
+    let (last_activity_at, quiet_h, idle_mins) = conn
         .prepare_cached(
-            "SELECT at, CAST((julianday(?2) - julianday(max(at, ?3))) * 24 AS INTEGER)
+            "SELECT at, CAST((julianday(?2) - julianday(max(at, ?3))) * 24 AS INTEGER),
+                    (unixepoch(?2) - unixepoch(at)) / 60
                FROM (SELECT max(coalesce(?4, ?5), coalesce((SELECT at FROM events
                  WHERE lane_id = ?1 AND actor_session IN (SELECT actor_session FROM events
                    WHERE lane_id = ?1 AND kind IN ('lane.claimed', 'lane.taken_over'))
@@ -92,7 +115,7 @@ pub(super) fn progress(
         )?
         .query_row(
             params![w.id, now, w.updated_at, w.last_heartbeat_at, w.created_at],
-            |r| Ok((r.get(0)?, r.get(1)?)),
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
         )?;
     Ok(Progress {
         step: step.into(),
@@ -103,5 +126,33 @@ pub(super) fn progress(
             true => None,
             false => running_check(conn, w.id)?,
         },
+        idle_mins,
+        nudged: nudged(conn, w.id, now)?,
     })
+}
+
+/// The hooks report usage after any turn, so that alone ends no silence.
+fn nudged(conn: &Connection, work: i64, now: &str) -> Result<Option<Nudged>, LedgerError> {
+    let key = format!("attention:{work}:nudged:{QUIET_KEY}");
+    let mut stmt = conn.prepare_cached(
+        "SELECT since, (unixepoch(?3) - unixepoch(since)) / 60, due, due <= ?3
+           FROM (SELECT id, substr(idempotency_key, length(?2) + 1) AS since,
+                        strftime('%Y-%m-%dT%H:%M:%fZ', at, ?4) AS due
+                   FROM events WHERE idempotency_key >= ?2 AND idempotency_key < ?2 || ';'
+                  ORDER BY id DESC LIMIT 1) AS n
+          WHERE NOT EXISTS (SELECT 1 FROM events
+            WHERE lane_id = ?1 AND id > n.id AND kind != 'usage.reported'
+              AND actor_session IN (SELECT actor_session FROM events
+                WHERE lane_id = ?1 AND kind IN ('lane.claimed', 'lane.taken_over')))",
+    )?;
+    let after = format!("+{QUIET_MINS} minutes");
+    let found = stmt.query_row(params![work, key, now, after], |r| {
+        Ok(Nudged {
+            since: r.get(0)?,
+            mins: r.get(1)?,
+            due: r.get(2)?,
+            late: r.get(3)?,
+        })
+    });
+    Ok(found.optional()?)
 }

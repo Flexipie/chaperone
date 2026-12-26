@@ -1981,9 +1981,11 @@ fn facts(out: &mut Prose, s: &LaneStory, lane: Option<&Value>) {
         .review_round
         .map_or(String::new(), |n| format!(", round {n}"));
     let last = age(&s.progress.last_activity_at);
+    let quiet = lane.and_then(|l| l["quiet_since"].as_str());
+    let quiet = quiet.map_or(String::new(), |at| format!("quiet {}, its last: ", age(at)));
     out.field(
         "Step",
-        &format!("{}{round}, last active {last}", s.progress.step),
+        &format!("{quiet}{}{round}, last active {last}", s.progress.step),
     );
     if let Some(check) = &s.progress.running_check {
         out.field("Working", &format!("its {check} is running"));
@@ -2270,6 +2272,7 @@ fn state_name(row: &Value) -> &'static str {
     match str(row, "state") {
         "blocked" => "Blocked",
         "stopped" => "Stopped",
+        "quiet" => "Quiet",
         "not starting" => "Not started",
         "restarting" => "Restarting",
         "not cleaned up" => "Not cleaned up",
@@ -2344,7 +2347,7 @@ fn waits_for(row: &Value, waiting: Option<&Value>) -> String {
     if let Some(waiting) = waiting.filter(|w| w["group"] == "blocked" || w["state"] == "open") {
         return asks(waiting).into();
     }
-    if checks_itself(row) {
+    if checks_itself(row) || row["quiet_since"].is_string() {
         return str(row, "why").into();
     }
     let next = str(row, "next_action");
@@ -2447,6 +2450,9 @@ fn since(app: &App, row: &Value) -> String {
 }
 
 fn step(row: &Value) -> String {
+    if let Some(since) = row["quiet_since"].as_str() {
+        return format!("quiet {}", age(since));
+    }
     work::step_name(str(row, "step"), row["review_round"].as_i64())
 }
 
