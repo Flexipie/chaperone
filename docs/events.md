@@ -284,7 +284,7 @@ Below, "claim" is a session's `smoke`, "daisy" both daisy reviews, any other che
 | `findings` | `review`, daisy | The list: `finding_key`, `severity`, `title`, `body`, `body_truncated`, `path`, `line`, and below. A number on a session's `plan_check` |
 | `findings[]`: `lens`, `kind` | `review` | Who raised it; what a `lean` one is about: `behaviour`, `proof`, `rule`, `test`, `comment` |
 | `findings[]`: `raised_as`, `outside_fix`, `found_by` | `review` | The severity the harness changed (`question` on one whose yes is a bug, now a `risk`); true on a recheck's outside the fix (from lean7 on, outside the change); all who found it, when an extra reviewer did |
-| `findings[]`: `breaks`, `proven` | `review` | A claim that a test proves nothing: `{test, path, old, new, other}`, the edit after which it should fail and the test it repeats; true when the harness made the edit and it held, which makes the finding a `risk`. Any other stays an `improvement` |
+| `findings[]`: `proven` | `review` | True on a claim that a test proves nothing which held when the harness broke the code: a `risk`, its body with the edit. Any other such claim stays an `improvement` |
 | `findings[]`: `lenses`, `verified` | daisy | As daisy gives them |
 | `round` | `review`, `local_review` | The lane's number for it; on a `review`, only a fresh one |
 | `reviewed_since`, `base_merge` | `review` | The commit whose diff to this one was shown; true when only a base merge came since |
@@ -292,7 +292,7 @@ Below, "claim" is a session's `smoke`, "daisy" both daisy reviews, any other che
 | `patch_id` | `review` | Id of the lane's own diff; the same id carries the review |
 | `rechecked_from`, `no_stands` | `review` | The fresh review whose findings it rules on; true when its no outlives settling them |
 | `proof` | `review` | The `finding.updated` of the newest `wrong` label on a risk its recheck was shown |
-| `test_proofs` | `review` | Those claims as the harness tried them: `{claims, elapsed_ms, evidence_ref}`, each claim `{test, other, path, result, why}`, `result` `proven`, `wrong` (its finding is dropped) or `not_proven`. Absent with no claim, no `[rerun]` in the base profile, or `[review] test_proof = false` there |
+| `test_proofs` | `review` | Those claims as the harness tried them: `{claims, elapsed_ms, evidence_ref}`, each claim `{what, result, why}`, `what` the test, `result` `proven`, `wrong` (its finding is dropped) or `not_proven`. Absent with no claim, no `[rerun]` in the base profile, or `[review] test_proof = false` there |
 | `case_tests` | `review` | `{id, test}` for each `test` case of the plan: the test the review found for it, or null |
 | `verdict_from` | `review` | Only late or required lenses ran: the review whose `verdict` it keeps |
 | `carried_from`, `carried_by` | `review` | No session ran: the event whose findings and rulings count; why, `patch_id` or `after_review` (absent on the same tree) |

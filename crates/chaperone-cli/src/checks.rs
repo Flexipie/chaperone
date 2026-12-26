@@ -30,7 +30,7 @@ use chaperone_core::ledger::{self, Actor, Evidence, Kept, Ledger, LedgerError, R
 use chaperone_core::merge;
 use chaperone_core::pipeline::{self, Check, Fact, Pipeline};
 use chaperone_core::plan;
-use chaperone_core::review::{self, Breaks, Facts, Planned, Proof, Since};
+use chaperone_core::review::{self, Breaks, Edit, Facts, Planned, Proof, Since};
 use chaperone_core::risk::{Tier, orchestrates};
 use chaperone_core::room::Login;
 use chaperone_core::runner::{Agent, codex_login, session_var};
@@ -2734,8 +2734,8 @@ const PROOF_TIMEOUT: Duration = Duration::from_secs(1200);
 /// A name no test has: a command that passes on it cannot show that a test ran.
 const NO_TEST: &str = "chaperone_no_such_test";
 
-/// Tries the review's claims that a test proves nothing (#731). The edit is the
-/// session's own text: written to one tracked file of a throwaway checkout, never run.
+/// Tries the review's claims that a test proves nothing (#731). An edit is the session's own
+/// text: no shell or argv takes it, but it is built and run by the tests, as the lane's code is.
 struct Prover<'a> {
     db: &'a Path,
     wt: &'a Path,
@@ -2773,7 +2773,7 @@ impl Prover<'_> {
                 Proof::Wrong(why) => ("wrong", why),
                 Proof::Unproven(why) => ("not_proven", why),
             };
-            json!({"test": c.test, "other": c.other, "path": c.path, "result": result, "why": why})
+            json!({"what": c.test, "result": result, "why": why})
         });
         let rows: Vec<_> = rows.collect();
         let kept = Evidence::beside(self.db).put(&text).ok();
@@ -2818,72 +2818,83 @@ impl Prover<'_> {
     }
 
     fn one(&self, bench: &mut Bench, c: &Breaks) -> Result<Proof, CliError> {
-        let names: Vec<&str> = [&*c.test].into_iter().chain(c.other.as_deref()).collect();
-        let failed = match self.broken(bench, &self.head, c, &names)? {
-            Ok(failed) => failed,
-            Err(why) => return Ok(Proof::Unproven(why)),
-        };
-        let shown = |t: &str| t.chars().take(120).collect::<String>();
-        let edit = format!(
-            "with `{}` made `{}` in {}",
-            shown(&c.old),
-            shown(&c.new),
-            c.path
-        );
-        let had = !holding(&bench.checkout.dir, &["--name-only"], &self.base, &c.test)?.is_empty();
-        let fails = failed.contains(&c.test);
-        Ok(match &c.other {
-            None if fails => Proof::Wrong(format!("{edit}, {} fails", c.test)),
-            None if !failed.is_empty() => {
-                Proof::Unproven(format!("{edit}, another test failed: {failed:?}"))
+        let test = &c.test;
+        let names: Vec<&str> = [&**test].into_iter().chain(c.other.as_deref()).collect();
+        let edits = match (&c.other, &c.edits[..]) {
+            (None, [first, ..]) => std::slice::from_ref(first),
+            (Some(other), [a, b, ..]) if a != b && other != test => {
+                &c.edits[..c.edits.len().min(3)]
             }
-            None if !had => Proof::Proven(format!("{edit}, {} still passes", c.test)),
-            None => match self.broken(bench, &self.base, c, &names)? {
-                Ok(before) if before.contains(&c.test) => Proof::Proven(format!(
-                    "{edit}, {} still passes, and before this change it failed",
-                    c.test
+            _ => return Ok(Proof::Unproven("the claim has too few edits to try".into())),
+        };
+        let mut made = Vec::new();
+        for e in edits {
+            let failed = match self.broken(bench, &self.head, Some(e), test, &names)? {
+                Ok(failed) => failed,
+                Err(why) => return Ok(Proof::Unproven(why)),
+            };
+            let shown = |t: &str| t.chars().take(100).collect::<String>();
+            let edit = format!("`{}` made `{}` in {}", shown(&e.old), shown(&e.new), e.path);
+            match (&c.other, failed.contains(test)) {
+                (None, true) => return Ok(Proof::Wrong(format!("with {edit}, {test} fails"))),
+                (Some(other), true) if !failed.contains(other) => {
+                    let why = format!("with {edit}, {test} fails and {other} does not");
+                    return Ok(Proof::Wrong(why));
+                }
+                (None, false) if failed.is_empty() => {}
+                (Some(_), true) => {}
+                _ => return Ok(Proof::Unproven(format!("with {edit}, failed: {failed:?}"))),
+            }
+            made.push(edit);
+        }
+        let made = made.join(", and with ");
+        // The runner knows whether the base had it: a name in the source can be anything's.
+        let had = self.broken(bench, &self.base, None, test, &[test])?.is_ok();
+        Ok(match &c.other {
+            Some(_) if had => Proof::Unproven(format!("{test} is not new")),
+            Some(other) => Proof::Proven(format!("with {made}, {test} and {other} fail together")),
+            None if !had => Proof::Proven(format!("with {made}, {test} still passes")),
+            None => match self.broken(bench, &self.base, edits.first(), test, &[test])? {
+                Ok(before) if before.contains(test) => Proof::Proven(format!(
+                    "with {made}, {test} still passes, and before this change it failed"
                 )),
                 _ => Proof::Unproven(format!(
-                    "{edit}, {} still passes, but it is not new and was not seen to fail with \
-                     that edit before this change",
-                    c.test
+                    "with {made}, {test} still passes, but it is not new and was not seen to \
+                     fail with that edit before this change"
                 )),
             },
-            Some(_) if had => Proof::Unproven(format!("{} is not new", c.test)),
-            Some(other) if fails && other != &c.test && failed.contains(other) => {
-                Proof::Proven(format!("{edit}, {other} fails as {} does", c.test))
-            }
-            Some(other) => {
-                Proof::Unproven(format!("{edit}, {} and {other} did not both fail", c.test))
-            }
         })
     }
 
-    /// Those of the tests `names` that fail on `commit` with `c`'s edit made; or why that is
+    /// Those of the tests `names` that fail on `commit` with the edit made; or why that is
     /// not known.
     fn broken(
         &self,
         bench: &mut Bench,
         commit: &str,
-        c: &Breaks,
+        edit: Option<&Edit>,
+        test: &str,
         names: &[&str],
     ) -> Result<Result<BTreeSet<String>, String>, CliError> {
         let args = ["checkout", "-q", "--force", "--detach", commit];
         harness_git(&bench.checkout.dir, &args, bench.deadline)?;
-        if let Err(why) = self.edit(&bench.checkout.dir, c) {
-            return Ok(Err(why));
+        if let Some(e) = edit {
+            if let Err(why) = self.edit(&bench.checkout.dir, e, test) {
+                return Ok(Err(why));
+            }
+            bench.text += &format!("edit of {}:\n{}\nnow:\n{}\n", e.path, e.old, e.new);
         }
         let ran = self.run(bench, names)?;
+        if ran.timed_out {
+            return Err(refuse("the time for the claims ran out".into()));
+        }
         let failed = ran.text.lines().filter_map(|l| self.rerun.name(l));
         let failed: BTreeSet<_> = failed.map(String::from).collect();
-        Ok(match (ran.passed, ran.timed_out, failed.is_empty()) {
-            (true, ..) => Ok(BTreeSet::new()),
-            (_, true, _) => Err("the time ran out".into()),
-            (_, _, true) => Err(format!(
-                "with the edit in {} the run failed and named no failed test: it did not build, \
-                 or no test has that name",
-                c.path
-            )),
+        let unnamed = "the run failed and named no failed test: it did not build, or no test has \
+                       that name";
+        Ok(match (ran.passed, failed.is_empty()) {
+            (true, _) => Ok(BTreeSet::new()),
+            (_, true) => Err(unnamed.into()),
             _ => Ok(failed),
         })
     }
@@ -2897,7 +2908,7 @@ impl Prover<'_> {
         Ok(ran)
     }
 
-    fn edit(&self, dir: &Path, c: &Breaks) -> Result<(), String> {
+    fn edit(&self, dir: &Path, c: &Edit, test: &str) -> Result<(), String> {
         let unread = |e| format!("{} cannot be read: {e}", c.path);
         let root = dir.canonicalize().map_err(unread)?;
         let file = root.join(&c.path).canonicalize().map_err(unread)?;
@@ -2921,7 +2932,7 @@ impl Prover<'_> {
         };
         let own = match text.find("#[cfg(test)]") {
             Some(module) => at > module,
-            None => text.contains(own_name(&c.test)),
+            None => rel.to_lowercase().contains("test") && text.contains(own_name(test)),
         };
         if own || self.test_files.iter().any(|g| glob(g, rel)) {
             return Err(format!("its edit in {rel} is to test code"));

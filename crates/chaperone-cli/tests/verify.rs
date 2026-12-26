@@ -6081,8 +6081,8 @@ fn add_files(l: &Lane, files: &[(&str, &[u8])]) {
 /// A finding that `test` proves nothing, with the edit of lib.rs that shows it.
 fn claim(test: &str, old: &str, other: Value) -> Value {
     json!({"severity": "risk", "title": test, "body": "b", "path": format!("tests/{test}"),
-        "line": 1, "kind": "test", "breaks": {"test": test, "path": "lib.rs", "old": old,
-        "new": "z", "other": other}})
+        "line": 1, "kind": "test", "breaks": {"test": test, "other": other,
+        "edits": [{"path": "lib.rs", "old": old, "new": "z"}]}})
 }
 
 /// The result of each claim the newest review tried.
@@ -6091,7 +6091,7 @@ fn proofs(l: &Lane) -> Vec<(String, String)> {
     let claims = review["test_proofs"]["claims"].as_array().unwrap().iter();
     let text = |v: &Value| v.as_str().unwrap().to_string();
     claims
-        .map(|c| (text(&c["test"]), text(&c["result"])))
+        .map(|c| (text(&c["what"]), text(&c["result"])))
         .collect()
 }
 
@@ -6136,9 +6136,9 @@ fn a_test_proven_to_prove_nothing_blocks_until_it_is_gone() {
 #[test]
 fn a_claim_the_run_does_not_prove_blocks_nothing() {
     let mut in_a_test = claim("useless", "true", Value::Null);
-    in_a_test["breaks"]["path"] = json!("tests/useless");
+    in_a_test["breaks"]["edits"][0]["path"] = json!("tests/useless");
     let mut outside = claim("useless", "keep", Value::Null);
-    outside["breaks"]["path"] = json!("../../outside");
+    outside["breaks"]["edits"][0]["path"] = json!("../../outside");
     let found = json!([
         claim("good", "b", Value::Null),
         claim("useless", "not there", Value::Null),
@@ -6196,24 +6196,65 @@ fn a_test_the_base_had_blocks_only_when_the_change_broke_it() {
 }
 
 #[test]
-fn a_copy_of_a_test_blocks_only_when_both_fail_together() {
+fn a_copy_of_a_test_blocks_only_when_no_edit_fails_it_alone() {
+    let copy = |test: &str, old: [&str; 2], other: &str| {
+        let mut claim = claim(test, old[0], json!(other));
+        let second = json!({"path": "lib.rs", "old": old[1], "new": "y"});
+        let edits = claim["breaks"]["edits"].as_array_mut().unwrap();
+        edits.push(second);
+        claim
+    };
     let found = json!([
+        copy("twin", ["a", "a\n"], "old"),
+        copy("both", ["a", "b"], "old"),
+        copy("old", ["a", "a\n"], "twin"),
         claim("twin", "a", json!("old")),
-        claim("apart", "b", json!("old")),
-        claim("old", "a", json!("twin")),
     ]);
     let files: &[(&str, &[u8])] = &[
         ("tests/twin", b"grep -q a lib.rs # twin\n"),
-        ("tests/apart", b"grep -q b lib.rs # apart\n"),
+        (
+            "tests/both",
+            b"grep -q a lib.rs && grep -q b lib.rs # both\n",
+        ),
     ];
     let lane = with_tests(lean("yes", found, json!([])), RERUN, files);
     let out = lane.verify();
     let blocking = out["stopped"]["findings"].as_array().unwrap();
     assert_eq!(blocking.len(), 1, "{out}");
     let body = blocking[0]["body"].as_str().unwrap();
-    assert!(body.contains("old fails as twin does"), "{body}");
+    assert!(body.contains("twin and old fail together"), "{body}");
     let results: Vec<_> = proofs(&lane).into_iter().map(|(_, r)| r).collect();
-    assert_eq!(results, ["proven", "not_proven", "not_proven"]);
+    let note = "not_proven";
+    assert_eq!(results, ["proven", "wrong", note, note]);
+}
+
+/// The base has the new test's name in its code, and the edit has a line that reads as a secret.
+#[test]
+fn a_new_test_named_after_old_code_blocks_and_its_edit_is_redacted() {
+    let mut found = claim("price", "b", Value::Null);
+    let secret = format!("API_KEY=\"{}\"", "q7Zk2".repeat(6));
+    found["breaks"]["edits"][0]["new"] = json!(secret);
+    let runs = lean("yes", json!([found]), json!([]));
+    let lane = claimed_on(runs, "");
+    git(&lane.wt, &["checkout", "-q", "main"], &[]);
+    let base: &[(&str, &[u8])] = &[("run.sh", RUNNER), ("lib.rs", b"a price\n")];
+    git(&lane.wt, &["add", "."], base);
+    git(&lane.wt, &["commit", "-qm", "price"], &[]);
+    base_profile(
+        &lane,
+        &format!("[tests]\ncommands = [[\"sh\", \"run.sh\"]]\n{RERUN}"),
+    );
+    lane.plan("1. do it\n");
+    let price: (&str, &[u8]) = ("tests/price", b"true # price\n");
+    add_files(&lane, &[("lib.rs", b"a price\nb\n"), price]);
+    lane.smoke();
+    let out = lane.verify();
+    let body = out["stopped"]["findings"][0]["body"].as_str().unwrap();
+    assert!(body.contains("price still passes"), "{body}");
+    assert!(
+        body.contains("[redacted:") && !body.contains("q7Zk2"),
+        "{body}"
+    );
 }
 
 #[test]
@@ -6270,4 +6311,35 @@ fn a_case_no_test_shows_goes_to_the_owner() {
     ]);
     assert_eq!(step(&out, "cases")["to_owner"], owner);
     assert!(lane.prompts("# Review and merge")[0].contains("Answer `case_tests`"));
+}
+
+#[test]
+fn a_fix_that_adds_the_missing_test_clears_the_case() {
+    let answer = |runs: &mut Value, header: &str, test: Value| {
+        let mut runs = runs.as_array_mut().unwrap().iter_mut();
+        let run = runs.find(|r| r["when"] == header).unwrap();
+        let mut said: Value = serde_json::from_str(run["stdout"].as_str().unwrap()).unwrap();
+        said["structured_output"]["case_tests"] = json!([{"id": "none", "test": test}]);
+        run["stdout"] = json!(said.to_string());
+    };
+    let mut runs = lean("no", risk("no test shows it"), json!([]));
+    answer(&mut runs, "# Review and merge verdict", Value::Null);
+    let lane = claimed_on(runs.clone(), "");
+    lane.plan("- case none (test): y\n");
+    lane.commit();
+    lane.smoke();
+    assert_eq!(lane.verify()["stopped"]["check"], "review");
+    let f = titled(&lane, "no test shows it");
+    let added: (&str, &[u8]) = ("tests/added", b"true # added\n");
+    add_files(&lane, &[("lib.rs", b"a\nc\n"), added]);
+    lane.smoke();
+    let said = json!({"rulings": [{"key": key(&f), "verdict": "fixed", "why": "w"}],
+        "findings": [], "decision": "yes", "why": "w", "proven": [], "not_proven": []});
+    let recheck = says("# Recheck the fix", said);
+    runs.as_array_mut().unwrap().insert(0, recheck);
+    answer(&mut runs, "# Recheck the fix", json!("added"));
+    script(&lane, &runs);
+    let out = lane.verify();
+    assert_eq!(out["stopped"], Value::Null, "{out}");
+    assert_eq!(step(&out, "cases")["to_owner"], json!([]));
 }

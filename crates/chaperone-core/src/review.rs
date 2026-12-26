@@ -29,7 +29,7 @@ use crate::checks::{
 use crate::extra::{CHECK, LIMIT, Reviewer, beside, confirm};
 use crate::git::ChangedFile;
 use crate::ledger::{
-    Actor, Checked, Evidence, Finding, Findings, Ledger, LedgerError, Payload, Refusal,
+    Actor, Checked, Evidence, Finding, Findings, Ledger, LedgerError, Payload, Refusal, redact_text,
 };
 use crate::pipeline::{Check, Cli, Pipeline, Runner};
 use crate::runner::{self, Agent, Answer, Ask, Run, RunError};
@@ -209,14 +209,15 @@ fn claims(facts: &Facts) -> String {
          Raise each as a finding of its own on the test's path and line, a `risk` (of kind \
          `test`, where a finding has a kind), with `breaks`:\n\n\
          - `test`: its name as the runner prints it; the harness runs `{command} <test>`.\n\
-         - `path`, `old`, `new`: one small edit to code that is not a test, after which the \
-         behaviour the test names is broken and the code still builds. `old` is copied exactly \
-         and is in the file once.\n\
+         - `edits`: one small edit to code that is not a test (`path`, `old`, `new`), after which \
+         the behaviour the test names is broken and the code still builds. `old` is copied \
+         exactly and is in the file once.\n\
          - `other`: null; or, for a test that shows nothing another one does not, the other's \
-         name, when the edit fails both and you can name no edit that fails this one alone.\n\n\
-         The harness makes the edit in a checkout of its own and runs those tests alone. A test \
-         that still passes, or a pair that fails together, blocks as a `risk`. A test that fails \
-         by itself drops your finding. Anything else leaves it a note. The first {CLAIMS} are \
+         name. Then give two or three edits, each to another part of what the test reaches, the \
+         one most likely to fail this test and not the other among them.\n\n\
+         The harness makes each edit in a checkout of its own and runs those tests alone. A test \
+         that still passes, or a pair that fails together on every edit, blocks as a `risk`. A \
+         test that fails by itself drops your finding. Anything else leaves it a note. The first {CLAIMS} are \
          tried. `breaks` is null on every other finding.\n"
     )
 }
@@ -226,10 +227,16 @@ fn claims(facts: &Facts) -> String {
 #[serde(deny_unknown_fields)]
 pub struct Breaks {
     pub test: String,
+    pub other: Option<String>,
+    pub edits: Vec<Edit>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Edit {
     pub path: String,
     pub old: String,
     pub new: String,
-    pub other: Option<String>,
 }
 
 /// What came of a claim, each with its why.
@@ -690,9 +697,14 @@ fn found_schema(facts: &Facts) -> Value {
         found["items"]["properties"]["breaks"] = json!({
             "type": ["object", "null"],
             "additionalProperties": false,
-            "required": ["test", "path", "old", "new", "other"],
-            "properties": {"test": text, "path": text, "old": text, "new": text,
-                "other": {"type": ["string", "null"]}},
+            "required": ["test", "other", "edits"],
+            "properties": {"test": text, "other": {"type": ["string", "null"]},
+                "edits": {"type": "array", "items": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["path", "old", "new"],
+                    "properties": {"path": text, "old": text, "new": text},
+                }}},
         });
         if let Some(required) = found["items"]["required"].as_array_mut() {
             required.push(json!("breaks"));
@@ -713,19 +725,36 @@ fn lean_schema(facts: &Facts) -> Value {
     lean["properties"]["findings"] = found;
     if let Some(required) = lean["required"].as_array_mut() {
         required.push(json!("findings"));
-        if facts.cases.contains(ASKS_CASE_TESTS) {
-            required.push(json!("case_tests"));
-        }
     }
-    if facts.cases.contains(ASKS_CASE_TESTS) {
-        lean["properties"]["case_tests"] = json!({"type": "array", "items": {
-            "type": "object",
-            "additionalProperties": false,
-            "required": ["id", "test"],
-            "properties": {"id": {"type": "string"}, "test": {"type": ["string", "null"]}},
-        }});
-    }
+    ask_case_tests(&mut lean, &facts.cases);
     lean
+}
+
+/// Adds [`CaseTest`]s to `schema` when `prompt` asks for them.
+fn ask_case_tests(schema: &mut Value, prompt: &str) {
+    if !prompt.contains(ASKS_CASE_TESTS) {
+        return;
+    }
+    schema["properties"]["case_tests"] = json!({"type": "array", "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "test"],
+        "properties": {"id": {"type": "string"}, "test": {"type": ["string", "null"]}},
+    }});
+    if let Some(required) = schema["required"].as_array_mut() {
+        required.push(json!("case_tests"));
+    }
+}
+
+fn case_tests(said: &mut Map<String, Value>) -> Result<Option<Vec<CaseTest>>, String> {
+    let tests = said.remove("case_tests").map(serde_json::from_value);
+    let tests: Option<Vec<CaseTest>> = tests.transpose().map_err(|e| format!("case_tests: {e}"))?;
+    // The ledger refuses a payload whose test name looks like a secret.
+    let kept = |t: CaseTest| CaseTest {
+        id: redact_text(&t.id).0,
+        test: t.test.map(|t| redact_text(&t).0),
+    };
+    Ok(tests.map(|tests| tests.into_iter().map(kept).collect()))
 }
 
 /// The test that shows a plan's `test` case, as the review found it.
@@ -756,9 +785,7 @@ fn lean_said(output: Value) -> Result<LeanSaid, String> {
         return Err("not a lean answer: not an object".into());
     };
     let mut items = said.remove("findings").unwrap_or_default();
-    let case_tests = said.remove("case_tests").map(serde_json::from_value);
-    let case_tests = case_tests.transpose();
-    let case_tests = case_tests.map_err(|e| format!("not a lean answer: case_tests: {e}"))?;
+    let case_tests = case_tests(&mut said).map_err(|e| format!("not a lean answer: {e}"))?;
     let mut kinds = Vec::new();
     for item in items.as_array_mut().into_iter().flatten() {
         let kind = item.as_object_mut().and_then(|i| i.remove("kind"));
@@ -1358,7 +1385,9 @@ pub fn recheck(
     if let Some(required) = schema["required"].as_array_mut() {
         required.push(json!("rulings"));
     }
+    ask_case_tests(&mut schema, bars);
     let (said, raised) = (std::sync::OnceLock::new(), std::sync::OnceLock::new());
+    let tests = OnceLock::new();
     let v = one(p, claude, dir, prompt, &schema, store, |out| {
         let Value::Object(mut out) = out else {
             return Err("not a recheck answer: not an object".into());
@@ -1396,6 +1425,7 @@ pub fn recheck(
                 return Err(format!("not a recheck answer: no why for {:?}", r.key));
             }
         }
+        let _ = tests.set(case_tests(&mut out)?);
         let mut decided = crate::verdict::said(Value::Object(out))?;
         if let Some(f) = found.iter().find(|f| f.severity == "blocker")
             && decided.decision != "no"
@@ -1417,7 +1447,7 @@ pub fn recheck(
         diff_bytes: facts.since.as_ref().map_or(&facts.diff, |s| &s.diff).len(),
         diff_cut,
         raised: raised.into_inner().unwrap_or_default(),
-        case_tests: None,
+        case_tests: tests.into_inner().flatten(),
     };
     Ok((review, v))
 }
@@ -2431,7 +2461,13 @@ pub fn record(
         }
         if answers.iter().any(|f| f.body.starts_with("Proven: ")) {
             bars += "\nA finding below that starts with `Proven:` is `fixed` only when its test is \
-                     gone, or would now fail with the edit it shows.\n";
+                     gone or was changed: one that still passed now fails with the edit it shows, \
+                     and one that failed together with another test now fails where that one does \
+                     not.\n";
+        }
+        let shown = cases(ledger, store, input.work, &input.head)?;
+        if shown.contains(ASKS_CASE_TESTS) {
+            bars += &shown;
         }
         let unchanged = facts.since.as_ref().is_some_and(|s| s.diff.is_empty());
         let extras = match raises && !unchanged {
@@ -2705,6 +2741,8 @@ pub(crate) fn cuts(text: &str, chars: usize) -> bool {
 /// saying whether the body was.
 pub(crate) fn stored(f: &Finding) -> Finding {
     let mut rest = f.rest.clone();
+    // Code: the ledger refuses a payload whose code looks like a secret, and the body says it.
+    rest.remove("breaks");
     let was_cut = rest.get("body_truncated") == Some(&json!(true));
     let cut_now = cuts(&f.body, BODY_CHARS);
     rest.insert("body_truncated".into(), json!(was_cut || cut_now));
