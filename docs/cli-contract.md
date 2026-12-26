@@ -1722,7 +1722,7 @@ terminal on its input (a machine asked over ssh goes by the check where it was t
 
 **The owner's yes in chat (`--said "<words>"`, #577, #631, [ADR 0577](decisions/0577-the-owners-yes-in-chat.md)).** Every command that is refused in an agent's
 session as the owner's takes the owner's words as they typed them in that session: `approve`, `merge`, `answer`, `overrule`, `check waive|overturn`,
-`finding waive|accept|answer|dispute|overturn`, `work ready|rate|merged|go-on`, `queue level|direct|limit`, `queue add --direct|--approve` and
+`finding waive|answer|dispute|overturn`, `work ready|rate|merged|go-on`, `queue level|direct|limit`, `queue add --direct|--approve` and
 `queue pause|resume --orchestrator`. One table in the CLI (`OWNERS`, `said.rs`) gives a command the flag and keeps it from an agent without words, unless its own rules let one run it (`open_to_agents`). Found and
 accepted, the command runs as `owner`, session `cli`, with every other check as it is, and each event it writes has them as `said` (events.md). Else it is
 `invalid_input`, says why, and nothing is written.

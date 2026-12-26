@@ -104,10 +104,10 @@ watches. Only `verify` limits itself.
 
 With no question open, first say what the PR needs: `chaperone work words $2 "$G/words.json"`, `{"summary": .., "brief": {..}}`:
 what changed and what proves it; `goal`, `merge_case` (why it is safe to merge, or what is still open and why), `decisions`, `look_at`
-(`[{path, line, why}]`) and `check_by_hand` (only a person can). Store it again, whole, when a fix makes it untrue. Then `chaperone verify --work $2`, plus `--smoke smoke-$2.sh` for your own smoke, with
-`run_in_background: true`, then end the turn (it can take 45 minutes). Commit nothing while it runs. `stopped` null: go to 7.
+(`[{path, line, why}]`) and `check_by_hand` (only a person can). Store it again, whole, when a fix makes it untrue.
+Then `chaperone verify --work $2`, plus `--smoke smoke-$2.sh` for your own smoke, with `run_in_background: true`, then end the turn (up to 45 minutes). Commit nothing while it runs. `stopped` null: go to 7.
 Else do all its `why` says in one commit and verify again. Beyond the `why`:
-- Weigh each finding (`judgement.md`) and fix every one that holds. Fix `nits` beside them too, `chaperone finding label` each.
+- Weigh each finding (`judgement.md`) and fix every one that holds.
 - `tests` or `smoke` failed: run only the command it names until it passes.
 - "review not complete": verify again. Never commit only to get another review.
 - The reviews are spent and no fix is still rechecked: go to 7, then hand off ready with what is open, and "nobody judged
@@ -119,11 +119,11 @@ Else do all its `why` says in one commit and verify again. Beyond the `why`:
 Needs you. When it refuses a finished change for a reason outside the lane, push the branch, use `gh pr create` or
 `gh pr edit`, and name the PR in the ready handoff's `pull_request`.
 
-Then its CI and threads are yours. `gh pr checks <n> --watch --fail-fast` in the background, then end the turn, never poll. Read its output, not its exit. No checks after a second watch: say so in
-the `summary`.
+Then its CI and threads are yours. `gh pr checks <n> --watch --fail-fast` in the background, then end the turn, never poll. Read
+its output, not its exit. No checks after a second watch: say so in the `summary`.
 - Red: a known flake (`pipeline-profile --section "Known flakes"`; not listed or no such command, it is real) gets one
-  `gh run rerun <run> --failed`, cited in the `summary`. Else fix it (`gh run view <run> --log-failed`), then 5, 6, `pr open --ci-fix`, and watch again. Still
-  red after two fixes: Needs you, with the log's tail.
+  `gh run rerun <run> --failed`, cited in the `summary`. Else fix it (`gh run view <run> --log-failed`),
+  then 5, 6, `pr open --ci-fix`, and watch again. Still red after two fixes: Needs you, with the log's tail.
 - When the base profile's `[review]` has `daisy = true`, read `outside-review.md` beside this file. Else, where `daisy-cli`
   exists, `daisy-cli context task <owner/repo#N>` shows what it holds.
 - After the watch, read the PR's reviews, comments and review threads. Fix what a user or production would meet (commit, 5, 6,

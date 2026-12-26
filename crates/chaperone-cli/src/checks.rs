@@ -552,6 +552,7 @@ pub fn verify(
             if check == "review" {
                 show_blocking(ledger, work, &mut stopped)?;
                 if !nits.is_empty() {
+                    stopped["why"] = json!(format!("{why}; in the same commit, {NITS}"));
                     stopped["nits"] = json!(nits);
                 }
             }
@@ -559,9 +560,8 @@ pub fn verify(
         }
         if !nits.is_empty() {
             let why = format!(
-                "nothing blocks, but {} comment or doc finding(s) are open: fix each, or keep it \
-                 with the reason it is wrong, in one commit; `chaperone finding label <event> \
-                 <key>` each; then verify, which starts no new review of the whole change",
+                "nothing blocks, but {} comment or doc finding(s) are open: in one commit, {NITS}; \
+                 then verify, which starts no new review of the whole change",
                 nits.len()
             );
             stopped = json!({"check": check, "why": why, "nits": nits});
@@ -604,6 +604,9 @@ fn no_room_stops(ledger: &Ledger, actor: &Actor, work: i64, why: &str) -> Result
     Ok(())
 }
 
+const NITS: &str = "fix each of the `nits`, or keep it where it is wrong, and label it: `chaperone \
+                    finding label <event> <key> --outcome fixed --commit <sha> --reason <what>`, \
+                    or `--outcome wrong|intentional --reason <why it is wrong>`";
 const KEPT: &str = "Tidy-kept";
 const RULE_FILES: [&str; 8] = [
     ":(glob)**/AGENTS.md",

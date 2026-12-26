@@ -3576,6 +3576,11 @@ fn a_wording_finding_holds_the_lane_until_it_has_an_outcome() {
     let nits = out["stopped"]["nits"].as_array().unwrap();
     let titles: Vec<_> = nits.iter().map(|n| n["title"].as_str().unwrap()).collect();
     assert_eq!(titles, ["restates", "old name"]);
+    let why = out["stopped"]["why"].as_str().unwrap();
+    assert!(
+        why.contains("--outcome fixed --commit <sha> --reason"),
+        "{why}"
+    );
 
     let head = commit_lib(&lane, "a\nb2\n");
     let out = smoked(&lane);
