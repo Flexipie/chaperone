@@ -314,10 +314,7 @@ pub(crate) fn project(
             }
             f.set("findings.open_blocking", open);
         }
-        // Read only where a gate does (lean2): its reviews run out by themselves.
-        let spends = doc.filter(|d| d.gates.contains_key("review_spent"));
-        let plan = spends.and_then(|d| crate::review::plan(d).ok());
-        if let Some(plan) = plan.filter(|p| p.recheck.is_some()) {
+        if let Some(plan) = doc.and_then(|d| crate::review::plan(d).ok()) {
             f.set(
                 "review.spent",
                 crate::review::spent(conn, lane_id, &plan, head)?,

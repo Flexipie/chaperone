@@ -23,14 +23,8 @@ fn limits_are_the_lanes_pipelines() {
     };
     run(&["migrate"]);
     run(&["work", "create", "--title", "t"]);
-    run(&["work", "create", "--title", "u"]);
     run(&["work", "claim", "1"]);
-    run(&["work", "claim", "2"]);
-    common::restamp(&db, 1, "lean4");
-    let lean4 = run(&["pipeline", "limits", "--work", "1"]);
-    assert_eq!(lean4["pipeline"]["id"], "lean4");
-    assert_eq!(lean4["limits"].get("tidy_passes"), None);
-    let lean6 = run(&["pipeline", "limits", "--work", "2"]);
+    let lean6 = run(&["pipeline", "limits", "--work", "1"]);
     assert_eq!(lean6["pipeline"]["id"], "lean6");
     assert_eq!(lean6["limits"]["tidy_passes"], 2);
 }

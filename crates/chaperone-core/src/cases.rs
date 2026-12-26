@@ -18,7 +18,6 @@ use crate::work::BRIEF_ITEMS;
 
 /// The harness check `verify` writes after a yes verdict.
 pub const CHECK: &str = "cases";
-/// The pipeline limit that turns the step on and caps a lane's send-backs.
 pub const SEND_BACKS: &str = "send_backs";
 
 /// The cases of lane `work`'s newest plan check, each `{id, how, why?,
@@ -141,16 +140,10 @@ pub fn on_head(ledger: &Ledger, work: i64, head: &str) -> Result<Option<Payload>
     )
 }
 
-/// `verify`'s step after a yes verdict on a pipeline with [`SEND_BACKS`]:
-/// nothing when the lane has no `cases` ([`shown`]) and the verdict's
-/// `would_meet` is empty. Else one harness `cases`: `cases`, `would_meet`,
-/// `to_owner` (each `hand` case with its why, each `missing` one and each
-/// `would_meet` item, at most 20, each cut to 500 characters), `sent_back`
-/// (something is missing, and fewer than `send_backs` earlier `cases` sent
-/// the lane back; never for `would_meet`, as the verdict is copied from the
-/// review and no new smoke reopens it, #363) and `result` `fail` when sent back,
-/// else `pass`. Keyed by the run key and a digest of those fields, so the
-/// same reads replay and a new smoke appends.
+/// Keyed by the run key and a digest of its fields, so the same reads replay and a new smoke
+/// appends.
+/// `would_meet` never sends the lane back: it is copied from the review, and no new smoke reopens
+/// it (#363).
 pub fn record(
     ledger: &Ledger,
     actor: &Actor,

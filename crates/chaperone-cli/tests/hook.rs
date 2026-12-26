@@ -19,24 +19,17 @@ struct Lane {
 
 impl Lane {
     fn new() -> Lane {
-        Lane::on("lean2")
-    }
-
-    fn on(pipeline: &str) -> Lane {
         let dir = tempfile::tempdir().unwrap();
         let db = dir.path().join("ledger.db");
         let lane = Lane { dir, db };
         let bin = lane.dir.path().join("bin");
         std::fs::create_dir(&bin).unwrap();
         let d = lane.dir.path().display();
-        let claude = format!("#!/bin/sh\necho x >> {d}/reads\ncat {d}/usage\n");
-        std::fs::write(bin.join("claude"), claude).unwrap();
-        let mode = std::os::unix::fs::PermissionsExt::from_mode(0o755);
-        std::fs::set_permissions(bin.join("claude"), mode).unwrap();
+        let claude = format!("echo x >> {d}/reads\ncat {d}/usage\n");
+        common::program(bin.join("claude"), claude);
         lane.cli(&["migrate"]);
         lane.cli(&["work", "create", "--title", "t"]);
         lane.cli(&["work", "claim", "1"]);
-        common::restamp(&lane.db, 1, pipeline);
         lane
     }
 
@@ -215,7 +208,7 @@ fn session_start_names_the_lane_and_what_is_missing() {
         .unwrap();
     for want in [
         "work 1",
-        "pipeline lean2",
+        "pipeline lean6",
         "smoke_or_no_code",
         "verify --work 1",
     ] {
@@ -250,10 +243,7 @@ fn a_lane_stamped_with_an_older_hash_keeps_working() {
         .output()
         .unwrap();
     let err: Value = serde_json::from_slice(&out.stderr).unwrap();
-    assert_eq!(
-        err["error"]["details"]["gate"], "no_uncounted_files",
-        "{err}"
-    );
+    assert_eq!(err["error"]["details"]["gate"], "tidy_done", "{err}");
 }
 
 #[test]
@@ -303,22 +293,20 @@ fn verify_asks_for_the_lanes_words_until_they_are_stored() {
 
 #[test]
 fn pre_bash_lets_the_lane_open_its_pr_but_not_merge_it() {
-    for pipeline in ["lean2", "lean6"] {
-        let lane = Lane::on(pipeline);
-        let bash = |command: &str| json!({"tool_input": {"command": command}});
-        for command in ["gh pr create --fill", "gh pr edit 5 --title x"] {
-            assert_eq!(
-                lane.hook(Some("1"), "pre-bash", bash(command)),
-                "",
-                "{pipeline}: {command}"
-            );
-        }
-        let out = lane.json("pre-bash", bash("gh pr merge 5 --squash"));
+    let lane = Lane::new();
+    let bash = |command: &str| json!({"tool_input": {"command": command}});
+    for command in ["gh pr create --fill", "gh pr edit 5 --title x"] {
         assert_eq!(
-            out["hookSpecificOutput"]["permissionDecision"], "deny",
-            "{out}"
+            lane.hook(Some("1"), "pre-bash", bash(command)),
+            "",
+            "{command}"
         );
     }
+    let out = lane.json("pre-bash", bash("gh pr merge 5 --squash"));
+    assert_eq!(
+        out["hookSpecificOutput"]["permissionDecision"], "deny",
+        "{out}"
+    );
 }
 
 #[test]
@@ -392,12 +380,10 @@ impl Resumes<'_> {
         std::fs::create_dir_all(&bin).unwrap();
         let log = lane.dir.path().join("herdr.log");
         let stub = format!(
-            "#!/bin/sh\necho \"$*\" >> {}\nexit ${{HERDR_EXIT:-0}}\n",
+            "echo \"$*\" >> {}\nexit ${{HERDR_EXIT:-0}}\n",
             log.display()
         );
-        std::fs::write(bin.join("herdr"), stub).unwrap();
-        let mode = std::os::unix::fs::PermissionsExt::from_mode(0o755);
-        std::fs::set_permissions(bin.join("herdr"), mode).unwrap();
+        common::program(bin.join("herdr"), stub);
         let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
         Resumes { lane, path, log }
     }
@@ -656,9 +642,7 @@ fn the_shim_is_silent_unless_chaperone_answers() {
     let shim = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugin/hooks/chaperone-hook.sh");
     let dir = tempfile::tempdir().unwrap();
     let fake = dir.path().join("chaperone");
-    std::fs::write(&fake, "#!/bin/sh\ncat\necho err >&2\nexit $FAKE_EXIT\n").unwrap();
-    let mode = std::os::unix::fs::PermissionsExt::from_mode(0o755);
-    std::fs::set_permissions(&fake, mode).unwrap();
+    common::program(&fake, "cat\necho err >&2\nexit $FAKE_EXIT\n");
     let with = format!("{}:/usr/bin:/bin", dir.path().display());
     for (work, path, exit, want) in [
         (None, with.as_str(), "0", ""),
@@ -701,7 +685,6 @@ fn stop_reports_the_lanes_usage() {
     let cwd = wt.to_str().unwrap();
     lane.cli(&["work", "create", "--title", "u"]);
     lane.cli(&["work", "claim", "2", "--worktree", cwd]);
-    common::restamp(&lane.db, 2, "lean2");
     lane.cli(&["work", "cancel", "1"]);
     let usage = json!({"input_tokens": 5, "cache_read_input_tokens": 7,
         "cache_creation_input_tokens": 1, "output_tokens": 2});

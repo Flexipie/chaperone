@@ -1,6 +1,5 @@
 mod common;
 
-use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::process::Command;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -9,8 +8,7 @@ use serde_json::{Value, json};
 
 const GRAPHQL: &str = "GraphQL: API rate limit already exceeded for user ID 1.";
 const REST: &str = "gh: API rate limit exceeded for user ID 1. (HTTP 403)";
-const GH: &str = r#"#!/bin/sh
-echo "$*" >>"$H/calls"
+const GH: &str = r#"echo "$*" >>"$H/calls"
 [ "$2" = rate_limit ] && exec cat "$H/limits"
 [ -s "$H/refuse" ] && { cat "$H/refuse" >&2; exit 1; }
 echo 'gh: Not Found (HTTP 404)' >&2; [ "$1" = api ] && exit 1
@@ -36,9 +34,7 @@ impl Setup {
         let s = Setup {
             dir: tempfile::tempdir().unwrap(),
         };
-        s.set("gh", GH);
-        let mode = std::fs::Permissions::from_mode(0o755);
-        std::fs::set_permissions(s.path("gh"), mode).unwrap();
+        common::program(s.path("gh"), GH);
         s.run(&["migrate"]);
         s.run(&["work", "create", "--title=t", "--repo=o/r"]);
         s.run(&["work", "claim", "1", "--branch=b"]);

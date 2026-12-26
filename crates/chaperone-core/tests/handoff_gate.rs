@@ -183,7 +183,7 @@ fn denied(gate: &str, fact_paths: &[&str]) -> Result<i64, Refusal> {
     })
 }
 
-/// What lean2's `done_verdict` reads.
+/// What `done_verdict` reads.
 const DONE: [&str; 5] = [
     "commit.changes_code",
     "verdict.decision",

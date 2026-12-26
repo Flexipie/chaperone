@@ -2,7 +2,6 @@
 
 mod common;
 
-use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::process::{Command, Output};
 
@@ -70,17 +69,13 @@ impl Machine {
     }
 
     fn spawn(&self, body: &str) {
-        let script = format!("#!/bin/sh\necho \"$@\" >>\"$LOG\"\n{body}\n");
-        std::fs::write(self.path("bin/spawn"), script).unwrap();
-        let mode = std::fs::Permissions::from_mode(0o755);
-        std::fs::set_permissions(self.path("bin/spawn"), mode).unwrap();
+        let script = format!("echo \"$@\" >>\"$LOG\"\n{body}\n");
+        common::program(self.path("bin/spawn"), script);
     }
 
     fn claude(&self, body: &str) {
-        let script = format!("#!/bin/sh\n{body}\n");
-        std::fs::write(self.path("bin/claude"), script).unwrap();
-        let mode = std::fs::Permissions::from_mode(0o755);
-        std::fs::set_permissions(self.path("bin/claude"), mode).unwrap();
+        let script = format!("{body}\n");
+        common::program(self.path("bin/claude"), script);
     }
 
     fn usage(&self, used: &str) {
@@ -411,16 +406,12 @@ fn a_run_records_merges_first_and_starts_lanes_whatever_gh_says() {
     m.run(&["queue", "add", "o/r#2", "--direct"]);
 
     let gh = |body: &str| {
-        std::fs::write(m.path("bin/gh"), format!("#!/bin/sh\n{body}\n")).unwrap();
-        let mode = std::fs::Permissions::from_mode(0o755);
-        std::fs::set_permissions(m.path("bin/gh"), mode).unwrap();
+        common::program(m.path("bin/gh"), body);
     };
-    std::fs::copy(m.path("bin/spawn"), m.path("bin/herdr")).unwrap();
-    std::fs::write(
+    common::program(
         m.path("bin/herdr"),
-        "#!/bin/sh\n[ $2 = list ] && echo '{\"result\":{\"agents\":[]}}'\n",
-    )
-    .unwrap();
+        "[ $2 = list ] && echo '{\"result\":{\"agents\":[]}}'\n",
+    );
     gh("echo no wifi >&2; exit 1");
     let ran = m.run(&["queue", "run"]);
     let error = ran["merges"]["errors"][0]["error"].as_str().unwrap();
@@ -459,9 +450,7 @@ fn started(status: Option<&str>, screen: &str) -> Machine {
 "pane read") cat "$LOG.pane" ;;
 "agent prompt") echo "$3 $4" >>"$LOG.prompts" ;;
 esac"#;
-    std::fs::write(m.path("bin/herdr"), format!("#!/bin/sh\n{herdr}\n")).unwrap();
-    let mode = std::fs::Permissions::from_mode(0o755);
-    std::fs::set_permissions(m.path("bin/herdr"), mode).unwrap();
+    common::program(m.path("bin/herdr"), herdr);
     agent(&m, status);
     std::fs::write(m.path("log.screen"), screen).unwrap();
     m.run(&["queue", "add", "o/r#1", "--direct"]);
@@ -982,9 +971,7 @@ fn an_issue_nobody_gave_a_title_for_fails_and_says_how_to_give_one() {
 fn daisy_is_read_when_the_issue_is_queued_and_its_failure_refuses_nothing() {
     let m = Machine::new(STARTED);
     let daisy = |body: &str| {
-        std::fs::write(m.path("daisy"), format!("#!/bin/sh\n{body}\n")).unwrap();
-        let mode = std::fs::Permissions::from_mode(0o755);
-        std::fs::set_permissions(m.path("daisy"), mode).unwrap();
+        common::program(m.path("daisy"), body);
     };
     let add = |key| m.run(&["queue", "add", key, "--repo", "o/r"])["no_text"].clone();
     daisy(
@@ -1055,10 +1042,8 @@ impl Machine {
             Some(body) => format!("echo '{body}'"),
             None => "echo 'gh: no route\nto host' >&2; exit 1".into(),
         };
-        let script = format!("#!/bin/sh\necho \"$@\" >>\"$LOG.gh\"\n{answer}\n");
-        std::fs::write(self.path("bin/gh"), script).unwrap();
-        let mode = std::fs::Permissions::from_mode(0o755);
-        std::fs::set_permissions(self.path("bin/gh"), mode).unwrap();
+        let script = format!("echo \"$@\" >>\"$LOG.gh\"\n{answer}\n");
+        common::program(self.path("bin/gh"), script);
     }
 
     fn asked(&self) -> String {
@@ -1188,15 +1173,12 @@ fn a_tracker_key_nobody_has_is_said_at_the_add_and_never_asked_about() {
 fn limited(m: &Machine, left: u64) {
     let reset = "$(($(date +%s) + 1800))";
     let gh = format!(
-        r#"#!/bin/sh
-echo "$*" >>"$LOG.gh"
+        r#"echo "$*" >>"$LOG.gh"
 [ "$2" = rate_limit ] && {{ echo "{{\"resources\":{{\"graphql\":{{\"remaining\":{left},\"reset\":{reset}}}}}}}"; exit; }}
 echo "GraphQL: API rate limit already exceeded for user ID 1." >&2; exit 1
 "#
     );
-    std::fs::write(m.path("bin/gh"), gh).unwrap();
-    let mode = std::fs::Permissions::from_mode(0o755);
-    std::fs::set_permissions(m.path("bin/gh"), mode).unwrap();
+    common::program(m.path("bin/gh"), gh);
 }
 
 #[test]

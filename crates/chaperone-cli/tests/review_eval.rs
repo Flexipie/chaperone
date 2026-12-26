@@ -154,9 +154,9 @@ fn each_outcome_is_scored() {
         (&only["tokens"], &only["entries"][0]["tokens"]),
         (&spent, &spent)
     );
-    let (_, older) = eval("set.toml", &["--only", "hit", "--pipeline", "lean2"]);
-    assert_eq!(older["score"], "1/1", "{older}");
-    for id in ["nope", "v21"] {
+    let (_, named) = eval("set.toml", &["--only", "hit", "--pipeline", "lean6"]);
+    assert_eq!(named["score"], "1/1", "{named}");
+    for id in ["nope", "lean5"] {
         let (ok, err) = eval("set.toml", &["--pipeline", id]);
         assert!(!ok && err["code"] == "invalid_input", "{err}");
     }
@@ -262,7 +262,7 @@ fn relative_repos_and_a_sibling_base() {
     let out = Command::new(BIN)
         .current_dir(dir.path())
         .args(["--db", "ledger.db", "review", "eval", "--repos", "repos"])
-        .args(["--set", "set.toml", "--pipeline", "lean2"])
+        .args(["--set", "set.toml"])
         .env("PATH", format!("{}:{path}", bin.display()))
         .output()
         .unwrap();
@@ -278,7 +278,7 @@ fn relative_repos_and_a_sibling_base() {
     );
 }
 
-/// An entry's `body` reaches every lean4 prompt fenced as the owner's
+/// An entry's `body` reaches every prompt fenced as the owner's
 /// words, a fence its backticks cannot close; one without it shows no
 /// owner text.
 #[test]
@@ -316,7 +316,7 @@ fn an_entry_body_is_fenced_owner_text() {
     let out = Command::new(BIN)
         .current_dir(dir.path())
         .args(["--db", "ledger.db", "review", "eval", "--repos", "repos"])
-        .args(["--set", "set.toml", "--pipeline", "lean4"])
+        .args(["--set", "set.toml"])
         .env("PATH", format!("{}:{path}", bin.display()))
         .output()
         .unwrap();

@@ -306,7 +306,7 @@ Below, "claim" is a session's `smoke`, "daisy" both daisy reviews, any other che
 | `used_up` | `{account, error, answer_ref}` of each full account tried before |
 | `cost` | `convex` only: `{documents, compared}` |
 
-Old events only: `quality_gate`, `kept_tests` and `review_round` (sessions, #635), `dispute_ruling`, a waived or overturned `plan_check`, and the fields of the pipelines gone with #647.
+Old events only: `quality_gate`, `kept_tests` and `review_round` (sessions, #635), `dispute_ruling`, a waived or overturned `plan_check`, and the fields of the pipelines gone with #647 and #648.
 
 ## Folded rows
 

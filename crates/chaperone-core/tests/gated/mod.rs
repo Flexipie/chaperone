@@ -120,7 +120,7 @@ pub const OTHER: &str = "def5678def5678def5678def5678def5678def56";
 pub const AMEND: &str = "0123456789abcdef0123456789abcdef01234567";
 pub const THIRD: &str = "fedcba9876543210fedcba9876543210fedcba98";
 
-/// Lane 1 of `kind` on lean2, claimed by the lane session `s1`; `owner` has
+/// Lane 1 of `kind` on lean6, claimed by the lane session `s1`; `owner` has
 /// never held it.
 pub struct Gated {
     pub _dir: tempfile::TempDir,
@@ -131,7 +131,7 @@ pub struct Gated {
 
 impl Gated {
     pub fn new(kind: &str) -> Gated {
-        Gated::on("lean2", kind)
+        Gated::on("lean6", kind)
     }
 
     /// Lane 1 of `kind`, claimed and stamped `pipeline`.
@@ -222,10 +222,13 @@ impl Gated {
         self.ledger.check_run(&self.owner, &input).unwrap().unwrap()
     }
 
+    /// The harness's diff on `head`, with nothing left to tidy there and its tests passed.
     pub fn diff(&self, head: &str, code_lines: i64, changes_code: bool) {
         let fields = json!({"code_lines": code_lines, "changes_code": changes_code,
             "uncounted_files": 0});
         self.run("diff", head, fields);
+        self.run("tidy", head, json!({"open": []}));
+        self.run("tests", head, json!({"result": "pass"}));
     }
 
     /// A harness verdict on `head`; each on its own facts, so none replays.
@@ -333,7 +336,13 @@ pub fn denied(gate: &str, fact_paths: &[&str]) -> Result<i64, Refusal> {
 
 pub const FIXED: [&str; 2] = ["findings.open_blocking", "review.spent"];
 pub const YES: [&str; 2] = ["verdict.decision", "review.spent"];
-pub const SMOKE: [&str; 3] = ["commit.changes_code", "smoke.passed", "smoke.claimed"];
+pub const SMOKE: [&str; 5] = [
+    "commit.changes_code",
+    "smoke.passed",
+    "smoke.claimed",
+    "smoke.carried",
+    "smoke.skipped",
+];
 pub const DONE: [&str; 5] = [
     "commit.changes_code",
     "verdict.decision",
