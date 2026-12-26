@@ -156,7 +156,7 @@ works in under a second writes nothing. `command` is the subcommand's name, empt
   the ledger. When two commands write at once one count can be lost; the file stays whole. When it cannot be
   written, or there is no ledger file, nothing is counted and the command's output and exit code are the same.
 - **Read-only.** It is no ledger write, so it also happens under `DAISY_CLI_READONLY=1`.
-- **Not timed:** `slot run` (its time is that of the command it runs), `hook` and the terminal UI.
+- **Not timed:** `slot run` once its command has started (the time is that command's), `hook` and the terminal UI.
 
 ## Machines
 

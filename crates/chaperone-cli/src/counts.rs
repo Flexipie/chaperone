@@ -93,7 +93,21 @@ fn called() -> Option<(String, PathBuf)> {
         at = sub;
     }
     let db = parsed.get_one::<PathBuf>("db").cloned();
+    let db = db.or_else(db_past_an_error);
     Some((names.join(" "), db.or_else(|| crate::default_db().ok())?))
+}
+
+fn db_past_an_error() -> Option<PathBuf> {
+    let mut args = std::env::args_os().skip(1).take_while(|arg| arg != "--");
+    while let Some(arg) = args.next() {
+        if arg == "--db" {
+            return args.next().map(PathBuf::from);
+        }
+        if let Some(path) = arg.to_str().and_then(|arg| arg.strip_prefix("--db=")) {
+            return Some(path.into());
+        }
+    }
+    None
 }
 
 fn remove_before(dir: &Path, oldest: &str) {

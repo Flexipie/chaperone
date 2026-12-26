@@ -200,3 +200,20 @@ fn commands_at_once_leave_a_whole_file() {
     let count = rows[0]["count"].as_u64().unwrap();
     assert!((1..=20).contains(&count), "{count}");
 }
+
+#[test]
+fn a_usage_error_before_db_is_counted_beside_that_ledger() {
+    let s = Setup::new();
+    let home = s.path("home");
+    std::fs::create_dir(&home).unwrap();
+    let db = s.path("ledger.db");
+    let db = db.to_str().unwrap();
+    for db in [vec!["--db", db], vec![&format!("--db={db}")]] {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_chaperone"));
+        cmd.args(["work", "get", "--colour"]).args(db);
+        cmd.env("HOME", &home).env_remove("XDG_DATA_HOME");
+        failed(cmd.output().unwrap(), 2);
+    }
+    let row = row("work get", "usage", "UnknownArgument", 2);
+    assert_eq!(s.rows_without_hour("failed"), [row]);
+}
