@@ -117,7 +117,7 @@ pub fn run(
             let worktree = item.worktree_path.as_deref().map(Path::new);
             let settings = worktree
                 .filter(|wt| !dry_run && wt.is_absolute() && wt.is_dir())
-                .map(|wt| lane_settings::write(db, wt));
+                .map(|wt| lane_settings::write(db, wt, item.repo_slug.as_deref()));
             let mut out = value(item)?;
             if let Some(Err(why)) = settings {
                 out["settings_warning"] = json!(why);

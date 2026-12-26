@@ -170,6 +170,15 @@ pub struct ClaudeTools {
     pub bundled_skills: bool,
 }
 
+impl ClaudeTools {
+    pub fn add(&mut self, more: ClaudeTools) {
+        self.mcp_servers.extend(more.mcp_servers);
+        self.plugins.extend(more.plugins);
+        self.skills.extend(more.skills);
+        self.bundled_skills |= more.bundled_skills;
+    }
+}
+
 pub fn claude_tools(bin: &Path, dir: &Path, deadline: Instant) -> Result<ClaudeTools, Error> {
     let Some(found) = base_profile(bin, dir, deadline)? else {
         return Ok(ClaudeTools::default());

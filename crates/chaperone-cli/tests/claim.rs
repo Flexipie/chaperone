@@ -200,7 +200,7 @@ impl Lane {
         lane.git("main", &["update-ref", "refs/remotes/origin/main", "main"]);
         lane.git("main", &["worktree", "add", "-q", "-b", "b", "../wt"]);
         lane.call(&["migrate"]);
-        lane.call(&["work", "create", "--title", "t"]);
+        lane.call(&["work", "create", "--title", "t", "--repo", "o/r"]);
         lane
     }
 
@@ -321,6 +321,29 @@ fn a_claim_keeps_what_the_settings_file_has() {
     assert_eq!(first["skillOverrides"]["other"], "off");
     lane.claim("wt");
     assert_eq!(lane.settings("wt"), Some(first));
+}
+
+/// The owner's list for all repos and the one for this repo add to the
+/// profile's; another repo's does not.
+#[test]
+fn a_claim_keeps_the_tools_the_machine_names() {
+    let lane = Lane::new("[claude]\nmcp_servers = [\"mine\"]\n");
+    let own = "machine = \"m\"\n[lane_tools.\"*\"]\nskills = [\"mine\"]\n\
+               [lane_tools.\"O/R\"]\nmcp_servers = [\"puppeteer\"]\nplugins = [\"a@m\"]\n\
+               [lane_tools.\"o/other\"]\nmcp_servers = [\"no\"]\nbundled_skills = true\n";
+    lane.put("plans.toml", own);
+    lane.claim("wt");
+    let got = lane.settings("wt").unwrap();
+    let want = json!(["repo-server", "mine", "puppeteer"].map(|n| json!({"serverName": n})));
+    assert_eq!(got["allowedMcpServers"], want);
+    assert_eq!(got["enabledPlugins"], json!({"b@m": false}));
+    assert_eq!(got["disableBundledSkills"], true);
+    let off = json!({"other": "off", "anthropic-skills:docs": "off"});
+    assert_eq!(got["skillOverrides"], off);
+    let lane = Lane::new("");
+    lane.put("plans.toml", &own.replace("O/R", "r"));
+    lane.warns("wt", "lane_tools");
+    assert_eq!(lane.settings("wt"), None);
 }
 
 #[test]

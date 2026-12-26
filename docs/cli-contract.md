@@ -950,9 +950,23 @@ skills = ["merge"]               # by the folder's name; a claude.ai one is `ant
 bundled_skills = true            # the skills Claude Code ships with; false when unset
 ```
 
+The owner of a machine adds to that list there, for lanes of one repo or of all, without a change to the repo:
+the same keys, in `plans.toml` in the ledger's folder (`plans`, above; the file needs its `machine` line):
+
+```toml
+[lane_tools."*"]                 # lanes of every repo
+skills = ["merge"]
+
+[lane_tools."owner/name"]        # this repo's lanes too
+mcp_servers = ["puppeteer"]
+```
+
+A lane keeps what any of them names. A binary from before `lane_tools` refuses a `plans.toml` that has it, so update
+the machine first.
+
 A key the owner set or changed in the file is kept. What an earlier claim put there (kept in the worktree's git
-dir as `chaperone-lane-settings.json`) is written anew by each claim, so a lane gets a tool added to the profile
-at its next claim after the merge and `git fetch`, and in its next session. The skills and plugins switched off are those found
+dir as `chaperone-lane-settings.json`) is written anew by each claim, so a lane gets a tool added to
+`plans.toml`, or to the profile once that is merged and fetched, at its next claim and in the session after it. The skills and plugins switched off are those found
 at the claim in `~/.claude`, `$CLAUDE_CONFIG_DIR` and each `config_dir` of `plans.toml`. The path is added to the
 clone's `info/exclude`. A file that cannot be written never refuses the claim: `settings_warning` in its output
 says why, and the lane then loads all the user has. That is so when the path is not a linked worktree (the user's

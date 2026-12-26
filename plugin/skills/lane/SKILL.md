@@ -109,9 +109,11 @@ delete, skip or weaken a test to get green on a real failure. Verify's `diff` st
 removed test, a removed or changed assertion, a new skip or a changed snapshot until a lane
 commit has the trailer `Test-change: <path> <why>` for its file; the PR body shows the reason.
 
-The session has only the tool servers and skills the base profile's `[claude]` names, Chaperone's and the
-repo's. One the task needs and the session lacks goes in the next handoff's `blockers`, with the profile
-line that adds it (`[claude] mcp_servers = ["<name>"]`, or `plugins`, `skills`, `bundled_skills`).
+The session has only the tool servers and skills that the base profile's `[claude]` or the owner's `plans.toml`
+names, Chaperone's and the repo's. One the task needs and the session lacks goes in the next handoff's
+`blockers`, with the line that adds it (`mcp_servers = ["<name>"]`, or `plugins`, `skills`, `bundled_skills`)
+and both places it can go: `[claude]` in the repo's `.chaperone/profile.toml`, or `[lane_tools."<owner/name>"]`
+in `plans.toml` beside this machine's ledger, which needs no change to the repo.
 
 The smallest complete change. A bug whose cause is not plain: invoke `chaperone:diagnose` with
 the symptom, the failing command and `--fix`. Commit with short plain messages; leave the tree

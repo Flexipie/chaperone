@@ -9,7 +9,7 @@ use chaperone_graph::{ClaudeTools, claude_tools};
 use serde_json::{Map, Value, json};
 
 use crate::output::{CliError, ErrorBody};
-use crate::plans::claude_dirs;
+use crate::plans::lane_claude;
 
 const FILE: &str = ".claude/settings.local.json";
 const OURS: &str = "chaperone-lane-settings.json";
@@ -17,12 +17,12 @@ const TIMEOUT: Duration = Duration::from_secs(5);
 /// The marketplace name Claude Code gives the claude.ai account's plugins.
 const SYNCED: &str = "@synced";
 
-pub fn write(db: &Path, wt: &Path) -> Result<(), String> {
-    settle(db, wt)
+pub fn write(db: &Path, wt: &Path, repo: Option<&str>) -> Result<(), String> {
+    settle(db, wt, repo)
         .map_err(|why| format!("{FILE} not written, so the lane loads all your tools: {why}"))
 }
 
-fn settle(db: &Path, wt: &Path) -> Result<(), String> {
+fn settle(db: &Path, wt: &Path, repo: Option<&str>) -> Result<(), String> {
     let deadline = Instant::now() + TIMEOUT;
     let call = |args: &[&str]| match git::git(Path::new("git"), wt, args, deadline, 64 * 1024) {
         Ok((out, _)) => Ok(String::from_utf8_lossy(&out).into_owned()),
@@ -58,8 +58,9 @@ fn settle(db: &Path, wt: &Path) -> Result<(), String> {
         return Err("git tracks it".into());
     }
     let said = |e: CliError| ErrorBody::from_cli(&e).message;
-    let keep = claude_tools(Path::new("git"), root, deadline).map_err(|e| said(e.into()))?;
-    let dirs = claude_dirs(db).map_err(said)?;
+    let mut keep = claude_tools(Path::new("git"), root, deadline).map_err(|e| said(e.into()))?;
+    let (owners, dirs) = lane_claude(db, repo).map_err(said)?;
+    keep.add(owners);
     let mut settings = object(&file)?;
     let ours = git_dir.join(OURS);
     drop_keys(&mut settings, &object(&ours)?, |now, put| now == put);

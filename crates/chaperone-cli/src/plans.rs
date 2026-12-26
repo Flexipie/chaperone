@@ -1,6 +1,7 @@
 //! `chaperone plans`: what is left on every account the owner listed, read
 //! from what each tool prints (cli-contract.md, `plans`).
 
+use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -11,6 +12,8 @@ use chaperone_core::ledger::{Ledger, LedgerError, Refusal};
 use chaperone_core::room::{self, Full, LANE_LEFT, Login};
 use chaperone_core::runner::Agent;
 use chaperone_core::usage::PlanTokens;
+use chaperone_core::work::repo_slug_ok;
+use chaperone_graph::ClaudeTools;
 use rusqlite::Connection;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -22,6 +25,7 @@ const TOOL_TIMEOUT: Duration = Duration::from_secs(30);
 const MACHINE_TIMEOUT: Duration = Duration::from_secs(45);
 pub const CLAUDE_LEFT: f64 = 2.0;
 const TOKEN_DAYS: u32 = 7;
+const ALL_REPOS: &str = "*";
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -34,6 +38,8 @@ struct Config {
     team_command: Vec<String>,
     #[serde(default)]
     remote: Vec<Remote>,
+    #[serde(default)]
+    lane_tools: BTreeMap<String, ClaudeTools>,
 }
 
 #[derive(Deserialize)]
@@ -268,6 +274,12 @@ fn config(path: &Path) -> Result<Config, CliError> {
     if config.remote.iter().any(|r| r.command.is_empty()) {
         return Err(refuse("a remote needs a command".into()));
     }
+    let bad = |r: &&String| *r != ALL_REPOS && !repo_slug_ok(r);
+    if let Some(repo) = config.lane_tools.keys().find(bad) {
+        return Err(refuse(format!(
+            "lane_tools {repo:?} is not owner/name or {ALL_REPOS:?}"
+        )));
+    }
     Ok(config)
 }
 
@@ -281,14 +293,23 @@ pub fn claude_left(db: &Path) -> Result<f64, CliError> {
     Ok(limit.map_or(CLAUDE_LEFT, |l| 100.0 - l))
 }
 
-/// The config dir of every Claude account a lane here may start on or move to.
-pub fn claude_dirs(db: &Path) -> Result<Vec<PathBuf>, CliError> {
-    let accounts = listed(db)?.map_or(Vec::new(), |c| c.account);
+/// What the owner keeps for a lane of `repo` on this machine, and the config
+/// dir of every Claude account it may start on or move to.
+pub fn lane_claude(db: &Path, repo: Option<&str>) -> Result<(ClaudeTools, Vec<PathBuf>), CliError> {
+    let (tools, accounts) =
+        listed(db)?.map_or_else(Default::default, |c| (c.lane_tools, c.account));
+    let mut keep = ClaudeTools::default();
+    for (name, more) in tools {
+        if name == ALL_REPOS || repo.is_some_and(|r| r.eq_ignore_ascii_case(&name)) {
+            keep.add(more);
+        }
+    }
     let accounts = accounts.into_iter().filter(Account::is_own_claude);
     let set = std::env::var_os("CLAUDE_CONFIG_DIR").filter(|d| !d.is_empty());
     let home = dirs::home_dir().map(|h| h.join(".claude"));
     let own = set.map(PathBuf::from).into_iter().chain(home);
-    Ok(accounts.filter_map(|a| a.config_dir).chain(own).collect())
+    let dirs = accounts.filter_map(|a| a.config_dir).chain(own).collect();
+    Ok((keep, dirs))
 }
 
 fn login_id(config_dir: Option<PathBuf>) -> String {
