@@ -166,7 +166,6 @@ id = "second_settled"
 fn = "eq"
 args = { field = "review.second", value = true }
 
-# A second model reviewed a high-risk change, or the owner decided to go on without one (#715).
 [[gate]]
 id = "second_review"
 fn = "any"
