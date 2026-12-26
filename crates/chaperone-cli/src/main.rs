@@ -270,7 +270,13 @@ fn run(cli: Cli, text: bool, asked: &Asked, meta: &mut Meta) -> Result<Outcome, 
         Cmd::Usage(cmd) => checks::usage(&open(&path)?, cmd),
         Cmd::Attention(cmd) => checks::attention(&open(&path)?, cmd),
         Cmd::Ask(args) => inbox::ask(&open(&path)?, &path, args),
-        Cmd::Inbox { json, live } => {
+        Cmd::Inbox {
+            question: Some(id), ..
+        } => {
+            let answer = open(&path)?.stored_answer(id)?;
+            Ok(Outcome::One(json!({ "id": id, "answer": answer })))
+        }
+        Cmd::Inbox { json, live, .. } => {
             let machines = Machines::load(&path)?;
             inbox::inbox(&open(&path)?, &path, &machines, json, live, meta)
         }

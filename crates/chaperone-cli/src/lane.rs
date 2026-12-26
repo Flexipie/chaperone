@@ -4,7 +4,7 @@
 use std::fmt::Write;
 use std::path::Path;
 
-use chaperone_core::checks::{LaneCheck, LaneFinding};
+use chaperone_core::checks::{LaneCheck, LaneFinding, NOTE_CHARS};
 use chaperone_core::ledger::{Evidence, Ledger};
 use chaperone_core::work::{LaneStory, Mark};
 use serde_json::Value;
@@ -144,6 +144,12 @@ fn page(s: &LaneStory) -> String {
         let mut text = format!("- {} ({})", q.question, q.asked_at);
         for a in &q.answers {
             let _ = write!(text, "\n  answer: {a}");
+        }
+        if let Some(said) = &q.said
+            && let Some(machine) = &said.machine
+        {
+            let words: String = said.words.chars().take(NOTE_CHARS).collect();
+            let _ = write!(text, "\n  the owner's words, checked on {machine}: {words}");
         }
         if q.answers.is_empty() {
             text += if q.open {

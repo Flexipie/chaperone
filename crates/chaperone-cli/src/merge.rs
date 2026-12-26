@@ -30,6 +30,11 @@ pub const LOCAL: &str = "CHAPERONE_LOCAL";
 /// Where the owner typed the answer a machine is told over ssh (#632).
 pub const FROM: &str = "CHAPERONE_FROM";
 
+/// [`said::hint`] puts the command before it.
+pub const NAMELESS: &str = "came over ssh with no name and no terminal, so chaperone cannot tell \
+    whose it is: an agent sets DAISY_AGENT and DAISY_SESSION; the owner types it in a terminal \
+    (`ssh -t`)";
+
 fn in_session(marker: &str) -> bool {
     std::env::var_os(marker).is_some()
 }
@@ -78,18 +83,18 @@ pub fn typed(work: i64) -> Result<(), Refusal> {
 impl ActorArgs {
     /// A spawned session that lost its names is refused, never the owner.
     pub fn or_owner(&self) -> Result<Actor, Refusal> {
-        let spawned = in_agent_session();
-        let actor = match self.resolve() {
-            Actor {
-                agent: None,
-                session: None,
-            } if !spawned => Actor {
-                agent: Some("owner".into()),
-                session: Some("cli".into()),
-            },
-            actor => actor,
-        };
-        actor.check().map(|()| actor)
+        let actor = self.resolve();
+        if actor != Actor::default() || in_agent_session() {
+            return actor.check().map(|()| actor);
+        }
+        let over_ssh = std::env::var_os("SSH_CONNECTION").is_some() && !from_another();
+        if over_ssh && said::owner().is_none() && !std::io::stdin().is_terminal() {
+            return Err(Refusal::InvalidInput(NAMELESS.into()));
+        }
+        Ok(Actor {
+            agent: Some("owner".into()),
+            session: Some("cli".into()),
+        })
     }
 
     /// In a session chaperone started, its marker decides, whatever the flags say.
