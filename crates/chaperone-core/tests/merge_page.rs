@@ -139,6 +139,7 @@ fn the_page_starts_with_the_newest_text_and_what_is_wrong_with_it() {
 
     lane.check("explain", &first, text("old words"));
     let page = lane.page();
+    assert_eq!(page.sections[1].name, "What changes");
     let about = "this text is about aaaaaaa, not bbbbbbb";
     assert!(page.sections[1].rows[0].text.starts_with(about));
     says(&page, "What changes", Mark::Note, "old words");
