@@ -930,3 +930,26 @@ fn a_rate_limit_stop_of_a_full_login_is_held() {
     lane.hook(Some("1"), "stop-failure", json!({"error": "rate_limit"}));
     assert_eq!(lane.holds().len(), 1);
 }
+
+#[test]
+fn a_prompt_after_a_model_switch_is_not_stopped_for_the_old_model() {
+    let lane = Lane::new();
+    lane.usage(Some(
+        "Current week (all models): 10% used\nCurrent week (Opus): 99% used",
+    ));
+    let transcript = lane.dir.path().join("t.jsonl");
+    let answer = json!({"type": "assistant", "message": {"model": "claude-opus-5-6"}});
+    let switch = "<command-name>/model</command-name><command-args>sonnet</command-args>";
+    let switch = json!({"type": "user", "message": {"content": switch}});
+    let prompt = json!({"prompt": "go on", "transcript_path": transcript});
+    for (lines, stops) in [
+        (vec![&answer], true),
+        (vec![&answer, &switch], false),
+        (vec![&answer, &switch, &answer], true),
+    ] {
+        let lines: String = lines.iter().map(|l| format!("{l}\n")).collect();
+        std::fs::write(&transcript, &lines).unwrap();
+        let why = lane.stops("prompt", prompt.clone(), &[]);
+        assert_eq!(!why.is_empty(), stops, "{lines}{why}");
+    }
+}
