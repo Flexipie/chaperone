@@ -958,8 +958,9 @@ clone's `info/exclude`. A file that cannot be written never refuses the claim: `
 says why, and the lane then loads all the user has. That is so when the path is not a linked worktree (the user's
 own sessions would read the file), git tracks the file, it is behind a symlink, or the profile or a settings file
 does not load. A spawner claims before it starts the agent, so a lane it started, from the queue or by hand, and one moved to
-another account have the file from their first call. Only a session that makes the first claim itself, as when the
-spawner's failed, keeps what it started with until it is started again.
+another account have the file from their first call. An open session keeps what
+it started with, so one that makes the first claim itself (a person typed `/chaperone:lane` with no spawner) asks
+to be started again before it does any work.
 
 Claude Code sets what cannot be kept by name: a claude.ai connector, and a server that a plugin brings (the
 plugin's skills and hooks load). A server Claude Code itself adds, or one the user's own `allowedMcpServers`
