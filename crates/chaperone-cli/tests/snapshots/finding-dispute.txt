@@ -1,4 +1,4 @@
-Say an open finding of a daisy review is wrong, citing the file:line, repo rule or task text that answers it. Only from a session that has held the lane; a harness review's finding is fixed or left open for the owner
+Say an open finding of a daisy review is wrong, citing the file:line, repo rule or task text that answers it. Only from a session that has held the lane; a harness review's finding is fixed, or proven wrong with `label`
 
 Usage: chaperone finding dispute [OPTIONS] --reason <REASON> <EVENT> <KEY>
 

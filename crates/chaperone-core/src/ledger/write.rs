@@ -938,11 +938,13 @@ fn lane_guard(tx: &Transaction, event: &mut Event, lane_id: i64) -> Checked<()> 
                 let quiet = NON_BLOCKING_SEVERITIES.contains(&severity.as_str());
                 if to != from
                     || to != "open"
-                    || !(daisy || raised_by.as_deref() == Some("review") && quiet)
+                    || !(daisy
+                        || raised_by.as_deref() == Some("review")
+                            && (quiet || outcome.as_str() == Some("wrong")))
                     || p.rest.contains_key("waiver")
                 {
                     refuse!(invalid(&format!(
-                        "the lane labels an open harness review finding that does not block, or an open daisy PR review finding, keeping its status; finding {check}/{key} is not one"
+                        "the lane labels an open harness review finding that does not block (or, as `wrong`, one that does), or an open daisy PR review finding, keeping its status; finding {check}/{key} is not one"
                     )));
                 }
                 if !p
@@ -981,7 +983,7 @@ fn lane_guard(tx: &Transaction, event: &mut Event, lane_id: i64) -> Checked<()> 
             // path sets this producer. Its move only, on harness reviews'
             // findings only (`apply` takes any payload).
             let reviewed = raised_by.as_deref() == Some("review");
-            let ruled = harness && reviewed && to == "fixed";
+            let ruled = harness && reviewed && matches!(to, "fixed" | "refuted");
             // The lane fixes a review finding or leaves it open: a dispute or
             // a deferral would take it out of the recheck and spend the
             // reviews unfixed.

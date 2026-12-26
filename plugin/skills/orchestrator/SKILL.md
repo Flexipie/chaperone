@@ -68,6 +68,9 @@ newest is last), `chaperone spec get --key <key>`, the issue, the code. `<why>` 
   "orchestrator, <date>"`, unless `spec get` shows it already. One to ask first: `chaperone decide
   question:<id> --why "<why it is theirs, and what you recommend>"` passes it on. Refused because the owner could
   not answer it there: do what the refusal says.
+  - May a risk stay unfixed (`question.verdict_no`): read the code it names. It may, and a revert undoes what it could do:
+    `chaperone finding waive <event> <key> --kind accepted --reason "<why>" --by orchestrator`, then answer. Refused as
+    `countersigned` or the owner's: pass it on with `decide question:<id>`. It may not: answer what fixes it, and grant a recheck (below).
 - **`ready:...`**: check that the done-when is met where a user or production would notice, and the
   open findings in the PR body.
   - All good and "yours to merge" (also "the owner approved it", at any risk): `chaperone merge --work <id>`, then `chaperone decide
