@@ -258,8 +258,9 @@ fn answer(
                  Branch {}, head {}, PR {}.\n\
                  Ready gates not passing yet: {}.\n\
                  Commands: `chaperone check run plan --work {work} --file <plan>`, \
-                 `chaperone check run smoke --work {work}`, `chaperone verify --work {work} \
-                 --hand-off` (it opens the PR and hands off ready). The owner merges.",
+                 `chaperone verify --work {work} --hand-off --smoke <script>` (it runs the smoke, opens \
+                 the PR and hands off ready; no `--smoke` where the base profile declares \
+                 `[smoke]`). The owner merges.",
                 item.status,
                 item.pipeline_id.as_deref().unwrap_or("none"),
                 item.branch.as_deref().unwrap_or("none"),
