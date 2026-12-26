@@ -5338,6 +5338,7 @@ esac"#
     );
     let herdr = format!(
         r#"[ "$2" = list ] && exec cat {at}/agents.json
+[ -e {at}/refuse ] && exit 1
 echo "$4" >> {at}/prompts"#
     );
     let systemctl = format!("cat {at}/timer");
@@ -5364,7 +5365,7 @@ echo "$4" >> {at}/prompts"#
     lane
 }
 
-const RUNS: &str = "COMPLETED";
+const RUNS: &str = "COMPLETED SUCCESS";
 
 impl Lane {
     fn agent(&self, status: &str) {
@@ -5400,7 +5401,8 @@ impl Lane {
         let mut pr = json!({"state": "OPEN", "mergeable": "MERGEABLE", "headRefOid": self.head(),
         "commits": {"nodes": [{"commit": {
             "checkSuites": {"nodes": [{"status": "QUEUED", "workflowRun": null},
-                {"status": suite, "workflowRun": {"databaseId": 1}}]},
+                {"status": suite.split(' ').next(), "conclusion": suite.split(' ').nth(1),
+                        "workflowRun": {"databaseId": 1}}]},
             "statusCheckRollup": {"contexts": {"totalCount": checks.len(), "nodes": checks}},
         }}]}});
         for (key, value) in change.as_object().unwrap() {
@@ -5581,6 +5583,8 @@ fn a_ci_not_known_to_be_green_is_waited_for() {
     assert_eq!(lane.queue_run(), "waits", "another head's checks");
     lane.github(green, "IN_PROGRESS", json!({}));
     assert_eq!(lane.queue_run(), "waits", "a job that is not listed yet");
+    lane.github(green, RUNS, json!({"mergeable": "UNKNOWN"}));
+    assert_eq!(lane.queue_run(), "waits", "it may conflict");
     std::fs::remove_file(lane.dir.path().join("bin/pr.json")).unwrap();
     assert_eq!(lane.queue_run(), "waits", "GitHub gave no answer");
     lane.github(&[], RUNS, json!({}));
@@ -5655,4 +5659,60 @@ fn a_hand_off_nothing_would_finish_is_refused() {
     );
     assert_eq!(lane.events("1"), events);
     assert!(!lane.dir.path().join("bin/gh.log").exists());
+}
+
+#[test]
+fn a_workflow_that_could_not_start_is_red_and_a_lost_prompt_is_sent_again() {
+    let lane = tail_lane();
+    lane.words();
+    lane.hands_off();
+    let green: &[(&str, &str)] = &[("bot", "SUCCESS")];
+    lane.github(green, "COMPLETED STARTUP_FAILURE", json!({}));
+    let refuse = lane.dir.path().join("bin/refuse");
+    std::fs::write(&refuse, "").unwrap();
+    assert_eq!(lane.queue_run(), "failed");
+    std::fs::remove_file(refuse).unwrap();
+    assert_eq!(lane.queue_run(), "woken");
+    assert_eq!(lane.queue_run(), "");
+    let told = lane.told();
+    assert_eq!(told.len(), 1, "{told:?}");
+    assert!(told[0].contains("ended as STARTUP_FAILURE"), "{told:?}");
+    assert_eq!(lane.events("kind = 'phase.entered'"), 0);
+}
+
+#[test]
+fn a_blocked_lane_is_refused_and_a_reopened_one_waits_again() {
+    let lane = tail_lane();
+    lane.words();
+    let update = |status: &str| {
+        let args = ["work", "update", "1", "--status", status, "--reason", "r"];
+        let conn = rusqlite::Connection::open(&lane.db).unwrap();
+        let sql = "SELECT updated_at FROM lanes";
+        let at: String = conn.query_row(sql, [], |r| r.get(0)).unwrap();
+        let at = ["--expected-updated-at", &at];
+        let (code, out) = lane.run("lane", &[&args[..], &at].concat());
+        assert_eq!(code, 0, "{out}");
+    };
+    update("active");
+    update("blocked");
+    let out = lane.hands_off();
+    assert!(
+        out["stopped"]["why"]
+            .as_str()
+            .unwrap()
+            .contains("the lane is blocked"),
+        "{out}"
+    );
+    assert!(!lane.dir.path().join("bin/gh.log").exists());
+    update("active");
+    lane.hands_off();
+    lane.github(&[("test", "SUCCESS")], RUNS, json!({}));
+    assert_eq!(lane.queue_run(), "handed off");
+    update("cancelled");
+    update("queued");
+    let wt = lane.wt.to_str().unwrap();
+    let claim = ["work", "claim", "1", "--worktree", wt, "--branch", "feat"];
+    assert_eq!(lane.run("lane", &claim).0, 0);
+    lane.words();
+    assert_eq!(lane.hands_off()["hand_off"]["did"], "waits for CI");
 }

@@ -1760,14 +1760,15 @@ the base branch, which `pr open` reads from the commits (#365). A gh failure is 
 runs on this machine (`timer check`). Once every step passed it removes the `--smoke` script if git does not track it (its text
 is in the claim's evidence), runs `pr open` (with `--title` and `--ci-fix`) and records on a `lane.updated` that the head waits
 for CI (`ci_wait`, events.md). `hand_off` is then `{did: "waits for CI", pr, created}`, or `{did: "nothing", why}` when the head already waits or was
-handed off ready. A refusal is in `stopped`, its `check` `words` (none are stored) or `pr open`.
+handed off ready. A refusal is in `stopped`, its `check` `words` (none are stored) or `pr open` (a `blocked` lane hands off `active` first).
 Each `queue run` looks once at each such lane, with one GitHub query per repo, and prints `ci`, `{work_id, pr, did, why}` each
 (or `{error}`), `did` being:
-- `handed off`: every check on that head passed and no workflow run is unfinished, or the PR has had no check for 10 minutes
+- `handed off`: every check and workflow run on that head passed and GitHub says it merges with the base, or the PR has had no check for 10 minutes
   (`next_action` then says so). It is `work handoff` as the lane's own session, through every gate, with the stored words.
-- `woken`: a check failed, the base conflicts, the PR was closed, the ready handoff was refused, or it is not done 60 minutes after
+- `woken`: a check or workflow run failed, the base conflicts, the PR was closed, the ready handoff was refused, or it is not done 60 minutes after
   the push. The wait's end is recorded, then the lane's agent is prompted once (`Chaperone (ci): ...`) with the reason and
-  the last lines of the failed job's log. While herdr lists no agent of its name, or one that shows a dialog, it `waits`.
+  the last lines of the failed job's log. While herdr lists no agent of its name, or one that shows a dialog, it `waits`; a prompt that fails
+  starts the wait again.
 - `ended`: the lane's branch has moved on. Any handoff, a release, a cancel, a merge or the prompt that the base moved
   (`Chaperone (update)`) ends the wait too.
 - `waits`: anything else, also when GitHub could not be read; `failed`: an error, tried again at the next run.

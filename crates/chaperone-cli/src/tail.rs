@@ -10,7 +10,7 @@ use chaperone_core::child;
 use chaperone_core::ledger::{Actor, Ledger, LedgerError, lock_lane};
 use chaperone_core::merge::{prompt_agent, short};
 use chaperone_core::pipeline::sha_prefix_eq;
-use chaperone_core::work::{CI_MINS, CiWait, HandoffInput, WorkItem};
+use chaperone_core::work::{CI_MINS, CiWait, HandoffInput, WorkItem, may_wait_for_ci};
 use serde_json::{Value, json};
 
 use crate::checks::{ask_words, harness_git, pr_open};
@@ -27,7 +27,7 @@ const LINE_CHARS: usize = 200;
 
 // GitHub lists a job with `needs` only once it can start; its workflow run is unfinished until then.
 const FIELDS: &str = "state mergeable headRefOid commits(last: 1) { nodes { commit {
-  checkSuites(first: 100) { nodes { status workflowRun { databaseId } } }
+  checkSuites(first: 100) { nodes { status conclusion workflowRun { databaseId } } }
   statusCheckRollup { contexts(first: 100) { totalCount nodes { __typename
     ... on CheckRun { name status conclusion databaseId } ... on StatusContext { context state } } } } } } }";
 
@@ -58,18 +58,26 @@ pub fn start(
         return Err(("pr open", why));
     }
     let same = |sha: &str| sha_prefix_eq(sha, head, 7..=40, false);
-    let already = || -> Result<Option<&str>, CliError> {
+    let fresh = || -> Result<_, CliError> {
         let item = ledger.work_get(work, &ledger.now()?)??;
-        if ledger.ci_wait(&item)?.is_some_and(|w| same(&w.head)) {
-            return Ok(Some("waiting for CI"));
-        }
+        let waits = ledger.ci_wait(&item)?.is_some_and(|w| same(&w.head));
         let last = ledger.work_handoffs(work)?.pop().map(|h| h.handoff);
-        let last = last.filter(HandoffInput::enters_ready);
+        let last = last.filter(|h| h.enters_ready() && item.status == "review");
         let ready = last.is_some_and(|h| h.commit.as_deref().is_some_and(same));
-        Ok(ready.then_some("handed off ready"))
+        Ok((item.status, waits, ready))
     };
-    if let Some(already) = already().map_err(failed)? {
-        return Ok(json!({"did": "nothing", "why": format!("{head} is already {already}")}));
+    let (status, waits, ready) = fresh().map_err(failed)?;
+    if !may_wait_for_ci(&status) {
+        let why = format!("the lane is {status}: hand off `active` first, then verify again");
+        return Err(("pr open", why));
+    }
+    if waits || ready {
+        let is = if waits {
+            "waiting for CI"
+        } else {
+            "handed off ready"
+        };
+        return Ok(json!({"did": "nothing", "why": format!("{head} is already {is}")}));
     }
     if let Some(script) = smoke {
         remove_untracked(item, script).map_err(failed)?;
@@ -210,14 +218,23 @@ fn judge(pr: &Value, wait: &CiWait) -> Ci {
         return Ci::Red(why, red["databaseId"].as_i64());
     }
     let suites = commit["checkSuites"]["nodes"].as_array();
-    let runs = |s: &&Value| s["workflowRun"].is_object() && s["status"] != "COMPLETED";
+    let runs = suites.into_iter().flatten();
+    let runs: Vec<_> = runs.filter(|s| s["workflowRun"].is_object()).collect();
+    // A run that could not start lists no check; one a newer push or event replaced is cancelled.
+    let failed = |s: &&&Value| check_state(s) == "fail" && s["conclusion"] != "CANCELLED";
+    if let Some(run) = runs.iter().find(failed) {
+        let how = run["conclusion"].as_str().unwrap_or("unknown");
+        return Ci::Red(format!("CI is red: a workflow run ended as {how}"), None);
+    }
     let pending = named("pending");
     if !pending.is_empty() {
         Ci::Waits(format!("{pending} not finished"))
-    } else if suites.is_none_or(|s| s.iter().any(|s| runs(&s))) {
+    } else if suites.is_none() || runs.iter().any(|s| check_state(s) == "pending") {
         Ci::Waits("a workflow run is not finished".into())
     } else if let Some(part) = part(checks) {
         Ci::Waits(format!("of its checks, {part}"))
+    } else if pr["mergeable"] != "MERGEABLE" {
+        Ci::Waits("GitHub has not said yet whether it merges with its base".into())
     } else if !nodes.is_empty() {
         Ci::Green("")
     } else if wait.mins < NO_CI_MINS {
@@ -258,7 +275,10 @@ fn wake(
         short(head)
     );
     let prompt = prompt.replace(char::is_control, " ");
-    prompt_agent(OsStr::new("herdr"), name, &prompt).map_err(CliError::Internal)?;
+    if let Err(e) = prompt_agent(OsStr::new("herdr"), name, &prompt) {
+        ledger.wait_for_ci(holder, item.id, Some(head), None)??;
+        return Err(CliError::Internal(e));
+    }
     Ok(("woken", why.into()))
 }
 

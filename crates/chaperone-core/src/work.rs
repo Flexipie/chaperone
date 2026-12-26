@@ -27,7 +27,8 @@ pub use self::merge_page::{
     deploy_order,
 };
 pub use self::step::{
-    CI_MINS, CiWait, Nudged, Progress, QUIET_KEY, QUIET_MINS, WAITS_FOR_CI, step_name, waits_for,
+    CI_MINS, CiWait, Nudged, Progress, QUIET_KEY, QUIET_MINS, WAITS_FOR_CI, may_wait_for_ci,
+    step_name, waits_for,
 };
 use crate::cursor::{self, Cursor, Page};
 use crate::engine;

@@ -153,12 +153,16 @@ pub(super) fn progress(
     })
 }
 
+pub fn may_wait_for_ci(status: &str) -> bool {
+    matches!(status, "claimed" | "active" | "review")
+}
+
 pub(super) fn ci_wait(
     conn: &Connection,
     w: &WorkItem,
     now: &str,
 ) -> Result<Option<CiWait>, LedgerError> {
-    if !matches!(w.status.as_str(), "claimed" | "active" | "review") {
+    if !may_wait_for_ci(&w.status) {
         return Ok(None);
     }
     let mut stmt = conn.prepare_cached(
