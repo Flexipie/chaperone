@@ -462,8 +462,8 @@ pub enum Cmd {
     /// and what the verdict says a user would meet goes to the owner.
     /// Prints each step and where and why it stopped. The plan is not a step
     ///
-    /// Where the base profile has `[ci] tests`, a commit that only merges the base, with no
-    /// conflict, runs no tests here: its ready handoff needs CI green, those jobs passed (#653)
+    /// With `[ci] tests` in the base profile, a clean merge of the base onto a commit whose tests
+    /// passed runs none here: its ready handoff waits on CI (#653)
     ///
     /// With CHAPERONE_CLAUDE_ACCOUNTS set (`name=path,name=path`), its Claude sessions, and those
     /// of `check run`, `explain` and `review pr`, run on the first account no lane is using, and
