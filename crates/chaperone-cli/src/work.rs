@@ -597,9 +597,7 @@ fn closed_lately(db: &Path, now: u64) -> BTreeMap<String, u64> {
     closed
 }
 
-/// `work sweep-merged`: each repo's PRs in one GraphQL query, to spare GitHub's points. A
-/// lane whose merge is recorded is not read again: its agent is told unless it
-/// was, and once it is gone or its lease ends the sweep hands the lane off done.
+/// Each repo's PRs in one GraphQL query, to spare GitHub's points.
 pub fn sweep_merged(
     ledger: &Ledger,
     db: &Path,
