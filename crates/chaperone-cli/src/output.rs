@@ -9,6 +9,7 @@ use std::os::unix::fs::OpenOptionsExt;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use chaperone_core::cursor::Page;
+use chaperone_core::github::is_limit;
 use chaperone_core::ledger::{Ledger, LedgerError, Refusal, SCHEMA_VERSION};
 use chaperone_core::queue::LaneCounts;
 use clap::error::{ContextKind, ContextValue, ErrorKind};
@@ -261,7 +262,7 @@ fn hint(fact_paths: &[String], work: Option<i64>) -> Option<String> {
 
 impl ErrorBody {
     pub fn from_cli(e: &CliError) -> ErrorBody {
-        match e {
+        let mut found = match e {
             CliError::Refused(r) => match r {
                 Refusal::InvalidInput(_) => body("invalid_input", r.to_string(), None),
                 Refusal::NotFound { entity, id } => body(
@@ -381,7 +382,9 @@ impl ErrorBody {
                 format!("{} findings, each with what is wrong", findings.len()),
                 Some(json!({ "findings": findings })),
             ),
-        }
+        };
+        found.retryable |= is_limit(&found.message);
+        found
     }
 }
 

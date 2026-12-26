@@ -24,6 +24,7 @@ use chaperone_core::child;
 use chaperone_core::comments::only_comments;
 use chaperone_core::extra::{self, Reviewer};
 use chaperone_core::git::{self, ChangedFile};
+use chaperone_core::github;
 use chaperone_core::ledger::{self, Actor, Evidence, Kept, Ledger, LedgerError, Refusal};
 use chaperone_core::merge;
 use chaperone_core::pipeline::{self, Check, Cli, Fact, Pipeline};
@@ -1573,7 +1574,7 @@ struct Run {
 }
 
 /// The name and commit of `branch` (the default branch when None) of `slug`
-/// on the forge. Three tries over about 10 s, then a refusal.
+/// on the forge. No retry at GitHub's limit, which would refuse it too.
 fn forge_tip(slug: &str, branch: Option<&str>) -> Result<(String, String), CliError> {
     let (owner, name) = slug.split_once('/').unwrap_or_default();
     let what = branch.map_or("defaultBranchRef".into(), |b| {
@@ -1589,7 +1590,7 @@ fn forge_tip(slug: &str, branch: Option<&str>) -> Result<(String, String), CliEr
     let ask = || child::cli("gh", OsStr::new("gh"), &args, RUN_TIMEOUT, "");
     let mut told = ask();
     for wait in [3, 6] {
-        if told.is_err() {
+        if told.as_ref().is_err_and(|e| !github::is_limit(e)) {
             std::thread::sleep(Duration::from_secs(wait));
             told = ask();
         }
