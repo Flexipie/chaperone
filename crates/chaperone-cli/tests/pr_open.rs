@@ -1073,6 +1073,55 @@ fn pr_open_lists_the_open_questions() {
     assert!(body.starts_with(listed), "{body}");
 }
 
+#[test]
+fn pr_open_shows_the_words_the_lane_stored() {
+    let lane = lane(&[], "");
+    let file = lane.dir.path().join("words.json");
+    let words = |who: &str, words: Value| {
+        std::fs::write(&file, words.to_string()).unwrap();
+        lane.run(who, &["work", "words", "1", file.to_str().unwrap()])
+    };
+    let said = |summary: &str| {
+        json!({"summary": summary, "brief": {"goal": "the goal", "merge_case": "small",
+            "decisions": ["chose a", "chose b"], "check_by_hand": ["the look"]}})
+    };
+    assert_eq!(words("lane", said("first")).0, 0);
+    let (code, out) = words("lane", said("second"));
+    let head = git(&lane.wt, &["rev-parse", "HEAD"], &[]);
+    assert_eq!((code, &out["commit"]), (0, &json!(head)), "{out}");
+    for (field, why) in [
+        ("goal", "goal is empty"),
+        ("merge_case", "merge_case is empty"),
+    ] {
+        let mut bad = said("third");
+        bad["brief"][field] = json!(" ");
+        let (code, err) = words("lane", bad);
+        assert_eq!((code, &err["code"]), (1, &json!("invalid_input")), "{err}");
+        assert!(err["message"].as_str().unwrap().contains(why), "{err}");
+    }
+    assert_eq!(words("other", said("third")).0, 4);
+
+    let open = ["pr", "open", "--work", "1"];
+    lane.run("lane", &open);
+    let body = lane.file("body.md");
+    let start = "the goal\n\nsecond\n\nDecisions:\n- chose a\n- chose b\n\n- Risk: ";
+    assert!(body.starts_with(start), "{body}");
+    assert!(body.contains("\nCheck by hand:\n- the look\n"), "{body}");
+
+    git(
+        &lane.wt,
+        &["commit", "-qam", "more"],
+        &[("lib.rs", b"a\nb\nc\n")],
+    );
+    assert_eq!(lane.run("lane", &open).0, 0);
+    let at = format!(
+        "- chose b\n\nThe lane wrote this at {}, before the head.\n\n",
+        &head[..7]
+    );
+    let body = lane.file("body.md");
+    assert!(body.contains(&at), "{body}");
+}
+
 /// On lean1 a plan finding left unanswered does not refuse `pr open`; the
 /// body lists it (#377).
 #[test]

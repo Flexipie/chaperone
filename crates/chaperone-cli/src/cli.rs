@@ -628,6 +628,7 @@ impl Cmd {
             Cmd::Work(WorkCmd::Release { .. }) => Some("work release"),
             Cmd::Work(WorkCmd::Cancel { .. }) => Some("work cancel"),
             Cmd::Work(WorkCmd::Handoff { .. }) => Some("work handoff"),
+            Cmd::Work(WorkCmd::Words { .. }) => Some("work words"),
             Cmd::Work(WorkCmd::Ready { .. }) => Some("work ready"),
             Cmd::Work(WorkCmd::Merged { .. }) => Some("work merged"),
             Cmd::Work(WorkCmd::SweepMerged { .. }) => Some("work sweep-merged"),
@@ -935,6 +936,18 @@ pub enum WorkCmd {
         /// Read the JSON from stdin (the default when no file is given)
         #[arg(long, conflicts_with = "file")]
         stdin: bool,
+        /// Run the real write and roll it back; meta.dry_run is true
+        #[arg(long)]
+        dry_run: bool,
+        #[command(flatten)]
+        actor: ActorArgs,
+    },
+    /// Store the lane's own summary and brief before `verify` (JSON, as a
+    /// ready handoff has them); the newest stand
+    Words {
+        id: i64,
+        /// Path to the JSON, or - for stdin; omit to read stdin
+        file: Option<PathBuf>,
         /// Run the real write and roll it back; meta.dry_run is true
         #[arg(long)]
         dry_run: bool,
@@ -1590,8 +1603,9 @@ pub enum QueueCmd {
         /// A name to group items by, one line
         #[arg(long)]
         label: Option<String>,
-        /// Wait until this key's work item is merged or done (repeat the flag
-        /// for more)
+        /// Wait until this key's work item is merged or done, or, for a GitHub key
+        /// with no lane anywhere, until GitHub calls it completed or merged (repeat
+        /// the flag for more)
         #[arg(long, value_name = "KEY")]
         after: Vec<String>,
         /// The issue's title, for a tracker key this machine's daisy app cannot read
@@ -1726,9 +1740,13 @@ pub enum QueueCmd {
         #[command(flatten)]
         actor: ActorArgs,
     },
-    /// Take an item out of the queue
+    /// Take an item out of the queue, or with --after only a wait of it
     Remove {
         key: String,
+        /// Drop only the wait for this key (repeat the flag for more): the item
+        /// keeps its place and its plan
+        #[arg(long, value_name = "KEY")]
+        after: Vec<String>,
         /// Run the real write and roll it back; meta.dry_run is true
         #[arg(long)]
         dry_run: bool,
