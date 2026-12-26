@@ -1,5 +1,5 @@
-//! The base branch's profile, read from git: what `check run tests` and
-//! `smoke`, `pr open` and the diff check keep to. Never the worktree's copy.
+//! The base branch's profile, read from git, never the worktree's copy: a PR
+//! cannot change the rules that check it.
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -11,32 +11,24 @@ use chaperone_core::risk::Tier;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 
-/// The repo's own profile: TOML, read from its base branch's remote ref and
-/// never from the worktree, so an edit in a lane's change is not used. The
-/// ref lives in the lane's clone, so this is a speed bump, not a guarantee.
+/// The ref lives in the lane's clone, so this is a speed bump, not a guarantee.
 pub const REPO_PROFILE: &str = ".chaperone/profile.toml";
-/// A profile past this is refused, not cut.
 const PROFILE_BYTES: usize = 1024 * 1024;
-/// The repo's notes to its reviewers, Markdown, read from the base branch
-/// as the profile is.
 pub const REVIEW_NOTES: &str = "REVIEW.md";
 /// Notes past this are refused, not cut: every lens's prompt carries them.
 const NOTES_BYTES: usize = 16 * 1024;
 
-/// Why a profile read gave no answer: the caller's input (the CLI's
-/// `invalid_input`), or this side's failure (`internal`).
+/// Invalid maps to the CLI's `invalid_input`; Internal maps to `internal`.
 #[derive(Debug)]
 pub enum Error {
     Invalid(String),
     Internal(String),
 }
 
-/// The profile's `[tests]` or `[smoke]`: what `chaperone check run tests`
-/// or `smoke` runs.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Tests {
-    /// Run in order, each an argv: no shell reads it.
+    /// Each argv runs with no shell reading it.
     pub commands: Vec<Vec<String>>,
     /// `[tests]` only: one argv run in place of `commands`, given the merge base, the head and
     /// a file of the changed paths as `CHAPERONE_BASE`, `CHAPERONE_HEAD` and `CHAPERONE_CHANGED`.
@@ -45,26 +37,21 @@ pub struct Tests {
     /// own build directory outside the checkout.
     /// Never shared: another lane's build would replace the binaries its tests run (#157).
     pub target_dir: Option<String>,
-    /// For the checkout and every command together, 1 to 86400 (default
-    /// 1800).
+    /// For the checkout and every command together (default 1800).
     pub timeout_secs: Option<u64>,
 }
 
-/// `[rerun]`, a table of its own as `[size]` is: how the failed tests of one
-/// `[tests]` command run once more by themselves.
+/// Its own table, so a binary that predates it still loads the profile.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Rerun {
-    /// Starts with the argv of the command it reruns; each failed test's
-    /// name is added as an argument of its own. That command must run every test
-    /// whatever fails (`--no-fail-fast`): only the tests it named run again (#651).
+    /// Each failed test's name is added as an argument of its own. The command it reruns must run
+    /// every test whatever fails (`--no-fail-fast`): only the tests it named run again (#651).
     pub command: Vec<String>,
-    /// How a failed test's line reads: `*` is any text, `{name}` the name.
     pub failed: String,
 }
 
 impl Rerun {
-    /// Each `*` takes as little as it can.
     pub fn name<'a>(&self, line: &'a str) -> Option<&'a str> {
         let (before, after) = self.failed.split_once("{name}")?;
         let mut parts = before.split('*');
@@ -80,8 +67,6 @@ impl Rerun {
     }
 }
 
-/// The `[tests]` or `[smoke]` of a base branch's profile, the sha256 of the profile's
-/// text, and the base and the commit it was read at.
 #[derive(Debug)]
 pub struct BaseTests {
     pub tests: Tests,
@@ -91,11 +76,8 @@ pub struct BaseTests {
     pub commit: String,
 }
 
-/// The `[<table>]` (`tests` or `smoke`) of the base branch's
-/// [`REPO_PROFILE`] for the repo `dir` is in, never the worktree's copy.
-/// No profile, no such table, no command, a timeout out of range or a
-/// `target_dir` that is no plain variable name (or is `PATH` or `HOME`)
-/// refuses, so "not run" never reads as a pass.
+/// Never the worktree's copy; refuses on any missing or bad part, so 'not run'
+/// never reads as a pass.
 pub fn commands_in(
     bin: &Path,
     dir: &Path,
@@ -176,10 +158,8 @@ pub fn profile_text(bin: &Path, dir: &Path, deadline: Instant) -> Result<Option<
     Ok(base_profile(bin, dir, deadline)?.map(|found| found.text))
 }
 
-/// Whether the base branch's [`REPO_PROFILE`] for the repo `dir` is in has
-/// a `[<table>]`, whatever it holds: a declared table that does not load
-/// still counts, so a check that needs its result fails closed. No profile
-/// declares none.
+/// A table that will not load still counts, so a check that needs it fails
+/// closed.
 pub fn declares(bin: &Path, dir: &Path, table: &str, deadline: Instant) -> Result<bool, Error> {
     let Some(found) = base_profile(bin, dir, deadline)? else {
         return Ok(false);
@@ -194,7 +174,6 @@ pub fn declares(bin: &Path, dir: &Path, table: &str, deadline: Instant) -> Resul
     }
 }
 
-/// `[lanes] cleanup` of the base branch's [`REPO_PROFILE`], true when unset.
 pub fn cleans_up(bin: &Path, dir: &Path, deadline: Instant) -> Result<bool, Error> {
     let Some(found) = base_profile(bin, dir, deadline)? else {
         return Ok(true);
@@ -208,7 +187,6 @@ pub fn cleans_up(bin: &Path, dir: &Path, deadline: Instant) -> Result<bool, Erro
     }
 }
 
-/// What a lane's Claude session keeps of the user's own set-up.
 #[derive(Debug, Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct ClaudeTools {
@@ -241,17 +219,11 @@ pub fn claude_tools(bin: &Path, dir: &Path, deadline: Instant) -> Result<ClaudeT
     Ok(tools.transpose().map_err(bad)?.unwrap_or_default())
 }
 
-/// The `[pr]` rules of a base branch's profile that `chaperone pr open`
-/// keeps to. Its other keys (`flow`, `create`, `address`, `merge`,
-/// `stack`) are accepted and not read.
 #[derive(Debug, Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct PrRules {
-    /// The title template: `{type}` one of `types`, `{key}` the lane's
-    /// tracker key, `{text}` the lane's words, the rest literal.
     pub title: Option<String>,
     pub types: Vec<String>,
-    /// The body's first lines, `{key}` filled.
     pub head: Vec<String>,
     /// Set when the PR is first recorded.
     pub assignee: Option<String>,
@@ -260,9 +232,6 @@ pub struct PrRules {
 }
 
 impl PrRules {
-    /// Whether `title` fills the template with `key`, one of `types` and a
-    /// `{text}` that is not empty and has no space at either end. With no
-    /// template, any title fits.
     pub fn fits(&self, title: &str, key: &str) -> bool {
         let Some(template) = &self.title else {
             return true;
@@ -283,8 +252,6 @@ impl PrRules {
         })
     }
 
-    /// The `head` lines with `{key}` filled, then a blank line; empty when
-    /// there are none.
     pub fn head(&self, key: &str) -> String {
         let head: String = self
             .head
@@ -295,11 +262,7 @@ impl PrRules {
     }
 }
 
-/// The [`PrRules`] of the base branch's [`REPO_PROFILE`] for the repo `dir`
-/// is in, never the worktree's copy; none when there is no profile or no
-/// `[pr]`. A profile that is not TOML, a `[pr]` that does not load, or a
-/// `title` without exactly one `{text}`, with a second `{type}` or `{key}`,
-/// another brace, or `{type}` and no `types` refuses.
+/// Never the worktree's copy, so a PR cannot change its own rules.
 pub fn pr_rules(bin: &Path, dir: &Path, deadline: Instant) -> Result<PrRules, Error> {
     let Some(found) = base_profile(bin, dir, deadline)? else {
         return Ok(PrRules::default());
@@ -338,13 +301,8 @@ struct Cases {
     catalogue: Vec<String>,
 }
 
-/// The `[cases] catalogue` of the base branch's [`REPO_PROFILE`] for the
-/// repo `dir` is in, never the worktree's copy; with no profile or no
-/// `[cases]` there, that of `user`, the owner's own file as its path and
-/// text; empty when neither has one. A profile that is not TOML or a
-/// `[cases]` that does not load refuses, in `user` also when the repo's is
-/// the one used. Only `check run plan` reads it, so a bad one refuses
-/// nothing else.
+/// Never the worktree's copy. Only `check run plan` reads it, so a bad one
+/// refuses nothing else.
 pub fn case_catalogue(
     bin: &Path,
     dir: &Path,
@@ -358,7 +316,6 @@ pub fn case_catalogue(
     Ok(repo.or(user).map_or_else(Vec::new, |c| c.catalogue))
 }
 
-/// The `[cases]` of the profile `text` read at `at`; none when it has none.
 fn cases_in(at: &str, text: &str) -> Result<Option<Cases>, Error> {
     let bad = |table: &str, e: toml::de::Error| {
         Error::Invalid(format!("profile {at}: {table}{}", e.message()))
@@ -376,32 +333,30 @@ struct Diff {
     not_code: Vec<String>,
 }
 
-/// `[size]`, its own table so a binary that predates it still loads the
-/// profile: the globs of test files, whose lines the size cap leaves out.
+/// Its own table so a binary that predates it still loads the profile.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Size {
     tests: Vec<String>,
 }
 
-/// `[assets]`, a table of its own as `[size]` is: the globs of asset files,
-/// those with no line counts that a size gate does not refuse.
+/// Files the size gate lets through without line counts; its own table, as
+/// `[size]` is.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Assets {
     globs: Vec<String>,
 }
 
-/// `[test_changes]`, a table of its own as `[size]` is: the globs of
-/// snapshot files, beside the harness's own defaults.
+/// Snapshot globs, beside the harness's defaults; its own table for an older
+/// binary.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct TestChanges {
     snapshots: Vec<String>,
 }
 
-/// `[risk]`, a table of its own as `[size]` is: the globs of low and high
-/// risk files, and the highest tier an orchestrator acts on.
+/// Low and high risk file globs; its own table, as `[size]` is.
 #[derive(Debug, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct RiskRules {
@@ -450,23 +405,17 @@ pub struct Deploy {
     pub order: String,
 }
 
-/// The `[diff] code` globs of a base branch's profile (a file matching one
-/// is code even under docs or in Markdown) and its companion rules, with
-/// the profile's hash, base and commit as [`BaseTests`] has them.
+/// A file matching a `code` glob is code even under docs or in Markdown.
 #[derive(Debug)]
 pub struct BaseCode {
     pub code: Vec<String>,
-    /// `[diff] not_code`: files that are not code unless `code` names them.
+    /// Not code, unless a `code` glob names it.
     pub not_code: Vec<String>,
-    /// `[size] tests`: code files counted as test lines.
     pub tests: Vec<String>,
-    /// `[assets] globs`: binary files the size gate lets through.
     pub assets: Vec<String>,
-    /// `[test_changes] snapshots`: files whose change is a test change.
     pub snapshots: Vec<String>,
     pub risk: RiskRules,
     pub companions: Vec<Companion>,
-    /// `[[review.required]]`: the lenses a review of the files they name needs.
     pub required: Vec<Required>,
     pub deploy: Vec<Deploy>,
     /// `[review] test_bar`: the tests a change must bring, in the owner's
@@ -480,7 +429,6 @@ pub struct BaseCode {
     pub commit: String,
 }
 
-/// No `[diff]` names no globs.
 pub fn code_globs(bin: &Path, dir: &Path, deadline: Instant) -> Result<Option<BaseCode>, Error> {
     let Some(found) = base_profile(bin, dir, deadline)? else {
         return Ok(None);
@@ -597,8 +545,6 @@ pub fn code_globs(bin: &Path, dir: &Path, deadline: Instant) -> Result<Option<Ba
     }))
 }
 
-/// A profile as a base branch holds it: the base, the commit it pointed
-/// at and the text.
 struct BaseProfile {
     base: &'static str,
     commit: String,
@@ -611,9 +557,6 @@ impl BaseProfile {
     }
 }
 
-/// A base branch's [`REVIEW_NOTES`]: the whole file, and from its optional
-/// TOML front matter between `+++` lines the globs of the files a review
-/// does not read and the nits it keeps.
 #[derive(Debug)]
 pub struct ReviewNotes {
     pub text: String,
@@ -629,9 +572,7 @@ struct Front {
     max_nits: Option<usize>,
 }
 
-/// The [`ReviewNotes`] of the base branch for the repo `dir` is in; None
-/// when it has none. A link or no file, past [`NOTES_BYTES`], or front
-/// matter that is not closed or does not load refuses by name.
+/// Refuses by name, so a bad REVIEW.md never reads as none.
 pub fn review_notes(
     bin: &Path,
     dir: &Path,
@@ -661,11 +602,8 @@ pub fn review_notes(
     }))
 }
 
-/// [`REPO_PROFILE`] at the commit the first of [`BASES`] this clone has
-/// points at, or the commit [`chaperone_core::git::pin`] gave it; None
-/// when there is no base or it has no such file. The bases are read as remote refs by their full names, so a local branch
-/// called `origin/main` is not one, and what the worktree or the index
-/// holds at the path changes nothing.
+/// Remote refs by full name, so a local branch called origin/main is not one;
+/// the worktree and index change nothing.
 fn base_profile(bin: &Path, dir: &Path, deadline: Instant) -> Result<Option<BaseProfile>, Error> {
     base_file(bin, dir, deadline, REPO_PROFILE, PROFILE_BYTES)
 }
@@ -675,7 +613,6 @@ thread_local! {
     static READ: RefCell<HashMap<(String, String), String>> = RefCell::default();
 }
 
-/// `path` as [`base_profile`] reads the profile, refused past `limit` bytes.
 fn base_file(
     bin: &Path,
     dir: &Path,
@@ -731,7 +668,6 @@ mod tests {
 
     const PROFILE: &str = "[tests]\ncommands = [[\"command\"]]\n";
 
-    /// The lines nextest, vitest, pytest and cargo print for a failed test.
     #[test]
     fn a_failed_line_gives_its_name() {
         let nextest = "* [*] (*) * {name}";
@@ -773,9 +709,6 @@ mod tests {
         }
     }
 
-    /// The repo's profile is its base branch's: an edit in the worktree or
-    /// a later commit does not change it, and a broken one or a link
-    /// refuses by name.
     #[test]
     fn profile_comes_from_the_base_branch() {
         let dir = tempfile::tempdir().unwrap();
@@ -804,8 +737,6 @@ mod tests {
         run(&["init", "-q"]);
         run(&["commit", "-q", "--allow-empty", "-m", "one"]);
         run(&["update-ref", "refs/remotes/origin/main", "HEAD"]);
-        // The lane adds a profile, and a local branch takes the base's
-        // name: the base has none.
         commit(PROFILE);
         run(&["branch", "origin/main"]);
         let Err(Error::Invalid(why)) = rules() else {
@@ -814,7 +745,6 @@ mod tests {
         assert!(why.starts_with("no .chaperone/profile.toml"), "{why}");
 
         run(&["update-ref", "refs/remotes/origin/main", "HEAD"]);
-        // The lane rewrites its rules, committed and not: the base's hold.
         commit(&PROFILE.replace("command", "weakened"));
         std::fs::write(wt.join(REPO_PROFILE), "not toml").unwrap();
         assert_eq!(kinds(rules().unwrap()), ["command"]);
@@ -868,8 +798,6 @@ mod tests {
             "profile origin/main:.chaperone/profile.toml: not a file"
         );
     }
-    /// REVIEW.md is read from the base branch; front matter that does not
-    /// load refuses by name.
     #[test]
     fn review_notes_come_from_the_base_and_refuse_by_name() {
         let dir = tempfile::tempdir().unwrap();

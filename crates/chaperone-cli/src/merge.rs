@@ -9,14 +9,15 @@ use chaperone_core::ledger::{self, Actor, Ledger, Refusal};
 use chaperone_core::merge::{self, Done};
 use chaperone_core::risk::{Risk, Tier, orchestrates};
 use chaperone_core::work::{DEPLOY, Mark, OVERLAP, deploy_order};
-use chaperone_graph::{RiskRules, glob};
 use serde_json::{Value, json};
 
 use crate::checks::{lane_pipeline, refuse, run_diff};
 use crate::cli::ActorArgs;
+use crate::entry::glob;
 use crate::output::{CliError, Outcome};
 use crate::said;
 use crate::work::one;
+use crate::worktree::RiskRules;
 
 /// Whatever the base profile's `[risk]` says.
 const ALWAYS_HIGH: [&str; 2] = [".github/workflows/**", ".chaperone/**"];
@@ -29,6 +30,11 @@ pub const LOCAL: &str = "CHAPERONE_LOCAL";
 
 /// Where the owner typed the answer a machine is told over ssh (#632).
 pub const FROM: &str = "CHAPERONE_FROM";
+
+/// [`said::hint`] puts the command before it.
+pub const NAMELESS: &str = "came over ssh with no name and no terminal, so chaperone cannot tell \
+    whose it is: an agent sets DAISY_AGENT and DAISY_SESSION; the owner types it in a terminal \
+    (`ssh -t`)";
 
 fn in_session(marker: &str) -> bool {
     std::env::var_os(marker).is_some()
@@ -79,18 +85,20 @@ impl ActorArgs {
     /// A spawned session that lost its names is refused, never the owner. One that also unset the
     /// markers is not stopped (#544).
     pub fn or_owner(&self) -> Result<Actor, Refusal> {
-        let spawned = in_agent_session();
-        let actor = match self.resolve() {
-            Actor {
-                agent: None,
-                session: None,
-            } if !spawned => Actor {
-                agent: Some("owner".into()),
-                session: Some("cli".into()),
-            },
-            actor => actor,
-        };
-        actor.check().map(|()| actor)
+        let actor = self.resolve();
+        if actor != Actor::default() || in_agent_session() {
+            return actor.check().map(|()| actor);
+        }
+        // An agent's `ssh <host> chaperone merge` would count as the owner's. A pipe in the owner's
+        // own ssh terminal is refused too; a forced one (`ssh -tt`) passes (#682, #691).
+        let over_ssh = std::env::var_os("SSH_CONNECTION").is_some() && !from_another();
+        if over_ssh && said::owner().is_none() && !std::io::stdin().is_terminal() {
+            return Err(Refusal::InvalidInput(NAMELESS.into()));
+        }
+        Ok(Actor {
+            agent: Some("owner".into()),
+            session: Some("cli".into()),
+        })
     }
 
     /// In a session chaperone started, its marker decides, whatever the flags say.

@@ -14,7 +14,6 @@ use chaperone_core::pipeline::{self, Pipeline};
 use chaperone_core::review::{self, Facts, Lens};
 use chaperone_core::runner::Agent;
 use chaperone_core::usage::{SPLIT, split};
-use chaperone_graph::{code_globs, review_notes};
 use serde::{Deserialize, Deserializer};
 use serde_json::{Map, Value, json};
 
@@ -22,6 +21,7 @@ use crate::checks::{
     CHECKOUT_TIMEOUT, Checkout, claude, commit_files, diff, extra_lenses, refuse, skipped,
 };
 use crate::output::{CliError, Outcome};
+use crate::worktree::{code_globs, review_notes};
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]

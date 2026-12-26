@@ -1,7 +1,7 @@
 # CLI contract
 
-What a caller of the `chaperone` binary relies on and `chaperone <command> --help` does not say in one place. It has no
-prose per command: what a command does and refuses is in its `--help`, and why is a comment beside the code. The size
+What a caller of the `chaperone` binary relies on and its `--help` does not say in one place. It has no
+prose per command: what a command does and refuses is there, and why is a comment beside the code. The size
 is capped by a test (#633). The events each command writes are in [events.md](events.md).
 
 Flags follow the binary's `0.y.z` and payloads the contract number, 0 for now ([CONTRIBUTING.md](../CONTRIBUTING.md)
@@ -18,7 +18,7 @@ Flags follow the binary's `0.y.z` and payloads the contract number, 0 for now ([
 | `--session`, `DAISY_SESSION` | `[A-Za-z0-9._:-]{1,120}`. Required by every write. |
 | `CHAPERONE_WORK`, `CHAPERONE_ORCHESTRATOR` | Set in a lane's and an orchestrator's session, which are never the owner by default (Who may run what, below). |
 | `CHAPERONE_LOCAL=1` | Reads no other machine. Set for the chaperone that is run over ssh. |
-| `SSH_CONNECTION` | With it set, `answer` with no name and no terminal is refused: `ssh <host> chaperone answer` is not the owner (#682). |
+| `SSH_CONNECTION` | With it set, a command that acts as the owner by default is refused with no name and no terminal (Who may run what, below). |
 | `DAISY_CLI_READONLY=1` | Refuses every command that is not a read, `--dry-run` included (`read_only`). |
 | `--dry-run` | Validates and prints what would be written. Writes nothing. |
 
@@ -66,7 +66,7 @@ Flags follow the binary's `0.y.z` and payloads the contract number, 0 for now ([
 | `read_only` | 1 | `command`, `mutability` | |
 | `gate_denied` | 1 | `transition`, `gate`, `fact_paths`, `hint` | One `gate.denied` was appended. The failing gate id is also on stderr's message. `hint` (#294) names the command that passes the gate, fixed text chosen by the facts the gate read; the message ends with it. Null when no command does (an unstamped lane). |
 | `pipeline_unknown` | 1 | `pipeline_id`, `pipeline_hash` | Claim or transition on a pipeline id this binary has no document for. Writes nothing. |
-| `drift` | 1 | `findings` | `doctor` only: each finding as `{file, line, kind, message}`. Without `--skills` `line` is null, and `file` too for a login. |
+| `drift` | 1 | `findings` | `doctor` only: each finding as `{file, line, kind, message}`. `line` is null, and `file` too for a login. |
 
 ## Lists
 
@@ -140,7 +140,7 @@ keys); without it this machine is `local`. A remote's rows are its last reading,
 | `pipeline current` | | read, no ledger |
 | `pipeline limits` | `[--work <id>]` | read (the ledger only with `--work`) |
 | `pipeline history` | `[--dotfiles <dir>] [--repo <owner/repo>] [--scan-reverts]` | read (a write with `--scan-reverts`) |
-| `doctor` | `[--skills <dir\|file>... [--repo <dir>]]` | read; with `--skills` no ledger |
+| `doctor` | | read |
 | `spec create` | `--parent <key> --file <path\|-> [--title]` | write |
 | `spec get` | `[<spec>] [--key <slice key>] [--version <n>]` | read |
 | `spec list` | | read |
@@ -205,7 +205,9 @@ This guards honest agents: names and sessions are read as declared, and a proces
 
 - **The owner by default.** With no agent and no session given, `answer`, `overrule`, `merge`, `orchestrate`, `draft --start`,
   `work merged`, `work go-on` and the `queue` writes but `queue run` act as `owner`, session `cli`. With only one of the
-  two, or with `CHAPERONE_WORK` or `CHAPERONE_ORCHESTRATOR` set, they are refused.
+  two, or with `CHAPERONE_WORK` or `CHAPERONE_ORCHESTRATOR` set, they are refused. So are they over ssh (`SSH_CONNECTION`)
+  with no terminal on their input, as `invalid_input` before anything is written or sent (#682, #691), unless `--said` or
+  `--asked` found the owner's words or another machine's chaperone makes the call (`CHAPERONE_LOCAL`).
 - **The owner's yes.** The commands with `--said` in the table are the owner's, whole or in part. An agent runs one on their
   yes: `--said` with their words as typed in its chat ([ADR 0577](decisions/0577-the-owners-yes-in-chat.md)), or `--asked`
   with the question that had the command. It then runs as `owner`, with every gate as it is. For another machine only

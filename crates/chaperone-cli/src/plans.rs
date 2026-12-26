@@ -10,12 +10,12 @@ use chaperone_core::room::{self, Full, LANE_LEFT, Login};
 use chaperone_core::runner::Agent;
 use chaperone_core::usage::PlanTokens;
 use chaperone_core::work::repo_slug_ok;
-use chaperone_graph::ClaudeTools;
 use rusqlite::Connection;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::output::{CliError, Outcome};
+use crate::worktree::ClaudeTools;
 
 const TOOL_TIMEOUT: Duration = Duration::from_secs(30);
 /// Another machine's `plans` waits [`TOOL_TIMEOUT`] for its own tools.

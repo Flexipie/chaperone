@@ -172,6 +172,11 @@ impl Ledger {
         Ok(out)
     }
 
+    /// Returns the first answer, also after its lane has read it.
+    pub fn stored_answer(&self, id: i64) -> Result<Option<String>, LedgerError> {
+        Ok(first_answer(self.conn(), id)?.map(|(first, _)| first))
+    }
+
     pub fn asked_by(&self, who: &Actor) -> Result<Vec<Question>, LedgerError> {
         let mut asked = self.questions(Some((0, who)))?;
         asked.retain(|q| q.asker == *who);

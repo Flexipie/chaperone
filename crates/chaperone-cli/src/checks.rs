@@ -40,10 +40,6 @@ use chaperone_core::tidy;
 use chaperone_core::usage::Roots;
 use chaperone_core::verdict;
 use chaperone_core::work::{UpdateInput, WorkItem, is_terminal};
-use chaperone_graph::{
-    Companion, Required, Rerun, ReviewNotes, case_catalogue, code_globs, commands_in, declares,
-    glob, pr_rules, review_notes,
-};
 use clap::ValueEnum;
 use serde_json::{Map, Value, json};
 
@@ -51,12 +47,17 @@ use crate::cli::{
     AttentionCmd, CheckCmd, EscapeCmd, FindingCmd, LabelArgs, OverturnKind, ReviewsCmd, RunKind,
     UsageCmd, WaiveKind,
 };
+use crate::entry::glob;
 use crate::merge::risk;
 use crate::output::{CliError, ErrorBody, Meta, Outcome};
 use crate::plans::claude_left;
 use crate::said;
 use crate::slot;
 use crate::work::{items, observed_head, one};
+use crate::worktree::{
+    Companion, Required, Rerun, ReviewNotes, case_catalogue, code_globs, commands_in, declares,
+    pr_rules, review_notes,
+};
 
 /// Where spawn and the skills call daisy (R15); `CHAPERONE_DAISY_CLI`
 /// overrides it.
@@ -1068,7 +1069,7 @@ pub(crate) fn request_reviewers(wt: &Path, pr: &str) -> Result<Vec<String>, Stri
     let rules = pr_rules(Path::new("git"), wt, Instant::now() + RUN_TIMEOUT);
     let mut reviewers = match rules {
         Ok(rules) => rules.reviewers,
-        Err(chaperone_graph::Error::Invalid(e) | chaperone_graph::Error::Internal(e)) => {
+        Err(crate::worktree::Error::Invalid(e) | crate::worktree::Error::Internal(e)) => {
             return Err(e);
         }
     };
@@ -1599,7 +1600,7 @@ pub(crate) fn run_diff(
     // The profile says what code is, so a changed one measures again; so
     // does a record from before one of these measures, and one of a stack's
     // layer before its PR was based on the layer below.
-    let measure = |f: &chaperone_graph::BaseCode| format!("{}+added+tc1+risk1+req1+dep1", f.hash);
+    let measure = |f: &crate::worktree::BaseCode| format!("{}+added+tc1+risk1+req1+dep1", f.hash);
     let mut profile = found
         .as_ref()
         .map_or_else(|| "added+tc1+risk1+req1+dep1".into(), measure);

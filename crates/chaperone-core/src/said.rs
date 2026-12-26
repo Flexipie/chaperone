@@ -6,7 +6,7 @@ use serde_json::json;
 
 use crate::ledger::{EventKind, Ledger, LedgerError, Mutation};
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
 pub struct Said {
     pub words: String,
     pub act: String,
