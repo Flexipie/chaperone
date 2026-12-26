@@ -98,7 +98,7 @@ No lane starts on the item until you release it. The ledger has what an earlier 
    exists (`file:line`), the approach, the files, the risks, the size in added code lines, and what the issue leaves open.
    Read no code yourself.
 2. Write the plan to a file in your scratch directory and store it: `chaperone spec create --parent <key> --file <file>`. When `spec get
-   --key` has a section for the key already, change only that section: `chaperone spec update <spec> --file <file> --reason "<why>"
+   --key` has a section for the key already (`found` true), change only that section: `chaperone spec update <spec> --file <file> --reason "<why>"
    --expected-version <n>`.
 
    ```

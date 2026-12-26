@@ -164,6 +164,47 @@ fn a_failing_command_frees_its_slot() {
     assert!(out.status.success(), "{out:?}");
 }
 
+/// A program only in `~/.cargo/bin` runs, from a shell in the slot too; the
+/// PATH's own goes first; one that is nowhere is refused without a wait.
+#[test]
+fn a_program_is_found_in_the_cargo_folder() {
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    std::fs::write(d.join("limit"), "1").unwrap();
+    let program = |folder: &str, name: &str| {
+        let folder = d.join(folder);
+        std::fs::create_dir_all(&folder).unwrap();
+        let file = folder.join(name);
+        std::fs::write(&file, format!("#!/bin/sh\necho {name} of $0\n")).unwrap();
+        let mode = std::os::unix::fs::PermissionsExt::from_mode(0o755);
+        std::fs::set_permissions(&file, mode).unwrap();
+        file.display().to_string()
+    };
+    let only = program(".cargo/bin", "only-cargo-has");
+    program(".cargo/bin", "both-have");
+    let first = program("bin", "both-have");
+    let run_in = |command: &[&str]| {
+        let path = format!("{}:/usr/bin:/bin", d.join("bin").display());
+        let mut cmd = chaperone(d, &[&["slot", "run", "--"], command].concat());
+        cmd.env("HOME", d).env("PATH", path).output().unwrap()
+    };
+    let says = |command: &[&str]| String::from_utf8(run_in(command).stdout).unwrap();
+    let found = format!("only-cargo-has of {only}\n");
+    assert_eq!(says(&["only-cargo-has"]), found);
+    assert_eq!(says(&["sh", "-c", "only-cargo-has"]), found);
+    assert_eq!(says(&["both-have"]), format!("both-have of {first}\n"));
+
+    let mut holder = run(d, "until [ -e go ]; do sleep 0.05; done");
+    until(d, |held, _| held.len() == 1);
+    let out = run_in(&["nowhere"]);
+    std::fs::write(d.join("go"), "").unwrap();
+    assert!(holder.wait().unwrap().success());
+    let err: Value = serde_json::from_slice(&out.stderr).expect("no line of a wait before it");
+    assert_eq!(err["error"]["code"], "invalid_input");
+    let message = err["error"]["message"].as_str().unwrap();
+    assert!(message.contains("~/.cargo/bin; install it"), "{message}");
+}
+
 /// A holder and a waiter killed with SIGKILL leave no trace: the next run
 /// starts at once.
 #[test]

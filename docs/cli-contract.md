@@ -126,7 +126,7 @@ Daisy's ten codes, plus two from the engine and `doctor`'s `drift`.
 | `busy` | 1 | | `retryable: true`. `SQLITE_BUSY` after the 5 s busy timeout. |
 | `conflict` | 4 | `entity` (or `by`, `until` for a held lease) | Pass `--takeover` for a lease. |
 | `schema_mismatch` | 3 | `found`, `supported`, `hint` | Newer file: refused, upgrade the binary. Older or missing file: `hint` says run `chaperone migrate`. Foreign file (wrong `application_id`): refused. |
-| `usage` | 2 | `kind`, `help` | |
+| `usage` | 2 | `kind`, `help` | The message names the nearest valid flag or subcommand, else lists those there are (#617). |
 | `db` | 1 | | |
 | `internal` | 1 | | |
 | `runtime_unavailable` | 5 | `job_id`, `poll`, or `machine`, or `repo`, `text` | `retryable: true`. |
@@ -228,7 +228,7 @@ so a relative one is refused (`invalid_input`, nothing written).
 
 ## Commands in M1
 
-Every write except `migrate`, `hook` and `draft` also takes `--agent` and `--session` (`queue add` takes `--actor-agent` for the first: its `--agent` is the lane's; `approve` takes neither), and every write but `migrate`, `hook`, `draft`, `approve`, `check record`, `check run`, `check waive`, `check overturn`, `verify`, `pr open`, `merge`, `reviews record`, `usage report`, `usage record`, `work merged`, `work sweep-merged`, `work rate`, `escape record`, `stats --scan-reverts`, `pipeline history --scan-reverts`, `queue run`, `orchestrate`, `decide`, `summarize`, `explain` and `attention record` takes `--dry-run`. `[x]` is optional.
+Every write except `migrate`, `hook` and `draft` also takes `--agent` and `--session` (`--actor-agent` is the first by another name; `queue add` takes only that one: its `--agent` is the lane's; `approve` takes neither), and every write but `migrate`, `hook`, `draft`, `approve`, `check record`, `check run`, `check waive`, `check overturn`, `verify`, `pr open`, `merge`, `reviews record`, `usage report`, `usage record`, `work merged`, `work sweep-merged`, `work rate`, `escape record`, `stats --scan-reverts`, `pipeline history --scan-reverts`, `queue run`, `orchestrate`, `decide`, `summarize`, `explain` and `attention record` takes `--dry-run`. `[x]` is optional.
 
 | Command | Argv | Kind |
 | --- | --- | --- |
@@ -324,6 +324,8 @@ Every write except `migrate`, `hook` and `draft` also takes `--agent` and `--ses
 `work create --kind` and `--pr-flow` are Chaperone's two additions to daisy's argv (#7). Both are optional and stored on `lane.created`. `--kind` defaults to `code` and `--pr-flow` to `pr`, so a skill that passes neither gets the strictest route. #14 reads them at the first claim, when the route is stamped.
 
 `work create` with no `--repo` takes the repo of the lane the creating (agent, session) holds, else of a lane in the same `--spec`, else of one with the same `--lane` key in the same spec (or, with no `--spec`, in none: a key is unique only per spec), newest first, so a lane split off by another can record its merge (#385). With nothing to take it stores none, and `work update --repo` gives the lane one later. `--repo` is `owner/name`, or a path to a git checkout, whose `origin` remote URL (`https://host/owner/name.git`, `git@host:owner/name.git`, `ssh://...`) gives the `owner/name` stored; anything else is `invalid_input` (#417). A lane's repo is set once: `--repo` naming another is `invalid_input`, unless the stored one is not `owner/name` (a path stored before #417), which `work update --repo` corrects once.
+
+`spec get` of a key that has no spec, as `--key` or as `<spec>`, is no error (#617): `data` is `{found: false, key}`, exit 0. With one, `found` is true beside the rest. A numeric spec id, a `--version` or a slice of a named spec that does not exist is `not_found`.
 
 `queue` is new (#486): the machine's one ordered list of issues to work on, over all repos. Only `queue run` starts lanes. `queue add` puts a key at the end: `owner/repo#N`, whose repo it takes, or a tracker key (`TEAM-123`), which needs `--repo` (as `work create` reads it). `--agent` is the CLI that runs the lane. A key already in the queue, or whose work item is past `queued` and not done or cancelled, is `conflict`, on another machine too (Machines, above); so is one whose work item on this machine is done, merged, or cancelled after a review of it ran, as a second lane would go on with its review and verdict: follow-up work needs a new issue; an `--after` that would make an item wait for itself, through other queued items too, is `invalid_input`. `queue move` and `queue remove` of a key not in the queue are `not_found`. Keys and repos match in any case. The item leaves when a work item with its key as `source_id` is claimed, and a work item with no repo takes the item's. The writes print `{event_id, kind, replayed, at, payload}`, `queue add` also `unchecked`, a list, `level` and `will_not_start` (Level, below). An item is queued on the machine that runs it (`--machine`, else this one), and `queue add` is `invalid_input` for a machine the repo does not name in `[repos]` (Machines, above).
 
@@ -762,7 +764,8 @@ waiter's own as ` (one at a time on <repo>)`), and once more with ` for 10 minut
 minutes. It then runs the command with `CHAPERONE_SLOT=<n>`; `slot run` with `CHAPERONE_SLOT` set
 runs at once and takes nothing, so a command inside a slot never waits on its own slot. Once the
 command starts nothing but the command writes to stdout: `slot run` exits with its code, or 128
-plus the signal that killed it. A command that cannot start is `invalid_input`. Killing `slot run`
+plus the signal that killed it. The command's PATH ends with `~/.cargo/bin` (#617). A
+command that cannot start is `invalid_input`, before any wait when no such program is there. Killing `slot run`
 alone frees the slot while the command may run on: stop a heavy job by its own `trap` inside the
 slot, never by killing the wrapper. `--kind` has one value, `heavy`. `slot list` prints
 `{limit, held, waiting}`: `held` each `{slot, lane, command, pid, since_ms, secs}`, `since_ms` when

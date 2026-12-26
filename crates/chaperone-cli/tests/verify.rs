@@ -452,7 +452,10 @@ fn a_lane_lists_its_checks_and_a_denied_handoff_names_its_command() {
     assert_eq!(err["details"]["gate"], "done_verdict", "{err}");
     let hint = err["details"]["hint"].as_str().unwrap();
     for command in [
+        "PR not merged yet: hand off `review`",
         "`chaperone work merged 1 --pr",
+        "no code changed: `chaperone check run diff --work 1`",
+        "work dropped: `chaperone work cancel 1 --reason",
         "`chaperone verify --work 1`",
     ] {
         assert!(hint.contains(command), "{err}");

@@ -632,6 +632,31 @@ fn a_plain_shell_writes_the_queue_as_the_owner() {
 }
 
 #[test]
+fn every_queue_write_takes_actor_agent_and_agent() {
+    let m = Machine::new("");
+    let checkout = m.path("checkout");
+    for flag in ["--actor-agent", "--agent"] {
+        for args in typed(checkout.to_str().unwrap()) {
+            // The `--agent` of `queue add` is the lane's CLI.
+            let flag = if args[0] == "add" {
+                "--actor-agent"
+            } else {
+                flag
+            };
+            let before = m.writers(0).last().map_or(0, |(id, _)| *id);
+            let args = [&args[..], &[flag, "ana", "--session", "s"]].concat();
+            data(&args, m.bare(&args, &[]));
+            let wrote = m.writers(before);
+            assert!(
+                wrote.iter().any(|(_, who)| who == "ana/s"),
+                "{args:?}: {wrote:?}"
+            );
+        }
+        m.run(&["queue", "remove", "o/r#1"]);
+    }
+}
+
+#[test]
 fn a_session_that_lost_its_names_is_not_the_owner() {
     let m = Machine::new("");
     m.run(&["queue", "add", "o/r#1", "--direct"]);

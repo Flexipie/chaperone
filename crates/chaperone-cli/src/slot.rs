@@ -2,9 +2,11 @@
 //! (`chaperone_core::slot`), and the slot `check run tests` takes.
 
 use std::convert::Infallible;
+use std::ffi::OsString;
 use std::io::Write;
+use std::os::unix::fs::PermissionsExt;
 use std::os::unix::process::ExitStatusExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use chaperone_core::ledger::Refusal;
@@ -46,11 +48,38 @@ pub fn take(entry: &Entry) -> Result<Held, CliError> {
     Ok(slot::take(&dir()?, entry, tell)??)
 }
 
+/// The PATH with `~/.cargo/bin` at its end, which an agent's shell often lacks.
+fn search_path() -> OsString {
+    let path = std::env::var_os("PATH").unwrap_or_else(|| "/usr/bin:/bin".into());
+    let cargo = dirs::home_dir().map(|h| h.join(".cargo/bin"));
+    std::env::join_paths(std::env::split_paths(&path).chain(cargo)).unwrap_or(path)
+}
+
+fn starts(program: &str, path: &OsString) -> bool {
+    let runs = |p: &Path| {
+        p.metadata()
+            .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+    };
+    match program.contains('/') {
+        true => runs(Path::new(program)),
+        false => std::env::split_paths(path).any(|dir| runs(&dir.join(program))),
+    }
+}
+
 /// `slot run`: the command in a slot, one at a time on `repo`, then this
 /// process exits with its code; inside a slot already, the command at once.
+/// A program that is not there is refused before it waits for a slot.
 pub fn run(command: &[String], repo: Option<String>) -> Result<Infallible, CliError> {
+    let path = search_path();
+    if !starts(&command[0], &path) {
+        return Err(Refusal::InvalidInput(format!(
+            "{}: no such program on the PATH or in ~/.cargo/bin; install it, or name it by its full path",
+            command[0]
+        ))
+        .into());
+    }
     let mut cmd = Command::new(&command[0]);
-    cmd.args(&command[1..]);
+    cmd.args(&command[1..]).env("PATH", path);
     let held = match inherited() {
         Some(_) => None,
         None => {

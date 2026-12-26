@@ -1,4 +1,4 @@
-A spec with its slices and decisions parsed from the body. With --key, that slice alone: its section, its decisions and the spec-wide ones, and its siblings with their work item status and PR. --key without a spec finds the spec that has the slice
+A spec with its slices and decisions parsed from the body. With --key, that slice alone: its section, its decisions and the spec-wide ones, and its siblings with their work item status and PR. --key without a spec finds the spec that has the slice. A key with no spec is no error: `found` is false
 
 Usage: chaperone spec get [OPTIONS] [SPEC]
 

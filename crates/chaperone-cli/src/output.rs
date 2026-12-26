@@ -11,11 +11,13 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use chaperone_core::cursor::Page;
 use chaperone_core::ledger::{Ledger, LedgerError, Refusal, SCHEMA_VERSION};
 use chaperone_core::queue::LaneCounts;
+use clap::error::{ContextKind, ContextValue, ErrorKind};
+use clap::{Command, CommandFactory};
 use serde::Serialize;
 use serde::ser::{Error as _, SerializeSeq, Serializer};
 use serde_json::{Value, json};
 
-use crate::cli::Format;
+use crate::cli::{Cli, Format};
 
 #[derive(Debug)]
 pub enum Outcome {
@@ -109,17 +111,60 @@ impl CliError {
     /// A clap parse failure. Help and version never reach here.
     pub fn from_clap(e: &clap::Error) -> CliError {
         let help = e.to_string();
+        let said = help
+            .lines()
+            .take_while(|l| !l.starts_with("Usage:") && !l.starts_with("For more information"))
+            .map(str::trim)
+            .filter(|l| !l.is_empty() && !l.starts_with("tip: to pass "));
+        let mut message = said.collect::<Vec<_>>().join(" ");
+        if !message.contains(" tip: ")
+            && let Some(valid) = nearest(e)
+        {
+            message = format!("{message}: {valid}");
+        }
         CliError::Usage {
-            message: help
-                .lines()
-                .next()
-                .unwrap_or("usage error")
-                .trim_start_matches("error: ")
-                .to_string(),
+            message: message.trim_start_matches("error: ").to_string(),
             kind: format!("{:?}", e.kind()),
             help,
         }
     }
+}
+
+/// What the caller may have meant where clap has no tip: the command of that
+/// name further up, else the subcommands or the flags there are.
+fn nearest(e: &clap::Error) -> Option<String> {
+    let typed = match e.kind() {
+        ErrorKind::InvalidSubcommand => ContextKind::InvalidSubcommand,
+        ErrorKind::UnknownArgument => ContextKind::InvalidArg,
+        ErrorKind::ValueValidation => ContextKind::InvalidValue,
+        _ => return None,
+    };
+    let Some(ContextValue::String(typed)) = e.get(typed) else {
+        return None;
+    };
+    let mut root = Cli::command();
+    root.build();
+    let mut path = vec![&root];
+    for arg in std::env::args_os().skip(1) {
+        path.extend(path[path.len() - 1].find_subcommand(arg));
+    }
+    let here = path.pop()?;
+    let name = |c: &Command| c.get_bin_name().unwrap_or(c.get_name()).to_string();
+    if let Some(meant) = path.iter().rev().find_map(|c| c.find_subcommand(typed)) {
+        return Some(format!("there is `{}`", name(meant)));
+    }
+    if e.kind() == ErrorKind::ValueValidation {
+        return None;
+    }
+    let commands = here.get_subcommands().filter(|c| !c.is_hide_set());
+    let commands: Vec<_> = commands.map(|c| c.get_name().to_string()).collect();
+    let flags = here.get_arguments().filter(|a| !a.is_hide_set());
+    let flags = flags.filter_map(|a| Some(format!("--{}", a.get_long()?)));
+    let valid = match typed.starts_with('-') || commands.is_empty() {
+        true => flags.collect(),
+        false => commands,
+    };
+    Some(format!("`{}` takes {}", name(here), valid.join(", ")))
 }
 
 /// The contract's error codes.
@@ -188,8 +233,10 @@ const HINTS: &[(&str, &str)] = &[
     ),
     (
         "pr.merged",
-        "`chaperone work merged {work} --pr <owner/repo#N>` once its PR is merged; a lane with no \
-         PR: `chaperone verify --work {work}`",
+        "PR not merged yet: hand off `review`, done comes after the merge, which `chaperone work \
+         merged {work} --pr <owner/repo#N>` records; no code changed: `chaperone check run diff \
+         --work {work}`, then done again with that commit as `commit`; work dropped: `chaperone \
+         work cancel {work} --reason <why>`; code with no PR: `chaperone verify --work {work}`",
     ),
     ("review.", "`chaperone verify --work {work}`"),
     (
