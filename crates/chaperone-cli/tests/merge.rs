@@ -1240,6 +1240,21 @@ fn an_orchestrator_merges_up_to_the_repos_tier() {
 
 #[test]
 fn a_pause_stops_a_merge_under_way_before_github_is_told() {
+    let (lane, (ok, err)) = merge_paused_during("*reviewThreads*");
+    let said = err["message"].as_str().unwrap_or_default();
+    assert!(!ok && said.contains("the owner paused"), "{err}");
+    let log = std::fs::read_to_string(lane.dir.path().join("gh.log")).unwrap();
+    assert!(!log.contains("pr merge"), "{log}");
+}
+
+#[test]
+fn a_merge_github_made_is_recorded_though_the_pause_came_meanwhile() {
+    let (lane, (ok, out)) = merge_paused_during("'pr merge '*");
+    assert!(ok && out["merge_sha"] == "e".repeat(40), "{out}");
+    assert_eq!(lane.count("kind = 'pr.merged'"), 1);
+}
+
+fn merge_paused_during(call: &str) -> (Risky, (bool, Value)) {
     let lane = Risky::new();
     lane.base("[risk]\norchestrator = \"medium\"\n");
     let db = lane.dir.path().join("ledger.db");
@@ -1258,7 +1273,7 @@ fn a_pause_stops_a_merge_under_way_before_github_is_told() {
     let gh = lane.dir.path().join("bin/gh");
     let was = std::fs::read_to_string(&gh).unwrap();
     let pause = format!(
-        "#!/bin/sh\ncase \"$*\" in *reviewThreads*) env -u CHAPERONE_ORCHESTRATOR {BIN:?} --db {db:?} \
+        "#!/bin/sh\ncase \"$*\" in {call}) env -u CHAPERONE_ORCHESTRATOR {BIN:?} --db {db:?} \
          queue pause --orchestrator o/r --agent owner --session cli >/dev/null;; esac\n"
     );
     std::fs::write(&gh, was.replacen("#!/bin/sh\n", &pause, 1)).unwrap();
@@ -1267,11 +1282,8 @@ fn a_pause_stops_a_merge_under_way_before_github_is_told() {
         ("DAISY_AGENT", "orchestrator"),
         ("DAISY_SESSION", session),
     ];
-    let (ok, err) = lane.shell(false, &envs, &MERGE);
-    let said = err["message"].as_str().unwrap_or_default();
-    assert!(!ok && said.contains("the owner paused"), "{err}");
-    let log = std::fs::read_to_string(lane.dir.path().join("gh.log")).unwrap();
-    assert!(!log.contains("pr merge"), "{log}");
+    let merged = lane.shell(false, &envs, &MERGE);
+    (lane, merged)
 }
 
 /// An orchestrator merges only when every check and workflow run on the PR

@@ -79,16 +79,17 @@ fn finish(result: Result<Outcome, CliError>, meta: &Meta, format: Format) -> ! {
 }
 
 fn braked(cmd: &Cmd, db: &Path) -> Result<(), CliError> {
-    let passes = matches!(cmd, Cmd::Hook { .. } | Cmd::Summarize { .. });
+    let passes = matches!(cmd, Cmd::Migrate | Cmd::Hook { .. } | Cmd::Summarize { .. });
     let said = || std::env::args().any(|a| a == "--said" || a.starts_with("--said="));
     if passes || cmd.write_name().is_none() || !merge::in_agent_session() || said() {
         return Ok(());
     }
-    let Ok(ledger) = Ledger::open_read_only(db) else {
-        return Ok(());
-    };
     let who = cli::ActorArgs::default().resolve();
-    ledger
+    let session = who.session.as_deref().unwrap_or_default();
+    if !session.starts_with("orchestrator:") {
+        return Ok(());
+    }
+    Ledger::open_read_only(db)?
         .orchestrator_brake(&who)?
         .map_or(Ok(()), |r| Err(r.into()))
 }

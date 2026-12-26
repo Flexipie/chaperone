@@ -17,6 +17,7 @@ use serde_json::{Value, json};
 
 const HERDR: &str = r#"#!/bin/sh
 echo "$1 $2" >> "$H/calls"
+if [ -e "$H/during $1 $2" ]; then sh "$H/during $1 $2"; rm "$H/during $1 $2"; fi
 case "$1 $2" in
 "agent list")
   [ -e "$H/broken" ] && exit 1
@@ -2133,6 +2134,33 @@ fn a_paused_orchestrator_does_nothing_by_itself_until_it_is_resumed() {
     assert!(!s.inbox().contains("paused"));
     s.ok(&holder, &["answer", &a, "Yes."]);
     assert_eq!(s.did(), "nothing", "all of it was told once");
+}
+
+#[test]
+fn a_pause_stops_a_pass_under_way() {
+    let s = Setup::new(1);
+    s.level(Level::Auto);
+    let (bin, db) = (env!("CARGO_BIN_EXE_chaperone"), s.path("ledger.db"));
+    let owner = "--agent owner --session owner";
+    let pause = format!(
+        "{bin:?} --db {db:?} {} {owner} > /dev/null",
+        PAUSE.join(" ")
+    );
+    s.set("during agent list", &pause);
+    assert_eq!(s.did(), "paused");
+    assert_eq!(s.events("orchestrator.started"), 0);
+
+    s.passes(1, || drop(s.ok("owner", &RESUME)));
+    s.unset("status");
+    let prompts = s.lines("prompts").len();
+    s.set("during agent start", &pause);
+    assert_eq!(s.did(), "paused");
+    assert_eq!(s.lines("prompts").len(), prompts, "started, not prompted");
+    s.passes(1, || drop(s.ok("owner", &RESUME)));
+    assert_eq!(
+        s.lines("prompts")[prompts..],
+        ["/chaperone:orchestrator o/r"]
+    );
 }
 
 #[test]

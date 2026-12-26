@@ -214,6 +214,7 @@ pub fn merge(
     let sha = v["mergeCommit"]["oid"].as_str().unwrap_or_default();
     let input = merged_input(work, pr, oid, &v);
     let merged = format!("Merged {pr} as {}", short(sha));
+    ledger.merged.set(true);
     done(ledger.work_merged(actor, &input)).map_err(|e| {
         format!("{merged} on GitHub; recording failed: {e} (run merge again to record it).")
     })?;

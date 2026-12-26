@@ -447,7 +447,7 @@ nothing, so there is one until the owner types again. An older binary that rebui
 
 `orchestrator.paused` folds into nothing too: it is keyed `orchestrator.paused:<repo, lowercased>:<time>:<on>`, and the newest of a repo counts, whatever its
 level was since. While that is `on`, the write refuses every event and heartbeat of a session that `orchestrator.started` names for the repo, the one with the
-lease or an earlier one, but `orchestrator.prompted`, `orchestrator.outgrown` and `orchestrator.summarized`. It refuses a pause of a repo that is off or
+lease or an earlier one, but `orchestrator.prompted`, `orchestrator.outgrown` and `orchestrator.summarized`, and the record of a merge GitHub made for it already. It refuses a pause of a repo that is off or
 paused already, and a resume of one that is not paused.
 
 ### Usage

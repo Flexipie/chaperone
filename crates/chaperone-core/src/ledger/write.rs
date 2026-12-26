@@ -188,7 +188,10 @@ impl Ledger {
         let applied = match plan(&tx, &at)? {
             Ok(mut mutation) => {
                 self.put_said(&mut mutation);
-                write(&tx, actor, key, &at, mutation)?
+                match orchestrators::brake(&tx, actor, &mutation, self.merged.get())? {
+                    Some(refused) => Applied::Refused(refused),
+                    None => write(&tx, actor, key, &at, mutation)?,
+                }
             }
             Err(r) => Applied::Refused(r),
         };
@@ -230,9 +233,6 @@ fn write(
         return Ok(Applied::Refused(Refusal::InvalidInput(format!(
             "at {at} is not RFC 3339 UTC with milliseconds"
         ))));
-    }
-    if let Some(refused) = orchestrators::brake(tx, actor, &mutation)? {
-        return Ok(Applied::Refused(refused));
     }
     let applied = match mutation {
         Mutation::Heartbeat { lane_id } => {

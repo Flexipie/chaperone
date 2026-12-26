@@ -999,10 +999,15 @@ fn tend_one(
     by_hand: bool,
     others: &Others,
 ) -> Result<(&'static str, String), CliError> {
-    if let Some(at) = &o.paused_at {
-        return Ok(("paused", format!("the owner paused it {}", ago(at))));
-    }
+    // Read anew before each act: the owner may pause it while a pass runs.
+    let paused = || -> Result<Option<(&'static str, String)>, CliError> {
+        let at = switched_on(ledger, &o.repo)?.and_then(|o| o.paused_at);
+        Ok(at.map(|at| ("paused", format!("the owner paused it {}", ago(&at)))))
+    };
     let brief = read(ledger, &o.repo, others, Some(agents))?;
+    if let Some(paused) = paused()? {
+        return Ok(paused);
+    }
     let open = &brief.judge;
     let no_work = brief.no_work();
     if no_work && !(by_hand && status.is_none()) {
@@ -1035,7 +1040,14 @@ fn tend_one(
         if let Some(full) = no_orchestrator(db)? {
             return Ok(("waiting", format!("{why}, but {full}")));
         }
-        start_session(ledger, actor, o, why, &first_prompt(&o.repo), open)?;
+        if let Some(paused) = paused()? {
+            return Ok(paused);
+        }
+        let session = start_session(ledger, actor, o, why)?;
+        if let Some(paused) = paused()? {
+            return Ok(paused);
+        }
+        wake(ledger, actor, o, &session, &first_prompt(&o.repo), open)?;
         return Ok(("started", why.into()));
     }
     let again = late || o.resumed_at > o.woken_at;
@@ -1100,9 +1112,7 @@ fn start_session(
     actor: &Actor,
     o: &Orchestrator,
     why: &str,
-    prompt: &str,
-    open: &[Thing],
-) -> Result<(), CliError> {
+) -> Result<String, CliError> {
     let started = ledger.orchestrator_start(actor, &o.repo, o.session.as_deref(), why)??;
     let session = value(started)?["payload"]["session"].take();
     let session = session.as_str().unwrap_or_default();
@@ -1140,7 +1150,7 @@ fn start_session(
         Err("herdr agent start: its pane was never ready".into())
     };
     start().map_err(CliError::Internal)?;
-    wake(ledger, actor, o, session, prompt, open)
+    Ok(session.into())
 }
 
 pub fn start_with(
@@ -1175,7 +1185,8 @@ pub fn start_with(
         owner_asks(&repo, text)
     );
     let why = "the owner handed over text";
-    start_session(ledger, actor, &o, why, &prompt, &open)
+    let session = start_session(ledger, actor, &o, why)?;
+    wake(ledger, actor, &o, &session, &prompt, &open)
 }
 
 /// The workspace of the main checkout of `path`'s repo. `herdr worktree open` finds or makes it, as
