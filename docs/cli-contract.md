@@ -28,7 +28,7 @@ The env names stay `DAISY_*` because `spawn` and the skills already export them.
 **Owner by default (#544).** With no agent and no session, `answer`, `overrule`, `merge` (#551), `orchestrate`, `draft --start`, `work merged`
 and the `queue` writes but `queue run` act as `owner`, session `cli`: a person in a plain terminal. Not with
 `CHAPERONE_WORK` or `CHAPERONE_ORCHESTRATOR` set, here or where a command for another machine was typed: a session that lost its names is refused (`invalid_input`).
-So is a call with only one of the two, and the message names the other. This stops a session that lost its names, not a process
+So is a call with only one of the two, and the message names the other, and an `answer` over ssh with no terminal (`SSH_CONNECTION`, #682; `answer`, below). This stops a session that lost its names, not a process
 that also unsets those variables.
 
 ## The terminal UI

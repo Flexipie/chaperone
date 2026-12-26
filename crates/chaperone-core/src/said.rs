@@ -19,7 +19,7 @@ pub struct Said {
     pub session: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub chat: Option<String>,
-    /// Where the words were checked, when that was another machine (#682).
+    /// None when the words were checked on this machine.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub machine: Option<String>,
 }

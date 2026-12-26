@@ -989,9 +989,7 @@ fn an_answer_for_a_lane_there_is_the_owners_only_when_they_typed_it_here() {
 
 const TYPED: &str = "2099-01-01T00:01:00.000Z";
 
-/// The orchestrator's chat on the laptop, about questions on the server.
 impl Setup {
-    /// Each message with whether the owner typed it, and when it was written.
     fn chat(&self, messages: &[(bool, &str, &str)]) {
         std::fs::create_dir_all(self.path("projects/p")).unwrap();
         let log = "2019-01-01T00:00:00.000000Z start\n";
@@ -1024,7 +1022,6 @@ impl Setup {
         std::fs::read_to_string(self.path("calls")).unwrap_or_default()
     }
 
-    /// The payload of each answer on the server, and who recorded it.
     fn answers_there(&self) -> Vec<(Value, String)> {
         let db = rusqlite::Connection::open(self.path("server/ledger.db")).unwrap();
         let sql = "SELECT payload_json, actor_agent FROM events
