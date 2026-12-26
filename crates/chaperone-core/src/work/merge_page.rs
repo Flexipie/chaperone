@@ -9,9 +9,11 @@ use crate::ledger::{Evidence, Ledger, LedgerError};
 use crate::merge::short;
 use crate::pipeline::Fact;
 use crate::risk::Merges;
+use crate::why::{self, Why};
 use crate::{backend, cases, explain, overlap, plan, review as reviews, tidy};
 
 pub const ORDER: &str = "Merge order";
+pub const WHY: &str = "Why this exists";
 pub const WHAT: &str = "What changes";
 pub const CI: &str = "CI";
 pub const WORDING: &str = "Comments and docs";
@@ -148,9 +150,12 @@ pub(super) fn merge_page(
     let unread = || vec![Point::new(Unchecked, "not read from GitHub")];
     let mut required = required(&checks, at);
     required.extend(backend::points(ledger, item.id, head.as_deref())?);
+    let done = done_when(ledger, store, item.id, plan, at)?;
+    let passes = done.first().is_some_and(|smoke| smoke.mark == Good);
     let sections = [
+        (WHY, exists(ledger, &checks, item, at, passes)?),
         (WHAT, what),
-        ("Done when", done_when(ledger, store, item.id, plan, at)?),
+        ("Done when", done),
         ("Review", review(&checks, at)),
         ("Findings", found(&checks, findings)),
         (WORDING, tidied),
@@ -170,7 +175,7 @@ pub(super) fn merge_page(
     if let Some((first, text)) = overlap::said(&ledger.merge_orders()?, item.id) {
         let mark = if first { Note } else { Unchecked };
         let (name, rows) = (ORDER.into(), vec![Point::new(mark, text)]);
-        sections.insert(0, Section { name, rows });
+        sections.insert(1, Section { name, rows });
     }
     Ok(MergePage {
         pr: item.pr_ref.clone(),
@@ -178,6 +183,40 @@ pub(super) fn merge_page(
         head,
         sections,
     })
+}
+
+fn exists(
+    ledger: &Ledger,
+    checks: &Checks,
+    item: &WorkItem,
+    head: &str,
+    passes: bool,
+) -> Result<Vec<Point>, LedgerError> {
+    let (text, from) = match why::of(ledger, item)? {
+        Why::Known { text, from } => (text, from),
+        Why::Unknown(why) => {
+            return Ok(vec![Point::new(Unchecked, format!("not known: {why}"))]);
+        }
+    };
+    let mut out = vec![Point::new(Note, text)];
+    out.extend(from.into_iter().map(|line| Point::new(Note, line)));
+    let before = checks
+        .on("diff", head)
+        .and_then(|d| d["smoke_failed_before"].as_str());
+    out.push(match before.filter(|_| passes) {
+        Some(sha) => Point::new(
+            Good,
+            format!(
+                "checked: the smoke failed on {}, before the change, and passes after it",
+                short(sha)
+            ),
+        ),
+        None => Point::new(
+            Unchecked,
+            "only assumed: no smoke is recorded that failed before the change and passes after it",
+        ),
+    });
+    Ok(out)
 }
 
 fn explained(checks: &Checks, work: i64, head: &str) -> Vec<Point> {

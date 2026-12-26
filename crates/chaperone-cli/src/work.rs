@@ -616,10 +616,21 @@ fn source_text(item: &WorkItem, supplied: Option<Value>) -> Option<Value> {
         return supplied;
     };
     let read = || {
-        let args = ["issue", "view", n, "-R", repo, "--json", "title,body"];
+        let args = [
+            "issue",
+            "view",
+            n,
+            "-R",
+            repo,
+            "--json",
+            "title,body,author,createdAt",
+        ];
         let out = child::cli("gh", OsStr::new("gh"), &args, FORGE_TIMEOUT, "")?;
         let v: Value = serde_json::from_str(&out).map_err(|e| format!("gh issue view: {e}"))?;
-        Ok(json!({"title": v["title"], "body": v["body"], "from": "harness"}))
+        Ok(
+            json!({"title": v["title"], "body": v["body"], "from": "harness",
+            "author": v["author"]["login"], "created_at": v["createdAt"]}),
+        )
     };
     Some(read().unwrap_or_else(|e: String| supplied.unwrap_or_else(|| json!({"error": e}))))
 }

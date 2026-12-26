@@ -118,7 +118,7 @@ keys); without it this machine is `local`. A remote's rows are its last reading,
 | `work go-on` | `<id> [--said <words>\|--asked <question id>]` | write |
 | `work rate` | `<id> clean\|rework\|bad [--note <one line>] [--said <words>\|--asked <question id>]` | write |
 | `work board` | `[--repo <owner/name>]` | read |
-| `queue add` | `<key> [--repo] [--label] [--after <key>]... [--title <text>\|--source-text-stdin] [--agent claude\|codex\|cursor] [--direct\|--approve] [--said <words>\|--asked <question id>] [--actor-agent]` | write, at `auto` starts `wake-orchestrator` |
+| `queue add` | `<key> [--repo] [--label] [--after <key>]... [--title <text>\|--source-text-stdin] [--reason <text> [--when <text>] [--link <url>]] [--agent claude\|codex\|cursor] [--direct\|--approve] [--said <words>\|--asked <question id>] [--actor-agent]` | write, at `auto` starts `wake-orchestrator` |
 | `queue list` | `[--live]` | read, unpaged; each `queue` command also takes `--machine <name>` |
 | `queue next` | | read |
 | `queue move` | `<key> --before <key> \| --last` | write |

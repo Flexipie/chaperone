@@ -59,6 +59,13 @@ Chaperone looks the words up in what they typed here: what a lane, a wake or a f
 - Deleting data, changing production data or moving money takes two, through chaperone or not: after their yes say exactly what you are
   about to do, and run it only once they confirm that in a later message.
 
+## Why the work exists
+
+The merge page and the review start with why the work exists, so give it whenever you file or queue: `chaperone queue add ... --reason "<why>"
+--when "<date>" --link "<url>"`, one to three plain sentences on one line, what happened or who asked and what goes wrong without the work, with
+the link to the message, the error, the lane or the measurement. An issue you file starts with the same sentences, before its done-when. Take
+them from what you read or the owner said; when you do not know the reason, leave the three flags out. Never make one up.
+
 ## Judge
 
 Read only what the line needs: `chaperone work get <id>`, `chaperone work handoffs <id>` (the
@@ -151,10 +158,10 @@ release the issue, whatever step 4 says; once they said yes, go on here. A part 
 through a one-way door gets its own approval, on its own key.
 
 1. Keep the issue's own section, with the split in it. For each part, in order: file an issue in the same tracker (`gh issue
-   create` for GitHub), titled for what the part ships, its body the part's done-when and `Part <i> of <n> of <key>`; then at once add
+   create` for GitHub), titled for what the part ships, its body why the work exists (from the issue), `Part <i> of <n> of <key>` and the part's done-when; then at once add
    its section (`## slice <n>: <title>  (<part's key>)`, with an estimate of its own) with `spec update`. A part that has a section is filed already: never file it twice.
 2. Queue them in order: `chaperone queue add <part> --repo <repo>`, with the `--label`, `--agent` and `--after` the issue has in
-   `chaperone queue list`, and each later part with `--after <the part before it>`. A part that is not on GitHub also gets
+   `chaperone queue list`, the `--reason`, `--when` and `--link` that hold for the part, and each later part with `--after <the part before it>`. A part that is not on GitHub also gets
    `--source-text-stdin`, with the `{"title", "body"}` you filed as JSON on stdin. An item there that waits
    for the issue would now wait for good: once it has a plan, ask the owner here whether to queue it again after the last part; on their yes
    `chaperone queue remove <item>` and `chaperone queue add <item> --after <the last part>`, with the `--approve` or `--direct` they gave it and `--said`.

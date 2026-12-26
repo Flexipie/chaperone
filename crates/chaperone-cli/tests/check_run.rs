@@ -8,7 +8,7 @@ use std::path::Path;
 use std::process::Command;
 use std::time::Duration;
 
-use chaperone_core::ledger::{Evidence, lock_lane};
+use chaperone_core::ledger::{Actor, EventKind, Evidence, Ledger, Mutation, lock_lane};
 use chaperone_core::slot::{self, Entry, Held};
 use common::git_with as git;
 use serde_json::{Value, json};
@@ -260,7 +260,7 @@ fn a_run_measures_the_lane_commit() {
             .is_u64()
     );
     let want = json!({"check": "diff", "outcome": "ran", "head_sha": tip, "tree": tree,
-        "base": "origin/main", "profile": "added+tc1+risk1+req1+dep1", "files": 3, "added": 3, "removed": 1, "code_lines": 2, "removed_code": 1,
+        "base": "origin/main", "profile": "added+tc1+risk1+req1+dep1+why1", "files": 3, "added": 3, "removed": 1, "code_lines": 2, "removed_code": 1,
         "test_lines": 0, "changes_code": true, "uncounted_files": 1, "asset_files": 0, "files_truncated": false,
         "test_changes": 0, "test_changes_list": [], "test_changes_truncated": false,
         "risk": {"tier": "medium", "why": "\"blob.bin\" is not in [risk] low", "orchestrator": "low"},
@@ -2015,4 +2015,65 @@ fn a_relative_path_entry_is_the_checkouts() {
     assert!(out.status.success(), "{out:?}");
     let v: Value = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(v["data"]["payload"]["result"], "pass");
+}
+
+/// Only a failure on a commit with none of the lane's work, that ran to its end and is the newest
+/// there, shows the cause was there before the change.
+#[test]
+fn a_smoke_that_failed_on_the_base_is_in_the_diff() {
+    let dir = tempfile::tempdir().unwrap();
+    let (base, db, wt) = (
+        setup(dir.path()),
+        dir.path().join("ledger.db"),
+        dir.path().join("wt"),
+    );
+    git(&wt, &["update-ref", "refs/remotes/origin/main", &base], &[]);
+    git(&wt, &["checkout", "-qb", "feat"], &[]);
+    let id = lane(
+        &db,
+        &["--worktree", wt.to_str().unwrap(), "--branch", "feat"],
+    );
+    let smoke = |script: &[u8]| {
+        std::fs::write(wt.join("smoke.sh"), script).unwrap();
+        let head = git(&wt, &["rev-parse", "HEAD"], &[]);
+        let args = [
+            "check", "record", "--work", &id, "--check", "smoke", "--head", &head,
+        ];
+        let ran = run(
+            &db,
+            &[&args[..], &["--outcome", "ran", "--run", "smoke.sh"]].concat(),
+        );
+        assert_eq!(ran.0, 0, "{}", ran.1);
+    };
+    let before = |n: &str| {
+        git(&wt, &["add", "lib.rs"], &[("lib.rs", n.as_bytes())]);
+        git(&wt, &["commit", "-qm", n], &[]);
+        run(&db, &["check", "run", "diff", "--work", &id]).1["payload"]["smoke_failed_before"]
+            .clone()
+    };
+    smoke(b"exit 1");
+    assert_eq!(before("one"), base.as_str());
+    smoke(b"exit 1");
+    assert_eq!(before("two"), base.as_str());
+    git(&wt, &["checkout", "-q", "--detach", &base], &[]);
+    smoke(b"exit 0");
+    git(&wt, &["checkout", "-q", "feat"], &[]);
+    assert_eq!(before("three"), Value::Null);
+    let ledger = Ledger::open(&db).unwrap();
+    let timed_out = json!({"check": "smoke", "outcome": "ran", "head_sha": base, "result": "fail",
+        "timed_out": true, "producer": {"kind": "harness"}});
+    let event = Mutation::Event {
+        kind: EventKind::CheckFinished,
+        lane_id: Some(id.parse().unwrap()),
+        spec_id: None,
+        payload: serde_json::from_value(timed_out).unwrap(),
+    };
+    let me = Actor {
+        agent: Some("a".into()),
+        session: Some("s".into()),
+    };
+    ledger
+        .apply(&me, None, &ledger.now().unwrap(), event)
+        .unwrap();
+    assert_eq!(before("four"), Value::Null);
 }

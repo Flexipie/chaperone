@@ -1466,6 +1466,15 @@ fn an_issues_text_reaches_another_machine_on_stdin_alone() {
     );
     let (_, _, why) = s.refused(&[&add[..3], &["CORE-9", "--repo=o/r"]].concat());
     assert!(why.contains("update chaperone on server"), "{why}");
+    let older = json!({"ok": false, "error": {"code": "usage",
+        "message": "error: unexpected argument '--reason' found"}});
+    let older = older.to_string().replace('\'', "'\\''");
+    s.script("server/chaperone", &format!("echo '{older}' >&2; exit 2"));
+    for key in ["CORE-9", "o/r#9"] {
+        let (_, _, why) = s.refused(&[&add[..3], &[key, "--repo=o/r", "--reason=w"]].concat());
+        assert!(why.contains("update chaperone on server"), "{why}");
+        assert!(why.contains("nothing was queued"), "{why}");
+    }
     std::fs::remove_file(s.path("daisy")).unwrap();
     let answer = json!({"ok": true, "data": {"payload": {"key": "CORE-9", "repo": "o/r"}}});
     s.script("server/chaperone", &format!("echo '{answer}'"));

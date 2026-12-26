@@ -96,6 +96,11 @@ A lane whose diff changes no code skips step 3, and step 5 unless the base profi
 `[smoke]` (the verdict needs its pass). Code is every file but `.md` files and `docs/`, plus
 what the base profile's `[diff] code` names.
 
+For a bug, also write the smoke script of step 5 now and record it on the base, before the first code commit:
+`chaperone check record --work $2 --check smoke --head "$(git rev-parse HEAD)" --outcome ran --run smoke-$2.sh`. It must fail
+because of the bug, not because something is missing. When it passes on the finished commit, the merge page says the cause was checked;
+without this it says the cause is only assumed.
+
 ## 4. Implement
 
 Heavy work shares the machine's slots with every lane (`chaperone slot list` shows who holds

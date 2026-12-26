@@ -16,6 +16,7 @@ use crate::ledger::{
 use crate::questions::Question;
 use crate::risk::orchestrates;
 use crate::spec::slice::{self, KEY_LANES, SPEC_FOR_KEY};
+use crate::why::Cause;
 use crate::work::{
     IS_HANDOFF, UpdateInput, WorkItem, issue_key_ok, pr_ref_ok, repo_refusal, repo_slug_ok,
 };
@@ -153,6 +154,7 @@ pub struct QueueAdd {
     /// The keys whose work items must be merged or done first.
     pub after: Vec<String>,
     pub source_text: Option<SourceText>,
+    pub cause: Option<Cause>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -426,6 +428,12 @@ impl Ledger {
                 return invalid(format!("the title of {key} is blank"));
             }
             fields["source_text"] = json!(text);
+        }
+        if let Some(cause) = &add.cause {
+            if let Some(why) = cause.refused() {
+                return invalid(why);
+            }
+            fields["cause"] = json!(cause);
         }
         self.queue_write(actor, EventKind::QueueAdded, Some(repo), fields, dry_run)
     }

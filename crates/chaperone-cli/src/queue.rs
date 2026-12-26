@@ -16,6 +16,7 @@ use chaperone_core::queue::{
     Elsewhere, LaneThere, Level, Mark, QueueAdd, QueueItem, QueuedThere, SourceText, Spawned,
     unafter,
 };
+use chaperone_core::why::Cause;
 use chaperone_core::work::issue_key_ok;
 use serde_json::{Value, json};
 
@@ -248,6 +249,9 @@ pub fn run(
             after,
             title: _,
             source_text_stdin: _,
+            reason,
+            when,
+            link,
             agent,
             orchestrator: _,
             direct,
@@ -264,6 +268,7 @@ pub fn run(
                 agent,
                 after,
                 source_text: text,
+                cause: reason.map(|why| Cause { why, when, link }),
             };
             let dry_run = dry(dry_run);
             let actor = actor.or_owner()?;

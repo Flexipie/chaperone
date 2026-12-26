@@ -1,6 +1,8 @@
 mod common;
 
 use chaperone_core::ledger::{EventKind, Evidence, Ledger, Mutation};
+use chaperone_core::queue::QueueAdd;
+use chaperone_core::why::Cause;
 use chaperone_core::work::{ClaimInput, CreateInput, HandoffInput, Mark, MergePage, Point};
 use common::actor;
 use serde_json::{Value, json};
@@ -15,19 +17,37 @@ struct Lane {
 
 impl Lane {
     fn new(head: &str) -> Lane {
+        Lane::of(head, None, None)
+    }
+
+    /// `o/r#7`, with its issue's text as the claim read it, queued first when it has a cause.
+    fn of(head: &str, text: Option<Value>, cause: Option<Cause>) -> Lane {
         let (dir, _, ledger) = common::ledger();
+        if cause.is_some() {
+            let add = QueueAdd {
+                key: "o/r#7".into(),
+                cause,
+                ..QueueAdd::default()
+            };
+            let added = ledger.queue_add(&actor("bot"), &add, false);
+            added.unwrap().unwrap();
+        }
         let input = CreateInput {
             title: "t".into(),
+            source: Some("github".into()),
+            source_id: Some("o/r#7".into()),
             kind: "code".into(),
             pr_flow: "pr".into(),
             ..CreateInput::default()
         };
         let created = ledger.work_create(&actor("1"), &input, None, false);
         let id = created.unwrap().unwrap().id;
-        ledger
-            .work_claim(&actor("1"), id, &ClaimInput::default(), None, false)
-            .unwrap()
-            .unwrap();
+        let claim = ClaimInput {
+            source_text: text,
+            ..ClaimInput::default()
+        };
+        let claimed = ledger.work_claim(&actor("1"), id, &claim, None, false);
+        claimed.unwrap().unwrap();
         let handoff = HandoffInput {
             summary: "built".into(),
             commit: Some(head.into()),
@@ -77,6 +97,7 @@ fn a_lane_with_nothing_recorded_says_so_in_every_part() {
     let page = Lane::new("abc1234").page();
     let names: Vec<_> = page.sections.iter().map(|s| &*s.name).collect();
     let order = [
+        "Why this exists",
         "What changes",
         "Done when",
         "Review",
@@ -91,7 +112,7 @@ fn a_lane_with_nothing_recorded_says_so_in_every_part() {
         "Check by hand",
     ];
     assert_eq!(names, order);
-    for name in &order[..11] {
+    for name in &order[..12] {
         let rows = rows(&page, name);
         assert!(rows.iter().any(|r| r.mark == Mark::Unchecked), "{name}");
         assert!(rows.iter().all(|r| r.mark != Mark::Ok), "{name}: {rows:?}");
@@ -118,9 +139,8 @@ fn the_page_starts_with_the_newest_text_and_what_is_wrong_with_it() {
 
     lane.check("explain", &first, text("old words"));
     let page = lane.page();
-    assert_eq!(page.sections[0].name, "What changes");
     let about = "this text is about aaaaaaa, not bbbbbbb";
-    assert!(page.sections[0].rows[0].text.starts_with(about));
+    assert!(page.sections[1].rows[0].text.starts_with(about));
     says(&page, "What changes", Mark::Note, "old words");
 
     lane.check("explain", &head, text("new words"));
@@ -140,7 +160,7 @@ fn the_page_starts_with_the_newest_text_and_what_is_wrong_with_it() {
     lane.check("explain", &head, failed);
     let page = lane.page();
     let again = "writing the plain-words text again failed: it was down";
-    assert!(page.sections[0].rows[0].text.starts_with(again));
+    assert!(page.sections[1].rows[0].text.starts_with(again));
     says(&page, "What changes", Mark::Note, "new words");
 
     lane.check("explain", &head, text("new words"));
@@ -372,4 +392,90 @@ fn a_cost_review_is_ok_only_for_the_commit_it_read() {
     says(&lane.page(), part, Mark::Note, "Convex cost: not needed");
     lane.check("review", &head, json!({"complete": true, "lenses": []}));
     says(&lane.page(), part, Mark::Unchecked, code);
+}
+
+const WHY: &str = "Why this exists";
+
+#[test]
+fn the_page_says_why_the_work_exists_and_who_said_so() {
+    let head = "a".repeat(40);
+    let issue = |body: &str| {
+        let text = json!({"title": "t", "body": body, "author": "ann", "created_at": "2026-12-01T10:00:00Z"});
+        Lane::of(&head, Some(text), None).page()
+    };
+    let cause = Cause {
+        why: format!("Ann lost a draft. ghp_{}", "a".repeat(30)),
+        when: Some("Tuesday".into()),
+        link: Some("https://chat/1".into()),
+    };
+    let text = json!({"title": "t", "body": "Something else."});
+    let page = Lane::of(&head, Some(text), Some(cause)).page();
+    let said: Vec<_> = rows(&page, WHY).iter().map(|r| &*r.text).collect();
+    assert_eq!(said[0], "Ann lost a draft. [redacted:github_token]");
+    assert_eq!(said[1], "when: Tuesday");
+    let by = actor("bot").agent.unwrap();
+    assert!(said[2].starts_with(&format!("written by {by} when it was queued, 20")));
+    assert_eq!(said[3], "source: https://chat/1");
+    says(&page, WHY, Mark::Unchecked, "only assumed");
+
+    let page = issue(
+        "<!-- a template -->\n\n# Problem\n\nDrafts get\nlost.\n\nMore.\n\n## Done when\n\n- x",
+    );
+    let said: Vec<_> = rows(&page, WHY).iter().map(|r| &*r.text).collect();
+    assert_eq!(said[0], "Drafts get lost.");
+    assert_eq!(
+        said[1],
+        "from the issue, in its own words, by ann, 2026-12-01"
+    );
+    assert_eq!(said[2], "source: https://github.com/o/r/issues/7");
+    says(&page, WHY, Mark::Unchecked, "only assumed");
+
+    for nothing in [
+        "",
+        "Part 1 of 2 of o/r#1\n\n**Done when:** x\n\nlater",
+        "done when: x",
+    ] {
+        let page = issue(nothing);
+        let [only] = rows(&page, WHY) else {
+            panic!("{nothing}: {page:?}");
+        };
+        assert_eq!(only.mark, Mark::Unchecked);
+        assert!(only.text.starts_with("not known: nobody recorded it"));
+    }
+    let long = &rows(&issue(&"é ".repeat(600)), WHY)[0].text.clone();
+    assert!(
+        long.chars().count() <= 500 && long.ends_with(" ..."),
+        "{long}"
+    );
+    let unread = Lane::of(&head, Some(json!({"error": "gh is down"})), None).page();
+    says(
+        &unread,
+        WHY,
+        Mark::Unchecked,
+        "could not be read: gh is down",
+    );
+}
+
+#[test]
+fn a_cause_is_checked_only_when_the_smoke_failed_before_and_passes_now() {
+    let head = "a".repeat(40);
+    let lane = Lane::of(
+        &head,
+        Some(json!({"title": "t", "body": "Drafts get lost."})),
+        None,
+    );
+    let before = json!({"smoke_failed_before": "b".repeat(40)});
+    lane.check("diff", &head, before);
+    says(&lane.page(), WHY, Mark::Unchecked, "only assumed");
+    lane.check("smoke", &head, json!({"result": "fail"}));
+    says(&lane.page(), WHY, Mark::Unchecked, "only assumed");
+    lane.check("smoke", &head, json!({"result": "pass"}));
+    says(
+        &lane.page(),
+        WHY,
+        Mark::Ok,
+        "checked: the smoke failed on bbbbbbb, before",
+    );
+    lane.check("diff", &head, json!({}));
+    says(&lane.page(), WHY, Mark::Unchecked, "only assumed");
 }
