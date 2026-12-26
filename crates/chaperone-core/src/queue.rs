@@ -737,8 +737,6 @@ impl Ledger {
             || exists(self.conn(), cut_off, [work])?)
     }
 
-    /// Records that finished lane `work` is done with what it was `told`, or, once settled,
-    /// that it works again.
     pub fn queue_settle(
         &self,
         actor: &Actor,
