@@ -6517,10 +6517,13 @@ fn add_files(l: &Lane, files: &[(&str, &[u8])]) {
     git(&l.wt, &["commit", "-qm", "files"], &[]);
 }
 
-/// A finding that `test` proves nothing, with the edit of lib.rs that shows it.
+/// A finding that `test` proves nothing, with the edit of lib.rs that shows it, and the change
+/// that makes a new test see lib.rs's `b`.
 fn claim(test: &str, old: &str, other: Value) -> Value {
+    let sees = json!({"path": format!("tests/{test}"), "old": "true", "new": "grep -q b lib.rs"});
+    let shows = if other.is_null() { sees } else { Value::Null };
     json!({"severity": "risk", "title": test, "body": "b", "path": format!("tests/{test}"),
-        "line": 1, "kind": "test", "breaks": {"test": test, "other": other,
+        "line": 1, "kind": "test", "breaks": {"test": test, "other": other, "shows": shows,
         "edits": [{"path": "lib.rs", "old": old, "new": "z"}]}})
 }
 
@@ -6546,7 +6549,8 @@ fn a_test_proven_to_prove_nothing_blocks_until_it_is_gone() {
     assert_eq!(out["stopped"]["check"], "review", "{out}");
     let shown = &out["stopped"]["findings"][0];
     assert_eq!(shown["severity"], "risk");
-    let said = "Proven: useless still passes with `b` made `z` in lib.rs. b";
+    let said = "Proven: useless still passes with `b` made `z` in lib.rs, and fails there once it \
+                has `true` made `grep -q b lib.rs` in tests/useless. b";
     assert_eq!(shown["body"], said);
     assert!(lane.prompts("# Review and merge")[0].contains("`sh run.sh <test>`"));
 
@@ -6554,8 +6558,7 @@ fn a_test_proven_to_prove_nothing_blocks_until_it_is_gone() {
     git(&lane.wt, &["rm", "-q", "tests/useless"], &[]);
     add_files(&lane, &[("tests/empty", b"true # empty\n")]);
     lane.smoke();
-    let mut empty = claim("empty", "b", Value::Null);
-    empty.as_object_mut().unwrap().remove("kind");
+    let empty = claim("empty", "b", Value::Null);
     recheck_raising(&lane, &runs, &[(&useless, "fixed")], json!([empty]), "yes");
     let out = lane.verify();
     assert_eq!(out["stopped"]["findings"][0]["title"], "empty", "{out}");
@@ -6609,6 +6612,75 @@ fn a_claim_the_run_does_not_prove_blocks_nothing() {
         assert!(bodies.iter().any(|b| b.contains(why)), "{why}: {bodies:?}");
     }
     assert!(findings.iter().all(|f| f["severity"] == "improvement"));
+}
+
+#[test]
+fn a_no_that_rests_on_claims_no_run_proves_is_a_yes() {
+    let with = |shows: Value| {
+        let mut claim = claim("useless", "b", Value::Null);
+        claim["breaks"]["shows"] = shows;
+        claim
+    };
+    let shows = |path: &str, old: &str, new: &str| json!({"path": path, "old": old, "new": new});
+    let found = json!([
+        with(Value::Null),
+        with(shows("tests/useless", "true", "grep -q a lib.rs")),
+        with(shows("tests/useless", "true", "false")),
+        with(shows("lib.rs", "a", "c")),
+    ]);
+    for would_meet in [json!([]), json!(["it is slow"])] {
+        let mut runs = lean("no", found.clone(), would_meet.clone());
+        let mut said: Value = serde_json::from_str(runs[0]["stdout"].as_str().unwrap()).unwrap();
+        said["structured_output"]["would_meet"] = would_meet.clone();
+        runs[0]["stdout"] = json!(said.to_string());
+        let lane = with_tests(runs, RERUN, &[USELESS]);
+        let out = lane.verify();
+        let results: Vec<_> = proofs(&lane).into_iter().map(|(_, r)| r).collect();
+        assert_eq!(results, ["not_proven"; 4]);
+        let stands = would_meet != json!([]);
+        let stopped = if stands {
+            json!("verdict")
+        } else {
+            Value::Null
+        };
+        assert_eq!(out["stopped"]["check"], stopped, "{out}");
+    }
+}
+
+#[test]
+fn a_blocker_of_a_recheck_is_no_claim_on_a_test() {
+    let runs = lean("no", risk("bug"), json!([]));
+    let lane = with_tests(
+        runs.clone(),
+        RERUN,
+        &[("tests/good", b"grep -q b lib.rs\n")],
+    );
+    lane.verify();
+    let bug = titled(&lane, "bug");
+    add_files(&lane, &[("lib.rs", b"a\nb\nc\n")]);
+    lane.smoke();
+    let raised = |title: &str, severity: &str, kind: &str| {
+        let mut f = claim("good", "b", Value::Null);
+        f["title"] = json!(title);
+        f["severity"] = json!(severity);
+        f["kind"] = json!(kind);
+        f["path"] = json!("lib.rs");
+        f["line"] = json!(3);
+        f
+    };
+    let found = json!([
+        raised("breaks it", "blocker", "test"),
+        raised("may break it", "risk", "behaviour"),
+    ]);
+    recheck_raising(&lane, &runs, &[(&bug, "fixed")], found, "no");
+    let out = lane.verify();
+    let blocking = out["stopped"]["findings"].as_array().unwrap().iter();
+    let blocking: Vec<_> = blocking.map(|f| (&f["title"], &f["severity"])).collect();
+    let (first, second) = (json!("breaks it"), json!("may break it"));
+    assert_eq!(
+        blocking,
+        [(&first, &json!("blocker")), (&second, &json!("risk"))]
+    );
 }
 
 #[test]

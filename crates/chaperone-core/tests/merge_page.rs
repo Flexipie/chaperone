@@ -405,8 +405,11 @@ fn a_case_is_ok_only_with_a_named_test_that_passed() {
     let named = json!([{"id": "seen", "test": "it::sees"}, {"id": "lost", "test": "it::was"}]);
     let review = json!({"complete": true, "lenses": [], "findings": [], "case_tests": named});
     lane.check("review", &head, review);
-    let lost = json!({"id": "lost", "how": "test", "shown": "test", "test": null});
-    lane.check("cases", &head, json!({"cases": [lost]}));
+    let unchecked = "seen [the test it::sees, not looked for in this commit]";
+    says(&lane.page(), part, Mark::Unchecked, unchecked);
+    let row = |id: &str, test: Value| json!({"id": id, "shown": "test", "test": test});
+    let rows = json!([row("seen", json!("it::sees")), row("lost", Value::Null)]);
+    lane.check("cases", &head, json!({"cases": rows}));
     let page = lane.page();
     says(&page, part, Mark::Ok, "seen [the test it::sees]");
     for id in ["none", "lost"] {

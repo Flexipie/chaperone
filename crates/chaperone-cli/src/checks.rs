@@ -2896,12 +2896,11 @@ impl Prover<'_> {
         };
         let mut made = Vec::new();
         for e in edits {
-            let failed = match self.broken(bench, &self.head, Some(e), test, &names)? {
+            let failed = match self.broken(bench, &self.head, &[(e, false)], test, &names)? {
                 Ok(failed) => failed,
                 Err(why) => return Ok(Proof::Unproven(why)),
             };
-            let shown = |t: &str| t.chars().take(100).collect::<String>();
-            let edit = format!("`{}` made `{}` in {}", shown(&e.old), shown(&e.new), e.path);
+            let edit = made_of(e);
             match (&c.other, failed.contains(test)) {
                 (None, true) => return Ok(Proof::Wrong(format!("with {edit}, {test} fails"))),
                 (Some(other), true) if !failed.contains(other) => {
@@ -2916,12 +2915,34 @@ impl Prover<'_> {
         }
         let made = made.join(", and with ");
         // The runner knows whether the base had it: a name in the source can be anything's.
-        let had = self.broken(bench, &self.base, None, test, &[test])?.is_ok();
+        let had = self.broken(bench, &self.base, &[], test, &[test])?.is_ok();
         Ok(match &c.other {
             Some(_) if had => Proof::Unproven(format!("{test} is not new")),
             Some(other) => Proof::Proven(format!("{test} and {other} fail together with {made}")),
-            None if !had => Proof::Proven(format!("{test} still passes with {made}")),
-            None => match self.broken(bench, &self.base, edits.first(), test, &[test])? {
+            None if !had => {
+                let Some(shows) = &c.shows else {
+                    return Ok(Proof::Unproven(format!(
+                        "{test} still passes, but the claim has no change to it that sees {made}"
+                    )));
+                };
+                let both = [(&edits[0], false), (shows, true)];
+                let whole = self.broken(bench, &self.head, &both[1..], test, &[test])?;
+                let seen = self.broken(bench, &self.head, &both, test, &[test])?;
+                let shows = made_of(shows);
+                match (whole, seen) {
+                    (Ok(whole), Ok(seen)) if whole.is_empty() && seen.contains(test) => {
+                        Proof::Proven(format!(
+                            "{test} still passes with {made}, and fails there once it has {shows}"
+                        ))
+                    }
+                    (Err(why), _) | (_, Err(why)) => Proof::Unproven(why),
+                    _ => Proof::Unproven(format!(
+                        "{test} still passes, but with {shows} it does not pass on the code as it \
+                         is and fail with {made}"
+                    )),
+                }
+            }
+            None => match self.broken(bench, &self.base, &[(&edits[0], false)], test, &[test])? {
                 Ok(before) if before.contains(test) => Proof::Proven(format!(
                     "{test} still passes, and before this change it failed, with {made}"
                 )),
@@ -2933,20 +2954,20 @@ impl Prover<'_> {
         })
     }
 
-    /// Those of the tests `names` that fail on `commit` with the edit made; or why that is
-    /// not known.
+    /// Those of the tests `names` that fail on `commit` with the edits made, each to test code
+    /// or not; or why that is not known.
     fn broken(
         &self,
         bench: &mut Bench,
         commit: &str,
-        edit: Option<&Edit>,
+        edits: &[(&Edit, bool)],
         test: &str,
         names: &[&str],
     ) -> Result<Result<BTreeSet<String>, String>, CliError> {
         let args = ["checkout", "-q", "--force", "--detach", commit];
         harness_git(&bench.checkout.dir, &args, bench.deadline)?;
-        if let Some(e) = edit {
-            if let Err(why) = self.edit(&bench.checkout.dir, e, test) {
+        for (e, to_test) in edits {
+            if let Err(why) = self.edit(&bench.checkout.dir, e, test, *to_test) {
                 return Ok(Err(why));
             }
             bench.text += &format!("edit of {}:\n{}\nnow:\n{}\n", e.path, e.old, e.new);
@@ -2975,7 +2996,7 @@ impl Prover<'_> {
         Ok(ran)
     }
 
-    fn edit(&self, dir: &Path, c: &Edit, test: &str) -> Result<(), String> {
+    fn edit(&self, dir: &Path, c: &Edit, test: &str, to_test: bool) -> Result<(), String> {
         let unread = |e| format!("{} cannot be read: {e}", c.path);
         let root = dir.canonicalize().map_err(unread)?;
         let file = root.join(&c.path).canonicalize().map_err(unread)?;
@@ -3001,11 +3022,18 @@ impl Prover<'_> {
             Some(module) => at > module,
             None => rel.to_lowercase().contains("test") && text.contains(own_name(test)),
         };
-        if own || self.test_files.iter().any(|g| glob(g, rel)) {
-            return Err(format!("its edit in {rel} is to test code"));
+        let own = own || self.test_files.iter().any(|g| glob(g, rel));
+        if own != to_test {
+            let not = if to_test { "not " } else { "" };
+            return Err(format!("its edit in {rel} is {not}to test code"));
         }
         std::fs::write(&file, text.replacen(&c.old, &c.new, 1)).map_err(unread)
     }
+}
+
+fn made_of(e: &Edit) -> String {
+    let shown = |t: &str| t.chars().take(100).collect::<String>();
+    format!("`{}` made `{}` in {}", shown(&e.old), shown(&e.new), e.path)
 }
 
 /// Tests that never ran do not refuse: `verify` runs them after the review, so no decision is

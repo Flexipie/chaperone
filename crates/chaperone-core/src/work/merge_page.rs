@@ -266,10 +266,9 @@ fn done_when(
     };
     let passed = is("tests.passed") || is("tests.carried");
     let checked = cases::on_head(ledger, work, head)?;
-    let gone = |id: &str| {
-        let mut cases = checked.iter().flat_map(|p| p.rest.get("cases"));
-        let null = |c: &Value| c["id"] == id && c.get("test") == Some(&Value::Null);
-        cases.any(|c| c.as_array().is_some_and(|c| c.iter().any(null)))
+    let row = |id: &str| {
+        let cases = checked.as_ref()?.rest.get("cases")?.as_array()?;
+        cases.iter().find(|c| c["id"] == id)?.get("test")
     };
     match cases::shown(ledger, store, work, head) {
         Err(LedgerError::Io(e)) => {
@@ -290,13 +289,19 @@ fn done_when(
                         Unchecked,
                         "a test, as the plan says; no review looked for it".into(),
                     ),
-                    Some(Some(test)) if !gone(str(c, "id")) => match passed {
-                        true => (Good, format!("the test {test}")),
-                        false => (
-                            Unchecked,
-                            format!("the test {test}, not passed on this commit"),
-                        ),
-                    },
+                    Some(Some(test)) if row(str(c, "id")) != Some(&Value::Null) => {
+                        match row(str(c, "id")).and_then(Value::as_str) == Some(test) {
+                            true if passed => (Good, format!("the test {test}")),
+                            true => (
+                                Unchecked,
+                                format!("the test {test}, not passed on this commit"),
+                            ),
+                            false => (
+                                Unchecked,
+                                format!("the test {test}, not looked for in this commit"),
+                            ),
+                        }
+                    }
                     Some(_) => (Unchecked, "no test or smoke shows it".into()),
                 },
                 "run" => (Good, "the smoke".into()),

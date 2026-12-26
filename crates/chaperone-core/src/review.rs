@@ -206,17 +206,20 @@ fn claims(facts: &Facts) -> String {
         "\n## Tests that prove nothing\n\nThe harness can prove that a test proves nothing, and one it \
          proved blocks. Look for a test the change adds that cannot fail, or that shows nothing \
          another test does not, and for one the base had that the change made unable to fail. \
-         Raise each as a finding of its own on the test's path and line, a `risk` (of kind \
-         `test`, where a finding has a kind), with `breaks`:\n\n\
+         Raise each as a finding of its own on the test's path and line, a `risk` of kind \
+         `test`, with `breaks`:\n\n\
          - `test`: its name as the runner prints it; the harness runs `{command} <test>`.\n\
          - `edits`: one small edit to code that is not a test (`path`, `old`, `new`), after which \
          the behaviour the test names is broken and the code still builds. `old` is copied \
          exactly and is in the file once.\n\
          - `other`: null; or, for a test that shows nothing another one does not, the other's \
          name. Then give two or three edits, each to another part of what the test reaches, the \
-         one most likely to fail this test and not the other among them.\n\n\
+         one most likely to fail this test and not the other among them.\n\
+         - `shows`: for a test the change adds, with `other` null, one small change to its own \
+         code (`path`, `old`, `new`) after which it passes, and fails once the edit is made too: \
+         it shows that the edit breaks something the test could see. Else null.\n\n\
          The harness makes each edit in a checkout of its own and runs those tests alone. A test \
-         that still passes, or a pair that fails together on every edit, blocks as a `risk`. A \
+         that still passes where `shows` has it fail, or a pair that fails together on every edit, blocks as a `risk`. A \
          test that fails by itself drops your finding. Anything else leaves it a note. The first {CLAIMS} are \
          tried. `breaks` is null on every other finding.\n"
     )
@@ -229,6 +232,8 @@ pub struct Breaks {
     pub test: String,
     pub other: Option<String>,
     pub edits: Vec<Edit>,
+    /// The change to `test` that makes it see the edit.
+    pub shows: Option<Edit>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -703,17 +708,21 @@ fn found_schema(facts: &Facts) -> Value {
     let mut found = schema()["properties"]["findings"].clone();
     if facts.rerun.is_some() {
         let text = json!({"type": "string"});
+        let edit = |kind: Value| {
+            json!({
+                "type": kind,
+                "additionalProperties": false,
+                "required": ["path", "old", "new"],
+                "properties": {"path": text, "old": text, "new": text},
+            })
+        };
         found["items"]["properties"]["breaks"] = json!({
             "type": ["object", "null"],
             "additionalProperties": false,
-            "required": ["test", "other", "edits"],
+            "required": ["test", "other", "edits", "shows"],
             "properties": {"test": text, "other": {"type": ["string", "null"]},
-                "edits": {"type": "array", "items": {
-                    "type": "object",
-                    "additionalProperties": false,
-                    "required": ["path", "old", "new"],
-                    "properties": {"path": text, "old": text, "new": text},
-                }}},
+                "edits": {"type": "array", "items": edit(json!("object"))},
+                "shows": edit(json!(["object", "null"]))},
         });
         if let Some(required) = found["items"]["required"].as_array_mut() {
             required.push(json!("breaks"));
@@ -722,15 +731,31 @@ fn found_schema(facts: &Facts) -> Value {
     found
 }
 
+/// Adds a required `kind` to the findings `found`.
+fn ask_kind(found: &mut Value) {
+    found["items"]["properties"]["kind"] = json!({"type": "string", "enum": KINDS});
+    if let Some(required) = found["items"]["required"].as_array_mut() {
+        required.push(json!("kind"));
+    }
+}
+
+/// Takes the `kind` out of a finding as answered. Only a `test` one keeps its [`Breaks`].
+fn take_kind(item: &mut Value) -> Option<String> {
+    let item = item.as_object_mut()?;
+    let kind = item.remove("kind");
+    let kind = kind.as_ref().and_then(Value::as_str).map(String::from);
+    if kind.as_deref() != Some("test") {
+        item.remove("breaks");
+    }
+    kind
+}
+
 /// The [`LEAN`] session's answer: [`found_schema`]'s findings, each with its
 /// `kind`, the verdict's fields, and [`CaseTest`]s when `facts.cases` asks for them.
 fn lean_schema(facts: &Facts) -> Value {
     let mut lean = crate::verdict::schema();
     let mut found = found_schema(facts);
-    found["items"]["properties"]["kind"] = json!({"type": "string", "enum": KINDS});
-    if let Some(required) = found["items"]["required"].as_array_mut() {
-        required.push(json!("kind"));
-    }
+    ask_kind(&mut found);
     lean["properties"]["findings"] = found;
     if let Some(required) = lean["required"].as_array_mut() {
         required.push(json!("findings"));
@@ -797,14 +822,8 @@ fn lean_said(output: Value) -> Result<LeanSaid, String> {
     let case_tests = case_tests(&mut said).map_err(|e| format!("not a lean answer: {e}"))?;
     let mut kinds = Vec::new();
     for item in items.as_array_mut().into_iter().flatten() {
-        let kind = item.as_object_mut().and_then(|i| i.remove("kind"));
-        match kind.as_ref().and_then(Value::as_str) {
-            Some(k) if KINDS.contains(&k) => {
-                if k != "test" {
-                    item.as_object_mut().and_then(|i| i.remove("breaks"));
-                }
-                kinds.push(k.to_string());
-            }
+        match take_kind(item) {
+            Some(k) if KINDS.contains(&&*k) => kinds.push(k),
             _ => {
                 return Err(format!(
                     "not a lean answer: a finding's kind is not one of {KINDS:?}"
@@ -879,7 +898,7 @@ pub fn findings(lens: &str, output: Value) -> Result<Vec<Finding>, String> {
             severity = "risk".into();
             rest.insert("raised_as".into(), json!("question"));
         }
-        if let Some(breaks) = f.breaks {
+        if let Some(breaks) = f.breaks.filter(|_| severity != "blocker") {
             let raised_as = std::mem::replace(&mut severity, "improvement".into());
             rest.insert("raised_as".into(), json!(raised_as));
             rest.insert("kind".into(), json!("test"));
@@ -1376,6 +1395,9 @@ pub fn recheck(
         let mut found = found_schema(facts);
         found["items"]["properties"]["severity"]["enum"] = json!(RAISED);
         found["items"]["properties"]["yes_is_bug"]["enum"] = json!([false]);
+        if facts.rerun.is_some() {
+            ask_kind(&mut found);
+        }
         schema["properties"]["findings"] = found;
         if let Some(required) = schema["required"].as_array_mut() {
             required.push(json!("findings"));
@@ -1403,8 +1425,11 @@ pub fn recheck(
         };
         let mut found = Vec::new();
         if raises {
-            let items = json!({"findings": out.remove("findings")});
-            found = self::findings("recheck", items)?;
+            let mut items = out.remove("findings").unwrap_or_default();
+            for item in items.as_array_mut().into_iter().flatten() {
+                take_kind(item);
+            }
+            found = self::findings("recheck", json!({"findings": items}))?;
         }
         for f in &found {
             if !RAISED.contains(&f.severity.as_str()) && !f.rest.contains_key("breaks") {
@@ -2492,7 +2517,9 @@ pub fn record(
             bars += "\nA finding below that starts with `Proven:` is `fixed` only when its test is \
                      gone or was changed: one that still passed now fails with the edit it shows, \
                      and one that failed together with another test now fails where that one does \
-                     not.\n";
+                     not. The reviewer chose the edit, so the lane's proof disproves such a finding \
+                     when it names an edit that breaks what the test names and fails it (for a \
+                     copy, it and not the other).\n";
         }
         let shown = cases(ledger, store, input.work, &input.head)?;
         if shown.contains(ASKS_CASE_TESTS) {
