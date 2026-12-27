@@ -2806,7 +2806,6 @@ fn a_carried_approval_does_not_lift_an_overrule_the_lane_has_not_read() {
 
 #[test]
 fn an_approval_is_carried_only_over_the_repos_default_branch() {
-    // A branch of the lane's own, with a commit the owner never saw.
     let helper = |lane: &Risky| {
         lane.git(&["checkout", "-qb", "helper", "main"]);
         std::fs::write(lane.dir.path().join("wt/unseen.rs"), "unseen\n").unwrap();
