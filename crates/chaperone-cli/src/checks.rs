@@ -1577,8 +1577,8 @@ fn pr_body(
     if let Some(result) = smoke["harness"]["result"].as_str() {
         smokes.push(format!("harness run {result}"));
     }
-    let not_run = &smoke["harness"]["not_run"];
-    if not_run.is_array() {
+    let runs = [&smoke["harness"], &smoke["from"]["harness"]].map(|run| &run["not_run"]);
+    if let Some(not_run) = runs.into_iter().find(|n| n.is_array()) {
         smokes.push(format!("not run: {}", suites_said(not_run)));
     }
     let claim = &smoke["lane_claim"];

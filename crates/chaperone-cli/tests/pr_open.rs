@@ -260,6 +260,13 @@ fn pr_open_names_the_smoke_that_was_not_run() {
     let body = lane.file("body.md");
     let line = "harness run pass; not run: mac needs macos, this machine is linux\n";
     assert!(body.contains(line), "{body}");
+
+    git(&lane.wt, &["add", "."], &[("docs/n.md", b"x\n")]);
+    git(&lane.wt, &["commit", "-qm", "docs"], &[]);
+    lane.run("lane", &["pr", "open", "--work", "1"]);
+    let body = lane.file("body.md");
+    let line = "- Smoke: not run: mac needs macos, this machine is linux\n";
+    assert!(body.contains(line), "{body}");
 }
 
 /// `lane` with `feat` rebuilt on a branch `lower`, pushed when `push`.
