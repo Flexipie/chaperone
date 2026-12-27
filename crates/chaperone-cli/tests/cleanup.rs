@@ -459,7 +459,7 @@ fn a_worktree_a_lane_starts_in_while_it_is_checked_stays() {
             );
             let script = format!(
                 "set -e\nexport DAISY_AGENT=x DAISY_SESSION=x\nrm {}\nwt={}\n\
-                 c() {{ {exe} --db {} \"$@\"; }}\n{start}",
+                 c() {{ '{exe}' --db {} \"$@\"; }}\n{start}",
                 m.at("meanwhile").display(),
                 wt.display(),
                 db.display()
