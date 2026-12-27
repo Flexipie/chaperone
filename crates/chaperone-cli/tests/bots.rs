@@ -399,23 +399,16 @@ fn a_bot_never_passes_for_who_started_it() {
         .args(["bots", "--machine=server", "run", "sweep"])
         .env("PATH", format!("{}:{path}", s.dir.path().display()))
         .envs([("DAISY_AGENT", "ana"), ("DAISY_SESSION", "s")])
-        .envs([("CLAUDE_CODE_SESSION_ID", "chat"), ("CHAPERONE_FROM", "ui")])
+        .envs([("CLAUDE_CODE_SESSION_ID", "chat"), ("CLAUDECODE", "1")])
+        .envs([("CHAPERONE_FROM", "ui"), ("CODEX_HOME", "kept")])
         .output()
         .unwrap();
     assert!(out.status.success(), "{out:?}");
     let env = std::fs::read_to_string(s.path("server/env")).unwrap();
-    let kept = |l: &&str| {
-        [
-            "CHAPERONE_LOCAL=",
-            "CHAPERONE_FROM=",
-            "DAISY_AGENT=",
-            "DAISY_SESSION=",
-            "CLAUDE_CODE_SESSION_ID=",
-        ]
-        .iter()
-        .any(|var| l.starts_with(var))
-    };
-    assert_eq!(env.lines().find(kept), None);
+    let gone = ["CHAPERONE_", "DAISY_", "CLAUDECODE", "CLAUDE_CODE_SESSION"];
+    let left = |l: &&str| gone.iter().any(|name| l.starts_with(name));
+    assert_eq!(env.lines().find(left), None);
+    assert!(env.contains("CODEX_HOME=kept"));
 }
 
 /// What `run` starts goes on after the command returned.

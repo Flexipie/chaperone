@@ -11,6 +11,7 @@ use chaperone_core::checks::line_break;
 use chaperone_core::child::{self, Failed};
 use chaperone_core::ledger::{Ledger, Refusal, redact_text};
 use chaperone_core::queue::Elsewhere;
+use chaperone_core::runner::{codex_login, session_var};
 use chaperone_core::work::pr_ref_ok;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -20,7 +21,7 @@ use crate::cli::{BotArgs, BotsCmd};
 use crate::issues::same;
 use crate::lanes::{SHARED_SECS, things};
 use crate::machines::{ALL_LANES, BOTS, Machines, QUEUE, argv};
-use crate::merge::{FROM, LOCAL, SESSION_MARKERS, from_another};
+use crate::merge::from_another;
 use crate::output::{CliError, ErrorBody, Meta, Outcome};
 use crate::queue;
 use crate::work::items;
@@ -33,15 +34,6 @@ const OUT_CAP: usize = 1 << 20;
 const MAX_BOTS: usize = 50;
 const MAX_RUNS: usize = 10;
 const MAX_CHARS: usize = 500;
-/// By these a bot that `run` leaves running would pass for the owner's link from another machine,
-/// or for the session that started it.
-const CALLERS: [&str; 5] = [
-    LOCAL,
-    FROM,
-    "DAISY_AGENT",
-    "DAISY_SESSION",
-    "CLAUDE_CODE_SESSION_ID",
-];
 /// GraphQL refuses one name for two enums, so each `state` has its own.
 const STATES: &str = "... on PullRequest { pr: state } ... on Issue { issue: state stateReason }";
 
@@ -276,7 +268,10 @@ impl Bots {
         };
         let mut cmd = Command::new(program);
         cmd.args(&self.command[1..]).args(args).current_dir(dir);
-        for var in CALLERS.into_iter().chain(SESSION_MARKERS) {
+        // With these the bot would pass for the owner's link from another machine, or for the
+        // session that started it.
+        let callers = std::env::vars_os().map(|(name, _)| name);
+        for var in callers.filter(|name| session_var(name) && !codex_login(name)) {
             cmd.env_remove(var);
         }
         let (limit, out) = match args {
