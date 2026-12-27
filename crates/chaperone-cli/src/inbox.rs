@@ -28,6 +28,7 @@ use crate::plans::{CLAUDE_LEFT, claude_left};
 use crate::queue::Others;
 use crate::quiet::Watch;
 use crate::said;
+use crate::suites;
 use crate::work::{items, one, value};
 
 /// The order rows are listed in.
@@ -245,6 +246,12 @@ pub fn rows(
         let asked = questions.iter().any(|q| q.work_id == lane.item.id);
         if let Some(why) = &lane.refused {
             rows.push(lane_row(&lane, "needs you", Some(why)));
+        } else if let Some((state, why)) = suites::of_lane(ledger, &lane)? {
+            let mut row = lane_row(&lane, state, Some(&why));
+            if state == suites::WAITS {
+                row["group"] = json!("ready");
+            }
+            rows.push(row);
         } else if lane.board.as_ref().is_some_and(|b| b.ready) {
             let mut row = lane_row(&lane, "ready", lane.item.pr_ref.as_deref());
             row["order"] = json!(overlap::said(&orders, lane.item.id).map(|(_, text)| text));
@@ -423,7 +430,7 @@ fn sort(rows: &mut [Value]) {
         let state = by_state.then(|| r["state"].to_string());
         (
             group,
-            r["state"] == MERGING,
+            r["state"] == MERGING || r["state"] == suites::WAITS,
             !r["answer"].is_null(),
             r["to"] == "orchestrator",
             state,
@@ -501,7 +508,9 @@ pub(crate) fn open_risk_or_waits(
 }
 
 pub(crate) fn lane_row(lane: &LaneRow, state: &str, why: Option<&str>) -> Value {
-    item_row(&lane.item, state, why.unwrap_or_default())
+    let mut row = item_row(&lane.item, state, why.unwrap_or_default());
+    row["full_send"] = json!(lane.full_send);
+    row
 }
 
 fn item_row(w: &WorkItem, state: &str, why: &str) -> Value {
@@ -565,7 +574,11 @@ pub(crate) fn line(row: &Value, here: &str) -> String {
             order => format!("  {order}"),
         };
         let why = show("why");
-        format!("{state}  {at}{name}  {why}{order}  ({})", show("title"))
+        let sent = row["full_send"].as_object().map_or("", |_| "  full send");
+        format!(
+            "{state}  {at}{name}  {why}{order}{sent}  ({})",
+            show("title")
+        )
     } else if let Some(answer) = row["answer"]["text"].as_str() {
         format!("{state}  {at}{id}  {name}  {answer}  (asked: {question})")
     } else {

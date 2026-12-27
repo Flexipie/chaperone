@@ -19,6 +19,7 @@ use crate::holds;
 use crate::machines::{ALL_LANES, LANES, Machines, unread};
 use crate::output::{CliError, Meta, Outcome, write_text};
 use crate::quiet::Watch;
+use crate::suites;
 use crate::tui::age;
 
 /// How long each GitHub query may take; they run at once.
@@ -151,6 +152,15 @@ pub fn rows(
     let (holds, watch) = (holds::on(ledger)?, Watch::new(ledger, agents)?);
     for (row, l) in rows.iter_mut().zip(lanes) {
         let w = &l.item;
+        let on_mac = suites::of_ready(ledger, l)?;
+        row["suites"] = json!(on_mac);
+        let said = suites::said(ledger, w.id, w.repo_slug.as_deref(), &on_mac)?;
+        let why = row["why"].as_str().unwrap_or_default();
+        let to_merge = row["lane"] == "ready" || why.starts_with("review and merge");
+        if let Some((state, why)) = said.filter(|_| l.refused.is_none() && to_merge) {
+            row["lane"] = json!("in review");
+            row["why"] = json!(format!("{state}: {why}"));
+        }
         let gone = agents.is_some() && row["agent"].is_null();
         let asks = w.next_action.as_deref().unwrap_or_default();
         let waits = matches!(w.status.as_str(), "claimed" | "active") && w.lease_state == "active";
@@ -524,7 +534,7 @@ fn row(l: &LaneRow, agents: Option<&[Value]>, github: &Value) -> Value {
         "open_threads": open_threads, "people_threads": people, "pending_reviews": pending_reviews,
         "has_handoff": has_handoff, "handoff": board.and_then(|b| b.handoff.as_ref()),
         "ready_reason": board.map(|b| &b.ready_reason), "quiet_h": q, "source": w.source,
-        "tracker_state": issue.as_str().map(str::to_lowercase), "next_action": w.next_action,
+        "tracker_state": issue.as_str().map(str::to_lowercase), "next_action": w.next_action, "full_send": l.full_send,
         "step": l.progress.step, "review_round": l.progress.review_round,
         "last_activity_at": l.progress.last_activity_at, "missing": missing,
         "running_check": l.progress.running_check,

@@ -21,6 +21,7 @@ use crate::inbox::span;
 use crate::lane::{COUNTED, spent, started, symbol};
 use crate::lanes::MERGING;
 use crate::orchestrate::ago;
+use crate::suites;
 
 const WIDE: u16 = 120;
 /// A `lanes` row's new tokens, those read from cache and the total.
@@ -2753,6 +2754,7 @@ fn group(row: &Value) -> &'static str {
         ("choice", "overruled") => "Chosen for you, overruled",
         ("choice", _) => "Chosen for you",
         ("ready", MERGING) => "In the merge queue",
+        ("ready", suites::WAITS) => "Waits for a Mac",
         ("ready", _) => "Ready to merge",
         ("queue", "not read") => "Merge queue not read",
         ("queue", "restarting") => "Orchestrator restarting",
@@ -2797,7 +2799,7 @@ fn give_lines(entries: &mut Vec<Entry>, room: usize, needs: impl Fn(usize) -> us
 fn asks(row: &Value) -> &str {
     match str(row, "group") {
         "question" => str(row, "question"),
-        "ready" if row["state"] == MERGING => str(row, "says"),
+        "ready" if row["state"] == MERGING || row["state"] == suites::WAITS => str(row, "says"),
         "ready" if !row["order"].is_null() => str(row, "order"),
         "ready" => str(row, "title"),
         "choice" => str(row, "choice"),

@@ -2,7 +2,9 @@ What needs you, across repos and machines
 
 What needs you, across repos, one line each: open questions, answers their lane has not read yet, lanes ready to merge, lanes blocked or stopped, what `queue run` does not start until you act and orchestrators nothing wakes, then the newest choices orchestrators made for you (`overrule`) and a line per repo: whether it is looked after. A lane whose PR is in GitHub's merge queue says its position, one thrown out of it the reason. From this machine's ledger and that of each other machine in machines.toml, over ssh: its rows as last read, with their age, while a new reading for the next call is taken in the background. Read-only
 
-machines.toml, beside the ledger, has `machine = "<this one's name>"`, for each other one a `[[remote]]` table with `machine`, `ssh` (its host) and, if wanted, `terminal = "mosh"`, and under `[repos]` the machines a repo may run on, `"owner/name" = ["<machine>"]` (one left out: this one alone). ssh must find `chaperone` on the PATH of the other machine
+machines.toml, beside the ledger, has `machine = "<this one's name>"`, for each other one a `[[remote]]` table with `machine`, `ssh` (its host) and, if wanted, `terminal = "mosh"`, and under `[repos]` the machines a repo may run on, `"owner/name" = ["<machine>"]` (one left out: this one alone). ssh must find `chaperone` on the PATH of the other machine.
+
+A `[[tests.suites]]` of the base profile that needs macos, on a lane whose machine is no Mac, is run by a Mac before the merge, by the `queue run` timer there: its machines.toml has the lane's machine as a `[[remote]]` and names itself for the repo under `[repos]`. Of the Macs that asked in the last 15 minutes one with a free slot runs it, then the quickest so far; `[checks."owner/name"]` with `"<suite>" = "<machine>"`, in the machines.toml of the lane's machine, picks one yourself. Until it passed the lane `waits for a Mac` and `merge` refuses it
 
 Usage: chaperone inbox [OPTIONS]
 

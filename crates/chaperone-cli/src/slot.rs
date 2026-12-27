@@ -135,6 +135,12 @@ pub fn run(db: &Path, command: &[String], repo: Option<String>) -> Result<Infall
     )
 }
 
+/// Whether the machine has a free slot now.
+pub fn free() -> Result<bool, CliError> {
+    let queue = slot::list(&dir()?)?;
+    Ok(queue.waiting.is_empty() && queue.held.len() < limit()?.get() as usize)
+}
+
 pub fn waiting() -> Result<Vec<String>, CliError> {
     let queue = slot::list(&dir()?)?;
     Ok(queue.waiting.into_iter().map(|e| e.lane).collect())

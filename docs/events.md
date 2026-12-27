@@ -12,7 +12,7 @@ One row in `events`. The log is the truth, and every other table is a fold of it
 | --- | --- | --- |
 | `id` | integer | Log order. Assigned by the write, never reused. |
 | `kind` | text | One of the M1 kinds below. A reserved kind is refused. |
-| `lane_id` | integer, nullable | Null for `spec.*`, `queue.*`, `orchestrator.*`, `session.held`, `bot.asked`, `dossier.noted`, `backlog.prioritised` and the `usage.reported` of a review no lane ran. |
+| `lane_id` | integer, nullable | Null for `spec.*`, `queue.*`, `orchestrator.*`, `session.held`, `bot.asked`, `dossier.noted`, `backlog.prioritised`, the `usage.reported` of a review no lane ran and the `full_send.switched` of a queued issue. |
 | `spec_id` | integer, nullable | On `spec.*`, and on `lane.created` with `--spec`. |
 | `actor` | `{agent, session}` | From `--agent` and `--session`, or `DAISY_AGENT` and `DAISY_SESSION`. |
 | `idempotency_key` | text, nullable, unique | The same key and kind returns the stored event. A key of another kind is `invalid_input`. |
@@ -27,7 +27,7 @@ One row in `events`. The log is the truth, and every other table is a fold of it
 - A replay returns the stored event, even when the new payload differs.
 - These kinds change no lane column and leave the lane's `updated_at`: `gate.denied`, `check.*`,
   `finding.updated`, `lane.ready_overridden`, `usage.reported`, `pr.merged`, `merge.approved`,
-  `escape.recorded`, `attention.recorded`, and a `lane.updated` with `slot_run`.
+  `escape.recorded`, `attention.recorded`, `full_send.switched`, and a `lane.updated` with `slot_run`.
 - A heartbeat writes no event. `lease_expires_at` and `last_heartbeat_at` are outside the fold.
 - Secrets in prose fields are stored as `[redacted:<kind>]`, and `redactions` is their count. A
   secret in any other field, a key or the actor is `invalid_input`.
@@ -66,7 +66,7 @@ A lane is a work item. `changed` is `{column: {from, to}}`, the lane columns the
 | Kind | Command | Payload |
 | --- | --- | --- |
 | `lane.created` | `work create`, `ask --key` | `title`, `source`, `source_id`, `repo`, `next_action`, `lane_key`, `lane_pos`, `kind`, `pr_flow` |
-| `lane.claimed` | `work claim` | `lease_secs`, `lease_expires_at`, `changed`, optional `account`; on the first claim the stamp `pipeline_id`, `pipeline_hash`, `route`, and optional `source_text`: `{title, body, from}`, from gh also `author` and `created_at` (`harness`: read by gh, as is one with no `from`; `caller`: `--source-text-file`) or `{error}` |
+| `lane.claimed` | `work claim` | `lease_secs`, `lease_expires_at`, `changed`, optional `account`; where it took the issue out of the queue `full_send` (that item's `full_send.switched` when it was on, else null); on the first claim the stamp `pipeline_id`, `pipeline_hash`, `route`, and optional `source_text`: `{title, body, from}`, from gh also `author` and `created_at` (`harness`: read by gh, as is one with no `from`; `caller`: `--source-text-file`) or `{error}` |
 | `lane.renewed` | `work claim` by the holder | `lease_secs`, `lease_expires_at`, optional `account`, `changed` |
 | `lane.taken_over` | `work claim` | `from {agent, session}`, `reason` (`lease expired` with `expired_at`, or `forced` with `live_until`), `lease_secs`, `lease_expires_at`, optional `account`, `changed` |
 | `lane.updated` | `work update`, `work words`, `pr open`, `verify --hand-off`, `queue run`, `hook`, `slot run` | `changed`, optional `reason`, `head_sha` (the commit `pr open` pushed; `reason` is then `ci fix` or `base merge` when it was only that), `words {summary, brief, commit}` (`work words` only), `ci_wait` (the head whose CI `queue run` waits for, with `from`, the newest event when its `verify` began, or with `reason` when it cannot end green and no agent could be told, or with `from` and `reran`, the names of the known flakes `queue run` reruns on it, once per head; null when the wait ended, with its `reason`), `slot_run {wait_ms, run_ms}` (`slot run` only, once its command ended: the wait for the slot, and the command), `no_machine {head, jobs}` (the jobs GitHub cancelled on that head before any machine took them, which `queue run` reran; with `ci_wait` and `from` on a lane that waits for CI; it leaves `updated_at`) |
@@ -88,7 +88,7 @@ A lane is a work item. `changed` is `{column: {from, to}}`, the lane columns the
 | Kind | Command | Payload |
 | --- | --- | --- |
 | `check.requested` | `reviews record`, job not done | `check` (`local_review` or `pr_review`), `job`, `head_sha`, `review {status, phase, source, pr_ref, branch, repo}` |
-| `check.finished` | `check record`, `check run`, `check waive`, `check overturn`, `verify`, `pr open`, `explain`, `reviews record`, a ready `work handoff` and `queue run` (a `tests` pass read from CI) | `check`, `outcome`, `head_sha`, `producer`, optional `evidence_ref`, and the check's own fields (next section) |
+| `check.finished` | `check record`, `check run`, `check waive`, `check overturn`, `verify`, `pr open`, `explain`, `reviews record`, a ready `work handoff` `queue run` (a `tests` pass read from CI) and `suite record` (a suite another machine ran) | `check`, `outcome`, `head_sha`, `producer`, optional `evidence_ref`, and the check's own fields (next section) |
 | `finding.updated` | `finding dispute`, `waive`, `answer`, `overturn`, `label`; a recheck in `check run review` | `check_event_id`, `finding_key`, `status`, `reason`, `head_sha` (the commit that fixes it, with `fixed`), `waiver {kind, ref}` (with `waived`; `kind` is `fixed`, `disproved`, `scope`, `deferred` or `accepted`), `label` (`wrong`, `intentional`, `did_not_matter` or `fixed`; `status` is then unchanged; `wrong` on a risk that blocks is the lane's proof, which a recheck rules on), `producer` (a recheck's ruling) |
 
 A finding starts `open`. `open`, `verified` and `disputed` are unsettled. "Lane" is a session that has
@@ -111,7 +111,7 @@ An event of a pipeline that is gone can also hold `accepted` or `deferred`.
 | Kind | Command | Payload |
 | --- | --- | --- |
 | `pr.opened` | `pr open`, or `work update --pr` when the lane had none | `pr`, `head_sha` (the commit it was opened on, else the latest handoff's, else absent), `changed`, optional `reason` |
-| `pr.merged` | `work merged`, `merge`, `work sweep-merged`, `queue run` | `pr`, `merge_sha`, `head_sha` (the PR head that merged), `merged_at` (the forge's time; `at` is when it was recorded), `patch_id` (nullable) |
+| `pr.merged` | `work merged`, `merge`, `work sweep-merged`, `queue run` | `pr`, `merge_sha`, `head_sha` (the PR head that merged), `merged_at` (the forge's time; `at` is when it was recorded), `patch_id` (nullable), `full_send` (only when it was on as this was recorded: `event`, the switch's, `by` who turned it on, and `at`) |
 | `merge.approved` | `approve`, or `a` in the UI's merge dialog | `pr`, `head_sha` (the full sha approved: no other commit) |
 
 A handoff can set the PR first: then its `changed.pr_ref.from` is null and there is no `pr.opened`.
@@ -166,6 +166,7 @@ A handoff can set the PR first: then its `changed.pr_ref.from` is null and there
 | `queue.switched` | `queue level`, `queue pause`, `queue resume` | `on` (false is a pause), `repo`; for a repo at `auto` also `path` and `ready_cap` |
 | `queue.started` | `queue run` | `key`, `repo`, `work_id`, `why` |
 | `queue.marked` | `queue add --direct`, `queue add --approve`, `queue direct` | `key`, `repo`, `added_at` (of the item it marks), `mark` (`direct` or `approve`) |
+| `full_send.switched` | `queue full-send`, `queue add --full-send` | `key` (a lane without one: its id), `repo`, `on`; for a queued issue `added_at` (of the item). The newest counts. A lane also has what its `lane.claimed` carries, until `lane.reopened`, `pr.merged` or its end |
 | `queue.failed` | `queue run` | `why`; for one item `key`, `repo`, `work_id` (null when no lane was claimed). Without `key`, nothing can start |
 
 ### Orchestrator
@@ -263,7 +264,8 @@ Below, "claim" is a session's `smoke`, "daisy" both daisy reviews, any other che
 | `result` | `tests`, `smoke`, `cases`, `fits` | `pass` or `fail`; on `cases`, `fail` when sent back; on `fits` also `conflict`, with no command run. A `fits` result stands for its `head_sha` and `base` (a `fail` until `--again`), unless its last command's `exit` is null |
 | `commands` | `tests`, `smoke`, `fits` | `{argv, exit, ms}` of each that ran, reruns included; `exit` null when killed or timed out |
 | `suites` | `tests`, `smoke`, `fits` | The names of the suites that ran or began to; absent when none did. A failed `tests` or `smoke` with one stands on its commit until a run that can run it, whatever a run without it says |
-| `not_run` | `tests`, `smoke`, `fits` | `{name, why}` of each `[[tests.suites]]` (`[[smoke.suites]]`, `[[fits.suites]]`) this machine cannot run; absent when it can run all. `result` is about the rest only |
+| `not_run` | `tests`, `smoke`, `fits` | `{name, why, needs}` (`needs` as the profile has it; none before #727) of each `[[tests.suites]]` (`[[smoke.suites]]`, `[[fits.suites]]`) this machine cannot run; absent when it can run all. `result` is about the rest only |
+| `only_suites` | `tests` | `true` on a result another machine wrote back of its one `suites` entry (#727): `machine` is that one, `profile` the base profile's sha256 there. A pass leaves the `result` of the rest as it is, a `fail` fails the commit's tests. One per commit and suite |
 | `timed_out`, `output_truncated` | `tests`, `smoke`, `fits` | Past `timeout_secs`; some output was not kept |
 | `dirty`, `head_moved`, `status_cut`, `ignored_files` | `tests`, `smoke`, `fits` | The checkout afterwards: the first three fail the run, the last is a count; null after a failed command |
 | `scope`, `changed_base` | `tests` | `full`, or `changed` with the merge base given to `[tests] changed` |

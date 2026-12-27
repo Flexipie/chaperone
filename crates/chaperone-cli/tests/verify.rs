@@ -7278,6 +7278,9 @@ fn a_ready_line_waits_for_the_high_risk_review_an_hour_at_most() {
     assert_eq!(lane.queue_run(), "handed off");
     lane.high_risk_ends(1);
     assert!(lane.is_ready() && !line(), "one more try is to come");
+    let (code, sent) = lane.run("owner", &["queue", "full-send", "on", "1"]);
+    assert_eq!(code, 0, "{sent}");
+    assert!(!line(), "full send does not skip the wait");
     assert_eq!(lane.starts(), 1);
     lane.high_risk_ends(2);
     assert!(line(), "it is not tried again");

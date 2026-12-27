@@ -3,13 +3,12 @@
 
 use std::cell::RefCell;
 use std::collections::HashMap;
-use std::env::consts::OS;
 use std::path::Path;
 use std::time::Instant;
 
 use chaperone_core::git::{BASES, Failure, base_commit, git};
 use chaperone_core::risk::Tier;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
@@ -59,7 +58,14 @@ pub struct Suite {
     pub commands: Vec<Vec<String>>,
 }
 
-#[derive(Debug, Default, Deserialize)]
+/// The system this machine runs, `linux` or `macos`. Only a debug build takes another for a test.
+pub fn system() -> String {
+    let test = cfg!(debug_assertions).then(|| std::env::var("CHAPERONE_TEST_SYSTEM").ok());
+    test.flatten()
+        .unwrap_or_else(|| std::env::consts::OS.into())
+}
+
+#[derive(Debug, Default, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Needs {
     pub system: System,
@@ -67,7 +73,7 @@ pub struct Needs {
     pub tools: Vec<String>,
 }
 
-#[derive(Clone, Copy, Debug, Default, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum System {
     #[default]
@@ -78,13 +84,14 @@ pub enum System {
 
 impl Needs {
     /// Why this machine cannot run it.
-    fn lacks(&self) -> Option<String> {
+    pub fn lacks(&self) -> Option<String> {
+        let here = system();
         let system = match self.system {
-            System::Any => OS,
+            System::Any => &here,
             System::Linux => "linux",
             System::Macos => "macos",
         };
-        let other = (system != OS).then(|| format!("needs {system}, this machine is {OS}"));
+        let other = (system != here).then(|| format!("needs {system}, this machine is {here}"));
         let tools = self.tools.iter().filter(|t| !executable(Path::new(""), t));
         let tools = tools.map(|t| format!("needs {t}, not on this machine's PATH"));
         let why: Vec<_> = other.into_iter().chain(tools).collect();
@@ -93,13 +100,15 @@ impl Needs {
 }
 
 impl Tests {
-    /// The commands of the suites this machine can run, and `{name, why}` of each it cannot.
+    /// The commands of the suites this machine can run, and `{name, why, needs}` of each it cannot.
     pub fn suites_here(&self) -> (Vec<Vec<String>>, Vec<Value>) {
         let (mut commands, mut not_run) = (Vec::new(), Vec::new());
         for suite in &self.suites {
             match suite.needs.lacks() {
                 None => commands.extend(suite.commands.iter().cloned()),
-                Some(why) => not_run.push(json!({"name": suite.name, "why": why})),
+                Some(why) => {
+                    not_run.push(json!({"name": suite.name, "why": why, "needs": suite.needs}))
+                }
             }
         }
         (commands, not_run)

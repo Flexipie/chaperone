@@ -10,7 +10,7 @@ use crate::merge::short;
 use crate::pipeline::{Fact, by_id};
 use crate::risk::{Merges, Tier};
 use crate::why::{self, Why};
-use crate::{backend, cases, explain, extra, overlap, plan, review as reviews, tidy};
+use crate::{backend, cases, explain, extra, overlap, plan, review as reviews, suites, tidy};
 
 pub const ORDER: &str = "Merge order";
 pub const WHY: &str = "Why this exists";
@@ -100,7 +100,8 @@ impl Checks {
         let on = |sha: &str| {
             let mut ran = self.of(check).map(|(_, p)| p);
             ran.find(|p| {
-                p["head_sha"] == sha && p["producer"]["kind"] == "harness" && p["ci"].is_null()
+                let whole = p["ci"].is_null() && p[suites::ONLY].is_null();
+                p["head_sha"] == sha && p["producer"]["kind"] == "harness" && whole
             })
         };
         let ran = on(head).or_else(|| on(from?));
@@ -490,7 +491,7 @@ fn tests(
         let left = d["tests_left_to_ci"]["from"].as_str();
         d["tests_carried_from"].as_str().or(left)
     });
-    let tests_not_run = checks.not_run("tests", head, from);
+    let mut tests_not_run = checks.not_run("tests", head, from);
     let smoke_from = match facts.get("smoke.from") {
         Fact::Str(from) => Some(from.as_str()),
         _ => None,
@@ -516,8 +517,20 @@ fn tests(
         _ => Point::new(Unchecked, "the harness ran no tests on this commit"),
     };
     let mut out = vec![ran];
-    for (check, suites) in [("tests", tests_not_run), ("smoke", smoke_not_run)] {
-        out.extend(suites.into_iter().map(|s| {
+    let on_mac = ledger.suites(work, head)?;
+    tests_not_run.retain(|s| !on_mac.iter().any(|m| m.name == str(s, "name")));
+    out.extend(on_mac.iter().map(|s| {
+        let (name, at) = (&s.name, short(&s.commit));
+        match &s.ran {
+            Some(r) if r.passed => {
+                Point::new(Good, format!("{name} passed on {} at {at}", r.machine))
+            }
+            Some(r) => Point::new(Bad, format!("{name} failed on {} at {at}", r.machine)),
+            None => Point::new(Bad, format!("{name} waits for a Mac to run it on {at}")),
+        }
+    }));
+    for (check, not_run) in [("tests", tests_not_run), ("smoke", smoke_not_run)] {
+        out.extend(not_run.into_iter().map(|s| {
             let (name, why) = (str(s, "name"), str(s, "why"));
             Point::new(Unchecked, format!("not run, {name} ({check}): {why}"))
         }));

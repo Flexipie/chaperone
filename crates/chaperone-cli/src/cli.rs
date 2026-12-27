@@ -176,7 +176,14 @@ pub enum Cmd {
     /// machines.toml, beside the ledger, has `machine = "<this one's name>"`, for each other one a
     /// `[[remote]]` table with `machine`, `ssh` (its host) and, if wanted, `terminal = "mosh"`, and
     /// under `[repos]` the machines a repo may run on, `"owner/name" = ["<machine>"]` (one left
-    /// out: this one alone). ssh must find `chaperone` on the PATH of the other machine
+    /// out: this one alone). ssh must find `chaperone` on the PATH of the other machine.
+    ///
+    /// A `[[tests.suites]]` of the base profile that needs macos, on a lane whose machine is no Mac,
+    /// is run by a Mac before the merge, by the `queue run` timer there: its machines.toml has the
+    /// lane's machine as a `[[remote]]` and names itself for the repo under `[repos]`. Of the Macs
+    /// that asked in the last 15 minutes one with a free slot runs it, then the quickest so far;
+    /// `[checks."owner/name"]` with `"<suite>" = "<machine>"`, in the machines.toml of the lane's
+    /// machine, picks one yourself. Until it passed the lane `waits for a Mac` and `merge` refuses it
     Inbox {
         /// The rows as the usual envelope, not lines
         #[arg(long)]
@@ -194,6 +201,9 @@ pub enum Cmd {
         #[arg(last = true)]
         args: Vec<String>,
     },
+    /// What two machines say to each other about a suite only one of them can run
+    #[command(subcommand, hide = true)]
+    Suite(SuiteCmd),
     #[command(hide = true)]
     WakeOrchestrator {
         repo: String,
@@ -744,6 +754,7 @@ impl Cmd {
             Cmd::Queue { cmd, .. } => match cmd {
                 QueueCmd::Add { .. } => Some("queue add"),
                 QueueCmd::Direct { .. } => Some("queue direct"),
+                QueueCmd::FullSend { .. } => Some("queue full-send"),
                 QueueCmd::Move { .. } => Some("queue move"),
                 QueueCmd::Remove { .. } => Some("queue remove"),
                 QueueCmd::Limit { .. } => Some("queue limit"),
@@ -801,10 +812,25 @@ impl Cmd {
             | Cmd::Install
             | Cmd::Uninstall
             | Cmd::Timer(TimerCmd::Check) => None,
+            Cmd::Suite(_) => Some("suite"),
             Cmd::Timer(TimerCmd::Install) => Some("timer install"),
             Cmd::Timer(TimerCmd::Remove) => Some("timer remove"),
         }
     }
+}
+
+#[derive(Subcommand, Debug)]
+pub enum SuiteCmd {
+    /// On stdin what another machine could run now; prints the one it is to run
+    Offer,
+    /// On stdin the result of one
+    Record,
+    /// Runs one for the machine that gave it, and records it there
+    Run {
+        #[arg(long)]
+        machine: String,
+        job: String,
+    },
 }
 
 fn question_id(text: &str) -> Result<(Option<String>, i64), String> {
@@ -824,8 +850,9 @@ fn gone_on(_: &str) -> Result<Infallible, String> {
 #[derive(Args, Debug, Clone)]
 pub struct ByArgs {
     /// Who you act as (default: owner). --agent orchestrator is always the
-    /// orchestrator, who may only merge a commit the owner approved above the
-    /// base profile's `[risk] orchestrator` tier (low without one)
+    /// orchestrator, who above the base profile's `[risk] orchestrator` tier
+    /// (low without one) may only merge a commit the owner approved, or a lane
+    /// with full send on
     #[arg(long, value_parser = PossibleValuesParser::new(ATTENTION_BY))]
     by: Option<String>,
 }
@@ -1719,6 +1746,9 @@ pub enum QueueCmd {
         /// does not begin with yes, ok or approved sends the plan back
         #[arg(long, conflicts_with = "direct")]
         approve: bool,
+        /// Turn full send on for it and the lane that starts from it: see `queue full-send`
+        #[arg(long)]
+        full_send: bool,
         /// Run the real write and roll it back; meta.dry_run is true
         #[arg(long, hide = true)]
         dry_run: bool,
@@ -1803,6 +1833,25 @@ pub enum QueueCmd {
     /// questions as they are. The owner's: an agent's session needs --said or --asked
     Direct {
         key: String,
+        /// Run the real write and roll it back; meta.dry_run is true
+        #[arg(long, hide = true)]
+        dry_run: bool,
+        #[command(flatten)]
+        actor: ActorArgs,
+    },
+    /// Let the repo's orchestrator merge one queued issue or open lane at any risk
+    ///
+    /// Let the repo's orchestrator merge one queued issue or open lane at any risk, without your
+    /// yes for each commit. Set on a queued issue, it holds for the lane that starts from it.
+    /// The verdict, the CI checks, a second review and people's threads hold a merge as before,
+    /// and a repo whose `[risk] orchestrator` is "none" stays yours to merge. It ends when the
+    /// lane is merged, done or cancelled. `on` is the owner's: an agent's session needs --said or
+    /// --asked. `off` is anyone's and works at once
+    FullSend {
+        #[arg(value_parser = PossibleValuesParser::new(["on", "off"]).map(|s| s == "on"), action = clap::ArgAction::Set)]
+        state: bool,
+        /// Its key (owner/repo#N or TEAM-123), or the lane's work id
+        lane: String,
         /// Run the real write and roll it back; meta.dry_run is true
         #[arg(long, hide = true)]
         dry_run: bool,

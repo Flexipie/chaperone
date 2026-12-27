@@ -1987,6 +1987,121 @@ fn a_lanes_session_merges_on_the_owners_words_but_never_past_red_ci() {
     assert_eq!(lane.count(owners), 1);
 }
 
+const ON: [&str; 4] = ["queue", "full-send", "on", "1"];
+const OFF: [&str; 4] = ["queue", "full-send", "off", "1"];
+
+/// (cases merges-high, newest-counts, shown)
+#[test]
+fn an_orchestrator_merges_above_its_tier_while_full_send_is_on() {
+    let lane = high();
+    lane.shell_refused(false, &ORCHESTRATOR, &MERGE, "lane 1 is high risk");
+    let (ok, on) = lane.shell(false, &[], &ON);
+    assert!(ok && on["note"] == Value::Null, "{on}");
+    let merges = lane.merge_page()["merges"].clone();
+    assert_eq!(merges["by"], "orchestrator");
+    let why = merges["why"].as_str().unwrap();
+    assert!(why.contains("full send is on, by owner at"), "{why}");
+
+    let (ok, off) = lane.shell(false, &LANE, &OFF);
+    let note = off["note"].as_str().unwrap_or_default();
+    assert!(ok && note.contains("GitHub's merge queue"), "{off}");
+    lane.shell_refused(false, &ORCHESTRATOR, &MERGE, "lane 1 is high risk");
+    assert_eq!(lane.merge_page()["merges"]["by"], "owner");
+
+    let (ok, on) = lane.shell(false, &[], &ON);
+    assert!(ok, "{on}");
+    let ready = ["work", "ready", "1", "--yes", "--reason", "r"];
+    lane.refused("orchestrator", &ready, "lane 1 is high risk");
+    let (ok, out) = lane.shell(false, &ORCHESTRATOR, &MERGE);
+    assert!(ok && out["merge_sha"] == "e".repeat(40), "{out}");
+    let records = format!(
+        "kind = 'pr.merged' AND payload_json->>'$.full_send.event' = {}
+         AND payload_json->>'$.full_send.by' = 'owner'
+         AND payload_json->>'$.full_send.at' = '{}'",
+        on["event_id"],
+        on["at"].as_str().unwrap()
+    );
+    assert_eq!(lane.count(&records), 1);
+}
+
+/// (cases still-refused, overruled)
+#[test]
+fn full_send_lifts_no_other_refusal() {
+    let lane = high();
+    assert!(lane.shell(false, &[], &ON).0);
+    let refused = |why: &str| lane.shell_refused(false, &ORCHESTRATOR, &MERGE, why);
+    let ci = |conclusion: &str| {
+        let checks = json!([check("lint", conclusion)]);
+        let rollup = json!({"headRefOid": lane.head, "statusCheckRollup": checks});
+        std::fs::write(lane.dir.path().join("ci.json"), rollup.to_string()).unwrap();
+    };
+    ci("FAILURE");
+    refused("passed: lint (failure)");
+    ci("SUCCESS");
+    lane.threads(&[asks("ann", false)]);
+    refused("review threads");
+    lane.threads(&[]);
+
+    let ask = "attention record --work 1 --type asked --by orchestrator --note instead \
+        --reason question.done_ambiguous --idempotency-key overruled:9";
+    let (ok, asked) = lane.run("owner", &ask.split_whitespace().collect::<Vec<_>>());
+    assert!(ok, "{asked}");
+    refused("the owner overruled a choice on lane 1");
+
+    assert!(lane.run("owner", &["work", "ready", "1", "--clear"]).0);
+    refused("the lane is not ready");
+    assert!(lane.run("owner", &["work", "ready", "1", "--yes"]).0);
+    lane.harness(
+        json!({"check": "merge_verdict", "outcome": "ran", "head_sha": lane.head,
+        "decision": "no"}),
+    );
+    refused("the verdict is not YES");
+}
+
+/// (case none-tier)
+#[test]
+fn full_send_does_not_open_a_repo_that_leaves_every_merge_to_the_owner() {
+    let lane = high();
+    lane.base("[risk]\norchestrator = \"none\"\n");
+    let (ok, on) = lane.shell(false, &[], &ON);
+    let note = on["note"].as_str().unwrap_or_default();
+    assert!(
+        ok && note.contains("leaves every merge to the owner"),
+        "{on}"
+    );
+    lane.shell_refused(
+        false,
+        &ORCHESTRATOR,
+        &MERGE,
+        "leaves every merge to the owner",
+    );
+    let page = lane.merge_page();
+    let why = page["merges"]["why"].as_str().unwrap();
+    assert!(
+        page["merges"]["by"] == "owner" && why.contains("full send is on"),
+        "{page}"
+    );
+}
+
+/// (case off-mid-merge)
+#[test]
+fn full_send_turned_off_while_ci_is_read_stops_the_merge() {
+    let lane = high();
+    assert!(lane.shell(false, &[], &ON).0);
+    let (db, gh) = (
+        lane.dir.path().join("ledger.db"),
+        lane.dir.path().join("bin/gh"),
+    );
+    let was = std::fs::read_to_string(gh.with_extension("body")).unwrap();
+    let off = format!(
+        "case \"$*\" in *statusCheckRollup*) {BIN:?} --db {db:?} {} >/dev/null;; esac\n",
+        OFF.join(" ")
+    );
+    common::program(&gh, off + &was);
+    lane.shell_refused(false, &ORCHESTRATOR, &MERGE, "lane 1 is high risk");
+    assert_eq!(lane.count("kind = 'full_send.switched'"), 2);
+}
+
 /// What stands in for a compiler: `lib.rs` of the lane does not build once `api2` is in.
 const BUILD: &str = "if test -e api2 && test -e lib.rs; then
 echo 'error: lib.rs uses what api2 took out' >&2; exit 1; fi";

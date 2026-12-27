@@ -40,4 +40,10 @@ laptop alone, so a personal repo cannot land on the shared server by mistake.
   a commit, or the pane or workspace of a lane, each quoted.
 - A lane there is merged by the server's own `merge` (#511), so the rules hold in one ledger. When the link drops midway
   the laptop does not know the outcome and says so; the same merge again records what GitHub has.
+- A suite only a Mac can run (#727) goes the same way: the server shows it on its ready lanes, the laptop's timer offers to
+  run it, and the server picks among the machines that offered and takes the result, both over the laptop's ssh. The laptop
+  runs no word the server sends: a repo its `machines.toml` names, a whole commit id, and the commands of the base branch as
+  GitHub has it. It does run the PR's code as the owner with no sandbox, as a lane there does. The result is taken only from
+  another machine's call (`CHAPERONE_LOCAL`) as the owner, never from a session that has held the lane. Whoever has the
+  owner's account on the server can still write one, as they can write the ledger.
 - The server holds no key to the laptop. Whoever can write the owner's files on the server can change what its rows say.

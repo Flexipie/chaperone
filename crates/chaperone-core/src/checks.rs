@@ -11,6 +11,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 
+use crate::full_send;
 use crate::ledger::projection::{UNSETTLED, project};
 use crate::ledger::{
     Actor, Applied, Checked, EventKind, Finding, Findings, Ledger, LedgerError, Mutation, Payload,
@@ -770,7 +771,8 @@ impl Ledger {
     /// `run:<lane>:<check>:<head>:<profile or ->:<attempt>`. The attempt is
     /// the id of the lane's newest result for this check that is not a pass
     /// on this commit and profile (0 for none): a pass replays, a failure
-    /// or a review that is not complete runs again, and a run back on an earlier commit after another
+    /// or a review that is not complete runs again, a suite another machine passed
+    /// ([`crate::suites::ONLY`]) changes nothing, and a run back on an earlier commit after another
     /// appends, as `check record`'s flip back does. Read before the write
     /// lock; the lane's run lock keeps two runs from reading it at once.
     /// For [`FITS`], see `fits_attempt`.
@@ -781,6 +783,8 @@ impl Ledger {
             self.conn().query_row(
             "SELECT coalesce(max(id), 0) FROM events WHERE lane_id = ?1 AND kind = 'check.finished'
                AND json_extract(payload_json, '$.check') = ?2
+               AND NOT (json_extract(payload_json, '$.only_suites') IS 1
+                 AND json_extract(payload_json, '$.result') = 'pass')
                AND NOT (json_extract(payload_json, '$.head_sha') IS ?3
                  AND json_extract(payload_json, '$.profile') IS ?4
                  AND json_extract(payload_json, '$.result') IS NOT 'fail'
@@ -1095,6 +1099,9 @@ impl Ledger {
                 };
                 let mut payload = payload;
                 payload.rest.insert("pr".into(), json!(held));
+                if let Some(on) = full_send::of_lane(conn, work)? {
+                    payload.rest.insert("full_send".into(), json!(on));
+                }
                 Ok(Ok(check_event(EventKind::PrMerged, work, payload)))
             },
             |_, _, _| Ok(()),
