@@ -121,7 +121,8 @@ impl Setup {
             "gh",
             &format!(
                 "case \"$*\" in *reviewThreads*) echo '{threads}'; exit;;\n\
-             *defaultBranchRef*) echo main $(git -C {d}/github rev-parse main); exit;; esac\n\
+             *'/pulls/9 '*) echo '{{\"base\":\"main\"}}'; exit;;\n\
+             *defaultBranchRef*|*qualifiedName*) echo main $(git -C {d}/github rev-parse main); exit;; esac\n\
              case $2 in view) cat {d}/pr;; graphql) echo '{{\"isMergeQueueEnabled\":false}}';;\n\
              merge) sed -i.old s/OPEN/MERGED/ {d}/pr;; *) exit 1;; esac"
             ),
