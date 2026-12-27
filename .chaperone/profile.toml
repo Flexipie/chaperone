@@ -109,8 +109,8 @@ tests = ["crates/*/tests/**"]
 # Risk tiers (#275): `check run diff` sets a commit's from the files it changes. High wins over
 # low, neither is medium, and `.github/workflows/**`, `.chaperone/**` and a weakened test are
 # high whatever this says. `orchestrator` is the highest tier an orchestrator may merge or waive
-# (low without it). Above it, it merges only a commit the owner approved (`chaperone approve`), and
-# waives nothing. A source file in `high` that is renamed or split is renamed here too (#556).
+# (low without it). Above it, it merges only a commit the owner approved (`chaperone approve`) or
+# a lane with full send on (`chaperone queue full-send`; neither where it is none), and waives nothing. A source file in `high` that is renamed or split is renamed here too (#556).
 # `merge_page.rs` is there for `unread_reviews`, by which a merge is refused.
 [risk]
 low = [

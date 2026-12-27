@@ -220,17 +220,19 @@ fn read(
             let (pr, handed) = (w.pr_ref.as_deref(), handed.unwrap_or_default());
             let risk = ledger.risk(w.id, handed)?;
             let theirs = risk.tier > risk.orchestrator;
-            let approved = theirs && ledger.who_merges(w.id, pr, handed)?.by == "orchestrator";
+            let may = theirs && ledger.who_merges(w.id, pr, handed)?.by == "orchestrator";
+            let sent = lane.full_send.as_ref().filter(|_| may);
             let approved_at = match pr {
                 Some(pr) => ledger.merge_approved_at(w.id, pr, handed)?,
                 None => None,
             };
             let approved_at = approved_at.unwrap_or_default();
             let overruled = ledger.overrule_holds(w.id, pr, handed)?;
-            let merges = match (theirs, approved) {
+            let merges = match (theirs, may) {
                 _ if overruled => {
                     "the owner overruled a choice on it: not to merge until it has read that and hands off again"
                 }
+                _ if sent.is_some() => "the owner turned full send on: yours to merge",
                 (_, true) => "the owner approved it: yours to merge",
                 (true, _) => "only the owner merges it",
                 _ => "yours to merge",
@@ -241,14 +243,16 @@ fn read(
                 risk.tier.name()
             );
             // Approved, it is another thing to judge than the one passed to the owner.
-            let mark = match approved {
-                _ if overruled => ":overruled",
-                true => ":approved",
-                false => "",
+            let mark = match (sent, may) {
+                _ if overruled => ":overruled".into(),
+                (Some(on), _) => format!(":full-send-{}", on.event),
+                (_, true) => ":approved".into(),
+                _ => String::new(),
             };
             let mut id = format!("ready:{}:{}{mark}", w.id, w.updated_at);
             let waits = orders.iter().any(|o| o.then.0 == w.id);
-            let mut since = w.updated_at.clone().max(approved_at);
+            let sent_at = sent.map(|on| on.at.clone()).unwrap_or_default();
+            let mut since = w.updated_at.clone().max(approved_at).max(sent_at);
             while !waits && let Some(released) = ledger.orchestrator_released(&id)? {
                 id += ":again";
                 since = released;
@@ -332,7 +336,8 @@ fn read(
             }
         }
         let waiting = item.waiting.as_deref().unwrap_or("may start now");
-        queued.push(format!("{}{label}  {waiting}", item.key));
+        let sent = item.full_send.as_ref().map_or("", |_| "  full send");
+        queued.push(format!("{}{label}{sent}  {waiting}", item.key));
     }
     let limit = |n: Option<&u32>| n.map_or("not set".into(), u32::to_string);
     let counts = |of: Option<&str>| {

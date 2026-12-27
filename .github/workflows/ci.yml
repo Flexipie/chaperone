@@ -46,7 +46,10 @@ jobs:
           sudo apt-get install -y bubblewrap
           sudo sysctl -e -w kernel.apparmor_restrict_unprivileged_userns=0
           echo CHAPERONE_TESTS_NEED_BWRAP=1 >> "$GITHUB_ENV"
+      # The space fails a test that puts a path unquoted in a script (#813).
       - run: cargo nextest run --workspace --locked --profile ci
+        env:
+          CARGO_TARGET_DIR: target/a space
 
   # R14's CI column, in release: S1, S2, M1 (chaperone-cli) and E1
   # (chaperone-core). L1 lands with the follower; E2 (fifty_writers) is not

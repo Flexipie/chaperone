@@ -20,6 +20,7 @@ Options:
       --agent <AGENT>              The CLI that runs the lane, not you: see --actor-agent [possible values: claude, codex, cursor]
       --direct                     Straight to a lane: the repo's orchestrator plans nothing first
       --approve                    Start it only once you approved the orchestrator's plan: an answer to its question that does not begin with yes, ok or approved sends the plan back
+      --full-send                  Turn full send on for it and the lane that starts from it: see `queue full-send`
       --actor-agent <ACTOR_AGENT>  Your agent name, [a-z0-9._-]{1,40} (default: $DAISY_AGENT)
       --said <WORDS>               The owner's words, as they typed them in this agent session's chat: the command then runs as the owner
       --asked <QUESTION>           In place of --said, the id of the question this session asked with this command (`ask ... -- <command>`) and the owner answered with a yes

@@ -6459,7 +6459,7 @@ impl Lane {
     /// A shell line that runs `args` on this ledger.
     fn says(&self, who: &str, args: &str) -> String {
         let db = self.db.display();
-        format!("{BIN} --db {db} {args} --agent {who} --session {who}\n")
+        format!("'{BIN}' --db {db} {args} --agent {who} --session {who}\n")
     }
 }
 
@@ -6531,7 +6531,7 @@ fn only_the_lanes_own_handoff_lifts_an_overrule() {
         let db = lane.db.display();
         let reads = format!(
             "{ASKED_ID}\necho '{{\"prompt\":\"Chaperone (answer '$id'), from the owner: no\"}}' \
-             | DAISY_AGENT=lane DAISY_SESSION=lane CHAPERONE_WORK=1 {BIN} --db {db} hook prompt\n"
+             | DAISY_AGENT=lane DAISY_SESSION=lane CHAPERONE_WORK=1 '{BIN}' --db {db} hook prompt\n"
         );
         let (before, during, after) = match when {
             "before verify" => ([&*asks, &answers].concat(), reads.clone(), String::new()),

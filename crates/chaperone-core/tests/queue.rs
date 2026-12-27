@@ -1561,3 +1561,175 @@ fn an_item_queued_without_a_title_has_its_slices_heading() {
     assert_eq!(first(&ledger).title.as_deref(), Some("seats"));
     assert_consistent(&path);
 }
+
+fn send(ledger: &Ledger, name: &str, on: bool) -> Result<i64, Refusal> {
+    let sent = ledger.full_send_switch(&agent("owner"), name, on, false);
+    sent.unwrap().map(|r| r.event_id)
+}
+
+fn sent(ledger: &Ledger, work: i64) -> Option<i64> {
+    ledger.full_send(work).unwrap().map(|on| on.event)
+}
+
+fn cancel(ledger: &Ledger, id: i64) {
+    let why = Some("r".into());
+    let cancelled = ledger.work_cancel(&actor("w"), id, why, None, None, false);
+    cancelled.unwrap().unwrap();
+}
+
+/// (cases queued-to-lane, other-lane, newest-counts)
+#[test]
+fn full_send_goes_from_a_queued_issue_to_the_lane_that_starts_from_it_alone() {
+    let (_dir, path, ledger) = ledger();
+    let queued = |key: &str| {
+        let items = ledger.queue().unwrap().items.into_iter();
+        let mut items = items.filter(|i| i.key == key);
+        items.next().unwrap().full_send.map(|on| on.event)
+    };
+    add(&ledger, "o/r#1", &[]).unwrap();
+    add(&ledger, "o/r#2", &[]).unwrap();
+    assert_eq!(queued("o/r#1"), None);
+    send(&ledger, "o/r#1", true).unwrap();
+    send(&ledger, "O/R#1", false).unwrap();
+    assert_eq!(queued("o/r#1"), None);
+    let on = send(&ledger, "O/R#1", true).unwrap();
+    assert_eq!((queued("o/r#1"), queued("o/r#2")), (Some(on), None));
+
+    let (first, second) = (create(&ledger, "o/r#1"), create(&ledger, "o/r#2"));
+    assert_eq!(sent(&ledger, first), None, "it has not started");
+    claim(&ledger, first);
+    claim(&ledger, second);
+    assert_eq!(
+        (sent(&ledger, first), sent(&ledger, second)),
+        (Some(on), None)
+    );
+    let by = ledger.full_send(first).unwrap().unwrap();
+    assert_eq!(by.by, "owner");
+    assert_consistent(&path);
+    assert_eq!(sent(&ledger, first), Some(on));
+
+    let input = CreateInput {
+        title: "t".into(),
+        source: Some("issue".into()),
+        source_id: Some("o/r#1".into()),
+        kind: "code".into(),
+        pr_flow: "pr".into(),
+        ..CreateInput::default()
+    };
+    let other = ledger.work_create(&actor("q"), &input, None, false);
+    let other = other.unwrap().unwrap().id;
+    claim(&ledger, other);
+    assert_eq!(sent(&ledger, other), None);
+    let two = send(&ledger, "o/r#1", true).unwrap_err().to_string();
+    assert!(two.contains("more than one open lane"), "{two}");
+
+    send(&ledger, &first.to_string(), false).unwrap();
+    assert_eq!(sent(&ledger, first), None);
+    let again = send(&ledger, &first.to_string(), true).unwrap();
+    assert_eq!(
+        (sent(&ledger, first), sent(&ledger, other)),
+        (Some(again), None)
+    );
+    let rows = ledger.lanes(&ledger.now().unwrap(), false, None).unwrap();
+    let shown = rows.iter().filter(|l| l.full_send.is_some());
+    assert_eq!(shown.map(|l| l.item.id).collect::<Vec<_>>(), [first]);
+    assert_consistent(&path);
+}
+
+/// (case requeued-off)
+#[test]
+fn full_send_ends_with_the_item() {
+    let (_dir, path, ledger) = ledger();
+    let on = || {
+        let first = ledger.queue().unwrap().items.remove(0);
+        first.full_send.is_some()
+    };
+    add(&ledger, "o/r#1", &[]).unwrap();
+    send(&ledger, "o/r#1", true).unwrap();
+    ledger
+        .queue_remove(&actor("q"), "o/r#1", false)
+        .unwrap()
+        .unwrap();
+    let gone = send(&ledger, "o/r#1", true).unwrap_err();
+    assert!(
+        gone.to_string().contains("queued issue or open lane"),
+        "{gone}"
+    );
+    add(&ledger, "o/r#1", &[]).unwrap();
+    assert!(!on(), "queued again");
+
+    let lane = create(&ledger, "o/r#1");
+    claim(&ledger, lane);
+    send(&ledger, "o/r#1", true).unwrap();
+    cancel(&ledger, lane);
+    assert_eq!(sent(&ledger, lane), None);
+    let reopen = UpdateInput {
+        status: Some("queued".into()),
+        reason: Some("again".into()),
+        ..UpdateInput::default()
+    };
+    update(&ledger, lane, &reopen);
+    assert_eq!(sent(&ledger, lane), None, "opened again");
+    send(&ledger, "o/r#1", true).unwrap();
+    add(&ledger, "o/r#1", &[]).unwrap();
+    claim(&ledger, lane);
+    assert_eq!(sent(&ledger, lane), None, "started from an item without it");
+
+    send(&ledger, "o/r#1", true).unwrap();
+    merge(&ledger, lane, "o/r#9");
+    assert_eq!(sent(&ledger, lane), None);
+    let merged = "SELECT payload_json->>'$.full_send.by' FROM events WHERE kind = 'pr.merged'";
+    let by: String = db(&path).query_row(merged, [], |r| r.get(0)).unwrap();
+    assert_eq!(by, "owner");
+    assert!(send(&ledger, "o/r#1", true).is_err(), "merged");
+    assert_consistent(&path);
+}
+
+#[test]
+fn a_queued_issues_work_id_switches_the_issue() {
+    let (_dir, path, ledger) = ledger();
+    let lane = create(&ledger, "o/r#1");
+    let id = lane.to_string();
+    let item_on = || ledger.queue().unwrap().items[0].full_send.is_some();
+    add(&ledger, "o/r#1", &[]).unwrap();
+    send(&ledger, "o/r#1", true).unwrap();
+    send(&ledger, &id, false).unwrap();
+    assert!(!item_on());
+    let on = send(&ledger, &id, true).unwrap();
+    assert!(item_on());
+    claim(&ledger, lane);
+    assert_eq!(sent(&ledger, lane), Some(on));
+
+    let other = create(&ledger, "o/r#2");
+    add(&ledger, "o/r#2", &[]).unwrap();
+    send(&ledger, "o/r#2", true).unwrap();
+    send(&ledger, &other.to_string(), false).unwrap();
+    claim(&ledger, other);
+    assert_eq!(sent(&ledger, other), None, "off by its work id stays off");
+    assert_consistent(&path);
+}
+
+/// (case no-words)
+#[test]
+fn only_the_owner_turns_full_send_on_and_anyone_off() {
+    let (_dir, _path, ledger) = ledger();
+    let lane = create(&ledger, "o/r#1");
+    claim(&ledger, lane);
+    let by = |who: &Actor, on: bool| ledger.full_send_switch(who, "o/r#1", on, false).unwrap();
+    for who in [actor("w"), agent("orchestrator"), agent("felix")] {
+        by(&agent("owner-ui"), true).unwrap();
+        by(&who, false).unwrap();
+        assert_eq!(sent(&ledger, lane), None);
+        assert!(by(&who, true).is_err(), "{who:?}");
+        assert_eq!(sent(&ledger, lane), None);
+    }
+    let unqueued = Mutation::Event {
+        kind: EventKind::FullSendSwitched,
+        lane_id: None,
+        spec_id: None,
+        payload: serde_json::from_value(json!({"key": "o/r#9", "on": true})).unwrap(),
+    };
+    let at = ledger.now().unwrap();
+    let refused = ledger.apply(&agent("owner"), None, &at, unqueued);
+    assert!(matches!(refused.unwrap(), Applied::Refused(_)));
+}

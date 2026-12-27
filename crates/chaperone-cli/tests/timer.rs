@@ -290,3 +290,11 @@ fn a_run_that_was_killed_shows_as_one_that_never_ended() {
     assert!(run["started_at"].is_string());
     assert_eq!(run["ended_at"], Value::Null);
 }
+
+/// macOS keeps `lsof` there, which `cleanup` and a cancelled handoff call.
+#[test]
+fn the_macs_timer_has_usr_sbin_on_its_path() {
+    let plist = include_str!("../../../timers/com.chaperone.queue.plist");
+    let path = plist.split('"').find(|s| s.contains(":/usr/bin")).unwrap();
+    assert!(path.split(':').any(|dir| dir == "/usr/sbin"), "{path}");
+}

@@ -1690,3 +1690,36 @@ fn a_merge_queue_is_read_once_for_the_lanes_of_both_machines() {
     }
     assert_eq!(std::fs::read_to_string(asked).unwrap(), "x\n");
 }
+
+/// (case old-machine)
+#[test]
+fn a_machine_too_old_for_full_send_is_named() {
+    let s = Setup::new(&format!("{BOTH}[repos]\n'o/r' = ['server']\n"));
+    let on = ["queue", "--machine=server", "full-send", "on", "o/server#1"];
+    let add = ["queue", "--machine=server", "add", "o/r#5", "--full-send"];
+    let owner = |args: &[&str]| {
+        let out = s.run("laptop", "owner", args);
+        let said = String::from_utf8([out.stdout, out.stderr].concat()).unwrap();
+        (out.status.success(), said)
+    };
+    let (ok, said) = owner(&on);
+    assert!(ok, "{said}");
+    let (ok, said) = owner(&add);
+    assert!(ok, "{said}");
+    let items = s.on("server", &["queue", "list"])["data"]["items"].take();
+    assert_eq!(items[0]["full_send"]["by"], "owner", "{items}");
+
+    let before = s.events("server");
+    for (args, message) in [
+        (on, "error: unrecognized subcommand 'full-send'"),
+        (add, "error: unexpected argument '--full-send' found"),
+    ] {
+        let error = json!({"ok": false, "error": {"code": "usage", "message": message}});
+        let error = error.to_string().replace('\'', "'\\''");
+        s.script("server/chaperone", &format!("echo '{error}' >&2; exit 2"));
+        let (ok, said) = owner(&args);
+        assert!(!ok && said.contains("update chaperone on server"), "{said}");
+        assert!(said.contains("too old to take full send"), "{said}");
+    }
+    assert_eq!(s.events("server"), before);
+}

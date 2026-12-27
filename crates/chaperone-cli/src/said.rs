@@ -52,6 +52,7 @@ pub const OWNERS: &[&str] = &[
     "overrule",
     "queue add",
     "queue direct",
+    "queue full-send",
     "queue level",
     "queue limit",
     "queue pause",
@@ -452,8 +453,12 @@ fn open_to_agents(cmd: &Cmd) -> bool {
         }
         Cmd::Queue { cmd, .. } => match cmd {
             QueueCmd::Add {
-                direct, approve, ..
-            } => !direct && !approve,
+                direct,
+                approve,
+                full_send,
+                ..
+            } => !direct && !approve && !full_send,
+            QueueCmd::FullSend { state, .. } => !state,
             QueueCmd::Pause { orchestrator, .. } | QueueCmd::Resume { orchestrator, .. } => {
                 orchestrator.is_none()
             }
@@ -826,18 +831,38 @@ fn queued(ledger: &Ledger, cmd: &QueueCmd) -> Result<Queued, CliError> {
             key,
             direct,
             approve,
+            full_send,
             ..
-        } if *direct || *approve => {
-            let mark = if *direct { "direct" } else { "approve" };
-            (format!("`queue add {key} --{mark}`"), None)
+        } if *direct || *approve || *full_send => {
+            let flags = [
+                (direct, " --direct"),
+                (approve, " --approve"),
+                (full_send, " --full-send"),
+            ];
+            let given: String = (flags.iter().filter(|(on, _)| **on))
+                .map(|(_, flag)| *flag)
+                .collect();
+            let since = match full_send {
+                true => switched(ledger, key)?,
+                false => None,
+            };
+            (format!("`queue add {key}{given}`"), since)
         }
         QueueCmd::Add { .. } => {
-            return Err(refuse("--said goes with --direct or --approve".into()));
+            return Err(refuse(
+                "--said goes with --direct, --approve or --full-send".into(),
+            ));
         }
         QueueCmd::Direct { key, .. } => {
             let mut items = ledger.queue()?.items.into_iter();
             let item = items.find(|i| i.key.eq_ignore_ascii_case(key));
             (format!("`queue direct {key}`"), item.map(|i| i.added_at))
+        }
+        QueueCmd::FullSend { state, lane, .. } => {
+            let state = if *state { "on" } else { "off" };
+            let target = ledger.full_send_target(lane)??;
+            let since = switched(ledger, &target.key)?.max(Some(target.since));
+            (format!("`queue full-send {state} {}`", target.key), since)
         }
         QueueCmd::Level {
             level, repo, ready, ..
@@ -876,6 +901,12 @@ fn queued(ledger: &Ledger, cmd: &QueueCmd) -> Result<Queued, CliError> {
         }
         _ => return Ok(None),
     }))
+}
+
+/// When full send was last turned on or off for `key`: a yes from before it is used.
+fn switched(ledger: &Ledger, key: &str) -> Result<Option<String>, LedgerError> {
+    let of = json!({ "key": key.trim() });
+    ledger.last_at((EventKind::FullSendSwitched, None, of))
 }
 
 fn name(kind: &impl ValueEnum) -> String {
