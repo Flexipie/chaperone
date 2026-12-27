@@ -90,6 +90,7 @@ pub enum Act {
     Earlier,
     Later,
     Remove,
+    FullSend,
     Pause,
     Limits,
     Level,
@@ -110,10 +111,10 @@ pub enum Act {
 
 impl Act {
     pub fn is_of_row(self) -> bool {
-        use Act::{Answer, Earlier, Jump, Later, Merge, Open, Overrule, Remove, Run};
+        use Act::{Answer, Earlier, FullSend, Jump, Later, Merge, Open, Overrule, Remove, Run};
         matches!(
             self,
-            Open | Answer | Overrule | Merge | Jump | Earlier | Later | Remove | Run
+            Open | Answer | Overrule | Merge | Jump | Earlier | Later | Remove | FullSend | Run
         )
     }
 }
@@ -214,6 +215,13 @@ pub const KEYS: &[Key] = &[
         "x",
         "remove",
         "take it out (asks first)",
+    ),
+    key(
+        Act::FullSend,
+        &[Char('f')],
+        "f",
+        "full send",
+        "full send on (asks) or off",
     ),
     key(
         Act::Run,
@@ -340,6 +348,9 @@ pub enum Dialog {
     Remove {
         machine: Option<String>,
         key: String,
+    },
+    FullSend {
+        row: Value,
     },
     Limits {
         rows: Vec<Limit>,
@@ -851,6 +862,7 @@ impl App {
             Act::Jump => self.at().is_some_and(|l| self.has_terminal(l)),
             Act::Earlier | Act::Later => self.neighbour(act == Act::Earlier).is_some(),
             Act::Remove => self.queued().is_some(),
+            Act::FullSend => self.sendable().is_some(),
             Act::Run => self.bot_at().is_some(),
             Act::Pause if self.tab == Tab::Bots => self.bot_at().is_some(),
             Act::Pause => {
@@ -1026,7 +1038,12 @@ impl App {
                     _ => None,
                 };
             }
-            Some(Dialog::Merge { .. } | Dialog::Remove { .. } | Dialog::Bot { .. }) => {
+            Some(
+                Dialog::Merge { .. }
+                | Dialog::Remove { .. }
+                | Dialog::FullSend { .. }
+                | Dialog::Bot { .. },
+            ) => {
                 return match key.code {
                     Char('y') => self.act(Act::Confirm),
                     Char('a') => self.act(Act::Approve),
@@ -1289,6 +1306,15 @@ impl App {
                 (self.error, self.dialog_top) = (None, 0);
                 self.dialog = Some(Dialog::Remove { machine, key });
             }
+            Act::FullSend => {
+                let row = self.sendable()?;
+                if row["full_send"].is_object() {
+                    return Some(self.full_send(row, false));
+                }
+                let row = row.clone();
+                (self.error, self.dialog_top) = (None, 0);
+                self.dialog = Some(Dialog::FullSend { row });
+            }
             Act::Pause => {
                 if let Some((repo, machine, paused)) = self.level_row() {
                     let (machine, repo) = (self.other(machine), repo.to_string());
@@ -1402,6 +1428,7 @@ impl App {
                         machine: machine.clone(),
                         key: key.clone(),
                     }),
+                    Some(Dialog::FullSend { row }) => Some(self.full_send(row, true)),
                     Some(Dialog::Bot { act, machine, id }) => Some(Job::Bot {
                         machine: machine.clone(),
                         act,
@@ -1558,6 +1585,21 @@ impl App {
     pub fn queued(&self) -> Option<&Value> {
         let (pane, item) = self.selected_row()?;
         (pane == Pane::Queue && self.page.is_none() && !item.is_null()).then_some(item)
+    }
+
+    /// The queue item or open lane that full send is turned on or off for.
+    pub fn sendable(&self) -> Option<&Value> {
+        self.queued().or_else(|| self.lane(self.at()?))
+    }
+
+    /// Two open lanes can have one key, so a lane goes by its work id.
+    fn full_send(&self, row: &Value, on: bool) -> Job {
+        let work = row["work_id"].as_i64().map(|id| id.to_string());
+        Job::FullSend {
+            machine: self.other(str(row, "machine")),
+            name: work.unwrap_or_else(|| str(row, "key").into()),
+            on,
+        }
     }
 
     fn neighbour(&self, earlier: bool) -> Option<(usize, &Value)> {

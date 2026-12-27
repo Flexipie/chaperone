@@ -25,7 +25,7 @@ use crate::machines::{INBOX, LANES, Machines, QUEUE, View, unread};
 use crate::merge::typed_from;
 use crate::output::{CliError, ErrorBody, Meta, Outcome};
 use crate::queue::{Others, issue_text};
-use crate::{bots, checks, inbox, issues, lanes, merge, orchestrate, plans, work};
+use crate::{bots, checks, inbox, issues, lanes, merge, orchestrate, plans, queue, said, work};
 
 const REREAD_MACHINES: Duration = Duration::from_secs(30);
 const LOOK_FOR_WRITES: Duration = Duration::from_millis(400);
@@ -454,6 +454,12 @@ pub enum Job {
         machine: Option<String>,
         key: String,
     },
+    FullSend {
+        machine: Option<String>,
+        /// A lane's work id, or a queue item's key.
+        name: String,
+        on: bool,
+    },
     Pause(Option<String>, bool),
     Orchestrator(Option<String>, String, bool),
     /// Lanes at once, by machine and repo; no repo is the whole machine.
@@ -711,6 +717,28 @@ impl Job {
                 let on = to.done();
                 removed.map_err(said)?;
                 Ok(format!("Took {key} out of the queue{on}"))
+            }
+            Job::FullSend { machine, name, on } => {
+                if on && said::by_agent(owner) {
+                    return Err(said(said::refusal("queue full-send on")));
+                }
+                let to = queue("queue full-send", machine)?;
+                let state = if on { "on" } else { "off" };
+                let done = match to.machines.remote(to.name()).map_err(said)? {
+                    Some(remote) => {
+                        let args = vec!["queue", "full-send", state, &name];
+                        let done = remote.full_send(&as_actor(args, "--agent", &to.who));
+                        reread(&to.machines, &[INBOX, LANES, QUEUE]);
+                        done
+                    }
+                    None => queue::switch(&to.ledger, db, &to.who, &name, on, false),
+                };
+                let done = done.map_err(said)?;
+                let there = to.name().map_or(String::new(), |m| format!(" on {m}"));
+                let key = str(&done["payload"], "key");
+                let note = done["note"].as_str().map(|note| format!(": {note}"));
+                let note = note.unwrap_or_default();
+                Ok(format!("Full send is {state} for {key}{there}{note}"))
             }
             Job::Pause(machine, pause) => {
                 let to = queue("queue pause", machine)?;
