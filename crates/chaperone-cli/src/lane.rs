@@ -21,8 +21,8 @@ pub fn run(
     text: bool,
 ) -> Result<Outcome, CliError> {
     let mut story = ledger.lane_story(lane, &ledger.now()?, &Evidence::beside(db))??;
-    let handed = story.page.handoff.as_ref().filter(|_| story.ready);
-    if let Some(head) = handed.and_then(|h| h.handoff.commit.as_deref()) {
+    let handoff = story.page.handoff.as_ref();
+    if let Some(head) = suites::handed(&story.item, story.ready, handoff) {
         let (work, repo) = (story.item.id, story.item.repo_slug.as_deref());
         let waits = suites::said(ledger, work, repo, &ledger.suites(work, head)?)?;
         story.ready_reason = waits

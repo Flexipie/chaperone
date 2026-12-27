@@ -2557,7 +2557,7 @@ fn open_pr_base(wt: &Path, item: &WorkItem, branch: &str) -> Result<Option<Strin
 /// `check run tests` (or `smoke` or `fits`, `check` naming the profile's table and
 /// the event's check): the `[tests]` commands of the base branch's profile
 /// (or its `changed` argv in their place, given the merge base, the head and
-/// the changed paths), then those of its suites, in order, in a fresh checkout of the lane's commit that
+/// the changed paths), then those of its suites that are not among them, in order, in a fresh checkout of the lane's commit that
 /// the harness makes and removes, then the checkout must still be at that
 /// commit with no change or new untracked file. A suite this machine cannot
 /// run is named in `not_run`; with nothing else to run, it is `skipped`. A pass on the same commit
@@ -2663,8 +2663,9 @@ fn run_tests(
         }
         None => tests.commands.clone(),
     };
-    let extra = suites.into_iter().filter(|c| !tests.commands.contains(c));
-    commands.extend(extra.collect::<Vec<_>>());
+    let extra = suites.into_iter().filter(|c| !commands.contains(c));
+    let extra: Vec<_> = extra.collect();
+    commands.extend(extra);
     let edited = |names: &BTreeSet<String>| {
         let (base, _) = changed(ledger, &wt, &item, &input.head)?;
         edited(&wt, &base, &input.head, names)

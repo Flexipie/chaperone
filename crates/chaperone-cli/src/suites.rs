@@ -12,7 +12,7 @@ use chaperone_core::checks::RunInput;
 use chaperone_core::ledger::{Actor, Evidence, Ledger, LedgerError, replace};
 use chaperone_core::merge::short;
 use chaperone_core::suites::{ONLY, Suite};
-use chaperone_core::work::{LaneRow, WorkItem};
+use chaperone_core::work::{Handoff, LaneRow, WorkItem};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
@@ -33,6 +33,8 @@ pub const WAITS: &str = "waits for a Mac";
 pub const FAILED: &str = "failed on a Mac";
 /// Three runs of the timer: a machine that said nothing for longer is asleep.
 const AWAKE_SECS: u64 = 15 * 60;
+/// One run of the timer: by then each machine that is awake has offered.
+const ROUND_SECS: u64 = 6 * 60;
 const KEPT_SECS: u64 = 24 * 60 * 60;
 const FETCH_TIMEOUT: Duration = Duration::from_secs(600);
 const SEND_EVERY: Duration = Duration::from_secs(30);
@@ -101,10 +103,18 @@ struct Report {
 struct Board(BTreeMap<String, Entry>);
 
 #[derive(Default, Serialize, Deserialize)]
+#[serde(default)]
 struct Entry {
+    since: u64,
     offers: BTreeMap<String, Seen>,
     taken: Option<Taken>,
-    error: Option<String>,
+    error: Option<Failed>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct Failed {
+    at: u64,
+    why: String,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -155,25 +165,37 @@ impl Board {
         (board.0).retain(|_, e| {
             e.offers.values().any(|o| recent(o.at))
                 || e.taken.as_ref().is_some_and(|t| recent(t.at))
+                || e.error.as_ref().is_some_and(|f| recent(f.at))
         });
         replace(&beside(db, ".suites"), &json!(board)).map_err(LedgerError::from)?;
         Ok(done)
     }
-}
 
-impl Entry {
-    fn runs_on(&self) -> Option<&Taken> {
-        self.taken.as_ref().filter(|t| awake(t.at))
+    fn entry(&mut self, id: String) -> &mut Entry {
+        self.0.entry(id).or_insert_with(|| Entry {
+            since: now(),
+            ..Entry::default()
+        })
     }
 
-    /// The machine to run it and why: the owner's, else of those awake one with a free slot, then
-    /// the quickest so far. One never timed goes first, so that it is.
-    fn pick(&self, fixed: Option<&str>, times: &[(String, i64)]) -> Option<(String, String)> {
-        let took = |name: &str| times.iter().find(|(m, _)| m == name).map(|(_, ms)| *ms);
-        let on = self.offers.iter().filter(|(_, o)| awake(o.at));
+    /// The machine to run `id` and why: the owner's, else of those awake one that runs no other
+    /// suite, with a free slot, then the quickest so far. One never timed goes first, so that it is.
+    fn pick(
+        &self,
+        id: &str,
+        fixed: Option<&str>,
+        times: &[(String, i64)],
+    ) -> Option<(String, String)> {
+        let busy = |name: &str| {
+            let mut others = self.0.iter().filter(|(other, _)| *other != id);
+            others.any(|(_, e)| e.runs_on().is_some_and(|t| t.machine == name))
+        };
+        let on = self.0.get(id)?.offers.iter().filter(|(_, o)| awake(o.at));
         let on = on.filter(|(name, _)| fixed.is_none_or(|fixed| fixed == *name));
-        let (name, seen) = on.min_by_key(|(name, o)| (!o.free, took(name).unwrap_or(0)))?;
-        let why = match (fixed, took(name)) {
+        let key =
+            |(name, o): &(&String, &Seen)| (busy(name), !o.free, took(times, name).unwrap_or(0));
+        let (name, seen) = on.min_by_key(key)?;
+        let why = match (fixed, took(times, name)) {
             (Some(_), _) => "machines.toml names it".into(),
             (None, took) => {
                 let slot = if seen.free {
@@ -190,17 +212,37 @@ impl Entry {
     }
 }
 
+fn took(times: &[(String, i64)], name: &str) -> Option<i64> {
+    times.iter().find(|(m, _)| m == name).map(|(_, ms)| *ms)
+}
+
+impl Entry {
+    fn runs_on(&self) -> Option<&Taken> {
+        self.taken.as_ref().filter(|t| awake(t.at))
+    }
+}
+
+/// The commit a lane handed off ready. A suite that failed takes `ready` back, not the lane's word.
+pub fn handed<'a>(item: &WorkItem, ready: bool, handoff: Option<&'a Handoff>) -> Option<&'a str> {
+    let handoff = &handoff?.handoff;
+    let said = item.status == "review" && handoff.ready == Some(true);
+    handoff.commit.as_deref().filter(|_| ready || said)
+}
+
 /// The suites of a lane handed off ready that need a Mac.
 pub fn of_ready(ledger: &Ledger, lane: &LaneRow) -> Result<Vec<Suite>, CliError> {
-    let handed = lane
-        .board
-        .as_ref()
-        .filter(|b| b.ready && lane.merged_at.is_none());
-    let handed = handed.and_then(|b| b.handoff.as_ref()?.handoff.commit.as_deref());
-    match handed {
-        Some(head) => Ok(ledger.suites(lane.item.id, head)?),
-        None => Ok(Vec::new()),
+    let board = lane.board.as_ref().filter(|_| lane.merged_at.is_none());
+    let head = board.and_then(|b| handed(&lane.item, b.ready, b.handoff.as_ref()));
+    let (Some(board), Some(head)) = (board, head) else {
+        return Ok(Vec::new());
+    };
+    let mut suites = ledger.suites(lane.item.id, head)?;
+    // Without a failed one something else took `ready` back, and that says why.
+    let failed = |s: &Suite| s.ran.as_ref().is_some_and(|r| !r.passed);
+    if !board.ready && !suites.iter().any(failed) {
+        suites.clear();
     }
+    Ok(suites)
 }
 
 pub fn of_lane(
@@ -234,12 +276,16 @@ pub fn said(
     };
     let (board, machines) = (Board::read(&db), Machines::load(&db)?);
     let none = Entry::default();
-    let said = waits.iter().map(|s| {
-        let entry = board.0.get(&id(work, &s.commit, &s.name)).unwrap_or(&none);
-        let fixed = machines.fixed(repo.unwrap_or_default(), &s.name);
-        let at = match (entry.runs_on(), &entry.error, entry.pick(fixed, &[])) {
+    let mut said = Vec::new();
+    for s in waits {
+        let id = id(work, &s.commit, &s.name);
+        let entry = board.0.get(&id).unwrap_or(&none);
+        let repo = repo.unwrap_or_default();
+        let fixed = machines.fixed(repo, &s.name);
+        let next = board.pick(&id, fixed, &ledger.suite_times(repo, &s.name)?);
+        let at = match (entry.runs_on(), &entry.error, next) {
             (Some(t), ..) => format!("runs on {} ({})", t.machine, t.why),
-            (_, Some(why), _) => format!("could not be run: {why}"),
+            (_, Some(f), _) => format!("could not be run: {}", f.why),
             (_, _, Some((name, _))) => format!("is next on {name}"),
             _ => {
                 let all = board.0.values().flat_map(|e| &e.offers);
@@ -257,9 +303,9 @@ pub fn said(
                 }
             }
         };
-        format!("{} {at}", s.name)
-    });
-    Ok(Some((WAITS, said.collect::<Vec<_>>().join("; "))))
+        said.push(format!("{} {at}", s.name));
+    }
+    Ok(Some((WAITS, said.join("; "))))
 }
 
 /// Only another machine's own chaperone, as its owner: a lane would else pass its own tests.
@@ -306,7 +352,7 @@ pub fn offer(ledger: &Ledger, db: &Path) -> Result<Outcome, CliError> {
         .collect();
     asked_by_a_machine(ledger, &works)?;
     let machines = Machines::load(db)?;
-    let mut waiting = Vec::new();
+    let (mut waiting, mut unread) = (Vec::new(), Vec::new());
     for lane in ledger.lanes(&ledger.now()?, false, None)? {
         let repo = lane.item.repo_slug.clone().unwrap_or_default();
         let suites = of_ready(ledger, &lane)?;
@@ -314,7 +360,16 @@ pub fn offer(ledger: &Ledger, db: &Path) -> Result<Outcome, CliError> {
             continue;
         }
         // Its result would be refused once the lane has a newer commit.
-        let still = ledger.suites(lane.item.id, &commit_now(ledger, &lane.item)?)?;
+        let head = match commit_now(ledger, &lane.item) {
+            Ok(head) => head,
+            Err(e) => {
+                let why = ErrorBody::from_cli(&e).message;
+                let waits = suites.iter().filter(|s| s.ran.is_none());
+                unread.extend(waits.map(|s| (id(lane.item.id, &s.commit, &s.name), why.clone())));
+                continue;
+            }
+        };
+        let still = ledger.suites(lane.item.id, &head)?;
         for s in suites.into_iter().filter(|s| still.contains(s)) {
             if s.ran.is_none() && s.needs["system"] == *offer.machine.system {
                 let (work_id, repo) = (lane.item.id, repo.clone());
@@ -333,10 +388,16 @@ pub fn offer(ledger: &Ledger, db: &Path) -> Result<Outcome, CliError> {
         times.push(ledger.suite_times(&job.repo, &job.suite)?);
     }
     let take = Board::change(db, |board| {
+        for (id, why) in unread {
+            board.entry(id).error = Some(Failed { at: now(), why });
+        }
         if let Some(job) = &offer.running {
             let taken = board.0.get_mut(&job.id()).and_then(|e| e.taken.as_mut());
             if let Some(taken) = taken.filter(|t| t.machine == *me) {
                 taken.at = now();
+            }
+            for seen in board.0.values_mut().filter_map(|e| e.offers.get_mut(me)) {
+                (seen.at, seen.free) = (now(), offer.free);
             }
             return None;
         }
@@ -345,24 +406,30 @@ pub fn offer(ledger: &Ledger, db: &Path) -> Result<Outcome, CliError> {
                 at: now(),
                 free: offer.free,
             };
-            let entry = board.0.entry(job.id()).or_default();
-            entry.offers.insert(me.clone(), seen);
+            board.entry(job.id()).offers.insert(me.clone(), seen);
         }
         let mine = |job: &Job| {
             let taken = board.0[&job.id()].runs_on();
             taken.is_some_and(|t| t.machine == *me)
         };
         let mut order: Vec<_> = jobs.iter().zip(&times).collect();
-        order.sort_by_key(|(job, _)| !mine(job));
+        // One that could not be run goes behind the others, the last tried last.
+        let failed = |job: &Job| board.0[&job.id()].error.as_ref().map_or(0, |f| f.at);
+        order.sort_by_key(|(job, _)| (!mine(job), failed(job)));
         let found = order.into_iter().find_map(|(job, times)| {
             let entry = &board.0[&job.id()];
             let fixed = machines.fixed(&job.repo, &job.suite);
-            let (name, why) = entry.pick(fixed, times)?;
+            let (name, why) = board.pick(&job.id(), fixed, times)?;
+            // A better machine may be awake and not have asked since the suite waits.
+            let mine = took(times, me).unwrap_or(0);
+            let settled = fixed.is_some()
+                || now().saturating_sub(entry.since) >= ROUND_SECS
+                || offer.free && times.iter().all(|(_, ms)| mine <= *ms);
             let free = entry.runs_on().is_none_or(|t| t.machine == *me);
-            (free && name == *me).then(|| ((*job).clone(), why))
+            (settled && free && name == *me).then(|| ((*job).clone(), why))
         });
         let (job, why) = found?;
-        let entry = board.0.entry(job.id()).or_default();
+        let entry = board.entry(job.id());
         let (machine, at) = (me.clone(), now());
         entry.taken = Some(Taken { machine, at, why });
         Some(job)
@@ -379,7 +446,9 @@ pub fn record(ledger: &Ledger, db: &Path) -> Result<Outcome, CliError> {
         Board::change(db, |board| {
             if let Some(entry) = board.0.get_mut(&job.id()) {
                 entry.taken = None;
-                entry.error = Some(format!("{}: {why}", r.machine.name));
+                entry.offers.remove(&r.machine.name);
+                let why = format!("{}: {why}", r.machine.name);
+                entry.error = Some(Failed { at: now(), why });
             }
         })?;
         return one(json!({ "work_id": work, "recorded": false }));
@@ -621,6 +690,8 @@ fn run_here(db: &Path, job: &Job) -> Result<Value, CliError> {
     let timeout = base.tests.timeout_secs.map(Duration::from_secs);
     let deadline = started + timeout.unwrap_or(TESTS_TIMEOUT);
     let checkout = Checkout::fresh(&clone, home.join("checkouts/suite"), &job.head, deadline)?;
+    let tree = ["rev-parse", "--verify", &format!("{}^{{tree}}", job.head)];
+    let tree = harness_git(&clone, &tree, deadline)?.0;
     let mut env = vec![("CHAPERONE_SLOT".into(), n.into())];
     if let Some(var) = &base.tests.target_dir {
         let target = home.join("targets").join(format!("suite-{name}"));
@@ -633,8 +704,6 @@ fn run_here(db: &Path, job: &Job) -> Result<Value, CliError> {
     let rerun = base.rerun.as_ref().map(|r| (r, &edited as &Edited));
     let ran = run_commands(&suite.commands, &checkout.dir, env, deadline, rerun)?;
     let (passed, mut fields, text) = left_clean(&ran, &checkout.dir, &job.head, deadline)?;
-    let tree = ["rev-parse", "--verify", &format!("{}^{{tree}}", job.head)];
-    let tree = harness_git(&clone, &tree, deadline)?.0;
     fields.extend([
         ("commands".into(), json!(ran.commands)),
         ("timed_out".into(), json!(ran.timed_out)),

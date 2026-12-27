@@ -56,6 +56,11 @@ pub(crate) fn passed_alone(p: &Payload) -> bool {
     p.rest.get(ONLY) == Some(&json!(true)) && p.rest.get("result") == Some(&json!("pass"))
 }
 
+/// The key of the `nudged` that tells a lane of the failed suite run `event`.
+pub fn told_key(event: i64) -> String {
+    format!("suite:{event}")
+}
+
 impl Ledger {
     /// The suites that need a Mac on lane `work`'s commit `head`. A commit its tests are carried
     /// to keeps the result of the one they ran on; one that only merges the base needs its own.
@@ -86,7 +91,8 @@ impl Ledger {
         let Some(mut from) = whole else {
             return Ok(Vec::new());
         };
-        let mut commit = from.clone();
+        // It, then those whose tests it carries, up to the first that merged the base.
+        let (mut same, mut merged_base) = (vec![from.clone()], false);
         let (mut left, mut found) = (runs.len() + 1, None);
         while found.is_none() && left > 0 {
             left -= 1;
@@ -106,8 +112,9 @@ impl Ledger {
             let Some(earlier) = carried.or(merged) else {
                 break;
             };
-            if carried.is_some() && commit == from {
-                commit = earlier.into();
+            merged_base |= carried.is_none();
+            if !merged_base {
+                same.push(earlier.into());
             }
             from = earlier.into();
         }
@@ -116,27 +123,40 @@ impl Ledger {
             .iter()
             .filter(|s| s["needs"]["system"] == "macos")
             .filter_map(|s| Some((s["name"].as_str()?, &s["needs"])));
-        let ran = |name: &str| {
-            let has = |r: &&Run| r.on(&commit) && r.list("suites").iter().any(|s| s == name);
-            let run = runs.iter().rfind(has)?;
-            let machine = run.p.rest.get("machine");
-            let machine = machine.and_then(|m| m["name"].as_str());
-            Some(SuiteRun {
-                event: run.id,
-                passed: run.p.rest.get("result") == Some(&json!("pass")),
-                machine: machine.unwrap_or("?").into(),
-                at: run.at.clone(),
-                evidence: run.p.evidence_ref.clone(),
-            })
-        };
-        Ok(need_mac
-            .map(|(name, needs)| Suite {
+        let suite = |(name, needs): (&str, &Value)| {
+            let has = |r: &&Run| {
+                let on = same.iter().any(|sha| r.on(sha));
+                on && r.list("suites").iter().any(|s| s == name)
+            };
+            let run = runs.iter().rfind(has);
+            // GitHub may never have had an earlier one: it waits for the lane's own commit.
+            let commit = run.and_then(|r| r.p.head_sha.as_ref()).unwrap_or(&same[0]);
+            let ran = run.map(|run| {
+                let machine = run.p.rest.get("machine");
+                let machine = machine.and_then(|m| m["name"].as_str());
+                SuiteRun {
+                    event: run.id,
+                    passed: run.p.rest.get("result") == Some(&json!("pass")),
+                    machine: machine.unwrap_or("?").into(),
+                    at: run.at.clone(),
+                    evidence: run.p.evidence_ref.clone(),
+                }
+            });
+            Suite {
                 name: name.into(),
                 commit: commit.clone(),
                 needs: needs.clone(),
-                ran: ran(name),
-            })
-            .collect())
+                ran,
+            }
+        };
+        Ok(need_mac.map(suite).collect())
+    }
+
+    /// Whether lane `work` was told of the failed suite run `event`.
+    pub fn suite_told(&self, work: i64, event: i64) -> Result<bool, LedgerError> {
+        let sql = "SELECT EXISTS (SELECT 1 FROM events WHERE idempotency_key = ?1)";
+        let key = format!("attention:{work}:nudged:{}", told_key(event));
+        Ok(self.conn().query_row(sql, [key], |r| r.get(0))?)
     }
 
     /// Why the suites of lane `work` keep `head` from being merged, by anyone.

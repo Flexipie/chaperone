@@ -65,10 +65,11 @@ fn a_merge_of_the_base_needs_its_own_run_and_a_comment_does_not() {
     add(&ledger, "tests", &one, needs("macos"));
     assert_eq!(state(&ledger, &one), on(&one, None));
     assert_eq!(state(&ledger, &one[..7]), on(&one, None));
+    // GitHub may never have had the earlier one.
+    add(&ledger, "diff", &two, json!({"tests_carried_from": one}));
+    assert_eq!(state(&ledger, &two), on(&two, None));
     add(&ledger, "tests", &one, mac("pass"));
     assert_eq!(state(&ledger, &one), on(&one, Some(true)));
-
-    add(&ledger, "diff", &two, json!({"tests_carried_from": one}));
     assert_eq!(state(&ledger, &two), on(&one, Some(true)));
     let left = |from: &str| json!({"tests_left_to_ci": {"from": from, "jobs": ["t"]}});
     add(&ledger, "diff", &three, left(&one));

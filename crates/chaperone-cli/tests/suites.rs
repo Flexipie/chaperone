@@ -27,6 +27,10 @@ impl Setup {
     /// Lane 1 of o/r on the server, whose tests passed there but for the suite `mac`, handed off
     /// ready with a YES verdict.
     fn new() -> Setup {
+        Setup::of(PROFILE)
+    }
+
+    fn of(profile: &str) -> Setup {
         let dir = tempfile::tempdir().unwrap();
         let mut s = Setup {
             dir,
@@ -41,7 +45,7 @@ impl Setup {
         std::fs::write(s.path("laptop/machines.toml"), LAPTOP).unwrap();
         s.script("claude", "exit 1");
         s.script("herdr", &format!(
-            "case $2 in list) cat {d}/agents 2>/dev/null || exit 1;; prompt) echo \"$*\" >> {d}/prompts;; esac"
+            "case $2 in list) cat {d}/agents 2>/dev/null || exit 1;; prompt) [ -e {d}/deaf ] && exit 1; echo \"$*\" >> {d}/prompts;; esac"
         ));
         s.script("ssh", &format!(
             "[ -e {d}/down ] && {{ echo 'no route' >&2; exit 255; }}\n\
@@ -54,7 +58,7 @@ impl Setup {
         let suite = format!("echo x >> {d}/ran\n[ ! -e {d}/fails ]\n");
         let wt = s.path("wt");
         let files: &[(&str, &[u8])] = &[
-            (".chaperone/profile.toml", PROFILE.as_bytes()),
+            (".chaperone/profile.toml", profile.as_bytes()),
             ("suite.sh", suite.as_bytes()),
         ];
         git(&wt, &["init", "-q", "-b", "main"], files);
@@ -179,17 +183,21 @@ impl Setup {
     fn ready(&self) {
         let ran = self.on("server", &["check", "run", "tests", "--work=1"]);
         assert_eq!(ran["payload"]["not_run"][0]["name"], "mac", "{ran}");
+        let head = &self.head;
         self.apply(&[
-            json!({"check": "diff", "head_sha": self.head, "required_reviews": []}),
-            json!({"check": "merge_verdict", "head_sha": self.head, "decision": "yes"}),
+            json!({"check": "diff", "head_sha": head, "required_reviews": [], "code_lines": 1,
+                "changes_code": true, "uncounted_files": 0}),
+            json!({"check": "plan_check", "head_sha": head}),
+            json!({"check": "tidy", "head_sha": head, "open": []}),
+            json!({"check": "smoke", "head_sha": head, "result": "pass"}),
+            json!({"check": "review", "head_sha": head, "complete": true, "open": []}),
+            json!({"check": "merge_verdict", "head_sha": head, "decision": "yes"}),
         ]);
-        let handoff = json!({"summary": "s", "commit": self.head, "pull_request": "o/r#9",
+        let handoff = json!({"summary": "s", "commit": head, "pull_request": "o/r#9", "ready": true,
             "status": "review", "next_action": "needs you: review and merge o/r#9"});
         std::fs::write(self.path("handoff"), handoff.to_string()).unwrap();
         let file = self.path("handoff").display().to_string();
         self.on("server", &["work", "handoff", "1", &file]);
-        let ready = self.by("server", "owner", &["work", "ready", "1", "--yes"]);
-        assert!(ready.status.success(), "{ready:?}");
     }
 
     fn merge(&self) -> Result<Value, String> {
@@ -226,7 +234,7 @@ impl Setup {
         fn back(v: &mut Value, secs: u64) {
             match v {
                 Value::Object(map) => map.iter_mut().for_each(|(k, v)| match v.as_u64() {
-                    Some(at) if k == "at" => *v = json!(at - secs),
+                    Some(at) if k == "at" || k == "since" => *v = json!(at - secs),
                     _ => back(v, secs),
                 }),
                 Value::Array(list) => list.iter_mut().for_each(|v| back(v, secs)),
@@ -362,7 +370,7 @@ fn a_failed_suite_stops_the_merge_and_tells_the_lane_once() {
     s.timer();
     assert_eq!(s.results()[0]["result"], "fail");
     let why = s.merge().unwrap_err();
-    assert!(why.starts_with("mac failed on laptop at "), "{why}");
+    assert!(why.starts_with("the lane is not ready: "), "{why}");
     assert!(
         s.inbox()
             .starts_with("failed on a Mac  o/r#1  mac on laptop"),
@@ -374,6 +382,22 @@ fn a_failed_suite_stops_the_merge_and_tells_the_lane_once() {
     s.on("server", &["queue", "run"]);
     assert_eq!(prompts(), "");
     agents(&s, "idle");
+    std::fs::write(s.path("deaf"), "").unwrap();
+    s.on("server", &["queue", "run"]);
+    std::fs::remove_file(s.path("deaf")).unwrap();
+    assert_eq!(prompts(), "");
+    let lane = s.lane();
+    let why = lane["why"].as_str().unwrap();
+    assert!(
+        lane["lane"] == "in review" && why.starts_with("failed on a Mac: mac on laptop"),
+        "{lane}"
+    );
+    let page = s.by("server", "owner", &["lane", "1"]).stdout;
+    assert!(
+        String::from_utf8(page)
+            .unwrap()
+            .contains("failed on a Mac: mac on laptop")
+    );
     s.on("server", &["queue", "run"]);
     s.on("server", &["queue", "run"]);
     let told = prompts();
@@ -385,7 +409,11 @@ fn a_failed_suite_stops_the_merge_and_tells_the_lane_once() {
     std::fs::remove_file(s.path("fails")).unwrap();
     assert_eq!((s.timer()["started"].clone(), s.runs()), (Value::Null, 1));
     s.on("server", &["check", "run", "tests", "--work=1"]);
-    assert!(s.merge().unwrap_err().starts_with("mac failed on laptop"));
+    assert!(
+        s.merge()
+            .unwrap_err()
+            .starts_with("the lane is not ready: ")
+    );
 }
 
 #[test]
@@ -492,6 +520,11 @@ fn a_free_machine_goes_first_then_the_quicker_one() {
     forget();
     std::fs::write(s.path("server/ledger.db.suites"), "{broken").unwrap();
     assert!(s.lane()["why"].as_str().unwrap().contains("none is awake"));
+    assert!(
+        !s.gets("slow", true),
+        "the quicker one may not have asked yet"
+    );
+    s.earlier(7);
     assert!(s.gets("slow", true));
 }
 
@@ -532,4 +565,68 @@ fn a_mac_runs_only_the_repos_its_owner_names_and_says_why_it_could_not() {
     std::fs::rename(s.path("gone"), github).unwrap();
     s.timer();
     assert_eq!(s.results()[0]["result"], "pass");
+}
+
+const TWO: &str = "[tests]\ncommands = [[\"true\"]]\n[[tests.suites]]\nname = \"mac\"\n\
+    needs = { system = \"macos\" }\ncommands = [[\"sh\", \"suite.sh\"]]\n[[tests.suites]]\n\
+    name = \"two\"\nneeds = { system = \"macos\" }\ncommands = [[\"true\"]]\n";
+
+impl Setup {
+    /// The suite `machine` gets when it offers both of [`TWO`].
+    fn gets_of_two(&self, machine: &str) -> Value {
+        let mut two = self.job();
+        two["suite"] = json!("two");
+        let offer = json!({"machine": {"name": machine, "system": "macos"}, "free": true,
+            "jobs": [self.job(), two], "running": null});
+        self.suite("offer", &offer, &[]).unwrap()["take"]["suite"].take()
+    }
+}
+
+#[test]
+fn a_suite_that_cannot_be_run_lets_the_others_go_first() {
+    let s = Setup::of(TWO);
+    assert_eq!(s.gets_of_two("a"), "mac");
+    let mut report = s.report("");
+    report["machine"]["name"] = json!("a");
+    report["error"] = json!("no disk");
+    s.suite("record", &report, &[]).unwrap();
+    let why = s.lane()["why"].as_str().unwrap().to_string();
+    assert!(why.contains("mac could not be run: a: no disk"), "{why}");
+    assert_eq!(s.gets_of_two("a"), "two");
+}
+
+#[test]
+fn a_machine_that_runs_a_suite_does_not_keep_the_next_from_an_idle_one() {
+    let s = Setup::of(TWO);
+    let took = |machine: &str, ms: u64| {
+        json!({"check": "tests", "head_sha": "b".repeat(40), "result": "pass", "only_suites": true,
+            "suites": ["two"], "elapsed_ms": ms, "machine": {"name": machine}})
+    };
+    s.apply(&[took("quick", 60_000), took("slow", 900_000)]);
+    assert_eq!(s.gets_of_two("quick"), "mac");
+    s.earlier(7);
+    assert_eq!(s.gets_of_two("slow"), "two");
+}
+
+#[test]
+fn a_suite_that_runs_out_of_time_failed() {
+    let profile = PROFILE.replacen("[tests]\n", "[tests]\ntimeout_secs = 5\n", 1);
+    let s = Setup::of(&profile.replace("\"sh\", \"suite.sh\"", "\"sleep\", \"60\""));
+    s.timer();
+    let ran = s.results();
+    assert_eq!(ran.len(), 1, "{}", s.lane());
+    assert_eq!(
+        (&ran[0]["result"], &ran[0]["timed_out"]),
+        (&json!("fail"), &json!(true))
+    );
+}
+
+#[test]
+fn a_worktree_that_cannot_be_read_is_said_and_refuses_no_offer() {
+    let s = Setup::new();
+    std::fs::rename(s.path("wt/.git"), s.path("git")).unwrap();
+    std::fs::write(s.path("wt/.git"), "gitdir: /nowhere").unwrap();
+    assert!(!s.gets("laptop", true));
+    let board = s.board().to_string();
+    assert!(board.contains("could not read"), "{board}");
 }
