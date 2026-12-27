@@ -130,17 +130,21 @@ fn tell(unread: Result<Unread, CliError>) -> Option<String> {
         }
     });
     text += " (one this checkout lacks is on the base branch):";
-    let (mut bytes, mut past) = (0, false);
+    let (mut bytes, mut past) = (0, Vec::new());
     for (file, why) in &files {
-        if bytes >= RULES_BYTES && !past {
-            past = true;
-            text += &format!(
-                "\nThese match too, past {} KiB in all; read what you need of them:",
-                RULES_BYTES / 1024
-            );
+        if bytes >= RULES_BYTES {
+            past.push(format!("`{}`", file.path));
+            continue;
         }
         bytes += file.bytes;
         text += &format!("\n- `{}`: {why}", file.path);
+    }
+    if !past.is_empty() {
+        text += &format!(
+            "\nThese match too, past {} KiB in all; read what you need of them: {}",
+            RULES_BYTES / 1024,
+            past.join(", ")
+        );
     }
     Some(text)
 }
@@ -183,13 +187,18 @@ mod tests {
             let (path, text) = (path.into(), String::new());
             (RuleFile { path, text, bytes }, "w".to_string())
         };
-        let files = vec![file("a", 1), file("b", RULES_BYTES), file("c", 1)];
+        let files = vec![
+            file("a", 1),
+            file("b", RULES_BYTES),
+            file("c", 1),
+            file("d", 1),
+        ];
         let told = tell(Ok(Unread { files, known: true })).unwrap();
         let (_, list) = told.split_once(":\n").unwrap();
         assert_eq!(
             list,
             "- `a`: w\n- `b`: w\n\
-             These match too, past 32 KiB in all; read what you need of them:\n- `c`: w"
+             These match too, past 32 KiB in all; read what you need of them: `c`, `d`"
         );
     }
 }
