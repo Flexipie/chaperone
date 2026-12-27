@@ -9,7 +9,7 @@ use std::path::Path;
 
 use chaperone_core::ledger::{Applied, EventKind, Ledger, Mutation, Payload, Refusal};
 use chaperone_core::runner::Run;
-use chaperone_core::usage::{Roots, context};
+use chaperone_core::usage::{Roots, context, files_read};
 use chaperone_core::work::{ClaimInput, CreateInput};
 use common::{actor, count, read_only};
 use serde_json::{Map, Value, json};
@@ -494,4 +494,50 @@ fn claude_codes_own_messages_do_not_count_as_context() {
     let real = assistant("msg_a", u(2, 100, 10, 50), Some("end_turn"));
     write_lines(&path, &[real, own.clone(), own]);
     assert_eq!(context(&path).unwrap(), Some(162));
+}
+
+#[test]
+fn a_lane_read_what_it_opened_and_what_claude_code_loaded() {
+    let tmp = tempfile::tempdir().unwrap();
+    let call = |name: &str, input: Value| {
+        json!({"type": "assistant", "cwd": format!("{WT}/a"),
+               "message": {"content": [{"type": "tool_use", "name": name, "input": input}]}})
+    };
+    let mut aside = call("Read", json!({"file_path": "/work/lane/aside.md"}));
+    aside["isSidechain"] = json!(true);
+    let mine = [
+        json!({"type": "user", "cwd": WT}),
+        json!({"attachment": {"type": "instructions", "files": [{"path": "/work/lane/CLAUDE.md"}]}}),
+        json!({"attachment": {"type": "nested_memory", "path": "/work/lane/a/AGENTS.md"}}),
+        call("Read", json!({"file_path": "/work/lane/read.md"})),
+        call(
+            "Bash",
+            json!({"command": "git add no.md && sed -n 1,9p 'b.md' | grep no.md; cat c/*.md"}),
+        ),
+        call("Write", json!({"file_path": "/work/lane/no.md"})),
+        aside,
+    ];
+    write_lines(&tmp.path().join("s1.jsonl"), &mine);
+    let other = [
+        json!({"type": "user", "cwd": "/work/lane-2"}),
+        call("Read", json!({"file_path": "/work/lane/other.md"})),
+    ];
+    write_lines(&tmp.path().join("s2.jsonl"), &other);
+
+    let read = files_read(tmp.path(), WT).unwrap().unwrap();
+    let md = read
+        .iter()
+        .filter(|p| p.extension().is_some_and(|e| e == "md"));
+    let md: Vec<_> = md.map(|p| p.to_str().unwrap()).collect();
+    assert_eq!(
+        md,
+        [
+            "/work/lane/CLAUDE.md",
+            "/work/lane/a/AGENTS.md",
+            "/work/lane/a/b.md",
+            "/work/lane/a/c/*.md",
+            "/work/lane/read.md",
+        ]
+    );
+    assert_eq!(files_read(tmp.path(), "/work/none").unwrap(), None);
 }

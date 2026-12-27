@@ -2708,6 +2708,104 @@ fn a_lane_is_reviewed_by_the_base_branchs_rule_files() {
     }
 }
 
+/// `rows` of a Claude session of the lane, and what makes chaperone find it.
+fn lane_chat(lane: &Lane, rows: &[Value]) -> [(&'static str, String); 2] {
+    let project = lane.dir.path().join("claude/projects/lane");
+    std::fs::create_dir_all(&project).unwrap();
+    let start = json!({"type": "user", "cwd": lane.wt});
+    let rows = std::iter::once(&start).chain(rows);
+    let text: String = rows.map(|r| format!("{r}\n")).collect();
+    std::fs::write(project.join("chat.jsonl"), text).unwrap();
+    let config = lane.dir.path().join("claude").display().to_string();
+    [
+        ("CLAUDE_CONFIG_DIR", config),
+        ("CLAUDE_CODE_SESSION_ID", "chat".into()),
+    ]
+}
+
+/// With no Claude session every match is named, whatever was read.
+#[test]
+fn a_lane_is_told_which_matching_rules_it_has_not_read() {
+    let lane = claimed_on(lean("yes", json!([]), json!([])), "");
+    let files: &[(&str, &[u8])] = &[
+        ("CLAUDE.md", b"root\n"),
+        ("src/AGENTS.md", b"src\n"),
+        (".claude/rules/lib.md", b"---\npaths: lib.rs\n---\nlib\n"),
+        (".claude/rules/ts.md", b"---\npaths: \"*.ts\"\n---\nts\n"),
+    ];
+    std::fs::create_dir_all(lane.wt.join("src")).unwrap();
+    git(&lane.wt, &["add", "."], files);
+    git(&lane.wt, &["commit", "-qm", "rules"], &[]);
+    let main = ["update-ref", "refs/remotes/origin/main", "HEAD"];
+    git(&lane.wt, &main, &[]);
+    let loaded = json!({"attachment": {"type": "instructions",
+        "files": [{"path": lane.wt.join("CLAUDE.md")}]}});
+    let chat = |rows: &[Value]| lane_chat(&lane, rows);
+    let run = |args: &[&str], env: &[(&str, String)]| {
+        let env: Vec<_> = env.iter().map(|(k, v)| (*k, v.as_str())).collect();
+        let (code, out) = lane.run_env("lane", args, &env);
+        assert_eq!(code, 0, "{out}");
+        out
+    };
+
+    let plan = lane.dir.path().join("plan.md");
+    std::fs::write(&plan, "Change `lib.rs:1`, add src/new.rs.\n").unwrap();
+    let args = ["check", "run", "plan", "--work", "1", "--file"];
+    let args = [&args[..], &[plan.to_str().unwrap()]].concat();
+    let told = run(&args, &chat(std::slice::from_ref(&loaded)));
+    let told = told["rules"].as_str().unwrap();
+    let (_, list) = told.split_once(":\n").unwrap();
+    assert_eq!(
+        list,
+        "- `src/AGENTS.md`: for all in `src/`\n\
+         - `.claude/rules/lib.md`: its `lib.rs` matches `lib.rs`"
+    );
+
+    lane.commit();
+    let diff = ["check", "run", "diff", "--work", "1"];
+    let gone = [("CLAUDE_CODE_SESSION_ID", "gone".to_string())];
+    let told = run(&diff, &gone);
+    let told = told["rules"].as_str().unwrap();
+    assert!(told.contains("is not known"), "{told}");
+    assert!(told.contains("CLAUDE.md`: for the whole repo"), "{told}");
+    assert!(told.contains("lib.md") && !told.contains("ts.md"), "{told}");
+    assert_eq!(run(&diff, &gone).get("rules"), None);
+
+    lane.smoke();
+    let verify = ["verify", "--work", "1"];
+    let out = run(&verify, &chat(std::slice::from_ref(&loaded)));
+    assert_eq!(out["stopped"], Value::Null, "{out}");
+    let note = out["rules"].as_str().unwrap();
+    assert!(
+        note.ends_with("never read: `.claude/rules/lib.md`"),
+        "{note}"
+    );
+    let note = run(&verify, &[]);
+    let note = note["rules"].as_str().unwrap();
+    assert!(
+        note.contains("not known") && !note.contains("never read"),
+        "{note}"
+    );
+
+    let read = json!({"type": "assistant", "message": {"content": [{"type": "tool_use",
+        "name": "Read", "input": {"file_path": lane.wt.join(".claude/rules/lib.md")}}]}});
+    assert_eq!(run(&verify, &chat(&[loaded, read])).get("rules"), None);
+}
+
+#[test]
+fn a_repo_without_rule_files_is_told_nothing() {
+    let lane = claimed_on(lean("yes", json!([]), json!([])), "");
+    assert_eq!(lane.plan("Change `lib.rs`.\n").get("rules"), None);
+    lane.commit();
+    let (_, diff) = lane.run("lane", &["check", "run", "diff", "--work", "1"]);
+    assert_eq!(
+        (&diff["replayed"], diff.get("rules")),
+        (&json!(false), None)
+    );
+    lane.smoke();
+    assert_eq!(lane.verify().get("rules"), None);
+}
+
 #[test]
 fn a_review_runs_its_pipelines_model_and_effort_and_records_them() {
     let (model, effort) = ("claude-opus-5-6", json!("high"));

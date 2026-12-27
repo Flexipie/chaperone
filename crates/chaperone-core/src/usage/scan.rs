@@ -1,9 +1,9 @@
 //! Reads token usage out of agent transcripts: R11's normalized fields per
-//! provider message, plus the ids that place it. Counts, ids, model names
-//! and a subagent's type and description leave this module; message text
-//! never does.
+//! provider message, plus the ids that place it. Counts, ids, model names,
+//! a subagent's type and description, and the paths a lane read leave this
+//! module; message text never does.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::fs::File;
 use std::io::{self, BufRead, BufReader};
 use std::path::{Path, PathBuf};
@@ -68,8 +68,7 @@ pub(crate) fn claude_projects(
             let Some(session) = jsonl_stem(&path, "") else {
                 continue;
             };
-            let cwd = |d: &Value| str_at(d, "cwd").map(|c| under(c, worktree));
-            if !first(&path, b"\"cwd\"", cwd)?.unwrap_or(false) {
+            if !started_in(&path, worktree)? {
                 continue;
             }
             let base = json!({"cli": "claude", "session_id": session});
@@ -96,6 +95,70 @@ pub(crate) fn claude_projects(
         }
     }
     Ok(())
+}
+
+fn started_in(session: &Path, worktree: &str) -> io::Result<bool> {
+    let cwd = |d: &Value| str_at(d, "cwd").map(|c| under(c, worktree));
+    Ok(first(session, b"\"cwd\"", cwd)?.unwrap_or(false))
+}
+
+/// Commands that print the files they are given.
+const READERS: [&str; 8] = ["bat", "cat", "head", "less", "more", "nl", "sed", "tail"];
+
+/// The files the Claude sessions of the `<config>/projects` folder `project` that started in
+/// `worktree` have seen, a shell pattern as it was given: those they opened with `Read` or a
+/// [`READERS`] command, and those Claude Code loaded itself. None when it holds no such session.
+pub fn files_read(project: &Path, worktree: &str) -> io::Result<Option<BTreeSet<PathBuf>>> {
+    let mut read = None;
+    for file in dir(project)?.into_iter().flatten() {
+        let path = file?.path();
+        if jsonl_stem(&path, "").is_none() || !started_in(&path, worktree)? {
+            continue;
+        }
+        let read = read.get_or_insert_with(BTreeSet::new);
+        lines(&path, |line| {
+            let row = parse(line, b"\"tool_use\"").or_else(|| parse(line, b"\"attachment\""));
+            // A subagent's reads are not in the lane's context.
+            if let Some(row) = row.filter(|d| d["isSidechain"] != true) {
+                seen(&row, worktree, read);
+            }
+            true
+        })?;
+    }
+    Ok(read)
+}
+
+fn seen(row: &Value, worktree: &str, read: &mut BTreeSet<PathBuf>) {
+    let cwd = Path::new(str_at(row, "cwd").unwrap_or(worktree));
+    let loaded = &row["attachment"];
+    let files = match str_at(loaded, "type") {
+        Some("nested_memory") => std::slice::from_ref(loaded),
+        Some("instructions") => loaded["files"].as_array().map_or(&[][..], Vec::as_slice),
+        _ => &[],
+    };
+    read.extend(
+        files
+            .iter()
+            .filter_map(|f| str_at(f, "path"))
+            .map(PathBuf::from),
+    );
+    let content = row["message"]["content"].as_array().into_iter().flatten();
+    for call in content.filter(|c| c["type"] == "tool_use") {
+        let input = &call["input"];
+        match str_at(call, "name") {
+            Some("Read") => read.extend(str_at(input, "file_path").map(|p| cwd.join(p))),
+            Some("Bash") => {
+                let command = str_at(input, "command").unwrap_or_default();
+                for part in command.split(['&', '|', ';', '\n', '(', ')', '`']) {
+                    let mut words = part.split_whitespace();
+                    if words.next().is_some_and(|w| READERS.contains(&w)) {
+                        read.extend(words.map(|w| cwd.join(w.trim_matches(['"', '\'']))));
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
 }
 
 /// Claude Code writes `<synthetic>` messages itself, as after an API error.
