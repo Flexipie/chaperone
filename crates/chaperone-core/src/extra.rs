@@ -610,8 +610,9 @@ pub fn confirm(
         _ => review::earlier_section(earlier) + REPEATS,
     };
     let shown = format!(
-        "{}{known}\n## The main review's findings\n\n{}\n## To rule on\n\n{}",
+        "{}{}{known}\n## The main review's findings\n\n{}\n## To rule on\n\n{}",
         review::lens_change(facts).0,
+        facts.rules.as_deref().unwrap_or_default(),
         lines(&standing),
         lines(&offered)
     );
