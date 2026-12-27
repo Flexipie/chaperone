@@ -216,7 +216,8 @@ fn a_failed_read_is_an_error_not_a_reviewer_that_may_run() {
     assert!(second(&ledger, 9).is_err());
 }
 
-/// `box` stands where `bwrap` would, so it can count the tries.
+/// `box` stands where `bwrap` would, so it can count the tries. Not a new executable file: macOS
+/// checks each at its first start, which in a full suite outlasts the time limit of `row` (#813).
 fn tries(dir: &Path, first: &str) -> (Value, usize) {
     let (count, boxed) = (dir.join("tries"), dir.join("box"));
     let _ = std::fs::remove_file(&count);
@@ -226,7 +227,7 @@ fn tries(dir: &Path, first: &str) -> (Value, usize) {
         "echo x >> {count_at}\n[ $(wc -l < {count_at}) -gt 1 ] || {{ {first}; }}\n\
          cat > /dev/null; echo '{answer}'"
     );
-    program::boxed_program(&boxed, &script);
+    program::program(&boxed, &script);
     let row = row(dir, "true", |r| {
         r.bwrap = Some(boxed);
         r.again = true;
