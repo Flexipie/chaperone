@@ -217,7 +217,7 @@ cache in `uncached_input`.
 | `producer` | Who | Checks |
 | --- | --- | --- |
 | `{kind: "session", agent, session}` | `check record`, `check waive`, `check overturn`, `merge --despite-threads`; not a session that has held the lane, but for its own `smoke` and size reason | `smoke` (the claim), `size_waiver`, `rounds_waiver`, `attempts_waiver`, `recheck_waiver`, `second_review_waiver`, `threads_waiver`; `plan_check` and `merge_verdict` only on a lane with no pipeline |
-| `{kind: "harness", bin, version}` | This binary, whoever starts it; `version` ends in `+<commit>` on a build from git | `diff`, `tests`, `smoke`, `review`, `merge_verdict`, `plan_check`, `cases`, `tidy`, `explain` |
+| `{kind: "harness", bin, version}` | This binary, whoever starts it; `version` ends in `+<commit>` on a build from git | `diff`, `tests`, `smoke`, `review`, `merge_verdict`, `plan_check`, `cases`, `tidy`, `explain`, `fits` |
 | `{kind: "daisy_worker", job}` | `reviews record --job` | `local_review`, `pr_review` |
 | none | `reviews record --none` | `pr_review` |
 
@@ -231,11 +231,11 @@ Below, "claim" is a session's `smoke`, "daisy" both daisy reviews, any other che
 | `reason` | skipped | claim: `nothing_runs`, `attempt_failed`, `small_change`. `plan_check`: `no_session`; a session's `measure`, `investigation`, `docs`, `tests`. `size_waiver`: `overturned`. `tidy`, `explain`: `no_answer`. daisy: `failed`, `cancelled`, or the `--none` line |
 | `tree` | harness | The commit's tree; can be empty on a failed `explain` |
 | `elapsed_ms` | harness | From the start of the run to the write |
-| `checkout_ms` | `tests`, `smoke`, `review`, `tidy` | Of that, the fresh checkout; not on a carried review |
-| `profile` | `diff`, `tests`, `smoke`, `review`, `merge_verdict`, `plan_check` | The base profile's sha256 (plus `diff`'s measures and stack base, or a `changed` run's merge base); on the last three the pipeline's hash (`review` folds in the required lenses) |
-| `profile_base` | `diff`, `tests`, `smoke` | `{ref, commit}` the profile was read at |
-| `evidence_ref` | `diff`, `tests`, `smoke` | The file list, a JSON object per line; or the git status, then each command's output |
-| `base` | `diff`, `review`, `explain` | `diff`: the ref measured against, else `base_sha`; the others: the merge base |
+| `checkout_ms` | `tests`, `smoke`, `fits`, `review`, `tidy` | Of that, the fresh checkout; not on a carried review |
+| `profile` | `diff`, `tests`, `smoke`, `fits`, `review`, `merge_verdict`, `plan_check` | The base profile's sha256 (plus `diff`'s measures and stack base, or a `changed` run's merge base, or `fits`' `base`); on the last three the pipeline's hash (`review` folds in the required lenses) |
+| `profile_base` | `diff`, `tests`, `smoke`, `fits` | `{ref, commit}` the profile was read at |
+| `evidence_ref` | `diff`, `tests`, `smoke`, `fits` | The file list, a JSON object per line; or the git status, then each command's output |
+| `base` | `diff`, `review`, `explain`, `fits` | `diff`: the ref measured against, else `base_sha`; `fits`: the base's commit on GitHub, merged with `head_sha`; the others: the merge base |
 | `diff_cut` | `review`, `tidy`, `explain` | The sessions were shown only the first 128 KiB |
 | `uncounted_files`, `asset_files` | `diff`, `review` | Files git counts no lines of: all but the `[assets]` ones, and those |
 | `files`, `added`, `removed` | `diff` | Totals over every file |
@@ -249,14 +249,14 @@ Below, "claim" is a session's `smoke`, "daisy" both daisy reviews, any other che
 | `test_changes`, `test_changes_list`, `test_changes_truncated` | `diff` | Changes to tests the base had: the count, the first 30 as `{kind, path, line, name, reason}`, whether more |
 | `risk` | `diff` | `{tier, why, orchestrator}`: the tier, what decided it, the highest tier an orchestrator may act on |
 | `required_reviews`, `deploy_order` | `diff` | The `[[review.required]]` names and `[[deploy]]` orders the change calls for |
-| `result` | `tests`, `smoke`, `cases` | `pass` or `fail`; on `cases`, `fail` when sent back |
-| `commands` | `tests`, `smoke` | `{argv, exit, ms}` of each that ran, reruns included; `exit` null when killed or timed out |
-| `timed_out`, `output_truncated` | `tests`, `smoke` | Past `timeout_secs`; some output was not kept |
-| `dirty`, `head_moved`, `status_cut`, `ignored_files` | `tests`, `smoke` | The checkout afterwards: the first three fail the run, the last is a count; null after a failed command |
+| `result` | `tests`, `smoke`, `cases`, `fits` | `pass` or `fail`; on `cases`, `fail` when sent back; on `fits` also `conflict`, with no command run. A `fits` result stands for its `head_sha` and `base` (a `fail` until `--again`), unless its last command's `exit` is null |
+| `commands` | `tests`, `smoke`, `fits` | `{argv, exit, ms}` of each that ran, reruns included; `exit` null when killed or timed out |
+| `timed_out`, `output_truncated` | `tests`, `smoke`, `fits` | Past `timeout_secs`; some output was not kept |
+| `dirty`, `head_moved`, `status_cut`, `ignored_files` | `tests`, `smoke`, `fits` | The checkout afterwards: the first three fail the run, the last is a count; null after a failed command |
 | `scope`, `changed_base` | `tests` | `full`, or `changed` with the merge base given to `[tests] changed` |
 | `ci` | `tests` | `{pr, jobs}` on a pass read from the PR's CI, not run here: no `commands`, `profile` or `evidence_ref` |
 | `unreliable` | `tests` | Tests that failed, then passed when run once more |
-| `slot` | `tests` | `{slots, wait_ms, inherited?}`: the limit, the wait, the slot it already ran in |
+| `slot` | `tests`, `fits` | `{slots, wait_ms, inherited?}`: the limit, the wait, the slot it already ran in |
 | `run` | claim | `{argv, exit, script}` of `--run`; `exit` null when killed or timed out; `script` the sha256 of the script's text, as stored |
 | `evidence_files` | claim | `{path, sha256, bytes, truncated, redactions}` each |
 | `small_change` | claim | `{from, code_lines, note}`: the last commit whose smoke passed, the code lines since, why it still holds |
@@ -269,6 +269,7 @@ Below, "claim" is a session's `smoke`, "daisy" both daisy reviews, any other che
 | `would_meet` | `cases`, `merge_verdict` | Not proven, and a user would meet it |
 | `to_owner`, `sent_back` | `cases` | What the owner checks; whether a missing case stopped `verify` |
 | `decision` | `merge_verdict` | `yes` or `no` |
+| `why` | `fits` | The last 40 lines of the failed command's stderr, then of its stdout, or the files in conflict; none on a pass or when the commands only changed the checkout |
 | `why`, `why_truncated`, `proven`, `not_proven` | `merge_verdict` | The review's words: `why` cut to 600 characters, each list to 20 items of 500 |
 | `from_review`, `after_review` | `merge_verdict` | The review it copies; whether that review judged only an earlier commit |
 | `facts`, `facts_sha256`, `smoke_declared` | `merge_verdict` | Ids of the `diff` and `review` read; digest of what they said; the base profile has `[smoke]` |
@@ -291,13 +292,13 @@ Below, "claim" is a session's `smoke`, "daisy" both daisy reviews, any other che
 | `round` | `review`, `local_review` | The lane's number for it; on a `review`, only a fresh one |
 | `reviewed_since`, `base_merge` | `review` | The commit whose diff to this one was shown; true when only a base merge came since |
 | `diff_bytes`, `over_cap` | `review` | Size of the diff shown; `{code_lines, cap}` when past the cap |
-| `patch_id` | `review` | Id of the lane's own diff; the same id carries the review |
+| `patch_id` | `review` | Id of the lane's own diff; the same id carries the review. A merge of the base that is clean, or conflicts only in files the base profile's `[generated] globs` name, keeps it |
 | `rechecked_from`, `no_stands` | `review` | The fresh review whose findings it rules on; true when its no outlives settling them |
 | `proof` | `review` | The `finding.updated` of the newest `wrong` label on a risk its recheck was shown |
 | `verdict_from` | `review` | Only late or required lenses ran, or the stand-in a high-risk change still owed (`lenses` empty): the review whose `verdict` it keeps |
 | `carried_from`, `carried_by` | `review` | No session ran: the event whose findings and rulings count; why, `patch_id` or `after_review` (absent on the same tree) |
 | `code_lines_after_review` | `review` | Code lines changed since a session read the change; null after a rebase |
-| `extra` | `review` | None when the main session did not answer. A row per extra reviewer: `reviewer`, `model` (when its command names one), `ran`, `error`, `first_error` (of a try before this one), `skipped`, `since`, `elapsed_ms`, `answer_ref`, `timed_out`, `usage`, `not_checked`, `findings` (each with `found_by`, `reason`, `status` `unconfirmed`, `confirmed` or `dropped`). On a high-risk change none of them answered on, also `claude`, with the fields of its session row |
+| `extra` | `review` | None when the main session did not answer. A row per extra reviewer: `reviewer`, `model` (when its command names one), `ran`, `error`, `first_error` (of a try before this one), `skipped`, `since`, `elapsed_ms`, `answer_ref`, `timed_out`, `usage`, `not_checked`, `findings` (each with `found_by`, `reason`, `status` `unconfirmed`, `confirmed` or `dropped`, and `same_as` on one that held but repeats an earlier finding, that one's `<event>/<key>`: not stored again, `dropped` when that one is waived, `confirmed` when it still blocks). On a high-risk change none of them answered on, also `claude`, with the fields of its session row |
 | `extra_check` | `review` | The session row of the check of those findings |
 | `job`, `review` | daisy | Daisy's job id; its `status`, `phase`, `source`, `pr_ref`, `branch`, `repo` |
 | `score`, `verdict` | daisy | Daisy's, when it ran |

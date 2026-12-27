@@ -17,9 +17,9 @@ use std::time::{Duration, Instant};
 use chaperone_core::backend::{self, BACKENDS};
 use chaperone_core::cases;
 use chaperone_core::checks::{
-    ATTEMPTS_WAIVER, Attached, AttentionInput, CheckInput, EscapeInput, FindingMove, LaneFinding,
-    NOTE_CHARS, RECHECK_WAIVER, ROUNDS_WAIVER, RunInput, SECOND_REVIEW_WAIVER, SIZE_WAIVER,
-    SMALL_CHANGE, SMOKE_SKIP_LINES, evidence_ok, line_break, sha_ok,
+    ATTEMPTS_WAIVER, Attached, AttentionInput, CheckInput, EscapeInput, FITS, FindingMove,
+    LaneFinding, NOTE_CHARS, RECHECK_WAIVER, ROUNDS_WAIVER, RunInput, SECOND_REVIEW_WAIVER,
+    SIZE_WAIVER, SMALL_CHANGE, SMOKE_SKIP_LINES, evidence_ok, line_break, sha_ok,
 };
 use chaperone_core::child;
 use chaperone_core::comments::only_comments;
@@ -92,6 +92,8 @@ const STATUS_TIMEOUT: Duration = FORGE_TIMEOUT;
 /// Of each test command's stdout and stderr, the end kept as evidence.
 const TAIL_BYTES: usize = 16 * 1024;
 const NAMES_BYTES: usize = 4 * 1024 * 1024;
+/// Of a failed `fits`, the last lines of stderr and of stdout its `why` holds.
+const WHY_LINES: usize = 40;
 /// A plan file: a document a person reads, far above any real one.
 const PLAN_BYTES: usize = 64 * 1024;
 /// A `CHAPERONE_PROFILE` file past this is refused, as the repo's profile is.
@@ -150,8 +152,12 @@ pub fn check(ledger: &Ledger, db: &Path, cmd: CheckCmd) -> Result<Outcome, CliEr
             kind,
             work,
             file,
+            again,
             actor,
         } => {
+            if again && !matches!(kind, RunKind::Fits) {
+                return Err(refuse("--again goes with fits only".into()));
+            }
             let actor = actor.resolve();
             let name = kind.to_possible_value();
             let name = name.as_ref().map_or("check", |v| v.get_name());
@@ -163,8 +169,9 @@ pub fn check(ledger: &Ledger, db: &Path, cmd: CheckCmd) -> Result<Outcome, CliEr
                     "--file <plan> goes with plan, and is required there".into(),
                 )),
                 (RunKind::Diff, None) => run_diff(ledger, db, work, &actor),
-                (RunKind::Tests, None) => run_tests(ledger, db, work, &actor, "tests"),
-                (RunKind::Smoke, None) => run_tests(ledger, db, work, &actor, "smoke"),
+                (RunKind::Tests, None) => run_tests(ledger, db, work, &actor, "tests", false),
+                (RunKind::Smoke, None) => run_tests(ledger, db, work, &actor, "smoke", false),
+                (RunKind::Fits, None) => run_tests(ledger, db, work, &actor, FITS, again),
                 (RunKind::Review, None) => run_review(ledger, db, work, &actor, &|| ()),
                 (RunKind::Verdict, None) => run_verdict(ledger, db, work, &actor),
             };
@@ -423,13 +430,13 @@ pub fn verify(
             "review" => run_review(ledger, db, work, actor, &|| {
                 let facts = ledger.project(work, from.as_deref());
                 if facts.is_ok_and(|f| runs_tests(&f)) {
-                    beside.set(Some(run_tests(ledger, db, work, actor, "tests")));
+                    beside.set(Some(run_tests(ledger, db, work, actor, "tests", false)));
                 }
             }),
             "verdict" => run_verdict(ledger, db, work, actor),
             "tests" | "smoke" => {
                 let ran = beside.take();
-                ran.unwrap_or_else(|| run_tests(ledger, db, work, actor, check))
+                ran.unwrap_or_else(|| run_tests(ledger, db, work, actor, check, false))
             }
             _ => match run_cases(ledger, db, work, actor, send_backs, &would_meet).transpose() {
                 Some(ran) => ran,
@@ -2508,7 +2515,7 @@ fn open_pr_base(wt: &Path, item: &WorkItem, branch: &str) -> Result<Option<Strin
     Ok(Some(base).filter(|b| !b.is_empty()))
 }
 
-/// `check run tests` (or `smoke`, `check` naming the profile's table and
+/// `check run tests` (or `smoke` or `fits`, `check` naming the profile's table and
 /// the event's check): the `[tests]` commands of the base branch's profile
 /// (or its `changed` argv alone, given the merge base, the head and the
 /// changed paths), in order, in a fresh checkout of the lane's commit that
@@ -2517,13 +2524,16 @@ fn open_pr_base(wt: &Path, item: &WorkItem, branch: &str) -> Result<Option<Strin
 /// and profile replays without running anything. A run that times out
 /// failed: the tests did not pass on that tree. No profile or table, a
 /// checkout that cannot be made or a command that cannot start writes
-/// nothing.
+/// nothing. `fits` runs on the merge of that commit and the lane's base as
+/// GitHub has it, and any result but of a command that never
+/// exited replays for the two, unless a failed one is to run `again`.
 fn run_tests(
     ledger: &Ledger,
     db: &Path,
     work: i64,
     actor: &Actor,
     check: &str,
+    again: bool,
 ) -> Result<Outcome, CliError> {
     let Run {
         wt,
@@ -2532,6 +2542,13 @@ fn run_tests(
     } = start_run(ledger, work, check)?;
     let base = commands_in(Path::new("git"), &wt, check, Instant::now() + RUN_TIMEOUT)?;
     input.profile = Some(base.hash.clone());
+    let onto = (check == FITS)
+        .then(|| base_tip(ledger, &wt, &item, &input.head))
+        .transpose()?;
+    if let Some(onto) = &onto {
+        input.profile = Some(format!("{}+{onto}", base.hash));
+        input.again = again;
+    }
     // The merge base joins the run key: a moved base selects other tests.
     let selected = match &base.tests.changed {
         Some(argv) => {
@@ -2546,8 +2563,8 @@ fn run_tests(
     if let Some(stored) = ledger.run_replay(&key)? {
         return one(stored);
     }
-    let slot = (check == "tests")
-        .then(|| test_slot(actor, work, item.repo_slug.clone()))
+    let slot = (check != "smoke")
+        .then(|| test_slot(actor, work, item.repo_slug.clone(), check))
         .transpose()?;
     let tests = &base.tests;
     let timeout = tests
@@ -2591,14 +2608,27 @@ fn run_tests(
     };
     let edited = |names: &BTreeSet<String>| edited(ledger, &wt, &item, &input.head, names);
     let rerun = base.rerun.as_ref().map(|r| (r, &edited as &Edited));
-    let ran = run_commands(commands, &checkout.dir, env, deadline, rerun)?;
+    let (head, conflicts) = match &onto {
+        Some(onto) => merge_in(&checkout.dir, &wt, onto, &input.head, deadline)?,
+        None => (input.head.clone(), Vec::new()),
+    };
+    let ran = if conflicts.is_empty() {
+        run_commands(commands, &checkout.dir, env, deadline, rerun)?
+    } else {
+        let text = format!("files in conflict:\n{}\n", conflicts.join("\n"));
+        Ran {
+            why: text.clone(),
+            text,
+            ..Ran::default()
+        }
+    };
     let mut after = Map::from_iter(
         ["dirty", "head_moved", "ignored_files", "status_cut"].map(|k| (k.into(), Value::Null)),
     );
     let mut text = String::new();
     let mut passed = ran.passed;
     if passed {
-        let found = tree_after(&checkout.dir, &input.head, deadline)?;
+        let found = tree_after(&checkout.dir, &head, deadline)?;
         passed = !(found.dirty || found.head_moved || found.cut);
         after.extend([
             ("dirty".into(), json!(found.dirty)),
@@ -2616,8 +2646,13 @@ fn run_tests(
         .put(&text)
         .map_err(LedgerError::from)?;
     input.evidence_ref = Some(stored.hash);
+    let result = match (passed, conflicts.is_empty()) {
+        (true, _) => "pass",
+        (false, true) => "fail",
+        (false, false) => "conflict",
+    };
     input.fields = Map::from_iter([
-        ("result".into(), json!(if passed { "pass" } else { "fail" })),
+        ("result".into(), json!(result)),
         ("commands".into(), json!(ran.commands)),
         ("timed_out".into(), json!(ran.timed_out)),
         (
@@ -2646,7 +2681,62 @@ fn run_tests(
     if let Some((_, from, _)) = selected {
         input.fields.insert("changed_base".into(), json!(from));
     }
+    if let Some(onto) = onto {
+        input.fields.insert("base".into(), json!(onto));
+        if !ran.passed {
+            input.fields.insert("why".into(), json!(ran.why));
+        }
+    }
     one(ledger.check_run(actor, &input)??)
+}
+
+/// The commit the base of lane `item` is at on GitHub.
+fn base_tip(ledger: &Ledger, wt: &Path, item: &WorkItem, head: &str) -> Result<String, CliError> {
+    if item.repo_slug.is_none() {
+        return Err(refuse(format!(
+            "work item {} has no repo, so its base cannot be compared with GitHub's",
+            item.id
+        )));
+    }
+    let base = git::base_rev(&changed(ledger, wt, item, head)?.0);
+    git::commit(Path::new("git"), wt, &base, Instant::now() + RUN_TIMEOUT)
+        .map_err(refuse)?
+        .ok_or_else(|| refuse(format!("{} has no commit {base}", wt.display())))
+}
+
+/// Merges `base`, read from the clone `lane`, into the checkout `dir` at `head`: the commit it
+/// is at then, or the files in conflict, with nothing merged.
+fn merge_in(
+    dir: &Path,
+    lane: &Path,
+    base: &str,
+    head: &str,
+    deadline: Instant,
+) -> Result<(String, Vec<String>), CliError> {
+    let lane = lane.to_string_lossy();
+    harness_git(dir, &["fetch", "-q", "--no-tags", &lane, base], deadline)?;
+    let conflicts = git::conflicts(Path::new("git"), dir, base, head, deadline).map_err(refuse)?;
+    if !conflicts.is_empty() {
+        return Ok((head.into(), conflicts));
+    }
+    for args in [
+        &["config", "user.name", "chaperone"][..],
+        &["config", "user.email", "chaperone@localhost"],
+        &[
+            "merge",
+            "-q",
+            "--no-ff",
+            "--no-gpg-sign",
+            "--no-verify-signatures",
+            "-m",
+            FITS,
+            base,
+        ],
+    ] {
+        harness_git(dir, args, deadline)?;
+    }
+    let (now, _) = harness_git(dir, &["rev-parse", "--verify", "HEAD"], deadline)?;
+    Ok((now.trim().into(), conflicts))
 }
 
 /// The first of the failed tests `names` that the lane's diff added or
@@ -2687,13 +2777,14 @@ fn test_slot(
     actor: &Actor,
     work: i64,
     repo: Option<String>,
+    check: &str,
 ) -> Result<(String, Option<Held>, Value), CliError> {
     if let Some(n) = slot::inherited() {
         let fields = json!({"slots": slot::limit()?, "wait_ms": 0, "inherited": n});
         return Ok((n, None, fields));
     }
     let started = Instant::now();
-    let command = format!("check run tests --work {work}");
+    let command = format!("check run {check} --work {work}");
     let held = slot::take(&Entry {
         repo,
         rule: Some(Rule::Alone),
@@ -2964,6 +3055,15 @@ fn only_resolves(diff: &str) -> bool {
     })
 }
 
+/// Whether `globs` name each file of a diff made without renames.
+fn only_in(diff: &str, globs: &[String]) -> bool {
+    let mut files = diff.lines().filter_map(|l| l.strip_prefix("diff --git "));
+    files.all(|both| {
+        let path = both.get(2..both.len() / 2).unwrap_or_default();
+        both == format!("a/{path} b/{path}") && globs.iter().any(|g| glob(g, path))
+    })
+}
+
 /// The files the lane changes at its head (`files`) or changed at `last`,
 /// before it merged `base`: a merge that took the base's version of one
 /// leaves it out of `files`.
@@ -3069,7 +3169,8 @@ pub(crate) fn extra_lenses(
     Ok((needed, not_needed))
 }
 
-/// A clean merge of the base keeps the reviewed `patch_id`. Merged again in the harness's
+/// A merge of the base that is clean, or conflicts only in files `[generated]` names, keeps the
+/// reviewed `patch_id`. Merged again in the harness's
 /// checkout: the lane's clone may have a merge driver that hides a conflict.
 fn insert_patch_id(
     ledger: &Ledger,
@@ -3088,7 +3189,9 @@ fn insert_patch_id(
             let name = format!("lane-{work}");
             let checkout = lane_checkout(db, wt, &name, &head, Instant::now() + CHECKOUT_TIMEOUT)?;
             let diff = remerge(&checkout.dir, &last, &base, &head)?;
-            Ok(diff.is_some_and(|diff| diff.is_empty()))
+            let found = code_globs(Path::new("git"), wt, Instant::now() + RUN_TIMEOUT)?;
+            let generated = found.map_or_else(Vec::new, |f| f.generated);
+            Ok(diff.is_some_and(|diff| only_resolves(&diff) && only_in(&diff, &generated)))
         };
         if last == head || merged()? {
             input.fields.insert("patch_id".into(), json!(id));
@@ -3758,11 +3861,14 @@ pub(crate) fn harness_git(
 
 /// What the test commands did: a row for each that ran, the end of each
 /// one's output, and whether all passed and whether the time ran out.
+#[derive(Default)]
 struct Ran {
     commands: Vec<Value>,
     text: String,
     passed: bool,
     timed_out: bool,
+    /// The last lines of each stream of the last command.
+    why: String,
     /// Some command's output lost its start.
     cut: bool,
     unreliable: BTreeSet<String>,
@@ -3785,6 +3891,7 @@ fn run_commands(
     let mut ran = Ran {
         commands: Vec::new(),
         text: String::new(),
+        why: String::new(),
         passed: true,
         timed_out: false,
         cut: false,
@@ -3846,13 +3953,20 @@ fn run_one(
         .env_clear()
         .envs(env.iter().cloned());
     ran.text += &format!("$ {argv:?}\n");
+    ran.why.clear();
     let mut printed = String::new();
     // A command killed by a signal has no exit code: a failure.
     let exit = match child::run_tail(&mut cmd, deadline, NAMES_BYTES) {
         Ok(done) => {
             for stream in [&done.err, &done.out] {
                 let end = stream.len().saturating_sub(TAIL_BYTES);
-                ran.text += &String::from_utf8_lossy(&stream[end..]);
+                let kept = String::from_utf8_lossy(&stream[end..]);
+                let lines: Vec<_> = kept.lines().collect();
+                for line in &lines[lines.len().saturating_sub(WHY_LINES)..] {
+                    ran.why += line;
+                    ran.why.push('\n');
+                }
+                ran.text += &kept;
                 ran.cut |= end > 0;
                 printed += &String::from_utf8_lossy(stream);
                 printed.push('\n');

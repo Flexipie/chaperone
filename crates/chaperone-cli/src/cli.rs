@@ -503,7 +503,8 @@ pub enum Cmd {
         /// reruns known flakes once per commit: `jobs`, `tests` and `failed` in the base profile's
         /// `[flakes]`, and a job that never got a machine until it gets one),
         /// the base conflicts, a gate refuses or 60 minutes passed (`inbox` has it as `red CI`
-        /// while no agent can be told). Green is every check the base requires there and
+        /// while no agent can be told). A conflict waits, however long, while another lane of the
+        /// repo merges first. Green is every check the base requires there and
         /// passed, or, where it requires none, those there 10 minutes after the push. An
         /// answer, a prompt, a send-back or a handoff since `verify` began refuses or ends it.
         /// An open question or an uncommitted change holds it back. No lane an overrule holds
@@ -1066,8 +1067,10 @@ pub enum WorkCmd {
     /// open item with a PR, one gh call per repo: a merged PR as `work merged`
     /// records it, then done, or its agent told while it runs, as `merge`
     /// does. Open PRs are left; closed ones listed, and asked for once an hour. Skips an item the caller
-    /// holds. Then the agent of each open lane whose branch no longer merges
-    /// with its base is told so, once per base commit, with the files.
+    /// holds. Then, per repo, the agent of the lane that merges next is told when its branch no
+    /// longer merges with its base, once per base commit, with the files: the ready lane that has
+    /// waited longest, or the one an order puts first. A lane that is still building is not told,
+    /// and one that waits for a person or has no agent is passed over.
     /// Then the herdr workspace, worktree and branch of each item done
     /// after its merge, or done or cancelled without a PR, are removed, ignored files too, when the
     /// worktree is clean and at the merged head (without a PR: at a commit that is on the base or
@@ -1323,7 +1326,7 @@ pub enum CheckCmd {
     /// Run one check on the lane's commit in its worktree and record the
     /// result as the harness's. One run per lane at a time: a second is a
     /// conflict (exit 4). A check that fails is recorded and runs again next
-    /// time; one that is refused or cannot start records nothing. A pass on
+    /// time (but for fits); one that is refused or cannot start records nothing. A pass on
     /// the same commit replays
     Run {
         kind: RunKind,
@@ -1332,6 +1335,9 @@ pub enum CheckCmd {
         /// The plan file, for plan only: regular UTF-8 text of at most 64 KiB
         #[arg(long)]
         file: Option<PathBuf>,
+        /// For fits only: run a pair that failed again, as after a full disk or a missing tool
+        #[arg(long)]
+        again: bool,
         #[command(flatten)]
         actor: ActorArgs,
     },
@@ -1438,6 +1444,11 @@ pub enum RunKind {
     /// its but in no slot (a heavy one is written as `chaperone slot run -- ...`);
     /// no `[smoke]` table is refused, never a pass
     Smoke,
+    /// The base branch profile's `[fits]` commands, run as `tests` runs its but on the merge of
+    /// the commit and the base as GitHub has it now. A pass, a failure and a conflict each stand
+    /// for those two commits and replay (a failure until --again; one whose command was killed
+    /// or timed out runs again by itself); no `[fits]` table is refused, never a pass
+    Fits,
 }
 
 /// The harness review itself, outside any lane

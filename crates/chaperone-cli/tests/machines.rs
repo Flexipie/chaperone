@@ -1564,6 +1564,25 @@ fn a_report_is_over_the_lanes_of_every_machine() {
 }
 
 #[test]
+fn an_older_machines_merges_of_the_base_are_not_known() {
+    let s = Setup::new(BOTH);
+    let db = s.path("server").join("ledger.db");
+    let old = format!(
+        "'{BIN}' --db {} \"$@\" | sed -E 's/\"base_merges\": ?[0-9]+,?//g'",
+        db.display()
+    );
+    s.script("server/chaperone", &old);
+    merged_lanes(&s, "laptop", "2026-06-10", &[10]);
+    merged_lanes(&s, "server", "2026-06-10", &[20, 30]);
+    let (r, page) = report(&s);
+    assert_eq!(
+        (&r["counts"]["lanes"], &r["base_merges"]["known"]),
+        (&json!(3), &json!(1))
+    );
+    assert!(page.contains("(1 of 3 known)"), "{page}");
+}
+
+#[test]
 fn commands_are_summed_over_machines_and_compared_when_the_same_ones_counted() {
     let s = Setup::new(BOTH);
     let count = |machine: &str, day: &str, count: u64| {

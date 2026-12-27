@@ -2124,3 +2124,227 @@ fn a_smoke_that_failed_on_the_base_is_in_the_diff() {
         .unwrap();
     assert_eq!(before("four"), Value::Null);
 }
+
+/// A lane on `o/r` whose GitHub, `gh` beside the ledger, has its `main` at `github/main`, with
+/// `fits` in the base's profile. `uses.sh` prints an error unless `lib.rs` has `b`.
+struct Fits {
+    dir: tempfile::TempDir,
+    db: std::path::PathBuf,
+    wt: std::path::PathBuf,
+    github: std::path::PathBuf,
+}
+
+impl Fits {
+    fn new(fits: &str) -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        setup(dir.path());
+        let at = |name: &str| dir.path().join(name);
+        let (db, wt, github) = (at("ledger.db"), at("wt"), at("github"));
+        let script = format!(
+            "[ \"$2\" = graphql ] || exit 0\necho main $(git -C {} rev-parse main)\n",
+            github.display()
+        );
+        common::program(at("gh"), script);
+        std::fs::rename(&wt, &github).unwrap();
+        let f = Fits {
+            dir,
+            db,
+            wt,
+            github,
+        };
+        f.push(&[(
+            ".chaperone/profile.toml",
+            format!("[fits]\n{fits}\n").as_bytes(),
+        )]);
+        let (from, to) = (f.github.to_str().unwrap(), f.wt.to_str().unwrap());
+        git(f.dir.path(), &["clone", "-q", from, to], &[]);
+        f
+    }
+
+    /// Commits `files` to GitHub's `main`; its commit.
+    fn push(&self, files: &[(&str, &[u8])]) -> String {
+        git(&self.github, &["add", "."], files);
+        git(&self.github, &["commit", "-qm", "base"], &[]);
+        git(&self.github, &["rev-parse", "HEAD"], &[])
+    }
+
+    /// The lane of a new branch `name` that commits `files` to the clone's `origin/main`.
+    fn lane(&self, name: &str, files: &[(&str, &[u8])]) -> String {
+        git(&self.wt, &["checkout", "-qb", name, "origin/main"], &[]);
+        git(&self.wt, &["add", "."], files);
+        git(&self.wt, &["commit", "-qm", name], &[]);
+        let made = run(
+            &self.db,
+            &["work", "create", "--title", "t", "--repo", "o/r"],
+        )
+        .1;
+        let id = made["id"].to_string();
+        let claim = [
+            "work",
+            "claim",
+            &id,
+            "--worktree",
+            self.wt.to_str().unwrap(),
+        ];
+        let claim = [&claim[..], &["--branch", name]].concat();
+        assert_eq!(run(&self.db, &claim).0, 0);
+        id
+    }
+
+    fn check(&self, id: &str, flags: &[&str]) -> (i32, Value) {
+        let mut cmd = on_slots(&self.db, "fits", id, "1");
+        cmd.args(flags);
+        let config = self.dir.path().join("gitconfig");
+        let rules = "[merge]\nverifySignatures = true\nff = only\n[commit]\ngpgSign = true\n";
+        std::fs::write(&config, rules).unwrap();
+        cmd.env("GIT_CONFIG_GLOBAL", config);
+        let path = format!("{}:{}", self.dir.path().display(), common::path());
+        let out = cmd.env("PATH", path).output().unwrap();
+        let ok = out.status.success();
+        let v: Value = serde_json::from_slice(if ok { &out.stdout } else { &out.stderr }).unwrap();
+        let data = v[if ok { "data" } else { "error" }].clone();
+        (out.status.code().unwrap(), data)
+    }
+
+    fn fits(&self, id: &str) -> Value {
+        let (code, data) = self.check(id, &[]);
+        assert_eq!(code, 0, "{data}");
+        assert!(
+            !self
+                .dir
+                .path()
+                .join(format!("checkouts/lane-{id}"))
+                .exists()
+        );
+        data
+    }
+}
+
+const BUILD: &str =
+    r#"commands = [["sh", "-c", "test -n \"$CHAPERONE_SLOT\" && for f in *.sh; do sh $f; done"]]"#;
+const USES_B: &[u8] = b"grep -qx b lib.rs || { echo 'error: no b in lib.rs' >&2; exit 1; }\n";
+
+/// Two PRs that merge cleanly, once the first is in: one that needs what it took out fails and
+/// says so, one that does not passes. Each result replays and leaves the lane's repo alone.
+#[test]
+fn a_pr_is_built_with_the_base_as_it_is_now() {
+    let f = Fits::new(BUILD);
+    let breaks = f.lane("breaks", &[("uses.sh", USES_B)]);
+    assert_eq!(f.fits(&breaks)["payload"]["result"], "pass");
+    let base = f.push(&[("lib.rs", b"a\n")]);
+    git(&f.wt, &["fetch", "-q"], &[]);
+    let before = lane_repo(&f.wt);
+
+    let failed = f.fits(&breaks);
+    let p = &failed["payload"];
+    assert_eq!((&p["result"], &p["base"]), (&json!("fail"), &json!(base)));
+    assert_eq!(p["head_sha"], git(&f.wt, &["rev-parse", "breaks"], &[]));
+    assert!(p["why"].as_str().unwrap().contains("error: no b in lib.rs"));
+    assert_eq!(p["slot"]["slots"], 1);
+    let again = f.fits(&breaks);
+    assert_eq!(again["replayed"], true);
+    assert_eq!(again["event_id"], failed["event_id"]);
+    assert_eq!(lane_repo(&f.wt), before);
+
+    let fits = f.lane("fits", &[("other.sh", b"grep -qx a lib.rs\n")]);
+    let passed = f.fits(&fits);
+    let p = &passed["payload"];
+    assert_eq!((&p["result"], &p["why"]), (&json!("pass"), &Value::Null));
+    assert_eq!(f.fits(&fits)["event_id"], passed["event_id"]);
+}
+
+/// A base that moved on GitHub is fetched first; one that cannot be fetched writes nothing.
+#[test]
+fn fits_reads_the_base_from_github() {
+    let f = Fits::new(BUILD);
+    let id = f.lane("feat", &[("uses.sh", USES_B)]);
+    assert_eq!(f.fits(&id)["payload"]["result"], "pass");
+    let moved = f.push(&[("lib.rs", b"a\n")]);
+    let p = f.fits(&id)["payload"].take();
+    assert_eq!((&p["result"], &p["base"]), (&json!("fail"), &json!(moved)));
+
+    f.push(&[("lib.rs", b"a\nb\n")]);
+    git(&f.wt, &["remote", "set-url", "origin", "/nonexistent"], &[]);
+    let before = events(&f.db);
+    let (code, err) = f.check(&id, &[]);
+    let got = (code, &err["code"], events(&f.db));
+    assert_eq!(got, (1, &json!("invalid_input"), before), "{err}");
+    assert!(err["message"].as_str().unwrap().contains("after a fetch"));
+}
+
+#[test]
+fn a_conflict_with_the_base_is_a_result() {
+    let f = Fits::new(BUILD);
+    let id = f.lane("feat", &[("lib.rs", b"a\nc\n")]);
+    f.push(&[("lib.rs", b"a\nd\n")]);
+    let data = f.fits(&id);
+    let p = &data["payload"];
+    assert_eq!(
+        (&p["result"], &p["commands"]),
+        (&json!("conflict"), &json!([]))
+    );
+    assert_eq!(p["why"], "files in conflict:\nlib.rs\n");
+    assert_eq!(f.fits(&id)["event_id"], data["event_id"]);
+}
+
+/// A command that never exited says nothing about the pair, so it runs again; a failure does only
+/// with `--again`, and then the newer result is the one that replays.
+#[test]
+fn a_failed_fits_runs_again_when_asked() {
+    for unfinished in [
+        "commands = [[\"sleep\", \"20\"]]\ntimeout_secs = 3",
+        r#"commands = [["sh", "-c", "kill -9 $$"]]"#,
+    ] {
+        let f = Fits::new(unfinished);
+        let id = f.lane("feat", &[("new", b"x\n")]);
+        let p = f.fits(&id)["payload"].take();
+        let got = (&p["result"], &p["commands"][0]["exit"]);
+        assert_eq!(got, (&json!("fail"), &Value::Null), "{unfinished}");
+        assert_eq!(f.fits(&id)["replayed"], false, "{unfinished}");
+    }
+
+    let flag = tempfile::NamedTempFile::new().unwrap();
+    let noise = "for i in $(seq 50); do echo step; done";
+    let script = format!(
+        "echo no space >&2; {noise}; test ! -e {}",
+        flag.path().display()
+    );
+    let f = Fits::new(&format!("commands = [{}]", json!(["sh", "-c", script])));
+    let id = f.lane("feat", &[("new", b"x\n")]);
+    let failed = f.fits(&id);
+    let why = failed["payload"]["why"].as_str().unwrap();
+    assert!(why.starts_with("no space\nstep\n"), "{why}");
+    drop(flag);
+    assert_eq!(f.fits(&id)["event_id"], failed["event_id"]);
+    let (code, passed) = f.check(&id, &["--again"]);
+    assert_eq!((code, &passed["payload"]["result"]), (0, &json!("pass")));
+    assert_eq!(f.fits(&id)["event_id"], passed["event_id"]);
+    let (_, again) = f.check(&id, &["--again"]);
+    assert_eq!(again["event_id"], passed["event_id"]);
+}
+
+#[test]
+fn fits_needs_a_table_and_a_repo() {
+    let f = Fits::new("commands = []");
+    let id = f.lane("feat", &[("new", b"x\n")]);
+    let (code, err) = f.check(&id, &[]);
+    assert_eq!(code, 1);
+    assert!(
+        err["message"]
+            .as_str()
+            .unwrap()
+            .contains("no [fits] commands")
+    );
+
+    f.push(&[(
+        ".chaperone/profile.toml",
+        format!("[fits]\n{BUILD}\n").as_bytes(),
+    )]);
+    git(&f.wt, &["fetch", "-q"], &[]);
+    let conn = rusqlite::Connection::open(&f.db).unwrap();
+    conn.execute("UPDATE lanes SET repo_slug = NULL", [])
+        .unwrap();
+    let (code, err) = f.check(&id, &[]);
+    assert_eq!(code, 1, "{err}");
+    assert!(err["message"].as_str().unwrap().contains("has no repo"));
+}
