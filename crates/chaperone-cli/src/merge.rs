@@ -125,7 +125,8 @@ impl ActorArgs {
 
 /// For an orchestrator the diff is measured first, so a `[risk]` the base
 /// changed since the lane was verified holds; the same one replays.
-/// `say` is told of a proof that takes minutes ([`crate::fits`]); every gate is asked again after it.
+/// `say` is told of a proof that takes minutes ([`crate::fits`]); every gate is asked again after
+/// it, with the pair it has `proven`.
 #[allow(clippy::too_many_arguments)]
 pub fn merge(
     ledger: &Ledger,
@@ -136,29 +137,7 @@ pub fn merge(
     by: Option<&str>,
     actor: &Actor,
     say: &dyn Fn(&str),
-) -> Result<Outcome, CliError> {
-    let proven = Cell::new(None);
-    let head = head.as_deref();
-    let merged = attempt(ledger, db, work, head, despite, by, actor, say, &proven);
-    let Some(pair) = proven.take() else {
-        return merged;
-    };
-    proven.set(Some(pair));
-    attempt(ledger, db, work, head, despite, by, actor, say, &proven)
-}
-
-/// Refused once a proof ran, which `proven` then holds.
-#[allow(clippy::too_many_arguments)]
-fn attempt(
-    ledger: &Ledger,
-    db: &Path,
-    work: i64,
-    head: Option<&str>,
-    despite: Option<&str>,
-    by: Option<&str>,
-    actor: &Actor,
-    say: &dyn Fn(&str),
-    proven: &Cell<Option<Pair>>,
+    proven: Option<Pair>,
 ) -> Result<Outcome, CliError> {
     ledger.orchestrator_holds(actor, by, work)??;
     if despite.is_some() && orchestrates(actor, by) {
@@ -229,16 +208,17 @@ fn attempt(
         }
         Ok(())
     };
+    let ran = Cell::new(None);
     let fits = |head: &str| {
         let (repo, n) = pr.split_once('#').unwrap_or_default();
-        let (item, pair) = (&item, proven.take());
+        let item = &item;
         let open = Pr {
             item,
             repo,
             n,
             head,
         };
-        match open.fits(ledger, db, actor, pair.as_ref(), say)? {
+        match open.fits(ledger, db, actor, proven.as_ref(), say)? {
             Fits::Yes => Ok(()),
             Fits::Unproven(why) => {
                 let why = format!("{FITS}: not proven to build with the base as it is now: {why}");
@@ -246,18 +226,20 @@ fn attempt(
                 Ok(())
             }
             Fits::Proved(pair) => {
-                proven.set(Some(pair));
+                ran.set(Some(pair));
                 Err("proven to fit the base: every gate is asked again".into())
             }
         }
     };
-    let (gh, herdr) = (OsStr::new("gh"), OsStr::new("herdr"));
+    let (gh, herdr, to) = (OsStr::new("gh"), OsStr::new("herdr"), head.as_deref());
     let from = "chaperone merge";
     let merged = merge::merge(
-        ledger, actor, gh, herdr, work, &pr, head, by, from, &held, &fits,
-    )
-    .map_err(CliError::Internal)?
-    .map_err(refuse)?;
+        ledger, actor, gh, herdr, work, &pr, to, by, from, &held, &fits,
+    );
+    if let pair @ Some(_) = ran.take() {
+        return merge(ledger, db, work, head, despite, by, actor, say, pair);
+    }
+    let merged = merged.map_err(CliError::Internal)?.map_err(refuse)?;
     let Some(merged) = merged else {
         return one(
             json!({"work_id": work, "pr": pr, "merge_sha": null, "done_by": "queued",

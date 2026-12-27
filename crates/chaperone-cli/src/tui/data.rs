@@ -482,8 +482,17 @@ impl Job {
                     }
                     None => {
                         let by = by.as_deref();
-                        let out =
-                            merge::merge(&ledger, db, work, Some(head), None, by, &actor, &|_| ());
+                        let out = merge::merge(
+                            &ledger,
+                            db,
+                            work,
+                            Some(head),
+                            None,
+                            by,
+                            &actor,
+                            &|_| (),
+                            None,
+                        );
                         (one(out.map_err(said)?), String::new())
                     }
                 };

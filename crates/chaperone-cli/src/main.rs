@@ -258,6 +258,7 @@ fn run(cli: Cli, text: bool, asked: &Asked, meta: &mut Meta) -> Result<Outcome, 
                 by.as_deref(),
                 &actor,
                 &|said| eprintln!("{said}"),
+                None,
             )
         }
         Cmd::Approve {
