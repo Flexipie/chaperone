@@ -85,6 +85,7 @@ kinds! {
     OrchestratorOverruled => "orchestrator.overruled",
     SessionHeld => "session.held",
     BotAsked => "bot.asked",
+    FullSendSwitched => "full_send.switched",
 }
 
 impl EventKind {
@@ -112,6 +113,7 @@ impl EventKind {
                 | EventKind::MergeApproved
                 | EventKind::EscapeRecorded
                 | EventKind::AttentionRecorded
+                | EventKind::FullSendSwitched
         )
     }
 }

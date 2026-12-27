@@ -1,7 +1,7 @@
 # `queue`, `issues` and `draft`
 
-`queue add`: write, `--dry-run`; at `auto` starts `wake-orchestrator`. The owner by default. `--direct` and `--approve` are the
-owner's: no lane and no orchestrator without their yes. `--agent` is the lane's CLI, `--actor-agent` the caller.
+`queue add`: write, `--dry-run`; at `auto` starts `wake-orchestrator`. The owner by default. `--direct`, `--approve`
+and `--full-send` are the owner's: no lane and no orchestrator without their yes. `--agent` is the lane's CLI, `--actor-agent` the caller.
 
 `queue list`: read, unpaged, with `source_freshness`.
 
@@ -12,6 +12,9 @@ owner's: no lane and no orchestrator without their yes. `--agent` is the lane's 
 `queue remove`: write, `--dry-run`. The owner by default.
 
 `queue direct`: write, `--dry-run`. The owner by default.
+
+`queue full-send`: write, `--dry-run`; `on` reads the base's profile (gh without a checkout) and starts `wake-orchestrator`. The
+owner by default; `on` is the owner's: no lane and no orchestrator without their yes; `off`: any agent. `note` says what it does not do.
 
 `queue limit`: write, `--dry-run`. The owner by default; any agent may.
 

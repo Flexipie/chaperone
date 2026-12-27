@@ -140,7 +140,7 @@ impl Ledger {
         Ok((risk.tier > risk.orchestrator).then(|| refusal(work, &risk, what)))
     }
 
-    /// The owner's approval of that commit lifts it.
+    /// The owner's approval of that commit, or full send, lifts it.
     pub(crate) fn merge_refusal(
         &self,
         actor: &Actor,
@@ -155,7 +155,8 @@ impl Ledger {
         if self.risk(work, handed)?.orchestrator == Tier::None {
             return Ok(Some(format!("{why}, with `chaperone merge --work {work}`")));
         }
-        Ok((!self.merge_approved(work, pr, oid)?).then(|| {
+        let may = self.merge_approved(work, pr, oid)? || self.full_send(work)?.is_some();
+        Ok((!may).then(|| {
             format!(
                 "{why}, or approves {} for you: `chaperone approve --work {work} --head {oid}`, \
                  which you run with `--said \"<their words>\"` once they said yes in this chat",
@@ -207,7 +208,7 @@ impl Ledger {
             Some(pr) if risk.orchestrator != Tier::None => self.merge_approved(work, pr, head)?,
             _ => false,
         };
-        Ok(match approved {
+        let mut merges = match approved {
             true => Merges {
                 by: "orchestrator".into(),
                 why: format!(
@@ -217,7 +218,14 @@ impl Ledger {
                 ),
             },
             false => risk.merges(),
-        })
+        };
+        if let Some(on) = self.full_send(work)? {
+            if risk.orchestrator != Tier::None {
+                merges.by = "orchestrator".into();
+            }
+            merges.why += &format!("; {}", on.said());
+        }
+        Ok(merges)
     }
 
     /// The caller has checked that the owner asks.

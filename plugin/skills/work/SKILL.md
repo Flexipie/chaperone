@@ -19,7 +19,8 @@ Each command prints JSON; `--help` has the rest. `<repo>` is `owner/name` or a p
   and add it again with `--source-text-stdin` and its `{"title", "body"}` as JSON on stdin.
   The orchestrator plans each item before a lane starts; `stage` in `queue list` says `planning`, `question` or
   `ready`. When the owner says so, `--direct` (or `chaperone queue direct <key>` later) skips the plan, and
-  `--approve` starts it only once they approved the plan.
+  `--approve` starts it only once they approved the plan. When they want it merged at any risk without their yes, `--full-send`
+  (or `chaperone queue full-send on <key or work id>` later, `off` to undo); tell them its `note`.
   `--reason` is one to three plain sentences on one line: what happened or who asked, and what goes wrong without the
   work; `--when` it happened and the `--link` to the message, error, lane or measurement (a Linear issue's own is its `url` in `chaperone issues`). The merge page and the review start with it. Take it from
   what the owner said or the source shows. You do not know it: leave all three out, and the issue's own words stand in. Never make one up.

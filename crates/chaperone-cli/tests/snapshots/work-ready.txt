@@ -12,7 +12,7 @@ Options:
       --no                Mark the item not ready, whatever its handoffs say
       --clear             Drop the override; ready comes from the latest handoff again
       --reason <REASON>   Why, kept on the event
-      --by <BY>           Who you act as (default: owner). --agent orchestrator is always the orchestrator, who may only merge a commit the owner approved above the base profile's `[risk] orchestrator` tier (low without one) [possible values: orchestrator, owner]
+      --by <BY>           Who you act as (default: owner). --agent orchestrator is always the orchestrator, who above the base profile's `[risk] orchestrator` tier (low without one) may only merge a commit the owner approved, or a lane with full send on [possible values: orchestrator, owner]
       --said <WORDS>      The owner's words, as they typed them in this agent session's chat: the command then runs as the owner
       --asked <QUESTION>  In place of --said, the id of the question this session asked with this command (`ask ... -- <command>`) and the owner answered with a yes
   -h, --help              Print help

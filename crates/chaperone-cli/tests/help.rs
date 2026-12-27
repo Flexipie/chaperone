@@ -86,6 +86,10 @@ fn help_matches_snapshots() {
             include_str!("snapshots/queue-direct.txt"),
         ),
         (
+            &["queue", "full-send"],
+            include_str!("snapshots/queue-full-send.txt"),
+        ),
+        (
             &["queue", "remove"],
             include_str!("snapshots/queue-remove.txt"),
         ),

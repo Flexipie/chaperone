@@ -11,6 +11,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 
+use crate::full_send;
 use crate::ledger::projection::{UNSETTLED, project};
 use crate::ledger::{
     Actor, Applied, Checked, EventKind, Finding, Findings, Ledger, LedgerError, Mutation, Payload,
@@ -1090,6 +1091,9 @@ impl Ledger {
                 };
                 let mut payload = payload;
                 payload.rest.insert("pr".into(), json!(held));
+                if let Some(on) = full_send::of_lane(conn, work)? {
+                    payload.rest.insert("full_send".into(), json!(on));
+                }
                 Ok(Ok(check_event(EventKind::PrMerged, work, payload)))
             },
             |_, _, _| Ok(()),
