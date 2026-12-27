@@ -279,7 +279,6 @@ fn pre_bash_denies_what_the_binary_owns() {
     }
 }
 
-/// Whether each command is denied, and that a denial says what to do.
 fn assert_denied(denied: bool, commands: &[&str]) {
     let lane = Lane::new();
     for command in commands {
@@ -307,7 +306,10 @@ fn a_text_about_a_merge_is_no_merge() {
             "git commit -m 'x\nchaperone work ready 1 --yes'",
             "cat > s.sh <<'E'\necho 'then; gh pr merge 5'\nE\nbash s.sh",
             "echo 'open",
-            "x=$((1<<2))\ngit status",
+            "x=$((1 << 2))\ngit commit -m 'why\ngh pr merge 5'",
+            "echo ${X:-'}'}\ngit commit -m 'why\ngh pr merge 5'",
+            "\"$BIN/check\" && which bash && git commit -m 'denies `gh pr merge`'",
+            "cat > \"$G/p.md\" <<'E'\nblocks `gh pr merge`\nE\ntimeout 60 cargo run --file \"$G/p.md\"",
         ],
     );
 }
@@ -363,10 +365,29 @@ fn a_merge_is_denied_wherever_the_shell_would_run_it() {
             "bash <<< 'gh pr merge 5'",
             "echo 'gh pr merge 5' | sh",
             "bash <(echo 'gh pr merge 5')",
+            "source <(echo 'gh pr merge 5')",
+            "make \"bash x\"; bash -c \"bash <<< 'X=merge; gh pr \\$X 5'\"",
+            "echo 'gh pr merge 5' > a.sh; cp a.sh b.sh; timeout 9 ./b.sh",
             "cat > s.sh <<'E'\ngh pr merge 5\nE\nchmod +x s.sh && ./s.sh",
             "ruby -e '`gh pr merge 5`'",
             "echo 'open\ngh pr merge 5",
             "bash -c 'chaperone work ready 1 --yes'",
+            "flock /tmp/l -c 'cd x && gh pr merge 5'",
+            "fish -c 'cd x; gh pr merge 5'",
+            "env -S 'gh pr merge 5'",
+            "bash --rcfile /dev/null -c 'gh pr merge 5'",
+            "node -e 'require(\"child_process\").exec(\"gh pr merge 5\")'",
+            "cat <<'E' | bash\nif gh pr checks 5; then gh pr merge 5; fi\nE",
+            "cat <<'E' | ssh host bash -s\ntimeout 60 gh pr 'merge' 5\nE",
+            "cat <<'E' | bash -euo pipefail\ngh api -X PUT \"repos/o/r/pulls/5/merge\"\nE",
+            "printf 'cd x\\ngh pr %s 5\\n' merge | sh",
+            "x=$((1 << true))\ngh pr merge 5\ntrue",
+            "echo ${X:-'}'} ; gh pr merge 5 ; echo \\'",
+            "gh pr $'\\x6derge' 5",
+            "echo $X#; gh pr merge 5",
+            "cat <<$X\n$X\ngh pr merge 5",
+            "echo gh pr merge 5 > s.sh && bash s.sh",
+            "echo 'gh pr merge 5' | tee s.sh && bash s.sh",
         ],
     );
 }
@@ -382,6 +403,11 @@ fn a_variable_is_read_where_the_command_sets_it() {
             "X=view; X=merge; gh pr $X 5",
             "bash -c 'gh pr \"$1\" 5' _ merge",
             "gh pr $X 5",
+            "f() { gh \"${@}\"; }; f pr merge 5",
+            "X=(pr merge); gh \"${X[@]}\" 5",
+            "X=view; f() { gh pr $X 5; }; X=merge; f",
+            "X=view; eval X=merge; gh pr $X 5",
+            "bash -c 'gh pr $X 5'; X=view",
             "f() { gh \"$@\"; }; f pr merge 5",
         ],
     );
@@ -408,6 +434,12 @@ fn a_merge_by_gh_api_is_denied() {
             "gh api graphql -f query='mutation { mergePullRequest(input: {}) { clientMutationId } }'",
             "gh api graphql -f query='mutation { enablePullRequestAutoMerge(input: {}) { clientMutationId } }'",
             "gh api graphql -F query=@q.graphql",
+            "gh api -X PUT -- repos/o/r/pulls/5/merge",
+            "gh api -iX PUT repos/o/r/pulls/5/merge",
+            "gh api graphql -f=query='mutation { mergePullRequest(input: {}) { clientMutationId } }'",
+            "gh api graphql -f query=\" $Q\"",
+            "gh api graphql -f query=\"mutation { $Q }\"",
+            "gh \"$A\" -X PUT repos/o/r/pulls/5/merge",
             "gh api graphql -f query=\"$Q\"",
             "gh api graphql --input - <<'E'\n{\"query\": \"mutation { mergePullRequest }\"}\nE",
         ],
@@ -418,6 +450,7 @@ fn a_merge_by_gh_api_is_denied() {
             "gh api repos/o/r/pulls/5/merge",
             "gh api repos/o/r/pulls/5/comments -f body='gh pr merge is blocked'",
             "gh api -X PATCH \"repos/$R/pulls/$N\" -f title=x",
+            "gh api graphql -f query=\"mutation { resolveReviewThread(input: {threadId: \\\"$T\\\"}) { clientMutationId } }\"",
             "gh api graphql -F id=\"$T\" -f query='mutation { resolveReviewThread(input: {}) { clientMutationId } }'",
             "Q='{ viewer { login } }'; gh api graphql -f query=\"$Q\"",
         ],

@@ -10,39 +10,77 @@ const QUOTED: char = '\u{1}';
 
 const DEPTH: usize = 40;
 const VALUE_BYTES: usize = 10_000;
+const PASSES: usize = 8;
+/// Characters and words looked at, so that the hook answers inside its timeout.
+const WORK: usize = 400_000;
+/// Files with these endings are not run.
+const DOCS: &[&str] = &[".md", ".json", ".jsonl", ".txt", ".toml", ".yml", ".rs"];
 
 const RESERVED: &[&str] = &[
     "if", "then", "else", "elif", "while", "until", "do", "{", "}", "!",
 ];
 const DECLARES: &[&str] = &["export", "local", "declare", "readonly", "typeset"];
-const SHELLS: &[&str] = &["sh", "bash", "zsh", "dash", "ksh"];
-/// Each runs a command that stands among its own words.
+/// Their words and input are text to them. Those of any other program are read as commands too,
+/// as it may run them.
+const TEXT: &[&str] = &[
+    "git",
+    "gh",
+    "chaperone",
+    "daisy-cli",
+    "echo",
+    "printf",
+    "cat",
+    "tee",
+    "grep",
+    "egrep",
+    "rg",
+    "sed",
+    "jq",
+    "head",
+    "tail",
+    "wc",
+    "cut",
+    "tr",
+    "sort",
+    "diff",
+    "ls",
+    "cp",
+    "mv",
+    "ln",
+    "rm",
+    "mkdir",
+    "touch",
+    "chmod",
+    "test",
+    "[",
+    "[[",
+    "read",
+    "cd",
+    "which",
+    "type",
+    "for",
+    "case",
+];
+const PROGRAMS: &[&str] = &["python", "node", "perl", "ruby", "php", "awk"];
+/// How the text of one of [`PROGRAMS`] starts a command.
+const CALLS: &[&str] = &["system", "subprocess", "popen", "exec", "spawn"];
+const SHELLS: &[&str] = &["sh", "bash", "zsh", "dash", "ksh", "fish"];
+/// Each reads commands from its input, or runs the command named after it.
+const TAKES_INPUT: &[&str] = &["ssh", "at", "batch", "parallel", "su"];
 const RUNNERS: &[&str] = &[
     "env",
     "command",
-    "builtin",
     "exec",
+    "flock",
     "nohup",
     "timeout",
-    "gtimeout",
     "sudo",
-    "doas",
     "xargs",
     "time",
     "nice",
-    "ionice",
-    "setsid",
-    "stdbuf",
-    "find",
-    "fd",
-    "function",
-    "coproc",
-    "caffeinate",
+    "chaperone",
 ];
-/// Each runs a command that is one of its words, or its input.
-const TAKES_SCRIPT: &[&str] = &[
-    "trap", "watch", "tmux", "screen", "su", "script", "at", "batch", "parallel",
-];
+const COPIES: &[&str] = &["tee", "cp", "mv", "ln", "install"];
 const MERGES: &[&str] = &[
     "mergePullRequest",
     "enablePullRequestAutoMerge",
@@ -54,28 +92,20 @@ const MERGES: &[&str] = &[
 pub struct Runs {
     /// `gh pr merge`, or the same by `gh api`; also when the command cannot be read and names one.
     pub merge: bool,
-    /// `chaperone work ready --yes` without the owner's words.
     pub ready: bool,
     pub verify: bool,
 }
 
 pub fn runs(command: &str) -> Runs {
-    let mut read = Read {
-        says_merge: command.split(|c| !is_name(c)).any(|w| w == "merge"),
-        ..Read::default()
-    };
-    read.script(command, &[], 0);
-    let mut at = 0;
-    while at < read.cmds.len() {
-        let cmd = read.cmds[at].clone();
-        read.judge(at, &cmd);
-        at += 1;
+    let mut mixed = HashSet::new();
+    for _ in 1..PASSES {
+        let read = Read::all(command, mixed.clone());
+        if read.mixed.len() == mixed.len() {
+            return read.runs;
+        }
+        mixed = read.mixed;
     }
-    if read.unsure {
-        read.runs.merge |= names_merge(command);
-        read.runs.ready |= pieces(command).iter().any(|words| overrides(words));
-    }
-    read.runs
+    Read::all(command, mixed).runs
 }
 
 #[derive(Clone, Copy, Default, PartialEq)]
@@ -94,6 +124,9 @@ struct Cmd {
     words: Vec<String>,
     stdin: Vec<String>,
     files: Vec<String>,
+    piped: bool,
+    feeds: bool,
+    guess: bool,
     depth: usize,
     word: Option<String>,
     next: Next,
@@ -111,162 +144,200 @@ struct HereDoc {
 struct Read {
     cmds: Vec<Cmd>,
     vars: HashMap<String, String>,
-    /// The files and printed texts read so far: one can name itself.
-    seen: HashSet<String>,
+    /// What the scripts read before this one set.
+    others: HashMap<String, String>,
+    /// Variables set to more than one value: which one a command sees is not known.
+    mixed: HashSet<String>,
+    /// The texts read as commands so far, and whether as a guess: a script can name itself.
+    seen: HashSet<(String, bool)>,
+    /// The shell would not read it to its end either, or it nests too deep.
+    broken: bool,
+    /// Commands come from where the hook does not see: any text here may be one.
     unsure: bool,
+    /// Reading a text no shell is known to get: it only counts when a merge is written out in it.
+    guess: bool,
     says_merge: bool,
+    work: usize,
     runs: Runs,
 }
 
 impl Read {
-    fn script(&mut self, text: &str, stdin: &[String], depth: usize) {
-        let from = self.cmds.len();
-        Scan::new(text, depth, self).list(None);
-        for cmd in &mut self.cmds[from..] {
-            let shell = cmd.words.first().is_some_and(|w| SHELLS.contains(&base(w)));
-            if shell && cmd.stdin.is_empty() {
-                cmd.stdin = stdin.to_vec();
+    fn all(command: &str, mixed: HashSet<String>) -> Read {
+        let mut read = Read {
+            mixed,
+            says_merge: command.split(|c| !is_name(c)).any(|w| w == "merge"),
+            ..Read::default()
+        };
+        Scan::new(command, 0, &mut read).list(None);
+        let mut at = 0;
+        loop {
+            while at < read.cmds.len() {
+                if read.work > WORK {
+                    let names = |name: &str| command.split(|c| !is_name(c)).any(|w| w == name);
+                    let merges = read.says_merge || MERGES.iter().any(|m| names(m));
+                    read.runs.merge |= names("gh") && merges;
+                    return read;
+                }
+                let cmd = read.cmds[at].clone();
+                read.judge(at, &cmd);
+                at += 1;
+            }
+            if std::mem::take(&mut read.broken) {
+                read.loose(command, 0);
+            } else if std::mem::take(&mut read.unsure) {
+                for cmd in read.cmds.clone() {
+                    read.texts(&cmd, false);
+                }
+            }
+            if at == read.cmds.len() {
+                return read;
+            }
+        }
+    }
+
+    fn script(&mut self, text: &str, depth: usize) {
+        if self.work <= WORK && self.seen.insert((text.into(), self.guess)) {
+            self.work += text.len();
+            self.others.extend(std::mem::take(&mut self.vars));
+            Scan::new(text, depth + 1, self).list(None);
+        }
+    }
+
+    fn guess(&mut self, text: &str, depth: usize) {
+        let was = (self.guess, self.broken, self.mixed.clone());
+        self.guess = true;
+        self.script(text, depth);
+        (self.guess, self.broken, self.mixed) = was;
+    }
+
+    /// Each line and each quoted part, for a text that is not all shell.
+    fn loose(&mut self, text: &str, depth: usize) {
+        for part in text.lines().chain(text.split(['\n', '\'', '"', '`'])) {
+            self.guess(part, depth);
+        }
+    }
+
+    fn texts(&mut self, cmd: &Cmd, sure: bool) {
+        let words = cmd.words.get(1..).unwrap_or_default();
+        let name = cmd.words.first().map_or("", |w| base(w));
+        let mut said = match name {
+            "echo" | "printf" | "eval" | "ssh" => words.join(" "),
+            _ => String::new(),
+        };
+        if matches!(name, "echo" | "printf") {
+            said = said.replace("\\n", "\n").replace("%s", &BARE.to_string());
+        }
+        let spaced = |t: &&String| t.contains(char::is_whitespace);
+        let texts = cmd.words.iter().chain(&cmd.stdin).filter(spaced);
+        for text in std::iter::once(&said).chain(texts) {
+            match sure {
+                true => self.script(text, cmd.depth),
+                false => self.guess(text, cmd.depth),
             }
         }
     }
 
     fn judge(&mut self, at: usize, cmd: &Cmd) {
         let mut words = cmd.words.clone();
-        let Some(name) = words.first().map(|w| base(w).to_string()) else {
+        let Some(first) = words.first().cloned() else {
             return;
         };
-        let runs_words = RUNNERS.contains(&&*name) || TAKES_SCRIPT.contains(&&*name);
-        let starts: Vec<usize> = (0..words.len())
-            .filter(|&n| {
-                let after_dashes = n > 0 && words[n - 1] == "--";
-                n == 0 || runs_words || after_dashes || SHELLS.contains(&base(&words[n]))
-            })
-            .collect();
-        if starts.iter().any(|&n| base(&words[n]) == "xargs") {
+        let name = base(&first);
+        self.runs.verify |= words.len() > 1 && words[..2] == ["chaperone", "verify"];
+        self.runs.merge |= gh_merges(&words, &cmd.stdin, self.says_merge);
+        self.runs.ready |= overrides(&words);
+        let shell = words.iter().position(|w| SHELLS.contains(&base(w)));
+        let runs = shell.is_some()
+            || [RUNNERS, TAKES_INPUT].iter().any(|l| l.contains(&name))
+            || matches!(name, "eval" | "source" | "." | "trap");
+        self.unsure |= !cmd.guess && is_unknown(&first);
+        if first.contains('/') && !cmd.guess {
+            self.written(at, &first);
+        }
+        if PROGRAMS.iter().any(|p| name.contains(p)) {
+            let text = [&words[1..], &cmd.stdin].concat().join("\n");
+            let ticks = matches!(name, "perl" | "ruby" | "php") && text.contains('`');
+            if ticks || CALLS.iter().any(|c| text.contains(c)) {
+                self.loose(&text, cmd.depth);
+            }
+            return;
+        }
+        let slot = name == "chaperone" && words.get(1).is_some_and(|w| w == "slot");
+        if DECLARES.contains(&name) || TEXT.contains(&name) && !slot {
+            return;
+        }
+        if words.iter().any(|w| base(w) == "xargs") {
             words.push(BARE.into());
         }
-        for start in starts {
-            self.judge_words(at, cmd, &words[start..]);
+        for start in 1..words.len() {
+            self.work += words.len();
+            if self.work > WORK {
+                return;
+            }
+            self.runs.merge |= gh_merges(&words[start..], &cmd.stdin, self.says_merge);
+            self.runs.ready |= overrides(&words[start..]);
+            if runs && !cmd.guess {
+                self.written(at, &words[start]);
+            }
+        }
+        self.texts(cmd, runs && !cmd.guess);
+        if cmd.guess {
+            return;
+        }
+        self.unsure |= RUNNERS.contains(&name) && cmd.words.iter().any(|w| is_unknown(w));
+        let unseen = |w: &String| w.starts_with(['-', '+']) || is_unknown(w);
+        let bare = match name {
+            "source" | "." => words[1..].iter().all(unseen),
+            _ => shell.is_some_and(|at| words[at + 1..].iter().all(unseen)),
+        };
+        if cmd.stdin.is_empty() && (bare || runs && cmd.piped) {
+            self.piped_in();
         }
     }
 
-    fn judge_words(&mut self, at: usize, cmd: &Cmd, words: &[String]) {
-        self.runs.merge |= gh_merges(words, &cmd.stdin, self.says_merge);
-        self.runs.verify |= words.len() > 1 && words[..2] == ["chaperone", "verify"];
-        self.runs.ready |= overrides(words);
-        let (first, args) = (&words[0], &words[1..]);
-        let name = base(first);
-        self.unsure |= is_open(first);
-        if SHELLS.contains(&name) {
-            self.shell(at, cmd, args);
-        } else if name == "eval" {
-            self.script(&args.join(" "), &cmd.stdin, cmd.depth + 1);
-        } else if TAKES_SCRIPT.contains(&name) {
-            for script in args.iter().chain(&cmd.stdin) {
-                self.script(script, &[], cmd.depth + 1);
-            }
-        } else if name == "ssh" {
-            self.ssh(cmd, args);
-        } else if matches!(name, "source" | ".") {
-            self.file(at, args.first());
-        } else if ["python", "node", "perl", "ruby", "php"]
-            .iter()
-            .any(|p| name.starts_with(p))
-        {
-            let text = [args, &cmd.stdin].concat().join("\n");
-            let calls = ["system(", "subprocess", "popen", "execSync"];
-            let ticks = !name.starts_with("python") && !name.starts_with("node");
-            let starts_one = calls.iter().any(|c| text.contains(c)) || ticks && text.contains('`');
-            self.unsure |= starts_one && names_one(&text);
-        } else if first.contains('/') {
-            self.file(at, Some(first));
-        }
-    }
-
-    fn shell(&mut self, at: usize, cmd: &Cmd, args: &[String]) {
-        let (mut script, mut from_stdin) = (false, false);
-        let mut args = args.iter();
-        let mut named = None;
-        while let Some(arg) = args.next() {
-            if !arg.starts_with(['-', '+']) {
-                named = Some(arg);
-                break;
-            }
-            if !arg.starts_with("--") {
-                script |= arg.contains('c');
-                from_stdin |= arg.contains('s');
-                if arg.ends_with(['o', 'O']) {
-                    args.next();
-                }
-            }
-        }
-        match named {
-            Some(text) if script => self.script(text, &cmd.stdin, cmd.depth + 1),
-            Some(file) if !from_stdin && file != "/dev/stdin" => self.file(at, Some(file)),
-            _ => self.input(cmd),
-        }
-    }
-
-    /// A shell that reads its commands from its input, which a pipe can have from an `echo`.
-    fn input(&mut self, cmd: &Cmd) {
-        let mut texts = cmd.stdin.clone();
-        if texts.is_empty() {
-            self.unsure = true;
-            let prints = |c: &&Cmd| {
-                c.words
-                    .first()
-                    .is_some_and(|w| w == "echo" || w == "printf")
-            };
-            let printed = self.cmds.iter().filter(prints);
-            texts = printed.map(|c| c.words[1..].join(" ")).collect();
-            texts.retain(|text| self.seen.insert(text.clone()));
-        }
-        for text in &texts {
-            self.script(text, &[], cmd.depth + 1);
-        }
-    }
-
-    fn ssh(&mut self, cmd: &Cmd, args: &[String]) {
-        let mut args = args.iter();
-        while let Some(arg) = args.next() {
-            let Some(flag) = arg.strip_prefix('-') else {
-                break;
-            };
-            if flag.len() == 1 && "BbcDEeFIiJLlmOopQRSWw".contains(flag) {
-                args.next();
-            }
-        }
-        let script: Vec<&str> = args.map(String::as_str).collect();
-        match script.is_empty() {
-            true => self.input(cmd),
-            false => self.script(&script.join(" "), &cmd.stdin, cmd.depth + 1),
+    /// What a pipe brings here: any text, and surely what is printed into one.
+    fn piped_in(&mut self) {
+        self.unsure = true;
+        let prints = |c: &&Cmd| {
+            let name = c.words.first().map_or("", String::as_str);
+            c.feeds && !c.guess && matches!(name, "echo" | "printf" | "cat")
+        };
+        let printed: Vec<Cmd> = self.cmds.iter().filter(prints).cloned().collect();
+        for cmd in printed {
+            self.texts(&cmd, true);
         }
     }
 
     /// A script file is not read, but what this same command writes to it is.
-    fn file(&mut self, at: usize, file: Option<&String>) {
-        let Some(file) = file else { return };
-        self.unsure |= is_open(file);
-        if !self.seen.insert(file.clone()) {
+    fn written(&mut self, at: usize, file: &str) {
+        if DOCS.iter().any(|end| file.ends_with(end)) {
             return;
         }
+        self.work += self.cmds.len();
         let same = |w: &String| base(w) == base(file);
-        let others = self.cmds.iter().enumerate().filter(|(i, _)| *i != at);
-        let others: Vec<Cmd> = others.map(|(_, cmd)| cmd.clone()).collect();
-        for cmd in &others {
-            let Some(first) = cmd.words.first() else {
+        let (mut writers, mut piped) = (Vec::new(), false);
+        for (i, cmd) in self.cmds.iter().enumerate() {
+            let name = cmd.words.first().map_or("", |w| base(w));
+            if i == at || name.is_empty() {
                 continue;
-            };
-            let named = cmd.words[1..].iter().any(same);
-            if cmd.files.iter().any(same) || named && base(first) == "tee" {
-                for text in cmd.words[1..].iter().chain(&cmd.stdin) {
-                    self.script(text, &[], cmd.depth + 1);
-                }
-            } else if named && ["cp", "mv", "ln", "install"].contains(&base(first)) {
-                self.unsure = true;
-            } else {
-                let mut texts = cmd.stdin.iter();
-                self.unsure |= texts.any(|t| (named || t.contains(file.as_str())) && names_one(t));
+            }
+            if COPIES.contains(&name) && cmd.words.iter().any(same) {
+                piped |= cmd.stdin.is_empty();
+                writers.push((cmd.clone(), false));
+            } else if cmd.files.iter().any(same) {
+                writers.push((cmd.clone(), false));
+            } else if file.contains(['.', '/']) && cmd.stdin.iter().any(|t| t.contains(file)) {
+                let program = PROGRAMS.iter().any(|p| name.contains(p));
+                writers.extend(program.then(|| (cmd.clone(), true)));
+            }
+        }
+        if piped {
+            self.piped_in();
+        }
+        for (cmd, program) in writers {
+            match program {
+                true => self.loose(&cmd.stdin.join("\n"), cmd.depth),
+                false => self.texts(&cmd, true),
             }
         }
     }
@@ -275,11 +346,14 @@ impl Read {
         let Some((name, value)) = assignment.split_once('=') else {
             return;
         };
-        let known = self.vars.get(name).is_none_or(|was| was == value);
-        let (name, value) = match name.strip_suffix('+') {
-            None if known && value.len() < VALUE_BYTES => (name, value.to_string()),
-            appended => (appended.unwrap_or(name), BARE.into()),
-        };
+        let appends = name.ends_with('+');
+        let name = name.trim_end_matches('+');
+        let differs = |was: Option<&String>| was.is_some_and(|was| appends || was != value);
+        if differs(self.vars.get(name)) || differs(self.others.get(name)) {
+            self.mixed.insert(name.into());
+        }
+        let known = !appends && value.len() < VALUE_BYTES && !self.mixed.contains(name);
+        let value = if known { value.into() } else { BARE.into() };
         self.vars.insert(name.into(), value);
     }
 }
@@ -289,6 +363,8 @@ struct Scan<'a> {
     at: usize,
     depth: usize,
     docs: Vec<HereDoc>,
+    /// Inside `((`, where `<<` shifts.
+    sums: usize,
     read: &'a mut Read,
 }
 
@@ -299,6 +375,7 @@ impl Scan<'_> {
             at: 0,
             depth,
             docs: Vec::new(),
+            sums: 0,
             read,
         }
     }
@@ -325,7 +402,7 @@ impl Scan<'_> {
         if fits {
             self.depth += 1;
         } else {
-            self.read.unsure = true;
+            self.read.broken = true;
             self.at = self.text.len();
         }
         fits
@@ -334,6 +411,7 @@ impl Scan<'_> {
     fn begin(&mut self) -> usize {
         self.read.cmds.push(Cmd {
             depth: self.depth,
+            guess: self.read.guess,
             ..Cmd::default()
         });
         self.read.cmds.len() - 1
@@ -352,7 +430,7 @@ impl Scan<'_> {
         let mut cases = 0;
         loop {
             let Some(c) = self.take() else {
-                self.read.unsure |= end.is_some();
+                self.read.broken |= end.is_some();
                 self.finish(id, &mut cases);
                 break;
             };
@@ -360,16 +438,18 @@ impl Scan<'_> {
                 '&' if self.peek(0) == Some('>') => {}
                 '\n' | ';' | '&' | '|' | '(' | ')' => {
                     self.finish(id, &mut cases);
+                    self.read.cmds[id].feeds = c == '|';
                     match c {
                         '\n' => self.here_docs(),
-                        '(' => self.list(Some(')')),
+                        '(' => self.group(),
                         // One more ends a pattern of `case`, not the list.
                         ')' if end == Some(')') && cases == 0 => break,
                         _ => {}
                     }
                     id = self.begin();
+                    self.read.cmds[id].piped = c == '|';
                 }
-                '#' if self.read.cmds[id].word.is_none() => {
+                '#' if self.starts_word() => {
                     while self.peek(0).is_some_and(|c| c != '\n') {
                         self.at += 1;
                     }
@@ -380,9 +460,27 @@ impl Scan<'_> {
             }
         }
         if end.is_none() && !self.docs.is_empty() {
-            self.read.unsure = true;
+            self.read.broken = true;
         }
         self.depth -= 1;
+    }
+
+    /// What stands between `(` and `)`, the first of them taken.
+    fn group(&mut self) {
+        let sum = self.peek(0) == Some('(');
+        self.sums += usize::from(sum);
+        self.list(Some(')'));
+        self.sums -= usize::from(sum);
+    }
+
+    /// Whether a `<` here can start `<<`: in `((` only `<<<` is no shift.
+    fn takes_doc(&self) -> bool {
+        self.sums == 0 || self.peek(1) == Some('<')
+    }
+
+    fn starts_word(&self) -> bool {
+        let before = self.at.checked_sub(2).map(|at| self.text[at]);
+        before.is_none_or(|c| c.is_whitespace() || ";&|()".contains(c))
     }
 
     fn end_word(&mut self, id: usize) {
@@ -444,7 +542,7 @@ impl Scan<'_> {
             *word = None;
         }
         self.end_word(id);
-        let next = if c == '<' && self.eat('<') {
+        let next = if c == '<' && self.takes_doc() && self.eat('<') {
             match self.eat('<') {
                 true => Next::HereString,
                 false => Next::HereDoc {
@@ -452,7 +550,7 @@ impl Scan<'_> {
                 },
             }
         } else {
-            while matches!(self.peek(0), Some('>' | '&' | '|')) {
+            while matches!(self.peek(0), Some('<' | '>' | '&' | '|')) {
                 self.at += 1;
             }
             Next::File
@@ -482,14 +580,14 @@ impl Scan<'_> {
                 at += len + 1;
             }
             if !ended {
-                self.read.unsure = true;
+                self.read.broken = true;
                 return;
             }
             self.at = at.min(self.text.len());
             if !doc.quoted {
                 let mut scan = Scan::new(&body, self.depth, self.read);
                 let id = scan.begin();
-                scan.quoted(id, None);
+                scan.quoted(id, None, false);
                 body = self.read.cmds[id].word.take().unwrap_or_default();
             }
             self.read.cmds[doc.cmd].stdin.push(body);
@@ -509,7 +607,7 @@ impl Scan<'_> {
             '"' => {
                 self.read.cmds[id].quoted = true;
                 self.read.cmds[id].word.get_or_insert_default();
-                self.quoted(id, Some('"'));
+                self.quoted(id, Some('"'), false);
             }
             '$' if self.eat('\'') => self.single(id, true),
             '$' if self.peek(0) == Some('"') => {}
@@ -529,16 +627,22 @@ impl Scan<'_> {
                 Some('\\') if escapes => match self.take() {
                     Some('n' | 't' | 'r') => self.push(id, '\n'),
                     Some(c @ ('\\' | '\'' | '"')) => self.push(id, c),
-                    _ => self.push(id, QUOTED),
+                    _ => {
+                        while self.peek(0).is_some_and(|c| c.is_ascii_hexdigit()) {
+                            self.at += 1;
+                        }
+                        self.push(id, QUOTED);
+                    }
                 },
                 Some(c) => self.push(id, c),
-                None => return self.read.unsure = true,
+                None => return self.read.broken = true,
             }
         }
     }
 
-    /// Text in which the shell still expands `$` and backticks, up to `end`.
-    fn quoted(&mut self, id: usize, end: Option<char>) {
+    /// Text in which the shell still expands `$` and backticks, up to `end`; in `single`, a `'`
+    /// quotes there too.
+    fn quoted(&mut self, id: usize, end: Option<char>, single: bool) {
         while let Some(c) = self.take() {
             match c {
                 c if Some(c) == end => return,
@@ -551,17 +655,21 @@ impl Scan<'_> {
                         self.push(id, c);
                     }
                 },
-                '"' if end == Some('}') => self.quoted(id, Some('"')),
+                '"' if end == Some('}') => self.quoted(id, Some('"'), false),
+                '\'' if single => self.single(id, false),
                 '$' => self.expand(id, true),
                 '`' => self.backtick(id, QUOTED),
                 BARE => self.push(id, QUOTED),
                 c => self.push(id, c),
             }
         }
-        self.read.unsure |= end.is_some();
+        self.read.broken |= end.is_some();
     }
 
     fn expand(&mut self, id: usize, quoted: bool) {
+        if matches!(self.read.cmds[id].next, Next::HereDoc { .. }) {
+            return self.push(id, '$');
+        }
         let open = if quoted { QUOTED } else { BARE };
         let from = self.at + usize::from(self.peek(0) == Some('{'));
         let rest = self.text[from.min(self.text.len())..].iter();
@@ -578,19 +686,23 @@ impl Scan<'_> {
             Some('(') => {
                 self.at += 1;
                 let first = self.read.cmds.len();
-                self.list(Some(')'));
+                self.group();
                 let value = self.printed(first).unwrap_or(open.into());
                 self.fill(id, &value, quoted);
             }
             Some('{') => {
                 self.at += 1;
+                let from = self.at;
                 if self.enter() {
                     let scratch = self.begin();
-                    self.quoted(scratch, Some('}'));
+                    self.quoted(scratch, Some('}'), !quoted);
                     self.read.cmds[scratch].word = None;
                     self.depth -= 1;
                 }
-                self.push(id, open);
+                let many = self.text[from..self.at]
+                    .iter()
+                    .any(|c| matches!(c, '@' | '*'));
+                self.push(id, if many { BARE } else { open });
             }
             Some('@' | '*') => {
                 self.at += 1;
@@ -641,7 +753,7 @@ impl Scan<'_> {
                 }
                 Some(c) => script.push(c),
                 None => {
-                    self.read.unsure = true;
+                    self.read.broken = true;
                     break;
                 }
             }
@@ -668,6 +780,10 @@ fn is_assignment(word: &str) -> bool {
 
 fn is_open(word: &str) -> bool {
     word.contains([BARE, QUOTED])
+}
+
+fn is_unknown(word: &str) -> bool {
+    !word.is_empty() && word.chars().all(|c| c == BARE || c == QUOTED)
 }
 
 /// Whether `word` is `text`, or can be with what the hook cannot read in it.
@@ -709,8 +825,8 @@ fn gh_merges(words: &[String], stdin: &[String], says_merge: bool) -> bool {
         }
     }
     let api = || {
-        let at = words.iter().position(|w| w == "api");
-        at.is_some_and(|at| api_merges(&words[at + 1..], stdin))
+        let at = words.iter().skip(1).position(|w| can_be(w, "api"));
+        at.is_some_and(|at| api_merges(&words[at + 2..], stdin))
     };
     let known = if says_merge { 1 } else { 2 };
     can_start(&plain, &["gh", "pr", "merge"], known)
@@ -718,40 +834,43 @@ fn gh_merges(words: &[String], stdin: &[String], says_merge: bool) -> bool {
 }
 
 fn api_merges(args: &[String], stdin: &[String]) -> bool {
-    let (mut method, mut endpoint, mut writes) = (None, "", false);
+    let (mut method, mut endpoint, mut writes, mut flags) = (None, "", false, true);
     let mut bodies: Vec<&str> = Vec::new();
-    let mut args = args.iter();
+    let mut args = args.iter().map(String::as_str);
     while let Some(arg) = args.next() {
-        let (flag, value) = match arg.split_once('=') {
-            Some((flag, value)) if arg.starts_with("--") => (flag, Some(value)),
-            _ if arg.starts_with('-') && !arg.starts_with("--") => match arg.split_at_checked(2) {
-                Some((flag, value)) if !value.is_empty() => (flag, Some(value)),
-                _ => (arg.as_str(), None),
-            },
-            _ => (arg.as_str(), None),
-        };
-        if !flag.starts_with('-') {
+        if arg == "--" {
+            flags = false;
+            continue;
+        }
+        if !flags || !arg.starts_with('-') {
             endpoint = arg;
             continue;
         }
-        if [
-            "-i",
+        let (flag, value) = if arg.starts_with("--") {
+            arg.split_once('=')
+                .map_or((arg, None), |(f, v)| (f, Some(v)))
+        } else {
+            // `-iX PUT` is `-i -X PUT`.
+            let short = arg[1..].trim_start_matches('i');
+            let end = short.chars().next().map_or(0, char::len_utf8);
+            let value = short[end..].strip_prefix('=').unwrap_or(&short[end..]);
+            (&short[..end], (!value.is_empty()).then_some(value))
+        };
+        let alone = [
+            "",
             "--include",
             "--paginate",
             "--silent",
             "--slurp",
             "--verbose",
-        ]
-        .contains(&flag)
-        {
+        ];
+        if alone.contains(&flag) {
             continue;
         }
-        let value = value
-            .or_else(|| args.next().map(String::as_str))
-            .unwrap_or_default();
+        let value = value.or_else(|| args.next()).unwrap_or_default();
         match flag {
-            "-X" | "--method" => method = Some(value.to_uppercase()),
-            "-f" | "-F" | "--field" | "--raw-field" => {
+            "X" | "--method" => method = Some(value.to_uppercase()),
+            "f" | "F" | "--field" | "--raw-field" => {
                 writes = true;
                 bodies.extend(value.strip_prefix("query="));
             }
@@ -768,7 +887,7 @@ fn api_merges(args: &[String], stdin: &[String]) -> bool {
     let merges = |text: &str| MERGES.iter().any(|m| text.contains(m));
     let hides = |body: &&str| match *body {
         "@-" if !stdin.is_empty() => stdin.iter().any(|text| merges(text)),
-        body => body.starts_with(['@', BARE, QUOTED]),
+        body => hides_mutation(body),
     };
     if bodies.iter().any(|b| merges(b)) || can_be(last, "graphql") && bodies.iter().any(hides) {
         return true;
@@ -780,33 +899,18 @@ fn api_merges(args: &[String], stdin: &[String]) -> bool {
         && (last == "merges" || of_pull && put && can_be(last, "merge"))
 }
 
-/// For a command that cannot be read: the words of each piece of it that could be one.
-fn pieces(text: &str) -> Vec<Vec<String>> {
-    let text = text.replace("\\\n", " ");
-    let words = |piece: &str| {
-        let words = piece.split_whitespace().skip_while(|w| w.contains('='));
-        words.map(String::from).collect()
-    };
-    text.split(|c| "\n;|&()`'\"".contains(c))
-        .map(words)
-        .collect()
+/// Whether a part the hook cannot read can be the mutation, not only a value in it.
+fn hides_mutation(query: &str) -> bool {
+    let mut before = query
+        .match_indices([BARE, QUOTED])
+        .map(|(at, _)| query[..at].trim_end());
+    query.starts_with('@')
+        || before.any(|b| {
+            b.is_empty() || query.contains("mutation") && b.ends_with(['{', '}', ')', ','])
+        })
 }
 
-fn names_merge(text: &str) -> bool {
-    pieces(text).iter().any(|words| match &words[..] {
-        [gh, pr, rest @ ..] if base(gh) == "gh" && pr == "pr" => rest.iter().any(|w| w == "merge"),
-        [gh, api, rest @ ..] if base(gh) == "gh" && api == "api" => {
-            rest.iter().any(|w| w.ends_with("/merge")) || MERGES.iter().any(|m| text.contains(m))
-        }
-        _ => false,
-    })
-}
-
-fn names_one(text: &str) -> bool {
-    names_merge(text) || pieces(text).iter().any(|words| overrides(words))
-}
-
-/// `chaperone work ready --yes` without the owner's words.
+/// `chaperone work ready --yes` with no `--said` or `--asked`.
 fn overrides(words: &[String]) -> bool {
     let said = |w: &String| matches!(w.split('=').next(), Some("--said" | "--asked"));
     words.len() > 3
