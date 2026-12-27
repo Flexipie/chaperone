@@ -159,8 +159,8 @@ pub fn merge(
             return not(format!("{pr} is recorded as merged but GitHub has it open"));
         }
         "OPEN" => {
-            let refused = ledger.merge_refusal(actor, by, (work, pr), handed, &oid);
-            if let Some(why) = refused.map_err(read)? {
+            let refused = || ledger.merge_refusal(actor, by, (work, pr), handed, &oid);
+            if let Some(why) = refused().map_err(read)? {
                 return not(why);
             }
             let words = ledger.said.borrow().is_some();
@@ -191,6 +191,10 @@ pub fn merge(
                      read that: not to merge until it does, or the owner approves {} after it",
                     short(&oid)
                 ));
+            }
+            // Full send can have gone off while GitHub was read (#791).
+            if let Some(why) = refused().map_err(read)? {
+                return not(why);
             }
             let merge = match &queue {
                 Some(Queue { joined: true, .. }) => Ok(()),

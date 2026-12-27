@@ -330,8 +330,13 @@ fn queue_commands_of_the_owner_take_their_words() {
     chat.ok("orchestrator", &["queue", "add", "o/r#5"]);
     let direct = ["queue", "direct", "o/r#5"];
     chat.refused(&direct, "yes", "before there was this to approve");
-    let commands: [(&[&str], &str); 4] = [
+    let commands: [(&[&str], &str); 6] = [
         (&["queue", "direct", "o/r#5"], "send o/r#5 direct"),
+        (&["queue", "full-send", "on", "o/r#5"], "full send o/r#5"),
+        (
+            &["queue", "add", "o/r#8", "--full-send"],
+            "o/r#8, full send",
+        ),
         (&["queue", "add", "o/r#6", "--direct"], "o/r#6 direct"),
         (
             &["queue", "add", "o/r#7", "--approve"],
@@ -650,6 +655,8 @@ fn what_is_kept_for_the_owner_is_refused_without_words() {
         &["work", "go-on", "1"],
         &["queue", "direct", "o/r#5"],
         &["queue", "add", "o/r#5", "--approve"],
+        &["queue", "add", "o/r#5", "--full-send"],
+        &["queue", "full-send", "on", "o/r#1"],
         &["queue", "level", "off", "o/r"],
         &["queue", "pause", "--orchestrator", "o/r"],
         &["work", "ready", "1", "--yes"],
@@ -886,6 +893,8 @@ fn every_command_of_the_owner_runs_on_the_answer_to_its_question_alone() {
         &["queue", "direct", "o/r#5"],
         &["queue", "add", "o/r#6", "--direct"],
         &["queue", "add", "o/r#7", "--approve"],
+        &["queue", "add", "o/r#8", "--direct", "--full-send"],
+        &["queue", "full-send", "on", "o/r#1"],
         &["queue", "limit", "3"],
         &["queue", "level", "off", "o/r"],
         &APPROVE,
@@ -1087,4 +1096,34 @@ fn a_one_way_act_takes_a_second_answer_or_words_after_the_first() {
     chat.types("sure", LATER);
     let (ok, out) = chat.lane(&words);
     assert!(ok, "{out}");
+}
+
+/// (cases old-yes, off-free)
+#[test]
+fn a_yes_turns_full_send_on_once() {
+    let mut chat = Chat::new();
+    chat.log(&["2019-01-01T00:00:00.000000Z start"]);
+    let older = "before there was this to approve";
+    let on = ["queue", "full-send", "on", "o/r#1"];
+    chat.types("older than the lane", OLD);
+    chat.refused(&on, "older than the lane", older);
+
+    let at = chat.later();
+    chat.types("full send it", &at);
+    chat.said(&on, "full send it");
+    chat.refused(&on, "full send it", older);
+    let (ok, off) = chat.lane(&["queue", "full-send", "off", "o/r#1"]);
+    assert!(ok, "{off}");
+    chat.refused(&on, "full send it", older);
+
+    let add = ["queue", "add", "o/r#5", "--full-send"];
+    let at = chat.later();
+    chat.types("queue 5 and send it", &at);
+    let added = chat.said(&add, "queue 5 and send it");
+    assert_eq!(added["full_send"]["payload"]["on"], true, "{added}");
+    chat.ok("lane", &["queue", "remove", "o/r#5"]);
+    chat.refused(&add, "queue 5 and send it", older);
+    let item = ["queue", "full-send", "on", "o/r#5"];
+    chat.ok("lane", &["queue", "add", "o/r#5"]);
+    chat.refused(&item, "queue 5 and send it", older);
 }

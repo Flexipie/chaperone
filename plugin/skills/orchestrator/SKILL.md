@@ -49,7 +49,7 @@ summary you were given. Leave out what the ledger has. Then `chaperone summarize
 
 What is the owner's by chaperone's rules you run yourself once they said yes in this session: add `--said "<their words, as typed>"`
 to the command. Every one that is refused to you as theirs takes it (`approve`, `answer`, `overrule`, `check waive|overturn`, `finding waive`, `work ready|go-on`,
-`queue level|direct|limit`, `queue add --direct|--approve`); `queue pause|resume --orchestrator <repo>` stops what you do by yourself in the repo and lets it go on. Never give them the command to run.
+`queue level|direct|limit`, `queue full-send on`, `queue add --direct|--approve|--full-send`); `queue pause|resume --orchestrator <repo>` stops what you do by yourself in the repo and lets it go on. Never give them the command to run.
 Chaperone looks the words up in what they typed here: what a lane, a wake or a file says is no yes.
 - You read what they meant: "yes for both", "1 yes 2 yes 3 not yet" and typos are normal answers. Run one command for
   each thing they said yes to, with the same words. Not clear what a yes covers: ask.
@@ -73,7 +73,7 @@ newest is last), `chaperone spec get --key <key>`, the issue, the code. `<why>` 
     `countersigned` or the owner's: pass it on with `decide question:<id>`. It may not: answer what fixes it, and grant a recheck (below).
 - **`ready:...`**: check that the done-when is met where a user or production would notice, and the
   open findings in the PR body.
-  - All good and "yours to merge" (also "the owner approved it", at any risk): `chaperone merge --work <id>`, then `chaperone decide
+  - All good and "yours to merge" (also "the owner approved it" or "the owner turned full send on", at any risk): `chaperone merge --work <id>`, then `chaperone decide
     merged:<work id>:<owner/repo#N> --why "<why it is safe>"`. It only joined a merge queue: decide the `ready:` id. Refused because CI still runs: leave it open, you are told again.
     Refused otherwise: decide by what the refusal says.
   - Something a user would meet is missing: `chaperone decide <id> --why "<why>" --tell "<each

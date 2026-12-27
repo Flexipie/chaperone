@@ -18,7 +18,8 @@ Each command prints JSON; `--help` has the rest. `<repo>` is `owner/name` or a p
   and add it again with `--source-text-stdin` and its `{"title", "body"}` as JSON on stdin.
   The orchestrator plans each item before a lane starts; `stage` in `queue list` says `planning`, `question` or
   `ready`. When the owner says so, `--direct` (or `chaperone queue direct <key>` later) skips the plan, and
-  `--approve` starts it only once they approved the plan.
+  `--approve` starts it only once they approved the plan. When they want it merged at any risk without their yes, `--full-send`
+  (or `chaperone queue full-send on <key or work id>` later, `off` to undo); tell them its `note`.
 - **Order:** `chaperone queue list` shows every machine's, and why an item waits. `chaperone queue move <key> --before
   <key>` or `--last`, `chaperone queue remove <key>`, each with `--machine <name>` after `queue` for another's.
 - **New tasks:** `chaperone draft --repo <repo> "<the owner's words>"`, or `--file <path>` for more than a line. The

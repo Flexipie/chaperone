@@ -520,7 +520,7 @@ fn row(l: &LaneRow, agents: Option<&[Value]>, github: &Value) -> Value {
         "open_threads": open_threads, "people_threads": people, "pending_reviews": pending_reviews,
         "has_handoff": has_handoff, "handoff": board.and_then(|b| b.handoff.as_ref()),
         "ready_reason": board.map(|b| &b.ready_reason), "quiet_h": q, "source": w.source,
-        "tracker_state": issue.as_str().map(str::to_lowercase), "next_action": w.next_action,
+        "tracker_state": issue.as_str().map(str::to_lowercase), "next_action": w.next_action, "full_send": l.full_send,
         "step": l.progress.step, "review_round": l.progress.review_round,
         "last_activity_at": l.progress.last_activity_at, "missing": missing,
         "running_check": l.progress.running_check,

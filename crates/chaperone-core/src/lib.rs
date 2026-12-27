@@ -11,6 +11,7 @@ pub mod cursor;
 mod engine;
 pub mod explain;
 pub mod extra;
+pub mod full_send;
 pub mod git;
 pub mod github;
 pub mod holds;

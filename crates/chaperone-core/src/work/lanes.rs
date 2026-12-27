@@ -8,6 +8,7 @@ use rusqlite::{OptionalExtension, ToSql, Transaction, TransactionBehavior};
 
 use super::step::{Progress, progress};
 use super::{BoardItem, IN_REPO, SELECT, WorkItem};
+use crate::full_send::{self, FullSend};
 use crate::ledger::{Ledger, LedgerError, check_schema};
 use crate::pipeline::{Fact, sha_prefix_eq};
 
@@ -19,6 +20,7 @@ pub struct LaneRow {
     /// None for a lane off the board (done).
     pub board: Option<BoardItem>,
     pub refused: Option<String>,
+    pub full_send: Option<FullSend>,
 }
 
 impl Ledger {
@@ -59,6 +61,7 @@ impl Ledger {
             let refused = self.refused(board.as_ref())?;
             let ready = refused.is_none() && board.as_ref().is_some_and(|b| b.ready);
             out.push(LaneRow {
+                full_send: full_send::of_lane(&tx, item.id)?,
                 progress: progress(&tx, &item, now, merged_at.is_some(), ready)?,
                 item,
                 merged_at,

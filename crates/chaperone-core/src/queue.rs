@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::checks::{NOTE_CHARS, Recorded, check_event, line_break, one_line, recorded};
+use crate::full_send::{self, FullSend};
 use crate::ledger::{
     Actor, Checked, Event, EventKind, Ledger, LedgerError, Mutation, Payload, Refusal,
     check_schema, exists, running_check,
@@ -165,6 +166,7 @@ pub struct QueueItem {
     pub agent: Option<String>,
     pub after: Vec<String>,
     pub added_at: String,
+    pub full_send: Option<FullSend>,
     /// The parent key of the spec that has a slice for it.
     pub spec: Option<String>,
     /// The events of that spec's versions.
@@ -862,6 +864,7 @@ impl Ledger {
                     agent: r.get(3)?,
                     after: json_list(r, 4)?,
                     added_at: r.get(5)?,
+                    full_send: None,
                     failed: r.get(6)?,
                     error: r.get(7)?,
                     spec: r.get(8)?,
@@ -875,6 +878,9 @@ impl Ledger {
             .collect::<rusqlite::Result<Vec<_>>>()?;
         for item in items.iter_mut().filter(|i| i.title.is_none()) {
             item.title = self.slice_title(&item.key)?;
+        }
+        for item in &mut items {
+            item.full_send = full_send::of_item(&tx, &item.key, &item.added_at)?;
         }
 
         let levels = levels(&tx)?;

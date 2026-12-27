@@ -118,12 +118,13 @@ keys); without it this machine is `local`. A remote's rows are its last reading,
 | `work go-on` | `<id> [--said <words>\|--asked <question id>]` | write |
 | `work rate` | `<id> clean\|rework\|bad [--note <one line>] [--said <words>\|--asked <question id>]` | write |
 | `work board` | `[--repo <owner/name>]` | read |
-| `queue add` | `<key> [--repo] [--label] [--after <key>]... [--title <text>\|--source-text-stdin] [--agent claude\|codex\|cursor] [--direct\|--approve] [--said <words>\|--asked <question id>] [--actor-agent]` | write, at `auto` starts `wake-orchestrator` |
+| `queue add` | `<key> [--repo] [--label] [--after <key>]... [--title <text>\|--source-text-stdin] [--agent claude\|codex\|cursor] [--direct\|--approve] [--full-send] [--said <words>\|--asked <question id>] [--actor-agent]` | write, at `auto` starts `wake-orchestrator` |
 | `queue list` | `[--live]` | read, unpaged; each `queue` command also takes `--machine <name>` |
 | `queue next` | | read |
 | `queue move` | `<key> --before <key> \| --last` | write |
 | `queue remove` | `<key> [--after <key>]...`: with `--after` only those waits go, the item stays | write |
 | `queue direct` | `<key> [--said <words>\|--asked <question id>]` | write |
+| `queue full-send` | `on\|off <key or work id> [--said <words>\|--asked <question id>]`; `note` says what it does not do | write; `on` reads the base profile (gh without a checkout) and starts `wake-orchestrator` |
 | `queue limit` | `<lanes> [--repo] [--said <words>\|--asked <question id>]` | write |
 | `queue level` | `off\|watch\|auto <owner/name or checkout> [--ready <PRs>] [--said <words>\|--asked <question id>]` | write, starts `wake-orchestrator`; at `off` calls herdr |
 | `queue pause`, `queue resume` | `[--orchestrator <owner/name or checkout> [--said <words>\|--asked <question id>]]` | write; `resume --orchestrator` starts `wake-orchestrator` |
@@ -222,12 +223,12 @@ This guards honest agents: names and sessions are read as declared, and a proces
 | `check waive recheck` | never a session that has held the lane; an orchestrator once per lane, at any tier |
 | `finding waive` | never a session that has held the lane; an orchestrator below high risk, but no `owner:` finding; from lean7 on a risk by no one but the owner or that orchestrator (a `cut:` finding whose size the lane gave its reason for: any) |
 | `finding overturn`, `work rate` | never a session that has held the lane |
-| `merge` | never a lane; an orchestrator up to the repo's tier, or a commit the owner approved, with every CI check passed |
+| `merge` | never a lane; an orchestrator up to the repo's tier, a commit the owner approved, or a lane with full send on (neither where the tier is `none`), with every CI check passed |
 | `approve` | the owner, in a terminal |
 | `answer` | never a session that has held the lane; an orchestrator, but not on a `question.one_way`, and with `--why` on another question to the owner |
 | `decide` | the repo's orchestrator |
 | `finding answer`, `queue limit` | any agent |
-| `overrule`, `work go-on`, `bots run`, `bots pause`, `bots resume`, `queue level`, `queue direct`, `queue add --direct` or `--approve`, `queue pause` and `resume` with `--orchestrator` | no lane and no orchestrator |
+| `overrule`, `work go-on`, `bots run`, `bots pause`, `bots resume`, `queue level`, `queue direct`, `queue full-send on` (`off`: any agent), `queue add --direct`, `--approve` or `--full-send`, `queue pause` and `resume` with `--orchestrator` | no lane and no orchestrator |
 
 The repo's tier is `[risk] orchestrator` in the base branch's `.chaperone/profile.toml`: `none`, `low` (the default) or
 `medium`. What a lane needs to be ready or done is in its pipeline, `pipelines/<id>.toml`.

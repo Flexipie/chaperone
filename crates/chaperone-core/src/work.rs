@@ -32,6 +32,7 @@ pub use self::step::{
 };
 use crate::cursor::{self, Cursor, Page};
 use crate::engine;
+use crate::full_send;
 use crate::ledger::{
     Actor, Applied, Change, Checked, Event, EventKind, Ledger, LedgerError, MAX_LEASE_SECS,
     MIN_LEASE_SECS, Mutation, Payload, Refusal, SOURCES, STATUSES, exists, has_held, lease_held,
@@ -415,6 +416,11 @@ impl Ledger {
             }
             if item.status == "queued" {
                 put(&mut p.changed, "status", &item.status, "claimed");
+            }
+            if kind == LaneClaimed
+                && let Some(sent) = full_send::of_claim(conn, item.source_key.as_deref())?
+            {
+                p.rest.insert("full_send".into(), json!(sent));
             }
             if item.repo_slug.is_none()
                 && let Some(repo) = queue::repo_of(conn, item.source_key.as_deref())?
@@ -1596,7 +1602,8 @@ fn action(kind: EventKind, carries_handoff: bool) -> Option<&'static str> {
         | OrchestratorPaused
         | OrchestratorOverruled
         | SessionHeld
-        | BotAsked => return None,
+        | BotAsked
+        | FullSendSwitched => return None,
     })
 }
 

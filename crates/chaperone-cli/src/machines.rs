@@ -362,7 +362,7 @@ impl Remote {
     /// The text goes on stdin: any user of that machine can read a process's arguments.
     pub fn queue_add(&self, args: &[String], text: Option<&SourceText>) -> Result<Value, CliError> {
         let Some(text) = text else {
-            return self.write(args);
+            return self.full_send(args);
         };
         let mut args = args.to_vec();
         let at = args.iter().position(|a| a == "add").map_or(0, |at| at + 1);
@@ -371,8 +371,17 @@ impl Remote {
         let added = self.call_fed(&args, None, Some(input.as_bytes()), WRITE_TIMEOUT, "");
         added.map_err(|e| {
             let what = "the issue's title and text, and nothing was queued";
-            self.too_old(e, STDIN_FLAG, what)
+            self.too_old(self.no_full_send(e), STDIN_FLAG, what)
         })
+    }
+
+    /// [`Remote::write`] of what can name full send, as a command or a flag.
+    pub fn full_send(&self, args: &[String]) -> Result<Value, CliError> {
+        self.write(args).map_err(|e| self.no_full_send(e))
+    }
+
+    fn no_full_send(&self, e: CliError) -> CliError {
+        self.too_old(e, "full-send", "full send, and nothing was changed")
     }
 
     pub fn bot(&self, args: &[String]) -> Result<Value, CliError> {

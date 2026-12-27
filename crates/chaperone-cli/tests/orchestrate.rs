@@ -1162,7 +1162,7 @@ fn an_orchestrators_mark_is_refused_before_anything_is_queued() {
     let s = Setup::new(1);
     s.on();
     let events = s.events("queue.%");
-    for mark in ["--direct", "--approve"] {
+    for mark in ["--direct", "--approve", "--full-send"] {
         for dry in [&[][..], &["--dry-run"]] {
             let args = [&["queue", "add", "o/r#9", mark][..], dry].concat();
             s.refused(&s.holder(), &args);
@@ -3224,4 +3224,40 @@ fn a_prompted_lane_is_late_only_from_when_it_was_quiet_again() {
     s.set("status", "working");
     assert_eq!(s.did(), "waiting", "it came up five minutes ago");
     assert!(!s.inbox().contains("not woken"), "{}", s.inbox());
+}
+
+/// (cases shown, merges-high)
+#[test]
+fn a_lane_passed_to_the_owner_is_to_judge_again_once_full_send_is_on() {
+    let s = Setup::new(1);
+    let head = "a".repeat(40);
+    let handoff = json!({"summary": "s", "commit": head, "pull_request": "o/r#9"});
+    s.set("handoff", &handoff.to_string());
+    let file = s.path("handoff").display().to_string();
+    s.ok("lane", &["work", "handoff", "1", &file]);
+    s.ok("owner", &["work", "ready", "1", "--yes"]);
+    s.on();
+    s.ok("owner", &["queue", "add", "o/r#7", "--full-send"]);
+    let theirs = s.ready_id(1).unwrap();
+    s.ok(&s.holder(), &["decide", &theirs, "--why", "theirs"]);
+    assert_eq!(s.ready_id(1), None);
+
+    for _ in 0..2 {
+        let on = s.ok("owner", &["queue", "full-send", "on", "1"]);
+        let ours = format!("{theirs}:full-send-{}", on["event_id"]);
+        assert_eq!(s.ready_id(1), Some(ours.clone()));
+        let brief = s.brief().to_string();
+        assert!(
+            brief.contains("turned full send on: yours to merge"),
+            "{brief}"
+        );
+        assert!(brief.contains("o/r#7  full send"), "{brief}");
+        s.ok(&s.holder(), &["decide", &ours, "--why", "w"]);
+    }
+    let rows = s.ok("owner", &["inbox", "--json"])["items"].take();
+    let mut rows = rows.as_array().unwrap().iter();
+    let ready = rows.find(|r| r["work_id"] == 1).unwrap();
+    assert_eq!(ready["full_send"]["by"], "owner", "{ready}");
+    s.ok("owner", &["queue", "full-send", "off", "1"]);
+    assert_eq!(s.ready_id(1), None, "the owner's again, as decided");
 }
