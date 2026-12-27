@@ -2,6 +2,7 @@
 //! (docs/cli-contract.md), so a skill switches by changing the binary path.
 
 mod blockers;
+mod bots;
 mod checks;
 mod cleanup;
 mod cli;
@@ -156,6 +157,11 @@ fn run(cli: Cli, text: bool, asked: &Asked, meta: &mut Meta) -> Result<Outcome, 
                 true => timer::recorded(&path, run),
                 false => run(),
             }
+        }
+        Cmd::Bots { machine, cmd } => {
+            let machines = Machines::load(&path)?;
+            let ledger = open(&path)?;
+            bots::run(&ledger, &path, &machines, machine.as_deref(), cmd, meta)
         }
         Cmd::Issues {
             search,

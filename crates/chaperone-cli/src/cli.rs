@@ -85,6 +85,19 @@ pub enum Cmd {
         #[command(subcommand)]
         cmd: QueueCmd,
     },
+    /// Your scheduled bots on every machine, and what came of their runs
+    ///
+    /// Your scheduled bots, as the command that bots.toml names prints them:
+    /// `command = ["<program>", "<argument>"]`, in a file beside the ledger of each
+    /// machine that has bots. docs/bots.md has what it is called with and what it prints
+    Bots {
+        /// The machine whose bots they are, by its name in machines.toml
+        /// (default: this one; `list` then shows every machine's)
+        #[arg(long, global = true)]
+        machine: Option<String>,
+        #[command(subcommand)]
+        cmd: BotsCmd,
+    },
     /// A repo's open issues, from its tracker
     ///
     /// A repo's open issues, from the tracker its profile's `[tracker]` names:
@@ -739,6 +752,12 @@ impl Cmd {
                 QueueCmd::Resume { .. } => Some("queue resume"),
                 QueueCmd::Run { .. } => Some("queue run"),
                 QueueCmd::List { .. } | QueueCmd::Next => None,
+            },
+            Cmd::Bots { cmd, .. } => match cmd {
+                BotsCmd::Run(_) => Some("bots run"),
+                BotsCmd::Pause(_) => Some("bots pause"),
+                BotsCmd::Resume(_) => Some("bots resume"),
+                BotsCmd::List { .. } => None,
             },
             Cmd::Spec(SpecCmd::Create { .. }) => Some("spec create"),
             Cmd::Spec(SpecCmd::Update { .. }) => Some("spec update"),
@@ -1819,6 +1838,34 @@ pub enum QueueCmd {
         #[command(flatten)]
         actor: ActorArgs,
     },
+}
+
+/// Your scheduled bots on every machine, and what came of their runs
+#[derive(Subcommand, Debug)]
+pub enum BotsCmd {
+    /// Each bot: what it runs now, its next run, its tokens today, whether it is paused or
+    /// stopped by its limit, and its last runs, newest first, each with what the issue or PR it
+    /// opened `became` (null: not known). The other machines' as `inbox` shows them; one that
+    /// was not read is named in meta.source_freshness. Read-only
+    List {
+        /// Wait for a new reading of the other machines, 20 s at most for each kind of row
+        #[arg(long)]
+        live: bool,
+    },
+    /// Start a bot now. The owner's: an agent's session needs --said or --asked
+    Run(BotArgs),
+    /// Start a bot no more until `bots resume`. The owner's: an agent's session needs --said or --asked
+    Pause(BotArgs),
+    /// Undo `bots pause`. The owner's: an agent's session needs --said or --asked
+    Resume(BotArgs),
+}
+
+#[derive(Args, Debug)]
+pub struct BotArgs {
+    /// The bot's id, as `bots list` shows it
+    pub id: String,
+    #[command(flatten)]
+    pub actor: ActorArgs,
 }
 
 /// [`ActorArgs`] where `--agent` is the lane's.
