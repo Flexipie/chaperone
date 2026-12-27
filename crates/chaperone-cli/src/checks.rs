@@ -2058,17 +2058,11 @@ pub(crate) fn run_diff(
                 .insert("tests_carried_from".into(), json!(from));
         } else if !jobs.is_empty() && !code.is_empty() {
             let merged = merge_base(&wt, &base, &input.head)?;
-            // GitHub runs a PR's own workflows and test config: a lane that changed one could
-            // weaken its jobs.
             let since = found.as_ref().map_or(&*merged, |f| &f.commit);
             let range = format!("{since}...{}", input.head);
             let args = ["diff", "--name-only", "--no-renames", "-z", &range, "--"];
             let (own, cut) = harness_git(&wt, &args, Instant::now() + RUN_TIMEOUT)?;
-            let config = found.as_ref().map_or(&[][..], |f| &f.ci_config);
-            let decides_ci = |path: &str| {
-                matches!(path.split('/').next(), Some(".github" | ".config"))
-                    || config.iter().any(|g| glob(g, path))
-            };
+            let decides_ci = |path: &str| found.as_ref().is_some_and(|f| f.decides_ci(path));
             if !cut
                 && !own.split_terminator('\0').any(decides_ci)
                 && remerge(&wt, &from, &merged, &input.head)?.is_some_and(|diff| diff.is_empty())

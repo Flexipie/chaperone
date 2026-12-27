@@ -2186,6 +2186,15 @@ fn the_base_that_ci_tested_needs_no_proof() {
     lane.other_pr("more.rs");
     assert_eq!(lane.merged(1), json!([]));
 
+    let mut lane = ci_names("true", "test");
+    std::fs::create_dir(lane.dir.path().join("wt/.github")).unwrap();
+    std::fs::write(lane.dir.path().join("wt/.github/ci.yml"), "x").unwrap();
+    lane.git(&["add", "."]);
+    lane.git(&["commit", "-qm", "ci"]);
+    lane.take_base();
+    lane.tested(&lane.other_pr("other.rs"), "10:00", "10:02");
+    assert_eq!(lane.merged(1), json!([]));
+
     let lane = ci_names("true", "build");
     lane.tested(&lane.other_pr("other.rs"), "10:00", "10:02");
     assert_eq!(lane.merged(1), json!([]));
@@ -2346,6 +2355,18 @@ fn the_profile_is_the_one_github_has() {
     old(&lane);
     lane.git(&["remote", "set-url", "origin", "/nonexistent"]);
     lane.unmerged(lane.run("owner", &MERGE), "the PR's base cannot be read");
+
+    // The clone's ref moves to a commit with no profile while CI is read.
+    let lane = ci_names("exit 1", "test");
+    lane.other_pr("other.rs");
+    let gh = lane.dir.path().join("bin/gh");
+    let body = std::fs::read_to_string(gh.with_extension("body")).unwrap();
+    let wt = lane.dir.path().join("wt");
+    let to = "update-ref refs/remotes/origin/main feat";
+    std::fs::write(lane.dir.path().join("made.json"), "{}").unwrap();
+    let moves = format!("case \"$*\" in */commits/*) git -C {wt:?} {to};; esac\n");
+    common::program(&gh, moves + &body);
+    lane.unmerged(lane.run("owner", &MERGE), "does not build with it");
 }
 
 /// The risk rules that a base brings while an orchestrator's merge is under way hold for it.

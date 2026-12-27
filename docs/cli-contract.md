@@ -237,7 +237,7 @@ and the base as it is now, then asks every gate again; it can take as long as a 
 one line on stderr, before the envelope.
 
 - **Nothing is run** when the PR's `pull_request` runs tested the base as it is now and the jobs `[ci] tests`
-  names passed in them, when what moved or what the PR
+  names passed in them (not for a PR that changes what decides those jobs), when what moved or what the PR
   changes is no code by `[diff]` of the base's profile, or when the repo has a merge queue, which tests the two itself.
 - **They do not fit:** `invalid_input` with the first errors. The lane's agent is told once for the two commits; nobody else
   has to act.

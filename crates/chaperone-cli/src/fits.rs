@@ -99,12 +99,11 @@ impl Pr<'_> {
         self.prove(ledger, db, actor)
     }
 
-    /// The clone then has it too, and the default branch, whose profile holds the rules.
+    /// The clone then has it too, and the default branch, whose profile holds the rules: pinned,
+    /// until the caller unpins it.
     fn base(&self, wt: &Path) -> Result<Base, String> {
         git::unpin();
-        let real = real_base(Some(self.repo), wt, None);
-        git::unpin();
-        real.map_err(message)?;
+        real_base(Some(self.repo), wt, None).map_err(message)?;
         let v = gh(
             &format!("repos/{}/pulls/{}", self.repo, self.n),
             "{base: .base.ref, test_merge: .merge_commit_sha}",
@@ -129,7 +128,10 @@ impl Pr<'_> {
         if !changes_code(wt, &from, self.head)? {
             return Ok(false);
         }
-        let tested = base.test_merge.as_deref().map(|m| self.tested(wt, m));
+        let tested = base
+            .test_merge
+            .as_deref()
+            .map(|m| self.tested(wt, &from, m));
         let tested = tested.and_then(Result::ok).flatten();
         moved(wt, tested.as_ref().unwrap_or(&from), &base.tip)
     }
@@ -137,9 +139,11 @@ impl Pr<'_> {
     /// The base the PR's `pull_request` runs tested, all of them passed, and with them each job
     /// that `[ci] tests` names: another run may be a title's lint. A retarget makes a new test
     /// merge and no new run, so one made after a run is not what that run tested.
-    fn tested(&self, wt: &Path, test_merge: &str) -> Result<Option<String>, String> {
+    fn tested(&self, wt: &Path, from: &str, test_merge: &str) -> Result<Option<String>, String> {
         let until = Instant::now() + RUN_TIMEOUT;
         let rule = code_globs(Path::new("git"), wt, until).map_err(|e| message(e.into()))?;
+        let own = git::files_since(Path::new("git"), wt, from, self.head, until, DIFF_BYTES)?;
+        let rule = rule.filter(|r| !own.iter().any(|f| r.decides_ci(&f.path)));
         let mut left = rule.map_or_else(Vec::new, |r| r.ci_tests);
         if left.is_empty() {
             return Ok(None);
