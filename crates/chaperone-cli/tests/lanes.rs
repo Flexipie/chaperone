@@ -558,6 +558,12 @@ fn model_tokens_and_pane() {
         )
         .unwrap();
     }
+    conn.execute(
+        "INSERT INTO events (at, lane_id, kind, payload_json)
+         VALUES ('2026-01-01T00:00:00.000Z', 5, 'usage.reported', '{\"source\": \"harness\"}')",
+        [],
+    )
+    .unwrap();
     let herdr = json!({"result": {"agents": [
         {"name": "r-1", "pane_id": "wX:p2", "agent_status": "working"}]}});
     let (rows, _) = s.lanes(false, (&json!({"data": {}}), 0), (&herdr, 0));
@@ -573,6 +579,11 @@ fn model_tokens_and_pane() {
     };
     assert_eq!(counts("o/r#1"), [Some(963), Some(15_000), Some(15_963)]);
     assert_eq!(counts("o/r#2"), [None; 3]);
+    assert_eq!(
+        counts("o/r#5"),
+        [None; 3],
+        "a session that reported no count"
+    );
     assert_eq!(counts("o/r#4"), [Some(321), None, None]);
     let claimed: Option<String> = conn
         .query_row("SELECT claimed_at FROM lanes WHERE id = 1", [], |r| {

@@ -48,10 +48,8 @@ pub struct Reported {
 pub struct OpenUsage {
     /// The model of its newest message that is not a subagent's.
     pub model: Option<String>,
-    /// Fresh input, cache writes and output; cache reads are left out.
-    pub tokens: Option<i64>,
-    /// None when no message reported it.
-    pub cache_read: Option<i64>,
+    /// [`new_cached_total`].
+    pub tokens: [Option<i64>; 3],
 }
 
 fn invalid<T>(msg: String) -> Checked<T> {
@@ -242,27 +240,26 @@ impl Ledger {
     pub fn usage_open(&self) -> Result<HashMap<i64, OpenUsage>, LedgerError> {
         let mut stmt = self.conn().prepare(&format!(
             "SELECT lane_id,
-                    sum(coalesce({FRESH}, 0) + coalesce(payload_json->>'cache_write', 0)
-                        + coalesce(payload_json->>'output', 0)),
                     (SELECT payload_json->>'model' FROM events
                       WHERE lane_id = e.lane_id AND kind = 'usage.reported'
                         AND payload_json->>'source' = 'parent' ORDER BY id DESC LIMIT 1),
-                    sum(payload_json->>'cache_read')
+                    json_object('uncached_input', sum({FRESH}),
+                      'cache_write', sum(payload_json->>'cache_write'),
+                      'cache_read', sum(payload_json->>'cache_read'),
+                      'output', sum(payload_json->>'output'))
                FROM events e WHERE kind = 'usage.reported'
                 AND lane_id IN (SELECT id FROM lanes WHERE status NOT IN ('done', 'cancelled'))
               GROUP BY lane_id"
         ))?;
-        let rows = stmt.query_map([], |r| {
-            Ok((
-                r.get(0)?,
-                OpenUsage {
-                    tokens: r.get(1)?,
-                    model: r.get(2)?,
-                    cache_read: r.get(3)?,
-                },
-            ))
-        })?;
-        Ok(rows.collect::<Result<_, _>>()?)
+        let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get::<_, String>(2)?)))?;
+        let mut open = HashMap::new();
+        for row in rows {
+            let (lane, model, split) = row?;
+            let split = serde_json::from_str(&split).map_err(std::io::Error::other)?;
+            let tokens = new_cached_total(&split);
+            open.insert(lane, OpenUsage { model, tokens });
+        }
+        Ok(open)
     }
 
     /// Lane `work`'s usage: one row per transcript (`cli`, session, and the

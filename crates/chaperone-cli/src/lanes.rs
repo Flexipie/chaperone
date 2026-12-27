@@ -142,11 +142,11 @@ pub fn rows(
     for row in &mut rows {
         let of = row["work_id"].as_i64().and_then(|id| spent.get(&id));
         row["model"] = json!(of.and_then(|u| u.model.as_deref()));
-        let (new, cached) = (of.and_then(|u| u.tokens), of.and_then(|u| u.cache_read));
+        let [new, cached, total] = of.map_or([None; 3], |u| u.tokens);
         row["tokens"] = json!(new);
         row["new_tokens"] = json!(new);
         row["cache_read_tokens"] = json!(cached);
-        row["total_tokens"] = json!(new.zip(cached).map(|(n, c)| n + c));
+        row["total_tokens"] = json!(total);
     }
     let (holds, watch) = (holds::on(ledger)?, Watch::new(ledger, agents)?);
     for (row, l) in rows.iter_mut().zip(lanes) {

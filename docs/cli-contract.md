@@ -78,8 +78,9 @@ A lane's start and tokens, null when unknown, in `lanes` and `lane`:
 - `started_at` is its first claim, which a takeover, a renewal or a reopen does not move. `lane` also has
   `taken_over_at` and `reopened_at`, the newest of each.
 - `lanes` has `new_tokens` (fresh input, cache writes and output; `tokens` is the same number under its older name),
-  `cache_read_tokens` (input read from cache) and `total_tokens` (both). The reviewers' tokens are in all of them. They are
-  null for a done or cancelled lane.
+  `cache_read_tokens` (input read from cache) and `total_tokens` (both). Chaperone's own review
+  sessions are in all of them, the extra reviewers (`CHAPERONE_EXTRA_REVIEWERS`) in none. They are null for a done or
+  cancelled lane.
 
 ## Statuses
 

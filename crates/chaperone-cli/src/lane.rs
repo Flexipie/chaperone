@@ -79,7 +79,7 @@ pub fn symbol(mark: Mark) -> &'static str {
 
 /// What the three numbers of [`spent`] count.
 pub const COUNTED: &str = "New is fresh input, cache writes and output; read from cache is input the \
-    model had read before; total is both. The reviewers' tokens are in all three.";
+    model had read before; total is both. All three count chaperone's own reviewers, not the extra ones.";
 
 pub fn spent([new, cached, total]: [Option<i64>; 3], show: impl Fn(i64) -> String) -> String {
     let n = |n: Option<i64>| n.map_or("?".into(), &show);
