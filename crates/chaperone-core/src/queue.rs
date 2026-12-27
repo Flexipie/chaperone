@@ -16,6 +16,7 @@ use crate::ledger::{
 use crate::questions::Question;
 use crate::risk::orchestrates;
 use crate::spec::slice::{self, KEY_LANES, SPEC_FOR_KEY};
+use crate::why::Cause;
 use crate::work::{
     IS_HANDOFF, UpdateInput, WorkItem, issue_key_ok, pr_ref_ok, repo_refusal, repo_slug_ok,
 };
@@ -108,6 +109,9 @@ pub struct SourceText {
     pub title: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub body: Option<String>,
+    /// Kept on the queue event only: an older `spawn` or machine refuses a key it does not know.
+    #[serde(skip)]
+    pub url: Option<String>,
 }
 
 impl SourceText {
@@ -123,6 +127,7 @@ impl SourceText {
         SourceText {
             title: title_line(&self.title),
             body: self.body.as_ref().map(cut),
+            url: None,
         }
     }
 }
@@ -153,6 +158,7 @@ pub struct QueueAdd {
     /// The keys whose work items must be merged or done first.
     pub after: Vec<String>,
     pub source_text: Option<SourceText>,
+    pub cause: Option<Cause>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -428,6 +434,16 @@ impl Ledger {
                 return invalid(format!("the title of {key} is blank"));
             }
             fields["source_text"] = json!(text);
+        }
+        let url = add.source_text.as_ref().and_then(|text| text.url.as_ref());
+        if let Some(url) = url.filter(|url| one_line(url)) {
+            fields["url"] = json!(url);
+        }
+        if let Some(cause) = &add.cause {
+            if let Some(why) = cause.refused() {
+                return invalid(why);
+            }
+            fields["cause"] = json!(cause);
         }
         self.queue_write(actor, EventKind::QueueAdded, Some(repo), fields, dry_run)
     }

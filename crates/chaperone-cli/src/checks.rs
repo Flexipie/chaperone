@@ -283,7 +283,7 @@ fn record(
     ledger.check_record_with(actor, &input, &files, true)??;
     if run.is_some() {
         let (ran, exit) = run_script(&item, argv(), &read[0])?;
-        input.run = Some(json!({"argv": argv(), "exit": exit}));
+        input.run = Some(json!({"argv": argv(), "exit": exit, "script": read[0].0.sha256}));
         read[0] = ran;
     }
     let store = Evidence::beside(db);
@@ -2013,10 +2013,11 @@ pub(crate) fn run_diff(
     // The profile says what code is, so a changed one measures again; so
     // does a record from before one of these measures, and one of a stack's
     // layer before its PR was based on the layer below.
-    let measure = |f: &crate::worktree::BaseCode| format!("{}+added+tc1+risk1+req1+dep1", f.hash);
+    let measure =
+        |f: &crate::worktree::BaseCode| format!("{}+added+tc1+risk1+req1+dep1+why1", f.hash);
     let mut profile = found
         .as_ref()
-        .map_or_else(|| "added+tc1+risk1+req1+dep1".into(), measure);
+        .map_or_else(|| "added+tc1+risk1+req1+dep1+why1".into(), measure);
     if base.starts_with("refs/remotes/") {
         profile += &format!("+{base}");
     }
@@ -2132,6 +2133,13 @@ pub(crate) fn run_diff(
         input
             .fields
             .insert("smoke_carried_from".into(), json!(from));
+    }
+    let failed = verdict::failed_smokes(ledger, work)?;
+    if !failed.is_empty() {
+        let merged = merge_base(&wt, &base, &input.head)?;
+        let before = failed.iter().find(|sha| ancestor(&wt, sha, &merged));
+        let before = before.map(|sha| ("smoke_failed_before".into(), json!(sha)));
+        input.fields.extend(before);
     }
     one(ledger.check_run(actor, &input)??)
 }

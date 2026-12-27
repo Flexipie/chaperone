@@ -66,7 +66,7 @@ A lane is a work item. `changed` is `{column: {from, to}}`, the lane columns the
 | Kind | Command | Payload |
 | --- | --- | --- |
 | `lane.created` | `work create`, `ask --key` | `title`, `source`, `source_id`, `repo`, `next_action`, `lane_key`, `lane_pos`, `kind`, `pr_flow` |
-| `lane.claimed` | `work claim` | `lease_secs`, `lease_expires_at`, `changed`, optional `account`; on the first claim the stamp `pipeline_id`, `pipeline_hash`, `route`, and optional `source_text`: `{title, body, from}` (`harness`: read by gh, as is one with no `from`; `caller`: `--source-text-file`) or `{error}` |
+| `lane.claimed` | `work claim` | `lease_secs`, `lease_expires_at`, `changed`, optional `account`; on the first claim the stamp `pipeline_id`, `pipeline_hash`, `route`, and optional `source_text`: `{title, body, from}`, from gh also `author` and `created_at` (`harness`: read by gh, as is one with no `from`; `caller`: `--source-text-file`) or `{error}` |
 | `lane.renewed` | `work claim` by the holder | `lease_secs`, `lease_expires_at`, optional `account`, `changed` |
 | `lane.taken_over` | `work claim` | `from {agent, session}`, `reason` (`lease expired` with `expired_at`, or `forced` with `live_until`), `lease_secs`, `lease_expires_at`, optional `account`, `changed` |
 | `lane.updated` | `work update`, `work words`, `pr open`, `verify --hand-off`, `queue run`, `hook`, `slot run` | `changed`, optional `reason`, `head_sha` (the commit `pr open` pushed; `reason` is then `ci fix` or `base merge` when it was only that), `words {summary, brief, commit}` (`work words` only), `ci_wait` (the head whose CI `queue run` waits for, with `from`, the newest event when its `verify` began, or with `reason` when it cannot end green and no agent could be told, or with `from` and `reran`, the names of the known flakes `queue run` reruns on it, once per head; null when the wait ended, with its `reason`), `slot_run {wait_ms, run_ms}` (`slot run` only, once its command ended: the wait for the slot, and the command), `no_machine {head, jobs}` (the jobs GitHub cancelled on that head before any machine took them, which `queue run` reran; with `ci_wait` and `from` on a lane that waits for CI; it leaves `updated_at`) |
@@ -158,7 +158,7 @@ A handoff can set the PR first: then its `changed.pr_ref.from` is null and there
 
 | Kind | Command | Payload |
 | --- | --- | --- |
-| `queue.added` | `queue add` | `key` (`owner/repo#N`, or a tracker key), `repo`, `label`, `agent`, `after` (the keys it waits for), optional `source_text {title, body}` |
+| `queue.added` | `queue add` | `key` (`owner/repo#N`, or a tracker key), `repo`, `label`, `agent`, `after` (the keys it waits for), optional `source_text {title, body}`, optional `url` (a tracker issue's own link, as daisy has it), optional `cause {why, when, link}` (`--reason`, `--when`, `--link`: why the work exists; `when` and `link` can be null) |
 | `queue.moved` | `queue move` | `key`, `before` (null for the end) |
 | `queue.removed` | `queue remove` | `key` |
 | `queue.unafter` | `queue remove --after` | `key`, `after` (the keys it no longer waits for) |
@@ -251,6 +251,7 @@ Below, "claim" is a session's `smoke`, "daisy" both daisy reviews, any other che
 | `changes_code` | `diff` | A code file changed, tests included |
 | `files_truncated` | `diff` | The evidence kept only the list's end |
 | `tests_carried_from`, `smoke_carried_from` | `diff` | The earlier commit whose pass stands: since then, code changed only in comments (for smoke, or in tests) |
+| `smoke_failed_before` | `diff` | The newest commit with none of the lane's work on which its smoke ran to the end and failed: the cause was seen before the change |
 | `tests_left_to_ci` | `diff` | `{from, jobs}` on a commit that only merges the base, with no conflict, in a lane that changes nothing in `.github/`, `.config/` or a path `[ci] config` names: the commit before it, whose tests passed, and the `[ci] tests` jobs that must pass on this one |
 | `test_changes`, `test_changes_list`, `test_changes_truncated` | `diff` | Changes to tests the base had: the count, the first 30 as `{kind, path, line, name, reason}`, whether more |
 | `risk` | `diff` | `{tier, why, orchestrator}`: the tier, what decided it, the highest tier an orchestrator may act on |
@@ -265,7 +266,7 @@ Below, "claim" is a session's `smoke`, "daisy" both daisy reviews, any other che
 | `ci` | `tests` | `{pr, jobs}` on a pass read from the PR's CI, not run here: no `commands`, `profile` or `evidence_ref` |
 | `unreliable` | `tests` | Tests that failed, then passed when run once more |
 | `slot` | `tests`, `fits` | `{slots, wait_ms, inherited?}`: the limit, the wait, the slot it already ran in |
-| `run` | claim | `{argv, exit}` of `--run`; `exit` null when killed or timed out |
+| `run` | claim | `{argv, exit, script}` of `--run`; `exit` null when killed or timed out; `script` the sha256 of the script's text, as stored |
 | `evidence_files` | claim | `{path, sha256, bytes, truncated, redactions}` each |
 | `small_change` | claim | `{from, code_lines, note}`: the last commit whose smoke passed, the code lines since, why it still holds |
 | `note` | waivers | The reason, one line |

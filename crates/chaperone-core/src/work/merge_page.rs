@@ -9,15 +9,18 @@ use crate::ledger::{Evidence, Ledger, LedgerError};
 use crate::merge::short;
 use crate::pipeline::{Fact, by_id};
 use crate::risk::Merges;
+use crate::why::{self, Why};
 use crate::{backend, cases, explain, extra, overlap, plan, review as reviews, tidy};
 
 pub const ORDER: &str = "Merge order";
+pub const WHY: &str = "Why this exists";
 pub const WHAT: &str = "What changes";
 pub const CI: &str = "CI";
 pub const WORDING: &str = "Comments and docs";
 pub const PEOPLE: &str = "Comments from people";
 pub const OVERLAP: &str = "Other open PRs";
 pub const DEPLOY: &str = "Deploy order";
+const SMOKE: &str = "smoke";
 pub const GITHUB: [&str; 3] = [CI, PEOPLE, OVERLAP];
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -162,13 +165,21 @@ pub(super) fn merge_page(
     let unread = || vec![Point::new(Unchecked, "not read from GitHub")];
     let mut required = required(&checks, at);
     required.extend(backend::points(ledger, item.id, head.as_deref())?);
+    let done = done_when(ledger, store, item.id, plan, at)?;
+    let from = ledger.project(item.id, Some(at))?;
+    let from = match from.get("smoke.from") {
+        Fact::Str(from) => from.clone(),
+        _ => at.to_string(),
+    };
+    let passed = Some(&*from).filter(|_| done.first().is_some_and(|smoke| smoke.mark == Good));
     let mut reviewed = review(&checks, at);
     let second = extra::second(ledger, item.id)?;
     let mark = if second.answered { Good } else { Unchecked };
     reviewed.push(Point::new(mark, format!("second review: {}", second.said)));
     let sections = [
+        (WHY, exists(ledger, &checks, item, at, passed)?),
         (WHAT, what),
-        ("Done when", done_when(ledger, store, item.id, plan, at)?),
+        ("Done when", done),
         ("Review", reviewed),
         ("Findings", found(&checks, findings)),
         (WORDING, tidied),
@@ -188,7 +199,7 @@ pub(super) fn merge_page(
     if let Some((first, text)) = overlap::said(&ledger.merge_orders()?, item.id) {
         let mark = if first { Note } else { Unchecked };
         let (name, rows) = (ORDER.into(), vec![Point::new(mark, text)]);
-        sections.insert(0, Section { name, rows });
+        sections.insert(1, Section { name, rows });
     }
     Ok(MergePage {
         pr: item.pr_ref.clone(),
@@ -196,6 +207,68 @@ pub(super) fn merge_page(
         head,
         sections,
     })
+}
+
+fn exists(
+    ledger: &Ledger,
+    checks: &Checks,
+    item: &WorkItem,
+    head: &str,
+    passed: Option<&str>,
+) -> Result<Vec<Point>, LedgerError> {
+    let (text, from) = match why::of(ledger, item)? {
+        Why::Known { text, from } => (text, from),
+        Why::Unknown(why) => {
+            return Ok(vec![Point::new(Unchecked, format!("not known: {why}"))]);
+        }
+    };
+    let mut out = vec![Point::new(Note, text)];
+    out.extend(from.into_iter().map(|line| Point::new(Note, line)));
+    let before = checks
+        .on("diff", head)
+        .and_then(|d| d["smoke_failed_before"].as_str());
+    let newest = |sha: &str| {
+        let mut on = checks.of(SMOKE).map(|(_, p)| p);
+        on.find(|p| p["outcome"] == "ran" && sha.starts_with(str(p, "head_sha")))
+    };
+    let same = |before: &&str| {
+        let failed = newest(before).and_then(|p| smoke_run(p, false));
+        let passes = passed.and_then(newest).and_then(|p| smoke_run(p, true));
+        failed.is_some() && failed == passes
+    };
+    out.push(match before.filter(same) {
+        Some(sha) => Point::new(
+            Good,
+            format!(
+                "checked: the same smoke failed on {}, before the change, and passes after it",
+                short(sha)
+            ),
+        ),
+        None => Point::new(
+            Unchecked,
+            "only assumed: no one smoke is recorded that failed before the change and passes after it",
+        ),
+    });
+    Ok(out)
+}
+
+fn smoke_run(p: &Value, passed: bool) -> Option<Vec<&Value>> {
+    let ended = match (p["run"]["exit"].as_i64(), str(p, "result")) {
+        (Some(exit), _) => exit == 0,
+        (None, "pass") => true,
+        (None, "fail") if p["timed_out"] != true => false,
+        _ => return None,
+    };
+    if ended != passed {
+        return None;
+    }
+    match &p["run"]["script"] {
+        Value::Null => {
+            let commands = list(p, "commands").map(|c| &c["argv"]);
+            Some(commands.collect()).filter(|c: &Vec<_>| !c.is_empty())
+        }
+        script => Some(vec![script]),
+    }
 }
 
 fn explained(checks: &Checks, work: i64, head: &str) -> Vec<Point> {

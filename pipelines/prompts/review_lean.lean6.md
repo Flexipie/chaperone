@@ -35,6 +35,10 @@ file first, then where such helpers live. Found: raise it (below), whatever else
 - A plan case, a part of the goal or a claim the change rests on that nothing shows: not a kept
   test, not the smoke, not the code read plainly. A case `missing` from the smoke is one.
 - A fix placed where the symptom showed while the cause stays, so it comes back another way.
+- A cause it leaves in place. What the change is for starts with why the work exists: what
+  happened or who asked, and what goes wrong without it. When that would still happen with this
+  change merged, raise it, with the path that still leads there. A cause that is not known, or
+  that nobody checked, is no finding by itself.
 - A second writer: a job, reconcile, recompute, backfill or retry that writes what the change
   writes, so it overwrites a value a person or another path set, or undoes the change.
 - Twins that disagree: a dry run whose counts or filter differ from what its apply changes;
