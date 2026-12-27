@@ -72,6 +72,9 @@ No test runs as the session that started it (#685). The runner unsets `CHAPERONE
 `CHAPERONE_ORCHESTRATOR`, `DAISY_AGENT`, `DAISY_SESSION` and `CLAUDE_CODE_SESSION_ID`, so a test gives the
 same result inside a lane's session as outside it; one that needs any of them sets it itself.
 
+A test quotes every path it puts in a shell script (#813): the timer's suite on a Mac builds under
+`~/Library/Application Support`, and CI builds the tests under a path with a space too.
+
 The five layers and their time limits:
 
 | Layer | PR budget |

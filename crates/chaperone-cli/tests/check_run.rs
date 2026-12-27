@@ -2173,7 +2173,7 @@ fn a_slot_run_in_a_smoke_counts_for_the_lanes_repo() {
     let dir = tempfile::tempdir().unwrap();
     let (db, wt, _) = tests_lane(dir.path());
     let script = format!(
-        "CHAPERONE_SLOT_DIR={} {BIN} slot run -- {BIN} slot list",
+        "CHAPERONE_SLOT_DIR={} '{BIN}' slot run -- '{BIN}' slot list",
         slots(&db).display()
     );
     let profile = json!(["sh", "-c", script]);
