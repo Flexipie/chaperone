@@ -23,7 +23,7 @@ fn the_first_claim_stores_the_issue_text() {
     );
     std::fs::create_dir(&bin).unwrap();
     let gh = bin.join("gh");
-    let issue = r#"{"title":"ISSUE","body":"done when: X","url":"u"}"#;
+    let issue = r#"{"title":"ISSUE","body":"done when: X","author":{"login":"ann"},"createdAt":"2026-12-01T10:00:00Z"}"#;
     common::program(
         &gh,
         format!(
@@ -109,7 +109,8 @@ fn the_first_claim_stores_the_issue_text() {
     let caller = json!({"title": "GIVEN", "body": "done when: Y", "from": "caller"});
     let want = [
         vec![
-            json!({"title": "ISSUE", "body": "done when: X", "from": "harness"}),
+            json!({"title": "ISSUE", "body": "done when: X", "from": "harness",
+                "author": "ann", "created_at": "2026-12-01T10:00:00Z"}),
             Value::Null,
         ],
         vec![json!({"error": "gh issue view: no such issue"})],
@@ -147,8 +148,8 @@ fn the_first_claim_stores_the_issue_text() {
         .unwrap();
     assert_eq!(run(&["work", "get", "6"])["issue_text"], "harness");
     let calls = std::fs::read_to_string(&log).unwrap();
-    let want = "issue view 2 -R o/r --json title,body\nissue view 1 -R o/r --json title,body\n\
-                issue view 4 -R o/r --json title,body\n";
+    let want = "issue view 2 -R o/r --json title,body,author,createdAt\nissue view 1 -R o/r --json title,body,author,createdAt\n\
+                issue view 4 -R o/r --json title,body,author,createdAt\n";
     assert_eq!(calls, want);
     // The linear lane's review is told the text it was handed.
     let item = ledger.work_get(5, &ledger.now().unwrap()).unwrap().unwrap();

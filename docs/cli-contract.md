@@ -69,6 +69,15 @@ Flags follow the binary's `0.y.z` and payloads the contract number, 0 for now ([
 `{items, next_cursor, has_more}`. `--limit` is 1 to 500, default 50. `--cursor` takes the opaque `next_cursor` of the same
 command. In `jsonl` the trailer is the only line with an `ok` key, and carries `meta.page`.
 
+A lane's start and tokens, null when unknown, in `lanes` and `lane`:
+
+- `started_at` is its first claim, which a takeover, a renewal or a reopen does not move. `lane` also has
+  `taken_over_at` and `reopened_at`, the newest of each.
+- `lanes` has `new_tokens` (fresh input, cache writes and output; `tokens` is the same number under its older name),
+  `cache_read_tokens` (input read from cache) and `total_tokens` (both). Chaperone's own review
+  sessions are in all of them, the extra reviewers (`CHAPERONE_EXTRA_REVIEWERS`) in none. They are null for a done or
+  cancelled lane.
+
 ## Statuses
 
 `queued`, `claimed`, `active`, `blocked`, `review`, `done`, `cancelled`. Ready is not a status (events.md, "Folded rows").
@@ -117,3 +126,19 @@ This guards honest agents: names and sessions are read as declared, and a proces
 
 The repo's tier is `[risk] orchestrator` in the base branch's `.chaperone/profile.toml`: `none`, `low` (the default) or
 `medium`. What a lane needs to be ready or done is in its pipeline, `pipelines/<id>.toml`.
+
+## A merge whose base moved
+
+A PR's checks ran on the base of that time. When the base moved since, `merge` first runs `check run fits` on the PR's head
+and the base as it is now, then asks every gate again; it can take as long as a wait for a slot and a build. It says so in
+one line on stderr, before the envelope.
+
+- **Nothing is run** when the PR's `pull_request` runs tested the base as it is now and the jobs `[ci] tests`
+  names passed in them (not for a PR that changes what decides those jobs), when what moved or what the PR
+  changes is no code by `[diff]` of the base's profile, or when the repo has a merge queue, which tests the two itself.
+- **They do not fit:** `invalid_input` with the first errors. The lane's agent is told once for the two commits; nobody else
+  has to act.
+- **Not known:** a base that cannot be read, one that moved with code during the proof, a build that was stopped, and a
+  machine that can run none of `[fits]` are refused too. One that can run some of its suites judges by those.
+- **No `[fits]` in the base's profile, or a lane with no worktree:** merged, with a `fits: ...` line in `warnings` that says
+  the PR is not proven to build with the base.

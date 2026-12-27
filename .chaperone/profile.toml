@@ -70,6 +70,13 @@ commands = [
 ]
 target_dir = "CARGO_TARGET_DIR"
 
+# A lane on Linux cannot run it: its merge waits until a Mac the owner named for this repo in
+# machines.toml has (#727). A Mac's own lanes run it once, as the command above.
+[[tests.suites]]
+name = "full suite on a Mac"
+needs = { system = "macos", tools = ["cargo-nextest"] }
+commands = [["cargo", "nextest", "run", "--workspace", "--locked", "--no-fail-fast", "--status-level=fail"]]
+
 [fits]
 commands = [["cargo", "nextest", "run", "--workspace", "--locked", "--no-run"]]
 target_dir = "CARGO_TARGET_DIR"

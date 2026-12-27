@@ -16,6 +16,7 @@ use chaperone_core::ledger::{Actor, Evidence, Ledger, LedgerError, Refusal};
 use chaperone_core::merge::prompt_agent;
 use chaperone_core::queue::{Level, QueueAdd, SourceText};
 use chaperone_core::work::LaneStory;
+use rusqlite::Connection;
 use serde_json::{Value, json};
 
 use crate::cli::{ActorArgs, BotArgs, BotsCmd};
@@ -527,7 +528,17 @@ impl Job {
                     }
                     None => {
                         let by = by.as_deref();
-                        let out = merge::merge(&ledger, db, work, Some(head), None, by, &actor);
+                        let out = merge::merge(
+                            &ledger,
+                            db,
+                            work,
+                            Some(head),
+                            None,
+                            by,
+                            &actor,
+                            &|_| (),
+                            None,
+                        );
                         (one(out.map_err(said)?), String::new())
                     }
                 };
@@ -535,6 +546,11 @@ impl Job {
                     Some(sha) => format!("Merged {} as {}{on}", str(&out, "pr"), short(sha)),
                     None => format!("{} is in GitHub's merge queue", str(&out, "pr")),
                 };
+                let warnings = out["warnings"].as_array().into_iter().flatten();
+                let mut warnings = warnings.filter_map(Value::as_str);
+                if let Some(why) = warnings.find_map(|w| w.strip_prefix("fits: ")) {
+                    said += &format!(", {why}");
+                }
                 if let Some(why) = out["tell_error"].as_str() {
                     said += &format!(", but the lane was not told: {why}");
                 }
@@ -1016,6 +1032,35 @@ pub fn age(at: &str) -> String {
         s if s < 2 * 86400 => format!("{}h", s / 3600),
         s => format!("{}d", s / 86400),
     }
+}
+
+/// How long a lane has run, `8h30`, in at most 5 characters: until `end`, or now.
+pub fn lasted(start: &str, end: Option<&str>) -> String {
+    let end = end.map_or(Some(now() as i64), epoch);
+    let Some(ran) = end.zip(epoch(start)).map(|(end, start)| end - start) else {
+        return "-".into();
+    };
+    match ran.max(0) / 60 {
+        m if m < 60 => format!("{m}m"),
+        m if m < 48 * 60 => format!("{}h{:02}", m / 60, m % 60),
+        m if m < 10 * 1440 => format!("{}d{}h", m / 1440, m % 1440 / 60),
+        m => format!("{}d", m / 1440),
+    }
+}
+
+/// `at` in local time: `09:12`, or `24 Dec 09:12` when that is not today.
+pub fn local(at: &str) -> String {
+    thread_local!(static CLOCK: Option<Connection> = Connection::open_in_memory().ok());
+    let sql = "SELECT iif(date(at) = date('now', 'localtime'), '', strftime('%d ', at)
+        || substr('JanFebMarAprMayJunJulAugSepOctNovDec', 3 * strftime('%m', at) - 2, 3) || ' ')
+        || strftime('%H:%M', at) FROM (SELECT datetime(?1, 'localtime') AS at)";
+    let read = |c: &Connection| {
+        let mut read = c.prepare_cached(sql).ok()?;
+        read.query_row([at], |r| r.get(0)).ok()
+    };
+    CLOCK
+        .with(|c| c.as_ref().and_then(read))
+        .unwrap_or("-".into())
 }
 
 /// The seconds since 1970 of `YYYY-MM-DDTHH:MM:SS...`, by Howard Hinnant's

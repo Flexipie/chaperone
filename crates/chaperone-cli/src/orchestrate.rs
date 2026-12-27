@@ -38,6 +38,7 @@ use crate::output::{CliError, ErrorBody, Outcome};
 use crate::plans::no_orchestrator;
 use crate::queue::Others;
 use crate::quiet::Watch;
+use crate::suites;
 use crate::timer;
 use crate::tui::{age, orchestrator_agent, owner_asks, tell_orchestrator};
 use crate::work::{one, resolve_repo, value};
@@ -199,11 +200,18 @@ fn read(
         let step = step_name(&lane.progress.step, lane.progress.review_round);
         let next = w.next_action.as_deref().unwrap_or_default();
         let next = waits_for(&w.status, w.blocker.as_deref(), next);
+        let on_mac = suites::of_lane(ledger, &lane)?;
+        let next = on_mac
+            .as_ref()
+            .map_or(next, |(state, why)| format!("{state}: {why}"));
         let mut row = lane_row(&lane, &format!("work {}  {step}", w.id), Some(&next));
         row["order"] = json!(overlap::said(&orders, w.id).map(|(_, text)| text));
         lanes.push(line(&row, ""));
         let told = |(work, at): &(i64, String)| *work == w.id && *at > w.updated_at;
         let asked = questions.iter().any(|q| q.work_id == w.id) || answered.iter().any(told);
+        if on_mac.is_some() {
+            continue;
+        }
         if let Some(board) = lane.board.as_ref().filter(|b| b.ready) {
             let handed = board
                 .handoff

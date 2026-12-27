@@ -1,9 +1,9 @@
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::ffi::OsStr;
 use std::io::IsTerminal;
 use std::path::Path;
 
-use chaperone_core::checks::THREADS_WAIVER;
+use chaperone_core::checks::{FITS, THREADS_WAIVER};
 use chaperone_core::git::ChangedFile;
 use chaperone_core::ledger::{self, Actor, Ledger, Refusal};
 use chaperone_core::merge::{self, Done};
@@ -14,6 +14,7 @@ use serde_json::{Value, json};
 use crate::checks::{lane_pipeline, refuse, run_diff};
 use crate::cli::ActorArgs;
 use crate::entry::glob;
+use crate::fits::{Fits, Pair, Pr};
 use crate::output::{CliError, Outcome};
 use crate::said;
 use crate::work::one;
@@ -124,6 +125,9 @@ impl ActorArgs {
 
 /// For an orchestrator the diff is measured first, so a `[risk]` the base
 /// changed since the lane was verified holds; the same one replays.
+/// `say` is told of a proof that takes minutes ([`crate::fits`]); every gate is asked again after
+/// it, with the pair it has `proven`.
+#[allow(clippy::too_many_arguments)]
 pub fn merge(
     ledger: &Ledger,
     db: &Path,
@@ -132,6 +136,8 @@ pub fn merge(
     despite: Option<&str>,
     by: Option<&str>,
     actor: &Actor,
+    say: &dyn Fn(&str),
+    proven: Option<Pair>,
 ) -> Result<Outcome, CliError> {
     ledger.orchestrator_holds(actor, by, work)??;
     if despite.is_some() && orchestrates(actor, by) {
@@ -202,11 +208,38 @@ pub fn merge(
         }
         Ok(())
     };
-    let (gh, herdr, head) = (OsStr::new("gh"), OsStr::new("herdr"), head.as_deref());
+    let ran = Cell::new(None);
+    let fits = |head: &str| {
+        let (repo, n) = pr.split_once('#').unwrap_or_default();
+        let item = &item;
+        let open = Pr {
+            item,
+            repo,
+            n,
+            head,
+        };
+        match open.fits(ledger, db, actor, proven.as_ref(), say)? {
+            Fits::Yes => Ok(()),
+            Fits::Unproven(why) => {
+                let why = format!("{FITS}: not proven to build with the base as it is now: {why}");
+                warnings.borrow_mut().push(why);
+                Ok(())
+            }
+            Fits::Proved(pair) => {
+                ran.set(Some(pair));
+                Err("proven to fit the base: every gate is asked again".into())
+            }
+        }
+    };
+    let (gh, herdr, to) = (OsStr::new("gh"), OsStr::new("herdr"), head.as_deref());
     let from = "chaperone merge";
-    let merged = merge::merge(ledger, actor, gh, herdr, work, &pr, head, by, from, &held)
-        .map_err(CliError::Internal)?
-        .map_err(refuse)?;
+    let merged = merge::merge(
+        ledger, actor, gh, herdr, work, &pr, to, by, from, &held, &fits,
+    );
+    if let pair @ Some(_) = ran.take() {
+        return merge(ledger, db, work, head, despite, by, actor, say, pair);
+    }
+    let merged = merged.map_err(CliError::Internal)?.map_err(refuse)?;
     let Some(merged) = merged else {
         return one(
             json!({"work_id": work, "pr": pr, "merge_sha": null, "done_by": "queued",

@@ -12,6 +12,7 @@ mod review;
 mod reviews;
 mod slot;
 mod spec;
+mod suite;
 mod timer;
 mod usage;
 mod work;
@@ -37,6 +38,7 @@ pub use review::ReviewCmd;
 pub use reviews::ReviewsCmd;
 pub use slot::SlotCmd;
 pub use spec::SpecCmd;
+pub use suite::SuiteCmd;
 pub use timer::TimerCmd;
 pub use usage::UsageCmd;
 pub use work::WorkCmd;
@@ -202,7 +204,14 @@ pub enum Cmd {
     /// machines.toml, beside the ledger, has `machine = "<this one's name>"`, for each other one a
     /// `[[remote]]` table with `machine`, `ssh` (its host) and, if wanted, `terminal = "mosh"`, and
     /// under `[repos]` the machines a repo may run on, `"owner/name" = ["<machine>"]` (one left
-    /// out: this one alone). ssh must find `chaperone` on the PATH of the other machine
+    /// out: this one alone). ssh must find `chaperone` on the PATH of the other machine.
+    ///
+    /// A `[[tests.suites]]` of the base profile that needs macos, on a lane whose machine is no Mac,
+    /// is run by a Mac before the merge, by the `queue run` timer there: its machines.toml has the
+    /// lane's machine as a `[[remote]]` and names itself for the repo under `[repos]`. Of the Macs
+    /// that asked in the last 15 minutes one with a free slot runs it, then the quickest so far;
+    /// `[checks."owner/name"]` with `"<suite>" = "<machine>"`, in the machines.toml of the lane's
+    /// machine, picks one yourself. Until it passed the lane `waits for a Mac` and `merge` refuses it
     Inbox {
         /// The rows as the usual envelope, not lines
         #[arg(long)]
@@ -220,6 +229,9 @@ pub enum Cmd {
         #[arg(last = true)]
         args: Vec<String>,
     },
+    /// What two machines say to each other about a suite only one of them can run
+    #[command(subcommand, hide = true)]
+    Suite(SuiteCmd),
     #[command(hide = true)]
     WakeOrchestrator {
         repo: String,
@@ -779,6 +791,7 @@ impl Cmd {
             | Cmd::Install
             | Cmd::Uninstall
             | Cmd::Timer(TimerCmd::Check) => None,
+            Cmd::Suite(_) => Some("suite"),
             Cmd::Timer(TimerCmd::Install) => Some("timer install"),
             Cmd::Timer(TimerCmd::Remove) => Some("timer remove"),
         }

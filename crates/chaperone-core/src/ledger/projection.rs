@@ -14,6 +14,7 @@ use crate::checks::{
     COMPLETE_REVIEWS, NEWEST_PR_REVIEW, SMALL_CHANGE, SMOKE_SKIP_LINES, blocking, findings_where,
 };
 use crate::pipeline::{Fact, FactBundle};
+use crate::suites::{ONLY, passed_alone};
 
 /// The finding statuses that still need work. A disputed or verified
 /// finding is as unsettled as an open one, so a dispute never closes a
@@ -101,7 +102,7 @@ pub(crate) fn project(
             if let Some(sha) = p
                 .head_sha
                 .as_deref()
-                .filter(|_| harness && check == "tests")
+                .filter(|_| harness && check == "tests" && !passed_alone(p))
                 && !tests_on.get(sha).is_some_and(|old| stands(old, p))
             {
                 tests_on.insert(sha.to_string(), p.clone());
@@ -115,7 +116,7 @@ pub(crate) fn project(
                     let original = from.unwrap_or(e.id);
                     covering = complete.contains(&original).then_some(original);
                 } else if harness {
-                    if !on_head.get(&check).is_some_and(|old| stands(old, p)) {
+                    if !passed_alone(p) && !on_head.get(&check).is_some_and(|old| stands(old, p)) {
                         on_head.insert(check, p.clone());
                     }
                 } else if check == "smoke" && producer == Some(&json!("session")) {
@@ -272,7 +273,11 @@ pub(crate) fn project(
         }
         let from = field("diff", "tests_carried_from").and_then(Value::as_str);
         let tests_pass = |sha: &str| tests_on.get(sha).is_some_and(passed);
-        f.set("tests.carried", from.is_some_and(tests_pass));
+        let failed_alone = field("tests", ONLY).is_some();
+        f.set(
+            "tests.carried",
+            !failed_alone && from.is_some_and(tests_pass),
+        );
         let left = field("diff", "tests_left_to_ci").and_then(|l| l["from"].as_str());
         let ran_here = on_head.contains_key("tests") && field("tests", "ci").is_none();
         f.set(

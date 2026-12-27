@@ -4,7 +4,7 @@
 use std::collections::HashMap;
 use std::convert::Infallible;
 
-use rusqlite::{OptionalExtension, ToSql, Transaction, TransactionBehavior};
+use rusqlite::{Connection, OptionalExtension, ToSql, Transaction, TransactionBehavior};
 
 use super::step::{Progress, progress};
 use super::{BoardItem, IN_REPO, SELECT, WorkItem};
@@ -13,12 +13,24 @@ use crate::pipeline::{Fact, sha_prefix_eq};
 
 pub struct LaneRow {
     pub item: WorkItem,
+    /// When it was first claimed; `item.claimed_at` is its newest lease's.
+    pub started_at: Option<String>,
     /// When the lane's current PR merged, None before.
     pub merged_at: Option<String>,
     pub progress: Progress,
     /// None for a lane off the board (done).
     pub board: Option<BoardItem>,
     pub refused: Option<String>,
+}
+
+/// The time of lane `id`'s first claim, and its julian day.
+pub(crate) fn first_claim(conn: &Connection, id: i64) -> rusqlite::Result<Option<(String, f64)>> {
+    conn.prepare_cached(
+        "SELECT at, julianday(at) FROM events WHERE lane_id = ?1 AND kind = 'lane.claimed'
+         ORDER BY id LIMIT 1",
+    )?
+    .query_row([id], |r| Ok((r.get(0)?, r.get(1)?)))
+    .optional()
 }
 
 impl Ledger {
@@ -60,6 +72,7 @@ impl Ledger {
             let ready = refused.is_none() && board.as_ref().is_some_and(|b| b.ready);
             out.push(LaneRow {
                 progress: progress(&tx, &item, now, merged_at.is_some(), ready)?,
+                started_at: first_claim(&tx, item.id)?.map(|c| c.0),
                 item,
                 merged_at,
                 board,

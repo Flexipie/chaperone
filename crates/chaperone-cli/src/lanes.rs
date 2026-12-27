@@ -19,6 +19,7 @@ use crate::holds;
 use crate::machines::{ALL_LANES, LANES, Machines, unread};
 use crate::output::{CliError, Meta, Outcome, write_text};
 use crate::quiet::Watch;
+use crate::suites;
 use crate::tui::age;
 
 /// How long each GitHub query may take; they run at once.
@@ -142,11 +143,24 @@ pub fn rows(
     for row in &mut rows {
         let of = row["work_id"].as_i64().and_then(|id| spent.get(&id));
         row["model"] = json!(of.and_then(|u| u.model.as_deref()));
-        row["tokens"] = json!(of.and_then(|u| u.tokens));
+        let [new, cached, total] = of.map_or([None; 3], |u| u.tokens);
+        row["tokens"] = json!(new);
+        row["new_tokens"] = json!(new);
+        row["cache_read_tokens"] = json!(cached);
+        row["total_tokens"] = json!(total);
     }
     let (holds, watch) = (holds::on(ledger)?, Watch::new(ledger, agents)?);
     for (row, l) in rows.iter_mut().zip(lanes) {
         let w = &l.item;
+        let on_mac = suites::of_ready(ledger, l)?;
+        row["suites"] = json!(on_mac);
+        let said = suites::said(ledger, w.id, w.repo_slug.as_deref(), &on_mac)?;
+        let why = row["why"].as_str().unwrap_or_default();
+        let to_merge = row["lane"] == "ready" || why.starts_with("review and merge");
+        if let Some((state, why)) = said.filter(|_| l.refused.is_none() && to_merge) {
+            row["lane"] = json!("in review");
+            row["why"] = json!(format!("{state}: {why}"));
+        }
         let gone = agents.is_some() && row["agent"].is_null();
         let asks = w.next_action.as_deref().unwrap_or_default();
         let waits = matches!(w.status.as_str(), "claimed" | "active") && w.lease_state == "active";
@@ -515,7 +529,7 @@ fn row(l: &LaneRow, agents: Option<&[Value]>, github: &Value) -> Value {
         "repo": w.repo_slug, "pane": found.map(|a| &a["pane_id"]),
         "agent": agent, "account": w.account, "workspace": w.session, "branch": w.branch, "pr": w.pr_ref,
         "pr_state": pr_state,
-        "merged_at": pr["mergedAt"].as_str().or(l.merged_at.as_deref()),
+        "started_at": l.started_at, "merged_at": pr["mergedAt"].as_str().or(l.merged_at.as_deref()),
         "draft": pr["isDraft"], "mergeable": pr["mergeable"], "ci": ci, "head_sha": pr["headRefOid"],
         "open_threads": open_threads, "people_threads": people, "pending_reviews": pending_reviews,
         "has_handoff": has_handoff, "handoff": board.and_then(|b| b.handoff.as_ref()),

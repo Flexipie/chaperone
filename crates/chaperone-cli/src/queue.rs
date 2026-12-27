@@ -16,6 +16,7 @@ use chaperone_core::queue::{
     Elsewhere, LaneThere, Level, Mark, Queue, QueueAdd, QueueItem, QueuedThere, SourceText,
     Spawned, unafter,
 };
+use chaperone_core::why::Cause;
 use chaperone_core::work::issue_key_ok;
 use serde_json::{Value, json};
 
@@ -31,6 +32,7 @@ use crate::output::{CliError, ErrorBody, Meta, Outcome};
 use crate::plans::lane_account;
 use crate::quiet;
 use crate::starts;
+use crate::suites;
 use crate::tail;
 use crate::work::{items, observed_head, one, resolve_repo, sweep_due, sweep_merged, value};
 
@@ -249,6 +251,9 @@ pub fn run(
             after,
             title: _,
             source_text_stdin: _,
+            reason,
+            when,
+            link,
             agent,
             orchestrator: _,
             direct,
@@ -265,6 +270,7 @@ pub fn run(
                 agent,
                 after,
                 source_text: text,
+                cause: reason.map(|why| Cause { why, when, link }),
             };
             let dry_run = dry(dry_run);
             let actor = actor.or_owner()?;
@@ -340,7 +346,8 @@ pub fn run(
             };
             let ci = tail::run(ledger, db);
             let quiet = quiet::nudge(ledger, &actor);
-            let mut others = Others::read(ledger, db, false, |view| machines.ask(view, true))?;
+            let mut others = Others::read(ledger, db, true, |view| machines.ask(view, true))?;
+            let suites = suites::serve(db, machines, &others.lanes.0);
             let asked = blockers::ask(ledger, db, &others.held())?;
             others.issues = blockers::kept(db);
             let orchestrators = match orchestrate::tend(ledger, db, &actor, None, false, &others) {
@@ -353,6 +360,7 @@ pub fn run(
             let mut ran = start_all(ledger, db, machines, &actor, merges, quiet, orchestrators)?;
             if let Outcome::One(ran) = &mut ran {
                 ran["ci"] = ci;
+                ran["suites"] = suites;
             }
             if let (Outcome::One(ran), Some(why)) = (&mut ran, asked)
                 && let Some(unchecked) = ran["unchecked"].as_array_mut()
@@ -489,6 +497,7 @@ fn given(title: Option<&str>, stdin: bool) -> Result<Option<SourceText>, CliErro
         return Ok(title.map(|title| SourceText {
             title: title.into(),
             body: None,
+            url: None,
         }));
     }
     let bad = |why: String| refuse(format!("--source-text-stdin: {why}"));
@@ -535,6 +544,7 @@ pub fn issue_text(
     let text = title.map(|title| SourceText {
         title: title.into(),
         body: Some(body.unwrap_or_default().into()),
+        url: issue["url"].as_str().map(String::from),
     });
     let why = text.is_none().then(|| "daisy has no title for it".into());
     Ok((text, why))

@@ -1,6 +1,8 @@
 mod common;
 
 use chaperone_core::ledger::{EventKind, Evidence, Ledger, Mutation};
+use chaperone_core::queue::{QueueAdd, SourceText};
+use chaperone_core::why::Cause;
 use chaperone_core::work::{ClaimInput, CreateInput, HandoffInput, Mark, MergePage, Point};
 use common::actor;
 use serde_json::{Value, json};
@@ -15,19 +17,36 @@ struct Lane {
 
 impl Lane {
     fn new(head: &str) -> Lane {
+        Lane::of(head, None, None)
+    }
+
+    fn of(head: &str, text: Option<Value>, cause: Option<Cause>) -> Lane {
         let (dir, _, ledger) = common::ledger();
+        if cause.is_some() {
+            let add = QueueAdd {
+                key: "o/r#7".into(),
+                cause,
+                ..QueueAdd::default()
+            };
+            let added = ledger.queue_add(&actor("bot"), &add, false);
+            added.unwrap().unwrap();
+        }
         let input = CreateInput {
             title: "t".into(),
+            source: Some("github".into()),
+            source_id: Some("o/r#7".into()),
             kind: "code".into(),
             pr_flow: "pr".into(),
             ..CreateInput::default()
         };
         let created = ledger.work_create(&actor("1"), &input, None, false);
         let id = created.unwrap().unwrap().id;
-        ledger
-            .work_claim(&actor("1"), id, &ClaimInput::default(), None, false)
-            .unwrap()
-            .unwrap();
+        let claim = ClaimInput {
+            source_text: text,
+            ..ClaimInput::default()
+        };
+        let claimed = ledger.work_claim(&actor("1"), id, &claim, None, false);
+        claimed.unwrap().unwrap();
         let handoff = HandoffInput {
             summary: "built".into(),
             commit: Some(head.into()),
@@ -77,6 +96,7 @@ fn a_lane_with_nothing_recorded_says_so_in_every_part() {
     let page = Lane::new("abc1234").page();
     let names: Vec<_> = page.sections.iter().map(|s| &*s.name).collect();
     let order = [
+        "Why this exists",
         "What changes",
         "Done when",
         "Review",
@@ -91,7 +111,7 @@ fn a_lane_with_nothing_recorded_says_so_in_every_part() {
         "Check by hand",
     ];
     assert_eq!(names, order);
-    for name in &order[..11] {
+    for name in &order[..12] {
         let rows = rows(&page, name);
         assert!(rows.iter().any(|r| r.mark == Mark::Unchecked), "{name}");
         assert!(rows.iter().all(|r| r.mark != Mark::Ok), "{name}: {rows:?}");
@@ -118,9 +138,9 @@ fn the_page_starts_with_the_newest_text_and_what_is_wrong_with_it() {
 
     lane.check("explain", &first, text("old words"));
     let page = lane.page();
-    assert_eq!(page.sections[0].name, "What changes");
+    assert_eq!(page.sections[1].name, "What changes");
     let about = "this text is about aaaaaaa, not bbbbbbb";
-    assert!(page.sections[0].rows[0].text.starts_with(about));
+    assert!(page.sections[1].rows[0].text.starts_with(about));
     says(&page, "What changes", Mark::Note, "old words");
 
     lane.check("explain", &head, text("new words"));
@@ -140,7 +160,7 @@ fn the_page_starts_with_the_newest_text_and_what_is_wrong_with_it() {
     lane.check("explain", &head, failed);
     let page = lane.page();
     let again = "writing the plain-words text again failed: it was down";
-    assert!(page.sections[0].rows[0].text.starts_with(again));
+    assert!(page.sections[1].rows[0].text.starts_with(again));
     says(&page, "What changes", Mark::Note, "new words");
 
     lane.check("explain", &head, text("new words"));
@@ -451,4 +471,170 @@ fn a_cost_review_is_ok_only_for_the_commit_it_read() {
     says(&lane.page(), part, Mark::Note, "Convex cost: not needed");
     lane.check("review", &head, json!({"complete": true, "lenses": []}));
     says(&lane.page(), part, Mark::Unchecked, code);
+}
+
+const WHY: &str = "Why this exists";
+
+#[test]
+fn the_page_says_why_the_work_exists_and_who_said_so() {
+    let head = "a".repeat(40);
+    let issue = |body: &str| {
+        let text = json!({"title": "t", "body": body, "author": "ann", "created_at": "2026-12-01T10:00:00Z"});
+        Lane::of(&head, Some(text), None).page()
+    };
+    let cause = Cause {
+        why: format!("Ann lost a draft. ghp_{}", "a".repeat(30)),
+        when: Some("Tuesday".into()),
+        link: Some("https://chat/1".into()),
+    };
+    let text = json!({"title": "t", "body": "Something else."});
+    let page = Lane::of(&head, Some(text), Some(cause)).page();
+    let said: Vec<_> = rows(&page, WHY).iter().map(|r| &*r.text).collect();
+    assert_eq!(said[0], "Ann lost a draft. [redacted:github_token]");
+    assert_eq!(said[1], "when: Tuesday");
+    let by = actor("bot").agent.unwrap();
+    assert!(said[2].starts_with(&format!("written by {by} when it was queued, 20")));
+    assert_eq!(said[3], "source: https://chat/1");
+    says(&page, WHY, Mark::Unchecked, "only assumed");
+
+    let page = issue(
+        "<!-- a template -->\n\n# Problem\n\nDrafts get\nlost.\n\nMore.\n\n## Done when\n\n- x",
+    );
+    let said: Vec<_> = rows(&page, WHY).iter().map(|r| &*r.text).collect();
+    assert_eq!(said[0], "Drafts get lost.");
+    assert_eq!(
+        said[1],
+        "from the issue, in its own words, by ann, 2026-12-01"
+    );
+    assert_eq!(said[2], "source: https://github.com/o/r/issues/7");
+    says(&page, WHY, Mark::Unchecked, "only assumed");
+
+    for nothing in [
+        "",
+        "Part 1 of 2 of o/r#1\n\n**Done when:** x\n\nlater",
+        "Part 1 of 2 of o/r#1\n\nDone-when: x",
+        "## Done-when\n\n- x",
+        "<!-- a template\n\nsay why -->\n\ndone when: x",
+        "<!-- never closed\n\nsay why",
+        "done when: x",
+    ] {
+        let page = issue(nothing);
+        let [only] = rows(&page, WHY) else {
+            panic!("{nothing}: {page:?}");
+        };
+        assert_eq!(only.mark, Mark::Unchecked);
+        assert!(only.text.starts_with("not known: nobody recorded it"));
+    }
+    for (body, want) in [
+        (
+            "Text with `<!--` is cut. It must\nstay.\n\nMore.",
+            "Text with `<!--` is cut. It must stay.",
+        ),
+        (
+            "```\n<!-- shown\n```\nis lost.",
+            "``` <!-- shown ``` is lost.",
+        ),
+        (
+            "<!-- a --> <!-- b\n\ndone when: c --> Drafts get lost.",
+            "Drafts get lost.",
+        ),
+    ] {
+        assert_eq!(rows(&issue(body), WHY)[0].text, want);
+    }
+    let long = &rows(&issue(&"é ".repeat(600)), WHY)[0].text.clone();
+    assert!(
+        long.chars().count() <= 500 && long.ends_with(" ..."),
+        "{long}"
+    );
+    let unread = Lane::of(&head, Some(json!({"error": "gh is down"})), None).page();
+    says(
+        &unread,
+        WHY,
+        Mark::Unchecked,
+        "could not be read: gh is down",
+    );
+}
+
+#[test]
+fn a_cause_is_checked_only_when_the_same_smoke_failed_before_and_passes_now() {
+    let (base, head) = ("b".repeat(40), "a".repeat(40));
+    let text = json!({"title": "t", "body": "Drafts get lost."});
+    let ran = |result: &str, argv: &str| json!({"result": result, "commands": [{"argv": [argv]}]});
+    let script = |exit: i64, script: &str| {
+        json!({"producer": {"kind": "session"}, "evidence_files": [{"sha256": "0"}],
+            "run": {"exit": exit, "script": script}})
+    };
+    let assumed = |lane: &Lane| says(&lane.page(), WHY, Mark::Unchecked, "only assumed");
+    let checked = |lane: &Lane| {
+        let said = "checked: the same smoke failed on bbbbbbb, before";
+        says(&lane.page(), WHY, Mark::Ok, said);
+    };
+    let lane = Lane::of(&head, Some(text.clone()), None);
+    lane.check("diff", &head, json!({"smoke_failed_before": base}));
+    lane.check("smoke", &base, ran("fail", "smoke"));
+    assumed(&lane);
+    lane.check("smoke", &head, ran("fail", "smoke"));
+    assumed(&lane);
+    lane.check("smoke", &head, ran("pass", "another"));
+    assumed(&lane);
+    lane.check("smoke", &head, ran("pass", "smoke"));
+    checked(&lane);
+    lane.check("smoke", &base, script(1, "s1"));
+    assumed(&lane);
+    lane.check("diff", &head, json!({}));
+    assumed(&lane);
+
+    let lane = Lane::of(&head, Some(text), None);
+    let earlier = "c".repeat(40);
+    lane.check("smoke", &base, script(1, "s1"));
+    lane.check("smoke", &earlier, script(0, "s2"));
+    let carried = json!({"smoke_failed_before": base, "smoke_carried_from": earlier});
+    lane.check("diff", &head, carried);
+    assumed(&lane);
+    lane.check("smoke", &earlier, script(0, "s1"));
+    checked(&lane);
+    lane.check("smoke", &base, script(0, "s1"));
+    assumed(&lane);
+
+    lane.check("smoke", &base, script(1, "s1"));
+    lane.check("smoke", &head, ran("pass", "the profile's"));
+    lane.check("smoke", &head, script(1, "s1"));
+    assumed(&lane);
+}
+
+#[test]
+fn a_linear_issue_has_the_link_it_was_queued_with_else_its_key() {
+    let url = "https://linear.app/acme/issue/CORE-9/drafts";
+    for (stored, source) in [(Some(url), url), (None, "CORE-9")] {
+        let (_dir, _, ledger) = common::ledger();
+        let add = QueueAdd {
+            key: "CORE-9".into(),
+            repo: Some("o/r".into()),
+            source_text: Some(SourceText {
+                title: "t".into(),
+                body: None,
+                url: stored.map(String::from),
+            }),
+            ..QueueAdd::default()
+        };
+        let added = ledger.queue_add(&actor("1"), &add, false);
+        added.unwrap().unwrap();
+        let input = CreateInput {
+            title: "t".into(),
+            source: Some("linear".into()),
+            source_id: Some("CORE-9".into()),
+            kind: "code".into(),
+            pr_flow: "pr".into(),
+            ..CreateInput::default()
+        };
+        let item = ledger.work_create(&actor("1"), &input, None, false);
+        let claim = ClaimInput {
+            source_text: Some(json!({"title": "t", "body": "Drafts get lost."})),
+            ..ClaimInput::default()
+        };
+        let id = item.unwrap().unwrap().id;
+        let item = ledger.work_claim(&actor("1"), id, &claim, None, false);
+        let goal = chaperone_core::review::goal(&ledger, &item.unwrap().unwrap()).unwrap();
+        assert!(goal.contains(&format!("source: {source})")), "{goal}");
+    }
 }

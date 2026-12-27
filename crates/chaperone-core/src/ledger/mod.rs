@@ -223,6 +223,10 @@ impl Ledger {
         projection::project(&self.conn, lane_id, head)
     }
 
+    pub fn file(&self) -> Option<PathBuf> {
+        self.conn.path().map(PathBuf::from)
+    }
+
     pub(crate) fn conn(&self) -> &Connection {
         &self.conn
     }

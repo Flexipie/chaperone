@@ -3,12 +3,15 @@ use std::path::Path;
 
 use chaperone_core::checks::{LaneCheck, LaneFinding, NOTE_CHARS};
 use chaperone_core::ledger::{Evidence, Ledger};
+use chaperone_core::usage::new_cached_total;
 use chaperone_core::work::{LaneStory, Mark};
 use serde_json::Value;
 
 use crate::lanes;
 use crate::machines::Remote;
 use crate::output::{self, CliError, Outcome};
+use crate::suites;
+use crate::tui::lasted;
 
 pub fn run(
     ledger: &Ledger,
@@ -17,7 +20,13 @@ pub fn run(
     merge: bool,
     text: bool,
 ) -> Result<Outcome, CliError> {
-    let story = ledger.lane_story(lane, &ledger.now()?, &Evidence::beside(db))??;
+    let mut story = ledger.lane_story(lane, &ledger.now()?, &Evidence::beside(db))??;
+    let handoff = story.page.handoff.as_ref();
+    let on_mac = suites::on_mac(ledger, &story.item, story.ready, handoff)?;
+    let repo = story.item.repo_slug.as_deref();
+    if let Some((state, why)) = suites::said(ledger, story.item.id, repo, &on_mac)? {
+        story.ready_reason = Some(format!("{state}: {why}"));
+    }
     if merge {
         return before_merge(story, text);
     }
@@ -75,6 +84,42 @@ pub fn symbol(mark: Mark) -> &'static str {
     }
 }
 
+/// What the three numbers of [`spent`] count.
+pub const COUNTED: &str = "New is fresh input, cache writes and output; read from cache is input the \
+    model had read before; total is both. All three count chaperone's own reviewers, not the extra ones.";
+
+pub fn spent([new, cached, total]: [Option<i64>; 3], show: impl Fn(i64) -> String) -> String {
+    let n = |n: Option<i64>| n.map_or("?".into(), &show);
+    format!(
+        "{} new, {} read from cache, {} total",
+        n(new),
+        n(cached),
+        n(total)
+    )
+}
+
+/// When the lane started, how long it ran (a finished one until its merge, else its last update),
+/// and when it was last taken over and reopened; `time` prints a time.
+pub fn started(s: &LaneStory, time: impl Fn(&str) -> String) -> String {
+    let Some(at) = &s.started_at else {
+        return "none recorded".into();
+    };
+    let merged = s.page.merged_at.as_ref();
+    let over = matches!(s.item.status.as_str(), "done" | "cancelled");
+    let end = over.then(|| merged.unwrap_or(&s.item.updated_at).as_str());
+    let verb = if over { "ran" } else { "running" };
+    let mut text = format!("{}, {verb} {}", time(at), lasted(at, end));
+    for (what, at) in [
+        ("taken over", &s.taken_over_at),
+        ("reopened", &s.reopened_at),
+    ] {
+        if let Some(at) = at {
+            let _ = write!(text, ", {what} {}", time(at));
+        }
+    }
+    text
+}
+
 pub fn story(data: Value) -> Result<LaneStory, String> {
     serde_json::from_value(data).map_err(|e| format!("its chaperone prints another lane page: {e}"))
 }
@@ -106,6 +151,7 @@ fn page(s: &LaneStory) -> String {
         ),
     );
     line("status", w.status.clone());
+    line("started", started(s, str::to_string));
     if let Some(check) = &s.progress.running_check {
         line("working", format!("its {check} is running"));
     }
@@ -247,7 +293,11 @@ fn tokens(t: &Value) -> String {
             n("output")
         )
     };
-    let mut text = counts(&t["total"]);
+    let three = spent(new_cached_total(&t["total"]), |n| n.to_string());
+    let mut text = format!(
+        "{three}\n          {COUNTED}\n          all: {}",
+        counts(&t["total"])
+    );
     for (step, v) in steps {
         let _ = write!(text, "\n          {step}: {}", counts(v));
     }

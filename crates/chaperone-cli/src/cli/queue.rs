@@ -44,6 +44,17 @@ pub enum QueueCmd {
         /// lane starts and its reviewers read it on a machine without daisy
         #[arg(long)]
         source_text_stdin: bool,
+        /// Why the work exists, in one to three plain sentences on one line: what happened or who
+        /// asked, and what goes wrong without it. The merge page and the review start with it
+        #[arg(long, value_name = "TEXT")]
+        reason: Option<String>,
+        /// When that happened or was asked
+        #[arg(long, value_name = "TEXT", requires = "reason")]
+        when: Option<String>,
+        /// Where it is written down: the message, the error, the lane or the measurement
+        /// (default: the issue)
+        #[arg(long, value_name = "URL", requires = "reason")]
+        link: Option<String>,
         /// The CLI that runs the lane, not you: see --actor-agent
         #[arg(long, value_parser = PossibleValuesParser::new(AGENTS))]
         agent: Option<String>,

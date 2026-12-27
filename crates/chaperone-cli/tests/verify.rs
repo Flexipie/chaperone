@@ -1311,9 +1311,13 @@ fn a_rebase_that_keeps_the_patch_carries_the_review() {
         "reviewThreads": {"totalCount": 0, "nodes": []}}}}});
     let gh = format!(
         "echo \"$*\" >> {log:?}\n\
-         case \"$*\" in *reviewThreads*) echo '{threads}'; exit;; esac\n\
+         case \"$*\" in *reviewThreads*) echo '{threads}'; exit;;\n\
+         *'/pulls/1 '*) echo '{{\"base\":\"main\"}}'; exit;;\n\
+         *defaultBranchRef*|*qualifiedName*)\n\
+         echo main $(git -C {wt:?} rev-parse refs/remotes/origin/main); exit;; esac\n\
          case $2 in view) cat {view:?};; \
          graphql) echo '{{\"isMergeQueueEnabled\":false}}';; merge) cp {merged:?} {view:?};; esac\n",
+        wt = lane.wt,
         log = bin.join("gh.log"),
         merged = bin.join("merged.json"),
     );

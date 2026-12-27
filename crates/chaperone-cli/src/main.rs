@@ -12,6 +12,7 @@ mod eval;
 mod evidence;
 mod explain;
 mod first_lane;
+mod fits;
 mod holds;
 mod hook;
 mod inbox;
@@ -34,6 +35,7 @@ mod slot;
 mod space;
 mod spec;
 mod starts;
+mod suites;
 mod tail;
 mod timer;
 mod tui;
@@ -54,7 +56,9 @@ use clap::error::ErrorKind;
 use clap::parser::ValueSource;
 use serde_json::json;
 
-use cli::{Cli, Cmd, EvidenceCmd, Format, PipelineCmd, PrCmd, QueueCmd, ReviewCmd, SlotCmd};
+use cli::{
+    Cli, Cmd, EvidenceCmd, Format, PipelineCmd, PrCmd, QueueCmd, ReviewCmd, SlotCmd, SuiteCmd,
+};
 use machines::Machines;
 use output::{CliError, Meta, Outcome};
 use said::{Asked, open};
@@ -271,6 +275,8 @@ fn run(cli: Cli, text: bool, asked: &Asked, meta: &mut Meta) -> Result<Outcome, 
                 despite_threads.as_deref(),
                 by.as_deref(),
                 &actor,
+                &|said| eprintln!("{said}"),
+                None,
             )
         }
         Cmd::Approve {
@@ -340,6 +346,9 @@ fn run(cli: Cli, text: bool, asked: &Asked, meta: &mut Meta) -> Result<Outcome, 
             Machines::load(&path)?.reread(&view, &args);
             Ok(Outcome::Written)
         }
+        Cmd::Suite(SuiteCmd::Offer) => suites::offer(&open(&path)?, &path),
+        Cmd::Suite(SuiteCmd::Record) => suites::record(&open(&path)?, &path),
+        Cmd::Suite(SuiteCmd::Run { machine, job }) => suites::run(&path, &machine, &job),
         Cmd::WakeOrchestrator { repo, turn_ended } => {
             let machines = Machines::load(&path)?;
             orchestrate::wake_now(&open(&path)?, &path, &machines, &repo, turn_ended)?;

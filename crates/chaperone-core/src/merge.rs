@@ -64,7 +64,8 @@ pub fn merged_input(work: i64, pr: &str, head: String, v: &Value) -> MergedInput
 /// that commit, or before CI has passed.
 /// `from` names the caller in the done handoff and the prompt; `herdr`
 /// is the CLI the prompt goes through, `held` the caller's own refusal of an
-/// open PR. `Ok(Err(why))` is a refusal,
+/// open PR, and `fits` its last one, not asked where a merge queue tests the
+/// PR with its base. `Ok(Err(why))` is a refusal,
 /// before any merge; `Ok(Ok(None))`, the PR added to its repo's merge
 /// queue, which merges it later.
 #[allow(clippy::too_many_arguments)]
@@ -79,6 +80,7 @@ pub fn merge(
     by: Option<&str>,
     from: &str,
     held: &dyn Fn(&str) -> Result<(), String>,
+    fits: &dyn Fn(&str) -> Result<(), String>,
 ) -> Result<Result<Option<Merged>, String>, String> {
     let read = |e: LedgerError| e.to_string();
     if actor.session.is_none() {
@@ -163,6 +165,9 @@ pub fn merge(
             if let Some(why) = refused.map_err(read)? {
                 return not(why);
             }
+            if let Some(why) = ledger.suites_refusal(work, handed).map_err(read)? {
+                return not(why);
+            }
             let words = ledger.said.borrow().is_some();
             if (words || orchestrates(actor, by))
                 && let Some(why) = ci_refusal(&cli, repo, n, &oid)?
@@ -191,6 +196,11 @@ pub fn merge(
                      read that: not to merge until it does, or the owner approves {} after it",
                     short(&oid)
                 ));
+            }
+            if queue.is_none()
+                && let Err(why) = fits(&oid)
+            {
+                return not(why);
             }
             let merge = match &queue {
                 Some(Queue { joined: true, .. }) => Ok(()),

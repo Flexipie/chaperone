@@ -20,14 +20,15 @@ use serde_json::{Value, json};
 use crate::inbox::span;
 use crate::merge::{FROM, LOCAL, SESSION_MARKERS, from_another};
 use crate::output::{CODES, CliError, ErrorBody};
+use crate::worktree::system;
 
 /// This machine's name without a machines.toml.
 pub const UNNAMED: &str = "local";
 const READ_TIMEOUT: Duration = Duration::from_secs(20);
 /// `answer` prompts the lane through herdr before it returns.
 const WRITE_TIMEOUT: Duration = Duration::from_secs(60);
-/// Longer than the gh and herdr calls of one `merge` may take together.
-const MERGE_TIMEOUT: Duration = Duration::from_secs(240);
+/// Longer than a `merge` that waits for a slot and then builds the PR with its base.
+const MERGE_TIMEOUT: Duration = Duration::from_secs(2 * 3600);
 /// Longer than herdr may take to open an orchestrator's session, or to close it once opened.
 const START_TIMEOUT: Duration = Duration::from_secs(240);
 const ANSWER_CAP: usize = 16 << 20;
@@ -44,6 +45,9 @@ pub struct Machines {
     /// The machines a repo may run on.
     #[serde(default)]
     repos: BTreeMap<String, Vec<String>>,
+    /// The machine each suite of a repo is to run on, by the suite's name.
+    #[serde(default)]
+    checks: BTreeMap<String, BTreeMap<String, String>>,
     #[serde(skip)]
     file: PathBuf,
     #[serde(skip)]
@@ -82,7 +86,7 @@ pub const ALL_LANES: View = ("lanes-all", &["lanes", "--all"]);
 /// The `machine` of a check that runs here.
 pub fn ran_on(db: &Path) -> Result<Value, CliError> {
     let name = Machines::load(db)?.machine;
-    Ok(json!({"name": name, "system": std::env::consts::OS}))
+    Ok(json!({"name": name, "system": system()}))
 }
 
 /// Every other machine's rows, being read.
@@ -161,6 +165,20 @@ impl Machines {
             may.join(", "),
             self.file.display()
         )))
+    }
+
+    /// Whether the owner names this machine for `repo`: one left out of `[repos]` is not.
+    pub fn names_here(&self, repo: &str) -> bool {
+        let mut repos = self.repos.iter();
+        let named = repos.find(|(r, _)| r.eq_ignore_ascii_case(repo));
+        named.is_some_and(|(_, on)| on.contains(&self.machine))
+    }
+
+    /// The machine the owner wants suite `name` of `repo` on.
+    pub fn fixed(&self, repo: &str, name: &str) -> Option<&str> {
+        let mut repos = self.checks.iter();
+        let (_, suites) = repos.find(|(r, _)| r.eq_ignore_ascii_case(repo))?;
+        suites.get(name).map(String::as_str)
     }
 
     /// Every other machine's rows of `view`: read now when `live`, else those
@@ -367,8 +385,15 @@ impl Remote {
 
     /// The text goes on stdin: any user of that machine can read a process's arguments.
     pub fn queue_add(&self, args: &[String], text: Option<&SourceText>) -> Result<Value, CliError> {
+        let old = |e| {
+            self.too_old(
+                e,
+                "'--reason'",
+                "why the work exists, and nothing was queued",
+            )
+        };
         let Some(text) = text else {
-            return self.write(args);
+            return self.write(args).map_err(old);
         };
         let mut args = args.to_vec();
         let at = args.iter().position(|a| a == "add").map_or(0, |at| at + 1);
@@ -377,7 +402,7 @@ impl Remote {
         let added = self.call_fed(&args, None, Some(input.as_bytes()), WRITE_TIMEOUT, "");
         added.map_err(|e| {
             let what = "the issue's title and text, and nothing was queued";
-            self.too_old(e, STDIN_FLAG, what)
+            old(self.too_old(e, STDIN_FLAG, what))
         })
     }
 
@@ -401,6 +426,12 @@ impl Remote {
         let unknown = ". Whether it merged is not known. Run the same merge again: that is safe, \
                        a PR already merged is only recorded";
         self.call(args, MERGE_TIMEOUT, unknown)
+    }
+
+    /// `suite offer` or `suite record` there, with `input` on stdin. Either is safe to run again.
+    pub fn suite(&self, command: &str, input: &Value) -> Result<Value, CliError> {
+        let (args, input) = (["suite".into(), command.into()], input.to_string());
+        self.call_fed(&args, None, Some(input.as_bytes()), WRITE_TIMEOUT, "")
     }
 
     pub fn tell(&self, repo: &str, text: &str, start: bool) -> Result<Value, CliError> {
@@ -488,7 +519,8 @@ impl Remote {
             }
         }
         let mut cmd = Command::new("ssh");
-        cmd.args(["-o", "BatchMode=yes", "-o", "ConnectTimeout=5", "--"])
+        cmd.args(["-o", "BatchMode=yes", "-o", "ConnectTimeout=5"])
+            .args(["-o", "ServerAliveInterval=30", "--"])
             .arg(&self.ssh)
             .arg(format!("env {env} chaperone {}", quoted.join(" ")));
         let out = child::run_fed(&mut cmd, input, Instant::now() + limit, ANSWER_CAP);

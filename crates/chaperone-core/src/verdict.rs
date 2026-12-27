@@ -14,6 +14,7 @@ use crate::checks::{BODY_CHARS, NOTE_CHARS, Recorded, RunInput, SMALL_CHANGE};
 use crate::ledger::{Actor, Checked, Evidence, Ledger, LedgerError, Payload, projection};
 use crate::pipeline::{Fact, Pipeline, canonical_string};
 use crate::review::{self, cut, cuts};
+use crate::suites::passed_alone;
 
 /// The event's check, with the harness producer.
 pub const EVENT_CHECK: &str = "merge_verdict";
@@ -138,10 +139,8 @@ pub fn newest(
     })? {
         let (id, p) = row?;
         let p = serde_json::from_str(&p).map_err(io::Error::other)?;
-        if !kept
-            .as_ref()
-            .is_some_and(|(_, old)| projection::stands(old, &p))
-        {
+        let stands = |(_, old): &(i64, Payload)| projection::stands(old, &p);
+        if !passed_alone(&p) && !kept.as_ref().is_some_and(stands) {
             kept = Some((id, p));
         }
     }
@@ -176,6 +175,20 @@ pub fn passing_smoke(
 ) -> Result<Option<String>, LedgerError> {
     let smokes = projection::smokes(ledger.conn(), work, harness)?;
     Ok(smokes.into_iter().find(|(_, ok)| *ok).map(|(sha, _)| sha))
+}
+
+/// The commits of lane `work` whose newest smoke ran to its end and failed, newest first.
+pub fn failed_smokes(ledger: &Ledger, work: i64) -> Result<Vec<String>, LedgerError> {
+    let mut stmt = ledger.conn().prepare(
+        "SELECT payload_json->>'head_sha', max(id),
+                coalesce(payload_json->>'$.run.exit' != 0, payload_json->>'result' = 'fail'
+                  AND payload_json->>'timed_out' = 0, 0) AS failed
+           FROM events WHERE lane_id = ?1 AND kind = 'check.finished'
+            AND payload_json->>'check' = 'smoke' AND payload_json->>'outcome' = 'ran'
+          GROUP BY 1 HAVING failed ORDER BY 2 DESC",
+    )?;
+    let rows = stmt.query_map([work], |r| r.get(0))?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
 
 /// Lane `work`'s smoke skips for a small change, oldest first: each commit and its
