@@ -5,6 +5,7 @@ Usage: chaperone [OPTIONS] [COMMAND]
 Commands:
   work         Create, claim, hand off and read work items
   queue        The issues to work on next, from every repo, in one order
+  bots         Your scheduled bots on every machine, and what came of their runs
   issues       A repo's open issues, from its tracker
   draft        Hand new work to a repo's orchestrator, in your words
   spec         A parent issue's versioned spec, with its slices and decisions

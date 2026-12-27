@@ -475,6 +475,33 @@ fn only_the_owner_pauses_an_orchestrator_and_lets_it_go_on() {
 }
 
 #[test]
+fn one_yes_runs_a_bot_once() {
+    let mut chat = Chat::new();
+    chat.log(&["2019-01-01T00:00:00.000000Z start"]);
+    let answer = json!({"bots": [{"id": "sweep", "paused": false, "stopped": false, "runs": []}]});
+    let body = format!("echo \"$*\" >> calls; [ $1 != list ] || echo '{answer}'");
+    common::program(chat.path("bots"), body);
+    std::fs::write(chat.path("bots.toml"), "command = ['./bots']").unwrap();
+    let run = ["bots", "run", "sweep"];
+    let (ok, err) = chat.run_with("lane", &run, &WORK);
+    let why = err["message"].as_str().unwrap_or_default();
+    assert!(!ok && why.contains("is the owner's"), "{err}");
+    chat.types("run it now", "2020-01-01T00:01:00.000Z");
+    let said = [&run[..], &["--said", "run it now"]].concat();
+    let (ok, out) = chat.run_with("lane", &said, &WORK);
+    assert!(ok, "{out}");
+    let (ok, err) = chat.run_with("lane", &said, &WORK);
+    let why = err["message"].as_str().unwrap_or_default();
+    assert!(!ok && why.contains("before there was this"), "{err}");
+    let calls = std::fs::read_to_string(chat.path("calls")).unwrap();
+    assert_eq!(calls, "list\nrun sweep\n");
+    assert_eq!(
+        chat.count("kind = 'bot.asked' AND actor_agent = 'owner'"),
+        1
+    );
+}
+
+#[test]
 fn a_choice_is_overruled_with_words_newer_than_it() {
     let mut chat = Chat::new();
     chat.log(&["2019-01-01T00:00:00.000000Z start"]);

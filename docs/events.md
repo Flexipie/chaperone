@@ -12,7 +12,7 @@ One row in `events`. The log is the truth, and every other table is a fold of it
 | --- | --- | --- |
 | `id` | integer | Log order. Assigned by the write, never reused. |
 | `kind` | text | One of the M1 kinds below. A reserved kind is refused. |
-| `lane_id` | integer, nullable | Null for `spec.*`, `queue.*`, `orchestrator.*`, `session.held`, `dossier.noted`, `backlog.prioritised` and the `usage.reported` of a review no lane ran. |
+| `lane_id` | integer, nullable | Null for `spec.*`, `queue.*`, `orchestrator.*`, `session.held`, `bot.asked`, `dossier.noted`, `backlog.prioritised` and the `usage.reported` of a review no lane ran. |
 | `spec_id` | integer, nullable | On `spec.*`, and on `lane.created` with `--spec`. |
 | `actor` | `{agent, session}` | From `--agent` and `--session`, or `DAISY_AGENT` and `DAISY_SESSION`. |
 | `idempotency_key` | text, nullable, unique | The same key and kind returns the stored event. A key of another kind is `invalid_input`. |
@@ -193,6 +193,12 @@ A repo's level is `auto` when its `queue.switched` is on, else `watch` when its
 | `session.held` | `hook tool-batch`, `hook prompt`, `hook stop`, `hook stop-failure`, `queue run`, `work go-on` | `on` (true: stopped, its Claude login is full; false: it went on, or is over), `session`, `agent`, `work` (null for an orchestrator), `login`, `account`, `config_dir` (null: the default), `model`, `why`, `resets_at`, `until` (`work go-on` only: not stopped again before then) |
 
 A session's newest one stands.
+
+### Bots
+
+| Kind | Command | Payload |
+| --- | --- | --- |
+| `bot.asked` | `bots run`, `bots pause`, `bots resume` | `bot` (its id), `act` (`run`, `pause` or `resume`): written before the owner's command is called, so it does not say that it worked |
 
 ### Usage
 

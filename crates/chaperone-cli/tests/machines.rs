@@ -1280,7 +1280,8 @@ fn no_command_of_the_owners_runs_for_a_nameless_call_over_ssh() {
     s.script("gh", &format!("echo x >> {d}/gh.log; exit 1"));
     let id = s.ask("server", "Keep it?").to_string();
     s.on("server", &["queue", "add", "o/server#5"]);
-    let commands: [(&str, &[&str]); 15] = [
+    let commands: [(&str, &[&str]); 16] = [
+        ("bots run", &["bots", "run", "sweep"]),
         ("answer", &["answer", &id, "Yes"]),
         ("overrule", &["overrule", "1", "No"]),
         ("merge", &["merge", "--work=1"]),
@@ -1304,6 +1305,7 @@ fn no_command_of_the_owners_runs_for_a_nameless_call_over_ssh() {
         let why = format!("`{name}` came over ssh with no name");
         assert!(said.contains(&why), "{name}: {said}");
         let takes_words = [
+            "bots run",
             "answer",
             "overrule",
             "merge",
