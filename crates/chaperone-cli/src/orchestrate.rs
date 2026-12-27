@@ -9,9 +9,7 @@ use std::path::Path;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-use chaperone_core::checks::{
-    AskInput, AttentionInput, FindingMove, LaneFinding, NOTE_CHARS, SIZE_WAIVER,
-};
+use chaperone_core::checks::{AskInput, AttentionInput, FindingMove, NOTE_CHARS};
 use chaperone_core::child;
 use chaperone_core::extra;
 use chaperone_core::git;
@@ -1556,17 +1554,12 @@ fn tell_lane(
 }
 
 /// A recheck stays granted: it may have run.
-fn take_back(
-    ledger: &Ledger,
-    who: &Actor,
-    work: i64,
-    choice: &Choice,
-    why: &str,
-) -> Result<(), CliError> {
-    if let Some((event, key)) = &choice.finding {
-        let mut found = ledger.lane_findings(work)?.into_iter();
-        let this = |f: &LaneFinding| f.check_event_id == *event && f.finding_key == *key;
-        if found.any(|f| this(&f) && f.status == "waived") {
+fn take_back(ledger: &Ledger, who: &Actor, choice: &Choice, why: &str) -> Result<(), CliError> {
+    if !ledger.waiver_stands(choice)? {
+        return Ok(());
+    }
+    match (&choice.finding, &choice.head) {
+        (Some((event, key)), _) => {
             let input = FindingMove {
                 check_event_id: *event,
                 finding_key: key.clone(),
@@ -1576,13 +1569,10 @@ fn take_back(
             };
             ledger.finding_update(who, &input, false)??;
         }
-    }
-    if choice.check.as_deref() == Some(SIZE_WAIVER.0)
-        && let Some((waiver, _)) = ledger.size_waiver(work)?
-        && !waiver.rest.contains_key("reason")
-    {
-        let head = waiver.head_sha.unwrap_or_default();
-        ledger.size_overturn(who, work, &head, why)??;
+        (None, Some(head)) => {
+            ledger.size_overturn(who, choice.work_id, head, why)??;
+        }
+        (None, None) => {}
     }
     Ok(())
 }
@@ -1615,7 +1605,7 @@ pub fn overrule(
     let work = open.map(|l| l.item.id);
     let (mut question, mut told) = (None, Value::Null);
     if let Some(work) = work {
-        take_back(ledger, &who, work, &choice, instead)?;
+        take_back(ledger, &who, &choice, instead)?;
         let what = format!(
             "What replaces the orchestrator's choice, which the owner overruled: {}",
             choice.choice

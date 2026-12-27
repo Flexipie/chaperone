@@ -11,4 +11,4 @@ orchestrator, but not on a `question.one_way` or one that asks for a yes to a co
 a lane's product or scope one, and any while full send is on.
 
 `overrule`: write, calls herdr, starts `wake-orchestrator`. The owner by default. Of a waiver made while full send was on, on a lane
-still open, the finding blocks again and a size is overturned; a recheck stays granted.
+still open, the finding blocks again and a size is overturned, unless a newer waiver replaced it; a recheck stays granted.

@@ -90,9 +90,9 @@ pub struct Choice {
     /// The waived finding: the check that raised it, and its key.
     #[serde(skip)]
     pub finding: Option<(i64, String)>,
-    /// The waived check.
+    /// The commit a limit was waived on.
     #[serde(skip)]
-    pub check: Option<String>,
+    pub head: Option<String>,
     pub choice: String,
     pub why: String,
     pub chosen_at: String,
@@ -534,12 +534,12 @@ impl Ledger {
     ) -> Result<Vec<Choice>, LedgerError> {
         let mut stmt = self.conn().prepare(&format!(
             "SELECT id, repo, work, key, question, choice, why, at, instead, overruled_at,
-               check_event, finding, waived FROM (
+               check_event, finding, head FROM (
                SELECT a.id, coalesce({LANE_REPO}, '') AS repo, lanes.id AS work, source_id AS key,
                  json_extract(a.payload_json, '$.answers') AS question,
                  json_extract(a.payload_json, '$.check_event_id') AS check_event,
                  json_extract(a.payload_json, '$.finding_key') AS finding,
-                 json_extract(a.payload_json, '$.check') AS waived,
+                 json_extract(a.payload_json, '$.head_sha') AS head,
                  CASE a.kind WHEN 'finding.updated' THEN 'waived the finding: ' || f.title
                    WHEN 'check.finished' THEN 'granted a ' || replace(json_extract(a.payload_json, '$.check'), '_', ' ')
                    ELSE json_extract(a.payload_json, '$.note') END AS choice,
@@ -566,7 +566,7 @@ impl Ledger {
                 key: r.get(3)?,
                 question: r.get(4)?,
                 finding: Option::zip(r.get(10)?, r.get(11)?),
-                check: r.get(12)?,
+                head: r.get(12)?,
                 choice: r.get(5)?,
                 why: r.get(6)?,
                 chosen_at: r.get(7)?,
@@ -575,6 +575,15 @@ impl Ledger {
             })
         })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Whether the choice is a waiver, and still what its finding or size rests on: a newer one,
+    /// the owner's too, is not this choice's to take back.
+    pub fn waiver_stands(&self, choice: &Choice) -> Result<bool, LedgerError> {
+        let sql = "SELECT 1 FROM findings WHERE event_id = ?1 AND status = 'waived'
+             UNION ALL SELECT 1 WHERE ?1 = (SELECT max(id) FROM events WHERE lane_id = ?2
+               AND kind = 'check.finished' AND json_extract(payload_json, '$.check') = 'size_waiver')";
+        exists(self.conn(), sql, params![choice.id, choice.work_id])
     }
 
     /// The owner's words over a choice, once: a second is refused.

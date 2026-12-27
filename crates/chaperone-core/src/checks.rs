@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 
-use crate::full_send;
+use crate::full_send::{self, FullSend};
 use crate::ledger::projection::{UNSETTLED, project};
 use crate::ledger::{
     Actor, Applied, Checked, EventKind, Finding, Findings, Ledger, LedgerError, Mutation, Payload,
@@ -238,6 +238,8 @@ pub struct FindingMove {
     /// What backs a waiver: the commit and test, the file:line, the owner
     /// text or the follow-up issue. Required for `fixed` and `disproved`.
     pub waiver_ref: Option<String>,
+    /// The switch an orchestrator's waiver was allowed under.
+    pub full_send: Option<FullSend>,
 }
 
 /// Why a finding is waived. `fixed` and `disproved` name their proof;
@@ -519,6 +521,21 @@ impl Ledger {
         to: Option<i64>,
         note: &str,
     ) -> Checked<Recorded> {
+        self.limit_waive_under(actor, work, head, (check, field), to, note, None)
+    }
+
+    /// [`Ledger::limit_waive`] by an orchestrator while full send is `on`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn limit_waive_under(
+        &self,
+        actor: &Actor,
+        work: i64,
+        head: &str,
+        (check, field): (&str, &str),
+        to: Option<i64>,
+        note: &str,
+        on: Option<&FullSend>,
+    ) -> Checked<Recorded> {
         if !one_line(note) {
             return invalid(format!(
                 "the reason is one non-blank line of at most {NOTE_CHARS} characters"
@@ -537,10 +554,10 @@ impl Ledger {
         if let Some(to) = to {
             payload.rest.insert(field.into(), json!(to));
         }
-        if let Some(on) = full_send::lets(self.conn(), actor, work)? {
+        if let Some(on) = on {
             payload.rest.insert("full_send".into(), json!(on));
         }
-        self.session_check(actor, work, payload, false)
+        self.session_check_under(actor, work, payload, on, false)
     }
 
     /// The owner's overturn (#340) of lane `work`'s size reason: one
@@ -676,7 +693,18 @@ impl Ledger {
         &self,
         actor: &Actor,
         work: i64,
+        payload: Payload,
+        dry_run: bool,
+    ) -> Checked<Recorded> {
+        self.session_check_under(actor, work, payload, None, dry_run)
+    }
+
+    fn session_check_under(
+        &self,
+        actor: &Actor,
+        work: i64,
         mut payload: Payload,
+        on: Option<&FullSend>,
         dry_run: bool,
     ) -> Checked<Recorded> {
         payload.rest.insert(
@@ -702,12 +730,9 @@ impl Ledger {
         )?;
         let canonical =
             canonical_string(&json!({"work": work, "payload": stored, "after": latest}));
-        let of = match payload.rest.contains_key("full_send") {
-            true => CHOICE,
-            false => "",
-        };
+        let of = on.map_or("", |_| CHOICE);
         let key = format!("{of}check:{:x}", Sha256::digest(canonical));
-        self.finish_check(actor, &key, work, payload, dry_run)
+        self.finish_check(actor, &key, work, payload, on, dry_run)
     }
 
     /// One `check.finished` the harness produced (`check run`), `ran`, with
@@ -754,7 +779,7 @@ impl Ledger {
         if let Some(ms) = input.checkout_ms {
             payload.rest.insert("checkout_ms".into(), json!(ms));
         }
-        self.finish_check(actor, key, input.work, payload, false)
+        self.finish_check(actor, key, input.work, payload, None, false)
     }
 
     /// Called after all the check writes, as a later fact ends a stop.
@@ -1004,6 +1029,7 @@ impl Ledger {
         key: &str,
         work: i64,
         payload: Payload,
+        on: Option<&FullSend>,
         dry_run: bool,
     ) -> Checked<Recorded> {
         let (applied, _) = self.apply_planned(
@@ -1018,7 +1044,8 @@ impl Ledger {
                         id: work,
                     }));
                 }
-                Ok(Ok(check_event(EventKind::CheckFinished, work, payload)))
+                let still = full_send::still_on(conn, work, on)?;
+                Ok(still.map(|()| check_event(EventKind::CheckFinished, work, payload)))
             },
             |_, _, _| Ok(()),
         )?;
@@ -1743,13 +1770,9 @@ impl Ledger {
         if let Some((field, value)) = extra {
             payload.rest.insert(field.into(), value.clone());
         }
-        let raised_on = self.finding_lane(input.check_event_id, &input.finding_key)?;
-        let sent = match raised_on.filter(|_| input.status == "waived") {
-            Some(work) => full_send::lets(self.conn(), actor, work)?,
-            None => None,
-        };
+        let sent = input.full_send.as_ref();
         // A retry is refused as waived already, so the time only tells one waiver from the next.
-        let key = match &sent {
+        let key = match sent {
             Some(on) => {
                 payload.rest.insert("full_send".into(), json!(on));
                 let (event, finding) = (input.check_event_id, &input.finding_key);
@@ -1771,12 +1794,14 @@ impl Ledger {
                         |r| r.get(0),
                     )
                     .optional()?;
-                Ok(lane
-                    .map(|id| check_event(EventKind::FindingUpdated, id, payload))
-                    .ok_or_else(|| Refusal::NotFoundRef {
+                let Some(id) = lane else {
+                    return Ok(Err(Refusal::NotFoundRef {
                         entity: "finding",
                         reference: format!("{}/{}", input.check_event_id, input.finding_key),
-                    }))
+                    }));
+                };
+                let still = full_send::still_on(conn, id, sent)?;
+                Ok(still.map(|()| check_event(EventKind::FindingUpdated, id, payload)))
             },
             |_, _, _| Ok(()),
         )?;

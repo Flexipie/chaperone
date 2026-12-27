@@ -7411,7 +7411,9 @@ fn a_granted_recheck_counts_for_the_high_risk_review() {
     let on = ["queue", "full-send", "on", "1"];
     assert_eq!(lane.run("owner", &on).0, 0);
     let why = none_left(&lane.verify());
-    let asks = why.contains("--to orchestrator") && !why.contains("finding waive");
+    let asks = why.contains("the orchestrator decides")
+        && why.contains("--to owner")
+        && !why.contains("finding waive");
     assert!(asks, "{why}");
     let (code, out) = lane.run("orchestrator", &grant);
     assert_eq!(code, 0, "{out}");

@@ -1,6 +1,7 @@
 mod common;
 
 use chaperone_core::checks::{FindingMove, Recorded, SIZE_WAIVER};
+use chaperone_core::full_send::FullSend;
 use chaperone_core::ledger::{Actor, EventKind, Ledger, Mutation, Payload, Refusal};
 use chaperone_core::pipeline::Fact;
 use chaperone_core::said::Said;
@@ -95,6 +96,7 @@ fn mv(
         head_sha: some(sha),
         waiver_kind: (to == "waived").then(|| "disproved".into()),
         waiver_ref: (to == "waived").then(|| "t.rs:1".into()),
+        full_send: None,
     };
     l.finding_update(&actor(who), &input, false).unwrap()
 }
@@ -568,6 +570,7 @@ fn full_send_lets_only_the_orchestrator_waive_after_another_event_on_the_lane() 
             status: "waived".into(),
             reason: Some("rare".into()),
             waiver_kind: Some("accepted".into()),
+            full_send: ledger.full_send_lets(&named(agent), lane).unwrap(),
             ..FindingMove::default()
         };
         ledger.finding_update(&named(agent), &input, false).unwrap()
@@ -595,5 +598,63 @@ fn full_send_lets_only_the_orchestrator_waive_after_another_event_on_the_lane() 
     let listed = ledger.choices(None, 9).unwrap();
     let listed: Vec<_> = listed.iter().map(|c| (c.id, c.why.as_str())).collect();
     assert_eq!(listed, [(waived.event_id, "rare")]);
+    common::assert_consistent(&path);
+}
+
+#[test]
+fn a_waiver_under_full_send_is_refused_once_it_was_turned_off() {
+    let (_dir, path, ledger) = common::ledger();
+    let (lane, check) = review(&ledger, &["blocker:a"]);
+    let named = |agent: &str| Actor {
+        agent: Some(agent.into()),
+        session: Some(agent.into()),
+    };
+    let orchestrator = named("orchestrator");
+    let switch = |on: bool| {
+        let id = lane.to_string();
+        let switched = ledger.full_send_switch(&named("owner"), &id, on, false);
+        switched.unwrap().unwrap();
+        ledger.full_send_lets(&orchestrator, lane).unwrap()
+    };
+    let size = |on: Option<&FullSend>| {
+        let (head, to) = ("abc1234", Some(900));
+        let size = ledger.limit_waive_under(&orchestrator, lane, head, SIZE_WAIVER, to, "r", on);
+        size.unwrap().map_err(|e| e.to_string())
+    };
+    let on = switch(true);
+    switch(false);
+    let input = FindingMove {
+        check_event_id: check,
+        finding_key: "a".into(),
+        status: "waived".into(),
+        reason: Some("rare".into()),
+        waiver_kind: Some("accepted".into()),
+        full_send: on.clone(),
+        ..FindingMove::default()
+    };
+    let finding = ledger.finding_update(&orchestrator, &input, false).unwrap();
+    for why in [
+        finding.unwrap_err().to_string(),
+        size(on.as_ref()).unwrap_err(),
+    ] {
+        assert!(why.contains("turned off meanwhile"), "{why}");
+    }
+    let again = switch(true);
+    let first = size(again.as_ref()).unwrap().event_id;
+    let choice = ledger.choice(first).unwrap().unwrap();
+    assert!(ledger.waiver_stands(&choice).unwrap());
+    let newer = ledger.limit_waive(
+        &named("owner"),
+        lane,
+        "abc1234",
+        SIZE_WAIVER,
+        Some(1200),
+        "r",
+    );
+    newer.unwrap().unwrap();
+    assert!(
+        !ledger.waiver_stands(&choice).unwrap(),
+        "the owner's stands"
+    );
     common::assert_consistent(&path);
 }

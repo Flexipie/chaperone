@@ -109,6 +109,16 @@ pub(crate) fn lets(
     }
 }
 
+/// Refuses a waiver made under `on` once that is off, inside the write.
+pub(crate) fn still_on(conn: &Connection, work: i64, on: Option<&FullSend>) -> Checked<()> {
+    if on.is_none() || of_lane(conn, work)?.as_ref() == on {
+        return Ok(Ok(()));
+    }
+    Ok(Err(Refusal::InvalidInput(format!(
+        "full send on lane {work} was turned off meanwhile: nothing was waived"
+    ))))
+}
+
 fn target(conn: &Connection, name: &str) -> Checked<Target> {
     let name = name.trim();
     // The claim of a lane whose key is queued takes the item's switch, not the lane's own.
@@ -167,9 +177,13 @@ impl Ledger {
         of_lane(self.conn(), work)
     }
 
-    /// Whether full send lets `actor` waive what is the owner's on lane `work`.
-    pub fn full_send_lets(&self, actor: &Actor, work: i64) -> Result<bool, LedgerError> {
-        Ok(lets(self.conn(), actor, work)?.is_some())
+    /// The switch that lets `actor` waive what is the owner's on lane `work`.
+    pub fn full_send_lets(
+        &self,
+        actor: &Actor,
+        work: i64,
+    ) -> Result<Option<FullSend>, LedgerError> {
+        lets(self.conn(), actor, work)
     }
 
     /// What `name`, a key or a work id, names now.

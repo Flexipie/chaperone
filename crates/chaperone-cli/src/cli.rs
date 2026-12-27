@@ -857,8 +857,8 @@ fn gone_on(_: &str) -> Result<Infallible, String> {
 pub struct ByArgs {
     /// Who you act as (default: owner). --agent orchestrator is always the
     /// orchestrator, who above the base profile's `[risk] orchestrator` tier
-    /// (low without one) may only merge a commit the owner approved, or a lane
-    /// with full send on
+    /// (low without one) may only merge a commit the owner approved, or with full
+    /// send on merge the lane and waive its size and rechecks
     #[arg(long, value_parser = PossibleValuesParser::new(ATTENTION_BY))]
     by: Option<String>,
 }
@@ -1460,7 +1460,7 @@ pub enum WaiveKind {
     /// The `review_attempts` cap on the commit the lane is on: its reviews count from here
     Review,
     /// One more recheck of a fix, once the lane's are used and a finding still blocks: on its
-    /// next commit, of the open findings alone (the orchestrator's once, else the owner's)
+    /// next commit, of the open findings alone (the orchestrator's once, and each with full send on, else the owner's)
     Recheck,
     /// The answer of a second model on a high-risk change, when none gave one: it goes on
     /// without, until its next whole review. An agent needs the owner's words (--said, --asked)
@@ -1665,7 +1665,7 @@ pub struct WaiveArgs {
     pub finding: FindingArgs,
     /// fixed and disproved need --ref. scope, deferred and accepted are
     /// countersigned: written by a fresh session, one with no event on the
-    /// lane but its own such waivers
+    /// lane but its own such waivers, or the orchestrator while full send is on
     #[arg(long, value_parser = PossibleValuesParser::new(WAIVER_KINDS))]
     pub kind: String,
     /// The commit and test, the file:line, the owner text or the follow-up
@@ -2060,7 +2060,8 @@ pub struct AskArgs {
     #[arg(long, group = "on")]
     pub key: Option<String>,
     /// Who it goes to. One with a command or --reason question.one_way is always the owner's. A
-    /// lane's question.product or question.scope is the orchestrator's while one not paused is on
+    /// lane's question.product or question.scope, and any with full send on, is the orchestrator's
+    /// while one not paused is on
     #[arg(long, value_parser = PossibleValuesParser::new(ATTENTION_BY))]
     pub to: String,
     /// R12's reason id

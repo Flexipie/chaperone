@@ -182,7 +182,7 @@ A handoff can set the PR first: then its `changed.pr_ref.from` is null and there
 | `orchestrator.summarized` | `summarize` | `repo`, `session`, `summary` |
 | `orchestrator.paused` | `queue pause --orchestrator`, `queue resume --orchestrator` | `repo`, `on` (false is a resume); the newest stands |
 | `orchestrator.decided` | `decide` | `repo`, `session`, `about` (the id `brief` shows), `why`, `order` (queued keys put first), `start_after` (keys), `merge_before` and `merge_after` (work ids whose PRs merge after and before the ready lane's) |
-| `orchestrator.overruled` | `overrule` | `repo`, `choice` (the answer's event id), `what` (the choice), `note` (what to do instead), `question` (the `asked` that tells the lane, or null) |
+| `orchestrator.overruled` | `overrule` | `repo`, `choice` (the event id of the answer, or of the waiver made while full send was on), `what` (the choice), `note` (what to do instead), `question` (the `asked` that tells the lane, or null) |
 
 A repo's level is `auto` when its `queue.switched` is on, else `watch` when its
 `orchestrator.switched` is, else `off`.
@@ -276,6 +276,7 @@ Below, "claim" is a session's `smoke`, "daisy" both daisy reviews, any other che
 | `evidence_files` | claim | `{path, sha256, bytes, truncated, redactions}` each |
 | `small_change` | claim | `{from, code_lines, note}`: the last commit whose smoke passed, the code lines since, why it still holds |
 | `note` | waivers | The reason, one line |
+| `full_send` | waivers | Only an orchestrator's while it was on: `{event, by, at}`, as on `pr.merged` |
 | `lines` | `size_waiver` | The raised `code_lines` limit; none on the lane's own reason, which lifts no gate |
 | `rounds` | `rounds_waiver` | The raised `review_rounds` limit |
 | `threads` | `threads_waiver` | How many unresolved threads of people it merged over |
