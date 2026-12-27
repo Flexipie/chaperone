@@ -73,8 +73,10 @@ newest is last), `chaperone spec get --key <key>`, the issue, the code. `<why>` 
     `countersigned` or the owner's: pass it on with `decide question:<id>`. It may not: answer what fixes it, and grant a recheck (below).
 - **`ready:...`**: check that the done-when is met where a user or production would notice, and the
   open findings in the PR body.
-  - All good and "yours to merge" (also "the owner approved it", at any risk): `chaperone merge --work <id>`, then `chaperone decide
-    merged:<work id>:<owner/repo#N> --why "<why it is safe>"`. It only joined a merge queue: decide the `ready:` id. Refused because CI still runs: leave it open, you are told again.
+  - All good and "yours to merge" (also "the owner approved it", at any risk): `chaperone merge --work <id>`, with `run_in_background: true`
+    as it may first build the PR with a base that moved, then `chaperone decide
+    merged:<work id>:<owner/repo#N> --why "<why it is safe>"`. It only joined a merge queue: decide the `ready:` id. Refused because CI still runs, or the PR
+    does not fit the base and its lane was told: leave it open, you are told again.
     Refused otherwise: decide by what the refusal says.
   - Something a user would meet is missing: `chaperone decide <id> --why "<why>" --tell "<each
     failure, and what fixes it>"`. At most twice per lane, then leave it to the owner.

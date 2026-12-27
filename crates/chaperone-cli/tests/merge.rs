@@ -9,6 +9,8 @@ use common::git;
 use serde_json::{Value, json};
 
 const BIN: &str = env!("CARGO_BIN_EXE_chaperone");
+const NO_WORKTREE: &str =
+    "fits: not proven to build with the base as it is now: the lane has no worktree";
 
 /// The lane's session, and its agent under a new session, are refused
 /// before any gh call; the owner's run without --head merges the handoff
@@ -174,7 +176,7 @@ fn merge_is_the_owners_and_defaults_to_the_handoff_head() {
     assert!(ok, "{out}");
     let sha = "e".repeat(40);
     let mut done = json!({"work_id": 1, "pr": "o/r#1", "merge_sha": sha, "done_by": "lane",
-        "told": true, "tell_error": null, "warnings": []});
+        "told": true, "tell_error": null, "warnings": [NO_WORKTREE]});
     assert_eq!(out, done);
     let told = format!(
         "agent prompt lane Owner (chaperone merge): merged o/r#1 as {sha} (work merged \
@@ -186,6 +188,7 @@ fn merge_is_the_owners_and_defaults_to_the_handoff_head() {
     assert!(ok, "{out}");
     done["told"] = json!(false);
     done["tell_error"] = json!("herdr agent prompt: down");
+    done["warnings"] = json!([]);
     assert_eq!(out, done);
     let log = std::fs::read_to_string(&log).unwrap();
     let merges: Vec<_> = log.lines().filter(|l| l.starts_with("pr merge")).collect();
@@ -959,6 +962,8 @@ impl Risky {
         let page = file("page.json");
         let gh = format!(
             "echo \"$*\" >> {log:?}\ncase \"$*\" in\n\
+             *'/pulls/1 '*) echo '{{\"base\":\"main\",\"test_merge\":\"m\"}}'; exit;;\n\
+             *defaultBranchRef*|*qualifiedName*) echo main $(git -C {wt:?} rev-parse main); exit;;\n\
              *'after: \"p2\"'*) exec cat {page:?};;\n*reviewThreads*) exec cat {threads:?};;\n*pullRequests*) exec cat {open:?};;\n\
              *statusCheckRollup*) exec cat {ci:?};;\n\
              *'actions/runs?head_sha={head}&'*) exec cat {runs:?};;\n\
@@ -1053,10 +1058,13 @@ impl Risky {
         for var in common::SESSION {
             cmd.env_remove(var);
         }
+        cmd.env("CHAPERONE_SLOT_DIR", self.dir.path().join("slots"))
+            .env_remove("CHAPERONE_SLOT");
         let out = cmd.env("PATH", format!("{}:{path}", bin.display()));
         let out = out.output().unwrap();
         let ok = out.status.success();
-        let v: Value = serde_json::from_slice(if ok { &out.stdout } else { &out.stderr }).unwrap();
+        let said = String::from_utf8(if ok { out.stdout } else { out.stderr }).unwrap();
+        let v: Value = serde_json::from_str(&said[said.find('{').expect(&said)..]).unwrap();
         (ok, v[if ok { "data" } else { "error" }].clone())
     }
 
@@ -1974,4 +1982,271 @@ fn a_lanes_session_merges_on_the_owners_words_but_never_past_red_ci() {
     let owners = "kind = 'pr.merged' AND actor_agent = 'owner'
          AND payload_json->>'$.said.words' = 'merge it'";
     assert_eq!(lane.count(owners), 1);
+}
+
+/// What stands in for a compiler: `lib.rs` of the lane does not build once `api2` is in.
+const BUILD: &str = "if test -e api2 && test -e lib.rs; then
+echo 'error: lib.rs uses what api2 took out' >&2; exit 1; fi";
+
+/// The lane's PR, and the base on GitHub, whose profile runs `build` as `[fits]`; `$DIR` in it is
+/// the ledger's folder.
+fn beside_a_base(build: &str) -> Risky {
+    let lane = Risky::new();
+    let at = |name: &str| lane.dir.path().join(name);
+    lane.sql("UPDATE lanes SET repo_slug = 'o/r'");
+    lane.git(&["remote", "add", "origin", "."]);
+    std::fs::create_dir(at("slots")).unwrap();
+    std::fs::write(at("slots/limit"), "1").unwrap();
+    let gh = at("bin/gh");
+    let was = std::fs::read_to_string(gh.with_extension("body")).unwrap();
+    let ours = format!(
+        "case \"$*\" in\n*isMergeQueueEnabled*) [ -e {queue:?} ] && exec cat {queue:?};;\n\
+         *enqueuePullRequest*) echo MQE_1; exit;;\n\
+         *event=pull_request*) exec cat {runs:?};;\n*/commits/*) exec cat {made:?};;\nesac\n",
+        queue = at("queue.json"),
+        runs = at("tested.json"),
+        made = at("made.json"),
+    );
+    common::program(&gh, ours + &was);
+    let herdr = format!(
+        "[ \"$1$2\" = agentlist ] && exec cat {:?}\necho \"$*\" >> {:?}\n",
+        at("agents.json"),
+        at("herdr.log")
+    );
+    common::program(at("bin/herdr"), herdr);
+    lane.agent("idle");
+    let build = build.replace("$DIR", lane.dir.path().to_str().unwrap());
+    let commands = json!([["sh", "-c", build]]);
+    lane.base(&format!("[fits]\ncommands = {commands}\n"));
+    lane
+}
+
+impl Risky {
+    fn sql(&self, sql: &str) {
+        let conn = rusqlite::Connection::open(self.dir.path().join("ledger.db")).unwrap();
+        conn.execute_batch(sql).unwrap();
+    }
+
+    fn agent(&self, status: &str) {
+        let list = json!({"result": {"agents": [{"name": "lane", "agent_status": status}]}});
+        std::fs::write(self.dir.path().join("agents.json"), list.to_string()).unwrap();
+    }
+
+    /// Another PR that changes `file` is merged on GitHub; the lane's clone does not know.
+    fn other_pr(&self, file: &str) -> String {
+        let wt = self.dir.path().join("wt");
+        self.git(&["checkout", "-q", "main"]);
+        std::fs::create_dir_all(wt.join(file).parent().unwrap()).unwrap();
+        std::fs::write(wt.join(file), "b\n").unwrap();
+        self.git(&["add", "."]);
+        self.git(&["commit", "-qm", "other"]);
+        self.git(&["checkout", "-q", "feat"]);
+        self.git(&["rev-parse", "main"])
+    }
+
+    /// The lane merges the base as it is now, and is ready on that.
+    fn take_base(&mut self) {
+        self.git(&["merge", "-q", "--no-edit", "main"]);
+        self.next_commit();
+        self.requires(json!([]), json!([]));
+    }
+
+    /// GitHub's test merge of the head into `base`, made at `made`, and one run, started at `ran`.
+    fn tested(&self, base: &str, made: &str, ran: &str) {
+        let at = |t: &str| format!("2026-12-27T01:{t}Z");
+        let commit = json!({"at": at(made), "parents": [base, self.head]});
+        let run = json!({"conclusion": "success", "at": at(ran), "prs": [1]});
+        let runs = json!({"total": 1, "runs": [run]});
+        for (file, v) in [("made.json", commit), ("tested.json", runs)] {
+            std::fs::write(self.dir.path().join(file), v.to_string()).unwrap();
+        }
+    }
+
+    fn proofs(&self) -> i64 {
+        self.count("kind = 'check.finished' AND payload_json->>'check' = 'fits'")
+    }
+
+    fn prompts(&self) -> Vec<String> {
+        let log = std::fs::read_to_string(self.dir.path().join("herdr.log")).unwrap_or_default();
+        let sent = log.lines().filter(|l| l.contains("Chaperone (update)"));
+        sent.map(String::from).collect()
+    }
+
+    fn merged(&self, proofs: i64) -> Value {
+        let (ok, out) = self.run("owner", &MERGE);
+        assert!(ok && out["merge_sha"] == "e".repeat(40), "{out}");
+        assert_eq!(self.proofs(), proofs);
+        out["warnings"].clone()
+    }
+
+    fn unmerged(&self, (ok, err): (bool, Value), why: &str) {
+        let said = err["message"].as_str().unwrap_or_default();
+        assert!(!ok && said.contains(why), "{err}");
+        let log = std::fs::read_to_string(self.dir.path().join("gh.log")).unwrap();
+        assert!(!log.contains("pr merge"), "{log}");
+    }
+
+    /// Merges, and does `act` while the proof runs, whose build is [`WAITS`].
+    fn merge_while(&self, act: impl FnOnce()) -> (bool, Value) {
+        let at = |name: &str| self.dir.path().join(name);
+        std::thread::scope(|s| {
+            let merge = s.spawn(|| self.run("owner", &MERGE));
+            while !at("started").exists() {
+                assert!(!merge.is_finished(), "{:?}", merge.join());
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            act();
+            std::fs::write(at("go"), "").unwrap();
+            merge.join().unwrap()
+        })
+    }
+}
+
+/// Says that it started and waits for the test.
+const WAITS: &str = "touch $DIR/started; while ! test -e $DIR/go; do sleep 0.05; done";
+
+/// Two PRs that git merges cleanly and that do not build together: once the first is in, the
+/// second is refused, and its lane alone is told, once, what fails. One that builds with the base
+/// that moved is proven once and merged.
+#[test]
+fn a_pr_that_does_not_build_with_the_base_that_moved_is_refused() {
+    let lane = beside_a_base(BUILD);
+    let base = lane.other_pr("api2");
+    let failed = "merges with it but does not build with it: error: lib.rs uses what api2 took out";
+    for _ in 0..2 {
+        lane.unmerged(lane.run("owner", &MERGE), failed);
+        assert_eq!(lane.proofs(), 1);
+        let prompts = lane.prompts();
+        assert_eq!(prompts.len(), 1, "{prompts:?}");
+        assert!(prompts[0].starts_with("agent prompt lane Chaperone (update)"));
+        assert!(prompts[0].contains(failed) && prompts[0].contains(&base));
+    }
+    assert_eq!(lane.count("kind = 'attention.recorded'"), 1);
+
+    let lane = beside_a_base(BUILD);
+    lane.other_pr("other.rs");
+    assert_eq!(lane.merged(1), json!([]));
+    assert!(lane.prompts().is_empty());
+}
+
+/// Nothing is run when the base is the one the checks ran on, or when either side has no code.
+#[test]
+fn a_base_that_did_not_move_with_code_needs_no_proof() {
+    let mut lane = beside_a_base("exit 1");
+    lane.take_base();
+    assert_eq!(lane.merged(0), json!([]));
+
+    // Only its docs differ from the base, but for a glob of `[diff] code`.
+    let mut lane = beside_a_base("exit 1");
+    lane.take_base();
+    lane.other_pr("docs/a.md");
+    assert_eq!(lane.merged(0), json!([]));
+    let mut lane = beside_a_base("exit 1");
+    lane.base("[fits]\ncommands = [[\"true\"]]\n[diff]\ncode = [\"docs/a.md\"]\n");
+    lane.take_base();
+    lane.other_pr("docs/a.md");
+    assert_eq!(lane.merged(1), json!([]));
+
+    let mut lane = beside_a_base("exit 1");
+    lane.git(&["mv", "lib.rs", "lib.md"]);
+    lane.git(&["commit", "-qm", "docs"]);
+    lane.take_base();
+    lane.other_pr("other.rs");
+    assert_eq!(lane.merged(0), json!([]));
+}
+
+/// The base CI tested is the one GitHub's test merge holds, when the runs came after it: a
+/// retarget makes a new test merge that no run tested.
+#[test]
+fn the_base_that_ci_tested_needs_no_proof() {
+    let lane = beside_a_base("true");
+    lane.tested(&lane.other_pr("other.rs"), "10:00", "10:02");
+    assert_eq!(lane.merged(0), json!([]));
+
+    let lane = beside_a_base("true");
+    lane.tested(&lane.other_pr("other.rs"), "10:02", "10:00");
+    assert_eq!(lane.merged(1), json!([]));
+
+    let lane = beside_a_base("true");
+    lane.tested(&lane.other_pr("other.rs"), "10:00", "10:02");
+    lane.other_pr("more.rs");
+    assert_eq!(lane.merged(1), json!([]));
+}
+
+#[test]
+fn what_changed_during_the_proof_is_read_again() {
+    let lane = beside_a_base(WAITS);
+    let ran = lane.merge_while(|| drop(lane.other_pr("late.rs")));
+    lane.unmerged(ran, "run merge again");
+    assert_eq!(lane.proofs(), 1);
+    assert_eq!(lane.merged(2), json!([]));
+}
+
+#[test]
+fn a_verdict_that_turned_during_the_proof_refuses_it() {
+    let lane = beside_a_base(WAITS);
+    let ran = lane.merge_while(|| {
+        lane.harness(
+            json!({"check": "merge_verdict", "outcome": "ran", "head_sha": lane.head,
+            "decision": "no"}),
+        );
+    });
+    lane.unmerged(ran, "the verdict is not YES");
+    assert_eq!(lane.proofs(), 1);
+}
+
+#[test]
+fn a_pair_nothing_can_prove() {
+    let lane = beside_a_base("exit 1");
+    let queue = json!({"id": "PR_1", "isMergeQueueEnabled": true, "isInMergeQueue": false});
+    std::fs::write(lane.dir.path().join("queue.json"), queue.to_string()).unwrap();
+    let (ok, out) = lane.run("owner", &MERGE);
+    assert!(
+        ok && out["done_by"] == "queued" && lane.proofs() == 0,
+        "{out}"
+    );
+
+    let lane = beside_a_base("exit 1");
+    lane.base("");
+    let warned = lane.merged(0);
+    let why = "not proven to build with the base as it is now: the base's profile has no [fits]";
+    assert!(warned[0].as_str().unwrap().contains(why), "{warned}");
+
+    let lane = beside_a_base("true");
+    lane.other_pr("other.rs");
+    lane.git(&["remote", "set-url", "origin", "/nonexistent"]);
+    lane.unmerged(
+        lane.run("owner", &MERGE),
+        "not proven to build with the base",
+    );
+
+    let lane = beside_a_base("true");
+    lane.git(&["commit", "-q", "--allow-empty", "-m", "more"]);
+    lane.unmerged(lane.run("owner", &MERGE), "not at the PR's");
+}
+
+#[test]
+fn a_lane_is_told_only_what_its_pr_did() {
+    let lane = beside_a_base("kill -9 $$");
+    lane.unmerged(lane.run("owner", &MERGE), "says nothing about the PR");
+    assert!(lane.prompts().is_empty());
+
+    let lane = beside_a_base("echo 'error: x' >&2; exit 1");
+    lane.agent("working");
+    lane.unmerged(
+        lane.run("owner", &MERGE),
+        "was not told (agent lane is busy)",
+    );
+    assert!(lane.prompts().is_empty());
+    lane.agent("idle");
+    lane.unmerged(lane.run("owner", &MERGE), "The lane was told");
+    assert_eq!((lane.prompts().len(), lane.proofs()), (1, 1));
+
+    let lane = beside_a_base("true");
+    lane.other_pr("lib.rs");
+    lane.unmerged(lane.run("owner", &MERGE), "no longer merges with it");
+    assert!(lane.prompts()[0].contains("lib.rs"));
+    let (ok, swept) = lane.run("sweep", &["work", "sweep-merged"]);
+    assert!(ok, "{swept}");
+    assert_eq!(lane.prompts().len(), 1, "{swept}");
 }

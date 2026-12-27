@@ -1802,7 +1802,7 @@ struct Run {
 
 /// The name and commit of `branch` (the default branch when None) of `slug`
 /// on the forge. No retry at GitHub's limit, which would refuse it too.
-fn forge_tip(slug: &str, branch: Option<&str>) -> Result<(String, String), CliError> {
+pub(crate) fn forge_tip(slug: &str, branch: Option<&str>) -> Result<(String, String), CliError> {
     let (owner, name) = slug.split_once('/').unwrap_or_default();
     let what = branch.map_or("defaultBranchRef".into(), |b| {
         format!("ref(qualifiedName: {})", json!(format!("refs/heads/{b}")))
@@ -2361,7 +2361,7 @@ pub(crate) fn code<'a>(
 
 /// A code file: named by `globs` (`[diff] code`), else neither [`NOT_CODE`] nor `not_code`
 /// (`[diff] not_code`) names it.
-fn is_code(path: &str, globs: &[String], not_code: &[String]) -> bool {
+pub(crate) fn is_code(path: &str, globs: &[String], not_code: &[String]) -> bool {
     let named = |globs: &[String]| globs.iter().any(|g| glob(g, path));
     named(globs) || !(NOT_CODE.iter().any(|g| glob(g, path)) || named(not_code))
 }

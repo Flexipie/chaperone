@@ -26,8 +26,8 @@ pub const UNNAMED: &str = "local";
 const READ_TIMEOUT: Duration = Duration::from_secs(20);
 /// `answer` prompts the lane through herdr before it returns.
 const WRITE_TIMEOUT: Duration = Duration::from_secs(60);
-/// Longer than the gh and herdr calls of one `merge` may take together.
-const MERGE_TIMEOUT: Duration = Duration::from_secs(240);
+/// Longer than a `merge` that waits for a slot and then builds the PR with its base.
+const MERGE_TIMEOUT: Duration = Duration::from_secs(2 * 3600);
 /// Longer than herdr may take to open an orchestrator's session, or to close it once opened.
 const START_TIMEOUT: Duration = Duration::from_secs(240);
 const ANSWER_CAP: usize = 16 << 20;
@@ -475,7 +475,8 @@ impl Remote {
             }
         }
         let mut cmd = Command::new("ssh");
-        cmd.args(["-o", "BatchMode=yes", "-o", "ConnectTimeout=5", "--"])
+        cmd.args(["-o", "BatchMode=yes", "-o", "ConnectTimeout=5"])
+            .args(["-o", "ServerAliveInterval=30", "--"])
             .arg(&self.ssh)
             .arg(format!("env {env} chaperone {}", quoted.join(" ")));
         let out = child::run_fed(&mut cmd, input, Instant::now() + limit, ANSWER_CAP);

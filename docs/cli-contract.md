@@ -229,3 +229,18 @@ This guards honest agents: names and sessions are read as declared, and a proces
 
 The repo's tier is `[risk] orchestrator` in the base branch's `.chaperone/profile.toml`: `none`, `low` (the default) or
 `medium`. What a lane needs to be ready or done is in its pipeline, `pipelines/<id>.toml`.
+
+## A merge whose base moved
+
+A PR's checks ran on the base of that time. When the base moved since, `merge` first runs `check run fits` on the PR's head
+and the base as it is now, then asks every gate again; it can take as long as a wait for a slot and a build. It says so in
+one line on stderr, before the envelope.
+
+- **Nothing is run** when the PR's passed `pull_request` runs tested the base as it is now, when what moved or what the PR
+  changes is no code by `[diff]` of the base's profile, or when the repo has a merge queue, which tests the two itself.
+- **They do not fit:** `invalid_input` with the first errors. The lane's agent is told once for the two commits; nobody else
+  has to act.
+- **Not known:** a base that cannot be read, one that moved with code during the proof, and a build that was stopped are
+  refused too.
+- **No `[fits]` in the base's profile, or a lane with no worktree:** merged, with a `fits: ...` line in `warnings` that says
+  the PR is not proven to build with the base.

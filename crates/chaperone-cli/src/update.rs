@@ -156,11 +156,7 @@ fn look(
     let base = bases.entry(clone.clone());
     let base = base.or_insert_with(|| fetched(wt).map_err(|e| ErrorBody::from_cli(&e).message));
     let base = base.clone().map_err(CliError::Internal)?;
-    let file = beside(db, &format!(".lane-{}.base", item.id));
-    let told = || match std::fs::read_to_string(&file) {
-        Err(e) if e.kind() == ErrorKind::NotFound => Ok(false),
-        read => read.map(|last| last == base).map_err(LedgerError::from),
-    };
+    let file = told_base(db, item.id);
     let files = git::conflicts(Path::new("git"), wt, &base, &head, until);
     let files = files.map_err(CliError::Internal)?;
     let handed = lane.board.as_ref().filter(|b| b.ready);
@@ -173,16 +169,11 @@ fn look(
         return Ok(Seen::Quiet);
     }
     let name = item.agent.as_deref().unwrap_or_default();
-    let (agents, _) = herdr_agents().map_err(CliError::Internal)?;
-    let mut agents = agents.as_array().into_iter().flatten();
-    let Some(agent) = agents.find(|a| a["name"] == name) else {
-        return Ok(Seen::Passed(Some(format!("no agent {name} runs"))));
+    let idle = match idle(name)? {
+        Ok(idle) => idle,
+        Err(why) => return Ok(Seen::Passed(Some(why))),
     };
-    if agent["agent_status"] == "blocked" {
-        return Ok(Seen::Passed(Some(format!("agent {name} shows a dialog"))));
-    }
-    let idle = matches!(agent["agent_status"].as_str(), Some("idle" | "done"));
-    if files.is_empty() || told()? {
+    if files.is_empty() || told(&file, &base)? {
         let checks = lane.progress.running_check.is_some();
         if idle && !checks && lane.progress.idle_mins >= QUIET_MINS {
             let why =
@@ -193,42 +184,144 @@ fn look(
         return Ok(Seen::Quiet);
     }
     taken.insert(clone);
-    let Ok(_lock) = lock_lane(db, item.id)? else {
-        return Ok(Seen::Waits("a check of it runs".into()));
+    let named = in_conflict(&files);
+    let problem = format!("no longer merges with it. Conflicts: {named}");
+    let prompt = prompt(&base, &head, &problem, "");
+    let key = format!("update:{base}");
+    Ok(
+        match tell(ledger, db, actor, item, idle, (&file, &base), &prompt, key)? {
+            Told::Now => Seen::Told(base, files),
+            Told::Before => Seen::Quiet,
+            Told::Waits(why) => Seen::Waits(why),
+        },
+    )
+}
+
+enum Told {
+    Now,
+    Before,
+    Waits(String),
+}
+
+/// The base a lane was last told to merge.
+fn told_base(db: &Path, work: i64) -> PathBuf {
+    beside(db, &format!(".lane-{work}.base"))
+}
+
+fn told(file: &Path, what: &str) -> Result<bool, LedgerError> {
+    match std::fs::read_to_string(file) {
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(false),
+        read => Ok(read? == what),
+    }
+}
+
+/// Whether the agent `name` waits for a prompt, or why it can take none.
+fn idle(name: &str) -> Result<Result<bool, String>, CliError> {
+    let (agents, _) = herdr_agents().map_err(CliError::Internal)?;
+    let mut agents = agents.as_array().into_iter().flatten();
+    let Some(agent) = agents.find(|a| a["name"] == name) else {
+        return Ok(Err(format!("no agent {name} runs")));
     };
-    // Another sweep may have told it since.
-    if told()? {
-        return Ok(Seen::Quiet);
-    }
-    if !idle {
-        return Ok(Seen::Waits(format!("agent {name} is busy")));
-    }
+    Ok(match agent["agent_status"].as_str() {
+        Some("blocked") => Err(format!("agent {name} shows a dialog")),
+        status => Ok(matches!(status, Some("idle" | "done"))),
+    })
+}
+
+fn in_conflict(files: &[String]) -> String {
     let more = match files.len().saturating_sub(FILES) {
         0 => String::new(),
         n => format!(" and {n} more"),
     };
-    let named = files[..files.len().min(FILES)].join(", ");
-    let prompt = unbroken(&format!(
-        "Chaperone (update): the base branch is at {base}, and your branch at {} no longer merges \
-         with it. Conflicts: {named}{more}. If you are ready or have a PR open, first hand off \
-         `active`, next_action `merging the base`. Finish what is under way, then `git fetch \
-         origin` and `git merge {base}`, {MERGE_ONLY}. Then go back to \
-         where you were: a lane past building verifies and hands off ready again. Ask only if \
-         both sides cannot stay; else nobody has to answer this.",
-        short(&head)
-    ));
-    prompt_agent(OsStr::new("herdr"), name, &prompt).map_err(CliError::Internal)?;
-    std::fs::write(&file, &base).map_err(LedgerError::from)?;
+    format!("{}{more}", files[..files.len().min(FILES)].join(", "))
+}
+
+fn prompt(base: &str, head: &str, problem: &str, then: &str) -> String {
+    unbroken(&format!(
+        "Chaperone (update): the base branch is at {base}, and your branch at {} {problem}. If \
+         you are ready or have a PR open, first hand off `active`, next_action `merging the \
+         base`. Finish what is under way, then `git fetch origin` and `git merge {base}`, \
+         {MERGE_ONLY}.{then} Then go back to where you were: a lane past building verifies and \
+         hands off ready again. Ask only if both sides cannot stay; else nobody has to answer \
+         this.",
+        short(head)
+    ))
+}
+
+/// Prompts the lane's agent once for what `file` then holds.
+#[allow(clippy::too_many_arguments)]
+fn tell(
+    ledger: &Ledger,
+    db: &Path,
+    actor: &Actor,
+    item: &WorkItem,
+    idle: bool,
+    (file, what): (&Path, &str),
+    prompt: &str,
+    key: String,
+) -> Result<Told, CliError> {
+    let Ok(_lock) = lock_lane(db, item.id)? else {
+        return Ok(Told::Waits("a check of it runs".into()));
+    };
+    // Another sweep or merge may have told it since.
+    if told(file, what)? {
+        return Ok(Told::Before);
+    }
+    let name = item.agent.as_deref().unwrap_or_default();
+    if !idle {
+        return Ok(Told::Waits(format!("agent {name} is busy")));
+    }
+    prompt_agent(OsStr::new("herdr"), name, prompt).map_err(CliError::Internal)?;
+    std::fs::write(file, what).map_err(LedgerError::from)?;
     let record = AttentionInput {
         work: item.id,
         kind: "prompted".into(),
         by: "orchestrator".into(),
         note: Some(prompt.chars().take(NOTE_CHARS).collect()),
-        idempotency_key: Some(format!("update:{base}")),
+        idempotency_key: Some(key),
         ..AttentionInput::default()
     };
     ledger.attention_record(actor, &record)??;
-    Ok(Seen::Told(base, files))
+    Ok(Told::Now)
+}
+
+/// Tells lane `item`, once for the two commits, that its PR at `head` does not fit `base`.
+/// `Err` says why it does not know yet.
+pub fn tell_unfit(
+    ledger: &Ledger,
+    db: &Path,
+    actor: &Actor,
+    item: &WorkItem,
+    (head, base): (&str, &str),
+    problem: &str,
+    conflict: bool,
+) -> Result<(), String> {
+    let said = |e: CliError| ErrorBody::from_cli(&e).message;
+    let (file, what, then) = if conflict {
+        (told_base(db, item.id), base.to_string(), String::new())
+    } else {
+        let then = format!(
+            " Fix what fails in a commit after the merge (`chaperone check run fits --work {}` \
+             has the end of the output).",
+            item.id
+        );
+        let file = beside(db, &format!(".lane-{}.unfit", item.id));
+        (file, format!("{head} {base}"), then)
+    };
+    if told(&file, &what).map_err(|e| said(e.into()))? {
+        return Ok(());
+    }
+    let idle = idle(item.agent.as_deref().unwrap_or_default()).map_err(said)??;
+    let key = if conflict {
+        format!("update:{base}")
+    } else {
+        format!("unfit:{head}:{base}")
+    };
+    let prompt = prompt(base, head, problem, &then);
+    match tell(ledger, db, actor, item, idle, (&file, &what), &prompt, key).map_err(said)? {
+        Told::Now | Told::Before => Ok(()),
+        Told::Waits(why) => Err(why),
+    }
 }
 
 pub fn base_branch(wt: &Path, base: &str, until: Instant) -> Result<String, CliError> {
