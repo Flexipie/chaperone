@@ -528,7 +528,17 @@ impl Job {
                     }
                     None => {
                         let by = by.as_deref();
-                        let out = merge::merge(&ledger, db, work, Some(head), None, by, &actor);
+                        let out = merge::merge(
+                            &ledger,
+                            db,
+                            work,
+                            Some(head),
+                            None,
+                            by,
+                            &actor,
+                            &|_| (),
+                            None,
+                        );
                         (one(out.map_err(said)?), String::new())
                     }
                 };
@@ -536,6 +546,11 @@ impl Job {
                     Some(sha) => format!("Merged {} as {}{on}", str(&out, "pr"), short(sha)),
                     None => format!("{} is in GitHub's merge queue", str(&out, "pr")),
                 };
+                let warnings = out["warnings"].as_array().into_iter().flatten();
+                let mut warnings = warnings.filter_map(Value::as_str);
+                if let Some(why) = warnings.find_map(|w| w.strip_prefix("fits: ")) {
+                    said += &format!(", {why}");
+                }
                 if let Some(why) = out["tell_error"].as_str() {
                     said += &format!(", but the lane was not told: {why}");
                 }

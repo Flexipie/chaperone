@@ -25,6 +25,14 @@ pub fn pin(base: &str, commit: String) {
     pinned.insert(base_ref(base), commit);
 }
 
+/// Reads every base from its ref again, for a process that goes on after the base moved.
+pub fn unpin() {
+    PINNED
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clear();
+}
+
 /// The commit [`pin`] gave `base`.
 pub fn pinned(base: &str) -> Option<String> {
     let pinned = PINNED.lock().unwrap_or_else(PoisonError::into_inner);

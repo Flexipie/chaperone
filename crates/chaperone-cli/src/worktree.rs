@@ -13,6 +13,7 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 use crate::checks::executable;
+use crate::entry::glob;
 
 /// The ref lives in the lane's clone, so this is a speed bump, not a guarantee.
 pub const REPO_PROFILE: &str = ".chaperone/profile.toml";
@@ -591,6 +592,15 @@ pub struct BaseCode {
     pub hash: String,
     pub base: &'static str,
     pub commit: String,
+}
+
+impl BaseCode {
+    /// GitHub runs a PR's own workflows and test config: one that changes `path` could weaken the
+    /// jobs of `ci_tests`.
+    pub fn decides_ci(&self, path: &str) -> bool {
+        matches!(path.split('/').next(), Some(".github" | ".config"))
+            || self.ci_config.iter().any(|g| glob(g, path))
+    }
 }
 
 pub fn code_globs(bin: &Path, dir: &Path, deadline: Instant) -> Result<Option<BaseCode>, Error> {

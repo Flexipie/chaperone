@@ -12,6 +12,7 @@ mod eval;
 mod evidence;
 mod explain;
 mod first_lane;
+mod fits;
 mod holds;
 mod hook;
 mod inbox;
@@ -274,6 +275,8 @@ fn run(cli: Cli, text: bool, asked: &Asked, meta: &mut Meta) -> Result<Outcome, 
                 despite_threads.as_deref(),
                 by.as_deref(),
                 &actor,
+                &|said| eprintln!("{said}"),
+                None,
             )
         }
         Cmd::Approve {
