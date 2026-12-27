@@ -767,7 +767,6 @@ impl Ui<'_> {
         // What a title had at 80 columns before RUN, TOTAL and STARTED came (#800).
         let least = (36 + 2 * gap).saturating_sub(key + model_w.min(10 + gap));
         let wide = area.width >= WIDE;
-        // In the order they come back in as the screen gets wider.
         let mut room = true;
         let mut extra = |width: usize, always: bool| {
             room = always || (room && free >= least + width);
