@@ -1,0 +1,29 @@
+# `migrate`, `doctor`, `install`, `timer`, `slot`, `pipeline` and `hook`
+
+`migrate`: write, no event. No actor.
+
+`doctor`: read.
+
+`install`: no ledger, writes the marketplace dir, calls claude.
+
+`uninstall`: no ledger, removes the marketplace dir, calls claude.
+
+`timer install`: no ledger, writes the timer's files, calls systemctl or launchctl.
+
+`timer check`: read, no ledger, calls systemctl or launchctl.
+
+`timer remove`: no ledger, deletes the timer's files, calls systemctl or launchctl.
+
+`slot run`: reads and writes the session's lane, if it has one (in a smoke only the lane's repo is known, from
+`$CHAPERONE_SLOT_REPO`).
+
+`slot list`: read, no ledger.
+
+`pipeline current`: read, no ledger. Hidden.
+
+`pipeline limits`: read (the ledger only with `--work`). Hidden.
+
+`hook`: read; `stop-failure`, `resume` and `prompt` write, as do `session-start` and `stop` that hand over an answer, and any that
+stops a session for its account. No actor. Hidden.
+
+`reread-machines`: internal, another command starts it as a process of its own. Hidden.

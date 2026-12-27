@@ -1,0 +1,36 @@
+# `work`
+
+`work create`: write, `--dry-run`. `--source` is `linear`, `github`, `note`, `issue` or `manual`, else `invalid_input`.
+
+`work get`: read.
+
+`work list`: read, paged. `--status` takes the statuses of the contract.
+
+`work claim`: write, `--dry-run`.
+
+`work update`: write, `--dry-run`. `--status` takes the statuses of the contract.
+
+`work heartbeat`: write with no event, `--dry-run`. Hidden.
+
+`work cancel`: destructive, `--dry-run`.
+
+`work handoff`: write, `--dry-run`; a ready or done one may call gh.
+
+`work words`: write, `--dry-run`.
+
+`work handoffs`: read.
+
+`work events`: read. Hidden.
+
+`work ready`: write, `--dry-run`. Hidden. Without the owner's yes: never a session that has held the lane; an orchestrator up
+to the repo's tier.
+
+`work merged`: write. The owner by default.
+
+`work sweep-merged`: write. Hidden.
+
+`work go-on`: write. The owner by default.
+
+`work rate`: write.
+
+`work board`: read. Hidden.

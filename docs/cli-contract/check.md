@@ -1,0 +1,21 @@
+# `check`, `verify` and `evidence`
+
+`check record`: write. With `--outcome skipped`, `--reason` is `measure`, `investigation`, `docs` or `tests` for `plan_check`, and
+`nothing_runs`, `attempt_failed` or `small_change` for `smoke`.
+
+`check run`: write.
+
+`check waive`: write. `size` with no `--lines`: only a session that has held the lane. The others without the owner's yes: never
+such a session; an orchestrator up to the repo's tier, and at any tier for `recheck`, once per lane, and for the `size` of a lane
+that gave its own reason.
+
+`check overturn`: write. Hidden. Without the owner's yes: never a session that has held the lane; an orchestrator up to the repo's
+tier.
+
+`check list`: read.
+
+`check prune`: read, removes directories. Hidden.
+
+`verify`: write; with `--hand-off` pushes and calls gh.
+
+`evidence show`: read, no ledger.
