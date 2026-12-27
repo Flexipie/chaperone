@@ -246,6 +246,29 @@ fn pr_open_names_the_unreliable_tests() {
     assert!(body.contains(line), "{body}");
 }
 
+#[test]
+fn pr_open_names_the_smoke_that_was_not_run() {
+    let lane = lane(&[], "");
+    let p = json!({"check": "smoke", "producer": {"kind": "harness"}, "outcome": "ran",
+        "head_sha": git(&lane.wt, &["rev-parse", "feat"], &[]), "result": "pass",
+        "not_run": [{"name": "mac", "why": "needs macos, this machine is linux"}]});
+    let conn = rusqlite::Connection::open(&lane.db).unwrap();
+    let sql = "INSERT INTO events (lane_id, kind, payload_json, at) VALUES
+        (1, 'check.finished', ?1, '2026-12-26T00:00:00.000Z')";
+    conn.execute(sql, [p.to_string()]).unwrap();
+    lane.run("lane", &["pr", "open", "--work", "1"]);
+    let body = lane.file("body.md");
+    let line = "harness run pass; not run: mac needs macos, this machine is linux\n";
+    assert!(body.contains(line), "{body}");
+
+    git(&lane.wt, &["add", "."], &[("docs/n.md", b"x\n")]);
+    git(&lane.wt, &["commit", "-qm", "docs"], &[]);
+    lane.run("lane", &["pr", "open", "--work", "1"]);
+    let body = lane.file("body.md");
+    let line = "- Smoke: not run: mac needs macos, this machine is linux\n";
+    assert!(body.contains(line), "{body}");
+}
+
 /// `lane` with `feat` rebuilt on a branch `lower`, pushed when `push`.
 fn stacked(create: &[&str], push: &[&str]) -> Lane {
     let lane = lane(create, "");

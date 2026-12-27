@@ -21,7 +21,7 @@ use crate::checks::refuse;
 use crate::cli::{BotArgs, BotsCmd};
 use crate::issues::same;
 use crate::lanes::{SHARED_SECS, things};
-use crate::machines::{ALL_LANES, BOTS, Machines, QUEUE, argv};
+use crate::machines::{ALL_LANES, BOTS, Machines, QUEUE};
 use crate::merge::from_another;
 use crate::output::{CliError, ErrorBody, Meta, Outcome};
 use crate::queue;
@@ -94,12 +94,14 @@ struct Bots {
     command: Vec<String>,
 }
 
+/// `there` is `cmd` as another machine is given it.
 pub fn run(
     ledger: &Ledger,
     db: &Path,
     machines: &Machines,
     on: Option<&str>,
     cmd: BotsCmd,
+    there: &[String],
     meta: &mut Meta,
 ) -> Result<Outcome, CliError> {
     let (act, BotArgs { id, actor }) = match cmd {
@@ -109,7 +111,7 @@ pub fn run(
         BotsCmd::Resume(bot) => ("resume", bot),
     };
     if let Some(remote) = machines.remote(on)? {
-        let mut done = remote.bot(&argv())?;
+        let mut done = remote.bot(there)?;
         done["machine"] = json!(on);
         let _ = machines.refresh(BOTS);
         return Ok(Outcome::One(done));

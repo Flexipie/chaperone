@@ -139,3 +139,21 @@ fn doctor_reports_what_it_cannot_read() {
     std::fs::remove_file(m.path("home/.claude.json")).unwrap();
     assert!(m.found()[1].contains(".claude.json: No such file"));
 }
+
+#[test]
+fn doctor_names_tests_this_machine_can_run_none_of() {
+    let here = std::env::consts::OS;
+    let other = if here == "macos" { "linux" } else { "macos" };
+    let suite = format!(
+        "[[tests.suites]]\nname = \"far\"\nneeds = {{ system = \"{other}\" }}\ncommands = [[\"x\"]]\n"
+    );
+    let m = Machine::ready(&suite);
+    let why = format!("far needs {other}, this machine is {here}");
+    let want = [format!(
+        "tool: o/r: this machine can run none of the tests: {why}"
+    )];
+    assert_eq!(m.found(), want);
+    let m = Machine::ready(&format!("[tests]\ncommands = [[\"true\"]]\n{suite}"));
+    let clean = m.run(&["doctor"]);
+    assert!(clean["data"]["repos"]["o/r"].is_string(), "{clean}");
+}

@@ -3,13 +3,17 @@
 
 use std::cell::RefCell;
 use std::collections::HashMap;
+use std::env::consts::OS;
 use std::path::Path;
 use std::time::Instant;
 
 use chaperone_core::git::{BASES, Failure, base_commit, git};
 use chaperone_core::risk::Tier;
 use serde::Deserialize;
+use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
+
+use crate::checks::executable;
 
 /// The ref lives in the lane's clone, so this is a speed bump, not a guarantee.
 pub const REPO_PROFILE: &str = ".chaperone/profile.toml";
@@ -28,8 +32,12 @@ pub enum Error {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Tests {
-    /// Each argv runs with no shell reading it.
+    /// Each argv runs with no shell reading it, on any machine.
+    #[serde(default)]
     pub commands: Vec<Vec<String>>,
+    /// Run after `commands` (or `changed`), each only on a machine that has what it needs.
+    #[serde(default)]
+    pub suites: Vec<Suite>,
     /// `[tests]` only: one argv run in place of `commands`, given the merge base, the head and
     /// a file of the changed paths as `CHAPERONE_BASE`, `CHAPERONE_HEAD` and `CHAPERONE_CHANGED`.
     pub changed: Option<Vec<String>>,
@@ -39,6 +47,62 @@ pub struct Tests {
     pub target_dir: Option<String>,
     /// For the checkout and every command together (default 1800).
     pub timeout_secs: Option<u64>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Suite {
+    pub name: String,
+    #[serde(default)]
+    pub needs: Needs,
+    pub commands: Vec<Vec<String>>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Needs {
+    pub system: System,
+    /// Each looked up on PATH.
+    pub tools: Vec<String>,
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum System {
+    #[default]
+    Any,
+    Linux,
+    Macos,
+}
+
+impl Needs {
+    /// Why this machine cannot run it.
+    fn lacks(&self) -> Option<String> {
+        let system = match self.system {
+            System::Any => OS,
+            System::Linux => "linux",
+            System::Macos => "macos",
+        };
+        let other = (system != OS).then(|| format!("needs {system}, this machine is {OS}"));
+        let tools = self.tools.iter().filter(|t| !executable(Path::new(""), t));
+        let tools = tools.map(|t| format!("needs {t}, not on this machine's PATH"));
+        let why: Vec<_> = other.into_iter().chain(tools).collect();
+        (!why.is_empty()).then(|| why.join("; "))
+    }
+}
+
+impl Tests {
+    /// The commands of the suites this machine can run, and `{name, why}` of each it cannot.
+    pub fn suites_here(&self) -> (Vec<Vec<String>>, Vec<Value>) {
+        let (mut commands, mut not_run) = (Vec::new(), Vec::new());
+        for suite in &self.suites {
+            match suite.needs.lacks() {
+                None => commands.extend(suite.commands.iter().cloned()),
+                Some(why) => not_run.push(json!({"name": suite.name, "why": why})),
+            }
+        }
+        (commands, not_run)
+    }
 }
 
 /// Its own table, so a binary that predates it still loads the profile.
@@ -133,11 +197,34 @@ pub fn commands_in(
         Ok(t) => t,
         Err(e) => return bad(e.message()),
     };
-    let Some(tests) =
-        tests.filter(|t| !t.commands.is_empty() && t.commands.iter().all(|c| !c.is_empty()))
-    else {
+    let Some(tests) = tests.filter(|t| {
+        (!t.commands.is_empty() || !t.suites.is_empty() && t.changed.is_none())
+            && t.commands.iter().all(|c| !c.is_empty())
+    }) else {
         return bad(&format!("no [{table}] commands (each a non-empty argv)"));
     };
+    for (i, suite) in tests.suites.iter().enumerate() {
+        if tests.suites[..i].iter().any(|s| s.name == suite.name) {
+            return bad(&format!(
+                "two of [[{table}.suites]] are named {:?}",
+                suite.name
+            ));
+        }
+        let commands = &suite.commands;
+        if suite.name.trim().is_empty() || commands.is_empty() || commands.iter().any(Vec::is_empty)
+        {
+            return bad(&format!(
+                "each of [[{table}.suites]] needs a name and commands (each a non-empty argv)"
+            ));
+        }
+        let mut tools = suite.needs.tools.iter();
+        if let Some(tool) = tools.find(|t| t.is_empty() || t.contains('/')) {
+            return bad(&format!(
+                "[[{table}.suites]] {}: tool {tool:?} is not a name to look up on PATH",
+                suite.name
+            ));
+        }
+    }
     if tests
         .timeout_secs
         .is_some_and(|t| !(1..=86_400).contains(&t))
@@ -168,7 +255,8 @@ pub fn commands_in(
         Err(e) => return bad(&format!("[rerun] {}", e.message())),
     };
     if let Some(r) = &rerun {
-        let mut commands = tests.commands.iter().chain(&tests.changed);
+        let suites = tests.suites.iter().flat_map(|s| &s.commands);
+        let mut commands = tests.commands.iter().chain(&tests.changed).chain(suites);
         if !commands.any(|c| r.command.starts_with(c)) {
             return bad("[rerun] command must start with one of the [tests] commands");
         }
