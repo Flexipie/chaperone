@@ -662,11 +662,14 @@ fn a_question_has_the_cause_in_one_line_with_its_mark() {
     let issue = |text: Value| line(&Lane::of(&head, Some(text), None));
     let said = issue(json!({"title": "t", "body": "Drafts get\nlost.\n\nMore."}));
     assert_eq!(said, "from the issue: \"Drafts get lost.\"");
-    let unread = issue(json!({"error": "gh is down"}));
-    let why = "not known: nobody recorded it, and the issue could not be read: gh is down";
+    let unread = issue(json!({"error": "gh is down\r\ntry again"}));
+    let why =
+        "not known: nobody recorded it, and the issue could not be read: gh is down try again";
     assert_eq!(unread, why);
-    let nothing = line(&Lane::new(&head));
-    assert!(nothing.starts_with("not known: nobody recorded it"));
+    let silent = issue(json!({"title": "t", "body": "done when: x"}));
+    assert!(silent.ends_with("no issue text says it before its done-when"));
+    let never_read = line(&Lane::new(&head));
+    assert!(never_read.starts_with("not known: nobody recorded it, and no issue text is stored"));
 }
 
 #[test]

@@ -160,7 +160,7 @@ impl Setup {
 }
 
 const WHY: &str = "why the work exists, not known: nobody recorded it, and the issue could not be \
-    read: gh issue view: ";
+    read: gh issue view:";
 
 /// Both ledgers give the question the same id. The text reaches the server's
 /// shell as one word, and a second answer is the server's own refusal.

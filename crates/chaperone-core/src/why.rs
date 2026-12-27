@@ -66,7 +66,13 @@ pub(crate) fn of(ledger: &Ledger, item: &WorkItem) -> Result<Why, LedgerError> {
     {
         source = serde_json::from_str(&text).map_err(std::io::Error::other)?;
     }
+    if source.is_null() {
+        let why = "nobody recorded it, and no issue text is stored: a GitHub issue is read when \
+                   its lane starts";
+        return Ok(Why::Unknown(why.into()));
+    }
     if let Some(e) = source["error"].as_str() {
+        let e = e.split_whitespace().collect::<Vec<_>>().join(" ");
         let why = format!("nobody recorded it, and the issue could not be read: {e}");
         return Ok(Why::Unknown(why));
     }
