@@ -1175,6 +1175,29 @@ impl Risky {
         assert!(ok, "{asked}");
     }
 
+    /// GitHub has the lane's PR on `base`, or cannot say.
+    fn targets(&self, base: Option<&str>) {
+        let gh = self.dir.path().join("bin/gh");
+        let body = std::fs::read_to_string(gh.with_extension("body")).unwrap();
+        let (_, body) = body.split_once("#base\n").unwrap_or(("", &body));
+        let pr = match base {
+            Some(base) => format!("echo '{{\"base\":\"{base}\",\"test_merge\":\"m\"}}'; exit"),
+            None => "echo down >&2; exit 1".into(),
+        };
+        let open = base.filter(|b| *b != "main").unwrap_or_default();
+        let script = format!(
+            "case \"$*\" in *'/pulls/1 '*) {pr};; *'pulls?state=open'*) echo '{open}'; exit;; esac\n#base\n{body}"
+        );
+        common::program(&gh, &script);
+    }
+
+    fn high_risk_read(&self) {
+        self.harness(
+            json!({"check": "high_risk_review", "outcome": "ran", "complete": true,
+            "head_sha": self.head, "findings": []}),
+        );
+    }
+
     fn measured(&self) {
         let (ok, out) = self.run("lane", &["check", "run", "diff", "--work", "1"]);
         assert!(ok, "{out}");
@@ -2621,6 +2644,11 @@ fn an_approval_holds_while_the_lane_only_merges_the_base() {
             lane.head
         );
         assert_eq!(lane.count(&from), 1);
+        if merges["why"].as_str().unwrap().starts_with("high") {
+            let unread = "the high-risk review has not read the merge of the base";
+            lane.shell_refused(false, &ORCHESTRATOR, &MERGE, unread);
+            lane.high_risk_read();
+        }
         let (ok, out) = lane.shell(false, &ORCHESTRATOR, &MERGE);
         assert!(
             ok && out["merge_sha"] == "e".repeat(40),
@@ -2761,6 +2789,82 @@ fn an_overrule_ends_an_approval() {
         let (ok, out) = lane.shell(false, &ORCHESTRATOR, &MERGE);
         assert!(ok, "{out}");
     }
+}
+
+#[test]
+fn a_carried_approval_does_not_lift_an_overrule_the_lane_has_not_read() {
+    let mut lane = high();
+    lane.overruled();
+    assert!(lane.shell(true, &[], &APPROVE).0);
+    lane.merges_base(("one.txt", "1\n"), None);
+    lane.hand_off();
+    lane.measured();
+    assert_eq!(lane.approvals(), 2);
+    lane.high_risk_read();
+    lane.shell_refused(false, &ORCHESTRATOR, &MERGE, "the owner overruled a choice");
+}
+
+#[test]
+fn an_approval_is_carried_only_over_the_repos_default_branch() {
+    // A branch of the lane's own, with a commit the owner never saw.
+    let helper = |lane: &Risky| {
+        lane.git(&["checkout", "-qb", "helper", "main"]);
+        std::fs::write(lane.dir.path().join("wt/unseen.rs"), "unseen\n").unwrap();
+        lane.git(&["add", "."]);
+        lane.git(&["commit", "-qm", "unseen"]);
+        lane.git(&["update-ref", "refs/remotes/origin/helper", "helper"]);
+        lane.git(&["checkout", "-q", "feat"]);
+        lane.git(&["update-ref", "refs/remotes/origin/feat", "feat"]);
+    };
+    let merges = |lane: &mut Risky, branch: &str| {
+        lane.git(&["merge", "-q", "--no-edit", branch]);
+        lane.hand_off();
+        lane.measured();
+    };
+
+    let mut lane = high();
+    assert!(lane.shell(true, &[], &APPROVE).0);
+    helper(&lane);
+    lane.targets(Some("helper"));
+    merges(&mut lane, "helper");
+    assert_eq!(lane.approvals(), 1, "the PR is on the lane's own branch");
+    lane.targets(Some("main"));
+    lane.shell_refused(false, &ORCHESTRATOR, &MERGE, NEEDS_YES);
+
+    let mut lane = high();
+    helper(&lane);
+    lane.targets(Some("helper"));
+    merges(&mut lane, "helper");
+    assert!(lane.shell(true, &[], &APPROVE).0);
+    lane.targets(Some("main"));
+    lane.merges_base(("one.txt", "1\n"), None);
+    lane.hand_off();
+    lane.measured();
+    assert_eq!(
+        lane.approvals(),
+        1,
+        "the owner saw the PR on another branch"
+    );
+
+    let mut lane = high();
+    assert!(lane.shell(true, &[], &APPROVE).0);
+    lane.merges_base(("one.txt", "1\n"), None);
+    lane.hand_off();
+    lane.targets(None);
+    lane.measured();
+    assert_eq!(
+        lane.approvals(),
+        1,
+        "GitHub does not say what the PR targets"
+    );
+    lane.targets(Some("main"));
+    lane.measured();
+    assert_eq!(lane.approvals(), 2);
+    lane.high_risk_read();
+    lane.targets(Some("helper"));
+    lane.git(&["update-ref", "refs/remotes/origin/helper", "main"]);
+    let moved = "no longer targets the repo's default branch";
+    lane.shell_refused(false, &ORCHESTRATOR, &MERGE, moved);
 }
 
 /// (case other-pr)

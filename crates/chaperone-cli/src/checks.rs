@@ -51,6 +51,7 @@ use crate::cli::{
     WaiveKind,
 };
 use crate::entry::glob;
+use crate::fits::default_base;
 use crate::high_risk;
 use crate::machines::ran_on;
 use crate::merge::risk;
@@ -2180,8 +2181,9 @@ pub(crate) fn run_diff(
     one(ran)
 }
 
-/// The owner's approval of an earlier commit holds for `head` when only the base was merged since.
-/// What git cannot read carries none.
+/// The owner's approval of an earlier commit holds for `head` when only the default branch was
+/// merged since, as GitHub has it: the lane can point its PR at a branch of its own. What cannot
+/// be read carries none.
 fn carry_approval(
     ledger: &Ledger,
     db: &Path,
@@ -2191,10 +2193,19 @@ fn carry_approval(
     head: &str,
     actor: &Actor,
 ) -> Result<(), CliError> {
-    for from in ledger.approvals_to_carry(work, pr, head)? {
-        let diff = merge_base(wt, base, head).and_then(|base| {
-            merged_again(db, wt, work, &from.head_sha, (&base, head), WHOLE_FILES)
-        });
+    let found = ledger.approvals_to_carry(work, pr, head)?;
+    if found.is_empty() || !git::BASES.contains(&base) {
+        return Ok(());
+    }
+    let Ok(Some(tip)) = default_base(pr) else {
+        return Ok(());
+    };
+    let Ok(base) = merge_base(wt, &tip, head) else {
+        return Ok(());
+    };
+    for from in found {
+        let since = (&*base, head);
+        let diff = merged_again(db, wt, work, &from.head_sha, since, WHOLE_FILES);
         if matches!(diff, Ok(Some(diff)) if adds_nothing(&diff)) {
             ledger.carry_approval(actor, (work, pr), head, &from)??;
             break;

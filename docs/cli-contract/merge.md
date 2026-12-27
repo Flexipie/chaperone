@@ -6,7 +6,8 @@
 tier, a commit the owner approved, or a lane with full send on (neither where the tier is `none`), with every CI check passed.
 
 `approve`: write. No actor. The approval holds for a later commit when the lane only merged the base since, with conflicts only
-resolved to lines of either side, and the risk tier is not higher. An overrule after it ends it.
+resolved to lines of either side, the PR targets the repo's default branch and the risk tier is not higher. An overrule after
+it ends it. An orchestrator's `merge` on it waits for the high-risk review of the new commit, an hour at most.
 
 `reviews record`: write.
 

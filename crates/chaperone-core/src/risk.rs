@@ -179,21 +179,13 @@ impl Ledger {
     }
 
     pub fn merge_approved(&self, work: i64, pr: &str, head: &str) -> Result<bool, LedgerError> {
-        Ok(self.merge_approved_at(work, pr, head)?.is_some())
+        Ok(self.approval(work, pr, head)?.is_some())
     }
 
-    pub fn merge_approved_at(
-        &self,
-        work: i64,
-        pr: &str,
-        head: &str,
-    ) -> Result<Option<String>, LedgerError> {
-        Ok(self.approval(work, pr, head)?.map(|(at, _)| at))
-    }
-
+    /// When it was recorded, and what it was carried from.
     /// None once a choice was overruled after the owner's yes. A carried one holds up to the tier
     /// the owner approved.
-    fn approval(
+    pub fn approval(
         &self,
         work: i64,
         pr: &str,
@@ -222,7 +214,8 @@ impl Ledger {
     }
 
     /// The owner's approvals of earlier commits of `pr` that `head` may take over when only the
-    /// base was merged since, newest first: none when `head` has one.
+    /// base was merged since, newest first: none when `head` has one. Not one measured against
+    /// another branch than the default one, whose commits the owner was not shown.
     pub fn approvals_to_carry(
         &self,
         work: i64,
@@ -234,7 +227,8 @@ impl Ledger {
         }
         let mut stmt = self.conn().prepare(
             "SELECT id, payload_json->>'$.head_sha',
-                    (SELECT d.payload_json->>'$.risk.tier' FROM events d
+                    (SELECT CASE WHEN d.payload_json->>'$.base' LIKE 'refs/%' THEN NULL
+                              ELSE d.payload_json->>'$.risk.tier' END FROM events d
                       WHERE d.lane_id = ?1 AND d.kind = 'check.finished' AND d.id < e.id
                         AND d.payload_json->>'$.check' = 'diff'
                         AND d.payload_json->>'$.producer.kind' = 'harness'
@@ -290,7 +284,7 @@ impl Ledger {
     }
 
     /// A choice on the lane was overruled, and the lane has not handed off since it read that, nor
-    /// the owner approved `head` since.
+    /// the owner approved `head` since. An approval carried to `head` is none: they did not see it.
     pub fn overrule_holds(
         &self,
         work: i64,
@@ -299,7 +293,8 @@ impl Ledger {
     ) -> Result<bool, LedgerError> {
         let sql = format!(
             "SELECT 1 FROM (SELECT id AS asked FROM events WHERE {OVERRULE_OF})
-             WHERE asked > coalesce((SELECT max({YES}) FROM events WHERE {APPROVAL_OF}), 0)
+             WHERE asked > coalesce((SELECT max(id) FROM events
+                      WHERE {APPROVAL_OF} AND payload_json->>'$.from' IS NULL), 0)
                AND NOT EXISTS (SELECT 1 FROM events
                  WHERE idempotency_key = 'attention:' || ?1 || ':read:' || asked
                    AND id < (SELECT max(id) FROM events WHERE lane_id = ?1 AND {IS_HANDOFF}))"

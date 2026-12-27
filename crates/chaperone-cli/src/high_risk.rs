@@ -40,6 +40,12 @@ pub fn to_come(ledger: &Ledger, item: &WorkItem, handed: &str) -> Result<bool, C
     Ok(!state.settled() && state.failed < plan.attempts)
 }
 
+/// [`to_come`], an hour at most: that is past any review's time limit, and one that cannot run
+/// holds no lane back.
+pub fn waits(ledger: &Ledger, item: &WorkItem, handed: &str) -> Result<bool, CliError> {
+    Ok(item.updated_at > ledger.orchestrator_lease_ago()? && to_come(ledger, item, handed)?)
+}
+
 /// Each review runs in a process of its own: `queue run` ends long before it does.
 pub fn start(ledger: &Ledger, db: &Path) -> Value {
     let started = || -> Result<Vec<Value>, CliError> {

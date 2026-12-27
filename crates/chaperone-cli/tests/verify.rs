@@ -7281,6 +7281,19 @@ fn a_ready_line_waits_for_the_high_risk_review_an_hour_at_most() {
     let (code, sent) = lane.run("owner", &["queue", "full-send", "on", "1"]);
     assert_eq!(code, 0, "{sent}");
     assert!(!line(), "full send does not skip the wait");
+    let ledger = chaperone_core::ledger::Ledger::open(&lane.db).unwrap();
+    let from = chaperone_core::risk::CarriedFrom {
+        event: 1,
+        head_sha: "a".repeat(40),
+        tier: chaperone_core::risk::Tier::High,
+    };
+    let harness = chaperone_core::ledger::Actor {
+        agent: Some("harness".into()),
+        session: Some("harness".into()),
+    };
+    let carried = ledger.carry_approval(&harness, (1, "o/r#7"), &lane.head(), &from);
+    carried.unwrap().unwrap();
+    assert!(!line(), "nor does a yes carried from an earlier commit");
     assert_eq!(lane.starts(), 1);
     lane.high_risk_ends(2);
     assert!(line(), "it is not tried again");

@@ -31,6 +31,14 @@ pub struct Pair {
     base: String,
 }
 
+/// The tip GitHub has of the repo's default branch, when `pr` targets that.
+pub fn default_base(pr: &str) -> Result<Option<String>, String> {
+    let (repo, n) = pr.split_once('#').unwrap_or_default();
+    let v = gh(&format!("repos/{repo}/pulls/{n}"), "{base: .base.ref}")?;
+    let (default, tip) = forge_tip(repo, None).map_err(message)?;
+    Ok((v["base"] == default.as_str()).then_some(tip))
+}
+
 pub enum Fits {
     Yes,
     /// Nothing can prove it here, and why.
@@ -343,6 +351,6 @@ fn gh(path: &str, jq: &str) -> Result<Value, String> {
     serde_json::from_str(&out).map_err(|e| format!("gh api {path}: {e}"))
 }
 
-fn message(e: CliError) -> String {
+pub fn message(e: CliError) -> String {
     ErrorBody::from_cli(&e).message
 }
