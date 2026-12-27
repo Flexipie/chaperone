@@ -162,7 +162,6 @@ fn look(
     };
     let files = git::conflicts(Path::new("git"), wt, &base, &head, until);
     let files = files.map_err(CliError::Internal)?;
-    // Told, and on its way back to ready.
     let under_way = lane.progress.ci_wait.is_none() && lane.board.as_ref().is_none_or(|b| !b.ready);
     if files.is_empty() && !under_way {
         taken.insert(clone);
