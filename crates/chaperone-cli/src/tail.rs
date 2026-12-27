@@ -255,6 +255,8 @@ fn one_lane(
     let pr = item.pr_ref.as_deref().unwrap_or_default();
     let conflicts = |read: &Value| read["state"] == "OPEN" && read["mergeable"] == "CONFLICTING";
     let mut read_pr = read.get(pr).cloned();
+    let not_its_turn = format!("{CONFLICTS}, and another lane merges first");
+    let mut hidden_conflict = false;
     let untold = wait.untold.as_ref().map(|(why, _)| why);
     if let Some(Ok(read)) = &mut read_pr
         && conflicts(read)
@@ -262,10 +264,10 @@ fn one_lane(
         && turns.others_first(ledger, item)?
     {
         if untold.is_none() {
-            let why = format!("{CONFLICTS}, and another lane merges first");
-            return Ok(("waits", why));
+            return Ok(("waits", not_its_turn));
         }
         read["mergeable"] = json!("MERGEABLE");
+        hidden_conflict = true;
     }
     let ci = match &read_pr {
         Some(Ok(read)) => judge(read, &wait.head, wait.mins, &[]),
@@ -273,6 +275,7 @@ fn one_lane(
         None => Ci::Waits("its PR was not read".into()),
     };
     let ci = match ci {
+        Ci::Green(_) if hidden_conflict => Ci::Waits(not_its_turn),
         Ci::Green(_) if ledger.overrule_holds(id, Some(pr), &wait.head)? => {
             Ci::Red(HELD.into(), Failed::default())
         }

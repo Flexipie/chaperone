@@ -5885,6 +5885,19 @@ fn a_pr_that_conflicts_waits_for_its_turn() {
     let red = told.contains("CI is red: test");
     assert!(red && !told.contains("conflicts"), "{told}");
 
+    let (lane, _) = two_lanes();
+    lane.agent("");
+    lane.github(&[("test", "")], "IN_PROGRESS", json!({}));
+    lane.later(61);
+    assert_eq!(lane.queue_run(), "waits", "nobody to tell");
+    ready(&lane);
+    let green: &[(&str, &str)] = &[("test", "SUCCESS")];
+    lane.github(green, RUNS, json!({"mergeable": "CONFLICTING"}));
+    lane.agent("idle");
+    assert_eq!(lane.queue_run(), "woken", "not handed off ready");
+    let told = lane.told().pop().unwrap();
+    assert!(told.contains("another lane merges first"), "{told}");
+
     let (lane, db) = two_lanes();
     ready(&lane);
     db.execute_batch(
