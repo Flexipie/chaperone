@@ -2038,7 +2038,6 @@ impl Ledger {
         let (_, limit) = &plan.recheck;
         let granted = granted_rechecks(self.conn(), work)?;
         let high_risk = HighRisk::on(self, work, "")?;
-        // Its own recheck waits until nothing else blocks.
         let mut found = self.lane_findings(work)?.into_iter();
         let alone = !found.any(|f| f.blocks && f.check != HIGH_RISK);
         let used = match alone && !high_risk.open.is_empty() {
