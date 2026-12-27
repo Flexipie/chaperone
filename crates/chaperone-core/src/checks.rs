@@ -174,6 +174,8 @@ pub struct AttentionInput {
     /// The whole prompt, on `prompted` from `hook prompt` only: no command
     /// sets it, so a `prompted` with one is a prompt the hook saw.
     pub body: Option<String>,
+    /// The command a quiet lane's `nudged` names.
+    pub pid: Option<u32>,
     pub idempotency_key: Option<String>,
 }
 
@@ -1288,6 +1290,7 @@ impl Ledger {
             ("blocks", ask.map(|a| json!(a.blocks))),
             ("link", ask.and_then(|a| a.link.as_ref()).map(|l| json!(l))),
             ("act", input.act.as_ref().map(|a| json!(a))),
+            ("pid", input.pid.map(|p| json!(p))),
         ];
         for (k, v) in fields {
             if let Some(v) = v {

@@ -346,6 +346,7 @@ fn run(cli: Cli, text: bool, asked: &Asked, meta: &mut Meta) -> Result<Outcome, 
             Machines::load(&path)?.reread(&view, &args);
             Ok(Outcome::Written)
         }
+        Cmd::Suite(SuiteCmd::Wanted { system }) => suites::wanted(&open(&path)?, &system),
         Cmd::Suite(SuiteCmd::Offer) => suites::offer(&open(&path)?, &path),
         Cmd::Suite(SuiteCmd::Record) => suites::record(&open(&path)?, &path),
         Cmd::Suite(SuiteCmd::Run { machine, job }) => suites::run(&path, &machine, &job),

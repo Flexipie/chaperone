@@ -791,6 +791,7 @@ impl Cmd {
             | Cmd::Slot(_)
             | Cmd::Install
             | Cmd::Uninstall
+            | Cmd::Suite(SuiteCmd::Wanted { .. })
             | Cmd::Timer(TimerCmd::Check) => None,
             Cmd::Suite(_) => Some("suite"),
             Cmd::Timer(TimerCmd::Install) => Some("timer install"),
