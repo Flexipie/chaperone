@@ -103,8 +103,8 @@ pub(crate) fn payload(p: &mut Payload) -> Checked<u64> {
 }
 
 /// `s` with every match replaced, and how many there were: text that is
-/// stored outside the log (an evidence file).
-pub(crate) fn text(s: &str) -> (String, u64) {
+/// stored outside the log (an evidence file, a kept reading).
+pub fn text(s: &str) -> (String, u64) {
     let (out, kinds) = redact(s);
     (out, kinds.len() as u64)
 }

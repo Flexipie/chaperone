@@ -35,7 +35,7 @@ Flags follow the binary's `0.y.z` and payloads the contract number, 0 for now ([
 - **Success:** one `{ok: true, data, meta}` on stdout.
 - **Failure:** one `{ok: false, error: {code, message, retryable, details}, meta}` on stderr.
 - **`meta`:** `{cli_version, schema_version, source_freshness}`. `schema_version` is the ledger's `PRAGMA user_version`.
-  `source_freshness` is null but on `lanes`, `issues`, and `inbox` and `queue list` when they read another machine.
+  `source_freshness` is null but on `lanes`, `bots list`, `issues`, and `inbox` and `queue list` when they read another machine.
 - Text output (`lane`, `report` and the like without `--format` or `--json`) and `--help` are for people and are not part
   of the contract. Nor is the terminal UI that `chaperone` opens with no command.
 
@@ -48,7 +48,7 @@ Flags follow the binary's `0.y.z` and payloads the contract number, 0 for now ([
 | 2 | `usage` | Bad argv. |
 | 3 | `schema_mismatch` | The ledger's `user_version` is not this binary's, or its `application_id` is not Chaperone's, or it is not SQLite at all. The file is left untouched. |
 | 4 | `conflict` | A CAS miss, a held lease, or a stale `--expected-version`. |
-| 5 | `runtime_unavailable` | Passed through from `daisy-cli reviews get`, a write to another machine that did not answer, `issues` with no list to read, or `draft` with no orchestrator waiting. |
+| 5 | `runtime_unavailable` | Passed through from `daisy-cli reviews get`, a write to another machine that did not answer, a `bots` command whose own command failed, `issues` with no list to read, or `draft` with no orchestrator waiting. |
 
 ## Error codes
 
@@ -127,6 +127,8 @@ keys); without it this machine is `local`. A remote's rows are its last reading,
 | `queue limit` | `<lanes> [--repo] [--said <words>\|--asked <question id>]` | write |
 | `queue level` | `off\|watch\|auto <owner/name or checkout> [--ready <PRs>] [--said <words>\|--asked <question id>]` | write, starts `wake-orchestrator`; at `off` calls herdr |
 | `queue pause`, `queue resume` | `[--orchestrator <owner/name or checkout> [--said <words>\|--asked <question id>]]` | write; `resume --orchestrator` starts `wake-orchestrator` |
+| `bots list` | `[--live]` | read, unpaged; calls the command in `bots.toml` ([bots.md](bots.md)), and gh for what the ledgers do not know; each `bots` command also takes `--machine <name>` |
+| `bots run`, `bots pause`, `bots resume` | `<id> [--said <words>\|--asked <question id>]` | write; calls that command |
 | `queue run` | | write, calls spawn, herdr and gh (hands off lanes that wait for CI, reruns known flakes, and jobs that never got a machine there and on ready lanes) |
 | `issues` | `[<search>] --repo <owner/name or checkout> [--limit]` | read, no cursor; calls gh or daisy-cli |
 | `draft` | `--repo <owner/name or checkout> "<text>" \| --file <path> [--start]` | write to herdr, and to the ledger only with `--start` |
@@ -147,7 +149,7 @@ keys); without it this machine is `local`. A remote's rows are its last reading,
 | `spec decide` | `<spec> [--slice <n>] [--key <k>] --question <q> --answer <a> [--where <w>]` | write |
 | `check record` | `--work <id> --check plan_check\|merge_verdict\|smoke --head <sha> --outcome ran\|skipped [--reason <r>] [--decision yes\|no] [--findings <n>] [--evidence <file>]... [--run <script>] [--note <text>]` (waivers are `check waive`'s and `merge`'s) | write |
 | `check run` | `diff\|tests\|review\|verdict\|plan\|smoke\|fits --work <id> [--file <plan>] [--again]` | write |
-| `check waive` | `size --work <id> [--lines <n>] --reason <r>`, `rounds --work <id> --rounds <n> --reason <r>`, `review --work <id> --reason <r>`, `recheck --work <id> --reason <r>`, `second-review --work <id> --reason <r>`; each also takes `[--by orchestrator\|owner] [--said <words>\|--asked <question id>]` | write |
+| `check waive` | `size --work <id> [--lines <n>] --reason <r>` (a lane on `lean6` or `lean7` only), `rounds --work <id> --rounds <n> --reason <r>`, `review --work <id> --reason <r>`, `recheck --work <id> --reason <r>`, `second-review --work <id> --reason <r>`; each also takes `[--by orchestrator\|owner] [--said <words>\|--asked <question id>]` | write |
 | `check overturn` | `size --work <id> --reason <r> [--by orchestrator\|owner] [--said <words>\|--asked <question id>]` | write |
 | `check list` | `--work <id>` | read |
 | `check prune` | | read, removes directories |
@@ -202,7 +204,7 @@ keys); without it this machine is `local`. A remote's rows are its last reading,
 This guards honest agents: names and sessions are read as declared, and a process that unsets the variables is not stopped.
 
 - **The owner by default.** With no agent and no session given, `answer`, `overrule`, `merge`, `orchestrate`, `draft --start`,
-  `work merged`, `work go-on` and the `queue` writes but `queue run` act as `owner`, session `cli`. With only one of the
+  `work merged`, `work go-on`, the `bots` writes and the `queue` writes but `queue run` act as `owner`, session `cli`. With only one of the
   two, or with `CHAPERONE_WORK` or `CHAPERONE_ORCHESTRATOR` set, they are refused. So are they over ssh (`SSH_CONNECTION`)
   with no terminal on their input, as `invalid_input` before anything is written or sent (#682, #691), unless `--said` or
   `--asked` found the owner's words or another machine's chaperone makes the call (`CHAPERONE_LOCAL`).
@@ -225,7 +227,7 @@ This guards honest agents: names and sessions are read as declared, and a proces
 | `answer` | never a session that has held the lane; an orchestrator, but not on a `question.one_way`, and with `--why` on another question to the owner |
 | `decide` | the repo's orchestrator |
 | `finding answer`, `queue limit` | any agent |
-| `overrule`, `work go-on`, `queue level`, `queue direct`, `queue add --direct` or `--approve`, `queue pause` and `resume` with `--orchestrator` | no lane and no orchestrator |
+| `overrule`, `work go-on`, `bots run`, `bots pause`, `bots resume`, `queue level`, `queue direct`, `queue add --direct` or `--approve`, `queue pause` and `resume` with `--orchestrator` | no lane and no orchestrator |
 
 The repo's tier is `[risk] orchestrator` in the base branch's `.chaperone/profile.toml`: `none`, `low` (the default) or
 `medium`. What a lane needs to be ready or done is in its pipeline, `pipelines/<id>.toml`.
