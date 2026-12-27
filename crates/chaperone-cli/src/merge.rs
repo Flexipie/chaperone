@@ -185,6 +185,15 @@ pub fn merge(
                      merge of the base since: you are told once it has"
                 ));
             }
+            // That review can have ended with a finding while GitHub was read.
+            let board = ledger
+                .now()
+                .and_then(|now| ledger.work_board_item(work, &now));
+            if !board.map_err(|e| e.to_string())?.is_some_and(|b| b.ready) {
+                return Err(format!(
+                    "the lane is no longer ready: `chaperone lane {work}` says why"
+                ));
+            }
         }
         let open = crate::lanes::open_threads(&pr);
         let (people, bots) = open.map_err(|e| format!("the PR's review threads: {e}"))?;

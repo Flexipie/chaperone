@@ -2866,6 +2866,25 @@ fn an_approval_is_carried_only_over_the_repos_default_branch() {
     lane.shell_refused(false, &ORCHESTRATOR, &MERGE, moved);
 }
 
+#[test]
+fn a_carried_approval_merges_no_lane_that_left_ready_while_github_was_read() {
+    let mut lane = high();
+    assert!(lane.shell(true, &[], &APPROVE).0);
+    lane.merges_base(("one.txt", "1\n"), None);
+    lane.hand_off();
+    lane.measured();
+    lane.high_risk_read();
+    let gh = lane.dir.path().join("bin/gh");
+    let body = std::fs::read_to_string(gh.with_extension("body")).unwrap();
+    let db = lane.dir.path().join("ledger.db");
+    let clear = format!(
+        "case \"$*\" in *'/pulls/1 '*) env -u CHAPERONE_ORCHESTRATOR '{BIN}' --db {db:?} work ready 1 --clear \
+         --agent owner --session owner >&2;; esac\n{body}"
+    );
+    common::program(&gh, &clear);
+    lane.shell_refused(false, &ORCHESTRATOR, &MERGE, "the lane is no longer ready");
+}
+
 /// (case other-pr)
 #[test]
 fn an_approval_of_another_pr_is_not_carried() {
