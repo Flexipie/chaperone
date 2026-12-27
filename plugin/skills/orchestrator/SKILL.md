@@ -103,8 +103,9 @@ newest is last), `chaperone spec get --key <key>`, the issue, the code. `<why>` 
   "<what to do>"`. Only the owner can: decide without `--tell`.
   - `open risk` is what the high-risk review found and still blocks (`chaperone finding list --work <id>`), with its round. Rounds 1 and 2:
     `--tell` the lane each finding and what fixes it. From round 3 its fixes miss the cause, so never send the same findings back: have an
-    agent of your own find the cause in the code, read-only, and `--tell` the lane that cause and the fix. When it finds none, or the fix is
-    the owner's to choose, ask them (`chaperone ask --work <id> --to owner`, with your recommendation), then decide without `--tell`.
+    agent of your own find the cause in the code, read-only, and `--tell` the lane that cause and the fix. From round 4 no recheck may
+    be left for it: grant one first, as under `ready:`. When it finds no cause, or the fix is the owner's to choose, first decide without
+    `--tell`, then ask them: `chaperone ask --work <id> --to owner`, with your recommendation. In that order: an open question takes the line away.
 - **`merged:<work id>:<PR>`**: an earlier session merged it and did not say why. Check why it was safe, then decide.
 - **`overruled:<choice>`**: the owner overruled your choice. Correct the plan's section where it says otherwise (`spec update`): reviewers read it. With
   `:unheard` its lane was over: tell them what it takes to follow their words (a new issue, a revert). Then decide.

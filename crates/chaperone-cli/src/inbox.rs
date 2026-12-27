@@ -509,7 +509,7 @@ pub(crate) fn open_risk(
     work: i64,
 ) -> Result<Option<(i64, String, String)>, CliError> {
     let state = HighRisk::on(ledger, work, "")?;
-    let (round, n) = (state.round(), state.open.len());
+    let (round, n) = (state.round, state.open.len());
     let (Some(first), Some(at)) = (state.open.first(), state.at) else {
         return Ok(None);
     };

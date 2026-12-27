@@ -2447,6 +2447,8 @@ pub struct HighRisk {
     /// Its findings that block and a fix can settle.
     pub open: Vec<Finding>,
     pub rechecks: i64,
+    /// How many times findings went back to the lane since the review last read it with none open.
+    pub round: i64,
     granted: i64,
     proof: Option<i64>,
 }
@@ -2456,12 +2458,16 @@ impl HighRisk {
     pub fn on(ledger: &Ledger, work: i64, head: &str) -> Result<HighRisk, LedgerError> {
         let sql = "SELECT id, payload_json->>'$.head_sha', payload_json->>'$.complete' = 1,
                      payload_json->>'$.rechecked_from' IS NOT NULL
-                       AND payload_json->>'$.base_merge' IS NULL, at
+                       AND payload_json->>'$.base_merge' IS NULL, at,
+                     payload_json->>'$.rechecked_from' IS NULL
+                       AND coalesce(json_array_length(payload_json, '$.lenses'), 0) > 0
                    FROM events WHERE lane_id = ?1 AND kind = 'check.finished'
                      AND payload_json->>'$.check' = ?2 ORDER BY id";
         let mut stmt = ledger.conn().prepare(sql)?;
-        let row =
-            |r: &rusqlite::Row<'_>| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?));
+        let row = |r: &rusqlite::Row<'_>| {
+            let (id, sha, complete) = (r.get(0)?, r.get(1)?, r.get(2)?);
+            Ok((id, sha, complete, r.get(3)?, r.get(4)?, r.get(5)?))
+        };
         let rows = stmt.query_map(params![work, HIGH_RISK], row)?;
         let mut open = earlier_of(ledger, work, &[HIGH_RISK])?;
         open.retain(fixable);
@@ -2472,15 +2478,22 @@ impl HighRisk {
             failed: 0,
             open,
             rechecks: 0,
+            round: 1,
             granted: granted_rechecks(ledger.conn(), work)?,
             proof: proof(ledger.conn(), work, HIGH_RISK)?,
         };
         for row in rows {
-            let (id, sha, complete, recheck, at): (i64, String, bool, bool, String) = row?;
+            let (id, sha, complete, recheck, at, fresh): (i64, String, bool, bool, String, bool) =
+                row?;
             let here = sha.starts_with(head);
             if complete {
                 state.read |= here;
                 state.rechecks += i64::from(recheck);
+                state.round = if fresh {
+                    1
+                } else {
+                    state.round + i64::from(recheck)
+                };
                 state.last = Some((id, sha));
                 state.at = Some(at);
             } else {
@@ -2488,11 +2501,6 @@ impl HighRisk {
             }
         }
         Ok(state)
-    }
-
-    /// How many times its findings went back to the lane, those open now included.
-    pub fn round(&self) -> i64 {
-        self.rechecks + 1
     }
 
     /// Whether a fix of its open findings would still be rechecked. Not once a fix or a proof had

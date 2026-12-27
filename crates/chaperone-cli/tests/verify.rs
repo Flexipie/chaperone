@@ -7507,6 +7507,46 @@ fn from_its_third_round_an_open_risk_is_shown_on_a_lane_at_work_too() {
 }
 
 #[test]
+fn verify_wakes_the_orchestrator_for_the_third_round() {
+    let (lane, f) = with_a_risk();
+    let agents = json!([{"name": "lane", "agent_status": "working"},
+        {"name": "orch-o-r", "agent_status": "idle"}]);
+    let list = json!({"result": {"agents": agents}}).to_string();
+    std::fs::write(lane.dir.path().join("bin/agents.json"), list).unwrap();
+    let db = rusqlite::Connection::open(&lane.db).unwrap();
+    // The fake gh knows no default branch, which verify asks for once the repo is known.
+    db.execute_batch(
+        "UPDATE lanes SET status = 'active';
+         INSERT INTO orchestrators (repo, path, max_context, session, lease_expires_at, woken_at)
+           VALUES ('o/r', '/', 1000, 's', '2999', '2026');
+         CREATE TRIGGER known AFTER INSERT ON events
+           WHEN new.payload_json->>'$.check' = 'high_risk_review'
+           BEGIN UPDATE lanes SET repo_slug = 'o/r'; END",
+    )
+    .unwrap();
+    for n in 1..=2 {
+        db.execute("UPDATE lanes SET repo_slug = NULL", []).unwrap();
+        commit_lib(&lane, &format!("a\nb\n{n}\n"));
+        lane.smoke();
+        recheck_raising(
+            &lane,
+            &high_runs(json!([])),
+            &[(&f, "open")],
+            json!([]),
+            "no",
+        );
+        lane.verify();
+    }
+    for _ in 0..200 {
+        if lane.told().concat().contains("round 3: x") {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    panic!("{:?}", lane.told());
+}
+
+#[test]
 fn a_proof_with_no_answer_twice_waits_for_the_owner() {
     let (lane, f) = with_a_risk();
     let (event, name) = (

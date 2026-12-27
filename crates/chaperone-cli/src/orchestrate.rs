@@ -214,7 +214,8 @@ fn read(
         row["order"] = json!(overlap::said(&orders, w.id).map(|(_, text)| text));
         lanes.push(line(&row, ""));
         let told = |(work, at): &(i64, String)| *work == w.id && *at > w.updated_at;
-        let asked = questions.iter().any(|q| q.work_id == w.id) || answered.iter().any(told);
+        let open = questions.iter().any(|q| q.work_id == w.id);
+        let asked = open || answered.iter().any(told);
         if on_mac.is_some() {
             continue;
         }
@@ -286,9 +287,10 @@ fn read(
             let counts_from = ledger.now()?;
             thing(id.clone(), &counts_from, &line(&row, ""))?;
             gone.push(id);
-        } else if !asked
+        } else if !open
             && let Some((round, why, at)) = open_risk(ledger, w.id)?
             && round > 2
+            && !answered.iter().any(|a| told(a) && a.1 > at)
         {
             // A lane at work: its first two rounds are its own to fix.
             let id = format!("stuck:{}:{at}", w.id);
