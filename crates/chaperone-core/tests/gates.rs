@@ -604,3 +604,27 @@ fn an_open_risk_of_the_high_risk_review_holds_ready_and_no_session_records_one()
     settle(id);
     assert_eq!(lane.ready(HEAD), past);
 }
+
+#[test]
+fn the_rulings_a_crash_left_of_the_high_risk_review_are_written_later() {
+    let lane = Gated::on("lean8", "code");
+    lane.diff(HEAD, 5, true);
+    let id = lane
+        .run("high_risk_review", HEAD, json!({"complete": true}))
+        .event_id;
+    let ruling = |key: &str| json!({"key": format!("{id}/{key}"), "verdict": "fixed", "why": "w"});
+    let rulings = json!([ruling("correctness-blocker"), ruling("correctness-risk")]);
+    let recheck = json!({"complete": true, "rechecked_from": id, "verifier": {"rulings": rulings}});
+    let mut input = lane.amend();
+    input.check = "high_risk_review".into();
+    input.fields = recheck.as_object().cloned().unwrap();
+    lane.ledger.check_run(&lane.owner, &input).unwrap().unwrap();
+    let blocks = || lane.ledger.blocking_findings(1).unwrap().len();
+    assert_eq!(blocks(), 2);
+    for _ in 0..2 {
+        chaperone_core::review::replay_high_risk(&lane.ledger, &lane.owner, 1)
+            .unwrap()
+            .unwrap();
+        assert_eq!(blocks(), 0);
+    }
+}

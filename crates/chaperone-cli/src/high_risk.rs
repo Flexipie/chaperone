@@ -16,6 +16,7 @@ use crate::checks::{
     CHECKOUT_TIMEOUT, Run, change, changed, claude, diff, harness_git, lane_pipeline, merge_base,
     refuse, since, start_run,
 };
+use crate::lanes::overlap;
 use crate::orchestrate::detached;
 use crate::output::{CliError, ErrorBody, Outcome};
 use crate::work::{observed_head, one};
@@ -44,7 +45,8 @@ pub fn start(ledger: &Ledger, db: &Path) -> Value {
     let started = || -> Result<Vec<Value>, CliError> {
         let mut started = Vec::new();
         for lane in ledger.lanes(&ledger.now()?, false, None)? {
-            let Some(head) = due(ledger, &lane)? else {
+            let free = lane.progress.running_check.is_none();
+            let Some(head) = due(ledger, &lane)?.filter(|_| free) else {
                 continue;
             };
             let work = lane.item.id.to_string();
@@ -70,7 +72,7 @@ fn due(ledger: &Ledger, lane: &LaneRow) -> Result<Option<String>, CliError> {
     let handoff = board.and_then(|b| b.handoff.as_ref());
     let handed = handoff.and_then(|h| h.handoff.commit.as_deref());
     let open = item.pr_ref.is_some() && lane.merged_at.is_none();
-    let Some(handed) = handed.filter(|_| open && lane.progress.running_check.is_none()) else {
+    let Some(handed) = handed.filter(|_| open) else {
         return Ok(None);
     };
     if !to_come(ledger, item, handed)? {
@@ -81,8 +83,15 @@ fn due(ledger: &Ledger, lane: &LaneRow) -> Result<Option<String>, CliError> {
     Ok(head.filter(|head| sha_prefix_eq(handed, head, 7..=40, false)))
 }
 
-/// `check run high-risk-review`, its caller holding the lane's run lock.
-pub fn run(ledger: &Ledger, db: &Path, work: i64, actor: &Actor) -> Result<Outcome, CliError> {
+/// `check run high-risk-review`, its caller holding the lane's run lock: on the commit `verify`
+/// is on, else only on one [`due`] it, so nobody starts one past its limits.
+pub fn run(
+    ledger: &Ledger,
+    db: &Path,
+    work: i64,
+    verified: Option<&str>,
+    actor: &Actor,
+) -> Result<Outcome, CliError> {
     let Run {
         wt,
         item,
@@ -97,6 +106,7 @@ pub fn run(ledger: &Ledger, db: &Path, work: i64, actor: &Actor) -> Result<Outco
         return Err(refuse(format!("pipeline {id} has no {HIGH_RISK}")));
     };
     let plan = review::plan(pipeline).map_err(refuse)?;
+    review::replay_high_risk(ledger, actor, work)??;
     let state = HighRisk::on(ledger, work, &input.head)?;
     if state.settled() {
         return one(
@@ -104,11 +114,26 @@ pub fn run(ledger: &Ledger, db: &Path, work: i64, actor: &Actor) -> Result<Outco
             "why": "this review read the commit already"}),
         );
     }
+    let owed = match verified {
+        Some(head) => Some(head.to_string()),
+        None => {
+            let mut lanes = ledger.lanes(&ledger.now()?, false, None)?.into_iter();
+            let lane = lanes.find(|l| l.item.id == work);
+            lane.map(|l| due(ledger, &l)).transpose()?.flatten()
+        }
+    };
+    if owed.as_ref() != Some(&input.head) {
+        return Err(refuse(format!(
+            "lane {work} gets this review only on the high-risk commit it handed off ready, or by \
+             verify on a fix, and at most {} times on one with no answer",
+            plan.attempts
+        )));
+    }
     let (checkout, mut facts) = change(ledger, db, &wt, &item, &input.head)?;
     input.checkout_ms = Some(checkout.ms);
     let last = state.last.as_ref().map(|(_, sha)| sha.clone());
     facts.since = since(&checkout.dir, last, &facts, true)?;
-    if facts.since.as_ref().is_some_and(|s| s.diff.is_empty()) {
+    if facts.since.as_ref().is_some_and(|s| s.diff.is_empty()) && !state.has_proof() {
         let none = Review {
             lenses: Vec::new(),
             said: None,
@@ -148,19 +173,21 @@ pub fn after_fix(
 ) -> Result<Option<Value>, CliError> {
     let pipeline = lane_pipeline(&ledger.work_get(work, &ledger.now()?)??)?;
     let plan = review::plan(pipeline).map_err(refuse)?;
+    review::replay_high_risk(ledger, actor, work)??;
     let mut found = ledger.lane_findings(work)?.into_iter();
     if !HighRisk::on(ledger, work, head)?.rules(&plan)
         || found.any(|f| f.blocks && f.check != HIGH_RISK)
     {
         return Ok(None);
     }
-    match run(ledger, db, work, actor)? {
+    match run(ledger, db, work, Some(head), actor)? {
         Outcome::One(ruled) => Ok(Some(ruled)),
         _ => Ok(None),
     }
 }
 
-/// The diffs of the repo's other open pull requests that change one of `files`.
+/// What the repo's other open pull requests change of `files`: the diffs of those with a lane
+/// here, and what GitHub says of all.
 fn others(
     ledger: &Ledger,
     item: &WorkItem,
@@ -169,7 +196,9 @@ fn others(
 ) -> Result<String, CliError> {
     let repo = |pr: &str| pr.split('#').next().unwrap_or_default().to_lowercase();
     let Some(ours) = item.pr_ref.as_deref().map(repo) else {
-        return Ok(String::new());
+        let none =
+            "\n## The other open pull requests\n\nNot read: this change has no pull request yet.\n";
+        return Ok(none.into());
     };
     let (mut text, mut left) = (String::new(), OTHERS_BYTES);
     for lane in ledger.lanes(&ledger.now()?, false, None)? {
@@ -206,11 +235,14 @@ fn others(
         };
     }
     if text.is_empty() {
-        return Ok(
-            "\n## The other open pull requests\n\nNone changes a file this one does.\n".into(),
-        );
+        text = "\nNone of this machine's lanes changes a file this one does.\n".into();
     }
-    Ok(format!("\n## The other open pull requests\n{text}"))
+    let all = overlap(item.pr_ref.as_deref()).into_iter().map(|p| p.text);
+    let all = review::fenced("", &all.collect::<Vec<_>>().join("\n"));
+    Ok(format!(
+        "\n## The other open pull requests\n{text}\n### On GitHub\n\nOf every open pull request, \
+         those with no diff above too:\n\n{all}"
+    ))
 }
 
 fn beside(

@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::path::Path;
 
-use chaperone_core::checks::{AskInput, AttentionInput, line_break};
+use chaperone_core::checks::{AskInput, AttentionInput, HIGH_RISK, line_break};
 use chaperone_core::holds::Hold;
 use chaperone_core::ledger::{Actor, Ledger};
 use chaperone_core::merge::prompt_agent;
@@ -450,6 +450,19 @@ pub(crate) fn waits(
     if w.status == "blocked" && !asked {
         let why = w.blocker.as_deref().or(needs).unwrap_or_default();
         return Ok(Some(("blocked", why.into(), w.updated_at.clone())));
+    }
+    // Its hand-off still says to merge it (#736).
+    if w.status == "review" && !asked {
+        let mut found = ledger.lane_findings(w.id)?;
+        found.retain(|f| f.blocks && f.check == HIGH_RISK);
+        if let Some(first) = found.first() {
+            let why = format!(
+                "not to merge: the high-risk review left {} open: {}",
+                found.len(),
+                first.title
+            );
+            return Ok(Some(("open risk", why, w.updated_at.clone())));
+        }
     }
     if let Some(needs) = needs.filter(|_| !asked) {
         let why = needs.trim_start_matches(':').trim_start();

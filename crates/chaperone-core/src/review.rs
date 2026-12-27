@@ -1356,14 +1356,14 @@ fn fixable(f: &Finding) -> bool {
     blocks(f) && status(f) != "disputed"
 }
 
-/// Every finding of the lane's complete harness reviews, oldest first,
+/// Every finding of the lane's complete `review`s, oldest first,
 /// keyed `<review>/<key>` as two reviews may raise the same key, with
 /// `raised_on` (the commit), `status`, the `reason` of its newest move, `blocks`.
 pub fn earlier(ledger: &Ledger, work: i64) -> Result<Vec<Finding>, LedgerError> {
     earlier_of(ledger, work, &["review"])
 }
 
-/// [`earlier`], of the reviews `checks`.
+/// [`earlier`], of the complete reviews of `checks`.
 pub fn earlier_of(
     ledger: &Ledger,
     work: i64,
@@ -2036,7 +2036,12 @@ impl Ledger {
         orchestrator: bool,
     ) -> Result<Option<String>, LedgerError> {
         let (_, limit) = &plan.recheck;
-        let (used, granted) = (rechecks(self, work)?, granted_rechecks(self.conn(), work)?);
+        let granted = granted_rechecks(self.conn(), work)?;
+        let high_risk = HighRisk::on(self, work, "")?;
+        let used = match high_risk.open.is_empty() {
+            true => rechecks(self, work)?,
+            false => rechecks(self, work)?.max(high_risk.rechecks),
+        };
         let has = limit + plan.extra_rechecks + granted;
         Ok(if used < has {
             Some(format!(
@@ -2436,6 +2441,7 @@ pub struct HighRisk {
     /// Its findings that block and a fix can settle.
     pub open: Vec<Finding>,
     pub rechecks: i64,
+    granted: i64,
     proof: Option<i64>,
 }
 
@@ -2458,6 +2464,7 @@ impl HighRisk {
             failed: 0,
             open,
             rechecks: 0,
+            granted: granted_rechecks(ledger.conn(), work)?,
             proof: proof(ledger.conn(), work, HIGH_RISK)?,
         };
         for row in rows {
@@ -2474,9 +2481,12 @@ impl HighRisk {
         Ok(state)
     }
 
-    /// Whether a fix of its open findings would still be rechecked.
+    /// Whether a fix of its open findings would still be rechecked. Not once a fix had all its
+    /// attempts: another commit would only be for another review.
     pub fn rechecks_next(&self, plan: &Plan<'_>) -> bool {
-        !self.open.is_empty() && self.rechecks < plan.recheck.1 + plan.extra_rechecks
+        let limit = plan.recheck.1 + plan.extra_rechecks + self.granted;
+        let given_up = !self.read && self.failed >= plan.attempts;
+        !self.open.is_empty() && self.rechecks < limit && !given_up
     }
 
     /// Whether the reviewer has something of its own to rule on now: a fix or a proof.
@@ -2488,6 +2498,24 @@ impl HighRisk {
     pub fn settled(&self) -> bool {
         self.read && self.proof.is_none()
     }
+
+    pub fn has_proof(&self) -> bool {
+        self.proof.is_some()
+    }
+}
+
+/// Writes the rulings a crash left unwritten on the newest [`HIGH_RISK`] review of lane `work`.
+pub fn replay_high_risk(ledger: &Ledger, actor: &Actor, work: i64) -> Checked<()> {
+    let sql = "SELECT id, payload_json FROM events WHERE lane_id = ?1 AND kind = 'check.finished'
+                 AND payload_json->>'$.check' = ?2 ORDER BY id DESC LIMIT 1";
+    let row = |r: &rusqlite::Row<'_>| Ok((r.get(0)?, r.get(1)?));
+    let newest = ledger.conn().query_row(sql, params![work, HIGH_RISK], row);
+    let newest: Option<(i64, String)> = newest.optional()?;
+    let Some((id, payload)) = newest else {
+        return Ok(Ok(()));
+    };
+    let payload = serde_json::from_str(&payload).map_err(io::Error::other)?;
+    rule(ledger, actor, id, &payload)
 }
 
 /// The session of `pipeline`'s [`HIGH_RISK`] review, where it has one.
@@ -2519,7 +2547,8 @@ pub fn record_high_risk(
     if let Some(id) = state.proof {
         input.fields.insert(PROOF.into(), json!(id));
     }
-    let bars = match state.read {
+    let same = state.read || facts.since.as_ref().is_some_and(|s| s.diff.is_empty());
+    let bars = match same {
         true => rules_alone(true),
         false => format!(
             "\n## What this review asks\n\nThe findings come from the review below. Its questions \
@@ -2531,7 +2560,7 @@ pub fn record_high_risk(
         runner: p.runner,
         ..plan.recheck.0
     };
-    let raises = !state.read;
+    let raises = !same;
     let (review, v) = recheck(
         &again,
         claude,

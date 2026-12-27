@@ -13,9 +13,9 @@ Answer four questions, in this order:
    once, or an older version meets the new data.
 3. **Can a check be skipped?** A path on which a gate, test, review or limit does not run, passes with nothing measured, or counts
    for a commit it never saw. A failed read that looks like an empty answer is one.
-4. **What breaks together with the other open pull requests?** Those that change the same files are below, when there are any.
-   Look for what merges with no conflict and is wrong after it: a rule both change, a caller of what the other renames or removes, a
-   number both take.
+4. **What breaks together with the other open pull requests?** Those that change the same files are below: the diffs of those built
+   on this machine, and the names GitHub gives of the rest. Look for what merges with no conflict and is wrong after it: a rule
+   both change, a caller of what the other renames or removes, a number both take. What was not read below is unknown, not fine.
 
 `severity`: `blocker` or `risk` for what fails, `question` for what the code cannot tell you. `yes_is_bug` is true on a question
 whose yes means the change is wrong. `title` is one line. `body` says how it fails, with the steps or the input that reach it, and

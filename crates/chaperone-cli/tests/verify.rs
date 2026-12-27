@@ -7003,7 +7003,7 @@ fn a_ready_high_risk_lane_is_reviewed_once_by_itself_and_no_other_is() {
     let asked = lane.prompts(HIGH_RISK);
     assert_eq!(asked.len(), 1);
     assert!(asked[0].contains("\n+b\n") && asked[0].contains("The work item: t"));
-    assert!(asked[0].contains("None changes a file this one does"));
+    assert!(asked[0].contains("None of this machine's lanes changes a file"));
     assert!(lane.is_ready());
     page("the high-risk review read this commit");
 }
@@ -7184,6 +7184,10 @@ fn the_high_risk_review_is_shown_the_open_prs_that_share_a_file() {
     assert!(others.contains("### o/r#2") && others.contains("+long line of the other"));
     assert!(others.contains("Only the first") && others.len() < 80 * 1024);
     assert!(!others.contains("o/r#3"), "it shares no file");
+    assert!(
+        others.contains("not in GitHub's answer"),
+        "said, not taken for none"
+    );
     let unread = others.split("### o/r#4").nth(1).unwrap();
     assert!(unread.contains("could not be read"), "{unread}");
 }
@@ -7256,4 +7260,122 @@ impl Lane {
         assert!(out.status.success(), "{out:?}");
         serde_json::from_slice::<Value>(&out.stdout).unwrap()["data"].take()
     }
+}
+
+/// A high-risk lane out of ready for one open finding.
+fn with_a_risk() -> (Lane, Value) {
+    let lane = handed_off(HIGH, &high_runs(json!([blocker_at("x", 2)])));
+    assert_eq!(lane.starts(), 1);
+    lane.high_risk_ends(1);
+    let f = lane.high("x");
+    (lane, f)
+}
+
+#[test]
+fn nobody_starts_a_high_risk_review_by_hand_on_a_commit_not_handed_off() {
+    let (lane, _) = with_a_risk();
+    let inbox = lane.brief()["judge"].to_string();
+    let says = "not to merge: the high-risk review left 1 open: x";
+    assert!(
+        inbox.contains(says) && !inbox.contains("review and merge"),
+        "{inbox}"
+    );
+    commit_lib(&lane, "a\nb\nfixed\n");
+    let by_hand = ["check", "run", "high-risk-review", "--work", "1"];
+    let (code, err) = lane.run("lane", &by_hand);
+    assert!(
+        code == 1 && err.to_string().contains("only on the high-risk commit"),
+        "{err}"
+    );
+    assert_eq!(lane.prompts(HIGH_RISK).len(), 1);
+}
+
+#[test]
+fn a_high_risk_recheck_with_no_answer_says_so_and_then_waits_for_the_owner() {
+    let (lane, _) = with_a_risk();
+    commit_lib(&lane, "a\nb\nfixed\n");
+    lane.smoke();
+    for _ in 0..2 {
+        script(&lane, &seconded(clean(), json!([])));
+        let out = lane.verify();
+        let why = out["stopped"]["why"].to_string();
+        assert!(why.contains("gave no answer"), "{out}");
+    }
+    let out = lane.verify();
+    let why = out["stopped"]["why"].to_string();
+    assert!(
+        why.contains("no recheck is left") && why.contains("the owner decides"),
+        "{out}"
+    );
+}
+
+#[test]
+fn a_granted_recheck_counts_for_the_high_risk_review() {
+    let (lane, f) = with_a_risk();
+    let grant = [
+        "check", "waive", "recheck", "--work", "1", "--reason", "one line",
+    ];
+    let fix = |n: usize, verdict: &str| {
+        commit_lib(&lane, &format!("a\nb\n{n}\n"));
+        lane.smoke();
+        let decision = if verdict == "open" { "no" } else { "yes" };
+        recheck_raising(
+            &lane,
+            &high_runs(json!([])),
+            &[(&f, verdict)],
+            json!([]),
+            decision,
+        );
+        lane.verify()
+    };
+    for n in 1..=3 {
+        let (code, err) = lane.run("owner", &grant);
+        assert!(
+            code == 1 && err.to_string().contains("needs no grant"),
+            "{err}"
+        );
+        fix(n, "open");
+        assert_eq!(lane.prompts(RECHECK).len(), n);
+    }
+    let out = fix(4, "fixed");
+    assert!(
+        out["stopped"]["why"]
+            .to_string()
+            .contains("no recheck is left"),
+        "{out}"
+    );
+    assert_eq!(lane.prompts(RECHECK).len(), 3);
+    let (code, out) = lane.run("owner", &grant);
+    assert_eq!(code, 0, "{out}");
+    assert_eq!(lane.verify()["stopped"], Value::Null);
+    assert_eq!(lane.high("x")["status"], "fixed");
+}
+
+#[test]
+fn a_proof_given_with_a_merge_of_the_base_is_ruled_on_at_once() {
+    let (lane, f) = with_a_risk();
+    let (event, name) = (
+        f["check_event_id"].to_string(),
+        f["finding_key"].as_str().unwrap(),
+    );
+    let label = [
+        "finding",
+        "label",
+        &event,
+        name,
+        "--outcome",
+        "wrong",
+        "--reason",
+        "lib.rs:1",
+    ];
+    assert_eq!(lane.run("lane", &label).0, 0);
+    merge_main(&lane, "main.rs");
+    lane.smoke();
+    let mut runs = high_runs(json!([]));
+    let said = json!({"rulings": [{"key": key(&f), "verdict": "disproved", "why": "lib.rs:1"}],
+        "decision": "yes", "why": "w", "proven": [], "not_proven": []});
+    runs.as_array_mut().unwrap().insert(0, says(RECHECK, said));
+    script(&lane, &runs);
+    assert_eq!(lane.verify()["stopped"], Value::Null);
+    assert_eq!(lane.high("x")["status"], "refuted");
 }

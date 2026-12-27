@@ -167,7 +167,7 @@ pub fn check(ledger: &Ledger, db: &Path, cmd: CheckCmd) -> Result<Outcome, CliEr
             let _lock = ledger.lock_check(db, work, name)??;
             let _ = sweep(ledger, db);
             if let (RunKind::HighRiskReview, None) = (kind, &file) {
-                let ran = high_risk::run(ledger, db, work, &actor);
+                let ran = high_risk::run(ledger, db, work, None, &actor);
                 if ran.is_ok() {
                     wake_for_lane(ledger, db, work);
                 }
@@ -494,6 +494,12 @@ pub fn verify(
                 Ok(Some(ruled)) => {
                     let answered = ruled["payload"]["complete"] == true;
                     steps.push(step_row(HIGH_RISK, head, &ruled, answered));
+                    if !answered {
+                        let why = "the high-risk review's session gave no answer on this commit, \
+                                   so its findings stay open: verify again, with no new commit";
+                        stopped = json!({"check": HIGH_RISK, "why": why});
+                        break;
+                    }
                 }
                 Err(CliError::Refused(Refusal::InvalidInput(why))) => {
                     stopped = json!({"check": HIGH_RISK, "why": why});
@@ -1084,7 +1090,11 @@ fn risks_left(
     let n = left.len();
     let plan = review::plan(pipeline).map_err(refuse)?;
     let high_risk = HighRisk::on(ledger, work, head)?;
-    if review::rechecks_next(ledger, work, &plan)? || high_risk.rechecks_next(&plan) {
+    let next = match left.iter().any(|f| f.check != HIGH_RISK) {
+        true => review::rechecks_next(ledger, work, &plan)?,
+        false => high_risk.rechecks_next(&plan),
+    };
+    if next {
         return Ok(format!(
             "{n} risk(s) are still open: one more fix is still rechecked, or {PROVE}; what is open \
              after that waits for a decision"

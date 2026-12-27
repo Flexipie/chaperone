@@ -190,7 +190,7 @@ pub(super) fn merge_page(
 fn high_risk(ledger: &Ledger, item: &WorkItem, head: &str) -> Result<Option<Point>, LedgerError> {
     let pipeline = item.pipeline_id.as_deref().and_then(by_id);
     let has = pipeline.is_some_and(|p| p.checks.contains_key(HIGH_RISK));
-    if !has || ledger.risk(item.id, head)?.tier != Tier::High {
+    if !has || head.is_empty() || ledger.risk(item.id, head)?.tier != Tier::High {
         return Ok(None);
     }
     let state = reviews::HighRisk::on(ledger, item.id, head)?;
