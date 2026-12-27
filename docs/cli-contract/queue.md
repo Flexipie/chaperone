@@ -1,7 +1,7 @@
 # `queue`, `issues` and `draft`
 
 `queue add`: write, `--dry-run`; at `auto` starts `wake-orchestrator`. The owner by default. `--direct` and `--approve` are the
-owner's: no lane and no orchestrator without their yes.
+owner's: no lane and no orchestrator without their yes. `--agent` is the lane's CLI, `--actor-agent` the caller.
 
 `queue list`: read, unpaged, with `source_freshness`.
 
@@ -26,4 +26,5 @@ machine there and on ready lanes). Hidden.
 
 `issues`: read, no cursor, with `source_freshness`; calls gh or daisy-cli.
 
-`draft`: write to herdr, and to the ledger only with `--start`, then the owner by default. Without it no actor.
+`draft`: write to herdr, and to the ledger only with `--start`, as `DAISY_AGENT` and `DAISY_SESSION`, the owner by
+default. No actor.

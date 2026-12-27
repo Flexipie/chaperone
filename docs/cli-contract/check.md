@@ -7,7 +7,7 @@
 
 `check waive`: write. `size` with no `--lines`: only a session that has held the lane. The others without the owner's yes: never
 such a session; an orchestrator up to the repo's tier, and at any tier for `recheck`, once per lane, and for the `size` of a lane
-that gave its own reason.
+that gave its own reason. `second-review` takes the owner's yes from any agent.
 
 `check overturn`: write. Hidden. Without the owner's yes: never a session that has held the lane; an orchestrator up to the repo's
 tier.

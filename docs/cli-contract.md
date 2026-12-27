@@ -23,7 +23,8 @@ Flags follow the binary's `0.y.z` and payloads the contract number, 0 for now ([
 | `DAISY_CLI_READONLY=1` | Refuses every command that is not a read, `--dry-run` included (`read_only`). |
 | `--dry-run` | On the writes marked with it. Validates and prints what would be written. Writes nothing. |
 
-- Every write takes `--agent` and `--session` but those marked "No actor".
+- Every write takes `--agent` and `--session` but those marked "No actor", which have neither flag. On `queue add` the first
+  is `--actor-agent`.
 
 ## Envelope
 
