@@ -49,7 +49,6 @@ fn help_matches_snapshots() {
         ),
         (&["work", "rate"], include_str!("snapshots/work-rate.txt")),
         (&["work", "ready"], include_str!("snapshots/work-ready.txt")),
-        (&["work", "board"], include_str!("snapshots/work-board.txt")),
         (&["explain"], include_str!("snapshots/explain.txt")),
         (&["plans"], include_str!("snapshots/plans.txt")),
         (&["queue"], include_str!("snapshots/queue.txt")),
@@ -276,7 +275,7 @@ fn what_only_the_harness_uses_is_hidden_and_still_parses() {
     for (group, hidden) in [
         ("", "summarize explain review usage pipeline hook"),
         ("check", "overturn prune"),
-        ("work", "heartbeat ready sweep-merged events board"),
+        ("work", "heartbeat ready sweep-merged events"),
         ("queue", "run"),
         ("spec", "list"),
         ("queue add", "--session --dry-run"),

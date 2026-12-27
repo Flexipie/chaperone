@@ -338,12 +338,8 @@ def measure(binary, snapshot, items, deep):
         hot(b, f"realistic ({items} items)", f"bench/repo#{200000 + items // 2}")
         deep_handoff = lambda i: (["work", "handoff", str(deep[i % len(deep)])], handoff())
         print(row(f"work handoff, lane with {DEEP_EVENTS}+ events", b.timed(deep_handoff)))
-        print(f"\nM1 max RSS, realistic (MiB, {RSS_RUNS} runs): work board "
-              f"{rss_range(b, lambda i: (['work', 'board'], None))}, "
+        print(f"\nM1 max RSS, realistic (MiB, {RSS_RUNS} runs): "
               f"work handoff, deep lane {rss_range(b, deep_handoff)}")
-        board = b.timed(lambda i: (["work", "board"], None), warm=2, samples=20)
-        print(f"\nwork board, realistic: p50 {pct(board, 50):.2f} ms, "
-              f"max {max(board):.2f} ms (20 samples)")
         plans(b)
         contention(b)
     finally:
@@ -398,7 +394,6 @@ def live_lanes(binary):
             b.run("work", "claim", str(lane), "--worktree", wt)
             b.run("work", "handoff", str(lane), "--stdin", stdin=json.dumps({
                 "summary": "bench", "status": "active", "changed_files": mine}))
-        board = b.timed(lambda i: (["work", "board"], None), warm=2, samples=20)
         ready = b.timed(lambda i: (["work", "ready", "1", "--clear"], None), session="owner",
                         warm=2, samples=20)
         print(f"\n### {LIVE_LANES} open lanes with worktrees (ms)\n")
@@ -408,12 +403,10 @@ def live_lanes(binary):
                       b.timed(lambda i: (["overlap"], None), warm=2, samples=20)))
             print(row("overlap --uncommitted (also stats 50 worktrees)",
                       b.timed(lambda i: (["overlap", "--uncommitted"], None), warm=2, samples=20)))
-        print(row("work board", board))
         print(row("work ready (one board item)", ready))
-        print(f"\nM1 max RSS: work board {max_rss(b, 'work', 'board'):.2f} MiB")
         if has:
             shared = sum(f["shared"] for f in b.run("overlap", "--uncommitted")["files"])
-            print(f"overlap {max_rss(b, 'overlap'):.2f} MiB, --uncommitted "
+            print(f"\nM1 max RSS: overlap {max_rss(b, 'overlap'):.2f} MiB, --uncommitted "
                   f"{max_rss(b, 'overlap', '--uncommitted'):.2f} MiB (largest of it and its git "
                   f"children), {shared} shared files")
     finally:

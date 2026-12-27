@@ -350,39 +350,27 @@ fn the_ledger_alone() {
     assert_eq!(row("o/r#8")["step"], "merged");
 }
 
-/// `--repo` keeps one repo's lanes on `lanes` and `work board`, in any
-/// case; one that is not owner/name is refused, not an empty list.
+/// `lanes --repo` keeps one repo's lanes, in any case; one that is not
+/// owner/name is refused, not an empty list.
 #[test]
 fn the_repo_filter() {
     let s = setup();
     let create = ["work", "create", "--title", "t", "--repo", "o/other"];
     s.cli("wS", &create);
-    let ids = |v: &Value, id: &str| {
-        let ids: Vec<i64> = (v.as_array().unwrap().iter())
-            .map(|r| r.pointer(id).unwrap().as_i64().unwrap())
-            .collect();
-        ids
-    };
     let lanes = s.cli("", &["lanes", "--repo", "O/Other"]);
-    assert_eq!(ids(&lanes["items"], "/work_id"), [11]);
-    let board = s.cli("", &["work", "board", "--repo", "O/Other"]);
-    assert_eq!(ids(&board["other"], "/item/id"), [11]);
-    let board = s.cli("", &["work", "board", "--repo", "o/r"]);
-    assert_eq!(ids(&board["other"], "/item/id"), [1, 2, 3, 4, 5, 6, 7]);
-    for args in [
-        &["lanes", "--repo", "r"][..],
-        &["work", "board", "--repo", "r"],
-    ] {
-        let out = Command::new(BIN)
-            .arg("--db")
-            .arg(&s.db)
-            .args(args)
-            .output()
-            .unwrap();
-        assert_eq!(out.status.code(), Some(1), "{args:?}");
-        let err = String::from_utf8(out.stderr).unwrap();
-        assert!(err.contains("repo must be owner/name, got 'r'"), "{err}");
-    }
+    let ids: Vec<_> = (lanes["items"].as_array().unwrap().iter())
+        .map(|r| &r["work_id"])
+        .collect();
+    assert_eq!(ids, [11]);
+    let out = Command::new(BIN)
+        .arg("--db")
+        .arg(&s.db)
+        .args(["lanes", "--repo", "r"])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    let err = String::from_utf8(out.stderr).unwrap();
+    assert!(err.contains("repo must be owner/name, got 'r'"), "{err}");
 }
 
 #[test]

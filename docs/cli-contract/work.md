@@ -32,5 +32,3 @@ to the repo's tier.
 `work go-on`: write. The owner by default.
 
 `work rate`: write.
-
-`work board`: read. Hidden.

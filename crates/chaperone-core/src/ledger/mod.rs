@@ -324,7 +324,7 @@ fn read_pragmas(conn: &mut Connection) -> Result<(), LedgerError> {
         first_busy.elapsed() < BUSY_GIVE_UP
     }))?;
     // 512 KiB, not the default 2 MiB: the default cache alone put `work list`
-    // and `work board` at R14's 8 MiB M1, and no measured latency moved (#74).
+    // at R14's 8 MiB M1, and no measured latency moved (#74).
     conn.pragma_update(None, "cache_size", -512)?;
     Ok(())
 }
