@@ -62,7 +62,7 @@ const TEXT: &[&str] = &[
     "case",
 ];
 const PROGRAMS: &[&str] = &["python", "node", "perl", "ruby", "php", "awk"];
-/// How the text of one of [`PROGRAMS`] starts a command, before a `(` or a quote.
+/// How the text of one of [`PROGRAMS`] names what starts a command, alone or as in `execSync`.
 const CALLS: &[&str] = &["system", "popen", "exec", "spawn"];
 const SHELLS: &[&str] = &["sh", "bash", "zsh", "dash", "ksh", "fish"];
 /// Each reads commands from its input, or runs the command named after it.
@@ -96,7 +96,22 @@ pub struct Runs {
     pub verify: bool,
 }
 
+/// A hook that fails lets the command through, so a panic counts as a command it cannot read.
 pub fn runs(command: &str) -> Runs {
+    std::panic::catch_unwind(|| settled(command)).unwrap_or_else(|_| unread(command))
+}
+
+/// For a command that is not read to its end: whether it names what is denied at all.
+fn unread(command: &str) -> Runs {
+    let names = |name: &str| command.split(|c| !is_name(c)).any(|w| w == name);
+    Runs {
+        merge: names("gh"),
+        ready: names("ready") && names("yes"),
+        verify: false,
+    }
+}
+
+fn settled(command: &str) -> Runs {
     let mut mixed = HashSet::new();
     for _ in 1..PASSES {
         let read = Read::all(command, mixed.clone());
@@ -113,6 +128,7 @@ enum Next {
     #[default]
     Word,
     File,
+    Input,
     HereString,
     HereDoc {
         dash: bool,
@@ -124,6 +140,7 @@ struct Cmd {
     words: Vec<String>,
     stdin: Vec<String>,
     files: Vec<String>,
+    inputs: Vec<String>,
     piped: bool,
     feeds: bool,
     guess: bool,
@@ -185,9 +202,9 @@ impl Read {
                 }
             }
             if read.work > WORK {
-                let names = |name: &str| command.split(|c| !is_name(c)).any(|w| w == name);
-                read.runs.merge |= names("gh");
-                read.runs.ready |= names("ready") && names("yes");
+                let named = unread(command);
+                read.runs.merge |= named.merge;
+                read.runs.ready |= named.ready;
                 return read;
             }
             if at == read.cmds.len() {
@@ -288,7 +305,7 @@ impl Read {
             }
         }
         if shells && !cmd.guess {
-            for file in &cmd.files {
+            for file in &cmd.inputs {
                 self.written(at, file);
             }
         }
@@ -495,13 +512,17 @@ impl Scan<'_> {
     fn end_word(&mut self, id: usize) {
         let cmd = &mut self.read.cmds[id];
         let Some(word) = cmd.word.take() else { return };
+        let braces = std::mem::take(&mut cmd.braces);
         match std::mem::take(&mut cmd.next) {
-            Next::Word if std::mem::take(&mut cmd.braces) && word.ends_with('}') => {
-                let inner = &word[1..word.len() - 1];
-                cmd.words.extend(inner.split(',').map(String::from));
+            // `{gh,pr}` is two words, and so is `{gh,{pr}}`.
+            Next::Word if braces && word.contains(',') => {
+                let parts = word.split(['{', ',', '}']).filter(|w| !w.is_empty());
+                cmd.words.extend(parts.map(String::from));
             }
             Next::Word => cmd.words.push(word),
+            Next::File | Next::Input if word.starts_with("/dev/") => {}
             Next::File => cmd.files.push(word),
+            Next::Input => cmd.inputs.push(word),
             Next::HereString => cmd.stdin.push(word),
             Next::HereDoc { dash } => self.docs.push(HereDoc {
                 cmd: id,
@@ -566,7 +587,7 @@ impl Scan<'_> {
             while matches!(self.peek(0), Some('<' | '>' | '&' | '|')) {
                 self.at += 1;
             }
-            Next::File
+            if c == '<' { Next::Input } else { Next::File }
         };
         self.read.cmds[id].next = next;
         self.read.cmds[id].quoted = false;
@@ -628,10 +649,7 @@ impl Scan<'_> {
             '`' => self.backtick(id, BARE),
             QUOTED => self.push(id, BARE),
             c => {
-                if self.read.cmds[id].word.is_none() {
-                    self.read.cmds[id].braces =
-                        c == '{' && self.peek(0).is_some_and(|c| !c.is_whitespace());
-                }
+                self.read.cmds[id].braces |= c == '{';
                 self.push(id, c);
             }
         }
@@ -654,26 +672,36 @@ impl Scan<'_> {
             value = value * base + digit;
             self.at += 1;
         }
+        let value = if base == 8 { value & 0xff } else { value };
         char::from_u32(value).unwrap_or(QUOTED)
     }
 
     fn single(&mut self, id: usize, escapes: bool) {
         self.read.cmds[id].quoted = true;
         self.read.cmds[id].word.get_or_insert_default();
+        let mut ended = false;
         loop {
-            match self.take() {
+            let c = match self.take() {
                 Some('\'') => return,
                 Some('\\') if escapes => match self.take() {
-                    Some('n' | 't' | 'r') => self.push(id, '\n'),
-                    Some(c @ ('\\' | '\'' | '"')) => self.push(id, c),
-                    Some(c @ ('x' | 'u' | 'U' | '0'..='7')) => {
-                        let c = self.numbered(c);
-                        self.push(id, c);
-                    }
-                    _ => self.push(id, QUOTED),
+                    Some('n' | 't' | 'r') => '\n',
+                    Some(c @ ('\\' | '\'' | '"')) => c,
+                    Some('c') => self.take().map_or(QUOTED, |c| char::from(c as u8 & 0x1f)),
+                    Some(c @ ('x' | 'u' | 'U' | '0'..='7')) => match self.numbered(c) {
+                        // It ends the text for bash.
+                        '\0' => {
+                            ended = true;
+                            continue;
+                        }
+                        c => c,
+                    },
+                    _ => QUOTED,
                 },
-                Some(c) => self.push(id, c),
+                Some(c) => c,
                 None => return self.read.broken = true,
+            };
+            if !ended {
+                self.push(id, c);
             }
         }
     }
@@ -719,7 +747,7 @@ impl Scan<'_> {
         if plain && (!braced || self.text.get(after) == Some(&'}')) {
             self.at = after + usize::from(braced);
             let value = match name.as_str() {
-                "IFS" => Some(" ".into()),
+                "IFS" if !quoted => Some(" ".into()),
                 _ => self.read.vars.get(&name).cloned(),
             };
             return self.fill(id, &value.unwrap_or(open.into()), quoted);
@@ -810,14 +838,14 @@ fn base(word: &str) -> &str {
 }
 
 fn calls(text: &str) -> bool {
-    let called = |name: &&str| {
-        text.match_indices(*name).any(|(at, _)| {
-            let starts = !text[..at].ends_with(char::is_alphanumeric);
-            let after = text[at..].trim_start_matches(|c: char| c.is_alphanumeric() || c == '_');
-            starts && after.trim_start_matches(' ').starts_with(['(', '"', '\''])
-        })
-    };
-    text.contains("subprocess") || CALLS.iter().any(called)
+    let mut words = text.split(|c: char| !c.is_ascii_alphanumeric());
+    words.any(|word| {
+        let after = CALLS.iter().find_map(|name| word.strip_prefix(name));
+        word == "subprocess"
+            || after.is_some_and(|a| {
+                !a.starts_with(|c: char| c.is_ascii_lowercase() && !"vl".contains(c))
+            })
+    })
 }
 
 fn is_name(c: char) -> bool {
