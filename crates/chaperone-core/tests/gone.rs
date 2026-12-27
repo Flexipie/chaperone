@@ -159,7 +159,7 @@ fn the_lane_takes_no_review_finding_out_of_the_recheck() {
 /// The next claim after the reopen stamps the current pipeline, named or not, once; until then the lane keeps the old stamp and its rules.
 #[test]
 fn a_reopened_lane_of_a_gone_pipeline_is_stamped_again() {
-    for (asked, id) in [(None, "lean5"), (Some("lean7"), "lean1")] {
+    for (asked, id) in [(None, "lean5"), (Some("lean8"), "lean1")] {
         let lane = gone(id);
         to_status(&lane, "cancelled").unwrap();
         to_status(&lane, "queued").unwrap();
@@ -169,7 +169,7 @@ fn a_reopened_lane_of_a_gone_pipeline_is_stamped_again() {
         refused(claim(&lane, Some(id)), "--pipeline names one of");
         claim(&lane, asked).unwrap();
         let hash = pipeline::current().hash.clone();
-        assert_eq!(stamp(&lane), ("lean7".into(), hash));
+        assert_eq!(stamp(&lane), ("lean8".into(), hash));
         // The reopen is spent: gone again, the lane is refused.
         stamp_as(&lane, id);
         release(&lane);
@@ -233,7 +233,7 @@ fn a_gone_pipelines_events_still_rebuild() {
     let db = rusqlite::Connection::open(lane.db()).unwrap();
     db.execute_batch(
         "UPDATE events SET payload_json = json_set(payload_json, '$.pipeline_id', 'v21')
-          WHERE payload_json->>'$.pipeline_id' = 'lean7';
+          WHERE payload_json->>'$.pipeline_id' = 'lean8';
          UPDATE events SET payload_json = json_set(payload_json, '$.status', 'accepted')
           WHERE kind = 'finding.updated'",
     )

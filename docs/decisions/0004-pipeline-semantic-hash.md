@@ -63,6 +63,9 @@ document embedded. Its hash did not move.
 Amended for #649 (2026-12-26): lean7 is the default a claim stamps, and the id edited in place. lean6 stays embedded, its
 hash unmoved, until no lane is on it.
 
+Amended for #650 (2026-12-26): lean8 is the default a claim stamps, and the id edited in place. lean7 and lean6 stay
+embedded, their hashes unmoved, each until no lane is on it.
+
 ## Alternatives considered
 
 - **An RFC 8785 crate.** Its only gain over the writer above is the float and Unicode

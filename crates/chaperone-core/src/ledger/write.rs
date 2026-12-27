@@ -56,6 +56,7 @@ const HARNESS_CHECKS: &[&str] = &[
     "tests",
     "review",
     "merge_verdict",
+    "plan",
     "plan_check",
     "cases",
     "tidy",
