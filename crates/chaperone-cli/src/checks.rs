@@ -3083,22 +3083,24 @@ impl Prover<'_> {
                         "{test} still passes, but the claim has no change to it that sees {made}"
                     )));
                 };
-                let both = [(&edits[0], false), (shows, true)];
-                let whole = self.broken(bench, &self.head, &both[1..], test, &[test])?;
-                let seen = self.broken(bench, &self.head, &both, test, &[test])?;
-                let shows = made_of(shows);
-                match (whole, seen) {
-                    (Ok(whole), Ok(seen)) if whole.is_empty() && seen.contains(test) => {
-                        Proof::Proven(format!(
-                            "{test} still passes with {made}, and fails there once it has {shows}"
-                        ))
+                let shown = made_of(shows);
+                for e in [None].into_iter().chain(edits.iter().map(Some)) {
+                    let both: Vec<_> = e.map(|e| (e, false)).into_iter().collect();
+                    let both = [both, vec![(shows, true)]].concat();
+                    let failed = match self.broken(bench, &self.head, &both, test, &[test])? {
+                        Ok(failed) => failed,
+                        Err(why) => return Ok(Proof::Unproven(why)),
+                    };
+                    if failed.contains(test) != e.is_some() {
+                        return Ok(Proof::Unproven(format!(
+                            "{test} still passes, but with {shown} it does not pass on the code \
+                             as it is and fail each time with {made}"
+                        )));
                     }
-                    (Err(why), _) | (_, Err(why)) => Proof::Unproven(why),
-                    _ => Proof::Unproven(format!(
-                        "{test} still passes, but with {shows} it does not pass on the code as it \
-                         is and fail with {made}"
-                    )),
                 }
+                Proof::Proven(format!(
+                    "{test} still passes with {made}, and fails each time once it has {shown}"
+                ))
             }
             None => match self.broken(bench, &self.base, &[(&edits[0], false)], test, &[test])? {
                 Ok(before) if before.contains(test) => Proof::Proven(format!(

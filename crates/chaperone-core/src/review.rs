@@ -216,10 +216,10 @@ fn claims(facts: &Facts) -> String {
          - `other`: null; or, for a test that shows nothing another one does not, the other's \
          name. Then one is the edit most likely to fail this test and not the other.\n\
          - `shows`: for a test the change adds, with `other` null, one small change to its own \
-         code (`path`, `old`, `new`) after which it passes, and fails once the first edit is made too: \
-         it shows that the edit breaks something the test could see. Else null.\n\n\
+         code (`path`, `old`, `new`) after which it passes, and fails with each of the edits: \
+         it shows that each breaks something the test could see. Else null.\n\n\
          The harness makes each edit in a checkout of its own and runs those tests alone. A test \
-         that still passes on every edit, where `shows` has it fail, or a pair that fails together on every edit, blocks as a `risk`. A \
+         that still passes on every edit, where `shows` has it fail each time, or a pair that fails together on every edit, blocks as a `risk`. A \
          test that fails by itself drops your finding. Anything else leaves it a note. The first {CLAIMS} are \
          tried. `breaks` is null on every other finding. \
          Decide as if these findings were not there: none is a reason for a `no`.\n"
@@ -233,7 +233,7 @@ pub struct Breaks {
     pub test: String,
     pub other: Option<String>,
     pub edits: Vec<Edit>,
-    /// The change to `test` that makes it see the edit.
+    /// The change to `test` that makes it see each edit.
     pub shows: Option<Edit>,
 }
 

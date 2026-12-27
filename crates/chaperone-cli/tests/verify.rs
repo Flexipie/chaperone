@@ -6872,10 +6872,12 @@ fn add_files(l: &Lane, files: &[(&str, &[u8])]) {
     git(&l.wt, &["commit", "-qm", "files"], &[]);
 }
 
+const SEES: &str = "grep -q a lib.rs && grep -q b lib.rs";
+
 /// A finding that `test` proves nothing, with the edit of lib.rs that shows it, and the change
-/// that makes a new test see lib.rs's `b`.
+/// that makes a new test see lib.rs's `a` and `b`.
 fn claim(test: &str, old: &str, other: Value) -> Value {
-    let sees = json!({"path": format!("tests/{test}"), "old": "true", "new": "grep -q b lib.rs"});
+    let sees = json!({"path": format!("tests/{test}"), "old": "true", "new": SEES});
     let mut edits = vec![json!({"path": "lib.rs", "old": old, "new": "z"})];
     let shows = if other.is_null() { sees } else { Value::Null };
     if other.is_null() {
@@ -6910,8 +6912,8 @@ fn a_test_proven_to_prove_nothing_blocks_until_it_is_gone() {
     let shown = &out["stopped"]["findings"][0];
     assert_eq!(shown["severity"], "risk");
     let said = "Proven: useless still passes with `b` made `z` in lib.rs, and with `a` made `y` in \
-                lib.rs, and fails there once it has `true` made `grep -q b lib.rs` in \
-                tests/useless. b";
+                lib.rs, and fails each time once it has `true` made `grep -q a lib.rs && grep -q b \
+                lib.rs` in tests/useless. b";
     assert_eq!(shown["body"], said);
     assert!(lane.prompts("# Review and merge")[0].contains("`sh run.sh <test>`"));
 
@@ -7000,6 +7002,24 @@ fn a_claim_that_shows_too_little_blocks_nothing_and_a_no_stands() {
     assert_eq!(out["stopped"]["check"], "verdict", "{out}");
     let prompt = &lane.prompts("# Review and merge")[0];
     assert!(prompt.contains("Decide as if these findings were not there"));
+}
+
+#[test]
+fn a_claim_on_a_new_test_blocks_only_when_each_edit_is_seen_to_reach_it() {
+    let with = |sees: &str| {
+        let mut claim = claim("useless", "b", Value::Null);
+        claim["breaks"]["shows"]["new"] = json!(sees);
+        claim
+    };
+    let found = json!([
+        with("grep -q b lib.rs"),
+        with("grep -q a lib.rs"),
+        with(SEES)
+    ]);
+    let lane = with_tests(lean("yes", found, json!([])), RERUN, &[USELESS]);
+    lane.verify();
+    let results: Vec<_> = proofs(&lane).into_iter().map(|(_, r)| r).collect();
+    assert_eq!(results, ["not_proven", "not_proven", "proven"]);
 }
 
 #[test]
