@@ -49,6 +49,15 @@ const FIELDS: &str = "state mergeable headRefOid
       checkSuite { workflowRun { databaseId workflow { databaseId } } } }
     ... on StatusContext { context state } } } } } } }";
 
+const MERGED: &str = "mergeCommit { oid
+  checkSuites(first: 100) { nodes { status conclusion workflowRun { databaseId } } }
+  statusCheckRollup { contexts(first: 100) { totalCount nodes { __typename
+    ... on CheckRun { name status conclusion checkSuite { workflowRun { databaseId } }
+      annotations(first: 10) { nodes { message } } } } } } }";
+/// GitHub calls a job past its `timeout-minutes` cancelled, as it does one that a person or a newer
+/// run cancelled, or that never got a machine: only this annotation tells it apart.
+const TIMED_OUT: &str = "exceeded the maximum execution time";
+
 const HELD: &str = "the owner overruled a choice on this lane, and only the lane's own handoff, once \
                     it has read that, lifts it: hand off yourself when your work is right";
 
@@ -194,12 +203,88 @@ pub fn run(ledger: &Ledger, db: &Path) -> Value {
             let (did, why) = went.unwrap_or_else(|e| ("failed", ErrorBody::from_cli(&e).message));
             done.push(json!({"work_id": w.id, "pr": w.pr_ref, "did": did, "why": why}));
         }
+        done.extend(merged(ledger)?);
         Ok(done)
     };
     done().map_or_else(
         |e| json!({"error": ErrorBody::from_cli(&e).message}),
         Value::from,
     )
+}
+
+/// Records how CI ended on the commits merged PRs left on the base branch (#728).
+fn merged(ledger: &Ledger) -> Result<Vec<Value>, CliError> {
+    let mut merges = Vec::new();
+    for o in ledger.orchestrators()? {
+        merges.extend(ledger.merged_ci_unread(&o.repo)?);
+    }
+    let prs: Vec<_> = merges.iter().map(|m| m.pr.clone()).collect();
+    let read = pulls(&prs, MERGED, 0);
+    let by = Actor {
+        agent: Some("queue".into()),
+        session: Some("run".into()),
+    };
+    let mut done = Vec::new();
+    for m in &merges {
+        let ended = match read.get(&m.pr) {
+            Some(Ok(pr)) => red_jobs(&pr["mergeCommit"], &m.commit, m.mins),
+            Some(Err(why)) => Err(why.clone()),
+            None => Err("its PR was not read".into()),
+        };
+        let record = |red: &[String]| -> Result<(), CliError> {
+            let item = ledger.work_get(m.work, &ledger.now()?)??;
+            ledger.merged_ci(&by, &item, m, red)??;
+            Ok(())
+        };
+        let (did, why) = match ended {
+            Err(why) => ("waits", why),
+            Ok(red) => match record(&red) {
+                Err(e) => ("failed", ErrorBody::from_cli(&e).message),
+                Ok(()) if red.is_empty() => ("read", "no job is red after the merge".into()),
+                Ok(()) => ("read", format!("red after the merge: {}", red.join(", "))),
+            },
+        };
+        done.push(json!({"work_id": m.work, "pr": m.pr, "did": did, "why": why}));
+    }
+    Ok(done)
+}
+
+/// The red jobs of the workflows on `commit`, or why that is not known yet.
+fn red_jobs(on: &Value, commit: &str, mins: i64) -> Result<Vec<String>, String> {
+    let oid = on["oid"].as_str().unwrap_or_default();
+    if !sha_prefix_eq(commit, oid, 7..=40, false) {
+        return Err(format!("GitHub does not show it merged as {commit}"));
+    }
+    let suites = on["checkSuites"]["nodes"].as_array();
+    let suites = suites.ok_or("its workflow runs were not read")?;
+    let runs = suites.iter().filter(|s| s["workflowRun"].is_object());
+    if runs.clone().next().is_none() && mins < NO_CI_MINS {
+        return Err("no workflow run is there yet".into());
+    }
+    if runs.clone().any(|s| s["status"] != "COMPLETED") {
+        return Err("a workflow run is not finished".into());
+    }
+    let checks = &on["statusCheckRollup"]["contexts"];
+    let timed_out = |c: &Value| {
+        let notes = c["annotations"]["nodes"].as_array().into_iter().flatten();
+        let mut notes = notes.filter_map(|n| n["message"].as_str());
+        notes.any(|m| m.contains(TIMED_OUT))
+    };
+    let red = |c: &&Value| match c["conclusion"].as_str() {
+        Some("CANCELLED") => timed_out(c),
+        _ => check_state(c) == "fail",
+    };
+    let jobs = checks["nodes"].as_array().into_iter().flatten();
+    let jobs = jobs.filter(|c| c["checkSuite"]["workflowRun"].is_object());
+    let red = jobs.filter(red).filter_map(|c| c["name"].as_str());
+    // Such a run, of a workflow file GitHub cannot read, lists no job.
+    let unread = runs.filter(|s| s["conclusion"] == "STARTUP_FAILURE");
+    let unread = unread.map(|_| "a workflow that could not start");
+    let red: Vec<_> = red.chain(unread).map(String::from).collect();
+    match part(checks).filter(|_| red.is_empty()) {
+        Some(part) => Err(format!("of its checks, {part}")),
+        None => Ok(red),
+    }
 }
 
 fn ready_lane(

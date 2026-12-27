@@ -300,6 +300,9 @@ fn read(
         );
         thing(test.id, &test.at, &line)?;
     }
+    for red in ledger.merged_red(repo)? {
+        thing(red.id, &red.at, &red.line)?;
+    }
     for reviewer in extra::silent(ledger, repo)? {
         thing(reviewer.id, &reviewer.at, &reviewer.said)?;
     }
@@ -966,6 +969,7 @@ fn names(ids: &[&str]) -> String {
             ("replan", id) => format!("the plan refused in question {id}"),
             ("overruled", id) => format!("overruled choice {id}"),
             ("unreliable", _) => "an unreliable test".into(),
+            ("red", work) => format!("red CI after the merge of work {work}"),
             ("resting", _) => "a reviewer that does not answer".into(),
             (what, work) => format!("{what} work {work}"),
         }

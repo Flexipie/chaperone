@@ -156,7 +156,11 @@ fn fold_lane(conn: &Connection, e: &Event) -> Result<(), LedgerError> {
         )?)?;
     }
     // What GitHub did to a job is no news of the lane (#725).
-    let kept = [crate::work::SLOT_RUN, "no_machine"];
+    let kept = [
+        crate::work::SLOT_RUN,
+        "no_machine",
+        crate::merged_ci::MAIN_CI,
+    ];
     let keeps_updated_at =
         e.kind.keeps_updated_at() || kept.iter().any(|k| p.rest.contains_key(*k));
     one(conn.execute(

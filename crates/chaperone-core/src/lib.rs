@@ -16,6 +16,7 @@ pub mod github;
 pub mod holds;
 pub mod ledger;
 pub mod merge;
+pub mod merged_ci;
 pub mod orchestrators;
 pub mod overlap;
 pub mod pipeline;
