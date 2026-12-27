@@ -304,6 +304,7 @@ impl Ui<'_> {
                     _ => key.short,
                 },
                 Act::Pause if app.is_paused(&app.paused_machine()) => "resume",
+                Act::FullSend if app.sendable().is_some_and(sent) => "full send off",
                 _ => key.short,
             };
             let spans = vec![
@@ -604,7 +605,11 @@ impl Ui<'_> {
             let (symbol, color) = state(Some(row), None, app.frame);
             let columns = [
                 (&*key_at(app, row), key, 1),
-                (asks(row), width.saturating_sub(key + 9), most),
+                (
+                    &*marked(app, row, asks(row)),
+                    width.saturating_sub(key + 9),
+                    most,
+                ),
                 (&*format!("{:>5}", since(app, row)), 7, 1),
             ];
             (Span::styled(symbol, color), grid(&columns, 2))
@@ -704,6 +709,7 @@ impl Ui<'_> {
                 out.field("Waits for", &waits_for(lane, None));
             }
         }
+        full_send(&mut out, lane);
         let last = age(str(lane, "last_activity_at"));
         out.field("Step", &format!("{}, last active {last}", step(lane)));
         if waiting.is_none_or(|w| w["group"] != "ready") {
@@ -782,7 +788,7 @@ impl Ui<'_> {
         let waiting = |r: &Value| app.waiting(lane_id(r)?);
         let any_waits = rows.iter().any(|r| !waits_for(r, waiting(r)).is_empty());
         let title = if free > 40 && any_waits {
-            let titles = widest(5, free, &|r| str(r, "title").to_string());
+            let titles = widest(5, free, &|r| marked(app, r, str(r, "title")));
             let waits = widest(9, free, &|r| waits_for(r, waiting(r)));
             share(free, titles, waits)
         } else {
@@ -858,7 +864,7 @@ impl Ui<'_> {
             let columns = columns(
                 [
                     lane_key(row),
-                    str(row, "title"),
+                    &marked(app, row, str(row, "title")),
                     &waits,
                     &step(row),
                     &age(str(row, "last_activity_at")),
@@ -987,6 +993,7 @@ impl Ui<'_> {
             &format!("{}  {}", str(item, "key"), app.title(str(item, "key"))),
         );
         out.field("Waits for", waits_in_queue(item));
+        full_send(&mut out, item);
         let level = app.level(str(item, "repo"), str(item, "machine"));
         let level = level.map_or("its level was not read yet", Level::name);
         out.field("Repo", &format!("{}, {level}", str(item, "repo")));
@@ -1014,7 +1021,7 @@ impl Ui<'_> {
         });
         let place = 2 + gap;
         let free = usize::from(area.width).saturating_sub(place + key + label + 5 + 5);
-        let titles = widest(free, "TITLE", &|r| app.title(str(r, "key")).into());
+        let titles = widest(free, "TITLE", &|r| marked(app, r, app.title(str(r, "key"))));
         let titles = share(
             free,
             titles,
@@ -1055,7 +1062,7 @@ impl Ui<'_> {
                 [
                     &order(row).to_string(),
                     &key_of(row),
-                    app.title(str(row, "key")),
+                    &marked(app, row, app.title(str(row, "key"))),
                     str(row, "label"),
                     waits_short(row),
                     &age(str(row, "added_at")),
@@ -1565,6 +1572,7 @@ impl Ui<'_> {
                     ("▸", GOOD, "starts next"),
                     ("·", Color::Reset, "waits for something else"),
                     ("▾", NEEDS, "a quarter or less is left"),
+                    (SENT, Color::Reset, "full send is on"),
                 ];
                 for two in symbols.chunks(2) {
                     let two = two.iter().flat_map(|(symbol, color, what)| {
@@ -1734,6 +1742,28 @@ impl Ui<'_> {
                     ],
                 )
             }
+            Dialog::FullSend { row } => {
+                let title = match row["work_id"].is_null() {
+                    true => app.title(str(row, "key")),
+                    false => str(row, "title"),
+                };
+                out.strong("", title);
+                for text in FULL_SEND {
+                    out.gap();
+                    out.field("", text);
+                }
+                (
+                    format!(
+                        "Turn full send on for {}{}?",
+                        key(row),
+                        on(app, str(row, "machine"))
+                    ),
+                    &[
+                        (Act::Confirm, "y", "turn on"),
+                        (Act::Cancel, "esc", "cancel"),
+                    ],
+                )
+            }
             Dialog::Bot { act, machine, id } => {
                 let (title, what, buttons): (_, _, &[_]) = match *act {
                     "run" => (
@@ -1846,6 +1876,7 @@ impl Ui<'_> {
                 );
                 let commit = str(handoff, "commit");
                 out.field("Commit", short(commit));
+                full_send(&mut out, lane);
                 match app.story() {
                     Some(Ok(LaneStory {
                         merge_page: Some(page),
@@ -2012,19 +2043,21 @@ fn panel_row(app: &App, pane: Pane, r: &Value) -> PanelRow {
     let texts = |texts: [&str; 4]| texts.map(String::from);
     let ((symbol, style), row) = match pane {
         Pane::Needs => {
-            let row = texts([&key_at(app, r), asks(r), group(r), &since(app, r)]);
+            let asks = marked(app, r, asks(r));
+            let row = texts([&key_at(app, r), &asks, group(r), &since(app, r)]);
             (state(Some(r), None, app.frame), row)
         }
         Pane::Lanes => {
             let waiting = lane_id(r).and_then(|l| app.waiting(l));
             let last = age(str(r, "last_activity_at"));
-            let row = texts([&key_at(app, r), str(r, "title"), &step(r), &last]);
+            let title = marked(app, r, str(r, "title"));
+            let row = texts([&key_at(app, r), &title, &step(r), &last]);
             (state(waiting, Some(r), app.frame), row)
         }
         Pane::Queue => {
             let row = match app.title(str(r, "key")) {
-                "" => texts([&key_at(app, r), waits_short(r), "", ""]),
-                title => texts([&key_at(app, r), title, waits_short(r), ""]),
+                "" => texts([&key_at(app, r), &marked(app, r, waits_short(r)), "", ""]),
+                title => texts([&key_at(app, r), &marked(app, r, title), waits_short(r), ""]),
             };
             (queue_state(r), row)
         }
@@ -2354,6 +2387,9 @@ fn facts(out: &mut Prose, s: &LaneStory, lane: Option<&Value>) {
         out.field("Merged", &format!("{} ago", age(at)));
     } else if let Some(page) = &s.merge_page {
         out.field("Merge", &page.merges.said());
+    }
+    if let Some(lane) = lane {
+        full_send(out, lane);
     }
     if !s.ready {
         out.field("Not ready", &or(&s.ready_reason));
@@ -2829,6 +2865,37 @@ fn waits_for(row: &Value, waiting: Option<&Value>) -> String {
     }
     let next = str(row, "next_action");
     work::waits_for(str(row, "status"), row["blocker"].as_str(), next)
+}
+
+const SENT: &str = "»";
+
+const FULL_SEND: [&str; 3] = [
+    "The repo's orchestrator decides for you on this lane: it answers its questions, lets its size \
+     and further rechecks pass, and merges it at any risk once its checks pass.",
+    "In a repo where you merge every PR it covers the decisions only: questions, size and \
+     rechecks, not the merge and not a high-risk finding.",
+    "One-way questions and what is marked as yours still come to you. It ends with the lane, and f \
+     turns it off at once.",
+];
+
+fn sent(row: &Value) -> bool {
+    row["full_send"].is_object()
+}
+
+/// `text` of a row, after a sign when full send is on for its lane or item.
+fn marked(app: &App, row: &Value, text: &str) -> String {
+    let lane = lane_id(row).and_then(|l| app.lane(l));
+    match sent(lane.unwrap_or(row)) {
+        true => format!("{SENT} {text}"),
+        false => text.into(),
+    }
+}
+
+fn full_send(out: &mut Prose, row: &Value) {
+    if sent(row) {
+        let since = ago(str(&row["full_send"], "at"));
+        out.strong("Full send", &format!("on, turned on {since}"));
+    }
 }
 
 fn offered(app: &App, of_row: bool) -> impl Iterator<Item = &'static Key> {

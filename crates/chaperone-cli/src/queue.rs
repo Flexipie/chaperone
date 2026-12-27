@@ -473,7 +473,7 @@ pub fn run(
 }
 
 /// Turns full send on or off. `note` is what that does not do.
-fn switch(
+pub fn switch(
     ledger: &Ledger,
     db: &Path,
     actor: &Actor,
@@ -496,8 +496,8 @@ fn switch(
             });
             match limit {
                 Ok(limit) if limit.as_deref() == Some("none") => Some(format!(
-                    "{repo} leaves every merge to the owner ([risk] orchestrator = \"none\"), so \
-                     its orchestrator still merges nothing"
+                    "it covers the decisions only: {repo} leaves every merge to the owner \
+                     ([risk] orchestrator = \"none\"), so its orchestrator still merges nothing"
                 )),
                 Ok(_) => None,
                 Err(why) => Some(format!(
