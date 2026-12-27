@@ -1,6 +1,6 @@
 //! `chaperone` with no command: the terminal UI (#490). It shows the rows
-//! `inbox`, `lanes`, `lane`, `queue list` and `plans` print and calls the writes `answer` and
-//! `merge` call, and the queue's (#494).
+//! `inbox`, `lanes`, `lane`, `queue list`, `plans` and `bots list` print and calls the writes
+//! `answer` and `merge` call, the queue's (#494) and the bots' (#735).
 
 mod app;
 mod data;
