@@ -2195,6 +2195,34 @@ fn the_base_that_ci_tested_needs_no_proof() {
     lane.tested(&lane.other_pr("other.rs"), "10:00", "10:02");
     assert_eq!(lane.merged(1), json!([]));
 
+    // The layer below in its stack does.
+    let mut lane = ci_names("true", "test");
+    lane.git(&["branch", "next", "main"]);
+    let on_next = |lane: &Risky, file: &str| {
+        lane.git(&["checkout", "-q", "next"]);
+        std::fs::create_dir_all(lane.dir.path().join("wt/.github")).unwrap();
+        std::fs::write(lane.dir.path().join("wt").join(file), "x").unwrap();
+        lane.git(&["add", "."]);
+        lane.git(&["commit", "-qm", "next"]);
+        lane.git(&["checkout", "-q", "feat"]);
+        lane.git(&["rev-parse", "next"])
+    };
+    on_next(&lane, ".github/ci.yml");
+    lane.git(&["merge", "-q", "--no-edit", "next"]);
+    lane.take_base();
+    let next = on_next(&lane, "other.rs");
+    lane.tested(&next, "10:00", "10:02");
+    lane.git(&["update-ref", "refs/remotes/origin/feat", "feat"]);
+    lane.git(&["update-ref", "refs/remotes/origin/next", "next"]);
+    let gh = lane.dir.path().join("bin/gh");
+    let body = std::fs::read_to_string(gh.with_extension("body")).unwrap();
+    let stack = format!(
+        "case \"$*\" in *'/pulls/1 '*) echo '{{\"base\":\"next\",\"test_merge\":\"m\"}}'; exit;;\n\
+         *'pulls?state=open'*) echo next; exit;;\n*heads/next*) echo next {next}; exit;; esac\n"
+    );
+    common::program(&gh, stack + &body);
+    assert_eq!(lane.merged(1), json!([]));
+
     let lane = ci_names("true", "build");
     lane.tested(&lane.other_pr("other.rs"), "10:00", "10:02");
     assert_eq!(lane.merged(1), json!([]));

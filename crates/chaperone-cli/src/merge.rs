@@ -4,7 +4,7 @@ use std::io::IsTerminal;
 use std::path::Path;
 
 use chaperone_core::checks::{FITS, THREADS_WAIVER};
-use chaperone_core::git::{self, ChangedFile};
+use chaperone_core::git::ChangedFile;
 use chaperone_core::ledger::{self, Actor, Ledger, Refusal};
 use chaperone_core::merge::{self, Done};
 use chaperone_core::risk::{Risk, Tier, orchestrates};
@@ -218,10 +218,7 @@ pub fn merge(
             n,
             head,
         };
-        let fits = open.fits(ledger, db, actor, proven.as_ref(), say);
-        // The terminal UI goes on to other repos in this process.
-        git::unpin();
-        match fits? {
+        match open.fits(ledger, db, actor, proven.as_ref(), say)? {
             Fits::Yes => Ok(()),
             Fits::Unproven(why) => {
                 let why = format!("{FITS}: not proven to build with the base as it is now: {why}");

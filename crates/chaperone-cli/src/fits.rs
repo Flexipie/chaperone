@@ -18,7 +18,7 @@ use crate::checks::{
 use crate::merge::SESSION_MARKERS;
 use crate::output::{CliError, ErrorBody};
 use crate::update;
-use crate::worktree::{code_globs, declares};
+use crate::worktree::{BaseCode, code_globs, declares};
 
 const GH_TIMEOUT: Duration = Duration::from_secs(30);
 const FETCH_TIMEOUT: Duration = Duration::from_secs(60);
@@ -48,6 +48,10 @@ pub struct Pr<'a> {
 }
 
 struct Base {
+    /// What code is and which CI jobs test it, by the default branch's profile.
+    rule: Result<Option<BaseCode>, String>,
+    /// Whether that profile has `[fits]`.
+    fits: Result<bool, String>,
     tip: String,
     /// GitHub's merge of the PR and its base, which a `pull_request` run tests.
     test_merge: Option<String>,
@@ -71,22 +75,20 @@ impl Pr<'_> {
             .base(wt)
             .map_err(|e| format!("the PR's base cannot be read: {e}"))?;
         if let Some(pair) = proven {
-            let tip = base.tip;
-            if pair.head == self.head && !moved(wt, &pair.base, &tip)? {
+            if pair.head == self.head && !base.moved(wt, &pair.base)? {
                 return Ok(Fits::Yes);
             }
             return Err(format!(
                 "the PR was proven to fit the base at {}, which moved to {} meanwhile: run merge \
                  again",
                 short(&pair.base),
-                short(&tip)
+                short(&base.tip)
             ));
         }
         if let Ok(false) = self.needs_proof(wt, &base) {
             return Ok(Fits::Yes);
         }
-        let until = Instant::now() + RUN_TIMEOUT;
-        if !declares(Path::new("git"), wt, "fits", until).map_err(|e| message(e.into()))? {
+        if !base.fits? {
             return Ok(Fits::Unproven(
                 "the base's profile has no [fits] commands".into(),
             ));
@@ -99,11 +101,16 @@ impl Pr<'_> {
         self.prove(ledger, db, actor)
     }
 
-    /// The clone then has it too, and the default branch, whose profile holds the rules: pinned,
-    /// until the caller unpins it.
+    /// The clone then has it too, and the default branch, whose profile holds the rules.
     fn base(&self, wt: &Path) -> Result<Base, String> {
         git::unpin();
-        real_base(Some(self.repo), wt, None).map_err(message)?;
+        let real = real_base(Some(self.repo), wt, None).map_err(message);
+        let (bin, until) = (Path::new("git"), Instant::now() + RUN_TIMEOUT);
+        let rule = code_globs(bin, wt, until).map_err(|e| message(e.into()));
+        let fits = declares(bin, wt, "fits", until).map_err(|e| message(e.into()));
+        // The terminal UI reads other repos in this process meanwhile.
+        git::unpin();
+        real?;
         let v = gh(
             &format!("repos/{}/pulls/{}", self.repo, self.n),
             "{base: .base.ref, test_merge: .merge_commit_sha}",
@@ -118,6 +125,8 @@ impl Pr<'_> {
             harness_git(wt, &fetch, until).map_err(message)?;
         }
         Ok(Base {
+            rule,
+            fits,
             tip,
             test_merge: v["test_merge"].as_str().map(String::from),
         })
@@ -125,26 +134,28 @@ impl Pr<'_> {
 
     fn needs_proof(&self, wt: &Path, base: &Base) -> Result<bool, String> {
         let from = merge_base(wt, &base.tip, self.head).map_err(message)?;
-        if !changes_code(wt, &from, self.head)? {
+        if !base.changes_code(wt, &from, self.head)? {
             return Ok(false);
         }
-        let tested = base
-            .test_merge
-            .as_deref()
-            .map(|m| self.tested(wt, &from, m));
+        let tested = base.test_merge.as_deref().map(|m| self.tested(wt, base, m));
         let tested = tested.and_then(Result::ok).flatten();
-        moved(wt, tested.as_ref().unwrap_or(&from), &base.tip)
+        base.moved(wt, tested.as_ref().unwrap_or(&from))
     }
 
     /// The base the PR's `pull_request` runs tested, all of them passed, and with them each job
     /// that `[ci] tests` names: another run may be a title's lint. A retarget makes a new test
     /// merge and no new run, so one made after a run is not what that run tested.
-    fn tested(&self, wt: &Path, from: &str, test_merge: &str) -> Result<Option<String>, String> {
-        let until = Instant::now() + RUN_TIMEOUT;
-        let rule = code_globs(Path::new("git"), wt, until).map_err(|e| message(e.into()))?;
-        let own = git::files_since(Path::new("git"), wt, from, self.head, until, DIFF_BYTES)?;
-        let rule = rule.filter(|r| !own.iter().any(|f| r.decides_ci(&f.path)));
-        let mut left = rule.map_or_else(Vec::new, |r| r.ci_tests);
+    fn tested(&self, wt: &Path, base: &Base, test_merge: &str) -> Result<Option<String>, String> {
+        let Ok(Some(rule)) = &base.rule else {
+            return Ok(None);
+        };
+        let (bin, until) = (Path::new("git"), Instant::now() + RUN_TIMEOUT);
+        // From the default branch, as a stack's layer below may have changed CI.
+        let own = git::files_since(bin, wt, &rule.commit, self.head, until, DIFF_BYTES)?;
+        let mut left = rule.ci_tests.clone();
+        if own.iter().any(|f| rule.decides_ci(&f.path)) {
+            return Ok(None);
+        }
         if left.is_empty() {
             return Ok(None);
         }
@@ -303,17 +314,21 @@ fn errors(why: &str) -> String {
     said.chars().take(ERROR_CHARS).collect()
 }
 
-/// Whether the base brought code between `from` and `tip`; a `from` it no longer holds did.
-fn moved(wt: &Path, from: &str, tip: &str) -> Result<bool, String> {
-    Ok(merge_base(wt, from, tip).map_err(message)? != from || changes_code(wt, from, tip)?)
-}
+impl Base {
+    /// Whether the base brought code since `from`; a `from` it no longer holds did.
+    fn moved(&self, wt: &Path, from: &str) -> Result<bool, String> {
+        Ok(from != self.tip
+            && (merge_base(wt, from, &self.tip).map_err(message)? != from
+                || self.changes_code(wt, from, &self.tip)?))
+    }
 
-fn changes_code(wt: &Path, from: &str, to: &str) -> Result<bool, String> {
-    let (bin, until) = (Path::new("git"), Instant::now() + RUN_TIMEOUT);
-    let rule = code_globs(bin, wt, until).map_err(|e| message(e.into()))?;
-    let (code, not) = rule.map_or_else(Default::default, |r| (r.code, r.not_code));
-    let files = git::files_since(bin, wt, from, to, until, DIFF_BYTES)?;
-    Ok(files.iter().any(|f| is_code(&f.path, &code, &not)))
+    fn changes_code(&self, wt: &Path, from: &str, to: &str) -> Result<bool, String> {
+        let rule = self.rule.as_ref().map_err(Clone::clone)?.as_ref();
+        let (code, not) = rule.map_or((&[][..], &[][..]), |r| (&r.code, &r.not_code));
+        let until = Instant::now() + RUN_TIMEOUT;
+        let files = git::files_since(Path::new("git"), wt, from, to, until, DIFF_BYTES)?;
+        Ok(files.iter().any(|f| is_code(&f.path, code, not)))
+    }
 }
 
 fn gh(path: &str, jq: &str) -> Result<Value, String> {
