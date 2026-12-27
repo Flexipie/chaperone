@@ -28,8 +28,8 @@ pub use self::merge_page::{
     WORDING, deploy_order,
 };
 pub use self::step::{
-    CI_MINS, CONFLICTS, CiWait, EMPTY_MINS, Nudged, Progress, QUIET_KEY, QUIET_MINS, WAITS_FOR_CI,
-    may_wait_for_ci, step_name, waits_for,
+    CI_MINS, CONFLICTS, CiWait, EMPTY_MINS, Nudged, Progress, QUIET_KEY, QUIET_MINS, WAIT_MINS,
+    WAITS_FOR_CI, may_wait_for_ci, step_name, waits_for,
 };
 use crate::cursor::{self, Cursor, Page};
 use crate::engine;

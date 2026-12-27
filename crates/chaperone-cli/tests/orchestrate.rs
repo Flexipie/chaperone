@@ -364,6 +364,10 @@ impl Setup {
         self.ok("owner", &["lanes"])["items"][0].take()
     }
 
+    fn live_row(&self) -> Value {
+        self.ok("owner", &["lanes", "--live"])["items"][0].take()
+    }
+
     fn diff(&self, work: i64, files: &[(&str, u64)], cut: bool) {
         let row = |(path, n): &(&str, u64)| json!({"path": path, "added": n, "removed": 1});
         let list: String = files.iter().map(|f| row(f).to_string() + "\n").collect();
@@ -3061,6 +3065,108 @@ fn a_lane_whose_command_runs_or_may_run_keeps_30_minutes() {
         let told = s.nudges().concat();
         assert!(told.contains(says), "{what}: {told}");
     }
+}
+
+/// A command that began `mins` ago and has shell `pid`, with the process `runs` under it.
+fn command(pid: u32, mins: u32, runs: &str) -> String {
+    let ran = format!("{:02}:{:02}:30", mins / 60, mins % 60);
+    let shell =
+        "/bin/bash -c source /h/.claude/shell-snapshots/s.sh && eval 'x' < /dev/null && pwd -P";
+    let child = pid + 1;
+    format!("{pid} 11 501 {pid} ? {ran} {shell}\n{child} {pid} 501 {pid} ? {ran} {runs}\n")
+}
+
+const CI: &str = "gh pr checks 762 --watch --fail-fast --interval 60";
+const MERGE: &str = "/bin/bash /h/.local/bin/wait-for --timeout 12h -- bash -c gh pr view 788";
+
+#[test]
+fn a_lane_that_waits_is_left_alone_for_2_hours_and_its_row_says_for_what() {
+    for (runs, says) in [
+        (CI, CI),
+        (MERGE, "wait-for --timeout 12h -- bash -c gh pr view 788"),
+    ] {
+        let s = Setup::new(1);
+        s.ok("lane", &["work", "heartbeat", "1"]);
+        s.runs(&command(20, 119, runs));
+        s.silent(119);
+        assert_eq!(s.nudge(), json!([]), "{runs}");
+        let row = s.live_row();
+        let what = format!("its command, for 1h 59m: {says}");
+        assert_eq!(
+            (&row["lane"], &row["waits_for"], &row["quiet_since"]),
+            (&"working".into(), &json!(what), &Value::Null),
+        );
+        assert_eq!(row["why"], format!("waits for {what}"));
+        let lanes = s.brief()["lanes"].to_string();
+        assert!(lanes.contains(&what), "{lanes}");
+
+        s.runs(&command(20, 120, runs));
+        s.silent(1);
+        assert_eq!(s.nudge()[0]["did"], "prompted", "{runs}");
+        assert_eq!(s.live_row()["lane"], "quiet");
+    }
+}
+
+#[test]
+fn a_long_wait_brings_a_second_nudge_after_2_hours_and_work_after_30_minutes() {
+    let s = Setup::new(1);
+    let answers_and_is_silent = |ran, mins, runs| {
+        s.diff(1, &[], false);
+        s.ok("lane", &["work", "heartbeat", "1"]);
+        s.runs(&command(20, ran, runs));
+        s.silent(mins);
+    };
+    answers_and_is_silent(121, 31, CI);
+    assert_eq!(s.nudge()[0]["did"], "prompted");
+    answers_and_is_silent(181, 60, CI);
+    assert_eq!(s.nudge(), json!([]));
+    assert!(s.live_row()["waits_for"].is_string());
+    answers_and_is_silent(240, 59, CI);
+    assert_eq!(s.nudge(), json!([]));
+    answers_and_is_silent(271, 31, CI);
+    assert_eq!(s.nudge()[0]["did"], "prompted");
+
+    answers_and_is_silent(31, 31, "cargo test");
+    assert_eq!(s.nudge()[0]["did"], "prompted");
+    answers_and_is_silent(62, 31, "cargo test");
+    assert_eq!(s.nudge()[0]["did"], "prompted", "it can hang since");
+}
+
+#[test]
+fn after_a_nudge_another_command_or_none_is_judged_as_before() {
+    let again = command(20, 30, "cargo test");
+    let other = command(30, 30, "cargo test");
+    for (what, now, mins) in [
+        ("the same number, begun since", &*again, 31),
+        ("another command", &*other, 31),
+        ("nothing: the wait ended and nobody woke", "", 10),
+    ] {
+        let s = Setup::new(1);
+        s.ok("lane", &["work", "heartbeat", "1"]);
+        s.runs(&command(20, 121, CI));
+        s.silent(31);
+        assert_eq!(s.nudge()[0]["did"], "prompted", "{what}");
+        s.diff(1, &[], false);
+        s.ok("lane", &["work", "heartbeat", "1"]);
+        s.runs(now);
+        s.silent(mins);
+        assert_eq!(s.nudge()[0]["did"], "prompted", "{what}");
+    }
+}
+
+#[test]
+fn a_nudged_lane_that_waits_since_is_not_the_orchestrators_until_the_wait_is_long() {
+    let s = Setup::new(1);
+    s.ok("lane", &["work", "heartbeat", "1"]);
+    s.runs("");
+    s.silent(10);
+    assert_eq!(s.nudge()[0]["did"], "prompted");
+    s.runs(&command(20, 119, CI));
+    s.silent(119);
+    assert!(!s.inbox().contains("quiet"), "{}", s.inbox());
+    assert_eq!(s.live_row()["lane"], "working");
+    s.runs(&command(20, 120, CI));
+    assert!(s.inbox().contains("quiet  o/r#1"), "{}", s.inbox());
 }
 
 #[test]

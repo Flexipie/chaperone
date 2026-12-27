@@ -18,7 +18,7 @@ use serde_json::{Map, Value, json};
 use crate::holds;
 use crate::machines::{ALL_LANES, LANES, Machines, unread};
 use crate::output::{CliError, Meta, Outcome, write_text};
-use crate::quiet::Watch;
+use crate::quiet::{Idle, Watch};
 use crate::suites;
 use crate::tui::age;
 
@@ -169,13 +169,22 @@ pub fn rows(
             row["lane"] = json!("working");
             row["why"] = json!(format!("stopped until its account has room: {}", h.why));
         }
-        let quiet = watch
-            .quiet(ledger, l, QUIET_MINS)?
+        let idle = watch
+            .idle(ledger, l, QUIET_MINS)?
             .filter(|_| row["lane"] != "done");
-        row["quiet_since"] = json!(quiet.as_ref().map(|q| &q.since));
-        if let Some(quiet) = quiet {
-            row["lane"] = json!("quiet");
-            row["why"] = json!(quiet.why);
+        (row["quiet_since"], row["waits_for"]) = (Value::Null, Value::Null);
+        match idle {
+            Some(Idle::Quiet(quiet)) => {
+                row["lane"] = json!("quiet");
+                row["why"] = json!(quiet.why);
+                row["quiet_since"] = json!(quiet.since);
+            }
+            Some(Idle::Waits(what)) => {
+                row["lane"] = json!("working");
+                row["why"] = json!(format!("waits for {what}"));
+                row["waits_for"] = json!(what);
+            }
+            None => {}
         }
     }
     Ok(rows)
