@@ -511,7 +511,7 @@ pub fn rules_section(files: &[RuleFile], notes: &[String]) -> Option<String> {
         shown += &format!("\n`{path}`:\n\n{}", fenced("markdown", part));
     }
     if !missing.is_empty() {
-        shown += "\nWhat the rules above leave out or may get wrong:\n\n";
+        shown += "\nWhat the rules above leave out or may get wrong; read what you need of it in the checkout, unless this change edits it:\n\n";
         shown.extend(missing.iter().map(|m| format!("- {m}\n")));
     }
     Some(format!(
