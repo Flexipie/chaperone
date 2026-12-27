@@ -2809,11 +2809,9 @@ fn a_listing_of_the_rules_that_failed_comes_again_on_the_same_commit() {
     git(&lane.wt, &main, &[]);
     lane.commit();
     let fake = lane.dir.path().join("bin/git");
-    let script = "#!/bin/sh\ncase \"$*\" in *\"--literal-pathspecs ls-tree\"*) exit 1;; esac\n\
-                  PATH=\"${PATH#*:}\" exec git \"$@\"\n";
-    std::fs::write(&fake, script).unwrap();
-    let mode = std::os::unix::fs::PermissionsExt::from_mode(0o755);
-    std::fs::set_permissions(&fake, mode).unwrap();
+    let script = "case \"$*\" in *\"--literal-pathspecs ls-tree\"*) exit 1;; esac\n\
+                  PATH=\"${PATH#*:}\" exec git \"$@\"";
+    common::program(&fake, script);
     let diff = || lane.run("lane", &["check", "run", "diff", "--work", "1"]).1;
     let failed = diff();
     let why = failed["rules"].as_str().unwrap();
