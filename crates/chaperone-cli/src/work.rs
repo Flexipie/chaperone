@@ -21,13 +21,13 @@ use serde_json::{Value, json};
 
 use crate::checks::refuse;
 use crate::cleanup;
-use crate::cli::{ActorArgs, Format, WorkCmd};
+use crate::cli::{ActorArgs, WorkCmd};
 use crate::explain;
 use crate::holds;
 use crate::lane_settings;
 use crate::lanes;
 use crate::orchestrate;
-use crate::output::{self, CliError, Meta, Outcome};
+use crate::output::{CliError, Meta, Outcome};
 use crate::tail;
 use crate::update;
 
@@ -40,13 +40,7 @@ const HEAD_TIMEOUT: Duration = Duration::from_secs(5);
 /// A PR closed unmerged can be opened again, so the sweep asks for it this often.
 const CLOSED_EVERY: u64 = 3600;
 
-pub fn run(
-    ledger: &Ledger,
-    db: &Path,
-    cmd: WorkCmd,
-    meta: &mut Meta,
-    format: Format,
-) -> Result<Outcome, CliError> {
+pub fn run(ledger: &Ledger, db: &Path, cmd: WorkCmd, meta: &mut Meta) -> Result<Outcome, CliError> {
     let mut dry = |dry_run: bool| {
         if dry_run {
             meta.dry_run = Some(true);
@@ -311,10 +305,6 @@ pub fn run(
                 _ => Value::Null,
             };
             Ok(Outcome::One(item))
-        }
-        WorkCmd::Board { repo } => {
-            lanes::in_repo(repo.as_deref())?;
-            output::write_board(ledger, &ledger.now()?, repo.as_deref(), meta, format)
         }
         WorkCmd::List {
             status,

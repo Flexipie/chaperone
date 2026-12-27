@@ -299,15 +299,6 @@ pub enum WorkCmd {
     /// One item with its lease state and, as `slice`, its slice of the spec
     /// (null without one)
     Get { id: i64 },
-    /// Every open item with its newest handoff and whether it is ready: the
-    /// owner's override, else status review and a ready handoff. Every item
-    /// is under `other`; specs are not grouped yet
-    #[command(hide = true)]
-    Board {
-        /// Only items in this repo (owner/name, any case)
-        #[arg(long)]
-        repo: Option<String>,
-    },
     /// List items, newest activity first; done and cancelled hidden
     /// unless --all
     List {

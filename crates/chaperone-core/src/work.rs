@@ -1020,17 +1020,14 @@ impl Ledger {
 
     /// Daisy's board: every open item with its newest handoff, its override
     /// and the ready rule's answer, one at a time in board order so a caller
-    /// can write each out without holding the board. One statement, so one
-    /// snapshot. Stops at `f`'s first error. Only `repo`'s items
-    /// (owner/name, any case) when it is given.
+    /// need not hold the board. One statement, so one snapshot. Stops at
+    /// `f`'s first error.
     pub fn work_board_each<E>(
         &self,
         now: &str,
-        repo: Option<&str>,
         f: impl FnMut(BoardItem) -> Result<(), E>,
     ) -> Result<Result<(), E>, LedgerError> {
-        let only = repo.as_ref().map(|r| (IN_REPO, r as &dyn ToSql));
-        self.board_rows(now, only, f)
+        self.board_rows(now, None, f)
     }
 
     /// One item as the board shows it, or None when it is not on the board

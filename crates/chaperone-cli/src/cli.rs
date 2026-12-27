@@ -728,8 +728,7 @@ impl Cmd {
                 WorkCmd::Get { .. }
                 | WorkCmd::List { .. }
                 | WorkCmd::Handoffs { .. }
-                | WorkCmd::Events { .. }
-                | WorkCmd::Board { .. },
+                | WorkCmd::Events { .. },
             ) => None,
             Cmd::Queue { cmd, .. } => match cmd {
                 QueueCmd::Add { .. } => Some("queue add"),
