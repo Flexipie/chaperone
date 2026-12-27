@@ -2601,6 +2601,9 @@ fn run_tests(
     }
     let base_at = json!({"ref": base.base, "commit": base.commit});
     input.fields.insert("profile_base".into(), base_at);
+    if let Some(onto) = &onto {
+        input.fields.insert("base".into(), json!(onto));
+    }
     if base.tests.commands.is_empty() && suites.is_empty() {
         input.fields.insert("reason".into(), json!("machine"));
         return one(ledger.finish_run(actor, &input, false, &key)??);
@@ -2729,11 +2732,8 @@ fn run_tests(
     if let Some((_, from, _)) = selected {
         input.fields.insert("changed_base".into(), json!(from));
     }
-    if let Some(onto) = onto {
-        input.fields.insert("base".into(), json!(onto));
-        if !ran.passed {
-            input.fields.insert("why".into(), json!(ran.why));
-        }
+    if onto.is_some() && !ran.passed {
+        input.fields.insert("why".into(), json!(ran.why));
     }
     one(ledger.check_run(actor, &input)??)
 }

@@ -2368,6 +2368,27 @@ fn fits_reads_the_base_from_github() {
 }
 
 #[test]
+fn a_fits_no_machine_here_can_run_names_its_base() {
+    let f = Fits::new(
+        "[[fits.suites]]\nname = \"far\"\nneeds = { tools = [\"no-such-tool\"] }\n\
+         commands = [[\"no-such-tool\"]]",
+    );
+    let id = f.lane("feat", &[("uses.sh", USES_B)]);
+    let skipped = |base: &str| {
+        let data = f.fits(&id);
+        let p = &data["payload"];
+        let got = (&p["outcome"], &p["result"], &p["base"]);
+        assert_eq!(got, (&json!("skipped"), &Value::Null, &json!(base)));
+        let profile = p["profile"].as_str().unwrap();
+        assert!(profile.contains(&format!("+{base}-")), "{profile}");
+        data["event_id"].clone()
+    };
+    let first = skipped(&git(&f.github, &["rev-parse", "main"], &[]));
+    let moved = f.push(&[("lib.rs", b"a\n")]);
+    assert_ne!(skipped(&moved), first);
+}
+
+#[test]
 fn a_conflict_with_the_base_is_a_result() {
     let f = Fits::new(BUILD);
     let id = f.lane("feat", &[("lib.rs", b"a\nc\n")]);
