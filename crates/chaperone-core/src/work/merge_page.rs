@@ -4,11 +4,11 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::{Handoff, Plan, WorkItem};
-use crate::checks::LaneFinding;
+use crate::checks::{HIGH_RISK, LaneFinding};
 use crate::ledger::{Evidence, Ledger, LedgerError};
 use crate::merge::short;
 use crate::pipeline::{Fact, by_id};
-use crate::risk::Merges;
+use crate::risk::{Merges, Tier};
 use crate::why::{self, Why};
 use crate::{backend, cases, explain, extra, overlap, plan, review as reviews, suites, tidy};
 
@@ -177,6 +177,7 @@ pub(super) fn merge_page(
     let second = extra::second(ledger, item.id)?;
     let mark = if second.answered { Good } else { Unchecked };
     reviewed.push(Point::new(mark, format!("second review: {}", second.said)));
+    reviewed.extend(high_risk(ledger, item, at)?);
     let sections = [
         (WHY, exists(ledger, &checks, item, at, passed)?),
         (WHAT, what),
@@ -208,6 +209,25 @@ pub(super) fn merge_page(
         head,
         sections,
     })
+}
+
+/// Only on a high-risk commit of a pipeline that has the check.
+fn high_risk(ledger: &Ledger, item: &WorkItem, head: &str) -> Result<Option<Point>, LedgerError> {
+    let pipeline = item.pipeline_id.as_deref().and_then(by_id);
+    let has = pipeline.is_some_and(|p| p.checks.contains_key(HIGH_RISK));
+    if !has || head.is_empty() || ledger.risk(item.id, head)?.tier != Tier::High {
+        return Ok(None);
+    }
+    let state = reviews::HighRisk::on(ledger, item.id, head)?;
+    let last = state.last.as_ref().map(|(_, sha)| short(sha));
+    Ok(Some(match last {
+        _ if state.read => Point::new(Good, "the high-risk review read this commit"),
+        Some(last) => Point::new(
+            Unchecked,
+            format!("the high-risk review read {last}, not the commits after it"),
+        ),
+        None => Point::new(Unchecked, "the high-risk review has not read this change"),
+    }))
 }
 
 fn exists(

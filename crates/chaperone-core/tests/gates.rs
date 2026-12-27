@@ -571,3 +571,62 @@ fn a_high_risk_change_needs_a_second_model_or_a_decision() {
         assert_eq!(&lane.ready(OTHER), gate, "answered at medium risk: {extra}");
     }
 }
+
+/// Also with every review of the lane spent (#736).
+#[test]
+fn an_open_risk_of_the_high_risk_review_holds_ready_and_no_session_records_one() {
+    let lane = Gated::on("lean8", "code");
+    lane.diff(HEAD, 5, true);
+    let settle = |id: i64| {
+        lane.rule(&lane.owner, id, "correctness-blocker", "refuted");
+        lane.rule(&lane.owner, id, "correctness-risk", "waived");
+    };
+    let review = json!({"complete": true, "round": 1});
+    let first = lane.run("review", AMEND, review).event_id;
+    settle(first);
+    for head in [THIRD, OTHER, HEAD] {
+        let recheck = json!({"complete": true, "rechecked_from": first});
+        settle(lane.run("review", head, recheck).event_id);
+    }
+    let facts = lane.ledger.project(1, Some(HEAD)).unwrap();
+    assert_eq!(facts.get("review.spent"), &Fact::Bool(true));
+    let past = denied("smoke_or_no_code", &SMOKE);
+    assert_eq!(lane.ready(HEAD), past);
+
+    let session = raw(&lane.ledger, 1, "high_risk_review", "session", json!({}));
+    refused(session, "high_risk_review");
+    let id = lane
+        .run("high_risk_review", HEAD, json!({"complete": true}))
+        .event_id;
+    assert_eq!(
+        lane.ready(HEAD),
+        denied("no_open_risks", &["findings.open_risks"])
+    );
+    lane.agrees(15);
+    settle(id);
+    assert_eq!(lane.ready(HEAD), past);
+}
+
+#[test]
+fn the_rulings_a_crash_left_of_the_high_risk_review_are_written_later() {
+    let lane = Gated::on("lean8", "code");
+    lane.diff(HEAD, 5, true);
+    let id = lane
+        .run("high_risk_review", HEAD, json!({"complete": true}))
+        .event_id;
+    let ruling = |key: &str| json!({"key": format!("{id}/{key}"), "verdict": "fixed", "why": "w"});
+    let rulings = json!([ruling("correctness-blocker"), ruling("correctness-risk")]);
+    let recheck = json!({"complete": true, "rechecked_from": id, "verifier": {"rulings": rulings}});
+    let mut input = lane.amend();
+    input.check = "high_risk_review".into();
+    input.fields = recheck.as_object().cloned().unwrap();
+    lane.ledger.check_run(&lane.owner, &input).unwrap().unwrap();
+    let blocks = || lane.ledger.blocking_findings(1).unwrap().len();
+    assert_eq!(blocks(), 2);
+    for _ in 0..2 {
+        chaperone_core::review::replay_high_risk(&lane.ledger, &lane.owner, 1)
+            .unwrap()
+            .unwrap();
+        assert_eq!(blocks(), 0);
+    }
+}

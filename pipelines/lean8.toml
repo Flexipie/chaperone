@@ -104,6 +104,10 @@ prompt = "review_convex.md"
 runner = "second"
 prompt = "second_review.md"
 
+[checks.high_risk_review]
+runner = "lean"
+prompt = "high_risk_review.md"
+
 # The engine found this document by the lane's id, so the id is the stamp.
 [[gate]]
 id = "stamp_ok"

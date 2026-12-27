@@ -24,6 +24,7 @@ use serde_json::{Value, json};
 use crate::blockers;
 use crate::checks::{daisy, daisy_here, harness_git, refuse};
 use crate::cli::QueueCmd;
+use crate::high_risk;
 use crate::holds;
 use crate::inbox::span;
 use crate::issues;
@@ -358,9 +359,11 @@ pub fn run(
                 Err(e) => json!({ "error": ErrorBody::from_cli(&e).message }),
             };
             let ci = tail::run(ledger, db);
+            let high_risk = high_risk::start(ledger, db);
             let quiet = quiet::nudge(ledger, &actor);
+            // Before the reads of all rows, which a slow link does not end in time (#812).
+            let suites = suites::serve(db, machines);
             let mut others = Others::read(ledger, db, true, |view| machines.ask(view, true))?;
-            let suites = suites::serve(db, machines, &others.lanes.0);
             let asked = blockers::ask(ledger, db, &others.held())?;
             others.issues = blockers::kept(db);
             let orchestrators = match orchestrate::tend(ledger, db, &actor, None, false, &others) {
@@ -373,6 +376,7 @@ pub fn run(
             let mut ran = start_all(ledger, db, machines, &actor, merges, quiet, orchestrators)?;
             if let Outcome::One(ran) = &mut ran {
                 ran["ci"] = ci;
+                ran["high_risk"] = high_risk;
                 ran["suites"] = suites;
             }
             if let (Outcome::One(ran), Some(why)) = (&mut ran, asked)
