@@ -36,7 +36,8 @@ lasts between calls); the plan and the handoff JSON live there. After a compacti
 `chaperone work claim $2 --worktree "$(git rev-parse --show-toplevel)" --branch "$(git branch --show-current)" --lease-secs 86400`.
 If the stop hook sent you here from the lane's last item, go on. Else a person
 started this session with all their tools, which the claim switches off for the next one only: unless it printed a
-`settings_warning`, end the turn and ask them to start `claude` again in this worktree and shell with the same line.
+`settings_warning` and no `session_flags`, end the turn and ask them to start `claude` again in this worktree and shell with the
+same line, plus the `session_flags` and `session_env` it printed.
 Anything else: Needs you.
 
 ## 2. Understand

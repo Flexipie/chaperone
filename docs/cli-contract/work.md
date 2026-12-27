@@ -6,7 +6,9 @@
 
 `work list`: read, paged. `--status` takes the statuses of the contract.
 
-`work claim`: write, `--dry-run`.
+`work claim`: write, `--dry-run`. `settings_warning` is there when the lane's `.claude/settings.local.json` was not written. Where
+that is because git tracks the file, `session_flags` (a list of `claude` arguments) and `session_env` (an object of environment
+variables) make the session light instead. Give both at every start, also with `--resume`: Claude Code does not keep them.
 
 `work update`: write, `--dry-run`. `--status` takes the statuses of the contract.
 

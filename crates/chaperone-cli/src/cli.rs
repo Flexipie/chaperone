@@ -949,7 +949,9 @@ pub enum WorkCmd {
     /// `plugins`, `skills` or `bundled_skills` in `[claude]` of the base branch's
     /// .chaperone/profile.toml, or in `[lane_tools."owner/name"]` (or `"*"`) of plans.toml beside
     /// the ledger. An open session keeps what it started with, so claim before the lane's agent
-    /// starts, with its agent and session
+    /// starts, with its agent and session. Where git tracks that file it is left alone: start the
+    /// session, and resume it, with the claim's `session_flags` and `session_env`. Your own skills
+    /// and plugins then stay on
     Claim {
         id: i64,
         /// Absolute path of the lane's worktree
