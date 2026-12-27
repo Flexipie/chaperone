@@ -263,6 +263,14 @@ pub const THREADS_WAIVER: (&str, &str) = ("threads_waiver", "threads");
 /// that fails closed. `convention` may block under a stricter profile.
 pub const NON_BLOCKING_SEVERITIES: &[&str] = &["nit", "improvement", "question", "convention"];
 
+/// The check of a ready high-risk commit's own review (#736), on top of the `review` in `verify`.
+pub const HIGH_RISK: &str = "high_risk_review";
+
+/// Whether the harness's review `check` raises findings a lane settles before it is ready.
+pub(crate) fn is_review(check: &str) -> bool {
+    ["review", HIGH_RISK].contains(&check)
+}
+
 /// A finding that still blocks its lane ([`Ledger::blocking_findings`]).
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct BlockingFinding {
@@ -307,7 +315,7 @@ pub struct LaneCheck {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct LaneFinding {
     pub check_event_id: i64,
-    /// `review`, `plan_check` or `pr_review`.
+    /// `review`, `high_risk_review`, `plan_check` or `pr_review`.
     pub check: String,
     pub finding_key: String,
     pub severity: String,
@@ -347,7 +355,7 @@ pub struct LaneFinding {
 impl LaneFinding {
     /// A review finding that blocks, but not a `cut:` size finding.
     pub fn risk(&self) -> bool {
-        self.check == "review"
+        is_review(&self.check)
             && !NON_BLOCKING_SEVERITIES.contains(&self.severity.as_str())
             && !self.title.starts_with("cut:")
     }
@@ -366,7 +374,7 @@ impl LaneFinding {
 /// review of lane `?1`, any commit's (the gate's `findings.open_blocking`).
 pub(crate) const COMPLETE_REVIEWS: &str = "check_event_id IN (
     SELECT id FROM events WHERE lane_id = ?1 AND kind = 'check.finished'
-      AND json_extract(payload_json, '$.check') = 'review'
+      AND json_extract(payload_json, '$.check') IN ('review', 'high_risk_review')
       AND json_extract(payload_json, '$.producer.kind') = 'harness'
       AND json_extract(payload_json, '$.complete') = 1)";
 

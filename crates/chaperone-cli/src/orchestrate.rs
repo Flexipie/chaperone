@@ -27,9 +27,10 @@ use serde_json::{Value, json};
 
 use crate::checks::{refuse, text_file};
 use crate::cli::ActorArgs;
+use crate::high_risk;
 use crate::holds;
 use crate::inbox::{
-    answer_as, choice_row, lane_row, line, question_row, span, there, unbroken, waits,
+    answer_as, choice_row, lane_row, line, open_risk_or_waits, question_row, span, there, unbroken,
 };
 use crate::issues;
 use crate::lanes::herdr_agents;
@@ -230,6 +231,7 @@ fn read(
                 Some(pr) => ledger.merge_approved_at(w.id, pr, handed)?,
                 None => None,
             };
+            let approved = may && approved_at.is_some();
             let approved_at = approved_at.unwrap_or_default();
             let overruled = ledger.overrule_holds(w.id, pr, handed)?;
             let merges = match (theirs, may) {
@@ -261,8 +263,12 @@ fn read(
                 id += ":again";
                 since = released;
             }
-            thing(id, &since, &line(&lane_row(&lane, "ready", Some(&why)), ""))?;
-        } else if let Some((state, why, since)) = waits(ledger, &lane, asked)? {
+            // An hour is past any review's time limit: one that cannot run holds no lane back.
+            let held = pr.is_some() && !approved && !overruled && w.updated_at > hour_ago;
+            if !(held && high_risk::to_come(ledger, w, handed)?) {
+                thing(id, &since, &line(&lane_row(&lane, "ready", Some(&why)), ""))?;
+            }
+        } else if let Some((state, why, since)) = open_risk_or_waits(ledger, &lane, asked)? {
             let id = format!("stuck:{}:{since}", w.id);
             thing(id, &since, &line(&lane_row(&lane, state, Some(&why)), ""))?;
         } else if let Some((why, nudged)) = watch.stays_quiet(ledger, &lane)? {
@@ -716,7 +722,7 @@ fn main_checkout(path: &Path) -> String {
     main.map_or_else(|| path.to_string_lossy().into_owned(), String::from)
 }
 
-fn detached(db: &Path) -> std::io::Result<Command> {
+pub(crate) fn detached(db: &Path) -> std::io::Result<Command> {
     let mut cmd = Command::new(std::env::current_exe()?);
     cmd.arg("--db").arg(db.canonicalize()?);
     cmd.current_dir(std::env::temp_dir()).process_group(0);

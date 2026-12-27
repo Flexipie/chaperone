@@ -2733,6 +2733,7 @@ fn state_name(row: &Value) -> &'static str {
         "blocked" => "Blocked",
         "stopped" => "Stopped",
         "red CI" => "Red CI",
+        "open risk" => "Open risk",
         "quiet" => "Quiet",
         "not starting" => "Not started",
         "restarting" => "Restarting",
