@@ -45,6 +45,13 @@ jobs:
       - uses: taiki-e/install-action@v2
         with:
           tool: nextest
+      # The tests of the extra reviewers skip themselves without a working bwrap (#766), and
+      # Ubuntu 24.04 refuses it user namespaces.
+      - if: runner.os == 'Linux'
+        run: |
+          sudo apt-get install -y bubblewrap
+          sudo sysctl -e -w kernel.apparmor_restrict_unprivileged_userns=0
+          echo CHAPERONE_TESTS_NEED_BWRAP=1 >> "$GITHUB_ENV"
       - run: cargo nextest run --workspace --locked --profile ci
 
   # R14's CI column, in release: S1, S2, M1 (chaperone-cli) and E1

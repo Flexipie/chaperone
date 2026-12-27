@@ -11,6 +11,7 @@ use std::process::{Command, Stdio};
 
 use chaperone_core::ledger::lock_lane;
 use chaperone_core::review;
+use common::boxes;
 use common::git_with as git;
 use serde_json::{Value, json};
 
@@ -3292,6 +3293,8 @@ fn waive(l: &Lane, f: &Value, kind: &str) {
     let args = [
         "finding", "waive", &event, key, "--kind", kind, "--reason", "r", "--by", "owner",
     ];
+    let claims = ["fixed", "disproved"].contains(&kind);
+    let args = [&args[..], if claims { &["--ref", "lib.rs:1"] } else { &[] }].concat();
     assert_eq!(l.run("owner", &args).0, 0);
 }
 
@@ -4618,14 +4621,6 @@ fn a_standing_no_stays_through_a_required_rerun() {
     assert_eq!(newest(&lane, "merge_verdict")["decision"], "no", "{out}");
 }
 
-/// With no working `bwrap` (macOS, some CI runners) none is started.
-fn boxes() -> bool {
-    let bwrap = Command::new("bwrap")
-        .args(["--unshare-all", "--ro-bind", "/", "/", "true"])
-        .output();
-    bwrap.is_ok_and(|out| out.status.success())
-}
-
 fn extra_tools(lane: &Lane) -> String {
     let home = lane.dir.path().join("home");
     let agy = ".gemini/antigravity-cli/antigravity-oauth-token-unified";
@@ -5327,6 +5322,105 @@ fn on_a_recheck_an_extra_reviewer_sees_the_fix_and_blocks_only_on_its_lines() {
             (&json!(severity), &json!(n == 1))
         );
         r = titled(&lane, "r");
+    }
+}
+
+/// What a recheck's second reviewer finds again, by what became of the first finding.
+#[test]
+fn a_finding_raised_again_is_new_unless_the_first_is_waived_or_open() {
+    if !boxes() {
+        return;
+    }
+    let (real, again) = (extra_key("agy", "real"), extra_key("agy", "again"));
+    let new = extra_key("agy", "new");
+    for (case, ruled, beside, stored, stops) in [
+        ("waived-as-fixed-again", "", "", vec!["again"], true),
+        ("waived-question-again", "", "", vec!["again"], true),
+        ("waived-nit-again", "", "", vec!["again"], true),
+        ("repeat-of-refuted", "", "refuted", vec!["again"], true),
+        ("waived-again", "", "", vec![], false),
+        ("new-beside-waived", "", "verified", vec!["new"], true),
+        ("open-again", "open", "", vec![], true),
+        ("refuted-again", "disproved", "", vec!["again"], true),
+        ("fixed-in-this-run", "fixed", "", vec!["again"], true),
+        ("fixed-came-back", "fixed", "", vec!["again"], true),
+    ] {
+        let question = case == "waived-question-again";
+        let mut main = risk("r");
+        if question {
+            let asks = json!({"severity": "question", "title": "real", "body": "b",
+                "path": "lib.rs", "line": 1, "kind": "behaviour"});
+            main.as_array_mut().unwrap().push(asks);
+        }
+        let no = lean("no", main, json!([]));
+        let verdict = if question { "refuted" } else { "verified" };
+        let first = checking(no.clone(), &[(&*real, verdict, None)]);
+        let (lane, home) = extra_lane(&first, "");
+        let nit = case == "waived-nit-again";
+        finds(&lane, "agy", &[(if nit { "nit" } else { "risk" }, "real")]);
+        verify_agy(&lane, &home);
+        let asked = &lane.prompts(CHECKS)[0];
+        assert!(!asked.contains("earlier review findings"), "no-earlier");
+        let (r, f) = (titled(&lane, "r"), titled(&lane, "real"));
+        assert_eq!(f["blocks"], !nit && !question, "no-earlier");
+
+        let mut rulings = vec![(&r, "fixed"), (&f, ruled)];
+        if ruled.is_empty() {
+            let fixed = case == "waived-as-fixed-again";
+            waive(&lane, &f, if fixed { "fixed" } else { "accepted" });
+            rulings.pop();
+        }
+        if ruled == "disproved" {
+            assert_eq!(prove(&lane, &f, "lib.rs:1 stops it").0, 0);
+        }
+        if case == "fixed-came-back" {
+            commit_lib(&lane, "one\n");
+            lane.smoke();
+            recheck_raising(&lane, &no, &[(&r, "open"), (&f, "fixed")], json!([]), "no");
+            finds(&lane, "agy", &[]);
+            verify_agy(&lane, &home);
+            assert_eq!(titled(&lane, "real")["status"], "fixed");
+            rulings.pop();
+        }
+        commit_lib(&lane, "two\n");
+        lane.smoke();
+        let first = key(&f);
+        let mut said = vec![(&*again, "verified", Some(&*first))];
+        let mut found = vec![(if nit { "question" } else { "risk" }, "again")];
+        if beside == "refuted" {
+            said = vec![
+                (&*again, "verified", Some(&*new)),
+                (&*new, "refuted", Some(&*first)),
+            ];
+        } else if !beside.is_empty() {
+            said.push((&*new, beside, None));
+        }
+        if !beside.is_empty() {
+            found.push(("risk", "new"));
+        }
+        recheck_raising(&lane, &checking(no, &said), &rulings, json!([]), "yes");
+        finds(&lane, "agy", &found);
+        let out = verify_agy(&lane, &home);
+
+        let review = lane.review();
+        let titles = review["findings"].as_array().unwrap().iter();
+        let titles: Vec<_> = titles.map(|f| f["title"].as_str().unwrap()).collect();
+        assert_eq!(titles, stored, "{case}: {review}");
+        assert_eq!(out["stopped"]["check"] == "review", stops, "{case}: {out}");
+        let row = &review["extra"][0]["findings"][0];
+        let (status, same) = match case {
+            "waived-again" | "new-beside-waived" => ("dropped", json!(first)),
+            "open-again" => ("confirmed", json!(first)),
+            _ => ("confirmed", Value::Null),
+        };
+        assert_eq!(
+            (&row["status"], &row["same_as"]),
+            (&json!(status), &same),
+            "{case}"
+        );
+        let asked = lane.prompts(CHECKS);
+        let shown = asked[asked.len() - 1].contains(&format!("\"key\":\"{first}\""));
+        assert!(shown, "{case}: {}", asked[asked.len() - 1]);
     }
 }
 
