@@ -691,8 +691,12 @@ fn the_timer_says_why_a_machine_was_not_offered_to() {
 #[test]
 fn what_waits_is_only_the_suites_not_run_on_the_lanes_commit_now() {
     let s = Setup::new();
-    let wanted =
-        |system: &str| s.on("server", &["suite", "wanted", "--system", system])["items"].take();
+    let wanted = |system: &str| {
+        let mut read = s.command("server", &["suite", "wanted", "--system", system]);
+        let out = read.env("DAISY_CLI_READONLY", "1").output().unwrap();
+        assert!(out.status.success(), "{out:?}");
+        serde_json::from_slice::<Value>(&out.stdout).unwrap()["data"]["items"].take()
+    };
     let mut job = s.job();
     job["needs"] = json!({"system": "macos", "tools": []});
     assert_eq!(wanted("macos"), json!([job]));
