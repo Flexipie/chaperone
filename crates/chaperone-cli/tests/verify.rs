@@ -5838,25 +5838,51 @@ fn a_lane_is_woken_once_when_its_ci_cannot_end_green() {
 
 #[test]
 fn a_pr_that_conflicts_waits_for_its_turn() {
-    let lane = tail_lane();
-    lane.words();
-    lane.hands_off();
-    lane.github(&[], RUNS, json!({"mergeable": "CONFLICTING"}));
-    let ledger = rusqlite::Connection::open(&lane.db).unwrap();
-    ledger
-        .execute("UPDATE lanes SET repo_slug = 'o/r'", [])
-        .unwrap();
-    let create = ["work", "create", "--title", "t", "--repo", "O/R"];
-    assert_eq!(lane.run("other", &create).0, 0);
-    let claim = ["work", "claim", "2", "--branch", "b", "--worktree", "/gone"];
-    assert_eq!(lane.run("other", &claim).0, 0);
-    assert_eq!(lane.run("owner", &["work", "ready", "2", "--yes"]).0, 0);
+    let two_lanes = || {
+        let lane = tail_lane();
+        lane.words();
+        lane.hands_off();
+        lane.github(&[], RUNS, json!({"mergeable": "CONFLICTING"}));
+        let db = rusqlite::Connection::open(&lane.db).unwrap();
+        db.execute("UPDATE lanes SET repo_slug = 'o/r'", [])
+            .unwrap();
+        let create = ["work", "create", "--title", "t", "--repo", "O/R"];
+        assert_eq!(lane.run("other", &create).0, 0);
+        let claim = ["work", "claim", "2", "--branch", "b", "--worktree", "/gone"];
+        assert_eq!(lane.run("other", &claim).0, 0);
+        (lane, db)
+    };
+    let ready = |lane: &Lane| {
+        let ready = ["work", "ready", "2", "--yes"];
+        assert_eq!(lane.run("owner", &ready).0, 0);
+    };
+    let (lane, _) = two_lanes();
+    ready(&lane);
     lane.later(61);
     assert_eq!(lane.queue_run(), "waits");
     assert_eq!(lane.queue_run(), "waits");
     assert_eq!(lane.told(), [""; 0], "neither woken nor nudged");
     assert_eq!(lane.run("other", &["work", "cancel", "2"]).0, 0);
     assert_eq!(lane.queue_run(), "woken");
+
+    let (lane, _) = two_lanes();
+    lane.agent("");
+    assert_eq!(lane.queue_run(), "waits", "nobody to tell");
+    ready(&lane);
+    lane.agent("idle");
+    assert_eq!(lane.queue_run(), "woken", "its turn had come");
+
+    let (lane, db) = two_lanes();
+    ready(&lane);
+    db.execute_batch(
+        "INSERT INTO lanes (title, source, repo_slug, kind, pr_flow, status, head_event_id,
+           created_at, updated_at, lane_key, lane_pos, branch)
+         SELECT 't', source, repo_slug, kind, pr_flow, 'claimed', 0, created_at, updated_at,
+           's', 1, 'below' FROM lanes WHERE id = 1;
+         UPDATE lanes SET lane_key = 's', lane_pos = 2 WHERE id = 1",
+    )
+    .unwrap();
+    assert_eq!(lane.queue_run(), "woken", "a stacked lane has no turn");
 }
 
 #[test]

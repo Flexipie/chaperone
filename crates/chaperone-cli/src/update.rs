@@ -88,12 +88,15 @@ impl Turns {
         before.any(|o| self.go_on.contains(&o.first.0))
     }
 
-    /// Whether another lane of `item`'s repo merges before it.
-    pub fn others_first(&self, item: &WorkItem) -> bool {
+    /// Whether another lane of `item`'s repo merges before it; a stacked lane has no turn.
+    pub fn others_first(&self, ledger: &Ledger, item: &WorkItem) -> Result<bool, CliError> {
         let repo = |w: &WorkItem| w.repo_slug.as_ref().map(|r| r.to_lowercase());
+        if repo(item).is_none() || ledger.work_stack_parent(item.id)?.is_some() {
+            return Ok(false);
+        }
         let ours = self.lanes.iter().filter(|l| repo(&l.item) == repo(item));
         let next = ours.map(|l| l.item.id).find(|id| !self.waits(*id));
-        self.waits(item.id) || next.is_some_and(|id| id != item.id)
+        Ok(self.waits(item.id) || next.is_some_and(|id| id != item.id))
     }
 
     fn next(&mut self) -> Option<LaneRow> {
@@ -159,7 +162,9 @@ fn look(
     };
     let files = git::conflicts(Path::new("git"), wt, &base, &head, until);
     let files = files.map_err(CliError::Internal)?;
-    if files.is_empty() {
+    // Told, and on its way back to ready.
+    let under_way = lane.progress.ci_wait.is_none() && lane.board.as_ref().is_none_or(|b| !b.ready);
+    if files.is_empty() && !under_way {
         taken.insert(clone);
         return Ok(Seen::Quiet);
     }
@@ -169,9 +174,13 @@ fn look(
     let Some(agent) = agents.find(|a| a["name"] == name) else {
         return Ok(Seen::Passed(Some(format!("no agent {name} runs"))));
     };
+    if agent["agent_status"] == "blocked" {
+        return Ok(Seen::Passed(Some(format!("agent {name} shows a dialog"))));
+    }
     let idle = matches!(agent["agent_status"].as_str(), Some("idle" | "done"));
-    if told()? {
-        if idle && lane.progress.idle_mins >= QUIET_MINS {
+    if files.is_empty() || told()? {
+        let checks = lane.progress.running_check.is_some();
+        if idle && !checks && lane.progress.idle_mins >= QUIET_MINS {
             let why =
                 format!("agent {name} was told, and recorded no step for {QUIET_MINS} minutes");
             return Ok(Seen::Passed(Some(why)));

@@ -214,6 +214,7 @@ fn only_the_ready_lane_that_waited_longest_is_told() {
     assert_eq!(r.told(&r.sweep()), NONE, "it merges the base");
     let ours = ["merge", "-q", "--no-edit", "-X", "ours", "origin/main"];
     r.git("wt-2", &ours);
+    assert_eq!(r.told(&r.sweep()), NONE, "it verifies");
     r.ready(&["2"]);
     assert_eq!(r.told(&r.sweep()), NONE, "it is still the next");
 
@@ -237,6 +238,20 @@ fn a_lane_nobody_can_merge_now_is_passed_over() {
     let asked: Vec<_> = asked.split_whitespace().collect();
     next(&|r| drop(r.ok("lane-2", &asked)));
     next(&|r| r.agents_of(&[1, 3], "idle"));
+    next(&|r| {
+        let blocked = json!({"name": "lane-2", "agent_status": "blocked"});
+        let idle = json!({"name": "lane-1", "agent_status": "idle"});
+        let list = json!({"result": {"agents": [blocked, idle]}});
+        std::fs::write(r.at("agents.json"), list.to_string()).unwrap();
+    });
+    next(&|r| {
+        assert_eq!(r.told(&r.sweep()), [2]);
+        r.ok("owner", &["work", "ready", "2", "--no"]);
+        let ours = ["merge", "-q", "--no-edit", "-X", "ours", "origin/main"];
+        r.git("wt-2", &ours);
+        assert_eq!(r.told(&r.sweep()), NONE);
+        r.agents_of(&[1, 3], "idle");
+    });
     next(&|r| std::fs::rename(r.at("wt-2"), r.at("gone")).unwrap());
     next(&|r| {
         assert_eq!(r.told(&r.sweep()), [2]);

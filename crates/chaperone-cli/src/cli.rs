@@ -503,7 +503,8 @@ pub enum Cmd {
         /// reruns known flakes once per commit: `jobs`, `tests` and `failed` in the base profile's
         /// `[flakes]`, and a job that never got a machine until it gets one),
         /// the base conflicts, a gate refuses or 60 minutes passed (`inbox` has it as `red CI`
-        /// while no agent can be told). Green is every check the base requires there and
+        /// while no agent can be told). A conflict waits, however long, while another lane of the
+        /// repo merges first. Green is every check the base requires there and
         /// passed, or, where it requires none, those there 10 minutes after the push. An
         /// answer, a prompt, a send-back or a handoff since `verify` began refuses or ends it.
         /// An open question or an uncommitted change holds it back. No lane an overrule holds

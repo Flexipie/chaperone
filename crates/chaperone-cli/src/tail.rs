@@ -254,9 +254,11 @@ fn one_lane(
     }
     let pr = item.pr_ref.as_deref().unwrap_or_default();
     let conflicts = |read: &Value| read["state"] == "OPEN" && read["mergeable"] == "CONFLICTING";
+    let had_its_turn = (wait.untold.as_ref()).is_some_and(|(why, _)| why.starts_with(CONFLICTS));
     if let Some(Ok(read)) = read.get(pr)
         && conflicts(read)
-        && turns.others_first(item)
+        && !had_its_turn
+        && turns.others_first(ledger, item)?
     {
         let why = format!("{CONFLICTS}, and another lane merges first");
         return Ok(("waits", why));
