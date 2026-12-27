@@ -269,10 +269,12 @@ impl Ledger {
 fn plan(conn: &Connection, id: i64, store: &Evidence) -> Result<Option<Plan>, LedgerError> {
     let newest = conn
         .query_row(
-            "SELECT at, payload_json->>'plan_ref', payload_json->>'estimate' FROM events
-              WHERE lane_id = ?1 AND kind = 'check.finished'
-                AND payload_json->>'check' = 'plan_check' AND payload_json->>'plan_ref' IS NOT NULL
-              ORDER BY id DESC LIMIT 1",
+            &format!(
+                "SELECT at, payload_json->>'plan_ref', payload_json->>'estimate' FROM events
+                  WHERE lane_id = ?1 AND {} AND payload_json->>'plan_ref' IS NOT NULL
+                  ORDER BY id DESC LIMIT 1",
+                crate::plan::STORED
+            ),
             [id],
             |r| Ok((r.get(0)?, r.get::<_, String>(1)?, r.get(2)?)),
         )
