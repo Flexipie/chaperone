@@ -273,7 +273,6 @@ pub(crate) fn project(
         }
         let from = field("diff", "tests_carried_from").and_then(Value::as_str);
         let tests_pass = |sha: &str| tests_on.get(sha).is_some_and(passed);
-        // What failed alone on this commit is part of the tests it carries.
         let failed_alone = field("tests", ONLY).is_some();
         f.set(
             "tests.carried",

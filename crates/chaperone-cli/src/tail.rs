@@ -254,7 +254,6 @@ fn suite_failed(
     let Some((suite, run)) = failed else {
         return Ok(None);
     };
-    // Of two timers at once one tells it.
     let Ok(_lock) = lock_lane(db, item.id)? else {
         return Ok(None);
     };

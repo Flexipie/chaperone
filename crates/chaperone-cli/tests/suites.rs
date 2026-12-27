@@ -338,7 +338,6 @@ fn a_mac_runs_the_suite_once_and_then_the_lane_merges() {
     let page = s.by("server", "owner", &["lane", "1"]).stdout;
     assert!(String::from_utf8(page).unwrap().contains(waits));
 
-    // Something else that takes ready back says so itself.
     let verdict = |d: &str| json!({"check": "merge_verdict", "head_sha": s.head, "decision": d});
     s.apply(&[verdict("no")]);
     let page = String::from_utf8(s.by("server", "owner", &["lane", "1"]).stdout).unwrap();
