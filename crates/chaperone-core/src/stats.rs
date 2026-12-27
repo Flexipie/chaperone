@@ -222,6 +222,8 @@ struct Lane {
     after_review_lines: Option<i64>,
     /// Rechecks of a merge of the base, which no cap counts.
     base_merge_rounds: i64,
+    /// The heads `pr open` pushed whose only change was a merge of the base.
+    base_merges: BTreeSet<String>,
     verified: BTreeSet<String>,
     /// Handoffs in log order: `at` and whether it is a real one (its
     /// `next_action` does not start with `reviewing`).
@@ -661,6 +663,7 @@ impl Lane {
         lane["extra_reviewers"] = extra_json(&self.extra);
         lane["unreliable_tests"] = json!(self.unreliable);
         lane["verify_rounds"] = json!(self.verify_rounds());
+        lane["base_merges"] = json!(self.base_merges.len());
         lane
     }
 
@@ -724,6 +727,9 @@ impl Lane {
                 }
             }
             "lane.updated" => {
+                if text("reason") == Some(crate::review::BASE_MERGE) {
+                    self.base_merges.extend(text("head_sha").map(String::from));
+                }
                 let ran = &p[SLOT_RUN];
                 for (step, ms) in [("slot_wait", "wait_ms"), ("slot_run", "run_ms")] {
                     if let Some(ms) = ran[ms].as_i64() {
@@ -1377,6 +1383,7 @@ fn summarize(lanes: &[Lane], today: f64, scanned: bool) -> Value {
     cohort["reverts"] = escapes(true);
     cohort["ratings"] = json!(ratings);
     cohort["base_merge_rounds"] = json!(lanes.iter().map(|l| l.base_merge_rounds).sum::<i64>());
+    cohort["base_merges"] = json!(lanes.iter().map(|l| l.base_merges.len()).sum::<usize>());
     cohort["pipelines"] = by_pipeline(lanes);
     cohort["lanes_with_base_merge_round"] = json!(count(&|l, _| l.base_merge_rounds > 0));
     let cases = |k: &str| {

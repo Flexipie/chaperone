@@ -76,6 +76,9 @@ green on a real failure. Run only the tests that touch the change, as `chaperone
 runs the full `[tests]`. `brief.decisions` says which you ran and why. Lint, format, type and
 chaperone's own checks need no slot. A slot wait of 10 minutes or more goes in `blockers`.
 
+The base moves while you build: leave it. `Chaperone (update)` tells you when it is your turn to merge it. Merge it before that
+(`git fetch origin`, then `git merge` of the base branch, never a rebase) only for something in it that your change needs.
+
 Past `code_lines` (added lines, tests not counted) cut what the done-when does not need, or split off a piece that stands alone.
 When it only makes sense whole: on `lean6` and `lean7` `chaperone check waive size --work $2 --reason "<why>"`; on a later
 pipeline size blocks nothing, and the PR and the merge page show it. Never compress code or drop

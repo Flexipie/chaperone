@@ -70,6 +70,10 @@ commands = [
 ]
 target_dir = "CARGO_TARGET_DIR"
 
+[fits]
+commands = [["cargo", "nextest", "run", "--workspace", "--locked", "--no-run"]]
+target_dir = "CARGO_TARGET_DIR"
+
 # `--status-level=fail` above leaves only failed tests' lines to read, whatever their status
 # (FAIL, SIGABRT, TIMEOUT).
 [rerun]
@@ -83,6 +87,11 @@ failed = "* [*] (*) * {name}"
 # PR's CI is green on it and each of these passed (#653).
 [ci]
 tests = ["fmt", "clippy", "test (linux)", "test (macos)", "doc"]
+
+# Text a command writes. A merge of the base that conflicts only in these keeps the lane's review:
+# the tests, which compare the snapshots and build with `--locked`, still run on it (#716).
+[generated]
+globs = ["Cargo.lock", "crates/*/tests/snapshots/**"]
 
 # Test files: `check run diff` counts their lines as `test_lines`, which the size cap
 # leaves out. Tests inside a source file still count as code.

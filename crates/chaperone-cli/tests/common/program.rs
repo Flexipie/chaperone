@@ -28,6 +28,21 @@ pub fn boxed_program(path: &Path, script: &str) {
     std::fs::set_permissions(path, PermissionsExt::from_mode(0o755)).unwrap();
 }
 
+/// Whether `bwrap` works here. CI sets the variable where it must (#766).
+#[allow(dead_code)]
+pub fn boxes() -> bool {
+    let out = std::process::Command::new("bwrap")
+        .args(["--unshare-all", "--ro-bind", "/", "/", "true"])
+        .output();
+    let works = out.as_ref().is_ok_and(|out| out.status.success());
+    let needed = std::env::var_os("CHAPERONE_TESTS_NEED_BWRAP").is_some();
+    assert!(works || !needed, "no working bwrap: {out:?}");
+    if !works {
+        eprintln!("skipped: no working bwrap");
+    }
+    works
+}
+
 fn beside(path: &Path, end: &str) -> PathBuf {
     let mut name = path.as_os_str().to_owned();
     name.push(end);
