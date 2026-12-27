@@ -229,20 +229,30 @@ pub fn handed<'a>(item: &WorkItem, ready: bool, handoff: Option<&'a Handoff>) ->
     handoff.commit.as_deref().filter(|_| ready || said)
 }
 
-/// The suites of a lane handed off ready that need a Mac.
-pub fn of_ready(ledger: &Ledger, lane: &LaneRow) -> Result<Vec<Suite>, CliError> {
-    let board = lane.board.as_ref().filter(|_| lane.merged_at.is_none());
-    let head = board.and_then(|b| handed(&lane.item, b.ready, b.handoff.as_ref()));
-    let (Some(board), Some(head)) = (board, head) else {
+/// The suites that need a Mac of a lane that handed off ready.
+pub fn on_mac(
+    ledger: &Ledger,
+    item: &WorkItem,
+    ready: bool,
+    handoff: Option<&Handoff>,
+) -> Result<Vec<Suite>, CliError> {
+    let Some(head) = handed(item, ready, handoff) else {
         return Ok(Vec::new());
     };
-    let mut suites = ledger.suites(lane.item.id, head)?;
+    let mut suites = ledger.suites(item.id, head)?;
     // Without a failed one something else took `ready` back, and that says why.
     let failed = |s: &Suite| s.ran.as_ref().is_some_and(|r| !r.passed);
-    if !board.ready && !suites.iter().any(failed) {
+    if !ready && !suites.iter().any(failed) {
         suites.clear();
     }
     Ok(suites)
+}
+
+pub fn of_ready(ledger: &Ledger, lane: &LaneRow) -> Result<Vec<Suite>, CliError> {
+    match lane.board.as_ref().filter(|_| lane.merged_at.is_none()) {
+        Some(b) => on_mac(ledger, &lane.item, b.ready, b.handoff.as_ref()),
+        None => Ok(Vec::new()),
+    }
 }
 
 pub fn of_lane(
@@ -408,13 +418,16 @@ pub fn offer(ledger: &Ledger, db: &Path) -> Result<Outcome, CliError> {
             };
             board.entry(job.id()).offers.insert(me.clone(), seen);
         }
-        let mine = |job: &Job| {
-            let taken = board.0[&job.id()].runs_on();
-            taken.is_some_and(|t| t.machine == *me)
-        };
+        // It runs none now: what it took before ended unsaid, and goes first.
+        let mut mine = BTreeSet::new();
+        for (id, entry) in &mut board.0 {
+            if entry.taken.take_if(|t| t.machine == *me).is_some() {
+                mine.insert(id.clone());
+            }
+        }
         let mut order: Vec<_> = jobs.iter().zip(&times).collect();
         let failed = |job: &Job| board.0[&job.id()].error.as_ref().map_or(0, |f| f.at);
-        order.sort_by_key(|(job, _)| (!mine(job), failed(job)));
+        order.sort_by_key(|(job, _)| (!mine.contains(&job.id()), failed(job)));
         let found = order.into_iter().find_map(|(job, times)| {
             let entry = &board.0[&job.id()];
             let fixed = machines.fixed(&job.repo, &job.suite);
@@ -424,8 +437,7 @@ pub fn offer(ledger: &Ledger, db: &Path) -> Result<Outcome, CliError> {
             let settled = fixed.is_some()
                 || now().saturating_sub(entry.since) >= ROUND_SECS
                 || offer.free && times.iter().all(|(_, ms)| mine <= *ms);
-            let free = entry.runs_on().is_none_or(|t| t.machine == *me);
-            (settled && free && name == *me).then(|| ((*job).clone(), why))
+            (settled && entry.runs_on().is_none() && name == *me).then(|| ((*job).clone(), why))
         });
         let (job, why) = found?;
         let entry = board.entry(job.id());

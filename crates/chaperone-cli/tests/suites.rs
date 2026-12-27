@@ -338,6 +338,16 @@ fn a_mac_runs_the_suite_once_and_then_the_lane_merges() {
     let page = s.by("server", "owner", &["lane", "1"]).stdout;
     assert!(String::from_utf8(page).unwrap().contains(waits));
 
+    // Something else that takes ready back says so itself.
+    let verdict = |d: &str| json!({"check": "merge_verdict", "head_sha": s.head, "decision": d});
+    s.apply(&[verdict("no")]);
+    let page = String::from_utf8(s.by("server", "owner", &["lane", "1"]).stdout).unwrap();
+    assert!(
+        page.contains("no longer holds") && !page.contains("waits for a Mac:"),
+        "{page}"
+    );
+    s.apply(&[verdict("yes")]);
+
     let did = s.timer();
     assert_eq!(
         (&did["started"], &did["for"]),
@@ -606,6 +616,18 @@ fn a_machine_that_runs_a_suite_does_not_keep_the_next_from_an_idle_one() {
     assert_eq!(s.gets_of_two("quick"), "mac");
     s.earlier(7);
     assert_eq!(s.gets_of_two("slow"), "two");
+}
+
+#[test]
+fn what_a_machine_took_and_no_lane_waits_for_does_not_make_it_busy() {
+    let s = Setup::new();
+    assert!(s.gets("quick", true));
+    let mut board = s.board();
+    let old = board[format!("1:{}:mac", s.head)].take();
+    let file = s.path("server/ledger.db.suites");
+    std::fs::write(&file, json!({"1:old:mac": old}).to_string()).unwrap();
+    assert!(s.gets("quick", true));
+    assert_eq!(s.board()["1:old:mac"]["taken"], Value::Null);
 }
 
 #[test]

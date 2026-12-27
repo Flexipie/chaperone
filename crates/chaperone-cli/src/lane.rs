@@ -22,12 +22,10 @@ pub fn run(
 ) -> Result<Outcome, CliError> {
     let mut story = ledger.lane_story(lane, &ledger.now()?, &Evidence::beside(db))??;
     let handoff = story.page.handoff.as_ref();
-    if let Some(head) = suites::handed(&story.item, story.ready, handoff) {
-        let (work, repo) = (story.item.id, story.item.repo_slug.as_deref());
-        let waits = suites::said(ledger, work, repo, &ledger.suites(work, head)?)?;
-        story.ready_reason = waits
-            .map(|(state, why)| format!("{state}: {why}"))
-            .or(story.ready_reason);
+    let on_mac = suites::on_mac(ledger, &story.item, story.ready, handoff)?;
+    let repo = story.item.repo_slug.as_deref();
+    if let Some((state, why)) = suites::said(ledger, story.item.id, repo, &on_mac)? {
+        story.ready_reason = Some(format!("{state}: {why}"));
     }
     if merge {
         return before_merge(story, text);

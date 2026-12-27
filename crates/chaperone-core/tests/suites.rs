@@ -113,3 +113,18 @@ fn only_a_suite_for_a_mac_waits() {
         assert_eq!(state(&ledger, &head), None, "{system}");
     }
 }
+
+#[test]
+fn a_suite_that_failed_on_a_commit_ends_the_pass_it_carries() {
+    let (_dir, ledger) = lane();
+    let [one, two] = ["1", "2"].map(|c| c.repeat(40));
+    let carried = || {
+        let facts = ledger.project(1, Some(&two)).unwrap();
+        facts.get("tests.carried").clone()
+    };
+    add(&ledger, "tests", &one, needs("macos"));
+    add(&ledger, "diff", &two, json!({"tests_carried_from": one}));
+    assert_eq!(carried(), chaperone_core::pipeline::Fact::Bool(true));
+    add(&ledger, "tests", &two, mac("fail"));
+    assert_eq!(carried(), chaperone_core::pipeline::Fact::Bool(false));
+}

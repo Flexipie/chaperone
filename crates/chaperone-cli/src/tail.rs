@@ -209,7 +209,7 @@ fn ready_lane(
     read: &BTreeMap<String, Result<Value, String>>,
 ) -> Result<Option<(&'static str, String)>, CliError> {
     let item = &lane.item;
-    if let Some(told) = suite_failed(ledger, lane)? {
+    if let Some(told) = suite_failed(ledger, db, lane)? {
         return Ok(Some(told));
     }
     if lane.progress.step != "ready" {
@@ -243,6 +243,7 @@ fn ready_lane(
 /// Prompts a ready lane once with a suite that failed on a Mac, when its agent can take it.
 fn suite_failed(
     ledger: &Ledger,
+    db: &Path,
     lane: &LaneRow,
 ) -> Result<Option<(&'static str, String)>, CliError> {
     let item = &lane.item;
@@ -251,6 +252,10 @@ fn suite_failed(
         .iter()
         .find_map(|s| Some((s, s.ran.as_ref().filter(|r| !r.passed)?)));
     let Some((suite, run)) = failed else {
+        return Ok(None);
+    };
+    // Of two timers at once one tells it.
+    let Ok(_lock) = lock_lane(db, item.id)? else {
         return Ok(None);
     };
     if ledger.suite_told(item.id, run.event)? {
