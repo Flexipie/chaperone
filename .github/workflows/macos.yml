@@ -1,0 +1,39 @@
+name: macos
+
+# After the merge only (#728): GitHub's macOS machines are often not to be had, and a lane's suite
+# runs on a Mac of ours before the merge. A red job here is told to the orchestrator. In a file of its
+# own, as a job that `if` skips on a pull request would count as passed there.
+# No concurrency group: each merge gets its own run, so a red one names the PR that was merged.
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  test:
+    name: test (macos)
+    runs-on: macos-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+      - uses: Swatinem/rust-cache@v2
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: nextest
+      - run: cargo nextest run --workspace --locked --profile ci
+
+  # As `budgets (linux)` in ci.yml.
+  budgets:
+    name: budgets (macos)
+    runs-on: macos-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo test --release --locked -p chaperone-core --test budgets -- --include-ignored --nocapture
+      - run: cargo test --release --locked -p chaperone-cli --test budgets -- --include-ignored --nocapture

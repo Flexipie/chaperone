@@ -91,9 +91,10 @@ command = [
 failed = "* [*] (*) * {name}"
 
 # A commit that only merges the base, with no conflict, runs no tests here: it is ready once the
-# PR's CI is green on it and each of these passed (#653).
+# PR's CI is green on it and each of these passed (#653). GitHub's macOS jobs run only after the
+# merge; the suite on a Mac above is asked of such a commit too (#728).
 [ci]
-tests = ["fmt", "clippy", "test (linux)", "test (macos)", "doc"]
+tests = ["fmt", "clippy", "test (linux)", "doc"]
 
 # Text a command writes. A merge of the base that conflicts only in these keeps the lane's review:
 # the tests, which compare the snapshots and build with `--locked`, still run on it (#716).
