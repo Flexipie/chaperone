@@ -2880,12 +2880,9 @@ fn waits_for(row: &Value, waiting: Option<&Value>) -> String {
 const SENT: &str = "»";
 
 const FULL_SEND: [&str; 3] = [
-    "The repo's orchestrator decides for you on this lane: it answers its questions, lets its size \
-     and further rechecks pass, and merges it at any risk once its checks pass.",
-    "In a repo where you merge every PR it covers the decisions only: questions, size and \
-     rechecks, not the merge and not a high-risk finding.",
-    "One-way questions and what is marked as yours still come to you. It ends with the lane, and f \
-     turns it off at once.",
+    "The repo's orchestrator merges this lane at any risk once its checks pass, without asking you.",
+    "In a repo where you merge every PR, each merge stays yours.",
+    "One-way questions stay yours too. It ends with the lane, and f turns it off at once.",
 ];
 
 fn sent(row: &Value) -> bool {

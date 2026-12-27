@@ -2066,8 +2066,7 @@ fn full_send_does_not_open_a_repo_that_leaves_every_merge_to_the_owner() {
     let (ok, on) = lane.shell(false, &[], &ON);
     let note = on["note"].as_str().unwrap_or_default();
     assert!(
-        ok && note.starts_with("it covers the decisions only: ")
-            && note.contains("leaves every merge to the owner"),
+        ok && note.contains("leaves every merge to the owner"),
         "{on}"
     );
     lane.shell_refused(

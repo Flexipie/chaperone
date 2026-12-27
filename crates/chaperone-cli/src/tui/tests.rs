@@ -3076,7 +3076,7 @@ fn full_send_asks_before_on_and_not_before_off_on_the_machine_of_the_row() {
     let shown = screen(&mut app, 100, 30).join("\n");
     assert!(shown.contains("Turn full send on for r#1?"), "{shown}");
     assert!(
-        shown.contains("merge every PR it covers the decisions"),
+        shown.contains("merge every PR, each merge stays yours"),
         "{shown}"
     );
     assert_eq!(
@@ -3145,7 +3145,7 @@ fn a_lane_or_item_with_full_send_on_is_marked_everywhere_it_is_listed() {
     }
 }
 
-/// (cases lane-gone, moved-mid-run)
+/// (cases lane-gone, moved-mid-run, agent-session)
 #[test]
 fn full_send_goes_to_the_lane_an_item_became_and_to_none_that_ended() {
     let name = "tui::tests::full_send_goes_to_the_lane_an_item_became_and_to_none_that_ended";
@@ -3209,10 +3209,11 @@ fn full_send_goes_to_the_lane_an_item_became_and_to_none_that_ended() {
     assert!(ledger.full_send(1).unwrap().is_none());
 }
 
+/// (case none-repo)
 #[test]
 fn what_a_write_says_is_whole_on_80_columns() {
     let mut app = queue(vec![queued("o/r#1", None)], 0);
-    let said = "Full send is on for Flexipie/chaperone#793 on server: it covers the decisions only: \
+    let said = "Full send is on for Flexipie/chaperone#793 on server: \
         Flexipie/chaperone leaves every merge to the owner ([risk] orchestrator = \"none\"), so its \
         orchestrator still merges nothing";
     app.toast = Some((Ok(said.into()), std::time::Instant::now()));
